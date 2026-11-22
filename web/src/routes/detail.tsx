@@ -77,6 +77,7 @@ import { MessageTimeline } from "@/components/chat/message-timeline";
 import { StallNotice } from "@/components/chat/stall-notice";
 import { SubagentPanel, useSessionCliDelegations, useSessionSubagents } from "@/components/chat/subagent-panel";
 import { PreviewRail } from "@/components/chat/preview-rail/preview-rail";
+import { rememberSessionWorkspace } from "@/lib/workspaces";
 import { useSessionPreviewPanel } from "@/hooks/use-session-preview-panel";
 import { activeCliDelegationCount, clearFinishedCliDelegationsAtom } from "@/stores/cli-delegations";
 import { activeSubagentCount, clearFinishedSubagentsAtom } from "@/stores/subagents";
@@ -207,7 +208,13 @@ export function DetailRoute() {
   const copyableSessionId = sessionData?.id ?? sessionSummary?.id ?? restSessionId ?? taskId ?? "";
 
   // Only Core can establish the directory used by this conversation's tools.
-  const sessionWorkspace = (sessionData ?? sessionSummary)?.cwd?.trim() || "";
+  const storedSession = sessionData ?? sessionSummary;
+  const sessionWorkspace = storedSession?.cwd?.trim() || "";
+  const storedSessionId = storedSession?.id;
+  useEffect(() => {
+    // The Projects view indexes sessions by their confirmed workspace.
+    if (storedSessionId && sessionWorkspace) rememberSessionWorkspace(storedSessionId, sessionWorkspace);
+  }, [storedSessionId, sessionWorkspace]);
   const composerDraftKey = useMemo(
     () => composerDraftStorageKey({
       kind: "session",
