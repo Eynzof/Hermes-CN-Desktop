@@ -796,7 +796,7 @@ function FeishuRoute() {
   const [dmPolicy, setDmPolicy] = useState<DmPolicy>("pairing");
   const [allowedUsers, setAllowedUsers] = useState("");
   const [includeScannedOpenId, setIncludeScannedOpenId] = useState(true);
-  const [groupEnabled, setGroupEnabled] = useState(false);
+  const [groupDraft, setGroupDraft] = useState<{ home: string; enabled: boolean } | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [homeChannel, setHomeChannel] = useState("");
   const [flow, setFlow] = useState<ImOnboardingBeginResult | null>(null);
@@ -807,6 +807,10 @@ function FeishuRoute() {
   const qrAnchorRef = useRef<HTMLDivElement>(null);
 
   const configured = stateQuery.data?.configured ?? {};
+  const groupPolicy = groupDraft && groupDraft.home === stateQuery.data?.hermesHome
+    ? (groupDraft.enabled ? "open" : "disabled")
+    : stateQuery.data?.feishuGroupPolicy || "disabled";
+  const groupEnabled = groupPolicy !== "disabled";
   const status = pollResult?.status ?? flow?.status;
   const credential = pollResult?.credentialSummary;
   const scannedOpenId = isSet(credential?.openId) ? credential.openId : null;
@@ -860,7 +864,7 @@ function FeishuRoute() {
       FEISHU_CONNECTION_MODE: connectionMode,
       FEISHU_ALLOW_ALL_USERS: allowAll,
       FEISHU_ALLOWED_USERS: allowedList,
-      FEISHU_GROUP_POLICY: groupEnabled ? "open" : "disabled",
+      FEISHU_GROUP_POLICY: groupPolicy,
       FEISHU_REQUIRE_MENTION: "true",
     };
     if (shouldAutoHomeChannel || homeChannel.trim()) {
@@ -900,7 +904,7 @@ function FeishuRoute() {
     ["区域", `FEISHU_DOMAIN=${domain}`, "已选择"],
     ["私聊策略", `FEISHU_ALLOW_ALL_USERS=${dmPolicy === "open" ? "true" : "false"}`, dmPolicy === "scanned" ? "只允许扫码用户" : dmPolicy === "pairing" ? "需要确认" : dmPolicy],
     ["允许对话用户", `FEISHU_ALLOWED_USERS=${allowlistReview}`, allowlistStatus],
-    ["群聊入口", `FEISHU_GROUP_POLICY=${groupEnabled ? "open" : "disabled"}`, groupEnabled ? "高级：仅 @ 响应" : "默认关闭"],
+    ["群聊入口", `FEISHU_GROUP_POLICY=${groupPolicy}`, groupEnabled ? "高级：仅 @ 响应" : "默认关闭"],
     ["默认通知会话", `FEISHU_HOME_CHANNEL=${homeChannelReview}`, homeChannelStatus],
   ];
   const diagnosticBundle = useMemo(() => buildImDiagnosticBundle({
@@ -1012,7 +1016,7 @@ function FeishuRoute() {
               {showAdvanced ? (
                 <div className={s.advancedBody}>
                   <label className={s.checkToggle}>
-                    <input type="checkbox" checked={groupEnabled} onChange={(e) => setGroupEnabled(e.target.checked)} />
+                    <input type="checkbox" checked={groupEnabled} disabled={!stateQuery.data} onChange={(e) => setGroupDraft({ home: stateQuery.data!.hermesHome, enabled: e.target.checked })} />
                     <span>启用群聊 @ 机器人入口。打开后会写入 <code>FEISHU_GROUP_POLICY=open</code>，并在权限清单里补充 <code>{FEISHU_GROUP_SCOPE}</code>；关闭时保持 <code>disabled</code>。</span>
                   </label>
                   <div className={s.advancedHint}>
