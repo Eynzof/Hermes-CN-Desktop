@@ -677,7 +677,7 @@ pub(crate) fn cli_entrypoint_status(
         .collect()
 }
 
-pub(crate) fn ensure_hermes_shim(dir: &Path, executable: &Path) -> Result<(), String> {
+fn ensure_hermes_shim(dir: &Path, executable: &Path) -> Result<(), String> {
     use std::io::Write;
     fs::create_dir_all(dir).map_err(|e| format!("无法创建 Hermes 命令目录：{e}"))?;
     let script = cli_script(executable);
@@ -710,16 +710,30 @@ pub(crate) fn ensure_hermes_shim(dir: &Path, executable: &Path) -> Result<(), St
     }
 }
 
-pub(crate) fn refresh_managed_cli(record: &RuntimeInstallRecord) {
+// Terminal creation and dashboard startup may overlap a runtime activation.
+// Read the active record and refresh its entrypoints in the same critical section.
+static CLI_REFRESH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn refresh_managed_cli(record: &RuntimeInstallRecord) -> Result<(), String> {
     let dir = runtime_root().join("desktop-bin");
-    if let Err(error) = ensure_hermes_shim(&dir, Path::new(&record.executable_path)) {
+    let result = ensure_hermes_shim(&dir, Path::new(&record.executable_path));
+    if let Err(error) = &result {
         log::warn!("Hermes CLI may still point to the previous runtime: {error}");
     }
+    result
+}
+
+pub(crate) fn current_runtime_with_cli() -> Option<(RuntimeInstallRecord, Result<(), String>)> {
+    let _guard = CLI_REFRESH.lock().unwrap_or_else(|e| e.into_inner());
+    let record = read_current_record()?;
+    let cli = refresh_managed_cli(&record);
+    Some((record, cli))
 }
 
 fn publish_current_record(record: &RuntimeInstallRecord) -> Result<(), String> {
+    let _guard = CLI_REFRESH.lock().unwrap_or_else(|e| e.into_inner());
     write_json_file(&current_record_path(), record)?;
-    refresh_managed_cli(record);
+    let _ = refresh_managed_cli(record);
     Ok(())
 }
 

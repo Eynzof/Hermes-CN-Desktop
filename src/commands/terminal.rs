@@ -353,16 +353,15 @@ fn resolve_cwd(requested: Option<&str>, context: &TerminalContext) -> Result<Pat
 }
 
 fn prepare_managed_runtime_shim() -> Option<Result<ManagedRuntimeSummary, String>> {
-    let record = runtime::read_current_record()?;
-    let executable_path = PathBuf::from(&record.executable_path);
-    let shim_dir = runtime::runtime_root().join("desktop-bin");
-    Some(
-        runtime::ensure_hermes_shim(&shim_dir, &executable_path).map(|_| ManagedRuntimeSummary {
-            runtime_version: record.runtime_version,
-            executable_path: record.executable_path,
-            shim_dir: shim_dir.to_string_lossy().to_string(),
-        }),
-    )
+    let (record, cli) = runtime::current_runtime_with_cli()?;
+    Some(cli.map(|_| ManagedRuntimeSummary {
+        runtime_version: record.runtime_version,
+        executable_path: record.executable_path,
+        shim_dir: runtime::runtime_root()
+            .join("desktop-bin")
+            .to_string_lossy()
+            .to_string(),
+    }))
 }
 
 fn hermes_shim_path(summary: &ManagedRuntimeSummary) -> PathBuf {
