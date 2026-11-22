@@ -950,6 +950,7 @@ pub fn dev_external_dashboard_enabled() -> bool {
 /// are not accepted, even in dev mode.
 fn resolve_hermes_command(allow_external_agent: bool) -> Result<(String, Vec<String>), AppError> {
     if let Some(record) = crate::process::runtime::read_current_record() {
+        crate::process::runtime::refresh_managed_cli(&record);
         log::info!(
             "Using managed runtime v{} at {}",
             record.runtime_version,

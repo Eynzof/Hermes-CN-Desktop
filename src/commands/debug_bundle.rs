@@ -309,6 +309,16 @@ fn build_debug_bundle(
     )?;
     bundle.add_json("diagnostics/desktop-state.json", &snapshot.desktop_state)?;
     bundle.add_json("diagnostics/runtime-info.json", &snapshot.runtime_info)?;
+    if let (Some(root), Some(executable)) = (
+        snapshot.runtime_info["runtimeRoot"].as_str(),
+        snapshot.runtime_info["current"]["executablePath"].as_str(),
+    ) {
+        let entries = runtime::cli_entrypoint_status(
+            &Path::new(root).join("desktop-bin"),
+            Path::new(executable),
+        );
+        bundle.add_json("diagnostics/cli-entrypoints.json", &json!(entries))?;
+    }
     bundle.add_json("diagnostics/selected-env.json", &snapshot.selected_env)?;
 
     if let Some(renderer) = input.renderer_diagnostics {

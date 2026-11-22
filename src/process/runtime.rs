@@ -621,6 +621,108 @@ fn write_json_file<T: Serialize>(path: &Path, data: &T) -> Result<(), String> {
     fs::write(path, format!("{}\n", json)).map_err(|e| e.to_string())
 }
 
+#[cfg(windows)]
+const CLI_ENTRYPOINTS: &[&str] = &["hermes.cmd", "hermes.bat"];
+#[cfg(not(windows))]
+const CLI_ENTRYPOINTS: &[&str] = &["hermes"];
+
+fn cli_script(executable: &Path) -> String {
+    #[cfg(windows)]
+    {
+        let path = executable.to_string_lossy().replace('%', "%%");
+        format!("@echo off\r\n\"{path}\" %*\r\n")
+    }
+    #[cfg(not(windows))]
+    {
+        let path = executable.to_string_lossy().replace('\'', "'\\''");
+        format!("#!/bin/sh\nexec '{path}' \"$@\"\n")
+    }
+}
+
+fn entrypoint_status(path: &Path, expected: &[u8]) -> &'static str {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return "missing",
+        Err(_) => return "unreadable",
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if file
+            .metadata()
+            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0o111)
+        {
+            return "outdated";
+        }
+    }
+    let mut content = Vec::new();
+    match file
+        .take(expected.len() as u64 + 1)
+        .read_to_end(&mut content)
+    {
+        Err(_) => "unreadable",
+        Ok(_) if content == expected => "current",
+        Ok(_) => "outdated",
+    }
+}
+
+pub(crate) fn cli_entrypoint_status(
+    dir: &Path,
+    executable: &Path,
+) -> std::collections::BTreeMap<&'static str, &'static str> {
+    let script = cli_script(executable);
+    CLI_ENTRYPOINTS
+        .iter()
+        .map(|&name| (name, entrypoint_status(&dir.join(name), script.as_bytes())))
+        .collect()
+}
+
+pub(crate) fn ensure_hermes_shim(dir: &Path, executable: &Path) -> Result<(), String> {
+    use std::io::Write;
+    fs::create_dir_all(dir).map_err(|e| format!("无法创建 Hermes 命令目录：{e}"))?;
+    let script = cli_script(executable);
+    let mut errors = Vec::new();
+    for &name in CLI_ENTRYPOINTS {
+        let path = dir.join(name);
+        if entrypoint_status(&path, script.as_bytes()) == "current" {
+            continue;
+        }
+        let replace = || -> std::io::Result<()> {
+            let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+            tmp.write_all(script.as_bytes())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                tmp.as_file()
+                    .set_permissions(fs::Permissions::from_mode(0o755))?;
+            }
+            tmp.persist(&path)?;
+            Ok(())
+        };
+        if let Err(error) = replace() {
+            errors.push(format!("无法更新 {name}：{error}"));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("；"))
+    }
+}
+
+pub(crate) fn refresh_managed_cli(record: &RuntimeInstallRecord) {
+    let dir = runtime_root().join("desktop-bin");
+    if let Err(error) = ensure_hermes_shim(&dir, Path::new(&record.executable_path)) {
+        log::warn!("Hermes CLI may still point to the previous runtime: {error}");
+    }
+}
+
+fn publish_current_record(record: &RuntimeInstallRecord) -> Result<(), String> {
+    write_json_file(&current_record_path(), record)?;
+    refresh_managed_cli(record);
+    Ok(())
+}
+
 fn find_executable_in(dir: &Path, max_depth: u32) -> Option<PathBuf> {
     let names = runtime_binary_names();
 
@@ -2068,7 +2170,14 @@ async fn install_runtime_zip(
     );
 
     let _ = write_json_file(&target.join(MANIFEST_FILE), &resolved);
-    let _ = write_json_file(&current_record_path(), &installed);
+    if let Err(error) = publish_current_record(&installed) {
+        return RuntimeInstallUpdateResult {
+            ok: false,
+            installed: None,
+            previous,
+            error: Some(error),
+        };
+    }
 
     RuntimeInstallUpdateResult {
         ok: true,
@@ -2196,7 +2305,14 @@ async fn install_runtime_tree(
     );
 
     let _ = write_json_file(&target.join(MANIFEST_FILE), &resolved);
-    let _ = write_json_file(&current_record_path(), &installed);
+    if let Err(error) = publish_current_record(&installed) {
+        return RuntimeInstallUpdateResult {
+            ok: false,
+            installed: None,
+            previous,
+            error: Some(error),
+        };
+    }
 
     RuntimeInstallUpdateResult {
         ok: true,
@@ -2608,7 +2724,14 @@ pub fn rollback_runtime() -> RuntimeInstallUpdateResult {
         previous_runtime_version: Some(current.runtime_version.clone()),
     };
 
-    let _ = write_json_file(&current_record_path(), &installed);
+    if let Err(error) = publish_current_record(&installed) {
+        return RuntimeInstallUpdateResult {
+            ok: false,
+            installed: None,
+            previous: Some(current),
+            error: Some(error),
+        };
+    }
 
     RuntimeInstallUpdateResult {
         ok: true,
@@ -3231,6 +3354,44 @@ mod tests {
             artifact_sha256: None,
             previous_runtime_version: None,
         }
+    }
+
+    #[test]
+    fn cli_entrypoints_follow_the_selected_runtime() {
+        let dir = TempDir::new().unwrap();
+        let old = dir.path().join("old runtime");
+        let new = dir.path().join("new runtime");
+        let status = |executable: &Path| cli_entrypoint_status(dir.path(), executable);
+
+        assert!(status(&old).values().all(|value| *value == "missing"));
+        ensure_hermes_shim(dir.path(), &old).unwrap();
+        assert!(status(&old).values().all(|value| *value == "current"));
+        assert!(status(&new).values().all(|value| *value == "outdated"));
+
+        ensure_hermes_shim(dir.path(), &new).unwrap();
+        assert!(status(&new).values().all(|value| *value == "current"));
+        assert!(status(&old).values().all(|value| *value == "outdated"));
+    }
+
+    #[test]
+    #[serial]
+    fn shim_failure_does_not_report_failed_activation_after_record_is_published() {
+        let root = TempDir::new().unwrap();
+        let previous = std::env::var_os("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", root.path());
+        // A file occupies the directory name, reproducing a blocked shim write.
+        fs::write(root.path().join("desktop-bin"), b"locked").unwrap();
+        let record = fixture_install_record("0.21.0", 19);
+        let result = publish_current_record(&record);
+        let published = fs::read_to_string(current_record_path()).unwrap();
+        if let Some(value) = previous {
+            std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", value);
+        } else {
+            std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        }
+        assert!(result.is_ok());
+        let published: RuntimeInstallRecord = serde_json::from_str(&published).unwrap();
+        assert_eq!(published.runtime_version, record.runtime_version);
     }
 
     #[test]
