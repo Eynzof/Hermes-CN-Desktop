@@ -234,6 +234,11 @@ export type SessionDetail = z.infer<typeof SessionDetail>;
 
 export const SessionsResponse = z.object({
   sessions: z.array(SessionSummary),
+  // The desktop archive filter may hide rows from Core's paging window.
+  raw_count: z.number().int().nonnegative().optional(),
+  raw_total: z.number().int().nonnegative().optional(),
+  next_offset: z.number().int().nonnegative().nullable().optional(),
+  has_more: z.boolean().optional(),
   total: z.number(),
   limit: z.number(),
   offset: z.number(),
