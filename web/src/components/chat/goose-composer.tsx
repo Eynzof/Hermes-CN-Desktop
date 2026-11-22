@@ -36,11 +36,13 @@ import {
   getLeadingSlashToken,
   getSkillNamespaceToken,
   replaceLeadingSlashToken,
+  parseLeadingSlashCommand,
   type ComposerSkillCandidate,
 } from "@/lib/composer-skills";
 import {
   filterComposerCommands,
   isBuiltinComposerCommandToken,
+  parseBuiltinComposerCommand,
   type ComposerCommandCandidate,
 } from "@/lib/builtin-commands";
 import {
@@ -56,6 +58,7 @@ import {
   shouldSubmitComposerKey,
   type ComposerSubmitShortcut,
 } from "@/lib/composer-submit-shortcut";
+import { canPersistQueuedAttachment } from "@/stores/composer-queue";
 import { composerSubmitShortcutAtom } from "@/stores/ui";
 import { useMicRecorder } from "@/hooks/use-mic-recorder";
 import {
@@ -132,10 +135,11 @@ interface GooseComposerProps {
   placeholder?: string;
   initial?: string;
   initialNonce?: number;
+  initialAttachments?: ComposerAttachment[];
   autoFocus?: boolean;
   disabled?: boolean;
   loading?: boolean;
-  allowFollowUp?: boolean;
+  busySubmitMode?: "queue" | "follow-up";
   showMeta?: boolean;
   compact?: boolean;
   /** Remove the lower corner radius when the composer sits flush with a page edge. */
@@ -216,10 +220,11 @@ export function GooseComposer({
   placeholder,
   initial = "",
   initialNonce = 0,
+  initialAttachments,
   autoFocus = false,
   disabled = false,
   loading = false,
-  allowFollowUp = false,
+  busySubmitMode,
   showMeta = true,
   compact = false,
   flushBottom = false,
@@ -297,9 +302,21 @@ export function GooseComposer({
     ? buildSkillCommandText(selectedSkill.skill.name, value)
     : value.trim();
   const displayedTextLength = value.length;
+  const busyQueueMode = loading && busySubmitMode === "queue";
+  const queueing = busyQueueMode && !parseBuiltinComposerCommand(submitText);
+  const slashName = queueing ? parseLeadingSlashCommand(submitText)?.name : undefined;
+  let queueHint = "";
+  if (busyQueueMode && !queueing && attachments.length) {
+    queueHint = "压缩指令不接收附件，请先移除附件。";
+  } else if (slashName && !slashName.includes("/")) {
+    queueHint = "请在当前回复结束后发送此指令。";
+  } else if (queueing && attachments.some((item) => !canPersistQueuedAttachment(item))) {
+    queueHint = "此附件无法保存在队列中，请在当前回复结束后发送。";
+  }
+  const submitLabel = queueing ? "加入发送队列" : "发送消息";
   const canSend =
     (submitText.length > 0 || attachments.length > 0) &&
-    !disabled && (!loading || allowFollowUp) &&
+    !disabled && (!loading || Boolean(busySubmitMode)) && !queueHint &&
     !hasProcessingAttachment;
   // Two-tier slash palette: typing "/" lists top-level commands (/skill,
   // /compress) via slashToken (command mode); typing "/skill <name>" lists the
@@ -621,6 +638,10 @@ export function GooseComposer({
       return additions.length ? [...current, ...additions] : current;
     });
   }, []);
+
+  useEffect(() => {
+    if (initialAttachments) appendAttachmentDrafts(initialAttachments);
+  }, [appendAttachmentDrafts, initialAttachments, initialNonce]);
 
   const addPathAttachments = useCallback((paths: string[]) => {
     const nextPaths = uniquePaths(paths);
@@ -1469,6 +1490,7 @@ export function GooseComposer({
           </div>
         ) : null}
 
+        {queueHint && <div className={s.hintRow} role="status">{queueHint}</div>}
         {submitError ? (
           <ComposerErrorMessage
             message={submitError}
@@ -1592,7 +1614,7 @@ export function GooseComposer({
             ) : loading ? (
               <span className={s.liveDot} aria-hidden="true" />
             ) : null}
-            {loading && onStop && !canSend ? (
+            {loading && onStop ? (
               <button
                 className={s.sendButton}
                 type="button"
@@ -1604,18 +1626,19 @@ export function GooseComposer({
               >
                 <StopIcon />
               </button>
-            ) : (
+            ) : null}
+            {(!loading || busySubmitMode || !onStop) && (
               <button
                 className={s.sendButton}
                 type="button"
                 data-ready={canSend}
                 onClick={() => void send()}
                 disabled={!canSend}
-                aria-label="发送消息"
-                title={`发送消息（${submitHint}）`}
+                aria-label={submitLabel}
+                title={queueHint || `${submitLabel}（${submitHint}）`}
               >
                 <SendIcon />
-                <span>发送</span>
+                <span>{queueing ? "排队" : "发送"}</span>
               </button>
             )}
           </div>

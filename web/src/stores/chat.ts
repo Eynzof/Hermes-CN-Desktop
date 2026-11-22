@@ -101,6 +101,8 @@ export interface ChatSessionRuntime {
    * one where the backend has gone completely silent. See `session-activity.ts`.
    */
   lastActivityAt?: number;
+  /** Advances only on an explicit successful gateway receipt for this session. */
+  normalCompletionCount?: number;
   turnStartedAt?: number;
   turnFirstTokenAt?: number;
   activeAssistantId?: string;
@@ -871,6 +873,9 @@ function reduceGatewayEventInner(
         ...next,
         pendingClarifications: [],
         streamStatus: isErrorCompletion ? "error" : "complete",
+        normalCompletionCount: payload.status === "complete"
+          ? (runtime.normalCompletionCount ?? 0) + 1
+          : runtime.normalCompletionCount,
         statusMessage: warningText ?? "",
         statusKind: warningText ? "warn" : undefined,
         statusUpdatedAt: warningText ? now : undefined,

@@ -61,6 +61,7 @@ export interface AutoDrainSettleInput {
   wasBusy: boolean;
   queueLength: number;
   userInterrupted: boolean;
+  completedNormally: boolean;
 }
 
 /**
@@ -70,7 +71,7 @@ export interface AutoDrainSettleInput {
  */
 export function shouldAutoDrainOnSettle(params: AutoDrainSettleInput): boolean {
   if (params.isBusy || !params.wasBusy) return false;
-  if (params.userInterrupted) return false;
+  if (params.userInterrupted || !params.completedNormally) return false;
   return params.queueLength > 0;
 }
 
@@ -107,14 +108,15 @@ function isQueuedEntry(value: unknown): value is QueuedPromptEntry {
 /** Drop attachments that can't survive a reload (browser File objects lose
  *  their data); path-based and already-uploaded attachments keep working.
  *  Tolerates malformed elements (null / non-objects) without throwing. */
-function sanitizeAttachments(attachments: ComposerAttachment[]): ComposerAttachment[] {
-  return attachments.filter(
-    (a): a is ComposerAttachment =>
-      Boolean(a) && typeof a === "object" && (
-        (a.source === "path" && Boolean(a.path)) ||
-        (a.source === "uploaded" && Boolean(a.uploadedPath))
-      ),
+export function canPersistQueuedAttachment(a: ComposerAttachment): boolean {
+  return Boolean(a) && typeof a === "object" && (
+    (a.source === "path" && Boolean(a.path)) ||
+    (a.source === "uploaded" && Boolean(a.uploadedPath))
   );
+}
+
+function sanitizeAttachments(attachments: ComposerAttachment[]): ComposerAttachment[] {
+  return attachments.filter(canPersistQueuedAttachment);
 }
 
 /**
@@ -126,7 +128,7 @@ export function hasNonSerializableAttachments(state: QueueState): boolean {
   for (const entries of Object.values(state)) {
     for (const entry of entries) {
       for (const att of entry.attachments) {
-        if (att && typeof att === "object" && att.source !== "path" && att.source !== "uploaded") {
+        if (att && typeof att === "object" && !canPersistQueuedAttachment(att)) {
           return true;
         }
       }

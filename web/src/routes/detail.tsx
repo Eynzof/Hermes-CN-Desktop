@@ -75,6 +75,7 @@ import {
   type QueuedPromptEntry,
 } from "@/stores/composer-queue";
 import type {
+  ComposerAttachment,
   ComposerModelSelection,
   ComposerSubmitControls,
   ComposerSubmitPayload,
@@ -98,6 +99,7 @@ import s from "./detail.module.css";
 
 interface ComposerPrefillState {
   text: string;
+  attachments?: ComposerAttachment[];
   nonce: number;
   sessionId?: string;
 }
@@ -513,7 +515,8 @@ export function DetailRoute() {
   const queuedPrompts = useQueuedPrompts(taskId);
   const [composerPrefill, setComposerPrefill] = useState<ComposerPrefillState>({ text: "", nonce: 0 });
   const drainingRef = useRef(false);
-  const previousBusyRef = useRef(runtimeIsBusy);
+  const normalCompletions = runtime.normalCompletionCount ?? 0;
+  const previousTurnRef = useRef({ taskId, busy: runtimeIsBusy, normalCompletions });
   const userInterruptedRef = useRef(false);
 
   const drainEntry = useCallback(async (entry: QueuedPromptEntry) => {
@@ -536,8 +539,13 @@ export function DetailRoute() {
   // Auto-drain the next queued prompt when the agent settles (busy → idle),
   // unless an explicit Stop just interrupted the turn.
   useEffect(() => {
-    const wasBusy = previousBusyRef.current;
-    previousBusyRef.current = runtimeIsBusy;
+    const previous = previousTurnRef.current;
+    previousTurnRef.current = { taskId, busy: runtimeIsBusy, normalCompletions };
+    if (previous.taskId !== taskId) {
+      userInterruptedRef.current = false;
+      return;
+    }
+    const wasBusy = previous.busy;
     if (runtimeIsBusy && !wasBusy) {
       userInterruptedRef.current = false;
       return;
@@ -551,10 +559,11 @@ export function DetailRoute() {
       wasBusy,
       queueLength: queuedPrompts.length,
       userInterrupted: interrupted,
+      completedNormally: normalCompletions > previous.normalCompletions,
     })) {
       void drainEntry(queuedPrompts[0]!);
     }
-  }, [drainEntry, queuedPrompts, runtimeIsBusy]);
+  }, [drainEntry, normalCompletions, queuedPrompts, runtimeIsBusy, taskId]);
 
   const onQueueSendNow = useCallback((id: string) => {
     const entry = queuedPrompts.find((item) => item.id === id);
@@ -562,7 +571,12 @@ export function DetailRoute() {
   }, [drainEntry, queuedPrompts]);
 
   const onQueueEdit = useCallback((entry: QueuedPromptEntry) => {
-    setComposerPrefill((prefill) => ({ text: entry.text, nonce: prefill.nonce + 1, sessionId: taskId }));
+    setComposerPrefill((prefill) => ({
+      text: entry.text,
+      attachments: entry.attachments,
+      nonce: prefill.nonce + 1,
+      sessionId: taskId,
+    }));
     removeQueuedPrompt(taskId, entry.id);
   }, [taskId]);
 
@@ -570,12 +584,9 @@ export function DetailRoute() {
     removeQueuedPrompt(taskId, id);
   }, [taskId]);
 
-  // Switching sessions must not leak one task's edit draft / busy-transition
-  // bookkeeping into another.
+  // A queued edit belongs to the session that opened it.
   useEffect(() => {
     setComposerPrefill({ text: "", nonce: 0 });
-    previousBusyRef.current = false;
-    userInterruptedRef.current = false;
   }, [taskId]);
 
   // Capability discovery is server-global — don't piggy-back on
@@ -805,12 +816,13 @@ export function DetailRoute() {
               initialWorkspacePath={sessionWorkspace}
               initial={composerInitial}
               initialNonce={composerInitialNonce}
+              initialAttachments={hasActiveComposerPrefill ? composerPrefill.attachments : undefined}
               onDraftChange={onComposerDraftChange}
               onSend={onSend}
               loadingPlaceholder={composerLoadingPlaceholder}
               showMeta={false}
               loading={runtimeIsBusy}
-              allowFollowUp={Boolean(pendingClarification)}
+              busySubmitMode={pendingClarification ? "follow-up" : "queue"}
               onStop={onStop}
               voiceConfig={config ?? null}
               modelPicker={{

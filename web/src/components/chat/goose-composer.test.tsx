@@ -104,3 +104,29 @@ describe("GooseComposer workspace picker", () => {
     expect(html).not.toContain("不指定默认工作区：");
   });
 });
+
+describe("GooseComposer busy submissions", () => {
+  it("keeps Stop available alongside Queue on a normal busy turn", () => {
+    const html = renderComposer(<GooseComposer loading busySubmitMode="queue" onStop={() => {}} initial="下一步" />);
+    expect(html).toContain('aria-label="中止响应"');
+    expect(html).toMatch(/data-ready="true"[^>]*aria-label="加入发送队列"/);
+  });
+
+  it("keeps the send action for a pending clarification and an immediate command", () => {
+    for (const composer of [
+      <GooseComposer loading busySubmitMode="follow-up" onStop={() => {}} initial="下一步" />,
+      <GooseComposer loading busySubmitMode="queue" onStop={() => {}} initial="/compress" />,
+    ]) {
+      const html = renderComposer(composer);
+      expect(html).toContain('aria-label="中止响应"');
+      expect(html).toMatch(/data-ready="true"[^>]*aria-label="发送消息"/);
+    }
+  });
+
+  it("keeps an unsupported command in the composer and explains when it can be sent", () => {
+    const html = renderComposer(<GooseComposer loading busySubmitMode="queue" initial="/skill example" />);
+    expect(html).toMatch(/disabled=""[^>]*aria-label="加入发送队列"/);
+    expect(html).toContain("请在当前回复结束后发送此指令");
+    expect(html).toContain("/skill example");
+  });
+});
