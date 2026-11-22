@@ -138,6 +138,20 @@ describe("transport · debug-bus integration", () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
+  it("reads remote history images only from the connected gateway", async () => {
+    window.__HERMES_RUNTIME__ = { platform: "web", connectionMode: "remote", sessionToken: "qa" };
+    const readFileDataUrl = vi.fn(async () => "data:image/png;base64,TE9DQUw=");
+    window.hermesDesktop = { windowType: "tauri", request: vi.fn(), readFileDataUrl };
+    const path = "/profile/images/fixture.png";
+    stubFetch(() => makeResponse(200, '{"data_url":"data:image/png;base64,UkVNT1RF"}'));
+    await expect(fetchMediaDataUrl(path)).resolves.toBe("data:image/png;base64,UkVNT1RF");
+    expect(globalThis.fetch).toHaveBeenCalledWith("/api/media?path=%2Fprofile%2Fimages%2Ffixture.png",
+      expect.objectContaining({ headers: expect.objectContaining({ "X-Hermes-Session-Token": "qa" }) }));
+    stubFetch(() => makeResponse(404, "image missing"));
+    await expect(fetchMediaDataUrl(path)).rejects.toThrow("404");
+    expect(readFileDataUrl).not.toHaveBeenCalled();
+  });
+
   it("fetchMediaDataUrl rejects a malformed media response", async () => {
     stubFetch(() => makeResponse(200, '{"data_url":"https://example.com/not-inline.png"}'));
 
