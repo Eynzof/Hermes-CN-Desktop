@@ -82,7 +82,7 @@ interface FetchSessionsOptions extends UseSessionsOptions {
 }
 
 function sessionsPath(limit: number, offset: number, includeArchived: boolean): string {
-  return `/api/sessions?limit=${limit}&offset=${offset}${includeArchived ? "&include_archived=true" : ""}`;
+  return `/api/sessions?limit=${limit}&offset=${offset}&order=recent${includeArchived ? "&include_archived=true" : ""}`;
 }
 
 function normalizePageNumber(value: number, fallback: number): number {

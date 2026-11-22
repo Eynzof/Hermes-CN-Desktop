@@ -178,6 +178,9 @@ export const SessionSummary = z.object({
   cwd: z.string().nullable().optional(),
   started_at: z.number(),
   ended_at: z.number().nullable(),
+  last_activity_at: z.number().nullable().optional(),
+  // Effective activity across compressed conversation segments, computed by Core.
+  last_active: z.number().nullable().optional(),
   end_reason: z.string().nullable().optional(),
   message_count: z.number(),
   tool_call_count: z.number().optional(),
