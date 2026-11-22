@@ -69,8 +69,23 @@ describe("builtin provider catalog", () => {
     expect(updated.model).toMatchObject({ default: model });
   });
 
+  it.each(["xiaomi", "xiaomi-token-plan"])("keeps current MiMo presets after a cached refresh and explains saved IDs for %s", (id) => {
+    const preset = BUILTIN_PROVIDER_CATALOG.providers.find(provider => provider.id === id)!;
+    const oldModel = "mimo-v2.5-pro";
+    const remote = { ...preset, defaultModel: oldModel, models: [{ id: oldModel }] };
+    const catalog = mergeProviderCatalog(BUILTIN_PROVIDER_CATALOG, { version: "2026.11.22.1", providers: [remote] });
+    const merged = catalog.providers.find(provider => provider.id === id)!;
+    expect(merged.defaultModel).toBe("mimo-v2.6-pro");
+    expect(merged.models.map(model => model.id)).toEqual(["mimo-v2.6-pro", "mimo-v2.6-flash"]);
+    const input = { model: oldModel, baseUrl: "", apiKey: "", contextWindow: "" };
+    expect(buildProviderConfigUpdate({}, merged, input).model.default).toBe(oldModel);
+    expect(modelLifecycleNotice(id, oldModel)).toContain("V2.6 Pro");
+    expect(modelLifecycleNotice(id, "mimo-v2.5")).toContain("V2.6 Flash");
+    expect(modelLifecycleNotice("opencode-go", oldModel)).toBeUndefined();
+  });
+
   it("ships the current Kimi and SiliconFlow coding models", () => {
-    expect(BUILTIN_PROVIDER_CATALOG_VERSION).toBe("2026.11.22.1");
+    expect(BUILTIN_PROVIDER_CATALOG_VERSION).toBe("2026.11.23.1");
 
     const kimi = BUILTIN_PROVIDER_CATALOG.providers.find((provider) => provider.id === "kimi-for-coding");
     expect(kimi).toMatchObject({

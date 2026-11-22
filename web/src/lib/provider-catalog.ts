@@ -325,7 +325,7 @@ export function parseContextWindowInput(raw: string | undefined): number {
   return Math.floor(parsed);
 }
 
-export const BUILTIN_PROVIDER_CATALOG_VERSION = "2026.11.22.1";
+export const BUILTIN_PROVIDER_CATALOG_VERSION = "2026.11.23.1";
 
 export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
   version: BUILTIN_PROVIDER_CATALOG_VERSION,
@@ -701,10 +701,8 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
       docsUrl: "https://platform.xiaomimimo.com/docs/en-US/api/chat/openai-api",
       defaultModel: "mimo-v2.6-pro",
       models: [
-        { id: "mimo-v2.5-pro-ultraspeed", supportsTools: true, supportsReasoning: true },
         { id: "mimo-v2.6-pro", supportsTools: true, supportsVision: true, supportsReasoning: true },
         { id: "mimo-v2.6-flash", supportsTools: true, supportsVision: true, supportsReasoning: true },
-        { id: "mimo-v2-flash", supportsTools: true },
       ],
     },
     {
@@ -1648,6 +1646,10 @@ export function shouldUpdateDefaultModelOnSave(params: {
 }
 
 export function modelLifecycleNotice(providerId: string, model: string): string | undefined {
+  if (providerId === "xiaomi" || providerId === "xiaomi-token-plan") {
+    if (model === "mimo-v2.5-pro") return "小米已下线此型号，请切换至 MiMo V2.6 Pro。";
+    if (model === "mimo-v2.5") return "小米已下线此型号，请切换至 MiMo V2.6 Flash。";
+  }
   if (providerId !== "gemini") return;
   if (model === "gemini-2.5-pro" || model === "gemini-2.5-flash") {
     const replacement = model === "gemini-2.5-pro" ? "gemini-3.8-flash" : "gemini-3.5-flash-lite";
