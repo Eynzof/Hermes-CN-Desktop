@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { CN_BACKEND_PROVIDER_SLUGS } from "./cn-provider-slugs";
 
 describe("CN backend provider slug filter", () => {
+  it("includes the OpenCode Go subscription in model.options", () => {
+    expect(CN_BACKEND_PROVIDER_SLUGS).toContain("opencode-go");
+  });
+
   it("keeps official direct providers and excludes deprecated or relay-only defaults", () => {
     expect(CN_BACKEND_PROVIDER_SLUGS).toContain("stepfun");
     expect(CN_BACKEND_PROVIDER_SLUGS).toContain("xiaomi");
