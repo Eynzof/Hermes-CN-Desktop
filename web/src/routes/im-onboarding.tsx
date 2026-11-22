@@ -810,7 +810,7 @@ function FeishuRoute() {
   const groupPolicy = groupDraft && groupDraft.home === stateQuery.data?.hermesHome
     ? (groupDraft.enabled ? "open" : "disabled")
     : stateQuery.data?.feishuGroupPolicy || "disabled";
-  const groupEnabled = groupPolicy !== "disabled";
+  const groupEnabled = groupPolicy.trim().toLowerCase() !== "disabled";
   const status = pollResult?.status ?? flow?.status;
   const credential = pollResult?.credentialSummary;
   const scannedOpenId = isSet(credential?.openId) ? credential.openId : null;
