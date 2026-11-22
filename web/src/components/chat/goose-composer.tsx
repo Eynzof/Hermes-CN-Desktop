@@ -639,8 +639,11 @@ export function GooseComposer({
     });
   }, []);
 
+  const lastAttachmentPrefill = useRef<number | null>(null);
   useEffect(() => {
-    if (initialAttachments) appendAttachmentDrafts(initialAttachments);
+    if (!initialAttachments?.length || lastAttachmentPrefill.current === initialNonce) return;
+    lastAttachmentPrefill.current = initialNonce;
+    appendAttachmentDrafts(initialAttachments);
   }, [appendAttachmentDrafts, initialAttachments, initialNonce]);
 
   const addPathAttachments = useCallback((paths: string[]) => {
