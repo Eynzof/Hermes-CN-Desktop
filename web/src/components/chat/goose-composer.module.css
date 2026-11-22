@@ -1480,10 +1480,6 @@ button.toolButton:hover:not(:disabled),
   cursor: default;
 }
 
-.sessionWorkspace > span {
-  flex-shrink: 1;
-}
-
 .workspaceClearButton {
   display: inline-flex;
   align-items: center;
@@ -1534,6 +1530,10 @@ button.toolButton:hover:not(:disabled),
   opacity: 0.76;
   font-size: 11.5px;
   line-height: 1.4;
+}
+
+.sessionWorkspace > span {
+  flex-shrink: 1;
 }
 
 .toolIcon {
@@ -1778,15 +1778,35 @@ button.toolButton:hover:not(:disabled),
 }
 
 @container hermes-composer (max-width: 620px) {
-  .toolButton,
+  .sessionWorkspace {
+    max-width: min(10em, 28%);
+    padding: 0 4px;
+  }
+
+  .toolButton:not(.sessionWorkspace),
   .leftTools > button[aria-haspopup="menu"] {
     width: var(--composer-tool-height);
     padding: 0;
   }
 
-  .toolButton span,
+  .toolButton:not(.sessionWorkspace) span,
   .leftTools > button[aria-haspopup="menu"] span {
     display: none;
+  }
+}
+
+@container hermes-composer (max-width: 420px) {
+  .toolbar:has(.sessionWorkspace) {
+    position: relative;
+    padding-top: calc(var(--composer-tool-height) + 4px);
+  }
+
+  .sessionWorkspace {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: max-content;
+    max-width: 100%;
   }
 }
 
