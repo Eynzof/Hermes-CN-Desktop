@@ -159,6 +159,8 @@ interface GooseComposerProps {
   /** Hide `/compress` affordances when the composer is not bound to an existing session. */
   showCompressCommand?: boolean;
   initialWorkspacePath?: string;
+  /** Existing conversations use only the directory confirmed by Core. */
+  sessionWorkspacePath?: string;
   voiceConfig?: Record<string, unknown> | null;
 }
 
@@ -236,6 +238,7 @@ export function GooseComposer({
   onDraftChange,
   showCompressCommand = true,
   initialWorkspacePath = "",
+  sessionWorkspacePath,
   voiceConfig = null,
 }: GooseComposerProps) {
   const navigate = useNavigate();
@@ -247,9 +250,10 @@ export function GooseComposer({
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [selectionStart, setSelectionStart] = useState(initial.length);
   const [selectionEnd, setSelectionEnd] = useState(initial.length);
-  const [workspacePath, setWorkspacePath] = useState(
-    () => normalizeWorkspacePath(initialWorkspacePath) || readWorkspacePath(),
+  const [selectedWorkspace, setWorkspacePath] = useState(
+    () => sessionWorkspacePath ?? (normalizeWorkspacePath(initialWorkspacePath) || readWorkspacePath()),
   );
+  const workspacePath = sessionWorkspacePath ?? selectedWorkspace;
   const [submitError, setSubmitError] = useState("");
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
@@ -1512,19 +1516,26 @@ export function GooseComposer({
                 <Mic className={s.toolIcon} aria-hidden="true" />
               )}
             </button>
-            <button
-              className={s.toolButton}
-              type="button"
-              onClick={() => void pickWorkspace()}
-              disabled={controlsDisabled}
-              data-active={Boolean(workspacePath)}
-              title={workspacePath || "选择工作区"}
-            >
-              <Folder className={s.toolIcon} aria-hidden="true" />
-              <span>工作区</span>
-              {workspacePath ? <small>{fileNameFromPath(workspacePath)}</small> : null}
-            </button>
-            {workspacePath ? (
+            {sessionWorkspacePath !== undefined ? (
+              <span className={s.sessionWorkspace} title={workspacePath ? `${workspacePath} · 此对话的工作区，如需更换请新建对话` : "此对话未设置工作区"}>
+                <Folder className={s.toolIcon} aria-hidden="true" />
+                <span>{workspacePath ? fileNameFromPath(workspacePath) || workspacePath : "未设置工作区"}</span>
+              </span>
+            ) : (
+              <button
+                className={s.toolButton}
+                type="button"
+                onClick={() => void pickWorkspace()}
+                disabled={controlsDisabled}
+                data-active={Boolean(workspacePath)}
+                title={workspacePath || "选择工作区"}
+              >
+                <Folder className={s.toolIcon} aria-hidden="true" />
+                <span>工作区</span>
+                {workspacePath ? <small>{fileNameFromPath(workspacePath)}</small> : null}
+              </button>
+            )}
+            {sessionWorkspacePath === undefined && workspacePath ? (
               <button
                 className={s.workspaceClearButton}
                 type="button"

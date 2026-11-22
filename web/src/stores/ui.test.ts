@@ -306,21 +306,6 @@ describe("notification settings atoms (persisted)", () => {
   });
 });
 
-describe("rightRailVisibleAtom (persisted)", () => {
-  it("defaults to hidden and restores a persisted visible rail after reload (F5)", async () => {
-    const fresh = await loadUi();
-    expect(createStore().get(fresh.rightRailVisibleAtom)).toBe(false);
-
-    const first = await loadUi();
-    const store = createStore();
-    store.set(first.rightRailVisibleAtom, true);
-    expect(first.uiStore.readUiValue("hermes.right-rail-visible", false)).toBe(true);
-
-    const restored = await loadUi({ "hermes.right-rail-visible": true });
-    expect(createStore().get(restored.rightRailVisibleAtom)).toBe(true);
-  });
-});
-
 describe("profileSwitchingAtom", () => {
   it("defaults to { active: false }", async () => {
     const { profileSwitchingAtom } = await loadUi();

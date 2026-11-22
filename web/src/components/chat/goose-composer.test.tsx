@@ -1,3 +1,4 @@
+import { writeWorkspacePath } from "@/lib/workspaces";
 import ReactDOMServer from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import type { ReactElement } from "react";
@@ -87,6 +88,25 @@ describe("GooseComposer workspace picker", () => {
     const html = renderComposer(<GooseComposer initial="恢复的草稿" />);
 
     expect(html).toContain("恢复的草稿");
+  });
+
+  it("shows an existing session's directory without an editable default or clear button", () => {
+    const html = renderComposer(<GooseComposer sessionWorkspacePath="/actual/project-A" />);
+    expect(html).toContain("/actual/project-A");
+    expect(html).not.toContain("不指定默认工作区");
+    expect(html).not.toContain("选择工作区");
+  });
+
+  it("ignores the new-chat default in an existing unbound session", () => {
+    writeWorkspacePath("/some-other-session");
+    try {
+      const html = renderComposer(<GooseComposer sessionWorkspacePath="" />);
+      expect(html).toContain("未设置工作区");
+      expect(html).not.toContain("some-other-session");
+      expect(renderComposer(<GooseComposer />)).toContain("some-other-session");
+    } finally {
+      writeWorkspacePath("");
+    }
   });
 
   it("renders a clear workspace action when a workspace is selected", () => {

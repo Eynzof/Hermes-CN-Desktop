@@ -1463,7 +1463,7 @@
   min-width: 0;
 }
 
-.toolButton:hover:not(:disabled),
+button.toolButton:hover:not(:disabled),
 .toolButton[data-active="true"] {
   background: var(--h-bg-chip);
   color: var(--h-text);
@@ -1473,6 +1473,15 @@
   cursor: not-allowed;
   color: var(--h-text-3);
   opacity: 0.55;
+}
+
+.sessionWorkspace {
+  composes: toolButton;
+  cursor: default;
+}
+
+.sessionWorkspace > span {
+  flex-shrink: 1;
 }
 
 .workspaceClearButton {
