@@ -1,8 +1,8 @@
 import { stoppingTurnsAtom } from "@/stores/stopping-turn";
-import { isGatewaySessionAttached, resolveGatewaySessionId } from "@/lib/session-map";
+import { isGatewaySessionAttached, resolveGatewaySessionId, resolvePersistentSessionId } from "@/lib/session-map";
 import { useEffect, useMemo, useCallback, useRef, useState, type CSSProperties } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { Bot, Check, Copy, PanelRight } from "lucide-react";
 import {
   activeSessionIdAtom,
@@ -11,7 +11,6 @@ import {
   conversationFontSizeVars,
   conversationWidthMaxWidth,
   conversationWidthModeAtom,
-  rightRailVisibleAtom,
   sessionTipRedirectAtom,
 } from "@/stores/ui";
 import { pickTipRedirect } from "@/lib/session-tip-redirect";
@@ -60,11 +59,6 @@ import {
 } from "@/lib/session-ui-state";
 import { isRemoteConnection, readFileDataUrl, readImageBytesFromPath, uploadAttachmentFile } from "@/lib/transport";
 import { voiceAutoTtsFromConfig } from "@/lib/voice";
-import {
-  rememberSessionWorkspace,
-  rememberWorkspaceProject,
-  resolveSessionWorkspace,
-} from "@/lib/workspaces";
 import { TopBar, TopBarActionButton, TopBarActions } from "@/components/top-bar/top-bar";
 import { GooseComposer } from "@/components/chat/goose-composer";
 import { QueuePanel } from "@/components/composer/queue-panel";
@@ -84,7 +78,8 @@ import { MessageTimeline } from "@/components/chat/message-timeline";
 import { StallNotice } from "@/components/chat/stall-notice";
 import { SubagentPanel, useSessionCliDelegations, useSessionSubagents } from "@/components/chat/subagent-panel";
 import { PreviewRail } from "@/components/chat/preview-rail/preview-rail";
-import { PREVIEW_PANEL_QUERY_KEY } from "@/lib/preview-rail";
+import { rememberSessionWorkspace } from "@/lib/workspaces";
+import { useSessionPreviewPanel } from "@/hooks/use-session-preview-panel";
 import { activeCliDelegationCount, clearFinishedCliDelegationsAtom } from "@/stores/cli-delegations";
 import { activeSubagentCount, clearFinishedSubagentsAtom } from "@/stores/subagents";
 import { ConversationWidthControl } from "@/components/chat/conversation-width-control";
@@ -114,8 +109,6 @@ export function DetailRoute() {
   const [conversationWidthMode, setConversationWidthMode] = useAtom(conversationWidthModeAtom);
   const conversationFontSizeMode = useAtomValue(conversationFontSizeAtom);
   const assistantDisplayName = useAtomValue(assistantDisplayNameAtom);
-  const [rightRailVisible, setRightRailVisible] = useAtom(rightRailVisibleAtom);
-  const [searchParams] = useSearchParams();
   const taskId = activeSessionId ?? urlTaskId;
   const turnStats = useSessionTurnStats(taskId);
 
@@ -140,6 +133,7 @@ export function DetailRoute() {
   const { data: modelOptionsCache } = useModelOptions();
   const skillsQuery = useSkills();
   const activeProfile = useActiveProfileName();
+  const preview = useSessionPreviewPanel(activeProfile, resolvePersistentSessionId(urlTaskId));
   const enabledSkills = useMemo(
     () => (skillsQuery.data ?? []).filter((skill) => skill.enabled),
     [skillsQuery.data],
@@ -215,13 +209,14 @@ export function DetailRoute() {
   );
   const copyableSessionId = sessionData?.id ?? sessionSummary?.id ?? restSessionId ?? taskId ?? "";
 
-  // Workspace bound to *this* session (#216): prefer the backend's stored cwd
-  // (source of truth), then the client-side session→workspace map. Empty string
-  // lets the composer fall back to its own default (last-used global workspace).
-  const sessionWorkspace = useMemo(
-    () => resolveSessionWorkspace(sessionData?.cwd ?? sessionSummary?.cwd, [restSessionId, taskId]),
-    [sessionData?.cwd, sessionSummary?.cwd, restSessionId, taskId],
-  );
+  // Only Core can establish the directory used by this conversation's tools.
+  const storedSession = sessionData ?? sessionSummary;
+  const sessionWorkspace = storedSession?.cwd?.trim() || "";
+  const storedSessionId = storedSession?.id;
+  useEffect(() => {
+    // The Projects view indexes sessions by their confirmed workspace.
+    if (storedSessionId && sessionWorkspace) rememberSessionWorkspace(storedSessionId, sessionWorkspace);
+  }, [storedSessionId, sessionWorkspace]);
   const composerDraftKey = useMemo(
     () => composerDraftStorageKey({
       kind: "session",
@@ -246,32 +241,16 @@ export function DetailRoute() {
     if (urlTaskId && urlTaskId !== activeSessionId) setActiveId(urlTaskId);
   }, [urlTaskId, activeSessionId, setActiveId]);
 
-  // ⌘B / Ctrl+B toggles the rich-preview right rail (issue #233). A ref holds
-  // the latest visibility so the listener stays attached once.
-  const railVisibleRef = useRef(rightRailVisible);
-  railVisibleRef.current = rightRailVisible;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "b") {
         event.preventDefault();
-        setRightRailVisible(!railVisibleRef.current);
+        preview.toggle();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [setRightRailVisible]);
-
-  // Deep link: arriving with ?panel=… opens the rail to that tab. Runs once so
-  // a later manual close isn't fought by this effect.
-  const didAutoOpenRail = useRef(false);
-  useEffect(() => {
-    if (didAutoOpenRail.current) return;
-    didAutoOpenRail.current = true;
-    if (searchParams.has(PREVIEW_PANEL_QUERY_KEY) && !railVisibleRef.current) {
-      setRightRailVisible(true);
-    }
-  }, [searchParams, setRightRailVisible]);
-
+  }, [preview.toggle]);
 
   // Reset the user-selected model whenever the route changes to a different
   // session — otherwise the composer chip would carry over the previous
@@ -423,12 +402,6 @@ export function DetailRoute() {
   ) => {
     if (!taskId) return;
     const gatewaySessionId = await ensureGatewaySession();
-    if (payload.workspacePath) {
-      rememberWorkspaceProject(payload.workspacePath);
-      rememberSessionWorkspace(taskId, payload.workspacePath);
-      rememberSessionWorkspace(gatewaySessionId, payload.workspacePath);
-      rememberSessionWorkspace(restSessionId, payload.workspacePath);
-    }
     // A `/skill <name>` invocation dispatches to the backend skill registry; the
     // returned payload becomes the transport text while the composer still shows
     // the literal command. Mirrors the new-task path in use-create-and-send-session.
@@ -444,7 +417,7 @@ export function DetailRoute() {
         transportText = dispatched.message;
       }
     }
-    const prepared = await prepareComposerPrompt(gatewaySessionId, payload, {
+    const prepared = await prepareComposerPrompt(gatewaySessionId, { ...payload, workspacePath: sessionWorkspace || undefined }, {
       attachImage,
       attachImageBytes,
       attachFile,
@@ -460,7 +433,7 @@ export function DetailRoute() {
       displayText: prepared.displayText,
       displayImages: prepared.displayImages,
     });
-  }, [attachFile, attachImage, attachImageBytes, detectDroppedPath, dispatchCommand, ensureGatewaySession, restSessionId, sendPrompt, taskId]);
+  }, [attachFile, attachImage, attachImageBytes, detectDroppedPath, dispatchCommand, ensureGatewaySession, sessionWorkspace, sendPrompt, taskId]);
 
   const pendingClarification = runtime.pendingClarifications?.[0];
   const removeClarification = useSetAtom(removeClarificationAtom);
@@ -744,11 +717,11 @@ export function DetailRoute() {
               ) : null}
             </TopBarActionButton>
             <TopBarActionButton
-              onClick={() => setRightRailVisible(!rightRailVisible)}
-              data-active={rightRailVisible ? "true" : undefined}
+              onClick={preview.toggle}
+              data-active={preview.panel ? "true" : undefined}
               title="预览面板（⌘B）"
               aria-label="预览面板"
-              aria-pressed={rightRailVisible}
+              aria-pressed={Boolean(preview.panel)}
             >
               <PanelRight size={12} aria-hidden="true" />
               <span>预览</span>
@@ -799,7 +772,7 @@ export function DetailRoute() {
             <GooseComposer
               key={`${taskId}:${composerDraftKey ?? "draft"}`}
               flushBottom
-              initialWorkspacePath={sessionWorkspace}
+              sessionWorkspacePath={sessionWorkspace}
               initial={composerInitial}
               initialNonce={composerInitialNonce}
               onDraftChange={onComposerDraftChange}
@@ -846,11 +819,13 @@ export function DetailRoute() {
             />
           </div>
         </div>
-        {rightRailVisible && taskId ? (
+        {preview.panel && taskId ? (
           <PreviewRail
             sessionId={taskId}
             workspaceRoot={sessionWorkspace}
-            onClose={() => setRightRailVisible(false)}
+            active={preview.panel}
+            onSelect={preview.select}
+            onClose={() => preview.select(null)}
           />
         ) : null}
         {subagentPanelOpen ? (

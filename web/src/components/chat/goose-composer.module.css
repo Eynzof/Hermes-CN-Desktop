@@ -1484,7 +1484,7 @@
   min-width: 0;
 }
 
-.toolButton:hover:not(:disabled),
+button.toolButton:hover:not(:disabled),
 .toolButton[data-active="true"] {
   background: var(--h-bg-chip);
   color: var(--h-text);
@@ -1494,6 +1494,11 @@
   cursor: not-allowed;
   color: var(--h-text-3);
   opacity: 0.55;
+}
+
+.sessionWorkspace {
+  composes: toolButton;
+  cursor: default;
 }
 
 .workspaceClearButton {
@@ -1546,6 +1551,10 @@
   opacity: 0.76;
   font-size: 11.5px;
   line-height: 1.4;
+}
+
+.sessionWorkspace > span {
+  flex-shrink: 1;
 }
 
 .toolIcon {
@@ -1806,13 +1815,18 @@
 }
 
 @container hermes-composer (max-width: 620px) {
-  .toolButton,
+  .sessionWorkspace {
+    max-width: min(10em, 28%);
+    padding: 0 4px;
+  }
+
+  .toolButton:not(.sessionWorkspace),
   .leftTools > button[aria-haspopup="menu"] {
     width: var(--composer-tool-height);
     padding: 0;
   }
 
-  .toolButton span,
+  .toolButton:not(.sessionWorkspace) span,
   .leftTools > button[aria-haspopup="menu"] span {
     display: none;
   }
@@ -1826,11 +1840,13 @@
   }
 
   .leftTools > button[data-selected-workspace] > span,
-  .leftTools > button[data-selected-workspace] > .workspaceFullName {
+  .leftTools > button[data-selected-workspace] > .workspaceFullName,
+  .sessionWorkspace > .workspaceFullName {
     display: none;
   }
 
-  .leftTools > button[data-selected-workspace] > .workspaceCompactName {
+  .leftTools > button[data-selected-workspace] > .workspaceCompactName,
+  .sessionWorkspace > .workspaceCompactName {
     display: inline;
   }
 }
@@ -1843,6 +1859,21 @@
   .leftTools:has([data-selected-workspace]) {
     flex-wrap: wrap;
     overflow: visible;
+  }
+}
+
+@container hermes-composer (max-width: 420px) {
+  .toolbar:has(.sessionWorkspace) {
+    position: relative;
+    padding-top: calc(var(--composer-tool-height) + 4px);
+  }
+
+  .sessionWorkspace {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: max-content;
+    max-width: 100%;
   }
 }
 
