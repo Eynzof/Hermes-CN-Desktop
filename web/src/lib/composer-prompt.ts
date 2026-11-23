@@ -108,6 +108,7 @@ function desktopAttachmentLabel(ref: string): string | null {
   const path = contextRefPath(ref);
   if (
     !path.startsWith(DESKTOP_ATTACHMENT_DIR) &&
+    !path.startsWith(".hermes/attachments/") &&
     !path.includes(`/${DESKTOP_ATTACHMENT_DIR}`) &&
     !isAbsoluteProfileAttachment(path)
   ) {
@@ -277,6 +278,12 @@ export async function prepareComposerPrompt(
   },
   options: {
     transportText?: string;
+    // On a manual resend validate this attempt's staged paths before reading the original files again.
+    previousPaths?: ReadonlyMap<string, string>;
+    beforeAttachment?(): void;
+    stagedFiles?: ReadonlyMap<string, FileAttachResult>;
+    onFileStaged?(id: string, result: FileAttachResult): void;
+    detachImage?(sessionId: string, path: string): Promise<unknown>;
   } = {},
 ): Promise<{
   promptText: string;
@@ -300,8 +307,10 @@ export async function prepareComposerPrompt(
 
   for (const attachment of payload.attachments) {
     try {
+      options.beforeAttachment?.();
       let path = attachment.uploadedPath || attachment.path || "";
       let uploadedName = attachment.uploadedName;
+      const previousPath = options.previousPaths?.get(attachment.id);
 
       const looksLikeImage =
         attachment.kind === "image" ||
@@ -315,14 +324,25 @@ export async function prepareComposerPrompt(
       // fork-only REST /api/upload endpoint, which Core drops/restores across
       // upstream syncs — matching the official desktop's image-attach path.
       if (looksLikeImage) {
-        let attached: ImageAttachResult;
+        let attached: ImageAttachResult | undefined;
+        if (previousPath && options.detachImage) {
+          await options.detachImage(sessionId, previousPath);
+          try {
+            options.beforeAttachment?.();
+            attached = await helpers.attachImage(sessionId, previousPath);
+            if (attached.attached === false) throw new Error(attached.text || "图片附件未能添加");
+          } catch (error) {
+            if (!/image not found/i.test(messageFromError(error))) throw error;
+            attached = undefined;
+          }
+        }
         // Send bytes when there's no gateway-readable path (an in-browser File,
         // e.g. a pasted screenshot) OR when remote (the gateway can't read this
         // machine's paths). Otherwise pass the path. This mirrors the official
         // desktop's `remote ? attach_bytes : attach{path}`, extended to also
         // cover our pathless pasted Files.
         const useBytes = !path || !!helpers.remote;
-        if (useBytes) {
+        if (!attached && useBytes) {
           if (!helpers.attachImageBytes) {
             throw new Error("当前环境不支持上传这个图片附件");
           }
@@ -349,6 +369,7 @@ export async function prepareComposerPrompt(
             throw new Error("无法读取图片数据");
           }
           helpers.onAttachmentUpdate?.(attachment.id, { status: "processing", progress: 100 });
+          options.beforeAttachment?.();
           attached = await helpers.attachImageBytes(sessionId, contentBase64, filename);
           if (attached.attached === false) {
             throw new Error(attached.text || "图片附件未能添加");
@@ -362,7 +383,7 @@ export async function prepareComposerPrompt(
             path: attached.path,
             mimeType: attachment.mimeType,
           });
-        } else {
+        } else if (!attached) {
           if (!path) {
             throw new Error("附件缺少可读取路径");
           }
@@ -373,6 +394,7 @@ export async function prepareComposerPrompt(
           }
         }
 
+        if (attached.path) helpers.onAttachmentUpdate?.(attachment.id, { uploadedPath: attached.path });
         if (attached.text?.trim()) {
           // Core deliberately renames byte uploads to a collision-safe storage
           // filename. Keep the user-facing source name in the persisted UI
@@ -415,18 +437,29 @@ export async function prepareComposerPrompt(
           error: undefined,
         });
         const name = attachment.name || uploadedName || fileNameFromPath(path);
-        const dataUrl = attachment.file
-          ? await readFileAsDataUrl(attachment.file)
-          : helpers.remote && path && helpers.readFileDataUrl
-            ? await helpers.readFileDataUrl(path)
-            : undefined;
-        if (!path && !dataUrl) {
-          throw new Error("无法读取文件数据");
+        let attached: FileAttachResult | undefined;
+        const saved = options.stagedFiles?.get(attachment.id);
+        if (saved?.path) {
+          // file.attach may copy even a valid staged path. Verify the original file without copying it.
+          const existing = await helpers.detectDroppedPath(sessionId, saved.path);
+          if (existing.matched && !existing.is_image) attached = saved;
         }
-        const attached = await helpers.attachFile(sessionId, path || undefined, dataUrl || undefined, name);
+        if (!attached) {
+          const dataUrl = attachment.file
+            ? await readFileAsDataUrl(attachment.file)
+            : helpers.remote && path && helpers.readFileDataUrl
+              ? await helpers.readFileDataUrl(path)
+              : undefined;
+          if (!path && !dataUrl) {
+            throw new Error("无法读取文件数据");
+          }
+          options.beforeAttachment?.();
+          attached = await helpers.attachFile(sessionId, path || undefined, dataUrl || undefined, name);
+        }
         if (attached.attached === false) {
           throw new Error(attached.ref_text || "文件附件未能添加");
         }
+        options.onFileStaged?.(attachment.id, attached);
         const refText = attached.ref_text || (attached.ref_path ? `@file:${attached.ref_path}` : "");
         if (refText) {
           parts.push(refText);

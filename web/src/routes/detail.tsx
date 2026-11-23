@@ -80,6 +80,7 @@ import type {
   ComposerSubmitPayload,
 } from "@/components/chat/composer-types";
 import { MessageTimeline } from "@/components/chat/message-timeline";
+import { firstPromptNoticesAtom, firstPromptNoticeKey } from "@/stores/first-prompt-recovery";
 import { StallNotice } from "@/components/chat/stall-notice";
 import { SubagentPanel, useSessionCliDelegations, useSessionSubagents } from "@/components/chat/subagent-panel";
 import { PreviewRail } from "@/components/chat/preview-rail/preview-rail";
@@ -163,6 +164,10 @@ export function DetailRoute() {
     runtimeIsBusy,
     isLiveSession,
   } = useSessionResolution(taskId);
+  const firstPromptNotices = useAtomValue(firstPromptNoticesAtom);
+  const firstPromptNotice = [runtimeSessionId, activeMappedGatewaySessionId, taskId]
+    .map((id) => id && firstPromptNotices[firstPromptNoticeKey(activeProfile, id)])
+    .find((entry) => !!entry) || undefined;
   const [sessionUsage, setSessionUsage] = useSessionUsagePolling({
     gatewaySessionId: usageGatewaySessionId,
     restSessionId,
@@ -206,6 +211,16 @@ export function DetailRoute() {
   const { data: session } = useSession(restSessionId);
   const messagesQuery = useSessionMessages(restSessionId);
   const { data: messagesData, isLoading } = messagesQuery;
+  const refreshFirstPrompt = firstPromptNotice?.refreshAfterTurn;
+  useEffect(() => {
+    if (!refreshFirstPrompt || runtime?.streamStatus !== "complete") return;
+    // Some Cores flush history just after message.complete. Read it again without replaying the prompt.
+    const timers = [300, 1500, 4000].map((delay) => window.setTimeout(() => { void refreshFirstPrompt(); }, delay));
+    return () => timers.forEach(window.clearTimeout);
+  }, [refreshFirstPrompt, runtime?.streamStatus]);
+  useEffect(() => {
+    if (firstPromptNotice && restSessionId && messagesData) firstPromptNotice.observeHistory(restSessionId, messagesData);
+  }, [firstPromptNotice, restSessionId, messagesData]);
   const { data: sessionsData } = useSessions();
   const sessionData = session;
   const sessionSummary = sessionsData?.sessions.find(
@@ -228,13 +243,18 @@ export function DetailRoute() {
     }),
     [activeProfile, restSessionId, taskId],
   );
+  const routeDraftKey = useMemo(
+    () => composerDraftStorageKey({ kind: "session", sessionId: taskId, profile: activeProfile }),
+    [activeProfile, taskId],
+  );
   const storedComposerDraft = useMemo(
-    () => readComposerDraftByKey(composerDraftKey),
-    [composerDraftKey],
+    () => readComposerDraftByKey(routeDraftKey) || readComposerDraftByKey(composerDraftKey),
+    [routeDraftKey, composerDraftKey],
   );
   const onComposerDraftChange = useCallback((text: string) => {
     writeComposerDraftByKey(composerDraftKey, text);
-  }, [composerDraftKey]);
+    if (routeDraftKey !== composerDraftKey) writeComposerDraftByKey(routeDraftKey, "");
+  }, [composerDraftKey, routeDraftKey]);
 
   // Sync URL → atom on mount and whenever URL changes (browser back/forward
   // or a deep-link entry). Sidebar / history clicks already update the atom
@@ -753,6 +773,7 @@ export function DetailRoute() {
           <MessageTimeline
             key={taskId}
             messages={chatMessages}
+            firstPromptNotice={firstPromptNotice}
             loading={isLoading && runtime.messages.length === 0}
             statusMessage={timelineStatus}
             pendingApproval={
@@ -779,7 +800,7 @@ export function DetailRoute() {
               onDelete={onQueueDelete}
             />
             <GooseComposer
-              key={`${taskId}:${composerDraftKey ?? "draft"}`}
+              key={routeDraftKey ?? taskId}
               flushBottom
               initialWorkspacePath={sessionWorkspace}
               initial={composerInitial}

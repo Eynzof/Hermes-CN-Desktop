@@ -214,7 +214,7 @@ export function PanelComposer() {
         draftRef.current = null;
         void closeSession(draft.id).catch(() => {});
       }
-      await createAndSendSession(payload, controls, options);
+      await createAndSendSession(payload, controls, { ...options, defaultModel: contextSelection });
       forgetComposerDraftByKey(newTaskDraftKey);
     } catch (err) {
       console.error("Failed to create session:", err);
@@ -225,6 +225,7 @@ export function PanelComposer() {
   }, [
     sending,
     createAndSendSession,
+    contextSelection,
     adoptCreatedSession,
     closeSession,
     newTaskDraftKey,

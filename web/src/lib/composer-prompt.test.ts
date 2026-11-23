@@ -20,6 +20,22 @@ class FakeFileReader {
 describe("composer prompt preparation", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it.each([true, false])("重发时检查旧文件引用，存在时复用，失效时从原文件重传 (%s)", async (exists) => {
+    vi.stubGlobal("FileReader", FakeFileReader);
+    const file = new File(["keep these bytes"], "original.txt", { type: "text/plain" });
+    const staged = { attached: true, path: "/profile/attachments/original.txt", ref_text: "@file:original.txt" };
+    const attachFile = vi.fn().mockResolvedValue({ ...staged, ref_text: "@file:restaged.txt" });
+    const detectDroppedPath = vi.fn().mockResolvedValue({ matched: exists, is_image: false });
+    const result = await prepareComposerPrompt("s1", {
+      text: "原消息", attachments: [{ id: "f", source: "browser", kind: "file", name: file.name, file, status: "ready" }],
+    }, { uploadFile: vi.fn(), attachImage: vi.fn(), attachFile, detectDroppedPath },
+    { stagedFiles: new Map([["f", staged]]) });
+    expect(detectDroppedPath).toHaveBeenCalledWith("s1", staged.path);
+    expect(attachFile).toHaveBeenCalledTimes(exists ? 0 : 1);
+    if (!exists) expect(attachFile.mock.calls[0][2]).toContain(Buffer.from("keep these bytes").toString("base64"));
+    expect(result.promptText).toBe((exists ? "@file:original.txt" : "@file:restaged.txt") + "\n\n原消息");
+  });
+
   it("attaches an in-browser image File via image.attach_bytes, never REST upload", async () => {
     vi.stubGlobal("FileReader", FakeFileReader);
     const bytes = new Uint8Array([1, 2, 3, 4]);
@@ -340,6 +356,11 @@ describe("composer prompt preparation", () => {
     ].join("\n");
 
     expect(stripHermesUiWorkspaceContext(storedPrompt)).toBe("总结这个 PDF\n\n附件：report.pdf");
+  });
+
+  it("renders workspace-staged files with the same label as their original draft", () => {
+    expect(stripHermesUiWorkspaceContext("@file:.hermes/attachments/report.txt\n\n请读 @file:src/main.ts"))
+      .toBe("请读 @file:src/main.ts\n\n附件：report.txt");
   });
 
   it("recognizes Core profile-home attachments without hiding inline workspace refs", () => {

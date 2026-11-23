@@ -24,7 +24,7 @@ import {
 } from "@hermes/protocol";
 import { messagesResponseToHermesUIMessages } from "@/components/chat/message-adapter";
 import { CN_BACKEND_PROVIDER_SLUGS } from "@/lib/cn-provider-slugs";
-import { getGatewayClient } from "@/lib/gateway-client";
+import { getGatewayClient, type GatewayDispatchObserver } from "@/lib/gateway-client";
 import {
   isDefinitiveMissingSessionError,
   reattachAfterReconnect,
@@ -432,17 +432,17 @@ export function useGateway() {
   }, [ensureSubscribed, gwSessionId, queryClient, setGwSessionId]);
 
   const beginPrompt = useCallback(
-    (sessionId: string, text: string, now?: number, images?: ImageEntry[]) => {
+    (sessionId: string, text: string, now?: number, images?: ImageEntry[], retry?: boolean) => {
       ensureSubscribed();
       ensureChatSession(sessionId);
-      startPrompt({ sessionId, text, now, images });
+      startPrompt({ sessionId, text, now, images, retry });
     },
     [ensureChatSession, ensureSubscribed, startPrompt],
   );
 
   const failPrompt = useCallback(
-    (sessionId: string, error: unknown) => {
-      setSessionError({ sessionId, message: errorMessageFromUnknown(error) });
+    (sessionId: string, error: unknown, since?: number) => {
+      setSessionError({ sessionId, message: errorMessageFromUnknown(error), since });
     },
     [setSessionError],
   );
@@ -479,6 +479,7 @@ export function useGateway() {
         images?: string[];
         displayImages?: ImageEntry[];
         skipOptimisticStart?: boolean;
+        dispatch?: GatewayDispatchObserver;
       },
     ) => {
       ensureSubscribed();
@@ -499,9 +500,9 @@ export function useGateway() {
         });
 
         try {
-          await getGatewayClient().request("prompt.submit", params);
+          await getGatewayClient().request("prompt.submit", params, options?.dispatch ? { dispatch: options.dispatch } : undefined);
         } catch (err) {
-          if (isSessionBusyError(err)) {
+          if (!options?.dispatch && isSessionBusyError(err)) {
             await getGatewayClient().request(
               "session.interrupt",
               { session_id: sessionId },
@@ -519,7 +520,7 @@ export function useGateway() {
         // turn's database write, so it must not delay composer cleanup.
         void rememberPersistentSessionKey(sessionId);
       } catch (error) {
-        setSessionError({ sessionId, message: errorMessage(error) });
+        if (!options?.dispatch) setSessionError({ sessionId, message: errorMessage(error) });
         throw error;
       }
     },

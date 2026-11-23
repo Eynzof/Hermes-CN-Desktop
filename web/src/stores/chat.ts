@@ -83,6 +83,8 @@ export interface PendingClarification {
 export type StreamStatus = "idle" | "connecting" | "streaming" | "complete" | "error";
 
 export interface ChatSessionRuntime {
+  /** Counts distinct locally submitted turns even after their optimistic rows have drained. */
+  localPromptCount?: number;
   messages: HermesUIMessage[];
   streamStatus: StreamStatus;
   pendingApprovals: PendingApproval[];
@@ -1213,7 +1215,7 @@ export const recoverCompletedTurnFromStoredMessagesAtom = atom(
 
 export const startPromptAtom = atom(
   null,
-  (_get, set, params: { sessionId: string; text: string; images?: ImageEntry[]; now?: number; historyBoundaryId?: string | null }) => {
+  (_get, set, params: { sessionId: string; text: string; retry?: boolean; images?: ImageEntry[]; now?: number; historyBoundaryId?: string | null }) => {
     const now = params.now ?? Date.now();
     const assistantId = assistantClientId(now);
     const userParts: HermesMessagePart[] = [];
@@ -1227,8 +1229,11 @@ export const startPromptAtom = atom(
       updateSessionRuntime(state, params.sessionId, (runtime) => ({
         ...resetStream(runtime, now),
         interrupted: undefined,
+        localPromptCount: (runtime.localPromptCount ?? 0) + (params.retry ? 0 : 1),
         messages: [
-          ...runtime.messages,
+          ...(params.retry
+            ? runtime.messages.filter((message) => message.id !== userClientId(now) && message.id !== assistantId)
+            : runtime.messages),
           {
             id: userClientId(now),
             sessionId: params.sessionId,
@@ -1381,10 +1386,11 @@ export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent) 
 
 export const setSessionErrorAtom = atom(
   null,
-  (_get, set, params: { sessionId: string; message: string }) => {
+  (_get, set, params: { sessionId: string; message: string; since?: number }) => {
     const now = Date.now();
     set(chatRuntimeBySessionAtom, (state) =>
       updateSessionRuntime(state, params.sessionId, (runtime) => {
+        if (params.since !== undefined && runtime.activeAssistantId !== assistantClientId(params.since)) return runtime;
         const erroredActive = runtime.activeAssistantId
           ? updateMessage(runtime, runtime.activeAssistantId, (message) => ({
               ...message,
