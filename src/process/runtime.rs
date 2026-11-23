@@ -1838,8 +1838,13 @@ async fn smoke_check_runtime(executable_path: &Path) -> Result<(), String> {
                 tokio::time::sleep(Duration::from_millis(50 * u64::from(attempt))).await;
             }
             Err(e) => {
+                let hint = if cfg!(windows) {
+                    windows_smoke_policy_hint(e.raw_os_error())
+                } else {
+                    ""
+                };
                 return Err(format!(
-                    "Smoke check spawn failed for {} (exists={}, file_size={}, cwd={}, workdir={}): {}",
+                    "{hint}Smoke check spawn failed for {} (exists={}, file_size={}, cwd={}, workdir={}): {}",
                     executable_display,
                     executable_path.is_file(),
                     size,
@@ -1852,6 +1857,13 @@ async fn smoke_check_runtime(executable_path: &Path) -> Result<(), String> {
     };
 
     wait_for_smoke_child(child, smoke_timeout()).await
+}
+
+fn windows_smoke_policy_hint(code: Option<i32>) -> &'static str {
+    match code {
+        Some(786 | 1260) => "Windows 软件限制策略已阻止内置内核运行。请将以下文件路径和错误码交给管理员，核对 SRP 或 AppLocker 规则，并按需批准该内核。\n",
+        _ => "",
+    }
 }
 
 /// True when the spawn error is ETXTBSY ("Text file busy"), which can briefly
@@ -3011,6 +3023,16 @@ mod tests {
     use serial_test::serial;
     use std::io::Write;
     use tempfile::TempDir;
+
+    #[test]
+    fn windows_policy_spawn_errors_have_administrator_guidance() {
+        for code in [786, 1260] {
+            assert!(windows_smoke_policy_hint(Some(code)).contains("管理员"));
+        }
+        for code in [None, Some(5), Some(2)] {
+            assert!(windows_smoke_policy_hint(code).is_empty());
+        }
+    }
 
     #[test]
     fn gateway_token_locks_share_the_source_cli_directory() {
