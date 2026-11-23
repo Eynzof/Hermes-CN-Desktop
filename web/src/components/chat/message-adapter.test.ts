@@ -19,6 +19,8 @@ import {
 import { stableTextHash } from "@/lib/ui-store";
 import { createEmptyChatRuntime, reduceGatewayEvent } from "@/stores/chat";
 
+import { createEmptyChatRuntime, reduceGatewayEvent } from "@/stores/chat";
+
 function sessionMessage(overrides: Partial<SessionMessage>): SessionMessage {
   return {
     id: 1,
@@ -105,6 +107,44 @@ describe("protocol schemas", () => {
     expect(legacy.messages).toHaveLength(1);
     expect(canonical.messages).toEqual([]);
     expect(canonical.ui_messages?.[0]?.id).toBe("ui-1");
+  });
+});
+
+describe("tool card results", () => {
+  const args = { path: "out.txt", content: "hello" };
+  const start = { type: "tool.start", session_id: "s1", payload: { tool_id: "c1", name: "write_file", args, context: "out.txt" } } as const;
+
+  it.each([
+    [{ error: "path is required" }, "path is required"],
+    [{ success: false, note: "not a regular file" }, "not a regular file"],
+    [{ status: "error", message: "delivery stopped" }, "delivery stopped"],
+    [{ status: "failed" }, "工具执行失败"],
+    [{ error: null, success: true }, undefined],
+    [{ error: " ", message: "error example" }, undefined],
+    ["output about an error", undefined],
+  ] as const)("keeps live and restored outcomes consistent for %j", (result, expectedError) => {
+    const started = reduceGatewayEvent(createEmptyChatRuntime(1), start, 100);
+    const finished = reduceGatewayEvent(started, {
+      type: "tool.complete", session_id: "s1", payload: { tool_id: "c1", name: "write_file", result },
+    }, 200);
+    const content = typeof result === "string" ? result : JSON.stringify(result);
+    const tool = sessionMessage({ id: 2, role: "tool", tool_name: "write_file", tool_call_id: "c1", content });
+    const [history] = storedMessagesToChatMessages([
+      sessionMessage({ tool_calls: [toolCall("c1", "write_file", args)] }), tool,
+    ]);
+    const [live] = hermesUIMessagesToChatMessages(finished.messages);
+    for (const view of [live, history]) {
+      expect(view.tools?.[0]).toMatchObject({ status: expectedError ? "error" : "done", arguments: args });
+      expect(view.tools?.[0]?.error).toBe(expectedError);
+    }
+    expect(storedMessageToChatMessage(tool)?.tools?.[0]?.error).toBe(expectedError);
+  });
+
+  it("preserves context-only events from older gateways", () => {
+    const runtime = reduceGatewayEvent(createEmptyChatRuntime(1), {
+      ...start, payload: { tool_id: "c1", name: "write_file", context: "legacy path" },
+    }, 100);
+    expect(hermesUIMessagesToChatMessages(runtime.messages)[0].tools?.[0]?.arguments).toEqual({ context: "legacy path" });
   });
 });
 
@@ -1451,4 +1491,50 @@ describe("assistant stats derivation", () => {
       expect(result).toHaveLength(1);
     });
   });
+});
+
+describe("实时工具结果与尚未写全的历史快照", () => {
+  it.each(["done", "error"] as const)("在下一次模型回复前显示同一调用的 %s 状态", (state) => {
+    const stored: HermesUIMessage = {
+      id: "stored-8", role: "assistant", sessionId: "s1", createdAt: 100, status: "complete",
+      parts: [{ type: "tool", toolCallId: "write-2", name: "write_file", state: "running", input: { path: "hello.txt" } }],
+    };
+    const live: HermesUIMessage = {
+      ...stored, id: "live-3", status: "streaming",
+      parts: [{ type: "tool", toolCallId: "write-2", name: "write_file", state, completedAt: 235,
+        output: state === "done" ? "file written" : undefined, errorText: state === "error" ? "missing path" : undefined }],
+    };
+    const merged = mergeHermesUIMessages([stored], [live]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({ id: "stored-8", parts: [{ state, input: { path: "hello.txt" }, completedAt: 235 }] });
+    expect(hermesUIMessagesToChatMessages(merged)[0]?.tools?.[0]).toMatchObject(
+      state === "done" ? { status: state, summary: "file written" } : { status: state, error: "missing path" },
+    );
+  });
+  it.each(["running", "error"] as const)("保留已入库的成功结果，实时状态为 %s", (liveState) => {
+    const saved: HermesUIMessage = {
+      id: "saved", role: "assistant", sessionId: "s1", createdAt: 100, status: "complete",
+      parts: [{ type: "tool", toolCallId: "call", name: "write_file", state: "done", output: "stored bytes" }],
+    };
+    const live: HermesUIMessage = {
+      ...saved, id: "live", status: "complete",
+      parts: [{ type: "tool", toolCallId: "call", name: "write_file", state: liveState, errorText: "old live error" }],
+    };
+    const [message] = mergeHermesUIMessages([saved], [live]);
+    expect(message?.parts[0]).toMatchObject({ state: "done", output: "stored bytes" });
+    expect(hermesUIMessagesToChatMessages([message!])[0]?.tools?.[0]?.error).toBeUndefined();
+  });
+
+  it("同一工具的不同调用各自保留状态", () => {
+    const saved: HermesUIMessage = {
+      id: "saved", role: "assistant", sessionId: "s", createdAt: 100, status: "complete",
+      parts: [{ type: "tool", name: "write_file", toolCallId: "a", state: "running" }],
+    };
+    const live: HermesUIMessage = { ...saved, id: "live", status: "streaming",
+      parts: [{ type: "tool", name: "write_file", toolCallId: "b", state: "done" }] };
+    const merged = hermesUIMessagesToChatMessages(mergeHermesUIMessages([saved], [live]));
+    expect(merged.flatMap((message) => message.tools ?? []).map((tool) => [tool.tool_id, tool.status]))
+      .toEqual([["a", "running"], ["b", "done"]]);
+  });
+
 });

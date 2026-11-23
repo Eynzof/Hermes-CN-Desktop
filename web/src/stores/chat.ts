@@ -1,4 +1,5 @@
 import { stoppingTurnsAtom } from "./stopping-turn";
+import { toolResultError } from "@/lib/tool-result";
 import { atom } from "jotai";
 import { sessionStorageKey } from "@/lib/connection-scope";
 import type {
@@ -425,11 +426,15 @@ function completeToolPart(tool: HermesToolPart, payload: Record<string, any>, no
         ? payload.summary
         : tool.output;
 
+  const errorText = (typeof payload.error === "string" && payload.error.trim())
+    ? payload.error
+    : toolResultError(payload.result);
+
   return {
     ...tool,
-    state: payload.error ? "error" : "done",
+    state: errorText || payload.error === true ? "error" : "done",
     output,
-    errorText: typeof payload.error === "string" ? payload.error : undefined,
+    errorText,
     completedAt,
   };
 }
@@ -895,7 +900,7 @@ function reduceGatewayEventInner(
         toolCallId: String(payload.tool_id ?? `tool-${now}`),
         name: String(payload.name ?? "tool"),
         state: "running",
-        input: typeof payload.context === "string" ? { context: payload.context } : undefined,
+        input: payload.args ?? (typeof payload.context === "string" ? { context: payload.context } : undefined),
         startedAt: now,
       };
       return updateActiveAssistant(
