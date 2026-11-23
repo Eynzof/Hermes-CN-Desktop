@@ -868,6 +868,18 @@ describe("startPromptAtom", () => {
   });
 
 
+  it("keeps the active assistant when a refreshed tool stage already contains its streamed text", () => {
+    const store = createStore();
+    store.set(startPromptAtom, { sessionId: "s1", text: "开始", now: 1000 });
+    store.set(applyGatewayEventAtom, { type: "message.delta", session_id: "s1", payload: { text: "第二步" } });
+    store.set(applyGatewayEventAtom, { type: "tool.start", session_id: "s1", payload: { tool_id: "step2", name: "terminal" } });
+    const active = assistantMessage(store.get(chatRuntimeBySessionAtom).s1);
+    const snapshot: HermesUIMessage = { ...active, id: "stored-2", status: "complete", metadata: { finishReason: "tool_calls" } };
+    store.set(recoverCompletedTurnFromStoredMessagesAtom, { sessionId: "s1", storedMessages: [snapshot] });
+    expect(assistantMessage(store.get(chatRuntimeBySessionAtom).s1)).toEqual(active);
+    expect(store.get(chatRuntimeBySessionAtom).s1.streamStatus).toBe("streaming");
+  });
+
   it("does not recover from stored reasoning/tools when the stored final text is still missing", () => {
     const store = createStore();
 

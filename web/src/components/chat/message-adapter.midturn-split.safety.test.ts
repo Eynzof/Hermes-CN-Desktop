@@ -154,3 +154,46 @@ describe("中间态吞并的安全边界", () => {
     expect(texts).toContain("你好，有什么可以帮你？");
   });
 });
+
+describe("部分历史与实时工具回合的归属", () => {
+  function prompt(id: string, metadata?: HermesUIMessage["metadata"]): HermesUIMessage {
+    return { id, sessionId: SID, role: "user", createdAt: T0, status: "complete", parts: [{ type: "text", text: "相同提问" }], metadata };
+  }
+  function answer(id: string, ids: string[], status: HermesUIMessage["status"], finishReason?: string, turn?: string): HermesUIMessage {
+    return { id, sessionId: SID, role: "assistant", createdAt: T0 + 1, status,
+      parts: ids.map(call => toolPart(call, "read_file", "done")),
+      metadata: { finishReason, gatewayTurnId: turn } };
+  }
+  const merge = (stored: HermesUIMessage[], live: HermesUIMessage[]) =>
+    mergeHermesUIMessages(stored, live).filter(m => m.role === "assistant");
+  it.each([["a"], ["a", "b"]].map(calls => [calls] as const))("保留实时工具状态 %j", calls => {
+    const active = answer("active", ["a", "b"], "streaming");
+    expect(merge([prompt("u"), answer("partial", calls, "complete", "tool_calls")],
+      [prompt("sent", { historyBoundaryId: null }), active])).toEqual([active]);
+  });
+  it.each(["stop", "error", "interrupted"])("接受已确认的终态 %s", reason => {
+    const saved = answer("saved", ["a", "b"], reason === "error" ? "error" : "complete", reason);
+    const result = merge([prompt("u"), saved], [prompt("sent"), answer("active", ["a", "b"], "streaming")]);
+    expect(result.map(m => [m.id, m.status, m.metadata?.finishReason])).toEqual([["saved", saved.status, reason]]);
+  });
+  it.each([["b"], ["b", "a"], ["a-tail"], ["a", "unknown"]].map(calls => [calls] as const))("保留非前缀调用 %j", calls => {
+    const saved = answer("saved", calls, "complete", "tool_calls");
+    expect(merge([prompt("u"), saved], [prompt("sent"), answer("active", ["a", "b"], "streaming")])).toHaveLength(2);
+  });
+  it("同样的提问和工具不能跨越上次历史边界", () => {
+    const saved = answer("saved", ["a"], "complete", "tool_calls");
+    expect(merge([prompt("old"), saved, prompt("new")],
+      [prompt("sent", {historyBoundaryId:"saved"}), answer("active", ["a", "b"], "streaming")])).toHaveLength(2);
+  });
+  it("后台后续回合不能吞并上一轮的工具", () => {
+    const saved = answer("saved", ["a"], "complete", "tool_calls");
+    const previous = answer("previous", ["old"], "complete", "stop");
+    const next = answer("next", ["a", "b"], "streaming");
+    const merged = merge([prompt("u"), saved], [prompt("sent"), previous, next]);
+    expect(merged.map(m => m.id)).toEqual(expect.arrayContaining(["saved", "next"]));
+  });
+  it("已知轮次编号不同时，即使工具编号相同也保留两轮", () => {
+    const saved = answer("saved", ["a"], "complete", "tool_calls", "prior");
+    expect(merge([prompt("u"), saved], [prompt("sent"), answer("live", ["a"], "streaming", undefined, "next")])).toHaveLength(2);
+  });
+});

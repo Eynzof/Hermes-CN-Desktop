@@ -1143,6 +1143,13 @@ function isRecoverableStoredAssistant(
   if (storedAssistant.status !== "complete") return false;
   if (!storedAssistantIsAfterTurn(storedAssistant, turnStartedAt)) return false;
 
+  // Tool-stage snapshots can include all the live text while a call is
+  // still running. Only a terminal reason can recover a tool turn as finished.
+  const reason = storedAssistant.metadata?.finishReason;
+  if (storedAssistant.parts.some(part => part.type === "tool") &&
+      (!reason || reason === "tool_calls" || reason === "function_call")) return false;
+  if (reason === "interrupted" || reason === "error") return false;
+
   const liveText = looseComparableText(textFromParts(withoutProgressParts(liveAssistant.parts)));
   const storedText = looseComparableText(textFromParts(storedAssistant.parts));
   if (liveText && storedText) {

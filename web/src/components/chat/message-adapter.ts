@@ -309,6 +309,7 @@ function legacyMetadata(msg: SessionMessage): HermesMessageMetadata | undefined 
   const metadata: HermesMessageMetadata = {
     persistedId: msg.id,
   };
+  if (typeof msg.turn_id === "string" && msg.turn_id) metadata.gatewayTurnId = msg.turn_id;
   if (typeof msg.finish_reason === "string" && msg.finish_reason) {
     metadata.finishReason = msg.finish_reason;
   }
@@ -951,12 +952,14 @@ function isStaleInterruptedLiveMessage(
 function isReplayDuplicateLiveMessage(
   live: HermesUIMessage,
   storedMessages: HermesUIMessage[],
+  sameTurn: (stored: HermesUIMessage, index: number) => boolean,
 ): boolean {
   if (live.role !== "assistant") return false;
   const liveTools = canonicalToolIdentityComparable(live);
   if (!liveTools) return false;
   const liveText = looseComparableText(canonicalText(live));
-  return storedMessages.some((stored) => {
+  return storedMessages.some((stored, index) => {
+    if (!sameTurn(stored, index)) return false;
     if (stored.role !== "assistant" || stored.status !== "complete") return false;
     const storedTools = canonicalToolIdentityComparable(stored);
     if (!storedTools) return false;
@@ -1151,12 +1154,29 @@ function isSameCanonicalMessage(stored: HermesUIMessage, live: HermesUIMessage):
   return false;
 }
 
-function mergeMatchedMessage(storedMessage: HermesUIMessage, liveMessage: HermesUIMessage): HermesUIMessage {
+// The Core writes a tool-call row before the tool result or the final answer.
+function streamingToolSnapshotSource(stored: HermesUIMessage, live: HermesUIMessage): "live" | "stored" | undefined {
+  if (stored.role !== "assistant" || live.role !== "assistant" || live.status !== "streaming") return;
+  const saved = stored.parts.filter((p): p is HermesToolPart => p.type === "tool");
+  if (!saved.length) return;
+  const active = live.parts.filter((p): p is HermesToolPart => p.type === "tool");
+  if (saved.length > active.length || !saved.every((p, i) =>
+    p.toolCallId && p.toolCallId === active[i]?.toolCallId && p.name === active[i]?.name)) return;
+  const reason = stored.metadata?.finishReason;
+  if (stored.status === "error" || hasInterruptedCompletion(stored, canonicalText(stored)) ||
+      (reason && reason !== "tool_calls" && reason !== "function_call")) {
+    return saved.length === active.length ? "stored" : undefined;
+  }
+  const savedText = looseComparableText(canonicalText(stored));
+  if (looseComparableText(canonicalText(live)).startsWith(savedText)) return "live";
+}
+
+function mergeMatchedMessage(storedMessage: HermesUIMessage, liveMessage: HermesUIMessage, preferStored = false): HermesUIMessage {
   const storedCompletionWins = isCorruptedLiveCompletionSupersededByStored(
     storedMessage,
     liveMessage,
   );
-  const liveWins = !storedCompletionWins && !(
+  const liveWins = !preferStored && !storedCompletionWins && !(
     storedMessage.role === "assistant" &&
     storedMessage.status === "complete" &&
     liveMessage.status === "streaming"
@@ -1241,20 +1261,29 @@ export function mergeHermesUIMessages(
   const merged: HermesUIMessage[] = [];
 
   for (const [storedIndex, storedMessage] of stored.entries()) {
-    const liveIndex = live.findIndex(
-      (liveMessage, index) => {
-        if (usedLiveIndexes.has(index)) return false;
-        if (storedMessage.id === liveMessage.id || hasSamePersistedId(storedMessage, liveMessage)) return true;
-        if (liveMessage.role === "user" && storedTurnByLiveTurn.get(index) !== storedIndex) return false;
-        // Legacy partial snapshots may begin with an assistant. New prompts
-        // with a known boundary must never fall back to cross-turn text matching.
-        const liveTurn = liveTurns[index]!;
-        const hasBoundary = live[liveTurn]?.metadata?.historyBoundaryId !== undefined;
-        if (liveMessage.role === "assistant" && liveTurn >= 0 && (storedTurns[storedIndex]! >= 0 || hasBoundary)
-          && storedTurnByLiveTurn.get(liveTurn) !== storedTurns[storedIndex]) return false;
-        return isSameCanonicalMessage(storedMessage, liveMessage);
-      },
-    );
+    let snapshotSource: "live" | "stored" | undefined;
+    const liveIndex = live.findIndex((liveMessage, index) => {
+      if (usedLiveIndexes.has(index)) return false;
+      const storedId = storedMessage.metadata?.gatewayTurnId;
+      const liveId = liveMessage.metadata?.gatewayTurnId;
+      const bothHaveTurnIds = typeof storedId === "string" && typeof liveId === "string";
+      if (bothHaveTurnIds && storedId !== liveId) return false;
+      const liveTurn = liveTurns[index]!;
+      const storedTurn = storedTurns[storedIndex]!;
+      const mapped = storedTurnByLiveTurn.get(liveTurn);
+      const samePrompt = liveTurn >= 0 && mapped === storedTurn;
+      // A background follow-up can share the previous human prompt. Without
+      // wire turn IDs, only the first assistant after that matched prompt is proven.
+      if (bothHaveTurnIds || (samePrompt && index === liveTurn + 1 && storedIndex === storedTurn + 1)) {
+        snapshotSource = streamingToolSnapshotSource(storedMessage, liveMessage);
+        if (snapshotSource) return true;
+      }
+      if (storedMessage.id === liveMessage.id || hasSamePersistedId(storedMessage, liveMessage)) return true;
+      if (liveMessage.role === "user" && storedTurnByLiveTurn.get(index) !== storedIndex) return false;
+      const hasBoundary = live[liveTurn]?.metadata?.historyBoundaryId !== undefined;
+      if (liveMessage.role === "assistant" && liveTurn >= 0 && (storedTurn >= 0 || hasBoundary) && !samePrompt) return false;
+      return isSameCanonicalMessage(storedMessage, liveMessage);
+    });
 
     if (liveIndex === -1) {
       merged.push(storedMessage);
@@ -1263,13 +1292,19 @@ export function mergeHermesUIMessages(
 
     usedLiveIndexes.add(liveIndex);
     const liveMessage = live[liveIndex]!;
-    merged.push(mergeMatchedMessage(storedMessage, liveMessage));
+    merged.push(snapshotSource === "live" ? liveMessage : mergeMatchedMessage(storedMessage, liveMessage, snapshotSource === "stored"));
   }
 
   live.forEach((liveMessage, index) => {
     if (usedLiveIndexes.has(index)) return;
     if (isStaleInterruptedLiveMessage(liveMessage, stored)) return;
-    if (isReplayDuplicateLiveMessage(liveMessage, stored)) return;
+    if (isReplayDuplicateLiveMessage(liveMessage, stored, (saved, savedIndex) => {
+      const savedId = saved.metadata?.gatewayTurnId;
+      const activeId = liveMessage.metadata?.gatewayTurnId;
+      if (savedId && activeId) return savedId === activeId;
+      const owner = liveTurns[index]!;
+      return owner < 0 || storedTurnByLiveTurn.get(owner) === storedTurns[savedIndex];
+    })) return;
     if (isSupersededByStoredTurn(liveMessage, stored)) return;
     merged.push(liveMessage);
   });
