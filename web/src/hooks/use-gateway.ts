@@ -58,7 +58,6 @@ import {
   markSessionInterruptedAtom,
   markStreamsReconnectingAtom,
   resetChatSessionAtom,
-  resetStreamStateAtom,
   setSessionErrorAtom,
   startPromptAtom,
   terminateAllStreamsAtom,
@@ -264,10 +263,6 @@ function errorMessage(error: unknown): string {
   return humanizeGatewayError(error);
 }
 
-function isSessionBusyError(error: unknown): boolean {
-  return error instanceof Error && error.message.toLowerCase().includes("session busy");
-}
-
 function errorMessageFromUnknown(error: unknown): string {
   return humanizeGatewayError(error);
 }
@@ -320,7 +315,6 @@ export function useGateway() {
   const applyGatewayEvent = useSetAtom(applyGatewayEventAtom);
   const ensureChatSession = useSetAtom(ensureChatSessionAtom);
   const resetChatSession = useSetAtom(resetChatSessionAtom);
-  const resetStreamState = useSetAtom(resetStreamStateAtom);
   const markSessionInterrupted = useSetAtom(markSessionInterruptedAtom);
   const startPromptInStore = useSetAtom(startPromptAtom);
   const activeProfile = useAtomValue(activeProfileAtom);
@@ -499,21 +493,7 @@ export function useGateway() {
           ...(options?.images?.length ? { images: options.images } : {}),
         });
 
-        try {
-          await getGatewayClient().request("prompt.submit", params, options?.dispatch ? { dispatch: options.dispatch } : undefined);
-        } catch (err) {
-          if (!options?.dispatch && isSessionBusyError(err)) {
-            await getGatewayClient().request(
-              "session.interrupt",
-              { session_id: sessionId },
-              { timeoutMs: 10_000 },
-            );
-            resetStreamState(sessionId);
-            await getGatewayClient().request("prompt.submit", params);
-          } else {
-            throw err;
-          }
-        }
+        await getGatewayClient().request("prompt.submit", params, options?.dispatch ? { dispatch: options.dispatch } : undefined);
 
         // `prompt.submit` has already acknowledged the turn. Session-title
         // lookup is only mapping maintenance and may contend with the active
@@ -524,7 +504,7 @@ export function useGateway() {
         throw error;
       }
     },
-    [ensureChatSession, ensureSubscribed, resetStreamState, setSessionError, startPrompt],
+    [ensureChatSession, ensureSubscribed, setSessionError, startPrompt],
   );
 
   const getSessionUsage = useCallback(
