@@ -990,12 +990,11 @@ fn spawn_dashboard(
     prefix_args.extend(api_args);
 
     let mut cmd = Command::new(&program);
-    if let Some(program_dir) = Path::new(&program)
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-    {
-        cmd.current_dir(program_dir);
-    }
+    // Core inherits this directory for conversations without a workspace or terminal.cwd.
+    let home = dirs::home_dir().ok_or_else(|| {
+        AppError::DashboardStartup("Cannot determine the user home directory".to_string())
+    })?;
+    cmd.current_dir(home);
     // User-configured $HERMES_HOME/.env goes in first so every explicit
     // .env(...) below — and the env_remove for HERMES_YOLO_MODE — wins
     // over file contents. Re-read on every respawn so profile switches and
