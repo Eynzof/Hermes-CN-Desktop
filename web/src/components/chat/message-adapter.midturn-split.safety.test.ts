@@ -171,6 +171,17 @@ describe("部分历史与实时工具回合的归属", () => {
     expect(merge([prompt("u"), answer("partial", calls, "complete", "tool_calls")],
       [prompt("sent", { historyBoundaryId: null }), active])).toEqual([active]);
   });
+  it.each([["a"], ["a", "b"]].map(calls => [calls] as const))("实时回合已结束时仍只显示一条回复 %j", calls => {
+    const active = answer("active", ["a", "b"], "complete", "stop");
+    active.parts.push({ type: "text", text: "最终结果" });
+    const partial = answer("partial", calls, "complete", "tool_calls");
+    expect(merge([prompt("u"), partial], [prompt("sent"), active])).toEqual([active]);
+  });
+  it("同一轮的历史已标记中断时采用中断结果", () => {
+    const saved = answer("saved", ["a"], "complete", "interrupted");
+    const active = answer("active", ["a", "b"], "streaming");
+    expect(merge([prompt("u"), saved], [prompt("sent"), active]).map(m=>m.id)).toEqual(["saved"]);
+  });
   it.each(["stop", "error", "interrupted"])("接受已确认的终态 %s", reason => {
     const saved = answer("saved", ["a", "b"], reason === "error" ? "error" : "complete", reason);
     const result = merge([prompt("u"), saved], [prompt("sent"), answer("active", ["a", "b"], "streaming")]);

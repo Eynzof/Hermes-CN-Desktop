@@ -1155,8 +1155,9 @@ function isSameCanonicalMessage(stored: HermesUIMessage, live: HermesUIMessage):
 }
 
 // The Core writes a tool-call row before the tool result or the final answer.
-function streamingToolSnapshotSource(stored: HermesUIMessage, live: HermesUIMessage): "live" | "stored" | undefined {
-  if (stored.role !== "assistant" || live.role !== "assistant" || live.status !== "streaming") return;
+function toolSnapshotSource(stored: HermesUIMessage, live: HermesUIMessage): "live" | "stored" | undefined {
+  if (stored.role !== "assistant" || live.role !== "assistant") return;
+  if (live.status !== "streaming" && live.status !== "complete") return;
   const saved = stored.parts.filter((p): p is HermesToolPart => p.type === "tool");
   if (!saved.length) return;
   const active = live.parts.filter((p): p is HermesToolPart => p.type === "tool");
@@ -1165,8 +1166,12 @@ function streamingToolSnapshotSource(stored: HermesUIMessage, live: HermesUIMess
   const reason = stored.metadata?.finishReason;
   if (stored.status === "error" || hasInterruptedCompletion(stored, canonicalText(stored)) ||
       (reason && reason !== "tool_calls" && reason !== "function_call")) {
-    return saved.length === active.length ? "stored" : undefined;
+    return live.status === "streaming" ? "stored" : undefined;
   }
+  // Completion can reach the window before the next history fetch. A cached
+  // tool-stage page must not reappear beside that completed gateway reply.
+  if (live.status === "complete" && reason !== "tool_calls" && reason !== "function_call" &&
+      !saved.some(part => part.state === "running")) return;
   const savedText = looseComparableText(canonicalText(stored));
   if (looseComparableText(canonicalText(live)).startsWith(savedText)) return "live";
 }
@@ -1275,7 +1280,7 @@ export function mergeHermesUIMessages(
       // A background follow-up can share the previous human prompt. Without
       // wire turn IDs, only the first assistant after that matched prompt is proven.
       if (bothHaveTurnIds || (samePrompt && index === liveTurn + 1 && storedIndex === storedTurn + 1)) {
-        snapshotSource = streamingToolSnapshotSource(storedMessage, liveMessage);
+        snapshotSource = toolSnapshotSource(storedMessage, liveMessage);
         if (snapshotSource) return true;
       }
       if (storedMessage.id === liveMessage.id || hasSamePersistedId(storedMessage, liveMessage)) return true;
