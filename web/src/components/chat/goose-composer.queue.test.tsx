@@ -88,3 +88,41 @@ it.each(["下一条", "原来的文字"])("preserves edits made before a submitt
   expect(input.value).toBe(next);
   expect(draftChanged).toHaveBeenLastCalledWith(next);
 });
+
+it("queues an edited draft during handoff without sending either draft or its attachments twice", async () => {
+  const finish: Array<() => void> = [];
+  const onSend = vi.fn(() => new Promise<void>((resolve) => finish.push(resolve)));
+  const attachment: ComposerAttachment = {
+    id: "original", source: "path", path: "/work/original.txt", name: "original.txt", kind: "file", status: "ready",
+  };
+  const composer = (busy: boolean) => (
+    <MemoryRouter><GooseComposer loading={busy} busySubmitMode={busy ? "queue" : undefined}
+      initial="第一条" initialAttachments={[attachment]} submitShortcut="enter" onSend={onSend} /></MemoryRouter>
+  );
+  const { rerender } = render(composer(false));
+  const field = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
+  const enter = () => fireEvent.keyDown(field, { key: "Enter" });
+  enter();
+  enter();
+  expect(onSend).toHaveBeenCalledTimes(1);
+  expect(field.value).toBe("第一条");
+  fireEvent.change(field, { target: { value: "第二条" } });
+  enter();
+  expect(onSend).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("上一条正在发送，请稍候。")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement).disabled).toBe(true);
+  rerender(composer(true));
+  const queue = screen.getByRole("button", { name: "加入发送队列" }) as HTMLButtonElement;
+  expect(queue.disabled).toBe(false);
+  fireEvent.click(queue);
+  enter();
+  expect(queue.disabled).toBe(true);
+  expect(onSend).toHaveBeenCalledTimes(2);
+  expect(onSend.mock.calls).toMatchObject([[{ text: "第一条", attachments: [attachment] }, {}], [{ text: "第二条", attachments: [] }, {}]]);
+  fireEvent.change(field, { target: { value: "留作下一条的草稿" } });
+  await act(async () => { finish[1](); });
+  await act(async () => { finish[0](); });
+  expect(field.value).toBe("留作下一条的草稿");
+  expect(screen.queryByRole("button", { name: "移除 original.txt" })).toBeNull();
+  expect(onSend).toHaveBeenCalledTimes(2);
+});

@@ -309,7 +309,12 @@ export function GooseComposer({
   const voiceStartedAtRef = useRef(0);
   const voiceIntervalRef = useRef<number | null>(null);
   const voiceTimeoutRef = useRef<number | null>(null);
-  const hasProcessingAttachment = attachments.some(isAttachmentBusy);
+  const pendingSubmissions = useRef(new Map<number, ReadonlySet<string>>());
+  const [pendingDrafts, setPendingDrafts] = useState(pendingSubmissions.current);
+  const availableAttachments = pendingDrafts.size
+    ? attachments.filter((item) => !Array.from(pendingDrafts.values()).some((ids) => ids.has(item.id)))
+    : attachments;
+  const hasProcessingAttachment = availableAttachments.some(isAttachmentBusy);
   const sttEnabled = sttEnabledFromConfig(voiceConfig);
   const maxRecordingSeconds = voiceMaxRecordingSecondsFromConfig(voiceConfig);
   const contextRisk = contextUsageRisk(contextUsage);
@@ -324,16 +329,18 @@ export function GooseComposer({
   const queueing = busyQueueMode && !parseBuiltinComposerCommand(submitText);
   const slashName = queueing ? parseLeadingSlashCommand(submitText)?.name : undefined;
   let queueHint = "";
-  if (busyQueueMode && !queueing && attachments.length) {
+  if (pendingDrafts.has(draftRevision.current) || (pendingDrafts.size > 0 && !queueing)) {
+    queueHint = "上一条正在发送，请稍候。";
+  } else if (busyQueueMode && !queueing && availableAttachments.length) {
     queueHint = "压缩指令不接收附件，请先移除附件。";
   } else if (slashName && !slashName.includes("/")) {
     queueHint = "请在当前回复结束后发送此指令。";
-  } else if (queueing && attachments.some((item) => !canPersistQueuedAttachment(item))) {
+  } else if (queueing && availableAttachments.some((item) => !canPersistQueuedAttachment(item))) {
     queueHint = "此附件无法保存在队列中，请在当前回复结束后发送。";
   }
   const submitLabel = queueing ? "加入发送队列" : "发送消息";
   const canSend =
-    (submitText.length > 0 || attachments.length > 0) &&
+    (submitText.length > 0 || availableAttachments.length > 0) &&
     !disabled && (!loading || Boolean(busySubmitMode)) && !queueHint &&
     !hasProcessingAttachment;
   // Two-tier slash palette: typing "/" lists top-level commands (/skill,
@@ -819,9 +826,9 @@ export function GooseComposer({
     });
   };
 
-  const markAttachmentsProcessing = () => {
+  const markAttachmentsProcessing = (ids: ReadonlySet<string>) => {
     setAttachments((current) =>
-      current.map((item) => ({
+      current.map((item) => !ids.has(item.id) ? item : ({
         ...item,
         status: isAttachmentBusy(item) ? item.status : "processing",
         error: undefined,
@@ -921,13 +928,16 @@ export function GooseComposer({
     });
   };
 
-  const submitting = useRef(false);
   const send = async () => {
-    if (!canSend || submitting.current) return;
-    submitting.current = true;
+    const submittedRevision = draftRevision.current;
+    const pending = pendingSubmissions.current;
+    if (!canSend || pending.has(submittedRevision) || (pending.size > 0 && !queueing)) return;
+    const submittedIds = new Set(availableAttachments.map((item) => item.id));
+    pendingSubmissions.current = new Map(pending).set(submittedRevision, submittedIds);
+    setPendingDrafts(pendingSubmissions.current);
     const payload: ComposerSubmitPayload = {
       text: submitText,
-      attachments,
+      attachments: availableAttachments,
       workspacePath: workspacePath.trim() || undefined,
       modelSelection: selectedModelRef.current ?? undefined,
       reasoningEffort: reasoningPicker?.value ?? undefined,
@@ -935,9 +945,7 @@ export function GooseComposer({
     };
 
     setSubmitError("");
-    const submittedRevision = draftRevision.current;
-    const submittedIds = new Set(attachments.map((item) => item.id));
-    markAttachmentsProcessing();
+    if (submittedIds.size) markAttachmentsProcessing(submittedIds);
     try {
       await onSend?.(payload, { updateAttachment });
       // Edits made during handoff belong to the next message, even if the text is identical.
@@ -959,7 +967,10 @@ export function GooseComposer({
     } catch (error) {
       restoreAttachmentState(error, submittedIds);
     } finally {
-      submitting.current = false;
+      const remaining = new Map(pendingSubmissions.current);
+      remaining.delete(submittedRevision);
+      pendingSubmissions.current = remaining;
+      setPendingDrafts(remaining);
     }
   };
 
