@@ -11,11 +11,12 @@ import { activeProfileAtom } from "@/stores/ui";
 import { applyGatewayEventAtom, chatRuntimeBySessionAtom, markSessionInterruptedAtom } from "@/stores/chat";
 import { useGateway } from "./use-gateway";
 
+const gatewayRequest = vi.hoisted(() => vi.fn().mockResolvedValue({}));
 vi.mock("@/lib/gateway-client", () => ({
   getGatewayClient: () => ({
     state: "idle", enableAutoReconnect: vi.fn(), disableAutoReconnect: vi.fn(),
     onState: () => () => {}, onAny: () => () => {}, on: () => () => {},
-    request: vi.fn().mockResolvedValue({}),
+    request: gatewayRequest,
   }),
 }));
 
@@ -110,5 +111,29 @@ describe("submitted prompt history boundary", () => {
     await act(async () => { await result.current.sendPrompt(gatewayId, "Same question"); });
     const users = messages().filter((message) => message.role === "user");
     expect(users.map((message) => message.metadata?.historyBoundaryId)).toEqual(["stored-2", "stored-4"]);
+  });
+});
+
+describe("会话切换模型后发送首条消息", () => {
+  it("收到切换确认即可继续，界面仍可刷新", async () => {
+    const { result, queryClient } = setup();
+    let release!: () => void;
+    const slowView = new Promise<void>(resolve => { release = resolve; });
+    const refresh = vi.spyOn(queryClient, "invalidateQueries").mockReturnValue(slowView);
+    try {
+      await result.current.setSessionModel(gatewayId, "trial/maple", "nous");
+      expect(refresh.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([["sessions"], ["session"], ["model-info"]]);
+    } finally {
+      release();
+      refresh.mockRestore();
+    }
+  });
+
+  it("模型切换失败时向调用方返回错误", async () => {
+    const { result, queryClient } = setup();
+    const refresh = vi.spyOn(queryClient, "invalidateQueries");
+    gatewayRequest.mockRejectedValueOnce(new Error("model rejected"));
+    await expect(result.current.setSessionModel(gatewayId, "trial/maple", "nous")).rejects.toThrow("model rejected");
+    expect(refresh).not.toHaveBeenCalled();
   });
 });
