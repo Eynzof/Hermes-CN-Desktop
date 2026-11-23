@@ -44,6 +44,8 @@ import { openExternalUrl } from "@/lib/external-links";
 import {
   buildImDiagnosticBundle,
   buildImDiagnosticPrompt,
+  feishuCredentialsConfigured,
+  platformStateLabel,
   type ImDiagnosticBundle,
 } from "@/lib/im-onboarding-diagnostics";
 import { SectionShell } from "./section-shell";
@@ -274,25 +276,30 @@ function ActionFeedback({ busy, error, flow, status, onJump }: {
   );
 }
 
-function MetaStrip({ platform, profile, statusData, configured }: {
+export function MetaStrip({ platform, profile, statusData, configured, platformInfo }: {
   platform: ImPlatform;
   profile: string;
   statusData: ReturnType<typeof useStatus>["data"];
   configured: Record<string, ImRedactedValue>;
+  platformInfo?: MessagingPlatformInfo | null;
 }) {
   const runtime = platformState(statusData, platform);
-  const connectionLabel = platform === "feishu"
-    ? "长连接"
-    : "自动轮询";
+  const mode = configured.FEISHU_CONNECTION_MODE?.redactedValue;
+  const feishuMode = mode === "websocket" ? "长连接" : mode === "webhook" ? "Webhook 回调" : "未报告";
+  const connectionLabel = platform === "feishu" ? feishuMode : "自动轮询";
   const credentialSet = platform === "feishu"
-    ? Boolean(configured.FEISHU_APP_ID?.isSet && configured.FEISHU_APP_SECRET?.isSet)
+    ? feishuCredentialsConfigured(platformInfo, configured)
     : Boolean(configured.WEIXIN_ACCOUNT_ID?.isSet && configured.WEIXIN_TOKEN?.isSet);
+  let credentialLabel = credentialSet ? "已保存" : "未保存";
+  if (platform === "feishu") {
+    credentialLabel = credentialSet === undefined ? "待确认" : credentialSet ? "已配置" : "未配置";
+  }
   return (
     <div className={s.metaStrip}>
       <div><span>连接方式</span><b>{connectionLabel}</b></div>
       <div><span>档案</span><b>{profile || "default"}</b></div>
       <div><span>网关</span><b data-tone={statusData?.gateway_running ? "ok" : "warn"}>{statusData?.gateway_running ? "已运行" : "未运行"}</b></div>
-      <div><span>密钥</span><b data-tone={credentialSet ? "ok" : "warn"}>{credentialSet ? "已保存" : "未保存"}</b></div>
+      <div><span>密钥</span><b data-tone={credentialSet === undefined ? undefined : credentialSet ? "ok" : "warn"}>{credentialLabel}</b></div>
       <div><span>平台连接</span><b data-tone={runtime?.state === "connected" ? "ok" : undefined}>{runtime?.state === "connected" ? "已连接" : "待连接"}</b></div>
     </div>
   );
@@ -432,18 +439,21 @@ function FeishuBackendChecklist({ groupEnabled }: { groupEnabled: boolean }) {
   );
 }
 
-function platformStateText(state?: string | null): string {
-  switch (state) {
-    case "connected": return "已连接";
-    case "disabled": return "未启用";
-    case "not_configured": return "配置不完整";
-    case "pending_restart": return "等待重启";
-    case "gateway_stopped": return "网关未运行";
-    case "error": return "连接错误";
-    default: return state || "暂无状态";
-  }
+export function FeishuScanSaveAction({ ready, busy, onSave }: {
+  ready: boolean;
+  busy: boolean;
+  onSave: () => void;
+}) {
+  return (
+    <div className={s.sectionActions}>
+      <button className={`${s.btn} ${s.primary}`} onClick={onSave} disabled={busy || !ready}
+        aria-describedby={ready ? undefined : "feishu-scan-save-hint"}>
+        <Save size={16} />保存并启动网关
+      </button>
+      {!ready && <small id="feishu-scan-save-hint" className={s.scopeNote}>请先完成扫码确认并设置访问策略，再保存新连接。</small>}
+    </div>
+  );
 }
-
 
 function DiagnosticAssistant({
   bundle,
@@ -518,11 +528,12 @@ function MessagingTestGuide({
   const restartOk = Boolean(result?.restart.ok);
   const connected = platform?.state === "connected";
   const officialAvailable = platform !== null && platform !== undefined;
+  const rawStateHint = platformStateLabel(platform?.state) === "未知状态" ? platform?.state : undefined;
   const testMessage = testResult?.message ?? textFromError(testError);
   const platformStatus = platformLoading
     ? "读取中…"
     : officialAvailable
-      ? platformStateText(platform?.state)
+      ? platformStateLabel(platform?.state)
       : "旧版本内核未提供";
   return (
     <section className={`${s.section} ${s.testGuide}`} data-ready={restartOk || connected ? "true" : undefined}>
@@ -537,16 +548,16 @@ function MessagingTestGuide({
       <div className={s.testPanel}>
         <div className={s.testCards}>
           <div><MessageSquareText size={16} /><b>私聊测试</b><span>给机器人发送 <code>hi</code>，应收到回复或配对提示。</span></div>
-          <div><Stethoscope size={16} /><b>官方检测</b><span>{platformLoading
+          <div><Stethoscope size={16} /><b>官方检测</b><span title={rawStateHint ?? undefined}>{platformLoading
             ? "正在读取官方消息平台状态。"
             : officialAvailable
-              ? `当前状态：${platformStateText(platform?.state)}${platform?.error_message ? `，${platform.error_message}` : ""}`
+              ? `当前状态：${platformStateLabel(platform?.state)}${platform?.error_message ? `，${platform.error_message}` : ""}`
               : "当前内核版本暂不支持官方平台检测，已改用网关状态判断。"}</span></div>
         </div>
 
         <div className={s.statusGrid}>
           <div className={s.statusItem} data-tone={restartOk ? "ok" : "warn"}><b>保存重启</b><span>{restartOk ? result?.restart.message || "已完成" : "还没有成功保存并重启"}</span></div>
-          <div className={s.statusItem} data-tone={connected ? "ok" : undefined}><b>平台状态</b><span>{platformStatus}</span></div>
+          <div className={s.statusItem} data-tone={connected ? "ok" : undefined}><b>平台状态</b><span title={rawStateHint ?? undefined}>{platformStatus}</span></div>
           <div className={s.statusItem} data-tone={testResult?.ok ? "ok" : testResult ? "warn" : undefined}><b>检测结果</b><span>{testPending ? "检测中…" : testMessage || "可点击检测缺口"}</span></div>
         </div>
 
@@ -965,7 +976,7 @@ function FeishuRoute() {
         <main className={s.mainCol}>
           <Hero platform="feishu" stateSub={`当前档案：${stateQuery.data?.currentProfile ?? "default"}`} onPrimary={start} primaryBusy={busy} />
           <ActionFeedback busy={begin.isPending} error={begin.error} flow={flow} status={status} onJump={jumpToQr} />
-          <MetaStrip platform="feishu" profile={stateQuery.data?.currentProfile ?? "default"} statusData={statusQuery.data} configured={configured} />
+          <MetaStrip platform="feishu" profile={stateQuery.data?.currentProfile ?? "default"} statusData={statusQuery.data} configured={configured} platformInfo={messagingPlatformQuery.data} />
           <FlowSteps platform="feishu" status={status} saved={Boolean(result?.restart.ok)} />
           <div ref={qrAnchorRef} className={s.anchorBlock}>
             <SectionTitle num="[ STEP 01 ]" title="用飞书扫码确认" meta={flow ? `每 ${flow.intervalSeconds} 秒自动检查一次；成功后继续下一步` : "二维码只在当前页面临时使用"} />
@@ -1031,7 +1042,7 @@ function FeishuRoute() {
           <SectionTitle num="[ REVIEW ]" title="保存前看一眼" meta="密钥会自动隐藏；保存后继续去飞书后台确认" />
           {credential && <div className={s.summaryLine}>扫码结果：应用 ID {last(credential.appId)} · 应用密钥 {last(credential.appSecret)} · 扫码用户 open_id {last(credential.openId)} · 机器人 {credential.botName ?? "未探测"}</div>}
           <ReviewTable rows={rows} />
-          <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} onClick={save} disabled={busy || !canApplyQr || !allowPolicyReady}><Save size={16} />保存并启动网关</button></div>
+          <FeishuScanSaveAction ready={canApplyQr && allowPolicyReady} busy={busy} onSave={save} />
           <ApplyResult result={result} />
           <SectionTitle num="[ STEP 03 ]" title="打开飞书后台完成权限" meta="按清单勾选权限、订阅消息并发布版本" />
           <FeishuBackendChecklist groupEnabled={groupEnabled} />
@@ -1046,7 +1057,9 @@ function FeishuRoute() {
             onTest={() => testPlatform.mutate()}
             platformLabel="飞书"
             readyCopy="网关已经按当前档案重启。先点一次检测确认连接，再去飞书里私聊机器人发送 hi。"
-            notReadyCopy="先保存、完成飞书后台设置并发布，再回来私聊机器人验证。"
+            notReadyCopy={feishuCredentialsConfigured(messagingPlatformQuery.data, configured) === false
+              ? "先保存、完成飞书后台设置并发布，再回来私聊机器人验证。"
+              : "点击检测查看飞书连接状态，连接成功后私聊机器人发送 hi。"}
           />
           <DiagnosticAssistant
             bundle={diagnosticBundle}
