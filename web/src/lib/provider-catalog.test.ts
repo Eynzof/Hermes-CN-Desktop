@@ -7,6 +7,7 @@ import {
   buildCustomProviderDeleteUpdate,
   buildProviderConfigUpdate,
   needsStepfunPaygRepair,
+  buildPickerDefaultUpdate,
   stepfunPaygRepairUpdate,
   buildProviderOrderUpdate,
   buildProviderSettingsUpdate,
@@ -1156,4 +1157,16 @@ describe("阶跃星辰按量计费", () => {
     }
     expect(stepfunPaygRepairUpdate(config)).toEqual({model: {provider: "custom:stepfun"}});
   });
+  it("从聊天框设为默认时同步套餐地址和密钥，命令行订阅恢复内核自己的配置", () => {
+    const cfg = {model: "step-3.7-flash", providers: {
+      stepfun: {base_url: pay.baseUrl},
+      "stepfun-step-plan": {base_url: "https://api.stepfun.ai/step_plan/v1", api_key: "test-plan"},
+    }};
+    const change = (provider: string) => buildPickerDefaultUpdate(cfg, {provider,model: cfg.model});
+    expect(change("stepfun-step-plan").model).toMatchObject(cfg.providers["stepfun-step-plan"]);
+    expect(change("custom:stepfun").providers.stepfun.key_env).toBe("STEP_API_KEY");
+    expect(change("custom:stepfun").model).toMatchObject({base_url: pay.baseUrl, api_key: null});
+    expect(change("stepfun").model).toMatchObject({base_url: null, api_key: null});
+  });
+
 });

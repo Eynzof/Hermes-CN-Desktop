@@ -1385,16 +1385,38 @@ export function needsStepfunPaygRepair(config: Record<string, any> | undefined, 
     isStepfunPaygUrl(current.base_url) && isStepfunPaygUrl(getProviderEntry(config, "stepfun").base_url);
 }
 
-export function stepfunPaygRepairUpdate(config: Record<string, any>): Record<string, any> {
+function stepfunPaygProviderUpdate(config: Record<string, any>): Record<string, any> {
   const entry = getProviderEntry(config, "stepfun");
-  const model = { provider: desktopRuntimeProvider("stepfun") };
-  // The Dashboard merges model subkeys and replaces the providers map.
-  // Preserve all per-model fields and avoid rewriting providers unless necessary.
-  if (entry.api_key && !entry.key_env && !entry.api_key_env) return { model };
-  if (!entry.api_key && entry.key_env === "STEP_API_KEY" && !entry.api_key_env) return { model };
+  if (!entry.base_url) return {};
+  const expectedEnv = entry.api_key ? undefined : "STEP_API_KEY";
+  if (entry.key_env === expectedEnv && !entry.api_key_env) return {};
   const updated = { ...entry };
   bindStepfunPaygKey(updated);
-  return { model, providers: { ...config.providers, stepfun: updated } };
+  return { providers: { ...config.providers, stepfun: updated } };
+}
+
+export function stepfunPaygRepairUpdate(config: Record<string, any>): Record<string, any> {
+  return { ...stepfunPaygProviderUpdate(config), model: { provider: desktopRuntimeProvider("stepfun") } };
+}
+
+export function buildPickerDefaultUpdate(
+  config: Record<string, any>,
+  selection: { provider?: string; model: string },
+): Record<string, any> {
+  const { provider } = selection;
+  const model = { ...asRecord(config.model), provider, default: selection.model };
+  if (provider === "stepfun") {
+    // The bare CLI identity resolves its URL and subscription key from Core.
+    return { model: { ...model, base_url: null, api_key: null } };
+  }
+  if (provider !== "custom:stepfun" && provider !== "stepfun-step-plan") return { ...config, model };
+  const entry = getProviderEntry(config, provider);
+  // Dashboard merges model fields. Replace the previous endpoint and credential
+  // together when the same model is offered by both billing plans.
+  return {
+    ...(provider === "custom:stepfun" ? stepfunPaygProviderUpdate(config) : {}),
+    model: { ...model, base_url: entry.base_url || null, api_key: entry.api_key || null },
+  };
 }
 
 function providerKeyForSave(config: Record<string, any>, id: string, entry: Record<string, any>): string {

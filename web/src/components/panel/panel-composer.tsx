@@ -8,6 +8,7 @@ import { useModelOptions } from "@/hooks/use-model-options";
 import { useSkills } from "@/hooks/use-skills";
 import { useSessions } from "@/hooks/use-sessions";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { buildPickerDefaultUpdate } from "@/lib/provider-catalog";
 import { resolveModelContextWindow } from "@/lib/model-context";
 import { useLastUsedModel, rememberLastUsedModel } from "@/lib/last-used-model";
 import { recordModelUsage } from "@/lib/model-usage-log";
@@ -174,16 +175,7 @@ export function PanelComposer() {
   const onSelectAndSetDefault = useCallback((selection: ComposerModelSelection) => {
     onModelSelect(selection);
     if (!config) return;
-    saveConfig.mutate({
-      ...config,
-      model: {
-        ...(typeof config.model === "object" && config.model !== null && !Array.isArray(config.model)
-          ? config.model as Record<string, unknown>
-          : {}),
-        provider: selection.provider,
-        default: selection.model,
-      },
-    });
+    saveConfig.mutate(buildPickerDefaultUpdate(config, selection));
   }, [config, onModelSelect, saveConfig]);
 
   const onSend = useCallback(async (
