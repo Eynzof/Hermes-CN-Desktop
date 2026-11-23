@@ -1,4 +1,5 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { invalidateModelOptionsCache } from "@/lib/model-options-cache";
 import { fetchJSON, postJSON, deleteJSON } from "@/lib/transport";
 import {
   OAuthProvidersResponse,
@@ -26,6 +27,14 @@ export function useOAuthProviders() {
   });
 }
 
+function refreshAfterOAuthChange(client: QueryClient) {
+  invalidateModelOptionsCache();
+  return Promise.all([
+    client.resetQueries({ queryKey: ["model-options"] }),
+    client.invalidateQueries({ queryKey: ["oauth-providers"] }),
+  ]);
+}
+
 export function useDisconnectOAuth() {
   const qc = useQueryClient();
   return useMutation({
@@ -35,7 +44,7 @@ export function useDisconnectOAuth() {
         undefined,
         OAuthDisconnectResponse,
       ),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["oauth-providers"] }),
+    onSuccess: () => refreshAfterOAuthChange(qc),
   });
 }
 
@@ -59,7 +68,9 @@ export function useSubmitOAuthCode() {
         { session_id: vars.sessionId, code: vars.code },
         OAuthSubmitResponse,
       ),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["oauth-providers"] }),
+    onSuccess: (result) => {
+      if (result.status === "approved") return refreshAfterOAuthChange(qc);
+    },
   });
 }
 
@@ -68,14 +79,18 @@ export function usePollOAuthSession(
   sessionId: string | null,
   enabled: boolean,
 ) {
+  const qc = useQueryClient();
   return useQuery({
     queryKey: ["oauth-poll", providerId, sessionId],
-    queryFn: ({ signal }) =>
-      fetchJSON(
+    queryFn: async ({ signal }) => {
+      const result = await fetchJSON(
         `/api/providers/oauth/${encodeURIComponent(providerId!)}/poll/${encodeURIComponent(sessionId!)}`,
         { signal },
         OAuthPollResponse,
-      ),
+      );
+      if (result.status === "approved") await refreshAfterOAuthChange(qc);
+      return result;
+    },
     enabled: enabled && !!providerId && !!sessionId,
     refetchInterval: enabled ? 2000 : false,
   });

@@ -58,11 +58,11 @@ export function getCachedModelOptions(
 
   const promise = loader().then(
     (value) => {
-      cache.set(key, { value, fetchedAt: now() });
+      if (cache.get(key)?.promise === promise) cache.set(key, { value, fetchedAt: now() });
       return value;
     },
     (error) => {
-      cache.delete(key);
+      if (cache.get(key)?.promise === promise) cache.delete(key);
       throw error;
     },
   );
