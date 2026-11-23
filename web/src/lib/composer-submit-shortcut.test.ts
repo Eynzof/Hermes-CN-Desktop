@@ -15,6 +15,15 @@ describe("shouldSubmitComposerKey", () => {
     expect(shouldSubmitComposerKey({ key: "Enter", ctrlKey: true }, "enter")).toBe(false);
   });
 
+  it.each(["macos", "windows", "linux"] as const)("uses the platform modifier on %s", (os) => {
+    const shortcut = "ctrl-enter";
+    expect(shouldSubmitComposerKey({ key: "Enter", ctrlKey: true }, shortcut, os)).toBe(true);
+    expect(shouldSubmitComposerKey({ key: "Enter", metaKey: true }, shortcut, os)).toBe(os === "macos");
+    expect(shouldSubmitComposerKey({ key: "Enter" }, shortcut, os)).toBe(false);
+    expect(shouldSubmitComposerKey({ key: "Enter", metaKey: true, shiftKey: true }, shortcut, os)).toBe(false);
+    expect(shouldSubmitComposerKey({ key: "Enter", metaKey: true }, "enter", os)).toBe(true);
+  });
+
   it("does not submit during IME composition or Alt+Enter", () => {
     expect(shouldSubmitComposerKey({ key: "Enter", isComposing: true })).toBe(false);
     expect(shouldSubmitComposerKey({ key: "Enter", altKey: true })).toBe(false);
@@ -25,7 +34,8 @@ describe("shouldSubmitComposerKey", () => {
 
 describe("composerSubmitShortcutHint", () => {
   it("keeps UI hints aligned with the selected shortcut", () => {
-    expect(composerSubmitShortcutHint()).toBe("Ctrl+Enter 发送；Enter 换行");
+    expect(composerSubmitShortcutHint("ctrl-enter", "windows")).toBe("Ctrl+Enter 发送；Enter 换行");
+    expect(composerSubmitShortcutHint("ctrl-enter", "macos")).toBe("⌘/Ctrl+Enter 发送；Enter 换行");
     expect(composerSubmitShortcutHint("enter")).toBe("Enter 发送；Shift+Enter 换行");
   });
 });

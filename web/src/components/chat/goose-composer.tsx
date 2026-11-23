@@ -1009,6 +1009,7 @@ export function GooseComposer({
       key: event.key,
       shiftKey: event.shiftKey,
       ctrlKey: event.ctrlKey,
+      metaKey: event.metaKey,
       altKey: event.altKey,
       isComposing,
     }, effectiveSubmitShortcut);
