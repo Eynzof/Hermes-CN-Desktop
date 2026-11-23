@@ -1,30 +1,14 @@
-/* Hero — left ".num" gutter + right large Harmony title + greet meta row.
-   Mirrors prototypes/.hero */
-
 .hero {
-  display: grid;
-  grid-template-columns: 64px 1fr;
-  gap: 16px;
-  align-items: end;
   padding: 32px 0 24px;
   border-bottom: 1px solid var(--h-line-soft);
 }
 
-.num {
+.pageLabel {
+  margin-bottom: 8px;
   font-family: var(--h-font-ui);
   font-size: 12px;
-  text-transform: uppercase;
   color: var(--h-text-2);
   line-height: 1.6;
-}
-
-.numTop {
-  display: block;
-  color: var(--h-text-2);
-}
-
-.body {
-  min-width: 0;
 }
 
 .title {
@@ -66,10 +50,6 @@
 }
 
 @media (max-width: 900px) {
-  .hero {
-    grid-template-columns: 48px 1fr;
-    gap: 12px;
-  }
   .title {
     font-size: 40px;
   }

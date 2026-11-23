@@ -73,10 +73,6 @@ function modelShort(model: string | null | undefined) {
   return model.replace(/^claude-/, "").replace(/-\d{8}$/, "");
 }
 
-function sectionLabel(index: number, label: string): string {
-  return `§${index.toString().padStart(2, "0")} · ${label}`;
-}
-
 function KanbanQuickIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -324,12 +320,6 @@ export function WorkbenchSidebar() {
   });
 
   const showPinned = pinned.length > 0;
-  const pinnedProjectSectionIndex = showPinned ? 3 : 2;
-  const recentSectionIndex = pinnedProjectSectionIndex + 1;
-  const activeSectionLabel = sectionLabel(1, "进行中");
-  const pinnedSessionSectionLabel = sectionLabel(2, "置顶对话");
-  const pinnedProjectSectionLabel = sectionLabel(pinnedProjectSectionIndex, "置顶项目");
-  const recentSectionLabel = sectionLabel(recentSectionIndex, "最近对话");
 
   return (
     <aside className={s.sidebar}>
@@ -383,10 +373,7 @@ export function WorkbenchSidebar() {
 
       <div className={s.scrollY}>
         <section className={s.section}>
-          <h2 className={s.workbenchHeading} aria-label="进行中">
-            <span>{activeSectionLabel}</span>
-            <span className={s.labelNum} aria-hidden="true">✕✕</span>
-          </h2>
+          <h2 className={s.workbenchHeading}>进行中</h2>
           {active.length === 0 ? (
             <div className={s.empty}>暂无运行任务</div>
           ) : (
@@ -412,10 +399,7 @@ export function WorkbenchSidebar() {
 
         {showPinned ? (
           <section className={s.section}>
-            <h2 className={s.workbenchHeading} aria-label="置顶对话">
-              <span>{pinnedSessionSectionLabel}</span>
-              <span className={s.labelNum} aria-hidden="true">✕✕</span>
-            </h2>
+            <h2 className={s.workbenchHeading}>置顶对话</h2>
             {pinned.map((sess) => {
               const running = isSessionRunning(sess, runtimeBySession);
               const state: "live" | "ok" | "err" =
@@ -447,10 +431,7 @@ export function WorkbenchSidebar() {
         ) : null}
 
         <section className={s.section}>
-          <h2 className={s.workbenchHeading} aria-label="置顶项目">
-            <span>{pinnedProjectSectionLabel}</span>
-            <span className={s.labelNum} aria-hidden="true">✕✕</span>
-          </h2>
+          <h2 className={s.workbenchHeading}>置顶项目</h2>
           {pinnedProjects.length === 0 ? (
             <button
               type="button"
@@ -485,10 +466,7 @@ export function WorkbenchSidebar() {
         </section>
 
         <section className={s.section}>
-          <h2 className={s.workbenchHeading} aria-label="最近对话">
-            <span>{recentSectionLabel}</span>
-            <span className={s.labelNum} aria-hidden="true">✕✕</span>
-          </h2>
+          <h2 className={s.workbenchHeading}>最近对话</h2>
           {recent.length === 0 ? (
             <div className={s.empty}>暂无最近会话</div>
           ) : (
