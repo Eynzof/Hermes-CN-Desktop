@@ -804,6 +804,11 @@ describe("StatusResponse schema", () => {
 });
 
 describe("ProviderModelsListResult schema", () => {
+  it("保留账号模型目录格式错误的原因", () => {
+    const parsed = ProviderModelsListResult.parse({ ok: false, status_code: 200, error_kind: "protocol" });
+    expect(parsed.error_kind).toBe("protocol");
+  });
+
   it("parses a successful provider.models result", () => {
     const parsed = ProviderModelsListResult.parse({
       ok: true,

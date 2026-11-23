@@ -67,6 +67,7 @@ import {
 import type { EnvVarInfo } from "@hermes/protocol";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Alert, Button, Field, Input, LoadingState, Select, Textarea } from "@hermes/shared-ui";
+import { NousPortalPanel } from "./settings-nous-portal";
 import { OAuthProvidersSection } from "./settings-oauth-section";
 import { MoaPanel } from "./settings-moa-panel";
 import { useMoaConfig } from "@/hooks/use-moa-config";
@@ -748,6 +749,16 @@ export function ModelsSection() {
     () => [...catalog.providers, ...customProviders],
     [catalog.providers, customProviders],
   );
+  const portalAccount = oauthProviders?.find(p => p.id === "nous");
+  const primaryProviders = useMemo(() => {
+    if (!portalAccount || allProviders.some(p => p.id === "nous")) return allProviders;
+    const preset: ProviderPreset = {
+      id: "nous", name: portalAccount.name, vendor: "Nous Research", region: "global",
+      apiMode: "chat_completions", transport: "openai_chat", baseUrl: "", apiKeyLabel: "",
+      models: [], defaultModel: "",
+    };
+    return [...allProviders, preset];
+  }, [allProviders, portalAccount]);
   const auxiliaryProviderOptions = useMemo(() => {
     const options = new Map<string, { id: string; name: string; hint: string }>();
     for (const provider of AUXILIARY_PROVIDER_PRESETS) {
@@ -771,8 +782,8 @@ export function ModelsSection() {
     return Array.from(options.values());
   }, [allProviders, auxForm.provider]);
   const selectedProvider = useMemo<ProviderPreset | undefined>(
-    () => resolveSelectedProvider(allProviders, selectedProviderId, currentProviderId),
-    [allProviders, currentProviderId, selectedProviderId],
+    () => resolveSelectedProvider(primaryProviders, selectedProviderId, currentProviderId),
+    [primaryProviders, currentProviderId, selectedProviderId],
   );
   const providerOrderConfig = useMemo(
     () => providerOrderOverride && config
@@ -781,8 +792,8 @@ export function ModelsSection() {
     [config, providerOrderOverride],
   );
   const orderedProviders = useMemo(
-    () => sortProvidersForModelsPage(allProviders, providerOrderConfig),
-    [allProviders, providerOrderConfig],
+    () => sortProvidersForModelsPage(primaryProviders, providerOrderConfig),
+    [primaryProviders, providerOrderConfig],
   );
   const canReorderProviders = providerSearch.trim().length === 0;
   const filteredProviders = useMemo(() => {
@@ -827,9 +838,9 @@ export function ModelsSection() {
     [config],
   );
   const configuredCount = useMemo(
-    () => allProviders.filter((provider) =>
+    () => primaryProviders.filter((provider) => provider.id === "nous" ? portalAccount?.status.logged_in :
       providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)).length,
-    [allProviders, config, resolvedEnvVars],
+    [primaryProviders, portalAccount, config, resolvedEnvVars],
   );
   const currentProviderOAuthLoggedIn = useMemo(
     () => oauthProviders?.some((provider) =>
@@ -1037,7 +1048,7 @@ export function ModelsSection() {
     const match = routeHash.match(/^#provider-(.+)$/);
     if (!match) return;
     const targetId = decodeURIComponent(match[1]);
-    if (!allProviders.some((p) => p.id === targetId)) return;
+    if (!primaryProviders.some((p) => p.id === targetId)) return;
     selectProvider(targetId);
     // Wait one frame for the list item to mount with the new active state,
     // then scroll it into view with a soft highlight pulse.
@@ -1051,7 +1062,7 @@ export function ModelsSection() {
     return () => window.cancelAnimationFrame(handle);
     // Revisit the target when navigation changes or the catalog finishes loading.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allProviders.length, routeHash]);
+  }, [primaryProviders.length, routeHash]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -1670,7 +1681,7 @@ export function ModelsSection() {
                           key={provider.id}
                           provider={provider}
                           active={selectedProvider?.id === provider.id}
-                          configured={providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)}
+                          configured={provider.id === "nous" ? Boolean(portalAccount?.status.logged_in) : providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)}
                           current={currentProviderId === provider.id}
                           canReorder={canReorderProviders}
                           onSelect={selectProvider}
@@ -1709,6 +1720,8 @@ export function ModelsSection() {
               <div className={s.providerPresetPanel} data-loading={providerPanelLoading}>
                 {providerPanelLoading ? (
                   <ProviderPanelLoading providerName={selectedProvider.name} />
+                ) : selectedProvider.id === "nous" && portalAccount ? (
+                  <NousPortalPanel account={portalAccount} currentModel={currentProviderId === "nous" ? modelInfo?.model : undefined} />
                 ) : (
                   <>
                     <div className={s.providerPresetHeader}>
@@ -1940,7 +1953,7 @@ export function ModelsSection() {
             )}
           </div>
 
-          <OAuthProvidersSection />
+          <OAuthProvidersSection excludeProvider={selectedProvider?.id === "nous" && portalAccount ? "nous" : undefined} />
 
           <div className={s.advancedEnvBlock}>
             <button className={s.providerCardHeader} onClick={() => setShowEnvAdvanced((prev) => !prev)}>
@@ -2256,7 +2269,7 @@ function SortableProviderPresetCard({
     `${provider.name} · ${provider.vendor}`,
     provider.isCustom ? provider.vendor : "",
     apiModeDisplayName(provider.apiMode),
-    configured ? "已保存密钥" : "未设置密钥",
+    provider.id === "nous" ? (configured ? "已登录" : "未登录") : (configured ? "已保存密钥" : "未设置密钥"),
     canReorder ? "拖拽可排序" : "清空搜索后可拖拽排序",
   ].filter(Boolean).join(" · ");
 
@@ -2286,7 +2299,7 @@ function SortableProviderPresetCard({
         )}
         {current
           ? <span className={s.presetCardCurrent}>当前</span>
-          : configured && <span className={s.presetCardDot} aria-label="已保存密钥" />}
+          : configured && <span className={s.presetCardDot} aria-label={provider.id === "nous" ? "已登录" : "已保存密钥"} />}
       </span>
       {badge && (
         <span className={s.presetCardBadge} data-badge={badge} aria-hidden>

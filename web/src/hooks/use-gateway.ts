@@ -663,6 +663,7 @@ export function useGateway() {
   const listProviderModels = useCallback(
     async (params: {
       provider: string;
+      profile?: string;
       api_key?: string;
       base_url?: string;
       /** "anthropic_messages" 让后端用 Anthropic 协议（x-api-key + /v1/models）列模型。 */

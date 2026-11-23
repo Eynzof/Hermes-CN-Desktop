@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { OAuthProvider } from "@hermes/protocol";
 import { HashRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { ModelOnboardingDialog } from "@/components/app-shell/model-onboarding-dialog";
 import { BUILTIN_PROVIDER_CATALOG } from "@/lib/provider-catalog";
 import { ConfirmProvider } from "@/lib/use-confirm";
 import { ModelsSection } from "./settings-models-section";
 
+const oauthProviders: OAuthProvider[] = [];
+const getModelOptions = vi.fn();
 const config = {};
 const modelInfo = { model: "", provider: "", effective_context_length: 0 };
 const envVars = {};
@@ -22,13 +26,13 @@ vi.mock("@/hooks/use-env", () => ({
   useDeleteEnv: () => ({}),
   useRevealEnv: () => ({}),
 }));
-vi.mock("@/hooks/use-gateway", () => ({ useGateway: () => ({}) }));
+vi.mock("@/hooks/use-gateway", () => ({ useGateway: () => ({ getModelOptions }) }));
 vi.mock("@/hooks/use-provider-models", () => ({ useProviderModels: () => ({}) }));
 vi.mock("@/hooks/use-provider-catalog", () => ({
   useProviderCatalog: () => ({ catalog: BUILTIN_PROVIDER_CATALOG, message: "" }),
 }));
 vi.mock("@/hooks/use-oauth-providers", () => ({
-  useOAuthProviders: () => ({ data: [], isLoading: false }),
+  useOAuthProviders: () => ({ data: oauthProviders, isLoading: false }),
   useDisconnectOAuth: () => ({}),
 }));
 vi.mock("@/hooks/use-moa-config", () => ({ useMoaConfig: () => ({}) }));
@@ -44,16 +48,18 @@ function ProviderSettingsLink() {
 
 function renderDesktopRoutes() {
   render(
-    <HashRouter>
-      <ConfirmProvider>
-        <ModelOnboardingDialog />
-        <ProviderSettingsLink />
-        <Routes>
-          <Route path="/" element={<div>工作台</div>} />
-          <Route path="/models" element={<ModelsSection />} />
-        </Routes>
-      </ConfirmProvider>
-    </HashRouter>,
+    <QueryClientProvider client={new QueryClient()}>
+      <HashRouter>
+        <ConfirmProvider>
+          <ModelOnboardingDialog />
+          <ProviderSettingsLink />
+          <Routes>
+            <Route path="/" element={<div>工作台</div>} />
+            <Route path="/models" element={<ModelsSection />} />
+          </Routes>
+        </ConfirmProvider>
+      </HashRouter>
+    </QueryClientProvider>,
   );
 }
 
@@ -67,6 +73,8 @@ async function expectSelectedProvider(providerId: string) {
 }
 
 beforeEach(() => {
+  oauthProviders.length = 0;
+  getModelOptions.mockReset();
   window.history.replaceState(null, "", "/index.html#/");
   window.sessionStorage.clear();
   modelInfo.model = "";
@@ -109,5 +117,36 @@ describe("桌面模型页的 HashRouter 深链", () => {
     window.history.replaceState(null, "", "/index.html#/models");
     renderDesktopRoutes();
     await expectSelectedProvider("cp.compshare.cn");
+  });
+});
+
+describe("Nous Portal 账号设置", () => {
+  function openPortal(loggedIn: boolean) {
+    oauthProviders.push({ id: "nous", name: "Nous Portal", flow: "device_code", status: { logged_in: loggedIn } });
+    window.history.replaceState(null, "", "/index.html#/models#provider-nous");
+    renderDesktopRoutes();
+  }
+
+  it("未登录时主列表提供登录入口", async () => {
+    openPortal(false);
+    expect(await screen.findByRole("button", { name: "登录" })).toBeTruthy();
+    expect(document.getElementById("provider-nous")?.getAttribute("data-active")).toBe("true");
+    expect(screen.queryByLabelText("Base URL")).toBeNull();
+    expect(document.querySelector('input[type="password"]')).toBeNull();
+    expect(getModelOptions).not.toHaveBeenCalled();
+  });
+
+  it("账号目录为空时显示空状态", async () => {
+    getModelOptions.mockResolvedValue({ providers: [{ slug: "nous", models: [], catalog_state: "empty" }] });
+    openPortal(true);
+    expect(await screen.findByText("账号没有可用模型")).toBeTruthy();
+    expect(screen.queryByLabelText("Nous Portal 账号模型")).toBeNull();
+  });
+
+  it("认证失效时提供重新登录入口", async () => {
+    getModelOptions.mockResolvedValue({ providers: [{ slug: "nous", models: [], catalog_state: "reauth" }] });
+    openPortal(true);
+    expect(await screen.findByRole("button", { name: "重新登录" })).toBeTruthy();
+    expect(screen.queryByText("账号没有可用模型")).toBeNull();
   });
 });

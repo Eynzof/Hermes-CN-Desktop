@@ -34,6 +34,7 @@ function refreshAfterOAuthChange(client: QueryClient) {
   invalidateModelOptionsCache();
   return Promise.all([
     client.resetQueries({ queryKey: ["model-options"] }),
+    client.resetQueries({ queryKey: ["nous-portal-models"] }),
     client.invalidateQueries({ queryKey: ["oauth-providers"] }),
   ]);
 }

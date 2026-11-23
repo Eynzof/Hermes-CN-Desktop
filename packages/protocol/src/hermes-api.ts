@@ -1452,7 +1452,7 @@ export const ProviderModelsListResult = z.object({
   model_count: z.number().default(0),
   status_code: z.number().nullable().default(null),
   error: z.string().nullable().default(null),
-  error_kind: z.enum(["auth", "timeout", "http", "network", "unknown"]).nullable().default(null),
+  error_kind: z.enum(["auth", "timeout", "http", "network", "protocol", "unknown"]).nullable().default(null),
 }).passthrough();
 export type ProviderModelsListResult = z.infer<typeof ProviderModelsListResult>;
 
