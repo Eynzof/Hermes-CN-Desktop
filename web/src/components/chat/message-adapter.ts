@@ -1152,26 +1152,6 @@ function isSameCanonicalMessage(stored: HermesUIMessage, live: HermesUIMessage):
   return false;
 }
 
-function consolidateAssistantMessages(messages: HermesUIMessage[]): HermesUIMessage[] {
-  const result: HermesUIMessage[] = [];
-  for (const msg of messages) {
-    const last = result[result.length - 1];
-    if (msg.role === "assistant" && last?.role === "assistant") {
-      result[result.length - 1] = {
-        ...last,
-        status: msg.status === "error" || last.status === "error" ? "error" : msg.status,
-        parts: mergeParts(last.parts, msg.parts),
-        metadata: mergeMessageMetadata(last.metadata, msg.metadata, {
-          persistedId: last.metadata?.persistedId ?? msg.metadata?.persistedId,
-        }),
-      };
-    } else {
-      result.push(msg);
-    }
-  }
-  return result;
-}
-
 function mergeMatchedMessage(storedMessage: HermesUIMessage, liveMessage: HermesUIMessage): HermesUIMessage {
   const storedCompletionWins = isCorruptedLiveCompletionSupersededByStored(
     storedMessage,
@@ -1199,7 +1179,8 @@ export function mergeHermesUIMessages(
   if (live.length === 0) return stored;
   if (stored.length === 0) return live;
 
-  const consolidatedLive = consolidateAssistantMessages(live);
+  // The gateway reducer already groups live deltas by assistant message. A
+  // background completion can start a second turn without a new human prompt.
 
   const userTurns = (messages: HermesUIMessage[]) => {
     let userIndex = -1;
@@ -1209,13 +1190,13 @@ export function mergeHermesUIMessages(
     });
   };
   const storedTurns = userTurns(stored);
-  const liveTurns = userTurns(consolidatedLive);
+  const liveTurns = userTurns(live);
   const storedTurnByLiveTurn = new Map<number, number>();
   // Older live snapshots have no submission boundary. Preserve their suffix
   // matching, but never use text alone to cross a known history boundary.
   let beforeStoredIndex = stored.length;
-  for (let index = consolidatedLive.length - 1; index >= 0; index--) {
-    const liveMessage = consolidatedLive[index]!;
+  for (let index = live.length - 1; index >= 0; index--) {
+    const liveMessage = live[index]!;
     if (liveMessage.role !== "user") continue;
     const boundaryId = liveMessage.metadata?.historyBoundaryId;
     if (boundaryId !== undefined) {
@@ -1238,7 +1219,7 @@ export function mergeHermesUIMessages(
   // Walk forwards so several queued/repeated prompts sharing a stale cache
   // boundary consume distinct user turns, including while only some are saved.
   let afterStoredIndex = -1;
-  for (const [index, liveMessage] of consolidatedLive.entries()) {
+  for (const [index, liveMessage] of live.entries()) {
     if (liveMessage.role !== "user") continue;
     const boundaryId = liveMessage.metadata?.historyBoundaryId;
     if (boundaryId === undefined) {
@@ -1261,7 +1242,7 @@ export function mergeHermesUIMessages(
   const merged: HermesUIMessage[] = [];
 
   for (const [storedIndex, storedMessage] of stored.entries()) {
-    const liveIndex = consolidatedLive.findIndex(
+    const liveIndex = live.findIndex(
       (liveMessage, index) => {
         if (usedLiveIndexes.has(index)) return false;
         if (storedMessage.id === liveMessage.id || hasSamePersistedId(storedMessage, liveMessage)) return true;
@@ -1269,7 +1250,7 @@ export function mergeHermesUIMessages(
         // Legacy partial snapshots may begin with an assistant. New prompts
         // with a known boundary must never fall back to cross-turn text matching.
         const liveTurn = liveTurns[index]!;
-        const hasBoundary = consolidatedLive[liveTurn]?.metadata?.historyBoundaryId !== undefined;
+        const hasBoundary = live[liveTurn]?.metadata?.historyBoundaryId !== undefined;
         if (liveMessage.role === "assistant" && liveTurn >= 0 && (storedTurns[storedIndex]! >= 0 || hasBoundary)
           && storedTurnByLiveTurn.get(liveTurn) !== storedTurns[storedIndex]) return false;
         return isSameCanonicalMessage(storedMessage, liveMessage);
@@ -1282,11 +1263,11 @@ export function mergeHermesUIMessages(
     }
 
     usedLiveIndexes.add(liveIndex);
-    const liveMessage = consolidatedLive[liveIndex]!;
+    const liveMessage = live[liveIndex]!;
     merged.push(mergeMatchedMessage(storedMessage, liveMessage));
   }
 
-  consolidatedLive.forEach((liveMessage, index) => {
+  live.forEach((liveMessage, index) => {
     if (usedLiveIndexes.has(index)) return;
     if (isStaleInterruptedLiveMessage(liveMessage, stored)) return;
     if (isReplayDuplicateLiveMessage(liveMessage, stored)) return;
