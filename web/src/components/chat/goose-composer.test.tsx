@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import type { ReactElement } from "react";
 import { describe, expect, it } from "vitest";
 
+import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
 import { ComposerErrorMessage, GooseComposer, isComposerComposing } from "./goose-composer";
 
 function renderComposer(element: ReactElement): string {
@@ -14,6 +15,14 @@ function renderComposer(element: ReactElement): string {
 }
 
 describe("ComposerErrorMessage", () => {
+  it("offers microphone recovery only for a saved application block", () => {
+    const render = (message: string) => ReactDOMServer.renderToStaticMarkup(<ComposerErrorMessage message={message} />);
+    expect(render(SAVED_MICROPHONE_BLOCK)).toContain("重新请求麦克风权限");
+    for (const message of ["请检查 Windows 的麦克风访问设置。", "没有找到可用麦克风。", "麦克风正被其它应用占用。"]) {
+      expect(render(message)).not.toContain("重新请求麦克风权限");
+    }
+  });
+
   it("shows a voice setup action for missing STT provider errors", () => {
     const html = ReactDOMServer.renderToStaticMarkup(
       <ComposerErrorMessage

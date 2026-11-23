@@ -7,6 +7,7 @@
 
 import { closeExistingGateway, forceExistingGatewayReconnect } from "./gateway-client";
 import { flushUiStore } from "./ui-store";
+import { detectHostOS } from "./runtime";
 
 import type {
   ApiRequestInput,
@@ -257,6 +258,12 @@ function normalizeFileDropPayload(payload: TauriFileDropEventPayload): DesktopFi
 }
 
 const tauriBridge = {
+  ...(detectHostOS() === "windows" && window.location.origin === "http://hermesui.localhost" ? {
+    getMicrophoneBlocked: () => invokeCommand<boolean>("windows_microphone_permission", { reset: false }),
+    resetMicrophonePermission: async () => {
+      await invokeCommand<boolean>("windows_microphone_permission", { reset: true });
+    },
+  } : {}),
   windowType: "tauri" as const,
 
   async fatalErrorAndExit(input: { title: string; message: string }): Promise<never> {

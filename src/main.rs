@@ -654,6 +654,8 @@ fn main() {
             commands::gateway::get_runtime_config,
             commands::gateway::refresh_gateway_url,
             commands::fatal_error::fatal_error_and_exit,
+            #[cfg(windows)]
+            commands::microphone::windows_microphone_permission,
             commands::connection::get_connection_config,
             commands::connection::save_connection_config,
             commands::connection::probe_connection_config,

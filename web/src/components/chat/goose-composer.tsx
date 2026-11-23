@@ -60,6 +60,8 @@ import {
 } from "@/lib/composer-submit-shortcut";
 import { composerSubmitShortcutAtom } from "@/stores/ui";
 import { useMicRecorder } from "@/hooks/use-mic-recorder";
+import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
+import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
 import {
   isVoiceSetupErrorMessage,
   sttEnabledFromConfig,
@@ -199,6 +201,9 @@ export function ComposerErrorMessage({
   message: string;
   onConfigureVoice?: () => void;
 }) {
+  if (message === SAVED_MICROPHONE_BLOCK) {
+    return <div className={s.errorText}><MicrophonePermissionRecovery recordingError className={s.errorAction} /></div>;
+  }
   const showVoiceSetup = isVoiceSetupErrorMessage(message);
   return (
     <div className={s.errorText}>

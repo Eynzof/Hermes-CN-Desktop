@@ -18,6 +18,8 @@ pub mod hot_update;
 pub mod im_onboarding;
 pub mod log_export;
 pub mod memory;
+#[cfg(windows)]
+pub mod microphone;
 pub mod notify;
 pub mod preview;
 pub mod profiles;

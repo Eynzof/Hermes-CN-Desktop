@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { capturePermissionError } from "@/lib/microphone-permission";
 
 type BrowserAudioContext = typeof AudioContext;
 
@@ -167,7 +168,7 @@ export function useMicRecorder(): {
         audio: { echoCancellation: true, noiseSuppression: true },
       });
     } catch (error) {
-      throw micError(error);
+      throw (await capturePermissionError(error)) ?? micError(error);
     }
 
     const mimeType = supportedMimeType();
