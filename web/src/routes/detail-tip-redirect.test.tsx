@@ -5,7 +5,7 @@ import { createStore, Provider } from "jotai";
 import { HashRouter, Route, Routes } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { DetailRoute } from "./detail";
-import { activeProfileAtom, activeSessionIdAtom, rightRailVisibleAtom, sessionTipRedirectAtom } from "@/stores/ui";
+import { activeProfileAtom, activeSessionIdAtom, sessionTipRedirectAtom } from "@/stores/ui";
 
 vi.mock("@/components/chat/goose-composer", () => ({ GooseComposer: () => null }));
 vi.mock("@/components/chat/message-timeline", () => ({
@@ -44,7 +44,6 @@ function openDetail(store: ReturnType<typeof createStore>, urlId: string, rows: 
 it("follows the compression tip once and shows the new chain with overlapping message IDs", async () => {
   const store = createStore();
   store.set(activeSessionIdAtom, oldId);
-  store.set(rightRailVisibleAtom, false);
   openDetail(store, oldId, [[oldId, "压缩前的回复"], [tipId, "延续会话的回复"]]);
   await screen.findByText("压缩前的回复");
   const replace = vi.spyOn(window.history, "replaceState");
@@ -71,7 +70,6 @@ it("keeps a newly opened conversation when the previous selection has a pending 
   const otherId = "20261123_003415_cccccc";
   const store = createStore();
   store.set(activeSessionIdAtom, oldId);
-  store.set(rightRailVisibleAtom, false);
   store.set(sessionTipRedirectAtom, { [oldId]: tipId });
   openDetail(store, otherId, [[otherId, "刚打开的会话"], [tipId, "上一会话的延续"]]);
   await screen.findByText("刚打开的会话");

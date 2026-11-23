@@ -19,8 +19,6 @@ import {
 import { stableTextHash } from "@/lib/ui-store";
 import { createEmptyChatRuntime, reduceGatewayEvent } from "@/stores/chat";
 
-import { createEmptyChatRuntime, reduceGatewayEvent } from "@/stores/chat";
-
 function sessionMessage(overrides: Partial<SessionMessage>): SessionMessage {
   return {
     id: 1,

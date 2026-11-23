@@ -197,7 +197,7 @@ describe("Nous Portal 账号设置", () => {
   it("未登录时主列表提供登录入口", async () => {
     openPortal(false);
     expect(await screen.findByRole("button", { name: "登录" })).toBeTruthy();
-    expect(document.getElementById("provider-nous")?.getAttribute("data-active")).toBe("true");
+    await waitFor(() => expect(document.getElementById("provider-nous")?.getAttribute("data-active")).toBe("true"));
     expect(screen.queryByLabelText("Base URL")).toBeNull();
     expect(document.querySelector('input[type="password"]')).toBeNull();
     expect(getModelOptions).not.toHaveBeenCalled();

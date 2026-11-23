@@ -166,7 +166,7 @@ describe("停止后发送", () => {
       await sending;
     });
     expect(gatewayRequest.mock.calls.filter(([method]) => method === "prompt.submit")).toEqual([
-      ["prompt.submit", { session_id: gatewayId, text: "下一条", queued: true }],
+      ["prompt.submit", { session_id: gatewayId, text: "下一条", queued: true }, undefined],
     ]);
     expect(gatewayRequest.mock.calls.some(([method]) => method === "session.steer")).toBe(false);
     expect(store.get(stoppingTurnsAtom)[gatewayId]).toBeUndefined();
@@ -182,7 +182,7 @@ describe("停止后发送", () => {
         await vi.advanceTimersByTimeAsync(STOP_WAIT_MS);
         await sending;
       });
-      expect(gatewayRequest).toHaveBeenCalledWith("prompt.submit", { session_id: gatewayId, text: "超时后排队", queued: true });
+      expect(gatewayRequest).toHaveBeenCalledWith("prompt.submit", { session_id: gatewayId, text: "超时后排队", queued: true }, undefined);
       act(() => { store.set(applyGatewayEventAtom, { type: "message.start", session_id: gatewayId, payload: {} }); });
       expect(store.get(stoppingTurnsAtom)[gatewayId]).toBeUndefined();
     } finally {

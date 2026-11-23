@@ -1836,7 +1836,7 @@ button.toolButton:hover:not(:disabled),
   .leftTools > button[data-selected-workspace] {
     width: auto;
     flex: 0 0 auto;
-    padding-inline: 6px;
+    padding-inline: 4px;
   }
 
   .leftTools > button[data-selected-workspace] > span,
