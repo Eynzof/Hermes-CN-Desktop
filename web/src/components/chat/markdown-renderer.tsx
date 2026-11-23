@@ -104,7 +104,7 @@ const streamdownTranslations: ComponentProps<typeof Streamdown>["translations"] 
   copyCode: "复制代码",
 };
 
-const MARKDOWN_IMAGE_DEST_RE = /!\[([^\]\n]*)\]\(\s*([^<\n)]*?\.(?:apng|avif|bmp|gif|heic|heif|jpe?g|png|tiff?|webp)(?:[?#][^\n)]*)?)\s*\)/gi;
+const MARKDOWN_IMAGE_DEST_RE = /!\[([^\]\n]*)\]\(\s*(?:<([A-Za-z]:[\\/][^<>\n]+)>|([^<\n)]*?\.(?:apng|avif|bmp|gif|heic|heif|jpe?g|png|tiff?|webp)(?:[?#][^\n)]*)?))\s*\)/gi;
 
 const markdownSanitizeSchema: SanitizeSchema = {
   ...defaultSchema,
@@ -254,12 +254,12 @@ function toMarkdownSafeImageDestination(url: string): string {
 }
 
 function normalizeMarkdownImageDestinations(text: string): string {
-  return text.replace(MARKDOWN_IMAGE_DEST_RE, (match, alt: string, rawUrl: string) => {
-    const url = rawUrl.trim();
+  return text.replace(MARKDOWN_IMAGE_DEST_RE, (match, alt: string, bracketedDrive: string | undefined, rawUrl: string) => {
+    const url = (bracketedDrive ?? rawUrl).trim();
     if (!isImageReference(url)) return match;
     const normalized = toMarkdownSafeImageDestination(url);
     if (normalized !== url) {
-      return /\s/.test(normalized) ? `![${alt}](<${normalized}>)` : `![${alt}](${normalized})`;
+      return bracketedDrive || /\s/.test(normalized) ? `![${alt}](<${normalized}>)` : `![${alt}](${normalized})`;
     }
     if (/\s/.test(url)) return `![${alt}](<${url}>)`;
     return match;
