@@ -621,7 +621,8 @@ export function ModelsSection() {
   const revealEnv = useRevealEnv();
   const { probeProvider, listProviderModels, setRuntimeModel } = useGateway();
   const navigate = useNavigate();
-  const { hash: routeHash } = useLocation();
+  const location = useLocation();
+  const appliedProviderLink = useRef<typeof location | null>(null);
   const { catalog, message: catalogMessage, refresh: refreshCatalog } = useProviderCatalog();
   const resolvedEnvVars = envVars ?? EMPTY_ENV_VARS;
   const [activeModelTab, setActiveModelTab] = useState<ModelSettingsTab>("main");
@@ -1029,29 +1030,23 @@ export function ModelsSection() {
     effectiveContextLength: selectedProviderIsCurrent ? modelInfo?.effective_context_length : undefined,
   });
 
-  // Deep-link from the picker's "去设置" CTA: /models#provider-<slug> selects
-  // and scrolls to that provider so the user lands on the right key field.
-  // HashRouter keeps the route itself in window.location.hash; use its parsed anchor.
+  // A provider link may arrive before its catalog entry. Once resolved, the
+  // link must not override a newer selection when the user adds a provider.
+  const providerAnchor = location.hash.match(/^#provider-(.+)$/);
+  const linkedProviderId = providerAnchor ? decodeURIComponent(providerAnchor[1]) : "";
+  const providerLinkReady = !!linkedProviderId && allProviders.some((p) => p.id === linkedProviderId);
+
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const match = routeHash.match(/^#provider-(.+)$/);
-    if (!match) return;
-    const targetId = decodeURIComponent(match[1]);
-    if (!allProviders.some((p) => p.id === targetId)) return;
-    selectProvider(targetId);
-    // Wait one frame for the list item to mount with the new active state,
-    // then scroll it into view with a soft highlight pulse.
+    if (!providerLinkReady || appliedProviderLink.current === location) return;
     const handle = window.requestAnimationFrame(() => {
-      const el = document.getElementById(`provider-${targetId}`);
-      if (el) {
-        el.scrollIntoView({ behavior: "smooth", block: "center" });
-        el.focus({ preventScroll: true });
-      }
+      appliedProviderLink.current = location;
+      selectProvider(linkedProviderId);
+      const el = document.getElementById(`provider-${linkedProviderId}`);
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      el?.focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(handle);
-    // Revisit the target when navigation changes or the catalog finishes loading.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allProviders.length, routeHash]);
+  }, [linkedProviderId, location, providerLinkReady, selectProvider]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
