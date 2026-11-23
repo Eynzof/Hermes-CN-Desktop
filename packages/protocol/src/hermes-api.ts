@@ -178,6 +178,9 @@ export const SessionSummary = z.object({
   cwd: z.string().nullable().optional(),
   started_at: z.number(),
   ended_at: z.number().nullable(),
+  last_activity_at: z.number().nullable().optional(),
+  // Effective activity across compressed conversation segments, computed by Core.
+  last_active: z.number().nullable().optional(),
   end_reason: z.string().nullable().optional(),
   message_count: z.number(),
   tool_call_count: z.number().optional(),
@@ -231,6 +234,11 @@ export type SessionDetail = z.infer<typeof SessionDetail>;
 
 export const SessionsResponse = z.object({
   sessions: z.array(SessionSummary),
+  // The desktop archive filter may hide rows from Core's paging window.
+  raw_count: z.number().int().nonnegative().optional(),
+  raw_total: z.number().int().nonnegative().optional(),
+  next_offset: z.number().int().nonnegative().nullable().optional(),
+  has_more: z.boolean().optional(),
   total: z.number(),
   limit: z.number(),
   offset: z.number(),

@@ -28,6 +28,7 @@ import { useGateway } from "@/hooks/use-gateway";
 import { useSessionBranch } from "@/hooks/use-session-branch";
 import { isSessionRunning } from "@/lib/session-activity";
 import { sessionDisplayTitle } from "@/lib/session-title";
+import { lastActivitySec } from "@/lib/sidebar-session-lists";
 import {
   dayKey,
   dayLabel,
@@ -86,10 +87,6 @@ type ArchiveScope = "active" | "archived";
 
 function shortId(id: string): string {
   return id.slice(-6);
-}
-
-function lastActivitySec(session: SessionSummary): number {
-  return session.ended_at ?? session.started_at;
 }
 
 interface SessionStatus {

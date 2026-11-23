@@ -27,7 +27,7 @@ import {
   subscribeSessionUiStateChanges,
   unpinSessions,
 } from "@/lib/session-ui-state";
-import { deriveSidebarSessionLists } from "@/lib/sidebar-session-lists";
+import { deriveSidebarSessionLists, lastActivitySec } from "@/lib/sidebar-session-lists";
 import {
   SessionDeleteModal,
   SessionBranchErrorModal,
@@ -424,7 +424,7 @@ export function WorkbenchSidebar() {
                   : sess.end_reason === "error" || sess.end_reason === "interrupted"
                     ? "err"
                     : "ok";
-              const ts = sess.ended_at ?? sess.started_at;
+              const ts = lastActivitySec(sess);
               return (
                 <SessionRow
                   key={sess.id}
@@ -495,7 +495,7 @@ export function WorkbenchSidebar() {
             recent.map((sess) => {
               const state: "ok" | "err" =
                 sess.end_reason === "error" || sess.end_reason === "interrupted" ? "err" : "ok";
-              const meta = relTime(sess.ended_at ?? sess.started_at, now);
+              const meta = relTime(lastActivitySec(sess), now);
               return (
                 <SessionRow
                   key={sess.id}
