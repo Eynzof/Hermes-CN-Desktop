@@ -12,6 +12,8 @@ import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { promptNoticeKey, promptNoticesAtom, replayModelBySessionAtom } from "@/stores/prompt-recovery";
 import { mergeHermesUIMessages, messagesResponseToHermesUIMessages } from "@/components/chat/message-adapter";
 import { hasPromptReceipt, submitRecoverablePrompt } from "@/lib/prompt-delivery";
+import { confirmSessionModel } from "@/lib/confirm-session-model";
+import { useOptionalConfirm } from "@/lib/use-confirm";
 import { resolvePersistentSessionId } from "@/lib/session-map";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { fetchSessionMessages } from "@/hooks/use-sessions";
@@ -70,8 +72,12 @@ function readFileAsDataUrl(file: File): Promise<string | undefined> {
 
 let lastSubmissionTime = 0;
 
+const declineGuardedModel = async () => false;
+
 export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway>) {
   const store = useStore();
+  // Outside the app shell (isolated widgets/tests) a guarded pick is declined, never silently accepted.
+  const confirm = useOptionalConfirm()?.confirm ?? declineGuardedModel;
   const {
     beginPrompt, failPrompt, sendPrompt, setSessionModel, setSessionReasoningEffort,
     dispatchCommand, attachImage, attachImageBytes, attachFile, detectDroppedPath,
@@ -101,6 +107,11 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
       })));
 
     if (target.kind === "new") {
+      // Ask about a guarded (expensive) model before the chat opens: a cancel
+      // keeps the draft in the composer and nothing has been sent.
+      const picked = payload.modelSelection;
+      if (picked?.model) await confirmSessionModel(setSessionModel, confirm, sessionId, picked.model, picked.provider);
+      requireOriginalProfile();
       beginPrompt(sessionId, optimisticDisplayText, submittedAt, optimisticDisplayImages);
       if (workspacePath) {
         rememberWorkspaceProject(workspacePath);
@@ -190,7 +201,8 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
         const restoreComposerModel = previousReplay && selected &&
           (selected.model !== previousReplay.model || selected.provider !== previousReplay.provider);
         if (selected?.model && (target.kind === "new" || replay || restoreComposerModel)) {
-          await setSessionModel(sessionId, selected.model, selected.provider);
+          // A pick accepted earlier for this session is re-sent as confirmed.
+          await confirmSessionModel(setSessionModel, confirm, sessionId, selected.model, selected.provider);
         }
         if (replay && selected) {
           store.set(replayModelBySessionAtom, (models) => ({ ...models, [modelKey]: selected }));
@@ -316,7 +328,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
       },
     });
   }, [
-    store, beginPrompt, failPrompt, sendPrompt, setSessionModel, setSessionReasoningEffort,
+    store, confirm, beginPrompt, failPrompt, sendPrompt, setSessionModel, setSessionReasoningEffort,
     dispatchCommand, attachImage, attachImageBytes, attachFile, detectDroppedPath,
   ]);
 }

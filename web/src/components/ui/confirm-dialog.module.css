@@ -35,6 +35,10 @@
   word-break: break-word;
 }
 
+.dialogMessage[tabindex="-1"] {
+  white-space: pre-line;
+}
+
 .dialogMessage code {
   font-family: var(--h-font-mono);
   font-size: 11px;

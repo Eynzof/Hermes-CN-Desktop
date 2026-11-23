@@ -1,4 +1,6 @@
 import { stoppingTurnsAtom, type StopOutcome } from "@/stores/stopping-turn";
+import { confirmSessionModel } from "@/lib/confirm-session-model";
+import { useOptionalConfirm } from "@/lib/use-confirm";
 import { isGatewaySessionAttached, resolveGatewaySessionId, resolvePersistentSessionId } from "@/lib/session-map";
 import { ApprovalRespondParams } from "@hermes/protocol";
 import { useEffect, useMemo, useCallback, useRef, useState, type CSSProperties } from "react";
@@ -101,6 +103,8 @@ interface ComposerPrefillState {
   nonce: number;
   sessionId?: string;
 }
+
+const declineGuardedModel = async () => false;
 
 export function DetailRoute() {
   // URL drives the *initial* selection (deep links, browser back/forward),
@@ -570,18 +574,26 @@ export function DetailRoute() {
     [getModelOptions],
   );
 
+  const confirmModel = useOptionalConfirm()?.confirm ?? declineGuardedModel;
   const onModelSelect = useCallback(async (selection: ComposerModelSelection) => {
     const gatewaySessionId = await ensureGatewaySession();
-    await setSessionModel(gatewaySessionId, selection.model, selection.provider);
+    // Guarded (expensive) picks need the user's OK first; a cancel throws and
+    // leaves both the session and the displayed model unchanged.
+    const result = await confirmSessionModel(setSessionModel, confirmModel, gatewaySessionId, selection.model, selection.provider);
     if (taskId) setPickedModel({
       sessionId: taskId,
       selection: { ...selection, contextWindow: resolveModelContextWindow(config, selection) },
     });
     recordModelUsage(selection);
+    if (result.deferred) {
+      appendNotice({ sessionId: gatewaySessionId, text: `当前回复结束后，下一轮改用 ${selection.model}。`, level: "info" });
+    } else if (result.warning?.trim()) {
+      appendNotice({ sessionId: gatewaySessionId, text: result.warning.trim(), level: "warning" });
+    }
     await getSessionUsage(gatewaySessionId)
       .then(setSessionUsage)
       .catch(() => {});
-  }, [config, ensureGatewaySession, getSessionUsage, setSessionModel, setSessionUsage, taskId]);
+  }, [appendNotice, config, confirmModel, ensureGatewaySession, getSessionUsage, setSessionModel, setSessionUsage, taskId]);
 
   const onConfigureProvider = useCallback((providerId: string) => {
     navigate(`/models#provider-${providerId}`);

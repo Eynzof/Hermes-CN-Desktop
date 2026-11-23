@@ -683,6 +683,7 @@ export function useGateway() {
       sessionId: string,
       model: string,
       provider?: string,
+      confirmed = false,
     ): Promise<ConfigSetResult> => {
       ensureSubscribed();
       const value = buildGatewayModelConfigValue(model, provider);
@@ -692,9 +693,11 @@ export function useGateway() {
           session_id: sessionId,
           key: "model",
           value,
+          ...(confirmed ? { confirm_expensive_model: true } : {}),
         }),
         "config.set",
       );
+      if (result.confirm_required) return result;
       invalidateModelOptionsCache(sessionId);
       // The gateway has applied the model. Refreshing views must not hold the next prompt.
       void Promise.all([
