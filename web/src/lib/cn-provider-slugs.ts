@@ -20,6 +20,7 @@ export const CN_BACKEND_PROVIDER_SLUGS = [
   "stepfun",
   "xiaomi",
   "anthropic",   // ANTHROPIC_API_KEY widely used even in CN edition
+  "nous",
   "openai-codex",
   "openrouter",  // kept as an explicit user-requested fallback aggregator
   // v0.18.0：MoA（Mixture of Agents）虚拟 provider。仅当用户配置了 MoA
