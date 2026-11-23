@@ -72,7 +72,7 @@ describe("model options cache", () => {
     invalidateModelOptionsCache();
     await getCachedModelOptions(undefined, async () => signedOut);
     settle();
-    await before;
+    expect(await before).toBe(signedOut);
     expect(await getCachedModelOptions(undefined, async () => signedIn)).toBe(signedOut);
   });
 

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { fetchJSON, putJSON } from "@/lib/transport";
-import { invalidateModelOptionsCache } from "@/lib/model-options-cache";
+import { refreshModelOptions } from "@/lib/model-options-cache";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { MoaConfigResponse } from "@hermes/protocol";
 import { forgetLastUsedModel, readLastUsedModel } from "@/lib/last-used-model";
@@ -38,8 +38,7 @@ export function useSaveMoaConfig() {
       }
       // 预设增删会改变模型选择器里 moa 虚拟 provider 的模型列表：
       // 既要清 gateway RPC 的 5 分钟模块缓存，也要触发 React Query 重取。
-      invalidateModelOptionsCache();
-      qc.invalidateQueries({ queryKey: ["model-options"] });
+      void refreshModelOptions(qc);
       qc.setQueriesData({ queryKey: ["moa-config"] }, saved);
     },
   });

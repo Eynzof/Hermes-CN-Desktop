@@ -4,7 +4,7 @@ import { MutationOkResponse, type GatewayModelProvider, type OAuthProvider } fro
 import { Button } from "@hermes/shared-ui";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useGateway } from "@/hooks/use-gateway";
-import { invalidateModelOptionsCache } from "@/lib/model-options-cache";
+import { invalidateModelOptionsCache, refreshModelOptions } from "@/lib/model-options-cache";
 import { rememberLastUsedModel } from "@/lib/last-used-model";
 import { postJSON } from "@/lib/transport";
 import { OAuthProvidersSection } from "./settings-oauth-section";
@@ -49,8 +49,11 @@ function AccountModels({ profile, currentModel }: { profile: string; currentMode
     mutationFn: async (model: string) => {
       await postJSON("/api/model/set", { scope: "main", provider: "nous", model }, MutationOkResponse);
       rememberLastUsedModel({ provider: "nous", providerName: "Nous Portal", model });
-      invalidateModelOptionsCache();
-      await Promise.all(["model-info", "config", "model-options"].map(k => client.invalidateQueries({ queryKey: [k] })));
+      await Promise.all([
+        refreshModelOptions(client),
+        client.invalidateQueries({ queryKey: ["model-info"] }),
+        client.invalidateQueries({ queryKey: ["config"] }),
+      ]);
     },
   });
   const error = refresh.error || catalog.error;
