@@ -17,6 +17,9 @@ import {
   useSortable,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { useQuery } from "@tanstack/react-query";
+import { useActiveProfileName } from "@/hooks/use-profiles";
+import { fetchJSON } from "@/lib/transport";
 import { useConfig, useModelInfo, useSaveConfig } from "@/hooks/use-config";
 import { useDeleteEnv, useEnvVars, useRevealEnv, useSetEnv } from "@/hooks/use-env";
 import { useGateway } from "@/hooks/use-gateway";
@@ -29,6 +32,10 @@ import {
   buildCustomProviderDeleteUpdate,
   buildProviderConfigUpdate,
   buildProviderOrderUpdate,
+  desktopRuntimeProvider,
+  needsStepfunPaygRepair,
+  stepfunPaygRepairUpdate,
+  type CurrentEndpoint,
   buildProviderSettingsUpdate,
   chatEndpointPreviewUrl,
   customProviderPresetsFromConfig,
@@ -36,6 +43,7 @@ import {
   getProviderCredentialPreview,
   getProviderEntry,
   modelLifecycleNotice,
+  getStoredProviderApiKey,
   parseContextWindowInput,
   providerApiKeyLabels,
   providerHasSavedCredentials,
@@ -586,15 +594,6 @@ function isWritableProviderEnvKey(key: string): boolean {
   return /^[A-Z_][A-Z0-9_]*$/u.test(key);
 }
 
-function getStoredProviderApiKey(config: Record<string, any>, providerId: string): string {
-  const entryKey = getProviderEntry(config, providerId).api_key;
-  if (typeof entryKey === "string" && entryKey.trim()) return entryKey.trim();
-
-  const model = asRecord(config.model);
-  if (String(model.provider || "") !== providerId) return "";
-  const modelKey = model.api_key;
-  return typeof modelKey === "string" ? modelKey.trim() : "";
-}
 
 export function ModelsSection() {
   const {
@@ -735,10 +734,19 @@ export function ModelsSection() {
     return () => window.removeEventListener("keydown", handler);
   }, [showCustomForm, closeCustomForm]);
 
-  const currentProviderId = modelInfo?.provider ||
-    (config?.model && typeof config.model === "object" && !Array.isArray(config.model)
-      ? String((config.model as Record<string, unknown>).provider ?? "")
-      : "");
+  const runtimeProviderId = modelInfo?.provider || String(asRecord(config?.model).provider ?? "");
+  const profile = useActiveProfileName();
+  // /api/config flattens model to its name. This endpoint preserves the actual
+  // selected URL, so a CLI Step Plan with a saved PAYG card is not misidentified.
+  const legacyEndpoint = useQuery({
+    queryKey: ["model-info", profile, "stepfun-endpoint"],
+    queryFn: ({ signal }) => fetchJSON<{ current: CurrentEndpoint }>("/api/providers/custom-endpoints", { signal }),
+    enabled: runtimeProviderId === "stepfun" && Boolean(getProviderEntry(config, "stepfun").base_url),
+  });
+  const repairPayg = runtimeProviderId === "stepfun" && needsStepfunPaygRepair(config, legacyEndpoint.data?.current);
+  const currentProviderId = runtimeProviderId === "custom:stepfun" || repairPayg
+    ? "stepfun"
+    : runtimeProviderId === "stepfun" ? "" : runtimeProviderId;
   const customProviders = useMemo(
     () => customProviderPresetsFromConfig(config, catalog.providers, {
       provider: currentProviderId,
@@ -871,16 +879,22 @@ export function ModelsSection() {
   const savedProviderModel = selectedProviderEntry.model || selectedProviderEntry.default_model;
   const savedBaseUrl = String(selectedProviderEntry.base_url || selectedProviderEntry.api || selectedProvider?.baseUrl || "");
   const usingSavedEndpoint = providerForm.baseUrl.trim().replace(/\/+$/, "") === savedBaseUrl.trim().replace(/\/+$/, "");
+  const revealSavedKey = revealEnv.mutateAsync;
+  const hasPaygEnv = Boolean(resolvedEnvVars.STEP_API_KEY?.is_set);
+  const keyForProviderRequest = useCallback(async (provider: string, key?: string) => {
+    if (key || provider !== "custom:stepfun" || !hasPaygEnv) return key;
+    return (await revealSavedKey("STEP_API_KEY")).value;
+  }, [hasPaygEnv, revealSavedKey]);
   const liveApiKey = providerForm.apiKey.trim() ||
     (!codingPlan && typeof selectedProviderEntry.api_key === "string" ? selectedProviderEntry.api_key : "");
   const canListCodingModels = /^https:\/\//i.test(providerForm.baseUrl.trim()) &&
     Boolean(liveApiKey || (usingSavedEndpoint && selectedHasCredentials));
   const supportsModelListing = selectedProvider?.supportsModelListing !== false;
   const modelsQuery = useProviderModels(
-    selectedProvider?.id ?? "",
+    desktopRuntimeProvider(selectedProvider?.id ?? ""),
     providerForm.baseUrl,
     liveApiKey || undefined,
-    listProviderModels,
+    async params => listProviderModels({ ...params, api_key: await keyForProviderRequest(params.provider, params.api_key) }),
     selectedProvider?.apiMode,
     codingPlan ? `${discoveryFormId}-${keyRevision}` : undefined,
   );
@@ -1006,8 +1020,8 @@ export function ModelsSection() {
           : shouldProbeChatCompletions
             ? await probeChatCompletionsProvider({ apiKey, baseUrl, model: probeModel })
             : await probeProvider({
-              provider: selectedProvider.id,
-              api_key: apiKey || undefined,
+              provider: desktopRuntimeProvider(selectedProvider.id),
+              api_key: await keyForProviderRequest(desktopRuntimeProvider(selectedProvider.id), apiKey || undefined),
               base_url: baseUrl || undefined,
               api_mode: selectedProvider.apiMode,
               timeout_ms: 8000,
@@ -1024,7 +1038,7 @@ export function ModelsSection() {
         message: error instanceof Error ? error.message : String(error),
       });
     }
-  }, [probeProvider, liveApiKey, providerForm.baseUrl, providerForm.model, selectedProvider]);
+  }, [keyForProviderRequest, probeProvider, liveApiKey, providerForm.baseUrl, providerForm.model, selectedProvider]);
 
   const probeForSelected = probeState && selectedProvider && probeState.providerId === selectedProvider.id
     ? probeState
@@ -1260,13 +1274,13 @@ export function ModelsSection() {
         // 让「切换模型」/ 新任务的模型设置显示新模型。
         rememberLastUsedModel({
           model: savedModel,
-          provider: providerId,
+          provider: desktopRuntimeProvider(providerId),
           providerName,
         });
         // Live hot-switch 是尽力而为（全局 config.set，不碰运行中的会话）：
         // config.yaml 已持久化，失败也不影响下一次会话用新模型。
         try {
-          await setRuntimeModel(savedModel, providerId);
+          await setRuntimeModel(savedModel, desktopRuntimeProvider(providerId));
         } catch (error) {
           console.warn("保存默认主模型后热切换运行模型失败（默认配置已保存）", error);
         }
@@ -1326,7 +1340,7 @@ export function ModelsSection() {
       // last-used model while config.model already points at the new one.
       rememberLastUsedModel({
         model: savedModel,
-        provider: providerId,
+        provider: desktopRuntimeProvider(providerId),
         providerName,
       });
       // Same hot-switch path as the composer model picker: update the live
@@ -1336,7 +1350,7 @@ export function ModelsSection() {
       // not fail the whole action — the default model is already updated and
       // the workbench will pick it up.
       try {
-        await setRuntimeModel(savedModel, providerId);
+        await setRuntimeModel(savedModel, desktopRuntimeProvider(providerId));
       } catch (error) {
         console.warn("设为当前模型后热切换运行模型失败（默认配置已保存）", error);
       }
@@ -1347,6 +1361,27 @@ export function ModelsSection() {
       if (elapsed < PROVIDER_ACTION_LOADING_MIN_MS) {
         await wait(PROVIDER_ACTION_LOADING_MIN_MS - elapsed);
       }
+      setProviderSetCurrentPending(false);
+    }
+  };
+
+  const handleRepairStepfun = async () => {
+    if (!config || !selectedProvider || !repairPayg) return;
+    setProviderSetCurrentPending(true);
+    setProviderSaveError("");
+    try {
+      const [endpoint, latest] = await Promise.all([legacyEndpoint.refetch(), refetchConfig()]);
+      const current = endpoint.data?.current;
+      if (endpoint.isError || latest.isError || !latest.data || !current ||
+          !needsStepfunPaygRepair(latest.data, current)) {
+        throw new Error("当前服务配置已变化，请重新检查。");
+      }
+      await saveConfig.mutateAsync(stepfunPaygRepairUpdate(latest.data));
+      rememberLastUsedModel({ model: current.model, provider: desktopRuntimeProvider("stepfun"), providerName: selectedProvider.name });
+      setSavedFlashFor("stepfun");
+    } catch (error) {
+      setProviderSaveError(error instanceof Error ? error.message : String(error));
+    } finally {
       setProviderSetCurrentPending(false);
     }
   };
@@ -1784,6 +1819,14 @@ export function ModelsSection() {
                         )}
                       </div>
                     </div>
+
+                    {selectedProvider.id === "stepfun" && repairPayg && (
+                      <Button type="button" variant="outline" loading={providerSetCurrentPending}
+                        disabled={providerSavePending || providerSetCurrentPending || providerDeletePending}
+                        onClick={() => void handleRepairStepfun()}>
+                        修复阶跃星辰按量计费路由
+                      </Button>
+                    )}
 
                     {providerSaveError && (
                       <div className={s.modelPickerError} style={{ marginTop: 8 }}>

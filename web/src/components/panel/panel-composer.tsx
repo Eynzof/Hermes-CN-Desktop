@@ -8,6 +8,7 @@ import { useModelOptions } from "@/hooks/use-model-options";
 import { useSkills } from "@/hooks/use-skills";
 import { useSessions } from "@/hooks/use-sessions";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { buildPickerDefaultUpdate } from "@/lib/provider-catalog";
 import { resolveModelContextWindow } from "@/lib/model-context";
 import { useLastUsedModel, rememberLastUsedModel } from "@/lib/last-used-model";
 import { recordModelUsage } from "@/lib/model-usage-log";
@@ -173,16 +174,7 @@ export function PanelComposer() {
 
   const onSelectAndSetDefault = useCallback(async (selection: ComposerModelSelection) => {
     if (!config) throw new Error("配置尚未加载，请稍后重试");
-    await saveConfig.mutateAsync({
-      ...config,
-      model: {
-        ...(typeof config.model === "object" && config.model !== null && !Array.isArray(config.model)
-          ? config.model as Record<string, unknown>
-          : {}),
-        provider: selection.provider,
-        default: selection.model,
-      },
-    });
+    await saveConfig.mutateAsync(buildPickerDefaultUpdate(config, selection));
     onModelSelect(selection);
   }, [config, onModelSelect, saveConfig]);
 

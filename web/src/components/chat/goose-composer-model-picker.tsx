@@ -35,6 +35,7 @@ import type { GatewayModelProvider, ModelOptionsResult } from "@hermes/protocol"
 import {
   BUILTIN_PROVIDER_CATALOG,
   TOP5_PROVIDER_IDS,
+  desktopRuntimeProvider,
   type ProviderCatalogModel,
   type ProviderPreset,
 } from "@/lib/provider-catalog";
@@ -250,6 +251,12 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
+function pickerProviderSlug(provider: GatewayModelProvider): string {
+  return provider.slug === "stepfun" && (provider.is_user_defined || provider.source === "user-config")
+    ? desktopRuntimeProvider("stepfun")
+    : provider.slug;
+}
+
 export function buildCandidates(
   modelOptions: ModelOptionsResult | null,
   usageEntries: ModelUsageEntry[],
@@ -263,7 +270,7 @@ export function buildCandidates(
   const currentProvider = selected?.provider ?? modelOptions?.provider;
   const recentUsage = rankRecentModels(usageEntries, { limit: usageEntries.length });
   const providers = [...(modelOptions?.providers ?? [])];
-  const currentRoute = providers.find(p => p.slug === currentProvider)
+  const currentRoute = providers.find(p => pickerProviderSlug(p) === currentProvider)
     ?? (currentProvider === modelOptions?.provider ? providers.find(p => p.is_current) : undefined);
   if (currentProvider && currentProvider !== "nous" && currentModel && !currentRoute) {
     providers.push({ slug: currentProvider, is_current: true, authenticated: true });
@@ -271,8 +278,9 @@ export function buildCandidates(
 
   const slugs = new Set<string>();
   const conflicting = new Set<string>();
-  for (const { slug, route_conflict } of providers) {
-    if (slugs.has(slug) || route_conflict) conflicting.add(slug);
+  for (const provider of providers) {
+    const slug = pickerProviderSlug(provider);
+    if (slugs.has(slug) || provider.route_conflict) conflicting.add(slug);
     slugs.add(slug);
   }
 
@@ -298,17 +306,20 @@ export function buildCandidates(
       }
       continue;
     }
-    const preset = findCatalog(provider.slug);
+    // cn.19 lists the CLI subscription and the Desktop PAYG entry separately.
+    const slug = pickerProviderSlug(provider);
+    const cliStepPlan = slug === "stepfun";
+    const preset = findCatalog(cliStepPlan ? "stepfun-step-plan" : slug);
     const extras = asRecord(provider);
     const advertised = new Set((provider.models ?? []).filter(Boolean));
-    const activeModel = (provider === currentRoute || provider.slug === currentProvider) ? currentModel : undefined;
+    const activeModel = (provider === currentRoute || slug === currentProvider) ? currentModel : undefined;
     if (extras.authenticated === false || (!activeModel && !advertised.size && extras.authenticated !== true)) continue;
-    const routeConflict = conflicting.has(provider.slug);
-    const routeKey = routeConflict ? JSON.stringify([provider.slug, index]) : provider.slug;
+    const routeConflict = conflicting.has(slug);
+    const routeKey = routeConflict ? JSON.stringify([slug, index]) : slug;
     const keyEnv = typeof extras.key_env === "string" ? extras.key_env : undefined;
     const warning = typeof extras.warning === "string" ? extras.warning : undefined;
     if (!advertised.size && !routeConflict) unavailable.push(provider);
-    const recent = recentUsage.filter(e => e.provider === provider.slug && advertised.has(e.model));
+    const recent = recentUsage.filter(e => e.provider === slug && advertised.has(e.model));
     const models = mergeModelIds(
       activeModel ? [activeModel] : [],
       recent.map(e => e.model),
@@ -326,12 +337,12 @@ export function buildCandidates(
         routeConflict,
         active: modelId === activeModel && (!routeConflict || (provider.route_conflict === true && provider.is_current === true)),
         catalogId: preset?.id ?? provider.slug,
-        providerSlug: provider.slug,
-        providerName: preset?.name ?? providerLabel(provider),
+        providerSlug: slug,
+        providerName: cliStepPlan ? "StepFun Step Plan（命令行）" : preset?.name ?? providerLabel(provider),
         vendor: preset?.vendor ?? "",
         model: modelId,
         baseUrl: typeof provider.api_url === "string" ? provider.api_url : preset?.baseUrl,
-        apiKeyLabel: preset?.apiKeyLabel ?? keyEnv,
+        apiKeyLabel: cliStepPlan ? "STEPFUN_API_KEY" : preset?.apiKeyLabel ?? keyEnv,
         iconUrl: getProviderIconUrl(preset?.icon),
         configured: true,
         unlistedCurrent: modelId === activeModel && advertised.size > 0 && !advertised.has(modelId),
@@ -341,7 +352,7 @@ export function buildCandidates(
     }
   }
 
-  const unavailableSlugs = new Set(unavailable.map(p => p.slug));
+  const unavailableSlugs = new Set(unavailable.map(pickerProviderSlug));
   const listedByKey = new Map(all.filter(c => !c.unlistedCurrent && !unavailableSlugs.has(c.providerSlug)).map(c => [c.key, c]));
   const recent = recentUsage.flatMap(e => listedByKey.get(e.key) ?? []).slice(0, 3);
 

@@ -282,3 +282,16 @@ describe("buildCandidates", () => {
     expect(buckets.moa.map((candidate) => candidate.key)).toEqual(["moa:default"]);
   });
 });
+
+it("同时保留按量、桌面订阅和命令行订阅的独立选择", () => {
+  const options = { providers: [
+    {slug: "stepfun", source: "hermes", models: ["step-3.7-flash"]},
+    {slug: "custom:stepfun", source: "user-config", models: ["step-3.7-flash"]},
+    {slug: "stepfun-step-plan", source: "user-config", models: ["step-3.7-flash"]},
+  ]};
+  const rows = buildCandidates(options, []).all.filter(row => row.model === "step-3.7-flash");
+  expect(rows.map(row => [row.providerSlug, row.apiKeyLabel])).toEqual([
+    ["stepfun", "STEPFUN_API_KEY"], ["custom:stepfun", "STEP_API_KEY"], ["stepfun-step-plan", "STEP_PLAN_API_KEY"],
+  ]);
+  expect(new Set(rows.map(row => row.providerName)).size).toBe(3);
+});
