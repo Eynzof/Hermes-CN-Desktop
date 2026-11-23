@@ -1,7 +1,7 @@
 import { interfaceScaleOptions } from "@/lib/interface-scale";
 import { useSoftwareUpdate } from "@/hooks/use-software-update";
 import { updateStatusLabel } from "@/lib/software-update";
-import { useState, useMemo, useEffect, useRef, useCallback, type CSSProperties } from "react";
+import { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback, type CSSProperties } from "react";
 import { useAtom, useAtomValue } from "jotai";
 import { useNavigate } from "react-router-dom";
 import {
@@ -719,12 +719,24 @@ const CATEGORY_CN: Record<string, string> = {
   logging: "日志记录", discord: "Discord", auxiliary: "辅助",
 };
 
+const CONFIG_SEARCH_PREVIEW_LIMIT = 50;
+
 export function ConfigSection({ showHeading = true }: SettingsSectionProps) {
   const { data: config } = useConfig();
   const { data: schema } = useConfigSchema();
   const saveConfig = useSaveConfig();
   const [activeCategory, setActiveCategory] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
+
+  const [showAllMatches, setShowAllMatches] = useState(false);
+  const fieldListRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (showAllMatches) {
+      const firstNewRow = fieldListRef.current?.children[CONFIG_SEARCH_PREVIEW_LIMIT];
+      firstNewRow?.querySelector<HTMLElement>("button, input, select")?.focus();
+    }
+  }, [showAllMatches]);
 
   const categories = useMemo(() => {
     if (!schema) return [];
@@ -762,6 +774,10 @@ export function ConfigSection({ showHeading = true }: SettingsSectionProps) {
       })
     : Object.entries(schema.fields).filter(([, f]) => f.category === activeCategory);
 
+  const visibleFields = isSearching && !showAllMatches
+    ? displayFields.slice(0, CONFIG_SEARCH_PREVIEW_LIMIT)
+    : displayFields;
+
   return (
     <div>
       {showHeading && <h2 className={s.heading}>配置</h2>}
@@ -771,7 +787,14 @@ export function ConfigSection({ showHeading = true }: SettingsSectionProps) {
       </p>
 
       <div style={{ marginBottom: 12 }}>
-        <Input placeholder="搜索配置项…" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
+        <Input
+          placeholder="搜索配置项…"
+          value={searchQuery}
+          onChange={(e) => {
+            setSearchQuery(e.target.value);
+            setShowAllMatches(false);
+          }}
+        />
       </div>
 
       {!isSearching && (
@@ -796,8 +819,8 @@ export function ConfigSection({ showHeading = true }: SettingsSectionProps) {
         <div className={s.modelsLabel}>搜索结果: {displayFields.length} 项</div>
       )}
 
-      <div style={{ marginTop: 8 }}>
-        {displayFields.map(([key, field]) => (
+      <div ref={fieldListRef} style={{ marginTop: 8 }}>
+        {visibleFields.map(([key, field]) => (
           <ConfigFieldRow
             key={key}
             fieldKey={key}
@@ -811,6 +834,11 @@ export function ConfigSection({ showHeading = true }: SettingsSectionProps) {
           <div className={s.desc}>{isSearching ? `未找到匹配 "${searchQuery}" 的配置项。` : "此分类下暂无配置项。"}</div>
         )}
       </div>
+      {visibleFields.length < displayFields.length && (
+        <Button variant="outline" onClick={() => setShowAllMatches(true)}>
+          显示其余 {displayFields.length - visibleFields.length} 项
+        </Button>
+      )}
     </div>
   );
 }
