@@ -45,11 +45,11 @@ body,
 }
 
 html {
+  font-family: var(--h-font-ui);
   text-size-adjust: 100%;
 }
 
 body {
-  font-family: var(--h-font-ui);
   font-size: var(--h-fs);
   font-weight: 400;
   line-height: var(--h-lh);
@@ -79,11 +79,12 @@ body[data-hermes-host-os="macos"] {
   hanging-punctuation: first allow-end last;
 }
 
-input,
-textarea,
-button,
-select {
-  font-family: inherit;
+:where(input, textarea, button, select) {
+  font: inherit;
+}
+
+:where(code, pre, kbd, samp) {
+  font-family: var(--h-font-mono);
 }
 
 #root :where(input, textarea, select, [contenteditable="true"], [contenteditable="true"] *) {
