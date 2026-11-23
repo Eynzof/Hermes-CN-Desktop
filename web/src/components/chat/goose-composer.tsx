@@ -38,11 +38,13 @@ import {
   getLeadingSlashToken,
   getSkillNamespaceToken,
   replaceLeadingSlashToken,
+  parseLeadingSlashCommand,
   type ComposerSkillCandidate,
 } from "@/lib/composer-skills";
 import {
   filterComposerCommands,
   isBuiltinComposerCommandToken,
+  parseBuiltinComposerCommand,
   type ComposerCommandCandidate,
 } from "@/lib/builtin-commands";
 import {
@@ -58,6 +60,7 @@ import {
   shouldSubmitComposerKey,
   type ComposerSubmitShortcut,
 } from "@/lib/composer-submit-shortcut";
+import { canPersistQueuedAttachment } from "@/stores/composer-queue";
 import { composerSubmitShortcutAtom } from "@/stores/ui";
 import { useMicRecorder } from "@/hooks/use-mic-recorder";
 import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
@@ -136,10 +139,11 @@ interface GooseComposerProps {
   placeholder?: string;
   initial?: string;
   initialNonce?: number;
+  initialAttachments?: ComposerAttachment[];
   autoFocus?: boolean;
   disabled?: boolean;
   loading?: boolean;
-  allowFollowUp?: boolean;
+  busySubmitMode?: "queue" | "follow-up";
   showMeta?: boolean;
   compact?: boolean;
   /** Remove the lower corner radius when the composer sits flush with a page edge. */
@@ -225,10 +229,11 @@ export function GooseComposer({
   placeholder,
   initial = "",
   initialNonce = 0,
+  initialAttachments,
   autoFocus = false,
   disabled = false,
   loading = false,
-  allowFollowUp = false,
+  busySubmitMode,
   showMeta = true,
   compact = false,
   flushBottom = false,
@@ -253,7 +258,12 @@ export function GooseComposer({
   const effectiveSubmitShortcut = submitShortcut ?? configuredSubmitShortcut;
   const submitHint = composerSubmitShortcutHint(effectiveSubmitShortcut);
   const isBig = variant === "big";
-  const [value, setValue] = useState(initial);
+  const [value, setDraftValue] = useState(initial);
+  const draftRevision = useRef(0);
+  const setValue = useCallback((text: string) => {
+    draftRevision.current += 1;
+    setDraftValue(text);
+  }, []);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [selectionStart, setSelectionStart] = useState(initial.length);
   const [selectionEnd, setSelectionEnd] = useState(initial.length);
@@ -310,9 +320,21 @@ export function GooseComposer({
     ? buildSkillCommandText(selectedSkill.skill.name, value)
     : value.trim();
   const displayedTextLength = value.length;
+  const busyQueueMode = loading && busySubmitMode === "queue";
+  const queueing = busyQueueMode && !parseBuiltinComposerCommand(submitText);
+  const slashName = queueing ? parseLeadingSlashCommand(submitText)?.name : undefined;
+  let queueHint = "";
+  if (busyQueueMode && !queueing && attachments.length) {
+    queueHint = "压缩指令不接收附件，请先移除附件。";
+  } else if (slashName && !slashName.includes("/")) {
+    queueHint = "请在当前回复结束后发送此指令。";
+  } else if (queueing && attachments.some((item) => !canPersistQueuedAttachment(item))) {
+    queueHint = "此附件无法保存在队列中，请在当前回复结束后发送。";
+  }
+  const submitLabel = queueing ? "加入发送队列" : "发送消息";
   const canSend =
     (submitText.length > 0 || attachments.length > 0) &&
-    !disabled && (!loading || allowFollowUp) &&
+    !disabled && (!loading || Boolean(busySubmitMode)) && !queueHint &&
     !hasProcessingAttachment;
   // Two-tier slash palette: typing "/" lists top-level commands (/skill,
   // /compress) via slashToken (command mode); typing "/skill <name>" lists the
@@ -635,6 +657,13 @@ export function GooseComposer({
     });
   }, []);
 
+  const lastAttachmentPrefill = useRef<number | null>(null);
+  useEffect(() => {
+    if (!initialAttachments?.length || lastAttachmentPrefill.current === initialNonce) return;
+    lastAttachmentPrefill.current = initialNonce;
+    appendAttachmentDrafts(initialAttachments);
+  }, [appendAttachmentDrafts, initialAttachments, initialNonce]);
+
   const addPathAttachments = useCallback((paths: string[]) => {
     const nextPaths = uniquePaths(paths);
     if (!nextPaths.length) return;
@@ -801,23 +830,15 @@ export function GooseComposer({
     );
   };
 
-  const restoreAttachmentState = (error: unknown) => {
+  const restoreAttachmentState = (error: unknown, submittedIds: ReadonlySet<string>) => {
     const message = messageFromError(error);
-    if (error instanceof ComposerAttachmentError && error.attachmentId) {
-      setAttachments((current) =>
-        current.map((item) =>
-          item.id === error.attachmentId
-            ? { ...item, status: "error", error: message }
-            : { ...item, status: "ready", error: undefined, progress: undefined },
-        ),
-      );
-      setSubmitError(message);
-      return;
-    }
-
-    setAttachments((current) =>
-      current.map((item) => ({ ...item, status: "ready", error: undefined, progress: undefined })),
-    );
+    const failedId = error instanceof ComposerAttachmentError ? error.attachmentId : undefined;
+    setAttachments((current) => current.map((item) => {
+      if (!submittedIds.has(item.id)) return item;
+      return item.id === failedId
+        ? { ...item, status: "error", error: message }
+        : { ...item, status: "ready", error: undefined, progress: undefined };
+    }));
     setSubmitError(message);
   };
 
@@ -914,26 +935,29 @@ export function GooseComposer({
     };
 
     setSubmitError("");
+    const submittedRevision = draftRevision.current;
+    const submittedIds = new Set(attachments.map((item) => item.id));
     markAttachmentsProcessing();
     try {
       await onSend?.(payload, { updateAttachment });
-      // The previous turn can take a few seconds to stop. Keep any newer draft.
-      if (valueRef.current === value) {
+      // Edits made during handoff belong to the next message, even if the text is identical.
+      if (draftRevision.current === submittedRevision) {
         onDraftChange?.("");
         setValue("");
-        setSelectedSkill(null);
         setSelectionStart(0);
         setSelectionEnd(0);
         setDismissedSlashToken("");
       }
-      const sentIds = new Set(attachments.map(item => item.id));
-      setAttachments(current => current.filter(item => {
-        if (!sentIds.has(item.id)) return true;
-        revokeAttachmentPreview(item);
-        return false;
-      }));
+      setSelectedSkill((current) => current === selectedSkill ? null : current);
+      if (submittedIds.size) {
+        setAttachments((current) => current.filter((item) => {
+          if (!submittedIds.has(item.id)) return true;
+          revokeAttachmentPreview(item);
+          return false;
+        }));
+      }
     } catch (error) {
-      restoreAttachmentState(error);
+      restoreAttachmentState(error, submittedIds);
     } finally {
       submitting.current = false;
     }
@@ -1505,6 +1529,7 @@ export function GooseComposer({
           </div>
         ) : null}
 
+        {queueHint && <div className={s.hintRow} role="status">{queueHint}</div>}
         {submitError ? (
           <ComposerErrorMessage
             message={submitError}
@@ -1649,7 +1674,7 @@ export function GooseComposer({
             ) : loading ? (
               <span className={s.liveDot} aria-hidden="true" />
             ) : null}
-            {loading && onStop && !canSend ? (
+            {loading && onStop ? (
               <button
                 className={s.sendButton}
                 type="button"
@@ -1661,18 +1686,19 @@ export function GooseComposer({
               >
                 <StopIcon />
               </button>
-            ) : (
+            ) : null}
+            {(!loading || busySubmitMode || !onStop) && (
               <button
                 className={s.sendButton}
                 type="button"
                 data-ready={canSend}
                 onClick={() => void send()}
                 disabled={!canSend}
-                aria-label="发送消息"
-                title={`发送消息（${submitHint}）`}
+                aria-label={submitLabel}
+                title={queueHint || `${submitLabel}（${submitHint}）`}
               >
                 <SendIcon />
-                <span>发送</span>
+                <span>{queueing ? "排队" : "发送"}</span>
               </button>
             )}
           </div>

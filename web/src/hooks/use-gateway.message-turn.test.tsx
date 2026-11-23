@@ -54,6 +54,19 @@ function setup() {
 }
 
 describe("submitted prompt history boundary", () => {
+  it("会话繁忙时只提交一次，不发出自动中断请求", async () => {
+    const { result } = setup();
+    gatewayRequest.mockClear();
+    gatewayRequest.mockImplementationOnce(async () => { throw Error("session busy"); });
+    let failure: unknown;
+    await act(async () => {
+      try { await result.current.sendPrompt(gatewayId, "第二条消息"); }
+      catch (error) { failure = error; }
+    });
+    expect(gatewayRequest.mock.calls.map(([method]) => method)).toEqual(["prompt.submit"]);
+    expect(failure).toBeInstanceOf(Error);
+  });
+
   it("keeps an identical old turn intact until the resumed session's new turn is persisted", () => {
     const { result, messages, old, complete } = setup();
     act(() => { result.current.beginPrompt(gatewayId, "Same question", 200_000); complete(); });

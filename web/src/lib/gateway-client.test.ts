@@ -84,6 +84,61 @@ describe("GatewayClient", () => {
     client.close();
   });
 
+  it("重连后在写入前重新检查首条消息是否已取消", async () => {
+    const client = new GatewayClient();
+    const onDispatched = vi.fn();
+    let cancelled = false;
+    const result = client.request("prompt.submit", { session_id: "s1", text: "hi" }, {
+      dispatch: { beforeSend() { if (cancelled) throw Error("已取消"); }, onDispatched },
+    });
+    cancelled = true;
+    const ws = MockWebSocket.instances[0];
+    ws.open();
+    await expect(result).rejects.toThrow("已取消");
+    expect(ws.sent.some((frame) => JSON.parse(frame).method === "prompt.submit")).toBe(false);
+    expect(onDispatched).not.toHaveBeenCalled();
+    client.close();
+  });
+
+  it("超时后仅接受原请求的成功回执一次", async () => {
+    vi.useFakeTimers();
+    const client = new GatewayClient();
+    const acknowledge = vi.fn();
+    const result = client.request("prompt.submit", {}, { timeoutMs: 20, dispatch: {
+      beforeSend() {}, onDispatched() {}, lateReceipt: { signal: new AbortController().signal, acknowledge },
+    } });
+    const ws = MockWebSocket.instances[0];
+    ws.open();
+    const timedOut = expect(result).rejects.toThrow("RPC timeout");
+    await vi.advanceTimersByTimeAsync(21);
+    await timedOut;
+    const { id } = JSON.parse(ws.sent.at(-1)!);
+    function reply(replyId: string) {
+      ws.onmessage?.({ data: JSON.stringify({ jsonrpc: "2.0", id: replyId, result: {} }) });
+    }
+    reply("different-request");
+    expect(acknowledge).not.toHaveBeenCalled();
+    reply(id);
+    reply(id);
+    expect(acknowledge).toHaveBeenCalledOnce();
+    client.close();
+  });
+
+  it("套接字接收写入后，即使丢失回执仍记录为已交给传输", async () => {
+    vi.useFakeTimers();
+    const client = new GatewayClient();
+    const onDispatched = vi.fn();
+    const result = client.request("prompt.submit", {}, {
+      timeoutMs: 20, dispatch: { beforeSend() {}, onDispatched },
+    });
+    MockWebSocket.instances[0].open();
+    const failure = expect(result).rejects.toThrow("RPC timeout");
+    await vi.advanceTimersByTimeAsync(21);
+    await failure;
+    expect(onDispatched).toHaveBeenCalledTimes(1);
+    client.close();
+  });
+
   it("times out a stuck WebSocket handshake", async () => {
     vi.useFakeTimers();
     const client = new GatewayClient();

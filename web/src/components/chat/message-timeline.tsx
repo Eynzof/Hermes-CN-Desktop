@@ -17,6 +17,7 @@ import s from "./message-timeline.module.css";
 import { summarizeToolActivity } from "./tool-activity";
 import { groupConsecutiveTools, groupElapsedMs } from "./group-tools";
 import { truncateMiddle } from "@/lib/truncate-middle";
+import type { SessionPromptNotice } from "@/stores/prompt-recovery";
 import { sanitizeTextForSpeech, speakText, voiceErrorMessage } from "@/lib/voice";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
 import {
@@ -31,7 +32,21 @@ const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : us
 const BOTTOM_FOLLOW_THRESHOLD_PX = 120;
 const BOTTOM_REATTACH_THRESHOLD_PX = 8;
 
+
+function PromptActions({ notice }: { notice: SessionPromptNotice }) {
+  const busy = notice.status === "checking" || notice.status === "retrying";
+  const label = { unsent: "未发送", uncertain: "可能已发送", checking: "正在检查发送记录", retrying: "正在重新发送" }[notice.status];
+  return (
+    <div className={s.promptActions}>
+      <span role="status">{label}{notice.reason && !busy ? ` · ${notice.reason}` : ""}</span>
+      {notice.status === "uncertain" && <button type="button" onClick={notice.check}>检查</button>}
+      <button type="button" disabled={busy} onClick={notice.resend}>重新发送</button>
+    </div>
+  );
+}
+
 interface MessageTimelineProps {
+  deliveryNotices?: SessionPromptNotice[];
   messages: ChatMessage[];
   loading?: boolean;
   statusMessage?: string;
@@ -963,6 +978,7 @@ function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, sp
 
 export function MessageTimeline({
   messages,
+  deliveryNotices,
   loading = false,
   statusMessage,
   pendingApproval,
@@ -1485,10 +1501,16 @@ export function MessageTimeline({
                 progressModel={isLast ? progressModel : undefined}
                 speech={speechControls}
               />
+              {deliveryNotices?.filter((notice) => notice.messageId === message.id).map((notice) => (
+                <PromptActions key={notice.messageId} notice={notice} />
+              ))}
             </div>
           );
         })}
 
+        {deliveryNotices?.filter((notice) => !visibleMessages.some((message) => message.id === notice.messageId)).map((notice) => (
+          <div key={notice.messageId}><span>{notice.text}</span><PromptActions notice={notice} /></div>
+        ))}
         {statusMessage ? <div className={s.statusMessage}>{statusMessage}</div> : null}
         {pendingApproval}
       </div>

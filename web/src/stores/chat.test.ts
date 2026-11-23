@@ -69,6 +69,15 @@ describe("gwSessionIdAtom (persisted)", () => {
 });
 
 describe("chat runtime reducer", () => {
+  it.each([
+    ["complete", 1], ["error", 0], ["interrupted", 0], [undefined, 0],
+  ] as const)("counts confirmed completions for sending queued messages: %s", (status, count) => {
+    const result = reduceGatewayEvent(createEmptyChatRuntime(), {
+      type: "message.complete", session_id: "s1", payload: { status, text: "end" },
+    });
+    expect(result.normalCompletionCount ?? 0).toBe(count);
+  });
+
   it("uses message.complete payload even when no deltas were received", () => {
     const next = reduceGatewayEvent(
       createEmptyChatRuntime(1),

@@ -1,4 +1,4 @@
-import { stoppingTurnsAtom } from "@/stores/stopping-turn";
+import { stoppingTurnsAtom, type StopOutcome } from "@/stores/stopping-turn";
 import { isGatewaySessionAttached, resolveGatewaySessionId, resolvePersistentSessionId } from "@/lib/session-map";
 import { useEffect, useMemo, useCallback, useRef, useState, type CSSProperties } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
@@ -39,9 +39,7 @@ import {
   readComposerDraftByKey,
   writeComposerDraftByKey,
 } from "@/lib/composer-drafts";
-import { prepareComposerPrompt } from "@/lib/composer-prompt";
 import { parseBuiltinComposerCommand } from "@/lib/builtin-commands";
-import { resolveComposerSkillCommand } from "@/lib/composer-skills";
 import { formatCompressNotice } from "@/lib/compress-feedback";
 import { formatElapsedTimer } from "@/lib/format";
 import { getGatewayClient } from "@/lib/gateway-client";
@@ -57,7 +55,6 @@ import {
   readSessionTitleOverrides,
   subscribeSessionUiStateChanges,
 } from "@/lib/session-ui-state";
-import { isRemoteConnection, readFileDataUrl, readImageBytesFromPath, uploadAttachmentFile } from "@/lib/transport";
 import { voiceAutoTtsFromConfig } from "@/lib/voice";
 import { TopBar, TopBarActionButton, TopBarActions } from "@/components/top-bar/top-bar";
 import { GooseComposer } from "@/components/chat/goose-composer";
@@ -70,11 +67,14 @@ import {
   type QueuedPromptEntry,
 } from "@/stores/composer-queue";
 import type {
+  ComposerAttachment,
   ComposerModelSelection,
   ComposerSubmitControls,
   ComposerSubmitPayload,
 } from "@/components/chat/composer-types";
 import { MessageTimeline } from "@/components/chat/message-timeline";
+import { promptNoticesAtom } from "@/stores/prompt-recovery";
+import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
 import { StallNotice } from "@/components/chat/stall-notice";
 import { SubagentPanel, useSessionCliDelegations, useSessionSubagents } from "@/components/chat/subagent-panel";
 import { PreviewRail } from "@/components/chat/preview-rail/preview-rail";
@@ -93,6 +93,7 @@ import s from "./detail.module.css";
 
 interface ComposerPrefillState {
   text: string;
+  attachments?: ComposerAttachment[];
   nonce: number;
   sessionId?: string;
 }
@@ -112,22 +113,18 @@ export function DetailRoute() {
   const taskId = activeSessionId ?? urlTaskId;
   const turnStats = useSessionTurnStats(taskId);
 
+  const gateway = useGateway();
+  const submitRecoverable = useSubmitRecoverablePrompt(gateway);
   const {
     resumeSession,
-    sendPrompt,
     interruptSession,
     getSessionUsage,
     compressSession,
     getModelOptions,
     setSessionModel,
     setSessionReasoningEffort,
-    dispatchCommand,
     completePath,
-    attachImage,
-    attachImageBytes,
-    attachFile,
-    detectDroppedPath,
-  } = useGateway();
+  } = gateway;
   const { data: config } = useConfig();
   const { data: modelInfo } = useModelInfo();
   const { data: modelOptionsCache } = useModelOptions();
@@ -159,6 +156,13 @@ export function DetailRoute() {
     isLiveSession,
   } = useSessionResolution(taskId);
   const stop = useAtomValue(stoppingTurnsAtom)[runtimeSessionId ?? taskId ?? ""];
+  const notices = useAtomValue(promptNoticesAtom);
+  const deliveryNotices = useMemo(() => Object.values(notices).filter((notice) =>
+    notice.profile === activeProfile && (
+      [taskId, runtimeSessionId, activeMappedGatewaySessionId, restSessionId].includes(notice.sessionId) ||
+      resolvePersistentSessionId(notice.sessionId) === restSessionId
+    )),
+  [notices, activeProfile, taskId, runtimeSessionId, activeMappedGatewaySessionId, restSessionId]);
   const [sessionUsage, setSessionUsage] = useSessionUsagePolling({
     gatewaySessionId: usageGatewaySessionId,
     restSessionId,
@@ -202,6 +206,20 @@ export function DetailRoute() {
   const { data: session } = useSession(restSessionId);
   const messagesQuery = useSessionMessages(restSessionId);
   const { data: messagesData, isLoading } = messagesQuery;
+  useEffect(() => {
+    if (!deliveryNotices.length || runtime.streamStatus !== "complete") return;
+    const timers = [300, 1500, 4000].map((delay) => window.setTimeout(() => {
+      for (const notice of deliveryNotices) {
+        if (notice.status === "uncertain") void notice.refreshAfterTurn();
+      }
+    }, delay));
+    return () => timers.forEach(window.clearTimeout);
+  }, [deliveryNotices, runtime.streamStatus]);
+  useEffect(() => {
+    if (restSessionId && messagesData) {
+      for (const notice of deliveryNotices) notice.observeHistory(restSessionId, messagesData);
+    }
+  }, [deliveryNotices, restSessionId, messagesData]);
   const { data: sessionsData } = useSessions();
   const sessionData = session;
   const sessionSummary = sessionsData?.sessions.find(
@@ -225,13 +243,18 @@ export function DetailRoute() {
     }),
     [activeProfile, restSessionId, taskId],
   );
+  const routeDraftKey = useMemo(
+    () => composerDraftStorageKey({ kind: "session", sessionId: taskId, profile: activeProfile }),
+    [activeProfile, taskId],
+  );
   const storedComposerDraft = useMemo(
-    () => readComposerDraftByKey(composerDraftKey),
-    [composerDraftKey],
+    () => readComposerDraftByKey(routeDraftKey) || readComposerDraftByKey(composerDraftKey),
+    [routeDraftKey, composerDraftKey],
   );
   const onComposerDraftChange = useCallback((text: string) => {
     writeComposerDraftByKey(composerDraftKey, text);
-  }, [composerDraftKey]);
+    if (routeDraftKey !== composerDraftKey) writeComposerDraftByKey(routeDraftKey, "");
+  }, [composerDraftKey, routeDraftKey]);
 
   // Sync URL → atom on mount and whenever URL changes (browser back/forward
   // or a deep-link entry). Sidebar / history clicks already update the atom
@@ -394,46 +417,16 @@ export function DetailRoute() {
     }
   }, [appendNotice, compressSession, getSessionUsage, setSessionUsage]);
 
-  // The actual send. Shared by direct submits and by draining the queue.
   const submitPayload = useCallback(async (
     payload: ComposerSubmitPayload,
     updateAttachment: ComposerSubmitControls["updateAttachment"] = () => {},
-    afterStop = false,
+    delivery: { queued?: boolean; stoppedTurn?: Promise<StopOutcome> } = {},
   ) => {
     if (!taskId) return;
-    const gatewaySessionId = await ensureGatewaySession();
-    // A `/skill <name>` invocation dispatches to the backend skill registry; the
-    // returned payload becomes the transport text while the composer still shows
-    // the literal command. Mirrors the new-task path in use-create-and-send-session.
-    let transportText: string | undefined;
-    const skillCommand = resolveComposerSkillCommand(payload.text, payload.skillCommandNames);
-    if (skillCommand) {
-      const dispatched = await dispatchCommand(
-        gatewaySessionId,
-        skillCommand.name,
-        skillCommand.arg,
-      );
-      if (dispatched.type === "skill" && dispatched.message?.trim()) {
-        transportText = dispatched.message;
-      }
-    }
-    const prepared = await prepareComposerPrompt(gatewaySessionId, { ...payload, workspacePath: sessionWorkspace || undefined }, {
-      attachImage,
-      attachImageBytes,
-      attachFile,
-      remote: isRemoteConnection(),
-      readImageBytes: readImageBytesFromPath,
-      readFileDataUrl,
-      detectDroppedPath,
-      uploadFile: uploadAttachmentFile,
-      onAttachmentUpdate: updateAttachment,
-    }, { transportText });
-    await sendPrompt(gatewaySessionId, prepared.promptText, {
-      afterStop,
-      displayText: prepared.displayText,
-      displayImages: prepared.displayImages,
-    });
-  }, [attachFile, attachImage, attachImageBytes, detectDroppedPath, dispatchCommand, ensureGatewaySession, sessionWorkspace, sendPrompt, taskId]);
+    await submitRecoverable({
+      kind: "existing", sessionId: taskId, persistentId: restSessionId, connect: ensureGatewaySession, ...delivery,
+    }, { ...payload, workspacePath: sessionWorkspace || undefined }, { updateAttachment });
+  }, [ensureGatewaySession, restSessionId, sessionWorkspace, submitRecoverable, taskId]);
 
   const pendingClarification = runtime.pendingClarifications?.[0];
   const removeClarification = useSetAtom(removeClarificationAtom);
@@ -444,7 +437,7 @@ export function DetailRoute() {
   ) => {
     if (!taskId) return;
     if (stop) {
-      await submitPayload(payload, controls.updateAttachment, true);
+      await submitPayload(payload, controls.updateAttachment, { stoppedTurn: stop.done });
       return;
     }
     const builtin = parseBuiltinComposerCommand(payload.text);
@@ -456,7 +449,7 @@ export function DetailRoute() {
     // Queue before releasing the tool: the turn can settle as soon as the
     // gateway processes the skip, and that transition drains the queue.
     if (runtimeIsBusy) {
-      enqueueQueuedPrompt(taskId, { text: payload.text, attachments: payload.attachments }, Date.now());
+      enqueueQueuedPrompt(taskId, payload, Date.now());
     }
     if (pendingClarification) {
       const skip = getGatewayClient().request("clarify.respond", {
@@ -478,7 +471,8 @@ export function DetailRoute() {
   const queuedPrompts = useQueuedPrompts(taskId);
   const [composerPrefill, setComposerPrefill] = useState<ComposerPrefillState>({ text: "", nonce: 0 });
   const drainingRef = useRef(false);
-  const previousBusyRef = useRef(runtimeIsBusy);
+  const normalCompletions = runtime.normalCompletionCount ?? 0;
+  const previousTurnRef = useRef({ taskId, busy: runtimeIsBusy, normalCompletions });
   const userInterruptedRef = useRef(false);
 
   const drainEntry = useCallback(async (entry: QueuedPromptEntry) => {
@@ -486,10 +480,9 @@ export function DetailRoute() {
     drainingRef.current = true;
     try {
       await submitPayload({
-        text: entry.text,
-        attachments: entry.attachments,
-        skillCommandNames: enabledSkills.map((skill) => skill.name),
-      });
+        ...entry,
+        skillCommandNames: entry.skillCommandNames ?? enabledSkills.map((skill) => skill.name),
+      }, undefined, { queued: true });
       removeQueuedPrompt(taskId, entry.id);
     } catch (error) {
       console.error("Failed to drain queued prompt:", error);
@@ -501,8 +494,13 @@ export function DetailRoute() {
   // Auto-drain the next queued prompt when the agent settles (busy → idle),
   // unless an explicit Stop just interrupted the turn.
   useEffect(() => {
-    const wasBusy = previousBusyRef.current;
-    previousBusyRef.current = runtimeIsBusy;
+    const previous = previousTurnRef.current;
+    previousTurnRef.current = { taskId, busy: runtimeIsBusy, normalCompletions };
+    if (previous.taskId !== taskId) {
+      userInterruptedRef.current = false;
+      return;
+    }
+    const wasBusy = previous.busy;
     if (runtimeIsBusy && !wasBusy) {
       userInterruptedRef.current = false;
       return;
@@ -516,10 +514,11 @@ export function DetailRoute() {
       wasBusy,
       queueLength: queuedPrompts.length,
       userInterrupted: interrupted,
+      completedNormally: normalCompletions > previous.normalCompletions,
     })) {
       void drainEntry(queuedPrompts[0]!);
     }
-  }, [drainEntry, queuedPrompts, runtimeIsBusy]);
+  }, [drainEntry, normalCompletions, queuedPrompts, runtimeIsBusy, taskId]);
 
   const onQueueSendNow = useCallback((id: string) => {
     const entry = queuedPrompts.find((item) => item.id === id);
@@ -527,7 +526,12 @@ export function DetailRoute() {
   }, [drainEntry, queuedPrompts]);
 
   const onQueueEdit = useCallback((entry: QueuedPromptEntry) => {
-    setComposerPrefill((prefill) => ({ text: entry.text, nonce: prefill.nonce + 1, sessionId: taskId }));
+    setComposerPrefill((prefill) => ({
+      text: entry.text,
+      attachments: entry.attachments,
+      nonce: prefill.nonce + 1,
+      sessionId: taskId,
+    }));
     removeQueuedPrompt(taskId, entry.id);
   }, [taskId]);
 
@@ -535,12 +539,9 @@ export function DetailRoute() {
     removeQueuedPrompt(taskId, id);
   }, [taskId]);
 
-  // Switching sessions must not leak one task's edit draft / busy-transition
-  // bookkeeping into another.
+  // A queued edit belongs to the session that opened it.
   useEffect(() => {
     setComposerPrefill({ text: "", nonce: 0 });
-    previousBusyRef.current = false;
-    userInterruptedRef.current = false;
   }, [taskId]);
 
   // Capability discovery is server-global — don't piggy-back on
@@ -738,6 +739,7 @@ export function DetailRoute() {
           <MessageTimeline
             key={taskId}
             messages={chatMessages}
+            deliveryNotices={deliveryNotices}
             loading={isLoading && runtime.messages.length === 0}
             statusMessage={timelineStatus}
             pendingApproval={
@@ -770,17 +772,18 @@ export function DetailRoute() {
             />
             {stop?.waiting && <div role="status">正在停止…</div>}
             <GooseComposer
-              key={`${taskId}:${composerDraftKey ?? "draft"}`}
+              key={routeDraftKey ?? taskId}
               flushBottom
               sessionWorkspacePath={sessionWorkspace}
               initial={composerInitial}
               initialNonce={composerInitialNonce}
+              initialAttachments={hasActiveComposerPrefill ? composerPrefill.attachments : undefined}
               onDraftChange={onComposerDraftChange}
               onSend={onSend}
               loadingPlaceholder={composerLoadingPlaceholder}
               showMeta={false}
               loading={runtimeIsBusy && !stop}
-              allowFollowUp={Boolean(pendingClarification)}
+              busySubmitMode={pendingClarification ? "follow-up" : "queue"}
               onStop={onStop}
               voiceConfig={config ?? null}
               modelPicker={{
