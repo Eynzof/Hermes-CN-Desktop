@@ -252,6 +252,7 @@ export function GooseComposer({
     () => normalizeWorkspacePath(initialWorkspacePath) || readWorkspacePath(),
   );
   const workspaceName = fileNameFromPath(workspacePath) || workspacePath;
+  const nameCharacters = Array.from(workspaceName);
   const [submitError, setSubmitError] = useState("");
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
@@ -1536,7 +1537,10 @@ export function GooseComposer({
               <span>工作区</span>
               {workspacePath ? (
                 <>
-                  <small className={s.workspaceFullName}>{workspaceName}</small>
+                  <small className={s.workspaceFullName}>
+                    <span>{nameCharacters.slice(0, -4).join("")}</span>
+                    <span>{nameCharacters.slice(-4).join("")}</span>
+                  </small>
                   <small className={s.workspaceCompactName}>{truncateMiddle(workspaceName, 11)}</small>
                 </>
               ) : null}

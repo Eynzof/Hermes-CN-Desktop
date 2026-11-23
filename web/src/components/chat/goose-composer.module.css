@@ -1742,6 +1742,18 @@
   flex: 0 0 auto;
 }
 
+.workspaceFullName {
+  display: inline-flex;
+}
+
+.workspaceFullName > span:first-child {
+  flex: 0 1 auto;
+}
+
+.workspaceFullName > span:last-child {
+  flex: none;
+}
+
 .workspaceCompactName {
   display: none;
 }
