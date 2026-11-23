@@ -1,3 +1,4 @@
+import { toolResultError } from "@/lib/tool-result";
 import type {
   GatewayEvent,
   HermesMessageMetadata,
@@ -347,6 +348,7 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
   }
 
   if (msg.role === "tool") {
+    const errorText = toolResultError(parseJsonContent(msg.content));
     return {
       id: `stored-tool-${msg.id}`,
       sessionId: msg.session_id,
@@ -358,7 +360,8 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
           type: "tool",
           toolCallId: msg.tool_call_id ?? `stored-tool-${msg.id}`,
           name: msg.tool_name ?? "tool",
-          state: msg.finish_reason === "error" ? "error" : "done",
+          state: errorText || msg.finish_reason === "error" ? "error" : "done",
+          errorText,
           output: normalizeContent(msg.content),
           startedAt: createdAt,
           completedAt: createdAt,
@@ -451,10 +454,12 @@ function mergeToolResult(messages: HermesUIMessage[], msg: SessionMessage): bool
     const part = parts[toolIndex];
     if (part.type !== "tool") return false;
     const safeCompletedAt = Math.max(completedAt, part.startedAt ?? completedAt);
+    const errorText = toolResultError(parseJsonContent(msg.content));
     parts[toolIndex] = {
       ...part,
       name: msg.tool_name ?? part.name,
-      state: msg.finish_reason === "error" ? "error" : "done",
+      state: errorText || msg.finish_reason === "error" ? "error" : "done",
+      errorText,
       output: output ?? part.output,
       completedAt: safeCompletedAt,
     };

@@ -18,6 +18,8 @@ import {
 } from "./message-adapter";
 import { stableTextHash } from "@/lib/ui-store";
 
+import { createEmptyChatRuntime, reduceGatewayEvent } from "@/stores/chat";
+
 function sessionMessage(overrides: Partial<SessionMessage>): SessionMessage {
   return {
     id: 1,
@@ -104,6 +106,44 @@ describe("protocol schemas", () => {
     expect(legacy.messages).toHaveLength(1);
     expect(canonical.messages).toEqual([]);
     expect(canonical.ui_messages?.[0]?.id).toBe("ui-1");
+  });
+});
+
+describe("tool card results", () => {
+  const args = { path: "out.txt", content: "hello" };
+  const start = { type: "tool.start", session_id: "s1", payload: { tool_id: "c1", name: "write_file", args, context: "out.txt" } } as const;
+
+  it.each([
+    [{ error: "path is required" }, "path is required"],
+    [{ success: false, note: "not a regular file" }, "not a regular file"],
+    [{ status: "error", message: "delivery stopped" }, "delivery stopped"],
+    [{ status: "failed" }, "工具执行失败"],
+    [{ error: null, success: true }, undefined],
+    [{ error: " ", message: "error example" }, undefined],
+    ["output about an error", undefined],
+  ] as const)("keeps live and restored outcomes consistent for %j", (result, expectedError) => {
+    const started = reduceGatewayEvent(createEmptyChatRuntime(1), start, 100);
+    const finished = reduceGatewayEvent(started, {
+      type: "tool.complete", session_id: "s1", payload: { tool_id: "c1", name: "write_file", result },
+    }, 200);
+    const content = typeof result === "string" ? result : JSON.stringify(result);
+    const tool = sessionMessage({ id: 2, role: "tool", tool_name: "write_file", tool_call_id: "c1", content });
+    const [history] = storedMessagesToChatMessages([
+      sessionMessage({ tool_calls: [toolCall("c1", "write_file", args)] }), tool,
+    ]);
+    const [live] = hermesUIMessagesToChatMessages(finished.messages);
+    for (const view of [live, history]) {
+      expect(view.tools?.[0]).toMatchObject({ status: expectedError ? "error" : "done", arguments: args });
+      expect(view.tools?.[0]?.error).toBe(expectedError);
+    }
+    expect(storedMessageToChatMessage(tool)?.tools?.[0]?.error).toBe(expectedError);
+  });
+
+  it("preserves context-only events from older gateways", () => {
+    const runtime = reduceGatewayEvent(createEmptyChatRuntime(1), {
+      ...start, payload: { tool_id: "c1", name: "write_file", context: "legacy path" },
+    }, 100);
+    expect(hermesUIMessagesToChatMessages(runtime.messages)[0].tools?.[0]?.arguments).toEqual({ context: "legacy path" });
   });
 });
 
