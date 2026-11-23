@@ -6,6 +6,8 @@ import {
   buildCurrentModelConfigUpdate,
   buildCustomProviderDeleteUpdate,
   buildProviderConfigUpdate,
+  needsStepfunPaygRepair,
+  stepfunPaygRepairUpdate,
   buildProviderOrderUpdate,
   buildProviderSettingsUpdate,
   apiModeBadgeLabel,
@@ -1117,5 +1119,41 @@ describe("detectCustomApiModeFromUrl", () => {
     expect(detectCustomApiModeFromUrl("https://api.deepseek.com/v1")).toBe("chat_completions");
     expect(detectCustomApiModeFromUrl("not a url")).toBe("chat_completions");
     expect(detectCustomApiModeFromUrl("")).toBe("chat_completions");
+  });
+});
+
+describe("阶跃星辰按量计费", () => {
+  const pay = BUILTIN_PROVIDER_CATALOG.providers.find(p => p.id === "stepfun")!;
+  const form = { apiKey: "", baseUrl: pay.baseUrl, model: pay.defaultModel };
+
+  it("为仅使用环境变量的旧配置绑定按量密钥，切换时清除旧模型的凭据", () => {
+    const updated = buildProviderConfigUpdate({
+      providers: { stepfun: { key_env: "STEPFUN_API_KEY" } },
+      model: { provider: "stepfun-step-plan", api_key: "test-plan" },
+    }, pay, form);
+    expect(updated.providers.stepfun.key_env).toBe("STEP_API_KEY");
+    expect(updated.providers.stepfun.api_key).toBeUndefined();
+    expect(updated.model.api_key).toBeNull();
+    expect(updated.model.provider).toBe("custom:stepfun");
+  });
+
+  it("显式填写按量密钥后去掉旧的套餐密钥引用", () => {
+    const updated = buildProviderConfigUpdate({ providers: { stepfun: {
+      key_env: "STEPFUN_API_KEY", api_key_env: "STEPFUN_API_KEY",
+    } } }, pay, { ...form, apiKey: "test-pay" });
+    expect(updated.providers.stepfun.api_key).toBe("test-pay");
+    expect(updated.providers.stepfun.key_env).toBeUndefined();
+    expect(updated.providers.stepfun.api_key_env).toBeUndefined();
+  });
+
+  it("只在已保存的按量地址和旧默认路由相符时修复，并保留所有其他模型设置", () => {
+    const entry = {base_url: pay.baseUrl, api_key: "test-pay"};
+    const config = { model: "my-model", providers: {stepfun: entry} };
+    const current = {provider: "stepfun", model: "my-model", base_url: pay.baseUrl + "/"};
+    expect(needsStepfunPaygRepair(config, current)).toBe(true);
+    for (const base_url of ["", "https://api.stepfun.ai/step_plan/v1", "https://relay.example/v1"]) {
+      expect(needsStepfunPaygRepair(config, {...current, base_url})).toBe(false);
+    }
+    expect(stepfunPaygRepairUpdate(config)).toEqual({model: {provider: "custom:stepfun"}});
   });
 });

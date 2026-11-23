@@ -1355,6 +1355,59 @@ export function getProviderEntry(config: Record<string, any> | undefined, provid
   return legacyIndex >= 0 ? asRecord(config?.custom_providers[legacyIndex]) : {};
 }
 
+/** Only reuse a top-level credential when the current model belongs to this provider. */
+export function getStoredProviderApiKey(config: Record<string, any>, providerId: string): string {
+  const entryKey = getProviderEntry(config, providerId).api_key;
+  if (typeof entryKey === "string" && entryKey.trim()) return entryKey.trim();
+  const model = asRecord(config.model);
+  if ((model.provider !== providerId && model.provider !== desktopRuntimeProvider(providerId)) || typeof model.api_key !== "string") return "";
+  if (providerId === "stepfun" && !isStepfunPaygUrl(model.base_url)) return "";
+  return model.api_key.trim();
+}
+
+function isStepfunPaygUrl(url: unknown): boolean {
+  return typeof url === "string" && url.trim().replace(/\/+$/, "") === "https://api.stepfun.com/v1";
+}
+
+// cn.19 reserves the bare "stepfun" identity for the CLI Step Plan.
+export function desktopRuntimeProvider(catalogId: string): string {
+  return catalogId === "stepfun" ? "custom:stepfun" : catalogId;
+}
+
+export interface CurrentEndpoint {
+  provider: string;
+  model: string;
+  base_url: string;
+}
+
+export function needsStepfunPaygRepair(config: Record<string, any> | undefined, current?: CurrentEndpoint): boolean {
+  return current?.provider === "stepfun" && Boolean(current.model) &&
+    isStepfunPaygUrl(current.base_url) && isStepfunPaygUrl(getProviderEntry(config, "stepfun").base_url);
+}
+
+export function stepfunPaygRepairUpdate(config: Record<string, any>): Record<string, any> {
+  const entry = getProviderEntry(config, "stepfun");
+  const model = { provider: desktopRuntimeProvider("stepfun") };
+  // The Dashboard merges model subkeys and replaces the providers map.
+  // Preserve all per-model fields and avoid rewriting providers unless necessary.
+  if (entry.api_key && !entry.key_env && !entry.api_key_env) return { model };
+  if (!entry.api_key && entry.key_env === "STEP_API_KEY" && !entry.api_key_env) return { model };
+  const updated = { ...entry };
+  bindStepfunPaygKey(updated);
+  return { model, providers: { ...config.providers, stepfun: updated } };
+}
+
+function providerKeyForSave(config: Record<string, any>, id: string, entry: Record<string, any>): string {
+  if (id === "stepfun" || id === "stepfun-step-plan") return getStoredProviderApiKey(config, id);
+  return String(entry.api_key || asRecord(config.model).api_key || "");
+}
+
+function bindStepfunPaygKey(entry: Record<string, any>): void {
+  delete entry.api_key_env;
+  if (entry.api_key) delete entry.key_env;
+  else entry.key_env = "STEP_API_KEY";
+}
+
 export function maskSecretPreview(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) return "";
@@ -1444,10 +1497,7 @@ export function buildProviderSettingsUpdate(
   const configKey = providerConfigKey(config, preset.id);
   const legacyIndex = configKey ? -1 : legacyCustomProviderIndex(config, preset.id);
   const existingProvider = getProviderEntry(config, preset.id);
-  const existingModel = asRecord(config.model);
-  const nextApiKey =
-    input.apiKey.trim() ||
-    String(existingProvider.api_key || existingModel.api_key || "");
+  const nextApiKey = input.apiKey.trim() || providerKeyForSave(config, preset.id, existingProvider);
   const baseUrl = input.baseUrl.trim() || preset.baseUrl;
   const model = input.model.trim() || preset.defaultModel;
   const providerEntry: Record<string, any> = {
@@ -1462,6 +1512,7 @@ export function buildProviderSettingsUpdate(
 
   if (nextApiKey) providerEntry.api_key = nextApiKey;
   else delete providerEntry.api_key;
+  if (preset.id === "stepfun") bindStepfunPaygKey(providerEntry);
 
   if (legacyIndex >= 0) {
     const customProviders = [...config.custom_providers];
@@ -1488,21 +1539,24 @@ export function buildCurrentModelConfigUpdate(
 ): Record<string, any> {
   const existingProvider = getProviderEntry(config, preset.id);
   const existingModel = asRecord(config.model);
-  const nextApiKey =
-    input.apiKey.trim() ||
-    String(existingProvider.api_key || existingModel.api_key || "");
+  const nextApiKey = input.apiKey.trim() || providerKeyForSave(config, preset.id, existingProvider);
   const baseUrl = input.baseUrl.trim() || String(existingProvider.base_url || preset.baseUrl);
   const model = input.model.trim() || String(existingProvider.model || preset.defaultModel);
+
+  // The Dashboard merges model subkeys. An env-only selection must clear the previous inline key.
+  const modelCredentials: Record<string, unknown> = {};
+  if (nextApiKey) modelCredentials.api_key = nextApiKey;
+  else if (preset.id === "stepfun" || preset.id === "stepfun-step-plan") modelCredentials.api_key = null;
 
   return {
     ...config,
     model: {
       ...existingModel,
-      provider: preset.id,
+      provider: desktopRuntimeProvider(preset.id),
       default: model,
       base_url: baseUrl,
       api_mode: preset.apiMode,
-      ...(nextApiKey ? { api_key: nextApiKey } : {}),
+      ...modelCredentials,
     },
     // 顶层字段，由后端 _denormalize_config_from_web() 落盘为 model.context_length。
     // 覆盖值绑定「当前模型」语义：切到新模型时用户没填即写回 0，自动重置旧覆盖，

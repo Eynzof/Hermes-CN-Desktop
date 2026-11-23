@@ -32,6 +32,7 @@ import type { GatewayModelProvider, ModelOptionsResult } from "@hermes/protocol"
 import {
   BUILTIN_PROVIDER_CATALOG,
   TOP5_PROVIDER_IDS,
+  desktopRuntimeProvider,
   type ProviderCatalogModel,
   type ProviderPreset,
 } from "@/lib/provider-catalog";
@@ -292,7 +293,10 @@ export function buildCandidates(
       }
       continue;
     }
-    const preset = findCatalog(provider.slug);
+    // cn.19 lists the CLI subscription and the Desktop PAYG entry separately.
+    const cliStepPlan = provider.slug === "stepfun" && !provider.is_user_defined && provider.source !== "user-config";
+    const slug = provider.slug === "stepfun" && !cliStepPlan ? desktopRuntimeProvider("stepfun") : provider.slug;
+    const preset = findCatalog(cliStepPlan ? "stepfun-step-plan" : slug);
     const extras = asRecord(provider);
     const advertisedModels = provider.models ?? [];
     const authHint = extras.authenticated;
@@ -310,18 +314,18 @@ export function buildCandidates(
       modelOptions?.model,
     );
     for (const modelId of models) {
-      const key = `${provider.slug}:${modelId}`;
+      const key = `${slug}:${modelId}`;
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
       all.push({
         key,
         catalogId: preset?.id ?? provider.slug,
-        providerSlug: provider.slug,
-        providerName: preset?.name ?? providerLabel(provider),
+        providerSlug: slug,
+        providerName: cliStepPlan ? "StepFun Step Plan（命令行）" : preset?.name ?? providerLabel(provider),
         vendor: preset?.vendor ?? "",
         model: modelId,
         baseUrl: preset?.baseUrl,
-        apiKeyLabel: preset?.apiKeyLabel ?? keyEnv,
+        apiKeyLabel: cliStepPlan ? "STEPFUN_API_KEY" : preset?.apiKeyLabel ?? keyEnv,
         iconUrl: getProviderIconUrl(preset?.icon),
         configured: authenticated,
         caps: resolveModelCaps(provider, preset, modelId),
