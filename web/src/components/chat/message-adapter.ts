@@ -370,9 +370,8 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
 
   const content = textAndImagesFromStructuredContent(msg.content);
   const text = normalizeContent(content.text);
-  const processNotificationText = msg.role === "user"
-    ? normalizeProcessNotificationText(text ?? "")
-    : null;
+  const delegationNotice = msg.role === "user" && msg.display_kind === "async_delegation_complete";
+  const notificationText = delegationNotice ? text : msg.role === "user" ? normalizeProcessNotificationText(text ?? "") : null;
   const reasoning = normalizeContent(
     normalizeReasoningText(msg.reasoning_content ?? msg.reasoning ?? undefined),
   );
@@ -393,10 +392,10 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
   return {
     id: `stored-${msg.id}`,
     sessionId: msg.session_id,
-    role: processNotificationText ? "system" : msg.role as "user" | "assistant" | "system",
+    role: notificationText ? "system" : msg.role as "user" | "assistant" | "system",
     createdAt,
     status: msg.finish_reason === "error" ? "error" : "complete",
-    parts: processNotificationText ? [{ type: "notice", level: "system", text: processNotificationText }] : parts,
+    parts: notificationText ? [{ type: "notice", level: "system", text: notificationText }] : parts,
     metadata: legacyMetadata(msg),
   };
 }

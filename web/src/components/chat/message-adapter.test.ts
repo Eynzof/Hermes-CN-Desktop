@@ -1237,6 +1237,36 @@ describe("assistant turns started by async delegation", () => {
     ]);
   });
 
+  it("uses the stored delegation notice as a system row, preserving a human's identical text", () => {
+    const content = "[ASYNC DELEGATION BATCH COMPLETE — deleg_123]\nChild finished";
+    const user = sessionMessage({ role: "user", content });
+    const notice = sessionMessage({ role: "user", content, display_kind: "async_delegation_complete" });
+    const messages = legacySessionMessagesToHermesUIMessages([user, notice]);
+    expect(messages.map(m => m.role)).toEqual(["user", "system"]);
+    expect(messages[1]?.parts).toEqual([{ type: "notice", level: "system", text: content }]);
+  });
+
+  it("keeps normal streamed text and multiple tools in one assistant message", () => {
+    let runtime = createEmptyChatRuntime(1);
+    const apply = (type: string, payload: Record<string, unknown>, now: number) => {
+      runtime = reduceGatewayEvent(runtime, { type, session_id: "s1", payload }, now);
+    };
+    apply("message.start", {}, 1000);
+    apply("message.delta", { text: "First " }, 1010);
+    apply("message.delta", { text: "step" }, 1020);
+    for (const [index, word] of ["Middle", "End"].entries()) {
+      const tool_id = "tool-" + index;
+      apply("tool.start", { tool_id, name: "terminal" }, 1030 + index * 30);
+      apply("tool.complete", { tool_id, output: "ok" }, 1040 + index * 30);
+      apply("message.delta", { text: word }, 1050 + index * 30);
+    }
+    apply("message.complete", { text: "End" }, 1100);
+    const messages = hermesUIMessagesToChatMessages(runtime.messages);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.blocks?.filter(b => b.type === "text").map(b => b.text)).toEqual(["First step", "Middle", "End"]);
+    expect(messages[0]?.tools?.map(t => t.tool_id)).toEqual(["tool-0", "tool-1"]);
+  });
+
   it("does not carry an earlier turn's error into the next streaming turn", () => {
     const { previous, runtime } = asyncFollowup("streaming", true);
     const merged = mergeHermesUIMessages([{ ...previous, id: "stored-error" }], runtime.messages);
