@@ -238,6 +238,16 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
     priority: 13,
   },
   {
+    id: "command-interface-scale",
+    group: "commands",
+    label: "界面缩放与字号",
+    subtitle: "打开主题设置，调整整个界面或对话正文的大小",
+    keywords: ["字体大小", "字号", "缩放", "放大", "缩小", "主题", "font size", "zoom", "scale", "bigger", "smaller"],
+    icon: "settings",
+    action: { type: "navigate", to: "/theme" },
+    priority: 13,
+  },
+  {
     id: "command-backup",
     group: "commands",
     label: "备份恢复",
