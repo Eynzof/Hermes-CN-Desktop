@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -1132,14 +1133,15 @@ export function GooseComposer({
     setModelError("");
     const promise = modelPicker.loadOptions()
       .then((options) => {
-        setModelOptions(options);
+        if (modelLoadPromiseRef.current === promise) setModelOptions(options);
         return options;
       })
       .catch((error) => {
-        setModelError(messageFromError(error));
+        if (modelLoadPromiseRef.current === promise) setModelError(messageFromError(error));
         throw error;
       })
       .finally(() => {
+        if (modelLoadPromiseRef.current !== promise) return;
         modelLoadPromiseRef.current = null;
         setModelLoading(false);
       });
@@ -1220,14 +1222,13 @@ export function GooseComposer({
     };
   }, [loadModelOptions, modelOptions, modelPicker?.loadOptions, modelPickerDisabled]);
 
-  // When the parent's useModelOptions query resolves *after* this composer
-  // mounts (cache miss on first ever load), backfill our local state so the
-  // picker opens with data instead of a spinner.
-  useEffect(() => {
-    if (modelPicker?.initialOptions && !modelOptions) {
-      setModelOptions(modelPicker.initialOptions);
-    }
-  }, [modelPicker?.initialOptions, modelOptions]);
+  const queryOptions = modelPicker?.initialOptions ?? null;
+  useLayoutEffect(() => {
+    // A refreshed catalog supersedes any load started against the previous config.
+    modelLoadPromiseRef.current = null;
+    setModelLoading(false);
+    setModelOptions(queryOptions);
+  }, [queryOptions]);
 
   const modelText = modelButtonText(modelPicker, modelOptions);
   const voiceButtonTitle = !sttEnabled
