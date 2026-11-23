@@ -132,6 +132,15 @@ describe("buildCandidates", () => {
     expect(result.recent.map(c => c.model)).toEqual(["c"]);
   });
 
+  it("lists only account-advertised Nous models after sign-out or a catalog change", () => {
+    const selected = { provider: "nous", model: "old" };
+    for (const providers of [[], [{ slug: "nous", authenticated: true, models: [] }]]) {
+      expect(buildCandidates({ providers }, [], selected).configured).toEqual([]);
+    }
+    const providers = [{ slug: "nous", authenticated: true, models: ["new"] }];
+    expect(buildCandidates({ providers }, [], selected).configured.map(c => c.model)).toEqual(["new"]);
+  });
+
   it("retains the active route and marks a built-in fallback when options are unavailable", () => {
     for (const response of [null, { provider: "xiaomi", model: "active", providers: [{ slug: "xiaomi", authenticated: true, models: [] }] }]) {
       const result = buildCandidates(response, [], { provider: "xiaomi", model: "active" });

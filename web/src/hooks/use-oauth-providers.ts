@@ -1,4 +1,5 @@
 import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { invalidateModelOptionsCache } from "@/lib/model-options-cache";
 import { fetchJSON, postJSON, deleteJSON } from "@/lib/transport";
 import {
@@ -10,9 +11,11 @@ import {
   type OAuthProvider,
 } from "@hermes/protocol";
 
-export function useOAuthProviders() {
+export function useOAuthProviders(enabled = true) {
+  const profile = useActiveProfileName();
   return useQuery<OAuthProvider[]>({
-    queryKey: ["oauth-providers"],
+    queryKey: ["oauth-providers", profile],
+    enabled,
     queryFn: async ({ signal }) => {
       const res = await fetchJSON("/api/providers/oauth", { signal }, OAuthProvidersResponse);
       return res.providers;

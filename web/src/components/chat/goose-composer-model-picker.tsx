@@ -44,6 +44,7 @@ import {
 } from "@/lib/model-usage-log";
 import { expandSearchQuery } from "@/lib/model-search-aliases";
 import { getProviderIconUrl } from "@/lib/provider-icons";
+import { useOAuthProviders } from "@/hooks/use-oauth-providers";
 import type { ComposerModelPickerProps, ComposerModelSelection } from "./composer-types";
 import s from "./goose-composer.module.css";
 
@@ -262,7 +263,7 @@ export function buildCandidates(
   const providers = [...(modelOptions?.providers ?? [])];
   const currentRoute = providers.find(p => p.slug === currentProvider)
     ?? (currentProvider === modelOptions?.provider ? providers.find(p => p.is_current) : undefined);
-  if (currentProvider && currentModel && !currentRoute) {
+  if (currentProvider && currentProvider !== "nous" && currentModel && !currentRoute) {
     providers.push({ slug: currentProvider, is_current: true, authenticated: true });
   }
 
@@ -312,6 +313,8 @@ export function buildCandidates(
       advertised.size ? [...advertised] : preset?.models.map(m => m.id),
     );
     for (const modelId of models) {
+      // Portal availability follows the signed-in account, including an empty catalog.
+      if (provider.slug === "nous" && !advertised.has(modelId)) continue;
       const key = `${routeKey}:${modelId}`;
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
@@ -538,6 +541,13 @@ function ModelPickerBody({
     };
   }, [buckets, selected, modelOptions]);
 
+  const portalSelectionUnavailable = (selected?.provider ?? modelOptions?.provider) === "nous"
+    && currentSelection !== null && modelOptions !== null
+    && !buckets.configured.some(candidate => candidate.providerSlug === "nous" && candidate.model === currentSelection.model);
+  const { data: oauthProviders } = useOAuthProviders(portalSelectionUnavailable);
+  const portalStatus = oauthProviders?.find(provider => provider.id === "nous")?.status;
+  const portalSignedOut = portalSelectionUnavailable && portalStatus?.logged_in === false && !portalStatus.error;
+
   const warnings = useMemo(() => {
     const unique = new Set<string>();
     for (const candidate of buckets.all) {
@@ -726,7 +736,7 @@ function ModelPickerBody({
 
       <div className={s.mpCurrentBar}>
         <div>
-          <span className={s.mpCurrentLabel}>当前会话</span>
+          <span className={s.mpCurrentLabel}>{portalSignedOut ? "当前 · 未登录 Nous Portal" : "当前会话"}</span>
           <strong>{currentSelection?.model || "尚未选择模型"}</strong>
           {currentSelection?.provider && <span>{currentSelection.provider}</span>}
         </div>
