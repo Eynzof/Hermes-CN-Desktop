@@ -50,19 +50,25 @@ html {
 }
 
 body {
+  --h-text-autospace: ideograph-alpha ideograph-numeric;
   font-size: var(--h-fs);
   font-weight: 400;
   line-height: var(--h-lh);
   background: var(--h-bg-app);
   color: var(--h-text);
   text-spacing-trim: trim-start;
-  text-autospace: ideograph-alpha ideograph-numeric;
+  text-autospace: var(--h-text-autospace);
   line-break: strict;
   hanging-punctuation: first allow-end last;
   font-kerning: normal;
   /* Keep Chinese punctuation in its native full-width form. `proportional-width`
      makes `，。；：` render like narrow Latin punctuation in WebView fonts. */
   font-variant-east-asian: normal;
+}
+
+/* WebKitGTK overlaps consecutive digits after Han text with numeric autospacing. */
+body[data-hermes-host-os="linux"][data-hermes-window-type="tauri"] {
+  --h-text-autospace: ideograph-alpha;
 }
 
 /* Grayscale antialiasing is a macOS preference; on Windows it disables ClearType
@@ -74,7 +80,7 @@ body[data-hermes-host-os="macos"] {
 
 :where(p, li, blockquote, dd, dt) {
   text-spacing-trim: trim-start;
-  text-autospace: ideograph-alpha ideograph-numeric;
+  text-autospace: var(--h-text-autospace);
   line-break: strict;
   hanging-punctuation: first allow-end last;
 }
