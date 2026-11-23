@@ -1742,6 +1742,10 @@
   flex: 0 0 auto;
 }
 
+.workspaceCompactName {
+  display: none;
+}
+
 @container hermes-composer (max-width: 760px) {
   .toolbar {
     gap: 8px;
@@ -1778,6 +1782,34 @@
   .toolButton span,
   .leftTools > button[aria-haspopup="menu"] span {
     display: none;
+  }
+}
+
+@container hermes-composer (max-width: 760px) {
+  .leftTools > button[data-selected-workspace] {
+    width: auto;
+    flex: 0 0 auto;
+    padding-inline: 6px;
+  }
+
+  .leftTools > button[data-selected-workspace] > span,
+  .leftTools > button[data-selected-workspace] > .workspaceFullName {
+    display: none;
+  }
+
+  .leftTools > button[data-selected-workspace] > .workspaceCompactName {
+    display: inline;
+  }
+}
+
+@container hermes-composer (max-width: 420px) {
+  .toolbar:has([data-selected-workspace]) {
+    flex-wrap: wrap;
+  }
+
+  .leftTools:has([data-selected-workspace]) {
+    flex-wrap: wrap;
+    overflow: visible;
   }
 }
 
