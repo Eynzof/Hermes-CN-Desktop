@@ -200,6 +200,15 @@
   text-transform: uppercase;
 }
 
+.workbenchHeading {
+  composes: label;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--h-text-2);
+  letter-spacing: normal;
+}
+
 .labelNum {
   opacity: 0.7;
 }

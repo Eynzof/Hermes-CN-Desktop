@@ -383,10 +383,10 @@ export function WorkbenchSidebar() {
 
       <div className={s.scrollY}>
         <section className={s.section}>
-          <div className={s.label}>
+          <h2 className={s.workbenchHeading} aria-label="进行中">
             <span>{activeSectionLabel}</span>
-            <span className={s.labelNum}>✕✕</span>
-          </div>
+            <span className={s.labelNum} aria-hidden="true">✕✕</span>
+          </h2>
           {active.length === 0 ? (
             <div className={s.empty}>暂无运行任务</div>
           ) : (
@@ -412,10 +412,10 @@ export function WorkbenchSidebar() {
 
         {showPinned ? (
           <section className={s.section}>
-            <div className={s.label}>
+            <h2 className={s.workbenchHeading} aria-label="置顶对话">
               <span>{pinnedSessionSectionLabel}</span>
-              <span className={s.labelNum}>✕✕</span>
-            </div>
+              <span className={s.labelNum} aria-hidden="true">✕✕</span>
+            </h2>
             {pinned.map((sess) => {
               const running = isSessionRunning(sess, runtimeBySession);
               const state: "live" | "ok" | "err" =
@@ -447,10 +447,10 @@ export function WorkbenchSidebar() {
         ) : null}
 
         <section className={s.section}>
-          <div className={s.label}>
+          <h2 className={s.workbenchHeading} aria-label="置顶项目">
             <span>{pinnedProjectSectionLabel}</span>
-            <span className={s.labelNum}>✕✕</span>
-          </div>
+            <span className={s.labelNum} aria-hidden="true">✕✕</span>
+          </h2>
           {pinnedProjects.length === 0 ? (
             <button
               type="button"
@@ -485,10 +485,10 @@ export function WorkbenchSidebar() {
         </section>
 
         <section className={s.section}>
-          <div className={s.label}>
+          <h2 className={s.workbenchHeading} aria-label="最近对话">
             <span>{recentSectionLabel}</span>
-            <span className={s.labelNum}>✕✕</span>
-          </div>
+            <span className={s.labelNum} aria-hidden="true">✕✕</span>
+          </h2>
           {recent.length === 0 ? (
             <div className={s.empty}>暂无最近会话</div>
           ) : (

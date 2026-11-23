@@ -11,17 +11,16 @@
 }
 
 .num {
-  font-family: var(--h-font-mono);
-  font-size: 9.5px;
-  letter-spacing: 0.18em;
+  font-family: var(--h-font-ui);
+  font-size: 12px;
   text-transform: uppercase;
-  color: var(--h-text-3);
+  color: var(--h-text-2);
   line-height: 1.6;
 }
 
 .numTop {
   display: block;
-  color: var(--h-text-3);
+  color: var(--h-text-2);
 }
 
 .body {
