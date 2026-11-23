@@ -1392,3 +1392,49 @@ describe("assistant stats derivation", () => {
     });
   });
 });
+
+describe("实时工具结果与尚未写全的历史快照", () => {
+  it.each(["done", "error"] as const)("在下一次模型回复前显示同一调用的 %s 状态", (state) => {
+    const stored: HermesUIMessage = {
+      id: "stored-8", role: "assistant", sessionId: "s1", createdAt: 100, status: "complete",
+      parts: [{ type: "tool", toolCallId: "write-2", name: "write_file", state: "running", input: { path: "hello.txt" } }],
+    };
+    const live: HermesUIMessage = {
+      ...stored, id: "live-3", status: "streaming",
+      parts: [{ type: "tool", toolCallId: "write-2", name: "write_file", state, completedAt: 235,
+        output: state === "done" ? "file written" : undefined, errorText: state === "error" ? "missing path" : undefined }],
+    };
+    const merged = mergeHermesUIMessages([stored], [live]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({ id: "stored-8", parts: [{ state, input: { path: "hello.txt" }, completedAt: 235 }] });
+    expect(hermesUIMessagesToChatMessages(merged)[0]?.tools?.[0]).toMatchObject(
+      state === "done" ? { status: state, summary: "file written" } : { status: state, error: "missing path" },
+    );
+  });
+  it.each(["running", "error"] as const)("保留已入库的成功结果，实时状态为 %s", (liveState) => {
+    const saved: HermesUIMessage = {
+      id: "saved", role: "assistant", sessionId: "s1", createdAt: 100, status: "complete",
+      parts: [{ type: "tool", toolCallId: "call", name: "write_file", state: "done", output: "stored bytes" }],
+    };
+    const live: HermesUIMessage = {
+      ...saved, id: "live", status: "complete",
+      parts: [{ type: "tool", toolCallId: "call", name: "write_file", state: liveState, errorText: "old live error" }],
+    };
+    const [message] = mergeHermesUIMessages([saved], [live]);
+    expect(message?.parts[0]).toMatchObject({ state: "done", output: "stored bytes" });
+    expect(hermesUIMessagesToChatMessages([message!])[0]?.tools?.[0]?.error).toBeUndefined();
+  });
+
+  it("同一工具的不同调用各自保留状态", () => {
+    const saved: HermesUIMessage = {
+      id: "saved", role: "assistant", sessionId: "s", createdAt: 100, status: "complete",
+      parts: [{ type: "tool", name: "write_file", toolCallId: "a", state: "running" }],
+    };
+    const live: HermesUIMessage = { ...saved, id: "live", status: "streaming",
+      parts: [{ type: "tool", name: "write_file", toolCallId: "b", state: "done" }] };
+    const merged = hermesUIMessagesToChatMessages(mergeHermesUIMessages([saved], [live]));
+    expect(merged.flatMap((message) => message.tools ?? []).map((tool) => [tool.tool_id, tool.status]))
+      .toEqual([["a", "running"], ["b", "done"]]);
+  });
+
+});

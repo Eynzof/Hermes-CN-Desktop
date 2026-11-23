@@ -899,22 +899,6 @@ function canonicalImages(message: HermesUIMessage): string {
   );
 }
 
-function canonicalToolComparable(message: HermesUIMessage): string {
-  return message.parts
-    .filter((part): part is HermesToolPart => part.type === "tool")
-    .map((tool) =>
-      [
-        tool.toolCallId,
-        tool.name,
-        tool.state,
-        comparableText(parseToolInput(tool.input).context),
-        comparableText(displayUnknown(tool.output)),
-        comparableText(tool.errorText),
-      ].join(":"),
-    )
-    .join("|");
-}
-
 function canonicalToolIdentityComparable(message: HermesUIMessage): string {
   return message.parts
     .filter((part): part is HermesToolPart => part.type === "tool")
@@ -1128,8 +1112,7 @@ function isSameCanonicalMessage(stored: HermesUIMessage, live: HermesUIMessage):
       return false;
     }
     if (storedImages || liveImages) return storedImages === liveImages;
-    return canonicalToolComparable(stored) !== "" &&
-      canonicalToolComparable(stored) === canonicalToolComparable(live);
+    return Boolean(storedToolIdentity && storedToolIdentity === liveToolIdentity);
   }
 
   if (storedText === liveText && storedReasoning === liveReasoning && storedImages === liveImages) {
@@ -1189,8 +1172,22 @@ function mergeMatchedMessage(storedMessage: HermesUIMessage, liveMessage: Hermes
   );
   const selected = liveWins ? liveMessage : storedMessage;
   const fallback = liveWins ? storedMessage : liveMessage;
+  // A history snapshot may contain the call before Core saves its result.
+  // Reconcile the tool independently from the choice of assistant text.
+  const otherTools = new Map(
+    fallback.parts.filter((part): part is HermesToolPart => part.type === "tool")
+      .map((part) => [part.toolCallId, part] as const),
+  );
+  const parts = otherTools.size === 0 ? selected.parts : selected.parts.map((part) => {
+    if (part.type !== "tool") return part;
+    const other = otherTools.get(part.toolCallId);
+    if (!other || other.name !== part.name || other.state === "running") return part;
+    if (part.state !== "running" && selected === storedMessage) return part;
+    return { ...other, input: other.input ?? part.input, startedAt: other.startedAt ?? part.startedAt };
+  });
   return {
     ...selected,
+    parts,
     metadata: mergeMessageMetadata(fallback.metadata, selected.metadata, {
       persistedId: selected.metadata?.persistedId ?? fallback.metadata?.persistedId,
     }),
