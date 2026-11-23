@@ -998,6 +998,7 @@
 }
 
 .mpFilterBar {
+  order: -1;
   display: grid;
   gap: 8px;
   border-bottom: 1px solid var(--h-line-soft);
@@ -1192,6 +1193,11 @@
 
 .mpRow:last-child {
   border-bottom: 0;
+}
+
+.mpRow[data-highlighted="true"] {
+  outline: 2px solid var(--h-accent);
+  outline-offset: -2px;
 }
 
 .mpRow:hover {

@@ -3,9 +3,11 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -500,6 +502,9 @@ function ModelPickerBody({
   searchInputRef,
   closeControl,
 }: ModelPickerBodyProps) {
+  const listId = useId();
+  const listRef = useRef<HTMLDivElement>(null);
+  const [highlight, setHighlight] = useState<string>();
   const [usageEntries, setUsageEntries] = useState<ModelUsageEntry[]>(() => {
     if (typeof window === "undefined") return [];
     return readModelUsageLog();
@@ -615,7 +620,39 @@ function ModelPickerBody({
     );
   }
 
-  function renderRow(candidate: Candidate) {
+  // Read the displayed rows in their actual order, respecting groups, collapsed providers and disabled routes.
+  function handleNavigation(event: ReactKeyboardEvent<HTMLElement>) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || switchingModel) return;
+    const list = listRef.current;
+    if (!list) return;
+    if (event.key === "Tab" && event.target instanceof HTMLInputElement && !event.shiftKey) {
+      event.preventDefault();
+      list.focus();
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Enter") return;
+    const rows = Array.from(list.querySelectorAll<HTMLButtonElement>('button[role="option"]:enabled'));
+    if (!rows.length) return;
+    event.preventDefault();
+    const index = rows.findIndex(row => row.id === highlight);
+    if (event.key === "Enter") {
+      if (!event.repeat) (rows[index] ?? rows[0]).click();
+      return;
+    }
+    const next = event.key === "ArrowDown"
+      ? Math.min(index + 1, rows.length - 1)
+      : index < 0 ? rows.length - 1 : Math.max(0, index - 1);
+    const target = rows[next];
+    setHighlight(target.id);
+    target.scrollIntoView?.({ block: "nearest" });
+  }
+
+  useLayoutEffect(() => {
+    if (highlight && !listRef.current?.contains(document.getElementById(highlight))) setHighlight(undefined);
+  });
+
+  function renderRow(candidate: Candidate, group: GroupKey) {
+    const rowId = listId + "-" + group + "-" + encodeURIComponent(candidate.key);
     const isCurrent = candidate.active ?? (candidate.key === currentSelection?.key);
     const usage = usageByKey.get(candidate.key);
     const caps = capabilityChips(candidate.caps);
@@ -626,6 +663,11 @@ function ModelPickerBody({
         key={candidate.key}
         type="button"
         className={s.mpRow}
+        id={rowId}
+        role="option"
+        tabIndex={-1}
+        aria-selected={isCurrent}
+        data-highlighted={highlight === rowId || undefined}
         data-current={isCurrent ? "true" : undefined}
         disabled={switchingModel || candidate.routeConflict}
         aria-label={`切换到 ${candidate.providerName} 的 ${candidate.model}`}
@@ -681,16 +723,16 @@ function ModelPickerBody({
     if (!showGroup(group) || candidates.length === 0) return null;
     if (group === "configured" && activeGroup === "all" && candidates.every(c => recentVisibleKeys.has(c.key))) return null;
     return (
-      <section className={s.mpGroup} key={group}>
+      <section className={s.mpGroup} key={group} role="group" aria-label={GROUP_LABELS[group].name}>
         <header className={s.mpGroupHeader}>
           <span>{GROUP_LABELS[group].name}</span>
           <span className={s.mpGroupCount}>{candidates.length}</span>
           <span className={s.mpGroupSub}>{GROUP_LABELS[group].subtitle}</span>
         </header>
-        <div className={s.mpRows}>
+        <div className={s.mpRows} role="presentation">
           {group === "configured" ? providerGroups.map(({ slug, total, rows }) => (
             <Fragment key={slug}>
-              {rows.filter(c => activeGroup !== "all" || !recentVisibleKeys.has(c.key)).map(renderRow)}
+              {rows.filter(c => activeGroup !== "all" || !recentVisibleKeys.has(c.key)).map(candidate => renderRow(candidate, group))}
               {!filtering && total > MAX_MODELS_PER_PROVIDER && (
                 <button
                   type="button"
@@ -708,7 +750,7 @@ function ModelPickerBody({
                 </button>
               )}
             </Fragment>
-          )) : candidates.map(renderRow)}
+          )) : candidates.map(candidate => renderRow(candidate, group))}
         </div>
       </section>
     );
@@ -722,7 +764,16 @@ function ModelPickerBody({
           <input
             ref={searchInputRef}
             value={modelSearch}
-            onChange={(event) => onSearchChange(event.target.value)}
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={!loading}
+            aria-controls={listId}
+            aria-activedescendant={highlight}
+            onKeyDown={handleNavigation}
+            onChange={(event) => {
+              setHighlight(undefined);
+              onSearchChange(event.target.value);
+            }}
             placeholder="搜索模型、平台或能力"
             aria-label="搜索模型、平台或能力"
             className={s.modelSearch}
@@ -747,41 +798,6 @@ function ModelPickerBody({
         <LoadingState variant="block" label="正在加载模型…" />
       ) : (
         <div className={s.mpLayout}>
-          <div className={s.mpFilterBar}>
-            <div className={s.mpGroupTabs} aria-label="模型分组">
-              <button type="button" data-active={activeGroup === "all"} aria-pressed={activeGroup === "all"} onClick={() => setActiveGroup("all")}>
-                <Sparkles aria-hidden="true" />全部 <span>{totalVisible}</span>
-              </button>
-              {(["configured", "recent", "moa"] as const).map((group) => (
-                <button
-                  key={group}
-                  type="button"
-                  data-active={activeGroup === group}
-                  aria-pressed={activeGroup === group}
-                  onClick={() => setActiveGroup(group)}
-                >
-                  {GROUP_LABELS[group].name}<span>{visible[group].length}</span>
-                </button>
-              ))}
-            </div>
-            <div className={s.mpCapabilityFilters} aria-label="模型能力">
-              {CAPABILITIES.map((cap) => (
-                <button
-                  key={cap.key}
-                  type="button"
-                  data-active={activeCaps.has(cap.key)}
-                  aria-pressed={activeCaps.has(cap.key)}
-                  onClick={() => toggleCap(cap.key)}
-                >
-                  <cap.Icon aria-hidden="true" />{cap.label}
-                </button>
-              ))}
-              {(activeCaps.size > 0 || modelSearch) && (
-                <button type="button" className={s.mpClearFilters} onClick={clearFilters}>重置</button>
-              )}
-            </div>
-          </div>
-
           <div className={s.mpCandidates}>
             {error && (
               <div role="alert" className={s.modelError}>
@@ -818,22 +834,68 @@ function ModelPickerBody({
                 {warnings.map((warning) => <div key={warning}><CircleAlert aria-hidden="true" />{warning}</div>)}
               </div>
             )}
-            {activeVisibleCount === 0 ? (
-              <div className={s.mpEmptyState}>
-                <Search aria-hidden="true" />
-                <strong>{hasAvailableModels ? "没有匹配的模型" : "还没有可用模型"}</strong>
-                <span>{hasAvailableModels
-                  ? "换个关键词或清除能力筛选后再试。"
-                  : "请先在模型设置页配置供应商，完成后即可在这里切换。"}</span>
-                {(activeCaps.size > 0 || modelSearch) && <button type="button" onClick={clearFilters}>清除筛选</button>}
-              </div>
-            ) : (
-              <>
-                {renderSection("recent", visible.recent)}
-                {renderSection("configured", visible.configured)}
-                {renderSection("moa", visible.moa)}
-              </>
-            )}
+            <div
+              id={listId}
+              ref={listRef}
+              role="listbox"
+              aria-label="模型列表"
+              aria-activedescendant={highlight}
+              tabIndex={0}
+              onKeyDown={(event) => {
+                if (event.target === event.currentTarget) handleNavigation(event);
+              }}
+            >
+              {activeVisibleCount === 0 ? (
+                <div className={s.mpEmptyState}>
+                  <Search aria-hidden="true" />
+                  <strong>{hasAvailableModels ? "没有匹配的模型" : "还没有可用模型"}</strong>
+                  <span>{hasAvailableModels
+                    ? "换个关键词或清除能力筛选后再试。"
+                    : "请先在模型设置页配置供应商，完成后即可在这里切换。"}</span>
+                  {(activeCaps.size > 0 || modelSearch) && <button type="button" onClick={clearFilters}>清除筛选</button>}
+                </div>
+              ) : (
+                <>
+                  {renderSection("recent", visible.recent)}
+                  {renderSection("configured", visible.configured)}
+                  {renderSection("moa", visible.moa)}
+                </>
+              )}
+            </div>
+          </div>
+          <div className={s.mpFilterBar}>
+            <div className={s.mpGroupTabs} aria-label="模型分组">
+              <button type="button" data-active={activeGroup === "all"} aria-pressed={activeGroup === "all"} onClick={() => setActiveGroup("all")}>
+                <Sparkles aria-hidden="true" />全部 <span>{totalVisible}</span>
+              </button>
+              {(["configured", "recent", "moa"] as const).map((group) => (
+                <button
+                  key={group}
+                  type="button"
+                  data-active={activeGroup === group}
+                  aria-pressed={activeGroup === group}
+                  onClick={() => setActiveGroup(group)}
+                >
+                  {GROUP_LABELS[group].name}<span>{visible[group].length}</span>
+                </button>
+              ))}
+            </div>
+            <div className={s.mpCapabilityFilters} aria-label="模型能力">
+              {CAPABILITIES.map((cap) => (
+                <button
+                  key={cap.key}
+                  type="button"
+                  data-active={activeCaps.has(cap.key)}
+                  aria-pressed={activeCaps.has(cap.key)}
+                  onClick={() => toggleCap(cap.key)}
+                >
+                  <cap.Icon aria-hidden="true" />{cap.label}
+                </button>
+              ))}
+              {(activeCaps.size > 0 || modelSearch) && (
+                <button type="button" className={s.mpClearFilters} onClick={clearFilters}>重置</button>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -856,21 +918,25 @@ export function ModelPickerPanel({ onClose, ...props }: ModelPickerPanelProps) {
   );
 }
 
-export function ModelPickerModal({ onClose, ...props }: ModelPickerPanelProps) {
+type ModelPickerModalProps = ModelPickerPanelProps & {
+  returnFocusRef: RefObject<HTMLTextAreaElement | null>;
+  onKeyDownCapture: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
+};
+
+export function ModelPickerModal({ onClose, returnFocusRef, onKeyDownCapture, ...props }: ModelPickerModalProps) {
   const titleId = useId();
   const modalRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previousActiveElement = document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null;
     const previousOverflow = document.body.style.overflow;
-    const focusTimer = window.requestAnimationFrame(() => {
-      searchInputRef.current?.focus();
-    });
+    searchInputRef.current?.focus();
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
         onClose();
         return;
       }
@@ -880,7 +946,7 @@ export function ModelPickerModal({ onClose, ...props }: ModelPickerPanelProps) {
         modalRef.current?.querySelectorAll<HTMLElement>(
           'button:not(:disabled), input:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
         ) ?? [],
-      ).filter((element) => element.offsetParent !== null);
+      ).filter((element) => element.tabIndex >= 0 && element.offsetParent !== null);
       if (!focusable.length) return;
 
       const first = focusable[0];
@@ -897,12 +963,11 @@ export function ModelPickerModal({ onClose, ...props }: ModelPickerPanelProps) {
     document.body.style.overflow = "hidden";
     window.addEventListener("keydown", handleKeyDown);
     return () => {
-      window.cancelAnimationFrame(focusTimer);
       window.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = previousOverflow;
-      previousActiveElement?.focus();
+      (returnFocusRef.current ?? previousActiveElement)?.focus();
     };
-  }, [onClose]);
+  }, [onClose, returnFocusRef]);
 
   if (typeof document === "undefined") return null;
 
@@ -915,6 +980,7 @@ export function ModelPickerModal({ onClose, ...props }: ModelPickerPanelProps) {
     >
       <div
         ref={modalRef}
+        onKeyDownCapture={onKeyDownCapture}
         className={s.modelModal}
         role="dialog"
         aria-modal="true"

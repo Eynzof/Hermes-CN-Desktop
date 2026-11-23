@@ -499,7 +499,7 @@ export function GooseComposer({
     if (initial) {
       window.requestAnimationFrame(() => {
         const ta = textareaRef.current;
-        if (!ta) return;
+        if (!ta || document.activeElement?.closest('[aria-modal="true"]')) return;
         ta.focus();
         ta.setSelectionRange(ta.value.length, ta.value.length);
       });
@@ -1151,6 +1151,14 @@ export function GooseComposer({
     }
   }, [modelOptions, modelPicker]);
 
+  const modelSwitchPending = useRef(false);
+  const sendAfterModelSwitch = useRef<(() => Promise<void>) | null>(null);
+  const closeModelPicker = useCallback(() => {
+    sendAfterModelSwitch.current = null;
+    setModelOpen(false);
+  }, []);
+  useEffect(() => () => { sendAfterModelSwitch.current = null; }, []);
+
   const toggleModelPicker = () => {
     if (!modelPicker || modelPickerDisabled) return;
     const next = !modelOpen;
@@ -1166,7 +1174,8 @@ export function GooseComposer({
 
   const selectModel = async (selection: ComposerModelSelection, asDefault = false) => {
     const select = asDefault ? modelPicker?.onSelectAndSetDefault : modelPicker?.onSelect;
-    if (!select || modelPickerDisabled) return;
+    if (!select || modelPickerDisabled || modelSwitchPending.current) return;
+    modelSwitchPending.current = true;
     setSwitchingModel(true);
     setFailedProvider(undefined);
     setModelError("");
@@ -1174,12 +1183,15 @@ export function GooseComposer({
       await select(selection);
       selectedModelRef.current = selection;
       setModelOpen(false);
+      void sendAfterModelSwitch.current?.();
     } catch (error) {
       const message = messageFromError(error);
       setFailedProvider(selection.provider);
       const unknownRoute = /unknown provider|provider.{0,50}not (?:found|configured|recognized)|(?:unable|failed) to resolve.{0,30}provider|找不到.{0,16}(?:服务商|供应商)|未知(?:服务商|供应商)/i.test(message);
       setModelError(unknownRoute ? `配置冲突，请在模型设置中核对服务名称或 provider_key。内核提示：${message}` : message);
     } finally {
+      modelSwitchPending.current = false;
+      sendAfterModelSwitch.current = null;
       setSwitchingModel(false);
     }
   };
@@ -1636,7 +1648,15 @@ export function GooseComposer({
         <ModelPickerModal
           modelSearch={modelSearch}
           onSearchChange={setModelSearch}
-          onClose={() => setModelOpen(false)}
+          onClose={closeModelPicker}
+          returnFocusRef={textareaRef}
+          onKeyDownCapture={(event) => {
+            if (!modelSwitchPending.current || event.nativeEvent.keyCode === 229 || event.nativeEvent.isComposing) return;
+            if (!shouldSubmitComposerKey(event, effectiveSubmitShortcut)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat) sendAfterModelSwitch.current = send;
+          }}
           loading={modelLoading}
           error={modelError}
           failedProvider={failedProvider}

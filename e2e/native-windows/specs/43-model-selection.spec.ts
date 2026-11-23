@@ -34,11 +34,11 @@ test('MODEL-008 官方模型刷新搜索、默认模型及会话模型切换后�
     for (const model of ['deepseek-v4-pro', baseline.model]) {
       await app.getByRole('button', { name: /^模型 deepseek-v4-/ }).click();
       const dialog = app.getByRole('dialog', { name: '切换模型', exact: true });
-      const search = dialog.getByRole('textbox', { name: '搜索模型、平台或能力', exact: true });
+      const search = dialog.getByRole('combobox', { name: '搜索模型、平台或能力', exact: true });
       await search.fill('no-matching-model-e2e');
       await expect(dialog.getByRole('button', { name: /^切换到 / })).toHaveCount(0);
       await search.fill(model);
-      await dialog.getByRole('button', { name: `切换到 DeepSeek 的 ${model}`, exact: true }).click();
+      await dialog.getByRole('option', { name: `切换到 DeepSeek 的 ${model}`, exact: true }).click();
       await expect(dialog).toBeHidden();
       await expect(app.getByRole('button', { name: `模型 ${model}`, exact: true })).toBeVisible();
     }
