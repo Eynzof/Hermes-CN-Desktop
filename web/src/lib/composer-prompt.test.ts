@@ -363,6 +363,23 @@ describe("composer prompt preparation", () => {
       .toBe("请读 @file:src/main.ts\n\n附件：report.txt");
   });
 
+  it("matches a staged attachment when the workspace contains the runtime home", () => {
+    const prompt = [
+      "@file:runtime/hermes-home/attachments/report.txt",
+      "",
+      "请检查附件",
+      "@file:docs/attachments/handout.txt",
+      "",
+      "--- Attached Context ---",
+      "",
+      "📄 @file:runtime/hermes-home/attachments/report.txt (6 tokens)",
+      "📄 @file:docs/attachments/handout.txt (4 tokens)",
+    ].join("\n");
+    expect(stripHermesUiWorkspaceContext(prompt)).toBe(
+      "请检查附件\n@file:docs/attachments/handout.txt\n\n附件：report.txt",
+    );
+  });
+
   it("recognizes Core profile-home attachments without hiding inline workspace refs", () => {
     const stagedRef = "@file:/opt/hermes/profiles/default/attachments/report.pdf";
     const storedPrompt = [

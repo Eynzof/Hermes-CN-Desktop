@@ -109,6 +109,8 @@ function desktopAttachmentLabel(ref: string): string | null {
   if (
     !path.startsWith(DESKTOP_ATTACHMENT_DIR) &&
     !path.startsWith(".hermes/attachments/") &&
+    // Core returns a relative ref when the workspace contains the managed profile.
+    !/(?:^|\/)(?:hermes-home|profiles\/[^/]+)\/attachments\/[^/]+$/.test(path) &&
     !path.includes(`/${DESKTOP_ATTACHMENT_DIR}`) &&
     !isAbsoluteProfileAttachment(path)
   ) {

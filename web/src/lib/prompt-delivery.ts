@@ -1,17 +1,17 @@
 import type { MessagesResponse } from "@hermes/protocol";
 import { GatewayRpcError, type GatewayDispatchObserver } from "./gateway-client";
 
-export interface FirstPromptNotice {
+export interface PromptNotice {
   status: "unsent" | "uncertain" | "checking" | "retrying";
   reason: string;
   check(): void;
   resend(): void;
 }
 
-interface FirstPromptActions {
+interface PromptDeliveryActions {
   send(dispatch: GatewayDispatchObserver, retry: boolean): Promise<void>;
   wasDelivered(): Promise<boolean>;
-  show(notice: FirstPromptNotice | null): void;
+  show(notice: PromptNotice | null): void;
   failed(error: Error): void;
   recovered(): void;
 }
@@ -22,28 +22,31 @@ function rejectedBeforeAdmission(error: unknown): boolean {
   return error instanceof GatewayRpcError && [-32602, -32601, 4001, 4009].includes(error.code);
 }
 
-type DeliveryRow = Pick<MessagesResponse["messages"][number], "role" | "content" | "session_id"> & { display_kind?: unknown };
+type DeliveryRow = Pick<MessagesResponse["messages"][number], "id" | "role" | "content" | "session_id"> & { display_kind?: unknown };
 
-export function hasFirstPromptReceipt(
+export function hasPromptReceipt(
   rows: readonly DeliveryRow[],
   sessionId: string,
-  localPromptCount: number | undefined,
+  boundary: number | null | undefined,
   sentPrompts: ReadonlySet<string>,
 ): boolean {
-  if (localPromptCount !== 1) return false;
-  // Even when the composer adopted a prewarmed draft, the first real user row is the boundary.
-  const first = rows.find((row) => row.role === "user" && row.display_kind !== "model_switch" && row.display_kind !== "hidden");
-  return first?.session_id === sessionId && first.content != null && sentPrompts.has(first.content);
+  // null is the known start of a newly created session; undefined means no trustworthy boundary.
+  if (boundary === undefined) return false;
+  const index = boundary === null ? -1 : rows.findIndex((row) => row.session_id === sessionId && row.id === boundary);
+  if (boundary !== null && index < 0) return false;
+  const first = rows.slice(index + 1).find((row) => row.session_id === sessionId && row.role === "user" &&
+    row.display_kind !== "model_switch" && row.display_kind !== "hidden");
+  return first?.content != null && sentPrompts.has(first.content);
 }
 
-export function submitFirstPrompt(actions: FirstPromptActions): () => void {
+export function submitRecoverablePrompt(actions: PromptDeliveryActions): () => void {
   const receipts = new AbortController();
   let generation = 0;
-  let notice: FirstPromptNotice["status"] | null = null;
+  let notice: PromptNotice["status"] | null = null;
   let reason = "";
   let uncertainAttempt = false;
 
-  function show(status: FirstPromptNotice["status"] | null) {
+  function show(status: PromptNotice["status"] | null) {
     notice = status;
     actions.show(status && { status, reason, check, resend });
   }

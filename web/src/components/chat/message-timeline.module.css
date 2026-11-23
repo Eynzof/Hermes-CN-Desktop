@@ -1301,7 +1301,7 @@
   }
 }
 
-.firstPromptActions {
+.promptActions {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
@@ -1311,7 +1311,7 @@
   font-size: 0.875rem;
 }
 
-.firstPromptActions button {
+.promptActions button {
   color: inherit;
   font: inherit;
   cursor: pointer;

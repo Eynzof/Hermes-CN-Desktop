@@ -1,14 +1,12 @@
 import { useSyncExternalStore } from "react";
-import type { ComposerAttachment } from "@/components/chat/composer-types";
+import type { ComposerAttachment, ComposerSubmitPayload } from "@/components/chat/composer-types";
 
 // Per-session send queue. When the agent is busy, composer submissions are
 // parked here and drained (automatically on turn-settle, or manually) when it
 // frees up. Pure client state, persisted to localStorage; no backend.
 
-export interface QueuedPromptEntry {
+export interface QueuedPromptEntry extends ComposerSubmitPayload {
   id: string;
-  text: string;
-  attachments: ComposerAttachment[];
   queuedAt: number;
 }
 
@@ -216,15 +214,14 @@ installBeforeUnloadWarning();
 
 export function enqueueQueuedPrompt(
   key: string | null | undefined,
-  input: { text: string; attachments: ComposerAttachment[] },
+  input: ComposerSubmitPayload,
   now: number,
 ): QueuedPromptEntry | null {
   if (!key) return null;
   if (!input.text.trim() && input.attachments.length === 0) return null;
   const entry: QueuedPromptEntry = {
     id: `queued-${now}-${(idCounter += 1)}`,
-    text: input.text,
-    attachments: input.attachments,
+    ...input,
     queuedAt: now,
   };
   commit(enqueue(liveState, key, entry));

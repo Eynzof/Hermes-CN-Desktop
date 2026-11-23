@@ -1,4 +1,4 @@
-import { isGatewaySessionAttached, resolveGatewaySessionId } from "@/lib/session-map";
+import { isGatewaySessionAttached, resolveGatewaySessionId, resolvePersistentSessionId } from "@/lib/session-map";
 import { useEffect, useMemo, useCallback, useRef, useState, type CSSProperties } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -39,9 +39,7 @@ import {
   readComposerDraftByKey,
   writeComposerDraftByKey,
 } from "@/lib/composer-drafts";
-import { prepareComposerPrompt } from "@/lib/composer-prompt";
 import { parseBuiltinComposerCommand } from "@/lib/builtin-commands";
-import { resolveComposerSkillCommand } from "@/lib/composer-skills";
 import { formatCompressNotice } from "@/lib/compress-feedback";
 import { formatElapsedTimer } from "@/lib/format";
 import { getGatewayClient } from "@/lib/gateway-client";
@@ -57,11 +55,8 @@ import {
   readSessionTitleOverrides,
   subscribeSessionUiStateChanges,
 } from "@/lib/session-ui-state";
-import { isRemoteConnection, readFileDataUrl, readImageBytesFromPath, uploadAttachmentFile } from "@/lib/transport";
 import { voiceAutoTtsFromConfig } from "@/lib/voice";
 import {
-  rememberSessionWorkspace,
-  rememberWorkspaceProject,
   resolveSessionWorkspace,
 } from "@/lib/workspaces";
 import { TopBar, TopBarActionButton, TopBarActions } from "@/components/top-bar/top-bar";
@@ -81,7 +76,8 @@ import type {
   ComposerSubmitPayload,
 } from "@/components/chat/composer-types";
 import { MessageTimeline } from "@/components/chat/message-timeline";
-import { firstPromptNoticesAtom, firstPromptNoticeKey } from "@/stores/first-prompt-recovery";
+import { promptNoticesAtom } from "@/stores/prompt-recovery";
+import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
 import { StallNotice } from "@/components/chat/stall-notice";
 import { SubagentPanel, useSessionCliDelegations, useSessionSubagents } from "@/components/chat/subagent-panel";
 import { PreviewRail } from "@/components/chat/preview-rail/preview-rail";
@@ -121,22 +117,18 @@ export function DetailRoute() {
   const taskId = activeSessionId ?? urlTaskId;
   const turnStats = useSessionTurnStats(taskId);
 
+  const gateway = useGateway();
+  const submitRecoverable = useSubmitRecoverablePrompt(gateway);
   const {
     resumeSession,
-    sendPrompt,
     interruptSession,
     getSessionUsage,
     compressSession,
     getModelOptions,
     setSessionModel,
     setSessionReasoningEffort,
-    dispatchCommand,
     completePath,
-    attachImage,
-    attachImageBytes,
-    attachFile,
-    detectDroppedPath,
-  } = useGateway();
+  } = gateway;
   const { data: config } = useConfig();
   const { data: modelInfo } = useModelInfo();
   const { data: modelOptionsCache } = useModelOptions();
@@ -166,10 +158,13 @@ export function DetailRoute() {
     runtimeIsBusy,
     isLiveSession,
   } = useSessionResolution(taskId);
-  const firstPromptNotices = useAtomValue(firstPromptNoticesAtom);
-  const firstPromptNotice = [runtimeSessionId, activeMappedGatewaySessionId, taskId]
-    .map((id) => id && firstPromptNotices[firstPromptNoticeKey(activeProfile, id)])
-    .find((entry) => !!entry) || undefined;
+  const notices = useAtomValue(promptNoticesAtom);
+  const deliveryNotices = useMemo(() => Object.values(notices).filter((notice) =>
+    notice.profile === activeProfile && (
+      [taskId, runtimeSessionId, activeMappedGatewaySessionId, restSessionId].includes(notice.sessionId) ||
+      resolvePersistentSessionId(notice.sessionId) === restSessionId
+    )),
+  [notices, activeProfile, taskId, runtimeSessionId, activeMappedGatewaySessionId, restSessionId]);
   const [sessionUsage, setSessionUsage] = useSessionUsagePolling({
     gatewaySessionId: usageGatewaySessionId,
     restSessionId,
@@ -213,16 +208,20 @@ export function DetailRoute() {
   const { data: session } = useSession(restSessionId);
   const messagesQuery = useSessionMessages(restSessionId);
   const { data: messagesData, isLoading } = messagesQuery;
-  const refreshFirstPrompt = firstPromptNotice?.refreshAfterTurn;
   useEffect(() => {
-    if (!refreshFirstPrompt || runtime?.streamStatus !== "complete") return;
-    // Some Cores flush history just after message.complete. Read it again without replaying the prompt.
-    const timers = [300, 1500, 4000].map((delay) => window.setTimeout(() => { void refreshFirstPrompt(); }, delay));
+    if (!deliveryNotices.length || runtime.streamStatus !== "complete") return;
+    const timers = [300, 1500, 4000].map((delay) => window.setTimeout(() => {
+      for (const notice of deliveryNotices) {
+        if (notice.status === "uncertain") void notice.refreshAfterTurn();
+      }
+    }, delay));
     return () => timers.forEach(window.clearTimeout);
-  }, [refreshFirstPrompt, runtime?.streamStatus]);
+  }, [deliveryNotices, runtime.streamStatus]);
   useEffect(() => {
-    if (firstPromptNotice && restSessionId && messagesData) firstPromptNotice.observeHistory(restSessionId, messagesData);
-  }, [firstPromptNotice, restSessionId, messagesData]);
+    if (restSessionId && messagesData) {
+      for (const notice of deliveryNotices) notice.observeHistory(restSessionId, messagesData);
+    }
+  }, [deliveryNotices, restSessionId, messagesData]);
   const { data: sessionsData } = useSessions();
   const sessionData = session;
   const sessionSummary = sessionsData?.sessions.find(
@@ -431,50 +430,16 @@ export function DetailRoute() {
     }
   }, [appendNotice, compressSession, getSessionUsage, setSessionUsage]);
 
-  // The actual send. Shared by direct submits and by draining the queue.
   const submitPayload = useCallback(async (
     payload: ComposerSubmitPayload,
     updateAttachment: ComposerSubmitControls["updateAttachment"] = () => {},
+    queued = false,
   ) => {
     if (!taskId) return;
-    const gatewaySessionId = await ensureGatewaySession();
-    if (payload.workspacePath) {
-      rememberWorkspaceProject(payload.workspacePath);
-      rememberSessionWorkspace(taskId, payload.workspacePath);
-      rememberSessionWorkspace(gatewaySessionId, payload.workspacePath);
-      rememberSessionWorkspace(restSessionId, payload.workspacePath);
-    }
-    // A `/skill <name>` invocation dispatches to the backend skill registry; the
-    // returned payload becomes the transport text while the composer still shows
-    // the literal command. Mirrors the new-task path in use-create-and-send-session.
-    let transportText: string | undefined;
-    const skillCommand = resolveComposerSkillCommand(payload.text, payload.skillCommandNames);
-    if (skillCommand) {
-      const dispatched = await dispatchCommand(
-        gatewaySessionId,
-        skillCommand.name,
-        skillCommand.arg,
-      );
-      if (dispatched.type === "skill" && dispatched.message?.trim()) {
-        transportText = dispatched.message;
-      }
-    }
-    const prepared = await prepareComposerPrompt(gatewaySessionId, payload, {
-      attachImage,
-      attachImageBytes,
-      attachFile,
-      remote: isRemoteConnection(),
-      readImageBytes: readImageBytesFromPath,
-      readFileDataUrl,
-      detectDroppedPath,
-      uploadFile: uploadAttachmentFile,
-      onAttachmentUpdate: updateAttachment,
-    }, { transportText });
-    await sendPrompt(gatewaySessionId, prepared.promptText, {
-      displayText: prepared.displayText,
-      displayImages: prepared.displayImages,
-    });
-  }, [attachFile, attachImage, attachImageBytes, detectDroppedPath, dispatchCommand, ensureGatewaySession, restSessionId, sendPrompt, taskId]);
+    await submitRecoverable({
+      kind: "existing", sessionId: taskId, persistentId: restSessionId, connect: ensureGatewaySession, queued,
+    }, payload, { updateAttachment });
+  }, [ensureGatewaySession, restSessionId, submitRecoverable, taskId]);
 
   const pendingClarification = runtime.pendingClarifications?.[0];
   const removeClarification = useSetAtom(removeClarificationAtom);
@@ -493,7 +458,7 @@ export function DetailRoute() {
     // Queue before releasing the tool: the turn can settle as soon as the
     // gateway processes the skip, and that transition drains the queue.
     if (runtimeIsBusy) {
-      enqueueQueuedPrompt(taskId, { text: payload.text, attachments: payload.attachments }, Date.now());
+      enqueueQueuedPrompt(taskId, payload, Date.now());
     }
     if (pendingClarification) {
       const skip = getGatewayClient().request("clarify.respond", {
@@ -524,10 +489,9 @@ export function DetailRoute() {
     drainingRef.current = true;
     try {
       await submitPayload({
-        text: entry.text,
-        attachments: entry.attachments,
-        skillCommandNames: enabledSkills.map((skill) => skill.name),
-      });
+        ...entry,
+        skillCommandNames: entry.skillCommandNames ?? enabledSkills.map((skill) => skill.name),
+      }, undefined, true);
       removeQueuedPrompt(taskId, entry.id);
     } catch (error) {
       console.error("Failed to drain queued prompt:", error);
@@ -784,7 +748,7 @@ export function DetailRoute() {
           <MessageTimeline
             key={taskId}
             messages={chatMessages}
-            firstPromptNotice={firstPromptNotice}
+            deliveryNotices={deliveryNotices}
             loading={isLoading && runtime.messages.length === 0}
             statusMessage={timelineStatus}
             pendingApproval={

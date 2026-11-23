@@ -248,7 +248,12 @@ export function GooseComposer({
   const effectiveSubmitShortcut = submitShortcut ?? configuredSubmitShortcut;
   const submitHint = composerSubmitShortcutHint(effectiveSubmitShortcut);
   const isBig = variant === "big";
-  const [value, setValue] = useState(initial);
+  const [value, setDraftValue] = useState(initial);
+  const draftRevision = useRef(0);
+  const setValue = useCallback((text: string) => {
+    draftRevision.current += 1;
+    setDraftValue(text);
+  }, []);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [selectionStart, setSelectionStart] = useState(initial.length);
   const [selectionEnd, setSelectionEnd] = useState(initial.length);
@@ -812,23 +817,15 @@ export function GooseComposer({
     );
   };
 
-  const restoreAttachmentState = (error: unknown) => {
+  const restoreAttachmentState = (error: unknown, submittedIds: ReadonlySet<string>) => {
     const message = messageFromError(error);
-    if (error instanceof ComposerAttachmentError && error.attachmentId) {
-      setAttachments((current) =>
-        current.map((item) =>
-          item.id === error.attachmentId
-            ? { ...item, status: "error", error: message }
-            : { ...item, status: "ready", error: undefined, progress: undefined },
-        ),
-      );
-      setSubmitError(message);
-      return;
-    }
-
-    setAttachments((current) =>
-      current.map((item) => ({ ...item, status: "ready", error: undefined, progress: undefined })),
-    );
+    const failedId = error instanceof ComposerAttachmentError ? error.attachmentId : undefined;
+    setAttachments((current) => current.map((item) => {
+      if (!submittedIds.has(item.id)) return item;
+      return item.id === failedId
+        ? { ...item, status: "error", error: message }
+        : { ...item, status: "ready", error: undefined, progress: undefined };
+    }));
     setSubmitError(message);
   };
 
@@ -923,21 +920,29 @@ export function GooseComposer({
     };
 
     setSubmitError("");
+    const submittedRevision = draftRevision.current;
+    const submittedIds = new Set(attachments.map((item) => item.id));
     markAttachmentsProcessing();
     try {
       await onSend?.(payload, { updateAttachment });
-      onDraftChange?.("");
-      setValue("");
-      setSelectedSkill(null);
-      setSelectionStart(0);
-      setSelectionEnd(0);
-      setDismissedSlashToken("");
-      setAttachments((current) => {
-        current.forEach(revokeAttachmentPreview);
-        return [];
-      });
+      // Edits made during handoff belong to the next message, even if the text is identical.
+      if (draftRevision.current === submittedRevision) {
+        onDraftChange?.("");
+        setValue("");
+        setSelectionStart(0);
+        setSelectionEnd(0);
+        setDismissedSlashToken("");
+      }
+      setSelectedSkill((current) => current === selectedSkill ? null : current);
+      if (submittedIds.size) {
+        setAttachments((current) => current.filter((item) => {
+          if (!submittedIds.has(item.id)) return true;
+          revokeAttachmentPreview(item);
+          return false;
+        }));
+      }
     } catch (error) {
-      restoreAttachmentState(error);
+      restoreAttachmentState(error, submittedIds);
     }
   };
 

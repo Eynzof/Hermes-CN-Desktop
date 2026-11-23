@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { GooseComposer } from "./goose-composer";
@@ -62,4 +62,29 @@ it("applies an edited queue entry's attachments only once per edit, including af
   rerender(composer(false));
   rerender(composer(true));
   expect(chips()).toHaveLength(0);
+});
+
+it.each(["下一条", "原来的文字"])("preserves edits made before a submitted draft is released: %s", async (next) => {
+  let finish!: () => void;
+  const onSend = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+  const draftChanged = vi.fn();
+  const original: ComposerAttachment = {
+    id: "sent", source: "path", path: "/work/original.txt", name: "original.txt", kind: "file", status: "ready",
+  };
+  const { container } = render(<MemoryRouter><GooseComposer initial="原来的文字"
+    initialAttachments={[original]} onSend={onSend} onDraftChange={draftChanged} /></MemoryRouter>);
+  const input = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
+  fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+  expect(onSend).toHaveBeenCalledTimes(1);
+  fireEvent.change(input, { target: { value: "" } });
+  fireEvent.change(input, { target: { value: next } });
+  fireEvent.change(container.querySelector('input[type="file"]')!, {
+    target: { files: [new File(["next"], "next.txt", { type: "text/plain" })] },
+  });
+  await screen.findByRole("button", { name: "移除 next.txt" });
+  await act(async () => { finish(); });
+  expect(screen.queryByRole("button", { name: "移除 original.txt" })).toBeNull();
+  expect(screen.getByRole("button", { name: "移除 next.txt" })).toBeTruthy();
+  expect(input.value).toBe(next);
+  expect(draftChanged).toHaveBeenLastCalledWith(next);
 });
