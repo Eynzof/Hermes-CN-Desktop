@@ -4,6 +4,8 @@
 // Handles finding bundled runtimes, checking for updates, downloading,
 // verifying signatures, extracting, smoke-testing, and installing.
 
+pub(crate) mod smoke_output;
+
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -1811,6 +1813,7 @@ async fn wait_for_smoke_child(
 }
 
 async fn smoke_check_runtime(executable_path: &Path) -> Result<(), String> {
+    smoke_output::clear_last_failure();
     let workdir = executable_path.parent().unwrap_or_else(|| Path::new("."));
     let executable_display = executable_path.display().to_string();
     let workdir_display = workdir.display().to_string();
@@ -1828,8 +1831,8 @@ async fn smoke_check_runtime(executable_path: &Path) -> Result<(), String> {
             .args(["dashboard", "--help"])
             .env("HERMES_DISABLE_LAZY_INSTALLS", "1")
             .env("HERMES_DASHBOARD_PREWARM_AGENT", "0")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
         {
             Ok(child) => break child,
@@ -1851,7 +1854,7 @@ async fn smoke_check_runtime(executable_path: &Path) -> Result<(), String> {
         }
     };
 
-    wait_for_smoke_child(child, smoke_timeout()).await
+    smoke_output::wait(child, smoke_timeout()).await
 }
 
 /// True when the spawn error is ETXTBSY ("Text file busy"), which can briefly

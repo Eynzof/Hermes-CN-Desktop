@@ -984,8 +984,35 @@ function showBootstrapOverlay(initialMessage: string): {
       "font-family:inherit;cursor:pointer;",
   );
   copyButton.textContent = "复制错误信息";
-  detailHeader.appendChild(copyButton);
+  const actions = document.createElement("div");
+  actions.style.cssText = "display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;";
+  const exportButton = document.createElement("button");
+  exportButton.type = "button";
+  exportButton.style.cssText = copyButton.style.cssText;
+  exportButton.textContent = "导出诊断信息";
+  actions.append(copyButton, exportButton);
+  detailHeader.appendChild(actions);
   detail.appendChild(detailHeader);
+
+  const exportStatus = document.createElement("div");
+  exportStatus.setAttribute("role", "status");
+  exportStatus.style.cssText = "padding:8px 16px;text-align:left;font-size:12px;overflow-wrap:anywhere;user-select:text;";
+  exportStatus.hidden = true;
+  detail.appendChild(exportStatus);
+
+  exportButton.addEventListener("click", async () => {
+    exportButton.disabled = true;
+    exportStatus.hidden = false;
+    exportStatus.textContent = "正在导出诊断信息…";
+    try {
+      const result = await tauriBridge.exportDebugBundle();
+      exportStatus.textContent = `诊断包已保存到 ${result.zipPath}`;
+    } catch (error) {
+      exportStatus.textContent = `导出失败，可重试。${normalizeTauriInvokeError(error).message}`;
+    } finally {
+      exportButton.disabled = false;
+    }
+  });
 
   const errorText = document.createElement("pre");
   errorText.id = "hermes-bootstrap-error-text";
@@ -1067,7 +1094,7 @@ function showBootstrapOverlay(initialMessage: string): {
         lastErrorMessage = msg || "未知启动错误";
         root.setAttribute("role", "alert");
         panel.setAttribute("aria-live", "assertive");
-        message.textContent = "启动 Hermes Agent 内核时遇到问题，请复制下方完整错误信息用于排查。";
+        message.textContent = "启动 Hermes Agent 内核时遇到问题。你可以复制错误信息或导出诊断包。";
         errorText.textContent = lastErrorMessage;
         detail.style.display = "block";
         copyButton.disabled = false;
