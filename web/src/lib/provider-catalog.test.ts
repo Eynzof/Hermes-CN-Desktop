@@ -184,6 +184,23 @@ describe("provider catalog config updates", () => {
     expect(resolveSelectedProvider(providers, "deepseek", "custom:zijian")?.id).toBe("deepseek");
   });
 
+  it.each(["providers", "custom_providers"] as const)("保留 %s 中手设的 Responses 接口", (shape) => {
+    const entry = { name: "Relay", base_url: "https://relay.test/v1", api_mode: "codex_responses" };
+    const config = shape === "providers" ? { providers: { relay: entry } } : { custom_providers: [entry] };
+    const [preset] = customProviderPresetsFromConfig(config, []);
+    const input = { apiKey: "", baseUrl: entry.base_url, model: "updated-model", contextWindow: "" };
+
+    for (const save of [buildProviderSettingsUpdate, buildProviderConfigUpdate]) {
+      const updated = save(config, preset, input);
+      const record = shape === "providers" ? updated.providers.relay : updated.custom_providers[0];
+      expect(record).toMatchObject({
+        model: "updated-model",
+        api_mode: "codex_responses",
+        transport: "codex_responses",
+      });
+    }
+  });
+
   it("updates and deletes a legacy custom provider without creating a duplicate providers entry", () => {
     const config = {
       model: "claude-opus-4-8",

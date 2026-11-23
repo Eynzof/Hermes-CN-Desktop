@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { OAuthProvider } from "@hermes/protocol";
@@ -12,13 +12,14 @@ import { ModelsSection } from "./settings-models-section";
 const oauthProviders: OAuthProvider[] = [];
 const getModelOptions = vi.fn();
 const config = {};
+const saveConfig = vi.fn();
 const modelInfo = { model: "", provider: "", effective_context_length: 0 };
 const envVars = {};
 
 vi.mock("@/hooks/use-config", () => ({
   useConfig: () => ({ data: config, isLoading: false }),
   useModelInfo: () => ({ data: modelInfo, isLoading: false, isError: false }),
-  useSaveConfig: () => ({}),
+  useSaveConfig: () => ({ mutate: saveConfig }),
 }));
 vi.mock("@/hooks/use-env", () => ({
   useEnvVars: () => ({ data: envVars, isLoading: false }),
@@ -80,6 +81,7 @@ beforeEach(() => {
   getModelOptions.mockReset();
   window.history.replaceState(null, "", "/index.html#/");
   window.sessionStorage.clear();
+  saveConfig.mockClear();
   modelInfo.model = "";
   modelInfo.provider = "";
   Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
@@ -151,5 +153,31 @@ describe("Nous Portal 账号设置", () => {
     openPortal(true);
     expect(await screen.findByRole("button", { name: "重新登录" })).toBeTruthy();
     expect(screen.queryByText("账号没有可用模型")).toBeNull();
+  });
+});
+
+it("创建自定义服务商时可选 Responses，默认仍是 OpenAI 兼容", async () => {
+  window.history.replaceState(null, "", "/index.html#/models");
+  renderDesktopRoutes();
+  fireEvent.click(await screen.findByRole("button", { name: /自定义配置/ }));
+  const dialog = within(await screen.findByRole("dialog", { name: "添加自定义服务商" }));
+  expect(dialog.getAllByRole("radio")).toHaveLength(3);
+  expect(dialog.getByRole("radio", { name: "OpenAI 兼容" }).getAttribute("aria-checked")).toBe("true");
+  expect(dialog.getByRole("radio", { name: "Anthropic (Claude Code)" })).toBeTruthy();
+  fireEvent.click(dialog.getByRole("radio", { name: "OpenAI Responses" }));
+
+  fireEvent.change(dialog.getByLabelText("名称"), { target: { value: "Responses Test" } });
+  fireEvent.change(dialog.getByLabelText("Base URL"), { target: { value: "https://relay.test/v1" } });
+  fireEvent.change(dialog.getByLabelText("API Key"), { target: { value: "test" } });
+  const model = dialog.getByRole("combobox");
+  fireEvent.change(model, { target: { value: "responses-model" } });
+  fireEvent.keyDown(model, { key: "Enter" });
+  fireEvent.click(dialog.getByRole("button", { name: "添加并选中" }));
+
+  expect(saveConfig).toHaveBeenCalledTimes(1);
+  expect(saveConfig.mock.calls[0][0].providers["custom:relay-test"]).toMatchObject({
+    api_mode: "codex_responses",
+    transport: "codex_responses",
+    model: "responses-model",
   });
 });

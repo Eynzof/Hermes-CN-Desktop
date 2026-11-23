@@ -111,7 +111,7 @@ const EMPTY_ENV_VARS: Record<string, EnvVarInfo> = {};
 
 type ModelSettingsTab = "main" | "auxiliary" | "moa";
 type CustomProviderMode = "custom" | "local";
-type CustomProviderApiMode = "chat_completions" | "anthropic_messages";
+type CustomProviderApiMode = "chat_completions" | "anthropic_messages" | "codex_responses";
 
 type AuxiliaryTaskId =
   | "vision"
@@ -1387,7 +1387,7 @@ export function ModelsSection() {
       region: "cn",
       baseUrl,
       apiMode,
-      transport: apiMode === "anthropic_messages" ? "anthropic_messages" : "openai_chat",
+      transport: apiMode === "chat_completions" ? "openai_chat" : apiMode,
       apiKeyLabel: "API Key",
       defaultModel: model,
       models: [{ id: model, supportsTools: true }],
@@ -1671,7 +1671,7 @@ export function ModelsSection() {
                   type="button"
                   className={`${s.presetCard} ${s.presetCardAdd}`}
                   onClick={() => openCustomProviderForm("custom")}
-                  title="添加自定义服务商（OpenAI 兼容 / Anthropic Claude Code 中转）"
+                  title="添加自定义服务商（OpenAI 兼容 / Responses / Anthropic Claude Code 中转）"
                 >
                   <span className={s.presetCardAddIcon} aria-hidden>＋</span>
                   <span className={s.presetCardName}>自定义配置</span>
@@ -2135,6 +2135,15 @@ export function ModelsSection() {
                       onClick={() => setCustomForm((p) => ({ ...p, apiMode: "anthropic_messages", apiModeTouched: true }))}
                     >
                       Anthropic (Claude Code)
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={customForm.apiMode === "codex_responses"}
+                      data-active={customForm.apiMode === "codex_responses"}
+                      onClick={() => setCustomForm((p) => ({ ...p, apiMode: "codex_responses", apiModeTouched: true }))}
+                    >
+                      OpenAI Responses
                     </button>
                   </div>
                 </Field>
