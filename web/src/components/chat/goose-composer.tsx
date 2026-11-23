@@ -30,6 +30,7 @@ import {
 import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
 import type { ModelOptionsResult } from "@hermes/protocol";
 import { fileNameFromPath } from "@/lib/composer-prompt";
+import { truncateMiddle } from "@/lib/truncate-middle";
 import {
   buildSkillCommandText,
   extractBodyAfterLeadingSlashToken,
@@ -251,6 +252,8 @@ export function GooseComposer({
   const [workspacePath, setWorkspacePath] = useState(
     () => normalizeWorkspacePath(initialWorkspacePath) || readWorkspacePath(),
   );
+  const workspaceName = fileNameFromPath(workspacePath) || workspacePath;
+  const nameCharacters = Array.from(workspaceName);
   const [submitError, setSubmitError] = useState("");
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
@@ -1553,11 +1556,20 @@ export function GooseComposer({
               onClick={() => void pickWorkspace()}
               disabled={controlsDisabled}
               data-active={Boolean(workspacePath)}
+              data-selected-workspace={workspacePath ? true : undefined}
               title={workspacePath || "选择工作区"}
             >
               <Folder className={s.toolIcon} aria-hidden="true" />
               <span>工作区</span>
-              {workspacePath ? <small>{fileNameFromPath(workspacePath)}</small> : null}
+              {workspacePath ? (
+                <>
+                  <small className={s.workspaceFullName}>
+                    <span>{nameCharacters.slice(0, -4).join("")}</span>
+                    <span>{nameCharacters.slice(-4).join("")}</span>
+                  </small>
+                  <small className={s.workspaceCompactName}>{truncateMiddle(workspaceName, 11)}</small>
+                </>
+              ) : null}
             </button>
             {workspacePath ? (
               <button
