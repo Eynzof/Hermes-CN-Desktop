@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ActiveProfileResponse,
+  ApprovalRespondParams,
   AnalyticsResponse,
   AudioSpeakResponse,
   AudioTranscriptionResponse,
@@ -28,6 +29,20 @@ import {
   StatusResponse,
 } from "./hermes-api";
 
+
+describe("Desktop approval responses", () => {
+  it("encodes an affirmative click as a single-use approval", () => {
+    const request = { session_id: "session-1", request_id: "request-1" };
+    for (const choice of ["approve", "once", "deny"]) {
+      expect(ApprovalRespondParams.parse({ ...request, choice })).toEqual({
+        ...request, choice: choice === "deny" ? "deny" : "once",
+      });
+    }
+    for (const choice of ["session", "always", "unknown"]) {
+      expect(ApprovalRespondParams.safeParse({ ...request, choice }).success).toBe(false);
+    }
+  });
+});
 
 describe("Gateway model provider schemas", () => {
   it("parses models.dev capability metadata returned by Core", () => {

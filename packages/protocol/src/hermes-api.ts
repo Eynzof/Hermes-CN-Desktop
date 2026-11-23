@@ -1542,9 +1542,9 @@ export type InputDetectDropResult = z.infer<typeof InputDetectDropResult>;
 export const ApprovalRespondParams = z.object({
   session_id: z.string(),
   request_id: z.string(),
-  choice: z.enum(["approve", "deny"]),
+  choice: z.enum(["once", "deny", "approve"]).transform(choice => choice === "approve" ? "once" : choice),
 });
-export type ApprovalRespondParams = z.infer<typeof ApprovalRespondParams>;
+export type ApprovalRespondParams = z.input<typeof ApprovalRespondParams>;
 
 export const GatewayMessageUsage = z
   .object({

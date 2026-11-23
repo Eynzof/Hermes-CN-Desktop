@@ -1,5 +1,6 @@
 import { stoppingTurnsAtom, type StopOutcome } from "@/stores/stopping-turn";
 import { isGatewaySessionAttached, resolveGatewaySessionId, resolvePersistentSessionId } from "@/lib/session-map";
+import { ApprovalRespondParams } from "@hermes/protocol";
 import { useEffect, useMemo, useCallback, useRef, useState, type CSSProperties } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
@@ -930,11 +931,12 @@ function ApprovalDialog({ approval }: { approval: { requestId: string; sessionId
     setResponding(choice);
     setError(null);
     try {
-      await getGatewayClient().request("approval.respond", {
+      const params = ApprovalRespondParams.parse({
         session_id: approval.sessionId,
         request_id: approval.requestId,
         choice,
       });
+      await getGatewayClient().request("approval.respond", params);
       removeApproval({ sessionId: approval.sessionId, requestId: approval.requestId });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
