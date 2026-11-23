@@ -971,6 +971,17 @@ fn resolve_hermes_command(allow_external_agent: bool) -> Result<(String, Vec<Str
     )))
 }
 
+fn set_dashboard_working_dir(cmd: &mut Command, home: Option<PathBuf>, profile: &Path) {
+    let working_dir = home.as_deref().unwrap_or_else(|| {
+        log::warn!(
+            "User home unavailable; starting the dashboard in {}",
+            profile.display()
+        );
+        profile
+    });
+    cmd.current_dir(working_dir);
+}
+
 /// Spawn the hermes dashboard subprocess.
 fn spawn_dashboard(
     options: &EnsureDashboardOptions,
@@ -990,12 +1001,8 @@ fn spawn_dashboard(
     prefix_args.extend(api_args);
 
     let mut cmd = Command::new(&program);
-    if let Some(program_dir) = Path::new(&program)
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-    {
-        cmd.current_dir(program_dir);
-    }
+    // Core inherits this directory for conversations without a workspace or terminal.cwd.
+    set_dashboard_working_dir(&mut cmd, dirs::home_dir(), Path::new(&options.hermes_home));
     // User-configured $HERMES_HOME/.env goes in first so every explicit
     // .env(...) below — and the env_remove for HERMES_YOLO_MODE — wins
     // over file contents. Re-read on every respawn so profile switches and
@@ -1789,6 +1796,16 @@ mod tests {
         assert!(yolo_mode_effective(fresh_home));
         std::env::remove_var("HERMES_YOLO_MODE");
         assert!(!yolo_mode_effective(fresh_home));
+    }
+
+    #[test]
+    fn dashboard_starts_in_profile_when_user_home_is_unavailable() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        set_dashboard_working_dir(&mut cmd, None, profile.path());
+        assert_eq!(cmd.get_current_dir(), Some(profile.path()));
+        let status = cmd.arg("--help").stdout(Stdio::null()).status().unwrap();
+        assert!(status.success());
     }
 
     #[test]
