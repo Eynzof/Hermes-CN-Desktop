@@ -38,7 +38,7 @@ const SECTION_META: Record<AdvancedSection, { title: string; sub: string }> = {
 
 export function ThemeRoute() {
   return (
-    <SectionShell title="主题" sub="选择皮肤、信息密度和对话字号。">
+    <SectionShell title="主题" sub="调整整个界面的缩放、对话正文的字号和主题。">
       <ThemeSection showHeading={false} />
     </SectionShell>
   );

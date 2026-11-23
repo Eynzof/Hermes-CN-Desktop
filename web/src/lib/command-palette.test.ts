@@ -43,6 +43,14 @@ describe("command palette item building and filtering", () => {
     expect(groupLabels("provider")).toContain("模型配置");
   });
 
+  it("opens the theme page from interface zoom and font size searches", () => {
+    for (const query of ["字体大小", "字号", "缩放", "放大", "缩小", "font size", "zoom", "scale", "bigger", "smaller"]) {
+      expect(groupLabels(query)).toContain("界面缩放与字号");
+    }
+    expect(COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-interface-scale")?.action)
+      .toEqual({ type: "navigate", to: "/theme" });
+  });
+
   it("includes a Kanban command that navigates to the desktop guide route", () => {
     const command = COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-kanban");
     expect(command?.label).toBe("看板 Kanban");

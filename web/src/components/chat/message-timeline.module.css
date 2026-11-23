@@ -279,7 +279,7 @@
   word-break: normal;
   line-break: strict;
   text-spacing-trim: trim-start;
-  text-autospace: ideograph-alpha ideograph-numeric;
+  text-autospace: var(--h-text-autospace);
   hanging-punctuation: first allow-end last;
   font-kerning: normal;
   font-variant-east-asian: normal;

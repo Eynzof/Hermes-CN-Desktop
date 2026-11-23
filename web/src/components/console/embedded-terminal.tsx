@@ -94,7 +94,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
       const term = new Terminal({
         cursorBlink: true,
         cursorStyle: "bar",
-        fontFamily: "JetBrains Mono, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+        fontFamily: getComputedStyle(containerRef.current).getPropertyValue("--h-font-mono").trim(),
         fontSize: 13.5,
         lineHeight: 1.22,
         letterSpacing: 0.1,
