@@ -930,7 +930,8 @@ export function GooseComposer({
       tracked: composingRef.current,
       native: event.nativeEvent.isComposing,
     });
-    if (isComposing) return;
+    // WebKit can report IME confirmation after compositionend with isComposing already false.
+    if (isComposing || event.nativeEvent.keyCode === 229 || event.key === "Process") return;
 
     if (
       selectedSkill &&
