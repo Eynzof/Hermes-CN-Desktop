@@ -887,8 +887,10 @@ export function GooseComposer({
     });
   };
 
+  const submitting = useRef(false);
   const send = async () => {
-    if (!canSend) return;
+    if (!canSend || submitting.current) return;
+    submitting.current = true;
     const payload: ComposerSubmitPayload = {
       text: submitText,
       attachments,
@@ -902,18 +904,25 @@ export function GooseComposer({
     markAttachmentsProcessing();
     try {
       await onSend?.(payload, { updateAttachment });
-      onDraftChange?.("");
-      setValue("");
-      setSelectedSkill(null);
-      setSelectionStart(0);
-      setSelectionEnd(0);
-      setDismissedSlashToken("");
-      setAttachments((current) => {
-        current.forEach(revokeAttachmentPreview);
-        return [];
-      });
+      // The previous turn can take a few seconds to stop. Keep any newer draft.
+      if (valueRef.current === value) {
+        onDraftChange?.("");
+        setValue("");
+        setSelectedSkill(null);
+        setSelectionStart(0);
+        setSelectionEnd(0);
+        setDismissedSlashToken("");
+      }
+      const sentIds = new Set(attachments.map(item => item.id));
+      setAttachments(current => current.filter(item => {
+        if (!sentIds.has(item.id)) return true;
+        revokeAttachmentPreview(item);
+        return false;
+      }));
     } catch (error) {
       restoreAttachmentState(error);
+    } finally {
+      submitting.current = false;
     }
   };
 
@@ -922,7 +931,8 @@ export function GooseComposer({
       tracked: composingRef.current,
       native: event.nativeEvent.isComposing,
     });
-    if (isComposing) return;
+    // WebKit can report IME confirmation after compositionend with isComposing already false.
+    if (isComposing || event.nativeEvent.keyCode === 229 || event.key === "Process") return;
 
     if (
       selectedSkill &&
@@ -1000,6 +1010,7 @@ export function GooseComposer({
       key: event.key,
       shiftKey: event.shiftKey,
       ctrlKey: event.ctrlKey,
+      metaKey: event.metaKey,
       altKey: event.altKey,
       isComposing,
     }, effectiveSubmitShortcut);

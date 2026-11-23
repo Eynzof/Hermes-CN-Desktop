@@ -9,6 +9,7 @@ import { mergeHermesUIMessages } from "@/components/chat/message-adapter";
 import { rememberSessionMapping } from "@/lib/session-map";
 import { activeProfileAtom } from "@/stores/ui";
 import { applyGatewayEventAtom, chatRuntimeBySessionAtom, markSessionInterruptedAtom } from "@/stores/chat";
+import { STOP_WAIT_MS, stoppingTurnsAtom } from "@/stores/stopping-turn";
 import { useGateway } from "./use-gateway";
 
 const gatewayRequest = vi.hoisted(() => vi.fn().mockResolvedValue({}));
@@ -135,5 +136,44 @@ describe("会话切换模型后发送首条消息", () => {
     gatewayRequest.mockRejectedValueOnce(new Error("model rejected"));
     await expect(result.current.setSessionModel(gatewayId, "trial/maple", "nous")).rejects.toThrow("model rejected");
     expect(refresh).not.toHaveBeenCalled();
+  });
+});
+
+describe("停止后发送", () => {
+  it.each(["message.complete", "error"] as const)("等待同一会话的 %s 后只发一次排队请求", async (type) => {
+    const { result, store } = setup();
+    await act(async () => { await result.current.interruptSession(gatewayId); });
+    gatewayRequest.mockClear();
+    let sending!: Promise<void>;
+    act(() => { sending = result.current.sendPrompt(gatewayId, "下一条"); });
+    act(() => { store.set(applyGatewayEventAtom, { type, session_id: "other", payload: {} }); });
+    expect(gatewayRequest).not.toHaveBeenCalled();
+    await act(async () => {
+      store.set(applyGatewayEventAtom, { type, session_id: gatewayId, payload: {} });
+      await sending;
+    });
+    expect(gatewayRequest.mock.calls.filter(([method]) => method === "prompt.submit")).toEqual([
+      ["prompt.submit", { session_id: gatewayId, text: "下一条", queued: true }],
+    ]);
+    expect(gatewayRequest.mock.calls.some(([method]) => method === "session.steer")).toBe(false);
+    expect(store.get(stoppingTurnsAtom)[gatewayId]).toBeUndefined();
+  });
+
+  it("缺少结束事件时有界等待，新回合开始后恢复常规发送", async () => {
+    vi.useFakeTimers();
+    try {
+      const { store, result } = setup();
+      await act(async () => { await result.current.interruptSession(gatewayId); });
+      await act(async () => {
+        const sending = result.current.sendPrompt(gatewayId, "超时后排队");
+        await vi.advanceTimersByTimeAsync(STOP_WAIT_MS);
+        await sending;
+      });
+      expect(gatewayRequest).toHaveBeenCalledWith("prompt.submit", { session_id: gatewayId, text: "超时后排队", queued: true });
+      act(() => { store.set(applyGatewayEventAtom, { type: "message.start", session_id: gatewayId, payload: {} }); });
+      expect(store.get(stoppingTurnsAtom)[gatewayId]).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
