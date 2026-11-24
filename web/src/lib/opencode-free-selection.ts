@@ -11,7 +11,8 @@ export function freeSelectionProblem(
   const prefix = model?.match(/^([^/]+)\/.+/)?.[1].toLowerCase();
   const builtin = freeProviderNames.has(owner);
   const customOwner = owner.startsWith("custom:") ? owner.slice("custom:".length) : "";
-  if (prefix && freeProviderNames.has(prefix) && !builtin && customOwner !== prefix) {
+  const retiredPrefix = prefix && freeProviderNames.has(prefix) && (prefix !== "free" || !owner || owner === "auto");
+  if (retiredPrefix && !builtin && customOwner !== prefix) {
     return "模型指定了 OpenCode Free，当前服务与它不一致。";
   }
   if (!builtin) return null;

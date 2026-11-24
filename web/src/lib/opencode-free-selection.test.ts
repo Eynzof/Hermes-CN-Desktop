@@ -29,6 +29,14 @@ describe("OpenCode Free selections", () => {
     }
   });
 
+  it("preserves the free namespace owned by a selected service", () => {
+    for (const provider of ["custom:mygw", "openrouter", "deepseek"]) {
+      expect(freeSelectionProblem(provider, "free/gpt-oss", available)).toBeNull();
+    }
+    expect(freeSelectionProblem(undefined, "free/gpt-oss", available)).toContain("不一致");
+    expect(freeSelectionProblem("free", "gpt-oss", { providers: [] })).toContain("未提供");
+  });
+
   it("accepts a user's own same-name route and ordinary namespaced models", () => {
     const custom = { providers: [{slug: "custom:opencode-free", is_user_defined: true, models: [model]}] };
     expect(freeSelectionProblem("custom:opencode-free", model, custom)).toBeNull();
