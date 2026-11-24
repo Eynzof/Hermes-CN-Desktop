@@ -4,12 +4,14 @@ import {
   useAddMemoryEntry,
   useMemory,
   useRemoveMemoryEntry,
+  useRemoteMemorySummary,
   useSaveUserProfile,
   useUpdateMemoryEntry,
 } from "@/hooks/use-memory";
 import { Button, LoadingState } from "@hermes/shared-ui";
 import { MemoryLimitControl } from "@/components/memory/memory-limit-control";
 import { memoryPageStats, formatMemoryPageStat } from "@/lib/memory-page-stats";
+import { runtime } from "@/lib/runtime";
 import { SectionShell } from "./section-shell";
 import { SettingsHero } from "./settings-hero";
 import settings from "./settings.module.css";
@@ -45,6 +47,55 @@ function CapacityBar({ label, used, limit }: { label: string; used: number; limi
 }
 
 export function MemoryRoute() {
+  return runtime.isRemote() ? <RemoteMemoryRoute /> : <LocalMemoryRoute />;
+}
+
+function RemoteMemoryRoute() {
+  const summary = useRemoteMemorySummary();
+  const data = summary.data;
+  const refresh = (
+    <Button type="button" variant="outline" size="sm" disabled={summary.isFetching} onClick={() => void summary.refetch()}>
+      <RefreshCw size={14} />{summary.isError ? "重试" : "刷新"}
+    </Button>
+  );
+
+  return (
+    <SectionShell title="远程记忆" sub="MEMORY.md / USER.md" right={refresh}>
+      <SettingsHero
+        ok={summary.isSuccess && !!data}
+        icon={<Brain size={24} />}
+        eyebrow="远程连接"
+        title="记忆摘要"
+        description="在这里查看远端记忆的提供方和文件大小。要编辑内容，请在远程主机上打开对应文件。"
+      />
+      {summary.isPending ? (
+        <LoadingState variant="page" label="正在读取远程记忆…" />
+      ) : summary.isError ? (
+        <div className={s.errorState} role="alert">无法读取远程记忆摘要，请检查远程连接后重试。</div>
+      ) : !data ? (
+        <p className={s.emptyState}>此远端内核不支持记忆摘要。</p>
+      ) : (
+        <dl className={s.remoteSummary}>
+          <div>
+            <dt>记忆提供方</dt>
+            <dd>{data.active === "" ? "内置记忆" : data.active ?? "远端未报告"}</dd>
+          </div>
+          {(["memory", "user"] as const).map((key) => {
+            const bytes = data.builtin_files?.[key];
+            return (
+              <div key={key}>
+                <dt>{key === "memory" ? "MEMORY.md" : "USER.md"}</dt>
+                <dd>{bytes === undefined ? "远端未报告" : `${bytes.toLocaleString()} 字节`}</dd>
+              </div>
+            );
+          })}
+        </dl>
+      )}
+    </SectionShell>
+  );
+}
+
+function LocalMemoryRoute() {
   const memoryQuery = useMemory();
   const [tab, setTab] = useState<"entries" | "profile">("entries");
   const addEntry = useAddMemoryEntry();
