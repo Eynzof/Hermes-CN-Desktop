@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ModelOptionsResult } from "@hermes/protocol";
+import { CN_BACKEND_PROVIDER_SLUGS } from "./cn-provider-slugs";
 import { freeSelectionProblem } from "./opencode-free-selection";
 
 const model = "laguna-s-2.1-free";
@@ -10,6 +11,7 @@ const available: ModelOptionsResult = {
 
 describe("OpenCode Free selections", () => {
   it("keeps advertised legacy accounts and their aliases available", () => {
+    expect(CN_BACKEND_PROVIDER_SLUGS).toContain("opencode-free");
     expect(freeSelectionProblem("opencode-free", model, available)).toBeNull();
     expect(freeSelectionProblem("free", model, available)).toBeNull();
     expect(freeSelectionProblem("opencode_free", model, available)).toBeNull();
