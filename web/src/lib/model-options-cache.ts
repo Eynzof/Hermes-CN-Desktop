@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { ModelOptionsResult } from "@hermes/protocol";
+import { clearProviderListings } from "./provider-listings";
 
 export const MODEL_OPTIONS_CACHE_TTL_MS = 5 * 60_000;
 
@@ -16,7 +17,7 @@ function safeScopePart(value: string | undefined | null, fallback: string): stri
   return encodeURIComponent(normalized || fallback);
 }
 
-function backendScopeKey(): string {
+export function backendScopeKey(): string {
   const runtime = typeof window !== "undefined" ? window.__HERMES_RUNTIME__ : undefined;
   const mode = runtime?.connectionMode ?? "managed";
   const baseUrl = runtime?.apiBaseUrl || runtime?.dashboardApiBaseUrl || "relative";
@@ -40,6 +41,7 @@ export function invalidateModelOptionsCache(sessionId?: string): void {
 
 // Reset also cancels a first fetch that has not populated the query yet.
 export function refreshModelOptions(client: QueryClient): Promise<void> {
+  clearProviderListings(client);
   invalidateModelOptionsCache();
   return client.resetQueries({ queryKey: ["model-options"] });
 }

@@ -1,4 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { backendScopeKey } from "@/lib/model-options-cache";
+import { PROVIDER_LIST_TTL_MS } from "@/lib/provider-listings";
 import { ProviderModelsListResult } from "@hermes/protocol";
 
 export interface UseProviderModelsResult {
@@ -59,14 +61,18 @@ export function useProviderModels(
   apiMode?: string,
   credentialRevision?: string,
 ) {
-  return useQuery<UseProviderModelsResult>({
-    queryKey: ["provider-models", provider, baseUrl, apiMode ?? "", credentialRevision],
-    queryFn: async () => {
-      const result = await listModels({ provider, base_url: baseUrl, api_key: apiKey, api_mode: apiMode });
-      return { models: selectProviderModelIds(result), fetchedAt: Date.now() };
-    },
-    enabled: false,
-    staleTime: 15 * 60 * 1000,
-    retry: false,
-  });
+  const client = useQueryClient();
+  const queryKey = ["provider-models", backendScopeKey(), provider, baseUrl, apiMode ?? "", credentialRevision];
+  const queryFn = async (): Promise<UseProviderModelsResult> => {
+    const result = await listModels({ provider, base_url: baseUrl, api_key: apiKey, api_mode: apiMode });
+    return { models: selectProviderModelIds(result), fetchedAt: Date.now() };
+  };
+  const query = useQuery({ queryKey, queryFn, enabled: false, staleTime: PROVIDER_LIST_TTL_MS, retry: false });
+  async function fetchFreshIds() {
+    // Even an in-flight automatic discovery must not stand in for this explicit request.
+    await client.cancelQueries({ queryKey, exact: true });
+    const result = await client.fetchQuery({ queryKey, queryFn, staleTime: 0, retry: false });
+    return result.models;
+  }
+  return { ...query, fetchFreshIds };
 }

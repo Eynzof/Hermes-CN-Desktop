@@ -33,6 +33,7 @@ import {
 } from "lucide-react";
 import type { GatewayModelProvider, ModelOptionsResult } from "@hermes/protocol";
 import {
+  getProviderEntry,
   BUILTIN_PROVIDER_CATALOG,
   TOP5_PROVIDER_IDS,
   desktopRuntimeProvider,
@@ -47,6 +48,10 @@ import {
 } from "@/lib/model-usage-log";
 import { expandSearchQuery } from "@/lib/model-search-aliases";
 import { getProviderIconUrl } from "@/lib/provider-icons";
+import { useActiveProfileName } from "@/hooks/use-profiles";
+import { useConfig } from "@/hooks/use-config";
+import { backendScopeKey } from "@/lib/model-options-cache";
+import { isMissingFromListing, providerListingRoute, useProviderListings } from "@/lib/provider-listings";
 import { useOAuthProviders } from "@/hooks/use-oauth-providers";
 import type { ComposerModelPickerProps, ComposerModelSelection } from "./composer-types";
 import s from "./goose-composer.module.css";
@@ -526,6 +531,11 @@ function ModelPickerBody({
   searchInputRef,
   closeControl,
 }: ModelPickerBodyProps) {
+  const listings = useProviderListings();
+  const profile = useActiveProfileName();
+  const hasListings = Object.keys(listings).length > 0;
+  const { data: config } = useConfig(hasListings);
+  const backend = backendScopeKey();
   const listId = useId();
   const listRef = useRef<HTMLDivElement>(null);
   const [highlight, setHighlight] = useState<string>();
@@ -678,6 +688,10 @@ function ModelPickerBody({
   function renderRow(candidate: Candidate, group: GroupKey) {
     const rowId = listId + "-" + group + "-" + encodeURIComponent(candidate.key);
     const isCurrent = candidate.active ?? (candidate.key === currentSelection?.key);
+    const missing = hasListings && !candidate.routeConflict && isMissingFromListing(
+      listings, providerListingRoute(backend, profile, candidate.providerSlug, candidate.baseUrl),
+      getProviderEntry(config, candidate.catalogId), candidate.model,
+    );
     const usage = usageByKey.get(candidate.key);
     const caps = capabilityChips(candidate.caps);
     const baseUrlHost = candidate.baseUrl && URL.canParse(candidate.baseUrl) ? new URL(candidate.baseUrl).host : "";
@@ -715,7 +729,8 @@ function ModelPickerBody({
         <div className={s.mpRowIdentity}>
           <div className={s.mpRowTitle}>
             <span>{candidate.model}</span>
-            {isCurrent && <span className={s.mpCurrentBadge}><Check aria-hidden="true" />{candidate.unlistedCurrent ? "当前，未在服务端列表中" : "当前"}</span>}
+            {isCurrent && <span className={s.mpCurrentBadge}><Check aria-hidden="true" />{missing ? "当前，服务端未列出" : "当前"}</span>}
+            {!isCurrent && missing && <span className={s.mpCurrentBadge}>已配置，服务端未列出</span>}
           </div>
           <div className={s.mpRowMeta}>
             <span>{candidate.providerName}</span>

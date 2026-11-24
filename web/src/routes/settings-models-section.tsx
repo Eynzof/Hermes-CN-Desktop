@@ -17,9 +17,11 @@ import {
   useSortable,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { fetchJSON } from "@/lib/transport";
+import { backendScopeKey } from "@/lib/model-options-cache";
+import { isMissingFromListing, providerListingRoute, recordProviderListing, useProviderListings } from "@/lib/provider-listings";
 import { useConfig, useModelInfo, useSaveConfig } from "@/hooks/use-config";
 import { useDeleteEnv, useEnvVars, useRevealEnv, useSetEnv } from "@/hooks/use-env";
 import { useGateway } from "@/hooks/use-gateway";
@@ -886,18 +888,40 @@ export function ModelsSection() {
     return (await revealSavedKey("STEP_API_KEY")).value;
   }, [hasPaygEnv, revealSavedKey]);
   const liveApiKey = providerForm.apiKey.trim() ||
-    (!codingPlan && typeof selectedProviderEntry.api_key === "string" ? selectedProviderEntry.api_key : "");
+    (usingSavedEndpoint && !codingPlan && typeof selectedProviderEntry.api_key === "string" ? selectedProviderEntry.api_key : "");
   const canListCodingModels = /^https:\/\//i.test(providerForm.baseUrl.trim()) &&
     Boolean(liveApiKey || (usingSavedEndpoint && selectedHasCredentials));
   const supportsModelListing = selectedProvider?.supportsModelListing !== false;
+  const client = useQueryClient();
+  const listings = useProviderListings();
+  const savedRoute = usingSavedEndpoint && !providerForm.apiKey.trim() && selectedProvider && Object.keys(selectedProviderEntry).length
+    ? providerListingRoute(backendScopeKey(), profile, desktopRuntimeProvider(selectedProvider.id), savedBaseUrl)
+    : undefined;
+  const missingFromServer = (id: string) =>
+    Boolean(savedRoute && isMissingFromListing(listings, savedRoute, selectedProviderEntry, id));
   const modelsQuery = useProviderModels(
     desktopRuntimeProvider(selectedProvider?.id ?? ""),
     providerForm.baseUrl,
     liveApiKey || undefined,
-    async params => listProviderModels({ ...params, api_key: await keyForProviderRequest(params.provider, params.api_key) }),
+    async params => {
+      const savedKeyEnv = selectedProviderEntry.key_env || selectedProviderEntry.api_key_env;
+      if (!codingPlan && usingSavedEndpoint && !params.api_key && typeof savedKeyEnv === "string" && savedKeyEnv) {
+        const { value } = await revealEnv.mutateAsync(savedKeyEnv);
+        if (!value) throw new Error("未找到此服务商已保存的 API Key");
+        return listProviderModels({ ...params, api_key: value });
+      }
+      return listProviderModels(usingSavedEndpoint
+        ? { ...params, api_key: await keyForProviderRequest(params.provider, params.api_key) }
+        : params);
+    },
     selectedProvider?.apiMode,
-    codingPlan ? `${discoveryFormId}-${keyRevision}` : undefined,
+    codingPlan || providerForm.apiKey.trim() ? `${profile}-${discoveryFormId}-${keyRevision}` : profile,
   );
+  function refreshSelectedModels() {
+    return savedRoute
+      ? recordProviderListing(client, savedRoute, selectedProviderEntry, modelsQuery.fetchFreshIds)
+      : modelsQuery.refetch();
+  }
   const customModelsQuery = useProviderModels(
     "custom-draft",
     customForm.baseUrl,
@@ -1850,7 +1874,7 @@ export function ModelsSection() {
                           }
                           onChange={(event) => {
                             setProviderForm((prev) => ({ ...prev, apiKey: event.target.value }));
-                            if (codingPlan) setKeyRevision((revision) => revision + 1);
+                            setKeyRevision((revision) => revision + 1);
                           }}
                         />
                       </Field>
@@ -1875,7 +1899,9 @@ export function ModelsSection() {
                             value={providerForm.model}
                             onChange={(next) => setProviderForm((prev) => ({ ...prev, model: next }))}
                             options={mergedModelOptions}
-                            onOpen={codingPlan && canListCodingModels ? () => { void modelsQuery.refetch(); } : undefined}
+                            missingFromServer={missingFromServer}
+                            onOpen={codingPlan && canListCodingModels && !(savedRoute && listings[savedRoute])
+                              ? () => { void modelsQuery.refetch(); } : undefined}
                           />
                           {supportsModelListing ? (
                             <Button
@@ -1883,7 +1909,7 @@ export function ModelsSection() {
                               variant="outline"
                               loading={modelsQuery.isFetching}
                               disabled={codingPlan && !canListCodingModels}
-                              onClick={() => modelsQuery.refetch()}
+                              onClick={refreshSelectedModels}
                               title={`从 ${providerForm.baseUrl}/models 拉取`}
                             >
                               {refreshLabel}

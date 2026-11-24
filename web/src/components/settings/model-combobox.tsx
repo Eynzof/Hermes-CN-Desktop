@@ -11,6 +11,7 @@ export interface ModelComboboxProps {
   onChange: (value: string) => void;
   onOpen?: () => void;
   options: string[];
+  missingFromServer?: (id: string) => boolean;
   placeholder?: string;
   disabled?: boolean;
 }
@@ -27,6 +28,7 @@ export function ModelCombobox({
   onChange,
   onOpen,
   options,
+  missingFromServer,
   placeholder,
   disabled,
 }: ModelComboboxProps) {
@@ -151,6 +153,7 @@ export function ModelCombobox({
                   onSelect={() => commit(id)}
                 >
                   {id}
+                  {missingFromServer?.(id) && <span className={s.listingNote}>已配置，服务端未列出</span>}
                 </Command.Item>
               ))}
             </Command.List>
