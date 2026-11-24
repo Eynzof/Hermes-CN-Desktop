@@ -139,7 +139,7 @@ export function AppStatusBar() {
       </span>
       <span className={s.sep} />
       <span className={s.stat}>
-        <span className={s.lbl}>模型</span>
+        <span className={s.lbl}>默认模型</span>
         <span className={s.val}>{modelLabel}</span>
       </span>
       <span className={s.sep} />
