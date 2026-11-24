@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { SessionUsageResult } from "@hermes/protocol";
 import { getGatewayClient } from "@/lib/gateway-client";
@@ -19,7 +19,12 @@ export function useSessionUsagePolling({
   getSessionUsage,
 }: UseSessionUsagePollingParams) {
   const queryClient = useQueryClient();
-  const [sessionUsage, setSessionUsage] = useState<SessionUsageResult | null>(null);
+  const sessionKey = restSessionId ?? gatewaySessionId;
+  const [latest, setLatest] = useState<{ key: string; usage: SessionUsageResult } | null>(null);
+  const setSessionUsage = useCallback((usage: SessionUsageResult) => {
+    if (sessionKey) setLatest({ key: sessionKey, usage });
+  }, [sessionKey]);
+  const sessionUsage = latest && latest.key === sessionKey ? latest.usage : null;
 
   useEffect(() => {
     if (!gatewaySessionId) return;
@@ -32,7 +37,7 @@ export function useSessionUsagePolling({
     return () => {
       cancelled = true;
     };
-  }, [gatewaySessionId, getSessionUsage]);
+  }, [gatewaySessionId, getSessionUsage, setSessionUsage]);
 
   useEffect(() => {
     if (!gatewaySessionId) return;
@@ -59,7 +64,7 @@ export function useSessionUsagePolling({
         void queryClient.invalidateQueries({ queryKey: ["sessions"] });
       }, 500);
     });
-  }, [gatewaySessionId, getSessionUsage, queryClient, restSessionId]);
+  }, [gatewaySessionId, getSessionUsage, queryClient, restSessionId, setSessionUsage]);
 
   useEffect(() => {
     if (!gatewaySessionId || !runtimeIsBusy) return;
@@ -87,7 +92,7 @@ export function useSessionUsagePolling({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [gatewaySessionId, getSessionUsage, runtimeIsBusy]);
+  }, [gatewaySessionId, getSessionUsage, runtimeIsBusy, setSessionUsage]);
 
   return [sessionUsage, setSessionUsage] as const;
 }

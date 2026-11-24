@@ -33,7 +33,7 @@ import { useStallWatchdog } from "@/hooks/use-stall-watchdog";
 import { useSessionResolution } from "@/hooks/use-session-resolution";
 import { useSessionUsagePolling } from "@/hooks/use-session-usage-polling";
 import { recordModelUsage } from "@/lib/model-usage-log";
-import { readSessionModelOverride } from "@/lib/session-model-override";
+import { readSessionModelOverride, storedSessionModel } from "@/lib/session-model-override";
 import {
   composerDraftStorageKey,
   readComposerDraftByKey,
@@ -135,7 +135,11 @@ export function DetailRoute() {
     () => (skillsQuery.data ?? []).filter((skill) => skill.enabled),
     [skillsQuery.data],
   );
-  const [selectedModel, setSelectedModel] = useState<ComposerModelSelection | null>(null);
+  const [pickedModel, setPickedModel] = useState<{ sessionId: string; selection: ComposerModelSelection } | null>(null);
+  const selectedModel = useMemo(() => {
+    if (!taskId) return null;
+    return pickedModel?.sessionId === taskId ? pickedModel.selection : readSessionModelOverride(taskId);
+  }, [pickedModel, taskId]);
   // 思考强度是全局配置（agent.reasoning_effort），不分会话；本地态仅用于
   // 选中后即时反馈，等 config 重新拉到后两者一致。null 表示尚未本地改过，
   // 以配置里的值为准（再读不到则回落到后端默认）。
@@ -203,7 +207,8 @@ export function DetailRoute() {
     taskId,
     usageGatewaySessionId,
   ]);
-  const { data: session } = useSession(restSessionId);
+  const sessionQuery = useSession(restSessionId);
+  const session = sessionQuery.data;
   const messagesQuery = useSessionMessages(restSessionId);
   const { data: messagesData, isLoading } = messagesQuery;
   useEffect(() => {
@@ -274,27 +279,6 @@ export function DetailRoute() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [preview.toggle]);
-
-  // Reset the user-selected model whenever the route changes to a different
-  // session — otherwise the composer chip would carry over the previous
-  // session's choice (or the global last-used model) instead of reflecting
-  // this session's own model.
-  //
-  // Prefer a renderer-memory session-model override when present: that's
-  // the path panel-composer uses to hand off the just-picked
-  // model so detail doesn't briefly show the global default before the
-  // backend round-trips back with the real session model.
-  //
-  // Don't delete the renderer-memory override here — StrictMode runs effects twice
-  // (mount → unmount → mount) in dev, and an eager delete on the first run
-  // means the second run reads nothing and clobbers selectedModel back to
-  // null. The override map dies with the window; per-session-id keys never
-  // collide, so leaving stale entries is safe.
-  useEffect(() => {
-    const override = taskId ? readSessionModelOverride(taskId) : null;
-    setSelectedModel(override);
-    setSessionUsage(null);
-  }, [setSessionUsage, taskId]);
 
   useEffect(() => {
     return subscribeSessionUiStateChanges(() => {
@@ -559,15 +543,15 @@ export function DetailRoute() {
   const onModelSelect = useCallback(async (selection: ComposerModelSelection) => {
     const gatewaySessionId = await ensureGatewaySession();
     await setSessionModel(gatewaySessionId, selection.model, selection.provider);
-    setSelectedModel({
-      ...selection,
-      contextWindow: resolveModelContextWindow(config, selection),
+    if (taskId) setPickedModel({
+      sessionId: taskId,
+      selection: { ...selection, contextWindow: resolveModelContextWindow(config, selection) },
     });
     recordModelUsage(selection);
     await getSessionUsage(gatewaySessionId)
       .then(setSessionUsage)
       .catch(() => {});
-  }, [config, ensureGatewaySession, getSessionUsage, setSessionModel, setSessionUsage]);
+  }, [config, ensureGatewaySession, getSessionUsage, setSessionModel, setSessionUsage, taskId]);
 
   const onConfigureProvider = useCallback((providerId: string) => {
     navigate(`/models#provider-${providerId}`);
@@ -609,15 +593,15 @@ export function DetailRoute() {
         preview: sessionData?.preview ?? sessionSummary?.preview,
       })
     : "会话详情";
-  const model = selectedModel?.model ?? sessionUsage?.model ?? sessionData?.model ?? "";
   const contextSelection = useMemo<ComposerModelSelection | null>(() => {
     if (selectedModel) return selectedModel;
-    if (!model) return null;
-    return {
-      model,
-      provider: modelInfo?.provider,
-    };
-  }, [model, modelInfo?.provider, selectedModel]);
+    const stored = storedSessionModel(sessionData);
+    if (sessionUsage?.model && sessionUsage.model !== stored?.model) return { model: sessionUsage.model };
+    return stored;
+  }, [selectedModel, sessionData, sessionUsage?.model]);
+  const model = contextSelection?.model;
+  const unresolvedModelStatus = sessionQuery.isError ? "failed"
+    : sessionData || !restSessionId ? "unrecorded" : "loading";
   const selectedContextMax = useMemo(
     () => resolveModelContextWindow(config, contextSelection),
     [config, contextSelection],
@@ -788,7 +772,8 @@ export function DetailRoute() {
               voiceConfig={config ?? null}
               modelPicker={{
                 selected: contextSelection,
-                label: model || modelInfo?.model,
+                sessionModelStatus: model ? undefined : unresolvedModelStatus,
+                onRetrySessionModel: () => { void sessionQuery.refetch(); },
                 loadOptions: loadModelOptions,
                 initialOptions: modelOptionsCache ?? null,
                 onSelect: onModelSelect,

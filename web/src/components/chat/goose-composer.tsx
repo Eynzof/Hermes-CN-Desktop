@@ -1277,7 +1277,13 @@ export function GooseComposer({
     setModelOptions(queryOptions);
   }, [queryOptions]);
 
-  const modelText = modelButtonText(modelPicker, modelOptions);
+  const sessionModelStatus = modelPicker?.sessionModelStatus;
+  const visibleModelOptions = useMemo(() => {
+    if (!sessionModelStatus || !modelOptions) return modelOptions;
+    // The catalogue is global. It cannot identify an existing conversation's model.
+    return { ...modelOptions, model: undefined, provider: undefined };
+  }, [modelOptions, sessionModelStatus]);
+  const modelText = modelButtonText(modelPicker, visibleModelOptions);
   const voiceButtonTitle = !sttEnabled
     ? "语音识别（STT）已关闭"
     : voiceStatus === "recording"
@@ -1731,7 +1737,9 @@ export function GooseComposer({
           loading={modelLoading}
           error={modelError}
           failedProvider={failedProvider}
-          modelOptions={modelOptions}
+          modelOptions={visibleModelOptions}
+          sessionModelStatus={sessionModelStatus}
+          onRetrySessionModel={modelPicker?.onRetrySessionModel}
           selected={modelPicker?.selected}
           switchingModel={switchingModel}
           onSelectModel={(selection) => void selectModel(selection)}

@@ -73,10 +73,17 @@ export function modelMatches(model: string, query: string): boolean {
   return !query || model.toLowerCase().includes(query);
 }
 
+const sessionModelLabels = {
+  loading: "正在读取此对话的模型…",
+  failed: "读取对话模型失败",
+  unrecorded: "此对话未记录模型",
+};
+
 export function modelButtonText(
   picker: ComposerModelPickerProps | undefined,
   options: ModelOptionsResult | null,
 ): string {
+  if (picker?.sessionModelStatus) return sessionModelLabels[picker.sessionModelStatus];
   return picker?.selected?.model || options?.model || picker?.label || "切换模型";
 }
 
@@ -267,11 +274,11 @@ export function buildCandidates(
   const unavailable: GatewayModelProvider[] = [];
   const seenKeys = new Set<string>();
   const currentModel = selected?.model ?? modelOptions?.model;
-  const currentProvider = selected?.provider ?? modelOptions?.provider;
+  const currentProvider = selected ? selected.provider : modelOptions?.provider;
   const recentUsage = rankRecentModels(usageEntries, { limit: usageEntries.length });
   const providers = [...(modelOptions?.providers ?? [])];
   const currentRoute = providers.find(p => pickerProviderSlug(p) === currentProvider)
-    ?? (currentProvider === modelOptions?.provider ? providers.find(p => p.is_current) : undefined);
+    ?? (currentProvider && currentProvider === modelOptions?.provider ? providers.find(p => p.is_current) : undefined);
   if (currentProvider && currentProvider !== "nous" && currentModel && !currentRoute) {
     providers.push({ slug: currentProvider, is_current: true, authenticated: true });
   }
@@ -468,6 +475,8 @@ function formatUsageMeta(entry: ModelUsageEntry | undefined, now = Date.now()): 
 // ─────────────────────────────────────────────────────────────────────────────
 
 interface ModelPickerViewProps {
+  sessionModelStatus?: ComposerModelPickerProps["sessionModelStatus"];
+  onRetrySessionModel?: () => void;
   modelSearch: string;
   onSearchChange: (value: string) => void;
   loading: boolean;
@@ -499,6 +508,8 @@ interface ModelPickerBodyProps extends ModelPickerViewProps {
 }
 
 function ModelPickerBody({
+  sessionModelStatus,
+  onRetrySessionModel,
   modelSearch,
   onSearchChange,
   loading,
@@ -544,7 +555,7 @@ function ModelPickerBody({
 
   const currentSelection = useMemo(() => {
     const model = selected?.model ?? modelOptions?.model;
-    const provider = selected?.provider ?? modelOptions?.provider;
+    const provider = selected ? selected.provider : modelOptions?.provider;
     if (!model) return null;
     const candidates = [...buckets.all, ...buckets.moa];
     const candidate = provider
@@ -799,14 +810,15 @@ function ModelPickerBody({
       <div className={s.mpCurrentBar}>
         <div>
           <span className={s.mpCurrentLabel}>{portalSignedOut ? "当前 · 未登录 Nous Portal" : "当前会话"}</span>
-          <strong>{currentSelection?.model || "尚未选择模型"}</strong>
+          <strong>{sessionModelStatus ? sessionModelLabels[sessionModelStatus] : currentSelection?.model || "尚未选择模型"}</strong>
+          {sessionModelStatus === "failed" && <button type="button" onClick={onRetrySessionModel}>重新读取对话模型</button>}
           {currentSelection?.provider && <span>{currentSelection.provider}</span>}
         </div>
         <span className={s.mpSwitchHint}>单击切换当前会话 · ⌘ 单击同时设为默认</span>
       </div>
 
-      {loading ? (
-        <LoadingState variant="block" label="正在加载模型…" />
+      {loading || sessionModelStatus === "loading" ? (
+        <LoadingState variant="block" label={sessionModelStatus === "loading" ? "正在读取对话模型" : "正在加载模型…"} />
       ) : (
         <div className={s.mpLayout}>
           <div className={s.mpCandidates}>

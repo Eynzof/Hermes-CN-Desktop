@@ -57,6 +57,9 @@ export interface ComposerSubmitControls {
 }
 
 export interface ComposerModelPickerProps {
+  /** Existing conversation whose own model has not been resolved. */
+  sessionModelStatus?: "loading" | "failed" | "unrecorded";
+  onRetrySessionModel?: () => void;
   selected?: ComposerModelSelection | null;
   label?: string;
   loadOptions?: () => Promise<ModelOptionsResult>;
