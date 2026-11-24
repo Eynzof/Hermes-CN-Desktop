@@ -48,6 +48,7 @@ import {
   subscribeModelUsage,
   type ModelUsageEntry,
 } from "@/lib/model-usage-log";
+import { detectHostOS } from "@/lib/runtime";
 import { expandSearchQuery } from "@/lib/model-search-aliases";
 import { getProviderIconUrl } from "@/lib/provider-icons";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -548,6 +549,7 @@ function ModelPickerBody({
   const hasListings = Object.keys(listings).length > 0;
   const { data: config } = useConfig();
   const backend = backendScopeKey();
+  const defaultModelModifier = detectHostOS() === "macos" ? "⌘" : "Ctrl";
   const listId = useId();
   const listRef = useRef<HTMLDivElement>(null);
   const [highlight, setHighlight] = useState<string>();
@@ -722,7 +724,7 @@ function ModelPickerBody({
         data-current={isCurrent ? "true" : undefined}
         disabled={switchingModel || candidate.routeConflict}
         aria-label={`切换到 ${candidate.providerName} 的 ${candidate.model}`}
-        title="单击切换当前会话 · 按住 ⌘ 单击同时设为全局默认"
+        title={`单击切换当前会话 · 按住 ${defaultModelModifier} 单击同时设为全局默认`}
         onClick={(event) => {
           const selection = {
             model: candidate.model,
@@ -845,7 +847,7 @@ function ModelPickerBody({
           {currentSelection?.provider && <span>{currentSelection.provider}</span>}
           {freeProblem && <span>{freeProblem}</span>}
         </div>
-        <span className={s.mpSwitchHint}>单击切换当前会话 · ⌘ 单击同时设为默认</span>
+        <span className={s.mpSwitchHint}>单击切换当前会话 · {defaultModelModifier} 单击同时设为默认</span>
       </div>
 
       {loading || sessionModelStatus === "loading" ? (
