@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ModelOptionsResult } from "@hermes/protocol";
-import { buildCandidates, groupPickerRows } from "./goose-composer-model-picker";
+import { buildCandidates, modelPickerHost, groupPickerRows } from "./goose-composer-model-picker";
 
 describe("buildCandidates", () => {
   it("uses the advertised catalog and order even when an older desktop catalog is available", () => {
@@ -296,4 +296,25 @@ it.each(["stepfun", "custom:stepfun"])("按量服务标识为 %s 时保留三个
   expect(new Set(rows.map(row => row.providerName)).size).toBe(3);
   expect(rows.every(row => !row.routeConflict)).toBe(true);
   expect(new Set(rows.map(row => row.key)).size).toBe(3);
+});
+
+describe("modelPickerHost", () => {
+  const { all: [direct] } = buildCandidates({ providers: [{ slug: "deepseek", models: ["same"] }] }, []);
+  const config = { providers: { deepseek: { base_url: "http://localhost:9131/v1" },
+    "custom:deepseek": { base_url: "https://user:pw@other.example/v1?key=private" } } };
+
+  it("shows only the host of the saved endpoint for this exact route", () => {
+    expect(modelPickerHost(direct, config)).toBe("localhost:9131");
+    expect(modelPickerHost({ ...direct, providerSlug: "custom:deepseek" }, config)).toBe("other.example");
+  });
+
+  it("uses the directory URL when the route has no saved override", () => {
+    expect(modelPickerHost(direct, {})).toBe("api.deepseek.com");
+    expect(modelPickerHost({ ...direct, baseUrl: "https://gateway.example/v1" }, {})).toBe("gateway.example");
+  });
+
+  it("omits the host until settings are known and on conflicting routes", () => {
+    expect(modelPickerHost(direct)).toBe("");
+    expect(modelPickerHost({ ...direct, routeConflict: true }, config)).toBe("");
+  });
 });

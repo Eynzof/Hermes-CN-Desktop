@@ -34,6 +34,7 @@ import {
 import type { GatewayModelProvider, ModelOptionsResult } from "@hermes/protocol";
 import {
   getProviderEntry,
+  configuredProviderBaseUrl,
   BUILTIN_PROVIDER_CATALOG,
   TOP5_PROVIDER_IDS,
   desktopRuntimeProvider,
@@ -269,6 +270,14 @@ function pickerProviderSlug(provider: GatewayModelProvider): string {
   return provider.slug === "stepfun" && (provider.is_user_defined || provider.source === "user-config")
     ? desktopRuntimeProvider("stepfun")
     : provider.slug;
+}
+
+/** A display hint only. Switching uses the provider slug and model. */
+export function modelPickerHost(candidate: Candidate, config?: Record<string, unknown>): string {
+  if (candidate.routeConflict || !config) return "";
+  const saved = getProviderEntry(config, candidate.providerSlug === "stepfun" ? "stepfun-step-plan" : candidate.providerSlug);
+  const url = configuredProviderBaseUrl(saved) || candidate.baseUrl;
+  return url && URL.canParse(url) ? new URL(url).host : "";
 }
 
 export function buildCandidates(
@@ -534,7 +543,7 @@ function ModelPickerBody({
   const listings = useProviderListings();
   const profile = useActiveProfileName();
   const hasListings = Object.keys(listings).length > 0;
-  const { data: config } = useConfig(hasListings);
+  const { data: config } = useConfig();
   const backend = backendScopeKey();
   const listId = useId();
   const listRef = useRef<HTMLDivElement>(null);
@@ -694,7 +703,7 @@ function ModelPickerBody({
     );
     const usage = usageByKey.get(candidate.key);
     const caps = capabilityChips(candidate.caps);
-    const baseUrlHost = candidate.baseUrl && URL.canParse(candidate.baseUrl) ? new URL(candidate.baseUrl).host : "";
+    const baseUrlHost = modelPickerHost(candidate, config);
 
     return (
       <button

@@ -1243,7 +1243,7 @@ function configuredProviderModels(entry: Record<string, any>): ProviderCatalogMo
   });
 }
 
-function configuredProviderBaseUrl(entry: Record<string, any>): string {
+export function configuredProviderBaseUrl(entry: Record<string, any>): string {
   return String(entry.base_url ?? entry.url ?? entry.api ?? "").trim();
 }
 
