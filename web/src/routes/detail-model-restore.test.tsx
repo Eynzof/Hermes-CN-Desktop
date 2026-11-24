@@ -93,9 +93,9 @@ it("直达历史会话后立刻连点发送，保留后来输入的草稿，原�
   const sid = "20261124_090000_123abc";
   let finishResume!: () => void;
   let finishSend!: () => void;
-  resume.mockImplementation(async (id: string, report: (route: { model: string; provider: string }) => void) => {
+  usage.mockResolvedValue({ model: "original" });
+  resume.mockImplementation(async (id: string) => {
     await new Promise<void>((done) => { finishResume = done; });
-    report({ model: "original", provider: "service-a" });
     return id;
   });
   submit.mockImplementation(async () => {

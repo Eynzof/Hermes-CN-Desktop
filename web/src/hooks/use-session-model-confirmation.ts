@@ -9,27 +9,35 @@ const CONFIRM_MODEL_MS = 2000;
 interface Confirmation {
   mounted: boolean;
   displayed?: string;
-  observed?: ComposerModelSelection;
+  best?: ModelEvidence;
   waiters: Set<() => void>;
   refreshOnStart?: string;
 }
 
-export function useSessionModelConfirmation(
-  profile: string,
-  sessionId: string | undefined,
-  recorded: ComposerModelSelection | null,
-  selected: ComposerModelSelection | null,
-  usageModel: string | undefined,
-  getUsage: (gatewayId: string) => Promise<SessionUsageResult>,
-) {
+type ModelEvidence = { rank: number; selection: ComposerModelSelection };
+
+interface ModelSources {
+  profile: string;
+  sessionId?: string;
+  detail?: ComposerModelSelection | null;
+  history?: string;
+  selected?: ComposerModelSelection | null;
+  usage?: SessionUsageResult | null;
+  refresh: (gatewayId: string) => Promise<void>;
+}
+
+export function useSessionModelConfirmation({ profile, sessionId, detail, history, selected, usage, refresh }: ModelSources) {
   const scope = useMemo<Confirmation>(() => ({ mounted: false, waiters: new Set() }), [profile, sessionId]);
-  const [observed, setObserved] = useState<{ scope: Confirmation; route: ComposerModelSelection }>();
   const [pending, setPending] = useState<{ scope: Confirmation; status: "confirming" | "unknown" }>();
-  const resumed = observed?.scope === scope ? observed.route : null;
-  // Keep the recorded provider when a live read only supplies the same model name.
-  const name = usageModel || resumed?.model || recorded?.model;
-  const model = selected ?? (recorded?.model === name && recorded?.provider ? recorded
-    : resumed && resumed.model === name ? resumed : name ? { model: name } : null);
+  // A cold session.resume can advertise the profile default while Core loads the stored override.
+  // Only archived detail, an initialized session's usage, and the matching History row identify this chat.
+  const live = !usage?.lazy && !usage?.hydrating && usage?.model;
+  let evidence: ModelEvidence | undefined;
+  if (detail) evidence = { rank: 3, selection: detail };
+  else if (live) evidence = { rank: 2, selection: { model: live } };
+  else if (history) evidence = { rank: 1, selection: { model: history } };
+  if (scope.best && (!evidence || scope.best.rank > evidence.rank)) evidence = scope.best;
+  const model = selected ?? evidence?.selection ?? null;
 
   useLayoutEffect(() => {
     scope.mounted = true;
@@ -40,28 +48,13 @@ export function useSessionModelConfirmation(
   }, [scope]);
 
   useLayoutEffect(() => {
+    scope.best = evidence;
     scope.displayed = model?.model;
     if (scope.displayed) {
       scope.refreshOnStart = undefined;
       scope.waiters.forEach((release) => release());
     }
-  }, [scope, model?.model]);
-
-  const observe = useCallback((route: ComposerModelSelection) => {
-    if (!scope.mounted || !route.model) return;
-    if (scope.observed?.model === route.model && scope.observed.provider && !route.provider) return;
-    scope.observed = route;
-    setObserved({ scope, route });
-  }, [scope]);
-
-  const refresh = useCallback(async (gatewayId: string) => {
-    try {
-      const usage = await getUsage(gatewayId);
-      if (usage.model) observe({ model: usage.model });
-    } catch {
-      // Missing metadata may be retried from the picker; Core still owns routing.
-    }
-  }, [getUsage, observe]);
+  });
 
   useEffect(() => getGatewayClient().on("message.start", (event) => {
     if (scope.refreshOnStart && event.session_id === scope.refreshOnStart) {
@@ -83,7 +76,7 @@ export function useSessionModelConfirmation(
     try {
       const gatewayId = await connect();
       if (!scope.mounted || resolvePersistentSessionId(gatewayId) !== sessionId) return gatewayId;
-      if (!scope.displayed && !scope.observed) void refresh(gatewayId);
+      if (!scope.displayed) void refresh(gatewayId);
       // A layout effect releases the send after the identified model is in the DOM.
       await displayed;
       if (scope.mounted && !scope.displayed) scope.refreshOnStart = gatewayId;
@@ -95,5 +88,5 @@ export function useSessionModelConfirmation(
     }
   }, [refresh, scope, sessionId]);
 
-  return { model, status: !model && pending?.scope === scope ? pending.status : undefined, observe, refresh, confirm };
+  return { model, status: !model && pending?.scope === scope ? pending.status : undefined, confirm };
 }

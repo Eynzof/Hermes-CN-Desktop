@@ -16,12 +16,6 @@ function isValid(value: unknown): value is ComposerModelSelection {
   return true;
 }
 
-export function sessionModelFromInfo(info: unknown): ComposerModelSelection | null {
-  if (!info || typeof info !== "object" || !("model" in info) || typeof info.model !== "string" || !info.model) return null;
-  const provider = "provider" in info && typeof info.provider === "string" ? info.provider : undefined;
-  return { model: info.model, provider };
-}
-
 export function storedSessionModel(
   session: { model?: string; model_config?: unknown } | undefined,
 ): ComposerModelSelection | null {

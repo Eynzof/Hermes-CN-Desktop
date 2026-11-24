@@ -1,7 +1,5 @@
 import { beginStoppingTurnAtom, stoppingTurnsAtom } from "@/stores/stopping-turn";
 import { useCallback, useEffect } from "react";
-import type { ComposerModelSelection } from "@/components/chat/composer-types";
-import { sessionModelFromInfo } from "@/lib/session-model-override";
 import { useQueryClient } from "@tanstack/react-query";
 import { getDefaultStore, useAtomValue, useSetAtom, useStore } from "jotai";
 import {
@@ -448,10 +446,7 @@ export function useGateway() {
     [setSessionError],
   );
 
-  const resumeSession = useCallback(async (
-    persistentSessionId: string,
-    onModel?: (route: ComposerModelSelection) => void,
-  ): Promise<string> => {
+  const resumeSession = useCallback(async (persistentSessionId: string): Promise<string> => {
     ensureSubscribed();
     const result = parseGatewayResult(
       SessionResumeResult,
@@ -461,10 +456,6 @@ export function useGateway() {
       "session.resume",
     );
     const resumed = result.resumed ?? persistentSessionId;
-    if (resumed === persistentSessionId && onModel) {
-      const model = sessionModelFromInfo(result.info);
-      if (model) onModel(model);
-    }
     rememberSessionMapping(result.session_id, resumed);
     mirrorSessionWorkspaceMapping(result.session_id, resumed);
     setGwSessionId(result.session_id);

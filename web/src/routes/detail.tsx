@@ -170,7 +170,7 @@ export function DetailRoute() {
       resolvePersistentSessionId(notice.sessionId) === restSessionId
     )),
   [notices, activeProfile, taskId, runtimeSessionId, activeMappedGatewaySessionId, restSessionId]);
-  const [sessionUsage, setSessionUsage] = useSessionUsagePolling({
+  const [sessionUsage, setSessionUsage, refreshUsage] = useSessionUsagePolling({
     gatewaySessionId: usageGatewaySessionId,
     restSessionId,
     runtimeIsBusy,
@@ -244,11 +244,11 @@ export function DetailRoute() {
     }
     return undefined;
   }, [activeProfile, queryClient, restSessionId, sessionSummary, taskId]);
-  const recordedModel = useMemo(() => storedSessionModel(sessionData) ?? (historyModel ? { model: historyModel } : null),
-    [historyModel, sessionData]);
-  const { model: contextSelection, observe, confirm, refresh, status } = useSessionModelConfirmation(
-    activeProfile, restSessionId, recordedModel, selectedModel, sessionUsage?.model, getSessionUsage,
-  );
+  const recordedModel = useMemo(() => storedSessionModel(sessionData), [sessionData]);
+  const { model: contextSelection, confirm, status } = useSessionModelConfirmation({
+    profile: activeProfile, sessionId: restSessionId, detail: recordedModel, selected: selectedModel,
+    history: historyModel, usage: sessionUsage, refresh: refreshUsage,
+  });
   const model = contextSelection?.model;
   const unresolvedModelStatus = status ?? (sessionQuery.isError ? "failed"
     : sessionData || !restSessionId ? "unrecorded" : "loading");
@@ -341,11 +341,11 @@ export function DetailRoute() {
     if (!taskId) throw new Error("缺少会话 ID");
     if (restSessionId) {
       const attachedId = resolveGatewaySessionId(restSessionId);
-      if (!attachedId || !isGatewaySessionAttached(attachedId)) return await resumeSession(restSessionId, observe);
+      if (!attachedId || !isGatewaySessionAttached(attachedId)) return await resumeSession(restSessionId);
       return attachedId;
     }
     return activeMappedGatewaySessionId ?? taskId;
-  }, [activeMappedGatewaySessionId, observe, restSessionId, resumeSession, taskId]);
+  }, [activeMappedGatewaySessionId, restSessionId, resumeSession, taskId]);
 
   const connectForPrompt = useCallback(() => confirm(ensureGatewaySession), [confirm, ensureGatewaySession]);
 
@@ -790,7 +790,7 @@ export function DetailRoute() {
                 sessionModelStatus: model ? undefined : unresolvedModelStatus,
                 onRetrySessionModel: () => {
                   void sessionQuery.refetch();
-                  if (usageGatewaySessionId) void refresh(usageGatewaySessionId);
+                  if (usageGatewaySessionId) void refreshUsage(usageGatewaySessionId);
                 },
                 loadOptions: loadModelOptions,
                 initialOptions: modelOptionsCache ?? null,

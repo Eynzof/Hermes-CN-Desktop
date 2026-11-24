@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useQueryClient } from "@tanstack/react-query";
 import { SessionUsageResult } from "@hermes/protocol";
 import { getGatewayClient } from "@/lib/gateway-client";
@@ -19,7 +20,9 @@ export function useSessionUsagePolling({
   getSessionUsage,
 }: UseSessionUsagePollingParams) {
   const queryClient = useQueryClient();
-  const sessionKey = restSessionId ?? gatewaySessionId;
+  const profile = useActiveProfileName();
+  const id = restSessionId ?? gatewaySessionId;
+  const sessionKey = id && JSON.stringify([profile, id]);
   const [latest, setLatest] = useState<{ key: string; usage: SessionUsageResult } | null>(null);
   const setSessionUsage = useCallback((usage: SessionUsageResult) => {
     if (sessionKey) setLatest({ key: sessionKey, usage });
@@ -94,5 +97,9 @@ export function useSessionUsagePolling({
     };
   }, [gatewaySessionId, getSessionUsage, runtimeIsBusy, setSessionUsage]);
 
-  return [sessionUsage, setSessionUsage] as const;
+  const refreshUsage = useCallback(async (gatewayId: string) => {
+    try { setSessionUsage(await getSessionUsage(gatewayId)); }
+    catch { /* A failed read leaves the model available for retry. */ }
+  }, [getSessionUsage, setSessionUsage]);
+  return [sessionUsage, setSessionUsage, refreshUsage] as const;
 }
