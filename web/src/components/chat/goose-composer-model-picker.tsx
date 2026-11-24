@@ -1,3 +1,4 @@
+import { freeSelectionProblem } from "@/lib/opencode-free-selection";
 import {
   Fragment,
   useCallback,
@@ -295,7 +296,8 @@ export function buildCandidates(
   const providers = [...(modelOptions?.providers ?? [])];
   const currentRoute = providers.find(p => pickerProviderSlug(p) === currentProvider)
     ?? (currentProvider && currentProvider === modelOptions?.provider ? providers.find(p => p.is_current) : undefined);
-  if (currentProvider && currentProvider !== "nous" && currentModel && !currentRoute) {
+  if (currentProvider && currentProvider !== "nous" && currentModel && !currentRoute
+    && !freeSelectionProblem(currentProvider, currentModel, modelOptions)) {
     providers.push({ slug: currentProvider, is_current: true, authenticated: true });
   }
 
@@ -349,6 +351,7 @@ export function buildCandidates(
       advertised.size ? [...advertised] : preset?.models.map(m => m.id),
     );
     for (const modelId of models) {
+      if (freeSelectionProblem(slug, modelId, modelOptions)) continue;
       // Portal availability follows the signed-in account, including an empty catalog.
       if (provider.slug === "nous" && !advertised.has(modelId)) continue;
       const key = `${routeKey}:${modelId}`;
@@ -589,6 +592,7 @@ function ModelPickerBody({
     };
   }, [buckets, selected, modelOptions]);
 
+  const freeProblem = freeSelectionProblem(selected ? selected.provider : modelOptions?.provider, currentSelection?.model, modelOptions);
   const portalSelectionUnavailable = (selected ? selected.provider : modelOptions?.provider) === "nous"
     && currentSelection !== null && modelOptions !== null
     && !buckets.configured.some(candidate => candidate.providerSlug === "nous" && candidate.model === currentSelection.model);
@@ -835,10 +839,11 @@ function ModelPickerBody({
 
       <div className={s.mpCurrentBar}>
         <div>
-          <span className={s.mpCurrentLabel}>{portalSignedOut ? "当前 · 未登录 Nous Portal" : "当前会话"}</span>
+          <span className={s.mpCurrentLabel}>{freeProblem ? "当前模型不可用" : portalSignedOut ? "当前 · 未登录 Nous Portal" : "当前会话"}</span>
           <strong>{sessionModelStatus ? sessionModelLabels[sessionModelStatus] : currentSelection?.model || "尚未选择模型"}</strong>
           {(sessionModelStatus === "failed" || sessionModelStatus === "unknown") && <button type="button" onClick={onRetrySessionModel}>重新读取对话模型</button>}
           {currentSelection?.provider && <span>{currentSelection.provider}</span>}
+          {freeProblem && <span>{freeProblem}</span>}
         </div>
         <span className={s.mpSwitchHint}>单击切换当前会话 · ⌘ 单击同时设为默认</span>
       </div>

@@ -100,6 +100,7 @@ import {
   revokeAttachmentPreview,
   uniquePaths,
 } from "./goose-composer-attachments";
+import { freeSelectionProblem } from "@/lib/opencode-free-selection";
 import { ContextIndicator, contextRiskText } from "./goose-composer-context";
 import { SendIcon, StopIcon } from "./goose-composer-icons";
 import {
@@ -338,12 +339,23 @@ export function GooseComposer({
   } else if (queueing && availableAttachments.some((item) => !canPersistQueuedAttachment(item))) {
     queueHint = "此附件无法保存在队列中，请在当前回复结束后发送。";
   }
-  const confirmingModel = modelPicker?.sessionModelStatus === "confirming";
+  const sessionModelStatus = modelPicker?.sessionModelStatus;
+  const visibleModelOptions = useMemo(() => {
+    if (!sessionModelStatus || !modelOptions) return modelOptions;
+    // The catalogue is global. It cannot identify an existing conversation's model.
+    return { ...modelOptions, model: undefined, provider: undefined };
+  }, [modelOptions, sessionModelStatus]);
+  const confirmingModel = sessionModelStatus === "confirming";
   const submitLabel = confirmingModel ? "正在确认此对话的模型" : queueing ? "加入发送队列" : "发送消息";
+  const routeProblem = freeSelectionProblem(
+    modelPicker?.selected ? modelPicker.selected.provider : visibleModelOptions?.provider,
+    modelPicker?.selected?.model ?? visibleModelOptions?.model,
+    modelOptions,
+  );
   const canSend =
     (submitText.length > 0 || availableAttachments.length > 0) &&
     !disabled && (!loading || Boolean(busySubmitMode)) && !queueHint &&
-    !hasProcessingAttachment;
+    !hasProcessingAttachment && !routeProblem;
   // Two-tier slash palette: typing "/" lists top-level commands (/skill,
   // /compress) via slashToken (command mode); typing "/skill <name>" lists the
   // skill catalog via skillToken (skill mode). The two tokens are disjoint by
@@ -931,8 +943,20 @@ export function GooseComposer({
 
   const send = async () => {
     const submittedRevision = draftRevision.current;
+    if (!canSend) return;
+    const selection = selectedModelRef.current;
+    // A fast first Send can precede the home screen's catalog prefetch.
+    if (modelPicker?.loadOptions && !modelOptions && !modelPicker.sessionModelStatus && !selection) {
+      const loaded = await loadModelOptions();
+      if (draftRevision.current !== submittedRevision || selectedModelRef.current !== selection) return;
+      if (!loaded) {
+        setSubmitError("无法读取当前模型，请重试。");
+        return;
+      }
+      if (freeSelectionProblem(loaded.provider, loaded.model, loaded)) return;
+    }
     const pending = pendingSubmissions.current;
-    if (!canSend || pending.has(submittedRevision) || (pending.size > 0 && !queueing)) return;
+    if (pending.has(submittedRevision) || (pending.size > 0 && !queueing)) return;
     const submittedIds = new Set(availableAttachments.map((item) => item.id));
     pendingSubmissions.current = new Map(pending).set(submittedRevision, submittedIds);
     setPendingDrafts(pendingSubmissions.current);
@@ -1175,7 +1199,7 @@ export function GooseComposer({
   const loadModelOptions = useCallback(async () => {
     if (!modelPicker?.loadOptions) return modelOptions;
     if (modelOptions) return modelOptions;
-    if (modelLoadPromiseRef.current) return modelLoadPromiseRef.current;
+    if (modelLoadPromiseRef.current) return modelLoadPromiseRef.current.catch(() => null);
 
     setModelLoading(true);
     setModelError("");
@@ -1278,12 +1302,6 @@ export function GooseComposer({
     setModelOptions(queryOptions);
   }, [queryOptions]);
 
-  const sessionModelStatus = modelPicker?.sessionModelStatus;
-  const visibleModelOptions = useMemo(() => {
-    if (!sessionModelStatus || !modelOptions) return modelOptions;
-    // The catalogue is global. It cannot identify an existing conversation's model.
-    return { ...modelOptions, model: undefined, provider: undefined };
-  }, [modelOptions, sessionModelStatus]);
   const modelText = modelButtonText(modelPicker, visibleModelOptions);
   const voiceButtonTitle = !sttEnabled
     ? "语音识别（STT）已关闭"
@@ -1547,6 +1565,14 @@ export function GooseComposer({
           </div>
         ) : null}
 
+        {routeProblem && (
+          <div className={s.errorText} role="status">
+            {routeProblem}{" "}
+            <button type="button" className={s.errorAction} onClick={toggleModelPicker} disabled={modelPickerDisabled}>
+              选择其他模型
+            </button>
+          </div>
+        )}
         {queueHint && <div className={s.hintRow} role="status">{queueHint}</div>}
         {submitError ? (
           <ComposerErrorMessage
