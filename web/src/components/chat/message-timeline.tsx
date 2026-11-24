@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode, WheelEvent } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import type { ReactNode, Ref } from "react";
 import { useAtomValue } from "jotai";
-import { AlertTriangle, ChevronRight, Info, Volume2, VolumeX } from "lucide-react";
+import { AlertTriangle, ArrowDown, ChevronRight, Info, Volume2, VolumeX } from "lucide-react";
 import { LoadingIndicator } from "@hermes/shared-ui";
 import { assistantAvatarEffectiveAtom, assistantDisplayNameAtom, showReasoningAtom } from "@/stores/ui";
 import type { AssistantMessageStats, ChatMessage, ChatToolItem } from "./chat-types";
@@ -14,6 +14,7 @@ import { MessageText } from "./message-text";
 import { SkillInvocationMessage } from "./skill-invocation-message";
 import { CopyButton } from "@/components/ui/copy-button";
 import s from "./message-timeline.module.css";
+import { useTimelineScroll } from "./use-timeline-scroll";
 import { summarizeToolActivity } from "./tool-activity";
 import { groupConsecutiveTools, groupElapsedMs } from "./group-tools";
 import { truncateMiddle } from "@/lib/truncate-middle";
@@ -28,9 +29,6 @@ import {
 } from "@/lib/format";
 import type { SessionUsageResult } from "@hermes/protocol";
 
-const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
-const BOTTOM_FOLLOW_THRESHOLD_PX = 120;
-const BOTTOM_REATTACH_THRESHOLD_PX = 8;
 
 
 function PromptActions({ notice }: { notice: SessionPromptNotice }) {
@@ -46,6 +44,7 @@ function PromptActions({ notice }: { notice: SessionPromptNotice }) {
 }
 
 interface MessageTimelineProps {
+  jumpRef?: Ref<() => void>;
   deliveryNotices?: SessionPromptNotice[];
   messages: ChatMessage[];
   loading?: boolean;
@@ -80,51 +79,6 @@ interface SpeechPlaybackControls {
   onSpeak: (messageId: string, text: string) => void;
   onStop: () => void;
   state: SpeechPlaybackState;
-}
-
-export function resolveBottomFollowState(
-  bottomDistance: number,
-  userDetachedFromBottom: boolean,
-): { nearBottom: boolean; userDetachedFromBottom: boolean } {
-  const distance = Math.max(0, bottomDistance);
-  if (userDetachedFromBottom) {
-    const reattached = distance <= BOTTOM_REATTACH_THRESHOLD_PX;
-    return {
-      nearBottom: reattached,
-      userDetachedFromBottom: !reattached,
-    };
-  }
-  return {
-    nearBottom: distance < BOTTOM_FOLLOW_THRESHOLD_PX,
-    userDetachedFromBottom: false,
-  };
-}
-
-function distanceFromBottom(element: HTMLElement): number {
-  return Math.max(0, element.scrollHeight - element.scrollTop - element.clientHeight);
-}
-
-// 只有"用户主动上滑"才应脱离贴底跟随。程序触发的轮次跳转平滑滚动同样会让 scrollTop
-// 递减，但绝不能被当成用户手势——否则会把自己的跳转动画硬取消掉。
-export function shouldDetachOnScroll(
-  scrollTop: number,
-  lastScrollTop: number,
-  programmaticScroll: boolean,
-): boolean {
-  if (programmaticScroll) return false;
-  return scrollTop < lastScrollTop - 1;
-}
-
-export function shouldForceBottomOnMessageChange(
-  previousMessageCount: number,
-  nextMessageCount: number,
-  sessionChanged: boolean,
-  previousLastUserMessageId: string | undefined,
-  nextLastUserMessageId: string | undefined,
-): boolean {
-  if (nextMessageCount === 0) return false;
-  if (previousMessageCount === 0 || sessionChanged) return true;
-  return nextLastUserMessageId !== undefined && nextLastUserMessageId !== previousLastUserMessageId;
 }
 
 function formatDay(timestamp: number): string {
@@ -977,6 +931,7 @@ function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, sp
 }
 
 export function MessageTimeline({
+  jumpRef,
   messages,
   deliveryNotices,
   loading = false,
@@ -990,19 +945,6 @@ export function MessageTimeline({
   const containerRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
   const turnAnchorRefs = useRef<Map<string, HTMLDivElement>>(new Map());
-  const nearBottomRef = useRef(true);
-  const userDetachedFromBottomRef = useRef(false);
-  const autoAnchorRef = useRef(false);
-  const autoAnchorTimerRef = useRef<number | null>(null);
-  const lastScrollTopRef = useRef(0);
-  // 程序触发的轮次跳转（平滑滚动）守卫：跳转动画期间 onScroll 会被误判为用户上滑而
-  // 触发 detachFromBottomAutoFollow 硬取消滚动，这里用标记把跳转滚动与用户手势区分开。
-  const programmaticScrollRef = useRef(false);
-  const programmaticTargetRef = useRef(0);
-  const programmaticTimerRef = useRef<number | null>(null);
-  const messageCountRef = useRef(0);
-  const firstMessageIdRef = useRef<string | undefined>(undefined);
-  const lastUserMessageIdRef = useRef<string | undefined>(undefined);
   const speechAudioRef = useRef<HTMLAudioElement | null>(null);
   const speechStopRef = useRef<(() => void) | null>(null);
   const speechSequenceRef = useRef(0);
@@ -1040,6 +982,10 @@ export function MessageTimeline({
     return anchors;
   }, [visibleMessages]);
   const showTurnRail = turnAnchors.length > 1;
+
+  const { mode, current: scrollMode, navigationTarget, jumpToLatest, scrollToPosition, onScroll, onWheel } =
+    useTimelineScroll(containerRef, messagesRef, messages.at(-1));
+  useImperativeHandle(jumpRef, () => jumpToLatest, [jumpToLatest]);
 
   const stopSpeech = useCallback(() => {
     speechSequenceRef.current += 1;
@@ -1182,91 +1128,20 @@ export function MessageTimeline({
     }
   }, [turnAnchors]);
 
-  const scrollToTurn = useCallback((id: string) => {
+  const scrollToTurn = useCallback((id: string, behavior: ScrollBehavior = "smooth") => {
     const container = containerRef.current;
     const node = turnAnchorRefs.current.get(id);
     if (!container || !node) return;
-
-    if (autoAnchorTimerRef.current !== null) {
-      window.clearTimeout(autoAnchorTimerRef.current);
-      autoAnchorTimerRef.current = null;
-    }
-    autoAnchorRef.current = false;
 
     const containerRect = container.getBoundingClientRect();
     const nodeRect = node.getBoundingClientRect();
     const top = container.scrollTop + nodeRect.top - containerRect.top - 12;
     const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
     const targetTop = Math.min(Math.max(0, top), maxTop);
-    nearBottomRef.current = container.scrollHeight - targetTop - container.clientHeight < BOTTOM_FOLLOW_THRESHOLD_PX;
-    userDetachedFromBottomRef.current = !nearBottomRef.current;
-    // 标记这是一次程序跳转：handleScroll 在到达目标前不得把它当成用户上滑。
-    // 兜底定时器防止动画因目标 clamp / 内容重排始终差几像素而无法清除标记。
-    programmaticScrollRef.current = true;
-    programmaticTargetRef.current = targetTop;
-    if (programmaticTimerRef.current !== null) {
-      window.clearTimeout(programmaticTimerRef.current);
-    }
-    programmaticTimerRef.current = window.setTimeout(() => {
-      programmaticScrollRef.current = false;
-      programmaticTimerRef.current = null;
-    }, 700);
-    container.scrollTo({ top: targetTop, behavior: "smooth" });
-    lastScrollTopRef.current = container.scrollTop;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    scrollToPosition(targetTop, reducedMotion ? "instant" : behavior, false);
     setActiveTurnId(id);
-  }, []);
-
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto", force = false) => {
-    const container = containerRef.current;
-    if (!container) return;
-    if (force) {
-      programmaticScrollRef.current = false;
-      if (programmaticTimerRef.current !== null) {
-        window.clearTimeout(programmaticTimerRef.current);
-        programmaticTimerRef.current = null;
-      }
-      nearBottomRef.current = true;
-      userDetachedFromBottomRef.current = false;
-    }
-    if (userDetachedFromBottomRef.current) return;
-    userDetachedFromBottomRef.current = false;
-    nearBottomRef.current = true;
-    container.scrollTo({
-      top: container.scrollHeight,
-      behavior,
-    });
-    if (behavior === "auto") {
-      lastScrollTopRef.current = container.scrollTop;
-    }
-  }, []);
-
-  const clearAutoAnchor = useCallback(() => {
-    if (autoAnchorTimerRef.current !== null) {
-      window.clearTimeout(autoAnchorTimerRef.current);
-      autoAnchorTimerRef.current = null;
-    }
-    autoAnchorRef.current = false;
-  }, []);
-
-  const detachFromBottomAutoFollow = useCallback(() => {
-    const container = containerRef.current;
-    // 用户的显式手势（滚轮/拖动）应能中断进行中的轮次跳转并夺回滚动控制。
-    programmaticScrollRef.current = false;
-    if (programmaticTimerRef.current !== null) {
-      window.clearTimeout(programmaticTimerRef.current);
-      programmaticTimerRef.current = null;
-    }
-    clearAutoAnchor();
-    userDetachedFromBottomRef.current = true;
-    nearBottomRef.current = false;
-    if (container) {
-      // Cancel any in-flight smooth/initial auto scroll so an explicit user
-      // upward gesture cannot be pulled back to the bottom by a later layout
-      // settle, ResizeObserver tick, or timeout from the initial history render.
-      container.scrollTo({ top: container.scrollTop, behavior: "auto" });
-      lastScrollTopRef.current = container.scrollTop;
-    }
-  }, [clearAutoAnchor]);
+  }, [scrollToPosition]);
 
   useEffect(() => {
     const knownIds = new Set(turnAnchors.map((turn) => turn.id));
@@ -1282,238 +1157,94 @@ export function MessageTimeline({
     }
 
     const hasActive = activeTurnId != null && turnAnchors.some((turn) => turn.id === activeTurnId);
-    if (hasActive && !nearBottomRef.current) return;
+    if (hasActive && scrollMode.current !== "following") return;
 
     const lastId = turnAnchors[turnAnchors.length - 1]?.id ?? null;
     setActiveTurnId((previous) => previous === lastId ? previous : lastId);
-  }, [activeTurnId, turnAnchors]);
-
-  useIsomorphicLayoutEffect(() => {
-    const previousMessageCount = messageCountRef.current;
-    const previousFirstMessageId = firstMessageIdRef.current;
-    const previousLastUserMessageId = lastUserMessageIdRef.current;
-    const nextFirstMessageId = visibleMessages[0]?.id;
-    const nextLastUserMessageId = turnAnchors[turnAnchors.length - 1]?.id;
-    const sessionChanged =
-      previousFirstMessageId !== undefined &&
-      nextFirstMessageId !== undefined &&
-      previousFirstMessageId !== nextFirstMessageId;
-    const forceBottom = shouldForceBottomOnMessageChange(
-      previousMessageCount,
-      visibleMessages.length,
-      sessionChanged,
-      previousLastUserMessageId,
-      nextLastUserMessageId,
-    );
-
-    messageCountRef.current = visibleMessages.length;
-    firstMessageIdRef.current = nextFirstMessageId;
-    lastUserMessageIdRef.current = nextLastUserMessageId;
-
-    if (visibleMessages.length === 0) {
-      nearBottomRef.current = true;
-      userDetachedFromBottomRef.current = false;
-      lastScrollTopRef.current = 0;
-      return;
-    }
-
-    if (sessionChanged) {
-      nearBottomRef.current = true;
-      userDetachedFromBottomRef.current = false;
-      lastScrollTopRef.current = 0;
-    }
-
-    const container = containerRef.current;
-    if (!container || (!forceBottom && !nearBottomRef.current)) return;
-    const initialHistoryRender = previousMessageCount === 0 || sessionChanged;
-    // Bottom-follow must move synchronously. A smooth scroll targets the current
-    // scrollHeight, but streaming can grow the message again before the animation
-    // arrives; the intermediate scroll event then looks far from the bottom and
-    // disables its own ResizeObserver follow-up even though the user never scrolled.
-    scrollToBottom("auto", forceBottom);
-
-    // 长会话里 Markdown、表格、代码块等内容会在本次提交后继续改变实际高度。
-    // 初次进入历史会话时不要依赖一次平滑滚动，否则 WebKit/Tauri 里可能先滚到
-    // 一个尚未稳定的中间位置，用户看到空白，手动滚动后才触发重绘。
-    if (initialHistoryRender) {
-      clearAutoAnchor();
-      autoAnchorRef.current = true;
-      window.requestAnimationFrame(() => {
-        scrollToBottom("auto");
-        window.requestAnimationFrame(() => scrollToBottom("auto"));
-      });
-      autoAnchorTimerRef.current = window.setTimeout(() => {
-        if (userDetachedFromBottomRef.current) {
-          autoAnchorRef.current = false;
-          autoAnchorTimerRef.current = null;
-          return;
-        }
-        scrollToBottom("auto");
-        nearBottomRef.current = true;
-        userDetachedFromBottomRef.current = false;
-        autoAnchorRef.current = false;
-        autoAnchorTimerRef.current = null;
-      }, 650);
-    }
-  }, [clearAutoAnchor, pendingApproval, scrollToBottom, statusMessage, turnAnchors, visibleMessages]);
-
-  useEffect(() => {
-    const container = containerRef.current;
-    const messagesElement = messagesRef.current;
-    if (!container || !messagesElement || typeof ResizeObserver === "undefined") return;
-
-    let frame = 0;
-    const anchorToBottom = () => {
-      if (userDetachedFromBottomRef.current) return;
-      if (!nearBottomRef.current && !autoAnchorRef.current) return;
-      container.scrollTop = container.scrollHeight;
-      lastScrollTopRef.current = container.scrollTop;
-    };
-    const observer = new ResizeObserver(() => {
-      window.cancelAnimationFrame(frame);
-      frame = window.requestAnimationFrame(anchorToBottom);
-    });
-    observer.observe(messagesElement);
-    // composer 增高（多行输入 / 技能面板 / 附件托盘 / 上下文告警 / 队列面板等）会让滚动视口
-    // 从底部变矮，但 .messages 内容高度不变、上面这个 observer 不会触发，导致最新内容被挤到
-    // 视口下沿之外（看起来"藏在输入框后面"）。一并观察滚动容器自身：视口高度变化时也走
-    // anchorToBottom 重新贴底——其守卫（userDetached / nearBottom）保证不会把已上滑的用户拽回。
-    observer.observe(container);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (autoAnchorTimerRef.current !== null) {
-        window.clearTimeout(autoAnchorTimerRef.current);
-      }
-      if (programmaticTimerRef.current !== null) {
-        window.clearTimeout(programmaticTimerRef.current);
-      }
-    };
-  }, []);
-
-  const handleWheel = (event: WheelEvent<HTMLDivElement>) => {
-    if (event.deltaY < 0) {
-      detachFromBottomAutoFollow();
-    }
-  };
-
-  const handleScroll = () => {
-    const container = containerRef.current;
-    if (!container) return;
-
-    // 轮次跳转动画进行中：不要把它当成用户上滑（否则会自取消）。到达目标后解除守卫。
-    if (programmaticScrollRef.current) {
-      lastScrollTopRef.current = container.scrollTop;
-      if (Math.abs(container.scrollTop - programmaticTargetRef.current) <= 2) {
-        programmaticScrollRef.current = false;
-        if (programmaticTimerRef.current !== null) {
-          window.clearTimeout(programmaticTimerRef.current);
-          programmaticTimerRef.current = null;
-        }
-      }
-      updateActiveTurnFromScroll();
-      return;
-    }
-
-    const bottomDistance = distanceFromBottom(container);
-    const scrollingUp = shouldDetachOnScroll(
-      container.scrollTop,
-      lastScrollTopRef.current,
-      programmaticScrollRef.current,
-    );
-
-    if (scrollingUp) {
-      detachFromBottomAutoFollow();
-    } else if (autoAnchorRef.current && !userDetachedFromBottomRef.current) {
-      nearBottomRef.current = true;
-    } else {
-      const next = resolveBottomFollowState(
-        bottomDistance,
-        userDetachedFromBottomRef.current,
-      );
-      nearBottomRef.current = next.nearBottom;
-      userDetachedFromBottomRef.current = next.userDetachedFromBottom;
-    }
-    lastScrollTopRef.current = container.scrollTop;
-    updateActiveTurnFromScroll();
-  };
+  }, [activeTurnId, scrollMode, turnAnchors]);
 
   return (
-    <div
-      ref={containerRef}
-      className={s.scroll}
-      onWheel={handleWheel}
-      onScroll={handleScroll}
-      role="log"
-      aria-live="polite"
-    >
-      {showTurnRail ? (
-        <div className={s.turnRailWrap}>
-          <nav className={s.turnRail} aria-label="对话轮次定位">
-            {turnAnchors.map((turn) => {
-              const active = turn.id === activeTurnId;
-              return (
-                <button
-                  key={turn.id}
-                  type="button"
-                  className={s.turnDot}
-                  data-active={active ? "true" : undefined}
-                  aria-current={active ? "step" : undefined}
-                  aria-label={`定位到第 ${turn.index + 1} 轮对话`}
-                  title={turn.title}
-                  onClick={() => scrollToTurn(turn.id)}
-                />
-              );
-            })}
-          </nav>
-        </div>
-      ) : null}
-      <div ref={messagesRef} className={s.messages}>
-        {loading ? <MessageSkeleton /> : null}
-        {!loading && visibleMessages.length === 0 && !statusMessage && !pendingApproval ? (
-          <div className={s.empty}>
-            <div className={s.emptyTitle}>暂无对话记录</div>
-            <div className={s.emptySub}>发送一条消息开始继续这个任务。</div>
+    <div className={s.timelineFrame}>
+      <div
+        ref={containerRef}
+        className={s.scroll}
+        onWheel={onWheel}
+        onScroll={() => { onScroll(); updateActiveTurnFromScroll(); }}
+        onPointerDownCapture={() => { navigationTarget.current = null; }}
+        onKeyDownCapture={() => { navigationTarget.current = null; }}
+        tabIndex={-1}
+        role="log"
+        aria-live="polite"
+      >
+        {showTurnRail ? (
+          <div className={s.turnRailWrap}>
+            <nav className={s.turnRail} aria-label="对话轮次定位">
+              {turnAnchors.map((turn) => {
+                const active = turn.id === activeTurnId;
+                return (
+                  <button
+                    key={turn.id}
+                    type="button"
+                    className={s.turnDot}
+                    data-active={active ? "true" : undefined}
+                    aria-current={active ? "step" : undefined}
+                    aria-label={`定位到第 ${turn.index + 1} 轮对话`}
+                    title={turn.title}
+                    onClick={() => scrollToTurn(turn.id)}
+                  />
+                );
+              })}
+            </nav>
           </div>
         ) : null}
-
-        {visibleMessages.map((message, index) => {
-          const previous = visibleMessages[index - 1];
-          const showDate = !previous || formatDay(previous.createdAt) !== formatDay(message.createdAt);
-          const isLast = index === visibleMessages.length - 1;
-          const isUserTurn = message.role === "user" && !isSkillInvocationText(message.text);
-          return (
-            <div
-              key={message.id}
-              ref={isUserTurn ? (node) => setTurnAnchorNode(message.id, node) : undefined}
-              data-turn-anchor={isUserTurn ? "true" : undefined}
-            >
-              {showDate ? <div className={s.dateSeparator}>{formatDay(message.createdAt)}</div> : null}
-              <MessageBubble
-                message={message}
-                turnStartedAt={isLast ? turnStartedAt : undefined}
-                sessionUsage={isLast ? sessionUsage : undefined}
-                progressModel={isLast ? progressModel : undefined}
-                speech={speechControls}
-              />
-              {deliveryNotices?.filter((notice) => notice.messageId === message.id).map((notice) => (
-                <PromptActions key={notice.messageId} notice={notice} />
-              ))}
+        <div ref={messagesRef} className={s.messages}>
+          {loading ? <MessageSkeleton /> : null}
+          {!loading && visibleMessages.length === 0 && !statusMessage && !pendingApproval ? (
+            <div className={s.empty}>
+              <div className={s.emptyTitle}>暂无对话记录</div>
+              <div className={s.emptySub}>发送一条消息开始继续这个任务。</div>
             </div>
-          );
-        })}
+          ) : null}
 
-        {deliveryNotices?.filter((notice) => !visibleMessages.some((message) => message.id === notice.messageId)).map((notice) => (
-          <div key={notice.messageId}><span>{notice.text}</span><PromptActions notice={notice} /></div>
-        ))}
-        {statusMessage ? <div className={s.statusMessage}>{statusMessage}</div> : null}
-        {pendingApproval}
+          {visibleMessages.map((message, index) => {
+            const previous = visibleMessages[index - 1];
+            const showDate = !previous || formatDay(previous.createdAt) !== formatDay(message.createdAt);
+            const isLast = index === visibleMessages.length - 1;
+            const isUserTurn = message.role === "user" && !isSkillInvocationText(message.text);
+            return (
+              <div
+                key={message.id}
+                ref={isUserTurn ? (node) => setTurnAnchorNode(message.id, node) : undefined}
+                data-turn-anchor={isUserTurn ? "true" : undefined}
+              >
+                {showDate ? <div className={s.dateSeparator}>{formatDay(message.createdAt)}</div> : null}
+                <MessageBubble
+                  message={message}
+                  turnStartedAt={isLast ? turnStartedAt : undefined}
+                  sessionUsage={isLast ? sessionUsage : undefined}
+                  progressModel={isLast ? progressModel : undefined}
+                  speech={speechControls}
+                />
+                {deliveryNotices?.filter((notice) => notice.messageId === message.id).map((notice) => (
+                  <PromptActions key={notice.messageId} notice={notice} />
+                ))}
+              </div>
+            );
+          })}
+
+          {deliveryNotices?.filter((notice) => !visibleMessages.some((message) => message.id === notice.messageId)).map((notice) => (
+            <div key={notice.messageId}><span>{notice.text}</span><PromptActions notice={notice} /></div>
+          ))}
+          {statusMessage ? <div className={s.statusMessage}>{statusMessage}</div> : null}
+          {pendingApproval}
+        </div>
       </div>
+      {mode !== "following" && (
+        <button type="button" className={s.jumpToLatest} onClick={() => { jumpToLatest(); containerRef.current?.focus({ preventScroll: true }); }}>
+          <ArrowDown size={15} aria-hidden="true" />
+          {mode === "unread" ? "有新内容 · 跳到最新" : "跳到最新"}
+        </button>
+      )}
     </div>
   );
 }

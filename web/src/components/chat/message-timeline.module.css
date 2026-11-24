@@ -1,7 +1,16 @@
+.timelineFrame {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+
 .scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   position: relative;
   /* Reserve gutter on BOTH sides so the messages column stays centered to
      the same axis as the composer below — otherwise the right-side
@@ -1314,5 +1323,23 @@
 .promptActions button {
   color: inherit;
   font: inherit;
+  cursor: pointer;
+}
+
+
+.jumpToLatest {
+  position: absolute;
+  z-index: 2;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: 16px;
+  background: var(--h-bg-pane);
+  color: var(--h-text);
   cursor: pointer;
 }

@@ -117,6 +117,7 @@ export function DetailRoute() {
   const taskId = activeSessionId ?? urlTaskId;
   const turnStats = useSessionTurnStats(taskId);
 
+  const timelineRef = useRef<(() => void) | null>(null);
   const gateway = useGateway();
   const submitRecoverable = useSubmitRecoverablePrompt(gateway);
   const {
@@ -445,8 +446,10 @@ export function DetailRoute() {
     controls: ComposerSubmitControls,
   ) => {
     if (!taskId) return;
+    const followAcceptedSend = timelineRef.current;
     if (stop) {
       await submitPayload(payload, controls.updateAttachment, { stoppedTurn: stop.done });
+      followAcceptedSend?.();
       return;
     }
     const builtin = parseBuiltinComposerCommand(payload.text);
@@ -474,6 +477,7 @@ export function DetailRoute() {
       }
     }
     if (!runtimeIsBusy) await submitPayload(payload, controls.updateAttachment);
+    followAcceptedSend?.();
   }, [ensureGatewaySession, pendingClarification, removeClarification, runManualCompress, runtimeIsBusy, stop, submitPayload, taskId]);
 
   // ---- Send queue (drain on settle, send-now / edit / delete) --------------
@@ -484,7 +488,7 @@ export function DetailRoute() {
   const previousTurnRef = useRef({ taskId, busy: runtimeIsBusy, normalCompletions });
   const userInterruptedRef = useRef(false);
 
-  const drainEntry = useCallback(async (entry: QueuedPromptEntry) => {
+  const drainEntry = useCallback(async (entry: QueuedPromptEntry, onAccepted?: () => void) => {
     if (!taskId || drainingRef.current) return;
     drainingRef.current = true;
     try {
@@ -492,6 +496,7 @@ export function DetailRoute() {
         ...entry,
         skillCommandNames: entry.skillCommandNames ?? enabledSkills.map((skill) => skill.name),
       }, undefined, { queued: true });
+      onAccepted?.();
       removeQueuedPrompt(taskId, entry.id);
     } catch (error) {
       console.error("Failed to drain queued prompt:", error);
@@ -531,7 +536,7 @@ export function DetailRoute() {
 
   const onQueueSendNow = useCallback((id: string) => {
     const entry = queuedPrompts.find((item) => item.id === id);
-    if (entry) void drainEntry(entry);
+    if (entry) void drainEntry(entry, timelineRef.current ?? undefined);
   }, [drainEntry, queuedPrompts]);
 
   const onQueueEdit = useCallback((entry: QueuedPromptEntry) => {
@@ -737,6 +742,7 @@ export function DetailRoute() {
               把滚动定位到底部，避免新会话内容先以上一个会话的滚动位置绘制、再
               在 650ms 的滚动校正窗口里反复跳动（用户感知为"闪烁两下"）。 */}
           <MessageTimeline
+            jumpRef={timelineRef}
             key={taskId}
             messages={chatMessages}
             deliveryNotices={deliveryNotices}
