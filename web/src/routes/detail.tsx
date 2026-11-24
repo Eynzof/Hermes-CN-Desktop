@@ -2,6 +2,8 @@ import { stoppingTurnsAtom, type StopOutcome } from "@/stores/stopping-turn";
 import { isGatewaySessionAttached, resolveGatewaySessionId, resolvePersistentSessionId } from "@/lib/session-map";
 import { useEffect, useMemo, useCallback, useRef, useState, type CSSProperties } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
+import { useQueryClient } from "@tanstack/react-query";
+import type { SessionsResponse } from "@hermes/protocol";
 import { useNavigate, useParams } from "react-router-dom";
 import { Bot, Check, Copy, PanelRight } from "lucide-react";
 import {
@@ -31,6 +33,7 @@ import { useModelOptions } from "@/hooks/use-model-options";
 import { useComposerTimer } from "@/hooks/use-composer-timer";
 import { useStallWatchdog } from "@/hooks/use-stall-watchdog";
 import { useSessionResolution } from "@/hooks/use-session-resolution";
+import { useSessionModelConfirmation } from "@/hooks/use-session-model-confirmation";
 import { useSessionUsagePolling } from "@/hooks/use-session-usage-polling";
 import { recordModelUsage } from "@/lib/model-usage-log";
 import { readSessionModelOverride, storedSessionModel } from "@/lib/session-model-override";
@@ -230,6 +233,25 @@ export function DetailRoute() {
   const sessionSummary = sessionsData?.sessions.find(
     (item) => item.id === restSessionId || item.id === taskId,
   );
+  const queryClient = useQueryClient();
+  const historyModel = useMemo(() => {
+    if (sessionSummary?.model) return sessionSummary.model;
+    // History also caches archived sessions and pages outside the sidebar's first page.
+    const pages = queryClient.getQueriesData<SessionsResponse>({ queryKey: ["sessions", activeProfile] });
+    for (const [, page] of pages) {
+      const row = page?.sessions.find((item) => item.id === restSessionId || item.id === taskId);
+      if (row?.model) return row.model;
+    }
+    return undefined;
+  }, [activeProfile, queryClient, restSessionId, sessionSummary, taskId]);
+  const recordedModel = useMemo(() => storedSessionModel(sessionData) ?? (historyModel ? { model: historyModel } : null),
+    [historyModel, sessionData]);
+  const { model: contextSelection, observe, confirm, refresh, status } = useSessionModelConfirmation(
+    activeProfile, restSessionId, recordedModel, selectedModel, sessionUsage?.model, getSessionUsage,
+  );
+  const model = contextSelection?.model;
+  const unresolvedModelStatus = status ?? (sessionQuery.isError ? "failed"
+    : sessionData || !restSessionId ? "unrecorded" : "loading");
   const copyableSessionId = sessionData?.id ?? sessionSummary?.id ?? restSessionId ?? taskId ?? "";
 
   // Only Core can establish the directory used by this conversation's tools.
@@ -319,11 +341,13 @@ export function DetailRoute() {
     if (!taskId) throw new Error("缺少会话 ID");
     if (restSessionId) {
       const attachedId = resolveGatewaySessionId(restSessionId);
-      if (!attachedId || !isGatewaySessionAttached(attachedId)) return await resumeSession(restSessionId);
+      if (!attachedId || !isGatewaySessionAttached(attachedId)) return await resumeSession(restSessionId, observe);
       return attachedId;
     }
     return activeMappedGatewaySessionId ?? taskId;
-  }, [activeMappedGatewaySessionId, restSessionId, resumeSession, taskId]);
+  }, [activeMappedGatewaySessionId, observe, restSessionId, resumeSession, taskId]);
+
+  const connectForPrompt = useCallback(() => confirm(ensureGatewaySession), [confirm, ensureGatewaySession]);
 
   // Follow the backend's compression tip (issue #305). When a session.resume is
   // redirected to a live continuation (recorded in sessionTipRedirectAtom), the
@@ -408,9 +432,9 @@ export function DetailRoute() {
   ) => {
     if (!taskId) return;
     await submitRecoverable({
-      kind: "existing", sessionId: taskId, persistentId: restSessionId, connect: ensureGatewaySession, ...delivery,
+      kind: "existing", sessionId: taskId, persistentId: restSessionId, connect: connectForPrompt, ...delivery,
     }, { ...payload, workspacePath: sessionWorkspace || undefined }, { updateAttachment });
-  }, [ensureGatewaySession, restSessionId, sessionWorkspace, submitRecoverable, taskId]);
+  }, [connectForPrompt, restSessionId, sessionWorkspace, submitRecoverable, taskId]);
 
   const pendingClarification = runtime.pendingClarifications?.[0];
   const removeClarification = useSetAtom(removeClarificationAtom);
@@ -593,15 +617,6 @@ export function DetailRoute() {
         preview: sessionData?.preview ?? sessionSummary?.preview,
       })
     : "会话详情";
-  const contextSelection = useMemo<ComposerModelSelection | null>(() => {
-    if (selectedModel) return selectedModel;
-    const stored = storedSessionModel(sessionData);
-    if (sessionUsage?.model && sessionUsage.model !== stored?.model) return { model: sessionUsage.model };
-    return stored;
-  }, [selectedModel, sessionData, sessionUsage?.model]);
-  const model = contextSelection?.model;
-  const unresolvedModelStatus = sessionQuery.isError ? "failed"
-    : sessionData || !restSessionId ? "unrecorded" : "loading";
   const selectedContextMax = useMemo(
     () => resolveModelContextWindow(config, contextSelection),
     [config, contextSelection],
@@ -773,7 +788,10 @@ export function DetailRoute() {
               modelPicker={{
                 selected: contextSelection,
                 sessionModelStatus: model ? undefined : unresolvedModelStatus,
-                onRetrySessionModel: () => { void sessionQuery.refetch(); },
+                onRetrySessionModel: () => {
+                  void sessionQuery.refetch();
+                  if (usageGatewaySessionId) void refresh(usageGatewaySessionId);
+                },
                 loadOptions: loadModelOptions,
                 initialOptions: modelOptionsCache ?? null,
                 onSelect: onModelSelect,

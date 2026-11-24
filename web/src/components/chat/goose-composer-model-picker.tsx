@@ -76,6 +76,8 @@ export function modelMatches(model: string, query: string): boolean {
 const sessionModelLabels = {
   loading: "正在读取此对话的模型…",
   failed: "读取对话模型失败",
+  confirming: "正在确认此对话的模型…",
+  unknown: "模型未确认",
   unrecorded: "此对话未记录模型",
 };
 
@@ -560,7 +562,7 @@ function ModelPickerBody({
     const candidates = [...buckets.all, ...buckets.moa];
     const candidate = provider
       ? candidates.find((item) => item.key === `${provider}:${model}`)
-      : candidates.find((item) => item.model === model);
+      : selected ? undefined : candidates.find((item) => item.model === model);
     return {
       key: candidate?.key ?? `${provider ?? ""}:${model}`,
       model,
@@ -568,7 +570,7 @@ function ModelPickerBody({
     };
   }, [buckets, selected, modelOptions]);
 
-  const portalSelectionUnavailable = (selected?.provider ?? modelOptions?.provider) === "nous"
+  const portalSelectionUnavailable = (selected ? selected.provider : modelOptions?.provider) === "nous"
     && currentSelection !== null && modelOptions !== null
     && !buckets.configured.some(candidate => candidate.providerSlug === "nous" && candidate.model === currentSelection.model);
   const { data: oauthProviders } = useOAuthProviders(portalSelectionUnavailable);
@@ -811,7 +813,7 @@ function ModelPickerBody({
         <div>
           <span className={s.mpCurrentLabel}>{portalSignedOut ? "当前 · 未登录 Nous Portal" : "当前会话"}</span>
           <strong>{sessionModelStatus ? sessionModelLabels[sessionModelStatus] : currentSelection?.model || "尚未选择模型"}</strong>
-          {sessionModelStatus === "failed" && <button type="button" onClick={onRetrySessionModel}>重新读取对话模型</button>}
+          {(sessionModelStatus === "failed" || sessionModelStatus === "unknown") && <button type="button" onClick={onRetrySessionModel}>重新读取对话模型</button>}
           {currentSelection?.provider && <span>{currentSelection.provider}</span>}
         </div>
         <span className={s.mpSwitchHint}>单击切换当前会话 · ⌘ 单击同时设为默认</span>

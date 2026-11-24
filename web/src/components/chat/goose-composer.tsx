@@ -338,7 +338,8 @@ export function GooseComposer({
   } else if (queueing && availableAttachments.some((item) => !canPersistQueuedAttachment(item))) {
     queueHint = "此附件无法保存在队列中，请在当前回复结束后发送。";
   }
-  const submitLabel = queueing ? "加入发送队列" : "发送消息";
+  const confirmingModel = modelPicker?.sessionModelStatus === "confirming";
+  const submitLabel = confirmingModel ? "正在确认此对话的模型" : queueing ? "加入发送队列" : "发送消息";
   const canSend =
     (submitText.length > 0 || availableAttachments.length > 0) &&
     !disabled && (!loading || Boolean(busySubmitMode)) && !queueHint &&
@@ -1715,7 +1716,7 @@ export function GooseComposer({
                 title={queueHint || `${submitLabel}（${submitHint}）`}
               >
                 <SendIcon />
-                <span>{queueing ? "排队" : "发送"}</span>
+                <span>{confirmingModel ? "确认中…" : queueing ? "排队" : "发送"}</span>
               </button>
             )}
           </div>
