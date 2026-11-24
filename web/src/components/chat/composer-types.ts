@@ -61,6 +61,8 @@ export interface ComposerModelPickerProps {
   sessionModelStatus?: "loading" | "failed" | "unrecorded" | "confirming" | "unknown";
   onRetrySessionModel?: () => void;
   selected?: ComposerModelSelection | null;
+  /** Active profile default for a new conversation with no explicit model pick. */
+  defaultSelection?: ComposerModelSelection | null;
   label?: string;
   loadOptions?: () => Promise<ModelOptionsResult>;
   /** Pre-fetched options from useModelOptions — prevents the picker from

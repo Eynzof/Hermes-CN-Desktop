@@ -245,6 +245,7 @@ export function PanelComposer() {
         voiceConfig={config ?? null}
         modelPicker={{
           selected: selectedModel,
+          defaultSelection: contextSelection,
           label: modelInfo?.model,
           loadOptions: () => getModelOptions(),
           initialOptions: modelOptionsCache ?? null,

@@ -347,9 +347,12 @@ export function GooseComposer({
   }, [modelOptions, sessionModelStatus]);
   const confirmingModel = sessionModelStatus === "confirming";
   const submitLabel = confirmingModel ? "正在确认此对话的模型" : queueing ? "加入发送队列" : "发送消息";
+  const savedDefault = modelPicker?.defaultSelection;
+  const knownRoute = modelPicker?.selected
+    ?? (modelOptions && savedDefault?.provider && savedDefault.model ? savedDefault : visibleModelOptions);
   const routeProblem = freeSelectionProblem(
-    modelPicker?.selected ? modelPicker.selected.provider : visibleModelOptions?.provider,
-    modelPicker?.selected?.model ?? visibleModelOptions?.model,
+    knownRoute?.provider,
+    knownRoute?.model,
     modelOptions,
   );
   const canSend =
@@ -945,15 +948,27 @@ export function GooseComposer({
     const submittedRevision = draftRevision.current;
     if (!canSend) return;
     const selection = selectedModelRef.current;
-    // A fast first Send can precede the home screen's catalog prefetch.
-    if (modelPicker?.loadOptions && !modelOptions && !modelPicker.sessionModelStatus && !selection) {
+    // Older kernels need a directory lookup for a retired or unreadable default.
+    // Ordinary saved routes can send even when the directory is offline.
+    const defaultNeedsLookup = !savedDefault?.provider?.trim() || !savedDefault.model.trim() ||
+      Boolean(freeSelectionProblem(savedDefault.provider, savedDefault.model, null));
+    if (modelPicker?.loadOptions && !modelOptions && !sessionModelStatus && !selection && defaultNeedsLookup) {
       const loaded = await loadModelOptions();
-      if (draftRevision.current !== submittedRevision || selectedModelRef.current !== selection) return;
-      if (!loaded) {
-        setSubmitError("无法读取当前模型，请重试。");
+      if (draftRevision.current !== submittedRevision || selectedModelRef.current !== selection) {
+        setSubmitError("草稿或模型已更改，请确认后重新发送。");
         return;
       }
-      if (freeSelectionProblem(loaded.provider, loaded.model, loaded)) return;
+      if (!loaded) {
+        setSubmitError("无法确认当前模型，请重试或选择其他模型。");
+        return;
+      }
+      const route = savedDefault?.provider && savedDefault.model ? savedDefault : loaded;
+      if (!route.provider?.trim() || !route.model?.trim()) {
+        setSubmitError("无法确认当前模型，请重试或选择其他模型。");
+        return;
+      }
+      const problem = freeSelectionProblem(route.provider, route.model, loaded);
+      if (problem) return; // The resolved route is shown beside the composer.
     }
     const pending = pendingSubmissions.current;
     if (pending.has(submittedRevision) || (pending.size > 0 && !queueing)) return;
