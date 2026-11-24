@@ -985,7 +985,14 @@ export function MessageTimeline({
 
   const { mode, current: scrollMode, navigationTarget, jumpToLatest, scrollToPosition, onScroll, onWheel } =
     useTimelineScroll(containerRef, messagesRef, messages.at(-1));
-  useImperativeHandle(jumpRef, () => jumpToLatest, [jumpToLatest]);
+
+  const lastTurnId = turnAnchors.at(-1)?.id ?? null;
+  const showLatestTurn = useCallback(() => {
+    jumpToLatest();
+    setActiveTurnId(lastTurnId);
+  }, [jumpToLatest, lastTurnId]);
+
+  useImperativeHandle(jumpRef, () => showLatestTurn, [showLatestTurn]);
 
   const stopSpeech = useCallback(() => {
     speechSequenceRef.current += 1;
@@ -1171,7 +1178,13 @@ export function MessageTimeline({
         onWheel={onWheel}
         onScroll={() => { onScroll(); updateActiveTurnFromScroll(); }}
         onPointerDownCapture={() => { navigationTarget.current = null; }}
-        onKeyDownCapture={() => { navigationTarget.current = null; }}
+        onKeyDownCapture={event => {
+          navigationTarget.current = null;
+          if (event.target !== event.currentTarget || event.key !== "End" ||
+              event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+          event.preventDefault();
+          showLatestTurn();
+        }}
         tabIndex={-1}
         role="log"
         aria-live="polite"
@@ -1240,7 +1253,7 @@ export function MessageTimeline({
         </div>
       </div>
       {mode !== "following" && (
-        <button type="button" className={s.jumpToLatest} onClick={() => { jumpToLatest(); containerRef.current?.focus({ preventScroll: true }); }}>
+        <button type="button" className={s.jumpToLatest} onClick={() => { showLatestTurn(); containerRef.current?.focus({ preventScroll: true }); }}>
           <ArrowDown size={15} aria-hidden="true" />
           {mode === "unread" ? "有新内容 · 跳到最新" : "跳到最新"}
         </button>
