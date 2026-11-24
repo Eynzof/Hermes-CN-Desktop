@@ -342,7 +342,11 @@ export function useGateway() {
     if (gatewayEventChangesSessionList(event)) {
       void invalidateSessionListQueries(queryClient);
     }
-  }, [applyGatewayEvent, queryClient]);
+    if (event.type === "message.complete") {
+      // The kernel posts completion before its usage writer has necessarily flushed.
+      setTimeout(() => void queryClient.invalidateQueries({ queryKey: ["analytics", activeProfile] }), 500);
+    }
+  }, [activeProfile, applyGatewayEvent, queryClient]);
 
   const activeRuntime = gwSessionId ? runtimeBySession[gwSessionId] : undefined;
   const streamStatus = activeRuntime?.streamStatus ?? "idle";
