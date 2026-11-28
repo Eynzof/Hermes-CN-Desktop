@@ -26,3 +26,10 @@ test("the customized NSIS template only changes process checks and guards the ol
   assert.equal(digest, "ee84148e405adc4d736a46456dd8345a644751bd1f28a335dd7fd833a32d7c3e");
   assert.match(read("../pnpm-lock.yaml"), /'@tauri-apps\/cli':\s+specifier: [^\n]+\s+version: 2\.11\.1\b/);
 });
+
+test("an absent legacy digest does not become an ExecWait failure", () => {
+  const hooks = read("../installer/nsis/hooks.nsh");
+  const guard = hooks.split("!macro GuardHermesUninstallHandoff\n")[1].split("!macroend")[0];
+  assert.match(guard, /ReadRegStr .*"HermesScopedUninstallerSHA256"/);
+  assert.match(guard.trimEnd(), /ClearErrors$/);
+});

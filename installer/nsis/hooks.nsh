@@ -46,6 +46,11 @@
 
 ; An older uninstaller can close every same-name app owned by this user.
 !macro GuardHermesUninstallHandoff
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R7
   ReadRegStr $R7 SHCTX "${MANUPRODUCTKEY}" "HermesScopedUninstallerSHA256"
   System::Call 'kernel32::SetEnvironmentVariableW(w "HERMES_NSIS_SCOPED_DIGEST", w "$R7")'
   System::Call 'kernel32::SetEnvironmentVariableW(w "HERMES_NSIS_REGISTERED_UNINSTALLER", w "$R1")'
@@ -61,8 +66,14 @@
     SetErrorLevel 2
     Abort "无法检查旧版安装目录，请关闭 Hermes 后重试。"
   ${EndIf}
-  ; The process check uses the same scratch registers as the Tauri template.
-  ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
+  Pop $R7
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  ; Reading the optional digest of a legacy install sets the NSIS error flag.
+  ; ExecWait must report only its own launch failure to the maintenance page.
+  ClearErrors
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
