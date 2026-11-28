@@ -459,12 +459,37 @@ fn export_profile_backup_to_path(
     let snapshot_dir = tempfile::tempdir()?;
     prepare_database_snapshots(&mut planned, snapshot_dir.path(), &mut notices)?;
 
-    let mut warnings = notices.into_warnings();
+    replace_backup_file(backup_path, |file| {
+        write_backup_archive(file, &planned, profile, notices.into_warnings())
+    })
+}
 
-    if let Some(parent) = backup_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let file = fs::File::create(backup_path)?;
+fn replace_backup_file<T>(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> AppResult<T>,
+) -> AppResult<T> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut pending = tempfile::Builder::new()
+        .prefix(".hermes-export-")
+        .suffix(".tmp")
+        .tempfile_in(parent)?;
+    let result = write(pending.as_file_mut())?;
+    pending.as_file().sync_all()?;
+    // Close the file before replacing it. On error TempPath removes only the temporary file.
+    pending
+        .into_temp_path()
+        .persist(path)
+        .map_err(|err| err.error)?;
+    Ok(result)
+}
+
+fn write_backup_archive(
+    file: &mut fs::File,
+    planned: &[PlannedBackupEntry],
+    profile: &str,
+    mut warnings: Vec<String>,
+) -> AppResult<BackupArchiveStats> {
     let mut zip = ZipWriter::new(file);
 
     // Write payload entries first; the manifest is written last so it only
@@ -479,7 +504,7 @@ fn export_profile_backup_to_path(
     let mut file_count = 0usize;
     let mut total_bytes = 0u64;
 
-    for entry in &planned {
+    for entry in planned {
         let options = zip_options_for_entry(entry);
         match entry.manifest_entry.kind {
             BackupEntryKind::Directory => {
@@ -950,18 +975,15 @@ pub async fn backup_export_profile(
             warnings: stats.warnings,
             error: None,
         }),
-        Err(err) => {
-            let _ = fs::remove_file(&path);
-            Ok(BackupExportResult {
-                ok: false,
-                canceled: false,
-                profile_name: Some(profile_name),
-                hermes_home: Some(hermes_home.to_string_lossy().to_string()),
-                backup_path: Some(path.to_string_lossy().to_string()),
-                error: Some(err.to_string()),
-                ..Default::default()
-            })
-        }
+        Err(err) => Ok(BackupExportResult {
+            ok: false,
+            canceled: false,
+            profile_name: Some(profile_name),
+            hermes_home: Some(hermes_home.to_string_lossy().to_string()),
+            backup_path: Some(path.to_string_lossy().to_string()),
+            error: Some(err.to_string()),
+            ..Default::default()
+        }),
     }
 }
 
@@ -1435,6 +1457,63 @@ mod tests {
             .iter()
             .any(|s| s.contains("无法创建数据库快照：notes.sqlite")));
         assert!(zip_names(&archive).contains(&"profile/notes.sqlite".into()));
+    }
+
+    #[test]
+    fn replacement_preserves_old_backup_on_failure_and_publishes_only_a_complete_zip() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let output = tmp.path().join("backups");
+        let path = output.join("profile.zip");
+        write(&home.join("notes"), "first");
+        export_profile_backup_to_path(&home, "default", &path).unwrap();
+        let original = fs::read(&path).unwrap();
+        let only_archive = || assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
+
+        write(&home.join("state.db"), "invalid");
+        let err = export_profile_backup_to_path(&home, "default", &path).unwrap_err();
+        assert!(err.to_string().contains("state.db"));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        only_archive();
+
+        let result: AppResult<()> = replace_backup_file(&path, |file| {
+            file.write_all(b"partial replacement")?;
+            Err(std::io::Error::new(std::io::ErrorKind::WriteZero, "模拟写入失败").into())
+        });
+        assert!(result.unwrap_err().to_string().contains("模拟写入失败"));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        only_archive();
+
+        fs::remove_file(home.join("state.db")).unwrap();
+        write(&home.join("notes"), "second");
+        export_profile_backup_to_path(&home, "default", &path).unwrap();
+        only_archive();
+        let restored = tmp.path().join("restored");
+        extract_profile_backup_to_staging(&path, &restored).unwrap();
+        assert_eq!(fs::read(restored.join("notes")).unwrap(), b"second");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_destination_without_delete_sharing_keeps_previous_backup() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let output = tmp.path().join("backups");
+        let path = output.join("profile.zip");
+        write(&home.join("notes"), "first");
+        export_profile_backup_to_path(&home, "default", &path).unwrap();
+        let original = fs::read(&path).unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        write(&home.join("notes"), "second");
+        assert!(export_profile_backup_to_path(&home, "default", &path).is_err());
+        drop(held);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read_dir(output).unwrap().count(), 1);
     }
 
     /// Issue #107 / #427: on Windows the running kernel and WebView2 hold
