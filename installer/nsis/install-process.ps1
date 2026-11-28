@@ -2,6 +2,25 @@
 param([ValidateSet('Inspect', 'Close', 'CheckResources', 'CheckTarget', 'UninstallerDigest', 'CheckLegacy')][string]$Action)
 $ErrorActionPreference = 'Stop'
 
+$path = $env:HERMES_NSIS_TARGET
+$root = Split-Path -LiteralPath $path
+if ($Action -eq 'UninstallerDigest') {
+    $digest = Get-FileHash -LiteralPath (Join-Path $root 'uninstall.exe') -Algorithm SHA256
+    Write-Host -NoNewline $digest.Hash
+    exit 0
+}
+if ($Action -eq 'CheckResources') {
+    $resourceDirs = foreach ($name in 'bundled-runtime', 'dashboard', 'bundled-skills', 'bundled-plugins') {
+        $dir = Join-Path $root $name
+        if (Test-Path -LiteralPath $dir -PathType Container) { $dir }
+    }
+    if (-not $resourceDirs) { exit 0 }
+} elseif ($Action -ne 'CheckLegacy' -and -not (Test-Path -LiteralPath $path)) {
+    exit 0
+}
+# Existing installations require native process and file checks.
+if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { exit 13 }
+
 Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
@@ -65,13 +84,8 @@ function Get-InstallProcess($target, [switch]$OtherDirectory) {
 }
 
 try {
-    $path = $env:HERMES_NSIS_TARGET
-    if ($Action -in 'UninstallerDigest', 'CheckLegacy') {
-        $uninstaller = Join-Path ([IO.Path]::GetDirectoryName($path)) 'uninstall.exe'
-        if ($Action -eq 'UninstallerDigest') {
-            [Console]::Out.Write((Get-FileHash -LiteralPath $uninstaller -Algorithm SHA256).Hash)
-            exit 0
-        }
+    if ($Action -eq 'CheckLegacy') {
+        $uninstaller = Join-Path $root 'uninstall.exe'
         if ($env:HERMES_NSIS_SCOPED_DIGEST -and [IO.File]::Exists($uninstaller) -and
             $env:HERMES_NSIS_REGISTERED_UNINSTALLER.Trim('"') -eq $uninstaller -and
             (Get-FileHash -LiteralPath $uninstaller -Algorithm SHA256).Hash -eq $env:HERMES_NSIS_SCOPED_DIGEST) {
@@ -90,10 +104,7 @@ try {
         exit 0
     }
     if ($Action -eq 'CheckResources') {
-        $root = [IO.Path]::GetDirectoryName($path)
-        foreach ($name in 'bundled-runtime','dashboard','bundled-skills','bundled-plugins') {
-            $dir = Join-Path $root $name
-            if (-not [IO.Directory]::Exists($dir)) { continue }
+        foreach ($dir in $resourceDirs) {
             [HermesInstallFile]::CheckDeleteAccess($dir)
             Get-ChildItem -LiteralPath $dir -Force -Recurse -ErrorAction Stop | ForEach-Object {
                 [HermesInstallFile]::CheckDeleteAccess($_.FullName)
@@ -101,7 +112,6 @@ try {
         }
         exit 0
     }
-    if (-not [IO.File]::Exists($path)) { exit 0 }
     $target = [HermesInstallFile]::LongPath($path)
     $items = @(Get-InstallProcess $target)
     if ($Action -eq 'Inspect') {

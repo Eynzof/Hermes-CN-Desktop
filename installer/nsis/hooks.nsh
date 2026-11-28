@@ -9,6 +9,7 @@
 ; "No" preserves sessions/config for a later reinstall, "Yes" wipes it clean.
 
 !define HERMES_PROCESS_HELPER "${__FILEDIR__}\install-process.ps1"
+!define HERMES_LANGUAGE_ERROR "当前 PowerShell 策略限制了对现有 Hermes 安装的检查。请联系管理员完成更新或卸载。"
 
 !macro HermesProcessAction action directory
   InitPluginsDir
@@ -17,6 +18,11 @@
   nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\hermes-install-process.ps1" -Action ${action}'
   Pop $R0
   Pop $R1
+  ${If} $R0 == 13
+    MessageBox MB_OK|MB_ICONSTOP "${HERMES_LANGUAGE_ERROR}" /SD IDOK
+    SetErrorLevel 2
+    Abort "${HERMES_LANGUAGE_ERROR}"
+  ${EndIf}
 !macroend
 
 !macro CheckHermesInstallProcess directory

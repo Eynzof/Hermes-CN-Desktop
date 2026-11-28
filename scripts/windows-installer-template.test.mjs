@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8").replaceAll("\r\n", "\n");
@@ -32,4 +35,27 @@ test("an absent legacy digest does not become an ExecWait failure", () => {
   const guard = hooks.split("!macro GuardHermesUninstallHandoff\n")[1].split("!macroend")[0];
   assert.match(guard, /ReadRegStr .*"HermesScopedUninstallerSHA256"/);
   assert.match(guard.trimEnd(), /ClearErrors$/);
+});
+
+test("constrained PowerShell permits a fresh install and protects an existing copy", { skip: process.platform !== "win32" }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "hermes-installer-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const target = join(root, "hermes-agent-cn-desktop.exe");
+  // Keep the helper in the runspace whose language mode this test sets.
+  const helper = read("../installer/nsis/install-process.ps1");
+  const command = "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'\n"
+    + "& {\n" + helper + "\n} -Action $env:HERMES_TEST_ACTION";
+  const encoded = Buffer.from(command, "utf16le").toString("base64");
+  function run(action) {
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], {
+      env: { ...process.env, HERMES_TEST_ACTION: action, HERMES_NSIS_TARGET: target }, encoding: "utf8",
+    });
+    if (result.error) throw result.error;
+    return result.status;
+  }
+  assert.equal(run("Inspect"), 0);
+  assert.equal(run("CheckResources"), 0);
+  writeFileSync(target, "existing");
+  assert.equal(run("Inspect"), 13);
+  assert.equal(readFileSync(target, "utf8"), "existing");
 });
