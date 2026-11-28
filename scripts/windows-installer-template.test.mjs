@@ -1,0 +1,28 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8").replaceAll("\r\n", "\n");
+
+test("the customized NSIS template only changes process checks and guards the old uninstaller", () => {
+  const config = JSON.parse(read("../tauri.conf.json"));
+  assert.equal(config.bundle.windows.nsis.installMode, "currentUser");
+  const file = "../" + config.bundle.windows.nsis.template;
+  let upstream = read(file);
+  for (const operation of ["INSTALL", "UNINSTALL"]) {
+    const hook = "NSIS_HOOK_PRE" + operation;
+    const block = `  !ifmacrodef ${hook}\n    !insertmacro ${hook}\n  !endif`;
+    const writable = operation === "INSTALL" ? "  !insertmacro CheckHermesTargetWritable\n" : "";
+    const replacement = '  !insertmacro CheckHermesInstallProcess "$INSTDIR"\n' + writable + "\n" + block;
+    assert.ok(upstream.includes(replacement), operation);
+    upstream = upstream.replace(replacement, block + '\n\n  !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"');
+  }
+  const handoff = '      ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"\n';
+  assert.ok(upstream.includes(handoff + "      !insertmacro GuardHermesUninstallHandoff\n"));
+  upstream = upstream.replace(handoff + "      !insertmacro GuardHermesUninstallHandoff\n", handoff);
+  // tauri-apps/tauri, tag tauri-cli-v2.11.1, crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi
+  const digest = createHash("sha256").update(upstream).digest("hex");
+  assert.equal(digest, "ee84148e405adc4d736a46456dd8345a644751bd1f28a335dd7fd833a32d7c3e");
+  assert.match(read("../pnpm-lock.yaml"), /'@tauri-apps\/cli':\s+specifier: [^\n]+\s+version: 2\.11\.1\b/);
+});

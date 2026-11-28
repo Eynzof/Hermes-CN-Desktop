@@ -8,6 +8,83 @@
 ; default. On uninstall, ask whether to also remove this personal data: choosing
 ; "No" preserves sessions/config for a later reinstall, "Yes" wipes it clean.
 
+!define HERMES_PROCESS_HELPER "${__FILEDIR__}\install-process.ps1"
+
+!macro HermesProcessAction action directory
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\hermes-install-process.ps1" "${HERMES_PROCESS_HELPER}"
+  System::Call 'kernel32::SetEnvironmentVariableW(w "HERMES_NSIS_TARGET", w "${directory}\${MAINBINARYNAME}.exe")'
+  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\hermes-install-process.ps1" -Action ${action}'
+  Pop $R0
+  Pop $R1
+!macroend
+
+!macro CheckHermesInstallProcess directory
+  !insertmacro HermesProcessAction Inspect "${directory}"
+  ${If} $R0 != 0
+    nsis_tauri_utils::StrReplace "$(failedToKillApp)" "{{product_name}}" "${PRODUCTNAME}"
+    Pop $R3
+    ${If} $R0 != 10
+      SetErrorLevel 2
+      Abort $R3
+    ${EndIf}
+    ${IfNot} ${Silent}
+    ${AndIf} $PassiveMode != 1
+      nsis_tauri_utils::StrReplace "$(appRunningOkKill)" "{{product_name}}" "${PRODUCTNAME}"
+      Pop $R2
+      MessageBox MB_OKCANCEL $R2 IDOK +3
+      SetErrorLevel 1
+      Abort
+    ${EndIf}
+    !insertmacro HermesProcessAction Close "${directory}"
+    ${If} $R0 != 0
+      SetErrorLevel 2
+      Abort $R3
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; An older uninstaller can close every same-name app owned by this user.
+!macro GuardHermesUninstallHandoff
+  ReadRegStr $R7 SHCTX "${MANUPRODUCTKEY}" "HermesScopedUninstallerSHA256"
+  System::Call 'kernel32::SetEnvironmentVariableW(w "HERMES_NSIS_SCOPED_DIGEST", w "$R7")'
+  System::Call 'kernel32::SetEnvironmentVariableW(w "HERMES_NSIS_REGISTERED_UNINSTALLER", w "$R1")'
+  !insertmacro HermesProcessAction CheckLegacy "$4"
+  ${If} $R0 == 11
+    IfSilent +2
+    MessageBox MB_OK|MB_ICONEXCLAMATION "旧版卸载程序会关闭另一份正在运行的 Hermes。请先关闭以下程序，然后重试：$\r$\n$R1"
+    SetErrorLevel 2
+    Quit
+  ${ElseIf} $R0 == 12
+    !insertmacro CheckHermesInstallProcess "$4"
+  ${ElseIf} $R0 != 0
+    SetErrorLevel 2
+    Abort "无法检查旧版安装目录，请关闭 Hermes 后重试。"
+  ${EndIf}
+  ; The process check uses the same scratch registers as the Tauri template.
+  ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
+!macroend
+
+!macro NSIS_HOOK_POSTINSTALL
+  !insertmacro HermesProcessAction UninstallerDigest "$INSTDIR"
+  ${If} $R0 == 0
+    WriteRegStr SHCTX "${MANUPRODUCTKEY}" "HermesScopedUninstallerSHA256" "$R1"
+  ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "HermesScopedUninstallerSHA256"
+  DeleteRegKey /ifempty SHCTX "${MANUPRODUCTKEY}"
+!macroend
+
+!macro CheckHermesTargetWritable
+  !insertmacro HermesProcessAction CheckTarget "$INSTDIR"
+  ${If} $R0 != 0
+    SetErrorLevel 2
+    Abort "无法替换旧版内置资源，请关闭 Hermes 后重试安装。"
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_PREUNINSTALL
   ; Only prompt when there is actually data to remove.
   IfFileExists "$INSTDIR\data\*.*" 0 hermes_keep_userdata

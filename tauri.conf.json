@@ -58,6 +58,7 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser",
+        "template": "installer/nsis/installer.nsi",
         "installerHooks": "installer/nsis/hooks.nsh",
         "languages": [
           "SimpChinese"
