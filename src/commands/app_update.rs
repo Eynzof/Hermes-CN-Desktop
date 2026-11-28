@@ -1301,6 +1301,12 @@ fn wait_for_windows_updater_parent(parent_pid: u32) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn has_windows_exe_extension(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+}
+
 #[cfg(target_os = "windows")]
 fn run_windows_updater_helper(args: &[OsString], log_path: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
@@ -1314,13 +1320,13 @@ fn run_windows_updater_helper(args: &[OsString], log_path: &Path) -> Result<(), 
         .map_err(|_| "Windows updater helper parent PID 无效".to_string())?;
     let installer = PathBuf::from(&args[1]);
     let app_exe = PathBuf::from(&args[2]);
-    if installer.extension() != Some(OsStr::new("exe")) || !installer.is_file() {
+    if !has_windows_exe_extension(&installer) || !installer.is_file() {
         return Err(format!(
             "Windows updater 安装器无效：{}",
             installer.display()
         ));
     }
-    if app_exe.extension() != Some(OsStr::new("exe")) || !app_exe.is_file() {
+    if !has_windows_exe_extension(&app_exe) || !app_exe.is_file() {
         return Err(format!("Windows Desktop 路径无效：{}", app_exe.display()));
     }
 
@@ -1513,6 +1519,16 @@ fn install_failure(error: impl Into<String>) -> AppUpdateInstallResult {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn windows_helper_accepts_only_exe_paths_regardless_of_case() {
+        for file in ["Desktop.exe", "Desktop.EXE", "Desktop.Exe"] {
+            assert!(has_windows_exe_extension(Path::new(file)), "{file}");
+        }
+        for file in ["Desktop", "Desktop.exe.bak", "Desktop.cmd", "Desktop."] {
+            assert!(!has_windows_exe_extension(Path::new(file)), "{file}");
+        }
+    }
 
     #[cfg(target_os = "windows")]
     #[test]
