@@ -633,7 +633,7 @@ SectionEnd
 Section Install
   SetOutPath $INSTDIR
 
-  !insertmacro CheckHermesInstallProcess "$INSTDIR"
+  !insertmacro CheckHermesInstallProcess "$INSTDIR" Abort
   !insertmacro CheckHermesTargetWritable
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
@@ -771,7 +771,7 @@ FunctionEnd
 
 Section Uninstall
 
-  !insertmacro CheckHermesInstallProcess "$INSTDIR"
+  !insertmacro CheckHermesInstallProcess "$INSTDIR" Abort
 
   !ifmacrodef NSIS_HOOK_PREUNINSTALL
     !insertmacro NSIS_HOOK_PREUNINSTALL

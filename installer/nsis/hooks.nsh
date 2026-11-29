@@ -24,27 +24,32 @@
   ${EndIf}
 !macroend
 
-!macro CheckHermesInstallProcess directory
+!macro CheckHermesInstallProcess directory stopCommand
   !insertmacro HermesProcessAction Inspect "${directory}"
   ${If} $R0 != 0
     nsis_tauri_utils::StrReplace "$(failedToKillApp)" "{{product_name}}" "${PRODUCTNAME}"
     Pop $R3
-    ${If} $R0 != 10
-      SetErrorLevel 2
-      Abort $R3
+    ${If} $R0 == 10
+      ${IfNot} ${Silent}
+      ${AndIf} $PassiveMode != 1
+        nsis_tauri_utils::StrReplace "$(appRunningOkKill)" "{{product_name}}" "${PRODUCTNAME}"
+        Pop $R2
+        MessageBox MB_OKCANCEL $R2 IDOK +3
+        SetErrorLevel 1
+        ${stopCommand}
+      ${EndIf}
+      !insertmacro HermesProcessAction Close "${directory}"
     ${EndIf}
-    ${IfNot} ${Silent}
-    ${AndIf} $PassiveMode != 1
-      nsis_tauri_utils::StrReplace "$(appRunningOkKill)" "{{product_name}}" "${PRODUCTNAME}"
-      Pop $R2
-      MessageBox MB_OKCANCEL $R2 IDOK +3
-      SetErrorLevel 1
-      Abort
-    ${EndIf}
-    !insertmacro HermesProcessAction Close "${directory}"
     ${If} $R0 != 0
-      SetErrorLevel 2
-      Abort $R3
+      ; The maintenance page is hidden while it hands off to the old uninstaller.
+      !if "${stopCommand}" == "Quit"
+        MessageBox MB_OK|MB_ICONSTOP "$R3" /SD IDOK
+        SetErrorLevel 2
+        Quit
+      !else
+        SetErrorLevel 2
+        Abort $R3
+      !endif
     ${EndIf}
   ${EndIf}
 !macroend
@@ -67,7 +72,7 @@
     SetErrorLevel 2
     Quit
   ${ElseIf} $R0 == 12
-    !insertmacro CheckHermesInstallProcess "$4"
+    !insertmacro CheckHermesInstallProcess "$4" Quit
   ${ElseIf} $R0 != 0
     MessageBox MB_OK|MB_ICONSTOP "无法检查旧版安装目录，请关闭 Hermes 后重试。" /SD IDOK
     SetErrorLevel 2

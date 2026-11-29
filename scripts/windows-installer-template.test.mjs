@@ -17,7 +17,7 @@ test("the customized NSIS template only changes process checks and guards the ol
     const hook = "NSIS_HOOK_PRE" + operation;
     const block = `  !ifmacrodef ${hook}\n    !insertmacro ${hook}\n  !endif`;
     const writable = operation === "INSTALL" ? "  !insertmacro CheckHermesTargetWritable\n" : "";
-    const replacement = '  !insertmacro CheckHermesInstallProcess "$INSTDIR"\n' + writable + "\n" + block;
+    const replacement = '  !insertmacro CheckHermesInstallProcess "$INSTDIR" Abort\n' + writable + "\n" + block;
     assert.ok(upstream.includes(replacement), operation);
     upstream = upstream.replace(replacement, block + '\n\n  !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"');
   }
@@ -46,6 +46,15 @@ test("a failed maintenance check reports the error and exits the wizard", () => 
   const guard = read("../installer/nsis/hooks.nsh").split("!macro GuardHermesUninstallHandoff\n")[1].split("!macroend")[0];
   const failure = guard.split("${ElseIf} $R0 != 0\n")[1].split("${EndIf}")[0];
   assert.match(failure, /MessageBox MB_OK\|MB_ICONSTOP "[^"]+" \/SD IDOK\s+SetErrorLevel 2\s+Quit\s*$/);
+});
+
+test("cancel and close failure terminate a hidden maintenance wizard", () => {
+  const hooks = read("../installer/nsis/hooks.nsh");
+  const guard = hooks.split("!macro GuardHermesUninstallHandoff\n")[1].split("!macroend")[0];
+  assert.match(guard, /\$R0 == 12\s+!insertmacro CheckHermesInstallProcess "\$4" Quit/);
+  const check = hooks.split("!macro CheckHermesInstallProcess directory stopCommand\n")[1].split("!macroend")[0];
+  assert.match(check, /MessageBox MB_OKCANCEL [^\n]+ IDOK \+3\s+SetErrorLevel 1\s+\$\{stopCommand\}/);
+  assert.match(check, /!if "\$\{stopCommand\}" == "Quit"\s+MessageBox MB_OK\|MB_ICONSTOP "\$R3" \/SD IDOK\s+SetErrorLevel 2\s+Quit\s+!else\s+SetErrorLevel 2\s+Abort \$R3/);
 });
 
 test("constrained PowerShell permits a fresh install and protects an existing copy", { skip: process.platform !== "win32" }, (t) => {
