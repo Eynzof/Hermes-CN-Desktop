@@ -332,6 +332,35 @@ describe("isTauriDevMode", () => {
     expect(mockInvoke).toHaveBeenCalledWith("backup_import_profile");
   });
 
+  it.each([
+    { ok: true, recoveredPreviousProfile: false, currentProfile: "restored-default" },
+    { ok: false, recoveredPreviousProfile: true, currentProfile: "default" },
+  ])("publishes final backend readiness after backup import ($currentProfile)", async ({ ok, recoveredPreviousProfile, currentProfile }) => {
+    await installTauriBridge();
+    window.dispatchEvent = vi.fn();
+    window.__HERMES_RUNTIME__!.backendReady = false;
+    const result = { ok, recoveredPreviousProfile, canceled: false };
+    mockInvoke.mockImplementation(async (cmd) => {
+      if (cmd === "backup_import_profile") return result;
+      if (cmd === "get_runtime_config") return { backendReady: true, currentProfile };
+      return {};
+    });
+    expect(await window.hermesDesktop!.importProfileBackup!()).toBe(result);
+    expect(window.__HERMES_RUNTIME__).toMatchObject({ backendReady: true, currentProfile });
+    expect(window.dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: "hermes-runtime-changed" }));
+  });
+
+  it("returns the completed import when refreshing the connection fails", async () => {
+    await installTauriBridge();
+    const result = { ok: true, targetProfileName: "restored-default" };
+    mockInvoke.mockImplementation(async (command) => {
+      if (command === "backup_import_profile") return result;
+      if (command === "refresh_gateway_url") throw new Error("Gateway restarting");
+      return {};
+    });
+    await expect(window.hermesDesktop!.importProfileBackup!()).resolves.toBe(result);
+  });
+
   it("mounts the renderer without waiting when the managed runtime is intentionally offline", async () => {
     (globalThis as any).window.__TAURI_INTERNALS__ = {};
     mockInvoke.mockImplementation((command: string) => {
