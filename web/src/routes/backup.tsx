@@ -8,7 +8,7 @@ import { runtime } from "@/lib/runtime";
 import { forceExistingGatewayReconnect } from "@/lib/gateway-client";
 import { reloadUiStore } from "@/lib/ui-store";
 import { resetGatewaySessionsAtom } from "@/stores/chat";
-import { assertCompatible, verifyBackendVersion } from "@/lib/version-check";
+import { verifyBackendVersion } from "@/lib/version-check";
 import { activeProfileAtom, profileSwitchingAtom } from "@/stores/ui";
 import { SectionShell } from "./section-shell";
 import { SettingsHero } from "./settings-hero";
@@ -51,12 +51,14 @@ export function BackupRoute() {
   const [importing, setImporting] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [connectionWarning, setConnectionWarning] = useState("");
   const [lastExport, setLastExport] = useState<BackupExportResult | null>(null);
   const [lastImport, setLastImport] = useState<BackupImportResult | null>(null);
 
   const exportBackup = async () => {
     setExporting(true);
     setMessage("");
+    setConnectionWarning("");
     setError("");
     setLastExport(null);
     setLastImport(null);
@@ -86,6 +88,7 @@ export function BackupRoute() {
   const importBackup = async () => {
     setImporting(true);
     setMessage("");
+    setConnectionWarning("");
     setError("");
     setLastImport(null);
     setLastExport(null);
@@ -99,19 +102,30 @@ export function BackupRoute() {
         setMessage("已取消导入。");
         return;
       }
-      runtime.applyBackupImportResult(result);
-      if (result.ok || result.recoveredPreviousProfile) resetGatewaySessions();
-      if (result.ok || result.recoveredPreviousProfile) {
-        await verifyBackendVersion(result.apiBaseUrl, { connectionMode: runtime.getConnectionMode() });
-        assertCompatible();
+      if (!result.ok && !result.recoveredPreviousProfile) throw new Error(result.error || "导入备份失败");
+      setMessage(`已恢复到新档案 ${result.targetProfileName ?? "restored"}。`);
+
+      try {
+        runtime.applyBackupImportResult(result);
+        resetGatewaySessions();
+        if (result.ok && result.targetProfileName) setActiveProfile(result.targetProfileName);
+        const state = await verifyBackendVersion(result.apiBaseUrl, { connectionMode: runtime.getConnectionMode() });
+        if (state.kind === "mismatch") {
+          setConnectionWarning(`内核版本不兼容。当前版本 ${state.backendVersion}，需要 ${state.expectedVersion}。`);
+          return;
+        }
+        if (state.kind !== "ok") {
+          setConnectionWarning("暂时无法确认内核连接，请稍后检查内核状态。");
+          return;
+        }
+        forceExistingGatewayReconnect(result.ok ? "backup-import" : "backup-import-recovery");
+        if (result.ok) {
+          await reloadUiStore();
+          await queryClient.invalidateQueries();
+        }
+      } catch (err) {
+        setConnectionWarning(err instanceof Error ? `刷新内核连接失败：${err.message}` : "刷新内核连接失败。");
       }
-      if (result.recoveredPreviousProfile) forceExistingGatewayReconnect("backup-import-recovery");
-      if (!result.ok) throw new Error(result.error || "导入备份失败");
-      forceExistingGatewayReconnect("backup-import");
-      if (result.targetProfileName) setActiveProfile(result.targetProfileName);
-      await reloadUiStore();
-      await queryClient.invalidateQueries();
-      setMessage(`已恢复到新 profile ${result.targetProfileName ?? "restored"}，并重启 dashboard。`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "导入备份失败");
     } finally {
@@ -157,6 +171,8 @@ export function BackupRoute() {
       </div>
 
       {message && <Alert tone={lastExport?.ok || lastImport?.ok ? "success" : "neutral"} size="sm">{message}</Alert>}
+      {lastImport?.recoveredPreviousProfile && lastImport.error && <Alert tone="warning" size="sm">{lastImport.error}</Alert>}
+      {connectionWarning && <Alert tone="warning" size="sm">{connectionWarning}</Alert>}
       {error && <Alert tone="danger" size="sm">{error}</Alert>}
 
       <section className={s.previewPanel}>
@@ -217,7 +233,7 @@ export function BackupRoute() {
         </section>
       )}
 
-      {lastImport?.ok && (
+      {lastImport && (lastImport.ok || lastImport.recoveredPreviousProfile) && (
         <section className={s.previewPanel}>
           <h3 className={s.previewTitle}>
             <CheckCircle2 size={16} /> 导入结果
