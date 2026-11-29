@@ -8,7 +8,7 @@ import { runtime } from "@/lib/runtime";
 import { forceExistingGatewayReconnect } from "@/lib/gateway-client";
 import { reloadUiStore } from "@/lib/ui-store";
 import { resetGatewaySessionsAtom } from "@/stores/chat";
-import { verifyBackendVersion } from "@/lib/version-check";
+import { assertCompatible, verifyBackendVersion } from "@/lib/version-check";
 import { activeProfileAtom, profileSwitchingAtom } from "@/stores/ui";
 import { SectionShell } from "./section-shell";
 import { SettingsHero } from "./settings-hero";
@@ -103,7 +103,8 @@ export function BackupRoute() {
         return;
       }
       if (!result.ok && !result.recoveredPreviousProfile) throw new Error(result.error || "导入备份失败");
-      setMessage(`已恢复到新档案 ${result.targetProfileName ?? "restored"}。`);
+      const target = result.targetProfileName ?? "restored";
+      setMessage(result.ok ? `已恢复到新档案 ${target}。` : `备份已保存为档案 ${target}。新档案未能启动，已恢复原档案。`);
 
       try {
         runtime.applyBackupImportResult(result);
@@ -111,7 +112,8 @@ export function BackupRoute() {
         if (result.ok && result.targetProfileName) setActiveProfile(result.targetProfileName);
         const state = await verifyBackendVersion(result.apiBaseUrl, { connectionMode: runtime.getConnectionMode() });
         if (state.kind === "mismatch") {
-          setConnectionWarning(`内核版本不兼容。当前版本 ${state.backendVersion}，需要 ${state.expectedVersion}。`);
+          // The mismatch dialog initiates shutdown and throws to stop further requests.
+          try { assertCompatible(); } catch { /* The native receipt is already recorded. */ }
           return;
         }
         if (state.kind !== "ok") {
