@@ -37,6 +37,17 @@ test("an absent legacy digest does not become an ExecWait failure", () => {
   assert.match(guard.trimEnd(), /ClearErrors$/);
 });
 
+test("quoted uninstall commands are passed directly from the NSIS register", () => {
+  const guard = read("../installer/nsis/hooks.nsh").split("!macro GuardHermesUninstallHandoff\n")[1].split("!macroend")[0];
+  assert.ok(guard.includes('SetEnvironmentVariableW(w "HERMES_NSIS_REGISTERED_UNINSTALLER", w R1)'));
+});
+
+test("a failed maintenance check reports the error and exits the wizard", () => {
+  const guard = read("../installer/nsis/hooks.nsh").split("!macro GuardHermesUninstallHandoff\n")[1].split("!macroend")[0];
+  const failure = guard.split("${ElseIf} $R0 != 0\n")[1].split("${EndIf}")[0];
+  assert.match(failure, /MessageBox MB_OK\|MB_ICONSTOP "[^"]+" \/SD IDOK\s+SetErrorLevel 2\s+Quit\s*$/);
+});
+
 test("constrained PowerShell permits a fresh install and protects an existing copy", { skip: process.platform !== "win32" }, (t) => {
   const root = mkdtempSync(join(tmpdir(), "hermes-installer-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

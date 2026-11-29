@@ -58,7 +58,8 @@
   Push $R7
   ReadRegStr $R7 SHCTX "${MANUPRODUCTKEY}" "HermesScopedUninstallerSHA256"
   System::Call 'kernel32::SetEnvironmentVariableW(w "HERMES_NSIS_SCOPED_DIGEST", w "$R7")'
-  System::Call 'kernel32::SetEnvironmentVariableW(w "HERMES_NSIS_REGISTERED_UNINSTALLER", w "$R1")'
+  ; UninstallString includes quotes around the executable. Pass the register as data.
+  System::Call 'kernel32::SetEnvironmentVariableW(w "HERMES_NSIS_REGISTERED_UNINSTALLER", w R1)'
   !insertmacro HermesProcessAction CheckLegacy "$4"
   ${If} $R0 == 11
     IfSilent +2
@@ -68,8 +69,9 @@
   ${ElseIf} $R0 == 12
     !insertmacro CheckHermesInstallProcess "$4"
   ${ElseIf} $R0 != 0
+    MessageBox MB_OK|MB_ICONSTOP "无法检查旧版安装目录，请关闭 Hermes 后重试。" /SD IDOK
     SetErrorLevel 2
-    Abort "无法检查旧版安装目录，请关闭 Hermes 后重试。"
+    Quit
   ${EndIf}
   Pop $R7
   Pop $R3
