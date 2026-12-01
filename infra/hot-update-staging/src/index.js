@@ -145,12 +145,19 @@ async function authenticateChannel(request, env, ctx, channel) {
   return restrictedIdentity(request, env, ctx, channel);
 }
 
-function matchesBridgeRelease(release, version) {
-  if (release.version !== version) return false;
-  if (version === "0.9.4") {
+// Ordered newest first: the first configured map routes every older shell.
+const BRIDGES = [
+  { version: "0.9.5", mapping: "DESKTOP_095_BRIDGE_RELEASE_IDS", runtime: "0.21.0-cn.21", revision: 21 },
+  { version: "0.9.4", mapping: "DESKTOP_094_BRIDGE_RELEASE_IDS", runtime: "0.21.0-cn.20", revision: 20 },
+  { version: "0.9.3", mapping: "DESKTOP_093_BRIDGE_RELEASE_IDS" },
+];
+
+function matchesBridgeRelease(release, bridge) {
+  if (release.version !== bridge.version) return false;
+  if (bridge.runtime) {
     return release.bundled_core_version === "0.21.0"
-      && release.bundled_runtime_version === "0.21.0-cn.20"
-      && release.runtime_revision === 20;
+      && release.bundled_runtime_version === bridge.runtime
+      && release.runtime_revision === bridge.revision;
   }
   const core = parseSemver(release.bundled_core_version);
   const runtime = parseSemver(release.bundled_runtime_version);
@@ -158,46 +165,45 @@ function matchesBridgeRelease(release, version) {
     && core.core.every((part, index) => part === runtime.core[index]);
 }
 
-function noBridgeUpdate(version, reason) {
-  if (version === "0.9.4") console.info(`Desktop ${version} bridge: ${reason}`);
+function noBridgeUpdate(bridge, reason) {
+  if (bridge?.runtime) console.info(`Desktop ${bridge.version} bridge: ${reason}`);
   return null;
 }
 
 async function releaseForIdentity(env, identity, channel, target, arch, currentVersion) {
-  // A new map takes precedence for every route, even when an entry is unavailable.
-  const use094 = env.DESKTOP_094_BRIDGE_RELEASE_IDS !== undefined;
-  const targetVersion = use094 ? "0.9.4" : "0.9.3";
-  const mapping = use094 ? env.DESKTOP_094_BRIDGE_RELEASE_IDS : env.DESKTOP_093_BRIDGE_RELEASE_IDS;
-  const bridgeVersion = mapping !== undefined && compareSemver(currentVersion, targetVersion) < 0 ? targetVersion : null;
+  // A newer map takes precedence for every route, even when an entry is unavailable.
+  const configured = BRIDGES.find((candidate) => env[candidate.mapping] !== undefined);
+  const bridge = configured && compareSemver(currentVersion, configured.version) < 0 ? configured : null;
+  const mapping = bridge && env[bridge.mapping];
   let bridgeId;
-  if (bridgeVersion) {
+  if (bridge) {
     try {
       const routes = JSON.parse(mapping);
       if (!routes || typeof routes !== "object" || Array.isArray(routes)) {
         throw new Error("bridge mapping must be an object");
       }
       bridgeId = routes[`${channel}/${target}/${arch}`];
-      if (typeof bridgeId !== "string" || !bridgeId.trim()) return noBridgeUpdate(bridgeVersion, "route not configured");
+      if (typeof bridgeId !== "string" || !bridgeId.trim()) return noBridgeUpdate(bridge, "route not configured");
     } catch {
-      console.error(`invalid ${bridgeVersion} bridge mapping`);
+      console.error(`invalid ${bridge.version} bridge mapping`);
       return null;
     }
   }
   const release = await env.UPDATES.prepare(
     `SELECT * FROM releases
        WHERE channel = ?1 AND target = ?2 AND arch = ?3 AND status = 'published'
-       ${bridgeVersion ? 'AND id = ?4' : ''}
+       ${bridge ? 'AND id = ?4' : ''}
        ORDER BY sequence DESC
        LIMIT 1`,
   )
-    .bind(...(bridgeVersion ? [channel, target, arch, bridgeId] : [channel, target, arch]))
+    .bind(...(bridge ? [channel, target, arch, bridgeId] : [channel, target, arch]))
     .first();
-  if (!release) return noBridgeUpdate(bridgeVersion, "no published release for route");
-  if (release.rollout_percent <= 0) return noBridgeUpdate(bridgeVersion, "rollout disabled");
-  if (bridgeVersion && !matchesBridgeRelease(release, bridgeVersion)) return noBridgeUpdate(bridgeVersion, "desktop or runtime mismatch");
+  if (!release) return noBridgeUpdate(bridge, "no published release for route");
+  if (release.rollout_percent <= 0) return noBridgeUpdate(bridge, "rollout disabled");
+  if (bridge && !matchesBridgeRelease(release, bridge)) return noBridgeUpdate(bridge, "desktop or runtime mismatch");
   const bucket = await rolloutBucket(identity, release.id);
   if (bucket < release.rollout_percent) return release;
-  return noBridgeUpdate(bridgeVersion, "outside rollout");
+  return noBridgeUpdate(bridge, "outside rollout");
 }
 
 export function validateReleaseOrigin(release, mirrorOrigin) {
