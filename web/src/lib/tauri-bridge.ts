@@ -562,7 +562,15 @@ const tauriBridge = {
 
   async importProfileBackup(): Promise<BackupImportResult> {
     const inv = await ensureInvoke();
-    return inv("backup_import_profile");
+    const result = await inv<BackupImportResult>("backup_import_profile");
+    if (result.ok || result.recoveredPreviousProfile) {
+      try {
+        await tauriBridge.refreshGatewayUrl();
+      } catch (error) {
+        console.warn("Failed to refresh the connection after backup import", error);
+      }
+    }
+    return result;
   },
 
   async switchProfile(input: SwitchProfileInput): Promise<SwitchProfileResult> {

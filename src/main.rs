@@ -782,7 +782,7 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building Hermes Agent 中文社区桌面版");
 
-    app.run(move |app_handle, event| match event {
+    let code = app.run_return(move |app_handle, event| match event {
         tauri::RunEvent::ExitRequested { .. } => {
             quit_requested.store(true, Ordering::Relaxed);
         }
@@ -796,4 +796,5 @@ fn main() {
         }
         _ => {}
     });
+    std::process::exit(commands::fatal_error::process_exit_code(code));
 }

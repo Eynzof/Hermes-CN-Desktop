@@ -1,3 +1,6 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { StatusResponse } from "@hermes/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildImDiagnosticBundle,
@@ -5,6 +8,7 @@ import {
   explainMessagingFailure,
 } from "@/lib/im-onboarding-diagnostics";
 import {
+  MetaStrip,
   FEISHU_GROUP_SCOPE,
   FEISHU_RECOMMENDED_SCOPES,
   FEISHU_REQUIRED_SCOPES,
@@ -211,4 +215,20 @@ describe("im onboarding routing helpers", () => {
     ]);
     expect(JSON.stringify(bundle.issues)).not.toContain("微信账号或口令不可用");
   });
+});
+
+it("shows the gateway configuration notice on the channel page, including after repair", () => {
+  const base = {
+    version: "test", release_date: "", gateway_running: true, gateway_state: "running",
+    gateway_exit_reason: null, gateway_updated_at: null, gateway_platforms: {}, active_sessions: 0,
+  };
+  function markup(notice?: string) {
+    const statusData = StatusResponse.parse({ ...base, gateway_channel_notice: notice });
+    return renderToStaticMarkup(createElement(MetaStrip, {
+      platform: "weixin", profile: "default", configured: {}, statusData,
+    }));
+  }
+  expect(markup("无法读取渠道配置")).toContain("无法读取渠道配置");
+  expect(markup("请重启网关以启用之前暂停的渠道")).toContain("请重启网关以启用之前暂停的渠道");
+  expect(markup()).not.toContain('role="status"');
 });

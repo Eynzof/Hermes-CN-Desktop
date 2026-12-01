@@ -1388,6 +1388,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
           <div className={s.runtimeGrid}>
             <RuntimeField label="Hermes Agent" value={status ? `${status.version} (${status.release_date})` : "…"} />
             <RuntimeField label="活跃会话" value={String(status?.active_sessions ?? 0)} />
+            {status?.gateway_channel_notice && <RuntimeField label="消息渠道" value={status.gateway_channel_notice} wide />}
             <RuntimeField label="Gateway 状态" value={status?.gateway_state || (status?.gateway_running ? "running" : "unknown")} />
             <RuntimeField label="Gateway PID" value={status?.gateway_pid ? String(status.gateway_pid) : "—"} mono />
             <RuntimeField label="Gateway Health" value={status?.gateway_health_url ?? "—"} mono wide />

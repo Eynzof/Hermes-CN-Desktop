@@ -274,7 +274,7 @@ function ActionFeedback({ busy, error, flow, status, onJump }: {
   );
 }
 
-function MetaStrip({ platform, profile, statusData, configured }: {
+export function MetaStrip({ platform, profile, statusData, configured }: {
   platform: ImPlatform;
   profile: string;
   statusData: ReturnType<typeof useStatus>["data"];
@@ -288,13 +288,16 @@ function MetaStrip({ platform, profile, statusData, configured }: {
     ? Boolean(configured.FEISHU_APP_ID?.isSet && configured.FEISHU_APP_SECRET?.isSet)
     : Boolean(configured.WEIXIN_ACCOUNT_ID?.isSet && configured.WEIXIN_TOKEN?.isSet);
   return (
-    <div className={s.metaStrip}>
-      <div><span>连接方式</span><b>{connectionLabel}</b></div>
-      <div><span>档案</span><b>{profile || "default"}</b></div>
-      <div><span>网关</span><b data-tone={statusData?.gateway_running ? "ok" : "warn"}>{statusData?.gateway_running ? "已运行" : "未运行"}</b></div>
-      <div><span>密钥</span><b data-tone={credentialSet ? "ok" : "warn"}>{credentialSet ? "已保存" : "未保存"}</b></div>
-      <div><span>平台连接</span><b data-tone={runtime?.state === "connected" ? "ok" : undefined}>{runtime?.state === "connected" ? "已连接" : "待连接"}</b></div>
-    </div>
+    <>
+      {statusData?.gateway_channel_notice && <p role="status">{statusData.gateway_channel_notice}</p>}
+      <div className={s.metaStrip}>
+        <div><span>连接方式</span><b>{connectionLabel}</b></div>
+        <div><span>档案</span><b>{profile || "default"}</b></div>
+        <div><span>网关</span><b data-tone={statusData?.gateway_running ? "ok" : "warn"}>{statusData?.gateway_running ? "已运行" : "未运行"}</b></div>
+        <div><span>密钥</span><b data-tone={credentialSet ? "ok" : "warn"}>{credentialSet ? "已保存" : "未保存"}</b></div>
+        <div><span>平台连接</span><b data-tone={runtime?.state === "connected" ? "ok" : undefined}>{runtime?.state === "connected" ? "已连接" : "待连接"}</b></div>
+      </div>
+    </>
   );
 }
 

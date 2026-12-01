@@ -46,6 +46,7 @@ export const StatusResponse = z.object({
   gateway_state: NullableStringAsEmpty,
   gateway_platforms: z.record(z.string(), PlatformStatus).optional(),
   gateway_exit_reason: z.string().nullable(),
+  gateway_channel_notice: z.string().nullish(),
   gateway_updated_at: z.string().nullable(),
   active_sessions: z.number(),
   // v0.18.0 上游新增（scale-to-zero / drain 协调 / dashboard 鉴权）。

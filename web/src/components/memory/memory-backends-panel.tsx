@@ -77,7 +77,14 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
   const handleSetup = async () => {
     setActionError("");
     try {
-      await setupProvider.mutateAsync(selected);
+      const result = await setupProvider.mutateAsync(selected);
+      if (!result.ok) {
+        const failed = result.results.find((step) => step.status === "failed");
+        const reason = [failed?.error, failed?.stderr].find(
+          (value): value is string => typeof value === "string" && value.trim().length > 0,
+        );
+        setActionError(reason ?? "依赖安装失败，请重试。");
+      }
       await Promise.all([configQuery.refetch(), selectedStatusQuery.refetch(), providersQuery.refetch()]);
     } catch (error) {
       setActionError(message(error));
@@ -191,6 +198,10 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
           onRefresh={() => void selectedStatusQuery.refetch()}
         />
 
+        {setupProvider.data?.ok && setupProvider.data.provider === selected &&
+          setupProvider.data.results.some((step) => step.status === "restart_required") && (
+          <p role="status">外部记忆组件已安装。请重启 Hermes，以便网关加载组件。</p>
+        )}
         <MemoryProviderConfig
           provider={selected}
           config={configQuery.data}
