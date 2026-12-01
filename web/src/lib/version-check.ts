@@ -25,7 +25,7 @@ export type VersionCheckState =
   | { kind: "unchecked" }
   | { kind: "deferred"; reason: BackendRecoveryReason; detail?: string }
   | { kind: "ok"; backendVersion: string }
-  | { kind: "mismatch"; backendVersion: string; expectedVersion: string }
+  | { kind: "mismatch"; backendVersion: string; expectedVersion: string; seriesMismatch: boolean }
   | { kind: "unavailable"; reason: string };
 
 export interface VersionCheckOptions {
@@ -221,6 +221,7 @@ async function checkBackendVersion(
         kind: "mismatch",
         backendVersion: info.version,
         expectedVersion: expected,
+        seriesMismatch,
       };
       return state;
     }
@@ -307,9 +308,11 @@ export function assertCompatible(): void {
   }
 
   if (state.kind === "mismatch") {
+    const expectation = state.seriesMismatch
+      ? `当前 Desktop 兼容的 Core：${expectedCoreSeriesLabel(DESKTOP_VERSION) ?? "未声明"}`
+      : `内核安装记录中的版本：${state.expectedVersion}`;
     const message =
-      `前端与后端版本不兼容。\n` +
-      `当前 Desktop 兼容的 Core：${state.expectedVersion}\n` +
+      `前端与后端版本不匹配。\n${expectation}\n` +
       `后端实际版本：${state.backendVersion}\n\n` +
       `请升级 Hermes Agent CN Desktop 到与后端匹配的版本，或重新安装内置内核。`;
     void fatalErrorAndExit("版本不匹配", message);
