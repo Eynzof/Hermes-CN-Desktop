@@ -25,7 +25,7 @@ it.each(["success", "recovered", "failed", "mismatch"])("保留原生恢复结�
   vi.mocked(verifyBackendVersion).mockReset().mockRejectedValueOnce(new Error("连接中断"));
   let profileAtExit: string | undefined;
   if (outcome === "mismatch") {
-    vi.mocked(verifyBackendVersion).mockReset().mockResolvedValueOnce({ kind: "mismatch", expectedVersion: "0.21", backendVersion: "0.23" });
+    vi.mocked(verifyBackendVersion).mockReset().mockResolvedValueOnce({ kind: "mismatch", expectedVersion: "0.21", backendVersion: "0.23", seriesMismatch: false });
     vi.mocked(assertCompatible).mockImplementationOnce(() => {
       profileAtExit = store.get(activeProfileAtom);
       throw new Error("版本不匹配");
