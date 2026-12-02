@@ -7,6 +7,19 @@ import { homedir } from "os";
 import { join, resolve } from "path";
 import type { Plugin } from "vite";
 import { sessionLogToMessages } from "../packages/protocol/src/session-log.ts";
+import { rewriteLegacyWebkitLookbehind } from "./src/lib/webkit-regexp-compat.ts";
+
+// 转换第三方依赖中不兼容旧版 macOS Safari/WKWebView（< 16.4）的顶层正则后行断言，
+// 避免老款 Intel Mac 在模块求值阶段因 `Invalid regular expression: invalid group specifier name` 白屏。
+function hermesWebkitCompatPlugin(): Plugin {
+  return {
+    name: "hermes-webkit-regexp-compat",
+    transform(code, id) {
+      const rewritten = rewriteLegacyWebkitLookbehind(code, id);
+      return rewritten ? { code: rewritten, map: null } : null;
+    },
+  };
+}
 
 function hermesTokenPlugin(): Plugin {
   return {
@@ -407,7 +420,13 @@ export default defineConfig({
   // Packaged Tauri builds load web/dist through a custom protocol, so asset
   // URLs must stay relative instead of resolving to tauri://localhost/assets/*.
   base: "./",
-  plugins: [react(), hermesTokenPlugin(), hermesSessionLogPlugin(), hermesSessionArchivePlugin()],
+  plugins: [
+    react(),
+    hermesWebkitCompatPlugin(),
+    hermesTokenPlugin(),
+    hermesSessionLogPlugin(),
+    hermesSessionArchivePlugin(),
+  ],
   define: {
     "import.meta.env.VITE_HERMES_BUILD_COMMIT": JSON.stringify(gitShortCommit()),
     "import.meta.env.VITE_HERMES_BUILD_DATE": JSON.stringify(gitCommitDate()),
@@ -442,6 +461,8 @@ export default defineConfig({
     },
   },
   build: {
+    // 显式锁定编译目标至 Safari 14+ / ES2020，匹配 tauri.conf.json 对老款 macOS Intel 的兼容基线。
+    target: ["es2020", "safari14"],
     // Split heavy third-party libraries into their own chunks so the app
     // shell + route chunks stay small and, critically, Rollup never merges a
     // big vendor (e.g. the 3.3 MB mermaid bundle) into the startup chunk.
