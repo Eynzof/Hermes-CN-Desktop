@@ -7,6 +7,7 @@
 // no memory content is cached client-side).
 // ─────────────────────────────────────────────────────────────────────────────
 
+import { splitKeepTrailingWhitespace } from '../webkit-regexp-compat';
 import { ApiError } from './errors';
 import type { WanderMemoryClient } from './client';
 import type {
@@ -264,7 +265,8 @@ export class DemoWanderMemoryClient implements WanderMemoryClient {
     if (!query.trim()) throw new ApiError('bad_request', "field 'query' must be a non-empty string", 400);
     await delay(400);
     const result = this.composeReply(query);
-    const words = result.reply.split(/(?<=\s)/); // keep whitespace attached
+    // 兼容旧版 macOS WebKit（Safari < 16.4 不支持正则后行断言）
+    const words = splitKeepTrailingWhitespace(result.reply);
     for (const w of words) {
       await delay(24);
       onDelta(w);
