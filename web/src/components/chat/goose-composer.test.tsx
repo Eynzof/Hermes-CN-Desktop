@@ -104,3 +104,35 @@ describe("GooseComposer workspace picker", () => {
     expect(html).not.toContain("不指定默认工作区：");
   });
 });
+
+describe("GooseComposer busy follow-up (#610)", () => {
+  it("offers both Stop and Queue while a turn runs and follow-ups are allowed", () => {
+    const html = renderComposer(
+      <GooseComposer
+        initial="再补充一句"
+        loading
+        allowFollowUp
+        onStop={() => {}}
+        onSend={async () => {}}
+      />,
+    );
+
+    expect(html).toContain("中止响应");
+    expect(html).toContain("加入队列");
+  });
+
+  it("keeps Stop as the only action when follow-ups are not allowed", () => {
+    const html = renderComposer(
+      <GooseComposer
+        initial="再补充一句"
+        loading
+        onStop={() => {}}
+        onSend={async () => {}}
+      />,
+    );
+
+    expect(html).toContain("中止响应");
+    expect(html).not.toContain("加入队列");
+    expect(html).not.toContain("发送消息");
+  });
+});
