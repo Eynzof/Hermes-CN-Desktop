@@ -1,4 +1,4 @@
-import type { MouseEvent } from "react";
+import { useEffect, type MouseEvent } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { Moon, Search, Sun } from "lucide-react";
 import { useTheme } from "@hermes/shared-ui";
@@ -6,7 +6,8 @@ import { useCommandPalette } from "@/components/command-palette";
 import { ProfileSelector } from "@/components/sidebar/profile-selector";
 import { DESKTOP_VERSION, versionLabel } from "@/lib/build-info";
 import { openExternalUrl } from "@/lib/external-links";
-import { TOP_TABS } from "./use-active-top-tab";
+import { useActiveProfileName } from "@/hooks/use-profiles";
+import { TOP_TABS, rememberTopTabPath, topTabDestination } from "./use-active-top-tab";
 import s from "./app-top-bar.module.css";
 
 const DESKTOP_VERSION_PARAM = versionLabel(DESKTOP_VERSION);
@@ -14,6 +15,10 @@ const BRAND_URL = `https://hermesagent.org.cn?source=cn_desktop&version=${encode
 export function AppTopBar() {
   const navigate = useNavigate();
   const location = useLocation();
+  const activeProfile = useActiveProfileName();
+  useEffect(() => {
+    rememberTopTabPath(activeProfile, `${location.pathname}${location.search}`);
+  }, [activeProfile, location.pathname, location.search]);
   const { config: themeConfig, update: updateTheme } = useTheme();
   const { openCommandPalette } = useCommandPalette();
   const isDarkTheme = ["dark", "dark-modern", "dracula", "catppuccin-mocha"].includes(themeConfig.theme);
@@ -57,7 +62,7 @@ export function AppTopBar() {
             data-active={tab.matches(location.pathname) ? "true" : undefined}
             onClick={(e) => {
               e.preventDefault();
-              navigate(tab.href);
+              navigate(topTabDestination(activeProfile, tab, location.pathname));
             }}
           >
             <span className={s.navNum}>{tab.num}</span>
