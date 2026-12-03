@@ -138,7 +138,7 @@ describe("buildCandidates", () => {
     expect(custom?.iconUrl).toBe(canonical?.iconUrl);
   });
 
-  it("limits each configured provider to five catalog-curated models", () => {
+  it("features five models per configured provider", () => {
     const options = {
       provider: "minimax-cn",
       model: "MiniMax-M3",
@@ -160,8 +160,9 @@ describe("buildCandidates", () => {
     } as ModelOptionsResult;
 
     const buckets = buildCandidates(options, []);
+    // The default view shows the featured five; the rest stay searchable (#585).
     const minimaxModels = buckets.configured
-      .filter((candidate) => candidate.providerSlug === "minimax-cn")
+      .filter((candidate) => candidate.providerSlug === "minimax-cn" && candidate.featured)
       .map((candidate) => candidate.model);
 
     expect(minimaxModels).toEqual([
@@ -190,7 +191,7 @@ describe("buildCandidates", () => {
 
     const buckets = buildCandidates(options, []);
 
-    expect(buckets.configured.map((candidate) => candidate.model)).toEqual([
+    expect(buckets.configured.filter((candidate) => candidate.featured).map((candidate) => candidate.model)).toEqual([
       "m1",
       "m2",
       "m3",
@@ -300,5 +301,53 @@ describe("buildCandidates", () => {
 
     expect(buckets.recent).toHaveLength(0);
     expect(buckets.moa.map((candidate) => candidate.key)).toEqual(["moa:default"]);
+  });
+
+  it("keeps every backend model as a candidate and lists backend models first (#585, #632)", () => {
+    const backendModels = Array.from({ length: 19 }, (_, i) => `gw-model-${i + 1}`);
+    const options = {
+      provider: "custom:gateway",
+      model: "gw-model-1",
+      providers: [
+        { slug: "custom:gateway", name: "集团AI", models: backendModels, authenticated: true },
+        { slug: "xiaomi", name: "Xiaomi", models: ["mimo-v2.6-flash"], authenticated: true },
+      ],
+    } as ModelOptionsResult;
+
+    const buckets = buildCandidates(options, []);
+    const gateway = buckets.configured.filter((c) => c.providerSlug === "custom:gateway");
+    expect(gateway.map((c) => c.model)).toEqual(backendModels);
+    expect(gateway.filter((c) => c.featured).map((c) => c.model)).toEqual(backendModels.slice(0, 5));
+
+    const xiaomi = buckets.configured.filter((c) => c.providerSlug === "xiaomi");
+    expect(xiaomi[0]?.model).toBe("mimo-v2.6-flash");
+    expect(xiaomi[0]?.featured).toBe(true);
+  });
+
+  it("features the active model even when it is beyond the first five", () => {
+    const backendModels = Array.from({ length: 8 }, (_, i) => `m${i + 1}`);
+    const options = {
+      provider: "deepseek",
+      model: "m8",
+      providers: [{ slug: "deepseek", name: "DeepSeek", models: backendModels, authenticated: true }],
+    } as ModelOptionsResult;
+
+    const featured = buildCandidates(options, []).configured
+      .filter((c) => c.featured)
+      .map((c) => c.model);
+    expect(featured).toHaveLength(5);
+    expect(featured).toContain("m8");
+  });
+
+  it("features the active model of a custom provider reported as custom:<slug>", () => {
+    const models = Array.from({ length: 7 }, (_, i) => `s${i + 1}`);
+    const options = {
+      provider: "custom:strata",
+      model: "s7",
+      providers: [{ slug: "strata", name: "Strata 本地", models, authenticated: true, is_user_defined: true }],
+    } as ModelOptionsResult;
+
+    const active = buildCandidates(options, []).configured.find((c) => c.model === "s7");
+    expect(active?.featured).toBe(true);
   });
 });
