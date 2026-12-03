@@ -569,6 +569,13 @@ fn add_log_directories(bundle: &mut DebugBundleWriter, snapshot: &DebugStateSnap
 
     let base = Path::new(&snapshot.hermes_home_base);
     add_log_dir_if_exists(bundle, base.join("logs"), "logs/default-profile", &mut seen);
+    // Desktop shell panics (see install_panic_log in main.rs).
+    add_log_dir_if_exists(
+        bundle,
+        crate::process::runtime::runtime_root().join("logs"),
+        "logs/desktop",
+        &mut seen,
+    );
 
     let profiles_dir = base.join("profiles");
     if let Ok(entries) = fs::read_dir(&profiles_dir) {
