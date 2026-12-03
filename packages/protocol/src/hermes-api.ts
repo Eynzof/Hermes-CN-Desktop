@@ -179,6 +179,9 @@ export const SessionSummary = z.object({
   cwd: z.string().nullable().optional(),
   started_at: z.number(),
   ended_at: z.number().nullable(),
+  // Latest activity across the compression chain (sessions list rows carry it;
+  // see Core hermes_state._sql_session_last_active). Sidebar recency uses it.
+  last_active: z.number().nullable().optional(),
   end_reason: z.string().nullable().optional(),
   message_count: z.number(),
   tool_call_count: z.number().optional(),

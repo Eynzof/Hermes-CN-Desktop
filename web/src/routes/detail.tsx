@@ -807,7 +807,9 @@ export function DetailRoute() {
               loadingPlaceholder={composerLoadingPlaceholder}
               showMeta={false}
               loading={runtimeIsBusy && !stop}
-              allowFollowUp={Boolean(pendingClarification)}
+              // Busy turns queue follow-ups (onSend → enqueueQueuedPrompt); the
+              // composer must let them through instead of only offering Stop (#610).
+              allowFollowUp
               onStop={onStop}
               voiceConfig={config ?? null}
               modelPicker={{

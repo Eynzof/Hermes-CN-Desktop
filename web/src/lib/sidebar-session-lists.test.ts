@@ -68,4 +68,12 @@ describe("deriveSidebarSessionLists", () => {
     expect(lists.active.map((item) => item.id)).toEqual(["running"]);
     expect(lists.recent.map((item) => item.id)).toEqual(["done"]);
   });
+
+  it("orders recent sessions by last activity, not creation time (#609)", () => {
+    const older = { ...session("old-but-active", 100, null), last_active: 900 };
+    const newer = { ...session("new-idle", 500, null), last_active: 510 };
+    const lists = deriveSidebarSessionLists([newer, older], [], () => false);
+
+    expect(lists.recent.map((item) => item.id)).toEqual(["old-but-active", "new-idle"]);
+  });
 });

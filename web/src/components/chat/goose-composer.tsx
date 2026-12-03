@@ -1590,7 +1590,7 @@ export function GooseComposer({
             ) : loading ? (
               <span className={s.liveDot} aria-hidden="true" />
             ) : null}
-            {loading && onStop && !canSend ? (
+            {loading && onStop ? (
               <button
                 className={s.sendButton}
                 type="button"
@@ -1602,20 +1602,21 @@ export function GooseComposer({
               >
                 <StopIcon />
               </button>
-            ) : (
+            ) : null}
+            {!(loading && onStop) || canSend ? (
               <button
                 className={s.sendButton}
                 type="button"
                 data-ready={canSend}
                 onClick={() => void send()}
                 disabled={!canSend}
-                aria-label="发送消息"
-                title={`发送消息（${submitHint}）`}
+                aria-label={loading ? "加入队列" : "发送消息"}
+                title={loading ? `回复结束后自动发送（${submitHint}）` : `发送消息（${submitHint}）`}
               >
                 <SendIcon />
-                <span>发送</span>
+                <span>{loading ? "排队" : "发送"}</span>
               </button>
-            )}
+            ) : null}
           </div>
         </div>
       </div>

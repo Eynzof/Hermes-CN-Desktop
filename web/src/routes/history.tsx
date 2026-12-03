@@ -66,6 +66,7 @@ import {
 } from "@/components/session-actions";
 import { TopBar, TopBarActionButton } from "@/components/top-bar/top-bar";
 import s from "./history.module.css";
+import { lastActivitySec } from "@/lib/sidebar-session-lists";
 
 const PAGE_SIZE = 200;
 const INLINE_SOURCE_LIMIT = 4;
@@ -88,9 +89,6 @@ function shortId(id: string): string {
   return id.slice(-6);
 }
 
-function lastActivitySec(session: SessionSummary): number {
-  return session.ended_at ?? session.started_at;
-}
 
 interface SessionStatus {
   kind: "running" | "done" | "failed";

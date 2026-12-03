@@ -82,7 +82,9 @@ interface FetchSessionsOptions extends UseSessionsOptions {
 }
 
 function sessionsPath(limit: number, offset: number, includeArchived: boolean): string {
-  return `/api/sessions?limit=${limit}&offset=${offset}${includeArchived ? "&include_archived=true" : ""}`;
+  // order=recent pages by latest activity, so a long-running session that was
+  // just used is in the first page instead of wherever it was created (#609).
+  return `/api/sessions?limit=${limit}&offset=${offset}&order=recent${includeArchived ? "&include_archived=true" : ""}`;
 }
 
 function normalizePageNumber(value: number, fallback: number): number {

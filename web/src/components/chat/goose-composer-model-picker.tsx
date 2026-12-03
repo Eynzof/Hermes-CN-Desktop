@@ -108,6 +108,9 @@ interface Candidate {
   configured: boolean;
   caps: ProviderCatalogModel | null;
   warning?: string;
+  // In the provider's default short list (first MAX_MODELS_PER_PROVIDER plus
+  // the active model). Non-featured models show up on search or "显示全部".
+  featured?: boolean;
 }
 
 interface CapDescriptor {
@@ -185,6 +188,15 @@ function findCatalog(slug: string): ProviderPreset | undefined {
     ?? CATALOG_BY_ID.get(SLUG_ALIASES[catalogSlug] ?? "");
 }
 
+// Core reports a user-defined provider as `custom:<name>` in the current
+// selection but lists it under the bare slug in model.options; compare them
+// as one provider so the active model is still marked and featured.
+export function sameProviderSlug(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false;
+  const norm = (value: string) => value.trim().toLowerCase().replace(/^custom:/, "");
+  return norm(a) === norm(b);
+}
+
 function mergeModelIds(...lists: Array<readonly string[] | undefined>): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -246,24 +258,26 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
-function featuredModelIds(
+function providerModelIds(
   provider: GatewayModelProvider,
   preset: ProviderPreset | undefined,
   currentProvider: string | undefined,
   currentModel: string | undefined,
-): string[] {
+): { ids: string[]; featured: Set<string> } {
   const catalogModels = preset?.models.map((model) => model.id) ?? [];
-  const candidates = preset
-    ? mergeModelIds(catalogModels, provider.models)
-    : mergeModelIds(provider.models);
-  const activeModel = provider.slug === currentProvider ? currentModel : undefined;
+  // The live backend list comes first; the built-in catalog is frozen at shell
+  // build time, so it only appends models the backend did not list (#632).
+  const ids = mergeModelIds(provider.models, catalogModels);
+  const activeModel = sameProviderSlug(provider.slug, currentProvider) ? currentModel : undefined;
 
-  if (activeModel && !candidates.includes(activeModel)) candidates.unshift(activeModel);
-  const featured = candidates.slice(0, MAX_MODELS_PER_PROVIDER);
+  if (activeModel && !ids.includes(activeModel)) ids.unshift(activeModel);
+  const featured = ids.slice(0, MAX_MODELS_PER_PROVIDER);
   if (activeModel && !featured.includes(activeModel)) {
     featured[featured.length - 1] = activeModel;
   }
-  return featured;
+  // Every model stays a candidate so search and "显示全部" reach the whole
+  // list; only the default view is capped per provider (#585).
+  return { ids, featured: new Set(featured) };
 }
 
 export function buildCandidates(
@@ -307,7 +321,7 @@ export function buildCandidates(
 
     const keyEnv = typeof extras.key_env === "string" ? extras.key_env : undefined;
     const warning = typeof extras.warning === "string" ? extras.warning : undefined;
-    const models = featuredModelIds(
+    const { ids: models, featured } = providerModelIds(
       provider,
       preset,
       modelOptions?.provider,
@@ -330,6 +344,7 @@ export function buildCandidates(
         configured: authenticated,
         caps: resolveModelCaps(provider, preset, modelId),
         warning,
+        featured: featured.has(modelId),
       });
     }
   }
@@ -489,6 +504,7 @@ function ModelPickerBody({
   });
   const [activeGroup, setActiveGroup] = useState<"all" | GroupKey>("all");
   const [activeCaps, setActiveCaps] = useState<Set<CapabilityKey>>(new Set());
+  const [showAllModels, setShowAllModels] = useState(false);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -513,7 +529,7 @@ function ModelPickerBody({
     if (!model) return null;
     const candidates = [...buckets.all, ...buckets.moa];
     const candidate = provider
-      ? candidates.find((item) => item.key === `${provider}:${model}`)
+      ? candidates.find((item) => item.model === model && sameProviderSlug(item.providerSlug, provider))
       : candidates.find((item) => item.model === model);
     return {
       key: candidate?.key ?? `${provider ?? ""}:${model}`,
@@ -536,12 +552,20 @@ function ModelPickerBody({
     [query, activeCaps],
   );
 
+  const filtering = Boolean(modelSearch.trim()) || activeCaps.size > 0;
+  const hiddenModelCount = useMemo(
+    () => buckets.configured.filter((candidate) => !candidate.featured).length,
+    [buckets.configured],
+  );
   const visible = useMemo(() => {
     const recent = filterGroup(buckets.recent);
-    const configured = filterGroup(buckets.configured);
+    const configuredPool = filtering || showAllModels
+      ? buckets.configured
+      : buckets.configured.filter((candidate) => candidate.featured);
+    const configured = filterGroup(configuredPool);
     const moa = filterGroup(buckets.moa);
     return { recent, configured, moa };
-  }, [buckets, filterGroup]);
+  }, [buckets, filterGroup, filtering, showAllModels]);
 
   const recentVisibleKeys = useMemo(
     () => new Set(visible.recent.map((candidate) => candidate.key)),
@@ -774,6 +798,15 @@ function ModelPickerBody({
               <>
                 {renderSection("recent", visible.recent)}
                 {renderSection("configured", configuredForDisplay)}
+                {!filtering && hiddenModelCount > 0 && showGroup("configured") && (
+                  <button
+                    type="button"
+                    className={s.mpClearFilters}
+                    onClick={() => setShowAllModels((value) => !value)}
+                  >
+                    {showAllModels ? "只看精选模型" : `显示全部模型（另有 ${hiddenModelCount} 个）`}
+                  </button>
+                )}
                 {renderSection("moa", visible.moa)}
               </>
             )}
