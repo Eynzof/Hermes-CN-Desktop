@@ -1235,6 +1235,34 @@ function registerDevtoolsShortcut(): void {
   );
 }
 
+let contextMenuGuardBound = false;
+
+/**
+ * Keep WebView2's / WKWebView's native menu (Back, Reload, Inspect, …) out of
+ * the app (#468). Text inputs and selected text keep it, so copy / paste via
+ * right-click still work. Devtools stay reachable through the shortcut above.
+ */
+export function shouldKeepNativeContextMenu(target: EventTarget | null, selection: string): boolean {
+  if (selection.trim()) return true;
+  const element = typeof Element !== "undefined" && target instanceof Element ? target : null;
+  if (!element) return false;
+  return Boolean(
+    element.closest("input, textarea, select, [contenteditable=''], [contenteditable='true'], .xterm"),
+  );
+}
+
+function registerContextMenuGuard(): void {
+  if (contextMenuGuardBound || typeof window === "undefined") return;
+  if (typeof window.addEventListener !== "function") return;
+  contextMenuGuardBound = true;
+  window.addEventListener("contextmenu", (event) => {
+    if (event.defaultPrevented) return;
+    const selection = window.getSelection?.()?.toString() ?? "";
+    if (shouldKeepNativeContextMenu(event.target, selection)) return;
+    event.preventDefault();
+  });
+}
+
 export function shouldWaitForManagedRuntimeConfig(config: {
   apiBaseUrl?: string;
   backendReady?: boolean;
@@ -1364,6 +1392,7 @@ export async function installTauriBridge(): Promise<void> {
   };
 
   registerDevtoolsShortcut();
+  registerContextMenuGuard();
   const { listen } = await import("@tauri-apps/api/event");
   await listen("managed-runtime-changed", () => {
     void tauriBridge.refreshGatewayUrl().catch((error) => {
