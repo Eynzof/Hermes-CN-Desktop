@@ -66,7 +66,7 @@ export function ConfirmDialog({ spec, onResolve }: ConfirmDialogProps) {
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay />
+        <Dialog.Overlay className={s.overlay} />
         <Dialog.Content
             className={s.dialog}
             onOpenAutoFocus={event => {

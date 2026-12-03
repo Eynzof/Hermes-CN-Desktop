@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
 import { useAtom, useAtomValue } from "jotai";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useGateway } from "@/hooks/use-gateway";
@@ -209,7 +210,7 @@ export function PanelComposer() {
       await createAndSendSession(payload, controls, { ...options, defaultModel: contextSelection });
       forgetComposerDraftByKey(newTaskDraftKey);
     } catch (err) {
-      console.error("Failed to create session:", err);
+      if (!(err instanceof ModelSelectionCancelled)) console.error("Failed to create session:", err);
       throw err;
     } finally {
       setSending(false);

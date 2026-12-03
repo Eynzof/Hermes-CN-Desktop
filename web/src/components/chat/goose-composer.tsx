@@ -1275,8 +1275,11 @@ export function GooseComposer({
       setModelOpen(false);
       void sendAfterModelSwitch.current?.();
     } catch (error) {
-      // Declining the model warning keeps the picker open with nothing changed.
-      if (error instanceof ModelSelectionCancelled) return;
+      // Declining the model warning closes the picker with nothing changed.
+      if (error instanceof ModelSelectionCancelled) {
+        setModelOpen(false);
+        return;
+      }
       const message = messageFromError(error);
       setFailedProvider(selection.provider);
       const unknownRoute = /unknown provider|provider.{0,50}not (?:found|configured|recognized)|(?:unable|failed) to resolve.{0,30}provider|找不到.{0,16}(?:服务商|供应商)|未知(?:服务商|供应商)/i.test(message);
