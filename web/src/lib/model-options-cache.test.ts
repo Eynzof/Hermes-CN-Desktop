@@ -61,6 +61,21 @@ describe("model options cache", () => {
     expect(stillCached).toBe(second);
   });
 
+  it.each(["resolve", "reject"])("ignores a stale %s after a login change", async (outcome) => {
+    const signedIn = { providers: [{ slug: "nous", models: ["trial"] }] };
+    const signedOut = { providers: [] };
+    let settle!: () => void;
+    const before = getCachedModelOptions(undefined, () => new Promise((resolve, reject) => {
+      settle = () => outcome === "resolve" ? resolve(signedIn) : reject(new Error("disconnected"));
+    })).catch(() => undefined);
+
+    invalidateModelOptionsCache();
+    await getCachedModelOptions(undefined, async () => signedOut);
+    settle();
+    expect(await before).toBe(signedOut);
+    expect(await getCachedModelOptions(undefined, async () => signedIn)).toBe(signedOut);
+  });
+
   it("isolates entries by connection mode and backend URL", async () => {
     let calls = 0;
     const loader = async () => {

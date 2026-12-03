@@ -32,7 +32,12 @@ interface SettingsSectionProps {
 }
 
 type ProbeStatus = "idle" | "probing" | "reachable" | "unreachable" | "authRequired";
-type ConnectionMessage = { tone: "ok" | "error"; text: string; hint?: string };
+type ConnectionMessage = {
+  tone: "ok" | "error";
+  text: string;
+  hint?: string;
+  remoteLoginUrl?: string;
+};
 
 const PROBE_DEBOUNCE_MS = 500;
 const DEFAULT_LOCAL_URL = "http://127.0.0.1:9119";
@@ -289,7 +294,15 @@ export function ConnectionSection({
         remoteToken: mode === "remote" && !gated ? tokenInput || undefined : undefined,
         remoteAuthMode: mode === "remote" ? (gated ? "oauth" : "token") : undefined,
       });
-      setMessage(withLocalDashboardHint(testResultSummary(result), mode));
+      if (mode === "local" && result.needsOauthLogin) {
+        setMessage({
+          tone: "error",
+          text: "这个本地内核需要登录。0.9.x 请用「远端服务器 Hermes」连接同一地址。1.0 起可在本机模式直接登录。",
+          remoteLoginUrl: trimmedLocalUrl,
+        });
+      } else {
+        setMessage(withLocalDashboardHint(testResultSummary(result), mode));
+      }
     } catch (error) {
       setMessage(withLocalDashboardHint({ tone: "error", text: error instanceof Error ? error.message : String(error) }, mode));
     } finally {
@@ -718,10 +731,25 @@ export function ConnectionSection({
         </Button>
       </div>
 
-      {message && (
+      {message && (!message.remoteLoginUrl || (mode === "local" && message.remoteLoginUrl === trimmedLocalUrl)) && (
         <Alert className={s.connResult} tone={message.tone} size="sm">
           <div>{message.text}</div>
           {message.hint && <div className={s.connResultHint}>{message.hint}</div>}
+          {message.remoteLoginUrl && (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={disabled}
+              onClick={() => {
+                setRemoteUrl(trimmedLocalUrl);
+                setExternalKind("remote");
+                setMode("remote");
+                setMessage(null);
+              }}
+            >
+              改用远程服务器模式
+            </Button>
+          )}
         </Alert>
       )}
     </div>

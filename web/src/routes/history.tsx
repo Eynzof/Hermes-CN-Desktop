@@ -28,6 +28,7 @@ import { useGateway } from "@/hooks/use-gateway";
 import { useSessionBranch } from "@/hooks/use-session-branch";
 import { isSessionRunning } from "@/lib/session-activity";
 import { sessionDisplayTitle } from "@/lib/session-title";
+import { lastActivitySec } from "@/lib/sidebar-session-lists";
 import {
   dayKey,
   dayLabel,
@@ -66,7 +67,6 @@ import {
 } from "@/components/session-actions";
 import { TopBar, TopBarActionButton } from "@/components/top-bar/top-bar";
 import s from "./history.module.css";
-import { lastActivitySec } from "@/lib/sidebar-session-lists";
 
 const PAGE_SIZE = 200;
 const INLINE_SOURCE_LIMIT = 4;
@@ -88,7 +88,6 @@ type ArchiveScope = "active" | "archived";
 function shortId(id: string): string {
   return id.slice(-6);
 }
-
 
 interface SessionStatus {
   kind: "running" | "done" | "failed";

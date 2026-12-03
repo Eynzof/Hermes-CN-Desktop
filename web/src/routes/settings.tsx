@@ -1,6 +1,7 @@
+import { interfaceScaleOptions } from "@/lib/interface-scale";
 import { useSoftwareUpdate } from "@/hooks/use-software-update";
 import { updateStatusLabel } from "@/lib/software-update";
-import { useState, useMemo, useEffect, useRef, useCallback, type CSSProperties } from "react";
+import { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback, type CSSProperties } from "react";
 import { useAtom, useAtomValue } from "jotai";
 import { useNavigate } from "react-router-dom";
 import {
@@ -73,7 +74,7 @@ import {
 import { buildNestedConfigUpdate, mergeConfigUpdate } from "@/lib/config-update";
 import { translateConfigField, translateConfigOption } from "@/lib/config-translations";
 import { gatewayRestartButtonLabel, gatewayRestartTitle } from "@/lib/gateway-restart";
-import type { ComposerSubmitShortcut } from "@/lib/composer-submit-shortcut";
+import { composerModifiedEnterLabel, type ComposerSubmitShortcut } from "@/lib/composer-submit-shortcut";
 import type { ConfigSchemaField, CronJob, DesktopUpdateCheckResult, RuntimeInfo, RuntimeUpdateCheckResult } from "@hermes/protocol";
 import { CopyButton } from "@/components/ui/copy-button";
 import { DiagnosticCopyButton } from "@/components/ui/diagnostic-copy-button";
@@ -141,7 +142,7 @@ export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
         <RadioGroup value={showReasoning ? "on" : "off"} options={[{ value: "off", label: "隐藏" }, { value: "on", label: "显示" }]} onChange={(v) => setShowReasoning(v === "on")} />
       } />
       <Row label="发送快捷键" sub="控制对话输入框的提交方式；未触发发送的 Enter 会保留为换行。" right={
-        <RadioGroup value={composerSubmitShortcut} options={[{ value: "enter", label: "Enter 发送" }, { value: "ctrl-enter", label: "Ctrl+Enter 发送" }]} onChange={(v) => setComposerSubmitShortcut(v as ComposerSubmitShortcut)} />
+        <RadioGroup value={composerSubmitShortcut} options={[{ value: "enter", label: "Enter 发送" }, { value: "ctrl-enter", label: `${composerModifiedEnterLabel()} 发送` }]} onChange={(v) => setComposerSubmitShortcut(v as ComposerSubmitShortcut)} />
       } />
       <Row label="Hermes 名称" sub="显示在对话中助手消息上方的名称，留空恢复为 Hermes。" right={
         <div className={s.assistantProfileControl}>
@@ -304,14 +305,6 @@ export function NotificationSection({ showHeading = true }: SettingsSectionProps
   );
 }
 
-const UI_SCALE_OPTIONS: Array<{ value: ThemeConfig["scale"]; label: string }> = [
-  { value: "sm", label: "90%" },
-  { value: "md", label: "100%" },
-  { value: "lg", label: "110%" },
-  { value: "xl", label: "125%" },
-  { value: "2xl", label: "150%" },
-];
-
 export function ThemeSection({ showHeading = true }: SettingsSectionProps) {
   const { config, update } = useTheme();
   const [conversationFontSize, setConversationFontSize] = useAtom(conversationFontSizeAtom);
@@ -343,7 +336,7 @@ export function ThemeSection({ showHeading = true }: SettingsSectionProps) {
           label="界面缩放"
           sub="整体放大或缩小界面（文字、间距、图标一起缩放），适配高分屏 / 4K 显示器。标准为 100%。"
           right={
-            <RadioGroup value={config.scale} options={UI_SCALE_OPTIONS} onChange={(v) => update({ scale: v as ThemeConfig["scale"] })} />
+            <RadioGroup value={config.scale} options={interfaceScaleOptions} onChange={(v) => update({ scale: v as ThemeConfig["scale"] })} />
           }
         />
         <AppearanceRow
@@ -726,12 +719,24 @@ const CATEGORY_CN: Record<string, string> = {
   logging: "日志记录", discord: "Discord", auxiliary: "辅助",
 };
 
+const CONFIG_SEARCH_PREVIEW_LIMIT = 50;
+
 export function ConfigSection({ showHeading = true }: SettingsSectionProps) {
   const { data: config } = useConfig();
   const { data: schema } = useConfigSchema();
   const saveConfig = useSaveConfig();
   const [activeCategory, setActiveCategory] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
+
+  const [showAllMatches, setShowAllMatches] = useState(false);
+  const fieldListRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (showAllMatches) {
+      const firstNewRow = fieldListRef.current?.children[CONFIG_SEARCH_PREVIEW_LIMIT];
+      firstNewRow?.querySelector<HTMLElement>("button, input, select")?.focus();
+    }
+  }, [showAllMatches]);
 
   const categories = useMemo(() => {
     if (!schema) return [];
@@ -769,6 +774,10 @@ export function ConfigSection({ showHeading = true }: SettingsSectionProps) {
       })
     : Object.entries(schema.fields).filter(([, f]) => f.category === activeCategory);
 
+  const visibleFields = isSearching && !showAllMatches
+    ? displayFields.slice(0, CONFIG_SEARCH_PREVIEW_LIMIT)
+    : displayFields;
+
   return (
     <div>
       {showHeading && <h2 className={s.heading}>配置</h2>}
@@ -778,7 +787,14 @@ export function ConfigSection({ showHeading = true }: SettingsSectionProps) {
       </p>
 
       <div style={{ marginBottom: 12 }}>
-        <Input placeholder="搜索配置项…" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
+        <Input
+          placeholder="搜索配置项…"
+          value={searchQuery}
+          onChange={(e) => {
+            setSearchQuery(e.target.value);
+            setShowAllMatches(false);
+          }}
+        />
       </div>
 
       {!isSearching && (
@@ -803,8 +819,8 @@ export function ConfigSection({ showHeading = true }: SettingsSectionProps) {
         <div className={s.modelsLabel}>搜索结果: {displayFields.length} 项</div>
       )}
 
-      <div style={{ marginTop: 8 }}>
-        {displayFields.map(([key, field]) => (
+      <div ref={fieldListRef} style={{ marginTop: 8 }}>
+        {visibleFields.map(([key, field]) => (
           <ConfigFieldRow
             key={key}
             fieldKey={key}
@@ -818,6 +834,11 @@ export function ConfigSection({ showHeading = true }: SettingsSectionProps) {
           <div className={s.desc}>{isSearching ? `未找到匹配 "${searchQuery}" 的配置项。` : "此分类下暂无配置项。"}</div>
         )}
       </div>
+      {visibleFields.length < displayFields.length && (
+        <Button variant="outline" onClick={() => setShowAllMatches(true)}>
+          显示其余 {displayFields.length - visibleFields.length} 项
+        </Button>
+      )}
     </div>
   );
 }

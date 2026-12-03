@@ -17,10 +17,15 @@ import {
   useSortable,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useActiveProfileName } from "@/hooks/use-profiles";
+import { fetchJSON } from "@/lib/transport";
+import { backendScopeKey } from "@/lib/model-options-cache";
+import { isMissingFromListing, providerListingRoute, recordProviderListing, useProviderListings } from "@/lib/provider-listings";
 import { useConfig, useModelInfo, useSaveConfig } from "@/hooks/use-config";
 import { useDeleteEnv, useEnvVars, useRevealEnv, useSetEnv } from "@/hooks/use-env";
 import { useGateway } from "@/hooks/use-gateway";
-import { providerModelsErrorText, useProviderModels } from "@/hooks/use-provider-models";
+import { codingPlanModelOptions, providerModelsErrorText, useProviderModels } from "@/hooks/use-provider-models";
 import type { ModelInfo, ProviderProbeResult } from "@hermes/protocol";
 import {
   apiModeBadgeLabel,
@@ -29,12 +34,18 @@ import {
   buildCustomProviderDeleteUpdate,
   buildProviderConfigUpdate,
   buildProviderOrderUpdate,
+  desktopRuntimeProvider,
+  needsStepfunPaygRepair,
+  stepfunPaygRepairUpdate,
+  type CurrentEndpoint,
   buildProviderSettingsUpdate,
   chatEndpointPreviewUrl,
   customProviderPresetsFromConfig,
   detectCustomApiModeFromUrl,
   getProviderCredentialPreview,
   getProviderEntry,
+  modelLifecycleNotice,
+  getStoredProviderApiKey,
   parseContextWindowInput,
   providerApiKeyLabels,
   providerHasSavedCredentials,
@@ -67,6 +78,7 @@ import {
 import type { EnvVarInfo } from "@hermes/protocol";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Alert, Button, Field, Input, LoadingState, Select, Textarea } from "@hermes/shared-ui";
+import { NousPortalPanel } from "./settings-nous-portal";
 import { OAuthProvidersSection } from "./settings-oauth-section";
 import { MoaPanel } from "./settings-moa-panel";
 import { useMoaConfig } from "@/hooks/use-moa-config";
@@ -109,7 +121,7 @@ const EMPTY_ENV_VARS: Record<string, EnvVarInfo> = {};
 
 type ModelSettingsTab = "main" | "auxiliary" | "moa";
 type CustomProviderMode = "custom" | "local";
-type CustomProviderApiMode = "chat_completions" | "anthropic_messages";
+type CustomProviderApiMode = "chat_completions" | "anthropic_messages" | "codex_responses";
 
 type AuxiliaryTaskId =
   | "vision"
@@ -584,15 +596,6 @@ function isWritableProviderEnvKey(key: string): boolean {
   return /^[A-Z_][A-Z0-9_]*$/u.test(key);
 }
 
-function getStoredProviderApiKey(config: Record<string, any>, providerId: string): string {
-  const entryKey = getProviderEntry(config, providerId).api_key;
-  if (typeof entryKey === "string" && entryKey.trim()) return entryKey.trim();
-
-  const model = asRecord(config.model);
-  if (String(model.provider || "") !== providerId) return "";
-  const modelKey = model.api_key;
-  return typeof modelKey === "string" ? modelKey.trim() : "";
-}
 
 export function ModelsSection() {
   const {
@@ -621,7 +624,8 @@ export function ModelsSection() {
   const revealEnv = useRevealEnv();
   const { probeProvider, listProviderModels, setRuntimeModel } = useGateway();
   const navigate = useNavigate();
-  const { hash: routeHash } = useLocation();
+  const location = useLocation();
+  const appliedProviderLink = useRef<typeof location | null>(null);
   const { catalog, message: catalogMessage, refresh: refreshCatalog } = useProviderCatalog();
   const resolvedEnvVars = envVars ?? EMPTY_ENV_VARS;
   const [activeModelTab, setActiveModelTab] = useState<ModelSettingsTab>("main");
@@ -732,10 +736,19 @@ export function ModelsSection() {
     return () => window.removeEventListener("keydown", handler);
   }, [showCustomForm, closeCustomForm]);
 
-  const currentProviderId = modelInfo?.provider ||
-    (config?.model && typeof config.model === "object" && !Array.isArray(config.model)
-      ? String((config.model as Record<string, unknown>).provider ?? "")
-      : "");
+  const runtimeProviderId = modelInfo?.provider || String(asRecord(config?.model).provider ?? "");
+  const profile = useActiveProfileName();
+  // /api/config flattens model to its name. This endpoint preserves the actual
+  // selected URL, so a CLI Step Plan with a saved PAYG card is not misidentified.
+  const legacyEndpoint = useQuery({
+    queryKey: ["model-info", profile, "stepfun-endpoint"],
+    queryFn: ({ signal }) => fetchJSON<{ current: CurrentEndpoint }>("/api/providers/custom-endpoints", { signal }),
+    enabled: runtimeProviderId === "stepfun" && Boolean(getProviderEntry(config, "stepfun").base_url),
+  });
+  const repairPayg = runtimeProviderId === "stepfun" && needsStepfunPaygRepair(config, legacyEndpoint.data?.current);
+  const currentProviderId = runtimeProviderId === "custom:stepfun" || repairPayg
+    ? "stepfun"
+    : runtimeProviderId === "stepfun" ? "" : runtimeProviderId;
   const customProviders = useMemo(
     () => customProviderPresetsFromConfig(config, catalog.providers, {
       provider: currentProviderId,
@@ -748,6 +761,16 @@ export function ModelsSection() {
     () => [...catalog.providers, ...customProviders],
     [catalog.providers, customProviders],
   );
+  const portalAccount = oauthProviders?.find(p => p.id === "nous");
+  const primaryProviders = useMemo(() => {
+    if (!portalAccount || allProviders.some(p => p.id === "nous")) return allProviders;
+    const preset: ProviderPreset = {
+      id: "nous", name: portalAccount.name, vendor: "Nous Research", region: "global",
+      apiMode: "chat_completions", transport: "openai_chat", baseUrl: "", apiKeyLabel: "",
+      models: [], defaultModel: "",
+    };
+    return [...allProviders, preset];
+  }, [allProviders, portalAccount]);
   const auxiliaryProviderOptions = useMemo(() => {
     const options = new Map<string, { id: string; name: string; hint: string }>();
     for (const provider of AUXILIARY_PROVIDER_PRESETS) {
@@ -771,8 +794,8 @@ export function ModelsSection() {
     return Array.from(options.values());
   }, [allProviders, auxForm.provider]);
   const selectedProvider = useMemo<ProviderPreset | undefined>(
-    () => resolveSelectedProvider(allProviders, selectedProviderId, currentProviderId),
-    [allProviders, currentProviderId, selectedProviderId],
+    () => resolveSelectedProvider(primaryProviders, selectedProviderId, currentProviderId),
+    [primaryProviders, currentProviderId, selectedProviderId],
   );
   const providerOrderConfig = useMemo(
     () => providerOrderOverride && config
@@ -781,8 +804,8 @@ export function ModelsSection() {
     [config, providerOrderOverride],
   );
   const orderedProviders = useMemo(
-    () => sortProvidersForModelsPage(allProviders, providerOrderConfig),
-    [allProviders, providerOrderConfig],
+    () => sortProvidersForModelsPage(primaryProviders, providerOrderConfig),
+    [primaryProviders, providerOrderConfig],
   );
   const canReorderProviders = providerSearch.trim().length === 0;
   const filteredProviders = useMemo(() => {
@@ -827,9 +850,9 @@ export function ModelsSection() {
     [config],
   );
   const configuredCount = useMemo(
-    () => allProviders.filter((provider) =>
+    () => primaryProviders.filter((provider) => provider.id === "nous" ? portalAccount?.status.logged_in :
       providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)).length,
-    [allProviders, config, resolvedEnvVars],
+    [primaryProviders, portalAccount, config, resolvedEnvVars],
   );
   const currentProviderOAuthLoggedIn = useMemo(
     () => oauthProviders?.some((provider) =>
@@ -852,16 +875,53 @@ export function ModelsSection() {
       .filter((g) => g.entries.length > 0);
   }, [resolvedEnvVars]);
 
+  const codingPlan = selectedProvider?.id === "zai-coding-cn";
+  const discoveryFormId = useId();
+  const [keyRevision, setKeyRevision] = useState(0);
+  const savedProviderModel = selectedProviderEntry.model || selectedProviderEntry.default_model;
+  const savedBaseUrl = String(selectedProviderEntry.base_url || selectedProviderEntry.api || selectedProvider?.baseUrl || "");
+  const usingSavedEndpoint = providerForm.baseUrl.trim().replace(/\/+$/, "") === savedBaseUrl.trim().replace(/\/+$/, "");
+  const revealSavedKey = revealEnv.mutateAsync;
+  const hasPaygEnv = Boolean(resolvedEnvVars.STEP_API_KEY?.is_set);
+  const keyForProviderRequest = useCallback(async (provider: string, key?: string) => {
+    if (key || provider !== "custom:stepfun" || !hasPaygEnv) return key;
+    return (await revealSavedKey("STEP_API_KEY")).value;
+  }, [hasPaygEnv, revealSavedKey]);
   const liveApiKey = providerForm.apiKey.trim() ||
-    (typeof selectedProviderEntry.api_key === "string" ? selectedProviderEntry.api_key : "");
+    (usingSavedEndpoint && !codingPlan && typeof selectedProviderEntry.api_key === "string" ? selectedProviderEntry.api_key : "");
+  const canListCodingModels = /^https:\/\//i.test(providerForm.baseUrl.trim()) &&
+    Boolean(liveApiKey || (usingSavedEndpoint && selectedHasCredentials));
   const supportsModelListing = selectedProvider?.supportsModelListing !== false;
+  const client = useQueryClient();
+  const listings = useProviderListings();
+  const savedRoute = usingSavedEndpoint && !providerForm.apiKey.trim() && selectedProvider && Object.keys(selectedProviderEntry).length
+    ? providerListingRoute(backendScopeKey(), profile, desktopRuntimeProvider(selectedProvider.id), savedBaseUrl)
+    : undefined;
+  const missingFromServer = (id: string) =>
+    Boolean(savedRoute && isMissingFromListing(listings, savedRoute, selectedProviderEntry, id));
   const modelsQuery = useProviderModels(
-    selectedProvider?.id ?? "",
+    desktopRuntimeProvider(selectedProvider?.id ?? ""),
     providerForm.baseUrl,
     liveApiKey || undefined,
-    listProviderModels,
+    async params => {
+      const savedKeyEnv = selectedProviderEntry.key_env || selectedProviderEntry.api_key_env;
+      if (!codingPlan && usingSavedEndpoint && !params.api_key && typeof savedKeyEnv === "string" && savedKeyEnv) {
+        const { value } = await revealEnv.mutateAsync(savedKeyEnv);
+        if (!value) throw new Error("未找到此服务商已保存的 API Key");
+        return listProviderModels({ ...params, api_key: value });
+      }
+      return listProviderModels(usingSavedEndpoint
+        ? { ...params, api_key: await keyForProviderRequest(params.provider, params.api_key) }
+        : params);
+    },
     selectedProvider?.apiMode,
+    codingPlan || providerForm.apiKey.trim() ? `${profile}-${discoveryFormId}-${keyRevision}` : profile,
   );
+  function refreshSelectedModels() {
+    return savedRoute
+      ? recordProviderListing(client, savedRoute, selectedProviderEntry, modelsQuery.fetchFreshIds)
+      : modelsQuery.refetch();
+  }
   const customModelsQuery = useProviderModels(
     "custom-draft",
     customForm.baseUrl,
@@ -870,19 +930,28 @@ export function ModelsSection() {
     customProviderMode === "local" ? "chat_completions" : customForm.apiMode,
   );
   const liveModelIds = supportsModelListing ? modelsQuery.data?.models ?? [] : [];
+  const hasLiveCodingList = codingPlan && canListCodingModels && modelsQuery.isSuccess && !modelsQuery.isFetching;
   const mergedModelOptions = useMemo(() => {
-    const set = new Set<string>();
-    for (const id of liveModelIds) set.add(id);
+    if (codingPlan && selectedProvider) {
+      const savedId = String(savedProviderModel || (currentProviderId === selectedProvider.id ? modelInfo?.model ?? "" : ""));
+      const editedId = providerForm.model === selectedProvider.defaultModel && !savedId ? "" : providerForm.model;
+      return codingPlanModelOptions(
+        selectedProvider.models.map((model) => model.id),
+        hasLiveCodingList ? liveModelIds : undefined, savedId, editedId,
+      );
+    }
+    const set = new Set(liveModelIds);
     if (selectedProvider) for (const m of selectedProvider.models) set.add(m.id);
     if (providerForm.model) set.add(providerForm.model);
     return Array.from(set);
-  }, [liveModelIds, selectedProvider, providerForm.model]);
+  }, [codingPlan, hasLiveCodingList, liveModelIds, selectedProvider, savedProviderModel, currentProviderId, modelInfo?.model, providerForm.model]);
   const customModelOptions = useMemo(() => {
     const set = new Set(customModelsQuery.data?.models ?? []);
     if (customForm.model) set.add(customForm.model);
     return Array.from(set);
   }, [customModelsQuery.data?.models, customForm.model]);
 
+  const lifecycleNotice = selectedProvider && modelLifecycleNotice(selectedProvider.id, providerForm.model);
   const refreshLabel = modelsQuery.isError
       ? "刷新失败 重试"
       : modelsQuery.data
@@ -905,12 +974,10 @@ export function ModelsSection() {
 
   useEffect(() => {
     if (!selectedProvider) return;
-    const model = typeof selectedProviderEntry.model === "string"
-      ? selectedProviderEntry.model
+    const model = typeof savedProviderModel === "string"
+      ? savedProviderModel
       : selectedProvider.defaultModel;
-    const baseUrl = typeof selectedProviderEntry.base_url === "string"
-      ? selectedProviderEntry.base_url
-      : selectedProvider.baseUrl;
+    const baseUrl = String(selectedProviderEntry.base_url || selectedProviderEntry.api || selectedProvider.baseUrl);
     // The context-window override lives in a single top-level config field tied
     // to the *current* model. Only backfill it when this provider's model is the
     // active one; otherwise the field stays empty (it applies on set-current).
@@ -926,7 +993,8 @@ export function ModelsSection() {
   }, [
     selectedProvider,
     selectedProviderEntry.base_url,
-    selectedProviderEntry.model,
+    selectedProviderEntry.api,
+    savedProviderModel,
     config?.model_context_length,
     currentProviderId,
     modelInfo?.model,
@@ -947,8 +1015,7 @@ export function ModelsSection() {
 
   const handleProbe = useCallback(async () => {
     if (!selectedProvider) return;
-    const apiKey = providerForm.apiKey.trim() ||
-      (typeof selectedProviderEntry.api_key === "string" ? selectedProviderEntry.api_key : "");
+    const apiKey = liveApiKey;
     const baseUrl = providerForm.baseUrl.trim() || selectedProvider.baseUrl;
     setProbeState({ providerId: selectedProvider.id, status: "pending" });
     try {
@@ -977,8 +1044,8 @@ export function ModelsSection() {
           : shouldProbeChatCompletions
             ? await probeChatCompletionsProvider({ apiKey, baseUrl, model: probeModel })
             : await probeProvider({
-              provider: selectedProvider.id,
-              api_key: apiKey || undefined,
+              provider: desktopRuntimeProvider(selectedProvider.id),
+              api_key: await keyForProviderRequest(desktopRuntimeProvider(selectedProvider.id), apiKey || undefined),
               base_url: baseUrl || undefined,
               api_mode: selectedProvider.apiMode,
               timeout_ms: 8000,
@@ -995,7 +1062,7 @@ export function ModelsSection() {
         message: error instanceof Error ? error.message : String(error),
       });
     }
-  }, [probeProvider, providerForm.apiKey, providerForm.baseUrl, providerForm.model, selectedProvider, selectedProviderEntry.api_key]);
+  }, [keyForProviderRequest, probeProvider, liveApiKey, providerForm.baseUrl, providerForm.model, selectedProvider]);
 
   const probeForSelected = probeState && selectedProvider && probeState.providerId === selectedProvider.id
     ? probeState
@@ -1030,32 +1097,26 @@ export function ModelsSection() {
   });
 
   useEffect(() => {
-    if (routeHash === "#moa") setActiveModelTab("moa");
-  }, [routeHash]);
+    if (location.hash === "#moa") setActiveModelTab("moa");
+  }, [location.hash]);
 
-  // Deep-link from the picker's "去设置" CTA: /models#provider-<slug> selects
-  // and scrolls to that provider so the user lands on the right key field.
-  // HashRouter keeps the route itself in window.location.hash; use its parsed anchor.
+  // A provider link may arrive before its catalog entry. Once resolved, the
+  // link must not override a newer selection when the user adds a provider.
+  const providerAnchor = location.hash.match(/^#provider-(.+)$/);
+  const linkedProviderId = providerAnchor ? decodeURIComponent(providerAnchor[1]) : "";
+  const providerLinkReady = !!linkedProviderId && primaryProviders.some((p) => p.id === linkedProviderId);
+
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const match = routeHash.match(/^#provider-(.+)$/);
-    if (!match) return;
-    const targetId = decodeURIComponent(match[1]);
-    if (!allProviders.some((p) => p.id === targetId)) return;
-    selectProvider(targetId);
-    // Wait one frame for the list item to mount with the new active state,
-    // then scroll it into view with a soft highlight pulse.
+    if (!providerLinkReady || appliedProviderLink.current === location) return;
     const handle = window.requestAnimationFrame(() => {
-      const el = document.getElementById(`provider-${targetId}`);
-      if (el) {
-        el.scrollIntoView({ behavior: "smooth", block: "center" });
-        el.focus({ preventScroll: true });
-      }
+      appliedProviderLink.current = location;
+      selectProvider(linkedProviderId);
+      const el = document.getElementById(`provider-${linkedProviderId}`);
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      el?.focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(handle);
-    // Revisit the target when navigation changes or the catalog finishes loading.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allProviders.length, routeHash]);
+  }, [linkedProviderId, location, providerLinkReady, selectProvider]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -1204,7 +1265,8 @@ export function ModelsSection() {
     // canonical env var so chat requests actually find credentials. Xiaomi used
     // to be saved as MIMO_API_KEY in the desktop catalog; keep that alias
     // readable and migrate it to XIAOMI_API_KEY when the user saves again.
-    const savedBaseUrl = providerForm.baseUrl.trim() || selectedProvider.baseUrl;
+    const savedProviderModel = selectedProviderEntry.model || selectedProviderEntry.default_model;
+  const savedBaseUrl = providerForm.baseUrl.trim() || selectedProvider.baseUrl;
     const savedModel = providerForm.model.trim() || selectedProvider.defaultModel;
     const providerId = selectedProvider.id;
     const providerName = selectedProvider.name;
@@ -1240,13 +1302,13 @@ export function ModelsSection() {
         // 让「切换模型」/ 新任务的模型设置显示新模型。
         rememberLastUsedModel({
           model: savedModel,
-          provider: providerId,
+          provider: desktopRuntimeProvider(providerId),
           providerName,
         });
         // Live hot-switch 是尽力而为（全局 config.set，不碰运行中的会话）：
         // config.yaml 已持久化，失败也不影响下一次会话用新模型。
         try {
-          await setRuntimeModel(savedModel, providerId);
+          await setRuntimeModel(savedModel, desktopRuntimeProvider(providerId));
         } catch (error) {
           console.warn("保存默认主模型后热切换运行模型失败（默认配置已保存）", error);
         }
@@ -1274,7 +1336,8 @@ export function ModelsSection() {
     if (!config || !selectedProvider) return;
     const pendingStartedAt = performance.now();
     const newApiKey = providerForm.apiKey.trim();
-    const savedBaseUrl = providerForm.baseUrl.trim() || selectedProvider.baseUrl;
+    const savedProviderModel = selectedProviderEntry.model || selectedProviderEntry.default_model;
+  const savedBaseUrl = providerForm.baseUrl.trim() || selectedProvider.baseUrl;
     const savedModel = providerForm.model.trim() || selectedProvider.defaultModel;
     const providerId = selectedProvider.id;
     const providerName = selectedProvider.name;
@@ -1305,7 +1368,7 @@ export function ModelsSection() {
       // last-used model while config.model already points at the new one.
       rememberLastUsedModel({
         model: savedModel,
-        provider: providerId,
+        provider: desktopRuntimeProvider(providerId),
         providerName,
       });
       // Same hot-switch path as the composer model picker: update the live
@@ -1315,7 +1378,7 @@ export function ModelsSection() {
       // not fail the whole action — the default model is already updated and
       // the workbench will pick it up.
       try {
-        await setRuntimeModel(savedModel, providerId);
+        await setRuntimeModel(savedModel, desktopRuntimeProvider(providerId));
       } catch (error) {
         console.warn("设为当前模型后热切换运行模型失败（默认配置已保存）", error);
       }
@@ -1326,6 +1389,27 @@ export function ModelsSection() {
       if (elapsed < PROVIDER_ACTION_LOADING_MIN_MS) {
         await wait(PROVIDER_ACTION_LOADING_MIN_MS - elapsed);
       }
+      setProviderSetCurrentPending(false);
+    }
+  };
+
+  const handleRepairStepfun = async () => {
+    if (!config || !selectedProvider || !repairPayg) return;
+    setProviderSetCurrentPending(true);
+    setProviderSaveError("");
+    try {
+      const [endpoint, latest] = await Promise.all([legacyEndpoint.refetch(), refetchConfig()]);
+      const current = endpoint.data?.current;
+      if (endpoint.isError || latest.isError || !latest.data || !current ||
+          !needsStepfunPaygRepair(latest.data, current)) {
+        throw new Error("当前服务配置已变化，请重新检查。");
+      }
+      await saveConfig.mutateAsync(stepfunPaygRepairUpdate(latest.data));
+      rememberLastUsedModel({ model: current.model, provider: desktopRuntimeProvider("stepfun"), providerName: selectedProvider.name });
+      setSavedFlashFor("stepfun");
+    } catch (error) {
+      setProviderSaveError(error instanceof Error ? error.message : String(error));
+    } finally {
       setProviderSetCurrentPending(false);
     }
   };
@@ -1361,7 +1445,7 @@ export function ModelsSection() {
       region: "cn",
       baseUrl,
       apiMode,
-      transport: apiMode === "anthropic_messages" ? "anthropic_messages" : "openai_chat",
+      transport: apiMode === "chat_completions" ? "openai_chat" : apiMode,
       apiKeyLabel: "API Key",
       defaultModel: model,
       models: [{ id: model, supportsTools: true }],
@@ -1645,7 +1729,7 @@ export function ModelsSection() {
                   type="button"
                   className={`${s.presetCard} ${s.presetCardAdd}`}
                   onClick={() => openCustomProviderForm("custom")}
-                  title="添加自定义服务商（OpenAI 兼容 / Anthropic Claude Code 中转）"
+                  title="添加自定义服务商（OpenAI 兼容 / Responses / Anthropic Claude Code 中转）"
                 >
                   <span className={s.presetCardAddIcon} aria-hidden>＋</span>
                   <span className={s.presetCardName}>自定义配置</span>
@@ -1674,7 +1758,7 @@ export function ModelsSection() {
                           key={provider.id}
                           provider={provider}
                           active={selectedProvider?.id === provider.id}
-                          configured={providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)}
+                          configured={provider.id === "nous" ? Boolean(portalAccount?.status.logged_in) : providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)}
                           current={currentProviderId === provider.id}
                           canReorder={canReorderProviders}
                           onSelect={selectProvider}
@@ -1713,6 +1797,8 @@ export function ModelsSection() {
               <div className={s.providerPresetPanel} data-loading={providerPanelLoading}>
                 {providerPanelLoading ? (
                   <ProviderPanelLoading providerName={selectedProvider.name} />
+                ) : selectedProvider.id === "nous" && portalAccount ? (
+                  <NousPortalPanel account={portalAccount} currentModel={currentProviderId === "nous" ? modelInfo?.model : undefined} />
                 ) : (
                   <>
                     <div className={s.providerPresetHeader}>
@@ -1762,6 +1848,14 @@ export function ModelsSection() {
                       </div>
                     </div>
 
+                    {selectedProvider.id === "stepfun" && repairPayg && (
+                      <Button type="button" variant="outline" loading={providerSetCurrentPending}
+                        disabled={providerSavePending || providerSetCurrentPending || providerDeletePending}
+                        onClick={() => void handleRepairStepfun()}>
+                        修复阶跃星辰按量计费路由
+                      </Button>
+                    )}
+
                     {providerSaveError && (
                       <div className={s.modelPickerError} style={{ marginTop: 8 }}>
                         操作失败：{providerSaveError}
@@ -1782,7 +1876,10 @@ export function ModelsSection() {
                                 ? "本地服务一般可留空"
                                 : "粘贴 API Key"
                           }
-                          onChange={(event) => setProviderForm((prev) => ({ ...prev, apiKey: event.target.value }))}
+                          onChange={(event) => {
+                            setProviderForm((prev) => ({ ...prev, apiKey: event.target.value }));
+                            setKeyRevision((revision) => revision + 1);
+                          }}
                         />
                       </Field>
                       <Field label="Base URL" className={s.fieldRow}>
@@ -1806,13 +1903,17 @@ export function ModelsSection() {
                             value={providerForm.model}
                             onChange={(next) => setProviderForm((prev) => ({ ...prev, model: next }))}
                             options={mergedModelOptions}
+                            missingFromServer={missingFromServer}
+                            onOpen={codingPlan && canListCodingModels && !(savedRoute && listings[savedRoute])
+                              ? () => { void modelsQuery.refetch(); } : undefined}
                           />
                           {supportsModelListing ? (
                             <Button
                               type="button"
                               variant="outline"
                               loading={modelsQuery.isFetching}
-                              onClick={() => modelsQuery.refetch()}
+                              disabled={codingPlan && !canListCodingModels}
+                              onClick={refreshSelectedModels}
                               title={`从 ${providerForm.baseUrl}/models 拉取`}
                             >
                               {refreshLabel}
@@ -1820,6 +1921,13 @@ export function ModelsSection() {
                           ) : null}
                         </div>
                       </div>
+                      {codingPlan && !hasLiveCodingList && !modelsQuery.isFetching && (
+                        <div className={s.modelPickerHint}>当前显示预设模型，可能未包含最新型号。</div>
+                      )}
+                      {hasLiveCodingList && liveModelIds.length === 0 && (
+                        <div className={s.modelPickerHint}>服务商返回了空模型列表，也可以手动输入模型 ID。</div>
+                      )}
+                      {lifecycleNotice && <div className={s.modelPickerHint}>{lifecycleNotice}</div>}
                       {!supportsModelListing && (
                         <div className={s.modelPickerHint}>此服务商不提供 /models 端点，使用预设模型或手动输入即可</div>
                       )}
@@ -1921,7 +2029,7 @@ export function ModelsSection() {
                         loading={probeForSelected?.status === "pending"}
                         disabled={
                           providerDeletePending ||
-                          (!selectedHasCredentials && !providerForm.apiKey.trim() && !selectedProviderCanOmitApiKey)
+                          (codingPlan ? !canListCodingModels : !selectedHasCredentials && !providerForm.apiKey.trim() && !selectedProviderCanOmitApiKey)
                         }
                         onClick={() => void handleProbe()}
                         title={
@@ -1944,7 +2052,7 @@ export function ModelsSection() {
             )}
           </div>
 
-          <OAuthProvidersSection />
+          <OAuthProvidersSection excludeProvider={selectedProvider?.id === "nous" && portalAccount ? "nous" : undefined} />
 
           <div className={s.advancedEnvBlock}>
             <button className={s.providerCardHeader} onClick={() => setShowEnvAdvanced((prev) => !prev)}>
@@ -2095,6 +2203,15 @@ export function ModelsSection() {
                       onClick={() => setCustomForm((p) => ({ ...p, apiMode: "anthropic_messages", apiModeTouched: true }))}
                     >
                       Anthropic (Claude Code)
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={customForm.apiMode === "codex_responses"}
+                      data-active={customForm.apiMode === "codex_responses"}
+                      onClick={() => setCustomForm((p) => ({ ...p, apiMode: "codex_responses", apiModeTouched: true }))}
+                    >
+                      OpenAI Responses
                     </button>
                   </div>
                 </Field>
@@ -2260,7 +2377,7 @@ function SortableProviderPresetCard({
     `${provider.name} · ${provider.vendor}`,
     provider.isCustom ? provider.vendor : "",
     apiModeDisplayName(provider.apiMode),
-    configured ? "已保存密钥" : "未设置密钥",
+    provider.id === "nous" ? (configured ? "已登录" : "未登录") : (configured ? "已保存密钥" : "未设置密钥"),
     canReorder ? "拖拽可排序" : "清空搜索后可拖拽排序",
   ].filter(Boolean).join(" · ");
 
@@ -2290,7 +2407,7 @@ function SortableProviderPresetCard({
         )}
         {current
           ? <span className={s.presetCardCurrent}>当前</span>
-          : configured && <span className={s.presetCardDot} aria-label="已保存密钥" />}
+          : configured && <span className={s.presetCardDot} aria-label={provider.id === "nous" ? "已登录" : "已保存密钥"} />}
       </span>
       {badge && (
         <span className={s.presetCardBadge} data-badge={badge} aria-hidden>

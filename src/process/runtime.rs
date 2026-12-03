@@ -4,6 +4,8 @@
 // Handles finding bundled runtimes, checking for updates, downloading,
 // verifying signatures, extracting, smoke-testing, and installing.
 
+pub(crate) mod smoke_output;
+
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -617,6 +619,122 @@ fn write_json_file<T: Serialize>(path: &Path, data: &T) -> Result<(), String> {
     }
     let json = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
     fs::write(path, format!("{}\n", json)).map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+const CLI_ENTRYPOINTS: &[&str] = &["hermes.cmd", "hermes.bat"];
+#[cfg(not(windows))]
+const CLI_ENTRYPOINTS: &[&str] = &["hermes"];
+
+fn cli_script(executable: &Path) -> String {
+    #[cfg(windows)]
+    {
+        let path = executable.to_string_lossy().replace('%', "%%");
+        format!("@echo off\r\n\"{path}\" %*\r\n")
+    }
+    #[cfg(not(windows))]
+    {
+        let path = executable.to_string_lossy().replace('\'', "'\\''");
+        format!("#!/bin/sh\nexec '{path}' \"$@\"\n")
+    }
+}
+
+fn entrypoint_status(path: &Path, expected: &[u8]) -> &'static str {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return "missing",
+        Err(_) => return "unreadable",
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if file
+            .metadata()
+            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0o111)
+        {
+            return "outdated";
+        }
+    }
+    let mut content = Vec::new();
+    match file
+        .take(expected.len() as u64 + 1)
+        .read_to_end(&mut content)
+    {
+        Err(_) => "unreadable",
+        Ok(_) if content == expected => "current",
+        Ok(_) => "outdated",
+    }
+}
+
+pub(crate) fn cli_entrypoint_status(
+    dir: &Path,
+    executable: &Path,
+) -> std::collections::BTreeMap<&'static str, &'static str> {
+    let script = cli_script(executable);
+    CLI_ENTRYPOINTS
+        .iter()
+        .map(|&name| (name, entrypoint_status(&dir.join(name), script.as_bytes())))
+        .collect()
+}
+
+fn ensure_hermes_shim(dir: &Path, executable: &Path) -> Result<(), String> {
+    use std::io::Write;
+    fs::create_dir_all(dir).map_err(|e| format!("无法创建 Hermes 命令目录：{e}"))?;
+    let script = cli_script(executable);
+    let mut errors = Vec::new();
+    for &name in CLI_ENTRYPOINTS {
+        let path = dir.join(name);
+        if entrypoint_status(&path, script.as_bytes()) == "current" {
+            continue;
+        }
+        let replace = || -> std::io::Result<()> {
+            let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+            tmp.write_all(script.as_bytes())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                tmp.as_file()
+                    .set_permissions(fs::Permissions::from_mode(0o755))?;
+            }
+            tmp.persist(&path)?;
+            Ok(())
+        };
+        if let Err(error) = replace() {
+            errors.push(format!("无法更新 {name}：{error}"));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("；"))
+    }
+}
+
+// Terminal creation and dashboard startup may overlap a runtime activation.
+// Read the active record and refresh its entrypoints in the same critical section.
+static CLI_REFRESH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn refresh_managed_cli(record: &RuntimeInstallRecord) -> Result<(), String> {
+    let dir = runtime_root().join("desktop-bin");
+    let result = ensure_hermes_shim(&dir, Path::new(&record.executable_path));
+    if let Err(error) = &result {
+        log::warn!("Hermes CLI may still point to the previous runtime: {error}");
+    }
+    result
+}
+
+pub(crate) fn current_runtime_with_cli() -> Option<(RuntimeInstallRecord, Result<(), String>)> {
+    let _guard = CLI_REFRESH.lock().unwrap_or_else(|e| e.into_inner());
+    let record = read_current_record()?;
+    let cli = refresh_managed_cli(&record);
+    Some((record, cli))
+}
+
+fn publish_current_record(record: &RuntimeInstallRecord) -> Result<(), String> {
+    let _guard = CLI_REFRESH.lock().unwrap_or_else(|e| e.into_inner());
+    write_json_file(&current_record_path(), record)?;
+    let _ = refresh_managed_cli(record);
+    Ok(())
 }
 
 fn find_executable_in(dir: &Path, max_depth: u32) -> Option<PathBuf> {
@@ -1811,6 +1929,7 @@ async fn wait_for_smoke_child(
 }
 
 async fn smoke_check_runtime(executable_path: &Path) -> Result<(), String> {
+    smoke_output::clear_last_failure();
     let workdir = executable_path.parent().unwrap_or_else(|| Path::new("."));
     let executable_display = executable_path.display().to_string();
     let workdir_display = workdir.display().to_string();
@@ -1828,8 +1947,8 @@ async fn smoke_check_runtime(executable_path: &Path) -> Result<(), String> {
             .args(["dashboard", "--help"])
             .env("HERMES_DISABLE_LAZY_INSTALLS", "1")
             .env("HERMES_DASHBOARD_PREWARM_AGENT", "0")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
         {
             Ok(child) => break child,
@@ -1838,8 +1957,13 @@ async fn smoke_check_runtime(executable_path: &Path) -> Result<(), String> {
                 tokio::time::sleep(Duration::from_millis(50 * u64::from(attempt))).await;
             }
             Err(e) => {
+                let hint = if cfg!(windows) {
+                    windows_smoke_policy_hint(e.raw_os_error())
+                } else {
+                    ""
+                };
                 return Err(format!(
-                    "Smoke check spawn failed for {} (exists={}, file_size={}, cwd={}, workdir={}): {}",
+                    "{hint}Smoke check spawn failed for {} (exists={}, file_size={}, cwd={}, workdir={}): {}",
                     executable_display,
                     executable_path.is_file(),
                     size,
@@ -1851,7 +1975,14 @@ async fn smoke_check_runtime(executable_path: &Path) -> Result<(), String> {
         }
     };
 
-    wait_for_smoke_child(child, smoke_timeout()).await
+    smoke_output::wait(child, smoke_timeout()).await
+}
+
+fn windows_smoke_policy_hint(code: Option<i32>) -> &'static str {
+    match code {
+        Some(786 | 1260) => "Windows 软件限制策略已阻止内置内核运行。请将以下文件路径和错误码交给管理员，核对 SRP 或 AppLocker 规则，并按需批准该内核。\n",
+        _ => "",
+    }
 }
 
 /// True when the spawn error is ETXTBSY ("Text file busy"), which can briefly
@@ -2053,7 +2184,14 @@ async fn install_runtime_zip(
     );
 
     let _ = write_json_file(&target.join(MANIFEST_FILE), &resolved);
-    let _ = write_json_file(&current_record_path(), &installed);
+    if let Err(error) = publish_current_record(&installed) {
+        return RuntimeInstallUpdateResult {
+            ok: false,
+            installed: None,
+            previous,
+            error: Some(error),
+        };
+    }
 
     RuntimeInstallUpdateResult {
         ok: true,
@@ -2181,7 +2319,14 @@ async fn install_runtime_tree(
     );
 
     let _ = write_json_file(&target.join(MANIFEST_FILE), &resolved);
-    let _ = write_json_file(&current_record_path(), &installed);
+    if let Err(error) = publish_current_record(&installed) {
+        return RuntimeInstallUpdateResult {
+            ok: false,
+            installed: None,
+            previous,
+            error: Some(error),
+        };
+    }
 
     RuntimeInstallUpdateResult {
         ok: true,
@@ -2593,7 +2738,14 @@ pub fn rollback_runtime() -> RuntimeInstallUpdateResult {
         previous_runtime_version: Some(current.runtime_version.clone()),
     };
 
-    let _ = write_json_file(&current_record_path(), &installed);
+    if let Err(error) = publish_current_record(&installed) {
+        return RuntimeInstallUpdateResult {
+            ok: false,
+            installed: None,
+            previous: Some(current),
+            error: Some(error),
+        };
+    }
 
     RuntimeInstallUpdateResult {
         ok: true,
@@ -3013,6 +3165,16 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
+    fn windows_policy_spawn_errors_have_administrator_guidance() {
+        for code in [786, 1260] {
+            assert!(windows_smoke_policy_hint(Some(code)).contains("管理员"));
+        }
+        for code in [None, Some(5), Some(2)] {
+            assert!(windows_smoke_policy_hint(code).is_empty());
+        }
+    }
+
+    #[test]
     fn gateway_token_locks_share_the_source_cli_directory() {
         let home = PathBuf::from("test-home");
         assert_eq!(resolve_gateway_lock_dir(None, None, Some(home.clone())),
@@ -3206,6 +3368,44 @@ mod tests {
             artifact_sha256: None,
             previous_runtime_version: None,
         }
+    }
+
+    #[test]
+    fn cli_entrypoints_follow_the_selected_runtime() {
+        let dir = TempDir::new().unwrap();
+        let old = dir.path().join("old runtime");
+        let new = dir.path().join("new runtime");
+        let status = |executable: &Path| cli_entrypoint_status(dir.path(), executable);
+
+        assert!(status(&old).values().all(|value| *value == "missing"));
+        ensure_hermes_shim(dir.path(), &old).unwrap();
+        assert!(status(&old).values().all(|value| *value == "current"));
+        assert!(status(&new).values().all(|value| *value == "outdated"));
+
+        ensure_hermes_shim(dir.path(), &new).unwrap();
+        assert!(status(&new).values().all(|value| *value == "current"));
+        assert!(status(&old).values().all(|value| *value == "outdated"));
+    }
+
+    #[test]
+    #[serial]
+    fn shim_failure_does_not_report_failed_activation_after_record_is_published() {
+        let root = TempDir::new().unwrap();
+        let previous = std::env::var_os("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", root.path());
+        // A file occupies the directory name, reproducing a blocked shim write.
+        fs::write(root.path().join("desktop-bin"), b"locked").unwrap();
+        let record = fixture_install_record("0.21.0", 19);
+        let result = publish_current_record(&record);
+        let published = fs::read_to_string(current_record_path()).unwrap();
+        if let Some(value) = previous {
+            std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", value);
+        } else {
+            std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        }
+        assert!(result.is_ok());
+        let published: RuntimeInstallRecord = serde_json::from_str(&published).unwrap();
+        assert_eq!(published.runtime_version, record.runtime_version);
     }
 
     #[test]

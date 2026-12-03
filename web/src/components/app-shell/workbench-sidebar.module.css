@@ -193,11 +193,20 @@
   align-items: center;
   justify-content: space-between;
   padding: 12px 16px 8px 16px;
-  font-family: var(--h-font-mono);
+  font-family: var(--h-font-ui);
   font-size: 9.5px;
   color: var(--h-text-3);
   letter-spacing: 0.18em;
   text-transform: uppercase;
+}
+
+.workbenchHeading {
+  composes: label;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--h-text-2);
+  letter-spacing: normal;
 }
 
 .labelNum {
@@ -390,5 +399,5 @@
   padding: 8px 16px;
   font-size: 11px;
   color: var(--h-text-3);
-  font-family: var(--h-font-mono);
+  font-family: var(--h-font-ui);
 }

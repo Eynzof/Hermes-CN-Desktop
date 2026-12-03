@@ -179,7 +179,7 @@
   padding: 0 12px;
   gap: 8px;
   color: var(--h-topbar-control-color);
-  font-family: var(--h-font-mono);
+  font-family: var(--h-font-ui);
   font-size: 11px;
   cursor: pointer;
   -webkit-app-region: no-drag;

@@ -274,21 +274,6 @@ export const telemetryEnabledAtom = atom(
   },
 );
 
-// Task-detail right rail (issue #233): rich preview panel visibility. Persisted
-// so the user's last choice survives reload; ⌘B toggles it. The active tab
-// lives in the `?panel=` query, not here (see lib/preview-rail.ts).
-const RIGHT_RAIL_VISIBLE_KEY = "hermes.right-rail-visible";
-const rightRailVisibleBaseAtom = persistedUiBaseAtom<boolean>(
-  () => readUiValue<unknown>(RIGHT_RAIL_VISIBLE_KEY, false) === true,
-);
-export const rightRailVisibleAtom = atom(
-  (get) => get(rightRailVisibleBaseAtom),
-  (_get, set, next: boolean) => {
-    set(rightRailVisibleBaseAtom, next === true);
-    writeUiValue(RIGHT_RAIL_VISIBLE_KEY, next === true);
-  },
-);
-
 const COMPOSER_SUBMIT_SHORTCUT_KEY = "hermes.composer-submit-shortcut";
 
 function normalizeComposerSubmitShortcut(value: unknown): ComposerSubmitShortcut {
@@ -421,15 +406,6 @@ export function hydratePersistedUiAtoms(store: ReturnType<typeof import("jotai/v
     const enabled = telemetry !== false;
     if (store.get(telemetryEnabledBaseAtom) !== enabled) {
       store.set(telemetryEnabledBaseAtom as any, enabled);
-    }
-  }
-
-  // 8. Right rail visible
-  const rightRail = readUiValue<unknown>(RIGHT_RAIL_VISIBLE_KEY, undefined);
-  if (rightRail !== undefined) {
-    const visible = rightRail === true;
-    if (store.get(rightRailVisibleBaseAtom) !== visible) {
-      store.set(rightRailVisibleBaseAtom as any, visible);
     }
   }
 

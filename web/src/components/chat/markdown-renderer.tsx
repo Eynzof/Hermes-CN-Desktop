@@ -52,8 +52,12 @@ interface LazyMermaidInstance {
 // triggers the dynamic import at that moment (the diagram then appears after a
 // short load — streamdown shows a "Loading diagram…" skeleton meanwhile).
 const lazyMermaidPlugin: DiagramPlugin = (() => {
-  let loading: Promise<typeof import("@streamdown/mermaid")> | null = null;
-  const load = () => (loading ??= import("@streamdown/mermaid"));
+  let loading: Promise<DiagramPlugin> | null = null;
+  const load = () => (loading ??= import("@streamdown/mermaid").then(({ createMermaidPlugin }) => {
+    // Mermaid measures labels and writes the font into its SVG, including exported copies.
+    const fontFamily = getComputedStyle(document.documentElement).getPropertyValue("--h-font-ui").trim();
+    return createMermaidPlugin({ config: { fontFamily } });
+  }));
   return {
     name: "mermaid",
     type: "diagram",
@@ -61,15 +65,15 @@ const lazyMermaidPlugin: DiagramPlugin = (() => {
     getMermaid(config?: MermaidConfig) {
       let real: LazyMermaidInstance | null = null;
       const ensure = async () => {
-        const mod = await load();
-        real = mod.mermaid.getMermaid(config);
+        const plugin = await load();
+        real = plugin.getMermaid(config);
         return real;
       };
       void ensure();
       return {
         initialize(cfg?: MermaidConfig) {
-          void load().then((mod) => {
-            const inst = mod.mermaid.getMermaid(cfg);
+          void load().then((plugin) => {
+            const inst = plugin.getMermaid(cfg);
             if (cfg) inst.initialize(cfg);
           });
         },
@@ -104,7 +108,7 @@ const streamdownTranslations: ComponentProps<typeof Streamdown>["translations"] 
   copyCode: "复制代码",
 };
 
-const MARKDOWN_IMAGE_DEST_RE = /!\[([^\]\n]*)\]\(\s*([^<\n)]*?\.(?:apng|avif|bmp|gif|heic|heif|jpe?g|png|tiff?|webp)(?:[?#][^\n)]*)?)\s*\)/gi;
+const MARKDOWN_IMAGE_DEST_RE = /!\[([^\]\n]*)\]\(\s*(?:<([A-Za-z]:[\\/][^<>\n]+)>|([^<\n)]*?\.(?:apng|avif|bmp|gif|heic|heif|jpe?g|png|tiff?|webp)(?:[?#][^\n)]*)?))\s*\)/gi;
 
 const markdownSanitizeSchema: SanitizeSchema = {
   ...defaultSchema,
@@ -254,12 +258,12 @@ function toMarkdownSafeImageDestination(url: string): string {
 }
 
 function normalizeMarkdownImageDestinations(text: string): string {
-  return text.replace(MARKDOWN_IMAGE_DEST_RE, (match, alt: string, rawUrl: string) => {
-    const url = rawUrl.trim();
+  return text.replace(MARKDOWN_IMAGE_DEST_RE, (match, alt: string, bracketedDrive: string | undefined, rawUrl: string) => {
+    const url = (bracketedDrive ?? rawUrl).trim();
     if (!isImageReference(url)) return match;
     const normalized = toMarkdownSafeImageDestination(url);
     if (normalized !== url) {
-      return /\s/.test(normalized) ? `![${alt}](<${normalized}>)` : `![${alt}](${normalized})`;
+      return bracketedDrive || /\s/.test(normalized) ? `![${alt}](<${normalized}>)` : `![${alt}](${normalized})`;
     }
     if (/\s/.test(url)) return `![${alt}](<${url}>)`;
     return match;

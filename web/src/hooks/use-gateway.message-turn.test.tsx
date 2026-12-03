@@ -12,13 +12,12 @@ import { applyGatewayEventAtom, chatRuntimeBySessionAtom, markSessionInterrupted
 import { STOP_WAIT_MS, stoppingTurnsAtom } from "@/stores/stopping-turn";
 import { useGateway } from "./use-gateway";
 
-const request = vi.hoisted(() => vi.fn().mockResolvedValue({}));
-
+const gatewayRequest = vi.hoisted(() => vi.fn().mockResolvedValue({}));
 vi.mock("@/lib/gateway-client", () => ({
   getGatewayClient: () => ({
     state: "idle", enableAutoReconnect: vi.fn(), disableAutoReconnect: vi.fn(),
     onState: () => () => {}, onAny: () => () => {}, on: () => () => {},
-    request,
+    request: gatewayRequest,
   }),
 }));
 
@@ -55,6 +54,19 @@ function setup() {
 }
 
 describe("submitted prompt history boundary", () => {
+  it("会话繁忙时只提交一次，不发出自动中断请求", async () => {
+    const { result } = setup();
+    gatewayRequest.mockClear();
+    gatewayRequest.mockImplementationOnce(async () => { throw Error("session busy"); });
+    let failure: unknown;
+    await act(async () => {
+      try { await result.current.sendPrompt(gatewayId, "第二条消息"); }
+      catch (error) { failure = error; }
+    });
+    expect(gatewayRequest.mock.calls.map(([method]) => method)).toEqual(["prompt.submit"]);
+    expect(failure).toBeInstanceOf(Error);
+  });
+
   it("keeps an identical old turn intact until the resumed session's new turn is persisted", () => {
     const { result, messages, old, complete } = setup();
     act(() => { result.current.beginPrompt(gatewayId, "Same question", 200_000); complete(); });
@@ -116,23 +128,47 @@ describe("submitted prompt history boundary", () => {
   });
 });
 
+describe("会话切换模型后发送首条消息", () => {
+  it("收到切换确认即可继续，界面仍可刷新", async () => {
+    const { result, queryClient } = setup();
+    let release!: () => void;
+    const slowView = new Promise<void>(resolve => { release = resolve; });
+    const refresh = vi.spyOn(queryClient, "invalidateQueries").mockReturnValue(slowView);
+    try {
+      await result.current.setSessionModel(gatewayId, "trial/maple", "nous");
+      expect(refresh.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([["sessions"], ["session"], ["model-info"]]);
+    } finally {
+      release();
+      refresh.mockRestore();
+    }
+  });
+
+  it("模型切换失败时向调用方返回错误", async () => {
+    const { result, queryClient } = setup();
+    const refresh = vi.spyOn(queryClient, "invalidateQueries");
+    gatewayRequest.mockRejectedValueOnce(new Error("model rejected"));
+    await expect(result.current.setSessionModel(gatewayId, "trial/maple", "nous")).rejects.toThrow("model rejected");
+    expect(refresh).not.toHaveBeenCalled();
+  });
+});
+
 describe("停止后发送", () => {
   it.each(["message.complete", "error"] as const)("等待同一会话的 %s 后只发一次排队请求", async (type) => {
     const { result, store } = setup();
     await act(async () => { await result.current.interruptSession(gatewayId); });
-    request.mockClear();
+    gatewayRequest.mockClear();
     let sending!: Promise<void>;
     act(() => { sending = result.current.sendPrompt(gatewayId, "下一条"); });
     act(() => { store.set(applyGatewayEventAtom, { type, session_id: "other", payload: {} }); });
-    expect(request).not.toHaveBeenCalled();
+    expect(gatewayRequest).not.toHaveBeenCalled();
     await act(async () => {
       store.set(applyGatewayEventAtom, { type, session_id: gatewayId, payload: {} });
       await sending;
     });
-    expect(request.mock.calls.filter(([method]) => method === "prompt.submit")).toEqual([
-      ["prompt.submit", { session_id: gatewayId, text: "下一条", queued: true }],
+    expect(gatewayRequest.mock.calls.filter(([method]) => method === "prompt.submit")).toEqual([
+      ["prompt.submit", { session_id: gatewayId, text: "下一条", queued: true }, undefined],
     ]);
-    expect(request.mock.calls.some(([method]) => method === "session.steer")).toBe(false);
+    expect(gatewayRequest.mock.calls.some(([method]) => method === "session.steer")).toBe(false);
     expect(store.get(stoppingTurnsAtom)[gatewayId]).toBeUndefined();
   });
 
@@ -146,7 +182,7 @@ describe("停止后发送", () => {
         await vi.advanceTimersByTimeAsync(STOP_WAIT_MS);
         await sending;
       });
-      expect(request).toHaveBeenCalledWith("prompt.submit", { session_id: gatewayId, text: "超时后排队", queued: true });
+      expect(gatewayRequest).toHaveBeenCalledWith("prompt.submit", { session_id: gatewayId, text: "超时后排队", queued: true }, undefined);
       act(() => { store.set(applyGatewayEventAtom, { type: "message.start", session_id: gatewayId, payload: {} }); });
       expect(store.get(stoppingTurnsAtom)[gatewayId]).toBeUndefined();
     } finally {
@@ -173,7 +209,7 @@ describe("会话切换模型后发送首条消息", () => {
   it("模型切换失败时向调用方返回错误", async () => {
     const { result, queryClient } = setup();
     const refresh = vi.spyOn(queryClient, "invalidateQueries");
-    request.mockRejectedValueOnce(new Error("model rejected"));
+    gatewayRequest.mockRejectedValueOnce(new Error("model rejected"));
     await expect(result.current.setSessionModel(gatewayId, "trial/maple", "nous")).rejects.toThrow("model rejected");
     expect(refresh).not.toHaveBeenCalled();
   });

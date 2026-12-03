@@ -25,7 +25,7 @@ import {
 } from "@hermes/protocol";
 import { messagesResponseToHermesUIMessages } from "@/components/chat/message-adapter";
 import { CN_BACKEND_PROVIDER_SLUGS } from "@/lib/cn-provider-slugs";
-import { getGatewayClient } from "@/lib/gateway-client";
+import { getGatewayClient, type GatewayDispatchObserver } from "@/lib/gateway-client";
 import {
   isDefinitiveMissingSessionError,
   reattachAfterReconnect,
@@ -60,7 +60,6 @@ import {
   markStreamsReconnectingAtom,
   resetChatSessionAtom,
   restorePendingClarificationAtom,
-  resetStreamStateAtom,
   setSessionErrorAtom,
   startPromptAtom,
   terminateAllStreamsAtom,
@@ -267,10 +266,6 @@ function errorMessage(error: unknown): string {
   return humanizeGatewayError(error);
 }
 
-function isSessionBusyError(error: unknown): boolean {
-  return error instanceof Error && error.message.toLowerCase().includes("session busy");
-}
-
 function errorMessageFromUnknown(error: unknown): string {
   return humanizeGatewayError(error);
 }
@@ -325,7 +320,6 @@ export function useGateway() {
   const ensureChatSession = useSetAtom(ensureChatSessionAtom);
   const resetChatSession = useSetAtom(resetChatSessionAtom);
   const restorePendingClarification = useSetAtom(restorePendingClarificationAtom);
-  const resetStreamState = useSetAtom(resetStreamStateAtom);
   const markSessionInterrupted = useSetAtom(markSessionInterruptedAtom);
   const startPromptInStore = useSetAtom(startPromptAtom);
   const activeProfile = useAtomValue(activeProfileAtom);
@@ -348,7 +342,11 @@ export function useGateway() {
     if (gatewayEventChangesSessionList(event)) {
       void invalidateSessionListQueries(queryClient);
     }
-  }, [applyGatewayEvent, queryClient]);
+    if (event.type === "message.complete") {
+      // The kernel posts completion before its usage writer has necessarily flushed.
+      setTimeout(() => void queryClient.invalidateQueries({ queryKey: ["analytics", activeProfile] }), 500);
+    }
+  }, [activeProfile, applyGatewayEvent, queryClient]);
 
   const activeRuntime = gwSessionId ? runtimeBySession[gwSessionId] : undefined;
   const streamStatus = activeRuntime?.streamStatus ?? "idle";
@@ -437,17 +435,17 @@ export function useGateway() {
   }, [ensureSubscribed, gwSessionId, queryClient, setGwSessionId]);
 
   const beginPrompt = useCallback(
-    (sessionId: string, text: string, now?: number, images?: ImageEntry[]) => {
+    (sessionId: string, text: string, now?: number, images?: ImageEntry[], retry?: boolean) => {
       ensureSubscribed();
       ensureChatSession(sessionId);
-      startPrompt({ sessionId, text, now, images });
+      startPrompt({ sessionId, text, now, images, retry });
     },
     [ensureChatSession, ensureSubscribed, startPrompt],
   );
 
   const failPrompt = useCallback(
-    (sessionId: string, error: unknown) => {
-      setSessionError({ sessionId, message: errorMessageFromUnknown(error) });
+    (sessionId: string, error: unknown, since?: number) => {
+      setSessionError({ sessionId, message: errorMessageFromUnknown(error), since });
     },
     [setSessionError],
   );
@@ -486,6 +484,7 @@ export function useGateway() {
         displayImages?: ImageEntry[];
         skipOptimisticStart?: boolean;
         afterStop?: boolean;
+        dispatch?: GatewayDispatchObserver;
       },
     ) => {
       ensureSubscribed();
@@ -511,32 +510,18 @@ export function useGateway() {
           ...(options?.images?.length ? { images: options.images } : {}),
         });
 
-        try {
-          await getGatewayClient().request("prompt.submit", params);
-        } catch (err) {
-          if (!params.queued && isSessionBusyError(err)) {
-            await getGatewayClient().request(
-              "session.interrupt",
-              { session_id: sessionId },
-              { timeoutMs: 10_000 },
-            );
-            resetStreamState(sessionId);
-            await getGatewayClient().request("prompt.submit", params);
-          } else {
-            throw err;
-          }
-        }
+        await getGatewayClient().request("prompt.submit", params, options?.dispatch ? { dispatch: options.dispatch } : undefined);
 
         // `prompt.submit` has already acknowledged the turn. Session-title
         // lookup is only mapping maintenance and may contend with the active
         // turn's database write, so it must not delay composer cleanup.
         void rememberPersistentSessionKey(sessionId);
       } catch (error) {
-        setSessionError({ sessionId, message: errorMessage(error) });
+        if (!options?.dispatch) setSessionError({ sessionId, message: errorMessage(error) });
         throw error;
       }
     },
-    [ensureChatSession, ensureSubscribed, resetStreamState, setSessionError, startPrompt, store],
+    [ensureChatSession, ensureSubscribed, setSessionError, startPrompt, store],
   );
 
   const getSessionUsage = useCallback(
@@ -676,6 +661,7 @@ export function useGateway() {
   const listProviderModels = useCallback(
     async (params: {
       provider: string;
+      profile?: string;
       api_key?: string;
       base_url?: string;
       /** "anthropic_messages" 让后端用 Anthropic 协议（x-api-key + /v1/models）列模型。 */

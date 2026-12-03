@@ -20,10 +20,10 @@ test('MODEL-002 模型平台搜索刷新、会话模型选择和全部思考档�
   const { id } = await chat(app, '请只回复 MODEL-PICKER-READY。', 'MODEL-PICKER-READY');
   try {
     await app.getByRole('button', { name: /^模型 / }).click();
-    const search = app.getByRole('textbox', { name: '搜索模型、平台或能力', exact: true });
+    const search = app.getByRole('combobox', { name: '搜索模型、平台或能力', exact: true });
     await search.fill(baseline.model);
-    await app.getByRole('button', { name: `切换到 DeepSeek 的 ${baseline.model}`, exact: true }).click();
-    await expect(app.getByRole('textbox', { name: '搜索模型、平台或能力', exact: true })).toBeHidden();
+    await app.getByRole('option', { name: `切换到 DeepSeek 的 ${baseline.model}`, exact: true }).click();
+    await expect(app.getByRole('combobox', { name: '搜索模型、平台或能力', exact: true })).toBeHidden();
     for (const [value, label] of Object.entries(labels)) {
       await selectReasoning(app, label);
       await expect(app.getByRole('button', { name: /^思考 / })).toHaveText(`思考${value === 'none' ? '关闭' : label}`);

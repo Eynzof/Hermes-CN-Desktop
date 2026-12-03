@@ -179,8 +179,8 @@ export const SessionSummary = z.object({
   cwd: z.string().nullable().optional(),
   started_at: z.number(),
   ended_at: z.number().nullable(),
-  // Latest activity across the compression chain (sessions list rows carry it;
-  // see Core hermes_state._sql_session_last_active). Sidebar recency uses it.
+  last_activity_at: z.number().nullable().optional(),
+  // Effective activity across compressed conversation segments, computed by Core.
   last_active: z.number().nullable().optional(),
   end_reason: z.string().nullable().optional(),
   message_count: z.number(),
@@ -235,6 +235,11 @@ export type SessionDetail = z.infer<typeof SessionDetail>;
 
 export const SessionsResponse = z.object({
   sessions: z.array(SessionSummary),
+  // The desktop archive filter may hide rows from Core's paging window.
+  raw_count: z.number().int().nonnegative().optional(),
+  raw_total: z.number().int().nonnegative().optional(),
+  next_offset: z.number().int().nonnegative().nullable().optional(),
+  has_more: z.boolean().optional(),
   total: z.number(),
   limit: z.number(),
   offset: z.number(),
@@ -1425,6 +1430,7 @@ export const GatewayModelProvider = z.object({
   is_user_defined: z.boolean().optional(),
   source: z.string().optional(),
   warning: z.string().optional(),
+  route_conflict: z.boolean().optional(),
   capabilities: z.record(z.string(), GatewayModelCapabilities).optional(),
 }).passthrough();
 export type GatewayModelProvider = z.infer<typeof GatewayModelProvider>;
@@ -1457,7 +1463,7 @@ export const ProviderModelsListResult = z.object({
   model_count: z.number().default(0),
   status_code: z.number().nullable().default(null),
   error: z.string().nullable().default(null),
-  error_kind: z.enum(["auth", "timeout", "http", "network", "unknown"]).nullable().default(null),
+  error_kind: z.enum(["auth", "timeout", "http", "network", "protocol", "unknown"]).nullable().default(null),
 }).passthrough();
 export type ProviderModelsListResult = z.infer<typeof ProviderModelsListResult>;
 
@@ -1537,9 +1543,9 @@ export type InputDetectDropResult = z.infer<typeof InputDetectDropResult>;
 export const ApprovalRespondParams = z.object({
   session_id: z.string(),
   request_id: z.string(),
-  choice: z.enum(["approve", "deny"]),
+  choice: z.enum(["once", "deny", "approve"]).transform(choice => choice === "approve" ? "once" : choice),
 });
-export type ApprovalRespondParams = z.infer<typeof ApprovalRespondParams>;
+export type ApprovalRespondParams = z.input<typeof ApprovalRespondParams>;
 
 export const GatewayMessageUsage = z
   .object({

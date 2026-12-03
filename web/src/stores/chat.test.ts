@@ -69,6 +69,15 @@ describe("gwSessionIdAtom (persisted)", () => {
 });
 
 describe("chat runtime reducer", () => {
+  it.each([
+    ["complete", 1], ["error", 0], ["interrupted", 0], [undefined, 0],
+  ] as const)("counts confirmed completions for sending queued messages: %s", (status, count) => {
+    const result = reduceGatewayEvent(createEmptyChatRuntime(), {
+      type: "message.complete", session_id: "s1", payload: { status, text: "end" },
+    });
+    expect(result.normalCompletionCount ?? 0).toBe(count);
+  });
+
   it("uses message.complete payload even when no deltas were received", () => {
     const next = reduceGatewayEvent(
       createEmptyChatRuntime(1),
@@ -868,14 +877,14 @@ describe("startPromptAtom", () => {
   });
 
 
-  it("keeps the active assistant when a refreshed tool stage already contains its streamed text", () => {
+  it.each([true, false])("keeps the active tool stage when the saved user turn is present: %s", (withUser) => {
     const store = createStore();
-    store.set(startPromptAtom, { sessionId: "s1", text: "开始", now: 1000, historyBoundaryId: null });
+    store.set(startPromptAtom, { sessionId: "s1", text: "开始", now: 1000, historyBoundaryId: withUser ? null : undefined });
     store.set(applyGatewayEventAtom, { type: "message.delta", session_id: "s1", payload: { text: "第二步" } });
     store.set(applyGatewayEventAtom, { type: "tool.start", session_id: "s1", payload: { tool_id: "step2", name: "terminal" } });
     const active = assistantMessage(store.get(chatRuntimeBySessionAtom).s1);
     const snapshot: HermesUIMessage = { ...active, id: "stored-2", status: "complete", metadata: { finishReason: "tool_calls" } };
-    store.set(recoverCompletedTurnFromStoredMessagesAtom, { sessionId: "s1", storedMessages: [runtimeMessage({ id: "user", role: "user" }), snapshot] });
+    store.set(recoverCompletedTurnFromStoredMessagesAtom, { sessionId: "s1", storedMessages: withUser ? [runtimeMessage({ id: "user", role: "user" }), snapshot] : [snapshot] });
     expect(assistantMessage(store.get(chatRuntimeBySessionAtom).s1)).toEqual(active);
     expect(store.get(chatRuntimeBySessionAtom).s1.streamStatus).toBe("streaming");
   });

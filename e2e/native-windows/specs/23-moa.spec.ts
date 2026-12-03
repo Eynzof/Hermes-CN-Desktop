@@ -45,8 +45,8 @@ test('MODEL-005 MoA 预设增改删与两路真实参考模型、聚合器执行
     await expect(app.getByRole('combobox').first()).toHaveValue(name);
     await route(app, '/');
     await app.getByRole('button', { name: /^模型 / }).click();
-    await app.getByRole('textbox', { name: '搜索模型、平台或能力', exact: true }).fill(name);
-    await app.getByRole('button', { name: new RegExp(`切换到 .* 的 ${name}$`) }).click();
+    await app.getByRole('combobox', { name: '搜索模型、平台或能力', exact: true }).fill(name);
+    await app.getByRole('option', { name: new RegExp(`切换到 .* 的 ${name}$`) }).click();
     await expect(app.getByRole('dialog', { name: '切换模型', exact: true })).toBeHidden();
     await expect(app.getByRole('button', { name: `模型 ${name}`, exact: true })).toBeVisible();
     const { id, evidence } = await sendChat(app, '请计算 17 乘以 19，最终只回复数字 323，不要调用工具。', '323');
@@ -89,8 +89,8 @@ test('MODEL-005 MoA 预设增改删与两路真实参考模型、聚合器执行
     await route(app, '/');
     await app.getByRole('button', { name: /^模型 / }).click();
     const picker = app.getByRole('dialog', { name: '切换模型', exact: true });
-    await picker.getByRole('textbox', { name: '搜索模型、平台或能力', exact: true }).fill(baseline.model);
-    await picker.getByRole('button', { name: `切换到 DeepSeek 的 ${baseline.model}`, exact: true }).click();
+    await picker.getByRole('combobox', { name: '搜索模型、平台或能力', exact: true }).fill(baseline.model);
+    await picker.getByRole('option', { name: `切换到 DeepSeek 的 ${baseline.model}`, exact: true }).click();
     await expect(picker).toBeHidden();
     await expect(app.getByRole('button', { name: `模型 ${baseline.model}`, exact: true })).toBeVisible();
     await route(app, '/models');

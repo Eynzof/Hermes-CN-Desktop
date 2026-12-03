@@ -6,6 +6,8 @@ import type { ConfigSchemaResponse, ElevenLabsVoicesResponse, EnvVarInfo } from 
 import { useConfig, useConfigSchema, useSaveConfig } from "@/hooks/use-config";
 import { useEnvVars, useSetEnv } from "@/hooks/use-env";
 import { useMicRecorder } from "@/hooks/use-mic-recorder";
+import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
+import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
 import {
   getElevenLabsVoices,
   speakText,
@@ -51,6 +53,7 @@ interface VoiceSettingsViewProps {
   onDraftChange?: (draft: VoiceSettingsDraft) => void;
   onSave?: () => void;
   onTestStt?: () => void;
+  onPermissionCleared?: () => void;
   onTestTts?: () => void;
   onTtsSampleTextChange?: (value: string) => void;
 }
@@ -226,6 +229,7 @@ export function VoiceSettingsView({
   onDraftChange,
   onSave,
   onTestStt,
+  onPermissionCleared,
   onTestTts,
   onTtsSampleTextChange,
 }: VoiceSettingsViewProps) {
@@ -297,6 +301,7 @@ export function VoiceSettingsView({
               {sttTesting ? <LoadingIndicator size="sm" /> : <Mic size={16} />}
               {sttTesting ? "录音测试中…" : "测试识别"}
             </button>
+            <MicrophonePermissionRecovery className={s.button} refreshOnDenial={feedback?.message === SAVED_MICROPHONE_BLOCK} onCleared={onPermissionCleared} />
           </div>
         </section>
 
@@ -552,6 +557,7 @@ export function VoiceRoute() {
         ttsSampleText={ttsSampleText}
         onDraftChange={setDraft}
         onSave={() => void save()}
+        onPermissionCleared={() => setFeedback(null)}
         onTestStt={() => void testStt()}
         onTestTts={() => void testTts()}
         onTtsSampleTextChange={setTtsSampleText}

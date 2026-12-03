@@ -1,13 +1,15 @@
 // HTTP-boundary tests for runtime update manifest fetching.
 //
-// check_runtime_update fetches and parses a remote manifest. It does NOT
-// verify the signature (that happens in install_runtime_update). Tests
-// here cover the fetch/parse/platform-match path.
+// Check the HTTP, platform, compatibility and signature boundaries of update discovery.
 //
 // All tests are #[serial] because they mutate HERMES_RUNTIME_UPDATE_*
 // process-global env vars.
 
+use base64::Engine;
+use ed25519_dalek::pkcs8::{spki::der::pem::LineEnding, EncodePublicKey};
+use ed25519_dalek::{Signer, SigningKey};
 use hermes_agent_cn::process::runtime::check_runtime_update;
+use hermes_agent_cn::version_compatibility::CompatibilityMatrix;
 use serial_test::serial;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -68,7 +70,10 @@ async fn manifest_request_identifies_desktop_for_compatible_distribution() {
     Mock::given(method("GET"))
         .and(path("/manifest.json"))
         .and(header("user-agent", "hermes-agent-cn-desktop-update-check"))
-        .and(header("x-hermes-desktop-version", env!("CARGO_PKG_VERSION")))
+        .and(header(
+            "x-hermes-desktop-version",
+            env!("CARGO_PKG_VERSION"),
+        ))
         .and(header("accept", "application/json"))
         .respond_with(ResponseTemplate::new(204))
         .expect(1)
@@ -85,29 +90,80 @@ async fn manifest_request_identifies_desktop_for_compatible_distribution() {
     server.verify().await;
 }
 
-#[tokio::test]
-#[serial]
-async fn returns_manifest_when_remote_responds_with_valid_json() {
+async fn check_version_fixture(
+    version: &str,
+) -> hermes_agent_cn::process::runtime::RuntimeUpdateCheckResult {
     clear_env();
+    let key = SigningKey::from_bytes(&[42; 32]);
+    let public_key = key
+        .verifying_key()
+        .to_public_key_pem(LineEnding::LF)
+        .unwrap();
+    let previous_key = std::env::var_os("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM");
+    std::env::set_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", public_key);
+    let mut manifest = manifest_json(version);
+    let fields = [
+        "schemaVersion",
+        "channel",
+        "runtimeVersion",
+        "kernelVersion",
+        "runtimeFlavor",
+        "runtimeRevision",
+        "platform",
+        "arch",
+        "artifactUrl",
+        "sha256",
+        "sourceRepo",
+        "sourceCommit",
+    ];
+    let payload = fields
+        .map(|field| match &manifest[field] {
+            serde_json::Value::String(value) => value.clone(),
+            value => value.to_string(),
+        })
+        .join("\n");
+    manifest["signature"] = base64::engine::general_purpose::STANDARD
+        .encode(key.sign(payload.as_bytes()).to_bytes())
+        .into();
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/manifest.json"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(manifest_json("0.20.0-cn.1")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(manifest))
+        .expect(1)
         .mount(&server)
         .await;
     std::env::set_var(
         "HERMES_RUNTIME_UPDATE_MANIFEST_URL",
         format!("{}/manifest.json", server.uri()),
     );
-
     let result = check_runtime_update().await;
+    clear_env();
+    match previous_key {
+        Some(value) => std::env::set_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", value),
+        None => std::env::remove_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM"),
+    }
+    result
+}
 
+#[tokio::test]
+#[serial]
+async fn returns_manifest_when_remote_responds_with_valid_json() {
+    let matrix = CompatibilityMatrix::parse_embedded().unwrap();
+    let rule = matrix.rule_for_desktop(env!("CARGO_PKG_VERSION")).unwrap();
+    let version = format!("{}.0-cn.1", rule.core_series.first().unwrap());
+    let result = check_version_fixture(&version).await;
     assert!(result.ok, "unexpected error: {:?}", result.error);
     let manifest = result.manifest.expect("manifest should be present");
-    assert_eq!(manifest.runtime_version, "0.20.0-cn.1");
+    assert_eq!(manifest.runtime_version, version);
     assert_eq!(manifest.platform, host_platform());
+}
 
-    clear_env();
+#[tokio::test]
+#[serial]
+async fn rejects_manifest_for_incompatible_kernel_series() {
+    let result = check_version_fixture("0.20.0-cn.1").await;
+    assert!(!result.ok && !result.update_available);
+    assert!(result.error.unwrap().contains("目标为 Core 0.20.x"));
 }
 
 #[tokio::test]

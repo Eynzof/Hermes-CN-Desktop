@@ -7,6 +7,7 @@
 
 import { closeExistingGateway, forceExistingGatewayReconnect } from "./gateway-client";
 import { flushUiStore } from "./ui-store";
+import { detectHostOS } from "./runtime";
 
 import type {
   ApiRequestInput,
@@ -257,6 +258,12 @@ function normalizeFileDropPayload(payload: TauriFileDropEventPayload): DesktopFi
 }
 
 const tauriBridge = {
+  ...(detectHostOS() === "windows" && window.location.origin === "http://hermesui.localhost" ? {
+    getMicrophoneBlocked: () => invokeCommand<boolean>("windows_microphone_permission", { reset: false }),
+    resetMicrophonePermission: async () => {
+      await invokeCommand<boolean>("windows_microphone_permission", { reset: true });
+    },
+  } : {}),
   windowType: "tauri" as const,
 
   async fatalErrorAndExit(input: { title: string; message: string }): Promise<never> {
@@ -912,7 +919,7 @@ function showBootstrapOverlay(initialMessage: string): {
     "style",
     "position:fixed;inset:0;background:#111111;" +
       "color:#fbfaf6;display:flex;align-items:center;justify-content:center;" +
-      "font-family:'HarmonyOS Sans SC','HarmonyOS Sans','PingFang SC','Segoe UI',sans-serif;" +
+      "font-family:var(--h-font-ui);" +
       "z-index:2147483647;padding:48px;box-sizing:border-box;overflow:auto;",
   );
 
@@ -992,8 +999,35 @@ function showBootstrapOverlay(initialMessage: string): {
       "font-family:inherit;cursor:pointer;",
   );
   copyButton.textContent = "复制错误信息";
-  detailHeader.appendChild(copyButton);
+  const actions = document.createElement("div");
+  actions.style.cssText = "display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;";
+  const exportButton = document.createElement("button");
+  exportButton.type = "button";
+  exportButton.style.cssText = copyButton.style.cssText;
+  exportButton.textContent = "导出诊断信息";
+  actions.append(copyButton, exportButton);
+  detailHeader.appendChild(actions);
   detail.appendChild(detailHeader);
+
+  const exportStatus = document.createElement("div");
+  exportStatus.setAttribute("role", "status");
+  exportStatus.style.cssText = "padding:8px 16px;text-align:left;font-size:12px;overflow-wrap:anywhere;user-select:text;";
+  exportStatus.hidden = true;
+  detail.appendChild(exportStatus);
+
+  exportButton.addEventListener("click", async () => {
+    exportButton.disabled = true;
+    exportStatus.hidden = false;
+    exportStatus.textContent = "正在导出诊断信息…";
+    try {
+      const result = await tauriBridge.exportDebugBundle();
+      exportStatus.textContent = `诊断包已保存到 ${result.zipPath}`;
+    } catch (error) {
+      exportStatus.textContent = `导出失败，可重试。${normalizeTauriInvokeError(error).message}`;
+    } finally {
+      exportButton.disabled = false;
+    }
+  });
 
   const errorText = document.createElement("pre");
   errorText.id = "hermes-bootstrap-error-text";
@@ -1002,7 +1036,7 @@ function showBootstrapOverlay(initialMessage: string): {
     "style",
     "margin:0;max-height:min(300px,38vh);overflow:auto;padding:16px;text-align:left;" +
       "white-space:pre-wrap;word-break:break-word;user-select:text;" +
-      "font-family:'JetBrains Mono','SFMono-Regular',Consolas,ui-monospace,monospace;" +
+      "font-family:var(--h-font-mono);" +
       "font-size:12px;line-height:1.6;color:rgba(251,250,246,0.88);",
   );
   detail.appendChild(errorText);
@@ -1012,7 +1046,6 @@ function showBootstrapOverlay(initialMessage: string): {
   versionPanel.setAttribute(
     "style",
     "display:flex;flex-direction:column;align-items:center;gap:4px;margin-top:4px;" +
-      "font-family:'JetBrains Mono','SFMono-Regular',Consolas,ui-monospace,monospace;" +
       "font-size:10px;line-height:1.45;letter-spacing:0.06em;color:rgba(133,126,111,0.76);",
   );
 
@@ -1034,7 +1067,7 @@ function showBootstrapOverlay(initialMessage: string): {
   sub.id = "hermes-bootstrap-sub";
   sub.setAttribute(
     "style",
-    "font-family:'JetBrains Mono',ui-monospace,monospace;font-size:11px;" +
+    "font-size:11px;" +
       "color:rgba(255,255,255,0.45);letter-spacing:0.06em;text-transform:uppercase;",
   );
   sub.textContent = "Hermes Agent 中文社区桌面版 · 启动中";
@@ -1075,7 +1108,7 @@ function showBootstrapOverlay(initialMessage: string): {
         lastErrorMessage = msg || "未知启动错误";
         root.setAttribute("role", "alert");
         panel.setAttribute("aria-live", "assertive");
-        message.textContent = "启动 Hermes Agent 内核时遇到问题，请复制下方完整错误信息用于排查。";
+        message.textContent = "启动 Hermes Agent 内核时遇到问题。你可以复制错误信息或导出诊断包。";
         errorText.textContent = lastErrorMessage;
         detail.style.display = "block";
         copyButton.disabled = false;

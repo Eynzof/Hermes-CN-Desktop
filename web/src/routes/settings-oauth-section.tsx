@@ -74,8 +74,9 @@ function flowLabel(flow: string | undefined): string {
   }
 }
 
-export function OAuthProvidersSection() {
-  const { data: providers, isLoading, isError, error, refetch } = useOAuthProviders();
+export function OAuthProvidersSection({ onlyProvider, excludeProvider, reauthenticate = false }: { onlyProvider?: string; excludeProvider?: string; reauthenticate?: boolean } = {}) {
+  const { data: accounts, isLoading, isError, error, refetch } = useOAuthProviders();
+  const providers = useMemo(() => accounts?.filter(p => (!onlyProvider || p.id === onlyProvider) && p.id !== excludeProvider), [accounts, onlyProvider, excludeProvider]);
   const disconnect = useDisconnectOAuth();
   const [loginProvider, setLoginProvider] = useState<OAuthProvider | null>(null);
   const { confirm } = useConfirm();
@@ -117,7 +118,7 @@ export function OAuthProvidersSection() {
 
   return (
     <div className={s.oauthBlock}>
-      <div className={s.oauthHeader}>
+      {!onlyProvider && <div className={s.oauthHeader}>
         <div>
           <div className={s.oauthTitle}>OAuth 登录</div>
           <div className={s.oauthDesc}>
@@ -125,11 +126,12 @@ export function OAuthProvidersSection() {
           </div>
         </div>
         <Button variant="outline" onClick={() => void refetch()}>刷新</Button>
-      </div>
+      </div>}
 
       {providers.map((provider) => {
-        const status = badgeStatus(provider);
-        const canLogin = !provider.status.logged_in && (
+        const needsLogin = reauthenticate && provider.id === onlyProvider;
+        const status = needsLogin ? "expired" : badgeStatus(provider);
+        const canLogin = (needsLogin || !provider.status.logged_in) && (
           provider.flow === "pkce" || provider.flow === "device_code" || provider.flow === "loopback"
         );
         const canDisconnect = provider.status.logged_in && provider.flow !== "external";
@@ -142,16 +144,16 @@ export function OAuthProvidersSection() {
               <div className={s.providerMeta}>
                 {flowLabel(provider.flow)}
                 {provider.status.source_label && ` · ${provider.status.source_label}`}
-                {provider.status.token_preview && <> · <code>{provider.status.token_preview}</code></>}
+                {!onlyProvider && provider.status.token_preview && <> · <code>{provider.status.token_preview}</code></>}
                 {expiry && ` · ${expiry}`}
                 {provider.status.error && ` · ${provider.status.error}`}
               </div>
             </div>
             <div className={s.providerRight}>
-              <Badge tone={badgeTone(status)} size="sm">{badgeLabel(status)}</Badge>
+              <Badge tone={badgeTone(status)} size="sm">{needsLogin ? "需要重新登录" : badgeLabel(status)}</Badge>
               {canLogin && (
                 <Button variant="solid" tone="accent" onClick={() => setLoginProvider(provider)}>
-                  登录
+                  {needsLogin ? "重新登录" : "登录"}
                 </Button>
               )}
               {!provider.status.logged_in && provider.flow === "external" && provider.cli_command && (

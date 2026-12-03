@@ -148,7 +148,7 @@ export function OfflineShell() {
           <Route path="/" element={<OfflineHome />} />
           <Route path="/connection" element={<OfflinePage title="连接外部 Hermes" sub="选择本机其他 Hermes 或远端服务器。"><ConnectionSection showHeading={false} /></OfflinePage>} />
           <Route path="/kernel" element={<OfflinePage title="内置内核" sub="安装、启动、卸载或重装内置内核。"><ManagedRuntimePanel /></OfflinePage>} />
-          <Route path="/theme" element={<OfflinePage title="主题" sub="调整桌面界面的外观。"><ThemeSection showHeading={false} /></OfflinePage>} />
+          <Route path="/theme" element={<OfflinePage title="主题" sub="调整整个界面的缩放、对话正文的字号和主题。"><ThemeSection showHeading={false} /></OfflinePage>} />
           <Route path="/updates" element={<UpdatesRoute />} />
           <Route path="/about" element={<OfflineAbout />} />
           <Route path="/debug" element={<DebugRoute />} />
