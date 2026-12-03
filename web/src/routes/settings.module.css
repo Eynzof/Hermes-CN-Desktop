@@ -1150,12 +1150,12 @@
 
 .contactLayout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
   align-items: start;
 }
 
-/* 微信 + 飞书两张群二维码并排（飞书在微信右侧）；窄屏可换行。 */
+/* 社群二维码按官网下发顺序排列（推荐入口在前），放不下时换行。 */
 .contactQrGroup {
   display: flex;
   gap: 16px;
@@ -1165,7 +1165,9 @@
 
 .wechatQrPanel {
   display: grid;
+  align-content: start;
   justify-items: center;
+  width: 172px;
   gap: 12px;
   padding: 12px;
   border: 1px solid var(--h-line-soft);
