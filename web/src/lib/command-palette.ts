@@ -299,7 +299,7 @@ function normalizeSearch(value: string): string {
 }
 
 function lastActivitySec(session: SessionSummary): number {
-  return session.ended_at ?? session.started_at;
+  return session.last_active ?? session.ended_at ?? session.started_at;
 }
 
 function searchHaystack(item: CommandPaletteItem): string[] {

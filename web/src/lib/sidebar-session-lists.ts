@@ -2,8 +2,10 @@ import type { SessionSummary } from "@hermes/protocol";
 
 export const RECENT_SESSION_LIMIT = 8;
 
+// Latest activity first: an ongoing session has no ended_at, so the old
+// `ended_at ?? started_at` pinned it to its creation time (#609).
 export function lastActivitySec(session: SessionSummary): number {
-  return session.ended_at ?? session.started_at;
+  return session.last_active ?? session.ended_at ?? session.started_at;
 }
 
 export interface SidebarSessionLists {

@@ -424,7 +424,7 @@ export function WorkbenchSidebar() {
                   : sess.end_reason === "error" || sess.end_reason === "interrupted"
                     ? "err"
                     : "ok";
-              const ts = sess.ended_at ?? sess.started_at;
+              const ts = sess.last_active ?? sess.ended_at ?? sess.started_at;
               return (
                 <SessionRow
                   key={sess.id}
@@ -495,7 +495,7 @@ export function WorkbenchSidebar() {
             recent.map((sess) => {
               const state: "ok" | "err" =
                 sess.end_reason === "error" || sess.end_reason === "interrupted" ? "err" : "ok";
-              const meta = relTime(sess.ended_at ?? sess.started_at, now);
+              const meta = relTime(sess.last_active ?? sess.ended_at ?? sess.started_at, now);
               return (
                 <SessionRow
                   key={sess.id}

@@ -32,7 +32,7 @@ import s from "./project-detail.module.css";
 const WEEK_SECONDS = 7 * 24 * 60 * 60;
 
 function lastActivitySec(session: SessionSummary): number {
-  return session.ended_at ?? session.started_at;
+  return session.last_active ?? session.ended_at ?? session.started_at;
 }
 
 function shortId(id: string): string {
