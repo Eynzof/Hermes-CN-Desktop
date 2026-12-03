@@ -15,4 +15,11 @@ describe("CN backend provider slug filter", () => {
     expect(CN_BACKEND_PROVIDER_SLUGS).not.toContain("qwen-oauth");
     expect(CN_BACKEND_PROVIDER_SLUGS).not.toContain("tencent-tokenhub");
   });
+
+  it("lists every subscription login the settings page offers", () => {
+    // Desktop OAuth cards a CN user can sign in to; each must reach model.options.
+    for (const slug of ["nous", "openai-codex", "minimax-oauth", "xai-oauth", "anthropic"]) {
+      expect(CN_BACKEND_PROVIDER_SLUGS).toContain(slug);
+    }
+  });
 });

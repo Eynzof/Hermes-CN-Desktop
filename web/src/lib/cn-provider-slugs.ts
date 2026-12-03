@@ -22,6 +22,9 @@ export const CN_BACKEND_PROVIDER_SLUGS = [
   "anthropic",   // ANTHROPIC_API_KEY widely used even in CN edition
   "nous",
   "openai-codex",
+  // 设置页「OAuth 登录」提供 xAI Grok（SuperGrok / Premium+）设备码登录；
+  // 漏掉它会让已登录用户在模型选择器里一个 Grok 模型都看不到。
+  "xai-oauth",
   "opencode-go",
   "opencode-free", // Older kernels advertise the anonymous route when available.
   "openrouter",  // kept as an explicit user-requested fallback aggregator
