@@ -497,6 +497,11 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
       docsUrl: "https://docs.bigmodel.cn/cn/api/introduction",
       defaultModel: "glm-5.1",
       models: [
+        // glm-5.3 family: listed by the Coding Plan /models endpoint since
+        // 2026-08 (Core #193).
+        { id: "glm-5.3", supportsTools: true, supportsReasoning: true },
+        { id: "glm-5.3-flash", supportsTools: true, supportsReasoning: true },
+        { id: "glm-5.3-flashx", supportsTools: true, supportsReasoning: true },
         { id: "glm-5.2", supportsTools: true, supportsReasoning: true },
         { id: "glm-5.1", supportsTools: true, supportsReasoning: true },
         { id: "glm-4.7", supportsTools: true, supportsReasoning: true },

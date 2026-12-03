@@ -13,6 +13,7 @@ import {
   FEISHU_RECOMMENDED_SCOPES,
   FEISHU_REQUIRED_SCOPES,
   railPanels,
+  savedFeishuGroupEnabled,
   sectionFromPath,
   startSerialPolling,
   statusText,
@@ -231,4 +232,13 @@ it("shows the gateway configuration notice on the channel page, including after 
   expect(markup("无法读取渠道配置")).toContain("无法读取渠道配置");
   expect(markup("请重启网关以启用之前暂停的渠道")).toContain("请重启网关以启用之前暂停的渠道");
   expect(markup()).not.toContain('role="status"');
+});
+
+describe("Feishu group policy read-back (Core #191)", () => {
+  it("starts enabled only when the saved policy is open", () => {
+    expect(savedFeishuGroupEnabled({ FEISHU_GROUP_POLICY: { isSet: true, redactedValue: "••open", value: "open" } })).toBe(true);
+    expect(savedFeishuGroupEnabled({ FEISHU_GROUP_POLICY: { isSet: true, redactedValue: "••sabled", value: "disabled" } })).toBe(false);
+    expect(savedFeishuGroupEnabled({ FEISHU_GROUP_POLICY: { isSet: true, redactedValue: "••open" } })).toBe(false);
+    expect(savedFeishuGroupEnabled({})).toBe(false);
+  });
 });

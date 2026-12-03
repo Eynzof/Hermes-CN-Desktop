@@ -173,7 +173,25 @@ pub struct RedactedValue {
     pub is_set: bool,
     pub redacted_value: Option<String>,
     pub fingerprint: Option<String>,
+    /// Plain value, only for the enum-like settings in
+    /// [`PLAIN_SETTING_KEYS`] (policies, modes, booleans).  The wizard needs
+    /// them to show what is actually saved (Core #191); IDs and secrets stay
+    /// redacted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
 }
+
+/// Non-identifying settings the onboarding pages read back verbatim.
+const PLAIN_SETTING_KEYS: &[&str] = &[
+    "FEISHU_DOMAIN",
+    "FEISHU_CONNECTION_MODE",
+    "FEISHU_ALLOW_ALL_USERS",
+    "FEISHU_GROUP_POLICY",
+    "FEISHU_REQUIRE_MENTION",
+    "WEIXIN_DM_POLICY",
+    "WEIXIN_ALLOW_ALL_USERS",
+    "WEIXIN_GROUP_POLICY",
+];
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -368,6 +386,7 @@ fn redacted(value: Option<&str>, secret: bool) -> RedactedValue {
             is_set: false,
             redacted_value: None,
             fingerprint: None,
+            value: None,
         };
     }
     let digest = Sha256::digest(value.as_bytes());
@@ -391,6 +410,7 @@ fn redacted(value: Option<&str>, secret: bool) -> RedactedValue {
         is_set: true,
         redacted_value: Some(redacted_value),
         fingerprint: Some(fingerprint),
+        value: None,
     }
 }
 
@@ -564,10 +584,11 @@ fn configured_for(
     let mut result = BTreeMap::new();
     for key in platform.allowed_keys() {
         if let Some(value) = env.get(*key) {
-            result.insert(
-                key.to_string(),
-                redacted(Some(value), platform.secret_keys().contains(key)),
-            );
+            let mut entry = redacted(Some(value), platform.secret_keys().contains(key));
+            if entry.is_set && PLAIN_SETTING_KEYS.contains(key) {
+                entry.value = Some(value.trim().to_string());
+            }
+            result.insert(key.to_string(), entry);
         }
     }
     result
@@ -2480,5 +2501,24 @@ mod tests {
             "should return a 'coming soon' message: {}",
             msg
         );
+    }
+}
+
+#[cfg(test)]
+mod plain_setting_tests {
+    use super::*;
+
+    #[test]
+    fn group_policy_is_read_back_but_ids_and_secrets_stay_redacted() {
+        let mut env = BTreeMap::new();
+        env.insert("FEISHU_GROUP_POLICY".to_string(), "open".to_string());
+        env.insert("FEISHU_ALLOWED_USERS".to_string(), "ou_1234567890abcdef".to_string());
+        env.insert("FEISHU_APP_SECRET".to_string(), "secret-abcdef".to_string());
+        let configured = configured_for(ImPlatform::Feishu, &env);
+        assert_eq!(configured["FEISHU_GROUP_POLICY"].value.as_deref(), Some("open"));
+        assert_eq!(configured["FEISHU_ALLOWED_USERS"].value, None);
+        assert_eq!(configured["FEISHU_APP_SECRET"].value, None);
+        let json = serde_json::to_value(&configured["FEISHU_APP_SECRET"]).unwrap();
+        assert!(json.get("value").is_none());
     }
 }
