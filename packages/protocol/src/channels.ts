@@ -508,6 +508,8 @@ export interface ImRedactedValue {
   isSet: boolean;
   redactedValue?: string | null;
   fingerprint?: string | null;
+  /** Plain value; only sent for enum-like settings such as *_GROUP_POLICY. */
+  value?: string | null;
 }
 
 export interface ImOnboardingStateResult {

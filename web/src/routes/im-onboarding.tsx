@@ -138,6 +138,11 @@ export function uniqueAllowedUserCount(value: string): number {
   return new Set(splitAllowedUsers(value)).size;
 }
 
+/** Whether the saved .env already enables Feishu group chats (Core #191). */
+export function savedFeishuGroupEnabled(configured: Record<string, ImRedactedValue | undefined>): boolean {
+  return configured.FEISHU_GROUP_POLICY?.value?.trim().toLowerCase() === "open";
+}
+
 export function statusText(status?: string): string {
   switch (status) {
     case "confirmed": return "已确认";
@@ -810,6 +815,19 @@ function FeishuRoute() {
   const qrAnchorRef = useRef<HTMLDivElement>(null);
 
   const configured = stateQuery.data?.configured ?? {};
+  // Start the group-chat switch (and the REVIEW list) from what is saved in
+  // .env instead of always "disabled" (Core #191). Only once, so a refetch
+  // after the user toggles it does not undo their choice.
+  const groupPolicyHydrated = useRef(false);
+  const savedGroupPolicy = configured.FEISHU_GROUP_POLICY?.value;
+  useEffect(() => {
+    if (groupPolicyHydrated.current || !stateQuery.data) return;
+    groupPolicyHydrated.current = true;
+    if (savedFeishuGroupEnabled(configured)) {
+      setGroupEnabled(true);
+      setShowAdvanced(true);
+    }
+  }, [stateQuery.data, savedGroupPolicy]);
   const status = pollResult?.status ?? flow?.status;
   const credential = pollResult?.credentialSummary;
   const scannedOpenId = isSet(credential?.openId) ? credential.openId : null;
