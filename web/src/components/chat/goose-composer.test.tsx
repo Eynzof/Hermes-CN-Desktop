@@ -1,8 +1,10 @@
+import { writeWorkspacePath } from "@/lib/workspaces";
 import ReactDOMServer from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import type { ReactElement } from "react";
 import { describe, expect, it } from "vitest";
 
+import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
 import { ComposerErrorMessage, GooseComposer, isComposerComposing } from "./goose-composer";
 
 function renderComposer(element: ReactElement): string {
@@ -14,6 +16,14 @@ function renderComposer(element: ReactElement): string {
 }
 
 describe("ComposerErrorMessage", () => {
+  it("offers microphone recovery only for a saved application block", () => {
+    const render = (message: string) => ReactDOMServer.renderToStaticMarkup(<ComposerErrorMessage message={message} />);
+    expect(render(SAVED_MICROPHONE_BLOCK)).toContain("重新请求麦克风权限");
+    for (const message of ["请检查 Windows 的麦克风访问设置。", "没有找到可用麦克风。", "麦克风正被其它应用占用。"]) {
+      expect(render(message)).not.toContain("重新请求麦克风权限");
+    }
+  });
+
   it("shows a voice setup action for missing STT provider errors", () => {
     const html = ReactDOMServer.renderToStaticMarkup(
       <ComposerErrorMessage
@@ -89,6 +99,25 @@ describe("GooseComposer workspace picker", () => {
     expect(html).toContain("恢复的草稿");
   });
 
+  it("shows an existing session's directory without an editable default or clear button", () => {
+    const html = renderComposer(<GooseComposer sessionWorkspacePath="/actual/project-A" />);
+    expect(html).toContain("/actual/project-A");
+    expect(html).not.toContain("不指定默认工作区");
+    expect(html).not.toContain("选择工作区");
+  });
+
+  it("ignores the new-chat default in an existing unbound session", () => {
+    writeWorkspacePath("/some-other-session");
+    try {
+      const html = renderComposer(<GooseComposer sessionWorkspacePath="" />);
+      expect(html).toContain("未设置工作区");
+      expect(html).not.toContain("some-other-session");
+      expect(renderComposer(<GooseComposer />)).toContain("some-other-session");
+    } finally {
+      writeWorkspacePath("");
+    }
+  });
+
   it("renders a clear workspace action when a workspace is selected", () => {
     const html = renderComposer(
       <GooseComposer initialWorkspacePath="/Users/enzo/Project" />,
@@ -105,34 +134,28 @@ describe("GooseComposer workspace picker", () => {
   });
 });
 
-describe("GooseComposer busy follow-up (#610)", () => {
-  it("offers both Stop and Queue while a turn runs and follow-ups are allowed", () => {
-    const html = renderComposer(
-      <GooseComposer
-        initial="再补充一句"
-        loading
-        allowFollowUp
-        onStop={() => {}}
-        onSend={async () => {}}
-      />,
-    );
-
-    expect(html).toContain("中止响应");
-    expect(html).toContain("加入队列");
+describe("GooseComposer busy submissions", () => {
+  it("keeps Stop available alongside Queue on a normal busy turn", () => {
+    const html = renderComposer(<GooseComposer loading busySubmitMode="queue" onStop={() => {}} initial="下一步" />);
+    expect(html).toContain('aria-label="中止响应"');
+    expect(html).toMatch(/data-ready="true"[^>]*aria-label="加入发送队列"/);
   });
 
-  it("keeps Stop as the only action when follow-ups are not allowed", () => {
-    const html = renderComposer(
-      <GooseComposer
-        initial="再补充一句"
-        loading
-        onStop={() => {}}
-        onSend={async () => {}}
-      />,
-    );
+  it("keeps the send action for a pending clarification and an immediate command", () => {
+    for (const composer of [
+      <GooseComposer loading busySubmitMode="follow-up" onStop={() => {}} initial="下一步" />,
+      <GooseComposer loading busySubmitMode="queue" onStop={() => {}} initial="/compress" />,
+    ]) {
+      const html = renderComposer(composer);
+      expect(html).toContain('aria-label="中止响应"');
+      expect(html).toMatch(/data-ready="true"[^>]*aria-label="发送消息"/);
+    }
+  });
 
-    expect(html).toContain("中止响应");
-    expect(html).not.toContain("加入队列");
-    expect(html).not.toContain("发送消息");
+  it("keeps an unsupported command in the composer and explains when it can be sent", () => {
+    const html = renderComposer(<GooseComposer loading busySubmitMode="queue" initial="/skill example" />);
+    expect(html).toMatch(/disabled=""[^>]*aria-label="加入发送队列"/);
+    expect(html).toContain("请在当前回复结束后发送此指令");
+    expect(html).toContain("/skill example");
   });
 });

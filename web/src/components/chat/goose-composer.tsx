@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -29,6 +30,7 @@ import {
 import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
 import type { ModelOptionsResult } from "@hermes/protocol";
 import { fileNameFromPath } from "@/lib/composer-prompt";
+import { truncateMiddle } from "@/lib/truncate-middle";
 import {
   buildSkillCommandText,
   extractBodyAfterLeadingSlashToken,
@@ -36,11 +38,13 @@ import {
   getLeadingSlashToken,
   getSkillNamespaceToken,
   replaceLeadingSlashToken,
+  parseLeadingSlashCommand,
   type ComposerSkillCandidate,
 } from "@/lib/composer-skills";
 import {
   filterComposerCommands,
   isBuiltinComposerCommandToken,
+  parseBuiltinComposerCommand,
   type ComposerCommandCandidate,
 } from "@/lib/builtin-commands";
 import {
@@ -56,8 +60,11 @@ import {
   shouldSubmitComposerKey,
   type ComposerSubmitShortcut,
 } from "@/lib/composer-submit-shortcut";
+import { canPersistQueuedAttachment } from "@/stores/composer-queue";
 import { composerSubmitShortcutAtom } from "@/stores/ui";
 import { useMicRecorder } from "@/hooks/use-mic-recorder";
+import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
+import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
 import {
   isVoiceSetupErrorMessage,
   sttEnabledFromConfig,
@@ -93,6 +100,7 @@ import {
   revokeAttachmentPreview,
   uniquePaths,
 } from "./goose-composer-attachments";
+import { freeSelectionProblem } from "@/lib/opencode-free-selection";
 import { ContextIndicator, contextRiskText } from "./goose-composer-context";
 import { SendIcon, StopIcon } from "./goose-composer-icons";
 import {
@@ -132,10 +140,11 @@ interface GooseComposerProps {
   placeholder?: string;
   initial?: string;
   initialNonce?: number;
+  initialAttachments?: ComposerAttachment[];
   autoFocus?: boolean;
   disabled?: boolean;
   loading?: boolean;
-  allowFollowUp?: boolean;
+  busySubmitMode?: "queue" | "follow-up";
   showMeta?: boolean;
   compact?: boolean;
   /** Remove the lower corner radius when the composer sits flush with a page edge. */
@@ -159,6 +168,8 @@ interface GooseComposerProps {
   /** Hide `/compress` affordances when the composer is not bound to an existing session. */
   showCompressCommand?: boolean;
   initialWorkspacePath?: string;
+  /** Existing conversations use only the directory confirmed by Core. */
+  sessionWorkspacePath?: string;
   voiceConfig?: Record<string, unknown> | null;
 }
 
@@ -197,6 +208,9 @@ export function ComposerErrorMessage({
   message: string;
   onConfigureVoice?: () => void;
 }) {
+  if (message === SAVED_MICROPHONE_BLOCK) {
+    return <div className={s.errorText}><MicrophonePermissionRecovery recordingError className={s.errorAction} /></div>;
+  }
   const showVoiceSetup = isVoiceSetupErrorMessage(message);
   return (
     <div className={s.errorText}>
@@ -216,10 +230,11 @@ export function GooseComposer({
   placeholder,
   initial = "",
   initialNonce = 0,
+  initialAttachments,
   autoFocus = false,
   disabled = false,
   loading = false,
-  allowFollowUp = false,
+  busySubmitMode,
   showMeta = true,
   compact = false,
   flushBottom = false,
@@ -236,6 +251,7 @@ export function GooseComposer({
   onDraftChange,
   showCompressCommand = true,
   initialWorkspacePath = "",
+  sessionWorkspacePath,
   voiceConfig = null,
 }: GooseComposerProps) {
   const navigate = useNavigate();
@@ -243,13 +259,21 @@ export function GooseComposer({
   const effectiveSubmitShortcut = submitShortcut ?? configuredSubmitShortcut;
   const submitHint = composerSubmitShortcutHint(effectiveSubmitShortcut);
   const isBig = variant === "big";
-  const [value, setValue] = useState(initial);
+  const [value, setDraftValue] = useState(initial);
+  const draftRevision = useRef(0);
+  const setValue = useCallback((text: string) => {
+    draftRevision.current += 1;
+    setDraftValue(text);
+  }, []);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [selectionStart, setSelectionStart] = useState(initial.length);
   const [selectionEnd, setSelectionEnd] = useState(initial.length);
-  const [workspacePath, setWorkspacePath] = useState(
-    () => normalizeWorkspacePath(initialWorkspacePath) || readWorkspacePath(),
+  const [selectedWorkspace, setWorkspacePath] = useState(
+    () => sessionWorkspacePath ?? (normalizeWorkspacePath(initialWorkspacePath) || readWorkspacePath()),
   );
+  const workspacePath = sessionWorkspacePath ?? selectedWorkspace;
+  const workspaceName = fileNameFromPath(workspacePath) || workspacePath;
+  const nameCharacters = Array.from(workspaceName);
   const [submitError, setSubmitError] = useState("");
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
@@ -259,6 +283,7 @@ export function GooseComposer({
   const [modelLoading, setModelLoading] = useState(false);
   const [modelError, setModelError] = useState("");
   const [modelSearch, setModelSearch] = useState("");
+  const [failedProvider, setFailedProvider] = useState<string>();
   const [switchingModel, setSwitchingModel] = useState(false);
   const [selectedSkill, setSelectedSkill] = useState<ComposerSkillCandidate | null>(null);
   const [skillActiveIndex, setSkillActiveIndex] = useState(0);
@@ -285,7 +310,12 @@ export function GooseComposer({
   const voiceStartedAtRef = useRef(0);
   const voiceIntervalRef = useRef<number | null>(null);
   const voiceTimeoutRef = useRef<number | null>(null);
-  const hasProcessingAttachment = attachments.some(isAttachmentBusy);
+  const pendingSubmissions = useRef(new Map<number, ReadonlySet<string>>());
+  const [pendingDrafts, setPendingDrafts] = useState(pendingSubmissions.current);
+  const availableAttachments = pendingDrafts.size
+    ? attachments.filter((item) => !Array.from(pendingDrafts.values()).some((ids) => ids.has(item.id)))
+    : attachments;
+  const hasProcessingAttachment = availableAttachments.some(isAttachmentBusy);
   const sttEnabled = sttEnabledFromConfig(voiceConfig);
   const maxRecordingSeconds = voiceMaxRecordingSecondsFromConfig(voiceConfig);
   const contextRisk = contextUsageRisk(contextUsage);
@@ -296,10 +326,39 @@ export function GooseComposer({
     ? buildSkillCommandText(selectedSkill.skill.name, value)
     : value.trim();
   const displayedTextLength = value.length;
+  const busyQueueMode = loading && busySubmitMode === "queue";
+  const queueing = busyQueueMode && !parseBuiltinComposerCommand(submitText);
+  const slashName = queueing ? parseLeadingSlashCommand(submitText)?.name : undefined;
+  let queueHint = "";
+  if (pendingDrafts.has(draftRevision.current) || (pendingDrafts.size > 0 && !queueing)) {
+    queueHint = "上一条正在发送，请稍候。";
+  } else if (busyQueueMode && !queueing && availableAttachments.length) {
+    queueHint = "压缩指令不接收附件，请先移除附件。";
+  } else if (slashName && !slashName.includes("/")) {
+    queueHint = "请在当前回复结束后发送此指令。";
+  } else if (queueing && availableAttachments.some((item) => !canPersistQueuedAttachment(item))) {
+    queueHint = "此附件无法保存在队列中，请在当前回复结束后发送。";
+  }
+  const sessionModelStatus = modelPicker?.sessionModelStatus;
+  const visibleModelOptions = useMemo(() => {
+    if (!sessionModelStatus || !modelOptions) return modelOptions;
+    // The catalogue is global. It cannot identify an existing conversation's model.
+    return { ...modelOptions, model: undefined, provider: undefined };
+  }, [modelOptions, sessionModelStatus]);
+  const confirmingModel = sessionModelStatus === "confirming";
+  const submitLabel = confirmingModel ? "正在确认此对话的模型" : queueing ? "加入发送队列" : "发送消息";
+  const savedDefault = modelPicker?.defaultSelection;
+  const knownRoute = modelPicker?.selected
+    ?? (modelOptions && savedDefault?.provider && savedDefault.model ? savedDefault : visibleModelOptions);
+  const routeProblem = freeSelectionProblem(
+    knownRoute?.provider,
+    knownRoute?.model,
+    modelOptions,
+  );
   const canSend =
-    (submitText.length > 0 || attachments.length > 0) &&
-    !disabled && (!loading || allowFollowUp) &&
-    !hasProcessingAttachment;
+    (submitText.length > 0 || availableAttachments.length > 0) &&
+    !disabled && (!loading || Boolean(busySubmitMode)) && !queueHint &&
+    !hasProcessingAttachment && !routeProblem;
   // Two-tier slash palette: typing "/" lists top-level commands (/skill,
   // /compress) via slashToken (command mode); typing "/skill <name>" lists the
   // skill catalog via skillToken (skill mode). The two tokens are disjoint by
@@ -498,7 +557,7 @@ export function GooseComposer({
     if (initial) {
       window.requestAnimationFrame(() => {
         const ta = textareaRef.current;
-        if (!ta) return;
+        if (!ta || document.activeElement?.closest('[aria-modal="true"]')) return;
         ta.focus();
         ta.setSelectionRange(ta.value.length, ta.value.length);
       });
@@ -620,6 +679,13 @@ export function GooseComposer({
       return additions.length ? [...current, ...additions] : current;
     });
   }, []);
+
+  const lastAttachmentPrefill = useRef<number | null>(null);
+  useEffect(() => {
+    if (!initialAttachments?.length || lastAttachmentPrefill.current === initialNonce) return;
+    lastAttachmentPrefill.current = initialNonce;
+    appendAttachmentDrafts(initialAttachments);
+  }, [appendAttachmentDrafts, initialAttachments, initialNonce]);
 
   const addPathAttachments = useCallback((paths: string[]) => {
     const nextPaths = uniquePaths(paths);
@@ -776,9 +842,9 @@ export function GooseComposer({
     });
   };
 
-  const markAttachmentsProcessing = () => {
+  const markAttachmentsProcessing = (ids: ReadonlySet<string>) => {
     setAttachments((current) =>
-      current.map((item) => ({
+      current.map((item) => !ids.has(item.id) ? item : ({
         ...item,
         status: isAttachmentBusy(item) ? item.status : "processing",
         error: undefined,
@@ -787,23 +853,15 @@ export function GooseComposer({
     );
   };
 
-  const restoreAttachmentState = (error: unknown) => {
+  const restoreAttachmentState = (error: unknown, submittedIds: ReadonlySet<string>) => {
     const message = messageFromError(error);
-    if (error instanceof ComposerAttachmentError && error.attachmentId) {
-      setAttachments((current) =>
-        current.map((item) =>
-          item.id === error.attachmentId
-            ? { ...item, status: "error", error: message }
-            : { ...item, status: "ready", error: undefined, progress: undefined },
-        ),
-      );
-      setSubmitError(message);
-      return;
-    }
-
-    setAttachments((current) =>
-      current.map((item) => ({ ...item, status: "ready", error: undefined, progress: undefined })),
-    );
+    const failedId = error instanceof ComposerAttachmentError ? error.attachmentId : undefined;
+    setAttachments((current) => current.map((item) => {
+      if (!submittedIds.has(item.id)) return item;
+      return item.id === failedId
+        ? { ...item, status: "error", error: message }
+        : { ...item, status: "ready", error: undefined, progress: undefined };
+    }));
     setSubmitError(message);
   };
 
@@ -886,13 +944,40 @@ export function GooseComposer({
     });
   };
 
-  const submitting = useRef(false);
   const send = async () => {
-    if (!canSend || submitting.current) return;
-    submitting.current = true;
+    const submittedRevision = draftRevision.current;
+    if (!canSend) return;
+    const selection = selectedModelRef.current;
+    // Older kernels need a directory lookup for a retired or unreadable default.
+    // Ordinary saved routes can send even when the directory is offline.
+    const defaultNeedsLookup = !savedDefault?.provider?.trim() || !savedDefault.model.trim() ||
+      Boolean(freeSelectionProblem(savedDefault.provider, savedDefault.model, null));
+    if (modelPicker?.loadOptions && !modelOptions && !sessionModelStatus && !selection && defaultNeedsLookup) {
+      const loaded = await loadModelOptions();
+      if (draftRevision.current !== submittedRevision || selectedModelRef.current !== selection) {
+        setSubmitError("草稿或模型已更改，请确认后重新发送。");
+        return;
+      }
+      if (!loaded) {
+        setSubmitError("无法确认当前模型，请重试或选择其他模型。");
+        return;
+      }
+      const route = savedDefault?.provider && savedDefault.model ? savedDefault : loaded;
+      if (!route.provider?.trim() || !route.model?.trim()) {
+        setSubmitError("无法确认当前模型，请重试或选择其他模型。");
+        return;
+      }
+      const problem = freeSelectionProblem(route.provider, route.model, loaded);
+      if (problem) return; // The resolved route is shown beside the composer.
+    }
+    const pending = pendingSubmissions.current;
+    if (pending.has(submittedRevision) || (pending.size > 0 && !queueing)) return;
+    const submittedIds = new Set(availableAttachments.map((item) => item.id));
+    pendingSubmissions.current = new Map(pending).set(submittedRevision, submittedIds);
+    setPendingDrafts(pendingSubmissions.current);
     const payload: ComposerSubmitPayload = {
       text: submitText,
-      attachments,
+      attachments: availableAttachments,
       workspacePath: workspacePath.trim() || undefined,
       modelSelection: selectedModelRef.current ?? undefined,
       reasoningEffort: reasoningPicker?.value ?? undefined,
@@ -900,28 +985,32 @@ export function GooseComposer({
     };
 
     setSubmitError("");
-    markAttachmentsProcessing();
+    if (submittedIds.size) markAttachmentsProcessing(submittedIds);
     try {
       await onSend?.(payload, { updateAttachment });
-      // The previous turn can take a few seconds to stop. Keep any newer draft.
-      if (valueRef.current === value) {
+      // Edits made during handoff belong to the next message, even if the text is identical.
+      if (draftRevision.current === submittedRevision) {
         onDraftChange?.("");
         setValue("");
-        setSelectedSkill(null);
         setSelectionStart(0);
         setSelectionEnd(0);
         setDismissedSlashToken("");
       }
-      const sentIds = new Set(attachments.map(item => item.id));
-      setAttachments(current => current.filter(item => {
-        if (!sentIds.has(item.id)) return true;
-        revokeAttachmentPreview(item);
-        return false;
-      }));
+      setSelectedSkill((current) => current === selectedSkill ? null : current);
+      if (submittedIds.size) {
+        setAttachments((current) => current.filter((item) => {
+          if (!submittedIds.has(item.id)) return true;
+          revokeAttachmentPreview(item);
+          return false;
+        }));
+      }
     } catch (error) {
-      restoreAttachmentState(error);
+      restoreAttachmentState(error, submittedIds);
     } finally {
-      submitting.current = false;
+      const remaining = new Map(pendingSubmissions.current);
+      remaining.delete(submittedRevision);
+      pendingSubmissions.current = remaining;
+      setPendingDrafts(remaining);
     }
   };
 
@@ -930,7 +1019,8 @@ export function GooseComposer({
       tracked: composingRef.current,
       native: event.nativeEvent.isComposing,
     });
-    if (isComposing) return;
+    // WebKit can report IME confirmation after compositionend with isComposing already false.
+    if (isComposing || event.nativeEvent.keyCode === 229 || event.key === "Process") return;
 
     if (
       selectedSkill &&
@@ -1008,6 +1098,7 @@ export function GooseComposer({
       key: event.key,
       shiftKey: event.shiftKey,
       ctrlKey: event.ctrlKey,
+      metaKey: event.metaKey,
       altKey: event.altKey,
       isComposing,
     }, effectiveSubmitShortcut);
@@ -1123,20 +1214,21 @@ export function GooseComposer({
   const loadModelOptions = useCallback(async () => {
     if (!modelPicker?.loadOptions) return modelOptions;
     if (modelOptions) return modelOptions;
-    if (modelLoadPromiseRef.current) return modelLoadPromiseRef.current;
+    if (modelLoadPromiseRef.current) return modelLoadPromiseRef.current.catch(() => null);
 
     setModelLoading(true);
     setModelError("");
     const promise = modelPicker.loadOptions()
       .then((options) => {
-        setModelOptions(options);
+        if (modelLoadPromiseRef.current === promise) setModelOptions(options);
         return options;
       })
       .catch((error) => {
-        setModelError(messageFromError(error));
+        if (modelLoadPromiseRef.current === promise) setModelError(messageFromError(error));
         throw error;
       })
       .finally(() => {
+        if (modelLoadPromiseRef.current !== promise) return;
         modelLoadPromiseRef.current = null;
         setModelLoading(false);
       });
@@ -1148,25 +1240,47 @@ export function GooseComposer({
     }
   }, [modelOptions, modelPicker]);
 
+  const modelSwitchPending = useRef(false);
+  const sendAfterModelSwitch = useRef<(() => Promise<void>) | null>(null);
+  const closeModelPicker = useCallback(() => {
+    sendAfterModelSwitch.current = null;
+    setModelOpen(false);
+  }, []);
+  useEffect(() => () => { sendAfterModelSwitch.current = null; }, []);
+
   const toggleModelPicker = () => {
     if (!modelPicker || modelPickerDisabled) return;
     const next = !modelOpen;
     setModelOpen(next);
-    if (next) void loadModelOptions();
+    if (next) {
+      if (failedProvider) {
+        setFailedProvider(undefined);
+        setModelError("");
+      }
+      void loadModelOptions();
+    }
   };
 
-  const selectModel = async (selection: ComposerModelSelection) => {
-    if (!modelPicker?.onSelect || modelPickerDisabled) return;
-    selectedModelRef.current = selection;
+  const selectModel = async (selection: ComposerModelSelection, asDefault = false) => {
+    const select = asDefault ? modelPicker?.onSelectAndSetDefault : modelPicker?.onSelect;
+    if (!select || modelPickerDisabled || modelSwitchPending.current) return;
+    modelSwitchPending.current = true;
     setSwitchingModel(true);
+    setFailedProvider(undefined);
     setModelError("");
     try {
-      await modelPicker.onSelect(selection);
+      await select(selection);
+      selectedModelRef.current = selection;
       setModelOpen(false);
+      void sendAfterModelSwitch.current?.();
     } catch (error) {
-      selectedModelRef.current = modelPicker.selected ?? null;
-      setModelError(messageFromError(error));
+      const message = messageFromError(error);
+      setFailedProvider(selection.provider);
+      const unknownRoute = /unknown provider|provider.{0,50}not (?:found|configured|recognized)|(?:unable|failed) to resolve.{0,30}provider|找不到.{0,16}(?:服务商|供应商)|未知(?:服务商|供应商)/i.test(message);
+      setModelError(unknownRoute ? `配置冲突，请在模型设置中核对服务名称或 provider_key。内核提示：${message}` : message);
     } finally {
+      modelSwitchPending.current = false;
+      sendAfterModelSwitch.current = null;
       setSwitchingModel(false);
     }
   };
@@ -1195,16 +1309,15 @@ export function GooseComposer({
     };
   }, [loadModelOptions, modelOptions, modelPicker?.loadOptions, modelPickerDisabled]);
 
-  // When the parent's useModelOptions query resolves *after* this composer
-  // mounts (cache miss on first ever load), backfill our local state so the
-  // picker opens with data instead of a spinner.
-  useEffect(() => {
-    if (modelPicker?.initialOptions && !modelOptions) {
-      setModelOptions(modelPicker.initialOptions);
-    }
-  }, [modelPicker?.initialOptions, modelOptions]);
+  const queryOptions = modelPicker?.initialOptions ?? null;
+  useLayoutEffect(() => {
+    // A refreshed catalog supersedes any load started against the previous config.
+    modelLoadPromiseRef.current = null;
+    setModelLoading(false);
+    setModelOptions(queryOptions);
+  }, [queryOptions]);
 
-  const modelText = modelButtonText(modelPicker, modelOptions);
+  const modelText = modelButtonText(modelPicker, visibleModelOptions);
   const voiceButtonTitle = !sttEnabled
     ? "语音识别（STT）已关闭"
     : voiceStatus === "recording"
@@ -1467,6 +1580,15 @@ export function GooseComposer({
           </div>
         ) : null}
 
+        {routeProblem && (
+          <div className={s.errorText} role="status">
+            {routeProblem}{" "}
+            <button type="button" className={s.errorAction} onClick={toggleModelPicker} disabled={modelPickerDisabled}>
+              选择其他模型
+            </button>
+          </div>
+        )}
+        {queueHint && <div className={s.hintRow} role="status">{queueHint}</div>}
         {submitError ? (
           <ComposerErrorMessage
             message={submitError}
@@ -1521,19 +1643,40 @@ export function GooseComposer({
                 <Mic className={s.toolIcon} aria-hidden="true" />
               )}
             </button>
-            <button
-              className={s.toolButton}
-              type="button"
-              onClick={() => void pickWorkspace()}
-              disabled={controlsDisabled}
-              data-active={Boolean(workspacePath)}
-              title={workspacePath || "选择工作区"}
-            >
-              <Folder className={s.toolIcon} aria-hidden="true" />
-              <span>工作区</span>
-              {workspacePath ? <small>{fileNameFromPath(workspacePath)}</small> : null}
-            </button>
-            {workspacePath ? (
+            {sessionWorkspacePath !== undefined ? (
+              <span className={s.sessionWorkspace} title={workspacePath ? `${workspacePath} · 此对话的工作区，如需更换请新建对话` : "此对话未设置工作区"}>
+                <Folder className={s.toolIcon} aria-hidden="true" />
+                {workspacePath ? (
+                  <>
+                    <span className={s.workspaceFullName}>{workspaceName}</span>
+                    <span className={s.workspaceCompactName}>{truncateMiddle(workspaceName, 11)}</span>
+                  </>
+                ) : <span>未设置工作区</span>}
+              </span>
+            ) : (
+              <button
+                className={s.toolButton}
+                type="button"
+                onClick={() => void pickWorkspace()}
+                disabled={controlsDisabled}
+                data-active={Boolean(workspacePath)}
+                data-selected-workspace={workspacePath ? true : undefined}
+                title={workspacePath || "选择工作区"}
+              >
+                <Folder className={s.toolIcon} aria-hidden="true" />
+                <span>工作区</span>
+                {workspacePath ? (
+                  <>
+                    <small className={s.workspaceFullName}>
+                      <span>{nameCharacters.slice(0, -4).join("")}</span>
+                      <span>{nameCharacters.slice(-4).join("")}</span>
+                    </small>
+                    <small className={s.workspaceCompactName}>{truncateMiddle(workspaceName, 11)}</small>
+                  </>
+                ) : null}
+              </button>
+            )}
+            {sessionWorkspacePath === undefined && workspacePath ? (
               <button
                 className={s.workspaceClearButton}
                 type="button"
@@ -1603,18 +1746,18 @@ export function GooseComposer({
                 <StopIcon />
               </button>
             ) : null}
-            {!(loading && onStop) || canSend ? (
+            {(!loading || busySubmitMode || !onStop) && (
               <button
                 className={s.sendButton}
                 type="button"
                 data-ready={canSend}
                 onClick={() => void send()}
                 disabled={!canSend}
-                aria-label={loading ? "加入队列" : "发送消息"}
-                title={loading ? `回复结束后自动发送（${submitHint}）` : `发送消息（${submitHint}）`}
+                aria-label={submitLabel}
+                title={queueHint || `${submitLabel}（${submitHint}）`}
               >
                 <SendIcon />
-                <span>{loading ? "排队" : "发送"}</span>
+                <span>{confirmingModel ? "确认中…" : queueing ? "排队" : "发送"}</span>
               </button>
             ) : null}
           </div>
@@ -1624,25 +1767,27 @@ export function GooseComposer({
         <ModelPickerModal
           modelSearch={modelSearch}
           onSearchChange={setModelSearch}
-          onClose={() => setModelOpen(false)}
+          onClose={closeModelPicker}
+          returnFocusRef={textareaRef}
+          onKeyDownCapture={(event) => {
+            if (!modelSwitchPending.current || event.nativeEvent.keyCode === 229 || event.nativeEvent.isComposing) return;
+            if (!shouldSubmitComposerKey(event, effectiveSubmitShortcut)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat) sendAfterModelSwitch.current = send;
+          }}
           loading={modelLoading}
           error={modelError}
-          modelOptions={modelOptions}
+          failedProvider={failedProvider}
+          modelOptions={visibleModelOptions}
+          sessionModelStatus={sessionModelStatus}
+          onRetrySessionModel={modelPicker?.onRetrySessionModel}
           selected={modelPicker?.selected}
           switchingModel={switchingModel}
           onSelectModel={(selection) => void selectModel(selection)}
-          onSelectAndSetDefault={
-            modelPicker?.onSelectAndSetDefault
-              ? (selection) => {
-                  selectedModelRef.current = selection;
-                  void Promise.resolve(modelPicker.onSelectAndSetDefault?.(selection))
-                    .then(() => setModelOpen(false))
-                    .catch(() => {
-                      selectedModelRef.current = modelPicker.selected ?? null;
-                    });
-                }
-              : undefined
-          }
+          onSelectAndSetDefault={modelPicker?.onSelectAndSetDefault
+            ? selection => void selectModel(selection, true)
+            : undefined}
           onConfigureProvider={(providerId) => {
             setModelOpen(false);
             modelPicker?.onConfigureProvider?.(providerId);

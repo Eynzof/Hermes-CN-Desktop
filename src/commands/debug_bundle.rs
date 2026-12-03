@@ -115,6 +115,7 @@ struct DebugStateSnapshot {
     runtime_info: Value,
     desktop_state: Value,
     selected_env: Value,
+    smoke_failure_output: String,
 }
 
 #[tauri::command]
@@ -273,6 +274,7 @@ fn capture_debug_state(state: &State<'_, AppState>) -> AppResult<DebugStateSnaps
         runtime_info: redact_json(runtime_info_value),
         desktop_state: redact_json(desktop_state),
         selected_env: redact_json(selected_environment()),
+        smoke_failure_output: runtime::smoke_output::last_failure_output(),
     })
 }
 
@@ -307,6 +309,16 @@ fn build_debug_bundle(
     )?;
     bundle.add_json("diagnostics/desktop-state.json", &snapshot.desktop_state)?;
     bundle.add_json("diagnostics/runtime-info.json", &snapshot.runtime_info)?;
+    if let (Some(root), Some(executable)) = (
+        snapshot.runtime_info["runtimeRoot"].as_str(),
+        snapshot.runtime_info["current"]["executablePath"].as_str(),
+    ) {
+        let entries = runtime::cli_entrypoint_status(
+            &Path::new(root).join("desktop-bin"),
+            Path::new(executable),
+        );
+        bundle.add_json("diagnostics/cli-entrypoints.json", &json!(entries))?;
+    }
     bundle.add_json("diagnostics/selected-env.json", &snapshot.selected_env)?;
 
     if let Some(renderer) = input.renderer_diagnostics {
@@ -317,6 +329,10 @@ fn build_debug_bundle(
             "diagnostics/frontend-debug-bus.json",
             &redact_json(frontend_debug),
         )?;
+    }
+
+    if !snapshot.smoke_failure_output.is_empty() {
+        bundle.add_text("runtime/smoke-check.txt", &snapshot.smoke_failure_output)?;
     }
 
     add_config_snapshots(&mut bundle, &snapshot);
@@ -701,7 +717,7 @@ fn redact_json(value: Value) -> Value {
     }
 }
 
-fn redact_text(input: &str) -> String {
+pub(crate) fn redact_text(input: &str) -> String {
     let text = BEARER_RE.replace_all(input, "${1}***");
     let text = LONG_TOKEN_RE.replace_all(&text, "***");
     let text = QUERY_TOKEN_RE.replace_all(&text, "${1}***");

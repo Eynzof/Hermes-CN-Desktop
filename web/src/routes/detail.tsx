@@ -1,8 +1,11 @@
-import { stoppingTurnsAtom } from "@/stores/stopping-turn";
-import { isGatewaySessionAttached, resolveGatewaySessionId } from "@/lib/session-map";
+import { stoppingTurnsAtom, type StopOutcome } from "@/stores/stopping-turn";
+import { isGatewaySessionAttached, resolveGatewaySessionId, resolvePersistentSessionId } from "@/lib/session-map";
+import { ApprovalRespondParams } from "@hermes/protocol";
 import { useEffect, useMemo, useCallback, useRef, useState, type CSSProperties } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
+import type { SessionsResponse } from "@hermes/protocol";
+import { useNavigate, useParams } from "react-router-dom";
 import { Bot, Check, Copy, PanelRight } from "lucide-react";
 import {
   activeSessionIdAtom,
@@ -11,7 +14,6 @@ import {
   conversationFontSizeVars,
   conversationWidthMaxWidth,
   conversationWidthModeAtom,
-  rightRailVisibleAtom,
   sessionTipRedirectAtom,
 } from "@/stores/ui";
 import { pickTipRedirect } from "@/lib/session-tip-redirect";
@@ -32,17 +34,16 @@ import { useModelOptions } from "@/hooks/use-model-options";
 import { useComposerTimer } from "@/hooks/use-composer-timer";
 import { useStallWatchdog } from "@/hooks/use-stall-watchdog";
 import { useSessionResolution } from "@/hooks/use-session-resolution";
+import { useSessionModelConfirmation } from "@/hooks/use-session-model-confirmation";
 import { useSessionUsagePolling } from "@/hooks/use-session-usage-polling";
 import { recordModelUsage } from "@/lib/model-usage-log";
-import { readSessionModelOverride } from "@/lib/session-model-override";
+import { readSessionModelOverride, storedSessionModel } from "@/lib/session-model-override";
 import {
   composerDraftStorageKey,
   readComposerDraftByKey,
   writeComposerDraftByKey,
 } from "@/lib/composer-drafts";
-import { prepareComposerPrompt } from "@/lib/composer-prompt";
 import { parseBuiltinComposerCommand } from "@/lib/builtin-commands";
-import { resolveComposerSkillCommand } from "@/lib/composer-skills";
 import { formatCompressNotice } from "@/lib/compress-feedback";
 import { formatElapsedTimer } from "@/lib/format";
 import { getGatewayClient } from "@/lib/gateway-client";
@@ -58,13 +59,7 @@ import {
   readSessionTitleOverrides,
   subscribeSessionUiStateChanges,
 } from "@/lib/session-ui-state";
-import { isRemoteConnection, readFileDataUrl, readImageBytesFromPath, uploadAttachmentFile } from "@/lib/transport";
 import { voiceAutoTtsFromConfig } from "@/lib/voice";
-import {
-  rememberSessionWorkspace,
-  rememberWorkspaceProject,
-  resolveSessionWorkspace,
-} from "@/lib/workspaces";
 import { TopBar, TopBarActionButton, TopBarActions } from "@/components/top-bar/top-bar";
 import { GooseComposer } from "@/components/chat/goose-composer";
 import { QueuePanel } from "@/components/composer/queue-panel";
@@ -76,15 +71,19 @@ import {
   type QueuedPromptEntry,
 } from "@/stores/composer-queue";
 import type {
+  ComposerAttachment,
   ComposerModelSelection,
   ComposerSubmitControls,
   ComposerSubmitPayload,
 } from "@/components/chat/composer-types";
 import { MessageTimeline } from "@/components/chat/message-timeline";
+import { promptNoticesAtom } from "@/stores/prompt-recovery";
+import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
 import { StallNotice } from "@/components/chat/stall-notice";
 import { SubagentPanel, useSessionCliDelegations, useSessionSubagents } from "@/components/chat/subagent-panel";
 import { PreviewRail } from "@/components/chat/preview-rail/preview-rail";
-import { PREVIEW_PANEL_QUERY_KEY } from "@/lib/preview-rail";
+import { rememberSessionWorkspace } from "@/lib/workspaces";
+import { useSessionPreviewPanel } from "@/hooks/use-session-preview-panel";
 import { activeCliDelegationCount, clearFinishedCliDelegationsAtom } from "@/stores/cli-delegations";
 import { activeSubagentCount, clearFinishedSubagentsAtom } from "@/stores/subagents";
 import { ConversationWidthControl } from "@/components/chat/conversation-width-control";
@@ -98,6 +97,7 @@ import s from "./detail.module.css";
 
 interface ComposerPrefillState {
   text: string;
+  attachments?: ComposerAttachment[];
   nonce: number;
   sessionId?: string;
 }
@@ -114,37 +114,37 @@ export function DetailRoute() {
   const [conversationWidthMode, setConversationWidthMode] = useAtom(conversationWidthModeAtom);
   const conversationFontSizeMode = useAtomValue(conversationFontSizeAtom);
   const assistantDisplayName = useAtomValue(assistantDisplayNameAtom);
-  const [rightRailVisible, setRightRailVisible] = useAtom(rightRailVisibleAtom);
-  const [searchParams] = useSearchParams();
   const taskId = activeSessionId ?? urlTaskId;
   const turnStats = useSessionTurnStats(taskId);
 
+  const timelineRef = useRef<(() => void) | null>(null);
+  const gateway = useGateway();
+  const submitRecoverable = useSubmitRecoverablePrompt(gateway);
   const {
     resumeSession,
-    sendPrompt,
     interruptSession,
     getSessionUsage,
     compressSession,
     getModelOptions,
     setSessionModel,
     setSessionReasoningEffort,
-    dispatchCommand,
     completePath,
-    attachImage,
-    attachImageBytes,
-    attachFile,
-    detectDroppedPath,
-  } = useGateway();
+  } = gateway;
   const { data: config } = useConfig();
   const { data: modelInfo } = useModelInfo();
   const { data: modelOptionsCache } = useModelOptions();
   const skillsQuery = useSkills();
   const activeProfile = useActiveProfileName();
+  const preview = useSessionPreviewPanel(activeProfile, resolvePersistentSessionId(urlTaskId));
   const enabledSkills = useMemo(
     () => (skillsQuery.data ?? []).filter((skill) => skill.enabled),
     [skillsQuery.data],
   );
-  const [selectedModel, setSelectedModel] = useState<ComposerModelSelection | null>(null);
+  const [pickedModel, setPickedModel] = useState<{ sessionId: string; selection: ComposerModelSelection } | null>(null);
+  const selectedModel = useMemo(() => {
+    if (!taskId) return null;
+    return pickedModel?.sessionId === taskId ? pickedModel.selection : readSessionModelOverride(taskId);
+  }, [pickedModel, taskId]);
   // 思考强度是全局配置（agent.reasoning_effort），不分会话；本地态仅用于
   // 选中后即时反馈，等 config 重新拉到后两者一致。null 表示尚未本地改过，
   // 以配置里的值为准（再读不到则回落到后端默认）。
@@ -165,7 +165,14 @@ export function DetailRoute() {
     isLiveSession,
   } = useSessionResolution(taskId);
   const stop = useAtomValue(stoppingTurnsAtom)[runtimeSessionId ?? taskId ?? ""];
-  const [sessionUsage, setSessionUsage] = useSessionUsagePolling({
+  const notices = useAtomValue(promptNoticesAtom);
+  const deliveryNotices = useMemo(() => Object.values(notices).filter((notice) =>
+    notice.profile === activeProfile && (
+      [taskId, runtimeSessionId, activeMappedGatewaySessionId, restSessionId].includes(notice.sessionId) ||
+      resolvePersistentSessionId(notice.sessionId) === restSessionId
+    )),
+  [notices, activeProfile, taskId, runtimeSessionId, activeMappedGatewaySessionId, restSessionId]);
+  const [sessionUsage, setSessionUsage, refreshUsage] = useSessionUsagePolling({
     gatewaySessionId: usageGatewaySessionId,
     restSessionId,
     runtimeIsBusy,
@@ -205,23 +212,58 @@ export function DetailRoute() {
     taskId,
     usageGatewaySessionId,
   ]);
-  const { data: session } = useSession(restSessionId);
+  const sessionQuery = useSession(restSessionId);
+  const session = sessionQuery.data;
   const messagesQuery = useSessionMessages(restSessionId);
   const { data: messagesData, isLoading } = messagesQuery;
+  useEffect(() => {
+    if (!deliveryNotices.length || runtime.streamStatus !== "complete") return;
+    const timers = [300, 1500, 4000].map((delay) => window.setTimeout(() => {
+      for (const notice of deliveryNotices) {
+        if (notice.status === "uncertain") void notice.refreshAfterTurn();
+      }
+    }, delay));
+    return () => timers.forEach(window.clearTimeout);
+  }, [deliveryNotices, runtime.streamStatus]);
+  useEffect(() => {
+    if (restSessionId && messagesData) {
+      for (const notice of deliveryNotices) notice.observeHistory(restSessionId, messagesData);
+    }
+  }, [deliveryNotices, restSessionId, messagesData]);
   const { data: sessionsData } = useSessions();
   const sessionData = session;
   const sessionSummary = sessionsData?.sessions.find(
     (item) => item.id === restSessionId || item.id === taskId,
   );
+  const queryClient = useQueryClient();
+  const historyModel = useMemo(() => {
+    if (sessionSummary?.model) return sessionSummary.model;
+    // History also caches archived sessions and pages outside the sidebar's first page.
+    const pages = queryClient.getQueriesData<SessionsResponse>({ queryKey: ["sessions", activeProfile] });
+    for (const [, page] of pages) {
+      const row = page?.sessions.find((item) => item.id === restSessionId || item.id === taskId);
+      if (row?.model) return row.model;
+    }
+    return undefined;
+  }, [activeProfile, queryClient, restSessionId, sessionSummary, taskId]);
+  const recordedModel = useMemo(() => storedSessionModel(sessionData), [sessionData]);
+  const { model: contextSelection, confirm, status } = useSessionModelConfirmation({
+    profile: activeProfile, sessionId: restSessionId, detail: recordedModel, selected: selectedModel,
+    history: historyModel, usage: sessionUsage, refresh: refreshUsage,
+  });
+  const model = contextSelection?.model;
+  const unresolvedModelStatus = status ?? (sessionQuery.isError ? "failed"
+    : sessionData || !restSessionId ? "unrecorded" : "loading");
   const copyableSessionId = sessionData?.id ?? sessionSummary?.id ?? restSessionId ?? taskId ?? "";
 
-  // Workspace bound to *this* session (#216): prefer the backend's stored cwd
-  // (source of truth), then the client-side session→workspace map. Empty string
-  // lets the composer fall back to its own default (last-used global workspace).
-  const sessionWorkspace = useMemo(
-    () => resolveSessionWorkspace(sessionData?.cwd ?? sessionSummary?.cwd, [restSessionId, taskId]),
-    [sessionData?.cwd, sessionSummary?.cwd, restSessionId, taskId],
-  );
+  // Only Core can establish the directory used by this conversation's tools.
+  const storedSession = sessionData ?? sessionSummary;
+  const sessionWorkspace = storedSession?.cwd?.trim() || "";
+  const storedSessionId = storedSession?.id;
+  useEffect(() => {
+    // The Projects view indexes sessions by their confirmed workspace.
+    if (storedSessionId && sessionWorkspace) rememberSessionWorkspace(storedSessionId, sessionWorkspace);
+  }, [storedSessionId, sessionWorkspace]);
   const composerDraftKey = useMemo(
     () => composerDraftStorageKey({
       kind: "session",
@@ -230,13 +272,18 @@ export function DetailRoute() {
     }),
     [activeProfile, restSessionId, taskId],
   );
+  const routeDraftKey = useMemo(
+    () => composerDraftStorageKey({ kind: "session", sessionId: taskId, profile: activeProfile }),
+    [activeProfile, taskId],
+  );
   const storedComposerDraft = useMemo(
-    () => readComposerDraftByKey(composerDraftKey),
-    [composerDraftKey],
+    () => readComposerDraftByKey(routeDraftKey) || readComposerDraftByKey(composerDraftKey),
+    [routeDraftKey, composerDraftKey],
   );
   const onComposerDraftChange = useCallback((text: string) => {
     writeComposerDraftByKey(composerDraftKey, text);
-  }, [composerDraftKey]);
+    if (routeDraftKey !== composerDraftKey) writeComposerDraftByKey(routeDraftKey, "");
+  }, [composerDraftKey, routeDraftKey]);
 
   // Sync URL → atom on mount and whenever URL changes (browser back/forward
   // or a deep-link entry). Sidebar / history clicks already update the atom
@@ -246,53 +293,16 @@ export function DetailRoute() {
     if (urlTaskId && urlTaskId !== activeSessionId) setActiveId(urlTaskId);
   }, [urlTaskId, activeSessionId, setActiveId]);
 
-  // ⌘B / Ctrl+B toggles the rich-preview right rail (issue #233). A ref holds
-  // the latest visibility so the listener stays attached once.
-  const railVisibleRef = useRef(rightRailVisible);
-  railVisibleRef.current = rightRailVisible;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "b") {
         event.preventDefault();
-        setRightRailVisible(!railVisibleRef.current);
+        preview.toggle();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [setRightRailVisible]);
-
-  // Deep link: arriving with ?panel=… opens the rail to that tab. Runs once so
-  // a later manual close isn't fought by this effect.
-  const didAutoOpenRail = useRef(false);
-  useEffect(() => {
-    if (didAutoOpenRail.current) return;
-    didAutoOpenRail.current = true;
-    if (searchParams.has(PREVIEW_PANEL_QUERY_KEY) && !railVisibleRef.current) {
-      setRightRailVisible(true);
-    }
-  }, [searchParams, setRightRailVisible]);
-
-
-  // Reset the user-selected model whenever the route changes to a different
-  // session — otherwise the composer chip would carry over the previous
-  // session's choice (or the global last-used model) instead of reflecting
-  // this session's own model.
-  //
-  // Prefer a renderer-memory session-model override when present: that's
-  // the path panel-composer uses to hand off the just-picked
-  // model so detail doesn't briefly show the global default before the
-  // backend round-trips back with the real session model.
-  //
-  // Don't delete the renderer-memory override here — StrictMode runs effects twice
-  // (mount → unmount → mount) in dev, and an eager delete on the first run
-  // means the second run reads nothing and clobbers selectedModel back to
-  // null. The override map dies with the window; per-session-id keys never
-  // collide, so leaving stale entries is safe.
-  useEffect(() => {
-    const override = taskId ? readSessionModelOverride(taskId) : null;
-    setSelectedModel(override);
-    setSessionUsage(null);
-  }, [setSessionUsage, taskId]);
+  }, [preview.toggle]);
 
   useEffect(() => {
     return subscribeSessionUiStateChanges(() => {
@@ -338,6 +348,8 @@ export function DetailRoute() {
     }
     return activeMappedGatewaySessionId ?? taskId;
   }, [activeMappedGatewaySessionId, restSessionId, resumeSession, taskId]);
+
+  const connectForPrompt = useCallback(() => confirm(ensureGatewaySession), [confirm, ensureGatewaySession]);
 
   // Follow the backend's compression tip (issue #305). When a session.resume is
   // redirected to a live continuation (recorded in sessionTipRedirectAtom), the
@@ -415,52 +427,16 @@ export function DetailRoute() {
     }
   }, [appendNotice, compressSession, getSessionUsage, setSessionUsage]);
 
-  // The actual send. Shared by direct submits and by draining the queue.
   const submitPayload = useCallback(async (
     payload: ComposerSubmitPayload,
     updateAttachment: ComposerSubmitControls["updateAttachment"] = () => {},
-    afterStop = false,
+    delivery: { queued?: boolean; stoppedTurn?: Promise<StopOutcome> } = {},
   ) => {
     if (!taskId) return;
-    const gatewaySessionId = await ensureGatewaySession();
-    if (payload.workspacePath) {
-      rememberWorkspaceProject(payload.workspacePath);
-      rememberSessionWorkspace(taskId, payload.workspacePath);
-      rememberSessionWorkspace(gatewaySessionId, payload.workspacePath);
-      rememberSessionWorkspace(restSessionId, payload.workspacePath);
-    }
-    // A `/skill <name>` invocation dispatches to the backend skill registry; the
-    // returned payload becomes the transport text while the composer still shows
-    // the literal command. Mirrors the new-task path in use-create-and-send-session.
-    let transportText: string | undefined;
-    const skillCommand = resolveComposerSkillCommand(payload.text, payload.skillCommandNames);
-    if (skillCommand) {
-      const dispatched = await dispatchCommand(
-        gatewaySessionId,
-        skillCommand.name,
-        skillCommand.arg,
-      );
-      if (dispatched.type === "skill" && dispatched.message?.trim()) {
-        transportText = dispatched.message;
-      }
-    }
-    const prepared = await prepareComposerPrompt(gatewaySessionId, payload, {
-      attachImage,
-      attachImageBytes,
-      attachFile,
-      remote: isRemoteConnection(),
-      readImageBytes: readImageBytesFromPath,
-      readFileDataUrl,
-      detectDroppedPath,
-      uploadFile: uploadAttachmentFile,
-      onAttachmentUpdate: updateAttachment,
-    }, { transportText });
-    await sendPrompt(gatewaySessionId, prepared.promptText, {
-      afterStop,
-      displayText: prepared.displayText,
-      displayImages: prepared.displayImages,
-    });
-  }, [attachFile, attachImage, attachImageBytes, detectDroppedPath, dispatchCommand, ensureGatewaySession, restSessionId, sendPrompt, taskId]);
+    await submitRecoverable({
+      kind: "existing", sessionId: taskId, persistentId: restSessionId, connect: connectForPrompt, ...delivery,
+    }, { ...payload, workspacePath: sessionWorkspace || undefined }, { updateAttachment });
+  }, [connectForPrompt, restSessionId, sessionWorkspace, submitRecoverable, taskId]);
 
   const pendingClarification = runtime.pendingClarifications?.[0];
   const removeClarification = useSetAtom(removeClarificationAtom);
@@ -470,8 +446,10 @@ export function DetailRoute() {
     controls: ComposerSubmitControls,
   ) => {
     if (!taskId) return;
+    const followAcceptedSend = timelineRef.current;
     if (stop) {
-      await submitPayload(payload, controls.updateAttachment, true);
+      await submitPayload(payload, controls.updateAttachment, { stoppedTurn: stop.done });
+      followAcceptedSend?.();
       return;
     }
     const builtin = parseBuiltinComposerCommand(payload.text);
@@ -483,7 +461,7 @@ export function DetailRoute() {
     // Queue before releasing the tool: the turn can settle as soon as the
     // gateway processes the skip, and that transition drains the queue.
     if (runtimeIsBusy) {
-      enqueueQueuedPrompt(taskId, { text: payload.text, attachments: payload.attachments }, Date.now());
+      enqueueQueuedPrompt(taskId, payload, Date.now());
     }
     if (pendingClarification) {
       const skip = getGatewayClient().request("clarify.respond", {
@@ -499,24 +477,26 @@ export function DetailRoute() {
       }
     }
     if (!runtimeIsBusy) await submitPayload(payload, controls.updateAttachment);
+    followAcceptedSend?.();
   }, [ensureGatewaySession, pendingClarification, removeClarification, runManualCompress, runtimeIsBusy, stop, submitPayload, taskId]);
 
   // ---- Send queue (drain on settle, send-now / edit / delete) --------------
   const queuedPrompts = useQueuedPrompts(taskId);
   const [composerPrefill, setComposerPrefill] = useState<ComposerPrefillState>({ text: "", nonce: 0 });
   const drainingRef = useRef(false);
-  const previousBusyRef = useRef(runtimeIsBusy);
+  const normalCompletions = runtime.normalCompletionCount ?? 0;
+  const previousTurnRef = useRef({ taskId, busy: runtimeIsBusy, normalCompletions });
   const userInterruptedRef = useRef(false);
 
-  const drainEntry = useCallback(async (entry: QueuedPromptEntry) => {
+  const drainEntry = useCallback(async (entry: QueuedPromptEntry, onAccepted?: () => void) => {
     if (!taskId || drainingRef.current) return;
     drainingRef.current = true;
     try {
       await submitPayload({
-        text: entry.text,
-        attachments: entry.attachments,
-        skillCommandNames: enabledSkills.map((skill) => skill.name),
-      });
+        ...entry,
+        skillCommandNames: entry.skillCommandNames ?? enabledSkills.map((skill) => skill.name),
+      }, undefined, { queued: true });
+      onAccepted?.();
       removeQueuedPrompt(taskId, entry.id);
     } catch (error) {
       console.error("Failed to drain queued prompt:", error);
@@ -528,8 +508,13 @@ export function DetailRoute() {
   // Auto-drain the next queued prompt when the agent settles (busy → idle),
   // unless an explicit Stop just interrupted the turn.
   useEffect(() => {
-    const wasBusy = previousBusyRef.current;
-    previousBusyRef.current = runtimeIsBusy;
+    const previous = previousTurnRef.current;
+    previousTurnRef.current = { taskId, busy: runtimeIsBusy, normalCompletions };
+    if (previous.taskId !== taskId) {
+      userInterruptedRef.current = false;
+      return;
+    }
+    const wasBusy = previous.busy;
     if (runtimeIsBusy && !wasBusy) {
       userInterruptedRef.current = false;
       return;
@@ -543,18 +528,24 @@ export function DetailRoute() {
       wasBusy,
       queueLength: queuedPrompts.length,
       userInterrupted: interrupted,
+      completedNormally: normalCompletions > previous.normalCompletions,
     })) {
       void drainEntry(queuedPrompts[0]!);
     }
-  }, [drainEntry, queuedPrompts, runtimeIsBusy]);
+  }, [drainEntry, normalCompletions, queuedPrompts, runtimeIsBusy, taskId]);
 
   const onQueueSendNow = useCallback((id: string) => {
     const entry = queuedPrompts.find((item) => item.id === id);
-    if (entry) void drainEntry(entry);
+    if (entry) void drainEntry(entry, timelineRef.current ?? undefined);
   }, [drainEntry, queuedPrompts]);
 
   const onQueueEdit = useCallback((entry: QueuedPromptEntry) => {
-    setComposerPrefill((prefill) => ({ text: entry.text, nonce: prefill.nonce + 1, sessionId: taskId }));
+    setComposerPrefill((prefill) => ({
+      text: entry.text,
+      attachments: entry.attachments,
+      nonce: prefill.nonce + 1,
+      sessionId: taskId,
+    }));
     removeQueuedPrompt(taskId, entry.id);
   }, [taskId]);
 
@@ -562,12 +553,9 @@ export function DetailRoute() {
     removeQueuedPrompt(taskId, id);
   }, [taskId]);
 
-  // Switching sessions must not leak one task's edit draft / busy-transition
-  // bookkeeping into another.
+  // A queued edit belongs to the session that opened it.
   useEffect(() => {
     setComposerPrefill({ text: "", nonce: 0 });
-    previousBusyRef.current = false;
-    userInterruptedRef.current = false;
   }, [taskId]);
 
   // Capability discovery is server-global — don't piggy-back on
@@ -585,15 +573,15 @@ export function DetailRoute() {
   const onModelSelect = useCallback(async (selection: ComposerModelSelection) => {
     const gatewaySessionId = await ensureGatewaySession();
     await setSessionModel(gatewaySessionId, selection.model, selection.provider);
-    setSelectedModel({
-      ...selection,
-      contextWindow: resolveModelContextWindow(config, selection),
+    if (taskId) setPickedModel({
+      sessionId: taskId,
+      selection: { ...selection, contextWindow: resolveModelContextWindow(config, selection) },
     });
     recordModelUsage(selection);
     await getSessionUsage(gatewaySessionId)
       .then(setSessionUsage)
       .catch(() => {});
-  }, [config, ensureGatewaySession, getSessionUsage, setSessionModel, setSessionUsage]);
+  }, [config, ensureGatewaySession, getSessionUsage, setSessionModel, setSessionUsage, taskId]);
 
   const onConfigureProvider = useCallback((providerId: string) => {
     navigate(`/models#provider-${providerId}`);
@@ -635,15 +623,6 @@ export function DetailRoute() {
         preview: sessionData?.preview ?? sessionSummary?.preview,
       })
     : "会话详情";
-  const model = selectedModel?.model ?? sessionUsage?.model ?? sessionData?.model ?? "";
-  const contextSelection = useMemo<ComposerModelSelection | null>(() => {
-    if (selectedModel) return selectedModel;
-    if (!model) return null;
-    return {
-      model,
-      provider: modelInfo?.provider,
-    };
-  }, [model, modelInfo?.provider, selectedModel]);
   const selectedContextMax = useMemo(
     () => resolveModelContextWindow(config, contextSelection),
     [config, contextSelection],
@@ -744,11 +723,11 @@ export function DetailRoute() {
               ) : null}
             </TopBarActionButton>
             <TopBarActionButton
-              onClick={() => setRightRailVisible(!rightRailVisible)}
-              data-active={rightRailVisible ? "true" : undefined}
+              onClick={preview.toggle}
+              data-active={preview.panel ? "true" : undefined}
               title="预览面板（⌘B）"
               aria-label="预览面板"
-              aria-pressed={rightRailVisible}
+              aria-pressed={Boolean(preview.panel)}
             >
               <PanelRight size={12} aria-hidden="true" />
               <span>预览</span>
@@ -763,8 +742,10 @@ export function DetailRoute() {
               把滚动定位到底部，避免新会话内容先以上一个会话的滚动位置绘制、再
               在 650ms 的滚动校正窗口里反复跳动（用户感知为"闪烁两下"）。 */}
           <MessageTimeline
+            jumpRef={timelineRef}
             key={taskId}
             messages={chatMessages}
+            deliveryNotices={deliveryNotices}
             loading={isLoading && runtime.messages.length === 0}
             statusMessage={timelineStatus}
             pendingApproval={
@@ -797,24 +778,27 @@ export function DetailRoute() {
             />
             {stop?.waiting && <div role="status">正在停止…</div>}
             <GooseComposer
-              key={`${taskId}:${composerDraftKey ?? "draft"}`}
+              key={routeDraftKey ?? taskId}
               flushBottom
-              initialWorkspacePath={sessionWorkspace}
+              sessionWorkspacePath={sessionWorkspace}
               initial={composerInitial}
               initialNonce={composerInitialNonce}
+              initialAttachments={hasActiveComposerPrefill ? composerPrefill.attachments : undefined}
               onDraftChange={onComposerDraftChange}
               onSend={onSend}
               loadingPlaceholder={composerLoadingPlaceholder}
               showMeta={false}
               loading={runtimeIsBusy && !stop}
-              // Busy turns queue follow-ups (onSend → enqueueQueuedPrompt); the
-              // composer must let them through instead of only offering Stop (#610).
-              allowFollowUp
+              busySubmitMode={pendingClarification ? "follow-up" : "queue"}
               onStop={onStop}
               voiceConfig={config ?? null}
               modelPicker={{
                 selected: contextSelection,
-                label: model || modelInfo?.model,
+                sessionModelStatus: model ? undefined : unresolvedModelStatus,
+                onRetrySessionModel: () => {
+                  void sessionQuery.refetch();
+                  if (usageGatewaySessionId) void refreshUsage(usageGatewaySessionId);
+                },
                 loadOptions: loadModelOptions,
                 initialOptions: modelOptionsCache ?? null,
                 onSelect: onModelSelect,
@@ -848,11 +832,13 @@ export function DetailRoute() {
             />
           </div>
         </div>
-        {rightRailVisible && taskId ? (
+        {preview.panel && taskId ? (
           <PreviewRail
             sessionId={taskId}
             workspaceRoot={sessionWorkspace}
-            onClose={() => setRightRailVisible(false)}
+            active={preview.panel}
+            onSelect={preview.select}
+            onClose={() => preview.select(null)}
           />
         ) : null}
         {subagentPanelOpen ? (
@@ -951,11 +937,12 @@ function ApprovalDialog({ approval }: { approval: { requestId: string; sessionId
     setResponding(choice);
     setError(null);
     try {
-      await getGatewayClient().request("approval.respond", {
+      const params = ApprovalRespondParams.parse({
         session_id: approval.sessionId,
         request_id: approval.requestId,
         choice,
       });
+      await getGatewayClient().request("approval.respond", params);
       removeApproval({ sessionId: approval.sessionId, requestId: approval.requestId });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

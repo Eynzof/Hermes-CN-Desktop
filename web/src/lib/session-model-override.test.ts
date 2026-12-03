@@ -3,6 +3,7 @@ import {
   __resetSessionModelOverridesForTests,
   forgetSessionModelOverride,
   readSessionModelOverride,
+  storedSessionModel,
   rememberSessionModelOverride,
 } from "./session-model-override";
 
@@ -48,4 +49,13 @@ describe("session-model-override", () => {
     rememberSessionModelOverride("", { model: "A" });
     expect(readSessionModelOverride("")).toBeNull();
   });
+});
+
+it("从当前对话的配置恢复服务商，旧记录缺少有效服务商时仍保留自己的模型名", () => {
+  expect(storedSessionModel({ model: "one", model_config: '{"model":"one","provider":"service-a"}' }))
+    .toEqual({ model: "one", provider: "service-a" });
+  expect(storedSessionModel({ model: "one", model_config: { model: "two", provider: "service-b" } }))
+    .toEqual({ model: "one" });
+  expect(storedSessionModel({ model: "one", model_config: "legacy" })).toEqual({ model: "one" });
+  expect(storedSessionModel(undefined)).toBeNull();
 });

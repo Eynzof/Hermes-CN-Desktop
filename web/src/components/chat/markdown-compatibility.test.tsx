@@ -27,3 +27,18 @@ it("loads Markdown with lookbehind constructors unavailable and preserves GFM te
     vi.unstubAllGlobals();
   }
 });
+
+it("renders plain and angle-bracketed Windows image paths through the local preview", async () => {
+  const { MarkdownText } = await import("./markdown-renderer");
+  for (const path of ["C:/图片/生成 结果.png", String.raw`C:\图片\生成 结果.png`]) {
+    for (const destination of [path, `<${path}>`]) {
+      const html = renderToStaticMarkup(<MarkdownText text={`![结果](${destination})`} />);
+      expect(html, destination).toContain("图片加载中");
+      expect(html).not.toContain("Image blocked");
+    }
+  }
+  const remote = renderToStaticMarkup(<MarkdownText text="![预览](<https://example.com/a.png>)" />);
+  expect(remote).toContain('src="https://example.com/a.png"');
+  const ordinaryLink = renderToStaticMarkup(<MarkdownText text="[链接](<C:/图片/结果.png>)" />);
+  expect(ordinaryLink).not.toContain("图片加载中");
+});

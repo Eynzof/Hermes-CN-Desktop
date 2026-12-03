@@ -1,13 +1,16 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { StatusResponse } from "@hermes/protocol";
+import { MessagingPlatformInfo } from "@hermes/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildImDiagnosticBundle,
   buildImDiagnosticPrompt,
   explainMessagingFailure,
+  platformStateLabel,
 } from "@/lib/im-onboarding-diagnostics";
 import {
+  FeishuScanSaveAction,
   MetaStrip,
   FEISHU_GROUP_SCOPE,
   FEISHU_RECOMMENDED_SCOPES,
@@ -234,11 +237,52 @@ it("shows the gateway configuration notice on the channel page, including after 
   expect(markup()).not.toContain('role="status"');
 });
 
-describe("Feishu group policy read-back (Core #191)", () => {
-  it("starts enabled only when the saved policy is open", () => {
-    expect(savedFeishuGroupEnabled({ FEISHU_GROUP_POLICY: { isSet: true, redactedValue: "••open", value: "open" } })).toBe(true);
-    expect(savedFeishuGroupEnabled({ FEISHU_GROUP_POLICY: { isSet: true, redactedValue: "••sabled", value: "disabled" } })).toBe(false);
-    expect(savedFeishuGroupEnabled({ FEISHU_GROUP_POLICY: { isSet: true, redactedValue: "••open" } })).toBe(false);
-    expect(savedFeishuGroupEnabled({})).toBe(false);
+describe("飞书接入状态", () => {
+  const keys = { FEISHU_APP_ID: { isSet: true }, FEISHU_APP_SECRET: { isSet: true } };
+  const official = (configured: boolean) => MessagingPlatformInfo.parse({
+    id: "feishu", name: "Feishu", configured, enabled: true, state: "connected",
   });
+
+  it.each([
+    [official(true), {}, "已配置", false],
+    [official(true), keys, "已配置", false],
+    [official(false), keys, "未配置", true],
+    [null, keys, "已配置", false],
+    [null, {}, "待确认", false],
+  ] as const)("摘要和诊断使用同一个凭据判断 %#", (platformInfo, configured, label, missing) => {
+    const html = renderToStaticMarkup(createElement(MetaStrip, {
+      platform: "feishu", profile: "default", statusData: undefined, platformInfo, configured,
+    }));
+    expect(html).toContain(label);
+    const { issues } = buildImDiagnosticBundle({ platform: "feishu", platformInfo, configured });
+    expect(issues.some(issue => issue.title.includes("凭据还没保存完整"))).toBe(missing);
+    if (platformInfo?.configured && !("FEISHU_APP_ID" in configured)) {
+      expect(issues.map(issue => issue.level)).toEqual(["ok"]);
+    }
+  });
+
+  it.each([
+    ["websocket", "长连接"], ["webhook", "Webhook 回调"], ["…bsocket", "未报告"], [undefined, "未报告"],
+  ])("只显示接口明确返回的连接方式 %s", (mode, label) => {
+    const html = renderToStaticMarkup(createElement(MetaStrip, {
+      platform: "feishu", profile: "default", statusData: undefined,
+      configured: { FEISHU_CONNECTION_MODE: { isSet: Boolean(mode), redactedValue: mode } },
+    }));
+    expect(html).toContain(label);
+  });
+
+  it.each([
+    ["connected", "已连接"], ["disconnected", "已断开"], ["connecting", "连接中"],
+    ["retrying", "正在重试"], ["starting", "启动中"], ["startup_failed", "启动失败"],
+    ["fatal", "连接失败"], ["disabled", "未启用"], ["future_state", "未知状态"], [null, "暂无状态"],
+  ])("翻译网关状态 %s", (state, label) => expect(platformStateLabel(state)).toBe(label));
+
+  it.each([[false, false, true], [false, true, true], [true, false, false], [true, true, true]])(
+    "扫码与策略就绪 %s、操作进行中 %s 时保持保存条件", (ready, busy, disabled) => {
+      const html = renderToStaticMarkup(createElement(FeishuScanSaveAction, { ready, busy, onSave: () => {} }));
+      expect(html.includes("disabled")).toBe(disabled);
+      expect(html.includes('aria-describedby="feishu-scan-save-hint"')).toBe(!ready);
+      expect(html.includes("请先完成扫码确认并设置访问策略")).toBe(!ready);
+    },
+  );
 });

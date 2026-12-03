@@ -167,14 +167,14 @@ export async function fetchJSON<T>(
  */
 export async function fetchMediaDataUrl(path: string): Promise<string> {
   const readFileDataUrl = window.hermesDesktop?.readFileDataUrl;
-  if (readFileDataUrl) {
+  if (!isRemoteConnection() && readFileDataUrl) {
     try {
       const dataUrl = await readFileDataUrl(path);
       if (typeof dataUrl === "string" && dataUrl.startsWith("data:image/")) {
         return dataUrl;
       }
     } catch {
-      // Fall back to Core's media endpoint when the path is not on this machine.
+      // Let the local Core resolve paths the desktop reader cannot open.
     }
   }
 

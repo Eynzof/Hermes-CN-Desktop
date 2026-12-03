@@ -8,6 +8,7 @@ import { useModelOptions } from "@/hooks/use-model-options";
 import { useSkills } from "@/hooks/use-skills";
 import { useSessions } from "@/hooks/use-sessions";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { buildPickerDefaultUpdate } from "@/lib/provider-catalog";
 import { resolveModelContextWindow } from "@/lib/model-context";
 import { useLastUsedModel, rememberLastUsedModel } from "@/lib/last-used-model";
 import { recordModelUsage } from "@/lib/model-usage-log";
@@ -171,19 +172,10 @@ export function PanelComposer() {
     setReasoningEffortOverride(effort);
   }, []);
 
-  const onSelectAndSetDefault = useCallback((selection: ComposerModelSelection) => {
+  const onSelectAndSetDefault = useCallback(async (selection: ComposerModelSelection) => {
+    if (!config) throw new Error("配置尚未加载，请稍后重试");
+    await saveConfig.mutateAsync(buildPickerDefaultUpdate(config, selection));
     onModelSelect(selection);
-    if (!config) return;
-    saveConfig.mutate({
-      ...config,
-      model: {
-        ...(typeof config.model === "object" && config.model !== null && !Array.isArray(config.model)
-          ? config.model as Record<string, unknown>
-          : {}),
-        provider: selection.provider,
-        default: selection.model,
-      },
-    });
   }, [config, onModelSelect, saveConfig]);
 
   const onSend = useCallback(async (
@@ -215,10 +207,8 @@ export function PanelComposer() {
         draftRef.current = null;
         void closeSession(draft.id).catch(() => {});
       }
-      await createAndSendSession(payload, controls, { ...options, fromNewTaskComposer: true });
-      if (readComposerDraftByKey(newTaskDraftKey) === submittedDraft) {
-        forgetComposerDraftByKey(newTaskDraftKey);
-      }
+      await createAndSendSession(payload, controls, { ...options, defaultModel: contextSelection });
+      forgetComposerDraftByKey(newTaskDraftKey);
     } catch (err) {
       console.error("Failed to create session:", err);
       throw err;
@@ -228,6 +218,7 @@ export function PanelComposer() {
   }, [
     sending,
     createAndSendSession,
+    contextSelection,
     adoptCreatedSession,
     closeSession,
     newTaskDraftKey,
@@ -256,6 +247,7 @@ export function PanelComposer() {
         voiceConfig={config ?? null}
         modelPicker={{
           selected: selectedModel,
+          defaultSelection: contextSelection,
           label: modelInfo?.model,
           loadOptions: () => getModelOptions(),
           initialOptions: modelOptionsCache ?? null,

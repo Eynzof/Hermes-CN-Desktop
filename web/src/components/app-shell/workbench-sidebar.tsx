@@ -27,7 +27,7 @@ import {
   subscribeSessionUiStateChanges,
   unpinSessions,
 } from "@/lib/session-ui-state";
-import { deriveSidebarSessionLists } from "@/lib/sidebar-session-lists";
+import { deriveSidebarSessionLists, lastActivitySec } from "@/lib/sidebar-session-lists";
 import {
   SessionDeleteModal,
   SessionBranchErrorModal,
@@ -71,10 +71,6 @@ function elapsed(unixSec: number, now: Date) {
 function modelShort(model: string | null | undefined) {
   if (!model) return "—";
   return model.replace(/^claude-/, "").replace(/-\d{8}$/, "");
-}
-
-function sectionLabel(index: number, label: string): string {
-  return `§${index.toString().padStart(2, "0")} · ${label}`;
 }
 
 function KanbanQuickIcon() {
@@ -324,12 +320,6 @@ export function WorkbenchSidebar() {
   });
 
   const showPinned = pinned.length > 0;
-  const pinnedProjectSectionIndex = showPinned ? 3 : 2;
-  const recentSectionIndex = pinnedProjectSectionIndex + 1;
-  const activeSectionLabel = sectionLabel(1, "进行中");
-  const pinnedSessionSectionLabel = sectionLabel(2, "置顶对话");
-  const pinnedProjectSectionLabel = sectionLabel(pinnedProjectSectionIndex, "置顶项目");
-  const recentSectionLabel = sectionLabel(recentSectionIndex, "最近对话");
 
   return (
     <aside className={s.sidebar}>
@@ -383,10 +373,7 @@ export function WorkbenchSidebar() {
 
       <div className={s.scrollY}>
         <section className={s.section}>
-          <div className={s.label}>
-            <span>{activeSectionLabel}</span>
-            <span className={s.labelNum}>✕✕</span>
-          </div>
+          <h2 className={s.workbenchHeading}>进行中</h2>
           {active.length === 0 ? (
             <div className={s.empty}>暂无运行任务</div>
           ) : (
@@ -412,10 +399,7 @@ export function WorkbenchSidebar() {
 
         {showPinned ? (
           <section className={s.section}>
-            <div className={s.label}>
-              <span>{pinnedSessionSectionLabel}</span>
-              <span className={s.labelNum}>✕✕</span>
-            </div>
+            <h2 className={s.workbenchHeading}>置顶对话</h2>
             {pinned.map((sess) => {
               const running = isSessionRunning(sess, runtimeBySession);
               const state: "live" | "ok" | "err" =
@@ -424,7 +408,7 @@ export function WorkbenchSidebar() {
                   : sess.end_reason === "error" || sess.end_reason === "interrupted"
                     ? "err"
                     : "ok";
-              const ts = sess.last_active ?? sess.ended_at ?? sess.started_at;
+              const ts = lastActivitySec(sess);
               return (
                 <SessionRow
                   key={sess.id}
@@ -447,10 +431,7 @@ export function WorkbenchSidebar() {
         ) : null}
 
         <section className={s.section}>
-          <div className={s.label}>
-            <span>{pinnedProjectSectionLabel}</span>
-            <span className={s.labelNum}>✕✕</span>
-          </div>
+          <h2 className={s.workbenchHeading}>置顶项目</h2>
           {pinnedProjects.length === 0 ? (
             <button
               type="button"
@@ -485,17 +466,14 @@ export function WorkbenchSidebar() {
         </section>
 
         <section className={s.section}>
-          <div className={s.label}>
-            <span>{recentSectionLabel}</span>
-            <span className={s.labelNum}>✕✕</span>
-          </div>
+          <h2 className={s.workbenchHeading}>最近对话</h2>
           {recent.length === 0 ? (
             <div className={s.empty}>暂无最近会话</div>
           ) : (
             recent.map((sess) => {
               const state: "ok" | "err" =
                 sess.end_reason === "error" || sess.end_reason === "interrupted" ? "err" : "ok";
-              const meta = relTime(sess.last_active ?? sess.ended_at ?? sess.started_at, now);
+              const meta = relTime(lastActivitySec(sess), now);
               return (
                 <SessionRow
                   key={sess.id}

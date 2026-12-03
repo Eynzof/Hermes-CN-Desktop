@@ -151,7 +151,9 @@ pub fn filter_archived_from_response(
                 });
                 let removed = before - sessions.len();
                 if removed > 0 {
-                    if let Some(total) = data.get_mut("total").and_then(|t| t.as_i64()) {
+                    data["raw_count"] = serde_json::json!(before);
+                    if let Some(total) = data["total"].as_i64() {
+                        data["raw_total"] = serde_json::json!(total);
                         data["total"] = serde_json::json!(std::cmp::max(0, total - removed as i64));
                     }
                 }
@@ -411,6 +413,8 @@ mod tests {
             .collect();
         assert_eq!(ids, vec!["s1", "s3"]);
         assert_eq!(v["total"], 2);
+        assert_eq!(v["raw_count"], 3);
+        assert_eq!(v["raw_total"], 3);
     }
 
     #[test]

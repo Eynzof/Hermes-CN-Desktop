@@ -518,6 +518,7 @@ export interface ImOnboardingStateResult {
   hermesHome: string;
   envPath: string;
   configured: Record<string, ImRedactedValue>;
+  feishuGroupPolicy?: string | null;
 }
 
 export interface ImOnboardingBeginInput {

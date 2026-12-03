@@ -316,3 +316,19 @@
     flex-wrap: wrap;
   }
 }
+
+.remoteSummary {
+  margin: 0;
+  max-width: var(--h-page-content-max-width);
+}
+
+.remoteSummary > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--h-line);
+}
+
+.remoteSummary dt { color: var(--h-text-2); }
+.remoteSummary dd { margin: 0; overflow-wrap: anywhere; }

@@ -1,7 +1,16 @@
+.timelineFrame {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+
 .scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   position: relative;
   /* Reserve gutter on BOTH sides so the messages column stays centered to
      the same axis as the composer below — otherwise the right-side
@@ -279,7 +288,7 @@
   word-break: normal;
   line-break: strict;
   text-spacing-trim: trim-start;
-  text-autospace: ideograph-alpha ideograph-numeric;
+  text-autospace: var(--h-text-autospace);
   hanging-punctuation: first allow-end last;
   font-kerning: normal;
   font-variant-east-asian: normal;
@@ -1299,4 +1308,38 @@
   .toolActivityMeta {
     max-width: 180px;
   }
+}
+
+.promptActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin-block: 4px;
+  font-size: 0.875rem;
+}
+
+.promptActions button {
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+
+.jumpToLatest {
+  position: absolute;
+  z-index: 2;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: 0;
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  cursor: pointer;
 }

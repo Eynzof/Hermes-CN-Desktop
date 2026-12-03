@@ -42,14 +42,18 @@ describe("queue reducers", () => {
 
 describe("shouldAutoDrainOnSettle", () => {
   it("fires only on a busy→idle transition with a non-empty queue", () => {
-    expect(shouldAutoDrainOnSettle({ isBusy: false, wasBusy: true, queueLength: 1, userInterrupted: false })).toBe(true);
-    expect(shouldAutoDrainOnSettle({ isBusy: true, wasBusy: true, queueLength: 1, userInterrupted: false })).toBe(false);
-    expect(shouldAutoDrainOnSettle({ isBusy: false, wasBusy: false, queueLength: 1, userInterrupted: false })).toBe(false);
-    expect(shouldAutoDrainOnSettle({ isBusy: false, wasBusy: true, queueLength: 0, userInterrupted: false })).toBe(false);
+    expect(shouldAutoDrainOnSettle({ isBusy: false, wasBusy: true, queueLength: 1, userInterrupted: false, completedNormally: true })).toBe(true);
+    expect(shouldAutoDrainOnSettle({ isBusy: true, wasBusy: true, queueLength: 1, userInterrupted: false, completedNormally: true })).toBe(false);
+    expect(shouldAutoDrainOnSettle({ isBusy: false, wasBusy: false, queueLength: 1, userInterrupted: false, completedNormally: true })).toBe(false);
+    expect(shouldAutoDrainOnSettle({ isBusy: false, wasBusy: true, queueLength: 0, userInterrupted: false, completedNormally: true })).toBe(false);
+  });
+
+  it("leaves queued messages actionable after an error or an unconfirmed ending", () => {
+    expect(shouldAutoDrainOnSettle({ isBusy: false, wasBusy: true, queueLength: 1, userInterrupted: false, completedNormally: false })).toBe(false);
   });
 
   it("suppresses one drain after an explicit Stop", () => {
-    expect(shouldAutoDrainOnSettle({ isBusy: false, wasBusy: true, queueLength: 2, userInterrupted: true })).toBe(false);
+    expect(shouldAutoDrainOnSettle({ isBusy: false, wasBusy: true, queueLength: 2, userInterrupted: true, completedNormally: true })).toBe(false);
   });
 });
 

@@ -1,4 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { backendScopeKey } from "@/lib/model-options-cache";
+import { PROVIDER_LIST_TTL_MS } from "@/lib/provider-listings";
 import { ProviderModelsListResult } from "@hermes/protocol";
 
 export interface UseProviderModelsResult {
@@ -27,6 +29,13 @@ export function selectProviderModelIds(result: ProviderModelsListResult): string
   return Array.from(new Set(ids)).sort();
 }
 
+/** A successful discovery, including an empty list, describes this account. */
+export function codingPlanModelOptions(
+  presetIds: string[], liveIds: string[] | undefined, savedId: string, editedId: string,
+): string[] {
+  return Array.from(new Set([...(liveIds ?? presetIds), savedId, editedId].filter(Boolean)));
+}
+
 export function providerModelsErrorText(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   if (/\b404\b|not found/i.test(message)) return "此服务商未提供 /models 端点";
@@ -50,15 +59,20 @@ export function useProviderModels(
   apiKey: string | undefined,
   listModels: ListProviderModelsFn,
   apiMode?: string,
+  credentialRevision?: string,
 ) {
-  return useQuery<UseProviderModelsResult>({
-    queryKey: ["provider-models", provider, baseUrl, apiMode ?? ""],
-    queryFn: async () => {
-      const result = await listModels({ provider, base_url: baseUrl, api_key: apiKey, api_mode: apiMode });
-      return { models: selectProviderModelIds(result), fetchedAt: Date.now() };
-    },
-    enabled: false,
-    staleTime: 15 * 60 * 1000,
-    retry: false,
-  });
+  const client = useQueryClient();
+  const queryKey = ["provider-models", backendScopeKey(), provider, baseUrl, apiMode ?? "", credentialRevision];
+  const queryFn = async (): Promise<UseProviderModelsResult> => {
+    const result = await listModels({ provider, base_url: baseUrl, api_key: apiKey, api_mode: apiMode });
+    return { models: selectProviderModelIds(result), fetchedAt: Date.now() };
+  };
+  const query = useQuery({ queryKey, queryFn, enabled: false, staleTime: PROVIDER_LIST_TTL_MS, retry: false });
+  async function fetchFreshIds() {
+    // Even an in-flight automatic discovery must not stand in for this explicit request.
+    await client.cancelQueries({ queryKey, exact: true });
+    const result = await client.fetchQuery({ queryKey, queryFn, staleTime: 0, retry: false });
+    return result.models;
+  }
+  return { ...query, fetchFreshIds };
 }

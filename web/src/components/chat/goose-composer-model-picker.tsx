@@ -1,10 +1,14 @@
+import { freeSelectionProblem } from "@/lib/opencode-free-selection";
 import {
+  Fragment,
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -30,8 +34,11 @@ import {
 } from "lucide-react";
 import type { GatewayModelProvider, ModelOptionsResult } from "@hermes/protocol";
 import {
+  getProviderEntry,
+  configuredProviderBaseUrl,
   BUILTIN_PROVIDER_CATALOG,
   TOP5_PROVIDER_IDS,
+  desktopRuntimeProvider,
   type ProviderCatalogModel,
   type ProviderPreset,
 } from "@/lib/provider-catalog";
@@ -41,8 +48,14 @@ import {
   subscribeModelUsage,
   type ModelUsageEntry,
 } from "@/lib/model-usage-log";
+import { detectHostOS } from "@/lib/runtime";
 import { expandSearchQuery } from "@/lib/model-search-aliases";
 import { getProviderIconUrl } from "@/lib/provider-icons";
+import { useActiveProfileName } from "@/hooks/use-profiles";
+import { useConfig } from "@/hooks/use-config";
+import { backendScopeKey } from "@/lib/model-options-cache";
+import { isMissingFromListing, providerListingRoute, useProviderListings } from "@/lib/provider-listings";
+import { useOAuthProviders } from "@/hooks/use-oauth-providers";
 import { Link } from "react-router-dom";
 import { useMoaConfig, useMoaSource } from "@/hooks/use-moa-config";
 import { conflictsWithLegacy } from "@/lib/moa-config-source";
@@ -72,10 +85,19 @@ export function modelMatches(model: string, query: string): boolean {
   return !query || model.toLowerCase().includes(query);
 }
 
+const sessionModelLabels = {
+  loading: "正在读取此对话的模型…",
+  failed: "读取对话模型失败",
+  confirming: "正在确认此对话的模型…",
+  unknown: "模型未确认",
+  unrecorded: "此对话未记录模型",
+};
+
 export function modelButtonText(
   picker: ComposerModelPickerProps | undefined,
   options: ModelOptionsResult | null,
 ): string {
+  if (picker?.sessionModelStatus) return sessionModelLabels[picker.sessionModelStatus];
   return picker?.selected?.model || options?.model || picker?.label || "切换模型";
 }
 
@@ -107,6 +129,10 @@ interface Candidate {
   iconUrl?: string;
   configured: boolean;
   caps: ProviderCatalogModel | null;
+  unlistedCurrent?: boolean;
+  routeConflict?: boolean;
+  routeKey?: string;
+  active?: boolean;
   warning?: string;
   // In the provider's default short list (first MAX_MODELS_PER_PROVIDER plus
   // the active model). Non-featured models show up on search or "显示全部".
@@ -152,7 +178,7 @@ type GroupKey = "recent" | "configured" | "moa";
 
 const GROUP_LABELS: Record<GroupKey, { name: string; subtitle: string }> = {
   recent: { name: "最近", subtitle: "近 7 日使用过的模型" },
-  configured: { name: "已配置", subtitle: "已配置供应商的精选模型" },
+  configured: { name: "已配置", subtitle: "已配置供应商可用的模型" },
   moa: { name: "MoA", subtitle: "多模型协作预设" },
 };
 
@@ -258,40 +284,52 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
-function providerModelIds(
-  provider: GatewayModelProvider,
-  preset: ProviderPreset | undefined,
-  currentProvider: string | undefined,
-  currentModel: string | undefined,
-): { ids: string[]; featured: Set<string> } {
-  const catalogModels = preset?.models.map((model) => model.id) ?? [];
-  // The live backend list comes first; the built-in catalog is frozen at shell
-  // build time, so it only appends models the backend did not list (#632).
-  const ids = mergeModelIds(provider.models, catalogModels);
-  const activeModel = sameProviderSlug(provider.slug, currentProvider) ? currentModel : undefined;
+function pickerProviderSlug(provider: GatewayModelProvider): string {
+  return provider.slug === "stepfun" && (provider.is_user_defined || provider.source === "user-config")
+    ? desktopRuntimeProvider("stepfun")
+    : provider.slug;
+}
 
-  if (activeModel && !ids.includes(activeModel)) ids.unshift(activeModel);
-  const featured = ids.slice(0, MAX_MODELS_PER_PROVIDER);
-  if (activeModel && !featured.includes(activeModel)) {
-    featured[featured.length - 1] = activeModel;
-  }
-  // Every model stays a candidate so search and "显示全部" reach the whole
-  // list; only the default view is capped per provider (#585).
-  return { ids, featured: new Set(featured) };
+/** A display hint only. Switching uses the provider slug and model. */
+export function modelPickerHost(candidate: Candidate, config?: Record<string, unknown>): string {
+  if (candidate.routeConflict || !config) return "";
+  const saved = getProviderEntry(config, candidate.providerSlug === "stepfun" ? "stepfun-step-plan" : candidate.providerSlug);
+  const url = configuredProviderBaseUrl(saved) || candidate.baseUrl;
+  return url && URL.canParse(url) ? new URL(url).host : "";
 }
 
 export function buildCandidates(
   modelOptions: ModelOptionsResult | null,
   usageEntries: ModelUsageEntry[],
-): { all: Candidate[]; recent: Candidate[]; configured: Candidate[]; moa: Candidate[] } {
+  selected?: ComposerModelSelection | null,
+) {
   const all: Candidate[] = [];
   const moa: Candidate[] = [];
+  const unavailable: GatewayModelProvider[] = [];
   const seenKeys = new Set<string>();
+  const currentModel = selected?.model ?? modelOptions?.model;
+  const currentProvider = selected ? selected.provider : modelOptions?.provider;
+  const recentUsage = rankRecentModels(usageEntries, { limit: usageEntries.length });
+  const providers = [...(modelOptions?.providers ?? [])];
+  const currentRoute = providers.find(p => pickerProviderSlug(p) === currentProvider)
+    ?? (currentProvider && currentProvider === modelOptions?.provider ? providers.find(p => p.is_current) : undefined);
+  if (currentProvider && currentProvider !== "nous" && currentModel && !currentRoute
+    && !freeSelectionProblem(currentProvider, currentModel, modelOptions)) {
+    providers.push({ slug: currentProvider, is_current: true, authenticated: true });
+  }
+
+  const slugs = new Set<string>();
+  const conflicting = new Set<string>();
+  for (const provider of providers) {
+    const slug = pickerProviderSlug(provider);
+    if (slugs.has(slug) || provider.route_conflict) conflicting.add(slug);
+    slugs.add(slug);
+  }
 
   // model.options 默认只返回已经完成鉴权的供应商。兼容旧版 Core 时，
   // 没有 authenticated 字段但返回了模型的供应商仍视为可用；显式 false
   // 则必须排除，不能再把内置目录补成「去配置」占位卡片。
-  for (const provider of modelOptions?.providers ?? []) {
+  for (const [index, provider] of providers.entries()) {
     // MoA 预设走独立分组，不进常规分桶（对齐官方桌面端把 moa 行从
     // pickerProviders 里拆出的做法）。
     if (provider.slug.toLowerCase() === MOA_PROVIDER_SLUG) {
@@ -310,38 +348,47 @@ export function buildCandidates(
       }
       continue;
     }
-    const preset = findCatalog(provider.slug);
+    // cn.19 lists the CLI subscription and the Desktop PAYG entry separately.
+    const slug = pickerProviderSlug(provider);
+    const cliStepPlan = slug === "stepfun";
+    const preset = findCatalog(cliStepPlan ? "stepfun-step-plan" : slug);
     const extras = asRecord(provider);
-    const advertisedModels = provider.models ?? [];
-    const authHint = extras.authenticated;
-    const authenticated = authHint === true || (
-      typeof authHint !== "boolean" && advertisedModels.length > 0
-    );
-    if (!authenticated) continue;
-
+    const advertised = new Set((provider.models ?? []).filter(Boolean));
+    const activeModel = (provider === currentRoute || slug === currentProvider) ? currentModel : undefined;
+    if (extras.authenticated === false || (!activeModel && !advertised.size && extras.authenticated !== true)) continue;
+    const routeConflict = conflicting.has(slug);
+    const routeKey = routeConflict ? JSON.stringify([slug, index]) : slug;
     const keyEnv = typeof extras.key_env === "string" ? extras.key_env : undefined;
     const warning = typeof extras.warning === "string" ? extras.warning : undefined;
-    const { ids: models, featured } = providerModelIds(
-      provider,
-      preset,
-      modelOptions?.provider,
-      modelOptions?.model,
+    if (!advertised.size && !routeConflict) unavailable.push(provider);
+    const recent = recentUsage.filter(e => e.provider === slug && advertised.has(e.model));
+    const models = mergeModelIds(
+      activeModel ? [activeModel] : [],
+      recent.map(e => e.model),
+      advertised.size ? [...advertised] : preset?.models.map(m => m.id),
     );
     for (const modelId of models) {
-      const key = `${provider.slug}:${modelId}`;
+      if (freeSelectionProblem(slug, modelId, modelOptions)) continue;
+      // Portal availability follows the signed-in account, including an empty catalog.
+      if (provider.slug === "nous" && !advertised.has(modelId)) continue;
+      const key = `${routeKey}:${modelId}`;
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
       all.push({
         key,
+        routeKey,
+        routeConflict,
+        active: modelId === activeModel && (!routeConflict || (provider.route_conflict === true && provider.is_current === true)),
         catalogId: preset?.id ?? provider.slug,
-        providerSlug: provider.slug,
-        providerName: preset?.name ?? providerLabel(provider),
+        providerSlug: slug,
+        providerName: cliStepPlan ? "StepFun Step Plan（命令行）" : preset?.name ?? providerLabel(provider),
         vendor: preset?.vendor ?? "",
         model: modelId,
-        baseUrl: preset?.baseUrl,
-        apiKeyLabel: preset?.apiKeyLabel ?? keyEnv,
+        baseUrl: typeof provider.api_url === "string" ? provider.api_url : preset?.baseUrl,
+        apiKeyLabel: cliStepPlan ? "STEPFUN_API_KEY" : preset?.apiKeyLabel ?? keyEnv,
         iconUrl: getProviderIconUrl(preset?.icon),
-        configured: authenticated,
+        configured: true,
+        unlistedCurrent: modelId === activeModel && advertised.size > 0 && !advertised.has(modelId),
         caps: resolveModelCaps(provider, preset, modelId),
         warning,
         featured: featured.has(modelId),
@@ -349,11 +396,9 @@ export function buildCandidates(
     }
   }
 
-  const usageRanked = rankRecentModels(usageEntries, { limit: 3 });
-
-  const recent: Candidate[] = usageRanked
-    .map((e) => all.find((c) => c.key === e.key))
-    .filter((c): c is Candidate => Boolean(c));
+  const unavailableSlugs = new Set(unavailable.map(pickerProviderSlug));
+  const listedByKey = new Map(all.filter(c => !c.unlistedCurrent && !unavailableSlugs.has(c.providerSlug)).map(c => [c.key, c]));
+  const recent = recentUsage.flatMap(e => listedByKey.get(e.key) ?? []).slice(0, 3);
 
   const topSet = new Set<string>(TOP5_PROVIDER_IDS);
   const configured: Candidate[] = all
@@ -365,7 +410,23 @@ export function buildCandidates(
       return a.providerName.localeCompare(b.providerName, "zh-Hans-CN");
     });
 
-  return { all, recent, configured, moa };
+  return { all, recent, configured, moa, unavailable, conflicting };
+}
+
+// Only the default presentation is limited. Search and capability filters use the entire inventory.
+export function groupPickerRows(candidates: Candidate[], expanded: ReadonlySet<string>, filtering: boolean) {
+  const byRoute = new Map<string, Candidate[]>();
+  for (const candidate of candidates) {
+    const route = candidate.routeKey ?? candidate.providerSlug;
+    const rows = byRoute.get(route);
+    if (rows) rows.push(candidate);
+    else byRoute.set(route, [candidate]);
+  }
+  return Array.from(byRoute, ([slug, models]) => ({
+    slug,
+    total: models.length,
+    rows: filtering || expanded.has(slug) ? models : models.slice(0, MAX_MODELS_PER_PROVIDER),
+  }));
 }
 
 function candidateMatchesQuery(c: Candidate, expandedQuery: string): boolean {
@@ -451,10 +512,13 @@ function formatUsageMeta(entry: ModelUsageEntry | undefined, now = Date.now()): 
 // ─────────────────────────────────────────────────────────────────────────────
 
 interface ModelPickerViewProps {
+  sessionModelStatus?: ComposerModelPickerProps["sessionModelStatus"];
+  onRetrySessionModel?: () => void;
   modelSearch: string;
   onSearchChange: (value: string) => void;
   loading: boolean;
   error: string;
+  failedProvider?: string;
   modelOptions: ModelOptionsResult | null;
   /** Caller's currently-selected model (typically session-scoped). Used to
    * mark the "当前" badge inside the picker. Falls back to modelOptions
@@ -481,13 +545,17 @@ interface ModelPickerBodyProps extends ModelPickerViewProps {
 }
 
 function ModelPickerBody({
+  sessionModelStatus,
+  onRetrySessionModel,
   modelSearch,
   onSearchChange,
   loading,
   error,
+  failedProvider,
   modelOptions,
   selected,
   switchingModel,
+  onConfigureProvider,
   onSelectModel,
   onSelectAndSetDefault,
   searchInputRef,
@@ -498,6 +566,15 @@ function ModelPickerBody({
   const effective = useMoaConfig(hasMoa && Boolean(source.data));
   const legacy = conflictsWithLegacy(source.data, effective.data);
   const { confirm } = useConfirm();
+  const listings = useProviderListings();
+  const profile = useActiveProfileName();
+  const hasListings = Object.keys(listings).length > 0;
+  const { data: config } = useConfig();
+  const backend = backendScopeKey();
+  const defaultModelModifier = detectHostOS() === "macos" ? "⌘" : "Ctrl";
+  const listId = useId();
+  const listRef = useRef<HTMLDivElement>(null);
+  const [highlight, setHighlight] = useState<string>();
   const [usageEntries, setUsageEntries] = useState<ModelUsageEntry[]>(() => {
     if (typeof window === "undefined") return [];
     return readModelUsageLog();
@@ -506,14 +583,16 @@ function ModelPickerBody({
   const [activeCaps, setActiveCaps] = useState<Set<CapabilityKey>>(new Set());
   const [showAllModels, setShowAllModels] = useState(false);
 
+  const [expandedProviders, setExpandedProviders] = useState<Set<string>>(new Set());
+
   useEffect(() => {
     if (typeof window === "undefined") return;
     return subscribeModelUsage(() => setUsageEntries(readModelUsageLog()));
   }, []);
 
   const buckets = useMemo(
-    () => buildCandidates(modelOptions, usageEntries),
-    [modelOptions, usageEntries],
+    () => buildCandidates(modelOptions, usageEntries, selected),
+    [modelOptions, usageEntries, selected],
   );
 
   const query = expandSearchQuery(modelSearch);
@@ -525,18 +604,26 @@ function ModelPickerBody({
 
   const currentSelection = useMemo(() => {
     const model = selected?.model ?? modelOptions?.model;
-    const provider = selected?.provider ?? modelOptions?.provider;
+    const provider = selected ? selected.provider : modelOptions?.provider;
     if (!model) return null;
     const candidates = [...buckets.all, ...buckets.moa];
     const candidate = provider
-      ? candidates.find((item) => item.model === model && sameProviderSlug(item.providerSlug, provider))
-      : candidates.find((item) => item.model === model);
+      ? candidates.find((item) => item.key === `${provider}:${model}`)
+      : selected ? undefined : candidates.find((item) => item.model === model);
     return {
       key: candidate?.key ?? `${provider ?? ""}:${model}`,
       model,
       provider: candidate?.providerName ?? provider ?? "",
     };
   }, [buckets, selected, modelOptions]);
+
+  const freeProblem = freeSelectionProblem(selected ? selected.provider : modelOptions?.provider, currentSelection?.model, modelOptions);
+  const portalSelectionUnavailable = (selected ? selected.provider : modelOptions?.provider) === "nous"
+    && currentSelection !== null && modelOptions !== null
+    && !buckets.configured.some(candidate => candidate.providerSlug === "nous" && candidate.model === currentSelection.model);
+  const { data: oauthProviders } = useOAuthProviders(portalSelectionUnavailable);
+  const portalStatus = oauthProviders?.find(provider => provider.id === "nous")?.status;
+  const portalSignedOut = portalSelectionUnavailable && portalStatus?.logged_in === false && !portalStatus.error;
 
   const warnings = useMemo(() => {
     const unique = new Set<string>();
@@ -571,9 +658,8 @@ function ModelPickerBody({
     () => new Set(visible.recent.map((candidate) => candidate.key)),
     [visible.recent],
   );
-  const configuredForDisplay = activeGroup === "all"
-    ? visible.configured.filter((candidate) => !recentVisibleKeys.has(candidate.key))
-    : visible.configured;
+  const filtering = Boolean(query || activeCaps.size);
+  const providerGroups = groupPickerRows(visible.configured, expandedProviders, filtering);
   const totalVisible = useMemo(() => new Set([
     ...visible.recent,
     ...visible.configured,
@@ -614,8 +700,44 @@ function ModelPickerBody({
     );
   }
 
-  function renderRow(candidate: Candidate) {
-    const isCurrent = candidate.key === currentSelection?.key;
+  // Read the displayed rows in their actual order, respecting groups, collapsed providers and disabled routes.
+  function handleNavigation(event: ReactKeyboardEvent<HTMLElement>) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || switchingModel) return;
+    const list = listRef.current;
+    if (!list) return;
+    if (event.key === "Tab" && event.target instanceof HTMLInputElement && !event.shiftKey) {
+      event.preventDefault();
+      list.focus();
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Enter") return;
+    const rows = Array.from(list.querySelectorAll<HTMLButtonElement>('button[role="option"]:enabled'));
+    if (!rows.length) return;
+    event.preventDefault();
+    const index = rows.findIndex(row => row.id === highlight);
+    if (event.key === "Enter") {
+      if (!event.repeat) (rows[index] ?? rows[0]).click();
+      return;
+    }
+    const next = event.key === "ArrowDown"
+      ? Math.min(index + 1, rows.length - 1)
+      : index < 0 ? rows.length - 1 : Math.max(0, index - 1);
+    const target = rows[next];
+    setHighlight(target.id);
+    target.scrollIntoView?.({ block: "nearest" });
+  }
+
+  useLayoutEffect(() => {
+    if (highlight && !listRef.current?.contains(document.getElementById(highlight))) setHighlight(undefined);
+  });
+
+  function renderRow(candidate: Candidate, group: GroupKey) {
+    const rowId = listId + "-" + group + "-" + encodeURIComponent(candidate.key);
+    const isCurrent = candidate.active ?? (candidate.key === currentSelection?.key);
+    const missing = hasListings && !candidate.routeConflict && isMissingFromListing(
+      listings, providerListingRoute(backend, profile, candidate.providerSlug, candidate.baseUrl),
+      getProviderEntry(config, candidate.catalogId), candidate.model,
+    );
     const usage = usageByKey.get(candidate.key);
     const isMoa = candidate.providerSlug === "moa";
     const preset = isMoa && source.data?.kind === "named" && source.data.names.includes(candidate.model)
@@ -624,17 +746,22 @@ function ModelPickerBody({
       ? (preset.enabled ? `${preset.reference_models.filter(slot => slot.enabled !== false).length} 个参考模型 + 1 个汇总模型` : "协作已关闭 · 仅汇总模型")
       : (isMoa && legacy ? "旧版配置 · 当前生效的组合与配置不同" : "");
     const caps = capabilityChips(candidate.caps);
-    const baseUrlHost = candidate.baseUrl ? candidate.baseUrl.replace(/^https?:\/\//, "").replace(/\/.*$/, "") : "";
+    const baseUrlHost = modelPickerHost(candidate, config);
 
     return (
       <button
         key={candidate.key}
         type="button"
         className={s.mpRow}
+        id={rowId}
+        role="option"
+        tabIndex={-1}
+        aria-selected={isCurrent}
+        data-highlighted={highlight === rowId || undefined}
         data-current={isCurrent ? "true" : undefined}
-        disabled={switchingModel || (isMoa && (source.isFetching || effective.isLoading))}
+        disabled={switchingModel || candidate.routeConflict || (isMoa && (source.isFetching || effective.isLoading))}
         aria-label={`切换到 ${candidate.providerName} 的 ${candidate.model}`}
-        title="单击切换当前会话 · 按住 ⌘ 单击同时设为全局默认"
+        title={`单击切换当前会话 · 按住 ${defaultModelModifier} 单击同时设为全局默认`}
         onClick={async (event) => {
           const setAsDefault = event.metaKey || event.ctrlKey;
           const acting = effective.data?.presets[candidate.model]?.aggregator;
@@ -661,7 +788,8 @@ function ModelPickerBody({
         <div className={s.mpRowIdentity}>
           <div className={s.mpRowTitle}>
             <span>{candidate.model}</span>
-            {isCurrent && <span className={s.mpCurrentBadge}><Check aria-hidden="true" />当前</span>}
+            {isCurrent && <span className={s.mpCurrentBadge}><Check aria-hidden="true" />{missing ? "当前，服务端未列出" : "当前"}</span>}
+            {!isCurrent && missing && <span className={s.mpCurrentBadge}>已配置，服务端未列出</span>}
           </div>
           <div className={s.mpRowMeta}>
             {moaHint && <span>{moaHint} · </span>}
@@ -683,7 +811,7 @@ function ModelPickerBody({
           </div>
         )}
         <span className={s.mpRowAction}>
-          {isCurrent ? "使用中" : "切换"}
+          {candidate.routeConflict ? "配置冲突" : isCurrent ? "使用中" : "切换"}
           {!isCurrent && <ArrowRight aria-hidden="true" />}
         </span>
       </button>
@@ -692,14 +820,37 @@ function ModelPickerBody({
 
   function renderSection(group: GroupKey, candidates: Candidate[]) {
     if (!showGroup(group) || candidates.length === 0) return null;
+    if (group === "configured" && activeGroup === "all" && candidates.every(c => recentVisibleKeys.has(c.key))) return null;
     return (
-      <section className={s.mpGroup} key={group}>
+      <section className={s.mpGroup} key={group} role="group" aria-label={GROUP_LABELS[group].name}>
         <header className={s.mpGroupHeader}>
           <span>{GROUP_LABELS[group].name}</span>
           <span className={s.mpGroupCount}>{candidates.length}</span>
           <span className={s.mpGroupSub}>{GROUP_LABELS[group].subtitle}</span>
         </header>
-        <div className={s.mpRows}>{candidates.map(renderRow)}</div>
+        <div className={s.mpRows} role="presentation">
+          {group === "configured" ? providerGroups.map(({ slug, total, rows }) => (
+            <Fragment key={slug}>
+              {rows.filter(c => activeGroup !== "all" || !recentVisibleKeys.has(c.key)).map(candidate => renderRow(candidate, group))}
+              {!filtering && total > MAX_MODELS_PER_PROVIDER && (
+                <button
+                  type="button"
+                  className={s.mpExpand}
+                  aria-expanded={expandedProviders.has(slug)}
+                  aria-label={`${rows[0].providerName} ${expandedProviders.has(slug) ? "收起" : "显示全部"}（${total}）`}
+                  onClick={() => setExpandedProviders(prev => {
+                    const next = new Set(prev);
+                    if (next.has(slug)) next.delete(slug);
+                    else next.add(slug);
+                    return next;
+                  })}
+                >
+                  {expandedProviders.has(slug) ? "收起" : `显示全部（${total}）`}
+                </button>
+              )}
+            </Fragment>
+          )) : candidates.map(candidate => renderRow(candidate, group))}
+        </div>
       </section>
     );
   }
@@ -712,7 +863,16 @@ function ModelPickerBody({
           <input
             ref={searchInputRef}
             value={modelSearch}
-            onChange={(event) => onSearchChange(event.target.value)}
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={!loading}
+            aria-controls={listId}
+            aria-activedescendant={highlight}
+            onKeyDown={handleNavigation}
+            onChange={(event) => {
+              setHighlight(undefined);
+              onSearchChange(event.target.value);
+            }}
             placeholder="搜索模型、平台或能力"
             aria-label="搜索模型、平台或能力"
             className={s.modelSearch}
@@ -726,19 +886,89 @@ function ModelPickerBody({
 
       <div className={s.mpCurrentBar}>
         <div>
-          <span className={s.mpCurrentLabel}>当前会话</span>
-          <strong>{currentSelection?.model || "尚未选择模型"}</strong>
+          <span className={s.mpCurrentLabel}>{freeProblem ? "当前模型不可用" : portalSignedOut ? "当前 · 未登录 Nous Portal" : "当前会话"}</span>
+          <strong>{sessionModelStatus ? sessionModelLabels[sessionModelStatus] : currentSelection?.model || "尚未选择模型"}</strong>
+          {(sessionModelStatus === "failed" || sessionModelStatus === "unknown") && <button type="button" onClick={onRetrySessionModel}>重新读取对话模型</button>}
           {currentSelection?.provider && <span>{currentSelection.provider}</span>}
+          {freeProblem && <span>{freeProblem}</span>}
         </div>
-        <span className={s.mpSwitchHint}>单击切换当前会话 · ⌘ 单击同时设为默认</span>
+        <span className={s.mpSwitchHint}>单击切换当前会话 · {defaultModelModifier} 单击同时设为默认</span>
       </div>
 
-      {loading ? (
-        <LoadingState variant="block" label="正在加载模型…" />
-      ) : error ? (
-        <div className={s.modelError}>{error}</div>
+      {loading || sessionModelStatus === "loading" ? (
+        <LoadingState variant="block" label={sessionModelStatus === "loading" ? "正在读取对话模型" : "正在加载模型…"} />
       ) : (
         <div className={s.mpLayout}>
+          <div className={s.mpCandidates}>
+            {legacy && (activeGroup === "moa" || (activeGroup === "all" && visible.moa.length > 0)) && (
+              <div className={s.mpWarnings}>
+                <div><CircleAlert aria-hidden="true" />旧版混合模型配置与生效的组合不同。<Link to="/models#moa">打开混合模型设置</Link></div>
+              </div>
+            )}
+            {error && (
+              <div role="alert" className={s.modelError}>
+                {error}
+                {failedProvider && onConfigureProvider && (
+                  <button type="button" onClick={() => onConfigureProvider(failedProvider)}>模型设置</button>
+                )}
+              </div>
+            )}
+            {buckets.conflicting.size > 0 && (
+              <div className={s.mpWarnings}>
+                {Array.from(buckets.conflicting, slug => (
+                  <div key={slug}>
+                    <CircleAlert aria-hidden="true" />
+                    {slug} 配置冲突，请为同名服务设置不同的名称或 provider_key。
+                    {onConfigureProvider && <button type="button" onClick={() => onConfigureProvider(slug)}>模型设置</button>}
+                  </div>
+                ))}
+              </div>
+            )}
+            {buckets.unavailable.length > 0 && (
+              <div className={s.mpWarnings}>
+                {buckets.unavailable.map(p => (
+                  <div key={p.slug}>
+                    <CircleAlert aria-hidden="true" />
+                    {providerLabel(p)} · {findCatalog(p.slug)?.models.length ? "内置目录，可能已过期" : "未获取到模型列表"}
+                    {onConfigureProvider && <button type="button" onClick={() => onConfigureProvider(p.slug)}>模型设置</button>}
+                  </div>
+                ))}
+              </div>
+            )}
+            {warnings.length > 0 && (
+              <div className={s.mpWarnings}>
+                {warnings.map((warning) => <div key={warning}><CircleAlert aria-hidden="true" />{warning}</div>)}
+              </div>
+            )}
+            <div
+              id={listId}
+              ref={listRef}
+              role="listbox"
+              aria-label="模型列表"
+              aria-activedescendant={highlight}
+              tabIndex={0}
+              onKeyDown={(event) => {
+                if (event.target === event.currentTarget) handleNavigation(event);
+              }}
+            >
+              {activeVisibleCount === 0 ? (
+                <div className={s.mpEmptyState}>
+                  <Search aria-hidden="true" />
+                  <strong>{hasAvailableModels ? "没有匹配的模型" : "还没有可用模型"}</strong>
+                  <span>{hasAvailableModels
+                    ? "换个关键词或清除能力筛选后再试。"
+                    : "请先在模型设置页配置供应商，完成后即可在这里切换。"}</span>
+                  {(activeCaps.size > 0 || modelSearch) && <button type="button" onClick={clearFilters}>清除筛选</button>}
+                </div>
+              ) : (
+                <>
+                  {renderSection("recent", visible.recent)}
+                  {renderSection("configured", visible.configured)}
+                  {renderSection("moa", visible.moa)}
+                </>
+              )}
+            </div>
+          </div>
           <div className={s.mpFilterBar}>
             <div className={s.mpGroupTabs} aria-label="模型分组">
               <button type="button" data-active={activeGroup === "all"} aria-pressed={activeGroup === "all"} onClick={() => setActiveGroup("all")}>
@@ -773,44 +1003,6 @@ function ModelPickerBody({
               )}
             </div>
           </div>
-
-          <div className={s.mpCandidates}>
-            {legacy && (activeGroup === "moa" || (activeGroup === "all" && visible.moa.length > 0)) && (
-              <div className={s.mpWarnings}>
-                <div><CircleAlert aria-hidden="true" />旧版混合模型配置与生效的组合不同。<Link to="/models#moa">打开混合模型设置</Link></div>
-              </div>
-            )}
-            {warnings.length > 0 && (
-              <div className={s.mpWarnings}>
-                {warnings.map((warning) => <div key={warning}><CircleAlert aria-hidden="true" />{warning}</div>)}
-              </div>
-            )}
-            {activeVisibleCount === 0 ? (
-              <div className={s.mpEmptyState}>
-                <Search aria-hidden="true" />
-                <strong>{hasAvailableModels ? "没有匹配的模型" : "还没有可用模型"}</strong>
-                <span>{hasAvailableModels
-                  ? "换个关键词或清除能力筛选后再试。"
-                  : "请先在模型设置页配置供应商，完成后即可在这里切换。"}</span>
-                {(activeCaps.size > 0 || modelSearch) && <button type="button" onClick={clearFilters}>清除筛选</button>}
-              </div>
-            ) : (
-              <>
-                {renderSection("recent", visible.recent)}
-                {renderSection("configured", configuredForDisplay)}
-                {!filtering && hiddenModelCount > 0 && showGroup("configured") && (
-                  <button
-                    type="button"
-                    className={s.mpClearFilters}
-                    onClick={() => setShowAllModels((value) => !value)}
-                  >
-                    {showAllModels ? "只看精选模型" : `显示全部模型（另有 ${hiddenModelCount} 个）`}
-                  </button>
-                )}
-                {renderSection("moa", visible.moa)}
-              </>
-            )}
-          </div>
         </div>
       )}
     </>
@@ -832,21 +1024,25 @@ export function ModelPickerPanel({ onClose, ...props }: ModelPickerPanelProps) {
   );
 }
 
-export function ModelPickerModal({ onClose, ...props }: ModelPickerPanelProps) {
+type ModelPickerModalProps = ModelPickerPanelProps & {
+  returnFocusRef: RefObject<HTMLTextAreaElement | null>;
+  onKeyDownCapture: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
+};
+
+export function ModelPickerModal({ onClose, returnFocusRef, onKeyDownCapture, ...props }: ModelPickerModalProps) {
   const titleId = useId();
   const modalRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previousActiveElement = document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null;
     const previousOverflow = document.body.style.overflow;
-    const focusTimer = window.requestAnimationFrame(() => {
-      searchInputRef.current?.focus();
-    });
+    searchInputRef.current?.focus();
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
         onClose();
         return;
       }
@@ -856,7 +1052,7 @@ export function ModelPickerModal({ onClose, ...props }: ModelPickerPanelProps) {
         modalRef.current?.querySelectorAll<HTMLElement>(
           'button:not(:disabled), input:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
         ) ?? [],
-      ).filter((element) => element.offsetParent !== null);
+      ).filter((element) => element.tabIndex >= 0 && element.offsetParent !== null);
       if (!focusable.length) return;
 
       const first = focusable[0];
@@ -873,12 +1069,11 @@ export function ModelPickerModal({ onClose, ...props }: ModelPickerPanelProps) {
     document.body.style.overflow = "hidden";
     window.addEventListener("keydown", handleKeyDown);
     return () => {
-      window.cancelAnimationFrame(focusTimer);
       window.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = previousOverflow;
-      previousActiveElement?.focus();
+      (returnFocusRef.current ?? previousActiveElement)?.focus();
     };
-  }, [onClose]);
+  }, [onClose, returnFocusRef]);
 
   if (typeof document === "undefined") return null;
 
@@ -891,6 +1086,7 @@ export function ModelPickerModal({ onClose, ...props }: ModelPickerPanelProps) {
     >
       <div
         ref={modalRef}
+        onKeyDownCapture={onKeyDownCapture}
         className={s.modelModal}
         role="dialog"
         aria-modal="true"

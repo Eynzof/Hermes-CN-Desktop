@@ -346,18 +346,20 @@ fn ui_hot_update_against_dummy_server() {
     let dist = resolve_dist(&root);
     let artifacts = root.join("artifacts");
     std::fs::create_dir_all(&artifacts).unwrap();
-    let zip_070 = zip_dir(&dist, &artifacts.join("ui-0.7.0.zip"));
-    let zip_071 = zip_dir(&dist, &artifacts.join("ui-0.7.1.zip"));
+    let desktop = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+    let first = format!("{}.{}.{}", desktop.major, desktop.minor, desktop.patch + 1);
+    let second = format!("{}.{}.{}", desktop.major, desktop.minor, desktop.patch + 2);
+    let zip = zip_dir(&dist, &artifacts.join("ui.zip"));
 
-    // -- dummy server --------------------------------------------------------
     let server = DummyServer::start();
     let base = server.base_url.clone();
     set_env(
         "HERMES_UI_UPDATE_MANIFEST_URL",
         &format!("{base}/ui/manifest.json"),
     );
-    server.set_route("/artifacts/ui-0.7.0.zip", zip_070.clone());
-    server.set_route("/artifacts/ui-0.7.1.zip", zip_071.clone());
+    for version in [&first, &second] {
+        server.set_route(&format!("/artifacts/ui-{version}.zip"), zip.clone());
+    }
 
     let manifest_for = |ui_version: &str, zip: &[u8]| -> UiUpdateManifest {
         UiUpdateManifest {
@@ -375,64 +377,75 @@ fn ui_hot_update_against_dummy_server() {
         }
     };
 
-    // -- phase 1: check + install 0.7.0 --------------------------------------
-    let mut m070 = manifest_for("0.7.0", &zip_070);
-    sign_ui_manifest(&key, &mut m070);
-    server.set_manifest(&m070);
-
-    let check = {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(check_ui_update())
+    let publish = |version: &str| {
+        let mut manifest = manifest_for(version, &zip);
+        sign_ui_manifest(&key, &mut manifest);
+        server.set_manifest(&manifest);
     };
-    assert!(check.ok, "check failed: {:?}", check.error);
-    assert!(check.update_available, "no update reported");
-    assert_eq!(check.manifest.as_ref().unwrap().ui_version, "0.7.0");
+    let rt = tokio::runtime::Runtime::new().unwrap();
 
-    let install = {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(install_ui_update())
-    };
-    assert!(install.ok, "install 0.7.0 failed: {:?}", install.error);
-    let installed = install.installed.as_ref().unwrap();
-    assert_eq!(installed.ui_version, "0.7.0");
+    publish("0.7.0");
+    let old = rt.block_on(check_ui_update());
+    assert!(
+        old.ok,
+        "signed manifest should be readable: {:?}",
+        old.error
+    );
+    assert_eq!(
+        old.current_ui_version.as_deref(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(old.manifest.unwrap().ui_version, "0.7.0");
+    assert!(!old.update_available, "an older UI must not be offered");
+    let rejected = rt.block_on(install_ui_update());
+    assert!(!rejected.ok);
+    assert_eq!(rejected.error.as_deref(), Some("没有可用的界面更新"));
+    assert!(!root.join("ui/current.json").exists());
+
+    publish(&first);
+    let check = rt.block_on(check_ui_update());
+    assert!(
+        check.ok && check.update_available,
+        "check failed: {:?}",
+        check.error
+    );
+    assert_eq!(check.manifest.unwrap().ui_version, first);
+    let install = rt.block_on(install_ui_update());
+    assert!(install.ok, "first install failed: {:?}", install.error);
+    let installed = install.installed.unwrap();
+    assert_eq!(installed.ui_version, first);
     assert_eq!(installed.previous_ui_version, None);
-    assert!(root.join("ui/versions/0.7.0/index.html").is_file());
-    assert!(root.join("ui/versions/0.7.0/manifest.json").is_file());
-    let current = read_current_json(&root);
-    assert_eq!(current["uiVersion"], "0.7.0");
-    // The serving dir must resolve to the freshly installed version.
+    let first_dir = root.join("ui/versions").join(&first);
+    assert!(first_dir.join("index.html").is_file());
+    assert!(first_dir.join("manifest.json").is_file());
+    assert_eq!(read_current_json(&root)["uiVersion"], first);
     let serving = ui_serving_version_dir().expect("a hot UI is servable");
     assert!(
-        serving.ends_with("0.7.0"),
+        serving.ends_with(&first),
         "serving dir: {}",
         serving.display()
     );
 
-    // -- phase 2: upgrade to 0.7.1 (records the previous) --------------------
-    let mut m071 = manifest_for("0.7.1", &zip_071);
-    sign_ui_manifest(&key, &mut m071);
-    server.set_manifest(&m071);
+    publish(&second);
+    let upgrade = rt.block_on(install_ui_update());
+    assert!(upgrade.ok, "second install failed: {:?}", upgrade.error);
+    let installed = upgrade.installed.unwrap();
+    assert_eq!(installed.ui_version, second);
+    assert_eq!(
+        installed.previous_ui_version.as_deref(),
+        Some(first.as_str())
+    );
+    let current = read_current_json(&root);
+    assert_eq!(current["uiVersion"], second);
+    assert_eq!(current["previousUiVersion"], first);
 
-    let install2 = {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(install_ui_update())
-    };
-    assert!(install2.ok, "install 0.7.1 failed: {:?}", install2.error);
-    let installed2 = install2.installed.as_ref().unwrap();
-    assert_eq!(installed2.ui_version, "0.7.1");
-    assert_eq!(installed2.previous_ui_version.as_deref(), Some("0.7.0"));
-    let current2 = read_current_json(&root);
-    assert_eq!(current2["uiVersion"], "0.7.1");
-    assert_eq!(current2["previousUiVersion"], "0.7.0");
-
-    // -- phase 3: rollback to 0.7.0 (no network) ------------------------------
     let rollback: UiInstallUpdateResult = rollback_ui_update();
     assert!(rollback.ok, "rollback failed: {:?}", rollback.error);
-    assert_eq!(rollback.installed.as_ref().unwrap().ui_version, "0.7.0");
-    let current3 = read_current_json(&root);
-    assert_eq!(current3["uiVersion"], "0.7.0");
-    assert_eq!(current3["previousUiVersion"], "0.7.1");
-    assert!(root.join("ui/versions/0.7.0/index.html").is_file());
+    assert_eq!(rollback.installed.unwrap().ui_version, first);
+    let current = read_current_json(&root);
+    assert_eq!(current["uiVersion"], first);
+    assert_eq!(current["previousUiVersion"], second);
+    assert!(first_dir.join("index.html").is_file());
 
     // -- restore env ----------------------------------------------------------
     restore_env("HERMES_DESKTOP_RUNTIME_ROOT", prev_root);

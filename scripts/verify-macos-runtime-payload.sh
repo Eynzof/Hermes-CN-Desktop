@@ -54,6 +54,23 @@ verify_signature() {
 echo "Verifying bundled macOS runtime payload signatures."
 echo "Runtime payload: $payload"
 
+launcher_count=0
+for launcher in "$runtime_dir"/hermes-agent-cn-runtime-darwin-{arm64,x64}; do
+  [[ -f "$launcher" ]] || continue
+  verify_signature "$launcher"
+  if ! entitlement="$(codesign --display --entitlements - --xml "$launcher" |
+    /usr/bin/plutil -extract 'com\.apple\.security\.cs\.allow-unsigned-executable-memory' raw -expect bool -)" ||
+    [[ "$entitlement" != true ]]; then
+    echo "Missing required allow-unsigned-executable-memory entitlement: $launcher" >&2
+    exit 1
+  fi
+  launcher_count=$((launcher_count + 1))
+done
+if [[ "$launcher_count" -ne 1 ]]; then
+  echo "Expected one signed macOS runtime launcher in $runtime_dir, found $launcher_count." >&2
+  exit 1
+fi
+
 framework_count=0
 interpreter_count=0
 while IFS= read -r -d '' framework; do

@@ -70,19 +70,10 @@ export function AppStatusBar() {
     return Math.max(localCount, status?.active_sessions ?? 0);
   }, [sessions, runtimeBySession, status?.active_sessions]);
 
-  const errorsLast24h = useMemo(() => {
-    if (!sessions?.sessions) return 0;
-    const cutoff = Date.now() / 1000 - 24 * 3600;
-    return sessions.sessions.filter(
-      (sess) =>
-        sess.ended_at != null &&
-        sess.ended_at >= cutoff &&
-        (sess.end_reason === "error" || sess.end_reason === "interrupted"),
-    ).length;
-  }, [sessions]);
-
-  const todayTokens =
-    (analytics?.daily?.[0]?.input_tokens ?? 0) + (analytics?.daily?.[0]?.output_tokens ?? 0);
+  const recentErrors = sessions?.sessions.filter(
+    (session) => session.ended_at != null && session.end_reason === "error",
+  ).length;
+  const newSessionTokens = analytics?.totals.total_tokens;
   const restartTitle = gatewayOnline || gatewayRestart.phase !== "idle"
     ? gatewayRestartTitle(gatewayRestart.phase, gatewayRestart.message)
     : "当前连接状态未知，仍会尝试重启网关";
@@ -139,7 +130,7 @@ export function AppStatusBar() {
       </span>
       <span className={s.sep} />
       <span className={s.stat}>
-        <span className={s.lbl}>模型</span>
+        <span className={s.lbl}>默认模型</span>
         <span className={s.val}>{modelLabel}</span>
       </span>
       <span className={s.sep} />
@@ -166,14 +157,14 @@ export function AppStatusBar() {
           <span className={s.val}>{runningCount}</span>
         </span>
         <span className={s.sep} />
-        <span className={s.stat} data-tone={errorsLast24h > 0 ? "warn" : undefined}>
-          <span className={s.lbl}>24H 错误</span>
-          <span className={s.val}>{errorsLast24h}</span>
+        <span className={s.stat} data-tone={recentErrors ? "warn" : undefined} title="最近列表中最多 20 段会话里，以错误结束的会话数">
+          <span className={s.lbl}>近 20 段错误</span>
+          <span className={s.val}>{recentErrors ?? "—"}</span>
         </span>
         <span className={s.sep} />
-        <span className={s.stat}>
-          <span className={s.lbl}>今日 Tokens</span>
-          <span className={s.val}>{formatTokens(todayTokens)}</span>
+        <span className={s.stat} title="最近 24 小时内新建会话的累计输入和输出 Tokens">
+          <span className={s.lbl}>近 24h 新会话 Tokens</span>
+          <span className={s.val}>{formatTokens(newSessionTokens)}</span>
         </span>
         <span className={s.sep} />
         <SoftwareUpdateStatus />

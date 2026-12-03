@@ -1,7 +1,8 @@
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
-import { DEFAULT_THEME_CONFIG, hydrateThemeAtom, usePlatform, type ThemeConfig } from "@hermes/shared-ui";
+import { DEFAULT_THEME_CONFIG, hydrateThemeAtom, themeAtom, themeWriteAtom, usePlatform, type ThemeConfig } from "@hermes/shared-ui";
 import { lazy, Suspense, useEffect, useSyncExternalStore, type ReactNode } from "react";
-import { useSetAtom } from "jotai";
+import { useSetAtom, useStore } from "jotai";
+import { scaleForShortcut } from "@/lib/interface-scale";
 import { useBootstrapActiveProfile } from "@/hooks/use-profiles";
 import { readUiValue, removeUiValue } from "@/lib/ui-store";
 import { UPDATE_ROUTE_KEY } from "@/lib/software-update";
@@ -152,6 +153,22 @@ export function App() {
   const backendReady = useSyncExternalStore(subscribeRuntime, () => runtime.isBackendReady());
   const platform = usePlatform();
   const hydrateTheme = useSetAtom(hydrateThemeAtom);
+  const store = useStore();
+  useEffect(() => {
+    if (platform === "web") return;
+    const mac = navigator.platform.startsWith("Mac");
+    const onKeyDown = (event: KeyboardEvent) => {
+      const current = store.get(themeAtom).scale;
+      const scale = scaleForShortcut(event, current, mac);
+      if (scale === undefined) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (scale !== current) store.set(themeWriteAtom, { scale });
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [platform, store]);
+
   const location = useLocation();
   useEffect(() => {
     hydrateTheme(readUiValue<Partial<ThemeConfig>>("hermes-theme", DEFAULT_THEME_CONFIG));

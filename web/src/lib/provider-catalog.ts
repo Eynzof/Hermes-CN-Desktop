@@ -325,7 +325,7 @@ export function parseContextWindowInput(raw: string | undefined): number {
   return Math.floor(parsed);
 }
 
-export const BUILTIN_PROVIDER_CATALOG_VERSION = "2026.07.26.1";
+export const BUILTIN_PROVIDER_CATALOG_VERSION = "2026.11.23.1";
 
 export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
   version: BUILTIN_PROVIDER_CATALOG_VERSION,
@@ -496,18 +496,18 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
       websiteUrl: "https://open.bigmodel.cn",
       docsUrl: "https://docs.bigmodel.cn/cn/api/introduction",
       defaultModel: "glm-5.1",
+      // Coding Plan, 2026-11-22: docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash.md
+      // FlashX is exposed on some live lists but is not a documented plan entitlement.
       models: [
-        // glm-5.3 family: listed by the Coding Plan /models endpoint since
-        // 2026-08 (Core #193).
         { id: "glm-5.3", supportsTools: true, supportsReasoning: true },
-        { id: "glm-5.3-flash", supportsTools: true, supportsReasoning: true },
+        { id: "glm-5.3-flash", supportsVision: true, supportsTools: true, supportsReasoning: true },
         { id: "glm-5.3-flashx", supportsTools: true, supportsReasoning: true },
         { id: "glm-5.2", supportsTools: true, supportsReasoning: true },
         { id: "glm-5.1", supportsTools: true, supportsReasoning: true },
         { id: "glm-4.7", supportsTools: true, supportsReasoning: true },
         { id: "glm-4.6", supportsTools: true, supportsReasoning: true },
       ],
-      supportsModelListing: false,
+      supportsModelListing: true,
     },
     {
       id: "kimi-for-coding",
@@ -700,12 +700,10 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
       websiteUrl: "https://platform.xiaomimimo.com",
       apiKeyAliases: ["MIMO_API_KEY"],
       docsUrl: "https://platform.xiaomimimo.com/docs/en-US/api/chat/openai-api",
-      defaultModel: "mimo-v2.5-pro",
+      defaultModel: "mimo-v2.6-pro",
       models: [
-        { id: "mimo-v2.5-pro-ultraspeed", supportsTools: true, supportsReasoning: true },
-        { id: "mimo-v2.5-pro", supportsTools: true, supportsVision: true, supportsReasoning: true },
-        { id: "mimo-v2.5", supportsTools: true, supportsVision: true, supportsReasoning: true },
-        { id: "mimo-v2-flash", supportsTools: true },
+        { id: "mimo-v2.6-pro", supportsTools: true, supportsVision: true, supportsReasoning: true },
+        { id: "mimo-v2.6-flash", supportsTools: true, supportsVision: true, supportsReasoning: true },
       ],
     },
     {
@@ -720,10 +718,10 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
       icon: "xiaomi-mimo",
       websiteUrl: "https://platform.xiaomimimo.com/#/token-plan",
       docsUrl: "https://platform.xiaomimimo.com/#/console/plan-manage",
-      defaultModel: "mimo-v2.5-pro",
+      defaultModel: "mimo-v2.6-pro",
       models: [
-        { id: "mimo-v2.5-pro", label: "MiMo v2.5 Pro", supportsTools: true, supportsVision: true, supportsReasoning: true },
-        { id: "mimo-v2.5", label: "MiMo v2.5", supportsTools: true, supportsVision: true, supportsReasoning: true },
+        { id: "mimo-v2.6-pro", label: "MiMo v2.6 Pro", supportsTools: true, supportsVision: true, supportsReasoning: true },
+        { id: "mimo-v2.6-flash", label: "MiMo v2.6 Flash", supportsTools: true, supportsVision: true, supportsReasoning: true },
       ],
       supportsModelListing: false,
     },
@@ -802,12 +800,18 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
       docsUrl: "https://ai.google.dev/gemini-api/docs/text-generation",
       defaultModel: "gemini-3.5-flash",
       models: [
+        // 2026-11-22 核对官方 API 型号和能力：https://aistudio.google.com/docs/models
+        { id: "gemini-4-carbon", label: "Gemini 4 Carbon", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsPdf: true, supportsAudio: true, supportsVideo: true, supportsReasoning: true },
+        { id: "gemini-4-neon", label: "Gemini 4 Neon", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsPdf: true, supportsAudio: true, supportsVideo: true, supportsReasoning: true },
+        { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsPdf: true, supportsAudio: true, supportsVideo: true, supportsReasoning: true },
+        { id: "gemini-4-argon", label: "Gemini 4 Argon", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsPdf: true, supportsAudio: true, supportsVideo: true, supportsReasoning: true },
+        { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsPdf: true, supportsAudio: true, supportsVideo: true, supportsReasoning: true },
+        { id: "gemini-3.6-flash", label: "Gemini 3.6 Flash", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsPdf: true, supportsAudio: true, supportsVideo: true, supportsReasoning: true },
+        { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsPdf: true, supportsAudio: true, supportsVideo: true, supportsReasoning: true },
         { id: "gemini-3.5-flash", label: "Gemini 3.5 Flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
         { id: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro Preview", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
         { id: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash-Lite", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
         { id: "gemini-3-flash-preview", label: "Gemini 3 Flash Preview", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-        { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-        { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
       ],
       supportsModelListing: false,
     },
@@ -848,6 +852,11 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
       docsUrl: "https://platform.claude.com/docs/en/about-claude/models/overview",
       defaultModel: "claude-opus-4-8",
       models: [
+        // 2026-11-22 核对官方 API 型号和能力：https://platform.claude.com/docs/en/models/overview
+        { id: "claude-opus-5-5", label: "Claude Opus 5.5", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
+        { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
+        { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
+        { id: "claude-fable-5-2", label: "Claude Fable 5.2", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsPdf: true, supportsReasoning: true },
         { id: "claude-fable-5", label: "Claude Fable 5", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
         { id: "claude-opus-4-8", label: "Claude Opus 4.8", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
         { id: "claude-sonnet-5", label: "Claude Sonnet 5", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
@@ -1235,7 +1244,7 @@ function configuredProviderModels(entry: Record<string, any>): ProviderCatalogMo
   });
 }
 
-function configuredProviderBaseUrl(entry: Record<string, any>): string {
+export function configuredProviderBaseUrl(entry: Record<string, any>): string {
   return String(entry.base_url ?? entry.url ?? entry.api ?? "").trim();
 }
 
@@ -1360,6 +1369,81 @@ export function getProviderEntry(config: Record<string, any> | undefined, provid
   return legacyIndex >= 0 ? asRecord(config?.custom_providers[legacyIndex]) : {};
 }
 
+/** Only reuse a top-level credential when the current model belongs to this provider. */
+export function getStoredProviderApiKey(config: Record<string, any>, providerId: string): string {
+  const entryKey = getProviderEntry(config, providerId).api_key;
+  if (typeof entryKey === "string" && entryKey.trim()) return entryKey.trim();
+  const model = asRecord(config.model);
+  if ((model.provider !== providerId && model.provider !== desktopRuntimeProvider(providerId)) || typeof model.api_key !== "string") return "";
+  if (providerId === "stepfun" && !isStepfunPaygUrl(model.base_url)) return "";
+  return model.api_key.trim();
+}
+
+function isStepfunPaygUrl(url: unknown): boolean {
+  return typeof url === "string" && url.trim().replace(/\/+$/, "") === "https://api.stepfun.com/v1";
+}
+
+// cn.19 reserves the bare "stepfun" identity for the CLI Step Plan.
+export function desktopRuntimeProvider(catalogId: string): string {
+  return catalogId === "stepfun" ? "custom:stepfun" : catalogId;
+}
+
+export interface CurrentEndpoint {
+  provider: string;
+  model: string;
+  base_url: string;
+}
+
+export function needsStepfunPaygRepair(config: Record<string, any> | undefined, current?: CurrentEndpoint): boolean {
+  return current?.provider === "stepfun" && Boolean(current.model) &&
+    isStepfunPaygUrl(current.base_url) && isStepfunPaygUrl(getProviderEntry(config, "stepfun").base_url);
+}
+
+function stepfunPaygProviderUpdate(config: Record<string, any>): Record<string, any> {
+  const entry = getProviderEntry(config, "stepfun");
+  if (!entry.base_url) return {};
+  const expectedEnv = entry.api_key ? undefined : "STEP_API_KEY";
+  if (entry.key_env === expectedEnv && !entry.api_key_env) return {};
+  const updated = { ...entry };
+  bindStepfunPaygKey(updated);
+  return { providers: { ...config.providers, stepfun: updated } };
+}
+
+export function stepfunPaygRepairUpdate(config: Record<string, any>): Record<string, any> {
+  return { ...stepfunPaygProviderUpdate(config), model: { provider: desktopRuntimeProvider("stepfun") } };
+}
+
+export function buildPickerDefaultUpdate(
+  config: Record<string, any>,
+  selection: { provider?: string; model: string },
+): Record<string, any> {
+  const { provider } = selection;
+  const model = { ...asRecord(config.model), provider, default: selection.model };
+  if (provider === "stepfun") {
+    // The bare CLI identity resolves its URL and subscription key from Core.
+    return { model: { ...model, base_url: null, api_key: null } };
+  }
+  if (provider !== "custom:stepfun" && provider !== "stepfun-step-plan") return { ...config, model };
+  const entry = getProviderEntry(config, provider);
+  // Dashboard merges model fields. Replace the previous endpoint and credential
+  // together when the same model is offered by both billing plans.
+  return {
+    ...(provider === "custom:stepfun" ? stepfunPaygProviderUpdate(config) : {}),
+    model: { ...model, base_url: entry.base_url || null, api_key: entry.api_key || null },
+  };
+}
+
+function providerKeyForSave(config: Record<string, any>, id: string, entry: Record<string, any>): string {
+  if (id === "stepfun" || id === "stepfun-step-plan") return getStoredProviderApiKey(config, id);
+  return String(entry.api_key || asRecord(config.model).api_key || "");
+}
+
+function bindStepfunPaygKey(entry: Record<string, any>): void {
+  delete entry.api_key_env;
+  if (entry.api_key) delete entry.key_env;
+  else entry.key_env = "STEP_API_KEY";
+}
+
 export function maskSecretPreview(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) return "";
@@ -1449,10 +1533,7 @@ export function buildProviderSettingsUpdate(
   const configKey = providerConfigKey(config, preset.id);
   const legacyIndex = configKey ? -1 : legacyCustomProviderIndex(config, preset.id);
   const existingProvider = getProviderEntry(config, preset.id);
-  const existingModel = asRecord(config.model);
-  const nextApiKey =
-    input.apiKey.trim() ||
-    String(existingProvider.api_key || existingModel.api_key || "");
+  const nextApiKey = input.apiKey.trim() || providerKeyForSave(config, preset.id, existingProvider);
   const baseUrl = input.baseUrl.trim() || preset.baseUrl;
   const model = input.model.trim() || preset.defaultModel;
   const providerEntry: Record<string, any> = {
@@ -1467,6 +1548,7 @@ export function buildProviderSettingsUpdate(
 
   if (nextApiKey) providerEntry.api_key = nextApiKey;
   else delete providerEntry.api_key;
+  if (preset.id === "stepfun") bindStepfunPaygKey(providerEntry);
 
   if (legacyIndex >= 0) {
     const customProviders = [...config.custom_providers];
@@ -1493,21 +1575,24 @@ export function buildCurrentModelConfigUpdate(
 ): Record<string, any> {
   const existingProvider = getProviderEntry(config, preset.id);
   const existingModel = asRecord(config.model);
-  const nextApiKey =
-    input.apiKey.trim() ||
-    String(existingProvider.api_key || existingModel.api_key || "");
+  const nextApiKey = input.apiKey.trim() || providerKeyForSave(config, preset.id, existingProvider);
   const baseUrl = input.baseUrl.trim() || String(existingProvider.base_url || preset.baseUrl);
   const model = input.model.trim() || String(existingProvider.model || preset.defaultModel);
+
+  // The Dashboard merges model subkeys. An env-only selection must clear the previous inline key.
+  const modelCredentials: Record<string, unknown> = {};
+  if (nextApiKey) modelCredentials.api_key = nextApiKey;
+  else if (preset.id === "stepfun" || preset.id === "stepfun-step-plan") modelCredentials.api_key = null;
 
   return {
     ...config,
     model: {
       ...existingModel,
-      provider: preset.id,
+      provider: desktopRuntimeProvider(preset.id),
       default: model,
       base_url: baseUrl,
       api_mode: preset.apiMode,
-      ...(nextApiKey ? { api_key: nextApiKey } : {}),
+      ...modelCredentials,
     },
     // 顶层字段，由后端 _denormalize_config_from_web() 落盘为 model.context_length。
     // 覆盖值绑定「当前模型」语义：切到新模型时用户没填即写回 0，自动重置旧覆盖，
@@ -1561,7 +1646,24 @@ export function shouldUpdateDefaultModelOnSave(params: {
   );
 }
 
+export function modelLifecycleNotice(providerId: string, model: string): string | undefined {
+  if (providerId === "xiaomi" || providerId === "xiaomi-token-plan") {
+    if (model === "mimo-v2.5-pro") return "小米已下线此型号，请切换至 MiMo V2.6 Pro。";
+    if (model === "mimo-v2.5") return "小米已下线此型号，请切换至 MiMo V2.6 Flash。";
+  }
+  if (providerId !== "gemini") return;
+  if (model === "gemini-2.5-pro" || model === "gemini-2.5-flash") {
+    const replacement = model === "gemini-2.5-pro" ? "gemini-3.8-flash" : "gemini-3.5-flash-lite";
+    return `Google 已弃用此型号。自 2026 年 12 月 1 日起，使用此 ID 的请求将转至 ${replacement}。`;
+  }
+  if (model === "gemini-3.5-flash") return "Google 已将此型号的 API 请求转至 gemini-3.6-flash。";
+}
+
 export function mergeProviderCatalog(base: ProviderCatalog, remote: ProviderCatalog): ProviderCatalog {
+  // 旧网站目录仍可更新推广信息，不能把新版客户端的内置型号换回旧清单。
+  const datedVersion = /^\d{4}\.\d{2}\.\d{2}\.\d+$/;
+  const olderModels = datedVersion.test(base.version) && datedVersion.test(remote.version)
+    && remote.version.localeCompare(base.version, "en", { numeric: true }) < 0;
   const byId = new Map(base.providers.map((provider) => [provider.id, provider]));
   for (const provider of remote.providers) {
     const builtin = byId.get(provider.id);
@@ -1574,7 +1676,9 @@ export function mergeProviderCatalog(base: ProviderCatalog, remote: ProviderCata
     byId.set(provider.id, builtin
       ? {
         ...provider,
+        ...(olderModels ? { models: builtin.models, defaultModel: builtin.defaultModel } : {}),
         baseUrl: builtin.baseUrl,
+        ...(builtin.id === "zai-coding-cn" ? { supportsModelListing: builtin.supportsModelListing } : {}),
         apiMode: builtin.apiMode,
         transport: builtin.transport,
         apiKeyLabel: builtin.apiKeyLabel,

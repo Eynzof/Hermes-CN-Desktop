@@ -1,6 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { fetchJSON, putJSON } from "@/lib/transport";
-import { invalidateModelOptionsCache } from "@/lib/model-options-cache";
+import { refreshModelOptions } from "@/lib/model-options-cache";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { runtime } from "@/lib/runtime";
 import {
@@ -15,12 +15,12 @@ export function buildConfigUpdateRequest(config: Record<string, any>): ConfigUpd
   return ConfigUpdateRequest.parse({ config });
 }
 
-export function useConfig() {
+export function useConfig(enabled = true) {
   const profile = useActiveProfileName();
   return useQuery<Record<string, any>>({
     queryKey: ["config", profile],
     queryFn: ({ signal }) => fetchJSON("/api/config", { signal }, ConfigResponse),
-    enabled: runtime.isBackendReady(),
+    enabled: enabled && runtime.isBackendReady(),
     // Config changes only via saves (which invalidate this query), so avoid the
     // focus-refetch storm that re-hits the Models page's backing endpoints.
     staleTime: 60_000,
@@ -58,13 +58,10 @@ export function useSaveConfig() {
     mutationFn: (config: Record<string, any>) =>
       putJSON("/api/config", buildConfigUpdateRequest(config), MutationOkResponse),
     onSuccess: () => {
-      invalidateModelOptionsCache();
       qc.invalidateQueries({ queryKey: ["config"] });
       qc.invalidateQueries({ queryKey: ["model-info"] });
-      // 配置保存会改变已配置供应商集合（新增/删除/改密钥），工作台
-      // 「切换模型」的列表来自 /api/model/options（React Query 缓存 5 分钟），
-      // 必须在这里一并失效，否则保存后工作台仍展示旧的（甚至已失效的）配置。
-      qc.invalidateQueries({ queryKey: ["model-options"] });
+      // 服务商已变更，工作台须重新请求模型清单。
+      void refreshModelOptions(qc);
     },
   });
 }

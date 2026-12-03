@@ -1,3 +1,4 @@
+import { toolResultError } from "@/lib/tool-result";
 import type {
   GatewayEvent,
   HermesMessageMetadata,
@@ -348,6 +349,7 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
   }
 
   if (msg.role === "tool") {
+    const errorText = toolResultError(parseJsonContent(msg.content));
     return {
       id: `stored-tool-${msg.id}`,
       sessionId: msg.session_id,
@@ -359,7 +361,8 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
           type: "tool",
           toolCallId: msg.tool_call_id ?? `stored-tool-${msg.id}`,
           name: msg.tool_name ?? "tool",
-          state: msg.finish_reason === "error" ? "error" : "done",
+          state: errorText || msg.finish_reason === "error" ? "error" : "done",
+          errorText,
           output: normalizeContent(msg.content),
           startedAt: createdAt,
           completedAt: createdAt,
@@ -371,9 +374,8 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
 
   const content = textAndImagesFromStructuredContent(msg.content);
   const text = normalizeContent(content.text);
-  const processNotificationText = msg.role === "user"
-    ? normalizeProcessNotificationText(text ?? "")
-    : null;
+  const delegationNotice = msg.role === "user" && msg.display_kind === "async_delegation_complete";
+  const notificationText = delegationNotice ? text : msg.role === "user" ? normalizeProcessNotificationText(text ?? "") : null;
   const reasoning = normalizeContent(
     normalizeReasoningText(msg.reasoning_content ?? msg.reasoning ?? undefined),
   );
@@ -394,10 +396,10 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
   return {
     id: `stored-${msg.id}`,
     sessionId: msg.session_id,
-    role: processNotificationText ? "system" : msg.role as "user" | "assistant" | "system",
+    role: notificationText ? "system" : msg.role as "user" | "assistant" | "system",
     createdAt,
     status: msg.finish_reason === "error" ? "error" : "complete",
-    parts: processNotificationText ? [{ type: "notice", level: "system", text: processNotificationText }] : parts,
+    parts: notificationText ? [{ type: "notice", level: "system", text: notificationText }] : parts,
     metadata: legacyMetadata(msg),
   };
 }
@@ -452,10 +454,12 @@ function mergeToolResult(messages: HermesUIMessage[], msg: SessionMessage): bool
     const part = parts[toolIndex];
     if (part.type !== "tool") return false;
     const safeCompletedAt = Math.max(completedAt, part.startedAt ?? completedAt);
+    const errorText = toolResultError(parseJsonContent(msg.content));
     parts[toolIndex] = {
       ...part,
       name: msg.tool_name ?? part.name,
-      state: msg.finish_reason === "error" ? "error" : "done",
+      state: errorText || msg.finish_reason === "error" ? "error" : "done",
+      errorText,
       output: output ?? part.output,
       completedAt: safeCompletedAt,
     };
@@ -895,22 +899,6 @@ function canonicalImages(message: HermesUIMessage): string {
   );
 }
 
-function canonicalToolComparable(message: HermesUIMessage): string {
-  return message.parts
-    .filter((part): part is HermesToolPart => part.type === "tool")
-    .map((tool) =>
-      [
-        tool.toolCallId,
-        tool.name,
-        tool.state,
-        comparableText(parseToolInput(tool.input).context),
-        comparableText(displayUnknown(tool.output)),
-        comparableText(tool.errorText),
-      ].join(":"),
-    )
-    .join("|");
-}
-
 function canonicalToolIdentityComparable(message: HermesUIMessage): string {
   return message.parts
     .filter((part): part is HermesToolPart => part.type === "tool")
@@ -953,12 +941,14 @@ function isStaleInterruptedLiveMessage(
 function isReplayDuplicateLiveMessage(
   live: HermesUIMessage,
   storedMessages: HermesUIMessage[],
+  sameTurn: (stored: HermesUIMessage, index: number) => boolean,
 ): boolean {
   if (live.role !== "assistant") return false;
   const liveTools = canonicalToolIdentityComparable(live);
   if (!liveTools) return false;
   const liveText = looseComparableText(canonicalText(live));
-  return storedMessages.some((stored) => {
+  return storedMessages.some((stored, index) => {
+    if (!sameTurn(stored, index)) return false;
     if (stored.role !== "assistant" || stored.status !== "complete") return false;
     const storedTools = canonicalToolIdentityComparable(stored);
     if (!storedTools) return false;
@@ -1124,8 +1114,7 @@ function isSameCanonicalMessage(stored: HermesUIMessage, live: HermesUIMessage):
       return false;
     }
     if (storedImages || liveImages) return storedImages === liveImages;
-    return canonicalToolComparable(stored) !== "" &&
-      canonicalToolComparable(stored) === canonicalToolComparable(live);
+    return Boolean(storedToolIdentity && storedToolIdentity === liveToolIdentity);
   }
 
   if (storedText === liveText && storedReasoning === liveReasoning && storedImages === liveImages) {
@@ -1153,40 +1142,56 @@ function isSameCanonicalMessage(stored: HermesUIMessage, live: HermesUIMessage):
   return false;
 }
 
-function consolidateAssistantMessages(messages: HermesUIMessage[]): HermesUIMessage[] {
-  const result: HermesUIMessage[] = [];
-  for (const msg of messages) {
-    const last = result[result.length - 1];
-    if (msg.role === "assistant" && last?.role === "assistant") {
-      result[result.length - 1] = {
-        ...last,
-        status: msg.status === "error" || last.status === "error" ? "error" : msg.status,
-        parts: mergeParts(last.parts, msg.parts),
-        metadata: mergeMessageMetadata(last.metadata, msg.metadata, {
-          persistedId: last.metadata?.persistedId ?? msg.metadata?.persistedId,
-        }),
-      };
-    } else {
-      result.push(msg);
-    }
+// The Core writes a tool-call row before the tool result or the final answer.
+function toolSnapshotSource(stored: HermesUIMessage, live: HermesUIMessage): "live" | "stored" | undefined {
+  if (stored.role !== "assistant" || live.role !== "assistant") return;
+  if (live.status !== "streaming" && live.status !== "complete") return;
+  const saved = stored.parts.filter((p): p is HermesToolPart => p.type === "tool");
+  if (!saved.length) return;
+  const active = live.parts.filter((p): p is HermesToolPart => p.type === "tool");
+  if (saved.length > active.length || !saved.every((p, i) =>
+    p.toolCallId && p.toolCallId === active[i]?.toolCallId && p.name === active[i]?.name)) return;
+  const reason = stored.metadata?.finishReason;
+  if (stored.status === "error" || hasInterruptedCompletion(stored, canonicalText(stored)) ||
+      (reason && reason !== "tool_calls" && reason !== "function_call")) {
+    return live.status === "streaming" ? "stored" : undefined;
   }
-  return result;
+  // Completion can reach the window before the next history fetch. A cached
+  // tool-stage page must not reappear beside that completed gateway reply.
+  if (live.status === "complete" && reason !== "tool_calls" && reason !== "function_call" &&
+      !saved.some(part => part.state === "running")) return;
+  const savedText = looseComparableText(canonicalText(stored));
+  if (looseComparableText(canonicalText(live)).startsWith(savedText)) return "live";
 }
 
-function mergeMatchedMessage(storedMessage: HermesUIMessage, liveMessage: HermesUIMessage): HermesUIMessage {
+function mergeMatchedMessage(storedMessage: HermesUIMessage, liveMessage: HermesUIMessage, preferStored = false): HermesUIMessage {
   const storedCompletionWins = isCorruptedLiveCompletionSupersededByStored(
     storedMessage,
     liveMessage,
   );
-  const liveWins = !storedCompletionWins && !(
+  const liveWins = !preferStored && !storedCompletionWins && !(
     storedMessage.role === "assistant" &&
     storedMessage.status === "complete" &&
     liveMessage.status === "streaming"
   );
   const selected = liveWins ? liveMessage : storedMessage;
   const fallback = liveWins ? storedMessage : liveMessage;
+  // A history snapshot may contain the call before Core saves its result.
+  // Reconcile the tool independently from the choice of assistant text.
+  const otherTools = new Map(
+    fallback.parts.filter((part): part is HermesToolPart => part.type === "tool")
+      .map((part) => [part.toolCallId, part] as const),
+  );
+  const parts = otherTools.size === 0 ? selected.parts : selected.parts.map((part) => {
+    if (part.type !== "tool") return part;
+    const other = otherTools.get(part.toolCallId);
+    if (!other || other.name !== part.name || other.state === "running") return part;
+    if (part.state !== "running" && selected === storedMessage) return part;
+    return { ...other, input: other.input ?? part.input, startedAt: other.startedAt ?? part.startedAt };
+  });
   return {
     ...selected,
+    parts,
     metadata: mergeMessageMetadata(fallback.metadata, selected.metadata, {
       persistedId: selected.metadata?.persistedId ?? fallback.metadata?.persistedId,
     }),
@@ -1200,7 +1205,8 @@ export function mergeHermesUIMessages(
   if (live.length === 0) return stored;
   if (stored.length === 0) return live;
 
-  const consolidatedLive = consolidateAssistantMessages(live);
+  // The gateway reducer already groups live deltas by assistant message. A
+  // background completion can start a second turn without a new human prompt.
 
   const userTurns = (messages: HermesUIMessage[]) => {
     let userIndex = -1;
@@ -1210,13 +1216,13 @@ export function mergeHermesUIMessages(
     });
   };
   const storedTurns = userTurns(stored);
-  const liveTurns = userTurns(consolidatedLive);
+  const liveTurns = userTurns(live);
   const storedTurnByLiveTurn = new Map<number, number>();
   // Older live snapshots have no submission boundary. Preserve their suffix
   // matching, but never use text alone to cross a known history boundary.
   let beforeStoredIndex = stored.length;
-  for (let index = consolidatedLive.length - 1; index >= 0; index--) {
-    const liveMessage = consolidatedLive[index]!;
+  for (let index = live.length - 1; index >= 0; index--) {
+    const liveMessage = live[index]!;
     if (liveMessage.role !== "user") continue;
     const boundaryId = liveMessage.metadata?.historyBoundaryId;
     if (boundaryId !== undefined) {
@@ -1239,7 +1245,7 @@ export function mergeHermesUIMessages(
   // Walk forwards so several queued/repeated prompts sharing a stale cache
   // boundary consume distinct user turns, including while only some are saved.
   let afterStoredIndex = -1;
-  for (const [index, liveMessage] of consolidatedLive.entries()) {
+  for (const [index, liveMessage] of live.entries()) {
     if (liveMessage.role !== "user") continue;
     const boundaryId = liveMessage.metadata?.historyBoundaryId;
     if (boundaryId === undefined) {
@@ -1262,20 +1268,29 @@ export function mergeHermesUIMessages(
   const merged: HermesUIMessage[] = [];
 
   for (const [storedIndex, storedMessage] of stored.entries()) {
-    const liveIndex = consolidatedLive.findIndex(
-      (liveMessage, index) => {
-        if (usedLiveIndexes.has(index)) return false;
-        if (storedMessage.id === liveMessage.id || hasSamePersistedId(storedMessage, liveMessage)) return true;
-        if (liveMessage.role === "user" && storedTurnByLiveTurn.get(index) !== storedIndex) return false;
-        // Legacy partial snapshots may begin with an assistant. New prompts
-        // with a known boundary must never fall back to cross-turn text matching.
-        const liveTurn = liveTurns[index]!;
-        const hasBoundary = consolidatedLive[liveTurn]?.metadata?.historyBoundaryId !== undefined;
-        if (liveMessage.role === "assistant" && liveTurn >= 0 && (storedTurns[storedIndex]! >= 0 || hasBoundary)
-          && storedTurnByLiveTurn.get(liveTurn) !== storedTurns[storedIndex]) return false;
-        return isSameCanonicalMessage(storedMessage, liveMessage);
-      },
-    );
+    let snapshotSource: "live" | "stored" | undefined;
+    const liveIndex = live.findIndex((liveMessage, index) => {
+      if (usedLiveIndexes.has(index)) return false;
+      const storedId = storedMessage.metadata?.gatewayTurnId;
+      const liveId = liveMessage.metadata?.gatewayTurnId;
+      const bothHaveTurnIds = typeof storedId === "string" && typeof liveId === "string";
+      if (bothHaveTurnIds && storedId !== liveId) return false;
+      const liveTurn = liveTurns[index]!;
+      const storedTurn = storedTurns[storedIndex]!;
+      const mapped = storedTurnByLiveTurn.get(liveTurn);
+      const samePrompt = liveTurn >= 0 && mapped === storedTurn;
+      // A background follow-up can share the previous human prompt. Without
+      // wire turn IDs, only the first assistant after that matched prompt is proven.
+      if (bothHaveTurnIds || (samePrompt && index === liveTurn + 1 && storedIndex === storedTurn + 1)) {
+        snapshotSource = toolSnapshotSource(storedMessage, liveMessage);
+        if (snapshotSource) return true;
+      }
+      if (storedMessage.id === liveMessage.id || hasSamePersistedId(storedMessage, liveMessage)) return true;
+      if (liveMessage.role === "user" && storedTurnByLiveTurn.get(index) !== storedIndex) return false;
+      const hasBoundary = live[liveTurn]?.metadata?.historyBoundaryId !== undefined;
+      if (liveMessage.role === "assistant" && liveTurn >= 0 && (storedTurn >= 0 || hasBoundary) && !samePrompt) return false;
+      return isSameCanonicalMessage(storedMessage, liveMessage);
+    });
 
     if (liveIndex === -1) {
       merged.push(storedMessage);
@@ -1283,14 +1298,20 @@ export function mergeHermesUIMessages(
     }
 
     usedLiveIndexes.add(liveIndex);
-    const liveMessage = consolidatedLive[liveIndex]!;
-    merged.push(mergeMatchedMessage(storedMessage, liveMessage));
+    const liveMessage = live[liveIndex]!;
+    merged.push(snapshotSource === "live" ? liveMessage : mergeMatchedMessage(storedMessage, liveMessage, snapshotSource === "stored"));
   }
 
-  consolidatedLive.forEach((liveMessage, index) => {
+  live.forEach((liveMessage, index) => {
     if (usedLiveIndexes.has(index)) return;
     if (isStaleInterruptedLiveMessage(liveMessage, stored)) return;
-    if (isReplayDuplicateLiveMessage(liveMessage, stored)) return;
+    if (isReplayDuplicateLiveMessage(liveMessage, stored, (saved, savedIndex) => {
+      const savedId = saved.metadata?.gatewayTurnId;
+      const activeId = liveMessage.metadata?.gatewayTurnId;
+      if (savedId && activeId) return savedId === activeId;
+      const owner = liveTurns[index]!;
+      return owner < 0 || storedTurnByLiveTurn.get(owner) === storedTurns[savedIndex];
+    })) return;
     if (isSupersededByStoredTurn(liveMessage, stored)) return;
     merged.push(liveMessage);
   });

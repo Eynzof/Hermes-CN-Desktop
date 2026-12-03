@@ -201,6 +201,8 @@ pub struct ImOnboardingStateResult {
     pub hermes_home: String,
     pub env_path: String,
     pub configured: BTreeMap<String, RedactedValue>,
+    /// Non-secret policy; credential summaries remain redacted.
+    pub feishu_group_policy: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1206,6 +1208,11 @@ fn state_snapshot(
         hermes_home: hermes_home.to_string(),
         env_path: path.to_string_lossy().to_string(),
         configured: configured_for(platform, &env),
+        feishu_group_policy: if matches!(platform, ImPlatform::Feishu) {
+            env.get("FEISHU_GROUP_POLICY").cloned()
+        } else {
+            None
+        },
     })
 }
 
@@ -1928,6 +1935,27 @@ mod tests {
             state_snapshot(ImPlatform::Feishu, dir.path().to_str().unwrap(), "default").unwrap();
         assert!(state.configured.contains_key("FEISHU_APP_ID"));
         assert!(!state.configured.contains_key("WEIXIN_TOKEN"));
+    }
+
+    #[test]
+    fn feishu_state_reads_group_policy_without_unmasking_credentials() {
+        let dir = TempDir::new().unwrap();
+        for policy in ["open", "allowlist", "disabled"] {
+            fs::write(
+                dir.path().join(".env"),
+                format!("FEISHU_GROUP_POLICY={policy}\nFEISHU_APP_SECRET=private-credential\n"),
+            )
+            .unwrap();
+            let state = state_snapshot(ImPlatform::Feishu, dir.path().to_str().unwrap(), "default")
+                .unwrap();
+            assert_eq!(state.feishu_group_policy.as_deref(), Some(policy));
+            assert!(!serde_json::to_string(&state)
+                .unwrap()
+                .contains("private-credential"));
+            let other = state_snapshot(ImPlatform::Weixin, dir.path().to_str().unwrap(), "default")
+                .unwrap();
+            assert_eq!(other.feishu_group_policy, None);
+        }
     }
 
     #[test]
