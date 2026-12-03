@@ -2,7 +2,6 @@ import { useCallback } from "react";
 import { useSetAtom } from "jotai";
 import { useNavigate } from "react-router-dom";
 import { useGateway } from "@/hooks/use-gateway";
-import { GatewayResultError, humanizeGatewayError } from "@/lib/gateway-result";
 import type {
   ComposerSubmitControls,
   ComposerSubmitPayload,
@@ -67,7 +66,6 @@ export function useCreateAndSendSession() {
       });
     }
 
-    await submitted;
     return sessionId;
   }, [createSession, submitPrompt, navigate, setActiveSessionId, setSessionTitle]);
 }

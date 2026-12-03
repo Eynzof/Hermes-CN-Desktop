@@ -1097,8 +1097,8 @@ export function ModelsSection() {
   });
 
   useEffect(() => {
-    if (routeHash === "#moa") setActiveModelTab("moa");
-  }, [routeHash]);
+    if (location.hash === "#moa") setActiveModelTab("moa");
+  }, [location.hash]);
 
   // A provider link may arrive before its catalog entry. Once resolved, the
   // link must not override a newer selection when the user adds a provider.

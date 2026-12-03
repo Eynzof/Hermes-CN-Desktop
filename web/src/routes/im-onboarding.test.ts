@@ -16,7 +16,6 @@ import {
   FEISHU_RECOMMENDED_SCOPES,
   FEISHU_REQUIRED_SCOPES,
   railPanels,
-  savedFeishuGroupEnabled,
   sectionFromPath,
   startSerialPolling,
   statusText,

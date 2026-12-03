@@ -209,7 +209,7 @@ describe("会话切换模型后发送首条消息", () => {
   it("模型切换失败时向调用方返回错误", async () => {
     const { result, queryClient } = setup();
     const refresh = vi.spyOn(queryClient, "invalidateQueries");
-    request.mockRejectedValueOnce(new Error("model rejected"));
+    gatewayRequest.mockRejectedValueOnce(new Error("model rejected"));
     await expect(result.current.setSessionModel(gatewayId, "trial/maple", "nous")).rejects.toThrow("model rejected");
     expect(refresh).not.toHaveBeenCalled();
   });

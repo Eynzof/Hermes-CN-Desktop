@@ -140,11 +140,6 @@ export function uniqueAllowedUserCount(value: string): number {
   return new Set(splitAllowedUsers(value)).size;
 }
 
-/** Whether the saved .env already enables Feishu group chats (Core #191). */
-export function savedFeishuGroupEnabled(configured: Record<string, ImRedactedValue | undefined>): boolean {
-  return configured.FEISHU_GROUP_POLICY?.value?.trim().toLowerCase() === "open";
-}
-
 export function statusText(status?: string): string {
   switch (status) {
     case "confirmed": return "已确认";

@@ -67,7 +67,6 @@ import {
 } from "@/components/session-actions";
 import { TopBar, TopBarActionButton } from "@/components/top-bar/top-bar";
 import s from "./history.module.css";
-import { lastActivitySec } from "@/lib/sidebar-session-lists";
 
 const PAGE_SIZE = 200;
 const INLINE_SOURCE_LIMIT = 4;

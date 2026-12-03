@@ -281,54 +281,6 @@ describe("buildCandidates", () => {
     expect(buckets.recent).toHaveLength(0);
     expect(buckets.moa.map((candidate) => candidate.key)).toEqual(["moa:default"]);
   });
-
-  it("keeps every backend model as a candidate and lists backend models first (#585, #632)", () => {
-    const backendModels = Array.from({ length: 19 }, (_, i) => `gw-model-${i + 1}`);
-    const options = {
-      provider: "custom:gateway",
-      model: "gw-model-1",
-      providers: [
-        { slug: "custom:gateway", name: "集团AI", models: backendModels, authenticated: true },
-        { slug: "xiaomi", name: "Xiaomi", models: ["mimo-v2.6-flash"], authenticated: true },
-      ],
-    } as ModelOptionsResult;
-
-    const buckets = buildCandidates(options, []);
-    const gateway = buckets.configured.filter((c) => c.providerSlug === "custom:gateway");
-    expect(gateway.map((c) => c.model)).toEqual(backendModels);
-    expect(gateway.filter((c) => c.featured).map((c) => c.model)).toEqual(backendModels.slice(0, 5));
-
-    const xiaomi = buckets.configured.filter((c) => c.providerSlug === "xiaomi");
-    expect(xiaomi[0]?.model).toBe("mimo-v2.6-flash");
-    expect(xiaomi[0]?.featured).toBe(true);
-  });
-
-  it("features the active model even when it is beyond the first five", () => {
-    const backendModels = Array.from({ length: 8 }, (_, i) => `m${i + 1}`);
-    const options = {
-      provider: "deepseek",
-      model: "m8",
-      providers: [{ slug: "deepseek", name: "DeepSeek", models: backendModels, authenticated: true }],
-    } as ModelOptionsResult;
-
-    const featured = buildCandidates(options, []).configured
-      .filter((c) => c.featured)
-      .map((c) => c.model);
-    expect(featured).toHaveLength(5);
-    expect(featured).toContain("m8");
-  });
-
-  it("features the active model of a custom provider reported as custom:<slug>", () => {
-    const models = Array.from({ length: 7 }, (_, i) => `s${i + 1}`);
-    const options = {
-      provider: "custom:strata",
-      model: "s7",
-      providers: [{ slug: "strata", name: "Strata 本地", models, authenticated: true, is_user_defined: true }],
-    } as ModelOptionsResult;
-
-    const active = buildCandidates(options, []).configured.find((c) => c.model === "s7");
-    expect(active?.featured).toBe(true);
-  });
 });
 
 it.each(["stepfun", "custom:stepfun"])("按量服务标识为 %s 时保留三个可单独选择的阶跃渠道", (paygSlug) => {

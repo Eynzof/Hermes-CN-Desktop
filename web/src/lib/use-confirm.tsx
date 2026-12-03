@@ -69,6 +69,11 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
   );
 }
 
+/** Like useConfirm, but returns null outside a provider (embeddable widgets, isolated tests). */
+export function useOptionalConfirm(): ConfirmApi | null {
+  return useContext(ConfirmContext);
+}
+
 export function useConfirm(): ConfirmApi {
   const api = useContext(ConfirmContext);
   if (!api) {

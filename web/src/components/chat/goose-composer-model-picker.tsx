@@ -59,7 +59,7 @@ import { useOAuthProviders } from "@/hooks/use-oauth-providers";
 import { Link } from "react-router-dom";
 import { useMoaConfig, useMoaSource } from "@/hooks/use-moa-config";
 import { conflictsWithLegacy } from "@/lib/moa-config-source";
-import { useConfirm } from "@/lib/use-confirm";
+import { useOptionalConfirm } from "@/lib/use-confirm";
 import type { ComposerModelPickerProps, ComposerModelSelection } from "./composer-types";
 import s from "./goose-composer.module.css";
 
@@ -134,9 +134,6 @@ interface Candidate {
   routeKey?: string;
   active?: boolean;
   warning?: string;
-  // In the provider's default short list (first MAX_MODELS_PER_PROVIDER plus
-  // the active model). Non-featured models show up on search or "显示全部".
-  featured?: boolean;
 }
 
 interface CapDescriptor {
@@ -212,15 +209,6 @@ function findCatalog(slug: string): ProviderPreset | undefined {
     : normalizedSlug;
   return CATALOG_BY_ID.get(catalogSlug)
     ?? CATALOG_BY_ID.get(SLUG_ALIASES[catalogSlug] ?? "");
-}
-
-// Core reports a user-defined provider as `custom:<name>` in the current
-// selection but lists it under the bare slug in model.options; compare them
-// as one provider so the active model is still marked and featured.
-export function sameProviderSlug(a: string | undefined, b: string | undefined): boolean {
-  if (!a || !b) return false;
-  const norm = (value: string) => value.trim().toLowerCase().replace(/^custom:/, "");
-  return norm(a) === norm(b);
 }
 
 function mergeModelIds(...lists: Array<readonly string[] | undefined>): string[] {
@@ -391,7 +379,6 @@ export function buildCandidates(
         unlistedCurrent: modelId === activeModel && advertised.size > 0 && !advertised.has(modelId),
         caps: resolveModelCaps(provider, preset, modelId),
         warning,
-        featured: featured.has(modelId),
       });
     }
   }
@@ -565,7 +552,7 @@ function ModelPickerBody({
   const source = useMoaSource(hasMoa);
   const effective = useMoaConfig(hasMoa && Boolean(source.data));
   const legacy = conflictsWithLegacy(source.data, effective.data);
-  const { confirm } = useConfirm();
+  const confirmApi = useOptionalConfirm();
   const listings = useProviderListings();
   const profile = useActiveProfileName();
   const hasListings = Object.keys(listings).length > 0;
@@ -581,7 +568,6 @@ function ModelPickerBody({
   });
   const [activeGroup, setActiveGroup] = useState<"all" | GroupKey>("all");
   const [activeCaps, setActiveCaps] = useState<Set<CapabilityKey>>(new Set());
-  const [showAllModels, setShowAllModels] = useState(false);
 
   const [expandedProviders, setExpandedProviders] = useState<Set<string>>(new Set());
 
@@ -639,20 +625,12 @@ function ModelPickerBody({
     [query, activeCaps],
   );
 
-  const filtering = Boolean(modelSearch.trim()) || activeCaps.size > 0;
-  const hiddenModelCount = useMemo(
-    () => buckets.configured.filter((candidate) => !candidate.featured).length,
-    [buckets.configured],
-  );
   const visible = useMemo(() => {
     const recent = filterGroup(buckets.recent);
-    const configuredPool = filtering || showAllModels
-      ? buckets.configured
-      : buckets.configured.filter((candidate) => candidate.featured);
-    const configured = filterGroup(configuredPool);
+    const configured = filterGroup(buckets.configured);
     const moa = filterGroup(buckets.moa);
     return { recent, configured, moa };
-  }, [buckets, filterGroup, filtering, showAllModels]);
+  }, [buckets, filterGroup]);
 
   const recentVisibleKeys = useMemo(
     () => new Set(visible.recent.map((candidate) => candidate.key)),
@@ -734,17 +712,17 @@ function ModelPickerBody({
   function renderRow(candidate: Candidate, group: GroupKey) {
     const rowId = listId + "-" + group + "-" + encodeURIComponent(candidate.key);
     const isCurrent = candidate.active ?? (candidate.key === currentSelection?.key);
-    const missing = hasListings && !candidate.routeConflict && isMissingFromListing(
-      listings, providerListingRoute(backend, profile, candidate.providerSlug, candidate.baseUrl),
-      getProviderEntry(config, candidate.catalogId), candidate.model,
-    );
-    const usage = usageByKey.get(candidate.key);
     const isMoa = candidate.providerSlug === "moa";
     const preset = isMoa && source.data?.kind === "named" && source.data.names.includes(candidate.model)
       ? effective.data?.presets[candidate.model] : undefined;
     const moaHint = preset
       ? (preset.enabled ? `${preset.reference_models.filter(slot => slot.enabled !== false).length} 个参考模型 + 1 个汇总模型` : "协作已关闭 · 仅汇总模型")
       : (isMoa && legacy ? "旧版配置 · 当前生效的组合与配置不同" : "");
+    const missing = hasListings && !candidate.routeConflict && isMissingFromListing(
+      listings, providerListingRoute(backend, profile, candidate.providerSlug, candidate.baseUrl),
+      getProviderEntry(config, candidate.catalogId), candidate.model,
+    );
+    const usage = usageByKey.get(candidate.key);
     const caps = capabilityChips(candidate.caps);
     const baseUrlHost = modelPickerHost(candidate, config);
 
@@ -763,9 +741,8 @@ function ModelPickerBody({
         aria-label={`切换到 ${candidate.providerName} 的 ${candidate.model}`}
         title={`单击切换当前会话 · 按住 ${defaultModelModifier} 单击同时设为全局默认`}
         onClick={async (event) => {
-          const setAsDefault = event.metaKey || event.ctrlKey;
           const acting = effective.data?.presets[candidate.model]?.aggregator;
-          if (isMoa && legacy && acting && !await confirm({
+          if (isMoa && legacy && acting && confirmApi && !await confirmApi.confirm({
             title: "使用当前内核生效的组合？",
             body: `当前聚合模型为 ${acting.provider} / ${acting.model}，组合与旧配置不同。你可以返回重建旧组合，或选择其他模型。`,
             confirmLabel: "继续使用该组合",
@@ -777,6 +754,7 @@ function ModelPickerBody({
             providerName: candidate.providerName,
             contextWindow: candidate.caps?.contextWindow,
           };
+          const setAsDefault = event.metaKey || event.ctrlKey;
           if (setAsDefault && onSelectAndSetDefault) {
             onSelectAndSetDefault(selection);
           } else {

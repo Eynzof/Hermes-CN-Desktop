@@ -1759,7 +1759,7 @@ export function GooseComposer({
                 <SendIcon />
                 <span>{confirmingModel ? "确认中…" : queueing ? "排队" : "发送"}</span>
               </button>
-            ) : null}
+            )}
           </div>
         </div>
       </div>

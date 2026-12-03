@@ -184,7 +184,6 @@ export function PanelComposer() {
   ) => {
     if (sending) return;
     setSending(true);
-    const submittedDraft = readComposerDraftByKey(newTaskDraftKey);
     try {
       const draft = draftRef.current;
       const requestedCwd = payload.workspacePath?.trim() || "";
