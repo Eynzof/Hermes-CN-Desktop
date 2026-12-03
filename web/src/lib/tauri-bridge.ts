@@ -912,7 +912,7 @@ function showBootstrapOverlay(initialMessage: string): {
     "style",
     "position:fixed;inset:0;background:#111111;" +
       "color:#fbfaf6;display:flex;align-items:center;justify-content:center;" +
-      "font-family:'HarmonyOS Sans SC','HarmonyOS Sans','PingFang SC','Segoe UI',sans-serif;" +
+      "font-family:var(--h-font-ui);" +
       "z-index:2147483647;padding:48px;box-sizing:border-box;overflow:auto;",
   );
 
@@ -1002,7 +1002,7 @@ function showBootstrapOverlay(initialMessage: string): {
     "style",
     "margin:0;max-height:min(300px,38vh);overflow:auto;padding:16px;text-align:left;" +
       "white-space:pre-wrap;word-break:break-word;user-select:text;" +
-      "font-family:'JetBrains Mono','SFMono-Regular',Consolas,ui-monospace,monospace;" +
+      "font-family:var(--h-font-mono);" +
       "font-size:12px;line-height:1.6;color:rgba(251,250,246,0.88);",
   );
   detail.appendChild(errorText);
@@ -1012,7 +1012,6 @@ function showBootstrapOverlay(initialMessage: string): {
   versionPanel.setAttribute(
     "style",
     "display:flex;flex-direction:column;align-items:center;gap:4px;margin-top:4px;" +
-      "font-family:'JetBrains Mono','SFMono-Regular',Consolas,ui-monospace,monospace;" +
       "font-size:10px;line-height:1.45;letter-spacing:0.06em;color:rgba(133,126,111,0.76);",
   );
 
@@ -1034,7 +1033,7 @@ function showBootstrapOverlay(initialMessage: string): {
   sub.id = "hermes-bootstrap-sub";
   sub.setAttribute(
     "style",
-    "font-family:'JetBrains Mono',ui-monospace,monospace;font-size:11px;" +
+    "font-size:11px;" +
       "color:rgba(255,255,255,0.45);letter-spacing:0.06em;text-transform:uppercase;",
   );
   sub.textContent = "Hermes Agent 中文社区桌面版 · 启动中";
