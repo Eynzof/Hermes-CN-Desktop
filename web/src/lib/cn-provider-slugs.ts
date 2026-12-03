@@ -1,3 +1,5 @@
+import { BUILTIN_PROVIDER_CATALOG } from "./provider-catalog";
+
 // Backend CANONICAL_PROVIDERS slugs that the CN edition cares about. Sent
 // to model.options as slug_filter so the gateway returns only these (the
 // canonical list has 35+ entries including LM Studio, Bedrock, Azure,
@@ -33,5 +35,20 @@ export const CN_BACKEND_PROVIDER_SLUGS = [
   // 集合当作一个模型使用。
   "moa",
 ] as const;
+
+/**
+ * 实际发给 model.options 的 slug_filter：上面的白名单 + 桌面服务商目录里的全部 ID。
+ *
+ * 目录服务商保存到 config.providers 时以目录 ID 作 key。如果这个 ID 恰好也是内核
+ * 内置服务商（gemini / xai / openai-api / nvidia 等），内核会把它当成内置行返回，
+ * 不在白名单里就会被过滤掉：用户在设置里填了 Key，模型选择器却一个模型都看不到。
+ * 用目录自动补齐，以后新增目录服务商不必再手动同步这里。
+ */
+export const MODEL_OPTIONS_SLUG_FILTER: readonly string[] = [
+  ...new Set<string>([
+    ...CN_BACKEND_PROVIDER_SLUGS,
+    ...BUILTIN_PROVIDER_CATALOG.providers.map((provider) => provider.id),
+  ]),
+];
 
 export type CnBackendProviderSlug = (typeof CN_BACKEND_PROVIDER_SLUGS)[number];
