@@ -8,7 +8,7 @@ test("a busy follow-up is queued with the configured shortcut and sent once afte
   await page.getByRole("button", { name: "发送消息" }).click();
   await expect(page.getByRole("button", { name: "停止回复" })).toBeVisible();
   await composer.fill(followUp);
-  await composer.press("Control+Enter");
+  await composer.press("Enter");
   const queue = page.getByRole("button", { name: "已排队 1 条" });
   await expect(queue).toBeVisible();
   await expect(composer).toHaveValue("");

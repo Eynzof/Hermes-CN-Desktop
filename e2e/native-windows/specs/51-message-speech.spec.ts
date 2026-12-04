@@ -40,7 +40,7 @@ test('VOICE-004 真实模型回复手动及自动朗读、实际音频播放和�
     await voice.fill('zh-CN-XiaoxiaoNeural');
     if (original) await toggle.click();
     await app.getByRole('button', { name: '保存配置', exact: true }).click();
-    await expect(app.getByText(/^语音配置已保存。/)).toBeVisible();
+    await expect(app.getByText(/^语音设置已保存。/)).toBeVisible();
     await chat(app, '不要调用工具。请原样回复：你好，这是社区桌面版的真实语音朗读测试，我们正在验证声音播放和停止按钮。', '真实语音朗读测试');
     const button = app.getByRole('log').locator('button[data-speech-state]').last();
     await expect(button).toHaveAttribute('data-speech-state', 'idle');
@@ -49,7 +49,7 @@ test('VOICE-004 真实模型回复手动及自动朗读、实际音频播放和�
     await route(app, '/voice');
     await toggle.click();
     await app.getByRole('button', { name: '保存配置', exact: true }).click();
-    await expect(app.getByText(/^语音配置已保存。/)).toBeVisible();
+    await expect(app.getByText(/^语音设置已保存。/)).toBeVisible();
     await chat(app, '不要调用工具。请原样回复：这是一条新的助手消息，需要自动朗读，我们正在验证自动播放和停止按钮。', '验证自动播放');
     await verifyPlayback('automatic');
   } finally {
@@ -57,6 +57,6 @@ test('VOICE-004 真实模型回复手动及自动朗读、实际音频播放和�
     await voice.fill(originalVoice);
     if ((await toggle.getAttribute('data-on') === 'true') !== original) await toggle.click();
     await app.getByRole('button', { name: '保存配置', exact: true }).click();
-    await expect(app.getByText(/^语音配置已保存。/)).toBeVisible();
+    await expect(app.getByText(/^语音设置已保存。/)).toBeVisible();
   }
 });

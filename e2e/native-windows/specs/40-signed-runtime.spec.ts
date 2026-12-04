@@ -36,7 +36,7 @@ test('RUNTIME-002 高级渠道与更新源、签名和摘要校验、内核分�
   const conversation = await chat(app, `本会话暗号是 ${marker}。不使用工具，不写记忆，只回复 READY。`, 'READY');
   try {
     await form();
-    await expect(app.getByText(/nightly 构建沿用原有分发渠道/)).toBeVisible();
+    await expect(app.getByText(/nightly 构建仍使用原来的分发渠道/)).toBeVisible();
     await app.getByLabel('runtimeManifestUrl（可选，完整覆盖）', { exact: true }).fill('http://localhost:19445/runtime.json');
     await expect(app.getByRole('button', { name: '保存', exact: true })).toBeDisabled();
     await app.getByLabel('runtimeManifestUrl（可选，完整覆盖）', { exact: true }).fill(metadata.baseUrl + '/runtime.json');

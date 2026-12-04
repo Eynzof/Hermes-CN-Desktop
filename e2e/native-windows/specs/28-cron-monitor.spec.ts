@@ -28,7 +28,7 @@ test('CRON-002 网页变化监控、无变化零模型调用和连续运行记�
     await app.getByLabel('发送目标').selectOption('local');
     await app.getByLabel('运行记忆', { exact: true }).selectOption('on');
     await app.getByLabel('监控网页（可选）').fill(url);
-    await app.getByLabel('Prompt', { exact: true }).fill('根据系统注入的网页监控内容回答当前验证码，若上下文含有上次运行结果，也回答上次的验证码。仅格式 current=验证码 previous=上次验证码，首次 previous=NONE。不要访问网页，不调用工具，不写文件，不发送外部消息。');
+    await app.getByLabel('任务内容', { exact: true }).fill('根据系统注入的网页监控内容回答当前验证码，若上下文含有上次运行结果，也回答上次的验证码。仅格式 current=验证码 previous=上次验证码，首次 previous=NONE。不要访问网页，不调用工具，不写文件，不发送外部消息。');
     await app.getByRole('button', { name: '创建任务', exact: true }).click();
     await expect(app.getByRole('heading', { name, exact: true })).toBeVisible();
     const job = (await api(app, '/api/cron/jobs')).find((j: any) => j.name === name);

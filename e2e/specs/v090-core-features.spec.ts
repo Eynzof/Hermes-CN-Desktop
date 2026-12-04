@@ -33,7 +33,7 @@ test("定时任务编辑保留运行记忆并可清除网页监控", async ({ pa
     await page.getByRole("button", { name: "新建任务", exact: true }).first().click();
     await page.getByLabel("名称（可选）").fill(name);
     await page.getByLabel("运行计划").fill("every 12h");
-    await page.getByLabel("Prompt", { exact: true }).fill("发现网页变化后汇报差异。");
+    await page.getByLabel("任务内容", { exact: true }).fill("发现网页变化后汇报差异。");
     await page.getByLabel("运行记忆", { exact: true }).selectOption("on");
     await page.getByLabel("监控网页（可选）").fill("https://example.com/updates");
     await page.getByRole("button", { name: "创建任务", exact: true }).click();
@@ -45,7 +45,7 @@ test("定时任务编辑保留运行记忆并可清除网页监控", async ({ pa
     jobId = created.id;
     await page.getByRole("button", { name: "编辑", exact: true }).click();
     await expect(page.getByLabel("运行记忆", { exact: true })).toHaveValue("on");
-    await page.getByLabel("Prompt", { exact: true }).fill("只汇报新变化，避免重复。");
+    await page.getByLabel("任务内容", { exact: true }).fill("只汇报新变化，避免重复。");
     await page.getByLabel("运行记忆", { exact: true }).selectOption("off");
     await page.getByLabel("监控网页（可选）").fill("");
     await page.getByRole("button", { name: "保存修改", exact: true }).click();

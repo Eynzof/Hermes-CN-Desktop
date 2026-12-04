@@ -10,7 +10,7 @@ test('CRON-001 定时任务创建编辑、暂停恢复、真实执行历史和�
   await app.getByLabel('名称（可选）').fill(name);
   await app.getByLabel('运行计划').fill('every 12h');
   await app.getByLabel('发送目标').selectOption('local');
-  await app.getByLabel('Prompt', { exact: true }).fill(`实际使用文件写入工具创建 UTF-8 文件 ${file.replaceAll('\\', '/')}，内容仅为 ${name}。完成后回复相同标记。只操作该测试文件，不发送外部消息。`);
+  await app.getByLabel('任务内容', { exact: true }).fill(`实际使用文件写入工具创建 UTF-8 文件 ${file.replaceAll('\\', '/')}，内容仅为 ${name}。完成后回复相同标记。只操作该测试文件，不发送外部消息。`);
   await app.getByRole('button', { name: '创建任务', exact: true }).click();
   await expect(app.getByRole('heading', { name, exact: true })).toBeVisible();
   const jobs = await api(app, '/api/cron/jobs');
@@ -36,7 +36,7 @@ test('CRON-001 定时任务创建编辑、暂停恢复、真实执行历史和�
   const detail = await api(app, `/__hermes_cron_runs/default/${job.id}/${encodeURIComponent(runs.runs[0].filename)}`);
   await testInfo.attach('cron-run', { body: JSON.stringify({ job, runs, detail }, null, 2), contentType: 'application/json' });
   await app.getByRole('button', { name: '刷新', exact: true }).click();
-  await expect(app.getByRole('complementary', { name: '运行历史记录' })).not.toContainText('尚无运行记录');
+  await expect(app.getByRole('complementary', { name: '运行历史记录' })).not.toContainText('还没有运行记录');
   await app.getByRole('button', { name: '删除', exact: true }).click();
   await app.getByRole('dialog').getByRole('button', { name: '删除', exact: true }).click();
   await expect(app.getByRole('heading', { name, exact: true })).toHaveCount(0);

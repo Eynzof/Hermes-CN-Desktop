@@ -21,7 +21,7 @@ test('VOICE-002 Windows 虚拟麦克风真实录音、离开取消、转写与 D
   await app.getByRole('spinbutton', { name: '最长录音时长', exact: true }).fill('15');
   await language.fill('zh');
   await app.getByRole('button', { name: '保存配置', exact: true }).click();
-  await expect(app.getByText(/^语音配置已保存。/)).toBeVisible();
+  await expect(app.getByText(/^语音设置已保存。/)).toBeVisible();
   const cdp = await app.context().newCDPSession(app);
   const startRecording = async () => {
     const permission = await app.evaluate(async () => (await navigator.permissions.query({ name: 'microphone' as PermissionName })).state);
@@ -95,7 +95,7 @@ test('VOICE-002 Windows 虚拟麦克风真实录音、离开取消、转写与 D
     await app.getByRole('spinbutton', { name: '最长录音时长', exact: true }).fill(originalDuration);
     await language.fill(originalLanguage);
     await app.getByRole('button', { name: '保存配置', exact: true }).click();
-    await expect(app.getByText(/^语音配置已保存。/)).toBeVisible();
+    await expect(app.getByText(/^语音设置已保存。/)).toBeVisible();
     await cdp.detach();
   }
 });

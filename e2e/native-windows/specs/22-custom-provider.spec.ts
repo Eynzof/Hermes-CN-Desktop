@@ -38,7 +38,7 @@ test('MODEL-003 自定义官方端点添加修改、错误凭证、真实调用�
     expect((await api(app, '/api/model/info')).provider).toMatch(/^custom:api-deepseek-com/);
     await expect(app.getByRole('button', { name: '已是当前模型', exact: true })).toBeVisible();
     await app.getByRole('button', { name: '删除服务商', exact: true }).click();
-    await expect(app.getByText(/当前主模型正在使用此服务商，请先切换到其他模型后再删除/)).toBeVisible();
+    await expect(app.getByText(/主模型正在使用这个服务商，请先换成其他模型再删除/)).toBeVisible();
     const { evidence } = await chat(app, '请只回复 CUSTOM-PROVIDER-READY。', 'CUSTOM-PROVIDER-READY');
     expect(evidence.session.model).toBe(baseline.model);
     expect(evidence.session.billing_base_url).toBe(baseline.baseUrl);

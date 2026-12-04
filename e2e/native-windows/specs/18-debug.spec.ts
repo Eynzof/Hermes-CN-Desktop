@@ -27,7 +27,7 @@ test('OBS-004 真实事件筛选、详情、暂停清空、JSON 与原生 Debug 
   }
   await app.getByRole('button', { name: '全部', exact: true }).nth(1).click();
   await app.getByRole('button', { name: '导出诊断包', exact: true }).click();
-  const notice = app.getByText(/已导出 .* 的 debug 包，共/);
+  const notice = app.getByText(/已导出诊断包（.*，共/);
   await expect(notice).toBeVisible({ timeout: 60_000 });
   const zip = (await notice.innerText()).split('已打开：')[1].trim();
   expect(existsSync(zip)).toBe(true);

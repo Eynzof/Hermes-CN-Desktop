@@ -4,7 +4,7 @@ test('SKILL-003 技能市场目录说明及全部外链打开真实系统浏览�
   await route(app, '/skills');
   await app.getByRole('tab', { name: '技能市场', exact: true }).click();
   await expect(app.getByRole('heading', { name: '去哪找好用的技能？' })).toBeVisible();
-  await expect(app.getByRole('main')).toContainText('按对方页面说明安装到当前 Hermes 环境');
+  await expect(app.getByRole('main')).toContainText('按页面上的说明安装到 Hermes 即可');
   const entries = [
     ['虾评', 'https://xiaping.coze.com/'],
     ['SkillHub', 'https://skillhub.cn/skills'],
