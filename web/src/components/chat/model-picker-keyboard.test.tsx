@@ -22,7 +22,7 @@ async function openPicker(select = vi.fn()) {
   trigger.focus();
   fireEvent.click(trigger);
   const dialog = await screen.findByRole("dialog");
-  const search = within(dialog).getByLabelText("搜索模型、平台或能力");
+  const search = within(dialog).getByLabelText("搜索模型、服务商或能力");
   await waitFor(() => expect(document.activeElement).toBe(search));
   return { dialog, search, select, send, composer: screen.getByRole("textbox", { name: "输入消息" }) };
 }

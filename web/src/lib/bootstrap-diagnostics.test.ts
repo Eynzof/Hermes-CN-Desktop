@@ -28,7 +28,7 @@ it("lets the user retry a failed diagnostic export before React starts", async (
   expect(copy.disabled).toBe(false);
   await waitFor(() => expect(exportBundle).toHaveBeenCalledTimes(1));
   rejectExport({ message: "不能写入下载目录" });
-  await screen.findByText(/可重试。不能写入下载目录/);
+  await screen.findByText(/可以重试。不能写入下载目录/);
   expect(button.disabled).toBe(false);
   expect(screen.getByText(failure)).toBeTruthy();
   button.click();

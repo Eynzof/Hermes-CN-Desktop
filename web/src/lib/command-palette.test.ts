@@ -53,10 +53,10 @@ describe("command palette item building and filtering", () => {
 
   it("includes a Kanban command that navigates to the desktop guide route", () => {
     const command = COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-kanban");
-    expect(command?.label).toBe("看板 Kanban");
+    expect(command?.label).toBe("看板");
     expect(command?.action).toEqual({ type: "navigate", to: "/kanban" });
-    expect(groupLabels("kanban")).toContain("看板 Kanban");
-    expect(groupLabels("看板")).toContain("看板 Kanban");
+    expect(groupLabels("kanban")).toContain("看板");
+    expect(groupLabels("看板")).toContain("看板");
   });
 
   it("provides separate built-in and external memory commands", () => {

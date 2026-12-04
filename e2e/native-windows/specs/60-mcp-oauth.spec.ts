@@ -140,7 +140,7 @@ test('MCP-004 真实 OAuth 授权、取消、凭证刷新、模型调用与退�
 
     await card.getByRole('button', { name: '退出登录', exact: true }).click();
     await app.getByRole('dialog', { name: '退出 MCP 登录', exact: true }).getByRole('button', { name: '退出登录', exact: true }).click();
-    await expect(card).toContainText('已退出登录并禁用服务', { timeout: 60_000 });
+    await expect(card).toContainText('已退出登录并停用服务', { timeout: 60_000 });
     expect(tokenState()).toBeNull();
     expect((await api(app, '/api/mcp/servers')).servers.find((s: any) => s.name === name).enabled).toBe(false);
     await card.getByRole('button', { name: '测试连接', exact: true }).click();

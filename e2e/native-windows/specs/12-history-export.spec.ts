@@ -10,7 +10,7 @@ test('HIST-002 会话原生导出、取消、批量选择和删除', async ({ ap
     ids.push(evidence.session.id);
     await route(app, '/history');
     await app.getByRole('main').getByRole('searchbox').fill(evidence.session.id);
-    await app.getByRole('main').getByRole('button', { name: '会话操作', exact: true }).click();
+    await app.getByRole('main').getByRole('button', { name: '对话操作', exact: true }).click();
     await app.getByRole('menuitem', { name: '重命名', exact: true }).click();
     await app.getByRole('dialog').getByRole('textbox').fill(`${prefix}-${suffix}`);
     await app.getByRole('dialog').getByRole('button', { name: '保存', exact: true }).click();
@@ -20,7 +20,7 @@ test('HIST-002 会话原生导出、取消、批量选择和删除', async ({ ap
   const search = main.getByRole('searchbox');
   await search.fill(ids[0]);
   const exportMenu = async () => {
-    await main.getByRole('button', { name: '会话操作', exact: true }).click();
+    await main.getByRole('button', { name: '对话操作', exact: true }).click();
     await app.getByRole('menuitem', { name: '导出 JSON', exact: true }).click();
   };
   await exportMenu();
@@ -39,11 +39,11 @@ test('HIST-002 会话原生导出、取消、批量选择和删除', async ({ ap
   await main.getByRole('button', { name: '退出批量删除', exact: true }).click();
   await expect(main.getByRole('checkbox')).toHaveCount(0);
   await main.getByRole('button', { name: '批量删除', exact: true }).click();
-  await main.getByRole('button', { name: '选择当前筛选结果', exact: true }).click();
+  await main.getByRole('button', { name: '全选筛选结果', exact: true }).click();
   await expect(main.getByRole('checkbox', { checked: true })).toHaveCount(2);
   await main.getByRole('button', { name: '清空选择', exact: true }).click();
   await expect(main.getByRole('checkbox', { checked: true })).toHaveCount(0);
-  await main.getByRole('button', { name: '选择当前筛选结果', exact: true }).click();
+  await main.getByRole('button', { name: '全选筛选结果', exact: true }).click();
   await main.getByRole('button', { name: '删除所选', exact: true }).click();
   await app.getByRole('dialog').getByRole('button', { name: '取消', exact: true }).click();
   for (const id of ids) expect(sessionEvidence(id).session).not.toBeNull();

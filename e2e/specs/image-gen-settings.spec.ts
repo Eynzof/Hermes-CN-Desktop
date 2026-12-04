@@ -42,7 +42,7 @@ test("a relay chosen in 模型 → 生图 serves the agent's image_generate", as
   await modelInput.fill("gpt-image-2.5-flare");
   await modelInput.press("Enter");
   await page.getByRole("button", { name: "保存生图服务" }).click();
-  await expect(page.getByText("✓ 生图服务已保存，新对话生效")).toBeVisible();
+  await expect(page.getByText("✓ 已保存，新对话中生效")).toBeVisible();
   await expect(page.getByRole("tab", { name: /生图/ })).toContainText("E2E Relay · gpt-image-2.5-flare");
 
   // The saved choice survives a reload (read back from the real config.yaml).

@@ -63,12 +63,12 @@ it("聊天菜单只标记已经显示的模型，撤下验证结果后当前模�
   const row = () => within(screen.getByRole("option", { name: "切换到 Team 的 old" }));
   expect(row().getByText("当前")).toBeTruthy();
   await act(() => recordProviderListing(client, route, entry, async () => ["kept"]));
-  await waitFor(() => expect(row().getByText("当前，服务端未列出")).toBeTruthy());
+  await waitFor(() => expect(row().getByText("当前（服务商未列出）")).toBeTruthy());
   view.rerender(panel("kept"));
   expect(screen.queryByRole("option", { name: "切换到 Team 的 old" })).toBeNull();
   const cachedCatalog = { ...options, providers: [{ ...options.providers[0], models: ["kept", "old"] }] };
   view.rerender(panel("kept", cachedCatalog));
-  expect(row().getByText("已配置，服务端未列出")).toBeTruthy();
+  expect(row().getByText("已配置（服务商未列出）")).toBeTruthy();
   view.rerender(panel("old"));
   await act(() => recordProviderListing(client, route, entry, async () => { throw Error("HTTP 503"); }));
   await waitFor(() => expect(row().getByText("当前")).toBeTruthy());

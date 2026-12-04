@@ -46,7 +46,7 @@ describe("DelegationSkillControl", () => {
     expect(html).toContain("codex");
     expect(html).toContain("已启用");
     expect(html).toContain("停用技能");
-    expect(html).toContain("Hermes 会通过此技能把编码任务交给 Codex");
+    expect(html).toContain("Hermes 会通过这个技能把编程任务交给 Codex");
     expect(html).not.toContain("hermes 委派技能「");
   });
 
@@ -63,7 +63,7 @@ describe("DelegationSkillControl", () => {
     expect(html).toContain('data-state="missing"');
     expect(html).toContain('role="status"');
     expect(html).toContain("未找到");
-    expect(html).toContain("请升级或重新同步内核技能后再试");
+    expect(html).toContain("请更新内核或重新同步内置技能后再试");
     expect(html).not.toContain("<button");
   });
 });
@@ -82,6 +82,6 @@ describe("CodingAgentToolbar", () => {
     expect(html).toContain('role="toolbar"');
     expect(html.match(/data-coding-agent-action="true"/g)).toHaveLength(2);
     expect(html).toContain("刷新检测");
-    expect(html).toContain("复制诊断 JSON");
+    expect(html).toContain("复制诊断信息");
   });
 });

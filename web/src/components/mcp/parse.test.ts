@@ -6,6 +6,6 @@ describe("MCP process arguments", () => {
       .toEqual(["--file", String.raw`C:\Program Files\MCP\server.py`, "a,b", "", "--stdio"]);
   });
   it("rejects an unfinished quoted argument before saving", () => {
-    expect(() => parseArgs('--file "unfinished')).toThrow("引号未闭合");
+    expect(() => parseArgs('--file "unfinished')).toThrow("引号没有配对");
   });
 });

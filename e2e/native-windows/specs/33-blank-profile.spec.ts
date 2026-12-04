@@ -20,7 +20,7 @@ test('PROF-004 空白档案无密钥和历史继承、独立配置真实模型�
     const profileHome = path.join(home, 'profiles', name);
     expect(readFileSync(path.join(profileHome, '.env'), 'utf8')).not.toContain(deepseekKey());
     await switchProfile(app, name);
-    const browse = app.getByRole('button', { name: '先看看界面', exact: true });
+    const browse = app.getByRole('button', { name: '先随便看看', exact: true });
     if (await browse.isVisible()) await browse.click();
     expect((await api(app, '/api/sessions?limit=100')).sessions.some((session: any) => session.id === original.evidence.session.id)).toBe(false);
     await route(app, '/models');

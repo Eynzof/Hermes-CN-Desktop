@@ -24,7 +24,7 @@ test('CRON-002 网页变化监控、无变化零模型调用和连续运行记�
     await route(app, '/cron');
     await app.getByRole('button', { name: '新建任务', exact: true }).first().click();
     await app.getByLabel('名称（可选）').fill(name);
-    await app.getByLabel('调度表达式').fill('every 12h');
+    await app.getByLabel('运行计划').fill('every 12h');
     await app.getByLabel('发送目标').selectOption('local');
     await app.getByLabel('运行记忆', { exact: true }).selectOption('on');
     await app.getByLabel('监控网页（可选）').fill(url);

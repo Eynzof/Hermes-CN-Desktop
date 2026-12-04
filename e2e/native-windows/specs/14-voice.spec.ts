@@ -32,9 +32,9 @@ test('VOICE-003 真实 Edge 语音合成和播放', async ({ app }, testInfo) =>
   await voice.fill('zh-CN-XiaoxiaoNeural');
   await app.getByRole('button', { name: '保存配置', exact: true }).click();
   await expect(app.getByText(/^语音配置已保存。/)).toBeVisible();
-  await app.getByRole('textbox', { name: '朗读测试文本', exact: true }).fill('你好，这是桌面端语音播放测试。');
-  await app.getByRole('button', { name: '测试朗读', exact: true }).click();
-  await expect(app.getByText('朗读测试已开始播放。', { exact: true })).toBeVisible({ timeout: 60_000 });
+  await app.getByRole('textbox', { name: '试听文本', exact: true }).fill('你好，这是桌面端语音播放测试。');
+  await app.getByRole('button', { name: '试听', exact: true }).click();
+  await expect(app.getByText('正在播放试听…', { exact: true })).toBeVisible({ timeout: 60_000 });
   // Read the actual HTMLAudioElement created by the UI. Do not replace Audio,
   // the synthesis response, the device, or the application's speech API.
   const cdp = await app.context().newCDPSession(app);

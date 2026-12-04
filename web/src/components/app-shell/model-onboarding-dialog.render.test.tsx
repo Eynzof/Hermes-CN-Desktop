@@ -38,7 +38,7 @@ describe("ModelOnboardingDialog accessibility", () => {
     const descriptionId = dialog.getAttribute("aria-describedby");
     expect(descriptionId).toBeTruthy();
     expect(document.getElementById(descriptionId ?? "")?.textContent).toContain(
-      "配置一个模型后即可开始任务",
+      "配好一个模型就能开始对话",
     );
 
     await waitFor(() => {

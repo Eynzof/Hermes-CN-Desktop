@@ -14,24 +14,24 @@ describe("translateConfigField", () => {
 
   it("builds auxiliary slot labels algorithmically (task · field)", () => {
     expect(translateConfigField("auxiliary.vision.provider", "Auxiliary → Vision → Provider")).toBe(
-      "视觉分析 · 提供商",
+      "视觉分析 · 服务商",
     );
     expect(translateConfigField("auxiliary.web_extract.timeout", "x")).toBe("网页抽取 · 调用超时（秒）");
   });
 
   it("falls back gracefully for an unknown auxiliary task or field", () => {
     expect(translateConfigField("auxiliary.brand_new_task.provider", "x")).toBe(
-      "brand_new_task · 提供商",
+      "brand_new_task · 服务商",
     );
   });
 });
 
 describe("translateConfigOption", () => {
   it("translates descriptive enum values", () => {
-    expect(translateConfigOption("approvals.mode", "manual")).toBe("默认手动审批");
-    expect(translateConfigOption("approvals.mode", "smart")).toBe("Smart 智能审批");
-    expect(translateConfigOption("approvals.mode", "yolo")).toBe("YOLO 全部放行");
-    expect(translateConfigOption("approvals.mode", "off")).toBe("YOLO 全部放行");
+    expect(translateConfigOption("approvals.mode", "manual")).toBe("手动审批（默认）");
+    expect(translateConfigOption("approvals.mode", "smart")).toBe("智能审批");
+    expect(translateConfigOption("approvals.mode", "yolo")).toBe("YOLO（全部放行）");
+    expect(translateConfigOption("approvals.mode", "off")).toBe("YOLO（全部放行）");
     expect(translateConfigOption("delegation.reasoning_effort", "high")).toBe("高");
   });
 

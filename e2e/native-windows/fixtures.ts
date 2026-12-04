@@ -218,7 +218,7 @@ export async function chat(page: Page, prompt: string, answer: string | RegExp, 
 }
 
 export async function sendChat(page: Page, prompt: string, answer: string | RegExp, evidenceHome?: string, turnTimeoutMs = 120_000) {
-  const updateNotice = page.getByRole('dialog', { name: /^(Hermes 有更新可用|更新已准备好)$/ });
+  const updateNotice = page.getByRole('dialog', { name: /^(Hermes 有新版本|更新已准备好)$/ });
   if (await updateNotice.isVisible()) await updateNotice.getByRole('button', { name: '稍后提醒', exact: true }).click();
   const sessionHome = evidenceHome ?? (await bridge<any>(page, 'getRuntimeInfo')).process.hermesHome;
   const previousId = page.url().includes('#/tasks/') ? decodeURIComponent(page.url().split('#/tasks/')[1].split('?')[0]) : null;
@@ -240,7 +240,7 @@ export async function sendChat(page: Page, prompt: string, answer: string | RegE
   expect(submissionError, 'The actual composer rejected the request before a model turn could finish').toEqual([]);
   expect(finished(id).at(-1), 'A real failed model turn must fail promptly, not be mistaken for an unfinished stream').toContain('status=complete');
   expect(finished(id).at(-1)).toContain('error_retained=False');
-  await expect(page.getByRole('button', { name: '中止响应', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '停止回复', exact: true })).toHaveCount(0);
   await expect(page.getByRole('log').locator('[data-role="assistant"]').last()).toContainText(answer);
   await expect.poll(() => sessionEvidence(id, sessionHome)?.session?.output_tokens, { timeout: 120_000 }).toBeGreaterThan(0);
   return { id, evidence: sessionEvidence(id, sessionHome) };
@@ -248,7 +248,7 @@ export async function sendChat(page: Page, prompt: string, answer: string | RegE
 
 export async function switchProfile(page: Page, name: string) {
   await route(page, '/profiles');
-  const browse = page.getByRole('button', { name: '先看看界面', exact: true });
+  const browse = page.getByRole('button', { name: '先随便看看', exact: true });
   if (await browse.isVisible()) await browse.click();
   await page.getByRole('button', { name: `切换到 ${name} 档案`, exact: true }).click();
   await expect(page.getByText('正在切换档案…', { exact: true })).toBeVisible();

@@ -9,7 +9,7 @@ test("connected Core agent skill appears under My Skills and loads its markdown"
   await expect(mySkillsTab).toBeVisible();
   await mySkillsTab.click();
 
-  await page.getByPlaceholder("搜索我的 Skill…").fill(SKILL_NAME);
+  await page.getByPlaceholder("搜索我的技能…").fill(SKILL_NAME);
   const skillRow = page.locator('[role="button"]').filter({ hasText: SKILL_NAME }).first();
   await expect(skillRow).toBeVisible();
   await skillRow.click();
@@ -20,7 +20,7 @@ test("connected Core agent skill appears under My Skills and loads its markdown"
   // Windows, / elsewhere), so accept both.
   await expect(page.getByText(/e2e-agent-skill[/\\]SKILL\.md/).first()).toBeVisible();
 
-  await page.getByRole("tab", { name: /内置 Skills/ }).click();
-  await page.getByPlaceholder("搜索 Skill 名 / 描述…").fill(SKILL_NAME);
+  await page.getByRole("tab", { name: /内置技能/ }).click();
+  await page.getByPlaceholder("搜索技能名称或描述…").fill(SKILL_NAME);
   await expect(page.getByText("没有匹配的技能。", { exact: true })).toBeVisible();
 });

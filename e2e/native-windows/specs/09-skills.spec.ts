@@ -8,7 +8,7 @@ test('SKILL-001 内置技能搜索、详情复制、启停、同步和统计', a
   const skills = await api(app, '/api/skills');
   const skill = skills.find((s: any) => s.name === 'hermes-audit') || skills.find((s: any) => s.enabled && s.origin === 'builtin');
   expect(skill).toBeTruthy();
-  const search = app.getByPlaceholder('搜索 Skill 名 / 描述…');
+  const search = app.getByPlaceholder('搜索技能名称或描述…');
   await search.fill(skill.name);
   const row = app.locator('[role="button"][data-disabled]').filter({ hasText: skill.name });
   await expect(row).toHaveCount(1);
@@ -39,7 +39,7 @@ test('SKILL-002 基于内置技能复制、名称校验、持久化与真实模�
   try {
   await route(app, '/skills');
   await app.getByRole('tab', { name: /^我的 Skills/ }).click();
-  await app.getByRole('button', { name: '基于内置 Skill 复制', exact: true }).click();
+  await app.getByRole('button', { name: '复制内置技能', exact: true }).click();
   const dialog = app.getByRole('dialog');
   await dialog.getByLabel('副本 ID', { exact: true }).fill('INVALID NAME');
   await dialog.getByRole('button', { name: '创建副本' }).click();

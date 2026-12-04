@@ -100,6 +100,6 @@ describe("MemoryCard", () => {
       />,
     );
 
-    expect(container.textContent).toContain("与 3 条既有记忆冲突");
+    expect(container.textContent).toContain("与 3 条已有记忆冲突");
   });
 });

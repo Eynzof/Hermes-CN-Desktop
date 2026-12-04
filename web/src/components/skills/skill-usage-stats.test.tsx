@@ -46,7 +46,7 @@ describe("SkillUsageStats", () => {
   it("renders invocation-focused summary and ranking", () => {
     const html = ReactDOMServer.renderToStaticMarkup(<SkillUsageStats />);
 
-    expect(html).toContain("Skill 调用统计");
+    expect(html).toContain("技能使用统计");
     expect(html).toContain("调用总数");
     expect(html).toContain(">12<");
     expect(html).toContain("Hermes Agent 自身");

@@ -15,7 +15,7 @@ test('MODEL-008 官方模型刷新搜索、默认模型及会话模型切换后�
     await expect.poll(async () => (await api(app, '/api/model/info')).model).toBe(model);
   };
   await models();
-  const refresh = app.getByTitle('从 https://api.deepseek.com/v1/models 拉取', { exact: true });
+  const refresh = app.getByTitle('从 https://api.deepseek.com/v1/models 获取', { exact: true });
   await refresh.click();
   await expect(refresh).toHaveText(/已加载 [1-9]\d* 个/, { timeout: 40_000 });
   const picker = app.getByRole('combobox', { name: '模型', exact: true });
@@ -34,7 +34,7 @@ test('MODEL-008 官方模型刷新搜索、默认模型及会话模型切换后�
     for (const model of ['deepseek-v4-pro', baseline.model]) {
       await app.getByRole('button', { name: /^模型 deepseek-v4-/ }).click();
       const dialog = app.getByRole('dialog', { name: '切换模型', exact: true });
-      const search = dialog.getByRole('combobox', { name: '搜索模型、平台或能力', exact: true });
+      const search = dialog.getByRole('combobox', { name: '搜索模型、服务商或能力', exact: true });
       await search.fill('no-matching-model-e2e');
       await expect(dialog.getByRole('button', { name: /^切换到 / })).toHaveCount(0);
       await search.fill(model);

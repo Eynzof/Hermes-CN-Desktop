@@ -31,7 +31,7 @@ test('RUNTIME-002 高级渠道与更新源、签名和摘要校验、内核分�
     expect((await bridge<any>(app, 'getRuntimeInfo')).current.runtimeVersion).toBe(baseline.runtimeVersion);
   };
   const marker = `update-history-${Date.now()}`;
-  const existingNotice = app.getByRole('dialog', { name: /^(Hermes 有更新可用|更新已准备好)$/ });
+  const existingNotice = app.getByRole('dialog', { name: /^(Hermes 有新版本|更新已准备好)$/ });
   if (await existingNotice.isVisible()) await existingNotice.getByRole('button', { name: '稍后提醒', exact: true }).click();
   const conversation = await chat(app, `本会话暗号是 ${marker}。不使用工具，不写记忆，只回复 READY。`, 'READY');
   try {

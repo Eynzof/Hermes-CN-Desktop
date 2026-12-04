@@ -10,20 +10,20 @@ test('MODEL-002 模型平台搜索刷新、会话模型选择和全部思考档�
   const labels: Record<string, string> = { none: '关闭思考', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最大' };
   await route(app, '/models');
   await app.getByRole('tab', { name: /^主模型/ }).click();
-  await app.getByPlaceholder('搜索模型平台...').fill('unmatched-platform-unique');
-  await expect(app.getByText('没有匹配的模型平台', { exact: true })).toBeVisible();
-  await app.getByPlaceholder('搜索模型平台...').fill('DeepSeek');
+  await app.getByPlaceholder('搜索服务商…').fill('unmatched-platform-unique');
+  await expect(app.getByText('没有找到匹配的服务商', { exact: true })).toBeVisible();
+  await app.getByPlaceholder('搜索服务商…').fill('DeepSeek');
   await expect(app.getByRole('button', { name: /^DeepSeek(?: 当前| 已保存密钥)?$/ })).toBeVisible();
-  await app.getByPlaceholder('搜索模型平台...').fill('');
+  await app.getByPlaceholder('搜索服务商…').fill('');
   await app.getByRole('button', { name: '刷新预设', exact: true }).click();
   await expect(app.getByRole('button', { name: '刷新预设', exact: true })).toBeEnabled();
   const { id } = await chat(app, '请只回复 MODEL-PICKER-READY。', 'MODEL-PICKER-READY');
   try {
     await app.getByRole('button', { name: /^模型 / }).click();
-    const search = app.getByRole('combobox', { name: '搜索模型、平台或能力', exact: true });
+    const search = app.getByRole('combobox', { name: '搜索模型、服务商或能力', exact: true });
     await search.fill(baseline.model);
     await app.getByRole('option', { name: `切换到 DeepSeek 的 ${baseline.model}`, exact: true }).click();
-    await expect(app.getByRole('combobox', { name: '搜索模型、平台或能力', exact: true })).toBeHidden();
+    await expect(app.getByRole('combobox', { name: '搜索模型、服务商或能力', exact: true })).toBeHidden();
     for (const [value, label] of Object.entries(labels)) {
       await selectReasoning(app, label);
       await expect(app.getByRole('button', { name: /^思考 / })).toHaveText(`思考${value === 'none' ? '关闭' : label}`);
@@ -65,10 +65,10 @@ test('MODEL-004 辅助模型、智能审批、图片输入模式及配置恢复'
     await app.getByRole('button', { name: '高级设置', exact: false }).click();
     const json = app.getByRole('textbox', { name: 'extra_body JSON', exact: true });
     await json.fill('{broken');
-    await app.getByRole('button', { name: '保存此辅助任务', exact: true }).click();
-    await expect(app.getByText(/操作失败：.*JSON/)).toBeVisible();
+    await app.getByRole('button', { name: '保存辅助任务', exact: true }).click();
+    await expect(app.getByText(/出错了：.*JSON/)).toBeVisible();
     await json.fill('{}');
-    await app.getByRole('button', { name: '保存此辅助任务', exact: true }).click();
+    await app.getByRole('button', { name: '保存辅助任务', exact: true }).click();
     await expect.poll(async () => (await api(app, '/api/config')).auxiliary?.approval?.model).toBe(baseline.model);
     await app.reload();
     await go();
@@ -81,12 +81,12 @@ test('MODEL-004 辅助模型、智能审批、图片输入模式及配置恢复'
     await go();
     await app.getByRole('combobox').first().selectOption(imageMode);
     await app.getByRole('button', { name: /^智能审批 审批/ }).click();
-    if (!task.provider || task.provider === 'auto') await app.getByRole('button', { name: '恢复为自动', exact: true }).click();
+    if (!task.provider || task.provider === 'auto') await app.getByRole('button', { name: '改回自动', exact: true }).click();
     else {
       await provider.selectOption(task.provider);
       await app.getByRole('combobox', { name: '模型', exact: true }).fill(task.model || '');
       await app.getByRole('textbox', { name: '调用超时（秒）', exact: true }).fill(String(task.timeout || 30));
-      await app.getByRole('button', { name: '保存此辅助任务', exact: true }).click();
+      await app.getByRole('button', { name: '保存辅助任务', exact: true }).click();
     }
   }
 });

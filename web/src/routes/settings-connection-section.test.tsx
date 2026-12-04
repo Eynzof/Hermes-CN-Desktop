@@ -30,6 +30,6 @@ it("starts in the active remote mode without transiently mounting managed contro
   const html = ReactDOMServer.renderToStaticMarkup(<ConnectionSection showHeading={false} />);
 
   expect(html).toContain("远程地址");
-  expect(html).toContain("会话令牌");
+  expect(html).toContain("访问令牌");
   expect(html).not.toContain("MANAGED_PANEL_MOUNTED");
 });

@@ -11,12 +11,12 @@ test('MODEL-003 自定义官方端点添加修改、错误凭证、真实调用�
   await local.getByRole('textbox', { name: '上下文窗口', exact: true }).fill('4096');
   await expect(local.getByRole('alert')).toContainText('64');
   await local.getByRole('button', { name: '取消', exact: true }).click();
-  await app.getByRole('button', { name: '自定义配置', exact: true }).click();
+  await app.getByRole('button', { name: '自定义', exact: true }).click();
   const dialog = app.getByRole('dialog');
   await dialog.getByRole('textbox', { name: '名称', exact: true }).fill(name);
   await dialog.getByRole('textbox', { name: 'Base URL', exact: true }).fill('invalid-url');
-  await expect(dialog.getByText('Base URL 必须是 http 或 https 地址。', { exact: true })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: '添加并选中', exact: true })).toBeDisabled();
+  await expect(dialog.getByText('Base URL 需要以 http:// 或 https:// 开头。', { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '添加并使用', exact: true })).toBeDisabled();
   await dialog.getByRole('textbox', { name: 'Base URL', exact: true }).fill(baseline.baseUrl);
   await dialog.getByRole('radio', { name: 'Anthropic (Claude Code)', exact: true }).click();
   await expect(dialog.getByRole('radio', { name: 'Anthropic (Claude Code)', exact: true })).toHaveAttribute('aria-checked', 'true');
@@ -24,7 +24,7 @@ test('MODEL-003 自定义官方端点添加修改、错误凭证、真实调用�
   await dialog.getByRole('textbox', { name: 'API Key', exact: true }).fill('e2e-intentionally-invalid-key');
   await dialog.getByRole('combobox', { name: '默认模型', exact: true }).fill(baseline.model);
   await dialog.getByRole('combobox', { name: '默认模型', exact: true }).press('Enter');
-  await dialog.getByRole('button', { name: '添加并选中', exact: true }).click();
+  await dialog.getByRole('button', { name: '添加并使用', exact: true }).click();
   await expect(dialog).toBeHidden();
   try {
     await app.getByRole('button', { name: '测试连接', exact: true }).click();

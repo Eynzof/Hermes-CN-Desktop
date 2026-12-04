@@ -74,7 +74,7 @@ it("已配置但未列出的模型仍可按原 ID 选择", async () => {
   render(<ModelCombobox label="模型" value="new" options={["old", "new"]}
     missingFromServer={id => id === "old"} onChange={id => { selected = id; }} />);
   fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
-  const note = await screen.findByText("已配置，服务端未列出");
+  const note = await screen.findByText("已配置（服务商未列出）");
   const option = note.closest('[role="option"]')!;
   expect(option.textContent).toContain("old");
   fireEvent.click(option);

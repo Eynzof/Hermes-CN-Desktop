@@ -10,9 +10,9 @@ test('CHAT-004 中止真实生成后在同一会话继续发送', async ({ app }
   // The live model can start its visible answer at a later number. Assert
   // that numbered text is streaming, not that it follows the counting prompt.
   await expect(app.getByRole('log').locator('[data-role="assistant"]').last()).toContainText(/\d+\s*[、.．)）]/, { timeout: 60_000 });
-  await expect(app.getByRole('button', { name: '中止响应', exact: true })).toBeVisible();
-  await app.getByRole('button', { name: '中止响应', exact: true }).click();
-  await expect(app.getByRole('button', { name: '中止响应', exact: true })).toHaveCount(0);
+  await expect(app.getByRole('button', { name: '停止回复', exact: true })).toBeVisible();
+  await app.getByRole('button', { name: '停止回复', exact: true }).click();
+  await expect(app.getByRole('button', { name: '停止回复', exact: true })).toHaveCount(0);
   const id = decodeURIComponent(app.url().split('#/tasks/')[1].split('?')[0]);
   await testInfo.attach('interrupted-turn', { body: JSON.stringify(sessionEvidence(id), null, 2), contentType: 'application/json' });
   const continued = await sendChat(app, '停止刚才的数据任务。现在只回复 RESUMED-OK。', 'RESUMED-OK');
@@ -37,7 +37,7 @@ test('CHAT-005 手动拒绝和允许实际工具执行，再验证 Smart 审批'
     await expect(app.getByRole('button', { name: choice, exact: true })).toBeVisible({ timeout: 60_000 });
     expect(existsSync(folder)).toBe(true);
     await app.getByRole('button', { name: choice, exact: true }).click();
-    await expect(app.getByRole('button', { name: '中止响应', exact: true })).toHaveCount(0, { timeout: 60_000 });
+    await expect(app.getByRole('button', { name: '停止回复', exact: true })).toHaveCount(0, { timeout: 60_000 });
     expect(existsSync(folder)).toBe(choice === '拒绝');
     const id = decodeURIComponent(app.url().split('#/tasks/')[1].split('?')[0]);
     await testInfo.attach(`approval-${choice}`, { body: JSON.stringify(sessionEvidence(id), null, 2), contentType: 'application/json' });

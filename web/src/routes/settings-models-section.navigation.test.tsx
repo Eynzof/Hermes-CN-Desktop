@@ -145,7 +145,7 @@ describe("桌面模型页的 HashRouter 深链", () => {
       const model = dialog.getByRole("combobox");
       fireEvent.change(model, { target: { value: "new-model" } });
       fireEvent.keyDown(model, { key: "Enter" });
-      fireEvent.click(dialog.getByRole("button", { name: "添加并选中" }));
+      fireEvent.click(dialog.getByRole("button", { name: "添加并使用" }));
       await waitFor(() => {
         expect(modelInfo.provider).toBe(`custom:${name}-example`);
         expect((screen.getByLabelText("Base URL") as HTMLInputElement).value).toBe(url);
@@ -206,7 +206,7 @@ describe("Nous Portal 账号设置", () => {
   it("账号目录为空时显示空状态", async () => {
     getModelOptions.mockResolvedValue({ providers: [{ slug: "nous", models: [], catalog_state: "empty" }] });
     openPortal(true);
-    expect(await screen.findByText("账号没有可用模型")).toBeTruthy();
+    expect(await screen.findByText("这个账号暂无可用模型")).toBeTruthy();
     expect(screen.queryByLabelText("Nous Portal 账号模型")).toBeNull();
   });
 
@@ -214,14 +214,14 @@ describe("Nous Portal 账号设置", () => {
     getModelOptions.mockResolvedValue({ providers: [{ slug: "nous", models: [], catalog_state: "reauth" }] });
     openPortal(true);
     expect(await screen.findByRole("button", { name: "重新登录" })).toBeTruthy();
-    expect(screen.queryByText("账号没有可用模型")).toBeNull();
+    expect(screen.queryByText("这个账号暂无可用模型")).toBeNull();
   });
 });
 
 it("创建自定义服务商时可选 Responses，默认仍是 OpenAI 兼容", async () => {
   window.history.replaceState(null, "", "/index.html#/models");
   renderDesktopRoutes();
-  fireEvent.click(await screen.findByRole("button", { name: /自定义配置/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /自定义/ }));
   const dialog = within(await screen.findByRole("dialog", { name: "添加自定义服务商" }));
   expect(dialog.getAllByRole("radio")).toHaveLength(3);
   expect(dialog.getByRole("radio", { name: "OpenAI 兼容" }).getAttribute("aria-checked")).toBe("true");
@@ -234,7 +234,7 @@ it("创建自定义服务商时可选 Responses，默认仍是 OpenAI 兼容", a
   const model = dialog.getByRole("combobox");
   fireEvent.change(model, { target: { value: "responses-model" } });
   fireEvent.keyDown(model, { key: "Enter" });
-  fireEvent.click(dialog.getByRole("button", { name: "添加并选中" }));
+  fireEvent.click(dialog.getByRole("button", { name: "添加并使用" }));
 
   expect(saveConfig).toHaveBeenCalledTimes(1);
   expect(saveConfig.mock.calls[0][0].providers["custom:relay-test"]).toMatchObject({
