@@ -484,6 +484,23 @@ pub async fn managed_runtime_start(
     }
 }
 
+/// Reinstall and uninstall stop the backend and delete the runtime files. Take
+/// the same maintenance window updates use first, so a gateway still answering a
+/// message channel is not cut off mid-reply (#662).
+fn runtime_files_guard(
+    state: &State<'_, AppState>,
+    action: &str,
+) -> Result<Option<crate::update_activity::MaintenanceGuard>, String> {
+    super::software_update::maintenance(state).map_err(|error| {
+        let detail = error.to_string();
+        if detail.contains("仍有任务正在运行") {
+            format!("仍有对话或定时任务正在运行，请等任务结束后再{action}内核")
+        } else {
+            format!("暂时不能{action}内核：{detail}")
+        }
+    })
+}
+
 #[tauri::command]
 pub async fn managed_runtime_uninstall(
     state: State<'_, AppState>,
@@ -494,6 +511,13 @@ pub async fn managed_runtime_uninstall(
             Some("内核操作正在进行中，请稍后重试".to_string()),
         );
     }
+    let _maintenance = match runtime_files_guard(&state, "卸载") {
+        Ok(guard) => guard,
+        Err(error) => {
+            restart::end_restart(&state);
+            return runtime_control_snapshot(&state, Some(error));
+        }
+    };
     if let Err(error) = stop_managed_backend(&state) {
         restart::end_restart(&state);
         return runtime_control_snapshot(&state, Some(error.to_string()));
@@ -530,6 +554,13 @@ pub async fn managed_runtime_reinstall(
     let was_managed = {
         let inner = state.inner.lock()?;
         inner.connection_mode == ConnectionMode::Managed
+    };
+    let _maintenance = match runtime_files_guard(&state, "重装") {
+        Ok(guard) => guard,
+        Err(error) => {
+            restart::end_restart(&state);
+            return runtime_control_snapshot(&state, Some(error));
+        }
     };
     if let Err(error) = stop_managed_backend(&state) {
         restart::end_restart(&state);

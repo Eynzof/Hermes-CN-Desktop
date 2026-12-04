@@ -515,6 +515,7 @@ const APPROVAL_MODE_DESC: Record<ApprovalMode, string> = {
 };
 
 function ApprovalModeSection() {
+  const activeProfile = useActiveProfileName();
   const navigate = useNavigate();
   const { data: config } = useConfig();
   const { data: schema } = useConfigSchema();
@@ -686,6 +687,10 @@ function ApprovalModeSection() {
               开启后，Agent 执行 shell 命令、删除文件等高危操作时将<strong>不再弹出二次确认</strong>，
               全部自动批准。请确认你信任当前工作区、并清楚 Agent 将要做什么。切换会重启内核（约 5-15 秒）。
             </Dialog.Description>
+            <p className={s.dangerDialogBody}>
+              该设置写入当前档案（{activeProfile || "default"}）的 <code>approvals.mode</code>，
+              使用同一档案的<strong>消息渠道网关（微信、飞书等）也会自动批准</strong>，不只是桌面对话。
+            </p>
             <label className={s.dangerConfirmRow}>
               <input
                 type="checkbox"

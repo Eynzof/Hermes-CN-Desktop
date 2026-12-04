@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BACKUP_ITEMS, CONFIG_ITEMS } from "./capability-sidebar";
-import { TOP_TABS } from "./use-active-top-tab";
+import { TOP_TABS, rememberTopTabPath, resetTopTabMemoryForTests, topTabDestination } from "./use-active-top-tab";
 
 function tabFor(path: string) {
   return TOP_TABS.find((tab) => tab.matches(path))?.id;
@@ -76,3 +76,27 @@ describe("TOP_TABS", () => {
     ]);
   });
 });
+
+describe("top tab return path (#162)", () => {
+  const tab = (id: string) => TOP_TABS.find((def) => def.id === id)!;
+
+  it("returns to the task that was open before leaving the workbench", () => {
+    resetTopTabMemoryForTests();
+    rememberTopTabPath("default", "/tasks/abc");
+    rememberTopTabPath("default", "/models");
+    expect(topTabDestination("default", tab("workbench"), "/models")).toBe("/tasks/abc");
+  });
+
+  it("goes to the tab home when the tab is already active", () => {
+    resetTopTabMemoryForTests();
+    rememberTopTabPath("default", "/tasks/abc");
+    expect(topTabDestination("default", tab("workbench"), "/tasks/abc")).toBe("/");
+  });
+
+  it("never reopens a task from another profile", () => {
+    resetTopTabMemoryForTests();
+    rememberTopTabPath("work", "/tasks/abc");
+    expect(topTabDestination("default", tab("workbench"), "/models")).toBe("/");
+  });
+});
+
