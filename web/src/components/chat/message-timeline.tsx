@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type { ReactNode, Ref } from "react";
 import { useAtomValue } from "jotai";
-import { AlertTriangle, ArrowDown, ChevronRight, Info, Volume2, VolumeX } from "lucide-react";
+import { AlertTriangle, ArrowDown, ChevronRight, Info, RotateCcw, Volume2, VolumeX } from "lucide-react";
 import { LoadingIndicator } from "@hermes/shared-ui";
 import { assistantAvatarEffectiveAtom, assistantDisplayNameAtom, showReasoningAtom } from "@/stores/ui";
 import type { AssistantMessageStats, ChatMessage, ChatToolItem } from "./chat-types";
@@ -21,6 +21,7 @@ import { truncateMiddle } from "@/lib/truncate-middle";
 import type { SessionPromptNotice } from "@/stores/prompt-recovery";
 import { sanitizeTextForSpeech, speakText, voiceErrorMessage } from "@/lib/voice";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
+import { presentError } from "@/lib/error-presentation";
 import {
   formatDurationMs,
   formatElapsedTimer,
@@ -54,6 +55,8 @@ interface MessageTimelineProps {
   sessionUsage?: SessionUsageResult | null;
   progressModel?: string;
   autoTts?: boolean;
+  /** 最近一条错误下方的「重试」：重新发送这一轮的提问。 */
+  onRetryError?: () => void;
 }
 
 interface TurnAnchor {
@@ -154,9 +157,11 @@ interface ProgressBlockProps {
   sessionUsage?: SessionUsageResult | null;
   progressModel?: string;
   progressText?: string;
+  /** 正文已经开始输出（最后一块是正文）：显示「回复中」而不是「思考中」。 */
+  replying?: boolean;
 }
 
-function ProgressBlock({ turnStartedAt, sessionUsage, progressModel, progressText }: ProgressBlockProps) {
+function ProgressBlock({ turnStartedAt, sessionUsage, progressModel, progressText, replying }: ProgressBlockProps) {
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
     if (!turnStartedAt) return;
@@ -167,7 +172,7 @@ function ProgressBlock({ turnStartedAt, sessionUsage, progressModel, progressTex
     return () => window.clearInterval(timer);
   }, [turnStartedAt]);
 
-  const label = localizeProgressLabel(progressText);
+  const label = replying ? "回复中" : localizeProgressLabel(progressText);
   const elapsedSeconds = Math.floor(elapsed / 1000);
   const showLongHint = elapsedSeconds >= LONG_THINKING_THRESHOLD_S;
 
@@ -635,6 +640,7 @@ function MessageBlocks({ message, streaming, turnStartedAt, sessionUsage, progre
 
   if (streaming) {
     const progressPart = blocks?.find((b) => b.type === "progress");
+    const lastContent = blocks?.filter((b) => b.type !== "progress").at(-1);
     items.push(
       <ProgressBlock
         key="tail-progress"
@@ -642,6 +648,7 @@ function MessageBlocks({ message, streaming, turnStartedAt, sessionUsage, progre
         sessionUsage={sessionUsage}
         progressModel={progressModel}
         progressText={progressPart?.type === "progress" ? progressPart.text : undefined}
+        replying={lastContent?.type === "text" && Boolean(lastContent.text.trim())}
       />,
     );
   }
@@ -828,9 +835,34 @@ interface MessageBubbleProps {
   sessionUsage?: SessionUsageResult | null;
   progressModel?: string;
   speech?: SpeechPlaybackControls;
+  onRetry?: () => void;
 }
 
-function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, speech }: MessageBubbleProps) {
+function ErrorNotice({ text, onRetry }: { text: string; onRetry?: () => void }) {
+  const shown = presentError(text);
+  return (
+    <>
+      <div className={s.systemNoticeTitle}>{shown.title}</div>
+      <div className={s.systemNoticeText}>{shown.hint}</div>
+      {shown.detail && shown.detail !== shown.title ? (
+        <details className={s.errorDetail}>
+          <summary>详情</summary>
+          <pre>{shown.detail}</pre>
+        </details>
+      ) : null}
+      {onRetry && shown.retryable ? (
+        <div className={s.errorActions}>
+          <button type="button" onClick={onRetry}>
+            <RotateCcw size={16} strokeWidth={1.75} aria-hidden="true" />
+            重试
+          </button>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, speech, onRetry }: MessageBubbleProps) {
   const showReasoning = useAtomValue(showReasoningAtom);
   const assistantDisplayName = useAtomValue(assistantDisplayNameAtom);
   const assistantAvatarDataUrl = useAtomValue(assistantAvatarEffectiveAtom);
@@ -899,9 +931,8 @@ function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, sp
             aria-hidden="true"
           />
           <div className={s.systemNoticeBody}>
-            {message.error ? <div className={s.systemNoticeTitle}>请求失败</div> : null}
             {message.error ? (
-              <div className={s.systemNoticeText}>{text}</div>
+              <ErrorNotice text={text} onRetry={onRetry} />
             ) : (
               <SystemNoticeText text={text} />
             )}
@@ -1021,6 +1052,7 @@ export function MessageTimeline({
   sessionUsage,
   progressModel,
   autoTts = false,
+  onRetryError,
 }: MessageTimelineProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
@@ -1303,6 +1335,8 @@ export function MessageTimeline({
             const previous = visibleMessages[index - 1];
             const showDate = !previous || formatDay(previous.createdAt) !== formatDay(message.createdAt);
             const isLast = index === visibleMessages.length - 1;
+            // 只有最后一条错误给「重试」：更早的错误之后已经有新的回合了。
+            const retry = isLast && message.role === "system" && message.error ? onRetryError : undefined;
             const isUserTurn = message.role === "user" && !isSkillInvocationText(message.text);
             return (
               <div
@@ -1317,6 +1351,7 @@ export function MessageTimeline({
                   sessionUsage={isLast ? sessionUsage : undefined}
                   progressModel={isLast ? progressModel : undefined}
                   speech={speechControls}
+                  onRetry={retry}
                 />
                 {deliveryNotices?.filter((notice) => notice.messageId === message.id).map((notice) => (
                   <PromptActions key={notice.messageId} notice={notice} />

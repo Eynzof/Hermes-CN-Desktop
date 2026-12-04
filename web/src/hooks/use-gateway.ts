@@ -466,6 +466,14 @@ export function useGateway() {
     mirrorSessionWorkspaceMapping(result.session_id, resumed);
     setGwSessionId(result.session_id);
     resetChatSession(result.session_id);
+    // 回合进行中 resume：沿用 Core 记录的回合开始时间（计时不归零、TTFT 不记成 0）。
+    if (result.running === true && typeof result.turn_started_at === "number") {
+      applyGatewayEvent({
+        type: "session.info",
+        session_id: result.session_id,
+        payload: { running: true, turn_started_at: result.turn_started_at },
+      });
+    }
     restorePendingClarification(result.session_id, result.pending_clarify);
     // Compression rotated the conversation onto a new continuation: the backend
     // followed the chain and resumed a different persistent id than we asked
@@ -474,7 +482,7 @@ export function useGateway() {
     setSessionTipRedirect((prev) => recordTipRedirect(prev, persistentSessionId, result.resumed));
     void invalidateSessionListQueries(queryClient);
     return result.session_id;
-  }, [ensureSubscribed, queryClient, resetChatSession, restorePendingClarification, setGwSessionId, setSessionTipRedirect]);
+  }, [applyGatewayEvent, ensureSubscribed, queryClient, resetChatSession, restorePendingClarification, setGwSessionId, setSessionTipRedirect]);
 
   const sendPrompt = useCallback(
     async (

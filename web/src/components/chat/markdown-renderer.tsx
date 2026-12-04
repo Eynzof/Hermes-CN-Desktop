@@ -12,11 +12,12 @@ import {
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema, type Options as SanitizeSchema } from "rehype-sanitize";
 import { harden } from "rehype-harden";
-import { Streamdown, type DiagramPlugin } from "streamdown";
+import { defaultRemarkPlugins, Streamdown, type DiagramPlugin } from "streamdown";
 import type { MermaidConfig } from "mermaid";
 import "katex/dist/katex.min.css";
 import { MessageImage } from "./message-image";
 import { isImageReference } from "@/lib/message-images";
+import { remarkSoftBreaks } from "./remark-soft-breaks";
 import s from "./markdown-renderer.module.css";
 
 interface MarkdownTextProps {
@@ -621,6 +622,11 @@ function MarkdownMark({ children, className, node: _node, style, ...props }: Ric
   );
 }
 
+const streamdownRemarkPlugins: ComponentProps<typeof Streamdown>["remarkPlugins"] = [
+  ...Object.values(defaultRemarkPlugins),
+  remarkSoftBreaks,
+];
+
 const streamdownComponents = {
   a: MarkdownAnchor,
   img: MarkdownImage,
@@ -653,6 +659,7 @@ export const MarkdownText = memo(function MarkdownText({
       mode="streaming"
       plugins={streamdownPlugins}
       rehypePlugins={streamdownRehypePlugins}
+      remarkPlugins={streamdownRemarkPlugins}
       translations={streamdownTranslations}
     >
       {normalizedText}

@@ -486,6 +486,13 @@ export function DetailRoute() {
     followAcceptedSend?.();
   }, [ensureGatewaySession, pendingClarification, removeClarification, runManualCompress, runtimeIsBusy, stop, submitPayload, taskId]);
 
+  // 错误卡上的「重试」：把这一轮的提问原样再发一次（附件不重发）。
+  const retryLastPrompt = useCallback(() => {
+    const lastUser = [...chatMessages].reverse().find((message) => message.role === "user" && message.text?.trim());
+    if (!lastUser?.text) return;
+    void onSend({ text: lastUser.text, attachments: [] }, { updateAttachment: () => {} });
+  }, [chatMessages, onSend]);
+
   // ---- Send queue (drain on settle, send-now / edit / delete) --------------
   const queuedPrompts = useQueuedPrompts(taskId);
   const [composerPrefill, setComposerPrefill] = useState<ComposerPrefillState>({ text: "", nonce: 0 });
@@ -678,8 +685,9 @@ export function DetailRoute() {
     ? `${assistantDisplayName} 思考中 · ${formatElapsedTimer(composerTick)}`
     : undefined;
 
+  // 错误已经作为时间线里的错误卡出现，底部状态行不再重复一遍（P0-3）。
   const timelineStatus =
-    runtime.statusMessage ||
+    (runtime.statusKind === "error" ? undefined : runtime.statusMessage) ||
     (runtimeIsBusy && chatMessages.length === 0 ? "正在处理，请稍候…" : undefined);
   // `session.usage.context_used` 是运行时回报的当前上下文窗口用量，最准确。
   // 刚 resume 的 gw session 可能暂时返回 0，此时只能用当前已渲染消息做近似估算。
@@ -803,6 +811,7 @@ export function DetailRoute() {
             sessionUsage={runtimeIsBusy ? sessionUsage : undefined}
             progressModel={runtimeIsBusy ? model || undefined : undefined}
             autoTts={autoTts}
+            onRetryError={runtimeIsBusy ? undefined : retryLastPrompt}
           />
           <div className={s.composerArea}>
             {runtimeIsBusy && stall.isStalled ? (

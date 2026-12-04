@@ -1387,3 +1387,52 @@
   color: var(--h-text);
   cursor: pointer;
 }
+
+/* P0-3 错误卡：原文折叠在「详情」里，最后一条错误带「重试」。 */
+.errorDetail {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--h-text-3);
+}
+
+.errorDetail summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.errorDetail pre {
+  margin: 4px 0 0;
+  padding: 8px;
+  max-height: 160px;
+  overflow: auto;
+  background: var(--h-bg-code);
+  border: 1px solid var(--h-line);
+  font-family: var(--h-font-mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.errorActions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.errorActions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--h-err-border);
+  border-radius: 0;
+  background: var(--h-bg-input);
+  color: var(--h-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.errorActions button:hover {
+  background: var(--h-err-soft);
+}
