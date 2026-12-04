@@ -73,7 +73,7 @@ export const TOP_TABS: readonly TopTabDef[] = [
   {
     id: "hermesMemory",
     num: "04",
-    label: "Hermes 记忆",
+    label: "记忆系统",
     href: "/memory",
     matches: (path) => ["/memory", "/memconfig", "/openviking", "/hindsight"].some((route) => isRoute(path, route)),
   },
