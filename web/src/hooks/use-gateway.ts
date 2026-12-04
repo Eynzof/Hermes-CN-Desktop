@@ -24,7 +24,7 @@ import {
   type MessagesResponse,
 } from "@hermes/protocol";
 import { messagesResponseToHermesUIMessages } from "@/components/chat/message-adapter";
-import { CN_BACKEND_PROVIDER_SLUGS } from "@/lib/cn-provider-slugs";
+import { MODEL_OPTIONS_SLUG_FILTER } from "@/lib/cn-provider-slugs";
 import { getGatewayClient, type GatewayDispatchObserver } from "@/lib/gateway-client";
 import {
   isDefinitiveMissingSessionError,
@@ -571,7 +571,7 @@ export function useGateway() {
           await getGatewayClient().request(
             "model.options",
             {
-              slug_filter: CN_BACKEND_PROVIDER_SLUGS,
+              slug_filter: MODEL_OPTIONS_SLUG_FILTER,
               ...(sessionId ? { session_id: sessionId } : {}),
             },
           ),
