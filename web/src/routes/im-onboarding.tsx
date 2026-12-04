@@ -30,6 +30,7 @@ import type {
   MessagingPlatformTestResponse,
 } from "@hermes/protocol";
 import { useStatus } from "@/hooks/use-status";
+import { useVisibleInterval } from "@/hooks/use-visible-interval";
 import { CopyButton } from "@/components/ui/copy-button";
 import {
   useApplyImOnboarding,
@@ -850,12 +851,9 @@ function FeishuRoute() {
     if (!flowId) return;
     poll.mutate({ platform: "feishu", flowId }, { onSuccess: setPollResult });
   };
-  useEffect(() => {
-    if (!flow?.flowId || pollResult?.status === "confirmed" || pollResult?.status === "expired" || pollResult?.status === "denied") return;
-    const delay = Math.max(2, flow.intervalSeconds || 5) * 1000;
-    const id = window.setInterval(pollOnce, delay);
-    return () => window.clearInterval(id);
-  }, [flow?.flowId, flow?.intervalSeconds, pollResult?.status]);
+  const qrPollActive = Boolean(flow?.flowId)
+    && pollResult?.status !== "confirmed" && pollResult?.status !== "expired" && pollResult?.status !== "denied";
+  useVisibleInterval(pollOnce, qrPollActive ? Math.max(2, flow?.intervalSeconds || 5) * 1000 : null, { catchUpOnVisible: true });
   useEffect(() => {
     if (pollResult?.status === "confirmed" && scannedOpenId && dmPolicy === "pairing") {
       setDmPolicy("scanned");
