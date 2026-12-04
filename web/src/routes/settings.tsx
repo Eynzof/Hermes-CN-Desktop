@@ -78,8 +78,7 @@ import { composerModifiedEnterLabel, type ComposerSubmitShortcut } from "@/lib/c
 import type { ConfigSchemaField, CronJob, DesktopUpdateCheckResult, RuntimeInfo, RuntimeUpdateCheckResult } from "@hermes/protocol";
 import { CopyButton } from "@/components/ui/copy-button";
 import { DiagnosticCopyButton } from "@/components/ui/diagnostic-copy-button";
-import wechatCommunityQr from "@/assets/wechat-community-qr.png";
-import feishuCommunityQr from "@/assets/feishu-community-qr.png";
+import { useCommunityFeed } from "@/hooks/use-community-feed";
 import { WandermindsMark } from "@/components/brand/wanderminds-mark";
 import { SettingsHero } from "./settings-hero";
 import { ManagedRuntimePanel } from "./managed-runtime-panel";
@@ -1478,6 +1477,8 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
 
 export function AboutSection({ showHeading = true }: SettingsSectionProps) {
   const { state: updateState } = useSoftwareUpdate();
+  // Join entries follow hermesagent.org.cn/groups (see lib/community-feed.ts).
+  const community = useCommunityFeed();
 
   // Developer mode ships enabled; the shortcut to open devtools follows the
   // platform's browser convention (registered in web/src/lib/tauri-bridge.ts).
@@ -1542,6 +1543,11 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
           <div className={s.contactLayout}>
             <div className={s.runtimeGrid}>
               <ExternalLinkField label="官网" href="https://hermesagent.org.cn" text="hermesagent.org.cn" />
+              <ExternalLinkField
+                label="社群"
+                href={community.groupsPageUrl}
+                text={community.groupsPageUrl.replace(/^https:\/\//, "")}
+              />
               <ContactField label="反馈">
                 <ExternalTextLink href="https://github.com/Eynzof/hermes-agent-cn-desktop/issues">
                   到桌面端仓库 UI 层提交 issue 或建议
@@ -1557,14 +1563,17 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
               </ContactField>
             </div>
             <div className={s.contactQrGroup}>
-              <div className={s.wechatQrPanel}>
-                <img src={wechatCommunityQr} alt="Hermes Agent 中文社区微信群二维码" />
-                <p>微信扫码加入 Hermes Agent 中文社区</p>
-              </div>
-              <div className={s.wechatQrPanel}>
-                <img src={feishuCommunityQr} alt="Hermes Agent 中文社区飞书群二维码" />
-                <p>飞书扫码加入 Hermes Agent 中文社区</p>
-              </div>
+              {community.channels.map((channel) => (
+                <div key={channel.id} className={s.wechatQrPanel}>
+                  {channel.image && <img src={channel.image} alt={`Hermes Agent 中文社区${channel.label}二维码`} />}
+                  <p>
+                    <strong>{channel.label}</strong>
+                    {channel.meta && <span> · {channel.meta}</span>}
+                    <br />
+                    {channel.note}
+                  </p>
+                </div>
+              ))}
             </div>
           </div>
         </DebugCard>
