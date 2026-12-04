@@ -202,7 +202,7 @@ function buildWorkspaceContext(workspacePath?: string): string {
   return [
     WORKSPACE_BLOCK_START,
     `workspace=${path}`,
-    "instruction=Treat this as the active workspace/root for file paths and shell commands.",
+    "instruction=The user selected this folder as the workspace. Use it as the root for relative file paths and new shell commands, unless the user or your own later cd moves elsewhere.",
     WORKSPACE_BLOCK_END,
   ].join("\n");
 }
@@ -286,6 +286,8 @@ export async function prepareComposerPrompt(
     stagedFiles?: ReadonlyMap<string, FileAttachResult>;
     onFileStaged?(id: string, result: FileAttachResult): void;
     detachImage?(sessionId: string, path: string): Promise<unknown>;
+    // False once this session already received the block for this workspace.
+    announceWorkspace?: boolean;
   } = {},
 ): Promise<{
   promptText: string;
@@ -536,7 +538,7 @@ export async function prepareComposerPrompt(
   const text = (options.transportText ?? payload.text).trim();
   if (text) parts.push(text);
 
-  const workspace = buildWorkspaceContext(payload.workspacePath);
+  const workspace = options.announceWorkspace === false ? "" : buildWorkspaceContext(payload.workspacePath);
   if (workspace) parts.unshift(workspace);
 
   const promptText = parts.join("\n\n").trim();
