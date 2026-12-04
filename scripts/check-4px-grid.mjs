@@ -18,8 +18,13 @@ const numericStyle = new RegExp(`\\b(${styleProperty})\\s*:\\s*(-?\\d+(?:\\.\\d+
 const stringStyle = new RegExp(`\\b(${styleProperty})\\s*:\\s*(["'])([^"']+)\\2`, "g");
 const svgRadius = /\\b(rx|ry)\\s*=\\s*(?:\\{\\s*)?["']?(-?\\d+(?:\\.\\d+)?)/g;
 const layoutToken = /^--.*(?:space|gap|pad|width|height|radius|offset|inset|row|column|sidebar|bar|control|button|input|card|dialog|switch|tab)/i;
-// PrimeAPP surfaces stay square. True point/circle semantics retain 50% geometry.
+// Design system v2 (2026-12): corners are rounded. A radius must come from the
+// ladder (`var(--radius-*)` or a legacy `--h-*radius*` alias, all scaled by
+// --corner-scale), be a multiple of 4px, or be 0. True point/circle semantics
+// (dots, avatars, spinners) keep their 50% geometry.
 const circularSelector = /(?:dot|avatar|spinner|orb|thumb)/i;
+const radiusVar = /^var\(--(?:radius-[\w-]+|h-(?:radius|r)-[\w-]+|[\w-]*-radius)(?:\s*,\s*[^)]*)?\)$/;
+const scaledRadius = /^calc\(\s*(-?\d+(?:\.\d+)?)px\s*\*\s*var\(--corner-scale\)\s*\)$/;
 const violations = [];
 
 for (const file of CSS_FILES) {
@@ -30,7 +35,6 @@ for (const file of CSS_FILES) {
     const [whole, name, value] = match;
     if (!layoutToken.test(name) || /font-size|line-height|stroke/i.test(name)) continue;
     if (/radius/i.test(name)) {
-      if (/^\s*var\(--h-(?:radius|r)-[\w-]+\)\s*$/.test(value)) continue;
       checkRadius(file, source, match.index, name, value, whole);
       continue;
     }
@@ -100,10 +104,38 @@ function checkPixels(file, source, index, property, value, excerpt) {
 }
 
 function checkRadius(file, source, index, property, value, excerpt, selector = "") {
-  const parts = String(value).trim().split(/\s+/);
-  if (parts.length > 0 && parts.every((part) => /^(?:0|0px)$/.test(part))) return;
+  const text = String(value).trim().replace(/\s*!important$/, "");
+  const parts = splitTopLevel(text).filter((part) => part !== "/");
   if (parts.length === 1 && parts[0] === "50%" && circularSelector.test(selector)) return;
+  if (parts.length > 0 && parts.every(isGridRadius)) return;
   addViolation(file, source, index, property, String(value).trim(), excerpt);
+}
+
+function isGridRadius(part) {
+  if (/^(?:0|0px|inherit|initial|unset)$/.test(part)) return true;
+  if (radiusVar.test(part)) return true;
+  const scaled = part.match(scaledRadius);
+  if (scaled) return Number.isInteger(Number(scaled[1]) / 4);
+  const plain = part.match(/^(-?\d+(?:\.\d+)?)(?:px)?$/);
+  return Boolean(plain) && Number.isInteger(Number(plain[1]) / 4);
+}
+
+function splitTopLevel(text) {
+  const parts = [];
+  let depth = 0;
+  let current = "";
+  for (const char of text) {
+    if (char === "(") depth += 1;
+    if (char === ")") depth -= 1;
+    if (/\s/.test(char) && depth === 0) {
+      if (current) parts.push(current);
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  if (current) parts.push(current);
+  return parts;
 }
 
 function selectorBefore(source, index) {
