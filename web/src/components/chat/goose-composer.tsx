@@ -259,6 +259,7 @@ export function GooseComposer({
   const configuredSubmitShortcut = useAtomValue(composerSubmitShortcutAtom);
   const effectiveSubmitShortcut = submitShortcut ?? configuredSubmitShortcut;
   const submitHint = composerSubmitShortcutHint(effectiveSubmitShortcut);
+  const altLabel = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "⌥" : "Alt";
   const isBig = variant === "big";
   const [value, setDraftValue] = useState(initial);
   const draftRevision = useRef(0);
@@ -330,6 +331,8 @@ export function GooseComposer({
   const busyQueueMode = loading && busySubmitMode === "queue";
   const queueing = busyQueueMode && !parseBuiltinComposerCommand(submitText);
   const slashName = queueing ? parseLeadingSlashCommand(submitText)?.name : undefined;
+  // 回复进行中，纯文字消息默认「立即发送」（steer）；带附件或斜杠指令只能排队。
+  const steerable = queueing && !availableAttachments.length && Boolean(submitText) && !submitText.startsWith("/");
   let queueHint = "";
   if (pendingDrafts.has(draftRevision.current) || (pendingDrafts.size > 0 && !queueing)) {
     queueHint = "上一条还在发送，请稍等。";
@@ -347,7 +350,8 @@ export function GooseComposer({
     return { ...modelOptions, model: undefined, provider: undefined };
   }, [modelOptions, sessionModelStatus]);
   const confirmingModel = sessionModelStatus === "confirming";
-  const submitLabel = confirmingModel ? "正在确认这个对话的模型…" : queueing ? "排队发送" : "发送消息";
+  const submitLabel = confirmingModel ? "正在确认这个对话的模型…"
+    : steerable ? "立即发送" : queueing ? "排队发送" : "发送消息";
   const savedDefault = modelPicker?.defaultSelection;
   const knownRoute = modelPicker?.selected
     ?? (modelOptions && savedDefault?.provider && savedDefault.model ? savedDefault : visibleModelOptions);
@@ -945,7 +949,7 @@ export function GooseComposer({
     });
   };
 
-  const send = async () => {
+  const send = async (deliveryMode?: ComposerSubmitPayload["deliveryMode"]) => {
     const submittedRevision = draftRevision.current;
     if (!canSend) return;
     const selection = selectedModelRef.current;
@@ -983,6 +987,7 @@ export function GooseComposer({
       modelSelection: selectedModelRef.current ?? undefined,
       reasoningEffort: reasoningPicker?.value ?? undefined,
       skillCommandNames: skillPicker?.skills.map((skill) => skill.name),
+      ...(queueing ? { deliveryMode: deliveryMode ?? (steerable ? "steer" : "queue") } : {}),
     };
 
     setSubmitError("");
@@ -1093,6 +1098,13 @@ export function GooseComposer({
         }
         return;
       }
+    }
+
+    // 回复进行中：Alt/Option+Enter 排到这次回复之后（Enter 是立即发送）。
+    if (queueing && event.key === "Enter" && event.altKey && !event.shiftKey && !isComposing) {
+      event.preventDefault();
+      void send("queue");
+      return;
     }
 
     const shouldSubmit = shouldSubmitComposerKey({
@@ -1760,10 +1772,12 @@ export function GooseComposer({
                 onClick={() => void send()}
                 disabled={!canSend}
                 aria-label={submitLabel}
-                title={queueHint || `${submitLabel}（${submitHint}）`}
+                title={queueHint || (queueing
+                  ? `${submitLabel}（${steerable ? `Enter 立即发送，${altLabel}+Enter 排队` : "回复结束后自动发送"}）`
+                  : `${submitLabel}（${submitHint}）`)}
               >
                 <SendIcon />
-                <span>{confirmingModel ? "确认中…" : queueing ? "排队" : "发送"}</span>
+                <span>{confirmingModel ? "确认中…" : steerable ? "立即发送" : queueing ? "排队" : "发送"}</span>
               </button>
             )}
           </div>

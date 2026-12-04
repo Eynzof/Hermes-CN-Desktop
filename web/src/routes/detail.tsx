@@ -447,6 +447,8 @@ export function DetailRoute() {
   const pendingClarification = runtime.pendingClarifications?.[0];
   const removeClarification = useSetAtom(removeClarificationAtom);
 
+  // onSend 在 steerQueuedEntry 之前定义（后者依赖队列状态），经 ref 调用。
+  const steerQueuedEntryRef = useRef<(entry: QueuedPromptEntry) => void>(() => {});
   const onSend = useCallback(async (
     payload: ComposerSubmitPayload,
     controls: ComposerSubmitControls,
@@ -467,7 +469,10 @@ export function DetailRoute() {
     // Queue before releasing the tool: the turn can settle as soon as the
     // gateway processes the skip, and that transition drains the queue.
     if (runtimeIsBusy) {
-      enqueueQueuedPrompt(taskId, payload, Date.now());
+      const { deliveryMode, ...queued } = payload;
+      const entry = enqueueQueuedPrompt(taskId, queued, Date.now());
+      // Enter 默认立即送达（steer）；送不到就留在队列里，回复结束后自动发送。
+      if (entry && deliveryMode === "steer") steerQueuedEntryRef.current(entry);
     }
     if (pendingClarification) {
       const skip = getGatewayClient().request("clarify.respond", {
@@ -552,15 +557,9 @@ export function DetailRoute() {
   // 结束、旧内核不支持）就留在队列里，回复结束后照常自动发送。
   const [steeringQueuedId, setSteeringQueuedId] = useState<string | null>(null);
   const [steerNotice, setSteerNotice] = useState<string | undefined>(undefined);
-  const onQueueSendNow = useCallback((id: string) => {
-    const entry = queuedPrompts.find((item) => item.id === id);
-    if (!entry || !taskId) return;
+  const steerQueuedEntry = useCallback((entry: QueuedPromptEntry) => {
+    if (!taskId || !canSteerQueuedEntry(entry) || steeringQueuedId) return;
     setSteerNotice(undefined);
-    if (!runtimeIsBusy) {
-      void drainEntry(entry, timelineRef.current ?? undefined);
-      return;
-    }
-    if (!canSteerQueuedEntry(entry) || steeringQueuedId) return;
     setSteeringQueuedId(entry.id);
     void redirectSession(runtimeSessionId ?? taskId, entry.text)
       .then((status) => {
@@ -572,7 +571,19 @@ export function DetailRoute() {
         timelineRef.current?.();
       })
       .finally(() => setSteeringQueuedId(null));
-  }, [drainEntry, queuedPrompts, redirectSession, runtimeIsBusy, runtimeSessionId, steeringQueuedId, taskId]);
+  }, [redirectSession, runtimeSessionId, steeringQueuedId, taskId]);
+  steerQueuedEntryRef.current = steerQueuedEntry;
+
+  const onQueueSendNow = useCallback((id: string) => {
+    const entry = queuedPrompts.find((item) => item.id === id);
+    if (!entry || !taskId) return;
+    setSteerNotice(undefined);
+    if (!runtimeIsBusy) {
+      void drainEntry(entry, timelineRef.current ?? undefined);
+      return;
+    }
+    steerQueuedEntry(entry);
+  }, [drainEntry, queuedPrompts, runtimeIsBusy, steerQueuedEntry, taskId]);
 
   useEffect(() => {
     setSteerNotice(undefined);
