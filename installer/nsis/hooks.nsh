@@ -88,6 +88,36 @@
   ClearErrors
 !macroend
 
+; Bundled resources are replaced as a whole. The installer only writes the
+; files of this build, so files that an older build shipped and this one
+; dropped stayed behind, and the desktop copies each directory into the
+; runtime: plugins of a 0.23 test build broke cn.25's WeChat, QQ and Signal
+; adapters on Windows (Hermes-CN-Core FORK_NOTES P-092). Keep the list equal
+; to the directory resources in tauri.conf.json and to CheckResources.
+!macro RemoveHermesBundledResource name
+  ${If} ${FileExists} "$INSTDIR\${name}\*.*"
+    ClearErrors
+    RMDir /r "$INSTDIR\${name}"
+    ${If} ${Errors}
+      SetErrorLevel 2
+      Abort "无法替换旧版内置资源，请关闭 Hermes 后重试安装。"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_PREINSTALL
+  ; Check every file first so a locked one cannot leave a half-removed copy.
+  !insertmacro HermesProcessAction CheckResources "$INSTDIR"
+  ${If} $R0 != 0
+    SetErrorLevel 2
+    Abort "无法替换旧版内置资源，请关闭 Hermes 后重试安装。"
+  ${EndIf}
+  !insertmacro RemoveHermesBundledResource "bundled-runtime"
+  !insertmacro RemoveHermesBundledResource "dashboard"
+  !insertmacro RemoveHermesBundledResource "bundled-skills"
+  !insertmacro RemoveHermesBundledResource "bundled-plugins"
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   !insertmacro HermesProcessAction UninstallerDigest "$INSTDIR"
   ${If} $R0 == 0

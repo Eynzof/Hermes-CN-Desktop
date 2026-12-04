@@ -57,6 +57,41 @@ test("cancel and close failure terminate a hidden maintenance wizard", () => {
   assert.match(check, /!if "\$\{stopCommand\}" == "Quit"\s+MessageBox MB_OK\|MB_ICONSTOP "\$R3" \/SD IDOK\s+SetErrorLevel 2\s+Quit\s+!else\s+SetErrorLevel 2\s+Abort \$R3/);
 });
 
+test("every install replaces the bundled resource directories as a whole", () => {
+  // P-092: the template only writes this build's files, so an upgrade kept the
+  // plugins an older build shipped and the desktop copied them into the runtime.
+  const config = JSON.parse(read("../tauri.conf.json"));
+  const declared = Object.values(config.bundle.resources)
+    .filter((target) => target.endsWith("/"))
+    .map((target) => target.slice(0, -1))
+    .sort();
+  assert.deepEqual(declared, ["bundled-plugins", "bundled-runtime", "bundled-skills", "dashboard"]);
+
+  const hooks = read("../installer/nsis/hooks.nsh");
+  const preinstall = hooks.split("!macro NSIS_HOOK_PREINSTALL\n")[1].split("!macroend")[0];
+  const check = preinstall.indexOf('!insertmacro HermesProcessAction CheckResources "$INSTDIR"');
+  assert.ok(check >= 0);
+  assert.match(preinstall.slice(check), /^[^\n]+\n\s+\$\{If\} \$R0 != 0\n\s+SetErrorLevel 2\n\s+Abort "[^"]+"/);
+  const removed = [...preinstall.matchAll(/!insertmacro RemoveHermesBundledResource "([^"]+)"/g)];
+  assert.ok(removed.every((match) => match.index > check));
+  assert.deepEqual(removed.map((match) => match[1]).sort(), declared);
+
+  const remove = hooks.split("!macro RemoveHermesBundledResource name\n")[1].split("!macroend")[0];
+  assert.match(remove, /ClearErrors\n\s+RMDir \/r "\$INSTDIR\\\$\{name\}"\n\s+\$\{If\} \$\{Errors\}\n\s+SetErrorLevel 2\n\s+Abort "[^"]+"/);
+
+  const helper = read("../installer/nsis/install-process.ps1");
+  const checked = helper.match(/foreach \(\$name in ([^)]+)\)/)[1].split(",").map((name) => name.trim().replaceAll("'", ""));
+  assert.deepEqual(checked.sort(), declared);
+
+  // The hook runs after the running app is closed and before any file is written.
+  const template = read("../" + config.bundle.windows.nsis.template);
+  const install = template.split("\nSection Install\n")[1].split("\nSectionEnd")[0];
+  const hook = install.indexOf("!insertmacro NSIS_HOOK_PREINSTALL");
+  assert.ok(install.indexOf("!insertmacro CheckHermesInstallProcess") < hook);
+  assert.ok(hook < install.indexOf('File "${MAINBINARYSRCPATH}"'));
+  assert.ok(hook < install.indexOf("{{#each resources}}"));
+});
+
 test("constrained PowerShell permits a fresh install and protects an existing copy", { skip: process.platform !== "win32" }, (t) => {
   const root = mkdtempSync(join(tmpdir(), "hermes-installer-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
