@@ -26,6 +26,7 @@ pub mod profiles;
 pub mod restart;
 pub mod runtime_manager;
 pub mod session_export;
+pub mod soul_store;
 pub mod software_update;
 pub mod terminal;
 pub mod ui_store;

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, ChevronRight, ExternalLink, Search, Sparkles, TriangleAlert, X } from "lucide-react";
+import { BookmarkPlus, Check, ChevronRight, ExternalLink, Search, Sparkles, TriangleAlert, X } from "lucide-react";
 import { Button, Dialog } from "@hermes/shared-ui";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import {
@@ -14,7 +14,7 @@ import s from "./persona-market-panel.module.css";
 
 const PAGE_SIZE = 24;
 export const PERSONA_OVERWRITE_DIALOG_TITLE = "覆盖当前人格？";
-export const PERSONA_OVERWRITE_DIALOG_DESCRIPTION = "当前人格不为空，应用模板会完整替换现有 SOUL.md。是否继续覆盖？";
+export const PERSONA_OVERWRITE_DIALOG_DESCRIPTION = "当前人格不为空，应用后会完整替换现在的 SOUL.md。原来的内容会自动存进历史版本，之后随时可以恢复。";
 
 export function shouldConfirmPersonaOverwrite(currentSoul: string, dirty: boolean): boolean {
   return currentSoul.trim().length > 0 || dirty;
@@ -26,6 +26,8 @@ interface PersonaMarketPanelProps {
   dirty: boolean;
   applying: boolean;
   onApply(prompt: string, persona: PersonaMarketItem): Promise<void>;
+  /** 把市场人格另存为当前档案的用户预设（不改 SOUL.md）。 */
+  onSaveAsPreset?(prompt: string, persona: PersonaMarketItem): Promise<void>;
 }
 
 export function PersonaMarketPanel({
@@ -34,6 +36,7 @@ export function PersonaMarketPanel({
   dirty,
   applying,
   onApply,
+  onSaveAsPreset,
 }: PersonaMarketPanelProps) {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("all");
@@ -44,6 +47,22 @@ export function PersonaMarketPanel({
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [appliedId, setAppliedId] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [presetSavedId, setPresetSavedId] = useState<string | null>(null);
+  const [savingPreset, setSavingPreset] = useState(false);
+
+  const savePreset = async () => {
+    if (!selected || !prompt || !onSaveAsPreset || savingPreset) return;
+    setSavingPreset(true);
+    setDialogError(null);
+    try {
+      await onSaveAsPreset(prompt, selected);
+      setPresetSavedId(selected.id);
+    } catch (error) {
+      setDialogError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSavingPreset(false);
+    }
+  };
 
   const filtered = useMemo(() => filterPersonaMarket(query, category), [query, category]);
   const visible = filtered.slice(0, visibleCount);
@@ -243,10 +262,25 @@ export function PersonaMarketPanel({
                 {appliedId === selected.id && (
                   <div className={s.applied}><Check size={16} /> 已应用到档案 {profile}</div>
                 )}
+                {presetSavedId === selected.id && appliedId !== selected.id && (
+                  <div className={s.applied}><Check size={16} /> 已存为预设，可以在「Hermes 人格」里切换</div>
+                )}
 
                 <footer className={s.dialogFooter}>
-                  <span>应用后会替换当前档案的 SOUL.md</span>
+                  <span>应用后会替换当前档案的 SOUL.md，原内容会留在历史版本里</span>
                   <Dialog.Close asChild><Button type="button" variant="outline">取消</Button></Dialog.Close>
+                  {onSaveAsPreset && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={!prompt || loadingPrompt || savingPreset || presetSavedId === selected.id}
+                      loading={savingPreset}
+                      onClick={() => void savePreset()}
+                    >
+                      <BookmarkPlus size={16} />
+                      {presetSavedId === selected.id ? "已存为预设" : "存为预设"}
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     variant="solid"

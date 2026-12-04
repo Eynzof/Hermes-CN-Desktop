@@ -15,6 +15,8 @@ export interface ProfileDialogShellProps {
   /** footer 两端对齐（左侧放次要动作如「AI 自动生成」）。 */
   footerSpread?: boolean;
   describedById?: string;
+  /** wide：近全屏的大弹窗（编辑 SOUL.md 用）。 */
+  size?: "default" | "wide";
   children: ReactNode;
 }
 
@@ -31,6 +33,7 @@ export function ProfileDialogShell({
   footer,
   footerSpread = false,
   describedById,
+  size = "default",
   children,
 }: ProfileDialogShellProps) {
   return (
@@ -44,6 +47,7 @@ export function ProfileDialogShell({
         <Dialog.Overlay className={s.overlay} />
         <Dialog.Content
           className={s.dialog}
+          data-size={size}
           aria-describedby={describedById}
           onEscapeKeyDown={(event) => {
             if (busy) event.preventDefault();

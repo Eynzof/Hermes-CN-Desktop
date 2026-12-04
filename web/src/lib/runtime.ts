@@ -552,6 +552,9 @@ declare global {
       updateMemoryEntry?(index: number, content: string): Promise<MemoryMutationResult>;
       removeMemoryEntry?(index: number): Promise<boolean>;
       writeUserProfile?(content: string): Promise<MemoryMutationResult>;
+      soulStoreRead?(input: { profile: string; name: string }): Promise<string | null>;
+      soulStoreWrite?(input: { profile: string; name: string; content: string }): Promise<boolean>;
+      soulStoreRemove?(input: { profile: string; name: string }): Promise<boolean>;
       uiStoreSnapshot?(): Promise<UiStoreSnapshot>;
       uiStoreSetKv?(input: { key: string; value: unknown }): Promise<boolean>;
       uiStoreRemoveKv?(input: { key: string }): Promise<boolean>;
