@@ -18,8 +18,8 @@ Official site and downloads: [desktop.hermesagent.org.cn](https://desktop.hermes
 
 <table>
 <tr>
-<td width="180"><a href="https://passport.compshare.cn/register?referral_code=K50gMvv85OmEJ5T9ZDUtDE&ytag=GPU_YY_YX_hermesagent.org.cn"><img src="./docs/assets/compshare.png" alt="Compshare" width="150"></a></td>
-<td>Thanks to Compshare for sponsoring this project! Compshare is UCloud's AI cloud platform, providing stable and comprehensive domestic and international model APIs with just one key. Featuring cost-effective monthly and per-use domestic-model Coding Plan packages, alongside stable officially-relayed overseas models. Supports Claude Code, Codex, and API access. Enterprise-grade high concurrency, 24/7 technical support, and self-service invoicing. Users who register via <a href="https://passport.compshare.cn/register?referral_code=K50gMvv85OmEJ5T9ZDUtDE&ytag=GPU_YY_YX_hermesagent.org.cn">this link</a> will receive a free 5 CNY platform trial credit!</td>
+<td width="180"><a href="https://www.packyapi.com/register?aff=3lj3"><img src="./docs/assets/packyapi.svg" alt="PackyAPI" width="150"></a></td>
+<td>Thanks to PackyAPI for sponsoring this project! Strong models such as Claude, GPT and Gemini at up to 96% off, directly reachable from mainland China with no proxy or overseas card needed. One key connects Hermes Agent and other popular agents. The desktop app ships a built-in PackyCode preset: paste your API key and go. Sign up via <a href="https://www.packyapi.com/register?aff=3lj3">this link</a>.</td>
 </tr>
 </table>
 
