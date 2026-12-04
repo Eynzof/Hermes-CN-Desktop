@@ -11,7 +11,7 @@ test("运行中的真实子任务可追加指令并停止", async ({ page }) => 
   await page.getByRole("textbox", { name: "输入消息" }).fill("v090-subagent-control");
   await page.getByRole("button", { name: "发送消息" }).click();
   await expect(page).toHaveURL(/\/tasks\/.+/);
-  await page.getByRole("button", { name: "子Agent 监视", exact: true }).click();
+  await page.getByRole("button", { name: "子 Agent", exact: true }).click();
   await expect(page.getByRole("button", { name: "追加指令", exact: true })).toBeVisible();
   await page.getByRole("textbox", { name: "输入消息" }).fill("v090-parent-follow-up");
   await page.getByRole("button", { name: "发送消息" }).click();
@@ -19,7 +19,7 @@ test("运行中的真实子任务可追加指令并停止", async ({ page }) => 
   await page.getByRole("button", { name: "追加指令", exact: true }).click();
   await page.getByRole("textbox", { name: "子任务追加指令" }).fill("补充：只处理当前测试数据。");
   await page.getByRole("button", { name: "发送指令", exact: true }).click();
-  await expect(page.getByText("指令已排队，将在下一个执行步骤读取。", { exact: true })).toBeVisible();
+  await expect(page.getByText("指令已送达，子任务会在下一步读取。", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "停止子任务", exact: true }).click();
   await expect.poll(() => events.some((frame) => frame.includes('"subagent.complete"') && frame.includes('"interrupted"')), { timeout: 30_000 }).toBe(true);
   await expect(page.getByRole("button", { name: "追加指令", exact: true })).toHaveCount(0);
@@ -32,7 +32,7 @@ test("定时任务编辑保留运行记忆并可清除网页监控", async ({ pa
     await page.goto("/cron");
     await page.getByRole("button", { name: "新建任务", exact: true }).first().click();
     await page.getByLabel("名称（可选）").fill(name);
-    await page.getByLabel("调度表达式").fill("every 12h");
+    await page.getByLabel("运行计划").fill("every 12h");
     await page.getByLabel("Prompt", { exact: true }).fill("发现网页变化后汇报差异。");
     await page.getByLabel("运行记忆", { exact: true }).selectOption("on");
     await page.getByLabel("监控网页（可选）").fill("https://example.com/updates");

@@ -56,7 +56,7 @@ export function ProfileModelDialog({
   return (
     <ProfileDialogShell
       open
-      title="改模型"
+      title="修改模型"
       titleSub={p.name}
       busy={setModel.isPending}
       onClose={onClose}
@@ -79,10 +79,10 @@ export function ProfileModelDialog({
     >
       {noChoices ? (
         <p className={s.modelEmpty}>
-          还没有已授权的服务商 —— 先在 <code>/models</code> 配置一个 API Key 再来选模型。
+          还没有可用的服务商，请先到“模型”页配置 API Key，再回来选择模型。
         </p>
       ) : (
-        <Field label="模型" hint="选择服务商和模型，应用到这个档案。">
+        <Field label="模型" hint="为这个档案选择服务商和模型。">
           <ProfileModelSelect
             value={sel}
             onChange={setSel}
@@ -122,7 +122,7 @@ export function ProfileDescriptionDialog({
       {
         onSuccess: (r) => {
           if (r.ok && r.description) setText(r.description);
-          else setGenReason(r.reason || "自动生成失败");
+          else setGenReason(r.reason || "没能自动生成");
         },
       },
     );
@@ -131,7 +131,7 @@ export function ProfileDescriptionDialog({
   return (
     <ProfileDialogShell
       open
-      title="改描述"
+      title="修改描述"
       titleSub={p.name}
       busy={busy}
       onClose={onClose}
@@ -160,7 +160,7 @@ export function ProfileDescriptionDialog({
     >
       <Field
         label="描述"
-        hint="一两句话说明这个档案的角色（用于看板分派和选择档案）。手动填写后，不会再被自动生成覆盖。"
+        hint="用一两句话说明这个档案是做什么的，看板分派任务和挑选档案时会参考。手动填写后不会再被自动生成覆盖。"
       >
         <Textarea
           className={s.descArea}
@@ -171,7 +171,7 @@ export function ProfileDescriptionDialog({
           autoFocus
         />
       </Field>
-      {genReason && <div className={s.descGenReason}>自动生成未成功：{genReason}</div>}
+      {genReason && <div className={s.descGenReason}>没能自动生成：{genReason}</div>}
       {update.isError && <div className={s.formError}>{errText(update.error)}</div>}
       {describe.isError && <div className={s.formError}>{errText(describe.error)}</div>}
     </ProfileDialogShell>

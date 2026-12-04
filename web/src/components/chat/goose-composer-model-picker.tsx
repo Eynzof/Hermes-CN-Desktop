@@ -86,11 +86,11 @@ export function modelMatches(model: string, query: string): boolean {
 }
 
 const sessionModelLabels = {
-  loading: "正在读取此对话的模型…",
+  loading: "正在读取这个对话的模型…",
   failed: "读取对话模型失败",
-  confirming: "正在确认此对话的模型…",
-  unknown: "模型未确认",
-  unrecorded: "此对话未记录模型",
+  confirming: "正在确认这个对话的模型…",
+  unknown: "无法确认模型",
+  unrecorded: "这个对话没有记录模型",
 };
 
 export function modelButtonText(
@@ -174,8 +174,8 @@ const CAPABILITIES: CapDescriptor[] = [
 type GroupKey = "recent" | "configured" | "moa";
 
 const GROUP_LABELS: Record<GroupKey, { name: string; subtitle: string }> = {
-  recent: { name: "最近", subtitle: "近 7 日使用过的模型" },
-  configured: { name: "已配置", subtitle: "已配置供应商可用的模型" },
+  recent: { name: "最近", subtitle: "最近 7 天用过的模型" },
+  configured: { name: "已配置", subtitle: "已配置服务商的模型" },
   moa: { name: "MoA", subtitle: "多模型协作预设" },
 };
 
@@ -716,8 +716,8 @@ function ModelPickerBody({
     const preset = isMoa && source.data?.kind === "named" && source.data.names.includes(candidate.model)
       ? effective.data?.presets[candidate.model] : undefined;
     const moaHint = preset
-      ? (preset.enabled ? `${preset.reference_models.filter(slot => slot.enabled !== false).length} 个参考模型 + 1 个汇总模型` : "协作已关闭 · 仅汇总模型")
-      : (isMoa && legacy ? "旧版配置 · 当前生效的组合与配置不同" : "");
+      ? (preset.enabled ? `${preset.reference_models.filter(slot => slot.enabled !== false).length} 个参考模型 + 1 个汇总模型` : "协作已关闭 · 只用汇总模型")
+      : (isMoa && legacy ? "旧版配置 · 实际使用的组合与配置不一致" : "");
     const missing = hasListings && !candidate.routeConflict && isMissingFromListing(
       listings, providerListingRoute(backend, profile, candidate.providerSlug, candidate.baseUrl),
       getProviderEntry(config, candidate.catalogId), candidate.model,
@@ -739,13 +739,13 @@ function ModelPickerBody({
         data-current={isCurrent ? "true" : undefined}
         disabled={switchingModel || candidate.routeConflict || (isMoa && (source.isFetching || effective.isLoading))}
         aria-label={`切换到 ${candidate.providerName} 的 ${candidate.model}`}
-        title={`单击切换当前会话 · 按住 ${defaultModelModifier} 单击同时设为全局默认`}
+        title={`单击切换当前对话的模型 · 按住 ${defaultModelModifier} 单击同时设为默认模型`}
         onClick={async (event) => {
           const acting = effective.data?.presets[candidate.model]?.aggregator;
           if (isMoa && legacy && acting && confirmApi && !await confirmApi.confirm({
-            title: "使用当前内核生效的组合？",
-            body: `当前聚合模型为 ${acting.provider} / ${acting.model}，组合与旧配置不同。你可以返回重建旧组合，或选择其他模型。`,
-            confirmLabel: "继续使用该组合",
+            title: "使用内核当前的模型组合？",
+            body: `内核当前使用的汇总模型是 ${acting.provider} / ${acting.model}，和旧配置里的组合不一样。你可以返回重新设置组合，或换一个模型。`,
+            confirmLabel: "继续使用",
             cancelLabel: "返回模型列表",
           })) return;
           const selection = {
@@ -766,8 +766,8 @@ function ModelPickerBody({
         <div className={s.mpRowIdentity}>
           <div className={s.mpRowTitle}>
             <span>{candidate.model}</span>
-            {isCurrent && <span className={s.mpCurrentBadge}><Check aria-hidden="true" />{missing ? "当前，服务端未列出" : "当前"}</span>}
-            {!isCurrent && missing && <span className={s.mpCurrentBadge}>已配置，服务端未列出</span>}
+            {isCurrent && <span className={s.mpCurrentBadge}><Check aria-hidden="true" />{missing ? "当前（服务商未列出）" : "当前"}</span>}
+            {!isCurrent && missing && <span className={s.mpCurrentBadge}>已配置（服务商未列出）</span>}
           </div>
           <div className={s.mpRowMeta}>
             {moaHint && <span>{moaHint} · </span>}
@@ -851,8 +851,8 @@ function ModelPickerBody({
               setHighlight(undefined);
               onSearchChange(event.target.value);
             }}
-            placeholder="搜索模型、平台或能力"
-            aria-label="搜索模型、平台或能力"
+            placeholder="搜索模型、服务商或能力"
+            aria-label="搜索模型、服务商或能力"
             className={s.modelSearch}
           />
           {modelSearch && (
@@ -864,23 +864,23 @@ function ModelPickerBody({
 
       <div className={s.mpCurrentBar}>
         <div>
-          <span className={s.mpCurrentLabel}>{freeProblem ? "当前模型不可用" : portalSignedOut ? "当前 · 未登录 Nous Portal" : "当前会话"}</span>
-          <strong>{sessionModelStatus ? sessionModelLabels[sessionModelStatus] : currentSelection?.model || "尚未选择模型"}</strong>
+          <span className={s.mpCurrentLabel}>{freeProblem ? "当前模型不可用" : portalSignedOut ? "当前 · 未登录 Nous Portal" : "当前对话"}</span>
+          <strong>{sessionModelStatus ? sessionModelLabels[sessionModelStatus] : currentSelection?.model || "还没选模型"}</strong>
           {(sessionModelStatus === "failed" || sessionModelStatus === "unknown") && <button type="button" onClick={onRetrySessionModel}>重新读取对话模型</button>}
           {currentSelection?.provider && <span>{currentSelection.provider}</span>}
           {freeProblem && <span>{freeProblem}</span>}
         </div>
-        <span className={s.mpSwitchHint}>单击切换当前会话 · {defaultModelModifier} 单击同时设为默认</span>
+        <span className={s.mpSwitchHint}>单击切换当前对话的模型 · {defaultModelModifier} 单击同时设为默认模型</span>
       </div>
 
       {loading || sessionModelStatus === "loading" ? (
-        <LoadingState variant="block" label={sessionModelStatus === "loading" ? "正在读取对话模型" : "正在加载模型…"} />
+        <LoadingState variant="block" label={sessionModelStatus === "loading" ? "正在读取对话模型…" : "正在加载模型…"} />
       ) : (
         <div className={s.mpLayout}>
           <div className={s.mpCandidates}>
             {legacy && (activeGroup === "moa" || (activeGroup === "all" && visible.moa.length > 0)) && (
               <div className={s.mpWarnings}>
-                <div><CircleAlert aria-hidden="true" />旧版混合模型配置与生效的组合不同。<Link to="/models#moa">打开混合模型设置</Link></div>
+                <div><CircleAlert aria-hidden="true" />旧版 MoA 配置与实际使用的组合不一致。<Link to="/models#moa">打开 MoA 设置</Link></div>
               </div>
             )}
             {error && (
@@ -896,7 +896,7 @@ function ModelPickerBody({
                 {Array.from(buckets.conflicting, slug => (
                   <div key={slug}>
                     <CircleAlert aria-hidden="true" />
-                    {slug} 配置冲突，请为同名服务设置不同的名称或 provider_key。
+                    {slug} 配置冲突：有重名的服务商，请给它们设置不同的名称或 provider_key。
                     {onConfigureProvider && <button type="button" onClick={() => onConfigureProvider(slug)}>模型设置</button>}
                   </div>
                 ))}
@@ -907,7 +907,7 @@ function ModelPickerBody({
                 {buckets.unavailable.map(p => (
                   <div key={p.slug}>
                     <CircleAlert aria-hidden="true" />
-                    {providerLabel(p)} · {findCatalog(p.slug)?.models.length ? "内置目录，可能已过期" : "未获取到模型列表"}
+                    {providerLabel(p)} · {findCatalog(p.slug)?.models.length ? "使用内置列表，可能不是最新" : "没能获取模型列表"}
                     {onConfigureProvider && <button type="button" onClick={() => onConfigureProvider(p.slug)}>模型设置</button>}
                   </div>
                 ))}
@@ -934,8 +934,8 @@ function ModelPickerBody({
                   <Search aria-hidden="true" />
                   <strong>{hasAvailableModels ? "没有匹配的模型" : "还没有可用模型"}</strong>
                   <span>{hasAvailableModels
-                    ? "换个关键词或清除能力筛选后再试。"
-                    : "请先在模型设置页配置供应商，完成后即可在这里切换。"}</span>
+                    ? "换个关键词，或清除能力筛选再试试。"
+                    : "请先到“模型”页配置服务商，之后就能在这里切换。"}</span>
                   {(activeCaps.size > 0 || modelSearch) && <button type="button" onClick={clearFilters}>清除筛选</button>}
                 </div>
               ) : (

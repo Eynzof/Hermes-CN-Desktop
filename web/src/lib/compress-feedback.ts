@@ -25,7 +25,7 @@ export function formatCompressNotice(result: SessionCompressResult, focus = ""):
     (typeof before === "number" && typeof after === "number" && before === after);
 
   if (noChange) {
-    const size = typeof beforeTok === "number" ? `约 ${formatTokens(beforeTok)} tokens` : "";
+    const size = typeof beforeTok === "number" ? `约 ${formatTokens(beforeTok)} Token` : "";
     const count = typeof before === "number" ? `${before} 条消息` : "";
     const detail = [count, size].filter(Boolean).join("、");
     return `上下文无需压缩${focusSuffix}${detail ? `：当前${detail}` : ""}。`;
@@ -35,7 +35,7 @@ export function formatCompressNotice(result: SessionCompressResult, focus = ""):
     typeof before === "number" && typeof after === "number" ? `${before} → ${after} 条消息` : "";
   const tokPart =
     typeof beforeTok === "number" && typeof afterTok === "number"
-      ? `约 ${formatTokens(beforeTok)} → ${formatTokens(afterTok)} tokens`
+      ? `约 ${formatTokens(beforeTok)} → ${formatTokens(afterTok)} Token`
       : "";
   const detail = [msgPart, tokPart].filter(Boolean).join("，");
   return `已压缩上下文${focusSuffix}${detail ? `：${detail}` : ""}。`;

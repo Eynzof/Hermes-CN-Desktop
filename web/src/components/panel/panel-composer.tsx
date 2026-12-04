@@ -174,7 +174,7 @@ export function PanelComposer() {
   }, []);
 
   const onSelectAndSetDefault = useCallback(async (selection: ComposerModelSelection) => {
-    if (!config) throw new Error("配置尚未加载，请稍后重试");
+    if (!config) throw new Error("配置还没加载完，请稍后再试");
     await saveConfig.mutateAsync(buildPickerDefaultUpdate(config, selection));
     onModelSelect(selection);
   }, [config, onModelSelect, saveConfig]);
@@ -238,9 +238,9 @@ export function PanelComposer() {
         initialNonce={prefilledDraft.nonce}
         initialWorkspacePath={initialWorkspacePath}
         onDraftChange={onDraftChange}
-        placeholder={`描述你想完成的任务，${submitShortcutHint}…`}
+        placeholder={`说说你想做什么，${submitShortcutHint}…`}
         variant="big"
-        headerLabel="新任务"
+        headerLabel="新对话"
         showCompressCommand={false}
         showMeta={false}
         loading={sending}
@@ -265,7 +265,7 @@ export function PanelComposer() {
           skills: enabledSkills,
           loading: skillsQuery.isLoading || skillsQuery.isFetching,
           error: skillsQuery.isError
-            ? (skillsQuery.error instanceof Error ? skillsQuery.error.message : "Skill 加载失败")
+            ? (skillsQuery.error instanceof Error ? skillsQuery.error.message : "技能加载失败")
             : undefined,
           disabled: sending,
         }}

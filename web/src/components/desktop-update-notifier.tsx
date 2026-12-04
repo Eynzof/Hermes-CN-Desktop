@@ -89,10 +89,10 @@ export function DesktopUpdateNotifier() {
           onPointerDownOutside={(event) => { if (applying) event.preventDefault(); }}>
           <Dialog.Title className={s.title}>
             <span className={s.titleIcon}><Sparkles size={16} /></span>
-            {applying ? "正在应用更新" : ready ? "更新已准备好" : "Hermes 有更新可用"}
+            {applying ? "正在安装更新" : ready ? "更新已准备好" : "Hermes 有新版本"}
           </Dialog.Title>
           <Dialog.Description id="software-update-description" className={s.body}>
-            {applying ? "正在完成版本切换，请稍候。" : updateImpact(state)}
+            {applying ? "马上就好，请稍候。" : updateImpact(state)}
           </Dialog.Description>
           {!applying && <>
             {state.targets.map((target) => <div key={target.kind} className={s.body}>

@@ -11,7 +11,7 @@ test('MEMCFG-001 记忆总览、启用外置服务、通过高级配置停用及
   try {
     await switchProfile(app, name);
     await route(app, '/memconfig');
-    await expect(app.getByText('未启用外置后端', { exact: true })).toBeVisible();
+    await expect(app.getByText('未使用外置后端', { exact: true })).toBeVisible();
     await app.getByRole('main').getByRole('link', { name: /^Hindsight/ }).click();
     await app.getByRole('combobox', { name: /^Mode Connection/ }).selectOption('local_external');
     await app.getByRole('textbox', { name: /^API URL / }).fill('http://127.0.0.1:18888');
@@ -35,7 +35,7 @@ test('MEMCFG-001 记忆总览、启用外置服务、通过高级配置停用及
     await expect.poll(async () => (await api(app, '/api/memory')).active || '').toBe('');
     await app.reload();
     await route(app, '/memconfig');
-    await expect(app.getByText('未启用外置后端', { exact: true })).toBeVisible();
+    await expect(app.getByText('未使用外置后端', { exact: true })).toBeVisible();
     const saved = await api(app, '/api/memory/providers/hindsight/config');
     expect(saved.fields.find((f: any) => f.key === 'bank_id').value).toBe(name);
     const result = await chat(app, '仅回复 BUILTIN-MEMORY-MODE，不要使用工具。', 'BUILTIN-MEMORY-MODE');

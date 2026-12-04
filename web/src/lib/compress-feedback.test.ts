@@ -11,7 +11,7 @@ describe("formatCompressNotice", () => {
       before_tokens: 85_000,
       after_tokens: 12_000,
     });
-    expect(text).toBe("已压缩上下文：40 → 8 条消息，约 85.0k → 12.0k tokens。");
+    expect(text).toBe("已压缩上下文：40 → 8 条消息，约 85.0k → 12.0k Token。");
   });
 
   it("reports a no-op when nothing was removed", () => {
@@ -23,7 +23,7 @@ describe("formatCompressNotice", () => {
       before_tokens: 9_000,
       after_tokens: 9_000,
     });
-    expect(text).toBe("上下文无需压缩：当前6 条消息、约 9.0k tokens。");
+    expect(text).toBe("上下文无需压缩：当前6 条消息、约 9.0k Token。");
   });
 
   it("includes the focus topic when provided", () => {
@@ -32,7 +32,7 @@ describe("formatCompressNotice", () => {
       "保留鉴权相关讨论",
     );
     expect(text).toBe(
-      "已压缩上下文（聚焦：保留鉴权相关讨论）：20 → 10 条消息，约 50.0k → 30.0k tokens。",
+      "已压缩上下文（聚焦：保留鉴权相关讨论）：20 → 10 条消息，约 50.0k → 30.0k Token。",
     );
   });
 

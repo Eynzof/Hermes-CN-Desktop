@@ -8,7 +8,7 @@ test('CRON-001 定时任务创建编辑、暂停恢复、真实执行历史和�
   await route(app, '/cron');
   await app.getByRole('button', { name: '新建任务', exact: true }).first().click();
   await app.getByLabel('名称（可选）').fill(name);
-  await app.getByLabel('调度表达式').fill('every 12h');
+  await app.getByLabel('运行计划').fill('every 12h');
   await app.getByLabel('发送目标').selectOption('local');
   await app.getByLabel('Prompt', { exact: true }).fill(`实际使用文件写入工具创建 UTF-8 文件 ${file.replaceAll('\\', '/')}，内容仅为 ${name}。完成后回复相同标记。只操作该测试文件，不发送外部消息。`);
   await app.getByRole('button', { name: '创建任务', exact: true }).click();

@@ -261,7 +261,7 @@ describe("飞书接入状态", () => {
   });
 
   it.each([
-    ["websocket", "长连接"], ["webhook", "Webhook 回调"], ["…bsocket", "未报告"], [undefined, "未报告"],
+    ["websocket", "长连接"], ["webhook", "Webhook 回调"], ["…bsocket", "未知"], [undefined, "未知"],
   ])("只显示接口明确返回的连接方式 %s", (mode, label) => {
     const html = renderToStaticMarkup(createElement(MetaStrip, {
       platform: "feishu", profile: "default", statusData: undefined,

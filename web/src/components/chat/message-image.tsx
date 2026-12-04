@@ -35,10 +35,10 @@ function ImagePlaceholder({
       <span className={s.imageFallbackBody}>
         <span className={s.imageFallbackTitle}>
           {reason === "loading"
-            ? "图片加载中"
+            ? "图片加载中…"
             : reason === "failed"
               ? "图片加载失败"
-              : "图片暂不能直接预览"}
+              : "这张图片无法直接预览"}
         </span>
         <span className={s.imageFallbackMeta}>{label}</span>
         {source ? (

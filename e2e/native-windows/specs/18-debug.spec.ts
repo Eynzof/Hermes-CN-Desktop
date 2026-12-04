@@ -12,21 +12,21 @@ test('OBS-004 真实事件筛选、详情、暂停清空、JSON 与原生 Debug 
   const events = JSON.parse((await native({ action: 'clipboard' })).text);
   expect(events.some((e: any) => JSON.stringify(e).includes(id))).toBe(true);
   await app.getByRole('button', { name: 'Gateway', exact: true }).click();
-  await app.getByPlaceholder('搜索 summary…').fill('message');
+  await app.getByPlaceholder('搜索摘要…').fill('message');
   const event = app.getByRole('button').filter({ hasText: /\[gateway\]message/ }).first();
   await expect(event).toBeVisible();
   await event.click();
   await expect(app.getByRole('main').locator('pre').first()).toBeVisible();
-  await app.getByPlaceholder('搜索 summary…').fill('no-such-event-unique');
-  await expect(app.getByText('（暂无匹配条目）', { exact: true })).toBeVisible();
-  await app.getByPlaceholder('搜索 summary…').fill('');
+  await app.getByPlaceholder('搜索摘要…').fill('no-such-event-unique');
+  await expect(app.getByText('没有匹配的记录', { exact: true })).toBeVisible();
+  await app.getByPlaceholder('搜索摘要…').fill('');
   await app.getByRole('button', { name: '全部', exact: true }).first().click();
   for (const level of ['error', 'warn', 'info']) {
     await app.getByRole('button', { name: level, exact: true }).click();
     await expect(app.getByRole('button', { name: level, exact: true })).toHaveAttribute('data-active', 'true');
   }
   await app.getByRole('button', { name: '全部', exact: true }).nth(1).click();
-  await app.getByRole('button', { name: '导出 debug 包', exact: true }).click();
+  await app.getByRole('button', { name: '导出诊断包', exact: true }).click();
   const notice = app.getByText(/已导出 .* 的 debug 包，共/);
   await expect(notice).toBeVisible({ timeout: 60_000 });
   const zip = (await notice.innerText()).split('已打开：')[1].trim();

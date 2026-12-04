@@ -46,6 +46,6 @@ export function getLocalContextWarning(input: {
   return {
     length,
     source,
-    message: `${sourceText}上下文约 ${formatTokens(length)} tokens，低于 Hermes 要求的 ${formatTokens(MINIMUM_LOCAL_CONTEXT_LENGTH)}。建议将本地运行时和桌面端覆盖都设为 ${formatTokens(RECOMMENDED_LOCAL_CONTEXT_LENGTH)}，否则启动或运行时可能被拒绝。`,
+    message: `${sourceText}上下文约 ${formatTokens(length)} Token，低于 Hermes 要求的 ${formatTokens(MINIMUM_LOCAL_CONTEXT_LENGTH)}。建议把本地模型服务和桌面端的上下文长度都设为 ${formatTokens(RECOMMENDED_LOCAL_CONTEXT_LENGTH)}，否则启动或运行时可能会被拒绝。`,
   };
 }

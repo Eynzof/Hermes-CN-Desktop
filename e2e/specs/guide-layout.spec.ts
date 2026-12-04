@@ -8,7 +8,7 @@ test.describe("新手使用引导", () => {
 
     await expect(page.getByRole("img", { name: "Hermes Agent 品牌 Logo" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "你想怎么开始使用 Hermes？" })).toBeVisible();
-    await expect(page.getByText("不确定怎么选？直接选择“开箱即用”，适合绝大多数用户。")).toBeVisible();
+    await expect(page.getByText("拿不准的话，选“开箱即用”就好，适合绝大多数人。")).toBeVisible();
     await expect(page.getByRole("button", { name: /开箱即用/ })).toContainText("第一次使用");
     await expect(page.getByRole("button", { name: /连接已有 Hermes/ })).toContainText("已经在本机另一套环境或服务器上运行 Hermes");
 
@@ -81,7 +81,7 @@ test.describe("新手使用引导", () => {
 
     await expect(page.getByRole("heading", { name: "连接你已有的 Hermes" })).toBeVisible();
     await expect(page.getByRole("radio", { name: /本机其他 Hermes/ })).toBeVisible();
-    await expect(page.getByRole("radio", { name: /远端服务器 Hermes/ })).toBeVisible();
+    await expect(page.getByRole("radio", { name: /远程服务器上的 Hermes/ })).toBeVisible();
     await expect(page.getByRole("button", { name: "连接并进入桌面端" })).toBeVisible();
     await expect(page.getByText("卸载内核", { exact: false })).toHaveCount(0);
   });

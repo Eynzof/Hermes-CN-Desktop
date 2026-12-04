@@ -286,7 +286,7 @@ describe("MessageTimeline", () => {
     expect(html).toContain('data-system-kind="skill-invocation"');
     expect(html).toContain('data-kind="skill-invocation"');
     expect(html).toContain('role="status"');
-    expect(html).toContain("Skill 指令已加载");
+    expect(html).toContain("已加载技能");
     expect(html).toContain('data-skill-invocation="true"');
     expect(html).not.toContain('data-role="user"');
     expect(html).not.toContain('data-turn-anchor="true"');

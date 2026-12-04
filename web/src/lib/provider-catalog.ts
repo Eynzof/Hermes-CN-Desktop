@@ -243,12 +243,12 @@ export function buildCustomProviderDeleteUpdate(
   providerId: string,
 ): Record<string, any> {
   if (!providerId.startsWith("custom:")) {
-    throw new Error("只能删除用户添加的自定义服务商。");
+    throw new Error("只能删除你自己添加的服务商。");
   }
 
   const model = asRecord(config.model);
   if (String(model.provider || "") === providerId) {
-    throw new Error("当前主模型正在使用此服务商，请先切换到其他模型后再删除。");
+    throw new Error("主模型正在使用这个服务商，请先换成其他模型再删除。");
   }
 
   const providers = asRecord(config.providers);
@@ -1689,15 +1689,15 @@ export function shouldUpdateDefaultModelOnSave(params: {
 
 export function modelLifecycleNotice(providerId: string, model: string): string | undefined {
   if (providerId === "xiaomi" || providerId === "xiaomi-token-plan") {
-    if (model === "mimo-v2.5-pro") return "小米已下线此型号，请切换至 MiMo V2.6 Pro。";
-    if (model === "mimo-v2.5") return "小米已下线此型号，请切换至 MiMo V2.6 Flash。";
+    if (model === "mimo-v2.5-pro") return "小米已下线这个型号，请换用 MiMo V2.6 Pro。";
+    if (model === "mimo-v2.5") return "小米已下线这个型号，请换用 MiMo V2.6 Flash。";
   }
   if (providerId !== "gemini") return;
   if (model === "gemini-2.5-pro" || model === "gemini-2.5-flash") {
     const replacement = model === "gemini-2.5-pro" ? "gemini-3.8-flash" : "gemini-3.5-flash-lite";
-    return `Google 已弃用此型号。自 2026 年 12 月 1 日起，使用此 ID 的请求将转至 ${replacement}。`;
+    return `Google 已弃用这个型号，2026 年 12 月 1 日起，使用它的请求会自动转到 ${replacement}。`;
   }
-  if (model === "gemini-3.5-flash") return "Google 已将此型号的 API 请求转至 gemini-3.6-flash。";
+  if (model === "gemini-3.5-flash") return "Google 已把这个型号的请求自动转到 gemini-3.6-flash。";
 }
 
 export function mergeProviderCatalog(base: ProviderCatalog, remote: ProviderCatalog): ProviderCatalog {

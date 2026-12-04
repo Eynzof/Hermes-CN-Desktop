@@ -52,7 +52,7 @@ describe("consumer software updates", () => {
   it("waits for running work and only offers apply after it finishes", async () => {
     await mount();
     await update({ ...available, phase: "waiting", activities: [{ id: "a", kind: "cron", sessionId: "job-a", pid: 42, started: null }] });
-    expect(screen.getByText("等待任务结束")).toBeTruthy();
+    expect(screen.getByText("等待进行中的任务结束")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "刷新界面并应用" })).toBeNull();
     await update({ ...available, phase: "ready" });
     expect(screen.getByRole("button", { name: "刷新界面并应用" })).toBeTruthy();

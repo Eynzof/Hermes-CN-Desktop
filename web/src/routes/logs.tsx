@@ -27,7 +27,7 @@ import { SectionShell } from "./section-shell";
 import s from "./logs.module.css";
 
 const LOG_FILE_LABELS: Record<LogFileOption, string> = {
-  agent: "智能体",
+  agent: "Agent",
   errors: "错误",
   gateway: "网关",
 };
@@ -43,7 +43,7 @@ const LOG_LEVEL_LABELS: Record<LogLevelOption, string> = {
 const LOG_COMPONENT_LABELS: Record<LogComponentOption, string> = {
   all: "全部",
   gateway: "网关",
-  agent: "智能体",
+  agent: "Agent",
   tools: "工具",
   cli: "CLI",
   cron: "Cron",
@@ -174,7 +174,7 @@ export function LogsRoute() {
       : buildLogText(visibleLines, { redact: query.redact });
 
     if (!content) {
-      setExportState({ tone: "error", message: "当前没有可导出的日志。" });
+      setExportState({ tone: "error", message: "没有可以导出的日志。" });
       return;
     }
 
@@ -199,7 +199,7 @@ export function LogsRoute() {
         downloadInBrowser(fileName, content, format);
         setExportState({
           tone: "normal",
-          message: `已生成 ${formatBytes(new Blob([content]).size)} 的 ${format.toUpperCase()} 下载文件：${fileName}`,
+          message: `已下载 ${format.toUpperCase()} 文件（${formatBytes(new Blob([content]).size)}）：${fileName}`,
         });
       }
     } catch (error) {
@@ -222,7 +222,7 @@ export function LogsRoute() {
   return (
     <SectionShell
       title="日志"
-      sub="查看桌面端的智能体、网关与错误日志；支持选中复制、批量复制和导出当前结果。"
+      sub="查看 Agent、网关和错误日志，可以复制或导出。"
     >
       <div className={s.page}>
         <section className={s.toolbar} aria-label="日志筛选">
@@ -291,7 +291,7 @@ export function LogsRoute() {
             <input
               value={searchText}
               onChange={(event) => setSearchText(event.target.value)}
-              placeholder="搜索当前拉取的日志…"
+              placeholder="搜索已加载的日志…"
               aria-label="搜索日志"
             />
           </label>
@@ -305,17 +305,17 @@ export function LogsRoute() {
             onClick={() => patchQuery({ live: !query.live }, true)}
           >
             <span className={s.toggleDot} />
-            {query.live ? "自动刷新开启" : "自动刷新关闭"}
+            {query.live ? "自动刷新：开" : "自动刷新：关"}
           </button>
           <button
             type="button"
             className={s.toggleButton}
             data-on={query.redact}
             onClick={() => patchQuery({ redact: !query.redact }, true)}
-            title="影响一键复制和导出文件；手动框选复制仍按屏幕所见复制。"
+            title="作用于“复制可见日志”和导出；手动选中复制的内容不受影响。"
           >
             <ShieldCheck size={12} />
-            {query.redact ? "复制/导出自动脱敏" : "复制/导出保留原文"}
+            {query.redact ? "复制和导出时隐藏敏感信息" : "复制和导出时保留原文"}
           </button>
           <button type="button" className={s.actionButton} onClick={() => void logs.refetch()} disabled={logs.isFetching}>
             {logs.isFetching ? <LoadingIndicator size="xs" /> : <RefreshCw size={12} />}
@@ -352,9 +352,9 @@ export function LogsRoute() {
         <div className={s.metaLine}>
           <span>显示 {visibleLines.length}/{rawLines.length} 行</span>
           <span>最后更新 {lastUpdated}</span>
-          <span>{followingTail ? "正在跟随最新日志" : "已暂停跟随，便于查看历史"}</span>
-          <span>{hasDesktopExport ? "桌面保存对话框可用" : "浏览器下载模式"}</span>
-          {query.q && <span>搜索仅覆盖当前拉取的 {rawLines.length} 行</span>}
+          <span>{followingTail ? "自动滚动到最新" : "已暂停自动滚动"}</span>
+          <span>{hasDesktopExport ? "导出时可选择保存位置" : "导出为浏览器下载"}</span>
+          {query.q && <span>只在已加载的 {rawLines.length} 行中搜索</span>}
         </div>
 
         {exportState && (
@@ -364,7 +364,7 @@ export function LogsRoute() {
         )}
         {logs.isError && logs.data && (
           <div className={s.feedback} data-tone="error">
-            刷新失败，已保留上次成功读取的日志：{errorMessage || "未知错误"}
+            刷新失败，下面是上次读取到的日志：{errorMessage || "未知错误"}
           </div>
         )}
 
@@ -377,7 +377,7 @@ export function LogsRoute() {
                 重试
               </button>
               <Link className={s.actionLink} to="/debug">
-                去 Debug 导出排障包
+                去“调试”页导出诊断包
               </Link>
             </div>
           </div>
@@ -405,9 +405,9 @@ export function LogsRoute() {
                 );
               })}
               {logs.isLoading && visibleLines.length === 0 && <LoadingState variant="block" label="正在加载日志…" />}
-              {!logs.isLoading && rawLines.length === 0 && <EmptyLine>Hermes 还没产生日志，可能是刚启动。</EmptyLine>}
+              {!logs.isLoading && rawLines.length === 0 && <EmptyLine>还没有日志，Hermes 可能刚刚启动。</EmptyLine>}
               {!logs.isLoading && rawLines.length > 0 && visibleLines.length === 0 && (
-                <EmptyLine>没有匹配的日志，请调整关键词或清空筛选。</EmptyLine>
+                <EmptyLine>没有符合条件的日志，换个关键词或清空筛选试试。</EmptyLine>
               )}
             </div>
           </div>

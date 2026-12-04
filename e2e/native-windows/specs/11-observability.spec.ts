@@ -7,12 +7,12 @@ test('OBS-001 刷新健康检查、复制诊断并与真实模型可用性核对
   await route(app, '/health');
   await app.getByRole('button', { name: '刷新检查', exact: true }).click();
   await expect(app.getByRole('button', { name: '刷新检查', exact: true })).toBeEnabled();
-  await app.getByRole('button', { name: '复制诊断 JSON', exact: true }).click();
+  await app.getByRole('button', { name: '复制诊断信息', exact: true }).click();
   const diagnostic = JSON.parse((await native({ action: 'clipboard' })).text);
   expect(diagnostic.dashboard.hermes_home.toLowerCase()).toBe(home.toLowerCase());
   expect(diagnostic.env.DEEPSEEK_API_KEY.is_set).toBe(true);
   expect(JSON.stringify(diagnostic.model)).toContain('deepseek-v4-flash');
-  await expect(app.getByRole('main')).not.toContainText('模型调用需要 API Key 或 OAuth 凭证');
+  await expect(app.getByRole('main')).not.toContainText('调用模型需要 API Key 或 OAuth 登录');
   await testInfo.attach('health-diagnostic', { body: JSON.stringify(diagnostic, null, 2), contentType: 'application/json' });
 });
 

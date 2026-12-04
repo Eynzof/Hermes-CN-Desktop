@@ -29,7 +29,7 @@ function ManagedStartupRecovery() {
     setError("");
     try {
       const result = await window.hermesDesktop!.startManagedRuntime!();
-      if (!result.ok || !result.backendReady) setError(result.error || "内置内核尚未就绪");
+      if (!result.ok || !result.backendReady) setError(result.error || "内置内核还没准备好");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -37,7 +37,7 @@ function ManagedStartupRecovery() {
     }
   }
   return (
-    <OfflinePage title="无法连接内置内核" sub="可以重新启动内核，或导出启动日志以排查原因。">
+    <OfflinePage title="无法连接内置内核" sub="可以重新启动内核，或查看诊断日志找找原因。">
       <div className={s.empty}>
         <HardDrive size={32} />
         <div>
@@ -57,18 +57,18 @@ function OfflineHome() {
   const recoveryReason = runtimeConfig?.backendRecoveryReason;
   const externalTarget = runtimeConfig?.dashboardApiBaseUrl
     ?? runtimeConfig?.apiBaseUrl
-    ?? "已保存的外部目标";
+    ?? "已保存的外部 Hermes";
 
   if (recoveryReason === "managed-backend-unreachable") return <ManagedStartupRecovery />;
 
   if (recoveryReason === "external-backend-auth-required") {
     return (
-      <OfflinePage title="外部 Hermes 需要重新认证" sub={`${externalTarget} 已响应，但当前认证未通过。`}>
+      <OfflinePage title="外部 Hermes 需要重新登录" sub={`${externalTarget} 可以连通，但登录信息无效。`}>
         <div className={s.empty}>
           <Globe2 size={32} />
-          <h2>连接地址有效，凭证需要修复</h2>
-          <p>请重新登录或更新访问令牌。认证完成后，桌面端会重新校验后端版本再进入工作台。</p>
-          <div><Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/connection"; }}><Globe2 size={12} />修复认证</Button></div>
+          <h2>地址没问题，需要重新登录</h2>
+          <p>请重新登录或更新访问令牌。完成后，桌面端会检查对方的版本，然后进入工作台。</p>
+          <div><Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/connection"; }}><Globe2 size={12} />重新登录</Button></div>
         </div>
       </OfflinePage>
     );
@@ -76,11 +76,11 @@ function OfflineHome() {
 
   if (recoveryReason === "external-backend-unreachable") {
     return (
-      <OfflinePage title="外部 Hermes 暂时无法连接" sub={`当前无法访问 ${externalTarget}。`}>
+      <OfflinePage title="外部 Hermes 暂时无法连接" sub={`连不上 ${externalTarget}。`}>
         <div className={s.empty}>
           <CircleOff size={32} />
-          <h2>目标地址没有响应</h2>
-          <p>请检查后端进程、网络和保存的地址。修复后在连接页重新测试并应用。</p>
+          <h2>对方没有响应</h2>
+          <p>请检查那台 Hermes 是否在运行、网络是否通畅、地址是否正确。修好后到“连接”页重新测试。</p>
           <div><Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/connection"; }}><Globe2 size={12} />检查连接</Button></div>
         </div>
       </OfflinePage>
@@ -90,12 +90,12 @@ function OfflineHome() {
   if (recoveryReason === "external-backend-incompatible" || recoveryReason === "external-backend-version-unavailable") {
     const incompatible = recoveryReason === "external-backend-incompatible";
     return (
-      <OfflinePage title={incompatible ? "外部 Hermes 版本暂不兼容" : "无法确认外部 Hermes 版本"} sub={externalTarget}>
+      <OfflinePage title={incompatible ? "外部 Hermes 的版本不兼容" : "无法确认外部 Hermes 的版本"} sub={externalTarget}>
         <div className={s.empty}>
           <Globe2 size={32} />
-          <h2>{incompatible ? "请检查版本与更新" : "后端返回了无法使用的版本信息"}</h2>
+          <h2>{incompatible ? "请检查双方的版本" : "对方返回的版本信息无法识别"}</h2>
           <p>{runtimeConfig?.backendRecoveryDetail}</p>
-          <p>可以检查连接、切换内置内核，或更新桌面界面后重试。</p>
+          <p>可以检查连接、改用内置内核，或者更新桌面端后再试。</p>
           <div>
             <Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/connection"; }}>检查连接</Button>
             <Button variant="outline" onClick={() => { window.location.hash = "#/updates"; }}>软件更新</Button>
@@ -106,12 +106,12 @@ function OfflineHome() {
   }
 
   return (
-    <OfflinePage title="当前没有正在使用的 Hermes 后端" sub="内置内核已停止或卸载。你仍然可以连接外部 Hermes，或恢复内置内核。">
+    <OfflinePage title="还没有可用的 Hermes" sub="内置内核已停止或已卸载。你可以连接外部 Hermes，或重新启用内置内核。">
       <div className={s.empty}>
         <CircleOff size={32} />
         <h2>工作台暂时离线</h2>
-        <p>会话、模型、Skills、MCP 等页面需要后端。连接成功后重新加载即可恢复。</p>
-        <div><Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/guide"; }}><Compass size={12} />继续使用引导</Button></div>
+        <p>对话、模型、技能、MCP 等页面都需要连上 Hermes 才能使用，连上后会自动恢复。</p>
+        <div><Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/guide"; }}><Compass size={12} />打开新手引导</Button></div>
       </div>
     </OfflinePage>
   );
@@ -122,7 +122,7 @@ function OfflineAbout() {
     <OfflinePage title="关于与帮助" sub="离线时也可以访问社区和使用文档。">
       <div className={s.cards}>
         <article><Globe2 size={20} /><h2>中文社区官网</h2><p>查看最新文档、安装说明和社区联系方式。</p><Button variant="outline" onClick={() => void openExternalUrl("https://hermesagent.org.cn")}><ExternalLink size={12} />打开官网</Button></article>
-        <article><Compass size={20} /><h2>重新选择开始方式</h2><p>选择开箱即用，或连接你已经部署好的 Hermes。</p><Button variant="outline" onClick={() => { window.location.hash = "#/guide"; }}>打开引导</Button></article>
+        <article><Compass size={20} /><h2>重新选择开始方式</h2><p>选择开箱即用，或者连接你已经部署好的 Hermes。</p><Button variant="outline" onClick={() => { window.location.hash = "#/guide"; }}>打开引导</Button></article>
       </div>
     </OfflinePage>
   );
@@ -146,7 +146,7 @@ export function OfflineShell() {
       <main>
         <Routes>
           <Route path="/" element={<OfflineHome />} />
-          <Route path="/connection" element={<OfflinePage title="连接外部 Hermes" sub="选择本机其他 Hermes 或远端服务器。"><ConnectionSection showHeading={false} /></OfflinePage>} />
+          <Route path="/connection" element={<OfflinePage title="连接外部 Hermes" sub="连接本机或远程服务器上的 Hermes。"><ConnectionSection showHeading={false} /></OfflinePage>} />
           <Route path="/kernel" element={<OfflinePage title="内置内核" sub="安装、启动、卸载或重装内置内核。"><ManagedRuntimePanel /></OfflinePage>} />
           <Route path="/theme" element={<OfflinePage title="主题" sub="调整整个界面的缩放、对话正文的字号和主题。"><ThemeSection showHeading={false} /></OfflinePage>} />
           <Route path="/updates" element={<UpdatesRoute />} />

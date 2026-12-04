@@ -21,7 +21,7 @@ export function ProfileSwitchOverlay() {
             <>
               正在切换到{" "}
               <span className={s.target}>{state.targetName ?? "新档案"}</span>，
-              内核会短暂重启，连接断开后自动恢复。通常 20-30 秒，请稍候。
+              内核会短暂重启，连接会自动恢复，通常需要 20–30 秒。
             </>
           )}
         </div>

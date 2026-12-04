@@ -23,9 +23,9 @@ it.each([["Win32", "Ctrl"], ["MacIntel", "⌘"]])("在 %s 显示对应的默认�
     </QueryClientProvider>,
   );
 
-  expect(screen.getByText(`单击切换当前会话 · ${key} 单击同时设为默认`)).toBeTruthy();
+  expect(screen.getByText(`单击切换当前对话的模型 · ${key} 单击同时设为默认模型`)).toBeTruthy();
   const rows = screen.getAllByLabelText(/^切换到 Trial 的 example$/);
   for (const row of rows) {
-    expect(row.title).toBe(`单击切换当前会话 · 按住 ${key} 单击同时设为全局默认`);
+    expect(row.title).toBe(`单击切换当前对话的模型 · 按住 ${key} 单击同时设为默认模型`);
   }
 });

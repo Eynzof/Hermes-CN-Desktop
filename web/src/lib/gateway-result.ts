@@ -45,7 +45,7 @@ function isZodError(error: unknown): error is ZodLikeError {
 }
 
 function genericResultMessage(method: string): string {
-  return `内核返回了无法识别的响应（${method}）。可能是版本不一致或连接异常，请重试；若仍失败，请重启 Hermes。`;
+  return `内核返回了无法识别的响应（${method}），可能是版本不一致或连接异常。请重试，仍然失败的话请重启 Hermes。`;
 }
 
 /**
@@ -91,7 +91,7 @@ export function humanizeGatewayError(error: unknown): string {
       summary: "Gateway 响应解析失败（ZodError）",
       payload: { issues: error.issues },
     });
-    return "内核返回了无法识别的响应，请重试；若仍失败，请重启 Hermes。";
+    return "内核返回了无法识别的响应。请重试，仍然失败的话请重启 Hermes。";
   }
 
   const message = error instanceof Error ? error.message : String(error ?? "");

@@ -6,7 +6,7 @@ import { test, expect, route, native, chat, root, python, api, sessionEvidence }
 test('SET-006 前后台完成提醒、真实审批提醒以及扬声器提示音开关', async ({ app }, testInfo) => {
   test.setTimeout(240_000);
   const marker = `notify-policy-${Date.now()}`;
-  const labels = ['系统通知', '提示音', '任务完成时通知', '需要权限确认时通知', '仅窗口在后台时通知'];
+  const labels = ['系统通知', '提示音', '回复完成时通知', '需要确认时通知', '仅在后台时通知'];
   const row = (label: string) => app.getByText(label, { exact: true }).locator('..').locator('..');
   const set = (label: string, value: string) => row(label).getByRole('button', { name: value, exact: true }).click();
   const receipts = () => JSON.parse(execFileSync(python, [path.join(root, 'native-windows', 'scripts', 'notification-evidence.py')], { encoding: 'utf8' }));
@@ -90,7 +90,7 @@ test('SET-006 前后台完成提醒、真实审批提醒以及扬声器提示音
     observed.push({ phase: 'foreground-suppressed', receipts: foregroundReceipts });
     since = latest();
     const backgroundTurn = chat(app, `BG-${marker}：先调用 terminal 执行 powershell.exe -NoProfile -Command "Start-Sleep -Seconds 4"，然后只回复 BG-DONE。`, 'BG-DONE');
-    await expect(app.getByRole('button', { name: '中止响应', exact: true })).toBeVisible();
+    await expect(app.getByRole('button', { name: '停止回复', exact: true })).toBeVisible();
     await native({ action: 'windowState', window: window.name, state: 'minimized' });
     await backgroundTurn;
     await expect.poll(() => receipts().filter((item: any) => item.ArrivalTime > since && item.Payload.includes(marker)).length).toBe(1);
@@ -111,7 +111,7 @@ test('SET-006 前后台完成提醒、真实审批提醒以及扬声器提示音
     observed.push({ phase: 'background-approval', receipts: receipts().filter((item: any) => item.ArrivalTime > since) });
     await foreground();
     await app.getByRole('button', { name: '拒绝', exact: true }).click();
-    await expect(app.getByRole('button', { name: '中止响应', exact: true })).toHaveCount(0, { timeout: 60_000 });
+    await expect(app.getByRole('button', { name: '停止回复', exact: true })).toHaveCount(0, { timeout: 60_000 });
     expect(readFileSync(path.join(folder, 'keep.txt'), 'utf8')).toBe(marker);
     const id = decodeURIComponent(app.url().split('#/tasks/')[1].split('?')[0]);
     await testInfo.attach('real-approval-session', { body: JSON.stringify(sessionEvidence(id), null, 2), contentType: 'application/json' });
@@ -122,7 +122,7 @@ test('SET-006 前后台完成提醒、真实审批提醒以及扬声器提示音
     await foreground();
     const reject = app.getByRole('button', { name: '拒绝', exact: true });
     if (await reject.isVisible()) await reject.click();
-    const stop = app.getByRole('button', { name: '中止响应', exact: true });
+    const stop = app.getByRole('button', { name: '停止回复', exact: true });
     if (await stop.isVisible()) { await stop.click(); await expect(stop).toBeHidden({ timeout: 30_000 }); }
     await route(app, '/common');
     await app.getByRole('radio', { name: approvalMode === 'manual' ? /^默认手动审批/ : /^Smart 智能审批/ }).click();

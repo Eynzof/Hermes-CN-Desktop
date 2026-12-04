@@ -12,7 +12,7 @@ import {
 import s from "./preview-rail.module.css";
 
 const FILE_LABELS: Record<LogFileOption, string> = {
-  agent: "智能体",
+  agent: "Agent",
   errors: "错误",
   gateway: "网关",
 };

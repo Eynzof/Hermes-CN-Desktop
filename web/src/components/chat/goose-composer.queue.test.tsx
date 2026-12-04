@@ -16,8 +16,8 @@ it("retains a transient attachment and the draft when a busy submit is blocked",
   render(<MemoryRouter><GooseComposer loading busySubmitMode="queue" submitShortcut="enter"
     initial="接下来" initialAttachments={[attachment]} onSend={onSend} /></MemoryRouter>);
   const input = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
-  expect(screen.getByText(/此附件无法保存在队列中/)).toBeTruthy();
-  expect((screen.getByRole("button", { name: "加入发送队列" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText(/这个附件无法排队发送/)).toBeTruthy();
+  expect((screen.getByRole("button", { name: "排队发送" }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.keyDown(input, { key: "Enter" });
   expect(input.value).toBe("接下来");
   expect(onSend).not.toHaveBeenCalled();
@@ -109,10 +109,10 @@ it("queues an edited draft during handoff without sending either draft or its at
   fireEvent.change(field, { target: { value: "第二条" } });
   enter();
   expect(onSend).toHaveBeenCalledTimes(1);
-  expect(screen.getByText("上一条正在发送，请稍候。")).toBeTruthy();
+  expect(screen.getByText("上一条还在发送，请稍等。")).toBeTruthy();
   expect((screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement).disabled).toBe(true);
   rerender(composer(true));
-  const queue = screen.getByRole("button", { name: "加入发送队列" }) as HTMLButtonElement;
+  const queue = screen.getByRole("button", { name: "排队发送" }) as HTMLButtonElement;
   expect(queue.disabled).toBe(false);
   fireEvent.click(queue);
   enter();

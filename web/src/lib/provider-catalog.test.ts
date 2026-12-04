@@ -770,14 +770,14 @@ describe("provider catalog config updates", () => {
 
   it("blocks deleting non-custom or current custom providers", () => {
     expect(() => buildCustomProviderDeleteUpdate({ providers: { deepseek: {} } }, "deepseek"))
-      .toThrow(/自定义服务商/);
+      .toThrow(/你自己添加的服务商/);
     expect(() => buildCustomProviderDeleteUpdate(
       {
         model: { provider: "custom:local" },
         providers: { "custom:local": {} },
       },
       "custom:local",
-    )).toThrow(/当前主模型/);
+    )).toThrow(/主模型正在使用/);
   });
 
   it("preserves an existing provider key when saving metadata only", () => {

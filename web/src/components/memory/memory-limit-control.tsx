@@ -35,8 +35,8 @@ export function MemoryLimitControl({ currentLimit, used }: MemoryLimitControlPro
   const unchanged = limit === currentLimit;
   const helper = useMemo(() => {
     if (invalid) return "请输入正整数。";
-    if (limit < used) return "新上限低于当前内容长度；已有内容不会被截断，但需精简后才能继续写入。";
-    return `最少 1 字符。修改后新会话会使用更新后的容量。`;
+    if (limit < used) return "新上限比现有内容还短。已有内容不会被删掉，但要先精简，才能写入新记忆。";
+    return `至少 1 个字符，修改后从新对话开始生效。`;
   }, [invalid, limit, used]);
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {

@@ -16,7 +16,7 @@ test('CRON-004 同一秒快速重复执行网页监控必须各自保留历史',
     await route(app, '/cron');
     await app.getByRole('button', { name: '新建任务', exact: true }).first().click();
     await app.getByLabel('名称（可选）').fill(name);
-    await app.getByLabel('调度表达式').fill('every 12h');
+    await app.getByLabel('运行计划').fill('every 12h');
     await app.getByLabel('发送目标').selectOption('local');
     await app.getByLabel('监控网页（可选）').fill(`http://127.0.0.1:${(server.address() as AddressInfo).port}/change`);
     await app.getByLabel('Prompt', { exact: true }).fill('不要调用工具，只回复 READY。');

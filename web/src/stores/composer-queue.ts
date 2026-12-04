@@ -205,7 +205,7 @@ function installBeforeUnloadWarning() {
   const handler = (event: BeforeUnloadEvent) => {
     if (hasNonSerializableAttachments(liveState)) {
       event.preventDefault();
-      event.returnValue = "有暂存的附件可能丢失";
+      event.returnValue = "暂存的附件可能会丢失";
     }
   };
   window.addEventListener("beforeunload", handler);

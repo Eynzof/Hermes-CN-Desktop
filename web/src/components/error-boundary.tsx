@@ -39,7 +39,7 @@ export class ErrorBoundary extends Component<Props, State> {
       return (
         <div className={styles.container}>
           <div className={styles.card}>
-            <h2 className={styles.title}>页面出现了错误</h2>
+            <h2 className={styles.title}>页面出错了</h2>
             <p className={styles.message}>{this.state.error.message}</p>
             <div className={styles.actions}>
               <button className={styles.button} onClick={this.handleRetry}>

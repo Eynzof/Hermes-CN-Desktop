@@ -33,7 +33,7 @@ test('RUNTIME-003 更新提醒、真实进度与取消、任务等待、界面�
     await check();
     expect((await state()).currentVersion).toBe('0.9.0');
     await route(app, '/');
-    const notice = app.getByRole('dialog', { name: 'Hermes 有更新可用', exact: true });
+    const notice = app.getByRole('dialog', { name: 'Hermes 有新版本', exact: true });
     await expect(notice).toBeVisible();
     await testInfo.attach('automatic-update-modal', { body: await app.screenshot(), contentType: 'image/png' });
     await notice.getByRole('button', { name: '稍后提醒', exact: true }).click();

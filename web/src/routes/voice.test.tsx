@@ -72,8 +72,8 @@ describe("VoiceSettingsView", () => {
       />,
     );
 
-    expect(html).toContain("语音识别 STT");
-    expect(html).toContain("回复朗读 TTS");
+    expect(html).toContain("语音识别（STT）");
+    expect(html).toContain("回复朗读（TTS）");
     expect(html).toContain("体验设置");
     expect(html).toContain("VOICE_TOOLS_OPENAI_KEY 已配置");
     expect(html).toContain("需要 ELEVENLABS_API_KEY");

@@ -108,9 +108,9 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
         <header className={s.backendSummary}>
           <div className={s.summaryIcon}><Database size={20} /></div>
           <div>
-            <small>当前启用后端</small>
-            <strong>{activeMeta?.label ?? "未启用外置后端"}</strong>
-            <span>{activeMeta ? overallState.label : "内置记忆继续可用"}</span>
+            <small>当前使用的后端</small>
+            <strong>{activeMeta?.label ?? "未使用外置后端"}</strong>
+            <span>{activeMeta ? overallState.label : "内置记忆照常可用"}</span>
           </div>
           <div className={s.summaryCheck}>
             <small>总体状态</small>
@@ -131,10 +131,10 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
         </header>
 
         <p className={s.backendIntro}>
-          每个 Hermes 档案只能启用一个外置记忆后端。先保存并检测，确认在线可用后再设为当前；另一个后端的配置不会被删除。
+          每个档案只能使用一个外置记忆后端。请先保存并检测，确认能连上后再设为当前使用；另一个后端的配置会保留。
         </p>
 
-        {providersQuery.isError && <div className={s.inlineError}>无法读取记忆后端列表：{message(providersQuery.error)}</div>}
+        {providersQuery.isError && <div className={s.inlineError}>记忆后端列表读取失败：{message(providersQuery.error)}</div>}
 
         <div className={s.backendSwitcher}>
           {VISIBLE_MEMORY_PROVIDERS.map((provider) => {
@@ -154,7 +154,7 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
                 </span>
                 <span>{meta.description}</span>
                 <small>
-                  {status?.version ? `v${status.version}` : statusQueries[provider].isFetching ? "检测中…" : "尚未返回版本"}
+                  {status?.version ? `v${status.version}` : statusQueries[provider].isFetching ? "检测中…" : "版本未知"}
                   {status?.active && <b><Check size={12} /> 当前</b>}
                 </small>
               </Link>
@@ -167,11 +167,11 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
 
   return (
     <section className={s.backendPanel} data-view="provider">
-      {providersQuery.isError && <div className={s.inlineError}>无法读取记忆后端列表：{message(providersQuery.error)}</div>}
+      {providersQuery.isError && <div className={s.inlineError}>记忆后端列表读取失败：{message(providersQuery.error)}</div>}
       <div className={s.backendDetail} data-standalone="true">
         <div className={s.detailHeader}>
           <div>
-            <small>正在配置</small>
+            <small>配置</small>
             <strong>{MEMORY_BACKEND_META[selected].label}</strong>
           </div>
           <Button
@@ -200,7 +200,7 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
 
         {setupProvider.data?.ok && setupProvider.data.provider === selected &&
           setupProvider.data.results.some((step) => step.status === "restart_required") && (
-          <p role="status">外部记忆组件已安装。请重启 Hermes，以便网关加载组件。</p>
+          <p role="status">外置记忆组件已安装，重启 Hermes 后生效。</p>
         )}
         <MemoryProviderConfig
           provider={selected}

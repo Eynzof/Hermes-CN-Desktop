@@ -22,7 +22,7 @@ test('MCP-001 添加真实 stdio 服务、测试、启停、模型调用及删�
   await card.getByRole('button', { name: '测试连接', exact: true }).click();
   await expect(card).toContainText('e2e_digest', { timeout: 60_000 });
   await card.getByRole('button', { name: '禁用', exact: true }).click();
-  await expect(card.getByText('已禁用', { exact: true })).toBeVisible();
+  await expect(card.getByText('已停用', { exact: true })).toBeVisible();
   await card.getByRole('button', { name: '启用', exact: true }).click();
   await expect(card.getByRole('button', { name: '禁用', exact: true })).toBeEnabled();
   await app.getByRole('button', { name: '重新载入', exact: true }).click();

@@ -31,7 +31,7 @@ export function KanbanRoute() {
   const dashboardUrl = dashboardUrlFromInputs(dashboardInputs);
   const kanbanUrl = dashboardPageUrlFromInputs(dashboardInputs, "/kanban");
   const statusTone = status ? "ready" : isError ? "warn" : "checking";
-  const statusLabel = status ? "Dashboard 已连接" : isError ? "尚未确认 Dashboard 在线" : "正在确认 Dashboard 状态";
+  const statusLabel = status ? "内核已连接" : isError ? "还没确认内核是否在线" : "正在检查内核状态";
 
   const openKanban = async () => {
     if (opening) return;
@@ -71,10 +71,10 @@ export function KanbanRoute() {
           </div>
           <div className={s.heroCopy}>
             <div className={s.eyebrow}>OFFICIAL DASHBOARD</div>
-            <h2>桌面端只提供入口，看板功能继续使用内核自带 Dashboard。</h2>
+            <h2>看板由内核自带的 Dashboard 提供，桌面端只是入口。</h2>
             <p>
-              Kanban 的任务列、分解、调度和运行状态都由 Hermes Agent 内核的官方 Dashboard 维护。
-              这里不会复刻一个桌面端看板，只会把你带到当前运行时对应的 <code>/kanban</code> 页面。
+              看板的任务列、拆解、调度和运行状态都由 Hermes Agent 内核的官方 Dashboard 维护。
+              这里不会另做一个看板，只会带你打开当前内核的 <code>/kanban</code> 页面。
             </p>
           </div>
           <span className={s.statusBadge} data-tone={statusTone}>
@@ -104,7 +104,7 @@ export function KanbanRoute() {
             </div>
           </div>
           <p className={s.helpText}>
-            如果按钮没有反应，可以复制 Kanban 地址到浏览器打开。Dashboard 未就绪时，请先确认底部状态栏里的网关端口或到健康检查页查看内核运行状态。
+            如果按钮没有反应，可以复制看板地址到浏览器打开。如果 Dashboard 还没就绪，先看底部状态栏里的网关端口，或到“健康检查”页确认内核是否在运行。
           </p>
           {openError ? <div className={s.errorBox} role="alert">{openError}</div> : null}
         </section>

@@ -166,8 +166,8 @@ function SessionRow({
           <button
             type="button"
             className={s.rowMore}
-            aria-label="会话操作"
-            title={menuDisabled ? "运行中任务暂不可操作" : "会话操作"}
+            aria-label="对话操作"
+            title={menuDisabled ? "对话进行中，暂时无法操作" : "对话操作"}
             disabled={actionMenuDisabled}
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => event.stopPropagation()}
@@ -354,8 +354,8 @@ export function WorkbenchSidebar() {
           <span className={s.entryIcon}>
             <Folder size={16} />
           </span>
-          <span className={s.entryLabel}>工作空间</span>
-          <span className={s.entryCommand}>/workspace</span>
+          <span className={s.entryLabel}>项目</span>
+          <span className={s.entryCommand}>/projects</span>
         </button>
         <button
           type="button"
@@ -375,7 +375,7 @@ export function WorkbenchSidebar() {
         <section className={s.section}>
           <h2 className={s.workbenchHeading}>进行中</h2>
           {active.length === 0 ? (
-            <div className={s.empty}>暂无运行任务</div>
+            <div className={s.empty}>没有进行中的对话</div>
           ) : (
             active.map((sess) => (
               <SessionRow
@@ -441,7 +441,7 @@ export function WorkbenchSidebar() {
               <span className={s.sideItemIcon}>
                 <Folder size={16} />
               </span>
-              <span className={s.sideItemLabel}>暂无置顶项目</span>
+              <span className={s.sideItemLabel}>还没有置顶的项目</span>
             </button>
           ) : (
             pinnedProjects.map((proj) => {
@@ -468,7 +468,7 @@ export function WorkbenchSidebar() {
         <section className={s.section}>
           <h2 className={s.workbenchHeading}>最近对话</h2>
           {recent.length === 0 ? (
-            <div className={s.empty}>暂无最近会话</div>
+            <div className={s.empty}>还没有对话</div>
           ) : (
             recent.map((sess) => {
               const state: "ok" | "err" =

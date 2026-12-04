@@ -8,7 +8,7 @@ vi.mock("@/lib/runtime", () => ({ runtime: { getConnectionMode: () => "local" } 
 vi.mock("./managed-runtime-panel", () => ({ ManagedRuntimePanel: () => null }));
 
 const url = "http://127.0.0.1:9321";
-const switchLabel = "改用远程服务器模式";
+const switchLabel = "改用远程服务器连接";
 
 async function testLocal(gated: boolean) {
   const bridge = {

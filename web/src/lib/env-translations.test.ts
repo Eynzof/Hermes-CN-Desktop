@@ -56,7 +56,7 @@ describe("translateEnvVar", () => {
   it("builds Chinese display text for advanced provider env vars", () => {
     expect(translateEnvVar("NOUS_BASE_URL", envInfo("Nous Portal base URL override", "provider"))).toEqual({
       label: "Nous Portal Base URL",
-      description: "Nous Portal API Base URL 覆盖；留空时使用默认端点。",
+      description: "Nous Portal 自定义 API Base URL，留空使用默认地址。",
     });
     expect(translateEnvVar("OPENROUTER_API_KEY", envInfo("OpenRouter API key", "provider")).description).toBe(
       "OpenRouter API Key，用于访问该模型服务商。",
@@ -72,7 +72,7 @@ describe("translateEnvVar", () => {
       description: "Newco API Key，用于访问该模型服务商。",
     });
     expect(translateEnvVar("SOME_PROVIDER_CUSTOM_FLAG", envInfo("Some English text", "provider")).description).toBe(
-      "模型服务商相关高级环境变量。原始变量名：SOME_PROVIDER_CUSTOM_FLAG。",
+      "模型服务商的高级环境变量，变量名：SOME_PROVIDER_CUSTOM_FLAG。",
     );
   });
 

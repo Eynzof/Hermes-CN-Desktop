@@ -31,9 +31,9 @@ const STATUS_LABELS: Record<CliDelegationStatus, string> = {
 const MODE_LABELS: Record<string, string> = {
   print: "单次任务",
   exec: "执行任务",
-  review: "代码评审",
-  resume: "续写会话",
-  interactive: "交互会话",
+  review: "代码审查",
+  resume: "继续对话",
+  interactive: "交互对话",
 };
 
 const STATUS_DOT: Record<CliDelegationStatus, "running" | "done" | "error" | "neutral"> = {
@@ -131,7 +131,7 @@ function TimelineRow({ event }: { event: CliDelegationSubEvent }) {
   if (event.kind === "result") {
     const parts = [
       event.numTurns !== undefined ? `${event.numTurns} 轮` : "",
-      event.outputTokens !== undefined ? `输出 ${event.outputTokens} tokens` : "",
+      event.outputTokens !== undefined ? `输出 ${event.outputTokens} Token` : "",
       event.text ?? "",
     ].filter(Boolean);
     return (
@@ -170,7 +170,7 @@ export function CliDelegationCard({ entry }: { entry: CliDelegationEntry }) {
     ? [
         sessionId ? `会话 ${sessionId}` : "",
         entry.result.numTurns !== undefined ? `${entry.result.numTurns} 轮` : "",
-        entry.result.outputTokens !== undefined ? `输出 ${entry.result.outputTokens} tokens` : "",
+        entry.result.outputTokens !== undefined ? `输出 ${entry.result.outputTokens} Token` : "",
       ].filter(Boolean)
     : [];
 
@@ -189,7 +189,7 @@ export function CliDelegationCard({ entry }: { entry: CliDelegationEntry }) {
         {entry.execution === "background" ? <span className={s.badge}>后台</span> : null}
         <span className={s.statusText} data-status={entry.status}>
           {STATUS_LABELS[entry.status]}
-          {entry.status === "detached" ? " · 结果未跟踪" : ""}
+          {entry.status === "detached" ? " · 已脱离跟踪" : ""}
         </span>
         {elapsedLabel ? <span className={s.elapsed}>{elapsedLabel}</span> : null}
       </button>
@@ -215,7 +215,7 @@ export function CliDelegationCard({ entry }: { entry: CliDelegationEntry }) {
           ) : null}
 
           {resultParts.length ? <div className={s.resultRow}>{resultParts.join(" · ")}</div> : null}
-          {entry.truncated ? <div className={s.truncatedNote}>输出过大，已截断为摘要模式</div> : null}
+          {entry.truncated ? <div className={s.truncatedNote}>输出太长，只显示摘要</div> : null}
           {entry.exitCode !== undefined && entry.exitCode !== null && entry.exitCode !== 0 ? (
             <div className={s.errorNote}>退出码 {entry.exitCode}</div>
           ) : null}

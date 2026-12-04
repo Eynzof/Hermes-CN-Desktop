@@ -45,9 +45,9 @@ export function PanelTopChips() {
   // default — both can show the same string but mean very different things when
   // troubleshooting (esp. when dashboard config drifts from UI selection).
   const modelChip = lastUsedModel?.model
-    ? { text: `下次会话 ${lastUsedModel.model}`, title: "你最近一次在 composer 选的模型 — 下次发新会话时会用它" }
+    ? { text: `下次使用 ${lastUsedModel.model}`, title: "你最近一次选择的模型，新对话会默认使用它" }
     : modelInfo?.model
-      ? { text: `默认 ${modelInfo.model}`, title: "Dashboard 全局默认模型 — composer 未选其他模型时会用它" }
+      ? { text: `默认 ${modelInfo.model}`, title: "默认模型：新对话没有单独选择模型时使用" }
       : null;
 
   const onRefresh = () => {
@@ -65,7 +65,7 @@ export function PanelTopChips() {
       </span>
       <span
         className={s.chip}
-        title="当前 sticky default profile（前端记录值）。切换不会立即生效，需要重启 dashboard。"
+        title="默认档案。切换后需要重启内核才会生效。"
       >
         profile {profile}
       </span>

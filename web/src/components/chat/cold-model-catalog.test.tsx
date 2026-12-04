@@ -49,7 +49,7 @@ it("已保存的退役服务必须等目录确认，不能套用其他服务的�
   await act(async () => { resolve({ provider: ordinary.provider, model: ordinary.model, providers: [] }); });
   expect(send).not.toHaveBeenCalled();
   expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("用当前模型发送");
-  expect(screen.getByText("当前内核未提供已保存的 OpenCode Free 免费服务。")).toBeTruthy();
+  expect(screen.getByText("当前内核没有提供已保存的 OpenCode Free 服务。")).toBeTruthy();
   expect(screen.getByRole("button", { name: "发送消息" })).toHaveProperty("disabled", true);
 });
 
@@ -63,7 +63,7 @@ it("查询未知模型时修改草稿会保留新文字并提示重发", async (
   await act(async () => { resolve({ ...ordinary, providers: [] }); });
   expect(send).not.toHaveBeenCalled();
   expect(textbox.value).toBe("修改后的草稿");
-  expect(screen.getByText("草稿或模型已更改，请确认后重新发送。")).toBeTruthy();
+  expect(screen.getByText("内容或模型有变化，请确认后再发送。")).toBeTruthy();
 });
 
 it("无法核实退役默认服务时保留消息", async () => {

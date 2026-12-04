@@ -131,7 +131,7 @@ export function hasUpdateConfigBridge(): boolean {
 
 export async function getUpdateConfig(): Promise<UpdateConfigSnapshot> {
   if (!window.hermesDesktop?.getUpdateConfig) {
-    throw new Error("当前环境没有更新源配置能力");
+    throw new Error("当前环境不支持配置更新源");
   }
   return window.hermesDesktop.getUpdateConfig();
 }
@@ -140,7 +140,7 @@ export async function setUpdateConfig(config: UpdateConfig): Promise<UpdateConfi
   const error = validateUpdateConfig(config);
   if (error) throw new Error(error);
   if (!window.hermesDesktop?.setUpdateConfig) {
-    throw new Error("当前环境没有更新源配置能力");
+    throw new Error("当前环境不支持配置更新源");
   }
   return window.hermesDesktop.setUpdateConfig(config);
 }
@@ -174,14 +174,14 @@ export function parseUpdateInvitation(text: string): ImportUpdateInvitationInput
 
 export async function importUpdateInvitation(text: string): Promise<UpdateConfigSnapshot> {
   if (!window.hermesDesktop?.importUpdateInvitation) {
-    throw new Error("当前环境没有系统凭据导入能力");
+    throw new Error("当前环境不支持导入系统凭据");
   }
   return window.hermesDesktop.importUpdateInvitation(parseUpdateInvitation(text));
 }
 
 export async function getUpdateCredentialStatus(): Promise<UpdateCredentialStatus> {
   if (!window.hermesDesktop?.getUpdateCredentialStatus) {
-    throw new Error("当前环境没有系统凭据状态能力");
+    throw new Error("当前环境无法读取系统凭据状态");
   }
   return window.hermesDesktop.getUpdateCredentialStatus();
 }

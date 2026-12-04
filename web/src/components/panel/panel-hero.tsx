@@ -36,8 +36,8 @@ export function PanelHero({ activeCount, completedToday, needsAttention }: Panel
       <div className={s.greet}>
         <span className={s.day}>{formatHeroTimestamp(now)}</span>
         <span>
-          {activeCount} 个任务进行中，{completedToday} 个今日完成
-          {needsAttention > 0 && <>，<span className={s.attn}>{needsAttention} 个需要关注</span></>}
+          {activeCount} 个对话进行中，今天完成了 {completedToday} 个
+          {needsAttention > 0 && <>，<span className={s.attn}>{needsAttention} 个需要你处理</span></>}
           。
         </span>
       </div>

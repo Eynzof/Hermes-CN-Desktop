@@ -67,7 +67,7 @@ function ProjectMenu({ desktopAvailable, onOpenInFinder, onDelete }: MenuProps) 
         {desktopAvailable ? (
           <Popover.Close asChild>
             <button type="button" onClick={onOpenInFinder} role="menuitem">
-              <ExternalLink size={12} /> 在 Finder 打开
+              <ExternalLink size={12} /> 打开文件夹
             </button>
           </Popover.Close>
         ) : null}
@@ -164,7 +164,7 @@ export function ProjectDetailRoute() {
     if (!project) return;
     const confirmed = await confirm({
       title: "删除项目",
-      body: `确认删除项目「${project.name}」？该工作区下的会话会被解除关联，但会话本身不会删除。`,
+      body: `确定删除项目「${project.name}」吗？只会移除这个项目，其中的对话不会被删除。`,
       confirmLabel: "删除",
       danger: true,
     });
@@ -178,7 +178,7 @@ export function ProjectDetailRoute() {
       <main className={s.page}>
         <TopBar title="项目详情" sub="缺少项目路径" />
         <div className={s.errorState}>
-          <p>URL 没有指定项目路径。</p>
+          <p>链接里缺少项目路径。</p>
           <button type="button" className={s.linkBack} onClick={() => navigate("/projects")}>
             返回项目列表
           </button>
@@ -201,7 +201,7 @@ export function ProjectDetailRoute() {
           }
         />
         <div className={s.errorState}>
-          <p>找不到这个项目（可能已删除或还未添加）。</p>
+          <p>找不到这个项目，它可能已被删除或还没添加。</p>
           <button type="button" className={s.linkBack} onClick={() => navigate("/projects")}>
             返回项目列表
           </button>
@@ -268,21 +268,21 @@ export function ProjectDetailRoute() {
 
         <section className={s.statGrid}>
           <div className={s.statCard}>
-            <div className={s.statLabel}>累计会话</div>
+            <div className={s.statLabel}>对话总数</div>
             <div className={s.statValue}>{stats.totalSessions}</div>
             <div className={s.statSub}>本周 {stats.weekSessions}</div>
           </div>
           <div className={s.statCard}>
-            <div className={s.statLabel}>本周 Tokens</div>
+            <div className={s.statLabel}>本周 Token</div>
             <div className={s.statValue}>{formatTokens(stats.weekTokens)}</div>
             <div className={s.statSub}>累计 {formatTokens(stats.totalTokens)}</div>
           </div>
           <div className={s.statCard}>
-            <div className={s.statLabel}>累计 Tokens</div>
+            <div className={s.statLabel}>累计 Token</div>
             <div className={s.statValue}>{formatTokens(stats.totalTokens)}</div>
             <div className={s.statSub}>
               {stats.totalSessions > 0
-                ? `平均 ${formatTokens(stats.totalTokens / stats.totalSessions)} / 会话`
+                ? `平均 ${formatTokens(stats.totalTokens / stats.totalSessions)} / 对话`
                 : "—"}
             </div>
           </div>
@@ -296,14 +296,14 @@ export function ProjectDetailRoute() {
             <div className={s.statSub}>
               {projectSessions.length > 0
                 ? sessionDisplayTitle(projectSessions[0])
-                : "暂无会话"}
+                : "还没有对话"}
             </div>
           </div>
         </section>
 
         <section className={s.sec}>
           {runtime.isRemote() ? (
-            <div className={s.emptyHint}>远端模式下已禁用依赖桌面端本机 Git 和文件系统的 Worktree 面板。</div>
+            <div className={s.emptyHint}>连接远程 Hermes 时无法使用 Worktree 面板，因为它依赖本机的 Git 和文件系统。</div>
           ) : (
             <WorktreePanel repoPath={project.path} />
           )}
@@ -311,15 +311,15 @@ export function ProjectDetailRoute() {
 
         <section className={s.sec}>
           <div className={s.secHead}>
-            <h2>最近会话</h2>
+            <h2>最近对话</h2>
             {projectSessions.length > 0 ? (
               <span className={s.secMeta}>{projectSessions.length} 个</span>
             ) : null}
           </div>
           {isLoading ? (
-            <LoadingState variant="block" label="正在加载会话…" />
+            <LoadingState variant="block" label="正在加载对话…" />
           ) : projectSessions.length === 0 ? (
-            <div className={s.emptyHint}>这个项目下还没有会话。点上方「新对话」开始。</div>
+            <div className={s.emptyHint}>这个项目下还没有对话，点上方“新对话”开始吧。</div>
           ) : (
             <div className={s.tableWrap}>
               <table className={s.table}>
@@ -362,7 +362,7 @@ export function ProjectDetailRoute() {
               </table>
               {projectSessions.length > 50 ? (
                 <div className={s.tableFoot}>
-                  仅展示前 50 条 · 共 {projectSessions.length} 条 ·{" "}
+                  只显示前 50 条，共 {projectSessions.length} 条 ·{" "}
                   <button
                     type="button"
                     className={s.linkBtn}

@@ -47,7 +47,7 @@ export function SessionRenameModal({
             }}
           >
             <Dialog.Title asChild>
-              <h2>重命名会话</h2>
+              <h2>重命名对话</h2>
             </Dialog.Title>
             <input
               className={s.renameInput}

@@ -104,7 +104,7 @@ export function PanelRoute() {
           needsAttention={todayStats.needsAttention}
         />
 
-        <Section title="新任务">
+        <Section title="新对话">
           <PanelComposer />
         </Section>
 
@@ -115,12 +115,12 @@ export function PanelRoute() {
           <HealthGrid />
         </Section>
 
-        {isLoading && <LoadingState variant="block" label="正在加载会话…" />}
+        {isLoading && <LoadingState variant="block" label="正在加载对话…" />}
 
         {active.length > 0 && (
           <Section
             title="正在执行"
-            meta={`${active.length} 个任务 · 自动刷新`}
+            meta={`${active.length} 个对话 · 自动刷新`}
           >
             <div className={s.taskGrid}>
               {active.map((sess) => (
@@ -131,7 +131,7 @@ export function PanelRoute() {
         )}
 
         <Section
-          title="最近会话"
+          title="最近对话"
           meta={`共 ${recent.length} 个`}
         >
           <RecentTable sessions={recent} onOpen={goSession} />
@@ -139,7 +139,7 @@ export function PanelRoute() {
 
         <Section
           title="快速起手"
-          meta="点击预填到 Composer"
+          meta="点击填入输入框"
         >
           <QuickStart />
         </Section>

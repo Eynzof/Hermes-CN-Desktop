@@ -64,7 +64,7 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
         data-variant={variant}
         data-no-drag={variant === "topbar" ? true : undefined}
         disabled
-        title={`已连接${isRemote ? "远程 Hermes Agent" : "本地 Hermes Agent CLI"}；当前连接模式下不支持由桌面端切换档案（设置 → 连接 可切回本机内核）`}
+        title={`已连接${isRemote ? "远程 Hermes Agent" : "本机 Hermes Agent CLI"}，此时无法在桌面端切换档案。如需切换，请在“设置 → 连接”中改回内置内核。`}
       >
         <span className={s.triggerLabel}>
           <Icon size={12} aria-hidden="true" /> {isRemote ? "远程" : "本地"}
@@ -87,13 +87,13 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
             data-no-drag={variant === "topbar" ? true : undefined}
             title={
               isError
-                ? "无法读取档案（dashboard 离线或没装 hermes-agent-cn fork）"
+                ? "无法读取档案：内核没有运行，或当前 Hermes 不支持档案"
                 : "当前档案 · 点击切换"
             }
           >
             <span className={s.triggerLabel}>档案</span>
             <span className={s.triggerName}>
-              {isError ? "未接入" : active}
+              {isError ? "不可用" : active}
             </span>
             <ChevronsUpDown size={12} className={s.triggerChevron} />
           </button>
@@ -146,8 +146,8 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
       {restartHint && (
         <div className={s.restartHint} data-variant={variant}>
           <div className={s.restartHintBody}>
-            已切到 <strong>{restartHint}</strong>。
-            重启 dashboard 后才会真正加载新档案的 config / sessions。
+            已切换到 <strong>{restartHint}</strong>。
+            重启内核后才会载入这个档案的配置和对话。
           </div>
           <button
             type="button"

@@ -33,12 +33,12 @@ test('MODEL-009 本地部署模型发现、无密钥探测、64K 真实推理与
   await expect(app.getByRole('option', { name: fixture.model, exact: true })).toBeVisible();
   await app.getByRole('option', { name: fixture.model, exact: true }).click();
   await info.attach('native-local-provider-form', { body: await app.screenshot(), contentType: 'image/png' });
-  await dialog.getByRole('button', { name: '添加并选中', exact: true }).click();
+  await dialog.getByRole('button', { name: '添加并使用', exact: true }).click();
   added = true;
   await expect(dialog).toBeHidden();
     await app.getByRole('button', { name: '测试连接', exact: true }).click();
     const connected = app.getByText(/✓ 连接成功 · 延迟/);
-    const rejected = app.getByText(/✗.*API Key 被拒绝/);
+    const rejected = app.getByText(/✗.*API Key 无效或没有权限/);
     await expect(connected.or(rejected)).toBeVisible({ timeout: 180_000 });
     await info.attach('keyless-local-probe', { body: await app.screenshot(), contentType: 'image/png' });
     // A broken connection probe need not prevent the independent actual chat.

@@ -15,7 +15,7 @@ test('MEM-001 记忆增改删、用户画像、容量设置及真实跨会话召
   try {
   await route(app, '/memory');
   await app.getByRole('button', { name: '添加记忆', exact: true }).click();
-  await app.getByPlaceholder('例如：用户偏好使用 TypeScript，修改前先跑 typecheck。').fill('待编辑的测试记忆 ' + marker);
+  await app.getByPlaceholder('例如：我习惯用 TypeScript，改代码前先跑一遍类型检查。').fill('待编辑的测试记忆 ' + marker);
   await app.getByRole('button', { name: '保存', exact: true }).click();
   await expect(card).toBeVisible();
   await card.getByRole('button', { name: '编辑', exact: true }).click();

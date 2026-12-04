@@ -66,7 +66,7 @@ describe("ImageGenPanel", () => {
       provider: "openai",
       openai: { provider: "custom:my-relay", base_url: "", key_env: "", model: "gpt-image-2.5-flare" },
     });
-    expect(await screen.findByText("✓ 生图服务已保存，新对话生效")).toBeTruthy();
+    expect(await screen.findByText("✓ 已保存，新对话中生效")).toBeTruthy();
   });
 
   it("discovers image models through the relay's saved key_env without exposing it", async () => {
@@ -79,8 +79,8 @@ describe("ImageGenPanel", () => {
         envVars={{}}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "从渠道获取模型" }));
-    expect(await screen.findByText("从渠道找到 2 个生图模型")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "获取模型列表" }));
+    expect(await screen.findByText("找到 2 个生图模型")).toBeTruthy();
     expect(revealEnv).toHaveBeenCalledWith("RELAY_KEY");
     expect(listProviderModels).toHaveBeenCalledWith({
       provider: "custom:my-relay",

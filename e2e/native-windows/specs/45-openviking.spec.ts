@@ -22,7 +22,7 @@ test('OV-001 真实 OpenViking 连接、独立档案写入、跨会话向量检�
     await app.getByText(/^高级配置 · \d+ 项$/).click();
     await app.getByRole('textbox', { name: /^Agent / }).fill(name);
     await app.getByRole('button', { name: '保存并检测', exact: true }).click();
-    await expect(app.getByText('已保存并完成状态检测；确认在线后可设为当前。', { exact: true })).toBeVisible();
+    await expect(app.getByText('已保存并检测完毕，确认能连上后就可以设为当前使用。', { exact: true })).toBeVisible();
     await expect(app.getByRole('button', { name: '设为当前', exact: true })).toBeEnabled({ timeout: 60_000 });
     const configured = await api(app, '/api/memory/providers/openviking/status');
     expect(configured.healthy).toBe(true);

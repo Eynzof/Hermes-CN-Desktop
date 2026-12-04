@@ -81,7 +81,7 @@ export async function saveMemoryCharLimit(limit: number) {
 function ensureMemoryBridge() {
   const api = window.hermesDesktop;
   if (!api?.readMemory) {
-    throw new Error("当前记忆页需要在 Hermes 桌面端中打开。浏览器预览暂不支持直接读写本地 memories 文件。");
+    throw new Error("记忆页需要在 Hermes 桌面端中打开，浏览器预览无法读写本地记忆文件。");
   }
   return api;
 }

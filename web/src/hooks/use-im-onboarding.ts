@@ -21,7 +21,7 @@ import {
 function requireDesktop() {
   const api = window.hermesDesktop;
   if (!api?.imOnboardingState || !api.imOnboardingBegin || !api.imOnboardingPoll || !api.imOnboardingApply) {
-    throw new Error("当前运行环境不支持桌面端 IM 接入命令，请在 Tauri 桌面端中使用。");
+    throw new Error("消息平台接入需要在 Hermes 桌面端中使用。");
   }
   return api;
 }
@@ -99,7 +99,7 @@ export function useTestMessagingPlatform(platform: ImPlatform) {
         return MessagingPlatformTestResponse.parse({
           ok: false,
           state: null,
-          message: `当前运行时暂不能执行官方检测：${messageFromError(error)}`,
+          message: `当前内核暂不支持官方检测：${messageFromError(error)}`,
         });
       }
     },

@@ -19,13 +19,13 @@ describe("OpenCode Free selections", () => {
 
   it("checks the live inventory before offering a saved legacy service", () => {
     expect(freeSelectionProblem("free", model, null)).toContain("正在确认");
-    expect(freeSelectionProblem("free", model, { providers: [] })).toContain("未提供");
-    expect(freeSelectionProblem("free", model, { providers: [{ slug: "opencode-free", authenticated: false }] })).toContain("未提供");
+    expect(freeSelectionProblem("free", model, { providers: [] })).toContain("没有提供");
+    expect(freeSelectionProblem("free", model, { providers: [{ slug: "opencode-free", authenticated: false }] })).toContain("没有提供");
   });
 
   it("blocks a prefixed model on a different paid account, including with a cold catalog", () => {
     for (const options of [null, available]) {
-      expect(freeSelectionProblem("deepseek", "opencode-free/" + model, options)).toContain("服务与它不一致");
+      expect(freeSelectionProblem("deepseek", "opencode-free/" + model, options)).toContain("与当前服务商不一致");
     }
   });
 
@@ -34,7 +34,7 @@ describe("OpenCode Free selections", () => {
       expect(freeSelectionProblem(provider, "free/gpt-oss", available)).toBeNull();
     }
     expect(freeSelectionProblem(undefined, "free/gpt-oss", available)).toContain("不一致");
-    expect(freeSelectionProblem("free", "gpt-oss", { providers: [] })).toContain("未提供");
+    expect(freeSelectionProblem("free", "gpt-oss", { providers: [] })).toContain("没有提供");
   });
 
   it("accepts a user's own same-name route and ordinary namespaced models", () => {

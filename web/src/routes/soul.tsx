@@ -50,12 +50,12 @@ export function SoulRoute() {
   const clean = !errorMessage && !editor.dirty && !editor.conflict && !editor.pendingDraft;
 
   return (
-    <SectionShell title="人格" sub="内置人格市场与 SOUL.md 自定义设定" right={right}>
+    <SectionShell title="人格" sub="从人格市场挑选，或自己编辑 SOUL.md" right={right}>
       <SettingsHero
         ok={!errorMessage}
         icon={<Sparkles size={24} />}
         eyebrow="Hermes Agent 人格中心"
-        title="选择专家人格，或者创造你自己的"
+        title="选一个专家人格，或者自己写一个"
         description={(
           <>
             人格写在当前档案 <strong>{profile}</strong> 的 SOUL.md 里，是智能体的第一身份。每次改动都会留下历史版本，调好的人格可以存成预设随时切换。切换档案请前往{" "}

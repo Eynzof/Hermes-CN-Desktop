@@ -812,7 +812,7 @@ describe("markStreamsReconnectingAtom", () => {
     const runtime = store.get(chatRuntimeBySessionAtom).s1;
     // status is transient, not terminal
     expect(runtime.streamStatus).toBe("connecting");
-    expect(runtime.statusMessage).toBe("连接中断，正在重连…");
+    expect(runtime.statusMessage).toBe("连接断开，正在重新连接…");
     expect(runtime.statusKind).toBe("info");
     // the in-flight message + activeAssistantId survive (not cleared / not error)
     expect(runtime.activeAssistantId).toBe("live-assistant-5");
@@ -869,7 +869,7 @@ describe("startPromptAtom", () => {
         id: "live-assistant-5",
         role: "assistant",
         status: "streaming",
-        parts: [{ type: "progress", text: "正在唤醒Hermes..." }],
+        parts: [{ type: "progress", text: "正在唤醒 Hermes…" }],
       }),
     ]);
     expect(runtime.activeAssistantId).toBe("live-assistant-5");

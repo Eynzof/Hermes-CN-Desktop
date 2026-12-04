@@ -59,8 +59,8 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
     description: "Browser Use 云浏览器 API Key；使用本地浏览器时可不配置。",
   },
   FIRECRAWL_BROWSER_TTL: {
-    label: "Firecrawl 浏览器会话 TTL",
-    description: "Firecrawl 浏览器会话存活时间（秒），默认 300。",
+    label: "Firecrawl 浏览器会话时长",
+    description: "Firecrawl 浏览器会话保持的时间（秒），默认 300。",
   },
   CAMOFOX_URL: {
     label: "Camofox 浏览器服务地址",
@@ -90,7 +90,7 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
   },
   GITHUB_TOKEN: {
     label: "GitHub Token",
-    description: "用于 Skill Hub，提高 GitHub API 额度并支持发布 skill。",
+    description: "用于技能中心，提高 GitHub API 额度，并支持发布技能。",
   },
   HONCHO_API_KEY: {
     label: "Honcho API Key",
@@ -120,19 +120,19 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
   },
   FEISHU_APP_SECRET: {
     label: "飞书 App Secret",
-    description: "飞书自建应用密钥，仅保存到当前 profile。",
+    description: "飞书自建应用的密钥，只保存在当前档案。",
   },
   FEISHU_CONNECTION_MODE: {
     label: "飞书连接模式",
-    description: "桌面端推荐 WebSocket；Webhook 模式需要额外回调配置。",
+    description: "桌面端推荐用 WebSocket；Webhook 模式还需要另外配置回调。",
   },
   FEISHU_WEBHOOK_HOST: {
     label: "飞书 Webhook Host",
-    description: "Webhook 模式下本地回调服务监听地址。",
+    description: "Webhook 模式下本地回调服务的监听地址。",
   },
   FEISHU_WEBHOOK_PORT: {
     label: "飞书 Webhook Port",
-    description: "Webhook 模式下本地 handler 端口。",
+    description: "Webhook 模式下本地回调服务的端口。",
   },
   FEISHU_WEBHOOK_PATH: {
     label: "飞书 Webhook Path",
@@ -140,7 +140,7 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
   },
   FEISHU_ENCRYPT_KEY: {
     label: "飞书 Encrypt Key",
-    description: "飞书事件加密密钥，可留空后续补充。",
+    description: "飞书事件加密密钥，可以先留空，之后再补。",
   },
   FEISHU_VERIFICATION_TOKEN: {
     label: "飞书 Verification Token",
@@ -156,7 +156,7 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
   },
   FEISHU_GROUP_POLICY: {
     label: "飞书群聊策略",
-    description: "控制飞书群聊是否启用以及是否仅 @Hermes 时响应。",
+    description: "控制是否在飞书群聊中响应，以及是否只在 @Hermes 时响应。",
   },
   FEISHU_REQUIRE_MENTION: {
     label: "飞书群聊需 @",
@@ -164,15 +164,15 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
   },
   FEISHU_HOME_CHANNEL: {
     label: "飞书 Home Channel",
-    description: "用于 cron 和跨平台通知的默认飞书频道。",
+    description: "定时任务和跨平台通知默认发给谁（飞书私聊或群聊）。",
   },
   WEIXIN_ACCOUNT_ID: {
     label: "微信账号 ID",
-    description: "扫码成功后自动获取，也可用于恢复已有微信接入配置。",
+    description: "扫码成功后自动获取，也可以用来恢复之前的微信接入。",
   },
   WEIXIN_TOKEN: {
     label: "微信认证口令",
-    description: "微信接入的认证口令，仅保存到当前档案。",
+    description: "微信接入的认证口令，只保存在当前档案。",
   },
   WEIXIN_BASE_URL: {
     label: "微信接入 API 地址",
@@ -184,7 +184,7 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
   },
   WEIXIN_DM_POLICY: {
     label: "微信私聊策略",
-    description: "控制未知用户私聊时的配对、白名单或开放策略。",
+    description: "陌生用户私聊时的处理方式：配对、仅白名单或全部开放。",
   },
   WEIXIN_ALLOW_ALL_USERS: {
     label: "微信允许所有私聊",
@@ -196,7 +196,7 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
   },
   WEIXIN_GROUP_POLICY: {
     label: "微信群聊策略",
-    description: "控制微信接入收到群聊消息时如何响应。",
+    description: "收到微信群聊消息时如何响应。",
   },
   WEIXIN_GROUP_ALLOWED_USERS: {
     label: "微信允许群聊",
@@ -204,7 +204,7 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
   },
   WEIXIN_HOME_CHANNEL: {
     label: "微信 Home Channel",
-    description: "用于 cron 和通知的默认微信频道，可填扫码返回的 user_id。",
+    description: "定时任务和通知默认发给谁，可以填扫码后返回的 user_id。",
   },
 
   // ── 消息平台：其他 IM / Webhook ──────────────────────────────────────
@@ -238,7 +238,7 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
   },
   DISCORD_HOME_CHANNEL: {
     label: "Discord Home Channel",
-    description: "cron 投递、提醒和通知使用的默认 Discord 频道 ID。",
+    description: "定时任务结果、提醒和通知默认发往的 Discord 频道 ID。",
   },
   DISCORD_HOME_CHANNEL_NAME: {
     label: "Discord Home Channel 名称",
@@ -262,7 +262,7 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
   },
   GOOGLE_CHAT_HOME_CHANNEL: {
     label: "Google Chat Home Space",
-    description: "cron 投递、提醒和通知使用的默认 Google Chat 空间，例如 spaces/AAAA...。",
+    description: "定时任务结果、提醒和通知默认发往的 Google Chat 空间，例如 spaces/AAAA...。",
   },
   GOOGLE_CHAT_HOME_CHANNEL_NAME: {
     label: "Google Chat Home Space 名称",
@@ -338,11 +338,11 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
   },
   NTFY_ALLOW_ALL_USERS: {
     label: "ntfy 允许所有主题",
-    description: "是否允许任意 ntfy topic 与机器人交互；仅建议开发调试时开启，开启后会禁用白名单。",
+    description: "是否允许任意 ntfy topic 与机器人交互；仅建议开发调试时开启，开启后白名单将失效。",
   },
   NTFY_HOME_CHANNEL: {
     label: "ntfy Home Topic",
-    description: "cron 投递、提醒和通知使用的默认 ntfy topic。",
+    description: "定时任务结果、提醒和通知默认发往的 ntfy topic。",
   },
   NTFY_HOME_CHANNEL_NAME: {
     label: "ntfy Home Topic 名称",
@@ -386,7 +386,7 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
   },
   QQBOT_HOME_CHANNEL: {
     label: "QQ Home Channel",
-    description: "cron 投递和通知使用的默认 QQ 频道或群。",
+    description: "定时任务结果和通知默认发往的 QQ 频道或群。",
   },
   QQBOT_HOME_CHANNEL_NAME: {
     label: "QQ Home Channel 名称",
@@ -434,7 +434,7 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
   },
   IRC_HOME_CHANNEL: {
     label: "IRC Home Channel",
-    description: "cron 投递、提醒和通知使用的 IRC 频道；留空时默认使用 IRC_CHANNEL。",
+    description: "定时任务结果、提醒和通知发往的 IRC 频道；留空时默认使用 IRC_CHANNEL。",
   },
   WEBHOOK_ENABLED: {
     label: "启用 Webhook 平台",
@@ -452,11 +452,11 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
   // ── 设置 ─────────────────────────────────────────────────────────────
   SUDO_PASSWORD: {
     label: "sudo 密码",
-    description: "终端命令需要 root 权限时使用；设置为空字符串表示尝试空密码。",
+    description: "终端命令需要 root 权限时使用；设为空字符串表示尝试空密码。",
   },
   HERMES_MAX_ITERATIONS: {
     label: "最大工具调用轮数",
-    description: "单次对话最大工具调用迭代次数，默认 90。",
+    description: "单次回复中最多调用工具的轮数，默认 90。",
   },
   HERMES_TOOL_PROGRESS: {
     label: "工具进度显示（已弃用）",
@@ -468,15 +468,15 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
   },
   HERMES_PREFILL_MESSAGES_FILE: {
     label: "预填消息文件",
-    description: "用于 few-shot priming 的临时预填消息 JSON 文件路径。",
+    description: "预先填入对话的示例消息（few-shot），填 JSON 文件路径。",
   },
   HERMES_EPHEMERAL_SYSTEM_PROMPT: {
     label: "临时系统提示词",
-    description: "仅在 API 调用时注入的系统提示词，不会持久化到会话记录。",
+    description: "只在调用 API 时附加的系统提示词，不会保存到对话记录里。",
   },
   HERMES_YOLO_MODE: {
     label: "YOLO 模式",
-    description: "自动批准高风险命令；也可在高级设置里切换。",
+    description: "自动批准高风险命令，也可以在“高级 → 常规”里切换。",
   },
 };
 
@@ -594,14 +594,14 @@ const PROVIDER_FIELD_TRANSLATIONS: Array<[suffix: string, field: ProviderFieldTr
     "_BASE_URL",
     {
       label: "Base URL",
-      description: (provider) => `${provider} API Base URL 覆盖；留空时使用默认端点。`,
+      description: (provider) => `${provider} 自定义 API Base URL，留空使用默认地址。`,
     },
   ],
   [
     "_API_URL",
     {
       label: "API URL",
-      description: (provider) => `${provider} API URL 覆盖；留空时使用默认端点。`,
+      description: (provider) => `${provider} 自定义 API URL，留空使用默认地址。`,
     },
   ],
   [
@@ -628,8 +628,8 @@ const PROVIDER_FIELD_TRANSLATIONS: Array<[suffix: string, field: ProviderFieldTr
   [
     "_PROFILE",
     {
-      label: "配置档案",
-      description: (provider) => `${provider} 本地配置档案名称。`,
+      label: "配置名称",
+      description: (provider) => `${provider} 本地配置（profile）名称。`,
     },
   ],
   [
@@ -643,7 +643,7 @@ const PROVIDER_FIELD_TRANSLATIONS: Array<[suffix: string, field: ProviderFieldTr
     "_ENDPOINT",
     {
       label: "端点",
-      description: (provider) => `${provider} 服务端点覆盖。`,
+      description: (provider) => `${provider} 自定义服务地址。`,
     },
   ],
 ];
@@ -672,7 +672,7 @@ function translateProviderEnvVar(envKey: string, info: EnvVarInfo): EnvVarTransl
   const provider = providerNameFromPrefix(envKey.replace(/_(?:KEY|URL|TOKEN|SECRET|ID)$/u, ""));
   return {
     label: provider === envKey ? envKey.replace(/_/gu, " ") : provider,
-    description: `模型服务商相关高级环境变量。原始变量名：${envKey}。`,
+    description: `模型服务商的高级环境变量，变量名：${envKey}。`,
   };
 }
 

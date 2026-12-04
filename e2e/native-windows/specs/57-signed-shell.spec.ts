@@ -103,7 +103,7 @@ test('RUNTIME-004 真实签名整包拒绝错误候选、取消和缓存、复�
     await expect(page.getByRole('alert').filter({ hasText: /JSON/ }).first()).toBeVisible();
     await page.getByLabel(/^一次性邀请配置（JSON）/).fill(JSON.stringify(invitation));
     await page.getByRole('button', { name: '导入邀请配置', exact: true }).click();
-    await expect(page.getByText('邀请配置已导入，令牌已写入系统凭据库', { exact: true })).toBeVisible();
+    await expect(page.getByText('邀请配置已导入，令牌已保存到系统凭据库', { exact: true })).toBeVisible();
     mode('good.json');
     await check();
     expect((await state()).targets.map((target: any) => target.kind)).toEqual(['app']);
@@ -112,7 +112,7 @@ test('RUNTIME-004 真实签名整包拒绝错误候选、取消和缓存、复�
     expect(readFileSync(configFile, 'utf8')).not.toContain(invitation.token);
     expect((await bridge<any>(page, 'getUpdateCredentialStatus')).configured).toBe(true);
     await route(page, '/about');
-    const availableNotice = page.getByRole('dialog', { name: 'Hermes 有更新可用', exact: true });
+    const availableNotice = page.getByRole('dialog', { name: 'Hermes 有新版本', exact: true });
     if (await availableNotice.isVisible()) await availableNotice.getByRole('button', { name: '稍后提醒', exact: true }).click();
     await page.getByRole('button', { name: '查看软件更新', exact: true }).click();
     expect(downloadCount()).toBe(count);

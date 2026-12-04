@@ -30,7 +30,7 @@ export function acceptSoftwareUpdateState(state: SoftwareUpdateState) {
 
 async function invoke(operation: (() => Promise<SoftwareUpdateState>) | undefined) {
   try {
-    if (!operation) throw new Error("请重新启动新版桌面应用后使用软件更新。");
+    if (!operation) throw new Error("请重启桌面端后再使用软件更新。");
     const result = await operation();
     acceptSoftwareUpdateState(result);
     return result;
@@ -50,7 +50,7 @@ async function saveUpdateContext() {
   window.dispatchEvent(new Event("hermes-before-update"));
   writeUiValue(UPDATE_ROUTE_KEY, window.location.hash);
   try { await flushUiStore(); } catch (error) {
-    acceptSoftwareUpdateState({ ...snapshot, error: { code: "draft_save_failed", message: "草稿尚未保存，请稍后重试更新。", detail: String(error) } });
+    acceptSoftwareUpdateState({ ...snapshot, error: { code: "draft_save_failed", message: "草稿还没保存，请稍后再更新。", detail: String(error) } });
     return false;
   }
   return true;

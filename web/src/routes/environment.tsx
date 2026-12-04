@@ -27,7 +27,7 @@ const CATEGORY_LABELS: Record<EnvironmentCheckCategory, string> = {
 
 const STATUS_LABELS: Record<EnvironmentCheckStatus, string> = {
   ok: "正常",
-  warning: "注意",
+  warning: "需留意",
   error: "异常",
   unknown: "未知",
 };
@@ -87,14 +87,14 @@ export function EnvironmentSection({ showHeading = true }: { showHeading?: boole
         <div className={s.aboutHeroMark}>{healthy ? <ShieldCheck size={24} /> : <MonitorCog size={24} />}</div>
         <div className={s.aboutHeroBody}>
           <div className={s.aboutEyebrow}>本机环境与依赖检查</div>
-          <h3>{data ? (healthy ? "核心环境正常" : "发现需要关注的环境项") : "正在读取环境状态"}</h3>
+          <h3>{data ? (healthy ? "核心环境正常" : "有些环境项需要留意") : "正在读取环境状态…"}</h3>
           <p>
-            此页展示本机内核所需的环境，以及 Git、Node、ripgrep、ffmpeg、浏览器工具等可选能力。
-            可选项缺失不会影响启动，但会影响对应工具的能力。
+            这里检查内核运行所需的环境，以及 Git、Node、ripgrep、ffmpeg、浏览器工具等可选组件。
+            缺少可选组件不影响启动，只是相应的工具没法用。
           </p>
         </div>
         <span className={s.statusBadge} data-on={healthy && data ? "true" : summary.errors ? "false" : undefined}>
-          {data ? `${summary.ok}/${summary.total} 正常` : query.isLoading ? "读取中" : "未连接"}
+          {data ? `${summary.ok}/${summary.total} 项正常` : query.isLoading ? "读取中" : "未连接"}
         </span>
       </div>
 
@@ -133,19 +133,19 @@ export function EnvironmentSection({ showHeading = true }: { showHeading?: boole
         </Button>
       </div>
 
-      {!hasBridge && <div className={s.runtimeMessage} data-tone="error">当前环境不支持环境检查。</div>}
-      {query.isError && <div className={s.runtimeMessage} data-tone="error">环境检查失败：{query.error instanceof Error ? query.error.message : "unknown error"}</div>}
+      {!hasBridge && <div className={s.runtimeMessage} data-tone="error">环境检查只能在桌面端使用。</div>}
+      {query.isError && <div className={s.runtimeMessage} data-tone="error">环境检查失败：{query.error instanceof Error ? query.error.message : "未知错误"}</div>}
 
       {data && (
         <div className={s.aboutDebugGrid}>
-          <DebugCard icon={<MonitorCog size={16} />} title="环境摘要" sub="核心错误会影响启动；可选 warning 只影响对应能力" wide>
+          <DebugCard icon={<MonitorCog size={16} />} title="环境摘要" sub="核心项出错会影响启动；可选项只影响对应的工具" wide>
             <div className={s.runtimeGrid}>
               <RuntimeField label="平台" value={`${data.platform}-${data.arch}`} />
               <RuntimeField label="档案" value={data.currentProfile} />
               <RuntimeField label="生成时间" value={formatGeneratedAt(data.generatedAtMs)} />
               <RuntimeField label="核心错误" value={summary.requiredErrors} />
-              <RuntimeField label="全部异常" value={summary.errors} />
-              <RuntimeField label="注意项" value={summary.warnings} />
+              <RuntimeField label="全部问题" value={summary.errors} />
+              <RuntimeField label="需留意" value={summary.warnings} />
               <RuntimeField label="runtimeRoot" value={data.runtimeRoot} mono wide />
               <RuntimeField label="HERMES_HOME" value={data.hermesHome} mono wide />
             </div>

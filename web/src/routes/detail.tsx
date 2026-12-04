@@ -424,7 +424,7 @@ export function DetailRoute() {
       appendNotice({
         sessionId,
         text: busy
-          ? "当前回合正在进行，请先停止后再压缩上下文。"
+          ? "Hermes 正在回复，请先停止再压缩上下文。"
           : `压缩上下文失败：${message}`,
         level: busy ? "info" : "error",
       });
@@ -586,7 +586,7 @@ export function DetailRoute() {
     });
     recordModelUsage(selection);
     if (result.deferred) {
-      appendNotice({ sessionId: gatewaySessionId, text: `当前回复结束后，下一轮改用 ${selection.model}。`, level: "info" });
+      appendNotice({ sessionId: gatewaySessionId, text: `这次回复结束后，将改用 ${selection.model}。`, level: "info" });
     } else if (result.warning?.trim()) {
       appendNotice({ sessionId: gatewaySessionId, text: result.warning.trim(), level: "warning" });
     }
@@ -634,7 +634,7 @@ export function DetailRoute() {
           sessionSummary?.title,
         preview: sessionData?.preview ?? sessionSummary?.preview,
       })
-    : "会话详情";
+    : "对话详情";
   const selectedContextMax = useMemo(
     () => resolveModelContextWindow(config, contextSelection),
     [config, contextSelection],
@@ -652,7 +652,7 @@ export function DetailRoute() {
 
   const timelineStatus =
     runtime.statusMessage ||
-    (runtimeIsBusy && chatMessages.length === 0 ? "任务运行中，等待输出…" : undefined);
+    (runtimeIsBusy && chatMessages.length === 0 ? "正在处理，请稍候…" : undefined);
   // `session.usage.context_used` 是运行时回报的当前上下文窗口用量，最准确。
   // 刚 resume 的 gw session 可能暂时返回 0，此时只能用当前已渲染消息做近似估算。
   // 不要再回退到 REST `input_tokens + output_tokens`：那是会话累计账单用量，
@@ -692,7 +692,7 @@ export function DetailRoute() {
     <div className={s.page} data-conversation-width={conversationWidthMode} style={pageStyle}>
       <TopBar
         title={title}
-        sub={model ? `本会话 ${model}` : undefined}
+        sub={model ? `当前模型 ${model}` : undefined}
         right={
           <>
             <ConversationWidthControl
@@ -722,12 +722,12 @@ export function DetailRoute() {
             <TopBarActionButton
               onClick={() => setSubagentPanelOpen((v) => !v)}
               data-active={subagentPanelOpen ? "true" : undefined}
-              title="子Agent 监视"
-              aria-label="子Agent 监视"
+              title="子 Agent"
+              aria-label="子 Agent"
               aria-pressed={subagentPanelOpen}
             >
               <Bot size={12} aria-hidden="true" />
-              <span>子Agent</span>
+              <span>子 Agent</span>
               {subagentTotal > 0 ? (
                 <span className={s.subagentBadge} data-active={subagentActive > 0 ? "true" : undefined}>
                   {subagentActive > 0 ? subagentActive : subagentTotal}
@@ -826,7 +826,7 @@ export function DetailRoute() {
                 skills: enabledSkills,
                 loading: skillsQuery.isLoading || skillsQuery.isFetching,
                 error: skillsQuery.isError
-                  ? (skillsQuery.error instanceof Error ? skillsQuery.error.message : "Skill 加载失败")
+                  ? (skillsQuery.error instanceof Error ? skillsQuery.error.message : "技能加载失败")
                   : undefined,
                 disabled: runtimeIsBusy,
               }}
@@ -959,7 +959,7 @@ function ApprovalDialog({ approval }: { approval: { requestId: string; sessionId
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error("Failed to respond to approval:", err);
-      setError(message || "审批响应发送失败");
+      setError(message || "没能发送你的选择，请重试");
     } finally {
       setResponding(null);
     }
@@ -967,16 +967,16 @@ function ApprovalDialog({ approval }: { approval: { requestId: string; sessionId
 
   return (
     <div className={s.approvalCard}>
-      <div className={s.approvalHeader}>⚠ 需要确认执行</div>
+      <div className={s.approvalHeader}>⚠ 需要你确认</div>
       <div className={s.approvalCommand}>{approval.command}</div>
       {approval.reason && <div className={s.approvalReason}>{approval.reason}</div>}
       {error && <div className={s.approvalError}>发送失败：{error}</div>}
       <div className={s.approvalActions}>
         <button className={s.approvalApprove} onClick={() => respond("approve")} disabled={responding !== null}>
-          {responding === "approve" ? "发送中..." : "允许执行"}
+          {responding === "approve" ? "发送中…" : "允许执行"}
         </button>
         <button className={s.approvalDeny} onClick={() => respond("deny")} disabled={responding !== null}>
-          {responding === "deny" ? "发送中..." : "拒绝"}
+          {responding === "deny" ? "发送中…" : "拒绝"}
         </button>
         <button className={s.approvalSettings} onClick={() => navigate("/common#approval-mode")} disabled={responding !== null}>
           调整审批模式

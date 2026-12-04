@@ -10,7 +10,7 @@ test('SOUL-002 人格市场搜索、筛选、预览、取消覆盖、应用及�
   await app.getByRole('button', { name: /^查看更多/ }).click();
   await app.getByRole('combobox', { name: '领域' }).selectOption('security');
   await search.fill('合规审计师');
-  await expect(app.getByText('找到 1 个匹配人格', { exact: true })).toBeVisible();
+  await expect(app.getByText('找到 1 个人格', { exact: true })).toBeVisible();
   await app.getByRole('button').filter({ hasText: '合规审计师' }).click();
   const detail = app.getByRole('dialog', { name: '合规审计师', exact: true });
   await expect(detail.getByRole('button', { name: '立即应用', exact: true })).toBeEnabled();
@@ -21,7 +21,7 @@ test('SOUL-002 人格市场搜索、筛选、预览、取消覆盖、应用及�
     await confirm.getByRole('button', { name: '取消', exact: true }).click();
     expect((await api(app, '/api/profiles/default/soul')).content).toBe(original);
     await detail.getByRole('button', { name: '立即应用', exact: true }).click();
-    await confirm.getByRole('button', { name: '确认覆盖并应用', exact: true }).click();
+    await confirm.getByRole('button', { name: '覆盖并应用', exact: true }).click();
     await expect(detail).toContainText('已应用到档案 default');
     const applied = (await api(app, '/api/profiles/default/soul')).content;
     expect(applied).toContain('合规审计师');

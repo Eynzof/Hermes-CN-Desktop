@@ -57,7 +57,7 @@ export function McpCatalogCard({
           )}
           {entry.installed && !entry.enabled && (
             <Badge tone="neutral" variant="outline" size="sm">
-              已禁用
+              已停用
             </Badge>
           )}
         </div>

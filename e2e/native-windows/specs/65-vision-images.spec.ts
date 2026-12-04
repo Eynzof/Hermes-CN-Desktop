@@ -79,7 +79,7 @@ test('CHAT-013 原生像素识别及官方主模型调用本地辅助视觉', as
           if (tool) {
             forbiddenTool = JSON.parse(tool.tool_calls)[0]?.function?.name || 'unknown';
             await info.attach('native-forbidden-tool-before-stop', { body: JSON.stringify(evidence, null, 2), contentType: 'application/json' });
-            const stop = app.getByRole('button', { name: '中止响应', exact: true });
+            const stop = app.getByRole('button', { name: '停止回复', exact: true });
             if (await stop.isVisible()) await stop.click();
             break;
           }
@@ -121,7 +121,7 @@ test('CHAT-013 原生像素识别及官方主模型调用本地辅助视觉', as
     await dialog.getByRole('combobox', { name: '默认模型', exact: true }).fill(fixture.model);
     await dialog.getByRole('combobox', { name: '默认模型', exact: true }).press('Enter');
     await dialog.getByRole('textbox', { name: '上下文窗口', exact: true }).fill('65536');
-    await dialog.getByRole('button', { name: '添加并选中', exact: true }).click();
+    await dialog.getByRole('button', { name: '添加并使用', exact: true }).click();
     added = true;
     await expect(dialog).toBeHidden();
     provider = (await api(app, '/api/model/info')).provider;
@@ -143,7 +143,7 @@ test('CHAT-013 原生像素识别及官方主模型调用本地辅助视觉', as
           await app.getByRole('combobox', { name: '模型', exact: true }).fill(fixture.model);
           await app.getByRole('combobox', { name: '模型', exact: true }).press('Enter');
           await app.getByRole('textbox', { name: '调用超时（秒）', exact: true }).fill('300');
-          await app.getByRole('button', { name: '保存此辅助任务', exact: true }).click();
+          await app.getByRole('button', { name: '保存辅助任务', exact: true }).click();
           await expect.poll(async () => (await api(app, '/api/config')).auxiliary?.vision?.model).toBe(fixture.model);
         } else if (stage === 'auxiliary-after-ttl') {
           // A distinct cache-expiry scenario, preserving the immediate failure.
@@ -157,7 +157,7 @@ test('CHAT-013 原生像素识别及官方主模型调用本地辅助视觉', as
           await auxiliary();
           await app.getByRole('button', { name: /^视觉分析 / }).click();
           await app.getByRole('textbox', { name: '调用超时（秒）', exact: true }).fill('301');
-          await app.getByRole('button', { name: '保存此辅助任务', exact: true }).click();
+          await app.getByRole('button', { name: '保存辅助任务', exact: true }).click();
           await expect.poll(async () => (await api(app, '/api/config')).auxiliary?.vision?.timeout).toBe(301);
         }
         // Verify saved configuration after a real WebView reload. Prior runs
@@ -181,14 +181,14 @@ test('CHAT-013 原生像素识别及官方主模型调用本地辅助视觉', as
         await info.attach(stage + '-failure', { body: String(error), contentType: 'text/plain' });
         await info.attach(stage + '-failure-ui', { body: await app.screenshot(), contentType: 'image/png' });
         expect.soft(error, stage + ' real visual recognition').toBeUndefined();
-        const stop = app.getByRole('button', { name: '中止响应', exact: true });
+        const stop = app.getByRole('button', { name: '停止回复', exact: true });
         if (await stop.isVisible()) { await stop.click(); await expect(stop).toHaveCount(0, { timeout: 30_000 }); }
       }
     }
   } finally {
     await imageMode(originalMode);
     await app.getByRole('button', { name: /^视觉分析 / }).click();
-    await app.getByRole('button', { name: '恢复为自动', exact: true }).click();
+    await app.getByRole('button', { name: '改回自动', exact: true }).click();
     await useDeepSeek();
     if (added) {
       await app.getByRole('button', { name: new RegExp(`^${name}(?: 当前| 已保存密钥)?$`) }).click();

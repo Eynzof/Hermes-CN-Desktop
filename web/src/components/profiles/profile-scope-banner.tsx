@@ -7,7 +7,7 @@ export interface ProfileScopeBannerProps {
   scope: string;
   /** 可切换到的其它档案名（用于 banner 内的范围切换下拉）。 */
   profileNames: string[];
-  /** null = 退出范围，回到跟随活跃档案。 */
+  /** null = 退出管理，回到跟随活跃档案。 */
   onSelect: (name: string | null) => void;
 }
 
@@ -20,7 +20,7 @@ export function ProfileScopeBanner({ scope, profileNames, onSelect }: ProfileSco
     <div className={s.scopeBanner} role="status">
       <Users size={16} className={s.scopeIcon} />
       <span className={s.scopeText}>
-        正在管理档案 <strong>{scope}</strong> —— 技能的查看与启停作用于该档案，不影响运行中的 dashboard。
+        正在管理档案 <strong>{scope}</strong> ：在这里查看和启停技能只影响该档案，不影响正在运行的内核。
       </span>
       <Select
         controlSize="sm"
@@ -37,7 +37,7 @@ export function ProfileScopeBanner({ scope, profileNames, onSelect }: ProfileSco
         ))}
       </Select>
       <button type="button" className={s.scopeExit} onClick={() => onSelect(null)}>
-        <X size={12} /> 退出范围
+        <X size={12} /> 退出管理
       </button>
     </div>
   );

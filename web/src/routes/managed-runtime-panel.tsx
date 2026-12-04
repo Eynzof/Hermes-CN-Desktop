@@ -85,7 +85,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
       setInvitationText("");
       setCredentialStatus(await getUpdateCredentialStatus());
       await updates.check();
-      setMessage({ tone: "ok", text: "邀请配置已导入，令牌已写入系统凭据库" });
+      setMessage({ tone: "ok", text: "邀请配置已导入，令牌已保存到系统凭据库" });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setCfgError(message);
@@ -102,12 +102,12 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
       const saved = await setUpdateConfig(cfgDraft);
       setCfgDraft(normalizeUpdateConfig(saved.config));
       setCfgError(saved.configError ?? null);
-      setMessage({ tone: "ok", text: "更新源配置已保存" });
+      setMessage({ tone: "ok", text: "更新源已保存" });
       const result = await updates.check();
       if (testConnection) {
         setMessage({
           tone: result.phase === "error" ? "error" : "ok",
-          text: result.phase === "error" ? `连接失败：${result.error?.detail ?? "未知错误"}` : "更新源已保存，检查完成",
+          text: result.phase === "error" ? `连接失败：${result.error?.detail ?? "未知错误"}` : "更新源已保存，连接正常",
         });
       }
     } catch (error) {
@@ -122,8 +122,8 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
 
   const handleHotUpdateBackend = useCallback(async () => {
     const ok = await confirm({
-      title: "热更新后端（本地源码）",
-      body: "将从本地 Core 源码仓库 git pull 最新代码并重装进 dev-runtime，随后自动重启内核。确定继续吗？",
+      title: "热更新内核（本地源码）",
+      body: "会从本地 Core 源码仓库拉取最新代码，重新装进开发内核，然后自动重启内核。确定继续吗？",
       confirmLabel: "热更新",
       danger: false,
     });
@@ -137,7 +137,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
       }
       setMessage({
         tone: "ok",
-        text: `后端已热更新${result.commit ? `（${result.commit.slice(0, 12)}）` : ""}，内核已重启`,
+        text: `内核已热更新${result.commit ? `（${result.commit.slice(0, 12)}）` : ""}，内核已重启`,
       });
     } catch (error) {
       setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
@@ -150,7 +150,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
   const handleUiRollback = useCallback(async () => {
     const ok = await confirm({
       title: "回退界面版本",
-      body: "将回退到上一个界面版本（本机已有，无需联网）。确定继续吗？",
+      body: "会退回到上一个界面版本（本机已保存，不需要联网）。确定继续吗？",
       confirmLabel: "回退",
       danger: true,
     });
@@ -252,10 +252,10 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
       {!advancedUpdates && <>
       <div className={s.header}>
         <div>
-          <p className={s.eyebrow}>内置内核生命周期</p>
+          <p className={s.eyebrow}>内置内核管理</p>
           <h3>安装、启停和卸载都由你决定</h3>
           <p>
-            停止状态会跨桌面重启保留；卸载只删除内核文件与缓存，不会删除模型配置、会话、档案或连接设置。
+            停止后，下次打开桌面端也保持停止状态。卸载只删除内核文件和缓存，模型配置、对话、档案和连接设置都会保留。
           </p>
         </div>
         <span
@@ -276,8 +276,8 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
             <strong>{presentation.explicitlyUninstalled ? "内置内核已卸载" : "内置内核尚未安装"}</strong>
             <span>
               {presentation.explicitlyUninstalled
-                ? "内核文件已从本机移除，模型配置、会话、档案和外部连接设置仍然保留。"
-                : "安装完成后才能启动或切换到内置内核。"}
+                ? "内核文件已删除，模型配置、对话、档案和连接设置都还在。"
+                : "安装后才能启动或切换到内置内核。"}
             </span>
           </div>
         </div>
@@ -285,7 +285,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
 
       {attached && !presentation.unavailable && (
         <Alert tone="info" size="sm">
-          当前使用外部 Hermes。安装或重装只准备本机文件，不会启动第二个内核；需要使用时再执行“启动并切换”。
+          当前正在使用外部 Hermes。安装或重装只会准备好内核文件，不会启动它；要用时再点“启动并切换到内置内核”。
         </Alert>
       )}
 
@@ -346,12 +346,12 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
               void (async () => {
                 const ok = await confirm({
                   title: "卸载内置内核",
-                  body: "确定卸载内置内核吗？模型配置、会话、档案和外部连接设置都会保留。",
+                  body: "确定卸载内置内核吗？模型配置、对话、档案和连接设置都会保留。",
                   confirmLabel: "卸载",
                   danger: true,
                 });
                 if (!ok) return;
-                void run("uninstall", desktop?.uninstallManagedRuntime?.bind(desktop), "内置内核已卸载，用户数据已保留。");
+                void run("uninstall", desktop?.uninstallManagedRuntime?.bind(desktop), "内置内核已卸载，你的数据都还在。");
               })();
             }}
             disabled={anyBusy}
@@ -378,7 +378,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
               disabled={anyBusy || hotUpdate.isPending}
             >
               {hotUpdate.isPending ? <LoadingIndicator size="xs" /> : <RefreshCw size={12} />}
-              热更新后端（dev）
+              热更新内核（开发用）
             </Button>
           )}
           {updateBridgeReady && (
@@ -451,9 +451,9 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
       {advancedUpdates && updateSourceOpen && (
         <div className={s.updateSource}>
           <h3 className={s.updateSourceTitle}>更新渠道</h3>
-          <p className={s.updateSourceHint}>nightly 构建沿用原有分发渠道，请使用对应渠道和邀请配置；切换渠道不会自动降级。</p>
+          <p className={s.updateSourceHint}>nightly 构建仍使用原来的分发渠道，请选择对应的渠道和邀请配置。切换渠道不会自动降级。</p>
           <p className={s.updateSourceHint}>
-            壳更新清单来自 Cloudflare 控制面，安装包优先走 Cloudflare 缓存并可按规则回退 GitHub。令牌只保存在系统凭据库，不写入 update-config.json。
+            更新清单来自 Cloudflare，安装包优先从 Cloudflare 缓存下载，必要时改从 GitHub 下载。令牌只保存在系统凭据库，不会写进 update-config.json。
           </p>
           <label className={s.fieldLabel}>
             更新渠道（channel）
@@ -501,7 +501,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
               className={s.fieldInput}
               value={cfgDraft.runtimeManifestUrl}
               onChange={(e) => setCfgDraft((c) => ({ ...c, runtimeManifestUrl: e.target.value }))}
-              placeholder="留空则按 baseUrl + channel 自动拼接"
+              placeholder="留空则根据 baseUrl 和渠道自动生成"
             />
           </label>
           <label className={s.fieldLabel}>
@@ -522,7 +522,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
               className={s.fieldInput}
               value={cfgDraft.deviceId}
               onChange={(e) => setCfgDraft((c) => ({ ...c, deviceId: e.target.value }))}
-              placeholder="稳定渠道首次检查时自动生成；内测由邀请配置提供"
+              placeholder="正式版首次检查时自动生成；内测版由邀请配置提供"
             />
           </label>
           <label className={s.fieldLabel}>
@@ -536,7 +536,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
             />
           </label>
           <p className={s.updateSourceHint}>
-            凭据状态：{credentialStatus?.configured ? "已配置（系统凭据库）" : "未配置或不可读取"}
+            凭据状态：{credentialStatus?.configured ? "已配置（系统凭据库）" : "未配置或无法读取"}
           </p>
           {(cfgError || cfgValidationError) && (
             <Alert tone="error" size="sm">{cfgError ?? cfgValidationError}</Alert>

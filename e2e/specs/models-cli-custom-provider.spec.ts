@@ -38,8 +38,8 @@ test("CLI custom endpoint appears and follows the runtime provider selection", a
 
   await page.goto("/models");
 
-  await expect(page.getByText("当前模型:").locator("..")).toContainText(
-    "claude-opus-4-8 (custom:zijian)",
+  await expect(page.getByText("当前模型：").locator("..")).toContainText(
+    "claude-opus-4-8（custom:zijian）",
   );
   await expect(page.getByText(/自定义 1 个/)).toBeVisible();
 

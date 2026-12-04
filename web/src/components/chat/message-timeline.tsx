@@ -33,7 +33,7 @@ import type { SessionUsageResult } from "@hermes/protocol";
 
 function PromptActions({ notice }: { notice: SessionPromptNotice }) {
   const busy = notice.status === "checking" || notice.status === "retrying";
-  const label = { unsent: "未发送", uncertain: "可能已发送", checking: "正在检查发送记录", retrying: "正在重新发送" }[notice.status];
+  const label = { unsent: "未发送", uncertain: "可能已发送", checking: "正在确认是否已发送…", retrying: "正在重新发送…" }[notice.status];
   return (
     <div className={s.promptActions}>
       <span role="status">{label}{notice.reason && !busy ? ` · ${notice.reason}` : ""}</span>
@@ -596,12 +596,12 @@ function getReadableText(message: ChatMessage): string | undefined {
 const FINISH_REASON_LABEL: Record<string, string> = {
   stop: "正常",
   end_turn: "正常",
-  length: "上下文截断",
+  length: "达到长度上限",
   tool_use: "调用工具",
   tool_calls: "调用工具",
-  error: "错误",
-  interrupted: "中断",
-  content_filter: "内容过滤",
+  error: "出错",
+  interrupted: "已中断",
+  content_filter: "被内容审核拦截",
 };
 
 function finishReasonRisk(reason: string | undefined): "warn" | "err" | undefined {
@@ -717,7 +717,7 @@ function MessageStatsFooter({ stats }: { stats: AssistantMessageStats }) {
               <>
                 <dt>缓存</dt>
                 <dd>
-                  {formatTokens(stats.cacheRead)} 读 / {formatTokens(stats.cacheWrite)} 写
+                  读 {formatTokens(stats.cacheRead)} / 写 {formatTokens(stats.cacheWrite)}
                 </dd>
               </>
             ) : null}
@@ -783,7 +783,7 @@ function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, sp
             aria-hidden="true"
           />
           <div className={s.systemNoticeBody}>
-            <div className={s.systemNoticeTitle}>Skill 指令已加载</div>
+            <div className={s.systemNoticeTitle}>已加载技能</div>
             <SkillInvocationMessage text={message.text ?? ""} />
           </div>
         </div>
@@ -1010,7 +1010,7 @@ export function MessageTimeline({
   const playSpeech = useCallback(async (messageId: string, text: string) => {
     const speakableText = sanitizeTextForSpeech(text);
     if (!speakableText) {
-      setSpeechError({ messageId, message: "没有可朗读的文本。" });
+      setSpeechError({ messageId, message: "这条消息没有可以朗读的文字。" });
       return;
     }
 
@@ -1214,8 +1214,8 @@ export function MessageTimeline({
           {loading ? <MessageSkeleton /> : null}
           {!loading && visibleMessages.length === 0 && !statusMessage && !pendingApproval ? (
             <div className={s.empty}>
-              <div className={s.emptyTitle}>暂无对话记录</div>
-              <div className={s.emptySub}>发送一条消息开始继续这个任务。</div>
+              <div className={s.emptyTitle}>还没有消息</div>
+              <div className={s.emptySub}>发一条消息，继续这个对话。</div>
             </div>
           ) : null}
 
@@ -1255,7 +1255,7 @@ export function MessageTimeline({
       {mode !== "following" && (
         <button type="button" className={s.jumpToLatest} onClick={() => { showLatestTurn(); containerRef.current?.focus({ preventScroll: true }); }}>
           <ArrowDown size={16} aria-hidden="true" />
-          {mode === "unread" ? "有新内容 · 跳到最新" : "跳到最新"}
+          {mode === "unread" ? "有新消息 · 回到底部" : "回到底部"}
         </button>
       )}
     </div>
