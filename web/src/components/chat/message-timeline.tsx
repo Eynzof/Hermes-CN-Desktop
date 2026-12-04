@@ -395,15 +395,59 @@ function ToolGroupCard({ tools }: { tools: ChatToolItem[] }) {
   );
 }
 
-function ToolActivity({ tools }: { tools: ChatToolItem[] }) {
-  const hasError = tools.some((tool) => tool.status === "error");
-  const hasRunning = tools.some((tool) => tool.status === "running");
-  const [open, setOpen] = useState(hasError);
-  const [now, setNow] = useState(() => Date.now());
+const MAX_COLLAPSED_ERRORS = 3;
 
-  useEffect(() => {
-    if (hasError) setOpen(true);
-  }, [hasError]);
+/** 折叠摘要里的一项：工具调用或中间推理，按出现顺序展开。 */
+type ActivityEntry =
+  | { kind: "tool"; tool: ChatToolItem }
+  | { kind: "reasoning"; text: string; streaming: boolean };
+
+function ActivityDetails({ entries }: { entries: ActivityEntry[] }) {
+  const nodes: ReactNode[] = [];
+  let run: ChatToolItem[] = [];
+  const flush = (key: string) => {
+    if (run.length === 0) return;
+    groupConsecutiveTools(run).forEach((entry, index) => {
+      nodes.push(
+        entry.kind === "group" ? (
+          <ToolGroupCard key={`${key}-${entry.key}`} tools={entry.tools} />
+        ) : (
+          <ToolCard key={`${key}-${entry.tool.tool_id}-${index}`} tool={entry.tool} />
+        ),
+      );
+    });
+    run = [];
+  };
+  entries.forEach((entry, index) => {
+    if (entry.kind === "tool") {
+      run.push(entry.tool);
+      return;
+    }
+    flush(`tools-${index}`);
+    nodes.push(
+      <div key={`reasoning-${index}`} className={s.activityReasoning}>
+        <pre className={s.reasoningBody}>{entry.text}</pre>
+      </div>,
+    );
+  });
+  flush("tools-last");
+  return <div className={s.toolActivityDetails}>{nodes}</div>;
+}
+
+/**
+ * 一段连续的「技术细节」（工具调用 + 中间推理）折叠成一行摘要，点开才看
+ * 明细（对照 Claude Desktop）。默认只露出摘要；失败的工具即使折叠也逐条
+ * 显示错误，不会被藏起来。需要用户确认的审批 / 补充信息卡片不在这里，
+ * 由时间线底部单独渲染，始终可见。
+ */
+function ToolActivity({ entries }: { entries: ActivityEntry[] }) {
+  const tools = useMemo(
+    () => entries.flatMap((entry) => (entry.kind === "tool" ? [entry.tool] : [])),
+    [entries],
+  );
+  const hasRunning = tools.some((tool) => tool.status === "running");
+  const [open, setOpen] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     if (!hasRunning) return;
@@ -416,6 +460,8 @@ function ToolActivity({ tools }: { tools: ChatToolItem[] }) {
 
   const summary = useMemo(() => summarizeToolActivity(tools, now), [now, tools]);
   const elapsedLabel = formatToolElapsed(summary.elapsedMs);
+  const shownErrors = summary.errors.slice(0, MAX_COLLAPSED_ERRORS);
+  const hiddenErrorCount = summary.errors.length - shownErrors.length;
 
   return (
     <div className={s.toolActivity} data-status={summary.status}>
@@ -437,29 +483,42 @@ function ToolActivity({ tools }: { tools: ChatToolItem[] }) {
         {summary.meta ? <span className={s.toolActivityMeta}>{summary.meta}</span> : null}
         {elapsedLabel ? <span className={s.toolElapsed}>{elapsedLabel}</span> : null}
       </button>
-      {summary.error && !open ? (
-        <div className={s.toolActivityError}>{summary.error}</div>
-      ) : null}
-      {open ? (
-        <div className={s.toolActivityDetails}>
-          {groupConsecutiveTools(tools).map((entry, index) =>
-            entry.kind === "group" ? (
-              <ToolGroupCard key={entry.key} tools={entry.tools} />
-            ) : (
-              <ToolCard key={`${entry.tool.tool_id}-${index}`} tool={entry.tool} />
-            ),
-          )}
+      {!open && shownErrors.length ? (
+        <div className={s.toolActivityErrors} role="alert">
+          {shownErrors.map((item, index) => (
+            <div key={index} className={s.toolActivityError}>
+              <span className={s.toolActivityErrorName}>{item.name}</span>
+              {item.error}
+            </div>
+          ))}
+          {hiddenErrorCount > 0 ? (
+            <div className={s.toolActivityError}>{`另有 ${hiddenErrorCount} 个失败，展开查看`}</div>
+          ) : null}
         </div>
       ) : null}
+      {open ? <ActivityDetails entries={entries} /> : null}
     </div>
   );
 }
 
 function ToolChain({ tools }: { tools: ChatToolItem[] }) {
+  const entries = useMemo<ActivityEntry[]>(
+    () => tools.map((tool) => ({ kind: "tool", tool })),
+    [tools],
+  );
   if (tools.length === 0) return null;
   return (
     <div className={s.toolChain}>
-      <ToolActivity tools={tools} />
+      <ToolActivity entries={entries} />
+    </div>
+  );
+}
+
+function SteerBubble({ text }: { text: string }) {
+  return (
+    <div className={s.steerBubble} data-role="user">
+      <div className={s.steerLabel}>回复途中补充</div>
+      <MessageText text={text} />
     </div>
   );
 }
@@ -477,35 +536,62 @@ function MessageBlocks({ message, streaming, turnStartedAt, sessionUsage, progre
   const cliDelegations = useAtomValue(cliDelegationsByToolIdAtom);
   const blocks = message.blocks ?? [];
   const items: ReactNode[] = [];
-  let pendingTools: ChatToolItem[] = [];
+  // 一段连续的工具调用 + 中间推理。正文、图片、委派卡、中途补充都会切断它。
+  let pending: ActivityEntry[] = [];
 
-  const flushTools = (key: string) => {
-    if (pendingTools.length === 0) return;
-    items.push(<ToolChain key={key} tools={pendingTools} />);
-    pendingTools = [];
+  const flushActivity = (key: string) => {
+    if (pending.length === 0) return;
+    const segment = pending;
+    pending = [];
+    if (segment.some((entry) => entry.kind === "tool")) {
+      items.push(
+        <div key={key} className={s.toolChain}>
+          <ToolActivity entries={segment} />
+        </div>,
+      );
+      return;
+    }
+    // 只有推理、没有工具：保持原来的「推理过程」折叠块。
+    segment.forEach((entry, offset) => {
+      if (entry.kind !== "reasoning") return;
+      items.push(
+        <ReasoningBlock key={`${key}-reasoning-${offset}`} text={entry.text} streaming={entry.streaming} />,
+      );
+    });
   };
 
   blocks.forEach((block, index) => {
     if (block.type === "tool") {
       // CLI 委派（Claude Code / Codex）升级为品牌化卡片：live store 命中
       // 优先（P-047 事件或旧内核回退），历史重载走渲染时按需重建。委派卡
-      // 不进 ToolChain 聚合——它是多 Agent 协作的一等公民，不该被折叠进
+      // 不进折叠摘要——它是多 Agent 协作的一等公民，不该被折叠进
       // "运行了 N 个工具"。
       const delegation = cliDelegations.get(block.tool.tool_id) ?? entryFromChatTool(block.tool);
       if (delegation) {
-        flushTools(`tools-${index}`);
+        flushActivity(`tools-${index}`);
         items.push(<CliDelegationCard key={`cli-delegation-${index}`} entry={delegation} />);
         return;
       }
-      pendingTools.push(block.tool);
+      pending.push({ kind: "tool", tool: block.tool });
       return;
     }
-
-    flushTools(`tools-${index}`);
 
     if (block.type === "progress") {
       return;
     }
+
+    if (block.type === "reasoning") {
+      if (showReasoning) {
+        pending.push({
+          kind: "reasoning",
+          text: block.text,
+          streaming: streaming && index === blocks.length - 1,
+        });
+      }
+      return;
+    }
+
+    flushActivity(`tools-${index}`);
 
     if (block.type === "text") {
       items.push(
@@ -513,6 +599,11 @@ function MessageBlocks({ message, streaming, turnStartedAt, sessionUsage, progre
           <MessageText text={block.text} streaming={streaming && index === blocks.length - 1} />
         </div>,
       );
+      return;
+    }
+
+    if (block.type === "steer") {
+      items.push(<SteerBubble key={`steer-${index}`} text={block.text} />);
       return;
     }
 
@@ -537,21 +628,10 @@ function MessageBlocks({ message, streaming, turnStartedAt, sessionUsage, progre
           count={block.count}
         />,
       );
-      return;
     }
-
-    if (!showReasoning) return;
-
-    items.push(
-      <ReasoningBlock
-        key={`reasoning-${index}`}
-        text={block.text}
-        streaming={streaming && index === blocks.length - 1}
-      />,
-    );
   });
 
-  flushTools("tools-last");
+  flushActivity("tools-last");
 
   if (streaming) {
     const progressPart = blocks?.find((b) => b.type === "progress");
