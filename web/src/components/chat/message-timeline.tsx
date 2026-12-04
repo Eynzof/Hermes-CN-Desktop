@@ -761,14 +761,19 @@ function MessageStatsFooter({ stats }: { stats: AssistantMessageStats }) {
   if (inlineParts.length === 0) return null;
 
   const risk = finishReasonRisk(stats.finishReason);
+  // P2-2：TTFT / 耗时 / tokens / tok/s 默认不铺在每条回复下面，收进「统计」
+  // 弹层；只有回复被截断等需要注意的情况才直接露出来。
+  const inline = risk !== undefined;
 
   return (
     <span ref={wrapRef} className={s.messageStats} data-risk={risk}>
-      <span className={s.messageStatsInline}>
-        {inlineParts.map((part, idx) => (
-          <span key={idx}>{part}</span>
-        ))}
-      </span>
+      {inline ? (
+        <span className={s.messageStatsInline}>
+          {inlineParts.map((part, idx) => (
+            <span key={idx}>{part}</span>
+          ))}
+        </span>
+      ) : null}
       <button
         type="button"
         className={s.messageStatsToggle}
@@ -782,6 +787,24 @@ function MessageStatsFooter({ stats }: { stats: AssistantMessageStats }) {
       {open ? (
         <div className={s.messageStatsPopover} role="dialog">
           <dl>
+            {stats.ttftMs !== undefined ? (
+              <>
+                <dt>首字</dt>
+                <dd>{formatDurationMs(stats.ttftMs)}</dd>
+              </>
+            ) : null}
+            {stats.durationMs !== undefined ? (
+              <>
+                <dt>耗时</dt>
+                <dd>{formatDurationMs(stats.durationMs)}</dd>
+              </>
+            ) : null}
+            {stats.tokPerSec !== undefined ? (
+              <>
+                <dt>速度</dt>
+                <dd>{formatTokPerSec(stats.tokPerSec)} tok/s</dd>
+              </>
+            ) : null}
             {stats.model ? (
               <>
                 <dt>模型</dt>

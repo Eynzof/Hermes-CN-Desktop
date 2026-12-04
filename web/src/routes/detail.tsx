@@ -746,13 +746,10 @@ export function DetailRoute() {
                 ) : (
                   <Copy size={12} aria-hidden="true" />
                 )}
-                <span>
-                  {sessionIdCopyState === "copied"
-                    ? "已复制"
-                    : sessionIdCopyState === "error"
-                      ? "复制失败"
-                      : "复制会话 ID"}
-                </span>
+                {/* P2-2：会话 ID 是排障信息，平时只留图标（悬停可见），复制后才出字。 */}
+                {sessionIdCopyState === "copied" || sessionIdCopyState === "error" ? (
+                  <span>{sessionIdCopyState === "copied" ? "已复制" : "复制失败"}</span>
+                ) : null}
               </TopBarActionButton>
             ) : null}
             <TopBarActionButton
