@@ -1,0 +1,53 @@
+import type { ConfigSetResult } from "@hermes/protocol";
+import type { ConfirmApi } from "./use-confirm";
+
+export class ModelSelectionCancelled extends Error {
+  constructor() {
+    super("已取消切换模型，消息没有发送");
+    this.name = "ModelSelectionCancelled";
+  }
+}
+
+type SetModel = (sessionId: string, model: string, provider?: string, confirmed?: boolean) => Promise<ConfigSetResult>;
+
+// Core re-asks for every unconfirmed config.set of a guarded model. Remember
+// what the user accepted for this gateway session so a later replay of the
+// same pick (send, retry, queued prompt) does not open the dialog again.
+const accepted = new Set<string>();
+const acceptedKey = (sessionId: string, model: string, provider?: string) =>
+  JSON.stringify([sessionId, model, provider ?? ""]);
+
+/**
+ * Applies a model pick to a gateway session, asking the user first when Core
+ * flags it as guarded (expensive / unsuitable). Mirrors the official desktop:
+ * an unconfirmed pick leaves the session unchanged, an accepted one is re-sent
+ * with confirm_expensive_model. Throws ModelSelectionCancelled on cancel.
+ */
+export async function confirmSessionModel(
+  setModel: SetModel,
+  confirm: ConfirmApi["confirm"],
+  sessionId: string,
+  model: string,
+  provider?: string,
+): Promise<ConfigSetResult> {
+  const key = acceptedKey(sessionId, model, provider);
+  if (accepted.has(key)) return setModel(sessionId, model, provider, true);
+  const first = await setModel(sessionId, model, provider);
+  if (!first.confirm_required) return first;
+  const ok = await confirm({
+    focusMessage: true,
+    title: "确认使用所选模型",
+    body: first.confirm_message || first.warning || model,
+    confirmLabel: "使用此模型",
+    cancelLabel: "取消",
+  });
+  if (!ok) throw new ModelSelectionCancelled();
+  const result = await setModel(sessionId, model, provider, true);
+  if (result.confirm_required) throw new Error(result.confirm_message || result.warning || "内核尚未确认模型切换");
+  accepted.add(key);
+  return result;
+}
+
+export function __resetAcceptedModelsForTests() {
+  accepted.clear();
+}

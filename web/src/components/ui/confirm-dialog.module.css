@@ -35,6 +35,10 @@
   word-break: break-word;
 }
 
+.dialogMessage[tabindex="-1"] {
+  white-space: pre-line;
+}
+
 .dialogMessage code {
   font-family: var(--h-font-mono);
   font-size: 11px;
@@ -74,4 +78,15 @@
   gap: 8px;
   padding: 12px 20px 16px;
   border-top: 1px solid var(--h-line-soft);
+}
+
+/* A confirm opens on top of whatever asked for it, including the composer
+   model picker (its own fixed layer at z-index 100). The attribute selectors
+   out-rank shared-ui dialog defaults regardless of stylesheet order. */
+.overlay[data-state] {
+  z-index: 110;
+}
+
+.dialog[role="dialog"] {
+  z-index: 111;
 }

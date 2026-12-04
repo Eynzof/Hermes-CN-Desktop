@@ -11,6 +11,7 @@ import { activeSessionIdAtom } from "@/stores/ui";
 import { rememberSessionModelOverride } from "@/lib/session-model-override";
 import { titleFromPrompt, titleWithSessionSuffix } from "@/lib/session-title";
 import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
+import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
 
 interface CreateAndSendOptions {
   defaultModel?: ComposerSubmitPayload["modelSelection"] | null;
@@ -22,7 +23,7 @@ export function useCreateAndSendSession() {
   const navigate = useNavigate();
   const gateway = useGateway();
   const submitPrompt = useSubmitRecoverablePrompt(gateway);
-  const { createSession, setSessionTitle } = gateway;
+  const { createSession, closeSession, setSessionTitle } = gateway;
   const setActiveSessionId = useSetAtom(activeSessionIdAtom);
 
   return useCallback(async (
@@ -45,13 +46,20 @@ export function useCreateAndSendSession() {
     if (payload.modelSelection?.model) {
       rememberSessionModelOverride(sessionId, payload.modelSelection);
     }
-    await submitPrompt({
-      kind: "new", sessionId, defaultModel: options?.defaultModel,
-      open() {
-        setActiveSessionId(sessionId);
-        navigate(`/tasks/${sessionId}`);
-      },
-    }, payload, controls);
+    try {
+      await submitPrompt({
+        kind: "new", sessionId, defaultModel: options?.defaultModel,
+        open() {
+          setActiveSessionId(sessionId);
+          navigate(`/tasks/${sessionId}`);
+        },
+      }, payload, controls);
+    } catch (error) {
+      // The user declined the model warning before anything was shown or sent:
+      // drop the empty session this call created; the composer keeps the draft.
+      if (error instanceof ModelSelectionCancelled) await closeSession(sessionId).catch(() => {});
+      throw error;
+    }
 
     if (title) {
       void setSessionTitle(sessionId, title).catch((titleError) => {
@@ -67,5 +75,5 @@ export function useCreateAndSendSession() {
     }
 
     return sessionId;
-  }, [createSession, submitPrompt, navigate, setActiveSessionId, setSessionTitle]);
+  }, [closeSession, createSession, submitPrompt, navigate, setActiveSessionId, setSessionTitle]);
 }

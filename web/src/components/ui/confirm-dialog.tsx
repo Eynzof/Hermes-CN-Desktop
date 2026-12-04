@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, Dialog } from "@hermes/shared-ui";
 import s from "./confirm-dialog.module.css";
 
@@ -23,6 +23,8 @@ export interface ConfirmDialogSpec {
   cancelLabel?: string;
   /** 危险操作：确认按钮用 danger 色调。 */
   danger?: boolean;
+  /** Focus the warning itself so a repeated submit key cannot accept it. */
+  focusMessage?: boolean;
   /**
    * 设置后进入输入模式（替代 window.prompt）：
    * 确认时以输入值 resolve（string），取消 / 关闭 resolve null。
@@ -45,6 +47,7 @@ interface ConfirmDialogProps {
  * 与档案 / MCP 弹窗同款外壳）。组件本身不直接使用，走 `useConfirm()`。
  */
 export function ConfirmDialog({ spec, onResolve }: ConfirmDialogProps) {
+  const messageRef = useRef<HTMLDivElement>(null);
   const [inputValue, setInputValue] = useState("");
 
   useEffect(() => {
@@ -63,8 +66,16 @@ export function ConfirmDialog({ spec, onResolve }: ConfirmDialogProps) {
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay />
-        <Dialog.Content className={s.dialog}>
+        <Dialog.Overlay className={s.overlay} />
+        <Dialog.Content
+            className={s.dialog}
+            onOpenAutoFocus={event => {
+              if (spec?.focusMessage) {
+                event.preventDefault();
+                messageRef.current?.focus();
+              }
+            }}
+          >
           <div className={s.dialogHead}>
             <Dialog.Title asChild>
               <h2 className={s.dialogTitle}>{spec?.title}</h2>
@@ -73,7 +84,7 @@ export function ConfirmDialog({ spec, onResolve }: ConfirmDialogProps) {
           <div className={s.dialogBody}>
             {spec?.body != null && (
               <Dialog.Description asChild>
-                <div className={s.dialogMessage}>{spec.body}</div>
+                <div className={s.dialogMessage} ref={messageRef} tabIndex={spec.focusMessage ? -1 : undefined}>{spec.body}</div>
               </Dialog.Description>
             )}
             {spec?.input && (
@@ -101,7 +112,7 @@ export function ConfirmDialog({ spec, onResolve }: ConfirmDialogProps) {
               variant="solid"
               tone={spec?.danger ? "danger" : "accent"}
               onClick={() => onResolve(spec?.input ? inputValue : true)}
-              autoFocus={!spec?.input}
+              autoFocus={!spec?.input && !spec?.focusMessage}
             >
               {spec?.confirmLabel ?? "确定"}
             </Button>

@@ -1471,6 +1471,11 @@ export const ConfigSetResult = z.object({
   key: z.string().optional(),
   value: z.string().optional(),
   warning: z.string().optional(),
+  confirm_required: z.boolean().optional(),
+  confirm_message: z.string().optional(),
+  /** Session was busy: Core stashed the pick and applies it at the next turn start. */
+  deferred: z.boolean().optional(),
+  scope: z.string().optional(),
 }).passthrough();
 export type ConfigSetResult = z.infer<typeof ConfigSetResult>;
 
