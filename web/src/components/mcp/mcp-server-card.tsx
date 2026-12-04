@@ -48,7 +48,7 @@ export function McpServerCard({
           )}
           {!server.enabled && (
             <Badge tone="neutral" variant="outline" size="sm">
-              已禁用
+              已停用
             </Badge>
           )}
         </div>
@@ -63,7 +63,7 @@ export function McpServerCard({
           result.ok ? (
             <p className={s.testOk}>
               {result.tools.length === 0
-                ? "连接成功 · 未发现工具"
+                ? "连接成功，但没有发现工具"
                 : `工具（${result.tools.length}）：`}
               {result.tools.length > 0 && (
                 <span className={s.toolNames}>
@@ -89,7 +89,7 @@ export function McpServerCard({
         )}
         {server.auth === "oauth" && !oauth.busy && (
           <Button size="sm" variant="outline" onClick={() => void confirm({
-            title: "退出 MCP 登录", body: "将清除本机保存的登录凭证、禁用该服务并刷新 MCP 连接。", confirmLabel: "退出登录", danger: true,
+            title: "退出 MCP 登录", body: "会清除本机保存的登录信息，并停用这个服务。", confirmLabel: "退出登录", danger: true,
           }).then(ok => { if (ok) void oauth.logout(); })}>退出登录</Button>
         )}
         <Button
@@ -100,7 +100,7 @@ export function McpServerCard({
           leadingIcon={toggling ? undefined : <Power size={16} />}
           onClick={onToggle}
         >
-          {server.enabled ? "禁用" : "启用"}
+          {server.enabled ? "停用" : "启用"}
         </Button>
         <Button
           iconOnly

@@ -21,7 +21,7 @@ export function parseArgs(raw: string): string[] {
       started = true;
     }
   }
-  if (quote) throw new Error("参数中的引号未闭合");
+  if (quote) throw new Error("参数里的引号没有配对");
   if (started) args.push(value);
   return args;
 }

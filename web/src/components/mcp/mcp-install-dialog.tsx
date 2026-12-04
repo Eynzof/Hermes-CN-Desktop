@@ -74,7 +74,7 @@ export function McpInstallDialog({
         </>
       }
     >
-      <p className={s.intro}>该服务需要先配置以下值才能使用。</p>
+      <p className={s.intro}>使用这个服务前，需要先填写下面几项。</p>
       {entry.required_env.map((item) => (
         <Field
           key={item.name}
