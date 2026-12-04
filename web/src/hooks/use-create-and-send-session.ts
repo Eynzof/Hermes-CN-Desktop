@@ -31,6 +31,7 @@ export function useCreateAndSendSession() {
     controls: ComposerSubmitControls,
     options?: CreateAndSendOptions,
   ) => {
+    const startedAt = performance.now();
     const workspacePath = payload.workspacePath?.trim() || undefined;
     // Bake the composer's thinking-effort into session.create so the backend
     // builds the first-turn agent with the user's effort instead of its
@@ -42,6 +43,7 @@ export function useCreateAndSendSession() {
         ? { reasoningEffort: payload.reasoningEffort }
         : {}),
     });
+    const createdMs = Math.round(performance.now() - startedAt);
     const title = titleFromPrompt(payload.text || payload.attachments[0]?.name || "");
     if (payload.modelSelection?.model) {
       rememberSessionModelOverride(sessionId, payload.modelSelection);
@@ -52,10 +54,11 @@ export function useCreateAndSendSession() {
         open() {
           setActiveSessionId(sessionId);
           navigate(`/tasks/${sessionId}`);
+          console.debug(`[new-session] opened after ${Math.round(performance.now() - startedAt)}ms (create ${createdMs}ms)`);
         },
       }, payload, controls);
     } catch (error) {
-      // The user declined the model warning before anything was shown or sent:
+      // A pre-send failure before the chat opened (e.g. the profile switched):
       // drop the empty session this call created; the composer keeps the draft.
       if (error instanceof ModelSelectionCancelled) await closeSession(sessionId).catch(() => {});
       throw error;

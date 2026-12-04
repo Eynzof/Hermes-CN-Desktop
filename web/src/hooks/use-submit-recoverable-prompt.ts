@@ -107,10 +107,11 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
       })));
 
     if (target.kind === "new") {
-      // Ask about a guarded (expensive) model before the chat opens: a cancel
-      // keeps the draft in the composer and nothing has been sent.
-      const picked = payload.modelSelection;
-      if (picked?.model) await confirmSessionModel(setSessionModel, confirm, sessionId, picked.model, picked.provider);
+      // 乐观打开：先切到新会话、显示用户消息和「工作中」，模型确认（首次
+      // config.set 要解析 provider 目录，实测冷启动约 2s，provider 多时更久）、
+      // 附件上传和 prompt.submit 都在下面的 send() 里后台进行。受保护模型的
+      // 确认框照常弹出，确认前什么都不会发给模型；取消时这条消息标为未发送，
+      // 可以「重新发送」。
       requireOriginalProfile();
       beginPrompt(sessionId, optimisticDisplayText, submittedAt, optimisticDisplayImages);
       if (workspacePath) {

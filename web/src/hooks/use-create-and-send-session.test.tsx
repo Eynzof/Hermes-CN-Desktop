@@ -40,29 +40,41 @@ const wrapper = ({ children }: PropsWithChildren) => (
 );
 const payload = { text: "保留这条草稿", attachments: [], modelSelection: { model: "pro", provider: "qa" } };
 
-it.each([true, false])("受保护模型在首条消息显示和发送前等待确认，接受=%s", async (accept) => {
+it.each([true, false])("受保护模型：先打开会话显示首条消息，确认前不发送，接受=%s", async (accept) => {
   gateway.setSessionModel.mockImplementation(async (_id: string, _m: string, _p: string, confirmed?: boolean) =>
     confirmed ? {} : { confirm_required: true, confirm_message: "价格说明" });
   let answer!: (value: boolean) => void;
   confirm.mockImplementationOnce(() => new Promise<boolean>((done) => { answer = done; }));
   const { result } = renderHook(() => useCreateAndSendSession(), { wrapper });
-  const outcome = result.current(payload, { updateAttachment: vi.fn() }).catch((error) => error);
+  // 不等模型确认就返回：会话已打开、首条消息已显示。
+  let opened: unknown;
+  await act(async () => { opened = await result.current(payload, { updateAttachment: vi.fn() }); });
+  expect(opened).toBe("new-session");
+  expect(gateway.beginPrompt).toHaveBeenCalledTimes(1);
   await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ body: "价格说明" })));
-  expect(gateway.beginPrompt).not.toHaveBeenCalled();
   expect(gateway.sendPrompt).not.toHaveBeenCalled();
   await act(async () => { answer(accept); });
-  const settled = await outcome;
   if (accept) {
-    expect(settled).toBe("new-session");
     await waitFor(() => expect(gateway.sendPrompt).toHaveBeenCalledTimes(1));
     expect(confirm).toHaveBeenCalledTimes(1);
     for (const call of gateway.setSessionModel.mock.calls.slice(1)) expect(call).toEqual(["new-session", "pro", "qa", true]);
   } else {
-    expect(settled).toBeInstanceOf(ModelSelectionCancelled);
-    expect(gateway.closeSession).toHaveBeenCalledWith("new-session");
-    expect(gateway.beginPrompt).not.toHaveBeenCalled();
+    await waitFor(() => expect(gateway.failPrompt).toHaveBeenCalledWith(
+      "new-session", expect.any(ModelSelectionCancelled), expect.any(Number)));
     expect(gateway.sendPrompt).not.toHaveBeenCalled();
+    expect(gateway.closeSession).not.toHaveBeenCalled();
   }
+});
+
+it("不等模型解析就切到新会话", async () => {
+  let resolveModel!: (value: object) => void;
+  gateway.setSessionModel.mockImplementation(() => new Promise((done) => { resolveModel = done; }));
+  const { result } = renderHook(() => useCreateAndSendSession(), { wrapper });
+  await act(async () => { await result.current(payload, { updateAttachment: vi.fn() }); });
+  expect(gateway.beginPrompt).toHaveBeenCalledTimes(1);
+  expect(gateway.sendPrompt).not.toHaveBeenCalled();
+  await act(async () => { resolveModel({}); });
+  await waitFor(() => expect(gateway.sendPrompt).toHaveBeenCalledTimes(1));
 });
 
 it("普通模型不弹确认，直接发送", async () => {
