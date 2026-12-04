@@ -56,7 +56,7 @@ export const MENTION_STARTERS: readonly MentionCandidate[] = [
   { insertText: "@file:", display: "@file:", meta: "引用文件内容", kind: "file", keepOpen: true },
   { insertText: "@folder:", display: "@folder:", meta: "引用文件夹列表", kind: "folder", keepOpen: true },
   { insertText: "@url:", display: "@url:", meta: "抓取网页内容", kind: "url", keepOpen: true },
-  { insertText: "@session:", display: "@session:", meta: "引用历史会话", kind: "session", keepOpen: true },
+  { insertText: "@session:", display: "@session:", meta: "引用历史对话", kind: "session", keepOpen: true },
   { insertText: "@diff", display: "@diff", meta: "当前 git diff", kind: "simple", keepOpen: false },
   { insertText: "@staged", display: "@staged", meta: "已暂存 git diff", kind: "simple", keepOpen: false },
   { insertText: "@git:", display: "@git:", meta: "最近 N 条 git 提交", kind: "git", keepOpen: true },
@@ -101,11 +101,11 @@ export function filterSessionMentions(
     const title = (session.title ?? "").trim();
     const preview = (session.preview ?? "").trim();
     if (q && !`${title} ${preview} ${session.id}`.toLowerCase().includes(q)) continue;
-    const label = title || preview || `会话 ${session.id.slice(0, 8)}`;
+    const label = title || preview || `对话 ${session.id.slice(0, 8)}`;
     out.push({
       insertText: `@session:${profile}/${session.id}`,
       display: label,
-      meta: preview && preview !== label ? preview.slice(0, 60) : `会话 ${session.id.slice(0, 8)}`,
+      meta: preview && preview !== label ? preview.slice(0, 60) : `对话 ${session.id.slice(0, 8)}`,
       kind: "session",
       keepOpen: false,
     });

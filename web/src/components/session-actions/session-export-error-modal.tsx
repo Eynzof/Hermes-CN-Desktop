@@ -15,7 +15,7 @@ export function SessionExportErrorModal({ error, onClose }: SessionExportErrorMo
         <Dialog.Overlay className={s.modalBackdrop} />
         <Dialog.Content className={s.renameModal} aria-describedby={EXPORT_ERROR_ID}>
           <Dialog.Title asChild>
-            <h2>导出会话失败</h2>
+            <h2>导出对话失败</h2>
           </Dialog.Title>
           <div id={EXPORT_ERROR_ID} className={s.renameError}>
             {error}

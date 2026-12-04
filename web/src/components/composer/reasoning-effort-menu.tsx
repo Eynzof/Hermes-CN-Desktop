@@ -36,7 +36,7 @@ export function ReasoningEffortMenu({ value, onSelect, disabled }: ReasoningEffo
         : `默认·${REASONING_EFFORT_SHORT_LABELS[DEFAULT_REASONING_EFFORT]}`;
   const triggerTitle = value
     ? `思考强度：${REASONING_EFFORT_LABELS[value]}`
-    : `思考强度未设置，当前按默认「${REASONING_EFFORT_LABELS[DEFAULT_REASONING_EFFORT]}」运行`;
+    : `思考强度：默认（${REASONING_EFFORT_LABELS[DEFAULT_REASONING_EFFORT]}）`;
 
   const handleSelect = (effort: ReasoningEffort) => {
     setOpen(false);
@@ -85,10 +85,10 @@ export function ReasoningEffortMenu({ value, onSelect, disabled }: ReasoningEffo
           </div>
           <div className={s.menuFoot}>
             {thinkingOn
-              ? "模型会进行推理；强度越高越慢、越耗 Token。"
+              ? "模型会先思考再回答，强度越高越慢，也越耗 Token。"
               : value === "none"
-                ? "已关闭推理，响应更快、更省 Token。"
-                : `未设置时默认按「${REASONING_EFFORT_LABELS[DEFAULT_REASONING_EFFORT]}」运行。`}
+                ? "关闭思考，回答更快，也更省 Token。"
+                : `不设置时默认为“${REASONING_EFFORT_LABELS[DEFAULT_REASONING_EFFORT]}”。`}
           </div>
         </Popover.Content>
       </Popover.Portal>

@@ -105,7 +105,7 @@ export function UrlDialog({
   if (!open || typeof document === "undefined") return null;
 
   const imageCandidate = isLikelyImageUrl(url) ? url : metadata?.imageUrl;
-  const displayTitle = metadata?.title || (loadingMetadata ? "读取链接信息…" : "未能读取页面标题");
+  const displayTitle = metadata?.title || (loadingMetadata ? "正在读取链接信息…" : "没能读取页面标题");
   const displayHost = metadata?.siteName || (() => {
     try {
       return new URL(metadata?.canonicalUrl || url).host;
@@ -174,7 +174,7 @@ export function UrlDialog({
           </div>
           {attachError ? <div className={s.errorText}>{attachError}</div> : null}
           <p className={s.hint}>
-            插入为 <code>@url:</code> 引用后，发送时会自动抓取网页正文作为上下文。
+            插入为 <code>@url:</code> 引用后，发送时会自动抓取网页内容给 Hermes 参考。
           </p>
         </div>
         <div className={s.actions}>

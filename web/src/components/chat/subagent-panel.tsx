@@ -57,16 +57,16 @@ function fmtDuration(seconds: number | undefined): string {
   if (seconds < 60) return `${seconds.toFixed(1)}s`;
   const m = Math.floor(seconds / 60);
   const sec = Math.round(seconds % 60);
-  return `${m}分${sec.toString().padStart(2, "0")}秒`;
+  return `${m} 分 ${sec.toString().padStart(2, "0")} 秒`;
 }
 
 function fmtAge(updatedAt: number, now: number): string {
   const sec = Math.max(0, Math.round((now - updatedAt) / 1000));
   if (sec < 2) return "刚刚";
-  if (sec < 60) return `${sec}秒前`;
+  if (sec < 60) return `${sec} 秒前`;
   const m = Math.floor(sec / 60);
-  if (m < 60) return `${m}分前`;
-  return `${Math.floor(m / 60)}时前`;
+  if (m < 60) return `${m} 分钟前`;
+  return `${Math.floor(m / 60)} 小时前`;
 }
 
 function StatusIcon({ status }: { status: SubagentStatus }) {
@@ -115,13 +115,13 @@ function SubagentActions({ id }: { id: string }) {
     try {
       if (action === "steer") {
         const result = await controls.steer(id, text.trim());
-        if (result.status !== "queued") throw new Error("子任务已结束或不属于当前会话，未能追加指令。");
-        setNotice("指令已排队，将在下一个执行步骤读取。");
+        if (result.status !== "queued") throw new Error("子任务已经结束，或不属于当前对话，没能追加指令。");
+        setNotice("指令已送达，子任务会在下一步读取。");
         setText("");
         setEditing(false);
       } else {
         const result = await controls.stop(id);
-        setNotice(result.found ? "已请求停止，等待子任务退出。" : "子任务已结束或已离线。");
+        setNotice(result.found ? "正在停止，等子任务退出…" : "子任务已经结束或离线。");
         setStopping(result.found);
       }
     } catch (error) {
@@ -160,7 +160,7 @@ function SubagentRow({ node, depth, now }: { node: SubagentNode; depth: number; 
   const subtitle = [
     node.model,
     fmtDuration(durationSeconds),
-    node.toolCount ? `${node.toolCount} 工具` : "",
+    node.toolCount ? `${node.toolCount} 次工具调用` : "",
     tokens ? `${formatTokens(tokens)} tok` : "",
     `更新于 ${fmtAge(node.updatedAt, now)}`,
   ].filter(Boolean);
@@ -262,9 +262,9 @@ const CLI_AGENT_LABELS: Record<CliDelegationEntry["agent"], string> = {
 const CLI_MODE_LABELS: Record<string, string> = {
   print: "单次任务",
   exec: "执行任务",
-  review: "代码评审",
-  resume: "续写会话",
-  interactive: "交互会话",
+  review: "代码审查",
+  resume: "继续对话",
+  interactive: "交互对话",
 };
 
 // 只给异常/特殊态配文字——completed/running 由状态图标表达，副标题不再
@@ -273,7 +273,7 @@ const CLI_ABNORMAL_STATUS_LABELS: Partial<Record<CliDelegationEntry["status"], s
   failed: "失败",
   killed: "已终止",
   lost: "状态丢失",
-  detached: "结果未跟踪",
+  detached: "已脱离跟踪",
 };
 
 function cliTokenTotal(entry: Pick<CliDelegationEntry, "result">): number {
@@ -357,7 +357,7 @@ export function CliDelegationDetails({
 
   return (
     <div className={s.cliDetailList}>
-      <CliDetailRow label="会话" value={sessionId} placeholder={running ? "获取中" : "未提供"} />
+      <CliDetailRow label="会话 ID" value={sessionId} placeholder={running ? "获取中" : "未提供"} />
       <CliDetailRow label="目录" value={workdir} placeholder={running ? "获取中" : "未提供"} />
       <CliDetailRow label="Token" value={tokenLabel} placeholder={running ? "统计中" : "未提供"} />
     </div>
@@ -500,7 +500,7 @@ function DelegationGroup({ group, now }: { group: RootGroup; now: number }) {
     <section className={s.group}>
       <p className={s.groupLabel}>
         {group.delegationIndex > 0 ? `委派 #${group.delegationIndex} · ` : ""}
-        {group.nodes.length} 个并行子Agent
+        {group.nodes.length} 个并行子 Agent
         {activeWorkers > 0 ? <span className={s.groupActive}> · {activeWorkers} 个运行中</span> : null}
       </p>
       <div className={s.groupBody}>
@@ -555,11 +555,11 @@ export function SubagentPanel({
     cliDelegations.reduce((sum, entry) => sum + cliTokenTotal(entry), 0);
 
   const summary = [
-    `${flat.length + cliDelegations.length} 个子Agent`,
-    active > 0 ? `${active} 活跃` : "",
-    failed > 0 ? `${failed} 失败` : "",
-    tools > 0 ? `${tools} 工具` : "",
-    files > 0 ? `${files} 文件` : "",
+    `${flat.length + cliDelegations.length} 个子 Agent`,
+    active > 0 ? `${active} 个运行中` : "",
+    failed > 0 ? `${failed} 个失败` : "",
+    tools > 0 ? `${tools} 次工具调用` : "",
+    files > 0 ? `${files} 个文件` : "",
     tokens > 0 ? `${formatTokens(tokens)} tok` : "",
   ].filter(Boolean);
 
@@ -569,26 +569,26 @@ export function SubagentPanel({
     <SubagentControlContext.Provider value={controls}>
     <aside
       className={s.panel}
-      aria-label="子Agent 监视"
+      aria-label="子 Agent 面板"
       style={{ width, flexBasis: width }}
     >
-      <PanelResizeHandle ariaLabel="调整子Agent 面板宽度" onPointerDown={onResizeStart} />
+      <PanelResizeHandle ariaLabel="调整子 Agent 面板宽度" onPointerDown={onResizeStart} />
       <header className={s.header}>
         <span className={s.headerTitle}>
           <Bot size={16} aria-hidden />
-          子Agent 监视
+          子 Agent
         </span>
         {onClearFinished && finishedCount > 0 ? (
           <button
             className={s.clearFinished}
             type="button"
             onClick={onClearFinished}
-            title="移除已结束的子Agent 与委派记录"
+            title="移除已结束的子 Agent 和委派记录"
           >
             清空已结束
           </button>
         ) : null}
-        <button className={s.close} type="button" onClick={onClose} aria-label="关闭子Agent 监视">
+        <button className={s.close} type="button" onClick={onClose} aria-label="关闭子 Agent 面板">
           <X size={16} aria-hidden />
         </button>
       </header>
@@ -596,10 +596,10 @@ export function SubagentPanel({
       {flat.length === 0 && cliDelegations.length === 0 ? (
         <div className={s.empty}>
           <Bot size={28} className={s.emptyIcon} aria-hidden />
-          <p className={s.emptyTitle}>暂无子Agent 活动</p>
+          <p className={s.emptyTitle}>还没有子 Agent</p>
           <p className={s.emptyDesc}>
-            当本会话派生子Agent（委派/并行任务）或调度 Claude Code / Codex 等外部编程Agent 时，
-            这里会实时展示它们的层级、状态与流式输出。
+            当这个对话派出子 Agent（委派或并行任务），或调用 Claude Code、Codex 等外部编程 Agent 时，
+            这里会实时显示它们的层级、状态和输出。
           </p>
         </div>
       ) : (
@@ -609,7 +609,7 @@ export function SubagentPanel({
             {cliDelegations.length > 0 ? (
               <section className={s.group}>
                 <p className={s.groupLabel}>
-                  外部 CLI 委派 · {cliDelegations.length} 个
+                  外部编程 Agent · {cliDelegations.length} 个
                   {activeCliDelegationCount(cliDelegations) > 0 ? (
                     <span className={s.groupActive}> · {activeCliDelegationCount(cliDelegations)} 个运行中</span>
                   ) : null}

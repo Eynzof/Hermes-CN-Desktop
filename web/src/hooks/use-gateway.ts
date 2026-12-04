@@ -397,7 +397,7 @@ export function useGateway() {
   ): Promise<CreatedBranchSession> => {
     const parentSessionId = options.parentSessionId.trim();
     if (!parentSessionId) throw new Error("缺少待分叉的会话 ID");
-    if (options.messages.length === 0) throw new Error("当前会话没有可用于分叉的对话内容");
+    if (options.messages.length === 0) throw new Error("当前对话还没有内容，无法分叉");
 
     ensureSubscribed();
     const result = parseGatewayResult(
@@ -491,7 +491,7 @@ export function useGateway() {
       ensureChatSession(sessionId);
       const stop = store.get(stoppingTurnsAtom)[sessionId];
       const outcome = stop ? await stop.done : undefined;
-      if (outcome === "failed") throw new Error("停止上一轮失败，请重新发送");
+      if (outcome === "failed") throw new Error("没能停止上一条回复，请重新发送");
       // If Core never reported a terminal frame, let its queue own the prompt.
       // Starting an optimistic bubble here could let A's late completion close B.
       if (!options?.skipOptimisticStart && outcome !== "timed-out") {
@@ -934,14 +934,14 @@ export function useGateway() {
 /** Uses the existing session transport so Core can verify child ownership. */
 export function useSubagentControl(sessionId?: string) {
   const steer = useCallback(async (subagentId: string, text: string) => {
-    if (!sessionId) throw new Error("请先连接任务会话。");
+    if (!sessionId) throw new Error("请先打开一个对话。");
     return parseGatewayResult(SubagentSteerResult,
       await getGatewayClient().request("subagent.steer", {
         session_id: sessionId, subagent_id: subagentId, text,
       }), "subagent.steer");
   }, [sessionId]);
   const stop = useCallback(async (subagentId: string) => {
-    if (!sessionId) throw new Error("请先连接任务会话。");
+    if (!sessionId) throw new Error("请先打开一个对话。");
     return parseGatewayResult(SubagentInterruptResult,
       await getGatewayClient().request("subagent.interrupt", {
         session_id: sessionId, subagent_id: subagentId,

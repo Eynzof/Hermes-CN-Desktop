@@ -32,10 +32,10 @@ export function MicrophonePermissionRecovery({ className, recordingError = false
     try {
       await clear();
       setBlocked(false);
-      setFeedback("已恢复询问。下次录音时，请在权限窗口中选择是否允许。");
+      setFeedback("已重置。下次录音时，系统会再次询问是否允许使用麦克风。");
       onCleared?.();
     } catch {
-      setFeedback("未能重新请求麦克风权限，请重试。");
+      setFeedback("没能重新请求麦克风权限，请重试。");
     } finally {
       setPending(false);
     }

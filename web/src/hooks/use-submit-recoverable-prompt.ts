@@ -90,7 +90,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
     const profile = store.get(activeProfileAtom);
     // Keep the draft editable until this session's previous Stop has settled.
     const stopOutcome = target.kind === "existing" && target.stoppedTurn ? await target.stoppedTurn : undefined;
-    if (stopOutcome === "failed") throw new Error("停止上一轮失败，请重新发送");
+    if (stopOutcome === "failed") throw new Error("没能停止上一条回复，请重新发送");
     requireOriginalProfile();
     let sessionId = target.sessionId;
     const optimisticDisplayText = buildComposerDisplayText(payload);
@@ -128,7 +128,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
     const files = new Map<string, FileAttachResult>();
     const sentPrompts = new Set<string>();
     function requireOriginalProfile() {
-      if (store.get(activeProfileAtom) !== profile) throw new Error("请返回原档案重新发送");
+      if (store.get(activeProfileAtom) !== profile) throw new Error("档案已切换，请切回原档案后重新发送");
     }
     let persistentSessionId = (target.kind === "existing" && target.persistentId) || resolvePersistentSessionId(sessionId);
     function matchesHistory(id: string, history: MessagesResponse) {

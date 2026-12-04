@@ -35,7 +35,7 @@ export function useSessionBranch(): UseSessionBranch {
       const response = await fetchSessionMessages(session.id);
       const messages = sessionBranchMessages(response);
       if (messages.length === 0) {
-        throw new Error("当前会话没有可用于分叉的对话内容");
+        throw new Error("当前对话还没有内容，无法分叉");
       }
 
       const created = await createBranchSession({
@@ -74,7 +74,7 @@ export function useSessionBranch(): UseSessionBranch {
       navigate(`/tasks/${encodeURIComponent(created.storedSessionId)}`);
       return created.storedSessionId;
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "会话分叉失败");
+      setError(cause instanceof Error ? cause.message : "分叉对话失败");
       return null;
     } finally {
       setBranchingSessionId(null);

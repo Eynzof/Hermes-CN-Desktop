@@ -23,7 +23,7 @@ interface WorkspacePickerModalProps {
 }
 
 function prettyFsError(err: unknown): string {
-  if (!(err instanceof Error)) return "无法读取目录";
+  if (!(err instanceof Error)) return "无法读取这个文件夹";
   const match = err.message.match(/^HTTP \d+: (.+)$/);
   if (match) {
     try {
@@ -256,7 +256,7 @@ export function WorkspacePickerModal({
         onMouseDown={(event) => event.stopPropagation()}
       >
         <div className={s.wpTitleBar}>
-          <h2 id={titleId}>选择工作区目录</h2>
+          <h2 id={titleId}>选择工作区</h2>
           <button
             type="button"
             className={s.wpClose}
@@ -272,7 +272,7 @@ export function WorkspacePickerModal({
             ref={manualInputRef}
             type="text"
             className={s.wpManualInput}
-            placeholder="粘贴 home 内路径，回车跳转（如 ~/projects/foo）"
+            placeholder="粘贴主目录下的路径，按回车跳转（如 ~/projects/foo）"
             value={manualInput}
             onChange={(event) => setManualInput(event.target.value)}
             onKeyDown={handleManualKey}
@@ -323,7 +323,7 @@ export function WorkspacePickerModal({
           ) : errorText ? (
             <div className={s.wpError}>{errorText}</div>
           ) : directoryEntries.length === 0 ? (
-            <div className={s.wpEmpty}>没有子目录</div>
+            <div className={s.wpEmpty}>没有子文件夹</div>
           ) : (
             directoryEntries.map((entry) => (
               <button
@@ -356,7 +356,7 @@ export function WorkspacePickerModal({
               onClick={handleConfirm}
               disabled={!resolvedPath || query.isPending}
             >
-              选择此目录
+              选择这个文件夹
             </button>
           </div>
         </div>
