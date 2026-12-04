@@ -777,3 +777,61 @@
 .diffCollapsed:hover {
   color: var(--h-accent);
 }
+
+/* ── 弹窗布局（档案页「编辑 SOUL.md」）：撑满高度，编辑区和侧栏各自滚动 ── */
+.workbench[data-layout="dialog"] {
+  height: 100%;
+  min-height: 0;
+  align-items: stretch;
+}
+
+.workbench[data-layout="dialog"] .editorPanel,
+.workbench[data-layout="dialog"] .side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.workbench[data-layout="dialog"] .editorBody {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.workbench[data-layout="dialog"] .textarea {
+  flex: 1;
+  min-height: 240px;
+  resize: none;
+}
+
+.workbench[data-layout="dialog"] .sideBody {
+  flex: 1;
+  overflow-y: auto;
+}
+
+.workbench[data-layout="dialog"] .itemList {
+  max-height: none;
+}
+
+/* 弹窗太窄时上下排列，整体在弹窗内滚动，编辑区给固定高度 */
+@container (max-width: 860px) {
+  .workbench[data-layout="dialog"] {
+    height: auto;
+    min-height: auto;
+    flex-shrink: 0;
+  }
+
+  .workbench[data-layout="dialog"] .editorPanel,
+  .workbench[data-layout="dialog"] .side {
+    display: block;
+  }
+
+  .workbench[data-layout="dialog"] .editorBody {
+    display: block;
+  }
+
+  .workbench[data-layout="dialog"] .textarea {
+    height: 55vh;
+    resize: vertical;
+  }
+}

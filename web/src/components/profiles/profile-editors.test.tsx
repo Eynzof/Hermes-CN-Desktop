@@ -3,25 +3,24 @@
 import type { ProfileSummary } from "@hermes/protocol";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-const mocks = vi.hoisted(() => ({
-  soul: {
-    data: { content: "cached SOUL", exists: true },
-    error: null,
-    isError: false,
-    isLoading: false,
-  },
-  mutate: vi.fn(),
-}));
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fetchJSON, putJSON } from "@/lib/transport";
+import {
+  SoulStore,
+  createMemoryBackend,
+  hashSoul,
+  resetSoulStoresForTests,
+  setSoulStoreBackendForTests,
+} from "@/lib/soul-store";
 
 vi.mock("@/hooks/use-profiles", () => ({
+  useActiveProfileName: () => "default",
   useDescribeProfileAuto: () => ({
     error: null,
     isError: false,
     isPending: false,
     mutate: vi.fn(),
   }),
-  useProfileSoul: () => mocks.soul,
   useSetProfileModel: () => ({ isPending: false, mutate: vi.fn() }),
   useUpdateProfileDescription: () => ({
     error: null,
@@ -29,12 +28,15 @@ vi.mock("@/hooks/use-profiles", () => ({
     isPending: false,
     mutate: vi.fn(),
   }),
-  useUpdateProfileSoul: () => ({
-    error: null,
-    isError: false,
-    isPending: false,
-    mutate: mocks.mutate,
-  }),
+}));
+
+vi.mock("@/lib/transport", () => ({
+  fetchJSON: vi.fn(),
+  putJSON: vi.fn(),
+  postJSON: vi.fn(),
+  patchJSON: vi.fn(),
+  deleteJSON: vi.fn(),
+  raceAbort: vi.fn(),
 }));
 
 import { ProfileSoulDialog } from "./profile-editors";
@@ -56,38 +58,64 @@ const profile: ProfileSummary = {
   has_alias: false,
 };
 
+let disk: { content: string; exists: boolean };
+let backend: ReturnType<typeof createMemoryBackend>;
+
 function renderDialog() {
-  return render(<ProfileSoulDialog profile={profile} onClose={vi.fn()} />);
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={qc}>
+      <ProfileSoulDialog profile={profile} onClose={vi.fn()} />
+    </QueryClientProvider>,
+  );
 }
 
 beforeEach(() => {
-  mocks.soul.data = { content: "cached SOUL", exists: true };
-  mocks.mutate.mockReset();
+  resetSoulStoresForTests();
+  backend = createMemoryBackend();
+  setSoulStoreBackendForTests(backend);
+  disk = { content: "# reviewer 的人格", exists: true };
+  vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+    if (String(path) === "/api/profiles/reviewer/soul") return { ...disk } as never;
+    throw new Error(`unexpected fetch ${path}`);
+  });
+  vi.mocked(putJSON).mockImplementation(async (path: string, body: unknown) => {
+    expect(path).toBe("/api/profiles/reviewer/soul");
+    disk = { content: (body as { content: string }).content, exists: true };
+    return { ok: true } as never;
+  });
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setSoulStoreBackendForTests(null);
+});
 
-describe("ProfileSoulDialog server reconciliation", () => {
-  it("adopts a fresh refetch response while the editor is pristine", async () => {
-    const view = renderDialog();
-    const textbox = screen.getByRole("textbox") as HTMLTextAreaElement;
-    await waitFor(() => expect(textbox.value).toBe("cached SOUL"));
+const textbox = () => screen.getByLabelText("SOUL.md 内容") as HTMLTextAreaElement;
 
-    mocks.soul.data = { content: "fresh SOUL", exists: true };
-    view.rerender(<ProfileSoulDialog profile={profile} onClose={vi.fn()} />);
+describe("ProfileSoulDialog", () => {
+  it("uses the shared persona editor for the selected profile and records history", async () => {
+    renderDialog();
+    await waitFor(() => expect(textbox().value).toBe("# reviewer 的人格"));
+    expect(screen.getByRole("tab", { name: /历史版本/ })).toBeTruthy();
 
-    await waitFor(() => expect(textbox.value).toBe("fresh SOUL"));
+    fireEvent.change(textbox(), { target: { value: "# 新人格" } });
+    fireEvent.click(screen.getByRole("button", { name: /保存人格/ }));
+    await waitFor(() => expect(disk.content).toBe("# 新人格"));
+
+    const index = await new SoulStore("reviewer", { backend }).loadIndex();
+    expect(index.versions.map((v) => v.source)).toEqual(["profile-dialog", "initial"]);
   });
 
-  it("preserves a local draft when a fresh refetch response arrives", async () => {
-    const view = renderDialog();
-    const textbox = screen.getByRole("textbox") as HTMLTextAreaElement;
-    await waitFor(() => expect(textbox.value).toBe("cached SOUL"));
-    fireEvent.change(textbox, { target: { value: "local draft" } });
-
-    mocks.soul.data = { content: "fresh SOUL", exists: true };
-    view.rerender(<ProfileSoulDialog profile={profile} onClose={vi.fn()} />);
-
-    await waitFor(() => expect(textbox.value).toBe("local draft"));
+  it("offers the profile's leftover draft, so closing the dialog never loses edits", async () => {
+    await new SoulStore("reviewer", { backend }).writeDraft({
+      content: "# 上次没保存",
+      baseHash: hashSoul(disk.content),
+      updatedAt: Date.now(),
+    });
+    renderDialog();
+    await screen.findByText(/有一份没保存的草稿/);
+    fireEvent.click(screen.getByRole("button", { name: "恢复草稿" }));
+    expect(textbox().value).toBe("# 上次没保存");
   });
 });

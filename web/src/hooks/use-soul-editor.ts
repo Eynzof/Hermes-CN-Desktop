@@ -52,9 +52,10 @@ export function useSoulStoreIndex(profile: string) {
  * 人格页的全部编辑状态：基线（编辑器所基于的 SOUL.md）、草稿、外部修改冲突、
  * 保存 / 应用 / 预设操作。放在路由层，切换「人格市场 / Hermes 人格」标签时不丢状态。
  */
-export function useSoulEditor(profile: string) {
+export function useSoulEditor(profile: string, options: { saveSource?: SoulVersionSource } = {}) {
+  const saveSource = options.saveSource ?? "manual";
   const qc = useQueryClient();
-  const soulQuery = useSoul({ pollMs: SOUL_EXTERNAL_POLL_MS });
+  const soulQuery = useSoul({ profile, pollMs: SOUL_EXTERNAL_POLL_MS });
   const indexQuery = useSoulStoreIndex(profile);
   const store = useMemo(() => soulStoreFor(profile), [profile]);
 
@@ -207,7 +208,6 @@ export function useSoulEditor(profile: string) {
         void store.clearDraft().catch(() => undefined);
       }
       qc.setQueryData<ProfileSoulResponse>(["soul", profile], { content, exists: true });
-      void qc.invalidateQueries({ queryKey: ["profile-soul", profile] });
       refreshIndex();
       setNotice(
         historyError
@@ -229,7 +229,7 @@ export function useSoulEditor(profile: string) {
         const result = await writeSoulWithHistory({
           profile,
           content,
-          source: "manual",
+          source: saveSource,
           note,
           expectedHash: base.hash,
         });
@@ -250,7 +250,7 @@ export function useSoulEditor(profile: string) {
         setBusy(null);
       }
     },
-    [afterWrite, busy, conflict, profile, refreshIndex, store],
+    [afterWrite, busy, conflict, profile, refreshIndex, saveSource, store],
   );
 
   /** 用一份完整内容替换 SOUL.md（市场应用 / 切换预设 / 恢复版本）。调用方负责确认。 */

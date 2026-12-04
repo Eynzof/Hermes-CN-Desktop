@@ -19,8 +19,9 @@ function fetchSoul(profile: string, signal?: AbortSignal) {
 // SOUL.md 按档案（profile）存储，端点把档案名放在 URL path 里，
 // 因此这里显式带上当前激活档案名（含 "default"，后端可正确解析）。
 // 写入统一走 lib/soul-commit 的 writeSoulWithHistory（会记录版本历史）。
-export function useSoul(options: { pollMs?: number } = {}) {
-  const profile = useActiveProfileName();
+export function useSoul(options: { profile?: string; pollMs?: number } = {}) {
+  const active = useActiveProfileName();
+  const profile = options.profile ?? active;
   return useQuery<ProfileSoulResponse>({
     queryKey: ["soul", profile],
     queryFn: ({ signal }) => fetchSoul(profile, signal),

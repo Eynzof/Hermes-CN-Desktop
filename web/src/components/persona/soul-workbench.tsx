@@ -45,7 +45,14 @@ export function SoulStatusPill({ editor }: { editor: Pick<SoulEditor, "pendingDr
   );
 }
 
-export function SoulWorkbench({ editor }: { editor: SoulEditor }) {
+export function SoulWorkbench({
+  editor,
+  layout = "page",
+}: {
+  editor: SoulEditor;
+  /** dialog：放在档案页的大弹窗里，编辑区撑满可用高度。 */
+  layout?: "page" | "dialog";
+}) {
   const {
     profile,
     store,
@@ -261,7 +268,7 @@ export function SoulWorkbench({ editor }: { editor: SoulEditor }) {
   }, [viewing, pendingDraft, conflict]);
 
   return (
-    <div className={s.workbench}>
+    <div className={s.workbench} data-layout={layout}>
       <section className={s.editorPanel} aria-label={SOUL_EDITOR_TITLE}>
         <header className={s.editorHead}>
           <div className={s.editorTitle}>

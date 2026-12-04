@@ -273,6 +273,26 @@
   gap: 16px;
 }
 
+.dialog[data-size="wide"] {
+  width: min(1280px, calc(100vw - 48px));
+  /* shared-ui Dialog.Content 默认 max-width 560px，这里放开 */
+  max-width: none;
+  height: min(920px, calc(100vh - 48px));
+  max-height: calc(100vh - 48px);
+}
+
+.dialog[data-size="wide"] .dialogBody {
+  flex: 1;
+  min-height: 0;
+  container-type: inline-size;
+}
+
+.dialogHint {
+  margin: 0;
+  color: var(--h-text-3);
+  font-size: 12px;
+}
+
 .dialogFoot {
   display: flex;
   align-items: center;
@@ -349,12 +369,6 @@
 
 .advancedToggle:hover {
   color: var(--h-text-2);
-}
-
-.soulArea {
-  font-family: var(--h-font-mono);
-  min-height: 280px;
-  resize: vertical;
 }
 
 .descArea {

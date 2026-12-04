@@ -1,5 +1,4 @@
 import { useEffect, useRef } from "react";
-import { writeSoulWithHistory } from "@/lib/soul-commit";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -28,7 +27,6 @@ import {
   ProfileDescriptionUpdateResponse,
   ProfileModelUpdateResponse,
   ProfileSetupCommandResponse,
-  ProfileSoulResponse,
   ProfileSummary,
   ProfilesListResponse,
 } from "@hermes/protocol";
@@ -366,39 +364,6 @@ export function useDescribeProfileAuto() {
     onSuccess: (result) => {
       // 仅生成成功才写库；失败时（ok:false）描述未变，无需失效。
       if (result.ok) qc.invalidateQueries({ queryKey: ["profiles"] });
-    },
-  });
-}
-
-// SOUL.md 内容按需拉取（编辑器打开时才 enabled），避免每张卡片预取。
-export function useProfileSoul(name: string | null) {
-  return useQuery<ProfileSoulResponse>({
-    queryKey: ["profile-soul", name],
-    queryFn: ({ signal }) =>
-      fetchJSON(profilePath(name as string, "/soul"), { signal }, ProfileSoulResponse),
-    enabled: Boolean(name),
-    staleTime: 0,
-  });
-}
-
-export interface UpdateProfileSoulInput {
-  name: string;
-  content: string;
-}
-
-export function useUpdateProfileSoul() {
-  const qc = useQueryClient();
-  return useMutation<MutationOkResponse, Error, UpdateProfileSoulInput>({
-    // 与人格页共用写入链路：覆盖前的内容会记进该档案的人格历史版本。
-    mutationFn: async ({ name, content }) => {
-      await writeSoulWithHistory({ profile: name, content, source: "profile-dialog" });
-      return { ok: true };
-    },
-    onSuccess: (_result, { name }) => {
-      qc.invalidateQueries({ queryKey: ["profile-soul", name] });
-      qc.invalidateQueries({ queryKey: ["soul-store", name] });
-      // 改的若是当前档案，SOUL 页也要刷新。
-      qc.invalidateQueries({ queryKey: ["soul"] });
     },
   });
 }
