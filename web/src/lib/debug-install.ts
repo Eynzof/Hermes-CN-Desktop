@@ -1,5 +1,6 @@
 import { LogsResponse } from "@hermes/protocol";
 import { debugBus, type DebugEntryLevel } from "./debug-bus";
+import { createDebugStreamCoalescer } from "./debug-stream-coalescer";
 import { getGatewayClient } from "./gateway-client";
 import { runtime } from "./runtime";
 import { fetchJSON } from "./transport";
@@ -120,8 +121,20 @@ export function installDebugCapture(): void {
 
   // 1. Gateway events
   try {
+    const deltas = createDebugStreamCoalescer((entry) => {
+      debugBus.push({
+        type: "gateway",
+        level: "info",
+        summary:
+          `${entry.eventType} ×${entry.count}` +
+          (entry.sessionId ? ` · sid=${entry.sessionId.slice(0, 8)}` : ""),
+        payload: entry,
+      });
+    });
     getGatewayClient().onAny((event) => {
       const eventType = typeof event.type === "string" ? event.type : "unknown";
+      const sessionId = event.session_id ? String(event.session_id) : null;
+      if (deltas.accept(eventType, sessionId, event.payload)) return;
       const payloadObj = event.payload && typeof event.payload === "object"
         ? event.payload as Record<string, unknown>
         : {};
