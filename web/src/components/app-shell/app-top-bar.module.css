@@ -32,7 +32,7 @@
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   width: calc(var(--h-sidebar-w) - 32px);
   height: 44px;
   padding: 0;

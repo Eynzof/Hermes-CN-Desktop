@@ -40,7 +40,7 @@ export function SoulPresetsPanel({
     <div className={s.sideBody}>
       <div className={s.sideIntro}>
         <p>把调好的人格存成预设，需要时一键切换。</p>
-        <Button type="button" variant="outline" size="sm" leadingIcon={<Plus size={14} />} onClick={onCreate}>
+        <Button type="button" variant="outline" size="sm" leadingIcon={<Plus size={16} />} onClick={onCreate}>
           新建
         </Button>
       </div>

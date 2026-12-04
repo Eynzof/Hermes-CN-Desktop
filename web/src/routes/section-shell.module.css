@@ -63,8 +63,8 @@
    不足 1120px 正文 + 两侧留白 + 56px 诊断栏时，给诊断栏让出右侧空间，
    否则右侧内容会被它盖住。宽度足够时不让位，正文与其他页面保持同一条中线，
    切换页面不跳动。 */
-@media (min-width: 1233px) {
-  @container section-body (max-width: 1231px) {
+@media (width > 1232px) {
+  @container section-body (width < 1232px) {
     .body[data-with-rail="true"] .scroll {
       /* 用 margin 而不是 padding：滚动条也一起让到诊断栏左边，不被它盖住。 */
       margin-right: 56px;
