@@ -348,7 +348,7 @@ function appendReasoningPart(parts: HermesMessagePart[], text: string): HermesMe
 function upsertFinalSegmentReasoning(parts: HermesMessagePart[], text: string): HermesMessagePart[] {
   let start = 0;
   parts.forEach((part, index) => {
-    if (part.type === "tool") start = index + 1;
+    if (part.type === "tool" || part.type === "steer") start = index + 1;
   });
   const existing = parts.findIndex((part, index) => index >= start && part.type === "reasoning");
   if (existing !== -1) {
