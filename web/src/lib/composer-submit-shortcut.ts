@@ -13,7 +13,7 @@ export interface ComposerKeyState {
 
 export function shouldSubmitComposerKey(
   keyState: ComposerKeyState,
-  shortcut: ComposerSubmitShortcut = "ctrl-enter",
+  shortcut: ComposerSubmitShortcut = "enter",
   hostOS: HostOS = detectHostOS(),
 ): boolean {
   if (keyState.isComposing || keyState.altKey || keyState.key !== "Enter") return false;
@@ -29,7 +29,7 @@ export function composerModifiedEnterLabel(hostOS: HostOS = detectHostOS()): str
   return hostOS === "macos" ? "⌘/Ctrl+Enter" : "Ctrl+Enter";
 }
 
-export function composerSubmitShortcutHint(shortcut: ComposerSubmitShortcut = "ctrl-enter", hostOS: HostOS = detectHostOS()): string {
+export function composerSubmitShortcutHint(shortcut: ComposerSubmitShortcut = "enter", hostOS: HostOS = detectHostOS()): string {
   return shortcut === "ctrl-enter"
     ? `${composerModifiedEnterLabel(hostOS)} 发送；Enter 换行`
     : "Enter 发送；Shift+Enter 换行";
