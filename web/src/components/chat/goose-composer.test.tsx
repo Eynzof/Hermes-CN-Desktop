@@ -135,10 +135,11 @@ describe("GooseComposer workspace picker", () => {
 });
 
 describe("GooseComposer busy submissions", () => {
-  it("keeps Stop available alongside Queue on a normal busy turn", () => {
+  it("keeps Stop available alongside Send-now on a normal busy turn", () => {
     const html = renderComposer(<GooseComposer loading busySubmitMode="queue" onStop={() => {}} initial="下一步" />);
     expect(html).toContain('aria-label="停止回复"');
-    expect(html).toMatch(/data-ready="true"[^>]*aria-label="排队发送"/);
+    // 回复进行中，纯文字消息默认「立即发送」（steer）。
+    expect(html).toMatch(/data-ready="true"[^>]*aria-label="立即发送"/);
   });
 
   it("keeps the send action for a pending clarification and an immediate command", () => {

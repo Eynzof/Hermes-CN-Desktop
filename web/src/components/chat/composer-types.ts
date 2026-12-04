@@ -50,6 +50,11 @@ export interface ComposerSubmitPayload {
   modelSelection?: ComposerModelSelection;
   reasoningEffort?: ReasoningEffort;
   skillCommandNames?: string[];
+  /**
+   * 回复进行中提交时怎么送达：steer = 立即送达 agent（Enter 默认），
+   * queue = 排到这次回复之后（Alt/Option+Enter）。空闲时忽略。
+   */
+  deliveryMode?: "steer" | "queue";
 }
 
 export interface ComposerSubmitControls {

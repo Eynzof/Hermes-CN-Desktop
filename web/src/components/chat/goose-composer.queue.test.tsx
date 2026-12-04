@@ -112,7 +112,7 @@ it("queues an edited draft during handoff without sending either draft or its at
   expect(screen.getByText("上一条还在发送，请稍等。")).toBeTruthy();
   expect((screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement).disabled).toBe(true);
   rerender(composer(true));
-  const queue = screen.getByRole("button", { name: "排队发送" }) as HTMLButtonElement;
+  const queue = screen.getByRole("button", { name: "立即发送" }) as HTMLButtonElement;
   expect(queue.disabled).toBe(false);
   fireEvent.click(queue);
   enter();
@@ -125,4 +125,26 @@ it("queues an edited draft during handoff without sending either draft or its at
   expect(field.value).toBe("留作下一条的草稿");
   expect(screen.queryByRole("button", { name: "移除 original.txt" })).toBeNull();
   expect(onSend).toHaveBeenCalledTimes(2);
+});
+
+it("sends now with Enter and queues with Alt+Enter while a reply is running", () => {
+  const onSend = vi.fn((_payload: unknown, _controls: unknown) => Promise.resolve());
+  render(<MemoryRouter><GooseComposer loading busySubmitMode="queue" initial="换个方向" submitShortcut="enter" onSend={onSend} /></MemoryRouter>);
+  const field = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
+  fireEvent.keyDown(field, { key: "Enter", altKey: true });
+  expect(onSend).toHaveBeenLastCalledWith(expect.objectContaining({ text: "换个方向", deliveryMode: "queue" }), expect.anything());
+});
+
+it("defaults Enter to send-now (steer) for plain text while a reply is running", () => {
+  const onSend = vi.fn((_payload: unknown, _controls: unknown) => Promise.resolve());
+  render(<MemoryRouter><GooseComposer loading busySubmitMode="queue" initial="换个方向" submitShortcut="enter" onSend={onSend} /></MemoryRouter>);
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "输入消息" }), { key: "Enter" });
+  expect(onSend).toHaveBeenLastCalledWith(expect.objectContaining({ deliveryMode: "steer" }), expect.anything());
+});
+
+it("never adds a delivery mode when idle", () => {
+  const onSend = vi.fn((_payload: unknown, _controls: unknown) => Promise.resolve());
+  render(<MemoryRouter><GooseComposer initial="你好" submitShortcut="enter" onSend={onSend} /></MemoryRouter>);
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "输入消息" }), { key: "Enter" });
+  expect(onSend.mock.calls[0]![0]).not.toHaveProperty("deliveryMode");
 });
