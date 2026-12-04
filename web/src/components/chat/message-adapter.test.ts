@@ -177,9 +177,10 @@ describe("message adapter", () => {
       text: "任务完成。",
       reasoning: "我在检查上下文和约束。",
     });
+    // 推理发生在正文之前，按真实顺序展示。
     expect(messages[0]?.blocks?.map((block) => block.type)).toEqual([
-      "text",
       "reasoning",
+      "text",
     ]);
   });
 

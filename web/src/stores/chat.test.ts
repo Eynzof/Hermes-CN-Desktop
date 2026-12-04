@@ -94,8 +94,8 @@ describe("chat runtime reducer", () => {
       role: "assistant",
       status: "complete",
       parts: [
-        { type: "text", text: "最终回复" },
         { type: "reasoning", text: "推理" },
+        { type: "text", text: "最终回复" },
       ],
     });
     expect(next.streamStatus).toBe("complete");

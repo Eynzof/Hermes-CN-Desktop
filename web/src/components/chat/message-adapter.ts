@@ -380,13 +380,15 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
     normalizeReasoningText(msg.reasoning_content ?? msg.reasoning ?? undefined),
   );
   const tools = parseToolCalls(msg.tool_calls, createdAt);
+  // 一行 assistant 的真实顺序：先推理，再正文，最后才发起工具调用。
+  // 旧实现把推理排在正文之后，重载后每一步都变成「正文 → 推理 → 工具」。
   const parts: HermesMessagePart[] = [];
+  if (reasoning) parts.push({ type: "reasoning", text: reasoning });
   if (text) parts.push({ type: "text", text });
   parts.push(...dedupeImageParts([
     ...content.images,
     ...imagePartsFromMessageImages(msg.images),
   ]));
-  if (reasoning) parts.push({ type: "reasoning", text: reasoning });
   tools.forEach((tool) => parts.push(tool));
 
   if (!parts.length) return null;
@@ -1198,12 +1200,150 @@ function mergeMatchedMessage(storedMessage: HermesUIMessage, liveMessage: Hermes
   };
 }
 
-export function mergeHermesUIMessages(
+function overlayMatches(stored: HermesMessagePart, live: HermesMessagePart): boolean {
+  if (stored.type === "tool" && live.type === "tool") return stored.toolCallId === live.toolCallId;
+  if (stored.type === "text" && live.type === "text") {
+    const storedText = comparableText(stored.text);
+    const liveText = comparableText(live.text);
+    // live 正文可能还在流式输出（是落库正文的前缀），也可能空白略有出入。
+    // resume 落在正文流中途时，live 只有后半截：落库正文包含它即视为已有。
+    return Boolean(liveText) && (storedText.includes(liveText) || liveText.startsWith(storedText));
+  }
+  return false;
+}
+
+/**
+ * 把「孤立的 live 续写」接到历史里正在进行的那条 assistant 后面。
+ *
+ * session.resume 会清空 live 运行时（resetChatSession）：回合进行中重新打开
+ * 会话、F5、从别处切回来，之后的事件写进一条**没有对应 user 的** assistant。
+ * 它只含回合的后半截，和历史里已经落库的前半截既不同文、工具集也不同，
+ * 下面的常规合并对不上，于是同一个工具出现两次、正文跑到工具前后、一个
+ * 回复裂成两个气泡，并且一直持续到回合结束（聊天窗口「顺序全乱」的根因）。
+ *
+ * 做法：以两边共有的、live 里最靠后的工具调用 id 为锚，历史 assistant 原样
+ * 保留，只追加 live 里锚点之后、历史里还没有的部分。工具状态以较新的为准。
+ * 没有共同工具（无法证明是同一回合）时不动，保持原有行为。
+ */
+function overlayLiveContinuation(stored: HermesUIMessage, live: HermesUIMessage): HermesUIMessage | null {
+  const storedToolIds = new Set(
+    stored.parts.flatMap((part) => (part.type === "tool" ? [part.toolCallId] : [])),
+  );
+  let anchor = -1;
+  live.parts.forEach((part, index) => {
+    if (part.type === "tool" && storedToolIds.has(part.toolCallId)) anchor = index;
+  });
+  if (anchor === -1) {
+    // 续写里还没有工具（resume 发生在最后一批工具之后，正文正在流式输出）。
+    if (live.parts.some((part) => part.type === "tool")) return null;
+    // 历史里已经有的正文（含 resume 后只收到后半截的残片）不再重复追加。
+    const storedTexts = stored.parts.flatMap((part) => (part.type === "text" ? [comparableText(part.text)] : []));
+    const continuation = live.parts.filter((part) => {
+      if (part.type !== "text") return true;
+      const text = comparableText(part.text);
+      return !text || !storedTexts.some((storedText) => storedText.includes(text));
+    });
+    const lastStoredPart = stored.parts.filter((part) => part.type !== "progress").at(-1);
+    const fullyCovered = !continuation.some((part) => part.type === "text");
+    const liveHasText = live.parts.some((part) => part.type === "text" && comparableText(part.text));
+    // 两种情况能断定是同一回合：历史停在工具调用上（回合显然还没写完正文），
+    // 或 live 的正文已经全部落库（回合刚结束，历史先到）。
+    if (lastStoredPart?.type !== "tool" && !(fullyCovered && liveHasText)) return null;
+    return {
+      ...stored,
+      status: live.status === "error" || stored.status === "error" ? "error" : live.status,
+      parts: lastStoredPart?.type === "tool" ? [...stored.parts, ...continuation] : stored.parts,
+      metadata: mergeMessageMetadata(stored.metadata, live.metadata, {
+        persistedId: stored.metadata?.persistedId,
+      }),
+    };
+  }
+  const anchorId = (live.parts[anchor] as HermesToolPart).toolCallId;
+  const storedAnchor = stored.parts.findIndex((part) => part.type === "tool" && part.toolCallId === anchorId);
+
+  const liveTools = new Map(
+    live.parts.flatMap((part) => (part.type === "tool" ? [[part.toolCallId, part] as const] : [])),
+  );
+  const base = stored.parts.map((part) => {
+    if (part.type !== "tool") return part;
+    const fresher = liveTools.get(part.toolCallId);
+    return fresher && part.state === "running" && fresher.state !== "running" ? fresher : part;
+  });
+
+  const storedTail = stored.parts
+    .slice(storedAnchor + 1)
+    .filter((part) => part.type === "text" || part.type === "tool");
+  const appended: HermesMessagePart[] = [];
+  let cursor = 0;
+  let matching = true;
+  for (const part of live.parts.slice(anchor + 1)) {
+    if (part.type !== "text" && part.type !== "tool") {
+      if (!matching || cursor >= storedTail.length) appended.push(part);
+      continue;
+    }
+    if (matching && cursor < storedTail.length && overlayMatches(storedTail[cursor]!, part)) {
+      // 历史里已有：工具若历史还在运行而 live 已完成，用 live 的结果。
+      if (part.type === "tool") {
+        const index = base.findIndex((item) => item.type === "tool" && item.toolCallId === part.toolCallId);
+        const current = base[index];
+        if (current?.type === "tool" && current.state === "running" && part.state !== "running") base[index] = part;
+      }
+      cursor += 1;
+      continue;
+    }
+    matching = false;
+    appended.push(part);
+  }
+
+  return {
+    ...stored,
+    status: live.status === "error" || stored.status === "error" ? "error" : live.status,
+    parts: [...base, ...appended],
+    metadata: mergeMessageMetadata(stored.metadata, live.metadata, {
+      persistedId: stored.metadata?.persistedId,
+    }),
+  };
+}
+
+function absorbOrphanLiveContinuation(
   stored: HermesUIMessage[],
   live: HermesUIMessage[],
+): { stored: HermesUIMessage[]; live: HermesUIMessage[] } {
+  const firstLiveUser = live.findIndex((message) => message.role === "user");
+  const orphanIndex = live.findIndex(
+    (message, index) => message.role === "assistant" && (firstLiveUser === -1 || index < firstLiveUser),
+  );
+  if (orphanIndex === -1) return { stored, live };
+  // 历史里正在进行的那条：最后一个 user 之后的最后一条 assistant。
+  const lastUser = stored.map((message) => message.role).lastIndexOf("user");
+  let storedIndex = -1;
+  for (let index = stored.length - 1; index > lastUser; index -= 1) {
+    if (stored[index]!.role === "assistant") {
+      storedIndex = index;
+      break;
+    }
+  }
+  if (storedIndex === -1) return { stored, live };
+  // 常规合并已经能认出是同一条（同 id / 同正文 / 同工具集）时不介入。
+  // 带落库身份的 live 消息不是孤立续写，交给常规合并。
+  if (live[orphanIndex]!.metadata?.persistedId !== undefined) return { stored, live };
+  if (isSameCanonicalMessage(stored[storedIndex]!, live[orphanIndex]!)) return { stored, live };
+  const combined = overlayLiveContinuation(stored[storedIndex]!, live[orphanIndex]!);
+  if (!combined) return { stored, live };
+  return {
+    stored: stored.map((message, index) => (index === storedIndex ? combined : message)),
+    live: live.filter((_, index) => index !== orphanIndex),
+  };
+}
+
+export function mergeHermesUIMessages(
+  rawStored: HermesUIMessage[],
+  rawLive: HermesUIMessage[],
 ): HermesUIMessage[] {
+  if (rawLive.length === 0) return rawStored;
+  if (rawStored.length === 0) return rawLive;
+  const { stored, live } = absorbOrphanLiveContinuation(rawStored, rawLive);
   if (live.length === 0) return stored;
-  if (stored.length === 0) return live;
 
   // The gateway reducer already groups live deltas by assistant message. A
   // background completion can start a second turn without a new human prompt.
