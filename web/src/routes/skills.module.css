@@ -111,7 +111,8 @@
 .seg button[data-active="true"] {
   background: var(--h-bg-chip);
   color: var(--h-text);
-  font-weight: 600;
+  /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
+  -webkit-text-stroke: var(--h-active-text-stroke);
 }
 
 .skillsList {
@@ -302,7 +303,10 @@
   font-size: 11px;
   color: var(--h-text-3);
   cursor: pointer;
-  padding: 4px 8px;
+  box-sizing: border-box;
+  height: var(--h-button-height-xs);
+  padding: 0 8px;
+  line-height: 1;
   border: 1px solid var(--h-line);
   border-radius: 0;
   background: var(--h-bg-pane);
@@ -442,7 +446,8 @@
 .langSeg button[data-active="true"] {
   background: var(--h-bg-chip);
   color: var(--h-text);
-  font-weight: 600;
+  /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
+  -webkit-text-stroke: var(--h-active-text-stroke);
 }
 
 /* 翻译说明卡片 */
@@ -690,7 +695,7 @@
   height: var(--h-button-height-md);
   padding: 0 var(--h-button-padding-x-md);
   border-radius: 0;
-  font-size: 12.5px;
+  font-size: var(--h-button-font-size-md);
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;

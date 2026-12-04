@@ -239,7 +239,7 @@
 }
 
 .assistantName {
-  margin: 0 0 4px 4px;
+  margin: 0 0 4px;
   color: var(--h-text-2);
   font-size: 12px;
 }

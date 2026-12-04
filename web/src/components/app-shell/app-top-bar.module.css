@@ -32,10 +32,10 @@
 .brand {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   width: calc(var(--h-sidebar-w) - 32px);
   height: 44px;
-  padding: 0 4px 0 4px;
+  padding: 0;
   flex-shrink: 0;
   color: var(--h-text);
   text-decoration: none;
@@ -44,6 +44,12 @@
   -webkit-app-region: no-drag;
   border-radius: 0;
   transition: none;
+}
+
+.brandMark {
+  flex: 0 0 auto;
+  display: block;
+  color: var(--h-text);
 }
 
 .brandText {

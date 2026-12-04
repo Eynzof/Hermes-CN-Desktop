@@ -64,7 +64,12 @@
   background: var(--h-bg-chip);
   border: 1px solid var(--h-line);
   border-radius: 0;
-  padding: 4px 12px;
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: var(--h-button-height-sm);
+  padding: 0 12px;
+  line-height: 1;
 }
 
 /* ── panel ─────────────────────────────────────────────────── */
