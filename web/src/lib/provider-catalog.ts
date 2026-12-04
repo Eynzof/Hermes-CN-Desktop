@@ -325,7 +325,7 @@ export function parseContextWindowInput(raw: string | undefined): number {
   return Math.floor(parsed);
 }
 
-export const BUILTIN_PROVIDER_CATALOG_VERSION = "2026.12.03.1";
+export const BUILTIN_PROVIDER_CATALOG_VERSION = "2026.12.04.1";
 
 /** 智谱 / Z.AI GLM 编程套餐：模型列表按账号从套餐端点 /models 读取。 */
 export const CODING_PLAN_PROVIDER_IDS: ReadonlySet<string> = new Set(["zai-coding-cn", "zai-coding-global"]);
@@ -355,10 +355,6 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
       icon: "compshare",
       docsUrl: "https://www.compshare.cn/",
       websiteUrl: "https://www.compshare.cn/",
-      promotion: {
-        url: "https://passport.compshare.cn/register?referral_code=K50gMvv85OmEJ5T9ZDUtDE&ytag=GPU_YY_YX_hermesagent.org.cn",
-        badge: "partner",
-      },
       defaultModel: "deepseek-v4-flash",
       models: [
         { id: "deepseek-v4-flash", supportsTools: true },
@@ -377,10 +373,6 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
       icon: "compshare",
       docsUrl: "https://www.compshare.cn/",
       websiteUrl: "https://www.compshare.cn/",
-      promotion: {
-        url: "https://passport.compshare.cn/register?referral_code=K50gMvv85OmEJ5T9ZDUtDE&ytag=GPU_YY_YX_hermesagent.org.cn",
-        badge: "partner",
-      },
       defaultModel: "deepseek-v4-flash",
       models: [
         { id: "deepseek-v4-flash", supportsTools: true },
