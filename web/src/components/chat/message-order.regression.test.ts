@@ -239,3 +239,63 @@ describe("chat message order regression", () => {
     });
   });
 });
+
+describe("single source of truth: turn-normalized merge (P0-1)", () => {
+  // 推理用不带空格的版本，live 与历史逐字一致，才能比较「刷新前后完全一致」。
+  const plainEvents = () => liveEvents(ROWS.slice(1)).map((entry) =>
+    entry.event.type === "reasoning.delta"
+      ? { ...entry, event: { ...entry.event, payload: { text: String((entry.event.payload as { text: string }).text).trim() } } as GatewayEvent }
+      : entry.event.type === "message.complete"
+        ? { ...entry, event: { ...entry.event, payload: { ...(entry.event.payload as object), reasoning: "R7" } } as GatewayEvent }
+        : entry,
+  );
+  const withBoundary = (): ChatSessionRuntime => {
+    const runtime = withLiveUser();
+    return { ...runtime, messages: runtime.messages.map((m) => ({ ...m, metadata: { historyBoundaryId: null } })) };
+  };
+  const rendered = (messages: HermesUIMessage[]) =>
+    messages.map((message) => [message.role, ...sequence([message]).flat()]);
+
+  it("never renders a reply or tool card twice while history is refetched mid-stream", () => {
+    let runtime = withBoundary();
+    for (const { event, at } of plainEvents()) {
+      runtime = reduceGatewayEvent(runtime, event, at);
+      const merged = mergeHermesUIMessages(storedAt(at), runtime.messages);
+      const label = `${event.type}@${at}`;
+      expect(merged.filter((m) => m.role === "user"), label).toHaveLength(1);
+      expect(merged.filter((m) => m.role === "assistant").length, label).toBeLessThanOrEqual(1);
+      const tools = visible(merged).filter((item) => item.startsWith("tool:"));
+      expect(new Set(tools).size, label).toBe(tools.length);
+    }
+  });
+
+  it("renders the finished turn exactly as a fresh reload does", () => {
+    const runtime = replay(plainEvents(), withBoundary());
+    const history = storedAt(Number.MAX_SAFE_INTEGER);
+    expect(rendered(mergeHermesUIMessages(history, runtime.messages))).toEqual(rendered(history));
+  });
+
+  it("keeps a live-only error when the persisted turn takes over", () => {
+    let runtime = replay(plainEvents(), withBoundary());
+    runtime = {
+      ...runtime,
+      messages: runtime.messages.map((m) => (m.role === "assistant" ? { ...m, status: "error" as const } : m)),
+    };
+    const merged = mergeHermesUIMessages(storedAt(Number.MAX_SAFE_INTEGER), runtime.messages);
+    expect(merged.filter((m) => m.role === "assistant").map((m) => m.status)).toEqual(["error"]);
+  });
+
+  it("keeps identical replies of different turns apart", () => {
+    const history = legacySessionMessagesToHermesUIMessages([
+      row(1, 0, { role: "user", content: "继续" }),
+      row(2, 1, { content: "好的。", finish_reason: "stop" }),
+    ]);
+    const live: HermesUIMessage[] = [
+      { id: "u2", sessionId: SID, role: "user", createdAt: (T0 + 5) * 1000, status: "complete",
+        parts: [{ type: "text", text: "继续" }], metadata: { historyBoundaryId: history.at(-1)!.id } },
+      { id: "a2", sessionId: SID, role: "assistant", createdAt: (T0 + 5) * 1000, status: "complete",
+        parts: [{ type: "text", text: "好的。" }] },
+    ];
+    expect(mergeHermesUIMessages(history, live).map((m) => m.role)).toEqual(["user", "assistant", "user", "assistant"]);
+  });
+});
