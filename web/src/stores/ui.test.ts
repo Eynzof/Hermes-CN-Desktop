@@ -246,9 +246,9 @@ describe("conversationFontSizeAtom (persisted)", () => {
 
   it("maps the three font size modes to concrete CSS variables", async () => {
     const { conversationFontSizeVars } = await loadUi();
-    expect(conversationFontSizeVars("small")).toEqual({ fontSize: "13px", lineHeight: "1.72" });
-    expect(conversationFontSizeVars("standard")).toEqual({ fontSize: "14px", lineHeight: "1.78" });
-    expect(conversationFontSizeVars("large")).toEqual({ fontSize: "15.5px", lineHeight: "1.82" });
+    expect(conversationFontSizeVars("small")).toEqual({ fontSize: "14px", lineHeight: "1.72" });
+    expect(conversationFontSizeVars("standard")).toEqual({ fontSize: "15px", lineHeight: "1.75" });
+    expect(conversationFontSizeVars("large")).toEqual({ fontSize: "16px", lineHeight: "1.78" });
   });
 });
 

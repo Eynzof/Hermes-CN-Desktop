@@ -84,7 +84,7 @@
   width: 100%;
   max-width: var(--conversation-max-width, 780px);
   margin: 0 auto;
-  padding: 20px 28px 24px;
+  padding: 24px 28px 32px;
 }
 
 .dateSeparator {
@@ -99,7 +99,7 @@
 .messageRow {
   display: flex;
   width: 100%;
-  margin: 12px 0;
+  margin: 16px 0;
   gap: 12px;
   animation: fadeIn 0.18s ease-out;
 }
@@ -268,17 +268,19 @@
 .bubble {
   min-width: 0;
   color: var(--h-text);
-  font-size: var(--conversation-font-size, 14px);
-  line-height: var(--conversation-line-height, 1.78);
+  font-size: var(--conversation-font-size, 15px);
+  line-height: var(--conversation-line-height, 1.75);
 }
 
+/* 用户消息安静一些：浅底、无边框、收窄，视线留给回复正文。 */
 .bubble[data-role="user"] {
   width: fit-content;
-  max-width: 100%;
+  max-width: 85%;
   margin-left: auto;
-  padding: 12px 16px;
+  padding: 8px 12px;
   border-radius: 0;
-  background: var(--h-bg-chip);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
 }
 
 .messageText {
@@ -374,16 +376,16 @@
 }
 
 .messageText h1 {
-  font-size: 18px;
+  font-size: 1.33em;
 }
 
 .messageText h2 {
-  font-size: 16px;
+  font-size: 1.2em;
 }
 
 .messageText h3,
 .messageText h4 {
-  font-size: 14px;
+  font-size: 1.07em;
 }
 
 .messageText ul,

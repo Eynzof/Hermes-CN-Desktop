@@ -25,12 +25,13 @@
   overflow: hidden;
 }
 
+/* 输入框作为浮在对话底部的卡片：离窗口底边留出间距（PrimeAPP 不用阴影）。 */
 .composerArea {
   position: relative;
   width: 100%;
   max-width: var(--conversation-max-width, 780px);
   margin: 0 auto;
-  padding: 12px 28px 0;
+  padding: 8px 28px 16px;
 }
 
 /* Live subagent count badge on the top-bar toggle chip. */
