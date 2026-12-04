@@ -38,12 +38,12 @@ test('SKILL-002 基于内置技能复制、名称校验、持久化与真实模�
   let createdPath: string | undefined;
   try {
   await route(app, '/skills');
-  await app.getByRole('tab', { name: /^我的 Skills/ }).click();
+  await app.getByRole('tab', { name: /^我的技能/ }).click();
   await app.getByRole('button', { name: '复制内置技能', exact: true }).click();
   const dialog = app.getByRole('dialog');
   await dialog.getByLabel('副本 ID', { exact: true }).fill('INVALID NAME');
   await dialog.getByRole('button', { name: '创建副本' }).click();
-  await expect(dialog.getByRole('alert')).toContainText('名称需为');
+  await expect(dialog.getByRole('alert')).toContainText('名称只能用小写字母');
   await dialog.getByLabel('副本 ID', { exact: true }).fill(name);
   await dialog.getByRole('button', { name: '创建副本' }).click();
   await expect(dialog).toBeHidden();
@@ -53,7 +53,7 @@ test('SKILL-002 基于内置技能复制、名称校验、持久化与真实模�
   expect(readFileSync(source.path, 'utf8')).toBe(source.content);
   await route(app, '/');
   await route(app, '/skills');
-  await app.getByRole('tab', { name: /^我的 Skills/ }).click();
+  await app.getByRole('tab', { name: /^我的技能/ }).click();
   await expect(app.locator('[role="button"][data-disabled]').filter({ hasText: name })).toHaveCount(1);
   const { evidence } = await chat(app, `请调用 skill_view 工具读取技能 ${name} 的正文。这是读取验证，不要执行其中的步骤。读取完成后只回复 SKILL-LOADED。`, 'SKILL-LOADED');
   expect(evidence.messages.some((m: any) => m.role === 'tool' && m.content.includes(name))).toBe(true);

@@ -11,7 +11,7 @@ test('PROF-003 Build 全步骤、校验、技能选择、MCP 配置及新档案�
   const next = app.getByRole('button', { name: '下一步', exact: true });
   await app.getByPlaceholder('例如 work / sandbox').fill('INVALID NAME');
   await next.click();
-  await expect(app.getByText(/名称只允许小写字母/)).toBeVisible();
+  await expect(app.getByText(/名称只能用小写字母/)).toBeVisible();
   await app.getByPlaceholder('例如 work / sandbox').fill('default');
   await next.click();
   await expect(app.getByText('已经有同名的档案了', { exact: true })).toBeVisible();

@@ -20,7 +20,7 @@ test('SET-002 通知配置持久化、Windows 实际投递与真实任务完成�
     const initial = receipts();
     const latest = Math.max(0, ...initial.map((item: any) => item.ArrivalTime));
     await app.getByRole('button', { name: '测试', exact: true }).click();
-    await expect(app.getByRole('main')).toContainText('本次测试没有任何提醒');
+    await expect(app.getByRole('main')).toContainText('这次测试不会有任何提醒');
     expect(receipts().filter((item: any) => item.ArrivalTime > latest)).toHaveLength(0);
     for (const label of labels.slice(0, 4)) await set(label, '开启');
     await app.reload();

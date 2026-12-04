@@ -13,7 +13,7 @@ test('PROF-004 空白档案无密钥和历史继承、独立配置真实模型�
   await dialog.getByPlaceholder('例如 work / sandbox').fill(name);
   await dialog.getByRole('combobox').first().selectOption('');
   await dialog.getByRole('button', { name: '高级选项', exact: true }).click();
-  await expect(dialog.getByRole('checkbox', { name: /连同记忆和会话/ })).toBeDisabled();
+  await expect(dialog.getByRole('checkbox', { name: /同时复制记忆和对话/ })).toBeDisabled();
   await dialog.getByRole('button', { name: '创建', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   try {

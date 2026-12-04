@@ -9,8 +9,8 @@ test.describe("新手使用引导", () => {
     await expect(page.getByRole("img", { name: "Hermes Agent 品牌 Logo" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "你想怎么开始使用 Hermes？" })).toBeVisible();
     await expect(page.getByText("拿不准的话，选“开箱即用”就好，适合绝大多数人。")).toBeVisible();
-    await expect(page.getByRole("button", { name: /开箱即用/ })).toContainText("第一次使用");
-    await expect(page.getByRole("button", { name: /连接已有 Hermes/ })).toContainText("已经在本机另一套环境或服务器上运行 Hermes");
+    await expect(page.getByRole("button", { name: /开箱即用/ })).toContainText("第一次用");
+    await expect(page.getByRole("button", { name: /连接已有 Hermes/ })).toContainText("已经在本机或服务器上运行着 Hermes");
 
     for (const lifecycleAction of ["停止内核", "重装内核", "卸载内核", "快速配置模型", "健康检查"]) {
       await expect(page.getByText(lifecycleAction, { exact: false })).toHaveCount(0);

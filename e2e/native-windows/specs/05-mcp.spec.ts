@@ -21,10 +21,10 @@ test('MCP-001 添加真实 stdio 服务、测试、启停、模型调用及删�
   const card = app.locator('[class*="card"]').filter({ has: app.getByText(name, { exact: true }) }).filter({ has: app.getByRole('button', { name: '测试连接', exact: true }) });
   await card.getByRole('button', { name: '测试连接', exact: true }).click();
   await expect(card).toContainText('e2e_digest', { timeout: 60_000 });
-  await card.getByRole('button', { name: '禁用', exact: true }).click();
+  await card.getByRole('button', { name: '停用', exact: true }).click();
   await expect(card.getByText('已停用', { exact: true })).toBeVisible();
   await card.getByRole('button', { name: '启用', exact: true }).click();
-  await expect(card.getByRole('button', { name: '禁用', exact: true })).toBeEnabled();
+  await expect(card.getByRole('button', { name: '停用', exact: true })).toBeEnabled();
   await app.getByRole('button', { name: '重新载入', exact: true }).click();
   const { evidence } = await chat(app, `请必须调用 MCP 服务 ${name} 的 e2e_digest 工具，参数 text 为 ${marker}。不要使用其他工具计算哈希，最后只回复这个工具返回的完整 SHA256。`, expected);
   const events = readFileSync(path.join(root, 'workspace', 'mcp-events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));

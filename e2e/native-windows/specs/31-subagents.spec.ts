@@ -17,7 +17,7 @@ test('CHAT-010 真实子 Agent 委派、监视、追加指令、停止及清空�
   await child.getByRole('button', { name: '追加指令', exact: true }).click();
   await child.getByRole('textbox', { name: '子任务追加指令' }).fill(`更新要求：文件 ${file.replaceAll('\\', '/')} 的内容必须改为 STEERED-${marker}，不能写 ORIGINAL。完成后回复同一标记。`);
   await child.getByRole('button', { name: '发送指令', exact: true }).click();
-  await expect(child).toContainText('指令已排队');
+  await expect(child).toContainText('指令已送达');
   await expect.poll(() => existsSync(file) ? readFileSync(file, 'utf8').trim() : '', { timeout: 90_000 }).toBe(`STEERED-${marker}`);
   await expect(child).not.toHaveAttribute('data-running', 'true', { timeout: 90_000 });
   await expect(child).toContainText('deepseek-v4-flash');
@@ -29,7 +29,7 @@ test('CHAT-010 真实子 Agent 委派、监视、追加指令、停止及清空�
   await sendChat(app, `再调用 delegate_task 派发一个子 Agent，沿用 deepseek-v4-flash，goal 为“STOP-${marker}：首先使用 terminal 同步运行 powershell -NoProfile -Command Start-Sleep -Seconds 60，timeout=90，不能后台执行。等待结束后创建文件 ${stoppedFile.replaceAll('\\', '/')}，内容为 SHOULD-NOT-EXIST。” 派发后立即仅回复 SECOND-SPAWNED，不要等待或查询。`, 'SECOND-SPAWNED');
   const stopping = panel.locator('[data-subagent-id]').filter({ hasText: `STOP-${marker}` });
   await stopping.getByRole('button', { name: '停止子任务', exact: true }).click();
-  await expect(stopping).toContainText(/已请求停止|正在停止/);
+  await expect(stopping).toContainText(/正在停止/);
   await expect(stopping).not.toHaveAttribute('data-running', 'true', { timeout: 90_000 });
   expect(existsSync(stoppedFile)).toBe(false);
   const evidence = sessionEvidence(parent.id);

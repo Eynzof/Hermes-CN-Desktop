@@ -11,7 +11,7 @@ test('VOICE-001 语音供应商表单、参数保存和重新加载', async ({ a
   await app.getByRole('textbox', { name: 'Edge 语音', exact: true }).fill('zh-CN-YunxiNeural');
   await app.getByRole('spinbutton', { name: '最长录音时长' }).fill('30');
   await app.getByRole('button', { name: '保存配置', exact: true }).click();
-  await expect(app.getByText(/^语音配置已保存。/)).toBeVisible();
+  await expect(app.getByText(/^语音设置已保存。/)).toBeVisible();
   await app.reload();
   await expect(app.getByRole('textbox', { name: 'Edge 语音', exact: true })).toHaveValue('zh-CN-YunxiNeural');
   await expect(app.getByRole('spinbutton', { name: '最长录音时长' })).toHaveValue('30');
@@ -20,7 +20,7 @@ test('VOICE-001 语音供应商表单、参数保存和重新加载', async ({ a
   await app.getByRole('textbox', { name: 'Edge 语音', exact: true }).fill(originalVoice);
   await app.getByRole('spinbutton', { name: '最长录音时长' }).fill(originalDuration);
   await app.getByRole('button', { name: '保存配置', exact: true }).click();
-  await expect(app.getByText(/^语音配置已保存。/)).toBeVisible();
+  await expect(app.getByText(/^语音设置已保存。/)).toBeVisible();
 });
 
 test('VOICE-003 真实 Edge 语音合成和播放', async ({ app }, testInfo) => {
@@ -31,7 +31,7 @@ test('VOICE-003 真实 Edge 语音合成和播放', async ({ app }, testInfo) =>
   try {
   await voice.fill('zh-CN-XiaoxiaoNeural');
   await app.getByRole('button', { name: '保存配置', exact: true }).click();
-  await expect(app.getByText(/^语音配置已保存。/)).toBeVisible();
+  await expect(app.getByText(/^语音设置已保存。/)).toBeVisible();
   await app.getByRole('textbox', { name: '试听文本', exact: true }).fill('你好，这是桌面端语音播放测试。');
   await app.getByRole('button', { name: '试听', exact: true }).click();
   await expect(app.getByText('正在播放试听…', { exact: true })).toBeVisible({ timeout: 60_000 });
@@ -52,6 +52,6 @@ test('VOICE-003 真实 Edge 语音合成和播放', async ({ app }, testInfo) =>
     await route(app, '/voice');
     await voice.fill(originalVoice);
     await app.getByRole('button', { name: '保存配置', exact: true }).click();
-    await expect(app.getByText(/^语音配置已保存。/)).toBeVisible();
+    await expect(app.getByText(/^语音设置已保存。/)).toBeVisible();
   }
 });

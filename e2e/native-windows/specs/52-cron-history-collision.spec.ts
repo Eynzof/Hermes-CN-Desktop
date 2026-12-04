@@ -19,7 +19,7 @@ test('CRON-004 同一秒快速重复执行网页监控必须各自保留历史',
     await app.getByLabel('运行计划').fill('every 12h');
     await app.getByLabel('发送目标').selectOption('local');
     await app.getByLabel('监控网页（可选）').fill(`http://127.0.0.1:${(server.address() as AddressInfo).port}/change`);
-    await app.getByLabel('Prompt', { exact: true }).fill('不要调用工具，只回复 READY。');
+    await app.getByLabel('任务内容', { exact: true }).fill('不要调用工具，只回复 READY。');
     await app.getByRole('button', { name: '创建任务', exact: true }).click();
     await expect(app.getByRole('heading', { name, exact: true })).toBeVisible();
     jobId = (await api(app, '/api/cron/jobs')).find((j: any) => j.name === name).id;
