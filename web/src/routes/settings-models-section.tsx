@@ -81,6 +81,8 @@ import { Alert, Button, Field, Input, LoadingState, Select, Textarea } from "@he
 import { NousPortalPanel } from "./settings-nous-portal";
 import { OAuthProvidersSection } from "./settings-oauth-section";
 import { MoaPanel } from "./settings-moa-panel";
+import { ImageGenPanel } from "./settings-image-gen-panel";
+import { describeImageGen, imageGenStateFromConfig } from "@/lib/image-gen-config";
 import { useMoaConfig } from "@/hooks/use-moa-config";
 import s from "./settings.module.css";
 
@@ -119,7 +121,7 @@ const PROVIDER_SWITCH_LOADING_MIN_MS = 280;
 const PROVIDER_ORDER_SAVE_DEBOUNCE_MS = 320;
 const EMPTY_ENV_VARS: Record<string, EnvVarInfo> = {};
 
-type ModelSettingsTab = "main" | "auxiliary" | "moa";
+type ModelSettingsTab = "main" | "auxiliary" | "image" | "moa";
 type CustomProviderMode = "custom" | "local";
 type CustomProviderApiMode = "chat_completions" | "anthropic_messages" | "codex_responses";
 
@@ -761,6 +763,17 @@ export function ModelsSection() {
     () => [...catalog.providers, ...customProviders],
     [catalog.providers, customProviders],
   );
+  const customImageProviders = useMemo(
+    () => allProviders.filter((provider) => provider.isCustom && provider.id.startsWith("custom:")),
+    [allProviders],
+  );
+  const imageGenSummary = useMemo(
+    () => describeImageGen(
+      imageGenStateFromConfig(config),
+      (id) => customImageProviders.find((provider) => provider.id === id)?.name,
+    ),
+    [config, customImageProviders],
+  );
   const portalAccount = oauthProviders?.find(p => p.id === "nous");
   const primaryProviders = useMemo(() => {
     if (!portalAccount || allProviders.some(p => p.id === "nous")) return allProviders;
@@ -1098,6 +1111,7 @@ export function ModelsSection() {
 
   useEffect(() => {
     if (location.hash === "#moa") setActiveModelTab("moa");
+    if (location.hash === "#image-gen") setActiveModelTab("image");
   }, [location.hash]);
 
   // A provider link may arrive before its catalog entry. Once resolved, the
@@ -1684,6 +1698,17 @@ export function ModelsSection() {
         <button
           type="button"
           className={s.modelTopTab}
+          data-active={activeModelTab === "image"}
+          role="tab"
+          aria-selected={activeModelTab === "image"}
+          onClick={() => setActiveModelTab("image")}
+        >
+          生图
+          <span>{imageGenSummary}</span>
+        </button>
+        <button
+          type="button"
+          className={s.modelTopTab}
           data-active={activeModelTab === "moa"}
           role="tab"
           aria-selected={activeModelTab === "moa"}
@@ -2119,6 +2144,12 @@ export function ModelsSection() {
           onConfigureApprovalMode={() => navigate("/common#approval-mode")}
           imageInputMode={getImageInputMode(config)}
           onImageInputModeChange={(mode) => void handleImageInputModeChange(mode)}
+        />
+      ) : activeModelTab === "image" ? (
+        <ImageGenPanel
+          config={config}
+          customProviders={customImageProviders}
+          envVars={resolvedEnvVars}
         />
       ) : (
         <MoaPanel />
