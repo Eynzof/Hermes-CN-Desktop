@@ -344,13 +344,17 @@ function appendReasoningPart(parts: HermesMessagePart[], text: string): HermesMe
   return next;
 }
 
-function upsertReasoningPart(parts: HermesMessagePart[], text: string): HermesMessagePart[] {
-  if (!text) return parts;
-  const next = withoutProgressParts(parts);
-  const index = next.findIndex((part) => part.type === "reasoning");
-  if (index === -1) return [...next, { type: "reasoning", text }];
-  next[index] = { ...next[index], type: "reasoning", text };
-  return next;
+function upsertFinalSegmentReasoning(parts: HermesMessagePart[], text: string): HermesMessagePart[] {
+  let start = 0;
+  parts.forEach((part, index) => {
+    if (part.type === "tool") start = index + 1;
+  });
+  const existing = parts.findIndex((part, index) => index >= start && part.type === "reasoning");
+  if (existing !== -1) {
+    return parts.map((part, index) => (index === existing ? { type: "reasoning", text } : part));
+  }
+  // 这一步没有流式推理：插在最后一段的开头（推理先于正文）。
+  return [...parts.slice(0, start), { type: "reasoning", text }, ...parts.slice(start)];
 }
 
 function upsertProgressPart(parts: HermesMessagePart[], text: string): HermesMessagePart[] {
@@ -613,13 +617,17 @@ function finalizeAssistantParts(
 ): HermesMessagePart[] {
   let parts = withoutProgressParts(message.parts);
   const finalText = typeof payload.text === "string" ? payload.text : "";
-  const finalReasoning = normalizeReasoningText(
-    typeof payload.reasoning === "string" ? payload.reasoning : reasoningFromParts(parts),
-  );
+  // payload.reasoning 是**最后一步**的推理（Core result.last_reasoning）。
+  // 只放回最后一段（最后一个工具之后），绝不覆盖本轮第一段推理；旧实现
+  // upsert 到第一段，多步回合里最后一步的推理会跳到最上面，没有
+  // payload.reasoning 时还会把全部推理拼起来塞进第一段。
+  const finalReasoning = typeof payload.reasoning === "string"
+    ? normalizeReasoningText(payload.reasoning)
+    : "";
 
   parts = mergeFinalTextPart(parts, finalText);
   if (finalReasoning) {
-    parts = upsertReasoningPart(parts, finalReasoning);
+    parts = upsertFinalSegmentReasoning(parts, finalReasoning);
   }
   parts = appendImageParts(parts, imagePartsFromPayload(payload));
 
@@ -715,6 +723,22 @@ function reduceGatewayEventInner(
       return next;
     }
 
+    case "message.interim": {
+      // 伴随工具调用的中途正文（这一步的完整正文，权威）。在随后的
+      // tool.start 之前到达，用它校正当前段（最后一个工具之后）的正文：
+      // 没流式送达的（非流式 provider）在这里按顺序补上；流式送达但不完整
+      // 的（回合中途 resume，之前的增量没有重放，只剩后半截）在这里补全。
+      // 与已流式的正文一致时 mergeFinalTextPart 原样返回。
+      const text = typeof payload.text === "string" ? payload.text : "";
+      if (!text.trim()) return runtime;
+      return updateActiveAssistant(
+        clearProviderStatus({ ...runtime, streamStatus: "streaming", updatedAt: now }),
+        sessionId,
+        now,
+        (message) => ({ ...message, status: "streaming", parts: mergeFinalTextPart(message.parts, text) }),
+      );
+    }
+
     case "moa.reference": {
       // 一个 reference 模型的完整输出块（label + 全文），在聚合器回答之前
       // 逐个到达。追加为独立的 moa_reference part；同时用 provider-status
@@ -791,7 +815,12 @@ function reduceGatewayEventInner(
         );
       }
 
-      const text = normalizeReasoningText(payload.text);
+      // 只用 normalize 判断「是不是占位/空」，追加时保留原文：逐块 trim 会把
+      // 落在增量边界上的空格全吃掉（"The user is" → "Theuseris"）。整段的
+      // 首尾空白在渲染前（message-adapter）统一处理。
+      const raw = typeof payload.text === "string" ? payload.text : "";
+      // 纯空白增量（模型把空格单独作为一个 token）同样要保留。
+      const text = !raw.trim() || normalizeReasoningText(raw) ? raw : "";
       return updateActiveAssistant(
         clearProviderStatus({
           ...runtime,
@@ -830,20 +859,13 @@ function reduceGatewayEventInner(
         );
       }
 
-      const text = normalizeReasoningText(payload.text);
-      return updateActiveAssistant(
-        clearProviderStatus({
-          ...runtime,
-          activeAssistantId: id,
-          updatedAt: now,
-        }),
-        sessionId,
-        now,
-        (message) => ({
-          ...message,
-          parts: upsertReasoningPart(message.parts, text),
-        }),
-      );
+      // 不把它当推理写进消息：Core（agent/conversation_loop.py）发的
+      // reasoning.available 携带的是这一步的**助手正文**
+      // （assistant_message.content[:500]），不是推理。旧实现把它覆盖写进
+      // 本轮第一段推理，于是后面每一步的正文都会跳到最上面、和真正的
+      // 推理混在一起——聊天窗口「顺序乱掉」的根因之一。正文本身已经由
+      // message.delta / message.interim 按顺序送达。
+      return runtime;
     }
 
     case "message.complete": {
