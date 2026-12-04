@@ -99,7 +99,7 @@ export function PreviewRail({ sessionId, workspaceRoot, active, onSelect, onClos
               className={s.tab}
               data-active={active === key ? "true" : undefined}
               disabled={remote && (key === "files" || key === "review" || key === "terminal")}
-              title={remote && (key === "files" || key === "review" || key === "terminal") ? "远端模式下禁用桌面端本机文件与进程能力" : undefined}
+              title={remote && (key === "files" || key === "review" || key === "terminal") ? "连接远程 Hermes 时无法使用本机文件和终端" : undefined}
               onClick={() => void setActive(key)}
             >
               <Icon size={12} aria-hidden />
@@ -115,7 +115,7 @@ export function PreviewRail({ sessionId, workspaceRoot, active, onSelect, onClos
               type="button"
               className={s.tab}
               disabled
-              title="依赖后端能力，后续提供"
+              title="即将推出"
             >
               <Icon size={12} aria-hidden />
               {label}
@@ -128,7 +128,7 @@ export function PreviewRail({ sessionId, workspaceRoot, active, onSelect, onClos
       </header>
 
       <div className={s.body}>
-        {remote && localOnlyPanel ? <div className={s.notice}>远端 Hermes 模式下不会读取或操作桌面端本机的文件、Git 仓库与终端进程。</div> : null}
+        {remote && localOnlyPanel ? <div className={s.notice}>连接远程 Hermes 时，不会读取或操作这台电脑上的文件、Git 仓库和终端。</div> : null}
         {!localOnlyPanel && active === "web" ? (
           <WebPreviewTab url={selection.webUrl} onUrlChange={(url) => patchSelection({ webUrl: url })} />
         ) : null}

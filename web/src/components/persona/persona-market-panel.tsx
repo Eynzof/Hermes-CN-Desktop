@@ -14,7 +14,7 @@ import s from "./persona-market-panel.module.css";
 
 const PAGE_SIZE = 24;
 export const PERSONA_OVERWRITE_DIALOG_TITLE = "覆盖当前人格？";
-export const PERSONA_OVERWRITE_DIALOG_DESCRIPTION = "当前人格不为空，应用模板会完整替换现有 SOUL.md。是否继续覆盖？";
+export const PERSONA_OVERWRITE_DIALOG_DESCRIPTION = "当前已经设置了人格，应用这个模板会替换掉现有的 SOUL.md。确定要覆盖吗？";
 
 export function shouldConfirmPersonaOverwrite(currentSoul: string, dirty: boolean): boolean {
   return currentSoul.trim().length > 0 || dirty;
@@ -112,7 +112,7 @@ export function PersonaMarketPanel({
           <span className={s.eyebrow}>内置人格市场</span>
           <h2>为 Hermes 选择一位专业搭档</h2>
           <p>
-            215 个中文专业人格已经适配 SOUL.md。选择角色、查看完整提示词，然后直接应用到当前档案。
+            215 个中文专业人格，都已改写成 SOUL.md 格式。挑一个角色，看看完整提示词，就能直接应用到当前档案。
           </p>
         </div>
         <div className={s.marketCount}>
@@ -148,7 +148,7 @@ export function PersonaMarketPanel({
       </div>
 
       <div className={s.resultBar}>
-        <span>找到 {filtered.length} 个匹配人格</span>
+        <span>找到 {filtered.length} 个人格</span>
         {(query || category !== "all") && (
           <button type="button" onClick={() => { setQuery(""); setCategory("all"); }}>
             重置筛选
@@ -235,7 +235,7 @@ export function PersonaMarketPanel({
                   ) : prompt ? (
                     <MarkdownText text={prompt} />
                   ) : (
-                    <div className={s.promptState}>无法载入提示词</div>
+                    <div className={s.promptState}>提示词加载失败</div>
                   )}
                 </div>
 
@@ -281,7 +281,7 @@ export function PersonaMarketPanel({
               <span>即将应用</span>
               <strong>{selected?.name ?? "所选人格"}</strong>
               <small>
-                档案：{profile}{dirty ? " · 包含未保存修改" : ""}
+                档案：{profile}{dirty ? " · 有未保存的修改" : ""}
               </small>
             </div>
             <div className={s.confirmActions}>
@@ -295,7 +295,7 @@ export function PersonaMarketPanel({
                 disabled={applying}
                 onClick={() => void applySelected()}
               >
-                {applying ? "应用中…" : "确认覆盖并应用"}
+                {applying ? "应用中…" : "覆盖并应用"}
               </Button>
             </div>
           </Dialog.Content>

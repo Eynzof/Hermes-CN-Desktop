@@ -94,7 +94,7 @@ function RowMenu({ pinned, desktopAvailable, onTogglePin, onOpenInFinder, onDele
         {desktopAvailable ? (
           <Popover.Close asChild>
             <button type="button" onClick={onOpenInFinder} role="menuitem">
-              <ExternalLink size={12} /> 在 Finder 打开
+              <ExternalLink size={12} /> 打开文件夹
             </button>
           </Popover.Close>
         ) : null}
@@ -185,8 +185,8 @@ export function ProjectsRoute() {
       let nextPath = "";
       if (runtime.isRemote()) {
         nextPath = (await prompt({
-          title: "添加远端项目",
-          body: "输入远端服务器上的项目绝对路径",
+          title: "添加远程项目",
+          body: "输入项目在远程服务器上的完整路径",
           confirmLabel: "添加",
           input: { placeholder: "/path/to/project" },
         })) ?? "";
@@ -196,7 +196,7 @@ export function ProjectsRoute() {
       } else {
         nextPath = (await prompt({
           title: "添加项目",
-          body: "输入项目工作区路径（绝对路径）",
+          body: "输入项目文件夹的完整路径",
           confirmLabel: "添加",
           input: { placeholder: "C:\\path\\to\\project" },
         })) ?? "";
@@ -231,7 +231,7 @@ export function ProjectsRoute() {
     setOpenMenuPath(null);
     const confirmed = await confirm({
       title: "删除项目",
-      body: `确认删除项目「${project.name}」？该工作区下的会话会被解除关联，但会话本身不会删除。`,
+      body: `确定删除项目「${project.name}」吗？只会移除这个项目，其中的对话不会被删除。`,
       confirmLabel: "删除",
       danger: true,
     });
@@ -255,7 +255,7 @@ export function ProjectsRoute() {
         sub={
           isLoading
             ? "加载中…"
-            : `${projects.length} 个项目 · ${totalSessionCount} 个会话`
+            : `${projects.length} 个项目 · ${totalSessionCount} 个对话`
         }
         right={
           <TopBarActionButton onClick={handleAddProject}>
@@ -286,7 +286,7 @@ export function ProjectsRoute() {
             <FolderPlus size={28} />
             <p>还没有项目</p>
             <p className={s.emptySub}>
-              在<a onClick={() => navigate("/")}>新建任务</a>时指定工作区，或者点上方
+              在<a onClick={() => navigate("/")}>新建对话</a>时选择工作区，或者点上方
               <strong> 添加项目 </strong>开始。
             </p>
           </div>
@@ -308,10 +308,10 @@ export function ProjectsRoute() {
                 <tr>
                   <th aria-label="状态" />
                   <th>项目</th>
-                  <th>会话</th>
+                  <th>对话</th>
                   <th>最近活动</th>
                   <th>常用模型</th>
-                  <th>累计 Tokens</th>
+                  <th>累计 Token</th>
                   <th aria-label="操作" />
                 </tr>
               </thead>

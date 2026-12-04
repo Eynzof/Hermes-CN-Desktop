@@ -53,7 +53,7 @@ export function WorktreePanel({ repoPath }: WorktreePanelProps) {
     if (tree.isMain) return;
     const confirmed = await confirm({
       title: "删除工作树",
-      body: `确认删除工作树「${basename(tree.path)}」？这会移除该 worktree 目录，但不删除其分支。`,
+      body: `确定删除工作树「${basename(tree.path)}」吗？会删除这个工作树的文件夹，但保留它的分支。`,
       confirmLabel: "删除",
       danger: true,
     });
@@ -101,7 +101,7 @@ export function WorktreePanel({ repoPath }: WorktreePanelProps) {
 
       {!wt.isRepo && !wt.loading ? (
         <p className={s.hint}>
-          这个目录还不是 git 仓库。新建工作树会自动为它初始化仓库并提交一个空的初始提交。
+          这个文件夹还不是 Git 仓库。新建工作树时，会自动初始化仓库并创建一个空的初始提交。
         </p>
       ) : null}
 
@@ -161,7 +161,7 @@ export function WorktreePanel({ repoPath }: WorktreePanelProps) {
               submitCreate();
             }
           }}
-          placeholder="新建工作树（输入名称，将创建 hermes/<名称> 分支）"
+          placeholder="输入名称新建工作树（会创建 hermes/<名称> 分支）"
           disabled={wt.busy}
         />
         <button
@@ -189,14 +189,14 @@ export function WorktreePanel({ repoPath }: WorktreePanelProps) {
 function RepoStatusSummary({ status }: { status: import("@/lib/runtime").RepoStatus }) {
   return (
     <span className={s.statusSummary}>
-      {status.ahead > 0 ? <span title="领先远端">↑{status.ahead}</span> : null}
-      {status.behind > 0 ? <span title="落后远端">↓{status.behind}</span> : null}
+      {status.ahead > 0 ? <span title="领先远程分支">↑{status.ahead}</span> : null}
+      {status.behind > 0 ? <span title="落后远程分支">↓{status.behind}</span> : null}
       {status.added > 0 ? <span className={s.add}>+{status.added}</span> : null}
       {status.removed > 0 ? <span className={s.del}>−{status.removed}</span> : null}
       {status.changed > 0 ? (
-        <span title="改动文件数">{status.changed} 改动</span>
+        <span title="改动文件数">{status.changed} 个改动</span>
       ) : (
-        <span className={s.clean}>干净</span>
+        <span className={s.clean}>无改动</span>
       )}
     </span>
   );
@@ -230,7 +230,7 @@ function BranchPicker({
                 className={s.miniBtn}
                 onClick={() => onCheckout(branch.name)}
                 disabled={busy}
-                title="把该分支检出为一个新工作树"
+                title="把这个分支检出为新的工作树"
               >
                 检出为工作树
               </button>
@@ -239,7 +239,7 @@ function BranchPicker({
                 className={s.miniBtn}
                 onClick={() => onSwitch(branch.name)}
                 disabled={busy}
-                title="在主工作树切换到该分支"
+                title="在主工作树中切换到这个分支"
               >
                 切换
               </button>

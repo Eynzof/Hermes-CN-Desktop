@@ -78,7 +78,7 @@ function CandidateCard({
         {summary.map((item) => <span key={item} className={s.badge}>{item}</span>)}
         {hasSecrets && <span className={s.secretBadge}>包含密钥</span>}
       </div>
-      <div className={s.codeText}>建议目标 profile：{candidate.recommendedTargetProfile}</div>
+      <div className={s.codeText}>建议导入到档案：{candidate.recommendedTargetProfile}</div>
     </button>
   );
 }
@@ -97,11 +97,11 @@ function MigrationPreview({
     <section className={s.previewPanel}>
       <h3 className={s.previewTitle}>迁移预览</h3>
       <p className={s.introText}>
-        将从 <code>{candidate.path}</code> 复制配置到桌面端的独立目录。已有桌面端配置不会被覆盖；如果当前档案已配置，会自动导入到一个新档案。
+        会把 <code>{candidate.path}</code> 里的配置复制到桌面端自己的目录，不会覆盖桌面端现有的配置。如果当前档案已经配置过，会导入到一个新档案。
       </p>
       {hasSecrets && (
         <Alert tone="warning" size="sm">
-          <AlertTriangle size={16} /> 此来源包含 <code>.env</code> 或 <code>auth.json</code>，导入后这些密钥只会写入桌面端的独立目录。
+          <AlertTriangle size={16} /> 这里包含 <code>.env</code> 或 <code>auth.json</code>，导入后这些密钥只保存在桌面端自己的目录。
         </Alert>
       )}
       <div className={s.entryList}>
@@ -119,7 +119,7 @@ function MigrationPreview({
       )}
       <div className={s.actions}>
         <Button type="button" variant="solid" tone="accent" onClick={onImport} loading={importing} leadingIcon={<ShieldCheck size={12} />}>
-          确认迁移并切换
+          开始迁移并切换
         </Button>
       </div>
     </section>
@@ -165,13 +165,13 @@ function LegacyConfigMigrationRoute() {
     setMessage("");
     try {
       const api = window.hermesDesktop?.scanConfigMigration;
-      if (!api) throw new Error("当前环境不支持桌面端配置迁移。请在 Tauri 桌面端中使用此功能。");
+      if (!api) throw new Error("配置迁移只能在桌面端使用。");
       const result = await api(manualPath ? { manualPath } : undefined);
       if (!mountedRef.current) return;
       setScanResult(result);
       setSelectedId(result.candidates[0]?.id ?? null);
       if (result.candidates.length === 0) {
-        setMessage("没有自动发现可迁移的 Hermes 配置。可以用“手动选择目录”指定已有 .hermes 目录。");
+        setMessage("没有找到可以迁移的 Hermes 配置。可以点“手动选择目录”，选中已有的 .hermes 文件夹。");
       }
     } catch (err) {
       if (mountedRef.current) setError(err instanceof Error ? err.message : "扫描失败");
@@ -189,7 +189,7 @@ function LegacyConfigMigrationRoute() {
     setError("");
     const picker = window.hermesDesktop?.pickDirectory;
     if (!picker) {
-      setError("当前环境不支持原生目录选择。请在桌面端中使用此功能。");
+      setError("选择目录只能在桌面端使用。");
       return;
     }
     const result = await picker();
@@ -206,7 +206,7 @@ function LegacyConfigMigrationRoute() {
     setSwitching({ active: true, targetName: selected.recommendedTargetProfile });
     try {
       const api = window.hermesDesktop?.importConfigMigration;
-      if (!api) throw new Error("当前环境不支持桌面端配置迁移。");
+      if (!api) throw new Error("配置迁移只能在桌面端使用。");
       const result = await api({
         sourcePath: selected.path,
         recommendedTargetProfile: selected.recommendedTargetProfile,
@@ -218,7 +218,7 @@ function LegacyConfigMigrationRoute() {
       if (result.targetProfileName) setActiveProfile(result.targetProfileName);
       await reloadUiStore();
       await queryClient.invalidateQueries();
-      setMessage(`已迁移到 profile ${result.targetProfileName ?? "default"}，并重启 dashboard。`);
+      setMessage(`已迁移到档案 ${result.targetProfileName ?? "default"}，内核已重启。`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "迁移失败");
     } finally {
@@ -228,10 +228,10 @@ function LegacyConfigMigrationRoute() {
   };
 
   const sub = scanResult
-    ? `${scanResult.candidates.length} 个候选 · 当前 ${scanResult.currentProfile}`
+    ? `找到 ${scanResult.candidates.length} 处配置 · 当前档案 ${scanResult.currentProfile}`
     : loading
       ? "扫描中…"
-      : "从本机或 WSL 的 Hermes 安装复制配置包";
+      : "从本机或 WSL 里已安装的 Hermes 复制配置";
 
   return (
     <SectionShell title="配置迁移" sub={sub}>
@@ -239,9 +239,9 @@ function LegacyConfigMigrationRoute() {
         ok={!loading && !importing}
         icon={<ShieldCheck size={24} />}
         eyebrow="Hermes Agent 配置迁移"
-        title="把已有 Hermes 配置复制到桌面端内核"
-        description="桌面端使用独立内核，不会直接读取系统全局的 ~/.hermes。这里会在你确认后复制配置、密钥、技能和记忆，避免重新配置模型 API Key。"
-        badge={<span className={settings.statusBadge} data-on={!loading && !importing}>{loading ? "扫描中" : importing ? "迁移中" : `${candidates.length} 个候选`}</span>}
+        title="把已有的 Hermes 配置复制到桌面端"
+        description="桌面端使用自己的内核，不会直接读取系统里的 ~/.hermes。你确认后，这里会复制配置、密钥、技能和记忆，省得重新填 API Key。"
+        badge={<span className={settings.statusBadge} data-on={!loading && !importing}>{loading ? "扫描中" : importing ? "迁移中" : `找到 ${candidates.length} 处`}</span>}
       />
 
       <div className={s.actions}>
@@ -314,7 +314,7 @@ function ConfigMigrationAssistantRoute() {
       setPrefill({ text: prompt, nonce: Date.now() });
       navigate("/");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "无法准备迁移说明，请稍后重试");
+      setError(err instanceof Error ? err.message : "迁移说明没能准备好，请稍后重试");
     } finally {
       setPreparing(false);
     }
@@ -327,7 +327,7 @@ function ConfigMigrationAssistantRoute() {
     try {
       const prompt = await buildPromptFromCurrentRuntime();
       await navigator.clipboard.writeText(prompt);
-      setMessage("已复制迁移说明。你可以把它粘贴到任意 Hermes 对话中使用。");
+      setMessage("已复制迁移说明，可以粘贴到任意 Hermes 对话里使用。");
     } catch (err) {
       setError(err instanceof Error ? err.message : "复制迁移说明失败");
     } finally {
@@ -336,13 +336,13 @@ function ConfigMigrationAssistantRoute() {
   }, []);
 
   return (
-    <SectionShell title="配置迁移" sub="把已有 Hermes 配置安全迁移到当前桌面端">
+    <SectionShell title="配置迁移" sub="把已有的 Hermes 配置迁移到桌面端">
       <SettingsHero
         ok={!preparing}
         icon={<Sparkles size={24} />}
         eyebrow="Hermes Agent 配置迁移"
         title="让 Hermes 帮你迁移已有配置"
-        description="如果你以前在命令行版、其它档案或其它目录里配置过模型、密钥、MCP、技能或记忆，可以从这里开始迁移。系统会把一段迁移说明填入新任务输入框，你确认后再发送给 Hermes。"
+        description="如果你之前在命令行版、其他档案或其他目录里配置过模型、密钥、MCP、技能或记忆，可以从这里迁移过来。点击后会把一段迁移说明填进新对话的输入框，你确认后再发给 Hermes。"
         badge={<span className={settings.statusBadge} data-on={!preparing}>{preparing ? "准备中" : "向导"}</span>}
       />
 
@@ -374,7 +374,7 @@ function ConfigMigrationAssistantRoute() {
             </div>
             <div className={s.entryItem}>
               <span>个性化数据</span>
-              <span className={s.entryMeta}>记忆 / 灵魂 / 常用配置</span>
+              <span className={s.entryMeta}>记忆 / 人格（SOUL.md）/ 常用配置</span>
             </div>
           </div>
         </section>
@@ -393,7 +393,7 @@ function ConfigMigrationAssistantRoute() {
       <section className={s.promptPanel}>
         <h3 className={s.previewTitle}>迁移前请注意</h3>
         <p className={s.introText}>
-          迁移过程中可能会涉及 API Key、登录凭据和本地文件路径。Hermes 会优先使用只读检查，并在需要写入或覆盖文件前向你确认。
+          迁移时可能会用到 API Key、登录信息和本地文件路径。Hermes 会先只读检查，需要写入或覆盖文件时会先问你。
         </p>
       </section>
     </SectionShell>
@@ -404,9 +404,9 @@ export function ConfigMigrationRoute() {
   const [searchParams] = useSearchParams();
   if (runtime.isAttached()) {
     return (
-      <SectionShell title="配置迁移" sub="本机迁移仅适用于内置内核">
+      <SectionShell title="配置迁移" sub="配置迁移只适用于内置内核">
         <Alert tone="info" size="sm">
-          当前正在使用外部 Hermes。桌面端不会扫描或复制本机配置到外部目标；请在目标端完成迁移，或先切回内置内核。
+          当前正在使用外部 Hermes，桌面端不会把本机配置复制过去。请在那台 Hermes 上自行迁移，或先切回内置内核。
         </Alert>
       </SectionShell>
     );

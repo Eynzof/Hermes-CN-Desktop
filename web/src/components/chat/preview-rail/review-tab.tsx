@@ -72,7 +72,7 @@ export function ReviewTab({ workspaceRoot, active }: ReviewTabProps) {
     return (
       <div className={s.empty}>
         <GitPullRequest size={24} aria-hidden />
-        <p>本会话还没有关联工作区，无法审查改动。</p>
+        <p>这个对话还没有设置工作区，没有可审查的改动。</p>
       </div>
     );
   }
@@ -83,7 +83,7 @@ export function ReviewTab({ workspaceRoot, active }: ReviewTabProps) {
     return (
       <div className={s.empty}>
         <GitPullRequest size={24} aria-hidden />
-        <p>当前环境没有桌面端 Git 能力，请在桌面应用中使用改动审查。</p>
+        <p>审查改动需要在桌面端使用。</p>
       </div>
     );
   }
@@ -92,7 +92,7 @@ export function ReviewTab({ workspaceRoot, active }: ReviewTabProps) {
     return (
       <div className={s.empty}>
         <GitPullRequest size={24} aria-hidden />
-        <p>当前工作区不是 git 仓库，没有可审查的改动。</p>
+        <p>当前工作区不是 Git 仓库，没有可审查的改动。</p>
       </div>
     );
   }
@@ -563,7 +563,7 @@ function RevertConfirm({
       >
         <div className={s.reviewModalTitle}>{all ? "还原全部改动" : "还原文件"}</div>
         <div className={s.reviewModalBody}>
-          这会丢弃工作区里的改动，且不可撤销。
+          工作区里的这些改动会被丢弃，而且无法恢复。
           {!all && target.path ? <span className={s.reviewModalPath}>{target.path}</span> : null}
         </div>
         <div className={s.reviewModalActions}>

@@ -40,8 +40,8 @@ export function HermesPersonaEditor({
           <strong>核心人格 · SOUL.md</strong>
           <span>
             {exists
-              ? "直接编辑 Hermes 的核心身份、判断方式与沟通风格"
-              : "尚未创建，保存后将在当前档案生成 SOUL.md"}
+              ? "直接编辑 Hermes 的身份设定、思考方式和沟通风格"
+              : "还没有创建，保存后会在当前档案中生成 SOUL.md"}
           </span>
         </div>
         <div className={s.headActions}>
@@ -63,7 +63,7 @@ export function HermesPersonaEditor({
       <div className={s.footer}>
         <span className={s.count} data-over={over ? "true" : undefined}>
           {text.length.toLocaleString()} / {SOUL_CHAR_LIMIT.toLocaleString()} 字符
-          {over ? " · 超出部分将在注入时截断" : ""}
+          {over ? " · 超出的部分不会生效" : ""}
         </span>
         <Button
           type="button"
@@ -144,15 +144,15 @@ export function SoulRoute() {
   );
 
   return (
-    <SectionShell title="人格" sub="内置人格市场与 SOUL.md 自定义设定" right={right}>
+    <SectionShell title="人格" sub="从人格市场挑选，或自己编辑 SOUL.md" right={right}>
       <SettingsHero
         ok={!errorMessage}
         icon={<Sparkles size={24} />}
         eyebrow="Hermes Agent 人格中心"
-        title="选择专家人格，或者创造你自己的"
+        title="选一个专家人格，或者自己写一个"
         description={(
           <>
-            应用人格后，完整中文提示词会写入当前档案 <strong>{profile}</strong> 的 SOUL.md，并作为智能体的第一身份。切换档案请前往{" "}
+            应用人格后，完整的中文提示词会写入当前档案 <strong>{profile}</strong> 的 SOUL.md，成为 Hermes 的核心身份。要切换档案，请到{" "}
             <Link to="/profiles" className={s.inlineLink}>档案</Link> 页。
           </>
         )}

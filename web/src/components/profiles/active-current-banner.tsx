@@ -15,9 +15,9 @@ export interface ActiveCurrentBannerProps {
 export function ActiveCurrentBanner({ active, current }: ActiveCurrentBannerProps) {
   if (active === current) return null;
   return (
-    <Alert tone="warning" size="sm" title="默认档案与当前运行的不一致">
+    <Alert tone="warning" size="sm" title="默认档案和正在运行的档案不一致">
       默认档案已是 <code>{active}</code>，但当前内核仍在运行 <code>{current}</code>。
-      重启内核后才会真正加载 <code>{active}</code> 的配置和会话。
+      重启内核后才会加载 <code>{active}</code> 的配置和对话。
     </Alert>
   );
 }

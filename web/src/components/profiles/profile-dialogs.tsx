@@ -47,11 +47,11 @@ export function ProfileCreateDialog({
     setError(null);
     const trimmed = name.trim();
     if (!NAME_RE.test(trimmed)) {
-      setError("只允许小写字母 / 数字 / - / _，以字母或数字开头，最长 64 字符");
+      setError("名称只能用小写字母、数字、- 和 _，以字母或数字开头，最多 64 个字符");
       return;
     }
     if (profiles.some((p) => p.name === trimmed)) {
-      setError("已存在同名档案");
+      setError("已经有同名的档案了");
       return;
     }
     const picked = parseModelChoiceKey(modelKey);
@@ -106,9 +106,9 @@ export function ProfileCreateDialog({
         />
       </Field>
 
-      <Field label="克隆来源" hint="从某个档案复制配置、密钥、人格和技能；留空则新建空白档案。">
+      <Field label="复制自" hint="从已有档案复制配置、密钥、人格和技能；不选则新建一个空白档案。">
         <Select
-          aria-label="克隆来源"
+          aria-label="复制自"
           value={cloneFrom}
           onChange={(e) => setCloneFrom(e.target.value)}
           disabled={create.isPending}
@@ -127,7 +127,7 @@ export function ProfileCreateDialog({
           className={s.descArea}
           value={description}
           onChange={(e) => setDescription(e.target.value)}
-          placeholder="一两句话说明这个档案的角色。"
+          placeholder="用一两句话说明这个档案是做什么的。"
           disabled={create.isPending}
         />
       </Field>
@@ -159,7 +159,7 @@ export function ProfileCreateDialog({
               onChange={(e) => setCloneAll(e.target.checked)}
               disabled={!cloning || create.isPending}
             />
-            <span>连同记忆和会话一并克隆（仅在选了克隆来源时生效）</span>
+            <span>同时复制记忆和对话（选了“复制自”才有效）</span>
           </label>
           <label>
             <input
@@ -168,7 +168,7 @@ export function ProfileCreateDialog({
               onChange={(e) => setNoSkills(e.target.checked)}
               disabled={cloning || create.isPending}
             />
-            <span>不预置内置技能（克隆时由来源决定，此项失效）</span>
+            <span>不预装内置技能（复制档案时以原档案为准）</span>
           </label>
         </div>
       )}
@@ -200,11 +200,11 @@ export function ProfileRenameDialog({
       return;
     }
     if (!NAME_RE.test(trimmed)) {
-      setError("只允许小写字母 / 数字 / - / _，以字母或数字开头，最长 64 字符");
+      setError("名称只能用小写字母、数字、- 和 _，以字母或数字开头，最多 64 个字符");
       return;
     }
     if (existingNames.some((n) => n === trimmed)) {
-      setError("已存在同名档案");
+      setError("已经有同名的档案了");
       return;
     }
     rename.mutate(
@@ -237,7 +237,7 @@ export function ProfileRenameDialog({
         </>
       }
     >
-      <Field label="新名称" hint="重命名会自动同步相关配置引用。">
+      <Field label="新名称" hint="引用这个档案的配置会自动同步更新。">
         <Input
           value={newName}
           onChange={(e) => setNewName(e.target.value)}
@@ -292,12 +292,12 @@ export function ProfileDeleteDialog({
       }
     >
       <p className={s.deleteWarn}>
-        将<span className={s.deleteWarnStrong}>永久删除</span>档案 <code>{p.name}</code> 的整个目录
-        —— 配置、密钥、人格、会话、技能、记忆等全部数据，<strong>无法恢复</strong>。
+        将<span className={s.deleteWarnStrong}>永久删除</span>档案 <code>{p.name}</code> 的整个文件夹，
+        包括配置、密钥、人格、对话、技能、记忆等所有数据，<strong>删除后无法恢复</strong>。
       </p>
       {p.gateway_running && (
         <p className={s.deleteWarn}>
-          该档案的网关正在运行，删除时会一并停止。
+          这个档案的网关正在运行，删除时会一起停止。
         </p>
       )}
       {error && <div className={s.formError}>{error}</div>}

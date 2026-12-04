@@ -107,7 +107,7 @@ export function MemoryProviderConfig({
             step={numeric ? field.step ?? (field.kind === "integer" ? 1 : "any") : undefined}
             inputMode={field.kind === "integer" ? "numeric" : field.kind === "number" ? "decimal" : undefined}
             value={String(value ?? "")}
-            placeholder={field.kind === "secret" && field.is_set ? "已保存，留空保持不变" : field.placeholder}
+            placeholder={field.kind === "secret" && field.is_set ? "已保存，留空则不变" : field.placeholder}
             onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))}
           />
         )}
@@ -124,14 +124,14 @@ export function MemoryProviderConfig({
   };
 
   if (loading) return <LoadingState variant="block" label="正在读取配置…" />;
-  if (!config) return <div className={s.inlineError}>无法读取配置。</div>;
+  if (!config) return <div className={s.inlineError}>配置读取失败。</div>;
 
   return (
     <section className={s.configSection}>
       <div className={s.sectionTitle}>
         <div>
-          <strong>接入配置</strong>
-          <span>保存只更新当前档案，不会自动切换当前记忆后端。</span>
+          <strong>连接设置</strong>
+          <span>保存只更新当前档案的配置，不会自动切换正在使用的记忆后端。</span>
         </div>
         {!dependenciesInstalled && (
           <Button type="button" variant="outline" size="sm" loading={setupPending} onClick={() => void onSetup()}>
@@ -150,7 +150,7 @@ export function MemoryProviderConfig({
       )}
 
       {error && <div className={s.inlineError}>{error}</div>}
-      {saved && <div className={s.savedNotice}>已保存并完成状态检测；确认在线后可设为当前。</div>}
+      {saved && <div className={s.savedNotice}>已保存并检测完毕，确认能连上后就可以设为当前使用。</div>}
 
       <div className={s.configActions}>
         <Button

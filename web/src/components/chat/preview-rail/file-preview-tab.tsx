@@ -137,7 +137,7 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
     const read = () => {
       const bridge = window.hermesDesktop;
       if (!bridge?.readWorkspaceFile) {
-        setLoadError("文件预览需要在桌面端中使用。");
+        setLoadError("文件预览只能在桌面端使用。");
         return;
       }
       setLoading(true);
@@ -189,7 +189,7 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
     return (
       <div className={s.empty}>
         <Folder size={24} aria-hidden />
-        <p>本会话还没有关联工作区，无法浏览文件。</p>
+        <p>这个对话还没有设置工作区，没有可浏览的文件。</p>
       </div>
     );
   }
@@ -264,7 +264,7 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
         {list.isError || list.data?.error ? (
           <div className={s.crumb}>{fsListErrorText(list.data?.error)}</div>
         ) : !list.isLoading && entries.length === 0 ? (
-          <div className={s.crumb}>空目录</div>
+          <div className={s.crumb}>空文件夹</div>
         ) : null}
       </div>
 
@@ -291,7 +291,7 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
         ) : (
           <div className={s.empty}>
             <FileIcon size={24} aria-hidden />
-            <p>从上方选择一个文件预览。修改磁盘上的文件后，这里会自动刷新。</p>
+            <p>在上方选一个文件来预览。文件有改动时，这里会自动刷新。</p>
           </div>
         )}
       </div>
@@ -319,7 +319,7 @@ function FileContent({
     return <img className={s.fileImage} src={preview.dataUrl} alt={basename(path)} />;
   }
   if (preview.binary) {
-    return <div className={s.notice}>二进制文件（{formatBytes(preview.byteSize)}），暂不支持预览。</div>;
+    return <div className={s.notice}>这是二进制文件（{formatBytes(preview.byteSize)}），无法预览。</div>;
   }
   const text = preview.text ?? "";
   if (text.length === 0) {
@@ -537,8 +537,8 @@ function FileViewer({
           {basename(path)}
         </span>
         {preview ? <span>{formatBytes(preview.byteSize)}</span> : null}
-        {preview?.truncated ? <span>· 已截断预览</span> : null}
-        {preview?.lossyUtf8 ? <span>· 非 UTF-8 编码，暂不支持就地编辑</span> : null}
+        {preview?.truncated ? <span>· 只预览了部分内容</span> : null}
+        {preview?.lossyUtf8 ? <span>· 不是 UTF-8 编码，无法直接编辑</span> : null}
         {editing && dirty ? <span className={s.dirtyBadge}>● 未保存</span> : null}
         {loading && !editing ? <RefreshCw size={12} aria-hidden /> : null}
         {editing ? (
@@ -572,9 +572,9 @@ function FileViewer({
 
       {conflict ? (
         <div className={s.conflictBanner}>
-          <div className={s.conflictTitle}>文件已在磁盘上发生变化</div>
+          <div className={s.conflictTitle}>文件已被其他程序修改</div>
           <div className={s.conflictBody}>
-            自你开始编辑后，这个文件被改动过（可能是 agent 或外部程序写入）。覆盖保存会丢弃磁盘上的改动。
+            你开始编辑之后，这个文件又被改过了（可能是 Agent 或其他程序）。覆盖保存会丢掉那些改动。
           </div>
           <div className={s.conflictActions}>
             <button

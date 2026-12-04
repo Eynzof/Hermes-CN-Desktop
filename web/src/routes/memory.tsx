@@ -66,26 +66,26 @@ function RemoteMemoryRoute() {
         icon={<Brain size={24} />}
         eyebrow="远程连接"
         title="记忆摘要"
-        description="在这里查看远端记忆的提供方和文件大小。要编辑内容，请在远程主机上打开对应文件。"
+        description="这里可以查看远程 Hermes 的记忆后端和文件大小。要编辑内容，请到那台机器上打开对应文件。"
       />
       {summary.isPending ? (
         <LoadingState variant="page" label="正在读取远程记忆…" />
       ) : summary.isError ? (
-        <div className={s.errorState} role="alert">无法读取远程记忆摘要，请检查远程连接后重试。</div>
+        <div className={s.errorState} role="alert">读不到远程记忆，请检查连接后重试。</div>
       ) : !data ? (
-        <p className={s.emptyState}>此远端内核不支持记忆摘要。</p>
+        <p className={s.emptyState}>这个远程 Hermes 不支持查看记忆摘要。</p>
       ) : (
         <dl className={s.remoteSummary}>
           <div>
-            <dt>记忆提供方</dt>
-            <dd>{data.active === "" ? "内置记忆" : data.active ?? "远端未报告"}</dd>
+            <dt>记忆后端</dt>
+            <dd>{data.active === "" ? "内置记忆" : data.active ?? "未知"}</dd>
           </div>
           {(["memory", "user"] as const).map((key) => {
             const bytes = data.builtin_files?.[key];
             return (
               <div key={key}>
                 <dt>{key === "memory" ? "MEMORY.md" : "USER.md"}</dt>
-                <dd>{bytes === undefined ? "远端未报告" : `${bytes.toLocaleString()} 字节`}</dd>
+                <dd>{bytes === undefined ? "未知" : `${bytes.toLocaleString()} 字节`}</dd>
               </div>
             );
           })}
@@ -173,7 +173,7 @@ function LocalMemoryRoute() {
         icon={<Brain size={24} />}
         eyebrow="Hermes Agent 内置记忆"
         title="内置记忆与用户画像"
-        description="这里管理当前档案中的 MEMORY.md 与 USER.md。内置记忆用于保存跨会话事实，用户画像用于描述你的偏好、角色和沟通方式。"
+        description="管理当前档案的 MEMORY.md 和 USER.md。记忆用来保存需要长期记住的事实，用户画像用来描述你的偏好、身份和沟通方式。"
         badge={(
           <span className={settings.statusBadge} data-on={!memoryQuery.isError}>
             {isLoading ? "读取中" : data ? `${data.memory.entries.length} 条记忆` : "记忆"}
@@ -182,7 +182,7 @@ function LocalMemoryRoute() {
       />
       {memoryQuery.isError && !data ? (
         <div className={s.memoryPage}>
-          <div className={s.errorState}>无法读取记忆：{errorMessage(memoryQuery.error)}</div>
+          <div className={s.errorState}>记忆读取失败：{errorMessage(memoryQuery.error)}</div>
           <Button type="button" variant="outline" onClick={() => void memoryQuery.refetch()}>重试</Button>
         </div>
       ) : isLoading || !data ? (
@@ -219,7 +219,7 @@ function LocalMemoryRoute() {
               <div className={s.panelHead}>
                 <div>
                   <strong>{data.memory.entries.length} 条记忆</strong>
-                  <span>写入当前档案的 memories/MEMORY.md</span>
+                  <span>保存在当前档案的 memories/MEMORY.md</span>
                 </div>
                 <Button type="button" variant="solid" tone="accent" size="sm" onClick={() => setShowAdd((v) => !v)}>
                   <Plus size={16} /> 添加记忆
@@ -233,7 +233,7 @@ function LocalMemoryRoute() {
                   <textarea
                     value={newEntry}
                     onChange={(event) => setNewEntry(event.target.value)}
-                    placeholder="例如：用户偏好使用 TypeScript，修改前先跑 typecheck。"
+                    placeholder="例如：我习惯用 TypeScript，改代码前先跑一遍类型检查。"
                     rows={3}
                     autoFocus
                   />
@@ -248,7 +248,7 @@ function LocalMemoryRoute() {
               {data.memory.entries.length === 0 ? (
                 <div className={s.emptyState}>
                   <Brain size={20} />
-                  暂无记忆。Hermes 会在聊天时自动沉淀重要事实，你也可以手动添加。
+                  还没有记忆。Hermes 会在对话中自动记下重要的事，你也可以手动添加。
                 </div>
               ) : (
                 <div className={s.entryList}>
@@ -270,7 +270,7 @@ function LocalMemoryRoute() {
                             <Button type="button" variant="plain" size="xs" onClick={() => { setEditingIndex(entry.index); setEditContent(entry.content); }}>编辑</Button>
                             {confirmDelete === entry.index ? (
                               <span className={s.confirmDelete}>
-                                确认删除？
+                                确定删除？
                                 <Button type="button" variant="plain" size="xs" onClick={() => removeEntry.mutate(entry.index, { onSuccess: () => setConfirmDelete(null) })}>是</Button>
                                 <Button type="button" variant="plain" size="xs" onClick={() => setConfirmDelete(null)}>否</Button>
                               </span>
@@ -292,7 +292,7 @@ function LocalMemoryRoute() {
               <div className={s.panelHead}>
                 <div>
                   <strong>用户画像</strong>
-                  <span>告诉 Hermes 关于你的信息、偏好、环境和沟通风格。</span>
+                  <span>告诉 Hermes 你是谁、有什么偏好、用什么环境、喜欢怎样沟通。</span>
                 </div>
                 {savedFlash && <span className={s.saved}>已保存</span>}
               </div>
