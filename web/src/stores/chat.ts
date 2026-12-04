@@ -108,6 +108,11 @@ export interface ChatSessionRuntime {
   normalCompletionCount?: number;
   turnStartedAt?: number;
   turnFirstTokenAt?: number;
+  /**
+   * 本回合是 resume / 重连之后接上的：开头的增量没看到，首 token 时间无法
+   * 测量。为真时不记录 TTFT（而不是记成 0ms）。
+   */
+  turnJoinedMidway?: boolean;
   activeAssistantId?: string;
   interrupted?: boolean;
 }
@@ -211,6 +216,7 @@ function resetStream(runtime: ChatSessionRuntime, now: number): ChatSessionRunti
     activeAssistantId: undefined,
     turnStartedAt: undefined,
     turnFirstTokenAt: undefined,
+    turnJoinedMidway: undefined,
     updatedAt: now,
   };
 }
@@ -585,7 +591,8 @@ function completionMetadata(
   if (typeof startedAt === "number") timing.startedAt = startedAt;
   if (typeof firstTokenAt === "number") timing.firstTokenAt = firstTokenAt;
   timing.completedAt = now;
-  if (typeof startedAt === "number" && typeof firstTokenAt === "number" && firstTokenAt >= startedAt) {
+  if (typeof startedAt === "number" && typeof firstTokenAt === "number" && firstTokenAt >= startedAt &&
+      !runtime.turnJoinedMidway) {
     timing.ttftMs = firstTokenAt - startedAt;
   }
   if (typeof startedAt === "number" && now >= startedAt) {
@@ -671,6 +678,23 @@ function reduceGatewayEventInner(
   }
 
   switch (event.type) {
+    case "session.info": {
+      // P0-9：重连 / resume 后 live 运行时被清空。Core 在 session.info 里带上
+      // 回合真正的开始时间：计时器接着走，而不是从 0 重新开始；这一回合的
+      // 首 token 已经错过，TTFT 不再记录成 0ms。
+      const startedSeconds = typeof payload.turn_started_at === "number" ? payload.turn_started_at : undefined;
+      if (!payload.running || !startedSeconds) return runtime;
+      const startedAt = Math.round(startedSeconds * 1000);
+      if (runtime.turnStartedAt !== undefined && runtime.turnStartedAt <= startedAt) return runtime;
+      return {
+        ...runtime,
+        turnStartedAt: startedAt,
+        turnJoinedMidway: runtime.turnFirstTokenAt === undefined && runtime.turnStartedAt === undefined
+          ? true
+          : runtime.turnJoinedMidway,
+      };
+    }
+
     case "message.start": {
       const gatewayTurnId = typeof payload.turn_id === "string" && payload.turn_id ? payload.turn_id : undefined;
       const activeId = isStreamingStatus(runtime.streamStatus) ? runtime.activeAssistantId : undefined;
@@ -689,6 +713,7 @@ function reduceGatewayEventInner(
           activeAssistantId: id,
           turnStartedAt: changedTurn ? now : runtime.turnStartedAt ?? now,
           turnFirstTokenAt: undefined,
+          turnJoinedMidway: changedTurn ? undefined : runtime.turnJoinedMidway,
           updatedAt: now,
         },
         sessionId,
@@ -919,6 +944,7 @@ function reduceGatewayEventInner(
         statusUpdatedAt: warningText ? now : undefined,
         turnStartedAt: undefined,
         turnFirstTokenAt: undefined,
+        turnJoinedMidway: undefined,
         activeAssistantId: undefined,
         interrupted: undefined,
         updatedAt: now,
@@ -1110,13 +1136,13 @@ function reduceGatewayEventInner(
     case "gateway.disconnected": {
       if (!isStreamingStatus(runtime.streamStatus)) return runtime;
       const id = runtime.activeAssistantId;
-      const next = id
+      const next = appendNoticeMessage(id
         ? updateMessage(runtime, id, (message) => ({
             ...message,
             status: "error",
             parts: terminateRunningTools(withoutProgressParts(message.parts)),
           }))
-        : runtime;
+        : runtime, sessionId, now, "连接已断开", "error");
       return {
         ...next,
         streamStatus: "error",
@@ -1341,6 +1367,7 @@ export const startPromptAtom = atom(
         pendingApprovals: [],
         turnStartedAt: now,
         turnFirstTokenAt: undefined,
+        turnJoinedMidway: undefined,
         activeAssistantId: assistantId,
       })),
     );
@@ -1513,8 +1540,13 @@ export const setSessionErrorAtom = atom(
               parts: terminateRunningTools(withoutProgressParts(message.parts)),
             }))
           : runtime;
+        // P0-3：错误只显示一次，统一作为时间线里的错误卡。带 since 的是某次
+        // 发送的失败，已经由那条消息下的「未发送 · 重新发送」呈现，不再追加。
+        const withNotice = params.since === undefined
+          ? appendNoticeMessage(erroredActive, params.sessionId, now, params.message, "error")
+          : erroredActive;
         return {
-          ...erroredActive,
+          ...withNotice,
           streamStatus: "error",
           statusMessage: params.message,
           statusKind: "error",
@@ -1522,6 +1554,7 @@ export const setSessionErrorAtom = atom(
           activeAssistantId: undefined,
           turnStartedAt: undefined,
           turnFirstTokenAt: undefined,
+          turnJoinedMidway: undefined,
           updatedAt: now,
         };
       }),
