@@ -2,8 +2,8 @@ import { test, expect, route, native } from '../fixtures';
 
 test('SKILL-003 技能市场目录说明及全部外链打开真实系统浏览器', async ({ app }, testInfo) => {
   await route(app, '/skills');
-  await app.getByRole('tab', { name: 'Skill 市场', exact: true }).click();
-  await expect(app.getByRole('heading', { name: '好用的 Skill 去哪找？' })).toBeVisible();
+  await app.getByRole('tab', { name: '技能市场', exact: true }).click();
+  await expect(app.getByRole('heading', { name: '去哪找好用的技能？' })).toBeVisible();
   await expect(app.getByRole('main')).toContainText('按对方页面说明安装到当前 Hermes 环境');
   const entries = [
     ['虾评', 'https://xiaping.coze.com/'],

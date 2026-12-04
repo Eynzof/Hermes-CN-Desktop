@@ -3,10 +3,10 @@ import { test, expect, route, api, sendChat, native, baseline } from '../fixture
 test('MODEL-005 MoA 预设增改删与两路真实参考模型、聚合器执行', async ({ app }, testInfo) => {
   const original = await api(app, '/api/model/moa');
   const name = `e2e-moa-${Date.now()}`;
-  const go = async () => { await route(app, '/models'); await app.getByRole('tab', { name: /^MoA 混合/ }).click(); };
+  const go = async () => { await route(app, '/models'); await app.getByRole('tab', { name: /^MoA/ }).click(); };
   await go();
   await app.getByPlaceholder('如 review、fast').fill(name);
-  await app.getByRole('button', { name: '新建预设（克隆当前）', exact: true }).click();
+  await app.getByRole('button', { name: '新建预设（复制当前）', exact: true }).click();
   await expect.poll(async () => Boolean((await api(app, '/api/model/moa')).presets[name])).toBe(true);
   try {
     // Use two independent real DeepSeek calls as references, plus the real
@@ -45,7 +45,7 @@ test('MODEL-005 MoA 预设增改删与两路真实参考模型、聚合器执行
     await expect(app.getByRole('combobox').first()).toHaveValue(name);
     await route(app, '/');
     await app.getByRole('button', { name: /^模型 / }).click();
-    await app.getByRole('combobox', { name: '搜索模型、平台或能力', exact: true }).fill(name);
+    await app.getByRole('combobox', { name: '搜索模型、服务商或能力', exact: true }).fill(name);
     await app.getByRole('option', { name: new RegExp(`切换到 .* 的 ${name}$`) }).click();
     await expect(app.getByRole('dialog', { name: '切换模型', exact: true })).toBeHidden();
     await expect(app.getByRole('button', { name: `模型 ${name}`, exact: true })).toBeVisible();
@@ -66,7 +66,7 @@ test('MODEL-005 MoA 预设增改删与两路真实参考模型、聚合器执行
     await testInfo.attach('moa-aggregator-session', { body: JSON.stringify(evidence, null, 2), contentType: 'application/json' });
     await go();
     await app.getByRole('combobox').first().selectOption(name);
-    await app.getByRole('button', { name: '删除此预设', exact: true }).click();
+    await app.getByRole('button', { name: '删除这个预设', exact: true }).click();
     await expect.poll(async () => Boolean((await api(app, '/api/model/moa')).presets[name])).toBe(false);
     await route(app, '/');
     await expect(app.getByRole('button', { name: `模型 ${baseline.model}`, exact: true })).toBeVisible();
@@ -89,7 +89,7 @@ test('MODEL-005 MoA 预设增改删与两路真实参考模型、聚合器执行
     await route(app, '/');
     await app.getByRole('button', { name: /^模型 / }).click();
     const picker = app.getByRole('dialog', { name: '切换模型', exact: true });
-    await picker.getByRole('combobox', { name: '搜索模型、平台或能力', exact: true }).fill(baseline.model);
+    await picker.getByRole('combobox', { name: '搜索模型、服务商或能力', exact: true }).fill(baseline.model);
     await picker.getByRole('option', { name: `切换到 DeepSeek 的 ${baseline.model}`, exact: true }).click();
     await expect(picker).toBeHidden();
     await expect(app.getByRole('button', { name: `模型 ${baseline.model}`, exact: true })).toBeVisible();
@@ -104,7 +104,7 @@ test('MODEL-005 MoA 预设增改删与两路真实参考模型、聚合器执行
     if (await setDefault.isEnabled()) await setDefault.click();
     if ((await api(app, '/api/model/moa')).presets[name]) {
       await app.getByRole('combobox').first().selectOption(name);
-      await app.getByRole('button', { name: '删除此预设', exact: true }).click();
+      await app.getByRole('button', { name: '删除这个预设', exact: true }).click();
       await expect.poll(async () => Boolean((await api(app, '/api/model/moa')).presets[name])).toBe(false);
     }
   }

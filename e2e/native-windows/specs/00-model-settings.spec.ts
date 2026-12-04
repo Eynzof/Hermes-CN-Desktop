@@ -1,7 +1,7 @@
 import { test, expect, route, deepseekKey, baseline } from '../fixtures';
 
 test('MODEL-001 保存 DeepSeek 凭证并通过官方连接探测', async ({ app }) => {
-  const browse = app.getByRole('button', { name: '先看看界面', exact: true });
+  const browse = app.getByRole('button', { name: '先随便看看', exact: true });
   if (await browse.isVisible()) await browse.click();
   await route(app, '/models');
   await app.getByRole('button', { name: /^DeepSeek(?: 当前| 已保存密钥)?$/ }).click();
@@ -16,7 +16,7 @@ test('MODEL-001 保存 DeepSeek 凭证并通过官方连接探测', async ({ app
   await expect(app.getByText(/✓ 连接成功 · 延迟/)).toBeVisible({ timeout: 60_000 });
   await route(app, '/');
   await route(app, '/models');
-  await expect(app.getByText('需要先完成模型初始化', { exact: true })).toHaveCount(0);
+  await expect(app.getByText('还没有可用的模型', { exact: true })).toHaveCount(0);
   await app.getByRole('button', { name: /^DeepSeek(?: 当前| 已保存密钥)?$/ }).click();
   await expect(app.getByRole('textbox', { name: 'Base URL', exact: true })).toHaveValue(baseline.baseUrl);
   await expect(app.getByRole('combobox', { name: '模型', exact: true })).toHaveValue(baseline.model);

@@ -77,11 +77,11 @@ export function AppTopBar() {
         type="button"
         className={s.search}
         onClick={openCommandPalette}
-        title="搜索命令 / 会话 / 文件"
+        title="搜索命令、对话或文件"
         data-no-drag
       >
         <Search size={12} />
-        <span>搜索命令 / 会话 / 文件…</span>
+        <span>搜索命令、对话或文件…</span>
         <span className={s.searchKbd}>⌘ K</span>
       </button>
 

@@ -88,7 +88,7 @@ export async function checkAppUpdate(): Promise<ParsedAppUpdateCheck> {
       updateAvailable: false,
       compatible: false,
       currentVersion: DESKTOP_VERSION,
-      error: "当前环境没有一键更新能力",
+      error: "当前环境不支持一键更新",
     };
   }
   try {
@@ -106,14 +106,14 @@ export async function checkAppUpdate(): Promise<ParsedAppUpdateCheck> {
 
 export async function installAppUpdate(): Promise<AppUpdateInstallResult> {
   if (!window.hermesDesktop?.appUpdateInstall) {
-    throw new Error("当前环境没有一键更新能力");
+    throw new Error("当前环境不支持一键更新");
   }
   return window.hermesDesktop.appUpdateInstall();
 }
 
 export async function downloadAppUpdate(): Promise<AppUpdateDownloadResult> {
   if (!window.hermesDesktop?.appUpdateDownload) {
-    throw new Error("当前环境没有预下载更新能力");
+    throw new Error("当前环境不支持预下载更新包");
   }
   return window.hermesDesktop.appUpdateDownload();
 }

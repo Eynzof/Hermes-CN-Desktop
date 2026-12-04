@@ -22,22 +22,22 @@ const QUICK_COMMANDS: CommandAction[] = [
   {
     label: "打开 Hermes",
     command: "hermes",
-    desc: "进入 Hermes 命令入口，直接按提示完成对话、配置和接入操作。",
+    desc: "启动 Hermes 命令行，按提示对话、修改配置或接入消息平台。",
   },
   {
-    label: "查看接入状态",
+    label: "查看消息网关状态",
     command: "hermes gateway status",
-    desc: "确认当前消息接入是否在线，以及正在使用哪个配置。",
+    desc: "确认消息网关是否在线，以及正在用哪个档案。",
   },
   {
     label: "检查 Hermes 配置",
     command: "hermes setup",
-    desc: "重新进入 Hermes 基础配置向导，补齐模型、密钥和本地目录。",
+    desc: "重新运行 Hermes 的配置向导，补齐模型、密钥和本地目录。",
   },
   {
     label: "查看可用命令",
     command: "hermes --help",
-    desc: "打开命令帮助，了解当前版本支持的操作。",
+    desc: "查看命令帮助，了解当前版本支持哪些操作。",
   },
 ];
 
@@ -70,7 +70,7 @@ export function ConsoleRoute() {
     if (status === "ready") return "已连接";
     if (status === "starting") return "正在打开终端…";
     if (status === "closed") return "终端已关闭";
-    if (status === "unsupported") return "请在桌面端使用";
+    if (status === "unsupported") return "终端只能在桌面端使用";
     return "终端不可用";
   }, [status]);
 
@@ -134,16 +134,16 @@ export function ConsoleRoute() {
         <section className={s.mainColumn}>
           <div className={s.summaryCard}>
             <div>
-              <div className={s.eyebrow}>本地命令环境</div>
-              <h2>直接操作 Hermes，不需要离开桌面端。</h2>
+              <div className={s.eyebrow}>命令行</div>
+              <h2>不用离开桌面端，直接用命令操作 Hermes。</h2>
               <p>
-                这里会使用桌面端已经准备好的 Hermes 运行环境。你输入的命令会真实执行，适合配置接入、排查状态，或按文档执行高级操作。
+                这里用的是桌面端自带的 Hermes。输入的命令会真的执行，适合接入消息平台、排查问题，或按文档做一些高级操作。
               </p>
             </div>
             <div className={s.summaryStats}>
               <div>
                 <span>Hermes 命令</span>
-                <strong>{session?.managedRuntime ? "已就绪" : "等待运行时"}</strong>
+                <strong>{session?.managedRuntime ? "已就绪" : "等待内核就绪"}</strong>
               </div>
               <div>
                 <span>工作目录</span>
@@ -204,12 +204,12 @@ export function ConsoleRoute() {
           </div>
 
           <div className={s.panel}>
-            <div className={s.panelTitle}>接入提示</div>
+            <div className={s.panelTitle}>使用提示</div>
             <p className={s.helpText}>
-              推荐先点击“打开 Hermes”。进入 Hermes 命令入口后，你可以按提示完成对话、配置和飞书、微信等消息入口接入。
+              建议先点“打开 Hermes”，进入命令行后按提示操作，就能对话、修改配置，或接入飞书、微信等消息平台。
             </p>
             <p className={s.helpText}>
-              这个终端默认使用当前档案的 <code>HERMES_HOME</code>，不会切到其它档案，也不会读浏览器里的临时状态。
+              这个终端使用当前档案的 <code>HERMES_HOME</code>，不会影响其他档案。
             </p>
           </div>
         </aside>

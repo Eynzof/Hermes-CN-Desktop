@@ -53,7 +53,7 @@ export function useAppUpdateCheck() {
     // absent, so this only fires on a stale/half-updated webview).
     mutationFn: () => {
       if (!hasAppUpdateBridge()) {
-        throw new Error("更新桥接不可用");
+        throw new Error("当前环境无法更新应用");
       }
       return window.hermesDesktop!.appUpdateCheck!();
     },
@@ -104,7 +104,7 @@ export function useAppUpdateInstall() {
 
   return useMutation<AppUpdateInstallResult>({
     mutationFn: () => {
-      if (!window.hermesDesktop?.appUpdateInstall) throw new Error("更新桥接不可用");
+      if (!window.hermesDesktop?.appUpdateInstall) throw new Error("当前环境无法更新应用");
       return window.hermesDesktop.appUpdateInstall();
     },
     onMutate: () => {

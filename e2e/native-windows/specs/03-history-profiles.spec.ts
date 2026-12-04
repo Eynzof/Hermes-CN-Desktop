@@ -12,7 +12,7 @@ test('HIST-001 历史搜索筛选、重命名、置顶、归档恢复及删除',
   await main.getByRole('tab', { name: /^已完成 / }).click();
   await expect(main.locator('[data-status]')).toHaveCount(1);
   const menu = async (name: string) => {
-    await main.getByRole('button', { name: '会话操作', exact: true }).click();
+    await main.getByRole('button', { name: '对话操作', exact: true }).click();
     await app.getByRole('menuitem', { name, exact: true }).click();
   };
   await menu('重命名');
@@ -22,7 +22,7 @@ test('HIST-001 历史搜索筛选、重命名、置顶、归档恢复及删除',
   await search.fill(marker);
   await expect(main.locator('[data-status]')).toHaveCount(1);
   await menu('置顶');
-  await main.getByRole('button', { name: '会话操作', exact: true }).click();
+  await main.getByRole('button', { name: '对话操作', exact: true }).click();
   await expect(app.getByRole('menuitem', { name: '取消置顶', exact: true })).toBeVisible();
   await app.getByRole('menuitem', { name: '取消置顶', exact: true }).click();
   await menu('归档');
@@ -32,7 +32,7 @@ test('HIST-001 历史搜索筛选、重命名、置顶、归档恢复及删除',
   // Desktop's Rust proxy owns archival separately from Core's state.db.
   await expect.poll(async () => (await api(app, '/api/sessions?limit=100&include_archived=true')).sessions.find((s: any) => s.id === id)?.archived).toBe(true);
   await menu('取消归档');
-  await main.getByRole('tab', { name: /^活跃中 / }).click();
+  await main.getByRole('tab', { name: /^未归档 / }).click();
   await expect(main.locator('[data-status]')).toHaveCount(1);
   await menu('删除');
   await app.getByRole('dialog').getByRole('button', { name: '取消', exact: true }).click();
@@ -53,7 +53,7 @@ test('PROF-001 创建克隆档案、编辑描述模型、重命名和删除', as
   await dialog.getByPlaceholder('例如 work / sandbox').fill(name);
   // Shipped Field labels are not associated with these two select controls.
   await dialog.getByRole('combobox').nth(0).selectOption('default');
-  await dialog.getByPlaceholder('一两句话说明这个档案的角色。').fill('原生测试克隆档案');
+  await dialog.getByPlaceholder('用一两句话说明这个档案是做什么的。').fill('原生测试克隆档案');
   await dialog.getByRole('button', { name: '创建', exact: true }).click();
   await expect(app.getByRole('button', { name: `${name} 的操作` })).toBeVisible();
   const menu = async (profile: string, action: string) => {

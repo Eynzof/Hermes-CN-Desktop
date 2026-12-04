@@ -37,7 +37,7 @@ export const categoryTranslations: Record<string, string> = {
   "social-media": "社交媒体",
   "software-development": "软件开发",
   testing: "测试",
-  other: "其它",
+  other: "其他",
 };
 
 export const skillTranslations: Record<string, SkillTranslation> = {
@@ -66,7 +66,7 @@ export const skillTranslations: Record<string, SkillTranslation> = {
   },
   codex: {
     displayName: "Codex 代写",
-    description: "委托 OpenAI Codex CLI 完成代码任务：功能、重构、PR review、批量修复。需要 codex CLI 和 git 仓库。",
+    description: "委托 OpenAI Codex CLI 完成代码任务：功能、重构、PR 审查、批量修复。需要 codex CLI 和 git 仓库。",
   },
   "hermes-agent": {
     displayName: "Hermes Agent 自身",
@@ -74,7 +74,7 @@ export const skillTranslations: Record<string, SkillTranslation> = {
   },
   opencode: {
     displayName: "OpenCode 代写",
-    description: "委托 OpenCode CLI 完成代码任务（功能开发、PR review）。",
+    description: "委托 OpenCode CLI 完成代码任务（功能开发、PR 审查）。",
   },
 
   // —— creative ——
@@ -202,7 +202,7 @@ export const skillTranslations: Record<string, SkillTranslation> = {
   },
   "github-code-review": {
     displayName: "GitHub Code Review",
-    description: "在 GitHub PR 上做代码 review 的标准流程与建议。",
+    description: "在 GitHub PR 上做代码审查 的标准流程与建议。",
   },
   "github-issues": {
     displayName: "GitHub Issue 管理",
@@ -210,7 +210,7 @@ export const skillTranslations: Record<string, SkillTranslation> = {
   },
   "github-pr-workflow": {
     displayName: "GitHub PR 流程",
-    description: "PR 工作流：创建、review、合并、cherry-pick。",
+    description: "PR 工作流：创建、审查、合并、cherry-pick。",
   },
   "github-repo-management": {
     displayName: "GitHub 仓库管理",

@@ -50,7 +50,7 @@ function badgeLabel(status: ReturnType<typeof badgeStatus>): string {
   switch (status) {
     case "connected": return "已连接";
     case "expired": return "已过期";
-    case "error": return "错误";
+    case "error": return "出错";
     default: return "未连接";
   }
 }
@@ -69,7 +69,7 @@ function flowLabel(flow: string | undefined): string {
     case "pkce": return "浏览器授权";
     case "device_code": return "设备码登录";
     case "loopback": return "浏览器回调";
-    case "external": return "外部管理";
+    case "external": return "由外部管理";
     default: return "";
   }
 }
@@ -89,9 +89,9 @@ export function OAuthProvidersSection({ onlyProvider, excludeProvider, reauthent
   const handleDisconnect = useCallback(
     async (provider: OAuthProvider) => {
       const confirmed = await confirm({
-        title: "断开 OAuth 登录",
-        body: `确定要断开 ${provider.name} 的 OAuth 登录吗？`,
-        confirmLabel: "断开",
+        title: "退出登录",
+        body: `确定退出 ${provider.name} 的登录吗？退出后需要重新登录才能使用它的模型。`,
+        confirmLabel: "退出登录",
         danger: true,
       });
       if (!confirmed) return;
@@ -107,7 +107,7 @@ export function OAuthProvidersSection({ onlyProvider, excludeProvider, reauthent
         <div className={s.oauthHeader}>
           <div>
             <div className={s.oauthTitle}>OAuth 登录</div>
-            <div className={s.oauthDesc}>OAuth 状态加载失败：{error instanceof Error ? error.message : String(error)}</div>
+            <div className={s.oauthDesc}>登录状态加载失败：{error instanceof Error ? error.message : String(error)}</div>
           </div>
           <ButtonGroup><Button variant="outline" onClick={() => void refetch()}>重试</Button></ButtonGroup>
         </div>
@@ -122,7 +122,7 @@ export function OAuthProvidersSection({ onlyProvider, excludeProvider, reauthent
         <div>
           <div className={s.oauthTitle}>OAuth 登录</div>
           <div className={s.oauthDesc}>
-            {connectedCount}/{providers.length} 个 OAuth 登录已连接
+            已登录 {connectedCount} 个，共 {providers.length} 个
           </div>
         </div>
         <ButtonGroup><Button variant="outline" onClick={() => void refetch()}>刷新</Button></ButtonGroup>
@@ -168,7 +168,7 @@ export function OAuthProvidersSection({ onlyProvider, excludeProvider, reauthent
                   disabled={disconnect.isPending}
                   onClick={() => handleDisconnect(provider)}
                 >
-                  断开
+                  退出登录
                 </Button>
               )}
               {provider.docs_url && (
@@ -262,7 +262,7 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
       }
     }).catch((err) => {
       if (disposed) return;
-      setErrorMsg(err instanceof Error ? err.message : "启动登录失败");
+      setErrorMsg(err instanceof Error ? err.message : "没能开始登录，请重试");
       setPhase("error");
     });
     return () => { disposed = true; };
@@ -277,7 +277,7 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
           clearInterval(timer);
           if (phase === "awaiting_user" || phase === "polling") {
             setPhase("error");
-            setErrorMsg("授权会话已过期，请重试");
+            setErrorMsg("授权已超时，请重新登录");
           }
           return 0;
         }
@@ -311,7 +311,7 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
         setTimeout(onClose, 1500);
       } else {
         setPhase("error");
-        setErrorMsg(res.message ?? "授权码验证失败");
+        setErrorMsg(res.message ?? "授权码不正确，请检查后重试");
       }
     } catch (err) {
       setPhase("error");
@@ -353,9 +353,9 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
         {phase === "awaiting_user" && startResult?.flow === "pkce" && (
           <>
             <ol className={s.steps}>
-              <li>浏览器已打开授权页面，请完成登录授权</li>
-              <li>授权完成后，复制页面上显示的授权码</li>
-              <li>将授权码粘贴到下方输入框</li>
+              <li>已在浏览器中打开授权页面，请完成登录</li>
+              <li>授权后，复制页面上显示的授权码</li>
+              <li>把授权码粘贴到下面的输入框</li>
             </ol>
             <Input
               className={s.codeInput}
@@ -383,14 +383,14 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
                 重新打开授权页
               </button>
             </div>
-            {countdown > 0 && <div className={s.countdown}>剩余时间: {formatCountdown(countdown)}</div>}
+            {countdown > 0 && <div className={s.countdown}>剩余时间：{formatCountdown(countdown)}</div>}
           </>
         )}
 
         {phase === "polling" && startResult?.flow === "device_code" && (
           <>
             <p style={{ fontSize: 13, color: "var(--h-text)", margin: "0 0 8px" }}>
-              请在打开的页面中输入以下验证码:
+              请在打开的页面中输入下面的验证码：
             </p>
             <div className={s.userCode}>{startResult.user_code}</div>
             <div className={s.modalActions}>
@@ -405,14 +405,14 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
               </button>
             </div>
             <div className={s.statusMessage} data-type="pending">等待授权中…</div>
-            {countdown > 0 && <div className={s.countdown}>剩余时间: {formatCountdown(countdown)}</div>}
+            {countdown > 0 && <div className={s.countdown}>剩余时间：{formatCountdown(countdown)}</div>}
           </>
         )}
 
         {phase === "polling" && startResult?.flow === "loopback" && (
           <>
             <p style={{ fontSize: 13, color: "var(--h-text)", margin: "0 0 8px" }}>
-              浏览器已打开授权页；授权完成后会自动回到本机回调地址，无需复制验证码。
+              已在浏览器中打开授权页面，授权后会自动完成登录，不用复制验证码。
             </p>
             <div className={s.modalActions}>
               <button
@@ -422,13 +422,13 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
                 重新打开授权页
               </button>
             </div>
-            <div className={s.statusMessage} data-type="pending">等待浏览器回调中…</div>
-            {countdown > 0 && <div className={s.countdown}>剩余时间: {formatCountdown(countdown)}</div>}
+            <div className={s.statusMessage} data-type="pending">等待浏览器完成授权…</div>
+            {countdown > 0 && <div className={s.countdown}>剩余时间：{formatCountdown(countdown)}</div>}
           </>
         )}
 
         {phase === "approved" && (
-          <div className={s.statusMessage} data-type="success">已成功连接，正在关闭…</div>
+          <div className={s.statusMessage} data-type="success">登录成功，正在关闭…</div>
         )}
 
         {phase === "error" && (

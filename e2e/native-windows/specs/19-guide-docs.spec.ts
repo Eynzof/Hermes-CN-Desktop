@@ -19,7 +19,7 @@ test('WANDER-007 API 三个章节、表格和全部代码示例复制', async ({
 
 test('SHELL-002 重新打开引导、已有连接分支返回与开箱即用完成', async ({ app }) => {
   await route(app, '/connection');
-  await app.getByRole('button', { name: '重新运行使用引导', exact: true }).click();
+  await app.getByRole('button', { name: '重新打开新手引导', exact: true }).click();
   await expect(app.getByRole('heading', { name: '你想怎么开始使用 Hermes？', exact: true })).toBeVisible();
   await app.getByRole('button', { name: /连接已有 Hermes 仅当/ }).click();
   await expect(app.getByRole('heading', { name: '连接你已有的 Hermes', exact: true })).toBeVisible();

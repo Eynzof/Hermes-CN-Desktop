@@ -40,14 +40,14 @@ it("显示零字节并区分未报告的文件", async () => {
   fetchSummary.mockResolvedValue({ active: "", builtin_files: { memory: 0 } });
   openRemote();
   expect(await screen.findByText("0 字节")).toBeTruthy();
-  expect(screen.getByText("远端未报告")).toBeTruthy();
+  expect(screen.getByText("未知")).toBeTruthy();
   expect(screen.getByText("内置记忆")).toBeTruthy();
 });
 
 it("区分缺少接口的旧内核与普通连接错误", async () => {
   fetchSummary.mockRejectedValue(new Error("HTTP 404: Not Found"));
   openRemote();
-  expect(await screen.findByText("此远端内核不支持记忆摘要。")).toBeTruthy();
+  expect(await screen.findByText("这个远程 Hermes 不支持查看记忆摘要。")).toBeTruthy();
   expect(fetchSummary).toHaveBeenCalledTimes(1);
 });
 

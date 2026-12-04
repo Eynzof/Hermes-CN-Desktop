@@ -13,7 +13,7 @@ test('BACKUP-001 原生备份导出、取消、恢复到独立档案并核对数
   expect(conversation.evidence.session.tool_call_count).toBe(0);
   await route(app, '/memory');
   await app.getByRole('button', { name: '添加记忆', exact: true }).click();
-  await app.getByPlaceholder('例如：用户偏好使用 TypeScript，修改前先跑 typecheck。').fill(marker);
+  await app.getByPlaceholder('例如：我习惯用 TypeScript，改代码前先跑一遍类型检查。').fill(marker);
   await app.getByRole('button', { name: '保存', exact: true }).click();
   await expect(app.locator('article').filter({ hasText: marker })).toBeVisible();
   await route(app, '/backup');
@@ -36,10 +36,10 @@ test('BACKUP-001 原生备份导出、取消、恢复到独立档案并核对数
   await card.getByRole('button', { name: '是', exact: true }).click();
   await expect(card).toHaveCount(0);
   await route(app, '/backup');
-  await app.getByRole('button', { name: '导入备份压缩包', exact: true }).click();
+  await app.getByRole('button', { name: '导入备份', exact: true }).click();
   await nativeDialog('选择 Hermes 备份压缩包');
   await expect(app.getByText('已取消导入。', { exact: true })).toBeVisible();
-  await app.getByRole('button', { name: '导入备份压缩包', exact: true }).click();
+  await app.getByRole('button', { name: '导入备份', exact: true }).click();
   await nativeDialog('选择 Hermes 备份压缩包', archive, '%o');
   await expect(app.getByText(/已恢复到新 profile/)).toBeVisible({ timeout: 90_000 });
   const active = await api(app, '/api/profiles/active');
@@ -56,7 +56,7 @@ test('BACKUP-001 原生备份导出、取消、恢复到独立档案并核对数
   await route(app, '/profiles');
   // Exercise the first-use dialog if restoring the profile exposed it. Its
   // appearance is recorded by the model assertions above, not silently fixed.
-  const browse = app.getByRole('button', { name: '先看看界面', exact: true });
+  const browse = app.getByRole('button', { name: '先随便看看', exact: true });
   const switchDefault = app.getByRole('button', { name: '切换到 default 档案', exact: true });
   await expect(browse.or(switchDefault).first()).toBeVisible();
   if (await browse.isVisible()) await browse.click();
@@ -75,7 +75,7 @@ test('BACKUP-001 原生备份导出、取消、恢复到独立档案并核对数
   // Restoring the same archive must reuse the deleted name and clear the
   // durable deletion marker; otherwise Core rejects the newly restored home.
   await route(app, '/backup');
-  await app.getByRole('button', { name: '导入备份压缩包', exact: true }).click();
+  await app.getByRole('button', { name: '导入备份', exact: true }).click();
   await nativeDialog('选择 Hermes 备份压缩包', archive, '%o');
   await expect(app.getByText(/已恢复到新 profile/)).toBeVisible({ timeout: 90_000 });
   expect((await api(app, '/api/profiles/active')).current).toBe(restored);

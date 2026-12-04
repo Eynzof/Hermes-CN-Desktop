@@ -31,7 +31,7 @@ test('CODE-001 编程 Agent 实际检测、技能开关、Claude Code 委派与�
   const card = app.locator('[data-coding-agent-card]').filter({ has: app.getByRole('heading', { name: 'Claude Code', exact: true }) });
   await expect(card).toContainText(claude.version);
   await expect(card).toContainText(claude.path);
-  await app.getByRole('button', { name: '复制诊断 JSON', exact: true }).click();
+  await app.getByRole('button', { name: '复制诊断信息', exact: true }).click();
   expect(JSON.parse((await native({ action: 'clipboard' })).text).codingAgents.agents).toEqual(check.agents);
   const skill = card.getByRole('group', { name: 'Claude Code 委派技能', exact: true });
   const wasEnabled = await skill.getAttribute('data-state') === 'enabled';
@@ -61,7 +61,7 @@ test('CODE-001 编程 Agent 实际检测、技能开关、Claude Code 委派与�
     expect((await native({ action: 'clipboard' })).text).toBe(cliResult.session_id);
     await testInfo.attach('real-coding-agent-evidence', { body: JSON.stringify({ detected: check, generatedCode: readFileSync(code, 'utf8'), codeResults: JSON.parse(output), cliEvents: events, hermes: result.evidence }, null, 2).replaceAll(deepseekKey(), '[REDACTED_SECRET]'), contentType: 'application/json' });
   } finally {
-    const stop = app.getByRole('button', { name: '中止响应', exact: true });
+    const stop = app.getByRole('button', { name: '停止回复', exact: true });
     if (await stop.isVisible()) { await stop.click(); await expect(stop).toBeHidden({ timeout: 30_000 }); }
     await route(app, '/coding-agents');
     await expect(skill).toBeVisible();

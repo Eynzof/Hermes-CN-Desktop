@@ -38,7 +38,7 @@ it("explains how to repair an unreachable external backend", () => {
 it("explains how to repair external backend authentication", () => {
   const html = renderRecovery("external-backend-auth-required");
 
-  expect(html).toContain("外部 Hermes 需要重新认证");
-  expect(html).toContain("凭证需要修复");
-  expect(html).toContain("修复认证");
+  expect(html).toContain("外部 Hermes 需要重新登录");
+  expect(html).toContain("需要重新登录");
+  expect(html).toContain("重新登录");
 });

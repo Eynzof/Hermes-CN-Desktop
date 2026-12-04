@@ -42,11 +42,11 @@ type ConnectionMessage = {
 const PROBE_DEBOUNCE_MS = 500;
 const DEFAULT_LOCAL_URL = "http://127.0.0.1:9119";
 const LOCAL_DASHBOARD_RECOVERY_HINT =
-  "如果确认本机已安装 Hermes，请先运行 hermes dashboard 启动后端，确认 http://127.0.0.1:9119/ 能在浏览器打开，再试一次。";
+  "如果本机已经装了 Hermes，请先运行 hermes dashboard 启动它，确认浏览器能打开 http://127.0.0.1:9119/ 后再试一次。";
 
 function modeLabel(mode: ConnectionMode | undefined): string {
-  if (mode === "remote") return "外部 Hermes · 远端服务器";
-  if (mode === "local") return "外部 Hermes · 本机其他实例";
+  if (mode === "remote") return "外部 Hermes · 远程服务器";
+  if (mode === "local") return "外部 Hermes · 本机";
   return "内置内核";
 }
 
@@ -95,7 +95,7 @@ function testResultSummary(result: TestConnectionResult): ConnectionMessage {
   }
   const detail = result.error ?? "连接失败";
   const parts = [
-    `接口 ${result.httpOk ? "✓" : `✗${result.httpStatus ? ` (${result.httpStatus})` : ""}`}`,
+    `HTTP 接口 ${result.httpOk ? "✓" : `✗${result.httpStatus ? ` (${result.httpStatus})` : ""}`}`,
     `实时连接 ${result.wsOk ? "✓" : "✗"}`,
   ];
   return { tone: "error", text: `${detail}　[${parts.join("，")}]` };
@@ -270,7 +270,7 @@ export function ConnectionSection({
       await desktop.connectionOauthLogout(trimmedRemoteUrl);
     } catch {}
     setIdentity(null);
-    setMessage({ tone: "ok", text: "已注销" });
+    setMessage({ tone: "ok", text: "已退出登录" });
   };
 
   const remoteReady = gated
@@ -297,7 +297,7 @@ export function ConnectionSection({
       if (mode === "local" && result.needsOauthLogin) {
         setMessage({
           tone: "error",
-          text: "这个本地内核需要登录。0.9.x 请用「远端服务器 Hermes」连接同一地址。1.0 起可在本机模式直接登录。",
+          text: "这个 Hermes 需要登录。当前版本请改用“远程服务器上的 Hermes”连接同一地址，1.0 起可以在本机模式下直接登录。",
           remoteLoginUrl: trimmedLocalUrl,
         });
       } else {
@@ -314,7 +314,7 @@ export function ConnectionSection({
     if (!canSubmit) {
       setMessage({
         tone: "error",
-        text: mode === "remote" ? "请先填写远程地址和会话令牌" : "请先填写本地连接地址",
+        text: mode === "remote" ? "请先填写远程地址和访问令牌" : "请先填写本机连接地址",
       });
       return;
     }
@@ -360,7 +360,7 @@ export function ConnectionSection({
     setBrowserMessage(null);
     try {
       await desktop.openBrowserCompanion();
-      setBrowserMessage({ tone: "ok", text: "已在系统浏览器中打开社区桌面版" });
+      setBrowserMessage({ tone: "ok", text: "已在浏览器中打开社区桌面版" });
     } catch (error) {
       setBrowserMessage({
         tone: "error",
@@ -379,9 +379,9 @@ export function ConnectionSection({
           <SettingsHero
             ok
             icon={<Globe2 size={24} />}
-            eyebrow="浏览器伴生模式"
+            eyebrow="浏览器模式"
             title="已通过社区桌面版连接"
-            description="当前浏览器的 REST 与实时网关通信均由桌面端安全转发；连接目标由桌面端统一管理。需要切换内核时，请回到桌面端的连接页面操作。"
+            description="浏览器里的所有请求都经由桌面端安全转发，连接哪个 Hermes 也由桌面端决定。如需切换，请回到桌面端的“连接”页面操作。"
             badge={<span className={s.statusBadge} data-on="true">已连接</span>}
           />
         </div>
@@ -390,27 +390,27 @@ export function ConnectionSection({
     return (
       <div>
         {showHeading && <h2 className={s.heading}>连接</h2>}
-        <div className={s.rowSub}>连接配置仅在桌面端可用。</div>
+        <div className={s.rowSub}>连接设置只能在桌面端修改。</div>
       </div>
     );
   }
 
   const tokenPlaceholder = config?.remoteTokenSet
-    ? `已保存（${config.remoteTokenPreview ?? "set"}），留空保持不变`
-    : "粘贴远程后端的会话令牌";
+    ? `已保存（${config.remoteTokenPreview ?? "已设置"}），留空则不变`
+    : "粘贴远程 Hermes 的访问令牌";
   const connectionLoaded = Boolean(config) && !loadError;
   const connectionTitle = !connectionLoaded
-    ? "正在读取连接状态"
+    ? "正在读取连接状态…"
     : envOverride
-      ? "连接由环境变量覆盖"
+      ? "连接方式由环境变量指定"
       : effectiveMode === "managed"
         ? "正在使用内置内核"
-        : `当前连接目标：${modeLabel(effectiveMode)}`;
+        : `当前连接：${modeLabel(effectiveMode)}`;
   const connectionDescription = envOverride
-    ? `当前会话由环境变量强制连接到远程端（${config?.remoteUrl ?? "远程地址"}），需取消环境变量后才能在此修改。`
+    ? `环境变量指定了连接远程 Hermes（${config?.remoteUrl ?? "远程地址"}），要先取消这些环境变量，才能在这里修改。`
     : effectiveMode === "managed"
-      ? "软件分为两种顶层使用模式：使用桌面端内置内核，或连接本机其他 / 远端服务器上的外部 Hermes。"
-      : "这里显示的是当前连接目标，不代表目标一定可用；请以上方的外部 Hermes Agent 实时检测结果为准。";
+      ? "可以使用桌面端自带的内置内核，也可以连接本机或远程服务器上已有的 Hermes。"
+      : "这里只显示连接的是哪个 Hermes，能否连通请看上方的实时检测结果。";
   const connectionBadge = !connectionLoaded ? "读取中" : envOverride ? "环境变量" : modeLabel(effectiveMode);
 
   return (
@@ -433,7 +433,7 @@ export function ConnectionSection({
           <div className={s.connBrowserCompanionCopy}>
             <div className={s.connBrowserCompanionTitle}>在浏览器中使用社区桌面版</div>
             <div className={s.rowSub}>
-              由当前桌面端安全转发内核连接，无需在浏览器里复制会话令牌。
+              由桌面端安全转发请求，不需要在浏览器里填写令牌。
             </div>
           </div>
           <Button
@@ -460,10 +460,10 @@ export function ConnectionSection({
         <div className={s.connEnvWarn}>
           <AlertTriangle size={16} aria-hidden="true" />
           <div>
-            <div style={{ fontWeight: 600 }}>当前会话由环境变量强制为远程模式（{config?.remoteUrl}）。</div>
+            <div style={{ fontWeight: 600 }}>环境变量指定了连接远程 Hermes（{config?.remoteUrl}）。</div>
             <div style={{ marginTop: 4 }}>
               取消设置 <code>HERMES_DESKTOP_REMOTE_URL</code> 和 <code>HERMES_DESKTOP_REMOTE_TOKEN</code>{" "}
-              后才能在此修改连接。
+              后，才能在这里修改连接。
             </div>
           </div>
         </div>
@@ -476,7 +476,7 @@ export function ConnectionSection({
             current={effectiveMode === "managed"}
             icon={HardDrive}
             title="内置内核"
-            description="由桌面端安装、启动和维护，数据与系统中的其他 Hermes 隔离。"
+            description="由桌面端自动安装、启动和更新，数据与系统里的其他 Hermes 互不影响。"
             disabled={disabled}
             onSelect={() => setMode("managed")}
           />
@@ -485,7 +485,7 @@ export function ConnectionSection({
             current={effectiveMode !== "managed"}
             icon={Globe2}
             title="外部 Hermes"
-            description="连接本机另一个 Hermes，或连接远端服务器上的 Hermes。"
+            description="连接本机上的另一个 Hermes，或远程服务器上的 Hermes。"
             disabled={disabled}
             onSelect={() => setMode(externalKind)}
           />
@@ -499,7 +499,7 @@ export function ConnectionSection({
             current={effectiveMode === "local"}
             icon={Cable}
             title="本机其他 Hermes"
-            description="接入本机已经运行的 Hermes Dashboard，默认使用 127.0.0.1:9119。"
+            description="连接本机已经在运行的 Hermes，默认地址 127.0.0.1:9119。"
             disabled={disabled}
             onSelect={() => { setExternalKind("local"); setMode("local"); }}
           />
@@ -507,8 +507,8 @@ export function ConnectionSection({
             active={mode === "remote"}
             current={effectiveMode === "remote"}
             icon={Globe2}
-            title="远端服务器 Hermes"
-            description="通过地址和 Token / OAuth 连接另一台机器上的 Hermes。"
+            title="远程服务器上的 Hermes"
+            description="用地址加令牌或 OAuth 登录，连接另一台机器上的 Hermes。"
             disabled={disabled}
             onSelect={() => { setExternalKind("remote"); setMode("remote"); }}
           />
@@ -520,10 +520,10 @@ export function ConnectionSection({
       {mode === "local" && (
         <div className={s.row}>
           <div className={s.rowLeft}>
-            <div className={s.rowLabel}>本地连接地址</div>
+            <div className={s.rowLabel}>本机连接地址</div>
             <div className={s.rowSub}>
-              仅允许 localhost / 127.0.0.1 / ::1。连接时会自动获取登录所需的会话令牌，无需手动粘贴。
-              如果确认本机已安装 Hermes，请先运行 <code>hermes dashboard</code> 启动后端，确认 <code>http://127.0.0.1:9119/</code> 能在浏览器打开，再试一次。
+              只能填 localhost、127.0.0.1 或 ::1。连接时会自动获取令牌，不用手动粘贴。
+              如果本机已经装了 Hermes，请先运行 <code>hermes dashboard</code> 启动它，确认浏览器能打开 <code>http://127.0.0.1:9119/</code> 后再试一次。
             </div>
           </div>
           <div className={s.rowRight}>
@@ -546,7 +546,7 @@ export function ConnectionSection({
             <div className={s.rowLeft}>
               <div className={s.rowLabel}>远程地址</div>
               <div className={s.rowSub}>
-                远程 Hermes 后端的地址，支持路径前缀（如 https://gateway.example.com/hermes）。
+                远程 Hermes 的地址，可以带路径前缀，如 https://gateway.example.com/hermes。
               </div>
               {probeStatus !== "idle" && (
                 <div
@@ -558,9 +558,9 @@ export function ConnectionSection({
                   {probeStatus === "reachable" && <CheckCircle2 size={12} />}
                   {(probeStatus === "unreachable" || probeStatus === "authRequired") && <XCircle size={12} />}
                   {probeStatus === "probing" && "正在检测连接方式…"}
-                  {probeStatus === "reachable" && "后端可达"}
-                  {probeStatus === "unreachable" && "暂时无法连接，检查地址与网络后会自动重试"}
-                  {probeStatus === "authRequired" && "该后端启用了登录门，请在下方登录后再连接"}
+                  {probeStatus === "reachable" && "可以连通"}
+                  {probeStatus === "unreachable" && "暂时连不上，请检查地址和网络，稍后会自动重试"}
+                  {probeStatus === "authRequired" && "这个 Hermes 需要登录，请先在下方登录再连接"}
                 </div>
               )}
             </div>
@@ -580,9 +580,9 @@ export function ConnectionSection({
           {!gated && (
             <div className={s.row}>
               <div className={s.rowLeft}>
-                <div className={s.rowLabel}>会话令牌</div>
+                <div className={s.rowLabel}>访问令牌</div>
                 <div className={s.rowSub}>
-                  连接远程后端时使用的会话令牌，仅保存在本机，留空保持不变。
+                  连接远程 Hermes 用的令牌，只保存在本机，留空则不变。
                 </div>
               </div>
               <div className={s.rowRight}>
@@ -607,13 +607,13 @@ export function ConnectionSection({
                 <div className={s.rowSub}>
                   {identityLabel
                     ? `已登录：${identityLabel}`
-                    : "该网关需要登录后才能连接。选择下方登录方式完成登录。"}
+                    : "需要先登录才能连接，请选择下面的一种方式登录。"}
                 </div>
               </div>
               <div className={s.rowRight} style={{ display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-end" }}>
                 {identityLabel ? (
                   <Button type="button" variant="outline" onClick={() => void handleLogout()} disabled={disabled}>
-                    注销
+                    退出登录
                   </Button>
                 ) : (
                   <>
@@ -668,7 +668,7 @@ export function ConnectionSection({
                         </div>
                       ))}
                     {authProviders.length === 0 && (
-                      <div className={s.rowSub}>网关未注册任何登录方式，请检查网关配置。</div>
+                      <div className={s.rowSub}>这个 Hermes 没有提供任何登录方式，请检查它的配置。</div>
                     )}
                   </>
                 )}
@@ -700,7 +700,7 @@ export function ConnectionSection({
               variant="ghost"
               onClick={() => { window.location.hash = "#/guide"; }}
             >
-              重新运行使用引导
+              重新打开新手引导
             </Button>
             <Button
               type="button"
@@ -709,7 +709,7 @@ export function ConnectionSection({
               disabled={disabled || !canSubmit}
               aria-busy={saving}
             >
-              仅保存（下次启动生效）
+              只保存（下次启动生效）
             </Button>
           </>
         )}
@@ -724,10 +724,10 @@ export function ConnectionSection({
           {externalOnly
             ? "连接并进入桌面端"
             : mode === "remote"
-              ? "保存并连接远程"
+              ? "保存并连接远程 Hermes"
               : mode === "local"
-                ? "保存并连接本地"
-                : "保存并切回本机内核"}
+                ? "保存并连接本机 Hermes"
+                : "保存并切回内置内核"}
         </Button>
       </div>
 
@@ -747,7 +747,7 @@ export function ConnectionSection({
                 setMessage(null);
               }}
             >
-              改用远程服务器模式
+              改用远程服务器连接
             </Button>
           )}
         </Alert>

@@ -38,7 +38,7 @@ test("paste an image → it attaches → the model reads it", async ({ page }) =
   await expect(page).toHaveURL(/\/tasks\/.+/, { timeout: 20_000 });
   const lastUser = page.getByRole("log").locator('[data-role="user"]').last();
   await expect(lastUser.getByRole("img", { name: "shot.png" })).toBeVisible({ timeout: 10_000 });
-  await expect(lastUser).not.toContainText("图片暂不能直接预览");
+  await expect(lastUser).not.toContainText("这张图片无法直接预览");
 
   const lastAssistant = page.getByRole("log").locator('[data-role="assistant"]').last();
   await expect(lastAssistant).toContainText("我看到一张图片", { timeout: 30_000 });
@@ -94,5 +94,5 @@ test("assistant Markdown image with a local path is previewable", async ({ page 
   const lastAssistant = page.getByRole("log").locator('[data-role="assistant"]').last();
   await expect(lastAssistant).toContainText("模型生成图片", { timeout: 30_000 });
   await expect(lastAssistant.getByRole("img", { name: "生成图" })).toBeVisible({ timeout: 10_000 });
-  await expect(lastAssistant).not.toContainText("图片暂不能直接预览");
+  await expect(lastAssistant).not.toContainText("这张图片无法直接预览");
 });

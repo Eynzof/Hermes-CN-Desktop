@@ -21,14 +21,14 @@ describe("CollisionLine", () => {
       <CollisionLine collision={{ deleted: 0, merged: 0, stored_new: true, reason: "" }} />,
     );
 
-    expect(screen.getByText(/collision: none/)).toBeTruthy();
-    expect(screen.getByText(/已直接存储/)).toBeTruthy();
+    expect(screen.getByText(/无冲突/)).toBeTruthy();
+    expect(screen.getByText(/已直接保存/)).toBeTruthy();
   });
 
   it("shows the affected count and merge/delete breakdown", () => {
     render(<CollisionLine collision={conflict} />);
 
-    expect(screen.getByText("与 3 条既有记忆冲突")).toBeTruthy();
+    expect(screen.getByText("与 3 条已有记忆冲突")).toBeTruthy();
     expect(screen.getByText(/合并 2 条，删除 1 条/)).toBeTruthy();
     expect(screen.getByText(/similar content/)).toBeTruthy();
   });
@@ -36,7 +36,7 @@ describe("CollisionLine", () => {
   it("flags when the memory was NOT stored (fail-closed)", () => {
     render(<CollisionLine collision={{ ...conflict, stored_new: false }} />);
 
-    expect(screen.getByText("未存储")).toBeTruthy();
+    expect(screen.getByText("未保存")).toBeTruthy();
   });
 
   it("renders the snippet list when provided", () => {

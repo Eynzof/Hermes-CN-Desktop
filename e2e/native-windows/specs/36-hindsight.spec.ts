@@ -26,7 +26,7 @@ test('HS-001 连接真实 Hindsight、设为当前、工具写入和跨会话检
     await app.getByRole('checkbox', { name: /^auto retain / }).uncheck();
     await app.getByRole('textbox', { name: /^recall types / }).fill('world,experience,observation');
     await app.getByRole('button', { name: '保存并检测', exact: true }).click();
-    await expect(app.getByText('已保存并完成状态检测；确认在线后可设为当前。', { exact: true })).toBeVisible();
+    await expect(app.getByText('已保存并检测完毕，确认能连上后就可以设为当前使用。', { exact: true })).toBeVisible();
     await expect(app.getByRole('button', { name: '设为当前', exact: true })).toBeEnabled({ timeout: 60_000 });
     const configured = await api(app, '/api/memory/providers/hindsight/status');
     expect(configured.healthy).toBe(true);

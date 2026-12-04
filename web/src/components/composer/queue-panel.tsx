@@ -54,7 +54,7 @@ export function QueuePanel({ entries, busy, editingId, onSendNow, onEdit, onDele
                   className={s.action}
                   onClick={() => onEdit(entry)}
                   title="编辑"
-                  aria-label="编辑此排队消息"
+                  aria-label="编辑这条排队消息"
                 >
                   <Pencil aria-hidden="true" />
                 </button>
@@ -63,8 +63,8 @@ export function QueuePanel({ entries, busy, editingId, onSendNow, onEdit, onDele
                   className={s.action}
                   onClick={() => onSendNow(entry.id)}
                   disabled={busy}
-                  title={busy ? "请等待当前回合结束" : "立即发送"}
-                  aria-label="立即发送此排队消息"
+                  title={busy ? "请等这次回复结束" : "立即发送"}
+                  aria-label="立即发送这条排队消息"
                 >
                   <SendHorizontal aria-hidden="true" />
                 </button>
@@ -74,7 +74,7 @@ export function QueuePanel({ entries, busy, editingId, onSendNow, onEdit, onDele
                   data-danger="true"
                   onClick={() => onDelete(entry.id)}
                   title="删除"
-                  aria-label="删除此排队消息"
+                  aria-label="删除这条排队消息"
                 >
                   <Trash2 aria-hidden="true" />
                 </button>

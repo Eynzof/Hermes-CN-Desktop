@@ -102,7 +102,7 @@ describe("GooseComposer workspace picker", () => {
   it("shows an existing session's directory without an editable default or clear button", () => {
     const html = renderComposer(<GooseComposer sessionWorkspacePath="/actual/project-A" />);
     expect(html).toContain("/actual/project-A");
-    expect(html).not.toContain("不指定默认工作区");
+    expect(html).not.toContain("不使用默认工作区");
     expect(html).not.toContain("选择工作区");
   });
 
@@ -124,21 +124,21 @@ describe("GooseComposer workspace picker", () => {
     );
 
     expect(html).toContain("Project");
-    expect(html).toContain("不指定默认工作区：/Users/enzo/Project");
+    expect(html).toContain("不使用默认工作区：/Users/enzo/Project");
   });
 
   it("does not render the clear workspace action without a selected workspace", () => {
     const html = renderComposer(<GooseComposer />);
 
-    expect(html).not.toContain("不指定默认工作区：");
+    expect(html).not.toContain("不使用默认工作区：");
   });
 });
 
 describe("GooseComposer busy submissions", () => {
   it("keeps Stop available alongside Queue on a normal busy turn", () => {
     const html = renderComposer(<GooseComposer loading busySubmitMode="queue" onStop={() => {}} initial="下一步" />);
-    expect(html).toContain('aria-label="中止响应"');
-    expect(html).toMatch(/data-ready="true"[^>]*aria-label="加入发送队列"/);
+    expect(html).toContain('aria-label="停止回复"');
+    expect(html).toMatch(/data-ready="true"[^>]*aria-label="排队发送"/);
   });
 
   it("keeps the send action for a pending clarification and an immediate command", () => {
@@ -147,15 +147,15 @@ describe("GooseComposer busy submissions", () => {
       <GooseComposer loading busySubmitMode="queue" onStop={() => {}} initial="/compress" />,
     ]) {
       const html = renderComposer(composer);
-      expect(html).toContain('aria-label="中止响应"');
+      expect(html).toContain('aria-label="停止回复"');
       expect(html).toMatch(/data-ready="true"[^>]*aria-label="发送消息"/);
     }
   });
 
   it("keeps an unsupported command in the composer and explains when it can be sent", () => {
     const html = renderComposer(<GooseComposer loading busySubmitMode="queue" initial="/skill example" />);
-    expect(html).toMatch(/disabled=""[^>]*aria-label="加入发送队列"/);
-    expect(html).toContain("请在当前回复结束后发送此指令");
+    expect(html).toMatch(/disabled=""[^>]*aria-label="排队发送"/);
+    expect(html).toContain("请等这次回复结束后再发送这个指令");
     expect(html).toContain("/skill example");
   });
 });

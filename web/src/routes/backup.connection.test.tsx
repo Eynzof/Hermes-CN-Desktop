@@ -35,7 +35,7 @@ it.each(["success", "recovered", "failed", "mismatch"])("保留原生恢复结�
   render(<Provider store={store}><QueryClientProvider client={new QueryClient()}>
     <MemoryRouter><BackupRoute /></MemoryRouter>
   </QueryClientProvider></Provider>);
-  fireEvent.click(screen.getByRole("button", { name: "导入备份压缩包" }));
+  fireEvent.click(screen.getByRole("button", { name: "导入备份" }));
   if (outcome === "failed") {
     await screen.findByText(nativeError);
     expect(verifyBackendVersion).not.toHaveBeenCalled();
@@ -48,8 +48,8 @@ it.each(["success", "recovered", "failed", "mismatch"])("保留原生恢复结�
     expect(screen.queryByText(/刷新内核连接失败/)).toBeNull();
     return;
   }
-  await screen.findByText("刷新内核连接失败：连接中断");
-  expect(screen.getByText(ok ? "已恢复到新档案 saved。" : "备份已保存为档案 saved。新档案未能启动，已恢复原档案。")).toBeTruthy();
+  await screen.findByText("重新连接内核失败：连接中断");
+  expect(screen.getByText(ok ? "已恢复到新档案 saved。" : "备份已导入为档案 saved，但新档案没能启动，已切回原来的档案。")).toBeTruthy();
   if (!ok) expect(screen.getByText(nativeError)).toBeTruthy();
   expect(store.get(activeProfileAtom)).toBe(ok ? "saved" : "previous");
   expect(screen.queryByText("导入备份失败")).toBeNull();

@@ -65,8 +65,8 @@ test.describe("语音设置页 vs 后端 schema", () => {
     await page.goto("/voice");
 
     // Page shell + settings cards rendered from real backend data.
-    await expect(page.getByRole("heading", { name: "语音模型配置" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "语音识别 STT" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "语音设置" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "语音识别（STT）" })).toBeVisible();
 
     // OpenAI Whisper is the configured provider and must show its model field.
     const openaiCard = page.locator("button", { hasText: "OpenAI Whisper" });
@@ -84,7 +84,7 @@ test.describe("语音设置页 vs 后端 schema", () => {
   test("语音设置页显示当前配置的 gpt-transcribe 而不是空白", async ({ page }) => {
     await page.goto("/voice");
 
-    await expect(page.getByRole("heading", { name: "语音模型配置" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "语音设置" })).toBeVisible();
 
     const modelSelect = page.locator('select[id="voice-field-stt.openai.model"]');
     await expect(modelSelect).toBeVisible();

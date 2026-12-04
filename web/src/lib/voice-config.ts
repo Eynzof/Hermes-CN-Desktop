@@ -34,21 +34,21 @@ const STT_PROVIDER_META: Record<string, VoiceProviderMeta> = {
   local: {
     id: "local",
     label: "本地识别",
-    description: "优先使用 faster-whisper 或本地 whisper CLI，不需要云端 API Key。",
+    description: "优先使用 faster-whisper 或本机的 whisper 命令行，不需要 API Key。",
     local: true,
     configKeys: ["stt.local.model", "stt.local.language"],
   },
   groq: {
     id: "groq",
     label: "Groq Whisper",
-    description: "云端 Whisper，速度快，有免费额度，需要 GROQ_API_KEY。",
+    description: "云端 Whisper，速度快，有免费额度。需要 GROQ_API_KEY。",
     envKey: "GROQ_API_KEY",
     configKeys: ["stt.groq.model"],
   },
   openai: {
     id: "openai",
     label: "OpenAI Whisper",
-    description: "OpenAI 语音转文字，优先读取 VOICE_TOOLS_OPENAI_KEY。",
+    description: "OpenAI 语音转文字，优先使用 VOICE_TOOLS_OPENAI_KEY。",
     envKey: "VOICE_TOOLS_OPENAI_KEY",
     configKeys: ["stt.openai.model"],
   },
@@ -77,15 +77,15 @@ const TTS_PROVIDER_META: Record<string, VoiceProviderMeta> = {
   edge: {
     id: "edge",
     label: "Edge TTS",
-    description: "Microsoft Edge 神经网络语音，免费，不需要 API Key，但需要 edge-tts 依赖。",
-    notice: "备注：Edge TTS 不是 macOS 系统或 Microsoft Edge 浏览器自带能力；当前运行环境需要能调用 edge-tts 依赖。若测试朗读提示 edge-tts 不可用，请安装依赖或切换 OpenAI、ElevenLabs、NeuTTS。",
+    description: "微软 Edge 的神经网络语音，免费，不需要 API Key，但要装 edge-tts。",
+    notice: "注意：Edge TTS 不是 macOS 或 Edge 浏览器自带的，需要内核能调用 edge-tts。如果试听时提示 edge-tts 不可用，请安装它，或改用 OpenAI、ElevenLabs、NeuTTS。",
     local: true,
     configKeys: ["tts.edge.voice"],
   },
   openai: {
     id: "openai",
     label: "OpenAI TTS",
-    description: "OpenAI 语音合成，优先读取 VOICE_TOOLS_OPENAI_KEY。",
+    description: "OpenAI 语音合成，优先使用 VOICE_TOOLS_OPENAI_KEY。",
     envKey: "VOICE_TOOLS_OPENAI_KEY",
     configKeys: ["tts.openai.model", "tts.openai.voice"],
   },
@@ -99,7 +99,7 @@ const TTS_PROVIDER_META: Record<string, VoiceProviderMeta> = {
   neutts: {
     id: "neutts",
     label: "NeuTTS",
-    description: "本地语音合成，需要本机已安装 NeuTTS 依赖。",
+    description: "本地语音合成，需要本机装有 NeuTTS。",
     local: true,
     configKeys: ["tts.neutts.model", "tts.neutts.device", "tts.neutts.ref_audio", "tts.neutts.ref_text"],
   },
@@ -134,14 +134,14 @@ const TTS_PROVIDER_META: Record<string, VoiceProviderMeta> = {
   kittentts: {
     id: "kittentts",
     label: "KittenTTS",
-    description: "本地语音合成，需要本机已安装 KittenTTS 依赖。",
+    description: "本地语音合成，需要本机装有 KittenTTS。",
     local: true,
     configKeys: ["tts.kittentts.model", "tts.kittentts.voice"],
   },
   piper: {
     id: "piper",
     label: "Piper",
-    description: "本地轻量语音合成，需要本机已安装 piper 依赖。",
+    description: "轻量的本地语音合成，需要本机装有 piper。",
     local: true,
     configKeys: ["tts.piper.voice"],
   },
@@ -240,7 +240,7 @@ function providerMeta(kind: VoiceConfigKind, id: string): VoiceProviderMeta {
   return catalog[id] ?? {
     id,
     label: id,
-    description: "当前 runtime schema 声明了此语音提供方，但桌面端还没有专门说明。",
+    description: "内核支持这个服务商，但桌面端暂时还没有它的说明。",
     configKeys: [],
   };
 }
@@ -265,7 +265,7 @@ export function voiceProviderOptions(
     options.push({
       ...providerMeta(kind, current),
       label: `${providerMeta(kind, current).label}（当前配置）`,
-      description: "当前配置使用了这个提供方，但当前 runtime schema 未声明它；保存前建议切换到可用选项。",
+      description: "配置里用了这个服务商，但当前内核不支持它，建议换成列表里的其他选项。",
       unsupported: true,
     });
   }

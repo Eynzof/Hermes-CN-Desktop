@@ -52,9 +52,9 @@ export function AppStatusBar() {
   const port = dashboardPortFromUrl(dashboardUrl);
   const gatewayOnline = !!status && !statusError;
   const modeLabel = runtime.isRemote()
-    ? "远端 Hermes"
+    ? "远程 Hermes"
     : runtime.isLocalConnection()
-      ? "本机外部 Hermes"
+      ? "本机其他 Hermes"
       : "内置内核";
 
   const modelLabel = formatModelShort(modelInfo?.model);
@@ -76,7 +76,7 @@ export function AppStatusBar() {
   const newSessionTokens = analytics?.totals.total_tokens;
   const restartTitle = gatewayOnline || gatewayRestart.phase !== "idle"
     ? gatewayRestartTitle(gatewayRestart.phase, gatewayRestart.message)
-    : "当前连接状态未知，仍会尝试重启网关";
+    : "连接状态未知，仍会尝试重启网关";
 
   return (
     <footer className={s.statusbar} aria-label="运行状态">
@@ -98,8 +98,8 @@ export function AppStatusBar() {
           data-state={gatewayRestart.phase}
           onClick={() => void gatewayRestart.restart()}
           disabled={gatewayRestart.locked || runtime.isAttached()}
-          title={runtime.isAttached() ? "外部 Hermes 的 Gateway 由目标端管理" : restartTitle}
-          aria-label={runtime.isAttached() ? "外部 Hermes 的 Gateway 由目标端管理" : restartTitle}
+          title={runtime.isAttached() ? "外部 Hermes 的网关由它自己管理" : restartTitle}
+          aria-label={runtime.isAttached() ? "外部 Hermes 的网关由它自己管理" : restartTitle}
           aria-busy={gatewayRestart.busy}
         >
           {gatewayRestart.busy ? <LoadingIndicator size="xs" /> : <RotateCcw size={12} aria-hidden="true" />}
@@ -157,13 +157,13 @@ export function AppStatusBar() {
           <span className={s.val}>{runningCount}</span>
         </span>
         <span className={s.sep} />
-        <span className={s.stat} data-tone={recentErrors ? "warn" : undefined} title="最近列表中最多 20 段会话里，以错误结束的会话数">
-          <span className={s.lbl}>近 20 段错误</span>
+        <span className={s.stat} data-tone={recentErrors ? "warn" : undefined} title="最近 20 个对话中，以出错结束的数量">
+          <span className={s.lbl}>近 20 个对话出错</span>
           <span className={s.val}>{recentErrors ?? "—"}</span>
         </span>
         <span className={s.sep} />
-        <span className={s.stat} title="最近 24 小时内新建会话的累计输入和输出 Tokens">
-          <span className={s.lbl}>近 24h 新会话 Tokens</span>
+        <span className={s.stat} title="最近 24 小时内新建对话的输入与输出 Token 总量">
+          <span className={s.lbl}>24 小时新对话 Token</span>
           <span className={s.val}>{formatTokens(newSessionTokens)}</span>
         </span>
         <span className={s.sep} />

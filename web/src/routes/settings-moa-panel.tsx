@@ -158,7 +158,7 @@ function MoaEditor() {
       if (rebuild) {
         const latest = await source.refetch();
         if (latest.isError || JSON.stringify(latest.data) !== JSON.stringify(rebuild)) {
-          throw new Error("旧配置已变化或暂时无法核对。请返回并重新载入旧组合。");
+          throw new Error("旧配置有变化，或暂时无法核对。请返回后重新载入。");
         }
       }
       if (rebuild || JSON.stringify(next) !== JSON.stringify(moaData)) {
@@ -246,7 +246,7 @@ function MoaEditor() {
         title="MoA 配置不可用"
         actions={<Button variant="outline" tone="warning" onClick={() => void refetch()}>重试</Button>}
       >
-        <p>读取 /api/model/moa 失败。当前后端内核可能低于 0.18（不支持 Mixture of Agents），或 Dashboard 暂时不可达。</p>
+        <p>没能读取 MoA 配置（/api/model/moa）。可能是内核版本低于 0.18、还不支持 MoA，或者内核暂时连不上。</p>
       </Alert>
     );
   }
@@ -254,7 +254,7 @@ function MoaEditor() {
   if (legacy && !rebuild && moaData) {
     const acting = moaData.presets[moaData.default_preset].aggregator;
     return (
-      <Alert tone="warning" title="检测到旧版混合模型配置" actions={
+      <Alert tone="warning" title="检测到旧版 MoA 配置" actions={
         <Button variant="outline" onClick={() => {
           setRebuild(legacy);
           setSelectedPreset("default");
@@ -263,7 +263,7 @@ function MoaEditor() {
           setSavedFlash(false);
         }}>从旧配置重建</Button>
       }>
-        <p>当前内核实际使用的组合与旧配置不同，聚合模型为 <code>{acting.provider} / {acting.model}</code>。你可以重建组合，或在对话中选择其他模型。</p>
+        <p>内核当前实际使用的组合与旧配置不一致，汇总模型是 <code>{acting.provider} / {acting.model}</code>。你可以从旧配置重建组合，或在对话中换一个模型。</p>
       </Alert>
     );
   }
@@ -272,22 +272,22 @@ function MoaEditor() {
     <div className={s.auxModels}>
       <div className={s.auxIntroCard}>
         <div>
-          <div className={s.auxIntroTitle}>Mixture of Agents（MoA 混合模型）</div>
+          <div className={s.auxIntroTitle}>MoA 多模型协作（Mixture of Agents）</div>
           <p>
-            配置命名预设，预设会作为可选模型出现在模型选择器的「MoA 预设」分组下。
-            <b>聚合器（aggregator）是实际行动的模型</b>——它输出回答、调用工具；参考模型先并行运行，为聚合器提供多视角分析。
+            在这里创建预设，预设会出现在模型选择器的“MoA”分组里，可以像普通模型一样选用。
+            <b>汇总模型（aggregator）负责最终回答和调用工具</b>；参考模型先同时运行，从不同角度给汇总模型提供参考。
           </p>
           <p>
             默认预设：<code>{moa.default_preset}</code>
-            {moa.active_preset && <> · 会话激活：<code>{moa.active_preset}</code></>}
+            {moa.active_preset && <> · 当前对话使用：<code>{moa.active_preset}</code></>}
           </p>
         </div>
       </div>
 
       {rebuild && (
         <Alert tone="warning" title="核对旧配置中的模型">
-          <p>以下内容来自当前档案的旧配置。保存后将作为名为 default 的组合使用。</p>
-          {rebuild.privacy && <p>当前稳定版内核保存时会清空隐私过滤设置（privacy_filter）。如需保留过滤，请取消并选择其他模型。</p>}
+          <p>下面是当前档案里的旧配置，保存后会成为名为 default 的组合。</p>
+          {rebuild.privacy && <p>当前正式版内核保存时会清空隐私过滤设置（privacy_filter）。如果需要保留，请取消并选择其他模型。</p>}
         </Alert>
       )}
       {!rebuild && <div className={s.auxToolbar}>
@@ -306,7 +306,7 @@ function MoaEditor() {
             <Input
               mono
               value={newPresetName}
-              placeholder="如 review、fast"
+              placeholder="例如 review、fast"
               onChange={(event) => setNewPresetName(event.target.value)}
             />
           </Field>
@@ -327,7 +327,7 @@ function MoaEditor() {
             title={presetNames.length <= 1 ? "至少保留一个预设" : undefined}
             onClick={deletePreset}
           >
-            删除此预设
+            删除这个预设
           </Button>
           <Button
             type="button"
@@ -339,7 +339,7 @@ function MoaEditor() {
             }
             onClick={addPreset}
           >
-            新建预设（克隆当前）
+            新建预设（复制当前）
           </Button>
         </div>
       </div>}
@@ -372,7 +372,7 @@ function MoaEditor() {
       </div>
 
       <SlotEditor
-        title="聚合器（实际行动模型）"
+        title="汇总模型（负责最终回答）"
         slot={currentPreset.aggregator}
         providerOptions={providerOptions}
         onChange={updateAggregator}
@@ -395,7 +395,7 @@ function MoaEditor() {
           setError("");
           setRebuild(null);
         }}>取消重建</Button> : <div className={s.modelPickerHint}>
-          预设的新建 / 删除 / 设为默认会立即保存；参考模型与聚合器的修改需点击「保存 MoA 配置」。
+          新建、删除预设和设为默认会立即保存；修改参考模型和汇总模型后，需要点击“保存 MoA 配置”。
         </div>}
       </div>
     </div>

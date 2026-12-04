@@ -239,7 +239,7 @@ function Hero({ platform, stateSub, onPrimary, primaryBusy }: {
     <div className={s.headBand}>
       <div className={s.heroCopy}>
         <div className={s.heroKicker}><span>IM ONBOARDING</span><em>消息接入 / 消息平台接入 / {isFeishu ? "飞书 · Lark" : "微信 · Weixin"}</em></div>
-        <h1>将<em>{isFeishu ? "飞书消息平台" : "微信消息平台"}</em>接入<br />中文社区桌面版</h1>
+        <h1>将<em>{isFeishu ? "飞书" : "微信"}</em>接入<br />中文社区桌面版</h1>
         <p className={s.sub}>{isFeishu
           ? "跟着向导扫码，保存后再按提示到飞书后台勾选权限并发布即可。"
           : "跟着向导用微信扫码确认，桌面端会保存接入账号并自动接收新消息。"}</p>
@@ -285,7 +285,7 @@ export function MetaStrip({ platform, profile, statusData, configured, platformI
 }) {
   const runtime = platformState(statusData, platform);
   const mode = configured.FEISHU_CONNECTION_MODE?.redactedValue;
-  const feishuMode = mode === "websocket" ? "长连接" : mode === "webhook" ? "Webhook 回调" : "未报告";
+  const feishuMode = mode === "websocket" ? "长连接" : mode === "webhook" ? "Webhook 回调" : "未知";
   const connectionLabel = platform === "feishu" ? feishuMode : "自动轮询";
   const credentialSet = platform === "feishu"
     ? feishuCredentialsConfigured(platformInfo, configured)
@@ -476,8 +476,8 @@ function DiagnosticAssistant({
       <div className={s.diagnosticHead}>
         <div>
           <div className={s.miniEyebrow}>HERMES CHECK</div>
-          <h4>{hasIssue ? "接入失败时，让 Hermes 帮你排查" : "接入已就绪，可按需继续检查"}</h4>
-          <p>{hasIssue ? "这里会汇总当前配置、网关状态、检测结果和最近一次扫码/保存情况，不含密钥明文。" : "当前状态没有明显问题；如果之后收不到回复，可以复制诊断信息继续排查。"}</p>
+          <h4>{hasIssue ? "接入失败时，让 Hermes 帮你排查" : "接入已就绪"}</h4>
+          <p>{hasIssue ? "会汇总当前配置、网关状态、检测结果和最近一次扫码、保存的情况，不包含密钥。" : "目前没发现问题。之后如果收不到回复，可以复制诊断信息来排查。"}</p>
         </div>
         <div className={s.diagnosticActions}>
           <CopyButton className={s.btn} text={() => JSON.stringify(bundle, null, 2)}>
@@ -537,7 +537,7 @@ function MessagingTestGuide({
     ? "读取中…"
     : officialAvailable
       ? platformStateLabel(platform?.state)
-      : "旧版本内核未提供";
+      : "当前内核版本不支持";
   return (
     <section className={`${s.section} ${s.testGuide}`} data-ready={restartOk || connected ? "true" : undefined}>
       <div className={s.testIntro}>
@@ -551,17 +551,17 @@ function MessagingTestGuide({
       <div className={s.testPanel}>
         <div className={s.testCards}>
           <div><MessageSquareText size={16} /><b>私聊测试</b><span>给机器人发送 <code>hi</code>，应收到回复或配对提示。</span></div>
-          <div><Stethoscope size={16} /><b>官方检测</b><span title={rawStateHint ?? undefined}>{platformLoading
-            ? "正在读取官方消息平台状态。"
+          <div><Stethoscope size={16} /><b>平台检测</b><span title={rawStateHint ?? undefined}>{platformLoading
+            ? "正在读取平台连接状态…"
             : officialAvailable
               ? `当前状态：${platformStateLabel(platform?.state)}${platform?.error_message ? `，${platform.error_message}` : ""}`
-              : "当前内核版本暂不支持官方平台检测，已改用网关状态判断。"}</span></div>
+              : "当前内核版本不支持平台检测，暂时根据网关状态判断。"}</span></div>
         </div>
 
         <div className={s.statusGrid}>
           <div className={s.statusItem} data-tone={restartOk ? "ok" : "warn"}><b>保存重启</b><span>{restartOk ? result?.restart.message || "已完成" : "还没有成功保存并重启"}</span></div>
           <div className={s.statusItem} data-tone={connected ? "ok" : undefined}><b>平台状态</b><span title={rawStateHint ?? undefined}>{platformStatus}</span></div>
-          <div className={s.statusItem} data-tone={testResult?.ok ? "ok" : testResult ? "warn" : undefined}><b>检测结果</b><span>{testPending ? "检测中…" : testMessage || "可点击检测缺口"}</span></div>
+          <div className={s.statusItem} data-tone={testResult?.ok ? "ok" : testResult ? "warn" : undefined}><b>检测结果</b><span>{testPending ? "检测中…" : testMessage || "点击下方按钮开始检测"}</span></div>
         </div>
 
         <div className={s.testActions}>
@@ -649,7 +649,7 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
         tone: "warn",
         eyebrow: "DIAGNOSIS",
         title: "常见失败诊断",
-        summary: "这里只看配置缺口和常见原因，不显示密钥或 token 原文。",
+        summary: "这里只列出缺少的配置和常见原因，不会显示密钥或 Token。",
         sections: [
           {
             title: "快速排查",
@@ -671,8 +671,8 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
       label: "接入",
       tone: "accent",
       eyebrow: "WEIXIN",
-      title: "这是微信消息平台接入",
-      summary: "这里接的是微信消息平台，不是企业微信或公众号后台。",
+      title: "这里接入的是微信",
+      summary: "接入的是微信，不是企业微信，也不是公众号。",
       sections: [
         {
           title: "接入边界",
@@ -680,8 +680,8 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
         },
         {
           title: "安全默认",
-          body: "账号和口令只保存到当前配置档案，页面摘要会自动隐藏。",
-          chips: ["非企微", "非公众号"],
+          body: "账号和口令只保存在当前档案，页面上会自动隐藏。",
+          chips: ["不是企业微信", "不是公众号"],
         },
       ],
     },
@@ -692,11 +692,11 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
       tone: "warn",
       eyebrow: "DIAGNOSIS",
       title: "常见失败诊断",
-      summary: "这里只显示组件、接收状态和配置缺口，不显示口令原文。",
+      summary: "这里只显示组件、接收状态和缺少的配置，不会显示口令。",
       sections: [
         {
           title: "快速排查",
-          items: ["提示组件缺失：重新安装或更新桌面端", "提示未绑定：重新扫码或手动恢复账号", "提示已被占用：先停止另一个网关"],
+          items: ["提示组件缺失：重新安装或更新桌面端", "提示未绑定：重新扫码或手动恢复账号", "提示已被占用：先停掉另一个正在运行的网关"],
         },
         {
           title: "日志关键词",
@@ -918,8 +918,8 @@ function FeishuRoute() {
     ["区域", `FEISHU_DOMAIN=${domain}`, "已选择"],
     ["私聊策略", `FEISHU_ALLOW_ALL_USERS=${dmPolicy === "open" ? "true" : "false"}`, dmPolicy === "scanned" ? "只允许扫码用户" : dmPolicy === "pairing" ? "需要确认" : dmPolicy],
     ["允许对话用户", `FEISHU_ALLOWED_USERS=${allowlistReview}`, allowlistStatus],
-    ["群聊入口", `FEISHU_GROUP_POLICY=${groupPolicy}`, groupEnabled ? "高级：仅 @ 响应" : "默认关闭"],
-    ["默认通知会话", `FEISHU_HOME_CHANNEL=${homeChannelReview}`, homeChannelStatus],
+    ["群聊入口", `FEISHU_GROUP_POLICY=${groupPolicy}`, groupEnabled ? "高级：仅 @ 时响应" : "默认关闭"],
+    ["默认通知对象", `FEISHU_HOME_CHANNEL=${homeChannelReview}`, homeChannelStatus],
   ];
   const diagnosticBundle = useMemo(() => buildImDiagnosticBundle({
     platform: "feishu",
@@ -967,7 +967,7 @@ function FeishuRoute() {
         attachments: [],
       }, { updateAttachment: () => undefined });
     } catch (error) {
-      setDiagnosticError(textFromError(error) ?? "无法打开 Hermes 排查会话");
+      setDiagnosticError(textFromError(error) ?? "没能打开排查对话，请稍后再试");
     } finally {
       setDiagnosticPending(false);
     }
@@ -995,7 +995,7 @@ function FeishuRoute() {
           </div>
           <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} onClick={start} disabled={busy}><ScanLine size={16} />生成二维码</button><button className={s.btn} onClick={pollOnce} disabled={!flow || busy}><RefreshCw size={16} />立即检查</button></div>
 
-          <SectionTitle num="[ STEP 02 ]" title="保存设置并启动网关" meta="只会更新当前配置档案；飞书后台还需要继续按提示确认" />
+          <SectionTitle num="[ STEP 02 ]" title="保存设置并启动网关" meta="只更新当前档案；之后还要到飞书后台按提示操作" />
           <section className={s.section}>
             <div className={s.policyGrid}>
               {scannedOpenId && <PolicyCard active={dmPolicy === "scanned"} title="只允许扫码用户" desc={`把本次扫码用户的 open_id（${last(scannedOpenId)}）写入允许列表。`} onClick={() => setDmPolicy("scanned")} />}
@@ -1006,7 +1006,7 @@ function FeishuRoute() {
             {scannedOpenId && (dmPolicy === "scanned" || dmPolicy === "allowlist") && (
               <div className={s.identityNote}>
                 <b>已拿到扫码用户 open_id</b>
-                <span>界面只显示隐藏值 <code>{last(scannedOpenId)}</code>，保存时桌面端会把完整 open_id 写入 <code>FEISHU_ALLOWED_USERS</code>；默认通知会话留空时，也会自动写入 <code>FEISHU_HOME_CHANNEL</code>。</span>
+                <span>界面上只显示部分字符 <code>{last(scannedOpenId)}</code>，保存时桌面端会把完整 open_id 写入 <code>FEISHU_ALLOWED_USERS</code>；默认通知对象留空时，也会自动写入 <code>FEISHU_HOME_CHANNEL</code>。</span>
               </div>
             )}
             {dmPolicy === "allowlist" && <>
@@ -1018,7 +1018,7 @@ function FeishuRoute() {
               )}
               <Field label="允许对话用户 open_id" desc={scannedOpenId ? "可继续添加其他飞书用户 open_id；多个值用英文逗号分隔。" : "多个飞书 open_id 用英文逗号分隔；可从飞书消息事件 sender_id.open_id 获取。"} meta="FEISHU_ALLOWED_USERS"><input value={allowedUsers} onChange={(e) => setAllowedUsers(e.target.value)} placeholder="ou_xxx,ou_yyy" /></Field>
             </>}
-            <Field label="默认通知会话" desc={scannedOpenId ? "用于定时任务和跨平台通知；留空会自动使用本次扫码用户的私聊。" : "用于定时任务和跨平台通知；扫码成功后会自动填到当前用户，也可以手动填 chat_id。"} meta="FEISHU_HOME_CHANNEL"><input value={homeChannel} onChange={(e) => setHomeChannel(e.target.value)} placeholder={scannedOpenId ? "留空自动使用扫码用户" : "oc_xxx 或留空"} /></Field>
+            <Field label="默认通知对象" desc={scannedOpenId ? "用于定时任务和跨平台通知；留空会自动使用本次扫码用户的私聊。" : "用于定时任务和跨平台通知；扫码成功后会自动填到当前用户，也可以手动填 chat_id。"} meta="FEISHU_HOME_CHANNEL"><input value={homeChannel} onChange={(e) => setHomeChannel(e.target.value)} placeholder={scannedOpenId ? "留空自动使用扫码用户" : "oc_xxx 或留空"} /></Field>
             <div className={s.advancedPanel} data-open={showAdvanced ? "true" : undefined}>
               <button className={s.advancedHeader} type="button" onClick={() => setShowAdvanced((value) => !value)} aria-expanded={showAdvanced}>
                 <span>
@@ -1031,11 +1031,11 @@ function FeishuRoute() {
                 <div className={s.advancedBody}>
                   <label className={s.checkToggle}>
                     <input type="checkbox" checked={groupEnabled} disabled={!stateQuery.data} onChange={(e) => setGroupDraft({ home: stateQuery.data!.hermesHome, enabled: e.target.checked })} />
-                    <span>启用群聊 @ 机器人入口。打开后会写入 <code>FEISHU_GROUP_POLICY=open</code>，并在权限清单里补充 <code>{FEISHU_GROUP_SCOPE}</code>；关闭时保持 <code>disabled</code>。</span>
+                    <span>允许在群聊里 @ 机器人。打开后会写入 <code>FEISHU_GROUP_POLICY=open</code>，并在权限清单里补充 <code>{FEISHU_GROUP_SCOPE}</code>；关闭时保持 <code>disabled</code>。</span>
                   </label>
                   <div className={s.advancedHint}>
                     <b>先别急着开高级项</b>
-                    <span>建议先跑通私聊。Webhook、Lark 国际版和已有企业应用的手动密钥仍可在环境变量页配置；这个向导默认采用飞书中国区长连接，避免准备公网回调地址。</span>
+                    <span>建议先跑通私聊。Webhook、Lark 国际版或已有企业应用的密钥，可以到环境变量页手动配置。这个向导默认使用飞书中国区的长连接，不需要准备公网回调地址。</span>
                   </div>
                 </div>
               ) : null}
@@ -1043,7 +1043,7 @@ function FeishuRoute() {
           </section>
 
           <SectionTitle num="[ REVIEW ]" title="保存前看一眼" meta="密钥会自动隐藏；保存后继续去飞书后台确认" />
-          {credential && <div className={s.summaryLine}>扫码结果：应用 ID {last(credential.appId)} · 应用密钥 {last(credential.appSecret)} · 扫码用户 open_id {last(credential.openId)} · 机器人 {credential.botName ?? "未探测"}</div>}
+          {credential && <div className={s.summaryLine}>扫码结果：应用 ID {last(credential.appId)} · 应用密钥 {last(credential.appSecret)} · 扫码用户 open_id {last(credential.openId)} · 机器人 {credential.botName ?? "未知"}</div>}
           <ReviewTable rows={rows} />
           <FeishuScanSaveAction ready={canApplyQr && allowPolicyReady} busy={busy} onSave={save} />
           <ApplyResult result={result} />
@@ -1217,7 +1217,7 @@ function WeixinRoute() {
     ["私聊策略", `WEIXIN_DM_POLICY=${dmPolicyValue}`, dmPolicy === "open" ? "试用开放" : dmPolicy === "pairing" ? "需要确认" : "只允许白名单"],
     ["允许用户", `WEIXIN_ALLOWED_USERS=${allowedUsersReview}`, dmPolicy === "pairing" ? "无需预填" : allowPolicyReady ? "可保存" : "缺少用户 ID"],
     ["允许所有用户", `WEIXIN_ALLOW_ALL_USERS=${dmPolicy === "open" ? "true" : "false"}`, "安全默认"],
-    ["默认通知会话", `WEIXIN_HOME_CHANNEL=${homeChannelReview}`, shouldAutoWeixinHomeChannel ? "自动设置" : homeChannel.trim() ? "已填写" : "不改动"],
+    ["默认通知对象", `WEIXIN_HOME_CHANNEL=${homeChannelReview}`, shouldAutoWeixinHomeChannel ? "自动设置" : homeChannel.trim() ? "已填写" : "不改动"],
   ];
   const diagnosticBundle = useMemo(() => buildImDiagnosticBundle({
     platform: "weixin",
@@ -1265,7 +1265,7 @@ function WeixinRoute() {
         attachments: [],
       }, { updateAttachment: () => undefined });
     } catch (error) {
-      setDiagnosticError(textFromError(error) ?? "无法打开 Hermes 排查会话");
+      setDiagnosticError(textFromError(error) ?? "没能打开排查对话，请稍后再试");
     } finally {
       setDiagnosticPending(false);
     }
@@ -1281,8 +1281,8 @@ function WeixinRoute() {
           <FlowSteps platform="weixin" status={status} saved={Boolean(result?.ok)} />
           <SectionTitle num="[ STEP 01 ]" title="先检查能不能接收消息" meta="桌面端会检查所需组件和网关" />
           <section className={s.section}><div className={s.verifyGrid}>
-            <div className={s.verifyRow}><ShieldCheck size={16} /><div><b>网关状态</b><small>{statusQuery.data?.gateway_running ? "当前网关可重启。" : "网关还没启动，保存后会自动尝试启动。"}</small></div></div>
-            <div className={s.verifyRow}><KeyRound size={16} /><div><b>微信绑定</b><small>{configured.WEIXIN_ACCOUNT_ID?.isSet ? `已保存 ${last(configured.WEIXIN_ACCOUNT_ID)}` : "尚未完成微信扫码绑定。"}</small></div></div>
+            <div className={s.verifyRow}><ShieldCheck size={16} /><div><b>网关状态</b><small>{statusQuery.data?.gateway_running ? "网关正在运行。" : "网关还没启动，保存后会自动启动。"}</small></div></div>
+            <div className={s.verifyRow}><KeyRound size={16} /><div><b>微信绑定</b><small>{configured.WEIXIN_ACCOUNT_ID?.isSet ? `已保存 ${last(configured.WEIXIN_ACCOUNT_ID)}` : "还没有扫码绑定微信。"}</small></div></div>
           </div></section>
           <div ref={qrAnchorRef} className={s.anchorBlock}>
             <SectionTitle num="[ STEP 02 ]" title="用微信扫码确认" meta="默认 8 分钟有效，过期后会自动刷新几次" />
@@ -1321,8 +1321,8 @@ function WeixinRoute() {
               {showAdvanced ? (
                 <div className={s.advancedBody}>
                   <Field label="微信接入账号" desc="扫码成功后自动带出；恢复旧配置时才需要手动填。" meta="WEIXIN_ACCOUNT_ID"><input value={accountId} onChange={(e) => setAccountId(e.target.value)} placeholder={last(credential?.accountId)} /></Field>
-                  <Field label="微信接入口令" desc="敏感信息，只保存在当前配置档案。" meta="WEIXIN_TOKEN"><input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={last(credential?.token)} /></Field>
-                  <Field label="消息接口地址" desc="默认值即可，不知道就不要改。" meta="WEIXIN_BASE_URL"><input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} /></Field>
+                  <Field label="微信接入口令" desc="敏感信息，只保存在当前档案。" meta="WEIXIN_TOKEN"><input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={last(credential?.token)} /></Field>
+                  <Field label="消息接口地址" desc="保持默认即可，不确定就别改。" meta="WEIXIN_BASE_URL"><input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} /></Field>
                   <Field label="媒体接口地址" desc="用于图片、文件等媒体内容，默认即可。" meta="WEIXIN_CDN_BASE_URL"><input value={cdnBaseUrl} onChange={(e) => setCdnBaseUrl(e.target.value)} /></Field>
                 </div>
               ) : null}
@@ -1340,13 +1340,13 @@ function WeixinRoute() {
                 {scannedUserId ? (
                   <div className={s.identityNote}>
                     <b>已自动选择扫码用户</b>
-                    <span>保存时会把完整用户 ID 写入允许列表，界面只展示隐藏值 <code>{last(scannedUserId)}</code>。</span>
+                    <span>保存时会把完整用户 ID 写入允许列表，界面上只显示部分字符 <code>{last(scannedUserId)}</code>。</span>
                   </div>
                 ) : null}
                 <Field label="额外允许用户" desc="可选。多个微信用户 ID 用英文逗号分隔；不确定就留空。" meta="WEIXIN_ALLOWED_USERS"><input value={allowedUsers} onChange={(e) => setAllowedUsers(e.target.value)} placeholder="wxid_xxx,wxid_yyy" /></Field>
               </>
             )}
-            <Field label="默认通知会话" desc={scannedUserId ? "留空会自动使用本次扫码用户；也可以手动指定 filehelper 或微信 user_id。" : "用于定时任务和通知；扫码成功后可自动填，也可以手动填。"} meta="WEIXIN_HOME_CHANNEL"><input value={homeChannel} onChange={(e) => setHomeChannel(e.target.value)} placeholder={scannedUserId ? "留空自动使用扫码用户" : "wxid_xxx / filehelper / user_id"} /></Field>
+            <Field label="默认通知对象" desc={scannedUserId ? "留空会自动使用本次扫码用户；也可以手动指定 filehelper 或微信 user_id。" : "用于定时任务和通知；扫码成功后可自动填，也可以手动填。"} meta="WEIXIN_HOME_CHANNEL"><input value={homeChannel} onChange={(e) => setHomeChannel(e.target.value)} placeholder={scannedUserId ? "留空自动使用扫码用户" : "wxid_xxx / filehelper / user_id"} /></Field>
           </section>
           <SectionTitle num="[ REVIEW ]" title="保存前看一眼" meta="口令会自动隐藏" />
           <ReviewTable rows={rows} />
@@ -1385,7 +1385,7 @@ function DingtalkRoute() {
         <main className={s.main}>
           <div className={s.emptyState}>
             <h2>钉钉接入正在开发中</h2>
-            <p>目前支持飞书和微信接入，钉钉接入即将推出。敬请期待。</p>
+            <p>目前已支持飞书和微信，钉钉接入还在开发中，敬请期待。</p>
           </div>
         </main>
       </div>

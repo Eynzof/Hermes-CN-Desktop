@@ -153,7 +153,7 @@ export const resetGatewaySessionsAtom = atom(null, (_get, set) => {
 });
 
 const GENERIC_TURN_FAILURE_TEXT =
-  "模型服务调用未成功。常见原因：API Key 失效或不在模型权限范围、网络/服务不可达。请到 设置 → 模型 检查后重试。";
+  "模型调用失败。常见原因是 API Key 失效、没有这个模型的权限，或者网络连不上服务商。请到“模型”页检查后重试。";
 const PROVIDER_STATUS_KINDS = new Set([
   "provider_wait",
   "provider_retry",
@@ -162,7 +162,7 @@ const PROVIDER_STATUS_KINDS = new Set([
   "moa_reference",
   "moa_aggregating",
 ]);
-const OPTIMISTIC_ASSISTANT_PROGRESS = "正在唤醒Hermes...";
+const OPTIMISTIC_ASSISTANT_PROGRESS = "正在唤醒 Hermes…";
 
 export function createEmptyChatRuntime(now = Date.now()): ChatSessionRuntime {
   return {
@@ -760,8 +760,8 @@ function reduceGatewayEventInner(
       return {
         ...runtime,
         statusMessage: aggregator
-          ? `聚合器 ${aggregator} 正在综合各模型观点…`
-          : "聚合器正在综合各模型观点…",
+          ? `汇总模型 ${aggregator} 正在整合各模型的意见…`
+          : "汇总模型正在整合各模型的意见…",
         statusKind: "moa_aggregating",
         statusUpdatedAt: now,
         updatedAt: now,
@@ -935,7 +935,7 @@ function reduceGatewayEventInner(
       const name = typeof payload.name === "string" ? payload.name : "";
       return {
         ...runtime,
-        statusMessage: name ? `正在准备 ${name} 工具调用…` : "正在准备工具调用…",
+        statusMessage: name ? `正在准备调用 ${name}…` : "正在准备调用工具…",
         statusKind: "tool_generating",
         statusUpdatedAt: now,
         updatedAt: now,
@@ -1027,7 +1027,7 @@ function reduceGatewayEventInner(
       const approval: PendingApproval = {
         requestId,
         sessionId,
-        command: String(payload.command ?? payload.description ?? "需要确认操作"),
+        command: String(payload.command ?? payload.description ?? "有操作需要你确认"),
         reason:
           typeof payload.reason === "string"
             ? payload.reason
@@ -1564,7 +1564,7 @@ export const markStreamsReconnectingAtom = atom(null, (_get, set) => {
           ...rt,
           // keep messages + activeAssistantId untouched so the turn can resume
           streamStatus: "connecting",
-          statusMessage: "连接中断，正在重连…",
+          statusMessage: "连接断开，正在重新连接…",
           statusKind: "info",
           statusUpdatedAt: now,
           updatedAt: now,

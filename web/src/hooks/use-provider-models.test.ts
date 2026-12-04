@@ -50,7 +50,7 @@ describe("selectProviderModelIds", () => {
         error: null,
         error_kind: null,
       }),
-    ).toThrow("模型列表获取失败");
+    ).toThrow("获取模型列表失败");
   });
 });
 

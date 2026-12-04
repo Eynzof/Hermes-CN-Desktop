@@ -30,7 +30,7 @@ vi.mock("@/hooks/use-sessions", () => ({
 describe("旧内核的状态栏统计", () => {
   afterEach(cleanup);
   beforeEach(() => { state.daily = []; state.total = 0; state.reasons = []; });
-  const tokens = () => screen.getByTitle("最近 24 小时内新建会话的累计输入和输出 Tokens");
+  const tokens = () => screen.getByTitle("最近 24 小时内新建对话的输入与输出 Token 总量");
 
   it("跨过午夜仍显示整个 24 小时窗口内新建会话的用量", () => {
     state.daily = [
@@ -39,20 +39,20 @@ describe("旧内核的状态栏统计", () => {
     ];
     state.total = 164;
     render(<AppStatusBar />);
-    expect(tokens().textContent).toBe("近 24h 新会话 Tokens164");
+    expect(tokens().textContent).toBe("24 小时新对话 Token164");
   });
   it("续聊较早的会话时，零只描述该窗口内新建的会话", () => {
     render(<AppStatusBar />);
-    expect(tokens().textContent).toBe("近 24h 新会话 Tokens0");
+    expect(tokens().textContent).toBe("24 小时新对话 Token0");
     expect(screen.queryByText("今日 Tokens")).toBeNull();
   });
   it("区分主动停止与错误，并把统计范围限定在列表前 20 段", () => {
     state.reasons = ["interrupted", ...Array<string>(18).fill("completed"), "error"];
     const view = render(<AppStatusBar />);
-    const sample = () => screen.getByText("近 20 段错误").parentElement?.textContent;
-    expect(sample()).toBe("近 20 段错误1");
+    const sample = () => screen.getByText("近 20 个对话出错").parentElement?.textContent;
+    expect(sample()).toBe("近 20 个对话出错1");
     state.reasons.unshift("completed");
     view.rerender(<AppStatusBar />);
-    expect(sample()).toBe("近 20 段错误0");
+    expect(sample()).toBe("近 20 个对话出错0");
   });
 });

@@ -39,7 +39,7 @@ export async function exportSessionJson(
   if (nativeExport) {
     const result = await nativeExport({ fileName, content });
     if (!result.ok && !result.canceled) {
-      throw new Error(result.error || "无法写入会话导出文件");
+      throw new Error(result.error || "无法写入对话导出文件");
     }
     return { ...result, fileName };
   }

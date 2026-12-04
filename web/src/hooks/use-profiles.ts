@@ -212,7 +212,7 @@ export function useSetActiveProfile() {
           }
           // recoveredPreviousProfile=true means dashboard rolled back, the
           // switch failed cleanly (config invalid, etc.). Surface as error.
-          throw new Error(result.error || "切换失败");
+          throw new Error(result.error || "切换档案失败");
         } finally {
           setSwitching({ active: false });
         }

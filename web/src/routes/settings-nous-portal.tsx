@@ -79,9 +79,9 @@ function AccountModels({ profile, currentModel }: { profile: string; currentMode
                 </option>)}
               </select>
               <Button variant="outline" disabled={!choice || choice === currentModel || save.isPending || Boolean(error) || row?.catalog_state === "error"}
-                onClick={() => save.mutate(choice)}>{choice && choice === currentModel ? "已是当前模型" : "设为当前模型"}</Button>
+                onClick={() => save.mutate(choice)}>{choice && choice === currentModel ? "正在使用" : "使用此模型"}</Button>
             </>
-          ) : !message && <p>账号没有可用模型</p>}
+          ) : !message && <p>这个账号暂无可用模型</p>}
         {save.error && <p role="alert">{save.error.message}</p>}
       </div>
     </>

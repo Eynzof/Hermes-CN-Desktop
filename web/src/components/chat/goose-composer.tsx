@@ -240,7 +240,7 @@ export function GooseComposer({
   compact = false,
   flushBottom = false,
   variant = "default",
-  headerLabel = "新任务",
+  headerLabel = "新对话",
   loadingPlaceholder,
   hints,
   submitShortcut,
@@ -332,13 +332,13 @@ export function GooseComposer({
   const slashName = queueing ? parseLeadingSlashCommand(submitText)?.name : undefined;
   let queueHint = "";
   if (pendingDrafts.has(draftRevision.current) || (pendingDrafts.size > 0 && !queueing)) {
-    queueHint = "上一条正在发送，请稍候。";
+    queueHint = "上一条还在发送，请稍等。";
   } else if (busyQueueMode && !queueing && availableAttachments.length) {
-    queueHint = "压缩指令不接收附件，请先移除附件。";
+    queueHint = "压缩指令不能带附件，请先移除附件。";
   } else if (slashName && !slashName.includes("/")) {
-    queueHint = "请在当前回复结束后发送此指令。";
+    queueHint = "请等这次回复结束后再发送这个指令。";
   } else if (queueing && availableAttachments.some((item) => !canPersistQueuedAttachment(item))) {
-    queueHint = "此附件无法保存在队列中，请在当前回复结束后发送。";
+    queueHint = "这个附件无法排队发送，请等这次回复结束后再发。";
   }
   const sessionModelStatus = modelPicker?.sessionModelStatus;
   const visibleModelOptions = useMemo(() => {
@@ -347,7 +347,7 @@ export function GooseComposer({
     return { ...modelOptions, model: undefined, provider: undefined };
   }, [modelOptions, sessionModelStatus]);
   const confirmingModel = sessionModelStatus === "confirming";
-  const submitLabel = confirmingModel ? "正在确认此对话的模型" : queueing ? "加入发送队列" : "发送消息";
+  const submitLabel = confirmingModel ? "正在确认这个对话的模型…" : queueing ? "排队发送" : "发送消息";
   const savedDefault = modelPicker?.defaultSelection;
   const knownRoute = modelPicker?.selected
     ?? (modelOptions && savedDefault?.provider && savedDefault.model ? savedDefault : visibleModelOptions);
@@ -493,7 +493,7 @@ export function GooseComposer({
       const response = await transcribeAudioBlob(result.audio);
       const transcript = response.transcript.trim();
       if (!transcript) {
-        setSubmitError("未识别到语音，请再试一次。");
+        setSubmitError("没听清，请再说一次。");
       } else {
         setSubmitError("");
         insertTranscript(transcript);
@@ -510,7 +510,7 @@ export function GooseComposer({
   const startVoiceRecording = useCallback(async () => {
     if (controlsDisabled || voiceStatus !== "idle") return;
     if (!sttEnabled) {
-      setSubmitError("语音识别（STT）已在设置中关闭，请先启用 stt.enabled。");
+      setSubmitError("语音识别已关闭，请先在“语音”页开启。");
       return;
     }
 
@@ -700,7 +700,7 @@ export function GooseComposer({
     const rejected: string[] = [];
     for (const file of Array.from(files)) {
       if (file.size === 0) {
-        rejected.push(`${file.name || "未命名文件"} 为空文件`);
+        rejected.push(`${file.name || "未命名文件"} 是空文件`);
         continue;
       }
       if (file.size > MAX_ATTACHMENT_BYTES) {
@@ -746,7 +746,7 @@ export function GooseComposer({
         if (payload.paths.length) {
           addPathAttachments(payload.paths);
         } else {
-          setSubmitError("未能读取拖拽文件路径，请使用 + 按钮添加附件。");
+          setSubmitError("没能读取拖入的文件，请点 + 按钮添加附件。");
         }
       }
     });
@@ -780,7 +780,7 @@ export function GooseComposer({
     try {
       const file = await readClipboardImageAsFile();
       if (!file) {
-        setSubmitError("剪贴板中没有可读取的图片。");
+        setSubmitError("剪贴板里没有图片。");
         return;
       }
       addBrowserFiles([file]);
@@ -956,7 +956,7 @@ export function GooseComposer({
     if (modelPicker?.loadOptions && !modelOptions && !sessionModelStatus && !selection && defaultNeedsLookup) {
       const loaded = await loadModelOptions();
       if (draftRevision.current !== submittedRevision || selectedModelRef.current !== selection) {
-        setSubmitError("草稿或模型已更改，请确认后重新发送。");
+        setSubmitError("内容或模型有变化，请确认后再发送。");
         return;
       }
       if (!loaded) {
@@ -1283,7 +1283,7 @@ export function GooseComposer({
       const message = messageFromError(error);
       setFailedProvider(selection.provider);
       const unknownRoute = /unknown provider|provider.{0,50}not (?:found|configured|recognized)|(?:unable|failed) to resolve.{0,30}provider|找不到.{0,16}(?:服务商|供应商)|未知(?:服务商|供应商)/i.test(message);
-      setModelError(unknownRoute ? `配置冲突，请在模型设置中核对服务名称或 provider_key。内核提示：${message}` : message);
+      setModelError(unknownRoute ? `找不到对应的服务商，请到“模型”页检查服务商名称或 provider_key。内核提示：${message}` : message);
     } finally {
       modelSwitchPending.current = false;
       sendAfterModelSwitch.current = null;
@@ -1325,11 +1325,11 @@ export function GooseComposer({
 
   const modelText = modelButtonText(modelPicker, visibleModelOptions);
   const voiceButtonTitle = !sttEnabled
-    ? "语音识别（STT）已关闭"
+    ? "语音识别已关闭"
     : voiceStatus === "recording"
       ? "停止录音并转写"
       : voiceStatus === "transcribing"
-        ? "正在转写语音"
+        ? "正在识别语音…"
         : `语音输入（最多 ${maxRecordingSeconds} 秒）`;
   const voiceButtonDisabled = controlsDisabled || voiceStatus === "transcribing" || !sttEnabled;
 
@@ -1354,7 +1354,7 @@ export function GooseComposer({
           onChange={handleFileInputChange}
           tabIndex={-1}
         />
-        {dragActive ? <div className={s.dropOverlay}>释放以添加到当前消息</div> : null}
+        {dragActive ? <div className={s.dropOverlay}>松开即可添加为附件</div> : null}
 
         {isBig ? (
           <div className={s.bigHeader}>
@@ -1393,13 +1393,13 @@ export function GooseComposer({
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={clearSelectedSkill}
                 disabled={controlsDisabled}
-                aria-label={`移除 Skill ${selectedSkill.displayName}`}
-                title="移除 Skill"
+                aria-label={`移除技能 ${selectedSkill.displayName}`}
+                title="移除技能"
               >
                 <X aria-hidden="true" />
               </button>
             </div>
-            <span className={s.selectedSkillHint}>继续输入任务描述，Backspace 可移除</span>
+            <span className={s.selectedSkillHint}>接着输入要做的事，按 Backspace 可移除技能</span>
           </div>
         ) : null}
 
@@ -1413,7 +1413,7 @@ export function GooseComposer({
               )}
             </span>
             <span className={s.voiceActivityText}>
-              {voiceStatus === "recording" ? "正在录音" : "正在转写"}
+              {voiceStatus === "recording" ? "正在录音" : "正在识别"}
             </span>
             <span className={s.voiceActivityTime}>
               {formatVoiceElapsed(voiceElapsedSeconds)}
@@ -1448,7 +1448,7 @@ export function GooseComposer({
           onPaste={handlePaste}
           onCompositionStart={() => { composingRef.current = true; }}
           onCompositionEnd={() => { setTimeout(() => { composingRef.current = false; }, 0); }}
-          placeholder={loading ? (loadingPlaceholder || "Hermes 正在响应...") : resolvedPlaceholder}
+          placeholder={loading ? (loadingPlaceholder || "Hermes 正在回复…") : resolvedPlaceholder}
           rows={1}
           className={s.textarea}
           disabled={disabled}
@@ -1456,11 +1456,11 @@ export function GooseComposer({
         />
 
         {skillPanelOpen ? (
-          <div className={s.skillPanel} role="listbox" aria-label={skillToken ? "选择 Skill" : "斜杠命令"}>
+          <div className={s.skillPanel} role="listbox" aria-label={skillToken ? "选择技能" : "斜杠命令"}>
             <div className={s.skillPanelHead}>
               <span>
                 <Sparkles aria-hidden="true" />
-                {skillToken ? "选择 Skill" : "斜杠命令"}
+                {skillToken ? "选择技能" : "斜杠命令"}
               </span>
               <small>Enter / Tab 选择，Esc 关闭</small>
             </div>
@@ -1492,13 +1492,13 @@ export function GooseComposer({
               </div>
             ) : null}
             {skillToken && skillPicker?.loading && totalCandidates === 0 ? (
-              <LoadingState className={s.skillPanelState} variant="inline" label="正在读取已启用 Skill…" />
+              <LoadingState className={s.skillPanelState} variant="inline" label="正在读取已启用的技能…" />
             ) : skillToken && skillPicker?.error && totalCandidates === 0 ? (
               <div className={s.skillPanelState} data-tone="error">
                 {skillPicker.error}
               </div>
             ) : skillToken && totalCandidates === 0 ? (
-              <div className={s.skillPanelState}>没有匹配的 Skill</div>
+              <div className={s.skillPanelState}>没有匹配的技能</div>
             ) : skillCandidates.length > 0 ? (
               <div className={s.skillList}>
                 {skillCandidates.map((candidate, index) => {
@@ -1541,7 +1541,7 @@ export function GooseComposer({
               <small>Enter / Tab 选择，Esc 关闭</small>
             </div>
             {mentionLoading && mentionCandidates.length === 0 ? (
-              <LoadingState className={s.skillPanelState} variant="inline" label="正在检索…" />
+              <LoadingState className={s.skillPanelState} variant="inline" label="正在搜索…" />
             ) : mentionCandidates.length === 0 ? (
               <div className={s.skillPanelState}>没有匹配的引用</div>
             ) : (
@@ -1650,7 +1650,7 @@ export function GooseComposer({
               )}
             </button>
             {sessionWorkspacePath !== undefined ? (
-              <span className={s.sessionWorkspace} title={workspacePath ? `${workspacePath} · 此对话的工作区，如需更换请新建对话` : "此对话未设置工作区"}>
+              <span className={s.sessionWorkspace} title={workspacePath ? `${workspacePath} · 这个对话的工作区，要换的话请新建对话` : "这个对话没有设置工作区"}>
                 <Folder className={s.toolIcon} aria-hidden="true" />
                 {workspacePath ? (
                   <>
@@ -1688,8 +1688,8 @@ export function GooseComposer({
                 type="button"
                 onClick={clearWorkspacePath}
                 disabled={controlsDisabled}
-                title="不指定默认工作区"
-                aria-label={`不指定默认工作区：${workspacePath}`}
+                title="不使用默认工作区"
+                aria-label={`不使用默认工作区：${workspacePath}`}
               >
                 <X aria-hidden="true" />
               </button>
@@ -1719,7 +1719,7 @@ export function GooseComposer({
             ) : null}
             {/* 空态 hint 行已移除（压缩输入框高度），指令入口提示收敛到这里。 */}
             <span className={s.toolbarHint} aria-hidden>
-              <span className={s.hintKbd}>/</span> 输入指令
+              <span className={s.hintKbd}>/</span> 使用命令或技能
             </span>
             {showMeta && (
               <>
@@ -1746,8 +1746,8 @@ export function GooseComposer({
                 data-mode="stop"
                 onClick={() => void onStop()}
                 disabled={disabled}
-                aria-label="中止响应"
-                title="中止响应"
+                aria-label="停止回复"
+                title="停止回复"
               >
                 <StopIcon />
               </button>

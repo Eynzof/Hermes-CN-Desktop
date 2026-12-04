@@ -47,8 +47,8 @@ describe("MemoryBackendsPanel", () => {
     const page = (view: "hindsight" | "openviking") => ReactDOMServer.renderToStaticMarkup(
       <MemoryRouter><MemoryBackendsPanel view={view} /></MemoryRouter>,
     );
-    expect(page("hindsight")).toContain("请重启 Hermes");
-    expect(page("openviking")).not.toContain("请重启 Hermes");
+    expect(page("hindsight")).toContain("重启 Hermes 后生效");
+    expect(page("openviking")).not.toContain("重启 Hermes 后生效");
   });
 
   it("renders the two supported backends as links on the config page", () => {

@@ -44,7 +44,7 @@ export function MemoryConsoleDialog({ provider, consoleUrl }: Props) {
   const handleSubmit = () => {
     const normalized = normalizeConsoleUrl(value);
     if (!normalized) {
-      setError("请输入有效的 http:// 或 https:// 控制台地址。");
+      setError("请输入以 http:// 或 https:// 开头的控制台地址。");
       return;
     }
     setOpen(false);
@@ -65,10 +65,10 @@ export function MemoryConsoleDialog({ provider, consoleUrl }: Props) {
         <Dialog.Content className={s.consoleDialog} aria-describedby={descriptionId}>
           <Dialog.Title className={s.consoleDialogTitle}>{meta.label} 控制台</Dialog.Title>
           <Dialog.Description id={descriptionId} className={s.consoleDialogDescription}>
-            此功能需要先在本地部署并启动 {meta.label} 才可以使用。确认或修改控制台 URL 后，将在系统浏览器中打开。
+            需要先在本地部署并启动 {meta.label}。确认控制台地址后，会在浏览器中打开。
           </Dialog.Description>
           <label className={s.consoleUrlField}>
-            <span>控制台 URL</span>
+            <span>控制台地址</span>
             <Input
               type="url"
               value={value}

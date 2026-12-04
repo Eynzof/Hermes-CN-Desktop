@@ -38,7 +38,7 @@ describe("desktop update notification", () => {
     mount();
     await act(async () => { await vi.advanceTimersByTimeAsync(APP_UPDATE_INITIAL_DELAY_MS); });
     expect(window.hermesDesktop?.softwareUpdateCheck).toHaveBeenCalledOnce();
-    expect(screen.getByText("Hermes 有更新可用")).toBeTruthy();
+    expect(screen.getByText("Hermes 有新版本")).toBeTruthy();
     expect(screen.getByText("修复会话恢复问题")).toBeTruthy();
     expect(screen.queryByText(/Cloudflare|SHA-256|灰度授权/)).toBeNull();
     expect(window.hermesDesktop?.softwareUpdateDownload).not.toHaveBeenCalled();
@@ -73,10 +73,10 @@ describe("desktop update notification", () => {
     existing.setAttribute("role", "dialog"); existing.setAttribute("aria-modal", "true"); document.body.appendChild(existing);
     mount();
     await act(async () => { await Promise.resolve(); });
-    expect(screen.queryByText("Hermes 有更新可用")).toBeNull();
+    expect(screen.queryByText("Hermes 有新版本")).toBeNull();
     existing.remove();
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-    expect(screen.getByText("Hermes 有更新可用")).toBeTruthy();
+    expect(screen.getByText("Hermes 有新版本")).toBeTruthy();
   });
 
   it("keeps the existing polling jitter bounded", () => {

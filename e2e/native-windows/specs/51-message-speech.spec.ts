@@ -34,7 +34,7 @@ test('VOICE-004 真实模型回复手动及自动朗读、实际音频播放和�
   await app.getByRole('button', { name: /^Edge TTS 无需密钥/ }).click();
   const voice = app.getByRole('textbox', { name: 'Edge 语音', exact: true });
   const originalVoice = await voice.inputValue();
-  const toggle = app.getByRole('button', { name: '自动朗读助手回复', exact: true });
+  const toggle = app.getByRole('button', { name: '自动朗读回复', exact: true });
   const original = await toggle.getAttribute('data-on') === 'true';
   try {
     await voice.fill('zh-CN-XiaoxiaoNeural');

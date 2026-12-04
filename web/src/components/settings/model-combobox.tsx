@@ -153,12 +153,12 @@ export function ModelCombobox({
                   onSelect={() => commit(id)}
                 >
                   {id}
-                  {missingFromServer?.(id) && <span className={s.listingNote}>已配置，服务端未列出</span>}
+                  {missingFromServer?.(id) && <span className={s.listingNote}>已配置（服务商未列出）</span>}
                 </Command.Item>
               ))}
             </Command.List>
             {overflowCount > 0 && (
-              <div className={s.footer}>还有 {overflowCount} 条，请继续输入过滤</div>
+              <div className={s.footer}>还有 {overflowCount} 个，继续输入可缩小范围</div>
             )}
           </Popover.Content>
         </Popover.Portal>

@@ -36,7 +36,7 @@ test('SET-001 助手名称头像、推理显示、发送快捷键与重载持久
 test('MIGRATE-001 迁移说明复制、当前目录来源和新任务预填确认', async ({ app }) => {
   await route(app, '/config-migration');
   await app.getByRole('button', { name: '复制迁移说明', exact: true }).click();
-  await expect(app.getByText('已复制迁移说明。你可以把它粘贴到任意 Hermes 对话中使用。', { exact: true })).toBeVisible();
+  await expect(app.getByText('已复制迁移说明，可以粘贴到任意 Hermes 对话里使用。', { exact: true })).toBeVisible();
   const prompt = (await native({ action: 'clipboard' })).text;
   expect(prompt).toContain('C:\\HermesE2E\\runtime\\hermes-home');
   expect(prompt).toContain('迁移');
@@ -45,6 +45,6 @@ test('MIGRATE-001 迁移说明复制、当前目录来源和新任务预填确�
   const normalize = (value: string) => value.replaceAll('\r\n', '\n').replace(/采集时间：[^\n]+/, '采集时间：[runtime timestamp]');
   await expect.poll(async () => normalize(await app.getByRole('textbox', { name: '输入消息', exact: true }).inputValue())).toBe(normalize(prompt));
   // The guide promises a draft for review, so starting it must not send it.
-  await expect(app.getByRole('button', { name: '中止响应', exact: true })).toHaveCount(0);
+  await expect(app.getByRole('button', { name: '停止回复', exact: true })).toHaveCount(0);
   await app.getByRole('textbox', { name: '输入消息', exact: true }).fill('');
 });

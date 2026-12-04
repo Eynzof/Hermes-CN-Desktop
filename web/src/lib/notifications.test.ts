@@ -82,7 +82,7 @@ describe("decideNotification — approval.request", () => {
     expect(action).toEqual({
       dedupeKey: "approval:s1:r1",
       kind: "approval",
-      title: "需要权限确认",
+      title: "需要你确认",
       body: "rm -rf build",
     });
   });
@@ -103,7 +103,7 @@ describe("decideNotification — approval.request", () => {
       settings: settings(),
       alreadyNotified: never,
     });
-    expect(byDefault?.body).toBe("任务等待你的确认后才能继续");
+    expect(byDefault?.body).toBe("Hermes 在等你确认，确认后才能继续");
   });
 
   it("returns null when the approval toggle is off", async () => {
@@ -211,7 +211,7 @@ describe("decideNotification — message.complete", () => {
     expect(action).toEqual({
       dedupeKey: "complete:s1:live-assistant-1",
       kind: "complete",
-      title: "任务完成",
+      title: "回复完成",
       body: "帮我重构登录模块",
     });
   });
@@ -224,7 +224,7 @@ describe("decideNotification — message.complete", () => {
       settings: settings(),
       alreadyNotified: never,
     });
-    expect(action?.body).toBe("会话回复已就绪");
+    expect(action?.body).toBe("Hermes 已经回复");
   });
 
   it("maps status=error to an error action carrying the error text", async () => {
@@ -236,7 +236,7 @@ describe("decideNotification — message.complete", () => {
       alreadyNotified: never,
     });
     expect(action?.kind).toBe("error");
-    expect(action?.title).toBe("任务出错");
+    expect(action?.title).toBe("回复出错");
     expect(action?.body).toBe("API Key 已失效");
   });
 
@@ -418,7 +418,7 @@ describe("notifyFromGatewayEvent", () => {
     expect(desktopNotify).toHaveBeenCalledTimes(1);
     expect(desktopNotify).toHaveBeenCalledWith({
       kind: "approval",
-      title: "需要权限确认",
+      title: "需要你确认",
       body: "rm -rf build",
       showSystemNotification: true,
       withSound: true,

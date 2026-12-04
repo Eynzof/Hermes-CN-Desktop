@@ -20,16 +20,16 @@ export function replaceSkillFrontmatterName(content: string, name: string): stri
   const bom = content.startsWith("\uFEFF") ? "\uFEFF" : "";
   const source = bom ? content.slice(1) : content;
   if (!source.startsWith("---")) {
-    throw new Error("源 Skill 缺少 YAML frontmatter");
+    throw new Error("源技能缺少 YAML frontmatter");
   }
   const closing = source.slice(3).match(/\r?\n---(?:\r?\n|$)/);
   if (!closing || closing.index === undefined) {
-    throw new Error("源 Skill 的 YAML frontmatter 未闭合");
+    throw new Error("源技能的 YAML frontmatter 没有闭合");
   }
   const frontmatterEnd = 3 + closing.index;
   const frontmatter = source.slice(0, frontmatterEnd);
   if (!/^\s*name\s*:/m.test(frontmatter)) {
-    throw new Error("源 Skill 的 frontmatter 缺少 name 字段");
+    throw new Error("源技能的 frontmatter 缺少 name 字段");
   }
   const renamed = frontmatter.replace(/^([ \t]*name[ \t]*:).*$/m, `$1 ${name}`);
   return `${bom}${renamed}${source.slice(frontmatterEnd)}`;
@@ -131,7 +131,7 @@ export function useSkillMarkdown(
   return useQuery({
     queryKey: ["skill-markdown", eff, name],
     queryFn: ({ signal }) => {
-      if (!name) throw new Error("缺少 Skill 名称");
+      if (!name) throw new Error("缺少技能名称");
       const path = scopedPath(
         `/api/skills/content?name=${encodeURIComponent(name)}`,
         profileOverride,

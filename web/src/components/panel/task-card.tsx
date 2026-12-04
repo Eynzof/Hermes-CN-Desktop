@@ -22,7 +22,7 @@ export function TaskCard({ session, onClick }: TaskCardProps) {
 
   const toolCount = session.tool_call_count ?? 0;
   const tokens = (session.input_tokens ?? 0) + (session.output_tokens ?? 0);
-  const desc = session.preview?.trim() || "尚未输出内容…";
+  const desc = session.preview?.trim() || "还没有输出…";
 
   return (
     <button className={s.card} type="button" onClick={onClick}>
@@ -44,11 +44,11 @@ export function TaskCard({ session, onClick }: TaskCardProps) {
 
       <div className={s.foot}>
         <span>
-          {toolCount} 工具
+          {toolCount} 次工具调用
           {pendingCount > 0 && (
             <>
               {" · "}
-              <span className={s.footAttn}>{pendingCount} 待审批</span>
+              <span className={s.footAttn}>{pendingCount} 个待确认</span>
             </>
           )}
         </span>

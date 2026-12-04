@@ -214,7 +214,7 @@ async function checkBackendVersion(
         return {
           kind: "deferred",
           reason: "external-backend-incompatible",
-          detail: `后端版本为 ${info.version}，当前界面支持 ${expected}。`,
+          detail: `内核版本为 ${info.version}，当前界面需要 ${expected}。`,
         };
       }
       state = {
@@ -309,12 +309,12 @@ export function assertCompatible(): void {
 
   if (state.kind === "mismatch") {
     const expectation = state.seriesMismatch
-      ? `当前 Desktop 兼容的 Core：${expectedCoreSeriesLabel(DESKTOP_VERSION) ?? "未声明"}`
+      ? `当前桌面端兼容的内核版本：${expectedCoreSeriesLabel(DESKTOP_VERSION) ?? "未声明"}`
       : `内核安装记录中的版本：${state.expectedVersion}`;
     const message =
-      `前端与后端版本不匹配。\n${expectation}\n` +
-      `后端实际版本：${state.backendVersion}\n\n` +
-      `请升级 Hermes Agent CN Desktop 到与后端匹配的版本，或重新安装内置内核。`;
+      `界面与内核版本不匹配。\n${expectation}\n` +
+      `内核实际版本：${state.backendVersion}\n\n` +
+      `请把桌面端升级到与内核匹配的版本，或重新安装内置内核。`;
     void fatalErrorAndExit("版本不匹配", message);
     throw new Error(`backend version mismatch: expected ${state.expectedVersion}, got ${state.backendVersion}`);
   }

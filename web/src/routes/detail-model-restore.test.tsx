@@ -51,9 +51,9 @@ function openConversation(seed?: (client: QueryClient, id: string) => void) {
 it("读取历史会话时，按钮和已打开的选择器一起从加载切换为原模型", async () => {
   sessionQuery.mockReturnValue({ data: undefined, isError: false });
   const refresh = openConversation();
-  fireEvent.click(screen.getByRole("button", { name: /模型.*正在读取此对话的模型/ }));
+  fireEvent.click(screen.getByRole("button", { name: /模型.*正在读取这个对话的模型/ }));
   const dialog = await screen.findByRole("dialog");
-  expect(within(dialog).getByText("正在读取此对话的模型…")).toBeTruthy();
+  expect(within(dialog).getByText("正在读取这个对话的模型…")).toBeTruthy();
   expect(within(dialog).queryByText("profile-default")).toBeNull();
 
   sessionQuery.mockReturnValue({ data: { model: "original", model_config: '{"model":"original","provider":"service-a"}' } });
@@ -85,7 +85,7 @@ it("从历史列表首次进入即显示原模型，不借用其他档案或默�
   const chip = screen.getByRole("button", { name: /模型.*original/ });
   fireEvent.click(chip);
   const dialog = await screen.findByRole("dialog");
-  expect(within(dialog).getByText("当前会话").parentElement?.textContent).toBe("当前会话original");
+  expect(within(dialog).getByText("当前对话").parentElement?.textContent).toBe("当前对话original");
   expect(dialog.querySelector('[data-current="true"]')).toBeNull();
 });
 
@@ -109,8 +109,8 @@ it("直达历史会话后立刻连点发送，保留后来输入的草稿，原�
   const send = screen.getByRole("button", { name: "发送消息" });
   fireEvent.click(send);
   fireEvent.click(send);
-  expect(await screen.findByRole("button", { name: "正在确认此对话的模型" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: /模型.*正在确认此对话的模型/ })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "正在确认这个对话的模型…" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /模型.*正在确认这个对话的模型/ })).toBeTruthy();
   expect(editor.value).toBe("first");
   fireEvent.change(editor, { target: { value: "next draft" } });
   await act(async () => finishResume());
@@ -130,7 +130,7 @@ it("无法确认模型时保留重试入口，详情恢复后显示原模型", a
   fireEvent.change(screen.getByRole("textbox", { name: "输入消息" }), { target: { value: "test" } });
   fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
   await waitFor(() => expect(submit).toHaveBeenCalledTimes(1), { timeout: 3500 });
-  fireEvent.click(screen.getByRole("button", { name: /模型.*模型未确认/ }));
+  fireEvent.click(screen.getByRole("button", { name: /模型.*无法确认模型/ }));
   const dialog = screen.getByRole("dialog");
   fireEvent.click(within(dialog).getByRole("button", { name: "重新读取对话模型" }));
   expect(refetch).toHaveBeenCalledTimes(1);

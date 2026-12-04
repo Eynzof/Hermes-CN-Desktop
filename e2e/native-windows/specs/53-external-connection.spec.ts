@@ -46,7 +46,7 @@ test('SET-005 内置及真实外部 Core 的本地自动令牌、远程令牌连
     await app.getByPlaceholder('http://127.0.0.1:9119').fill(baseUrl);
     await app.getByRole('button', { name: '测试连接', exact: true }).click();
     await expect(app.getByText(/^连接正常（/)).toBeVisible({ timeout: 60_000 });
-    await reconnect('保存并连接本地', 'local');
+    await reconnect('保存并连接本机 Hermes', 'local');
     await route(app, '/');
     let local;
     try {
@@ -61,7 +61,7 @@ test('SET-005 内置及真实外部 Core 的本地自动令牌、远程令牌连
     expect(local.evidence.session.billing_provider).toBe('deepseek');
     expect(local.evidence.session.model).toBe('deepseek-v4-flash');
     await route(app, '/connection');
-    await app.getByRole('radio', { name: /^远端服务器 Hermes/ }).click();
+    await app.getByRole('radio', { name: /^远程服务器上的 Hermes/ }).click();
     await app.getByPlaceholder('https://gateway.example.com/hermes').fill(baseUrl);
     const password = app.locator('input[type="password"]').first();
     await password.fill('external-e2e-intentionally-invalid');
@@ -76,7 +76,7 @@ test('SET-005 内置及真实外部 Core 的本地自动令牌、远程令牌连
     expect(remote.evidence.session.id).toBe(local.evidence.session.id);
     await route(app, '/connection');
     await app.getByRole('radio', { name: /^内置内核/ }).click();
-    await reconnect('保存并切回本机内核', 'managed');
+    await reconnect('保存并连接本机 Hermes', 'managed');
     restored = true;
     const managed = await chat(app, `不要调用工具，只回复 MANAGED-${marker}。`, `MANAGED-${marker}`);
     expect(managed.evidence.session.id).not.toBe(local.evidence.session.id);

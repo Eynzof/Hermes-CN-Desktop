@@ -102,7 +102,7 @@ test('WANDER-001 本地 MemOS 状态、端点发现与维护', async ({ app }, i
     await expect(app.getByText(endpoint, { exact: true })).toBeVisible();
   }
   await app.getByRole('button', { name: '重新发现端点', exact: true }).click();
-  await expect(app.getByText('端点已重新发现，客户端已重连', { exact: true })).toBeVisible();
+  await expect(app.getByText('已重新找到端点，客户端已重连', { exact: true })).toBeVisible();
   await expect(health.getByText('ok', { exact: true })).toBeVisible();
   await app.getByRole('button', { name: 'run maintenance', exact: true }).click();
   await expect(app.getByText(/total:.*errors:/)).toBeVisible({ timeout: 120_000 });

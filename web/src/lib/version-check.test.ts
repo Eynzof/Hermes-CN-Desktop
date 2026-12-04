@@ -235,7 +235,7 @@ describe("version-check", () => {
       expect(() => assertCompatible()).toThrow(/backend version mismatch/);
       expect(fatalErrorAndExit).toHaveBeenCalledWith({
         title: "版本不匹配",
-        message: expect.stringContaining("当前 Desktop 兼容的 Core"),
+        message: expect.stringContaining("当前桌面端兼容的内核版本"),
       });
     });
 
@@ -287,9 +287,9 @@ describe("version-check", () => {
     });
 
     it.each([
-      ["0.23.0", "0.23.0", "当前 Desktop 兼容的 Core：0.21.x"],
+      ["0.23.0", "0.23.0", "当前桌面端兼容的内核版本：0.21.x"],
       ["0.21.0", "0.21.1", "内核安装记录中的版本：0.21.0"],
-      ["0.21.0", "0.23.0", "当前 Desktop 兼容的 Core：0.21.x"],
+      ["0.21.0", "0.23.0", "当前桌面端兼容的内核版本：0.21.x"],
     ])("explains a managed mismatch for record %s and backend %s", async (record, actual, expectedLine) => {
       const fatalErrorAndExit = vi.fn(() => new Promise<never>(() => {}));
       stubDesktopRequest({ version: actual, name: "hermes-agent" });
@@ -300,7 +300,7 @@ describe("version-check", () => {
       expect(() => assertCompatible()).toThrow(`backend version mismatch: expected ${record}, got ${actual}`);
       expect(fatalErrorAndExit).toHaveBeenCalledWith({
         title: "版本不匹配",
-        message: expect.stringContaining(`${expectedLine}\n后端实际版本：${actual}\n`),
+        message: expect.stringContaining(`${expectedLine}\n内核实际版本：${actual}\n`),
       });
     });
 

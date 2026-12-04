@@ -14,14 +14,14 @@ test('PROF-003 Build 全步骤、校验、技能选择、MCP 配置及新档案�
   await expect(app.getByText(/名称只允许小写字母/)).toBeVisible();
   await app.getByPlaceholder('例如 work / sandbox').fill('default');
   await next.click();
-  await expect(app.getByText('已存在同名档案', { exact: true })).toBeVisible();
+  await expect(app.getByText('已经有同名的档案了', { exact: true })).toBeVisible();
   await app.getByPlaceholder('例如 work / sandbox').fill(name);
-  await app.getByPlaceholder('一两句话说明这个档案的角色。').fill('由原生端到端向导生成的独立测试档案');
+  await app.getByPlaceholder('用一两句话说明这个档案是做什么的。').fill('由原生端到端向导生成的独立测试档案');
   await next.click();
   await app.getByRole('combobox').selectOption(`deepseek\0${baseline.model}`);
   await next.click();
   await app.getByRole('checkbox', { name: /从完整默认技能包开始/ }).uncheck();
-  const filter = app.getByPlaceholder('过滤技能（名称 / 描述 / 分类）');
+  const filter = app.getByPlaceholder('按名称、描述或分类筛选技能');
   await filter.fill('no-matching-skill-unique');
   await expect(app.getByText('没有匹配的技能', { exact: true })).toBeVisible();
   await filter.fill('hermes-agent');
@@ -33,15 +33,15 @@ test('PROF-003 Build 全步骤、校验、技能选择、MCP 配置及新档案�
   await optional.uncheck();
   await expect(optional).not.toBeChecked();
   await next.click();
-  await app.getByRole('button', { name: '添加 server', exact: true }).click();
-  await expect(app.getByText('MCP server 需要一个名字', { exact: true })).toBeVisible();
+  await app.getByRole('button', { name: '添加服务', exact: true }).click();
+  await expect(app.getByText('请给 MCP 服务起个名字', { exact: true })).toBeVisible();
   const fields = app.getByRole('main').getByRole('textbox');
   await fields.nth(0).fill(server);
-  await app.getByRole('button', { name: '添加 server', exact: true }).click();
-  await expect(app.getByText('给 MCP server 一个 URL 或 command', { exact: true })).toBeVisible();
+  await app.getByRole('button', { name: '添加服务', exact: true }).click();
+  await expect(app.getByText('请填写 MCP 服务的 URL 或启动命令', { exact: true })).toBeVisible();
   await fields.nth(2).fill(python);
   await fields.nth(3).fill(`${path.join(root, 'native-windows', 'scripts', 'mcp-evidence.py')} ${root}`);
-  await app.getByRole('button', { name: '添加 server', exact: true }).click();
+  await app.getByRole('button', { name: '添加服务', exact: true }).click();
   await expect(app.getByRole('button', { name: `移除 ${server}`, exact: true })).toBeVisible();
   await next.click();
   await expect(app.getByRole('main')).toContainText(name);
@@ -54,7 +54,7 @@ test('PROF-003 Build 全步骤、校验、技能选择、MCP 配置及新档案�
   await expect(app).toHaveURL(/#\/profiles$/);
   try {
     await switchProfile(app, name);
-    const browse = app.getByRole('button', { name: '先看看界面', exact: true });
+    const browse = app.getByRole('button', { name: '先随便看看', exact: true });
     if (await browse.isVisible()) await browse.click();
     await route(app, '/models');
     await app.getByRole('button', { name: /^DeepSeek(?: 当前| 已保存密钥)?$/ }).click();

@@ -12,7 +12,7 @@ test('PROF-002 克隆档案切换、配置可用、记忆隔离及切回后继�
   try {
     await route(app, '/memory');
     await app.getByRole('button', { name: '添加记忆', exact: true }).click();
-    await app.getByPlaceholder('例如：用户偏好使用 TypeScript，修改前先跑 typecheck。').fill(marker);
+    await app.getByPlaceholder('例如：我习惯用 TypeScript，改代码前先跑一遍类型检查。').fill(marker);
     await app.getByRole('button', { name: '保存', exact: true }).click();
     await expect(app.locator('article').filter({ hasText: marker })).toBeVisible();
     const before = await bridge<any>(app, 'getRuntimeInfo');

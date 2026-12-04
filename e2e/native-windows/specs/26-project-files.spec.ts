@@ -27,7 +27,7 @@ async function projectChat(app: Page, prefix: string) {
   await app.getByRole('row').filter({ hasText: name }).click();
   const projectRoute = new URL(app.url()).hash.slice(1);
   await app.getByRole('button', { name: '新对话', exact: true }).click();
-  await expect(app.getByRole('button', { name: new RegExp('不指定默认工作区：') })).toHaveAttribute('aria-label', `不指定默认工作区：${folder}`);
+  await expect(app.getByRole('button', { name: new RegExp('不使用默认工作区：') })).toHaveAttribute('aria-label', `不使用默认工作区：${folder}`);
   const result = await sendChat(app, `当前工作区是 ${folder}。请调用读取文件工具读取 readme.md，回复其中的英文内容，不要修改文件。`, 'original content');
   const rail = app.getByRole('complementary', { name: '预览面板', exact: true });
   if (!await rail.isVisible()) await app.getByRole('button', { name: '预览面板', exact: true }).click();
@@ -93,7 +93,7 @@ test('CHAT-009 文件预览编辑、未保存取消、磁盘冲突、分屏及�
   await editor.fill('draft before outside write');
   writeFileSync(path.join(folder, 'readme.md'), 'outside content\r\n');
   await rail.getByRole('button', { name: '保存', exact: true }).click();
-  await expect(rail.getByText('文件已在磁盘上发生变化', { exact: true })).toBeVisible();
+  await expect(rail.getByText('文件已被其他程序修改', { exact: true })).toBeVisible();
   expect(readFileSync(path.join(folder, 'readme.md'), 'utf8')).toBe('outside content\r\n');
   await rail.getByRole('button', { name: '放弃并重新加载', exact: true }).click();
   await expect(rail).toContainText('outside content');
