@@ -1,4 +1,5 @@
 .soulPage {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -195,4 +196,11 @@
   color: var(--h-err);
   background: color-mix(in srgb, var(--h-err) 8%, var(--h-bg-pane));
   border: 1px solid color-mix(in srgb, var(--h-err) 24%, var(--h-line));
+}
+
+.tabDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--h-warn);
 }

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { writeSoulWithHistory } from "@/lib/soul-commit";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -388,10 +389,14 @@ export interface UpdateProfileSoulInput {
 export function useUpdateProfileSoul() {
   const qc = useQueryClient();
   return useMutation<MutationOkResponse, Error, UpdateProfileSoulInput>({
-    mutationFn: ({ name, content }) =>
-      putJSON(profilePath(name, "/soul"), { content }, MutationOkResponse),
+    // 与人格页共用写入链路：覆盖前的内容会记进该档案的人格历史版本。
+    mutationFn: async ({ name, content }) => {
+      await writeSoulWithHistory({ profile: name, content, source: "profile-dialog" });
+      return { ok: true };
+    },
     onSuccess: (_result, { name }) => {
       qc.invalidateQueries({ queryKey: ["profile-soul", name] });
+      qc.invalidateQueries({ queryKey: ["soul-store", name] });
       // 改的若是当前档案，SOUL 页也要刷新。
       qc.invalidateQueries({ queryKey: ["soul"] });
     },

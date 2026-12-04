@@ -731,6 +731,18 @@ const tauriBridge = {
     return invokeCommand("write_user_profile", { content });
   },
 
+  async soulStoreRead(input: { profile: string; name: string }): Promise<string | null> {
+    return invokeCommand("soul_store_read", { input });
+  },
+
+  async soulStoreWrite(input: { profile: string; name: string; content: string }): Promise<boolean> {
+    return invokeCommand("soul_store_write", { input });
+  },
+
+  async soulStoreRemove(input: { profile: string; name: string }): Promise<boolean> {
+    return invokeCommand("soul_store_remove", { input });
+  },
+
   async uiStoreSnapshot(): Promise<UiStoreSnapshot> {
     return invokeCommand("ui_store_snapshot");
   },
