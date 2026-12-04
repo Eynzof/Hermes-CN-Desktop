@@ -6,6 +6,7 @@ import {
   ConfigSetResult,
   SubagentSteerResult,
   SubagentInterruptResult,
+  SessionRedirectResult,
   CommandDispatchResult,
   FileAttachResult,
   ImageAttachResult,
@@ -52,6 +53,7 @@ import { sessionCreateParams } from "@/lib/session-create";
 import {
   applyGatewayEventAtom,
   chatRuntimeBySessionAtom,
+  appendSteerAtom,
   createEmptyChatRuntime,
   ensureChatSessionAtom,
   gwConnectionAtom,
@@ -866,6 +868,41 @@ export function useGateway() {
     [ensureSubscribed, markSessionInterrupted, setSessionError, store],
   );
 
+  /**
+   * 「立即发送」：回复进行中把一条纯文字消息即时送达 agent（Core
+   * session.redirect，见 protocol SessionRedirectResult）。被接受时把它作为
+   * steer part 挂到当前回复上；回合已结束、旧运行时没有这个方法、或网关
+   * 报错时返回 "rejected"，调用方保留排队，等回复结束后照常发送。
+   */
+  const redirectSession = useCallback(
+    async (sessionId: string, text: string): Promise<"redirected" | "queued" | "rejected"> => {
+      const gatewaySessionId = resolveGatewaySessionId(sessionId) ?? sessionId;
+      const trimmed = text.trim();
+      if (!gatewaySessionId || !trimmed) return "rejected";
+      ensureSubscribed();
+      let status: "redirected" | "queued" | "rejected";
+      try {
+        status = parseGatewayResult(
+          SessionRedirectResult,
+          await getGatewayClient().request(
+            "session.redirect",
+            { session_id: gatewaySessionId, text: trimmed },
+            { timeoutMs: 10_000 },
+          ),
+          "session.redirect",
+        ).status;
+      } catch (error) {
+        console.warn("session.redirect failed; keeping the prompt queued:", error);
+        return "rejected";
+      }
+      if (status !== "rejected") {
+        store.set(appendSteerAtom, { sessionId: gatewaySessionId, text: trimmed });
+      }
+      return status;
+    },
+    [ensureSubscribed, store],
+  );
+
   const setSessionTitle = useCallback(
     async (sessionId: string, title: string) => {
       const cleanTitle = title.trim();
@@ -926,6 +963,7 @@ export function useGateway() {
     attachFile,
     detectDroppedPath,
     interruptSession,
+    redirectSession,
     setSessionTitle,
     disconnect,
   };

@@ -436,7 +436,32 @@ function mergeAssistantMessages(current: HermesUIMessage, incoming: HermesUIMess
   };
 }
 
-function mergeToolResult(messages: HermesUIMessage[], msg: SessionMessage): boolean {
+// Core 的 /steer（Desktop「立即发送」在工具执行中送达时）把用户消息追加在
+// 这批工具最后一个结果的末尾："\n\nUser injection prompt: <text>"（见 Core
+// agent/conversation_loop.py）。落库后它只存在于 tool 行里——重载历史时拆出
+// 来，工具输出还原成原样，用户那句话还原成 steer part，排在该工具之后。
+const STEER_INJECTION_MARKER = "\n\nUser injection prompt: ";
+
+export function splitSteerInjections(content: string | null | undefined): {
+  content: string | null | undefined;
+  steers: string[];
+} {
+  if (typeof content !== "string") return { content, steers: [] };
+  const index = content.indexOf(STEER_INJECTION_MARKER);
+  if (index === -1) return { content, steers: [] };
+  const steers = content
+    .slice(index)
+    .split(STEER_INJECTION_MARKER)
+    .map((text) => text.replace(/^(?:User injection prompt:\s*)+/, "").trim())
+    .filter(Boolean);
+  return { content: content.slice(0, index), steers };
+}
+
+function steerParts(steers: string[]): HermesMessagePart[] {
+  return steers.map((text) => ({ type: "steer", text }));
+}
+
+function mergeToolResult(messages: HermesUIMessage[], msg: SessionMessage, steers: string[] = []): boolean {
   const completedAt = msg.timestamp ? msg.timestamp * 1000 : Date.now();
   const output = normalizeContent(msg.content);
 
@@ -465,6 +490,13 @@ function mergeToolResult(messages: HermesUIMessage[], msg: SessionMessage): bool
       output: output ?? part.output,
       completedAt: safeCompletedAt,
     };
+    if (steers.length) {
+      // 插在这批工具调用的最后一个 tool part 之后（同一批的其余结果还会
+      // 陆续回填到前面的 tool part，不受影响）。
+      let insertAt = toolIndex + 1;
+      while (insertAt < parts.length && parts[insertAt]!.type === "tool") insertAt += 1;
+      parts.splice(insertAt, 0, ...steerParts(steers));
+    }
     messages[messageIndex] = {
       ...message,
       parts,
@@ -479,11 +511,22 @@ function mergeToolResult(messages: HermesUIMessage[], msg: SessionMessage): bool
 export function legacySessionMessagesToHermesUIMessages(messages: SessionMessage[]): HermesUIMessage[] {
   const result: HermesUIMessage[] = [];
 
-  for (const msg of messages) {
+  for (const rawMsg of messages) {
+    let msg = rawMsg;
+    let steers: string[] = [];
+    if (rawMsg.role === "tool") {
+      const split = splitSteerInjections(rawMsg.content);
+      if (split.steers.length) {
+        steers = split.steers;
+        msg = { ...rawMsg, content: split.content ?? "" };
+      }
+    }
     if (msg.role === "tool") {
-      if (mergeToolResult(result, msg)) continue;
+      if (mergeToolResult(result, msg, steers)) continue;
       const fallback = legacySessionMessageToHermesUIMessage(msg);
-      if (fallback) result.push(fallback);
+      if (fallback) {
+        result.push(steers.length ? { ...fallback, parts: [...fallback.parts, ...steerParts(steers)] } : fallback);
+      }
       continue;
     }
 
@@ -564,6 +607,11 @@ function partsToBlocks(
     }
     if (part.type === "tool") {
       blocks.push({ type: "tool", tool: toolPartToToolEntry(part, message) });
+      continue;
+    }
+    if (part.type === "steer") {
+      const text = normalizeContent(part.text);
+      if (text) blocks.push({ type: "steer", text });
     }
   }
 
@@ -1336,13 +1384,82 @@ function absorbOrphanLiveContinuation(
   };
 }
 
+/**
+ * 「立即发送」走 session.redirect 时，Core 在模型生成中途把补充消息落库为
+ * 一条真正的 user 行（见 Core agent/conversation_loop.py
+ * _apply_active_turn_redirect），之前已经显示的半截回复是它前面的 assistant
+ * 行。live 侧同一句话是挂在当前回复里的 steer part。历史一旦含有这条 user
+ * 行，就把 live 回复在该 steer 处拆成「前半段 assistant / user / 后半段
+ * assistant」，交给下面的常规合并逐条对齐——否则两边各显示一份。
+ * 工具执行中送达的 steer 不会落成 user 行（它在工具结果里，重载时由
+ * splitSteerInjections 还原成 steer part），这里保持原样。
+ */
+export function expandPersistedSteers(
+  stored: HermesUIMessage[],
+  live: HermesUIMessage[],
+): HermesUIMessage[] {
+  if (!live.some((message) => message.parts.some((part) => part.type === "steer"))) return live;
+  const storedUsers = stored
+    .filter((message) => message.role === "user")
+    .map((message) => ({ text: canonicalText(message), createdAt: message.createdAt }));
+  const used = new Set<number>();
+  // 返回落库那条 user 行的时间：合并结果按 createdAt 排序，拆出来的 user /
+  // 后半段 assistant 必须排在前半段之后。
+  const persistedAt = (text: string): number | undefined => {
+    const comparable = comparableText(normalizeContent(text));
+    const index = storedUsers.findIndex((candidate, at) => !used.has(at) && candidate.text === comparable);
+    if (index === -1) return undefined;
+    used.add(index);
+    return storedUsers[index]!.createdAt;
+  };
+
+  return live.flatMap((message) => {
+    if (message.role !== "assistant" || !message.parts.some((part) => part.type === "steer")) return [message];
+    const out: HermesUIMessage[] = [];
+    let segment: HermesMessagePart[] = [];
+    let segmentIndex = 0;
+    let segmentCreatedAt = message.createdAt;
+    const pushAssistant = (status: HermesUIMessage["status"]) => {
+      if (segment.length === 0) return;
+      out.push({
+        ...message,
+        id: segmentIndex === 0 ? message.id : `${message.id}-after-steer-${segmentIndex}`,
+        createdAt: segmentCreatedAt,
+        status,
+        parts: segment,
+      });
+      segment = [];
+    };
+    message.parts.forEach((part, index) => {
+      const storedAt = part.type === "steer" ? persistedAt(part.text) : undefined;
+      if (part.type !== "steer" || storedAt === undefined) {
+        segment.push(part);
+        return;
+      }
+      pushAssistant("complete");
+      segmentIndex += 1;
+      segmentCreatedAt = Math.max(storedAt, segmentCreatedAt);
+      out.push({
+        id: `${message.id}-steer-${index}`,
+        sessionId: message.sessionId,
+        role: "user",
+        createdAt: segmentCreatedAt,
+        status: "complete",
+        parts: [{ type: "text", text: part.text }],
+      });
+    });
+    pushAssistant(message.status);
+    return out;
+  });
+}
+
 export function mergeHermesUIMessages(
   rawStored: HermesUIMessage[],
   rawLive: HermesUIMessage[],
 ): HermesUIMessage[] {
   if (rawLive.length === 0) return rawStored;
   if (rawStored.length === 0) return rawLive;
-  const { stored, live } = absorbOrphanLiveContinuation(rawStored, rawLive);
+  const { stored, live } = absorbOrphanLiveContinuation(rawStored, expandPersistedSteers(rawStored, rawLive));
   if (live.length === 0) return stored;
 
   // The gateway reducer already groups live deltas by assistant message. A

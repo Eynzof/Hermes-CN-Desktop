@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ComposerAttachment } from "@/components/chat/composer-types";
 import {
+  canSteerQueuedEntry,
   deserializeQueue,
   enqueue,
   entriesFor,
@@ -165,5 +166,16 @@ describe("hasNonSerializableAttachments", () => {
     const state = { s1: [{ id: "q1", text: "hi", attachments: [null, undefined, "x" as any], queuedAt: 1 }] };
     expect(() => hasNonSerializableAttachments(state)).not.toThrow();
     expect(hasNonSerializableAttachments(state)).toBe(false);
+  });
+});
+
+describe("canSteerQueuedEntry", () => {
+  it("only lets plain text be delivered mid-reply", () => {
+    expect(canSteerQueuedEntry(entry({ text: "改用 Python" }))).toBe(true);
+    expect(canSteerQueuedEntry(entry({ text: "   " }))).toBe(false);
+    expect(canSteerQueuedEntry(entry({ text: "/compress" }))).toBe(false);
+    expect(
+      canSteerQueuedEntry(entry({ text: "看图", attachments: [{ id: "a" } as ComposerAttachment] })),
+    ).toBe(false);
   });
 });

@@ -50,7 +50,8 @@ export type AssistantTurnBlock =
   | { type: "progress"; text: string }
   | { type: "image"; image: ImageEntry }
   | { type: "tool"; tool: ToolEntry }
-  | { type: "moa_reference"; label: string; text: string; index?: number; count?: number };
+  | { type: "moa_reference"; label: string; text: string; index?: number; count?: number }
+  | { type: "steer"; text: string };
 
 export interface PendingApproval {
   requestId: string;
@@ -347,7 +348,7 @@ function appendReasoningPart(parts: HermesMessagePart[], text: string): HermesMe
 function upsertFinalSegmentReasoning(parts: HermesMessagePart[], text: string): HermesMessagePart[] {
   let start = 0;
   parts.forEach((part, index) => {
-    if (part.type === "tool") start = index + 1;
+    if (part.type === "tool" || part.type === "steer") start = index + 1;
   });
   const existing = parts.findIndex((part, index) => index >= start && part.type === "reasoning");
   if (existing !== -1) {
@@ -379,9 +380,11 @@ function appendToolPart(parts: HermesMessagePart[], tool: HermesToolPart): Herme
 function mergeFinalTextPart(parts: HermesMessagePart[], finalText: string): HermesMessagePart[] {
   if (!finalText) return parts;
   const next = withoutProgressParts(parts);
+  // 工具调用与中途转向（steer）都是段落边界：final text 只代表最后一个
+  // 边界之后的回答，边界之前的正文必须原样保留在原来的位置。
   let lastToolIndex = -1;
   next.forEach((part, index) => {
-    if (part.type === "tool") lastToolIndex = index;
+    if (part.type === "tool" || part.type === "steer") lastToolIndex = index;
   });
   const finalSegmentStart = lastToolIndex + 1;
   const existingFinalSegment = textFromParts(next.slice(finalSegmentStart));
@@ -1341,6 +1344,32 @@ export const startPromptAtom = atom(
         activeAssistantId: assistantId,
       })),
     );
+  },
+);
+
+/**
+ * 把一条已被 Core 接受的中途转向消息（session.redirect）挂到当前回复上：
+ * 作为 steer part 追加在此刻已输出内容之后，之后的流式输出自然落在它下面。
+ * 没有进行中的回复时返回 false，调用方应回落到排队。
+ */
+export const appendSteerAtom = atom(
+  null,
+  (get, set, params: { sessionId: string; text: string }): boolean => {
+    const text = params.text.trim();
+    if (!text) return false;
+    const runtime = get(chatRuntimeBySessionAtom)[params.sessionId];
+    const activeId = runtime?.activeAssistantId;
+    if (!runtime || !activeId || !isStreamingStatus(runtime.streamStatus)) return false;
+    if (!runtime.messages.some((message) => message.id === activeId)) return false;
+    set(chatRuntimeBySessionAtom, (state) =>
+      updateSessionRuntime(state, params.sessionId, (current) =>
+        updateMessage({ ...current, updatedAt: Date.now() }, activeId, (message) => ({
+          ...message,
+          parts: [...withoutProgressParts(message.parts), { type: "steer", text }],
+        })),
+      ),
+    );
+    return true;
   },
 );
 

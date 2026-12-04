@@ -390,6 +390,16 @@ const HermesMoaReferenceMessagePart = z.object({
   count: z.number().optional(),
 });
 
+// 中途转向（steering）：回复进行中用户点「立即发送」送达 agent 的消息。
+// 它属于当前这轮回复（不开新一轮），所以作为 assistant 消息里的一个 part，
+// 落在发送那一刻已经输出的内容之后。仅客户端产生（session.redirect /
+// session.steer 被接受时），以及从落库工具结果里的
+// "User injection prompt:" 标记还原。
+const HermesSteerMessagePart = z.object({
+  type: z.literal("steer"),
+  text: z.string(),
+});
+
 export const HermesMessagePart = z.discriminatedUnion("type", [
   HermesTextMessagePart,
   HermesReasoningMessagePart,
@@ -398,6 +408,7 @@ export const HermesMessagePart = z.discriminatedUnion("type", [
   HermesToolMessagePart,
   HermesNoticeMessagePart,
   HermesMoaReferenceMessagePart,
+  HermesSteerMessagePart,
 ]);
 export type HermesMessagePart = z.infer<typeof HermesMessagePart>;
 
@@ -1770,6 +1781,16 @@ export function parseGatewayEvent(value: unknown): GatewayEvent {
   if (known.success) return known.data;
   return RawGatewayEvent.parse(value);
 }
+
+// session.redirect：回复进行中把一条消息即时送达 agent（Desktop「立即发送」）。
+// redirected = 正在等模型时取消本次请求、带上这条消息重试（已完成的工具结果
+// 保留）；工具执行中 Core 自动降级为 steer，在这批工具结束后注入，同样回
+// redirected。queued = 回合刚启动、agent 还没建好，Core 把它排成下一轮。
+// rejected = 回合已经结束或运行时不支持，客户端回落到自己的排队。
+export const SessionRedirectResult = z.object({
+  status: z.enum(["redirected", "queued", "rejected"]),
+  text: z.string().optional(),
+});
 
 export const SubagentSteerResult = z.object({
   status: z.enum(["queued", "rejected"]),

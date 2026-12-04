@@ -73,6 +73,17 @@ export function shouldAutoDrainOnSettle(params: AutoDrainSettleInput): boolean {
   return params.queueLength > 0;
 }
 
+/**
+ * 回复进行中能不能「立即发送」（Core session.redirect）：只接受纯文字。
+ * 附件需要单独一次模型调用，斜杠指令走的是 command.dispatch，这两类仍然
+ * 排队，等这次回复结束后发送。
+ */
+export function canSteerQueuedEntry(entry: Pick<QueuedPromptEntry, "text" | "attachments">): boolean {
+  const text = entry.text.trim();
+  if (!text || entry.attachments.length > 0) return false;
+  return !text.startsWith("/");
+}
+
 // ---- Persistence -----------------------------------------------------------
 
 /** Strip transient (non-serializable) attachment fields before persisting. */
