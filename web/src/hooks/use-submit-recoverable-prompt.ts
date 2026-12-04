@@ -22,8 +22,10 @@ import { buildComposerDisplayText, prepareComposerPrompt } from "@/lib/composer-
 import { resolveComposerSkillCommand } from "@/lib/composer-skills";
 import { fetchJSON, isRemoteConnection, readFileDataUrl, readImageBytesFromPath, uploadAttachmentFile } from "@/lib/transport";
 import {
+  rememberAnnouncedWorkspace,
   rememberSessionWorkspace,
   rememberWorkspaceProject,
+  workspaceNeedsAnnouncement,
 } from "@/lib/workspaces";
 
 
@@ -253,6 +255,8 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
             boundary = undefined;
           }
         }
+        const workspaceSessionIds = [sessionId, target.sessionId, persistentSessionId];
+        const announceWorkspace = workspaceNeedsAnnouncement(workspaceSessionIds, workspacePath);
         const preparation = prepareComposerPrompt(sessionId, payload, {
           attachImage,
           attachImageBytes,
@@ -273,6 +277,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           stagedFiles: retry ? files : undefined,
           onFileStaged: (id, result) => files.set(id, result),
           detachImage: (sid, path) => getGatewayClient().request("image.detach", { session_id: sid, path }),
+          announceWorkspace,
         });
         staging = preparation;
         const prepared = await preparation.finally(() => {
@@ -291,6 +296,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
             onDispatched() {
               dispatch.onDispatched();
               sentPrompts.add(prepared.promptText);
+              if (announceWorkspace) rememberAnnouncedWorkspace(workspaceSessionIds, workspacePath);
             },
           },
           displayText: prepared.displayText,

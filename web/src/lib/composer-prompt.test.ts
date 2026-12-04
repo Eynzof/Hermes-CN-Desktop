@@ -495,3 +495,20 @@ describe("composer prompt preparation", () => {
     expect(stripHermesUiWorkspaceContext(input)).toBe("Just a normal message.");
   });
 });
+
+describe("workspace block announcement", () => {
+  const helpers = { attachImage: vi.fn(), detectDroppedPath: vi.fn() };
+  const payload = { text: "看看 README", attachments: [], workspacePath: "C:\\work\\v1" };
+
+  it("prefixes the workspace block when the session has not been told yet", async () => {
+    const result = await prepareComposerPrompt("s1", payload, helpers);
+    expect(result.promptText.startsWith("[Hermes UI Workspace]\nworkspace=C:\\work\\v1\n")).toBe(true);
+    expect(result.promptText.endsWith("看看 README")).toBe(true);
+    expect(stripHermesUiWorkspaceContext(result.promptText)).toBe("看看 README");
+  });
+
+  it("sends only the user text once the workspace was announced", async () => {
+    const result = await prepareComposerPrompt("s1", payload, helpers, { announceWorkspace: false });
+    expect(result.promptText).toBe("看看 README");
+  });
+});
