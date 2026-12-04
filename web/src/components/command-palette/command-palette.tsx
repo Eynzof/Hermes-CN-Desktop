@@ -207,10 +207,10 @@ export function CommandPalette() {
   };
 
   const loadingLabel = [
-    sessionsQuery.isFetching ? "会话" : "",
-    skillsQuery.isFetching ? "Skills" : "",
+    sessionsQuery.isFetching ? "对话" : "",
+    skillsQuery.isFetching ? "技能" : "",
     filesFetching ? "文件" : "",
-  ].filter(Boolean).join(" / ");
+  ].filter(Boolean).join("、");
 
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
@@ -249,7 +249,7 @@ export function CommandPalette() {
                   event.preventDefault();
                   close();
                 }}
-                placeholder="搜索命令、会话、项目、文件或 Skill…"
+                placeholder="搜索命令、对话、项目、文件或技能…"
                 autoComplete="off"
                 spellCheck={false}
               />
@@ -259,8 +259,8 @@ export function CommandPalette() {
               {groups.length === 0 ? (
                 <Command.Empty className={s.empty}>
                   {shouldLoadCommandPaletteFiles(search) && filesFetching
-                    ? "正在搜索项目根目录…"
-                    : "没有匹配的命令或内容"}
+                    ? "正在搜索项目文件…"
+                    : "没有找到匹配的结果"}
                 </Command.Empty>
               ) : (
                 groups.map((group) => (
@@ -290,7 +290,7 @@ export function CommandPalette() {
             </Command.List>
             <div className={s.footer}>
               <span>↑↓ 选择 · Enter 打开 · ⌘K / Ctrl+K 切换</span>
-              {loadingLabel ? <span>正在同步 {loadingLabel}</span> : <span>{items.length} 个候选</span>}
+              {loadingLabel ? <span>正在加载{loadingLabel}…</span> : <span>{items.length} 个结果</span>}
             </div>
           </Command>
         </Dialog.Content>

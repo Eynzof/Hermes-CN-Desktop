@@ -1023,7 +1023,7 @@ function showBootstrapOverlay(initialMessage: string): {
       const result = await tauriBridge.exportDebugBundle();
       exportStatus.textContent = `诊断包已保存到 ${result.zipPath}`;
     } catch (error) {
-      exportStatus.textContent = `导出失败，可重试。${normalizeTauriInvokeError(error).message}`;
+      exportStatus.textContent = `导出失败，可以重试。${normalizeTauriInvokeError(error).message}`;
     } finally {
       exportButton.disabled = false;
     }
@@ -1317,7 +1317,7 @@ export async function installTauriBridge(): Promise<void> {
   // the React app from racing the managed dashboard startup.
   if (shouldWaitForManagedRuntimeConfig(config)) {
     const result = await waitForBootstrap(
-      "正在唤醒Hermes...",
+      "正在唤醒 Hermes…",
       () => invokeCommand("get_runtime_config"),
       () => invokeCommand("runtime_info"),
     );
