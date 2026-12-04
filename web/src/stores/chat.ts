@@ -697,13 +697,14 @@ function reduceGatewayEventInner(
 
     case "message.start": {
       const gatewayTurnId = typeof payload.turn_id === "string" && payload.turn_id ? payload.turn_id : undefined;
+      const stableMessageId = typeof payload.message_id === "string" && payload.message_id ? payload.message_id : undefined;
       const activeId = isStreamingStatus(runtime.streamStatus) ? runtime.activeAssistantId : undefined;
       const activeTurn = activeId && gatewayTurnId
         ? runtime.messages.find(message => message.id === activeId)?.metadata?.gatewayTurnId : undefined;
       const changedTurn = activeTurn !== undefined && activeTurn !== gatewayTurnId;
       const id = activeId && !changedTurn ? activeId
         : gatewayTurnId ? `gateway-assistant-${gatewayTurnId}` : assistantClientId(now);
-      return ensureAssistantMessage(
+      const started = ensureAssistantMessage(
         {
           ...runtime,
           streamStatus: "streaming",
@@ -721,6 +722,10 @@ function reduceGatewayEventInner(
         now,
         gatewayTurnId,
       );
+      // P0-2：Core 给了稳定消息 id 就记在消息上，合并历史时按它对齐。
+      return stableMessageId
+        ? updateMessage(started, id, (message) => ({ ...message, metadata: { ...message.metadata, messageId: stableMessageId } }))
+        : started;
     }
 
     case "message.delta": {

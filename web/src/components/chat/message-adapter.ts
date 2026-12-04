@@ -311,6 +311,8 @@ function legacyMetadata(msg: SessionMessage): HermesMessageMetadata | undefined 
     persistedId: msg.id,
   };
   if (typeof msg.turn_id === "string" && msg.turn_id) metadata.gatewayTurnId = msg.turn_id;
+  const messageId = (msg as { message_id?: unknown }).message_id;
+  if (typeof messageId === "string" && messageId) metadata.messageId = messageId;
   if (typeof msg.finish_reason === "string" && msg.finish_reason) {
     metadata.finishReason = msg.finish_reason;
   }
@@ -1106,8 +1108,22 @@ function isCorruptedLiveCompletionSupersededByStored(
     canonicalToolIdentityComparable(stored) === canonicalToolIdentityComparable(live);
 }
 
+/**
+ * 稳定身份（P0-2：Core 在事件和落库行上都带 message_id）。相同即同一条，
+ * 直接对齐、不做文本猜测。不同不能当否决：一条 live 回复可能跨多条落库
+ * assistant 行（每行各有 message_id），合并后的历史消息只带第一行的 id。
+ * 不同或任一边没有时，退回回合（turn_id / 提交边界）+ 工具 id 对齐。
+ */
+function sameStableMessage(stored: HermesUIMessage, live: HermesUIMessage): boolean | undefined {
+  const storedId = stored.metadata?.messageId;
+  const liveId = live.metadata?.messageId;
+  if (!storedId || !liveId) return undefined;
+  return storedId === liveId;
+}
+
 function isSameCanonicalMessage(stored: HermesUIMessage, live: HermesUIMessage): boolean {
   if (stored.id === live.id || hasSamePersistedId(stored, live)) return true;
+  if (sameStableMessage(stored, live) === true) return true;
   if (stored.role !== live.role) return false;
   if (stored.metadata?.persistedId !== undefined && live.metadata?.persistedId !== undefined) return false;
 
@@ -1498,6 +1514,11 @@ function combineTurnAssistant(
   const storedTurn = stored.metadata?.gatewayTurnId;
   const liveTurn = live.metadata?.gatewayTurnId;
   if (storedTurn && liveTurn && storedTurn !== liveTurn) return null;
+  if (sameStableMessage(stored, live) === true) {
+    // 同一条消息：落库已写完且 live 已结束时内容以落库为准，否则以 live 为准。
+    const preferStored = isFinishedStoredAssistant(stored) && live.status !== "streaming";
+    return withLiveOutcome(mergeMatchedMessage(stored, live, preferStored), live);
+  }
   if (mode === "identity") {
     if (stored.id === live.id || hasSamePersistedId(stored, live) || isSameCanonicalMessage(stored, live)) {
       return mergeMatchedMessage(stored, live);
