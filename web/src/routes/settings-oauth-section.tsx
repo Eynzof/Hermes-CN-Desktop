@@ -12,7 +12,7 @@ import {
 import { useConfirm } from "@/lib/use-confirm";
 import { CopyButton } from "@/components/ui/copy-button";
 import { openExternalUrl } from "@/lib/external-links";
-import { Badge, Button, Input, LoadingState } from "@hermes/shared-ui";
+import { Badge, Button, ButtonGroup, Input, LoadingState } from "@hermes/shared-ui";
 import settings from "./settings.module.css";
 import s from "./settings-oauth-section.module.css";
 
@@ -109,7 +109,7 @@ export function OAuthProvidersSection({ onlyProvider, excludeProvider, reauthent
             <div className={s.oauthTitle}>OAuth 登录</div>
             <div className={s.oauthDesc}>OAuth 状态加载失败：{error instanceof Error ? error.message : String(error)}</div>
           </div>
-          <Button variant="outline" onClick={() => void refetch()}>重试</Button>
+          <ButtonGroup><Button variant="outline" onClick={() => void refetch()}>重试</Button></ButtonGroup>
         </div>
       </div>
     );
@@ -125,7 +125,7 @@ export function OAuthProvidersSection({ onlyProvider, excludeProvider, reauthent
             {connectedCount}/{providers.length} 个 OAuth 登录已连接
           </div>
         </div>
-        <Button variant="outline" onClick={() => void refetch()}>刷新</Button>
+        <ButtonGroup><Button variant="outline" onClick={() => void refetch()}>刷新</Button></ButtonGroup>
       </div>}
 
       {providers.map((provider) => {
@@ -149,8 +149,8 @@ export function OAuthProvidersSection({ onlyProvider, excludeProvider, reauthent
                 {provider.status.error && ` · ${provider.status.error}`}
               </div>
             </div>
-            <div className={s.providerRight}>
-              <Badge tone={badgeTone(status)} size="sm">{needsLogin ? "需要重新登录" : badgeLabel(status)}</Badge>
+            <ButtonGroup className={s.providerRight}>
+              <Badge tone={badgeTone(status)} size="lg">{needsLogin ? "需要重新登录" : badgeLabel(status)}</Badge>
               {canLogin && (
                 <Button variant="solid" tone="accent" onClick={() => setLoginProvider(provider)}>
                   {needsLogin ? "重新登录" : "登录"}
@@ -176,7 +176,7 @@ export function OAuthProvidersSection({ onlyProvider, excludeProvider, reauthent
                   文档 ↗
                 </Button>
               )}
-            </div>
+            </ButtonGroup>
           </div>
         );
       })}

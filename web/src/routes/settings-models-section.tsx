@@ -80,7 +80,7 @@ import {
 } from "@/lib/local-provider-context";
 import type { EnvVarInfo } from "@hermes/protocol";
 import { CopyButton } from "@/components/ui/copy-button";
-import { Alert, Button, Field, Input, LoadingState, Select, Textarea } from "@hermes/shared-ui";
+import { Alert, Button, ButtonGroup, Field, Input, LoadingState, Select, Textarea } from "@hermes/shared-ui";
 import { NousPortalPanel } from "./settings-nous-portal";
 import { OAuthProvidersSection } from "./settings-oauth-section";
 import { MoaPanel } from "./settings-moa-panel";
@@ -2014,7 +2014,7 @@ export function ModelsSection() {
                       ))}
                     </div>
 
-                    <div className={s.providerActions}>
+                    <ButtonGroup align="start" className={s.providerActions}>
                       <Button
                         variant="solid"
                         tone="accent"
@@ -2071,7 +2071,7 @@ export function ModelsSection() {
                       >
                         测试连接
                       </Button>
-                    </div>
+                    </ButtonGroup>
                     {probeForSelected && probeForSelected.status !== "pending" && (
                       <ProbeResultRow
                         probe={probeForSelected}
