@@ -111,9 +111,10 @@ export const CONVERSATION_WIDTH_OPTIONS = [
 export type ConversationWidthMode = typeof CONVERSATION_WIDTH_OPTIONS[number]["value"];
 
 export const CONVERSATION_FONT_SIZE_OPTIONS = [
-  { value: "small", label: "小", title: "小字号", fontSize: "13px", lineHeight: "1.72" },
-  { value: "standard", label: "标准", title: "标准字号", fontSize: "14px", lineHeight: "1.78" },
-  { value: "large", label: "大", title: "大字号", fontSize: "15.5px", lineHeight: "1.82" },
+  // 正文字号整体上调一档（对照 Claude Desktop / Codex 的 15–16px 正文）。
+  { value: "small", label: "小", title: "小字号", fontSize: "14px", lineHeight: "1.72" },
+  { value: "standard", label: "标准", title: "标准字号", fontSize: "15px", lineHeight: "1.75" },
+  { value: "large", label: "大", title: "大字号", fontSize: "16px", lineHeight: "1.78" },
 ] as const;
 
 export type ConversationFontSizeMode = typeof CONVERSATION_FONT_SIZE_OPTIONS[number]["value"];
