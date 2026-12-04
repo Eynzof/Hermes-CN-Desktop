@@ -325,8 +325,23 @@ describe("MessageTimeline", () => {
       />,
     );
 
-    expect(html).toContain("1.2k");
+    // P2-2：统计默认收进「详细统计」，不铺在回复下面。
+    expect(html).not.toContain("1.2k");
     expect(html).toContain('title="详细统计"');
+  });
+
+  it("keeps TTFT and tok/s out of the reply footer unless the reply was cut off", () => {
+    const stats = { ttftMs: 820, durationMs: 4_000, tokensTotal: 1_200, tokPerSec: 42 };
+    const quiet = renderTimeline(
+      <MessageTimeline messages={[{ id: "a1", role: "assistant", createdAt: 2, status: "complete", text: "回答", stats }]} />,
+    );
+    expect(quiet).not.toContain("TTFT");
+    expect(quiet).not.toContain("tok/s");
+    const truncated = renderTimeline(
+      <MessageTimeline messages={[{ id: "a1", role: "assistant", createdAt: 2, status: "complete", text: "回答",
+        stats: { ...stats, finishReason: "length" } }]} />,
+    );
+    expect(truncated).toContain("TTFT");
   });
 
   it("renders read-aloud controls only for completed assistant messages", () => {
