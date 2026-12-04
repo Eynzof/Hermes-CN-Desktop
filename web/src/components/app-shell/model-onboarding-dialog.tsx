@@ -97,8 +97,8 @@ export function ModelOnboardingDialog() {
               <p className={s.kicker}>首次使用</p>
               <Dialog.Title className={s.title}>开始使用 Hermes</Dialog.Title>
               <Dialog.Description className={s.description}>
-                内置 Hermes 已经准备好。配置一个模型后即可开始任务；你也可以先浏览工作台，
-                稍后再完成设置。
+                内置的 Hermes 已经就绪。配好一个模型就能开始对话，也可以先随便看看，
+                稍后再设置。
               </Dialog.Description>
             </div>
           </header>
@@ -110,7 +110,7 @@ export function ModelOnboardingDialog() {
               </span>
               <div>
                 <h3 id="model-path-title">先配置模型</h3>
-                <p>选择常用服务商并填写 API Key，推荐模型会自动带出。</p>
+                <p>选好服务商、填入 API Key，会自动推荐合适的模型。</p>
               </div>
               <span className={s.recommended}>推荐</span>
             </div>
@@ -118,7 +118,7 @@ export function ModelOnboardingDialog() {
             <div className={s.steps} aria-label="模型配置步骤">
               <span><KeyRound size={16} /> 选择服务商</span>
               <span><Settings2 size={16} /> 填写 API Key</span>
-              <span><CheckCircle2 size={16} /> 验证并设为当前模型</span>
+              <span><CheckCircle2 size={16} /> 验证并启用</span>
             </div>
 
             <Button
@@ -140,8 +140,8 @@ export function ModelOnboardingDialog() {
             </span>
             <div>
               <span className={s.advancedLabel}>高级选项</span>
-              <strong>已经有自己的 Hermes 内核？</strong>
-              <p>可以连接本机其他 Hermes，或连接部署在服务器上的 Hermes。</p>
+              <strong>已经有自己的 Hermes？</strong>
+              <p>可以连接本机上的其他 Hermes，或部署在服务器上的 Hermes。</p>
             </div>
             <Button
               variant="outline"
@@ -149,14 +149,14 @@ export function ModelOnboardingDialog() {
               trailingIcon={<ArrowRight size={12} />}
               onClick={goConnection}
             >
-              连接自己的内核
+              连接已有的 Hermes
             </Button>
           </aside>
 
           <footer className={s.footer}>
-            <span>所有设置之后都可以在“模型”和“连接”页面修改。</span>
+            <span>这些设置之后都能在“模型”和“连接”页面修改。</span>
             <Button variant="ghost" size="sm" onClick={dismiss}>
-              先看看界面
+              先随便看看
             </Button>
           </footer>
         </Dialog.Content>

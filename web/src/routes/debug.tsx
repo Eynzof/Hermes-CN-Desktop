@@ -58,9 +58,9 @@ export function DebugRoute() {
 
   const exportSubText = useMemo(() => {
     if (canExport) {
-      return "会打包前端 Debug 快照、桌面 runtime 诊断、已脱敏配置摘要，以及 HERMES_HOME 和 gateway runtime 下的日志文件。导出后会自动打开 zip 所在文件夹。";
+      return "会打包前端调试快照、桌面端内核诊断、已脱敏的配置摘要，以及 HERMES_HOME 和网关的日志文件。导出后会自动打开 zip 所在的文件夹。";
     }
-    return "当前不是 Tauri 桌面环境，无法直接生成本地 debug zip。";
+    return "当前不在 Hermes 桌面端中，无法生成本地诊断包。";
   }, [canExport]);
 
   const handleExport = async () => {
@@ -75,12 +75,12 @@ export function DebugRoute() {
       const warningText = result.warnings.length > 0 ? `，另有 ${result.warnings.length} 条提示` : "";
       setExportState({
         tone: "normal",
-        message: `已导出 ${formatBytes(result.sizeBytes)} 的 debug 包，共 ${result.includedFiles} 个文件${warningText}。Finder / 资源管理器已打开：${result.zipPath}`,
+        message: `已导出诊断包（${formatBytes(result.sizeBytes)}，共 ${result.includedFiles} 个文件${warningText}），已打开所在文件夹：${result.zipPath}`,
       });
     } catch (err) {
       setExportState({
         tone: "error",
-        message: `导出 debug 包失败：${err instanceof Error ? err.message : String(err)}`,
+        message: `导出诊断包失败：${err instanceof Error ? err.message : String(err)}`,
       });
     } finally {
       setExporting(false);
@@ -88,12 +88,12 @@ export function DebugRoute() {
   };
 
   return (
-    <SectionShell title="Debug" sub="前端事件、REST / Gateway 失败、Console 错误与异常捕获。">
+    <SectionShell title="调试" sub="前端事件、REST 和网关请求失败、控制台错误与未捕获异常。">
       <div className={s.aboutHero}>
         <div className={s.aboutHeroMark}><Bug size={24} /></div>
         <div className={s.aboutHeroBody}>
           <div className={s.aboutEyebrow}>Hermes Agent 中文社区桌面版排障包</div>
-          <h3>一键导出 debug 包</h3>
+          <h3>一键导出诊断包</h3>
           <p>{exportSubText}</p>
           {exportState && (
             <div className={s.runtimeMessage} data-tone={exportState.tone === "error" ? "error" : undefined}>
@@ -104,7 +104,7 @@ export function DebugRoute() {
         <div className={s.debugHeroActions}>
           <button className={s.btnPrimary} type="button" onClick={handleExport} disabled={!canExport || exporting}>
             {exporting ? <LoadingIndicator size="xs" /> : <FileArchive size={12} />}
-            导出 debug 包
+            导出诊断包
           </button>
           <span><FolderOpen size={12} /> 导出后自动打开所在文件夹</span>
         </div>

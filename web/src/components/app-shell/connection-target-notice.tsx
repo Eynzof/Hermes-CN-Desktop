@@ -25,7 +25,7 @@ export function ConnectionTargetNotice() {
     refetchInterval: 30_000,
     queryFn: async () => {
       if (!desktop?.getConnectionConfig || !desktop.testConnectionConfig) {
-        throw new Error("当前桌面版本不支持外部连接检测");
+        throw new Error("当前版本的桌面端不支持检测外部连接");
       }
       const config = await desktop.getConnectionConfig();
       return desktop.testConnectionConfig({
@@ -59,14 +59,14 @@ export function ConnectionTargetNotice() {
       <div className={s.copy}>
         <div className={s.heading}>
           <strong>
-            {summary?.title ?? (health.isFetching ? "正在检查外部 Hermes Agent…" : remote ? "远端服务器 Hermes" : "本机其他 Hermes")}
+            {summary?.title ?? (health.isFetching ? "正在检查外部 Hermes Agent…" : remote ? "远程服务器上的 Hermes" : "本机其他 Hermes")}
           </strong>
           <span>{target}</span>
         </div>
         {failed && <div className={s.detail}>{summary.detail}</div>}
       </div>
       <div className={s.actions}>
-        {!failed && !health.isFetching && <em>本页修改将作用于外部目标</em>}
+        {!failed && !health.isFetching && <em>此页的修改会作用于所连接的 Hermes</em>}
         {failed && <button type="button" onClick={() => navigate("/connection")}>检查连接设置</button>}
         {canCheck && (
           <button

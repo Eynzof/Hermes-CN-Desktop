@@ -86,13 +86,13 @@ export function ImageGenPanel({
         base_url: selectedCustom.baseUrl,
         api_key: apiKey || undefined,
       });
-      if (!result.ok) throw new Error(result.error ?? "模型列表获取失败");
+      if (!result.ok) throw new Error(result.error ?? "没能获取模型列表");
       const picked = pickImageModelIds(result.models);
       setDiscovered(picked);
       setDiscoverMessage(
         picked.length > 0
-          ? `从渠道找到 ${picked.length} 个生图模型`
-          : "渠道的模型列表里没有找到生图模型，可以直接输入中转站提供的模型名",
+          ? `找到 ${picked.length} 个生图模型`
+          : "模型列表里没有生图模型，可以直接填写中转站提供的模型名",
       );
     } catch (err) {
       setDiscoverMessage(`获取失败：${providerModelsErrorText(err)}`);
@@ -118,10 +118,10 @@ export function ImageGenPanel({
         <div>
           <div className={s.auxIntroTitle}>生图服务</div>
           <p>
-            让 Agent 的「生成图片」工具使用哪个服务。选择「主模型」里添加的<b>自定义渠道（中转站）</b>时，会复用它的地址和 API Key，调用
-            OpenAI 兼容的 <b>/v1/images/generations</b> 接口；模型名填中转站提供的生图模型，例如 gpt-image-2。
+            选择“生成图片”工具使用的服务。如果选择在“主模型”里添加的<b>自定义服务商（中转站）</b>，会沿用它的地址和 API Key，调用
+            OpenAI 兼容的 <b>/v1/images/generations</b> 接口；模型名请填中转站提供的生图模型，例如 gpt-image-2。
           </p>
-          <p>保存后在新对话中生效。生图通常按张计费，请以服务商价格为准。</p>
+          <p>保存后在新对话中生效。生图一般按张收费，价格以服务商为准。</p>
         </div>
       </div>
 
@@ -136,7 +136,7 @@ export function ImageGenPanel({
               {falKeySet ? "默认 · 使用 FAL（已配置 FAL_KEY）" : "不启用"}
             </option>
             {customProviders.length > 0 && (
-              <optgroup label="自定义渠道（中转站）">
+              <optgroup label="自定义服务商（中转站）">
                 {customProviders.map((provider) => (
                   <option key={provider.id} value={provider.id}>
                     {provider.name}
@@ -146,7 +146,7 @@ export function ImageGenPanel({
               </optgroup>
             )}
             {missingCustom && (
-              <option value={form.backend}>{form.backend.replace(/^custom:/, "")}（渠道已不存在）</option>
+              <option value={form.backend}>{form.backend.replace(/^custom:/, "")}（服务商已删除）</option>
             )}
             <option value={IMAGE_GEN_OPENAI}>OpenAI 官方 API（OPENAI_API_KEY）</option>
             {isOther && (
@@ -174,7 +174,7 @@ export function ImageGenPanel({
                   loading={discovering}
                   onClick={() => void discoverModels()}
                 >
-                  从渠道获取模型
+                  获取模型列表
                 </Button>
               )}
             </div>
@@ -183,36 +183,36 @@ export function ImageGenPanel({
         {discoverMessage && <div className={s.desc}>{discoverMessage}</div>}
 
         {customProviders.length === 0 && form.backend === IMAGE_GEN_OFF && (
-          <div className={s.desc}>还没有自定义渠道。先在「主模型」里添加中转站，再回来选择它作为生图服务。</div>
+          <div className={s.desc}>还没有自定义服务商。请先在“主模型”里添加中转站，再回来选择它。</div>
         )}
         {isCustom && !form.model.trim() && (
           <Alert tone="warning" layout="inline">
-            <p>中转站的模型名各不相同，请填写它提供的生图模型；留空时会发送 OpenAI 默认的 gpt-image-2。</p>
+            <p>各家中转站的模型名不一样，请填写它提供的生图模型；留空则使用 OpenAI 默认的 gpt-image-2。</p>
           </Alert>
         )}
         {anthropicRelay && (
           <Alert tone="warning" layout="inline">
-            <p>这个渠道使用 Anthropic 协议，通常不提供 OpenAI 兼容的生图接口。</p>
+            <p>这个服务商使用 Anthropic 格式，一般不提供 OpenAI 兼容的生图接口。</p>
           </Alert>
         )}
         {missingCustom && (
           <Alert tone="warning" layout="inline">
-            <p>配置里引用的渠道已被删除，请重新选择。</p>
+            <p>配置里用到的服务商已被删除，请重新选择。</p>
           </Alert>
         )}
         {form.backend === IMAGE_GEN_OPENAI && !openaiKeySet && (
           <Alert tone="warning" layout="inline">
-            <p>还没有设置 OPENAI_API_KEY，可以在「主模型 → 高级环境变量」中添加。</p>
+            <p>还没有设置 OPENAI_API_KEY，可以在“主模型 → 高级环境变量”中添加。</p>
           </Alert>
         )}
         {isOther && (
           <div className={s.desc}>
-            当前使用 {otherBackendLabel(otherBackendName(form.backend))}，由 config.yaml 的 image_gen 段管理；改选上面的选项后保存即可切换。
+            当前使用 {otherBackendLabel(otherBackendName(form.backend))}，它在 config.yaml 的 image_gen 部分配置。在上面改选其他服务并保存即可切换。
           </div>
         )}
 
         {error && <div className={s.modelPickerError}>保存失败：{error}</div>}
-        {savedHint && <div className={s.auxSavedHint}>✓ 生图服务已保存，新对话生效</div>}
+        {savedHint && <div className={s.auxSavedHint}>✓ 已保存，新对话中生效</div>}
 
         <div className={s.providerActions}>
           <Button

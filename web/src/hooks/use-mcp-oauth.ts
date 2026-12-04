@@ -90,7 +90,7 @@ export function useMcpOAuth(name: string) {
       await deleteJSON(`/api/mcp/servers/${encodeURIComponent(name)}/auth`);
       await reloadMcp();
       await qc.invalidateQueries({ queryKey: ["mcp-servers-full"] });
-      setMessage("已退出登录并禁用服务");
+      setMessage("已退出登录并停用服务");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "退出登录失败");
     } finally { setPhase(null); }

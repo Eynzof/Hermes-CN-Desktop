@@ -24,7 +24,7 @@ export type ListProviderModelsFn = (params: {
  */
 export function selectProviderModelIds(result: ProviderModelsListResult): string[] {
   if (!result.ok) {
-    throw new Error(result.error ?? "模型列表获取失败");
+    throw new Error(result.error ?? "获取模型列表失败");
   }
   const ids = result.models.filter((id) => id.length > 0);
   return Array.from(new Set(ids)).sort();
@@ -50,7 +50,7 @@ export function providerModelsErrorText(error: unknown, baseUrl?: string | null)
   if (/\b404\b|not found/i.test(message)) return "此服务商未提供 /models 端点";
   if (/\b401\b|\b403\b|unauthor/i.test(message)) return "API Key 无效或未保存";
   if (/Failed to fetch|NetworkError|TypeError|cors/i.test(message)) {
-    return "无法连接，可能被浏览器跨域策略拦截；桌面端可正常使用";
+    return "无法连接，可能被浏览器跨域策略拦截。在桌面端中可以正常使用";
   }
   return message;
 }
