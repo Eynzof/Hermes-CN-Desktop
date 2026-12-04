@@ -1,4 +1,5 @@
 @import "@hermes/shared-ui/src/tokens/index.css";
+@import "./motion.css";
 
 *,
 *::before,
@@ -114,9 +115,12 @@ body[data-hermes-window-type="electron"] :where(button, input, textarea, select,
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--h-line);
-  border-radius: 0;
+  background: var(--color-line-strong);
+  border: 2px solid transparent;
+  border-radius: var(--radius-pill);
+  background-clip: padding-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--h-text-3);
+  background: var(--color-faint);
+  background-clip: padding-box;
 }

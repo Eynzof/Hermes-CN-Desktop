@@ -64,39 +64,36 @@
   --h-accent-border: #e8b896;
 }
 
-[data-theme="light-modern"] {
-  /* Neutral light: paper-white surfaces and graphite controls. */
-  --h-bg-app: #f4f4f3;
-  --h-bg-pane: #ffffff;
-  --h-bg-soft: #f7f7f6;
-  --h-bg-input: #ffffff;
-  --h-bg-chip: #ececeb;
-  --h-bg-code: #f3f3f2;
-  --h-line: #d5d5d2;
-  --h-line-soft: #e8e8e5;
-  --h-text: #171716;
-  --h-text-2: #3f3f3d;
-  --h-text-3: #656562;
-  --h-text-4: #858581;
-  --h-ok: #16825d;
-  --h-ok-soft: rgba(22, 130, 93, 0.1);
-  --h-warn: #9d6b00;
-  --h-warn-soft: rgba(157, 107, 0, 0.1);
-  --h-err: #d13438;
-  --h-danger: #d13438;
+[data-theme="light-modern"],
+[data-theme="dark-modern"] {
+  /* v2（2026-12）：两套社区主题改用 tokens/v2.css 的 still.fail 色阶。
+     这里只做旧变量 → 新角色的映射；取值改 v2.css，不要改这里。 */
+  --h-bg-app: var(--color-sidebar);
+  --h-bg-pane: var(--color-canvas);
+  --h-bg-soft: var(--color-card);
+  --h-bg-input: var(--color-field);
+  --h-bg-chip: var(--color-chip);
+  --h-bg-code: var(--color-code-ground);
+  --h-line: var(--color-line);
+  --h-line-soft: var(--color-line-soft);
+  --h-text: var(--color-text);
+  --h-text-2: var(--color-text-2);
+  --h-text-3: var(--color-muted);
+  --h-text-4: var(--color-faint);
   --h-shadow: none;
   --h-shadow-l: none;
   --h-shadow-soft: none;
-  --h-sidebar-stripe: #f1f1ef;
-  --h-accent: #171716;
-  --h-accent-contrast: #ffffff;
-  --h-accent-soft: #ececeb;
-  --h-accent-border: #777773;
-  --sky: #525250;
-  --plum: #8e44ad;
-  --amber: #9d6b00;
-  --moss: #16825d;
-  --rust: #d13438;
+  --h-sidebar-stripe: var(--color-sidebar);
+  /* 主操作仍是石墨 / 近白，品牌橙走 --color-accent。 */
+  --h-accent: var(--color-primary);
+  --h-accent-contrast: var(--color-on-primary);
+  --h-accent-soft: var(--color-selected);
+  --h-accent-border: var(--color-field-focus);
+  --sky: var(--color-blue);
+  --plum: var(--color-purple);
+  --amber: var(--color-warn);
+  --moss: var(--color-green);
+  --rust: var(--color-red);
 }
 
 [data-theme="dark"] {
@@ -128,41 +125,6 @@
   --h-accent-contrast: #ffffff;
   --h-accent-soft: rgba(255, 122, 61, 0.08);
   --h-accent-border: rgba(255, 122, 61, 0.3);
-}
-
-[data-theme="dark-modern"] {
-  /* Neutral dark: carbon surfaces, white primary action, no blue cast. */
-  --h-bg-app: #111111;
-  --h-bg-pane: #181818;
-  --h-bg-soft: #202020;
-  --h-bg-input: #242424;
-  --h-bg-chip: #2a2a2a;
-  --h-bg-code: #151515;
-  --h-line: #3a3a3a;
-  --h-line-soft: #292929;
-  --h-text: #f1f1ef;
-  --h-text-2: #cececa;
-  --h-text-3: #a1a19d;
-  --h-text-4: #858581;
-  --h-ok: #89d185;
-  --h-ok-soft: rgba(137, 209, 133, 0.1);
-  --h-warn: #cca700;
-  --h-warn-soft: rgba(204, 167, 0, 0.12);
-  --h-err: #f48771;
-  --h-danger: #f48771;
-  --h-shadow: none;
-  --h-shadow-l: none;
-  --h-shadow-soft: none;
-  --h-sidebar-stripe: #181818;
-  --h-accent: #f1f1ef;
-  --h-accent-contrast: #111111;
-  --h-accent-soft: #2a2a2a;
-  --h-accent-border: #858581;
-  --sky: #b8b8b4;
-  --plum: #c586c0;
-  --amber: #dcdcaa;
-  --moss: #89d185;
-  --rust: #f48771;
 }
 
 [data-theme="dracula"] {
@@ -239,8 +201,7 @@
    Black / white / grey remain the structural palette. Operational states use
    only PrimeAPP green, yellow and red across every theme. */
 :root,
-[data-theme="light"],
-[data-theme="light-modern"] {
+[data-theme="light"] {
   --h-ok: var(--h-palette-success-light-fg);
   --h-ok-soft: var(--h-palette-success-light-surface);
   --h-ok-border: var(--h-palette-success-light-border);
@@ -261,7 +222,6 @@
 }
 
 [data-theme="dark"],
-[data-theme="dark-modern"],
 [data-theme="dracula"],
 [data-theme="catppuccin-mocha"] {
   --h-ok: var(--h-palette-success-dark-fg);
@@ -281,4 +241,22 @@
   --amber: var(--h-warn);
   --rust: var(--h-err);
   --sky: var(--h-info);
+}
+
+/* ── v2 社区主题的状态色：still.fail 语义色，info 改为蓝色。 */
+[data-theme="light-modern"],
+[data-theme="dark-modern"] {
+  --h-ok: var(--color-green);
+  --h-ok-soft: var(--color-green-bg);
+  --h-ok-border: color-mix(in srgb, var(--color-green) 36%, transparent);
+  --h-warn: var(--color-warn);
+  --h-warn-soft: var(--color-warn-bg);
+  --h-warn-border: color-mix(in srgb, var(--color-warn) 36%, transparent);
+  --h-err: var(--color-red);
+  --h-err-soft: var(--color-red-bg);
+  --h-err-border: color-mix(in srgb, var(--color-red) 36%, transparent);
+  --h-info: var(--color-blue);
+  --h-info-soft: var(--color-blue-bg);
+  --h-info-border: color-mix(in srgb, var(--color-blue) 36%, transparent);
+  --h-danger: var(--color-red);
 }

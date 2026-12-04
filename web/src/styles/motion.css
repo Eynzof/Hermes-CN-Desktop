@@ -1,0 +1,62 @@
+/* Design system v2 motion (tokens: packages/shared-ui/src/tokens/v2.css).
+
+   动画只由"原因"触发：用户操作、数据到达。不要用 transition 去追布局差值，
+   窗口缩放、拖侧栏都不应产生动画。用法：
+     新增项  <li data-motion="enter">          220ms，从下方 6px 淡入上移
+     移除项  <li data-motion="leave">          200ms，缩到 0.9 并淡出（动画结束后再卸载）
+     附件    <span data-motion="attach">       180ms，同新增项
+     呼吸点  <span data-motion="breathe">      运行中状态点
+   减弱动效时一律直接跳到终点。 */
+
+@keyframes h-motion-enter {
+  from {
+    opacity: 0;
+    transform: translateY(var(--motion-enter-rise));
+  }
+}
+
+@keyframes h-motion-leave {
+  to {
+    opacity: 0;
+    transform: scale(var(--motion-leave-scale));
+  }
+}
+
+@keyframes h-motion-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+[data-motion="enter"] {
+  animation: h-motion-enter var(--motion-enter) var(--motion-ease-out) both;
+}
+
+[data-motion="attach"] {
+  animation: h-motion-enter var(--motion-attach) var(--motion-ease-out) both;
+}
+
+[data-motion="leave"] {
+  animation: h-motion-leave var(--motion-leave) var(--motion-ease-leave) forwards;
+  pointer-events: none;
+}
+
+[data-motion="breathe"] {
+  animation: h-motion-breathe var(--motion-breathe) ease-in-out infinite;
+}
+
+/* 减弱动效：每个动画 1ms 跑一次（结束事件照常触发，卸载逻辑不受影响），
+   transition 直接到位。循环动画停在自身样式上。 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0s !important;
+  }
+}

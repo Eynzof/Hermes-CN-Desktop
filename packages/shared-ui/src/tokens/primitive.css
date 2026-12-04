@@ -1,6 +1,6 @@
 /* Hermes Community UI — Primitive values
-   设计基线严格采用 PrimeAPP 的 4px 网格、扁平信息层级和直角几何。
-   业务样式应消费 semantic/component token。 */
+   设计基线：4px 网格、扁平信息层级。几何从 v2（2026-12）起改为圆角，
+   圆角阶梯与字阶见 v2.css；业务样式应消费 semantic/component/v2 token。 */
 
 :root {
   /* Ink / bone palette kept for the warm Hermes themes. */
@@ -78,21 +78,23 @@
   --h-space-12: 48px;
   --h-space-16: 64px;
 
-  /* PrimeAPP-aligned square geometry: every radius tier resolves to zero. */
-  --h-radius-xs: 0;
-  --h-radius-sm: 0;
-  --h-radius-md: 0;
-  --h-radius-lg: 0;
-  --h-radius-xl: 0;
-  --h-radius-pill: 0;
+  /* v2: legacy radius tiers alias the rounded ladder in v2.css
+     (all scaled by --corner-scale; set it to 0 for square corners). */
+  --h-radius-xs: var(--radius-xs);
+  --h-radius-sm: var(--radius-sm);
+  --h-radius-md: var(--radius-option);
+  --h-radius-lg: var(--radius-card);
+  --h-radius-xl: var(--radius-dialog);
+  --h-radius-pill: var(--radius-pill);
 
-  --h-font-size-2xs: 10px;
-  --h-font-size-xs: 11px;
-  --h-font-size-sm: 12px;
-  --h-font-size-md: 12.5px;
-  --h-font-size-lg: 14px;
-  --h-font-size-xl: 16px;
-  --h-font-size-2xl: 20px;
+  /* v2: legacy size steps alias the seven type roles in v2.css. */
+  --h-font-size-2xs: var(--type-caption-size);
+  --h-font-size-xs: var(--type-caption-size);
+  --h-font-size-sm: var(--type-meta-size);
+  --h-font-size-md: var(--type-ui-size);
+  --h-font-size-lg: var(--type-body-size);
+  --h-font-size-xl: var(--type-title-size);
+  --h-font-size-2xl: var(--type-heading-size);
 
   --h-line-height-tight: 1.25;
   --h-line-height-normal: 1.55;
