@@ -1,0 +1,173 @@
+/* 执行历史面板（简版）、聊天底部状态行、回合摘要链接。
+   颜色和字号先写 v2 令牌（#703）并带上现有变量作回退。 */
+
+.panel {
+  width: 380px;
+  flex: 0 0 380px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--color-line, var(--h-line));
+  background: var(--color-canvas, var(--h-bg-app));
+  overflow: hidden;
+}
+
+.header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--color-line, var(--h-line-soft));
+}
+
+.title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-text, var(--h-text));
+  font-size: var(--type-ui-size, 13px);
+  line-height: var(--type-ui-line, 20px);
+  font-weight: 600;
+}
+
+.close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  background: transparent;
+  color: var(--color-muted, var(--h-text-3));
+  cursor: pointer;
+}
+
+.close:hover {
+  background: var(--color-hover, var(--h-bg-soft));
+  color: var(--color-text, var(--h-text));
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 16px 16px;
+}
+
+.empty {
+  margin: 16px 0;
+  color: var(--color-muted, var(--h-text-3));
+  font-size: var(--type-meta-size, 12px);
+}
+
+.item {
+  padding: 8px 0;
+  color: var(--color-text-2, var(--h-text-2));
+  font-size: var(--type-meta-size, 12px);
+  line-height: var(--type-meta-line, 18px);
+  scroll-margin-top: 8px;
+}
+
+.item[data-type="received"],
+.item[data-type="sent"] {
+  color: var(--color-text, var(--h-text));
+}
+
+.item[data-type="divider"] {
+  color: var(--color-faint, var(--h-text-3));
+  text-align: center;
+}
+
+.item[data-status="error"],
+.item[data-type="state"],
+.rows li[data-status="error"] {
+  color: var(--color-red, var(--h-danger, #d64545));
+}
+
+.item[data-focus="true"] {
+  background: var(--color-selected, var(--h-bg-soft));
+}
+
+.itemTitle {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.rows {
+  margin: 4px 0 0;
+  padding: 0 0 0 12px;
+  list-style: none;
+  border-left: 1px solid var(--color-line, var(--h-line-soft));
+  color: var(--color-muted, var(--h-text-3));
+}
+
+.rows li {
+  padding: 4px 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 聊天底部「正在做什么」与回合摘要：正文下方一行淡色文字，整行可点。 */
+.line,
+.turnSummary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  margin-top: 8px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-muted, var(--h-text-3));
+  font-size: var(--type-meta-size, 12px);
+  line-height: var(--type-meta-line, 18px);
+  text-align: left;
+  cursor: pointer;
+}
+
+.line:hover,
+.turnSummary:hover {
+  color: var(--color-text, var(--h-text));
+}
+
+.lineText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lineDot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
+  border-radius: 50%;
+  background: var(--color-accent, var(--h-accent));
+  animation: activityBreathe 1.6s ease-in-out infinite;
+}
+
+.lineChevron {
+  flex: 0 0 auto;
+}
+
+@keyframes activityBreathe {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lineDot {
+    animation: none;
+  }
+}
