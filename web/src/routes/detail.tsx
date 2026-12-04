@@ -66,6 +66,7 @@ import { TopBar, TopBarActionButton, TopBarActions } from "@/components/top-bar/
 import { GooseComposer } from "@/components/chat/goose-composer";
 import { QueuePanel } from "@/components/composer/queue-panel";
 import {
+  canSteerQueuedEntry,
   enqueueQueuedPrompt,
   removeQueuedPrompt,
   shouldAutoDrainOnSettle,
@@ -127,6 +128,7 @@ export function DetailRoute() {
   const {
     resumeSession,
     interruptSession,
+    redirectSession,
     getSessionUsage,
     compressSession,
     getModelOptions,
@@ -538,10 +540,36 @@ export function DetailRoute() {
     }
   }, [drainEntry, normalCompletions, queuedPrompts, runtimeIsBusy, taskId]);
 
+  // 「立即发送」：空闲时照旧直接发送；回复进行中则把纯文字消息即时送达
+  // agent（session.redirect，Claude Desktop 式 steering）。没送达（回合恰好
+  // 结束、旧内核不支持）就留在队列里，回复结束后照常自动发送。
+  const [steeringQueuedId, setSteeringQueuedId] = useState<string | null>(null);
+  const [steerNotice, setSteerNotice] = useState<string | undefined>(undefined);
   const onQueueSendNow = useCallback((id: string) => {
     const entry = queuedPrompts.find((item) => item.id === id);
-    if (entry) void drainEntry(entry, timelineRef.current ?? undefined);
-  }, [drainEntry, queuedPrompts]);
+    if (!entry || !taskId) return;
+    setSteerNotice(undefined);
+    if (!runtimeIsBusy) {
+      void drainEntry(entry, timelineRef.current ?? undefined);
+      return;
+    }
+    if (!canSteerQueuedEntry(entry) || steeringQueuedId) return;
+    setSteeringQueuedId(entry.id);
+    void redirectSession(runtimeSessionId ?? taskId, entry.text)
+      .then((status) => {
+        if (status === "rejected") {
+          setSteerNotice("这条消息没能立即送达，会在这次回复结束后自动发送。");
+          return;
+        }
+        removeQueuedPrompt(taskId, entry.id);
+        timelineRef.current?.();
+      })
+      .finally(() => setSteeringQueuedId(null));
+  }, [drainEntry, queuedPrompts, redirectSession, runtimeIsBusy, runtimeSessionId, steeringQueuedId, taskId]);
+
+  useEffect(() => {
+    setSteerNotice(undefined);
+  }, [taskId]);
 
   const onQueueEdit = useCallback((entry: QueuedPromptEntry) => {
     setComposerPrefill((prefill) => ({
@@ -784,6 +812,8 @@ export function DetailRoute() {
               entries={queuedPrompts}
               busy={runtimeIsBusy}
               editingId={null}
+              sendingId={steeringQueuedId}
+              notice={steerNotice}
               onSendNow={onQueueSendNow}
               onEdit={onQueueEdit}
               onDelete={onQueueDelete}
