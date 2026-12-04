@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { codingPlanModelOptions, providerModelsErrorText, selectProviderModelIds } from "./use-provider-models";
+import { LOCAL_NETWORK_PERMISSION_HINT } from "@/lib/local-network-hint";
 
 describe("selectProviderModelIds", () => {
   it("sorts and de-dupes the returned ids", () => {
@@ -65,6 +66,20 @@ describe("providerModelsErrorText", () => {
 
   it("keeps an unknown backend error intact", () => {
     expect(providerModelsErrorText(new Error("upstream unavailable"))).toBe("upstream unavailable");
+  });
+
+  describe("on macOS", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("points a denied Local Network permission at System Settings", () => {
+      vi.stubGlobal("navigator", { platform: "MacIntel", userAgent: "Macintosh" });
+      expect(
+        providerModelsErrorText(new Error("[Errno 65] No route to host"), "http://192.168.50.2:11434/v1"),
+      ).toBe(`无法连接局域网服务。${LOCAL_NETWORK_PERMISSION_HINT}`);
+      expect(
+        providerModelsErrorText(new Error("[Errno 65] No route to host"), "https://api.deepseek.com/v1"),
+      ).toBe("[Errno 65] No route to host");
+    });
   });
 });
 

@@ -26,6 +26,7 @@ import { useConfig, useModelInfo, useSaveConfig } from "@/hooks/use-config";
 import { useDeleteEnv, useEnvVars, useRevealEnv, useSetEnv } from "@/hooks/use-env";
 import { useGateway } from "@/hooks/use-gateway";
 import { codingPlanModelOptions, providerModelsErrorText, useProviderModels } from "@/hooks/use-provider-models";
+import { localNetworkPermissionHint } from "@/lib/local-network-hint";
 import type { ModelInfo, ProviderProbeResult } from "@hermes/protocol";
 import {
   apiModeBadgeLabel,
@@ -976,8 +977,8 @@ export function ModelsSection() {
 
   const refreshErrorText = useMemo(() => {
     if (!supportsModelListing || !modelsQuery.isError) return "";
-    return providerModelsErrorText(modelsQuery.error);
-  }, [supportsModelListing, modelsQuery.isError, modelsQuery.error]);
+    return providerModelsErrorText(modelsQuery.error, providerForm.baseUrl.trim() || selectedProvider?.baseUrl);
+  }, [supportsModelListing, modelsQuery.isError, modelsQuery.error, providerForm.baseUrl, selectedProvider?.baseUrl]);
 
   const customRefreshLabel = customModelsQuery.isError
       ? "刷新失败 重试"
@@ -985,7 +986,7 @@ export function ModelsSection() {
         ? `已加载 ${customModelsQuery.data.models.length} 个`
         : "刷新模型列表";
   const customRefreshErrorText = customModelsQuery.isError
-    ? providerModelsErrorText(customModelsQuery.error)
+    ? providerModelsErrorText(customModelsQuery.error, customBaseUrl)
     : "";
 
   useEffect(() => {
@@ -2072,7 +2073,10 @@ export function ModelsSection() {
                       </Button>
                     </div>
                     {probeForSelected && probeForSelected.status !== "pending" && (
-                      <ProbeResultRow probe={probeForSelected} />
+                      <ProbeResultRow
+                        probe={probeForSelected}
+                        baseUrl={providerForm.baseUrl.trim() || selectedProvider.baseUrl}
+                      />
                     )}
                   </>
                 )}
@@ -2849,7 +2853,7 @@ function ProviderPanelLoading({ providerName }: { providerName: string }) {
   );
 }
 
-function ProbeResultRow({ probe }: { probe: { status: "ok" | "error" | "pending"; result?: ProviderProbeResult; message?: string } }) {
+function ProbeResultRow({ probe, baseUrl }: { probe: { status: "ok" | "error" | "pending"; result?: ProviderProbeResult; message?: string }; baseUrl?: string }) {
   if (probe.status === "pending") return null;
   const result = probe.result;
   if (probe.status === "ok" && result?.ok) {
@@ -2873,9 +2877,11 @@ function ProbeResultRow({ probe }: { probe: { status: "ok" | "error" | "pending"
     unknown: "未知错误",
   };
   const kind = result?.error_kind ? kindLabel[result.error_kind] ?? result.error_kind : "请求失败";
+  const lanHint = localNetworkPermissionHint(errorText, baseUrl);
   return (
     <div className={s.desc} style={{ marginTop: 8, color: "var(--h-color-danger-fg)" }}>
       ✗ {kind} · {errorText}
+      {lanHint && <div style={{ marginTop: 4 }}>{lanHint}</div>}
     </div>
   );
 }

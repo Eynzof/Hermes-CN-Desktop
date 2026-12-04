@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { backendScopeKey } from "@/lib/model-options-cache";
 import { PROVIDER_LIST_TTL_MS } from "@/lib/provider-listings";
+import { withLocalNetworkHint } from "@/lib/local-network-hint";
 import { ProviderModelsListResult } from "@hermes/protocol";
 
 export interface UseProviderModelsResult {
@@ -42,8 +43,10 @@ export function codingPlanModelOptions(
   return Array.from(new Set([...listed, savedId, editedId].filter(Boolean)));
 }
 
-export function providerModelsErrorText(error: unknown): string {
+export function providerModelsErrorText(error: unknown, baseUrl?: string | null): string {
   const message = error instanceof Error ? error.message : String(error);
+  const lanHint = withLocalNetworkHint("无法连接局域网服务", message, baseUrl);
+  if (lanHint !== "无法连接局域网服务") return lanHint;
   if (/\b404\b|not found/i.test(message)) return "此服务商未提供 /models 端点";
   if (/\b401\b|\b403\b|unauthor/i.test(message)) return "API Key 无效或未保存";
   if (/Failed to fetch|NetworkError|TypeError|cors/i.test(message)) {
