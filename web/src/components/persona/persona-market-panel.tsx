@@ -14,7 +14,7 @@ import s from "./persona-market-panel.module.css";
 
 const PAGE_SIZE = 24;
 export const PERSONA_OVERWRITE_DIALOG_TITLE = "覆盖当前人格？";
-export const PERSONA_OVERWRITE_DIALOG_DESCRIPTION = "当前人格不为空，应用后会完整替换现在的 SOUL.md。原来的内容会自动存进历史版本，之后随时可以恢复。";
+export const PERSONA_OVERWRITE_DIALOG_DESCRIPTION = "当前已经设置了人格，应用这个模板会替换掉现有的 SOUL.md。原来的内容会自动存进历史版本，之后随时可以恢复。";
 
 export function shouldConfirmPersonaOverwrite(currentSoul: string, dirty: boolean): boolean {
   return currentSoul.trim().length > 0 || dirty;
