@@ -29,11 +29,17 @@ export function selectProviderModelIds(result: ProviderModelsListResult): string
   return Array.from(new Set(ids)).sort();
 }
 
-/** A successful discovery, including an empty list, describes this account. */
+/**
+ * A successful discovery, including an empty list, describes this account.
+ * `includedIds` are documented as part of every plan, so they stay listed even
+ * when the vendor's /models lags behind a new release (GLM-5.4, 2026-11).
+ */
 export function codingPlanModelOptions(
   presetIds: string[], liveIds: string[] | undefined, savedId: string, editedId: string,
+  includedIds: readonly string[] = [],
 ): string[] {
-  return Array.from(new Set([...(liveIds ?? presetIds), savedId, editedId].filter(Boolean)));
+  const listed = liveIds ? [...includedIds, ...liveIds] : presetIds;
+  return Array.from(new Set([...listed, savedId, editedId].filter(Boolean)));
 }
 
 export function providerModelsErrorText(error: unknown): string {

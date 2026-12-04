@@ -325,7 +325,20 @@ export function parseContextWindowInput(raw: string | undefined): number {
   return Math.floor(parsed);
 }
 
-export const BUILTIN_PROVIDER_CATALOG_VERSION = "2026.11.23.1";
+export const BUILTIN_PROVIDER_CATALOG_VERSION = "2026.12.03.1";
+
+/** 智谱 / Z.AI GLM 编程套餐：模型列表按账号从套餐端点 /models 读取。 */
+export const CODING_PLAN_PROVIDER_IDS: ReadonlySet<string> = new Set(["zai-coding-cn", "zai-coding-global"]);
+
+export function isCodingPlanProvider(id: string | undefined): boolean {
+  return Boolean(id && CODING_PLAN_PROVIDER_IDS.has(id));
+}
+
+/**
+ * 官方文档写明「所有套餐均支持」的型号（2026-12-03：docs.bigmodel.cn/cn/coding-plan/overview、
+ * docs.z.ai/devpack/overview）。厂商 /models 可能晚于新型号上线，刷新结果里缺了也照样列出。
+ */
+export const GLM_CODING_PLAN_INCLUDED_MODELS: readonly string[] = ["glm-5.4", "glm-5.3", "glm-5.3-flash"];
 
 export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
   version: BUILTIN_PROVIDER_CATALOG_VERSION,
@@ -464,7 +477,7 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
       // 显式落盘，不依赖后端默认，语义冲突不影响功能。此条目补齐 Global
       // 变体，供海外/出海用户选择（对应上游的 Z.AI endpoint picker）。
       id: "zai-global",
-      name: "Z.AI GLM · 国际版",
+      name: "Z.AI GLM · 国际版 API 按量付费",
       vendor: "Zhipu AI",
       region: "global",
       baseUrl: "https://api.z.ai/api/paas/v4",
@@ -495,10 +508,12 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
       icon: "zhipu",
       websiteUrl: "https://open.bigmodel.cn",
       docsUrl: "https://docs.bigmodel.cn/cn/api/introduction",
-      defaultModel: "glm-5.1",
-      // Coding Plan, 2026-11-22: docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash.md
+      defaultModel: "glm-5.4",
+      // Coding Plan, 2026-12-03: docs.bigmodel.cn/cn/coding-plan/overview
+      // (GLM-5.4 / GLM-5.3 / GLM-5.3-Flash in every plan; GLM-5.4 is 1M context).
       // FlashX is exposed on some live lists but is not a documented plan entitlement.
       models: [
+        { id: "glm-5.4", contextWindow: 1_048_576, supportsVision: true, supportsTools: true, supportsReasoning: true },
         { id: "glm-5.3", supportsTools: true, supportsReasoning: true },
         { id: "glm-5.3-flash", supportsVision: true, supportsTools: true, supportsReasoning: true },
         { id: "glm-5.3-flashx", supportsTools: true, supportsReasoning: true },
@@ -506,6 +521,32 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
         { id: "glm-5.1", supportsTools: true, supportsReasoning: true },
         { id: "glm-4.7", supportsTools: true, supportsReasoning: true },
         { id: "glm-4.6", supportsTools: true, supportsReasoning: true },
+      ],
+      supportsModelListing: true,
+    },
+    {
+      // Z.AI 国际版 GLM Coding Plan（api.z.ai）。与国内版是两套账号和 Key，
+      // 也不能用按量付费端点（/api/paas/v4）代替：那里没有 GLM-5.4，且按余额计费。
+      id: "zai-coding-global",
+      name: "Z.AI GLM · Coding Plan 国际版",
+      vendor: "Zhipu AI",
+      region: "global",
+      baseUrl: "https://api.z.ai/api/coding/paas/v4",
+      apiMode: "chat_completions",
+      transport: "openai_chat",
+      apiKeyLabel: "ZAI_CODING_API_KEY",
+      icon: "zhipu",
+      websiteUrl: "https://z.ai/subscribe",
+      docsUrl: "https://docs.z.ai/devpack/overview",
+      defaultModel: "glm-5.4",
+      // 2026-12-03: docs.z.ai/devpack/overview + docs.z.ai/guides/llm/glm-5.4
+      models: [
+        { id: "glm-5.4", contextWindow: 1_048_576, supportsVision: true, supportsTools: true, supportsReasoning: true },
+        { id: "glm-5.3", supportsTools: true, supportsReasoning: true },
+        { id: "glm-5.3-flash", supportsVision: true, supportsTools: true, supportsReasoning: true },
+        { id: "glm-5.2", supportsTools: true, supportsReasoning: true },
+        { id: "glm-5.1", supportsTools: true, supportsReasoning: true },
+        { id: "glm-4.7", supportsTools: true, supportsReasoning: true },
       ],
       supportsModelListing: true,
     },
@@ -1678,7 +1719,7 @@ export function mergeProviderCatalog(base: ProviderCatalog, remote: ProviderCata
         ...provider,
         ...(olderModels ? { models: builtin.models, defaultModel: builtin.defaultModel } : {}),
         baseUrl: builtin.baseUrl,
-        ...(builtin.id === "zai-coding-cn" ? { supportsModelListing: builtin.supportsModelListing } : {}),
+        ...(isCodingPlanProvider(builtin.id) ? { supportsModelListing: builtin.supportsModelListing } : {}),
         apiMode: builtin.apiMode,
         transport: builtin.transport,
         apiKeyLabel: builtin.apiKeyLabel,

@@ -18,6 +18,8 @@ import {
   detectCustomApiModeFromUrl,
   fetchRemoteProviderCatalog,
   mergeProviderCatalog,
+  GLM_CODING_PLAN_INCLUDED_MODELS,
+  isCodingPlanProvider,
   modelLifecycleNotice,
   getProviderCredentialPreview,
   getProviderEntry,
@@ -55,7 +57,7 @@ describe("builtin provider catalog", () => {
       const result = merged.providers.find(p => p.id === id)!;
       expect(result.name).toBe(remote.name);
       expect(result.models.map(m => m.id)).toEqual(expect.arrayContaining([...models]));
-      expect(mergeProviderCatalog(BUILTIN_PROVIDER_CATALOG, { version: "2026.12.01.1", providers: [remote] })
+      expect(mergeProviderCatalog(BUILTIN_PROVIDER_CATALOG, { version: "2026.12.31.1", providers: [remote] })
         .providers.find(p => p.id === id)?.models).toEqual(remote.models);
     }
   });
@@ -85,7 +87,7 @@ describe("builtin provider catalog", () => {
   });
 
   it("ships the current Kimi and SiliconFlow coding models", () => {
-    expect(BUILTIN_PROVIDER_CATALOG_VERSION).toBe("2026.11.23.1");
+    expect(BUILTIN_PROVIDER_CATALOG_VERSION).toBe("2026.12.03.1");
 
     const kimi = BUILTIN_PROVIDER_CATALOG.providers.find((provider) => provider.id === "kimi-for-coding");
     expect(kimi).toMatchObject({
@@ -548,9 +550,27 @@ describe("provider catalog config updates", () => {
     expect(byId.get("zai-coding-cn")).toMatchObject({
       name: "智谱 GLM · Coding Plan",
       baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
-      defaultModel: "glm-5.1",
+      defaultModel: "glm-5.4",
       supportsModelListing: true,
     });
+    expect(byId.get("zai-global")).toMatchObject({
+      name: "Z.AI GLM · 国际版 API 按量付费",
+      baseUrl: "https://api.z.ai/api/paas/v4",
+    });
+    expect(byId.get("zai-coding-global")).toMatchObject({
+      name: "Z.AI GLM · Coding Plan 国际版",
+      baseUrl: "https://api.z.ai/api/coding/paas/v4",
+      apiKeyLabel: "ZAI_CODING_API_KEY",
+      defaultModel: "glm-5.4",
+      supportsModelListing: true,
+    });
+    for (const id of ["zai-coding-cn", "zai-coding-global"]) {
+      const ids = byId.get(id)!.models.map((model) => model.id);
+      expect(ids[0]).toBe("glm-5.4");
+      for (const included of GLM_CODING_PLAN_INCLUDED_MODELS) expect(ids).toContain(included);
+      expect(isCodingPlanProvider(id)).toBe(true);
+    }
+    expect(isCodingPlanProvider("zai-global")).toBe(false);
 
     expect(byId.get("volcengine-ark")).toMatchObject({
       name: "火山方舟 · API 按量付费",

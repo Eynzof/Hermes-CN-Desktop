@@ -44,6 +44,8 @@ import {
   detectCustomApiModeFromUrl,
   getProviderCredentialPreview,
   getProviderEntry,
+  GLM_CODING_PLAN_INCLUDED_MODELS,
+  isCodingPlanProvider,
   modelLifecycleNotice,
   getStoredProviderApiKey,
   parseContextWindowInput,
@@ -888,7 +890,7 @@ export function ModelsSection() {
       .filter((g) => g.entries.length > 0);
   }, [resolvedEnvVars]);
 
-  const codingPlan = selectedProvider?.id === "zai-coding-cn";
+  const codingPlan = isCodingPlanProvider(selectedProvider?.id);
   const discoveryFormId = useId();
   const [keyRevision, setKeyRevision] = useState(0);
   const savedProviderModel = selectedProviderEntry.model || selectedProviderEntry.default_model;
@@ -951,6 +953,7 @@ export function ModelsSection() {
       return codingPlanModelOptions(
         selectedProvider.models.map((model) => model.id),
         hasLiveCodingList ? liveModelIds : undefined, savedId, editedId,
+        GLM_CODING_PLAN_INCLUDED_MODELS,
       );
     }
     const set = new Set(liveModelIds);

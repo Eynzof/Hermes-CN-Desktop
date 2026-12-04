@@ -79,4 +79,11 @@ describe("Coding Plan settings model options", () => {
     expect(codingPlanModelOptions(preset, undefined, "saved", "")).toEqual([...preset, "saved"]);
     expect(codingPlanModelOptions(preset, [], "saved", "saved")).toEqual(["saved"]);
   });
+
+  it("keeps documented plan models when the account list lags a release", () => {
+    const included = ["glm-5.4", "glm-5.3", "glm-5.3-flash"];
+    expect(codingPlanModelOptions(preset, ["glm-4.7", "glm-5.3"], "", "", included))
+      .toEqual(["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-4.7"]);
+    expect(codingPlanModelOptions(preset, undefined, "", "", included)).toEqual(preset);
+  });
 });
