@@ -44,7 +44,7 @@ export function AppTopBar() {
         onClick={openBrandSite}
         data-no-drag
       >
-        <CommunityMark className={s.brandMark} width={30} />
+        <CommunityMark className={s.brandMark} width={32} />
         <span className={s.brandText}>
           <span className={s.wordmark}>Hermes Agent</span>
           <span className={s.brandMeta}>

@@ -212,7 +212,7 @@ export function SoulWorkbench({
               type="button"
               variant="outline"
               disabled={content === null}
-              leadingIcon={<BookmarkPlus size={14} />}
+              leadingIcon={<BookmarkPlus size={16} />}
               onClick={() => content !== null && openCreatePreset(content, `保存这个版本的内容（${formatChars(content.length)}）。`)}
             >
               存为预设
@@ -286,7 +286,7 @@ export function SoulWorkbench({
                 type="button"
                 variant="ghost"
                 size="sm"
-                leadingIcon={<Undo2 size={14} />}
+                leadingIcon={<Undo2 size={16} />}
                 onClick={() =>
                   setConfirm({
                     title: "撤销所有改动？",
@@ -304,7 +304,7 @@ export function SoulWorkbench({
               type="button"
               variant="outline"
               size="sm"
-              leadingIcon={<BookmarkPlus size={14} />}
+              leadingIcon={<BookmarkPlus size={16} />}
               disabled={!text.trim() || Boolean(pendingDraft)}
               onClick={() =>
                 openCreatePreset(
@@ -368,7 +368,7 @@ export function SoulWorkbench({
           <div className={s.banner} data-tone={notice.tone} data-compact="true" role="status">
             <span>{notice.text}</span>
             <button type="button" className={s.iconButton} aria-label="关闭提示" onClick={() => setNotice(null)}>
-              <X size={14} />
+              <X size={16} />
             </button>
           </div>
         )}
@@ -431,7 +431,7 @@ export function SoulWorkbench({
             data-active={sideTab === "presets" ? "true" : undefined}
             onClick={() => setSideTab("presets")}
           >
-            <Layers size={14} /> 预设 <span className={s.tabCount}>{presets.length}</span>
+            <Layers size={16} /> 预设 <span className={s.tabCount}>{presets.length}</span>
           </button>
           <button
             type="button"
@@ -440,7 +440,7 @@ export function SoulWorkbench({
             data-active={sideTab === "history" ? "true" : undefined}
             onClick={() => setSideTab("history")}
           >
-            <History size={14} /> 历史版本 <span className={s.tabCount}>{versions.length}</span>
+            <History size={16} /> 历史版本 <span className={s.tabCount}>{versions.length}</span>
           </button>
         </div>
 
