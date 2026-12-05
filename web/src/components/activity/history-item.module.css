@@ -130,8 +130,8 @@
 
 .previewText {
   color: var(--color-text-2);
-  font-size: var(--type-ui-size);
-  line-height: var(--type-ui-line);
+  font-size: var(--type-read-size, 15px);
+  line-height: var(--type-read-line, 24px);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -139,12 +139,41 @@
 .markdown {
   min-width: 0;
   color: var(--color-text);
-  font-size: var(--type-ui-size);
-  line-height: var(--type-ui-line);
+  font-size: var(--type-read-size, 15px);
+  line-height: var(--type-read-line, 24px);
 }
 
-.narration .previewText {
+.narrationHead {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 16px;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 20px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-2);
+  font: inherit;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  text-align: left;
+  cursor: pointer;
+}
+
+.narrationHead:hover,
+.narrationHead[aria-expanded="true"] {
   color: var(--color-text);
+}
+
+.narrationHead[aria-expanded="true"] .chevron {
+  transform: rotate(90deg);
+}
+
+.narrationText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .more {
@@ -292,8 +321,8 @@
   border-radius: var(--radius-option, 12px);
   background: var(--color-card);
   color: var(--color-text-2);
-  font-size: var(--type-meta-size);
-  line-height: var(--type-meta-line);
+  font-size: var(--type-read-size, 15px);
+  line-height: var(--type-read-line, 24px);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

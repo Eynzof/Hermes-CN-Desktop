@@ -1660,7 +1660,27 @@ export const GatewayKnownEvent = z.discriminatedUnion("type", [
       tool_id: z.string().optional(),
       name: z.string(),
       context: z.string().optional(),
+      // Core P-096：一句话描述（模型自带的 description 参数，或常用内置工具
+      // 生成的「运行 pnpm test」「读取 x.py」）。旧 runtime 不发。
+      description: z.string().optional(),
     }).passthrough().optional(),
+  }).passthrough(),
+  // Core P-096：回合阶段，用于首个 token 之前、重试等待、上下文压缩这些长时间
+  // 没有别的事件的时候显示常驻状态行。text 是 Core 给的中文短句。
+  // 旧 runtime 不发；未知 phase 原样保留。
+  z.object({
+    type: z.literal("turn.phase"),
+    session_id: z.string(),
+    payload: z.object({
+      phase: z.string(),
+      text: z.string().optional(),
+      at: z.number().optional(),
+      model: z.string().optional(),
+      attempt: z.number().optional(),
+      max_attempts: z.number().optional(),
+      retry_in_s: z.number().optional(),
+      reason: z.string().optional(),
+    }).passthrough(),
   }).passthrough(),
   // Core 从不发 "tool.progress"（新旧 runtime 均如此）；真实事件是
   // "tool.generating"——模型正在流式生成工具调用参数（先于 tool.start），

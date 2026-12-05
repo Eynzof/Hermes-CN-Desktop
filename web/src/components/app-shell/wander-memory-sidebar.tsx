@@ -74,8 +74,7 @@ export function WanderMemorySidebar() {
       <div className={s.scrollY}>
         <section className={s.section}>
           <div className={s.label}>
-            <span>§041 · Wander 记忆</span>
-            <span className={s.labelNum}>✕✕</span>
+            <span>Wander 记忆</span>
           </div>
           {WANDER_MEMORY_ITEMS.map((item) => {
             const Icon = item.icon;
@@ -89,7 +88,6 @@ export function WanderMemorySidebar() {
               >
                 <span className={s.itemIcon}><Icon size={16} /></span>
                 <span className={s.itemLabel}>{item.label}</span>
-                <span className={s.itemPath}>{item.path}</span>
               </Link>
             );
           })}

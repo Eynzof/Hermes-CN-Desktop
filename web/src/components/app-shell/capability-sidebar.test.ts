@@ -5,8 +5,8 @@ import { EXTERNAL_MEMORY_ITEMS } from "./external-memory-sidebar";
 import { TOP_TABS } from "./use-active-top-tab";
 
 describe("configuration navigation", () => {
-  it("moves IM onboarding under §031 in the 03 message gateway sidebar", () => {
-    const im = GATEWAY_SECTIONS.find((section) => section.label === "§031 · 消息平台接入");
+  it("moves IM onboarding into the message gateway sidebar", () => {
+    const im = GATEWAY_SECTIONS.find((section) => section.label === "消息平台接入");
     expect(im?.items.map((item) => [item.label, item.path])).toEqual([
       ["飞书接入", "/im/feishu"],
       ["微信接入", "/im/weixin"],
@@ -20,8 +20,8 @@ describe("configuration navigation", () => {
     expect(gatewayTab?.matches("/im/weixin")).toBe(true);
   });
 
-  it("places backup and migration under §023 in the 02 configuration sidebar", () => {
-    const backup = CAPABILITY_SECTIONS.find((section) => section.label === "§023 · 备份与恢复");
+  it("places backup and migration in the configuration sidebar", () => {
+    const backup = CAPABILITY_SECTIONS.find((section) => section.label === "备份与恢复");
     expect(backup?.items.map((item) => [item.label, item.path])).toEqual([
       ["备份恢复", "/backup"],
       ["配置迁移", "/config-migration"],
@@ -29,7 +29,7 @@ describe("configuration navigation", () => {
   });
 
   it("removes memory from configuration", () => {
-    const config = CAPABILITY_SECTIONS.find((section) => section.label === "§021 · 配置");
+    const config = CAPABILITY_SECTIONS.find((section) => section.label === "配置");
     expect(config?.items.some((item) => item.path === "/memory")).toBe(false);
     expect(config?.items.some((item) => item.label === "外置记忆")).toBe(false);
   });

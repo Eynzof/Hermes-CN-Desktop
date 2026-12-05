@@ -1,279 +1,417 @@
-/* Workbench sidebar — mirrors prototypes/.sidebar */
+/* Workbench sidebar — 会话列表（design-refs/stillfail-study.zh.md §4）。
+   两行一行：标题 + 状态点；实时状态 / 结果摘要。按天分组，选中行圆角 12、左右内缩 8。 */
 
 .sidebar {
   height: 100%;
-  background: var(--h-bg-pane);
-  border-right: 1px solid var(--h-line);
+  background: var(--color-list);
+  border-right: 1px solid var(--color-line);
   display: flex;
   flex-direction: column;
   overflow: hidden;
   position: relative;
+  color: var(--color-text);
+  font-family: var(--h-font-ui);
 }
 
-.sidebar::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 1px;
-  background: var(--h-line-soft);
-  opacity: 0.4;
-  pointer-events: none;
+/* ── 顶部：新建对话 + 筛选 ─────────────────────────────────────────────── */
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 8px 4px;
 }
 
 .newTask {
-  margin: 12px 12px 8px;
+  flex: 1 1 auto;
+  min-width: 0;
   height: 36px;
-  background: var(--h-accent);
-  color: var(--h-accent-contrast, #fff);
-  border-radius: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 12px;
-  font-weight: 600;
-  font-size: 13.5px;
-  line-height: 1;
-  letter-spacing: 0.01em;
-  border: none;
-  cursor: pointer;
-  font-family: var(--h-font-cn);
-}
-
-.newTask:hover {
-  background: color-mix(in srgb, var(--h-accent) 84%, var(--h-text));
-}
-
-.newTaskLead {
-  display: inline-grid;
-  grid-template-columns: 20px minmax(0, auto);
-  align-items: center;
-  column-gap: 8px;
-  min-width: 0;
-}
-
-.entryIcon {
-  width: 20px;
-  height: 20px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  line-height: 0;
-}
-
-.entryIcon svg {
-  display: block;
-  width: 16px;
-  height: 16px;
-}
-
-.entryLabel {
-  display: block;
-  min-width: 0;
-  height: 20px;
-  overflow: hidden;
-  line-height: 20px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.entryCommand {
-  display: block;
-  min-width: 0;
-  height: 20px;
-  overflow: hidden;
-  color: var(--h-text-3);
-  font-family: var(--h-font-mono);
-  font-size: 11px;
-  font-weight: 400;
-  letter-spacing: 0.02em;
-  line-height: 20px;
-  text-align: right;
-  text-overflow: ellipsis;
-  transform: translateY(4px);
-  white-space: nowrap;
-}
-
-.quickNav {
-  margin: 0 0 4px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--h-line-soft);
-  display: flex;
-  flex-direction: column;
-}
-
-.quickNavButton {
-  appearance: none;
-  box-sizing: border-box;
-  height: var(--h-button-height-md);
-  width: 100%;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 16px;
-  border-left: 1px solid transparent;
-  border-right: none;
-  border-top: none;
-  border-bottom: none;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--radius-option);
   background: transparent;
-  color: var(--h-text-2);
-  font-family: var(--h-font-cn);
-  font-size: 12.5px;
-  font-weight: 400;
-  line-height: var(--h-lh);
-  cursor: pointer;
-  position: relative;
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-weight-strong);
   text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-control) var(--motion-ease-out);
 }
 
-.quickNavButton:hover {
-  color: var(--h-text);
-  background: var(--h-bg-chip);
+.newTask:hover {
+  background: var(--color-hover);
 }
 
-.quickNavButton:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--h-accent) 45%, transparent);
-  outline-offset: -2px;
+.newTask svg {
+  flex: none;
+  color: var(--color-text-2);
 }
 
-.quickNavButton[data-active="true"] {
-  color: var(--h-text);
-  background: var(--h-bg-chip);
-  border-left-color: var(--h-accent);
+.newTaskLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.quickNavButton .entryIcon {
+.headerIconButton {
+  flex: none;
+  position: relative;
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-option);
+  background: transparent;
+  color: var(--color-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-control) var(--motion-ease-out),
+    color var(--motion-control) var(--motion-ease-out);
+}
+
+.headerIconButton:hover,
+.headerIconButton[data-state="open"] {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.headerIconButton[data-active="true"] {
+  color: var(--color-accent-text);
+}
+
+/* ── 筛选菜单 ─────────────────────────────────────────────────────────── */
+
+.filterMenu {
+  min-width: 176px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-menu);
+  background: var(--color-canvas);
+}
+
+.filterOption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px 0 8px;
+  border: none;
+  border-radius: var(--radius-option);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  text-align: left;
+  cursor: pointer;
+}
+
+.filterOption:hover {
+  background: var(--color-hover);
+}
+
+.filterCheck {
   width: 16px;
   height: 16px;
-  color: var(--h-text-3);
-  flex-shrink: 0;
+  display: inline-flex;
+  color: var(--color-text-2);
 }
 
-.quickNavButton .entryIcon svg {
+.filterLabel {
+  flex: 1 1 auto;
+}
+
+.filterCount {
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-variant-numeric: tabular-nums;
+}
+
+.filterBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 4px 8px 0;
+  padding: 4px 8px 4px 12px;
+  border-radius: var(--radius-option);
+  background: var(--color-neutral-bg);
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.filterClear {
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.filterClear:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+/* ── 快捷入口（PR3 起移到图标栏） ─────────────────────────────────────── */
+
+.quickNav {
+  display: flex;
+  flex-direction: column;
+  padding: 0 8px 8px;
+  border-bottom: 1px solid var(--color-line-soft);
+}
+
+.navItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--radius-nav);
+  background: transparent;
+  color: var(--color-text-2);
+  font: inherit;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-control) var(--motion-ease-out);
+}
+
+.navItem svg {
+  flex: none;
   width: 16px;
   height: 16px;
+  color: var(--color-muted);
 }
 
-.quickNavButton .entryLabel {
-  flex: 1;
-  height: auto;
-  line-height: var(--h-lh);
-  transform: none;
+.navItem:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
 }
 
-.quickNavButton .entryCommand {
-  flex-shrink: 0;
-  height: auto;
-  font-size: 9.5px;
-  line-height: var(--h-lh);
-  transform: none;
+.navItem[data-active="true"] {
+  background: var(--color-selected);
+  color: var(--color-text);
 }
 
-.quickNavButton[data-active="true"] .entryIcon {
-  color: var(--h-accent);
+.navItem[data-active="true"] svg {
+  color: var(--color-text);
 }
+
+.navLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── 列表 ─────────────────────────────────────────────────────────────── */
 
 .scrollY {
   flex: 1;
   overflow-y: auto;
   min-height: 0;
+  padding-bottom: 32px;
 }
 
-.section {
-  padding: 4px 0 8px 0;
+.group {
+  padding-top: 8px;
 }
 
-.section + .section {
-  border-top: 1px solid var(--h-line-soft);
-}
-
-.label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 16px 8px 16px;
-  font-family: var(--h-font-ui);
-  font-size: 9.5px;
-  color: var(--h-text-3);
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-}
-
-.workbenchHeading {
-  composes: label;
+.groupHeading {
   margin: 0;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--h-text-2);
-  letter-spacing: normal;
-}
-
-.labelNum {
-  opacity: 0.7;
+  padding: 8px 20px 4px;
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  font-weight: var(--type-weight-regular);
 }
 
 .sessionRow {
   position: relative;
-  padding: 8px 16px 8px 20px;
-  border-left: 1px solid transparent;
-  cursor: pointer;
-  background: transparent;
-  border-right: none;
-  border-top: none;
-  border-bottom: none;
-  width: 100%;
-  text-align: left;
-  color: inherit;
-  font: inherit;
+  margin: 0 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-option);
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
+  flex-direction: column;
+  cursor: pointer;
+  color: inherit;
+  transition: background-color var(--motion-control) var(--motion-ease-out);
 }
 
 .sessionRow:hover {
-  background: var(--h-bg-soft);
+  background: var(--color-hover);
 }
 
 .sessionRow[data-active="true"] {
-  background: var(--h-bg-chip);
-  border-left-color: var(--h-accent);
+  background: var(--color-selected);
 }
 
-.rowMain {
+.sessionRow:focus-visible {
+  outline: 2px solid var(--color-field-focus) !important;
+  outline-offset: -2px !important;
+}
+
+.rowTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 20px;
+}
+
+.statusDot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-faint);
+}
+
+.statusDot[data-dot="running"] {
+  background: var(--color-accent);
+}
+
+.statusDot[data-dot="waiting"] {
+  background: var(--color-accent);
+}
+
+.statusDot[data-dot="failed"] {
+  background: var(--color-red);
+}
+
+.statusDot[data-dot="unread"] {
+  background: var(--color-blue);
+}
+
+.titleText {
   flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+}
+
+.sessionRow[data-unread="true"] .titleText {
+  font-weight: var(--type-weight-strong);
+}
+
+.rowTime {
+  flex: none;
+  color: var(--color-faint);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-line);
+  font-variant-numeric: tabular-nums;
+}
+
+.rowSecond {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 20px;
+}
+
+.statusLine {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.statusLead {
+  color: var(--color-text-2);
+}
+
+.statusLine[data-kind="waiting"] .statusLead {
+  color: var(--color-text);
+  font-weight: var(--type-weight-strong);
+}
+
+.statusLine[data-kind="failed"] .statusLead {
+  color: var(--color-red);
+}
+
+.statusLine[data-kind="running"] {
+  color: var(--color-text-2);
+}
+
+.statusLine[data-kind="empty"] {
+  color: var(--color-faint);
+}
+
+.rowProject {
+  flex: 0 0 auto;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-faint);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-line);
 }
 
 .rowMore {
   position: absolute;
   top: 8px;
-  right: 16px;
+  right: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: var(--h-button-height-xs);
-  height: var(--h-button-height-xs);
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: none;
-  border-radius: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   cursor: pointer;
   opacity: 0;
-  transition: opacity 0.12s ease;
+  transition: opacity var(--motion-control) var(--motion-ease-out);
 }
 
 .sessionRow:hover .rowMore,
 .sessionRow:focus-within .rowMore,
-.sessionRow[data-active="true"] .rowMore,
 .rowMore[data-state="open"] {
   opacity: 1;
 }
 
+/* 悬停时"⋯"占住行尾，时间让位。 */
+.sessionRow:hover:has(.rowMore:not(:disabled)) .rowTime,
+.sessionRow:focus-within:has(.rowMore:not(:disabled)) .rowTime,
+.sessionRow:has(.rowMore[data-state="open"]) .rowTime {
+  visibility: hidden;
+}
+
 .rowMore:hover {
-  background: var(--h-bg-chip);
-  color: var(--h-text);
+  background: var(--color-hover);
+  color: var(--color-text);
 }
 
 .rowMore:disabled {
@@ -281,123 +419,29 @@
   opacity: 0;
 }
 
-.ttl {
-  box-sizing: border-box;
-  font-size: 12.5px;
-  color: var(--h-text);
-  white-space: nowrap;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-  overflow: visible;
-  padding-right: 32px;
-}
-
-.ttlText {
-  display: block;
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.dotPlaceholder {
-  width: 4px;
-  height: 1em;
-  flex-shrink: 0;
-}
-
-.meta {
-  margin-top: 4px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-  font-family: var(--h-font-mono);
-  font-size: 10px;
-  color: var(--h-text-3);
-}
-
-.metaText {
-  flex: 0 0 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.metaProject {
-  flex: 1 1 auto;
-  min-width: 0;
-  margin-left: auto;
-  overflow: hidden;
-  color: var(--h-text-3);
-  font-family: var(--h-font-cn);
-  font-size: 10px;
-  line-height: 1.25;
-  text-align: right;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sideItem {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: var(--h-button-height-md);
-  padding: 0 16px;
-  font-size: 12.5px;
-  color: var(--h-text-2);
-  cursor: pointer;
-  position: relative;
-  border-left: 1px solid transparent;
-  background: transparent;
-  border-right: none;
-  border-top: none;
-  border-bottom: none;
-  width: 100%;
-  text-align: left;
-  font-family: var(--h-font-cn);
-}
-
-.sideItem:hover {
-  color: var(--h-text);
-  background: var(--h-bg-soft);
-}
-
-.sideItem[data-active="true"] {
-  color: var(--h-text);
-  background: var(--h-bg-chip);
-  border-left-color: var(--h-accent);
-}
-
-.sideItemIcon {
-  width: 16px;
-  height: 16px;
-  color: var(--h-text-3);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.sideItem[data-active="true"] .sideItemIcon {
-  color: var(--h-accent);
-}
-
-.sideItemLabel {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .empty {
-  padding: 8px 16px;
-  font-size: 11px;
-  color: var(--h-text-3);
-  font-family: var(--h-font-ui);
+  padding: 24px 20px;
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.moreLink {
+  display: block;
+  margin: 8px 8px 0;
+  padding: 8px 12px;
+  border: none;
+  border-radius: var(--radius-option);
+  background: transparent;
+  color: var(--color-muted);
+  font: inherit;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  text-align: left;
+  cursor: pointer;
+}
+
+.moreLink:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
 }

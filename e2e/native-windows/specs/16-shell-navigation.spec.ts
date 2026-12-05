@@ -6,7 +6,7 @@ test('SHELL-001 主导航、侧栏切换、命令搜索、键盘导航和会话�
   await expect(app.getByRole('button', { name: '显示左侧边栏', exact: true })).toBeVisible();
   await app.getByRole('button', { name: '显示左侧边栏', exact: true }).click();
   await expect(app.getByRole('button', { name: '隐藏左侧边栏', exact: true })).toBeVisible();
-  const mainLinks = [['02 配置', '/models'], ['03 消息接入', '/im/feishu'], ['04 记忆系统', '/memory'], ['05 高级', '/health'], ['01 工作台', '/']];
+  const mainLinks = [['配置', '/models'], ['消息接入', '/im/feishu'], ['记忆系统', '/memory'], ['设置', '/common'], ['对话', '/']];
   for (const [name, target] of mainLinks) {
     await app.getByRole('navigation', { name: '主导航' }).getByRole('link', { name, exact: true }).click();
     await expect.poll(() => new URL(app.url()).hash).toBe(`#${target}`);

@@ -93,7 +93,7 @@ export function LogsRoute() {
   const stickToBottomRef = useRef(true);
   const lastVisibleSignatureRef = useRef("");
 
-  const logs = useLogs(query.file, query.lines, query.level, query.component);
+  const logs = useLogs(query.file, query.lines, query.level, query.component, { live: query.live });
   const rawLines = logs.data?.lines ?? [];
   const visibleLines = useMemo(() => filterLogLines(rawLines, query.q), [rawLines, query.q]);
   const visibleSignature = useMemo(() => visibleLines.join("\n"), [visibleLines]);
@@ -118,14 +118,6 @@ export function LogsRoute() {
     }, 300);
     return () => window.clearTimeout(timer);
   }, [patchQuery, query.q, searchText]);
-
-  useEffect(() => {
-    if (!query.live) return;
-    const timer = window.setInterval(() => {
-      void logs.refetch();
-    }, 5_000);
-    return () => window.clearInterval(timer);
-  }, [logs.refetch, query.live]);
 
   useEffect(() => {
     stickToBottomRef.current = true;

@@ -473,7 +473,7 @@ export function ActivityPanel({
                 <span className={s.tailIcon} aria-hidden="true">
                   <LoaderCircle className={s.spin} size={16} />
                 </span>
-                <ActivityLine events={events} running variant="list" className={s.tailLine} />
+                <ActivityLine events={events} running variant="list" sessionId={sessionId} className={s.tailLine} />
               </li>
             ) : null}
           </ul>

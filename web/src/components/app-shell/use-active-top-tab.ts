@@ -98,31 +98,58 @@ export function useActiveTopTab(): TopTab | null {
   return match?.id ?? null;
 }
 
-// #162: switching to another top tab and back used to land on the tab's home
-// (e.g. 工作台 → "/") and drop the task the user had open. Remember the last
-// path seen under each tab, per profile so a task from another profile is
-// never reopened (that path would 404 as "session not found").
-const lastPathByTab = new Map<string, string>();
+// #162: switching to another section and back used to land on the section's
+// home (e.g. 对话 → "/") and drop the task the user had open. Remember the
+// last path seen under each destination, per profile so a task from another
+// profile is never reopened (that path would 404 as "session not found").
+// The left icon rail (rail-items.ts) uses the same memory with its own ids.
 
-function tabMemoryKey(profile: string | null | undefined, tab: TopTab): string {
-  return `${profile || "default"}:${tab}`;
+/** Anything the shell can navigate to: a top tab or an icon-rail item. */
+export interface NavDestination {
+  id: string;
+  href: string;
+  matches: (path: string) => boolean;
+}
+
+const lastPathByDestination = new Map<string, string>();
+
+function destinationMemoryKey(profile: string | null | undefined, id: string): string {
+  return `${profile || "default"}:${id}`;
+}
+
+/** Record ``path`` under the first destination in ``defs`` that owns it. */
+export function rememberNavPath(
+  profile: string | null | undefined,
+  path: string,
+  defs: readonly NavDestination[],
+): void {
+  const pathname = path.split(/[?#]/, 1)[0];
+  const def = defs.find((candidate) => candidate.matches(pathname));
+  if (def) lastPathByDestination.set(destinationMemoryKey(profile, def.id), path);
+}
+
+/** Where a click on ``def`` should go: its home when already on it, else the last page seen there. */
+export function navDestination(
+  profile: string | null | undefined,
+  def: NavDestination,
+  currentPath: string,
+): string {
+  if (def.matches(currentPath)) return def.href;
+  return lastPathByDestination.get(destinationMemoryKey(profile, def.id)) ?? def.href;
 }
 
 export function rememberTopTabPath(profile: string | null | undefined, path: string): void {
-  const tab = TOP_TABS.find((def) => def.matches(path.split(/[?#]/, 1)[0]));
-  if (tab) lastPathByTab.set(tabMemoryKey(profile, tab.id), path);
+  rememberNavPath(profile, path, TOP_TABS);
 }
 
-/** Where a click on ``tab`` should go: its home when already on it, else the last page seen there. */
 export function topTabDestination(
   profile: string | null | undefined,
   tab: TopTabDef,
   currentPath: string,
 ): string {
-  if (tab.matches(currentPath)) return tab.href;
-  return lastPathByTab.get(tabMemoryKey(profile, tab.id)) ?? tab.href;
+  return navDestination(profile, tab, currentPath);
 }
 
 export function resetTopTabMemoryForTests(): void {
-  lastPathByTab.clear();
+  lastPathByDestination.clear();
 }

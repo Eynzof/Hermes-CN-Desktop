@@ -2,7 +2,16 @@ import { useQuery } from "@tanstack/react-query";
 import { fetchJSON } from "@/lib/transport";
 import { LogsResponse } from "@hermes/protocol";
 
-export function useLogs(file = "agent", lines = 200, level?: string, component?: string) {
+/** Refresh interval for live log views; paused while the window is hidden. */
+export const LIVE_LOGS_INTERVAL_MS = 5_000;
+
+export function useLogs(
+  file = "agent",
+  lines = 200,
+  level?: string,
+  component?: string,
+  { live = false }: { live?: boolean } = {},
+) {
   return useQuery<LogsResponse>({
     queryKey: ["logs", file, lines, level, component],
     queryFn: ({ signal }) => {
@@ -12,5 +21,6 @@ export function useLogs(file = "agent", lines = 200, level?: string, component?:
       return fetchJSON(`/api/logs?${params}`, { signal }, LogsResponse);
     },
     staleTime: 5_000,
+    refetchInterval: live ? LIVE_LOGS_INTERVAL_MS : false,
   });
 }

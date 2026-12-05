@@ -21,7 +21,8 @@
   color: var(--color-text-2);
 }
 
-.line[data-state="waiting"] {
+.line[data-state="waiting"],
+.line[data-state="retrying"] {
   color: var(--color-warn);
 }
 
@@ -64,7 +65,8 @@ button.main {
   color: var(--color-accent);
 }
 
-.line[data-state="waiting"] .icon {
+.line[data-state="waiting"] .icon,
+.line[data-state="retrying"] .icon {
   color: var(--color-warn);
 }
 

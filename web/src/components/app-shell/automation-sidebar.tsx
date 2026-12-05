@@ -12,21 +12,18 @@ export function AutomationSidebar() {
       <div className={s.scrollY}>
         <section className={s.section}>
           <div className={s.label}>
-            <span>§04 · 自动化</span>
-            <span className={s.labelNum}>✕✕</span>
+            <span>自动化</span>
           </div>
           <button
             type="button"
             className={s.item}
             data-active={active ? "true" : undefined}
             onClick={() => navigate("/cron")}
-            title="/cron"
           >
             <span className={s.itemIcon}>
               <Clock size={16} />
             </span>
             <span className={s.itemLabel}>定时任务</span>
-            <span className={s.itemPath}>/cron</span>
           </button>
         </section>
       </div>
