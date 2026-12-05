@@ -914,6 +914,70 @@ export function hermesUIMessagesToChatMessages(messages: HermesUIMessage[]): Cha
     .filter((message): message is ChatMessage => message !== null);
 }
 
+/** 纯数据（ChatMessage 只含原始值、数组和普通对象）的结构相等。 */
+function structurallyEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let index = 0; index < a.length; index++) {
+      if (!structurallyEqual(a[index], b[index])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const aRecord = a as Record<string, unknown>;
+  const bRecord = b as Record<string, unknown>;
+  const aKeys = Object.keys(aRecord).filter((key) => aRecord[key] !== undefined);
+  const bKeys = Object.keys(bRecord).filter((key) => bRecord[key] !== undefined);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (!structurallyEqual(aRecord[key], bRecord[key])) return false;
+  }
+  return true;
+}
+
+interface ProjectedEntry {
+  input: HermesUIMessage;
+  output: ChatMessage | null;
+}
+
+/**
+ * 有状态的 HermesUIMessage[] → ChatMessage[] 投影，带结构共享：
+ * - 输入消息引用没变 → 直接复用上次的 ChatMessage；
+ * - 输入变了但投影结果结构相等 → 仍返回上次的对象；
+ * - 所有元素都没变且长度相同 → 返回上次的数组本身。
+ * 流式输出时只有真正收到 delta 的那条是新对象，行组件可以按引用 memo。
+ */
+export function createChatMessageProjector(): (messages: HermesUIMessage[]) => ChatMessage[] {
+  let cache = new Map<string, ProjectedEntry>();
+  let previous: ChatMessage[] = [];
+
+  return (messages) => {
+    const nextCache = new Map<string, ProjectedEntry>();
+    const next: ChatMessage[] = [];
+    for (const input of messages) {
+      const cached = cache.get(input.id);
+      let output: ChatMessage | null;
+      if (cached && cached.input === input) {
+        output = cached.output;
+      } else {
+        const built = hermesUIMessageToChatMessage(input);
+        output = built && cached?.output && structurallyEqual(built, cached.output) ? cached.output : built;
+      }
+      // 同一 id 在一次投影里出现多次时，只缓存第一条（与旧结果的对应关系不变）。
+      if (!nextCache.has(input.id)) nextCache.set(input.id, { input, output });
+      if (output) next.push(output);
+    }
+    cache = nextCache;
+    if (next.length === previous.length && next.every((message, index) => message === previous[index])) {
+      return previous;
+    }
+    previous = next;
+    return next;
+  };
+}
+
 function comparableText(value: string | undefined): string {
   // Strip ALL whitespace (not just collapse) for canonical dedup
   // comparison. The two paths that produce assistant message text have
