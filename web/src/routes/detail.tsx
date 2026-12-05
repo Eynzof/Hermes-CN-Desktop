@@ -93,7 +93,7 @@ import { activeCliDelegationCount, clearFinishedCliDelegationsAtom } from "@/sto
 import { activeSubagentCount, clearFinishedSubagentsAtom } from "@/stores/subagents";
 import { ConversationWidthControl } from "@/components/chat/conversation-width-control";
 import {
-  hermesUIMessagesToChatMessages,
+  createChatMessageProjector,
   attachTurnStatsMetadata,
   mergeHermesUIMessages,
   messagesResponseToHermesUIMessages,
@@ -404,7 +404,15 @@ export function DetailRoute() {
     () => mergeHermesUIMessages(storedMessages, isLiveSession ? runtime.messages : []),
     [isLiveSession, runtime.messages, storedMessages],
   );
-  const chatMessages = useMemo(() => hermesUIMessagesToChatMessages(canonicalMessages), [canonicalMessages]);
+  // 结构共享：没变的消息保持同一个对象，行组件才能按引用跳过重渲染。切换会话时换一个新投影器。
+  const chatMessageProjector = useMemo(() => {
+    void taskId;
+    return createChatMessageProjector();
+  }, [taskId]);
+  const chatMessages = useMemo(
+    () => chatMessageProjector(canonicalMessages),
+    [chatMessageProjector, canonicalMessages],
+  );
 
   // 右侧「执行历史」（规格 §7）：和聊天栏用同一份归一消息，两边永远对得上。
   const [activityOpen, setActivityOpen] = useState(false);
