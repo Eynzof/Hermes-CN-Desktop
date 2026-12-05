@@ -242,6 +242,11 @@ export interface ActivityPanelProps {
   sessionId?: string;
   /** 收到/发出的消息上出现「在对话中定位」按钮。 */
   onJumpToMessage?: (eventId: string) => void;
+  /**
+   * 放进壳层右栏（`<RightPanel label="执行历史">`，#712）时传 true：不再自带 <aside>、
+   * 固定宽度、左边线和底色，铺满宿主；宿主负责宽度、展开/收起。
+   */
+  embedded?: boolean;
   className?: string;
 }
 
@@ -253,6 +258,7 @@ export function ActivityPanel({
   onClose,
   sessionId,
   onJumpToMessage,
+  embedded = false,
   className,
 }: ActivityPanelProps) {
   const memory = sessionId ? MEMORY.get(sessionId) : undefined;
@@ -398,11 +404,17 @@ export function ActivityPanel({
   }, []);
 
   const closeDetails = useCallback(() => setDetailsOpen(false), []);
+  // 壳层右栏本身已经是 <aside aria-label>，嵌进去时用 <section> 免得地标重复。
+  const Root = embedded ? "section" : "aside";
   const subtitle = subtitleOf(stats, running);
   const empty = events.length === 0;
 
   return (
-    <aside className={[s.panel, className].filter(Boolean).join(" ")} aria-label="执行历史">
+    <Root
+      className={[s.panel, className].filter(Boolean).join(" ")}
+      aria-label="执行历史"
+      data-embedded={embedded ? "true" : undefined}
+    >
       <header className={s.header}>
         <div className={s.titleRow}>
           <History className={s.titleIcon} size={16} aria-hidden="true" />
@@ -479,6 +491,6 @@ export function ActivityPanel({
           </ul>
         ) : null}
       </div>
-    </aside>
+    </Root>
   );
 }

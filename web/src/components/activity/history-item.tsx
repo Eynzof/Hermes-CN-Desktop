@@ -102,22 +102,37 @@ function groupMeta(group: HistoryGroup): ReactNode {
   return null;
 }
 
+const TABLE_RULE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
+const TABLE_ROW = /^\s*\|(.*)\|\s*$/;
+const FENCE = /^\s{0,3}(`{3,}|~{3,})/;
+
 /**
- * 收起时的预览只是几行纯文本：去掉 Markdown 记号（**、`、#、> 和表格分隔行），
- * 免得露出星号；展开后才交给 Markdown 渲染。
+ * 收起时的预览只是几行纯文本：去掉 Markdown 记号（**、*、`、#、>、链接、代码围栏），
+ * 表格行变成「格 · 格」、分隔行去掉，免得露出星号和竖线；展开后才交给 Markdown 渲染。
  */
 export function plainPreview(text: string): string {
   return text
     .split("\n")
-    .filter((line) => !/^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(line))
-    .map((line) =>
-      line
-        .replace(/^\s{0,3}#{1,6}\s+/, "")
-        .replace(/^\s{0,3}>\s?/, "")
-        .replace(/^(\s*)[-*+]\s+/, "$1· ")
+    .filter((line) => !TABLE_RULE.test(line) && !FENCE.test(line))
+    .map((line) => {
+      const row = TABLE_ROW.exec(line);
+      const plain = row
+        ? row[1]
+            .split("|")
+            .map((cell) => cell.trim())
+            .filter(Boolean)
+            .join(" · ")
+        : line
+            .replace(/^\s{0,3}#{1,6}\s+/, "")
+            .replace(/^\s{0,3}>\s?/, "")
+            .replace(/^(\s*)[-*+]\s+/, "$1· ")
+            .replace(/^(\s*)\d+[.)]\s+/, "$1");
+      return plain
+        .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
         .replace(/\*\*(.+?)\*\*|__(.+?)__/g, (_m, a: string | undefined, b: string | undefined) => a ?? b ?? "")
-        .replace(/`([^`]+)`/g, "$1"),
-    )
+        .replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?!\*)/g, "$1$2")
+        .replace(/`([^`]+)`/g, "$1");
+    })
     .join("\n");
 }
 
