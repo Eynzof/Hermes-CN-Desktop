@@ -28,7 +28,7 @@
 .state {
   box-sizing: border-box;
   min-width: 0;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   font-family: var(--h-font-cn);
 }
 
@@ -67,15 +67,15 @@
 }
 
 .label {
-  color: var(--h-text-2);
-  font-size: 12px;
-  line-height: 20px;
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .description {
-  color: var(--h-text-3);
-  font-size: 11px;
-  line-height: 20px;
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-line);
 }
 
 @keyframes hermes-loading-spin {

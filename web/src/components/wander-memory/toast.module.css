@@ -19,12 +19,13 @@
   justify-content: space-between;
   gap: 8px;
   padding: 12px 12px;
-  background: var(--h-bg-pane);
-  border: 1px solid var(--h-line);
-  color: var(--h-text);
-  font-size: 12.5px;
+  background: var(--color-canvas);
+  border: 1px solid var(--color-line);
+  color: var(--color-text);
+  font-size: var(--type-meta-size);
   line-height: 1.5;
   animation: wmToastIn var(--h-duration-normal) var(--h-ease-standard);
+  border-radius: var(--radius-field);
 }
 
 .statusDot {
@@ -32,23 +33,23 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--h-text-4);
+  background: var(--color-faint);
 }
 
 .toast[data-kind="success"] {
-  border-color: var(--h-ok-border);
+  border-color: color-mix(in srgb, var(--color-green) 40%, transparent);
 }
 
 .toast[data-kind="success"] .statusDot {
-  background: var(--h-ok);
+  background: var(--color-green);
 }
 
 .toast[data-kind="error"] {
-  border-color: var(--h-err-border);
+  border-color: color-mix(in srgb, var(--color-red) 40%, transparent);
 }
 
 .toast[data-kind="error"] .statusDot {
-  background: var(--h-err);
+  background: var(--color-red);
 }
 
 .message {
@@ -62,14 +63,14 @@
   border: none;
   background: transparent;
   padding: 4px 4px;
-  color: var(--h-text-4);
-  font-size: 14px;
+  color: var(--color-faint);
+  font-size: var(--type-body-size);
   line-height: 1;
   cursor: pointer;
 }
 
 .close:hover {
-  color: var(--h-text);
+  color: var(--color-text);
 }
 
 @keyframes wmToastIn {

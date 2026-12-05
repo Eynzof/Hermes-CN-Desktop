@@ -10,14 +10,14 @@
 }
 
 .oauthTitle {
-  font-size: 14px;
+  font-size: var(--type-body-size);
   font-weight: 600;
-  color: var(--h-text);
+  color: var(--color-text);
 }
 
 .oauthDesc {
-  font-size: 11px;
-  color: var(--h-text-3);
+  font-size: var(--type-caption-size);
+  color: var(--color-muted);
   margin-top: 4px;
 }
 
@@ -26,7 +26,7 @@
   align-items: center;
   gap: 12px;
   padding: 12px 0;
-  border-bottom: 1px solid var(--h-line-soft);
+  border-bottom: 1px solid var(--color-line-soft);
 }
 
 .providerRow:last-child {
@@ -39,23 +39,23 @@
 }
 
 .providerName {
-  font-size: 13px;
+  font-size: var(--type-ui-size);
   font-weight: 500;
-  color: var(--h-text);
+  color: var(--color-text);
 }
 
 .providerMeta {
-  font-size: 11px;
-  color: var(--h-text-3);
+  font-size: var(--type-caption-size);
+  color: var(--color-muted);
   margin-top: 4px;
 }
 
 .providerMeta code {
   font-family: var(--h-font-mono, monospace);
-  font-size: 10px;
-  background: var(--h-bg-input);
+  font-size: var(--type-caption-size);
+  background: var(--color-field);
   padding: 4px 4px;
-  border-radius: 0;
+  border-radius: var(--radius-xs);
 }
 
 .providerRight {
@@ -76,9 +76,9 @@
 }
 
 .modal {
-  background: var(--h-bg-pane);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  background: var(--color-canvas);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-dialog);
   box-shadow: none;
   max-width: 440px;
   width: 90vw;
@@ -93,46 +93,46 @@
 }
 
 .modalTitle {
-  font-size: 15px;
+  font-size: var(--type-body-size);
   font-weight: 600;
-  color: var(--h-text);
+  color: var(--color-text);
 }
 
 .modalClose {
   background: none;
   border: none;
-  font-size: 18px;
-  color: var(--h-text-3);
+  font-size: var(--type-title-size);
+  color: var(--color-muted);
   cursor: pointer;
   padding: 4px 8px;
-  border-radius: 0;
+  border-radius: var(--radius-field);
 }
 
 .modalClose:hover {
-  color: var(--h-text);
-  background: var(--h-line-soft);
+  color: var(--color-text);
+  background: var(--color-line-soft);
 }
 
 .steps {
   list-style: decimal;
   padding-left: 20px;
-  font-size: 13px;
-  color: var(--h-text);
+  font-size: var(--type-ui-size);
+  color: var(--color-text);
   line-height: 1.7;
   margin: 12px 0;
 }
 
 .userCode {
   font-family: var(--h-font-mono, monospace);
-  font-size: 28px;
+  font-size: var(--type-display-size);
   font-weight: 700;
   letter-spacing: 4px;
   text-align: center;
   padding: 16px;
-  background: var(--h-bg-input);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  color: var(--h-text);
+  background: var(--color-field);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
+  color: var(--color-text);
   margin: 12px 0;
 }
 
@@ -140,18 +140,18 @@
   box-sizing: border-box;
   width: 100%;
   padding: 8px 12px;
-  background: var(--h-bg-input);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  color: var(--h-text);
-  font-size: 13px;
+  background: var(--color-field);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
+  color: var(--color-text);
+  font-size: var(--type-ui-size);
   font-family: var(--h-font-mono, monospace);
   outline: none;
   margin: 8px 0;
 }
 
 .codeInput:focus {
-  border-color: var(--h-accent-border);
+  border-color: var(--color-field-focus);
 }
 
 .modalActions {
@@ -162,43 +162,43 @@
 }
 
 .countdown {
-  font-size: 11px;
-  color: var(--h-text-3);
+  font-size: var(--type-caption-size);
+  color: var(--color-muted);
   margin-top: 8px;
 }
 
 .statusMessage {
-  font-size: 13px;
+  font-size: var(--type-ui-size);
   padding: 12px 12px;
-  border-radius: 0;
+  border-radius: var(--radius-field);
   margin-top: 12px;
 }
 
 .statusMessage[data-type="success"] {
-  color: var(--h-ok);
-  background: var(--h-ok-soft);
+  color: var(--color-green);
+  background: var(--color-green-bg);
 }
 
 .statusMessage[data-type="error"] {
-  color: var(--h-err);
-  background: var(--h-warn-soft);
+  color: var(--color-red);
+  background: var(--color-warn-bg);
 }
 
 .statusMessage[data-type="pending"] {
-  color: var(--h-text-3);
-  background: var(--h-line-soft);
+  color: var(--color-muted);
+  background: var(--color-line-soft);
 }
 
 .linkBtn {
   background: none;
   border: none;
-  color: var(--h-accent);
-  font-size: 12px;
+  color: var(--color-primary);
+  font-size: var(--type-meta-size);
   cursor: pointer;
   padding: 0;
   text-decoration: underline;
 }
 
 .linkBtn:hover {
-  color: var(--h-text);
+  color: var(--color-text);
 }

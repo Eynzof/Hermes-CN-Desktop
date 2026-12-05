@@ -389,7 +389,7 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
 
         {phase === "polling" && startResult?.flow === "device_code" && (
           <>
-            <p style={{ fontSize: 13, color: "var(--h-text)", margin: "0 0 8px" }}>
+            <p style={{ fontSize: "var(--type-ui-size)", color: "var(--color-text)", margin: "0 0 8px" }}>
               请在打开的页面中输入下面的验证码：
             </p>
             <div className={s.userCode}>{startResult.user_code}</div>
@@ -411,7 +411,7 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
 
         {phase === "polling" && startResult?.flow === "loopback" && (
           <>
-            <p style={{ fontSize: 13, color: "var(--h-text)", margin: "0 0 8px" }}>
+            <p style={{ fontSize: "var(--type-ui-size)", color: "var(--color-text)", margin: "0 0 8px" }}>
               已在浏览器中打开授权页面，授权后会自动完成登录，不用复制验证码。
             </p>
             <div className={s.modalActions}>

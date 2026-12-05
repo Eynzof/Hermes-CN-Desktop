@@ -10,14 +10,14 @@
   justify-content: space-between;
   gap: 12px;
   padding: 16px 20px 12px;
-  border-bottom: 1px solid var(--h-line-soft);
+  border-bottom: 1px solid var(--color-line-soft);
 }
 
 .dialogTitle {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--type-body-size);
   font-weight: 600;
-  color: var(--h-text);
+  color: var(--color-text);
 }
 
 .dialogClose {
@@ -26,17 +26,17 @@
   justify-content: center;
   width: 28px;
   height: 28px;
-  border-radius: 0;
+  border-radius: var(--radius-field);
   border: 1px solid transparent;
   background: transparent;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   cursor: pointer;
   flex-shrink: 0;
 }
 
 .dialogClose:hover:not(:disabled) {
-  background: var(--h-bg-soft);
-  color: var(--h-text);
+  background: var(--color-card);
+  color: var(--color-text);
 }
 
 .dialogClose:disabled {
@@ -57,26 +57,26 @@
   justify-content: flex-end;
   gap: 8px;
   padding: 12px 20px 16px;
-  border-top: 1px solid var(--h-line-soft);
+  border-top: 1px solid var(--color-line-soft);
 }
 
 .formError {
-  font-size: 12px;
-  color: var(--h-err);
+  font-size: var(--type-meta-size);
+  color: var(--color-red);
   line-height: 1.5;
 }
 
 .intro {
   margin: 0;
-  font-size: 12px;
-  color: var(--h-text-3);
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
   line-height: 1.6;
 }
 
 .envArea {
   min-height: 84px;
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 /* ── 服务 / 目录卡片 ── */
@@ -85,9 +85,9 @@
   align-items: flex-start;
   gap: 12px;
   padding: 16px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
+  background: var(--color-card);
 }
 
 .cardDisabled {
@@ -111,9 +111,9 @@
 
 .cardName {
   font-family: var(--h-font-mono);
-  font-size: 13px;
+  font-size: var(--type-ui-size);
   font-weight: 600;
-  color: var(--h-text);
+  color: var(--color-text);
   word-break: break-all;
 }
 
@@ -122,20 +122,20 @@
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-  font-size: 11.5px;
-  color: var(--h-text-3);
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
 }
 
 .cardMono {
   font-family: var(--h-font-mono);
-  font-size: 12px;
-  color: var(--h-text-3);
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
   word-break: break-all;
 }
 
 .cardDesc {
-  font-size: 12px;
-  color: var(--h-text-2);
+  font-size: var(--type-meta-size);
+  color: var(--color-text-2);
   line-height: 1.5;
 }
 
@@ -147,14 +147,14 @@
 }
 
 .testOk {
-  font-size: 11.5px;
-  color: var(--h-color-success-fg);
+  font-size: var(--type-meta-size);
+  color: var(--color-green);
   line-height: 1.5;
 }
 
 .testErr {
-  font-size: 11.5px;
-  color: var(--h-err);
+  font-size: var(--type-meta-size);
+  color: var(--color-red);
   line-height: 1.5;
   word-break: break-word;
 }
@@ -164,25 +164,25 @@
 }
 
 .detail {
-  font-size: 11.5px;
-  color: var(--h-text-3);
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
   line-height: 1.5;
   word-break: break-all;
 }
 
 .detailLabel {
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   font-weight: 500;
 }
 
 .detail code {
   font-family: var(--h-font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
 }
 
 .details {
-  font-size: 11.5px;
-  color: var(--h-text-3);
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
 }
 
 .details summary {
@@ -200,7 +200,7 @@
 
 .detailsList code {
   font-family: var(--h-font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
   word-break: break-all;
 }
 
@@ -211,13 +211,13 @@
 }
 
 .diag {
-  font-size: 11.5px;
-  color: var(--h-color-warning-fg);
+  font-size: var(--type-meta-size);
+  color: var(--color-warn);
   line-height: 1.5;
 }
 
 .link {
-  color: var(--h-accent);
+  color: var(--color-primary);
   text-decoration: underline;
   text-underline-offset: 2px;
 }

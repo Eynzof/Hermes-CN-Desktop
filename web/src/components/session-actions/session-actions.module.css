@@ -6,7 +6,7 @@
 .rowMenu {
   min-width: 140px;
   padding: 4px;
-  border-radius: 0;
+  border-radius: var(--radius-menu);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -19,16 +19,16 @@
   padding: 8px 12px;
   border: none;
   background: transparent;
-  font-size: 12px;
-  color: var(--h-text);
+  font-size: var(--type-meta-size);
+  color: var(--color-text);
   cursor: pointer;
   text-align: left;
-  border-radius: 0;
+  border-radius: var(--radius-option);
   font-family: var(--h-font-cn);
 }
 
 .rowMenu button:hover {
-  background: var(--h-bg-soft);
+  background: var(--color-card);
 }
 
 .rowMenu button:disabled {
@@ -37,11 +37,11 @@
 }
 
 .rowMenu button[data-tone="danger"] {
-  color: var(--h-err);
+  color: var(--color-red);
 }
 
 .rowMenu button[data-tone="danger"]:hover {
-  background: color-mix(in srgb, var(--h-err) 12%, transparent);
+  background: color-mix(in srgb, var(--color-red) 12%, transparent);
 }
 
 .modalBackdrop {
@@ -51,17 +51,17 @@
 .renameModal {
   width: min(360px, calc(100vw - 48px));
   padding: 20px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-input);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-dialog);
+  background: var(--color-field);
   box-shadow: none;
   font-family: var(--h-font-cn);
 }
 
 .renameModal h2 {
   margin: 0 0 16px;
-  color: var(--h-text);
-  font-size: 15px;
+  color: var(--color-text);
+  font-size: var(--type-body-size);
   font-weight: 600;
 }
 
@@ -69,23 +69,23 @@
   width: 100%;
   height: 36px;
   padding: 8px 12px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-app);
-  color: var(--h-text);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
+  background: var(--color-sidebar);
+  color: var(--color-text);
   outline: none;
   font-family: var(--h-font-cn);
-  font-size: 13px;
+  font-size: var(--type-ui-size);
 }
 
 .renameInput:focus {
-  border-color: var(--h-accent);
+  border-color: var(--color-primary);
 }
 
 .renameError {
   margin-top: 8px;
-  color: var(--h-err);
-  font-size: 12px;
+  color: var(--color-red);
+  font-size: var(--type-meta-size);
 }
 
 .renameActions {
@@ -100,29 +100,29 @@
   min-width: 64px;
   height: var(--h-button-height-md);
   padding: 0 12px;
-  border-radius: 0;
+  border-radius: var(--radius-field);
   cursor: pointer;
   font-family: var(--h-font-cn);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 .renameCancel {
-  border: 1px solid var(--h-line);
+  border: 1px solid var(--color-line);
   background: transparent;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
 }
 
 .renameCancel:hover,
 .renameCancel:focus-visible {
-  background: var(--h-line-soft);
-  color: var(--h-text);
+  background: var(--color-line-soft);
+  color: var(--color-text);
   outline: none;
 }
 
 .renameSubmit {
-  border: 1px solid var(--h-accent);
-  background: var(--h-accent);
-  color: var(--h-accent-contrast);
+  border: 1px solid var(--color-primary);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
 }
 
 .renameSubmit:disabled,
@@ -134,40 +134,40 @@
 .confirmModal {
   width: min(420px, calc(100vw - 48px));
   padding: 20px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-input);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-dialog);
+  background: var(--color-field);
   box-shadow: none;
   font-family: var(--h-font-cn);
 }
 
 .confirmModal h2 {
   margin: 0 0 12px;
-  color: var(--h-text);
-  font-size: 15px;
+  color: var(--color-text);
+  font-size: var(--type-body-size);
   font-weight: 600;
 }
 
 .confirmText {
   margin: 0;
-  color: var(--h-text-2);
-  font-size: 12.5px;
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
   line-height: 1.6;
 }
 
 .confirmList {
   margin-top: 12px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-app);
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
+  background: var(--color-card);
   overflow: hidden;
 }
 
 .confirmListItem,
 .confirmListMore {
   padding: 8px 12px;
-  color: var(--h-text-2);
-  font-size: 12px;
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -175,11 +175,11 @@
 
 .confirmListItem + .confirmListItem,
 .confirmListMore {
-  border-top: 1px solid var(--h-line-soft);
+  border-top: 1px solid var(--color-line-soft);
 }
 
 .confirmListMore {
-  color: var(--h-text-3);
+  color: var(--color-muted);
   font-family: var(--h-font-mono);
 }
 
@@ -195,27 +195,27 @@
   min-width: 72px;
   height: var(--h-button-height-md);
   padding: 0 12px;
-  border-radius: 0;
+  border-radius: var(--radius-field);
   cursor: pointer;
   font-family: var(--h-font-cn);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 .confirmCancel {
-  border: 1px solid var(--h-line);
+  border: 1px solid var(--color-line);
   background: transparent;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
 }
 
 .confirmDanger {
-  border: 1px solid var(--h-err);
-  background: var(--h-err);
+  border: 1px solid var(--color-red);
+  background: var(--color-red);
   color: white;
 }
 
 .confirmCancel:hover:not(:disabled) {
-  background: var(--h-line-soft);
-  color: var(--h-text);
+  background: var(--color-line-soft);
+  color: var(--color-text);
 }
 
 .confirmDanger:hover:not(:disabled) {

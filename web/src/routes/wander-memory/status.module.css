@@ -18,18 +18,18 @@
 }
 
 .title {
-  color: var(--h-accent);
+  color: var(--color-primary);
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   font-weight: 650;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
 .headHint {
-  color: var(--h-text-4);
+  color: var(--color-faint);
   font-family: var(--h-font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
   margin-left: auto;
 }
 
@@ -47,16 +47,17 @@
 
 .card {
   padding: 16px 16px;
-  background: var(--h-bg-pane);
-  border: 1px solid var(--h-line);
+  background: var(--color-canvas);
+  border: 1px solid var(--color-line);
   min-width: 0;
+  border-radius: var(--radius-card);
 }
 
 .cardTitle {
   margin: 0 0 12px;
-  color: var(--h-text-4);
+  color: var(--color-faint);
   font-family: var(--h-font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
   font-weight: 650;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -64,15 +65,15 @@
 
 .cardMuted {
   margin: 0;
-  color: var(--h-text-4);
-  font-size: 13px;
+  color: var(--color-faint);
+  font-size: var(--type-ui-size);
 }
 
 .cardError {
   margin: 0;
-  color: var(--h-err);
+  color: var(--color-red);
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 .defList {
@@ -90,35 +91,35 @@
 }
 
 .defTerm {
-  color: var(--h-text-4);
+  color: var(--color-faint);
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   flex: none;
 }
 
 .defValue {
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   text-align: right;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
 .endpointValue {
-  color: var(--h-text);
+  color: var(--color-text);
 }
 
 .okValue {
-  color: var(--h-ok);
+  color: var(--color-green);
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 .errValue {
-  color: var(--h-err);
+  color: var(--color-red);
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 .modelWarning {
@@ -129,12 +130,12 @@
   width: 100%;
   border-collapse: collapse;
   font-family: var(--h-font-mono);
-  font-size: 11.5px;
+  font-size: var(--type-meta-size);
 }
 
 .th {
   padding: 4px 8px 8px 0;
-  color: var(--h-text-4);
+  color: var(--color-faint);
   font-weight: 400;
   text-align: left;
 }
@@ -145,8 +146,8 @@
 
 .td {
   padding: 8px 8px 8px 0;
-  color: var(--h-text-2);
-  border-top: 1px solid var(--h-line-soft);
+  color: var(--color-text-2);
+  border-top: 1px solid var(--color-line-soft);
   vertical-align: top;
 }
 
@@ -162,8 +163,8 @@
 
 .maintDesc {
   margin: 0;
-  color: var(--h-text-3);
-  font-size: 12.5px;
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
 }
 
 .maintButton {
@@ -176,20 +177,20 @@
 
 .maintResult {
   margin-top: 12px;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   font-family: var(--h-font-mono);
-  font-size: 13px;
+  font-size: var(--type-ui-size);
 }
 
 .maintNum {
-  color: var(--h-accent);
+  color: var(--color-primary);
 }
 
 .maintError {
   margin: 12px 0 0;
-  color: var(--h-err);
+  color: var(--color-red);
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 .discoverRow {
@@ -200,9 +201,9 @@
 }
 
 .discoverHint {
-  color: var(--h-text-4);
+  color: var(--color-faint);
   font-family: var(--h-font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
 }
 
 .discoverError {

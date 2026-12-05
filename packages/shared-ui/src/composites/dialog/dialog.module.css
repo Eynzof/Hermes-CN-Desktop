@@ -1,12 +1,13 @@
+/* Dialog — design system v2：圆角 32，无描边，靠遮罩和浮起的底色分层。 */
 .overlay {
   position: fixed;
   inset: 0;
-  background: color-mix(in srgb, var(--h-color-ink-000) 36%, transparent);
-  animation: hermesDialogFadeIn 120ms ease-out;
+  background: var(--color-overlay);
+  animation: hermesDialogFadeIn var(--motion-enter) var(--motion-ease-out);
   z-index: var(--h-z-dialog-overlay);
 }
 .overlay[data-state="closed"] {
-  animation: hermesDialogFadeOut 100ms ease-in;
+  animation: hermesDialogFadeOut var(--motion-leave) var(--motion-ease-leave);
 }
 
 .content {
@@ -15,20 +16,20 @@
   left: 50%;
   transform: translate(-50%, -50%);
   z-index: var(--h-z-dialog);
-  background: var(--h-bg-pane);
-  color: var(--h-text);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  background: var(--color-canvas);
+  color: var(--color-text);
+  border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-dialog);
   outline: none;
   max-width: min(560px, calc(100vw - 32px));
   max-height: 85vh;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  animation: hermesDialogContentIn 150ms ease-out;
+  animation: hermesDialogContentIn var(--motion-enter) var(--motion-ease-out);
 }
 .content[data-state="closed"] {
-  animation: hermesDialogContentOut 100ms ease-in;
+  animation: hermesDialogContentOut var(--motion-leave) var(--motion-ease-leave);
 }
 
 @keyframes hermesDialogFadeIn {

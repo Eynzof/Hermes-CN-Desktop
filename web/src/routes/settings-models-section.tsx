@@ -2879,7 +2879,7 @@ function ProbeResultRow({ probe, baseUrl }: { probe: { status: "ok" | "error" | 
   const kind = result?.error_kind ? kindLabel[result.error_kind] ?? result.error_kind : "请求失败";
   const lanHint = localNetworkPermissionHint(errorText, baseUrl);
   return (
-    <div className={s.desc} style={{ marginTop: 8, color: "var(--h-color-danger-fg)" }}>
+    <div className={s.desc} style={{ marginTop: 8, color: "var(--color-red)" }}>
       ✗ {kind} · {errorText}
       {lanHint && <div style={{ marginTop: 4 }}>{lanHint}</div>}
     </div>

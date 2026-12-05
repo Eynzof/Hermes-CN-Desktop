@@ -1,7 +1,7 @@
 .introText {
   margin: 0;
-  color: var(--h-text-2);
-  font-size: 12.5px;
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
   line-height: 1.75;
 }
 
@@ -22,12 +22,12 @@
 .candidateCard {
   width: 100%;
   text-align: left;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
+  background: var(--color-card);
   padding: 16px;
   cursor: pointer;
-  color: var(--h-text);
+  color: var(--color-text);
   font-family: var(--h-font-cn);
   transition:
     border-color var(--h-duration-fast) var(--h-ease-standard),
@@ -36,8 +36,8 @@
 
 .candidateCard:hover,
 .candidateCard[data-active="true"] {
-  border-color: var(--h-accent);
-  background: color-mix(in srgb, var(--h-bg-pane) 88%, var(--h-accent) 12%);
+  border-color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-canvas) 88%, var(--color-primary) 12%);
 }
 
 .candidateHead {
@@ -49,9 +49,9 @@
 }
 
 .candidateTitle {
-  font-size: 13px;
+  font-size: var(--type-ui-size);
   font-weight: 700;
-  color: var(--h-text);
+  color: var(--color-text);
 }
 
 .badgeRow {
@@ -66,41 +66,41 @@
   display: inline-flex;
   align-items: center;
   min-height: 24px;
-  border-radius: 0;
+  border-radius: var(--radius-sm);
   padding: 0 8px;
-  font-size: 11px;
+  font-size: var(--type-caption-size);
 }
 
 .badge {
-  color: var(--h-text-2);
-  background: var(--h-bg-chip);
+  color: var(--color-text-2);
+  background: var(--color-chip);
 }
 
 .secretBadge {
-  color: var(--h-warn);
-  background: var(--h-warn-soft);
+  color: var(--color-warn);
+  background: var(--color-warn-bg);
 }
 
 .pathText,
 .codeText {
   font-family: var(--h-font-mono);
-  font-size: 11px;
-  color: var(--h-text-3);
+  font-size: var(--type-caption-size);
+  color: var(--color-muted);
   word-break: break-all;
 }
 
 .previewPanel {
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-app);
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
+  background: var(--color-card);
   padding: 16px;
   margin-top: 16px;
 }
 
 .previewTitle {
   margin: 0 0 12px;
-  color: var(--h-text);
-  font-size: 14px;
+  color: var(--color-text);
+  font-size: var(--type-body-size);
   font-weight: 700;
 }
 
@@ -114,24 +114,24 @@
   display: flex;
   justify-content: space-between;
   gap: 12px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-option);
+  background: var(--color-canvas);
   padding: 8px 12px;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 .entryMeta {
-  color: var(--h-text-3);
+  color: var(--color-muted);
   font-family: var(--h-font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
 }
 
 .warningList {
   margin: 12px 0 0;
   padding-left: 20px;
-  color: var(--h-text-2);
-  font-size: 12px;
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
   line-height: 1.65;
 }
 
@@ -151,27 +151,27 @@
 .stepList > div {
   display: grid;
   gap: 4px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-option);
+  background: var(--color-canvas);
   padding: 12px 12px;
 }
 
 .stepList b {
-  color: var(--h-text);
-  font-size: 12.5px;
+  color: var(--color-text);
+  font-size: var(--type-meta-size);
 }
 
 .stepList span {
-  color: var(--h-text-2);
-  font-size: 12px;
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
   line-height: 1.55;
 }
 
 .promptPanel {
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-app);
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
+  background: var(--color-card);
   padding: 16px;
   margin-top: 16px;
 }

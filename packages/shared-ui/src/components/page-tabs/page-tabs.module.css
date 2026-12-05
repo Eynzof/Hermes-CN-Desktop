@@ -1,8 +1,10 @@
+/* PageTabs — design system v2：分段胶囊（still.fail 的「概览 / 进程 / 设置」），
+   不再用整行下划线。 */
 .root {
   width: 100%;
   flex-shrink: 0;
-  border-bottom: 1px solid var(--h-line);
-  background: var(--h-bg-pane);
+  padding-block: 12px 4px;
+  background: var(--color-canvas);
   font-family: var(--h-font-ui);
 }
 
@@ -18,11 +20,14 @@
 
 .list {
   min-width: 0;
-  height: var(--h-tab-height);
+  padding: 4px;
   display: flex;
   align-items: center;
+  gap: 4px;
   overflow-x: auto;
   scrollbar-width: none;
+  border-radius: var(--radius-pill);
+  background: var(--color-chip);
 }
 
 .list::-webkit-scrollbar {
@@ -33,41 +38,41 @@
   appearance: none;
   position: relative;
   flex: 0 0 auto;
-  height: var(--h-tab-height);
-  margin-right: 20px;
-  padding: 0 4px;
+  height: 32px;
+  padding: 0 16px;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   border: 0;
-  border-bottom: 1px solid transparent;
+  border-radius: var(--radius-pill);
   background: transparent;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   font: inherit;
-  font-size: 13px;
-  line-height: 1;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
   cursor: pointer;
   white-space: nowrap;
   outline: none;
   transition:
-    color var(--h-duration-fast) var(--h-ease-standard),
-    border-color var(--h-duration-fast) var(--h-ease-standard),
-    background-color var(--h-duration-fast) var(--h-ease-standard);
+    color var(--motion-control) var(--motion-ease-out),
+    background-color var(--motion-control) var(--motion-ease-out);
 }
 
-.tab:last-child {
-  margin-right: 0;
+.tab:hover:not(:disabled) {
+  color: var(--color-text);
+  background: var(--color-hover);
 }
 
-.tab:hover:not(:disabled),
 .tab:focus-visible {
-  color: var(--h-text-2);
-  background: var(--h-bg-soft);
+  color: var(--color-text);
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
 }
 
 .tab[data-active="true"] {
-  border-bottom-color: var(--h-accent);
-  color: var(--h-text);
+  background: var(--color-field);
+  box-shadow: 0 0 0 1px var(--color-line-soft);
+  color: var(--color-text);
   /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
   -webkit-text-stroke: var(--h-active-text-stroke);
 }
@@ -94,25 +99,31 @@
 .count {
   min-width: 24px;
   padding: 4px 8px;
-  background: var(--h-bg-chip);
-  color: var(--h-text-3);
+  border-radius: var(--radius-pill);
+  background: var(--color-neutral-bg);
+  color: var(--color-muted);
   font-family: var(--h-font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
   font-weight: 400;
   line-height: 1;
   text-align: center;
 }
 
 .tab[data-active="true"] .count {
-  background: var(--h-accent-soft);
-  color: var(--h-accent);
+  color: var(--color-text);
+}
+
+/* 深色主题：选中段比轨道更亮一档（still.fail 深色的做法）。 */
+:global(:is([data-theme="dark-modern"], [data-theme="dark"], [data-theme="dracula"], [data-theme="catppuccin-mocha"])) .tab[data-active="true"] {
+  background: color-mix(in srgb, var(--color-chip) 84%, var(--color-text));
+  box-shadow: none;
 }
 
 .end {
   min-width: 0;
   margin-left: auto;
   flex: 0 1 auto;
-  color: var(--h-text-3);
+  color: var(--color-muted);
 }
 
 @media (max-width: 840px) {

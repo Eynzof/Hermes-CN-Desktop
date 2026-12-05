@@ -3,7 +3,7 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  background: var(--h-bg-pane);
+  background: var(--color-canvas);
   overflow: hidden;
 }
 
@@ -14,9 +14,9 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 24px;
-  background: var(--h-bg-pane);
-  border-bottom: 1px solid var(--h-line-soft);
+  padding: 16px 24px 8px;
+  background: var(--color-canvas);
+  border-bottom: 0;
   flex-wrap: wrap;
 }
 
@@ -28,11 +28,11 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  border: 1px solid var(--h-line);
-  background: var(--h-bg-input);
-  border-radius: 0;
-  color: var(--h-text-3);
-  font-size: 12px;
+  border: 1px solid var(--color-line);
+  background: var(--color-field);
+  border-radius: var(--radius-field);
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
 }
 
 .searchBox input {
@@ -41,19 +41,19 @@
   border: none;
   background: transparent;
   outline: none;
-  color: var(--h-text);
-  font-size: 12px;
+  color: var(--color-text);
+  font-size: var(--type-meta-size);
   font-family: var(--h-font-cn);
 }
 
 .searchBox input::placeholder {
-  color: var(--h-text-3);
+  color: var(--color-muted);
 }
 
 .sortHint {
   margin-left: auto;
-  font-size: 11.5px;
-  color: var(--h-text-3);
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
   font-family: var(--h-font-ui);
 }
 
@@ -68,16 +68,16 @@
 
 .tableWrap {
   margin: 16px 0;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
+  background: var(--color-card);
   overflow: hidden;
 }
 
 .table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: var(--type-meta-size);
   table-layout: fixed;
 }
 
@@ -111,20 +111,20 @@
 
 .table thead th {
   text-align: left;
-  padding: 12px 12px;
-  font-size: 10.5px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--h-text-3);
-  background: var(--h-bg-soft);
-  border-bottom: 1px solid var(--h-line-soft);
+  padding: 12px 16px;
+  font-size: var(--type-meta-size);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--color-muted);
+  background: transparent;
+  border-bottom: 1px solid var(--color-line-soft);
   font-weight: 500;
 }
 
 .table tbody td {
-  padding: 12px;
-  border-bottom: 1px solid var(--h-line-soft);
-  color: var(--h-text);
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--color-line-soft);
+  color: var(--color-text);
   vertical-align: middle;
   min-width: 0;
 }
@@ -135,12 +135,12 @@
 
 .table tbody tr {
   cursor: pointer;
-  transition: background 0.08s;
+  transition: background var(--motion-control) var(--motion-ease-out);
 }
 
 .table tbody tr:hover,
 .table tbody tr[data-active="true"] {
-  background: var(--h-bg-soft);
+  background: var(--color-hover);
 }
 
 .metricCell {
@@ -150,8 +150,8 @@
 
 .mono {
   font-family: var(--h-font-mono);
-  color: var(--h-text-2);
-  font-size: 11.5px;
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -181,7 +181,7 @@
 
 .titlePin {
   flex-shrink: 0;
-  color: var(--h-accent);
+  color: var(--color-primary);
 }
 
 .pathCell {
@@ -189,9 +189,9 @@
   margin-top: 4px;
   min-width: 0;
   overflow: hidden;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   font-family: var(--h-font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
   font-weight: 400;
   line-height: 1.35;
   text-overflow: ellipsis;
@@ -199,8 +199,8 @@
 }
 
 .activityCell {
-  font-size: 11.5px;
-  color: var(--h-text-3);
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
   white-space: nowrap;
 }
 
@@ -209,19 +209,19 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--h-accent);
+  background: var(--color-primary);
   opacity: 0.8;
 }
 
 .menuCell {
   text-align: center;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   padding-left: 4px !important;
   padding-right: 4px !important;
 }
 
 .menuCell:hover {
-  color: var(--h-text);
+  color: var(--color-text);
 }
 
 .menuTrigger {
@@ -231,21 +231,21 @@
   width: 24px;
   height: 24px;
   border: none;
-  border-radius: 0;
+  border-radius: var(--radius-field);
   background: transparent;
   color: inherit;
   cursor: pointer;
 }
 
 .menuTrigger:hover {
-  background: var(--h-bg-chip);
-  color: var(--h-text);
+  background: var(--color-chip);
+  color: var(--color-text);
 }
 
 .rowMenu {
   min-width: 160px;
   padding: 4px;
-  border-radius: 0;
+  border-radius: var(--radius-menu);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -258,24 +258,24 @@
   padding: 8px 12px;
   border: none;
   background: transparent;
-  font-size: 12px;
-  color: var(--h-text);
+  font-size: var(--type-ui-size);
+  color: var(--color-text);
   cursor: pointer;
   text-align: left;
-  border-radius: 0;
+  border-radius: var(--radius-option);
   font-family: var(--h-font-cn);
 }
 
 .rowMenu button:hover {
-  background: var(--h-bg-soft);
+  background: var(--color-hover);
 }
 
 .rowMenu button[data-tone="danger"] {
-  color: var(--h-err);
+  color: var(--color-red);
 }
 
 .rowMenu button[data-tone="danger"]:hover {
-  background: color-mix(in srgb, var(--h-err) 12%, transparent);
+  background: color-mix(in srgb, var(--color-red) 12%, transparent);
 }
 
 .emptyState {
@@ -285,8 +285,8 @@
   gap: 8px;
   padding: 80px 24px;
   text-align: center;
-  font-size: 13px;
-  color: var(--h-text-3);
+  font-size: var(--type-ui-size);
+  color: var(--color-muted);
 }
 
 .emptyState p {
@@ -294,11 +294,11 @@
 }
 
 .emptySub {
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 .emptySub a {
-  color: var(--h-accent);
+  color: var(--color-primary);
   cursor: pointer;
 }
 
@@ -314,10 +314,10 @@
   align-items: center;
   justify-content: space-between;
   padding: 16px 24px;
-  border-top: 1px solid var(--h-line);
-  font-size: 11.5px;
-  color: var(--h-text-3);
-  background: var(--h-bg-pane);
+  border-top: 1px solid var(--color-line-soft);
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
+  background: var(--color-canvas);
   flex-shrink: 0;
 }
 
@@ -325,16 +325,16 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  border: 1px solid var(--h-line);
-  background: var(--h-bg-input);
-  color: var(--h-text);
+  border: 1px solid var(--color-line);
+  background: var(--color-field);
+  color: var(--color-text);
   padding: 4px 12px;
-  border-radius: 0;
+  border-radius: var(--radius-field);
   cursor: pointer;
-  font-size: 11.5px;
+  font-size: var(--type-meta-size);
   font-family: var(--h-font-cn);
 }
 
 .footAction:hover {
-  background: var(--h-bg-chip);
+  background: var(--color-chip);
 }

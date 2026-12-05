@@ -7,7 +7,7 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  background: var(--h-bg-pane);
+  background: var(--color-canvas);
   overflow: hidden;
 }
 
@@ -21,17 +21,17 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 11.5px;
-  color: var(--h-text-3);
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
   white-space: nowrap;
 }
 
 .tabHint code {
   font-family: var(--h-font-mono);
-  background: var(--h-bg-code);
+  background: var(--color-code-ground);
   padding: 4px 4px;
-  border-radius: 0;
-  font-size: 11px;
+  border-radius: var(--radius-xs);
+  font-size: var(--type-caption-size);
 }
 
 /* 主体 split：360px 列表 + 1fr 详情 */
@@ -47,7 +47,7 @@
 
 /* === 左侧列表 === */
 .listSide {
-  border-right: 1px solid var(--h-line);
+  border-right: 1px solid var(--color-line);
   background: var(--h-color-bg-secondary-surface);
   display: flex;
   flex-direction: column;
@@ -58,61 +58,65 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  border-bottom: 1px solid var(--h-line-soft);
+  border-bottom: 1px solid var(--color-line-soft);
 }
 .searchInput {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
-  background: var(--h-bg-input);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  font-size: 12px;
-  color: var(--h-text);
+  background: var(--color-field);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
+  font-size: var(--type-meta-size);
+  color: var(--color-text);
 }
 .searchInput input {
   flex: 1;
   border: none;
   outline: none;
   background: transparent;
-  font-size: 12px;
-  color: var(--h-text);
+  font-size: var(--type-meta-size);
+  color: var(--color-text);
   font-family: inherit;
   min-width: 0;
 }
 .searchInput input::placeholder {
-  color: var(--h-text-3);
+  color: var(--color-muted);
 }
 .seg {
   display: inline-flex;
-  border: 1px solid var(--h-line);
-  background: var(--h-bg-input);
-  border-radius: 0;
+  border: 0;
+  background: var(--color-chip);
+  border-radius: var(--radius-field);
   overflow: hidden;
   width: 100%;
+  gap: 4px;
+  padding: 4px;
 }
 .seg button {
   flex: 1;
   text-align: center;
   height: var(--h-segment-height);
   padding: 0;
-  font-size: 11px;
-  color: var(--h-text-2);
+  font-size: var(--type-meta-size);
+  color: var(--color-text-2);
   border: none;
-  border-right: 1px solid var(--h-line);
+  border-right: 0;
   background: transparent;
   cursor: pointer;
   font-family: inherit;
+  border-radius: var(--radius-sm);
 }
 .seg button:last-child {
   border-right: none;
 }
 .seg button[data-active="true"] {
-  background: var(--h-bg-chip);
-  color: var(--h-text);
+  background: var(--color-field);
+  color: var(--color-text);
   /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
   -webkit-text-stroke: var(--h-active-text-stroke);
+  box-shadow: 0 0 0 1px var(--color-line-soft);
 }
 
 .skillsList {
@@ -124,21 +128,21 @@
   display: flex;
   align-items: baseline;
   gap: 8px;
-  padding: 16px 20px 4px;
-  font-size: 10.5px;
-  color: var(--h-text-3);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  padding: 16px 20px 8px;
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
+  letter-spacing: 0;
+  text-transform: none;
 }
 .groupHeadCn {
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   text-transform: none;
   letter-spacing: 0;
-  font-size: 11px;
+  font-size: var(--type-meta-size);
   font-weight: 600;
 }
 .groupHeadEn {
-  color: var(--h-text-3);
+  color: var(--color-muted);
 }
 .groupHeadNum {
   font-family: var(--h-font-mono);
@@ -148,7 +152,7 @@
 .skillRow {
   padding: 12px 20px;
   cursor: pointer;
-  border-left: 1px solid transparent;
+  border-left: 0;
   width: 100%;
   text-align: left;
   background: transparent;
@@ -157,13 +161,15 @@
   border-bottom: none;
   font-family: inherit;
   display: block;
+  border-radius: var(--radius-option);
+  transition: background var(--motion-control) var(--motion-ease-out);
 }
 .skillRow:hover {
-  background: var(--h-bg-soft);
+  background: var(--color-hover);
 }
 .skillRow[data-active="true"] {
-  background: var(--h-bg-chip);
-  border-left-color: var(--h-accent);
+  background: var(--color-selected);
+  border-left-color: var(--color-primary);
 }
 .skillRowHead {
   display: flex;
@@ -171,14 +177,14 @@
   gap: 8px;
   min-height: 20px;
   margin-bottom: 4px;
-  font-size: 13px;
+  font-size: var(--type-ui-size);
   line-height: 20px;
 }
 .skillRowName {
   font-size: inherit;
   font-weight: 600;
   line-height: inherit;
-  color: var(--h-text);
+  color: var(--color-text);
 }
 .skillToggleSlot {
   display: inline-flex;
@@ -187,16 +193,16 @@
 }
 .skillRowNameEn {
   font-family: var(--h-font-mono);
-  font-size: 10.5px;
-  color: var(--h-text-3);
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
   margin-top: 4px;
   letter-spacing: -0.01em;
 }
 .skillRowDesc {
-  font-size: 11.5px;
-  color: var(--h-text-2);
-  line-height: 1.5;
-  max-height: 32px;
+  font-size: var(--type-meta-size);
+  color: var(--color-text-2);
+  line-height: var(--type-meta-line);
+  max-height: 36px;
   overflow: hidden;
   margin-top: 4px;
 }
@@ -206,12 +212,12 @@
   align-items: center;
   margin-top: 8px;
   font-family: var(--h-font-mono);
-  font-size: 10.5px;
-  color: var(--h-text-3);
+  font-size: var(--type-caption-size);
+  color: var(--color-muted);
 }
 .skillRow[data-disabled="true"] .skillRowName,
 .skillRow[data-disabled="true"] .skillRowDesc {
-  color: var(--h-text-3);
+  color: var(--color-muted);
 }
 
 .rowTag {
@@ -219,45 +225,45 @@
   align-items: center;
   flex: 0 0 auto;
   white-space: nowrap;
-  font-size: 9.5px;
-  line-height: 1.4;
-  letter-spacing: 0.04em;
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-line);
+  letter-spacing: 0.02em;
   text-transform: uppercase;
-  padding: 4px 8px;
-  border-radius: 0;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
   font-weight: 600;
 }
 .rowTagBuiltin {
-  background: var(--h-bg-chip);
-  color: var(--h-text-3);
+  background: var(--color-chip);
+  color: var(--color-muted);
 }
 .rowTagUser {
-  background: var(--h-accent-soft);
-  color: var(--h-accent);
+  background: var(--color-selected);
+  color: var(--color-primary);
 }
 
 /* 列表底部"还有 N 个未翻译"提示 */
 .listFooterHint {
   padding: 16px 20px 24px;
-  font-size: 11.5px;
-  color: var(--h-text-3);
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
   text-align: center;
 }
 
 /* === 右侧详情 === */
 .detail {
   overflow-y: auto;
-  background: var(--h-bg-pane);
+  background: var(--color-canvas);
 }
 .detailEmpty {
   padding: 80px 36px;
   text-align: center;
-  color: var(--h-text-3);
-  font-size: 13px;
+  color: var(--color-muted);
+  font-size: var(--type-ui-size);
 }
 .detailHead {
   padding: 28px 36px 20px;
-  border-bottom: 1px solid var(--h-line);
+  border-bottom: 1px solid var(--color-line);
 }
 .detailHeadRow1 {
   display: block;
@@ -273,9 +279,9 @@
 .detailHeadTitle {
   max-width: 100%;
   overflow-wrap: anywhere;
-  font-size: 24px;
+  font-size: var(--type-heading-size);
   font-weight: 600;
-  color: var(--h-text);
+  color: var(--color-text);
   letter-spacing: -0.01em;
   line-height: 1.2;
   margin: 0;
@@ -289,8 +295,8 @@
 }
 .nameEnBig {
   font-family: var(--h-font-mono);
-  font-size: 13px;
-  color: var(--h-text-3);
+  font-size: var(--type-ui-size);
+  color: var(--color-muted);
   margin-bottom: 16px;
   display: flex;
   align-items: center;
@@ -300,30 +306,30 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
-  color: var(--h-text-3);
+  font-size: var(--type-caption-size);
+  color: var(--color-muted);
   cursor: pointer;
   box-sizing: border-box;
   height: var(--h-button-height-xs);
   padding: 0 8px;
   line-height: 1;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
+  background: var(--color-canvas);
   font-family: inherit;
 }
 .nameEnCopy:hover {
-  color: var(--h-text);
+  color: var(--color-text);
 }
 .nameEnCopy[data-copy-state="copied"] {
-  color: var(--h-ok);
-  border-color: color-mix(in srgb, var(--h-ok) 42%, var(--h-line));
-  background: var(--h-ok-soft);
+  color: var(--color-green);
+  border-color: color-mix(in srgb, var(--color-green) 42%, var(--color-line));
+  background: var(--color-green-bg);
 }
 .nameEnCopy[data-copy-state="error"] {
-  color: var(--h-err);
-  border-color: color-mix(in srgb, var(--h-err) 40%, var(--h-line));
-  background: color-mix(in srgb, var(--h-err) 8%, transparent);
+  color: var(--color-red);
+  border-color: color-mix(in srgb, var(--color-red) 40%, var(--color-line));
+  background: color-mix(in srgb, var(--color-red) 8%, transparent);
 }
 .detailPills {
   display: flex;
@@ -334,8 +340,8 @@
   flex-wrap: wrap;
 }
 .detailDesc {
-  font-size: 14px;
-  color: var(--h-text-2);
+  font-size: var(--type-body-size);
+  color: var(--color-text-2);
   line-height: 1.7;
   max-width: 720px;
   margin-bottom: 16px;
@@ -346,27 +352,27 @@
   align-items: flex-start;
   gap: 12px;
   padding: 12px 16px;
-  background: color-mix(in srgb, var(--h-text-3) 6%, var(--h-bg-pane));
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  font-size: 12px;
-  color: var(--h-text-2);
+  background: color-mix(in srgb, var(--color-muted) 6%, var(--color-canvas));
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
+  font-size: var(--type-meta-size);
+  color: var(--color-text-2);
   margin-bottom: 16px;
   line-height: 1.55;
 }
 .readonlyNotice strong {
-  color: var(--h-text);
+  color: var(--color-text);
 }
 .readonlyNotice code {
   font-family: var(--h-font-mono);
-  background: var(--h-bg-code);
+  background: var(--color-code-ground);
   padding: 4px 4px;
-  border-radius: 0;
-  font-size: 11.5px;
+  border-radius: var(--radius-xs);
+  font-size: var(--type-meta-size);
 }
 .readonlyLock {
-  color: var(--h-text-3);
-  font-size: 13px;
+  color: var(--color-muted);
+  font-size: var(--type-ui-size);
   flex-shrink: 0;
   margin-top: 4px;
 }
@@ -376,9 +382,9 @@
   align-items: baseline;
   gap: 20px;
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   line-height: 1.5;
-  color: var(--h-text-3);
+  color: var(--color-muted);
 }
 .metaItem {
   display: inline-flex;
@@ -386,11 +392,11 @@
   align-items: baseline;
 }
 .metaK {
-  color: var(--h-text-3);
+  color: var(--color-muted);
   line-height: inherit;
 }
 .metaV {
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   font-family: var(--h-font-mono);
   line-height: inherit;
 }
@@ -408,9 +414,9 @@
   margin-bottom: 12px;
 }
 .secHead h2 {
-  font-size: 11.5px;
+  font-size: var(--type-meta-size);
   font-weight: 600;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   text-transform: uppercase;
   letter-spacing: 0.06em;
   margin: 0;
@@ -419,24 +425,24 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  font-size: 11.5px;
-  color: var(--h-text-3);
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
 }
 
 .langSeg {
   display: inline-flex;
-  border: 1px solid var(--h-line);
-  background: var(--h-bg-input);
-  border-radius: 0;
+  border: 1px solid var(--color-line);
+  background: var(--color-field);
+  border-radius: var(--radius-field);
   overflow: hidden;
-  font-size: 11.5px;
+  font-size: var(--type-meta-size);
 }
 .langSeg button {
   padding: 4px 12px;
   cursor: pointer;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   border: none;
-  border-right: 1px solid var(--h-line);
+  border-right: 1px solid var(--color-line);
   background: transparent;
   font-family: inherit;
 }
@@ -444,37 +450,38 @@
   border-right: none;
 }
 .langSeg button[data-active="true"] {
-  background: var(--h-bg-chip);
-  color: var(--h-text);
+  background: var(--color-field);
+  color: var(--color-text);
   /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
   -webkit-text-stroke: var(--h-active-text-stroke);
+  box-shadow: 0 0 0 1px var(--color-line-soft);
 }
 
 /* 翻译说明卡片 */
 .descriptionCard {
-  background: var(--h-bg-pane);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  background: var(--color-card);
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
   padding: 20px 24px;
-  font-size: 14px;
-  line-height: 1.78;
-  color: var(--h-text);
+  font-size: var(--type-body-size);
+  line-height: var(--type-body-line);
+  color: var(--color-text);
 }
 .descriptionCard p {
   margin: 0;
 }
 .descriptionCardOriginal {
   font-family: var(--h-font-mono);
-  font-size: 13px;
-  color: var(--h-text-2);
+  font-size: var(--type-ui-size);
+  color: var(--color-text-2);
   line-height: 1.7;
 }
 .descriptionCardFooter {
   margin-top: 16px;
   padding-top: 12px;
-  border-top: 1px dashed var(--h-line);
-  font-size: 11.5px;
-  color: var(--h-text-3);
+  border-top: 1px solid var(--color-line-soft);
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -483,26 +490,26 @@
 .markdownCard {
   overflow-x: auto;
   overflow-y: visible;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
+  background: var(--color-card);
 }
 
 .markdownState {
   padding: 20px 20px;
-  color: var(--h-text-3);
-  font-size: 13px;
+  color: var(--color-muted);
+  font-size: var(--type-ui-size);
   line-height: 1.6;
 }
 
 .markdownState[data-tone="error"] {
-  color: var(--h-err);
+  color: var(--color-red);
 }
 
 .skillMarkdown {
   padding: 24px 28px;
-  color: var(--h-text);
-  font-size: 13.5px;
+  color: var(--color-text);
+  font-size: var(--type-ui-size);
   line-height: 1.76;
 }
 
@@ -510,7 +517,7 @@
 .skillMarkdown h2,
 .skillMarkdown h3,
 .skillMarkdown h4 {
-  color: var(--h-text);
+  color: var(--color-text);
   line-height: 1.28;
   margin: 1.1em 0 0.55em;
 }
@@ -524,16 +531,16 @@
 }
 
 .skillMarkdown h1 {
-  font-size: 22px;
+  font-size: var(--type-heading-size);
 }
 
 .skillMarkdown h2 {
-  font-size: 17px;
+  font-size: var(--type-title-size);
 }
 
 .skillMarkdown h3,
 .skillMarkdown h4 {
-  font-size: 14px;
+  font-size: var(--type-body-size);
 }
 
 .skillMarkdown p {
@@ -553,12 +560,12 @@
 .skillMarkdown blockquote {
   margin: 1em 0;
   padding: 0.15em 0 0.15em 1em;
-  border-left: 1px solid var(--h-line);
-  color: var(--h-text-2);
+  border-left: 1px solid var(--color-line);
+  color: var(--color-text-2);
 }
 
 .skillMarkdown a {
-  color: var(--h-accent);
+  color: var(--color-primary);
   text-decoration: none;
 }
 
@@ -567,9 +574,9 @@
 }
 
 .skillMarkdown code {
-  border-radius: 0;
-  background: var(--h-bg-code);
-  color: var(--h-text-2);
+  border-radius: var(--radius-xs);
+  background: var(--color-code-ground);
+  color: var(--color-text-2);
   font-family: var(--h-font-mono);
   font-size: 0.92em;
   padding: 0.12em 0.36em;
@@ -578,16 +585,16 @@
 .skillMarkdown :global([data-streamdown="code-block"]) {
   overflow: hidden;
   margin: 12px 0;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-code);
+  border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-field);
+  background: var(--color-code-ground);
 }
 
 .skillMarkdown :global([data-streamdown="code-block-header"]) {
-  border-bottom: 1px solid var(--h-line-soft);
-  color: var(--h-text-3);
+  border-bottom: 1px solid var(--color-line-soft);
+  color: var(--color-muted);
   font-family: var(--h-font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
   padding: 8px 12px;
 }
 
@@ -599,9 +606,9 @@
   margin: 0;
   padding: 12px 16px;
   background: transparent;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   line-height: 1.58;
   white-space: pre-wrap;
 }
@@ -617,12 +624,12 @@
   max-width: 100%;
   border-collapse: collapse;
   margin: 12px 0;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 .skillMarkdown th,
 .skillMarkdown td {
-  border: 1px solid var(--h-line-soft);
+  border: 1px solid var(--color-line-soft);
   padding: 8px 8px;
   text-align: left;
 }
@@ -630,7 +637,7 @@
 .skillMarkdown hr {
   margin: 20px 0;
   border: 0;
-  border-top: 1px solid var(--h-line);
+  border-top: 1px solid var(--color-line);
 }
 
 .sourceCard {
@@ -646,7 +653,7 @@
 }
 
 .sourceIcon {
-  color: var(--h-text-3);
+  color: var(--color-muted);
 }
 
 .sourceText {
@@ -656,8 +663,8 @@
 }
 
 .sourceLabel {
-  color: var(--h-text-3);
-  font-size: 11.5px;
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
 }
 
 .sourceText code {
@@ -667,20 +674,20 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   line-height: 1.45;
-  color: var(--h-text-2);
-  background: var(--h-bg-code);
-  border-radius: 0;
+  color: var(--color-text-2);
+  background: var(--color-code-ground);
+  border-radius: var(--radius-xs);
   padding: 4px 8px;
 }
 
 .sourceHint {
   padding-top: 12px;
-  border-top: 1px dashed var(--h-line);
-  color: var(--h-text-3);
-  font-size: 12px;
-  line-height: 1.65;
+  border-top: 1px solid var(--color-line-soft);
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 /* 按钮 */
@@ -694,33 +701,33 @@
   min-width: 0;
   height: var(--h-button-height-md);
   padding: 0 var(--h-button-padding-x-md);
-  border-radius: 0;
+  border-radius: var(--radius-field);
   font-size: var(--h-button-font-size-md);
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
   font-family: var(--h-font-cn);
-  border: 1px solid var(--h-line);
-  background: var(--h-bg-input);
-  color: var(--h-text);
+  border: 1px solid var(--color-line);
+  background: var(--color-field);
+  color: var(--color-text);
 }
 .btn:hover {
-  background: var(--h-bg-soft);
+  background: var(--color-card);
 }
 .btn[data-copy-state="copied"] {
-  color: var(--h-ok);
-  border-color: color-mix(in srgb, var(--h-ok) 42%, var(--h-line));
-  background: var(--h-ok-soft);
+  color: var(--color-green);
+  border-color: color-mix(in srgb, var(--color-green) 42%, var(--color-line));
+  background: var(--color-green-bg);
 }
 .btn[data-copy-state="error"] {
-  color: var(--h-err);
-  border-color: color-mix(in srgb, var(--h-err) 40%, var(--h-line));
-  background: color-mix(in srgb, var(--h-err) 8%, transparent);
+  color: var(--color-red);
+  border-color: color-mix(in srgb, var(--color-red) 40%, var(--color-line));
+  background: color-mix(in srgb, var(--color-red) 8%, transparent);
 }
 .btnPrimary {
-  background: var(--h-accent);
-  color: var(--h-accent-contrast);
-  border-color: var(--h-accent);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  border-color: var(--color-primary);
 }
 .btnPrimary:hover {
   background: #b85d2f;
@@ -736,9 +743,9 @@
   width: var(--h-switch-width);
   height: var(--h-switch-height);
   box-sizing: border-box;
-  border-radius: 0;
-  background: var(--h-bg-chip);
-  border: 1px solid var(--h-line);
+  border-radius: var(--radius-pill);
+  background: var(--color-chip);
+  border: 1px solid var(--color-line);
   position: relative;
   cursor: pointer;
   flex-shrink: 0;
@@ -752,15 +759,15 @@
   left: 4px;
   width: var(--h-switch-thumb-size);
   height: var(--h-switch-thumb-size);
-  border-radius: 0;
+  border-radius: var(--radius-pill);
   background: #fff;
   box-shadow: none;
   transform: translateY(-50%);
   transition: left 100ms ease;
 }
 .toggle[data-on="true"] {
-  background: var(--h-accent);
-  border-color: var(--h-accent);
+  background: var(--color-primary);
+  border-color: var(--color-primary);
 }
 .toggle[data-on="true"]::after {
   left: 16px;
@@ -775,40 +782,40 @@
   justify-content: center;
   text-align: center;
   padding: 60px 36px;
-  background: var(--h-bg-pane);
+  background: var(--color-canvas);
   grid-column: 1 / -1;
 }
 .emptyStateIcon {
   width: 56px;
   height: 56px;
-  border-radius: 0;
-  background: var(--h-bg-chip);
+  border-radius: var(--radius-field);
+  background: var(--color-chip);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   margin-bottom: 20px;
 }
 .emptyStateTitle {
-  font-size: 18px;
+  font-size: var(--type-title-size);
   font-weight: 600;
-  color: var(--h-text);
+  color: var(--color-text);
   margin: 0 0 8px;
 }
 .emptyStateBody {
-  font-size: 13.5px;
-  color: var(--h-text-2);
+  font-size: var(--type-ui-size);
+  color: var(--color-text-2);
   line-height: 1.7;
   max-width: 560px;
   margin: 0 0 24px;
 }
 .emptyStateBody code {
   font-family: var(--h-font-mono);
-  background: var(--h-bg-code);
+  background: var(--color-code-ground);
   padding: 4px 8px;
-  border-radius: 0;
-  font-size: 12px;
-  color: var(--h-text);
+  border-radius: var(--radius-xs);
+  font-size: var(--type-meta-size);
+  color: var(--color-text);
 }
 .emptyStateActions {
   display: flex;
@@ -820,8 +827,8 @@
 .emptyStateMessage {
   margin-top: 12px;
   max-width: 560px;
-  color: var(--h-text-muted);
-  font-size: 12px;
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
   line-height: 20px;
 }
 
@@ -831,20 +838,20 @@
 
 .copyDialogHeader {
   padding: 20px 24px 16px;
-  border-bottom: 1px solid var(--h-line);
+  border-bottom: 1px solid var(--color-line);
 }
 
 .copyDialogTitle {
-  color: var(--h-text);
-  font-size: 18px;
+  color: var(--color-text);
+  font-size: var(--type-title-size);
   font-weight: 600;
   line-height: 24px;
 }
 
 .copyDialogDescription {
   margin-top: 8px;
-  color: var(--h-text-muted);
-  font-size: 13px;
+  color: var(--color-muted);
+  font-size: var(--type-ui-size);
   line-height: 20px;
 }
 
@@ -857,17 +864,17 @@
 .copyField {
   display: grid;
   gap: 8px;
-  color: var(--h-text);
-  font-size: 12px;
+  color: var(--color-text);
+  font-size: var(--type-meta-size);
   font-weight: 600;
 }
 
 .copyDialogError {
   padding: 8px 12px;
-  border: 1px solid color-mix(in srgb, var(--h-err) 40%, var(--h-line));
-  background: color-mix(in srgb, var(--h-err) 8%, transparent);
-  color: var(--h-err);
-  font-size: 12px;
+  border: 1px solid color-mix(in srgb, var(--color-red) 40%, var(--color-line));
+  background: color-mix(in srgb, var(--color-red) 8%, transparent);
+  color: var(--color-red);
+  font-size: var(--type-meta-size);
   line-height: 20px;
 }
 
@@ -876,7 +883,7 @@
   justify-content: flex-end;
   gap: 8px;
   padding: 16px 24px 20px;
-  border-top: 1px solid var(--h-line);
+  border-top: 1px solid var(--color-line);
 }
 
 /* loading / error 占位 */
@@ -885,8 +892,8 @@
   max-width: var(--h-page-content-max-width);
   margin-inline: auto;
   padding: 28px 36px;
-  color: var(--h-text-3);
-  font-size: 13px;
+  color: var(--color-muted);
+  font-size: var(--type-ui-size);
 }
 
 /* === Skill 市场 === */
@@ -898,7 +905,7 @@
   min-height: 0;
   overflow-y: auto;
   padding: 36px 36px 60px;
-  background: var(--h-bg-pane);
+  background: var(--color-canvas);
 }
 .marketHero {
   max-width: 780px;
@@ -908,15 +915,15 @@
   display: inline-flex;
   margin-bottom: 12px;
   font-family: var(--h-font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--h-accent);
+  color: var(--color-primary);
 }
 .marketHero h1 {
   margin: 0;
-  color: var(--h-text);
-  font-size: 28px;
+  color: var(--color-text);
+  font-size: var(--type-display-size);
   font-weight: 650;
   letter-spacing: -0.02em;
   line-height: 1.18;
@@ -924,8 +931,8 @@
 .marketHero p {
   max-width: 680px;
   margin: 12px 0 0;
-  color: var(--h-text-2);
-  font-size: 14px;
+  color: var(--color-text-2);
+  font-size: var(--type-body-size);
   line-height: 1.78;
 }
 .marketGrid {
@@ -939,10 +946,10 @@
   flex-direction: column;
   gap: 12px;
   padding: 24px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-pane);
-  color: var(--h-text);
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
+  background: var(--color-card);
+  color: var(--color-text);
   text-decoration: none;
   box-shadow: none;
   transition:
@@ -953,9 +960,9 @@
 .marketCard:hover,
 .marketCard:focus-visible {
   transform: translateY(-4px);
-  border-color: var(--h-accent-border);
+  border-color: var(--color-field-focus);
   box-shadow: none;
-  color: var(--h-text);
+  color: var(--color-text);
   outline: none;
   text-decoration: none;
 }
@@ -968,28 +975,28 @@
 }
 .marketCardHead h2 {
   margin: 0;
-  color: var(--h-text);
-  font-size: 22px;
+  color: var(--color-text);
+  font-size: var(--type-heading-size);
   font-weight: 650;
   line-height: 1.2;
 }
 .marketCardHead span {
-  color: var(--h-text-3);
+  color: var(--color-muted);
   font-family: var(--h-font-mono);
-  font-size: 11.5px;
+  font-size: var(--type-meta-size);
   letter-spacing: -0.01em;
 }
 .marketTagline {
   margin: 0;
-  color: var(--h-text);
-  font-size: 14px;
+  color: var(--color-text);
+  font-size: var(--type-body-size);
   font-weight: 600;
   line-height: 1.7;
 }
 .marketWhy {
   margin: 0;
-  color: var(--h-text-2);
-  font-size: 13px;
+  color: var(--color-text-2);
+  font-size: var(--type-ui-size);
   line-height: 1.72;
 }
 .marketCta {
@@ -997,8 +1004,8 @@
   align-items: center;
   gap: 8px;
   margin-top: auto;
-  color: var(--h-accent);
-  font-size: 12.5px;
+  color: var(--color-primary);
+  font-size: var(--type-meta-size);
   font-weight: 600;
 }
 
@@ -1006,4 +1013,10 @@
   .marketGrid {
     grid-template-columns: 1fr;
   }
+}
+
+:global(:is([data-theme="dark-modern"], [data-theme="dark"], [data-theme="dracula"], [data-theme="catppuccin-mocha"])) .seg button[data-active="true"],
+:global(:is([data-theme="dark-modern"], [data-theme="dark"], [data-theme="dracula"], [data-theme="catppuccin-mocha"])) .langSeg button[data-active="true"] {
+  background: color-mix(in srgb, var(--color-chip) 84%, var(--color-text));
+  box-shadow: none;
 }

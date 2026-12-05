@@ -9,27 +9,27 @@
   align-items: center;
   gap: 8px;
   margin: 0;
-  color: var(--h-text);
-  font-size: 16px;
+  color: var(--color-text);
+  font-size: var(--type-title-size);
   font-weight: 700;
 }
 
 .titleIcon {
   width: 32px;
   height: 32px;
-  border-radius: 0;
+  border-radius: var(--radius-field);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--h-accent);
-  background: var(--h-accent-soft);
+  color: var(--color-primary);
+  background: var(--color-selected);
   flex-shrink: 0;
 }
 
 .body {
   margin: 0;
-  color: var(--h-text-2);
-  font-size: 13px;
+  color: var(--color-text-2);
+  font-size: var(--type-ui-size);
   line-height: 1.7;
 }
 
@@ -37,23 +37,23 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-app);
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
+  background: var(--color-card);
   padding: 12px;
 }
 
 .versionPanel span {
   display: block;
   margin-bottom: 4px;
-  color: var(--h-text-3);
-  font-size: 10.5px;
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
 }
 
 .versionPanel b {
-  color: var(--h-text);
+  color: var(--color-text);
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   font-weight: 650;
 }
 
@@ -69,22 +69,22 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border-radius: 0;
+  border-radius: var(--radius-field);
   height: var(--h-button-height-md);
   padding: 0 var(--h-button-padding-x-md);
   cursor: pointer;
   font-family: var(--h-font-cn);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 .btn {
-  border: 1px solid var(--h-line);
+  border: 1px solid var(--color-line);
   background: transparent;
-  color: var(--h-text);
+  color: var(--color-text);
 }
 
 .btnPrimary {
-  border: 1px solid var(--h-accent);
-  background: var(--h-accent);
-  color: var(--h-accent-contrast);
+  border: 1px solid var(--color-primary);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
 }

@@ -3,7 +3,7 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  background: var(--h-bg-pane);
+  background: var(--color-canvas);
   overflow: hidden;
 }
 
@@ -11,27 +11,27 @@
   display: inline-flex;
   align-items: baseline;
   gap: 8px;
-  font-size: 13px;
-  color: var(--h-text);
+  font-size: var(--type-ui-size);
+  color: var(--color-text);
 }
 
 .crumbLink {
   border: none;
   background: transparent;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--type-ui-size);
   padding: 0;
   font-family: var(--h-font-cn);
 }
 
 .crumbLink:hover {
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   text-decoration: underline;
 }
 
 .crumbSep {
-  color: var(--h-text-4);
+  color: var(--color-faint);
 }
 
 .crumbCurrent {
@@ -41,7 +41,7 @@
 .menu {
   min-width: 160px;
   padding: 4px;
-  border-radius: 0;
+  border-radius: var(--radius-menu);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -54,24 +54,24 @@
   padding: 8px 12px;
   border: none;
   background: transparent;
-  font-size: 12px;
-  color: var(--h-text);
+  font-size: var(--type-meta-size);
+  color: var(--color-text);
   cursor: pointer;
   text-align: left;
-  border-radius: 0;
+  border-radius: var(--radius-option);
   font-family: var(--h-font-cn);
 }
 
 .menu button:hover {
-  background: var(--h-bg-soft);
+  background: var(--color-hover);
 }
 
 .menu button[data-tone="danger"] {
-  color: var(--h-err);
+  color: var(--color-red);
 }
 
 .menu button[data-tone="danger"]:hover {
-  background: color-mix(in srgb, var(--h-err) 12%, transparent);
+  background: color-mix(in srgb, var(--color-red) 12%, transparent);
 }
 
 .scroll {
@@ -88,10 +88,10 @@
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 20px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-soft);
+  padding: 24px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
+  background: var(--color-card);
 }
 
 .heroLeft {
@@ -107,9 +107,9 @@
   justify-content: center;
   width: 44px;
   height: 44px;
-  border-radius: 0;
-  background: var(--h-bg-chip);
-  color: var(--h-accent);
+  border-radius: var(--radius-field);
+  background: var(--color-chip);
+  color: var(--color-text);
   flex-shrink: 0;
 }
 
@@ -119,18 +119,19 @@
 
 .heroMeta h2 {
   margin: 0 0 4px;
-  font-size: 18px;
-  color: var(--h-text);
+  font-size: var(--type-heading-size);
+  color: var(--color-text);
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  line-height: var(--type-heading-line);
 }
 
 .heroPath {
   font-family: var(--h-font-mono);
-  font-size: 11.5px;
-  color: var(--h-text-2);
+  font-size: var(--type-meta-size);
+  color: var(--color-text-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -138,8 +139,8 @@
 
 .heroDates {
   margin-top: 4px;
-  font-size: 11px;
-  color: var(--h-text-3);
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
   font-family: var(--h-font-mono);
 }
 
@@ -152,31 +153,32 @@
 }
 
 .statCard {
-  padding: 16px 16px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  padding: 20px 24px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
+  background: var(--color-card);
 }
 
 .statLabel {
-  font-size: 11px;
-  color: var(--h-text-3);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
+  text-transform: none;
+  letter-spacing: 0;
   margin-bottom: 8px;
 }
 
 .statValue {
-  font-size: 20px;
-  color: var(--h-text);
+  font-size: var(--type-display-size);
+  color: var(--color-text);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  line-height: var(--type-display-line);
 }
 
 .statSub {
   margin-top: 4px;
-  font-size: 11.5px;
-  color: var(--h-text-3);
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -196,46 +198,47 @@
 
 .secHead h2 {
   margin: 0;
-  font-size: 14px;
-  color: var(--h-text);
+  font-size: var(--type-title-size);
+  color: var(--color-text);
   font-weight: 600;
+  line-height: var(--type-title-line);
 }
 
 .secMeta {
-  font-size: 11.5px;
-  color: var(--h-text-3);
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
   font-family: var(--h-font-mono);
 }
 
 .tableWrap {
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
+  background: var(--color-card);
   overflow: hidden;
 }
 
 .table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: var(--type-ui-size);
 }
 
 .table thead th {
   text-align: left;
-  padding: 12px 12px;
-  font-size: 10.5px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--h-text-3);
-  background: var(--h-bg-soft);
-  border-bottom: 1px solid var(--h-line-soft);
+  padding: 12px 16px;
+  font-size: var(--type-meta-size);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--color-muted);
+  background: transparent;
+  border-bottom: 1px solid var(--color-line-soft);
   font-weight: 500;
 }
 
 .table tbody td {
-  padding: 12px 12px;
-  border-bottom: 1px solid var(--h-line-soft);
-  color: var(--h-text);
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--color-line-soft);
+  color: var(--color-text);
   vertical-align: middle;
 }
 
@@ -249,13 +252,13 @@
 }
 
 .table tbody tr:hover {
-  background: var(--h-bg-soft);
+  background: var(--color-hover);
 }
 
 .cellId {
   font-family: var(--h-font-mono);
-  font-size: 11px;
-  color: var(--h-text-3);
+  font-size: var(--type-caption-size);
+  color: var(--color-muted);
 }
 
 .titleCell {
@@ -266,15 +269,15 @@
 }
 
 .cellTimestamp {
-  font-size: 11.5px;
-  color: var(--h-text-3);
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
   white-space: nowrap;
 }
 
 .mono {
   font-family: var(--h-font-mono);
-  color: var(--h-text-2);
-  font-size: 11.5px;
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -288,18 +291,18 @@
 
 .tableFoot {
   padding: 12px 16px;
-  font-size: 11.5px;
-  color: var(--h-text-3);
-  border-top: 1px solid var(--h-line-soft);
-  background: var(--h-bg-soft);
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
+  border-top: 1px solid var(--color-line-soft);
+  background: var(--color-card);
 }
 
 .linkBtn {
   border: none;
   background: transparent;
-  color: var(--h-accent);
+  color: var(--color-primary);
   cursor: pointer;
-  font-size: 11.5px;
+  font-size: var(--type-meta-size);
   padding: 0;
   font-family: var(--h-font-cn);
 }
@@ -310,11 +313,11 @@
 
 /* source chip — same tones as history page */
 .sourceChip {
-  font-size: 10.5px;
-  color: var(--h-text-2);
+  font-size: var(--type-caption-size);
+  color: var(--color-text-2);
   padding: 4px 8px;
-  background: var(--h-bg-chip);
-  border-radius: 0;
+  background: var(--color-chip);
+  border-radius: var(--radius-sm);
   text-align: center;
   white-space: nowrap;
   letter-spacing: 0.02em;
@@ -326,40 +329,40 @@
 }
 
 .sourceChip[data-tone="tui"] {
-  color: #4f6e44;
-  background: color-mix(in srgb, #22c55e 16%, transparent);
+  color: var(--color-green);
+  background: var(--color-green-bg);
   font-family: var(--h-font-mono);
 }
 
 .sourceChip[data-tone="web"] {
-  color: #3a4f6e;
-  background: color-mix(in srgb, #5a89ff 14%, transparent);
+  color: var(--color-blue);
+  background: var(--color-blue-bg);
 }
 
 .sourceChip[data-tone="dashboard"] {
-  color: #6e4f3a;
-  background: color-mix(in srgb, #f0a040 16%, transparent);
+  color: var(--color-warn);
+  background: var(--color-warn-bg);
 }
 
 .sourceChip[data-tone="wechat"] {
-  color: #2f6e3c;
-  background: color-mix(in srgb, #07c160 16%, transparent);
+  color: var(--color-green);
+  background: var(--color-green-bg);
 }
 
 .sourceChip[data-tone="feishu"] {
-  color: #2f5a8c;
-  background: color-mix(in srgb, #3370ff 14%, transparent);
+  color: var(--color-blue);
+  background: var(--color-blue-bg);
 }
 
 .sourceChip[data-tone="tg"] {
-  color: #2f6e8a;
-  background: color-mix(in srgb, #229ed9 16%, transparent);
+  color: var(--color-blue);
+  background: var(--color-blue-bg);
 }
 
 .sourceChip[data-tone="custom"] {
-  color: var(--h-text-2);
-  background: var(--h-bg-soft);
-  border: 1px dashed var(--h-line);
+  color: var(--color-text-2);
+  background: transparent;
+  border: 1px dashed var(--color-line);
   padding: 4px 4px;
 }
 
@@ -367,17 +370,17 @@
 .emptyHint {
   padding: 32px;
   text-align: center;
-  color: var(--h-text-3);
-  font-size: 12.5px;
-  border: 1px dashed var(--h-line);
-  border-radius: 0;
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
+  border: 1px dashed var(--color-line);
+  border-radius: var(--radius-field);
 }
 
 .errorState {
   padding: 80px 24px;
   text-align: center;
-  font-size: 13px;
-  color: var(--h-text-3);
+  font-size: var(--type-ui-size);
+  color: var(--color-muted);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -385,16 +388,16 @@
 }
 
 .linkBack {
-  border: 1px solid var(--h-line);
-  background: var(--h-bg-input);
-  color: var(--h-text);
+  border: 1px solid var(--color-line);
+  background: var(--color-field);
+  color: var(--color-text);
   padding: 8px 16px;
-  border-radius: 0;
+  border-radius: var(--radius-field);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   font-family: var(--h-font-cn);
 }
 
 .linkBack:hover {
-  background: var(--h-bg-chip);
+  background: var(--color-chip);
 }

@@ -28,21 +28,21 @@
 
 .secondaryButton,
 .dangerButton {
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
   padding: 8px 12px;
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  background: var(--h-bg-chip);
-  color: var(--h-text-2);
-  font-size: 12px;
+  background: var(--color-chip);
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
   cursor: pointer;
 }
 
 .secondaryButton:hover,
 .dangerButton:hover:not(:disabled) {
-  color: var(--h-text);
+  color: var(--color-text);
   border-color: rgba(255, 122, 61, 0.42);
 }
 
@@ -56,9 +56,9 @@
 .panel,
 .infoBox,
 .errorBox {
-  border: 1px solid var(--h-line);
-  background: var(--h-bg-surface);
-  border-radius: 0;
+  border: 1px solid transparent;
+  background: var(--color-card);
+  border-radius: var(--radius-card);
   box-shadow: none;
 }
 
@@ -72,8 +72,8 @@
 
 .eyebrow {
   font-family: var(--h-font-mono);
-  font-size: 10px;
-  color: var(--h-accent);
+  font-size: var(--type-caption-size);
+  color: var(--color-primary);
   letter-spacing: 0.14em;
   text-transform: uppercase;
   margin-bottom: 8px;
@@ -81,17 +81,17 @@
 
 .summaryCard h2 {
   margin: 0 0 8px;
-  font-size: 22px;
+  font-size: var(--type-heading-size);
   letter-spacing: -0.03em;
-  color: var(--h-text);
+  color: var(--color-text);
 }
 
 .summaryCard p {
   margin: 0;
   max-width: 640px;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   line-height: 1.65;
-  font-size: 13px;
+  font-size: var(--type-ui-size);
 }
 
 .summaryStats {
@@ -100,24 +100,24 @@
 }
 
 .summaryStats div {
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-option);
+  background: var(--color-canvas);
   padding: 12px 12px;
 }
 
 .summaryStats span {
   display: block;
-  color: var(--h-text-3);
-  font-size: 11px;
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
   margin-bottom: 4px;
 }
 
 .summaryStats strong {
   display: block;
-  color: var(--h-text);
+  color: var(--color-text);
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -137,8 +137,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid var(--h-line);
-  background: var(--h-bg-pane);
+  border-bottom: 1px solid var(--color-line);
+  background: var(--color-canvas);
 }
 
 .terminalTitle,
@@ -146,12 +146,12 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  color: var(--h-text-2);
-  font-size: 12px;
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
 }
 
 .terminalTitle {
-  color: var(--h-text);
+  color: var(--color-text);
   font-weight: 600;
 }
 
@@ -193,9 +193,9 @@
 }
 
 .panelTitle {
-  color: var(--h-text);
+  color: var(--color-text);
   font-weight: 650;
-  font-size: 13px;
+  font-size: var(--type-ui-size);
   margin-bottom: 12px;
 }
 
@@ -206,10 +206,10 @@
 }
 
 .commandCard {
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-pane);
-  color: var(--h-text-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
+  background: var(--color-card);
+  color: var(--color-text-2);
   padding: 12px;
   text-align: left;
   cursor: pointer;
@@ -220,8 +220,8 @@
 .commandCard:hover:not(:disabled),
 .commandCard[data-active="true"] {
   border-color: rgba(255, 122, 61, 0.42);
-  background: var(--h-bg-chip);
-  color: var(--h-text);
+  background: var(--color-chip);
+  color: var(--color-text);
 }
 
 .commandCard:disabled {
@@ -233,31 +233,31 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  color: var(--h-text);
+  color: var(--color-text);
   font-weight: 650;
-  font-size: 12.5px;
+  font-size: var(--type-meta-size);
 }
 
 .commandCard code,
 .helpText code {
   font-family: var(--h-font-mono);
-  color: var(--h-accent);
+  color: var(--color-primary);
   background: rgba(255, 122, 61, 0.1);
   border: 1px solid rgba(255, 122, 61, 0.16);
-  border-radius: 0;
+  border-radius: var(--radius-xs);
   padding: 4px 4px;
 }
 
 .commandCard code {
   display: inline-block;
   width: fit-content;
-  font-size: 11px;
+  font-size: var(--type-caption-size);
 }
 
 .commandCard span:last-child,
 .helpText {
-  color: var(--h-text-3);
-  font-size: 12px;
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
   line-height: 1.55;
   margin: 0;
 }
@@ -268,18 +268,18 @@
 
 .errorBox {
   padding: 12px 16px;
-  color: var(--h-err);
-  background: var(--h-err-soft);
-  border-color: var(--h-err-border);
-  font-size: 12px;
+  color: var(--color-red);
+  background: var(--color-red-bg);
+  border-color: color-mix(in srgb, var(--color-red) 40%, transparent);
+  font-size: var(--type-meta-size);
 }
 
 .infoBox {
   padding: 12px 16px;
-  color: var(--h-text);
-  background: var(--h-ok-soft);
-  border-color: color-mix(in srgb, var(--h-ok) 38%, var(--h-line));
-  font-size: 12px;
+  color: var(--color-text);
+  background: var(--color-green-bg);
+  border-color: color-mix(in srgb, var(--color-green) 38%, var(--color-line));
+  font-size: var(--type-meta-size);
 }
 
 @media (max-width: 1320px) {

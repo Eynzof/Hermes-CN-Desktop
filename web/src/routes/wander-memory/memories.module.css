@@ -18,9 +18,9 @@
 
 .inlineError {
   margin: 8px 0 0;
-  color: var(--h-err);
+  color: var(--color-red);
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 .results {
@@ -35,8 +35,9 @@
   flex-direction: column;
   gap: 12px;
   padding: var(--h-card-padding-md);
-  background: var(--h-bg-pane);
-  border: 1px solid var(--h-line);
+  background: var(--color-canvas);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
 }
 
 .addTextarea {
@@ -55,14 +56,15 @@
 
 .collisionBox {
   padding: 8px 12px;
-  background: var(--h-bg-soft);
-  border: 1px solid var(--h-line-soft);
+  background: var(--color-card);
+  border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-field);
 }
 
 .footnote {
   margin: 4px 0 0;
-  color: var(--h-text-4);
-  font-size: 11px;
+  color: var(--color-faint);
+  font-size: var(--type-caption-size);
   line-height: 1.7;
 }
 
@@ -74,14 +76,14 @@
 }
 
 .dialogTitle {
-  color: var(--h-accent);
+  color: var(--color-primary);
   font-family: var(--h-font-mono);
-  font-size: 13px;
+  font-size: var(--type-ui-size);
 }
 
 .dialogDesc {
-  color: var(--h-text-2);
-  font-size: 13px;
+  color: var(--color-text-2);
+  font-size: var(--type-ui-size);
   line-height: 1.7;
 }
 
@@ -90,14 +92,15 @@
   padding: 12px;
   max-height: 60vh;
   overflow: auto;
-  background: var(--h-bg-code);
-  border: 1px solid var(--h-line);
-  color: var(--h-text-2);
+  background: var(--color-code-ground);
+  border: 1px solid var(--color-line);
+  color: var(--color-text-2);
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  border-radius: var(--radius-field);
 }
 
 .dialogActions {

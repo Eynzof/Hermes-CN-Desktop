@@ -21,16 +21,16 @@
 
 .jsonHint {
   margin: 8px 0 0;
-  color: var(--h-ok);
+  color: var(--color-green);
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 .inlineError {
   margin: 8px 0 0;
-  color: var(--h-err);
+  color: var(--color-red);
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 .importActions {
@@ -41,9 +41,9 @@
 }
 
 .degradedHint {
-  color: var(--h-warn);
+  color: var(--color-warn);
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 .runningBox {
@@ -55,21 +55,21 @@
 
 .footnote {
   margin: 16px 0 0;
-  color: var(--h-text-4);
-  font-size: 11px;
+  color: var(--color-faint);
+  font-size: var(--type-caption-size);
   line-height: 1.7;
 }
 
 .resultSummary {
   margin: 0 0 12px;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   font-family: var(--h-font-mono);
-  font-size: 13px;
+  font-size: var(--type-ui-size);
   font-weight: 500;
 }
 
 .resultNum {
-  color: var(--h-accent);
+  color: var(--color-primary);
 }
 
 .resultsList {

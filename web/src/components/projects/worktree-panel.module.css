@@ -3,9 +3,9 @@
   flex-direction: column;
   gap: 12px;
   padding: 16px 16px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
+  background: var(--color-card);
 }
 
 .head {
@@ -19,25 +19,25 @@
   align-items: center;
   gap: 8px;
   margin: 0;
-  font-size: 14px;
+  font-size: var(--type-body-size);
   font-weight: 600;
-  color: var(--h-text);
+  color: var(--color-text);
 }
 
 .branchChip {
   display: inline-flex;
   align-items: center;
   padding: 4px 8px;
-  border-radius: 0;
-  background: var(--h-accent-soft);
-  color: var(--h-accent);
+  border-radius: var(--radius-sm);
+  background: var(--color-selected);
+  color: var(--color-primary);
   font-family: var(--h-font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
 }
 
 .branchChip[data-tone="muted"] {
-  background: var(--h-bg-chip);
-  color: var(--h-text-3);
+  background: var(--color-chip);
+  color: var(--color-muted);
 }
 
 .statusSummary {
@@ -45,18 +45,18 @@
   align-items: center;
   gap: 8px;
   font-family: var(--h-font-mono);
-  font-size: 11px;
-  color: var(--h-text-3);
+  font-size: var(--type-caption-size);
+  color: var(--color-muted);
 }
 
 .statusSummary .add {
-  color: var(--h-ok);
+  color: var(--color-green);
 }
 .statusSummary .del {
-  color: var(--h-danger);
+  color: var(--color-red);
 }
 .statusSummary .clean {
-  color: var(--h-text-4);
+  color: var(--color-faint);
 }
 
 .iconBtn {
@@ -66,15 +66,15 @@
   width: var(--h-button-height-sm);
   height: var(--h-button-height-sm);
   border: 0;
-  border-radius: 0;
+  border-radius: var(--radius-field);
   background: transparent;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   cursor: pointer;
 }
 
 .iconBtn:hover:not(:disabled) {
-  background: var(--h-bg-soft);
-  color: var(--h-text);
+  background: var(--color-card);
+  color: var(--color-text);
 }
 
 .iconBtn:disabled {
@@ -83,7 +83,7 @@
 }
 
 .iconBtn[data-tone="danger"]:hover:not(:disabled) {
-  color: var(--h-danger);
+  color: var(--color-red);
 }
 
 .head .iconBtn {
@@ -95,10 +95,10 @@
   align-items: flex-start;
   gap: 8px;
   padding: 8px 12px;
-  border-radius: 0;
-  background: var(--h-warn-soft);
-  color: var(--h-text);
-  font-size: 12px;
+  border-radius: var(--radius-field);
+  background: var(--color-warn-bg);
+  color: var(--color-text);
+  font-size: var(--type-meta-size);
   line-height: 1.5;
 }
 
@@ -112,7 +112,7 @@
   flex: 0 0 auto;
   border: 0;
   background: transparent;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   cursor: pointer;
   padding: 0;
   display: inline-flex;
@@ -120,8 +120,8 @@
 
 .hint {
   margin: 0;
-  color: var(--h-text-3);
-  font-size: 12px;
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
   line-height: 1.6;
 }
 
@@ -139,11 +139,11 @@
   align-items: center;
   gap: 12px;
   padding: 8px 8px;
-  border-radius: 0;
+  border-radius: var(--radius-option);
 }
 
 .row:hover {
-  background: var(--h-bg-soft);
+  background: var(--color-card);
 }
 
 .rowMain {
@@ -159,16 +159,16 @@
   align-items: center;
   gap: 8px;
   font-family: var(--h-font-mono);
-  font-size: 12.5px;
-  color: var(--h-text);
+  font-size: var(--type-meta-size);
+  color: var(--color-text);
 }
 
 .rowPath {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
-  color: var(--h-text-4);
+  font-size: var(--type-caption-size);
+  color: var(--color-faint);
 }
 
 .badge {
@@ -176,16 +176,16 @@
   align-items: center;
   padding: 0 8px;
   height: 16px;
-  border-radius: 0;
-  background: var(--h-accent-soft);
-  color: var(--h-accent);
+  border-radius: var(--radius-sm);
+  background: var(--color-selected);
+  color: var(--color-primary);
   font-family: var(--h-font-cn);
-  font-size: 10px;
+  font-size: var(--type-caption-size);
 }
 
 .badge[data-tone="muted"] {
-  background: var(--h-bg-chip);
-  color: var(--h-text-3);
+  background: var(--color-chip);
+  color: var(--color-muted);
 }
 
 .rowActions {
@@ -204,18 +204,18 @@
   flex: 1;
   min-width: 0;
   height: 32px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
   padding: 0 12px;
-  background: var(--h-bg-input);
-  color: var(--h-text);
+  background: var(--color-field);
+  color: var(--color-text);
   font-family: var(--h-font-cn);
-  font-size: 12.5px;
+  font-size: var(--type-meta-size);
 }
 
 .input:focus {
   outline: none;
-  border-color: var(--h-accent-border);
+  border-color: var(--color-field-focus);
 }
 
 .createBtn {
@@ -225,11 +225,11 @@
   gap: 4px;
   padding: 0 12px;
   height: 32px;
-  border: 1px solid var(--h-accent-border);
-  border-radius: 0;
-  background: var(--h-accent);
-  color: var(--h-accent-contrast);
-  font-size: 12.5px;
+  border: 1px solid var(--color-field-focus);
+  border-radius: var(--radius-field);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  font-size: var(--type-meta-size);
   font-weight: 600;
   cursor: pointer;
 }
@@ -244,14 +244,14 @@
 }
 
 .branches {
-  border-top: 1px solid var(--h-line-soft);
+  border-top: 1px solid var(--color-line-soft);
   padding-top: 8px;
 }
 
 .branchesSummary {
   cursor: pointer;
-  font-size: 12px;
-  color: var(--h-text-3);
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
   user-select: none;
 }
 
@@ -269,11 +269,11 @@
   align-items: center;
   gap: 12px;
   padding: 4px 8px;
-  border-radius: 0;
+  border-radius: var(--radius-option);
 }
 
 .branchRow:hover {
-  background: var(--h-bg-soft);
+  background: var(--color-card);
 }
 
 .branchName {
@@ -286,24 +286,24 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--h-font-mono);
-  font-size: 12px;
-  color: var(--h-text-2);
+  font-size: var(--type-meta-size);
+  color: var(--color-text-2);
 }
 
 .miniBtn {
   flex: 0 0 auto;
   padding: 4px 8px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
   background: transparent;
-  color: var(--h-text-2);
-  font-size: 11px;
+  color: var(--color-text-2);
+  font-size: var(--type-caption-size);
   cursor: pointer;
 }
 
 .miniBtn:hover:not(:disabled) {
-  background: var(--h-bg-chip);
-  color: var(--h-text);
+  background: var(--color-chip);
+  color: var(--color-text);
 }
 
 .miniBtn:disabled {

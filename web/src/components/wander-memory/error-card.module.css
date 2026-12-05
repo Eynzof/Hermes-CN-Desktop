@@ -5,7 +5,7 @@
 }
 
 .text {
-  color: var(--h-color-danger-fg);
+  color: var(--color-red);
 }
 
 .actions {

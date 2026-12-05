@@ -199,13 +199,12 @@ export function DebugSection({ showHeading = true }: DebugSectionProps) {
                       style={{
                         marginTop: 4,
                         padding: "8px 8px",
-                        background: "var(--h-bg-pane)",
-                        border: "4px solid var(--h-line-soft)",
-                        borderRadius: 0,
+                        background: "var(--color-code-ground)",
+                        borderRadius: "var(--radius-field)",
                         overflow: "auto",
                         whiteSpace: "pre-wrap",
                         wordBreak: "break-all",
-                        fontSize: 11,
+                        fontSize: "var(--type-caption-size)",
                       }}
                     >
                       {safeStringify(entry.payload)}

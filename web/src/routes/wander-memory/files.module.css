@@ -13,9 +13,9 @@
 }
 
 .title {
-  color: var(--h-accent);
+  color: var(--color-primary);
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   font-weight: 650;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -53,18 +53,19 @@
 }
 
 .panel {
-  border: 1px solid var(--h-line);
-  background: var(--h-bg-pane);
+  border: 1px solid var(--color-line);
+  background: var(--color-canvas);
   padding: 16px;
   min-width: 0;
+  border-radius: var(--radius-card);
 }
 
 .panelEmpty {
   margin: 0;
   padding: 32px 8px;
-  color: var(--h-text-4);
+  color: var(--color-faint);
   font-family: var(--h-font-mono);
-  font-size: 13px;
+  font-size: var(--type-ui-size);
   text-align: center;
 }
 
@@ -80,19 +81,20 @@
   gap: 8px;
   padding: 12px 12px;
   text-align: left;
-  background: var(--h-bg-soft);
-  border: 1px solid var(--h-line-soft);
+  background: var(--color-card);
+  border: 1px solid var(--color-line-soft);
   cursor: pointer;
   transition: border-color var(--h-duration-fast) var(--h-ease-standard);
+  border-radius: var(--radius-option);
 }
 
 .fileRow:hover {
-  border-color: var(--h-color-border-strong);
+  border-color: var(--color-line-strong);
 }
 
 .fileRow[data-active="true"] {
-  border-color: var(--h-accent-border);
-  background: var(--h-accent-soft);
+  border-color: var(--color-field-focus);
+  background: var(--color-selected);
 }
 
 .fileRowHead {
@@ -107,9 +109,9 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--h-text);
+  color: var(--color-text);
   font-family: var(--h-font-mono);
-  font-size: 12.5px;
+  font-size: var(--type-meta-size);
 }
 
 .ingestDot {
@@ -117,7 +119,7 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--h-ok);
+  background: var(--color-green);
 }
 
 .fileRowMeta {
@@ -128,16 +130,17 @@
 
 .fileCategory {
   padding: 4px 8px;
-  color: var(--h-text-3);
-  border: 1px solid var(--h-line);
+  color: var(--color-muted);
+  border: 1px solid var(--color-line);
   font-family: var(--h-font-mono);
-  font-size: 10.5px;
+  font-size: var(--type-caption-size);
+  border-radius: var(--radius-sm);
 }
 
 .fileSize {
-  color: var(--h-text-4);
+  color: var(--color-faint);
   font-family: var(--h-font-mono);
-  font-size: 10.5px;
+  font-size: var(--type-caption-size);
 }
 
 .detail {
@@ -148,9 +151,9 @@
 
 .detailPath {
   margin: 0;
-  color: var(--h-text);
+  color: var(--color-text);
   font-family: var(--h-font-mono);
-  font-size: 13px;
+  font-size: var(--type-ui-size);
   overflow-wrap: anywhere;
 }
 
@@ -170,9 +173,9 @@
 }
 
 .memoriesHint {
-  color: var(--h-text-4);
+  color: var(--color-faint);
   font-family: var(--h-font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
 }
 
 .memoryList {
@@ -186,13 +189,13 @@
   flex-direction: column;
   gap: 8px;
   padding-top: 16px;
-  border-top: 1px solid var(--h-line-soft);
+  border-top: 1px solid var(--color-line-soft);
 }
 
 .ingestLabel {
-  color: var(--h-accent);
+  color: var(--color-primary);
   font-family: var(--h-font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
   font-weight: 650;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -209,6 +212,7 @@
 
 .collisionBox {
   padding: 8px 12px;
-  background: var(--h-bg-soft);
-  border: 1px solid var(--h-line-soft);
+  background: var(--color-card);
+  border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-field);
 }
