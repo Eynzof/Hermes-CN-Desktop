@@ -1,0 +1,113 @@
+/* 右栏外框：标签栏 +「放大 / 新标签 / 收起」+ 每个标签一个挂载点（规格 §1）。 */
+
+.frame {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--color-line-soft);
+}
+
+.tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.tab {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--radius-option);
+  background: transparent;
+  color: var(--color-muted);
+  font: inherit;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-control) var(--motion-ease-out),
+    color var(--motion-control) var(--motion-ease-out);
+}
+
+.tab:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.tab[aria-selected="true"] {
+  background: var(--color-selected);
+  color: var(--color-text);
+  font-weight: var(--type-weight-strong);
+}
+
+.actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.action {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-option);
+  background: transparent;
+  color: var(--color-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-control) var(--motion-ease-out),
+    color var(--motion-control) var(--motion-ease-out);
+}
+
+.action:hover:not([aria-disabled="true"]),
+.action[aria-pressed="true"] {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.action:active:not([aria-disabled="true"]) {
+  background: var(--color-selected);
+}
+
+.action[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.pane {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.pane[hidden] {
+  display: none;
+}

@@ -26,13 +26,21 @@
   --shell-sidebar-col: 0px;
 }
 
-.shell[data-right-panel="open"] {
+.shell[data-right-panel="open"],
+.shell[data-right-panel="max"] {
   --shell-right-col: var(--shell-right-w);
 }
 
 .shell[data-resizing="true"] {
   cursor: col-resize;
   user-select: none;
+}
+
+/* 拖动时不触发任何过渡：鼠标划过的控件不闪 hover，宽度变化也不追（v2 动效规则）。 */
+.shell[data-resizing="true"] *,
+.shell[data-resizing="true"] *::before,
+.shell[data-resizing="true"] *::after {
+  transition: none !important;
 }
 
 .topbarSlot {
@@ -214,5 +222,12 @@
 
 .rightSlot[hidden] {
   display: none;
+}
+
+/* 放大：右栏盖住主区（第 3、4 列），主区保持原宽度不重排，还原时直接跳回。 */
+.shell[data-right-panel="max"] .rightSlot {
+  grid-column: 3 / 5;
+  z-index: 1;
+  border-left: none;
 }
 
