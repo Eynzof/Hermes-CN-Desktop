@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AppStatusBar } from "./app-status-bar";
+import { GatewayStatusDetails } from "./gateway-status";
 
 const state = vi.hoisted(() => ({
   daily: [] as { day: string; input_tokens: number; output_tokens: number }[],
@@ -27,7 +27,12 @@ vi.mock("@/hooks/use-sessions", () => ({
   }),
 }));
 
-describe("旧内核的状态栏统计", () => {
+type Restart = Parameters<typeof GatewayStatusDetails>[0]["restart"];
+const restart = (extra: Partial<Restart> = {}): Restart =>
+  ({ phase: "idle", message: null, locked: false, busy: false, restart: vi.fn(), ...extra }) as unknown as Restart;
+const Details = (props: { restart?: Restart }) => <GatewayStatusDetails restart={props.restart ?? restart()} />;
+
+describe("网关状态面板（原底部状态栏）的统计", () => {
   afterEach(cleanup);
   beforeEach(() => { state.daily = []; state.total = 0; state.reasons = []; });
   const tokens = () => screen.getByTitle("最近 24 小时内新建对话的输入与输出 Token 总量");
@@ -38,21 +43,40 @@ describe("旧内核的状态栏统计", () => {
       { day: "2026-11-24", input_tokens: 41, output_tokens: 5 },
     ];
     state.total = 164;
-    render(<AppStatusBar />);
+    render(<Details />);
     expect(tokens().textContent).toBe("24 小时新对话 Token164");
   });
   it("续聊较早的会话时，零只描述该窗口内新建的会话", () => {
-    render(<AppStatusBar />);
+    render(<Details />);
     expect(tokens().textContent).toBe("24 小时新对话 Token0");
     expect(screen.queryByText("今日 Tokens")).toBeNull();
   });
   it("区分主动停止与错误，并把统计范围限定在列表前 20 段", () => {
     state.reasons = ["interrupted", ...Array<string>(18).fill("completed"), "error"];
-    const view = render(<AppStatusBar />);
+    const view = render(<Details />);
     const sample = () => screen.getByText("近 20 个对话出错").parentElement?.textContent;
     expect(sample()).toBe("近 20 个对话出错1");
     state.reasons.unshift("completed");
-    view.rerender(<AppStatusBar />);
+    view.rerender(<Details />);
     expect(sample()).toBe("近 20 个对话出错0");
+  });
+});
+
+describe("网关状态面板的重启网关", () => {
+  afterEach(cleanup);
+
+  it("点击「重启网关」触发重启", () => {
+    const action = restart();
+    render(<Details restart={action} />);
+    fireEvent.click(screen.getByRole("button", { name: "重启网关" }));
+    expect(action.restart).toHaveBeenCalledTimes(1);
+  });
+
+  it("重启失败时在面板里给出原因和重试", () => {
+    const action = restart({ phase: "error", message: "网关没有响应" } as Partial<Restart>);
+    render(<Details restart={action} />);
+    expect(screen.getByRole("alert").textContent).toContain("网关没有响应");
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(action.restart).toHaveBeenCalledTimes(1);
   });
 });

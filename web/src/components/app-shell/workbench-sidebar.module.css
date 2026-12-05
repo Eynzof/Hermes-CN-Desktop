@@ -133,6 +133,11 @@
   flex: 1 1 auto;
 }
 
+.filterDivider {
+  margin: 4px 8px;
+  border-top: 1px solid var(--color-line-soft);
+}
+
 .filterCount {
   color: var(--color-muted);
   font-size: var(--type-meta-size);
@@ -171,11 +176,10 @@
 
 /* ── 快捷入口（PR3 起移到图标栏） ─────────────────────────────────────── */
 
-.quickNav {
+.projectList {
   display: flex;
   flex-direction: column;
-  padding: 0 8px 8px;
-  border-bottom: 1px solid var(--color-line-soft);
+  padding: 0 8px;
 }
 
 .navItem {

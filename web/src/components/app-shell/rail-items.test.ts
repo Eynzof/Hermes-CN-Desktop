@@ -9,6 +9,7 @@ describe("RAIL_ITEMS", () => {
     expect(RAIL_ITEMS.filter((i) => i.placement === "main").map((i) => i.label)).toEqual([
       "对话",
       "项目",
+      "看板",
       "配置",
       "定时任务",
       "消息接入",
@@ -21,7 +22,7 @@ describe("RAIL_ITEMS", () => {
     ["/", "chat"],
     ["/tasks/abc", "chat"],
     ["/history", "chat"],
-    ["/kanban", "chat"],
+    ["/kanban", "kanban"],
     ["/projects", "projects"],
     ["/projects/p1", "projects"],
     ["/models", "config"],

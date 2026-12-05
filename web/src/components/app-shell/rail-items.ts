@@ -6,11 +6,12 @@ import {
   MessagesSquare,
   Settings,
   SlidersHorizontal,
+  SquareKanban,
   type LucideIcon,
 } from "lucide-react";
 import { TOP_TABS, type NavDestination, type TopTab } from "./use-active-top-tab";
 
-export type RailId = "chat" | "projects" | "config" | "cron" | "gateway" | "memory" | "settings";
+export type RailId = "chat" | "projects" | "kanban" | "config" | "cron" | "gateway" | "memory" | "settings";
 
 export interface RailItem extends NavDestination {
   id: RailId;
@@ -34,7 +35,7 @@ const inWorkbench = tabMatches("workbench");
 const inConfig = tabMatches("skills");
 
 /**
- * 左侧图标栏。顺序即显示顺序；项目、定时任务比所在分区更具体，匹配时优先。
+ * 左侧图标栏。顺序即显示顺序；项目、看板、定时任务比所在分区更具体，所在分区的项会让开。
  * 「设置」放在底部，对应原来的「高级」分区（常规设置、日志、诊断都在它的侧栏里）。
  */
 export const RAIL_ITEMS: readonly RailItem[] = [
@@ -46,7 +47,7 @@ export const RAIL_ITEMS: readonly RailItem[] = [
     tab: "workbench",
     href: "/",
     placement: "main",
-    matches: (path) => inWorkbench(path) && !isUnder(path, "/projects"),
+    matches: (path) => inWorkbench(path) && !isUnder(path, "/projects") && !isUnder(path, "/kanban"),
   },
   {
     id: "projects",
@@ -57,6 +58,16 @@ export const RAIL_ITEMS: readonly RailItem[] = [
     href: "/projects",
     placement: "main",
     matches: (path) => isUnder(path, "/projects"),
+  },
+  {
+    id: "kanban",
+    label: "看板",
+    hint: "看板",
+    icon: SquareKanban,
+    tab: "workbench",
+    href: "/kanban",
+    placement: "main",
+    matches: (path) => isUnder(path, "/kanban"),
   },
   {
     id: "config",
