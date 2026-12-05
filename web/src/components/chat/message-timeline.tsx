@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type { ReactNode, Ref } from "react";
 import { useAtomValue } from "jotai";
-import { AlertTriangle, ArrowDown, ChevronRight, Info, RotateCcw, Volume2, VolumeX } from "lucide-react";
-import { LoadingIndicator } from "@hermes/shared-ui";
+import { AlertTriangle, ArrowDown, ChevronRight, Info, ListTree, RotateCcw, Volume2, VolumeX } from "lucide-react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import { LoadingIndicator, Popover } from "@hermes/shared-ui";
 import { assistantAvatarEffectiveAtom, assistantDisplayNameAtom, showReasoningAtom } from "@/stores/ui";
 import type { AssistantMessageStats, ChatMessage, ChatToolItem } from "./chat-types";
 import { AssistantProfileCard } from "./assistant-profile-card";
@@ -87,6 +88,9 @@ interface TurnAnchor {
   id: string;
   index: number;
   title: string;
+  /** 大纲里显示的一行用户提问。 */
+  preview: string;
+  createdAt: number;
 }
 
 type SpeechPlaybackStatus = "idle" | "preparing" | "speaking";
@@ -1203,6 +1207,8 @@ export function MessageTimeline({
         id: message.id,
         index,
         title: turnAnchorTitle(message, index),
+        preview: getCopyableText(message)?.replace(/\s+/g, " ").trim() || `第 ${index + 1} 轮`,
+        createdAt: message.createdAt,
       });
     }
     return anchors;
@@ -1483,6 +1489,17 @@ export function MessageTimeline({
           {pendingApproval}
         </div>
       </div>
+      <div className={s.floatingControls}>
+      {showTurnRail ? (
+        <TurnOutline
+          turns={turnAnchors}
+          activeId={activeTurnId}
+          onSelect={(id) => {
+            scrollToTurn(id);
+            containerRef.current?.focus({ preventScroll: true });
+          }}
+        />
+      ) : null}
       {mode !== "following" && (
         <button
           type="button"
@@ -1495,6 +1512,103 @@ export function MessageTimeline({
           <ArrowDown size={16} aria-hidden="true" />
         </button>
       )}
+      </div>
     </div>
+  );
+}
+
+/**
+ * 对话大纲（§3）：右下角的圆钮，点开列出每一轮的用户提问（一行）和时间，点一条跳到那一轮。
+ * 弹出层打开时焦点落在当前轮；↑/↓ 在条目间移动，Home/End 到首尾，Esc 关闭。
+ */
+function TurnOutline({
+  turns,
+  activeId,
+  onSelect,
+}: {
+  turns: TurnAnchor[];
+  activeId: string | null;
+  onSelect: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const listRef = useRef<HTMLOListElement>(null);
+
+  const focusItem = (index: number) => {
+    const items = listRef.current?.querySelectorAll<HTMLButtonElement>("button[data-turn-id]");
+    if (!items?.length) return;
+    items[Math.max(0, Math.min(items.length - 1, index))]?.focus();
+  };
+
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLOListElement>) => {
+    const items = Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>("button[data-turn-id]") ?? []);
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    let next: number | null = null;
+    if (event.key === "ArrowDown") next = current + 1;
+    else if (event.key === "ArrowUp") next = current - 1;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = items.length - 1;
+    if (next === null) return;
+    event.preventDefault();
+    focusItem(next);
+  };
+
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger asChild>
+        <button
+          type="button"
+          className={s.outlineButton}
+          title="对话大纲"
+          aria-label="对话大纲"
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          data-state={open ? "open" : undefined}
+        >
+          <ListTree size={16} aria-hidden="true" />
+        </button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          className={s.outlineMenu}
+          side="left"
+          align="end"
+          sideOffset={8}
+          aria-label="对话大纲"
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            const activeIndex = turns.findIndex((turn) => turn.id === activeId);
+            requestAnimationFrame(() => focusItem(activeIndex >= 0 ? activeIndex : turns.length - 1));
+          }}
+        >
+          <div className={s.outlineTitle}>对话大纲 · {turns.length} 轮</div>
+          <ol ref={listRef} className={s.outlineList} onKeyDown={onKeyDown}>
+            {turns.map((turn) => {
+              const active = turn.id === activeId;
+              return (
+                <li key={turn.id}>
+                  <button
+                    type="button"
+                    className={s.outlineItem}
+                    data-turn-id={turn.id}
+                    data-active={active ? "true" : undefined}
+                    aria-current={active ? "step" : undefined}
+                    title={turn.preview}
+                    onClick={() => {
+                      setOpen(false);
+                      onSelect(turn.id);
+                    }}
+                  >
+                    <span className={s.outlineText}>{turn.preview}</span>
+                    <time className={s.outlineTime} dateTime={new Date(turn.createdAt).toISOString()}>
+                      {formatRelativeTime(turn.createdAt)}
+                    </time>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }

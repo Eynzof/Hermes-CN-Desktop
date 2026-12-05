@@ -1345,8 +1345,101 @@ export function GooseComposer({
         : `语音输入（最多 ${maxRecordingSeconds} 秒）`;
   const voiceButtonDisabled = controlsDisabled || voiceStatus === "transcribing" || !sttEnabled;
 
+  // §3：工作区 / 模型 / 思考这排 chip 放在卡片上方，卡片里只留输入、附件和发送。
+  const composerChips = (
+    <>
+            {sessionWorkspacePath !== undefined ? (
+              <span className={s.sessionWorkspace} title={workspacePath ? `${workspacePath} · 这个对话的工作区，要换的话请新建对话` : "这个对话没有设置工作区"}>
+                <Folder className={s.toolIcon} aria-hidden="true" />
+                {workspacePath ? (
+                  <>
+                    <span className={s.workspaceFullName}>{workspaceName}</span>
+                    <span className={s.workspaceCompactName}>{truncateMiddle(workspaceName, 11)}</span>
+                  </>
+                ) : <span>未设置工作区</span>}
+              </span>
+            ) : (
+              <button
+                className={s.toolButton}
+                type="button"
+                onClick={() => void pickWorkspace()}
+                disabled={controlsDisabled}
+                data-active={Boolean(workspacePath)}
+                data-selected-workspace={workspacePath ? true : undefined}
+                title={workspacePath || "选择工作区"}
+              >
+                <Folder className={s.toolIcon} aria-hidden="true" />
+                <span>工作区</span>
+                {workspacePath ? (
+                  <>
+                    <small className={s.workspaceFullName}>
+                      <span>{nameCharacters.slice(0, -4).join("")}</span>
+                      <span>{nameCharacters.slice(-4).join("")}</span>
+                    </small>
+                    <small className={s.workspaceCompactName}>{truncateMiddle(workspaceName, 11)}</small>
+                  </>
+                ) : null}
+              </button>
+            )}
+            {sessionWorkspacePath === undefined && workspacePath ? (
+              <button
+                className={s.workspaceClearButton}
+                type="button"
+                onClick={clearWorkspacePath}
+                disabled={controlsDisabled}
+                title="不使用默认工作区"
+                aria-label={`不使用默认工作区：${workspacePath}`}
+              >
+                <X aria-hidden="true" />
+              </button>
+            ) : null}
+            {modelPicker ? (
+              <button
+                className={s.toolButton}
+                type="button"
+                onClick={toggleModelPicker}
+                disabled={modelPickerDisabled}
+                data-active={modelOpen || Boolean(modelPicker.selected)}
+                title={modelText}
+                aria-haspopup="dialog"
+                aria-expanded={modelOpen}
+              >
+                <Cpu className={s.toolIcon} aria-hidden="true" />
+                <span>模型</span>
+                <small>{modelText}</small>
+              </button>
+            ) : null}
+            {reasoningPicker ? (
+              <ReasoningEffortMenu
+                value={reasoningPicker.value}
+                onSelect={reasoningPicker.onSelect}
+                disabled={controlsDisabled || reasoningPicker.disabled}
+              />
+            ) : null}
+    </>
+  );
+  const toolbarHint = (
+            <span className={s.toolbarHint} aria-hidden>
+              <span className={s.hintKbd}>/</span> 使用命令或技能
+            </span>
+  );
+
   return (
     <div className={s.wrapper} data-compact={compact} data-variant={variant} data-update-blocked={voiceStatus !== "idle" ? "true" : undefined}>
+      {!isBig ? (
+        <div className={s.chipRow}>
+          {composerChips}
+          <span className={s.chipRowSpacer} />
+          {contextUsage ? (
+            <ContextIndicator
+              usage={contextUsage}
+              active={loading}
+              showCompressCommand={showCompressCommand}
+              showLabel
+            />
+          ) : null}
+        </div>
+      ) : null}
       <div
         className={s.box}
         data-disabled={disabled}
@@ -1661,78 +1754,8 @@ export function GooseComposer({
                 <Mic className={s.toolIcon} aria-hidden="true" />
               )}
             </button>
-            {sessionWorkspacePath !== undefined ? (
-              <span className={s.sessionWorkspace} title={workspacePath ? `${workspacePath} · 这个对话的工作区，要换的话请新建对话` : "这个对话没有设置工作区"}>
-                <Folder className={s.toolIcon} aria-hidden="true" />
-                {workspacePath ? (
-                  <>
-                    <span className={s.workspaceFullName}>{workspaceName}</span>
-                    <span className={s.workspaceCompactName}>{truncateMiddle(workspaceName, 11)}</span>
-                  </>
-                ) : <span>未设置工作区</span>}
-              </span>
-            ) : (
-              <button
-                className={s.toolButton}
-                type="button"
-                onClick={() => void pickWorkspace()}
-                disabled={controlsDisabled}
-                data-active={Boolean(workspacePath)}
-                data-selected-workspace={workspacePath ? true : undefined}
-                title={workspacePath || "选择工作区"}
-              >
-                <Folder className={s.toolIcon} aria-hidden="true" />
-                <span>工作区</span>
-                {workspacePath ? (
-                  <>
-                    <small className={s.workspaceFullName}>
-                      <span>{nameCharacters.slice(0, -4).join("")}</span>
-                      <span>{nameCharacters.slice(-4).join("")}</span>
-                    </small>
-                    <small className={s.workspaceCompactName}>{truncateMiddle(workspaceName, 11)}</small>
-                  </>
-                ) : null}
-              </button>
-            )}
-            {sessionWorkspacePath === undefined && workspacePath ? (
-              <button
-                className={s.workspaceClearButton}
-                type="button"
-                onClick={clearWorkspacePath}
-                disabled={controlsDisabled}
-                title="不使用默认工作区"
-                aria-label={`不使用默认工作区：${workspacePath}`}
-              >
-                <X aria-hidden="true" />
-              </button>
-            ) : null}
-            {modelPicker ? (
-              <button
-                className={s.toolButton}
-                type="button"
-                onClick={toggleModelPicker}
-                disabled={modelPickerDisabled}
-                data-active={modelOpen || Boolean(modelPicker.selected)}
-                title={modelText}
-                aria-haspopup="dialog"
-                aria-expanded={modelOpen}
-              >
-                <Cpu className={s.toolIcon} aria-hidden="true" />
-                <span>模型</span>
-                <small>{modelText}</small>
-              </button>
-            ) : null}
-            {reasoningPicker ? (
-              <ReasoningEffortMenu
-                value={reasoningPicker.value}
-                onSelect={reasoningPicker.onSelect}
-                disabled={controlsDisabled || reasoningPicker.disabled}
-              />
-            ) : null}
-            {/* 空态 hint 行已移除（压缩输入框高度），指令入口提示收敛到这里。 */}
-            <span className={s.toolbarHint} aria-hidden>
-              <span className={s.hintKbd}>/</span> 使用命令或技能
-            </span>
+            {isBig ? composerChips : null}
+            {isBig ? toolbarHint : null}
             {showMeta && (
               <>
                 <span className={s.pill}>本地模式</span>
@@ -1742,13 +1765,7 @@ export function GooseComposer({
           </div>
 
           <div className={s.rightTools}>
-            {contextUsage && !isBig ? (
-              <ContextIndicator
-                usage={contextUsage}
-                active={loading}
-                showCompressCommand={showCompressCommand}
-              />
-            ) : loading ? (
+            {loading ? (
               <span className={s.liveDot} aria-hidden="true" />
             ) : null}
             {loading && onStop ? (
@@ -1764,7 +1781,8 @@ export function GooseComposer({
                 <StopIcon />
               </button>
             ) : null}
-            {(!loading || busySubmitMode || !onStop) && (
+            {/* 发送键三态：空 → 暗；有内容 → 亮；回复中 → 「停止」方钮（有内容时旁边仍有发送键，回车照常 steer / 排队）。 */}
+            {(!loading || !onStop || (busySubmitMode && canSend)) && (
               <button
                 className={s.sendButton}
                 type="button"

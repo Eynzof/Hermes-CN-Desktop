@@ -68,10 +68,13 @@ export function ContextIndicator({
   usage,
   active = false,
   showCompressCommand = true,
+  showLabel = false,
 }: {
   usage: ComposerContextUsage;
   active?: boolean;
   showCompressCommand?: boolean;
+  /** 在圆环旁显示「已用 / 窗口」文字（输入框上方的 chip 行用）。 */
+  showLabel?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLSpanElement>(null);
@@ -120,6 +123,7 @@ export function ContextIndicator({
         onClick={() => setOpen((value) => !value)}
       >
         <ContextRing percent={percent} />
+        {showLabel ? <span className={s.contextLabel}>{label}</span> : null}
         {active ? <span className={s.contextStatusDot} aria-hidden="true" /> : null}
       </button>
       {open ? (
