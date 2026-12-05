@@ -8,7 +8,9 @@
   font-size: 12.5px;
   text-align: left;
   cursor: pointer;
-  transition: background 0.12s, border-color 0.12s;
+  transition:
+    background-color var(--motion-control) var(--motion-ease-out),
+    border-color var(--motion-control) var(--motion-ease-out);
 }
 
 .trigger[data-variant="sidebar"] {
@@ -33,7 +35,11 @@
   color: var(--h-topbar-control-color, var(--h-text-2));
   font-family: var(--h-font-ui);
   font-size: var(--type-ui-size);
-  transition: var(--h-topbar-control-transition, background 0.12s, border-color 0.12s);
+  transition: var(
+    --h-topbar-control-transition,
+    background-color var(--motion-control) var(--motion-ease-out),
+    border-color var(--motion-control) var(--motion-ease-out)
+  );
 }
 
 .trigger:hover {

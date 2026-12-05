@@ -253,7 +253,7 @@
   align-items: center;
   gap: 8px;
   cursor: pointer;
-  transition: background 0.1s;
+  transition: background-color var(--motion-control) var(--motion-ease-out);
   -webkit-user-select: none;
   user-select: none;
   background: transparent;

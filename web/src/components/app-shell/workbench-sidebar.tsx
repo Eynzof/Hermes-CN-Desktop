@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useLocation } from "react-router-dom";
@@ -69,6 +69,7 @@ import {
   type WorkspaceProject,
 } from "@/lib/workspaces";
 import type { SessionSummary } from "@hermes/protocol";
+import { useListPresence, type PresencePhase } from "./use-list-presence";
 import s from "./workbench-sidebar.module.css";
 
 /** 左栏一次取的会话数；更早的在「对话历史」里。 */
@@ -116,7 +117,9 @@ interface SessionRowProps {
   timeLabel: string;
   projectName?: string;
   pinned: boolean;
-  enter: boolean;
+  /** 进出场动画（规格 §5.4）：新出现的行淡入上移，被删掉的行缩小淡出后再卸载。 */
+  motion?: PresencePhase;
+  onMotionEnd?: () => void;
   menuDisabled?: boolean;
   actions: UseSessionRowActions;
   onClick: () => void;
@@ -133,7 +136,8 @@ function SessionRow({
   timeLabel,
   projectName,
   pinned,
-  enter,
+  motion,
+  onMotionEnd,
   menuDisabled = false,
   actions,
   onClick,
@@ -149,8 +153,14 @@ function SessionRow({
       className={s.sessionRow}
       data-active={active ? "true" : undefined}
       data-unread={status.unread && !active ? "true" : undefined}
-      data-motion={enter ? "enter" : undefined}
+      data-motion={motion}
       data-session-id={session.id}
+      aria-hidden={motion === "leave" ? true : undefined}
+      inert={motion === "leave" ? true : undefined}
+      onAnimationEnd={(event) => {
+        // 只认这一行自己的进出场动画；里面的状态点、ActivityLine 的动画会冒泡上来。
+        if (event.target === event.currentTarget) onMotionEnd?.();
+      }}
       role="button"
       tabIndex={0}
       aria-current={active ? "page" : undefined}
@@ -314,6 +324,8 @@ interface RowModel {
   activity?: RowActivity;
 }
 
+const rowKey = (row: RowModel) => row.session.id;
+
 export function WorkbenchSidebar() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -423,10 +435,13 @@ export function WorkbenchSidebar() {
     });
   }, [activeSessionId, messagesCacheVersion, profile, queryClient, runtimeBySession, seenState, sessions]);
 
-  const visibleRows = useMemo(
+  const filteredRows = useMemo(
     () => rows.filter((row) => matchesFilter(filter, row.status, Boolean(row.session.archived))),
     [filter, rows],
   );
+  // 进出场动画只给「真的多了 / 少了一行」：首屏、数据刚到、切筛选、换档案都直接到位。
+  const presence = useListPresence(filteredRows, rowKey, `${profile}|${filter}|${data ? "ready" : "loading"}`);
+  const visibleRows = presence.items;
 
   const filterCounts = useMemo(() => {
     if (filter === "archived") return {};
@@ -451,20 +466,6 @@ export function WorkbenchSidebar() {
     // `now` changes every render; the day boundaries only matter when rows change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filter, pinnedSessionIds, visibleRows]);
-
-  // 只给挂载后新出现的行做进入动画，首屏和切换筛选不动。
-  const knownIdsRef = useRef<Set<string> | null>(null);
-  const enteringIds = useMemo(() => {
-    const known = knownIdsRef.current;
-    if (!known) return new Set<string>();
-    return new Set(visibleRows.map((row) => row.session.id).filter((id) => !known.has(id)));
-  }, [visibleRows]);
-  useEffect(() => {
-    knownIdsRef.current = new Set(visibleRows.map((row) => row.session.id));
-  }, [visibleRows]);
-  useEffect(() => {
-    knownIdsRef.current = null;
-  }, [filter]);
 
   const pinnedProjects = useMemo(() => {
     const projectByPath = new Map(projects.map((project) => [project.path, project]));
@@ -531,7 +532,8 @@ export function WorkbenchSidebar() {
       timeLabel={rowTimeLabel(lastActivitySec(row.session), now)}
       projectName={projectNameBySessionId.get(row.session.id)}
       pinned={pinnedSessionIds.has(row.session.id)}
-      enter={enteringIds.has(row.session.id)}
+      motion={presence.phaseOf(row.session.id)}
+      onMotionEnd={() => presence.settle(row.session.id)}
       menuDisabled={row.status.running}
       actions={rowActions}
       onClick={() => goSession(row.session)}
