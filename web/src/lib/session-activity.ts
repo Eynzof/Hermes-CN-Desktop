@@ -73,19 +73,27 @@ export function streamSilenceMs(
   return Math.max(0, now - last);
 }
 
-export function findRuntimeForSession(
+/** 按存储的会话 id 找运行时，连同它在 chat store 里的 key（gateway session id）一起返回。 */
+export function findRuntimeEntryForSession(
   sessionId: string,
   runtimeBySession: ChatRuntimeBySession,
-): ChatSessionRuntime | undefined {
+): { runtimeSessionId: string; runtime: ChatSessionRuntime } | undefined {
   for (const [runtimeSessionId, runtime] of Object.entries(runtimeBySession)) {
     if (
       runtimeSessionId === sessionId ||
       resolvePersistentSessionId(runtimeSessionId) === sessionId
     ) {
-      return runtime;
+      return { runtimeSessionId, runtime };
     }
   }
   return undefined;
+}
+
+export function findRuntimeForSession(
+  sessionId: string,
+  runtimeBySession: ChatRuntimeBySession,
+): ChatSessionRuntime | undefined {
+  return findRuntimeEntryForSession(sessionId, runtimeBySession)?.runtime;
 }
 
 export function isSessionRunning(
