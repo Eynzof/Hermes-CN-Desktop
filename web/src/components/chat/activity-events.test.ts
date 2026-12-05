@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HermesUIMessage } from "@hermes/protocol";
-import { toActivityEvents, turnActivitySummaries } from "./activity-events";
+import { activityEventMessageIds, toActivityEvents, turnActivitySummaries } from "./activity-events";
 
 const T = 1_796_400_000_000;
 
@@ -84,5 +84,15 @@ describe("tool descriptions (P1-1)", () => {
       parts: [{ type: "tool", toolCallId: "c9", name: "terminal", state: "running", input: {}, description: "运行 pnpm test" } as never],
     });
     expect(toActivityEvents([withDescription])[0]).toMatchObject({ kind: "tool", description: "运行 pnpm test" });
+  });
+});
+
+
+describe("activityEventMessageIds", () => {
+  it("maps every event id back to its chat message", () => {
+    const ids = activityEventMessageIds([user, assistant]);
+    for (const event of toActivityEvents([user, assistant])) expect(ids.get(event.id), event.id).toBeDefined();
+    expect(ids.get("tool:c2")).toBe("a1");
+    expect(ids.get("u1:user")).toBe("u1");
   });
 });

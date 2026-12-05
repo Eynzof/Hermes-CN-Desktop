@@ -1673,3 +1673,25 @@
 .jumpToLatest:hover {
   background: var(--color-card2, var(--h-bg-soft));
 }
+
+/* 「回到底部」只留图标：36px 圆钮，贴在时间线右下角、输入框上方的留白里，
+   不压正文；有新消息时右上角一个强调色小点。 */
+.jumpToLatest {
+  right: 16px;
+  bottom: 16px;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  justify-content: center;
+}
+
+.jumpToLatest[data-unread="true"]::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill, 0);
+  background: var(--color-accent, var(--h-accent));
+}

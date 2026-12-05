@@ -8,7 +8,7 @@ import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import type { SessionsResponse } from "@hermes/protocol";
 import { useNavigate, useParams } from "react-router-dom";
-import { Bot, Check, Copy, History, PanelRight } from "lucide-react";
+import { Bot, Check, Copy, PanelRight } from "lucide-react";
 import {
   activeSessionIdAtom,
   assistantDisplayNameAtom,
@@ -80,8 +80,10 @@ import type {
   ComposerSubmitPayload,
 } from "@/components/chat/composer-types";
 import { MessageTimeline, type TimelineActivity } from "@/components/chat/message-timeline";
-import { toActivityEvents, turnActivitySummaries } from "@/components/chat/activity-events";
+import { activityEventMessageIds, toActivityEvents, turnActivitySummaries } from "@/components/chat/activity-events";
 import { ActivityLineSlot, ActivityPanelSlot } from "@/components/chat/activity-slot";
+import { RightPanel } from "@/components/app-shell/right-panel";
+import { rightPanelOpenAtom } from "@/components/app-shell/shell-state";
 import { promptNoticesAtom } from "@/stores/prompt-recovery";
 import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
 import { StallNotice } from "@/components/chat/stall-notice";
@@ -91,7 +93,7 @@ import { rememberSessionWorkspace } from "@/lib/workspaces";
 import { useSessionPreviewPanel } from "@/hooks/use-session-preview-panel";
 import { activeCliDelegationCount, clearFinishedCliDelegationsAtom } from "@/stores/cli-delegations";
 import { activeSubagentCount, clearFinishedSubagentsAtom } from "@/stores/subagents";
-import { ConversationWidthControl } from "@/components/chat/conversation-width-control";
+import { ConversationWidthMenu } from "@/components/chat/conversation-width-control";
 import {
   createChatMessageProjector,
   attachTurnStatsMetadata,
@@ -288,10 +290,41 @@ export function DetailRoute() {
     () => readComposerDraftByKey(routeDraftKey) || readComposerDraftByKey(composerDraftKey),
     [routeDraftKey, composerDraftKey],
   );
+  // 草稿落盘做 300ms 防抖（perf：长会话里每次按键都写 ui-store，会通知所有
+  // 订阅者、序列化整个缓存，按键到上屏 p95 到 200–400ms）。换会话、卸载、
+  // 窗口隐藏时立即写，不丢草稿。
+  const pendingDraftRef = useRef<{ key: string | null; routeKey: string | null; text: string } | null>(null);
+  const draftTimerRef = useRef<number | null>(null);
+  const flushComposerDraft = useCallback(() => {
+    if (draftTimerRef.current !== null) {
+      window.clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    const pending = pendingDraftRef.current;
+    pendingDraftRef.current = null;
+    if (!pending) return;
+    writeComposerDraftByKey(pending.key, pending.text);
+    if (pending.routeKey !== pending.key) writeComposerDraftByKey(pending.routeKey, "");
+  }, []);
   const onComposerDraftChange = useCallback((text: string) => {
-    writeComposerDraftByKey(composerDraftKey, text);
-    if (routeDraftKey !== composerDraftKey) writeComposerDraftByKey(routeDraftKey, "");
-  }, [composerDraftKey, routeDraftKey]);
+    const pending = pendingDraftRef.current;
+    if (pending && pending.key !== composerDraftKey) flushComposerDraft();
+    pendingDraftRef.current = { key: composerDraftKey, routeKey: routeDraftKey, text };
+    if (draftTimerRef.current !== null) window.clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = window.setTimeout(flushComposerDraft, 300);
+  }, [composerDraftKey, flushComposerDraft, routeDraftKey]);
+  useEffect(() => flushComposerDraft, [composerDraftKey, flushComposerDraft]);
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === "hidden") flushComposerDraft();
+    };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", flushComposerDraft);
+    return () => {
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", flushComposerDraft);
+    };
+  }, [flushComposerDraft]);
 
   // Sync URL → atom on mount and whenever URL changes (browser back/forward
   // or a deep-link entry). Sidebar / history clicks already update the atom
@@ -415,21 +448,43 @@ export function DetailRoute() {
   );
 
   // 右侧「执行历史」（规格 §7）：和聊天栏用同一份归一消息，两边永远对得上。
-  const [activityOpen, setActivityOpen] = useState(false);
+  // 执行历史挂在壳层右栏（#712）：展开状态由壳层持久化，顶栏的展开/收起按钮也由壳层提供。
+  const setActivityOpen = useSetAtom(rightPanelOpenAtom);
   const [activityFocusId, setActivityFocusId] = useState<string | undefined>(undefined);
+  // gateway 会话 id（与 chat store 的 key 一致）：状态行和面板尾部据此读 useTurnPhase。
+  const activitySessionId = runtimeSessionId ?? taskId ?? undefined;
   const activityEvents = useMemo(() => toActivityEvents(canonicalMessages), [canonicalMessages]);
   const activitySummaries = useMemo(() => turnActivitySummaries(canonicalMessages), [canonicalMessages]);
   const openActivity = useCallback((focusId?: string) => {
     setActivityFocusId(focusId);
     setActivityOpen(true);
-  }, []);
+  }, [setActivityOpen]);
+  // onStop 定义在下面（依赖较多），状态行的「停止」通过 ref 拿最新的那个。
+  const onStopRef = useRef<(() => Promise<void>) | null>(null);
   const timelineActivity = useMemo<TimelineActivity>(
     () => ({
       summaries: activitySummaries,
-      line: <ActivityLineSlot events={activityEvents} running={runtimeIsBusy} onOpen={() => openActivity()} />,
+      line: (
+        <ActivityLineSlot
+          events={activityEvents}
+          running={runtimeIsBusy}
+          sessionId={activitySessionId}
+          onOpen={() => openActivity()}
+          onStop={() => void onStopRef.current?.()}
+        />
+      ),
       onOpen: openActivity,
     }),
-    [activityEvents, activitySummaries, openActivity, runtimeIsBusy],
+    [activityEvents, activitySessionId, activitySummaries, openActivity, runtimeIsBusy],
+  );
+  const jumpToActivityMessage = useCallback(
+    (eventId: string) => {
+      const messageId = activityEventMessageIds(canonicalMessages).get(eventId);
+      if (!messageId) return;
+      const row = document.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`);
+      row?.scrollIntoView({ block: "center", behavior: "smooth" });
+    },
+    [canonicalMessages],
   );
 
   // Manual context compaction (/compress). Fire-and-forget so the composer
@@ -690,6 +745,7 @@ export function DetailRoute() {
     userInterruptedRef.current = true;
     await interruptSession(sessionId);
   }, [interruptSession, runtimeIsBusy, runtimeSessionId, taskId]);
+  onStopRef.current = onStop;
 
   const title = sessionData || sessionSummary
     ? sessionDisplayTitle({
@@ -764,10 +820,10 @@ export function DetailRoute() {
     <div className={s.page} data-conversation-width={conversationWidthMode} style={pageStyle}>
       <TopBar
         title={title}
-        sub={model ? `当前模型 ${model}` : undefined}
+        sub={model || undefined}
         right={
           <>
-            <ConversationWidthControl
+            <ConversationWidthMenu
               value={conversationWidthMode}
               onChange={setConversationWidthMode}
             />
@@ -795,26 +851,12 @@ export function DetailRoute() {
               aria-label="子 Agent"
               aria-pressed={subagentPanelOpen}
             >
-              <Bot size={12} aria-hidden="true" />
-              <span>子 Agent</span>
+              <Bot size={16} aria-hidden="true" />
               {subagentTotal > 0 ? (
                 <span className={s.subagentBadge} data-active={subagentActive > 0 ? "true" : undefined}>
                   {subagentActive > 0 ? subagentActive : subagentTotal}
                 </span>
               ) : null}
-            </TopBarActionButton>
-            <TopBarActionButton
-              onClick={() => {
-                setActivityFocusId(undefined);
-                setActivityOpen((v) => !v);
-              }}
-              data-active={activityOpen ? "true" : undefined}
-              title="执行历史"
-              aria-label="执行历史"
-              aria-pressed={activityOpen}
-            >
-              <History size={12} aria-hidden="true" />
-              <span>执行历史</span>
             </TopBarActionButton>
             <TopBarActionButton
               onClick={preview.toggle}
@@ -823,8 +865,7 @@ export function DetailRoute() {
               aria-label="预览面板"
               aria-pressed={Boolean(preview.panel)}
             >
-              <PanelRight size={12} aria-hidden="true" />
-              <span>预览</span>
+              <PanelRight size={16} aria-hidden="true" />
             </TopBarActionButton>
             <TopBarActions />
           </>
@@ -930,14 +971,18 @@ export function DetailRoute() {
             />
           </div>
         </div>
-        {activityOpen ? (
-          <ActivityPanelSlot
-            key={taskId}
-            events={activityEvents}
-            running={runtimeIsBusy}
-            focusId={activityFocusId}
-            onClose={() => setActivityOpen(false)}
-          />
+        {taskId ? (
+          <RightPanel label="执行历史">
+            <ActivityPanelSlot
+              key={taskId}
+              embedded
+              events={activityEvents}
+              running={runtimeIsBusy}
+              focusId={activityFocusId}
+              sessionId={taskId}
+              onJumpToMessage={jumpToActivityMessage}
+            />
+          </RightPanel>
         ) : null}
         {preview.panel && taskId ? (
           <PreviewRail

@@ -146,6 +146,20 @@ export function toActivityEvents(messages: readonly HermesUIMessage[]): Activity
   return events;
 }
 
+/** 执行历史里的事件 id → 它所在的聊天消息 id（「在对话中定位」用）。 */
+export function activityEventMessageIds(messages: readonly HermesUIMessage[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const message of messages) {
+    const key = stableMessageKey(message);
+    out.set(`${key}:user`, message.id);
+    out.set(`${key}:error`, message.id);
+    message.parts.forEach((part, index) => {
+      out.set(part.type === "tool" ? `tool:${part.toolCallId}` : `${key}:${index}`, message.id);
+    });
+  }
+  return out;
+}
+
 export interface TurnActivitySummary {
   /** `用时 2 分 13 秒 · 运行 5 条命令`。 */
   text: string;

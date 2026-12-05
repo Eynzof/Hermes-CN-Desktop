@@ -1,4 +1,7 @@
-import type { KeyboardEvent } from "react";
+import { useState, type KeyboardEvent } from "react";
+import { MoveHorizontal } from "lucide-react";
+import { Popover } from "@hermes/shared-ui";
+import { TopBarActionButton } from "@/components/top-bar/top-bar";
 import {
   CONVERSATION_WIDTH_OPTIONS,
   type ConversationWidthMode,
@@ -73,5 +76,41 @@ export function ConversationWidthControl({ value, onChange }: ConversationWidthC
         );
       })}
     </div>
+  );
+}
+
+/**
+ * 顶栏里的「对话宽度」入口：平时只是一个图标按钮，点开后在弹出层里选 小/中/大/满。
+ * 让聊天顶栏保持只有标题、模型和几个图标的简洁样子。
+ */
+export function ConversationWidthMenu({ value, onChange }: ConversationWidthControlProps) {
+  const [open, setOpen] = useState(false);
+  const current = CONVERSATION_WIDTH_OPTIONS.find((option) => option.value === value);
+  const title = current ? `对话宽度：${current.title}` : "对话宽度";
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger asChild>
+        <TopBarActionButton
+          title={title}
+          aria-label={title}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          data-active={open ? "true" : undefined}
+        >
+          <MoveHorizontal size={16} aria-hidden="true" />
+        </TopBarActionButton>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content className={s.menu} side="bottom" align="end" sideOffset={4}>
+          <ConversationWidthControl
+            value={value}
+            onChange={(next) => {
+              onChange(next);
+              setOpen(false);
+            }}
+          />
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }
