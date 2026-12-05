@@ -116,6 +116,21 @@ async function startBackend() {
     setTimeout(() => reject(new Error(`backend not ready in 180s:\n${buf.slice(-4000)}`)), 180_000);
   });
   await ready;
+  // After startup, surface anything that would invalidate the run (a crashed
+  // Core or fake model makes every later scenario fail on ECONNREFUSED).
+  const tail = [];
+  const watchLine = (d) => {
+    for (const line of d.toString().split("\n")) {
+      if (/\[harness\]|Traceback|exited unexpectedly|Error:/.test(line)) log(`backend: ${line.slice(0, 400)}`);
+      tail.push(line);
+      if (tail.length > 40) tail.shift();
+    }
+  };
+  child.stdout.on("data", watchLine);
+  child.stderr.on("data", watchLine);
+  child.on("exit", (code) => {
+    if (!child.expectedExit) log(`backend exited during the run (code ${code}); last output:\n${tail.join("\n")}`);
+  });
   return child;
 }
 
@@ -635,6 +650,7 @@ async function main() {
   const cleanup = async () => {
     await browser?.close().catch(() => {});
     await server?.close().catch(() => {});
+    backend.expectedExit = true;
     backend.kill("SIGTERM");
   };
   process.on("SIGINT", () => cleanup().then(() => process.exit(130)));
