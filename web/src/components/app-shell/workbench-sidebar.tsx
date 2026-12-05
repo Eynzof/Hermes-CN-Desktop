@@ -3,7 +3,7 @@ import { useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useLocation } from "react-router-dom";
 import { Popover } from "@hermes/shared-ui";
-import { Check, Folder, ListFilter, MessageSquare, MoreHorizontal, SquarePen } from "lucide-react";
+import { Check, Folder, History, ListFilter, MoreHorizontal, SquarePen } from "lucide-react";
 import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -72,18 +72,6 @@ import s from "./workbench-sidebar.module.css";
 const SIDEBAR_SESSION_LIMIT = 50;
 /** 运行中那一行的文字至少停留这么久才换下一句（still.fail 的 700ms）。 */
 const STEADY_MIN_MS = 700;
-
-function KanbanQuickIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <rect x="2.2" y="2.4" width="11.6" height="11.2" rx="0" stroke="currentColor" strokeWidth="1.3" />
-      <path d="M6 4.8v6.4M10 4.8v6.4" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
-      <rect x="3.8" y="4.5" width="2.2" height="3" rx="0" fill="currentColor" opacity="0.8" />
-      <rect x="6.9" y="4.5" width="2.2" height="4.8" rx="0" fill="currentColor" opacity="0.58" />
-      <rect x="10" y="4.5" width="2.2" height="2.6" rx="0" fill="currentColor" opacity="0.72" />
-    </svg>
-  );
-}
 
 /**
  * 运行中那一行的状态文字：每一句至少显示 STEADY_MIN_MS 才被下一句换掉，
@@ -235,10 +223,12 @@ function SessionFilterMenu({
   value,
   counts,
   onChange,
+  onOpenHistory,
 }: {
   value: SessionFilter;
   counts: Partial<Record<SessionFilter, number>>;
   onChange: (value: SessionFilter) => void;
+  onOpenHistory: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const current = SESSION_FILTERS.find((item) => item.value === value);
@@ -276,6 +266,21 @@ function SessionFilterMenu({
               {counts[item.value] ? <span className={s.filterCount}>{counts[item.value]}</span> : null}
             </button>
           ))}
+          <div className={s.filterDivider} role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            className={s.filterOption}
+            onClick={() => {
+              setOpen(false);
+              onOpenHistory();
+            }}
+          >
+            <span className={s.filterCheck}>
+              <History size={16} aria-hidden="true" />
+            </span>
+            <span className={s.filterLabel}>全部对话</span>
+          </button>
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
@@ -533,56 +538,14 @@ export function WorkbenchSidebar() {
           <SquarePen size={16} aria-hidden="true" />
           <span className={s.newTaskLabel}>新建对话</span>
         </button>
-        <SessionFilterMenu value={filter} counts={filterCounts} onChange={setFilter} />
+        <SessionFilterMenu
+          value={filter}
+          counts={filterCounts}
+          onChange={setFilter}
+          onOpenHistory={() => navigate("/history")}
+        />
       </div>
 
-      <nav className={s.quickNav} aria-label="工作台">
-        <button
-          type="button"
-          className={s.navItem}
-          data-active={location.pathname.startsWith("/history") ? "true" : undefined}
-          onClick={() => navigate("/history")}
-        >
-          <MessageSquare size={16} aria-hidden="true" />
-          <span className={s.navLabel}>对话历史</span>
-        </button>
-        <button
-          type="button"
-          className={s.navItem}
-          data-active={location.pathname.startsWith("/projects") ? "true" : undefined}
-          onClick={() => navigate("/projects")}
-        >
-          <Folder size={16} aria-hidden="true" />
-          <span className={s.navLabel}>项目</span>
-        </button>
-        <button
-          type="button"
-          className={s.navItem}
-          data-active={location.pathname.startsWith("/kanban") ? "true" : undefined}
-          onClick={() => navigate("/kanban")}
-        >
-          <KanbanQuickIcon />
-          <span className={s.navLabel}>看板</span>
-        </button>
-        {filter === "all"
-          ? pinnedProjects.map((proj) => {
-              const target = `/projects/${encodeURIComponent(proj.path)}`;
-              return (
-                <button
-                  type="button"
-                  key={proj.path}
-                  className={s.navItem}
-                  data-active={location.pathname === target ? "true" : undefined}
-                  onClick={() => navigate(target)}
-                  title={proj.path}
-                >
-                  <Folder size={16} aria-hidden="true" />
-                  <span className={s.navLabel}>{proj.name}</span>
-                </button>
-              );
-            })
-          : null}
-      </nav>
 
       {filter !== "all" ? (
         <div className={s.filterBar}>
@@ -594,6 +557,30 @@ export function WorkbenchSidebar() {
       ) : null}
 
       <div className={s.scrollY}>
+        {filter === "all" && pinnedProjects.length > 0 ? (
+          <section className={s.group} aria-label="置顶项目">
+            <h2 className={s.groupHeading}>项目</h2>
+            <div className={s.projectList}>
+              {pinnedProjects.map((proj) => {
+                const target = `/projects/${encodeURIComponent(proj.path)}`;
+                return (
+                  <button
+                    type="button"
+                    key={proj.path}
+                    className={s.navItem}
+                    data-active={location.pathname === target ? "true" : undefined}
+                    onClick={() => navigate(target)}
+                    title={proj.path}
+                  >
+                    <Folder size={16} aria-hidden="true" />
+                    <span className={s.navLabel}>{proj.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        ) : null}
+
         {pinnedRows.length > 0 ? (
           <section className={s.group} aria-label="置顶">
             <h2 className={s.groupHeading}>置顶</h2>

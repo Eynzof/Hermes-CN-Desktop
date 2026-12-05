@@ -103,35 +103,69 @@ function groupMeta(group: HistoryGroup): ReactNode {
 }
 
 const TABLE_RULE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
-const TABLE_ROW = /^\s*\|(.*)\|\s*$/;
 const FENCE = /^\s{0,3}(`{3,}|~{3,})/;
+/** 占位符用私用区字符：表格里转义的竖线、行内代码。 */
+const ESCAPED_PIPE = "";
+const CODE_MARK = "";
 
 /**
- * 收起时的预览只是几行纯文本：去掉 Markdown 记号（**、*、`、#、>、链接、代码围栏），
+ * 哪些行是表格行：分隔行（|---|---|）上面那行和下面连续带竖线的行（GFM 允许省略首尾竖线），
+ * 以及任何以竖线开头的行（被截断、没有结尾竖线的那种）。
+ */
+function tableRows(lines: readonly string[]): boolean[] {
+  const rows = lines.map((line) => /^\s*\|/.test(line));
+  lines.forEach((line, i) => {
+    if (!line.includes("|") || !TABLE_RULE.test(line)) return;
+    if (i > 0 && lines[i - 1].includes("|")) rows[i - 1] = true;
+    for (let j = i + 1; j < lines.length && lines[j].includes("|"); j += 1) rows[j] = true;
+  });
+  return rows;
+}
+
+function tableCells(line: string): string {
+  return line
+    .replace(/\\\|/g, ESCAPED_PIPE)
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((cell) => cell.replaceAll(ESCAPED_PIPE, "|").trim())
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** 行内记号：链接、粗体、斜体、删除线、<br>、行内代码。代码里的 * 和 _ 原样保留。 */
+function plainInline(text: string): string {
+  const codes: string[] = [];
+  const kept = text.replace(/`([^`]+)`/g, (_m, code: string) => `${CODE_MARK}${codes.push(code) - 1}${CODE_MARK}`);
+  return kept
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\*\*(.+?)\*\*|__(.+?)__/g, (_m, a: string | undefined, b: string | undefined) => a ?? b ?? "")
+    .replace(/~~(.+?)~~/g, "$1")
+    .replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?!\*)/g, "$1$2")
+    .replace(/(^|[^\p{L}\p{N}_])_(?!\s)([^_\n]+?)_(?![\p{L}\p{N}_])/gu, "$1$2")
+    .replace(new RegExp(`${CODE_MARK}(\\d+)${CODE_MARK}`, "g"), (_m, i: string) => codes[Number(i)] ?? "");
+}
+
+/**
+ * 收起时的预览只是几行纯文本：去掉 Markdown 记号（**、*、_、~~、`、#、>、链接、代码围栏），
  * 表格行变成「格 · 格」、分隔行去掉，免得露出星号和竖线；展开后才交给 Markdown 渲染。
  */
 export function plainPreview(text: string): string {
-  return text
-    .split("\n")
-    .filter((line) => !TABLE_RULE.test(line) && !FENCE.test(line))
-    .map((line) => {
-      const row = TABLE_ROW.exec(line);
-      const plain = row
-        ? row[1]
-            .split("|")
-            .map((cell) => cell.trim())
-            .filter(Boolean)
-            .join(" · ")
+  const lines = text.split("\n");
+  const rows = tableRows(lines);
+  return lines
+    .flatMap((line, i) => {
+      if (TABLE_RULE.test(line) || FENCE.test(line)) return [];
+      const plain = rows[i]
+        ? tableCells(line)
         : line
             .replace(/^\s{0,3}#{1,6}\s+/, "")
             .replace(/^\s{0,3}>\s?/, "")
             .replace(/^(\s*)[-*+]\s+/, "$1· ")
             .replace(/^(\s*)\d+[.)]\s+/, "$1");
-      return plain
-        .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-        .replace(/\*\*(.+?)\*\*|__(.+?)__/g, (_m, a: string | undefined, b: string | undefined) => a ?? b ?? "")
-        .replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?!\*)/g, "$1$2")
-        .replace(/`([^`]+)`/g, "$1");
+      return [plainInline(plain)];
     })
     .join("\n");
 }

@@ -1,6 +1,6 @@
 /* 壳层：CSS Grid
    列：图标栏 56 · 侧栏（--shell-sidebar-w，可拖动、可收起）· 主区 · 右侧面板（可收起）
-   行：顶栏 · 内容 · 状态栏
+   行：顶栏 · 内容（没有底部状态栏，网关状态在图标栏底部）
    收起/展开直接跳到终态，不做跟随布局变化的过渡（v2 动效规则）。 */
 
 .shell {
@@ -14,7 +14,7 @@
   height: 100vh;
   position: relative;
   display: grid;
-  grid-template-rows: calc(var(--h-topbar-h) + var(--h-window-control-safe-top, 0px)) minmax(0, 1fr) var(--h-statusbar-h);
+  grid-template-rows: calc(var(--h-topbar-h) + var(--h-window-control-safe-top, 0px)) minmax(0, 1fr);
   grid-template-columns: var(--shell-rail-w) var(--shell-sidebar-col) minmax(0, 1fr) var(--shell-right-col);
   overflow: hidden;
   background: var(--color-canvas);
@@ -187,8 +187,3 @@
   display: none;
 }
 
-.statusbarSlot {
-  grid-column: 1 / -1;
-  grid-row: 3;
-  min-width: 0;
-}

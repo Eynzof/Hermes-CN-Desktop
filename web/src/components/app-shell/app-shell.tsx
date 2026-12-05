@@ -4,7 +4,6 @@ import { appSidebarVisibleAtom } from "@/stores/ui";
 import { AppTopBar } from "./app-top-bar";
 import { AppRail } from "./app-rail";
 import { AppSidebar } from "./app-sidebar";
-import { AppStatusBar } from "./app-status-bar";
 import { ConnectionTargetNotice } from "./connection-target-notice";
 import { ModelOnboardingDialog } from "./model-onboarding-dialog";
 import { SidebarResizeHandle } from "./sidebar-resize-handle";
@@ -17,7 +16,7 @@ interface AppShellProps {
 
 /**
  * 壳层四栏：图标栏 56 · 侧栏（可拖动、可收起）· 主区 · 右侧面板（有页面挂上时才出现）。
- * 顶栏和状态栏横跨全部四栏。
+ * 顶栏横跨全部四栏。原来的底部状态栏收进了图标栏底部的网关状态点（gateway-status.tsx）。
  */
 export function AppShell({ children }: AppShellProps) {
   const shellRef = useRef<HTMLDivElement>(null);
@@ -65,9 +64,6 @@ export function AppShell({ children }: AppShellProps) {
         aria-label={rightPanelLabel ?? undefined}
         hidden={!rightPanelShown}
       />
-      <div className={s.statusbarSlot}>
-        <AppStatusBar />
-      </div>
     </div>
   );
 }
