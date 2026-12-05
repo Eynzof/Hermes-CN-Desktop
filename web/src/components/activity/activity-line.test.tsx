@@ -131,6 +131,22 @@ describe("ToolStepDetail", () => {
     expect(html(<ToolStepDetail event={running} />)).toContain("还在运行");
   });
 
+  it("frames highlighted code with a language label and a copy button", () => {
+    const out = html(<ToolStepDetail event={tool("t3")} />);
+    expect(out).toContain('data-kind="code"');
+    expect(out).toContain(">ts<");
+    expect(out).toContain("src/theme/index.ts");
+    expect(out).toContain("1–40 行");
+  });
+
+  it("renders a todo as a checklist with a count and copy", () => {
+    const out = html(<ToolStepDetail event={tool("t8")} />);
+    expect(out).toContain('data-kind="checklist"');
+    expect(out).toContain("清单 2/3");
+    expect(out).toContain("完成");
+    expect(out).not.toContain(">todos<");
+  });
+
   it("lists sub-agent calls under a delegate step", () => {
     const children = codingSession.filter((e): e is ToolEvent => e.kind === "tool" && e.parentId === "t12");
     const out = html(<ToolStepDetail event={tool("t12")} childEvents={children} />);

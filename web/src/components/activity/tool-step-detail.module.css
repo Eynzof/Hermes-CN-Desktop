@@ -93,9 +93,53 @@
   color: var(--color-text);
 }
 
+/* 高亮代码：外框和工具条用 .block，Streamdown 自带的语言头和复制按钮藏掉。 */
 .highlighted {
   min-width: 0;
+  max-height: 480px;
+  padding: 0 12px 8px;
+  overflow: auto;
   font-size: var(--type-meta-size);
+}
+
+.highlighted :global([data-streamdown="code-block"]) {
+  margin: 0;
+  border: 0;
+  background: transparent;
+}
+
+.highlighted :global([data-streamdown="code-block"] > :not([data-streamdown="code-block-body"])) {
+  display: none;
+}
+
+.highlighted :global([data-streamdown="code-block-body"]) {
+  padding: 0;
+  overflow: visible;
+  background: transparent;
+}
+
+.highlighted :global(pre) {
+  margin: 0;
+  background: transparent !important;
+  color: var(--color-text-2);
+  font-family: var(--h-font-mono);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  white-space: pre-wrap;
+  word-break: break-word;
+  tab-size: 2;
+}
+
+.highlighted :global(pre code) {
+  display: block;
+  padding: 0;
+  background: transparent;
+  font-size: inherit;
+}
+
+/* Shiki 每行是 <code> 下的一个 <span>，中间没有换行符（聊天里也是这样处理的）。 */
+.highlighted :global(pre code > span) {
+  display: block;
 }
 
 .diff {
@@ -156,10 +200,23 @@
 }
 
 .path {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 4px;
   min-width: 0;
   font-size: var(--type-meta-size);
   line-height: var(--type-meta-line);
   overflow-wrap: anywhere;
+}
+
+.path .copy {
+  margin-left: auto;
+}
+
+.path:hover .copy,
+.path:focus-within .copy {
+  opacity: 1;
 }
 
 .pathText {
@@ -203,7 +260,7 @@
   flex-direction: column;
   gap: 4px;
   margin: 0;
-  padding: 0;
+  padding: 0 12px 8px;
   list-style: none;
   font-size: var(--type-ui-size);
   line-height: var(--type-ui-line);

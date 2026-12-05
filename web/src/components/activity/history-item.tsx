@@ -1,8 +1,9 @@
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
-import { ArrowUpRight, ChevronRight, LoaderCircle } from "lucide-react";
+import { ArrowUpRight, ChevronDown, ChevronRight, LoaderCircle, RotateCcw } from "lucide-react";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import {
   KIND_LABEL,
+  explainError,
   formatSpan,
   formatStepDuration,
   previewLines,
@@ -12,11 +13,12 @@ import {
   type GroupRow,
   type HistoryGroup,
   type HistoryItem as HistoryItemData,
+  type StateEvent,
   type StepRow,
 } from "@/lib/activity";
 import { useNow } from "@/lib/activity/use-steady-activity";
 import { itemIcon } from "./activity-icons";
-import { ToolStepDetail } from "./tool-step-detail";
+import { TextBlock, ToolStepDetail } from "./tool-step-detail";
 import s from "./history-item.module.css";
 
 /** 组展开后先渲染这么多行，其余分帧补上：500+ 步的组展开也不卡。 */
@@ -170,8 +172,34 @@ export function plainPreview(text: string): string {
     .join("\n");
 }
 
-/** 收到/发出的消息、叙述：先显示前几行，后面跟「展开 · 还有 N 行」。 */
-function MessagePreview({ text, markdown, lines = MESSAGE_PREVIEW_LINES }: { text: string; markdown: boolean; lines?: number }) {
+function MoreButton({ hidden, open, onToggle }: { hidden: number; open: boolean; onToggle: () => void }) {
+  return (
+    <button type="button" className={s.more} aria-expanded={open} onClick={onToggle}>
+      {open ? "收起" : `展开 · 还有 ${hidden} 行`}
+      <ChevronDown className={s.moreChevron} size={16} aria-hidden="true" />
+    </button>
+  );
+}
+
+/**
+ * 收到/发出的消息：先显示前几行，「展开 · 还有 N 行 ▾」放在标题行右边（规格 §2.2）。
+ * markdown：收起时去掉记号显示纯文本，展开后按 Markdown 渲染。
+ */
+function MessageItem({
+  title,
+  text,
+  markdown,
+  lines,
+  frame,
+  jump,
+}: {
+  title: string;
+  text: string;
+  markdown: boolean;
+  lines: number;
+  frame: "quote" | "card";
+  jump: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const { shown, hidden } = useMemo(
     () => previewLines(markdown ? plainPreview(text.trim()) : text.trim(), lines),
@@ -179,18 +207,20 @@ function MessagePreview({ text, markdown, lines = MESSAGE_PREVIEW_LINES }: { tex
   );
   return (
     <>
-      {open && markdown ? (
-        <div className={s.markdown}>
-          <MarkdownText text={text} />
-        </div>
-      ) : (
-        <div className={s.previewText}>{open ? text.trim() : shown}</div>
-      )}
-      {hidden > 0 ? (
-        <button type="button" className={s.more} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-          {open ? "收起" : `展开 · 还有 ${hidden} 行`}
-        </button>
-      ) : null}
+      <div className={s.head}>
+        <span className={s.title}>{title}</span>
+        {hidden > 0 ? <MoreButton hidden={hidden} open={open} onToggle={() => setOpen((v) => !v)} /> : null}
+        {jump}
+      </div>
+      <div className={frame === "quote" ? s.quote : s.card}>
+        {open && markdown ? (
+          <div className={s.markdown}>
+            <MarkdownText text={text} />
+          </div>
+        ) : (
+          <div className={s.previewText}>{open ? text.trim() : shown}</div>
+        )}
+      </div>
     </>
   );
 }
@@ -232,6 +262,39 @@ const STATE_TEXT = {
   interrupted: "已中断",
 } as const;
 
+/** ❗ 出错：中文原因，「原文」折叠，最后一项出错时给「重试」。 */
+function ErrorState({ event, onRetry }: { event: StateEvent; onRetry?: (eventId: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const { reason, raw } = useMemo(() => explainError(event.detail), [event.detail]);
+  return (
+    <>
+      <div className={s.head}>
+        <span className={s.title}>
+          {STATE_TEXT.error}
+          {reason !== STATE_TEXT.error ? <span className={s.detail}> · {reason}</span> : null}
+        </span>
+        {raw ? (
+          <button type="button" className={s.more} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+            原文
+            <ChevronDown className={s.moreChevron} size={16} aria-hidden="true" />
+          </button>
+        ) : null}
+        {onRetry ? (
+          <button type="button" className={s.retry} onClick={() => onRetry(event.id)}>
+            <RotateCcw size={12} aria-hidden="true" />
+            重试
+          </button>
+        ) : null}
+      </div>
+      {open && raw ? (
+        <div className={s.raw} data-motion="attach">
+          <TextBlock text={raw} tone="failed" label="错误原文" />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 export interface HistoryItemProps {
   item: HistoryItemData;
   expanded: boolean;
@@ -243,6 +306,8 @@ export interface HistoryItemProps {
   entering?: boolean;
   /** 从聊天里点「用时 … ›」定位过来的那一项：短暂高亮。 */
   focused?: boolean;
+  /** 出错那一项上的「重试」（面板只给最后一项出错时传）。 */
+  onRetry?: (eventId: string) => void;
 }
 
 function JumpButton({ id, onJump }: { id: string; onJump?: (id: string) => void }) {
@@ -254,7 +319,16 @@ function JumpButton({ id, onJump }: { id: string; onJump?: (id: string) => void 
   );
 }
 
-function HistoryItemView({ item, expanded, onToggle, onJumpToMessage, turnSummary, entering, focused }: HistoryItemProps) {
+function HistoryItemView({
+  item,
+  expanded,
+  onToggle,
+  onJumpToMessage,
+  turnSummary,
+  entering,
+  focused,
+  onRetry,
+}: HistoryItemProps) {
   if (item.type === "divider") {
     return (
       <li className={s.divider} data-item-id={item.id} data-motion={entering ? "enter" : undefined}>
@@ -281,34 +355,36 @@ function HistoryItemView({ item, expanded, onToggle, onJumpToMessage, turnSummar
   switch (item.type) {
     case "received":
       body = (
-        <>
-          <div className={s.head}>
-            <span className={s.title}>{item.event.steer ? "收到你的补充" : "收到你的消息"}</span>
-            <JumpButton id={item.event.id} onJump={onJumpToMessage} />
-          </div>
-          <div className={s.quote}>
-            <MessagePreview text={item.event.text} markdown={false} />
-          </div>
-        </>
+        <MessageItem
+          title={item.event.steer ? "收到你的补充" : "收到你的消息"}
+          text={item.event.text}
+          markdown={false}
+          lines={MESSAGE_PREVIEW_LINES}
+          frame="quote"
+          jump={<JumpButton id={item.event.id} onJump={onJumpToMessage} />}
+        />
       );
       break;
     case "sent":
       body = (
-        <>
-          <div className={s.head}>
-            <span className={s.title}>发送到对话</span>
-            <JumpButton id={item.event.id} onJump={onJumpToMessage} />
-          </div>
-          <div className={s.card}>
-            <MessagePreview text={item.event.text} markdown lines={4} />
-          </div>
-        </>
+        <MessageItem
+          title="发送到对话"
+          text={item.event.text}
+          markdown
+          lines={4}
+          frame="card"
+          jump={<JumpButton id={item.event.id} onJump={onJumpToMessage} />}
+        />
       );
       break;
     case "narration":
       body = <Narration text={item.event.text} />;
       break;
     case "state": {
+      if (item.event.state === "error") {
+        body = <ErrorState event={item.event} onRetry={onRetry} />;
+        break;
+      }
       const detail = item.event.state === "done" ? turnSummary : item.event.detail;
       body = (
         <div className={s.head}>
@@ -420,5 +496,6 @@ export const HistoryItem = memo(HistoryItemView, (prev, next) =>
   prev.turnSummary === next.turnSummary &&
   prev.entering === next.entering &&
   prev.focused === next.focused &&
+  prev.onRetry === next.onRetry &&
   sameItem(prev.item, next.item),
 );

@@ -1,5 +1,4 @@
 import {
-  Archive,
   BookOpen,
   Bot,
   Brain,
@@ -10,15 +9,16 @@ import {
   Code,
   FileText,
   Globe,
-  Hand,
   Lightbulb,
   ListChecks,
   Mail,
   MessageSquareText,
+  Package,
   PencilLine,
   Search,
   Send,
   SquareTerminal,
+  UserRound,
   Wrench,
   type LucideIcon,
 } from "lucide-react";
@@ -42,10 +42,10 @@ export const KIND_ICON: Record<ToolKind, LucideIcon> = {
 export const THOUGHT_ICON = Lightbulb;
 
 export const STATE_ICON: Record<StateEvent["state"], LucideIcon> = {
-  waiting_user: Hand,
+  waiting_user: UserRound,
   done: CircleCheck,
   error: CircleAlert,
-  compacted: Archive,
+  compacted: Package,
   interrupted: CirclePause,
 };
 

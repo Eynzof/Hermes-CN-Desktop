@@ -6,17 +6,22 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
-import { ChevronDown, History, LoaderCircle, X } from "lucide-react";
+import { useInRouterContext, useNavigate } from "react-router-dom";
+import { Bot, Bug, ChevronDown, Download, History, LoaderCircle, X } from "lucide-react";
 import { CopyButton } from "@hermes/shared-ui";
 import {
   filterHistory,
   formatClock,
   formatSpan,
+  formatTokens,
   groupHistory,
   splitTurns,
   summarizeTurn,
+  type ActivityAgent,
   type ActivityEvent,
+  type ActivityUsage,
   type HistoryFilter,
   type HistoryItem as HistoryItemData,
 } from "@/lib/activity";
@@ -159,15 +164,94 @@ export function historyAsText(items: readonly HistoryItemData[]): string {
   return lines.join("\n");
 }
 
+/** 有回调用回调；没有时在路由里就跳到 to，都没有就不给动作。 */
+function NavigateTo({ to, children }: { to: string; children: (open: () => void) => ReactNode }) {
+  const navigate = useNavigate();
+  return <>{children(() => navigate(to))}</>;
+}
+
+function Action({
+  onAction,
+  to,
+  children,
+}: {
+  onAction?: () => void;
+  to: string;
+  children: (open: (() => void) | undefined) => ReactNode;
+}) {
+  const inRouter = useInRouterContext();
+  if (onAction) return <>{children(onAction)}</>;
+  if (inRouter) return <NavigateTo to={to}>{children}</NavigateTo>;
+  return <>{children(undefined)}</>;
+}
+
+/** 头部第二行「模型 · 提供商 · 推理深度 · 模式」。 */
+export function agentLine(agent: ActivityAgent | undefined): string {
+  if (!agent) return "";
+  return [agent.model, agent.provider, agent.reasoning, agent.mode]
+    .map((part) => part?.trim())
+    .filter((part): part is string => Boolean(part))
+    .join(" · ");
+}
+
+const num = (value: number | null | undefined): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) ? value : undefined;
+
+export interface UsageView {
+  context?: { text: string; percent?: number; tone?: "warn" | "error" };
+  calls?: string;
+  cache?: string;
+  cost?: string;
+  compressions?: string;
+}
+
+/** 详情弹层里的用量行：`48.2K / 200K（24%）`、`37 次`、`读 1.2M · 写 88.2K`、`$1.84（估算）`。 */
+export function usageView(usage: ActivityUsage | null | undefined): UsageView | null {
+  if (!usage) return null;
+  const view: UsageView = {};
+  const used = num(usage.context_used);
+  const max = num(usage.context_max);
+  if (used !== undefined && used > 0) {
+    const raw = num(usage.context_percent) ?? (max ? (used / max) * 100 : undefined);
+    const percent = raw !== undefined ? Math.min(100, Math.max(0, Math.round(raw))) : undefined;
+    const text = `${formatTokens(used)}${max ? ` / ${formatTokens(max)}` : ""}${percent !== undefined ? `（${percent}%）` : ""}`;
+    const tone = percent === undefined ? undefined : percent >= 95 ? "error" : percent >= 80 ? "warn" : undefined;
+    view.context = { text, ...(percent !== undefined ? { percent } : {}), ...(tone ? { tone } : {}) };
+  }
+  const calls = num(usage.calls);
+  if (calls !== undefined) view.calls = `${calls} 次`;
+  const read = num(usage.cache_read);
+  const write = num(usage.cache_write);
+  if (read !== undefined || write !== undefined) {
+    view.cache = [read !== undefined ? `读 ${formatTokens(read)}` : "", write !== undefined ? `写 ${formatTokens(write)}` : ""]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  const cost = num(usage.cost_usd);
+  const status = usage.cost_status?.toLowerCase();
+  if (cost !== undefined && status !== "stale_pricing" && status !== "unknown") {
+    view.cost = `$${cost < 0.01 && cost > 0 ? cost.toFixed(4) : cost.toFixed(2)}${status === "estimated" ? "（估算）" : ""}`;
+  }
+  const compressions = num(usage.compressions);
+  if (compressions !== undefined && compressions > 0) view.compressions = `${compressions} 次`;
+  return Object.keys(view).length > 0 ? view : null;
+}
+
 function DetailsPopover({
   sessionId,
   stats,
   items,
+  usage,
+  onExport,
+  onOpenDebug,
   onClose,
 }: {
   sessionId?: string;
   stats: PanelStats;
   items: readonly HistoryItemData[];
+  usage?: ActivityUsage | null;
+  onExport?: () => void;
+  onOpenDebug?: () => void;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -190,6 +274,7 @@ function DetailsPopover({
     };
   }, [onClose]);
   const exportText = useMemo(() => historyAsText(items), [items]);
+  const view = useMemo(() => usageView(usage), [usage]);
   return (
     <div ref={ref} className={s.popover} role="dialog" aria-label="执行详情" data-motion="attach">
       <dl className={s.stats}>
@@ -210,6 +295,39 @@ function DetailsPopover({
           <dd>{stats.durationMs > 0 ? formatSpan(stats.durationMs) : "—"}</dd>
         </div>
       </dl>
+      <div className={s.usage} aria-label="用量">
+        {view ? (
+          <>
+            {view.context ? (
+              <div className={s.usageRow}>
+                <span className={s.popoverKey}>上下文</span>
+                <span className={s.usageValue} data-tone={view.context.tone}>
+                  {view.context.text}
+                </span>
+                {view.context.percent !== undefined ? (
+                  <span
+                    className={s.meter}
+                    role="meter"
+                    aria-label="上下文用量"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={view.context.percent}
+                    data-tone={view.context.tone}
+                  >
+                    <span style={{ width: `${view.context.percent}%` }} />
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+            {view.calls ? <UsageRow label="模型调用" value={view.calls} /> : null}
+            {view.cache ? <UsageRow label="缓存命中" value={view.cache} /> : null}
+            {view.cost ? <UsageRow label="花费" value={view.cost} /> : null}
+            {view.compressions ? <UsageRow label="已压缩" value={view.compressions} /> : null}
+          </>
+        ) : (
+          <UsageRow label="用量" value="还没有数据" faint />
+        )}
+      </div>
       {sessionId ? (
         <div className={s.popoverRow}>
           <span className={s.popoverKey}>会话 ID</span>
@@ -226,6 +344,49 @@ function DetailsPopover({
           复制
         </CopyButton>
       </div>
+      <div className={s.popoverActions}>
+        {onExport ? (
+          <button
+            type="button"
+            className={s.popoverAction}
+            onClick={() => {
+              onExport();
+              onClose();
+            }}
+          >
+            <Download size={16} aria-hidden="true" />
+            导出对话
+          </button>
+        ) : null}
+        <Action onAction={onOpenDebug} to="/debug">
+          {(open) =>
+            open ? (
+              <button
+                type="button"
+                className={s.popoverAction}
+                onClick={() => {
+                  open();
+                  onClose();
+                }}
+              >
+                <Bug size={16} aria-hidden="true" />
+                在调试页打开
+              </button>
+            ) : null
+          }
+        </Action>
+      </div>
+    </div>
+  );
+}
+
+function UsageRow({ label, value, faint }: { label: string; value: string; faint?: boolean }) {
+  return (
+    <div className={s.usageRow}>
+      <span className={s.popoverKey}>{label}</span>
+      <span className={s.usageValue} data-tone={faint ? "faint" : undefined}>
+        {value}
+      </span>
     </div>
   );
 }
@@ -247,6 +408,18 @@ export interface ActivityPanelProps {
    * 固定宽度、左边线和底色，铺满宿主；宿主负责宽度、展开/收起。
    */
   embedded?: boolean;
+  /** 头部第二行「模型 · 提供商 · 推理深度 · 模式」。 */
+  agent?: ActivityAgent;
+  /** 点第二行：打开 Agent 设置。不传时在路由里跳到模型设置页（/models）。 */
+  onOpenAgentSettings?: () => void;
+  /** 详情弹层里的用量：直接传 Core 的 session.usage（SessionUsageResult）。用量放这里，不进聊天流。 */
+  usage?: ActivityUsage | null;
+  /** 详情弹层里的「导出对话」。 */
+  onExport?: () => void;
+  /** 详情弹层里的「在调试页打开」。不传时在路由里跳到 /debug。 */
+  onOpenDebug?: () => void;
+  /** 最后一项是出错时，那一项上的「重试」。 */
+  onRetry?: (eventId: string) => void;
   className?: string;
 }
 
@@ -259,6 +432,12 @@ export function ActivityPanel({
   sessionId,
   onJumpToMessage,
   embedded = false,
+  agent,
+  onOpenAgentSettings,
+  usage,
+  onExport,
+  onOpenDebug,
+  onRetry,
   className,
 }: ActivityPanelProps) {
   const memory = sessionId ? MEMORY.get(sessionId) : undefined;
@@ -288,6 +467,18 @@ export function ActivityPanel({
       ),
     [items],
   );
+
+  // 「重试」只给时间线最后一项（分隔不算）是出错、且回复没在进行的时候。
+  const retryId = useMemo(() => {
+    if (!onRetry || running) return null;
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const item = items[i];
+      if (item.type === "divider") continue;
+      return item.type === "state" && item.event.state === "error" ? item.id : null;
+    }
+    return null;
+  }, [items, onRetry, running]);
+  const agentText = agentLine(agent);
 
   const start = Math.max(0, visible.length - windowSize);
   const shown = useMemo(() => (start > 0 ? visible.slice(start) : visible), [visible, start]);
@@ -438,6 +629,24 @@ export function ActivityPanel({
             </button>
           ) : null}
         </div>
+        {agentText ? (
+          <Action onAction={onOpenAgentSettings} to="/models">
+            {(open) =>
+              open ? (
+                <button type="button" className={s.agent} onClick={open} title={`${agentText}（打开 Agent 设置）`}>
+                  <Bot className={s.agentIcon} size={16} aria-hidden="true" />
+                  <span className={s.agentText}>{agentText}</span>
+                  <ChevronDown className={s.agentChevron} size={16} aria-hidden="true" />
+                </button>
+              ) : (
+                <div className={s.agent} title={agentText}>
+                  <Bot className={s.agentIcon} size={16} aria-hidden="true" />
+                  <span className={s.agentText}>{agentText}</span>
+                </div>
+              )
+            }
+          </Action>
+        ) : null}
         <div className={s.filters} role="toolbar" aria-label="筛选执行历史">
           {FILTERS.map((option) => (
             <button
@@ -452,7 +661,17 @@ export function ActivityPanel({
             </button>
           ))}
         </div>
-        {detailsOpen ? <DetailsPopover sessionId={sessionId} stats={stats} items={items} onClose={closeDetails} /> : null}
+        {detailsOpen ? (
+          <DetailsPopover
+            sessionId={sessionId}
+            stats={stats}
+            items={items}
+            usage={usage}
+            onExport={onExport}
+            onOpenDebug={onOpenDebug}
+            onClose={closeDetails}
+          />
+        ) : null}
       </header>
 
       <div className={s.scroll} ref={scrollRef} onScroll={onScroll}>
@@ -478,6 +697,7 @@ export function ActivityPanel({
                 turnSummary={item.type === "state" ? summaries.get(item.event.id) : undefined}
                 entering={!baseline.has(item.id)}
                 focused={focusedItem === item.id}
+                onRetry={item.id === retryId ? onRetry : undefined}
               />
             ))}
             {running && filter === "all" ? (

@@ -109,6 +109,28 @@ describe("groupHistory", () => {
   });
 });
 
+describe("time dividers", () => {
+  it("adds a divider when the day changes even if the gap is short", () => {
+    const late = new Date(2026, 11, 4, 23, 55).getTime();
+    const early = new Date(2026, 11, 5, 0, 2).getTime();
+    const items = groupHistory([
+      { kind: "user", id: "a", at: late, text: "睡前再跑一次" },
+      { kind: "user", id: "b", at: early, text: "跑完了吗" },
+    ]);
+    expect(items.map((item) => item.type)).toEqual(["received", "divider", "received"]);
+    expect(items[1]).toMatchObject({ type: "divider", label: formatClock(early) });
+  });
+
+  it("does not add one within the same day under the gap", () => {
+    const a = new Date(2026, 11, 4, 13, 0).getTime();
+    const items = groupHistory([
+      { kind: "user", id: "a", at: a, text: "1" },
+      { kind: "user", id: "b", at: a + 5 * 60_000, text: "2" },
+    ]);
+    expect(items.some((item) => item.type === "divider")).toBe(false);
+  });
+});
+
 describe("filterHistory", () => {
   const items = groupHistory(codingSession);
 

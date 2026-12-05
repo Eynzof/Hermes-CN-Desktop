@@ -37,15 +37,25 @@ function Copy({ text }: { text: string }) {
   );
 }
 
-/** 等宽文本块：超过 PREVIEW_LINES 行时先收起。 */
-function TextBlock({ text, tone, label }: { text: string; tone?: "failed" | "command"; label?: string }) {
+/** 等宽文本块：超过 PREVIEW_LINES 行时先收起。copyText：剪短显示时复制完整原文。 */
+export function TextBlock({
+  text,
+  tone,
+  label,
+  copyText,
+}: {
+  text: string;
+  tone?: "failed" | "command";
+  label?: string;
+  copyText?: string;
+}) {
   const [open, setOpen] = useState(false);
   const { shown, hidden } = useMemo(() => previewLines(text, PREVIEW_LINES), [text]);
   return (
     <div className={s.block} data-tone={tone}>
       <div className={s.blockBar}>
         {label ? <span className={s.blockLabel}>{label}</span> : <span />}
-        <Copy text={text} />
+        <Copy text={copyText ?? text} />
       </div>
       <pre className={s.pre}>{open ? text : shown}</pre>
       {hidden > 0 ? <MoreToggle hidden={hidden} open={open} onToggle={() => setOpen((v) => !v)} /> : null}
@@ -58,23 +68,41 @@ function fence(text: string): string {
   return "`".repeat(longest + 1);
 }
 
-/** 带语言的代码交给聊天同款 Markdown 渲染（同一套高亮）；超长时先只渲染前几行。 */
-function CodePart({ text, lang, startLine }: { text: string; lang?: string; startLine?: number }) {
+/**
+ * 带语言的代码交给聊天同款 Markdown 渲染（同一套高亮），外框、语言标签、复制按钮用本面板的；
+ * 超长时先只渲染前几行。full：剪短显示的 JSON 复制时给完整原文。
+ */
+function CodePart({ text, lang, startLine, full }: { text: string; lang?: string; startLine?: number; full?: string }) {
   const [open, setOpen] = useState(false);
   const { shown, hidden } = useMemo(() => previewLines(text, PREVIEW_LINES), [text]);
   if (!lang || lang === "sh") {
-    return <TextBlock text={text} tone={lang === "sh" ? "command" : undefined} label={lang === "sh" ? "命令" : undefined} />;
+    return (
+      <TextBlock
+        text={text}
+        copyText={full}
+        tone={lang === "sh" ? "command" : undefined}
+        label={lang === "sh" ? "命令" : undefined}
+      />
+    );
   }
   const body = open ? text : shown;
   const marker = fence(body);
+  const label = startLine !== undefined && startLine > 1 ? `${lang} · 从第 ${startLine} 行起` : lang;
   return (
-    <div className={s.highlighted}>
-      {startLine !== undefined && startLine > 1 ? <div className={s.caption}>从第 {startLine} 行起</div> : null}
-      <MarkdownText text={`${marker}${lang}\n${body}\n${marker}`} />
+    <div className={s.block} data-kind="code">
+      <div className={s.blockBar}>
+        <span className={s.blockLabel}>{label}</span>
+        <Copy text={full ?? text} />
+      </div>
+      <div className={s.highlighted}>
+        <MarkdownText text={`${marker}${lang}\n${body}\n${marker}`} />
+      </div>
       {hidden > 0 ? <MoreToggle hidden={hidden} open={open} onToggle={() => setOpen((v) => !v)} /> : null}
     </div>
   );
 }
+
+const CHECK_MARK = { done: "[x]", active: "[-]", pending: "[ ]", cancelled: "[~]" } as const;
 
 function DiffPart({ rows }: { rows: DiffRow[] }) {
   const [open, setOpen] = useState(false);
@@ -110,12 +138,13 @@ const CHECK_ICON = { done: Check, active: CircleDot, pending: Circle, cancelled:
 function PartView({ part }: { part: ToolPart }): ReactNode {
   switch (part.kind) {
     case "code":
-      return <CodePart text={part.text} lang={part.lang} startLine={part.startLine} />;
+      return <CodePart text={part.text} lang={part.lang} startLine={part.startLine} full={part.full} />;
     case "path":
       return (
         <div className={s.path}>
           <span className={s.pathText}>{part.path}</span>
-          {part.extra ? <span className={s.pathExtra}> · {part.extra}</span> : null}
+          {part.extra ? <span className={s.pathExtra}>· {part.extra}</span> : null}
+          <Copy text={part.path} />
         </div>
       );
     case "diff":
@@ -131,20 +160,30 @@ function PartView({ part }: { part: ToolPart }): ReactNode {
           ))}
         </div>
       );
-    case "checklist":
+    case "checklist": {
+      const done = part.items.filter((item) => item.status === "done").length;
       return (
-        <ul className={s.checklist}>
-          {part.items.map((item, i) => {
-            const Icon = CHECK_ICON[item.status];
-            return (
-              <li key={i} className={s.checkItem} data-status={item.status}>
-                <Icon className={s.checkIcon} size={16} aria-hidden="true" />
-                <span>{item.text}</span>
-              </li>
-            );
-          })}
-        </ul>
+        <div className={s.block} data-kind="checklist">
+          <div className={s.blockBar}>
+            <span className={s.blockLabel}>
+              清单 {done}/{part.items.length}
+            </span>
+            <Copy text={part.items.map((item) => `- ${CHECK_MARK[item.status]} ${item.text}`).join("\n")} />
+          </div>
+          <ul className={s.checklist}>
+            {part.items.map((item, i) => {
+              const Icon = CHECK_ICON[item.status];
+              return (
+                <li key={i} className={s.checkItem} data-status={item.status}>
+                  <Icon className={s.checkIcon} size={16} aria-hidden="true" />
+                  <span>{item.text}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       );
+    }
     case "fields":
       return (
         <dl className={s.fields}>
@@ -158,7 +197,7 @@ function PartView({ part }: { part: ToolPart }): ReactNode {
               <div key={row.key} className={s.fieldLong}>
                 <dt className={s.fieldKey}>{row.key}</dt>
                 <dd className={s.fieldBlock}>
-                  <TextBlock text={row.value} label={row.form === "json" ? "JSON" : undefined} />
+                  <TextBlock text={row.value} copyText={row.full} label={row.form === "json" ? "JSON" : undefined} />
                 </dd>
               </div>
             ),

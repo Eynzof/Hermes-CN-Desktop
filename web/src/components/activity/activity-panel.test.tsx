@@ -3,7 +3,9 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { codingSession, failedTurn, largeHistory, liveTurn } from "@/lib/activity/__fixtures__/sessions";
-import { ActivityPanel, historyAsText, resetActivityPanelMemory } from "./activity-panel";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import type { ActivityEvent } from "@/lib/activity";
+import { ActivityPanel, agentLine, historyAsText, resetActivityPanelMemory, usageView } from "./activity-panel";
 import { plainPreview } from "./history-item";
 import { groupHistory } from "@/lib/activity";
 
@@ -206,5 +208,151 @@ describe("plainPreview", () => {
     expect(plainPreview("_斜体_ 和 ~~旧方案~~，snake_case_name 不动，`*args*` 保留")).toBe(
       "斜体 和 旧方案，snake_case_name 不动，*args* 保留",
     );
+  });
+});
+
+const USAGE = {
+  context_used: 48213,
+  context_max: 200000,
+  context_percent: 24,
+  calls: 37,
+  cache_read: 1203400,
+  cache_write: 88210,
+  cost_usd: 1.84,
+  cost_status: "estimated",
+};
+
+describe("header (§2.1)", () => {
+  it("shows the agent line and opens agent settings", () => {
+    const calls: string[] = [];
+    render(
+      <ActivityPanel
+        events={codingSession}
+        agent={{ model: "GLM-5.4", provider: "智谱", reasoning: "推理 中", mode: "" }}
+        onOpenAgentSettings={() => calls.push("settings")}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /GLM-5.4 · 智谱 · 推理 中/ }));
+    expect(calls).toEqual(["settings"]);
+  });
+
+  it("falls back to the models page inside the router, and hides the row without agent info", () => {
+    render(
+      <MemoryRouter initialEntries={["/chat"]}>
+        <Routes>
+          <Route path="/chat" element={<ActivityPanel events={codingSession} agent={{ model: "GLM-5.4" }} />} />
+          <Route path="/models" element={<p>模型设置页</p>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /GLM-5.4/ }));
+    expect(screen.getByText("模型设置页")).toBeTruthy();
+    cleanup();
+    render(<ActivityPanel events={codingSession} />);
+    expect(screen.queryByText(/GLM/)).toBeNull();
+  });
+
+  it("puts usage, export and the debug page in the details popover", () => {
+    const calls: string[] = [];
+    render(
+      <ActivityPanel
+        events={codingSession}
+        sessionId="s-usage"
+        usage={USAGE}
+        onExport={() => calls.push("export")}
+        onOpenDebug={() => calls.push("debug")}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /详情/ }));
+    const dialog = screen.getByRole("dialog", { name: "执行详情" });
+    expect(within(dialog).getByText("48.2K / 200K（24%）")).toBeTruthy();
+    expect(within(dialog).getByRole("meter").getAttribute("aria-valuenow")).toBe("24");
+    expect(within(dialog).getByText("37 次")).toBeTruthy();
+    expect(within(dialog).getByText("读 1.2M · 写 88.2K")).toBeTruthy();
+    expect(within(dialog).getByText("$1.84（估算）")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "导出对话" }));
+    expect(calls).toEqual(["export"]);
+    fireEvent.click(screen.getByRole("button", { name: /详情/ }));
+    fireEvent.click(screen.getByRole("button", { name: "在调试页打开" }));
+    expect(calls).toEqual(["export", "debug"]);
+  });
+
+  it("says when there is no usage yet and offers no debug link outside the router", () => {
+    render(<ActivityPanel events={codingSession} />);
+    fireEvent.click(screen.getByRole("button", { name: /详情/ }));
+    expect(screen.getByText("还没有数据")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "在调试页打开" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "导出对话" })).toBeNull();
+  });
+
+  it("formats the agent line and usage", () => {
+    expect(agentLine({ model: " GLM-5.4 ", provider: null, reasoning: "推理 高", mode: "计划" })).toBe("GLM-5.4 · 推理 高 · 计划");
+    expect(agentLine(undefined)).toBe("");
+    expect(usageView({ context_used: 190000, context_max: 200000 })?.context).toEqual({
+      text: "190K / 200K（95%）",
+      percent: 95,
+      tone: "error",
+    });
+    expect(usageView({ cost_usd: 0.5, cost_status: "stale_pricing" })).toBeNull();
+    expect(usageView(null)).toBeNull();
+  });
+});
+
+describe("state lines (§2.4)", () => {
+  const rateLimited: ActivityEvent[] = [
+    { kind: "user", id: "u", at: 1, text: "再部署一次" },
+    {
+      kind: "state",
+      id: "err",
+      at: 2,
+      state: "error",
+      detail: "Error code: 429 - {'error': {'message': 'Rate limit reached'}}",
+    },
+  ];
+
+  it("explains the error, folds the raw text and offers retry on the last item", () => {
+    const retried: string[] = [];
+    render(<ActivityPanel events={rateLimited} onRetry={(id) => retried.push(id)} />);
+    expect(screen.getByText("· 模型服务限流（429）", { exact: false })).toBeTruthy();
+    expect(screen.queryByText(/Rate limit reached/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /原文/ }));
+    expect(screen.getByText(/Rate limit reached/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(retried).toEqual(["err"]);
+  });
+
+  it("hides retry while running or when the error is not the last item", () => {
+    const { rerender } = render(<ActivityPanel events={rateLimited} running onRetry={() => undefined} />);
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    rerender(
+      <ActivityPanel
+        events={[...rateLimited, { kind: "user", id: "u2", at: 3, text: "算了" }]}
+        onRetry={() => undefined}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+  });
+
+  it("keeps a short Chinese error as its own reason", () => {
+    render(<ActivityPanel events={failedTurn} onRetry={() => undefined} />);
+    expect(screen.getByText("· 部署命令失败：缺少部署凭据", { exact: false })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /原文/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
+  });
+
+  it("puts the expand toggle of a long message on its title row", () => {
+    const long = Array.from({ length: 9 }, (_, i) => `第 ${i + 1} 行`).join("\n");
+    render(
+      <ActivityPanel
+        events={[
+          { kind: "user", id: "u", at: 1, text: "写个长回复" },
+          { kind: "assistant_text", id: "a", at: 2, text: long, final: true },
+        ]}
+      />,
+    );
+    const toggle = screen.getByRole("button", { name: /展开 · 还有 5 行/ });
+    expect(toggle.parentElement?.textContent).toContain("发送到对话");
+    fireEvent.click(toggle);
+    expect(screen.getByText(/第 9 行/)).toBeTruthy();
   });
 });

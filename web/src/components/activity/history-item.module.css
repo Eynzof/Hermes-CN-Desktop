@@ -90,6 +90,10 @@
   color: var(--color-muted);
 }
 
+.item[data-tone="error"] .detail {
+  color: inherit;
+}
+
 .jump {
   display: inline-flex;
   align-items: center;
@@ -176,8 +180,12 @@
   white-space: nowrap;
 }
 
+/* 「展开 · 还有 N 行 ▾」「原文 ▾」：标题行右边的小按钮。 */
 .more {
-  align-self: flex-start;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0;
   padding: 0;
   border: 0;
   background: transparent;
@@ -185,11 +193,42 @@
   font: inherit;
   font-size: var(--type-caption-size);
   line-height: var(--type-caption-line);
+  white-space: nowrap;
   cursor: pointer;
 }
 
-.card .more,
-.quote .more {
+.moreChevron {
+  color: var(--color-faint);
+  transition: transform var(--motion-control, 140ms) ease-out;
+}
+
+.more[aria-expanded="true"] .moreChevron {
+  transform: rotate(180deg);
+}
+
+.retry {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-line);
+  cursor: pointer;
+  transition: background-color var(--motion-control, 140ms) ease-out;
+}
+
+.retry:hover {
+  background: var(--color-hover);
+}
+
+.raw {
   margin-top: 4px;
 }
 

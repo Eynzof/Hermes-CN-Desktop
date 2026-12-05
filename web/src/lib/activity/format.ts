@@ -28,3 +28,18 @@ export function formatClock(at: number): string {
   const d = new Date(at);
   return `${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
+
+function compact(n: number, unit: number, suffix: string): string {
+  const v = n / unit;
+  const text = v >= 100 ? Math.round(v).toString() : v.toFixed(1).replace(/\.0$/, "");
+  return `${text}${suffix}`;
+}
+
+/** token 数：`512`、`48.2K`、`200K`、`1.2M`。 */
+export function formatTokens(n: number): string {
+  if (!Number.isFinite(n)) return "—";
+  const abs = Math.abs(n);
+  if (abs < 1000) return Math.round(n).toString();
+  if (abs < 1_000_000) return compact(n, 1000, "K");
+  return compact(n, 1_000_000, "M");
+}
