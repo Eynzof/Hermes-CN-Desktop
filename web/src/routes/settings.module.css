@@ -771,6 +771,7 @@
 }
 .toggle[data-on="true"] .toggleThumb {
   left: 16px;
+  background: var(--color-canvas);
 }
 
 /* Settings rows */
@@ -878,14 +879,14 @@
   gap: 16px;
   align-items: center;
   margin-bottom: 16px;
-  padding: 20px;
+  padding: 24px;
   border: 1px solid transparent;
   border-radius: var(--radius-card);
   background: var(--color-card);
 }
 
 .aboutHero[data-ok="true"] {
-  border-color: color-mix(in srgb, var(--color-green) 34%, var(--color-line));
+  border-color: transparent;
 }
 
 .aboutHeroMark {

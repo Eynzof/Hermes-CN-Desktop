@@ -108,3 +108,21 @@
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* 旧主题对比度：状态色叠在同色浅底上不到 4.5:1，文字往正文色里混一些。 */
+:global(:is([data-theme="light"], [data-theme="dark"], [data-theme="dracula"], [data-theme="catppuccin-mocha"])) .alert[data-tone="danger"],
+:global(:is([data-theme="light"], [data-theme="dark"], [data-theme="dracula"], [data-theme="catppuccin-mocha"])) .alert[data-tone="error"],
+:global(:is([data-theme="light"], [data-theme="dark"], [data-theme="dracula"], [data-theme="catppuccin-mocha"])) .alert[data-tone="err"] {
+  --h-alert-fg: color-mix(in srgb, var(--color-red) 50%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .alert[data-tone="success"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .alert[data-tone="ok"] {
+  --h-alert-fg: color-mix(in srgb, var(--color-green) 50%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .alert[data-tone="info"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .alert[data-tone="warning"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .alert[data-tone="warn"] {
+  --h-alert-fg: color-mix(in srgb, var(--color-warn) 55%, var(--color-text));
+}

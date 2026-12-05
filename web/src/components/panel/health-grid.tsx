@@ -356,7 +356,7 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
             : "正在连接",
         detail: dashboardReachable
           ? "对话直接经由内核传输，消息网关停止不影响使用。"
-          : "如果一直显示“正在连接”，请确认内核已启动，或在底部状态栏重启网关。",
+          : "如果一直显示“正在连接”，请确认内核已启动，或点开图标栏左下角的网关状态点重启网关。",
         mono: true,
         title: `dashboardReachable=${dashboardReachable}; gateway_state=${gatewayState}. /api/ws 在 dashboard 进程内 dispatch，gateway_state=stopped 是预期值。`,
       },

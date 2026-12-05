@@ -771,6 +771,7 @@
 }
 .toggle[data-on="true"]::after {
   left: 16px;
+  background: var(--color-on-primary);
 }
 
 /* === 「我的 Skills」空状态 === */

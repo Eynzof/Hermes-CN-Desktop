@@ -269,3 +269,19 @@
   font-size: var(--type-meta-size);
   color: var(--color-red);
 }
+
+/* 旧主题对比度：语义色直接当文字色时，在卡片上不到 4.5:1，往正文色里混一些。 */
+:global([data-theme="light"]) .chipRemove:hover,
+:global([data-theme="light"]) .formError {
+  color: color-mix(in srgb, var(--color-red) 65%, var(--color-text));
+}
+
+:global([data-theme="dark"]) .chipRemove:hover,
+:global([data-theme="dark"]) .formError {
+  color: color-mix(in srgb, var(--color-red) 80%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .chipRemove:hover,
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .formError {
+  color: color-mix(in srgb, var(--color-red) 50%, var(--color-text));
+}

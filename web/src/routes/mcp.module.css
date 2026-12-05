@@ -17,23 +17,20 @@
   line-height: 1.5;
   margin-bottom: 16px;
   max-width: 720px;
-  border: 1px solid var(--color-line);
+  border: 0;
   background: var(--color-card);
   color: var(--color-text-2);
 }
 
 .notice[data-tone="ok"] {
-  border-color: color-mix(in srgb, var(--color-green) 40%, transparent);
   background: var(--color-green-bg);
 }
 
 .notice[data-tone="warn"] {
-  border-color: color-mix(in srgb, var(--color-warn) 40%, transparent);
   background: var(--color-warn-bg);
 }
 
 .notice[data-tone="err"] {
-  border-color: color-mix(in srgb, var(--color-red) 40%, transparent);
   background: var(--color-red-bg);
 }
 
@@ -46,15 +43,15 @@
   flex-shrink: 0;
   font-size: var(--type-caption-size);
   padding: 4px 12px;
-  border-radius: var(--radius-field);
-  border: 1px solid var(--color-line);
-  background: transparent;
+  border-radius: var(--radius-pill);
+  border: 0;
+  background: color-mix(in srgb, var(--color-text) 6%, transparent);
   color: var(--color-text-2);
   cursor: pointer;
 }
 
 .noticeDismiss:hover {
-  background: var(--color-card);
+  background: color-mix(in srgb, var(--color-text) 10%, transparent);
 }
 
 /* 分区标题 */
@@ -79,9 +76,9 @@
 .sectionCount {
   font-size: var(--type-caption-size);
   padding: 4px 8px;
-  border-radius: var(--radius-sm);
-  background: var(--color-card);
-  color: var(--color-muted);
+  border-radius: var(--radius-pill);
+  background: var(--color-chip);
+  color: var(--color-text-2);
 }
 
 .sectionDesc {
@@ -94,8 +91,11 @@
 .list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0;
   margin-bottom: 8px;
+  border-radius: var(--radius-card);
+  background: var(--color-card);
+  overflow: hidden;
 }
 
 .emptyState {
@@ -103,16 +103,17 @@
   text-align: center;
   color: var(--color-muted);
   font-size: var(--type-meta-size);
-  border: 1px dashed var(--color-line);
+  border: 0;
   border-radius: var(--radius-card);
   line-height: 1.7;
+  background: var(--color-card);
 }
 
 .errorState {
   padding: 16px 20px;
-  border: 1px solid color-mix(in srgb, var(--color-red) 35%, transparent);
+  border: 0;
   border-radius: var(--radius-card);
-  background: color-mix(in srgb, var(--color-red) 6%, transparent);
+  background: var(--color-red-bg);
   color: var(--color-text);
   font-size: var(--type-meta-size);
   line-height: 1.7;
@@ -127,4 +128,28 @@
 .errorState p {
   margin: 0;
   color: var(--color-text-2);
+}
+
+/* 同一分区的服务合成一张圆角卡片：行之间只留一条细分隔线。 */
+.list > div {
+  padding: 16px 24px;
+  border-radius: 0;
+  background: transparent;
+}
+
+.list > div + div {
+  border-top: 1px solid var(--color-line-soft);
+}
+
+/* 旧主题对比度：语义色直接当文字色时，在卡片上不到 4.5:1，往正文色里混一些。 */
+:global([data-theme="light"]) .errorState strong {
+  color: color-mix(in srgb, var(--color-red) 65%, var(--color-text));
+}
+
+:global([data-theme="dark"]) .errorState strong {
+  color: color-mix(in srgb, var(--color-red) 80%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .errorState strong {
+  color: color-mix(in srgb, var(--color-red) 50%, var(--color-text));
 }

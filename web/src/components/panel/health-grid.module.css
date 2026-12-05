@@ -20,15 +20,15 @@
 }
 
 .hero[data-tone="ok"] {
-  border-color: var(--color-line);
+  border-color: transparent;
 }
 
 .hero[data-tone="warn"] {
-  border-inline-start: 1px solid var(--color-warn);
+  border-color: transparent;
 }
 
 .hero[data-tone="err"] {
-  border-inline-start: 1px solid var(--color-red);
+  border-color: transparent;
 }
 
 .heroMark {
@@ -38,7 +38,7 @@
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-field);
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   background: var(--color-canvas);
   color: var(--color-text-2);
 }
@@ -46,19 +46,16 @@
 .heroMark[data-tone="ok"] {
   color: var(--color-green);
   background: var(--color-green-bg);
-  border-color: color-mix(in srgb, var(--color-green) 40%, transparent);
 }
 
 .heroMark[data-tone="warn"] {
   color: var(--color-warn);
   background: var(--color-warn-bg);
-  border-color: color-mix(in srgb, var(--color-warn) 40%, transparent);
 }
 
 .heroMark[data-tone="err"] {
   color: var(--color-red);
   background: var(--color-red-bg);
-  border-color: color-mix(in srgb, var(--color-red) 40%, transparent);
 }
 
 .heroBody {
@@ -107,22 +104,22 @@
 
 .metric {
   min-width: 0;
-  padding: 16px 16px;
+  padding: 16px 24px;
   border: 1px solid transparent;
   border-radius: var(--radius-card);
   background: var(--color-card);
 }
 
 .metric[data-tone="ok"] {
-  border-color: var(--color-line);
+  border-color: transparent;
 }
 
 .metric[data-tone="warn"] {
-  border-inline-start: 1px solid var(--color-warn);
+  border-color: transparent;
 }
 
 .metric[data-tone="err"] {
-  border-inline-start: 1px solid var(--color-red);
+  border-color: transparent;
 }
 
 .metricLabel {
@@ -163,18 +160,18 @@
 
 .group {
   min-width: 0;
-  padding: 16px;
+  padding: 24px;
   border: 1px solid transparent;
   border-radius: var(--radius-card);
   background: var(--color-card);
 }
 
 .group[data-tone="warn"] {
-  border-inline-start: 1px solid var(--color-warn);
+  border-color: transparent;
 }
 
 .group[data-tone="err"] {
-  border-inline-start: 1px solid var(--color-red);
+  border-color: transparent;
 }
 
 .groupHead {
@@ -192,7 +189,7 @@
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-field);
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   background: var(--color-card);
   color: var(--color-text-2);
 }
@@ -200,19 +197,16 @@
 .groupIcon[data-tone="ok"] {
   color: var(--color-green);
   background: var(--color-green-bg);
-  border-color: color-mix(in srgb, var(--color-green) 40%, transparent);
 }
 
 .groupIcon[data-tone="warn"] {
   color: var(--color-warn);
   background: var(--color-warn-bg);
-  border-color: color-mix(in srgb, var(--color-warn) 40%, transparent);
 }
 
 .groupIcon[data-tone="err"] {
   color: var(--color-red);
   background: var(--color-red-bg);
-  border-color: color-mix(in srgb, var(--color-red) 40%, transparent);
 }
 
 .groupHead h3 {
@@ -238,7 +232,7 @@
   box-sizing: border-box;
   height: var(--h-badge-height-md);
   padding: 0 8px;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: var(--color-card);
   color: var(--color-muted);
@@ -251,21 +245,18 @@
 .itemTone[data-tone="ok"] {
   color: var(--color-green);
   background: var(--color-green-bg);
-  border-color: color-mix(in srgb, var(--color-green) 40%, transparent);
 }
 
 .groupStatus[data-tone="warn"],
 .itemTone[data-tone="warn"] {
   color: var(--color-warn);
   background: var(--color-warn-bg);
-  border-color: color-mix(in srgb, var(--color-warn) 40%, transparent);
 }
 
 .groupStatus[data-tone="err"],
 .itemTone[data-tone="err"] {
   color: var(--color-red);
   background: var(--color-red-bg);
-  border-color: color-mix(in srgb, var(--color-red) 40%, transparent);
 }
 
 .itemGrid {
@@ -281,9 +272,9 @@
   flex-direction: column;
   gap: 8px;
   padding: 12px 16px;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-option);
-  background: color-mix(in srgb, var(--color-canvas) 96%, transparent);
+  background: var(--color-canvas);
   color: inherit;
   font: inherit;
   text-align: left;
@@ -291,11 +282,11 @@
 }
 
 .item[data-tone="warn"] {
-  border-inline-start: 1px solid var(--color-warn);
+  border-color: transparent;
 }
 
 .item[data-tone="err"] {
-  border-inline-start: 1px solid var(--color-red);
+  border-color: transparent;
 }
 
 .item[data-action="true"] {
@@ -304,8 +295,8 @@
 }
 
 .item[data-action="true"]:hover {
-  background: var(--color-card);
-  border-color: color-mix(in srgb, var(--color-primary) 35%, var(--color-line));
+  background: var(--color-canvas);
+  border-color: var(--color-line);
   transform: translateY(-4px);
 }
 
@@ -387,7 +378,7 @@
 }
 
 .asideCard {
-  padding: 16px;
+  padding: 24px;
   border: 1px solid transparent;
   border-radius: var(--radius-card);
   background: var(--color-card);
@@ -405,8 +396,11 @@
 .fixList {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0;
   margin-top: 12px;
+  border-radius: var(--radius-field);
+  background: var(--color-canvas);
+  overflow: hidden;
 }
 
 .fixItem {
@@ -416,9 +410,9 @@
   gap: 8px;
   width: 100%;
   padding: 12px;
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-option);
-  background: var(--color-card);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   color: inherit;
   font: inherit;
   text-align: left;
@@ -430,16 +424,15 @@
 }
 
 .fixItem[data-tone="warn"] {
-  border-inline-start: 1px solid var(--color-warn);
+  border-color: transparent;
 }
 
 .fixItem[data-tone="err"] {
-  border-inline-start: 1px solid var(--color-red);
+  border-color: transparent;
 }
 
 .fixItem:not(:disabled):hover {
-  border-color: color-mix(in srgb, var(--color-primary) 35%, var(--color-line));
-  background: var(--color-canvas);
+  background: var(--color-hover);
 }
 
 .fixIcon {
@@ -632,4 +625,50 @@
   .compactMain {
     width: 100%;
   }
+}
+
+/* 建议处理顺序：相邻条目合成一块，只用细线分隔。 */
+.fixItem + .fixItem {
+  border-top: 1px solid var(--color-line-soft);
+}
+
+/* 旧主题对比度：语义色直接当文字色时，在卡片上不到 4.5:1，往正文色里混一些。 */
+:global([data-theme="light"]) .heroMark[data-tone="err"],
+:global([data-theme="light"]) .groupIcon[data-tone="err"],
+:global([data-theme="light"]) .groupStatus[data-tone="err"],
+:global([data-theme="light"]) .itemTone[data-tone="err"],
+:global([data-theme="light"]) .fixItem[data-tone="err"] .fixIcon {
+  color: color-mix(in srgb, var(--color-red) 65%, var(--color-text));
+}
+
+:global([data-theme="dark"]) .heroMark[data-tone="err"],
+:global([data-theme="dark"]) .groupIcon[data-tone="err"],
+:global([data-theme="dark"]) .groupStatus[data-tone="err"],
+:global([data-theme="dark"]) .itemTone[data-tone="err"],
+:global([data-theme="dark"]) .fixItem[data-tone="err"] .fixIcon {
+  color: color-mix(in srgb, var(--color-red) 80%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .heroMark[data-tone="err"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .groupIcon[data-tone="err"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .groupStatus[data-tone="err"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .itemTone[data-tone="err"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .fixItem[data-tone="err"] .fixIcon {
+  color: color-mix(in srgb, var(--color-red) 50%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .heroMark[data-tone="ok"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .groupIcon[data-tone="ok"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .groupStatus[data-tone="ok"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .itemTone[data-tone="ok"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .emptyState svg {
+  color: color-mix(in srgb, var(--color-green) 55%, var(--color-text));
+}
+
+:global([data-theme="dracula"]) .heroMark[data-tone="warn"],
+:global([data-theme="dracula"]) .groupIcon[data-tone="warn"],
+:global([data-theme="dracula"]) .groupStatus[data-tone="warn"],
+:global([data-theme="dracula"]) .itemTone[data-tone="warn"],
+:global([data-theme="dracula"]) .fixItem[data-tone="warn"] .fixIcon {
+  color: color-mix(in srgb, var(--color-warn) 60%, var(--color-text));
 }

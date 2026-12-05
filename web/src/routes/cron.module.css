@@ -160,7 +160,7 @@
 }
 
 .jobRow:hover {
-  background: var(--color-card);
+  background: var(--color-hover);
 }
 
 .jobRow[data-selected="true"] {
@@ -206,7 +206,7 @@
 .feedback {
   margin-bottom: 12px;
   padding: 12px 12px;
-  border: 1px solid var(--color-line);
+  border: 0;
   border-radius: var(--radius-field);
   font-size: var(--type-meta-size);
   line-height: 1.55;
@@ -216,20 +216,17 @@
 
 .feedback[data-tone="ok"] {
   color: var(--color-green);
-  border-color: color-mix(in srgb, var(--color-green) 34%, transparent);
   background: var(--color-green-bg);
 }
 
 .feedback[data-tone="info"] {
   color: var(--color-primary);
-  border-color: color-mix(in srgb, var(--color-primary) 34%, transparent);
   background: var(--color-selected);
 }
 
 .feedback[data-tone="error"] {
   color: var(--color-red);
-  border-color: color-mix(in srgb, var(--color-red) 34%, transparent);
-  background: color-mix(in srgb, var(--color-red) 10%, var(--color-sidebar));
+  background: var(--color-red-bg);
 }
 
 .card {
@@ -326,7 +323,7 @@
 
 .statusBadge[data-tone="err"] {
   color: var(--color-red);
-  background: color-mix(in srgb, var(--color-red) 10%, var(--color-sidebar));
+  background: var(--color-red-bg);
 }
 
 .statusBadge[data-tone="live"] {
@@ -353,7 +350,7 @@
 }
 
 .infoTile[data-tone="err"] {
-  border-color: color-mix(in srgb, var(--color-red) 28%, var(--color-line));
+  background: var(--color-red-bg);
 }
 
 .infoIcon {
@@ -403,11 +400,11 @@
 .lastError,
 .truncated,
 .errorState {
-  border: 1px solid color-mix(in srgb, var(--color-red) 30%, var(--color-line));
+  border: 0;
   border-radius: var(--radius-field);
   padding: 12px 12px;
   color: var(--color-red);
-  background: color-mix(in srgb, var(--color-red) 8%, var(--color-sidebar));
+  background: var(--color-red-bg);
   font-size: var(--type-meta-size);
   line-height: 1.55;
 }
@@ -491,9 +488,9 @@
   align-items: center;
   justify-content: center;
   gap: 12px;
-  border: 1px dashed var(--color-line);
+  border: 0;
   border-radius: var(--radius-card);
-  background: var(--color-sidebar);
+  background: var(--color-card);
   text-align: center;
 }
 
@@ -558,7 +555,7 @@
 }
 
 .runRow:hover {
-  background: var(--color-card);
+  background: var(--color-hover);
 }
 
 .runRow[data-selected="true"] {
@@ -605,7 +602,6 @@
 .truncated {
   margin: 12px;
   color: var(--color-warn);
-  border-color: color-mix(in srgb, var(--color-warn) 34%, var(--color-line));
   background: var(--color-warn-bg);
 }
 
@@ -648,4 +644,69 @@
   .detailActions {
     justify-content: flex-start;
   }
+}
+
+/* 筛选下拉做成胶囊，和其他页的筛选控件一致。 */
+.filters select {
+  height: 32px;
+  border-color: var(--color-line-soft);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-chip);
+  color: var(--color-text-2);
+}
+
+.filters select:hover {
+  color: var(--color-text);
+}
+
+/* 旧主题对比度：经典浅色/深色的主色是亮橙，白字只有约 2.6:1，改用深色字。 */
+:global([data-theme="light"]) .headerPrimary,
+:global([data-theme="light"]) .primaryButton {
+  color: var(--color-text);
+}
+
+:global([data-theme="dark"]) .headerPrimary,
+:global([data-theme="dark"]) .primaryButton {
+  color: var(--color-canvas);
+}
+
+/* 旧主题对比度：语义色直接当文字色时，在卡片上不到 4.5:1，往正文色里混一些。 */
+:global([data-theme="light"]) .dangerButton,
+:global([data-theme="light"]) .feedback[data-tone="error"],
+:global([data-theme="light"]) .statusBadge[data-tone="err"],
+:global([data-theme="light"]) .lastError,
+:global([data-theme="light"]) .errorState {
+  color: color-mix(in srgb, var(--color-red) 65%, var(--color-text));
+}
+
+:global([data-theme="dark"]) .dangerButton,
+:global([data-theme="dark"]) .feedback[data-tone="error"],
+:global([data-theme="dark"]) .statusBadge[data-tone="err"],
+:global([data-theme="dark"]) .lastError,
+:global([data-theme="dark"]) .errorState {
+  color: color-mix(in srgb, var(--color-red) 80%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .dangerButton,
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .feedback[data-tone="error"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .statusBadge[data-tone="err"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .lastError,
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .errorState {
+  color: color-mix(in srgb, var(--color-red) 50%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .feedback[data-tone="ok"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .statusBadge[data-tone="ok"] {
+  color: color-mix(in srgb, var(--color-green) 55%, var(--color-text));
+}
+
+:global([data-theme="dracula"]) .statusBadge[data-tone="warn"],
+:global([data-theme="dracula"]) .truncated {
+  color: color-mix(in srgb, var(--color-warn) 60%, var(--color-text));
+}
+
+/* 旧主题对比度：Dracula 的卡片和 chip 是同一个颜色，选中态需要再提一档才看得见。 */
+:global([data-theme="dracula"]) .jobRow[data-selected="true"],
+:global([data-theme="dracula"]) .runRow[data-selected="true"] {
+  background: color-mix(in srgb, var(--color-chip) 84%, var(--color-text));
 }

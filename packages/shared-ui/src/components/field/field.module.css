@@ -56,3 +56,22 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* 旧主题对比度：语义色直接当文字色时，在卡片上不到 4.5:1，往正文色里混一些。 */
+:global([data-theme="light"]) .required,
+:global([data-theme="light"]) .error,
+:global([data-theme="light"]) .field[data-invalid="true"] .label {
+  color: color-mix(in srgb, var(--color-red) 65%, var(--color-text));
+}
+
+:global([data-theme="dark"]) .required,
+:global([data-theme="dark"]) .error,
+:global([data-theme="dark"]) .field[data-invalid="true"] .label {
+  color: color-mix(in srgb, var(--color-red) 80%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .required,
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .error,
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .field[data-invalid="true"] .label {
+  color: color-mix(in srgb, var(--color-red) 50%, var(--color-text));
+}
