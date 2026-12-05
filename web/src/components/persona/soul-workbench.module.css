@@ -873,3 +873,51 @@
   background: color-mix(in srgb, var(--color-chip) 84%, var(--color-text));
   box-shadow: none;
 }
+
+/* 旧主题对比度：语义色直接当文字色时，在卡片上不到 4.5:1，往正文色里混一些。 */
+:global([data-theme="light"]) .banner[data-tone="error"],
+:global([data-theme="light"]) .sideEmpty[data-tone="error"],
+:global([data-theme="light"]) .menu button[data-tone="danger"],
+:global([data-theme="light"]) .confirmIcon[data-tone="danger"],
+:global([data-theme="light"]) .nameError,
+:global([data-theme="light"]) .contentState[data-tone="error"],
+:global([data-theme="light"]) .diffLegend [data-type="del"],
+:global([data-theme="light"]) .diffRow[data-type="del"] .diffSign {
+  color: color-mix(in srgb, var(--color-red) 65%, var(--color-text));
+}
+
+:global([data-theme="dark"]) .banner[data-tone="error"],
+:global([data-theme="dark"]) .sideEmpty[data-tone="error"],
+:global([data-theme="dark"]) .menu button[data-tone="danger"],
+:global([data-theme="dark"]) .confirmIcon[data-tone="danger"],
+:global([data-theme="dark"]) .nameError,
+:global([data-theme="dark"]) .contentState[data-tone="error"],
+:global([data-theme="dark"]) .diffLegend [data-type="del"],
+:global([data-theme="dark"]) .diffRow[data-type="del"] .diffSign {
+  color: color-mix(in srgb, var(--color-red) 80%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .banner[data-tone="error"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .sideEmpty[data-tone="error"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .menu button[data-tone="danger"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .confirmIcon[data-tone="danger"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .nameError,
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .contentState[data-tone="error"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .diffLegend [data-type="del"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .diffRow[data-type="del"] .diffSign {
+  color: color-mix(in srgb, var(--color-red) 50%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .statusPill[data-tone="ok"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .chip[data-tone="ok"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .diffLegend [data-type="add"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .diffRow[data-type="add"] .diffSign {
+  color: color-mix(in srgb, var(--color-green) 55%, var(--color-text));
+}
+
+:global([data-theme="dracula"]) .statusPill[data-tone="warn"],
+:global([data-theme="dracula"]) .count[data-over="true"],
+:global([data-theme="dracula"]) .chip[data-source="external"],
+:global([data-theme="dracula"]) .confirmIcon {
+  color: color-mix(in srgb, var(--color-warn) 60%, var(--color-text));
+}

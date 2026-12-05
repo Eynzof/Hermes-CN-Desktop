@@ -159,3 +159,26 @@
   0%, 100% { opacity: 1; }
   50% { opacity: 0.55; }
 }
+
+/* 旧主题对比度：经典浅色/深色、Dracula、Catppuccin 里状态色叠在同色浅底上不到 4.5:1，
+   文字往正文色里混一些（只动这几个旧主题，现代主题不受影响）。 */
+:global(:is([data-theme="light"], [data-theme="dark"], [data-theme="dracula"], [data-theme="catppuccin-mocha"])) .badge[data-tone="danger"],
+:global(:is([data-theme="light"], [data-theme="dark"], [data-theme="dracula"], [data-theme="catppuccin-mocha"])) .badge[data-tone="err"] {
+  --h-badge-fg: color-mix(in srgb, var(--color-red) 50%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .badge[data-tone="success"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .badge[data-tone="ok"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .badge[data-tone="live"] {
+  --h-badge-fg: color-mix(in srgb, var(--color-green) 50%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .badge[data-tone="info"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .badge[data-tone="warning"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .badge[data-tone="warn"] {
+  --h-badge-fg: color-mix(in srgb, var(--color-warn) 55%, var(--color-text));
+}
+
+:global([data-theme="dracula"]) .badge[data-tone="accent"] {
+  --h-badge-fg: color-mix(in srgb, var(--color-accent-text) 60%, var(--color-text));
+}

@@ -468,3 +468,31 @@
   background: var(--color-card);
   color: var(--color-text);
 }
+
+/* 旧主题对比度：语义色直接当文字色时，在卡片上不到 4.5:1，往正文色里混一些。 */
+:global([data-theme="light"]) .menu button[data-tone="danger"],
+:global([data-theme="light"]) .formError,
+:global([data-theme="light"]) .deleteWarnStrong {
+  color: color-mix(in srgb, var(--color-red) 65%, var(--color-text));
+}
+
+:global([data-theme="dark"]) .menu button[data-tone="danger"],
+:global([data-theme="dark"]) .formError,
+:global([data-theme="dark"]) .deleteWarnStrong {
+  color: color-mix(in srgb, var(--color-red) 80%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .menu button[data-tone="danger"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .formError,
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .deleteWarnStrong {
+  color: color-mix(in srgb, var(--color-red) 50%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .gatewayRow[data-running="true"] {
+  color: color-mix(in srgb, var(--color-green) 55%, var(--color-text));
+}
+
+:global([data-theme="dracula"]) .descGenReason,
+:global([data-theme="dracula"]) .scopeIcon {
+  color: color-mix(in srgb, var(--color-warn) 60%, var(--color-text));
+}

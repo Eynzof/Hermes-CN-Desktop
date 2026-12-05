@@ -381,3 +381,34 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* 旧主题对比度：经典浅色/深色的主色是亮橙，白字只有约 2.6:1，改用深色字。 */
+:global([data-theme="light"]) .primaryButton {
+  color: var(--color-text);
+}
+
+:global([data-theme="dark"]) .primaryButton {
+  color: var(--color-canvas);
+}
+
+/* 旧主题对比度：语义色直接当文字色时，在卡片上不到 4.5:1，往正文色里混一些。 */
+:global([data-theme="light"]) .feedback[data-tone="error"] {
+  color: color-mix(in srgb, var(--color-red) 65%, var(--color-text));
+}
+
+:global([data-theme="dark"]) .feedback[data-tone="error"] {
+  color: color-mix(in srgb, var(--color-red) 80%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .feedback[data-tone="error"] {
+  color: color-mix(in srgb, var(--color-red) 50%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .badge[data-tone="ok"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .feedback[data-tone="ok"] {
+  color: color-mix(in srgb, var(--color-green) 55%, var(--color-text));
+}
+
+:global([data-theme="dracula"]) .badge[data-tone="warn"] {
+  color: color-mix(in srgb, var(--color-warn) 60%, var(--color-text));
+}

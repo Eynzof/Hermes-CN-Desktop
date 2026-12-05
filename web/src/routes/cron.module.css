@@ -658,3 +658,55 @@
 .filters select:hover {
   color: var(--color-text);
 }
+
+/* 旧主题对比度：经典浅色/深色的主色是亮橙，白字只有约 2.6:1，改用深色字。 */
+:global([data-theme="light"]) .headerPrimary,
+:global([data-theme="light"]) .primaryButton {
+  color: var(--color-text);
+}
+
+:global([data-theme="dark"]) .headerPrimary,
+:global([data-theme="dark"]) .primaryButton {
+  color: var(--color-canvas);
+}
+
+/* 旧主题对比度：语义色直接当文字色时，在卡片上不到 4.5:1，往正文色里混一些。 */
+:global([data-theme="light"]) .dangerButton,
+:global([data-theme="light"]) .feedback[data-tone="error"],
+:global([data-theme="light"]) .statusBadge[data-tone="err"],
+:global([data-theme="light"]) .lastError,
+:global([data-theme="light"]) .errorState {
+  color: color-mix(in srgb, var(--color-red) 65%, var(--color-text));
+}
+
+:global([data-theme="dark"]) .dangerButton,
+:global([data-theme="dark"]) .feedback[data-tone="error"],
+:global([data-theme="dark"]) .statusBadge[data-tone="err"],
+:global([data-theme="dark"]) .lastError,
+:global([data-theme="dark"]) .errorState {
+  color: color-mix(in srgb, var(--color-red) 80%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .dangerButton,
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .feedback[data-tone="error"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .statusBadge[data-tone="err"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .lastError,
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .errorState {
+  color: color-mix(in srgb, var(--color-red) 50%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .feedback[data-tone="ok"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .statusBadge[data-tone="ok"] {
+  color: color-mix(in srgb, var(--color-green) 55%, var(--color-text));
+}
+
+:global([data-theme="dracula"]) .statusBadge[data-tone="warn"],
+:global([data-theme="dracula"]) .truncated {
+  color: color-mix(in srgb, var(--color-warn) 60%, var(--color-text));
+}
+
+/* 旧主题对比度：Dracula 的卡片和 chip 是同一个颜色，选中态需要再提一档才看得见。 */
+:global([data-theme="dracula"]) .jobRow[data-selected="true"],
+:global([data-theme="dracula"]) .runRow[data-selected="true"] {
+  background: color-mix(in srgb, var(--color-chip) 84%, var(--color-text));
+}

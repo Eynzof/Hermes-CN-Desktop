@@ -425,3 +425,49 @@
   .field { grid-template-columns: 1fr; }
   .heroActions { align-items: flex-start; }
 }
+
+/* 旧主题对比度：经典浅色/深色的主色是亮橙，白字只有约 2.6:1，改用深色字。 */
+:global([data-theme="light"]) .primary,
+:global([data-theme="light"]) .primary:hover:not(:disabled),
+:global([data-theme="light"]) .primary:active:not(:disabled) {
+  color: var(--color-text);
+}
+
+:global([data-theme="dark"]) .primary,
+:global([data-theme="dark"]) .primary:hover:not(:disabled),
+:global([data-theme="dark"]) .primary:active:not(:disabled) {
+  color: var(--color-canvas);
+}
+
+/* 旧主题对比度：语义色直接当文字色时，在卡片上不到 4.5:1，往正文色里混一些。 */
+:global([data-theme="light"]) .actionFeedback[data-tone="error"] b,
+:global([data-theme="light"]) .actionFeedback[data-tone="error"] span,
+:global([data-theme="light"]) .inlineError,
+:global([data-theme="light"]) .errorBox {
+  color: color-mix(in srgb, var(--color-red) 65%, var(--color-text));
+}
+
+:global([data-theme="dark"]) .actionFeedback[data-tone="error"] b,
+:global([data-theme="dark"]) .actionFeedback[data-tone="error"] span,
+:global([data-theme="dark"]) .inlineError,
+:global([data-theme="dark"]) .errorBox {
+  color: color-mix(in srgb, var(--color-red) 80%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .actionFeedback[data-tone="error"] b,
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .actionFeedback[data-tone="error"] span,
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .inlineError,
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .errorBox {
+  color: color-mix(in srgb, var(--color-red) 50%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .metaStrip b[data-tone="ok"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .step[data-done="true"] span,
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .resultBox svg {
+  color: color-mix(in srgb, var(--color-green) 55%, var(--color-text));
+}
+
+:global([data-theme="dracula"]) .metaStrip b[data-tone="warn"],
+:global([data-theme="dracula"]) .policyCard[data-warning="true"] span {
+  color: color-mix(in srgb, var(--color-warn) 60%, var(--color-text));
+}

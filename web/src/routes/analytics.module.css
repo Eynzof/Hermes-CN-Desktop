@@ -490,3 +490,12 @@
   background: color-mix(in srgb, var(--color-chip) 84%, var(--color-text));
   box-shadow: none;
 }
+
+/* 旧主题对比度：语义色直接当文字色时，在卡片上不到 4.5:1，往正文色里混一些。 */
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .kpiSub[data-tone="down"] {
+  color: color-mix(in srgb, var(--color-green) 55%, var(--color-text));
+}
+
+:global([data-theme="dracula"]) .kpiSub[data-tone="up"] {
+  color: color-mix(in srgb, var(--color-warn) 60%, var(--color-text));
+}

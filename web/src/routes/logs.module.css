@@ -337,3 +337,31 @@
   border-color: transparent;
   background: var(--color-chip);
 }
+
+/* 旧主题对比度：语义色直接当文字色时，在卡片上不到 4.5:1，往正文色里混一些。 */
+:global([data-theme="light"]) .feedback[data-tone="error"],
+:global([data-theme="light"]) .errorCard b,
+:global([data-theme="light"]) .logLine[data-tone="error"] .lineText {
+  color: color-mix(in srgb, var(--color-red) 65%, var(--color-text));
+}
+
+:global([data-theme="dark"]) .feedback[data-tone="error"],
+:global([data-theme="dark"]) .errorCard b,
+:global([data-theme="dark"]) .logLine[data-tone="error"] .lineText {
+  color: color-mix(in srgb, var(--color-red) 80%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .feedback[data-tone="error"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .errorCard b,
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .logLine[data-tone="error"] .lineText {
+  color: color-mix(in srgb, var(--color-red) 50%, var(--color-text));
+}
+
+:global([data-theme="dracula"]) .logLine[data-tone="warning"] .lineText {
+  color: color-mix(in srgb, var(--color-warn) 60%, var(--color-text));
+}
+
+/* 旧主题对比度：Dracula 的卡片和 chip 是同一个颜色，选中态需要再提一档才看得见。 */
+:global([data-theme="dracula"]) .toggleButton[data-on="true"] {
+  background: color-mix(in srgb, var(--color-chip) 84%, var(--color-text));
+}

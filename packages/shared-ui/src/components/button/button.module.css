@@ -210,3 +210,17 @@
 .button[data-loading="true"] {
   cursor: wait;
 }
+
+/* 旧主题对比度：经典浅色/深色的主色是亮橙，白字只有约 2.6:1，主按钮改用深色字。 */
+:global([data-theme="light"]) .button[data-tone="accent"] {
+  --h-button-tone-contrast: var(--color-text);
+}
+
+:global([data-theme="dark"]) .button[data-tone="accent"] {
+  --h-button-tone-contrast: var(--color-canvas);
+}
+
+/* 危险按钮的红字在经典浅色、Dracula、Catppuccin 的卡片上不够清楚。 */
+:global(:is([data-theme="light"], [data-theme="dracula"], [data-theme="catppuccin-mocha"])) .button[data-tone="danger"] {
+  --h-button-tone-fg: color-mix(in srgb, var(--color-red) 50%, var(--color-text));
+}

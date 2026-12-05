@@ -631,3 +631,44 @@
 .fixItem + .fixItem {
   border-top: 1px solid var(--color-line-soft);
 }
+
+/* 旧主题对比度：语义色直接当文字色时，在卡片上不到 4.5:1，往正文色里混一些。 */
+:global([data-theme="light"]) .heroMark[data-tone="err"],
+:global([data-theme="light"]) .groupIcon[data-tone="err"],
+:global([data-theme="light"]) .groupStatus[data-tone="err"],
+:global([data-theme="light"]) .itemTone[data-tone="err"],
+:global([data-theme="light"]) .fixItem[data-tone="err"] .fixIcon {
+  color: color-mix(in srgb, var(--color-red) 65%, var(--color-text));
+}
+
+:global([data-theme="dark"]) .heroMark[data-tone="err"],
+:global([data-theme="dark"]) .groupIcon[data-tone="err"],
+:global([data-theme="dark"]) .groupStatus[data-tone="err"],
+:global([data-theme="dark"]) .itemTone[data-tone="err"],
+:global([data-theme="dark"]) .fixItem[data-tone="err"] .fixIcon {
+  color: color-mix(in srgb, var(--color-red) 80%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .heroMark[data-tone="err"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .groupIcon[data-tone="err"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .groupStatus[data-tone="err"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .itemTone[data-tone="err"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .fixItem[data-tone="err"] .fixIcon {
+  color: color-mix(in srgb, var(--color-red) 50%, var(--color-text));
+}
+
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .heroMark[data-tone="ok"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .groupIcon[data-tone="ok"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .groupStatus[data-tone="ok"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .itemTone[data-tone="ok"],
+:global(:is([data-theme="dracula"], [data-theme="catppuccin-mocha"])) .emptyState svg {
+  color: color-mix(in srgb, var(--color-green) 55%, var(--color-text));
+}
+
+:global([data-theme="dracula"]) .heroMark[data-tone="warn"],
+:global([data-theme="dracula"]) .groupIcon[data-tone="warn"],
+:global([data-theme="dracula"]) .groupStatus[data-tone="warn"],
+:global([data-theme="dracula"]) .itemTone[data-tone="warn"],
+:global([data-theme="dracula"]) .fixItem[data-tone="warn"] .fixIcon {
+  color: color-mix(in srgb, var(--color-warn) 60%, var(--color-text));
+}
