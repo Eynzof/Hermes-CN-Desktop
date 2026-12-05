@@ -19,46 +19,46 @@
 
 .pageTitle {
   margin: 0;
-  color: var(--h-text);
-  font-size: 18px;
+  color: var(--color-text);
+  font-size: var(--type-title-size);
   font-weight: 650;
   letter-spacing: 0.02em;
 }
 
 .pageSub {
   margin: 4px 0 0;
-  color: var(--h-text-4);
+  color: var(--color-faint);
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 .tabs {
   display: flex;
   gap: 4px;
   flex-wrap: wrap;
-  border-bottom: 1px solid var(--h-line);
+  border-bottom: 1px solid var(--color-line);
 }
 
 .tab {
   padding: 8px 16px;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   background: none;
   border: 0;
   border-bottom: 2px solid transparent;
   margin-bottom: 0;
   font-family: var(--h-font-mono);
-  font-size: 12.5px;
+  font-size: var(--type-meta-size);
   cursor: pointer;
   transition: color var(--h-duration-fast) var(--h-ease-standard);
 }
 
 .tab:hover {
-  color: var(--h-text);
+  color: var(--color-text);
 }
 
 .tab[data-active="true"] {
-  color: var(--h-accent);
-  border-bottom-color: var(--h-accent);
+  color: var(--color-primary);
+  border-bottom-color: var(--color-primary);
 }
 
 .sections {
@@ -74,25 +74,25 @@
 .table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: var(--type-meta-size);
 }
 
 .th {
   padding: 8px 12px;
-  color: var(--h-text-4);
+  color: var(--color-faint);
   font-weight: 500;
-  font-size: 11px;
+  font-size: var(--type-caption-size);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   text-align: left;
-  border-bottom: 1px solid var(--h-line);
+  border-bottom: 1px solid var(--color-line);
   white-space: nowrap;
 }
 
 .td {
   padding: 8px 12px;
-  color: var(--h-text-2);
-  border-bottom: 1px solid var(--h-line-soft);
+  color: var(--color-text-2);
+  border-bottom: 1px solid var(--color-line-soft);
   vertical-align: top;
   line-height: 1.6;
 }
@@ -103,21 +103,21 @@
 
 .monoCell {
   font-family: var(--h-font-mono);
-  font-size: 11.5px;
+  font-size: var(--type-meta-size);
   overflow-wrap: anywhere;
 }
 
 .opCell {
-  color: var(--h-accent);
+  color: var(--color-primary);
   font-family: var(--h-font-mono);
-  font-size: 11.5px;
+  font-size: var(--type-meta-size);
   white-space: nowrap;
 }
 
 .errorCell {
-  color: var(--h-err);
+  color: var(--color-red);
   font-family: var(--h-font-mono);
-  font-size: 11.5px;
+  font-size: var(--type-meta-size);
   white-space: nowrap;
 }
 
@@ -125,17 +125,17 @@
   display: inline-block;
   margin-left: 8px;
   padding: 4px 8px;
-  color: var(--h-warn);
-  border: 1px solid var(--h-warn-border);
-  background: var(--h-warn-soft);
-  font-size: 10px;
+  color: var(--color-warn);
+  border: 1px solid color-mix(in srgb, var(--color-warn) 40%, transparent);
+  background: var(--color-warn-bg);
+  font-size: var(--type-caption-size);
   vertical-align: middle;
   white-space: nowrap;
 }
 
 .codeBlock {
-  border: 1px solid var(--h-line);
-  background: var(--h-bg-pane);
+  border: 1px solid var(--color-line);
+  background: var(--color-canvas);
   overflow: hidden;
 }
 
@@ -145,22 +145,22 @@
   justify-content: space-between;
   gap: 8px;
   padding: 8px 12px;
-  border-bottom: 1px solid var(--h-line-soft);
+  border-bottom: 1px solid var(--color-line-soft);
 }
 
 .codeTitle {
-  color: var(--h-text-4);
+  color: var(--color-faint);
   font-family: var(--h-font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
 }
 
 .codeText {
   margin: 0;
   padding: 16px;
-  color: var(--h-text-2);
-  background: var(--h-bg-code);
+  color: var(--color-text-2);
+  background: var(--color-code-ground);
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -168,8 +168,8 @@
 
 .note {
   margin: 12px 0 0;
-  color: var(--h-text-3);
-  font-size: 12.5px;
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
   line-height: 1.7;
 }
 
@@ -179,16 +179,16 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  color: var(--h-text-2);
-  font-size: 12.5px;
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
   line-height: 1.7;
 }
 
 .inlineCode {
   padding: 4px 8px;
-  color: var(--h-text);
-  background: var(--h-bg-code);
-  border: 1px solid var(--h-line-soft);
+  color: var(--color-text);
+  background: var(--color-code-ground);
+  border: 1px solid var(--color-line-soft);
   font-family: var(--h-font-mono);
-  font-size: 11.5px;
+  font-size: var(--type-meta-size);
 }

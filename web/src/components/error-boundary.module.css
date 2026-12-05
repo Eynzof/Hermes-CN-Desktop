@@ -4,28 +4,28 @@
   justify-content: center;
   width: 100%;
   height: 100%;
-  background: var(--h-bg-app);
-  color: var(--h-text);
+  background: var(--color-sidebar);
+  color: var(--color-text);
 }
 
 .card {
   max-width: 420px;
   padding: 32px;
-  background: var(--h-bg-pane);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  background: var(--color-canvas);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
   text-align: center;
 }
 
 .title {
   margin: 0 0 12px;
-  font-size: 18px;
+  font-size: var(--type-title-size);
   font-weight: 600;
 }
 
 .message {
   margin: 0 0 24px;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   font-size: var(--h-fs);
   word-break: break-word;
   font-family: var(--h-font-mono);
@@ -39,10 +39,10 @@
 
 .button {
   padding: 8px 20px;
-  background: var(--h-accent);
-  color: var(--h-accent-contrast);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
   border: none;
-  border-radius: 0;
+  border-radius: var(--radius-field);
   font-size: var(--h-fs);
   cursor: pointer;
 }
@@ -54,13 +54,13 @@
 .buttonSecondary {
   padding: 8px 20px;
   background: transparent;
-  color: var(--h-text-2);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  color: var(--color-text-2);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
   font-size: var(--h-fs);
   cursor: pointer;
 }
 
 .buttonSecondary:hover {
-  background: var(--h-bg-hover);
+  background: var(--color-hover);
 }

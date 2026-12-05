@@ -5,13 +5,13 @@
   flex-direction: column;
   gap: 12px;
   padding: var(--h-card-padding-md);
-  background: var(--h-bg-pane);
-  border: 1px solid var(--h-line);
+  background: var(--color-canvas);
+  border: 1px solid var(--color-line);
   transition: border-color var(--h-duration-fast) var(--h-ease-standard);
 }
 
 .card:hover {
-  border-color: var(--h-color-border-strong);
+  border-color: var(--color-line-strong);
 }
 
 .card[data-pending="true"] {
@@ -20,8 +20,8 @@
 
 .memory {
   margin: 0;
-  color: var(--h-text);
-  font-size: 13.5px;
+  color: var(--color-text);
+  font-size: var(--type-ui-size);
   line-height: 1.7;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -48,12 +48,12 @@
 
 .updatedAt {
   font-family: var(--h-font-mono);
-  font-size: 11px;
-  color: var(--h-text-4);
+  font-size: var(--type-caption-size);
+  color: var(--color-faint);
 }
 
 .collision {
   margin-top: 4px;
   padding-top: 12px;
-  border-top: 1px solid var(--h-line-soft);
+  border-top: 1px solid var(--color-line-soft);
 }

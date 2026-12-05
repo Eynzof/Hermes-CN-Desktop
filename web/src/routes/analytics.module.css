@@ -10,30 +10,30 @@
   align-items: center;
   gap: 4px;
   padding: 4px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-field);
   background: transparent;
 }
 
 .periodSwitch button {
   border: 0;
-  border-radius: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   cursor: pointer;
   font-family: var(--h-font-cn);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
   line-height: 1;
   padding: 4px 8px;
 }
 
 .periodSwitch button:hover {
-  color: var(--h-text);
+  color: var(--color-text);
 }
 
 .periodSwitch button[data-active="true"] {
-  color: var(--h-bg-pane);
-  background: var(--h-text);
+  color: var(--color-canvas);
+  background: var(--color-text);
   box-shadow: none;
 }
 
@@ -42,20 +42,20 @@
   align-self: flex-start;
   gap: 4px;
   padding: 4px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
   background: transparent;
 }
 
 .tabs button {
   min-width: 104px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   cursor: pointer;
   font-family: var(--h-font-cn);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   font-weight: 600;
   line-height: 1;
   padding: 8px 16px;
@@ -63,13 +63,13 @@
 }
 
 .tabs button:hover {
-  color: var(--h-text-2);
+  color: var(--color-text-2);
 }
 
 .tabs button[data-active="true"] {
-  background: var(--h-text);
+  background: var(--color-text);
   box-shadow: none;
-  color: var(--h-bg-pane);
+  color: var(--color-canvas);
 }
 
 .kpiGrid {
@@ -82,8 +82,8 @@
 .panel,
 .stateCard,
 .note {
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
   background: transparent;
 }
 
@@ -93,32 +93,32 @@
 }
 
 .kpiLabel {
-  color: var(--h-text-3);
-  font-size: 11px;
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
   margin-bottom: 8px;
 }
 
 .kpiValue {
-  color: var(--h-text);
+  color: var(--color-text);
   font-family: var(--h-font-mono);
-  font-size: 25px;
+  font-size: var(--type-heading-size);
   font-weight: 650;
   letter-spacing: -0.04em;
   line-height: 1.05;
 }
 
 .kpiSub {
-  color: var(--h-text-3);
-  font-size: 11px;
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
   margin-top: 8px;
 }
 
 .kpiSub[data-tone="up"] {
-  color: var(--h-warn);
+  color: var(--color-warn);
 }
 
 .kpiSub[data-tone="down"] {
-  color: var(--h-ok);
+  color: var(--color-green);
 }
 
 .mainGrid {
@@ -143,15 +143,15 @@
 
 .panelHeader h2 {
   margin: 0;
-  color: var(--h-text);
-  font-size: 14px;
+  color: var(--color-text);
+  font-size: var(--type-body-size);
   font-weight: 650;
 }
 
 .panelHeader p {
   margin: 4px 0 0;
-  color: var(--h-text-3);
-  font-size: 11px;
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
   line-height: 1.55;
 }
 
@@ -186,8 +186,8 @@
   gap: 8px;
   align-items: center;
   min-width: 0;
-  color: var(--h-text-2);
-  font-size: 11px;
+  color: var(--color-text-2);
+  font-size: var(--type-caption-size);
 }
 
 .legendDot,
@@ -205,24 +205,24 @@
 }
 
 .legendValue {
-  color: var(--h-text);
+  color: var(--color-text);
   font-family: var(--h-font-mono);
 }
 
 .tooltip {
   min-width: 152px;
   padding: 8px 12px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
+  background: var(--color-canvas);
   box-shadow: none;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   font-family: var(--h-font-cn);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
 }
 
 .tooltipTitle {
-  color: var(--h-text);
+  color: var(--color-text);
   font-weight: 650;
   margin-bottom: 8px;
 }
@@ -236,7 +236,7 @@
 }
 
 .tooltipRow strong {
-  color: var(--h-text);
+  color: var(--color-text);
   font-family: var(--h-font-mono);
   font-weight: 600;
 }
@@ -249,13 +249,13 @@
 .table {
   width: 100%;
   border-collapse: collapse;
-  color: var(--h-text-2);
-  font-size: 12px;
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
 }
 
 .table th,
 .table td {
-  border-bottom: 1px solid var(--h-line-soft);
+  border-bottom: 1px solid var(--color-line-soft);
   padding: 12px 8px;
   text-align: right;
   white-space: nowrap;
@@ -269,8 +269,8 @@
 }
 
 .table th {
-  color: var(--h-text-3);
-  font-size: 10.5px;
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
   font-weight: 600;
 }
 
@@ -279,14 +279,14 @@
 }
 
 .table tbody tr:hover {
-  background: var(--h-bg-soft);
+  background: var(--color-card);
 }
 
 .sessionTitle,
 .modelName {
   max-width: 340px;
   overflow: hidden;
-  color: var(--h-text);
+  color: var(--color-text);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -295,9 +295,9 @@
 .muted {
   max-width: 340px;
   overflow: hidden;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   font-family: var(--h-font-mono);
-  font-size: 10.5px;
+  font-size: var(--type-caption-size);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -307,46 +307,46 @@
   align-items: center;
   gap: 12px;
   padding: 24px;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
 }
 
 .stateCard strong {
   display: block;
-  color: var(--h-text);
-  font-size: 13px;
+  color: var(--color-text);
+  font-size: var(--type-ui-size);
   margin-bottom: 4px;
 }
 
 .stateCard p {
   margin: 0;
-  color: var(--h-text-3);
-  font-size: 12px;
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
   line-height: 1.6;
 }
 
 .stateCard[data-tone="error"] {
-  border-color: color-mix(in srgb, var(--h-err) 38%, var(--h-line));
+  border-color: color-mix(in srgb, var(--color-red) 38%, var(--color-line));
 }
 
 .emptyPanel {
   margin: 4px 16px 16px;
   padding: 28px;
-  border: 1px dashed var(--h-line);
-  border-radius: 0;
-  color: var(--h-text-3);
-  font-size: 12px;
+  border: 1px dashed var(--color-line);
+  border-radius: var(--radius-card);
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
   text-align: center;
 }
 
 .note {
   padding: 12px 16px;
-  color: var(--h-text-3);
-  font-size: 11px;
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
   line-height: 1.7;
 }
 
 .note code {
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   font-family: var(--h-font-mono);
 }
 
@@ -376,8 +376,8 @@
   justify-content: space-between;
   gap: 12px;
   padding: 0 16px 16px;
-  color: var(--h-text-3);
-  font-size: 11px;
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
 }
 
 .paginationButtons {
@@ -393,26 +393,26 @@
 }
 
 .paginationButtons button {
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-field);
   background: transparent;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   cursor: pointer;
   font-family: var(--h-font-cn);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
   line-height: 1;
   padding: 8px 8px;
 }
 
 .paginationButtons button:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--h-accent) 38%, var(--h-line));
-  color: var(--h-text);
+  border-color: color-mix(in srgb, var(--color-primary) 38%, var(--color-line));
+  color: var(--color-text);
 }
 
 .paginationButtons button[data-active="true"] {
-  border-color: var(--h-text);
-  background: var(--h-text);
-  color: var(--h-bg-pane);
+  border-color: var(--color-text);
+  background: var(--color-text);
+  color: var(--color-canvas);
   box-shadow: none;
 }
 
@@ -425,7 +425,7 @@
   display: inline-grid;
   min-width: 20px;
   place-items: center;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   font-family: var(--h-font-mono);
 }
 

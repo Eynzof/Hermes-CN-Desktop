@@ -17,8 +17,8 @@
 .secondaryButton,
 .dangerButton {
   appearance: none;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
   height: var(--h-button-height-md);
   min-height: var(--h-button-height-md);
   padding: 0 12px;
@@ -27,30 +27,30 @@
   justify-content: center;
   gap: 8px;
   font-family: var(--h-font-cn);
-  font-size: 12px;
-  color: var(--h-text-2);
-  background: var(--h-bg-input);
+  font-size: var(--type-meta-size);
+  color: var(--color-text-2);
+  background: var(--color-field);
   cursor: pointer;
 }
 
 .headerButton:hover,
 .secondaryButton:hover {
-  color: var(--h-text);
-  background: var(--h-bg-soft);
+  color: var(--color-text);
+  background: var(--color-card);
 }
 
 .headerPrimary,
 .primaryButton {
-  color: var(--h-accent-contrast);
-  border-color: var(--h-accent);
-  background: var(--h-accent);
+  color: var(--color-on-primary);
+  border-color: var(--color-primary);
+  background: var(--color-primary);
   font-weight: 700;
 }
 
 .dangerButton {
-  color: var(--h-err);
-  border-color: color-mix(in srgb, var(--h-err) 34%, var(--h-line));
-  background: color-mix(in srgb, var(--h-err) 8%, var(--h-bg-input));
+  color: var(--color-red);
+  border-color: color-mix(in srgb, var(--color-red) 34%, var(--color-line));
+  background: color-mix(in srgb, var(--color-red) 8%, var(--color-field));
 }
 
 .headerButton:disabled,
@@ -71,9 +71,9 @@
 
 .listPane,
 .historyPane {
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-app);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
+  background: var(--color-sidebar);
   overflow: hidden;
 }
 
@@ -88,10 +88,10 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-input);
-  color: var(--h-text-3);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
+  background: var(--color-field);
+  color: var(--color-muted);
 }
 
 .searchBox input {
@@ -100,13 +100,13 @@
   border: 0;
   outline: none;
   background: transparent;
-  color: var(--h-text);
+  color: var(--color-text);
   font-family: var(--h-font-cn);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 .searchBox input::placeholder {
-  color: var(--h-text-3);
+  color: var(--color-muted);
 }
 
 .filters {
@@ -122,12 +122,12 @@
 .field textarea {
   width: 100%;
   box-sizing: border-box;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-input);
-  color: var(--h-text);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
+  background: var(--color-field);
+  color: var(--color-text);
   font-family: var(--h-font-cn);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   outline: none;
 }
 
@@ -147,12 +147,12 @@
 .jobRow {
   width: 100%;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--radius-option);
   padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   background: transparent;
   cursor: pointer;
   text-align: left;
@@ -160,12 +160,12 @@
 }
 
 .jobRow:hover {
-  background: var(--h-bg-soft);
+  background: var(--color-card);
 }
 
 .jobRow[data-selected="true"] {
-  color: var(--h-text);
-  background: var(--h-bg-chip);
+  color: var(--color-text);
+  background: var(--color-chip);
   box-shadow: none;
 }
 
@@ -189,7 +189,7 @@
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   font-weight: 700;
   line-height: 1.35;
   overflow-wrap: anywhere;
@@ -199,44 +199,44 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
-  color: var(--h-text-3);
+  font-size: var(--type-caption-size);
+  color: var(--color-muted);
 }
 
 .feedback {
   margin-bottom: 12px;
   padding: 12px 12px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  font-size: 12px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
+  font-size: var(--type-meta-size);
   line-height: 1.55;
-  color: var(--h-text-2);
-  background: var(--h-bg-app);
+  color: var(--color-text-2);
+  background: var(--color-sidebar);
 }
 
 .feedback[data-tone="ok"] {
-  color: var(--h-ok);
-  border-color: color-mix(in srgb, var(--h-ok) 34%, transparent);
-  background: var(--h-ok-soft);
+  color: var(--color-green);
+  border-color: color-mix(in srgb, var(--color-green) 34%, transparent);
+  background: var(--color-green-bg);
 }
 
 .feedback[data-tone="info"] {
-  color: var(--h-accent);
-  border-color: color-mix(in srgb, var(--h-accent) 34%, transparent);
-  background: var(--h-accent-soft);
+  color: var(--color-primary);
+  border-color: color-mix(in srgb, var(--color-primary) 34%, transparent);
+  background: var(--color-selected);
 }
 
 .feedback[data-tone="error"] {
-  color: var(--h-err);
-  border-color: color-mix(in srgb, var(--h-err) 34%, transparent);
-  background: color-mix(in srgb, var(--h-err) 10%, var(--h-bg-app));
+  color: var(--color-red);
+  border-color: color-mix(in srgb, var(--color-red) 34%, transparent);
+  background: color-mix(in srgb, var(--color-red) 10%, var(--color-sidebar));
 }
 
 .card {
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
   padding: 24px;
-  background: var(--h-bg-pane);
+  background: var(--color-canvas);
   box-shadow: none;
 }
 
@@ -262,13 +262,13 @@
 .breadcrumb {
   min-width: 0;
   margin-bottom: 0;
-  color: var(--h-text-3);
-  font-size: 12px;
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
 }
 
 .card h1 {
   margin: 0;
-  color: var(--h-text);
+  color: var(--color-text);
   font-size: clamp(28px, 4vw, 44px);
   line-height: 1.15;
   letter-spacing: -0.04em;
@@ -289,8 +289,8 @@
 .card p {
   margin: 12px 0 0;
   max-width: 760px;
-  color: var(--h-text-2);
-  font-size: 14px;
+  color: var(--color-text-2);
+  font-size: var(--type-body-size);
   line-height: 1.8;
 }
 
@@ -307,31 +307,31 @@
   display: inline-flex;
   align-items: center;
   padding: 0 12px;
-  border-radius: 0;
-  font-size: 12px;
+  border-radius: var(--radius-sm);
+  font-size: var(--type-meta-size);
   font-weight: 700;
-  background: var(--h-bg-chip);
-  color: var(--h-text-2);
+  background: var(--color-chip);
+  color: var(--color-text-2);
 }
 
 .statusBadge[data-tone="ok"] {
-  color: var(--h-ok);
-  background: var(--h-ok-soft);
+  color: var(--color-green);
+  background: var(--color-green-bg);
 }
 
 .statusBadge[data-tone="warn"] {
-  color: var(--h-warn);
-  background: var(--h-warn-soft);
+  color: var(--color-warn);
+  background: var(--color-warn-bg);
 }
 
 .statusBadge[data-tone="err"] {
-  color: var(--h-err);
-  background: color-mix(in srgb, var(--h-err) 10%, var(--h-bg-app));
+  color: var(--color-red);
+  background: color-mix(in srgb, var(--color-red) 10%, var(--color-sidebar));
 }
 
 .statusBadge[data-tone="live"] {
-  color: var(--h-accent);
-  background: var(--h-accent-soft);
+  color: var(--color-primary);
+  background: var(--color-selected);
 }
 
 .statsGrid {
@@ -347,18 +347,18 @@
   gap: 12px;
   align-items: flex-start;
   padding: 12px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-app);
+  border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-card);
+  background: var(--color-sidebar);
 }
 
 .infoTile[data-tone="err"] {
-  border-color: color-mix(in srgb, var(--h-err) 28%, var(--h-line));
+  border-color: color-mix(in srgb, var(--color-red) 28%, var(--color-line));
 }
 
 .infoIcon {
   margin-top: 4px;
-  color: var(--h-text-3);
+  color: var(--color-muted);
 }
 
 .infoText {
@@ -371,8 +371,8 @@
 .infoText span,
 .detailItem span,
 .field span {
-  color: var(--h-text-3);
-  font-size: 11px;
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
 }
 
 .infoText strong,
@@ -380,8 +380,8 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--h-text);
-  font-size: 12px;
+  color: var(--color-text);
+  font-size: var(--type-meta-size);
   font-weight: 650;
   white-space: nowrap;
 }
@@ -403,21 +403,21 @@
 .lastError,
 .truncated,
 .errorState {
-  border: 1px solid color-mix(in srgb, var(--h-err) 30%, var(--h-line));
-  border-radius: 0;
+  border: 1px solid color-mix(in srgb, var(--color-red) 30%, var(--color-line));
+  border-radius: var(--radius-field);
   padding: 12px 12px;
-  color: var(--h-err);
-  background: color-mix(in srgb, var(--h-err) 8%, var(--h-bg-app));
-  font-size: 12px;
+  color: var(--color-red);
+  background: color-mix(in srgb, var(--color-red) 8%, var(--color-sidebar));
+  font-size: var(--type-meta-size);
   line-height: 1.55;
 }
 
 .promptCard {
   margin-top: 20px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-card);
   overflow: hidden;
-  background: var(--h-bg-app);
+  background: var(--color-sidebar);
 }
 
 .promptHeader,
@@ -428,9 +428,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  border-bottom: 1px solid var(--h-line-soft);
-  color: var(--h-text-3);
-  font-size: 11px;
+  border-bottom: 1px solid var(--color-line-soft);
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
   font-weight: 700;
 }
 
@@ -440,9 +440,9 @@
   padding: 16px;
   white-space: pre-wrap;
   word-break: break-word;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   line-height: 1.7;
 }
 
@@ -479,8 +479,8 @@
 
 .detailEmpty,
 .empty {
-  color: var(--h-text-3);
-  font-size: 12px;
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
   line-height: 1.7;
 }
 
@@ -491,16 +491,16 @@
   align-items: center;
   justify-content: center;
   gap: 12px;
-  border: 1px dashed var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-app);
+  border: 1px dashed var(--color-line);
+  border-radius: var(--radius-card);
+  background: var(--color-sidebar);
   text-align: center;
 }
 
 .detailEmpty h2 {
   margin: 0;
-  color: var(--h-text);
-  font-size: 18px;
+  color: var(--color-text);
+  font-size: var(--type-title-size);
 }
 
 .detailEmpty p {
@@ -519,20 +519,20 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  border-bottom: 1px solid var(--h-line-soft);
-  color: var(--h-text-3);
+  border-bottom: 1px solid var(--color-line-soft);
+  color: var(--color-muted);
 }
 
 .panelTitle {
-  color: var(--h-text);
+  color: var(--color-text);
   font-weight: 700;
-  font-size: 13px;
+  font-size: var(--type-ui-size);
 }
 
 .panelSub {
   margin-top: 4px;
-  font-size: 11px;
-  color: var(--h-text-3);
+  font-size: var(--type-caption-size);
+  color: var(--color-muted);
 }
 
 .runList {
@@ -544,13 +544,13 @@
 .runRow {
   width: 100%;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--radius-option);
   padding: 8px 8px;
   display: grid;
   grid-template-columns: 12px minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   background: transparent;
   cursor: pointer;
   text-align: left;
@@ -558,12 +558,12 @@
 }
 
 .runRow:hover {
-  background: var(--h-bg-soft);
+  background: var(--color-card);
 }
 
 .runRow[data-selected="true"] {
-  color: var(--h-text);
-  background: var(--h-bg-chip);
+  color: var(--color-text);
+  background: var(--color-chip);
 }
 
 .runMain {
@@ -574,14 +574,14 @@
 }
 
 .runTitle {
-  font-size: 12.5px;
+  font-size: var(--type-meta-size);
   font-weight: 650;
 }
 
 .runMeta,
 .runAgo {
-  font-size: 11px;
-  color: var(--h-text-3);
+  font-size: var(--type-caption-size);
+  color: var(--color-muted);
 }
 
 .runAgo {
@@ -590,10 +590,10 @@
 
 .runDetailBox {
   margin: 8px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-card);
   overflow: hidden;
-  background: var(--h-bg-pane);
+  background: var(--color-canvas);
 }
 
 .runDetailHeader span {
@@ -604,15 +604,15 @@
 
 .truncated {
   margin: 12px;
-  color: var(--h-warn);
-  border-color: color-mix(in srgb, var(--h-warn) 34%, var(--h-line));
-  background: var(--h-warn-soft);
+  color: var(--color-warn);
+  border-color: color-mix(in srgb, var(--color-warn) 34%, var(--color-line));
+  background: var(--color-warn-bg);
 }
 
 .outputPre {
   max-height: 360px;
   overflow: auto;
-  background: var(--h-bg-code);
+  background: var(--color-code-ground);
 }
 
 @media (max-width: 1280px) {

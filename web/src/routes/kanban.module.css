@@ -12,12 +12,12 @@
 
 .primaryButton,
 .secondaryButton {
-  border-radius: 0;
+  border-radius: var(--radius-field);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   font-weight: 650;
   white-space: nowrap;
   cursor: pointer;
@@ -27,15 +27,15 @@
   height: var(--h-button-height-md);
   min-height: var(--h-button-height-md);
   padding: 0 12px;
-  border: 1px solid var(--h-accent);
-  background: var(--h-accent);
-  color: var(--h-accent-contrast, #fff);
+  border: 1px solid var(--color-primary);
+  background: var(--color-primary);
+  color: var(--color-on-primary, #fff);
   font-family: var(--h-font-cn);
 }
 
 .primaryButton:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--h-accent) 84%, var(--h-text));
-  border-color: color-mix(in srgb, var(--h-accent) 84%, var(--h-text));
+  background: color-mix(in srgb, var(--color-primary) 84%, var(--color-text));
+  border-color: color-mix(in srgb, var(--color-primary) 84%, var(--color-text));
 }
 
 .secondaryButton {
@@ -52,9 +52,9 @@
 
 .hero,
 .card {
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-surface);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
+  background: var(--color-canvas);
   box-shadow: none;
 }
 
@@ -86,19 +86,19 @@
 .heroMark {
   width: 56px;
   height: 56px;
-  border: 1px solid color-mix(in srgb, var(--h-accent) 34%, var(--h-line));
-  border-radius: 0;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 34%, var(--color-line));
+  border-radius: var(--radius-field);
   display: grid;
   place-items: center;
-  background: color-mix(in srgb, var(--h-accent) 10%, var(--h-bg-pane));
-  color: var(--h-accent);
+  background: color-mix(in srgb, var(--color-primary) 10%, var(--color-canvas));
+  color: var(--color-primary);
 }
 
 .eyebrow,
 .cardEyebrow {
-  color: var(--h-accent);
+  color: var(--color-primary);
   font-family: var(--h-font-mono);
-  font-size: 10px;
+  font-size: var(--type-caption-size);
   letter-spacing: 0.14em;
   text-transform: uppercase;
 }
@@ -106,48 +106,48 @@
 .heroCopy h2,
 .cardHeader h3 {
   margin: 0;
-  color: var(--h-text);
+  color: var(--color-text);
 }
 
 .heroCopy h2 {
   margin-top: 8px;
-  font-size: 22px;
+  font-size: var(--type-heading-size);
   letter-spacing: -0.03em;
 }
 
 .heroCopy p {
   margin: 12px 0 0;
   max-width: 720px;
-  color: var(--h-text-2);
-  font-size: 13px;
+  color: var(--color-text-2);
+  font-size: var(--type-ui-size);
   line-height: 1.7;
 }
 
 .heroCopy code {
-  color: var(--h-text);
+  color: var(--color-text);
   font-family: var(--h-font-mono);
 }
 
 .statusBadge {
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-sm);
   padding: 4px 8px;
-  background: var(--h-bg-pane);
-  color: var(--h-text-2);
-  font-size: 11px;
+  background: var(--color-canvas);
+  color: var(--color-text-2);
+  font-size: var(--type-caption-size);
   white-space: nowrap;
 }
 
 .statusBadge[data-tone="ready"] {
-  border-color: var(--h-ok-border);
-  color: var(--h-ok);
-  background: var(--h-ok-soft);
+  border-color: color-mix(in srgb, var(--color-green) 40%, transparent);
+  color: var(--color-green);
+  background: var(--color-green-bg);
 }
 
 .statusBadge[data-tone="warn"] {
-  border-color: var(--h-warn-border);
-  color: var(--h-warn);
-  background: var(--h-warn-soft);
+  border-color: color-mix(in srgb, var(--color-warn) 40%, transparent);
+  color: var(--color-warn);
+  background: var(--color-warn-bg);
 }
 
 .card {
@@ -164,7 +164,7 @@
 
 .cardHeader h3 {
   margin-top: 8px;
-  font-size: 15px;
+  font-size: var(--type-body-size);
 }
 
 .urlGrid {
@@ -175,25 +175,25 @@
 
 .urlField {
   min-width: 0;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-field);
+  background: var(--color-canvas);
   padding: 12px 12px;
 }
 
 .urlField span {
   display: block;
   margin-bottom: 8px;
-  color: var(--h-text-3);
-  font-size: 11px;
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
 }
 
 .urlField strong {
   display: block;
   overflow: hidden;
-  color: var(--h-text);
+  color: var(--color-text);
   font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -201,19 +201,19 @@
 
 .helpText {
   margin: 16px 0 0;
-  color: var(--h-text-2);
-  font-size: 12.5px;
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
   line-height: 1.65;
 }
 
 .errorBox {
   margin-top: 12px;
-  border: 1px solid var(--h-err-border);
-  border-radius: 0;
-  background: var(--h-err-soft);
-  color: var(--h-err);
+  border: 1px solid color-mix(in srgb, var(--color-red) 40%, transparent);
+  border-radius: var(--radius-card);
+  background: var(--color-red-bg);
+  color: var(--color-red);
   padding: 12px 12px;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 @media (max-width: 840px) {

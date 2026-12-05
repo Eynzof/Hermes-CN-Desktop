@@ -2,9 +2,9 @@
   display: grid;
   gap: 16px;
   padding: 20px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-soft);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
+  background: var(--color-card);
 }
 
 .panel[data-compact="true"] {
@@ -24,21 +24,21 @@
 }
 
 .header h3 {
-  color: var(--h-text);
-  font-size: 16px;
+  color: var(--color-text);
+  font-size: var(--type-title-size);
 }
 
 .header p:not(.eyebrow) {
   max-width: 720px;
   margin-top: 8px;
-  color: var(--h-text-2);
-  font-size: 12px;
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
   line-height: 1.65;
 }
 
 .eyebrow {
   margin-bottom: 4px !important;
-  color: var(--h-accent);
+  color: var(--color-primary);
   font: 700 10px/1.2 var(--h-font-mono);
   letter-spacing: 0.09em;
   text-transform: uppercase;
@@ -47,25 +47,25 @@
 .status {
   flex: 0 0 auto;
   padding: 4px 8px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  color: var(--h-text-2);
-  background: var(--h-bg-pane);
-  font-size: 11px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-2);
+  background: var(--color-canvas);
+  font-size: var(--type-caption-size);
   font-weight: 700;
 }
 
 .status[data-running="true"] {
-  border-color: color-mix(in srgb, var(--h-ok) 38%, var(--h-line));
-  color: var(--h-ok);
+  border-color: color-mix(in srgb, var(--color-green) 38%, var(--color-line));
+  color: var(--color-green);
 }
 
 .status[data-lifecycle="uninstalled"] {
   padding: 8px 12px;
-  border-color: var(--h-accent-border);
-  color: var(--h-accent);
-  background: var(--h-accent-soft);
-  font-size: 12px;
+  border-color: var(--color-field-focus);
+  color: var(--color-primary);
+  background: var(--color-selected);
+  font-size: var(--type-meta-size);
   box-shadow: none;
 }
 
@@ -74,10 +74,10 @@
   align-items: center;
   gap: 12px;
   padding: 12px 16px;
-  border: 1px solid var(--h-accent-border);
-  border-radius: 0;
-  color: var(--h-accent);
-  background: color-mix(in srgb, var(--h-accent-soft) 72%, var(--h-bg-pane));
+  border: 1px solid var(--color-field-focus);
+  border-radius: var(--radius-card);
+  color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-selected) 72%, var(--color-canvas));
 }
 
 .uninstalledIcon {
@@ -85,8 +85,8 @@
   flex: 0 0 auto;
   width: 40px;
   height: 40px;
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  border-radius: var(--radius-field);
+  background: var(--color-canvas);
   place-items: center;
 }
 
@@ -96,13 +96,13 @@
 }
 
 .uninstalledState strong {
-  color: var(--h-text);
-  font-size: 14px;
+  color: var(--color-text);
+  font-size: var(--type-body-size);
 }
 
 .uninstalledState span:not(.uninstalledIcon) {
-  color: var(--h-text-2);
-  font-size: 11px;
+  color: var(--color-text-2);
+  font-size: var(--type-caption-size);
   line-height: 1.5;
 }
 
@@ -116,30 +116,30 @@
   display: grid;
   gap: var(--h-button-gap);
   padding: var(--h-card-padding-sm);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
+  background: var(--color-canvas);
 }
 
 .updateSourceTitle {
   margin: 0;
-  color: var(--h-text);
-  font-size: 13px;
+  color: var(--color-text);
+  font-size: var(--type-ui-size);
   font-weight: 700;
 }
 
 .updateSourceHint {
   margin: 0;
-  color: var(--h-text-2);
-  font-size: 11.5px;
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
   line-height: 1.6;
 }
 
 .fieldLabel {
   display: grid;
   gap: 4px;
-  color: var(--h-text-2);
-  font-size: 11px;
+  color: var(--color-text-2);
+  font-size: var(--type-caption-size);
   font-weight: 600;
 }
 
@@ -147,15 +147,15 @@
   width: 100%;
   box-sizing: border-box;
   padding: 8px var(--h-input-padding-x);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-soft);
-  color: var(--h-text);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
+  background: var(--color-card);
+  color: var(--color-text);
   font: 12px/1.4 var(--h-font-mono);
 }
 
 .fieldInput:focus {
-  outline: 1px solid var(--h-accent);
+  outline: 1px solid var(--color-primary);
 }
 
-.updatePageLink { display: inline-flex; color: var(--h-accent); font-size: 12px; padding: 8px 0; }
+.updatePageLink { display: inline-flex; color: var(--color-primary); font-size: var(--type-meta-size); padding: 8px 0; }

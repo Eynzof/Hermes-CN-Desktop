@@ -10,30 +10,30 @@
   justify-content: space-between;
   gap: 24px;
   padding: 24px 24px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
+  background: var(--color-canvas);
 }
 
 .eyebrow {
-  color: var(--h-accent);
-  font-size: 11px;
+  color: var(--color-primary);
+  font-size: var(--type-caption-size);
   font-weight: 750;
   letter-spacing: 0.12em;
 }
 
 .marketIntro h2 {
   margin: 8px 0 8px;
-  color: var(--h-text);
-  font-size: 22px;
+  color: var(--color-text);
+  font-size: var(--type-heading-size);
   letter-spacing: -0.02em;
 }
 
 .marketIntro p {
   max-width: 680px;
   margin: 0;
-  color: var(--h-text-2);
-  font-size: 13px;
+  color: var(--color-text-2);
+  font-size: var(--type-ui-size);
   line-height: 1.65;
 }
 
@@ -42,19 +42,19 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
 }
 
 .marketCount strong {
-  color: var(--h-text);
+  color: var(--color-text);
   font-family: var(--h-font-mono);
-  font-size: 28px;
+  font-size: var(--type-display-size);
   line-height: 1;
 }
 
 .marketCount span {
   margin-top: 8px;
-  font-size: 11px;
+  font-size: var(--type-caption-size);
 }
 
 .filters {
@@ -70,14 +70,14 @@
   align-items: center;
   gap: 8px;
   padding: 0 12px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-input);
-  color: var(--h-text-3);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
+  background: var(--color-field);
+  color: var(--color-muted);
 }
 
 .searchBox:focus-within {
-  border-color: var(--h-accent-border);
+  border-color: var(--color-field-focus);
   box-shadow: none;
 }
 
@@ -87,9 +87,9 @@
   border: 0;
   outline: 0;
   background: transparent;
-  color: var(--h-text);
+  color: var(--color-text);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--type-ui-size);
 }
 
 .searchBox button,
@@ -97,7 +97,7 @@
 .closeButton {
   border: 0;
   background: transparent;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   cursor: pointer;
 }
 
@@ -116,11 +116,11 @@
   align-items: center;
   gap: 8px;
   padding: 0 12px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-input);
-  color: var(--h-text-3);
-  font-size: 12px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
+  background: var(--color-field);
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
 }
 
 .categorySelect select {
@@ -128,21 +128,21 @@
   border: 0;
   outline: 0;
   background: transparent;
-  color: var(--h-text);
+  color: var(--color-text);
   font: inherit;
 }
 
 .resultBar {
   display: flex;
   justify-content: space-between;
-  color: var(--h-text-3);
-  font-size: 12px;
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
 }
 
 .resultBar button {
   padding: 0;
-  color: var(--h-accent);
-  font-size: 12px;
+  color: var(--color-primary);
+  font-size: var(--type-meta-size);
 }
 
 .grid {
@@ -159,18 +159,18 @@
   gap: 12px;
   padding: 16px;
   text-align: left;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-pane);
-  color: var(--h-text);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
+  background: var(--color-canvas);
+  color: var(--color-text);
   cursor: pointer;
   font: inherit;
   transition: border-color 120ms ease, transform 120ms ease, background 120ms ease;
 }
 
 .card:hover {
-  border-color: var(--h-accent-border);
-  background: color-mix(in srgb, var(--h-accent) 5%, var(--h-bg-pane));
+  border-color: var(--color-field-focus);
+  background: color-mix(in srgb, var(--color-primary) 5%, var(--color-canvas));
   transform: translateY(-4px);
 }
 
@@ -179,15 +179,15 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid color-mix(in srgb, var(--h-accent) 16%, var(--h-line));
-  border-radius: 0;
-  background: color-mix(in srgb, var(--h-accent) 8%, var(--h-bg-soft));
+  border: 1px solid color-mix(in srgb, var(--color-primary) 16%, var(--color-line));
+  border-radius: var(--radius-field);
+  background: color-mix(in srgb, var(--color-primary) 8%, var(--color-card));
 }
 
 .emoji {
   width: 40px;
   height: 40px;
-  font-size: 20px;
+  font-size: var(--type-heading-size);
 }
 
 .cardBody {
@@ -198,21 +198,21 @@
 
 .cardMeta {
   margin-bottom: 4px;
-  color: var(--h-accent);
-  font-size: 10px;
+  color: var(--color-primary);
+  font-size: var(--type-caption-size);
   font-weight: 700;
 }
 
 .cardBody strong {
   margin-bottom: 8px;
-  font-size: 14px;
+  font-size: var(--type-body-size);
 }
 
 .description {
   display: -webkit-box;
   overflow: hidden;
-  color: var(--h-text-3);
-  font-size: 11px;
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
   line-height: 1.55;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
@@ -220,16 +220,16 @@
 
 .cardArrow {
   align-self: center;
-  color: var(--h-text-3);
+  color: var(--color-muted);
 }
 
 .empty {
   padding: 48px 16px;
-  border: 1px dashed var(--h-line);
-  border-radius: 0;
-  color: var(--h-text-3);
+  border: 1px dashed var(--color-line);
+  border-radius: var(--radius-card);
+  color: var(--color-muted);
   text-align: center;
-  font-size: 13px;
+  font-size: var(--type-ui-size);
 }
 
 .loadMore {
@@ -244,20 +244,20 @@
   flex-wrap: wrap;
   gap: 8px 16px;
   padding: 4px 4px;
-  color: var(--h-text-3);
-  font-size: 11px;
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
 }
 
 .attribution a {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   text-decoration: none;
 }
 
 .attribution a:hover {
-  color: var(--h-accent);
+  color: var(--color-primary);
 }
 
 .dialog {
@@ -273,13 +273,13 @@
   gap: 12px;
   align-items: start;
   padding: 20px 20px 16px;
-  border-bottom: 1px solid var(--h-line-soft);
+  border-bottom: 1px solid var(--color-line-soft);
 }
 
 .dialogEmoji {
   width: 48px;
   height: 48px;
-  font-size: 25px;
+  font-size: var(--type-heading-size);
 }
 
 .dialogHead > div {
@@ -287,20 +287,20 @@
 }
 
 .dialogHead span {
-  color: var(--h-accent);
-  font-size: 10px;
+  color: var(--color-primary);
+  font-size: var(--type-caption-size);
   font-weight: 700;
 }
 
 .dialogHead h2 {
   margin: 4px 0 4px;
-  font-size: 18px;
+  font-size: var(--type-title-size);
 }
 
 .dialogHead p {
   margin: 0;
-  color: var(--h-text-2);
-  font-size: 12px;
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
   line-height: 1.55;
 }
 
@@ -310,29 +310,29 @@
   justify-content: center;
   width: var(--h-button-height-sm);
   height: var(--h-button-height-sm);
-  border-radius: 0;
+  border-radius: var(--radius-field);
 }
 
 .closeButton:hover {
-  background: var(--h-bg-soft);
-  color: var(--h-text);
+  background: var(--color-card);
+  color: var(--color-text);
 }
 
 .promptMeta {
   display: flex;
   justify-content: space-between;
   padding: 8px 20px;
-  border-bottom: 1px solid var(--h-line-soft);
-  background: var(--h-bg-soft);
-  color: var(--h-text-3);
-  font-size: 11px;
+  border-bottom: 1px solid var(--color-line-soft);
+  background: var(--color-card);
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
 }
 
 .promptMeta span:first-child {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   font-weight: 650;
 }
 
@@ -340,8 +340,8 @@
   flex: 1;
   overflow: auto;
   padding: 8px 24px 20px;
-  color: var(--h-text);
-  font-size: 12px;
+  color: var(--color-text);
+  font-size: var(--type-meta-size);
   line-height: 1.65;
 }
 
@@ -350,28 +350,28 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--h-text-3);
+  color: var(--color-muted);
 }
 
 .dialogError,
 .applied {
   margin: 0 20px 12px;
   padding: 8px 12px;
-  border-radius: 0;
-  font-size: 12px;
+  border-radius: var(--radius-field);
+  font-size: var(--type-meta-size);
 }
 
 .dialogError {
-  color: var(--h-err);
-  background: color-mix(in srgb, var(--h-err) 8%, var(--h-bg-pane));
+  color: var(--color-red);
+  background: color-mix(in srgb, var(--color-red) 8%, var(--color-canvas));
 }
 
 .applied {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: var(--h-ok);
-  background: color-mix(in srgb, var(--h-ok) 8%, var(--h-bg-pane));
+  color: var(--color-green);
+  background: color-mix(in srgb, var(--color-green) 8%, var(--color-canvas));
 }
 
 .dialogFooter {
@@ -380,13 +380,13 @@
   justify-content: flex-end;
   gap: 8px;
   padding: 12px 20px;
-  border-top: 1px solid var(--h-line);
+  border-top: 1px solid var(--color-line);
 }
 
 .dialogFooter > span {
   margin-right: auto;
-  color: var(--h-text-3);
-  font-size: 11px;
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
 }
 
 .confirmDialog {
@@ -401,21 +401,21 @@
   width: 44px;
   height: 44px;
   margin-bottom: 16px;
-  border-radius: 0;
-  color: var(--h-warn);
-  background: color-mix(in srgb, var(--h-warn) 12%, var(--h-bg-pane));
+  border-radius: var(--radius-field);
+  color: var(--color-warn);
+  background: color-mix(in srgb, var(--color-warn) 12%, var(--color-canvas));
 }
 
 .confirmDialog h2 {
   margin: 0;
-  color: var(--h-text);
-  font-size: 18px;
+  color: var(--color-text);
+  font-size: var(--type-title-size);
 }
 
 .confirmDialog > p {
   margin: 8px 0 0;
-  color: var(--h-text-2);
-  font-size: 12.5px;
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
   line-height: 1.65;
 }
 
@@ -424,20 +424,20 @@
   gap: 4px;
   margin-top: 16px;
   padding: 12px 16px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-soft);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
+  background: var(--color-card);
 }
 
 .confirmContext span,
 .confirmContext small {
-  color: var(--h-text-3);
-  font-size: 10.5px;
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
 }
 
 .confirmContext strong {
-  color: var(--h-text);
-  font-size: 13px;
+  color: var(--color-text);
+  font-size: var(--type-ui-size);
 }
 
 .confirmActions {

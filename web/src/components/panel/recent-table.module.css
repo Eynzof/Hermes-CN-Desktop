@@ -1,27 +1,27 @@
 .wrap {
-  background: var(--h-bg-pane);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  background: var(--color-canvas);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
   overflow: hidden;
 }
 
 .table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
-  color: var(--h-text);
+  font-size: var(--type-meta-size);
+  color: var(--color-text);
 }
 
 .table thead th {
   text-align: left;
   padding: 12px 16px;
-  font-size: 11px;
+  font-size: var(--type-caption-size);
   font-weight: 500;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   text-transform: uppercase;
   letter-spacing: 0.4px;
-  background: var(--h-bg-soft);
-  border-bottom: 1px solid var(--h-line);
+  background: var(--color-card);
+  border-bottom: 1px solid var(--color-line);
 }
 
 .table thead th.numeric {
@@ -34,12 +34,12 @@
 }
 
 .table tbody tr:hover {
-  background: var(--h-bg-soft);
+  background: var(--color-card);
 }
 
 .table tbody td {
   padding: 12px 16px;
-  border-bottom: 1px solid var(--h-line-soft);
+  border-bottom: 1px solid var(--color-line-soft);
   vertical-align: middle;
   white-space: nowrap;
   overflow: hidden;
@@ -53,12 +53,12 @@
 
 .mono {
   font-family: var(--h-font-mono, ui-monospace, "SF Mono", monospace);
-  font-size: 11.5px;
-  color: var(--h-text-2);
+  font-size: var(--type-meta-size);
+  color: var(--color-text-2);
 }
 
 .titleCell {
-  color: var(--h-text);
+  color: var(--color-text);
   white-space: normal;
   display: -webkit-box;
   -webkit-line-clamp: 1;
@@ -67,7 +67,7 @@
 }
 
 .titleCell[data-error="true"] {
-  color: var(--h-err);
+  color: var(--color-red);
 }
 
 .statusCell {
@@ -80,7 +80,7 @@
 .numeric {
   text-align: right;
   font-family: var(--h-font-mono, ui-monospace, "SF Mono", monospace);
-  font-size: 11.5px;
+  font-size: var(--type-meta-size);
 }
 
 .foot {
@@ -88,8 +88,8 @@
   justify-content: space-between;
   align-items: center;
   margin-top: 12px;
-  font-size: 11.5px;
-  color: var(--h-text-3);
+  font-size: var(--type-meta-size);
+  color: var(--color-muted);
 }
 
 .pager {
@@ -106,12 +106,12 @@
   min-width: var(--h-button-height-sm);
   height: var(--h-button-height-sm);
   padding: 0 8px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-pane);
-  color: var(--h-text-2);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
+  background: var(--color-canvas);
+  color: var(--color-text-2);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   font-weight: 500;
   line-height: 1;
   transition: background 0.12s, color 0.12s, border-color 0.12s;
@@ -123,20 +123,20 @@
 }
 
 .pageBtn:not(:disabled):hover {
-  background: var(--h-bg-soft);
-  color: var(--h-text);
+  background: var(--color-card);
+  color: var(--color-text);
 }
 
 .pageBtn[data-active="true"] {
-  background: var(--h-accent);
-  border-color: var(--h-accent);
-  color: var(--h-accent-contrast);
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-on-primary);
   cursor: default;
 }
 
 .pageBtn[data-active="true"]:hover {
-  background: var(--h-accent);
-  color: var(--h-accent-contrast);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
 }
 
 .pageGap {
@@ -145,16 +145,16 @@
   justify-content: center;
   min-width: 24px;
   height: var(--h-button-height-sm);
-  color: var(--h-text-3);
-  font-size: 12px;
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
   user-select: none;
 }
 
 .empty {
   padding: 36px 16px;
   text-align: center;
-  color: var(--h-text-3);
-  font-size: 13px;
+  color: var(--color-muted);
+  font-size: var(--type-ui-size);
 }
 
 .expandLink {
@@ -162,14 +162,14 @@
   border: 0;
   padding: 0;
   margin-left: 8px;
-  color: var(--h-accent);
+  color: var(--color-primary);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--type-meta-size);
   cursor: pointer;
   transition: color 0.12s;
 }
 
 .expandLink:hover {
-  color: color-mix(in srgb, var(--h-accent) 80%, var(--h-text));
+  color: color-mix(in srgb, var(--color-primary) 80%, var(--color-text));
   text-decoration: underline;
 }

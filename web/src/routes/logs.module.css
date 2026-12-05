@@ -10,9 +10,9 @@
   align-items: center;
   gap: 12px;
   padding: 12px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-card);
+  background: var(--color-canvas);
 }
 
 .filterGroup {
@@ -23,8 +23,8 @@
 }
 
 .filterLabel {
-  color: var(--h-text-3);
-  font-size: 11px;
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
   white-space: nowrap;
 }
 
@@ -33,9 +33,9 @@
   flex-wrap: wrap;
   gap: 4px;
   padding: 4px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-chip);
+  border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-field);
+  background: var(--color-chip);
 }
 
 .segmentButton,
@@ -48,10 +48,10 @@
   justify-content: center;
   gap: 8px;
   border: 1px solid transparent;
-  border-radius: 0;
-  color: var(--h-text-2);
+  border-radius: var(--radius-field);
+  color: var(--color-text-2);
   background: transparent;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   font-family: var(--h-font-ui);
   line-height: 1;
   white-space: nowrap;
@@ -65,22 +65,22 @@
   min-height: var(--h-segment-height);
   padding: 0 8px;
   font-family: var(--h-font-mono);
-  font-size: 10.5px;
+  font-size: var(--type-caption-size);
 }
 
 .segmentButton:hover,
 .actionButton:hover,
 .toggleButton:hover,
 .actionLink:hover {
-  color: var(--h-text);
-  border-color: var(--h-line);
-  background: var(--h-bg-soft);
+  color: var(--color-text);
+  border-color: var(--color-line);
+  background: var(--color-card);
 }
 
 .segmentButton[data-active="true"] {
-  color: var(--h-text);
-  background: var(--h-bg-pane);
-  border-color: var(--h-line);
+  color: var(--color-text);
+  background: var(--color-canvas);
+  border-color: var(--color-line);
   /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
   -webkit-text-stroke: var(--h-active-text-stroke);
 }
@@ -93,10 +93,10 @@
   align-items: center;
   gap: 8px;
   padding: 0 12px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-input);
-  color: var(--h-text-3);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
+  background: var(--color-field);
+  color: var(--color-muted);
 }
 
 .searchBox input {
@@ -105,8 +105,8 @@
   border: 0;
   outline: 0;
   background: transparent;
-  color: var(--h-text);
-  font-size: 12px;
+  color: var(--color-text);
+  font-size: var(--type-meta-size);
 }
 
 .actions {
@@ -122,8 +122,8 @@
   height: var(--h-button-height-md);
   min-height: var(--h-button-height-md);
   padding: 0 12px;
-  border-color: var(--h-line);
-  background: var(--h-bg-pane);
+  border-color: var(--color-line);
+  background: var(--color-canvas);
 }
 
 .actionButton:disabled,
@@ -133,52 +133,52 @@
 }
 
 .toggleButton[data-on="true"] {
-  color: var(--h-text);
-  border-color: var(--h-accent-border);
-  background: var(--h-accent-soft);
+  color: var(--color-text);
+  border-color: var(--color-field-focus);
+  background: var(--color-selected);
 }
 
 .toggleDot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--h-text-3);
+  background: var(--color-muted);
 }
 
 .toggleButton[data-on="true"] .toggleDot {
-  background: var(--h-ok);
+  background: var(--color-green);
 }
 
 .metaLine {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 16px;
-  color: var(--h-text-3);
-  font-size: 11.5px;
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
 }
 
 .feedback {
-  color: var(--h-text-2);
-  font-size: 12px;
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
   line-height: 1.6;
 }
 
 .feedback[data-tone="error"] {
-  color: var(--h-err);
+  color: var(--color-red);
 }
 
 .errorCard {
   display: grid;
   gap: 8px;
   padding: 16px;
-  border: 1px solid color-mix(in srgb, var(--h-err) 35%, var(--h-line));
-  border-radius: 0;
-  background: color-mix(in srgb, var(--h-err) 7%, var(--h-bg-pane));
-  color: var(--h-text-2);
+  border: 1px solid color-mix(in srgb, var(--color-red) 35%, var(--color-line));
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--color-red) 7%, var(--color-canvas));
+  color: var(--color-text-2);
 }
 
 .errorCard b {
-  color: var(--h-err);
+  color: var(--color-red);
 }
 
 .errorCard p {
@@ -205,10 +205,10 @@
   transform: translateX(-50%);
   height: var(--h-button-height-md);
   padding: 0 12px;
-  border: 1px solid var(--h-accent-border);
-  border-radius: 0;
-  background: var(--h-bg-pane);
-  color: var(--h-text);
+  border: 1px solid var(--color-field-focus);
+  border-radius: var(--radius-field);
+  background: var(--color-canvas);
+  color: var(--color-text);
   box-shadow: none;
   cursor: pointer;
 }
@@ -218,11 +218,11 @@
   min-height: 360px;
   overflow: auto;
   padding: 12px 0;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-code);
+  border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-card);
+  background: var(--color-code-ground);
   font-family: var(--h-font-mono);
-  font-size: 11.5px;
+  font-size: var(--type-meta-size);
   line-height: 1.65;
   cursor: text;
 }
@@ -240,16 +240,16 @@
   grid-template-columns: 56px minmax(max-content, 1fr);
   gap: 12px;
   padding: 4px 16px;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   white-space: pre;
 }
 
 .logLine:hover {
-  background: var(--h-bg-soft);
+  background: var(--color-card);
 }
 
 .lineNumber {
-  color: var(--h-text-3);
+  color: var(--color-muted);
   text-align: right;
   -webkit-user-select: none;
   user-select: none;
@@ -260,20 +260,20 @@
 }
 
 .logLine[data-tone="error"] .lineText {
-  color: var(--h-err);
+  color: var(--color-red);
 }
 
 .logLine[data-tone="warning"] .lineText {
-  color: var(--h-warn);
+  color: var(--color-warn);
 }
 
 .logLine[data-tone="debug"] .lineText {
-  color: var(--h-text-3);
+  color: var(--color-muted);
 }
 
 .emptyLine {
   padding: 28px 16px;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   text-align: center;
 }
 

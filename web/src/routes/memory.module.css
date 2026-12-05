@@ -7,9 +7,9 @@
 
 .emptyState code {
   font-family: var(--h-font-mono);
-  background: var(--h-bg-code);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  background: var(--color-code-ground);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-xs);
   padding: 4px 4px;
 }
 
@@ -20,9 +20,9 @@
 }
 
 .statCard {
-  border: 1px solid var(--h-line);
-  background: var(--h-bg-app);
-  border-radius: 0;
+  border: 1px solid var(--color-line);
+  background: var(--color-sidebar);
+  border-radius: var(--radius-card);
   padding: 12px 16px;
   display: flex;
   flex-direction: column;
@@ -31,14 +31,14 @@
 
 .statCard span {
   font-family: var(--h-font-mono);
-  color: var(--h-text);
-  font-size: 20px;
+  color: var(--color-text);
+  font-size: var(--type-heading-size);
   line-height: 1.1;
 }
 
 .statCard small {
-  color: var(--h-text-3);
-  font-size: 11px;
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
@@ -50,9 +50,9 @@
 }
 
 .capacity {
-  border: 1px solid var(--h-line);
-  background: var(--h-bg-app);
-  border-radius: 0;
+  border: 1px solid var(--color-line);
+  background: var(--color-sidebar);
+  border-radius: var(--radius-card);
   padding: 12px 16px;
 }
 
@@ -61,56 +61,56 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  color: var(--h-text-2);
-  font-size: 12px;
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
 }
 
 .capacityHead span:first-child {
-  color: var(--h-text);
+  color: var(--color-text);
   font-weight: 650;
 }
 
 .capacityHead span:last-child {
   font-family: var(--h-font-mono);
-  color: var(--h-text-3);
-  font-size: 10.5px;
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
 }
 
 .capacityTrack {
   margin-top: 12px;
   height: 8px;
-  border-radius: 0;
-  background: var(--h-bg-soft);
+  border-radius: var(--radius-pill);
+  background: var(--color-card);
   overflow: hidden;
 }
 
 .capacityFill {
   height: 100%;
-  border-radius: 0;
-  background: var(--h-ok);
+  border-radius: var(--radius-pill);
+  background: var(--color-green);
 }
 
 .capacity[data-tone="warn"] .capacityFill {
-  background: var(--h-warn);
+  background: var(--color-warn);
 }
 
 .capacity[data-tone="err"] .capacityFill {
-  background: var(--h-err);
+  background: var(--color-red);
 }
 
 .tabs {
   display: flex;
   gap: 8px;
-  border-bottom: 1px solid var(--h-line);
+  border-bottom: 1px solid var(--color-line);
   padding: 4px 0 8px;
 }
 
 .tabs button {
   border: 1px solid transparent;
   background: transparent;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   padding: 8px 12px;
-  border-radius: 0;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   display: inline-flex;
   align-items: baseline;
@@ -119,35 +119,35 @@
 }
 
 .tabs button:hover {
-  background: var(--h-bg-soft);
-  color: var(--h-text);
+  background: var(--color-card);
+  color: var(--color-text);
 }
 
 .tabs button[data-active="true"] {
-  background: color-mix(in srgb, var(--h-accent) 10%, var(--h-bg-pane));
-  border-color: var(--h-accent-border);
-  color: var(--h-text);
+  background: color-mix(in srgb, var(--color-primary) 10%, var(--color-canvas));
+  border-color: var(--color-field-focus);
+  color: var(--color-text);
 }
 
 .tabs span {
   font-family: var(--h-font-mono);
-  color: var(--h-text-3);
-  font-size: 10px;
+  color: var(--color-muted);
+  font-size: var(--type-caption-size);
   font-weight: 400;
 }
 
 .panel {
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-app);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
+  background: var(--color-sidebar);
   overflow: hidden;
 }
 
 .panelHead {
   min-height: 52px;
   padding: 12px 16px;
-  border-bottom: 1px solid var(--h-line-soft);
-  background: var(--h-bg-pane);
+  border-bottom: 1px solid var(--color-line-soft);
+  background: var(--color-canvas);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -162,38 +162,38 @@
 }
 
 .panelHead strong {
-  color: var(--h-text);
-  font-size: 14px;
+  color: var(--color-text);
+  font-size: var(--type-body-size);
 }
 
 .panelHead span {
-  color: var(--h-text-3);
-  font-size: 12px;
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
 }
 
 .formCard {
   padding: 16px 16px;
-  border-bottom: 1px solid var(--h-line-soft);
-  background: var(--h-bg-pane);
+  border-bottom: 1px solid var(--color-line-soft);
+  background: var(--color-canvas);
 }
 
 .formCard textarea,
 .profileTextarea {
   width: 100%;
   resize: vertical;
-  background: var(--h-bg-input);
-  color: var(--h-text);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  background: var(--color-field);
+  color: var(--color-text);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
   padding: 12px 12px;
   outline: none;
   line-height: 1.7;
-  font-size: 13px;
+  font-size: var(--type-ui-size);
 }
 
 .formCard textarea:focus,
 .profileTextarea:focus {
-  border-color: var(--h-accent-border);
+  border-color: var(--color-field-focus);
   box-shadow: none;
 }
 
@@ -207,9 +207,9 @@
 
 .formActions span {
   margin-right: auto;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   font-family: var(--h-font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
 }
 
 .entryList {
@@ -219,7 +219,7 @@
 
 .entryCard {
   padding: 16px 16px;
-  border-top: 1px solid var(--h-line-soft);
+  border-top: 1px solid var(--color-line-soft);
 }
 
 .entryCard:first-child {
@@ -229,9 +229,9 @@
 .entryCard p {
   margin: 0;
   white-space: pre-wrap;
-  color: var(--h-text);
+  color: var(--color-text);
   line-height: 1.7;
-  font-size: 13px;
+  font-size: var(--type-ui-size);
 }
 
 .entryActions {
@@ -239,32 +239,32 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  color: var(--h-text-3);
+  color: var(--color-muted);
 }
 
 .entryActions button {
   border: none;
   background: transparent;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   display: inline-flex;
   align-items: center;
   gap: 4px;
   padding: 0;
   cursor: pointer;
   text-decoration: none;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 .entryActions button:hover {
-  color: var(--h-text);
+  color: var(--color-text);
 }
 
 .confirmDelete {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  color: var(--h-warn) !important;
-  font-size: 12px !important;
+  color: var(--color-warn) !important;
+  font-size: var(--type-meta-size) !important;
 }
 
 .emptyState,
@@ -275,17 +275,17 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  color: var(--h-text-3);
-  font-size: 13px;
-  border-radius: 0;
+  color: var(--color-muted);
+  font-size: var(--type-ui-size);
+  border-radius: var(--radius-card);
 }
 
 .errorState {
   justify-content: flex-start;
   padding: 12px 16px;
-  color: var(--h-err);
-  background: color-mix(in srgb, var(--h-err) 8%, var(--h-bg-pane));
-  border: 1px solid color-mix(in srgb, var(--h-err) 24%, var(--h-line));
+  color: var(--color-red);
+  background: color-mix(in srgb, var(--color-red) 8%, var(--color-canvas));
+  border: 1px solid color-mix(in srgb, var(--color-red) 24%, var(--color-line));
 }
 
 .profileEditor {
@@ -302,7 +302,7 @@
 }
 
 .saved {
-  color: var(--h-ok) !important;
+  color: var(--color-green) !important;
   font-weight: 650;
 }
 
@@ -327,8 +327,8 @@
   justify-content: space-between;
   gap: 16px;
   padding: 12px 0;
-  border-bottom: 1px solid var(--h-line);
+  border-bottom: 1px solid var(--color-line);
 }
 
-.remoteSummary dt { color: var(--h-text-2); }
+.remoteSummary dt { color: var(--color-text-2); }
 .remoteSummary dd { margin: 0; overflow-wrap: anywhere; }

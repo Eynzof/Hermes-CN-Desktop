@@ -8,9 +8,9 @@
   display: block;
   width: 100%;
   text-align: left;
-  background: var(--h-bg-pane);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  background: var(--color-canvas);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
   padding: 12px 16px;
   cursor: pointer;
   transition: border-color 0.12s, background 0.12s;
@@ -19,27 +19,27 @@
 }
 
 .card:hover {
-  border-color: var(--h-accent-border);
-  background: color-mix(in srgb, var(--h-accent-soft) 35%, var(--h-bg-pane));
+  border-color: var(--color-field-focus);
+  background: color-mix(in srgb, var(--color-selected) 35%, var(--color-canvas));
 }
 
 .num {
   font-family: var(--h-font-mono, ui-monospace, "SF Mono", monospace);
-  font-size: 10px;
-  color: var(--h-accent);
+  font-size: var(--type-caption-size);
+  color: var(--color-primary);
   letter-spacing: 0.06em;
   margin-bottom: 8px;
 }
 
 .title {
-  font-size: 13px;
+  font-size: var(--type-ui-size);
   font-weight: 600;
-  color: var(--h-text);
+  color: var(--color-text);
 }
 
 .desc {
-  font-size: 11.5px;
-  color: var(--h-text-2);
+  font-size: var(--type-meta-size);
+  color: var(--color-text-2);
   margin-top: 4px;
   line-height: 1.55;
 }

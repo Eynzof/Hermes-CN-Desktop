@@ -26,8 +26,8 @@
 }
 
 .contextBlock {
-  border: 1px solid var(--h-line);
-  background: var(--h-bg-pane);
+  border: 1px solid var(--color-line);
+  background: var(--color-canvas);
 }
 
 .contextHead {
@@ -36,21 +36,21 @@
   justify-content: space-between;
   gap: 8px;
   padding: 8px 12px;
-  border-bottom: 1px solid var(--h-line-soft);
+  border-bottom: 1px solid var(--color-line-soft);
 }
 
 .contextLabel {
-  color: var(--h-text-4);
+  color: var(--color-faint);
   font-family: var(--h-font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
 }
 
 .contextText {
   margin: 0;
   padding: 16px;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   font-family: var(--h-font-mono);
-  font-size: 13px;
+  font-size: var(--type-ui-size);
   line-height: 1.7;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

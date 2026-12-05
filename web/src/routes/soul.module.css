@@ -7,7 +7,7 @@
 }
 
 .inlineLink {
-  color: var(--h-accent);
+  color: var(--color-primary);
   text-decoration: none;
   font-weight: 600;
 }
@@ -21,9 +21,9 @@
   display: inline-flex;
   gap: 4px;
   padding: 4px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-soft);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
+  background: var(--color-card);
 }
 
 .pageTabs button {
@@ -32,22 +32,22 @@
   gap: 8px;
   padding: 8px 16px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--h-text-2);
+  color: var(--color-text-2);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
   font-weight: 650;
 }
 
 .pageTabs button:hover {
-  color: var(--h-text);
+  color: var(--color-text);
 }
 
 .pageTabs button[data-active="true"] {
-  background: var(--h-bg-pane);
-  color: var(--h-text);
+  background: var(--color-canvas);
+  color: var(--color-text);
   box-shadow: none;
 }
 
@@ -60,11 +60,11 @@
 
 .profileChip {
   font-family: var(--h-font-mono);
-  font-size: 11px;
-  color: var(--h-text-2);
-  background: var(--h-bg-chip);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  font-size: var(--type-caption-size);
+  color: var(--color-text-2);
+  background: var(--color-chip);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
   display: inline-flex;
   align-items: center;
   box-sizing: border-box;
@@ -75,17 +75,17 @@
 
 /* ── panel ─────────────────────────────────────────────────── */
 .panel {
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-app);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
+  background: var(--color-sidebar);
   overflow: hidden;
 }
 
 .panelHead {
   min-height: 52px;
   padding: 12px 16px;
-  border-bottom: 1px solid var(--h-line-soft);
-  background: var(--h-bg-pane);
+  border-bottom: 1px solid var(--color-line-soft);
+  background: var(--color-canvas);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -100,13 +100,13 @@
 }
 
 .panelHead strong {
-  color: var(--h-text);
-  font-size: 14px;
+  color: var(--color-text);
+  font-size: var(--type-body-size);
 }
 
 .panelHead span {
-  color: var(--h-text-3);
-  font-size: 12px;
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
 }
 
 .headActions {
@@ -117,9 +117,9 @@
 }
 
 .saved {
-  color: var(--h-ok);
+  color: var(--color-green);
   font-weight: 650;
-  font-size: 12px;
+  font-size: var(--type-meta-size);
 }
 
 /* ── editor mode ───────────────────────────────────────────── */
@@ -128,10 +128,10 @@
   align-items: center;
   gap: 4px;
   padding: 8px 12px;
-  border-radius: 0;
-  color: var(--h-text-2);
-  background: var(--h-bg-soft);
-  font-size: 12px;
+  border-radius: var(--radius-card);
+  color: var(--color-text-2);
+  background: var(--color-card);
+  font-size: var(--type-meta-size);
   font-weight: 600;
 }
 
@@ -144,19 +144,19 @@
   width: 100%;
   min-height: 340px;
   resize: vertical;
-  background: var(--h-bg-input);
-  color: var(--h-text);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  background: var(--color-field);
+  color: var(--color-text);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
   padding: 12px 16px;
   outline: none;
   line-height: 1.7;
-  font-size: 13px;
+  font-size: var(--type-ui-size);
   font-family: var(--h-font-mono);
 }
 
 .textarea:focus {
-  border-color: var(--h-accent-border);
+  border-color: var(--color-field-focus);
   box-shadow: none;
 }
 
@@ -167,18 +167,18 @@
   justify-content: flex-end;
   gap: 12px;
   padding: 12px 16px;
-  border-top: 1px solid var(--h-line-soft);
+  border-top: 1px solid var(--color-line-soft);
 }
 
 .count {
   margin-right: auto;
-  color: var(--h-text-3);
+  color: var(--color-muted);
   font-family: var(--h-font-mono);
-  font-size: 11px;
+  font-size: var(--type-caption-size);
 }
 
 .count[data-over="true"] {
-  color: var(--h-warn);
+  color: var(--color-warn);
 }
 
 /* ── states ────────────────────────────────────────────────── */
@@ -190,22 +190,22 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  color: var(--h-text-3);
-  font-size: 13px;
-  border-radius: 0;
+  color: var(--color-muted);
+  font-size: var(--type-ui-size);
+  border-radius: var(--radius-card);
 }
 
 .errorState {
   justify-content: flex-start;
   padding: 12px 16px;
-  color: var(--h-err);
-  background: color-mix(in srgb, var(--h-err) 8%, var(--h-bg-pane));
-  border: 1px solid color-mix(in srgb, var(--h-err) 24%, var(--h-line));
+  color: var(--color-red);
+  background: color-mix(in srgb, var(--color-red) 8%, var(--color-canvas));
+  border: 1px solid color-mix(in srgb, var(--color-red) 24%, var(--color-line));
 }
 
 .tabDot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--h-warn);
+  background: var(--color-warn);
 }
