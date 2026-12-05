@@ -22,16 +22,17 @@
 .trigger[data-variant="topbar"] {
   flex: 0 0 auto;
   width: auto;
-  min-width: 132px;
+  min-width: 0;
   max-width: 220px;
   height: var(--h-topbar-control-h, 28px);
   margin: 0;
   padding: 0 12px;
   border-color: var(--h-topbar-control-border, var(--h-line));
-  border-radius: 0;
+  border-radius: var(--h-topbar-control-radius, 0);
   background: var(--h-topbar-control-bg, var(--h-bg-soft));
   color: var(--h-topbar-control-color, var(--h-text-2));
-  font-size: 11px;
+  font-family: var(--h-font-ui);
+  font-size: var(--type-ui-size);
   transition: var(--h-topbar-control-transition, background 0.12s, border-color 0.12s);
 }
 
@@ -90,8 +91,8 @@
 }
 
 .trigger[data-variant="topbar"] .triggerLabel {
-  color: var(--h-topbar-control-color, var(--h-text-2));
-  font-size: 11px;
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
   letter-spacing: 0;
   text-transform: none;
 }
@@ -101,7 +102,8 @@
 }
 
 .trigger[data-variant="topbar"] .triggerName {
-  font-size: 12px;
+  font-family: var(--h-font-ui);
+  font-size: var(--type-ui-size);
 }
 
 .triggerChevron {

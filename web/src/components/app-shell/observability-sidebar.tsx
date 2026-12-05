@@ -33,8 +33,7 @@ export function ObservabilitySidebar() {
       <div className={s.scrollY}>
         <section className={s.section}>
           <div className={s.label}>
-            <span>§04 · 可观测</span>
-            <span className={s.labelNum}>✕✕</span>
+            <span>可观测</span>
           </div>
           {ITEMS.map((item) => {
             const Icon = item.icon;
@@ -45,13 +44,11 @@ export function ObservabilitySidebar() {
                 className={s.item}
                 data-active={isActive(item.path) ? "true" : undefined}
                 onClick={() => navigate(item.path)}
-                title={item.path}
               >
                 <span className={s.itemIcon}>
                   <Icon size={16} />
                 </span>
                 <span className={s.itemLabel}>{item.label}</span>
-                <span className={s.itemPath}>{item.path}</span>
               </button>
             );
           })}

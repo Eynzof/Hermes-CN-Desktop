@@ -50,8 +50,7 @@ export function ExternalMemorySidebar() {
       <div className={s.scrollY}>
         <section className={s.section}>
           <div className={s.label}>
-            <span>§051 · 记忆系统</span>
-            <span className={s.labelNum}>✕✕</span>
+            <span>记忆系统</span>
           </div>
           {EXTERNAL_MEMORY_ITEMS.map((item) => {
             const Icon = item.icon;
@@ -65,7 +64,6 @@ export function ExternalMemorySidebar() {
               >
                 <span className={s.itemIcon}><Icon size={16} /></span>
                 <span className={s.itemLabel}>{item.label}</span>
-                <span className={s.itemPath}>{item.path}</span>
               </Link>
             );
           })}

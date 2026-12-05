@@ -367,8 +367,8 @@
 }
 
 .rowProject {
-  flex: 0 1 auto;
-  max-width: 96px;
+  flex: 0 0 auto;
+  max-width: 40%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

@@ -5,10 +5,7 @@
   flex: 1;
   overflow-y: auto;
   min-height: 0;
-  background-color: var(--h-color-bg-page-canvas);
-  background-image: var(--h-texture-pinhole-grid);
-  background-repeat: repeat;
-  background-position: 0 0;
+  background: var(--color-canvas);
 }
 
 .pageContent {
