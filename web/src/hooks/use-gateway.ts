@@ -71,6 +71,7 @@ import { activeProfileAtom, sessionTipRedirectAtom } from "@/stores/ui";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { recordTipRedirect } from "@/lib/session-tip-redirect";
 import { createDeltaCoalescer } from "@/lib/gateway-delta-coalescer";
+import { routeTurnPhaseGatewayEventAtom } from "@/stores/turn-phase";
 import { queryClient as appQueryClient } from "@/lib/query-client";
 import {
   gatewayEventChangesSessionList,
@@ -222,6 +223,7 @@ function ensureGatewayBridge(): GatewaySubscriptionBridge {
     }
   });
   bridge.unsubscribeAny = client.onAny((event) => {
+    getDefaultStore().set(routeTurnPhaseGatewayEventAtom, event); // Core P-096 turn.phase
     coalescer.dispatch(event);
   });
   bridge.unsubscribeDisconnect = client.on("gateway.disconnected", () => {
