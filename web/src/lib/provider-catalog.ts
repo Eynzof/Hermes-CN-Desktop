@@ -325,7 +325,7 @@ export function parseContextWindowInput(raw: string | undefined): number {
   return Math.floor(parsed);
 }
 
-export const BUILTIN_PROVIDER_CATALOG_VERSION = "2026.07.26.1";
+export const BUILTIN_PROVIDER_CATALOG_VERSION = "2026.12.04.1";
 
 export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
   version: BUILTIN_PROVIDER_CATALOG_VERSION,
@@ -342,10 +342,6 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
       icon: "compshare",
       docsUrl: "https://www.compshare.cn/",
       websiteUrl: "https://www.compshare.cn/",
-      promotion: {
-        url: "https://passport.compshare.cn/register?referral_code=K50gMvv85OmEJ5T9ZDUtDE&ytag=GPU_YY_YX_hermesagent.org.cn",
-        badge: "partner",
-      },
       defaultModel: "deepseek-v4-flash",
       models: [
         { id: "deepseek-v4-flash", supportsTools: true },
@@ -364,10 +360,6 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
       icon: "compshare",
       docsUrl: "https://www.compshare.cn/",
       websiteUrl: "https://www.compshare.cn/",
-      promotion: {
-        url: "https://passport.compshare.cn/register?referral_code=K50gMvv85OmEJ5T9ZDUtDE&ytag=GPU_YY_YX_hermesagent.org.cn",
-        badge: "partner",
-      },
       defaultModel: "deepseek-v4-flash",
       models: [
         { id: "deepseek-v4-flash", supportsTools: true },
