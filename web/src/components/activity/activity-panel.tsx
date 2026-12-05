@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { useInRouterContext, useNavigate } from "react-router-dom";
-import { Bot, Bug, ChevronDown, Download, History, LoaderCircle, X } from "lucide-react";
+import { Bot, Bug, ChevronDown, Download, History, X } from "lucide-react";
 import { CopyButton } from "@hermes/shared-ui";
 import {
   filterHistory,
@@ -25,7 +25,7 @@ import {
   type HistoryFilter,
   type HistoryItem as HistoryItemData,
 } from "@/lib/activity";
-import { ActivityLine } from "./activity-line";
+import { ActivityTail } from "./activity-tail";
 import { HistoryItem } from "./history-item";
 import s from "./activity-panel.module.css";
 
@@ -700,14 +700,7 @@ export function ActivityPanel({
                 onRetry={item.id === retryId ? onRetry : undefined}
               />
             ))}
-            {running && filter === "all" ? (
-              <li className={s.tail}>
-                <span className={s.tailIcon} aria-hidden="true">
-                  <LoaderCircle className={s.spin} size={16} />
-                </span>
-                <ActivityLine events={events} running variant="list" sessionId={sessionId} className={s.tailLine} />
-              </li>
-            ) : null}
+            {running && filter === "all" ? <ActivityTail events={events} sessionId={sessionId} /> : null}
           </ul>
         ) : null}
       </div>

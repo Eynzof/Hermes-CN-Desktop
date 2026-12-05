@@ -103,7 +103,8 @@ describe("ActivityPanel", () => {
 
   it("shows the steady live tail while running", () => {
     render(<ActivityPanel events={liveTurn} running />);
-    expect(screen.getByRole("status").textContent).toContain("正在运行 pnpm check");
+    // 尾部只说阶段（§2.2），不重复命令原文；正在跑的那一步在时间线里。
+    expect(screen.getByRole("status").textContent).toContain("正在执行工具");
     expect(screen.getByText(/1 轮 · 2 次调用 · 进行中/)).toBeTruthy();
   });
 

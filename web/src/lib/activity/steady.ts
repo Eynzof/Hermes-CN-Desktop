@@ -8,6 +8,9 @@ import { toolBrief } from "./describe";
 import { isImportantTool } from "./tool-kind";
 import type { ActivityEvent, ToolEvent } from "./types";
 
+/** 这一步属于哪个阶段：执行历史尾部按它给出「正在思考…」「正在输出…」这类说法。 */
+export type SteadyStage = "request" | "thinking" | "output" | "tool" | "waiting" | "compacting";
+
 export interface SteadyStep {
   key: string;
   text: string;
@@ -19,6 +22,10 @@ export interface SteadyStep {
   waiting?: boolean;
   /** 这一步是工具调用（不是思考、输出、等待之类）。 */
   tool?: boolean;
+  /** 阶段；activitySteps 总会给出。 */
+  stage?: SteadyStage;
+  /** 工具调用自带说明（description 等），text 就是那句说明而不是「正在 + 动词 + 对象」。 */
+  said?: boolean;
 }
 
 export interface SteadyState {
@@ -50,7 +57,7 @@ function isLive(step: SteadyStep): boolean {
 }
 
 function toStep(step: SteadyStep): SteadyStep {
-  const { key, text, important, startedAt, endedAt, waiting, tool } = step;
+  const { key, text, important, startedAt, endedAt, waiting, tool, stage, said } = step;
   return {
     key,
     text,
@@ -59,6 +66,8 @@ function toStep(step: SteadyStep): SteadyStep {
     ...(endedAt === undefined ? {} : { endedAt }),
     ...(waiting ? { waiting } : {}),
     ...(tool ? { tool } : {}),
+    ...(stage ? { stage } : {}),
+    ...(said ? { said } : {}),
   };
 }
 
@@ -176,6 +185,8 @@ export function activitySteps(events: readonly ActivityEvent[]): SteadyStep[] {
           text: toolActivityText(event),
           important: isImportantTool(event.name, event.args),
           tool: true,
+          stage: "tool",
+          ...(toolBrief(event).said ? { said: true } : {}),
           startedAt: event.at,
           ...(ended ? { endedAt: event.at + (event.durationMs ?? 0) } : {}),
         });
@@ -186,6 +197,7 @@ export function activitySteps(events: readonly ActivityEvent[]): SteadyStep[] {
           key: event.id,
           text: "正在思考",
           important: false,
+          stage: "thinking",
           startedAt: event.at,
           ...(next ? { endedAt: next.at } : {}),
         });
@@ -195,6 +207,7 @@ export function activitySteps(events: readonly ActivityEvent[]): SteadyStep[] {
           key: event.id,
           text: event.final ? "正在回复" : "正在输出",
           important: false,
+          stage: "output",
           startedAt: event.at,
           ...(next ? { endedAt: next.at } : {}),
         });
@@ -206,11 +219,19 @@ export function activitySteps(events: readonly ActivityEvent[]): SteadyStep[] {
             text: event.detail ? `等待你的决定：${event.detail}` : "等待你的回复",
             important: true,
             waiting: true,
+            stage: "waiting",
             startedAt: event.at,
             ...(next ? { endedAt: next.at } : {}),
           });
         } else if (event.state === "compacted") {
-          steps.push({ key: event.id, text: "正在压缩上下文", important: false, startedAt: event.at, endedAt: next?.at ?? event.at });
+          steps.push({
+            key: event.id,
+            text: "正在压缩上下文",
+            important: false,
+            stage: "compacting",
+            startedAt: event.at,
+            endedAt: next?.at ?? event.at,
+          });
         }
         break;
       case "user":
@@ -220,12 +241,14 @@ export function activitySteps(events: readonly ActivityEvent[]): SteadyStep[] {
   });
 
   if (steps.length === 0 && turnStart) {
-    return [{ key: `request:${turnStart.id}`, text: "已发送请求，等待模型响应", important: false, startedAt: turnStart.at }];
+    return [
+      { key: `request:${turnStart.id}`, text: "已发送请求，等待模型响应", important: false, stage: "request", startedAt: turnStart.at },
+    ];
   }
   // 最后一步也结束了、回合却没结束：模型在想下一步。
   const tail = steps[steps.length - 1];
   if (tail && tail.endedAt !== undefined) {
-    steps.push({ key: `after:${tail.key}`, text: "正在思考", important: false, startedAt: tail.endedAt });
+    steps.push({ key: `after:${tail.key}`, text: "正在思考", important: false, stage: "thinking", startedAt: tail.endedAt });
   }
   return steps;
 }

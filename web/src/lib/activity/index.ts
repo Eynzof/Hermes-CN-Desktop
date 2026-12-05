@@ -36,7 +36,9 @@ export {
 } from "./tool-parts";
 export type { ChecklistStatus, DiffMark, DiffRow, ToolPart } from "./tool-parts";
 export { activitySteps, steady, STEADY_MIN_MS, toolActivityText, turnStartedAt } from "./steady";
-export type { SteadyOptions, SteadyResult, SteadyState, SteadyStep } from "./steady";
+export type { SteadyOptions, SteadyResult, SteadyStage, SteadyState, SteadyStep } from "./steady";
+export { tailView, withoutDelay } from "./tail";
+export type { TailPhase, TailView } from "./tail";
 export { formatClock, formatSpan, formatStepDuration, formatTokens } from "./format";
 export { explainError } from "./errors";
 export type { ErrorExplanation } from "./errors";

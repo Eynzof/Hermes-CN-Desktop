@@ -2,6 +2,8 @@
 export { ActivityPanel, historyAsText, resetActivityPanelMemory } from "./activity-panel";
 export type { ActivityPanelProps } from "./activity-panel";
 export { ActivityLine, commonPrefixLength, preferTurnPhase } from "./activity-line";
+export { ActivityTail } from "./activity-tail";
+export type { ActivityTailProps } from "./activity-tail";
 export type { ActivityLineProps } from "./activity-line";
 export { HistoryItem } from "./history-item";
 export type { HistoryItemProps } from "./history-item";

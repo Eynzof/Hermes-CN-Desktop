@@ -84,7 +84,7 @@
   font: inherit;
   font-size: var(--type-meta-size);
   cursor: pointer;
-  transition: background-color var(--motion-control, 140ms) ease-out;
+  transition: background-color var(--motion-control, 140ms) var(--motion-ease-out, ease-out);
 }
 
 .headerButton:hover,
@@ -95,7 +95,7 @@
 
 .headerChevron {
   color: var(--color-faint);
-  transition: transform var(--motion-control, 140ms) ease-out;
+  transition: transform var(--motion-control, 140ms) var(--motion-ease-out, ease-out);
 }
 
 .headerButton[aria-expanded="true"] .headerChevron {
@@ -115,7 +115,7 @@
   background: transparent;
   color: var(--color-muted);
   cursor: pointer;
-  transition: background-color var(--motion-control, 140ms) ease-out;
+  transition: background-color var(--motion-control, 140ms) var(--motion-ease-out, ease-out);
 }
 
 .iconButton:hover {
@@ -144,7 +144,7 @@
 
 button.agent {
   cursor: pointer;
-  transition: background-color var(--motion-control, 140ms) ease-out;
+  transition: background-color var(--motion-control, 140ms) var(--motion-ease-out, ease-out);
 }
 
 button.agent:hover {
@@ -191,8 +191,8 @@ button.agent:hover {
   line-height: var(--type-meta-line);
   cursor: pointer;
   transition:
-    background-color var(--motion-control, 140ms) ease-out,
-    color var(--motion-control, 140ms) ease-out;
+    background-color var(--motion-control, 140ms) var(--motion-ease-out, ease-out),
+    color var(--motion-control, 140ms) var(--motion-ease-out, ease-out);
 }
 
 .chip:hover {
@@ -348,7 +348,7 @@ button.agent:hover {
   font: inherit;
   font-size: var(--type-meta-size);
   cursor: pointer;
-  transition: background-color var(--motion-control, 140ms) ease-out;
+  transition: background-color var(--motion-control, 140ms) var(--motion-ease-out, ease-out);
 }
 
 .popoverAction:hover {
@@ -391,7 +391,8 @@ code.popoverValue {
   overscroll-behavior: contain;
 }
 
-/* 时间线：一条 1px 竖线穿过 16px 图标列的正中。 */
+/* 时间线：竖线由每一项自己画（history-item.module.css 的 ::before），
+   从图标下方连到下一项，最后一项下面不拖尾。 */
 .list {
   position: relative;
   display: flex;
@@ -402,20 +403,9 @@ code.popoverValue {
   list-style: none;
 }
 
-.list::before {
-  position: absolute;
-  top: 8px;
-  bottom: 8px;
-  left: 8px;
-  width: 1px;
-  background: var(--color-line);
-  content: "";
-  transform: translateX(-50%);
-}
-
 .list > [data-focus="true"] {
   border-radius: var(--radius-option, 12px);
-  animation: activity-panel-focus 1600ms ease-out both;
+  animation: activity-panel-focus var(--motion-breathe, 1600ms) var(--motion-ease-out, ease-out) both;
 }
 
 @keyframes activity-panel-focus {
@@ -447,40 +437,6 @@ code.popoverValue {
   color: var(--color-text);
 }
 
-.tail {
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr);
-  align-items: center;
-  column-gap: 8px;
-  min-height: 20px;
-}
-
-.tailIcon {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 20px;
-  background: var(--ap-bg);
-  color: var(--color-accent);
-}
-
-.tailLine {
-  color: var(--color-muted);
-}
-
-.spin {
-  animation: activity-panel-spin 1s linear infinite;
-}
-
-@keyframes activity-panel-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .empty {
   margin: 0;
   padding: 24px 0;
@@ -491,7 +447,6 @@ code.popoverValue {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .spin,
   .list > [data-focus="true"] {
     animation: none;
   }

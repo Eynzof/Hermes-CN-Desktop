@@ -82,8 +82,10 @@ describe("turn phase", () => {
       const out = html(<ActivityLine events={waiting} running sessionId="gw-1" />);
       expect(out).toContain('data-phase="retrying"');
       expect(out).toContain('data-state="retrying"');
-      expect(out).toContain("重试第 2 次（超时），5 秒后");
-      expect(out).toContain("还剩 5 秒");
+      // 原话里的「5 秒后」去掉，秒数只由倒计时给。
+      expect(out).toContain("重试第 2 次（超时）");
+      expect(out).not.toContain("（超时），5 秒后");
+      expect(out).toContain("5 秒后重试");
       // 别的会话不受影响。
       expect(html(<ActivityLine events={waiting} running sessionId="gw-2" />)).not.toContain("data-phase");
     } finally {

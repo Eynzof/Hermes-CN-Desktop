@@ -15,6 +15,7 @@ import {
   type ToolEvent,
   type ToolPart,
 } from "@/lib/activity";
+import { Collapse } from "./collapse";
 import s from "./tool-step-detail.module.css";
 
 /** 代码、输出默认显示的行数；diff 默认显示的行数。 */
@@ -251,7 +252,7 @@ function SubSteps({ events }: { events: ToolEvent[] }) {
               <span className={s.subText}>{stepText(event)}</span>
               <span className={s.subMeta}>{event.status === "error" ? "失败" : event.status === "running" ? "进行中" : formatStepDuration(event.durationMs)}</span>
             </button>
-            {expanded ? <ToolStepDetail event={event} /> : null}
+            <Collapse open={expanded}>{() => <ToolStepDetail event={event} />}</Collapse>
           </div>
         );
       })}
@@ -274,7 +275,7 @@ export const ToolStepDetail = memo(function ToolStepDetail({ event, childEvents 
     return result.some((part) => part.kind === "diff") ? parts.filter((part) => part.kind !== "diff") : parts;
   }, [event, result]);
   return (
-    <div className={s.detail} data-motion="attach">
+    <div className={s.detail}>
       <Parts parts={call} />
       {event.status === "running" ? (
         <div className={s.none}>还在运行，结果出来后显示在这里</div>
