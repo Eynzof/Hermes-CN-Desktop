@@ -326,39 +326,39 @@
 }
 
 .sourceChip[data-tone="tui"] {
-  color: #4f6e44;
-  background: color-mix(in srgb, #22c55e 16%, transparent);
+  color: var(--color-green);
+  background: var(--color-green-bg);
   font-family: var(--h-font-mono);
 }
 
 .sourceChip[data-tone="web"] {
-  color: #3a4f6e;
-  background: color-mix(in srgb, #5a89ff 14%, transparent);
+  color: var(--color-blue);
+  background: var(--color-blue-bg);
 }
 
 .sourceChip[data-tone="dashboard"] {
-  color: #6e4f3a;
-  background: color-mix(in srgb, #f0a040 16%, transparent);
+  color: var(--color-warn);
+  background: var(--color-warn-bg);
 }
 
 .sourceChip[data-tone="wechat"] {
-  color: #2f6e3c;
-  background: color-mix(in srgb, #07c160 16%, transparent);
+  color: var(--color-green);
+  background: var(--color-green-bg);
 }
 
 .sourceChip[data-tone="feishu"] {
-  color: #2f5a8c;
-  background: color-mix(in srgb, #3370ff 14%, transparent);
+  color: var(--color-blue);
+  background: var(--color-blue-bg);
 }
 
 .sourceChip[data-tone="tg"] {
-  color: #2f6e8a;
-  background: color-mix(in srgb, #229ed9 16%, transparent);
+  color: var(--color-blue);
+  background: var(--color-blue-bg);
 }
 
 .sourceChip[data-tone="custom"] {
   color: var(--color-text-2);
-  background: var(--color-card);
+  background: transparent;
   border: 1px dashed var(--color-line);
   padding: 4px 4px;
 }

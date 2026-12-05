@@ -24,9 +24,9 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 24px;
+  padding: 16px 24px 8px;
   background: var(--color-canvas);
-  border-bottom: 1px solid var(--color-line-soft);
+  border-bottom: 0;
 }
 
 .filtersRow {
@@ -38,10 +38,12 @@
 
 .seg {
   display: inline-flex;
-  border: 1px solid var(--color-line);
-  background: var(--color-field);
+  border: 0;
+  background: var(--color-chip);
   border-radius: var(--radius-field);
   overflow: hidden;
+  gap: 4px;
+  padding: 4px;
 }
 
 .segItem {
@@ -49,13 +51,16 @@
   align-items: center;
   gap: 4px;
   padding: 4px 12px;
-  font-size: var(--type-meta-size);
+  font-size: var(--type-ui-size);
   color: var(--color-text-2);
   border: none;
   background: transparent;
-  border-right: 1px solid var(--color-line);
+  border-right: 0;
   cursor: pointer;
   font-family: var(--h-font-cn);
+  border-radius: var(--radius-sm);
+  line-height: var(--type-ui-line);
+  transition: background var(--motion-control) var(--motion-ease-out), color var(--motion-control) var(--motion-ease-out);
 }
 
 .seg .segItem:last-child {
@@ -63,15 +68,16 @@
 }
 
 .segItem:hover {
-  background: var(--color-card);
+  background: var(--color-hover);
   color: var(--color-text);
 }
 
 .segItem[data-active="true"] {
-  background: var(--color-chip);
+  background: var(--color-field);
   color: var(--color-text);
   /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
   -webkit-text-stroke: var(--h-active-text-stroke);
+  box-shadow: 0 0 0 1px var(--color-line-soft);
 }
 
 .segCount {
@@ -115,7 +121,7 @@
   background: var(--color-field);
   border-radius: var(--radius-field);
   color: var(--color-muted);
-  font-size: var(--type-meta-size);
+  font-size: var(--type-ui-size);
 }
 
 .searchBox input {
@@ -125,12 +131,12 @@
   background: transparent;
   outline: none;
   color: var(--color-text);
-  font-size: var(--type-meta-size);
+  font-size: var(--type-ui-size);
   font-family: var(--h-font-cn);
 }
 
 .searchBox input::placeholder {
-  color: var(--color-muted);
+  color: var(--color-faint);
 }
 
 .bulkBar {
@@ -369,33 +375,34 @@
 }
 
 .dayGroup {
-  padding: 20px 24px 0;
+  padding: 24px 24px 0;
 }
 
 .dayHead {
   display: flex;
   align-items: baseline;
   gap: 12px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--color-line);
+  padding-bottom: 8px;
+  border-bottom: 0;
   margin-bottom: 8px;
 }
 
 .dayLabel {
-  font-size: var(--type-ui-size);
+  font-size: var(--type-title-size);
   font-weight: 600;
   color: var(--color-text);
+  line-height: var(--type-title-line);
 }
 
 .dayCount {
-  font-size: var(--type-caption-size);
+  font-size: var(--type-meta-size);
   color: var(--color-muted);
   font-family: var(--h-font-mono);
 }
 
 .dayTotals {
   margin-left: auto;
-  font-size: var(--type-caption-size);
+  font-size: var(--type-meta-size);
   color: var(--color-muted);
   font-family: var(--h-font-mono);
 }
@@ -431,10 +438,10 @@
 
 .colHead {
   padding: 8px 12px;
-  font-size: var(--type-caption-size);
+  font-size: var(--type-meta-size);
   color: var(--color-muted);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  letter-spacing: 0;
+  text-transform: none;
   border-bottom: 1px solid var(--color-line-soft);
 }
 
@@ -447,17 +454,17 @@
   border-radius: var(--radius-option);
   cursor: pointer;
   border: 1px solid transparent;
-  transition: background 0.08s, border-color 0.08s;
+  transition: background var(--motion-control) var(--motion-ease-out);
 }
 
 .convRow:hover {
-  background: var(--color-card);
-  border-color: var(--color-line);
+  background: var(--color-hover);
+  border-color: transparent;
 }
 
 .convRow[data-selected="true"] {
-  background: var(--color-chip);
-  border-color: var(--color-line);
+  background: var(--color-selected);
+  border-color: transparent;
 }
 
 .convRow[data-status="failed"] .titleText {
@@ -532,7 +539,7 @@
 }
 
 .cellMore:hover {
-  background: var(--color-chip);
+  background: var(--color-hover);
   color: var(--color-text);
 }
 
@@ -543,9 +550,9 @@
 
 /* source chip tones */
 .sourceChip {
-  font-size: var(--type-caption-size);
+  font-size: var(--type-meta-size);
   color: var(--color-text-2);
-  padding: 4px 8px;
+  padding: 0 8px;
   background: var(--color-chip);
   border-radius: var(--radius-sm);
   text-align: center;
@@ -553,6 +560,7 @@
   letter-spacing: 0.02em;
   justify-self: start;
   font-family: var(--h-font-cn);
+  line-height: var(--type-meta-line);
 }
 
 .sourceChip[data-tone="cli"] {
@@ -560,59 +568,59 @@
 }
 
 .sourceChip[data-tone="tui"] {
-  color: #4f6e44;
-  background: color-mix(in srgb, #22c55e 16%, transparent);
+  color: var(--color-green);
+  background: var(--color-green-bg);
   font-family: var(--h-font-mono);
 }
 
 .sourceChip[data-tone="web"] {
-  color: #3a4f6e;
-  background: color-mix(in srgb, #5a89ff 14%, transparent);
+  color: var(--color-blue);
+  background: var(--color-blue-bg);
 }
 
 .sourceChip[data-tone="dashboard"] {
-  color: #6e4f3a;
-  background: color-mix(in srgb, #f0a040 16%, transparent);
+  color: var(--color-warn);
+  background: var(--color-warn-bg);
 }
 
 .sourceChip[data-tone="wechat"] {
-  color: #2f6e3c;
-  background: color-mix(in srgb, #07c160 16%, transparent);
+  color: var(--color-green);
+  background: var(--color-green-bg);
 }
 
 .sourceChip[data-tone="feishu"] {
-  color: #2f5a8c;
-  background: color-mix(in srgb, #3370ff 14%, transparent);
+  color: var(--color-blue);
+  background: var(--color-blue-bg);
 }
 
 .sourceChip[data-tone="tg"] {
-  color: #2f6e8a;
-  background: color-mix(in srgb, #229ed9 16%, transparent);
+  color: var(--color-blue);
+  background: var(--color-blue-bg);
 }
 
 .sourceChip[data-tone="slack"] {
-  color: #6e3aa0;
-  background: color-mix(in srgb, #6b3fa0 14%, transparent);
+  color: var(--color-purple);
+  background: var(--color-purple-bg);
 }
 
 .sourceChip[data-tone="discord"] {
-  color: #4a4fa0;
-  background: color-mix(in srgb, #5865f2 14%, transparent);
+  color: var(--color-purple);
+  background: var(--color-purple-bg);
 }
 
 .sourceChip[data-tone="whatsapp"] {
-  color: #2f6e3c;
-  background: color-mix(in srgb, #25d366 14%, transparent);
+  color: var(--color-green);
+  background: var(--color-green-bg);
 }
 
 .sourceChip[data-tone="dingtalk"] {
-  color: #2f5a8c;
-  background: color-mix(in srgb, #1d6cd0 14%, transparent);
+  color: var(--color-blue);
+  background: var(--color-blue-bg);
 }
 
 .sourceChip[data-tone="custom"] {
   color: var(--color-text-2);
-  background: var(--color-card);
+  background: transparent;
   border: 1px dashed var(--color-line);
   padding: 4px 4px;
 }
@@ -630,7 +638,7 @@
   align-items: center;
   justify-content: space-between;
   padding: 16px 24px;
-  border-top: 1px solid var(--color-line);
+  border-top: 1px solid var(--color-line-soft);
   font-size: var(--type-meta-size);
   color: var(--color-muted);
   background: var(--color-canvas);
@@ -639,4 +647,9 @@
 
 .footNote {
   font-family: var(--h-font-mono);
+}
+
+:global(:is([data-theme="dark-modern"], [data-theme="dark"], [data-theme="dracula"], [data-theme="catppuccin-mocha"])) .segItem[data-active="true"] {
+  background: color-mix(in srgb, var(--color-chip) 84%, var(--color-text));
+  box-shadow: none;
 }
