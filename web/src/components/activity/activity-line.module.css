@@ -1,0 +1,147 @@
+/* 聊天底部 / 会话列表第二行共用的那一行状态。令牌见 packages/shared-ui/src/tokens/v2.css。 */
+
+.line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--color-text-2);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+}
+
+.line[data-variant="list"] {
+  gap: 4px;
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.line[data-variant="list"][data-state="running"] {
+  color: var(--color-text-2);
+}
+
+.line[data-state="waiting"] {
+  color: var(--color-warn);
+}
+
+.line[data-variant="list"][data-state="waiting"] {
+  font-weight: var(--type-weight-strong, 600);
+}
+
+.main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+button.main {
+  cursor: pointer;
+}
+
+.line[data-variant="chat"] button.main {
+  flex: 0 1 auto;
+  padding: 4px 8px;
+  border-radius: var(--radius-option, 12px);
+  transition: background-color var(--motion-control, 140ms) ease-out;
+}
+
+.line[data-variant="chat"] button.main:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.icon {
+  flex: 0 0 auto;
+  color: var(--color-accent);
+}
+
+.line[data-state="waiting"] .icon {
+  color: var(--color-warn);
+}
+
+.spin {
+  animation: activity-line-spin 1s linear infinite;
+}
+
+@keyframes activity-line-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 逐字过渡：只有变了的后半段淡入，不位移（不追布局）。 */
+.fresh {
+  animation: activity-line-fade var(--motion-enter, 220ms) var(--motion-ease-out, ease-out) both;
+}
+
+@keyframes activity-line-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+.timer {
+  flex: 0 0 auto;
+  color: var(--color-faint);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-line);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.line[data-variant="chat"] .timer {
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.chevron {
+  flex: 0 0 auto;
+  color: var(--color-faint);
+}
+
+.stop {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-2);
+  font: inherit;
+  font-size: var(--type-meta-size);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-control, 140ms) ease-out,
+    color var(--motion-control, 140ms) ease-out;
+}
+
+.stop:hover {
+  background: var(--color-red-bg);
+  color: var(--color-red);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin,
+  .fresh {
+    animation: none;
+  }
+}

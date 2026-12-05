@@ -33,6 +33,6 @@ export {
   toolResultParts,
 } from "./tool-parts";
 export type { ChecklistStatus, DiffMark, DiffRow, ToolPart } from "./tool-parts";
-export { activitySteps, steady, STEADY_MIN_MS, toolActivityText } from "./steady";
+export { activitySteps, steady, STEADY_MIN_MS, toolActivityText, turnStartedAt } from "./steady";
 export type { SteadyOptions, SteadyResult, SteadyState, SteadyStep } from "./steady";
 export { formatClock, formatSpan, formatStepDuration } from "./format";

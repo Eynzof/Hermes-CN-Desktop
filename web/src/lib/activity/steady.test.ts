@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { codingSession, failedTurn, liveTurn, T0 } from "./__fixtures__/sessions";
-import { activitySteps, steady, type SteadyState, type SteadyStep } from "./steady";
+import { activitySteps, steady, turnStartedAt, type SteadyState, type SteadyStep } from "./steady";
 import type { ActivityEvent } from "./types";
 
 const step = (key: string, startedAt: number, endedAt?: number, important = false): SteadyStep => ({
@@ -192,5 +192,26 @@ describe("activitySteps", () => {
     for (let i = 1; i < shown.length; i += 1) {
       expect(shown[i][0] - shown[i - 1][0]).toBeGreaterThanOrEqual(700);
     }
+  });
+});
+
+describe("waiting 与回合起点", () => {
+  it("等待用户的那一步带 waiting 标记", () => {
+    const events: ActivityEvent[] = [
+      { kind: "user", id: "u", at: 1000, text: "升级依赖" },
+      { kind: "state", id: "w", at: 2000, state: "waiting_user", detail: "现在升级吗？" },
+    ];
+    const steps = activitySteps(events);
+    expect(steps.at(-1)).toMatchObject({ key: "w", waiting: true, important: true });
+  });
+
+  it("turnStartedAt 取最后一条非 steer 用户消息", () => {
+    const events: ActivityEvent[] = [
+      { kind: "user", id: "u1", at: 1000, text: "第一轮" },
+      { kind: "user", id: "u2", at: 5000, text: "第二轮" },
+      { kind: "user", id: "u3", at: 7000, text: "补充", steer: true },
+    ];
+    expect(turnStartedAt(events)).toBe(5000);
+    expect(turnStartedAt([])).toBeNull();
   });
 });

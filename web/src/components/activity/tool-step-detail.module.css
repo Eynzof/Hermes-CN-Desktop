@@ -1,0 +1,349 @@
+/* 一步调用展开后的内容。颜色、字号用设计系统 v2 令牌。 */
+
+.detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 8px;
+  min-width: 0;
+}
+
+.caption {
+  color: var(--color-faint);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-line);
+}
+
+.block {
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field, 12px);
+  background: var(--color-code-ground);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.block[data-tone="failed"] {
+  background: var(--color-red-bg);
+  border-color: transparent;
+}
+
+.blockBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 4px 0 12px;
+  color: var(--color-faint);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-line);
+}
+
+.blockLabel {
+  white-space: nowrap;
+}
+
+.copy {
+  opacity: 0;
+  transition: opacity var(--motion-control, 140ms) ease-out;
+}
+
+.block:hover .copy,
+.block:focus-within .copy {
+  opacity: 1;
+}
+
+.pre {
+  margin: 0;
+  padding: 0 12px 8px;
+  max-height: 480px;
+  overflow: auto;
+  color: var(--color-text-2);
+  font-family: var(--h-font-mono);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  white-space: pre-wrap;
+  word-break: break-word;
+  tab-size: 2;
+}
+
+.block[data-tone="command"] .pre {
+  color: var(--color-text);
+}
+
+.block[data-tone="failed"] .pre {
+  color: var(--color-red);
+}
+
+.more {
+  display: block;
+  width: 100%;
+  padding: 4px 12px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--color-muted);
+  font: inherit;
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-line);
+  text-align: left;
+  cursor: pointer;
+}
+
+.more:hover {
+  color: var(--color-text);
+}
+
+.highlighted {
+  min-width: 0;
+  font-size: var(--type-meta-size);
+}
+
+.diff {
+  max-height: 480px;
+  overflow: auto;
+  padding-bottom: 8px;
+  font-family: var(--h-font-mono);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.diffRow {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  padding-right: 12px;
+  color: var(--color-text-2);
+}
+
+.diffRow[data-mark="+"] {
+  background: var(--color-green-bg);
+  color: var(--color-text);
+}
+
+.diffRow[data-mark="-"] {
+  background: var(--color-red-bg);
+  color: var(--color-text);
+}
+
+.diffRow[data-mark="@"] {
+  color: var(--color-faint);
+}
+
+.diffMark {
+  text-align: center;
+  color: var(--color-faint);
+  user-select: none;
+}
+
+.diffRow[data-mark="+"] .diffMark {
+  color: var(--color-green);
+}
+
+.diffRow[data-mark="-"] .diffMark {
+  color: var(--color-red);
+}
+
+.diffText {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.added {
+  color: var(--color-green);
+}
+
+.removed {
+  color: var(--color-red);
+}
+
+.path {
+  min-width: 0;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  overflow-wrap: anywhere;
+}
+
+.pathText {
+  color: var(--color-text);
+  font-family: var(--h-font-mono);
+}
+
+.pathExtra {
+  color: var(--color-muted);
+}
+
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.fact {
+  display: inline-flex;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 8px;
+  border-radius: var(--radius-option, 12px);
+  background: var(--color-chip);
+  color: var(--color-text-2);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-meta-line);
+}
+
+.factKey {
+  color: var(--color-muted);
+}
+
+.factValue {
+  font-family: var(--h-font-mono);
+  overflow-wrap: anywhere;
+}
+
+.checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+}
+
+.checkItem {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  color: var(--color-text);
+}
+
+/* 16px 图标放进 20px 高（ui 行高）的框里，和第一行文字居中对齐。 */
+.checkIcon {
+  height: 20px;
+  color: var(--color-faint);
+}
+
+.checkItem[data-status="done"] .checkIcon {
+  color: var(--color-green);
+}
+
+.checkItem[data-status="active"] .checkIcon {
+  color: var(--color-accent);
+}
+
+.checkItem[data-status="cancelled"] {
+  color: var(--color-faint);
+  text-decoration: line-through;
+}
+
+.fields {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.fieldShort {
+  display: grid;
+  grid-template-columns: minmax(64px, max-content) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.fieldLong {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fieldKey {
+  color: var(--color-muted);
+  font-family: var(--h-font-mono);
+}
+
+.fieldValue,
+.fieldBlock {
+  margin: 0;
+  min-width: 0;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.lead {
+  color: var(--color-text);
+  font-family: var(--h-font-mono);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  overflow-wrap: anywhere;
+}
+
+.markdown {
+  min-width: 0;
+  color: var(--color-text);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+}
+
+.none {
+  color: var(--color-faint);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.sub {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 12px;
+  border-left: 1px solid var(--color-line);
+}
+
+.subRow {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: baseline;
+  width: 100%;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-option, 12px);
+  background: transparent;
+  color: var(--color-text-2);
+  font: inherit;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  text-align: left;
+  cursor: pointer;
+}
+
+.subRow:hover {
+  background: var(--color-hover);
+}
+
+.subRow[data-status="error"] {
+  color: var(--color-red);
+}
+
+.subLabel {
+  color: var(--color-faint);
+  font-size: var(--type-caption-size);
+}
+
+.subText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subMeta {
+  color: var(--color-faint);
+  font-size: var(--type-caption-size);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .copy {
+    transition: none;
+  }
+}

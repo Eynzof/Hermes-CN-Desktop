@@ -1,0 +1,347 @@
+/* 右侧「执行历史」。令牌见 packages/shared-ui/src/tokens/v2.css；
+   --ap-bg 给时间线图标、时间分隔垫底，盖住竖线。 */
+
+.panel {
+  --ap-bg: var(--color-canvas);
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  width: 380px;
+  min-height: 0;
+  border-left: 1px solid var(--color-line);
+  background: var(--ap-bg);
+  color: var(--color-text);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  overflow: hidden;
+}
+
+.header {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px 8px;
+}
+
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.titleIcon {
+  flex: 0 0 auto;
+  color: var(--color-muted);
+}
+
+.title {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-weight: var(--type-weight-strong, 600);
+  white-space: nowrap;
+}
+
+.subtitle {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-faint);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.headerButton {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-option, 12px);
+  background: transparent;
+  color: var(--color-muted);
+  font: inherit;
+  font-size: var(--type-meta-size);
+  cursor: pointer;
+  transition: background-color var(--motion-control, 140ms) ease-out;
+}
+
+.headerButton:hover,
+.headerButton[aria-expanded="true"] {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.headerChevron {
+  color: var(--color-faint);
+  transition: transform var(--motion-control, 140ms) ease-out;
+}
+
+.headerButton[aria-expanded="true"] .headerChevron {
+  transform: rotate(180deg);
+}
+
+.iconButton {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-option, 12px);
+  background: transparent;
+  color: var(--color-muted);
+  cursor: pointer;
+  transition: background-color var(--motion-control, 140ms) ease-out;
+}
+
+.iconButton:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-muted);
+  font: inherit;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-control, 140ms) ease-out,
+    color var(--motion-control, 140ms) ease-out;
+}
+
+.chip:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.chip[aria-pressed="true"] {
+  border-color: var(--color-line);
+  background: var(--color-chip);
+  color: var(--color-text);
+}
+
+.chipCount {
+  color: var(--color-red);
+  font-size: var(--type-caption-size);
+  font-variant-numeric: tabular-nums;
+}
+
+.popover {
+  position: absolute;
+  top: 44px;
+  right: 16px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 280px;
+  padding: 12px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-menu, 20px);
+  background: var(--color-raised);
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  margin: 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.stats div {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+}
+
+.stats dt {
+  color: var(--color-faint);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-line);
+}
+
+.stats dd {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  font-variant-numeric: tabular-nums;
+}
+
+.stats dd[data-tone="error"] {
+  color: var(--color-red);
+}
+
+.popoverRow {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.popoverKey {
+  color: var(--color-muted);
+}
+
+.popoverValue {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-2);
+  font-family: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+code.popoverValue {
+  font-family: var(--h-font-mono);
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  padding: 8px 16px 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* 时间线：一条 1px 竖线穿过 16px 图标列的正中。 */
+.list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.list::before {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 8px;
+  width: 1px;
+  background: var(--color-line);
+  content: "";
+  transform: translateX(-50%);
+}
+
+.list > [data-focus="true"] {
+  border-radius: var(--radius-option, 12px);
+  animation: activity-panel-focus 1600ms ease-out both;
+}
+
+@keyframes activity-panel-focus {
+  from {
+    background: var(--color-selected);
+  }
+  to {
+    background: transparent;
+  }
+}
+
+.earlier {
+  display: block;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-option, 12px);
+  background: transparent;
+  color: var(--color-muted);
+  font: inherit;
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-line);
+  cursor: pointer;
+}
+
+.earlier:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.tail {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 8px;
+  min-height: 20px;
+}
+
+.tailIcon {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 20px;
+  background: var(--ap-bg);
+  color: var(--color-accent);
+}
+
+.tailLine {
+  color: var(--color-muted);
+}
+
+.spin {
+  animation: activity-panel-spin 1s linear infinite;
+}
+
+@keyframes activity-panel-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.empty {
+  margin: 0;
+  padding: 24px 0;
+  color: var(--color-faint);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin,
+  .list > [data-focus="true"] {
+    animation: none;
+  }
+}

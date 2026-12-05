@@ -15,6 +15,8 @@ export interface SteadyStep {
   startedAt: number;
   /** 结束时间；还在进行时不填。 */
   endedAt?: number;
+  /** 在等用户回答（clarify/审批）：状态行用橙色、不计时。 */
+  waiting?: boolean;
 }
 
 export interface SteadyState {
@@ -46,8 +48,15 @@ function isLive(step: SteadyStep): boolean {
 }
 
 function toStep(step: SteadyStep): SteadyStep {
-  const { key, text, important, startedAt, endedAt } = step;
-  return endedAt === undefined ? { key, text, important, startedAt } : { key, text, important, startedAt, endedAt };
+  const { key, text, important, startedAt, endedAt, waiting } = step;
+  return {
+    key,
+    text,
+    important,
+    startedAt,
+    ...(endedAt === undefined ? {} : { endedAt }),
+    ...(waiting ? { waiting } : {}),
+  };
 }
 
 /** 状态行里一步工具调用的说法：自带说明原样用，否则「正在 + 动词 + 对象」。 */
@@ -126,19 +135,27 @@ export function steady(
 
 const IDLE_STATES = new Set(["done", "error", "interrupted"]);
 
+function lastTurnStart(events: readonly ActivityEvent[]): number {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const event = events[i];
+    if (event.kind === "user" && !event.steer) return i;
+  }
+  return -1;
+}
+
+/** 当前回合从什么时候开始（最后一条非 steer 用户消息；没有就取第一个事件）。状态行的计时从这里算。 */
+export function turnStartedAt(events: readonly ActivityEvent[]): number | null {
+  const start = lastTurnStart(events);
+  if (start >= 0) return events[start].at;
+  return events[0]?.at ?? null;
+}
+
 /**
  * 当前回合的候选步骤（最后一条非 steer 用户消息之后）。回合已结束（done/error/
  * interrupted）时返回空数组。子 agent 内部的调用不单独出现，由派出它的那一步代表。
  */
 export function activitySteps(events: readonly ActivityEvent[]): SteadyStep[] {
-  let start = -1;
-  for (let i = events.length - 1; i >= 0; i -= 1) {
-    const event = events[i];
-    if (event.kind === "user" && !event.steer) {
-      start = i;
-      break;
-    }
-  }
+  const start = lastTurnStart(events);
   const turnStart = start >= 0 ? events[start] : undefined;
   const turn = events.slice(start + 1).filter((e) => !(e.kind === "tool" && e.parentId));
   const last = turn[turn.length - 1];
@@ -184,6 +201,7 @@ export function activitySteps(events: readonly ActivityEvent[]): SteadyStep[] {
             key: event.id,
             text: event.detail ? `等待你的决定：${event.detail}` : "等待你的回复",
             important: true,
+            waiting: true,
             startedAt: event.at,
             ...(next ? { endedAt: next.at } : {}),
           });

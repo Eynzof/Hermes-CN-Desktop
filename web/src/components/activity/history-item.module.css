@@ -1,0 +1,334 @@
+/* 时间线的一项：左边 16px 图标压在竖线上，右边是内容。颜色、字号用设计系统 v2 令牌（packages/shared-ui/src/tokens/v2.css）。 */
+
+.item {
+  position: relative;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: 8px;
+  list-style: none;
+}
+
+.icon {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 20px;
+  background: var(--ap-bg, var(--color-canvas));
+  color: var(--color-muted);
+}
+
+.item[data-tone="error"] .icon {
+  color: var(--color-red);
+}
+
+.item[data-tone="running"] .icon {
+  color: var(--color-accent);
+}
+
+.item[data-tone="waiting_user"] .icon {
+  color: var(--color-warn);
+}
+
+.item[data-tone="done"] .icon {
+  color: var(--color-green);
+}
+
+.item[data-tone="compacted"] .icon,
+.item[data-tone="interrupted"] .icon {
+  color: var(--color-faint);
+}
+
+.spin {
+  animation: ap-spin 1s linear infinite;
+}
+
+@keyframes ap-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  color: var(--color-text);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+}
+
+.item[data-tone="waiting_user"] .title {
+  color: var(--color-warn);
+}
+
+.item[data-tone="error"] .title {
+  color: var(--color-red);
+}
+
+.item[data-tone="compacted"] .title,
+.item[data-tone="interrupted"] .title {
+  color: var(--color-muted);
+}
+
+.detail {
+  color: var(--color-muted);
+}
+
+.jump {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-option, 12px);
+  background: transparent;
+  color: var(--color-faint);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--motion-control, 140ms) ease-out;
+}
+
+.item:hover .jump,
+.jump:focus-visible {
+  opacity: 1;
+}
+
+.jump:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.quote {
+  padding: 8px 12px;
+  border-radius: var(--radius-option, 12px);
+  background: var(--color-card);
+}
+
+.card {
+  padding: 12px 16px;
+  border-radius: var(--radius-card, 20px);
+  background: var(--color-card);
+}
+
+.previewText {
+  color: var(--color-text-2);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.markdown {
+  min-width: 0;
+  color: var(--color-text);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+}
+
+.narration .previewText {
+  color: var(--color-text);
+}
+
+.more {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-muted);
+  font: inherit;
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-line);
+  cursor: pointer;
+}
+
+.card .more,
+.quote .more {
+  margin-top: 4px;
+}
+
+.more:hover {
+  color: var(--color-text);
+}
+
+.groupHead {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 16px;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 20px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-2);
+  font: inherit;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  text-align: left;
+  cursor: pointer;
+}
+
+.groupHead:hover,
+.groupHead[aria-expanded="true"] {
+  color: var(--color-text);
+}
+
+.summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.groupMeta {
+  color: var(--color-faint);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-line);
+  white-space: nowrap;
+}
+
+.chevron {
+  color: var(--color-faint);
+  transition: transform var(--motion-control, 140ms) ease-out;
+}
+
+.groupHead[aria-expanded="true"] .chevron {
+  transform: rotate(90deg);
+}
+
+.failed {
+  color: var(--color-red);
+}
+
+.timer {
+  color: var(--color-accent-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.rows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  min-width: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 28px;
+}
+
+.rowHead {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-option, 12px);
+  background: transparent;
+  color: var(--color-text-2);
+  font: inherit;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  text-align: left;
+  cursor: pointer;
+}
+
+.rowHead:hover,
+.rowHead[aria-expanded="true"] {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.row[data-status="error"] .rowText {
+  color: var(--color-red);
+}
+
+.rowLabel {
+  color: var(--color-faint);
+  font-size: var(--type-caption-size);
+  white-space: nowrap;
+}
+
+.rowText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowMeta {
+  color: var(--color-faint);
+  font-size: var(--type-caption-size);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rowBody {
+  padding: 0 8px 4px;
+}
+
+.thought {
+  padding: 8px 12px;
+  border-radius: var(--radius-option, 12px);
+  background: var(--color-card);
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.rowsPending {
+  padding: 4px 8px;
+  color: var(--color-faint);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-line);
+}
+
+.divider {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  justify-content: center;
+  list-style: none;
+  color: var(--color-faint);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-line);
+  font-variant-numeric: tabular-nums;
+}
+
+.divider span {
+  padding: 0 8px;
+  background: var(--ap-bg, var(--color-canvas));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation: none;
+  }
+
+  .chevron,
+  .jump {
+    transition: none;
+  }
+}
