@@ -115,6 +115,18 @@ export interface ChatSessionRuntime {
   turnJoinedMidway?: boolean;
   activeAssistantId?: string;
   interrupted?: boolean;
+  /**
+   * 最近一次结束的回合（message.complete / error / 自愈收尾）。之后到达的、
+   * 属于它（或不带 turn_id）的迟到流式事件一律丢弃：不新建助手消息，也不把
+   * 会话改回进行中。本地发起新回合（startPrompt）时清除。
+   */
+  settledTurn?: { at: number; turnId?: string };
+  /**
+   * 回合结束后收到的 message.start。先只记下来，等这一回合真的有内容
+   * （正文、推理、工具）时才开新回合：迟到或重复的 start 后面只跟空的
+   * thinking/reasoning 增量，不能把会话卡在「正在输出」。
+   */
+  pendingTurnStart?: { at: number; turnId?: string; messageId?: string };
 }
 
 export type ChatRuntimeBySession = Record<string, ChatSessionRuntime>;
@@ -214,6 +226,7 @@ function resetStream(runtime: ChatSessionRuntime, now: number): ChatSessionRunti
     statusKind: undefined,
     statusUpdatedAt: undefined,
     activeAssistantId: undefined,
+    pendingTurnStart: undefined,
     turnStartedAt: undefined,
     turnFirstTokenAt: undefined,
     turnJoinedMidway: undefined,
@@ -644,6 +657,129 @@ function finalizeAssistantParts(
   return parts;
 }
 
+// 回合结束后仍可能到达的流式事件。Core 在回合外收到的 message.start 会新开一个
+// 「回合」并给后续事件盖上这个新 turn_id，所以 turn_id 不同并不说明真有新回合；
+// 只有真正的内容才能开新回合。
+const SETTLED_TURN_STREAM_EVENTS = new Set([
+  "message.start",
+  "message.delta",
+  "message.interim",
+  "message.complete",
+  "thinking.delta",
+  "reasoning.delta",
+  "reasoning.available",
+  "tool.start",
+  "tool.generating",
+  "tool.complete",
+  "moa.reference",
+  "moa.aggregating",
+]);
+
+function eventTurnId(event: GatewayEvent, payload: Record<string, any>): string | undefined {
+  const fromPayload = payload.turn_id;
+  if (typeof fromPayload === "string" && fromPayload) return fromPayload;
+  const fromEnvelope = (event as { turn_id?: unknown }).turn_id;
+  return typeof fromEnvelope === "string" && fromEnvelope ? fromEnvelope : undefined;
+}
+
+function settledTurnIdFor(runtime: ChatSessionRuntime, event: GatewayEvent, payload: Record<string, any>): string | undefined {
+  const active = runtime.activeAssistantId
+    ? runtime.messages.find((message) => message.id === runtime.activeAssistantId)
+    : undefined;
+  return active?.metadata?.gatewayTurnId ?? eventTurnId(event, payload);
+}
+
+/** 当前用户消息之后最后一条已完成助手回复的正文（宽松比较用）。 */
+function settledReplyText(runtime: ChatSessionRuntime): string {
+  for (let index = runtime.messages.length - 1; index >= 0; index--) {
+    const message = runtime.messages[index];
+    if (message.role === "user") return "";
+    if (message.role === "assistant" && message.status === "complete") {
+      return looseComparableText(textFromParts(message.parts));
+    }
+  }
+  return "";
+}
+
+/** 这个事件是否带着能开启新回合的真实内容。 */
+function carriesTurnContent(runtime: ChatSessionRuntime, event: GatewayEvent, payload: Record<string, any>): boolean {
+  switch (event.type) {
+    case "message.delta":
+      return (typeof payload.text === "string" && payload.text.length > 0) || imagePartsFromPayload(payload).length > 0;
+    case "message.interim":
+    case "message.complete": {
+      const text = looseComparableText(typeof payload.text === "string" ? payload.text : "");
+      return text.length > 0 && text !== settledReplyText(runtime);
+    }
+    case "thinking.delta":
+    case "reasoning.delta":
+      return normalizeReasoningText(payload.text).length > 0;
+    case "tool.start":
+    case "moa.reference":
+      return true;
+    default:
+      return false;
+  }
+}
+
+/**
+ * 回合已结束时处理流式事件。返回 undefined 表示放行（按原逻辑处理），否则
+ * 返回处理后的运行时（丢弃时原样返回）。
+ */
+function reduceAfterSettledTurn(
+  runtime: ChatSessionRuntime,
+  event: GatewayEvent,
+  payload: Record<string, any>,
+  now: number,
+): ChatSessionRuntime | undefined {
+  const settled = runtime.settledTurn;
+  if (!settled || runtime.activeAssistantId) return undefined;
+  if (event.type === "session.info") {
+    // Core 报告有一个在本回合结束之后才开始的回合正在运行：真的新回合
+    // （例如重连期间开始的），恢复正常处理。
+    const startedSeconds = typeof payload.turn_started_at === "number" ? payload.turn_started_at : undefined;
+    if (payload.running && startedSeconds && startedSeconds * 1000 > settled.at) {
+      return reduceGatewayEventInner({ ...runtime, settledTurn: undefined, pendingTurnStart: undefined }, event, now);
+    }
+    return undefined;
+  }
+  if (!SETTLED_TURN_STREAM_EVENTS.has(event.type)) return undefined;
+
+  const turnId = eventTurnId(event, payload);
+  // 属于刚结束那一回合的迟到事件：一律丢弃。
+  if (turnId && settled.turnId && turnId === settled.turnId) return runtime;
+
+  if (event.type === "message.start") {
+    const messageId = typeof payload.message_id === "string" && payload.message_id ? payload.message_id : undefined;
+    return { ...runtime, pendingTurnStart: { at: now, turnId, messageId } };
+  }
+
+  const pending = runtime.pendingTurnStart;
+  const otherTurn = turnId !== undefined && turnId !== settled.turnId;
+  if (!carriesTurnContent(runtime, event, payload) || (!pending && !otherTurn)) {
+    // 空增量、重复的整段正文、或者既没有新的 message.start 也没有别的 turn_id
+    // 的迟到事件。迟到的空 message.complete 也只是清掉记下的 start。
+    if (event.type === "message.complete" && pending) return { ...runtime, pendingTurnStart: undefined };
+    return runtime;
+  }
+
+  // 真的新回合：先补上记下的（或隐含的）message.start，再处理这条内容。
+  const opened = reduceGatewayEventInner(
+    { ...runtime, settledTurn: undefined, pendingTurnStart: undefined },
+    {
+      type: "message.start",
+      session_id: event.session_id,
+      payload: {
+        ...(pending?.turnId ?? turnId ? { turn_id: pending?.turnId ?? turnId } : {}),
+        ...(pending?.messageId ? { message_id: pending.messageId } : {}),
+      },
+    } as GatewayEvent,
+    // 按记下的 start 时间开回合：消息 id、创建时间和计时都从真正的开始算起。
+    pending?.at ?? now,
+  );
+  return reduceGatewayEventInner(opened, event, now);
+}
+
 export function reduceGatewayEvent(
   runtime: ChatSessionRuntime,
   event: GatewayEvent,
@@ -676,6 +812,9 @@ function reduceGatewayEventInner(
       return runtime;
     }
   }
+
+  const afterSettled = reduceAfterSettledTurn(runtime, event, payload, now);
+  if (afterSettled !== undefined) return afterSettled;
 
   switch (event.type) {
     case "session.info": {
@@ -941,6 +1080,8 @@ function reduceGatewayEventInner(
         ...next,
         pendingClarifications: [],
         streamStatus: isErrorCompletion ? "error" : "complete",
+        settledTurn: { at: now, turnId: settledTurnIdFor(runtime, event, payload) },
+        pendingTurnStart: undefined,
         normalCompletionCount: payload.status === "complete"
           ? (runtime.normalCompletionCount ?? 0) + 1
           : runtime.normalCompletionCount,
@@ -1129,6 +1270,8 @@ function reduceGatewayEventInner(
         ...next,
         pendingClarifications: [],
         streamStatus: "error",
+        settledTurn: { at: now, turnId: settledTurnIdFor(runtime, event, payload) },
+        pendingTurnStart: undefined,
         statusMessage: text,
         statusKind: "error",
         statusUpdatedAt: now,
@@ -1254,6 +1397,41 @@ function isRecoverableStoredAssistant(liveAssistant: HermesUIMessage, storedAssi
   return liveHasOnlyProgress && storedHasContent;
 }
 
+/**
+ * 自愈：同一回合（同一条用户消息之后）已经有一条完成的回复，后面又挂着一条
+ * 空的、或者与它正文相同的 streaming 助手消息——这是回合结束后迟到的流式事件
+ * 留下的残片，Core 不会再为它发 message.complete。返回这条残片的 id。
+ */
+function strandedAssistantId(runtime: ChatSessionRuntime): string | undefined {
+  if (runtime.pendingApprovals.length > 0 || (runtime.pendingClarifications?.length ?? 0) > 0) return undefined;
+  const activeCandidate = runtime.activeAssistantId
+    ? runtime.messages.find((message) => message.id === runtime.activeAssistantId)
+    : undefined;
+  const liveAssistant = activeCandidate ?? [...runtime.messages]
+    .reverse()
+    .find((message) => message.role === "assistant" && message.status === "streaming");
+  if (!liveAssistant || liveAssistant.role !== "assistant") return undefined;
+  const liveIndex = runtime.messages.indexOf(liveAssistant);
+  let completedReply: HermesUIMessage | undefined;
+  for (let index = liveIndex - 1; index >= 0; index--) {
+    const message = runtime.messages[index];
+    if (message.role === "user") break;
+    if (message.role === "assistant" && message.status === "complete") {
+      completedReply = message;
+      break;
+    }
+  }
+  if (!completedReply) return undefined;
+  const liveParts = withoutProgressParts(liveAssistant.parts);
+  const empty = liveParts.every((part) => (part.type === "text" || part.type === "reasoning") && !part.text.trim());
+  if (empty) return liveAssistant.id;
+  if (liveParts.some((part) => part.type !== "text" && part.type !== "reasoning")) return undefined;
+  const liveText = looseComparableText(textFromParts(liveParts));
+  return liveText && liveText === looseComparableText(textFromParts(completedReply.parts))
+    ? liveAssistant.id
+    : undefined;
+}
+
 function recoverableAssistantId(
   runtime: ChatSessionRuntime,
   storedMessages: HermesUIMessage[],
@@ -1306,20 +1484,24 @@ function recoverableAssistantId(
 export const recoverCompletedTurnFromStoredMessagesAtom = atom(
   null,
   (_get, set, params: { sessionId: string; storedMessages: HermesUIMessage[]; now?: number }) => {
-    if (params.storedMessages.length === 0) return;
     const now = params.now ?? Date.now();
     set(chatRuntimeBySessionAtom, (state) => {
       const runtime = state[params.sessionId];
       if (!runtime || !isStreamingStatus(runtime.streamStatus)) return state;
 
-      const assistantId = recoverableAssistantId(runtime, params.storedMessages);
+      const assistantId = strandedAssistantId(runtime) ??
+        (params.storedMessages.length > 0 ? recoverableAssistantId(runtime, params.storedMessages) : undefined);
       if (!assistantId) return state;
+      const recovered = runtime.messages.find((message) => message.id === assistantId);
+      const messages = runtime.messages.filter((message) => message.id !== assistantId);
+      const reply = [...messages].reverse().find((message) => message.role === "assistant" && message.status === "complete");
 
       return {
         ...state,
         [params.sessionId]: {
           ...resetStream(runtime, now),
-          messages: runtime.messages.filter((message) => message.id !== assistantId),
+          messages,
+          settledTurn: { at: now, turnId: reply?.metadata?.gatewayTurnId ?? recovered?.metadata?.gatewayTurnId },
           streamStatus: "complete",
           pendingApprovals: [],
           updatedAt: now,
@@ -1345,6 +1527,7 @@ export const startPromptAtom = atom(
       updateSessionRuntime(state, params.sessionId, (runtime) => ({
         ...resetStream(runtime, now),
         interrupted: undefined,
+        settledTurn: undefined,
         localPromptCount: (runtime.localPromptCount ?? 0) + (params.retry ? 0 : 1),
         messages: [
           ...(params.retry
