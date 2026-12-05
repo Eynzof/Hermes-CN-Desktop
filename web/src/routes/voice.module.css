@@ -60,9 +60,9 @@
 .card {
   min-width: 0;
   padding: 20px;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-sidebar);
+  background: var(--color-card);
 }
 
 .card[data-wide="true"] {
@@ -113,9 +113,9 @@
   appearance: none;
   min-width: 0;
   padding: 12px;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card2);
   color: var(--color-text);
   cursor: pointer;
   font-family: var(--h-font-cn);

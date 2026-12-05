@@ -63,7 +63,7 @@
 }
 
 .menu button:hover {
-  background: var(--color-card);
+  background: var(--color-hover);
 }
 
 .menu button[data-tone="danger"] {
@@ -88,8 +88,8 @@
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 20px;
-  border: 1px solid var(--color-line-soft);
+  padding: 24px;
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
   background: var(--color-card);
 }
@@ -109,7 +109,7 @@
   height: 44px;
   border-radius: var(--radius-field);
   background: var(--color-chip);
-  color: var(--color-primary);
+  color: var(--color-text);
   flex-shrink: 0;
 }
 
@@ -119,12 +119,13 @@
 
 .heroMeta h2 {
   margin: 0 0 4px;
-  font-size: var(--type-title-size);
+  font-size: var(--type-heading-size);
   color: var(--color-text);
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  line-height: var(--type-heading-line);
 }
 
 .heroPath {
@@ -138,7 +139,7 @@
 
 .heroDates {
   margin-top: 4px;
-  font-size: var(--type-caption-size);
+  font-size: var(--type-meta-size);
   color: var(--color-muted);
   font-family: var(--h-font-mono);
 }
@@ -152,25 +153,26 @@
 }
 
 .statCard {
-  padding: 16px 16px;
-  border: 1px solid var(--color-line-soft);
+  padding: 20px 24px;
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
 }
 
 .statLabel {
-  font-size: var(--type-caption-size);
+  font-size: var(--type-meta-size);
   color: var(--color-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  text-transform: none;
+  letter-spacing: 0;
   margin-bottom: 8px;
 }
 
 .statValue {
-  font-size: var(--type-heading-size);
+  font-size: var(--type-display-size);
   color: var(--color-text);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  line-height: var(--type-display-line);
 }
 
 .statSub {
@@ -196,9 +198,10 @@
 
 .secHead h2 {
   margin: 0;
-  font-size: var(--type-body-size);
+  font-size: var(--type-title-size);
   color: var(--color-text);
   font-weight: 600;
+  line-height: var(--type-title-line);
 }
 
 .secMeta {
@@ -208,32 +211,32 @@
 }
 
 .tableWrap {
-  border: 1px solid var(--color-line-soft);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
   overflow: hidden;
 }
 
 .table {
   width: 100%;
   border-collapse: collapse;
-  font-size: var(--type-meta-size);
+  font-size: var(--type-ui-size);
 }
 
 .table thead th {
   text-align: left;
-  padding: 12px 12px;
-  font-size: var(--type-caption-size);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  padding: 12px 16px;
+  font-size: var(--type-meta-size);
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--color-muted);
-  background: var(--color-card);
+  background: transparent;
   border-bottom: 1px solid var(--color-line-soft);
   font-weight: 500;
 }
 
 .table tbody td {
-  padding: 12px 12px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--color-line-soft);
   color: var(--color-text);
   vertical-align: middle;
@@ -249,7 +252,7 @@
 }
 
 .table tbody tr:hover {
-  background: var(--color-card);
+  background: var(--color-hover);
 }
 
 .cellId {

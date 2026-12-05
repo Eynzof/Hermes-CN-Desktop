@@ -17,8 +17,8 @@
 }
 
 .card {
-  background: var(--color-canvas);
-  border: 1px solid var(--color-line);
+  background: var(--color-card);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
   padding: 24px 28px;
   min-width: 320px;
@@ -78,7 +78,7 @@
   overflow: auto;
   padding: 12px;
   background: var(--color-card);
-  border: 1px solid var(--color-line);
+  border: 1px solid var(--color-line-soft);
   border-radius: var(--radius-card);
   font-family: var(--h-font-mono);
   font-size: var(--type-meta-size);

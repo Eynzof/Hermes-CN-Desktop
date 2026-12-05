@@ -131,9 +131,9 @@
 .kpiCard,
 .rankingPanel,
 .stateCard {
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
   box-shadow: none;
 }
 

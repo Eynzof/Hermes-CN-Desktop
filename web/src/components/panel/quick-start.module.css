@@ -8,8 +8,8 @@
   display: block;
   width: 100%;
   text-align: left;
-  background: var(--color-canvas);
-  border: 1px solid var(--color-line);
+  background: var(--color-card);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
   padding: 12px 16px;
   cursor: pointer;

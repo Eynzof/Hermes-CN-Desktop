@@ -11,8 +11,8 @@
 .card {
   max-width: 420px;
   padding: 32px;
-  background: var(--color-canvas);
-  border: 1px solid var(--color-line);
+  background: var(--color-card);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
   text-align: center;
 }

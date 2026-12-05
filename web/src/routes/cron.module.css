@@ -71,9 +71,9 @@
 
 .listPane,
 .historyPane {
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-sidebar);
+  background: var(--color-card);
   overflow: hidden;
 }
 
@@ -233,10 +233,10 @@
 }
 
 .card {
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
   padding: 24px;
-  background: var(--color-canvas);
+  background: var(--color-card);
   box-shadow: none;
 }
 
@@ -347,9 +347,9 @@
   gap: 12px;
   align-items: flex-start;
   padding: 12px;
-  border: 1px solid var(--color-line-soft);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-sidebar);
+  background: var(--color-card2);
 }
 
 .infoTile[data-tone="err"] {
@@ -414,10 +414,10 @@
 
 .promptCard {
   margin-top: 20px;
-  border: 1px solid var(--color-line-soft);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
   overflow: hidden;
-  background: var(--color-sidebar);
+  background: var(--color-card2);
 }
 
 .promptHeader,
@@ -590,10 +590,10 @@
 
 .runDetailBox {
   margin: 8px;
-  border: 1px solid var(--color-line-soft);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
   overflow: hidden;
-  background: var(--color-canvas);
+  background: var(--color-card2);
 }
 
 .runDetailHeader span {

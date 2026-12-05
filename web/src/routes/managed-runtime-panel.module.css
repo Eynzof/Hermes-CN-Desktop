@@ -2,7 +2,7 @@
   display: grid;
   gap: 16px;
   padding: 20px;
-  border: 1px solid var(--color-line);
+  border: 1px solid var(--color-line-soft);
   border-radius: var(--radius-card);
   background: var(--color-card);
 }
@@ -116,9 +116,9 @@
   display: grid;
   gap: var(--h-button-gap);
   padding: var(--h-card-padding-sm);
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
 }
 
 .updateSourceTitle {

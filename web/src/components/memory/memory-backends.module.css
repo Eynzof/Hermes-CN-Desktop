@@ -1,7 +1,7 @@
 .backendPanel {
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--h-color-bg-secondary-surface);
+  background: var(--color-card);
   overflow: hidden;
 }
 
@@ -81,9 +81,9 @@
 }
 
 .backendLink {
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--h-color-bg-secondary-surface);
+  background: var(--color-card);
   padding: 12px;
   text-align: left;
   cursor: pointer;
@@ -180,9 +180,9 @@
 
 .backendDetail {
   margin: 0 16px 16px;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
   overflow: hidden;
 }
 
@@ -271,9 +271,9 @@
 .connectionStrip {
   margin-top: 12px;
   padding: 8px 12px;
-  border: 1px solid var(--color-line-soft);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-sidebar);
+  background: var(--color-card);
   display: grid;
   grid-template-columns: minmax(180px, 2fr) repeat(2, minmax(92px, 1fr));
   gap: 12px;
@@ -312,9 +312,9 @@
 
 .metric {
   padding: 12px;
-  border: 1px solid var(--color-line-soft);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-sidebar);
+  background: var(--color-card2);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -339,9 +339,9 @@
 
 .monitorCard {
   padding: 12px;
-  border: 1px solid var(--color-line-soft);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-sidebar);
+  background: var(--color-card2);
 }
 
 .monitorCard h4 {

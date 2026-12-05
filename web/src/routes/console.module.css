@@ -56,8 +56,8 @@
 .panel,
 .infoBox,
 .errorBox {
-  border: 1px solid var(--color-line);
-  background: var(--color-canvas);
+  border: 1px solid transparent;
+  background: var(--color-card);
   border-radius: var(--radius-card);
   box-shadow: none;
 }
@@ -206,9 +206,9 @@
 }
 
 .commandCard {
-  border: 1px solid var(--color-line-soft);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
   color: var(--color-text-2);
   padding: 12px;
   text-align: left;

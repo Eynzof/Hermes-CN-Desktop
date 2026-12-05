@@ -64,9 +64,9 @@
   flex-direction: column;
   gap: 16px;
   padding: 16px;
-  border: 1px solid var(--color-line-soft);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
 }
 
 .panelHint {
@@ -82,9 +82,10 @@
   gap: 4px;
   max-height: 280px;
   overflow-y: auto;
-  border: 1px solid var(--color-line-soft);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
   padding: 4px;
+  background: var(--color-card);
 }
 
 .skillRow {

@@ -17,8 +17,8 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  font-size: var(--type-meta-size);
-  font-weight: 650;
+  font-size: var(--type-ui-size);
+  font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -27,15 +27,15 @@
   height: var(--h-button-height-md);
   min-height: var(--h-button-height-md);
   padding: 0 12px;
-  border: 1px solid var(--color-primary);
+  border: 1px solid transparent;
   background: var(--color-primary);
-  color: var(--color-on-primary, #fff);
+  color: var(--color-on-primary);
   font-family: var(--h-font-cn);
 }
 
 .primaryButton:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--color-primary) 84%, var(--color-text));
-  border-color: color-mix(in srgb, var(--color-primary) 84%, var(--color-text));
+  background: var(--color-primary-hover);
+  border-color: transparent;
 }
 
 .secondaryButton {
@@ -52,9 +52,9 @@
 
 .hero,
 .card {
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
   box-shadow: none;
 }
 
@@ -86,20 +86,20 @@
 .heroMark {
   width: 56px;
   height: 56px;
-  border: 1px solid color-mix(in srgb, var(--color-primary) 34%, var(--color-line));
+  border: 0;
   border-radius: var(--radius-field);
   display: grid;
   place-items: center;
-  background: color-mix(in srgb, var(--color-primary) 10%, var(--color-canvas));
-  color: var(--color-primary);
+  background: var(--color-chip);
+  color: var(--color-text);
 }
 
 .eyebrow,
 .cardEyebrow {
-  color: var(--color-primary);
+  color: var(--color-muted);
   font-family: var(--h-font-mono);
-  font-size: var(--type-caption-size);
-  letter-spacing: 0.14em;
+  font-size: var(--type-meta-size);
+  letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
@@ -112,15 +112,16 @@
 .heroCopy h2 {
   margin-top: 8px;
   font-size: var(--type-heading-size);
-  letter-spacing: -0.03em;
+  letter-spacing: -0.01em;
+  line-height: var(--type-heading-line);
 }
 
 .heroCopy p {
   margin: 12px 0 0;
   max-width: 720px;
   color: var(--color-text-2);
-  font-size: var(--type-ui-size);
-  line-height: 1.7;
+  font-size: var(--type-body-size);
+  line-height: var(--type-body-line);
 }
 
 .heroCopy code {
@@ -129,12 +130,12 @@
 }
 
 .statusBadge {
-  border: 1px solid var(--color-line-soft);
+  border: 0;
   border-radius: var(--radius-sm);
   padding: 4px 8px;
   background: var(--color-canvas);
   color: var(--color-text-2);
-  font-size: var(--type-caption-size);
+  font-size: var(--type-meta-size);
   white-space: nowrap;
 }
 
@@ -151,7 +152,7 @@
 }
 
 .card {
-  padding: 20px;
+  padding: 24px;
 }
 
 .cardHeader {
@@ -164,7 +165,8 @@
 
 .cardHeader h3 {
   margin-top: 8px;
-  font-size: var(--type-body-size);
+  font-size: var(--type-title-size);
+  line-height: var(--type-title-line);
 }
 
 .urlGrid {
@@ -175,17 +177,17 @@
 
 .urlField {
   min-width: 0;
-  border: 1px solid var(--color-line-soft);
+  border: 0;
   border-radius: var(--radius-field);
-  background: var(--color-canvas);
-  padding: 12px 12px;
+  background: var(--color-card2);
+  padding: 12px 16px;
 }
 
 .urlField span {
   display: block;
   margin-bottom: 8px;
   color: var(--color-muted);
-  font-size: var(--type-caption-size);
+  font-size: var(--type-meta-size);
 }
 
 .urlField strong {
@@ -201,15 +203,15 @@
 
 .helpText {
   margin: 16px 0 0;
-  color: var(--color-text-2);
+  color: var(--color-muted);
   font-size: var(--type-meta-size);
-  line-height: 1.65;
+  line-height: var(--type-meta-line);
 }
 
 .errorBox {
   margin-top: 12px;
-  border: 1px solid color-mix(in srgb, var(--color-red) 40%, transparent);
-  border-radius: var(--radius-card);
+  border: 0;
+  border-radius: var(--radius-field);
   background: var(--color-red-bg);
   color: var(--color-red);
   padding: 12px 12px;

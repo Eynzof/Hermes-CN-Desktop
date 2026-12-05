@@ -14,9 +14,9 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 24px;
+  padding: 16px 24px 8px;
   background: var(--color-canvas);
-  border-bottom: 1px solid var(--color-line-soft);
+  border-bottom: 0;
   flex-wrap: wrap;
 }
 
@@ -68,9 +68,9 @@
 
 .tableWrap {
   margin: 16px 0;
-  border: 1px solid var(--color-line-soft);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
   overflow: hidden;
 }
 
@@ -111,18 +111,18 @@
 
 .table thead th {
   text-align: left;
-  padding: 12px 12px;
-  font-size: var(--type-caption-size);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  padding: 12px 16px;
+  font-size: var(--type-meta-size);
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--color-muted);
-  background: var(--color-card);
+  background: transparent;
   border-bottom: 1px solid var(--color-line-soft);
   font-weight: 500;
 }
 
 .table tbody td {
-  padding: 12px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--color-line-soft);
   color: var(--color-text);
   vertical-align: middle;
@@ -135,12 +135,12 @@
 
 .table tbody tr {
   cursor: pointer;
-  transition: background 0.08s;
+  transition: background var(--motion-control) var(--motion-ease-out);
 }
 
 .table tbody tr:hover,
 .table tbody tr[data-active="true"] {
-  background: var(--color-card);
+  background: var(--color-hover);
 }
 
 .metricCell {
@@ -258,7 +258,7 @@
   padding: 8px 12px;
   border: none;
   background: transparent;
-  font-size: var(--type-meta-size);
+  font-size: var(--type-ui-size);
   color: var(--color-text);
   cursor: pointer;
   text-align: left;
@@ -267,7 +267,7 @@
 }
 
 .rowMenu button:hover {
-  background: var(--color-card);
+  background: var(--color-hover);
 }
 
 .rowMenu button[data-tone="danger"] {
@@ -314,7 +314,7 @@
   align-items: center;
   justify-content: space-between;
   padding: 16px 24px;
-  border-top: 1px solid var(--color-line);
+  border-top: 1px solid var(--color-line-soft);
   font-size: var(--type-meta-size);
   color: var(--color-muted);
   background: var(--color-canvas);

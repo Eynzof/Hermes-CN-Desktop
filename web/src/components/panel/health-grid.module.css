@@ -14,9 +14,9 @@
   gap: 16px;
   align-items: start;
   padding: 24px;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
 }
 
 .hero[data-tone="ok"] {
@@ -108,9 +108,9 @@
 .metric {
   min-width: 0;
   padding: 16px 16px;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
 }
 
 .metric[data-tone="ok"] {
@@ -164,9 +164,9 @@
 .group {
   min-width: 0;
   padding: 16px;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
 }
 
 .group[data-tone="warn"] {
@@ -388,9 +388,9 @@
 
 .asideCard {
   padding: 16px;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
 }
 
 .asideHead {
@@ -510,8 +510,8 @@
   width: 100%;
   padding: 12px 16px;
   margin-bottom: 12px;
-  background: var(--color-canvas);
-  border: 1px solid var(--color-line);
+  background: var(--color-card);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
 }
 

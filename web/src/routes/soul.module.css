@@ -75,9 +75,9 @@
 
 /* ── panel ─────────────────────────────────────────────────── */
 .panel {
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-sidebar);
+  background: var(--color-card);
   overflow: hidden;
 }
 

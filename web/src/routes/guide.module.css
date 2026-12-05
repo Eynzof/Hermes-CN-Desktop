@@ -64,7 +64,7 @@
 .intro,
 .externalSetup {
   padding: 28px;
-  border: 1px solid var(--color-line);
+  border: 1px solid var(--color-line-soft);
   border-radius: var(--radius-card);
   background: color-mix(in srgb, var(--color-canvas) 97%, transparent);
   box-shadow: none;
@@ -118,7 +118,7 @@
   padding: 24px;
   text-align: left;
   color: var(--color-text);
-  border: 1px solid var(--color-line);
+  border: 1px solid var(--color-line-soft);
   border-radius: var(--radius-card);
   background: var(--color-card);
   cursor: pointer;

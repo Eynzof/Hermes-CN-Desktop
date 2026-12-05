@@ -2,7 +2,7 @@
   min-height: 100%;
 }
 .mainCol { min-width: 0; display: grid; gap: 16px; align-content: start; }
-.headBand { display: flex; justify-content: space-between; gap: 20px; padding: 24px; border: 1px solid var(--color-line); background: var(--color-canvas); border-radius: var(--radius-card); }
+.headBand { display: flex; justify-content: space-between; gap: 20px; padding: 24px; border: 1px solid transparent; background: var(--color-card); border-radius: var(--radius-card); }
 .heroCopy { min-width: 0; }
 .heroKicker { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--color-muted); font-family: var(--h-font-mono); font-size: var(--type-caption-size); letter-spacing: .08em; text-transform: uppercase; }
 .heroKicker span { color: var(--color-primary); border: 1px solid color-mix(in srgb, var(--color-primary) 30%, transparent); padding: 4px 8px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--color-primary) 8%, transparent); }
@@ -32,7 +32,7 @@
 .inlineBtn:hover { border-color: color-mix(in srgb, var(--color-primary) 40%, var(--color-line)); }
 .externalBtn { flex: 0 0 auto; min-width: max-content; }
 .externalBtn svg { flex: 0 0 auto; }
-.metaStrip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border: 1px solid var(--color-line); background: var(--color-canvas); border-radius: var(--radius-card); overflow: hidden; }
+.metaStrip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border: 1px solid transparent; background: var(--color-card); border-radius: var(--radius-card); overflow: hidden; }
 .metaStrip div { padding: 12px; border-right: 1px solid var(--color-line-soft); }
 .metaStrip div:last-child { border-right: 0; }
 .metaStrip span { display: block; color: var(--color-muted); font-family: var(--h-font-mono); font-size: var(--type-caption-size); text-transform: uppercase; margin-bottom: 4px; }
@@ -50,12 +50,12 @@
 .sectionTitle span { color: var(--color-primary); font-family: var(--h-font-mono); font-size: var(--type-caption-size); }
 .sectionTitle h2 { margin: 0; color: var(--color-text); font-size: var(--type-title-size); }
 .sectionTitle em { color: var(--color-muted); font-size: var(--type-meta-size); font-style: normal; }
-.section { border: 1px solid var(--color-line); background: color-mix(in srgb, var(--color-canvas) 92%, transparent); border-radius: var(--radius-card); padding: 16px; display: grid; gap: 12px; }
+.section { border: 1px solid var(--color-line-soft); background: color-mix(in srgb, var(--color-canvas) 92%, transparent); border-radius: var(--radius-card); padding: 16px; display: grid; gap: 12px; }
 .anchorBlock { scroll-margin-top: 16px; display: grid; gap: 12px; }
 .choiceGrid, .policyGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .choiceGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .policyGrid { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
-.choiceCard, .policyCard { text-align: left; border: 1px solid var(--color-line); background: var(--color-card); border-radius: var(--radius-card); padding: 16px; color: var(--color-text); cursor: pointer; }
+.choiceCard, .policyCard { text-align: left; border: 1px solid var(--color-line-soft); background: var(--color-card); border-radius: var(--radius-card); padding: 16px; color: var(--color-text); cursor: pointer; }
 .choiceCard[data-active="true"], .policyCard[data-active="true"] { border-color: color-mix(in srgb, var(--color-primary) 55%, var(--color-line)); box-shadow: none; }
 .choiceTop { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
 .choiceIcon { color: var(--color-primary); }
@@ -122,7 +122,7 @@
 .consoleStep p { margin: 0; color: var(--color-text-2); line-height: 1.6; font-size: var(--type-meta-size); }
 .consoleStep code { color: var(--color-primary); font-family: var(--h-font-mono); font-size: var(--type-caption-size); word-break: break-all; }
 .scopeGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.scopeBox, .importBox { display: grid; gap: 8px; border: 1px solid var(--color-line-soft); border-radius: var(--radius-card); background: var(--color-canvas); padding: 12px; }
+.scopeBox, .importBox { display: grid; gap: 8px; border: 1px solid transparent; border-radius: var(--radius-card); background: var(--color-card); padding: 12px; }
 .scopeHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .scopeHead b { color: var(--color-text); font-size: var(--type-meta-size); }
 .scopeHead button { height: var(--h-button-height-xs); border: 1px solid var(--color-line); border-radius: var(--radius-field); color: var(--color-text-2); background: var(--color-card); padding: 0 var(--h-button-padding-x-xs); font-size: var(--h-button-font-size-xs); cursor: pointer; }
@@ -165,7 +165,7 @@
 .reviewTable { width: 100%; border-collapse: collapse; font-size: var(--type-meta-size); }
 .reviewTable th, .reviewTable td { text-align: left; border-bottom: 1px solid var(--color-line-soft); padding: 8px; color: var(--color-text-2); }
 .reviewTable th { color: var(--color-text); font-family: var(--h-font-mono); font-size: var(--type-caption-size); text-transform: uppercase; }
-.resultBox, .errorBox { display: flex; gap: 12px; align-items: flex-start; padding: 12px; border-radius: var(--radius-card); border: 1px solid var(--color-line); background: var(--color-canvas); color: var(--color-text-2); }
+.resultBox, .errorBox { display: flex; gap: 12px; align-items: flex-start; padding: 12px; border-radius: var(--radius-card); border: 1px solid transparent; background: var(--color-card); color: var(--color-text-2); }
 .resultBox svg { color: var(--color-green); }
 .errorBox { border-color: color-mix(in srgb, var(--color-red) 45%, var(--color-line)); color: var(--color-red); }
 .resultBox b, .resultBox span { display: block; }

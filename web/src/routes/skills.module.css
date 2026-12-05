@@ -86,33 +86,37 @@
 }
 .seg {
   display: inline-flex;
-  border: 1px solid var(--color-line);
-  background: var(--color-field);
+  border: 0;
+  background: var(--color-chip);
   border-radius: var(--radius-field);
   overflow: hidden;
   width: 100%;
+  gap: 4px;
+  padding: 4px;
 }
 .seg button {
   flex: 1;
   text-align: center;
   height: var(--h-segment-height);
   padding: 0;
-  font-size: var(--type-caption-size);
+  font-size: var(--type-meta-size);
   color: var(--color-text-2);
   border: none;
-  border-right: 1px solid var(--color-line);
+  border-right: 0;
   background: transparent;
   cursor: pointer;
   font-family: inherit;
+  border-radius: var(--radius-sm);
 }
 .seg button:last-child {
   border-right: none;
 }
 .seg button[data-active="true"] {
-  background: var(--color-chip);
+  background: var(--color-field);
   color: var(--color-text);
   /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
   -webkit-text-stroke: var(--h-active-text-stroke);
+  box-shadow: 0 0 0 1px var(--color-line-soft);
 }
 
 .skillsList {
@@ -124,17 +128,17 @@
   display: flex;
   align-items: baseline;
   gap: 8px;
-  padding: 16px 20px 4px;
-  font-size: var(--type-caption-size);
+  padding: 16px 20px 8px;
+  font-size: var(--type-meta-size);
   color: var(--color-muted);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0;
+  text-transform: none;
 }
 .groupHeadCn {
   color: var(--color-text-2);
   text-transform: none;
   letter-spacing: 0;
-  font-size: var(--type-caption-size);
+  font-size: var(--type-meta-size);
   font-weight: 600;
 }
 .groupHeadEn {
@@ -148,7 +152,7 @@
 .skillRow {
   padding: 12px 20px;
   cursor: pointer;
-  border-left: 1px solid transparent;
+  border-left: 0;
   width: 100%;
   text-align: left;
   background: transparent;
@@ -157,12 +161,14 @@
   border-bottom: none;
   font-family: inherit;
   display: block;
+  border-radius: var(--radius-option);
+  transition: background var(--motion-control) var(--motion-ease-out);
 }
 .skillRow:hover {
-  background: var(--color-card);
+  background: var(--color-hover);
 }
 .skillRow[data-active="true"] {
-  background: var(--color-chip);
+  background: var(--color-selected);
   border-left-color: var(--color-primary);
 }
 .skillRowHead {
@@ -187,7 +193,7 @@
 }
 .skillRowNameEn {
   font-family: var(--h-font-mono);
-  font-size: var(--type-caption-size);
+  font-size: var(--type-meta-size);
   color: var(--color-muted);
   margin-top: 4px;
   letter-spacing: -0.01em;
@@ -195,8 +201,8 @@
 .skillRowDesc {
   font-size: var(--type-meta-size);
   color: var(--color-text-2);
-  line-height: 1.5;
-  max-height: 32px;
+  line-height: var(--type-meta-line);
+  max-height: 36px;
   overflow: hidden;
   margin-top: 4px;
 }
@@ -220,10 +226,10 @@
   flex: 0 0 auto;
   white-space: nowrap;
   font-size: var(--type-caption-size);
-  line-height: 1.4;
-  letter-spacing: 0.04em;
+  line-height: var(--type-caption-line);
+  letter-spacing: 0.02em;
   text-transform: uppercase;
-  padding: 4px 8px;
+  padding: 0 8px;
   border-radius: var(--radius-sm);
   font-weight: 600;
 }
@@ -444,20 +450,21 @@
   border-right: none;
 }
 .langSeg button[data-active="true"] {
-  background: var(--color-chip);
+  background: var(--color-field);
   color: var(--color-text);
   /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
   -webkit-text-stroke: var(--h-active-text-stroke);
+  box-shadow: 0 0 0 1px var(--color-line-soft);
 }
 
 /* 翻译说明卡片 */
 .descriptionCard {
-  background: var(--color-canvas);
-  border: 1px solid var(--color-line);
+  background: var(--color-card);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
   padding: 20px 24px;
   font-size: var(--type-body-size);
-  line-height: 1.78;
+  line-height: var(--type-body-line);
   color: var(--color-text);
 }
 .descriptionCard p {
@@ -472,7 +479,7 @@
 .descriptionCardFooter {
   margin-top: 16px;
   padding-top: 12px;
-  border-top: 1px dashed var(--color-line);
+  border-top: 1px solid var(--color-line-soft);
   font-size: var(--type-meta-size);
   color: var(--color-muted);
   display: flex;
@@ -483,9 +490,9 @@
 .markdownCard {
   overflow-x: auto;
   overflow-y: visible;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
 }
 
 .markdownState {
@@ -677,10 +684,10 @@
 
 .sourceHint {
   padding-top: 12px;
-  border-top: 1px dashed var(--color-line);
+  border-top: 1px solid var(--color-line-soft);
   color: var(--color-muted);
   font-size: var(--type-meta-size);
-  line-height: 1.65;
+  line-height: var(--type-meta-line);
 }
 
 /* 按钮 */
@@ -1006,4 +1013,10 @@
   .marketGrid {
     grid-template-columns: 1fr;
   }
+}
+
+:global(:is([data-theme="dark-modern"], [data-theme="dark"], [data-theme="dracula"], [data-theme="catppuccin-mocha"])) .seg button[data-active="true"],
+:global(:is([data-theme="dark-modern"], [data-theme="dark"], [data-theme="dracula"], [data-theme="catppuccin-mocha"])) .langSeg button[data-active="true"] {
+  background: color-mix(in srgb, var(--color-chip) 84%, var(--color-text));
+  box-shadow: none;
 }

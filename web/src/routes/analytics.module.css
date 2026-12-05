@@ -82,9 +82,9 @@
 .panel,
 .stateCard,
 .note {
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: transparent;
+  background: var(--color-card);
 }
 
 .kpiCard {

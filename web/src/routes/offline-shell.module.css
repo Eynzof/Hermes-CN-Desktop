@@ -21,7 +21,7 @@
 .empty h2 { color: var(--color-text); font-size: var(--type-title-size); }
 .empty p { max-width: 480px; color: var(--color-text-2); font-size: var(--type-meta-size); line-height: 1.6; }
 .cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.cards article { padding: 20px; border: 1px solid var(--color-line); border-radius: var(--radius-card); background: var(--color-card); }
+.cards article { padding: 20px; border: 1px solid var(--color-line-soft); border-radius: var(--radius-card); background: var(--color-card); }
 .cards article > svg { color: var(--color-primary); }
 .cards h2 { margin: 12px 0 4px; font-size: var(--type-body-size); }
 .cards p { margin: 0 0 16px; color: var(--color-text-2); font-size: var(--type-caption-size); line-height: 1.6; }

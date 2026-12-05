@@ -22,9 +22,9 @@
 .candidateCard {
   width: 100%;
   text-align: left;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
   padding: 16px;
   cursor: pointer;
   color: var(--color-text);
@@ -90,9 +90,9 @@
 }
 
 .previewPanel {
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-sidebar);
+  background: var(--color-card);
   padding: 16px;
   margin-top: 16px;
 }
@@ -169,9 +169,9 @@
 }
 
 .promptPanel {
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-sidebar);
+  background: var(--color-card);
   padding: 16px;
   margin-top: 16px;
 }
