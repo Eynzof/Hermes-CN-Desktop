@@ -2032,3 +2032,113 @@ button.toolButton:hover:not(:disabled),
     padding: 0 12px;
   }
 }
+
+/* ── composer v2（still.fail 拆解 §3）──────────────────────────────────
+   浮起的圆角卡片（--radius-composer 24），左下 + 附件，右下圆形发送：空输入
+   时淡色，有内容时亮色，回复进行中变成停止。 */
+
+.box {
+  border: 1px solid var(--color-line, var(--h-line));
+  border-radius: var(--radius-composer, 0);
+  background: var(--color-raised, var(--h-bg-input));
+  padding: 16px 16px 12px 20px;
+}
+
+.box[data-flush-bottom="true"] {
+  border-bottom-width: 1px;
+  border-bottom-left-radius: var(--radius-composer, 0);
+  border-bottom-right-radius: var(--radius-composer, 0);
+}
+
+.box:focus-within,
+.box[data-drag-active="true"] {
+  border-color: var(--color-line-strong, var(--h-accent-border));
+}
+
+.dropOverlay {
+  border-radius: var(--radius-card, 0);
+}
+
+.textarea {
+  color: var(--color-text, var(--h-text));
+  font-size: var(--type-body-size, 14px);
+  line-height: var(--type-body-line, 22px);
+}
+
+.textarea::placeholder {
+  color: var(--color-muted, var(--h-text-3));
+}
+
+.iconButton {
+  border-radius: var(--radius-pill, 0);
+  background: transparent;
+  color: var(--color-text-2, var(--h-text-2));
+}
+
+.iconButton:hover:not(:disabled),
+.iconButton[data-active="true"] {
+  background: var(--color-hover, var(--h-bg-chip));
+}
+
+.toolButton {
+  border-radius: var(--radius-pill, 0);
+}
+
+.sendButton {
+  --composer-send-accent: var(--color-primary, var(--h-accent));
+
+  min-width: var(--composer-action-height);
+  width: auto;
+  border-radius: var(--radius-pill, 0);
+  color: var(--color-on-primary, var(--h-accent-contrast, #fff));
+  padding: 0 12px;
+  transition:
+    background var(--motion-control, 140ms) ease-out,
+    border-color var(--motion-control, 140ms) ease-out,
+    color var(--motion-control, 140ms) ease-out;
+}
+
+.sendButton:disabled,
+.sendButton[data-ready="false"] {
+  border-color: transparent;
+  background: var(--color-chip, var(--h-bg-chip));
+  color: var(--color-muted, var(--h-text-3));
+}
+
+.sendButton[data-mode="stop"] {
+  min-width: var(--composer-action-height);
+  padding: 0;
+}
+
+/* 默认只剩图标的圆形按钮；立即发送 / 排队 / 确认中仍带文字，成为胶囊。 */
+.sendLabel {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.sendLabel[data-visible="true"] {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip: auto;
+}
+
+.sendButton:has(.sendLabel:not([data-visible="true"])) {
+  width: var(--composer-action-height);
+  padding: 0;
+}
+
+.box[data-variant="big"] {
+  padding: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sendButton {
+    transition: none;
+  }
+}

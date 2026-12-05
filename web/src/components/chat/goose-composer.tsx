@@ -1777,7 +1777,12 @@ export function GooseComposer({
                   : `${submitLabel}（${submitHint}）`)}
               >
                 <SendIcon />
-                <span>{confirmingModel ? "确认中…" : steerable ? "立即发送" : queueing ? "排队" : "发送"}</span>
+                <span
+                  className={s.sendLabel}
+                  data-visible={confirmingModel || steerable || queueing ? "true" : undefined}
+                >
+                  {confirmingModel ? "确认中…" : steerable ? "立即发送" : queueing ? "排队" : "发送"}
+                </span>
               </button>
             )}
           </div>
