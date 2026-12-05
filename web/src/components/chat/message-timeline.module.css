@@ -1500,8 +1500,8 @@
 
 .bubble {
   color: var(--color-text, var(--h-text));
-  font-size: var(--conversation-font-size, var(--type-body-size, 14px));
-  line-height: var(--conversation-line-height, var(--type-body-line, 22px));
+  font-size: var(--conversation-font-size, var(--type-read-size, 15px));
+  line-height: var(--conversation-line-height, var(--type-read-line, 24px));
 }
 
 .bubble[data-role="user"] {

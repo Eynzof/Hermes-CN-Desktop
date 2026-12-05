@@ -964,6 +964,10 @@ function reduceGatewayEventInner(
         name: String(payload.name ?? "tool"),
         state: "running",
         input: payload.args ?? (typeof payload.context === "string" ? { context: payload.context } : undefined),
+        // Core（P1-1）给的一句话说明，如「运行 pnpm test」；执行历史优先用它。
+        ...(typeof payload.description === "string" && payload.description.trim()
+          ? { description: payload.description.trim() }
+          : {}),
         startedAt: now,
       };
       return updateActiveAssistant(

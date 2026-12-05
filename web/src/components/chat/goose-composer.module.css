@@ -2142,3 +2142,75 @@ button.toolButton:hover:not(:disabled),
     transition: none;
   }
 }
+
+/* 工具栏并进卡片（§3）：工作区 / 模型 / 思考不再是灰底块，而是低调的文字 chip，
+   悬停才出底色；卡片里不再出现第二种底色。 */
+.toolbar {
+  background: transparent;
+}
+
+.toolButton {
+  background: transparent;
+  color: var(--color-muted, var(--h-text-2));
+  font-size: var(--type-meta-size, 12px);
+  padding: 0 8px;
+  transition:
+    background var(--motion-control, 140ms) ease-out,
+    color var(--motion-control, 140ms) ease-out;
+}
+
+.toolButton:hover:not(:disabled) {
+  background: var(--color-hover, var(--h-bg-soft));
+  color: var(--color-text, var(--h-text));
+}
+
+.sessionWorkspace:hover {
+  background: transparent;
+  color: var(--color-muted, var(--h-text-2));
+}
+
+.workspaceClearButton {
+  border-radius: var(--radius-pill, 0);
+  background: transparent;
+}
+
+.pill {
+  border-radius: var(--radius-pill, 0);
+  background: var(--color-chip, var(--h-bg-soft));
+  color: var(--color-muted, var(--h-text-2));
+}
+
+.hintKbd {
+  border: 0;
+  border-radius: var(--radius-xs, 0);
+  background: var(--color-chip, var(--h-bg-soft));
+  color: var(--color-muted, var(--h-text-2));
+}
+
+.toolbarHint {
+  color: var(--color-faint, var(--h-text-3));
+}
+
+.contextWarning {
+  border: 0;
+  border-radius: var(--radius-field, 0);
+  background: var(--color-warn-bg, var(--h-warn-soft));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toolButton {
+    transition: none;
+  }
+}
+
+/* 选了模型 / 打开菜单时也不铺底色，只把文字提亮。 */
+.toolButton[data-active="true"] {
+  background: transparent;
+  color: var(--color-text-2, var(--h-text-2));
+}
+
+.toolButton[data-active="true"]:hover:not(:disabled),
+.toolButton[aria-expanded="true"] {
+  background: var(--color-hover, var(--h-bg-soft));
+  color: var(--color-text, var(--h-text));
+}

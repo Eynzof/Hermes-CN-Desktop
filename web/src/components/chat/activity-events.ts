@@ -115,6 +115,7 @@ export function toActivityEvents(messages: readonly HermesUIMessage[]): Activity
               ? part.completedAt - part.startedAt
               : undefined;
           const result = resultText(part);
+          const description = (part as { description?: unknown }).description;
           events.push({
             kind: "tool",
             id: `tool:${part.toolCallId}`,
@@ -122,6 +123,7 @@ export function toActivityEvents(messages: readonly HermesUIMessage[]): Activity
             name: part.name,
             args: part.input,
             status: toolStatus(part.state),
+            ...(typeof description === "string" && description ? { description } : {}),
             ...(result !== undefined ? { result } : {}),
             ...(durationMs !== undefined ? { durationMs } : {}),
           });

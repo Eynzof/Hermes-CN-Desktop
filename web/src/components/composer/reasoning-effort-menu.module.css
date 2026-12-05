@@ -128,3 +128,23 @@
   line-height: 1.45;
   color: var(--h-text-3);
 }
+
+/* v2：跟 composer 工具栏的文字 chip 一致——平时无底色，悬停 / 展开才出底色。 */
+.trigger {
+  border-radius: var(--radius-pill, 0);
+  background: transparent;
+  color: var(--color-text-2, var(--h-text-2));
+  padding: 0 8px;
+  font-size: var(--type-meta-size, 12px);
+}
+
+.trigger[data-active="true"] {
+  background: transparent;
+  color: var(--color-text, var(--h-text));
+}
+
+.trigger:hover:not(:disabled),
+.trigger[data-state="open"] {
+  background: var(--color-hover, var(--h-bg-chip));
+  color: var(--color-text, var(--h-text));
+}
