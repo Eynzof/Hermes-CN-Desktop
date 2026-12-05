@@ -1129,13 +1129,7 @@ export function LogsSection() {
   const [lineCount, setLineCount] = useState<number>(100);
   const [autoRefresh, setAutoRefresh] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const { data, isLoading, refetch } = useLogs(file, lineCount, level, component);
-
-  useEffect(() => {
-    if (!autoRefresh) return;
-    const id = setInterval(() => refetch(), 5000);
-    return () => clearInterval(id);
-  }, [autoRefresh, refetch]);
+  const { data, isLoading, refetch } = useLogs(file, lineCount, level, component, { live: autoRefresh });
 
   useEffect(() => {
     if (data && scrollRef.current) {
