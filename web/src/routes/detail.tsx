@@ -57,6 +57,8 @@ import {
 import { resolveModelContextWindow } from "@/lib/model-context";
 import { REASONING_EFFORT_LABELS, reasoningEffortFromConfig, type ReasoningEffort } from "@/lib/reasoning-effort";
 import { exportSessionJson } from "@/lib/session-export";
+import { useConversationActions } from "@/hooks/use-conversation-actions";
+import type { MessageActionHandlers } from "@/components/chat/message-timeline";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import {
   readSessionTitleOverrides,
@@ -677,6 +679,46 @@ export function DetailRoute() {
     removeQueuedPrompt(taskId, entry.id);
   }, [taskId]);
 
+  // ---- P2-6 对话操作：编辑重发 / 重新生成 / 从这里分叉 / 撤销最后一轮 ----------------
+  const prefillComposer = useCallback((text: string) => {
+    setComposerPrefill((prefill) => ({ text, nonce: prefill.nonce + 1, sessionId: taskId }));
+  }, [taskId]);
+  const conversationActions = useConversationActions({
+    restSessionId: restSessionId ?? undefined,
+    profile: activeProfile,
+    onPrefill: prefillComposer,
+  });
+  const confirmUndo = useOptionalConfirm()?.confirm;
+  const messageActions = useMemo<MessageActionHandlers | undefined>(() => {
+    if (runtimeIsBusy || !taskId) return undefined;
+    const withGateway = (run: (gatewaySessionId: string) => Promise<unknown>) => {
+      void ensureGatewaySession().then(run).catch((error: unknown) => {
+        console.warn("[conversation-actions] 无法连接会话", error);
+      });
+    };
+    return {
+      onEdit: (message, text) => withGateway((gw) => conversationActions.edit(gw, message, text)),
+      onRegenerate: (lastUser) => withGateway((gw) => conversationActions.regenerate(gw, lastUser)),
+      onBranch: (message) => withGateway(async (gw) => {
+        const branched = await conversationActions.branch(gw, message);
+        if (branched) navigate(`/tasks/${branched.storedSessionId}`);
+      }),
+      onUndo: () => {
+        void (async () => {
+          const ok = confirmUndo
+            ? await confirmUndo({
+                title: "撤销最后一轮？",
+                body: "最后一条提问和它的回复会从对话里删掉，提问会放回输入框。",
+                confirmLabel: "撤销",
+                danger: true,
+              })
+            : true;
+          if (ok) withGateway((gw) => conversationActions.undo(gw));
+        })();
+      },
+    };
+  }, [confirmUndo, conversationActions, ensureGatewaySession, navigate, runtimeIsBusy, taskId]);
+
   const onQueueDelete = useCallback((id: string) => {
     removeQueuedPrompt(taskId, id);
   }, [taskId]);
@@ -900,6 +942,7 @@ export function DetailRoute() {
           <MessageTimeline
             jumpRef={timelineRef}
             key={taskId}
+            messageActions={messageActions}
             messages={chatMessages}
             deliveryNotices={deliveryNotices}
             loading={isLoading && runtime.messages.length === 0}

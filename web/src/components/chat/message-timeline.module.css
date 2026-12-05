@@ -1809,3 +1809,124 @@
   color: var(--color-muted, var(--h-text-3));
   font-size: var(--type-caption-size, 12px);
 }
+
+/* P2-6 消息悬停操作：和「复制」「朗读」同一行、同样低调。 */
+.messageActions button[data-action] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.messageActions button[data-action] svg {
+  width: 12px;
+  height: 12px;
+}
+
+.actionMenu {
+  z-index: 50;
+  min-width: 160px;
+  padding: 4px;
+  border: 1px solid var(--color-line, var(--h-line));
+  border-radius: var(--radius-menu, 0);
+  background: var(--color-raised, var(--h-bg-pane));
+  color: var(--color-text, var(--h-text));
+}
+
+.actionMenuItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: var(--radius-option, 0);
+  background: transparent;
+  color: inherit;
+  font-size: var(--type-ui-size, 13px);
+  line-height: var(--type-ui-line, 20px);
+  text-align: left;
+  cursor: pointer;
+}
+
+.actionMenuItem:hover,
+.actionMenuItem:focus-visible {
+  background: var(--color-hover, var(--h-bg-soft));
+  outline: none;
+}
+
+.actionMenuItem svg {
+  width: 16px;
+  height: 16px;
+  color: var(--color-muted, var(--h-text-2));
+}
+
+/* 用户消息就地编辑：替换气泡，宽度跟会话列，右对齐。 */
+.messageEditor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(100%, 640px);
+  margin-left: auto;
+  padding: 12px 16px;
+  border: 1px solid var(--color-line-strong, var(--h-line));
+  border-radius: var(--radius-card, 0);
+  background: var(--color-card, var(--h-bg-input));
+}
+
+.messageEditorInput {
+  width: 100%;
+  min-height: 24px;
+  max-height: 320px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--color-text, var(--h-text));
+  font: inherit;
+  font-size: var(--conversation-font-size, var(--type-read-size, 15px));
+  line-height: var(--conversation-line-height, var(--type-read-line, 24px));
+}
+
+.messageEditorActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.messageEditorHint {
+  margin-right: auto;
+  color: var(--color-muted, var(--h-text-3));
+  font-size: var(--type-caption-size, 12px);
+}
+
+.messageEditorCancel,
+.messageEditorSubmit {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-pill, 0);
+  font-size: var(--type-ui-size, 13px);
+  cursor: pointer;
+}
+
+.messageEditorCancel {
+  background: transparent;
+  color: var(--color-text-2, var(--h-text-2));
+}
+
+.messageEditorCancel:hover {
+  background: var(--color-hover, var(--h-bg-soft));
+}
+
+.messageEditorSubmit {
+  background: var(--color-primary, var(--h-accent));
+  color: var(--color-on-primary, #fff);
+}
+
+.messageEditorSubmit:disabled {
+  background: var(--color-chip, var(--h-bg-chip));
+  color: var(--color-muted, var(--h-text-3));
+  cursor: default;
+}
