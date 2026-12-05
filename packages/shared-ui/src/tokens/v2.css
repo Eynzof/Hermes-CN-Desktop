@@ -1,0 +1,251 @@
+/* Hermes Design Tokens — v2 (2026-12)
+   新视觉语言：圆角、7 个字阶、still.fail 的中性色阶与语义色，品牌橙只做点缀。
+   参考：design-refs/stillfail-study.zh.md §5；数值来自 still.fail（MIT）的
+   web/src/styles/global.css.ts，重新实现，未拷贝代码。
+
+   新代码请直接用这一层：
+     圆角  var(--radius-field | card | dialog | menu | option | nav | xs | sm | pill)
+     字阶  var(--type-<caption|meta|ui|body|title|heading|display>-size / -line)
+     颜色  var(--color-<role>)，角色见下方 :root
+     动效  var(--motion-*)，配套 keyframes 在 web/src/styles/motion.css
+
+   旧的 --h-* 变量仍然有效：社区浅色 / 社区深色两套主题里，它们在 colors.css
+   中指向这里的 --color-*；经典浅色、经典深色、Dracula、Catppuccin 反过来，
+   由本文件末尾把 --color-* 指向各自原有的 --h-* 取值。
+
+   对比度由 scripts/check-contrast.mjs 校验（正文 ≥ 4.5:1，大字/图标 ≥ 3:1）。 */
+
+/* ── 圆角 ──────────────────────────────────────────────────────────────
+   全部乘以 --corner-scale：设为 0 即一行回到直角。
+   取值都是 4 的倍数，scripts/check-4px-grid.mjs 只放行 var(--radius-*)、
+   4 的倍数和圆点/头像/转圈的 50%。 */
+:root {
+  --corner-scale: 1;
+
+  --radius-xs: calc(4px * var(--corner-scale)); /* kbd、行内 code、角标 */
+  --radius-sm: calc(8px * var(--corner-scale)); /* 徽标、标签、小 chip */
+  --radius-field: calc(12px * var(--corner-scale)); /* 输入框、按钮、下拉框 */
+  --radius-option: calc(12px * var(--corner-scale)); /* 菜单项、列表选中行 */
+  --radius-nav: calc(12px * var(--corner-scale)); /* 图标栏、导航项 */
+  --radius-card: calc(20px * var(--corner-scale)); /* 卡片、代码块、设置分组 */
+  --radius-menu: calc(20px * var(--corner-scale)); /* 弹出菜单、popover */
+  --radius-composer: calc(24px * var(--corner-scale)); /* 浮动 composer */
+  --radius-dialog: calc(32px * var(--corner-scale)); /* 对话框、抽屉 */
+  --radius-pill: calc(1000px * var(--corner-scale)); /* 胶囊、开关轨道 */
+}
+
+/* ── 字阶：7 个角色，每个一对字号/行高 ─────────────────────────────────── */
+:root {
+  --type-caption-size: 11px; /* 时间、标签、角标 */
+  --type-caption-line: 16px;
+  --type-meta-size: 12px; /* 行的第二行、备注、分组标题 */
+  --type-meta-line: 18px;
+  --type-ui-size: 13px; /* 列表、菜单、按钮、设置项 */
+  --type-ui-line: 20px;
+  --type-body-size: 14px; /* 正文、输入框 */
+  --type-body-line: 22px;
+  --type-title-size: 16px; /* 分区标题、对话框标题 */
+  --type-title-line: 24px;
+  --type-heading-size: 22px; /* 页面标题 */
+  --type-heading-line: 30px;
+  --type-display-size: 28px; /* 大数字 */
+  --type-display-line: 36px;
+
+  --type-weight-regular: 400;
+  --type-weight-strong: 600;
+}
+
+/* ── 动效 ──────────────────────────────────────────────────────────────
+   只由"原因"触发（用户操作、数据到达）。不要用 transition 追布局差值。
+   减弱动效时所有时长归零，见 web/src/styles/motion.css。 */
+:root {
+  --motion-control: 140ms; /* hover、按下、开关 */
+  --motion-enter: 220ms; /* 列表新增项 */
+  --motion-leave: 200ms; /* 列表移除项 */
+  --motion-attach: 180ms; /* composer 新加附件 / 引用 */
+  --motion-ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --motion-ease-leave: cubic-bezier(0.4, 0, 1, 1);
+  --motion-enter-rise: 6px; /* 新增项从下方 6px 淡入上移 */
+  --motion-leave-scale: 0.9; /* 移除项缩到 0.9 并淡出 */
+  --motion-breathe: 1600ms; /* 运行中状态点的呼吸周期 */
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-control: 0ms;
+    --motion-enter: 0ms;
+    --motion-leave: 0ms;
+    --motion-attach: 0ms;
+  }
+}
+
+/* ── 颜色：浅色（默认，社区浅色） ─────────────────────────────────────────
+   :root 的取值即社区浅色主题；其它主题在后面覆盖。 */
+:root {
+  /* 表面，从下到上 */
+  --color-canvas: #ffffff; /* 聊天栏、内容区 */
+  --color-bg: var(--color-canvas);
+  --color-sidebar: #f6f5f1; /* 图标栏、会话列表外框 */
+  --color-list: #fbfaf9; /* 会话列表底 */
+  --color-raised: #e4e4e8; /* 浮在画布上的（composer） */
+  --color-card: #f3f3f4; /* 卡片、代码块、设置分组 */
+  --color-card2: #ededef; /* 卡片里再嵌一层 */
+  --color-chip: #e9e9ec; /* chip、标签底 */
+  --color-field: #ffffff; /* 输入框底 */
+  --color-selected: #ebe7e1; /* 选中行 */
+  --color-hover: rgb(38 33 23 / 6.5%); /* 悬停叠加，半透明 */
+  --color-neutral-bg: rgb(36 39 43 / 7.5%); /* 安静的底（气泡、pill） */
+  --color-overlay: rgb(19 22 27 / 20%); /* 弹层遮罩 */
+
+  /* 线 */
+  --color-line: rgb(50 45 36 / 14%); /* 分隔线、卡片描边 */
+  --color-line-soft: rgb(50 45 36 / 8%);
+  --color-line-strong: #c1c4c9; /* 输入框描边 */
+  --color-field-focus: #646970;
+
+  /* 墨色 */
+  --color-text: #24272b;
+  --color-text-2: #3d4147; /* 次要正文 */
+  --color-muted: #565b62; /* 说明、第二行 */
+  --color-faint: #80848a; /* 占位、禁用、装饰（只要求 3:1） */
+
+  /* 主操作：石墨，延续 Hermes 社区主题的黑白主按钮 */
+  --color-primary: #24272b;
+  --color-primary-hover: #41464c;
+  --color-on-primary: #ffffff;
+
+  /* 品牌橙：运行中、焦点、强调。浅色下压暗以保证对比度 */
+  --color-accent: #e0571f; /* 图标、状态点、填充 */
+  --color-accent-text: #a33b0b; /* 橙色文字 */
+  --color-on-accent: #ffffff; /* 橙色填充上的图标 */
+
+  /* 语义色（都可直接当文字用） */
+  --color-green: #026039;
+  --color-red: #9a2830;
+  --color-blue: #0047ae;
+  --color-warn: #6e4802;
+  --color-purple: #6830bf;
+  --color-code-ink: #7c3fa0;
+  --color-code-ground: #f5f5f6;
+
+  /* 状态底色 = 墨色 × --color-tone-alpha（浅色 18%，深色 16%），叠在所在表面上 */
+  --color-tone-alpha: 18%;
+  --color-accent-bg: color-mix(in srgb, var(--color-accent-text) var(--color-tone-alpha), transparent);
+  --color-green-bg: color-mix(in srgb, var(--color-green) var(--color-tone-alpha), transparent);
+  --color-red-bg: color-mix(in srgb, var(--color-red) var(--color-tone-alpha), transparent);
+  --color-blue-bg: color-mix(in srgb, var(--color-blue) var(--color-tone-alpha), transparent);
+  --color-warn-bg: color-mix(in srgb, var(--color-warn) var(--color-tone-alpha), transparent);
+  --color-purple-bg: color-mix(in srgb, var(--color-purple) var(--color-tone-alpha), transparent);
+}
+
+/* ── 颜色：深色（社区深色），取自 still.fail 深色 ─────────────────────────── */
+[data-theme="dark-modern"] {
+  --color-canvas: #1f2023;
+  --color-sidebar: #19191b;
+  --color-list: #1c1d20;
+  --color-raised: #2a2c31;
+  --color-card: #28292c;
+  --color-card2: #2c2d31;
+  --color-chip: #313237;
+  --color-field: #2a2c31;
+  --color-selected: #323338;
+  --color-hover: rgb(255 255 255 / 5%);
+  --color-neutral-bg: rgb(233 233 234 / 5.5%);
+  --color-overlay: rgb(0 0 0 / 50%);
+
+  --color-line: rgb(233 233 234 / 10%);
+  --color-line-soft: rgb(233 233 234 / 6%);
+  --color-line-strong: #3d3f44;
+  --color-field-focus: #8a8d93;
+
+  --color-text: #e9e9ea;
+  --color-text-2: #c8c9cc;
+  --color-muted: #a8aaae;
+  --color-faint: #7c7e83;
+
+  --color-primary: #eceded;
+  --color-primary-hover: #d3d4d6;
+  --color-on-primary: #1f2023;
+
+  --color-accent: #ff7a3d;
+  --color-accent-text: #ff9a66;
+  --color-on-accent: #1f2023;
+
+  --color-green: #68c894;
+  --color-red: #ff9a97;
+  --color-blue: #8eb8fe;
+  --color-warn: #e6b55d;
+  --color-purple: #c4a9ff;
+  --color-code-ink: #c9a2e6;
+  --color-code-ground: #26272a;
+
+  --color-tone-alpha: 16%;
+}
+
+/* ── 旧主题：经典浅色 / 经典深色 / Dracula / Catppuccin ──────────────────────
+   保留各自的配色，只把新角色指向它们原有的变量，让新组件在这些主题下也协调。 */
+[data-theme="light"],
+[data-theme="dark"],
+[data-theme="dracula"],
+[data-theme="catppuccin-mocha"] {
+  --color-canvas: var(--h-bg-pane);
+  --color-sidebar: var(--h-bg-app);
+  --color-list: var(--h-bg-app);
+  --color-raised: var(--h-bg-soft);
+  --color-card: var(--h-bg-soft);
+  --color-card2: var(--h-bg-chip);
+  --color-chip: var(--h-bg-chip);
+  --color-field: var(--h-bg-input);
+  --color-selected: var(--h-bg-chip);
+  --color-line: var(--h-line);
+  --color-line-soft: var(--h-line-soft);
+  --color-line-strong: var(--h-line);
+  --color-field-focus: var(--h-text-3);
+
+  --color-text: var(--h-text);
+  --color-text-2: var(--h-text-2);
+  --color-muted: var(--h-text-3);
+  --color-faint: var(--h-text-4);
+
+  --color-primary: var(--h-accent);
+  --color-primary-hover: var(--h-accent);
+  --color-on-primary: var(--h-accent-contrast);
+
+  --color-green: var(--h-ok);
+  --color-red: var(--h-err);
+  --color-warn: var(--h-warn);
+  --color-blue: var(--sky);
+  --color-purple: var(--plum);
+  --color-code-ink: var(--plum);
+  --color-code-ground: var(--h-bg-code);
+}
+
+[data-theme="light"] {
+  --color-hover: rgb(38 33 23 / 6.5%);
+  --color-accent: #e0571f;
+  --color-accent-text: #a33b0b;
+  --color-on-accent: #ffffff;
+  --color-blue: #0047ae;
+}
+
+[data-theme="dark"],
+[data-theme="dracula"],
+[data-theme="catppuccin-mocha"] {
+  --color-hover: rgb(255 255 255 / 5%);
+  --color-neutral-bg: rgb(255 255 255 / 5.5%);
+  --color-overlay: rgb(0 0 0 / 50%);
+  --color-tone-alpha: 16%;
+}
+
+[data-theme="dark"] {
+  --color-accent: #ff7a3d;
+  --color-accent-text: #ff9a66;
+  --color-on-accent: #11100e;
+}
+
+[data-theme="dracula"],
+[data-theme="catppuccin-mocha"] {
+  --color-accent: var(--h-accent);
+  --color-accent-text: var(--h-accent);
+  --color-on-accent: var(--h-accent-contrast);
+}

@@ -1,10 +1,12 @@
 /* Hermes Design Tokens — Motion */
 
 :root {
+  /* v2: legacy steps alias the --motion-* tokens in v2.css (control feedback
+     140ms, list enter 220ms), so reduced motion zeroes them too. */
   --h-duration-instant: 80ms;
-  --h-duration-fast: 120ms;
-  --h-duration-normal: 160ms;
-  --h-duration-slow: 220ms;
-  --h-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --h-duration-fast: var(--motion-control);
+  --h-duration-normal: var(--motion-control);
+  --h-duration-slow: var(--motion-enter);
+  --h-ease-standard: var(--motion-ease-out);
   --h-ease-emphasized: cubic-bezier(0.2, 0, 0, 1.08);
 }

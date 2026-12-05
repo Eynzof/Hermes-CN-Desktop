@@ -11,11 +11,12 @@
   --h-button-padding-x-sm: 8px;
   --h-button-padding-x-md: 12px;
   --h-button-padding-x-lg: 16px;
-  --h-button-font-size-xs: 11px;
-  --h-button-font-size-sm: 11.5px;
-  --h-button-font-size-md: 12px;
-  --h-button-font-size-lg: 13px;
-  --h-button-radius: var(--h-radius-sm);
+  /* v2 type roles: caption 11 / meta 12 / ui 13. */
+  --h-button-font-size-xs: var(--type-caption-size);
+  --h-button-font-size-sm: var(--type-meta-size);
+  --h-button-font-size-md: var(--type-ui-size);
+  --h-button-font-size-lg: var(--type-ui-size);
+  --h-button-radius: var(--radius-field);
   --h-button-gap: 8px;
   /* Shortest width of a text button inside a ButtonGroup, so rows of
      actions (登录 / 复制命令 / 断开 / 文档) line up column by column. */
@@ -51,10 +52,10 @@
   --h-input-height-md: var(--h-control-height-md);
   --h-input-height-lg: var(--h-control-height-lg);
   --h-input-padding-x: 12px;
-  --h-input-radius: var(--h-radius-sm);
-  --h-input-font-size: 12px;
+  --h-input-radius: var(--radius-field);
+  --h-input-font-size: var(--type-ui-size);
 
-  --h-card-radius: var(--h-radius-md);
+  --h-card-radius: var(--radius-card);
   --h-card-padding-sm: 12px;
   --h-card-padding-md: 16px;
   --h-card-padding-lg: 20px;

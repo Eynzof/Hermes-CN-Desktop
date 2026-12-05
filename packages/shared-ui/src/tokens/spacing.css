@@ -4,18 +4,20 @@
 [data-density="comfortable"] {
   --h-row-h: 32px;
   --h-pad: 16px;
-  --h-fs: 12.5px;
+  /* v2: body copy follows the `ui` role (13/20). --h-lh stays unitless so
+     inherited line-heights keep scaling with each element's own size. */
+  --h-fs: var(--type-ui-size);
   --h-lh: 1.75;
 }
 
 [data-density="compact"] {
   --h-row-h: 24px;
   --h-pad: 12px;
-  --h-fs: 12px;
+  --h-fs: var(--type-meta-size);
   --h-lh: 1.6;
 }
 
-/* Square geometry aliases — every radius resolves to zero. */
+/* Short radius aliases (see v2.css for the ladder). */
 :root {
   --h-r-sm: var(--h-radius-sm);
   --h-r-md: var(--h-radius-md);
