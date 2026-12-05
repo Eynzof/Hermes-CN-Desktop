@@ -2214,3 +2214,66 @@ button.toolButton:hover:not(:disabled),
   background: var(--color-hover, var(--h-bg-soft));
   color: var(--color-text, var(--h-text));
 }
+
+/* §3：chip 行放在卡片上方，和卡片左缘对齐；卡片里只剩输入、附件、语音和发送。 */
+.chipRow {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0 4px 8px;
+}
+
+.chipRow .toolButton {
+  height: 28px;
+}
+
+.chipRowSpacer {
+  flex: 1 1 auto;
+}
+
+.chipRow .contextButton {
+  width: auto;
+  gap: 4px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill, 0);
+}
+
+.contextLabel {
+  color: var(--color-muted, var(--h-text-2));
+  font-size: var(--type-meta-size, 12px);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 回复中的「停止」：方形（小圆角），和圆形的发送键区分开。 */
+.sendButton[data-mode="stop"] {
+  width: var(--composer-action-height);
+  border-radius: var(--radius-sm, 0);
+  background: var(--color-text, var(--h-text));
+  color: var(--color-bg, var(--h-bg));
+}
+
+.sendButton[data-mode="stop"]:hover:not(:disabled) {
+  background: var(--color-text-2, var(--h-text-2));
+}
+
+/* chip 行里图标已经说明是什么，「工作区 / 模型 / 思考」字样只在没有取值时显示，省出宽度给取值。 */
+.chipRow button > span:not([class]):has(+ small) {
+  display: none;
+}
+
+.chipRow > * {
+  flex-shrink: 0;
+}
+
+.chipRow > .chipRowSpacer {
+  flex-shrink: 1;
+}
+
+/* chip 行里的用量不再叠「回复中」小点：卡片里发送键旁已有一个。 */
+.chipRow .contextStatusDot {
+  display: none;
+}

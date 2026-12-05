@@ -1695,3 +1695,117 @@
   border-radius: var(--radius-pill, 0);
   background: var(--color-accent, var(--h-accent));
 }
+
+/* 右下角悬浮按钮组：「对话大纲」在上，「回到底部」在下，都是 36px 圆钮。 */
+.floatingControls {
+  position: absolute;
+  z-index: 2;
+  right: 16px;
+  bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.floatingControls > * {
+  pointer-events: auto;
+}
+
+.floatingControls .jumpToLatest {
+  position: relative;
+  right: auto;
+  bottom: auto;
+}
+
+.outlineButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--color-line, var(--h-line-soft));
+  border-radius: var(--radius-pill, 0);
+  background: var(--color-raised, var(--h-bg-pane));
+  color: var(--color-muted, var(--h-text-2));
+  cursor: pointer;
+}
+
+.outlineButton:hover,
+.outlineButton[data-state="open"] {
+  background: var(--color-card2, var(--h-bg-soft));
+  color: var(--color-text, var(--h-text));
+}
+
+.outlineButton:focus-visible,
+.outlineItem:focus-visible {
+  outline: 2px solid var(--color-accent, var(--h-accent));
+  outline-offset: 2px;
+}
+
+.outlineMenu {
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  width: 320px;
+  max-height: min(480px, 70vh);
+  padding: 8px;
+  border: 1px solid var(--color-line, var(--h-line));
+  border-radius: var(--radius-menu, 0);
+  background: var(--color-raised, var(--h-bg-pane));
+  color: var(--color-text, var(--h-text));
+}
+
+.outlineTitle {
+  padding: 4px 8px 8px;
+  color: var(--color-muted, var(--h-text-3));
+  font-size: var(--type-caption-size, 12px);
+  line-height: var(--type-caption-line, 16px);
+}
+
+.outlineList {
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.outlineItem {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: var(--radius-option, 0);
+  background: transparent;
+  color: inherit;
+  font-size: var(--type-ui-size, 13px);
+  line-height: var(--type-ui-line, 20px);
+  text-align: left;
+  cursor: pointer;
+}
+
+.outlineItem:hover {
+  background: var(--color-hover, var(--h-bg-soft));
+}
+
+.outlineItem[data-active="true"] {
+  background: var(--color-selected, var(--h-bg-soft));
+}
+
+.outlineText {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.outlineTime {
+  flex: 0 0 auto;
+  color: var(--color-muted, var(--h-text-3));
+  font-size: var(--type-caption-size, 12px);
+}
