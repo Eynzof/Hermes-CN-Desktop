@@ -110,6 +110,10 @@
   outline: none;
 }
 
+.resizeHandle:focus-visible::after {
+  border-left-color: var(--color-field-focus);
+}
+
 .sidebarInfoPanel {
   position: absolute;
   left: 16px;
