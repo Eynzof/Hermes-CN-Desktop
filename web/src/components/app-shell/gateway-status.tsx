@@ -30,13 +30,6 @@ function formatModelShort(model: string | null | undefined): string {
   return model.replace(/^claude-/, "").replace(/-\d{8}$/, "");
 }
 
-function formatContext(ctx: number | null | undefined): string {
-  if (!ctx || ctx <= 0) return "—";
-  if (ctx >= 1_000_000) return `${(ctx / 1_000_000).toFixed(0)}M`;
-  if (ctx >= 1_000) return `${(ctx / 1_000).toFixed(0)}k`;
-  return `${ctx}`;
-}
-
 function connectionModeLabel(): string {
   if (runtime.isRemote()) return "远程 Hermes";
   if (runtime.isLocalConnection()) return "本机其他 Hermes";
@@ -113,10 +106,6 @@ export function GatewayStatusDetails({ restart }: GatewayStatusDetailsProps) {
         <div className={s.row}>
           <dt>默认模型</dt>
           <dd>{formatModelShort(modelInfo?.model)}</dd>
-        </div>
-        <div className={s.row} title="当前模型的上下文窗口">
-          <dt>上下文</dt>
-          <dd>{formatContext(modelInfo?.effective_context_length ?? modelInfo?.auto_context_length)}</dd>
         </div>
         <div className={s.row} title={versionRows.kernel}>
           <dt>内核</dt>
