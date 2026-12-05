@@ -1,7 +1,7 @@
 // 执行历史面板与状态行（规格 §2、§3、§7）。纯函数在 @/lib/activity。
 export { ActivityPanel, historyAsText, resetActivityPanelMemory } from "./activity-panel";
 export type { ActivityPanelProps } from "./activity-panel";
-export { ActivityLine, commonPrefixLength } from "./activity-line";
+export { ActivityLine, commonPrefixLength, preferTurnPhase } from "./activity-line";
 export type { ActivityLineProps } from "./activity-line";
 export { HistoryItem } from "./history-item";
 export type { HistoryItemProps } from "./history-item";

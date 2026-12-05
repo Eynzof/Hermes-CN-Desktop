@@ -2,7 +2,9 @@ import ReactDOMServer from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { codingSession, liveTurn } from "@/lib/activity/__fixtures__/sessions";
 import type { ActivityEvent, ToolEvent } from "@/lib/activity";
-import { ActivityLine, commonPrefixLength } from "./activity-line";
+import { getDefaultStore } from "jotai";
+import { turnPhaseBySessionAtom } from "@/stores/turn-phase";
+import { ActivityLine, commonPrefixLength, preferTurnPhase } from "./activity-line";
 import { ToolStepDetail } from "./tool-step-detail";
 
 const html = (node: React.ReactElement) => ReactDOMServer.renderToStaticMarkup(node);
@@ -56,6 +58,47 @@ describe("ActivityLine", () => {
 
   it("falls back to a generic line when running with no events yet", () => {
     expect(html(<ActivityLine events={[]} running variant="list" />)).toContain("正在处理");
+  });
+});
+
+describe("turn phase", () => {
+  it("prefers the Core phase unless a tool is running or the user is asked", () => {
+    expect(preferTurnPhase(null, null)).toBe(false);
+    expect(preferTurnPhase({ phase: "streaming" }, null)).toBe(false);
+    expect(preferTurnPhase({ phase: "connecting" }, null)).toBe(true);
+    expect(preferTurnPhase({ phase: "retrying" }, { tool: false })).toBe(true);
+    expect(preferTurnPhase({ phase: "retrying" }, { tool: true, endedAt: 5 })).toBe(true);
+    expect(preferTurnPhase({ phase: "retrying" }, { tool: true })).toBe(false);
+    expect(preferTurnPhase({ phase: "compacting" }, { waiting: true })).toBe(false);
+  });
+
+  it("shows the phase text with a countdown while retrying", () => {
+    const store = getDefaultStore();
+    store.set(turnPhaseBySessionAtom, {
+      "gw-1": { phase: "retrying", text: "重试第 2 次（超时），5 秒后", since: Date.now(), retryInS: 5 },
+    });
+    try {
+      const waiting: ActivityEvent[] = [{ kind: "user", id: "u", at: Date.now(), text: "你好" }];
+      const out = html(<ActivityLine events={waiting} running sessionId="gw-1" />);
+      expect(out).toContain('data-phase="retrying"');
+      expect(out).toContain('data-state="retrying"');
+      expect(out).toContain("重试第 2 次（超时），5 秒后");
+      expect(out).toContain("还剩 5 秒");
+      // 别的会话不受影响。
+      expect(html(<ActivityLine events={waiting} running sessionId="gw-2" />)).not.toContain("data-phase");
+    } finally {
+      store.set(turnPhaseBySessionAtom, {});
+    }
+  });
+
+  it("counts as running when only the phase is known", () => {
+    const store = getDefaultStore();
+    store.set(turnPhaseBySessionAtom, { "gw-1": { phase: "connecting", text: "连接模型中", since: Date.now() } });
+    try {
+      expect(html(<ActivityLine events={[]} sessionId="gw-1" />)).toContain("连接模型中");
+    } finally {
+      store.set(turnPhaseBySessionAtom, {});
+    }
   });
 });
 

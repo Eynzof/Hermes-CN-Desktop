@@ -281,8 +281,8 @@
 .markdown {
   min-width: 0;
   color: var(--color-text);
-  font-size: var(--type-ui-size);
-  line-height: var(--type-ui-line);
+  font-size: var(--type-read-size, 15px);
+  line-height: var(--type-read-line, 24px);
 }
 
 .none {

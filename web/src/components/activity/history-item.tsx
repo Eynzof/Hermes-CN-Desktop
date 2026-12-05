@@ -146,6 +146,35 @@ function MessagePreview({ text, markdown, lines = MESSAGE_PREVIEW_LINES }: { tex
   );
 }
 
+/**
+ * Agent 自己说的话：时间线上只占一行（去掉 Markdown 记号、压成一行、超长截断），
+ * 点开才按 Markdown 显示全文。
+ */
+function Narration({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const line = useMemo(() => plainPreview(text.trim()).replace(/\s*\n+\s*/g, " "), [text]);
+  return (
+    <>
+      <button
+        type="button"
+        className={s.narrationHead}
+        aria-expanded={open}
+        data-activity-nav=""
+        title={open ? undefined : line}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className={s.narrationText}>{line}</span>
+        <ChevronRight className={s.chevron} size={16} aria-hidden="true" />
+      </button>
+      {open ? (
+        <div className={s.markdown} data-motion="attach">
+          <MarkdownText text={text} />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 const STATE_TEXT = {
   waiting_user: "已暂停，等待你的决定",
   done: "已完成",
@@ -228,11 +257,7 @@ function HistoryItemView({ item, expanded, onToggle, onJumpToMessage, turnSummar
       );
       break;
     case "narration":
-      body = (
-        <div className={s.narration}>
-          <MessagePreview text={item.event.text} markdown />
-        </div>
-      );
+      body = <Narration text={item.event.text} />;
       break;
     case "state": {
       const detail = item.event.state === "done" ? turnSummary : item.event.detail;

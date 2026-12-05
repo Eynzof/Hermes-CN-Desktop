@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { ChevronRight, Hand, LoaderCircle, Square } from "lucide-react";
 import { formatSpan, type ActivityEvent } from "@/lib/activity";
 import { useNow, useSteadyActivity } from "@/lib/activity/use-steady-activity";
+import { useTurnPhase, type TurnPhase } from "@/stores/turn-phase";
 import s from "./activity-line.module.css";
 
 /** 与上一段文字的公共前缀长度（按字符，不拆代理对）。 */
@@ -51,6 +52,46 @@ function Timer({ since }: { since: number }) {
   );
 }
 
+const COUNTDOWN_PHASES = new Set(["retrying", "rate_limited"]);
+
+/** 模型阶段的计时：重试/限流时倒数到下一次尝试，其余显示「已等待 N 秒」。 */
+function PhaseTimer({ phase }: { phase: TurnPhase }) {
+  const now = useNow(1000);
+  if (COUNTDOWN_PHASES.has(phase.phase) && phase.retryInS !== undefined) {
+    const left = phase.since + phase.retryInS * 1000 - now;
+    if (left > 0) {
+      return (
+        <span className={s.timer} aria-hidden="true">
+          {" · 还剩 "}
+          {formatSpan(Math.ceil(left / 1000) * 1000)}
+        </span>
+      );
+    }
+  }
+  const waited = now - phase.since;
+  if (waited < 1000) return null;
+  return (
+    <span className={s.timer} aria-hidden="true">
+      {" · 已等待 "}
+      {formatSpan(waited)}
+    </span>
+  );
+}
+
+/**
+ * 什么时候用 Core 报的回合阶段（连接中/等首个 token/重试/限流/压缩）而不是步骤：
+ * 阶段存在且不是 streaming（正文已经在流，步骤更具体），并且眼下没有正在跑的工具。
+ */
+export function preferTurnPhase(
+  phase: Pick<TurnPhase, "phase"> | null,
+  step: { tool?: boolean; endedAt?: number; waiting?: boolean } | null,
+): boolean {
+  if (!phase || phase.phase === "streaming") return false;
+  if (!step) return true;
+  if (step.waiting) return false;
+  return !(step.tool && step.endedAt === undefined);
+}
+
 export interface ActivityLineProps {
   /** 这个会话的事件（session-2 的适配器 toActivityEvents 给出）。 */
   events: readonly ActivityEvent[] | undefined;
@@ -64,6 +105,11 @@ export interface ActivityLineProps {
   variant?: "chat" | "list";
   /** 不在进行时显示的内容（会话列表里的结果摘要）；不传就什么都不渲染。 */
   idleText?: ReactNode;
+  /**
+   * gateway session id（和 chat store 的 key 相同）。传了就读 Core 报的回合阶段
+   * （useTurnPhase）：首个 token 之前、重试、限流、压缩时显示「连接模型中 · 已等待 8 秒」。
+   */
+  sessionId?: string | null;
   className?: string;
 }
 
@@ -71,9 +117,19 @@ export interface ActivityLineProps {
  * 一行稳定的状态：`◐ 正在运行 pnpm check · 21 秒`。
  * 防抖规则见 lib/activity/steady.ts：每步至少 700ms、常规步骤合并、重要步骤保证轮到。
  */
-export function ActivityLine({ events, running, onOpen, onStop, variant = "chat", idleText, className }: ActivityLineProps) {
+export function ActivityLine({
+  events,
+  running,
+  onOpen,
+  onStop,
+  variant = "chat",
+  idleText,
+  sessionId,
+  className,
+}: ActivityLineProps) {
   const step = useSteadyActivity(events);
-  const active = running ?? step !== null;
+  const turnPhase = useTurnPhase(sessionId);
+  const active = running ?? (step !== null || (turnPhase !== null && turnPhase.phase !== "streaming"));
 
   if (!active) {
     if (idleText === undefined || idleText === null || idleText === false) return null;
@@ -84,9 +140,11 @@ export function ActivityLine({ events, running, onOpen, onStop, variant = "chat"
     );
   }
 
-  const text = step?.text ?? "正在处理";
-  const waiting = step?.waiting === true;
+  const phase = preferTurnPhase(turnPhase, step) ? turnPhase : null;
+  const text = phase?.text ?? step?.text ?? "正在处理";
+  const waiting = !phase && step?.waiting === true;
   const since = step?.sinceMs;
+  const state = waiting ? "waiting" : phase && COUNTDOWN_PHASES.has(phase.phase) ? "retrying" : "running";
   const icon =
     variant === "list" ? null : waiting ? (
       <Hand className={s.icon} size={16} aria-hidden="true" />
@@ -97,7 +155,7 @@ export function ActivityLine({ events, running, onOpen, onStop, variant = "chat"
     <>
       {icon}
       <TransitionText text={text} />
-      {!waiting && since !== undefined ? <Timer since={since} /> : null}
+      {phase ? <PhaseTimer phase={phase} /> : !waiting && since !== undefined ? <Timer since={since} /> : null}
     </>
   );
 
@@ -105,7 +163,8 @@ export function ActivityLine({ events, running, onOpen, onStop, variant = "chat"
     <div
       className={[s.line, className].filter(Boolean).join(" ")}
       data-variant={variant}
-      data-state={waiting ? "waiting" : "running"}
+      data-state={state}
+      data-phase={phase?.phase}
       role="status"
       aria-live="polite"
     >
