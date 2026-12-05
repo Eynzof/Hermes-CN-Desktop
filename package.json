@@ -31,6 +31,7 @@
     "test:unit": "pnpm -r --workspace-concurrency=1 test:unit",
     "test:e2e": "pnpm --filter @hermes/e2e test",
     "test:e2e:smoke": "pnpm --filter @hermes/e2e smoke",
+    "perf:bench": "node scripts/perf/bench.mjs",
     "runtime:stage-bundled-windows": "node scripts/stage-bundled-runtime.mjs --platform win32 --arch x64",
     "runtime:stage-bundled-macos": "node scripts/stage-bundled-runtime.mjs --platform darwin --arch arm64",
     "runtime:stage-bundled-linux": "node scripts/stage-bundled-runtime.mjs --platform linux --arch x64",
