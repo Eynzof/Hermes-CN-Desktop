@@ -1,7 +1,8 @@
+/* Badge — design system v2：小胶囊，靠状态底色（墨色 × tone-alpha）区分，不加描边。 */
 .badge {
-  --h-badge-fg: var(--h-color-fg-muted);
-  --h-badge-bg: var(--h-color-bg-surface);
-  --h-badge-border: var(--h-color-border-default);
+  --h-badge-fg: var(--color-muted);
+  --h-badge-bg: var(--color-chip);
+  --h-badge-border: transparent;
 
   display: inline-flex;
   align-items: center;
@@ -9,12 +10,12 @@
   gap: 8px;
   max-width: 100%;
   border: 1px solid var(--h-badge-border);
-  border-radius: 0;
+  border-radius: var(--radius-sm);
   background: var(--h-badge-bg);
   color: var(--h-badge-fg);
   font-family: var(--h-font-ui);
-  font-size: 11.5px;
-  font-weight: 550;
+  font-size: var(--type-meta-size);
+  font-weight: 500;
   line-height: 1;
   white-space: nowrap;
   vertical-align: middle;
@@ -26,7 +27,7 @@
 .badge[data-size="sm"] {
   height: var(--h-badge-height-sm);
   padding: 0 8px;
-  font-size: 11px;
+  font-size: var(--type-caption-size);
 }
 
 .badge[data-size="md"] {
@@ -37,6 +38,7 @@
 .badge[data-size="lg"] {
   height: var(--h-badge-height-lg);
   padding: 0 var(--h-button-padding-x-md);
+  border-radius: var(--radius-field);
   font-size: var(--h-button-font-size-md);
   font-weight: 500;
   /* 与按钮同高时去掉边框、用浅底，避免被看成可点击的按钮。 */
@@ -44,55 +46,52 @@
 }
 
 .badge[data-size="lg"][data-tone="neutral"] {
-  --h-badge-bg: var(--h-color-bg-subtle);
+  --h-badge-bg: var(--color-neutral-bg);
 }
 
 .badge[data-tone="accent"] {
-  --h-badge-fg: var(--h-color-accent-fg);
-  --h-badge-bg: var(--h-color-accent-soft);
-  --h-badge-border: var(--h-color-accent-border);
+  --h-badge-fg: var(--color-accent-text);
+  --h-badge-bg: var(--color-accent-bg);
 }
 
+/* PrimeAPP 状态约定：info 与 attention 同用黄色。 */
 .badge[data-tone="info"] {
-  --h-badge-fg: var(--h-color-info-fg);
-  --h-badge-bg: var(--h-color-info-bg);
-  --h-badge-border: var(--h-color-info-border);
+  --h-badge-fg: var(--color-warn);
+  --h-badge-bg: var(--color-warn-bg);
 }
 
 .badge[data-tone="success"],
 .badge[data-tone="ok"],
 .badge[data-tone="live"] {
-  --h-badge-fg: var(--h-color-success-fg);
-  --h-badge-bg: var(--h-color-success-bg);
-  --h-badge-border: var(--h-color-success-border);
+  --h-badge-fg: var(--color-green);
+  --h-badge-bg: var(--color-green-bg);
 }
 
 .badge[data-tone="warning"],
 .badge[data-tone="warn"] {
-  --h-badge-fg: var(--h-color-warning-fg);
-  --h-badge-bg: var(--h-color-warning-bg);
-  --h-badge-border: var(--h-color-warning-border);
+  --h-badge-fg: var(--color-warn);
+  --h-badge-bg: var(--color-warn-bg);
 }
 
 .badge[data-tone="danger"],
 .badge[data-tone="err"] {
-  --h-badge-fg: var(--h-color-danger-fg);
-  --h-badge-bg: var(--h-color-danger-bg);
-  --h-badge-border: var(--h-color-danger-border);
+  --h-badge-fg: var(--color-red);
+  --h-badge-bg: var(--color-red-bg);
 }
 
 .badge[data-variant="outline"] {
+  --h-badge-border: color-mix(in srgb, var(--h-badge-fg) 32%, transparent);
   background: transparent;
 }
 
 .badge[data-variant="solid"] {
-  color: var(--h-color-fg-on-accent);
+  color: var(--color-canvas);
   background: var(--h-badge-fg);
-  border-color: var(--h-badge-fg);
+  border-color: transparent;
 }
 
 .dot {
-  --h-status-dot-color: var(--h-color-fg-subtle);
+  --h-status-dot-color: var(--color-faint);
 
   display: inline-flex;
   align-items: center;
@@ -129,31 +128,31 @@
 }
 
 .dot[data-tone="accent"] {
-  --h-status-dot-color: var(--h-color-accent-fg);
+  --h-status-dot-color: var(--color-accent);
 }
 
 .dot[data-tone="info"] {
-  --h-status-dot-color: var(--h-color-info-fg);
+  --h-status-dot-color: var(--color-warn);
 }
 
 .dot[data-tone="success"],
 .dot[data-tone="ok"],
 .dot[data-tone="live"] {
-  --h-status-dot-color: var(--h-color-success-fg);
+  --h-status-dot-color: var(--color-green);
 }
 
 .dot[data-tone="warning"],
 .dot[data-tone="warn"] {
-  --h-status-dot-color: var(--h-color-warning-fg);
+  --h-status-dot-color: var(--color-warn);
 }
 
 .dot[data-tone="danger"],
 .dot[data-tone="err"] {
-  --h-status-dot-color: var(--h-color-danger-fg);
+  --h-status-dot-color: var(--color-red);
 }
 
 .dot[data-tone="live"]::before {
-  animation: hermesStatusPulse 1.6s ease-in-out infinite;
+  animation: hermesStatusPulse var(--motion-breathe) ease-in-out infinite;
 }
 
 @keyframes hermesStatusPulse {

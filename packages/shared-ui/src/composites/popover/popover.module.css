@@ -1,21 +1,22 @@
+/* Popover — design system v2：菜单圆角 20，浮起底色 + 细线。 */
 .content {
   z-index: var(--h-z-popover);
-  background: var(--h-bg-pane);
-  color: var(--h-text);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  background: var(--color-canvas);
+  color: var(--color-text);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-menu);
   outline: none;
   overflow: hidden;
-  animation: hermesPopoverIn 120ms ease-out;
+  animation: hermesPopoverIn var(--motion-control) var(--motion-ease-out);
   transform-origin: var(--radix-popover-content-transform-origin);
 }
 .content[data-state="closed"] {
-  animation: hermesPopoverOut 80ms ease-in;
+  animation: hermesPopoverOut var(--motion-control) var(--motion-ease-leave);
 }
 
 .arrow {
-  fill: var(--h-bg-pane);
-  stroke: var(--h-line);
+  fill: var(--color-canvas);
+  stroke: var(--color-line);
   stroke-width: 1px;
 }
 

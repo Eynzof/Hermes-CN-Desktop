@@ -1,9 +1,13 @@
+/* Button — design system v2.
+   圆角 12（--radius-field），中性按钮用浅底而不是重描边；主按钮（tone=accent）
+   用石墨 --color-primary，品牌橙只留给焦点环。 */
 .button {
-  --h-button-tone-fg: var(--h-color-fg-default);
-  --h-button-tone-bg: var(--h-color-bg-surface);
-  --h-button-tone-bg-soft: var(--h-color-bg-subtle);
-  --h-button-tone-border: var(--h-color-border-default);
-  --h-button-tone-contrast: var(--h-color-fg-default);
+  --h-button-tone-fg: var(--color-text);
+  --h-button-tone-bg: var(--color-chip);
+  --h-button-tone-bg-hover: color-mix(in srgb, var(--color-chip) 82%, var(--color-text));
+  --h-button-tone-bg-soft: var(--color-neutral-bg);
+  --h-button-tone-border: var(--color-line);
+  --h-button-tone-contrast: var(--color-text);
 
   appearance: none;
   box-sizing: border-box;
@@ -15,12 +19,12 @@
   justify-content: center;
   gap: var(--h-button-gap);
   border: 1px solid transparent;
-  border-radius: 0;
+  border-radius: var(--radius-field);
   background: transparent;
-  color: var(--h-color-fg-default);
+  color: var(--color-text);
   font-family: var(--h-font-ui);
   font-size: var(--h-button-font-size-md);
-  font-weight: 550;
+  font-weight: 500;
   line-height: 1;
   text-decoration: none;
   white-space: nowrap;
@@ -28,77 +32,80 @@
   user-select: none;
   -webkit-app-region: no-drag;
   transition:
-    color var(--h-duration-fast) var(--h-ease-standard),
-    background-color var(--h-duration-fast) var(--h-ease-standard),
-    border-color var(--h-duration-fast) var(--h-ease-standard),
-    transform var(--h-duration-fast) var(--h-ease-standard),
-    opacity var(--h-duration-fast) var(--h-ease-standard);
+    color var(--motion-control) var(--motion-ease-out),
+    background-color var(--motion-control) var(--motion-ease-out),
+    border-color var(--motion-control) var(--motion-ease-out),
+    transform var(--motion-control) var(--motion-ease-out),
+    opacity var(--motion-control) var(--motion-ease-out);
 }
 
+/* 主操作：石墨（深色主题下近白）。 */
 .button[data-tone="accent"] {
-  --h-button-tone-fg: var(--h-color-accent-fg);
-  --h-button-tone-bg: var(--h-color-accent-bg);
-  --h-button-tone-bg-soft: var(--h-color-accent-soft);
-  --h-button-tone-border: var(--h-color-accent-border);
-  --h-button-tone-contrast: var(--h-color-fg-on-accent);
+  --h-button-tone-fg: var(--color-text);
+  --h-button-tone-bg: var(--color-primary);
+  --h-button-tone-bg-hover: var(--color-primary-hover);
+  --h-button-tone-bg-soft: var(--color-selected);
+  --h-button-tone-border: var(--color-line-strong);
+  --h-button-tone-contrast: var(--color-on-primary);
 }
 
 .button[data-tone="success"] {
-  --h-button-tone-fg: var(--h-color-success-fg);
-  --h-button-tone-bg: var(--h-color-success-fg);
-  --h-button-tone-bg-soft: var(--h-color-success-bg);
-  --h-button-tone-border: var(--h-color-success-border);
-  --h-button-tone-contrast: var(--h-color-fg-on-accent);
+  --h-button-tone-fg: var(--color-green);
+  --h-button-tone-bg: var(--color-green);
+  --h-button-tone-bg-hover: color-mix(in srgb, var(--color-green) 86%, var(--color-canvas));
+  --h-button-tone-bg-soft: var(--color-green-bg);
+  --h-button-tone-border: color-mix(in srgb, var(--color-green) 40%, transparent);
+  --h-button-tone-contrast: var(--color-canvas);
 }
 
 .button[data-tone="warning"] {
-  --h-button-tone-fg: var(--h-color-warning-fg);
-  --h-button-tone-bg: var(--h-color-warning-fg);
-  --h-button-tone-bg-soft: var(--h-color-warning-bg);
-  --h-button-tone-border: var(--h-color-warning-border);
-  --h-button-tone-contrast: var(--h-color-fg-on-accent);
+  --h-button-tone-fg: var(--color-warn);
+  --h-button-tone-bg: var(--color-warn);
+  --h-button-tone-bg-hover: color-mix(in srgb, var(--color-warn) 86%, var(--color-canvas));
+  --h-button-tone-bg-soft: var(--color-warn-bg);
+  --h-button-tone-border: color-mix(in srgb, var(--color-warn) 40%, transparent);
+  --h-button-tone-contrast: var(--color-canvas);
 }
 
 .button[data-tone="danger"] {
-  --h-button-tone-fg: var(--h-color-danger-fg);
-  --h-button-tone-bg: var(--h-color-danger-fg);
-  --h-button-tone-bg-soft: var(--h-color-danger-bg);
-  --h-button-tone-border: var(--h-color-danger-border);
-  --h-button-tone-contrast: var(--h-color-fg-on-accent);
+  --h-button-tone-fg: var(--color-red);
+  --h-button-tone-bg: var(--color-red);
+  --h-button-tone-bg-hover: color-mix(in srgb, var(--color-red) 86%, var(--color-canvas));
+  --h-button-tone-bg-soft: var(--color-red-bg);
+  --h-button-tone-border: color-mix(in srgb, var(--color-red) 40%, transparent);
+  --h-button-tone-contrast: var(--color-canvas);
 }
 
 .button[data-variant="solid"] {
   color: var(--h-button-tone-contrast);
   background: var(--h-button-tone-bg);
-  border-color: var(--h-button-tone-bg);
+  border-color: transparent;
 }
 
 .button[data-variant="solid"]:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--h-button-tone-bg) 88%, var(--h-color-bg-surface));
-  border-color: color-mix(in srgb, var(--h-button-tone-bg) 88%, var(--h-color-bg-surface));
+  background: var(--h-button-tone-bg-hover);
 }
 
 .button[data-variant="soft"] {
   color: var(--h-button-tone-fg);
   background: var(--h-button-tone-bg-soft);
-  border-color: color-mix(in srgb, var(--h-button-tone-border) 70%, transparent);
+  border-color: transparent;
 }
 
 .button[data-variant="soft"]:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--h-button-tone-bg-soft) 76%, var(--h-button-tone-bg));
-  border-color: var(--h-button-tone-border);
+  background: color-mix(in srgb, var(--h-button-tone-bg-soft) 88%, var(--h-button-tone-fg));
 }
 
+/* 默认变体：一条细线 + 透明底，放在画布或卡片上都不显得重。 */
 .button[data-variant="outline"] {
   color: var(--h-button-tone-fg);
-  background: var(--h-color-bg-surface);
+  background: transparent;
   border-color: var(--h-button-tone-border);
 }
 
 .button[data-variant="outline"]:hover:not(:disabled) {
-  color: var(--h-color-fg-default);
-  background: var(--h-color-bg-subtle);
-  border-color: color-mix(in srgb, var(--h-button-tone-border) 72%, var(--h-color-fg-subtle));
+  background: var(--color-hover);
+  border-color: var(--color-line-strong);
 }
 
 .button[data-variant="ghost"] {
@@ -108,8 +115,15 @@
 }
 
 .button[data-variant="ghost"]:hover:not(:disabled) {
-  background: var(--h-button-tone-bg-soft);
-  border-color: color-mix(in srgb, var(--h-button-tone-border) 44%, transparent);
+  background: var(--color-hover);
+}
+
+.button[data-variant="ghost"][data-tone="neutral"] {
+  color: var(--color-text-2);
+}
+
+.button[data-variant="ghost"][data-tone="neutral"]:hover:not(:disabled) {
+  color: var(--color-text);
 }
 
 .button:where([data-variant="plain"]) {
@@ -117,7 +131,7 @@
   min-height: auto;
   padding: 0;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--radius-xs);
   background: transparent;
   color: inherit;
   font: inherit;
@@ -134,6 +148,7 @@
   height: var(--h-button-height-xs);
   min-height: var(--h-button-height-xs);
   padding-inline: var(--h-button-padding-x-xs);
+  border-radius: var(--radius-sm);
   font-size: var(--h-button-font-size-xs);
 }
 
@@ -173,22 +188,22 @@
 }
 
 .button:focus-visible {
-  outline: var(--h-focus-outline);
+  outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
 
 .button[data-tone="danger"]:focus-visible {
-  outline-color: var(--h-err);
+  outline-color: var(--color-red);
 }
 
 .button:active:not(:disabled):not([data-variant="plain"]) {
-  transform: translateY(4px);
+  transform: scale(0.98);
 }
 
 .button:disabled,
 .button[aria-disabled="true"] {
   cursor: not-allowed;
-  opacity: 0.55;
+  opacity: 0.5;
   transform: none;
 }
 

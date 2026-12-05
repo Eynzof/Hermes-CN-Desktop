@@ -2,13 +2,13 @@
   min-width: 0;
   display: grid;
   gap: 8px;
-  color: var(--h-color-fg-default);
+  color: var(--color-text);
 }
 
 .field[data-orientation="horizontal"] {
   grid-template-columns: minmax(160px, 0.42fr) minmax(0, 1fr);
   align-items: start;
-  column-gap: 16px;
+  column-gap: 24px;
 }
 
 .labelGroup {
@@ -18,21 +18,21 @@
 }
 
 .label {
-  color: var(--h-color-fg-muted);
-  font-size: 11.5px;
-  font-weight: 600;
-  line-height: var(--h-line-height-tight);
+  color: var(--color-text-2);
+  font-size: var(--type-ui-size);
+  font-weight: 500;
+  line-height: var(--type-ui-line);
 }
 
 .required {
-  color: var(--h-color-danger-fg);
+  color: var(--color-red);
   margin-left: 4px;
 }
 
 .hint {
-  color: var(--h-color-fg-subtle);
-  font-size: 11px;
-  line-height: var(--h-line-height-normal);
+  color: var(--color-muted);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .control {
@@ -42,13 +42,13 @@
 }
 
 .error {
-  color: var(--h-color-danger-fg);
-  font-size: 11px;
-  line-height: var(--h-line-height-normal);
+  color: var(--color-red);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
 }
 
 .field[data-invalid="true"] .label {
-  color: var(--h-color-danger-fg);
+  color: var(--color-red);
 }
 
 @media (max-width: 760px) {

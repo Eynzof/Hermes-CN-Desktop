@@ -1,40 +1,48 @@
+/* Input / Textarea / Select — design system v2：圆角 12，安静的描边，聚焦时加深。 */
 .control {
   width: 100%;
   min-width: 0;
-  border: 1px solid var(--h-color-border-default);
-  border-radius: 0;
-  background: var(--h-color-bg-input);
-  color: var(--h-color-fg-default);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
+  background: var(--color-field);
+  color: var(--color-text);
   font-family: var(--h-font-ui);
-  font-size: var(--h-input-font-size);
-  line-height: var(--h-line-height-normal);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
   outline: none;
   transition:
-    border-color var(--h-duration-fast) var(--h-ease-standard),
-    background-color var(--h-duration-fast) var(--h-ease-standard);
+    border-color var(--motion-control) var(--motion-ease-out),
+    background-color var(--motion-control) var(--motion-ease-out),
+    box-shadow var(--motion-control) var(--motion-ease-out);
 }
 
 .control::placeholder {
-  color: var(--h-color-fg-subtle);
+  color: var(--color-faint);
 }
 
 .control:hover:not(:disabled):not([aria-disabled="true"]) {
-  border-color: var(--h-color-border-strong);
+  border-color: var(--color-line-strong);
 }
 
 .control:focus,
 .control:focus-visible {
-  border-color: var(--h-color-accent-border);
+  border-color: var(--color-field-focus);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 18%, transparent);
 }
 
 .control:disabled,
 .control[aria-disabled="true"] {
   cursor: not-allowed;
-  opacity: 0.58;
+  opacity: 0.55;
 }
 
 .control[data-invalid="true"] {
-  border-color: var(--h-color-danger-border);
+  border-color: var(--color-red);
+}
+
+.control[data-invalid="true"]:focus,
+.control[data-invalid="true"]:focus-visible {
+  box-shadow: 0 0 0 3px var(--color-red-bg);
 }
 
 .control[data-mono="true"] {
@@ -55,13 +63,15 @@
 .control[data-size="lg"] {
   min-height: var(--h-input-height-lg);
   padding: 0 calc(var(--h-input-padding-x) + 4px);
-  font-size: 13px;
+  font-size: var(--type-body-size);
+  line-height: var(--type-body-line);
 }
 
 .textarea {
   min-height: 96px;
   padding-block: 8px;
   resize: vertical;
+  line-height: var(--type-body-line);
 }
 
 .select {
