@@ -32,13 +32,24 @@ export interface ActivityLineSlotProps {
   onOpen: () => void;
 }
 
+/** 简版面板里的叙述只看一行：去掉 Markdown 记号（表格竖线、标题、强调、代码围栏、链接）。 */
+export function plainLine(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^\s*\|?\s*:?-{2,}.*$/gm, " ")
+    .replace(/[|#>*_`~]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function itemText(item: HistoryItem): string {
   switch (item.type) {
     case "received":
       return item.event.steer ? `补充：${item.event.text}` : `收到：${item.event.text}`;
     case "narration":
     case "sent":
-      return item.event.text;
+      return plainLine(item.event.text);
     case "state":
       return item.event.detail ? `出错：${item.event.detail}` : "出错";
     case "divider":

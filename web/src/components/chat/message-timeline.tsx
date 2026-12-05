@@ -1483,9 +1483,15 @@ export function MessageTimeline({
         </div>
       </div>
       {mode !== "following" && (
-        <button type="button" className={s.jumpToLatest} onClick={() => { showLatestTurn(); containerRef.current?.focus({ preventScroll: true }); }}>
+        <button
+          type="button"
+          className={s.jumpToLatest}
+          data-unread={mode === "unread" ? "true" : undefined}
+          title={mode === "unread" ? "有新消息 · 回到底部" : "回到底部"}
+          aria-label={mode === "unread" ? "有新消息，回到底部" : "回到底部"}
+          onClick={() => { showLatestTurn(); containerRef.current?.focus({ preventScroll: true }); }}
+        >
           <ArrowDown size={16} aria-hidden="true" />
-          {mode === "unread" ? "有新消息 · 回到底部" : "回到底部"}
         </button>
       )}
     </div>

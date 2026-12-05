@@ -171,3 +171,9 @@
     animation: none;
   }
 }
+
+.item[data-type="narration"] .itemTitle,
+.item[data-type="sent"] .itemTitle {
+  -webkit-line-clamp: 1;
+  white-space: normal;
+}

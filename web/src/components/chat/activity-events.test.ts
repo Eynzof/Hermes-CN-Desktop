@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { HermesUIMessage } from "@hermes/protocol";
 import { toActivityEvents, turnActivitySummaries } from "./activity-events";
+import { plainLine } from "./activity-slot";
 
 const T = 1_796_400_000_000;
 
@@ -84,5 +85,12 @@ describe("tool descriptions (P1-1)", () => {
       parts: [{ type: "tool", toolCallId: "c9", name: "terminal", state: "running", input: {}, description: "运行 pnpm test" } as never],
     });
     expect(toActivityEvents([withDescription])[0]).toMatchObject({ kind: "tool", description: "运行 pnpm test" });
+  });
+});
+
+
+describe("plainLine (temporary panel)", () => {
+  it("strips table pipes, fences and emphasis into one line", () => {
+    expect(plainLine("对比如下：\n\n| 做法 | 耗时 |\n|---|---|\n| **全量** | 4 ms |\n\n```ts\ncode\n```")).toBe("对比如下： 做法 耗时 全量 4 ms");
   });
 });

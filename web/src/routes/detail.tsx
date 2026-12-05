@@ -288,10 +288,41 @@ export function DetailRoute() {
     () => readComposerDraftByKey(routeDraftKey) || readComposerDraftByKey(composerDraftKey),
     [routeDraftKey, composerDraftKey],
   );
+  // 草稿落盘做 300ms 防抖（perf：长会话里每次按键都写 ui-store，会通知所有
+  // 订阅者、序列化整个缓存，按键到上屏 p95 到 200–400ms）。换会话、卸载、
+  // 窗口隐藏时立即写，不丢草稿。
+  const pendingDraftRef = useRef<{ key: string | null; routeKey: string | null; text: string } | null>(null);
+  const draftTimerRef = useRef<number | null>(null);
+  const flushComposerDraft = useCallback(() => {
+    if (draftTimerRef.current !== null) {
+      window.clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    const pending = pendingDraftRef.current;
+    pendingDraftRef.current = null;
+    if (!pending) return;
+    writeComposerDraftByKey(pending.key, pending.text);
+    if (pending.routeKey !== pending.key) writeComposerDraftByKey(pending.routeKey, "");
+  }, []);
   const onComposerDraftChange = useCallback((text: string) => {
-    writeComposerDraftByKey(composerDraftKey, text);
-    if (routeDraftKey !== composerDraftKey) writeComposerDraftByKey(routeDraftKey, "");
-  }, [composerDraftKey, routeDraftKey]);
+    const pending = pendingDraftRef.current;
+    if (pending && pending.key !== composerDraftKey) flushComposerDraft();
+    pendingDraftRef.current = { key: composerDraftKey, routeKey: routeDraftKey, text };
+    if (draftTimerRef.current !== null) window.clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = window.setTimeout(flushComposerDraft, 300);
+  }, [composerDraftKey, flushComposerDraft, routeDraftKey]);
+  useEffect(() => flushComposerDraft, [composerDraftKey, flushComposerDraft]);
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === "hidden") flushComposerDraft();
+    };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", flushComposerDraft);
+    return () => {
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", flushComposerDraft);
+    };
+  }, [flushComposerDraft]);
 
   // Sync URL → atom on mount and whenever URL changes (browser back/forward
   // or a deep-link entry). Sidebar / history clicks already update the atom
