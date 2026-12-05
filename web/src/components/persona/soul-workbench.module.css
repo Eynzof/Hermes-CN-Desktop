@@ -19,6 +19,7 @@
   border: 1px solid var(--color-line);
   background: var(--color-sidebar);
   min-width: 0;
+  border-radius: var(--radius-card);
 }
 
 .editorHead {
@@ -70,6 +71,7 @@
   border: 1px solid var(--color-line);
   color: var(--color-text-2);
   background: var(--color-card);
+  border-radius: var(--radius-pill);
 }
 
 .statusPill::before {
@@ -245,6 +247,7 @@
   opacity: 0.75;
   border: 1px solid currentColor;
   line-height: 14px;
+  border-radius: var(--radius-xs);
 }
 
 /* ── 侧栏 ─────────────────────────────────────────────────── */
@@ -254,6 +257,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
+  border-radius: var(--radius-card);
 }
 
 .sideTabs {
@@ -427,6 +431,7 @@
   background: var(--color-chip);
   border: 1px solid var(--color-line-soft);
   white-space: nowrap;
+  border-radius: var(--radius-sm);
 }
 
 .chip[data-tone="ok"] {
@@ -618,6 +623,7 @@
   width: fit-content;
   border: 1px solid var(--color-line);
   background: var(--color-card);
+  border-radius: var(--radius-field);
 }
 
 .viewSwitch button {
@@ -643,6 +649,7 @@
   margin: 12px 20px 0;
   border: 1px solid var(--color-line);
   background: var(--color-field);
+  border-radius: var(--radius-field);
 }
 
 .contentState {

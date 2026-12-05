@@ -25,6 +25,7 @@
   font-size: var(--type-meta-size);
   line-height: 1.5;
   animation: wmToastIn var(--h-duration-normal) var(--h-ease-standard);
+  border-radius: var(--radius-field);
 }
 
 .statusDot {

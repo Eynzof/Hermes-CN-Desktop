@@ -37,6 +37,7 @@
   padding: var(--h-card-padding-md);
   background: var(--color-canvas);
   border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
 }
 
 .addTextarea {
@@ -57,6 +58,7 @@
   padding: 8px 12px;
   background: var(--color-card);
   border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-field);
 }
 
 .footnote {
@@ -98,6 +100,7 @@
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  border-radius: var(--radius-field);
 }
 
 .dialogActions {

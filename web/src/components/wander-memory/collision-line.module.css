@@ -14,6 +14,7 @@
   padding: 8px 12px;
   background: var(--color-warn-bg);
   border: 1px solid color-mix(in srgb, var(--color-warn) 40%, transparent);
+  border-radius: var(--radius-option);
 }
 
 .head {

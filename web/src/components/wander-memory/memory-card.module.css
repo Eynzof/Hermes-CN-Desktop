@@ -8,6 +8,7 @@
   background: var(--color-canvas);
   border: 1px solid var(--color-line);
   transition: border-color var(--h-duration-fast) var(--h-ease-standard);
+  border-radius: var(--radius-card);
 }
 
 .card:hover {
