@@ -18,8 +18,8 @@ Hermes Agent CN Desktop 是 Hermes Agent 中文社区推出的桌面客户端，
 
 <table>
 <tr>
-<td width="180"><a href="https://passport.compshare.cn/register?referral_code=K50gMvv85OmEJ5T9ZDUtDE&ytag=GPU_YY_YX_hermesagent.org.cn"><img src="./docs/assets/compshare.png" alt="优云智算" width="150"></a></td>
-<td>感谢优云智算赞助了本项目！优云智算是UCloud旗下AI云平台，提供稳定、全面的国内外模型API，仅一个key即可调用。主打包月、按次的高性价比 国模Coding Plan套餐，同时提供官转稳定海外模型。支持接入 Claude Code、Codex 及 API 调用。支持企业高并发、7*24技术支持、自助开票。通过<a href="https://passport.compshare.cn/register?referral_code=K50gMvv85OmEJ5T9ZDUtDE&ytag=GPU_YY_YX_hermesagent.org.cn">此链接</a>注册的用户，可得免费5元平台体验金！</td>
+<td width="180"><a href="https://www.packyapi.com/register?aff=3lj3"><img src="./docs/assets/packyapi.svg" alt="PackyAPI" width="150"></a></td>
+<td>感谢 PackyAPI 赞助了本项目！Claude、GPT、Gemini 强模型低至 0.4 折，国内直连，免代理、免海外卡，一个 Key 接入 Hermes Agent 及其他常用 Agents。桌面版已内置 PackyCode 预设，填入 API Key 即可使用。通过<a href="https://www.packyapi.com/register?aff=3lj3">此链接</a>注册。</td>
 </tr>
 </table>
 

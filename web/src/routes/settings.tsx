@@ -1519,9 +1519,7 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
             <p>
               感谢
               <ExternalTextLink href="https://github.com/MaxwellGengYF">MaxwellGeng</ExternalTextLink>
-              的代码贡献，及
-              <ExternalTextLink href="https://www.compshare.cn/">优云智算</ExternalTextLink>
-              的支持。
+              的代码贡献。
             </p>
             <p>
               界面内置并使用华为 HarmonyOS Sans（SC，© 2021 Huawei Device Co., Ltd.），依据
