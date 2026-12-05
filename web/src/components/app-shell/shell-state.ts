@@ -12,35 +12,51 @@ function persistedAtom<T>(read: () => T) {
   return baseAtom;
 }
 
-// ── 侧栏宽度（可拖动） ─────────────────────────────────────────────────────
+// ── 面板宽度（左侧栏、右侧面板都可拖动） ───────────────────────────────
 
-export const SIDEBAR_WIDTH_MIN = 200;
-export const SIDEBAR_WIDTH_MAX = 400;
-export const SIDEBAR_WIDTH_DEFAULT = 248;
-/** 键盘方向键每次调整的幅度。 */
-export const SIDEBAR_WIDTH_STEP = 16;
-
-const SIDEBAR_WIDTH_KEY = "hermes-cn-ui.sidebarWidth";
-
-/** 夹在允许范围内，并对齐 4px 网格。非数字一律回到默认宽度。 */
-export function clampSidebarWidth(px: unknown): number {
-  if (typeof px !== "number" || !Number.isFinite(px)) return SIDEBAR_WIDTH_DEFAULT;
-  const snapped = Math.round(px / 4) * 4;
-  return Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, snapped));
+export interface PanelWidthLimits {
+  min: number;
+  max: number;
+  /** 双击复位、存储里的值不可用时的宽度。 */
+  fallback: number;
+  /** 键盘方向键每次调整的幅度。 */
+  step: number;
 }
 
-const sidebarWidthBaseAtom = persistedAtom<number>(() =>
-  clampSidebarWidth(readUiValue<unknown>(SIDEBAR_WIDTH_KEY, SIDEBAR_WIDTH_DEFAULT)),
-);
+export const SIDEBAR_WIDTH: PanelWidthLimits = { min: 200, max: 400, fallback: 248, step: 16 };
+export const RIGHT_PANEL_WIDTH: PanelWidthLimits = { min: 320, max: 560, fallback: 360, step: 16 };
 
-export const sidebarWidthAtom = atom(
-  (get) => get(sidebarWidthBaseAtom),
-  (_get, set, next: number) => {
-    const width = clampSidebarWidth(next);
-    set(sidebarWidthBaseAtom, width);
-    writeUiValue(SIDEBAR_WIDTH_KEY, width);
-  },
-);
+// 旧名字，测试和其他调用方在用。
+export const SIDEBAR_WIDTH_MIN = SIDEBAR_WIDTH.min;
+export const SIDEBAR_WIDTH_MAX = SIDEBAR_WIDTH.max;
+export const SIDEBAR_WIDTH_DEFAULT = SIDEBAR_WIDTH.fallback;
+export const SIDEBAR_WIDTH_STEP = SIDEBAR_WIDTH.step;
+
+/** 夹在允许范围内，并对齐 4px 网格。非数字一律回到默认宽度。 */
+export function clampPanelWidth(px: unknown, limits: PanelWidthLimits): number {
+  if (typeof px !== "number" || !Number.isFinite(px)) return limits.fallback;
+  const snapped = Math.round(px / 4) * 4;
+  return Math.min(limits.max, Math.max(limits.min, snapped));
+}
+
+export function clampSidebarWidth(px: unknown): number {
+  return clampPanelWidth(px, SIDEBAR_WIDTH);
+}
+
+function persistedWidthAtom(key: string, limits: PanelWidthLimits) {
+  const baseAtom = persistedAtom<number>(() => clampPanelWidth(readUiValue<unknown>(key, limits.fallback), limits));
+  return atom(
+    (get) => get(baseAtom),
+    (_get, set, next: number) => {
+      const width = clampPanelWidth(next, limits);
+      set(baseAtom, width);
+      writeUiValue(key, width);
+    },
+  );
+}
+
+export const sidebarWidthAtom = persistedWidthAtom("hermes-cn-ui.sidebarWidth", SIDEBAR_WIDTH);
+export const rightPanelWidthAtom = persistedWidthAtom("hermes-cn-ui.rightPanelWidth", RIGHT_PANEL_WIDTH);
 
 // ── 右侧面板插槽 ───────────────────────────────────────────────────────────
 

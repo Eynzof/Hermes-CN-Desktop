@@ -6,7 +6,7 @@
 .shell {
   --shell-rail-w: 56px;
   --shell-sidebar-w: var(--h-sidebar-w);
-  --shell-right-w: 360px;
+  --shell-right-w: 360px; /* 由 AppShell 按 rightPanelWidthAtom 覆盖 */
   --shell-sidebar-col: var(--shell-sidebar-w);
   --shell-right-col: 0px;
 
@@ -61,11 +61,11 @@
   pointer-events: none;
 }
 
-/* 侧栏右边缘的拖动条：8px 热区，悬停或拖动时显出一条 2px 的线。 */
+/* 面板边缘的拖动条：8px 热区，悬停或拖动时显出一条 2px 的线。
+   左侧栏贴右边（data-edge="right"），右侧面板贴左边（data-edge="left"）。 */
 .resizeHandle {
   position: absolute;
   top: 0;
-  right: 0;
   bottom: 0;
   width: 8px;
   z-index: 5;
@@ -73,16 +73,31 @@
   touch-action: none;
 }
 
+.resizeHandle[data-edge="right"] {
+  right: 0;
+}
+
+.resizeHandle[data-edge="left"] {
+  left: 0;
+}
+
 .resizeHandle::after {
   content: "";
   position: absolute;
   top: 0;
-  right: 0;
   bottom: 0;
   width: 0;
-  border-right: 2px solid var(--color-line-strong);
+  border-left: 2px solid var(--color-line-strong);
   opacity: 0;
   transition: opacity var(--motion-control) var(--motion-ease-out);
+}
+
+.resizeHandle[data-edge="right"]::after {
+  right: 0;
+}
+
+.resizeHandle[data-edge="left"]::after {
+  left: 0;
 }
 
 .resizeHandle:hover::after,
@@ -174,6 +189,7 @@
 .rightSlot {
   grid-column: 4;
   grid-row: 2;
+  position: relative;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -181,6 +197,15 @@
   flex-direction: column;
   background: var(--color-list);
   border-left: 1px solid var(--color-line);
+}
+
+.rightHost {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 .rightSlot[hidden] {
