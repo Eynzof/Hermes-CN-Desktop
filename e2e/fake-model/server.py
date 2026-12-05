@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import time
 import uuid
 from typing import Any
@@ -122,6 +123,38 @@ def _tool_call_payload(args: dict[str, Any], name: str = "terminal") -> dict[str
     }
 
 
+_PERF_PARAGRAPH = (
+    "这是性能基准的流式回复段落，用来模拟真实模型输出的 Markdown 正文。"
+    "其中包含**加粗**、`行内代码`和中英文混排 mixed English words。\n\n"
+    "- 列表项一：检查会话切换时的缓存命中；\n"
+    "- 列表项二：确认流式输出不会让整列重新渲染。\n\n"
+)
+
+
+def _perf_stream_spec(text: str) -> tuple[int, float, str] | None:
+    """`perf-stream:<chars>[:<chunk_ms>][:<tag>]` -> (chars, seconds between chunks, tag).
+
+    Used by scripts/perf (the Desktop smoothness benchmark): a long, steady,
+    markdown-heavy stream of a known length. The optional tag makes the
+    begin/end markers unique, so a session that already holds an earlier
+    benchmark reply can't satisfy the next run's wait.
+    """
+    match = re.search(r"perf-stream:(\d+)(?::(\d+(?:\.\d+)?))?(?::([A-Za-z0-9_]+))?", text)
+    if match is None:
+        return None
+    chars = max(64, min(int(match.group(1)), 50_000))
+    chunk_ms = float(match.group(2)) if match.group(2) else 8.0
+    return chars, chunk_ms / 1000.0, match.group(3) or ""
+
+
+def _perf_stream_text(chars: int, tag: str = "") -> str:
+    suffix = f"-{tag}" if tag else ""
+    head, tail = f"PERF-STREAM-BEGIN{suffix}\n\n", f"\n\nPERF-STREAM-END{suffix}"
+    body_len = max(0, chars - len(head) - len(tail))
+    body = (_PERF_PARAGRAPH * (body_len // len(_PERF_PARAGRAPH) + 1))[:body_len]
+    return head + body + tail
+
+
 def _reply_for(messages: list[dict[str, Any]]) -> str:
     """Deterministic reply derived from the last user message.
 
@@ -138,6 +171,9 @@ def _reply_for(messages: list[dict[str, Any]]) -> str:
     text = _text_of(last_user.get("content")).strip()
     if STREAM_ORDER_MARKER in text:
         return STREAM_ORDER_REPLY
+    perf = _perf_stream_spec(text)
+    if perf is not None:
+        return _perf_stream_text(perf[0], perf[2])
     if text.startswith("return-image-e2e:"):
         path = text.split(":", 1)[1].strip()
         return f"模型生成图片：![生成图]({path})"
@@ -286,6 +322,16 @@ async def chat_completions(request: Request):
             if reply.startswith("scroll-follow-token-0"):
                 await asyncio.sleep(0.25)
             yield _chunk({"role": "assistant"})
+            perf = _perf_stream_spec(user_text)
+            if perf is not None and reply.startswith("PERF-STREAM-BEGIN"):
+                # 4 characters per chunk at a fixed cadence: a steady token
+                # stream whose length and duration are known up front.
+                for offset in range(0, len(reply), 4):
+                    yield _chunk({"content": reply[offset : offset + 4]})
+                    await asyncio.sleep(perf[1])
+                yield _chunk({}, finish="stop")
+                yield "data: [DONE]\n\n"
+                return
             if reply == STREAM_ORDER_REPLY:
                 # Span many 33ms Core coalescing windows. Two-character chunks
                 # plus a small delay make overlapping timer/completion batches
