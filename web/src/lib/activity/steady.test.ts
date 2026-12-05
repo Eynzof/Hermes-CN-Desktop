@@ -129,8 +129,8 @@ describe("activitySteps", () => {
   it("进行中的回合：思考、读文件、正在跑的命令", () => {
     expect(activitySteps(liveTurn)).toEqual([
       { key: "lr1", text: "正在思考", important: false, startedAt: T0 + 1000, endedAt: T0 + 2000 },
-      { key: "lt1", text: "正在读取 package.json", important: false, startedAt: T0 + 2000, endedAt: T0 + 2090 },
-      { key: "lt2", text: "正在运行 pnpm check", important: false, startedAt: T0 + 3000 },
+      { key: "lt1", text: "正在读取 package.json", important: false, tool: true, startedAt: T0 + 2000, endedAt: T0 + 2090 },
+      { key: "lt2", text: "正在运行 pnpm check", important: false, tool: true, startedAt: T0 + 3000 },
     ]);
   });
 

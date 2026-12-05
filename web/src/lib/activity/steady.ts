@@ -17,6 +17,8 @@ export interface SteadyStep {
   endedAt?: number;
   /** 在等用户回答（clarify/审批）：状态行用橙色、不计时。 */
   waiting?: boolean;
+  /** 这一步是工具调用（不是思考、输出、等待之类）。 */
+  tool?: boolean;
 }
 
 export interface SteadyState {
@@ -48,7 +50,7 @@ function isLive(step: SteadyStep): boolean {
 }
 
 function toStep(step: SteadyStep): SteadyStep {
-  const { key, text, important, startedAt, endedAt, waiting } = step;
+  const { key, text, important, startedAt, endedAt, waiting, tool } = step;
   return {
     key,
     text,
@@ -56,6 +58,7 @@ function toStep(step: SteadyStep): SteadyStep {
     startedAt,
     ...(endedAt === undefined ? {} : { endedAt }),
     ...(waiting ? { waiting } : {}),
+    ...(tool ? { tool } : {}),
   };
 }
 
@@ -172,6 +175,7 @@ export function activitySteps(events: readonly ActivityEvent[]): SteadyStep[] {
           key: event.id,
           text: toolActivityText(event),
           important: isImportantTool(event.name, event.args),
+          tool: true,
           startedAt: event.at,
           ...(ended ? { endedAt: event.at + (event.durationMs ?? 0) } : {}),
         });

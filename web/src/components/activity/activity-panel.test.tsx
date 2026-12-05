@@ -130,6 +130,15 @@ describe("ActivityPanel", () => {
     expect(screen.getByRole("button", { name: "全部" }).getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("keeps the agent's own words to one plain line until expanded", () => {
+    render(<ActivityPanel events={codingSession} />);
+    const head = screen.getByText(/^colors 模块被改名成了/).closest("button")!;
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    expect(head.textContent).not.toContain("\n");
+    fireEvent.click(head);
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+  });
+
   it("empty states", () => {
     const { rerender } = render(<ActivityPanel events={[]} />);
     expect(screen.getByText("这个会话还没有执行记录")).toBeTruthy();
