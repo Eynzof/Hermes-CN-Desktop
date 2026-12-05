@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, type ReactNode } from "r
 import { createPortal } from "react-dom";
 import { useAtomValue, useSetAtom } from "jotai";
 import {
+  rightPanelActiveTabAtom,
   rightPanelHostsAtom,
   rightPanelOpenAtom,
   rightPanelTabsAtom,
@@ -18,6 +19,8 @@ interface RightPanelProps {
 
 interface RightPanelTabContextValue {
   tab: RightPanelTabId;
+  /** 这个标签当前是否可见。切到别的标签时内容只是隐藏（display:none），可据此暂停计时等。 */
+  active: boolean;
 }
 
 const RightPanelTabContext = createContext<RightPanelTabContextValue | null>(null);
@@ -38,8 +41,9 @@ export function useRightPanelTab(): RightPanelTabContextValue | null {
 export function RightPanel({ tab = "activity", label, children }: RightPanelProps) {
   const host = useAtomValue(rightPanelHostsAtom)[tab];
   const open = useAtomValue(rightPanelOpenAtom);
+  const active = useAtomValue(rightPanelActiveTabAtom) === tab;
   const setTabs = useSetAtom(rightPanelTabsAtom);
-  const context = useMemo(() => ({ tab }), [tab]);
+  const context = useMemo(() => ({ tab, active }), [tab, active]);
 
   useEffect(() => {
     setTabs((tabs) => ({ ...tabs, [tab]: { label } }));

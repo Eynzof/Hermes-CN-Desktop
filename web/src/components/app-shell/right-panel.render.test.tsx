@@ -17,7 +17,7 @@ afterEach(cleanup);
 
 function TabProbe() {
   const tab = useRightPanelTab();
-  return <span data-testid="probe">{tab ? tab.tab : "none"}</span>;
+  return <span data-testid="probe">{tab ? `${tab.tab}:${tab.active ? "active" : "hidden"}` : "none"}</span>;
 }
 
 describe("RightPanel", () => {
@@ -75,7 +75,30 @@ describe("RightPanel", () => {
       </Provider>,
     );
     expect(screen.getByTestId("probe").textContent).toBe("none");
-    expect(host.textContent).toBe("terminal");
+    expect(host.textContent).toBe("terminal:active");
+  });
+
+  it("tells hidden tabs they are not visible", () => {
+    const store = createStore();
+    const activityHost = document.createElement("div");
+    const terminalHost = document.createElement("div");
+    store.set(rightPanelHostsAtom, { activity: activityHost, terminal: terminalHost });
+    render(
+      <Provider store={store}>
+        <RightPanel label="执行历史">
+          <TabProbe />
+        </RightPanel>
+        <RightPanel tab="terminal" label="终端">
+          <TabProbe />
+        </RightPanel>
+      </Provider>,
+    );
+    act(() => store.set(rightPanelActiveTabAtom, "terminal"));
+    expect(activityHost.textContent).toBe("activity:hidden");
+    expect(terminalHost.textContent).toBe("terminal:active");
+    act(() => store.set(rightPanelActiveTabAtom, "activity"));
+    expect(activityHost.textContent).toBe("activity:active");
+    expect(terminalHost.textContent).toBe("terminal:hidden");
   });
 });
 
