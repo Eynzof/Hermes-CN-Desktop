@@ -193,4 +193,18 @@ describe("plainPreview", () => {
       "看 文档 和 重点，2 * 3 不动\nconst a = 1;",
     );
   });
+
+  it("handles tables without outer pipes, truncated rows and escaped pipes", () => {
+    expect(plainPreview("做法 | 首帧耗时\n--- | ---\n预取 | 120ms<br>冷启动\n\n结论")).toBe(
+      "做法 · 首帧耗时\n预取 · 120ms 冷启动\n\n结论",
+    );
+    expect(plainPreview("| 做法 | 首帧耗时 | …")).toBe("做法 · 首帧耗时 · …");
+    expect(plainPreview("| `a \\| b` | c |")).toBe("a | b · c");
+  });
+
+  it("strips underscores and strikethrough but keeps identifiers and code", () => {
+    expect(plainPreview("_斜体_ 和 ~~旧方案~~，snake_case_name 不动，`*args*` 保留")).toBe(
+      "斜体 和 旧方案，snake_case_name 不动，*args* 保留",
+    );
+  });
 });
