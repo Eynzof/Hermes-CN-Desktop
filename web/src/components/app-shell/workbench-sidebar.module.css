@@ -296,7 +296,7 @@
 }
 
 .statusDot[data-dot="waiting"] {
-  background: var(--color-accent);
+  background: var(--color-warn);
 }
 
 .statusDot[data-dot="failed"] {
@@ -353,8 +353,9 @@
   color: var(--color-text-2);
 }
 
+/* 等用户决定：warn 色加粗，和 <ActivityLine> 的 waiting 态一致。 */
 .statusLine[data-kind="waiting"] .statusLead {
-  color: var(--color-text);
+  color: var(--color-warn);
   font-weight: var(--type-weight-strong);
 }
 
@@ -363,7 +364,13 @@
 }
 
 .statusLine[data-kind="running"] {
+  display: flex;
   color: var(--color-text-2);
+}
+
+.activityLine {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .statusLine[data-kind="empty"] {

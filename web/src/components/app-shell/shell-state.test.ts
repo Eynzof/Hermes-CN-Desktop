@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, clampSidebarWidth } from "./shell-state";
+import {
+  RIGHT_PANEL_WIDTH,
+  SIDEBAR_WIDTH_DEFAULT,
+  SIDEBAR_WIDTH_MAX,
+  SIDEBAR_WIDTH_MIN,
+  clampPanelWidth,
+  clampSidebarWidth,
+} from "./shell-state";
 
 describe("clampSidebarWidth", () => {
   it("keeps widths inside the allowed range", () => {
@@ -18,5 +25,14 @@ describe("clampSidebarWidth", () => {
     expect(clampSidebarWidth(undefined)).toBe(SIDEBAR_WIDTH_DEFAULT);
     expect(clampSidebarWidth("320")).toBe(SIDEBAR_WIDTH_DEFAULT);
     expect(clampSidebarWidth(Number.NaN)).toBe(SIDEBAR_WIDTH_DEFAULT);
+  });
+});
+
+describe("right panel width", () => {
+  it("allows 320–560 and resets to 360", () => {
+    expect(clampPanelWidth(100, RIGHT_PANEL_WIDTH)).toBe(320);
+    expect(clampPanelWidth(900, RIGHT_PANEL_WIDTH)).toBe(560);
+    expect(clampPanelWidth(441, RIGHT_PANEL_WIDTH)).toBe(440);
+    expect(clampPanelWidth(null, RIGHT_PANEL_WIDTH)).toBe(360);
   });
 });

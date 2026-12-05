@@ -4,6 +4,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useLocation } from "react-router-dom";
 import { Popover } from "@hermes/shared-ui";
 import { Check, Folder, History, ListFilter, MoreHorizontal, SquarePen } from "lucide-react";
+import { ActivityLine } from "@/components/activity";
+import { toActivityEvents } from "@/components/chat/activity-events";
+import type { ActivityEvent } from "@/lib/activity";
 import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -16,7 +19,7 @@ import {
 import { useGateway } from "@/hooks/use-gateway";
 import { useSessionBranch } from "@/hooks/use-session-branch";
 import {
-  findRuntimeForSession,
+  findRuntimeEntryForSession,
   isSessionRunning,
   mergeLiveRuntimeSessions,
   sessionIdMatches,
@@ -70,37 +73,37 @@ import s from "./workbench-sidebar.module.css";
 
 /** 左栏一次取的会话数；更早的在「对话历史」里。 */
 const SIDEBAR_SESSION_LIMIT = 50;
-/** 运行中那一行的文字至少停留这么久才换下一句（still.fail 的 700ms）。 */
-const STEADY_MIN_MS = 700;
 
-/**
- * 运行中那一行的状态文字：每一句至少显示 STEADY_MIN_MS 才被下一句换掉，
- * 中间一闪而过的步骤直接跳过。
- * TODO(activity-panel)：<ActivityLine> / useSteadyActivity 合并后换成它们。
- */
-function useSteadyText(text: string, minMs = STEADY_MIN_MS): string {
-  const [shown, setShown] = useState(text);
-  const shownAt = useRef(Date.now());
-  useEffect(() => {
-    if (text === shown) return;
-    const wait = Math.max(0, shownAt.current + minMs - Date.now());
-    const timer = window.setTimeout(() => {
-      shownAt.current = Date.now();
-      setShown(text);
-    }, wait);
-    return () => window.clearTimeout(timer);
-  }, [minMs, shown, text]);
-  return shown;
+/** 运行中那一行要的东西：该会话的活动事件和它在 chat store 里的 key（读 Core 报的回合阶段用）。 */
+interface RowActivity {
+  events: readonly ActivityEvent[];
+  runtimeSessionId: string | null;
 }
 
-/** 会话行的第二行。运行中时是占位的活动插槽，以后由 <ActivityLine> 填充。 */
-function SessionStatusLine({ status }: { status: SessionRowStatus }) {
-  const text = useSteadyText(status.text);
+/**
+ * 会话行的第二行。运行中交给 activity-panel 的 <ActivityLine variant="list">：
+ * 说法、每步至少 700ms 的防抖、逐字过渡、重试/限流倒数都和聊天底部、执行历史一致。
+ * 其余状态（待处理、出错、已完成、预览）由 deriveRowStatus 给出。
+ */
+function SessionStatusLine({ status, activity }: { status: SessionRowStatus; activity?: RowActivity }) {
+  if (status.running) {
+    return (
+      <span className={s.statusLine} data-kind={status.kind} data-activity-slot="true">
+        <ActivityLine
+          variant="list"
+          events={activity?.events ?? []}
+          running
+          sessionId={activity?.runtimeSessionId ?? null}
+          className={s.activityLine}
+        />
+      </span>
+    );
+  }
   return (
-    <span className={s.statusLine} data-kind={status.kind} data-activity-slot={status.running ? "true" : undefined}>
+    <span className={s.statusLine} data-kind={status.kind}>
       {status.lead ? <span className={s.statusLead}>{status.lead}</span> : null}
       {status.lead ? <span className={s.statusSep}>{status.kind === "waiting" ? " · " : "："}</span> : null}
-      <span className={s.statusText}>{status.running ? text : status.text}</span>
+      <span className={s.statusText}>{status.text}</span>
     </span>
   );
 }
@@ -108,6 +111,7 @@ function SessionStatusLine({ status }: { status: SessionRowStatus }) {
 interface SessionRowProps {
   session: SessionSummary;
   status: SessionRowStatus;
+  activity?: RowActivity;
   active: boolean;
   timeLabel: string;
   projectName?: string;
@@ -124,6 +128,7 @@ interface SessionRowProps {
 function SessionRow({
   session,
   status,
+  activity,
   active,
   timeLabel,
   projectName,
@@ -182,7 +187,7 @@ function SessionRow({
         <span className={s.rowTime}>{timeLabel}</span>
       </div>
       <div className={s.rowSecond}>
-        <SessionStatusLine status={status} />
+        <SessionStatusLine status={status} activity={activity} />
         {projectName ? <span className={s.rowProject}>{projectName}</span> : null}
       </div>
       <Popover.Root
@@ -306,6 +311,7 @@ function useSessionMessagesCacheVersion(): number {
 interface RowModel {
   session: SessionSummary;
   status: SessionRowStatus;
+  activity?: RowActivity;
 }
 
 export function WorkbenchSidebar() {
@@ -393,7 +399,8 @@ export function WorkbenchSidebar() {
   const rows = useMemo<RowModel[]>(() => {
     void messagesCacheVersion;
     return sessions.map((session) => {
-      const runtime = findRuntimeForSession(session.id, runtimeBySession);
+      const entry = findRuntimeEntryForSession(session.id, runtimeBySession);
+      const runtime = entry?.runtime;
       const running = isSessionRunning(session, runtimeBySession);
       const active = sessionIdMatches(session.id, activeSessionId);
       const unread =
@@ -407,7 +414,12 @@ export function WorkbenchSidebar() {
         ]);
         lastReply = cached?.messages ? lastAssistantTextFromLog(cached.messages) : null;
       }
-      return { session, status: deriveRowStatus({ session, runtime, running, unread, lastReply }) };
+      const status = deriveRowStatus({ session, runtime, running, unread, lastReply });
+      // 只给运行中的行算事件；后台会话没有运行时就传空事件，由 ActivityLine 显示「正在处理」。
+      const activity = status.running
+        ? { events: entry ? toActivityEvents(entry.runtime.messages) : [], runtimeSessionId: entry?.runtimeSessionId ?? null }
+        : undefined;
+      return { session, status, activity };
     });
   }, [activeSessionId, messagesCacheVersion, profile, queryClient, runtimeBySession, seenState, sessions]);
 
@@ -514,6 +526,7 @@ export function WorkbenchSidebar() {
       key={row.session.id}
       session={row.session}
       status={row.status}
+      activity={row.activity}
       active={sessionIdMatches(row.session.id, activeSessionId)}
       timeLabel={rowTimeLabel(lastActivitySec(row.session), now)}
       projectName={projectNameBySessionId.get(row.session.id)}
