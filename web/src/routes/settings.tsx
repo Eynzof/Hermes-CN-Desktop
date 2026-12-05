@@ -1872,7 +1872,7 @@ function ConfigFieldRow({ fieldKey, field, value, onSave, showCategory }: {
         </div>
       ) : (
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-          <span style={{ fontFamily: "var(--h-font-mono)", fontSize: 12, color: "var(--h-text-2)" }}>{value != null ? String(value) : "—"}</span>
+          <span style={{ fontFamily: "var(--h-font-mono)", fontSize: "var(--type-meta-size)", color: "var(--color-text-2)" }}>{value != null ? String(value) : "—"}</span>
           <Button variant="outline" onClick={() => { setLocalVal(String(value ?? "")); setEditing(true); }}>编辑</Button>
         </div>
       )}

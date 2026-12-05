@@ -136,8 +136,8 @@
 
 .providerMini {
   position: relative;
-  background: var(--color-canvas);
-  border: 1px solid var(--color-line);
+  background: var(--color-card);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
   padding: 12px;
   cursor: pointer;
@@ -191,8 +191,8 @@
 
 /* Provider detail pane */
 .providerDetail {
-  background: var(--color-sidebar);
-  border: 1px solid var(--color-line);
+  background: var(--color-card2);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
   padding: 20px;
 }
@@ -639,9 +639,9 @@
   gap: 12px;
   align-items: center;
   padding: 12px 12px;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
   color: var(--color-text-2);
   cursor: pointer;
   font-family: var(--h-font-cn);
@@ -879,9 +879,9 @@
   align-items: center;
   margin-bottom: 16px;
   padding: 20px;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: transparent;
+  background: var(--color-card);
 }
 
 .aboutHero[data-ok="true"] {
@@ -983,9 +983,9 @@
 .codingAgentCard {
   min-width: 0;
   padding: 16px;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-sidebar);
+  background: var(--color-card);
 }
 
 .codingAgentCardHeader {
@@ -2488,9 +2488,9 @@ button.providerWebsiteButton:hover {
 
 .providerPresetPanel {
   min-width: 0;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
   padding: 20px;
 }
 
@@ -2564,9 +2564,9 @@ button.providerWebsiteButton:hover {
   grid-template-columns: minmax(0, 1fr) minmax(280px, 420px);
   gap: 20px;
   align-items: start;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
   padding: 20px;
 }
 
@@ -2622,9 +2622,9 @@ button.providerWebsiteButton:hover {
 
 .auxTaskGroup {
   overflow: hidden;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
 }
 
 .auxTaskGroupTitle {
@@ -2705,9 +2705,9 @@ button.providerWebsiteButton:hover {
 
 .auxEditorPanel {
   min-width: 0;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
   padding: 20px;
 }
 
@@ -2971,9 +2971,10 @@ button.providerWebsiteButton:hover {
 
 .advancedEnvBlock {
   margin-top: 20px;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
   overflow: hidden;
+  background: var(--color-card);
 }
 
 /* Provider cards (Models section) */

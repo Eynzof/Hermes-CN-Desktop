@@ -9,8 +9,8 @@
   flex-direction: column;
   width: 100%;
   text-align: left;
-  background: var(--color-canvas);
-  border: 1px solid color-mix(in srgb, var(--color-green) 32%, var(--color-line));
+  background: var(--color-card);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
   padding: 16px 20px;
   cursor: pointer;

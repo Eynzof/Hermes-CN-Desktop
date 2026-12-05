@@ -946,9 +946,9 @@
   flex-direction: column;
   gap: 12px;
   padding: 24px;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
   border-radius: var(--radius-card);
-  background: var(--color-canvas);
+  background: var(--color-card);
   color: var(--color-text);
   text-decoration: none;
   box-shadow: none;
