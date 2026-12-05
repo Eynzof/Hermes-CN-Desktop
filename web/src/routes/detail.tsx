@@ -979,7 +979,7 @@ export function DetailRoute() {
               events={activityEvents}
               running={runtimeIsBusy}
               focusId={activityFocusId}
-              sessionId={taskId}
+              sessionId={activitySessionId}
               onJumpToMessage={jumpToActivityMessage}
             />
           </RightPanel>
