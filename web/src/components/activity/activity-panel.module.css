@@ -17,6 +17,15 @@
   overflow: hidden;
 }
 
+/* 嵌在壳层右栏里：宽度、左边线、底色都由宿主给（.rightSlot：360、--color-list）。 */
+.panel[data-embedded="true"] {
+  --ap-bg: var(--color-list);
+  flex: 1 1 auto;
+  width: 100%;
+  border-left: 0;
+  background: transparent;
+}
+
 .header {
   position: relative;
   display: flex;
