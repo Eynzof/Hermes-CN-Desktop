@@ -1455,6 +1455,7 @@ export function MessageTimeline({
             return (
               <div
                 key={message.id}
+                data-message-id={message.id}
                 ref={isUserTurn ? (node) => setTurnAnchorNode(message.id, node) : undefined}
                 data-turn-anchor={isUserTurn ? "true" : undefined}
               >

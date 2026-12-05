@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HermesUIMessage } from "@hermes/protocol";
-import { toActivityEvents, turnActivitySummaries } from "./activity-events";
-import { plainLine } from "./activity-slot";
+import { activityEventMessageIds, toActivityEvents, turnActivitySummaries } from "./activity-events";
 
 const T = 1_796_400_000_000;
 
@@ -89,8 +88,11 @@ describe("tool descriptions (P1-1)", () => {
 });
 
 
-describe("plainLine (temporary panel)", () => {
-  it("strips table pipes, fences and emphasis into one line", () => {
-    expect(plainLine("对比如下：\n\n| 做法 | 耗时 |\n|---|---|\n| **全量** | 4 ms |\n\n```ts\ncode\n```")).toBe("对比如下： 做法 耗时 全量 4 ms");
+describe("activityEventMessageIds", () => {
+  it("maps every event id back to its chat message", () => {
+    const ids = activityEventMessageIds([user, assistant]);
+    for (const event of toActivityEvents([user, assistant])) expect(ids.get(event.id), event.id).toBeDefined();
+    expect(ids.get("tool:c2")).toBe("a1");
+    expect(ids.get("u1:user")).toBe("u1");
   });
 });

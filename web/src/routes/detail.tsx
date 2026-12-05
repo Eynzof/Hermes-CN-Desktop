@@ -80,7 +80,7 @@ import type {
   ComposerSubmitPayload,
 } from "@/components/chat/composer-types";
 import { MessageTimeline, type TimelineActivity } from "@/components/chat/message-timeline";
-import { toActivityEvents, turnActivitySummaries } from "@/components/chat/activity-events";
+import { activityEventMessageIds, toActivityEvents, turnActivitySummaries } from "@/components/chat/activity-events";
 import { ActivityLineSlot, ActivityPanelSlot } from "@/components/chat/activity-slot";
 import { promptNoticesAtom } from "@/stores/prompt-recovery";
 import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
@@ -446,13 +446,31 @@ export function DetailRoute() {
     setActivityFocusId(focusId);
     setActivityOpen(true);
   }, []);
+  // onStop 定义在下面（依赖较多），状态行的「停止」通过 ref 拿最新的那个。
+  const onStopRef = useRef<(() => Promise<void>) | null>(null);
   const timelineActivity = useMemo<TimelineActivity>(
     () => ({
       summaries: activitySummaries,
-      line: <ActivityLineSlot events={activityEvents} running={runtimeIsBusy} onOpen={() => openActivity()} />,
+      line: (
+        <ActivityLineSlot
+          events={activityEvents}
+          running={runtimeIsBusy}
+          onOpen={() => openActivity()}
+          onStop={() => void onStopRef.current?.()}
+        />
+      ),
       onOpen: openActivity,
     }),
     [activityEvents, activitySummaries, openActivity, runtimeIsBusy],
+  );
+  const jumpToActivityMessage = useCallback(
+    (eventId: string) => {
+      const messageId = activityEventMessageIds(canonicalMessages).get(eventId);
+      if (!messageId) return;
+      const row = document.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`);
+      row?.scrollIntoView({ block: "center", behavior: "smooth" });
+    },
+    [canonicalMessages],
   );
 
   // Manual context compaction (/compress). Fire-and-forget so the composer
@@ -713,6 +731,7 @@ export function DetailRoute() {
     userInterruptedRef.current = true;
     await interruptSession(sessionId);
   }, [interruptSession, runtimeIsBusy, runtimeSessionId, taskId]);
+  onStopRef.current = onStop;
 
   const title = sessionData || sessionSummary
     ? sessionDisplayTitle({
@@ -959,6 +978,8 @@ export function DetailRoute() {
             events={activityEvents}
             running={runtimeIsBusy}
             focusId={activityFocusId}
+            sessionId={taskId ?? undefined}
+            onJumpToMessage={jumpToActivityMessage}
             onClose={() => setActivityOpen(false)}
           />
         ) : null}
