@@ -38,4 +38,6 @@ export interface ChatMessage {
   title?: string;
   error?: boolean;
   stats?: AssistantMessageStats;
+  /** 落库行 id（Core session.history 的 row_id）；P2-6 对话操作用它定位。还没落库的消息没有。 */
+  rowId?: number;
 }

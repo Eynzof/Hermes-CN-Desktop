@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type { ReactNode, Ref } from "react";
 import { useAtomValue } from "jotai";
-import { AlertTriangle, ArrowDown, ChevronRight, Info, ListTree, RotateCcw, Volume2, VolumeX } from "lucide-react";
+import { AlertTriangle, ArrowDown, ChevronRight, GitBranch, Info, ListTree, MoreHorizontal, Pencil, RefreshCw, RotateCcw, Undo2, Volume2, VolumeX } from "lucide-react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { LoadingIndicator, Popover } from "@hermes/shared-ui";
 import { assistantAvatarEffectiveAtom, assistantDisplayNameAtom, showReasoningAtom } from "@/stores/ui";
@@ -60,6 +60,22 @@ interface MessageTimelineProps {
    * 显示一行摘要，点开面板。
    */
   activity?: TimelineActivity;
+  /**
+   * P2-6 对话操作（悬停在消息上出现）。回复进行中由调用方传 undefined，操作全部隐藏。
+   * 只有已经落库（有 rowId）的消息才显示操作。
+   */
+  messageActions?: MessageActionHandlers;
+}
+
+export interface MessageActionHandlers {
+  /** 用户消息：就地编辑后重新发送。 */
+  onEdit?: (message: ChatMessage, text: string) => void;
+  /** 最后一条回复：丢掉这一轮，用同一条提问重新生成。 */
+  onRegenerate?: (lastUser: ChatMessage) => void;
+  /** 回复：把对话到这一轮为止复制成新会话。 */
+  onBranch?: (message: ChatMessage) => void;
+  /** 最后一条回复的「更多」菜单：撤销最后一轮（调用方负责确认）。 */
+  onUndo?: () => void;
 }
 
 export interface TimelineActivity {
@@ -765,6 +781,11 @@ interface MessageBubbleProps {
   speech?: SpeechPlaybackControls;
   onRetry?: () => void;
   activity?: TimelineActivity;
+  actions?: MessageActionHandlers;
+  /** 这是最后一条回复：只有它显示「重新生成」和「撤销最后一轮」。 */
+  isLastAssistant?: boolean;
+  /** 最后一条用户提问（重新生成时用）。 */
+  lastUser?: ChatMessage;
 }
 
 function ErrorNotice({ text, onRetry }: { text: string; onRetry?: () => void }) {
@@ -791,7 +812,8 @@ function ErrorNotice({ text, onRetry }: { text: string; onRetry?: () => void }) 
   );
 }
 
-function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, speech, onRetry, activity }: MessageBubbleProps) {
+function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, speech, onRetry, activity, actions, isLastAssistant, lastUser }: MessageBubbleProps) {
+  const [editing, setEditing] = useState(false);
   const showReasoning = useAtomValue(showReasoningAtom);
   const assistantDisplayName = useAtomValue(assistantDisplayNameAtom);
   const assistantAvatarDataUrl = useAtomValue(assistantAvatarEffectiveAtom);
@@ -907,6 +929,16 @@ function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, sp
             </time>
           </div>
         ) : null}
+        {isUser && editing && actions?.onEdit ? (
+          <MessageEditor
+            initial={message.text ?? ""}
+            onCancel={() => setEditing(false)}
+            onSubmit={(text) => {
+              setEditing(false);
+              actions.onEdit?.(message, text);
+            }}
+          />
+        ) : (
         <div className={s.bubble} data-role={isUser ? "user" : "assistant"}>
           {hasBlocks ? (
             <MessageBlocks
@@ -940,6 +972,7 @@ function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, sp
             </>
           )}
         </div>
+        )}
         {activity && !isUser ? (
           (() => {
             const summary = activity.summaries.get(message.id);
@@ -987,6 +1020,15 @@ function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, sp
             {speech?.error?.messageId === message.id ? (
               <span className={s.messageSpeechError}>{speech.error.message}</span>
             ) : null}
+            {!editing ? (
+              <MessageActionButtons
+                message={message}
+                actions={actions}
+                isLastAssistant={isLastAssistant}
+                lastUser={lastUser}
+                onStartEdit={() => setEditing(true)}
+              />
+            ) : null}
           </span>
           {finishRisk && message.stats?.finishReason ? (
             <span className={s.messageStats} data-risk={finishRisk}>
@@ -1014,6 +1056,7 @@ export function MessageTimeline({
   autoTts = false,
   onRetryError,
   activity,
+  messageActions,
 }: MessageTimelineProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
@@ -1057,6 +1100,24 @@ export function MessageTimeline({
     return anchors;
   }, [visibleMessages]);
   const showTurnRail = turnAnchors.length > 1;
+  // P2-6：「重新生成」「撤销最后一轮」只挂在最后一条回复上，且它必须在最后一条用户提问之后。
+  const { lastAssistantId, lastUserMessage } = useMemo(() => {
+    let lastUser: ChatMessage | undefined;
+    let lastAssistant: ChatMessage | undefined;
+    for (const message of visibleMessages) {
+      if (message.role === "user" && !isSkillInvocationText(message.text)) {
+        lastUser = message;
+        lastAssistant = undefined;
+      } else if (message.role === "assistant") {
+        lastAssistant = message;
+      }
+    }
+    const last = visibleMessages.at(-1);
+    return {
+      lastAssistantId: lastAssistant && last?.id === lastAssistant.id ? lastAssistant.id : undefined,
+      lastUserMessage: lastUser,
+    };
+  }, [visibleMessages]);
 
   const { mode, current: scrollMode, navigationTarget, jumpToLatest, scrollToPosition, onScroll, onWheel } =
     useTimelineScroll(containerRef, messagesRef, messages.at(-1));
@@ -1317,6 +1378,9 @@ export function MessageTimeline({
                   speech={speechControls}
                   onRetry={retry}
                   activity={activity}
+                  actions={messageActions}
+                  isLastAssistant={message.id === lastAssistantId}
+                  lastUser={message.id === lastAssistantId ? lastUserMessage : undefined}
                 />
                 {deliveryNotices?.filter((notice) => notice.messageId === message.id).map((notice) => (
                   <PromptActions key={notice.messageId} notice={notice} />
@@ -1453,5 +1517,131 @@ function TurnOutline({
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
+  );
+}
+
+/** P2-6：消息悬停操作。用户消息「编辑」；回复「重新生成」（仅最后一条）「从这里分叉」，最后一条的「更多」里有「撤销最后一轮」。 */
+function MessageActionButtons({
+  message,
+  actions,
+  isLastAssistant,
+  lastUser,
+  onStartEdit,
+}: {
+  message: ChatMessage;
+  actions?: MessageActionHandlers;
+  isLastAssistant?: boolean;
+  lastUser?: ChatMessage;
+  onStartEdit: () => void;
+}) {
+  const [moreOpen, setMoreOpen] = useState(false);
+  if (!actions || typeof message.rowId !== "number" || message.status === "streaming") return null;
+  if (message.role === "user") {
+    if (!actions.onEdit || !message.text?.trim() || isSkillInvocationText(message.text)) return null;
+    return (
+      <button type="button" data-action="edit" onClick={onStartEdit} title="编辑后重新发送">
+        <Pencil aria-hidden="true" />
+        <span>编辑</span>
+      </button>
+    );
+  }
+  if (message.role !== "assistant") return null;
+  const canRegenerate = Boolean(isLastAssistant && actions.onRegenerate && lastUser && typeof lastUser.rowId === "number");
+  const canUndo = Boolean(isLastAssistant && actions.onUndo);
+  return (
+    <>
+      {canRegenerate ? (
+        <button type="button" data-action="regenerate" onClick={() => actions.onRegenerate?.(lastUser!)} title="重新生成这条回复">
+          <RefreshCw aria-hidden="true" />
+          <span>重新生成</span>
+        </button>
+      ) : null}
+      {actions.onBranch ? (
+        <button type="button" data-action="branch" onClick={() => actions.onBranch?.(message)} title="把对话到这里为止复制成一个新对话">
+          <GitBranch aria-hidden="true" />
+          <span>从这里分叉</span>
+        </button>
+      ) : null}
+      {canUndo ? (
+        <Popover.Root open={moreOpen} onOpenChange={setMoreOpen}>
+          <Popover.Trigger asChild>
+            <button type="button" data-action="more" aria-label="更多操作" title="更多" aria-expanded={moreOpen}>
+              <MoreHorizontal aria-hidden="true" />
+            </button>
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Content className={s.actionMenu} side="bottom" align="start" sideOffset={4}>
+              <button
+                type="button"
+                className={s.actionMenuItem}
+                onClick={() => {
+                  setMoreOpen(false);
+                  actions.onUndo?.();
+                }}
+              >
+                <Undo2 aria-hidden="true" />
+                <span>撤销最后一轮</span>
+              </button>
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
+      ) : null}
+    </>
+  );
+}
+
+/** 用户消息就地编辑：Enter 发送、Shift+Enter 换行、Esc 取消。 */
+function MessageEditor({
+  initial,
+  onCancel,
+  onSubmit,
+}: {
+  initial: string;
+  onCancel: () => void;
+  onSubmit: (text: string) => void;
+}) {
+  const [value, setValue] = useState(initial);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    node.focus();
+    node.setSelectionRange(node.value.length, node.value.length);
+  }, []);
+  useEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    node.style.height = "auto";
+    node.style.height = `${node.scrollHeight}px`;
+  }, [value]);
+  const canSubmit = value.trim().length > 0 && value.trim() !== initial.trim();
+  return (
+    <div className={s.messageEditor}>
+      <textarea
+        ref={ref}
+        className={s.messageEditorInput}
+        value={value}
+        aria-label="编辑消息"
+        rows={1}
+        onChange={(event) => setValue(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.key === "Escape") {
+            event.preventDefault();
+            onCancel();
+          } else if (event.key === "Enter" && !event.shiftKey) {
+            event.preventDefault();
+            if (canSubmit) onSubmit(value.trim());
+          }
+        }}
+      />
+      <div className={s.messageEditorActions}>
+        <span className={s.messageEditorHint}>后面的对话会被替换</span>
+        <button type="button" className={s.messageEditorCancel} onClick={onCancel}>取消</button>
+        <button type="button" className={s.messageEditorSubmit} disabled={!canSubmit} onClick={() => onSubmit(value.trim())}>
+          发送
+        </button>
+      </div>
+    </div>
   );
 }

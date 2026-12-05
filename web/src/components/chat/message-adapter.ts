@@ -905,7 +905,16 @@ export function hermesUIMessageToChatMessage(msg: HermesUIMessage): ChatMessage 
     status: msg.status,
     error: msg.status === "error" || messageHasErrorNotice(msg),
     stats: deriveAssistantStats(msg),
+    ...(persistedRowId(msg.metadata?.persistedId) !== undefined
+      ? { rowId: persistedRowId(msg.metadata?.persistedId) }
+      : {}),
   };
+}
+
+function persistedRowId(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && /^\d+$/.test(value)) return Number(value);
+  return undefined;
 }
 
 export function hermesUIMessagesToChatMessages(messages: HermesUIMessage[]): ChatMessage[] {
