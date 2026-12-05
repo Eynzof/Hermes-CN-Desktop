@@ -87,7 +87,7 @@ describe("builtin provider catalog", () => {
   });
 
   it("ships the current Kimi and SiliconFlow coding models", () => {
-    expect(BUILTIN_PROVIDER_CATALOG_VERSION).toBe("2026.12.03.1");
+    expect(BUILTIN_PROVIDER_CATALOG_VERSION).toBe("2026.12.04.1");
 
     const kimi = BUILTIN_PROVIDER_CATALOG.providers.find((provider) => provider.id === "kimi-for-coding");
     expect(kimi).toMatchObject({
