@@ -2411,9 +2411,9 @@
      卡片 overflow:hidden 裁掉，只露上半。 */
   position: absolute;
   bottom: -16px;
-  right: 8px;
+  right: -4px;
   color: color-mix(in srgb, var(--color-warn) 10%, transparent);
-  font-size: var(--type-display-size);
+  font-size: calc(var(--type-display-size) * 1.75);
   line-height: 1;
   pointer-events: none;
   user-select: none;
@@ -3721,7 +3721,14 @@ button.providerWebsiteButton:hover {
   border-top-right-radius: var(--radius-card);
 }
 
-.row:last-child,
+.row:last-child {
+  border-bottom: 0;
+  border-bottom-left-radius: var(--radius-card);
+  border-bottom-right-radius: var(--radius-card);
+  margin-bottom: 16px;
+}
+
+/* 单独成规则：不支持 :has() 的旧 WebKit 只会丢掉这一条，不影响上面的 :last-child。 */
 .row:not(:has(+ .row)) {
   border-bottom: 0;
   border-bottom-left-radius: var(--radius-card);

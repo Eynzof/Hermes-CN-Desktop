@@ -18,7 +18,7 @@
      Prototype uses persimmon-bold em as the "accent" instead. */
   font-style: normal;
   font-weight: 400;
-  font-size: var(--type-display-size);
+  font-size: calc(var(--type-display-size) * 2);
   line-height: 1.05;
   letter-spacing: -0.015em;
   color: var(--color-text);
@@ -51,6 +51,6 @@
 
 @media (max-width: 900px) {
   .title {
-    font-size: var(--type-display-size);
+    font-size: calc(var(--type-display-size) + 12px);
   }
 }
