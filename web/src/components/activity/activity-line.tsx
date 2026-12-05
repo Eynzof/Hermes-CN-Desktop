@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { ChevronRight, Hand, LoaderCircle, Square } from "lucide-react";
-import { formatSpan, type ActivityEvent } from "@/lib/activity";
+import { formatSpan, withoutDelay, type ActivityEvent } from "@/lib/activity";
 import { useNow, useSteadyActivity } from "@/lib/activity/use-steady-activity";
 import { useTurnPhase, type TurnPhase } from "@/stores/turn-phase";
 import s from "./activity-line.module.css";
@@ -18,7 +18,7 @@ export function commonPrefixLength(a: string, b: string): number {
  * 逐字过渡：文字切换时公共前缀原地不动，只有变了的后半段淡入。
  * 「正在运行 pnpm check」→「正在运行 pnpm build」只有 build 在动。
  */
-function TransitionText({ text }: { text: string }) {
+export function TransitionText({ text, className }: { text: string; className?: string }) {
   const [state, setState] = useState({ text, prefix: text.length, version: 0 });
   if (state.text !== text) {
     // 渲染期间按新 props 派生状态（React 允许，且只会多渲染这一个组件）。
@@ -28,7 +28,7 @@ function TransitionText({ text }: { text: string }) {
   const head = text.slice(0, prefix);
   const tail = text.slice(prefix);
   return (
-    <span className={s.text}>
+    <span className={className ?? s.text}>
       {head}
       {tail ? (
         <span key={state.version} className={state.version > 0 ? s.fresh : undefined}>
@@ -62,8 +62,9 @@ function PhaseTimer({ phase }: { phase: TurnPhase }) {
     if (left > 0) {
       return (
         <span className={s.timer} aria-hidden="true">
-          {" · 还剩 "}
+          {" · "}
           {formatSpan(Math.ceil(left / 1000) * 1000)}
+          {"后重试"}
         </span>
       );
     }
@@ -141,7 +142,9 @@ export function ActivityLine({
   }
 
   const phase = preferTurnPhase(turnPhase, step) ? turnPhase : null;
-  const text = phase?.text ?? step?.text ?? "正在处理";
+  // 倒数时秒数由 PhaseTimer 给，原话里的「X 秒后」去掉，免得两个数对不上。
+  const counting = phase !== null && COUNTDOWN_PHASES.has(phase.phase) && phase.retryInS !== undefined;
+  const text = (counting ? withoutDelay(phase.text) : phase?.text) ?? step?.text ?? "正在处理";
   const waiting = !phase && step?.waiting === true;
   const since = step?.sinceMs;
   const state = waiting ? "waiting" : phase && COUNTDOWN_PHASES.has(phase.phase) ? "retrying" : "running";

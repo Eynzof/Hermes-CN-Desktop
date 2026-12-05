@@ -45,7 +45,7 @@
 
 .copy {
   opacity: 0;
-  transition: opacity var(--motion-control, 140ms) ease-out;
+  transition: opacity var(--motion-control, 140ms) var(--motion-ease-out, ease-out);
 }
 
 .block:hover .copy,

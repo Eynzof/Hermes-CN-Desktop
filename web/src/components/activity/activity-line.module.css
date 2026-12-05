@@ -52,7 +52,7 @@ button.main {
   flex: 0 1 auto;
   padding: 4px 8px;
   border-radius: var(--radius-option, 12px);
-  transition: background-color var(--motion-control, 140ms) ease-out;
+  transition: background-color var(--motion-control, 140ms) var(--motion-ease-out, ease-out);
 }
 
 .line[data-variant="chat"] button.main:hover {
@@ -132,8 +132,8 @@ button.main {
   font-size: var(--type-meta-size);
   cursor: pointer;
   transition:
-    background-color var(--motion-control, 140ms) ease-out,
-    color var(--motion-control, 140ms) ease-out;
+    background-color var(--motion-control, 140ms) var(--motion-ease-out, ease-out),
+    color var(--motion-control, 140ms) var(--motion-ease-out, ease-out);
 }
 
 .stop:hover {

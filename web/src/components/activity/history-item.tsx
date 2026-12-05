@@ -18,6 +18,7 @@ import {
 } from "@/lib/activity";
 import { useNow } from "@/lib/activity/use-steady-activity";
 import { itemIcon } from "./activity-icons";
+import { Collapse } from "./collapse";
 import { TextBlock, ToolStepDetail } from "./tool-step-detail";
 import s from "./history-item.module.css";
 
@@ -69,15 +70,15 @@ const Row = memo(function Row({ row }: { row: GroupRow }) {
         <span className={s.rowText}>{text}</span>
         <span className={s.rowMeta}>{isStep ? rowMeta(row) : null}</span>
       </button>
-      {open ? (
-        <div className={s.rowBody}>
-          {isStep ? (
+      <Collapse open={open} className={s.rowBody}>
+        {() =>
+          isStep ? (
             <ToolStepDetail event={row.event} childEvents={row.children} />
           ) : (
             <div className={s.thought}>{row.event.text}</div>
-          )}
-        </div>
-      ) : null}
+          )
+        }
+      </Collapse>
     </li>
   );
 }, (prev, next) => sameRow(prev.row, next.row));
@@ -86,7 +87,7 @@ function GroupRows({ group }: { group: HistoryGroup }) {
   const count = useProgressiveCount(group.rows.length);
   const rows = group.rows.slice(0, count);
   return (
-    <ul className={s.rows} data-motion="attach">
+    <ul className={s.rows}>
       {rows.map((row) => (
         <Row key={row.event.id} row={row} />
       ))}
@@ -245,11 +246,9 @@ function Narration({ text }: { text: string }) {
         <span className={s.narrationText}>{line}</span>
         <ChevronRight className={s.chevron} size={16} aria-hidden="true" />
       </button>
-      {open ? (
-        <div className={s.markdown} data-motion="attach">
-          <MarkdownText text={text} />
-        </div>
-      ) : null}
+      <Collapse open={open} className={s.markdown}>
+        {() => <MarkdownText text={text} />}
+      </Collapse>
     </>
   );
 }
@@ -286,11 +285,9 @@ function ErrorState({ event, onRetry }: { event: StateEvent; onRetry?: (eventId:
           </button>
         ) : null}
       </div>
-      {open && raw ? (
-        <div className={s.raw} data-motion="attach">
-          <TextBlock text={raw} tone="failed" label="错误原文" />
-        </div>
-      ) : null}
+      <Collapse open={open && raw !== undefined} className={s.raw}>
+        {() => <TextBlock text={raw ?? ""} tone="failed" label="错误原文" />}
+      </Collapse>
     </>
   );
 }
@@ -410,7 +407,7 @@ function HistoryItemView({
             <span className={s.groupMeta}>{groupMeta(item)}</span>
             <ChevronRight className={s.chevron} size={16} aria-hidden="true" />
           </button>
-          {expanded ? <GroupRows group={item} /> : null}
+          <Collapse open={expanded}>{() => <GroupRows group={item} />}</Collapse>
         </>
       );
       break;

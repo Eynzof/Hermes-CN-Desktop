@@ -8,6 +8,24 @@
   list-style: none;
 }
 
+/* 竖线：1px，穿过 16px 图标列正中，从本项图标下方连到下一项的顶端（列表间距 8px）。
+   最后一项不画，所以竖线停在最后一个图标上。时间分隔那一行整行都画，线不断。 */
+.item:not(:last-child)::before,
+.divider:not(:last-child)::before {
+  position: absolute;
+  top: 20px;
+  bottom: -8px;
+  left: 8px;
+  width: 1px;
+  background: var(--color-line);
+  content: "";
+  transform: translateX(-50%);
+}
+
+.divider:not(:last-child)::before {
+  top: 0;
+}
+
 .icon {
   position: relative;
   z-index: 1;
@@ -107,7 +125,7 @@
   color: var(--color-faint);
   cursor: pointer;
   opacity: 0;
-  transition: opacity var(--motion-control, 140ms) ease-out;
+  transition: opacity var(--motion-control, 140ms) var(--motion-ease-out, ease-out);
 }
 
 .item:hover .jump,
@@ -199,7 +217,7 @@
 
 .moreChevron {
   color: var(--color-faint);
-  transition: transform var(--motion-control, 140ms) ease-out;
+  transition: transform var(--motion-control, 140ms) var(--motion-ease-out, ease-out);
 }
 
 .more[aria-expanded="true"] .moreChevron {
@@ -221,7 +239,7 @@
   font-size: var(--type-caption-size);
   line-height: var(--type-caption-line);
   cursor: pointer;
-  transition: background-color var(--motion-control, 140ms) ease-out;
+  transition: background-color var(--motion-control, 140ms) var(--motion-ease-out, ease-out);
 }
 
 .retry:hover {
@@ -274,7 +292,7 @@
 
 .chevron {
   color: var(--color-faint);
-  transition: transform var(--motion-control, 140ms) ease-out;
+  transition: transform var(--motion-control, 140ms) var(--motion-ease-out, ease-out);
 }
 
 .groupHead[aria-expanded="true"] .chevron {

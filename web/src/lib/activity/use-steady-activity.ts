@@ -14,7 +14,9 @@ function sameStep(a: SteadyStep | null, b: SteadyStep | null): boolean {
     a.endedAt === b.endedAt &&
     a.important === b.important &&
     a.waiting === b.waiting &&
-    a.tool === b.tool
+    a.tool === b.tool &&
+    a.stage === b.stage &&
+    a.said === b.said
   );
 }
 
