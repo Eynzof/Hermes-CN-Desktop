@@ -163,8 +163,12 @@ async function openHome(page, base) {
   await page.locator(COMPOSER).waitFor({ state: "visible", timeout: 60_000 });
 }
 
-async function waitSessionRow(page, title, timeout = 30_000) {
-  const row = page.locator(`#app-sidebar [role="button"][title="${title}"]`).first();
+// Sidebar row of a seeded session: by id (data-session-id, since #707), else
+// by its title (older sidebars; the title may carry a "\n项目：…" suffix).
+async function waitSessionRow(page, sess, timeout = 30_000) {
+  const row = page
+    .locator(`#app-sidebar [data-session-id="${sess.id}"], #app-sidebar [role="button"][title="${sess.title}"]`)
+    .first();
   await row.waitFor({ state: "visible", timeout });
   return row;
 }
@@ -235,7 +239,7 @@ async function spaNavigate(page, path) {
 async function clickSession(page, sess) {
   let row;
   try {
-    row = await waitSessionRow(page, sess.title, 5_000);
+    row = await waitSessionRow(page, sess, 5_000);
   } catch {
     NAV_FALLBACKS.add(sess.title);
     return spaNavigate(page, `/tasks/${encodeURIComponent(sess.id)}`);
@@ -587,7 +591,10 @@ async function pressOnce400({ browser, base, manifest, server }) {
       const s = await summary(page, t0, tReady);
       presses += 1;
       flashes += s.loadingFlashes;
-      if (s.loadingFlashes > 0) withFlash += 1;
+      if (s.loadingFlashes > 0) {
+        withFlash += 1;
+        log(`  press_once_400ms: loading shown for ${key} (${Math.round(tReady - t0)}ms)`);
+      }
       times.push(tReady - t0);
       await settle(page, 300);
     };

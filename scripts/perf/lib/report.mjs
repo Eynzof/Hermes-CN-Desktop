@@ -93,6 +93,9 @@ export function renderMarkdown(result, baseline = null) {
     `- 每个场景 ${meta.runs} 次取中位数（冷启动至少 5 次）；CPU 降速 ${meta.cpuThrottle ?? 1}×；视口 ${meta.viewport.width}×${meta.viewport.height}`,
     `- 入口 JS+CSS：${meta.bundle.entryKB} KB（${meta.bundle.entryFiles.length} 个文件）`,
     ...(meta.note ? [`- ${meta.note}`] : []),
+    ...(meta.navFallbacks?.length
+      ? [`- **注意**：侧栏里找不到 ${meta.navFallbacks.length} 个会话，改用 URL 跳转（不是真实点击）：${meta.navFallbacks.join("、")}`]
+      : []),
     "",
   ];
   for (const [name, data] of Object.entries(scenarios)) {
