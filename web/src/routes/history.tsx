@@ -26,6 +26,7 @@ import {
 } from "@/hooks/use-sessions";
 import { useGateway } from "@/hooks/use-gateway";
 import { useSessionBranch } from "@/hooks/use-session-branch";
+import { useOpenSession } from "@/hooks/use-open-session";
 import { isSessionRunning } from "@/lib/session-activity";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { lastActivitySec } from "@/lib/sidebar-session-lists";
@@ -451,6 +452,7 @@ export function HistoryRoute() {
 
   const activeSessionId = useAtomValue(activeSessionIdAtom);
   const setActiveSessionId = useSetAtom(activeSessionIdAtom);
+  const openSession = useOpenSession();
   const queryClient = useQueryClient();
   const activeProfile = useActiveProfileName();
   const hoverSession = useCallback(
@@ -465,13 +467,11 @@ export function HistoryRoute() {
         toggleSelectedSession(session.id, !selectedSessionIds.has(session.id));
         return;
       }
-      // Atom is the source of truth (#53). Set synchronously *before*
-      // navigate so any async work that mounts as part of the detail
-      // route reads the post-click value, not the previous one.
-      setActiveSessionId(session.id);
-      navigate(`/tasks/${session.id}`);
+      // Atom is the source of truth (#53); useOpenSession sets it together
+      // with the URL, after the history is cached or 300ms have passed.
+      openSession(session.id);
     },
-    [bulkDeleteMode, navigate, selectedSessionIds, setActiveSessionId, toggleSelectedSession],
+    [bulkDeleteMode, openSession, selectedSessionIds, toggleSelectedSession],
   );
 
   const startRename = useCallback((session: SessionSummary) => {

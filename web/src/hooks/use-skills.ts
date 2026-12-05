@@ -44,13 +44,18 @@ function scopedPath(path: string, override?: string | null): string {
 
 // profileOverride 不传（默认）= 活跃档案，行为与历史完全一致（聊天/面板等沿用）。
 // 技能页传入「管理范围」即可就地查看/编辑任意档案的技能，不切换 dashboard。
+export function skillsQueryOptions(activeProfile: string, profileOverride?: string | null) {
+  return {
+    queryKey: ["skills", profileOverride || activeProfile],
+    queryFn: ({ signal }: { signal?: AbortSignal }) =>
+      fetchJSON(scopedPath("/api/skills", profileOverride), { signal }, SkillsResponse) as Promise<SkillInfo[]>,
+  };
+}
+
 export function useSkills(profileOverride?: string | null) {
   const active = useActiveProfileName();
-  const eff = profileOverride || active;
   return useQuery<SkillInfo[]>({
-    queryKey: ["skills", eff],
-    queryFn: ({ signal }) =>
-      fetchJSON(scopedPath("/api/skills", profileOverride), { signal }, SkillsResponse),
+    ...skillsQueryOptions(active, profileOverride),
     staleTime: 0,
     refetchOnMount: "always",
   });

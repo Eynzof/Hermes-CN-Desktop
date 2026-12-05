@@ -179,13 +179,14 @@ export function useSessionMessages(id: string | undefined) {
 
 // 侧边栏 / 历史列表 hover 时预取，点击进入详情页时数据已在缓存或在途。
 // prefetchQuery 对未过期数据是 no-op，hover 抖动不会放大后端压力。
+// 返回 Promise，路由层（lib/route-hold）可以等它最多 300ms 再切画面。
 export function prefetchSessionMessages(
   qc: QueryClient,
   profile: string,
   id: string | undefined,
-): void {
-  if (!id) return;
-  void qc.prefetchQuery({
+): Promise<void> {
+  if (!id) return Promise.resolve();
+  return qc.prefetchQuery({
     queryKey: ["session-messages", profile, id],
     queryFn: ({ signal }) => fetchSessionMessages(id, signal),
     staleTime: SESSION_MESSAGES_STALE_TIME_MS,

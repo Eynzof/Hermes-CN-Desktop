@@ -15,11 +15,17 @@ export function buildConfigUpdateRequest(config: Record<string, any>): ConfigUpd
   return ConfigUpdateRequest.parse({ config });
 }
 
+export function configQueryOptions(profile: string) {
+  return {
+    queryKey: ["config", profile],
+    queryFn: ({ signal }: { signal?: AbortSignal }) => fetchJSON("/api/config", { signal }, ConfigResponse) as Promise<Record<string, any>>,
+  };
+}
+
 export function useConfig(enabled = true) {
   const profile = useActiveProfileName();
   return useQuery<Record<string, any>>({
-    queryKey: ["config", profile],
-    queryFn: ({ signal }) => fetchJSON("/api/config", { signal }, ConfigResponse),
+    ...configQueryOptions(profile),
     enabled: enabled && runtime.isBackendReady(),
     // Config changes only via saves (which invalidate this query), so avoid the
     // focus-refetch storm that re-hits the Models page's backing endpoints.
