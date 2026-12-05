@@ -385,7 +385,9 @@ export function DetailRoute() {
 
   useEffect(() => {
     const sessionId = runtimeSessionId ?? taskId;
-    if (!sessionId || !runtimeIsBusy || storedMessages.length === 0) return;
+    // 空的已存历史也要调用：回合结束后迟到事件留下的空 streaming 残片只靠
+    // 本地状态就能识别（新会话第一轮时历史可能还没拉到）。
+    if (!sessionId || !runtimeIsBusy) return;
     recoverCompletedTurnFromStoredMessages({
       sessionId,
       storedMessages,
