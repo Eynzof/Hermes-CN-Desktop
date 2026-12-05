@@ -195,8 +195,7 @@ export function DebugSection({ showHeading = true }: DebugSectionProps) {
                       style={{
                         marginTop: 4,
                         padding: "8px 8px",
-                        background: "var(--color-canvas)",
-                        border: "1px solid var(--color-line-soft)",
+                        background: "var(--color-code-ground)",
                         borderRadius: "var(--radius-field)",
                         overflow: "auto",
                         whiteSpace: "pre-wrap",
