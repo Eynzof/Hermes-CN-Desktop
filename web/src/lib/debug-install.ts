@@ -1,4 +1,5 @@
 import { LogsResponse } from "@hermes/protocol";
+import { isAppVisible } from "./app-visibility";
 import { debugBus, type DebugEntryLevel } from "./debug-bus";
 import { createDebugStreamCoalescer } from "./debug-stream-coalescer";
 import { getGatewayClient } from "./gateway-client";
@@ -8,6 +9,7 @@ import { fetchJSON } from "./transport";
 let installed = false;
 let logTailInstalled = false;
 let stopBackendLogTail: (() => void) | null = null;
+let logTailRetainers = 0;
 
 const LOG_TAIL_FILES = ["errors", "agent", "gateway"] as const;
 const LOG_TAIL_INTERVAL_MS = 3000;
@@ -42,7 +44,8 @@ async function pollBackendLogFile(file: string): Promise<void> {
 
   let toPush: string[];
   if (previous === undefined) {
-    toPush = [];
+    // First read since a Debug view opened: show the recent tail.
+    toPush = lines;
   } else {
     const idx = lines.lastIndexOf(previous);
     toPush = idx >= 0 ? lines.slice(idx + 1) : lines;
@@ -67,7 +70,7 @@ function startBackendLogTail(): () => void {
 
   const tick = async () => {
     if (stopped) return;
-    if (typeof document !== "undefined" && document.hidden) return;
+    if (!isAppVisible()) return;
     if (!runtime.isBackendReady()) return;
     await Promise.all(LOG_TAIL_FILES.map(pollBackendLogFile));
   };
@@ -211,9 +214,29 @@ export function installDebugCapture(): void {
     });
   }
 
-  // 4. Backend log tail (~/.hermes/logs/{errors,agent,gateway}.log)
-  const stopLogTail = startBackendLogTail();
+  // 4. Backend log tail (~/.hermes/logs/{errors,agent,gateway}.log) runs only
+  // while a Debug view is open: see retainBackendLogTail().
   if (typeof window !== "undefined") {
-    window.addEventListener("pagehide", stopLogTail, { once: true });
+    window.addEventListener("pagehide", () => stopBackendLogTail?.(), { once: true });
   }
+}
+
+/**
+ * Tail the backend log files into the Debug bus while the caller is mounted.
+ *
+ * The tail used to start with the app and read three log files every 3 s for
+ * as long as it ran (about 60 requests a minute, Debug tab open or not).
+ * Debug views now hold it open; the first read after opening shows the last
+ * lines of each file, later reads only new ones. Returns the release function.
+ */
+export function retainBackendLogTail(): () => void {
+  logTailRetainers += 1;
+  if (logTailRetainers === 1) startBackendLogTail();
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    logTailRetainers = Math.max(0, logTailRetainers - 1);
+    if (logTailRetainers === 0) stopBackendLogTail?.();
+  };
 }

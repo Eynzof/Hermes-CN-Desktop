@@ -6,6 +6,7 @@ import type { SoftwareUpdateState } from "@hermes/protocol";
 import { DesktopUpdateNotifier, APP_UPDATE_INITIAL_DELAY_MS, nextAppUpdateDelay } from "./desktop-update-notifier";
 import { acceptSoftwareUpdateState, INITIAL_UPDATE_STATE } from "@/lib/software-update";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
+import { __resetAppVisibilityForTests, setNativeWindowHidden } from "@/lib/app-visibility";
 
 let live: SoftwareUpdateState;
 const candidate: SoftwareUpdateState = {
@@ -31,7 +32,7 @@ beforeEach(() => {
     softwareUpdateApply: vi.fn(async () => live),
   } as unknown as typeof window.hermesDesktop;
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); delete window.hermesDesktop; });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); delete window.hermesDesktop; __resetAppVisibilityForTests(); });
 
 describe("desktop update notification", () => {
   it("checks after startup, presents user language, and never automatically downloads", async () => {
@@ -77,6 +78,24 @@ describe("desktop update notification", () => {
     existing.remove();
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(screen.getByText("Hermes 有新版本")).toBeTruthy();
+  });
+
+  it("reads the update state once a minute when nothing is pending, and not at all while hidden", async () => {
+    mount();
+    await act(async () => { await Promise.resolve(); });
+    const snapshot = window.hermesDesktop!.softwareUpdateSnapshot as ReturnType<typeof vi.fn>;
+    const startup = snapshot.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(snapshot.mock.calls.length - startup).toBe(1);
+
+    setNativeWindowHidden(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000); });
+    expect(snapshot.mock.calls.length - startup).toBe(1);
+
+    // Coming back reads the state right away.
+    act(() => setNativeWindowHidden(false));
+    await act(async () => { await Promise.resolve(); });
+    expect(snapshot.mock.calls.length - startup).toBe(2);
   });
 
   it("keeps the existing polling jitter bounded", () => {

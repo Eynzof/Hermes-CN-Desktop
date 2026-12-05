@@ -9,6 +9,7 @@ import {
   UPDATE_INTERVAL_MS, UPDATE_REMINDER_KEY,
 } from "@/lib/software-update";
 import { readUiValue } from "@/lib/ui-store";
+import { isAppVisible, subscribeAppVisibility } from "@/lib/app-visibility";
 import s from "./desktop-update-notifier.module.css";
 
 export const APP_UPDATE_INITIAL_DELAY_MS = 60_000;
@@ -16,6 +17,14 @@ export const APP_UPDATE_INTERVAL_MS = UPDATE_INTERVAL_MS;
 export const APP_UPDATE_JITTER_MS = 30 * 60 * 1000;
 export function nextAppUpdateDelay(random = Math.random) {
   return Math.round(APP_UPDATE_INTERVAL_MS + (random() * 2 - 1) * APP_UPDATE_JITTER_MS);
+}
+
+/** Phases where the snapshot or the reminder dialog can change within seconds. */
+const ACTIVE_UPDATE_PHASES = new Set(["available", "checking", "downloading", "ready", "waiting", "applying"]);
+export const APP_UPDATE_ACTIVE_POLL_MS = 5_000;
+export const APP_UPDATE_IDLE_POLL_MS = 60_000;
+export function updateSnapshotPollDelay(phase: string): number {
+  return ACTIVE_UPDATE_PHASES.has(phase) ? APP_UPDATE_ACTIVE_POLL_MS : APP_UPDATE_IDLE_POLL_MS;
 }
 
 export function canOpenUpdateNotice(document: Document): boolean {
@@ -38,9 +47,11 @@ export function DesktopUpdateNotifier() {
     let timer: number;
     let polling = false;
     const initialCheckAt = Date.now() + APP_UPDATE_INITIAL_DELAY_MS;
+    let lastPollAt = 0;
     const poll = async () => {
       if (polling) return;
       polling = true;
+      lastPollAt = Date.now();
       try { await refreshSoftwareUpdate(); } finally { polling = false; }
       if (!disposed) setTick((n) => n + 1);
     };
@@ -56,18 +67,29 @@ export function DesktopUpdateNotifier() {
       await checkDue();
       if (!disposed) timer = window.setTimeout(() => void check(), nextAppUpdateDelay());
     };
-    const wake = () => { if (document.visibilityState === "visible") { void poll(); void checkDue(); } };
+    // Snapshot reads: every 5 s while an update is in flight or waiting on the
+    // user, once a minute otherwise, none while the window is hidden (P0-6).
+    // The 5 s tick itself is local; it only calls the shell when a read is due.
+    let pollTimer: number | null = null;
+    const pollIfDue = () => {
+      if (Date.now() - lastPollAt >= updateSnapshotPollDelay(getSoftwareUpdateState().phase)) void poll();
+    };
+    const startPoll = () => {
+      if (!disposed && pollTimer === null && isAppVisible()) pollTimer = window.setInterval(pollIfDue, APP_UPDATE_ACTIVE_POLL_MS);
+    };
+    const stopPoll = () => { if (pollTimer !== null) window.clearInterval(pollTimer); pollTimer = null; };
+    const wake = () => { if (isAppVisible()) { void poll(); void checkDue(); startPoll(); } };
     const unlisten = window.hermesDesktop?.onSoftwareUpdateState?.(acceptSoftwareUpdateState);
     void poll();
     // Acknowledge only after the new React root has mounted.
     void window.hermesDesktop?.softwareUpdateAcknowledge?.().then((next) => { if (!disposed) acceptSoftwareUpdateState(next); }).catch(() => undefined);
     timer = window.setTimeout(() => void check(), APP_UPDATE_INITIAL_DELAY_MS);
-    const interval = window.setInterval(() => void poll(), 5000);
+    startPoll();
     window.addEventListener("online", wake);
-    document.addEventListener("visibilitychange", wake);
+    const offVisibility = subscribeAppVisibility((visible) => { if (visible) wake(); else stopPoll(); });
     return () => {
-      disposed = true; unlisten?.(); window.clearTimeout(timer); window.clearInterval(interval);
-      window.removeEventListener("online", wake); document.removeEventListener("visibilitychange", wake);
+      disposed = true; unlisten?.(); window.clearTimeout(timer); stopPoll();
+      window.removeEventListener("online", wake); offVisibility();
     };
   }, [supported]);
 

@@ -31,7 +31,10 @@ export function useRuntimeInfo() {
     queryKey: RUNTIME_INFO_KEY,
     queryFn: ({ signal }) => raceAbort(window.hermesDesktop!.getRuntimeInfo!(), signal),
     enabled: hasRuntimeBridge(),
-    refetchInterval: 30_000,
+    // Changes only when a runtime is installed or switched, and those paths
+    // invalidate this query. Each read re-hashes the runtime executable, so
+    // the background check stays slow (P0-6).
+    refetchInterval: 5 * 60_000,
     staleTime: 10_000,
     // Prefer the installed kernel version (unified self-update keeps it equal
     // to the desktop version); the baked constant is only the fallback.

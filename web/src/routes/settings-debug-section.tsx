@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { debugBus, type DebugEntry, type DebugEntryLevel, type DebugEntryType } from "@/lib/debug-bus";
+import { retainBackendLogTail } from "@/lib/debug-install";
 import { Button, Input } from "@hermes/shared-ui";
 import { CopyButton } from "@/components/ui/copy-button";
 import s from "./settings.module.css";
@@ -53,6 +54,9 @@ export function DebugSection({ showHeading = true }: DebugSectionProps) {
   const [search, setSearch] = useState("");
   const [paused, setPaused] = useState(false);
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
+
+  // Backend log lines are only fetched while this view is open (P0-6).
+  useEffect(() => retainBackendLogTail(), []);
 
   useEffect(() => {
     debugBus.setPaused(paused);
