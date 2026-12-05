@@ -123,6 +123,53 @@
   color: var(--color-text);
 }
 
+/* 第二行：模型 · 提供商 · 推理深度 · 模式，点开 Agent 设置。 */
+.agent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-option, 12px);
+  background: transparent;
+  color: var(--color-text-2);
+  font: inherit;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  text-align: left;
+}
+
+button.agent {
+  cursor: pointer;
+  transition: background-color var(--motion-control, 140ms) ease-out;
+}
+
+button.agent:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.agentIcon {
+  flex: 0 0 auto;
+  color: var(--color-muted);
+}
+
+.agentText {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agentChevron {
+  flex: 0 0 auto;
+  color: var(--color-faint);
+}
+
 .filters {
   display: flex;
   flex-wrap: wrap;
@@ -212,6 +259,101 @@
 
 .stats dd[data-tone="error"] {
   color: var(--color-red);
+}
+
+.usage {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.usageRow {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 8px;
+  row-gap: 4px;
+  min-height: 20px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.usageValue {
+  min-width: 0;
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.usageValue[data-tone="warn"] {
+  color: var(--color-warn);
+}
+
+.usageValue[data-tone="error"] {
+  color: var(--color-red);
+}
+
+.usageValue[data-tone="faint"] {
+  color: var(--color-faint);
+}
+
+/* 上下文用量条：在数值下面一行，和数值左对齐。 */
+.meter {
+  grid-column: 2;
+  display: block;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--color-chip);
+  overflow: hidden;
+}
+
+.meter span {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+}
+
+.meter[data-tone="warn"] span {
+  background: var(--color-warn);
+}
+
+.meter[data-tone="error"] span {
+  background: var(--color-red);
+}
+
+.popoverActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-line);
+}
+
+.popoverActions:empty {
+  display: none;
+}
+
+.popoverAction {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-option, 12px);
+  background: transparent;
+  color: var(--color-text-2);
+  font: inherit;
+  font-size: var(--type-meta-size);
+  cursor: pointer;
+  transition: background-color var(--motion-control, 140ms) ease-out;
+}
+
+.popoverAction:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
 }
 
 .popoverRow {

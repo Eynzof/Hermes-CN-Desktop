@@ -235,6 +235,46 @@ describe("toolResultParts", () => {
   });
 });
 
+describe("result shapes added for §2.3", () => {
+  it("shows todo results as counts instead of raw fields", () => {
+    const event = codingSession.find((e): e is ToolEvent => e.kind === "tool" && e.id === "t8")!;
+    expect(toolResultParts(event)).toEqual([
+      { kind: "facts", items: [{ key: "共", value: "3 项" }, { key: "完成", value: "2 项" }] },
+    ]);
+    const listed = toolResultParts({
+      name: "todo",
+      args: {},
+      status: "ok",
+      result: JSON.stringify({ todos: [{ content: "a", status: "completed" }, { content: "b", status: "pending" }] }),
+    });
+    expect(listed).toEqual([
+      { kind: "facts", items: [{ key: "共", value: "2 项" }, { key: "完成", value: "1 项" }] },
+    ]);
+  });
+
+  it("shortens long JSON results and keeps the full text for copying", () => {
+    const rows = Array.from({ length: 30 }, (_, i) => ({ id: i }));
+    const [part] = toolResultParts({ name: "mcp_db_query", args: {}, status: "ok", result: JSON.stringify(rows) });
+    expect(part).toMatchObject({ kind: "code", lang: "json" });
+    if (part.kind !== "code") throw new Error("expected code");
+    expect(part.text).toContain("… 还有 10 项");
+    expect(part.full).toBe(JSON.stringify(rows, null, 2));
+  });
+
+  it("shortens nested JSON fields with the full value kept", () => {
+    const [part] = toolResultParts({
+      name: "mcp_api_call",
+      args: {},
+      status: "ok",
+      result: JSON.stringify({ data: { items: Array.from({ length: 25 }, (_, i) => i) } }),
+    });
+    if (part.kind !== "fields") throw new Error("expected fields");
+    expect(part.rows[0]).toMatchObject({ key: "data", form: "json" });
+    expect(part.rows[0].value).toContain("… 还有 5 项");
+    expect(part.rows[0].full).toContain('"items"');
+  });
+});
+
 describe("helpers", () => {
   it("diffStrings 保留两头相同的行作为上下文", () => {
     expect(diffStrings("a\nb\nc", "a\nB\nc")).toEqual([

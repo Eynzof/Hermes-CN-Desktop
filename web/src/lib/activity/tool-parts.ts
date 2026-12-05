@@ -4,6 +4,7 @@
 // 结果按 Hermes Core 的返回形状读：terminal 的 {output, exit_code}、read_file 的
 // `N|text` 行、patch 的 unified diff、search_files 的 matches_text……
 
+import { jsonPreview } from "./json-shorten";
 import { isRecord, num, parseJson, str, stripAnsi, unwrapUntrusted, type Args } from "./args";
 import { filePathOf } from "./describe";
 import { kindOf, resolveTool, toolBaseName } from "./tool-kind";
@@ -20,7 +21,8 @@ export type ChecklistStatus = "done" | "active" | "pending" | "cancelled";
 
 export type ToolPart =
   /** 代码（命令、写入/读到的文件内容）；startLine 是第一行的行号。 */
-  | { kind: "code"; text: string; lang?: string; startLine?: number }
+  /** full：剪短显示时复制用的完整原文。 */
+  | { kind: "code"; text: string; lang?: string; startLine?: number; full?: string }
   /** 文件路径和附注（`12–40 行`、`全部替换`）。 */
   | { kind: "path"; path: string; extra?: string }
   | { kind: "diff"; rows: DiffRow[] }
@@ -28,7 +30,7 @@ export type ToolPart =
   | { kind: "facts"; items: { key: string; value?: string }[] }
   | { kind: "checklist"; items: { text: string; status: ChecklistStatus }[] }
   /** 字段一行一个：短的同行，长文本成块，嵌套数据是 JSON。 */
-  | { kind: "fields"; rows: { key: string; value: string; form: "short" | "long" | "json" }[] }
+  | { kind: "fields"; rows: { key: string; value: string; form: "short" | "long" | "json"; full?: string }[] }
   /** 它问的那一件事（搜索词、网址），单独一行。 */
   | { kind: "lead"; text: string }
   | { kind: "markdown"; text: string }
@@ -138,7 +140,10 @@ export function fieldsOf(args: Args, skip: readonly string[] = []): ToolPart {
       if (typeof value === "string") {
         return { key, value, form: value.includes("\n") || value.length > 120 ? ("long" as const) : ("short" as const) };
       }
-      if (typeof value === "object") return { key, value: JSON.stringify(value, null, 2), form: "json" as const };
+      if (typeof value === "object") {
+        const { text, full } = jsonPreview(value);
+        return { key, value: text, form: "json" as const, ...(full !== undefined ? { full } : {}) };
+      }
       return { key, value: String(value), form: "short" as const };
     });
   if (rows.length === 0) return { kind: "none", text: "没有参数" };
@@ -361,7 +366,10 @@ export function toolResultParts(event: Pick<ToolEvent, "name" | "args" | "status
   const parsed = parseJson(text);
 
   if (!isRecord(parsed)) {
-    if (parsed !== undefined) return [{ kind: "code", text: JSON.stringify(parsed, null, 2), lang: "json" }];
+    if (parsed !== undefined) {
+      const { text: shown, full } = jsonPreview(parsed);
+      return [{ kind: "code", text: shown, lang: "json", ...(full !== undefined ? { full } : {}) }];
+    }
     if (kind === "edit" && /^(?:---|\+\+\+|@@|diff --git)/m.test(text)) return [{ kind: "diff", rows: parseDiff(text) }];
     return [{ kind: "output", text: stripAnsi(text), ...(failed ? { failed: true } : {}) }];
   }
@@ -404,6 +412,11 @@ export function toolResultParts(event: Pick<ToolEvent, "name" | "args" | "status
     if (typeof lint === "string" && lint.trim() !== "") parts.push({ kind: "output", text: lint });
     if (parts.length > 0) return parts;
   }
+  if (kind === "plan") {
+    // 清单本身在调用那边已经画出来了，结果只给一行计数。
+    const facts = planFacts(obj);
+    if (facts.length > 0) return [{ kind: "facts", items: facts }];
+  }
   if (base === "search_files" && ("matches_text" in obj || "files" in obj || "total_count" in obj)) {
     const total = num(obj.total_count);
     const files = Array.isArray(obj.files) ? obj.files.filter((f): f is string => typeof f === "string") : [];
@@ -421,6 +434,29 @@ export function toolResultParts(event: Pick<ToolEvent, "name" | "args" | "status
     return [{ kind: "output", text: error, failed: true }, ...restFields(obj, ["error", "success"])];
   }
   return [fieldsOf(obj)];
+}
+
+const PLAN_COUNT_LABEL: Record<string, string> = {
+  total: "共",
+  todos: "共",
+  completed: "完成",
+  in_progress: "进行中",
+  pending: "待办",
+  cancelled: "已取消",
+};
+
+function planFacts(obj: Args): { key: string; value?: string }[] {
+  const source = isRecord(obj.summary) ? obj.summary : obj;
+  const facts = Object.entries(source)
+    .filter(([key, value]) => PLAN_COUNT_LABEL[key] !== undefined && typeof value === "number")
+    .map(([key, value]) => ({ key: PLAN_COUNT_LABEL[key], value: `${value as number} 项` }));
+  if (facts.length > 0 || !Array.isArray(obj.todos)) return facts;
+  const items = obj.todos.filter(isRecord);
+  const done = items.filter((item) => checklistStatus(str(item.status)) === "done").length;
+  return [
+    { key: "共", value: `${items.length} 项` },
+    { key: "完成", value: `${done} 项` },
+  ];
 }
 
 function restFields(obj: Args, skip: string[]): ToolPart[] {

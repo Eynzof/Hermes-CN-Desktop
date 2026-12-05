@@ -1,6 +1,6 @@
 // 事件流 → 时间线（规格 §2.3，对应 still.fail 的 presentHistory）。
 // 分界：收到的消息、发出的消息、状态标记、Agent 自己说的话；分界之间的
-// 工具调用和思考折叠成一组。相邻两项隔得久时插一行居中的时间分隔。
+// 工具调用和思考折叠成一组。相邻两项隔得久或跨了天时插一行居中的时间分隔。
 
 import { formatClock } from "./format";
 import { summarizeGroup } from "./summary";
@@ -21,6 +21,13 @@ export interface GroupHistoryOptions {
 }
 
 export const DEFAULT_DIVIDER_GAP_MS = 10 * 60 * 1000;
+
+/** 本地时间同一天：跨过午夜时即使间隔不长也插一行分隔，免得日期看不出来。 */
+function sameDay(a: number, b: number): boolean {
+  const x = new Date(a);
+  const y = new Date(b);
+  return x.getFullYear() === y.getFullYear() && x.getMonth() === y.getMonth() && x.getDate() === y.getDate();
+}
 
 function rowEnd(row: GroupRow): number {
   if (row.type === "thought") return row.event.at;
@@ -69,7 +76,7 @@ export function groupHistory(
   let lastEnd: number | null = null;
 
   const place = (item: HistoryItem) => {
-    if (gap > 0 && lastEnd !== null && item.at - lastEnd > gap) {
+    if (gap > 0 && lastEnd !== null && (item.at - lastEnd > gap || !sameDay(item.at, lastEnd))) {
       out.push({ type: "divider", id: `d:${item.id}`, at: item.at, label: formatClock(item.at) });
     }
     out.push(item);

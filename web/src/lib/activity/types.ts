@@ -91,3 +91,29 @@ export type HistoryItem =
 
 /** 面板上方的过滤器。io=「只看收发」。 */
 export type HistoryFilter = "all" | "io" | "edits" | "errors";
+
+/**
+ * 详情弹层里的用量。字段和 Core 的 `session.usage`（@hermes/protocol 的 SessionUsageResult）同名，
+ * 可以直接把轮询到的结果传进来。
+ */
+export interface ActivityUsage {
+  context_used?: number | null;
+  context_max?: number | null;
+  context_percent?: number | null;
+  calls?: number | null;
+  cache_read?: number | null;
+  cache_write?: number | null;
+  input?: number | null;
+  output?: number | null;
+  compressions?: number | null;
+  cost_usd?: number | null;
+  cost_status?: string | null;
+}
+
+/** 头部第二行「模型 · 提供商 · 推理深度 · 模式」，空的项不显示。 */
+export interface ActivityAgent {
+  model?: string | null;
+  provider?: string | null;
+  reasoning?: string | null;
+  mode?: string | null;
+}

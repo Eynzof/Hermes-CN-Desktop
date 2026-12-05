@@ -1,7 +1,9 @@
 // 「执行历史」面板与状态行的纯函数部分。组件在 components/activity/。
 
 export type {
+  ActivityAgent,
   ActivityEvent,
+  ActivityUsage,
   AssistantTextEvent,
   GroupRow,
   GroupStatus,
@@ -35,4 +37,8 @@ export {
 export type { ChecklistStatus, DiffMark, DiffRow, ToolPart } from "./tool-parts";
 export { activitySteps, steady, STEADY_MIN_MS, toolActivityText, turnStartedAt } from "./steady";
 export type { SteadyOptions, SteadyResult, SteadyState, SteadyStep } from "./steady";
-export { formatClock, formatSpan, formatStepDuration } from "./format";
+export { formatClock, formatSpan, formatStepDuration, formatTokens } from "./format";
+export { explainError } from "./errors";
+export type { ErrorExplanation } from "./errors";
+export { jsonPreview } from "./json-shorten";
+export type { ShortenOptions } from "./json-shorten";
