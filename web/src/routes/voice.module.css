@@ -10,11 +10,11 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 20px;
-  align-items: start;
-  padding: 20px 20px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-card);
-  background: var(--color-card);
+  align-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .hero h2,
@@ -38,7 +38,8 @@
 }
 
 .hero p {
-  margin: 8px 0 0;
+  margin: 0;
+  color: var(--color-muted);
 }
 
 .heroActions,
@@ -162,9 +163,9 @@
 .providerNotice {
   margin: 0 0 16px;
   padding: 8px 12px;
-  border: 1px solid color-mix(in srgb, var(--color-warn) 28%, var(--color-line));
+  border: 0;
   border-radius: var(--radius-field);
-  background: color-mix(in srgb, var(--color-warn) 8%, var(--color-canvas));
+  background: var(--color-warn-bg);
   color: var(--color-text-2);
   font-size: var(--type-caption-size);
   line-height: 1.65;
@@ -316,6 +317,7 @@
 
 .toggle[data-on="true"]::after {
   left: 16px;
+  background: var(--color-canvas);
 }
 
 .button,
@@ -355,7 +357,7 @@
   margin-top: 12px;
   padding: 12px 12px;
   border-radius: var(--radius-field);
-  border: 1px solid var(--color-line);
+  border: 0;
   background: var(--color-canvas);
   color: var(--color-text-2);
   font-size: var(--type-meta-size);
@@ -364,14 +366,12 @@
 
 .feedback[data-tone="ok"] {
   color: var(--color-green);
-  border-color: color-mix(in srgb, var(--color-green) 36%, var(--color-line));
   background: var(--color-green-bg);
 }
 
 .feedback[data-tone="error"] {
   color: var(--color-red);
-  border-color: color-mix(in srgb, var(--color-red) 36%, var(--color-line));
-  background: color-mix(in srgb, var(--color-red) 8%, var(--color-canvas));
+  background: var(--color-red-bg);
 }
 
 @media (max-width: 980px) {

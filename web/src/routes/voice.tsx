@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { CheckCircle2, KeyRound, Mic, Play, Save, Volume2 } from "lucide-react";
-import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
+import { Button, LoadingIndicator, LoadingState } from "@hermes/shared-ui";
 import type { ConfigSchemaResponse, ElevenLabsVoicesResponse, EnvVarInfo } from "@hermes/protocol";
 import { useConfig, useConfigSchema, useSaveConfig } from "@/hooks/use-config";
 import { useEnvVars, useSetEnv } from "@/hooks/use-env";
@@ -52,6 +52,8 @@ interface VoiceSettingsViewProps {
   ttsSampleText?: string;
   onDraftChange?: (draft: VoiceSettingsDraft) => void;
   onSave?: () => void;
+  /** 页面把“保存配置”放进页头右侧时传 true，正文里就不再重复这个按钮。 */
+  saveInHeader?: boolean;
   onTestStt?: () => void;
   onPermissionCleared?: () => void;
   onTestTts?: () => void;
@@ -228,6 +230,7 @@ export function VoiceSettingsView({
   ttsSampleText = "你好，我是 Hermes。听到这段话，说明语音朗读已经配置好了。",
   onDraftChange,
   onSave,
+  saveInHeader = false,
   onTestStt,
   onPermissionCleared,
   onTestTts,
@@ -241,16 +244,15 @@ export function VoiceSettingsView({
   return (
     <div className={s.page}>
       <section className={s.hero}>
-        <div>
-          <h2>语音设置</h2>
-          <p>设置输入框的语音输入和回复朗读。API Key 保存在当前档案的 .env，其他设置保存在 config.yaml。</p>
-        </div>
-        <div className={s.heroActions}>
-          <button type="button" className={s.primaryButton} onClick={onSave} disabled={saving}>
-            {saving ? <LoadingIndicator size="sm" /> : <Save size={16} />}
-            保存配置
-          </button>
-        </div>
+        <p>设置输入框的语音输入和回复朗读。API Key 保存在当前档案的 .env，其他设置保存在 config.yaml。</p>
+        {saveInHeader ? null : (
+          <div className={s.heroActions}>
+            <button type="button" className={s.primaryButton} onClick={onSave} disabled={saving}>
+              {saving ? <LoadingIndicator size="sm" /> : <Save size={16} />}
+              保存配置
+            </button>
+          </div>
+        )}
       </section>
 
       <div className={s.grid}>
@@ -541,8 +543,23 @@ export function VoiceRoute() {
   const existingTts = getVoiceConfigValue(config, "tts.provider");
   const sub = `语音识别：${typeof existingStt === "string" ? existingStt : "local"} · 回复朗读：${typeof existingTts === "string" ? existingTts : "edge"}`;
 
+  const saving = saveConfig.isPending || setEnv.isPending;
+  const headerRight = (
+    <Button
+      variant="solid"
+      tone="accent"
+      size="sm"
+      leadingIcon={<Save size={16} />}
+      loading={saving}
+      disabled={saving}
+      onClick={() => void save()}
+    >
+      保存配置
+    </Button>
+  );
+
   return (
-    <SectionShell title="语音" sub={sub}>
+    <SectionShell title="语音" sub={sub} right={headerRight}>
       <VoiceSettingsView
         draft={draft}
         schema={schema}
@@ -550,7 +567,8 @@ export function VoiceRoute() {
         sttProviders={sttProviders}
         ttsProviders={ttsProviders}
         elevenLabsVoices={elevenLabsVoices.data ?? null}
-        saving={saveConfig.isPending || setEnv.isPending}
+        saving={saving}
+        saveInHeader
         sttTesting={sttTesting}
         ttsTesting={ttsTesting}
         feedback={feedback}

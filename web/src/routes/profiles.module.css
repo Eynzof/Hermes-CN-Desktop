@@ -11,7 +11,7 @@
   flex-direction: column;
   gap: 4px;
   padding: 12px 16px;
-  border: 1px solid color-mix(in srgb, var(--color-warn) 40%, transparent);
+  border: 0;
   border-radius: var(--radius-field);
   background: var(--color-warn-bg);
   font-size: var(--type-meta-size);
@@ -38,7 +38,7 @@
   align-items: center;
   gap: 12px;
   padding: 12px 16px;
-  border: 1px solid color-mix(in srgb, var(--color-green) 40%, transparent);
+  border: 0;
   border-radius: var(--radius-field);
   background: var(--color-green-bg);
   font-size: var(--type-meta-size);
@@ -69,15 +69,15 @@
   flex-shrink: 0;
   font-size: var(--type-caption-size);
   padding: 4px 12px;
-  border-radius: var(--radius-field);
-  border: 1px solid var(--color-line);
-  background: transparent;
+  border-radius: var(--radius-pill);
+  border: 0;
+  background: color-mix(in srgb, var(--color-text) 6%, transparent);
   color: var(--color-text-2);
   cursor: pointer;
 }
 
 .restartDismiss:hover {
-  background: var(--color-card);
+  background: color-mix(in srgb, var(--color-text) 10%, transparent);
 }
 
 /* 卡片网格 */
@@ -94,9 +94,10 @@
   text-align: center;
   color: var(--color-muted);
   font-size: var(--type-meta-size);
-  border: 1px dashed var(--color-line);
+  border: 0;
   border-radius: var(--radius-card);
   line-height: 1.7;
+  background: var(--color-card);
 }
 
 .emptyState code {
@@ -110,9 +111,9 @@
 .errorState {
   margin-top: 16px;
   padding: 16px 20px;
-  border: 1px solid color-mix(in srgb, var(--color-red) 35%, transparent);
+  border: 0;
   border-radius: var(--radius-card);
-  background: color-mix(in srgb, var(--color-red) 6%, transparent);
+  background: var(--color-red-bg);
   color: var(--color-text);
   font-size: var(--type-meta-size);
   line-height: 1.7;

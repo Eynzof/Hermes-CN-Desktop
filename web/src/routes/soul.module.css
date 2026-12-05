@@ -30,7 +30,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 16px;
+  padding: 0 16px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -38,7 +38,8 @@
   cursor: pointer;
   font: inherit;
   font-size: var(--type-meta-size);
-  font-weight: 650;
+  font-weight: 500;
+  height: 32px;
 }
 
 .pageTabs button:hover {
@@ -208,4 +209,35 @@
   height: 8px;
   border-radius: 50%;
   background: var(--color-warn);
+}
+
+/* 分段控件：胶囊轨道 + 浅色选中块，和设置页、历史页一致。 */
+.pageTabs {
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-chip);
+}
+
+.pageTabs button {
+  border-color: transparent;
+  border-radius: var(--radius-pill);
+}
+
+.pageTabs button:hover {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--color-text) 6%, transparent);
+}
+
+.pageTabs button[data-active="true"],
+.pageTabs button[data-active="true"]:hover {
+  color: var(--color-text);
+  border-color: transparent;
+  background: var(--color-field);
+  box-shadow: 0 0 0 1px var(--color-line-soft);
+}
+
+:global(:is([data-theme="dark-modern"], [data-theme="dark"], [data-theme="dracula"], [data-theme="catppuccin-mocha"])) .pageTabs button[data-active="true"],
+:global(:is([data-theme="dark-modern"], [data-theme="dark"], [data-theme="dracula"], [data-theme="catppuccin-mocha"])) .pageTabs button[data-active="true"]:hover {
+  background: color-mix(in srgb, var(--color-chip) 84%, var(--color-text));
+  box-shadow: none;
 }

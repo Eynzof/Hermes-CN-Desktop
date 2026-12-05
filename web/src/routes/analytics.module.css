@@ -24,7 +24,11 @@
   font-family: var(--h-font-cn);
   font-size: var(--type-caption-size);
   line-height: 1;
-  padding: 4px 8px;
+  padding: 0 12px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .periodSwitch button:hover {
@@ -52,18 +56,22 @@
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--color-muted);
+  color: var(--color-text-2);
   cursor: pointer;
   font-family: var(--h-font-cn);
   font-size: var(--type-meta-size);
   font-weight: 600;
   line-height: 1;
-  padding: 8px 16px;
+  padding: 0 16px;
   transition: background 0.14s, color 0.14s, border-color 0.14s;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .tabs button:hover {
-  color: var(--color-text-2);
+  color: var(--color-text);
 }
 
 .tabs button[data-active="true"] {
@@ -279,7 +287,7 @@
 }
 
 .table tbody tr:hover {
-  background: var(--color-card);
+  background: var(--color-hover);
 }
 
 .sessionTitle,
@@ -439,4 +447,46 @@
     flex-wrap: wrap;
   }
 
+}
+
+.table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+/* 分段控件：胶囊轨道 + 浅色选中块，和设置页、历史页一致。 */
+.periodSwitch,
+.tabs {
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-chip);
+}
+
+.periodSwitch button,
+.tabs button {
+  border-color: transparent;
+  border-radius: var(--radius-pill);
+}
+
+.periodSwitch button:hover,
+.tabs button:hover {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--color-text) 6%, transparent);
+}
+
+.periodSwitch button[data-active="true"],
+.tabs button[data-active="true"],
+.periodSwitch button[data-active="true"]:hover,
+.tabs button[data-active="true"]:hover {
+  color: var(--color-text);
+  border-color: transparent;
+  background: var(--color-field);
+  box-shadow: 0 0 0 1px var(--color-line-soft);
+}
+
+:global(:is([data-theme="dark-modern"], [data-theme="dark"], [data-theme="dracula"], [data-theme="catppuccin-mocha"])) .periodSwitch button[data-active="true"],
+:global(:is([data-theme="dark-modern"], [data-theme="dark"], [data-theme="dracula"], [data-theme="catppuccin-mocha"])) .tabs button[data-active="true"],
+:global(:is([data-theme="dark-modern"], [data-theme="dark"], [data-theme="dracula"], [data-theme="catppuccin-mocha"])) .periodSwitch button[data-active="true"]:hover,
+:global(:is([data-theme="dark-modern"], [data-theme="dark"], [data-theme="dracula"], [data-theme="catppuccin-mocha"])) .tabs button[data-active="true"]:hover {
+  background: color-mix(in srgb, var(--color-chip) 84%, var(--color-text));
+  box-shadow: none;
 }

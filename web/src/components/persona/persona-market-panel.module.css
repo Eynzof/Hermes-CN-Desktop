@@ -115,12 +115,13 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 12px;
+  padding: 0 16px;
   border: 1px solid var(--color-line);
-  border-radius: var(--radius-field);
-  background: var(--color-field);
+  border-radius: var(--radius-pill);
+  background: var(--color-chip);
   color: var(--color-muted);
   font-size: var(--type-meta-size);
+  border-color: var(--color-line-soft);
 }
 
 .categorySelect select {

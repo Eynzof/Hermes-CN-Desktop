@@ -104,7 +104,7 @@ export function KanbanRoute() {
             </div>
           </div>
           <p className={s.helpText}>
-            如果按钮没有反应，可以复制看板地址到浏览器打开。如果 Dashboard 还没就绪，先看底部状态栏里的网关端口，或到“健康检查”页确认内核是否在运行。
+            如果按钮没有反应，可以复制看板地址到浏览器打开。如果 Dashboard 还没就绪，先把鼠标停在图标栏左下角的网关状态点上看网关端口，或到“健康检查”页确认内核是否在运行。
           </p>
           {openError ? <div className={s.errorBox} role="alert">{openError}</div> : null}
         </section>

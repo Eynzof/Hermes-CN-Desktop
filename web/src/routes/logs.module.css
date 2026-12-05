@@ -171,9 +171,9 @@
   display: grid;
   gap: 8px;
   padding: 16px;
-  border: 1px solid color-mix(in srgb, var(--color-red) 35%, var(--color-line));
+  border: 0;
   border-radius: var(--radius-card);
-  background: color-mix(in srgb, var(--color-red) 7%, var(--color-canvas));
+  background: var(--color-red-bg);
   color: var(--color-text-2);
 }
 
@@ -206,7 +206,7 @@
   height: var(--h-button-height-md);
   padding: 0 12px;
   border: 1px solid var(--color-field-focus);
-  border-radius: var(--radius-field);
+  border-radius: var(--radius-pill);
   background: var(--color-canvas);
   color: var(--color-text);
   box-shadow: none;
@@ -218,7 +218,7 @@
   min-height: 360px;
   overflow: auto;
   padding: 12px 0;
-  border: 1px solid var(--color-line-soft);
+  border: 0;
   border-radius: var(--radius-card);
   background: var(--color-code-ground);
   font-family: var(--h-font-mono);
@@ -245,7 +245,7 @@
 }
 
 .logLine:hover {
-  background: var(--color-card);
+  background: color-mix(in srgb, var(--color-text) 5%, transparent);
 }
 
 .lineNumber {
@@ -295,4 +295,45 @@
   .logViewport {
     height: calc(100vh - 392px);
   }
+}
+
+/* 分段控件：胶囊轨道 + 浅色选中块，和设置页、历史页一致。 */
+.segmented {
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-chip);
+}
+
+.segmentButton {
+  border-color: transparent;
+  border-radius: var(--radius-pill);
+}
+
+.segmentButton:hover {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--color-text) 6%, transparent);
+}
+
+.segmentButton[data-active="true"],
+.segmentButton[data-active="true"]:hover {
+  color: var(--color-text);
+  border-color: transparent;
+  background: var(--color-field);
+  box-shadow: 0 0 0 1px var(--color-line-soft);
+}
+
+:global(:is([data-theme="dark-modern"], [data-theme="dark"], [data-theme="dracula"], [data-theme="catppuccin-mocha"])) .segmentButton[data-active="true"],
+:global(:is([data-theme="dark-modern"], [data-theme="dark"], [data-theme="dracula"], [data-theme="catppuccin-mocha"])) .segmentButton[data-active="true"]:hover {
+  background: color-mix(in srgb, var(--color-chip) 84%, var(--color-text));
+  box-shadow: none;
+}
+
+/* 开关类按钮（自动刷新、隐藏敏感信息）也是筛选，用胶囊。 */
+.toggleButton {
+  border-radius: var(--radius-pill);
+}
+
+.toggleButton[data-on="true"] {
+  border-color: transparent;
+  background: var(--color-chip);
 }

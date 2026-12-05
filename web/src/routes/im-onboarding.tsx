@@ -972,7 +972,7 @@ function FeishuRoute() {
   };
 
   return (
-    <SectionShell title="消息平台接入 · 飞书" sub="03 消息接入 / 031 消息平台接入" rail={<Rail platform="feishu" />} railLabel="飞书接入诊断边栏">
+    <SectionShell title="消息平台接入 · 飞书" sub="消息接入 / 消息平台接入" rail={<Rail platform="feishu" />} railLabel="飞书接入诊断边栏">
       <div className={s.wrap}>
         <main className={s.mainCol}>
           <Hero platform="feishu" stateSub={`当前档案：${stateQuery.data?.currentProfile ?? "default"}`} onPrimary={start} primaryBusy={busy} />
@@ -1270,7 +1270,7 @@ function WeixinRoute() {
   };
 
   return (
-    <SectionShell title="消息平台接入 · 微信" sub="03 消息接入 / 031 消息平台接入" rail={<Rail platform="weixin" />} railLabel="微信接入诊断边栏">
+    <SectionShell title="消息平台接入 · 微信" sub="消息接入 / 消息平台接入" rail={<Rail platform="weixin" />} railLabel="微信接入诊断边栏">
       <div className={s.wrap}>
         <main className={s.mainCol}>
           <Hero platform="weixin" stateSub={`当前档案：${stateQuery.data?.currentProfile ?? "default"}`} onPrimary={start} primaryBusy={busy} />
@@ -1378,7 +1378,7 @@ function WeixinRoute() {
 
 function DingtalkRoute() {
   return (
-    <SectionShell title="钉钉接入" sub="03 消息接入 / 031 消息平台接入">
+    <SectionShell title="钉钉接入" sub="消息接入 / 消息平台接入">
       <div className={s.container}>
         <main className={s.main}>
           <div className={s.emptyState}>
