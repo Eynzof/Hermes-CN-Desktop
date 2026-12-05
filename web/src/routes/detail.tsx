@@ -81,7 +81,7 @@ import type {
 } from "@/components/chat/composer-types";
 import { MessageTimeline, type TimelineActivity } from "@/components/chat/message-timeline";
 import { activityEventMessageIds, toActivityEvents, turnActivitySummaries } from "@/components/chat/activity-events";
-import { ActivityLineSlot, ActivityPanelSlot, ActivityRightPanelBody } from "@/components/chat/activity-slot";
+import { ActivityLineSlot, ActivityPanelSlot } from "@/components/chat/activity-slot";
 import { RightPanel } from "@/components/app-shell/right-panel";
 import { rightPanelOpenAtom } from "@/components/app-shell/shell-state";
 import { promptNoticesAtom } from "@/stores/prompt-recovery";
@@ -973,17 +973,15 @@ export function DetailRoute() {
         </div>
         {taskId ? (
           <RightPanel label="执行历史">
-            <ActivityRightPanelBody>
-              <ActivityPanelSlot
-                key={taskId}
-                events={activityEvents}
-                running={runtimeIsBusy}
-                focusId={activityFocusId}
-                sessionId={activitySessionId}
-                onJumpToMessage={jumpToActivityMessage}
-                onClose={() => setActivityOpen(false)}
-              />
-            </ActivityRightPanelBody>
+            <ActivityPanelSlot
+              key={taskId}
+              embedded
+              events={activityEvents}
+              running={runtimeIsBusy}
+              focusId={activityFocusId}
+              sessionId={taskId}
+              onJumpToMessage={jumpToActivityMessage}
+            />
           </RightPanel>
         ) : null}
         {preview.panel && taskId ? (
