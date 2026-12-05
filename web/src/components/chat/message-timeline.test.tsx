@@ -62,7 +62,7 @@ describe("MessageTimeline", () => {
     expect(html).not.toContain("deepseek-v4-flash");
   });
 
-  it("shows live context tokens instead of cumulative session totals", () => {
+  it("keeps token usage out of the in-progress line (usage lives in the activity details)", () => {
     const messages: ChatMessage[] = [
       {
         id: "assistant-1",
@@ -87,8 +87,8 @@ describe("MessageTimeline", () => {
       />,
     );
 
-    expect(html).toContain("87.4k tokens");
-    expect(html).not.toContain("1.0M tokens");
+    expect(html).not.toContain("tokens");
+    expect(html).toContain("deepseek-v4-flash");
   });
 
 
@@ -325,12 +325,12 @@ describe("MessageTimeline", () => {
       />,
     );
 
-    // P2-2：统计默认收进「详细统计」，不铺在回复下面。
+    // §2.3：用量统计放到执行历史的「详情」里，聊天流里不再有统计入口。
     expect(html).not.toContain("1.2k");
-    expect(html).toContain('title="详细统计"');
+    expect(html).not.toContain("详细统计");
   });
 
-  it("keeps TTFT and tok/s out of the reply footer unless the reply was cut off", () => {
+  it("keeps stats out of the reply footer and only warns when the reply was cut off", () => {
     const stats = { ttftMs: 820, durationMs: 4_000, tokensTotal: 1_200, tokPerSec: 42 };
     const quiet = renderTimeline(
       <MessageTimeline messages={[{ id: "a1", role: "assistant", createdAt: 2, status: "complete", text: "回答", stats }]} />,
@@ -341,7 +341,8 @@ describe("MessageTimeline", () => {
       <MessageTimeline messages={[{ id: "a1", role: "assistant", createdAt: 2, status: "complete", text: "回答",
         stats: { ...stats, finishReason: "length" } }]} />,
     );
-    expect(truncated).toContain("TTFT");
+    expect(truncated).not.toContain("TTFT");
+    expect(truncated).toContain('data-risk="warn"');
   });
 
   it("renders read-aloud controls only for completed assistant messages", () => {
