@@ -11,6 +11,7 @@ import { openExternalUrl } from "@/lib/external-links";
 import { appSidebarVisibleAtom } from "@/stores/ui";
 import { railItemFor } from "./rail-items";
 import { rightPanelLabelAtom, rightPanelOpenAtom } from "./shell-state";
+import { SoftwareUpdateStatus } from "./software-update-status";
 import s from "./app-top-bar.module.css";
 
 const DESKTOP_VERSION_PARAM = versionLabel(DESKTOP_VERSION);
@@ -72,6 +73,7 @@ export function AppTopBar() {
       </div>
 
       <div className={s.actions}>
+        <SoftwareUpdateStatus variant="badge" />
         <button
           type="button"
           className={s.iconBtn}

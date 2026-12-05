@@ -13,7 +13,8 @@ test('SET-003 全部主题、缩放、密度和字号切换并保留设置', asy
   for (const [label, value] of [['90%', 'sm'], ['100%', 'md'], ['110%', 'lg'], ['125%', 'xl'], ['150%', '2xl']]) {
     await app.getByRole('button', { name: label, exact: true }).click();
     await expect(html).toHaveAttribute('data-scale', value);
-    await expect(app.getByRole('contentinfo', { name: '运行状态' })).toBeInViewport();
+    // 原底部状态栏已收进图标栏底部的网关状态点；它仍在视口内说明壳层没有被放大挤出屏幕。
+    await expect(app.getByRole('button', { name: /^网关状态：/ })).toBeInViewport();
     const lastScale = app.getByRole('button', { name: '150%', exact: true });
     await lastScale.scrollIntoViewIfNeeded();
     await expect(lastScale).toBeInViewport();

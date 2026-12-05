@@ -61,6 +61,8 @@ for (const [id, title, operation] of [
     expect((await bridge<any>(app, 'getRuntimeInfo')).process.pid).not.toBe(initialPid);
     await checkpoint('started-data-preserved');
   } else if (operation === 'restart') {
+    // 底部状态栏已收进图标栏底部的网关状态点：先打开它的面板。
+    await app.getByRole('button', { name: /^网关状态：/ }).click();
     await app.getByRole('button', { name: '重启网关', exact: true }).click();
     // Gateway is a separate action service, not the Dashboard PID.
     await expect(app.getByRole('button', { name: '网关已重启', exact: true })).toBeVisible({ timeout: 90_000 });

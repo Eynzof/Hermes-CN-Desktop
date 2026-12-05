@@ -2,11 +2,12 @@ import { useEffect, type MouseEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { SquarePen } from "lucide-react";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { GatewayStatus } from "./gateway-status";
 import { RAIL_ITEMS, railItemFor, type RailItem } from "./rail-items";
 import { navDestination, rememberNavPath } from "./use-active-top-tab";
 import s from "./app-rail.module.css";
 
-/** 左侧 56px 图标栏：各分区入口在上，新建对话和设置在下。 */
+/** 左侧 56px 图标栏：各分区入口在上；新建对话、设置和网关状态点在下。 */
 export function AppRail() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -54,6 +55,7 @@ export function AppRail() {
           <SquarePen size={20} strokeWidth={1.75} aria-hidden="true" />
         </button>
         {RAIL_ITEMS.filter((item) => item.placement === "footer").map(renderItem)}
+        <GatewayStatus />
       </div>
     </nav>
   );

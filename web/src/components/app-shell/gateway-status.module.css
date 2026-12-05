@@ -1,0 +1,259 @@
+/* 图标栏底部的网关状态点 + 弹出面板（取代原来的底部状态栏）。 */
+
+.trigger {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-nav);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color var(--motion-control) var(--motion-ease-out);
+}
+
+.trigger:hover,
+.trigger[data-state="open"] {
+  background: var(--color-hover);
+}
+
+.trigger:focus-visible {
+  outline: 2px solid var(--color-field-focus);
+  outline-offset: 0;
+}
+
+.popover {
+  width: 288px;
+  padding: 8px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-menu);
+  background: var(--color-canvas);
+  color: var(--color-text);
+  font-family: var(--h-font-ui);
+  z-index: 50;
+}
+
+.details {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 12px;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+}
+
+.headLabel {
+  font-weight: var(--type-weight-strong);
+}
+
+.headValue {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--color-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.headLink {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-option);
+  background: transparent;
+  color: var(--color-muted);
+  cursor: pointer;
+}
+
+.headLink:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.rows {
+  margin: 0;
+  padding: 4px 0;
+  border-top: 1px solid var(--color-line-soft);
+  border-bottom: 1px solid var(--color-line-soft);
+}
+
+.row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 12px;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.row dt {
+  color: var(--color-muted);
+}
+
+.row dd {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.row[data-tone="warn"] dd {
+  color: var(--color-warn);
+}
+
+.restartButton {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 32px;
+  margin-top: 4px;
+  padding: 0 12px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-field);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-line);
+  cursor: pointer;
+  transition: background-color var(--motion-control) var(--motion-ease-out);
+}
+
+.restartButton:hover:not(:disabled) {
+  background: var(--color-hover);
+}
+
+.restartButton:focus-visible {
+  outline: 2px solid var(--color-field-focus);
+  outline-offset: 0;
+}
+
+.restartButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.56;
+}
+
+.restartButton[data-state="success"] {
+  color: var(--color-green);
+}
+
+.restartButton[data-state="success"]:disabled {
+  opacity: 0.82;
+}
+
+.restartButton[data-state="error"] {
+  color: var(--color-red);
+}
+
+.error {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px;
+  border-radius: var(--radius-option);
+  background: var(--color-red-bg, var(--color-neutral-bg));
+  color: var(--color-red);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.errorHint {
+  color: var(--color-text-2);
+}
+
+.errorRetry {
+  appearance: none;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-option);
+  background: transparent;
+  color: var(--color-red);
+  font: inherit;
+  cursor: pointer;
+}
+
+.errorRetry:hover {
+  background: var(--color-hover);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 软件更新：面板里一行；有更新时顶栏再出现一个提示。 */
+.updateRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-radius: var(--radius-option);
+  color: var(--color-text-2);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  text-decoration: none;
+}
+
+.updateRow:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.updateRow[data-attention="true"] {
+  color: var(--color-accent-text);
+}
+
+.updateBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-field);
+  background: var(--color-accent-bg, var(--color-neutral-bg));
+  color: var(--color-accent-text);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.updateBadge:hover {
+  background: var(--color-hover);
+}
+
+.updateBadge:focus-visible,
+.updateRow:focus-visible {
+  outline: 2px solid var(--color-field-focus);
+  outline-offset: 0;
+}
