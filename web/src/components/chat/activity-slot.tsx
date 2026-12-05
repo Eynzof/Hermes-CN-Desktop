@@ -2,6 +2,7 @@
 // 面板和状态行来自 components/activity（activity-panel 会话负责）；这里只保留
 // 聊天栏自己画的「回合摘要」链接。
 
+import type { ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import s from "./activity-slot.module.css";
 
@@ -15,4 +16,9 @@ export function TurnSummaryLink({ text, onOpen }: { text: string; onOpen: () => 
       <ChevronRight size={16} aria-hidden className={s.lineChevron} />
     </button>
   );
+}
+
+/** 壳层右栏里的执行历史：面板撑满右栏宽度，分隔线由右栏自己画。 */
+export function ActivityRightPanelBody({ children }: { children: ReactNode }) {
+  return <div className={s.rightPanelBody}>{children}</div>;
 }

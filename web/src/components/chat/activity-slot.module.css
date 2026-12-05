@@ -24,3 +24,17 @@
 .lineChevron {
   flex: 0 0 auto;
 }
+
+/* 壳层右栏（360px）里的执行历史：面板撑满右栏，不再自带宽度和左分隔线。 */
+.rightPanelBody {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.rightPanelBody > [class] {
+  flex: 1 1 auto;
+  width: 100%;
+  border-left: 0;
+}

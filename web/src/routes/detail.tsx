@@ -8,7 +8,7 @@ import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import type { SessionsResponse } from "@hermes/protocol";
 import { useNavigate, useParams } from "react-router-dom";
-import { Bot, Check, Copy, History, PanelRight } from "lucide-react";
+import { Bot, Check, Copy, PanelRight } from "lucide-react";
 import {
   activeSessionIdAtom,
   assistantDisplayNameAtom,
@@ -81,7 +81,9 @@ import type {
 } from "@/components/chat/composer-types";
 import { MessageTimeline, type TimelineActivity } from "@/components/chat/message-timeline";
 import { activityEventMessageIds, toActivityEvents, turnActivitySummaries } from "@/components/chat/activity-events";
-import { ActivityLineSlot, ActivityPanelSlot } from "@/components/chat/activity-slot";
+import { ActivityLineSlot, ActivityPanelSlot, ActivityRightPanelBody } from "@/components/chat/activity-slot";
+import { RightPanel } from "@/components/app-shell/right-panel";
+import { rightPanelOpenAtom } from "@/components/app-shell/shell-state";
 import { promptNoticesAtom } from "@/stores/prompt-recovery";
 import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
 import { StallNotice } from "@/components/chat/stall-notice";
@@ -91,7 +93,7 @@ import { rememberSessionWorkspace } from "@/lib/workspaces";
 import { useSessionPreviewPanel } from "@/hooks/use-session-preview-panel";
 import { activeCliDelegationCount, clearFinishedCliDelegationsAtom } from "@/stores/cli-delegations";
 import { activeSubagentCount, clearFinishedSubagentsAtom } from "@/stores/subagents";
-import { ConversationWidthControl } from "@/components/chat/conversation-width-control";
+import { ConversationWidthMenu } from "@/components/chat/conversation-width-control";
 import {
   hermesUIMessagesToChatMessages,
   attachTurnStatsMetadata,
@@ -438,14 +440,17 @@ export function DetailRoute() {
   const chatMessages = useMemo(() => hermesUIMessagesToChatMessages(canonicalMessages), [canonicalMessages]);
 
   // 右侧「执行历史」（规格 §7）：和聊天栏用同一份归一消息，两边永远对得上。
-  const [activityOpen, setActivityOpen] = useState(false);
+  // 执行历史挂在壳层右栏（#712）：展开状态由壳层持久化，顶栏的展开/收起按钮也由壳层提供。
+  const setActivityOpen = useSetAtom(rightPanelOpenAtom);
   const [activityFocusId, setActivityFocusId] = useState<string | undefined>(undefined);
+  // gateway 会话 id（与 chat store 的 key 一致）：状态行和面板尾部据此读 useTurnPhase。
+  const activitySessionId = runtimeSessionId ?? taskId ?? undefined;
   const activityEvents = useMemo(() => toActivityEvents(canonicalMessages), [canonicalMessages]);
   const activitySummaries = useMemo(() => turnActivitySummaries(canonicalMessages), [canonicalMessages]);
   const openActivity = useCallback((focusId?: string) => {
     setActivityFocusId(focusId);
     setActivityOpen(true);
-  }, []);
+  }, [setActivityOpen]);
   // onStop 定义在下面（依赖较多），状态行的「停止」通过 ref 拿最新的那个。
   const onStopRef = useRef<(() => Promise<void>) | null>(null);
   const timelineActivity = useMemo<TimelineActivity>(
@@ -455,13 +460,14 @@ export function DetailRoute() {
         <ActivityLineSlot
           events={activityEvents}
           running={runtimeIsBusy}
+          sessionId={activitySessionId}
           onOpen={() => openActivity()}
           onStop={() => void onStopRef.current?.()}
         />
       ),
       onOpen: openActivity,
     }),
-    [activityEvents, activitySummaries, openActivity, runtimeIsBusy],
+    [activityEvents, activitySessionId, activitySummaries, openActivity, runtimeIsBusy],
   );
   const jumpToActivityMessage = useCallback(
     (eventId: string) => {
@@ -806,10 +812,10 @@ export function DetailRoute() {
     <div className={s.page} data-conversation-width={conversationWidthMode} style={pageStyle}>
       <TopBar
         title={title}
-        sub={model ? `当前模型 ${model}` : undefined}
+        sub={model || undefined}
         right={
           <>
-            <ConversationWidthControl
+            <ConversationWidthMenu
               value={conversationWidthMode}
               onChange={setConversationWidthMode}
             />
@@ -837,26 +843,12 @@ export function DetailRoute() {
               aria-label="子 Agent"
               aria-pressed={subagentPanelOpen}
             >
-              <Bot size={12} aria-hidden="true" />
-              <span>子 Agent</span>
+              <Bot size={16} aria-hidden="true" />
               {subagentTotal > 0 ? (
                 <span className={s.subagentBadge} data-active={subagentActive > 0 ? "true" : undefined}>
                   {subagentActive > 0 ? subagentActive : subagentTotal}
                 </span>
               ) : null}
-            </TopBarActionButton>
-            <TopBarActionButton
-              onClick={() => {
-                setActivityFocusId(undefined);
-                setActivityOpen((v) => !v);
-              }}
-              data-active={activityOpen ? "true" : undefined}
-              title="执行历史"
-              aria-label="执行历史"
-              aria-pressed={activityOpen}
-            >
-              <History size={12} aria-hidden="true" />
-              <span>执行历史</span>
             </TopBarActionButton>
             <TopBarActionButton
               onClick={preview.toggle}
@@ -865,8 +857,7 @@ export function DetailRoute() {
               aria-label="预览面板"
               aria-pressed={Boolean(preview.panel)}
             >
-              <PanelRight size={12} aria-hidden="true" />
-              <span>预览</span>
+              <PanelRight size={16} aria-hidden="true" />
             </TopBarActionButton>
             <TopBarActions />
           </>
@@ -972,16 +963,20 @@ export function DetailRoute() {
             />
           </div>
         </div>
-        {activityOpen ? (
-          <ActivityPanelSlot
-            key={taskId}
-            events={activityEvents}
-            running={runtimeIsBusy}
-            focusId={activityFocusId}
-            sessionId={taskId ?? undefined}
-            onJumpToMessage={jumpToActivityMessage}
-            onClose={() => setActivityOpen(false)}
-          />
+        {taskId ? (
+          <RightPanel label="执行历史">
+            <ActivityRightPanelBody>
+              <ActivityPanelSlot
+                key={taskId}
+                events={activityEvents}
+                running={runtimeIsBusy}
+                focusId={activityFocusId}
+                sessionId={activitySessionId}
+                onJumpToMessage={jumpToActivityMessage}
+                onClose={() => setActivityOpen(false)}
+              />
+            </ActivityRightPanelBody>
+          </RightPanel>
         ) : null}
         {preview.panel && taskId ? (
           <PreviewRail
