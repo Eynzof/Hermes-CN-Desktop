@@ -22,6 +22,7 @@ import type { SessionPromptNotice } from "@/stores/prompt-recovery";
 import { sanitizeTextForSpeech, speakText, voiceErrorMessage } from "@/lib/voice";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
 import { presentError } from "@/lib/error-presentation";
+import { TurnSummaryLink } from "./activity-slot";
 import {
   formatDurationMs,
   formatElapsedTimer,
@@ -57,6 +58,29 @@ interface MessageTimelineProps {
   autoTts?: boolean;
   /** 最近一条错误下方的「重试」：重新发送这一轮的提问。 */
   onRetryError?: () => void;
+  /**
+   * 执行历史面板模式（规格 §7）：聊天只放对话。工具、推理和边干边说的叙述都
+   * 收进右侧面板；回复进行中底部只显示 `line` 一行，回合结束后最终回复下面
+   * 显示一行摘要，点开面板。
+   */
+  activity?: TimelineActivity;
+}
+
+export interface TimelineActivity {
+  /** 回合摘要，按回合最后一条 assistant 消息的 id 索引。 */
+  summaries: ReadonlyMap<string, { text: string; focusId: string }>;
+  /** 回复进行中替代进度块的那一行（<ActivityLine>）。 */
+  line?: ReactNode;
+  onOpen: (focusId?: string) => void;
+}
+
+/** 最终回复从哪一块开始：最后一个工具、委派卡或补充之后。 */
+export function finalBlockStart(blocks: readonly NonNullable<ChatMessage["blocks"]>[number][]): number {
+  let start = 0;
+  blocks.forEach((block, index) => {
+    if (block.type === "tool" || block.type === "steer") start = index + 1;
+  });
+  return start;
 }
 
 interface TurnAnchor {
@@ -531,15 +555,27 @@ function SteerBubble({ text }: { text: string }) {
 interface MessageBlocksProps {
   message: ChatMessage;
   streaming: boolean;
+  /** 面板模式：只留最终回复、补充、图片和委派卡。 */
+  conversationOnly?: boolean;
+  activityLine?: ReactNode;
   turnStartedAt?: number;
   sessionUsage?: SessionUsageResult | null;
   progressModel?: string;
 }
 
-function MessageBlocks({ message, streaming, turnStartedAt, sessionUsage, progressModel }: MessageBlocksProps) {
+function MessageBlocks({
+  message,
+  streaming,
+  turnStartedAt,
+  sessionUsage,
+  progressModel,
+  conversationOnly = false,
+  activityLine,
+}: MessageBlocksProps) {
   const showReasoning = useAtomValue(showReasoningAtom);
   const cliDelegations = useAtomValue(cliDelegationsByToolIdAtom);
   const blocks = message.blocks ?? [];
+  const finalStart = conversationOnly ? finalBlockStart(blocks) : 0;
   const items: ReactNode[] = [];
   // 一段连续的工具调用 + 中间推理。正文、图片、委派卡、中途补充都会切断它。
   let pending: ActivityEntry[] = [];
@@ -577,6 +613,7 @@ function MessageBlocks({ message, streaming, turnStartedAt, sessionUsage, progre
         items.push(<CliDelegationCard key={`cli-delegation-${index}`} entry={delegation} />);
         return;
       }
+      if (conversationOnly) return;
       pending.push({ kind: "tool", tool: block.tool });
       return;
     }
@@ -586,7 +623,7 @@ function MessageBlocks({ message, streaming, turnStartedAt, sessionUsage, progre
     }
 
     if (block.type === "reasoning") {
-      if (showReasoning) {
+      if (showReasoning && !conversationOnly) {
         pending.push({
           kind: "reasoning",
           text: block.text,
@@ -599,6 +636,8 @@ function MessageBlocks({ message, streaming, turnStartedAt, sessionUsage, progre
     flushActivity(`tools-${index}`);
 
     if (block.type === "text") {
+      // 面板模式下，最后一个工具之前的叙述只在执行历史里出现。
+      if (index < finalStart) return;
       items.push(
         <div key={`text-${index}`} className={s.turnText}>
           <MessageText text={block.text} streaming={streaming && index === blocks.length - 1} />
@@ -638,7 +677,9 @@ function MessageBlocks({ message, streaming, turnStartedAt, sessionUsage, progre
 
   flushActivity("tools-last");
 
-  if (streaming) {
+  if (streaming && conversationOnly) {
+    if (activityLine) items.push(<div key="tail-activity">{activityLine}</div>);
+  } else if (streaming) {
     const progressPart = blocks?.find((b) => b.type === "progress");
     const lastContent = blocks?.filter((b) => b.type !== "progress").at(-1);
     items.push(
@@ -859,6 +900,7 @@ interface MessageBubbleProps {
   progressModel?: string;
   speech?: SpeechPlaybackControls;
   onRetry?: () => void;
+  activity?: TimelineActivity;
 }
 
 function ErrorNotice({ text, onRetry }: { text: string; onRetry?: () => void }) {
@@ -885,7 +927,7 @@ function ErrorNotice({ text, onRetry }: { text: string; onRetry?: () => void }) 
   );
 }
 
-function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, speech, onRetry }: MessageBubbleProps) {
+function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, speech, onRetry, activity }: MessageBubbleProps) {
   const showReasoning = useAtomValue(showReasoningAtom);
   const assistantDisplayName = useAtomValue(assistantDisplayNameAtom);
   const assistantAvatarDataUrl = useAtomValue(assistantAvatarEffectiveAtom);
@@ -927,6 +969,7 @@ function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, sp
   }
 
   if (isToolOnly) {
+    if (activity) return null;
     return (
       <div className={s.messageRow} data-role="assistant">
         {/* 与带头像的行保持左缘对齐的占位列。 */}
@@ -999,6 +1042,8 @@ function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, sp
               turnStartedAt={turnStartedAt}
               sessionUsage={sessionUsage}
               progressModel={progressModel}
+              conversationOnly={Boolean(activity)}
+              activityLine={activity?.line}
             />
           ) : (
             <>
@@ -1016,11 +1061,20 @@ function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, sp
               {showReasoning && message.reasoning ? (
                 <ReasoningBlock text={message.reasoning} streaming={streaming && !message.text} />
               ) : null}
-              {message.tools?.length ? <ToolChain tools={message.tools} /> : null}
-              {streaming ? <ProgressBlock progressModel={progressModel} /> : null}
+              {message.tools?.length && !activity ? <ToolChain tools={message.tools} /> : null}
+              {streaming && activity ? activity.line : null}
+              {streaming && !activity ? <ProgressBlock progressModel={progressModel} /> : null}
             </>
           )}
         </div>
+        {activity && !isUser ? (
+          (() => {
+            const summary = activity.summaries.get(message.id);
+            return summary ? (
+              <TurnSummaryLink text={summary.text} onOpen={() => activity.onOpen(summary.focusId)} />
+            ) : null;
+          })()
+        ) : null}
         <div className={s.messageActions}>
           <span className={s.messageActionsControls}>
             <span>{formatTime(message.createdAt)}</span>
@@ -1076,6 +1130,7 @@ export function MessageTimeline({
   progressModel,
   autoTts = false,
   onRetryError,
+  activity,
 }: MessageTimelineProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
@@ -1375,6 +1430,7 @@ export function MessageTimeline({
                   progressModel={isLast ? progressModel : undefined}
                   speech={speechControls}
                   onRetry={retry}
+                  activity={activity}
                 />
                 {deliveryNotices?.filter((notice) => notice.messageId === message.id).map((notice) => (
                   <PromptActions key={notice.messageId} notice={notice} />

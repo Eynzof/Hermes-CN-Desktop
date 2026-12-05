@@ -8,7 +8,7 @@ import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import type { SessionsResponse } from "@hermes/protocol";
 import { useNavigate, useParams } from "react-router-dom";
-import { Bot, Check, Copy, PanelRight } from "lucide-react";
+import { Bot, Check, Copy, History, PanelRight } from "lucide-react";
 import {
   activeSessionIdAtom,
   assistantDisplayNameAtom,
@@ -79,7 +79,9 @@ import type {
   ComposerSubmitControls,
   ComposerSubmitPayload,
 } from "@/components/chat/composer-types";
-import { MessageTimeline } from "@/components/chat/message-timeline";
+import { MessageTimeline, type TimelineActivity } from "@/components/chat/message-timeline";
+import { toActivityEvents, turnActivitySummaries } from "@/components/chat/activity-events";
+import { ActivityLineSlot, ActivityPanelSlot } from "@/components/chat/activity-slot";
 import { promptNoticesAtom } from "@/stores/prompt-recovery";
 import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
 import { StallNotice } from "@/components/chat/stall-notice";
@@ -398,17 +400,29 @@ export function DetailRoute() {
     taskId,
   ]);
 
-  const chatMessages = useMemo(() => {
-    const canonical = mergeHermesUIMessages(
-      storedMessages,
-      isLiveSession ? runtime.messages : [],
-    );
-    return hermesUIMessagesToChatMessages(canonical);
-  }, [
-    isLiveSession,
-    runtime.messages,
-    storedMessages,
-  ]);
+  const canonicalMessages = useMemo(
+    () => mergeHermesUIMessages(storedMessages, isLiveSession ? runtime.messages : []),
+    [isLiveSession, runtime.messages, storedMessages],
+  );
+  const chatMessages = useMemo(() => hermesUIMessagesToChatMessages(canonicalMessages), [canonicalMessages]);
+
+  // 右侧「执行历史」（规格 §7）：和聊天栏用同一份归一消息，两边永远对得上。
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [activityFocusId, setActivityFocusId] = useState<string | undefined>(undefined);
+  const activityEvents = useMemo(() => toActivityEvents(canonicalMessages), [canonicalMessages]);
+  const activitySummaries = useMemo(() => turnActivitySummaries(canonicalMessages), [canonicalMessages]);
+  const openActivity = useCallback((focusId?: string) => {
+    setActivityFocusId(focusId);
+    setActivityOpen(true);
+  }, []);
+  const timelineActivity = useMemo<TimelineActivity>(
+    () => ({
+      summaries: activitySummaries,
+      line: <ActivityLineSlot events={activityEvents} running={runtimeIsBusy} onOpen={() => openActivity()} />,
+      onOpen: openActivity,
+    }),
+    [activityEvents, activitySummaries, openActivity, runtimeIsBusy],
+  );
 
   // Manual context compaction (/compress). Fire-and-forget so the composer
   // clears immediately; the backend pins a "正在压缩上下文…" status while it
@@ -779,6 +793,19 @@ export function DetailRoute() {
               ) : null}
             </TopBarActionButton>
             <TopBarActionButton
+              onClick={() => {
+                setActivityFocusId(undefined);
+                setActivityOpen((v) => !v);
+              }}
+              data-active={activityOpen ? "true" : undefined}
+              title="执行历史"
+              aria-label="执行历史"
+              aria-pressed={activityOpen}
+            >
+              <History size={12} aria-hidden="true" />
+              <span>执行历史</span>
+            </TopBarActionButton>
+            <TopBarActionButton
               onClick={preview.toggle}
               data-active={preview.panel ? "true" : undefined}
               title="预览面板（⌘B）"
@@ -820,6 +847,7 @@ export function DetailRoute() {
             progressModel={runtimeIsBusy ? model || undefined : undefined}
             autoTts={autoTts}
             onRetryError={runtimeIsBusy ? undefined : retryLastPrompt}
+            activity={timelineActivity}
           />
           <div className={s.composerArea}>
             {runtimeIsBusy && stall.isStalled ? (
@@ -891,6 +919,15 @@ export function DetailRoute() {
             />
           </div>
         </div>
+        {activityOpen ? (
+          <ActivityPanelSlot
+            key={taskId}
+            events={activityEvents}
+            running={runtimeIsBusy}
+            focusId={activityFocusId}
+            onClose={() => setActivityOpen(false)}
+          />
+        ) : null}
         {preview.panel && taskId ? (
           <PreviewRail
             sessionId={taskId}
