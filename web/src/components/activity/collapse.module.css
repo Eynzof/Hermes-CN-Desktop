@@ -1,4 +1,4 @@
-/* 收起：淡出并往上收一点（--motion-enter-rise 的反向），时长和曲线用 --motion-leave / --motion-ease-leave。 */
+/* 收起：淡出并往上收一点（--motion-enter-rise 的反向，令牌在 tokens/v2.css，不写回退值以免破坏 4px 网格），时长和曲线用 --motion-leave / --motion-ease-leave。 */
 .leaving {
   animation: ap-collapse var(--motion-leave, 200ms) var(--motion-ease-leave, ease-in) forwards;
   pointer-events: none;
@@ -7,6 +7,6 @@
 @keyframes ap-collapse {
   to {
     opacity: 0;
-    transform: translateY(calc(var(--motion-enter-rise, 6px) * -1));
+    transform: translateY(calc(var(--motion-enter-rise) * -1));
   }
 }
