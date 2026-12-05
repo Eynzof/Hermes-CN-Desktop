@@ -1,96 +1,98 @@
-/* App shell — CSS Grid: topbar / [sidebar + main] / statusbar
-   Mirrors prototypes' `.app .app--two` layout. */
+/* 壳层：CSS Grid
+   列：图标栏 56 · 侧栏（--shell-sidebar-w，可拖动、可收起）· 主区 · 右侧面板（可收起）
+   行：顶栏 · 内容 · 状态栏
+   收起/展开直接跳到终态，不做跟随布局变化的过渡（v2 动效规则）。 */
 
 .shell {
+  --shell-rail-w: 56px;
+  --shell-sidebar-w: var(--h-sidebar-w);
+  --shell-right-w: 360px;
+  --shell-sidebar-col: var(--shell-sidebar-w);
+  --shell-right-col: 0px;
+
   width: 100vw;
   height: 100vh;
   position: relative;
   display: grid;
-  grid-template-rows: calc(var(--h-topbar-h) + var(--h-window-control-safe-top, 0px)) 1fr var(--h-statusbar-h);
-  grid-template-columns: var(--h-sidebar-w) 1fr;
+  grid-template-rows: calc(var(--h-topbar-h) + var(--h-window-control-safe-top, 0px)) minmax(0, 1fr) var(--h-statusbar-h);
+  grid-template-columns: var(--shell-rail-w) var(--shell-sidebar-col) minmax(0, 1fr) var(--shell-right-col);
   overflow: hidden;
-  background: var(--h-bg-app);
-  color: var(--h-text);
+  background: var(--color-canvas);
+  color: var(--color-text);
   font-family: var(--h-font-ui);
-  transition: grid-template-columns var(--h-duration-normal) var(--h-ease-standard);
 }
 
 .shell[data-sidebar-visible="false"] {
-  grid-template-columns: 0 1fr;
+  --shell-sidebar-col: 0px;
+}
+
+.shell[data-right-panel="open"] {
+  --shell-right-col: var(--shell-right-w);
+}
+
+.shell[data-resizing="true"] {
+  cursor: col-resize;
+  user-select: none;
 }
 
 .topbarSlot {
   grid-column: 1 / -1;
   grid-row: 1;
+  min-width: 0;
+}
+
+.railSlot {
+  grid-column: 1;
+  grid-row: 2;
+  min-height: 0;
 }
 
 .sidebarSlot {
-  grid-column: 1;
+  grid-column: 2;
   grid-row: 2;
-  width: var(--h-sidebar-w);
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
   position: relative;
-  opacity: 1;
-  visibility: visible;
-  transform: translateX(0);
-  transition:
-    transform var(--h-duration-normal) var(--h-ease-standard),
-    opacity var(--h-duration-fast) var(--h-ease-standard),
-    visibility 0s linear 0s;
 }
 
 .shell[data-sidebar-visible="false"] .sidebarSlot {
-  opacity: 0;
   visibility: hidden;
-  transform: translateX(-100%);
   pointer-events: none;
-  transition:
-    transform var(--h-duration-normal) var(--h-ease-standard),
-    opacity var(--h-duration-fast) var(--h-ease-standard),
-    visibility 0s linear var(--h-duration-normal);
 }
 
-.sidebarSlot > aside {
-  padding-bottom: 32px;
-}
-
-.sidebarToggle,
-.sidebarRestoreButton {
+/* 侧栏右边缘的拖动条：8px 热区，悬停或拖动时显出一条 2px 的线。 */
+.resizeHandle {
   position: absolute;
-  z-index: 20;
-  background: var(--h-bg-pane);
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 8px;
+  z-index: 5;
+  cursor: col-resize;
+  touch-action: none;
 }
 
-.sidebarToggle {
-  right: 4px;
-  bottom: 4px;
-}
-
-.sidebarRestoreButton {
-  left: 4px;
-  bottom: calc(var(--h-statusbar-h) + 4px);
+.resizeHandle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 0;
+  border-right: 2px solid var(--color-line-strong);
   opacity: 0;
-  visibility: hidden;
-  translate: -8px 0;
-  pointer-events: none;
-  transition:
-    opacity var(--h-duration-fast) var(--h-ease-standard),
-    translate var(--h-duration-normal) var(--h-ease-standard),
-    transform var(--h-duration-fast) var(--h-ease-standard),
-    visibility 0s linear var(--h-duration-normal);
+  transition: opacity var(--motion-control) var(--motion-ease-out);
 }
 
-.sidebarRestoreButton[data-visible="true"] {
+.resizeHandle:hover::after,
+.resizeHandle:focus-visible::after,
+.shell[data-resizing="true"] .resizeHandle::after {
   opacity: 1;
-  visibility: visible;
-  translate: 0 0;
-  pointer-events: auto;
-  transition-delay: var(--h-duration-fast), var(--h-duration-fast), 0s, 0s;
 }
 
-.sidebarRestoreButton[data-visible="true"]:active:not(:disabled) {
-  transform: translateY(4px);
+.resizeHandle:focus-visible {
+  outline: none;
 }
 
 .sidebarInfoPanel {
@@ -158,7 +160,7 @@
 }
 
 .mainSlot {
-  grid-column: 2;
+  grid-column: 3;
   grid-row: 2;
   position: relative;
   min-height: 0;
@@ -166,19 +168,27 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  background: var(--h-bg-app);
+  background: var(--color-canvas);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .shell,
-  .sidebarSlot,
-  .sidebarRestoreButton {
-    transition-duration: 0.01ms;
-    transition-delay: 0s;
-  }
+.rightSlot {
+  grid-column: 4;
+  grid-row: 2;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-list);
+  border-left: 1px solid var(--color-line);
+}
+
+.rightSlot[hidden] {
+  display: none;
 }
 
 .statusbarSlot {
   grid-column: 1 / -1;
   grid-row: 3;
+  min-width: 0;
 }

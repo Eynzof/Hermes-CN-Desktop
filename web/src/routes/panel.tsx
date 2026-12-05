@@ -96,7 +96,7 @@ export function PanelRoute() {
   };
 
   return (
-    <main className={s.pageWrap} data-page-texture="pinhole">
+    <main className={s.pageWrap}>
       <div className={s.pageContent}>
         <PanelHero
           activeCount={active.length}

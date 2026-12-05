@@ -1,32 +1,40 @@
-import { useEffect, type MouseEvent } from "react";
-import { useNavigate, useLocation } from "react-router-dom";
-import { Moon, Search, Sun } from "lucide-react";
+import { type MouseEvent } from "react";
+import { useLocation } from "react-router-dom";
+import { useAtom, useAtomValue } from "jotai";
+import { Moon, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Search, Sun } from "lucide-react";
 import { useTheme } from "@hermes/shared-ui";
 import { useCommandPalette } from "@/components/command-palette";
 import { ProfileSelector } from "@/components/sidebar/profile-selector";
 import { CommunityMark } from "@/components/brand/community-mark";
 import { DESKTOP_VERSION, versionLabel } from "@/lib/build-info";
 import { openExternalUrl } from "@/lib/external-links";
-import { useActiveProfileName } from "@/hooks/use-profiles";
-import { TOP_TABS, rememberTopTabPath, topTabDestination } from "./use-active-top-tab";
+import { appSidebarVisibleAtom } from "@/stores/ui";
+import { railItemFor } from "./rail-items";
+import { rightPanelLabelAtom, rightPanelOpenAtom } from "./shell-state";
 import s from "./app-top-bar.module.css";
 
 const DESKTOP_VERSION_PARAM = versionLabel(DESKTOP_VERSION);
 const BRAND_URL = `https://hermesagent.org.cn?source=cn_desktop&version=${encodeURIComponent(DESKTOP_VERSION_PARAM)}`;
+const DARK_THEMES = ["dark", "dark-modern", "dracula", "catppuccin-mocha"];
+
+/** 顶栏：左边品牌标记 + 侧栏开关 + 当前分区标题，右边一组图标按钮。 */
 export function AppTopBar() {
-  const navigate = useNavigate();
   const location = useLocation();
-  const activeProfile = useActiveProfileName();
-  useEffect(() => {
-    rememberTopTabPath(activeProfile, `${location.pathname}${location.search}`);
-  }, [activeProfile, location.pathname, location.search]);
+  const [sidebarVisible, setSidebarVisible] = useAtom(appSidebarVisibleAtom);
+  const [rightPanelOpen, setRightPanelOpen] = useAtom(rightPanelOpenAtom);
+  const rightPanelLabel = useAtomValue(rightPanelLabelAtom);
   const { config: themeConfig, update: updateTheme } = useTheme();
   const { openCommandPalette } = useCommandPalette();
-  const isDarkTheme = ["dark", "dark-modern", "dracula", "catppuccin-mocha"].includes(themeConfig.theme);
-  const nextTheme = isDarkTheme ? "light-modern" : "dark-modern";
-  const ThemeIcon =
-    isDarkTheme ? Sun : Moon;
+
+  const title = railItemFor(location.pathname)?.label ?? "Hermes Agent";
+  const isDarkTheme = DARK_THEMES.includes(themeConfig.theme);
+  const ThemeIcon = isDarkTheme ? Sun : Moon;
   const themeToggleLabel = `切换到${isDarkTheme ? "浅色" : "深色"}模式`;
+  const sidebarToggleLabel = sidebarVisible ? "隐藏左侧边栏" : "显示左侧边栏";
+  const SidebarIcon = sidebarVisible ? PanelLeftClose : PanelLeftOpen;
+  const rightPanelToggleLabel = rightPanelLabel ? `${rightPanelOpen ? "收起" : "展开"}${rightPanelLabel}` : "";
+  const RightPanelIcon = rightPanelOpen ? PanelRightClose : PanelRightOpen;
+
   const openBrandSite = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault();
     void openExternalUrl(BRAND_URL);
@@ -40,63 +48,67 @@ export function AppTopBar() {
         href={BRAND_URL}
         target="_blank"
         rel="noopener noreferrer"
-        title="打开 Hermes Agent 中文社区官网"
+        title="Hermes Agent 中文社区桌面版 · hermesagent.org.cn"
         onClick={openBrandSite}
         data-no-drag
       >
-        <CommunityMark className={s.brandMark} width={32} />
-        <span className={s.brandText}>
-          <span className={s.wordmark}>Hermes Agent</span>
-          <span className={s.brandMeta}>
-            <span className={s.edition}>中文社区桌面版</span>
-            <span className={s.metaDot} aria-hidden="true">·</span>
-            <span className={s.site}>hermesagent.org.cn</span>
-          </span>
-        </span>
+        <CommunityMark className={s.brandMark} width={24} />
       </a>
 
-      <nav className={s.nav} aria-label="主导航">
-        {TOP_TABS.map((tab) => (
-          <a
-            key={tab.id}
-            href={tab.href}
-            className={s.navLink}
-            data-active={tab.matches(location.pathname) ? "true" : undefined}
-            onClick={(e) => {
-              e.preventDefault();
-              navigate(topTabDestination(activeProfile, tab, location.pathname));
-            }}
-          >
-            <span className={s.navNum}>{tab.num}</span>
-            {tab.label}
-          </a>
-        ))}
-      </nav>
-
-      <button
-        type="button"
-        className={s.search}
-        onClick={openCommandPalette}
-        title="搜索命令、对话或文件"
-        data-no-drag
-      >
-        <Search size={12} />
-        <span>搜索命令、对话或文件…</span>
-        <span className={s.searchKbd}>⌘ K</span>
-      </button>
+      <div className={s.lead}>
+        <button
+          type="button"
+          className={s.iconBtn}
+          aria-label={sidebarToggleLabel}
+          aria-controls="app-sidebar"
+          aria-expanded={sidebarVisible}
+          title={sidebarToggleLabel}
+          onClick={() => setSidebarVisible(!sidebarVisible)}
+          data-no-drag
+        >
+          <SidebarIcon size={16} aria-hidden="true" />
+        </button>
+        <span className={s.title}>{title}</span>
+      </div>
 
       <div className={s.actions}>
+        <button
+          type="button"
+          className={s.iconBtn}
+          aria-label="搜索命令、对话或文件"
+          title="搜索命令、对话或文件（⌘K）"
+          aria-keyshortcuts="Meta+K Control+K"
+          onClick={openCommandPalette}
+          data-no-drag
+        >
+          <Search size={16} aria-hidden="true" />
+        </button>
         <ProfileSelector variant="topbar" />
         <button
           type="button"
           className={s.iconBtn}
-          onClick={() => updateTheme({ theme: nextTheme })}
+          onClick={() => updateTheme({ theme: isDarkTheme ? "light-modern" : "dark-modern" })}
           title={themeToggleLabel}
           aria-label={themeToggleLabel}
           data-theme-mode={themeConfig.theme}
+          data-no-drag
         >
-          <ThemeIcon size={16} />
+          <ThemeIcon size={16} aria-hidden="true" />
         </button>
+        {rightPanelLabel ? (
+          <button
+            type="button"
+            className={s.iconBtn}
+            aria-label={rightPanelToggleLabel}
+            aria-controls="app-right-panel"
+            aria-expanded={rightPanelOpen}
+            title={rightPanelToggleLabel}
+            onClick={() => setRightPanelOpen(!rightPanelOpen)}
+            data-no-drag
+          >
+            <RightPanelIcon size={16} aria-hidden="true" />
+          </button>
+        ) : null}
       </div>
     </header>
   );

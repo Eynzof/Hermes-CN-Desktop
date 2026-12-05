@@ -1,27 +1,46 @@
-import type { ReactNode } from "react";
-import { useAtom } from "jotai";
-import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import { IconButton } from "@hermes/shared-ui";
+import { useRef, type CSSProperties, type ReactNode } from "react";
+import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { appSidebarVisibleAtom } from "@/stores/ui";
 import { AppTopBar } from "./app-top-bar";
+import { AppRail } from "./app-rail";
 import { AppSidebar } from "./app-sidebar";
 import { AppStatusBar } from "./app-status-bar";
 import { ConnectionTargetNotice } from "./connection-target-notice";
 import { ModelOnboardingDialog } from "./model-onboarding-dialog";
+import { SidebarResizeHandle } from "./sidebar-resize-handle";
+import { rightPanelHostAtom, rightPanelLabelAtom, rightPanelOpenAtom, sidebarWidthAtom } from "./shell-state";
 import s from "./app-shell.module.css";
 
 interface AppShellProps {
   children: ReactNode;
 }
 
+/**
+ * 壳层四栏：图标栏 56 · 侧栏（可拖动、可收起）· 主区 · 右侧面板（有页面挂上时才出现）。
+ * 顶栏和状态栏横跨全部四栏。
+ */
 export function AppShell({ children }: AppShellProps) {
-  const [sidebarVisible, setSidebarVisible] = useAtom(appSidebarVisibleAtom);
-  const toggleLabel = sidebarVisible ? "隐藏左侧边栏" : "显示左侧边栏";
+  const shellRef = useRef<HTMLDivElement>(null);
+  const sidebarVisible = useAtomValue(appSidebarVisibleAtom);
+  const [sidebarWidth, setSidebarWidth] = useAtom(sidebarWidthAtom);
+  const rightPanelLabel = useAtomValue(rightPanelLabelAtom);
+  const rightPanelOpen = useAtomValue(rightPanelOpenAtom);
+  const setRightPanelHost = useSetAtom(rightPanelHostAtom);
+  const rightPanelShown = rightPanelLabel !== null && rightPanelOpen;
 
   return (
-    <div className={s.shell} data-sidebar-visible={sidebarVisible ? "true" : "false"}>
+    <div
+      ref={shellRef}
+      className={s.shell}
+      data-sidebar-visible={sidebarVisible ? "true" : "false"}
+      data-right-panel={rightPanelShown ? "open" : "closed"}
+      style={{ "--shell-sidebar-w": `${sidebarWidth}px` } as CSSProperties}
+    >
       <div className={s.topbarSlot}>
         <AppTopBar />
+      </div>
+      <div className={s.railSlot}>
+        <AppRail />
       </div>
       <div
         id="app-sidebar"
@@ -31,18 +50,7 @@ export function AppShell({ children }: AppShellProps) {
       >
         <AppSidebar />
         {sidebarVisible ? (
-            <IconButton
-              className={s.sidebarToggle}
-              variant="outline"
-              size="xs"
-              aria-label={toggleLabel}
-              aria-controls="app-sidebar"
-              aria-expanded="true"
-              title={toggleLabel}
-              onClick={() => setSidebarVisible(false)}
-            >
-              <PanelLeftClose size={12} />
-            </IconButton>
+          <SidebarResizeHandle shellRef={shellRef} width={sidebarWidth} onCommit={setSidebarWidth} />
         ) : null}
       </div>
       <div className={s.mainSlot}>
@@ -50,25 +58,16 @@ export function AppShell({ children }: AppShellProps) {
         {children}
         <ModelOnboardingDialog />
       </div>
+      <aside
+        id="app-right-panel"
+        ref={setRightPanelHost}
+        className={s.rightSlot}
+        aria-label={rightPanelLabel ?? undefined}
+        hidden={!rightPanelShown}
+      />
       <div className={s.statusbarSlot}>
         <AppStatusBar />
       </div>
-      <IconButton
-        className={s.sidebarRestoreButton}
-        data-visible={sidebarVisible ? "false" : "true"}
-        variant="outline"
-        size="xs"
-        aria-label="显示左侧边栏"
-        aria-controls="app-sidebar"
-        aria-expanded={sidebarVisible ? "true" : "false"}
-        aria-hidden={sidebarVisible ? true : undefined}
-        disabled={sidebarVisible}
-        tabIndex={sidebarVisible ? -1 : 0}
-        title="显示左侧边栏"
-        onClick={() => setSidebarVisible(true)}
-      >
-        <PanelLeftOpen size={12} />
-      </IconButton>
     </div>
   );
 }

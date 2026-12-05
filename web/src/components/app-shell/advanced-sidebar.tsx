@@ -46,8 +46,8 @@ const SECTIONS: readonly {
   label: string;
   items: readonly AdvancedItem[];
 }[] = [
-  { label: "§051 · 可观测", items: OBSERVABILITY_ITEMS },
-  { label: "§052 · 高级", items: ADVANCED_ITEMS },
+  { label: "可观测", items: OBSERVABILITY_ITEMS },
+  { label: "高级", items: ADVANCED_ITEMS },
 ];
 
 export function AdvancedSidebar() {
@@ -64,7 +64,6 @@ export function AdvancedSidebar() {
           <section key={section.label} className={s.section}>
             <div className={s.label}>
               <span>{section.label}</span>
-              <span className={s.labelNum}>✕✕</span>
             </div>
             {section.items.map((item) => {
               const Icon = item.icon;
@@ -75,13 +74,11 @@ export function AdvancedSidebar() {
                   className={s.item}
                   data-active={isActive(item.path) ? "true" : undefined}
                   onClick={() => navigate(item.path)}
-                  title={item.path}
                 >
                   <span className={s.itemIcon}>
                     <Icon size={16} />
                   </span>
                   <span className={s.itemLabel}>{item.label}</span>
-                  <span className={s.itemPath}>{item.path}</span>
                 </button>
               );
             })}
