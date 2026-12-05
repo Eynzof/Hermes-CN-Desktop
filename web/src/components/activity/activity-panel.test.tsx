@@ -139,6 +139,14 @@ describe("ActivityPanel", () => {
     expect(head.getAttribute("aria-expanded")).toBe("true");
   });
 
+  it("embedded in the shell right slot: a section that fills its host", () => {
+    render(<ActivityPanel events={codingSession} embedded />);
+    expect(screen.queryByRole("complementary")).toBeNull();
+    const region = screen.getByRole("region", { name: "执行历史" });
+    expect(region.getAttribute("data-embedded")).toBe("true");
+    expect(screen.queryByRole("button", { name: "关闭执行历史" })).toBeNull();
+  });
+
   it("empty states", () => {
     const { rerender } = render(<ActivityPanel events={[]} />);
     expect(screen.getByText("这个会话还没有执行记录")).toBeTruthy();
@@ -180,6 +188,9 @@ describe("historyAsText", () => {
 describe("plainPreview", () => {
   it("strips markdown marks from collapsed previews", () => {
     const text = "## 结论\n- **原因**：`colors.ts` 改名了\n> 引用\n| 变更 | 影响 |\n|---|---|\n| a | b |";
-    expect(plainPreview(text)).toBe("结论\n· 原因：colors.ts 改名了\n引用\n| 变更 | 影响 |\n| a | b |");
+    expect(plainPreview(text)).toBe("结论\n· 原因：colors.ts 改名了\n引用\n变更 · 影响\na · b");
+    expect(plainPreview("看 [文档](https://x.y/z) 和 *重点*，2 * 3 不动\n```ts\nconst a = 1;\n```")).toBe(
+      "看 文档 和 重点，2 * 3 不动\nconst a = 1;",
+    );
   });
 });
