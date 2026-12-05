@@ -5,7 +5,7 @@ import { AlertTriangle, ArrowDown, ChevronRight, Info, ListTree, RotateCcw, Volu
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { LoadingIndicator, Popover } from "@hermes/shared-ui";
 import { assistantAvatarEffectiveAtom, assistantDisplayNameAtom, showReasoningAtom } from "@/stores/ui";
-import type { AssistantMessageStats, ChatMessage, ChatToolItem } from "./chat-types";
+import type { ChatMessage, ChatToolItem } from "./chat-types";
 import { AssistantProfileCard } from "./assistant-profile-card";
 import { CliDelegationCard, entryFromChatTool } from "./cli-delegation-card";
 import { cliDelegationsByToolIdAtom } from "@/stores/cli-delegations";
@@ -24,12 +24,7 @@ import { sanitizeTextForSpeech, speakText, voiceErrorMessage } from "@/lib/voice
 import { isSkillInvocationText } from "@/lib/skill-invocation";
 import { presentError } from "@/lib/error-presentation";
 import { TurnSummaryLink } from "./activity-slot";
-import {
-  formatDurationMs,
-  formatElapsedTimer,
-  formatTokPerSec,
-  formatTokens,
-} from "@/lib/format";
+import { formatElapsedTimer } from "@/lib/format";
 import type { SessionUsageResult } from "@hermes/protocol";
 
 
@@ -229,12 +224,6 @@ function ProgressBlock({ turnStartedAt, sessionUsage, progressModel, progressTex
   const elapsedSeconds = Math.floor(elapsed / 1000);
   const showLongHint = elapsedSeconds >= LONG_THINKING_THRESHOLD_S;
 
-  const tokenValue =
-    typeof sessionUsage?.context_used === "number" &&
-    Number.isFinite(sessionUsage.context_used) &&
-    sessionUsage.context_used > 0
-      ? sessionUsage.context_used
-      : undefined;
   const model = progressModel || sessionUsage?.model;
 
   return (
@@ -243,11 +232,9 @@ function ProgressBlock({ turnStartedAt, sessionUsage, progressModel, progressTex
       <span className={s.thinkingLabel}>
         {label}{showLongHint ? "（耗时较长）" : ""}
       </span>
-      {(tokenValue || model) ? (
+      {model ? (
         <span className={s.thinkingMeta}>
-          {tokenValue ? <span>{formatTokens(tokenValue)} tokens</span> : null}
-          {tokenValue && model ? <span className={s.thinkingSep}>·</span> : null}
-          {model ? <span className={s.thinkingModel}>{truncateMiddle(model, 24)}</span> : null}
+          <span className={s.thinkingModel}>{truncateMiddle(model, 24)}</span>
         </span>
       ) : null}
       <span className={s.thinkingTimer}>{formatElapsedTimer(elapsed)}</span>
@@ -768,159 +755,7 @@ function finishReasonRisk(reason: string | undefined): "warn" | "err" | undefine
   return undefined;
 }
 
-function sessionUsageFallbackStats(
-  message: ChatMessage,
-  sessionUsage: SessionUsageResult | null | undefined,
-): AssistantMessageStats | undefined {
-  if (message.role !== "assistant" || message.status === "streaming" || message.status === "error") return undefined;
-  if (!sessionUsage) return undefined;
 
-  const stats: AssistantMessageStats = {};
-  const tokensInput = sessionUsage.input ?? sessionUsage.prompt;
-  const tokensOutput = sessionUsage.output ?? sessionUsage.completion;
-  const tokensTotal = sessionUsage.total ?? (
-    typeof tokensInput === "number" || typeof tokensOutput === "number"
-      ? (tokensInput ?? 0) + (tokensOutput ?? 0)
-      : undefined
-  );
-
-  if (typeof tokensInput === "number") stats.tokensInput = tokensInput;
-  if (typeof tokensOutput === "number") stats.tokensOutput = tokensOutput;
-  if (typeof tokensTotal === "number") stats.tokensTotal = tokensTotal;
-  if (typeof sessionUsage.cache_read === "number") stats.cacheRead = sessionUsage.cache_read;
-  if (typeof sessionUsage.cache_write === "number") stats.cacheWrite = sessionUsage.cache_write;
-  if (typeof sessionUsage.calls === "number") stats.apiCalls = sessionUsage.calls;
-  if (typeof sessionUsage.model === "string" && sessionUsage.model) stats.model = sessionUsage.model;
-
-  const costStatus = typeof sessionUsage.cost_status === "string"
-    ? sessionUsage.cost_status.toLowerCase()
-    : undefined;
-  if (
-    typeof sessionUsage.cost_usd === "number" &&
-    Number.isFinite(sessionUsage.cost_usd) &&
-    costStatus !== "stale_pricing" &&
-    costStatus !== "unknown"
-  ) {
-    stats.costUsd = sessionUsage.cost_usd;
-  }
-
-  return Object.keys(stats).length > 0 ? stats : undefined;
-}
-
-function MessageStatsFooter({ stats }: { stats: AssistantMessageStats }) {
-  const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLSpanElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const handler = (event: MouseEvent) => {
-      if (!wrapRef.current) return;
-      if (wrapRef.current.contains(event.target as Node)) return;
-      setOpen(false);
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [open]);
-
-  const inlineParts: string[] = [];
-  if (stats.ttftMs !== undefined) inlineParts.push(`TTFT ${formatDurationMs(stats.ttftMs)}`);
-  if (stats.durationMs !== undefined) inlineParts.push(formatDurationMs(stats.durationMs));
-  if (stats.tokensTotal !== undefined) inlineParts.push(formatTokens(stats.tokensTotal));
-  if (stats.tokPerSec !== undefined) inlineParts.push(`${formatTokPerSec(stats.tokPerSec)} tok/s`);
-
-  if (inlineParts.length === 0) return null;
-
-  const risk = finishReasonRisk(stats.finishReason);
-  // P2-2：TTFT / 耗时 / tokens / tok/s 默认不铺在每条回复下面，收进「统计」
-  // 弹层；只有回复被截断等需要注意的情况才直接露出来。
-  const inline = risk !== undefined;
-
-  return (
-    <span ref={wrapRef} className={s.messageStats} data-risk={risk}>
-      {inline ? (
-        <span className={s.messageStatsInline}>
-          {inlineParts.map((part, idx) => (
-            <span key={idx}>{part}</span>
-          ))}
-        </span>
-      ) : null}
-      <button
-        type="button"
-        className={s.messageStatsToggle}
-        onClick={() => setOpen((value) => !value)}
-        aria-expanded={open}
-        aria-label="查看详细统计"
-        title="详细统计"
-      >
-        <Info size={12} strokeWidth={2} aria-hidden="true" />
-      </button>
-      {open ? (
-        <div className={s.messageStatsPopover} role="dialog">
-          <dl>
-            {stats.ttftMs !== undefined ? (
-              <>
-                <dt>首字</dt>
-                <dd>{formatDurationMs(stats.ttftMs)}</dd>
-              </>
-            ) : null}
-            {stats.durationMs !== undefined ? (
-              <>
-                <dt>耗时</dt>
-                <dd>{formatDurationMs(stats.durationMs)}</dd>
-              </>
-            ) : null}
-            {stats.tokPerSec !== undefined ? (
-              <>
-                <dt>速度</dt>
-                <dd>{formatTokPerSec(stats.tokPerSec)} tok/s</dd>
-              </>
-            ) : null}
-            {stats.model ? (
-              <>
-                <dt>模型</dt>
-                <dd className={s.messageStatsModel}>{stats.model}</dd>
-              </>
-            ) : null}
-            {stats.tokensInput !== undefined ? (
-              <>
-                <dt>输入</dt>
-                <dd>{formatTokens(stats.tokensInput)}</dd>
-              </>
-            ) : null}
-            {stats.tokensOutput !== undefined ? (
-              <>
-                <dt>输出</dt>
-                <dd>{formatTokens(stats.tokensOutput)}</dd>
-              </>
-            ) : null}
-            {stats.cacheRead !== undefined || stats.cacheWrite !== undefined ? (
-              <>
-                <dt>缓存</dt>
-                <dd>
-                  读 {formatTokens(stats.cacheRead)} / 写 {formatTokens(stats.cacheWrite)}
-                </dd>
-              </>
-            ) : null}
-            {stats.apiCalls !== undefined ? (
-              <>
-                <dt>API</dt>
-                <dd>{stats.apiCalls} 次调用</dd>
-              </>
-            ) : null}
-            {stats.finishReason ? (
-              <>
-                <dt>结束</dt>
-                <dd data-risk={risk}>
-                  {FINISH_REASON_LABEL[stats.finishReason] ?? stats.finishReason}
-                </dd>
-              </>
-            ) : null}
-          </dl>
-        </div>
-      ) : null}
-    </span>
-  );
-}
 
 interface MessageBubbleProps {
   message: ChatMessage;
@@ -972,7 +807,9 @@ function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, sp
   const speechBusy = speechStatus === "preparing" || speechStatus === "speaking";
   const hasBlocks = !isUser && Boolean(message.blocks?.length);
   const hasSkillInvocation = isSkillInvocationText(message.text);
-  const messageStats = message.stats ?? sessionUsageFallbackStats(message, sessionUsage);
+  // §2.3：用量统计放在执行历史的「详情」里，不再挂在每条回复下面；
+  // 只有回复被截断 / 过滤 / 出错这种需要注意的结束原因才在消息下露一句。
+  const finishRisk = finishReasonRisk(message.stats?.finishReason);
 
   if (hasSkillInvocation) {
     return (
@@ -1151,7 +988,13 @@ function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, sp
               <span className={s.messageSpeechError}>{speech.error.message}</span>
             ) : null}
           </span>
-          {messageStats ? <MessageStatsFooter stats={messageStats} /> : null}
+          {finishRisk && message.stats?.finishReason ? (
+            <span className={s.messageStats} data-risk={finishRisk}>
+              <span className={s.messageStatsInline}>
+                <span>{FINISH_REASON_LABEL[message.stats.finishReason] ?? message.stats.finishReason}</span>
+              </span>
+            </span>
+          ) : null}
         </div>
       </div>
     </div>

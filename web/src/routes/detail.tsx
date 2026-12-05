@@ -55,7 +55,8 @@ import {
   estimateRenderedContextTokens,
 } from "@/lib/context-usage";
 import { resolveModelContextWindow } from "@/lib/model-context";
-import { reasoningEffortFromConfig, type ReasoningEffort } from "@/lib/reasoning-effort";
+import { REASONING_EFFORT_LABELS, reasoningEffortFromConfig, type ReasoningEffort } from "@/lib/reasoning-effort";
+import { exportSessionJson } from "@/lib/session-export";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import {
   readSessionTitleOverrides,
@@ -725,6 +726,26 @@ export function DetailRoute() {
   const configReasoningEffort = useMemo(() => reasoningEffortFromConfig(config), [config]);
   const reasoningEffort = reasoningEffortOverride ?? configReasoningEffort;
 
+  // 执行历史头部第二行（#722）：模型 · 提供商 · 推理深度。空的项面板会跳过。
+  const activityAgent = useMemo(
+    () => ({
+      model: contextSelection?.model ?? null,
+      provider: contextSelection?.provider ?? null,
+      reasoning: reasoningEffort ? REASONING_EFFORT_LABELS[reasoningEffort] : null,
+    }),
+    [contextSelection?.model, contextSelection?.provider, reasoningEffort],
+  );
+  const exportConfirm = useOptionalConfirm()?.confirm;
+  const exportActivitySession = useCallback(() => {
+    const id = restSessionId ?? taskId;
+    if (!id) return;
+    void exportSessionJson(id, activeProfile).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : "导出对话失败";
+      if (exportConfirm) void exportConfirm({ title: "导出对话失败", body: message, confirmLabel: "知道了" });
+      else console.warn("[export] 导出对话失败", error);
+    });
+  }, [activeProfile, exportConfirm, restSessionId, taskId]);
+
   const onReasoningEffortSelect = useCallback(async (effort: ReasoningEffort) => {
     setReasoningEffortOverride(effort); // 立即反馈，等 config 重新拉到后一致
     try {
@@ -981,6 +1002,10 @@ export function DetailRoute() {
               focusId={activityFocusId}
               sessionId={activitySessionId}
               onJumpToMessage={jumpToActivityMessage}
+              agent={activityAgent}
+              usage={sessionUsage}
+              onExport={exportActivitySession}
+              onRetry={runtimeIsBusy ? undefined : () => retryLastPrompt()}
             />
           </RightPanel>
         ) : null}
