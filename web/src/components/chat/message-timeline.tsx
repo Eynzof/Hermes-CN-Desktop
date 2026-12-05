@@ -123,6 +123,31 @@ function formatDay(timestamp: number): string {
   });
 }
 
+/** 消息头里的相对时间（§3）：刚刚 / N 分钟前 / 今天 HH:mm / 昨天 HH:mm / M月D日 HH:mm。 */
+export function formatRelativeTime(timestamp: number, now = Date.now()): string {
+  const diff = now - timestamp;
+  if (diff < 60_000) return "刚刚";
+  if (diff < 60 * 60_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  const date = new Date(timestamp);
+  const today = new Date(now);
+  const yesterday = new Date(now);
+  yesterday.setDate(today.getDate() - 1);
+  const clock = formatTime(timestamp);
+  if (date.toDateString() === today.toDateString()) return clock;
+  if (date.toDateString() === yesterday.toDateString()) return `昨天 ${clock}`;
+  return `${date.getMonth() + 1}月${date.getDate()}日 ${clock}`;
+}
+
+function formatFullTime(timestamp: number): string {
+  return new Date(timestamp).toLocaleString("zh-CN", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 function formatTime(timestamp: number): string {
   return new Date(timestamp).toLocaleTimeString("zh-CN", {
     hour: "2-digit",
@@ -1031,7 +1056,14 @@ function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, sp
       <div className={s.messageContent}>
         {!isUser ? (
           <div className={s.assistantName}>
-            <span>{assistantDisplayName}</span>
+            <span className={s.assistantNameText}>{assistantDisplayName}</span>
+            <time
+              className={s.messageTime}
+              dateTime={new Date(message.createdAt).toISOString()}
+              title={formatFullTime(message.createdAt)}
+            >
+              {formatRelativeTime(message.createdAt)}
+            </time>
           </div>
         ) : null}
         <div className={s.bubble} data-role={isUser ? "user" : "assistant"}>
@@ -1077,7 +1109,11 @@ function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, sp
         ) : null}
         <div className={s.messageActions}>
           <span className={s.messageActionsControls}>
-            <span>{formatTime(message.createdAt)}</span>
+            {isUser ? (
+              <time dateTime={new Date(message.createdAt).toISOString()} title={formatFullTime(message.createdAt)}>
+                {formatRelativeTime(message.createdAt)}
+              </time>
+            ) : null}
             {copyable ? (
               <CopyButton text={copyable} showStatusIcon={false}>
                 复制

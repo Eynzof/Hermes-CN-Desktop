@@ -1438,3 +1438,238 @@
 .errorActions button:hover {
   background: var(--h-err-soft);
 }
+
+/* ── 聊天栏 v2（still.fail 拆解 §3）────────────────────────────────────
+   不用气泡：assistant 是「圆形头像 + 名字 · 相对时间」一行头，正文直接落在
+   底色上；用户消息右贴一张低对比圆角卡片。代码、表格、命令放进低对比圆角
+   卡片。全部用设计系统 v2 令牌（#703），圆角随 --corner-scale 缩放。 */
+
+.messages {
+  padding: 24px 32px 32px;
+}
+
+.messageRow {
+  margin: 24px 0;
+  gap: 12px;
+  animation: fadeIn var(--motion-enter, 220ms) var(--motion-ease-out, ease-out);
+}
+
+.avatarCol {
+  flex: 0 0 28px;
+  width: 28px;
+  padding-top: 0;
+}
+
+.avatarButton,
+.rowAvatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+}
+
+.rowAvatar {
+  border: 0;
+}
+
+.messageContent {
+  padding-bottom: 0;
+}
+
+.assistantName {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 28px;
+  margin: 0 0 4px;
+  padding-top: 4px;
+  font-size: var(--type-ui-size, 13px);
+  line-height: var(--type-ui-line, 20px);
+}
+
+.assistantNameText {
+  color: var(--color-accent-text, var(--h-accent));
+  font-weight: var(--type-weight-strong, 600);
+}
+
+.messageTime {
+  color: var(--color-muted, var(--h-text-3));
+  font-size: var(--type-caption-size, 11px);
+  line-height: var(--type-caption-line, 16px);
+  font-variant-numeric: tabular-nums;
+}
+
+.bubble {
+  color: var(--color-text, var(--h-text));
+  font-size: var(--conversation-font-size, var(--type-read-size, 15px));
+  line-height: var(--conversation-line-height, var(--type-read-line, 24px));
+}
+
+.bubble[data-role="user"] {
+  max-width: min(85%, 640px);
+  padding: 12px 16px;
+  border-radius: var(--radius-card, 0);
+  background: var(--color-card, var(--h-bg-soft));
+  color: var(--color-text, var(--h-text));
+}
+
+/* 操作行（复制、朗读、统计）平时隐藏，悬停或键盘聚焦这一条时出现，
+   不再占用消息底部的固定留白。 */
+.messageActions {
+  position: static;
+  min-height: 20px;
+  margin-top: 4px;
+  font-size: var(--type-caption-size, 11px);
+  color: var(--color-muted, var(--h-text-3));
+  opacity: 0;
+  transition: opacity var(--motion-control, 140ms) ease-out;
+}
+
+.messageRow[data-role="user"] .messageActions {
+  justify-content: flex-end;
+}
+
+.messageRow:hover .messageActions,
+.messageRow:focus-within .messageActions {
+  opacity: 1;
+}
+
+.messageActions button {
+  font-size: var(--type-caption-size, 11px);
+  color: var(--color-muted, var(--h-text-3));
+}
+
+.messageActions button:hover {
+  color: var(--color-text, var(--h-text));
+}
+
+/* 标题按字阶：title 16/24。 */
+.messageText h1,
+.messageText h2 {
+  font-size: var(--type-title-size, 16px);
+  line-height: var(--type-title-line, 24px);
+}
+
+.messageText h3,
+.messageText h4 {
+  font-size: var(--type-body-size, 14px);
+  line-height: var(--type-body-line, 22px);
+}
+
+.messageText code {
+  border-radius: var(--radius-xs, 0);
+  background: var(--color-code-ground, var(--h-bg-code));
+  color: var(--color-code-ink, inherit);
+  padding: 0 4px;
+}
+
+/* 代码块、命令、Mermaid：低对比圆角卡片，没有描边。 */
+.messageText :global([data-streamdown="code-block"]),
+.messageText :global([data-streamdown="mermaid-block"]),
+.codeBlock,
+.toolBody pre {
+  margin: 12px 0;
+  border: 0;
+  border-radius: var(--radius-card, 0);
+  background: var(--color-card, var(--h-bg-code));
+}
+
+.messageText :global([data-streamdown="code-block-header"]),
+.messageText :global([data-streamdown="mermaid-block"] > div:first-child) {
+  border-bottom: 0;
+  padding: 12px 24px 0;
+  color: var(--color-muted, var(--h-text-3));
+}
+
+.messageText :global([data-streamdown="code-block-body"]) {
+  padding: 16px 24px;
+}
+
+.messageText :global([data-streamdown="code-block-body"] pre) {
+  font-size: var(--type-meta-size, 12px);
+  line-height: var(--type-meta-line, 18px);
+}
+
+.messageText :global([data-streamdown="mermaid-block"] > div:last-child) {
+  background: transparent;
+  padding: 16px 24px;
+}
+
+/* 表格：没有外框，表头淡色，行之间一条细线。 */
+.messageText table {
+  font-size: var(--type-ui-size, 13px);
+  line-height: var(--type-ui-line, 20px);
+}
+
+.messageText th,
+.messageText td {
+  border: 0;
+  border-bottom: 1px solid var(--color-line, var(--h-line-soft));
+  padding: 8px 24px 8px 0;
+}
+
+.messageText th {
+  background: transparent;
+  color: var(--color-muted, var(--h-text-3));
+  font-weight: var(--type-weight-regular, 400);
+  text-align: left;
+}
+
+.messageText tr:last-child td {
+  border-bottom: 0;
+}
+
+.messageText blockquote {
+  border-left: 2px solid var(--color-line-strong, var(--h-line));
+  color: var(--color-text-2, var(--h-text-2));
+}
+
+.messageText a {
+  color: var(--color-accent-text, var(--h-accent));
+}
+
+/* 系统提示、错误卡、日期分隔。 */
+.systemNotice {
+  border: 0;
+  border-radius: var(--radius-card, 0);
+  background: var(--color-card, var(--h-bg-pane));
+  padding: 16px 20px;
+}
+
+.systemNotice[data-error="true"] {
+  background: var(--color-red-bg, var(--h-err-soft));
+}
+
+.dateSeparator {
+  margin: 24px 0 8px;
+  color: var(--color-faint, var(--h-text-3));
+  font-size: var(--type-caption-size, 11px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .messageRow {
+    animation: none;
+  }
+
+  .messageActions {
+    transition: none;
+  }
+}
+
+/* 「回到底部」：浮在右下角的圆形按钮（§3），不压在正文中间。 */
+.jumpToLatest {
+  left: auto;
+  right: 24px;
+  bottom: 16px;
+  transform: none;
+  height: 36px;
+  padding: 0 16px;
+  border: 1px solid var(--color-line, var(--h-line-soft));
+  border-radius: var(--radius-pill, 0);
+  background: var(--color-raised, var(--h-bg-pane));
+  color: var(--color-text, var(--h-text));
+  font-size: var(--type-ui-size, 13px);
+}
+
+.jumpToLatest:hover {
+  background: var(--color-card2, var(--h-bg-soft));
+}

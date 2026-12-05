@@ -75,3 +75,14 @@ describe("turnActivitySummaries", () => {
     expect(turnActivitySummaries([user, { ...assistant, status: "streaming" }]).size).toBe(0);
   });
 });
+
+describe("tool descriptions (P1-1)", () => {
+  it("passes Core's tool.start description through to the event", () => {
+    const withDescription = msg({
+      id: "a9",
+      role: "assistant",
+      parts: [{ type: "tool", toolCallId: "c9", name: "terminal", state: "running", input: {}, description: "运行 pnpm test" } as never],
+    });
+    expect(toActivityEvents([withDescription])[0]).toMatchObject({ kind: "tool", description: "运行 pnpm test" });
+  });
+});
