@@ -5,7 +5,8 @@
 
    新代码请直接用这一层：
      圆角  var(--radius-field | card | dialog | menu | option | nav | xs | sm | pill)
-     字阶  var(--type-<caption|meta|ui|body|title|heading|display>-size / -line)
+     字阶  var(--type-<caption|meta|ui|body|read|title|heading|display>-size / -line)
+           read 15/24 只给聊天消息和执行历史里的长文，其余正文一律 body 14/22
      颜色  var(--color-<role>)，角色见下方 :root
      动效  var(--motion-*)，配套 keyframes 在 web/src/styles/motion.css
 
@@ -34,7 +35,7 @@
   --radius-pill: calc(1000px * var(--corner-scale)); /* 胶囊、开关轨道 */
 }
 
-/* ── 字阶：7 个角色，每个一对字号/行高 ─────────────────────────────────── */
+/* ── 字阶：8 个角色，每个一对字号/行高 ─────────────────────────────────── */
 :root {
   --type-caption-size: 11px; /* 时间、标签、角标 */
   --type-caption-line: 16px;
@@ -42,8 +43,10 @@
   --type-meta-line: 18px;
   --type-ui-size: 13px; /* 列表、菜单、按钮、设置项 */
   --type-ui-line: 20px;
-  --type-body-size: 14px; /* 正文、输入框 */
+  --type-body-size: 14px; /* 界面里的正文、输入框 */
   --type-body-line: 22px;
+  --type-read-size: 15px; /* 长文阅读：聊天消息正文、执行历史里展开的长文本 */
+  --type-read-line: 24px;
   --type-title-size: 16px; /* 分区标题、对话框标题 */
   --type-title-line: 24px;
   --type-heading-size: 22px; /* 页面标题 */
