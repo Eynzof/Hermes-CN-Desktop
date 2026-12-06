@@ -12,7 +12,9 @@ for (const action of ["answer", "follow-up"] as const) {
     if (action === "follow-up") {
       await composer.fill("继续处理下一项");
       await page.getByRole("button", { name: "发送消息" }).click();
-      await expect(replies.last()).toContainText("PONG: 收到「继续处理下一项」");
+      // 排队后作为新一轮发送时会带上工作区前缀（[Hermes UI Workspace] …），
+      // fake model 原样回显，所以只核对回显里有这条追问。
+      await expect(replies.last()).toContainText(/PONG: 收到「[\s\S]*继续处理下一项」/);
     } else {
       await card.getByRole("checkbox", { name: /Mac/ }).check();
       await card.getByRole("checkbox", { name: /Windows/ }).check();
