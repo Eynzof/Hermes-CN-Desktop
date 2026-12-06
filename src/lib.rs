@@ -24,3 +24,4 @@ pub mod update_operation;
 pub mod update_stage;
 pub mod util;
 pub mod version_compatibility;
+pub mod win_console;

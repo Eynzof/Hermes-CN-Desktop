@@ -6,6 +6,7 @@
 
 pub(crate) mod smoke_output;
 
+use crate::win_console::HideConsoleWindow;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -1569,6 +1570,7 @@ fn runtime_source_info(record: &RuntimeInstallRecord) -> Option<RuntimeSourceInf
 
 fn git_capture(repo: &Path, args: &[&str]) -> Option<String> {
     let output = StdCommand::new("git")
+        .hide_console_window()
         .arg("-C")
         .arg(repo)
         .args(args)
@@ -1943,6 +1945,7 @@ async fn smoke_check_runtime(executable_path: &Path) -> Result<(), String> {
     let mut attempt = 0;
     let child = loop {
         match Command::new(executable_path)
+            .hide_console_window()
             .current_dir(workdir)
             .args(["dashboard", "--help"])
             .env("HERMES_DISABLE_LAZY_INSTALLS", "1")
