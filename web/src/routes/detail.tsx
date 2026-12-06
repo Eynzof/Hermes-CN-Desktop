@@ -474,10 +474,7 @@ export function DetailRoute() {
       const { deliveryMode, ...queued } = payload;
       const entry = enqueueQueuedPrompt(taskId, queued, Date.now());
       // Enter 默认立即送达（steer）；送不到就留在队列里，回复结束后自动发送。
-      // 有待回答的补充信息卡片时不 steer：下面会跳过卡片、结束这一回合，
-      // steer 进这个正在收尾的回合会让这条消息得不到回复；留在队列里，
-      // 回合结束后作为新的一轮发送。
-      if (entry && deliveryMode === "steer" && !pendingClarification) steerQueuedEntryRef.current(entry);
+      if (entry && deliveryMode === "steer") steerQueuedEntryRef.current(entry);
     }
     if (pendingClarification) {
       const skip = getGatewayClient().request("clarify.respond", {
