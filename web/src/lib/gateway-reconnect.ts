@@ -21,6 +21,16 @@ export interface ReconnectResumeResult {
   session_id: string;
   resumed?: string;
   pending_clarify?: unknown;
+  running?: unknown;
+  turn_started_at?: unknown;
+}
+
+/**
+ * session.resume 报告回合仍在进行时，返回 Core 记录的回合开始时间（秒），
+ * 否则 undefined。刷新 / 重连后靠它把运行时标回「进行中」。
+ */
+export function runningTurnStartedAt(result: Pick<ReconnectResumeResult, "session_id" | "running" | "turn_started_at">): number | undefined {
+  return result.running === true && typeof result.turn_started_at === "number" ? result.turn_started_at : undefined;
 }
 
 export interface ReattachAfterReconnectDeps {
@@ -30,8 +40,17 @@ export interface ReattachAfterReconnectDeps {
   resolvePersistentId: (sessionId: string) => string;
   /** Issue `session.resume` for the given persistent id. */
   resume: (persistentId: string) => Promise<ReconnectResumeResult>;
-  /** Called on success with the (possibly new) gateway id + the persistent id. */
-  onResumed: (gatewaySessionId: string, persistentId: string, pendingClarify: unknown) => void;
+  /**
+   * Called on success with the (possibly new) gateway id + the persistent id.
+   * `turnStartedAt` is set (Core seconds) when the resumed session still has a
+   * turn in flight.
+   */
+  onResumed: (
+    gatewaySessionId: string,
+    persistentId: string,
+    pendingClarify: unknown,
+    turnStartedAt: number | undefined,
+  ) => void;
   /** Called when resume rejects or yields no session (session gone) so the caller can surface an error. */
   onResumeFailed: (error: unknown) => void;
 }
@@ -57,7 +76,7 @@ export async function reattachAfterReconnect(deps: ReattachAfterReconnectDeps): 
       deps.onResumeFailed(new Error("session.resume returned no session_id"));
       return;
     }
-    deps.onResumed(result.session_id, result.resumed ?? persistentId, result.pending_clarify);
+    deps.onResumed(result.session_id, result.resumed ?? persistentId, result.pending_clarify, runningTurnStartedAt(result));
   } catch (error) {
     if (deps.getActiveSessionId() !== activeSessionId) return;
     deps.onResumeFailed(error);

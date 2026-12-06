@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { GatewayEvent } from "@hermes/protocol";
 import { createEmptyChatRuntime, reduceGatewayEvent } from "./chat";
+import { isRuntimeRunning } from "@/lib/session-activity";
 
 const ev = (type: string, payload: Record<string, unknown> = {}) =>
   ({ type, session_id: "s1", payload }) as GatewayEvent;
@@ -25,6 +26,21 @@ describe("P0-9 turn timing across reconnect / resume", () => {
     runtime = reduceGatewayEvent(runtime, ev("message.delta", { text: "好" }), 1_800);
     runtime = reduceGatewayEvent(runtime, ev("message.complete", { text: "好", status: "complete" }), 2_000);
     expect(runtime.messages.find((m) => m.role === "assistant")?.metadata?.timing?.ttftMs).toBe(800);
+  });
+
+  it("marks a turn joined midway as running so its completion is a busy→idle settle", () => {
+    let runtime = reduceGatewayEvent(createEmptyChatRuntime(0), ev("session.info", { running: true, turn_started_at: 100 }), 130_000);
+    expect(isRuntimeRunning(runtime)).toBe(true);
+    runtime = reduceGatewayEvent(runtime, ev("message.complete", { text: "完成", status: "complete" }), 131_000);
+    expect(isRuntimeRunning(runtime)).toBe(false);
+    expect(runtime.normalCompletionCount).toBe(1);
+  });
+
+  it("does not reopen a settled turn from a stale running session.info", () => {
+    let runtime = reduceGatewayEvent(createEmptyChatRuntime(0), ev("message.start"), 100_000);
+    runtime = reduceGatewayEvent(runtime, ev("message.complete", { text: "好", status: "complete" }), 102_000);
+    runtime = reduceGatewayEvent(runtime, ev("session.info", { running: true, turn_started_at: 100 }), 103_000);
+    expect(isRuntimeRunning(runtime)).toBe(false);
   });
 
   it("ignores session.info for an idle session", () => {
