@@ -1,14 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Button, Field, LoadingState, Textarea } from "@hermes/shared-ui";
 import { Sparkles } from "lucide-react";
 import type { ProfileSummary } from "@hermes/protocol";
 import {
   useDescribeProfileAuto,
-  useProfileSoul,
   useSetProfileModel,
   useUpdateProfileDescription,
-  useUpdateProfileSoul,
 } from "@/hooks/use-profiles";
+import { SoulWorkbench } from "@/components/persona/soul-workbench";
+import { useSoulEditor } from "@/hooks/use-soul-editor";
 import { ProfileDialogShell } from "./profile-dialog-shell";
 import {
   modelChoiceKey,
@@ -56,7 +56,7 @@ export function ProfileModelDialog({
   return (
     <ProfileDialogShell
       open
-      title="改模型"
+      title="修改模型"
       titleSub={p.name}
       busy={setModel.isPending}
       onClose={onClose}
@@ -79,10 +79,10 @@ export function ProfileModelDialog({
     >
       {noChoices ? (
         <p className={s.modelEmpty}>
-          还没有已授权的服务商 —— 先在 <code>/models</code> 配置一个 API Key 再来选模型。
+          还没有可用的服务商，请先到“模型”页配置 API Key，再回来选择模型。
         </p>
       ) : (
-        <Field label="模型" hint="选择服务商和模型，应用到这个档案。">
+        <Field label="模型" hint="为这个档案选择服务商和模型。">
           <ProfileModelSelect
             value={sel}
             onChange={setSel}
@@ -122,7 +122,7 @@ export function ProfileDescriptionDialog({
       {
         onSuccess: (r) => {
           if (r.ok && r.description) setText(r.description);
-          else setGenReason(r.reason || "自动生成失败");
+          else setGenReason(r.reason || "没能自动生成");
         },
       },
     );
@@ -131,7 +131,7 @@ export function ProfileDescriptionDialog({
   return (
     <ProfileDialogShell
       open
-      title="改描述"
+      title="修改描述"
       titleSub={p.name}
       busy={busy}
       onClose={onClose}
@@ -160,7 +160,7 @@ export function ProfileDescriptionDialog({
     >
       <Field
         label="描述"
-        hint="一两句话说明这个档案的角色（用于看板分派和选择档案）。手动填写后，不会再被自动生成覆盖。"
+        hint="用一两句话说明这个档案是做什么的，看板分派任务和挑选档案时会参考。手动填写后不会再被自动生成覆盖。"
       >
         <Textarea
           className={s.descArea}
@@ -171,7 +171,7 @@ export function ProfileDescriptionDialog({
           autoFocus
         />
       </Field>
-      {genReason && <div className={s.descGenReason}>自动生成未成功：{genReason}</div>}
+      {genReason && <div className={s.descGenReason}>没能自动生成：{genReason}</div>}
       {update.isError && <div className={s.formError}>{errText(update.error)}</div>}
       {describe.isError && <div className={s.formError}>{errText(describe.error)}</div>}
     </ProfileDialogShell>
@@ -179,6 +179,8 @@ export function ProfileDescriptionDialog({
 }
 
 // ── 编辑 SOUL.md ─────────────────────────────────────────────
+// 与「配置 → 人格」共用同一个编辑器：草稿、版本历史、预设、外部修改检测都一致。
+// 关闭弹窗不会丢改动——未保存的内容会存成该档案的草稿，下次打开时提示恢复。
 export function ProfileSoulDialog({
   profile: p,
   onClose,
@@ -186,77 +188,37 @@ export function ProfileSoulDialog({
   profile: ProfileSummary;
   onClose: () => void;
 }) {
-  const soul = useProfileSoul(p.name);
-  const update = useUpdateProfileSoul();
-  const [content, setContent] = useState<string | null>(null);
-  const lastServerContent = useRef<string | null>(null);
-
-  // React Query 可能先给出缓存值，再交付 refetch 的最新值。只要编辑器仍然
-  // 保持上一份服务器内容，就安全地跟进新响应；已有本地草稿时则绝不覆盖。
-  useEffect(() => {
-    if (!soul.data) return;
-
-    const previousServerContent = lastServerContent.current;
-    setContent((current) =>
-      current === null || current === previousServerContent ? soul.data.content : current,
-    );
-    lastServerContent.current = soul.data.content;
-  }, [soul.data]);
-
-  const save = () => {
-    if (content === null) return;
-    update.mutate({ name: p.name, content }, { onSuccess: onClose });
-  };
-
-  const loading = soul.isLoading && content === null;
+  const editor = useSoulEditor(p.name, { saveSource: "profile-dialog" });
+  const loadError = editor.soulQuery.error;
 
   return (
     <ProfileDialogShell
       open
+      size="wide"
       title="编辑 SOUL.md"
       titleSub={p.name}
-      busy={update.isPending}
+      busy={editor.busy !== null}
       onClose={onClose}
+      describedById="profile-soul-hint"
       footer={
         <>
-          <Button variant="outline" onClick={onClose} disabled={update.isPending}>
-            取消
-          </Button>
-          <Button
-            variant="solid"
-            tone="accent"
-            onClick={save}
-            loading={update.isPending}
-            disabled={loading || content === null}
-          >
-            保存
+          <p id="profile-soul-hint" className={s.dialogHint}>
+            档案的首要身份 / 系统提示。没保存就关闭的话，改动会留作草稿。
+          </p>
+          <Button variant="outline" onClick={onClose} disabled={editor.busy !== null}>
+            关闭
           </Button>
         </>
       }
+      footerSpread
     >
-      {loading ? (
-        <LoadingState variant="block" label="正在加载人格…" />
+      {loadError ? (
+        <div className={s.formError}>无法读取 SOUL.md：{errText(loadError)}</div>
+      ) : editor.ready ? (
+        <SoulWorkbench editor={editor} layout="dialog" />
       ) : (
-        <Field
-          label="SOUL.md"
-          hint={
-            soul.data && !soul.data.exists
-              ? "该档案尚未创建 SOUL.md，保存后将新建。"
-              : "档案的首要身份 / 系统提示。"
-          }
-        >
-          <Textarea
-            className={s.soulArea}
-            value={content ?? ""}
-            onChange={(e) => setContent(e.target.value)}
-            disabled={update.isPending}
-            spellCheck={false}
-            autoFocus
-          />
-        </Field>
+        <LoadingState variant="block" label="正在加载人格…" />
       )}
-      {soul.isError && <div className={s.formError}>无法读取 SOUL.md：{errText(soul.error)}</div>}
-      {update.isError && <div className={s.formError}>{errText(update.error)}</div>}
     </ProfileDialogShell>
   );
 }

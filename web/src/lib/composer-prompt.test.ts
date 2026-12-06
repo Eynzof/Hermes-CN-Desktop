@@ -20,6 +20,22 @@ class FakeFileReader {
 describe("composer prompt preparation", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it.each([true, false])("重发时检查旧文件引用，存在时复用，失效时从原文件重传 (%s)", async (exists) => {
+    vi.stubGlobal("FileReader", FakeFileReader);
+    const file = new File(["keep these bytes"], "original.txt", { type: "text/plain" });
+    const staged = { attached: true, path: "/profile/attachments/original.txt", ref_text: "@file:original.txt" };
+    const attachFile = vi.fn().mockResolvedValue({ ...staged, ref_text: "@file:restaged.txt" });
+    const detectDroppedPath = vi.fn().mockResolvedValue({ matched: exists, is_image: false });
+    const result = await prepareComposerPrompt("s1", {
+      text: "原消息", attachments: [{ id: "f", source: "browser", kind: "file", name: file.name, file, status: "ready" }],
+    }, { uploadFile: vi.fn(), attachImage: vi.fn(), attachFile, detectDroppedPath },
+    { stagedFiles: new Map([["f", staged]]) });
+    expect(detectDroppedPath).toHaveBeenCalledWith("s1", staged.path);
+    expect(attachFile).toHaveBeenCalledTimes(exists ? 0 : 1);
+    if (!exists) expect(attachFile.mock.calls[0][2]).toContain(Buffer.from("keep these bytes").toString("base64"));
+    expect(result.promptText).toBe((exists ? "@file:original.txt" : "@file:restaged.txt") + "\n\n原消息");
+  });
+
   it("attaches an in-browser image File via image.attach_bytes, never REST upload", async () => {
     vi.stubGlobal("FileReader", FakeFileReader);
     const bytes = new Uint8Array([1, 2, 3, 4]);
@@ -342,6 +358,28 @@ describe("composer prompt preparation", () => {
     expect(stripHermesUiWorkspaceContext(storedPrompt)).toBe("总结这个 PDF\n\n附件：report.pdf");
   });
 
+  it("renders workspace-staged files with the same label as their original draft", () => {
+    expect(stripHermesUiWorkspaceContext("@file:.hermes/attachments/report.txt\n\n请读 @file:src/main.ts"))
+      .toBe("请读 @file:src/main.ts\n\n附件：report.txt");
+  });
+
+  it("matches a staged attachment when the workspace contains the runtime home", () => {
+    const prompt = [
+      "@file:runtime/hermes-home/attachments/report.txt",
+      "",
+      "请检查附件",
+      "@file:docs/attachments/handout.txt",
+      "",
+      "--- Attached Context ---",
+      "",
+      "📄 @file:runtime/hermes-home/attachments/report.txt (6 tokens)",
+      "📄 @file:docs/attachments/handout.txt (4 tokens)",
+    ].join("\n");
+    expect(stripHermesUiWorkspaceContext(prompt)).toBe(
+      "请检查附件\n@file:docs/attachments/handout.txt\n\n附件：report.txt",
+    );
+  });
+
   it("recognizes Core profile-home attachments without hiding inline workspace refs", () => {
     const stagedRef = "@file:/opt/hermes/profiles/default/attachments/report.pdf";
     const storedPrompt = [
@@ -455,5 +493,22 @@ describe("composer prompt preparation", () => {
   it("preserves normal text without image metadata", () => {
     const input = "Just a normal message.";
     expect(stripHermesUiWorkspaceContext(input)).toBe("Just a normal message.");
+  });
+});
+
+describe("workspace block announcement", () => {
+  const helpers = { attachImage: vi.fn(), detectDroppedPath: vi.fn() };
+  const payload = { text: "看看 README", attachments: [], workspacePath: "C:\\work\\v1" };
+
+  it("prefixes the workspace block when the session has not been told yet", async () => {
+    const result = await prepareComposerPrompt("s1", payload, helpers);
+    expect(result.promptText.startsWith("[Hermes UI Workspace]\nworkspace=C:\\work\\v1\n")).toBe(true);
+    expect(result.promptText.endsWith("看看 README")).toBe(true);
+    expect(stripHermesUiWorkspaceContext(result.promptText)).toBe("看看 README");
+  });
+
+  it("sends only the user text once the workspace was announced", async () => {
+    const result = await prepareComposerPrompt("s1", payload, helpers, { announceWorkspace: false });
+    expect(result.promptText).toBe("看看 README");
   });
 });

@@ -1,6 +1,6 @@
 {
   "name": "hermes-agent-cn-desktop",
-  "version": "0.8.0-rc8",
+  "version": "0.9.7",
   "private": true,
   "author": "Hermes Agent CN Contributors",
   "homepage": "https://hermesagent.org.cn",
@@ -23,7 +23,10 @@
     "tauri:build": "pnpm run license:sync && pnpm run version:sync && pnpm exec tauri build",
     "tauri:build:debug": "pnpm run license:sync && pnpm run version:sync && pnpm exec tauri build --debug",
     "tauri:run": "pnpm run version:sync && cargo run",
-    "typecheck": "pnpm run license:check && pnpm run version:check && pnpm run grid:check && pnpm -r run typecheck",
+    "compatibility:check": "node scripts/check-desktop-core-compatibility.mjs",
+    "hot-update:control": "node scripts/hot-update-control.mjs",
+    "hot-update:control:test": "node --test scripts/hot-update-control.test.mjs scripts/collect-release-artifacts.test.mjs scripts/prepare-single-platform-release.test.mjs",
+    "typecheck": "pnpm run license:check && pnpm run version:check && pnpm run compatibility:check && pnpm run grid:check && pnpm -r run typecheck",
     "test:unit": "pnpm -r --workspace-concurrency=1 test:unit",
     "test:e2e": "pnpm --filter @hermes/e2e test",
     "test:e2e:smoke": "pnpm --filter @hermes/e2e smoke",
@@ -37,19 +40,26 @@
     "bundle:stage-macos": "pnpm run runtime:stage-bundled-macos-arm64 && pnpm run dashboard:stage-web-dist && pnpm run skills:stage-bundled && pnpm run plugins:stage-bundled",
     "bundle:stage-linux": "pnpm run runtime:stage-bundled-linux && pnpm run dashboard:stage-web-dist && pnpm run skills:stage-bundled && pnpm run plugins:stage-bundled",
     "tauri:build:bundled-windows": "pnpm run license:sync && pnpm run version:sync && pnpm run bundle:stage-windows && pnpm exec tauri build --bundles nsis",
-    "tauri:build:bundled-macos": "pnpm run license:sync && pnpm run version:sync && pnpm run bundle:stage-macos-arm64 && pnpm exec tauri build --bundles dmg --target aarch64-apple-darwin",
+    "tauri:build:bundled-macos": "pnpm run license:sync && pnpm run version:sync && pnpm run bundle:stage-macos-arm64 && pnpm exec tauri build --bundles app,dmg --target aarch64-apple-darwin",
     "tauri:build:bundled-linux": "pnpm run license:sync && pnpm run version:sync && pnpm run bundle:stage-linux && pnpm exec tauri build --bundles deb,appimage --target x86_64-unknown-linux-gnu",
     "runtime:stage-bundled-macos-arm64": "node scripts/stage-bundled-runtime.mjs --platform darwin --arch arm64",
     "runtime:stage-bundled-macos-intel": "node scripts/stage-bundled-runtime.mjs --platform darwin --arch x64",
     "bundle:stage-macos-arm64": "pnpm run runtime:stage-bundled-macos-arm64 && pnpm run dashboard:stage-web-dist && pnpm run skills:stage-bundled && pnpm run plugins:stage-bundled",
     "bundle:stage-macos-intel": "pnpm run runtime:stage-bundled-macos-intel && pnpm run dashboard:stage-web-dist && pnpm run skills:stage-bundled && pnpm run plugins:stage-bundled",
-    "tauri:build:bundled-macos-arm64": "pnpm run license:sync && pnpm run version:sync && pnpm run bundle:stage-macos-arm64 && pnpm exec tauri build --bundles dmg --target aarch64-apple-darwin",
-    "tauri:build:bundled-macos-intel": "pnpm run license:sync && pnpm run version:sync && pnpm run bundle:stage-macos-intel && pnpm exec tauri build --bundles dmg --target x86_64-apple-darwin",
+    "tauri:build:bundled-macos-arm64": "pnpm run license:sync && pnpm run version:sync && pnpm run bundle:stage-macos-arm64 && pnpm exec tauri build --bundles app,dmg --target aarch64-apple-darwin",
+    "tauri:build:bundled-macos-intel": "pnpm run license:sync && pnpm run version:sync && pnpm run bundle:stage-macos-intel && pnpm exec tauri build --bundles app,dmg --target x86_64-apple-darwin",
     "portable:package-windows": "node scripts/package-portable-windows.mjs --target x86_64-pc-windows-msvc",
     "portable:package-macos-arm64": "node scripts/package-portable-macos.mjs --target aarch64-apple-darwin",
     "portable:package-macos-intel": "node scripts/package-portable-macos.mjs --target x86_64-apple-darwin"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.5.0"
+    "@tauri-apps/cli": "^2.5.0",
+    "wrangler": "^4.125.0"
+  },
+  "pnpm": {
+    "patchedDependencies": {
+      "mdast-util-gfm-autolink-literal@2.0.1": "patches/mdast-util-gfm-autolink-literal@2.0.1.patch",
+      "remend@1.3.0": "patches/remend@1.3.0.patch"
+    }
   }
 }

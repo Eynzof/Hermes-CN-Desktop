@@ -27,24 +27,19 @@ export function PanelHero({ activeCount, completedToday, needsAttention }: Panel
 
   return (
     <div className={s.hero}>
-      <div className={s.num}>
-        <span className={s.numTop}>NO. 001</span>
-        <span>工作台</span>
-      </div>
-      <div className={s.body}>
-        <h1 className={s.title}>
-          {lead}
-          <br />
-          <em>{body}</em>
-        </h1>
-        <div className={s.greet}>
-          <span className={s.day}>{formatHeroTimestamp(now)}</span>
-          <span>
-            {activeCount} 个任务进行中，{completedToday} 个今日完成
-            {needsAttention > 0 && <>，<span className={s.attn}>{needsAttention} 个需要关注</span></>}
-            。
-          </span>
-        </div>
+      <div className={s.pageLabel}>工作台</div>
+      <h1 className={s.title}>
+        {lead}
+        <br />
+        <em>{body}</em>
+      </h1>
+      <div className={s.greet}>
+        <span className={s.day}>{formatHeroTimestamp(now)}</span>
+        <span>
+          {activeCount} 个对话进行中，今天完成了 {completedToday} 个
+          {needsAttention > 0 && <>，<span className={s.attn}>{needsAttention} 个需要你处理</span></>}
+          。
+        </span>
       </div>
     </div>
   );

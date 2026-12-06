@@ -1,3 +1,4 @@
+import { toolResultError } from "@/lib/tool-result";
 import type {
   GatewayEvent,
   HermesMessageMetadata,
@@ -309,6 +310,9 @@ function legacyMetadata(msg: SessionMessage): HermesMessageMetadata | undefined 
   const metadata: HermesMessageMetadata = {
     persistedId: msg.id,
   };
+  if (typeof msg.turn_id === "string" && msg.turn_id) metadata.gatewayTurnId = msg.turn_id;
+  const messageId = (msg as { message_id?: unknown }).message_id;
+  if (typeof messageId === "string" && messageId) metadata.messageId = messageId;
   if (typeof msg.finish_reason === "string" && msg.finish_reason) {
     metadata.finishReason = msg.finish_reason;
   }
@@ -347,6 +351,7 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
   }
 
   if (msg.role === "tool") {
+    const errorText = toolResultError(parseJsonContent(msg.content));
     return {
       id: `stored-tool-${msg.id}`,
       sessionId: msg.session_id,
@@ -358,7 +363,8 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
           type: "tool",
           toolCallId: msg.tool_call_id ?? `stored-tool-${msg.id}`,
           name: msg.tool_name ?? "tool",
-          state: msg.finish_reason === "error" ? "error" : "done",
+          state: errorText || msg.finish_reason === "error" ? "error" : "done",
+          errorText,
           output: normalizeContent(msg.content),
           startedAt: createdAt,
           completedAt: createdAt,
@@ -370,20 +376,21 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
 
   const content = textAndImagesFromStructuredContent(msg.content);
   const text = normalizeContent(content.text);
-  const processNotificationText = msg.role === "user"
-    ? normalizeProcessNotificationText(text ?? "")
-    : null;
+  const delegationNotice = msg.role === "user" && msg.display_kind === "async_delegation_complete";
+  const notificationText = delegationNotice ? text : msg.role === "user" ? normalizeProcessNotificationText(text ?? "") : null;
   const reasoning = normalizeContent(
     normalizeReasoningText(msg.reasoning_content ?? msg.reasoning ?? undefined),
   );
   const tools = parseToolCalls(msg.tool_calls, createdAt);
+  // 一行 assistant 的真实顺序：先推理，再正文，最后才发起工具调用。
+  // 旧实现把推理排在正文之后，重载后每一步都变成「正文 → 推理 → 工具」。
   const parts: HermesMessagePart[] = [];
+  if (reasoning) parts.push({ type: "reasoning", text: reasoning });
   if (text) parts.push({ type: "text", text });
   parts.push(...dedupeImageParts([
     ...content.images,
     ...imagePartsFromMessageImages(msg.images),
   ]));
-  if (reasoning) parts.push({ type: "reasoning", text: reasoning });
   tools.forEach((tool) => parts.push(tool));
 
   if (!parts.length) return null;
@@ -393,10 +400,10 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
   return {
     id: `stored-${msg.id}`,
     sessionId: msg.session_id,
-    role: processNotificationText ? "system" : msg.role as "user" | "assistant" | "system",
+    role: notificationText ? "system" : msg.role as "user" | "assistant" | "system",
     createdAt,
     status: msg.finish_reason === "error" ? "error" : "complete",
-    parts: processNotificationText ? [{ type: "notice", level: "system", text: processNotificationText }] : parts,
+    parts: notificationText ? [{ type: "notice", level: "system", text: notificationText }] : parts,
     metadata: legacyMetadata(msg),
   };
 }
@@ -431,7 +438,32 @@ function mergeAssistantMessages(current: HermesUIMessage, incoming: HermesUIMess
   };
 }
 
-function mergeToolResult(messages: HermesUIMessage[], msg: SessionMessage): boolean {
+// Core 的 /steer（Desktop「立即发送」在工具执行中送达时）把用户消息追加在
+// 这批工具最后一个结果的末尾："\n\nUser injection prompt: <text>"（见 Core
+// agent/conversation_loop.py）。落库后它只存在于 tool 行里——重载历史时拆出
+// 来，工具输出还原成原样，用户那句话还原成 steer part，排在该工具之后。
+const STEER_INJECTION_MARKER = "\n\nUser injection prompt: ";
+
+export function splitSteerInjections(content: string | null | undefined): {
+  content: string | null | undefined;
+  steers: string[];
+} {
+  if (typeof content !== "string") return { content, steers: [] };
+  const index = content.indexOf(STEER_INJECTION_MARKER);
+  if (index === -1) return { content, steers: [] };
+  const steers = content
+    .slice(index)
+    .split(STEER_INJECTION_MARKER)
+    .map((text) => text.replace(/^(?:User injection prompt:\s*)+/, "").trim())
+    .filter(Boolean);
+  return { content: content.slice(0, index), steers };
+}
+
+function steerParts(steers: string[]): HermesMessagePart[] {
+  return steers.map((text) => ({ type: "steer", text }));
+}
+
+function mergeToolResult(messages: HermesUIMessage[], msg: SessionMessage, steers: string[] = []): boolean {
   const completedAt = msg.timestamp ? msg.timestamp * 1000 : Date.now();
   const output = normalizeContent(msg.content);
 
@@ -451,13 +483,22 @@ function mergeToolResult(messages: HermesUIMessage[], msg: SessionMessage): bool
     const part = parts[toolIndex];
     if (part.type !== "tool") return false;
     const safeCompletedAt = Math.max(completedAt, part.startedAt ?? completedAt);
+    const errorText = toolResultError(parseJsonContent(msg.content));
     parts[toolIndex] = {
       ...part,
       name: msg.tool_name ?? part.name,
-      state: msg.finish_reason === "error" ? "error" : "done",
+      state: errorText || msg.finish_reason === "error" ? "error" : "done",
+      errorText,
       output: output ?? part.output,
       completedAt: safeCompletedAt,
     };
+    if (steers.length) {
+      // 插在这批工具调用的最后一个 tool part 之后（同一批的其余结果还会
+      // 陆续回填到前面的 tool part，不受影响）。
+      let insertAt = toolIndex + 1;
+      while (insertAt < parts.length && parts[insertAt]!.type === "tool") insertAt += 1;
+      parts.splice(insertAt, 0, ...steerParts(steers));
+    }
     messages[messageIndex] = {
       ...message,
       parts,
@@ -472,11 +513,22 @@ function mergeToolResult(messages: HermesUIMessage[], msg: SessionMessage): bool
 export function legacySessionMessagesToHermesUIMessages(messages: SessionMessage[]): HermesUIMessage[] {
   const result: HermesUIMessage[] = [];
 
-  for (const msg of messages) {
+  for (const rawMsg of messages) {
+    let msg = rawMsg;
+    let steers: string[] = [];
+    if (rawMsg.role === "tool") {
+      const split = splitSteerInjections(rawMsg.content);
+      if (split.steers.length) {
+        steers = split.steers;
+        msg = { ...rawMsg, content: split.content ?? "" };
+      }
+    }
     if (msg.role === "tool") {
-      if (mergeToolResult(result, msg)) continue;
+      if (mergeToolResult(result, msg, steers)) continue;
       const fallback = legacySessionMessageToHermesUIMessage(msg);
-      if (fallback) result.push(fallback);
+      if (fallback) {
+        result.push(steers.length ? { ...fallback, parts: [...fallback.parts, ...steerParts(steers)] } : fallback);
+      }
       continue;
     }
 
@@ -557,6 +609,11 @@ function partsToBlocks(
     }
     if (part.type === "tool") {
       blocks.push({ type: "tool", tool: toolPartToToolEntry(part, message) });
+      continue;
+    }
+    if (part.type === "steer") {
+      const text = normalizeContent(part.text);
+      if (text) blocks.push({ type: "steer", text });
     }
   }
 
@@ -894,22 +951,6 @@ function canonicalImages(message: HermesUIMessage): string {
   );
 }
 
-function canonicalToolComparable(message: HermesUIMessage): string {
-  return message.parts
-    .filter((part): part is HermesToolPart => part.type === "tool")
-    .map((tool) =>
-      [
-        tool.toolCallId,
-        tool.name,
-        tool.state,
-        comparableText(parseToolInput(tool.input).context),
-        comparableText(displayUnknown(tool.output)),
-        comparableText(tool.errorText),
-      ].join(":"),
-    )
-    .join("|");
-}
-
 function canonicalToolIdentityComparable(message: HermesUIMessage): string {
   return message.parts
     .filter((part): part is HermesToolPart => part.type === "tool")
@@ -952,12 +993,14 @@ function isStaleInterruptedLiveMessage(
 function isReplayDuplicateLiveMessage(
   live: HermesUIMessage,
   storedMessages: HermesUIMessage[],
+  sameTurn: (stored: HermesUIMessage, index: number) => boolean,
 ): boolean {
   if (live.role !== "assistant") return false;
   const liveTools = canonicalToolIdentityComparable(live);
   if (!liveTools) return false;
   const liveText = looseComparableText(canonicalText(live));
-  return storedMessages.some((stored) => {
+  return storedMessages.some((stored, index) => {
+    if (!sameTurn(stored, index)) return false;
     if (stored.role !== "assistant" || stored.status !== "complete") return false;
     const storedTools = canonicalToolIdentityComparable(stored);
     if (!storedTools) return false;
@@ -1065,9 +1108,24 @@ function isCorruptedLiveCompletionSupersededByStored(
     canonicalToolIdentityComparable(stored) === canonicalToolIdentityComparable(live);
 }
 
+/**
+ * 稳定身份（P0-2：Core 在事件和落库行上都带 message_id）。相同即同一条，
+ * 直接对齐、不做文本猜测。不同不能当否决：一条 live 回复可能跨多条落库
+ * assistant 行（每行各有 message_id），合并后的历史消息只带第一行的 id。
+ * 不同或任一边没有时，退回回合（turn_id / 提交边界）+ 工具 id 对齐。
+ */
+function sameStableMessage(stored: HermesUIMessage, live: HermesUIMessage): boolean | undefined {
+  const storedId = stored.metadata?.messageId;
+  const liveId = live.metadata?.messageId;
+  if (!storedId || !liveId) return undefined;
+  return storedId === liveId;
+}
+
 function isSameCanonicalMessage(stored: HermesUIMessage, live: HermesUIMessage): boolean {
   if (stored.id === live.id || hasSamePersistedId(stored, live)) return true;
+  if (sameStableMessage(stored, live) === true) return true;
   if (stored.role !== live.role) return false;
+  if (stored.metadata?.persistedId !== undefined && live.metadata?.persistedId !== undefined) return false;
 
   // Older Core runtimes could interleave a token batch with message.complete.
   // The reducer then appended the authoritative final text behind the corrupt
@@ -1122,8 +1180,7 @@ function isSameCanonicalMessage(stored: HermesUIMessage, live: HermesUIMessage):
       return false;
     }
     if (storedImages || liveImages) return storedImages === liveImages;
-    return canonicalToolComparable(stored) !== "" &&
-      canonicalToolComparable(stored) === canonicalToolComparable(live);
+    return Boolean(storedToolIdentity && storedToolIdentity === liveToolIdentity);
   }
 
   if (storedText === liveText && storedReasoning === liveReasoning && storedImages === liveImages) {
@@ -1151,102 +1208,559 @@ function isSameCanonicalMessage(stored: HermesUIMessage, live: HermesUIMessage):
   return false;
 }
 
-function consolidateAssistantMessages(messages: HermesUIMessage[]): HermesUIMessage[] {
-  const result: HermesUIMessage[] = [];
-  for (const msg of messages) {
-    const last = result[result.length - 1];
-    if (msg.role === "assistant" && last?.role === "assistant") {
-      result[result.length - 1] = {
-        ...last,
-        status: msg.status === "error" || last.status === "error" ? "error" : msg.status,
-        parts: mergeParts(last.parts, msg.parts),
-        metadata: mergeMessageMetadata(last.metadata, msg.metadata, {
-          persistedId: last.metadata?.persistedId ?? msg.metadata?.persistedId,
-        }),
-      };
-    } else {
-      result.push(msg);
-    }
+// The Core writes a tool-call row before the tool result or the final answer.
+function toolSnapshotSource(stored: HermesUIMessage, live: HermesUIMessage): "live" | "stored" | undefined {
+  if (stored.role !== "assistant" || live.role !== "assistant") return;
+  if (live.status !== "streaming" && live.status !== "complete") return;
+  const saved = stored.parts.filter((p): p is HermesToolPart => p.type === "tool");
+  if (!saved.length) return;
+  const active = live.parts.filter((p): p is HermesToolPart => p.type === "tool");
+  if (saved.length > active.length || !saved.every((p, i) =>
+    p.toolCallId && p.toolCallId === active[i]?.toolCallId && p.name === active[i]?.name)) return;
+  const reason = stored.metadata?.finishReason;
+  if (stored.status === "error" || hasInterruptedCompletion(stored, canonicalText(stored)) ||
+      (reason && reason !== "tool_calls" && reason !== "function_call")) {
+    return live.status === "streaming" ? "stored" : undefined;
   }
-  return result;
+  // Completion can reach the window before the next history fetch. A cached
+  // tool-stage page must not reappear beside that completed gateway reply.
+  if (live.status === "complete" && reason !== "tool_calls" && reason !== "function_call" &&
+      !saved.some(part => part.state === "running")) return;
+  const savedText = looseComparableText(canonicalText(stored));
+  if (looseComparableText(canonicalText(live)).startsWith(savedText)) return "live";
 }
 
-function mergeMatchedMessage(storedMessage: HermesUIMessage, liveMessage: HermesUIMessage): HermesUIMessage {
+function mergeMatchedMessage(storedMessage: HermesUIMessage, liveMessage: HermesUIMessage, preferStored = false): HermesUIMessage {
   const storedCompletionWins = isCorruptedLiveCompletionSupersededByStored(
     storedMessage,
     liveMessage,
   );
-  const liveWins = !storedCompletionWins && !(
+  const liveWins = !preferStored && !storedCompletionWins && !(
     storedMessage.role === "assistant" &&
     storedMessage.status === "complete" &&
     liveMessage.status === "streaming"
   );
   const selected = liveWins ? liveMessage : storedMessage;
   const fallback = liveWins ? storedMessage : liveMessage;
+  // A history snapshot may contain the call before Core saves its result.
+  // Reconcile the tool independently from the choice of assistant text.
+  const otherTools = new Map(
+    fallback.parts.filter((part): part is HermesToolPart => part.type === "tool")
+      .map((part) => [part.toolCallId, part] as const),
+  );
+  const parts = otherTools.size === 0 ? selected.parts : selected.parts.map((part) => {
+    if (part.type !== "tool") return part;
+    const other = otherTools.get(part.toolCallId);
+    if (!other || other.name !== part.name || other.state === "running") return part;
+    if (part.state !== "running" && selected === storedMessage) return part;
+    return { ...other, input: other.input ?? part.input, startedAt: other.startedAt ?? part.startedAt };
+  });
   return {
     ...selected,
+    parts,
     metadata: mergeMessageMetadata(fallback.metadata, selected.metadata, {
       persistedId: selected.metadata?.persistedId ?? fallback.metadata?.persistedId,
     }),
   };
 }
 
-export function mergeHermesUIMessages(
+function overlayMatches(stored: HermesMessagePart, live: HermesMessagePart): boolean {
+  if (stored.type === "tool" && live.type === "tool") return stored.toolCallId === live.toolCallId;
+  if (stored.type === "text" && live.type === "text") {
+    const storedText = comparableText(stored.text);
+    const liveText = comparableText(live.text);
+    // live 正文可能还在流式输出（是落库正文的前缀），也可能空白略有出入。
+    // resume 落在正文流中途时，live 只有后半截：落库正文包含它即视为已有。
+    return Boolean(liveText) && (storedText.includes(liveText) || liveText.startsWith(storedText));
+  }
+  return false;
+}
+
+/**
+ * 把「孤立的 live 续写」接到历史里正在进行的那条 assistant 后面。
+ *
+ * session.resume 会清空 live 运行时（resetChatSession）：回合进行中重新打开
+ * 会话、F5、从别处切回来，之后的事件写进一条**没有对应 user 的** assistant。
+ * 它只含回合的后半截，和历史里已经落库的前半截既不同文、工具集也不同，
+ * 下面的常规合并对不上，于是同一个工具出现两次、正文跑到工具前后、一个
+ * 回复裂成两个气泡，并且一直持续到回合结束（聊天窗口「顺序全乱」的根因）。
+ *
+ * 做法：以两边共有的、live 里最靠后的工具调用 id 为锚，历史 assistant 原样
+ * 保留，只追加 live 里锚点之后、历史里还没有的部分。工具状态以较新的为准。
+ * 没有共同工具（无法证明是同一回合）时不动，保持原有行为。
+ */
+function fresherTool(saved: HermesToolPart, fresher: HermesToolPart): HermesToolPart {
+  return { ...fresher, input: fresher.input ?? saved.input, startedAt: fresher.startedAt ?? saved.startedAt };
+}
+
+function overlayLiveContinuation(stored: HermesUIMessage, live: HermesUIMessage): HermesUIMessage | null {
+  const storedToolIds = new Set(
+    stored.parts.flatMap((part) => (part.type === "tool" ? [part.toolCallId] : [])),
+  );
+  let anchor = -1;
+  live.parts.forEach((part, index) => {
+    if (part.type === "tool" && storedToolIds.has(part.toolCallId)) anchor = index;
+  });
+  if (anchor === -1) {
+    // 续写里还没有工具（resume 发生在最后一批工具之后，正文正在流式输出）。
+    if (live.parts.some((part) => part.type === "tool")) return null;
+    // 历史里已经有的正文（含 resume 后只收到后半截的残片）不再重复追加。
+    const storedTexts = stored.parts.flatMap((part) => (part.type === "text" ? [comparableText(part.text)] : []));
+    const continuation = live.parts.filter((part) => {
+      if (part.type !== "text") return true;
+      const text = comparableText(part.text);
+      return !text || !storedTexts.some((storedText) => storedText.includes(text));
+    });
+    const lastStoredPart = stored.parts.filter((part) => part.type !== "progress").at(-1);
+    const fullyCovered = !continuation.some((part) => part.type === "text");
+    const liveHasText = live.parts.some((part) => part.type === "text" && comparableText(part.text));
+    // 两种情况能断定是同一回合：历史停在工具调用上（回合显然还没写完正文），
+    // 或 live 的正文已经全部落库（回合刚结束，历史先到）。
+    if (lastStoredPart?.type !== "tool" && !(fullyCovered && liveHasText)) return null;
+    return {
+      ...stored,
+      status: live.status === "error" || stored.status === "error" ? "error" : live.status,
+      parts: lastStoredPart?.type === "tool" ? [...stored.parts, ...continuation] : stored.parts,
+      metadata: mergeMessageMetadata(stored.metadata, live.metadata, {
+        persistedId: stored.metadata?.persistedId,
+      }),
+    };
+  }
+  const anchorId = (live.parts[anchor] as HermesToolPart).toolCallId;
+  const storedAnchor = stored.parts.findIndex((part) => part.type === "tool" && part.toolCallId === anchorId);
+
+  const liveTools = new Map(
+    live.parts.flatMap((part) => (part.type === "tool" ? [[part.toolCallId, part] as const] : [])),
+  );
+  const base = stored.parts.map((part) => {
+    if (part.type !== "tool") return part;
+    const fresher = liveTools.get(part.toolCallId);
+    return fresher && part.state === "running" && fresher.state !== "running" ? fresherTool(part, fresher) : part;
+  });
+
+  const storedTail = stored.parts
+    .slice(storedAnchor + 1)
+    .filter((part) => part.type === "text" || part.type === "tool");
+  const appended: HermesMessagePart[] = [];
+  let cursor = 0;
+  let matching = true;
+  for (const part of live.parts.slice(anchor + 1)) {
+    if (part.type !== "text" && part.type !== "tool") {
+      if (!matching || cursor >= storedTail.length) appended.push(part);
+      continue;
+    }
+    if (matching && cursor < storedTail.length && overlayMatches(storedTail[cursor]!, part)) {
+      // 历史里已有：工具若历史还在运行而 live 已完成，用 live 的结果。
+      if (part.type === "tool") {
+        const index = base.findIndex((item) => item.type === "tool" && item.toolCallId === part.toolCallId);
+        const current = base[index];
+        if (current?.type === "tool" && current.state === "running" && part.state !== "running") base[index] = fresherTool(current, part);
+      }
+      cursor += 1;
+      continue;
+    }
+    matching = false;
+    appended.push(part);
+  }
+
+  return {
+    ...stored,
+    status: live.status === "error" || stored.status === "error" ? "error" : live.status,
+    parts: [...base, ...appended],
+    metadata: mergeMessageMetadata(stored.metadata, live.metadata, {
+      persistedId: stored.metadata?.persistedId,
+    }),
+  };
+}
+
+/**
+ * 「立即发送」走 session.redirect 时，Core 在模型生成中途把补充消息落库为
+ * 一条真正的 user 行（见 Core agent/conversation_loop.py
+ * _apply_active_turn_redirect），之前已经显示的半截回复是它前面的 assistant
+ * 行。live 侧同一句话是挂在当前回复里的 steer part。历史一旦含有这条 user
+ * 行，就把 live 回复在该 steer 处拆成「前半段 assistant / user / 后半段
+ * assistant」，交给下面的常规合并逐条对齐——否则两边各显示一份。
+ * 工具执行中送达的 steer 不会落成 user 行（它在工具结果里，重载时由
+ * splitSteerInjections 还原成 steer part），这里保持原样。
+ */
+export function expandPersistedSteers(
   stored: HermesUIMessage[],
   live: HermesUIMessage[],
 ): HermesUIMessage[] {
-  if (live.length === 0) return stored;
-  if (stored.length === 0) return live;
+  if (!live.some((message) => message.parts.some((part) => part.type === "steer"))) return live;
+  const storedUsers = stored
+    .filter((message) => message.role === "user")
+    .map((message) => ({ text: canonicalText(message), createdAt: message.createdAt }));
+  const used = new Set<number>();
+  // 返回落库那条 user 行的时间：合并结果按 createdAt 排序，拆出来的 user /
+  // 后半段 assistant 必须排在前半段之后。
+  const persistedAt = (text: string): number | undefined => {
+    const comparable = comparableText(normalizeContent(text));
+    const index = storedUsers.findIndex((candidate, at) => !used.has(at) && candidate.text === comparable);
+    if (index === -1) return undefined;
+    used.add(index);
+    return storedUsers[index]!.createdAt;
+  };
 
-  const consolidatedLive = consolidateAssistantMessages(live);
+  return live.flatMap((message) => {
+    if (message.role !== "assistant" || !message.parts.some((part) => part.type === "steer")) return [message];
+    const out: HermesUIMessage[] = [];
+    let segment: HermesMessagePart[] = [];
+    let segmentIndex = 0;
+    let segmentCreatedAt = message.createdAt;
+    const pushAssistant = (status: HermesUIMessage["status"]) => {
+      if (segment.length === 0) return;
+      out.push({
+        ...message,
+        id: segmentIndex === 0 ? message.id : `${message.id}-after-steer-${segmentIndex}`,
+        createdAt: segmentCreatedAt,
+        status,
+        parts: segment,
+      });
+      segment = [];
+    };
+    message.parts.forEach((part, index) => {
+      const storedAt = part.type === "steer" ? persistedAt(part.text) : undefined;
+      if (part.type !== "steer" || storedAt === undefined) {
+        segment.push(part);
+        return;
+      }
+      pushAssistant("complete");
+      segmentIndex += 1;
+      segmentCreatedAt = Math.max(storedAt, segmentCreatedAt);
+      out.push({
+        id: `${message.id}-steer-${index}`,
+        sessionId: message.sessionId,
+        role: "user",
+        createdAt: segmentCreatedAt,
+        status: "complete",
+        parts: [{ type: "text", text: part.text }],
+      });
+    });
+    pushAssistant(message.status);
+    return out;
+  });
+}
 
-  const usedLiveIndexes = new Set<number>();
-  const merged: HermesUIMessage[] = [];
 
-  for (const storedMessage of stored) {
-    const liveIndex = consolidatedLive.findIndex(
-      (liveMessage, index) =>
-        !usedLiveIndexes.has(index) && isSameCanonicalMessage(storedMessage, liveMessage),
-    );
+// ─── 单一事实源：按回合归一的合并 ─────────────────────────────────────────
+//
+// 历史（stored）与实时（live）不再逐条做文本猜测，而是先按「回合」归一：
+// 一个回合 = 一条 user + 其后直到下一条 user 的所有 assistant/其它消息。
+//   1. 回合身份：live user 用 persistedId / historyBoundaryId（提交时记下的
+//      历史边界）对上落库的 user 行；老快照没有边界时才退回文本匹配。
+//   2. 回合内：toolCallId 是后端唯一键。live 是落库内容的超集（正常流式）
+//      时以 live 为准；落库已写完且 live 内容全被覆盖时以落库为准——刷新
+//      前后渲染完全一致；resume 后的孤立续写以共同的工具 id 为锚接在落库
+//      内容后面。
+//   3. 对不上任何回合的 live 回合按时间插入，不会和已有回合各显示一份。
 
-    if (liveIndex === -1) {
-      merged.push(storedMessage);
+interface MessageTurn {
+  user?: HermesUIMessage;
+  items: HermesUIMessage[];
+}
+
+function splitIntoTurns(messages: HermesUIMessage[]): { turns: MessageTurn[]; userIndexToTurn: Map<number, number> } {
+  const turns: MessageTurn[] = [];
+  const userIndexToTurn = new Map<number, number>();
+  messages.forEach((message, index) => {
+    if (message.role === "user") {
+      userIndexToTurn.set(index, turns.length);
+      turns.push({ user: message, items: [] });
+      return;
+    }
+    if (turns.length === 0) turns.push({ items: [] });
+    turns[turns.length - 1]!.items.push(message);
+  });
+  return { turns, userIndexToTurn };
+}
+
+function lastContentPart(message: HermesUIMessage): HermesMessagePart | undefined {
+  return message.parts.filter((part) => part.type !== "progress").at(-1);
+}
+
+/** 落库的这条 assistant 已经写到最终正文（不是停在工具调用上）。 */
+function isFinishedStoredAssistant(message: HermesUIMessage): boolean {
+  if (message.role !== "assistant" || message.status === "streaming") return false;
+  const reason = message.metadata?.finishReason;
+  if (reason === "tool_calls" || reason === "function_call") return false;
+  const last = lastContentPart(message);
+  return last?.type === "text" && Boolean(comparableText(last.text));
+}
+
+/** live 的每个工具和每段正文都已经在落库消息里。 */
+function isCoveredByStored(stored: HermesUIMessage, live: HermesUIMessage): boolean {
+  const storedTools = new Set(stored.parts.flatMap((part) => (part.type === "tool" ? [part.toolCallId] : [])));
+  if (live.parts.some((part) => part.type === "tool" && !storedTools.has(part.toolCallId))) return false;
+  const storedText = looseComparableText(canonicalText(stored));
+  return live.parts.every((part) => {
+    if (part.type !== "text") return true;
+    const text = looseComparableText(part.text);
+    return !text || storedText.includes(text);
+  });
+}
+
+function withLiveOutcome(merged: HermesUIMessage, live: HermesUIMessage): HermesUIMessage {
+  // 错误只存在于实时流里（不入库）：落库内容胜出时也要保住错误状态。
+  return live.status === "error" && merged.status !== "error" ? { ...merged, status: "error" } : merged;
+}
+
+/** 合并结果沿用 live 的 id：流式→完成→重新拉取历史，React key 不变、不重挂载。 */
+function combineTurnAssistant(
+  stored: HermesUIMessage,
+  live: HermesUIMessage,
+  mode: "first" | "identity" | "orphan" = "first",
+): HermesUIMessage | null {
+  const storedTurn = stored.metadata?.gatewayTurnId;
+  const liveTurn = live.metadata?.gatewayTurnId;
+  if (storedTurn && liveTurn && storedTurn !== liveTurn) return null;
+  if (sameStableMessage(stored, live) === true) {
+    // 同一条消息：落库已写完且 live 已结束时内容以落库为准，否则以 live 为准。
+    const preferStored = isFinishedStoredAssistant(stored) && live.status !== "streaming";
+    return withLiveOutcome(mergeMatchedMessage(stored, live, preferStored), live);
+  }
+  if (mode === "identity") {
+    if (stored.id === live.id || hasSamePersistedId(stored, live) || isSameCanonicalMessage(stored, live)) {
+      return mergeMatchedMessage(stored, live);
+    }
+    return null;
+  }
+  return combineTurnAssistantContent(stored, live, mode === "orphan");
+}
+
+/** 同一回合内的一条落库 assistant 与一条 live assistant；无法证明是同一内容时返回 null。 */
+function combineTurnAssistantContent(stored: HermesUIMessage, live: HermesUIMessage, orphan: boolean): HermesUIMessage | null {
+  if (stored.role !== "assistant" || live.role !== "assistant") {
+    return isSameCanonicalMessage(stored, live) ? mergeMatchedMessage(stored, live) : null;
+  }
+  if (stored.id === live.id || hasSamePersistedId(stored, live)) return mergeMatchedMessage(stored, live);
+  // 落库已写完，live 的内容全部落库：以落库为准（刷新前后完全一致）。
+  // 身份与统计沿用 live（React key 稳定），内容用落库的。
+  if (isFinishedStoredAssistant(stored) && live.status !== "streaming" && isCoveredByStored(stored, live)) {
+    const persisted = mergeMatchedMessage(stored, live, true);
+    const identity = mergeMatchedMessage(stored, live);
+    return withLiveOutcome({ ...identity, parts: persisted.parts }, live);
+  }
+  // 孤立续写没有提问锚点：先按同一内容对齐（与旧行为一致）。
+  if (orphan && isSameCanonicalMessage(stored, live)) return mergeMatchedMessage(stored, live);
+  // 正常流式：live 拥有完整回合，落库只是它的前缀。
+  const snapshot = toolSnapshotSource(stored, live);
+  if (snapshot === "live") return live;
+  if (snapshot) return mergeMatchedMessage(stored, live, true);
+  if (isSameCanonicalMessage(stored, live)) return mergeMatchedMessage(stored, live);
+  // resume 后的孤立续写：以共同工具 id 为锚接在落库内容之后。
+  // 只有 resume 清空运行时后的孤立续写需要（同一回合内 live 本来就拥有整轮）。
+  const overlay = orphan ? overlayLiveContinuation(stored, live) : null;
+  if (overlay) return overlay;
+  if (orphan && isCoveredByStored(stored, live)) {
+    return withLiveOutcome(mergeMatchedMessage(stored, live, true), live);
+  }
+  return null;
+}
+
+/** 已证明属于同一回合的落库消息与 live 消息。 */
+function mergeTurnItems(storedItems: HermesUIMessage[], liveItems: HermesUIMessage[]): HermesUIMessage[] {
+  if (liveItems.length === 0) return storedItems;
+  if (storedItems.length === 0) return liveItems;
+  const merged = [...storedItems];
+  const consumed = new Set<number>();
+  const extras: HermesUIMessage[] = [];
+  const firstStored = storedItems.findIndex((item) => item.role === "assistant");
+  const firstLive = liveItems.findIndex((item) => item.role === "assistant");
+  for (const [liveIndex, live] of liveItems.entries()) {
+    // 没有线上回合编号时，只有提问之后的第一条回复能按结构证明是同一条；
+    // 其余（后台续发的回复）只按身份/同一内容对齐。
+    let placed = false;
+    for (let index = merged.length - 1; index >= 0; index -= 1) {
+      if (consumed.has(index)) continue;
+      const candidate = merged[index]!;
+      if (candidate.role !== live.role) continue;
+      const structural = liveIndex === firstLive && index === firstStored;
+      const combined = combineTurnAssistant(candidate, live, structural ? "first" : "identity");
+      if (!combined) continue;
+      merged[index] = combined;
+      consumed.add(index);
+      placed = true;
+      break;
+    }
+    if (placed) continue;
+    if (isStaleInterruptedLiveMessage(live, storedItems)) continue;
+    if (isReplayDuplicateLiveMessage(live, storedItems, (saved) => {
+      const savedTurn = saved.metadata?.gatewayTurnId;
+      const activeTurn = live.metadata?.gatewayTurnId;
+      return !(savedTurn && activeTurn && savedTurn !== activeTurn);
+    })) continue;
+    if (isSupersededByStoredTurn(live, storedItems)) continue;
+    extras.push(live);
+  }
+  return [...merged, ...extras];
+}
+
+function turnMessages(turn: MessageTurn): HermesUIMessage[] {
+  return turn.user ? [turn.user, ...turn.items] : turn.items;
+}
+
+function turnCreatedAt(turn: MessageTurn): number {
+  return (turn.user ?? turn.items[0])?.createdAt ?? 0;
+}
+
+export function mergeHermesUIMessages(
+  rawStored: HermesUIMessage[],
+  rawLive: HermesUIMessage[],
+): HermesUIMessage[] {
+  if (rawLive.length === 0) return rawStored;
+  if (rawStored.length === 0) return rawLive;
+  const stored = rawStored;
+  const live = expandPersistedSteers(rawStored, rawLive);
+
+  const userTurns = (messages: HermesUIMessage[]) => {
+    let userIndex = -1;
+    return messages.map((message, index) => {
+      if (message.role === "user") userIndex = index;
+      return userIndex;
+    });
+  };
+  const storedTurns = userTurns(stored);
+  const liveTurns = userTurns(live);
+  const storedTurnByLiveTurn = new Map<number, number>();
+  // Older live snapshots have no submission boundary. Preserve their suffix
+  // matching, but never use text alone to cross a known history boundary.
+  let beforeStoredIndex = stored.length;
+  for (let index = live.length - 1; index >= 0; index--) {
+    const liveMessage = live[index]!;
+    if (liveMessage.role !== "user") continue;
+    const boundaryId = liveMessage.metadata?.historyBoundaryId;
+    if (boundaryId !== undefined) {
+      // A first prompt can precede the initial history fetch. Its legacy
+      // match must stay before the next prompt's known submission boundary.
+      const boundaryIndex = boundaryId === null ? -1 : stored.findIndex((message) => message.id === boundaryId);
+      beforeStoredIndex = Math.min(beforeStoredIndex, boundaryIndex + 1);
       continue;
     }
-
-    usedLiveIndexes.add(liveIndex);
-    const liveMessage = consolidatedLive[liveIndex]!;
-    merged.push(mergeMatchedMessage(storedMessage, liveMessage));
+    for (let storedIndex = beforeStoredIndex - 1; storedIndex >= 0; storedIndex--) {
+      const storedMessage = stored[storedIndex]!;
+      if (storedMessage.role !== "user" || !isSameCanonicalMessage(storedMessage, liveMessage)) continue;
+      storedTurnByLiveTurn.set(index, storedIndex);
+      beforeStoredIndex = storedIndex;
+      break;
+    }
   }
 
-  consolidatedLive.forEach((liveMessage, index) => {
-    if (usedLiveIndexes.has(index)) return;
-    if (isStaleInterruptedLiveMessage(liveMessage, stored)) return;
-    if (isReplayDuplicateLiveMessage(liveMessage, stored)) return;
-    if (isSupersededByStoredTurn(liveMessage, stored)) return;
-    merged.push(liveMessage);
+  // New prompts retain the last persisted message visible before submission.
+  // Walk forwards so several queued/repeated prompts sharing a stale cache
+  // boundary consume distinct user turns, including while only some are saved.
+  let afterStoredIndex = -1;
+  for (const [index, liveMessage] of live.entries()) {
+    if (liveMessage.role !== "user") continue;
+    const boundaryId = liveMessage.metadata?.historyBoundaryId;
+    if (boundaryId === undefined) {
+      afterStoredIndex = storedTurnByLiveTurn.get(index) ?? afterStoredIndex;
+      continue;
+    }
+    const boundaryIndex = boundaryId === null ? -1 : stored.findIndex((message) => message.id === boundaryId);
+    // A partial history without the boundary cannot prove a text match.
+    if (boundaryId !== null && boundaryIndex < 0) continue;
+    const userIndex = stored.findIndex((message, storedIndex) =>
+      storedIndex > Math.max(afterStoredIndex, boundaryIndex) && message.role === "user" &&
+      isSameCanonicalMessage(message, liveMessage),
+    );
+    if (userIndex < 0) continue;
+    storedTurnByLiveTurn.set(index, userIndex);
+    afterStoredIndex = userIndex;
+  }
+
+  // persistedId 是最强的身份：live user 已经知道自己落库的行。
+  live.forEach((message, index) => {
+    if (message.role !== "user" || storedTurnByLiveTurn.has(index)) return;
+    const storedIndex = stored.findIndex((candidate) => candidate.role === "user" && hasSamePersistedId(candidate, message));
+    if (storedIndex !== -1) storedTurnByLiveTurn.set(index, storedIndex);
   });
 
-  // Issue #98: a live message that fails to match any stored row — typically
-  // the current turn's user prompt whose canonical text diverged from the
-  // persisted copy — is pushed onto the end above, which lands it *below* the
-  // assistant reply once that reply is refetched into `stored`. Re-order the
-  // merged turn by createdAt so it keeps its chronological shape after the
-  // reply completes. The sort is stable: on an exact createdAt tie (startPrompt
-  // stamps the optimistic user + assistant with the same `now`) the user is
-  // floated before the assistant, otherwise the original order is preserved.
-  return merged
-    .map((message, index) => ({ message, index }))
-    .sort((a, b) => {
-      if (a.message.createdAt !== b.message.createdAt) {
-        return a.message.createdAt - b.message.createdAt;
+  const storedSplit = splitIntoTurns(stored);
+  const liveSplit = splitIntoTurns(live);
+  const turns = storedSplit.turns.map((turn) => ({ ...turn, items: [...turn.items] }));
+  const looseLive: HermesUIMessage[] = [];
+  const newTurns: MessageTurn[] = [];
+  let claimedHead = false;
+
+  liveSplit.turns.forEach((liveTurn, liveTurnIndex) => {
+    if (!liveTurn.user) {
+      // 没有 user 的 live 消息：resume 清空运行时后的续写，或后台补发的回复。
+      // 它属于历史里最后一个回合（若能证明），否则逐条处理。
+      if (liveTurnIndex === 0 && turns.length > 0) {
+        const last = turns[turns.length - 1]!;
+        const lastAssistant = last.items.map((item) => item.role).lastIndexOf("assistant");
+        const remaining: HermesUIMessage[] = [];
+        for (const item of liveTurn.items) {
+          const target = lastAssistant === -1 ? undefined : last.items[lastAssistant];
+          const combined = target && item.metadata?.persistedId === undefined ? combineTurnAssistant(target, item, "orphan") : null;
+          if (combined) last.items[lastAssistant] = combined;
+          else remaining.push(item);
+        }
+        looseLive.push(...remaining);
+      } else {
+        looseLive.push(...liveTurn.items);
       }
-      const rank = (role: HermesUIMessage["role"]) => (role === "user" ? 0 : 1);
-      const rankDelta = rank(a.message.role) - rank(b.message.role);
-      if (rankDelta !== 0) return rankDelta;
-      return a.index - b.index;
-    })
-    .map((entry) => entry.message);
+      return;
+    }
+    const liveUserIndex = live.indexOf(liveTurn.user);
+    const storedUserIndex = storedTurnByLiveTurn.get(liveUserIndex);
+    const storedTurnIndex = storedUserIndex === undefined ? undefined : storedSplit.userIndexToTurn.get(storedUserIndex);
+    if (storedTurnIndex === undefined) {
+      // 历史只拉到了这一轮的回复、还没有对应的 user 行（或 user 行尚未落库）：
+      // 回复能证明是同一条时，live user 补位成这一轮的 user。
+      const head = turns[0];
+      if (head && !head.user && !claimedHead && liveTurn.items.some((item) =>
+        head.items.some((candidate) => candidate.role === item.role && combineTurnAssistant(candidate, item)))) {
+        claimedHead = true;
+        head.user = liveTurn.user;
+        head.items = mergeTurnItems(head.items, liveTurn.items);
+        return;
+      }
+      newTurns.push(liveTurn);
+      return;
+    }
+    const target = turns[storedTurnIndex]!;
+    target.user = mergeMatchedMessage(target.user!, liveTurn.user);
+    target.items = mergeTurnItems(target.items, liveTurn.items);
+  });
+
+  // 无回合归属的 live 消息：先按身份（id / persistedId / 同一内容）找落库行，
+  // 找不到再丢掉已落库的重放/中断残片，剩下的才是真正的新消息。
+  const allStoredItems = () => turns.flatMap((turn) => turn.items);
+  for (const item of looseLive) {
+    let placed = false;
+    for (const turn of turns) {
+      const index = turn.items.findIndex((candidate) =>
+        candidate.id === item.id || hasSamePersistedId(candidate, item) || isSameCanonicalMessage(candidate, item));
+      if (index === -1) continue;
+      const candidate = turn.items[index]!;
+      const snapshot = toolSnapshotSource(candidate, item);
+      turn.items[index] = snapshot === "live" ? item : mergeMatchedMessage(candidate, item, snapshot === "stored");
+      placed = true;
+      break;
+    }
+    if (placed) continue;
+    const storedItems = allStoredItems();
+    if (isStaleInterruptedLiveMessage(item, storedItems)) continue;
+    if (isReplayDuplicateLiveMessage(item, storedItems, (_saved, savedIndex) => {
+      // 没有回合归属时只认最后一个回合（不跨回合吞掉新回复）。
+      const lastTurnItems = turns.at(-1)?.items ?? [];
+      return savedIndex >= storedItems.length - lastTurnItems.length;
+    })) continue;
+    if (isSupersededByStoredTurn(item, turns.at(-1)?.items ?? [])) continue;
+    newTurns.push({ items: [item] });
+  }
+
+  // 新回合按时间插入（同一时刻 user 在前），历史回合保持原有顺序。
+  const ordered: MessageTurn[] = [...turns];
+  for (const turn of newTurns) {
+    const at = turnCreatedAt(turn);
+    let insertAt = ordered.length;
+    while (insertAt > 0 && turnCreatedAt(ordered[insertAt - 1]!) > at) insertAt -= 1;
+    ordered.splice(insertAt, 0, turn);
+  }
+  return ordered.flatMap(turnMessages);
 }
 
 export function storedMessageToChatMessage(msg: SessionMessage): ChatMessage | null {

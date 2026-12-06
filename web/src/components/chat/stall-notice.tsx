@@ -22,7 +22,7 @@ export function StallNotice({ silenceMs, onInterrupt, interrupting = false }: St
     <div className={s.notice} role="alert" aria-live="polite">
       <AlertTriangle className={s.icon} size={16} aria-hidden />
       <span className={s.text}>
-        模型服务已 {formatElapsedTimer(silenceMs)} 无响应，可能已卡住。后端会尝试自动重连；如长时间无进展，可手动中断后重试。
+        模型已经 {formatElapsedTimer(silenceMs)} 没有响应，可能卡住了。Hermes 会尝试自动重连；如果一直没有进展，可以停止后重试。
       </span>
       <button
         type="button"
@@ -30,7 +30,7 @@ export function StallNotice({ silenceMs, onInterrupt, interrupting = false }: St
         onClick={onInterrupt}
         disabled={interrupting}
       >
-        {interrupting ? "中断中…" : "中断"}
+        {interrupting ? "正在停止…" : "停止"}
       </button>
     </div>
   );

@@ -47,7 +47,7 @@ describe("summarizeExternalConnectionHealth", () => {
     });
 
     expect(summary.title).toBe("外部 Hermes Agent 网关未启动或连接失败");
-    expect(summary.detail).toContain("Dashboard 可以访问");
+    expect(summary.detail).toContain("可以访问内核");
     expect(summary.detail).toContain("实时网关连接失败");
   });
 

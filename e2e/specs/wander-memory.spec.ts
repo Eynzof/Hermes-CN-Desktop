@@ -143,7 +143,7 @@ test("wander-memory: status shows a healthy MemOS on the default 18400 trio", as
 
   // ── 重新发现端点 button (rediscovery) ────────────────────────────────────
   await page.getByRole("button", { name: "重新发现端点" }).click();
-  await expect(page.getByText("端点已重新发现，客户端已重连")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("已重新找到端点，客户端已重连")).toBeVisible({ timeout: 30_000 });
   // After rediscovery the health card still shows ok.
   await expect(healthCard.getByText("ok", { exact: true })).toBeVisible({ timeout: 30_000 });
 

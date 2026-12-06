@@ -202,7 +202,7 @@ export function Sidebar() {
             label="档案"
             active={matchPath("/profiles")}
             onClick={() => navigate("/profiles")}
-            title="档案：独立 config / .env / sessions / skills 的环境"
+            title="档案：每个档案有各自的配置、密钥、对话和技能"
           />
           <NavItem
             icon={Sparkles}
@@ -278,7 +278,7 @@ export function Sidebar() {
           <span className={s.statusLabel}>{gatewayLabel}</span>
           <span
             className={s.statusModel}
-            title="Dashboard 全局默认模型；新会话若未在 composer 选其他模型则用它"
+            title="默认模型：新对话没有单独选择模型时使用"
           >
             {modelLabel}
           </span>

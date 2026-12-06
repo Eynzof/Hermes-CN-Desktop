@@ -104,7 +104,7 @@ export function useSessionRowActions({
     if (!session) return;
     const title = renameValue.trim();
     if (!title) {
-      setRenameError("请输入会话名称");
+      setRenameError("请输入对话名称");
       return;
     }
     setRenameSaving(true);
@@ -136,7 +136,7 @@ export function useSessionRowActions({
       try {
         await exportSessionJson(session.id, profile);
       } catch (error) {
-        setExportError(error instanceof Error ? error.message : "导出会话失败");
+        setExportError(error instanceof Error ? error.message : "导出对话失败");
       }
     },
     [profile],

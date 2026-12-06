@@ -1,4 +1,5 @@
 .soulPage {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -64,7 +65,12 @@
   background: var(--h-bg-chip);
   border: 1px solid var(--h-line);
   border-radius: 0;
-  padding: 4px 12px;
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: var(--h-button-height-sm);
+  padding: 0 12px;
+  line-height: 1;
 }
 
 /* ── panel ─────────────────────────────────────────────────── */
@@ -195,4 +201,11 @@
   color: var(--h-err);
   background: color-mix(in srgb, var(--h-err) 8%, var(--h-bg-pane));
   border: 1px solid color-mix(in srgb, var(--h-err) 24%, var(--h-line));
+}
+
+.tabDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--h-warn);
 }

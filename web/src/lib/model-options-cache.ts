@@ -1,4 +1,6 @@
+import type { QueryClient } from "@tanstack/react-query";
 import type { ModelOptionsResult } from "@hermes/protocol";
+import { clearProviderListings } from "./provider-listings";
 
 export const MODEL_OPTIONS_CACHE_TTL_MS = 5 * 60_000;
 
@@ -15,7 +17,7 @@ function safeScopePart(value: string | undefined | null, fallback: string): stri
   return encodeURIComponent(normalized || fallback);
 }
 
-function backendScopeKey(): string {
+export function backendScopeKey(): string {
   const runtime = typeof window !== "undefined" ? window.__HERMES_RUNTIME__ : undefined;
   const mode = runtime?.connectionMode ?? "managed";
   const baseUrl = runtime?.apiBaseUrl || runtime?.dashboardApiBaseUrl || "relative";
@@ -37,6 +39,13 @@ export function invalidateModelOptionsCache(sessionId?: string): void {
   cache.delete(cacheKey(sessionId));
 }
 
+// Reset also cancels a first fetch that has not populated the query yet.
+export function refreshModelOptions(client: QueryClient): Promise<void> {
+  clearProviderListings(client);
+  invalidateModelOptionsCache();
+  return client.resetQueries({ queryKey: ["model-options"] });
+}
+
 export function getCachedModelOptions(
   sessionId: string | undefined,
   loader: () => Promise<ModelOptionsResult>,
@@ -56,12 +65,25 @@ export function getCachedModelOptions(
 
   if (cached?.promise) return cached.promise;
 
-  const promise = loader().then(
+  // A caller already awaiting the old generation must also receive the refreshed catalog.
+  function followCurrentLoad(): Promise<ModelOptionsResult> {
+    if (cacheKey(sessionId) !== key) {
+      throw new DOMException("模型服务已切换", "AbortError");
+    }
+    const current = cache.get(key);
+    if (current?.promise) return current.promise;
+    if (current?.value) return Promise.resolve(current.value);
+    return getCachedModelOptions(sessionId, loader, now);
+  }
+
+  const promise: Promise<ModelOptionsResult> = loader().then(
     (value) => {
+      if (cache.get(key)?.promise !== promise) return followCurrentLoad();
       cache.set(key, { value, fetchedAt: now() });
       return value;
     },
     (error) => {
+      if (cache.get(key)?.promise !== promise) return followCurrentLoad();
       cache.delete(key);
       throw error;
     },

@@ -46,7 +46,7 @@ export function McpDeleteDialog({
       }
     >
       <p className={s.intro}>
-        将从配置中移除服务 <code>{name}</code>。其工具会在重载后从对话中消失，可随时重新添加。
+        会从配置中删除服务 <code>{name}</code>，它的工具也会从对话中移除。之后可以随时重新添加。
       </p>
       {error && <div className={s.formError}>{error}</div>}
     </McpDialogShell>

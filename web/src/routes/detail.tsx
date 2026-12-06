@@ -1,6 +1,13 @@
+import { stoppingTurnsAtom, type StopOutcome } from "@/stores/stopping-turn";
+import { confirmSessionModel } from "@/lib/confirm-session-model";
+import { useOptionalConfirm } from "@/lib/use-confirm";
+import { isGatewaySessionAttached, resolveGatewaySessionId, resolvePersistentSessionId } from "@/lib/session-map";
+import { ApprovalRespondParams } from "@hermes/protocol";
 import { useEffect, useMemo, useCallback, useRef, useState, type CSSProperties } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
+import type { SessionsResponse } from "@hermes/protocol";
+import { useNavigate, useParams } from "react-router-dom";
 import { Bot, Check, Copy, PanelRight } from "lucide-react";
 import {
   activeSessionIdAtom,
@@ -9,7 +16,6 @@ import {
   conversationFontSizeVars,
   conversationWidthMaxWidth,
   conversationWidthModeAtom,
-  rightRailVisibleAtom,
   sessionTipRedirectAtom,
 } from "@/stores/ui";
 import { pickTipRedirect } from "@/lib/session-tip-redirect";
@@ -17,6 +23,9 @@ import {
   appendNoticeAtom,
   recoverCompletedTurnFromStoredMessagesAtom,
   removeApprovalAtom,
+  removeClarificationAtom,
+  recordClarificationAnswerAtom,
+  type PendingClarification,
 } from "@/stores/chat";
 import { useSession, useSessionMessages, useSessions } from "@/hooks/use-sessions";
 import { useSkills } from "@/hooks/use-skills";
@@ -27,17 +36,16 @@ import { useModelOptions } from "@/hooks/use-model-options";
 import { useComposerTimer } from "@/hooks/use-composer-timer";
 import { useStallWatchdog } from "@/hooks/use-stall-watchdog";
 import { useSessionResolution } from "@/hooks/use-session-resolution";
+import { useSessionModelConfirmation } from "@/hooks/use-session-model-confirmation";
 import { useSessionUsagePolling } from "@/hooks/use-session-usage-polling";
 import { recordModelUsage } from "@/lib/model-usage-log";
-import { readSessionModelOverride } from "@/lib/session-model-override";
+import { readSessionModelOverride, storedSessionModel } from "@/lib/session-model-override";
 import {
   composerDraftStorageKey,
   readComposerDraftByKey,
   writeComposerDraftByKey,
 } from "@/lib/composer-drafts";
-import { prepareComposerPrompt } from "@/lib/composer-prompt";
 import { parseBuiltinComposerCommand } from "@/lib/builtin-commands";
-import { resolveComposerSkillCommand } from "@/lib/composer-skills";
 import { formatCompressNotice } from "@/lib/compress-feedback";
 import { formatElapsedTimer } from "@/lib/format";
 import { getGatewayClient } from "@/lib/gateway-client";
@@ -53,17 +61,12 @@ import {
   readSessionTitleOverrides,
   subscribeSessionUiStateChanges,
 } from "@/lib/session-ui-state";
-import { isRemoteConnection, readFileDataUrl, readImageBytesFromPath, uploadAttachmentFile } from "@/lib/transport";
 import { voiceAutoTtsFromConfig } from "@/lib/voice";
-import {
-  rememberSessionWorkspace,
-  rememberWorkspaceProject,
-  resolveSessionWorkspace,
-} from "@/lib/workspaces";
 import { TopBar, TopBarActionButton, TopBarActions } from "@/components/top-bar/top-bar";
 import { GooseComposer } from "@/components/chat/goose-composer";
 import { QueuePanel } from "@/components/composer/queue-panel";
 import {
+  canSteerQueuedEntry,
   enqueueQueuedPrompt,
   removeQueuedPrompt,
   shouldAutoDrainOnSettle,
@@ -71,15 +74,19 @@ import {
   type QueuedPromptEntry,
 } from "@/stores/composer-queue";
 import type {
+  ComposerAttachment,
   ComposerModelSelection,
   ComposerSubmitControls,
   ComposerSubmitPayload,
 } from "@/components/chat/composer-types";
 import { MessageTimeline } from "@/components/chat/message-timeline";
+import { promptNoticesAtom } from "@/stores/prompt-recovery";
+import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
 import { StallNotice } from "@/components/chat/stall-notice";
 import { SubagentPanel, useSessionCliDelegations, useSessionSubagents } from "@/components/chat/subagent-panel";
 import { PreviewRail } from "@/components/chat/preview-rail/preview-rail";
-import { PREVIEW_PANEL_QUERY_KEY } from "@/lib/preview-rail";
+import { rememberSessionWorkspace } from "@/lib/workspaces";
+import { useSessionPreviewPanel } from "@/hooks/use-session-preview-panel";
 import { activeCliDelegationCount, clearFinishedCliDelegationsAtom } from "@/stores/cli-delegations";
 import { activeSubagentCount, clearFinishedSubagentsAtom } from "@/stores/subagents";
 import { ConversationWidthControl } from "@/components/chat/conversation-width-control";
@@ -93,9 +100,12 @@ import s from "./detail.module.css";
 
 interface ComposerPrefillState {
   text: string;
+  attachments?: ComposerAttachment[];
   nonce: number;
   sessionId?: string;
 }
+
+const declineGuardedModel = async () => false;
 
 export function DetailRoute() {
   // URL drives the *initial* selection (deep links, browser back/forward),
@@ -109,37 +119,38 @@ export function DetailRoute() {
   const [conversationWidthMode, setConversationWidthMode] = useAtom(conversationWidthModeAtom);
   const conversationFontSizeMode = useAtomValue(conversationFontSizeAtom);
   const assistantDisplayName = useAtomValue(assistantDisplayNameAtom);
-  const [rightRailVisible, setRightRailVisible] = useAtom(rightRailVisibleAtom);
-  const [searchParams] = useSearchParams();
   const taskId = activeSessionId ?? urlTaskId;
   const turnStats = useSessionTurnStats(taskId);
 
+  const timelineRef = useRef<(() => void) | null>(null);
+  const gateway = useGateway();
+  const submitRecoverable = useSubmitRecoverablePrompt(gateway);
   const {
     resumeSession,
-    sendPrompt,
     interruptSession,
+    redirectSession,
     getSessionUsage,
     compressSession,
     getModelOptions,
     setSessionModel,
     setSessionReasoningEffort,
-    dispatchCommand,
     completePath,
-    attachImage,
-    attachImageBytes,
-    attachFile,
-    detectDroppedPath,
-  } = useGateway();
+  } = gateway;
   const { data: config } = useConfig();
   const { data: modelInfo } = useModelInfo();
   const { data: modelOptionsCache } = useModelOptions();
   const skillsQuery = useSkills();
   const activeProfile = useActiveProfileName();
+  const preview = useSessionPreviewPanel(activeProfile, resolvePersistentSessionId(urlTaskId));
   const enabledSkills = useMemo(
     () => (skillsQuery.data ?? []).filter((skill) => skill.enabled),
     [skillsQuery.data],
   );
-  const [selectedModel, setSelectedModel] = useState<ComposerModelSelection | null>(null);
+  const [pickedModel, setPickedModel] = useState<{ sessionId: string; selection: ComposerModelSelection } | null>(null);
+  const selectedModel = useMemo(() => {
+    if (!taskId) return null;
+    return pickedModel?.sessionId === taskId ? pickedModel.selection : readSessionModelOverride(taskId);
+  }, [pickedModel, taskId]);
   // 思考强度是全局配置（agent.reasoning_effort），不分会话；本地态仅用于
   // 选中后即时反馈，等 config 重新拉到后两者一致。null 表示尚未本地改过，
   // 以配置里的值为准（再读不到则回落到后端默认）。
@@ -159,7 +170,15 @@ export function DetailRoute() {
     runtimeIsBusy,
     isLiveSession,
   } = useSessionResolution(taskId);
-  const [sessionUsage, setSessionUsage] = useSessionUsagePolling({
+  const stop = useAtomValue(stoppingTurnsAtom)[runtimeSessionId ?? taskId ?? ""];
+  const notices = useAtomValue(promptNoticesAtom);
+  const deliveryNotices = useMemo(() => Object.values(notices).filter((notice) =>
+    notice.profile === activeProfile && (
+      [taskId, runtimeSessionId, activeMappedGatewaySessionId, restSessionId].includes(notice.sessionId) ||
+      resolvePersistentSessionId(notice.sessionId) === restSessionId
+    )),
+  [notices, activeProfile, taskId, runtimeSessionId, activeMappedGatewaySessionId, restSessionId]);
+  const [sessionUsage, setSessionUsage, refreshUsage] = useSessionUsagePolling({
     gatewaySessionId: usageGatewaySessionId,
     restSessionId,
     runtimeIsBusy,
@@ -199,23 +218,58 @@ export function DetailRoute() {
     taskId,
     usageGatewaySessionId,
   ]);
-  const { data: session } = useSession(restSessionId);
+  const sessionQuery = useSession(restSessionId);
+  const session = sessionQuery.data;
   const messagesQuery = useSessionMessages(restSessionId);
   const { data: messagesData, isLoading } = messagesQuery;
+  useEffect(() => {
+    if (!deliveryNotices.length || runtime.streamStatus !== "complete") return;
+    const timers = [300, 1500, 4000].map((delay) => window.setTimeout(() => {
+      for (const notice of deliveryNotices) {
+        if (notice.status === "uncertain") void notice.refreshAfterTurn();
+      }
+    }, delay));
+    return () => timers.forEach(window.clearTimeout);
+  }, [deliveryNotices, runtime.streamStatus]);
+  useEffect(() => {
+    if (restSessionId && messagesData) {
+      for (const notice of deliveryNotices) notice.observeHistory(restSessionId, messagesData);
+    }
+  }, [deliveryNotices, restSessionId, messagesData]);
   const { data: sessionsData } = useSessions();
   const sessionData = session;
   const sessionSummary = sessionsData?.sessions.find(
     (item) => item.id === restSessionId || item.id === taskId,
   );
+  const queryClient = useQueryClient();
+  const historyModel = useMemo(() => {
+    if (sessionSummary?.model) return sessionSummary.model;
+    // History also caches archived sessions and pages outside the sidebar's first page.
+    const pages = queryClient.getQueriesData<SessionsResponse>({ queryKey: ["sessions", activeProfile] });
+    for (const [, page] of pages) {
+      const row = page?.sessions.find((item) => item.id === restSessionId || item.id === taskId);
+      if (row?.model) return row.model;
+    }
+    return undefined;
+  }, [activeProfile, queryClient, restSessionId, sessionSummary, taskId]);
+  const recordedModel = useMemo(() => storedSessionModel(sessionData), [sessionData]);
+  const { model: contextSelection, confirm, status } = useSessionModelConfirmation({
+    profile: activeProfile, sessionId: restSessionId, detail: recordedModel, selected: selectedModel,
+    history: historyModel, usage: sessionUsage, refresh: refreshUsage,
+  });
+  const model = contextSelection?.model;
+  const unresolvedModelStatus = status ?? (sessionQuery.isError ? "failed"
+    : sessionData || !restSessionId ? "unrecorded" : "loading");
   const copyableSessionId = sessionData?.id ?? sessionSummary?.id ?? restSessionId ?? taskId ?? "";
 
-  // Workspace bound to *this* session (#216): prefer the backend's stored cwd
-  // (source of truth), then the client-side session→workspace map. Empty string
-  // lets the composer fall back to its own default (last-used global workspace).
-  const sessionWorkspace = useMemo(
-    () => resolveSessionWorkspace(sessionData?.cwd ?? sessionSummary?.cwd, [restSessionId, taskId]),
-    [sessionData?.cwd, sessionSummary?.cwd, restSessionId, taskId],
-  );
+  // Only Core can establish the directory used by this conversation's tools.
+  const storedSession = sessionData ?? sessionSummary;
+  const sessionWorkspace = storedSession?.cwd?.trim() || "";
+  const storedSessionId = storedSession?.id;
+  useEffect(() => {
+    // The Projects view indexes sessions by their confirmed workspace.
+    if (storedSessionId && sessionWorkspace) rememberSessionWorkspace(storedSessionId, sessionWorkspace);
+  }, [storedSessionId, sessionWorkspace]);
   const composerDraftKey = useMemo(
     () => composerDraftStorageKey({
       kind: "session",
@@ -224,13 +278,18 @@ export function DetailRoute() {
     }),
     [activeProfile, restSessionId, taskId],
   );
+  const routeDraftKey = useMemo(
+    () => composerDraftStorageKey({ kind: "session", sessionId: taskId, profile: activeProfile }),
+    [activeProfile, taskId],
+  );
   const storedComposerDraft = useMemo(
-    () => readComposerDraftByKey(composerDraftKey),
-    [composerDraftKey],
+    () => readComposerDraftByKey(routeDraftKey) || readComposerDraftByKey(composerDraftKey),
+    [routeDraftKey, composerDraftKey],
   );
   const onComposerDraftChange = useCallback((text: string) => {
     writeComposerDraftByKey(composerDraftKey, text);
-  }, [composerDraftKey]);
+    if (routeDraftKey !== composerDraftKey) writeComposerDraftByKey(routeDraftKey, "");
+  }, [composerDraftKey, routeDraftKey]);
 
   // Sync URL → atom on mount and whenever URL changes (browser back/forward
   // or a deep-link entry). Sidebar / history clicks already update the atom
@@ -240,53 +299,16 @@ export function DetailRoute() {
     if (urlTaskId && urlTaskId !== activeSessionId) setActiveId(urlTaskId);
   }, [urlTaskId, activeSessionId, setActiveId]);
 
-  // ⌘B / Ctrl+B toggles the rich-preview right rail (issue #233). A ref holds
-  // the latest visibility so the listener stays attached once.
-  const railVisibleRef = useRef(rightRailVisible);
-  railVisibleRef.current = rightRailVisible;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "b") {
         event.preventDefault();
-        setRightRailVisible(!railVisibleRef.current);
+        preview.toggle();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [setRightRailVisible]);
-
-  // Deep link: arriving with ?panel=… opens the rail to that tab. Runs once so
-  // a later manual close isn't fought by this effect.
-  const didAutoOpenRail = useRef(false);
-  useEffect(() => {
-    if (didAutoOpenRail.current) return;
-    didAutoOpenRail.current = true;
-    if (searchParams.has(PREVIEW_PANEL_QUERY_KEY) && !railVisibleRef.current) {
-      setRightRailVisible(true);
-    }
-  }, [searchParams, setRightRailVisible]);
-
-
-  // Reset the user-selected model whenever the route changes to a different
-  // session — otherwise the composer chip would carry over the previous
-  // session's choice (or the global last-used model) instead of reflecting
-  // this session's own model.
-  //
-  // Prefer a renderer-memory session-model override when present: that's
-  // the path panel-composer uses to hand off the just-picked
-  // model so detail doesn't briefly show the global default before the
-  // backend round-trips back with the real session model.
-  //
-  // Don't delete the renderer-memory override here — StrictMode runs effects twice
-  // (mount → unmount → mount) in dev, and an eager delete on the first run
-  // means the second run reads nothing and clobbers selectedModel back to
-  // null. The override map dies with the window; per-session-id keys never
-  // collide, so leaving stale entries is safe.
-  useEffect(() => {
-    const override = taskId ? readSessionModelOverride(taskId) : null;
-    setSelectedModel(override);
-    setSessionUsage(null);
-  }, [setSessionUsage, taskId]);
+  }, [preview.toggle]);
 
   useEffect(() => {
     return subscribeSessionUiStateChanges(() => {
@@ -325,20 +347,15 @@ export function DetailRoute() {
 
   const ensureGatewaySession = useCallback(async (): Promise<string> => {
     if (!taskId) throw new Error("缺少会话 ID");
-    if (restSessionId && !activeMappedGatewaySessionId) {
-      // Old deep links can still use a gateway ID from a previous process.
-      // Resolve that alias to its persistent ID before resuming, too.
-      // No URL navigate after the resume — atom + gwSessionIdAtom hold
-      // the authoritative state; downstream callers go through
-      // resolveGatewaySessionId / resolvePersistentSessionId helpers
-      // which understand both id shapes. The async navigate that used
-      // to live here was the source of #52 (closure-stale replace
-      // yanking the URL back to the previous session after rapid
-      // switches). See #53 for the broader rework.
-      return await resumeSession(restSessionId);
+    if (restSessionId) {
+      const attachedId = resolveGatewaySessionId(restSessionId);
+      if (!attachedId || !isGatewaySessionAttached(attachedId)) return await resumeSession(restSessionId);
+      return attachedId;
     }
     return activeMappedGatewaySessionId ?? taskId;
   }, [activeMappedGatewaySessionId, restSessionId, resumeSession, taskId]);
+
+  const connectForPrompt = useCallback(() => confirm(ensureGatewaySession), [confirm, ensureGatewaySession]);
 
   // Follow the backend's compression tip (issue #305). When a session.resume is
   // redirected to a live continuation (recorded in sessionTipRedirectAtom), the
@@ -351,11 +368,15 @@ export function DetailRoute() {
   // route reaches the tip this is a no-op (no navigation loop).
   const tipRedirects = useAtomValue(sessionTipRedirectAtom);
   useEffect(() => {
+    // A new URL can commit before its selection catches up. Only redirect the
+    // conversation still named by the URL.
+    if (urlTaskId !== taskId) return;
     const tip = pickTipRedirect(tipRedirects, { taskId, restSessionId, activeSessionId });
     if (!tip) return;
-    setActiveId(tip);
+    // The URL effect selects the tip after navigation. Selecting it early lets
+    // the previous URL restore the old session while the navigation is pending.
     navigate(`/tasks/${tip}`, { replace: true });
-  }, [tipRedirects, taskId, restSessionId, activeSessionId, setActiveId, navigate]);
+  }, [tipRedirects, urlTaskId, taskId, restSessionId, activeSessionId, navigate]);
 
   const storedMessages = useMemo(
     () => attachTurnStatsMetadata(messagesResponseToHermesUIMessages(messagesData), turnStats),
@@ -364,7 +385,9 @@ export function DetailRoute() {
 
   useEffect(() => {
     const sessionId = runtimeSessionId ?? taskId;
-    if (!sessionId || !runtimeIsBusy || storedMessages.length === 0) return;
+    // 空的已存历史也要调用：回合结束后迟到事件留下的空 streaming 残片只靠
+    // 本地状态就能识别（新会话第一轮时历史可能还没拉到）。
+    if (!sessionId || !runtimeIsBusy) return;
     recoverCompletedTurnFromStoredMessages({
       sessionId,
       storedMessages,
@@ -405,94 +428,95 @@ export function DetailRoute() {
       appendNotice({
         sessionId,
         text: busy
-          ? "当前回合正在进行，请先停止后再压缩上下文。"
+          ? "Hermes 正在回复，请先停止再压缩上下文。"
           : `压缩上下文失败：${message}`,
         level: busy ? "info" : "error",
       });
     }
   }, [appendNotice, compressSession, getSessionUsage, setSessionUsage]);
 
-  // The actual send. Shared by direct submits and by draining the queue.
   const submitPayload = useCallback(async (
     payload: ComposerSubmitPayload,
     updateAttachment: ComposerSubmitControls["updateAttachment"] = () => {},
+    delivery: { queued?: boolean; stoppedTurn?: Promise<StopOutcome> } = {},
   ) => {
     if (!taskId) return;
-    const gatewaySessionId = await ensureGatewaySession();
-    if (payload.workspacePath) {
-      rememberWorkspaceProject(payload.workspacePath);
-      rememberSessionWorkspace(taskId, payload.workspacePath);
-      rememberSessionWorkspace(gatewaySessionId, payload.workspacePath);
-      rememberSessionWorkspace(restSessionId, payload.workspacePath);
-    }
-    // A `/skill <name>` invocation dispatches to the backend skill registry; the
-    // returned payload becomes the transport text while the composer still shows
-    // the literal command. Mirrors the new-task path in use-create-and-send-session.
-    let transportText: string | undefined;
-    const skillCommand = resolveComposerSkillCommand(payload.text, payload.skillCommandNames);
-    if (skillCommand) {
-      const dispatched = await dispatchCommand(
-        gatewaySessionId,
-        skillCommand.name,
-        skillCommand.arg,
-      );
-      if (dispatched.type === "skill" && dispatched.message?.trim()) {
-        transportText = dispatched.message;
-      }
-    }
-    const prepared = await prepareComposerPrompt(gatewaySessionId, payload, {
-      attachImage,
-      attachImageBytes,
-      attachFile,
-      remote: isRemoteConnection(),
-      readImageBytes: readImageBytesFromPath,
-      readFileDataUrl,
-      detectDroppedPath,
-      uploadFile: uploadAttachmentFile,
-      onAttachmentUpdate: updateAttachment,
-    }, { transportText });
-    await sendPrompt(gatewaySessionId, prepared.promptText, {
-      displayText: prepared.displayText,
-      displayImages: prepared.displayImages,
-    });
-  }, [attachFile, attachImage, attachImageBytes, detectDroppedPath, dispatchCommand, ensureGatewaySession, restSessionId, sendPrompt, taskId]);
+    await submitRecoverable({
+      kind: "existing", sessionId: taskId, persistentId: restSessionId, connect: connectForPrompt, ...delivery,
+    }, { ...payload, workspacePath: sessionWorkspace || undefined }, { updateAttachment });
+  }, [connectForPrompt, restSessionId, sessionWorkspace, submitRecoverable, taskId]);
 
+  const pendingClarification = runtime.pendingClarifications?.[0];
+  const removeClarification = useSetAtom(removeClarificationAtom);
+
+  // onSend 在 steerQueuedEntry 之前定义（后者依赖队列状态），经 ref 调用。
+  const steerQueuedEntryRef = useRef<(entry: QueuedPromptEntry) => void>(() => {});
   const onSend = useCallback(async (
     payload: ComposerSubmitPayload,
     controls: ComposerSubmitControls,
   ) => {
     if (!taskId) return;
+    const followAcceptedSend = timelineRef.current;
+    if (stop) {
+      await submitPayload(payload, controls.updateAttachment, { stoppedTurn: stop.done });
+      followAcceptedSend?.();
+      return;
+    }
     const builtin = parseBuiltinComposerCommand(payload.text);
     if (builtin?.name === "compress") {
       const sessionId = await ensureGatewaySession();
       void runManualCompress(sessionId, builtin.arg);
       return;
     }
-    // Park the submission while the agent is busy; the composer clears on resolve
-    // and the queue drains (auto on settle, or manually) when it frees up.
+    // Queue before releasing the tool: the turn can settle as soon as the
+    // gateway processes the skip, and that transition drains the queue.
     if (runtimeIsBusy) {
-      enqueueQueuedPrompt(taskId, { text: payload.text, attachments: payload.attachments }, Date.now());
-      return;
+      const { deliveryMode, ...queued } = payload;
+      const entry = enqueueQueuedPrompt(taskId, queued, Date.now());
+      // Enter 默认立即送达（steer）；送不到就留在队列里，回复结束后自动发送。
+      if (entry && deliveryMode === "steer") steerQueuedEntryRef.current(entry);
     }
-    await submitPayload(payload, controls.updateAttachment);
-  }, [ensureGatewaySession, runManualCompress, runtimeIsBusy, submitPayload, taskId]);
+    if (pendingClarification) {
+      const skip = getGatewayClient().request("clarify.respond", {
+        session_id: pendingClarification.sessionId,
+        request_id: pendingClarification.requestId,
+        answer: "",
+      }).then(() => removeClarification(pendingClarification));
+      if (runtimeIsBusy) {
+        // The queue already owns this draft. Leave the card available on error.
+        void skip.catch((error) => console.error("Failed to skip pending clarification:", error));
+      } else {
+        await skip;
+      }
+    }
+    if (!runtimeIsBusy) await submitPayload(payload, controls.updateAttachment);
+    followAcceptedSend?.();
+  }, [ensureGatewaySession, pendingClarification, removeClarification, runManualCompress, runtimeIsBusy, stop, submitPayload, taskId]);
+
+  // 错误卡上的「重试」：把这一轮的提问原样再发一次（附件不重发）。
+  const retryLastPrompt = useCallback(() => {
+    const lastUser = [...chatMessages].reverse().find((message) => message.role === "user" && message.text?.trim());
+    if (!lastUser?.text) return;
+    void onSend({ text: lastUser.text, attachments: [] }, { updateAttachment: () => {} });
+  }, [chatMessages, onSend]);
 
   // ---- Send queue (drain on settle, send-now / edit / delete) --------------
   const queuedPrompts = useQueuedPrompts(taskId);
   const [composerPrefill, setComposerPrefill] = useState<ComposerPrefillState>({ text: "", nonce: 0 });
   const drainingRef = useRef(false);
-  const previousBusyRef = useRef(runtimeIsBusy);
+  const normalCompletions = runtime.normalCompletionCount ?? 0;
+  const previousTurnRef = useRef({ taskId, busy: runtimeIsBusy, normalCompletions });
   const userInterruptedRef = useRef(false);
 
-  const drainEntry = useCallback(async (entry: QueuedPromptEntry) => {
+  const drainEntry = useCallback(async (entry: QueuedPromptEntry, onAccepted?: () => void) => {
     if (!taskId || drainingRef.current) return;
     drainingRef.current = true;
     try {
       await submitPayload({
-        text: entry.text,
-        attachments: entry.attachments,
-        skillCommandNames: enabledSkills.map((skill) => skill.name),
-      });
+        ...entry,
+        skillCommandNames: entry.skillCommandNames ?? enabledSkills.map((skill) => skill.name),
+      }, undefined, { queued: true });
+      onAccepted?.();
       removeQueuedPrompt(taskId, entry.id);
     } catch (error) {
       console.error("Failed to drain queued prompt:", error);
@@ -504,8 +528,13 @@ export function DetailRoute() {
   // Auto-drain the next queued prompt when the agent settles (busy → idle),
   // unless an explicit Stop just interrupted the turn.
   useEffect(() => {
-    const wasBusy = previousBusyRef.current;
-    previousBusyRef.current = runtimeIsBusy;
+    const previous = previousTurnRef.current;
+    previousTurnRef.current = { taskId, busy: runtimeIsBusy, normalCompletions };
+    if (previous.taskId !== taskId) {
+      userInterruptedRef.current = false;
+      return;
+    }
+    const wasBusy = previous.busy;
     if (runtimeIsBusy && !wasBusy) {
       userInterruptedRef.current = false;
       return;
@@ -519,18 +548,56 @@ export function DetailRoute() {
       wasBusy,
       queueLength: queuedPrompts.length,
       userInterrupted: interrupted,
+      completedNormally: normalCompletions > previous.normalCompletions,
     })) {
       void drainEntry(queuedPrompts[0]!);
     }
-  }, [drainEntry, queuedPrompts, runtimeIsBusy]);
+  }, [drainEntry, normalCompletions, queuedPrompts, runtimeIsBusy, taskId]);
+
+  // 「立即发送」：空闲时照旧直接发送；回复进行中则把纯文字消息即时送达
+  // agent（session.redirect，Claude Desktop 式 steering）。没送达（回合恰好
+  // 结束、旧内核不支持）就留在队列里，回复结束后照常自动发送。
+  const [steeringQueuedId, setSteeringQueuedId] = useState<string | null>(null);
+  const [steerNotice, setSteerNotice] = useState<string | undefined>(undefined);
+  const steerQueuedEntry = useCallback((entry: QueuedPromptEntry) => {
+    if (!taskId || !canSteerQueuedEntry(entry) || steeringQueuedId) return;
+    setSteerNotice(undefined);
+    setSteeringQueuedId(entry.id);
+    void redirectSession(runtimeSessionId ?? taskId, entry.text)
+      .then((status) => {
+        if (status === "rejected") {
+          setSteerNotice("这条消息没能立即送达，会在这次回复结束后自动发送。");
+          return;
+        }
+        removeQueuedPrompt(taskId, entry.id);
+        timelineRef.current?.();
+      })
+      .finally(() => setSteeringQueuedId(null));
+  }, [redirectSession, runtimeSessionId, steeringQueuedId, taskId]);
+  steerQueuedEntryRef.current = steerQueuedEntry;
 
   const onQueueSendNow = useCallback((id: string) => {
     const entry = queuedPrompts.find((item) => item.id === id);
-    if (entry) void drainEntry(entry);
-  }, [drainEntry, queuedPrompts]);
+    if (!entry || !taskId) return;
+    setSteerNotice(undefined);
+    if (!runtimeIsBusy) {
+      void drainEntry(entry, timelineRef.current ?? undefined);
+      return;
+    }
+    steerQueuedEntry(entry);
+  }, [drainEntry, queuedPrompts, runtimeIsBusy, steerQueuedEntry, taskId]);
+
+  useEffect(() => {
+    setSteerNotice(undefined);
+  }, [taskId]);
 
   const onQueueEdit = useCallback((entry: QueuedPromptEntry) => {
-    setComposerPrefill((prefill) => ({ text: entry.text, nonce: prefill.nonce + 1, sessionId: taskId }));
+    setComposerPrefill((prefill) => ({
+      text: entry.text,
+      attachments: entry.attachments,
+      nonce: prefill.nonce + 1,
+      sessionId: taskId,
+    }));
     removeQueuedPrompt(taskId, entry.id);
   }, [taskId]);
 
@@ -538,12 +605,9 @@ export function DetailRoute() {
     removeQueuedPrompt(taskId, id);
   }, [taskId]);
 
-  // Switching sessions must not leak one task's edit draft / busy-transition
-  // bookkeeping into another.
+  // A queued edit belongs to the session that opened it.
   useEffect(() => {
     setComposerPrefill({ text: "", nonce: 0 });
-    previousBusyRef.current = false;
-    userInterruptedRef.current = false;
   }, [taskId]);
 
   // Capability discovery is server-global — don't piggy-back on
@@ -558,18 +622,26 @@ export function DetailRoute() {
     [getModelOptions],
   );
 
+  const confirmModel = useOptionalConfirm()?.confirm ?? declineGuardedModel;
   const onModelSelect = useCallback(async (selection: ComposerModelSelection) => {
     const gatewaySessionId = await ensureGatewaySession();
-    await setSessionModel(gatewaySessionId, selection.model, selection.provider);
-    setSelectedModel({
-      ...selection,
-      contextWindow: resolveModelContextWindow(config, selection),
+    // Guarded (expensive) picks need the user's OK first; a cancel throws and
+    // leaves both the session and the displayed model unchanged.
+    const result = await confirmSessionModel(setSessionModel, confirmModel, gatewaySessionId, selection.model, selection.provider);
+    if (taskId) setPickedModel({
+      sessionId: taskId,
+      selection: { ...selection, contextWindow: resolveModelContextWindow(config, selection) },
     });
     recordModelUsage(selection);
+    if (result.deferred) {
+      appendNotice({ sessionId: gatewaySessionId, text: `这次回复结束后，将改用 ${selection.model}。`, level: "info" });
+    } else if (result.warning?.trim()) {
+      appendNotice({ sessionId: gatewaySessionId, text: result.warning.trim(), level: "warning" });
+    }
     await getSessionUsage(gatewaySessionId)
       .then(setSessionUsage)
       .catch(() => {});
-  }, [config, ensureGatewaySession, getSessionUsage, setSessionModel, setSessionUsage]);
+  }, [appendNotice, config, confirmModel, ensureGatewaySession, getSessionUsage, setSessionModel, setSessionUsage, taskId]);
 
   const onConfigureProvider = useCallback((providerId: string) => {
     navigate(`/models#provider-${providerId}`);
@@ -610,16 +682,7 @@ export function DetailRoute() {
           sessionSummary?.title,
         preview: sessionData?.preview ?? sessionSummary?.preview,
       })
-    : "会话详情";
-  const model = selectedModel?.model ?? sessionUsage?.model ?? sessionData?.model ?? "";
-  const contextSelection = useMemo<ComposerModelSelection | null>(() => {
-    if (selectedModel) return selectedModel;
-    if (!model) return null;
-    return {
-      model,
-      provider: modelInfo?.provider,
-    };
-  }, [model, modelInfo?.provider, selectedModel]);
+    : "对话详情";
   const selectedContextMax = useMemo(
     () => resolveModelContextWindow(config, contextSelection),
     [config, contextSelection],
@@ -635,9 +698,10 @@ export function DetailRoute() {
     ? `${assistantDisplayName} 思考中 · ${formatElapsedTimer(composerTick)}`
     : undefined;
 
+  // 错误已经作为时间线里的错误卡出现，底部状态行不再重复一遍（P0-3）。
   const timelineStatus =
-    runtime.statusMessage ||
-    (runtimeIsBusy && chatMessages.length === 0 ? "任务运行中，等待输出…" : undefined);
+    (runtime.statusKind === "error" ? undefined : runtime.statusMessage) ||
+    (runtimeIsBusy && chatMessages.length === 0 ? "正在处理，请稍候…" : undefined);
   // `session.usage.context_used` 是运行时回报的当前上下文窗口用量，最准确。
   // 刚 resume 的 gw session 可能暂时返回 0，此时只能用当前已渲染消息做近似估算。
   // 不要再回退到 REST `input_tokens + output_tokens`：那是会话累计账单用量，
@@ -677,7 +741,7 @@ export function DetailRoute() {
     <div className={s.page} data-conversation-width={conversationWidthMode} style={pageStyle}>
       <TopBar
         title={title}
-        sub={model ? `本会话 ${model}` : undefined}
+        sub={model ? `当前模型 ${model}` : undefined}
         right={
           <>
             <ConversationWidthControl
@@ -695,24 +759,21 @@ export function DetailRoute() {
                 ) : (
                   <Copy size={12} aria-hidden="true" />
                 )}
-                <span>
-                  {sessionIdCopyState === "copied"
-                    ? "已复制"
-                    : sessionIdCopyState === "error"
-                      ? "复制失败"
-                      : "复制会话 ID"}
-                </span>
+                {/* P2-2：会话 ID 是排障信息，平时只留图标（悬停可见），复制后才出字。 */}
+                {sessionIdCopyState === "copied" || sessionIdCopyState === "error" ? (
+                  <span>{sessionIdCopyState === "copied" ? "已复制" : "复制失败"}</span>
+                ) : null}
               </TopBarActionButton>
             ) : null}
             <TopBarActionButton
               onClick={() => setSubagentPanelOpen((v) => !v)}
               data-active={subagentPanelOpen ? "true" : undefined}
-              title="子Agent 监视"
-              aria-label="子Agent 监视"
+              title="子 Agent"
+              aria-label="子 Agent"
               aria-pressed={subagentPanelOpen}
             >
               <Bot size={12} aria-hidden="true" />
-              <span>子Agent</span>
+              <span>子 Agent</span>
               {subagentTotal > 0 ? (
                 <span className={s.subagentBadge} data-active={subagentActive > 0 ? "true" : undefined}>
                   {subagentActive > 0 ? subagentActive : subagentTotal}
@@ -720,11 +781,11 @@ export function DetailRoute() {
               ) : null}
             </TopBarActionButton>
             <TopBarActionButton
-              onClick={() => setRightRailVisible(!rightRailVisible)}
-              data-active={rightRailVisible ? "true" : undefined}
+              onClick={preview.toggle}
+              data-active={preview.panel ? "true" : undefined}
               title="预览面板（⌘B）"
               aria-label="预览面板"
-              aria-pressed={rightRailVisible}
+              aria-pressed={Boolean(preview.panel)}
             >
               <PanelRight size={12} aria-hidden="true" />
               <span>预览</span>
@@ -739,19 +800,28 @@ export function DetailRoute() {
               把滚动定位到底部，避免新会话内容先以上一个会话的滚动位置绘制、再
               在 650ms 的滚动校正窗口里反复跳动（用户感知为"闪烁两下"）。 */}
           <MessageTimeline
+            jumpRef={timelineRef}
             key={taskId}
             messages={chatMessages}
+            deliveryNotices={deliveryNotices}
             loading={isLoading && runtime.messages.length === 0}
             statusMessage={timelineStatus}
             pendingApproval={
-              pendingApproval ? (
-                <ApprovalDialog approval={pendingApproval} />
-              ) : undefined
+              pendingApproval || pendingClarification ? <>
+                {pendingApproval && <ApprovalDialog approval={pendingApproval} />}
+                {pendingClarification && (
+                  <ClarificationDialog
+                    key={`${pendingClarification.requestId}:${Object.keys(pendingClarification.answers ?? {}).length}`}
+                    request={pendingClarification}
+                  />
+                )}
+              </> : undefined
             }
             turnStartedAt={runtimeIsBusy ? runtime.turnStartedAt : undefined}
             sessionUsage={runtimeIsBusy ? sessionUsage : undefined}
             progressModel={runtimeIsBusy ? model || undefined : undefined}
             autoTts={autoTts}
+            onRetryError={runtimeIsBusy ? undefined : retryLastPrompt}
           />
           <div className={s.composerArea}>
             {runtimeIsBusy && stall.isStalled ? (
@@ -761,26 +831,35 @@ export function DetailRoute() {
               entries={queuedPrompts}
               busy={runtimeIsBusy}
               editingId={null}
+              sendingId={steeringQueuedId}
+              notice={steerNotice}
               onSendNow={onQueueSendNow}
               onEdit={onQueueEdit}
               onDelete={onQueueDelete}
             />
+            {stop?.waiting && <div role="status">正在停止…</div>}
             <GooseComposer
-              key={`${taskId}:${composerDraftKey ?? "draft"}`}
+              key={routeDraftKey ?? taskId}
               flushBottom
-              initialWorkspacePath={sessionWorkspace}
+              sessionWorkspacePath={sessionWorkspace}
               initial={composerInitial}
               initialNonce={composerInitialNonce}
+              initialAttachments={hasActiveComposerPrefill ? composerPrefill.attachments : undefined}
               onDraftChange={onComposerDraftChange}
               onSend={onSend}
               loadingPlaceholder={composerLoadingPlaceholder}
               showMeta={false}
-              loading={runtimeIsBusy}
+              loading={runtimeIsBusy && !stop}
+              busySubmitMode={pendingClarification ? "follow-up" : "queue"}
               onStop={onStop}
               voiceConfig={config ?? null}
               modelPicker={{
                 selected: contextSelection,
-                label: model || modelInfo?.model,
+                sessionModelStatus: model ? undefined : unresolvedModelStatus,
+                onRetrySessionModel: () => {
+                  void sessionQuery.refetch();
+                  if (usageGatewaySessionId) void refreshUsage(usageGatewaySessionId);
+                },
                 loadOptions: loadModelOptions,
                 initialOptions: modelOptionsCache ?? null,
                 onSelect: onModelSelect,
@@ -796,7 +875,7 @@ export function DetailRoute() {
                 skills: enabledSkills,
                 loading: skillsQuery.isLoading || skillsQuery.isFetching,
                 error: skillsQuery.isError
-                  ? (skillsQuery.error instanceof Error ? skillsQuery.error.message : "Skill 加载失败")
+                  ? (skillsQuery.error instanceof Error ? skillsQuery.error.message : "技能加载失败")
                   : undefined,
                 disabled: runtimeIsBusy,
               }}
@@ -814,15 +893,18 @@ export function DetailRoute() {
             />
           </div>
         </div>
-        {rightRailVisible && taskId ? (
+        {preview.panel && taskId ? (
           <PreviewRail
             sessionId={taskId}
             workspaceRoot={sessionWorkspace}
-            onClose={() => setRightRailVisible(false)}
+            active={preview.panel}
+            onSelect={preview.select}
+            onClose={() => preview.select(null)}
           />
         ) : null}
         {subagentPanelOpen ? (
           <SubagentPanel
+            sessionId={runtimeSessionId || activeMappedGatewaySessionId || usageGatewaySessionId || undefined}
             subagents={subagents}
             cliDelegations={cliDelegations}
             onClose={() => setSubagentPanelOpen(false)}
@@ -837,6 +919,74 @@ export function DetailRoute() {
 
 /* ── Approval Dialog ──────────────────────────────────────────────────── */
 
+function ClarificationDialog({ request }: { request: PendingClarification }) {
+  const remove = useSetAtom(removeClarificationAtom);
+  const recordAnswer = useSetAtom(recordClarificationAnswerAtom);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  // Batch clarifies arrive as `questions` (the gateway's native shape) and are
+  // answered one question at a time: each `clarify.respond` reply carries the
+  // `remaining` qids until every question has an answer.
+  const batch = request.questions ?? [];
+  const answers = request.answers ?? {};
+  const current = batch.length > 0 ? batch.find((q) => !(q.qid in answers)) : undefined;
+  const choices = current ? current.choices : request.choices;
+  const multiSelect = current ? current.multiSelect : request.multiSelect;
+  const question = current ? current.question : request.question;
+  const answer = text.trim() || (multiSelect ? JSON.stringify(selected) : selected[0] ?? "");
+  const canSend = Boolean(text.trim() || selected.length);
+  const progress = batch.length > 1 ? `（第 ${Object.keys(answers).length + 1}/${batch.length} 题）` : "";
+  const respond = async () => {
+    if (sending || !canSend) return;
+    setSending(true);
+    setError("");
+    try {
+      const result = (await getGatewayClient().request("clarify.respond", {
+        session_id: request.sessionId,
+        request_id: request.requestId,
+        answer,
+        ...(current ? { question_id: current.qid } : {}),
+      })) as { remaining?: unknown } | undefined;
+      const remaining = Array.isArray(result?.remaining) ? result.remaining : [];
+      if (current && remaining.length > 0) {
+        recordAnswer({ sessionId: request.sessionId, requestId: request.requestId, qid: current.qid, answer });
+        setSelected([]);
+        setText("");
+      } else {
+        remove(request);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <form className={s.approvalCard} aria-label="补充信息" onSubmit={(event) => { event.preventDefault(); void respond(); }}>
+      <div className={s.approvalHeader}>{question}{progress}</div>
+      <div className={s.clarificationChoices}>
+        {choices.map((choice) => (
+          <label key={choice}>
+            <input type={multiSelect ? "checkbox" : "radio"} name={request.requestId}
+              checked={selected.includes(choice)} disabled={sending}
+              onChange={(event) => setSelected(multiSelect
+                ? event.target.checked ? [...selected, choice] : selected.filter((item) => item !== choice)
+                : [choice])} />
+            {choice}
+          </label>
+        ))}
+      </div>
+      <textarea className={s.clarificationInput} aria-label="补充回答" placeholder="也可以输入自己的回答" value={text} onChange={(event) => setText(event.target.value)} disabled={sending} />
+      {error && <div className={s.approvalError}>发送失败：{error}</div>}
+      <div className={s.approvalActions}>
+        <button className={s.approvalApprove} type="submit" disabled={sending || !canSend}>{sending ? "发送中…" : "提交回答"}</button>
+      </div>
+    </form>
+  );
+}
+
 function ApprovalDialog({ approval }: { approval: { requestId: string; sessionId: string; command: string; reason?: string } }) {
   const navigate = useNavigate();
   const removeApproval = useSetAtom(removeApprovalAtom);
@@ -848,16 +998,17 @@ function ApprovalDialog({ approval }: { approval: { requestId: string; sessionId
     setResponding(choice);
     setError(null);
     try {
-      await getGatewayClient().request("approval.respond", {
+      const params = ApprovalRespondParams.parse({
         session_id: approval.sessionId,
         request_id: approval.requestId,
         choice,
       });
+      await getGatewayClient().request("approval.respond", params);
       removeApproval({ sessionId: approval.sessionId, requestId: approval.requestId });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error("Failed to respond to approval:", err);
-      setError(message || "审批响应发送失败");
+      setError(message || "没能发送你的选择，请重试");
     } finally {
       setResponding(null);
     }
@@ -865,16 +1016,16 @@ function ApprovalDialog({ approval }: { approval: { requestId: string; sessionId
 
   return (
     <div className={s.approvalCard}>
-      <div className={s.approvalHeader}>⚠ 需要确认执行</div>
+      <div className={s.approvalHeader}>⚠ 需要你确认</div>
       <div className={s.approvalCommand}>{approval.command}</div>
       {approval.reason && <div className={s.approvalReason}>{approval.reason}</div>}
       {error && <div className={s.approvalError}>发送失败：{error}</div>}
       <div className={s.approvalActions}>
         <button className={s.approvalApprove} onClick={() => respond("approve")} disabled={responding !== null}>
-          {responding === "approve" ? "发送中..." : "允许执行"}
+          {responding === "approve" ? "发送中…" : "允许执行"}
         </button>
         <button className={s.approvalDeny} onClick={() => respond("deny")} disabled={responding !== null}>
-          {responding === "deny" ? "发送中..." : "拒绝"}
+          {responding === "deny" ? "发送中…" : "拒绝"}
         </button>
         <button className={s.approvalSettings} onClick={() => navigate("/common#approval-mode")} disabled={responding !== null}>
           调整审批模式

@@ -11,7 +11,7 @@ export function PlaceholderSidebar({ tab }: PlaceholderSidebarProps) {
   return (
     <aside className={s.placeholder} aria-label="侧栏占位">
       <div className={s.label}>{label}</div>
-      <div className={s.body}>该面板侧栏待实现。</div>
+      <div className={s.body}>这里还在建设中。</div>
     </aside>
   );
 }

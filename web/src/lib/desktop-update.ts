@@ -195,7 +195,7 @@ export function bridgeUnavailableDesktopUpdateResult(currentVersion = DESKTOP_VE
     manifestUrl: "https://desktop.hermesagent.org.cn/latest.json",
     downloadUrl: DESKTOP_UPDATE_DOWNLOAD_URL,
     checkedAtMs: Date.now(),
-    error: "当前环境没有桌面端更新检查能力",
+    error: "当前环境不支持检查桌面端更新",
   };
 }
 

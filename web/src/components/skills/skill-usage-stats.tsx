@@ -59,13 +59,13 @@ export function SkillUsageStats({ profileOverride }: { profileOverride?: string 
   const leader = rows.find((row) => row.view_count > 0) ?? null;
 
   return (
-    <section className={s.page} aria-label="Skill 调用统计">
+    <section className={s.page} aria-label="技能使用统计">
       <header className={s.hero}>
         <div>
           <span className={s.eyebrow}>Usage Analytics</span>
-          <h2>Skill 调用统计</h2>
+          <h2>技能使用统计</h2>
           <p>
-            调用次数按 Core 完成的 Skill 加载统计；编辑操作单独计数，不会混入调用量。
+            统计每个技能被加载使用的次数；编辑技能的操作单独计数，不算在使用次数里。
           </p>
         </div>
         <div className={s.toolbar}>
@@ -100,7 +100,7 @@ export function SkillUsageStats({ profileOverride }: { profileOverride?: string 
         <div className={s.stateCard} data-tone="error" role="alert">
           <BarChart3 size={24} />
           <div>
-            <strong>无法加载 Skill 统计</strong>
+            <strong>技能统计加载失败</strong>
             <p>{query.error instanceof Error ? query.error.message : "请求失败，请稍后重试。"}</p>
           </div>
         </div>
@@ -118,9 +118,9 @@ export function SkillUsageStats({ profileOverride }: { profileOverride?: string 
             <article className={s.kpiCard}>
               <div className={s.kpiIcon}><Sparkles size={16} /></div>
               <div>
-                <span>已调用 Skill</span>
+                <span>用过的技能</span>
                 <strong>{integer(invokedSkills)}</strong>
-                <small>有过至少一次加载</small>
+                <small>至少用过一次</small>
               </div>
             </article>
             <article className={s.kpiCard}>
@@ -136,7 +136,7 @@ export function SkillUsageStats({ profileOverride }: { profileOverride?: string 
               <div>
                 <span>编辑操作</span>
                 <strong>{integer(skills.summary.total_skill_edits)}</strong>
-                <small>Skill 新建、更新与管理</small>
+                <small>新建、修改和管理技能</small>
               </div>
             </article>
           </div>
@@ -145,7 +145,7 @@ export function SkillUsageStats({ profileOverride }: { profileOverride?: string 
             <div className={s.panelHead}>
               <div>
                 <h3>调用排行</h3>
-                <p>按调用次数排序，进度条表示该周期内的调用占比。</p>
+                <p>按使用次数排序，进度条表示在这段时间里的占比。</p>
               </div>
               <span>{integer(skills.summary.total_skill_actions)} 次总操作</span>
             </div>
@@ -153,11 +153,11 @@ export function SkillUsageStats({ profileOverride }: { profileOverride?: string 
             {rows.length === 0 ? (
               <div className={s.emptyState}>
                 <BarChart3 size={24} />
-                <strong>这个时间范围内还没有 Skill 调用</strong>
-                <p>Hermes 在对话中加载 Skill 后，统计会自动出现在这里。</p>
+                <strong>这段时间还没有用过技能</strong>
+                <p>Hermes 在对话中用到技能后，统计会显示在这里。</p>
               </div>
             ) : (
-              <div className={s.ranking} role="table" aria-label="Skill 调用排行">
+              <div className={s.ranking} role="table" aria-label="技能使用排行">
                 <div className={s.rankingHead} role="row">
                   <span role="columnheader">Skill</span>
                   <span role="columnheader">调用分布</span>

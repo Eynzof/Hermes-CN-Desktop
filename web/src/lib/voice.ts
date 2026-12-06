@@ -138,7 +138,9 @@ export function isVoiceSetupErrorMessage(message: string): boolean {
     "faster-whisper",
     "hermes_local_stt_command",
     "语音识别尚未配置",
+    "语音识别还没有可用",
     "回复朗读尚未配置",
+    "回复朗读还没有可用",
     "需要配置",
   ].some((needle) => lower.includes(needle));
 }
@@ -149,11 +151,14 @@ export function voiceErrorMessage(error: unknown, fallback: string): string {
   if (!message) return fallback;
 
   const lower = message.toLowerCase();
+  if (lower.includes("no audio was received")) {
+    return "语音服务没有返回音频。请确认音色支持当前文本语言（中文可用 zh-CN-XiaoxiaoNeural），然后重试。";
+  }
   if (lower.includes("no stt provider available")) {
-    return "语音识别尚未配置可用提供方。请到“语音”设置选择本地识别，或填写 Groq、OpenAI、xAI、ElevenLabs 的 API Key。";
+    return "语音识别还没有可用的服务商。请到“语音”设置选择本地识别，或填写 Groq、OpenAI、xAI、ElevenLabs 的 API Key。";
   }
   if (lower.includes("no tts provider available")) {
-    return "回复朗读尚未配置可用的语音合成提供方。请到“语音”设置选择 Edge TTS（需 edge-tts 依赖）、OpenAI、ElevenLabs 或本地 TTS。";
+    return "回复朗读还没有可用的语音合成服务商。请到“语音”设置选择 Edge TTS（需 edge-tts 依赖）、OpenAI、ElevenLabs 或本地 TTS。";
   }
   if (lower.includes("groq_api_key")) {
     return "Groq 语音识别需要配置 GROQ_API_KEY，请到“语音”设置填写 API Key。";
@@ -168,13 +173,13 @@ export function voiceErrorMessage(error: unknown, fallback: string): string {
     return "xAI 语音识别需要配置 XAI_API_KEY 或完成 xAI OAuth，请到“语音”设置填写 API Key。";
   }
   if (lower.includes("edge-tts")) {
-    return "Edge TTS 依赖不可用；macOS 不自带 edge-tts，请安装该依赖，或到“语音”设置切换其它朗读提供方。";
+    return "Edge TTS 依赖不可用；macOS 不自带 edge-tts，请安装该依赖，或到“语音”设置切换其他朗读服务商。";
   }
   if (lower.includes("faster-whisper") || lower.includes("hermes_local_stt_command")) {
-    return "本地语音识别依赖不可用，请安装 faster-whisper、本地 whisper CLI，或到“语音”设置切换云端识别提供方。";
+    return "本地语音识别依赖不可用，请安装 faster-whisper、本地 whisper CLI，或到“语音”设置切换云端识别服务商。";
   }
   if (lower.includes("http 404") || lower.includes("not found")) {
-    return "当前 Hermes runtime 不支持语音接口，请先更新 runtime。";
+    return "当前内核不支持语音功能，请先更新内核。";
   }
   if (lower.includes("audio recording is empty")) {
     return "录音为空，请重新录制。";
@@ -183,7 +188,7 @@ export function voiceErrorMessage(error: unknown, fallback: string): string {
     return "录音过长或文件过大，请缩短录音后重试。";
   }
   if (lower.includes("payload must be an audio recording")) {
-    return "录音格式不受当前 runtime 支持，请换用系统默认麦克风后重试。";
+    return "当前内核不支持这种录音格式，请换用系统默认麦克风后重试。";
   }
   if (lower.includes("text is required")) {
     return "没有可朗读的文本。";

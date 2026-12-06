@@ -138,7 +138,7 @@ describe("session activity", () => {
             role: "assistant",
             createdAt: now,
             status: "streaming",
-            parts: [{ type: "progress", text: "正在唤醒Hermes..." }],
+            parts: [{ type: "progress", text: "正在唤醒 Hermes…" }],
           },
         ],
       },

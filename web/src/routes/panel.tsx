@@ -26,27 +26,19 @@ const TODAY_START_SEC = () => {
 };
 
 interface SectionProps {
-  num: string;
-  tag: string;
   title: string;
   meta?: React.ReactNode;
   children: React.ReactNode;
 }
 
-function Section({ num, tag, title, meta, children }: SectionProps) {
+function Section({ title, meta, children }: SectionProps) {
   return (
     <section className={s.section}>
-      <div className={s.sectionNum}>§ {num}</div>
-      <div className={s.sectionBody}>
-        <div className={s.sectionHead}>
-          <div className={s.sectionLh}>
-            <span className={s.sectionTag}>[ {tag} ]</span>
-            <h2 className={s.sectionTitle}>{title}</h2>
-          </div>
-          {meta && <div className={s.sectionMeta}>{meta}</div>}
-        </div>
-        {children}
+      <div className={s.sectionHead}>
+        <h2 className={s.sectionTitle}>{title}</h2>
+        {meta && <div className={s.sectionMeta}>{meta}</div>}
       </div>
+      {children}
     </section>
   );
 }
@@ -112,27 +104,23 @@ export function PanelRoute() {
           needsAttention={todayStats.needsAttention}
         />
 
-        <Section num="01" tag="开始" title="新任务">
+        <Section title="新对话">
           <PanelComposer />
         </Section>
 
         <Section
-          num="02"
-          tag="健康"
           title="当前状态"
           meta={<>实时刷新</>}
         >
           <HealthGrid />
         </Section>
 
-        {isLoading && <LoadingState variant="block" label="正在加载会话…" />}
+        {isLoading && <LoadingState variant="block" label="正在加载对话…" />}
 
         {active.length > 0 && (
           <Section
-            num="03"
-            tag="运行中"
             title="正在执行"
-            meta={`${active.length} 个任务 · 自动刷新`}
+            meta={`${active.length} 个对话 · 自动刷新`}
           >
             <div className={s.taskGrid}>
               {active.map((sess) => (
@@ -143,19 +131,15 @@ export function PanelRoute() {
         )}
 
         <Section
-          num={active.length > 0 ? "04" : "03"}
-          tag="近况"
-          title="最近会话"
+          title="最近对话"
           meta={`共 ${recent.length} 个`}
         >
           <RecentTable sessions={recent} onOpen={goSession} />
         </Section>
 
         <Section
-          num={active.length > 0 ? "05" : "04"}
-          tag="模板"
           title="快速起手"
-          meta="点击预填到 Composer"
+          meta="点击填入输入框"
         >
           <QuickStart />
         </Section>

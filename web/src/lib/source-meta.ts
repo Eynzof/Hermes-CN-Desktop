@@ -16,7 +16,7 @@ const KNOWN: Record<string, Omit<SourceMeta, "key">> = {
   wechat: { label: "微信", group: "im", tone: "wechat" },
   feishu: { label: "飞书", group: "im", tone: "feishu" },
   lark: { label: "Lark", group: "im", tone: "feishu" },
-  telegram: { label: "电报", group: "im", tone: "tg" },
+  telegram: { label: "Telegram", group: "im", tone: "tg" },
   slack: { label: "Slack", group: "im", tone: "slack" },
   discord: { label: "Discord", group: "im", tone: "discord" },
   whatsapp: { label: "WhatsApp", group: "im", tone: "whatsapp" },

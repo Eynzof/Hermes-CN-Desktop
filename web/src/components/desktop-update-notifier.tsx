@@ -1,128 +1,131 @@
 import { useEffect, useState } from "react";
-import { Download, Sparkles, RefreshCw } from "lucide-react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { Sparkles } from "lucide-react";
 import { Dialog } from "@hermes/shared-ui";
-import type { DesktopUpdateCheckResult } from "@hermes/protocol";
+import { useSoftwareUpdate } from "@/hooks/use-software-update";
 import {
-  checkDesktopUpdate,
-  DESKTOP_UPDATE_AUTO_CHECK_DATE_KEY,
-  DESKTOP_UPDATE_DISMISSED_VERSION_KEY,
-  desktopUpdateDateKey,
-  shouldRunAutoDesktopUpdateCheck,
-  shouldShowDesktopUpdateNotice,
-} from "@/lib/desktop-update";
-import { hasAppUpdateBridge, installAppUpdate } from "@/lib/app-update";
-import { openExternalUrl } from "@/lib/external-links";
-import { runtime } from "@/lib/runtime";
-import { readUiValue, writeUiValue } from "@/lib/ui-store";
-import { versionLabel } from "@/lib/build-info";
+  acceptSoftwareUpdateState, checkSoftwareUpdate, getSoftwareUpdateState,
+  postponeUpdate, refreshSoftwareUpdate, shouldRemindUpdate, updateImpact,
+  UPDATE_INTERVAL_MS, UPDATE_REMINDER_KEY,
+} from "@/lib/software-update";
+import { readUiValue } from "@/lib/ui-store";
+import { isAppVisible, subscribeAppVisibility } from "@/lib/app-visibility";
 import s from "./desktop-update-notifier.module.css";
 
-let autoCheckPromise: Promise<DesktopUpdateCheckResult> | null = null;
-
-function rememberDismissedVersion(result: DesktopUpdateCheckResult | null): void {
-  if (result?.latestVersion) {
-    writeUiValue(DESKTOP_UPDATE_DISMISSED_VERSION_KEY, result.latestVersion);
-  }
+export const APP_UPDATE_INITIAL_DELAY_MS = 60_000;
+export const APP_UPDATE_INTERVAL_MS = UPDATE_INTERVAL_MS;
+export const APP_UPDATE_JITTER_MS = 30 * 60 * 1000;
+export function nextAppUpdateDelay(random = Math.random) {
+  return Math.round(APP_UPDATE_INTERVAL_MS + (random() * 2 - 1) * APP_UPDATE_JITTER_MS);
 }
 
-function startAutoCheckIfNeeded(): Promise<DesktopUpdateCheckResult> | null {
-  if (autoCheckPromise) return autoCheckPromise;
+/** Phases where the snapshot or the reminder dialog can change within seconds. */
+const ACTIVE_UPDATE_PHASES = new Set(["available", "checking", "downloading", "ready", "waiting", "applying"]);
+export const APP_UPDATE_ACTIVE_POLL_MS = 5_000;
+export const APP_UPDATE_IDLE_POLL_MS = 60_000;
+export function updateSnapshotPollDelay(phase: string): number {
+  return ACTIVE_UPDATE_PHASES.has(phase) ? APP_UPDATE_ACTIVE_POLL_MS : APP_UPDATE_IDLE_POLL_MS;
+}
 
-  const lastAutoCheckDate = readUiValue<string | null>(DESKTOP_UPDATE_AUTO_CHECK_DATE_KEY, null);
-  if (!shouldRunAutoDesktopUpdateCheck(lastAutoCheckDate)) return null;
-
-  writeUiValue(DESKTOP_UPDATE_AUTO_CHECK_DATE_KEY, desktopUpdateDateKey());
-  autoCheckPromise = checkDesktopUpdate();
-  return autoCheckPromise;
+export function canOpenUpdateNotice(document: Document): boolean {
+  const active = document.activeElement;
+  return document.visibilityState === "visible" && document.hasFocus()
+    && !document.querySelector('[role="dialog"][aria-modal="true"], [data-update-blocked="true"]')
+    && !(active instanceof HTMLElement && (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)));
 }
 
 export function DesktopUpdateNotifier() {
-  const [result, setResult] = useState<DesktopUpdateCheckResult | null>(null);
+  const { state, supported } = useSoftwareUpdate();
   const [open, setOpen] = useState(false);
+  const [tick, setTick] = useState(0);
+  const navigate = useNavigate();
+  const location = useLocation();
 
   useEffect(() => {
-    if (runtime.platform === "web" || !window.hermesDesktop?.checkDesktopUpdate) return;
-
-    let cancelled = false;
-    const promise = startAutoCheckIfNeeded();
-    if (!promise) return;
-
-    promise.then((next) => {
-      if (cancelled) return;
-      const dismissedVersion = readUiValue<string | null>(DESKTOP_UPDATE_DISMISSED_VERSION_KEY, null);
-      if (shouldShowDesktopUpdateNotice(next, dismissedVersion)) {
-        setResult(next);
-        setOpen(true);
-      }
-    });
-
-    return () => {
-      cancelled = true;
+    if (!supported) return;
+    let disposed = false;
+    let timer: number;
+    let polling = false;
+    const initialCheckAt = Date.now() + APP_UPDATE_INITIAL_DELAY_MS;
+    let lastPollAt = 0;
+    const poll = async () => {
+      if (polling) return;
+      polling = true;
+      lastPollAt = Date.now();
+      try { await refreshSoftwareUpdate(); } finally { polling = false; }
+      if (!disposed) setTick((n) => n + 1);
     };
-  }, []);
+    const checkDue = async () => {
+      const current = getSoftwareUpdateState();
+      if (Date.now() < initialCheckAt) return;
+      if (!["checking", "downloading", "ready", "waiting", "applying"].includes(current.phase)
+          && Date.now() - (current.checkedAt ?? 0) >= APP_UPDATE_INTERVAL_MS) {
+        await checkSoftwareUpdate();
+      }
+    };
+    const check = async () => {
+      await checkDue();
+      if (!disposed) timer = window.setTimeout(() => void check(), nextAppUpdateDelay());
+    };
+    // Snapshot reads: every 5 s while an update is in flight or waiting on the
+    // user, once a minute otherwise, none while the window is hidden (P0-6).
+    // The 5 s tick itself is local; it only calls the shell when a read is due.
+    let pollTimer: number | null = null;
+    const pollIfDue = () => {
+      if (Date.now() - lastPollAt >= updateSnapshotPollDelay(getSoftwareUpdateState().phase)) void poll();
+    };
+    const startPoll = () => {
+      if (!disposed && pollTimer === null && isAppVisible()) pollTimer = window.setInterval(pollIfDue, APP_UPDATE_ACTIVE_POLL_MS);
+    };
+    const stopPoll = () => { if (pollTimer !== null) window.clearInterval(pollTimer); pollTimer = null; };
+    const wake = () => { if (isAppVisible()) { void poll(); void checkDue(); startPoll(); } };
+    const unlisten = window.hermesDesktop?.onSoftwareUpdateState?.(acceptSoftwareUpdateState);
+    void poll();
+    // Acknowledge only after the new React root has mounted.
+    void window.hermesDesktop?.softwareUpdateAcknowledge?.().then((next) => { if (!disposed) acceptSoftwareUpdateState(next); }).catch(() => undefined);
+    timer = window.setTimeout(() => void check(), APP_UPDATE_INITIAL_DELAY_MS);
+    startPoll();
+    window.addEventListener("online", wake);
+    const offVisibility = subscribeAppVisibility((visible) => { if (visible) wake(); else stopPoll(); });
+    return () => {
+      disposed = true; unlisten?.(); window.clearTimeout(timer); stopPoll();
+      window.removeEventListener("online", wake); offVisibility();
+    };
+  }, [supported]);
 
-  const close = () => {
-    rememberDismissedVersion(result);
-    setOpen(false);
-  };
+  useEffect(() => {
+    if (open && !["available", "ready"].includes(state.phase)) { setOpen(false); return; }
+    if (!supported || open || location.pathname === "/updates" || location.pathname === "/guide") return;
+    if (canOpenUpdateNotice(document) && shouldRemindUpdate(state, readUiValue(UPDATE_REMINDER_KEY, {}))) setOpen(true);
+  }, [state, supported, open, tick, location.pathname]);
 
-  const canAutoInstall = hasAppUpdateBridge();
-
-  const updateNow = async () => {
-    rememberDismissedVersion(result);
-    setOpen(false);
-    try {
-      // Unified flow: installs the backend, verifies, stages the new shell,
-      // then exits + relaunches via the detached updater.
-      await installAppUpdate();
-    } catch (error) {
-      console.error("App update install failed", error);
-      await openExternalUrl(result?.downloadUrl);
-    }
-  };
-
-  const download = async () => {
-    rememberDismissedVersion(result);
-    setOpen(false);
-    await openExternalUrl(result?.downloadUrl);
-  };
-
+  const close = () => { postponeUpdate(state); setOpen(false); };
+  const ready = state.phase === "ready";
+  const applying = state.phase === "applying" && !state.reloadRequired;
   return (
-    <Dialog.Root open={open} onOpenChange={(next) => next ? setOpen(true) : close()}>
+    <Dialog.Root open={open || applying} onOpenChange={(next) => { if (!next && !applying) close(); }}>
       <Dialog.Portal>
         <Dialog.Overlay />
-        <Dialog.Content className={s.dialog} aria-describedby="desktop-update-desc">
+        <Dialog.Content className={s.dialog} aria-describedby="software-update-description"
+          onEscapeKeyDown={(event) => { if (applying) event.preventDefault(); }}
+          onPointerDownOutside={(event) => { if (applying) event.preventDefault(); }}>
           <Dialog.Title className={s.title}>
-            <span className={s.titleIcon}><Sparkles size={16} aria-hidden="true" /></span>
-            发现 Hermes Agent 桌面端新版本
+            <span className={s.titleIcon}><Sparkles size={16} /></span>
+            {applying ? "正在安装更新" : ready ? "更新已准备好" : "Hermes 有新版本"}
           </Dialog.Title>
-          <Dialog.Description id="desktop-update-desc" className={s.body}>
-            {runtime.isPortable()
-              ? `已发布 ${versionLabel(result?.latestVersion)}，请前往官网下载免安装版压缩包，退出应用后覆盖解压即可（data 目录中的会话与配置会保留）。`
-              : `已发布 ${versionLabel(result?.latestVersion)}，建议前往官网下载并安装新版。`}
+          <Dialog.Description id="software-update-description" className={s.body}>
+            {applying ? "马上就好，请稍候。" : updateImpact(state)}
           </Dialog.Description>
-          <div className={s.versionPanel} aria-label="桌面端版本信息">
-            <div>
-              <span>当前版本</span>
-              <b>{versionLabel(result?.currentVersion)}</b>
+          {!applying && <>
+            {state.targets.map((target) => <div key={target.kind} className={s.body}>
+              <strong>{target.kind === "app" ? "Hermes" : target.kind === "runtime" ? "内核改进" : "界面改进"} · {target.version}</strong>
+              {target.notes && <p>{target.notes.slice(0, 240)}</p>}
+            </div>)}
+            <div className={s.actions}>
+              <button type="button" className={s.btn} onClick={close}>稍后提醒</button>
+              <button type="button" className={s.btnPrimary} onClick={() => { close(); navigate("/updates"); }}>查看更新</button>
             </div>
-            <div>
-              <span>最新版本</span>
-              <b>{versionLabel(result?.latestVersion)}</b>
-            </div>
-          </div>
-          <div className={s.actions}>
-            <button className={s.btn} type="button" onClick={close}>本版本不再提醒</button>
-            {canAutoInstall ? (
-              <button className={s.btnPrimary} type="button" onClick={() => void updateNow()}>
-                <RefreshCw size={12} /> 立即更新
-              </button>
-            ) : (
-              <button className={s.btnPrimary} type="button" onClick={() => void download()}>
-                <Download size={12} /> 去官网下载
-              </button>
-            )}
-          </div>
+          </>}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

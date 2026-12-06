@@ -73,7 +73,7 @@ interface CommandSpec extends ComposerCommandCandidate {
 const SKILL_NAMESPACE_COMMAND: CommandSpec = {
   token: SKILL_NAMESPACE,
   command: `/${SKILL_NAMESPACE}`,
-  displayName: "调用 Skill",
+  displayName: "调用技能",
   description: "在 /skill 后选择并调用一个技能（如 /skill deep-research）",
   kind: "namespace",
   aliases: [SKILL_NAMESPACE],
@@ -84,7 +84,7 @@ const BUILTIN_COMMAND_SPECS: readonly CommandSpec[] = [
     token: "compress",
     command: "/compress",
     displayName: "压缩上下文",
-    description: "压缩当前会话上下文，可追加聚焦主题（如 /compress 保留鉴权讨论）",
+    description: "压缩当前对话的上下文，可追加聚焦主题（如 /compress 保留鉴权讨论）",
     kind: "builtin",
     aliases: Object.entries(BUILTIN_ALIASES)
       .filter(([, name]) => name === "compress")

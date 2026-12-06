@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayClient } from "./gateway-client";
+import * as versionCheck from "./version-check";
 
 class MockWebSocket {
   static CONNECTING = 0;
@@ -40,6 +41,18 @@ class MockWebSocket {
 }
 
 describe("GatewayClient", () => {
+  it("can reconnect after the version gate was still checking", async () => {
+    vi.spyOn(versionCheck, "assertCompatible").mockImplementationOnce(() => {
+      throw new Error("backend version check has not completed");
+    });
+    const client = new GatewayClient();
+    await expect(client.connect()).rejects.toThrow("version check");
+    const retry = client.connect();
+    expect(MockWebSocket.instances).toHaveLength(1);
+    MockWebSocket.instances[0].open();
+    await expect(retry).resolves.toBeUndefined();
+    client.close();
+  });
   beforeEach(() => {
     MockWebSocket.instances = [];
     vi.stubGlobal("WebSocket", MockWebSocket);
@@ -68,6 +81,61 @@ describe("GatewayClient", () => {
 
     MockWebSocket.instances[0].open();
     await expect(first).resolves.toBeUndefined();
+    client.close();
+  });
+
+  it("重连后在写入前重新检查首条消息是否已取消", async () => {
+    const client = new GatewayClient();
+    const onDispatched = vi.fn();
+    let cancelled = false;
+    const result = client.request("prompt.submit", { session_id: "s1", text: "hi" }, {
+      dispatch: { beforeSend() { if (cancelled) throw Error("已取消"); }, onDispatched },
+    });
+    cancelled = true;
+    const ws = MockWebSocket.instances[0];
+    ws.open();
+    await expect(result).rejects.toThrow("已取消");
+    expect(ws.sent.some((frame) => JSON.parse(frame).method === "prompt.submit")).toBe(false);
+    expect(onDispatched).not.toHaveBeenCalled();
+    client.close();
+  });
+
+  it("超时后仅接受原请求的成功回执一次", async () => {
+    vi.useFakeTimers();
+    const client = new GatewayClient();
+    const acknowledge = vi.fn();
+    const result = client.request("prompt.submit", {}, { timeoutMs: 20, dispatch: {
+      beforeSend() {}, onDispatched() {}, lateReceipt: { signal: new AbortController().signal, acknowledge },
+    } });
+    const ws = MockWebSocket.instances[0];
+    ws.open();
+    const timedOut = expect(result).rejects.toThrow("RPC timeout");
+    await vi.advanceTimersByTimeAsync(21);
+    await timedOut;
+    const { id } = JSON.parse(ws.sent.at(-1)!);
+    function reply(replyId: string) {
+      ws.onmessage?.({ data: JSON.stringify({ jsonrpc: "2.0", id: replyId, result: {} }) });
+    }
+    reply("different-request");
+    expect(acknowledge).not.toHaveBeenCalled();
+    reply(id);
+    reply(id);
+    expect(acknowledge).toHaveBeenCalledOnce();
+    client.close();
+  });
+
+  it("套接字接收写入后，即使丢失回执仍记录为已交给传输", async () => {
+    vi.useFakeTimers();
+    const client = new GatewayClient();
+    const onDispatched = vi.fn();
+    const result = client.request("prompt.submit", {}, {
+      timeoutMs: 20, dispatch: { beforeSend() {}, onDispatched },
+    });
+    MockWebSocket.instances[0].open();
+    const failure = expect(result).rejects.toThrow("RPC timeout");
+    await vi.advanceTimersByTimeAsync(21);
+    await failure;
+    expect(onDispatched).toHaveBeenCalledTimes(1);
     client.close();
   });
 
@@ -162,7 +230,6 @@ describe("GatewayClient", () => {
 
     MockWebSocket.instances[0].onmessage?.({
       data: JSON.stringify({
-        jsonrpc: "2.0",
         method: "event",
         params: {
           type: "message.complete",
@@ -179,71 +246,6 @@ describe("GatewayClient", () => {
         payload: { text: "done" },
       }),
     ]);
-    client.close();
-  });
-
-  it("resolves a pending RPC when the relay delivers a raw response frame", async () => {
-    // Wire contract shared by the TCP relay (ws_proxy.rs) and the embedded
-    // transport: an RPC response must arrive as a raw `{jsonrpc,id,result}`
-    // frame so handleFrame can match the pending request by id.
-    const client = new GatewayClient();
-    const connected = client.connect();
-    MockWebSocket.instances[0].open();
-    await connected;
-
-    const request = client.request("session.create", { cwd: "C:/dev" });
-    await Promise.resolve();
-    const sent = JSON.parse(MockWebSocket.instances[0].sent[0]);
-
-    MockWebSocket.instances[0].onmessage?.({
-      data: JSON.stringify({
-        jsonrpc: "2.0",
-        id: sent.id,
-        result: { session_id: "s1" },
-      }),
-    });
-
-    await expect(request).resolves.toEqual({ session_id: "s1" });
-    expect(client.state).toBe("open");
-    client.close();
-  });
-
-  it("keeps a pending RPC pending when the relay delivers an event-wrapped response", async () => {
-    // Bug reproduction (embedded transport, pre-fix): responses were emitted
-    // as `{method:"event",params:{type:"response",payload:{frame:...}}}`
-    // instead of a raw frame, so handleFrame never matched the pending id and
-    // 工作台 发送 (session.create) hung until the 120s RPC timeout. The wrapped
-    // frame must NOT settle the request — only the raw frame does.
-    vi.useFakeTimers();
-    const client = new GatewayClient();
-    const connected = client.connect();
-    MockWebSocket.instances[0].open();
-    await connected;
-
-    const request = client.request("session.create", {}, { timeoutMs: 1_000 });
-    await Promise.resolve();
-    const sent = JSON.parse(MockWebSocket.instances[0].sent[0]);
-
-    MockWebSocket.instances[0].onmessage?.({
-      data: JSON.stringify({
-        method: "event",
-        params: {
-          type: "response",
-          payload: { frame: { jsonrpc: "2.0", id: sent.id, result: { session_id: "s1" } } },
-        },
-      }),
-    });
-
-    // The wrapped response is routed to the event listeners, not to the
-    // pending map — the request is still unsettled and only the RPC timeout
-    // releases it (the "stuck" symptom on the workbench).
-    let settled = false;
-    void request.finally(() => { settled = true; }).catch(() => {});
-    await vi.advanceTimersByTimeAsync(500);
-    expect(settled).toBe(false);
-
-    await vi.advanceTimersByTimeAsync(500);
-    await expect(request).rejects.toThrow("RPC timeout: session.create");
     client.close();
   });
 

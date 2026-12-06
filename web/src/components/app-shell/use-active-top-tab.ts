@@ -26,6 +26,7 @@ const ADVANCED_ROUTES = [
   "/kernel",
   "/env",
   "/about",
+  "/updates",
   "/advanced",
   "/settings",
 ] as const;
@@ -70,22 +71,15 @@ export const TOP_TABS: readonly TopTabDef[] = [
     matches: (path) => path.startsWith("/im"),
   },
   {
-    id: "wanderMemory",
-    num: "04",
-    label: "Wander 记忆",
-    href: "/wander-memory/memories",
-    matches: (path) => path.startsWith("/wander-memory"),
-  },
-  {
     id: "hermesMemory",
-    num: "05",
-    label: "Hermes 记忆",
+    num: "04",
+    label: "记忆系统",
     href: "/memory",
     matches: (path) => ["/memory", "/memconfig", "/openviking", "/hindsight"].some((route) => isRoute(path, route)),
   },
   {
     id: "advanced",
-    num: "06",
+    num: "05",
     label: "高级",
     href: "/health",
     matches: (path) =>
@@ -102,4 +96,33 @@ export function useActiveTopTab(): TopTab | null {
   const { pathname } = useLocation();
   const match = TOP_TABS.find((tab) => tab.matches(pathname));
   return match?.id ?? null;
+}
+
+// #162: switching to another top tab and back used to land on the tab's home
+// (e.g. 工作台 → "/") and drop the task the user had open. Remember the last
+// path seen under each tab, per profile so a task from another profile is
+// never reopened (that path would 404 as "session not found").
+const lastPathByTab = new Map<string, string>();
+
+function tabMemoryKey(profile: string | null | undefined, tab: TopTab): string {
+  return `${profile || "default"}:${tab}`;
+}
+
+export function rememberTopTabPath(profile: string | null | undefined, path: string): void {
+  const tab = TOP_TABS.find((def) => def.matches(path.split(/[?#]/, 1)[0]));
+  if (tab) lastPathByTab.set(tabMemoryKey(profile, tab.id), path);
+}
+
+/** Where a click on ``tab`` should go: its home when already on it, else the last page seen there. */
+export function topTabDestination(
+  profile: string | null | undefined,
+  tab: TopTabDef,
+  currentPath: string,
+): string {
+  if (tab.matches(currentPath)) return tab.href;
+  return lastPathByTab.get(tabMemoryKey(profile, tab.id)) ?? tab.href;
+}
+
+export function resetTopTabMemoryForTests(): void {
+  lastPathByTab.clear();
 }

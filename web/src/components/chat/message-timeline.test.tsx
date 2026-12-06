@@ -4,12 +4,8 @@ import type { ReactElement } from "react";
 import { describe, expect, it } from "vitest";
 
 import { MarkdownText } from "./markdown-renderer";
-import {
-  MessageTimeline,
-  resolveBottomFollowState,
-  shouldDetachOnScroll,
-  shouldForceBottomOnMessageChange,
-} from "./message-timeline";
+import { MessageTimeline } from "./message-timeline";
+import { modeAfterScroll } from "./use-timeline-scroll";
 import type { ChatMessage } from "./chat-types";
 
 // MessageTimeline 内部的资料卡用到 useNavigate，SSR 渲染需要 Router 上下文。
@@ -25,45 +21,21 @@ const skillInvocationText = [
 ].join("\n");
 
 describe("MessageTimeline", () => {
-  it("keeps bottom auto-follow disabled after an explicit upward scroll", () => {
-    expect(resolveBottomFollowState(40, true)).toEqual({
-      nearBottom: false,
-      userDetachedFromBottom: true,
-    });
+  it("keeps following when content grows or a shrinking viewport clamps its position", () => {
+    expect(modeAfterScroll("following", 260, 0)).toBe("following");
+    expect(modeAfterScroll("following", 0, -30)).toBe("following");
   });
 
-  it("reattaches bottom auto-follow only after returning to the bottom", () => {
-    expect(resolveBottomFollowState(8, true)).toEqual({
-      nearBottom: true,
-      userDetachedFromBottom: false,
-    });
+  it("keeps a reader detached through passive updates, including when close to the end", () => {
+    expect(modeAfterScroll("following", 40, -40)).toBe("reading");
+    expect(modeAfterScroll("reading", 40, 0)).toBe("reading");
+    expect(modeAfterScroll("unread", 260, -10)).toBe("unread");
   });
 
-  it("treats a genuine user upward scroll as a bottom-detach gesture", () => {
-    expect(shouldDetachOnScroll(800, 1000, false)).toBe(true);
-  });
-
-  it("does not detach while a programmatic turn jump animates upward", () => {
-    // The smooth scrollTo from scrollToTurn drives scrollTop down too; without the
-    // guard handleScroll would cancel its own jump. This locks in the fix.
-    expect(shouldDetachOnScroll(800, 1000, true)).toBe(false);
-  });
-
-  it("does not detach when scrolling downward", () => {
-    expect(shouldDetachOnScroll(1000, 800, false)).toBe(false);
-  });
-
-  it("forces bottom positioning when history first loads or the session changes", () => {
-    expect(shouldForceBottomOnMessageChange(0, 8, false, undefined, "user-4")).toBe(true);
-    expect(shouldForceBottomOnMessageChange(8, 6, true, "user-4", "user-3")).toBe(true);
-  });
-
-  it("forces bottom positioning for a newly appended user message", () => {
-    expect(shouldForceBottomOnMessageChange(8, 10, false, "user-4", "user-5")).toBe(true);
-  });
-
-  it("keeps an upward-scrolled user detached for assistant-only updates", () => {
-    expect(shouldForceBottomOnMessageChange(8, 9, false, "user-4", "user-4")).toBe(false);
+  it("resumes on a downward scroll that approaches a growing end", () => {
+    expect(modeAfterScroll("unread", 160, 60)).toBe("unread");
+    expect(modeAfterScroll("unread", 75, 60)).toBe("following");
+    expect(modeAfterScroll("reading", 8, 12)).toBe("following");
   });
 
   it("uses the optimistic progress model instead of stale session usage", () => {
@@ -314,7 +286,7 @@ describe("MessageTimeline", () => {
     expect(html).toContain('data-system-kind="skill-invocation"');
     expect(html).toContain('data-kind="skill-invocation"');
     expect(html).toContain('role="status"');
-    expect(html).toContain("Skill 指令已加载");
+    expect(html).toContain("已加载技能");
     expect(html).toContain('data-skill-invocation="true"');
     expect(html).not.toContain('data-role="user"');
     expect(html).not.toContain('data-turn-anchor="true"');
@@ -353,8 +325,23 @@ describe("MessageTimeline", () => {
       />,
     );
 
-    expect(html).toContain("1.2k");
+    // P2-2：统计默认收进「详细统计」，不铺在回复下面。
+    expect(html).not.toContain("1.2k");
     expect(html).toContain('title="详细统计"');
+  });
+
+  it("keeps TTFT and tok/s out of the reply footer unless the reply was cut off", () => {
+    const stats = { ttftMs: 820, durationMs: 4_000, tokensTotal: 1_200, tokPerSec: 42 };
+    const quiet = renderTimeline(
+      <MessageTimeline messages={[{ id: "a1", role: "assistant", createdAt: 2, status: "complete", text: "回答", stats }]} />,
+    );
+    expect(quiet).not.toContain("TTFT");
+    expect(quiet).not.toContain("tok/s");
+    const truncated = renderTimeline(
+      <MessageTimeline messages={[{ id: "a1", role: "assistant", createdAt: 2, status: "complete", text: "回答",
+        stats: { ...stats, finishReason: "length" } }]} />,
+    );
+    expect(truncated).toContain("TTFT");
   });
 
   it("renders read-aloud controls only for completed assistant messages", () => {

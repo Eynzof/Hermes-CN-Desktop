@@ -68,7 +68,7 @@ export function WebPreviewTab({ url, onUrlChange }: WebPreviewTabProps) {
       ) : (
         <div className={s.empty}>
           <Globe size={24} aria-hidden />
-          <p>输入一个本地预览地址（如开发服务器 http://127.0.0.1:5173），在右栏内嵌打开。</p>
+          <p>输入一个本地网址（比如开发服务器 http://127.0.0.1:5173），就能在这里预览。</p>
         </div>
       )}
     </>

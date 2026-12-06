@@ -20,7 +20,8 @@ export type StatusTone =
 
 export type BadgeTone = Exclude<StatusTone, "live"> | "live";
 export type BadgeVariant = "soft" | "outline" | "solid";
-export type BadgeSize = "sm" | "md";
+/** sm/md: 比按钮小的状态标签；lg: 与 md 按钮同高，用于按钮操作区里的状态。 */
+export type BadgeSize = "sm" | "md" | "lg";
 
 export interface BadgeProps extends HTMLAttributes<HTMLSpanElement> {
   tone?: BadgeTone;

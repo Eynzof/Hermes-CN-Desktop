@@ -1,7 +1,16 @@
+.timelineFrame {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+
 .scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   position: relative;
   /* Reserve gutter on BOTH sides so the messages column stays centered to
      the same axis as the composer below — otherwise the right-side
@@ -230,7 +239,7 @@
 }
 
 .assistantName {
-  margin: 0 0 4px 4px;
+  margin: 0 0 4px;
   color: var(--h-text-2);
   font-size: 12px;
 }
@@ -279,7 +288,7 @@
   word-break: normal;
   line-break: strict;
   text-spacing-trim: trim-start;
-  text-autospace: ideograph-alpha ideograph-numeric;
+  text-autospace: var(--h-text-autospace);
   hanging-punctuation: first allow-end last;
   font-kerning: normal;
   font-variant-east-asian: normal;
@@ -347,7 +356,9 @@
 :global(#root) .toolBody pre,
 :global(#root) .toolBody pre *,
 :global(#root) .toolActivityError,
-:global(#root) .toolActivityError * {
+:global(#root) .toolActivityError *,
+:global(#root) .steerBubble,
+:global(#root) .steerBubble * {
   -webkit-user-select: text;
   user-select: text;
 }
@@ -1076,9 +1087,51 @@
   white-space: nowrap;
 }
 
-.toolActivityError {
+.toolActivityErrors {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   max-width: 100%;
   margin: 4px 0 0 20px;
+}
+
+.toolActivityErrorName {
+  margin-right: 8px;
+  font-weight: 600;
+}
+
+.activityReasoning .reasoningBody {
+  margin: 4px 0;
+  white-space: pre-wrap;
+  color: var(--h-text-3);
+  font-size: 12px;
+}
+
+/* 回复途中补充（steering）：用户在回复进行中「立即发送」的消息，
+   在助手回复流里以用户气泡样式右贴，标出它是在哪一刻插进来的。 */
+.steerBubble {
+  width: fit-content;
+  max-width: 100%;
+  margin: 12px 0 0 auto;
+  padding: 8px 12px;
+  border-radius: 0;
+  background: var(--h-bg-chip);
+}
+
+.steerLabel {
+  margin-bottom: 4px;
+  color: var(--h-text-3);
+  font-size: 11px;
+}
+
+.steerBubble + .turnText,
+.steerBubble + .toolChain,
+.steerBubble + .progressBlock {
+  margin-top: 12px;
+}
+
+.toolActivityError {
+  max-width: 100%;
   overflow-wrap: anywhere;
   color: var(--h-err);
   font-family: var(--h-font-mono);
@@ -1299,4 +1352,87 @@
   .toolActivityMeta {
     max-width: 180px;
   }
+}
+
+.promptActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin-block: 4px;
+  font-size: 0.875rem;
+}
+
+.promptActions button {
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+
+.jumpToLatest {
+  position: absolute;
+  z-index: 2;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: 0;
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  cursor: pointer;
+}
+
+/* P0-3 错误卡：原文折叠在「详情」里，最后一条错误带「重试」。 */
+.errorDetail {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--h-text-3);
+}
+
+.errorDetail summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.errorDetail pre {
+  margin: 4px 0 0;
+  padding: 8px;
+  max-height: 160px;
+  overflow: auto;
+  background: var(--h-bg-code);
+  border: 1px solid var(--h-line);
+  font-family: var(--h-font-mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.errorActions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.errorActions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--h-err-border);
+  border-radius: 0;
+  background: var(--h-bg-input);
+  color: var(--h-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.errorActions button:hover {
+  background: var(--h-err-soft);
 }

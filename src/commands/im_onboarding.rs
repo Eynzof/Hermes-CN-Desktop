@@ -173,7 +173,25 @@ pub struct RedactedValue {
     pub is_set: bool,
     pub redacted_value: Option<String>,
     pub fingerprint: Option<String>,
+    /// Plain value, only for the enum-like settings in
+    /// [`PLAIN_SETTING_KEYS`] (policies, modes, booleans).  The wizard needs
+    /// them to show what is actually saved (Core #191); IDs and secrets stay
+    /// redacted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
 }
+
+/// Non-identifying settings the onboarding pages read back verbatim.
+const PLAIN_SETTING_KEYS: &[&str] = &[
+    "FEISHU_DOMAIN",
+    "FEISHU_CONNECTION_MODE",
+    "FEISHU_ALLOW_ALL_USERS",
+    "FEISHU_GROUP_POLICY",
+    "FEISHU_REQUIRE_MENTION",
+    "WEIXIN_DM_POLICY",
+    "WEIXIN_ALLOW_ALL_USERS",
+    "WEIXIN_GROUP_POLICY",
+];
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -183,6 +201,8 @@ pub struct ImOnboardingStateResult {
     pub hermes_home: String,
     pub env_path: String,
     pub configured: BTreeMap<String, RedactedValue>,
+    /// Non-secret policy; credential summaries remain redacted.
+    pub feishu_group_policy: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -368,6 +388,7 @@ fn redacted(value: Option<&str>, secret: bool) -> RedactedValue {
             is_set: false,
             redacted_value: None,
             fingerprint: None,
+            value: None,
         };
     }
     let digest = Sha256::digest(value.as_bytes());
@@ -391,6 +412,7 @@ fn redacted(value: Option<&str>, secret: bool) -> RedactedValue {
         is_set: true,
         redacted_value: Some(redacted_value),
         fingerprint: Some(fingerprint),
+        value: None,
     }
 }
 
@@ -564,10 +586,11 @@ fn configured_for(
     let mut result = BTreeMap::new();
     for key in platform.allowed_keys() {
         if let Some(value) = env.get(*key) {
-            result.insert(
-                key.to_string(),
-                redacted(Some(value), platform.secret_keys().contains(key)),
-            );
+            let mut entry = redacted(Some(value), platform.secret_keys().contains(key));
+            if entry.is_set && PLAIN_SETTING_KEYS.contains(key) {
+                entry.value = Some(value.trim().to_string());
+            }
+            result.insert(key.to_string(), entry);
         }
     }
     result
@@ -931,6 +954,7 @@ async fn weixin_get(base_url: &str, endpoint: &str) -> Result<Value, AppError> {
     );
     let res = HTTP
         .get(url)
+        .timeout(Duration::from_secs(35))
         .header("iLink-App-Id", "bot")
         .header("iLink-App-ClientVersion", WEIXIN_CLIENT_VERSION)
         .send()
@@ -1184,6 +1208,11 @@ fn state_snapshot(
         hermes_home: hermes_home.to_string(),
         env_path: path.to_string_lossy().to_string(),
         configured: configured_for(platform, &env),
+        feishu_group_policy: if matches!(platform, ImPlatform::Feishu) {
+            env.get("FEISHU_GROUP_POLICY").cloned()
+        } else {
+            None
+        },
     })
 }
 
@@ -1574,7 +1603,7 @@ fn spawn_managed_gateway_process(hermes_home: &str) -> Result<(u32, PathBuf), St
     })?;
 
     let gateway_runtime_dir = crate::process::runtime::gateway_runtime_dir();
-    let gateway_lock_dir = gateway_runtime_dir.join("token-locks");
+    let gateway_lock_dir = crate::process::runtime::gateway_lock_dir();
     fs::create_dir_all(&gateway_runtime_dir)
         .map_err(|err| format!("无法创建 Gateway runtime 目录：{err}"))?;
     fs::create_dir_all(&gateway_lock_dir)
@@ -1653,10 +1682,12 @@ fn spawn_managed_gateway_process(hermes_home: &str) -> Result<(u32, PathBuf), St
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
-        const DETACHED_PROCESS: u32 = 0x00000008;
-        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
+        use crate::win_console::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        // No DETACHED_PROCESS: it overrides CREATE_NO_WINDOW and leaves the
+        // gateway without a console, so every tool command the gateway runs
+        // (terminal, git, npx MCP servers …) would flash a CMD window. A
+        // CREATE_NO_WINDOW child already outlives the desktop on its own.
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
 
     let mut child = cmd
@@ -1906,6 +1937,27 @@ mod tests {
             state_snapshot(ImPlatform::Feishu, dir.path().to_str().unwrap(), "default").unwrap();
         assert!(state.configured.contains_key("FEISHU_APP_ID"));
         assert!(!state.configured.contains_key("WEIXIN_TOKEN"));
+    }
+
+    #[test]
+    fn feishu_state_reads_group_policy_without_unmasking_credentials() {
+        let dir = TempDir::new().unwrap();
+        for policy in ["open", "allowlist", "disabled"] {
+            fs::write(
+                dir.path().join(".env"),
+                format!("FEISHU_GROUP_POLICY={policy}\nFEISHU_APP_SECRET=private-credential\n"),
+            )
+            .unwrap();
+            let state = state_snapshot(ImPlatform::Feishu, dir.path().to_str().unwrap(), "default")
+                .unwrap();
+            assert_eq!(state.feishu_group_policy.as_deref(), Some(policy));
+            assert!(!serde_json::to_string(&state)
+                .unwrap()
+                .contains("private-credential"));
+            let other = state_snapshot(ImPlatform::Weixin, dir.path().to_str().unwrap(), "default")
+                .unwrap();
+            assert_eq!(other.feishu_group_policy, None);
+        }
     }
 
     #[test]
@@ -2479,5 +2531,24 @@ mod tests {
             "should return a 'coming soon' message: {}",
             msg
         );
+    }
+}
+
+#[cfg(test)]
+mod plain_setting_tests {
+    use super::*;
+
+    #[test]
+    fn group_policy_is_read_back_but_ids_and_secrets_stay_redacted() {
+        let mut env = BTreeMap::new();
+        env.insert("FEISHU_GROUP_POLICY".to_string(), "open".to_string());
+        env.insert("FEISHU_ALLOWED_USERS".to_string(), "ou_1234567890abcdef".to_string());
+        env.insert("FEISHU_APP_SECRET".to_string(), "secret-abcdef".to_string());
+        let configured = configured_for(ImPlatform::Feishu, &env);
+        assert_eq!(configured["FEISHU_GROUP_POLICY"].value.as_deref(), Some("open"));
+        assert_eq!(configured["FEISHU_ALLOWED_USERS"].value, None);
+        assert_eq!(configured["FEISHU_APP_SECRET"].value, None);
+        let json = serde_json::to_value(&configured["FEISHU_APP_SECRET"]).unwrap();
+        assert!(json.get("value").is_none());
     }
 }

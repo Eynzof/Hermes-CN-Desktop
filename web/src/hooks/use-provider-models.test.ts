@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { providerModelsErrorText, selectProviderModelIds } from "./use-provider-models";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { codingPlanModelOptions, providerModelsErrorText, selectProviderModelIds } from "./use-provider-models";
+import { LOCAL_NETWORK_PERMISSION_HINT } from "@/lib/local-network-hint";
 
 describe("selectProviderModelIds", () => {
   it("sorts and de-dupes the returned ids", () => {
@@ -49,7 +50,7 @@ describe("selectProviderModelIds", () => {
         error: null,
         error_kind: null,
       }),
-    ).toThrow("模型列表获取失败");
+    ).toThrow("获取模型列表失败");
   });
 });
 
@@ -65,5 +66,39 @@ describe("providerModelsErrorText", () => {
 
   it("keeps an unknown backend error intact", () => {
     expect(providerModelsErrorText(new Error("upstream unavailable"))).toBe("upstream unavailable");
+  });
+
+  describe("on macOS", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("points a denied Local Network permission at System Settings", () => {
+      vi.stubGlobal("navigator", { platform: "MacIntel", userAgent: "Macintosh" });
+      expect(
+        providerModelsErrorText(new Error("[Errno 65] No route to host"), "http://192.168.50.2:11434/v1"),
+      ).toBe(`无法连接局域网服务。${LOCAL_NETWORK_PERMISSION_HINT}`);
+      expect(
+        providerModelsErrorText(new Error("[Errno 65] No route to host"), "https://api.deepseek.com/v1"),
+      ).toBe("[Errno 65] No route to host");
+    });
+  });
+});
+
+describe("Coding Plan settings model options", () => {
+  const preset = ["glm-5.3", "glm-5.1"];
+  it("uses the account list, retaining the saved and edited values once", () => {
+    expect(codingPlanModelOptions(preset, ["glm-5.3-flashx"], "saved", "glm-5.3-flashx"))
+      .toEqual(["glm-5.3-flashx", "saved"]);
+  });
+
+  it("uses the preset before discovery or on error and preserves an empty live response", () => {
+    expect(codingPlanModelOptions(preset, undefined, "saved", "")).toEqual([...preset, "saved"]);
+    expect(codingPlanModelOptions(preset, [], "saved", "saved")).toEqual(["saved"]);
+  });
+
+  it("keeps documented plan models when the account list lags a release", () => {
+    const included = ["glm-5.4", "glm-5.3", "glm-5.3-flash"];
+    expect(codingPlanModelOptions(preset, ["glm-4.7", "glm-5.3"], "", "", included))
+      .toEqual(["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-4.7"]);
+    expect(codingPlanModelOptions(preset, undefined, "", "", included)).toEqual(preset);
   });
 });

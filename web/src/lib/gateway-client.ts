@@ -1,6 +1,7 @@
+import { invalidateAttachedSessions } from "./session-map";
 import { parseGatewayEvent, type GatewayEvent } from "@hermes/protocol";
 import { runtime } from "./runtime";
-import { assertCompatible, resetVersionCheck } from "./version-check";
+import { assertCompatible, ensureBackendCompatible, getVersionCheckState, resetVersionCheck } from "./version-check";
 
 export type ConnectionState = "idle" | "connecting" | "open" | "closed" | "error";
 
@@ -26,7 +27,21 @@ interface PendingRequest {
   timer: ReturnType<typeof setTimeout>;
 }
 
+export interface GatewayDispatchObserver {
+  /** Checked at the socket write, including after a reconnect finishes. */
+  beforeSend(): void;
+  onDispatched(): void;
+  lateReceipt?: { signal: AbortSignal; acknowledge(): void };
+}
+
+export class GatewayRpcError extends Error {
+  constructor(readonly code: number, message: string) {
+    super(message);
+  }
+}
+
 export interface GatewayRequestOptions {
+  dispatch?: GatewayDispatchObserver;
   timeoutMs?: number;
   connectTimeoutMs?: number;
 }
@@ -55,6 +70,7 @@ export class GatewayClient {
   private anyListeners = new Set<(ev: GatewayEvent) => void>();
   private pending = new Map<string, PendingRequest>();
   private nextId = 1;
+  private lateReceipts = new EventTarget();
   private abortConnect: (() => void) | null = null;
 
   private autoReconnect = false;
@@ -92,7 +108,26 @@ export class GatewayClient {
     this.removeWakeListeners();
   }
 
+  private compatibilityConnectPromise: Promise<void> | null = null;
+
   connect(options?: GatewayConnectOptions | number): Promise<void> {
+    const version = getVersionCheckState();
+    if (runtime.platform === "web" || version.kind === "ok" || version.kind === "deferred") {
+      return this.connectVerified(options);
+    }
+    if (!this.compatibilityConnectPromise) {
+      this.compatibilityConnectPromise = ensureBackendCompatible().then(() => {
+        this.compatibilityConnectPromise = null;
+        return this.connectVerified(options);
+      }, error => {
+        this.compatibilityConnectPromise = null;
+        throw error;
+      });
+    }
+    return this.compatibilityConnectPromise;
+  }
+
+  private connectVerified(options?: GatewayConnectOptions | number): Promise<void> {
     if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve();
     if (this.connectPromise) return this.connectPromise;
 
@@ -154,9 +189,8 @@ export class GatewayClient {
       // Hard version-compatibility gate: refuse to open a WebSocket against an
       // unchecked or incompatible backend. The cached state is invalidated by
       // runtime reconnect / profile-switch helpers in runtime.ts.
-      assertCompatible();
-
       try {
+        assertCompatible();
         ws = this.socketFactory(runtime.getGatewayUrl());
       } catch (e) {
         syncConnectFailed = true;
@@ -249,6 +283,7 @@ export class GatewayClient {
   }
 
   private emitDisconnect() {
+    invalidateAttachedSessions();
     this.emit({
       type: "gateway.disconnected",
       payload: { message: "WebSocket connection lost" },
@@ -293,10 +328,15 @@ export class GatewayClient {
       this.pending.delete(String(frame.id));
       clearTimeout(p.timer);
       if (frame.error) {
-        p.reject(new Error(frame.error.message ?? `RPC error ${frame.error.code}`));
+        p.reject(new GatewayRpcError(frame.error.code, frame.error.message ?? `RPC error ${frame.error.code}`));
       } else {
         p.resolve(frame.result);
       }
+      return;
+    }
+
+    if (frame.id != null && !frame.error && "result" in frame) {
+      this.lateReceipts.dispatchEvent(new Event(String(frame.id)));
       return;
     }
 
@@ -337,14 +377,21 @@ export class GatewayClient {
         return;
       }
       const id = `w${this.nextId++}`;
+      const dispatch = typeof options === "object" ? options.dispatch : undefined;
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        const receipt = dispatch?.lateReceipt;
+        if (receipt && !receipt.signal.aborted) {
+          this.lateReceipts.addEventListener(id, receipt.acknowledge, { once: true, signal: receipt.signal });
+        }
         reject(new Error(`RPC timeout: ${method}`));
       }, timeoutMs);
 
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
       try {
+        dispatch?.beforeSend();
         this.ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params: params ?? {} }));
+        dispatch?.onDispatched();
       } catch (error) {
         clearTimeout(timer);
         this.pending.delete(id);
@@ -542,4 +589,8 @@ export function getGatewayClient(): GatewayClientLike {
 
 export function forceExistingGatewayReconnect(reason = "runtime-restart"): void {
   instance?.forceReconnect(reason);
+}
+
+export function closeExistingGateway(): void {
+  instance?.close();
 }

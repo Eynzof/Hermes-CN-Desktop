@@ -109,10 +109,10 @@ describe("fetchSessionsList", () => {
 
   it("keeps requests within the Core page-size cap", async () => {
     mockFetchJSON.mockImplementation(async (path: string) => {
-      if (path === "/api/sessions?limit=100&offset=0&include_archived=true") {
+      if (path === "/api/sessions?limit=100&offset=0&order=recent&include_archived=true") {
         return sessionsPage(Array.from({ length: 100 }, (_, i) => `s${i}`), 150, 100, 0);
       }
-      if (path === "/api/sessions?limit=50&offset=100&include_archived=true") {
+      if (path === "/api/sessions?limit=50&offset=100&order=recent&include_archived=true") {
         return sessionsPage(Array.from({ length: 50 }, (_, i) => `s${i + 100}`), 150, 50, 100);
       }
       throw new Error(`unexpected ${path}`);
@@ -127,17 +127,74 @@ describe("fetchSessionsList", () => {
     expect(result.limit).toBe(200);
     expect(result.offset).toBe(0);
     expect(mockFetchJSON.mock.calls.map((call) => call[0])).toEqual([
-      "/api/sessions?limit=100&offset=0&include_archived=true",
-      "/api/sessions?limit=50&offset=100&include_archived=true",
+      "/api/sessions?limit=100&offset=0&order=recent&include_archived=true",
+      "/api/sessions?limit=50&offset=100&order=recent&include_archived=true",
     ]);
+  });
+
+  const ids = Array.from({ length: 123 }, (_, i) => `s${i}`);
+
+  it.each(["created", "recent"])("does not skip rows when %s pages append pins", async (order) => {
+    const ordered = order === "created" ? [...ids].reverse() : [ids[0], ...ids.slice(1).reverse()];
+    const pins = [ordered[114], ordered[3], ordered[108]];
+    mockFetchJSON.mockImplementation(async (path: string) => {
+      const params = new URL(path, "http://localhost").searchParams;
+      const offset = Number(params.get("offset"));
+      const limit = Number(params.get("limit"));
+      const page = ordered.slice(offset, offset + limit);
+      return sessionsPage([...page, ...pins.filter((id) => !page.includes(id))], 123, limit, offset);
+    });
+
+    const result = await fetchSessionsList(200);
+    const first = [...ordered.slice(0, 100), pins[0], pins[2]];
+    expect(result.sessions.map((s) => s.id)).toEqual([...new Set([...first, ...ordered.slice(100)])]);
+    expect(result.sessions).toHaveLength(123);
+    expect(mockFetchJSON.mock.calls.map(([path]) => new URL(path, "http://localhost").searchParams.get("offset")))
+      .toEqual(["0", "100"]);
+  });
+
+  it.each([0, 25])("continues after a locally filtered page with %i visible sessions", async (visible) => {
+    mockFetchJSON
+      .mockResolvedValueOnce({ ...sessionsPage(ids.slice(0, visible), 23 + visible, 100, 0), raw_count: 100, raw_total: 123 })
+      .mockResolvedValueOnce(sessionsPage(ids.slice(100), 123, 23, 100));
+
+    const result = await fetchSessionsList(200);
+    expect(result.sessions.map((s) => s.id)).toEqual([...ids.slice(0, visible), ...ids.slice(100)]);
+    expect(mockFetchJSON.mock.calls[1][0]).toBe("/api/sessions?limit=23&offset=100&order=recent");
+  });
+
+  it("follows an explicit forward offset even on a short page", async () => {
+    mockFetchJSON
+      .mockResolvedValueOnce({ ...sessionsPage(["a"], 24, 100, 0), next_offset: 17 })
+      .mockResolvedValueOnce({ ...sessionsPage(["a", "b"], 24, 100, 17), has_more: false });
+
+    const result = await fetchSessionsList(200);
+    expect(result.sessions.map((s) => s.id)).toEqual(["a", "b"]);
+    expect(mockFetchJSON.mock.calls[1][0]).toBe("/api/sessions?limit=100&offset=17&order=recent");
+  });
+
+  it.each([{ rows: [] }, { rows: ["s0"] }])("stops on an empty or repeated page", async ({ rows }) => {
+    mockFetchJSON
+      .mockResolvedValueOnce(sessionsPage(ids.slice(0, 100), 300, 100, 0))
+      .mockResolvedValue({ ...sessionsPage(rows, 300, 100, 100), has_more: true });
+
+    const result = await fetchSessionsList(300);
+    expect(result.sessions).toHaveLength(100);
+    expect(mockFetchJSON).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops when the cursor fails to advance", async () => {
+    mockFetchJSON.mockResolvedValue({ ...sessionsPage(["a"], 300, 100, 0), next_offset: 0 });
+    expect((await fetchSessionsList(300)).sessions).toHaveLength(1);
+    expect(mockFetchJSON).toHaveBeenCalledTimes(1);
   });
 
   it("preserves requested offset when aggregating multiple pages", async () => {
     mockFetchJSON.mockImplementation(async (path: string) => {
-      if (path === "/api/sessions?limit=100&offset=20") {
+      if (path === "/api/sessions?limit=100&offset=20&order=recent") {
         return sessionsPage(Array.from({ length: 100 }, (_, i) => `s${i + 20}`), 300, 100, 20);
       }
-      if (path === "/api/sessions?limit=50&offset=120") {
+      if (path === "/api/sessions?limit=50&offset=120&order=recent") {
         return sessionsPage(Array.from({ length: 50 }, (_, i) => `s${i + 120}`), 300, 50, 120);
       }
       throw new Error(`unexpected ${path}`);
@@ -160,7 +217,7 @@ describe("fetchSessionsList", () => {
 
     expect(result.sessions.map((item) => item.id)).toEqual(["s1", "s2"]);
     expect(mockFetchJSON.mock.calls.map((call) => call[0])).toEqual([
-      "/api/sessions?limit=50&offset=0",
+      "/api/sessions?limit=50&offset=0&order=recent",
     ]);
   });
 });

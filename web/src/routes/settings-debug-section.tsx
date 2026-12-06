@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { debugBus, type DebugEntry, type DebugEntryLevel, type DebugEntryType } from "@/lib/debug-bus";
+import { retainBackendLogTail } from "@/lib/debug-install";
 import { Button, Input } from "@hermes/shared-ui";
 import { CopyButton } from "@/components/ui/copy-button";
 import s from "./settings.module.css";
@@ -54,6 +55,9 @@ export function DebugSection({ showHeading = true }: DebugSectionProps) {
   const [paused, setPaused] = useState(false);
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
 
+  // Backend log lines are only fetched while this view is open (P0-6).
+  useEffect(() => retainBackendLogTail(), []);
+
   useEffect(() => {
     debugBus.setPaused(paused);
   }, [paused]);
@@ -91,9 +95,9 @@ export function DebugSection({ showHeading = true }: DebugSectionProps) {
     <div>
       {showHeading && <h2 className={s.heading}>Debug</h2>}
       <p className={s.desc}>
-        实时捕获前端的 Gateway 事件、REST 请求失败、Console 错误与未处理异常。
+        实时记录前端的网关事件、REST 请求失败、控制台错误和未捕获异常。
         最近 {entries.length} 条 · 错误 {counts.errors} · REST 失败 {counts.restFailures}。
-        刷新页面后清零，仅保留在内存中。
+        只保存在内存里，刷新页面后清空。
       </p>
 
       <div className={s.filterBar}>
@@ -131,7 +135,7 @@ export function DebugSection({ showHeading = true }: DebugSectionProps) {
 
       <div className={s.logToolbar}>
         <Input
-          placeholder="搜索 summary…"
+          placeholder="搜索摘要…"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           style={{ flex: 1, minWidth: 160 }}
@@ -148,7 +152,7 @@ export function DebugSection({ showHeading = true }: DebugSectionProps) {
           <span>暂停采集</span>
         </label>
         <Button variant="outline" onClick={() => debugBus.clear()}>清空</Button>
-        <CopyButton variant="outline" size="md" text={() => safeStringify(debugBus.snapshot())}>导出 JSON</CopyButton>
+        <CopyButton variant="outline" size="md" text={() => safeStringify(debugBus.snapshot())}>复制 JSON</CopyButton>
       </div>
 
       <div
@@ -156,7 +160,7 @@ export function DebugSection({ showHeading = true }: DebugSectionProps) {
         style={{ maxHeight: "calc(100vh - 340px)", minHeight: 300 }}
       >
         {filtered.length === 0 ? (
-          <div className={s.logLine}>（暂无匹配条目）</div>
+          <div className={s.logLine}>没有匹配的记录</div>
         ) : (
           filtered
             .slice()

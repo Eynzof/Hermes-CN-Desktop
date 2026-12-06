@@ -1,12 +1,16 @@
 import { useState } from "react";
 import { ChevronDown, Clock, Paperclip, Pencil, SendHorizontal, Trash2 } from "lucide-react";
-import type { QueuedPromptEntry } from "@/stores/composer-queue";
+import { canSteerQueuedEntry, type QueuedPromptEntry } from "@/stores/composer-queue";
 import s from "./queue-panel.module.css";
 
 interface QueuePanelProps {
   entries: QueuedPromptEntry[];
   busy: boolean;
   editingId: string | null;
+  /** 正在「立即发送」的那一条（等 Core 回执期间禁用按钮）。 */
+  sendingId?: string | null;
+  /** 上一次「立即发送」没能送达时的说明，显示在列表下方。 */
+  notice?: string;
   onSendNow: (id: string) => void;
   onEdit: (entry: QueuedPromptEntry) => void;
   onDelete: (id: string) => void;
@@ -19,7 +23,15 @@ function previewText(entry: QueuedPromptEntry): string {
 }
 
 /** Compact list of prompts queued while the agent is busy. */
-export function QueuePanel({ entries, busy, editingId, onSendNow, onEdit, onDelete }: QueuePanelProps) {
+function sendNowTitle(entry: QueuedPromptEntry, busy: boolean): string {
+  if (!busy) return "立即发送";
+  if (canSteerQueuedEntry(entry)) return "立即发送：不用等这次回复结束，Hermes 会马上看到这条消息";
+  return entry.attachments.length > 0
+    ? "带附件的消息要等这次回复结束后发送"
+    : "指令要等这次回复结束后发送";
+}
+
+export function QueuePanel({ entries, busy, editingId, sendingId = null, notice, onSendNow, onEdit, onDelete }: QueuePanelProps) {
   const [collapsed, setCollapsed] = useState(false);
   if (entries.length === 0) return null;
 
@@ -54,19 +66,20 @@ export function QueuePanel({ entries, busy, editingId, onSendNow, onEdit, onDele
                   className={s.action}
                   onClick={() => onEdit(entry)}
                   title="编辑"
-                  aria-label="编辑此排队消息"
+                  aria-label="编辑这条排队消息"
                 >
                   <Pencil aria-hidden="true" />
                 </button>
                 <button
                   type="button"
-                  className={s.action}
+                  className={s.sendNow}
                   onClick={() => onSendNow(entry.id)}
-                  disabled={busy}
-                  title={busy ? "请等待当前回合结束" : "立即发送"}
-                  aria-label="立即发送此排队消息"
+                  disabled={sendingId !== null || (busy && !canSteerQueuedEntry(entry))}
+                  title={sendNowTitle(entry, busy)}
+                  aria-label="立即发送这条排队消息"
                 >
                   <SendHorizontal aria-hidden="true" />
+                  <span>{entry.id === sendingId ? "发送中…" : "立即发送"}</span>
                 </button>
                 <button
                   type="button"
@@ -74,7 +87,7 @@ export function QueuePanel({ entries, busy, editingId, onSendNow, onEdit, onDele
                   data-danger="true"
                   onClick={() => onDelete(entry.id)}
                   title="删除"
-                  aria-label="删除此排队消息"
+                  aria-label="删除这条排队消息"
                 >
                   <Trash2 aria-hidden="true" />
                 </button>
@@ -83,6 +96,7 @@ export function QueuePanel({ entries, busy, editingId, onSendNow, onEdit, onDele
           ))}
         </ul>
       ) : null}
+      {notice ? <div className={s.notice} role="status">{notice}</div> : null}
     </div>
   );
 }

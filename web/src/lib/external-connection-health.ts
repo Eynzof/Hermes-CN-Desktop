@@ -27,7 +27,7 @@ export function summarizeExternalConnectionHealth(
       title: FAILED_TITLE,
       detail:
         rawDetail ||
-        "Dashboard 可以访问，但实时网关连接失败。请确认目标 Hermes Agent 的网关已启动，并检查 Token、代理或防火墙。",
+        "可以访问内核，但实时网关连接失败。请确认目标 Hermes Agent 的网关已启动，并检查 Token、代理或防火墙。",
     };
   }
 
@@ -36,7 +36,7 @@ export function summarizeExternalConnectionHealth(
     title: FAILED_TITLE,
     detail:
       rawDetail ||
-      "无法访问目标 Hermes Agent。请确认目标地址正确，并先在目标机器上启动 Hermes Dashboard 与网关。",
+      "无法访问目标 Hermes Agent。请确认目标地址正确，并在目标机器上启动 Hermes 内核和网关。",
   };
 }
 

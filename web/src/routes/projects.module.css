@@ -54,7 +54,7 @@
   margin-left: auto;
   font-size: 11.5px;
   color: var(--h-text-3);
-  font-family: var(--h-font-mono);
+  font-family: var(--h-font-ui);
 }
 
 .scroll {

@@ -1,6 +1,4 @@
 import { useAtom, useAtomValue } from "jotai";
-import { useEffect, useRef } from "react";
-import { useSearchParams } from "react-router-dom";
 import {
   FileText,
   GitPullRequest,
@@ -11,10 +9,7 @@ import {
   X,
 } from "lucide-react";
 import {
-  DEFAULT_PREVIEW_PANEL,
-  PREVIEW_PANEL_QUERY_KEY,
   UNSAVED_DISCARD_CONFIRM,
-  normalizePreviewPanel,
   type PreviewPanel,
 } from "@/lib/preview-rail";
 import {
@@ -38,6 +33,8 @@ interface PreviewRailProps {
   sessionId: string;
   /** Session workspace root for file reads (may be empty). */
   workspaceRoot: string;
+  active: PreviewPanel;
+  onSelect: (panel: PreviewPanel) => void;
   onClose: () => void;
 }
 
@@ -56,29 +53,11 @@ const PENDING_TABS: Array<{ key: string; label: string; icon: typeof Globe }> = 
   { key: "artifacts", label: "产物", icon: Package },
 ];
 
-export function PreviewRail({ sessionId, workspaceRoot, onClose }: PreviewRailProps) {
-  const [searchParams, setSearchParams] = useSearchParams();
-  const active = normalizePreviewPanel(searchParams.get(PREVIEW_PANEL_QUERY_KEY));
+export function PreviewRail({ sessionId, workspaceRoot, active, onSelect, onClose }: PreviewRailProps) {
   const editorDirty = useAtomValue(previewEditorDirtyAtom);
   const remote = runtime.isRemote();
   const localOnlyPanel = active === "files" || active === "review" || active === "terminal";
-  const didInitPanel = useRef(false);
   const { confirm } = useConfirm();
-
-  // On mount, ensure the URL has a ?panel= parameter so the tab selection
-  // survives page refresh (F5). The browser preserves the URL, so a tab
-  // explicitly set via setActive() already persists — this handles the
-  // case where the panel opens programmatically (⌘B / TopBar button) without
-  // any tab having been clicked yet.
-  useEffect(() => {
-    if (didInitPanel.current) return;
-    didInitPanel.current = true;
-    if (!searchParams.has(PREVIEW_PANEL_QUERY_KEY)) {
-      const next = new URLSearchParams(searchParams);
-      next.set(PREVIEW_PANEL_QUERY_KEY, DEFAULT_PREVIEW_PANEL);
-      setSearchParams(next, { replace: true });
-    }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const setActive = async (panel: PreviewPanel) => {
     if (panel === active) return;
@@ -93,9 +72,7 @@ export function PreviewRail({ sessionId, workspaceRoot, onClose }: PreviewRailPr
       });
       if (!confirmed) return;
     }
-    const next = new URLSearchParams(searchParams);
-    next.set(PREVIEW_PANEL_QUERY_KEY, panel);
-    setSearchParams(next, { replace: true });
+    onSelect(panel);
   };
   const [selectionMap, setSelectionMap] = useAtom(previewRailSelectionMapAtom);
   const selection = selectionMap[sessionId] ?? EMPTY_PREVIEW_RAIL_SELECTION;
@@ -122,7 +99,7 @@ export function PreviewRail({ sessionId, workspaceRoot, onClose }: PreviewRailPr
               className={s.tab}
               data-active={active === key ? "true" : undefined}
               disabled={remote && (key === "files" || key === "review" || key === "terminal")}
-              title={remote && (key === "files" || key === "review" || key === "terminal") ? "远端模式下禁用桌面端本机文件与进程能力" : undefined}
+              title={remote && (key === "files" || key === "review" || key === "terminal") ? "连接远程 Hermes 时无法使用本机文件和终端" : undefined}
               onClick={() => void setActive(key)}
             >
               <Icon size={12} aria-hidden />
@@ -138,7 +115,7 @@ export function PreviewRail({ sessionId, workspaceRoot, onClose }: PreviewRailPr
               type="button"
               className={s.tab}
               disabled
-              title="依赖后端能力，后续提供"
+              title="即将推出"
             >
               <Icon size={12} aria-hidden />
               {label}
@@ -151,7 +128,7 @@ export function PreviewRail({ sessionId, workspaceRoot, onClose }: PreviewRailPr
       </header>
 
       <div className={s.body}>
-        {remote && localOnlyPanel ? <div className={s.notice}>远端 Hermes 模式下不会读取或操作桌面端本机的文件、Git 仓库与终端进程。</div> : null}
+        {remote && localOnlyPanel ? <div className={s.notice}>连接远程 Hermes 时，不会读取或操作这台电脑上的文件、Git 仓库和终端。</div> : null}
         {!localOnlyPanel && active === "web" ? (
           <WebPreviewTab url={selection.webUrl} onUrlChange={(url) => patchSelection({ webUrl: url })} />
         ) : null}

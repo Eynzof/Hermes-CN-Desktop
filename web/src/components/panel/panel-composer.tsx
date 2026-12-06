@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
 import { useAtom, useAtomValue } from "jotai";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useGateway } from "@/hooks/use-gateway";
@@ -8,8 +9,9 @@ import { useModelOptions } from "@/hooks/use-model-options";
 import { useSkills } from "@/hooks/use-skills";
 import { useSessions } from "@/hooks/use-sessions";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { buildPickerDefaultUpdate } from "@/lib/provider-catalog";
 import { resolveModelContextWindow } from "@/lib/model-context";
-import { readLastUsedModel, rememberLastUsedModel } from "@/lib/last-used-model";
+import { useLastUsedModel, rememberLastUsedModel } from "@/lib/last-used-model";
 import { recordModelUsage } from "@/lib/model-usage-log";
 import {
   composerDraftStorageKey,
@@ -57,9 +59,7 @@ export function PanelComposer() {
   const activeProfile = useActiveProfileName();
   const saveConfig = useSaveConfig();
   const [sending, setSending] = useState(false);
-  const [selectedModel, setSelectedModel] = useState<ComposerModelSelection | null>(
-    () => readLastUsedModel(),
-  );
+  const selectedModel = useLastUsedModel();
   const [reasoningEffortOverride, setReasoningEffortOverride] =
     useState<ReasoningEffort | null>(null);
   const [prefilledDraft, setPrefilledDraft] = useState({ text: "", nonce: 0 });
@@ -158,7 +158,6 @@ export function PanelComposer() {
       ...selection,
       contextWindow: resolveModelContextWindow(config, selection),
     };
-    setSelectedModel(enriched);
     rememberLastUsedModel(enriched);
     recordModelUsage(enriched);
   }, [config]);
@@ -174,19 +173,10 @@ export function PanelComposer() {
     setReasoningEffortOverride(effort);
   }, []);
 
-  const onSelectAndSetDefault = useCallback((selection: ComposerModelSelection) => {
+  const onSelectAndSetDefault = useCallback(async (selection: ComposerModelSelection) => {
+    if (!config) throw new Error("配置还没加载完，请稍后再试");
+    await saveConfig.mutateAsync(buildPickerDefaultUpdate(config, selection));
     onModelSelect(selection);
-    if (!config) return;
-    saveConfig.mutate({
-      ...config,
-      model: {
-        ...(typeof config.model === "object" && config.model !== null && !Array.isArray(config.model)
-          ? config.model as Record<string, unknown>
-          : {}),
-        provider: selection.provider,
-        default: selection.model,
-      },
-    });
   }, [config, onModelSelect, saveConfig]);
 
   const onSend = useCallback(async (
@@ -217,10 +207,10 @@ export function PanelComposer() {
         draftRef.current = null;
         void closeSession(draft.id).catch(() => {});
       }
-      await createAndSendSession(payload, controls, options);
+      await createAndSendSession(payload, controls, { ...options, defaultModel: contextSelection });
       forgetComposerDraftByKey(newTaskDraftKey);
     } catch (err) {
-      console.error("Failed to create session:", err);
+      if (!(err instanceof ModelSelectionCancelled)) console.error("Failed to create session:", err);
       throw err;
     } finally {
       setSending(false);
@@ -228,13 +218,15 @@ export function PanelComposer() {
   }, [
     sending,
     createAndSendSession,
+    contextSelection,
     adoptCreatedSession,
     closeSession,
     newTaskDraftKey,
   ]);
 
   const onDraftChange = useCallback((text: string) => {
-    writeComposerDraftByKey(newTaskDraftKey, text);
+    // A late acknowledgement can reach the old composer after navigation.
+    if (wrapperRef.current) writeComposerDraftByKey(newTaskDraftKey, text);
   }, [newTaskDraftKey]);
 
   return (
@@ -246,15 +238,16 @@ export function PanelComposer() {
         initialNonce={prefilledDraft.nonce}
         initialWorkspacePath={initialWorkspacePath}
         onDraftChange={onDraftChange}
-        placeholder={`描述你想完成的任务，${submitShortcutHint}…`}
+        placeholder={`说说你想做什么，${submitShortcutHint}…`}
         variant="big"
-        headerLabel="新任务"
+        headerLabel="新对话"
         showCompressCommand={false}
         showMeta={false}
         loading={sending}
         voiceConfig={config ?? null}
         modelPicker={{
           selected: selectedModel,
+          defaultSelection: contextSelection,
           label: modelInfo?.model,
           loadOptions: () => getModelOptions(),
           initialOptions: modelOptionsCache ?? null,
@@ -272,7 +265,7 @@ export function PanelComposer() {
           skills: enabledSkills,
           loading: skillsQuery.isLoading || skillsQuery.isFetching,
           error: skillsQuery.isError
-            ? (skillsQuery.error instanceof Error ? skillsQuery.error.message : "Skill 加载失败")
+            ? (skillsQuery.error instanceof Error ? skillsQuery.error.message : "技能加载失败")
             : undefined,
           disabled: sending,
         }}

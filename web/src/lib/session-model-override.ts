@@ -16,6 +16,20 @@ function isValid(value: unknown): value is ComposerModelSelection {
   return true;
 }
 
+export function storedSessionModel(
+  session: { model?: string; model_config?: unknown } | undefined,
+): ComposerModelSelection | null {
+  if (!session) return null;
+  let config = session.model_config;
+  if (typeof config === "string") {
+    try { config = JSON.parse(config); } catch { config = null; }
+  }
+  if (isValid(config) && (!session.model || config.model === session.model)) {
+    return { model: config.model, provider: config.provider };
+  }
+  return session.model ? { model: session.model } : null;
+}
+
 export function rememberSessionModelOverride(
   sessionId: string,
   selection: ComposerModelSelection,

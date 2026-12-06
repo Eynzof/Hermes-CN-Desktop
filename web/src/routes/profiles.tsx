@@ -45,7 +45,7 @@ export function ProfilesRoute() {
   const errorObj = profilesQuery.error || activeQuery.error;
 
   const sub = isError
-    ? "未接入"
+    ? "读取失败"
     : profilesQuery.data
       ? `${profiles.length} 个档案 · 当前 ${active}`
       : isLoading
@@ -55,7 +55,7 @@ export function ProfilesRoute() {
   const handleSetActive = (name: string) => {
     if (name === active) return;
     if (runtime.isAttached()) {
-      setSwitchError("当前使用外部 Hermes，桌面端不会重启或切换目标端 Profile。");
+      setSwitchError("当前正在使用外部 Hermes，桌面端无法替它切换档案。");
       return;
     }
     setSwitchError(null);
@@ -86,7 +86,7 @@ export function ProfilesRoute() {
               leadingIcon={<Wand2 size={16} />}
               onClick={() => navigate("/profiles/new")}
             >
-              Build 向导
+              创建向导
             </Button>
             <Button
               variant="solid"
@@ -102,28 +102,28 @@ export function ProfilesRoute() {
       }
     >
       <p className={s.desc}>
-        档案是一套相互独立的环境，各自拥有配置、密钥、人格（SOUL.md）、会话、技能和记忆。
-        启动时由当前档案决定加载哪一套数据。
+        每个档案都是一套独立的环境，有各自的配置、密钥、人格（SOUL.md）、对话、技能和记忆。
+        Hermes 启动时会加载当前档案的数据。
       </p>
 
       {runtime.isAttached() ? (
         <div className={s.warning}>
-          <strong>外部 Hermes 由目标端管理 Profile。</strong>
-          <span>可以查看和编辑目标端的档案内容，但桌面端不会主动切换 Profile 或重启外部进程。</span>
+          <strong>外部 Hermes 的档案由它自己管理。</strong>
+          <span>你可以查看和编辑它的档案，但桌面端不会替它切换档案或重启。</span>
         </div>
       ) : runtime.platform !== "web" ? (
         <div className={s.warning}>
-          <strong>切换会自动重启内核。</strong>
+          <strong>切换档案会重启内核。</strong>
           <span>
-            切换档案时，桌面端会自动重启本机内核（约 20-30 秒）。期间连接会短暂断开，
-            完成后自动连到新档案的数据。
+            切换时内核会自动重启，大约需要 20–30 秒，期间连接会短暂断开，
+            完成后自动载入新档案的数据。
           </span>
         </div>
       ) : (
         <div className={s.warning}>
-          <strong>切换不会立即生效。</strong>
+          <strong>切换后需要重启 Hermes。</strong>
           <span>
-            切换档案后，需要重启正在运行的 Hermes 才能生效（在终端按 <code>Ctrl+C</code> 停止，再重新运行 <code>hermes dashboard --no-open</code>）。
+            切换档案后，要重启正在运行的 Hermes 才会生效：在终端按 <code>Ctrl+C</code> 停止，再运行 <code>hermes dashboard --no-open</code>。
           </span>
         </div>
       )}
@@ -137,7 +137,7 @@ export function ProfilesRoute() {
           <strong>
             已将档案 <code>{restartHint}</code> 设为默认。
           </strong>
-          <span>下次启动时会使用它。重启 Hermes 后刷新本页即可看到新档案的数据。</span>
+          <span>下次启动时会使用它。重启 Hermes 后刷新本页，就能看到新档案的数据。</span>
           <button
             type="button"
             onClick={() => setRestartHint(null)}
@@ -150,17 +150,17 @@ export function ProfilesRoute() {
 
       {isError ? (
         <div className={s.errorState}>
-          <strong>无法读取档案列表。</strong>
+          <strong>档案列表读取失败。</strong>
           <p>
-            {errorObj instanceof Error ? errorObj.message : "未知错误"}。常见原因：dashboard 没启动，或 hermes 还没装 hermes-agent-cn fork（<code>/api/profiles/active</code> 是 fork P-008 加的）。
+            {errorObj instanceof Error ? errorObj.message : "未知错误"}。可能是内核没有启动，或者连接的 Hermes 不是中文社区版，不支持档案功能。
           </p>
         </div>
       ) : isLoading ? (
         <LoadingState variant="page" label="正在加载档案…" />
       ) : profiles.length === 0 ? (
         <div className={s.emptyState}>
-          一个档案都没有，连 default 都没有？这通常是 hermes 刚装还没初始化。运行{" "}
-          <code>hermes setup</code> 引导一次。
+          一个档案都没有，可能是 Hermes 刚装好、还没初始化。请运行{" "}
+          <code>hermes setup</code> 完成初始化。
         </div>
       ) : (
         <div className={s.grid}>

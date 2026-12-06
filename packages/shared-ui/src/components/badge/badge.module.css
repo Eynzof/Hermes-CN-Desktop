@@ -15,19 +15,36 @@
   font-family: var(--h-font-ui);
   font-size: 11.5px;
   font-weight: 550;
-  line-height: 1.35;
+  line-height: 1;
   white-space: nowrap;
+  vertical-align: middle;
+  flex-shrink: 0;
 }
 
+/* Fixed heights (not padding + line-height), so a badge is the same height
+   on every page and font, and centres cleanly next to buttons. */
 .badge[data-size="sm"] {
-  min-height: 20px;
-  padding: 4px 8px;
+  height: var(--h-badge-height-sm);
+  padding: 0 8px;
   font-size: 11px;
 }
 
 .badge[data-size="md"] {
-  min-height: 24px;
-  padding: 4px 8px;
+  height: var(--h-badge-height-md);
+  padding: 0 8px;
+}
+
+.badge[data-size="lg"] {
+  height: var(--h-badge-height-lg);
+  padding: 0 var(--h-button-padding-x-md);
+  font-size: var(--h-button-font-size-md);
+  font-weight: 500;
+  /* 与按钮同高时去掉边框、用浅底，避免被看成可点击的按钮。 */
+  border-color: transparent;
+}
+
+.badge[data-size="lg"][data-tone="neutral"] {
+  --h-badge-bg: var(--h-color-bg-subtle);
 }
 
 .badge[data-tone="accent"] {

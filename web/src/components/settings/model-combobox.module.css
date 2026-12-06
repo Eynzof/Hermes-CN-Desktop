@@ -58,6 +58,12 @@
   border-bottom: 1px solid var(--h-line-soft);
   user-select: none;
 }
+.listingNote {
+  margin-inline-start: 8px;
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+}
+
 .option:last-child {
   border-bottom: none;
 }

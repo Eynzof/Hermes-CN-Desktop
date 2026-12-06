@@ -4,6 +4,9 @@
 // Handles finding bundled runtimes, checking for updates, downloading,
 // verifying signatures, extracting, smoke-testing, and installing.
 
+pub(crate) mod smoke_output;
+
+use crate::win_console::HideConsoleWindow;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -78,6 +81,7 @@ const SMOKE_SPAWN_RETRIES: u32 = 5;
 static RUNTIME_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .connect_timeout(RUNTIME_HTTP_CONNECT_TIMEOUT)
+        .user_agent("hermes-agent-cn-desktop-update-check")
         .build()
         .expect("valid runtime update HTTP client")
 });
@@ -564,6 +568,31 @@ pub fn gateway_runtime_dir() -> PathBuf {
     runtime_root().join("gateway-runtime")
 }
 
+/// Token locks must be visible to both the managed runtime and a source CLI.
+/// Match Core gateway.status._get_lock_dir; process ownership files remain
+/// under the Desktop runtime directory.
+pub fn gateway_lock_dir() -> PathBuf {
+    resolve_gateway_lock_dir(
+        std::env::var_os("HERMES_GATEWAY_LOCK_DIR"),
+        std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
+        dirs::home_dir(),
+    )
+}
+
+fn resolve_gateway_lock_dir(
+    explicit: Option<std::ffi::OsString>,
+    state_home: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> PathBuf {
+    if let Some(path) = explicit.filter(|path| !path.is_empty()) {
+        return PathBuf::from(path);
+    }
+    state_home.unwrap_or_else(|| {
+        home.expect("无法确定用户主目录，请设置 HERMES_GATEWAY_LOCK_DIR")
+            .join(".local/state")
+    }).join("hermes/gateway-locks")
+}
+
 fn current_record_path() -> PathBuf {
     runtime_root().join(CURRENT_FILE)
 }
@@ -591,6 +620,122 @@ fn write_json_file<T: Serialize>(path: &Path, data: &T) -> Result<(), String> {
     }
     let json = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
     fs::write(path, format!("{}\n", json)).map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+const CLI_ENTRYPOINTS: &[&str] = &["hermes.cmd", "hermes.bat"];
+#[cfg(not(windows))]
+const CLI_ENTRYPOINTS: &[&str] = &["hermes"];
+
+fn cli_script(executable: &Path) -> String {
+    #[cfg(windows)]
+    {
+        let path = executable.to_string_lossy().replace('%', "%%");
+        format!("@echo off\r\n\"{path}\" %*\r\n")
+    }
+    #[cfg(not(windows))]
+    {
+        let path = executable.to_string_lossy().replace('\'', "'\\''");
+        format!("#!/bin/sh\nexec '{path}' \"$@\"\n")
+    }
+}
+
+fn entrypoint_status(path: &Path, expected: &[u8]) -> &'static str {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return "missing",
+        Err(_) => return "unreadable",
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if file
+            .metadata()
+            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0o111)
+        {
+            return "outdated";
+        }
+    }
+    let mut content = Vec::new();
+    match file
+        .take(expected.len() as u64 + 1)
+        .read_to_end(&mut content)
+    {
+        Err(_) => "unreadable",
+        Ok(_) if content == expected => "current",
+        Ok(_) => "outdated",
+    }
+}
+
+pub(crate) fn cli_entrypoint_status(
+    dir: &Path,
+    executable: &Path,
+) -> std::collections::BTreeMap<&'static str, &'static str> {
+    let script = cli_script(executable);
+    CLI_ENTRYPOINTS
+        .iter()
+        .map(|&name| (name, entrypoint_status(&dir.join(name), script.as_bytes())))
+        .collect()
+}
+
+fn ensure_hermes_shim(dir: &Path, executable: &Path) -> Result<(), String> {
+    use std::io::Write;
+    fs::create_dir_all(dir).map_err(|e| format!("无法创建 Hermes 命令目录：{e}"))?;
+    let script = cli_script(executable);
+    let mut errors = Vec::new();
+    for &name in CLI_ENTRYPOINTS {
+        let path = dir.join(name);
+        if entrypoint_status(&path, script.as_bytes()) == "current" {
+            continue;
+        }
+        let replace = || -> std::io::Result<()> {
+            let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+            tmp.write_all(script.as_bytes())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                tmp.as_file()
+                    .set_permissions(fs::Permissions::from_mode(0o755))?;
+            }
+            tmp.persist(&path)?;
+            Ok(())
+        };
+        if let Err(error) = replace() {
+            errors.push(format!("无法更新 {name}：{error}"));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("；"))
+    }
+}
+
+// Terminal creation and dashboard startup may overlap a runtime activation.
+// Read the active record and refresh its entrypoints in the same critical section.
+static CLI_REFRESH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn refresh_managed_cli(record: &RuntimeInstallRecord) -> Result<(), String> {
+    let dir = runtime_root().join("desktop-bin");
+    let result = ensure_hermes_shim(&dir, Path::new(&record.executable_path));
+    if let Err(error) = &result {
+        log::warn!("Hermes CLI may still point to the previous runtime: {error}");
+    }
+    result
+}
+
+pub(crate) fn current_runtime_with_cli() -> Option<(RuntimeInstallRecord, Result<(), String>)> {
+    let _guard = CLI_REFRESH.lock().unwrap_or_else(|e| e.into_inner());
+    let record = read_current_record()?;
+    let cli = refresh_managed_cli(&record);
+    Some((record, cli))
+}
+
+fn publish_current_record(record: &RuntimeInstallRecord) -> Result<(), String> {
+    let _guard = CLI_REFRESH.lock().unwrap_or_else(|e| e.into_inner());
+    write_json_file(&current_record_path(), record)?;
+    let _ = refresh_managed_cli(record);
+    Ok(())
 }
 
 fn find_executable_in(dir: &Path, max_depth: u32) -> Option<PathBuf> {
@@ -724,8 +869,8 @@ pub fn read_current_record() -> Option<RuntimeInstallRecord> {
 // the build environment. Cascade (highest first):
 //   1. Runtime env (HERMES_RUNTIME_UPDATE_*)
 //   2. Compile-time env override (HERMES_RUNTIME_UPDATE_*_DEFAULT)
-//   3. Hardcoded fallback below — points at the Eynzof/Hermes-CN-Core
-//      production release pipeline + its Ed25519 public key.
+//   3. Shared software-update defaults (source/channel), and the community
+//      Ed25519 public key below.
 // Forks rebuilding the desktop should set the compile-time env override
 // to point at their own release pipeline + key (or edit the constants
 // below).
@@ -734,8 +879,6 @@ const BAKED_MANIFEST_CHANNEL: Option<&str> = option_env!("HERMES_RUNTIME_UPDATE_
 const BAKED_PUBLIC_KEY_PEM: Option<&str> =
     option_env!("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM_DEFAULT");
 
-const FALLBACK_MANIFEST_BASE_URL: &str =
-    "https://github.com/Eynzof/Hermes-CN-Core/releases/latest/download";
 const FALLBACK_PUBLIC_KEY_PEM: &str = concat!(
     "-----BEGIN PUBLIC KEY-----\n",
     "MCowBQYDK2VwAyEAqPkLQ4o67G2GMTgkQQQZXWwDBZM/4hqq5thSZSNhoC0=\n",
@@ -779,7 +922,7 @@ fn configured_manifest_url_from_update_config() -> Option<String> {
     ))
 }
 
-fn configured_manifest_url() -> Option<String> {
+pub(crate) fn configured_manifest_url() -> Option<String> {
     // 1. Fully-formed URL via runtime env (highest precedence)
     if let Ok(explicit) = std::env::var("HERMES_RUNTIME_UPDATE_MANIFEST_URL") {
         let trimmed = explicit.trim().to_string();
@@ -797,13 +940,17 @@ fn configured_manifest_url() -> Option<String> {
         return Some(url);
     }
 
-    // 2. Construct from base URL — runtime env wins, then compile-time
-    //    default, then the hardcoded production fallback.
+    // 2. Preserve legacy explicit overrides, then use the same fresh-install
+    //    defaults as the software-update page, before a config file is saved.
+    let defaults = crate::update_config::load().config;
+    if !defaults.runtime_manifest_url.trim().is_empty() {
+        return Some(defaults.runtime_manifest_url.trim().to_string());
+    }
     let base = std::env::var("HERMES_RUNTIME_UPDATE_BASE_URL")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| BAKED_MANIFEST_BASE_URL.map(|s| s.to_string()))
-        .unwrap_or_else(|| FALLBACK_MANIFEST_BASE_URL.to_string());
+        .unwrap_or(defaults.runtime_base_url);
     let base = base.trim();
     if base.is_empty() {
         return None;
@@ -812,7 +959,7 @@ fn configured_manifest_url() -> Option<String> {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| BAKED_MANIFEST_CHANNEL.map(|s| s.to_string()))
-        .unwrap_or_else(|| DEFAULT_CHANNEL.to_string());
+        .unwrap_or(defaults.channel);
     // URL pattern: ${base}/${channel}-${platform}-${arch}.json
     // Flat (no path segments after base) so GitHub Releases hosting works
     // out of the box — Releases assets share a single directory per tag.
@@ -1034,9 +1181,7 @@ fn is_newer_compatible_runtime(
     current: &RuntimeInstallRecord,
     bundled: &RuntimeUpdateManifest,
 ) -> bool {
-    current.kernel_version == bundled.kernel_version
-        && current.runtime_flavor == bundled.runtime_flavor
-        && current.runtime_revision > bundled.runtime_revision
+    bundled_runtime_would_downgrade(current, bundled)
 }
 
 pub fn current_bundled_skills_dir() -> Option<PathBuf> {
@@ -1114,6 +1259,15 @@ fn tui_override_if_present(raw: Option<std::ffi::OsString>) -> Option<PathBuf> {
     tui.join("dist").join("entry.js").is_file().then_some(tui)
 }
 
+fn installed_payload_resource(
+    record: &RuntimeInstallRecord,
+    find: fn(&Path) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    // Archives may contain a named PyInstaller directory inside the version
+    // directory. Node and the TUI remain beside that directory's executable.
+    find(Path::new(&record.path)).or_else(|| find(Path::new(&record.executable_path).parent()?))
+}
+
 /// Directory holding the bundled `node`/`npm`/`npx`, when the current managed
 /// runtime ships one. Prepend to a spawned child's PATH so `shutil.which`
 /// (TUI launch, node-based MCP servers, playwright, `npx tsc`) resolves them
@@ -1122,7 +1276,7 @@ pub fn current_node_bin_dir() -> Option<PathBuf> {
     if let Some(node) = node_override_if_present(std::env::var_os("HERMES_DESKTOP_NODE_BINARY")) {
         return node.parent().map(Path::to_path_buf);
     }
-    node_bin_dir_if_present(Path::new(&read_current_record()?.path))
+    installed_payload_resource(&read_current_record()?, node_bin_dir_if_present)
 }
 
 /// Absolute path to the bundled `node` executable, for the `HERMES_NODE` env
@@ -1131,7 +1285,7 @@ pub fn current_node_binary() -> Option<PathBuf> {
     if let Some(node) = node_override_if_present(std::env::var_os("HERMES_DESKTOP_NODE_BINARY")) {
         return Some(node);
     }
-    node_binary_if_present(Path::new(&read_current_record()?.path))
+    installed_payload_resource(&read_current_record()?, node_binary_if_present)
 }
 
 /// Directory holding the prebuilt Ink TUI bundle (`tui/dist/entry.js`), for
@@ -1141,7 +1295,7 @@ pub fn current_tui_dir() -> Option<PathBuf> {
     if let Some(tui) = tui_override_if_present(std::env::var_os("HERMES_DESKTOP_TUI_DIR")) {
         return Some(tui);
     }
-    tui_dir_if_present(Path::new(&read_current_record()?.path))
+    installed_payload_resource(&read_current_record()?, tui_dir_if_present)
 }
 
 /// Prepend the bundled node `bin/` dir (when present) to `base`, so a spawned
@@ -1315,6 +1469,77 @@ fn validate_manifest_for_current_platform(
     safe_version_segment(&manifest.runtime_version)
 }
 
+fn validate_manifest_for_desktop_compatibility(
+    manifest: &RuntimeUpdateManifest,
+) -> Result<(), String> {
+    let desktop_version = env!("CARGO_PKG_VERSION");
+    let matrix = crate::version_compatibility::CompatibilityMatrix::parse_embedded()?;
+    matrix.check(desktop_version, &manifest.kernel_version)?;
+    matrix.check(desktop_version, &manifest.runtime_version)?;
+    let rule = matrix
+        .rule_for_desktop(desktop_version)
+        .ok_or_else(|| format!("兼容矩阵未声明 Desktop {desktop_version}"))?;
+    if !rule.runtime_manifest_schemas.is_empty()
+        && !rule
+            .runtime_manifest_schemas
+            .contains(&manifest.schema_version)
+    {
+        return Err(format!(
+            "Desktop {} 不接受 runtime manifest schema {}",
+            desktop_version, manifest.schema_version
+        ));
+    }
+    Ok(())
+}
+
+fn numeric_version(version: &str) -> Option<(u64, u64, u64)> {
+    let core = version
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split(['-', '+'])
+        .next()?;
+    let mut parts = core.split('.');
+    let parsed = (
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    );
+    if parts.next().is_some() {
+        None
+    } else {
+        Some(parsed)
+    }
+}
+
+fn bundled_runtime_would_downgrade(
+    current: &RuntimeInstallRecord,
+    bundled: &RuntimeUpdateManifest,
+) -> bool {
+    if current.runtime_flavor != bundled.runtime_flavor {
+        return false;
+    }
+    let desktop_version = env!("CARGO_PKG_VERSION");
+    let Ok(matrix) = crate::version_compatibility::CompatibilityMatrix::parse_embedded() else {
+        return false;
+    };
+    if matrix
+        .check(desktop_version, &current.kernel_version)
+        .is_err()
+    {
+        return false;
+    }
+    match (
+        numeric_version(&current.kernel_version),
+        numeric_version(&bundled.kernel_version),
+    ) {
+        (Some(current_kernel), Some(bundled_kernel)) if current_kernel > bundled_kernel => true,
+        (Some(current_kernel), Some(bundled_kernel)) if current_kernel == bundled_kernel => {
+            current.runtime_revision > bundled.runtime_revision
+        }
+        _ => false,
+    }
+}
+
 fn runtime_source_info(record: &RuntimeInstallRecord) -> Option<RuntimeSourceInfo> {
     let repo = record.source_repo.as_ref()?;
     let repo_path = Path::new(repo);
@@ -1345,6 +1570,7 @@ fn runtime_source_info(record: &RuntimeInstallRecord) -> Option<RuntimeSourceInf
 
 fn git_capture(repo: &Path, args: &[&str]) -> Option<String> {
     let output = StdCommand::new("git")
+        .hide_console_window()
         .arg("-C")
         .arg(repo)
         .args(args)
@@ -1406,10 +1632,15 @@ pub async fn check_runtime_update() -> RuntimeUpdateCheckResult {
 
     match RUNTIME_HTTP_CLIENT
         .get(&url)
+        .header("X-Hermes-Desktop-Version", env!("CARGO_PKG_VERSION"))
+        .header(reqwest::header::ACCEPT, "application/json")
         .timeout(RUNTIME_MANIFEST_HTTP_TIMEOUT)
         .send()
         .await
     {
+        Ok(res) if res.status() == reqwest::StatusCode::NO_CONTENT => RuntimeUpdateCheckResult {
+            ok: true, update_available: false, current_runtime_version: read_current_record().map(|r| r.runtime_version), manifest: None, error: None,
+        },
         Ok(res) if res.status().is_success() => match res.json::<RuntimeUpdateManifest>().await {
             Ok(manifest) => {
                 if manifest.schema_version != MANIFEST_SCHEMA_VERSION {
@@ -1439,11 +1670,19 @@ pub async fn check_runtime_update() -> RuntimeUpdateCheckResult {
                         )),
                     };
                 }
+                if let Err(error) = validate_manifest_for_desktop_compatibility(&manifest)
+                    .and_then(|_| verify_signature(&manifest))
+                {
+                    return RuntimeUpdateCheckResult {
+                        ok: false,
+                        update_available: false,
+                        current_runtime_version: None,
+                        manifest: None,
+                        error: Some(error),
+                    };
+                }
                 let current = read_current_record();
-                let update_available = current
-                    .as_ref()
-                    .map(|c| c.runtime_version != manifest.runtime_version)
-                    .unwrap_or(true);
+                let update_available = runtime_candidate_is_newer(&manifest);
                 RuntimeUpdateCheckResult {
                     ok: true,
                     update_available,
@@ -1692,6 +1931,7 @@ async fn wait_for_smoke_child(
 }
 
 async fn smoke_check_runtime(executable_path: &Path) -> Result<(), String> {
+    smoke_output::clear_last_failure();
     let workdir = executable_path.parent().unwrap_or_else(|| Path::new("."));
     let executable_display = executable_path.display().to_string();
     let workdir_display = workdir.display().to_string();
@@ -1705,12 +1945,13 @@ async fn smoke_check_runtime(executable_path: &Path) -> Result<(), String> {
     let mut attempt = 0;
     let child = loop {
         match Command::new(executable_path)
+            .hide_console_window()
             .current_dir(workdir)
             .args(["dashboard", "--help"])
             .env("HERMES_DISABLE_LAZY_INSTALLS", "1")
             .env("HERMES_DASHBOARD_PREWARM_AGENT", "0")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
         {
             Ok(child) => break child,
@@ -1719,8 +1960,13 @@ async fn smoke_check_runtime(executable_path: &Path) -> Result<(), String> {
                 tokio::time::sleep(Duration::from_millis(50 * u64::from(attempt))).await;
             }
             Err(e) => {
+                let hint = if cfg!(windows) {
+                    windows_smoke_policy_hint(e.raw_os_error())
+                } else {
+                    ""
+                };
                 return Err(format!(
-                    "Smoke check spawn failed for {} (exists={}, file_size={}, cwd={}, workdir={}): {}",
+                    "{hint}Smoke check spawn failed for {} (exists={}, file_size={}, cwd={}, workdir={}): {}",
                     executable_display,
                     executable_path.is_file(),
                     size,
@@ -1732,7 +1978,14 @@ async fn smoke_check_runtime(executable_path: &Path) -> Result<(), String> {
         }
     };
 
-    wait_for_smoke_child(child, smoke_timeout()).await
+    smoke_output::wait(child, smoke_timeout()).await
+}
+
+fn windows_smoke_policy_hint(code: Option<i32>) -> &'static str {
+    match code {
+        Some(786 | 1260) => "Windows 软件限制策略已阻止内置内核运行。请将以下文件路径和错误码交给管理员，核对 SRP 或 AppLocker 规则，并按需批准该内核。\n",
+        _ => "",
+    }
 }
 
 /// True when the spawn error is ETXTBSY ("Text file busy"), which can briefly
@@ -1858,7 +2111,11 @@ async fn install_runtime_zip(
         }
     };
 
-    if let Err(e) = extract_zip(&cached_zip_path, staging.path()) {
+    if let Err(e) = extract_zip_with_limit(
+        &cached_zip_path,
+        staging.path(),
+        MAX_RUNTIME_ZIP_TOTAL_BYTES,
+    ) {
         return RuntimeInstallUpdateResult {
             ok: false,
             installed: None,
@@ -1930,7 +2187,14 @@ async fn install_runtime_zip(
     );
 
     let _ = write_json_file(&target.join(MANIFEST_FILE), &resolved);
-    let _ = write_json_file(&current_record_path(), &installed);
+    if let Err(error) = publish_current_record(&installed) {
+        return RuntimeInstallUpdateResult {
+            ok: false,
+            installed: None,
+            previous,
+            error: Some(error),
+        };
+    }
 
     RuntimeInstallUpdateResult {
         ok: true,
@@ -2058,7 +2322,14 @@ async fn install_runtime_tree(
     );
 
     let _ = write_json_file(&target.join(MANIFEST_FILE), &resolved);
-    let _ = write_json_file(&current_record_path(), &installed);
+    if let Err(error) = publish_current_record(&installed) {
+        return RuntimeInstallUpdateResult {
+            ok: false,
+            installed: None,
+            previous,
+            error: Some(error),
+        };
+    }
 
     RuntimeInstallUpdateResult {
         ok: true,
@@ -2137,6 +2408,7 @@ pub async fn install_bundled_runtime_if_needed(
         };
     }
 
+    let compatibility_error = validate_manifest_for_desktop_compatibility(&manifest).err();
     if let Some(current) = read_current_record() {
         // Dev/debug builds keep `local-source` runtimes (see dev-runtime tree).
         // Release builds archive the stale pointer and fall through to bundled
@@ -2148,6 +2420,14 @@ pub async fn install_bundled_runtime_if_needed(
                     installed: None,
                     previous: Some(current),
                     error: None,
+                };
+            }
+            if let Some(error) = compatibility_error.as_ref() {
+                return RuntimeInstallUpdateResult {
+                    ok: false,
+                    installed: None,
+                    previous: Some(current),
+                    error: Some(error.clone()),
                 };
             }
             log::info!(
@@ -2171,39 +2451,64 @@ pub async fn install_bundled_runtime_if_needed(
                     error: Some(format!("failed to clear local-source current.json: {}", e)),
                 };
             }
-        } else if is_newer_compatible_runtime(&current, &manifest) {
-            // The dashboard contract is tied to the kernel version. Keep a
-            // newer revision of that same kernel/flavor, including its own
-            // resources; copying older bundled plugins would mix releases.
-            log::info!(
-                "Keeping installed runtime {} over older bundled {}",
-                current.runtime_version,
-                manifest.runtime_version
-            );
-            return RuntimeInstallUpdateResult {
-                ok: true,
-                installed: None,
-                previous: Some(current),
-                error: None,
-            };
-        } else if current.runtime_version == manifest.runtime_version {
-            if let Err(e) =
-                sync_runtime_resources_from_resource(resource_dir, Path::new(&current.path))
-            {
+        } else {
+            if let Some(error) = compatibility_error.as_ref() {
                 return RuntimeInstallUpdateResult {
                     ok: false,
                     installed: None,
                     previous: Some(current),
-                    error: Some(format!("Bundled runtime resource sync failed: {}", e)),
+                    error: Some(error.clone()),
                 };
             }
-            return RuntimeInstallUpdateResult {
-                ok: true,
-                installed: None,
-                previous: Some(current),
-                error: None,
-            };
+            if current.runtime_version == manifest.runtime_version
+                && Path::new(&current.executable_path).is_file()
+            {
+                if let Err(e) =
+                    sync_runtime_resources_from_resource(resource_dir, Path::new(&current.path))
+                {
+                    return RuntimeInstallUpdateResult {
+                        ok: false,
+                        installed: None,
+                        previous: Some(current),
+                        error: Some(format!("Bundled runtime resource sync failed: {}", e)),
+                    };
+                }
+                return RuntimeInstallUpdateResult {
+                    ok: true,
+                    installed: None,
+                    previous: Some(current),
+                    error: None,
+                };
+            }
+            if Path::new(&current.executable_path).is_file()
+                && bundled_runtime_would_downgrade(&current, &manifest)
+            {
+                log::info!(
+                    "Preserving newer compatible runtime {} (kernel {}, revision {}) over bundled {} (kernel {}, revision {})",
+                    current.runtime_version,
+                    current.kernel_version,
+                    current.runtime_revision,
+                    manifest.runtime_version,
+                    manifest.kernel_version,
+                    manifest.runtime_revision,
+                );
+                return RuntimeInstallUpdateResult {
+                    ok: true,
+                    installed: None,
+                    previous: Some(current),
+                    error: None,
+                };
+            }
         }
+    }
+
+    if let Some(error) = compatibility_error {
+        return RuntimeInstallUpdateResult {
+            ok: false,
+            installed: None,
+            previous: None,
+            error: Some(error),
+        };
     }
 
     if let Err(e) = verify_signature(&manifest) {
@@ -2233,131 +2538,116 @@ pub async fn install_bundled_runtime_if_needed(
     result
 }
 
-/// Download, verify, and install a runtime update.
+/// Cache and verify a pinned candidate without changing the active runtime.
+pub async fn prepare_runtime_update(resolved: &RuntimeUpdateManifest) -> Result<(), String> {
+    verify_signature(resolved)?;
+    let version = validate_manifest_for_current_platform(resolved)?;
+    validate_manifest_for_desktop_compatibility(resolved)?;
+    if !runtime_candidate_is_newer(resolved) {
+        return Err("当前内核已经是此版本或更新版本".into());
+    }
+    let url = url::Url::parse(&resolved.artifact_url).map_err(|e| e.to_string())?;
+    if url.scheme() != "https" {
+        return Err("artifact_url must be https".into());
+    }
+    let path = downloads_root().join(format!("{version}.zip"));
+    if file_sha256(&path).as_deref() == Some(&resolved.sha256.to_lowercase()) {
+        return Ok(());
+    }
+    let response = RUNTIME_HTTP_CLIENT
+        .get(url)
+        .timeout(RUNTIME_ARTIFACT_HTTP_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| format!("Download failed: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Download failed: {e}"))?;
+    let bytes = crate::update_operation::response_bytes(response).await?;
+    prepare_runtime_cache_target(&path)?;
+    fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    if file_sha256(&path).as_deref() != Some(&resolved.sha256.to_lowercase()) {
+        return Err("SHA-256 mismatch: 内核更新包校验失败".into());
+    }
+    Ok(())
+}
+
+pub fn runtime_candidate_is_newer(manifest: &RuntimeUpdateManifest) -> bool {
+    let Some(current) = read_current_record() else {
+        return true;
+    };
+    match (
+        semver::Version::parse(&manifest.kernel_version),
+        semver::Version::parse(&current.kernel_version),
+    ) {
+        (Ok(next), Ok(installed)) => {
+            next > installed
+                || (next == installed && manifest.runtime_revision > current.runtime_revision)
+        }
+        _ => false,
+    }
+}
+
+/// Apply only the already verified archive; never silently download a different candidate.
+pub async fn apply_prepared_runtime(resolved: RuntimeUpdateManifest) -> RuntimeInstallUpdateResult {
+    let validation = verify_signature(&resolved)
+        .and_then(|_| validate_manifest_for_desktop_compatibility(&resolved))
+        .and_then(|_| validate_manifest_for_current_platform(&resolved));
+    let version = match validation {
+        Ok(version) if runtime_candidate_is_newer(&resolved) => version,
+        Ok(_) => {
+            return RuntimeInstallUpdateResult {
+                ok: false,
+                installed: None,
+                previous: None,
+                error: Some("当前内核已经是此版本或更新版本".into()),
+            }
+        }
+        Err(error) => {
+            return RuntimeInstallUpdateResult {
+                ok: false,
+                installed: None,
+                previous: None,
+                error: Some(error),
+            }
+        }
+    };
+    let path = downloads_root().join(format!("{version}.zip"));
+    install_runtime_zip(resolved, &path, "update").await
+}
+
+/// Compatibility entrypoint for existing callers.
 pub async fn install_runtime_update(
     manifest: Option<RuntimeUpdateManifest>,
 ) -> RuntimeInstallUpdateResult {
     let resolved = match manifest {
-        Some(m) => m,
+        Some(manifest) => manifest,
         None => {
             let check = check_runtime_update().await;
-            match check.manifest {
-                Some(m) => m,
+            match check
+                .manifest
+                .filter(|_| check.ok && check.update_available)
+            {
+                Some(manifest) => manifest,
                 None => {
                     return RuntimeInstallUpdateResult {
                         ok: false,
                         installed: None,
                         previous: None,
-                        error: Some(
-                            check
-                                .error
-                                .unwrap_or_else(|| "No manifest available".into()),
-                        ),
-                    };
+                        error: Some(check.error.unwrap_or_else(|| "没有可用的内核更新".into())),
+                    }
                 }
             }
         }
     };
-
-    // Verify signature
-    if let Err(e) = verify_signature(&resolved) {
+    if let Err(error) = prepare_runtime_update(&resolved).await {
         return RuntimeInstallUpdateResult {
             ok: false,
             installed: None,
             previous: None,
-            error: Some(e),
+            error: Some(error),
         };
     }
-
-    let version_segment = match validate_manifest_for_current_platform(&resolved) {
-        Ok(version_segment) => version_segment,
-        Err(e) => {
-            return RuntimeInstallUpdateResult {
-                ok: false,
-                installed: None,
-                previous: None,
-                error: Some(e),
-            };
-        }
-    };
-
-    // Validate URL scheme before downloading
-    match url::Url::parse(&resolved.artifact_url) {
-        Ok(u) if u.scheme() == "https" => {}
-        Ok(u) => {
-            return RuntimeInstallUpdateResult {
-                ok: false,
-                installed: None,
-                previous: None,
-                error: Some(format!("artifact_url must be https, got {}", u.scheme())),
-            };
-        }
-        Err(e) => {
-            return RuntimeInstallUpdateResult {
-                ok: false,
-                installed: None,
-                previous: None,
-                error: Some(format!("Invalid artifact_url: {}", e)),
-            };
-        }
-    }
-
-    let artifact = match RUNTIME_HTTP_CLIENT
-        .get(&resolved.artifact_url)
-        .timeout(RUNTIME_ARTIFACT_HTTP_TIMEOUT)
-        .send()
-        .await
-    {
-        Ok(res) if res.status().is_success() => match res.bytes().await {
-            Ok(b) => b.to_vec(),
-            Err(e) => {
-                return RuntimeInstallUpdateResult {
-                    ok: false,
-                    installed: None,
-                    previous: None,
-                    error: Some(format!("Download failed: {}", e)),
-                };
-            }
-        },
-        Ok(res) => {
-            return RuntimeInstallUpdateResult {
-                ok: false,
-                installed: None,
-                previous: None,
-                error: Some(format!("Download HTTP {}", res.status())),
-            };
-        }
-        Err(e) => {
-            return RuntimeInstallUpdateResult {
-                ok: false,
-                installed: None,
-                previous: None,
-                error: Some(format!("Download failed: {}", e)),
-            };
-        }
-    };
-
-    // Write zip to downloads dir; the shared installer path verifies,
-    // extracts, smoke-tests, and records it.
-    let zip_path = downloads_root().join(format!("{version_segment}.zip"));
-    if let Err(e) = prepare_runtime_cache_target(&zip_path) {
-        return RuntimeInstallUpdateResult {
-            ok: false,
-            installed: None,
-            previous: None,
-            error: Some(e),
-        };
-    }
-    if let Err(e) = fs::write(&zip_path, &artifact) {
-        return RuntimeInstallUpdateResult {
-            ok: false,
-            installed: None,
-            previous: None,
-            error: Some(format!("Failed to write zip: {}", e)),
-        };
-    }
-
-    install_runtime_zip(resolved, &zip_path, "update").await
+    apply_prepared_runtime(resolved).await
 }
 
 /// Rollback to the previous runtime version.
@@ -2451,7 +2741,14 @@ pub fn rollback_runtime() -> RuntimeInstallUpdateResult {
         previous_runtime_version: Some(current.runtime_version.clone()),
     };
 
-    let _ = write_json_file(&current_record_path(), &installed);
+    if let Err(error) = publish_current_record(&installed) {
+        return RuntimeInstallUpdateResult {
+            ok: false,
+            installed: None,
+            previous: Some(current),
+            error: Some(error),
+        };
+    }
 
     RuntimeInstallUpdateResult {
         ok: true,
@@ -2461,9 +2758,14 @@ pub fn rollback_runtime() -> RuntimeInstallUpdateResult {
     }
 }
 
-const MAX_ZIP_ENTRIES: usize = 10_000;
-const MAX_ZIP_FILES: usize = 5_000;
+const MAX_ZIP_ENTRIES: usize = 20_000;
+// v0.21's Windows payload (Python, Node, TUI and built-in tools) contains
+// over 5,300 files. Keep a bounded allowance for the supported release.
+const MAX_ZIP_FILES: usize = 10_000;
 const MAX_ZIP_TOTAL_BYTES: u64 = 500 * 1024 * 1024; // 500 MB
+// The v0.21 runtime with local voice dependencies expands to over 500 MiB.
+// Runtime bundles need more room than the separately updated UI bundle.
+const MAX_RUNTIME_ZIP_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 fn validate_zip_entry_counts(
     archive: &mut zip::ZipArchive<fs::File>,
@@ -2534,6 +2836,10 @@ fn symlink_target_within(dest: &Path, link_parent: &Path, target: &Path) -> bool
 }
 
 pub(crate) fn extract_zip(zip_path: &Path, dest: &Path) -> Result<(), String> {
+    extract_zip_with_limit(zip_path, dest, MAX_ZIP_TOTAL_BYTES)
+}
+
+fn extract_zip_with_limit(zip_path: &Path, dest: &Path, max_bytes: u64) -> Result<(), String> {
     let file = fs::File::open(zip_path).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
     validate_zip_entry_counts(&mut archive)?;
@@ -2570,10 +2876,10 @@ pub(crate) fn extract_zip(zip_path: &Path, dest: &Path) -> Result<(), String> {
             fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
         } else {
             total_bytes += entry.size();
-            if total_bytes > MAX_ZIP_TOTAL_BYTES {
+            if total_bytes > max_bytes {
                 return Err(format!(
                     "Zip exceeds size limit ({} MB)",
-                    MAX_ZIP_TOTAL_BYTES / 1024 / 1024
+                    max_bytes / 1024 / 1024
                 ));
             }
 
@@ -2862,6 +3168,29 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
+    fn windows_policy_spawn_errors_have_administrator_guidance() {
+        for code in [786, 1260] {
+            assert!(windows_smoke_policy_hint(Some(code)).contains("管理员"));
+        }
+        for code in [None, Some(5), Some(2)] {
+            assert!(windows_smoke_policy_hint(code).is_empty());
+        }
+    }
+
+    #[test]
+    fn gateway_token_locks_share_the_source_cli_directory() {
+        let home = PathBuf::from("test-home");
+        assert_eq!(resolve_gateway_lock_dir(None, None, Some(home.clone())),
+            home.join(".local/state/hermes/gateway-locks"));
+        assert_eq!(resolve_gateway_lock_dir(Some("".into()), None, Some(home.clone())),
+            home.join(".local/state/hermes/gateway-locks"));
+        assert_eq!(resolve_gateway_lock_dir(Some("isolated-locks".into()), None, None),
+            PathBuf::from("isolated-locks"));
+        assert_eq!(resolve_gateway_lock_dir(None, Some("xdg-state".into()), None),
+            PathBuf::from("xdg-state/hermes/gateway-locks"));
+    }
+
+    #[test]
     fn format_rfc3339_utc_emits_parseable_timestamps() {
         assert_eq!(format_rfc3339_utc(0), "1970-01-01T00:00:00Z");
         assert_eq!(format_rfc3339_utc(86_400), "1970-01-02T00:00:00Z");
@@ -2911,6 +3240,32 @@ mod tests {
 
         std::fs::write(dist.join("entry.js"), b"//tui").unwrap();
         assert_eq!(tui_dir_if_present(root), Some(root.join("tui")));
+    }
+
+    #[test]
+    fn installed_node_and_tui_resolve_inside_archive_payload() {
+        let dir = TempDir::new().unwrap();
+        let payload = dir.path().join("hermes-agent-cn-runtime");
+        let node = runtime_node_binary(&payload);
+        fs::create_dir_all(node.parent().unwrap()).unwrap();
+        fs::write(&node, b"node").unwrap();
+        fs::create_dir_all(payload.join("tui/dist")).unwrap();
+        fs::write(payload.join("tui/dist/entry.js"), b"// tui").unwrap();
+        let mut record = fixture_install_record("0.21.0", 5);
+        record.path = dir.path().display().to_string();
+        record.executable_path = payload.join("hermes.exe").display().to_string();
+        assert_eq!(
+            installed_payload_resource(&record, node_binary_if_present),
+            Some(node)
+        );
+        assert_eq!(
+            installed_payload_resource(&record, node_bin_dir_if_present),
+            Some(runtime_node_bin_dir(&payload))
+        );
+        assert_eq!(
+            installed_payload_resource(&record, tui_dir_if_present),
+            Some(payload.join("tui"))
+        );
     }
 
     #[test]
@@ -2975,8 +3330,8 @@ mod tests {
         RuntimeUpdateManifest {
             schema_version: MANIFEST_SCHEMA_VERSION,
             channel: "stable".to_string(),
-            runtime_version: "1.2.3-cn.1".to_string(),
-            kernel_version: "1.2.3".to_string(),
+            runtime_version: "0.21.0-cn.1".to_string(),
+            kernel_version: "0.21.0".to_string(),
             runtime_flavor: "cn".to_string(),
             runtime_revision: 1,
             platform: "linux".to_string(),
@@ -2995,6 +3350,90 @@ mod tests {
         let payload = signature_payload(m);
         let sig = key.sign(&payload);
         m.signature = base64::engine::general_purpose::STANDARD.encode(sig.to_bytes());
+    }
+
+    fn fixture_install_record(kernel_version: &str, runtime_revision: u32) -> RuntimeInstallRecord {
+        RuntimeInstallRecord {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            runtime_version: format!("{kernel_version}-cn.{runtime_revision}"),
+            kernel_version: kernel_version.to_string(),
+            runtime_flavor: "cn".to_string(),
+            runtime_revision,
+            platform: current_platform().to_string(),
+            arch: current_arch().to_string(),
+            path: "/runtime".to_string(),
+            executable_path: "/runtime/hermes".to_string(),
+            source: "update".to_string(),
+            installed_at: "2026-08-22T00:00:00Z".to_string(),
+            source_repo: None,
+            source_commit: None,
+            local_dirty_hash: None,
+            artifact_sha256: None,
+            previous_runtime_version: None,
+        }
+    }
+
+    #[test]
+    fn cli_entrypoints_follow_the_selected_runtime() {
+        let dir = TempDir::new().unwrap();
+        let old = dir.path().join("old runtime");
+        let new = dir.path().join("new runtime");
+        let status = |executable: &Path| cli_entrypoint_status(dir.path(), executable);
+
+        assert!(status(&old).values().all(|value| *value == "missing"));
+        ensure_hermes_shim(dir.path(), &old).unwrap();
+        assert!(status(&old).values().all(|value| *value == "current"));
+        assert!(status(&new).values().all(|value| *value == "outdated"));
+
+        ensure_hermes_shim(dir.path(), &new).unwrap();
+        assert!(status(&new).values().all(|value| *value == "current"));
+        assert!(status(&old).values().all(|value| *value == "outdated"));
+    }
+
+    #[test]
+    #[serial]
+    fn shim_failure_does_not_report_failed_activation_after_record_is_published() {
+        let root = TempDir::new().unwrap();
+        let previous = std::env::var_os("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", root.path());
+        // A file occupies the directory name, reproducing a blocked shim write.
+        fs::write(root.path().join("desktop-bin"), b"locked").unwrap();
+        let record = fixture_install_record("0.21.0", 19);
+        let result = publish_current_record(&record);
+        let published = fs::read_to_string(current_record_path()).unwrap();
+        if let Some(value) = previous {
+            std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", value);
+        } else {
+            std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        }
+        assert!(result.is_ok());
+        let published: RuntimeInstallRecord = serde_json::from_str(&published).unwrap();
+        assert_eq!(published.runtime_version, record.runtime_version);
+    }
+
+    #[test]
+    fn bundled_runtime_downgrade_guard_preserves_newer_compatible_runtime() {
+        let current = fixture_install_record("0.21.1", 1);
+        let mut bundled = fixture_manifest();
+        bundled.runtime_version = "0.21.0-cn.9".to_string();
+        bundled.runtime_revision = 9;
+        assert!(bundled_runtime_would_downgrade(&current, &bundled));
+
+        let current = fixture_install_record("0.21.0", 10);
+        assert!(bundled_runtime_would_downgrade(&current, &bundled));
+    }
+
+    #[test]
+    fn bundled_runtime_downgrade_guard_allows_upgrade_or_compatibility_repair() {
+        let mut bundled = fixture_manifest();
+        bundled.runtime_version = "0.21.0-cn.9".to_string();
+        bundled.runtime_revision = 9;
+
+        let older = fixture_install_record("0.21.0", 8);
+        assert!(!bundled_runtime_would_downgrade(&older, &bundled));
+
+        let incompatible = fixture_install_record("0.22.0", 10);
+        assert!(!bundled_runtime_would_downgrade(&incompatible, &bundled));
     }
 
     // -------- containment roots --------
@@ -3560,8 +3999,8 @@ mod tests {
             vec![
                 "2",                           // schema_version
                 "stable",                      // channel
-                "1.2.3-cn.1",                  // runtime_version
-                "1.2.3",                       // kernel_version
+                "0.21.0-cn.1",                 // runtime_version
+                "0.21.0",                      // kernel_version
                 "cn",                          // runtime_flavor
                 "1",                           // runtime_revision
                 "linux",                       // platform
@@ -3705,6 +4144,22 @@ mod tests {
     }
 
     #[test]
+    fn extract_zip_enforces_cumulative_size_for_selected_bundle_limit() {
+        let dir = TempDir::new().unwrap();
+        let zip_path = dir.path().join("bundle.zip");
+        write_zip(&zip_path, &[("first", b"12345"), ("second", b"67890")]);
+        let dest = dir.path().join("out");
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let err = extract_zip_with_limit(&zip_path, &dest, 9).unwrap_err();
+        assert!(err.contains("Zip exceeds size limit"));
+        assert!(!dest.join("second").exists());
+
+        extract_zip_with_limit(&zip_path, &dest, 10).unwrap();
+        assert_eq!(std::fs::read(dest.join("second")).unwrap(), b"67890");
+    }
+
+    #[test]
     fn extract_zip_rejects_path_traversal() {
         let dir = TempDir::new().unwrap();
         let zip_path = dir.path().join("evil.zip");
@@ -3731,7 +4186,7 @@ mod tests {
         let file = std::fs::File::create(&zip_path).unwrap();
         let mut writer = zip::ZipWriter::new(file);
         let opts = zip::write::SimpleFileOptions::default();
-        // MAX_ZIP_FILES = 5000 — push 5001 real file entries.
+        // Push one more real file entry than the supported payload limit.
         for i in 0..=MAX_ZIP_FILES {
             writer.start_file(format!("f{}", i), opts).unwrap();
         }
@@ -3804,7 +4259,7 @@ mod tests {
             .expect("HERMES_RELEASE_RUNTIME_ZIP must point to the staged runtime archive");
         let dest = TempDir::new().unwrap();
 
-        extract_zip(&zip_path, dest.path()).unwrap();
+        extract_zip_with_limit(&zip_path, dest.path(), MAX_RUNTIME_ZIP_TOTAL_BYTES).unwrap();
         assert!(
             find_executable_in(dest.path(), 2).is_some(),
             "runtime executable missing after extraction"
@@ -4273,7 +4728,8 @@ mod tests {
 
         let (key, pem) = test_keypair();
         let mut manifest = fixture_manifest();
-        manifest.runtime_version = "9.9.9-cn.1".to_string();
+        manifest.runtime_version = "0.21.0-cn.9".to_string();
+        manifest.runtime_revision = 9;
         manifest.platform = current_platform().to_string();
         manifest.arch = current_arch().to_string();
         manifest.sha256 =
@@ -4291,7 +4747,7 @@ mod tests {
 
         assert!(result.ok, "unexpected install error: {:?}", result.error);
         let installed = result.installed.expect("runtime should be installed");
-        assert_eq!(installed.runtime_version, "9.9.9-cn.1");
+        assert_eq!(installed.runtime_version, "0.21.0-cn.9");
         assert_eq!(installed.source, "bundled");
         assert_eq!(
             installed.artifact_sha256.as_deref(),
@@ -4320,14 +4776,15 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         for (kernel, flavor, revision, executable_present, should_install) in [
-            ("0.20.0", "cn", 10, true, false),
-            ("0.20.0", "cn", 100, true, false),
-            ("0.20.0", "cn", 9, true, false),
-            ("0.20.0", "cn", 8, true, true),
+            ("0.21.0", "cn", 10, true, false),
+            ("0.21.0", "cn", 100, true, false),
+            ("0.21.1", "cn", 1, true, false),
+            ("0.21.0", "cn", 9, true, false),
+            ("0.21.0", "cn", 8, true, true),
             ("0.19.0", "cn", 99, true, true),
-            ("0.21.0", "cn", 1, true, true),
-            ("0.20.0", "other", 10, true, true),
-            ("0.20.0", "cn", 10, false, true),
+            ("0.22.0", "cn", 1, true, true),
+            ("0.21.0", "other", 10, true, true),
+            ("0.21.0", "cn", 10, false, true),
         ] {
             let dir = TempDir::new().unwrap();
             let runtime_root = dir.path().join("runtime");
@@ -4341,8 +4798,8 @@ mod tests {
 
             let (key, pem) = test_keypair();
             let mut bundled_manifest = fixture_manifest();
-            bundled_manifest.kernel_version = "0.20.0".into();
-            bundled_manifest.runtime_version = "0.20.0-cn.9".into();
+            bundled_manifest.kernel_version = "0.21.0".into();
+            bundled_manifest.runtime_version = "0.21.0-cn.9".into();
             bundled_manifest.runtime_revision = 9;
             bundled_manifest.platform = current_platform().into();
             bundled_manifest.arch = current_arch().into();
@@ -4407,7 +4864,7 @@ mod tests {
             } else {
                 assert_eq!(after.runtime_version, current.runtime_version);
                 assert_eq!(after_record, original_record);
-                let expected: &[u8] = if revision > 9 {
+                let expected: &[u8] = if kernel != bundled_manifest.kernel_version || revision > 9 {
                     b"installed dashboard"
                 } else {
                     b"bundled dashboard"
@@ -4445,8 +4902,9 @@ mod tests {
 
         let (key, pem) = test_keypair();
         let mut manifest = fixture_manifest();
-        manifest.runtime_version = "0.14.0-cn.4".to_string();
-        manifest.kernel_version = "0.14.0".to_string();
+        manifest.runtime_version = "0.21.0-cn.4".to_string();
+        manifest.kernel_version = "0.21.0".to_string();
+        manifest.runtime_revision = 4;
         manifest.platform = current_platform().to_string();
         manifest.arch = current_arch().to_string();
         manifest.sha256 =
@@ -4538,8 +4996,9 @@ mod tests {
 
         let (key, pem) = test_keypair();
         let mut manifest = fixture_manifest();
-        manifest.runtime_version = "0.14.0-cn.4".to_string();
-        manifest.kernel_version = "0.14.0".to_string();
+        manifest.runtime_version = "0.21.0-cn.4".to_string();
+        manifest.kernel_version = "0.21.0".to_string();
+        manifest.runtime_revision = 4;
         manifest.platform = current_platform().to_string();
         manifest.arch = current_arch().to_string();
         manifest.sha256 =
@@ -4595,7 +5054,7 @@ mod tests {
         assert_eq!(archived.source, "local-source");
         let after = after.expect("bundled current record should exist");
         assert_eq!(after.source, "bundled");
-        assert_eq!(after.runtime_version, "0.14.0-cn.4");
+        assert_eq!(after.runtime_version, "0.21.0-cn.4");
     }
 
     #[cfg(unix)]
@@ -4649,7 +5108,8 @@ mod tests {
 
         let (key, pem) = test_keypair();
         let mut manifest = fixture_manifest();
-        manifest.runtime_version = "9.9.9-cn.2".to_string();
+        manifest.runtime_version = "0.21.0-cn.10".to_string();
+        manifest.runtime_revision = 10;
         manifest.platform = current_platform().to_string();
         manifest.arch = current_arch().to_string();
         manifest.sha256 = file_sha256(&zip_path).unwrap();
@@ -4667,7 +5127,7 @@ mod tests {
         assert!(result.ok, "unexpected install error: {:?}", result.error);
         let installed = result.installed.expect("runtime should be installed");
         let installed_root = Path::new(&installed.path).join(runtime_dir_name);
-        assert_eq!(installed.runtime_version, "9.9.9-cn.2");
+        assert_eq!(installed.runtime_version, "0.21.0-cn.10");
         assert_eq!(
             std::fs::read_link(installed_root.join("link.txt")).unwrap(),
             PathBuf::from("target.txt")
@@ -4788,11 +5248,62 @@ mod tests {
     #[serial]
     fn manifest_url_falls_back_when_env_unset() {
         clear_runtime_env();
-        // No env, no compile-time bake (BAKED_* are option_env! and unset in
-        // dev/test builds), so we get FALLBACK_MANIFEST_BASE_URL + default channel.
+        // A fresh install uses the same community source as the update page.
         let url = configured_manifest_url().unwrap();
-        assert!(url.contains("Eynzof/Hermes-CN-Core"));
+        assert!(url.starts_with(crate::update_config::DEFAULT_RUNTIME_BASE_URL));
         assert!(url.contains("stable-"));
+    }
+
+    #[test]
+    #[serial]
+    fn manifest_urls_share_the_channel_before_config_is_saved() {
+        let root = TempDir::new().unwrap();
+        let names = [
+            "HERMES_DESKTOP_RUNTIME_ROOT",
+            "HERMES_UPDATE_CHANNEL",
+            "HERMES_UPDATE_RUNTIME_BASE_URL",
+            "HERMES_UPDATE_RUNTIME_MANIFEST_URL",
+            "HERMES_RUNTIME_UPDATE_MANIFEST_URL",
+            "HERMES_RUNTIME_UPDATE_BASE_URL",
+            "HERMES_RUNTIME_UPDATE_CHANNEL",
+            "HERMES_UI_UPDATE_MANIFEST_URL",
+            "HERMES_UI_UPDATE_BASE_URL",
+            "HERMES_UI_UPDATE_CHANNEL",
+        ];
+        let previous: Vec<_> = names
+            .iter()
+            .map(|name| (*name, std::env::var_os(name)))
+            .collect();
+        for name in names {
+            std::env::remove_var(name);
+        }
+        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", root.path());
+        std::env::set_var("HERMES_UPDATE_CHANNEL", "canary");
+        let runtime_url = configured_manifest_url();
+        let ui_url = crate::process::ui_update::ui_manifest_url();
+        let persisted = crate::update_config::update_config_path().exists();
+        for (name, value) in previous {
+            if let Some(value) = value {
+                std::env::set_var(name, value);
+            } else {
+                std::env::remove_var(name);
+            }
+        }
+        assert!(!persisted);
+        assert_eq!(
+            runtime_url,
+            Some(format!(
+                "{}/canary-{}-{}.json",
+                crate::update_config::DEFAULT_RUNTIME_BASE_URL,
+                current_platform(),
+                current_arch()
+            ))
+        );
+        assert!(ui_url.unwrap().ends_with(&format!(
+            "/canary-{}-{}.json",
+            current_platform(),
+            current_arch()
+        )));
     }
 
     #[test]

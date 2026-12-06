@@ -3,7 +3,7 @@ import type { SessionSummary } from "@hermes/protocol";
 export const RECENT_SESSION_LIMIT = 8;
 
 export function lastActivitySec(session: SessionSummary): number {
-  return session.ended_at ?? session.started_at;
+  return session.last_active ?? session.last_activity_at ?? session.ended_at ?? session.started_at;
 }
 
 export interface SidebarSessionLists {

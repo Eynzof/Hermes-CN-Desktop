@@ -235,13 +235,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 4px 8px;
+  box-sizing: border-box;
+  height: var(--h-badge-height-md);
+  padding: 0 8px;
   border: 1px solid var(--h-line);
   border-radius: 0;
   background: var(--h-bg-soft);
   color: var(--h-text-3);
   font-size: 10.5px;
-  line-height: 1.45;
+  line-height: 1;
   white-space: nowrap;
 }
 

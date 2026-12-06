@@ -23,7 +23,7 @@ export async function renameSession(
   deps: RenameDeps,
 ): Promise<string> {
   const cleanTitle = newTitle.trim();
-  if (!cleanTitle) throw new Error("请输入会话名称");
+  if (!cleanTitle) throw new Error("请输入对话名称");
 
   const initialSessionId = resolveGatewaySessionId(persistentSessionId) ?? persistentSessionId;
   let savedTitle: string | undefined;

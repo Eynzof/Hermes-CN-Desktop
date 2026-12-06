@@ -1,14 +1,12 @@
 import { useSyncExternalStore } from "react";
-import type { ComposerAttachment } from "@/components/chat/composer-types";
+import type { ComposerAttachment, ComposerSubmitPayload } from "@/components/chat/composer-types";
 
 // Per-session send queue. When the agent is busy, composer submissions are
 // parked here and drained (automatically on turn-settle, or manually) when it
 // frees up. Pure client state, persisted to localStorage; no backend.
 
-export interface QueuedPromptEntry {
+export interface QueuedPromptEntry extends ComposerSubmitPayload {
   id: string;
-  text: string;
-  attachments: ComposerAttachment[];
   queuedAt: number;
 }
 
@@ -61,6 +59,7 @@ export interface AutoDrainSettleInput {
   wasBusy: boolean;
   queueLength: number;
   userInterrupted: boolean;
+  completedNormally: boolean;
 }
 
 /**
@@ -70,8 +69,19 @@ export interface AutoDrainSettleInput {
  */
 export function shouldAutoDrainOnSettle(params: AutoDrainSettleInput): boolean {
   if (params.isBusy || !params.wasBusy) return false;
-  if (params.userInterrupted) return false;
+  if (params.userInterrupted || !params.completedNormally) return false;
   return params.queueLength > 0;
+}
+
+/**
+ * 回复进行中能不能「立即发送」（Core session.redirect）：只接受纯文字。
+ * 附件需要单独一次模型调用，斜杠指令走的是 command.dispatch，这两类仍然
+ * 排队，等这次回复结束后发送。
+ */
+export function canSteerQueuedEntry(entry: Pick<QueuedPromptEntry, "text" | "attachments">): boolean {
+  const text = entry.text.trim();
+  if (!text || entry.attachments.length > 0) return false;
+  return !text.startsWith("/");
 }
 
 // ---- Persistence -----------------------------------------------------------
@@ -107,14 +117,15 @@ function isQueuedEntry(value: unknown): value is QueuedPromptEntry {
 /** Drop attachments that can't survive a reload (browser File objects lose
  *  their data); path-based and already-uploaded attachments keep working.
  *  Tolerates malformed elements (null / non-objects) without throwing. */
-function sanitizeAttachments(attachments: ComposerAttachment[]): ComposerAttachment[] {
-  return attachments.filter(
-    (a): a is ComposerAttachment =>
-      Boolean(a) && typeof a === "object" && (
-        (a.source === "path" && Boolean(a.path)) ||
-        (a.source === "uploaded" && Boolean(a.uploadedPath))
-      ),
+export function canPersistQueuedAttachment(a: ComposerAttachment): boolean {
+  return Boolean(a) && typeof a === "object" && (
+    (a.source === "path" && Boolean(a.path)) ||
+    (a.source === "uploaded" && Boolean(a.uploadedPath))
   );
+}
+
+function sanitizeAttachments(attachments: ComposerAttachment[]): ComposerAttachment[] {
+  return attachments.filter(canPersistQueuedAttachment);
 }
 
 /**
@@ -126,7 +137,7 @@ export function hasNonSerializableAttachments(state: QueueState): boolean {
   for (const entries of Object.values(state)) {
     for (const entry of entries) {
       for (const att of entry.attachments) {
-        if (att && typeof att === "object" && att.source !== "path" && att.source !== "uploaded") {
+        if (att && typeof att === "object" && !canPersistQueuedAttachment(att)) {
           return true;
         }
       }
@@ -205,7 +216,7 @@ function installBeforeUnloadWarning() {
   const handler = (event: BeforeUnloadEvent) => {
     if (hasNonSerializableAttachments(liveState)) {
       event.preventDefault();
-      event.returnValue = "有暂存的附件可能丢失";
+      event.returnValue = "暂存的附件可能会丢失";
     }
   };
   window.addEventListener("beforeunload", handler);
@@ -214,15 +225,14 @@ installBeforeUnloadWarning();
 
 export function enqueueQueuedPrompt(
   key: string | null | undefined,
-  input: { text: string; attachments: ComposerAttachment[] },
+  input: ComposerSubmitPayload,
   now: number,
 ): QueuedPromptEntry | null {
   if (!key) return null;
   if (!input.text.trim() && input.attachments.length === 0) return null;
   const entry: QueuedPromptEntry = {
     id: `queued-${now}-${(idCounter += 1)}`,
-    text: input.text,
-    attachments: input.attachments,
+    ...input,
     queuedAt: now,
   };
   commit(enqueue(liveState, key, entry));
