@@ -1,4 +1,6 @@
 use std::collections::BTreeSet;
+#[cfg(windows)]
+use crate::win_console::HideConsoleWindow;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -176,6 +178,7 @@ fn pid_is_running(pid: u32) -> bool {
     }
     let filter = format!("PID eq {}", pid);
     let Ok(output) = Command::new("tasklist")
+        .hide_console_window()
         .args(["/FI", &filter, "/FO", "CSV", "/NH"])
         .output()
     else {
@@ -209,6 +212,7 @@ fn process_command_line(pid: u32) -> Option<String> {
         pid
     );
     let output = Command::new("powershell")
+        .hide_console_window()
         .args(["-NoProfile", "-Command", &script])
         .output()
         .ok()?;
@@ -502,6 +506,7 @@ fn terminate_pid(pid: u32, force: bool) {
         args.push("/F");
     }
     let _ = Command::new("taskkill")
+        .hide_console_window()
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())

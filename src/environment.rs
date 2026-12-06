@@ -5,6 +5,7 @@
 //! dashboard, and optional helper tools are available, but they do not install or
 //! repair anything automatically.
 
+use crate::win_console::HideConsoleWindow;
 use serde::Serialize;
 use std::ffi::OsString;
 use std::fs;
@@ -866,6 +867,7 @@ pub(crate) fn probe_commands(commands: &[&str], version_args: &[&str]) -> Comman
 
 fn run_version_command(command: &Path, args: &[&str]) -> CommandProbe {
     let output = Command::new(command)
+        .hide_console_window()
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .output();

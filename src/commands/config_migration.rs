@@ -1,4 +1,6 @@
 use std::collections::{HashSet, VecDeque};
+#[cfg(windows)]
+use crate::win_console::HideConsoleWindow;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -459,6 +461,7 @@ fn collect_wsl_hints() -> (Vec<SourceHint>, Vec<String>) {
     let mut hints = Vec::new();
     let mut warnings = Vec::new();
     let output = match std::process::Command::new("wsl.exe")
+        .hide_console_window()
         .args(["-l", "-q"])
         .output()
     {
@@ -472,6 +475,7 @@ fn collect_wsl_hints() -> (Vec<SourceHint>, Vec<String>) {
     let stdout = decode_command_output(&output.stdout);
     for distro in parse_wsl_distros(&stdout) {
         let home_output = std::process::Command::new("wsl.exe")
+            .hide_console_window()
             .args(["-d", &distro, "sh", "-lc", "printf '%s' \"$HOME\""])
             .output();
         let Ok(home_output) = home_output else {

@@ -1682,10 +1682,12 @@ fn spawn_managed_gateway_process(hermes_home: &str) -> Result<(u32, PathBuf), St
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
-        const DETACHED_PROCESS: u32 = 0x00000008;
-        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
+        use crate::win_console::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        // No DETACHED_PROCESS: it overrides CREATE_NO_WINDOW and leaves the
+        // gateway without a console, so every tool command the gateway runs
+        // (terminal, git, npx MCP servers …) would flash a CMD window. A
+        // CREATE_NO_WINDOW child already outlives the desktop on its own.
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
 
     let mut child = cmd

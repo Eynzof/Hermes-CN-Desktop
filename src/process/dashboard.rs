@@ -3,6 +3,8 @@
 // Replaces hermes-cn-ui-v1/apps/desktop/src/main/hermes-process.ts.
 // Responsible for probing, spawning, and managing the hermes dashboard subprocess.
 
+#[cfg(windows)]
+use crate::win_console::HideConsoleWindow;
 use std::fs;
 use std::io::Write;
 use std::net::{TcpStream, ToSocketAddrs};
@@ -422,6 +424,7 @@ fn force_kill_process_tree(pid: u32) {
     }
     let pid_arg = pid.to_string();
     let _ = Command::new("taskkill")
+        .hide_console_window()
         .args(["/PID", &pid_arg, "/T", "/F"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
