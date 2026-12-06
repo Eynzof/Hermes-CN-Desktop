@@ -2050,6 +2050,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-notification",
  "tauri-plugin-updater",
+ "tauri-winrt-notification",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",

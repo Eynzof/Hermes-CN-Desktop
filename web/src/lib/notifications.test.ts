@@ -424,6 +424,7 @@ describe("notifyFromGatewayEvent", () => {
       withSound: true,
       respectFocus: true,
       requestAttention: true,
+      sessionId: "s1",
     });
   });
 
