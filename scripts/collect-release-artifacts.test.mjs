@@ -204,3 +204,78 @@ test("keeps both signed Mac architectures distinct when merging all four release
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("adds a Windows arm64 shell that may embed the x64 runtime, required only when requested", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "hermes-collect-release-winarm64-"));
+  try {
+    const merged = path.join(root, "merged");
+    const builds = [
+      ["darwin", "arm64", "arm64", "aarch64-apple-darwin", "Hermes Agent CN Desktop.app.tar.gz"],
+      ["darwin", "x64", "x64", "x86_64-apple-darwin", "Hermes Agent CN Desktop.app.tar.gz"],
+      ["win32", "x64", "x64", "x86_64-pc-windows-msvc", "Hermes_0.9.0_x64-setup.exe"],
+      ["linux", "x64", "x64", "x86_64-unknown-linux-gnu", "Hermes_0.9.0_amd64.AppImage"],
+      ["win32", "arm64", "x64", "aarch64-pc-windows-msvc", "Hermes_0.9.0_arm64-setup.exe"],
+    ];
+    for (const [platform, arch, runtimeArch, target, updater] of builds) {
+      const cwd = path.join(root, `${platform}-${arch}`);
+      const bundle = path.join(cwd, "target", target, "release", "bundle");
+      const runtime = path.join(cwd, "static", "bundled-runtime");
+      mkdirSync(bundle, { recursive: true });
+      mkdirSync(runtime, { recursive: true });
+      writeFileSync(path.join(cwd, "package.json"), JSON.stringify({ version: "0.9.0" }));
+      writeFileSync(path.join(runtime, `stable-${platform}-${runtimeArch}.json`), JSON.stringify({
+        schemaVersion: 2, sourceCommit: "core-sha", kernelVersion: "0.21.0",
+        runtimeVersion: "0.21.0-cn.15", runtimeRevision: 15,
+      }));
+      writeFileSync(path.join(bundle, updater), `final-${platform}-${arch}`);
+      writeFileSync(path.join(bundle, `${updater}.sig`), `signed-${platform}-${arch}`);
+      if (platform === "linux") {
+        writeFileSync(path.join(bundle, "Hermes_0.9.0_amd64.deb"), "final-deb-bytes");
+        writeFileSync(path.join(bundle, "Hermes_0.9.0_amd64.deb.sig"), "tauri-deb-signature");
+      }
+      const result = spawnSync(process.execPath, [collector,
+        "--platform", platform, "--arch", arch, "--runtime-arch", runtimeArch, "--target", target,
+        "--runtime-tag", "runtime-v0.21.0-cn.15", "--desktop-sha", "desktop-sha",
+      ], { cwd, encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+      cpSync(path.join(cwd, "release-assets"), merged, { recursive: true });
+    }
+    const arm = JSON.parse(readFileSync(path.join(merged, "release-fragment-win32-arm64.json"), "utf8"));
+    assert.equal(arm.assets[0].target, "windows");
+    assert.equal(arm.assets[0].arch, "aarch64");
+    assert.equal(arm.assets[0].releaseId, "desktop-0.9.0-windows-aarch64");
+    assert.equal(arm.assets[0].fileName, "Hermes_0.9.0_arm64-setup.exe");
+
+    const undeclared = spawnSync(process.execPath, [finalizer, merged], { encoding: "utf8" });
+    assert.notEqual(undeclared.status, 0);
+    assert.match(undeclared.stderr, /必须有 4 个平台 release fragment，实际 5/);
+
+    const env = { ...process.env, HERMES_RELEASE_EXTRA_TARGETS: "windows/aarch64" };
+    const finalized = spawnSync(process.execPath, [finalizer, merged], { encoding: "utf8", env });
+    assert.equal(finalized.status, 0, finalized.stderr);
+    const record = JSON.parse(readFileSync(path.join(merged, "release-record.json"), "utf8"));
+    assert.equal(record.assets.length, 6);
+    assert.ok(record.assets.some((asset) => asset.target === "windows" && asset.arch === "aarch64"));
+
+    rmSync(path.join(merged, "release-fragment-win32-arm64.json"));
+    const missing = spawnSync(process.execPath, [finalizer, merged], { encoding: "utf8", env });
+    assert.notEqual(missing.status, 0);
+    assert.match(missing.stderr, /必须有 5 个平台 release fragment，实际 4/);
+
+    const bogus = spawnSync(process.execPath, [finalizer, merged], {
+      encoding: "utf8", env: { ...process.env, HERMES_RELEASE_EXTRA_TARGETS: "linux/aarch64" },
+    });
+    assert.notEqual(bogus.status, 0);
+    assert.match(bogus.stderr, /不支持的额外 release 平台/);
+
+    const mac = path.join(root, "darwin-arm64");
+    const mismatch = spawnSync(process.execPath, [collector,
+      "--platform", "darwin", "--arch", "arm64", "--runtime-arch", "x64", "--target", "aarch64-apple-darwin",
+      "--runtime-tag", "runtime-v0.21.0-cn.15", "--desktop-sha", "desktop-sha",
+    ], { cwd: mac, encoding: "utf8" });
+    assert.notEqual(mismatch.status, 0);
+    assert.match(mismatch.stderr, /不支持 darwin\/arm64 内置 x64 runtime/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

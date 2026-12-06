@@ -56,6 +56,12 @@ on:
       recovery_source_sha:
         description: "补建 0.9.2 草稿时填写原桌面标签的完整提交 SHA"
         required: false
+      windows_arm64:
+        description: "Windows arm64 包：off 不构建；native 内置原生 arm64 runtime（runtime tag 须含 win32-arm64）；x64-runtime 内置 x64 runtime（Prism 仿真）"
+        type: choice
+        options: ["off", "native", "x64-runtime"]
+        default: "off"
+        required: true
         type: string
 
 permissions:
@@ -77,6 +83,8 @@ jobs:
       runtime_tag: ${{ steps.meta.outputs.runtime_tag }}
       runtime_channel: ${{ steps.meta.outputs.runtime_channel }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      extra_targets: ${{ steps.plan.outputs.extra_targets }}
     steps:
       - name: Reject incompatible manual draft inputs
         if: inputs.draft_mode == 'manual' && (inputs.action != 'build' || inputs.recovery_source_sha != '')
@@ -155,6 +163,46 @@ jobs:
             echo "runtime_channel=$INPUT_RUNTIME_CHANNEL"
             if [ "$channel" = stable ]; then echo "prerelease=false"; else echo "prerelease=true"; fi
           } >> "$GITHUB_OUTPUT"
+      - name: Plan the platform build matrix
+        id: plan
+        shell: bash
+        env:
+          WINDOWS_ARM64: ${{ inputs.windows_arm64 || 'off' }}
+          RECOVERY_SOURCE_SHA: ${{ inputs.recovery_source_sha }}
+        run: |
+          node - <<'NODE'
+          const fs = require("node:fs");
+          // desktop_arch names the shell/updater asset; runtime_arch selects the
+          // embedded Core runtime. They differ only for the Windows arm64 shell
+          // that embeds the x64 runtime (Prism), see docs/windows-arm64.md.
+          const include = [
+            { runner: "windows-latest", cn19_manifest_sha256: "8ba08d226db250a0c8fb37ce232474eb693ca2ae9b0a4749eb1eeb416d05e526",
+              target: "x86_64-pc-windows-msvc", runtime_platform: "win32", runtime_arch: "x64", desktop_arch: "x64",
+              runtime_arch_override: "", bundles: "nsis" },
+            { runner: "macos-15", cn19_manifest_sha256: "d2e4f0f3c850dd3296c3af3b2908b0d360b89e7f87508937b7e88f643a7e91ab",
+              target: "aarch64-apple-darwin", runtime_platform: "darwin", runtime_arch: "arm64", desktop_arch: "arm64",
+              runtime_arch_override: "", bundles: "app,dmg" },
+            { runner: "macos-15-intel", cn19_manifest_sha256: "fa892b7370f9e798945b6b1cc1788468a4e22fda16d5700fba521466df42e2ef",
+              target: "x86_64-apple-darwin", runtime_platform: "darwin", runtime_arch: "x64", desktop_arch: "x64",
+              runtime_arch_override: "", bundles: "app,dmg" },
+            { runner: "ubuntu-22.04", cn19_manifest_sha256: "b555cf96b2ae67f5b984b0676245c3917b53eb78369216f902ab3d739f3028f9",
+              target: "x86_64-unknown-linux-gnu", runtime_platform: "linux", runtime_arch: "x64", desktop_arch: "x64",
+              runtime_arch_override: "", bundles: "deb,appimage" },
+          ];
+          const mode = process.env.WINDOWS_ARM64;
+          if (!["off", "native", "x64-runtime"].includes(mode)) throw new Error(`windows_arm64 无效：${mode}`);
+          if (mode !== "off") {
+            if (process.env.RECOVERY_SOURCE_SHA) throw new Error("补建草稿不能加入 Windows arm64");
+            include.push({
+              runner: "windows-11-arm", cn19_manifest_sha256: "",
+              target: "aarch64-pc-windows-msvc", runtime_platform: "win32",
+              runtime_arch: mode === "native" ? "arm64" : "x64", desktop_arch: "arm64",
+              runtime_arch_override: mode === "native" ? "" : "x64", bundles: "nsis",
+            });
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT,
+            `matrix=${JSON.stringify({ include })}\nextra_targets=${mode === "off" ? "" : "windows/aarch64"}\n`);
+          NODE
       - name: Validate version, compatibility matrix and generated files
         run: |
           pnpm typecheck
@@ -168,33 +216,14 @@ jobs:
     environment: hot-update-${{ inputs.release_environment }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - runner: windows-latest
-            cn19_manifest_sha256: 8ba08d226db250a0c8fb37ce232474eb693ca2ae9b0a4749eb1eeb416d05e526
-            target: x86_64-pc-windows-msvc
-            runtime_platform: win32
-            runtime_arch: x64
-            bundles: nsis
-          - runner: macos-15
-            cn19_manifest_sha256: d2e4f0f3c850dd3296c3af3b2908b0d360b89e7f87508937b7e88f643a7e91ab
-            target: aarch64-apple-darwin
-            runtime_platform: darwin
-            runtime_arch: arm64
-            bundles: app,dmg
-          - runner: macos-15-intel
-            cn19_manifest_sha256: fa892b7370f9e798945b6b1cc1788468a4e22fda16d5700fba521466df42e2ef
-            target: x86_64-apple-darwin
-            runtime_platform: darwin
-            runtime_arch: x64
-            bundles: app,dmg
-          - runner: ubuntu-22.04
-            cn19_manifest_sha256: b555cf96b2ae67f5b984b0676245c3917b53eb78369216f902ab3d739f3028f9
-            target: x86_64-unknown-linux-gnu
-            runtime_platform: linux
-            runtime_arch: x64
-            bundles: deb,appimage
+      # Planned in preflight: the four base platforms, plus Windows arm64 when
+      # windows_arm64 is native or x64-runtime.
+      matrix: ${{ fromJSON(needs.preflight.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
+    env:
+      # Read by src/process/runtime.rs current_arch() at compile time; only
+      # honoured by a Windows arm64 shell (x64 runtime under Prism).
+      HERMES_RUNTIME_ARCH_OVERRIDE: ${{ matrix.runtime_arch_override }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -221,9 +250,22 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential curl file \
             libayatana-appindicator3-dev librsvg2-dev libssl-dev \
             libwebkit2gtk-4.1-dev libxdo-dev patchelf wget
+      - name: Check clang for ring on Windows arm64
+        if: matrix.target == 'aarch64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          # ring builds its aarch64-pc-windows-msvc assembly with clang.
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            $llvm = "C:\Program Files\LLVM\bin"
+            if (-not (Test-Path "$llvm\clang.exe")) { throw "aarch64-pc-windows-msvc 需要 clang（LLVM）" }
+            Add-Content -Path $env:GITHUB_PATH -Value $llvm
+            $env:PATH = "$llvm;$env:PATH"
+          }
+          clang --version
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
+          key: ${{ matrix.desktop_arch }}-${{ matrix.runtime_arch_override }}
       - run: pnpm install --frozen-lockfile
 
       - name: Resolve pinned runtime manifest
@@ -517,14 +559,15 @@ jobs:
         run: |
           node scripts/collect-release-artifacts.mjs \
             --platform "${{ matrix.runtime_platform }}" \
-            --arch "${{ matrix.runtime_arch }}" \
+            --arch "${{ matrix.desktop_arch }}" \
+            --runtime-arch "${{ matrix.runtime_arch }}" \
             --target "${{ matrix.target }}" \
             --runtime-tag "${{ needs.preflight.outputs.runtime_tag }}" \
             --desktop-sha "$(git rev-parse HEAD)" \
             --output release-assets
       - uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.runtime_platform }}-${{ matrix.runtime_arch }}
+          name: release-${{ matrix.runtime_platform }}-${{ matrix.desktop_arch }}
           path: release-assets/*
           if-no-files-found: error
           retention-days: 14
@@ -560,7 +603,8 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends minisign
-          node scripts/finalize-release-record.mjs release-assets
+          HERMES_RELEASE_EXTRA_TARGETS="${{ needs.preflight.outputs.extra_targets }}" \
+            node scripts/finalize-release-record.mjs release-assets
           node scripts/desktop-release-policy.mjs finalize release-assets
       - uses: actions/upload-artifact@v4
         with:
