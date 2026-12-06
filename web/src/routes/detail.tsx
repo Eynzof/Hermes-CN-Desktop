@@ -701,7 +701,8 @@ export function DetailRoute() {
   // 错误已经作为时间线里的错误卡出现，底部状态行不再重复一遍（P0-3）。
   const timelineStatus =
     (runtime.statusKind === "error" ? undefined : runtime.statusMessage) ||
-    (runtimeIsBusy && chatMessages.length === 0 ? "正在处理，请稍候…" : undefined);
+    (runtimeIsBusy && chatMessages.length === 0 ? "正在处理，请稍候…" : undefined) ||
+    historyLoadFailureStatus(messagesQuery.isError && !messagesData, messagesQuery.error, chatMessages.length);
   // `session.usage.context_used` 是运行时回报的当前上下文窗口用量，最准确。
   // 刚 resume 的 gw session 可能暂时返回 0，此时只能用当前已渲染消息做近似估算。
   // 不要再回退到 REST `input_tokens + output_tokens`：那是会话累计账单用量，
@@ -1033,4 +1034,16 @@ function ApprovalDialog({ approval }: { approval: { requestId: string; sessionId
       </div>
     </div>
   );
+}
+
+// #739：历史消息接口失败（如后端 500）时，之前会退化成「还没有消息」空态，
+// 用户以为对话被清空。这里给出明确提示；记录本身仍在后端，修好或重试后可再打开。
+export function historyLoadFailureStatus(
+  failed: boolean,
+  error: unknown,
+  renderedCount: number,
+): string | undefined {
+  if (!failed || renderedCount > 0) return undefined;
+  const reason = error instanceof Error && error.message ? `（${error.message}）` : "";
+  return `历史消息加载失败${reason}。对话记录没有被删除，请稍后重新打开这个对话，或到「高级 → 日志」查看原因。`;
 }
