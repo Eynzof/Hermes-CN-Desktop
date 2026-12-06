@@ -35,7 +35,7 @@ const INITIAL_STATE: GatewayRestartState = {
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message.trim()) return error.message;
-  return String(error || "Gateway 重启失败");
+  return String(error || "网关重启失败");
 }
 
 function sleep(ms: number): Promise<void> {
@@ -134,7 +134,7 @@ export function useGatewayRestartAction() {
             runtimeStatus &&
             isGatewayRestartObservedRunning(status, runtimeStatus)
           ) {
-            await finishSuccess(runId, "Gateway 重启已完成");
+            await finishSuccess(runId, "网关已重启");
             return;
           }
 
@@ -167,13 +167,13 @@ export function useGatewayRestartAction() {
           recordRestartDebug("warn", "Gateway restart status polling unavailable; assuming request was accepted", {
             failures: statusFailures,
           });
-          await finishSuccess(runId, "已发起 Gateway 重启，正在刷新连接…");
+          await finishSuccess(runId, "正在重启网关，稍后刷新连接…");
           return;
         }
       }
     }
 
-    await finishSuccess(runId, "已发起 Gateway 重启，正在后台完成…");
+    await finishSuccess(runId, "正在后台重启网关…");
   }, [finishSuccess, setState]);
 
   const restart = useCallback(async () => {
@@ -191,7 +191,7 @@ export function useGatewayRestartAction() {
       platform: runtime.platform,
       phase: stateRef.current.phase,
     });
-    setState({ phase: "starting", message: "正在请求重启 Gateway…" });
+    setState({ phase: "starting", message: "正在请求重启网关…" });
 
     try {
       await runtime.refreshGatewayUrl();
@@ -210,7 +210,7 @@ export function useGatewayRestartAction() {
       });
       setState({
         phase: "running",
-        message: pid ? `已发起 Gateway 重启（PID ${pid}），等待完成…` : "已发起 Gateway 重启，等待完成…",
+        message: pid ? `正在重启网关（PID ${pid}）…` : "正在重启网关…",
         pid,
       });
       void trackRestart(runId);

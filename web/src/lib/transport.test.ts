@@ -66,7 +66,7 @@ describe("transport · debug-bus integration", () => {
 
   it("fetchJSON invokes the version guard in Tauri mode", async () => {
     resetVersionCheck();
-    window.__HERMES_RUNTIME__ = { platform: "tauri" };
+    window.__HERMES_RUNTIME__ = { platform: "tauri", apiBaseUrl: "http://127.0.0.1:9120", backendReady: true };
     window.__TAURI_INTERNALS__ = {};
     const request = vi.fn(async () => ({
       ok: true,
@@ -78,12 +78,11 @@ describe("transport · debug-bus integration", () => {
     window.hermesDesktop = { windowType: "tauri", request };
     globalThis.fetch = vi.fn() as unknown as typeof globalThis.fetch;
 
-    await expect(fetchJSON("/api/x")).rejects.toThrow(/backend version check has not completed/);
-
-    // The version probe went through Rust IPC, but the actual /api/x request
-    // was not issued while compatibility was still unchecked.
-    expect(request).toHaveBeenCalledTimes(1);
-    expect(request).toHaveBeenCalledWith({ path: "/api/version", method: "GET" });
+    await fetchJSON("/api/x");
+    // The request waits for compatibility, then proceeds exactly once.
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[0]).toEqual([{ path: "/api/version", method: "GET" }]);
+    expect(request).toHaveBeenNthCalledWith(2, expect.objectContaining({ path: "/api/x" }));
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
@@ -137,6 +136,20 @@ describe("transport · debug-bus integration", () => {
 
     expect(readFileDataUrl).toHaveBeenCalledWith("/Users/me/Library/Application Support/Hermes/out.png");
     expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("reads remote history images only from the connected gateway", async () => {
+    window.__HERMES_RUNTIME__ = { platform: "web", connectionMode: "remote", sessionToken: "qa" };
+    const readFileDataUrl = vi.fn(async () => "data:image/png;base64,TE9DQUw=");
+    window.hermesDesktop = { windowType: "tauri", request: vi.fn(), readFileDataUrl };
+    const path = "/profile/images/fixture.png";
+    stubFetch(() => makeResponse(200, '{"data_url":"data:image/png;base64,UkVNT1RF"}'));
+    await expect(fetchMediaDataUrl(path)).resolves.toBe("data:image/png;base64,UkVNT1RF");
+    expect(globalThis.fetch).toHaveBeenCalledWith("/api/media?path=%2Fprofile%2Fimages%2Ffixture.png",
+      expect.objectContaining({ headers: expect.objectContaining({ "X-Hermes-Session-Token": "qa" }) }));
+    stubFetch(() => makeResponse(404, "image missing"));
+    await expect(fetchMediaDataUrl(path)).rejects.toThrow("404");
+    expect(readFileDataUrl).not.toHaveBeenCalled();
   });
 
   it("fetchMediaDataUrl rejects a malformed media response", async () => {
@@ -218,36 +231,6 @@ describe("transport · debug-bus integration", () => {
     const out = await fetchJSON<{ version: string }>("/api/status");
 
     expect(out).toEqual({ version: "0.19.0" });
-    expect(request).toHaveBeenCalledWith({
-      path: "/api/status",
-      method: undefined,
-      headers: { "Content-Type": "application/json" },
-      body: null,
-    });
-    expect(globalThis.fetch).not.toHaveBeenCalled();
-  });
-
-  it("fetchJSON forces native IPC in embedded mode even without apiBaseUrl/backendReady", async () => {
-    const request = vi.fn(async () => ({
-      ok: true,
-      status: 200,
-      statusText: "OK",
-      headers: {},
-      body: JSON.stringify({ version: "0.20.0", embedded: true }),
-    }));
-    globalThis.fetch = vi.fn(async () => makeResponse(500, "should not fetch")) as unknown as typeof globalThis.fetch;
-    // Embedded mode: backend lives inside the Rust process, apiBaseUrl is the
-    // embedded://local placeholder and there is no loopback HTTP — every
-    // request must go through hermesDesktop.request.
-    window.__HERMES_RUNTIME__ = { platform: "tauri", embedded: true };
-    window.hermesDesktop = {
-      windowType: "tauri",
-      request,
-    };
-
-    const out = await fetchJSON<{ embedded: boolean }>("/api/status");
-
-    expect(out).toEqual({ version: "0.20.0", embedded: true });
     expect(request).toHaveBeenCalledWith({
       path: "/api/status",
       method: undefined,

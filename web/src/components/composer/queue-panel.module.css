@@ -123,3 +123,39 @@
 .action[data-danger]:hover {
   color: var(--h-color-danger-fg);
 }
+
+.sendNow {
+  height: var(--h-button-height-sm);
+  padding: 0 8px;
+  border-radius: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  border: 1px solid var(--h-line-soft);
+  cursor: pointer;
+  color: var(--h-text);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.sendNow svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2;
+}
+
+.sendNow:hover:not(:disabled) {
+  background: var(--h-bg-soft);
+}
+
+.sendNow:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.notice {
+  padding: 0 12px 8px;
+  font-size: 12px;
+  color: var(--h-text-2);
+}

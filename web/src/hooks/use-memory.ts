@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { fetchJSON, postJSON, putJSON, raceAbort } from "@/lib/transport";
+import { sessionStorageKey } from "@/lib/connection-scope";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import type { MemoryInfo, MemoryMutationResult } from "@/lib/runtime";
 import {
@@ -80,9 +81,27 @@ export async function saveMemoryCharLimit(limit: number) {
 function ensureMemoryBridge() {
   const api = window.hermesDesktop;
   if (!api?.readMemory) {
-    throw new Error("当前记忆页需要在 Hermes 桌面端中打开。浏览器预览暂不支持直接读写本地 memories 文件。");
+    throw new Error("记忆页需要在 Hermes 桌面端中打开，浏览器预览无法读写本地记忆文件。");
   }
   return api;
+}
+
+const RemoteMemorySummary = MemoryProvidersResponse.pick({ active: true, builtin_files: true }).partial();
+
+export function useRemoteMemorySummary() {
+  const profile = useActiveProfileName();
+  return useQuery({
+    queryKey: [sessionStorageKey("remote-memory-summary"), profile],
+    queryFn: async ({ signal }) => {
+      try {
+        return await fetchJSON("/api/memory", { signal }, RemoteMemorySummary);
+      } catch (error) {
+        if (error instanceof Error && /^HTTP (404|405|501)\b/.test(error.message)) return null;
+        throw error;
+      }
+    },
+    retry: false,
+  });
 }
 
 export function useMemory() {

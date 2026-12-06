@@ -8,7 +8,7 @@ export interface DiagnosticCopyButtonProps
 }
 
 export function DiagnosticCopyButton({
-  label = "复制诊断 JSON",
+  label = "复制诊断信息",
   ...props
 }: DiagnosticCopyButtonProps) {
   return (

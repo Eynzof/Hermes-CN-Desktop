@@ -10,6 +10,8 @@ provider:
 
   * POST /v1/chat/completions  — streaming (SSE) and non-streaming.
   * GET  /v1/models            — some clients probe this on startup.
+  * POST /v1/images/generations — stands in for a 中转站's OpenAI image API;
+    every request is recorded and readable at GET /e2e/image-requests.
   * GET  /health               — readiness probe for the harness.
 
 Vision proof: when the last user message carries an `image_url` content part,
@@ -112,11 +114,11 @@ def _delegate_request(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
     return args
 
 
-def _tool_call_payload(args: dict[str, Any]) -> dict[str, Any]:
+def _tool_call_payload(args: dict[str, Any], name: str = "terminal") -> dict[str, Any]:
     return {
         "id": f"call_e2e_{uuid.uuid4().hex[:12]}",
         "type": "function",
-        "function": {"name": "terminal", "arguments": json.dumps(args, ensure_ascii=False)},
+        "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)},
     }
 
 
@@ -156,6 +158,38 @@ def _chunk(delta: dict[str, Any], finish: str | None = None) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+# 1×1 PNG returned by the fake image API.
+_IMAGE_PNG_B64 = base64.b64encode(bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4"
+    "890000000d49444154789c6300010000000500010d0a2db40000000049454e44ae426082"
+)).decode()
+IMAGE_GEN_MARKER = "image-gen-e2e:"
+_image_requests: list[dict[str, Any]] = []
+
+
+@app.post("/v1/images/generations")
+async def images_generations(request: Request) -> dict[str, Any]:
+    body = await request.json()
+    _image_requests.append({
+        "model": body.get("model"),
+        "prompt": body.get("prompt"),
+        "has_quality": "quality" in body,
+        "authorization": request.headers.get("authorization", ""),
+    })
+    return {"created": int(time.time()), "data": [{"b64_json": _IMAGE_PNG_B64}]}
+
+
+@app.get("/e2e/image-requests")
+async def image_requests() -> list[dict[str, Any]]:
+    return _image_requests
+
+
+@app.delete("/e2e/image-requests")
+async def clear_image_requests() -> dict[str, bool]:
+    _image_requests.clear()
+    return {"ok": True}
+
+
 @app.get("/health")
 async def health() -> dict[str, bool]:
     return {"ok": True}
@@ -175,8 +209,28 @@ async def chat_completions(request: Request):
     messages = body.get("messages") or []
 
     delegate_args = _delegate_request(messages)
+    tool_name = "terminal"
+    last_user = next((m for m in reversed(messages) if m.get("role") == "user"), {})
+    user_text = _text_of(last_user.get("content")).strip()
+    after_tool = messages and messages[-1].get("role") == "tool"
+    if user_text.startswith(IMAGE_GEN_MARKER) and not after_tool:
+        tool_name = "image_generate"
+        delegate_args = {"prompt": user_text[len(IMAGE_GEN_MARKER):].strip() or "a red square"}
+    elif user_text == "clarify-batch-e2e" and not after_tool:
+        tool_name = "clarify"
+        delegate_args = {"questions": [
+            {"question": "选择平台", "choices": ["Mac", "Windows"], "multi_select": True},
+            {"question": "填写验收标记"},
+        ]}
+    elif user_text == "v090-subagent-control" and not after_tool:
+        tool_name = "delegate_task"
+        delegate_args = {"tasks": [{"goal": "v090-child-wait: 验证桌面子任务控制。", "toolsets": ["terminal"]}]}
+    elif user_text.startswith("v090-child-wait:") and not after_tool:
+        # Keep a real child agent in a provider step long enough to steer/stop
+        # through the Desktop. The agent and gateway lifecycle remain real.
+        await asyncio.sleep(15)
     if delegate_args is not None:
-        tool_call = _tool_call_payload(delegate_args)
+        tool_call = _tool_call_payload(delegate_args, tool_name)
         if body.get("stream"):
 
             async def tool_gen():
@@ -187,7 +241,7 @@ async def chat_completions(request: Request):
                         "id": tool_call["id"],
                         "type": "function",
                         "function": {
-                            "name": "terminal",
+                            "name": tool_name,
                             "arguments": tool_call["function"]["arguments"],
                         },
                     }],
@@ -217,7 +271,11 @@ async def chat_completions(request: Request):
             }
         )
 
-    if messages and messages[-1].get("role") == "tool":
+    if after_tool and user_text.startswith(IMAGE_GEN_MARKER):
+        reply = "IMAGE-GEN-E2E-DONE：" + _text_of(messages[-1].get("content"))[:400]
+    elif after_tool and user_text == "clarify-batch-e2e":
+        reply = "Clarify result: " + _text_of(messages[-1].get("content"))
+    elif messages and messages[-1].get("role") == "tool":
         reply = "DELEGATION-E2E-DONE：外部编码代理已完成任务。"
     else:
         reply = _reply_for(messages)

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ComposerAttachment } from "@/components/chat/composer-types";
 import {
+  canSteerQueuedEntry,
   deserializeQueue,
   enqueue,
   entriesFor,
@@ -42,14 +43,18 @@ describe("queue reducers", () => {
 
 describe("shouldAutoDrainOnSettle", () => {
   it("fires only on a busy→idle transition with a non-empty queue", () => {
-    expect(shouldAutoDrainOnSettle({ isBusy: false, wasBusy: true, queueLength: 1, userInterrupted: false })).toBe(true);
-    expect(shouldAutoDrainOnSettle({ isBusy: true, wasBusy: true, queueLength: 1, userInterrupted: false })).toBe(false);
-    expect(shouldAutoDrainOnSettle({ isBusy: false, wasBusy: false, queueLength: 1, userInterrupted: false })).toBe(false);
-    expect(shouldAutoDrainOnSettle({ isBusy: false, wasBusy: true, queueLength: 0, userInterrupted: false })).toBe(false);
+    expect(shouldAutoDrainOnSettle({ isBusy: false, wasBusy: true, queueLength: 1, userInterrupted: false, completedNormally: true })).toBe(true);
+    expect(shouldAutoDrainOnSettle({ isBusy: true, wasBusy: true, queueLength: 1, userInterrupted: false, completedNormally: true })).toBe(false);
+    expect(shouldAutoDrainOnSettle({ isBusy: false, wasBusy: false, queueLength: 1, userInterrupted: false, completedNormally: true })).toBe(false);
+    expect(shouldAutoDrainOnSettle({ isBusy: false, wasBusy: true, queueLength: 0, userInterrupted: false, completedNormally: true })).toBe(false);
+  });
+
+  it("leaves queued messages actionable after an error or an unconfirmed ending", () => {
+    expect(shouldAutoDrainOnSettle({ isBusy: false, wasBusy: true, queueLength: 1, userInterrupted: false, completedNormally: false })).toBe(false);
   });
 
   it("suppresses one drain after an explicit Stop", () => {
-    expect(shouldAutoDrainOnSettle({ isBusy: false, wasBusy: true, queueLength: 2, userInterrupted: true })).toBe(false);
+    expect(shouldAutoDrainOnSettle({ isBusy: false, wasBusy: true, queueLength: 2, userInterrupted: true, completedNormally: true })).toBe(false);
   });
 });
 
@@ -161,5 +166,16 @@ describe("hasNonSerializableAttachments", () => {
     const state = { s1: [{ id: "q1", text: "hi", attachments: [null, undefined, "x" as any], queuedAt: 1 }] };
     expect(() => hasNonSerializableAttachments(state)).not.toThrow();
     expect(hasNonSerializableAttachments(state)).toBe(false);
+  });
+});
+
+describe("canSteerQueuedEntry", () => {
+  it("only lets plain text be delivered mid-reply", () => {
+    expect(canSteerQueuedEntry(entry({ text: "改用 Python" }))).toBe(true);
+    expect(canSteerQueuedEntry(entry({ text: "   " }))).toBe(false);
+    expect(canSteerQueuedEntry(entry({ text: "/compress" }))).toBe(false);
+    expect(
+      canSteerQueuedEntry(entry({ text: "看图", attachments: [{ id: "a" } as ComposerAttachment] })),
+    ).toBe(false);
   });
 });

@@ -50,6 +50,11 @@ export interface ComposerSubmitPayload {
   modelSelection?: ComposerModelSelection;
   reasoningEffort?: ReasoningEffort;
   skillCommandNames?: string[];
+  /**
+   * 回复进行中提交时怎么送达：steer = 立即送达 agent（Enter 默认），
+   * queue = 排到这次回复之后（Alt/Option+Enter）。空闲时忽略。
+   */
+  deliveryMode?: "steer" | "queue";
 }
 
 export interface ComposerSubmitControls {
@@ -57,7 +62,12 @@ export interface ComposerSubmitControls {
 }
 
 export interface ComposerModelPickerProps {
+  /** Existing conversation whose own model has not been resolved. */
+  sessionModelStatus?: "loading" | "failed" | "unrecorded" | "confirming" | "unknown";
+  onRetrySessionModel?: () => void;
   selected?: ComposerModelSelection | null;
+  /** Active profile default for a new conversation with no explicit model pick. */
+  defaultSelection?: ComposerModelSelection | null;
   label?: string;
   loadOptions?: () => Promise<ModelOptionsResult>;
   /** Pre-fetched options from useModelOptions — prevents the picker from

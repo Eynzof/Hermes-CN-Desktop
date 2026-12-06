@@ -2,6 +2,8 @@ import ReactDOMServer from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 
+const setupResult = { ok: true, provider: "hindsight", results: [{ status: "restart_required" }] };
+
 const query = {
   data: undefined,
   error: null,
@@ -34,13 +36,21 @@ vi.mock("@/hooks/use-memory", () => ({
     },
   }),
   useSaveMemoryProviderConfig: () => ({ isPending: false, mutateAsync: vi.fn() }),
-  useSetupMemoryProvider: () => ({ isPending: false, mutateAsync: vi.fn() }),
+  useSetupMemoryProvider: () => ({ data: setupResult, isPending: false, mutateAsync: vi.fn() }),
   useSetMemoryProvider: () => ({ isPending: false, mutateAsync: vi.fn() }),
 }));
 
 import { MemoryBackendsPanel } from "./memory-backends-panel";
 
 describe("MemoryBackendsPanel", () => {
+  it("shows the restart notice on the provider that was installed", () => {
+    const page = (view: "hindsight" | "openviking") => ReactDOMServer.renderToStaticMarkup(
+      <MemoryRouter><MemoryBackendsPanel view={view} /></MemoryRouter>,
+    );
+    expect(page("hindsight")).toContain("重启 Hermes 后生效");
+    expect(page("openviking")).not.toContain("重启 Hermes 后生效");
+  });
+
   it("renders the two supported backends as links on the config page", () => {
     const html = ReactDOMServer.renderToStaticMarkup(
       <MemoryRouter><MemoryBackendsPanel view="config" /></MemoryRouter>,

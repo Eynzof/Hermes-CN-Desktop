@@ -3,7 +3,7 @@ import { runtime } from "./runtime";
 import { debugBus } from "./debug-bus";
 import { activeProfileAtom } from "@/stores/ui";
 import { AttachmentUploadResult } from "@hermes/protocol";
-import { assertCompatible } from "./version-check";
+import { ensureBackendCompatible } from "./version-check";
 import type { DownloadExternalImageInput, DownloadedImageResult } from "./runtime";
 
 interface Parser<T> {
@@ -86,9 +86,6 @@ function shouldUseNativeIpc(path: string): boolean {
 
   if (runtime.platform === "tauri") {
     if (!window.hermesDesktop?.request) return false;
-    // Embedded mode: the backend lives inside the Rust process — there is no
-    // loopback HTTP at all, so every request must go through native IPC.
-    if (runtime.isEmbedded()) return true;
     if (isLocalDesktopRoute) return true;
     if (!window.__HERMES_RUNTIME__?.apiBaseUrl && window.__HERMES_RUNTIME__?.backendReady !== true) {
       return false;
@@ -142,7 +139,7 @@ export async function fetchJSON<T>(
   init?: RequestInit,
   parser?: Parser<T>,
 ): Promise<T> {
-  assertCompatible();
+  await ensureBackendCompatible();
   if (shouldUseNativeIpc(path)) {
     return fetchViaElectron(path, init, parser);
   }
@@ -170,14 +167,14 @@ export async function fetchJSON<T>(
  */
 export async function fetchMediaDataUrl(path: string): Promise<string> {
   const readFileDataUrl = window.hermesDesktop?.readFileDataUrl;
-  if (readFileDataUrl) {
+  if (!isRemoteConnection() && readFileDataUrl) {
     try {
       const dataUrl = await readFileDataUrl(path);
       if (typeof dataUrl === "string" && dataUrl.startsWith("data:image/")) {
         return dataUrl;
       }
     } catch {
-      // Fall back to Core's media endpoint when the path is not on this machine.
+      // Let the local Core resolve paths the desktop reader cannot open.
     }
   }
 
@@ -337,34 +334,34 @@ export async function downloadExternalImageFile(url: string): Promise<File> {
 }
 
 export async function putJSON<T>(path: string, body: unknown, parser?: Parser<T>): Promise<T> {
-  assertCompatible();
+  await ensureBackendCompatible();
   return fetchJSON<T>(path, { method: "PUT", body: JSON.stringify(body) }, parser);
 }
 
 export async function postJSON<T>(path: string, body: unknown, parser?: Parser<T>): Promise<T> {
-  assertCompatible();
+  await ensureBackendCompatible();
   return fetchJSON<T>(path, { method: "POST", body: JSON.stringify(body) }, parser);
 }
 
 export async function patchJSON<T>(path: string, body: unknown, parser?: Parser<T>): Promise<T> {
-  assertCompatible();
+  await ensureBackendCompatible();
   return fetchJSON<T>(path, { method: "PATCH", body: JSON.stringify(body) }, parser);
 }
 
 export async function deleteJSON<T>(path: string, body?: unknown, parser?: Parser<T>): Promise<T> {
-  assertCompatible();
+  await ensureBackendCompatible();
   return fetchJSON<T>(path, {
     method: "DELETE",
     ...(body !== undefined && { body: JSON.stringify(body) }),
   }, parser);
 }
 
-export function uploadAttachmentFile(
+export async function uploadAttachmentFile(
   sessionId: string,
   file: File,
   onProgress?: (percent: number) => void,
 ): Promise<AttachmentUploadResult> {
-  assertCompatible();
+  await ensureBackendCompatible();
   const uploadFile = window.hermesDesktop?.uploadFile;
   if (uploadFile) {
     return file.arrayBuffer().then(async (data) => {

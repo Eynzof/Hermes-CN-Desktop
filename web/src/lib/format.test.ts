@@ -143,15 +143,15 @@ describe("relativeTime", () => {
   });
   it("renders 分前 within an hour", () => {
     const now = Date.now() / 1000;
-    expect(relativeTime(now - 600)).toBe("10分前");
+    expect(relativeTime(now - 600)).toBe("10 分钟前");
   });
   it("renders 时前 within a day", () => {
     const now = Date.now() / 1000;
-    expect(relativeTime(now - 7200)).toBe("2时前");
+    expect(relativeTime(now - 7200)).toBe("2 小时前");
   });
   it("renders 天前 within a week", () => {
     const now = Date.now() / 1000;
-    expect(relativeTime(now - 86400 * 3)).toBe("3天前");
+    expect(relativeTime(now - 86400 * 3)).toBe("3 天前");
   });
 });
 
@@ -187,11 +187,11 @@ describe("dayKey / dayLabel / timeOfDay / isToday", () => {
   });
 
   it("dayLabel renders 今日 for today", () => {
-    expect(dayLabel(unix(2026, 4, 28, 8))).toBe("今日");
+    expect(dayLabel(unix(2026, 4, 28, 8))).toBe("今天");
   });
 
   it("dayLabel renders 昨日 for yesterday", () => {
-    expect(dayLabel(unix(2026, 4, 27, 22))).toBe("昨日");
+    expect(dayLabel(unix(2026, 4, 27, 22))).toBe("昨天");
   });
 
   it("dayLabel renders M月D日 for same year", () => {

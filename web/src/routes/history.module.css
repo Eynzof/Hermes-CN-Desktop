@@ -70,7 +70,8 @@
 .segItem[data-active="true"] {
   background: var(--h-bg-chip);
   color: var(--h-text);
-  font-weight: 600;
+  /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
+  -webkit-text-stroke: var(--h-active-text-stroke);
 }
 
 .segCount {

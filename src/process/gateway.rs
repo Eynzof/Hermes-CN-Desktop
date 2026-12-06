@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use crate::win_console::HideConsoleWindow;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -176,6 +178,7 @@ fn pid_is_running(pid: u32) -> bool {
     }
     let filter = format!("PID eq {}", pid);
     let Ok(output) = Command::new("tasklist")
+        .hide_console_window()
         .args(["/FI", &filter, "/FO", "CSV", "/NH"])
         .output()
     else {
@@ -209,6 +212,7 @@ fn process_command_line(pid: u32) -> Option<String> {
         pid
     );
     let output = Command::new("powershell")
+        .hide_console_window()
         .args(["-NoProfile", "-Command", &script])
         .output()
         .ok()?;
@@ -331,15 +335,20 @@ fn managed_gateway_pid_candidates(
     pids.into_iter().collect()
 }
 
-fn cleanup_stale_gateway_token_lock_files(gateway_lock_dir: &Path, _runtime_root: &Path) -> usize {
+fn cleanup_stale_gateway_token_lock_files(gateway_lock_dir: &Path, runtime_root: &Path) -> usize {
     let mut removed = 0;
     for path in token_lock_paths(gateway_lock_dir) {
         let remove = match read_gateway_runtime_record(&path) {
             Some(record) => match record.pid {
-                Some(pid) if pid_is_running(pid) => !record_looks_like_gateway(&record),
-                _ => true,
+                Some(pid) => {
+                    !pid_is_running(pid)
+                        && token_lock_record_matches_managed_runtime(&record, pid, runtime_root)
+                }
+                None => false,
             },
-            None => true,
+            // This directory is shared with source CLIs and other profiles.
+            // An incomplete record may belong to a process still writing it.
+            None => false,
         };
         if remove {
             match fs::remove_file(&path) {
@@ -499,6 +508,7 @@ fn terminate_pid(pid: u32, force: bool) {
         args.push("/F");
     }
     let _ = Command::new("taskkill")
+        .hide_console_window()
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -690,6 +700,31 @@ mod tests {
     }
 
     #[test]
+    fn token_lock_cleanup_preserves_other_owners_and_incomplete_records() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let runtime_root = temp.path().join("managed");
+        for (name, contents) in [
+            (
+                "live.lock",
+                format!(r#"{{"pid":{},"kind":"other-worker"}}"#, std::process::id()),
+            ),
+            (
+                "source.lock",
+                r#"{"pid":0,"kind":"hermes-gateway","argv":["/source/cli","gateway","run"]}"#
+                    .to_string(),
+            ),
+            ("pending.lock", String::new()),
+        ] {
+            fs::write(temp.path().join(name), contents).unwrap();
+        }
+        assert_eq!(
+            cleanup_stale_gateway_token_lock_files(temp.path(), &runtime_root),
+            0
+        );
+        assert_eq!(token_lock_paths(temp.path()).len(), 3);
+    }
+
+    #[test]
     fn gateway_token_lock_pid_candidates_accepts_managed_runtime_path() {
         let temp = tempfile::tempdir().expect("tempdir");
         let runtime_root = temp.path().join("runtime");
@@ -699,17 +734,11 @@ mod tests {
         let pid = std::process::id();
         fs::write(
             lock_dir.join("weixin.lock"),
-            serde_json::to_string(&serde_json::json!({
-                "pid": pid,
-                "kind": "hermes-gateway",
-                "argv": [
-                    format!("{}/versions/old/hermes", runtime_root.display()),
-                    "gateway",
-                    "run",
-                    "--replace",
-                ],
-            }))
-            .expect("record json"),
+            format!(
+                r#"{{"pid":{},"kind":"hermes-gateway","argv":["{}/versions/old/hermes","gateway","run","--replace"]}}"#,
+                pid,
+                runtime_root.display()
+            ),
         )
         .expect("lock");
 
@@ -730,17 +759,11 @@ mod tests {
         fs::create_dir_all(&lock_dir).expect("locks");
         fs::write(
             lock_dir.join("weixin.lock"),
-            serde_json::to_string(&serde_json::json!({
-                "pid": std::process::id(),
-                "kind": "hermes-gateway",
-                "argv": [
-                    format!("{}/versions/old/hermes", other_root.display()),
-                    "gateway",
-                    "run",
-                    "--replace",
-                ],
-            }))
-            .expect("record json"),
+            format!(
+                r#"{{"pid":{},"kind":"hermes-gateway","argv":["{}/versions/old/hermes","gateway","run","--replace"]}}"#,
+                std::process::id(),
+                other_root.display()
+            ),
         )
         .expect("lock");
 

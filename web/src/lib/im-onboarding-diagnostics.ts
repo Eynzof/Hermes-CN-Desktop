@@ -117,15 +117,30 @@ function textFromUnknownError(error: unknown): string | null {
   return error instanceof Error ? error.message : String(error);
 }
 
-function platformStateLabel(state?: string | null): string {
+export function feishuCredentialsConfigured(
+  platform: Pick<MessagingPlatformInfo, "configured"> | null | undefined,
+  configured: Record<string, ImRedactedValue>,
+): boolean | undefined {
+  if (platform) return platform.configured;
+  if (configured.FEISHU_APP_ID?.isSet && configured.FEISHU_APP_SECRET?.isSet) return true;
+  return undefined;
+}
+
+export function platformStateLabel(state?: string | null): string {
   switch (state) {
     case "connected": return "已连接";
+    case "disconnected": return "已断开";
+    case "connecting": return "连接中";
+    case "retrying": return "正在重试";
+    case "starting": return "启动中";
+    case "startup_failed": return "启动失败";
+    case "fatal": return "连接失败";
     case "disabled": return "未启用";
     case "not_configured": return "配置不完整";
     case "pending_restart": return "等待重启";
     case "gateway_stopped": return "网关未运行";
     case "error": return "连接错误";
-    default: return state || "暂无状态";
+    default: return state ? "未知状态" : "暂无状态";
   }
 }
 
@@ -167,7 +182,7 @@ export function explainMessagingFailure(platform: ImPlatform, rawMessage?: strin
       level: "error",
       title: "另一个 Hermes 正在运行",
       detail: "网关没能启动，通常是已经有另一个 Hermes 在运行、占用了同一通道。",
-      nextStep: "先关闭另一个 Hermes，再回到本页点击「保存并重启」。",
+      nextStep: "先关闭另一个 Hermes，再回到本页点击“保存并启动网关”。",
       evidence: raw,
     };
   }
@@ -177,7 +192,7 @@ export function explainMessagingFailure(platform: ImPlatform, rawMessage?: strin
       level: "error",
       title: "网关未运行",
       detail: "消息无法送达 Hermes，问题出在本机网关。",
-      nextStep: "点击「保存并启动网关」，再重新检测一次。",
+      nextStep: "点击“保存并启动网关”，再重新检测一次。",
       evidence: raw,
     };
   }
@@ -197,7 +212,7 @@ export function explainMessagingFailure(platform: ImPlatform, rawMessage?: strin
         level: "error",
         title: "飞书消息事件没有正确订阅",
         detail: "机器人也许能发消息，但飞书没有把用户的消息转发到桌面端。",
-        nextStep: `在飞书后台「事件与回调」里选择长连接，并订阅 ${FEISHU_RECEIVE_EVENT} 后发布版本。`,
+        nextStep: `在飞书后台“事件与回调”里选择长连接，并订阅 ${FEISHU_RECEIVE_EVENT} 后发布版本。`,
         evidence: raw,
       };
     }
@@ -206,7 +221,7 @@ export function explainMessagingFailure(platform: ImPlatform, rawMessage?: strin
         level: "error",
         title: "飞书机器人能力未启用",
         detail: "应用密钥已填好，但机器人能力没打开时，私聊会看起来没有任何回应。",
-        nextStep: "在飞书开发者后台打开「机器人」能力，然后重新发布应用。",
+        nextStep: "在飞书开发者后台打开“机器人”能力，然后重新发布应用。",
         evidence: raw,
       };
     }
@@ -278,8 +293,11 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
   ].filter(Boolean) as string[];
   const issues: ImDiagnosticIssue[] = [];
 
-  const hasRequiredCredential = DIAGNOSTIC_REQUIRED_KEYS[input.platform].every((key) => isConfigured(configured, key));
-  if (!hasRequiredCredential) {
+  const envCredentialsSet = DIAGNOSTIC_REQUIRED_KEYS[input.platform].every((key) => isConfigured(configured, key));
+  const hasRequiredCredential = input.platform === "feishu"
+    ? feishuCredentialsConfigured(input.platformInfo, configured)
+    : envCredentialsSet;
+  if (hasRequiredCredential === false) {
     addIssue(issues, {
       level: "warn",
       title: `${platformLabel}凭据还没保存完整`,
@@ -295,7 +313,7 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
       level: "error",
       title: "网关未运行",
       detail: "网关当前没有运行，消息无法送达。",
-      nextStep: "点击「保存并启动网关」；如果仍然失败，复制诊断信息让 Hermes 帮你排查。",
+      nextStep: "点击“保存并启动网关”；如果仍然失败，复制诊断信息让 Hermes 帮你排查。",
       evidence: input.statusData.gateway_exit_reason ?? input.statusData.gateway_state ?? null,
     });
   }
@@ -325,7 +343,9 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
             : "还没有成功连接。",
       nextStep: officialState === "pending_restart"
         ? "先保存并重启网关，再重新检测。"
-        : `按照本页 ${platformLabel} 接入步骤补齐配置后重新检测。`,
+        : input.platform === "feishu" && hasRequiredCredential && officialState !== "not_configured" && officialState !== "disabled"
+          ? "点击“检测飞书连接”，查看网关报告的原因。"
+          : `按本页的${platformLabel}接入步骤补齐配置，再重新检测。`,
       evidence: input.platformInfo?.error_message ?? statusPlatform?.error_message ?? officialState,
     });
   }
@@ -338,7 +358,7 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
   }
 
   if (input.platform === "feishu") {
-    if (hasRequiredCredential && !isConfigured(configured, "FEISHU_ALLOWED_USERS") && configured.FEISHU_DM_POLICY?.redactedValue !== "open") {
+    if (envCredentialsSet && hasRequiredCredential && !isConfigured(configured, "FEISHU_ALLOWED_USERS") && configured.FEISHU_DM_POLICY?.redactedValue !== "open") {
       addIssue(issues, {
         level: "warn",
         title: "飞书允许用户列表为空",

@@ -100,7 +100,7 @@ function StatusPage() {
       setEps(next);
       setMode(getWanderMemoryClient().mode);
       qc.invalidateQueries({ queryKey: WANDER_MEMORY_QUERY_KEYS.all });
-      toast.push("success", "端点已重新发现，客户端已重连");
+      toast.push("success", "已重新找到端点，客户端已重连");
     } catch (err) {
       setDiscoverError(toApiError(err));
     } finally {
@@ -306,7 +306,7 @@ function StatusPage() {
             onClick={() => void rediscover()}
             loading={discovering}
           >
-            {discovering ? "discovering…" : "重新发现端点"}
+            {discovering ? "正在查找…" : "重新发现端点"}
           </Button>
           <span className={s.discoverHint}>
             re-probes ports 18400–18409 (and the ports file) then reconnects the client

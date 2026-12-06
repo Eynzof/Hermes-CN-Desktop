@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -29,6 +30,7 @@ import {
 import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
 import type { ModelOptionsResult } from "@hermes/protocol";
 import { fileNameFromPath } from "@/lib/composer-prompt";
+import { truncateMiddle } from "@/lib/truncate-middle";
 import {
   buildSkillCommandText,
   extractBodyAfterLeadingSlashToken,
@@ -36,11 +38,13 @@ import {
   getLeadingSlashToken,
   getSkillNamespaceToken,
   replaceLeadingSlashToken,
+  parseLeadingSlashCommand,
   type ComposerSkillCandidate,
 } from "@/lib/composer-skills";
 import {
   filterComposerCommands,
   isBuiltinComposerCommandToken,
+  parseBuiltinComposerCommand,
   type ComposerCommandCandidate,
 } from "@/lib/builtin-commands";
 import {
@@ -56,8 +60,11 @@ import {
   shouldSubmitComposerKey,
   type ComposerSubmitShortcut,
 } from "@/lib/composer-submit-shortcut";
+import { canPersistQueuedAttachment } from "@/stores/composer-queue";
 import { composerSubmitShortcutAtom } from "@/stores/ui";
 import { useMicRecorder } from "@/hooks/use-mic-recorder";
+import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
+import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
 import {
   isVoiceSetupErrorMessage,
   sttEnabledFromConfig,
@@ -93,6 +100,7 @@ import {
   revokeAttachmentPreview,
   uniquePaths,
 } from "./goose-composer-attachments";
+import { freeSelectionProblem } from "@/lib/opencode-free-selection";
 import { ContextIndicator, contextRiskText } from "./goose-composer-context";
 import { SendIcon, StopIcon } from "./goose-composer-icons";
 import {
@@ -105,6 +113,7 @@ import { isSingleUrl, urlReferenceText } from "@/lib/composer-url";
 import { filesFromClipboardData, imageFileFromClipboardData, readClipboardImageAsFile } from "@/lib/clipboard-image";
 import { downloadExternalImageFile } from "@/lib/transport";
 import { runtime } from "@/lib/runtime";
+import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
 import { ReasoningEffortMenu } from "@/components/composer/reasoning-effort-menu";
 import s from "./goose-composer.module.css";
 
@@ -132,9 +141,11 @@ interface GooseComposerProps {
   placeholder?: string;
   initial?: string;
   initialNonce?: number;
+  initialAttachments?: ComposerAttachment[];
   autoFocus?: boolean;
   disabled?: boolean;
   loading?: boolean;
+  busySubmitMode?: "queue" | "follow-up";
   showMeta?: boolean;
   compact?: boolean;
   /** Remove the lower corner radius when the composer sits flush with a page edge. */
@@ -158,6 +169,8 @@ interface GooseComposerProps {
   /** Hide `/compress` affordances when the composer is not bound to an existing session. */
   showCompressCommand?: boolean;
   initialWorkspacePath?: string;
+  /** Existing conversations use only the directory confirmed by Core. */
+  sessionWorkspacePath?: string;
   voiceConfig?: Record<string, unknown> | null;
 }
 
@@ -196,6 +209,9 @@ export function ComposerErrorMessage({
   message: string;
   onConfigureVoice?: () => void;
 }) {
+  if (message === SAVED_MICROPHONE_BLOCK) {
+    return <div className={s.errorText}><MicrophonePermissionRecovery recordingError className={s.errorAction} /></div>;
+  }
   const showVoiceSetup = isVoiceSetupErrorMessage(message);
   return (
     <div className={s.errorText}>
@@ -215,14 +231,16 @@ export function GooseComposer({
   placeholder,
   initial = "",
   initialNonce = 0,
+  initialAttachments,
   autoFocus = false,
   disabled = false,
   loading = false,
+  busySubmitMode,
   showMeta = true,
   compact = false,
   flushBottom = false,
   variant = "default",
-  headerLabel = "新任务",
+  headerLabel = "新对话",
   loadingPlaceholder,
   hints,
   submitShortcut,
@@ -234,20 +252,30 @@ export function GooseComposer({
   onDraftChange,
   showCompressCommand = true,
   initialWorkspacePath = "",
+  sessionWorkspacePath,
   voiceConfig = null,
 }: GooseComposerProps) {
   const navigate = useNavigate();
   const configuredSubmitShortcut = useAtomValue(composerSubmitShortcutAtom);
   const effectiveSubmitShortcut = submitShortcut ?? configuredSubmitShortcut;
   const submitHint = composerSubmitShortcutHint(effectiveSubmitShortcut);
+  const altLabel = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "⌥" : "Alt";
   const isBig = variant === "big";
-  const [value, setValue] = useState(initial);
+  const [value, setDraftValue] = useState(initial);
+  const draftRevision = useRef(0);
+  const setValue = useCallback((text: string) => {
+    draftRevision.current += 1;
+    setDraftValue(text);
+  }, []);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [selectionStart, setSelectionStart] = useState(initial.length);
   const [selectionEnd, setSelectionEnd] = useState(initial.length);
-  const [workspacePath, setWorkspacePath] = useState(
-    () => normalizeWorkspacePath(initialWorkspacePath) || readWorkspacePath(),
+  const [selectedWorkspace, setWorkspacePath] = useState(
+    () => sessionWorkspacePath ?? (normalizeWorkspacePath(initialWorkspacePath) || readWorkspacePath()),
   );
+  const workspacePath = sessionWorkspacePath ?? selectedWorkspace;
+  const workspaceName = fileNameFromPath(workspacePath) || workspacePath;
+  const nameCharacters = Array.from(workspaceName);
   const [submitError, setSubmitError] = useState("");
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
@@ -257,6 +285,7 @@ export function GooseComposer({
   const [modelLoading, setModelLoading] = useState(false);
   const [modelError, setModelError] = useState("");
   const [modelSearch, setModelSearch] = useState("");
+  const [failedProvider, setFailedProvider] = useState<string>();
   const [switchingModel, setSwitchingModel] = useState(false);
   const [selectedSkill, setSelectedSkill] = useState<ComposerSkillCandidate | null>(null);
   const [skillActiveIndex, setSkillActiveIndex] = useState(0);
@@ -283,7 +312,12 @@ export function GooseComposer({
   const voiceStartedAtRef = useRef(0);
   const voiceIntervalRef = useRef<number | null>(null);
   const voiceTimeoutRef = useRef<number | null>(null);
-  const hasProcessingAttachment = attachments.some(isAttachmentBusy);
+  const pendingSubmissions = useRef(new Map<number, ReadonlySet<string>>());
+  const [pendingDrafts, setPendingDrafts] = useState(pendingSubmissions.current);
+  const availableAttachments = pendingDrafts.size
+    ? attachments.filter((item) => !Array.from(pendingDrafts.values()).some((ids) => ids.has(item.id)))
+    : attachments;
+  const hasProcessingAttachment = availableAttachments.some(isAttachmentBusy);
   const sttEnabled = sttEnabledFromConfig(voiceConfig);
   const maxRecordingSeconds = voiceMaxRecordingSecondsFromConfig(voiceConfig);
   const contextRisk = contextUsageRisk(contextUsage);
@@ -294,10 +328,42 @@ export function GooseComposer({
     ? buildSkillCommandText(selectedSkill.skill.name, value)
     : value.trim();
   const displayedTextLength = value.length;
+  const busyQueueMode = loading && busySubmitMode === "queue";
+  const queueing = busyQueueMode && !parseBuiltinComposerCommand(submitText);
+  const slashName = queueing ? parseLeadingSlashCommand(submitText)?.name : undefined;
+  // 回复进行中，纯文字消息默认「立即发送」（steer）；带附件或斜杠指令只能排队。
+  const steerable = queueing && !availableAttachments.length && Boolean(submitText) && !submitText.startsWith("/");
+  let queueHint = "";
+  if (pendingDrafts.has(draftRevision.current) || (pendingDrafts.size > 0 && !queueing)) {
+    queueHint = "上一条还在发送，请稍等。";
+  } else if (busyQueueMode && !queueing && availableAttachments.length) {
+    queueHint = "压缩指令不能带附件，请先移除附件。";
+  } else if (slashName && !slashName.includes("/")) {
+    queueHint = "请等这次回复结束后再发送这个指令。";
+  } else if (queueing && availableAttachments.some((item) => !canPersistQueuedAttachment(item))) {
+    queueHint = "这个附件无法排队发送，请等这次回复结束后再发。";
+  }
+  const sessionModelStatus = modelPicker?.sessionModelStatus;
+  const visibleModelOptions = useMemo(() => {
+    if (!sessionModelStatus || !modelOptions) return modelOptions;
+    // The catalogue is global. It cannot identify an existing conversation's model.
+    return { ...modelOptions, model: undefined, provider: undefined };
+  }, [modelOptions, sessionModelStatus]);
+  const confirmingModel = sessionModelStatus === "confirming";
+  const submitLabel = confirmingModel ? "正在确认这个对话的模型…"
+    : steerable ? "立即发送" : queueing ? "排队发送" : "发送消息";
+  const savedDefault = modelPicker?.defaultSelection;
+  const knownRoute = modelPicker?.selected
+    ?? (modelOptions && savedDefault?.provider && savedDefault.model ? savedDefault : visibleModelOptions);
+  const routeProblem = freeSelectionProblem(
+    knownRoute?.provider,
+    knownRoute?.model,
+    modelOptions,
+  );
   const canSend =
-    (submitText.length > 0 || attachments.length > 0) &&
-    !controlsDisabled &&
-    !hasProcessingAttachment;
+    (submitText.length > 0 || availableAttachments.length > 0) &&
+    !disabled && (!loading || Boolean(busySubmitMode)) && !queueHint &&
+    !hasProcessingAttachment && !routeProblem;
   // Two-tier slash palette: typing "/" lists top-level commands (/skill,
   // /compress) via slashToken (command mode); typing "/skill <name>" lists the
   // skill catalog via skillToken (skill mode). The two tokens are disjoint by
@@ -431,7 +497,7 @@ export function GooseComposer({
       const response = await transcribeAudioBlob(result.audio);
       const transcript = response.transcript.trim();
       if (!transcript) {
-        setSubmitError("未识别到语音，请再试一次。");
+        setSubmitError("没听清，请再说一次。");
       } else {
         setSubmitError("");
         insertTranscript(transcript);
@@ -448,7 +514,7 @@ export function GooseComposer({
   const startVoiceRecording = useCallback(async () => {
     if (controlsDisabled || voiceStatus !== "idle") return;
     if (!sttEnabled) {
-      setSubmitError("语音识别（STT）已在设置中关闭，请先启用 stt.enabled。");
+      setSubmitError("语音识别已关闭，请先在“语音”页开启。");
       return;
     }
 
@@ -496,7 +562,7 @@ export function GooseComposer({
     if (initial) {
       window.requestAnimationFrame(() => {
         const ta = textareaRef.current;
-        if (!ta) return;
+        if (!ta || document.activeElement?.closest('[aria-modal="true"]')) return;
         ta.focus();
         ta.setSelectionRange(ta.value.length, ta.value.length);
       });
@@ -619,6 +685,13 @@ export function GooseComposer({
     });
   }, []);
 
+  const lastAttachmentPrefill = useRef<number | null>(null);
+  useEffect(() => {
+    if (!initialAttachments?.length || lastAttachmentPrefill.current === initialNonce) return;
+    lastAttachmentPrefill.current = initialNonce;
+    appendAttachmentDrafts(initialAttachments);
+  }, [appendAttachmentDrafts, initialAttachments, initialNonce]);
+
   const addPathAttachments = useCallback((paths: string[]) => {
     const nextPaths = uniquePaths(paths);
     if (!nextPaths.length) return;
@@ -631,7 +704,7 @@ export function GooseComposer({
     const rejected: string[] = [];
     for (const file of Array.from(files)) {
       if (file.size === 0) {
-        rejected.push(`${file.name || "未命名文件"} 为空文件`);
+        rejected.push(`${file.name || "未命名文件"} 是空文件`);
         continue;
       }
       if (file.size > MAX_ATTACHMENT_BYTES) {
@@ -677,7 +750,7 @@ export function GooseComposer({
         if (payload.paths.length) {
           addPathAttachments(payload.paths);
         } else {
-          setSubmitError("未能读取拖拽文件路径，请使用 + 按钮添加附件。");
+          setSubmitError("没能读取拖入的文件，请点 + 按钮添加附件。");
         }
       }
     });
@@ -711,7 +784,7 @@ export function GooseComposer({
     try {
       const file = await readClipboardImageAsFile();
       if (!file) {
-        setSubmitError("剪贴板中没有可读取的图片。");
+        setSubmitError("剪贴板里没有图片。");
         return;
       }
       addBrowserFiles([file]);
@@ -774,9 +847,9 @@ export function GooseComposer({
     });
   };
 
-  const markAttachmentsProcessing = () => {
+  const markAttachmentsProcessing = (ids: ReadonlySet<string>) => {
     setAttachments((current) =>
-      current.map((item) => ({
+      current.map((item) => !ids.has(item.id) ? item : ({
         ...item,
         status: isAttachmentBusy(item) ? item.status : "processing",
         error: undefined,
@@ -785,23 +858,15 @@ export function GooseComposer({
     );
   };
 
-  const restoreAttachmentState = (error: unknown) => {
+  const restoreAttachmentState = (error: unknown, submittedIds: ReadonlySet<string>) => {
     const message = messageFromError(error);
-    if (error instanceof ComposerAttachmentError && error.attachmentId) {
-      setAttachments((current) =>
-        current.map((item) =>
-          item.id === error.attachmentId
-            ? { ...item, status: "error", error: message }
-            : { ...item, status: "ready", error: undefined, progress: undefined },
-        ),
-      );
-      setSubmitError(message);
-      return;
-    }
-
-    setAttachments((current) =>
-      current.map((item) => ({ ...item, status: "ready", error: undefined, progress: undefined })),
-    );
+    const failedId = error instanceof ComposerAttachmentError ? error.attachmentId : undefined;
+    setAttachments((current) => current.map((item) => {
+      if (!submittedIds.has(item.id)) return item;
+      return item.id === failedId
+        ? { ...item, status: "error", error: message }
+        : { ...item, status: "ready", error: undefined, progress: undefined };
+    }));
     setSubmitError(message);
   };
 
@@ -884,33 +949,74 @@ export function GooseComposer({
     });
   };
 
-  const send = async () => {
+  const send = async (deliveryMode?: ComposerSubmitPayload["deliveryMode"]) => {
+    const submittedRevision = draftRevision.current;
     if (!canSend) return;
+    const selection = selectedModelRef.current;
+    // Older kernels need a directory lookup for a retired or unreadable default.
+    // Ordinary saved routes can send even when the directory is offline.
+    const defaultNeedsLookup = !savedDefault?.provider?.trim() || !savedDefault.model.trim() ||
+      Boolean(freeSelectionProblem(savedDefault.provider, savedDefault.model, null));
+    if (modelPicker?.loadOptions && !modelOptions && !sessionModelStatus && !selection && defaultNeedsLookup) {
+      const loaded = await loadModelOptions();
+      if (draftRevision.current !== submittedRevision || selectedModelRef.current !== selection) {
+        setSubmitError("内容或模型有变化，请确认后再发送。");
+        return;
+      }
+      if (!loaded) {
+        setSubmitError("无法确认当前模型，请重试或选择其他模型。");
+        return;
+      }
+      const route = savedDefault?.provider && savedDefault.model ? savedDefault : loaded;
+      if (!route.provider?.trim() || !route.model?.trim()) {
+        setSubmitError("无法确认当前模型，请重试或选择其他模型。");
+        return;
+      }
+      const problem = freeSelectionProblem(route.provider, route.model, loaded);
+      if (problem) return; // The resolved route is shown beside the composer.
+    }
+    const pending = pendingSubmissions.current;
+    if (pending.has(submittedRevision) || (pending.size > 0 && !queueing)) return;
+    const submittedIds = new Set(availableAttachments.map((item) => item.id));
+    pendingSubmissions.current = new Map(pending).set(submittedRevision, submittedIds);
+    setPendingDrafts(pendingSubmissions.current);
     const payload: ComposerSubmitPayload = {
       text: submitText,
-      attachments,
+      attachments: availableAttachments,
       workspacePath: workspacePath.trim() || undefined,
       modelSelection: selectedModelRef.current ?? undefined,
       reasoningEffort: reasoningPicker?.value ?? undefined,
       skillCommandNames: skillPicker?.skills.map((skill) => skill.name),
+      ...(queueing ? { deliveryMode: deliveryMode ?? (steerable ? "steer" : "queue") } : {}),
     };
 
     setSubmitError("");
-    markAttachmentsProcessing();
+    if (submittedIds.size) markAttachmentsProcessing(submittedIds);
     try {
       await onSend?.(payload, { updateAttachment });
-      onDraftChange?.("");
-      setValue("");
-      setSelectedSkill(null);
-      setSelectionStart(0);
-      setSelectionEnd(0);
-      setDismissedSlashToken("");
-      setAttachments((current) => {
-        current.forEach(revokeAttachmentPreview);
-        return [];
-      });
+      // Edits made during handoff belong to the next message, even if the text is identical.
+      if (draftRevision.current === submittedRevision) {
+        onDraftChange?.("");
+        setValue("");
+        setSelectionStart(0);
+        setSelectionEnd(0);
+        setDismissedSlashToken("");
+      }
+      setSelectedSkill((current) => current === selectedSkill ? null : current);
+      if (submittedIds.size) {
+        setAttachments((current) => current.filter((item) => {
+          if (!submittedIds.has(item.id)) return true;
+          revokeAttachmentPreview(item);
+          return false;
+        }));
+      }
     } catch (error) {
-      restoreAttachmentState(error);
+      restoreAttachmentState(error, submittedIds);
+    } finally {
+      const remaining = new Map(pendingSubmissions.current);
+      remaining.delete(submittedRevision);
+      pendingSubmissions.current = remaining;
+      setPendingDrafts(remaining);
     }
   };
 
@@ -919,7 +1025,8 @@ export function GooseComposer({
       tracked: composingRef.current,
       native: event.nativeEvent.isComposing,
     });
-    if (isComposing) return;
+    // WebKit can report IME confirmation after compositionend with isComposing already false.
+    if (isComposing || event.nativeEvent.keyCode === 229 || event.key === "Process") return;
 
     if (
       selectedSkill &&
@@ -993,10 +1100,18 @@ export function GooseComposer({
       }
     }
 
+    // 回复进行中：Alt/Option+Enter 排到这次回复之后（Enter 是立即发送）。
+    if (queueing && event.key === "Enter" && event.altKey && !event.shiftKey && !isComposing) {
+      event.preventDefault();
+      void send("queue");
+      return;
+    }
+
     const shouldSubmit = shouldSubmitComposerKey({
       key: event.key,
       shiftKey: event.shiftKey,
       ctrlKey: event.ctrlKey,
+      metaKey: event.metaKey,
       altKey: event.altKey,
       isComposing,
     }, effectiveSubmitShortcut);
@@ -1112,20 +1227,21 @@ export function GooseComposer({
   const loadModelOptions = useCallback(async () => {
     if (!modelPicker?.loadOptions) return modelOptions;
     if (modelOptions) return modelOptions;
-    if (modelLoadPromiseRef.current) return modelLoadPromiseRef.current;
+    if (modelLoadPromiseRef.current) return modelLoadPromiseRef.current.catch(() => null);
 
     setModelLoading(true);
     setModelError("");
     const promise = modelPicker.loadOptions()
       .then((options) => {
-        setModelOptions(options);
+        if (modelLoadPromiseRef.current === promise) setModelOptions(options);
         return options;
       })
       .catch((error) => {
-        setModelError(messageFromError(error));
+        if (modelLoadPromiseRef.current === promise) setModelError(messageFromError(error));
         throw error;
       })
       .finally(() => {
+        if (modelLoadPromiseRef.current !== promise) return;
         modelLoadPromiseRef.current = null;
         setModelLoading(false);
       });
@@ -1137,25 +1253,52 @@ export function GooseComposer({
     }
   }, [modelOptions, modelPicker]);
 
+  const modelSwitchPending = useRef(false);
+  const sendAfterModelSwitch = useRef<(() => Promise<void>) | null>(null);
+  const closeModelPicker = useCallback(() => {
+    sendAfterModelSwitch.current = null;
+    setModelOpen(false);
+  }, []);
+  useEffect(() => () => { sendAfterModelSwitch.current = null; }, []);
+
   const toggleModelPicker = () => {
     if (!modelPicker || modelPickerDisabled) return;
     const next = !modelOpen;
     setModelOpen(next);
-    if (next) void loadModelOptions();
+    if (next) {
+      if (failedProvider) {
+        setFailedProvider(undefined);
+        setModelError("");
+      }
+      void loadModelOptions();
+    }
   };
 
-  const selectModel = async (selection: ComposerModelSelection) => {
-    if (!modelPicker?.onSelect || modelPickerDisabled) return;
-    selectedModelRef.current = selection;
+  const selectModel = async (selection: ComposerModelSelection, asDefault = false) => {
+    const select = asDefault ? modelPicker?.onSelectAndSetDefault : modelPicker?.onSelect;
+    if (!select || modelPickerDisabled || modelSwitchPending.current) return;
+    modelSwitchPending.current = true;
     setSwitchingModel(true);
+    setFailedProvider(undefined);
     setModelError("");
     try {
-      await modelPicker.onSelect(selection);
+      await select(selection);
+      selectedModelRef.current = selection;
       setModelOpen(false);
+      void sendAfterModelSwitch.current?.();
     } catch (error) {
-      selectedModelRef.current = modelPicker.selected ?? null;
-      setModelError(messageFromError(error));
+      // Declining the model warning closes the picker with nothing changed.
+      if (error instanceof ModelSelectionCancelled) {
+        setModelOpen(false);
+        return;
+      }
+      const message = messageFromError(error);
+      setFailedProvider(selection.provider);
+      const unknownRoute = /unknown provider|provider.{0,50}not (?:found|configured|recognized)|(?:unable|failed) to resolve.{0,30}provider|找不到.{0,16}(?:服务商|供应商)|未知(?:服务商|供应商)/i.test(message);
+      setModelError(unknownRoute ? `找不到对应的服务商，请到“模型”页检查服务商名称或 provider_key。内核提示：${message}` : message);
     } finally {
+      modelSwitchPending.current = false;
+      sendAfterModelSwitch.current = null;
       setSwitchingModel(false);
     }
   };
@@ -1184,27 +1327,26 @@ export function GooseComposer({
     };
   }, [loadModelOptions, modelOptions, modelPicker?.loadOptions, modelPickerDisabled]);
 
-  // When the parent's useModelOptions query resolves *after* this composer
-  // mounts (cache miss on first ever load), backfill our local state so the
-  // picker opens with data instead of a spinner.
-  useEffect(() => {
-    if (modelPicker?.initialOptions && !modelOptions) {
-      setModelOptions(modelPicker.initialOptions);
-    }
-  }, [modelPicker?.initialOptions, modelOptions]);
+  const queryOptions = modelPicker?.initialOptions ?? null;
+  useLayoutEffect(() => {
+    // A refreshed catalog supersedes any load started against the previous config.
+    modelLoadPromiseRef.current = null;
+    setModelLoading(false);
+    setModelOptions(queryOptions);
+  }, [queryOptions]);
 
-  const modelText = modelButtonText(modelPicker, modelOptions);
+  const modelText = modelButtonText(modelPicker, visibleModelOptions);
   const voiceButtonTitle = !sttEnabled
-    ? "语音识别（STT）已关闭"
+    ? "语音识别已关闭"
     : voiceStatus === "recording"
       ? "停止录音并转写"
       : voiceStatus === "transcribing"
-        ? "正在转写语音"
+        ? "正在识别语音…"
         : `语音输入（最多 ${maxRecordingSeconds} 秒）`;
   const voiceButtonDisabled = controlsDisabled || voiceStatus === "transcribing" || !sttEnabled;
 
   return (
-    <div className={s.wrapper} data-compact={compact} data-variant={variant}>
+    <div className={s.wrapper} data-compact={compact} data-variant={variant} data-update-blocked={voiceStatus !== "idle" ? "true" : undefined}>
       <div
         className={s.box}
         data-disabled={disabled}
@@ -1224,7 +1366,7 @@ export function GooseComposer({
           onChange={handleFileInputChange}
           tabIndex={-1}
         />
-        {dragActive ? <div className={s.dropOverlay}>释放以添加到当前消息</div> : null}
+        {dragActive ? <div className={s.dropOverlay}>松开即可添加为附件</div> : null}
 
         {isBig ? (
           <div className={s.bigHeader}>
@@ -1263,13 +1405,13 @@ export function GooseComposer({
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={clearSelectedSkill}
                 disabled={controlsDisabled}
-                aria-label={`移除 Skill ${selectedSkill.displayName}`}
-                title="移除 Skill"
+                aria-label={`移除技能 ${selectedSkill.displayName}`}
+                title="移除技能"
               >
                 <X aria-hidden="true" />
               </button>
             </div>
-            <span className={s.selectedSkillHint}>继续输入任务描述，Backspace 可移除</span>
+            <span className={s.selectedSkillHint}>接着输入要做的事，按 Backspace 可移除技能</span>
           </div>
         ) : null}
 
@@ -1283,7 +1425,7 @@ export function GooseComposer({
               )}
             </span>
             <span className={s.voiceActivityText}>
-              {voiceStatus === "recording" ? "正在录音" : "正在转写"}
+              {voiceStatus === "recording" ? "正在录音" : "正在识别"}
             </span>
             <span className={s.voiceActivityTime}>
               {formatVoiceElapsed(voiceElapsedSeconds)}
@@ -1318,7 +1460,7 @@ export function GooseComposer({
           onPaste={handlePaste}
           onCompositionStart={() => { composingRef.current = true; }}
           onCompositionEnd={() => { setTimeout(() => { composingRef.current = false; }, 0); }}
-          placeholder={loading ? (loadingPlaceholder || "Hermes 正在响应...") : resolvedPlaceholder}
+          placeholder={loading ? (loadingPlaceholder || "Hermes 正在回复…") : resolvedPlaceholder}
           rows={1}
           className={s.textarea}
           disabled={disabled}
@@ -1326,11 +1468,11 @@ export function GooseComposer({
         />
 
         {skillPanelOpen ? (
-          <div className={s.skillPanel} role="listbox" aria-label={skillToken ? "选择 Skill" : "斜杠命令"}>
+          <div className={s.skillPanel} role="listbox" aria-label={skillToken ? "选择技能" : "斜杠命令"}>
             <div className={s.skillPanelHead}>
               <span>
                 <Sparkles aria-hidden="true" />
-                {skillToken ? "选择 Skill" : "斜杠命令"}
+                {skillToken ? "选择技能" : "斜杠命令"}
               </span>
               <small>Enter / Tab 选择，Esc 关闭</small>
             </div>
@@ -1362,13 +1504,13 @@ export function GooseComposer({
               </div>
             ) : null}
             {skillToken && skillPicker?.loading && totalCandidates === 0 ? (
-              <LoadingState className={s.skillPanelState} variant="inline" label="正在读取已启用 Skill…" />
+              <LoadingState className={s.skillPanelState} variant="inline" label="正在读取已启用的技能…" />
             ) : skillToken && skillPicker?.error && totalCandidates === 0 ? (
               <div className={s.skillPanelState} data-tone="error">
                 {skillPicker.error}
               </div>
             ) : skillToken && totalCandidates === 0 ? (
-              <div className={s.skillPanelState}>没有匹配的 Skill</div>
+              <div className={s.skillPanelState}>没有匹配的技能</div>
             ) : skillCandidates.length > 0 ? (
               <div className={s.skillList}>
                 {skillCandidates.map((candidate, index) => {
@@ -1411,7 +1553,7 @@ export function GooseComposer({
               <small>Enter / Tab 选择，Esc 关闭</small>
             </div>
             {mentionLoading && mentionCandidates.length === 0 ? (
-              <LoadingState className={s.skillPanelState} variant="inline" label="正在检索…" />
+              <LoadingState className={s.skillPanelState} variant="inline" label="正在搜索…" />
             ) : mentionCandidates.length === 0 ? (
               <div className={s.skillPanelState}>没有匹配的引用</div>
             ) : (
@@ -1456,6 +1598,15 @@ export function GooseComposer({
           </div>
         ) : null}
 
+        {routeProblem && (
+          <div className={s.errorText} role="status">
+            {routeProblem}{" "}
+            <button type="button" className={s.errorAction} onClick={toggleModelPicker} disabled={modelPickerDisabled}>
+              选择其他模型
+            </button>
+          </div>
+        )}
+        {queueHint && <div className={s.hintRow} role="status">{queueHint}</div>}
         {submitError ? (
           <ComposerErrorMessage
             message={submitError}
@@ -1510,26 +1661,47 @@ export function GooseComposer({
                 <Mic className={s.toolIcon} aria-hidden="true" />
               )}
             </button>
-            <button
-              className={s.toolButton}
-              type="button"
-              onClick={() => void pickWorkspace()}
-              disabled={controlsDisabled}
-              data-active={Boolean(workspacePath)}
-              title={workspacePath || "选择工作区"}
-            >
-              <Folder className={s.toolIcon} aria-hidden="true" />
-              <span>工作区</span>
-              {workspacePath ? <small>{fileNameFromPath(workspacePath)}</small> : null}
-            </button>
-            {workspacePath ? (
+            {sessionWorkspacePath !== undefined ? (
+              <span className={s.sessionWorkspace} title={workspacePath ? `${workspacePath} · 这个对话的工作区，要换的话请新建对话` : "这个对话没有设置工作区"}>
+                <Folder className={s.toolIcon} aria-hidden="true" />
+                {workspacePath ? (
+                  <>
+                    <span className={s.workspaceFullName}>{workspaceName}</span>
+                    <span className={s.workspaceCompactName}>{truncateMiddle(workspaceName, 11)}</span>
+                  </>
+                ) : <span>未设置工作区</span>}
+              </span>
+            ) : (
+              <button
+                className={s.toolButton}
+                type="button"
+                onClick={() => void pickWorkspace()}
+                disabled={controlsDisabled}
+                data-active={Boolean(workspacePath)}
+                data-selected-workspace={workspacePath ? true : undefined}
+                title={workspacePath || "选择工作区"}
+              >
+                <Folder className={s.toolIcon} aria-hidden="true" />
+                <span>工作区</span>
+                {workspacePath ? (
+                  <>
+                    <small className={s.workspaceFullName}>
+                      <span>{nameCharacters.slice(0, -4).join("")}</span>
+                      <span>{nameCharacters.slice(-4).join("")}</span>
+                    </small>
+                    <small className={s.workspaceCompactName}>{truncateMiddle(workspaceName, 11)}</small>
+                  </>
+                ) : null}
+              </button>
+            )}
+            {sessionWorkspacePath === undefined && workspacePath ? (
               <button
                 className={s.workspaceClearButton}
                 type="button"
                 onClick={clearWorkspacePath}
                 disabled={controlsDisabled}
-                title="不指定默认工作区"
-                aria-label={`不指定默认工作区：${workspacePath}`}
+                title="不使用默认工作区"
+                aria-label={`不使用默认工作区：${workspacePath}`}
               >
                 <X aria-hidden="true" />
               </button>
@@ -1559,7 +1731,7 @@ export function GooseComposer({
             ) : null}
             {/* 空态 hint 行已移除（压缩输入框高度），指令入口提示收敛到这里。 */}
             <span className={s.toolbarHint} aria-hidden>
-              <span className={s.hintKbd}>/</span> 输入指令
+              <span className={s.hintKbd}>/</span> 使用命令或技能
             </span>
             {showMeta && (
               <>
@@ -1586,23 +1758,26 @@ export function GooseComposer({
                 data-mode="stop"
                 onClick={() => void onStop()}
                 disabled={disabled}
-                aria-label="中止响应"
-                title="中止响应"
+                aria-label="停止回复"
+                title="停止回复"
               >
                 <StopIcon />
               </button>
-            ) : (
+            ) : null}
+            {(!loading || busySubmitMode || !onStop) && (
               <button
                 className={s.sendButton}
                 type="button"
                 data-ready={canSend}
                 onClick={() => void send()}
                 disabled={!canSend}
-                aria-label="发送消息"
-                title={`发送消息（${submitHint}）`}
+                aria-label={submitLabel}
+                title={queueHint || (queueing
+                  ? `${submitLabel}（${steerable ? `Enter 立即发送，${altLabel}+Enter 排队` : "回复结束后自动发送"}）`
+                  : `${submitLabel}（${submitHint}）`)}
               >
                 <SendIcon />
-                <span>发送</span>
+                <span>{confirmingModel ? "确认中…" : steerable ? "立即发送" : queueing ? "排队" : "发送"}</span>
               </button>
             )}
           </div>
@@ -1612,25 +1787,27 @@ export function GooseComposer({
         <ModelPickerModal
           modelSearch={modelSearch}
           onSearchChange={setModelSearch}
-          onClose={() => setModelOpen(false)}
+          onClose={closeModelPicker}
+          returnFocusRef={textareaRef}
+          onKeyDownCapture={(event) => {
+            if (!modelSwitchPending.current || event.nativeEvent.keyCode === 229 || event.nativeEvent.isComposing) return;
+            if (!shouldSubmitComposerKey(event, effectiveSubmitShortcut)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat) sendAfterModelSwitch.current = send;
+          }}
           loading={modelLoading}
           error={modelError}
-          modelOptions={modelOptions}
+          failedProvider={failedProvider}
+          modelOptions={visibleModelOptions}
+          sessionModelStatus={sessionModelStatus}
+          onRetrySessionModel={modelPicker?.onRetrySessionModel}
           selected={modelPicker?.selected}
           switchingModel={switchingModel}
           onSelectModel={(selection) => void selectModel(selection)}
-          onSelectAndSetDefault={
-            modelPicker?.onSelectAndSetDefault
-              ? (selection) => {
-                  selectedModelRef.current = selection;
-                  void Promise.resolve(modelPicker.onSelectAndSetDefault?.(selection))
-                    .then(() => setModelOpen(false))
-                    .catch(() => {
-                      selectedModelRef.current = modelPicker.selected ?? null;
-                    });
-                }
-              : undefined
-          }
+          onSelectAndSetDefault={modelPicker?.onSelectAndSetDefault
+            ? selection => void selectModel(selection, true)
+            : undefined}
           onConfigureProvider={(providerId) => {
             setModelOpen(false);
             modelPicker?.onConfigureProvider?.(providerId);

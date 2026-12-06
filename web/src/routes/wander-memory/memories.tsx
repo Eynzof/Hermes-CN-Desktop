@@ -214,7 +214,7 @@ function MemoriesPage() {
   return (
     <PageGrid>
       {/* ── left: search + results ── */}
-      <WanderMemorySection title="检索与库存" hint="empty query lists the full inventory">
+      <WanderMemorySection title="搜索与浏览" hint="留空则列出全部记忆">
         <div className={s.searchRow}>
           <Input
             value={query}
@@ -275,7 +275,7 @@ function MemoriesPage() {
       </WanderMemorySection>
 
       {/* ── right: add memory ── */}
-      <WanderMemorySection title="添加记忆" hint="0–1 LLM calls · ~seconds">
+      <WanderMemorySection title="添加记忆" hint="最多调用 1 次 LLM · 约几秒">
         <div className={s.addPanel}>
           <Textarea
             value={newText}

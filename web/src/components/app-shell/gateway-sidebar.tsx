@@ -10,8 +10,8 @@ interface GatewayItem {
 }
 
 export const IM_ITEMS: readonly GatewayItem[] = [
-  { label: "飞书接入", path: "/im/feishu", icon: MessageCircle, title: "将飞书消息平台接入中文社区桌面版" },
-  { label: "微信接入", path: "/im/weixin", icon: MessageSquareText, title: "将微信消息平台接入中文社区桌面版" },
+  { label: "飞书接入", path: "/im/feishu", icon: MessageCircle, title: "接入飞书，在飞书里和 Hermes 对话" },
+  { label: "微信接入", path: "/im/weixin", icon: MessageSquareText, title: "接入微信，在微信里和 Hermes 对话" },
 ];
 
 export const GATEWAY_SECTIONS: readonly {

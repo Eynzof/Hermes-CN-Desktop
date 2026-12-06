@@ -353,16 +353,17 @@ fn resolve_cwd(requested: Option<&str>, context: &TerminalContext) -> Result<Pat
 }
 
 fn prepare_managed_runtime_shim() -> Option<Result<ManagedRuntimeSummary, String>> {
-    let record = runtime::read_current_record()?;
-    let executable_path = PathBuf::from(&record.executable_path);
-    let shim_dir = runtime::runtime_root().join("desktop-bin");
-    Some(
-        ensure_hermes_shim(&shim_dir, &executable_path).map(|_| ManagedRuntimeSummary {
+    let (record, cli) = runtime::current_runtime_with_cli()?;
+    Some(cli.map(|_| {
+        ManagedRuntimeSummary {
             runtime_version: record.runtime_version,
             executable_path: record.executable_path,
-            shim_dir: shim_dir.to_string_lossy().to_string(),
-        }),
-    )
+            shim_dir: runtime::runtime_root()
+                .join("desktop-bin")
+                .to_string_lossy()
+                .to_string(),
+        }
+    }))
 }
 
 fn hermes_shim_path(summary: &ManagedRuntimeSummary) -> PathBuf {
@@ -375,38 +376,6 @@ fn hermes_shim_path(summary: &ManagedRuntimeSummary) -> PathBuf {
     {
         PathBuf::from(&summary.shim_dir).join("hermes")
     }
-}
-
-fn ensure_hermes_shim(shim_dir: &Path, executable_path: &Path) -> Result<(), String> {
-    fs::create_dir_all(shim_dir).map_err(|e| format!("无法创建 Hermes 命令目录：{e}"))?;
-
-    #[cfg(target_os = "windows")]
-    {
-        let escaped = executable_path.to_string_lossy().replace('"', "\"\"");
-        let content = format!("@echo off\r\n\"{}\" %*\r\n", escaped);
-        fs::write(shim_dir.join("hermes.cmd"), &content)
-            .map_err(|e| format!("无法写入 hermes.cmd：{e}"))?;
-        fs::write(shim_dir.join("hermes.bat"), &content)
-            .map_err(|e| format!("无法写入 hermes.bat：{e}"))?;
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let script = format!(
-            "#!/bin/sh\nexec {} \"$@\"\n",
-            shell_quote(&executable_path.to_string_lossy())
-        );
-        let shim = shim_dir.join("hermes");
-        fs::write(&shim, script).map_err(|e| format!("无法写入 hermes 命令：{e}"))?;
-        let mut perms = fs::metadata(&shim)
-            .map_err(|e| format!("无法读取 hermes 命令权限：{e}"))?
-            .permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&shim, perms).map_err(|e| format!("无法设置 hermes 命令权限：{e}"))?;
-    }
-
-    Ok(())
 }
 
 #[cfg(any(not(target_os = "windows"), test))]
@@ -468,10 +437,7 @@ fn build_terminal_env(
     );
     vars.insert(
         "HERMES_GATEWAY_LOCK_DIR".to_string(),
-        runtime::gateway_runtime_dir()
-            .join("token-locks")
-            .to_string_lossy()
-            .to_string(),
+        runtime::gateway_lock_dir().to_string_lossy().to_string(),
     );
     if !context.api_base_url.is_empty() {
         vars.insert(

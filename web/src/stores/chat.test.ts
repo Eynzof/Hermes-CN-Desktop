@@ -69,6 +69,15 @@ describe("gwSessionIdAtom (persisted)", () => {
 });
 
 describe("chat runtime reducer", () => {
+  it.each([
+    ["complete", 1], ["error", 0], ["interrupted", 0], [undefined, 0],
+  ] as const)("counts confirmed completions for sending queued messages: %s", (status, count) => {
+    const result = reduceGatewayEvent(createEmptyChatRuntime(), {
+      type: "message.complete", session_id: "s1", payload: { status, text: "end" },
+    });
+    expect(result.normalCompletionCount ?? 0).toBe(count);
+  });
+
   it("uses message.complete payload even when no deltas were received", () => {
     const next = reduceGatewayEvent(
       createEmptyChatRuntime(1),
@@ -85,8 +94,8 @@ describe("chat runtime reducer", () => {
       role: "assistant",
       status: "complete",
       parts: [
-        { type: "text", text: "最终回复" },
         { type: "reasoning", text: "推理" },
+        { type: "text", text: "最终回复" },
       ],
     });
     expect(next.streamStatus).toBe("complete");
@@ -803,7 +812,7 @@ describe("markStreamsReconnectingAtom", () => {
     const runtime = store.get(chatRuntimeBySessionAtom).s1;
     // status is transient, not terminal
     expect(runtime.streamStatus).toBe("connecting");
-    expect(runtime.statusMessage).toBe("连接中断，正在重连…");
+    expect(runtime.statusMessage).toBe("连接断开，正在重新连接…");
     expect(runtime.statusKind).toBe("info");
     // the in-flight message + activeAssistantId survive (not cleared / not error)
     expect(runtime.activeAssistantId).toBe("live-assistant-5");
@@ -860,67 +869,30 @@ describe("startPromptAtom", () => {
         id: "live-assistant-5",
         role: "assistant",
         status: "streaming",
-        parts: [{ type: "progress", text: "正在唤醒Hermes..." }],
+        parts: [{ type: "progress", text: "正在唤醒 Hermes…" }],
       }),
     ]);
     expect(runtime.activeAssistantId).toBe("live-assistant-5");
     expect(runtime.streamStatus).toBe("streaming");
   });
 
-  it("keeps optimistic progress until the backend emits turn events", () => {
-    // The chat store is driven only by gateway events, so an acknowledged
-    // prompt without message.* events remains in its optimistic state.
+
+  it.each([true, false])("keeps the active tool stage when the saved user turn is present: %s", (withUser) => {
     const store = createStore();
-    store.set(startPromptAtom, { sessionId: "s1", text: "hello", now: 5 });
-
-    // The gateway RPC response (raw frame) resolves `prompt.submit`, but no
-    // message.start / message.complete events arrive. Nothing in the store
-    // clears the optimistic progress.
-    const runtime = store.get(chatRuntimeBySessionAtom).s1;
-    expect(runtime.streamStatus).toBe("streaming");
-    expect(runtime.activeAssistantId).toBe("live-assistant-5");
-    expect(assistantMessage(runtime).parts).toEqual([
-      { type: "progress", text: "正在唤醒Hermes..." },
-    ]);
+    store.set(startPromptAtom, { sessionId: "s1", text: "开始", now: 1000, historyBoundaryId: withUser ? null : undefined });
+    store.set(applyGatewayEventAtom, { type: "message.delta", session_id: "s1", payload: { text: "第二步" } });
+    store.set(applyGatewayEventAtom, { type: "tool.start", session_id: "s1", payload: { tool_id: "step2", name: "terminal" } });
+    const active = assistantMessage(store.get(chatRuntimeBySessionAtom).s1);
+    const snapshot: HermesUIMessage = { ...active, id: "stored-2", status: "complete", metadata: { finishReason: "tool_calls" } };
+    store.set(recoverCompletedTurnFromStoredMessagesAtom, { sessionId: "s1", storedMessages: withUser ? [runtimeMessage({ id: "user", role: "user" }), snapshot] : [snapshot] });
+    expect(assistantMessage(store.get(chatRuntimeBySessionAtom).s1)).toEqual(active);
+    expect(store.get(chatRuntimeBySessionAtom).s1.streamStatus).toBe("streaming");
   });
-
-  it("resolves optimistic progress when Core streams message.start + message.complete", () => {
-    // Real Core owns the streamed turn. Applying its events must replace the
-    // optimistic progress with the final assistant reply.
-    const store = createStore();
-    store.set(startPromptAtom, { sessionId: "s1", text: "hello", now: 5 });
-
-    store.set(chatRuntimeBySessionAtom, (state) => {
-      let rt = state.s1;
-      rt = reduceGatewayEvent(rt, {
-        type: "message.start",
-        session_id: "s1",
-        payload: {},
-      }, 6);
-      rt = reduceGatewayEvent(rt, {
-        type: "message.complete",
-        session_id: "s1",
-        payload: { text: "真实回复：hello", status: "complete" },
-      }, 7);
-      return { ...state, s1: rt };
-    });
-
-    const runtime = store.get(chatRuntimeBySessionAtom).s1;
-    expect(runtime.streamStatus).toBe("complete");
-    expect(runtime.activeAssistantId).toBeUndefined();
-    expect(runtime.turnStartedAt).toBeUndefined();
-    expect(assistantMessage(runtime).status).toBe("complete");
-    expect(assistantMessage(runtime).parts).toEqual([
-      { type: "text", text: "真实回复：hello" },
-    ]);
-    expect(assistantMessage(runtime).parts.some((p) => p.type === "progress")).toBe(false);
-  });
-
 
   it("does not recover from stored reasoning/tools when the stored final text is still missing", () => {
     const store = createStore();
 
-    store.set(startPromptAtom, { sessionId: "s1", text: "总结", now: 1_000 });
+    store.set(startPromptAtom, { sessionId: "s1", text: "总结", now: 1_000, historyBoundaryId: null });
     store.set(chatRuntimeBySessionAtom, (state) => {
       let rt = state.s1;
       rt = reduceGatewayEvent(rt, {
@@ -950,6 +922,7 @@ describe("startPromptAtom", () => {
       sessionId: "s1",
       now: 2_000,
       storedMessages: [
+        runtimeMessage({ id: "user", role: "user" }),
         runtimeMessage({
           id: "stored-no-final-text-yet",
           sessionId: "s1",
@@ -969,10 +942,93 @@ describe("startPromptAtom", () => {
     expect(textFromParts(assistantMessage(runtime).parts)).toBe("最终回答不要消失。");
   });
 
+  it("does not finish a quick follow-up from the previous saved reply or a partial page", () => {
+    const store = createStore();
+    const old = runtimeMessage({ id: "db-old", createdAt: 1000 });
+    const savedUser = runtimeMessage({ id: "db-new-user", role: "user", createdAt: 1100 });
+    const reply = runtimeMessage({ id: "db-new", createdAt: 1200 });
+    store.set(startPromptAtom, { sessionId: "s1", text: "再试一次", now: 1100, historyBoundaryId: old.id });
+    for (const history of [[old], [savedUser, reply], [old, savedUser]]) {
+      store.set(recoverCompletedTurnFromStoredMessagesAtom, { sessionId: "s1", storedMessages: history });
+      expect(store.get(chatRuntimeBySessionAtom).s1.streamStatus).toBe("streaming");
+    }
+    store.set(recoverCompletedTurnFromStoredMessagesAtom, { sessionId: "s1", storedMessages: [old, savedUser, reply] });
+    const completed = store.get(chatRuntimeBySessionAtom).s1;
+    expect(completed.streamStatus).toBe("complete");
+    store.set(recoverCompletedTurnFromStoredMessagesAtom, { sessionId: "s1", storedMessages: [old, savedUser, reply] });
+    expect(store.get(chatRuntimeBySessionAtom).s1).toBe(completed);
+  });
+
+  it("uses the submission order for identical questions sharing a cached boundary", () => {
+    const store = createStore();
+    const boundary = runtimeMessage({ id: "boundary" });
+    const history = [boundary];
+    for (const n of [1, 2]) {
+      store.set(startPromptAtom, { sessionId: "s1", text: "再试一次", now: 1000 + n, historyBoundaryId: boundary.id });
+      history.push(runtimeMessage({ id: "user-" + n, role: "user", parts: [{ type: "text", text: "再试一次" }] }));
+      store.set(recoverCompletedTurnFromStoredMessagesAtom, { sessionId: "s1", storedMessages: history });
+      expect(store.get(chatRuntimeBySessionAtom).s1.streamStatus).toBe("streaming");
+      history.push(runtimeMessage({ id: "reply-" + n }));
+      store.set(recoverCompletedTurnFromStoredMessagesAtom, { sessionId: "s1", storedMessages: history });
+      expect(store.get(chatRuntimeBySessionAtom).s1.streamStatus).toBe("complete");
+    }
+  });
+
+  it("counts an uncached first submission before a follow-up with an empty cached boundary", () => {
+    const store = createStore();
+    const submit = { sessionId: "s1", text: "再试一次" };
+    store.set(startPromptAtom, { ...submit, now: 1000 });
+    store.set(applyGatewayEventAtom, { session_id: "s1", type: "message.complete", payload: { text: "上一次的回答" } });
+    store.set(startPromptAtom, { ...submit, now: 1100, historyBoundaryId: null });
+    const first = [runtimeMessage({ id: "u1", role: "user" }), runtimeMessage({ id: "a1" })];
+    const waiting = [...first, runtimeMessage({ id: "u2", role: "user" })];
+    for (const history of [first, waiting]) {
+      store.set(recoverCompletedTurnFromStoredMessagesAtom, { sessionId: "s1", storedMessages: history });
+      expect(store.get(chatRuntimeBySessionAtom).s1.streamStatus).toBe("streaming");
+    }
+    store.set(recoverCompletedTurnFromStoredMessagesAtom, { sessionId: "s1", storedMessages: [...waiting, runtimeMessage({ id: "a2" })] });
+    expect(store.get(chatRuntimeBySessionAtom).s1.streamStatus).toBe("complete");
+  });
+
+  it("does not use an older positional reply once a later stored user is visible", () => {
+    const store = createStore();
+    const anchor = runtimeMessage({ id: "anchor" });
+    store.set(startPromptAtom, { sessionId: "s1", text: "继续", now: 1100, historyBoundaryId: anchor.id });
+    const history = [anchor, runtimeMessage({ id: "u1", role: "user" }), runtimeMessage({ id: "a1" }), runtimeMessage({ id: "u2", role: "user" })];
+    store.set(recoverCompletedTurnFromStoredMessagesAtom, { sessionId: "s1", storedMessages: history });
+    expect(store.get(chatRuntimeBySessionAtom).s1.streamStatus).toBe("streaming");
+  });
+
+  it("recovers an identified background turn only from its own saved completion", () => {
+    const store = createStore();
+    store.set(startPromptAtom, { sessionId: "s1", text: "开始", historyBoundaryId: null });
+    for (const id of ["first", "second"]) {
+      store.set(applyGatewayEventAtom, { session_id: "s1", type: "message.start", payload: { turn_id: id } });
+    }
+    const history = [runtimeMessage({ id: "user", role: "user" }),
+      runtimeMessage({ id: "reply-1", metadata: { gatewayTurnId: "first" } })];
+    store.set(recoverCompletedTurnFromStoredMessagesAtom, { sessionId: "s1", storedMessages: history });
+    expect(store.get(chatRuntimeBySessionAtom).s1.streamStatus).toBe("streaming");
+    history.push(runtimeMessage({ id: "reply-2", metadata: { gatewayTurnId: "second" } }));
+    store.set(recoverCompletedTurnFromStoredMessagesAtom, { sessionId: "s1", storedMessages: history });
+    expect(store.get(chatRuntimeBySessionAtom).s1.streamStatus).toBe("complete");
+  });
+
+  it("requires an identified turn when the submitter had no history snapshot", () => {
+    const store = createStore();
+    store.set(startPromptAtom, { sessionId: "s1", text: "继续", now: 1000 });
+    const stored = [runtimeMessage({ createdAt: 1000, metadata: { gatewayTurnId: "new" } })];
+    store.set(recoverCompletedTurnFromStoredMessagesAtom, { sessionId: "s1", storedMessages: stored });
+    expect(store.get(chatRuntimeBySessionAtom).s1.streamStatus).toBe("streaming");
+    store.set(applyGatewayEventAtom, { session_id: "s1", type: "message.start", payload: { turn_id: "new" } });
+    store.set(recoverCompletedTurnFromStoredMessagesAtom, { sessionId: "s1", storedMessages: stored });
+    expect(store.get(chatRuntimeBySessionAtom).s1.streamStatus).toBe("complete");
+  });
+
   it("recovers a stale streaming assistant when stored messages already completed the turn", () => {
     const store = createStore();
 
-    store.set(startPromptAtom, { sessionId: "s1", text: "你是什么模型?", now: 1_000 });
+    store.set(startPromptAtom, { sessionId: "s1", text: "你是什么模型?", now: 1_000, historyBoundaryId: null });
     store.set(chatRuntimeBySessionAtom, (state) => ({
       ...state,
       s1: reduceGatewayEvent(
@@ -990,6 +1046,7 @@ describe("startPromptAtom", () => {
       sessionId: "s1",
       now: 3_000,
       storedMessages: [
+        runtimeMessage({ id: "stored-user", role: "user", createdAt: 1_000 }),
         runtimeMessage({
           id: "stored-1",
           sessionId: "s1",

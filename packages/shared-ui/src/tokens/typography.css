@@ -27,14 +27,11 @@
 }
 
 :root {
-  /* Stack order is deliberate: macOS keeps PingFang SC (CJK+Latin) and SF.
-     Windows has none of HarmonyOS/PingFang/SF, so Latin lands on Segoe UI and
-     CJK on "Microsoft YaHei UI" (sharper hinting and more weights than the bare
-     "Microsoft YaHei" the app fell back to before — no font is bundled). */
-  --h-font-ui: "HarmonyOS Sans SC", "HarmonyOS Sans", "PingFang SC",
-    "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei",
-    -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  --h-font-ui: "HarmonyOS Sans SC", "HarmonyOS Sans", "Microsoft YaHei UI",
+    "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
   --h-font-cn: var(--h-font-ui);
+  /* Use a fixed-width face for code, then the bundled sans for missing CJK glyphs. */
   --h-font-mono: "Cascadia Code", "Cascadia Mono", "JetBrains Mono", "SF Mono",
-    Consolas, monospace;
+    Menlo, Monaco, Consolas, "DejaVu Sans Mono", "Liberation Mono", "Courier New",
+    "HarmonyOS Sans SC", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", monospace;
 }

@@ -45,7 +45,7 @@ export function RecentTable({ sessions, onOpen }: RecentTableProps) {
   if (sessions.length === 0) {
     return (
       <div className={s.wrap}>
-        <div className={s.empty}>暂无会话</div>
+        <div className={s.empty}>还没有对话</div>
       </div>
     );
   }
@@ -87,7 +87,7 @@ export function RecentTable({ sessions, onOpen }: RecentTableProps) {
                   <td>
                     <span className={s.titleCell} data-error={isError ? "true" : undefined}>
                       {sessionDisplayTitle(sess)}
-                      {isError && " — 已中止"}
+                      {isError && " — 已停止"}
                     </span>
                   </td>
                   <td className={s.mono}>{sess.model || "—"}</td>

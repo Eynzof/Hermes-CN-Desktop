@@ -1,26 +1,184 @@
-import ReactDOMServer from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
-import { HermesPersonaEditor } from "./soul";
+// @vitest-environment jsdom
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fetchJSON, putJSON } from "@/lib/transport";
+import { useSoulEditor } from "@/hooks/use-soul-editor";
+import { SoulWorkbench } from "@/components/persona/soul-workbench";
+import {
+  SoulStore,
+  createMemoryBackend,
+  hashSoul,
+  resetSoulStoresForTests,
+  setSoulStoreBackendForTests,
+} from "@/lib/soul-store";
+import { soulHeroBadge } from "./soul";
 
-describe("HermesPersonaEditor", () => {
-  it("keeps editing while removing preview and template insertion controls", () => {
-    const html = ReactDOMServer.renderToStaticMarkup(
-      <HermesPersonaEditor
-        exists
-        text="# 我的 Hermes 人格"
-        dirty
-        over={false}
-        saving={false}
-        saved={false}
-        onTextChange={vi.fn()}
-        onSave={vi.fn()}
-      />,
-    );
+vi.mock("@/lib/transport", () => ({
+  fetchJSON: vi.fn(),
+  putJSON: vi.fn(),
+  postJSON: vi.fn(),
+  patchJSON: vi.fn(),
+  deleteJSON: vi.fn(),
+  raceAbort: vi.fn(),
+}));
 
-    expect(html).toContain("编辑");
-    expect(html).toContain("# 我的 Hermes 人格");
-    expect(html).toContain("保存人格");
-    expect(html).not.toContain("预览");
-    expect(html).not.toContain("插入模板");
+const mockFetch = vi.mocked(fetchJSON);
+const mockPut = vi.mocked(putJSON);
+
+let disk: { content: string; exists: boolean };
+let backend: ReturnType<typeof createMemoryBackend>;
+
+function Harness() {
+  const editor = useSoulEditor("default");
+  if (!editor.ready) return <div>loading</div>;
+  return <SoulWorkbench editor={editor} />;
+}
+
+function renderWorkbench() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+  );
+  const utils = render(<Harness />, { wrapper });
+  return { qc, ...utils };
+}
+
+const textarea = () => screen.getByLabelText("SOUL.md 内容") as HTMLTextAreaElement;
+
+beforeEach(() => {
+  resetSoulStoresForTests();
+  backend = createMemoryBackend();
+  setSoulStoreBackendForTests(backend);
+  disk = { content: "# 原有人格\n直接、务实。", exists: true };
+  mockFetch.mockReset();
+  mockPut.mockReset();
+  mockFetch.mockImplementation(async (path: string) => {
+    if (String(path).endsWith("/soul")) return { ...disk } as never;
+    throw new Error(`unexpected fetch ${path}`);
+  });
+  mockPut.mockImplementation(async (_path: string, body: unknown) => {
+    disk = { content: (body as { content: string }).content, exists: true };
+    return { ok: true } as never;
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  setSoulStoreBackendForTests(null);
+});
+
+describe("SOUL editor", () => {
+  it("saves with ⌘S, records history and clears the draft", async () => {
+    renderWorkbench();
+    await waitFor(() => expect(textarea().value).toBe(disk.content));
+
+    fireEvent.change(textarea(), { target: { value: "# 新人格" } });
+    expect(screen.getAllByText("未保存").length).toBeGreaterThan(0);
+
+    // 草稿在防抖后落盘
+    await waitFor(async () => {
+      expect(await new SoulStore("default", { backend }).readDraft()).toMatchObject({ content: "# 新人格" });
+    });
+
+    fireEvent.keyDown(window, { key: "s", metaKey: true });
+    await waitFor(() => expect(mockPut).toHaveBeenCalledTimes(1));
+    expect(disk.content).toBe("# 新人格");
+    await screen.findByText(/已保存。之后新开的对话会使用这份人格/);
+
+    const store = new SoulStore("default", { backend });
+    const index = await store.loadIndex();
+    expect(index.versions.map((v) => v.source)).toEqual(["manual", "initial"]);
+    await waitFor(async () => expect(await store.readDraft()).toBeNull());
+  });
+
+  it("offers to restore a leftover draft and keeps the editor locked until the user decides", async () => {
+    await new SoulStore("default", { backend }).writeDraft({
+      content: "# 改到一半的人格",
+      baseHash: hashSoul(disk.content),
+      updatedAt: Date.now() - 5 * 60_000,
+    });
+    renderWorkbench();
+
+    await screen.findByText(/有一份没保存的草稿/);
+    expect(textarea().readOnly).toBe(true);
+    expect(textarea().value).toBe(disk.content);
+
+    fireEvent.click(screen.getByRole("button", { name: "恢复草稿" }));
+    expect(textarea().readOnly).toBe(false);
+    expect(textarea().value).toBe("# 改到一半的人格");
+    expect(screen.queryByText(/有一份没保存的草稿/)).toBeNull();
+  });
+
+  it("discarding a draft removes it from disk", async () => {
+    const store = new SoulStore("default", { backend });
+    await store.writeDraft({ content: "# 草稿", baseHash: hashSoul(disk.content), updatedAt: Date.now() });
+    renderWorkbench();
+    await screen.findByText(/有一份没保存的草稿/);
+    fireEvent.click(screen.getByRole("button", { name: "丢弃" }));
+    expect(textarea().value).toBe(disk.content);
+    await waitFor(async () => expect(await store.readDraft()).toBeNull());
+  });
+
+  it("pauses saving when SOUL.md was changed elsewhere, instead of overwriting it", async () => {
+    renderWorkbench();
+    await waitFor(() => expect(textarea().value).toBe(disk.content));
+    fireEvent.change(textarea(), { target: { value: "# 我的改动" } });
+
+    disk = { content: "# 别处改的", exists: true };
+    fireEvent.click(screen.getByRole("button", { name: /保存人格/ }));
+
+    await screen.findByText(/SOUL.md 在你编辑的时候被别处改了/);
+    expect(mockPut).not.toHaveBeenCalled();
+    expect(disk.content).toBe("# 别处改的");
+
+    fireEvent.click(screen.getByRole("button", { name: "保留我的改动" }));
+    fireEvent.click(screen.getByRole("button", { name: /保存人格/ }));
+    await waitFor(() => expect(disk.content).toBe("# 我的改动"));
+
+    const index = await new SoulStore("default", { backend }).loadIndex();
+    // 外部版本没有丢：在历史里
+    const contents = await Promise.all(index.versions.map((v) => new SoulStore("default", { backend }).readVersion(v.id)));
+    expect(contents).toContain("# 别处改的");
+  });
+
+  it("reloads silently when SOUL.md changes outside while there are no local edits", async () => {
+    const store = new SoulStore("default", { backend });
+    await store.recordWrite(disk.content, "manual");
+    const { qc } = renderWorkbench();
+    await waitFor(() => expect(textarea().value).toBe(disk.content));
+
+    disk = { content: "# CLI 里改的", exists: true };
+    await act(async () => {
+      await qc.refetchQueries({ queryKey: ["soul", "default"] });
+    });
+    await waitFor(() => expect(textarea().value).toBe("# CLI 里改的"));
+    await screen.findByText(/已载入最新内容/);
+    await waitFor(async () => expect((await store.loadIndex()).versions[0].source).toBe("external"));
+  });
+
+  it("switches to a preset and records the switch as a version", async () => {
+    const store = new SoulStore("default", { backend });
+    await store.createPreset({ name: "写作搭档", content: "# 写作" });
+    renderWorkbench();
+    await screen.findByText("写作搭档");
+
+    fireEvent.click(screen.getByRole("button", { name: "切换" }));
+    await waitFor(() => expect(disk.content).toBe("# 写作"));
+    expect(textarea().value).toBe("# 写作");
+    const index = await store.loadIndex();
+    expect(index.versions[0]).toMatchObject({ source: "preset", note: "写作搭档" });
+    expect(index.versions[1].source).toBe("initial");
+    await screen.findByText("使用中");
+  });
+});
+
+describe("soulHeroBadge", () => {
+  it("summarises editor state for the hero badge", () => {
+    const base = { pendingDraft: null, conflict: null, dirty: false, notice: null };
+    expect(soulHeroBadge(base, false)).toBe("已同步");
+    expect(soulHeroBadge({ ...base, dirty: true }, false)).toBe("未保存");
+    expect(soulHeroBadge(base, true)).toBe("读取失败");
   });
 });

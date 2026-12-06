@@ -6,6 +6,9 @@ import {
   buildCurrentModelConfigUpdate,
   buildCustomProviderDeleteUpdate,
   buildProviderConfigUpdate,
+  needsStepfunPaygRepair,
+  buildPickerDefaultUpdate,
+  stepfunPaygRepairUpdate,
   buildProviderOrderUpdate,
   buildProviderSettingsUpdate,
   apiModeBadgeLabel,
@@ -15,6 +18,9 @@ import {
   detectCustomApiModeFromUrl,
   fetchRemoteProviderCatalog,
   mergeProviderCatalog,
+  GLM_CODING_PLAN_INCLUDED_MODELS,
+  isCodingPlanProvider,
+  modelLifecycleNotice,
   getProviderCredentialPreview,
   getProviderEntry,
   getProviderOrder,
@@ -40,6 +46,46 @@ beforeEach(() => {
 });
 
 describe("builtin provider catalog", () => {
+  it("keeps current direct API presets when a client receives an older catalog", () => {
+    for (const [id, models] of [
+      ["gemini", ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]],
+      ["anthropic", ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"]],
+    ] as const) {
+      const preset = BUILTIN_PROVIDER_CATALOG.providers.find(p => p.id === id)!;
+      const remote = { ...preset, name: "远程名称", models: [{ id: preset.defaultModel }] };
+      const merged = mergeProviderCatalog(BUILTIN_PROVIDER_CATALOG, { version: "2026.07.26.1", providers: [remote] });
+      const result = merged.providers.find(p => p.id === id)!;
+      expect(result.name).toBe(remote.name);
+      expect(result.models.map(m => m.id)).toEqual(expect.arrayContaining([...models]));
+      expect(mergeProviderCatalog(BUILTIN_PROVIDER_CATALOG, { version: "2026.12.31.1", providers: [remote] })
+        .providers.find(p => p.id === id)?.models).toEqual(remote.models);
+    }
+  });
+
+  it("keeps a saved deprecated Gemini ID selectable without suggesting it to new users", () => {
+    const preset = BUILTIN_PROVIDER_CATALOG.providers.find(p => p.id === "gemini")!;
+    const model = "gemini-2.5-pro";
+    expect(preset.models.some(m => m.id === model)).toBe(false);
+    expect(modelLifecycleNotice(preset.id, model)).toContain("gemini-3.8-flash");
+    const updated = buildProviderConfigUpdate({}, preset, { model, baseUrl: preset.baseUrl, apiKey: "", contextWindow: "" });
+    expect(updated.model).toMatchObject({ default: model });
+  });
+
+  it.each(["xiaomi", "xiaomi-token-plan"])("keeps current MiMo presets after a cached refresh and explains saved IDs for %s", (id) => {
+    const preset = BUILTIN_PROVIDER_CATALOG.providers.find(provider => provider.id === id)!;
+    const oldModel = "mimo-v2.5-pro";
+    const remote = { ...preset, defaultModel: oldModel, models: [{ id: oldModel }] };
+    const catalog = mergeProviderCatalog(BUILTIN_PROVIDER_CATALOG, { version: "2026.11.22.1", providers: [remote] });
+    const merged = catalog.providers.find(provider => provider.id === id)!;
+    expect(merged.defaultModel).toBe("mimo-v2.6-pro");
+    expect(merged.models.map(model => model.id)).toEqual(["mimo-v2.6-pro", "mimo-v2.6-flash"]);
+    const input = { model: oldModel, baseUrl: "", apiKey: "", contextWindow: "" };
+    expect(buildProviderConfigUpdate({}, merged, input).model.default).toBe(oldModel);
+    expect(modelLifecycleNotice(id, oldModel)).toContain("V2.6 Pro");
+    expect(modelLifecycleNotice(id, "mimo-v2.5")).toContain("V2.6 Flash");
+    expect(modelLifecycleNotice("opencode-go", oldModel)).toBeUndefined();
+  });
+
   it("ships the current Kimi and SiliconFlow coding models", () => {
     expect(BUILTIN_PROVIDER_CATALOG_VERSION).toBe("2026.12.04.1");
 
@@ -156,6 +202,23 @@ describe("provider catalog config updates", () => {
 
     expect(resolveSelectedProvider(providers, "", "custom:zijian")?.id).toBe("custom:zijian");
     expect(resolveSelectedProvider(providers, "deepseek", "custom:zijian")?.id).toBe("deepseek");
+  });
+
+  it.each(["providers", "custom_providers"] as const)("保留 %s 中手设的 Responses 接口", (shape) => {
+    const entry = { name: "Relay", base_url: "https://relay.test/v1", api_mode: "codex_responses" };
+    const config = shape === "providers" ? { providers: { relay: entry } } : { custom_providers: [entry] };
+    const [preset] = customProviderPresetsFromConfig(config, []);
+    const input = { apiKey: "", baseUrl: entry.base_url, model: "updated-model", contextWindow: "" };
+
+    for (const save of [buildProviderSettingsUpdate, buildProviderConfigUpdate]) {
+      const updated = save(config, preset, input);
+      const record = shape === "providers" ? updated.providers.relay : updated.custom_providers[0];
+      expect(record).toMatchObject({
+        model: "updated-model",
+        api_mode: "codex_responses",
+        transport: "codex_responses",
+      });
+    }
   });
 
   it("updates and deletes a legacy custom provider without creating a duplicate providers entry", () => {
@@ -487,9 +550,27 @@ describe("provider catalog config updates", () => {
     expect(byId.get("zai-coding-cn")).toMatchObject({
       name: "智谱 GLM · Coding Plan",
       baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
-      defaultModel: "glm-5.1",
-      supportsModelListing: false,
+      defaultModel: "glm-5.4",
+      supportsModelListing: true,
     });
+    expect(byId.get("zai-global")).toMatchObject({
+      name: "Z.AI GLM · 国际版 API 按量付费",
+      baseUrl: "https://api.z.ai/api/paas/v4",
+    });
+    expect(byId.get("zai-coding-global")).toMatchObject({
+      name: "Z.AI GLM · Coding Plan 国际版",
+      baseUrl: "https://api.z.ai/api/coding/paas/v4",
+      apiKeyLabel: "ZAI_CODING_API_KEY",
+      defaultModel: "glm-5.4",
+      supportsModelListing: true,
+    });
+    for (const id of ["zai-coding-cn", "zai-coding-global"]) {
+      const ids = byId.get(id)!.models.map((model) => model.id);
+      expect(ids[0]).toBe("glm-5.4");
+      for (const included of GLM_CODING_PLAN_INCLUDED_MODELS) expect(ids).toContain(included);
+      expect(isCodingPlanProvider(id)).toBe(true);
+    }
+    expect(isCodingPlanProvider("zai-global")).toBe(false);
 
     expect(byId.get("volcengine-ark")).toMatchObject({
       name: "火山方舟 · API 按量付费",
@@ -689,14 +770,14 @@ describe("provider catalog config updates", () => {
 
   it("blocks deleting non-custom or current custom providers", () => {
     expect(() => buildCustomProviderDeleteUpdate({ providers: { deepseek: {} } }, "deepseek"))
-      .toThrow(/自定义服务商/);
+      .toThrow(/你自己添加的服务商/);
     expect(() => buildCustomProviderDeleteUpdate(
       {
         model: { provider: "custom:local" },
         providers: { "custom:local": {} },
       },
       "custom:local",
-    )).toThrow(/当前主模型/);
+    )).toThrow(/主模型正在使用/);
   });
 
   it("preserves an existing provider key when saving metadata only", () => {
@@ -1118,4 +1199,52 @@ describe("detectCustomApiModeFromUrl", () => {
     expect(detectCustomApiModeFromUrl("not a url")).toBe("chat_completions");
     expect(detectCustomApiModeFromUrl("")).toBe("chat_completions");
   });
+});
+
+describe("阶跃星辰按量计费", () => {
+  const pay = BUILTIN_PROVIDER_CATALOG.providers.find(p => p.id === "stepfun")!;
+  const form = { apiKey: "", baseUrl: pay.baseUrl, model: pay.defaultModel };
+
+  it("为仅使用环境变量的旧配置绑定按量密钥，切换时清除旧模型的凭据", () => {
+    const updated = buildProviderConfigUpdate({
+      providers: { stepfun: { key_env: "STEPFUN_API_KEY" } },
+      model: { provider: "stepfun-step-plan", api_key: "test-plan" },
+    }, pay, form);
+    expect(updated.providers.stepfun.key_env).toBe("STEP_API_KEY");
+    expect(updated.providers.stepfun.api_key).toBeUndefined();
+    expect(updated.model.api_key).toBeNull();
+    expect(updated.model.provider).toBe("custom:stepfun");
+  });
+
+  it("显式填写按量密钥后去掉旧的套餐密钥引用", () => {
+    const updated = buildProviderConfigUpdate({ providers: { stepfun: {
+      key_env: "STEPFUN_API_KEY", api_key_env: "STEPFUN_API_KEY",
+    } } }, pay, { ...form, apiKey: "test-pay" });
+    expect(updated.providers.stepfun.api_key).toBe("test-pay");
+    expect(updated.providers.stepfun.key_env).toBeUndefined();
+    expect(updated.providers.stepfun.api_key_env).toBeUndefined();
+  });
+
+  it("只在已保存的按量地址和旧默认路由相符时修复，并保留所有其他模型设置", () => {
+    const entry = {base_url: pay.baseUrl, api_key: "test-pay"};
+    const config = { model: "my-model", providers: {stepfun: entry} };
+    const current = {provider: "stepfun", model: "my-model", base_url: pay.baseUrl + "/"};
+    expect(needsStepfunPaygRepair(config, current)).toBe(true);
+    for (const base_url of ["", "https://api.stepfun.ai/step_plan/v1", "https://relay.example/v1"]) {
+      expect(needsStepfunPaygRepair(config, {...current, base_url})).toBe(false);
+    }
+    expect(stepfunPaygRepairUpdate(config)).toEqual({model: {provider: "custom:stepfun"}});
+  });
+  it("从聊天框设为默认时同步套餐地址和密钥，命令行订阅恢复内核自己的配置", () => {
+    const cfg = {model: "step-3.7-flash", providers: {
+      stepfun: {base_url: pay.baseUrl},
+      "stepfun-step-plan": {base_url: "https://api.stepfun.ai/step_plan/v1", api_key: "test-plan"},
+    }};
+    const change = (provider: string) => buildPickerDefaultUpdate(cfg, {provider,model: cfg.model});
+    expect(change("stepfun-step-plan").model).toMatchObject(cfg.providers["stepfun-step-plan"]);
+    expect(change("custom:stepfun").providers.stepfun.key_env).toBe("STEP_API_KEY");
+    expect(change("custom:stepfun").model).toMatchObject({base_url: pay.baseUrl, api_key: null});
+    expect(change("stepfun").model).toMatchObject({base_url: null, api_key: null});
+  });
+
 });

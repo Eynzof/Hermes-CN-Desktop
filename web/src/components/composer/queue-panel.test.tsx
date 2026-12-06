@@ -1,83 +1,53 @@
-// @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { QueuePanel } from "./queue-panel";
+import ReactDOMServer from "react-dom/server";
+import { describe, expect, it } from "vitest";
 import type { QueuedPromptEntry } from "@/stores/composer-queue";
+import { QueuePanel } from "./queue-panel";
 
-afterEach(() => cleanup());
+const noop = () => {};
 
-function makeEntry(partial: Partial<QueuedPromptEntry> = {}): QueuedPromptEntry {
-  return {
-    id: "q1",
-    text: "帮我写一个测试",
-    attachments: [],
-    queuedAt: 0,
-    ...partial,
-  };
+function entry(overrides: Partial<QueuedPromptEntry>): QueuedPromptEntry {
+  return { id: "q1", text: "改用 Python", attachments: [], queuedAt: 1, ...overrides };
 }
 
-describe("QueuePanel", () => {
-  it("renders nothing with an empty queue", () => {
-    const { container } = render(
-      <QueuePanel entries={[]} busy={false} editingId={null} onSendNow={vi.fn()} onEdit={vi.fn()} onDelete={vi.fn()} />,
-    );
-    expect(container.firstChild).toBeNull();
+function render(entries: QueuedPromptEntry[], busy: boolean, extra: { sendingId?: string; notice?: string } = {}) {
+  return ReactDOMServer.renderToStaticMarkup(
+    <QueuePanel
+      entries={entries}
+      busy={busy}
+      editingId={null}
+      onSendNow={noop}
+      onEdit={noop}
+      onDelete={noop}
+      {...extra}
+    />,
+  );
+}
+
+function sendNowButton(html: string): string {
+  const match = html.match(/<button[^>]*aria-label="立即发送这条排队消息"[^>]*>/);
+  expect(match).not.toBeNull();
+  return match![0];
+}
+
+describe("QueuePanel 立即发送", () => {
+  it("lets a plain-text prompt be sent now while the agent is still replying", () => {
+    const button = sendNowButton(render([entry({})], true));
+    expect(button).not.toContain("disabled");
+    expect(button).toContain("不用等这次回复结束");
   });
 
-  it("collapses / expands the queue list", () => {
-    render(
-      <QueuePanel
-        entries={[makeEntry()]}
-        busy={false}
-        editingId={null}
-        onSendNow={vi.fn()}
-        onEdit={vi.fn()}
-        onDelete={vi.fn()}
-      />,
-    );
-    const head = screen.getByRole("button", { name: /已排队 1 条/ });
-    expect(screen.getByText("帮我写一个测试")).toBeTruthy();
-    fireEvent.click(head);
-    expect(screen.queryByText("帮我写一个测试")).toBeNull();
+  it("keeps attachments and slash commands queued until the reply ends", () => {
+    const withFile = sendNowButton(render([entry({ attachments: [{ id: "f", name: "a.png", kind: "image" } as never] })], true));
+    expect(withFile).toContain("disabled");
+    expect(withFile).toContain("带附件的消息要等这次回复结束后发送");
+
+    const command = sendNowButton(render([entry({ text: "/compress" })], true));
+    expect(command).toContain("disabled");
   });
 
-  it("drives edit / send-now / delete actions per entry", () => {
-    const onEdit = vi.fn();
-    const onSendNow = vi.fn();
-    const onDelete = vi.fn();
-    const entry = makeEntry();
-    render(
-      <QueuePanel entries={[entry]} busy={false} editingId={null} onSendNow={onSendNow} onEdit={onEdit} onDelete={onDelete} />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "编辑此排队消息" }));
-    expect(onEdit).toHaveBeenCalledWith(entry);
-    fireEvent.click(screen.getByRole("button", { name: "立即发送此排队消息" }));
-    expect(onSendNow).toHaveBeenCalledWith("q1");
-    fireEvent.click(screen.getByRole("button", { name: "删除此排队消息" }));
-    expect(onDelete).toHaveBeenCalledWith("q1");
-  });
-
-  it("disables send-now while the agent is busy", () => {
-    const onSendNow = vi.fn();
-    render(
-      <QueuePanel entries={[makeEntry()]} busy editingId={null} onSendNow={onSendNow} onEdit={vi.fn()} onDelete={vi.fn()} />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "立即发送此排队消息" }));
-    expect(onSendNow).not.toHaveBeenCalled();
-  });
-
-  it("shows attachment count and empty-prompt preview", () => {
-    render(
-      <QueuePanel
-        entries={[makeEntry({ text: "", attachments: [{ id: "a1", name: "x.png" } as unknown as QueuedPromptEntry["attachments"][number]] })]}
-        busy={false}
-        editingId={null}
-        onSendNow={vi.fn()}
-        onEdit={vi.fn()}
-        onDelete={vi.fn()}
-      />,
-    );
-    expect(screen.getByText("仅附件")).toBeTruthy();
-    expect(screen.getByText("1")).toBeTruthy();
+  it("shows progress and a fallback notice", () => {
+    const html = render([entry({})], true, { sendingId: "q1", notice: "这条消息没能立即送达" });
+    expect(html).toContain("发送中…");
+    expect(html).toContain("这条消息没能立即送达");
   });
 });

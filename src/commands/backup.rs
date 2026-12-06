@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -175,19 +175,52 @@ fn should_skip_nested_entry(name: &str) -> bool {
         || name.ends_with(".pyo")
         || name.ends_with(".sock")
         || name.ends_with(".tmp")
-        // Advisory/exclusive lock files are runtime artefacts, not user
-        // data, and on Windows they are byte-range locked while the owning
-        // process is alive (os error 33 on read) — issue #107 / #427.
-        || name.ends_with(".lock")
-        // The live kernel database. SQLite on Windows holds byte-range
-        // locks on it while the kernel runs, so copying it mid-session both
-        // fails with os error 33 and would produce a corrupt snapshot
-        // anyway. Sessions live under `sessions/`, so user data is still
-        // fully exported. The official `hermes profile export` CLI excludes
-        // state.db for the same reason.
-        || name == "state.db"
-        || name == "state.db-wal"
-        || name == "state.db-shm"
+}
+
+// These paths are created by the profile's Core services. A dependency lockfile
+// or a lock with the same basename in a user project must survive a restore.
+const PROFILE_RUNTIME_LOCKS: &[&str] = &[
+    "gateway.lock",
+    "auth.lock",
+    ".backup.lock",
+    ".install_id.lock",
+    ".sync.lock",
+    ".mcp-discovery.lock",
+    ".config.yaml.lock",
+    "shell-hooks-allowlist.json.lock",
+    "runtime/active_sessions.lock",
+    "runtime/wake-word.lock",
+    "extensions/.hindsight-install.lock",
+    "skills/.usage.json.lock",
+    "memories/MEMORY.md.lock",
+    "memories/USER.md.lock",
+    "cron/.jobs.lock",
+    "cron/.tick.lock",
+    "kanban/.dispatcher.lock",
+    "kanban.db.init.lock",
+    "kanban.db.dispatch.lock",
+];
+
+fn is_profile_runtime_lock(rel: &str) -> bool {
+    if !rel.ends_with(".lock") {
+        return false;
+    }
+    if let Some(port) = rel
+        .strip_prefix(".port-locks/")
+        .and_then(|s| s.strip_suffix(".lock"))
+    {
+        return port.parse::<u16>().is_ok_and(|n| n.to_string() == port);
+    }
+    static SCOPED_LOCKS: std::sync::LazyLock<regex::RegexSet> = std::sync::LazyLock::new(|| {
+        regex::RegexSet::new([
+            r"^cron/\.fire-[0-9a-f]{12}5[0-9a-f]{3}[89ab][0-9a-f]{15}\.lock$",
+            r"^kanban/boards/[a-z0-9][a-z0-9_-]{0,63}/kanban\.db\.(init|dispatch)\.lock$",
+            r"^plugin-data/agent-plugin-[A-Za-z0-9_-]+/\.state\.json\.lock$",
+        ])
+        .expect("valid profile lock paths")
+    });
+    PROFILE_RUNTIME_LOCKS.contains(&rel)
+        || (!rel.starts_with("kanban/boards/default/") && SCOPED_LOCKS.is_match(rel))
 }
 
 #[cfg(unix)]
@@ -196,13 +229,35 @@ fn unix_mode(meta: &fs::Metadata) -> Option<u32> {
     Some(meta.permissions().mode() & 0o777)
 }
 
+#[derive(Default)]
+struct BackupNotices {
+    warnings: Vec<String>,
+    counts: BTreeMap<&'static str, usize>,
+}
+
+impl BackupNotices {
+    fn skipped(&mut self, reason: &'static str, path: &str) {
+        log::info!("档案备份：{reason}：{path}");
+        *self.counts.entry(reason).or_default() += 1;
+    }
+
+    fn into_warnings(mut self) -> Vec<String> {
+        self.warnings.extend(
+            self.counts
+                .into_iter()
+                .map(|(reason, count)| format!("{reason}（{count} 项）")),
+        );
+        self.warnings
+    }
+}
+
 fn collect_backup_entries(
     root: &Path,
     current: &Path,
     profile: &str,
     backup_path: &Path,
     entries: &mut Vec<PlannedBackupEntry>,
-    warnings: &mut Vec<String>,
+    notices: &mut BackupNotices,
 ) -> AppResult<()> {
     let mut children = fs::read_dir(current)?.collect::<Result<Vec<_>, _>>()?;
     children.sort_by_key(|entry| entry.file_name());
@@ -211,30 +266,35 @@ fn collect_backup_entries(
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
         let path = entry.path();
-        let at_root = same_path(current, root);
-
-        if at_root && should_skip_profile_root_entry(profile, &name_str) {
+        let rel = path
+            .strip_prefix(root)
+            .map_err(|e| AppError::FileError(e.to_string()))?;
+        let rel = path_to_zip_rel(rel);
+        if current == root && should_skip_profile_root_entry(profile, &name_str) {
+            notices.skipped("已跳过其他档案或暂存目录", &rel);
             continue;
         }
         if should_skip_nested_entry(&name_str) {
+            notices.skipped("已跳过临时条目", &rel);
             continue;
         }
         if same_path(&path, backup_path) {
-            warnings.push(format!("已跳过备份输出文件自身：{}", path.display()));
+            notices
+                .warnings
+                .push(format!("已跳过备份输出文件自身：{}", path.display()));
             continue;
         }
 
         let meta = fs::symlink_metadata(&path)?;
         if meta.file_type().is_symlink() {
-            warnings.push(format!("已跳过符号链接：{}", path.display()));
+            notices
+                .warnings
+                .push(format!("已跳过符号链接：{}", path.display()));
             continue;
         }
 
-        let rel = path
-            .strip_prefix(root)
-            .map_err(|e| AppError::FileError(e.to_string()))?;
-        let rel = path_to_zip_rel(rel);
-        if rel.is_empty() {
+        if meta.is_file() && is_profile_runtime_lock(&rel) {
+            notices.skipped("已跳过运行锁", &rel);
             continue;
         }
 
@@ -250,7 +310,7 @@ fn collect_backup_entries(
                 #[cfg(unix)]
                 mode: unix_mode(&meta),
             });
-            collect_backup_entries(root, &path, profile, backup_path, entries, warnings)?;
+            collect_backup_entries(root, &path, profile, backup_path, entries, notices)?;
         } else if meta.is_file() {
             entries.push(PlannedBackupEntry {
                 source_path: path,
@@ -263,6 +323,8 @@ fn collect_backup_entries(
                 #[cfg(unix)]
                 mode: unix_mode(&meta),
             });
+        } else {
+            notices.warnings.push(format!("已跳过特殊文件：{rel}"));
         }
     }
 
@@ -280,6 +342,104 @@ fn zip_options_for_entry(_entry: &PlannedBackupEntry) -> SimpleFileOptions {
     options
 }
 
+fn has_sqlite_header(path: &Path) -> std::io::Result<bool> {
+    let mut header = [0; 16];
+    let mut file = fs::File::open(path)?;
+    match file.read_exact(&mut header) {
+        Ok(()) => Ok(&header == b"SQLite format 3\0"),
+        Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+fn snapshot_database(source: &Path, destination: &Path, history: bool) -> Result<(), String> {
+    use rusqlite::{Connection, DatabaseName, OpenFlags};
+    // SQLite may rebuild the shared-memory index as soon as it opens a WAL.
+    // Reject a truncated header before letting it touch the companion files.
+    let length = fs::metadata(source).map_err(|err| err.to_string())?.len();
+    if (1..100).contains(&length) {
+        return Err("SQLite 文件头不完整".into());
+    }
+    let sqlite_error = |err: rusqlite::Error| err.to_string();
+    let db = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(sqlite_error)?;
+    db.busy_timeout(if history {
+        std::time::Duration::from_secs(5)
+    } else {
+        std::time::Duration::from_millis(250)
+    })
+    .map_err(sqlite_error)?;
+    // Keep the same read view across backup steps even while the application writes.
+    db.execute_batch("BEGIN; SELECT count(*) FROM sqlite_schema;")
+        .map_err(sqlite_error)?;
+    db.backup(DatabaseName::Main, destination, None)
+        .map_err(sqlite_error)?;
+    drop(db);
+    let copy = Connection::open_with_flags(destination, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(sqlite_error)?;
+    let check: String = copy
+        .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+        .map_err(sqlite_error)?;
+    if check == "ok" {
+        Ok(())
+    } else {
+        Err(check)
+    }
+}
+
+fn prepare_database_snapshots(
+    planned: &mut Vec<PlannedBackupEntry>,
+    directory: &Path,
+    notices: &mut BackupNotices,
+) -> AppResult<()> {
+    let mut absorbed = BTreeSet::new();
+    for (index, entry) in planned.iter_mut().enumerate() {
+        if entry.manifest_entry.kind != BackupEntryKind::File {
+            continue;
+        }
+        let rel = &entry.manifest_entry.path;
+        let history = rel == "state.db";
+        if !history {
+            match has_sqlite_header(&entry.source_path) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(err) => {
+                    notices.warnings.push(format!(
+                        "无法识别文件类型，将尝试备份原文件：{rel}（{err}）"
+                    ));
+                    continue;
+                }
+            }
+        }
+        let destination = directory.join(index.to_string());
+        match snapshot_database(&entry.source_path, &destination, history) {
+            Ok(()) => {
+                entry.source_path = destination;
+                #[cfg(unix)]
+                if history { entry.mode = Some(0o600); }
+                absorbed.insert(format!("{rel}-wal"));
+                absorbed.insert(format!("{rel}-shm"));
+            }
+            Err(err) if history => {
+                return Err(AppError::FileError(format!("无法备份会话数据库 state.db：{err}")));
+            }
+            Err(err) => notices.warnings.push(format!(
+                "无法创建数据库快照：{rel}（{err}）。将复制可读取的原文件及其 WAL、SHM，恢复时请检查数据一致性。"
+            )),
+        }
+    }
+    planned.retain(|entry| {
+        let rel = &entry.manifest_entry.path;
+        if entry.manifest_entry.kind == BackupEntryKind::File && absorbed.contains(rel) {
+            notices.skipped("数据库快照已包含已提交的数据，已跳过辅助文件", rel);
+            false
+        } else {
+            true
+        }
+    });
+    Ok(())
+}
+
 fn export_profile_backup_to_path(
     home: &Path,
     profile: &str,
@@ -293,20 +453,43 @@ fn export_profile_backup_to_path(
     }
 
     let mut planned = Vec::new();
-    let mut warnings = Vec::new();
-    collect_backup_entries(
-        home,
-        home,
-        profile,
-        backup_path,
-        &mut planned,
-        &mut warnings,
-    )?;
+    let mut notices = BackupNotices::default();
+    collect_backup_entries(home, home, profile, backup_path, &mut planned, &mut notices)?;
 
-    if let Some(parent) = backup_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let file = fs::File::create(backup_path)?;
+    let snapshot_dir = tempfile::tempdir()?;
+    prepare_database_snapshots(&mut planned, snapshot_dir.path(), &mut notices)?;
+
+    replace_backup_file(backup_path, |file| {
+        write_backup_archive(file, &planned, profile, notices.into_warnings())
+    })
+}
+
+fn replace_backup_file<T>(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> AppResult<T>,
+) -> AppResult<T> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut pending = tempfile::Builder::new()
+        .prefix(".hermes-export-")
+        .suffix(".tmp")
+        .tempfile_in(parent)?;
+    let result = write(pending.as_file_mut())?;
+    pending.as_file().sync_all()?;
+    // Close the file before replacing it. On error TempPath removes only the temporary file.
+    pending
+        .into_temp_path()
+        .persist(path)
+        .map_err(|err| err.error)?;
+    Ok(result)
+}
+
+fn write_backup_archive(
+    file: &mut fs::File,
+    planned: &[PlannedBackupEntry],
+    profile: &str,
+    mut warnings: Vec<String>,
+) -> AppResult<BackupArchiveStats> {
     let mut zip = ZipWriter::new(file);
 
     // Write payload entries first; the manifest is written last so it only
@@ -321,7 +504,7 @@ fn export_profile_backup_to_path(
     let mut file_count = 0usize;
     let mut total_bytes = 0u64;
 
-    for entry in &planned {
+    for entry in planned {
         let options = zip_options_for_entry(entry);
         match entry.manifest_entry.kind {
             BackupEntryKind::Directory => {
@@ -335,8 +518,7 @@ fn export_profile_backup_to_path(
                     Err(err) => {
                         warnings.push(format!(
                             "已跳过无法读取的文件（可能被运行中的程序锁定）：{}（{}）",
-                            entry.source_path.display(),
-                            err
+                            entry.manifest_entry.path, err
                         ));
                         continue;
                     }
@@ -360,7 +542,9 @@ fn export_profile_backup_to_path(
         exported_at: unix_timestamp(),
         desktop_version: env!("CARGO_PKG_VERSION").to_string(),
         includes_secrets: true,
-        includes_sessions: true,
+        includes_sessions: written_entries
+            .iter()
+            .any(|entry| entry.path == "state.db" || entry.path.starts_with("sessions/")),
         entries: written_entries,
     };
     let manifest_options =
@@ -676,17 +860,22 @@ fn install_staging_profile(staging: &Path, target: &Path) -> AppResult<()> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
-    match fs::rename(staging, target) {
-        Ok(_) => Ok(()),
-        Err(_) => {
-            if let Err(err) = copy_dir_all(staging, target) {
-                let _ = fs::remove_dir_all(target);
-                return Err(err);
-            }
-            fs::remove_dir_all(staging)?;
-            Ok(())
+    if fs::rename(staging, target).is_err() {
+        if let Err(err) = copy_dir_all(staging, target) {
+            let _ = fs::remove_dir_all(target);
+            return Err(err);
+        }
+        fs::remove_dir_all(staging)?;
+    }
+    if let (Some(parent), Some(name)) = (target.parent(), target.file_name()) {
+        let marker = parent.join(".deleted").join(name);
+        match fs::remove_file(marker) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
     }
+    Ok(())
 }
 
 fn harden_secret_permissions(_target: &Path) {
@@ -786,18 +975,15 @@ pub async fn backup_export_profile(
             warnings: stats.warnings,
             error: None,
         }),
-        Err(err) => {
-            let _ = fs::remove_file(&path);
-            Ok(BackupExportResult {
-                ok: false,
-                canceled: false,
-                profile_name: Some(profile_name),
-                hermes_home: Some(hermes_home.to_string_lossy().to_string()),
-                backup_path: Some(path.to_string_lossy().to_string()),
-                error: Some(err.to_string()),
-                ..Default::default()
-            })
-        }
+        Err(err) => Ok(BackupExportResult {
+            ok: false,
+            canceled: false,
+            profile_name: Some(profile_name),
+            hermes_home: Some(hermes_home.to_string_lossy().to_string()),
+            backup_path: Some(path.to_string_lossy().to_string()),
+            error: Some(err.to_string()),
+            ..Default::default()
+        }),
     }
 }
 
@@ -1073,38 +1259,261 @@ mod tests {
     }
 
     #[test]
-    fn export_skips_live_kernel_state_db() {
+    fn export_snapshots_live_wal_history_and_restores_deleted_profile() {
         let tmp = TempDir::new().unwrap();
         let home = tmp.path().join("home");
         let zip = tmp.path().join("backup.zip");
         write(&home.join("config.yaml"), "model: test\n");
-        write(&home.join("state.db"), "sqlite-bytes\n");
-        write(&home.join("state.db-wal"), "wal-bytes\n");
-        write(&home.join("state.db-shm"), "shm-bytes\n");
-        write(&home.join("sessions/session_1.json"), "{}\n");
-
-        let stats = export_profile_backup_to_path(&home, "default", &zip).unwrap();
-
-        assert_eq!(stats.file_count, 2);
+        let db = rusqlite::Connection::open(home.join("state.db")).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE messages(content TEXT); INSERT INTO messages VALUES('真实历史');").unwrap();
+        export_profile_backup_to_path(&home, "default", &zip).unwrap();
         let names = zip_names(&zip);
-        assert!(names.contains(&"profile/config.yaml".to_string()));
-        assert!(names.contains(&"profile/sessions/session_1.json".to_string()));
-        assert!(!names.iter().any(|name| name.contains("state.db")));
+        assert!(names.contains(&"profile/state.db".to_string()));
+        assert!(!names
+            .iter()
+            .any(|name| name.ends_with("-wal") || name.ends_with("-shm")));
+        let staging = tmp.path().join("staging");
+        let (manifest, _) = extract_profile_backup_to_staging(&zip, &staging).unwrap();
+        assert!(manifest.includes_sessions);
+        let target = tmp.path().join("profiles/restored");
+        let marker = tmp.path().join("profiles/.deleted/restored");
+        write(&marker, "deleted");
+        install_staging_profile(&staging, &target).unwrap();
+        assert!(!marker.exists());
+        let restored = rusqlite::Connection::open(target.join("state.db")).unwrap();
+        let text: String = restored
+            .query_row("SELECT content FROM messages", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(text, "真实历史");
     }
 
     #[test]
-    fn export_skips_dot_lock_files() {
+    fn export_excludes_only_profile_runtime_locks_and_lists_them() {
         let tmp = TempDir::new().unwrap();
         let home = tmp.path().join("home");
         let zip = tmp.path().join("backup.zip");
-        write(&home.join("config.yaml"), "model: test\n");
-        write(&home.join("gateway.lock"), "\n");
-
+        let dynamic = [
+            ".port-locks/9120.lock",
+            "cron/.fire-00000000000050008000000000000000.lock",
+            "kanban/boards/team-board/kanban.db.dispatch.lock",
+            "plugin-data/agent-plugin-helper/.state.json.lock",
+        ];
+        let user_files = [
+            "skills/qa/uv.lock",
+            "project/Cargo.lock",
+            "yarn.lock",
+            "poetry.lock",
+            "project/gateway.lock",
+            "skills/qa/.usage.json.lock",
+            ".port-locks/09120.lock",
+            ".port-locks/70000.lock",
+            "cron/.fire-not-a-uuid.lock",
+            "plugin-data/custom/.state.json.lock",
+            "memories/offline/state.db",
+            "memories/offline/state.db-wal",
+            "memories/offline/state.db-shm",
+        ];
+        for rel in PROFILE_RUNTIME_LOCKS
+            .iter()
+            .chain(&dynamic)
+            .chain(&user_files)
+        {
+            write(&home.join(rel), rel);
+        }
         let stats = export_profile_backup_to_path(&home, "default", &zip).unwrap();
+        let restored = tmp.path().join("restored");
+        extract_profile_backup_to_staging(&zip, &restored).unwrap();
+        for rel in PROFILE_RUNTIME_LOCKS.iter().chain(&dynamic) {
+            assert!(!restored.join(rel).exists(), "{rel}");
+        }
+        assert!(stats.warnings.contains(&format!(
+            "已跳过运行锁（{} 项）",
+            PROFILE_RUNTIME_LOCKS.len() + dynamic.len()
+        )));
+        for rel in user_files {
+            assert_eq!(fs::read(restored.join(rel)).unwrap(), rel.as_bytes());
+        }
+    }
 
-        assert_eq!(stats.file_count, 1);
-        let names = zip_names(&zip);
-        assert!(!names.iter().any(|name| name.ends_with(".lock")));
+    #[test]
+    fn nested_databases_restore_committed_wal_rows_regardless_of_filename() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        fs::create_dir_all(home.join("memories")).unwrap();
+        let zip = tmp.path().join("backup.zip");
+        let paths = ["memories/state.db", "memories/custom.store"];
+        let mut writers = Vec::new();
+        for rel in paths {
+            let db = rusqlite::Connection::open(home.join(rel)).unwrap();
+            db.execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+                CREATE TABLE notes(content TEXT); PRAGMA wal_checkpoint(TRUNCATE);",
+            )
+            .unwrap();
+            db.execute("INSERT INTO notes VALUES (?1)", [rel]).unwrap();
+            assert!(fs::metadata(home.join(format!("{rel}-wal"))).unwrap().len() > 0);
+            writers.push(db);
+        }
+        let stats = export_profile_backup_to_path(&home, "default", &zip).unwrap();
+        let restored = tmp.path().join("restored");
+        extract_profile_backup_to_staging(&zip, &restored).unwrap();
+        assert!(stats
+            .warnings
+            .contains(&"数据库快照已包含已提交的数据，已跳过辅助文件（4 项）".to_owned()));
+        for rel in paths {
+            for suffix in ["-wal", "-shm"] {
+                let sidecar = format!("{rel}{suffix}");
+                assert!(!restored.join(&sidecar).exists());
+            }
+            let db = rusqlite::Connection::open(restored.join(rel)).unwrap();
+            let integrity: String = db
+                .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+                .unwrap();
+            let value: String = db
+                .query_row("SELECT content FROM notes", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(integrity, "ok");
+            assert_eq!(value, rel);
+        }
+    }
+
+    #[test]
+    fn failed_nested_snapshot_keeps_raw_files_but_invalid_history_stops_export() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let zip = tmp.path().join("backup.zip");
+        let corrupt = "SQLite format 3\0broken page";
+        let raw = [
+            ("nested/state.db", corrupt),
+            ("nested/state.db-wal", "wal bytes"),
+            ("nested/state.db-shm", "shm bytes"),
+        ];
+        for (rel, content) in raw {
+            write(&home.join(rel), content);
+        }
+        let stats = export_profile_backup_to_path(&home, "default", &zip).unwrap();
+        assert!(stats
+            .warnings
+            .iter()
+            .any(|w| w.contains("无法创建数据库快照：nested/state.db")));
+        let restored = tmp.path().join("restored");
+        extract_profile_backup_to_staging(&zip, &restored).unwrap();
+        for (rel, content) in raw {
+            assert_eq!(fs::read(restored.join(rel)).unwrap(), content.as_bytes());
+        }
+        write(&home.join("state.db"), corrupt);
+        let err = export_profile_backup_to_path(&home, "default", &zip).unwrap_err();
+        assert!(err.to_string().contains("无法备份会话数据库 state.db"));
+    }
+
+    #[test]
+    fn nested_snapshot_leaves_source_database_and_wal_untouched() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        fs::create_dir(&home).unwrap();
+        let path = home.join("memory.store");
+        let wal = home.join("memory.store-wal");
+        let files = || {
+            fs::read_dir(&home)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect::<BTreeSet<_>>()
+        };
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+            CREATE TABLE notes(value); PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO notes VALUES (1);").unwrap();
+        let before = (fs::read(&path).unwrap(), fs::read(&wal).unwrap(), files());
+        export_profile_backup_to_path(&home, "default", &tmp.path().join("profile.zip")).unwrap();
+        assert_eq!(
+            (fs::read(path).unwrap(), fs::read(wal).unwrap(), files()),
+            before
+        );
+    }
+
+    #[test]
+    fn exclusive_nested_database_has_a_bounded_fallback_and_one_warning() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        fs::create_dir(&home).unwrap();
+        let db = rusqlite::Connection::open(home.join("notes.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE notes(value); PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;",
+        )
+        .unwrap();
+        let start = std::time::Instant::now();
+        let archive = tmp.path().join("backup.zip");
+        let stats = export_profile_backup_to_path(&home, "default", &archive).unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(
+            stats
+                .warnings
+                .iter()
+                .filter(|s| s.contains("notes.sqlite"))
+                .count(),
+            1
+        );
+        assert!(stats
+            .warnings
+            .iter()
+            .any(|s| s.contains("无法创建数据库快照：notes.sqlite")));
+        assert!(zip_names(&archive).contains(&"profile/notes.sqlite".into()));
+    }
+
+    #[test]
+    fn replacement_preserves_old_backup_on_failure_and_publishes_only_a_complete_zip() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let output = tmp.path().join("backups");
+        let path = output.join("profile.zip");
+        write(&home.join("notes"), "first");
+        export_profile_backup_to_path(&home, "default", &path).unwrap();
+        let original = fs::read(&path).unwrap();
+        let only_archive = || assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
+
+        write(&home.join("state.db"), "invalid");
+        let err = export_profile_backup_to_path(&home, "default", &path).unwrap_err();
+        assert!(err.to_string().contains("state.db"));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        only_archive();
+
+        let result: AppResult<()> = replace_backup_file(&path, |file| {
+            file.write_all(b"partial replacement")?;
+            Err(std::io::Error::new(std::io::ErrorKind::WriteZero, "模拟写入失败").into())
+        });
+        assert!(result.unwrap_err().to_string().contains("模拟写入失败"));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        only_archive();
+
+        fs::remove_file(home.join("state.db")).unwrap();
+        write(&home.join("notes"), "second");
+        export_profile_backup_to_path(&home, "default", &path).unwrap();
+        only_archive();
+        let restored = tmp.path().join("restored");
+        extract_profile_backup_to_staging(&path, &restored).unwrap();
+        assert_eq!(fs::read(restored.join("notes")).unwrap(), b"second");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_destination_without_delete_sharing_keeps_previous_backup() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let output = tmp.path().join("backups");
+        let path = output.join("profile.zip");
+        write(&home.join("notes"), "first");
+        export_profile_backup_to_path(&home, "default", &path).unwrap();
+        let original = fs::read(&path).unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        write(&home.join("notes"), "second");
+        assert!(export_profile_backup_to_path(&home, "default", &path).is_err());
+        drop(held);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read_dir(output).unwrap().count(), 1);
     }
 
     /// Issue #107 / #427: on Windows the running kernel and WebView2 hold

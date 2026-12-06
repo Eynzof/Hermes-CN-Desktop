@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { capturePermissionError } from "@/lib/microphone-permission";
 
 type BrowserAudioContext = typeof AudioContext;
 
@@ -33,10 +34,10 @@ function micError(error: unknown): Error {
     return new Error("没有找到可用麦克风。");
   }
   if (name === "NotReadableError" || name === "TrackStartError") {
-    return new Error("麦克风正被其它应用占用，请关闭占用麦克风的应用后重试。");
+    return new Error("麦克风正被其他应用占用，请关闭该应用后重试。");
   }
   if (name === "OverconstrainedError") {
-    return new Error("当前麦克风不支持所需录音参数。");
+    return new Error("当前麦克风不支持所需的录音格式。");
   }
   if (error instanceof Error) return error;
   return new Error("无法启动麦克风录音。");
@@ -167,7 +168,7 @@ export function useMicRecorder(): {
         audio: { echoCancellation: true, noiseSuppression: true },
       });
     } catch (error) {
-      throw micError(error);
+      throw (await capturePermissionError(error)) ?? micError(error);
     }
 
     const mimeType = supportedMimeType();

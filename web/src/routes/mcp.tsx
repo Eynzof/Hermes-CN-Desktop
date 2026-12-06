@@ -49,9 +49,9 @@ export function McpRoute() {
   const enabledCount = servers.filter((srv) => srv.enabled).length;
 
   const sub = isError
-    ? "未接入"
+    ? "读取失败"
     : serversQuery.data
-      ? `${enabledCount} / ${servers.length} 启用`
+      ? `已启用 ${enabledCount} / ${servers.length}`
       : isLoading
         ? "加载中…"
         : "—";
@@ -66,7 +66,7 @@ export function McpRoute() {
       if (r?.status === "confirm_required") {
         setNotice({
           tone: "warn",
-          text: "配置已保存。即时重载需要确认，重启 dashboard 或下次会话后生效。",
+          text: "配置已保存，将在重启内核或开始新对话后生效。",
         });
       } else {
         setNotice({ tone: "ok", text: okText });
@@ -74,7 +74,7 @@ export function McpRoute() {
     } catch {
       setNotice({
         tone: "warn",
-        text: "配置已保存，但即时重载未成功；重启 dashboard 或下次会话后生效。",
+        text: "配置已保存，但没能立即生效，重启内核或开始新对话后会生效。",
       });
     } finally {
       setReloading(false);
@@ -87,7 +87,7 @@ export function McpRoute() {
     setEnabled.mutate(
       { name: server.name, enabled: next },
       {
-        onSuccess: () => runReload(`已${next ? "启用" : "禁用"} ${server.name}`),
+        onSuccess: () => runReload(`已${next ? "启用" : "停用"} ${server.name}`),
         onError: (err) => setNotice({ tone: "err", text: errText(err) }),
         onSettled: () => setTogglingName(null),
       },
@@ -101,7 +101,11 @@ export function McpRoute() {
         setTestResults((prev) => ({ ...prev, [server.name]: res }));
         if (!res.ok) setNotice({ tone: "err", text: `${server.name}：${res.error ?? "连接失败"}` });
       },
-      onError: (err) => setNotice({ tone: "err", text: errText(err) }),
+      onError: (err) => {
+        const error = errText(err);
+        setTestResults((prev) => ({ ...prev, [server.name]: { ok: false, error, tools: [] } }));
+        setNotice({ tone: "err", text: error });
+      },
       onSettled: () => setTestingName(null),
     });
   };
@@ -161,7 +165,7 @@ export function McpRoute() {
       }
     >
       <p className={s.desc}>
-        Model Context Protocol 服务由 Hermes 网关托管。在这里添加、启停、测试服务，或从官方目录一键安装；改动通过官方 reload 即时生效，无需手改配置或重启。
+        MCP（Model Context Protocol）服务可以给 Hermes 接入外部工具。在这里可以添加、启停和测试服务，或从官方目录一键安装。改动会立即生效，不用手动改配置或重启。
       </p>
 
       {notice && (
@@ -184,17 +188,17 @@ export function McpRoute() {
 
       {isError ? (
         <div className={s.errorState}>
-          <strong>无法读取 MCP 服务。</strong>
+          <strong>MCP 服务读取失败。</strong>
           <p>
             {serversQuery.error instanceof Error ? serversQuery.error.message : "未知错误"}
-            。常见原因是 dashboard 启动早于 gateway，重启 dashboard 即可。
+            。通常重启一下内核就能解决。
           </p>
         </div>
       ) : isLoading ? (
         <LoadingState variant="block" label="正在加载 MCP 服务…" />
       ) : servers.length === 0 ? (
         <div className={s.emptyState}>
-          还没有任何 MCP 服务。点右上角「添加服务」，或从下方目录一键安装。
+          还没有 MCP 服务。点右上角的“添加服务”，或从下方目录一键安装。
         </div>
       ) : (
         <div className={s.list}>
@@ -206,6 +210,7 @@ export function McpRoute() {
               testing={testingName === server.name}
               toggling={togglingName === server.name}
               onTest={() => handleTest(server)}
+              reloading={reloading}
               onToggle={() => handleToggle(server)}
               onDelete={() => setEditor({ kind: "delete", name: server.name })}
             />
@@ -219,14 +224,14 @@ export function McpRoute() {
         <span className={s.sectionTitle}>服务目录</span>
         {catalogQuery.data && <span className={s.sectionCount}>{catalog.length}</span>}
       </div>
-      <p className={s.sectionDesc}>浏览官方审核过的 MCP 服务，一键安装。</p>
+      <p className={s.sectionDesc}>官方审核过的 MCP 服务，可以一键安装。</p>
 
       {catalogQuery.isError ? (
-        <div className={s.emptyState}>目录暂不可用。</div>
+        <div className={s.emptyState}>目录暂时无法加载。</div>
       ) : catalogQuery.isLoading ? (
         <LoadingState variant="block" label="正在加载 MCP 目录…" />
       ) : catalog.length === 0 ? (
-        <div className={s.emptyState}>目录暂无可用条目。</div>
+        <div className={s.emptyState}>目录里暂时没有内容。</div>
       ) : (
         <div className={s.list}>
           {catalog.map((entry) => (
@@ -245,7 +250,7 @@ export function McpRoute() {
         <McpAddDialog
           existingNames={servers.map((srv) => srv.name)}
           onClose={() => setEditor(null)}
-          onSaved={() => runReload("已添加服务并重新载入")}
+          onSaved={() => runReload("服务已添加")}
         />
       )}
       {editor?.kind === "install" && (

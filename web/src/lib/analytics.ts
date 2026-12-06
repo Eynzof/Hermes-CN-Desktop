@@ -355,7 +355,7 @@ function buildKpis(totals: AnalyticsTotals, previous: AnalyticsTotals): Analytic
   return [
     {
       key: "tokens",
-      label: "总 Tokens",
+      label: "总 Token",
       value: finite(totals.total_tokens),
       previous: finite(previous.total_tokens),
       changePercent: changePercent(finite(totals.total_tokens), finite(previous.total_tokens)),
@@ -369,14 +369,14 @@ function buildKpis(totals: AnalyticsTotals, previous: AnalyticsTotals): Analytic
     },
     {
       key: "sessions",
-      label: "会话数",
+      label: "对话数",
       value: finite(totals.total_sessions),
       previous: finite(previous.total_sessions),
       changePercent: changePercent(finite(totals.total_sessions), finite(previous.total_sessions)),
     },
     {
       key: "avgTokens",
-      label: "平均 Token / 会话",
+      label: "每个对话平均 Token",
       value: currentAvgTokens,
       previous: previousAvgTokens,
       changePercent: changePercent(currentAvgTokens, previousAvgTokens),
@@ -408,7 +408,7 @@ export function buildAnalyticsViewModel(data: AnalyticsResponse, now = new Date(
 export function analyticsContractErrorMessage(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error ?? "");
   if (/invalid_type|Required|Zod|top_sessions|comparison|total_tokens/.test(raw)) {
-    return "Analytics 后端合约不匹配，请更新 hermes-agent-cn runtime 后重试。";
+    return "内核版本过旧，无法读取统计数据，请更新内核后重试。";
   }
-  return raw || "无法加载 Analytics 数据。";
+  return raw || "无法加载统计数据。";
 }

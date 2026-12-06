@@ -23,13 +23,13 @@ test.describe("首次模型引导 Modal", () => {
     const dialog = page.getByRole("dialog", { name: "开始使用 Hermes" });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole("button", { name: "配置模型" })).toBeVisible();
-    await expect(dialog.getByRole("button", { name: "先看看界面" })).toBeVisible();
-    await expect(dialog.getByText("已经有自己的 Hermes 内核？")).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "先随便看看" })).toBeVisible();
+    await expect(dialog.getByText("已经有自己的 Hermes？")).toBeVisible();
 
     const box = await dialog.boundingBox();
     expect(box?.width).toBeGreaterThanOrEqual(700);
 
-    await dialog.getByRole("button", { name: "先看看界面" }).click();
+    await dialog.getByRole("button", { name: "先随便看看" }).click();
     await expect(dialog).toHaveCount(0);
     await expect(page.getByRole("textbox", { name: "输入消息" })).toBeVisible();
 
@@ -49,7 +49,7 @@ test.describe("首次模型引导 Modal", () => {
 
     await page.goto("/");
     await expect(dialog).toBeVisible();
-    await dialog.getByRole("button", { name: "连接自己的内核" }).click();
+    await dialog.getByRole("button", { name: "连接已有的 Hermes" }).click();
     await expect(page).toHaveURL(/\/connection$/);
     await expect(dialog).toHaveCount(0);
   });

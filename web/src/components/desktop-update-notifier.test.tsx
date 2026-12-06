@@ -1,103 +1,105 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SoftwareUpdateState } from "@hermes/protocol";
+import { DesktopUpdateNotifier, APP_UPDATE_INITIAL_DELAY_MS, nextAppUpdateDelay } from "./desktop-update-notifier";
+import { acceptSoftwareUpdateState, INITIAL_UPDATE_STATE } from "@/lib/software-update";
+import { __resetUiStoreForTests } from "@/lib/ui-store";
+import { __resetAppVisibilityForTests, setNativeWindowHidden } from "@/lib/app-visibility";
 
-vi.mock("@/lib/desktop-update", () => ({
-  checkDesktopUpdate: vi.fn(),
-  DESKTOP_UPDATE_AUTO_CHECK_DATE_KEY: "k.auto",
-  DESKTOP_UPDATE_DISMISSED_VERSION_KEY: "k.dismissed",
-  desktopUpdateDateKey: () => "2026-01-01",
-  shouldRunAutoDesktopUpdateCheck: () => true,
-  shouldShowDesktopUpdateNotice: (result: { ok: boolean; updateAvailable: boolean; latestVersion?: string }, dismissed: string | null) =>
-    Boolean(result.ok && result.updateAvailable && result.latestVersion && result.latestVersion !== dismissed),
-}));
-
-vi.mock("@/lib/ui-store", () => ({
-  readUiValue: vi.fn(() => null),
-  writeUiValue: vi.fn(),
-}));
-
-vi.mock("@/lib/external-links", () => ({
-  openExternalUrl: vi.fn(async () => ({ ok: true })),
-}));
-
-vi.mock("@/lib/build-info", () => ({
-  versionLabel: (v: string | undefined) => (v ? `v${v}` : "v—"),
-}));
-
-vi.mock("@/lib/runtime", () => ({
-  runtime: {
-    platform: "tauri",
-    isPortable: () => false,
-  },
-}));
-
-vi.mock("@/lib/app-update", () => ({
-  installAppUpdate: vi.fn(async () => ({ ok: true })),
-  hasAppUpdateBridge: vi.fn(() => false),
-}));
-
-import { DesktopUpdateNotifier } from "./desktop-update-notifier";
-import * as desktopUpdate from "@/lib/desktop-update";
-import { openExternalUrl } from "@/lib/external-links";
-import { installAppUpdate, hasAppUpdateBridge } from "@/lib/app-update";
-
-const mockedCheck = vi.mocked(desktopUpdate.checkDesktopUpdate);
-
-function stubUpdateAvailable() {
-  mockedCheck.mockResolvedValue({
-    ok: true,
-    updateAvailable: true,
-    currentVersion: "0.7.0",
-    latestVersion: "0.8.0",
-    downloadUrl: "https://desktop.hermesagent.org.cn/#download",
-    manifestUrl: "https://desktop.hermesagent.org.cn/latest.json",
-    checkedAtMs: 1,
-  });
+let live: SoftwareUpdateState;
+const candidate: SoftwareUpdateState = {
+  ...INITIAL_UPDATE_STATE, phase: "available", checkedAt: 1000,
+  targets: [{ kind: "app", version: "0.9.1", currentVersion: "0.9.0", notes: "修复会话恢复问题", publishedAt: null, size: 1000 }],
+};
+function mount() {
+  return render(<MemoryRouter><DesktopUpdateNotifier /><Routes><Route path="/updates" element={<h1>软件更新页面</h1>} /></Routes></MemoryRouter>);
 }
-
 beforeEach(() => {
-  vi.clearAllMocks();
-  // Keep the jsdom window intact (react-remove-scroll etc. rely on real jsdom
-  // APIs like getComputedStyle); only add the bridge surface.
-  Object.defineProperty(window, "hermesDesktop", {
-    configurable: true,
-    value: { checkDesktopUpdate: vi.fn() },
-  });
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-09-09T12:00:00Z"));
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  __resetUiStoreForTests();
+  live = { ...INITIAL_UPDATE_STATE };
+  acceptSoftwareUpdateState(live);
+  window.hermesDesktop = {
+    softwareUpdateSnapshot: vi.fn(async () => live),
+    softwareUpdateAcknowledge: vi.fn(async () => live),
+    softwareUpdateCheck: vi.fn(async () => { live = candidate; return live; }),
+    softwareUpdateDownload: vi.fn(async () => live),
+    softwareUpdateApply: vi.fn(async () => live),
+  } as unknown as typeof window.hermesDesktop;
 });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); delete window.hermesDesktop; __resetAppVisibilityForTests(); });
 
-afterEach(() => {
-  cleanup();
-  delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop;
-});
-
-describe("DesktopUpdateNotifier — unified update CTA", () => {
-  it("offers 立即更新 when the unified update bridge is available", async () => {
-    vi.mocked(hasAppUpdateBridge).mockReturnValue(true);
-    stubUpdateAvailable();
-
-    render(<DesktopUpdateNotifier />);
-    await waitFor(() => expect(screen.getByText("立即更新")).toBeTruthy());
-    expect(screen.queryByText("去官网下载")).toBeNull();
+describe("desktop update notification", () => {
+  it("checks after startup, presents user language, and never automatically downloads", async () => {
+    mount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(APP_UPDATE_INITIAL_DELAY_MS); });
+    expect(window.hermesDesktop?.softwareUpdateCheck).toHaveBeenCalledOnce();
+    expect(screen.getByText("Hermes 有新版本")).toBeTruthy();
+    expect(screen.getByText("修复会话恢复问题")).toBeTruthy();
+    expect(screen.queryByText(/Cloudflare|SHA-256|灰度授权/)).toBeNull();
+    expect(window.hermesDesktop?.softwareUpdateDownload).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "查看更新" }));
+    expect(screen.getByRole("heading", { name: "软件更新页面" })).toBeTruthy();
   });
 
-  it("falls back to 去官网下载 when the bridge is unavailable", async () => {
-    vi.mocked(hasAppUpdateBridge).mockReturnValue(false);
-    stubUpdateAvailable();
-
-    render(<DesktopUpdateNotifier />);
-    await waitFor(() => expect(screen.getByText("去官网下载")).toBeTruthy());
-    expect(screen.queryByText("立即更新")).toBeNull();
+  it("closing the dialog postpones the same release rather than hiding its update state", async () => {
+    live = candidate;
+    mount();
+    await act(async () => { await Promise.resolve(); });
+    fireEvent.click(screen.getByRole("button", { name: "稍后提醒" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(live.targets).toHaveLength(1);
   });
 
-  it("立即更新 triggers the unified install, not the download page", async () => {
-    vi.mocked(hasAppUpdateBridge).mockReturnValue(true);
-    stubUpdateAvailable();
+  it("waits for running tasks and reminds after they finish without applying", async () => {
+    live = { ...candidate, phase: "waiting", activities: [{ id: "job", kind: "cron", sessionId: "", pid: 123, started: null }] };
+    mount();
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    live = { ...candidate, phase: "ready" };
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(screen.getByText("更新已准备好")).toBeTruthy();
+    expect(window.hermesDesktop?.softwareUpdateApply).not.toHaveBeenCalled();
+  });
 
-    render(<DesktopUpdateNotifier />);
-    const button = await screen.findByText("立即更新");
-    button.click();
-    await waitFor(() => expect(installAppUpdate).toHaveBeenCalledTimes(1));
-    expect(openExternalUrl).not.toHaveBeenCalled();
+  it("does not interrupt an existing dialog", async () => {
+    live = candidate;
+    const existing = document.createElement("div");
+    existing.setAttribute("role", "dialog"); existing.setAttribute("aria-modal", "true"); document.body.appendChild(existing);
+    mount();
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByText("Hermes 有新版本")).toBeNull();
+    existing.remove();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(screen.getByText("Hermes 有新版本")).toBeTruthy();
+  });
+
+  it("reads the update state once a minute when nothing is pending, and not at all while hidden", async () => {
+    mount();
+    await act(async () => { await Promise.resolve(); });
+    const snapshot = window.hermesDesktop!.softwareUpdateSnapshot as ReturnType<typeof vi.fn>;
+    const startup = snapshot.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(snapshot.mock.calls.length - startup).toBe(1);
+
+    setNativeWindowHidden(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000); });
+    expect(snapshot.mock.calls.length - startup).toBe(1);
+
+    // Coming back reads the state right away.
+    act(() => setNativeWindowHidden(false));
+    await act(async () => { await Promise.resolve(); });
+    expect(snapshot.mock.calls.length - startup).toBe(2);
+  });
+
+  it("keeps the existing polling jitter bounded", () => {
+    expect(nextAppUpdateDelay(() => 0)).toBe(11.5 * 60 * 60 * 1000);
+    expect(nextAppUpdateDelay(() => 1)).toBe(12.5 * 60 * 60 * 1000);
   });
 });

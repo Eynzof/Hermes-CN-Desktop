@@ -57,10 +57,10 @@ function ContextRing({ percent }: { percent: number }) {
 export function contextRiskText(risk: ContextRisk, active: boolean): string {
   if (risk === "danger") {
     return active
-      ? "上下文已超出模型窗口，当前响应可能卡住，或使用上下文更大的模型。"
-      : "上下文已超出模型窗口，等待 Hermes 自动压缩或返回错误，或使用上下文更大的模型。";
+      ? "上下文已经超出模型的上限，这次回复可能会卡住。可以换一个上下文更大的模型。"
+      : "上下文已经超出模型的上限，Hermes 会尝试自动压缩，也可能报错。可以换一个上下文更大的模型。";
   }
-  if (risk === "warning") return "上下文接近 Hermes 自动压缩阈值，触发后会显示已压缩次数。";
+  if (risk === "warning") return "上下文快满了，Hermes 很快会自动压缩。";
   return "";
 }
 
@@ -90,7 +90,7 @@ export function ContextIndicator({
   const contextTitle = usage.model
     ? `${usage.model} · 上下文窗口 ${label}`
     : `上下文窗口 ${label}`;
-  const title = active ? `Hermes 正在响应 · ${contextTitle}` : contextTitle;
+  const title = active ? `Hermes 正在回复 · ${contextTitle}` : contextTitle;
   const riskText = contextRiskText(risk, active);
 
   useEffect(() => {
@@ -134,7 +134,7 @@ export function ContextIndicator({
             <span>{percentLabel}</span>
           </span>
           {usage.estimated ? (
-            <span className={s.contextPopoverMeta}>按当前已渲染消息估算，不使用累计账单 tokens</span>
+            <span className={s.contextPopoverMeta}>根据当前对话内容估算，不等于累计消耗的 Token</span>
           ) : null}
           {typeof usage.compressions === "number" && usage.compressions > 0 ? (
             <span className={s.contextPopoverMeta}>已压缩 {usage.compressions} 次</span>

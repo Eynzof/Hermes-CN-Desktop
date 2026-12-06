@@ -357,7 +357,12 @@
   cursor: pointer;
   font-family: var(--h-font-mono);
   font-size: 11px;
-  padding: 4px 12px;
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: var(--h-button-height-sm);
+  padding: 0 12px;
+  line-height: 1;
   border-radius: 0;
   background: var(--h-bg-pane);
   color: var(--h-text-2);
@@ -370,9 +375,6 @@
 }
 
 .providerActions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
   margin-top: 20px;
 }
 
@@ -851,7 +853,8 @@
 .radioBtn[data-active="true"] {
   background: var(--h-bg-pane);
   color: var(--h-text);
-  font-weight: 500;
+  /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
+  -webkit-text-stroke: var(--h-active-text-stroke);
   box-shadow: none;
 }
 
@@ -1150,12 +1153,12 @@
 
 .contactLayout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
   align-items: start;
 }
 
-/* 微信 + 飞书两张群二维码并排（飞书在微信右侧）；窄屏可换行。 */
+/* 社群二维码按官网下发顺序排列（推荐入口在前），放不下时换行。 */
 .contactQrGroup {
   display: flex;
   gap: 16px;
@@ -1165,7 +1168,9 @@
 
 .wechatQrPanel {
   display: grid;
+  align-content: start;
   justify-items: center;
+  width: 172px;
   gap: 12px;
   padding: 12px;
   border: 1px solid var(--h-line-soft);
@@ -2369,14 +2374,18 @@
    是目录默认不标注，避免 30+ 张卡片全是角标。 */
 .presetCardProtoTag {
   flex: 0 0 auto;
-  padding: 4px 4px;
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: var(--h-badge-height-sm);
+  padding: 0 4px;
   border: 1px solid var(--h-line);
   border-radius: 0;
   background: var(--h-bg-soft);
   color: var(--h-text-3);
   font-size: 9px;
   font-weight: 650;
-  line-height: 1.4;
+  line-height: 1;
   white-space: nowrap;
 }
 
@@ -3050,7 +3059,8 @@ button.providerWebsiteButton:hover {
   color: var(--h-text);
   border-color: var(--h-accent-border);
   background: var(--h-color-bg-secondary-surface);
-  font-weight: 500;
+  /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
+  -webkit-text-stroke: var(--h-active-text-stroke);
 }
 
 .configTabCount {
@@ -3108,7 +3118,8 @@ button.providerWebsiteButton:hover {
 .segmentBtn[data-active="true"] {
   background: var(--h-bg-pane);
   color: var(--h-text);
-  font-weight: 500;
+  /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
+  -webkit-text-stroke: var(--h-active-text-stroke);
   box-shadow: none;
 }
 
@@ -3661,4 +3672,22 @@ button.providerWebsiteButton:hover {
 
 .assistantProfileStorageHint {
   color: var(--h-text-3);
+}
+
+.imageGenForm {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 720px;
+}
+
+.imageGenModelRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.imageGenModelRow > :first-child {
+  flex: 1;
+  min-width: 0;
 }

@@ -130,7 +130,7 @@ export function ProfileActionsMenu({
                   data-tone="danger"
                   onClick={onDelete}
                   disabled={isActive}
-                  title={isActive ? "切到别的档案后才能删" : undefined}
+                  title={isActive ? "正在使用的档案不能删除，请先切换到其他档案" : undefined}
                 >
                   <Trash2 size={12} /> 删除
                 </button>

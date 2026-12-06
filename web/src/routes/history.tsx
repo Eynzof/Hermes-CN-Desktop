@@ -28,6 +28,7 @@ import { useGateway } from "@/hooks/use-gateway";
 import { useSessionBranch } from "@/hooks/use-session-branch";
 import { isSessionRunning } from "@/lib/session-activity";
 import { sessionDisplayTitle } from "@/lib/session-title";
+import { lastActivitySec } from "@/lib/sidebar-session-lists";
 import {
   dayKey,
   dayLabel,
@@ -88,10 +89,6 @@ function shortId(id: string): string {
   return id.slice(-6);
 }
 
-function lastActivitySec(session: SessionSummary): number {
-  return session.ended_at ?? session.started_at;
-}
-
 interface SessionStatus {
   kind: "running" | "done" | "failed";
   label: string;
@@ -103,7 +100,7 @@ function classifySession(
 ): SessionStatus {
   if (liveRunning) return { kind: "running", label: "运行中" };
   if (session.end_reason === "error" || session.end_reason === "interrupted") {
-    return { kind: "failed", label: session.end_reason === "interrupted" ? "已中止" : "失败" };
+    return { kind: "failed", label: session.end_reason === "interrupted" ? "已停止" : "失败" };
   }
   return { kind: "done", label: "已完成" };
 }
@@ -495,7 +492,7 @@ export function HistoryRoute() {
     if (!session) return;
     const title = renameValue.trim();
     if (!title) {
-      setRenameError("请输入会话名称");
+      setRenameError("请输入对话名称");
       return;
     }
     setRenameSaving(true);
@@ -525,7 +522,7 @@ export function HistoryRoute() {
       try {
         await exportSessionJson(session.id, activeProfile);
       } catch (error) {
-        setExportError(error instanceof Error ? error.message : "导出会话失败");
+        setExportError(error instanceof Error ? error.message : "导出对话失败");
       }
     },
     [activeProfile],
@@ -569,7 +566,7 @@ export function HistoryRoute() {
     }
     if (result.failureCount > 0) {
       const sample = result.failed[0]?.error ? `：${result.failed[0].error}` : "";
-      setDeleteFeedback(`已删除 ${result.successCount} 个会话，${result.failureCount} 个删除失败${sample}`);
+      setDeleteFeedback(`已删除 ${result.successCount} 个对话，${result.failureCount} 个删除失败${sample}`);
     } else {
       setDeleteFeedback(null);
       setBulkDeleteMode(false);
@@ -600,11 +597,11 @@ export function HistoryRoute() {
     <main className={s.page}>
       <TopBar
         title="对话历史"
-        sub={isLoading ? "加载中…" : `${filtered.length} / ${scopedSessions.length} 个会话`}
+        sub={isLoading ? "加载中…" : `${filtered.length} / ${scopedSessions.length} 个对话`}
         right={
           <>
             <span className={s.headerStat}>
-              今日 <span className={s.headerStatValue}>{formatTokens(todayTokens)} tokens</span>
+              今天 <span className={s.headerStatValue}>{formatTokens(todayTokens)} Token</span>
             </span>
             <TopBarActionButton
               onClick={startBulkDeleteMode}
@@ -696,7 +693,7 @@ export function HistoryRoute() {
           <Search size={12} />
           <input
             type="search"
-            placeholder="搜索标题与会话 ID…"
+            placeholder="搜索标题或会话 ID…"
             value={searchQuery}
             onChange={(event) => setSearchQuery(event.target.value)}
           />
@@ -714,7 +711,7 @@ export function HistoryRoute() {
             data-active={archiveScope === "active" ? "true" : undefined}
             onClick={() => setArchiveScope("active")}
           >
-            活跃中
+            未归档
             <span className={s.segCount}>{activeCount}</span>
           </button>
           <button
@@ -737,11 +734,11 @@ export function HistoryRoute() {
         <div className={s.bulkBar} data-active={selectedSessionIds.size > 0 ? "true" : undefined}>
           {deleteFeedback ? <span className={s.bulkFeedback}>{deleteFeedback}</span> : null}
           <span>
-            已选择 {selectedSessionIds.size} 个会话
+            已选 {selectedSessionIds.size} 个对话
             {filtered.length > 0 ? ` · 当前筛选 ${filtered.length} 个` : ""}
           </span>
           <button type="button" onClick={selectVisibleSessions} disabled={visibleSessionIds.length === 0 || allVisibleSelected || deleteSessions.isPending}>
-            选择当前筛选结果
+            全选筛选结果
           </button>
           <button type="button" onClick={clearSelectedSessions} disabled={selectedSessionIds.size === 0 || deleteSessions.isPending}>
             清空选择
@@ -763,16 +760,16 @@ export function HistoryRoute() {
 
       <div className={s.scroll}>
         {isError ? (
-          <div className={s.errorState}>无法加载会话列表，请检查 Dashboard 服务。</div>
+          <div className={s.errorState}>对话列表加载失败，请检查内核是否在运行。</div>
         ) : isLoading ? (
-          <LoadingState variant="page" label="正在加载会话…" />
+          <LoadingState variant="page" label="正在加载对话…" />
         ) : dayGroups.length === 0 ? (
           <div className={s.emptyState}>
             {scopedSessions.length === 0
               ? archiveScope === "archived"
-                ? "暂无已归档会话"
-                : "暂无会话"
-              : "没有匹配当前筛选的会话"}
+                ? "没有已归档的对话"
+                : "还没有对话"
+              : "没有符合筛选条件的对话"}
           </div>
         ) : (
           dayGroups.map((group, groupIdx) => {
@@ -785,7 +782,7 @@ export function HistoryRoute() {
               <section key={group.label + group.sortKey} className={s.dayGroup}>
                 <div className={s.dayHead}>
                   <span className={s.dayLabel}>{group.label}</span>
-                  <span className={s.dayCount}>{group.sessions.length} 个会话</span>
+                  <span className={s.dayCount}>{group.sessions.length} 个对话</span>
                   <span className={s.dayTotals}>
                     {formatTokens(dayTokens)} tokens
                   </span>
@@ -838,7 +835,7 @@ export function HistoryRoute() {
                             type="checkbox"
                             checked={selected}
                             disabled={deleteSessions.isPending}
-                            aria-label={`选择会话 ${sessionDisplayTitle(session)}`}
+                            aria-label={`选择对话 ${sessionDisplayTitle(session)}`}
                             onChange={(event) => toggleSelectedSession(session.id, event.currentTarget.checked)}
                             onClick={(event) => event.stopPropagation()}
                           />
@@ -870,8 +867,8 @@ export function HistoryRoute() {
                           <button
                             type="button"
                             className={s.cellMore}
-                            aria-label="会话操作"
-                            title={live ? "运行中任务暂不可操作" : "会话操作"}
+                            aria-label="对话操作"
+                            title={live ? "对话进行中，暂时无法操作" : "对话操作"}
                             disabled={menuDisabled}
                             onClick={(event) => event.stopPropagation()}
                           >
@@ -902,10 +899,10 @@ export function HistoryRoute() {
 
       <div className={s.foot}>
         <span>
-          共 {filtered.length} 个会话 · {formatTokens(totalTokens)} tokens
+          共 {filtered.length} 个对话 · {formatTokens(totalTokens)} Token
         </span>
         {data && data.total > sessions.length ? (
-          <span className={s.footNote}>展示前 {sessions.length} 条 / 共 {data.total} 条</span>
+          <span className={s.footNote}>显示前 {sessions.length} 条，共 {data.total} 条</span>
         ) : null}
       </div>
 

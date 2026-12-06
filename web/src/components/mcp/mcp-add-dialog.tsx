@@ -20,6 +20,7 @@ export function McpAddDialog({
   const add = useAddMcpServer();
   const [name, setName] = useState("");
   const [transport, setTransport] = useState<Transport>("http");
+  const [auth, setAuth] = useState("");
   const [url, setUrl] = useState("");
   const [command, setCommand] = useState("");
   const [args, setArgs] = useState("");
@@ -34,7 +35,7 @@ export function McpAddDialog({
       return;
     }
     if (existingNames.includes(trimmed)) {
-      setError("已存在同名服务");
+      setError("已经有同名的服务了");
       return;
     }
     if (transport === "http" && !url.trim()) {
@@ -49,10 +50,13 @@ export function McpAddDialog({
     const body: McpServerCreate = { name: trimmed };
     if (transport === "http") {
       body.url = url.trim();
+      if (auth) body.auth = auth;
     } else {
       body.command = command.trim();
-      const argList = parseArgs(args);
-      if (argList.length) body.args = argList;
+      try {
+        const argList = parseArgs(args);
+        if (argList.length) body.args = argList;
+      } catch (error) { setError(errText(error)); return; }
     }
     const envMap = parseEnv(env);
     if (Object.keys(envMap).length) body.env = envMap;
@@ -89,7 +93,7 @@ export function McpAddDialog({
         </>
       }
     >
-      <Field label="名称" required hint="字母 / 数字 / - / _，用于在工具名中标识该服务。">
+      <Field label="名称" required hint="可用字母、数字、- 和 _，会出现在这个服务的工具名里。">
         <Input
           value={name}
           onChange={(e) => setName(e.target.value)}
@@ -102,6 +106,7 @@ export function McpAddDialog({
 
       <Field label="传输方式">
         <Select
+          aria-label="传输方式"
           value={transport}
           onChange={(e) => setTransport(e.target.value as Transport)}
           disabled={add.isPending}
@@ -112,6 +117,13 @@ export function McpAddDialog({
       </Field>
 
       {transport === "http" ? (
+        <>
+        <Field label="认证方式">
+          <Select aria-label="认证方式" value={auth} onChange={(event) => setAuth(event.target.value)} disabled={add.isPending}>
+            <option value="">无认证</option>
+            <option value="oauth">OAuth 浏览器授权</option>
+          </Select>
+        </Field>
         <Field label="URL" required>
           <Input
             value={url}
@@ -121,6 +133,7 @@ export function McpAddDialog({
             disabled={add.isPending}
           />
         </Field>
+        </>
       ) : (
         <>
           <Field label="命令" required>
@@ -132,7 +145,7 @@ export function McpAddDialog({
               disabled={add.isPending}
             />
           </Field>
-          <Field label="参数（可选）" hint="按空格或逗号分隔。">
+          <Field label="参数（可选）" hint="用空格或逗号分隔；带空格的路径请加引号。">
             <Input
               value={args}
               onChange={(e) => setArgs(e.target.value)}
@@ -144,7 +157,7 @@ export function McpAddDialog({
         </>
       )}
 
-      <Field label="环境变量（可选）" hint="每行一个 KEY=VALUE，写入服务配置（如 API key）。">
+      <Field label="环境变量（可选）" hint="每行一个 KEY=VALUE，比如 API Key。">
         <Textarea
           className={s.envArea}
           value={env}

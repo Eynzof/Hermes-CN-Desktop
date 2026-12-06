@@ -74,16 +74,16 @@ const marketplaces: Marketplace[] = [
     name: "虾评",
     url: "https://xiaping.coze.com/",
     host: "xiaping.coze.com",
-    tagline: "精品 Skill 分享评测平台，470+ 个 Skill 按场景分类。",
-    why: "有排行榜、合集和真实评测，能看到别人在用什么、哪些好用，找 Skill 不用一个个翻。覆盖开发辅助、效率工具、办公、自媒体、设计等 17+ 类。",
+    tagline: "技能分享与评测平台，470 多个技能按场景分类。",
+    why: "有排行榜、合集和真实评测，能看到别人在用什么、哪些好用，不用一个个翻。覆盖开发辅助、效率工具、办公、自媒体、设计等 17 个以上的类别。",
     cta: "去虾评逛逛",
   },
   {
     name: "SkillHub",
     url: "https://skillhub.cn/skills",
     host: "skillhub.cn",
-    tagline: "腾讯维护的 AI Skill 社区，面向中国用户，精选 Top 50。",
-    why: "由腾讯团队运营，每个 Skill 都经过安全审核和多维度评估再上架。数量不堆，挑的都是靠谱货，适合不想自己一个个鉴别的人。",
+    tagline: "腾讯运营的 AI 技能社区，面向国内用户，精选前 50 个。",
+    why: "由腾讯团队运营，每个技能都经过安全审核和多方面评估才上架。数量不多，但都靠谱，适合不想自己一个个甄别的人。",
     cta: "去 SkillHub 看精选",
   },
   {
@@ -91,7 +91,7 @@ const marketplaces: Marketplace[] = [
     url: "https://www.skills.sh/",
     host: "skills.sh",
     tagline: "开放 Agent Skills 生态目录，有排行榜、趋势榜和安装量。",
-    why: "如果你想知道大家最近在装什么，先看这里很省事。它把 GitHub 上的 Skill 做成榜单和主题目录，支持 Claude Code、Codex、Cursor 等工具，适合用来找灵感、看热度、追踪新技能。",
+    why: "如果你想知道大家最近在装什么，先看这里很省事。它把 GitHub 上的技能整理成榜单和主题目录，支持 Claude Code、Codex、Cursor 等工具，适合用来找灵感、看热度、追踪新技能。",
     cta: "去 Skills.sh 看榜单",
   },
   {
@@ -99,8 +99,8 @@ const marketplaces: Marketplace[] = [
     url: "https://skillsmp.com/zh",
     host: "skillsmp.com",
     tagline: "中文 Agent Skills 市场，支持搜索、职业筛选和分类浏览。",
-    why: "当你已经知道自己要解决什么问题时，它更像一本可搜索的技能黄页。可以按职业、用途、作者和热度筛选，也能查看质量指标，适合从海量开源 Skill 里快速缩小范围。",
-    cta: "去 SkillsMP 搜 Skill",
+    why: "当你已经知道自己要解决什么问题时，它更像一本可搜索的技能黄页。可以按职业、用途、作者和热度筛选，也能查看质量指标，适合从海量开源技能里快速缩小范围。",
+    cta: "去 SkillsMP 搜索",
   },
 ];
 
@@ -242,36 +242,36 @@ export function SkillsRoute() {
   const openUserSkillsDirectory = async () => {
     setUserActionMessage("");
     if (!userSkillsPath) {
-      setUserActionMessage("尚未读取到当前档案目录，请刷新后重试。");
+      setUserActionMessage("还没读到当前档案的目录，请刷新后重试。");
       return;
     }
     if (!window.hermesDesktop?.openWorkspacePath) {
-      setUserActionMessage("当前环境不支持打开本机目录。");
+      setUserActionMessage("网页版无法打开本机目录，请在桌面端操作。");
       return;
     }
     try {
       const result = await window.hermesDesktop.openWorkspacePath({ path: userSkillsPath });
       if (!result.ok) {
-        setUserActionMessage(result.body || result.statusText || "打开 Skills 目录失败。");
+        setUserActionMessage(result.body || result.statusText || "没能打开技能目录。");
       }
     } catch (error) {
-      setUserActionMessage(error instanceof Error ? error.message : "打开 Skills 目录失败。");
+      setUserActionMessage(error instanceof Error ? error.message : "没能打开技能目录。");
     }
   };
 
   const submitSkillCopy = async () => {
     const name = copyName.trim();
     if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(name)) {
-      setCopyValidationError("名称需为 1–64 位小写字母、数字、点、下划线或连字符，并以字母或数字开头。");
+      setCopyValidationError("名称只能用小写字母、数字、点、下划线或连字符，长度 1–64 位，并以字母或数字开头。");
       return;
     }
     if ((skills ?? []).some((skill) => skill.name === name)) {
-      setCopyValidationError("这个 Skill 名称已存在，请换一个名称。");
+      setCopyValidationError("已经有同名的技能了，请换一个名称。");
       return;
     }
     const source = builtin.find((skill) => skill.name === copySourceName);
     if (!source) {
-      setCopyValidationError("请选择一个可复制的内置 Skill。");
+      setCopyValidationError("请选择要复制的内置技能。");
       return;
     }
     setCopyValidationError("");
@@ -287,7 +287,7 @@ export function SkillsRoute() {
       setSearch("");
       setTab("user");
       setCopyDialogOpen(false);
-      setUserActionMessage(`已创建 ${name}，现在可以在文件系统中继续编辑。`);
+      setUserActionMessage(`已创建 ${name}，可以打开目录继续编辑。`);
     } catch {
       // Mutation state renders the backend's validated error below.
     }
@@ -353,12 +353,12 @@ export function SkillsRoute() {
     <span className={s.tabHint}>
       <Info size={12} />
       {tab === "builtin"
-        ? "内置 Skill 由 Hermes 团队维护，仅可启用 / 禁用"
+        ? "内置技能由 Hermes 团队维护，只能启用或停用"
         : tab === "market"
-          ? "精选 Skill 市场与目录，点击卡片会在外部浏览器打开"
+          ? "精选的技能市场和目录，点击卡片会在浏览器中打开"
           : tab === "stats"
-            ? "按当前管理档案统计已完成的 Skill 加载调用"
-            : "自建 Skill 保存在"}
+            ? "统计当前档案里各技能的使用次数"
+            : "自建技能保存在"}
       {tab === "user" && <code>~/.hermes/skills/</code>}
     </span>
   );
@@ -368,30 +368,42 @@ export function SkillsRoute() {
       <TopBar
         title="技能"
         sub={skills
-          ? `${builtin.length} 个内置 · ${user.length} 个自建 · ${enabledCount} 已启用`
+          ? `${builtin.length} 个内置 · ${user.length} 个自建 · ${enabledCount} 个已启用`
           : isLoading
             ? "加载中…"
             : "—"}
         right={
-          <TopBarActionButton
-            type="button"
-            onClick={() => void refetch()}
-            disabled={isFetching}
-            loading={isFetching}
-            leadingIcon={<RefreshCw size={12} />}
-          >
-            同步内置
-          </TopBarActionButton>
+          <>
+            {tab === "user" && user.length > 0 && (
+              <TopBarActionButton
+                type="button"
+                onClick={openCopyDialog}
+                disabled={builtin.length === 0}
+                leadingIcon={<Plus size={12} />}
+              >
+                复制内置技能
+              </TopBarActionButton>
+            )}
+            <TopBarActionButton
+              type="button"
+              onClick={() => void refetch()}
+              disabled={isFetching}
+              loading={isFetching}
+              leadingIcon={<RefreshCw size={12} />}
+            >
+              同步内置技能
+            </TopBarActionButton>
+          </>
         }
       />
 
       <PageTabs
         aria-label="技能页面"
         items={[
-          { value: "builtin", label: "内置 Skills", icon: <Package />, count: builtin.length },
-          { value: "market", label: "Skill 市场", icon: <Store /> },
+          { value: "builtin", label: "内置技能", icon: <Package />, count: builtin.length },
+          { value: "market", label: "技能市场", icon: <Store /> },
           { value: "stats", label: "统计", icon: <BarChart3 /> },
-          { value: "user", label: "我的 Skills", icon: <User />, count: user.length },
+          { value: "user", label: "我的技能", icon: <User />, count: user.length },
         ] satisfies readonly PageTabItem<Tab>[]}
         value={tab}
         onValueChange={(nextTab) => {
@@ -420,7 +432,7 @@ export function SkillsRoute() {
         <LoadingState variant="page" label="正在加载技能…" />
       ) : isError ? (
         <div className={s.statePane}>
-          技能加载失败：{error instanceof Error ? error.message : "unknown error"}
+          技能加载失败：{error instanceof Error ? error.message : "未知错误"}
         </div>
       ) : tab === "user" && user.length === 0 ? (
         <UserEmptyState
@@ -438,7 +450,7 @@ export function SkillsRoute() {
                 <span style={{ opacity: 0.6 }}>⌕</span>
                 <input
                   placeholder={
-                    tab === "builtin" ? "搜索 Skill 名 / 描述…" : "搜索我的 Skill…"
+                    tab === "builtin" ? "搜索技能名称或描述…" : "搜索我的技能…"
                   }
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
@@ -464,7 +476,7 @@ export function SkillsRoute() {
                   data-active={filter === "disabled"}
                   onClick={() => setFilter("disabled")}
                 >
-                  已禁用 {currentList.filter((sk) => !sk.enabled).length}
+                  已停用 {currentList.filter((sk) => !sk.enabled).length}
                 </button>
               </div>
             </div>
@@ -498,7 +510,7 @@ export function SkillsRoute() {
 
               {tab === "builtin" && filtered.length > 0 && (
                 <div className={s.listFooterHint}>
-                  共 {filtered.length} 个内置 Skill。未翻译的会显示英文原名。
+                  共 {filtered.length} 个内置技能，还没翻译的显示英文原名。
                 </div>
               )}
             </div>
@@ -517,7 +529,7 @@ export function SkillsRoute() {
             />
           ) : (
             <section className={s.detail}>
-              <div className={s.detailEmpty}>从左侧选择一个技能查看详情</div>
+              <div className={s.detailEmpty}>在左侧选一个技能，查看详情</div>
             </section>
           )}
         </div>
@@ -537,14 +549,14 @@ export function SkillsRoute() {
           <Dialog.Overlay />
           <Dialog.Content className={s.copyDialog} aria-describedby="copy-skill-description">
             <div className={s.copyDialogHeader}>
-              <Dialog.Title className={s.copyDialogTitle}>基于内置 Skill 复制</Dialog.Title>
+              <Dialog.Title className={s.copyDialogTitle}>复制内置技能</Dialog.Title>
               <Dialog.Description id="copy-skill-description" className={s.copyDialogDescription}>
-                选择模板并为你的副本指定唯一 ID。副本写入当前管理档案，可以安全修改。
+                选一个内置技能作为模板，并给副本起一个不重复的 ID。副本保存在当前档案，可以随意修改。
               </Dialog.Description>
             </div>
             <div className={s.copyDialogBody}>
               <label className={s.copyField} htmlFor="copy-skill-source">
-                <span>内置 Skill</span>
+                <span>内置技能</span>
                 <UiSelect
                   id="copy-skill-source"
                   value={copySourceName}
@@ -576,7 +588,7 @@ export function SkillsRoute() {
                 <div className={s.copyDialogError} role="alert">
                   {copyValidationError || (copyBuiltinSkill.error instanceof Error
                     ? copyBuiltinSkill.error.message
-                    : "复制 Skill 失败。")}
+                    : "复制技能失败。")}
                 </div>
               )}
             </div>
@@ -643,7 +655,7 @@ function SkillRow({ skill, active, onSelect, onToggle, showBuiltinTag }: SkillRo
               e.stopPropagation();
               onToggle();
             }}
-            aria-label={skill.enabled ? "禁用" : "启用"}
+            aria-label={skill.enabled ? "停用" : "启用"}
           />
         </span>
       </div>
@@ -682,7 +694,7 @@ function SkillDetail({
   const resolvedSourcePath =
     skill.source_path || (markdown?.path ? skillDirectory(markdown.path) : "");
   const sourcePath =
-    resolvedSourcePath || (markdownQuery.isError ? "后端未返回来源目录" : "正在读取来源目录…");
+    resolvedSourcePath || (markdownQuery.isError ? "内核没有返回来源目录" : "正在读取来源目录…");
 
   return (
     <section className={s.detail}>
@@ -697,11 +709,11 @@ function SkillDetail({
           <div className={s.detailPills}>
             <Pill tone={skill.enabled ? "ok" : "neutral"}>
               <Dot tone={skill.enabled ? "ok" : "neutral"} />
-              {skill.enabled ? "已启用" : "已禁用"}
+              {skill.enabled ? "已启用" : "已停用"}
             </Pill>
-            <Pill>类目 · {cnCategory}</Pill>
+            <Pill>分类 · {cnCategory}</Pill>
             {!isTranslated && tab === "builtin" && (
-              <Pill tone="warn">未翻译 · 显示英文原文</Pill>
+              <Pill tone="warn">暂无翻译 · 显示英文原文</Pill>
             )}
           </div>
           <div className={s.detailHeadActions}>
@@ -717,9 +729,9 @@ function SkillDetail({
               type="button"
               className={s.btn}
               onClick={onToggle}
-              title={skill.enabled ? "禁用" : "启用"}
+              title={skill.enabled ? "停用" : "启用"}
             >
-              {skill.enabled ? "禁用" : "启用"}
+              {skill.enabled ? "停用" : "启用"}
             </button>
           </div>
         </div>
@@ -740,9 +752,9 @@ function SkillDetail({
           <div className={s.readonlyNotice}>
             <Lock size={16} className={s.readonlyLock} />
             <div>
-              <strong>这是 Hermes 内置 Skill。</strong>
-              只能启用 / 禁用，不能修改。下次执行 <code>同步内置</code> 时会被覆盖。
-              如需自定义，请在「我的 Skills」里基于此 Skill 复制一份。
+              <strong>这是 Hermes 内置技能。</strong>
+              只能启用或停用，不能修改，下次“同步内置技能”时会被覆盖。
+              想自定义的话，请复制一份到“我的技能”再改。
             </div>
           </div>
         )}
@@ -753,7 +765,7 @@ function SkillDetail({
             <span className={s.metaV}>{skill.name}</span>
           </span>
           <span className={s.metaItem}>
-            <span className={s.metaK}>类目</span>
+            <span className={s.metaK}>分类</span>
             <span className={s.metaV}>{skill.category ?? "other"}</span>
           </span>
           <span className={s.metaItem}>
@@ -800,7 +812,7 @@ function SkillDetail({
             {isTranslated ? (
               <div className={s.descriptionCardFooter}>
                 <Languages size={12} />
-                中文版基于 SKILL.md description 字段翻译。完整 SKILL.md 内容请到来源目录查看。
+                中文说明译自 SKILL.md 的 description 字段，完整内容请到来源目录查看。
               </div>
             ) : null}
           </div>
@@ -823,14 +835,14 @@ function SkillDetail({
               <LoadingState variant="block" label="正在读取 SKILL.md…" />
             ) : markdownQuery.isError ? (
               <div className={s.markdownState} data-tone="error">
-                读取失败：{markdownQuery.error instanceof Error ? markdownQuery.error.message : "unknown error"}
+                读取失败：{markdownQuery.error instanceof Error ? markdownQuery.error.message : "未知错误"}
               </div>
             ) : markdown?.content ? (
               <div className={s.skillMarkdown}>
                 <MarkdownText text={markdownWithoutFrontmatter(markdown.content)} />
               </div>
             ) : (
-              <div className={s.markdownState}>没有可展示的 SKILL.md 内容。</div>
+              <div className={s.markdownState}>SKILL.md 是空的。</div>
             )}
           </div>
         </section>
@@ -867,8 +879,8 @@ function SkillDetail({
               </div>
             )}
             <p className={s.sourceHint}>
-              这里展示的是后端实际扫描到的 Skill 副本。内置 Skill 会从自带 runtime 包同步到当前 Hermes home；
-              自建或外部目录 Skill 则显示它们自己的安装位置。
+              这里显示的是内核实际加载的技能文件。内置技能会从自带的内核同步到当前 Hermes 主目录，
+              自建技能和外部目录中的技能则显示各自的位置。
             </p>
           </div>
         </section>
@@ -897,13 +909,13 @@ function UserEmptyState({
       <div className={s.emptyStateIcon}>
         <User size={28} />
       </div>
-      <h2 className={s.emptyStateTitle}>还没有自建 Skill</h2>
+      <h2 className={s.emptyStateTitle}>还没有自建技能</h2>
       <p className={s.emptyStateBody}>
-        在 Hermes Agent 中沉淀你自己的工作流：写一份 <code>SKILL.md</code>，
+        把你常用的工作流写成技能：写一份 <code>SKILL.md</code>，
         放到 <code>~/.hermes/skills/&lt;分类&gt;/&lt;名称&gt;/</code> 目录下，
         刷新就会出现在这里。
         <br />
-        复制模板后，可通过文件系统继续编辑。
+        也可以先复制一个内置技能，再在文件里修改。
       </p>
       <div className={s.emptyStateActions}>
         <button type="button" className={s.btn} onClick={onOpen} disabled={!canOpen}>
@@ -912,7 +924,7 @@ function UserEmptyState({
         </button>
         <button type="button" className={s.btnPrimary} onClick={onCopy} disabled={!canCopy}>
           <Plus size={12} />
-          基于内置 Skill 复制
+          复制内置技能
         </button>
       </div>
       {message && <div className={s.emptyStateMessage} role="status">{message}</div>}
@@ -925,14 +937,14 @@ function SkillMarket() {
     <section className={s.marketPage}>
       <div className={s.marketHero}>
         <span className={s.marketEyebrow}>Skill Market</span>
-        <h1>好用的 Skill 去哪找？</h1>
+        <h1>去哪找好用的技能？</h1>
         <p>
-          下面几个网站适合用来找 Skill：有的像精选书单，帮你先筛一遍；有的像搜索引擎，
-          适合按场景慢慢淘。找到合适的 Skill 后，可以按对方页面说明安装到当前 Hermes 环境。
+          下面这几个网站都能找技能：有的像精选书单，帮你先筛一遍；有的像搜索引擎，
+          适合按场景慢慢淘。找到合适的，按页面上的说明安装到 Hermes 即可。
         </p>
       </div>
 
-      <div className={s.marketGrid} aria-label="高质量 Skill 市场与目录">
+      <div className={s.marketGrid} aria-label="技能市场与目录">
         {marketplaces.map((item) => (
           <a
             key={item.url}

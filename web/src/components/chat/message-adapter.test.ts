@@ -17,6 +17,7 @@ import {
   storedMessagesToChatMessages,
 } from "./message-adapter";
 import { stableTextHash } from "@/lib/ui-store";
+import { createEmptyChatRuntime, reduceGatewayEvent } from "@/stores/chat";
 
 function sessionMessage(overrides: Partial<SessionMessage>): SessionMessage {
   return {
@@ -107,6 +108,44 @@ describe("protocol schemas", () => {
   });
 });
 
+describe("tool card results", () => {
+  const args = { path: "out.txt", content: "hello" };
+  const start = { type: "tool.start", session_id: "s1", payload: { tool_id: "c1", name: "write_file", args, context: "out.txt" } } as const;
+
+  it.each([
+    [{ error: "path is required" }, "path is required"],
+    [{ success: false, note: "not a regular file" }, "not a regular file"],
+    [{ status: "error", message: "delivery stopped" }, "delivery stopped"],
+    [{ status: "failed" }, "工具执行失败"],
+    [{ error: null, success: true }, undefined],
+    [{ error: " ", message: "error example" }, undefined],
+    ["output about an error", undefined],
+  ] as const)("keeps live and restored outcomes consistent for %j", (result, expectedError) => {
+    const started = reduceGatewayEvent(createEmptyChatRuntime(1), start, 100);
+    const finished = reduceGatewayEvent(started, {
+      type: "tool.complete", session_id: "s1", payload: { tool_id: "c1", name: "write_file", result },
+    }, 200);
+    const content = typeof result === "string" ? result : JSON.stringify(result);
+    const tool = sessionMessage({ id: 2, role: "tool", tool_name: "write_file", tool_call_id: "c1", content });
+    const [history] = storedMessagesToChatMessages([
+      sessionMessage({ tool_calls: [toolCall("c1", "write_file", args)] }), tool,
+    ]);
+    const [live] = hermesUIMessagesToChatMessages(finished.messages);
+    for (const view of [live, history]) {
+      expect(view.tools?.[0]).toMatchObject({ status: expectedError ? "error" : "done", arguments: args });
+      expect(view.tools?.[0]?.error).toBe(expectedError);
+    }
+    expect(storedMessageToChatMessage(tool)?.tools?.[0]?.error).toBe(expectedError);
+  });
+
+  it("preserves context-only events from older gateways", () => {
+    const runtime = reduceGatewayEvent(createEmptyChatRuntime(1), {
+      ...start, payload: { tool_id: "c1", name: "write_file", context: "legacy path" },
+    }, 100);
+    expect(hermesUIMessagesToChatMessages(runtime.messages)[0].tools?.[0]?.arguments).toEqual({ context: "legacy path" });
+  });
+});
+
 describe("message adapter", () => {
   it("drops historical CLI spinner reasoning placeholders", () => {
     const messages = storedMessagesToChatMessages([
@@ -138,9 +177,10 @@ describe("message adapter", () => {
       text: "任务完成。",
       reasoning: "我在检查上下文和约束。",
     });
+    // 推理发生在正文之前，按真实顺序展示。
     expect(messages[0]?.blocks?.map((block) => block.type)).toEqual([
-      "text",
       "reasoning",
+      "text",
     ]);
   });
 
@@ -378,6 +418,13 @@ describe("message adapter", () => {
       }),
     ]);
     expect(message?.blocks?.map((block) => block.type)).toEqual(["text", "image"]);
+  });
+
+  it("preserves a stored turn ID for completion recovery when Core provides it", () => {
+    const rows = legacySessionMessagesToHermesUIMessages([
+      sessionMessage({ content: "已完成", turn_id: "turn-2" }),
+    ]);
+    expect(rows[0]?.metadata?.gatewayTurnId).toBe("turn-2");
   });
 
   it("turns legacy message images fields into image parts instead of dropping them", () => {
@@ -679,6 +726,62 @@ describe("message adapter", () => {
 
     expect(merged).toHaveLength(1);
     expect(merged[0]?.id).toBe("live-assistant-10");
+  });
+
+  it.each([false, true])("keeps identical replies in their own user turns (same prompt: %s)", (samePrompt) => {
+    const oldPrompt = "Remember PROFILE070-MAC and number 942";
+    const newPrompt = samePrompt ? oldPrompt : "Recall the token and number after upgrading";
+    const stored = legacySessionMessagesToHermesUIMessages([
+      sessionMessage({ id: 1, role: "user", content: oldPrompt, timestamp: 1789902394.091031 }),
+      sessionMessage({ id: 2, role: "assistant", content: "PROFILE070-MAC 942", timestamp: 1789902395.505761 }),
+      sessionMessage({ id: 3, role: "user", content: newPrompt, timestamp: 1789957064.578698 }),
+      sessionMessage({ id: 4, role: "assistant", content: "PROFILE070-MAC 942", timestamp: 1789957066.286207 }),
+    ]);
+    const live = [
+      uiMessage({ id: "live-user", role: "user", createdAt: 1789957064500, parts: [{ type: "text", text: newPrompt }] }),
+      uiMessage({ id: "live-assistant", createdAt: 1789957065000, parts: [{ type: "text", text: "PROFILE070-MAC 942" }] }),
+    ];
+
+    const merged = mergeHermesUIMessages(stored, live);
+
+    expect(merged.map((message) => message.id)).toEqual(["stored-1", "stored-2", "live-user", "live-assistant"]);
+    expect(merged.slice(0, 2)).toEqual(stored.slice(0, 2));
+    expect(merged[3]?.metadata?.persistedId).toBe(4);
+    expect(hermesUIMessagesToChatMessages(merged).map((message) => message.text)).toEqual([
+      oldPrompt, "PROFILE070-MAC 942", newPrompt, "PROFILE070-MAC 942",
+    ]);
+  });
+
+  it.each([false, true])("does not replace an older reply before the new user turn is persisted (same prompt: %s)", (samePrompt) => {
+    const stored = legacySessionMessagesToHermesUIMessages([
+      sessionMessage({ id: 1, role: "user", content: "Old question", timestamp: 100 }),
+      sessionMessage({ id: 2, role: "assistant", content: "Same answer", timestamp: 101 }),
+    ]);
+    const live = [
+      uiMessage({ id: "live-user", role: "user", createdAt: 200_000, parts: [{ type: "text", text: samePrompt ? "Old question" : "New question" }], metadata: { historyBoundaryId: "stored-2" } }),
+      uiMessage({ id: "live-assistant", createdAt: 201_000, parts: [{ type: "text", text: "Same answer" }], status: "streaming" }),
+    ];
+
+    const merged = mergeHermesUIMessages(stored, live);
+
+    expect(merged).toEqual([...stored, ...live]);
+  });
+
+  it("uses persisted identity to distinguish identical replies without live user anchors", () => {
+    const stored = legacySessionMessagesToHermesUIMessages([
+      sessionMessage({ id: 2, role: "assistant", content: "Same answer", timestamp: 100 }),
+      sessionMessage({ id: 3, role: "user", content: "Another question", timestamp: 200 }),
+      sessionMessage({ id: 4, role: "assistant", content: "Same answer", timestamp: 201 }),
+    ]);
+    const live = [uiMessage({
+      id: "live-assistant", createdAt: 200_000,
+      parts: [{ type: "text", text: "Same answer" }], metadata: { persistedId: 4 },
+    })];
+
+    const merged = mergeHermesUIMessages(stored, live);
+
+    expect(merged.map((message) => message.id)).toEqual(["stored-2", "stored-3", "live-assistant"]);
+    expect(merged[0]).toEqual(stored[0]);
   });
 
   it("dedups an interrupted live assistant against the stored tool transcript", () => {
@@ -1128,6 +1231,98 @@ describe("message adapter", () => {
   });
 });
 
+describe("assistant turns started by async delegation", () => {
+  function asyncFollowup(status: "streaming" | "complete", previousError = false) {
+    let runtime = createEmptyChatRuntime(1);
+    const apply = (type: string, payload: Record<string, unknown>, now: number) => {
+      runtime = reduceGatewayEvent(runtime, { type, session_id: "s1", payload }, now);
+    };
+    apply("message.start", {}, 1_000);
+    apply("tool.start", { tool_id: "old-tool", name: "delegate_task" }, 1_010);
+    apply("tool.complete", { tool_id: "old-tool", output: "delegated" }, 1_020);
+    apply("message.complete", { text: "Parallel work started", status: previousError ? "error" : "complete" }, 1_100);
+    const previous = structuredClone(runtime.messages[0]!);
+    // Async delegation completion starts another turn without startPromptAtom
+    // inserting an optimistic user row between the two assistant messages.
+    apply("message.start", {}, 2_000);
+    apply("tool.start", { tool_id: "new-tool", name: "terminal" }, 2_010);
+    apply("message.delta", { text: "Checking the result" }, 2_020);
+    if (status === "complete") {
+      apply("tool.complete", { tool_id: "new-tool", output: "verified" }, 2_030);
+      apply("message.complete", { text: "Checking the result", status: "complete" }, 2_100);
+    }
+    return { previous, runtime };
+  }
+
+  it.each(["streaming", "complete"] as const)("keeps a %s async follow-up separate from the persisted prior turn", (status) => {
+    const { previous, runtime } = asyncFollowup(status);
+    const stored = { ...previous, id: "stored-previous", metadata: { persistedId: 100 } };
+    const merged = mergeHermesUIMessages([stored], runtime.messages);
+    const chat = hermesUIMessagesToChatMessages(merged);
+    expect(chat).toHaveLength(2);
+    expect(chat.filter((message) => message.text?.includes("Parallel work started"))).toHaveLength(1);
+    expect(chat[0]?.status).toBe("complete");
+    expect(chat[0]?.tools?.map((tool) => tool.tool_id)).toEqual(["old-tool"]);
+    expect(chat[1]?.id).toBe("live-assistant-2000");
+    expect(chat[1]?.text).toBe("Checking the result");
+    expect(chat[1]?.status).toBe(status);
+    expect(chat[1]?.tools?.map((tool) => tool.tool_id)).toEqual(["new-tool"]);
+    expect(chat[1]?.createdAt).toBe(2_000);
+    if (status === "complete") expect(merged[1]?.metadata?.timing?.startedAt).toBe(2_000);
+  });
+
+  it("reconciles both completed async turns without producing a combined third bubble", () => {
+    const { runtime } = asyncFollowup("complete");
+    const stored = runtime.messages.map((message, index) => ({
+      ...structuredClone(message), id: `stored-${index}`, metadata: { persistedId: 100 + index },
+    }));
+    const merged = mergeHermesUIMessages(stored, runtime.messages);
+    expect(merged).toHaveLength(2);
+    expect(merged.map((message) => hermesUIMessageToChatMessage(message)?.text)).toEqual([
+      "Parallel work started", "Checking the result",
+    ]);
+  });
+
+  it("uses the stored delegation notice as a system row, preserving a human's identical text", () => {
+    const content = "[ASYNC DELEGATION BATCH COMPLETE — deleg_123]\nChild finished";
+    const user = sessionMessage({ role: "user", content });
+    const notice = sessionMessage({ role: "user", content, display_kind: "async_delegation_complete" });
+    const messages = legacySessionMessagesToHermesUIMessages([user, notice]);
+    expect(messages.map(m => m.role)).toEqual(["user", "system"]);
+    expect(messages[1]?.parts).toEqual([{ type: "notice", level: "system", text: content }]);
+  });
+
+  it("keeps normal streamed text and multiple tools in one assistant message", () => {
+    let runtime = createEmptyChatRuntime(1);
+    const apply = (type: string, payload: Record<string, unknown>, now: number) => {
+      runtime = reduceGatewayEvent(runtime, { type, session_id: "s1", payload }, now);
+    };
+    apply("message.start", {}, 1000);
+    apply("message.delta", { text: "First " }, 1010);
+    apply("message.delta", { text: "step" }, 1020);
+    for (const [index, word] of ["Middle", "End"].entries()) {
+      const tool_id = "tool-" + index;
+      apply("tool.start", { tool_id, name: "terminal" }, 1030 + index * 30);
+      apply("tool.complete", { tool_id, output: "ok" }, 1040 + index * 30);
+      apply("message.delta", { text: word }, 1050 + index * 30);
+    }
+    apply("message.complete", { text: "End" }, 1100);
+    const messages = hermesUIMessagesToChatMessages(runtime.messages);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.blocks?.filter(b => b.type === "text").map(b => b.text)).toEqual(["First step", "Middle", "End"]);
+    expect(messages[0]?.tools?.map(t => t.tool_id)).toEqual(["tool-0", "tool-1"]);
+  });
+
+  it("does not carry an earlier turn's error into the next streaming turn", () => {
+    const { previous, runtime } = asyncFollowup("streaming", true);
+    const merged = mergeHermesUIMessages([{ ...previous, id: "stored-error" }], runtime.messages);
+    const assistants = hermesUIMessagesToChatMessages(merged).filter((message) => message.role === "assistant");
+    expect(assistants).toHaveLength(2);
+    expect(assistants[1]?.status).toBe("streaming");
+    expect(assistants[1]?.error).toBe(false);
+  });
+});
+
 describe("assistant stats derivation", () => {
   it("derives full stats when metadata usage and timing are present", () => {
     const stats = deriveAssistantStats(
@@ -1295,4 +1490,50 @@ describe("assistant stats derivation", () => {
       expect(result).toHaveLength(1);
     });
   });
+});
+
+describe("实时工具结果与尚未写全的历史快照", () => {
+  it.each(["done", "error"] as const)("在下一次模型回复前显示同一调用的 %s 状态", (state) => {
+    const stored: HermesUIMessage = {
+      id: "stored-8", role: "assistant", sessionId: "s1", createdAt: 100, status: "complete",
+      parts: [{ type: "tool", toolCallId: "write-2", name: "write_file", state: "running", input: { path: "hello.txt" } }],
+    };
+    const live: HermesUIMessage = {
+      ...stored, id: "live-3", status: "streaming",
+      parts: [{ type: "tool", toolCallId: "write-2", name: "write_file", state, completedAt: 235,
+        output: state === "done" ? "file written" : undefined, errorText: state === "error" ? "missing path" : undefined }],
+    };
+    const merged = mergeHermesUIMessages([stored], [live]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({ id: "stored-8", parts: [{ state, input: { path: "hello.txt" }, completedAt: 235 }] });
+    expect(hermesUIMessagesToChatMessages(merged)[0]?.tools?.[0]).toMatchObject(
+      state === "done" ? { status: state, summary: "file written" } : { status: state, error: "missing path" },
+    );
+  });
+  it.each(["running", "error"] as const)("保留已入库的成功结果，实时状态为 %s", (liveState) => {
+    const saved: HermesUIMessage = {
+      id: "saved", role: "assistant", sessionId: "s1", createdAt: 100, status: "complete",
+      parts: [{ type: "tool", toolCallId: "call", name: "write_file", state: "done", output: "stored bytes" }],
+    };
+    const live: HermesUIMessage = {
+      ...saved, id: "live", status: "complete",
+      parts: [{ type: "tool", toolCallId: "call", name: "write_file", state: liveState, errorText: "old live error" }],
+    };
+    const [message] = mergeHermesUIMessages([saved], [live]);
+    expect(message?.parts[0]).toMatchObject({ state: "done", output: "stored bytes" });
+    expect(hermesUIMessagesToChatMessages([message!])[0]?.tools?.[0]?.error).toBeUndefined();
+  });
+
+  it("同一工具的不同调用各自保留状态", () => {
+    const saved: HermesUIMessage = {
+      id: "saved", role: "assistant", sessionId: "s", createdAt: 100, status: "complete",
+      parts: [{ type: "tool", name: "write_file", toolCallId: "a", state: "running" }],
+    };
+    const live: HermesUIMessage = { ...saved, id: "live", status: "streaming",
+      parts: [{ type: "tool", name: "write_file", toolCallId: "b", state: "done" }] };
+    const merged = hermesUIMessagesToChatMessages(mergeHermesUIMessages([saved], [live]));
+    expect(merged.flatMap((message) => message.tools ?? []).map((tool) => [tool.tool_id, tool.status]))
+      .toEqual([["a", "running"], ["b", "done"]]);
+  });
+
 });

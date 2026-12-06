@@ -175,13 +175,26 @@ pub async fn runtime_check_update() -> Result<runtime::RuntimeUpdateCheckResult,
 /// Install a runtime update and restart the dashboard.
 #[tauri::command]
 pub async fn runtime_install_update(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<runtime::RuntimeInstallUpdateResult, AppError> {
+    let _operation =
+        crate::update_operation::UpdateOperation::begin().map_err(AppError::RuntimeUnavailable)?;
+    let _maintenance = super::software_update::maintenance(&state)?;
     {
         let inner = state.inner.lock()?;
         crate::connection::require_managed_mode(inner.connection_mode, "Runtime 更新")?;
     }
-    let result = runtime::install_runtime_update(None).await;
+    let mut result = runtime::install_runtime_update(None).await;
+    if result.ok {
+        let resource_dir = app.path().resource_dir().ok();
+        if let Err(error) = runtime::sync_runtime_resources_if_available(resource_dir.as_deref()) {
+            result.ok = false;
+            result.error = Some(format!(
+                "Runtime installed, but bundled resource sync failed: {error}"
+            ));
+        }
+    }
     if !result.ok {
         let mut inner = state.inner.lock()?;
         inner.last_runtime_error = result.error.clone();
@@ -345,10 +358,6 @@ fn stop_managed_backend(state: &State<'_, AppState>) -> Result<(), AppError> {
     inner.gateway_url.clear();
     inner.session_token = None;
     inner.oauth_session = None;
-    // The managed backend is stopped (or was never the embedded runtime);
-    // clear the flag so gateway traffic is not misrouted into an interpreter
-    // while REST points nowhere / at an external backend.
-    inner.embedded = false;
     Ok(())
 }
 
@@ -475,6 +484,23 @@ pub async fn managed_runtime_start(
     }
 }
 
+/// Reinstall and uninstall stop the backend and delete the runtime files. Take
+/// the same maintenance window updates use first, so a gateway still answering a
+/// message channel is not cut off mid-reply (#662).
+fn runtime_files_guard(
+    state: &State<'_, AppState>,
+    action: &str,
+) -> Result<Option<crate::update_activity::MaintenanceGuard>, String> {
+    super::software_update::maintenance(state).map_err(|error| {
+        let detail = error.to_string();
+        if detail.contains("仍有任务正在运行") {
+            format!("仍有对话或定时任务正在运行，请等任务结束后再{action}内核")
+        } else {
+            format!("暂时不能{action}内核：{detail}")
+        }
+    })
+}
+
 #[tauri::command]
 pub async fn managed_runtime_uninstall(
     state: State<'_, AppState>,
@@ -485,6 +511,13 @@ pub async fn managed_runtime_uninstall(
             Some("内核操作正在进行中，请稍后重试".to_string()),
         );
     }
+    let _maintenance = match runtime_files_guard(&state, "卸载") {
+        Ok(guard) => guard,
+        Err(error) => {
+            restart::end_restart(&state);
+            return runtime_control_snapshot(&state, Some(error));
+        }
+    };
     if let Err(error) = stop_managed_backend(&state) {
         restart::end_restart(&state);
         return runtime_control_snapshot(&state, Some(error.to_string()));
@@ -521,6 +554,13 @@ pub async fn managed_runtime_reinstall(
     let was_managed = {
         let inner = state.inner.lock()?;
         inner.connection_mode == ConnectionMode::Managed
+    };
+    let _maintenance = match runtime_files_guard(&state, "重装") {
+        Ok(guard) => guard,
+        Err(error) => {
+            restart::end_restart(&state);
+            return runtime_control_snapshot(&state, Some(error));
+        }
     };
     if let Err(error) = stop_managed_backend(&state) {
         restart::end_restart(&state);
@@ -805,6 +845,9 @@ mod tests {
 pub async fn runtime_rollback(
     state: State<'_, AppState>,
 ) -> Result<runtime::RuntimeInstallUpdateResult, AppError> {
+    let _operation =
+        crate::update_operation::UpdateOperation::begin().map_err(AppError::RuntimeUnavailable)?;
+    let _maintenance = super::software_update::maintenance(&state)?;
     {
         let inner = state.inner.lock()?;
         crate::connection::require_managed_mode(inner.connection_mode, "Runtime 回滚")?;
@@ -816,6 +859,7 @@ pub async fn runtime_rollback(
         return Ok(result);
     }
 
+    desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Running)?;
     if let Err(e) = restart_dashboard(&state).await {
         let mut inner = state.inner.lock()?;
         inner.last_runtime_error = Some(e.to_string());

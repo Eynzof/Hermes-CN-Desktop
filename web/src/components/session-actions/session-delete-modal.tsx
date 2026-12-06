@@ -41,10 +41,10 @@ export function SessionDeleteModal({
           }}
         >
           <Dialog.Title asChild>
-            <h2>{count === 1 ? "删除会话" : "批量删除会话"}</h2>
+            <h2>{count === 1 ? "删除对话" : "删除多个对话"}</h2>
           </Dialog.Title>
           <Dialog.Description id={DELETE_DESC_ID} className={s.confirmText}>
-            将删除 {count} 个会话，此操作不可撤销。
+            将删除 {count} 个对话，删除后无法恢复。
           </Dialog.Description>
           <div className={s.confirmList}>
             {preview.map((session) => (
@@ -53,7 +53,7 @@ export function SessionDeleteModal({
               </div>
             ))}
             {count > preview.length ? (
-              <div className={s.confirmListMore}>另有 {count - preview.length} 个会话</div>
+              <div className={s.confirmListMore}>另有 {count - preview.length} 个对话</div>
             ) : null}
           </div>
           <div className={s.confirmActions}>

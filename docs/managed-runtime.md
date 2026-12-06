@@ -276,7 +276,7 @@ fork CI release-runtime.yml 触发：
 ## 六、桌面端升级
 
 ```
-你 git tag v0.8.0-rc8; git push origin v0.8.0-rc8
+你 git tag v0.9.7; git push origin v0.9.7
   ↓
 desktop CI release-desktop.yml 触发：
   matrix: windows-latest / macos-14 (arm64)
@@ -289,7 +289,7 @@ desktop CI release-desktop.yml 触发：
     5. tauri-apps/tauri-action@v0 → 打 .exe / .dmg
        runtime URL + 公钥仍是 baked-in 兜底，不需要 env wire 进 CI
   ↓
-新装包发到 releases/v0.8.0-rc8 → 用户下载装新版
+新装包发到 releases/v0.9.7 → 用户下载装新版
   ↓
 新版起来后，看到 current.json 已经有 runtime → 不下载 → 直接用。
 全新安装则先使用安装包内置 runtime；除非内置资源缺失或用户主动升级，
@@ -354,17 +354,3 @@ keypair 同时签的过渡期（这个我们的代码现在不支持，要的话
 * 本文档 — desktop/runtime 边界和 managed runtime 全链路说明
 * `Hermes-CN-Core` PR #4 — P-009 server-side patch + 发布管线
 * fork 的 `docs/RUNTIME_RELEASES.md` — 签名密钥、发布操作细节
-
----
-
-## 十一、嵌入式运行时（Embedded Python，实验性）
-
-除“子进程 managed runtime + HTTP/WS”外，桌面端还提供实验性的 **进程内嵌入 CPython + Hard FFI**
-（零本地 HTTP：无 9120/8644/8645 监听、无 reqwest 转发、无 tokio-tungstenite 中继）。
-开发时用 `python run.py --embedded` 显式开启；发布安装包仍使用本文档描述的 managed runtime。
-
-- `scripts/stage-bundled-runtime.mjs --embedded-payload` 与
-  `scripts/stage-embedded-payload.mjs` 可用于实验性 payload 验证；发布工作流尚未启用。
-- 更新语义:嵌入模式是"下载新 payload → 校验 → 替换 → 重启应用",不再"换 onefile 子进程";onefile 安装分支保留给非嵌入模式。
-- 生命周期:退出走 `shutdown_owned_runtime → EmbeddedPython::shutdown`(先停 agent 循环、再 cancel asyncio、再 Py_Finalize)。
-- 详见 `docs/embedded-python.md`。

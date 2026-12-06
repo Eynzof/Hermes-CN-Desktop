@@ -29,10 +29,10 @@ export function AppUpdateOverlay() {
       <div className={s.card}>
         <div className={s.title}>
           <LoadingIndicator size="sm" />
-          正在更新 Hermes（前后端一体化）…
+          正在准备桌面端更新…
         </div>
         <div className={s.body}>
-          更新将依次安装后端内核与桌面端，期间应用会退出并自动重启。请勿手动关闭。
+          正在下载完整的安装包并校验签名。安装开始前才会停止内置内核，在此之前可以继续使用。
         </div>
         <div className={s.progressTrack} aria-hidden="true">
           <div

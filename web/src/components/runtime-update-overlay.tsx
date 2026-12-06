@@ -27,10 +27,10 @@ function HotUpdateOverlay() {
       <div className={`${s.card} ${s.cardWide}`}>
         <div className={s.title}>
           <LoadingIndicator size="sm" />
-          正在热更新后端（本地源码）…
+          正在从本地源码更新内核…
         </div>
         <div className={s.body}>
-          git pull + 重装 dev-runtime 后内核会重启，连接将短暂断开。请勿关闭应用。
+          拉取代码并重装开发版内核后会自动重启，连接会短暂断开，请不要关闭应用。
         </div>
         <pre ref={logRef} className={s.logPanel} tabIndex={0}>
           {lines.length === 0
@@ -56,10 +56,10 @@ export function RuntimeUpdateOverlay() {
         <div className={s.card}>
           <div className={s.title}>
             <LoadingIndicator size="sm" />
-            正在热更新界面…
+            正在更新界面…
           </div>
           <div className={s.body}>
-            界面资源正在本地替换，完成后窗口会自动刷新。内核与后端不会重启，请勿关闭应用。
+            正在替换界面资源，完成后窗口会自动刷新。内核不会重启，请不要关闭应用。
           </div>
         </div>
       </div>
@@ -74,7 +74,7 @@ export function RuntimeUpdateOverlay() {
           {isRollback ? "正在恢复到上一版本…" : "正在更新 Hermes…"}
         </div>
         <div className={s.body}>
-          更新期间内核会重启，连接将短暂断开，通常只需几秒。请勿关闭应用。
+          更新时内核会重启，连接会断开几秒，请不要关闭应用。
         </div>
       </div>
     </div>

@@ -9,7 +9,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, "release/**"]
   workflow_dispatch:
 
 jobs:
@@ -20,7 +20,8 @@ jobs:
       # receive repository secrets, so they run the rest of the E2E suite and
       # skip only the Wander-Memory server/spec. Pushes, manual runs and
       # trusted same-repository PRs exercise the full integration.
-      WANDER_MEMORY_E2E: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
+      # Wander-Memory is hidden in the 0.9.x release line, so its spec is off.
+      WANDER_MEMORY_E2E: "false"
     defaults:
       run:
         working-directory: Hermes-CN-Desktop
@@ -36,7 +37,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Eynzof/Hermes-CN-Core
-          ref: main
+          # Pin the runtime this desktop release ships with (0.9.7 → cn.27);
+          # Core main is not the backend the release line talks to.
+          ref: runtime-v0.21.0-cn.27
           path: Hermes-CN-Core
 
       - name: Verify Wander-Memory access is configured

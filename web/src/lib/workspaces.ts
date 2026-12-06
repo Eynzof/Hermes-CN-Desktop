@@ -12,6 +12,8 @@ export const WORKSPACE_STORAGE_KEY = "hermes-cn-ui.workspacePath";
 
 const WORKSPACE_PROJECTS_STORAGE_KEY = "hermes-cn-ui.workspaceProjects";
 const SESSION_WORKSPACE_STORAGE_KEY = "hermes-cn-ui.sessionWorkspaces";
+const ANNOUNCED_WORKSPACE_STORAGE_KEY = "hermes-cn-ui.announcedSessionWorkspaces";
+const ANNOUNCED_WORKSPACE_LIMIT = 500;
 const PINNED_WORKSPACE_PROJECTS_STORAGE_KEY = "hermes-cn-ui.pinnedWorkspaceProjects";
 const WORKSPACE_CHANGED_EVENT = "hermes-cn-ui.workspaces.changed";
 
@@ -289,4 +291,59 @@ export function subscribeWorkspaceChanges(listener: () => void): () => void {
     window.removeEventListener(WORKSPACE_CHANGED_EVENT, listener);
     unsubscribe();
   };
+}
+
+function readAnnouncedWorkspaceMap(): Record<string, string> {
+  const value = readJSON<unknown>(ANNOUNCED_WORKSPACE_STORAGE_KEY, {});
+  if (!isRecord(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+  );
+}
+
+function announcementKeys(sessionIds: Array<string | null | undefined>): string[] {
+  const keys = new Set<string>();
+  for (const sessionId of sessionIds) {
+    const key = sessionId?.trim();
+    if (!key) continue;
+    keys.add(key);
+    for (const alias of resolveSessionIdAliases(key, { includeExpired: true })) keys.add(alias);
+  }
+  return [...keys];
+}
+
+// The workspace block tells the model which folder the user picked. Core
+// already puts the session cwd in the system prompt, so the block only needs
+// to reach the model once per session and again when the user switches
+// folders. Re-sending it with every message repeats tokens and keeps
+// overriding a cwd the agent has since moved to on purpose.
+export function workspaceNeedsAnnouncement(
+  sessionIds: Array<string | null | undefined>,
+  path: string | null | undefined,
+): boolean {
+  const normalized = normalizeWorkspacePath(path);
+  if (!normalized) return false;
+  const keys = announcementKeys(sessionIds);
+  if (keys.length === 0) return true;
+  const map = readAnnouncedWorkspaceMap();
+  return !keys.some((key) => map[key] === normalized);
+}
+
+export function rememberAnnouncedWorkspace(
+  sessionIds: Array<string | null | undefined>,
+  path: string | null | undefined,
+): void {
+  const normalized = normalizeWorkspacePath(path);
+  const keys = announcementKeys(sessionIds);
+  if (!normalized || keys.length === 0) return;
+  const map = readAnnouncedWorkspaceMap();
+  for (const key of keys) {
+    delete map[key];
+    map[key] = normalized;
+  }
+  const entries = Object.entries(map);
+  const kept = entries.length > ANNOUNCED_WORKSPACE_LIMIT
+    ? entries.slice(entries.length - ANNOUNCED_WORKSPACE_LIMIT)
+    : entries;
+  writeUiValue(scopedKey(ANNOUNCED_WORKSPACE_STORAGE_KEY), Object.fromEntries(kept));
 }

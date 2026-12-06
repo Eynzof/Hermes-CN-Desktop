@@ -11,13 +11,13 @@ export const MEMORY_BACKEND_META: Record<VisibleMemoryProvider, {
 }> = {
   openviking: {
     label: "OpenViking",
-    description: "本地或远程上下文数据库，提供分层召回、记忆提取与可观测组件。",
-    offlineHint: "请确认 OpenViking 服务已在 Endpoint 启动。Hermes 只连接和监控，不会代为启停进程。",
+    description: "本地或远程的上下文数据库，支持分层检索、记忆提取和运行监控。",
+    offlineHint: "请确认 OpenViking 服务已在填写的地址上启动。Hermes 只负责连接和监控，不会替你启动或停止它。",
   },
   hindsight: {
     label: "Hindsight",
-    description: "基于事实、文档、观察与知识图谱的长期记忆后端。",
-    offlineHint: "请确认 Hindsight API 已启动并可从本机访问。Hermes 不接管 Hindsight 服务进程。",
+    description: "基于事实、文档、观察和知识图谱的长期记忆后端。",
+    offlineHint: "请确认 Hindsight API 已启动，并且这台电脑能访问到。Hermes 不会替你启动或停止它。",
   },
 };
 
@@ -102,7 +102,7 @@ export function numericValue(value: unknown): number {
 }
 
 export function formatCheckedAt(value?: string): string {
-  if (!value) return "尚未检查";
+  if (!value) return "还没检查";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -119,7 +119,7 @@ export function humanizeKey(key: string): string {
     api_url: "API URL",
     bank_id: "Bank ID",
     dashboard_url: "Dashboard URL",
-    recall_budget: "召回预算",
+    recall_budget: "检索预算",
     bank_mission: "Bank Mission",
     bank_retain_mission: "Retain Mission",
   };

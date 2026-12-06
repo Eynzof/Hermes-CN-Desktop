@@ -165,7 +165,7 @@ function FilesPage() {
     setStoreCollision(null);
     try {
       const res: UpdateIngestResponse = await fsClient.updateIngest(root, selected.rel_path, text);
-      toast.push("success", `已存储 ${selected.rel_path} 的 ingest`);
+      toast.push("success", `已导入 ${selected.rel_path}`);
       setStoreCollision(res.collision);
       setAllMemories((prev) => (prev ? [res.memory, ...prev] : [res.memory]));
       setCustomText("");

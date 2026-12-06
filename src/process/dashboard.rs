@@ -3,6 +3,8 @@
 // Replaces hermes-cn-ui-v1/apps/desktop/src/main/hermes-process.ts.
 // Responsible for probing, spawning, and managing the hermes dashboard subprocess.
 
+#[cfg(windows)]
+use crate::win_console::HideConsoleWindow;
 use std::fs;
 use std::io::Write;
 use std::net::{TcpStream, ToSocketAddrs};
@@ -78,6 +80,8 @@ pub struct DashboardOwnershipMarker {
     pub hermes_home: String,
     pub runtime_root: String,
     pub gateway_runtime_dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_lock_dir: Option<String>,
     pub started_at_ms: u128,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runtime_version: Option<String>,
@@ -191,6 +195,7 @@ fn rewrite_ownership_marker_for_current_desktop(
         hermes_home: marker.hermes_home.clone(),
         runtime_root: marker.runtime_root.clone(),
         gateway_runtime_dir: marker.gateway_runtime_dir.clone(),
+        gateway_lock_dir: marker.gateway_lock_dir.clone(),
         started_at_ms: now_millis(),
         runtime_version: marker.runtime_version.clone(),
         claimed_ports: marker.claimed_ports.clone(),
@@ -419,6 +424,7 @@ fn force_kill_process_tree(pid: u32) {
     }
     let pid_arg = pid.to_string();
     let _ = Command::new("taskkill")
+        .hide_console_window()
         .args(["/PID", &pid_arg, "/T", "/F"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -946,7 +952,7 @@ pub fn dev_external_dashboard_enabled() -> bool {
 /// stay under one desktop-owned runtime root. External PATH / shell commands
 /// are not accepted, even in dev mode.
 fn resolve_hermes_command(allow_external_agent: bool) -> Result<(String, Vec<String>), AppError> {
-    if let Some(record) = crate::process::runtime::read_current_record() {
+    if let Some((record, _)) = crate::process::runtime::current_runtime_with_cli() {
         log::info!(
             "Using managed runtime v{} at {}",
             record.runtime_version,
@@ -968,6 +974,17 @@ fn resolve_hermes_command(allow_external_agent: bool) -> Result<(String, Vec<Str
     )))
 }
 
+fn set_dashboard_working_dir(cmd: &mut Command, home: Option<PathBuf>, profile: &Path) {
+    let working_dir = home.as_deref().unwrap_or_else(|| {
+        log::warn!(
+            "User home unavailable; starting the dashboard in {}",
+            profile.display()
+        );
+        profile
+    });
+    cmd.current_dir(working_dir);
+}
+
 /// Spawn the hermes dashboard subprocess.
 fn spawn_dashboard(
     options: &EnsureDashboardOptions,
@@ -987,12 +1004,8 @@ fn spawn_dashboard(
     prefix_args.extend(api_args);
 
     let mut cmd = Command::new(&program);
-    if let Some(program_dir) = Path::new(&program)
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-    {
-        cmd.current_dir(program_dir);
-    }
+    // Core inherits this directory for conversations without a workspace or terminal.cwd.
+    set_dashboard_working_dir(&mut cmd, dirs::home_dir(), Path::new(&options.hermes_home));
     // User-configured $HERMES_HOME/.env goes in first so every explicit
     // .env(...) below — and the env_remove for HERMES_YOLO_MODE — wins
     // over file contents. Re-read on every respawn so profile switches and
@@ -1010,7 +1023,7 @@ fn spawn_dashboard(
     cmd.env("PATH", &effective_path);
     let session_token = session_token_for_spawn();
     let gateway_runtime_dir = crate::process::runtime::gateway_runtime_dir();
-    let gateway_lock_dir = gateway_runtime_dir.join("token-locks");
+    let gateway_lock_dir = crate::process::runtime::gateway_lock_dir();
     let _ = std::fs::create_dir_all(&gateway_lock_dir);
     let _ = std::fs::create_dir_all(&gateway_runtime_dir);
     if let Some(record) = crate::process::runtime::read_current_record() {
@@ -1090,6 +1103,10 @@ fn spawn_dashboard(
     cmd.env("HERMES_GATEWAY_LOCK_DIR", &gateway_lock_dir)
         .env("HERMES_GATEWAY_RUNTIME_DIR", &gateway_runtime_dir)
         .env("HERMES_DESKTOP_MANAGED", "1")
+        .env(
+            "HERMES_DESKTOP_UPDATE_REGISTRY",
+            crate::update_activity::root(),
+        )
         .env("HERMES_DESKTOP", "1")
         .env("HERMES_GATEWAY_DETACHED", "1");
     // Identity-proving readiness channel: the kernel atomically writes
@@ -1180,6 +1197,7 @@ fn spawn_dashboard(
             .to_string_lossy()
             .to_string(),
         gateway_runtime_dir: gateway_runtime_dir.to_string_lossy().to_string(),
+        gateway_lock_dir: Some(gateway_lock_dir.to_string_lossy().to_string()),
         started_at_ms: now_millis(),
         runtime_version,
         claimed_ports: claimed_ports.clone(),
@@ -1461,10 +1479,15 @@ pub async fn ensure_hermes_dashboard(
                         Path::new(&options.hermes_home),
                     );
                     let gateway_runtime_dir = adopted_marker.gateway_runtime_dir.clone();
-                    let gateway_lock_dir = PathBuf::from(&gateway_runtime_dir)
-                        .join("token-locks")
-                        .to_string_lossy()
-                        .to_string();
+                    // Adopt the child's actual lock directory. Markers written
+                    // by older versions predate the shared token-lock path.
+                    let gateway_lock_dir =
+                        adopted_marker.gateway_lock_dir.clone().unwrap_or_else(|| {
+                            PathBuf::from(&gateway_runtime_dir)
+                                .join("token-locks")
+                                .to_string_lossy()
+                                .to_string()
+                        });
                     return Ok(DashboardHandle {
                         api_base_url,
                         session_token: Some(session_token),
@@ -1783,6 +1806,16 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_starts_in_profile_when_user_home_is_unavailable() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        set_dashboard_working_dir(&mut cmd, None, profile.path());
+        assert_eq!(cmd.get_current_dir(), Some(profile.path()));
+        let status = cmd.arg("--help").stdout(Stdio::null()).status().unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
     fn dashboard_base_url_standard() {
         assert_eq!(
             dashboard_base_url("127.0.0.1", 9119),
@@ -1851,6 +1884,7 @@ mod tests {
         hermes_home: &str,
     ) -> DashboardOwnershipMarker {
         DashboardOwnershipMarker {
+            gateway_lock_dir: None,
             schema_version: OWNERSHIP_MARKER_SCHEMA_VERSION,
             run_id: "test-run".to_string(),
             desktop_pid,
@@ -1974,6 +2008,7 @@ mod tests {
         let api_base_url = dashboard_base_url(&host, port);
 
         let marker = DashboardOwnershipMarker {
+            gateway_lock_dir: None,
             dashboard_pid: 0,
             gateway_runtime_dir: runtime
                 .path()
@@ -2027,6 +2062,7 @@ mod tests {
         let api_base_url = dashboard_base_url(&host, port);
 
         let marker = DashboardOwnershipMarker {
+            gateway_lock_dir: None,
             dashboard_pid: 0,
             gateway_runtime_dir: runtime
                 .path()

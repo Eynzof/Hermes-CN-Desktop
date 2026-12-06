@@ -51,9 +51,13 @@ describe("sanitizeTextForSpeech", () => {
 });
 
 describe("voiceErrorMessage", () => {
+  it("explains an empty provider response without reporting a missing dependency", () => {
+    expect(voiceErrorMessage(new Error("No audio was received. Please verify that your parameters are correct."), "语音失败"))
+      .toContain("音色支持当前文本语言");
+  });
   it("maps old runtime 404 to an update hint", () => {
     expect(voiceErrorMessage(new Error("HTTP 404: Not Found"), "语音失败"))
-      .toBe("当前 Hermes runtime 不支持语音接口，请先更新 runtime。");
+      .toBe("当前内核不支持语音功能，请先更新内核。");
   });
 
   it("maps missing STT provider errors to a setup hint", () => {
@@ -62,7 +66,7 @@ describe("voiceErrorMessage", () => {
       "语音转写失败",
     );
 
-    expect(message).toContain("语音识别尚未配置可用提供方");
+    expect(message).toContain("语音识别还没有可用的服务商");
     expect(isVoiceSetupErrorMessage(message)).toBe(true);
   });
 });

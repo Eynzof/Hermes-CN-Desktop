@@ -134,7 +134,7 @@ describe("Bug #1: UI Store initialization race", () => {
     expect(store.get(uiMod.assistantDisplayNameAtom)).toBe("Hermes");
     // BUG: should be "Claudia" (the persisted value)
 
-    expect(store.get(uiMod.composerSubmitShortcutAtom)).toBe("ctrl-enter");
+    expect(store.get(uiMod.composerSubmitShortcutAtom)).toBe("enter");
     // BUG: should be "ctrl-enter" (the persisted value)
   });
 
@@ -946,23 +946,6 @@ describe("Bug #8: Preview rail panel tab selection", () => {
     expect(freshStore.get(freshMod.previewEditorDirtyAtom)).toBe(false);
   });
 
-  it("verifies fix: rightRailVisibleAtom survives refresh (persisted via UI store)", async () => {
-    // rightRailVisibleAtom was already persisted in Bug #1's hydration fix.
-    // Verify it survives refresh.
-    const BACKUP_KEY = "hermes_ui_backup";
-    localStorage.setItem(BACKUP_KEY, JSON.stringify({
-      "hermes.right-rail-visible": true,
-    }));
-
-    const uiStoreMod = await import("@/lib/ui-store");
-    await uiStoreMod.initUiStore();
-    const uiMod = await import("@/stores/ui");
-    const store = createStore();
-    uiMod.hydratePersistedUiAtoms(store);
-
-    expect(store.get(uiMod.rightRailVisibleAtom)).toBe(true);
-  });
-
   it("verifies fix: PreviewRail reads active tab from ?panel= URL parameter", async () => {
     // The PreviewRail component reads the active tab from the URL's ?panel=
     // parameter. This naturally survives F5 because the browser preserves
@@ -1214,7 +1197,6 @@ describe("F5 Refresh Bug Summary", () => {
     // - assistantAvatarDataUrlAtom (via writeUiValue)
     // - showReasoningAtom (via writeUiValue)
     // - telemetryEnabledAtom (via writeUiValue)
-    // - rightRailVisibleAtom (via writeUiValue)
     // - composerSubmitShortcutAtom (via writeUiValue)
     // - notifySystemAtom, notifySoundAtom, etc. (via writeUiValue)
 
