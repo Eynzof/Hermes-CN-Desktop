@@ -56,13 +56,13 @@ on:
       recovery_source_sha:
         description: "补建 0.9.2 草稿时填写原桌面标签的完整提交 SHA"
         required: false
+        type: string
       windows_arm64:
         description: "Windows arm64 包：off 不构建；native 内置原生 arm64 runtime（runtime tag 须含 win32-arm64）；x64-runtime 内置 x64 runtime（Prism 仿真）"
         type: choice
         options: ["off", "native", "x64-runtime"]
         default: "off"
         required: true
-        type: string
 
 permissions:
   contents: write
