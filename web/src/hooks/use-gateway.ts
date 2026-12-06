@@ -30,6 +30,7 @@ import { getGatewayClient, type GatewayDispatchObserver } from "@/lib/gateway-cl
 import {
   isDefinitiveMissingSessionError,
   reattachAfterReconnect,
+  runningTurnStartedAt,
 } from "@/lib/gateway-reconnect";
 import {
   getCachedModelOptions,
@@ -135,10 +136,19 @@ async function reattachActiveSessionAfterReconnect(): Promise<void> {
             { timeoutMs: 300_000 },
           ),
         ),
-      onResumed: (gatewaySessionId, persistentId, pendingClarify) => {
+      onResumed: (gatewaySessionId, persistentId, pendingClarify, turnStartedAt) => {
         rememberSessionMapping(gatewaySessionId, persistentId);
         mirrorSessionWorkspaceMapping(gatewaySessionId, persistentId);
         store.set(gwSessionIdAtom, gatewaySessionId);
+        // 刷新页面后运行时是空的：回合还在进行就标回「进行中」，显示「停止」，
+        // 回合结束时的 busy→idle 才能把排队消息自动发出去。
+        if (turnStartedAt !== undefined) {
+          store.set(applyGatewayEventAtom, {
+            type: "session.info",
+            session_id: gatewaySessionId,
+            payload: { running: true, turn_started_at: turnStartedAt },
+          });
+        }
         store.set(restorePendingClarificationAtom, gatewaySessionId, pendingClarify);
       },
       onResumeFailed: (error) => {
@@ -467,11 +477,12 @@ export function useGateway() {
     setGwSessionId(result.session_id);
     resetChatSession(result.session_id);
     // 回合进行中 resume：沿用 Core 记录的回合开始时间（计时不归零、TTFT 不记成 0）。
-    if (result.running === true && typeof result.turn_started_at === "number") {
+    const turnStartedAt = runningTurnStartedAt(result);
+    if (turnStartedAt !== undefined) {
       applyGatewayEvent({
         type: "session.info",
         session_id: result.session_id,
-        payload: { running: true, turn_started_at: result.turn_started_at },
+        payload: { running: true, turn_started_at: turnStartedAt },
       });
     }
     restorePendingClarification(result.session_id, result.pending_clarify);
