@@ -265,6 +265,7 @@ export function notifyFromGatewayEvent(
         withSound: settings.sound,
         respectFocus: settings.onlyBackground,
         requestAttention: true,
+        sessionId: resolvePersistentSessionId(event.session_id) ?? event.session_id,
       })
       .then((result) => {
         if (result && shouldPlayFallbackSound(settings, result)) playChime();

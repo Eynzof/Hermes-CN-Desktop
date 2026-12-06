@@ -14,6 +14,7 @@ import { DesktopUpdateNotifier } from "@/components/desktop-update-notifier";
 import { ConnectionAuthBanner } from "@/components/connection-auth-banner";
 import { AppShell } from "@/components/app-shell/app-shell";
 import { CommandPalette } from "@/components/command-palette";
+import { NotificationActivationListener } from "@/components/notification-activation-listener";
 import { runtime } from "@/lib/runtime";
 
 // ---------------------------------------------------------------------------
@@ -140,6 +141,7 @@ function BackendApp() {
       <RuntimeUpdateOverlay />
       <ConnectionAuthBanner />
       <CommandPalette />
+      <NotificationActivationListener />
     </>
   );
 }
