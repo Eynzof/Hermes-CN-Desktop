@@ -20,7 +20,18 @@ import {
 } from "@/lib/message-images";
 import { notifyFromGatewayEvent } from "@/lib/notifications";
 import { resolvePersistentSessionId } from "@/lib/session-map";
-import { readUiValue, recordUiTurnStats, removeUiValue, stableTextHash, writeUiValue } from "@/lib/ui-store";
+import { getUiTurnStats, readUiValue, recordUiTurnStats, removeUiValue, stableTextHash, writeUiValue } from "@/lib/ui-store";
+import {
+  countersFromGatewayUsage,
+  countersFromMetadata,
+  diffSessionUsage,
+  turnUsageFromCore,
+  type TurnUsage,
+  type UsageCounters,
+} from "@/lib/turn-usage";
+import { queryClient } from "@/lib/query-client";
+import { readSessionModelOverride } from "@/lib/session-model-override";
+import { readLastUsedModel } from "@/lib/last-used-model";
 import { routeCliDelegationGatewayEventAtom } from "@/stores/cli-delegations";
 import { routeSubagentGatewayEventAtom } from "@/stores/subagents";
 
@@ -1656,6 +1667,84 @@ function assistantTurnIndex(runtime: ChatSessionRuntime, id: string): number | u
   return undefined;
 }
 
+// 同会话上一轮的累计用量（旧内核没有 turn_usage 时算差值用）。按消息 id 记住
+// 「这一轮的基线」：jotai 的 updater 可能对同一事件执行不止一次，重复执行时
+// 仍然用同一个基线，不会把本轮算成 0。
+const sessionUsageBaselines = new Map<string, {
+  messageId: string;
+  baseline: UsageCounters | null;
+  current: UsageCounters;
+  fresh: boolean;
+}>();
+
+export function __resetTurnUsageBaselinesForTests(): void {
+  sessionUsageBaselines.clear();
+}
+
+async function previousSessionUsage(
+  sessionId: string,
+): Promise<{ baseline: UsageCounters | null; hasRows: boolean }> {
+  const rows = await getUiTurnStats(sessionId);
+  let latest: { at: number; counters: UsageCounters } | null = null;
+  for (const row of rows) {
+    const counters = countersFromMetadata((row.metadata as Record<string, unknown> | undefined)?.sessionUsage);
+    if (!counters) continue;
+    const at = row.completedAt ?? row.createdAt ?? 0;
+    if (!latest || at >= latest.at) latest = { at, counters };
+  }
+  return { baseline: latest?.counters ?? null, hasRows: rows.length > 0 };
+}
+
+async function resolveTurnUsage(
+  sessionId: string,
+  messageId: string,
+  turnIndex: number | undefined,
+  rawUsage: unknown,
+  rawTurnUsage: unknown,
+): Promise<{ turn: TurnUsage | null; current: UsageCounters | null }> {
+  const current = countersFromGatewayUsage(rawUsage);
+  const fromCore = turnUsageFromCore(rawTurnUsage);
+  let entry = sessionUsageBaselines.get(sessionId);
+  if (!entry || entry.messageId !== messageId) {
+    let baseline = entry?.current ?? null;
+    let fresh = false;
+    if (!entry && !fromCore && current) {
+      const previous = await previousSessionUsage(sessionId);
+      baseline = previous.baseline;
+      // 本地没有这个会话的任何记录、而且这是运行时里的第一条助手消息：全新会话。
+      fresh = !previous.hasRows && turnIndex === 1;
+    }
+    entry = { messageId, baseline, current: current ?? entry?.current ?? ZERO_USAGE, fresh };
+    sessionUsageBaselines.set(sessionId, entry);
+  }
+  if (fromCore) return { turn: fromCore, current };
+  if (!current) return { turn: null, current: null };
+  return { turn: diffSessionUsage(current, entry.baseline, entry.fresh), current };
+}
+
+const ZERO_USAGE: UsageCounters = {
+  input: 0, output: 0, total: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 0,
+};
+
+/** 本轮实际用的服务商：内核给的优先，其次会话所选模型，再次 /api/model/info。 */
+function resolveTurnProvider(sessionIds: string[], model: string | undefined): string | undefined {
+  const matches = (candidate: { model?: string; provider?: string } | null | undefined) =>
+    candidate?.provider && (!model || !candidate.model || candidate.model === model)
+      ? candidate.provider
+      : undefined;
+  for (const id of sessionIds) {
+    const provider = matches(readSessionModelOverride(id));
+    if (provider) return provider;
+  }
+  try {
+    for (const [, info] of queryClient.getQueriesData<{ model?: string; provider?: string }>({ queryKey: ["model-info"] })) {
+      const provider = matches(info);
+      if (provider) return provider;
+    }
+  } catch {}
+  return matches(readLastUsedModel());
+}
+
 function persistCompletedTurnStats(runtime: ChatSessionRuntime, event: GatewayEvent): void {
   if (event.type !== "message.complete" || !event.session_id) return;
   const message = latestCompletedAssistant(runtime);
@@ -1663,35 +1752,55 @@ function persistCompletedTurnStats(runtime: ChatSessionRuntime, event: GatewayEv
   if (!message || !metadata) return;
 
   const persistentSessionId = resolvePersistentSessionId(event.session_id) ?? event.session_id;
-  const usage = metadata.usage;
+  const payload = (event.payload ?? {}) as Record<string, unknown>;
   const timing = metadata.timing;
-  const now = Date.now();
-  void recordUiTurnStats({
-    id: `${persistentSessionId}:${message.id}`,
-    sessionId: persistentSessionId,
-    gatewaySessionId: event.session_id === persistentSessionId ? undefined : event.session_id,
-    clientMessageId: message.id,
-    turnIndex: assistantTurnIndex(runtime, message.id),
-    contentHash: stableTextHash(textForStatsHash(message)),
-    metadata,
-    model: metadata.model,
-    startedAt: timing?.startedAt,
-    firstTokenAt: timing?.firstTokenAt,
-    completedAt: timing?.completedAt,
-    ttftMs: timing?.ttftMs,
-    durationMs: timing?.durationMs,
-    tokensInput: usage?.tokensInput,
-    tokensOutput: usage?.tokensOutput ?? usage?.tokensCompletion,
-    tokensTotal: usage?.tokensTotal,
-    cacheRead: usage?.cacheRead,
-    cacheWrite: usage?.cacheWrite,
-    apiCalls: usage?.apiCalls,
-    costUsd: metadata.costUsd ?? undefined,
-    costStatus: metadata.costStatus,
-    finishReason: metadata.finishReason,
-    status: message.status,
-    createdAt: now,
-  });
+  const turnIndex = assistantTurnIndex(runtime, message.id);
+  const gatewaySessionId = event.session_id;
+  void (async () => {
+    const { turn, current } = await resolveTurnUsage(
+      persistentSessionId,
+      message.id,
+      turnIndex,
+      payload.usage,
+      payload.turn_usage,
+    ).catch(() => ({ turn: null, current: null }));
+    const provider = turn?.provider ?? resolveTurnProvider([persistentSessionId, gatewaySessionId], metadata.model);
+    await recordUiTurnStats({
+      id: `${persistentSessionId}:${message.id}`,
+      sessionId: persistentSessionId,
+      gatewaySessionId: gatewaySessionId === persistentSessionId ? undefined : gatewaySessionId,
+      clientMessageId: message.id,
+      turnIndex,
+      contentHash: stableTextHash(textForStatsHash(message)),
+      // turnUsage：本轮用量（统计与埋点只认带它的行）；sessionUsage：会话累计值，
+      // 留给下一轮算差值。
+      metadata: {
+        ...metadata,
+        ...(turn ? { turnUsage: turn } : {}),
+        ...(current ? { sessionUsage: current } : {}),
+      },
+      model: metadata.model,
+      provider,
+      startedAt: timing?.startedAt,
+      firstTokenAt: timing?.firstTokenAt,
+      completedAt: timing?.completedAt,
+      ttftMs: timing?.ttftMs,
+      durationMs: timing?.durationMs,
+      // 不知道本轮用量（升级前的老会话）时不写 token 列，免得把累计值当单轮。
+      tokensInput: turn?.input,
+      tokensOutput: turn?.output,
+      tokensTotal: turn?.total,
+      cacheRead: turn?.cacheRead,
+      cacheWrite: turn?.cacheWrite,
+      reasoningTokens: turn?.reasoning,
+      apiCalls: turn?.calls,
+      costUsd: metadata.costUsd ?? undefined,
+      costStatus: metadata.costStatus,
+      finishReason: metadata.finishReason,
+      status: message.status,
+      createdAt: Date.now(),
+    });
+  })().catch(() => {});
 }
 
 export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent) => {

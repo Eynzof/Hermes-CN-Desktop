@@ -2,6 +2,7 @@ import { atom } from "jotai";
 import { sessionStorageKey } from "@/lib/connection-scope";
 import type { ComposerSubmitShortcut } from "@/lib/composer-submit-shortcut";
 import { readUiValue, removeUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
+import { clearTelemetryLocalState } from "@/lib/telemetry";
 import hermesDefaultAvatar from "@/assets/hermes-default-avatar.png";
 
 function persistedUiBaseAtom<T>(read: () => T) {
@@ -260,7 +261,7 @@ export const showReasoningAtom = atom(
   },
 );
 
-// 匿名使用统计开关（默认开启）。发送端在 lib/telemetry.ts 直接读 ui-store，
+// 使用统计开关（默认开启）。发送端在 lib/telemetry.ts 直接读 ui-store，
 // 这个 atom 只服务设置页 UI。key 与 lib/telemetry.ts 的 TELEMETRY_ENABLED_KEY 一致。
 const TELEMETRY_ENABLED_UI_KEY = "hermes.telemetry-enabled";
 const telemetryEnabledBaseAtom = persistedUiBaseAtom<boolean>(
@@ -271,6 +272,8 @@ export const telemetryEnabledAtom = atom(
   (_get, set, next: boolean) => {
     set(telemetryEnabledBaseAtom, next);
     writeUiValue(TELEMETRY_ENABLED_UI_KEY, next);
+    // 关闭时清掉本地的统计 id 和待发状态；再打开会重新生成新的 id。
+    if (!next) clearTelemetryLocalState();
   },
 );
 
