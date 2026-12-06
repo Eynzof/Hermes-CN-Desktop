@@ -1,6 +1,6 @@
-use std::collections::BTreeSet;
 #[cfg(windows)]
 use crate::win_console::HideConsoleWindow;
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -340,8 +340,10 @@ fn cleanup_stale_gateway_token_lock_files(gateway_lock_dir: &Path, runtime_root:
     for path in token_lock_paths(gateway_lock_dir) {
         let remove = match read_gateway_runtime_record(&path) {
             Some(record) => match record.pid {
-                Some(pid) => !pid_is_running(pid)
-                    && token_lock_record_matches_managed_runtime(&record, pid, runtime_root),
+                Some(pid) => {
+                    !pid_is_running(pid)
+                        && token_lock_record_matches_managed_runtime(&record, pid, runtime_root)
+                }
                 None => false,
             },
             // This directory is shared with source CLIs and other profiles.
@@ -702,13 +704,23 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let runtime_root = temp.path().join("managed");
         for (name, contents) in [
-            ("live.lock", format!(r#"{{"pid":{},"kind":"other-worker"}}"#, std::process::id())),
-            ("source.lock", r#"{"pid":0,"kind":"hermes-gateway","argv":["/source/cli","gateway","run"]}"#.to_string()),
+            (
+                "live.lock",
+                format!(r#"{{"pid":{},"kind":"other-worker"}}"#, std::process::id()),
+            ),
+            (
+                "source.lock",
+                r#"{"pid":0,"kind":"hermes-gateway","argv":["/source/cli","gateway","run"]}"#
+                    .to_string(),
+            ),
             ("pending.lock", String::new()),
         ] {
             fs::write(temp.path().join(name), contents).unwrap();
         }
-        assert_eq!(cleanup_stale_gateway_token_lock_files(temp.path(), &runtime_root), 0);
+        assert_eq!(
+            cleanup_stale_gateway_token_lock_files(temp.path(), &runtime_root),
+            0
+        );
         assert_eq!(token_lock_paths(temp.path()).len(), 3);
     }
 

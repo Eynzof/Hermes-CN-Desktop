@@ -1,6 +1,6 @@
-use std::collections::{HashSet, VecDeque};
 #[cfg(windows)]
 use crate::win_console::HideConsoleWindow;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};

@@ -354,13 +354,15 @@ fn resolve_cwd(requested: Option<&str>, context: &TerminalContext) -> Result<Pat
 
 fn prepare_managed_runtime_shim() -> Option<Result<ManagedRuntimeSummary, String>> {
     let (record, cli) = runtime::current_runtime_with_cli()?;
-    Some(cli.map(|_| ManagedRuntimeSummary {
-        runtime_version: record.runtime_version,
-        executable_path: record.executable_path,
-        shim_dir: runtime::runtime_root()
-            .join("desktop-bin")
-            .to_string_lossy()
-            .to_string(),
+    Some(cli.map(|_| {
+        ManagedRuntimeSummary {
+            runtime_version: record.runtime_version,
+            executable_path: record.executable_path,
+            shim_dir: runtime::runtime_root()
+                .join("desktop-bin")
+                .to_string_lossy()
+                .to_string(),
+        }
     }))
 }
 
@@ -435,9 +437,7 @@ fn build_terminal_env(
     );
     vars.insert(
         "HERMES_GATEWAY_LOCK_DIR".to_string(),
-        runtime::gateway_lock_dir()
-            .to_string_lossy()
-            .to_string(),
+        runtime::gateway_lock_dir().to_string_lossy().to_string(),
     );
     if !context.api_base_url.is_empty() {
         vars.insert(

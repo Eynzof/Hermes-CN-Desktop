@@ -500,7 +500,11 @@ pub async fn check_ui_update() -> UiUpdateCheckResult {
         .await
     {
         Ok(res) if res.status() == reqwest::StatusCode::NO_CONTENT => UiUpdateCheckResult {
-            ok: true, update_available: false, current_ui_version: Some(effective_ui_version()), manifest: None, error: None,
+            ok: true,
+            update_available: false,
+            current_ui_version: Some(effective_ui_version()),
+            manifest: None,
+            error: None,
         },
         Ok(res) if res.status().is_success() => match res.json::<UiUpdateManifest>().await {
             Ok(manifest) => {
@@ -577,9 +581,11 @@ pub async fn install_ui_update() -> UiInstallUpdateResult {
 
 pub fn effective_ui_version() -> String {
     ui_current_record()
-        .filter(|r| desktop_ge(&r.app_version_floor)
-            && Path::new(&r.path).join("index.html").is_file()
-            && ui_version_is_newer(&r.ui_version, env!("CARGO_PKG_VERSION")))
+        .filter(|r| {
+            desktop_ge(&r.app_version_floor)
+                && Path::new(&r.path).join("index.html").is_file()
+                && ui_version_is_newer(&r.ui_version, env!("CARGO_PKG_VERSION"))
+        })
         .map(|r| r.ui_version)
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").into())
 }

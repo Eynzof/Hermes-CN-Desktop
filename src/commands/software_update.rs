@@ -211,35 +211,38 @@ fn persisted(update: impl FnOnce(&mut UpdateRecord)) -> Result<SoftwareUpdateSta
 
 fn issue(detail: String) -> UpdateIssue {
     let lower = detail.to_lowercase();
-    let (code, message) =
-        if lower.contains("signature") || lower.contains("签名") || lower.contains("sha-256") || lower.contains("sha256") {
-            (
-                "verification_failed",
-                "更新包验证未通过，请重新下载；当前版本仍可使用。",
-            )
-        } else if lower.contains("版本已发生变化") || lower.contains("撤回") {
-            ("candidate_changed", "此更新已调整或暂时撤回，请重新检查。")
-        } else if lower.contains("任务") {
-            (
-                "activity_unavailable",
-                "暂时无法安全应用更新，请查看任务状态。",
-            )
-        } else if lower.contains("未配置") || lower.contains("not configured") {
-            (
-                "source_unconfigured",
-                "当前环境尚未配置更新服务，可在高级更新选项中查看。",
-            )
-        } else if lower.contains("compatible")
-            || lower.contains("compatibility")
-            || lower.contains("不兼容")
-        {
-            ("incompatible", "此更新暂不适用于当前版本，请等待兼容更新。")
-        } else {
-            (
-                "update_failed",
-                "更新未完成，请稍后重试；详细原因可在高级选项中查看。",
-            )
-        };
+    let (code, message) = if lower.contains("signature")
+        || lower.contains("签名")
+        || lower.contains("sha-256")
+        || lower.contains("sha256")
+    {
+        (
+            "verification_failed",
+            "更新包验证未通过，请重新下载；当前版本仍可使用。",
+        )
+    } else if lower.contains("版本已发生变化") || lower.contains("撤回") {
+        ("candidate_changed", "此更新已调整或暂时撤回，请重新检查。")
+    } else if lower.contains("任务") {
+        (
+            "activity_unavailable",
+            "暂时无法安全应用更新，请查看任务状态。",
+        )
+    } else if lower.contains("未配置") || lower.contains("not configured") {
+        (
+            "source_unconfigured",
+            "当前环境尚未配置更新服务，可在高级更新选项中查看。",
+        )
+    } else if lower.contains("compatible")
+        || lower.contains("compatibility")
+        || lower.contains("不兼容")
+    {
+        ("incompatible", "此更新暂不适用于当前版本，请等待兼容更新。")
+    } else {
+        (
+            "update_failed",
+            "更新未完成，请稍后重试；详细原因可在高级选项中查看。",
+        )
+    };
     UpdateIssue {
         code: code.into(),
         message: message.into(),

@@ -222,7 +222,9 @@ fn build_hermesui_response(
 /// no dialog; without this file users and maintainers have nothing to go on.
 /// The path is resolved once here so the hook itself cannot panic again.
 fn install_panic_log() {
-    let path = runtime::runtime_root().join("logs").join("desktop-panic.log");
+    let path = runtime::runtime_root()
+        .join("logs")
+        .join("desktop-panic.log");
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = write_panic_record(&path, info);
@@ -230,15 +232,24 @@ fn install_panic_log() {
     }));
 }
 
-fn write_panic_record(path: &std::path::Path, info: &std::panic::PanicHookInfo<'_>) -> std::io::Result<()> {
+fn write_panic_record(
+    path: &std::path::Path,
+    info: &std::panic::PanicHookInfo<'_>,
+) -> std::io::Result<()> {
     use std::io::Write as _;
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    if fs::metadata(path).map(|m| m.len() > 1_048_576).unwrap_or(false) {
+    if fs::metadata(path)
+        .map(|m| m.len() > 1_048_576)
+        .unwrap_or(false)
+    {
         let _ = fs::remove_file(path);
     }
-    let mut file = fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

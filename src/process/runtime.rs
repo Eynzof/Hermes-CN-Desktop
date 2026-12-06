@@ -587,10 +587,12 @@ fn resolve_gateway_lock_dir(
     if let Some(path) = explicit.filter(|path| !path.is_empty()) {
         return PathBuf::from(path);
     }
-    state_home.unwrap_or_else(|| {
-        home.expect("无法确定用户主目录，请设置 HERMES_GATEWAY_LOCK_DIR")
-            .join(".local/state")
-    }).join("hermes/gateway-locks")
+    state_home
+        .unwrap_or_else(|| {
+            home.expect("无法确定用户主目录，请设置 HERMES_GATEWAY_LOCK_DIR")
+                .join(".local/state")
+        })
+        .join("hermes/gateway-locks")
 }
 
 fn current_record_path() -> PathBuf {
@@ -1639,7 +1641,11 @@ pub async fn check_runtime_update() -> RuntimeUpdateCheckResult {
         .await
     {
         Ok(res) if res.status() == reqwest::StatusCode::NO_CONTENT => RuntimeUpdateCheckResult {
-            ok: true, update_available: false, current_runtime_version: read_current_record().map(|r| r.runtime_version), manifest: None, error: None,
+            ok: true,
+            update_available: false,
+            current_runtime_version: read_current_record().map(|r| r.runtime_version),
+            manifest: None,
+            error: None,
         },
         Ok(res) if res.status().is_success() => match res.json::<RuntimeUpdateManifest>().await {
             Ok(manifest) => {
@@ -2763,6 +2769,7 @@ const MAX_ZIP_ENTRIES: usize = 20_000;
 // over 5,300 files. Keep a bounded allowance for the supported release.
 const MAX_ZIP_FILES: usize = 10_000;
 const MAX_ZIP_TOTAL_BYTES: u64 = 500 * 1024 * 1024; // 500 MB
+
 // The v0.21 runtime with local voice dependencies expands to over 500 MiB.
 // Runtime bundles need more room than the separately updated UI bundle.
 const MAX_RUNTIME_ZIP_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -3180,14 +3187,22 @@ mod tests {
     #[test]
     fn gateway_token_locks_share_the_source_cli_directory() {
         let home = PathBuf::from("test-home");
-        assert_eq!(resolve_gateway_lock_dir(None, None, Some(home.clone())),
-            home.join(".local/state/hermes/gateway-locks"));
-        assert_eq!(resolve_gateway_lock_dir(Some("".into()), None, Some(home.clone())),
-            home.join(".local/state/hermes/gateway-locks"));
-        assert_eq!(resolve_gateway_lock_dir(Some("isolated-locks".into()), None, None),
-            PathBuf::from("isolated-locks"));
-        assert_eq!(resolve_gateway_lock_dir(None, Some("xdg-state".into()), None),
-            PathBuf::from("xdg-state/hermes/gateway-locks"));
+        assert_eq!(
+            resolve_gateway_lock_dir(None, None, Some(home.clone())),
+            home.join(".local/state/hermes/gateway-locks")
+        );
+        assert_eq!(
+            resolve_gateway_lock_dir(Some("".into()), None, Some(home.clone())),
+            home.join(".local/state/hermes/gateway-locks")
+        );
+        assert_eq!(
+            resolve_gateway_lock_dir(Some("isolated-locks".into()), None, None),
+            PathBuf::from("isolated-locks")
+        );
+        assert_eq!(
+            resolve_gateway_lock_dir(None, Some("xdg-state".into()), None),
+            PathBuf::from("xdg-state/hermes/gateway-locks")
+        );
     }
 
     #[test]

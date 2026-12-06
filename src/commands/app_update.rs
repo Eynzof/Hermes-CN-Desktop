@@ -610,7 +610,9 @@ fn validate_update_target(
     let floor = semver::Version::parse(&format!("{bundled_series}.0"))
         .map_err(|error| format!("当前 Core 版本下限无效：{error}"))?;
     if (core.major, core.minor) < (floor.major, floor.minor) {
-        return Err(format!("整包更新中的 Core 不能低于当前 {bundled_series}.x 系列"));
+        return Err(format!(
+            "整包更新中的 Core 不能低于当前 {bundled_series}.x 系列"
+        ));
     }
     Ok(metadata)
 }
@@ -742,7 +744,9 @@ async fn download_from(
         .download(
             move |chunk_length, content_length| {
                 downloaded = downloaded.saturating_add(chunk_length as u64);
-                if reported.elapsed() >= Duration::from_millis(150) || content_length == Some(downloaded) {
+                if reported.elapsed() >= Duration::from_millis(150)
+                    || content_length == Some(downloaded)
+                {
                     super::software_update::download_progress(downloaded, content_length);
                     reported = std::time::Instant::now();
                 }
@@ -1754,14 +1758,16 @@ mod tests {
             "hot-update-download-staging.hermesagent.org.cn",
             "dl-desktop.hermesagent.org.cn",
         ] {
-            let valid = Url::parse(&format!("https://{host}/v0.8.1-hotupdate.1/update.exe")).unwrap();
+            let valid =
+                Url::parse(&format!("https://{host}/v0.8.1-hotupdate.1/update.exe")).unwrap();
             validate_primary_download_url(&valid, &metadata).unwrap();
         }
         let external = Url::parse("https://example.com/v0.8.1-hotupdate.1/update.exe").unwrap();
         assert!(validate_primary_download_url(&external, &metadata).is_err());
-        let other_asset =
-            Url::parse("https://hot-update-download.hermesagent.org.cn/v0.8.1-hotupdate.1/other.exe")
-                .unwrap();
+        let other_asset = Url::parse(
+            "https://hot-update-download.hermesagent.org.cn/v0.8.1-hotupdate.1/other.exe",
+        )
+        .unwrap();
         assert!(validate_primary_download_url(&other_asset, &metadata).is_err());
         let other_tag =
             Url::parse("https://hot-update-download.hermesagent.org.cn/v0.9.0/update.exe").unwrap();

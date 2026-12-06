@@ -1481,9 +1481,13 @@ pub async fn ensure_hermes_dashboard(
                     let gateway_runtime_dir = adopted_marker.gateway_runtime_dir.clone();
                     // Adopt the child's actual lock directory. Markers written
                     // by older versions predate the shared token-lock path.
-                    let gateway_lock_dir = adopted_marker.gateway_lock_dir.clone()
-                        .unwrap_or_else(|| PathBuf::from(&gateway_runtime_dir)
-                            .join("token-locks").to_string_lossy().to_string());
+                    let gateway_lock_dir =
+                        adopted_marker.gateway_lock_dir.clone().unwrap_or_else(|| {
+                            PathBuf::from(&gateway_runtime_dir)
+                                .join("token-locks")
+                                .to_string_lossy()
+                                .to_string()
+                        });
                     return Ok(DashboardHandle {
                         api_base_url,
                         session_token: Some(session_token),

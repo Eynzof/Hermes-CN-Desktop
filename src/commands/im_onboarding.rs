@@ -1681,8 +1681,8 @@ fn spawn_managed_gateway_process(hermes_home: &str) -> Result<(u32, PathBuf), St
     }
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
         use crate::win_console::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        use std::os::windows::process::CommandExt;
         // No DETACHED_PROCESS: it overrides CREATE_NO_WINDOW and leaves the
         // gateway without a console, so every tool command the gateway runs
         // (terminal, git, npx MCP servers …) would flash a CMD window. A
@@ -2542,10 +2542,16 @@ mod plain_setting_tests {
     fn group_policy_is_read_back_but_ids_and_secrets_stay_redacted() {
         let mut env = BTreeMap::new();
         env.insert("FEISHU_GROUP_POLICY".to_string(), "open".to_string());
-        env.insert("FEISHU_ALLOWED_USERS".to_string(), "ou_1234567890abcdef".to_string());
+        env.insert(
+            "FEISHU_ALLOWED_USERS".to_string(),
+            "ou_1234567890abcdef".to_string(),
+        );
         env.insert("FEISHU_APP_SECRET".to_string(), "secret-abcdef".to_string());
         let configured = configured_for(ImPlatform::Feishu, &env);
-        assert_eq!(configured["FEISHU_GROUP_POLICY"].value.as_deref(), Some("open"));
+        assert_eq!(
+            configured["FEISHU_GROUP_POLICY"].value.as_deref(),
+            Some("open")
+        );
         assert_eq!(configured["FEISHU_ALLOWED_USERS"].value, None);
         assert_eq!(configured["FEISHU_APP_SECRET"].value, None);
         let json = serde_json::to_value(&configured["FEISHU_APP_SECRET"]).unwrap();
