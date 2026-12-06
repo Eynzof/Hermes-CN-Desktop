@@ -147,6 +147,7 @@ async function authenticateChannel(request, env, ctx, channel) {
 
 // Ordered newest first: the first configured map routes every older shell.
 const BRIDGES = [
+  { version: "0.9.7", mapping: "DESKTOP_097_BRIDGE_RELEASE_IDS", runtime: "0.21.0-cn.27", revision: 27 },
   { version: "0.9.5", mapping: "DESKTOP_095_BRIDGE_RELEASE_IDS", runtime: "0.21.0-cn.21", revision: 21 },
   { version: "0.9.4", mapping: "DESKTOP_094_BRIDGE_RELEASE_IDS", runtime: "0.21.0-cn.20", revision: 20 },
   { version: "0.9.3", mapping: "DESKTOP_093_BRIDGE_RELEASE_IDS" },

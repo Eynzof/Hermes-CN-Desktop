@@ -473,3 +473,79 @@ test("0.9.5 bridge takes every older shell directly to the accepted stable relea
   assert.ok(configErrors.mock.calls.length > 0);
   for (const call of configErrors.mock.calls) assert.deepEqual(call.arguments, ["invalid 0.9.5 bridge mapping"]);
 });
+
+test("0.9.7 bridge takes 0.9.0, 0.9.1 and 0.9.5 shells directly to 0.9.7", async (t) => {
+  const log = t.mock.method(console, "info", () => {});
+  const configErrors = t.mock.method(console, "error", () => {});
+  const installation = "installation-0123456789abcdef";
+  for (const route of ["windows/x86_64", "darwin/aarch64", "darwin/x86_64", "linux/x86_64", "linux-deb/x86_64"]) {
+    const [target, arch] = route.split("/");
+    const key = "stable/" + route;
+    function candidate(version, core, revision) {
+      const id = [version, target, arch].join("-");
+      const asset = `v${version}/${id}.zip`;
+      return release({
+        id, version, target, arch, channel: "stable", status: "published", rollout_percent: 100,
+        github_release_tag: "v" + version, file_name: id + ".zip", signature: "signature-" + id,
+        github_asset_url: "https://github.com/Eynzof/Hermes-CN-Desktop/releases/download/" + asset,
+        mirror_url: "https://hot-update-download-staging.hermesagent.org.cn/" + asset,
+        bundled_core_version: core, bundled_runtime_version: `${core}-cn.${revision}`, runtime_revision: revision,
+      });
+    }
+    const bridge = candidate("0.9.7", "0.21.0", 27);
+    const old = candidate("0.9.5", "0.21.0", 21);
+    const older = candidate("0.9.4", "0.21.0", 20);
+    const latest = candidate("1.0.0", "0.23.0", 20);
+    const rows = [latest, bridge, old, older];
+    const newMap = { DESKTOP_097_BRIDGE_RELEASE_IDS: JSON.stringify({ [key]: bridge.id }) };
+    const both = {
+      ...newMap,
+      DESKTOP_095_BRIDGE_RELEASE_IDS: JSON.stringify({ [key]: old.id }),
+      DESKTOP_094_BRIDGE_RELEASE_IDS: JSON.stringify({ [key]: older.id }),
+    };
+    function check(version, bindings, candidates = rows) {
+      return worker.fetch(new Request("https://control.example/v1/check/" + key + "/" + version, {
+        headers: { "x-installation-id": installation },
+      }), { ...testEnv(fakeD1({ candidates })), ...bindings }, ctx);
+    }
+    for (const bindings of [newMap, both]) {
+      for (const version of ["0.8.0", "0.9.0", "0.9.1", "0.9.1-prototype.1", "0.9.3", "0.9.5", "0.9.6", "0.9.7-rc.1"]) {
+        const response = await check(version, bindings);
+        assert.equal(response.status, 200);
+        const body = await response.json();
+        assert.equal(body.metadata.releaseId, bridge.id);
+        assert.equal(body.signature, bridge.signature);
+        assert.equal(body.url, bridge.mirror_url);
+        assert.equal(body.metadata.githubFallbackUrl, bridge.github_asset_url);
+      }
+      for (const version of ["0.9.7", "0.9.7+build.2", "0.9.8", "1.0.0"]) {
+        for (const candidates of [rows, [bridge, old, older]]) {
+          const actual = await check(version, bindings, candidates);
+          const normal = await check(version, {}, candidates);
+          assert.equal(actual.status, normal.status);
+          assert.equal(await actual.text(), await normal.text());
+        }
+      }
+    }
+    for (const changes of [
+      {status: "draft"}, {status: "paused"}, {status: "revoked"}, {rollout_percent: 0},
+      {channel: "beta"}, {target: "another-target"}, {arch: "another-arch"}, {version: "0.9.5"},
+      {bundled_core_version: "0.23.0"}, {bundled_runtime_version: "0.21.0-cn.21"}, {runtime_revision: 21},
+    ]) {
+      assert.equal((await check("0.9.1", both, [latest, {...bridge, ...changes}, old, older])).status, 204);
+    }
+    for (const mapping of ["{}", "{", "null", "[]", JSON.stringify({ [key]: old.id }), JSON.stringify({ [key]: 3 })]) {
+      assert.equal((await check("0.9.0", {...both, DESKTOP_097_BRIDGE_RELEASE_IDS: mapping})).status, 204);
+    }
+    assert.equal((await check("0.9.1", both, [latest, old, older])).status, 204);
+    const bucket = await rolloutBucket(installation, bridge.id);
+    assert.equal((await check("0.9.1", both, [latest, {...bridge, rollout_percent: bucket}, old, older])).status, 204);
+    assert.equal((await check("0.9.1", both, [latest, {...bridge, rollout_percent: bucket + 1}, old, older])).status, 200);
+  }
+  const reasons = new Set(log.mock.calls.map(call => call.arguments[0]));
+  for (const reason of ["route not configured", "no published release for route", "desktop or runtime mismatch", "rollout disabled", "outside rollout"]) {
+    assert.ok(reasons.has("Desktop 0.9.7 bridge: " + reason));
+  }
+  assert.ok(configErrors.mock.calls.length > 0);
+  for (const call of configErrors.mock.calls) assert.deepEqual(call.arguments, ["invalid 0.9.7 bridge mapping"]);
+});
