@@ -72,6 +72,8 @@ tauri-plugin-clipboard-manager = "2.3.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 webview2-com = "0.38.2"
+# Toast with a click callback (#660); already in the tree via tauri-plugin-notification.
+tauri-winrt-notification = "0.7"
 windows-core = "0.61"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

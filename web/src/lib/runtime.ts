@@ -188,6 +188,14 @@ export interface DesktopNotifyInput {
   /** 「仅窗口在后台时通知」；测试按钮传 false。 */
   respectFocus: boolean;
   requestAttention: boolean;
+  /** 通知对应的会话（持久化 id）；点击通知后切到该会话（#660）。 */
+  sessionId?: string;
+}
+
+/** 点击系统通知后 Rust 发来的 `desktop-notification-activated` 载荷。 */
+export interface NotificationActivationPayload {
+  kind: DesktopNotifyInput["kind"];
+  sessionId?: string;
 }
 
 export interface DesktopNotifyResult {
@@ -507,6 +515,7 @@ declare global {
       uiInstallUpdate?(): Promise<UiInstallUpdateResult>;
       uiRollback?(): Promise<UiInstallUpdateResult>;
       onUiUpdateReady?(handler: (payload: UiUpdateReadyPayload) => void): () => void;
+      onNotificationActivated?(handler: (payload: NotificationActivationPayload) => void): () => void;
       hotUpdateBackend?(input: { sourceRoot?: string; skipGit?: boolean }): Promise<import("@hermes/protocol").HotUpdateBackendResult>;
       onHotUpdateProgress?(handler: (payload: import("@hermes/protocol").HotUpdateProgressPayload) => void): () => void;
       getRuntimeConfig?(): Window["__HERMES_RUNTIME__"];
