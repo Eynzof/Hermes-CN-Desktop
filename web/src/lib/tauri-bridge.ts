@@ -465,6 +465,28 @@ const tauriBridge = {
     return result;
   },
 
+  onNotificationActivated(
+    handler: (payload: import("@/lib/runtime").NotificationActivationPayload) => void,
+  ): () => void {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<import("@/lib/runtime").NotificationActivationPayload>(
+          "desktop-notification-activated",
+          (event) => handler(event.payload),
+        ))
+      .then((fn) => {
+        if (disposed) safeUnlisten(fn);
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      safeUnlisten(unlisten);
+    };
+  },
+
   onUiUpdateReady(handler: (payload: UiUpdateReadyPayload) => void): () => void {
     let unlisten: (() => void) | null = null;
     let disposed = false;

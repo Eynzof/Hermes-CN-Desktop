@@ -11,9 +11,16 @@
 //
 // 系统通知发送失败（例如 macOS 用户拒绝了通知授权）不算命令错误——写进
 // 结果的 `error` 字段，前端据此回退到 WebAudio 提示音，绝不打断聊天主流程。
+//
+// 点击通知（#660）：Windows 上 tauri-plugin-notification 只 show()，不暴露
+// toast 的点击回调，点了等于没点。这里在 Windows 改用底层
+// tauri-winrt-notification 的 Toast 并注册 on_activated：唤回主窗口（托盘
+// 隐藏 / 最小化都适用），再发 `desktop-notification-activated` 事件让前端切到
+// 通知对应的会话。macOS / Linux 仍走插件。
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, UserAttentionType};
+use tauri::{AppHandle, Emitter, Manager, Runtime, UserAttentionType};
+#[cfg(not(windows))]
 use tauri_plugin_notification::NotificationExt;
 
 use crate::error::AppError;
@@ -21,6 +28,15 @@ use crate::tray::MAIN_WINDOW_LABEL;
 
 const MAX_TITLE_CHARS: usize = 120;
 const MAX_BODY_CHARS: usize = 300;
+const MAX_SESSION_ID_CHARS: usize = 200;
+
+/// 点击系统通知后发给前端的事件，载荷见 [`NotificationActivation`]。
+pub const NOTIFICATION_ACTIVATED_EVENT: &str = "desktop-notification-activated";
+
+/// 直接从 cargo target 目录运行时没有安装注册过的 AUMID，Windows 不显示用应用
+/// identifier 发的 toast；沿用插件（notify-rust）的做法借用 PowerShell 的 AUMID。
+const POWERSHELL_APP_ID: &str =
+    "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +52,18 @@ pub struct DesktopNotifyInput {
     /// 设置「仅窗口在后台时通知」；测试按钮传 false 以便前台也能看到效果。
     pub respect_focus: bool,
     pub request_attention: bool,
+    /// 通知对应的会话（持久化 id）。点击通知后前端据此切到该会话。
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// 点击通知时随 [`NOTIFICATION_ACTIVATED_EVENT`] 发给前端的载荷。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationActivation {
+    pub kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -67,6 +95,111 @@ fn parse_kind(kind: &str) -> Option<NotifyKind> {
         "test" => Some(NotifyKind::Test),
         _ => None,
     }
+}
+
+fn kind_name(kind: NotifyKind) -> &'static str {
+    match kind {
+        NotifyKind::Approval => "approval",
+        NotifyKind::Complete => "complete",
+        NotifyKind::Error => "error",
+        NotifyKind::Test => "test",
+    }
+}
+
+fn activation_for(kind: NotifyKind, session_id: Option<&str>) -> NotificationActivation {
+    let session_id = session_id
+        .map(str::trim)
+        .filter(|id| {
+            !id.is_empty()
+                && id.chars().count() <= MAX_SESSION_ID_CHARS
+                && !id.chars().any(char::is_control)
+        })
+        .map(str::to_string);
+    NotificationActivation {
+        kind: kind_name(kind),
+        session_id,
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn toast_app_id(exe_dir: Option<&str>, identifier: &str) -> String {
+    let uninstalled = exe_dir.is_some_and(|dir| {
+        let dir = dir.replace('\\', "/");
+        let dir = dir.trim_end_matches('/');
+        dir.ends_with("/target/debug") || dir.ends_with("/target/release")
+    });
+    if uninstalled {
+        POWERSHELL_APP_ID.to_string()
+    } else {
+        identifier.to_string()
+    }
+}
+
+/// 点击通知：唤回主窗口，再让前端切到通知对应的会话。toast 回调跑在系统
+/// 线程上，窗口操作统一切回主线程。
+pub fn activate_from_notification<R: Runtime>(
+    app: &AppHandle<R>,
+    activation: NotificationActivation,
+) {
+    let handle = app.clone();
+    let scheduled = app.run_on_main_thread(move || {
+        crate::tray::show_main_window(&handle);
+        if let Err(err) = handle.emit(NOTIFICATION_ACTIVATED_EVENT, &activation) {
+            log::warn!("Failed to emit notification activation: {}", err);
+        }
+    });
+    if let Err(err) = scheduled {
+        log::warn!("Failed to schedule notification activation: {}", err);
+    }
+}
+
+#[cfg(windows)]
+fn show_system_notification(
+    app: &AppHandle,
+    title: &str,
+    body: &str,
+    with_sound: bool,
+    activation: NotificationActivation,
+) -> Result<(), String> {
+    use tauri_winrt_notification::{Duration, Sound, Toast};
+
+    let exe_dir = tauri::utils::platform::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.display().to_string()));
+    let app_id = toast_app_id(exe_dir.as_deref(), &app.config().identifier);
+    let handle = app.clone();
+    // 与插件（notify-rust）在 Windows 上生成的 toast 一致，只多一个点击回调。
+    Toast::new(&app_id)
+        .title(title)
+        .text1("")
+        .text2(body)
+        .sound(if with_sound {
+            Some(Sound::Default)
+        } else {
+            None
+        })
+        .duration(Duration::Short)
+        .on_activated(move |_action| {
+            activate_from_notification(&handle, activation.clone());
+            Ok(())
+        })
+        .show()
+        .map_err(|err| format!("{err:?}"))
+}
+
+#[cfg(not(windows))]
+fn show_system_notification(
+    app: &AppHandle,
+    title: &str,
+    body: &str,
+    with_sound: bool,
+    _activation: NotificationActivation,
+) -> Result<(), String> {
+    let mut builder = app.notification().builder().title(title).body(body);
+    if with_sound {
+        builder = builder.sound(system_sound_name());
+    }
+    builder.show().map_err(|err| err.to_string())
 }
 
 /// 权限确认会阻塞任务，用 Critical（macOS dock 持续弹跳 / Windows 任务栏持续
@@ -101,6 +234,7 @@ fn should_suppress(respect_focus: bool, foreground: bool) -> bool {
     respect_focus && foreground
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn system_sound_name() -> &'static str {
     #[cfg(target_os = "macos")]
     {
@@ -170,15 +304,12 @@ fn notify_blocking(
     let mut delivered = false;
     let mut error = None;
     if input.show_system_notification {
-        let mut builder = app.notification().builder().title(title).body(body);
-        if input.with_sound {
-            builder = builder.sound(system_sound_name());
-        }
-        match builder.show() {
+        let activation = activation_for(kind, input.session_id.as_deref());
+        match show_system_notification(app, title, body, input.with_sound, activation) {
             Ok(()) => delivered = true,
             Err(err) => {
                 log::warn!("System notification failed: {}", err);
-                error = Some(err.to_string());
+                error = Some(err);
             }
         }
     }
@@ -307,6 +438,71 @@ mod tests {
         assert!(input.with_sound);
         assert!(input.respect_focus);
         assert!(input.request_attention);
+    }
+
+    #[test]
+    fn input_session_id_is_optional() {
+        let base = serde_json::json!({
+            "kind": "test",
+            "title": "t",
+            "body": "",
+            "showSystemNotification": true,
+            "withSound": false,
+            "respectFocus": false,
+            "requestAttention": false,
+        });
+        let input: DesktopNotifyInput = serde_json::from_value(base.clone()).unwrap();
+        assert_eq!(input.session_id, None);
+
+        let mut with_session = base;
+        with_session["sessionId"] = serde_json::json!("20261206_101500_abcd");
+        let input: DesktopNotifyInput = serde_json::from_value(with_session).unwrap();
+        assert_eq!(input.session_id.as_deref(), Some("20261206_101500_abcd"));
+    }
+
+    #[test]
+    fn activation_carries_kind_and_clean_session_id() {
+        assert_eq!(
+            serde_json::to_value(activation_for(NotifyKind::Approval, Some(" s-1 "))).unwrap(),
+            serde_json::json!({ "kind": "approval", "sessionId": "s-1" })
+        );
+        assert_eq!(
+            serde_json::to_value(activation_for(NotifyKind::Complete, None)).unwrap(),
+            serde_json::json!({ "kind": "complete" })
+        );
+        assert_eq!(
+            activation_for(NotifyKind::Error, Some("   ")).session_id,
+            None
+        );
+        assert_eq!(
+            activation_for(NotifyKind::Error, Some("a\nb")).session_id,
+            None
+        );
+        let long = "x".repeat(MAX_SESSION_ID_CHARS + 1);
+        assert_eq!(
+            activation_for(NotifyKind::Test, Some(&long)).session_id,
+            None
+        );
+    }
+
+    #[test]
+    fn toast_app_id_uses_identifier_when_installed() {
+        let id = "com.hermes.agent.cn.desktop";
+        assert_eq!(toast_app_id(Some("C:\\Program Files\\Hermes"), id), id);
+        assert_eq!(toast_app_id(Some("E:\\HermesAgent-Desktop"), id), id);
+        assert_eq!(toast_app_id(None, id), id);
+    }
+
+    #[test]
+    fn toast_app_id_borrows_powershell_when_run_from_target_dir() {
+        let id = "com.hermes.agent.cn.desktop";
+        for dir in [
+            "C:\\src\\desktop\\target\\debug",
+            "C:\\src\\desktop\\target\\release\\",
+            "/home/u/desktop/target/release",
+        ] {
+            assert_eq!(toast_app_id(Some(dir), id), POWERSHELL_APP_ID, "{dir}");
+        }
     }
 
     #[test]
