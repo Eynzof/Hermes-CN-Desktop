@@ -824,9 +824,15 @@ function reduceGatewayEventInner(
       const startedSeconds = typeof payload.turn_started_at === "number" ? payload.turn_started_at : undefined;
       if (!payload.running || !startedSeconds) return runtime;
       const startedAt = Math.round(startedSeconds * 1000);
-      if (runtime.turnStartedAt !== undefined && runtime.turnStartedAt <= startedAt) return runtime;
+      // 刷新 / resume 时回合还在进行：运行时已被清空成 idle，这里标回「进行中」。
+      // 否则界面不显示「停止」，回合结束时也没有 busy→idle，排队消息不会自动发送。
+      // 已结束的回合（settledTurn）由 reduceAfterSettledTurn 判断，不在这里翻回。
+      const joined: ChatSessionRuntime = isStreamingStatus(runtime.streamStatus) || runtime.settledTurn
+        ? runtime
+        : { ...runtime, streamStatus: "streaming", updatedAt: now };
+      if (joined.turnStartedAt !== undefined && joined.turnStartedAt <= startedAt) return joined;
       return {
-        ...runtime,
+        ...joined,
         turnStartedAt: startedAt,
         turnJoinedMidway: runtime.turnFirstTokenAt === undefined && runtime.turnStartedAt === undefined
           ? true
