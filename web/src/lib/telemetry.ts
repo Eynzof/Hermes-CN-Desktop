@@ -10,9 +10,6 @@
 //   - token_usage_daily：本机按「服务商 × 归一化模型」汇总的一天的 Token 用量、
 //     调用次数、轮次和失败轮次。服务商只报目录里的 id，自定义服务商记 custom；
 //     模型名只报主流家族，其余记 other。
-//   - relay_stats_daily（子开关「参与中转站测评」，见 relay-telemetry.ts）：
-//     按「小时 × 白名单中转 id × 模型」汇总的请求数、成功数、错误大类、断流、
-//     首 token 与吞吐分桶。
 // 不上报：对话内容、提示词、文件、密钥、会话 id、服务地址（域名、域名哈希、
 // 路径）、用户起的服务商名、错误原文、硬件信息。Worker 不保存 IP。
 import { fetchExternalJSON } from "./transport";
@@ -39,8 +36,6 @@ export const TOKEN_USAGE_LAST_REPORTED_KEY = "hermes.telemetry-token-usage-last-
 const LEGACY_DEVICE_ID_KEY = "hermes.telemetry-device-id";
 const MONTHLY_ID_KEY = "hermes.telemetry-monthly-id";
 const LAST_PING_KEY = "hermes.telemetry-last-ping-at";
-/** 中转站测评的本地待发数据（relay-telemetry.ts 读写；关闭总开关时一并清掉）。 */
-export const RELAY_TELEMETRY_PENDING_KEY = "hermes.relay-telemetry-pending";
 
 export const PING_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const MAX_TOKEN_USAGE_MODELS = 50;
@@ -133,7 +128,6 @@ export function clearTelemetryLocalState(): void {
   removeUiValue(LEGACY_DEVICE_ID_KEY);
   removeUiValue(MONTHLY_ID_KEY);
   removeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY);
-  removeUiValue(RELAY_TELEMETRY_PENDING_KEY);
 }
 
 /** 纯函数：距上次 ping 是否已超过间隔（时间戳非法视为“该发”）。 */
