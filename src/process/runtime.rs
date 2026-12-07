@@ -3225,7 +3225,10 @@ mod tests {
             assert!(desktop_cli_dir().join(name).is_file());
         }
         let out = prepend_desktop_cli_to_path(std::ffi::OsString::from("/usr/bin"));
-        assert_eq!(std::env::split_paths(&out).next().unwrap(), tmp.path().join("desktop-bin"));
+        assert_eq!(
+            std::env::split_paths(&out).next().unwrap(),
+            tmp.path().join("desktop-bin")
+        );
         std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
     }
 
