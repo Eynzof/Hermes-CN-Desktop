@@ -3,6 +3,7 @@ import { sessionStorageKey } from "@/lib/connection-scope";
 import type { ComposerSubmitShortcut } from "@/lib/composer-submit-shortcut";
 import { readUiValue, removeUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
 import { clearTelemetryLocalState } from "@/lib/telemetry";
+import { clearRelayTelemetryPending } from "@/lib/relay-telemetry";
 import hermesDefaultAvatar from "@/assets/hermes-default-avatar.png";
 
 function persistedUiBaseAtom<T>(read: () => T) {
@@ -274,6 +275,20 @@ export const telemetryEnabledAtom = atom(
     writeUiValue(TELEMETRY_ENABLED_UI_KEY, next);
     // 关闭时清掉本地的统计 id 和待发状态；再打开会重新生成新的 id。
     if (!next) clearTelemetryLocalState();
+  },
+);
+
+// 「参与中转站测评」子开关（默认开启，受上面的总开关约束）。
+const RELAY_TELEMETRY_ENABLED_UI_KEY = "hermes.relay-telemetry-enabled";
+const relayTelemetryEnabledBaseAtom = persistedUiBaseAtom<boolean>(
+  () => readUiValue<unknown>(RELAY_TELEMETRY_ENABLED_UI_KEY, true) !== false,
+);
+export const relayTelemetryEnabledAtom = atom(
+  (get) => get(relayTelemetryEnabledBaseAtom),
+  (_get, set, next: boolean) => {
+    set(relayTelemetryEnabledBaseAtom, next);
+    writeUiValue(RELAY_TELEMETRY_ENABLED_UI_KEY, next);
+    if (!next) clearRelayTelemetryPending();
   },
 );
 
