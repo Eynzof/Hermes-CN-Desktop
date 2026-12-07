@@ -1,7 +1,7 @@
 import { useAtom } from "jotai";
 import { useState } from "react";
 import { BarChart3, X } from "lucide-react";
-import { telemetryEnabledAtom } from "@/stores/ui";
+import { relayTelemetryEnabledAtom, telemetryEnabledAtom } from "@/stores/ui";
 import { readUiValue, writeUiValue } from "@/lib/ui-store";
 import { openExternalUrl } from "@/lib/external-links";
 import s from "./telemetry-notice.module.css";
@@ -11,7 +11,7 @@ export const TELEMETRY_PRIVACY_URL = "https://desktop.hermesagent.org.cn/privacy
 
 /** 设置页和首次运行卡片共用的说明文字。改这里要同步改落地站隐私说明。 */
 export const TELEMETRY_FIELDS_SUMMARY =
-  "应用版本、系统类型、语言、每月更换的随机统计 id，以及按服务商和模型汇总的每日 Token 用量与失败次数。";
+  "应用版本、系统类型、语言、每月更换的随机统计 id，按服务商和模型汇总的每日 Token 用量与失败次数，以及（可单独关闭的）中转站测评统计。";
 export const TELEMETRY_NOT_COLLECTED_SUMMARY =
   "不包含对话内容、文件、密钥、服务地址、你给服务商起的名字，也不保存 IP。";
 
@@ -25,6 +25,7 @@ export function TelemetryNotice() {
     () => readUiValue<unknown>(TELEMETRY_NOTICE_DISMISSED_KEY, false) === true,
   );
   const [enabled, setEnabled] = useAtom(telemetryEnabledAtom);
+  const [relayEnabled, setRelayEnabled] = useAtom(relayTelemetryEnabledAtom);
   if (dismissed) return null;
 
   const dismiss = () => {
@@ -51,6 +52,17 @@ export function TelemetryNotice() {
             />
             <span>参与使用统计</span>
           </label>
+          {enabled ? (
+            <label className={s.toggle}>
+              <input
+                type="checkbox"
+                checked={relayEnabled}
+                onChange={(event) => setRelayEnabled(event.currentTarget.checked)}
+                data-testid="telemetry-notice-relay-toggle"
+              />
+              <span>参与中转站测评（按小时汇总成功率、断流和延迟，不上报服务地址）</span>
+            </label>
+          ) : null}
         </div>
       </div>
       <div className={s.actions}>
