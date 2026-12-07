@@ -12,6 +12,7 @@ import {
   useSetupMemoryProvider,
   type VisibleMemoryProvider,
 } from "@/hooks/use-memory";
+import { useSupportedMemoryProviders } from "@/hooks/use-memory-provider-support";
 import { MemoryProviderConfig } from "./memory-provider-config";
 import { MemoryProviderStatus } from "./memory-provider-status";
 import {
@@ -33,6 +34,7 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
   const isConfigView = view === "config";
   const selected: VisibleMemoryProvider = view === "config" ? "openviking" : view;
   const providersQuery = useMemoryProviders({ enabled: true });
+  const supportedProviders = useSupportedMemoryProviders();
   const openVikingStatus = useMemoryProviderStatus("openviking", isConfigView || selected === "openviking");
   const hindsightStatus = useMemoryProviderStatus("hindsight", isConfigView || selected === "hindsight");
   const [actionError, setActionError] = useState("");
@@ -137,7 +139,7 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
         {providersQuery.isError && <div className={s.inlineError}>记忆后端列表读取失败：{message(providersQuery.error)}</div>}
 
         <div className={s.backendSwitcher}>
-          {VISIBLE_MEMORY_PROVIDERS.map((provider) => {
+          {supportedProviders.map((provider) => {
             const meta = MEMORY_BACKEND_META[provider];
             const status = statusQueries[provider].data;
             const state = memoryBackendState(status);
