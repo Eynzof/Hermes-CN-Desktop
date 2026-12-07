@@ -12,7 +12,6 @@ import { ProfileSwitchOverlay } from "@/components/profile-switch-overlay";
 import { RuntimeUpdateOverlay } from "@/components/runtime-update-overlay";
 import { DesktopUpdateNotifier } from "@/components/desktop-update-notifier";
 import { ConnectionAuthBanner } from "@/components/connection-auth-banner";
-import { TelemetryNotice } from "@/components/telemetry-notice";
 import { AppShell } from "@/components/app-shell/app-shell";
 import { CommandPalette } from "@/components/command-palette";
 import { NotificationActivationListener } from "@/components/notification-activation-listener";
@@ -141,7 +140,6 @@ function BackendApp() {
       <ProfileSwitchOverlay />
       <RuntimeUpdateOverlay />
       <ConnectionAuthBanner />
-      <TelemetryNotice />
       <CommandPalette />
       <NotificationActivationListener />
     </>
