@@ -7,7 +7,6 @@ import { useBootstrapActiveProfile } from "@/hooks/use-profiles";
 import { readUiValue, removeUiValue } from "@/lib/ui-store";
 import { UPDATE_ROUTE_KEY } from "@/lib/software-update";
 import { sendTelemetryPingIfDue, sendTokenUsageTelemetryIfDue } from "@/lib/telemetry";
-import { sendRelayTelemetryIfDue } from "@/lib/relay-telemetry";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { ProfileSwitchOverlay } from "@/components/profile-switch-overlay";
 import { RuntimeUpdateOverlay } from "@/components/runtime-update-overlay";
@@ -179,7 +178,6 @@ export function App() {
   useEffect(() => {
     void sendTelemetryPingIfDue();
     if (runtime.isBackendReady()) void sendTokenUsageTelemetryIfDue();
-    void sendRelayTelemetryIfDue();
   }, []);
 
   useEffect(() => {

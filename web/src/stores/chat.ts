@@ -32,7 +32,6 @@ import {
 import { queryClient } from "@/lib/query-client";
 import { readSessionModelOverride } from "@/lib/session-model-override";
 import { readLastUsedModel } from "@/lib/last-used-model";
-import { recordRelayTurn } from "@/lib/relay-telemetry";
 import { routeCliDelegationGatewayEventAtom } from "@/stores/cli-delegations";
 import { routeSubagentGatewayEventAtom } from "@/stores/subagents";
 
@@ -1766,10 +1765,6 @@ function persistCompletedTurnStats(runtime: ChatSessionRuntime, event: GatewayEv
       payload.turn_usage,
     ).catch(() => ({ turn: null, current: null }));
     const provider = turn?.provider ?? resolveTurnProvider([persistentSessionId, gatewaySessionId], metadata.model);
-    // 中转站测评：只用内核给的单次调用统计（P-110 起），本地按小时聚合。
-    try {
-      recordRelayTurn(payload.turn_usage, metadata.model);
-    } catch {}
     await recordUiTurnStats({
       id: `${persistentSessionId}:${message.id}`,
       sessionId: persistentSessionId,
