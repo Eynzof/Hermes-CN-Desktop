@@ -192,7 +192,7 @@ export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
       } />
       {assistantProfileError ? <p className={s.assistantProfileError}>{assistantProfileError}</p> : null}
       <p className={s.assistantProfileStorageHint}>名称和头像只影响桌面端的显示，不会改变模型本身。清空名称、移除头像即可恢复默认。</p>
-      <Row label="使用统计" sub={<>每天上报一次：{TELEMETRY_FIELDS_SUMMARY}{TELEMETRY_NOT_COLLECTED_SUMMARY}数据存放在境外的 Cloudflare，保存 180 天。<button type="button" className={s.inlineLinkButton} onClick={() => void openExternalUrl(TELEMETRY_PRIVACY_URL)}>隐私说明</button></>} right={
+      <Row label="使用统计" sub={<>每天上报一次：{TELEMETRY_FIELDS_SUMMARY}{TELEMETRY_NOT_COLLECTED_SUMMARY}数据存放在境外的 Cloudflare，保存 3 个月。<button type="button" className={s.inlineLinkButton} onClick={() => void openExternalUrl(TELEMETRY_PRIVACY_URL)}>隐私说明</button></>} right={
         <RadioGroup value={telemetryEnabled ? "on" : "off"} options={[{ value: "off", label: "关闭" }, { value: "on", label: "开启" }]} onChange={(v) => setTelemetryEnabled(v === "on")} />
       } />
       <ApprovalModeSection />
