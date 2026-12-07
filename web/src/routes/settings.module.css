@@ -3691,3 +3691,13 @@ button.providerWebsiteButton:hover {
   flex: 1;
   min-width: 0;
 }
+
+.inlineLinkButton {
+  margin-left: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--h-accent);
+  font: inherit;
+  cursor: pointer;
+}
