@@ -33,6 +33,7 @@ vi.mock("./components/profile-switch-overlay", () => ({ ProfileSwitchOverlay: ()
 vi.mock("./components/runtime-update-overlay", () => ({ RuntimeUpdateOverlay: () => null }));
 vi.mock("./components/desktop-update-notifier", () => ({ DesktopUpdateNotifier: () => null }));
 vi.mock("./components/connection-auth-banner", () => ({ ConnectionAuthBanner: () => null }));
+vi.mock("./components/telemetry-notice", () => ({ TelemetryNotice: () => null }));
 vi.mock("./components/command-palette", () => ({ CommandPalette: () => null }));
 vi.mock("./routes/panel", () => ({ PanelRoute: () => <div>在线工作台</div> }));
 vi.mock("./routes/offline-shell", () => ({ OfflineShell: () => <div>离线控制台</div> }));
