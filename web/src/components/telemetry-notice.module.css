@@ -1,23 +1,16 @@
+/*
+ * 首次运行的使用统计说明：放在主区域顶部、和连接提示同一个位置，占文档流，
+ * 不浮在页面上，所以不会盖住发送按钮等控件。
+ */
 .card {
-  position: fixed;
-  right: 16px;
-  bottom: 16px;
-  z-index: var(--h-z-toast, 50);
-  width: min(360px, calc(100vw - 32px));
+  flex: 0 0 auto;
   display: flex;
-  flex-direction: column;
+  align-items: flex-start;
   gap: 12px;
-  padding: 16px;
-  border: 1px solid var(--h-line);
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--h-line);
   background: var(--h-bg-pane);
   color: var(--h-text);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.12);
-}
-
-.header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .icon {
@@ -31,23 +24,19 @@
   flex-shrink: 0;
 }
 
-.title {
+.copy {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.title {
   margin: 0;
   font-size: 13px;
   font-weight: 700;
-}
-
-.close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border: 0;
-  background: transparent;
-  color: var(--h-text-3);
-  cursor: pointer;
+  line-height: 24px;
 }
 
 .body {
@@ -55,6 +44,12 @@
   color: var(--h-text-2);
   font-size: 12px;
   line-height: 1.7;
+}
+
+.toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
 }
 
 .toggle {
@@ -67,9 +62,9 @@
 
 .actions {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 12px;
 }
 
 .link {
@@ -92,5 +87,17 @@
   color: var(--h-accent-contrast);
   font-family: var(--h-font-cn);
   font-size: 12px;
+  cursor: pointer;
+}
+
+.close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  background: transparent;
+  color: var(--h-text-3);
   cursor: pointer;
 }
