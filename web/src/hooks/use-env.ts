@@ -11,10 +11,15 @@ import {
 
 export function useEnvVars() {
   const profile = useActiveProfileName();
-  return useQuery<Record<string, EnvVarInfo>>({
+  return useQuery<Record<string, EnvVarInfo>>(envQueryOptions(profile));
+}
+
+export function envQueryOptions(profile: string) {
+  return {
     queryKey: ["env", profile],
-    queryFn: ({ signal }) => fetchJSON("/api/env", { signal }, EnvVarsResponse),
-  });
+    queryFn: ({ signal }: { signal?: AbortSignal }) =>
+      fetchJSON("/api/env", { signal }, EnvVarsResponse) as Promise<Record<string, EnvVarInfo>>,
+  };
 }
 
 export function useSetEnv() {

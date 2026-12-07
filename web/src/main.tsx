@@ -1,6 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, HashRouter } from "react-router-dom";
+import { unstable_HistoryRouter as HistoryRouter } from "react-router-dom";
 import { Provider as JotaiProvider, getDefaultStore } from "jotai";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { DEFAULT_THEME_CONFIG, applyPlatformToDOM, applyThemeToDOM, normalizeThemeConfig, themeAtom, type ThemeConfig } from "@hermes/shared-ui";
@@ -11,6 +11,7 @@ import { installDebugCapture } from "./lib/debug-install";
 import { installExternalLinkHandling } from "./lib/external-links";
 import { initUiStore, readUiValue } from "./lib/ui-store";
 import { ErrorBoundary } from "./components/error-boundary";
+import { createAppHistory } from "./lib/app-history";
 import { ConfirmProvider } from "./lib/use-confirm";
 import "./styles/global.css";
 
@@ -64,20 +65,31 @@ async function bootstrap() {
   installAppVisibility();
   installDebugCapture();
 
-  const { App } = await import("./app");
+  const [{ App, routeChunkFor }, { installRoutePrefetchers }] = await Promise.all([
+    import("./app"),
+    import("./lib/route-prefetchers"),
+  ]);
   // Hydrate persisted atoms after UI store is initialized and App modules
   // are loaded. This is a safety net: in the normal flow, atoms are created
   // by the dynamic import above — after initUiStore() — so kvCache is already
   // populated and atoms get correct values. But if any code path imports
   // stores/ui before initUiStore() completes (module-import race), this
   // re-reads all persisted values from kvCache and updates the atoms.
-  const { hydratePersistedUiAtoms } = await import("./stores/ui");
+  const { hydratePersistedUiAtoms, activeProfileAtom, activeSessionIdAtom } = await import("./stores/ui");
   hydratePersistedUiAtoms(jotaiStore);
   // Hydrate chat atoms (gwSessionIdAtom) from the same populated kvCache
   const { hydratePersistedChatAtoms } = await import("./stores/chat");
   hydratePersistedChatAtoms(jotaiStore);
 
-  const Router = runtime.platform !== "web" ? HashRouter : BrowserRouter;
+  // Presses start the target route's chunk + first query and keep the old
+  // screen until they land (max 300ms) — see lib/route-hold.ts.
+  installRoutePrefetchers({
+    queryClient,
+    activeProfile: () => jotaiStore.get(activeProfileAtom),
+    activeSessionId: () => jotaiStore.get(activeSessionIdAtom),
+    routeChunk: routeChunkFor,
+  });
+  const history = createAppHistory(runtime.platform);
 
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
@@ -85,9 +97,9 @@ async function bootstrap() {
         <QueryClientProvider client={queryClient}>
           <JotaiProvider store={jotaiStore}>
             <ConfirmProvider>
-              <Router>
+              <HistoryRouter history={history}>
                 <App />
-              </Router>
+              </HistoryRouter>
             </ConfirmProvider>
           </JotaiProvider>
         </QueryClientProvider>
