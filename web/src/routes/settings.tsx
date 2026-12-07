@@ -56,6 +56,7 @@ import {
   profileSwitchingAtom,
   showReasoningAtom,
   telemetryEnabledAtom,
+  relayTelemetryEnabledAtom,
   normalizeAssistantDisplayName,
   type ConversationFontSizeMode,
 } from "@/stores/ui";
@@ -94,6 +95,7 @@ interface SettingsSectionProps {
 export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
   const [showReasoning, setShowReasoning] = useAtom(showReasoningAtom);
   const [telemetryEnabled, setTelemetryEnabled] = useAtom(telemetryEnabledAtom);
+  const [relayTelemetryEnabled, setRelayTelemetryEnabled] = useAtom(relayTelemetryEnabledAtom);
   const [composerSubmitShortcut, setComposerSubmitShortcut] = useAtom(composerSubmitShortcutAtom);
   const [assistantDisplayName, setAssistantDisplayName] = useAtom(assistantDisplayNameAtom);
   const [assistantAvatarDataUrl, setAssistantAvatarDataUrl] = useAtom(assistantAvatarDataUrlAtom);
@@ -195,6 +197,11 @@ export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
       <Row label="使用统计" sub={<>每天上报一次：{TELEMETRY_FIELDS_SUMMARY}{TELEMETRY_NOT_COLLECTED_SUMMARY}数据存放在境外的 Cloudflare，保存 180 天。<button type="button" className={s.inlineLinkButton} onClick={() => void openExternalUrl(TELEMETRY_PRIVACY_URL)}>隐私说明</button></>} right={
         <RadioGroup value={telemetryEnabled ? "on" : "off"} options={[{ value: "off", label: "关闭" }, { value: "on", label: "开启" }]} onChange={(v) => setTelemetryEnabled(v === "on")} />
       } />
+      {telemetryEnabled ? (
+        <Row label="参与中转站测评" sub="在本机按小时汇总各服务商 / 中转站的请求数、成功率、错误类别、断流和首 token 延迟，每天上报一次，供内部参考。服务地址只在本机和白名单比对，不在白名单里的记为「自定义」，本机和局域网地址记为「私有」，不上报域名。" right={
+          <RadioGroup value={relayTelemetryEnabled ? "on" : "off"} options={[{ value: "off", label: "关闭" }, { value: "on", label: "开启" }]} onChange={(v) => setRelayTelemetryEnabled(v === "on")} />
+        } />
+      ) : null}
       <ApprovalModeSection />
     </div>
   );
