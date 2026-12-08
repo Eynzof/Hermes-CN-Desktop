@@ -58,6 +58,9 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
     ? MEMORY_BACKEND_META[active as VisibleMemoryProvider]
     : undefined;
   const overallState = memoryBackendState(activeStatus);
+  // D-0061: a profile already on a provider this kernel can no longer run (Hindsight on 0.23+)
+  // has no card to switch from, so the config page offers the way back to built-in memory.
+  const activeUnsupported = Boolean(activeMeta) && !supportedProviders.includes(active as VisibleMemoryProvider);
 
   const refreshAll = () => {
     void providersQuery.refetch();
@@ -104,6 +107,16 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
     }
   };
 
+  const handleUseBuiltin = async () => {
+    setActionError("");
+    try {
+      await setProvider.mutateAsync("");
+      await providersQuery.refetch();
+    } catch (error) {
+      setActionError(message(error));
+    }
+  };
+
   if (isConfigView) {
     return (
       <section className={s.backendPanel}>
@@ -137,6 +150,23 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
         </p>
 
         {providersQuery.isError && <div className={s.inlineError}>记忆后端列表读取失败：{message(providersQuery.error)}</div>}
+
+        {activeUnsupported && (
+          <div className={s.offlineHint} role="alert">
+            <p>当前内核版本不再支持 {activeMeta?.label}，这个档案的外置记忆已无法使用。改用内置记忆后，可以再选其他后端。</p>
+            <Button
+              type="button"
+              variant="solid"
+              tone="accent"
+              size="sm"
+              disabled={setProvider.isPending}
+              onClick={() => void handleUseBuiltin()}
+            >
+              改用内置记忆
+            </Button>
+            {actionError && <div className={s.inlineError}>{actionError}</div>}
+          </div>
+        )}
 
         <div className={s.backendSwitcher}>
           {supportedProviders.map((provider) => {
