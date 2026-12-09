@@ -8,6 +8,25 @@ describe("buildCandidates", () => {
     expect(result.all.map(c => c.model)).toEqual(["mimo-new", "mimo-next"]);
   });
 
+  it("uses the MiniMax fallback only when Core has no catalog, and retains the current model", () => {
+    const provider = { slug: "minimax-cn", authenticated: true };
+    const fallback = buildCandidates({ providers: [{ ...provider, models: [] }] }, []);
+    expect(fallback.all.map(candidate => candidate.model)).toEqual([
+      "MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3",
+    ]);
+    expect(fallback.all.find(candidate => candidate.model === "MiniMax-M4")?.caps).toMatchObject({
+      contextWindow: 1_000_000, supportsTools: true, supportsVision: true,
+    });
+
+    const options = {
+      provider: "minimax-cn", model: "MiniMax-M2.7",
+      providers: [{ ...provider, models: ["MiniMax-M4", "custom-deployment"] }],
+    };
+    expect(buildCandidates(options, []).all.map(candidate => candidate.model)).toEqual([
+      "MiniMax-M2.7", "MiniMax-M4", "custom-deployment",
+    ]);
+  });
+
   it("omits providers that Core explicitly marks as unconfigured", () => {
     const options = {
       providers: [
