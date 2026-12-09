@@ -78,11 +78,6 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
         );
         handle.stop_with_token(session_token.as_deref());
     }
-
-    // Embedded runtime: finalize the interpreter AFTER agent loops are stopped
-    // (the dashboard handle above owns no process in embedded mode, so nothing
-    // to kill — the interpreter teardown is the only stop action).
-    hermes_agent_cn::embedded::shutdown();
 }
 
 fn create_and_return(path: PathBuf) -> PathBuf {
@@ -222,8 +217,62 @@ fn build_hermesui_response(
     empty_hermesui_response(404)
 }
 
+/// Record Rust panics before the default hook runs (#196, Core #136). A panic
+/// that crosses the WebView/FFI boundary aborts the process with 0xC0000409 and
+/// no dialog; without this file users and maintainers have nothing to go on.
+/// The path is resolved once here so the hook itself cannot panic again.
+fn install_panic_log() {
+    let path = runtime::runtime_root()
+        .join("logs")
+        .join("desktop-panic.log");
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = write_panic_record(&path, info);
+        default_hook(info);
+    }));
+}
+
+fn write_panic_record(
+    path: &std::path::Path,
+    info: &std::panic::PanicHookInfo<'_>,
+) -> std::io::Result<()> {
+    use std::io::Write as _;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    if fs::metadata(path)
+        .map(|m| m.len() > 1_048_576)
+        .unwrap_or(false)
+    {
+        let _ = fs::remove_file(path);
+    }
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let thread = std::thread::current();
+    writeln!(
+        file,
+        "[{secs}] desktop {} thread '{}' panicked: {info}",
+        env!("CARGO_PKG_VERSION"),
+        thread.name().unwrap_or("<unnamed>"),
+    )?;
+    writeln!(file, "{}", std::backtrace::Backtrace::force_capture())?;
+    Ok(())
+}
+
 fn main() {
+    #[cfg(windows)]
+    if commands::app_update::run_windows_updater_helper_if_requested() {
+        return;
+    }
+
     env_logger::init();
+    install_panic_log();
 
     // Windows: keep the WebView2 user-data folder (network cache, IndexedDB,
     // service workers, GPU cache — all of which grow over time) under the same
@@ -241,8 +290,9 @@ fn main() {
     // Single-instance guard per runtime root (issue #366): a second launch
     // against the SAME data root focuses the incumbent window and exits;
     // distinct roots (portable copies side by side) keep coexisting. The
-    // guard lives on main's stack so the lock is held until process exit.
-    let _instance_guard = match instance::try_acquire() {
+    // Release it in RunEvent::Exit, before Tauri spawns a replacement process.
+    // Holding it until process exit makes a restart look like a second launch.
+    let mut instance_guard = match instance::try_acquire() {
         instance::SingleInstance::Acquired(guard) => Some(guard),
         instance::SingleInstance::AlreadyRunning => {
             log::info!(
@@ -270,6 +320,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(app_state)
         // Track B UI hot update: serve the webview from the writable
         // `ui/versions/<v>/` tree (signed `appVersionFloor` gate + path-traversal
@@ -286,6 +337,7 @@ fn main() {
         .setup(move |app| {
             use tauri::Manager;
             let state = app.state::<AppState>();
+            commands::software_update::initialize(app.handle().clone());
 
             // Create the main window: production loads the hot-updatable UI
             // through the `hermesui:` custom scheme; dev builds keep the Vite
@@ -648,10 +700,11 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-  commands::gateway::get_runtime_config,
-  commands::gateway::refresh_gateway_url,
-  commands::gateway::get_backend_version,
+            commands::gateway::get_runtime_config,
+            commands::gateway::refresh_gateway_url,
             commands::fatal_error::fatal_error_and_exit,
+            #[cfg(windows)]
+            commands::microphone::windows_microphone_permission,
             commands::connection::get_connection_config,
             commands::connection::save_connection_config,
             commands::connection::probe_connection_config,
@@ -679,10 +732,21 @@ fn main() {
             commands::session_export::export_session_json,
             commands::debug_bundle::export_debug_bundle,
             commands::desktop_update::desktop_check_update,
+            commands::software_update::software_update_snapshot,
+            commands::software_update::software_update_check,
+            commands::software_update::software_update_download,
+            commands::software_update::software_update_cancel,
+            commands::software_update::software_update_apply,
+            commands::software_update::software_update_acknowledge,
+            commands::software_update::software_update_rollback,
             commands::app_update::app_update_check,
+            commands::app_update::app_update_pending,
+            commands::app_update::app_update_download,
             commands::app_update::app_update_install,
             hermes_agent_cn::update_config::get_update_config,
             hermes_agent_cn::update_config::set_update_config,
+            hermes_agent_cn::update_config::import_update_invitation,
+            hermes_agent_cn::update_config::get_update_credential_status,
             commands::devtools::toggle_devtools,
             commands::environment::environment_check,
             commands::coding_agents::coding_agents_check,
@@ -713,6 +777,9 @@ fn main() {
             commands::ws_proxy::gateway_ws_open,
             commands::ws_proxy::gateway_ws_send,
             commands::ws_proxy::gateway_ws_close,
+            commands::soul_store::soul_store_read,
+            commands::soul_store::soul_store_write,
+            commands::soul_store::soul_store_remove,
             commands::ui_store::ui_store_snapshot,
             commands::ui_store::ui_store_set_kv,
             commands::ui_store::ui_store_remove_kv,
@@ -769,12 +836,13 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building Hermes Agent 中文社区桌面版");
 
-    app.run(move |app_handle, event| match event {
+    let code = app.run_return(move |app_handle, event| match event {
         tauri::RunEvent::ExitRequested { .. } => {
             quit_requested.store(true, Ordering::Relaxed);
         }
         tauri::RunEvent::Exit => {
             shutdown_owned_runtime(app_handle, "app exit");
+            drop(instance_guard.take());
         }
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen { .. } => {
@@ -782,4 +850,5 @@ fn main() {
         }
         _ => {}
     });
+    std::process::exit(commands::fatal_error::process_exit_code(code));
 }

@@ -6,6 +6,8 @@ import type { ConfigSchemaResponse, ElevenLabsVoicesResponse, EnvVarInfo } from 
 import { useConfig, useConfigSchema, useSaveConfig } from "@/hooks/use-config";
 import { useEnvVars, useSetEnv } from "@/hooks/use-env";
 import { useMicRecorder } from "@/hooks/use-mic-recorder";
+import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
+import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
 import {
   getElevenLabsVoices,
   speakText,
@@ -51,6 +53,7 @@ interface VoiceSettingsViewProps {
   onDraftChange?: (draft: VoiceSettingsDraft) => void;
   onSave?: () => void;
   onTestStt?: () => void;
+  onPermissionCleared?: () => void;
   onTestTts?: () => void;
   onTtsSampleTextChange?: (value: string) => void;
 }
@@ -184,7 +187,7 @@ function ProviderFields({
                 value={String(value ?? "")}
                 onChange={(event) => updateValue(key, event.target.value)}
               >
-                <option value="">使用 runtime 默认值</option>
+                <option value="">使用默认值</option>
                 {options.map((option) => (
                   <option key={option} value={option}>{fieldOptionLabel(key, option, elevenLabsVoices)}</option>
                 ))}
@@ -194,7 +197,7 @@ function ProviderFields({
                 id={`voice-field-${key}`}
                 className={s.input}
                 value={String(value ?? "")}
-                placeholder={VOICE_FIELD_PLACEHOLDERS[key] ?? "使用 runtime 默认值"}
+                placeholder={VOICE_FIELD_PLACEHOLDERS[key] ?? "使用默认值"}
                 onChange={(event) => {
                   const nextValue = field?.type === "number" && event.target.value.trim()
                     ? Number(event.target.value)
@@ -222,10 +225,11 @@ export function VoiceSettingsView({
   sttTesting = false,
   ttsTesting = false,
   feedback = null,
-  ttsSampleText = "你好，我是 Hermes。语音合成配置已经可以使用。",
+  ttsSampleText = "你好，我是 Hermes。听到这段话，说明语音朗读已经配置好了。",
   onDraftChange,
   onSave,
   onTestStt,
+  onPermissionCleared,
   onTestTts,
   onTtsSampleTextChange,
 }: VoiceSettingsViewProps) {
@@ -238,8 +242,8 @@ export function VoiceSettingsView({
     <div className={s.page}>
       <section className={s.hero}>
         <div>
-          <h2>语音模型配置</h2>
-          <p>在这里配置 Composer 语音转文字和助手回复朗读。API Key 会写入当前档案的 .env，模型与开关写入 config.yaml。</p>
+          <h2>语音设置</h2>
+          <p>设置输入框的语音输入和回复朗读。API Key 保存在当前档案的 .env，其他设置保存在 config.yaml。</p>
         </div>
         <div className={s.heroActions}>
           <button type="button" className={s.primaryButton} onClick={onSave} disabled={saving}>
@@ -255,9 +259,9 @@ export function VoiceSettingsView({
             <div>
               <div className={s.cardTitle}>
                 <Mic size={16} />
-                <h3>语音识别 STT</h3>
+                <h3>语音识别（STT）</h3>
               </div>
-              <p className={s.cardDesc}>选择录音转写提供方。当前 Composer 麦克风按钮会使用这里的配置。</p>
+              <p className={s.cardDesc}>选择把语音转成文字的服务商，输入框的麦克风按钮会用这里的设置。</p>
             </div>
             <EnvBadge envVars={envVars} envKey={sttEnvKey} />
           </div>
@@ -278,7 +282,7 @@ export function VoiceSettingsView({
                 className={s.input}
                 type="password"
                 value={draft.sttApiKey}
-                placeholder={envConfigured(envVars, sttEnvKey) ? `已配置 ${sttEnvKey}，留空则保留` : `填写 ${sttEnvKey}`}
+                placeholder={envConfigured(envVars, sttEnvKey) ? `已配置 ${sttEnvKey}，留空则不变` : `填写 ${sttEnvKey}`}
                 onChange={(event) => onDraftChange?.({ ...draft, sttApiKey: event.target.value })}
               />
               <span className={s.fieldHint}><KeyRound size={12} /> {sttEnvKey}</span>
@@ -295,8 +299,9 @@ export function VoiceSettingsView({
           <div className={s.cardActions}>
             <button type="button" className={s.button} onClick={onTestStt} disabled={sttTesting || !draft.sttEnabled}>
               {sttTesting ? <LoadingIndicator size="sm" /> : <Mic size={16} />}
-              {sttTesting ? "录音测试中…" : "测试识别"}
+              {sttTesting ? "正在录音…" : "测试识别"}
             </button>
+            <MicrophonePermissionRecovery className={s.button} refreshOnDenial={feedback?.message === SAVED_MICROPHONE_BLOCK} onCleared={onPermissionCleared} />
           </div>
         </section>
 
@@ -305,9 +310,9 @@ export function VoiceSettingsView({
             <div>
               <div className={s.cardTitle}>
                 <Volume2 size={16} />
-                <h3>回复朗读 TTS</h3>
+                <h3>回复朗读（TTS）</h3>
               </div>
-              <p className={s.cardDesc}>选择助手回复朗读提供方。消息里的“朗读”按钮会使用这里的配置。</p>
+              <p className={s.cardDesc}>选择朗读回复的服务商，消息下方的“朗读”按钮会用这里的设置。</p>
             </div>
             <EnvBadge envVars={envVars} envKey={ttsEnvKey} />
           </div>
@@ -328,7 +333,7 @@ export function VoiceSettingsView({
                 className={s.input}
                 type="password"
                 value={draft.ttsApiKey}
-                placeholder={envConfigured(envVars, ttsEnvKey) ? `已配置 ${ttsEnvKey}，留空则保留` : `填写 ${ttsEnvKey}`}
+                placeholder={envConfigured(envVars, ttsEnvKey) ? `已配置 ${ttsEnvKey}，留空则不变` : `填写 ${ttsEnvKey}`}
                 onChange={(event) => onDraftChange?.({ ...draft, ttsApiKey: event.target.value })}
               />
               <span className={s.fieldHint}><KeyRound size={12} /> {ttsEnvKey}</span>
@@ -348,7 +353,7 @@ export function VoiceSettingsView({
           ) : null}
 
           <div className={s.field}>
-            <label htmlFor="voice-tts-sample">朗读测试文本</label>
+            <label htmlFor="voice-tts-sample">试听文本</label>
             <textarea
               id="voice-tts-sample"
               className={s.textarea}
@@ -359,7 +364,7 @@ export function VoiceSettingsView({
           <div className={s.cardActions}>
             <button type="button" className={s.button} onClick={onTestTts} disabled={ttsTesting}>
               {ttsTesting ? <LoadingIndicator size="sm" /> : <Play size={16} />}
-              {ttsTesting ? "朗读测试中…" : "测试朗读"}
+              {ttsTesting ? "正在朗读…" : "试听"}
             </button>
           </div>
         </section>
@@ -371,14 +376,14 @@ export function VoiceSettingsView({
                 <CheckCircle2 size={16} />
                 <h3>体验设置</h3>
               </div>
-              <p className={s.cardDesc}>这些设置会影响 Composer 录音体验和新完成助手回复的自动朗读行为。</p>
+              <p className={s.cardDesc}>调整录音方式，以及是否自动朗读新回复。</p>
             </div>
           </div>
 
           <div className={s.switchRow}>
             <span className={s.switchText}>
               <strong>启用语音识别</strong>
-              <span>关闭后 Composer 麦克风按钮不可用。</span>
+              <span>关闭后，输入框的麦克风按钮将不可用。</span>
             </span>
             <button
               type="button"
@@ -390,21 +395,21 @@ export function VoiceSettingsView({
           </div>
           <div className={s.switchRow}>
             <span className={s.switchText}>
-              <strong>自动朗读助手回复</strong>
-              <span>只朗读新完成的助手消息，不会朗读历史消息。</span>
+              <strong>自动朗读回复</strong>
+              <span>只朗读新的回复，不会朗读历史消息。</span>
             </span>
             <button
               type="button"
               className={s.toggle}
               data-on={draft.autoTts ? "true" : undefined}
-              aria-label="自动朗读助手回复"
+              aria-label="自动朗读回复"
               onClick={() => onDraftChange?.({ ...draft, autoTts: !draft.autoTts })}
             />
           </div>
           <div className={s.switchRow}>
             <span className={s.switchText}>
               <strong>最长录音时长</strong>
-              <span>到达上限后自动停止并开始转写。</span>
+              <span>录满后自动停止并开始识别。</span>
             </span>
             <input
               className={s.input}
@@ -440,7 +445,7 @@ export function VoiceRoute() {
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [sttTesting, setSttTesting] = useState(false);
   const [ttsTesting, setTtsTesting] = useState(false);
-  const [ttsSampleText, setTtsSampleText] = useState("你好，我是 Hermes。语音合成配置已经可以使用。");
+  const [ttsSampleText, setTtsSampleText] = useState("你好，我是 Hermes。听到这段话，说明语音朗读已经配置好了。");
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
@@ -472,7 +477,7 @@ export function VoiceRoute() {
         await setEnv.mutateAsync(update);
       }
       setDraft((current) => current ? { ...current, sttApiKey: "", ttsApiKey: "" } : current);
-      setFeedback({ tone: "ok", message: "语音配置已保存。API Key 已写入当前档案的 .env，语音模型设置已写入 config.yaml。" });
+      setFeedback({ tone: "ok", message: "语音设置已保存。" });
     } catch (error) {
       setFeedback({ tone: "error", message: voiceErrorMessage(error, "保存语音配置失败") });
     }
@@ -481,18 +486,18 @@ export function VoiceRoute() {
   const testStt = async () => {
     if (!draft) return;
     setSttTesting(true);
-    setFeedback({ tone: "info", message: `请开始说话，录音将在 ${Math.max(1, Math.trunc(draft.maxRecordingSeconds || 120))} 秒内自动停止。` });
+    setFeedback({ tone: "info", message: `请开始说话，录音会在 ${Math.max(1, Math.trunc(draft.maxRecordingSeconds || 120))} 秒内自动停止。` });
     try {
       await micRecorder.start();
       await new Promise((resolve) => window.setTimeout(resolve, Math.min(5, Math.max(1, draft.maxRecordingSeconds)) * 1000));
       const recording = await micRecorder.stop();
-      if (!recording?.audio) throw new Error("录音为空，请重新测试。");
+      if (!recording?.audio) throw new Error("没有录到声音，请再试一次。");
       const result = await transcribeAudioBlob(recording.audio);
       setFeedback({
         tone: "ok",
         message: result.transcript
           ? `识别成功：${result.transcript}`
-          : "识别请求完成，但没有返回文字。请确认语音内容清晰或切换识别提供方。",
+          : "识别完成，但没有识别出文字。请说得清楚一些，或换一个服务商试试。",
       });
     } catch (error) {
       micRecorder.cancel();
@@ -505,7 +510,7 @@ export function VoiceRoute() {
   const testTts = async () => {
     const text = ttsSampleText.trim();
     if (!text) {
-      setFeedback({ tone: "error", message: "请先填写朗读测试文本。" });
+      setFeedback({ tone: "error", message: "请先填写试听文本。" });
       return;
     }
     setTtsTesting(true);
@@ -516,7 +521,7 @@ export function VoiceRoute() {
       const audio = new Audio(result.data_url);
       audioRef.current = audio;
       await audio.play();
-      setFeedback({ tone: "ok", message: "朗读测试已开始播放。" });
+      setFeedback({ tone: "ok", message: "正在播放试听…" });
     } catch (error) {
       setFeedback({ tone: "error", message: voiceErrorMessage(error, "朗读测试失败") });
     } finally {
@@ -526,7 +531,7 @@ export function VoiceRoute() {
 
   if (configLoading || schemaLoading || !config || !schema || !draft) {
     return (
-      <SectionShell title="语音" sub="配置语音转文字和回复朗读。">
+      <SectionShell title="语音" sub="设置语音输入和回复朗读。">
         <LoadingState variant="page" label="正在加载语音配置…" />
       </SectionShell>
     );
@@ -534,7 +539,7 @@ export function VoiceRoute() {
 
   const existingStt = getVoiceConfigValue(config, "stt.provider");
   const existingTts = getVoiceConfigValue(config, "tts.provider");
-  const sub = `当前 STT：${typeof existingStt === "string" ? existingStt : "local"} · 当前 TTS：${typeof existingTts === "string" ? existingTts : "edge"}`;
+  const sub = `语音识别：${typeof existingStt === "string" ? existingStt : "local"} · 回复朗读：${typeof existingTts === "string" ? existingTts : "edge"}`;
 
   return (
     <SectionShell title="语音" sub={sub}>
@@ -552,6 +557,7 @@ export function VoiceRoute() {
         ttsSampleText={ttsSampleText}
         onDraftChange={setDraft}
         onSave={() => void save()}
+        onPermissionCleared={() => setFeedback(null)}
         onTestStt={() => void testStt()}
         onTestTts={() => void testTts()}
         onTtsSampleTextChange={setTtsSampleText}

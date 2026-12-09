@@ -1,8 +1,12 @@
+import { beginStoppingTurnAtom, stoppingTurnsAtom } from "@/stores/stopping-turn";
 import { useCallback, useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { getDefaultStore, useAtomValue, useSetAtom } from "jotai";
+import { getDefaultStore, useAtomValue, useSetAtom, useStore } from "jotai";
 import {
   ConfigSetResult,
+  SubagentSteerResult,
+  SubagentInterruptResult,
+  SessionRedirectResult,
   CommandDispatchResult,
   FileAttachResult,
   ImageAttachResult,
@@ -18,12 +22,15 @@ import {
   SessionUsageResult,
   SessionCompressResult,
   type GatewayEvent,
+  type MessagesResponse,
 } from "@hermes/protocol";
-import { CN_BACKEND_PROVIDER_SLUGS } from "@/lib/cn-provider-slugs";
-import { getGatewayClient } from "@/lib/gateway-client";
+import { messagesResponseToHermesUIMessages } from "@/components/chat/message-adapter";
+import { MODEL_OPTIONS_SLUG_FILTER } from "@/lib/cn-provider-slugs";
+import { getGatewayClient, type GatewayDispatchObserver } from "@/lib/gateway-client";
 import {
   isDefinitiveMissingSessionError,
   reattachAfterReconnect,
+  runningTurnStartedAt,
 } from "@/lib/gateway-reconnect";
 import {
   getCachedModelOptions,
@@ -47,6 +54,7 @@ import { sessionCreateParams } from "@/lib/session-create";
 import {
   applyGatewayEventAtom,
   chatRuntimeBySessionAtom,
+  appendSteerAtom,
   createEmptyChatRuntime,
   ensureChatSessionAtom,
   gwConnectionAtom,
@@ -54,7 +62,7 @@ import {
   markSessionInterruptedAtom,
   markStreamsReconnectingAtom,
   resetChatSessionAtom,
-  resetStreamStateAtom,
+  restorePendingClarificationAtom,
   setSessionErrorAtom,
   startPromptAtom,
   terminateAllStreamsAtom,
@@ -128,10 +136,20 @@ async function reattachActiveSessionAfterReconnect(): Promise<void> {
             { timeoutMs: 300_000 },
           ),
         ),
-      onResumed: (gatewaySessionId, persistentId) => {
+      onResumed: (gatewaySessionId, persistentId, pendingClarify, turnStartedAt) => {
         rememberSessionMapping(gatewaySessionId, persistentId);
         mirrorSessionWorkspaceMapping(gatewaySessionId, persistentId);
         store.set(gwSessionIdAtom, gatewaySessionId);
+        // 刷新页面后运行时是空的：回合还在进行就标回「进行中」，显示「停止」，
+        // 回合结束时的 busy→idle 才能把排队消息自动发出去。
+        if (turnStartedAt !== undefined) {
+          store.set(applyGatewayEventAtom, {
+            type: "session.info",
+            session_id: gatewaySessionId,
+            payload: { running: true, turn_started_at: turnStartedAt },
+          });
+        }
+        store.set(restorePendingClarificationAtom, gatewaySessionId, pendingClarify);
       },
       onResumeFailed: (error) => {
         // A timeout or temporarily wedged backend does not mean the persistent
@@ -260,10 +278,6 @@ function errorMessage(error: unknown): string {
   return humanizeGatewayError(error);
 }
 
-function isSessionBusyError(error: unknown): boolean {
-  return error instanceof Error && error.message.toLowerCase().includes("session busy");
-}
-
 function errorMessageFromUnknown(error: unknown): string {
   return humanizeGatewayError(error);
 }
@@ -306,6 +320,7 @@ export interface CreatedBranchSession {
 }
 
 export function useGateway() {
+  const store = useStore();
   const queryClient = useQueryClient();
   const connectionState = useAtomValue(gwConnectionAtom);
   const gwSessionId = useAtomValue(gwSessionIdAtom);
@@ -316,9 +331,20 @@ export function useGateway() {
   const applyGatewayEvent = useSetAtom(applyGatewayEventAtom);
   const ensureChatSession = useSetAtom(ensureChatSessionAtom);
   const resetChatSession = useSetAtom(resetChatSessionAtom);
-  const resetStreamState = useSetAtom(resetStreamStateAtom);
+  const restorePendingClarification = useSetAtom(restorePendingClarificationAtom);
   const markSessionInterrupted = useSetAtom(markSessionInterruptedAtom);
-  const startPrompt = useSetAtom(startPromptAtom);
+  const startPromptInStore = useSetAtom(startPromptAtom);
+  const activeProfile = useAtomValue(activeProfileAtom);
+  const startPrompt = useCallback((params: Parameters<typeof startPromptInStore>[0]) => {
+    const persistentId = resolvePersistentSessionId(params.sessionId) ?? params.sessionId;
+    const history = queryClient.getQueryData<MessagesResponse>(["session-messages", activeProfile, persistentId]);
+    startPromptInStore({
+      ...params,
+      // Capture at submission, before a refetch can include this new turn.
+      // Keep the boundary local to this profile and persistent conversation.
+      historyBoundaryId: history ? messagesResponseToHermesUIMessages(history).at(-1)?.id ?? null : undefined,
+    });
+  }, [activeProfile, queryClient, startPromptInStore]);
   const setSessionError = useSetAtom(setSessionErrorAtom);
   const setSessionTipRedirect = useSetAtom(sessionTipRedirectAtom);
   const terminateAllStreams = useSetAtom(terminateAllStreamsAtom);
@@ -328,7 +354,11 @@ export function useGateway() {
     if (gatewayEventChangesSessionList(event)) {
       void invalidateSessionListQueries(queryClient);
     }
-  }, [applyGatewayEvent, queryClient]);
+    if (event.type === "message.complete") {
+      // The kernel posts completion before its usage writer has necessarily flushed.
+      setTimeout(() => void queryClient.invalidateQueries({ queryKey: ["analytics", activeProfile] }), 500);
+    }
+  }, [activeProfile, applyGatewayEvent, queryClient]);
 
   const activeRuntime = gwSessionId ? runtimeBySession[gwSessionId] : undefined;
   const streamStatus = activeRuntime?.streamStatus ?? "idle";
@@ -379,7 +409,7 @@ export function useGateway() {
   ): Promise<CreatedBranchSession> => {
     const parentSessionId = options.parentSessionId.trim();
     if (!parentSessionId) throw new Error("缺少待分叉的会话 ID");
-    if (options.messages.length === 0) throw new Error("当前会话没有可用于分叉的对话内容");
+    if (options.messages.length === 0) throw new Error("当前对话还没有内容，无法分叉");
 
     ensureSubscribed();
     const result = parseGatewayResult(
@@ -417,17 +447,17 @@ export function useGateway() {
   }, [ensureSubscribed, gwSessionId, queryClient, setGwSessionId]);
 
   const beginPrompt = useCallback(
-    (sessionId: string, text: string, now?: number, images?: ImageEntry[]) => {
+    (sessionId: string, text: string, now?: number, images?: ImageEntry[], retry?: boolean) => {
       ensureSubscribed();
       ensureChatSession(sessionId);
-      startPrompt({ sessionId, text, now, images });
+      startPrompt({ sessionId, text, now, images, retry });
     },
     [ensureChatSession, ensureSubscribed, startPrompt],
   );
 
   const failPrompt = useCallback(
-    (sessionId: string, error: unknown) => {
-      setSessionError({ sessionId, message: errorMessageFromUnknown(error) });
+    (sessionId: string, error: unknown, since?: number) => {
+      setSessionError({ sessionId, message: errorMessageFromUnknown(error), since });
     },
     [setSessionError],
   );
@@ -446,6 +476,16 @@ export function useGateway() {
     mirrorSessionWorkspaceMapping(result.session_id, resumed);
     setGwSessionId(result.session_id);
     resetChatSession(result.session_id);
+    // 回合进行中 resume：沿用 Core 记录的回合开始时间（计时不归零、TTFT 不记成 0）。
+    const turnStartedAt = runningTurnStartedAt(result);
+    if (turnStartedAt !== undefined) {
+      applyGatewayEvent({
+        type: "session.info",
+        session_id: result.session_id,
+        payload: { running: true, turn_started_at: turnStartedAt },
+      });
+    }
+    restorePendingClarification(result.session_id, result.pending_clarify);
     // Compression rotated the conversation onto a new continuation: the backend
     // followed the chain and resumed a different persistent id than we asked
     // for. Record it so the detail route can project onto the live tip instead
@@ -453,7 +493,7 @@ export function useGateway() {
     setSessionTipRedirect((prev) => recordTipRedirect(prev, persistentSessionId, result.resumed));
     void invalidateSessionListQueries(queryClient);
     return result.session_id;
-  }, [ensureSubscribed, queryClient, resetChatSession, setGwSessionId, setSessionTipRedirect]);
+  }, [applyGatewayEvent, ensureSubscribed, queryClient, resetChatSession, restorePendingClarification, setGwSessionId, setSessionTipRedirect]);
 
   const sendPrompt = useCallback(
     async (
@@ -464,11 +504,18 @@ export function useGateway() {
         images?: string[];
         displayImages?: ImageEntry[];
         skipOptimisticStart?: boolean;
+        afterStop?: boolean;
+        dispatch?: GatewayDispatchObserver;
       },
     ) => {
       ensureSubscribed();
       ensureChatSession(sessionId);
-      if (!options?.skipOptimisticStart) {
+      const stop = store.get(stoppingTurnsAtom)[sessionId];
+      const outcome = stop ? await stop.done : undefined;
+      if (outcome === "failed") throw new Error("没能停止上一条回复，请重新发送");
+      // If Core never reported a terminal frame, let its queue own the prompt.
+      // Starting an optimistic bubble here could let A's late completion close B.
+      if (!options?.skipOptimisticStart && outcome !== "timed-out") {
         startPrompt({
           sessionId,
           text: options?.displayText ?? text,
@@ -480,35 +527,22 @@ export function useGateway() {
         const params = PromptSubmitParams.parse({
           session_id: sessionId,
           text,
+          ...((stop || options?.afterStop) ? { queued: true } : {}),
           ...(options?.images?.length ? { images: options.images } : {}),
         });
 
-        try {
-          await getGatewayClient().request("prompt.submit", params);
-        } catch (err) {
-          if (isSessionBusyError(err)) {
-            await getGatewayClient().request(
-              "session.interrupt",
-              { session_id: sessionId },
-              { timeoutMs: 10_000 },
-            );
-            resetStreamState(sessionId);
-            await getGatewayClient().request("prompt.submit", params);
-          } else {
-            throw err;
-          }
-        }
+        await getGatewayClient().request("prompt.submit", params, options?.dispatch ? { dispatch: options.dispatch } : undefined);
 
         // `prompt.submit` has already acknowledged the turn. Session-title
         // lookup is only mapping maintenance and may contend with the active
         // turn's database write, so it must not delay composer cleanup.
         void rememberPersistentSessionKey(sessionId);
       } catch (error) {
-        setSessionError({ sessionId, message: errorMessage(error) });
+        if (!options?.dispatch) setSessionError({ sessionId, message: errorMessage(error) });
         throw error;
       }
     },
-    [ensureChatSession, ensureSubscribed, resetStreamState, setSessionError, startPrompt],
+    [ensureChatSession, ensureSubscribed, setSessionError, startPrompt, store],
   );
 
   const getSessionUsage = useCallback(
@@ -558,7 +592,7 @@ export function useGateway() {
           await getGatewayClient().request(
             "model.options",
             {
-              slug_filter: CN_BACKEND_PROVIDER_SLUGS,
+              slug_filter: MODEL_OPTIONS_SLUG_FILTER,
               ...(sessionId ? { session_id: sessionId } : {}),
             },
           ),
@@ -648,6 +682,7 @@ export function useGateway() {
   const listProviderModels = useCallback(
     async (params: {
       provider: string;
+      profile?: string;
       api_key?: string;
       base_url?: string;
       /** "anthropic_messages" 让后端用 Anthropic 协议（x-api-key + /v1/models）列模型。 */
@@ -669,6 +704,7 @@ export function useGateway() {
       sessionId: string,
       model: string,
       provider?: string,
+      confirmed = false,
     ): Promise<ConfigSetResult> => {
       ensureSubscribed();
       const value = buildGatewayModelConfigValue(model, provider);
@@ -678,11 +714,14 @@ export function useGateway() {
           session_id: sessionId,
           key: "model",
           value,
+          ...(confirmed ? { confirm_expensive_model: true } : {}),
         }),
         "config.set",
       );
+      if (result.confirm_required) return result;
       invalidateModelOptionsCache(sessionId);
-      await Promise.all([
+      // The gateway has applied the model. Refreshing views must not hold the next prompt.
+      void Promise.all([
         queryClient.invalidateQueries({ queryKey: ["sessions"] }),
         queryClient.invalidateQueries({ queryKey: ["session"] }),
         queryClient.invalidateQueries({ queryKey: ["model-info"] }),
@@ -824,6 +863,10 @@ export function useGateway() {
       const gatewaySessionId = resolveGatewaySessionId(sessionId) ?? sessionId;
       if (!gatewaySessionId) return;
       ensureSubscribed();
+      const stop = store.set(beginStoppingTurnAtom, gatewaySessionId);
+      void stop.done.then(outcome => {
+        if (outcome === "timed-out") markSessionInterrupted(gatewaySessionId);
+      });
 
       try {
         await getGatewayClient().request(
@@ -832,13 +875,51 @@ export function useGateway() {
           { timeoutMs: 10_000 },
         );
       } catch (error) {
+        stop.finish("failed");
         setSessionError({ sessionId: gatewaySessionId, message: errorMessage(error) });
         throw error;
       }
 
-      markSessionInterrupted(gatewaySessionId);
+      if (store.get(stoppingTurnsAtom)[gatewaySessionId]?.done === stop.done) {
+        markSessionInterrupted(gatewaySessionId);
+      }
     },
-    [ensureSubscribed, markSessionInterrupted, setSessionError],
+    [ensureSubscribed, markSessionInterrupted, setSessionError, store],
+  );
+
+  /**
+   * 「立即发送」：回复进行中把一条纯文字消息即时送达 agent（Core
+   * session.redirect，见 protocol SessionRedirectResult）。被接受时把它作为
+   * steer part 挂到当前回复上；回合已结束、旧运行时没有这个方法、或网关
+   * 报错时返回 "rejected"，调用方保留排队，等回复结束后照常发送。
+   */
+  const redirectSession = useCallback(
+    async (sessionId: string, text: string): Promise<"redirected" | "queued" | "rejected"> => {
+      const gatewaySessionId = resolveGatewaySessionId(sessionId) ?? sessionId;
+      const trimmed = text.trim();
+      if (!gatewaySessionId || !trimmed) return "rejected";
+      ensureSubscribed();
+      let status: "redirected" | "queued" | "rejected";
+      try {
+        status = parseGatewayResult(
+          SessionRedirectResult,
+          await getGatewayClient().request(
+            "session.redirect",
+            { session_id: gatewaySessionId, text: trimmed },
+            { timeoutMs: 10_000 },
+          ),
+          "session.redirect",
+        ).status;
+      } catch (error) {
+        console.warn("session.redirect failed; keeping the prompt queued:", error);
+        return "rejected";
+      }
+      if (status !== "rejected") {
+        store.set(appendSteerAtom, { sessionId: gatewaySessionId, text: trimmed });
+      }
+      return status;
+    },
+    [ensureSubscribed, store],
   );
 
   const setSessionTitle = useCallback(
@@ -901,7 +982,27 @@ export function useGateway() {
     attachFile,
     detectDroppedPath,
     interruptSession,
+    redirectSession,
     setSessionTitle,
     disconnect,
   };
+}
+
+/** Uses the existing session transport so Core can verify child ownership. */
+export function useSubagentControl(sessionId?: string) {
+  const steer = useCallback(async (subagentId: string, text: string) => {
+    if (!sessionId) throw new Error("请先打开一个对话。");
+    return parseGatewayResult(SubagentSteerResult,
+      await getGatewayClient().request("subagent.steer", {
+        session_id: sessionId, subagent_id: subagentId, text,
+      }), "subagent.steer");
+  }, [sessionId]);
+  const stop = useCallback(async (subagentId: string) => {
+    if (!sessionId) throw new Error("请先打开一个对话。");
+    return parseGatewayResult(SubagentInterruptResult,
+      await getGatewayClient().request("subagent.interrupt", {
+        session_id: sessionId, subagent_id: subagentId,
+      }), "subagent.interrupt");
+  }, [sessionId]);
+  return { steer, stop };
 }

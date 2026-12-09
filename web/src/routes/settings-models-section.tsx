@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Dispatch, KeyboardEvent as ReactKeyboardEvent, SetStateAction } from "react";
 import { createPortal } from "react-dom";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   closestCenter,
   DndContext,
@@ -17,10 +17,16 @@ import {
   useSortable,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useActiveProfileName } from "@/hooks/use-profiles";
+import { fetchJSON } from "@/lib/transport";
+import { backendScopeKey } from "@/lib/model-options-cache";
+import { isMissingFromListing, providerListingRoute, recordProviderListing, useProviderListings } from "@/lib/provider-listings";
 import { useConfig, useModelInfo, useSaveConfig } from "@/hooks/use-config";
 import { useDeleteEnv, useEnvVars, useRevealEnv, useSetEnv } from "@/hooks/use-env";
 import { useGateway } from "@/hooks/use-gateway";
-import { providerModelsErrorText, useProviderModels } from "@/hooks/use-provider-models";
+import { codingPlanModelOptions, providerModelsErrorText, useProviderModels } from "@/hooks/use-provider-models";
+import { localNetworkPermissionHint } from "@/lib/local-network-hint";
 import type { ModelInfo, ProviderProbeResult } from "@hermes/protocol";
 import {
   apiModeBadgeLabel,
@@ -29,12 +35,20 @@ import {
   buildCustomProviderDeleteUpdate,
   buildProviderConfigUpdate,
   buildProviderOrderUpdate,
+  desktopRuntimeProvider,
+  needsStepfunPaygRepair,
+  stepfunPaygRepairUpdate,
+  type CurrentEndpoint,
   buildProviderSettingsUpdate,
   chatEndpointPreviewUrl,
   customProviderPresetsFromConfig,
   detectCustomApiModeFromUrl,
   getProviderCredentialPreview,
   getProviderEntry,
+  GLM_CODING_PLAN_INCLUDED_MODELS,
+  isCodingPlanProvider,
+  modelLifecycleNotice,
+  getStoredProviderApiKey,
   parseContextWindowInput,
   providerApiKeyLabels,
   providerHasSavedCredentials,
@@ -67,9 +81,12 @@ import {
 } from "@/lib/local-provider-context";
 import type { EnvVarInfo } from "@hermes/protocol";
 import { CopyButton } from "@/components/ui/copy-button";
-import { Alert, Button, Field, Input, LoadingState, Select, Textarea } from "@hermes/shared-ui";
+import { Alert, Button, ButtonGroup, Field, Input, LoadingState, Select, Textarea } from "@hermes/shared-ui";
+import { NousPortalPanel } from "./settings-nous-portal";
 import { OAuthProvidersSection } from "./settings-oauth-section";
 import { MoaPanel } from "./settings-moa-panel";
+import { ImageGenPanel } from "./settings-image-gen-panel";
+import { describeImageGen, imageGenStateFromConfig } from "@/lib/image-gen-config";
 import { useMoaConfig } from "@/hooks/use-moa-config";
 import s from "./settings.module.css";
 
@@ -108,9 +125,9 @@ const PROVIDER_SWITCH_LOADING_MIN_MS = 280;
 const PROVIDER_ORDER_SAVE_DEBOUNCE_MS = 320;
 const EMPTY_ENV_VARS: Record<string, EnvVarInfo> = {};
 
-type ModelSettingsTab = "main" | "auxiliary" | "moa";
+type ModelSettingsTab = "main" | "auxiliary" | "image" | "moa";
 type CustomProviderMode = "custom" | "local";
-type CustomProviderApiMode = "chat_completions" | "anthropic_messages";
+type CustomProviderApiMode = "chat_completions" | "anthropic_messages" | "codex_responses";
 
 type AuxiliaryTaskId =
   | "vision"
@@ -169,7 +186,7 @@ const AUXILIARY_TASKS: AuxiliaryTaskDefinition[] = [
     id: "vision",
     name: "视觉分析",
     shortName: "视觉",
-    description: "图片附件和浏览器截图的分析由这个辅助模型处理；主模型不支持图片时尤其重要。",
+    description: "负责看图：分析图片附件和浏览器截图。主模型不支持图片时尤其需要。",
     defaultTimeout: 120,
     group: "common",
   },
@@ -177,7 +194,7 @@ const AUXILIARY_TASKS: AuxiliaryTaskDefinition[] = [
     id: "compression",
     name: "上下文压缩",
     shortName: "压缩",
-    description: "长会话压缩和上下文总结由这个辅助模型处理，建议使用便宜且长上下文的模型。",
+    description: "负责在对话太长时压缩和总结上下文，建议选便宜、上下文长的模型。",
     defaultTimeout: 120,
     group: "common",
   },
@@ -185,7 +202,7 @@ const AUXILIARY_TASKS: AuxiliaryTaskDefinition[] = [
     id: "web_extract",
     name: "网页抽取",
     shortName: "抽取",
-    description: "网页、PDF 等内容抽取后的总结和合成由这个辅助模型处理，默认超时更长。",
+    description: "负责总结从网页、PDF 等抓取的内容，默认超时时间较长。",
     defaultTimeout: 360,
     group: "common",
   },
@@ -193,7 +210,7 @@ const AUXILIARY_TASKS: AuxiliaryTaskDefinition[] = [
     id: "title_generation",
     name: "标题生成",
     shortName: "标题",
-    description: "新会话标题自动生成由这个辅助模型处理，适合很快、很便宜的小模型。",
+    description: "负责给新对话起标题，用又快又便宜的小模型就够了。",
     defaultTimeout: 30,
     group: "common",
   },
@@ -201,7 +218,7 @@ const AUXILIARY_TASKS: AuxiliaryTaskDefinition[] = [
     id: "approval",
     name: "智能审批",
     shortName: "审批",
-    description: "智能审批判断低风险命令时由这个辅助模型处理，要求稳定但不需要大模型。",
+    description: "智能审批时负责判断命令的风险，要求稳定，不需要大模型。",
     defaultTimeout: 30,
     group: "common",
   },
@@ -209,7 +226,7 @@ const AUXILIARY_TASKS: AuxiliaryTaskDefinition[] = [
     id: "mcp",
     name: "MCP 路由",
     shortName: "MCP",
-    description: "MCP 工具选择和路由判断由这个辅助模型处理，适合响应快的模型。",
+    description: "负责挑选要用的 MCP 工具，适合响应快的模型。",
     defaultTimeout: 30,
     group: "common",
   },
@@ -217,23 +234,23 @@ const AUXILIARY_TASKS: AuxiliaryTaskDefinition[] = [
     id: "skills_hub",
     name: "技能中心",
     shortName: "技能",
-    description: "技能中心的辅助调用由这个辅助模型处理。",
+    description: "技能中心里的辅助调用由它负责。",
     defaultTimeout: 30,
     group: "advanced",
   },
   {
     id: "triage_specifier",
-    name: "Kanban 需求扩写",
+    name: "看板需求扩写",
     shortName: "扩写",
-    description: "把 Kanban 里的一句话需求扩写为可执行规格。",
+    description: "把看板里的一句话需求扩写成可执行的详细说明。",
     defaultTimeout: 120,
     group: "advanced",
   },
   {
     id: "kanban_decomposer",
-    name: "Kanban 任务分解",
-    shortName: "分解",
-    description: "把 Kanban 任务拆成任务图并路由到对应档案。",
+    name: "看板任务拆分",
+    shortName: "拆分",
+    description: "把看板任务拆成若干子任务，并分派到合适的档案。",
     defaultTimeout: 180,
     group: "advanced",
   },
@@ -241,15 +258,15 @@ const AUXILIARY_TASKS: AuxiliaryTaskDefinition[] = [
     id: "profile_describer",
     name: "档案描述生成",
     shortName: "档案",
-    description: "自动生成档案的能力描述，属于短文本辅助调用。",
+    description: "自动为档案生成一段简短的能力描述。",
     defaultTimeout: 60,
     group: "advanced",
   },
   {
     id: "curator",
-    name: "Skill 审查",
+    name: "技能审查",
     shortName: "审查",
-    description: "技能使用审查由这个辅助模型处理，可能持续数分钟。",
+    description: "负责审查技能的使用情况，可能需要几分钟。",
     defaultTimeout: 600,
     group: "advanced",
   },
@@ -260,31 +277,31 @@ const LOCAL_PROVIDER_PRESETS: LocalProviderPreset[] = [
     name: "LM Studio",
     baseUrl: "http://127.0.0.1:1234/v1",
     model: "local-model",
-    tutorial: "打开 Developer / Local Server，模型设置里将 Context Length 调到 ≥65536，重新加载模型后点击 Start Server。",
+    tutorial: "打开 Developer / Local Server，在模型设置里把 Context Length 调到 65536 或以上，重新加载模型后点击 Start Server。",
   },
   {
     name: "Ollama",
     baseUrl: "http://127.0.0.1:11434/v1",
     model: "qwen2.5-coder:7b",
-    tutorial: "先运行 ollama pull，并用 ollama run <model> -c 65536 或 Modelfile 设置上下文；API Key 通常留空。",
+    tutorial: "先运行 ollama pull，再用 ollama run <model> -c 65536 或 Modelfile 设置上下文长度。API Key 一般留空。",
   },
   {
     name: "vLLM",
     baseUrl: "http://127.0.0.1:8000/v1",
     model: "Qwen/Qwen2.5-Coder-7B-Instruct",
-    tutorial: "启动 OpenAI-compatible server，带上 --max-model-len 64k，并用 --served-model-name 固定模型名。",
+    tutorial: "启动 OpenAI 兼容服务时加上 --max-model-len 64k，并用 --served-model-name 固定模型名。",
   },
   {
     name: "llama.cpp",
     baseUrl: "http://127.0.0.1:8080/v1",
     model: "local-model",
-    tutorial: "启动 llama-server 的 OpenAI 兼容接口时使用 --ctx-size 65536；未启用鉴权时 API Key 留空即可。",
+    tutorial: "启动 llama-server 的 OpenAI 兼容接口时加上 --ctx-size 65536。没开鉴权的话 API Key 留空即可。",
   },
 ];
 
 const LOCAL_PROVIDER_DOC_LINKS = [
-  { label: "Quickstart 说明", url: HERMES_CONTEXT_REQUIREMENTS_URL },
-  { label: "Providers 指引", url: HERMES_PROVIDER_CONTEXT_URL },
+  { label: "快速上手", url: HERMES_CONTEXT_REQUIREMENTS_URL },
+  { label: "服务商配置指南", url: HERMES_PROVIDER_CONTEXT_URL },
 ] as const;
 
 function LocalProviderDocLinks() {
@@ -321,14 +338,14 @@ const AUXILIARY_TASK_BY_ID = Object.fromEntries(
 const AUXILIARY_PROVIDER_PRESETS: { id: string; name: string; hint: string; models: string[] }[] = [
   {
     id: "auto",
-    name: "Auto 自动选择",
-    hint: "优先复用主模型，必要时 fallback 到可用 provider。",
+    name: "自动选择",
+    hint: "优先用主模型，不行时自动换一个可用的服务商。",
     models: [],
   },
   {
     id: "anthropic",
     name: "Anthropic",
-    hint: "适合 vision、compression、approval 等辅助任务。",
+    hint: "适合看图、上下文压缩、智能审批等辅助任务。",
     models: [
       "claude-haiku-4-5-20251001",
       "claude-sonnet-4-5-20250929",
@@ -338,7 +355,7 @@ const AUXILIARY_PROVIDER_PRESETS: { id: string; name: string; hint: string; mode
   {
     id: "openrouter",
     name: "OpenRouter",
-    hint: "可路由 Gemini、Claude 等视觉或便宜快速模型。",
+    hint: "可以选用 Gemini、Claude 等支持看图或又快又便宜的模型。",
     models: [
       "google/gemini-3-flash-preview",
       "google/gemini-2.5-flash",
@@ -349,7 +366,7 @@ const AUXILIARY_PROVIDER_PRESETS: { id: string; name: string; hint: string; mode
   {
     id: "nous",
     name: "Nous Portal",
-    hint: "使用 Nous 登录状态或账号额度。",
+    hint: "使用已登录的 Nous 账号及其额度。",
     models: [
       "google/gemini-3-flash-preview",
       "google/gemini-2.5-flash",
@@ -418,7 +435,7 @@ function parseExtraBody(value: string): Record<string, unknown> {
   if (!trimmed) return {};
   const parsed = JSON.parse(trimmed) as unknown;
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("extra_body 必须是 JSON object");
+    throw new Error("extra_body 必须是 JSON 对象");
   }
   return parsed as Record<string, unknown>;
 }
@@ -514,7 +531,7 @@ function describeAuxiliarySlot(config: Record<string, any> | undefined, task: Au
 }
 
 function getProviderDisplayName(providerId: string, providers: ProviderPreset[]): string {
-  if (providerId === "auto") return "Auto 自动选择";
+  if (providerId === "auto") return "自动选择";
   const preset = AUXILIARY_PROVIDER_PRESETS.find((p) => p.id === providerId);
   if (preset) return preset.name;
   const provider = providers.find((p) => p.id === providerId);
@@ -585,15 +602,6 @@ function isWritableProviderEnvKey(key: string): boolean {
   return /^[A-Z_][A-Z0-9_]*$/u.test(key);
 }
 
-function getStoredProviderApiKey(config: Record<string, any>, providerId: string): string {
-  const entryKey = getProviderEntry(config, providerId).api_key;
-  if (typeof entryKey === "string" && entryKey.trim()) return entryKey.trim();
-
-  const model = asRecord(config.model);
-  if (String(model.provider || "") !== providerId) return "";
-  const modelKey = model.api_key;
-  return typeof modelKey === "string" ? modelKey.trim() : "";
-}
 
 export function ModelsSection() {
   const {
@@ -622,6 +630,8 @@ export function ModelsSection() {
   const revealEnv = useRevealEnv();
   const { probeProvider, listProviderModels, setRuntimeModel } = useGateway();
   const navigate = useNavigate();
+  const location = useLocation();
+  const appliedProviderLink = useRef<typeof location | null>(null);
   const { catalog, message: catalogMessage, refresh: refreshCatalog } = useProviderCatalog();
   const resolvedEnvVars = envVars ?? EMPTY_ENV_VARS;
   const [activeModelTab, setActiveModelTab] = useState<ModelSettingsTab>("main");
@@ -732,10 +742,19 @@ export function ModelsSection() {
     return () => window.removeEventListener("keydown", handler);
   }, [showCustomForm, closeCustomForm]);
 
-  const currentProviderId = modelInfo?.provider ||
-    (config?.model && typeof config.model === "object" && !Array.isArray(config.model)
-      ? String((config.model as Record<string, unknown>).provider ?? "")
-      : "");
+  const runtimeProviderId = modelInfo?.provider || String(asRecord(config?.model).provider ?? "");
+  const profile = useActiveProfileName();
+  // /api/config flattens model to its name. This endpoint preserves the actual
+  // selected URL, so a CLI Step Plan with a saved PAYG card is not misidentified.
+  const legacyEndpoint = useQuery({
+    queryKey: ["model-info", profile, "stepfun-endpoint"],
+    queryFn: ({ signal }) => fetchJSON<{ current: CurrentEndpoint }>("/api/providers/custom-endpoints", { signal }),
+    enabled: runtimeProviderId === "stepfun" && Boolean(getProviderEntry(config, "stepfun").base_url),
+  });
+  const repairPayg = runtimeProviderId === "stepfun" && needsStepfunPaygRepair(config, legacyEndpoint.data?.current);
+  const currentProviderId = runtimeProviderId === "custom:stepfun" || repairPayg
+    ? "stepfun"
+    : runtimeProviderId === "stepfun" ? "" : runtimeProviderId;
   const customProviders = useMemo(
     () => customProviderPresetsFromConfig(config, catalog.providers, {
       provider: currentProviderId,
@@ -748,6 +767,27 @@ export function ModelsSection() {
     () => [...catalog.providers, ...customProviders],
     [catalog.providers, customProviders],
   );
+  const customImageProviders = useMemo(
+    () => allProviders.filter((provider) => provider.isCustom && provider.id.startsWith("custom:")),
+    [allProviders],
+  );
+  const imageGenSummary = useMemo(
+    () => describeImageGen(
+      imageGenStateFromConfig(config),
+      (id) => customImageProviders.find((provider) => provider.id === id)?.name,
+    ),
+    [config, customImageProviders],
+  );
+  const portalAccount = oauthProviders?.find(p => p.id === "nous");
+  const primaryProviders = useMemo(() => {
+    if (!portalAccount || allProviders.some(p => p.id === "nous")) return allProviders;
+    const preset: ProviderPreset = {
+      id: "nous", name: portalAccount.name, vendor: "Nous Research", region: "global",
+      apiMode: "chat_completions", transport: "openai_chat", baseUrl: "", apiKeyLabel: "",
+      models: [], defaultModel: "",
+    };
+    return [...allProviders, preset];
+  }, [allProviders, portalAccount]);
   const auxiliaryProviderOptions = useMemo(() => {
     const options = new Map<string, { id: string; name: string; hint: string }>();
     for (const provider of AUXILIARY_PROVIDER_PRESETS) {
@@ -765,14 +805,14 @@ export function ModelsSection() {
       options.set(currentProvider, {
         id: currentProvider,
         name: currentProvider,
-        hint: "当前配置中的 provider",
+        hint: "当前配置里的服务商",
       });
     }
     return Array.from(options.values());
   }, [allProviders, auxForm.provider]);
   const selectedProvider = useMemo<ProviderPreset | undefined>(
-    () => resolveSelectedProvider(allProviders, selectedProviderId, currentProviderId),
-    [allProviders, currentProviderId, selectedProviderId],
+    () => resolveSelectedProvider(primaryProviders, selectedProviderId, currentProviderId),
+    [primaryProviders, currentProviderId, selectedProviderId],
   );
   const providerOrderConfig = useMemo(
     () => providerOrderOverride && config
@@ -781,8 +821,8 @@ export function ModelsSection() {
     [config, providerOrderOverride],
   );
   const orderedProviders = useMemo(
-    () => sortProvidersForModelsPage(allProviders, providerOrderConfig),
-    [allProviders, providerOrderConfig],
+    () => sortProvidersForModelsPage(primaryProviders, providerOrderConfig),
+    [primaryProviders, providerOrderConfig],
   );
   const canReorderProviders = providerSearch.trim().length === 0;
   const filteredProviders = useMemo(() => {
@@ -827,9 +867,9 @@ export function ModelsSection() {
     [config],
   );
   const configuredCount = useMemo(
-    () => allProviders.filter((provider) =>
+    () => primaryProviders.filter((provider) => provider.id === "nous" ? portalAccount?.status.logged_in :
       providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)).length,
-    [allProviders, config, resolvedEnvVars],
+    [primaryProviders, portalAccount, config, resolvedEnvVars],
   );
   const currentProviderOAuthLoggedIn = useMemo(
     () => oauthProviders?.some((provider) =>
@@ -852,16 +892,53 @@ export function ModelsSection() {
       .filter((g) => g.entries.length > 0);
   }, [resolvedEnvVars]);
 
+  const codingPlan = isCodingPlanProvider(selectedProvider?.id);
+  const discoveryFormId = useId();
+  const [keyRevision, setKeyRevision] = useState(0);
+  const savedProviderModel = selectedProviderEntry.model || selectedProviderEntry.default_model;
+  const savedBaseUrl = String(selectedProviderEntry.base_url || selectedProviderEntry.api || selectedProvider?.baseUrl || "");
+  const usingSavedEndpoint = providerForm.baseUrl.trim().replace(/\/+$/, "") === savedBaseUrl.trim().replace(/\/+$/, "");
+  const revealSavedKey = revealEnv.mutateAsync;
+  const hasPaygEnv = Boolean(resolvedEnvVars.STEP_API_KEY?.is_set);
+  const keyForProviderRequest = useCallback(async (provider: string, key?: string) => {
+    if (key || provider !== "custom:stepfun" || !hasPaygEnv) return key;
+    return (await revealSavedKey("STEP_API_KEY")).value;
+  }, [hasPaygEnv, revealSavedKey]);
   const liveApiKey = providerForm.apiKey.trim() ||
-    (typeof selectedProviderEntry.api_key === "string" ? selectedProviderEntry.api_key : "");
+    (usingSavedEndpoint && !codingPlan && typeof selectedProviderEntry.api_key === "string" ? selectedProviderEntry.api_key : "");
+  const canListCodingModels = /^https:\/\//i.test(providerForm.baseUrl.trim()) &&
+    Boolean(liveApiKey || (usingSavedEndpoint && selectedHasCredentials));
   const supportsModelListing = selectedProvider?.supportsModelListing !== false;
+  const client = useQueryClient();
+  const listings = useProviderListings();
+  const savedRoute = usingSavedEndpoint && !providerForm.apiKey.trim() && selectedProvider && Object.keys(selectedProviderEntry).length
+    ? providerListingRoute(backendScopeKey(), profile, desktopRuntimeProvider(selectedProvider.id), savedBaseUrl)
+    : undefined;
+  const missingFromServer = (id: string) =>
+    Boolean(savedRoute && isMissingFromListing(listings, savedRoute, selectedProviderEntry, id));
   const modelsQuery = useProviderModels(
-    selectedProvider?.id ?? "",
+    desktopRuntimeProvider(selectedProvider?.id ?? ""),
     providerForm.baseUrl,
     liveApiKey || undefined,
-    listProviderModels,
+    async params => {
+      const savedKeyEnv = selectedProviderEntry.key_env || selectedProviderEntry.api_key_env;
+      if (!codingPlan && usingSavedEndpoint && !params.api_key && typeof savedKeyEnv === "string" && savedKeyEnv) {
+        const { value } = await revealEnv.mutateAsync(savedKeyEnv);
+        if (!value) throw new Error("这个服务商还没有保存 API Key");
+        return listProviderModels({ ...params, api_key: value });
+      }
+      return listProviderModels(usingSavedEndpoint
+        ? { ...params, api_key: await keyForProviderRequest(params.provider, params.api_key) }
+        : params);
+    },
     selectedProvider?.apiMode,
+    codingPlan || providerForm.apiKey.trim() ? `${profile}-${discoveryFormId}-${keyRevision}` : profile,
   );
+  function refreshSelectedModels() {
+    return savedRoute
+      ? recordProviderListing(client, savedRoute, selectedProviderEntry, modelsQuery.fetchFreshIds)
+      : modelsQuery.refetch();
+  }
   const customModelsQuery = useProviderModels(
     "custom-draft",
     customForm.baseUrl,
@@ -870,48 +947,56 @@ export function ModelsSection() {
     customProviderMode === "local" ? "chat_completions" : customForm.apiMode,
   );
   const liveModelIds = supportsModelListing ? modelsQuery.data?.models ?? [] : [];
+  const hasLiveCodingList = codingPlan && canListCodingModels && modelsQuery.isSuccess && !modelsQuery.isFetching;
   const mergedModelOptions = useMemo(() => {
-    const set = new Set<string>();
-    for (const id of liveModelIds) set.add(id);
+    if (codingPlan && selectedProvider) {
+      const savedId = String(savedProviderModel || (currentProviderId === selectedProvider.id ? modelInfo?.model ?? "" : ""));
+      const editedId = providerForm.model === selectedProvider.defaultModel && !savedId ? "" : providerForm.model;
+      return codingPlanModelOptions(
+        selectedProvider.models.map((model) => model.id),
+        hasLiveCodingList ? liveModelIds : undefined, savedId, editedId,
+        GLM_CODING_PLAN_INCLUDED_MODELS,
+      );
+    }
+    const set = new Set(liveModelIds);
     if (selectedProvider) for (const m of selectedProvider.models) set.add(m.id);
     return currentTextModelChoices(
       selectedProvider?.id ?? "", Array.from(set), providerForm.model, selectedProvider?.isCustom,
     );
-  }, [liveModelIds, selectedProvider, providerForm.model]);
+  }, [codingPlan, hasLiveCodingList, liveModelIds, selectedProvider, savedProviderModel, currentProviderId, modelInfo?.model, providerForm.model]);
   const customModelOptions = useMemo(() => {
     const set = new Set(customModelsQuery.data?.models ?? []);
     if (customForm.model) set.add(customForm.model);
     return Array.from(set);
   }, [customModelsQuery.data?.models, customForm.model]);
 
+  const lifecycleNotice = selectedProvider && modelLifecycleNotice(selectedProvider.id, providerForm.model);
   const refreshLabel = modelsQuery.isError
-      ? "刷新失败 重试"
+      ? "刷新失败，重试"
       : modelsQuery.data
         ? `已加载 ${modelsQuery.data.models.length} 个`
         : "刷新模型列表";
 
   const refreshErrorText = useMemo(() => {
     if (!supportsModelListing || !modelsQuery.isError) return "";
-    return providerModelsErrorText(modelsQuery.error);
-  }, [supportsModelListing, modelsQuery.isError, modelsQuery.error]);
+    return providerModelsErrorText(modelsQuery.error, providerForm.baseUrl.trim() || selectedProvider?.baseUrl);
+  }, [supportsModelListing, modelsQuery.isError, modelsQuery.error, providerForm.baseUrl, selectedProvider?.baseUrl]);
 
   const customRefreshLabel = customModelsQuery.isError
-      ? "刷新失败 重试"
+      ? "刷新失败，重试"
       : customModelsQuery.data
         ? `已加载 ${customModelsQuery.data.models.length} 个`
         : "刷新模型列表";
   const customRefreshErrorText = customModelsQuery.isError
-    ? providerModelsErrorText(customModelsQuery.error)
+    ? providerModelsErrorText(customModelsQuery.error, customBaseUrl)
     : "";
 
   useEffect(() => {
     if (!selectedProvider) return;
-    const model = typeof selectedProviderEntry.model === "string"
-      ? selectedProviderEntry.model
+    const model = typeof savedProviderModel === "string"
+      ? savedProviderModel
       : selectedProvider.defaultModel;
-    const baseUrl = typeof selectedProviderEntry.base_url === "string"
-      ? selectedProviderEntry.base_url
-      : selectedProvider.baseUrl;
+    const baseUrl = String(selectedProviderEntry.base_url || selectedProviderEntry.api || selectedProvider.baseUrl);
     // The context-window override lives in a single top-level config field tied
     // to the *current* model. Only backfill it when this provider's model is the
     // active one; otherwise the field stays empty (it applies on set-current).
@@ -927,7 +1012,8 @@ export function ModelsSection() {
   }, [
     selectedProvider,
     selectedProviderEntry.base_url,
-    selectedProviderEntry.model,
+    selectedProviderEntry.api,
+    savedProviderModel,
     config?.model_context_length,
     currentProviderId,
     modelInfo?.model,
@@ -948,8 +1034,7 @@ export function ModelsSection() {
 
   const handleProbe = useCallback(async () => {
     if (!selectedProvider) return;
-    const apiKey = providerForm.apiKey.trim() ||
-      (typeof selectedProviderEntry.api_key === "string" ? selectedProviderEntry.api_key : "");
+    const apiKey = liveApiKey;
     const baseUrl = providerForm.baseUrl.trim() || selectedProvider.baseUrl;
     setProbeState({ providerId: selectedProvider.id, status: "pending" });
     try {
@@ -978,8 +1063,8 @@ export function ModelsSection() {
           : shouldProbeChatCompletions
             ? await probeChatCompletionsProvider({ apiKey, baseUrl, model: probeModel })
             : await probeProvider({
-              provider: selectedProvider.id,
-              api_key: apiKey || undefined,
+              provider: desktopRuntimeProvider(selectedProvider.id),
+              api_key: await keyForProviderRequest(desktopRuntimeProvider(selectedProvider.id), apiKey || undefined),
               base_url: baseUrl || undefined,
               api_mode: selectedProvider.apiMode,
               timeout_ms: 8000,
@@ -996,7 +1081,7 @@ export function ModelsSection() {
         message: error instanceof Error ? error.message : String(error),
       });
     }
-  }, [probeProvider, providerForm.apiKey, providerForm.baseUrl, providerForm.model, selectedProvider, selectedProviderEntry.api_key]);
+  }, [keyForProviderRequest, probeProvider, liveApiKey, providerForm.baseUrl, providerForm.model, selectedProvider]);
 
   const probeForSelected = probeState && selectedProvider && probeState.providerId === selectedProvider.id
     ? probeState
@@ -1030,29 +1115,28 @@ export function ModelsSection() {
     effectiveContextLength: selectedProviderIsCurrent ? modelInfo?.effective_context_length : undefined,
   });
 
-  // Deep-link from the picker's "去设置" CTA: /models#provider-<slug> selects
-  // and scrolls to that provider so the user lands on the right key field.
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const hash = window.location.hash;
-    const match = hash.match(/^#provider-(.+)$/);
-    if (!match) return;
-    const targetId = decodeURIComponent(match[1]);
-    if (!allProviders.some((p) => p.id === targetId)) return;
-    selectProvider(targetId);
-    // Wait one frame for the list item to mount with the new active state,
-    // then scroll it into view with a soft highlight pulse.
+    if (location.hash === "#moa") setActiveModelTab("moa");
+    if (location.hash === "#image-gen") setActiveModelTab("image");
+  }, [location.hash]);
+
+  // A provider link may arrive before its catalog entry. Once resolved, the
+  // link must not override a newer selection when the user adds a provider.
+  const providerAnchor = location.hash.match(/^#provider-(.+)$/);
+  const linkedProviderId = providerAnchor ? decodeURIComponent(providerAnchor[1]) : "";
+  const providerLinkReady = !!linkedProviderId && primaryProviders.some((p) => p.id === linkedProviderId);
+
+  useEffect(() => {
+    if (!providerLinkReady || appliedProviderLink.current === location) return;
     const handle = window.requestAnimationFrame(() => {
-      const el = document.getElementById(`provider-${targetId}`);
-      if (el) {
-        el.scrollIntoView({ behavior: "smooth", block: "center" });
-        el.focus({ preventScroll: true });
-      }
+      appliedProviderLink.current = location;
+      selectProvider(linkedProviderId);
+      const el = document.getElementById(`provider-${linkedProviderId}`);
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      el?.focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(handle);
-    // intentionally only on mount + when catalog finishes loading
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allProviders.length]);
+  }, [linkedProviderId, location, providerLinkReady, selectProvider]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -1125,7 +1209,7 @@ export function ModelsSection() {
         .catch((error) => {
           if (providerOrderSaveSeqRef.current !== saveSeq) return;
           setProviderOrderOverride(null);
-          setProviderSaveError(error instanceof Error ? error.message : String(error || "排序保存失败"));
+          setProviderSaveError(error instanceof Error ? error.message : String(error || "排序没能保存，请重试"));
         });
     }, PROVIDER_ORDER_SAVE_DEBOUNCE_MS);
   }, [config, saveConfig]);
@@ -1201,7 +1285,8 @@ export function ModelsSection() {
     // canonical env var so chat requests actually find credentials. Xiaomi used
     // to be saved as MIMO_API_KEY in the desktop catalog; keep that alias
     // readable and migrate it to XIAOMI_API_KEY when the user saves again.
-    const savedBaseUrl = providerForm.baseUrl.trim() || selectedProvider.baseUrl;
+    const savedProviderModel = selectedProviderEntry.model || selectedProviderEntry.default_model;
+  const savedBaseUrl = providerForm.baseUrl.trim() || selectedProvider.baseUrl;
     const savedModel = providerForm.model.trim() || selectedProvider.defaultModel;
     const providerId = selectedProvider.id;
     const providerName = selectedProvider.name;
@@ -1237,13 +1322,13 @@ export function ModelsSection() {
         // 让「切换模型」/ 新任务的模型设置显示新模型。
         rememberLastUsedModel({
           model: savedModel,
-          provider: providerId,
+          provider: desktopRuntimeProvider(providerId),
           providerName,
         });
         // Live hot-switch 是尽力而为（全局 config.set，不碰运行中的会话）：
         // config.yaml 已持久化，失败也不影响下一次会话用新模型。
         try {
-          await setRuntimeModel(savedModel, providerId);
+          await setRuntimeModel(savedModel, desktopRuntimeProvider(providerId));
         } catch (error) {
           console.warn("保存默认主模型后热切换运行模型失败（默认配置已保存）", error);
         }
@@ -1271,7 +1356,8 @@ export function ModelsSection() {
     if (!config || !selectedProvider) return;
     const pendingStartedAt = performance.now();
     const newApiKey = providerForm.apiKey.trim();
-    const savedBaseUrl = providerForm.baseUrl.trim() || selectedProvider.baseUrl;
+    const savedProviderModel = selectedProviderEntry.model || selectedProviderEntry.default_model;
+  const savedBaseUrl = providerForm.baseUrl.trim() || selectedProvider.baseUrl;
     const savedModel = providerForm.model.trim() || selectedProvider.defaultModel;
     const providerId = selectedProvider.id;
     const providerName = selectedProvider.name;
@@ -1302,7 +1388,7 @@ export function ModelsSection() {
       // last-used model while config.model already points at the new one.
       rememberLastUsedModel({
         model: savedModel,
-        provider: providerId,
+        provider: desktopRuntimeProvider(providerId),
         providerName,
       });
       // Same hot-switch path as the composer model picker: update the live
@@ -1312,7 +1398,7 @@ export function ModelsSection() {
       // not fail the whole action — the default model is already updated and
       // the workbench will pick it up.
       try {
-        await setRuntimeModel(savedModel, providerId);
+        await setRuntimeModel(savedModel, desktopRuntimeProvider(providerId));
       } catch (error) {
         console.warn("设为当前模型后热切换运行模型失败（默认配置已保存）", error);
       }
@@ -1327,6 +1413,27 @@ export function ModelsSection() {
     }
   };
 
+  const handleRepairStepfun = async () => {
+    if (!config || !selectedProvider || !repairPayg) return;
+    setProviderSetCurrentPending(true);
+    setProviderSaveError("");
+    try {
+      const [endpoint, latest] = await Promise.all([legacyEndpoint.refetch(), refetchConfig()]);
+      const current = endpoint.data?.current;
+      if (endpoint.isError || latest.isError || !latest.data || !current ||
+          !needsStepfunPaygRepair(latest.data, current)) {
+        throw new Error("服务商配置刚刚有变化，请重新测试一次。");
+      }
+      await saveConfig.mutateAsync(stepfunPaygRepairUpdate(latest.data));
+      rememberLastUsedModel({ model: current.model, provider: desktopRuntimeProvider("stepfun"), providerName: selectedProvider.name });
+      setSavedFlashFor("stepfun");
+    } catch (error) {
+      setProviderSaveError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setProviderSetCurrentPending(false);
+    }
+  };
+
   const handleAddCustom = () => {
     if (!config) return;
     const name = customForm.name.trim();
@@ -1336,7 +1443,7 @@ export function ModelsSection() {
     const contextWindow = customProviderMode === "local" ? customForm.contextWindow.trim() : "";
     if (!name || !baseUrl || !model) return;
     if (!isValidProviderBaseUrl(baseUrl)) {
-      setProviderSaveError("Base URL 必须是 http 或 https 地址");
+      setProviderSaveError("Base URL 需要以 http:// 或 https:// 开头");
       return;
     }
     const host = new URL(baseUrl).host || "endpoint";
@@ -1358,7 +1465,7 @@ export function ModelsSection() {
       region: "cn",
       baseUrl,
       apiMode,
-      transport: apiMode === "anthropic_messages" ? "anthropic_messages" : "openai_chat",
+      transport: apiMode === "chat_completions" ? "openai_chat" : apiMode,
       apiKeyLabel: "API Key",
       defaultModel: model,
       models: [{ id: model, supportsTools: true }],
@@ -1371,7 +1478,11 @@ export function ModelsSection() {
     saveConfig.mutate(
       nextConfig,
       {
-        onSuccess: () => {
+        onSuccess: async () => {
+          rememberLastUsedModel({ model, provider: candidate, providerName: name });
+          try { await setRuntimeModel(model, candidate); } catch (error) {
+            console.warn("保存自定义主模型后热切换失败", error);
+          }
           selectProvider(candidate);
           closeCustomForm();
           setProviderForm({ apiKey: "", baseUrl, model, contextWindow });
@@ -1384,15 +1495,15 @@ export function ModelsSection() {
     if (!config || !selectedProvider?.isCustom) return;
     const providerId = selectedProvider.id;
     if (currentProviderId === providerId) {
-      setProviderSaveError("当前主模型正在使用此服务商，请先切换到其他模型后再删除。");
+      setProviderSaveError("主模型正在使用这个服务商，请先换成其他模型再删除。");
       return;
     }
     const referencedTasks = AUXILIARY_TASKS
       .filter((task) => String(getAuxiliarySlot(config, task.id).provider || "") === providerId)
       .map((task) => task.name);
     const confirmMessage = referencedTasks.length > 0
-      ? `确定删除「${selectedProvider.name}」吗？引用它的辅助模型（${referencedTasks.join("、")}）会自动恢复为 Auto。`
-      : `确定删除「${selectedProvider.name}」吗？此操作会移除该自定义服务商的 Base URL、模型和密钥配置。`;
+      ? `确定删除「${selectedProvider.name}」吗？用到它的辅助模型（${referencedTasks.join("、")}）会改回自动选择。`
+      : `确定删除「${selectedProvider.name}」吗？它的 Base URL、模型和密钥都会一并删除。`;
     const confirmed = await confirm({
       title: "删除服务商",
       body: confirmMessage,
@@ -1491,7 +1602,7 @@ export function ModelsSection() {
 
   if (configLoading || (envLoading && !envVars)) return <LoadingState variant="block" label="正在加载模型配置…" />;
   if (configIsError || !config) {
-    const message = configError instanceof Error ? configError.message : "配置加载失败";
+    const message = configError instanceof Error ? configError.message : "配置没能加载";
     return (
       <Alert
         className={s.modelsLoadError}
@@ -1513,14 +1624,14 @@ export function ModelsSection() {
   const customProviderIsAnthropic = !customProviderIsLocal && customForm.apiMode === "anthropic_messages";
   const customProviderTitle = customProviderIsLocal ? "添加本地部署服务商" : "添加自定义服务商";
   const customProviderHint = customProviderIsLocal
-    ? "适合 LM Studio、Ollama、vLLM、llama.cpp 等本地 OpenAI 兼容服务。先启动本地服务、加载模型并把上下文窗口设到至少 64K，再填写端点、刷新模型列表并选择默认模型。"
-    : "先填写接口格式、Base URL 和 API Key，再刷新模型列表并选择默认模型；如果服务商不提供 /models，也可以手动输入。支持 OpenAI 兼容服务与 Anthropic 格式的 Claude Code 中转站。";
+    ? "适用于 LM Studio、Ollama、vLLM、llama.cpp 等本地 OpenAI 兼容服务。请先启动服务、加载模型，并把上下文窗口设到 64K 以上；然后填写地址，刷新模型列表，选好默认模型。"
+    : "填好接口格式、Base URL 和 API Key，然后刷新模型列表、选好默认模型。服务商不提供模型列表时，也可以手动输入。支持 OpenAI 兼容服务和 Anthropic 格式的 Claude Code 中转站。";
   const customProviderPlaceholders = customProviderIsLocal
     ? {
         name: "例如：LM Studio",
         baseUrl: "http://127.0.0.1:1234/v1",
         model: "qwen2.5-coder:7b",
-        apiKey: "本地服务一般可留空，启用鉴权时再填写",
+        apiKey: "本地服务一般留空，开了鉴权再填",
         contextWindow: String(RECOMMENDED_LOCAL_CONTEXT_LENGTH),
       }
     : customProviderIsAnthropic
@@ -1528,14 +1639,14 @@ export function ModelsSection() {
           name: "例如：某 Claude Code 中转",
           baseUrl: "https://api.example.com（通常无需以 /v1 结尾）",
           model: "claude-sonnet-5",
-          apiKey: "可选，先建后填也可以",
+          apiKey: "可选，也可以之后再填",
           contextWindow: "自动",
         }
       : {
           name: "例如：Deepseek",
           baseUrl: "https://api.example.com/v1",
           model: "deepseek-v4-flash",
-          apiKey: "可选，先建后填也可以",
+          apiKey: "可选，也可以之后再填",
           contextWindow: "自动",
         };
   const customLocalContextWarning = getLocalContextWarning({
@@ -1548,9 +1659,9 @@ export function ModelsSection() {
       {needsInitialModelSetup && (
         <div className={s.firstRunModelNotice}>
           <div>
-            <strong>需要先完成模型初始化</strong>
+            <strong>还没有可用的模型</strong>
             <p>
-              当前独立 runtime 的 Hermes home 还没有可用模型。请选择一个服务商，粘贴 API Key，点击「保存配置」，再点击「设为当前模型」。
+              选一个服务商，粘贴 API Key，点击“保存配置”，再点击“使用此模型”，就可以开始对话了。
             </p>
           </div>
           <span>推荐从 DeepSeek 开始 · <a href="https://platform.deepseek.com/" target="_blank" rel="noreferrer" className={s.link}>DeepSeek 开放平台 ↗</a></span>
@@ -1560,11 +1671,11 @@ export function ModelsSection() {
         <Alert
           className={s.modelsLoadWarning}
           tone="warning"
-          title="环境变量状态加载失败"
+          title="没能读取环境变量"
           layout="inline"
           actions={<Button variant="outline" tone="warning" onClick={() => void refetchEnvVars()}>重试</Button>}
         >
-          <p>{envLoadWarning}。模型页已用空环境变量状态继续渲染，已配置状态可能暂时不准确。</p>
+          <p>{envLoadWarning}。页面仍可使用，但“已配置”等状态可能暂时不准。</p>
         </Alert>
       )}
       <div className={s.modelTopTabs} role="tablist" aria-label="模型配置类型">
@@ -1593,12 +1704,23 @@ export function ModelsSection() {
         <button
           type="button"
           className={s.modelTopTab}
+          data-active={activeModelTab === "image"}
+          role="tab"
+          aria-selected={activeModelTab === "image"}
+          onClick={() => setActiveModelTab("image")}
+        >
+          生图
+          <span>{imageGenSummary}</span>
+        </button>
+        <button
+          type="button"
+          className={s.modelTopTab}
           data-active={activeModelTab === "moa"}
           role="tab"
           aria-selected={activeModelTab === "moa"}
           onClick={() => setActiveModelTab("moa")}
         >
-          MoA 混合
+          MoA
           {moaPresetCount > 0 && <span>{moaPresetCount} 个预设</span>}
         </button>
       </div>
@@ -1608,13 +1730,13 @@ export function ModelsSection() {
           <div className={s.modelsSectionHeader}>
             <div>
               <p className={s.desc}>
-                管理国内模型服务商预设和 API Key。
-                {modelInfo && <> 当前模型: <b>{modelInfo.model}</b> ({modelInfo.provider})</>}
+                管理模型服务商和 API Key。
+                {modelInfo && <> 当前模型：<b>{modelInfo.model}</b>（{modelInfo.provider}）</>}
                 {" · "}已配置 {configuredCount} 个，自定义 {customProviders.length} 个
               </p>
             </div>
             <div className={s.catalogMeta}>
-              <span>提供商目录 {catalog.version}</span>
+              <span>服务商目录 {catalog.version}</span>
               {catalogMessage && <span className={s.catalogMessage}>{catalogMessage}</span>}
             </div>
           </div>
@@ -1622,13 +1744,13 @@ export function ModelsSection() {
           <div className={s.providerPresetLayout}>
             <div className={s.providerGridPane}>
               <div className={s.providerGridHeader}>
-                <div className={s.providerGridTitle}>预设供应商</div>
+                <div className={s.providerGridTitle}>预设服务商</div>
                 <div className={s.providerGridTools}>
                   <Input
                     className={s.providerSearchInput}
                     value={providerSearch}
                     onChange={(event) => setProviderSearch(event.target.value)}
-                    placeholder="搜索模型平台..."
+                    placeholder="搜索服务商…"
                   />
                   <Button variant="outline" onClick={handleCatalogRefresh}>刷新预设</Button>
                 </div>
@@ -1638,16 +1760,16 @@ export function ModelsSection() {
                   type="button"
                   className={`${s.presetCard} ${s.presetCardAdd}`}
                   onClick={() => openCustomProviderForm("custom")}
-                  title="添加自定义服务商（OpenAI 兼容 / Anthropic Claude Code 中转）"
+                  title="添加自定义服务商（支持 OpenAI 兼容、Responses 和 Anthropic 格式的 Claude Code 中转）"
                 >
                   <span className={s.presetCardAddIcon} aria-hidden>＋</span>
-                  <span className={s.presetCardName}>自定义配置</span>
+                  <span className={s.presetCardName}>自定义</span>
                 </button>
                 <button
                   type="button"
                   className={`${s.presetCard} ${s.presetCardAdd}`}
                   onClick={() => openCustomProviderForm("local")}
-                  title="添加本地部署 OpenAI 兼容服务商"
+                  title="添加本地部署的 OpenAI 兼容服务"
                 >
                   <span className={s.presetCardAddIcon} aria-hidden>＋</span>
                   <span className={s.presetCardName}>本地部署</span>
@@ -1667,7 +1789,7 @@ export function ModelsSection() {
                           key={provider.id}
                           provider={provider}
                           active={selectedProvider?.id === provider.id}
-                          configured={providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)}
+                          configured={provider.id === "nous" ? Boolean(portalAccount?.status.logged_in) : providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)}
                           current={currentProviderId === provider.id}
                           canReorder={canReorderProviders}
                           onSelect={selectProvider}
@@ -1677,16 +1799,16 @@ export function ModelsSection() {
                     </SortableContext>
                   </DndContext>
                 ) : (
-                  <div className={s.providerPresetEmpty}>没有匹配的模型平台</div>
+                  <div className={s.providerPresetEmpty}>没有找到匹配的服务商</div>
                 )}
               </div>
               <div className={s.providerListHint}>
                 {providerSearch.trim()
-                  ? "正在搜索结果中浏览；清空搜索后可拖拽排序。"
-                  : "拖拽卡片可调整常用服务商顺序，排序保存到当前 Profile。"}
+                  ? "清空搜索后可以拖动卡片排序。"
+                  : "拖动卡片可以调整服务商的顺序，顺序保存在当前档案里。"}
               </div>
               <div className={s.providerReviewBanner}>
-                想知道哪家中转站或者提供商性价比更好更稳定？
+                想知道哪家中转站或服务商更划算、更稳定？
                 <a
                   href="https://hermesagent.org.cn/transit"
                   target="_blank"
@@ -1697,7 +1819,7 @@ export function ModelsSection() {
                     void openExternalUrl("https://hermesagent.org.cn/transit");
                   }}
                 >
-                  点击此处查看测评
+                  看看测评
                 </a>
               </div>
             </div>
@@ -1706,6 +1828,8 @@ export function ModelsSection() {
               <div className={s.providerPresetPanel} data-loading={providerPanelLoading}>
                 {providerPanelLoading ? (
                   <ProviderPanelLoading providerName={selectedProvider.name} />
+                ) : selectedProvider.id === "nous" && portalAccount ? (
+                  <NousPortalPanel account={portalAccount} currentModel={currentProviderId === "nous" ? modelInfo?.model : undefined} />
                 ) : (
                   <>
                     <div className={s.providerPresetHeader}>
@@ -1745,8 +1869,8 @@ export function ModelsSection() {
                             onClick={() => void handleDeleteSelectedProvider()}
                             title={
                               currentProviderId === selectedProvider.id
-                                ? "当前主模型正在使用此服务商，请先切换后删除"
-                                : "删除此自定义服务商"
+                                ? "主模型正在使用这个服务商，换成其他模型后才能删除"
+                                : "删除这个自定义服务商"
                             }
                           >
                             删除服务商
@@ -1755,9 +1879,17 @@ export function ModelsSection() {
                       </div>
                     </div>
 
+                    {selectedProvider.id === "stepfun" && repairPayg && (
+                      <Button type="button" variant="outline" loading={providerSetCurrentPending}
+                        disabled={providerSavePending || providerSetCurrentPending || providerDeletePending}
+                        onClick={() => void handleRepairStepfun()}>
+                        修复阶跃星辰按量计费路由
+                      </Button>
+                    )}
+
                     {providerSaveError && (
                       <div className={s.modelPickerError} style={{ marginTop: 8 }}>
-                        操作失败：{providerSaveError}
+                        出错了：{providerSaveError}
                       </div>
                     )}
 
@@ -1772,10 +1904,13 @@ export function ModelsSection() {
                             selectedHasCredentials
                               ? selectedProviderCredentialPreview ?? "已保存"
                               : selectedProviderCanOmitApiKey
-                                ? "本地服务一般可留空"
+                                ? "本地服务一般留空"
                                 : "粘贴 API Key"
                           }
-                          onChange={(event) => setProviderForm((prev) => ({ ...prev, apiKey: event.target.value }))}
+                          onChange={(event) => {
+                            setProviderForm((prev) => ({ ...prev, apiKey: event.target.value }));
+                            setKeyRevision((revision) => revision + 1);
+                          }}
                         />
                       </Field>
                       <Field label="Base URL" className={s.fieldRow}>
@@ -1788,7 +1923,7 @@ export function ModelsSection() {
                       </Field>
                       {selectedProviderEndpointPreview && (
                         <div className={s.modelPickerHint}>
-                          请求将发送到 <code>{selectedProviderEndpointPreview}</code>
+                          请求地址：<code>{selectedProviderEndpointPreview}</code>
                         </div>
                       )}
                       <div className={s.fieldRow}>
@@ -1799,22 +1934,33 @@ export function ModelsSection() {
                             value={providerForm.model}
                             onChange={(next) => setProviderForm((prev) => ({ ...prev, model: next }))}
                             options={mergedModelOptions}
+                            missingFromServer={missingFromServer}
+                            onOpen={codingPlan && canListCodingModels && !(savedRoute && listings[savedRoute])
+                              ? () => { void modelsQuery.refetch(); } : undefined}
                           />
                           {supportsModelListing ? (
                             <Button
                               type="button"
                               variant="outline"
                               loading={modelsQuery.isFetching}
-                              onClick={() => modelsQuery.refetch()}
-                              title={`从 ${providerForm.baseUrl}/models 拉取`}
+                              disabled={codingPlan && !canListCodingModels}
+                              onClick={refreshSelectedModels}
+                              title={`从 ${providerForm.baseUrl}/models 获取`}
                             >
                               {refreshLabel}
                             </Button>
                           ) : null}
                         </div>
                       </div>
+                      {codingPlan && !hasLiveCodingList && !modelsQuery.isFetching && (
+                        <div className={s.modelPickerHint}>这里是预设的模型，可能没有最新型号，可以点刷新获取。</div>
+                      )}
+                      {hasLiveCodingList && liveModelIds.length === 0 && (
+                        <div className={s.modelPickerHint}>服务商没有返回任何模型，可以手动输入模型 ID。</div>
+                      )}
+                      {lifecycleNotice && <div className={s.modelPickerHint}>{lifecycleNotice}</div>}
                       {!supportsModelListing && (
-                        <div className={s.modelPickerHint}>此服务商不提供 /models 端点，使用预设模型或手动输入即可</div>
+                        <div className={s.modelPickerHint}>这个服务商不提供模型列表，请从预设中选择或手动输入。</div>
                       )}
                       {refreshErrorText && (
                         <div className={s.modelPickerError}>{refreshErrorText}</div>
@@ -1836,8 +1982,8 @@ export function ModelsSection() {
                         />
                       </Field>
                       <div className={s.modelPickerHint}>
-                        留空或填 0 使用该模型自动探测到的上下文窗口；本地 / 自建模型探测不准时可手动指定（单位 token）。
-                        {!selectedProviderIsCurrent && " 该值会在「设为当前模型」时生效。"}
+                        留空或填 0 表示自动识别。本地或自建模型识别不准时，可以手动填写（单位：Token）。
+                        {!selectedProviderIsCurrent && " 点击“使用此模型”后生效。"}
                       </div>
                       {selectedLocalContextWarning && (
                         <div className={s.localContextWarning} role="alert">
@@ -1846,12 +1992,12 @@ export function ModelsSection() {
                       )}
                       {selectedProviderIsCurrent && modelInfo && (
                         <div className={s.modelPickerHint}>
-                          自动探测 {(modelInfo.auto_context_length ?? 0).toLocaleString()}
-                          {" · "}覆盖{" "}
+                          自动识别 {(modelInfo.auto_context_length ?? 0).toLocaleString()}
+                          {" · "}手动指定{" "}
                           {modelInfo.config_context_length
                             ? modelInfo.config_context_length.toLocaleString()
                             : "无"}
-                          {" · "}生效 {(modelInfo.effective_context_length ?? 0).toLocaleString()}
+                          {" · "}实际使用 {(modelInfo.effective_context_length ?? 0).toLocaleString()}
                         </div>
                       )}
                     </div>
@@ -1870,7 +2016,7 @@ export function ModelsSection() {
                       ))}
                     </div>
 
-                    <div className={s.providerActions}>
+                    <ButtonGroup align="start" className={s.providerActions}>
                       <Button
                         variant="solid"
                         tone="accent"
@@ -1901,35 +2047,38 @@ export function ModelsSection() {
                         onClick={() => void handleSetCurrentModel()}
                         title={
                           selectedProviderIsCurrent
-                            ? "当前已在使用这个模型"
+                            ? "正在使用这个模型"
                             : selectedHasCredentials || selectedProviderCanOmitApiKey
-                              ? "切换当前运行模型；如刚修改了 Base URL / API Key，请先保存配置"
-                              : "请先保存 API Key / provider 配置"
+                              ? "切换到这个模型。如果刚改过 Base URL 或 API Key，请先保存配置"
+                              : "请先保存 API Key 和服务商配置"
                         }
                       >
-                        {selectedProviderIsCurrent ? "已是当前模型" : "设为当前模型"}
+                        {selectedProviderIsCurrent ? "正在使用" : "使用此模型"}
                       </Button>
                       <Button
                         variant="outline"
                         loading={probeForSelected?.status === "pending"}
                         disabled={
                           providerDeletePending ||
-                          (!selectedHasCredentials && !providerForm.apiKey.trim() && !selectedProviderCanOmitApiKey)
+                          (codingPlan ? !canListCodingModels : !selectedHasCredentials && !providerForm.apiKey.trim() && !selectedProviderCanOmitApiKey)
                         }
                         onClick={() => void handleProbe()}
                         title={
                           selectedProvider?.apiMode === "anthropic_messages" && selectedProvider.supportsModelListing !== true
-                            ? "向 /v1/messages 发一次极小请求（Anthropic 格式），验证 API Key + Base URL + 模型"
+                            ? "向 /v1/messages 发送一个很小的请求（Anthropic 格式），检查 API Key、Base URL 和模型是否可用"
                             : selectedProvider?.apiMode === "chat_completions" && selectedProvider.supportsModelListing === false
-                              ? "向 /chat/completions 发一次极小请求，验证 API Key + Base URL + 模型"
-                              : "向 /models 端点发一次 GET，验证 API Key + 网络通"
+                              ? "向 /chat/completions 发送一个很小的请求，检查 API Key、Base URL 和模型是否可用"
+                              : "请求一次 /models，检查 API Key 和网络是否正常"
                         }
                       >
                         测试连接
                       </Button>
-                    </div>
+                    </ButtonGroup>
                     {probeForSelected && probeForSelected.status !== "pending" && (
-                      <ProbeResultRow probe={probeForSelected} />
+                      <ProbeResultRow
+                        probe={probeForSelected}
+                        baseUrl={providerForm.baseUrl.trim() || selectedProvider.baseUrl}
+                      />
                     )}
                   </>
                 )}
@@ -1937,7 +2086,7 @@ export function ModelsSection() {
             )}
           </div>
 
-          <OAuthProvidersSection />
+          <OAuthProvidersSection excludeProvider={selectedProvider?.id === "nous" && portalAccount ? "nous" : undefined} />
 
           <div className={s.advancedEnvBlock}>
             <button className={s.providerCardHeader} onClick={() => setShowEnvAdvanced((prev) => !prev)}>
@@ -2005,6 +2154,12 @@ export function ModelsSection() {
           imageInputMode={getImageInputMode(config)}
           onImageInputModeChange={(mode) => void handleImageInputModeChange(mode)}
         />
+      ) : activeModelTab === "image" ? (
+        <ImageGenPanel
+          config={config}
+          customProviders={customImageProviders}
+          envVars={resolvedEnvVars}
+        />
       ) : (
         <MoaPanel />
       )}
@@ -2036,10 +2191,10 @@ export function ModelsSection() {
               {customProviderIsLocal && (
                 <>
                   <div className={s.localProviderContextNotice}>
-                    <strong>本地模型上下文需要 ≥64K</strong>
+                    <strong>本地模型的上下文至少要 64K</strong>
                     <p>
-                      Hermes Agent 会拒绝低于 64,000 tokens 的模型上下文。建议在本地运行时和下方「上下文窗口」中都设为{" "}
-                      {RECOMMENDED_LOCAL_CONTEXT_LENGTH.toLocaleString()}，并在 LM Studio / Ollama / vLLM / llama.cpp 中重新加载模型。
+                      Hermes Agent 不支持上下文低于 64,000 Token 的模型。建议在本地服务和下方“上下文窗口”里都设为{" "}
+                      {RECOMMENDED_LOCAL_CONTEXT_LENGTH.toLocaleString()}，然后在 LM Studio、Ollama、vLLM 或 llama.cpp 中重新加载模型。
                     </p>
                     <LocalProviderDocLinks />
                   </div>
@@ -2089,6 +2244,15 @@ export function ModelsSection() {
                     >
                       Anthropic (Claude Code)
                     </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={customForm.apiMode === "codex_responses"}
+                      data-active={customForm.apiMode === "codex_responses"}
+                      onClick={() => setCustomForm((p) => ({ ...p, apiMode: "codex_responses", apiModeTouched: true }))}
+                    >
+                      OpenAI Responses
+                    </button>
                   </div>
                 </Field>
               )}
@@ -2113,16 +2277,16 @@ export function ModelsSection() {
                 />
               </Field>
               {!customBaseUrlValid && (
-                <div className={s.modelPickerError}>Base URL 必须是 http 或 https 地址。</div>
+                <div className={s.modelPickerError}>Base URL 需要以 http:// 或 https:// 开头。</div>
               )}
               {customBaseUrlValid && !customProviderIsLocal && customBaseUrl && (
                 <div className={s.modelPickerHint}>
-                  请求将发送到 <code>{chatEndpointPreviewUrl(customForm.apiMode, customBaseUrl)}</code>
+                  请求地址：<code>{chatEndpointPreviewUrl(customForm.apiMode, customBaseUrl)}</code>
                 </div>
               )}
               {customBaseUrlValid && duplicateBaseUrlProvider && (
                 <div className={s.modelPickerHint}>
-                  已存在同 Base URL：{duplicateBaseUrlProvider.name}。如果只是换模型，可以直接编辑现有服务商。
+                  “{duplicateBaseUrlProvider.name}”已经在用这个 Base URL。如果只是想换模型，直接编辑它就行。
                 </div>
               )}
               <Field label="API Key" className={s.fieldRow}>
@@ -2136,7 +2300,7 @@ export function ModelsSection() {
                 />
               </Field>
               <div className={s.modelPickerHint}>
-                部分模型服务商需要先填写有效的 API Key，才能获取模型列表。
+                有些服务商要先填好 API Key 才能获取模型列表。
               </div>
               <div className={s.fieldRow}>
                 <div className={s.fieldLabel}>默认模型</div>
@@ -2164,7 +2328,7 @@ export function ModelsSection() {
                 <div className={s.modelPickerError}>{customRefreshErrorText}</div>
               )}
               {customModelsQuery.data?.models.length === 0 && (
-                <div className={s.modelPickerHint}>服务端返回了空模型列表，也可以继续手动输入模型 ID。</div>
+                <div className={s.modelPickerHint}>服务商没有返回任何模型，可以手动输入模型 ID。</div>
               )}
               {customProviderIsLocal && (
                 <>
@@ -2179,7 +2343,7 @@ export function ModelsSection() {
                     />
                   </Field>
                   <div className={s.modelPickerHint}>
-                    保存时会写入桌面端的模型上下文覆盖；请同步确认本地服务实际加载的模型也已使用同样或更大的上下文。
+                    这个值保存在桌面端。请确认本地服务加载模型时，上下文也设成了相同或更大的值。
                   </div>
                   {customLocalContextWarning && (
                     <div className={s.localContextWarning} role="alert">
@@ -2204,7 +2368,7 @@ export function ModelsSection() {
                 }
                 onClick={handleAddCustom}
               >
-                添加并选中
+                添加并使用
               </Button>
             </div>
           </div>
@@ -2253,8 +2417,8 @@ function SortableProviderPresetCard({
     `${provider.name} · ${provider.vendor}`,
     provider.isCustom ? provider.vendor : "",
     apiModeDisplayName(provider.apiMode),
-    configured ? "已保存密钥" : "未设置密钥",
-    canReorder ? "拖拽可排序" : "清空搜索后可拖拽排序",
+    provider.id === "nous" ? (configured ? "已登录" : "未登录") : (configured ? "已保存密钥" : "未设置密钥"),
+    canReorder ? "可拖动排序" : "清空搜索后可拖动排序",
   ].filter(Boolean).join(" · ");
 
   return (
@@ -2283,7 +2447,7 @@ function SortableProviderPresetCard({
         )}
         {current
           ? <span className={s.presetCardCurrent}>当前</span>
-          : configured && <span className={s.presetCardDot} aria-label="已保存密钥" />}
+          : configured && <span className={s.presetCardDot} aria-label={provider.id === "nous" ? "已登录" : "已保存密钥"} />}
       </span>
       {badge && (
         <span className={s.presetCardBadge} data-badge={badge} aria-hidden>
@@ -2382,13 +2546,13 @@ function AuxiliaryModelsPanel({
     <div className={s.auxModels}>
       <div className={s.auxIntroCard}>
         <div>
-          <div className={s.auxIntroTitle}>辅助模型按任务生效</div>
+          <div className={s.auxIntroTitle}>按任务指定辅助模型</div>
           <p>
-            这里配置的是 <b>auxiliary.&lt;task&gt;</b> 槽位。「自动」会优先复用主模型，再按后端策略 fallback；显式指定后，该任务会固定走选中的 provider/model。
+            对应配置里的 <b>auxiliary.&lt;task&gt;</b>。选“自动”时优先用主模型，不行再自动换；指定后，这项任务就固定用你选的服务商和模型。
           </p>
           {modelInfo?.model && (
             <p>
-              当前主模型是 <b>{modelInfo.model}</b>（{modelInfo.provider || "未知 provider"}），辅助模型配置主要影响图片分析、上下文压缩、网页抽取、标题生成、审批和 MCP 路由。
+              当前主模型是 <b>{modelInfo.model}</b>（{modelInfo.provider || "未知服务商"}）。辅助模型主要用于看图、压缩上下文、总结网页、生成标题、智能审批和挑选 MCP 工具。
             </p>
           )}
         </div>
@@ -2400,9 +2564,9 @@ function AuxiliaryModelsPanel({
               onChange={(event) =>
                 onImageInputModeChange(event.target.value as "auto" | "native" | "text")}
             >
-              <option value="auto">自动 · 主模型支持图片时原生，否则走 vision</option>
-              <option value="text">文本 · 始终先用 vision 分析成文字</option>
-              <option value="native">原生 · 始终尝试原生传图</option>
+              <option value="auto">自动 · 主模型能看图就直接发图，否则交给视觉模型</option>
+              <option value="text">文字 · 总是先用视觉模型把图片转成文字</option>
+              <option value="native">原图 · 总是直接把图片发给主模型</option>
             </Select>
           </Field>
           {savedTask === "image_mode" && <div className={s.auxSavedHint}>✓ 图片输入模式已保存</div>}
@@ -2411,7 +2575,7 @@ function AuxiliaryModelsPanel({
 
       <div className={s.auxToolbar}>
         <div className={s.desc}>
-          常用任务默认展示，高级任务用于 Kanban、档案和 Skill 审查。session_search 已不再使用辅助 LLM，所以这里不展示。
+          默认只显示常用任务；高级任务用于看板、档案和技能审查。
         </div>
         <Button
           type="button"
@@ -2419,7 +2583,7 @@ function AuxiliaryModelsPanel({
           loading={savingTask === "__all__"}
           onClick={onResetAll}
         >
-          全部恢复为自动
+          全部改回自动
         </Button>
       </div>
 
@@ -2470,7 +2634,7 @@ function AuxiliaryModelsPanel({
               </Select>
               <div className={s.modelPickerHint}>
                 {providerOptions.find((provider) => provider.id === form.provider)?.hint ||
-                  "可以直接使用当前配置里的 provider。"}
+                  "可以直接使用当前配置里的服务商。"}
               </div>
             </Field>
 
@@ -2481,7 +2645,7 @@ function AuxiliaryModelsPanel({
                 value={form.model}
                 onChange={(next) => updateForm({ model: next })}
                 options={modelOptions}
-                placeholder={isAutoProvider ? "自动模式下不需要填写模型" : "搜索或输入辅助模型 ID"}
+                placeholder={isAutoProvider ? "自动模式下不用填" : "搜索或输入模型 ID"}
                 disabled={isAutoProvider}
               />
             </div>
@@ -2499,12 +2663,12 @@ function AuxiliaryModelsPanel({
 
           {showVisionAutoHint && (
             <Alert className={s.auxNotice} tone="neutral" size="sm">
-              「自动」会尝试寻找可用视觉后端；如果没有 Anthropic、OpenRouter、Nous 或自定义视觉 endpoint 的可用凭据，主模型是 MiniMax/DeepSeek 这类文本模型时仍然无法真正读图。
+              “自动”会尝试找一个能看图的模型。但如果没有配置 Anthropic、OpenRouter、Nous 或自定义视觉服务，而主模型又是 MiniMax、DeepSeek 这类纯文本模型，还是没法识别图片。
             </Alert>
           )}
           {showVisionWarning && (
             <Alert className={s.auxWarning} tone="warning" size="sm">
-              当前 provider/model 看起来不像视觉模型。`auxiliary.vision` 必须指向真实支持图片输入的后端，否则附件图片仍会读取失败。
+              选中的模型看起来不支持图片输入。`auxiliary.vision` 需要指向能看图的模型，否则图片附件仍然读不出来。
             </Alert>
           )}
 
@@ -2523,7 +2687,7 @@ function AuxiliaryModelsPanel({
                   aria-label="Base URL"
                   mono
                   value={form.baseUrl}
-                  placeholder="可选，自定义 OpenAI-compatible endpoint"
+                  placeholder="可选，自定义的 OpenAI 兼容地址"
                   disabled={isAutoProvider}
                   onChange={(event) => updateForm({ baseUrl: event.target.value })}
                 />
@@ -2534,7 +2698,7 @@ function AuxiliaryModelsPanel({
                   mono
                   type="password"
                   value={form.apiKey}
-                  placeholder={hasInlineApiKey ? "已保存，留空则保留" : "可选，优先建议使用全局环境变量"}
+                  placeholder={hasInlineApiKey ? "已保存，留空则不变" : "可选，建议优先用环境变量"}
                   disabled={isAutoProvider}
                   onChange={(event) => updateForm({ apiKey: event.target.value })}
                 />
@@ -2563,9 +2727,9 @@ function AuxiliaryModelsPanel({
             </div>
           )}
 
-          {error && <div className={s.modelPickerError}>操作失败：{error}</div>}
+          {error && <div className={s.modelPickerError}>出错了：{error}</div>}
           {currentSaved && <div className={s.auxSavedHint}>✓ {selectedDefinition.name} 已保存</div>}
-          {savedTask === "__all__" && <div className={s.auxSavedHint}>✓ 所有辅助任务已恢复为自动</div>}
+          {savedTask === "__all__" && <div className={s.auxSavedHint}>✓ 所有辅助任务已改回自动</div>}
 
           <div className={s.providerActions}>
             <Button
@@ -2575,7 +2739,7 @@ function AuxiliaryModelsPanel({
               loading={isSavingCurrent}
               onClick={onSaveTask}
             >
-              保存此辅助任务
+              保存辅助任务
             </Button>
             <Button
               type="button"
@@ -2583,7 +2747,7 @@ function AuxiliaryModelsPanel({
               disabled={savingTask === selectedTask}
               onClick={() => onResetTask(selectedTask)}
             >
-              恢复为自动
+              改回自动
             </Button>
             {selectedTask === "approval" && (
               <Button
@@ -2658,7 +2822,7 @@ function EnvRow({ envKey, info, revealedValue, isEditing, editVal, onEdit, onEdi
           {showEnvKeyInSub && <>{envKey} · </>}
           {translated.description}
           {info.url && <> · <a href={info.url} target="_blank" rel="noreferrer" className={s.link}>获取 Key ↗</a></>}
-          {info.tools.length > 0 && ` · 用于: ${info.tools.join(", ")}`}
+          {info.tools.length > 0 && ` · 用于：${info.tools.join("、")}`}
         </div>
       </div>
       <div className={s.rowRight} style={{ gap: 8, flexWrap: "wrap", minWidth: 200 }}>
@@ -2691,13 +2855,13 @@ function ProviderPanelLoading({ providerName }: { providerName: string }) {
   );
 }
 
-function ProbeResultRow({ probe }: { probe: { status: "ok" | "error" | "pending"; result?: ProviderProbeResult; message?: string } }) {
+function ProbeResultRow({ probe, baseUrl }: { probe: { status: "ok" | "error" | "pending"; result?: ProviderProbeResult; message?: string }; baseUrl?: string }) {
   if (probe.status === "pending") return null;
   const result = probe.result;
   if (probe.status === "ok" && result?.ok) {
     return (
       <div className={s.desc} style={{ marginTop: 8 }}>
-        ✓ 连接成功 · 延迟 {result.latency_ms}ms · 可用 {result.model_count} 个模型
+        ✓ 连接成功 · 延迟 {result.latency_ms} ms · 可用模型 {result.model_count} 个
         {result.sample_models.length > 0 && (
           <span style={{ marginLeft: 8, opacity: 0.7 }}>
             （示例：{result.sample_models.slice(0, 3).join("、")}）
@@ -2708,16 +2872,18 @@ function ProbeResultRow({ probe }: { probe: { status: "ok" | "error" | "pending"
   }
   const errorText = result?.error || probe.message || "未知错误";
   const kindLabel: Record<string, string> = {
-    auth: "API Key 被拒绝",
+    auth: "API Key 无效或没有权限",
     timeout: "请求超时",
     http: "HTTP 错误",
-    network: "网络不通",
+    network: "网络连接失败",
     unknown: "未知错误",
   };
   const kind = result?.error_kind ? kindLabel[result.error_kind] ?? result.error_kind : "请求失败";
+  const lanHint = localNetworkPermissionHint(errorText, baseUrl);
   return (
     <div className={s.desc} style={{ marginTop: 8, color: "var(--h-color-danger-fg)" }}>
       ✗ {kind} · {errorText}
+      {lanHint && <div style={{ marginTop: 4 }}>{lanHint}</div>}
     </div>
   );
 }

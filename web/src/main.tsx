@@ -6,6 +6,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { DEFAULT_THEME_CONFIG, applyPlatformToDOM, applyThemeToDOM, normalizeThemeConfig, themeAtom, type ThemeConfig } from "@hermes/shared-ui";
 import { queryClient } from "./lib/query-client";
 import { applyHostOSToDOM, runtime } from "./lib/runtime";
+import { installAppVisibility } from "./lib/app-visibility";
 import { installDebugCapture } from "./lib/debug-install";
 import { installExternalLinkHandling } from "./lib/external-links";
 import { initUiStore, readUiValue } from "./lib/ui-store";
@@ -58,6 +59,9 @@ async function bootstrap() {
   jotaiStore.set(themeAtom, initialTheme);
 
   await fetchDevToken();
+  // Pause every poll while the window is hidden (P0-6). Must run before any
+  // query mounts so TanStack's refetchInterval follows it from the start.
+  installAppVisibility();
   installDebugCapture();
 
   const { App } = await import("./app");

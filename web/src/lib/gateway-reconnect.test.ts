@@ -40,16 +40,32 @@ describe("reattachAfterReconnect", () => {
     const { deps, resume, onResumed, onResumeFailed } = makeDeps();
     await reattachAfterReconnect(deps);
     expect(resume).toHaveBeenCalledWith("sess-1");
-    expect(onResumed).toHaveBeenCalledWith("gw-sess-1", "sess-1");
+    expect(onResumed).toHaveBeenCalledWith("gw-sess-1", "sess-1", undefined, undefined);
     expect(onResumeFailed).not.toHaveBeenCalled();
   });
 
   it("prefers the server-reported resumed persistent id when present", async () => {
     const { deps, onResumed } = makeDeps({
-      resume: vi.fn(async () => ({ session_id: "gw-new", resumed: "sess-canonical" })),
+      resume: vi.fn(async () => ({ session_id: "gw-new", resumed: "sess-canonical", pending_clarify: { request_id: "waiting" } })),
     });
     await reattachAfterReconnect(deps);
-    expect(onResumed).toHaveBeenCalledWith("gw-new", "sess-canonical");
+    expect(onResumed).toHaveBeenCalledWith("gw-new", "sess-canonical", { request_id: "waiting" }, undefined);
+  });
+
+  it("reports the in-flight turn start so a reloaded page can show the turn as running", async () => {
+    const { deps, onResumed } = makeDeps({
+      resume: vi.fn(async () => ({ session_id: "gw-new", running: true, turn_started_at: 1_796_559_532.5 })),
+    });
+    await reattachAfterReconnect(deps);
+    expect(onResumed).toHaveBeenCalledWith("gw-new", "sess-1", undefined, 1_796_559_532.5);
+  });
+
+  it("does not report a turn start when the resumed session is idle", async () => {
+    const { deps, onResumed } = makeDeps({
+      resume: vi.fn(async () => ({ session_id: "gw-new", running: false, turn_started_at: 1_796_559_532.5 })),
+    });
+    await reattachAfterReconnect(deps);
+    expect(onResumed).toHaveBeenCalledWith("gw-new", "sess-1", undefined, undefined);
   });
 
   it("escalates to onResumeFailed when resume rejects (session gone)", async () => {

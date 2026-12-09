@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   assertCompatible,
+  ensureBackendCompatible,
   deferBackendVersionCheckForOfflineRuntime,
   expectedBackendVersion,
   getVersionCheckState,
@@ -86,16 +87,53 @@ describe("version-check", () => {
       expect(globalThis.fetch).not.toHaveBeenCalled();
     });
 
-    it("returns mismatch when backend version differs", async () => {
+    it("defers to recovery when the external backend version is unsupported", async () => {
       stubDesktopRequest({ version: "0.18.0", name: "hermes-agent" });
 
       const state = await verifyBackendVersion(undefined, { connectionMode: "remote" });
 
-      expect(state.kind).toBe("mismatch");
       expect(state).toMatchObject({
-        backendVersion: "0.18.0",
-        expectedVersion: EXPECTED_BACKEND_VERSION,
+        kind: "deferred",
+        reason: "external-backend-incompatible",
+        detail: expect.stringContaining("0.18.0"),
       });
+    });
+
+    it("accepts another patch version in the compatible Core series for an external backend", async () => {
+      stubDesktopRequest({ version: "0.21.9", name: "hermes-agent" });
+
+      const state = await verifyBackendVersion(undefined, { connectionMode: "remote" });
+
+      expect(state).toEqual({ kind: "ok", backendVersion: "0.21.9" });
+    });
+
+    it.each(["local", "remote"] as const)("accepts a newer stable patch on an external %s backend", async (connectionMode) => {
+      const [major, minor, patch] = EXPECTED_BACKEND_VERSION.split(".").map(Number);
+      const version = `${major}.${minor}.${patch + 5}`;
+      stubDesktopRequest({ version });
+      recordRuntimeKernelVersion("0.19.0");
+
+      expect(await verifyBackendVersion(undefined, { connectionMode })).toEqual({ kind: "ok", backendVersion: version });
+      expect(() => assertCompatible()).not.toThrow();
+    });
+
+    it("keeps the recorded managed install version exact", async () => {
+      recordRuntimeKernelVersion(EXPECTED_BACKEND_VERSION);
+      const [major, minor, patch] = EXPECTED_BACKEND_VERSION.split(".").map(Number);
+      stubDesktopRequest({ version: `${major}.${minor}.${patch + 5}` });
+      expect((await verifyBackendVersion(undefined, { connectionMode: "managed" })).kind).toBe("mismatch");
+    });
+
+    it("accepts a compatible managed patch while the install record is being refreshed", async () => {
+      // Profile switches reset the probe before runtime status reloads its record.
+      stubDesktopRequest({ version: "0.21.9" });
+      expect(await verifyBackendVersion(undefined, { connectionMode: "managed" }))
+        .toEqual({ kind: "ok", backendVersion: "0.21.9" });
+    });
+
+    it("keeps an explicit external version expectation exact", async () => {
+      stubDesktopRequest({ version: "0.21.5" });
+      expect((await verifyBackendVersion(undefined, { connectionMode: "remote", expectedVersion: "0.21.0" })).kind).toBe("deferred");
     });
 
     it("returns unavailable when /api/version is missing or unreachable", async () => {
@@ -150,12 +188,12 @@ describe("version-check", () => {
       });
     });
 
-    it("keeps a reachable external backend without /api/version fatal", async () => {
+    it("keeps recovery available when both external version endpoints are missing", async () => {
       stubDesktopRequest({ detail: "not found" }, 404);
 
       const state = await verifyBackendVersion(undefined, { connectionMode: "remote" });
 
-      expect(state).toMatchObject({ kind: "unavailable", reason: expect.stringContaining("HTTP 404") });
+      expect(state).toMatchObject({ kind: "deferred", reason: "external-backend-version-unavailable", detail: expect.stringContaining("HTTP 404") });
     });
 
     it("preserves external recovery semantics when an unchecked request triggers revalidation", async () => {
@@ -172,7 +210,7 @@ describe("version-check", () => {
       });
       stubDesktopRequest({ error: "unauthenticated" }, 401);
 
-      expect(() => assertCompatible()).toThrow("backend version check has not completed");
+      await ensureBackendCompatible();
       await vi.waitFor(() => {
         expect(getVersionCheckState()).toEqual({
           kind: "deferred",
@@ -197,7 +235,7 @@ describe("version-check", () => {
       expect(() => assertCompatible()).toThrow(/backend version mismatch/);
       expect(fatalErrorAndExit).toHaveBeenCalledWith({
         title: "版本不匹配",
-        message: expect.stringContaining("前端期望后端版本"),
+        message: expect.stringContaining("当前桌面端兼容的内核版本"),
       });
     });
 
@@ -214,10 +252,7 @@ describe("version-check", () => {
       await verifyBackendVersion();
 
       expect(() => assertCompatible()).toThrow(/backend version unavailable/);
-      expect(fatalErrorAndExit).toHaveBeenCalledWith({
-        title: "版本验证失败",
-        message: expect.stringContaining("无法验证后端版本"),
-      });
+      expect(fatalErrorAndExit).not.toHaveBeenCalled();
     });
 
     it("resetVersionCheck resets state to unchecked", async () => {
@@ -241,16 +276,45 @@ describe("version-check", () => {
     });
 
     it("prefers the recorded runtime kernel version over the baked constant", async () => {
-      // Unified self-update: after a backend update the kernel version equals
-      // the manifest version (0.8.0), which may differ from the baked constant.
-      recordRuntimeKernelVersion("0.8.0");
-      expect(expectedBackendVersion()).toBe("0.8.0");
-      stubDesktopRequest({ version: "0.8.0", name: "hermes-agent" });
+      recordRuntimeKernelVersion("0.21.1");
+      expect(expectedBackendVersion()).toBe("0.21.1");
+      stubDesktopRequest({ version: "0.21.1", name: "hermes-agent" });
 
       const state = await verifyBackendVersion();
 
       expect(state.kind).toBe("ok");
-      expect(state).toMatchObject({ backendVersion: "0.8.0" });
+      expect(state).toMatchObject({ backendVersion: "0.21.1" });
+    });
+
+    it.each([
+      ["0.24.0", "0.24.0", "当前桌面端兼容的内核版本：0.21.x / 0.23.x"],
+      ["0.21.0", "0.21.1", "内核安装记录中的版本：0.21.0"],
+      ["0.21.0", "0.24.0", "当前桌面端兼容的内核版本：0.21.x / 0.23.x"],
+    ])("explains a managed mismatch for record %s and backend %s", async (record, actual, expectedLine) => {
+      const fatalErrorAndExit = vi.fn(() => new Promise<never>(() => {}));
+      stubDesktopRequest({ version: actual, name: "hermes-agent" });
+      Object.assign(window.hermesDesktop!, { fatalErrorAndExit });
+      recordRuntimeKernelVersion(record);
+      await verifyBackendVersion(undefined, { connectionMode: "managed" });
+
+      expect(() => assertCompatible()).toThrow(`backend version mismatch: expected ${record}, got ${actual}`);
+      expect(fatalErrorAndExit).toHaveBeenCalledWith({
+        title: "版本不匹配",
+        message: expect.stringContaining(`${expectedLine}\n内核实际版本：${actual}\n`),
+      });
+    });
+
+    it("keeps the managed runtime install record as an exact integrity check", async () => {
+      recordRuntimeKernelVersion("0.21.0");
+      stubDesktopRequest({ version: "0.21.1", name: "hermes-agent" });
+
+      const state = await verifyBackendVersion(undefined, { connectionMode: "managed" });
+
+      expect(state).toMatchObject({
+        kind: "mismatch",
+        backendVersion: "0.21.1",
+        expectedVersion: "0.21.0",
+      });
     });
 
     it("does not fall back to a CORS-bound browser fetch when the IPC bridge is missing", async () => {
@@ -266,7 +330,7 @@ describe("version-check", () => {
     });
 
     it("resetVersionCheck clears the recorded kernel version", () => {
-      recordRuntimeKernelVersion("0.8.0");
+      recordRuntimeKernelVersion("0.21.1");
       resetVersionCheck();
       expect(expectedBackendVersion()).toBe(EXPECTED_BACKEND_VERSION);
     });

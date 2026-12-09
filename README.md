@@ -12,14 +12,14 @@ Hermes Agent CN Desktop 是 Hermes Agent 中文社区推出的桌面客户端，
 
 官网与下载页见 [desktop.hermesagent.org.cn](https://desktop.hermesagent.org.cn)。桌面端隶属于 [Hermes Agent 中文社区](https://hermesagent.org.cn) 生态，社区主站提供中文文档、实践指南、社群入口和更多生态项目。
 
-> 当前版本是 `v0.8.0-rc8`。项目仍在快速迭代，API、打包流程、运行时分发策略和界面细节都可能继续调整。
+> 当前版本是 `v0.9.7`。项目仍在快速迭代，API、打包流程、运行时分发策略和界面细节都可能继续调整。
 
 ## ❤️赞助商
 
 <table>
 <tr>
-<td width="180"><a href="https://passport.compshare.cn/register?referral_code=K50gMvv85OmEJ5T9ZDUtDE&ytag=GPU_YY_YX_hermesagent.org.cn"><img src="./docs/assets/compshare.png" alt="优云智算" width="150"></a></td>
-<td>感谢优云智算赞助了本项目！优云智算是UCloud旗下AI云平台，提供稳定、全面的国内外模型API，仅一个key即可调用。主打包月、按次的高性价比 国模Coding Plan套餐，同时提供官转稳定海外模型。支持接入 Claude Code、Codex 及 API 调用。支持企业高并发、7*24技术支持、自助开票。通过<a href="https://passport.compshare.cn/register?referral_code=K50gMvv85OmEJ5T9ZDUtDE&ytag=GPU_YY_YX_hermesagent.org.cn">此链接</a>注册的用户，可得免费5元平台体验金！</td>
+<td width="180"><a href="https://www.packyapi.com/register?aff=3lj3"><img src="./docs/assets/packyapi.svg" alt="PackyAPI" width="150"></a></td>
+<td>感谢 PackyAPI 赞助了本项目！Claude、GPT、Gemini 强模型低至 0.4 折，国内直连，免代理、免海外卡，一个 Key 接入 Hermes Agent 及其他常用 Agents。桌面版已内置 PackyCode 预设，填入 API Key 即可使用。通过<a href="https://www.packyapi.com/register?aff=3lj3">此链接</a>注册。</td>
 </tr>
 </table>
 
@@ -99,17 +99,27 @@ Hermes Agent 已经提供本地 Dashboard。本仓库专注于 Dashboard 之外�
 - **生产级传输桥**：生产模式下通过 Rust command 代理 REST 与上传；Gateway 使用官方 `/api/ws`，打包态必要时通过 Rust WS 中继绕过 WebView 限制，并集中处理鉴权。
 - **YOLO 模式开关**：「设置 → 常规」底部独立的「高风险操作」区提供开关，开启需二次确认，自动批准危险命令（对应后端 `HERMES_YOLO_MODE`），切换后自动重启内核生效，详见 [docs/yolo-mode.md](./docs/yolo-mode.md)。
 
+在全局搜索中输入「字体大小」可打开主题设置，调整整个界面的缩放或单独调整对话字号。使用 Ctrl（Mac 上用 ⌘）配合 `=`、`-`、`0` 可放大、缩小或恢复到 100%。
+
 ## 下载
 
 安装包可以从 [桌面端官网](https://desktop.hermesagent.org.cn) 下载，也会同步发布在 [GitHub Releases](https://github.com/Eynzof/Hermes-CN-Desktop/releases) 页面。
 
 当前版本包含：
 
-- macOS Apple Silicon DMG：`Hermes.Agent.CN.Desktop_0.8.0-rc8_aarch64.dmg`
-- macOS Intel DMG：`Hermes.Agent.CN.Desktop_0.8.0-rc8_x64.dmg`
-- Windows x64 安装器：`Hermes.Agent.CN.Desktop_0.8.0-rc8_x64-setup.exe`
+- macOS Apple Silicon DMG：`Hermes.Agent.CN.Desktop_0.9.7_aarch64.dmg`
+- macOS Intel DMG：`Hermes.Agent.CN.Desktop_0.9.7_x64.dmg`
+- Windows x64 安装器：`Hermes.Agent.CN.Desktop_0.9.7_x64-setup.exe`
 
 当前 Windows 与 macOS 安装包都会预置 `Hermes-CN-Core` runtime，安装后优先从包内 runtime 完成本地内核初始化；托管 runtime 下载与更新流程只作为升级或兜底路径使用。
+
+### 自建 HTTPS 模型服务刷新失败
+
+如果「刷新模型列表」提示 `CERTIFICATE_VERIFY_FAILED`，先检查服务端是否提供了完整的证书链，以及系统是否信任签发证书的根 CA。0.9.x 内置内核刷新模型时使用自己的证书包，单独将私有根证书加入系统信任库，仍可能遇到这个错误。
+
+在运行内核的机器上，把标准公共根证书包和管理员提供的私有根证书合并成一个 PEM 文件，再将环境变量 `SSL_CERT_FILE` 设为这个文件的绝对路径。内置内核需要完全退出桌面应用并重新打开，外部内核需要重启对应的服务。随后回到同一服务商，重新刷新模型列表。
+
+`SSL_CERT_FILE` 会替换默认的公共证书包。合并文件里要保留公共根证书，否则其他公共 HTTPS 模型服务也可能连接失败。
 
 ## 开发环境要求
 

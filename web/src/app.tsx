@@ -1,18 +1,20 @@
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
-import { DEFAULT_THEME_CONFIG, hydrateThemeAtom, usePlatform, type ThemeConfig } from "@hermes/shared-ui";
-import { lazy, Suspense, useEffect, type ReactNode } from "react";
-import { useSetAtom } from "jotai";
+import { DEFAULT_THEME_CONFIG, hydrateThemeAtom, themeAtom, themeWriteAtom, usePlatform, type ThemeConfig } from "@hermes/shared-ui";
+import { lazy, Suspense, useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { useSetAtom, useStore } from "jotai";
+import { scaleForShortcut } from "@/lib/interface-scale";
 import { useBootstrapActiveProfile } from "@/hooks/use-profiles";
-import { readUiValue } from "@/lib/ui-store";
+import { readUiValue, removeUiValue } from "@/lib/ui-store";
+import { UPDATE_ROUTE_KEY } from "@/lib/software-update";
 import { sendTelemetryPingIfDue, sendTokenUsageTelemetryIfDue } from "@/lib/telemetry";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { ProfileSwitchOverlay } from "@/components/profile-switch-overlay";
 import { RuntimeUpdateOverlay } from "@/components/runtime-update-overlay";
 import { DesktopUpdateNotifier } from "@/components/desktop-update-notifier";
 import { ConnectionAuthBanner } from "@/components/connection-auth-banner";
-import { WanderMemoryRouteLifecycle } from "@/components/wander-memory/route-lifecycle";
 import { AppShell } from "@/components/app-shell/app-shell";
 import { CommandPalette } from "@/components/command-palette";
+import { NotificationActivationListener } from "@/components/notification-activation-listener";
 import { runtime } from "@/lib/runtime";
 
 // ---------------------------------------------------------------------------
@@ -29,6 +31,7 @@ import { runtime } from "@/lib/runtime";
 // it is the chrome that must render immediately. Only route *pages* are
 // deferred; on navigation the lazy chunk loads once and is then cached.
 // ---------------------------------------------------------------------------
+const UpdatesRoute = lazy(() => import("@/routes/updates").then((m) => ({ default: m.UpdatesRoute })));
 const PanelRoute = lazy(() => import("@/routes/panel").then((m) => ({ default: m.PanelRoute })));
 const DetailRoute = lazy(() => import("@/routes/detail").then((m) => ({ default: m.DetailRoute })));
 const HistoryRoute = lazy(() => import("@/routes/history").then((m) => ({ default: m.HistoryRoute })));
@@ -45,13 +48,6 @@ const ProfilesRoute = lazy(() => import("@/routes/profiles").then((m) => ({ defa
 const ProfileBuilderRoute = lazy(() => import("@/routes/profile-builder").then((m) => ({ default: m.ProfileBuilderRoute })));
 const MemoryRoute = lazy(() => import("@/routes/memory").then((m) => ({ default: m.MemoryRoute })));
 const ExternalMemoryRoute = lazy(() => import("@/routes/external-memory").then((m) => ({ default: m.ExternalMemoryRoute })));
-const WanderMemoryMemoriesRoute = lazy(() => import("@/routes/wander-memory/memories").then((m) => ({ default: m.WanderMemoryMemoriesRoute })));
-const WanderMemoryFilesRoute = lazy(() => import("@/routes/wander-memory/files").then((m) => ({ default: m.WanderMemoryFilesRoute })));
-const WanderMemoryDialogueRoute = lazy(() => import("@/routes/wander-memory/dialogue").then((m) => ({ default: m.WanderMemoryDialogueRoute })));
-const WanderMemoryChatRoute = lazy(() => import("@/routes/wander-memory/chat").then((m) => ({ default: m.WanderMemoryChatRoute })));
-const WanderMemoryContextRoute = lazy(() => import("@/routes/wander-memory/context").then((m) => ({ default: m.WanderMemoryContextRoute })));
-const WanderMemoryStatusRoute = lazy(() => import("@/routes/wander-memory/status").then((m) => ({ default: m.WanderMemoryStatusRoute })));
-const WanderMemoryApiDocsRoute = lazy(() => import("@/routes/wander-memory/api-docs").then((m) => ({ default: m.WanderMemoryApiDocsRoute })));
 const SoulRoute = lazy(() => import("@/routes/soul").then((m) => ({ default: m.SoulRoute })));
 const CronRoute = lazy(() => import("@/routes/cron").then((m) => ({ default: m.CronRoute })));
 const ImOnboardingRoute = lazy(() => import("@/routes/im-onboarding").then((m) => ({ default: m.ImOnboardingRoute })));
@@ -92,10 +88,8 @@ function withSuspense(node: ReactNode) {
 
 function BackendApp() {
   useBootstrapActiveProfile();
-  const location = useLocation();
   return (
     <>
-      <WanderMemoryRouteLifecycle active={location.pathname.startsWith("/wander-memory")} />
       <AppShell>
         <Suspense fallback={<RouteLoadingFallback />}>
           <Routes>
@@ -118,15 +112,7 @@ function BackendApp() {
             <Route path="/memconfig" element={withBoundary(<ExternalMemoryRoute page="config" />)} />
             <Route path="/openviking" element={withBoundary(<ExternalMemoryRoute page="openviking" />)} />
             <Route path="/hindsight" element={withBoundary(<ExternalMemoryRoute page="hindsight" />)} />
-            <Route path="/wander-memory" element={<Navigate to="/wander-memory/memories" replace />} />
-            <Route path="/wander-memory/memories" element={withBoundary(<WanderMemoryMemoriesRoute />)} />
-            <Route path="/wander-memory/files" element={withBoundary(<WanderMemoryFilesRoute />)} />
-            <Route path="/wander-memory/dialogue" element={withBoundary(<WanderMemoryDialogueRoute />)} />
-            <Route path="/wander-memory/chat" element={withBoundary(<WanderMemoryChatRoute />)} />
-            <Route path="/wander-memory/context" element={withBoundary(<WanderMemoryContextRoute />)} />
-            <Route path="/wander-memory/status" element={withBoundary(<WanderMemoryStatusRoute />)} />
-            <Route path="/wander-memory/api" element={withBoundary(<WanderMemoryApiDocsRoute />)} />
-            <Route path="/wander-memory/*" element={<Navigate to="/wander-memory/memories" replace />} />
+            <Route path="/wander-memory/*" element={<Navigate to="/memory" replace />} />
             <Route path="/soul" element={withBoundary(<SoulRoute />)} />
             <Route path="/cron" element={withBoundary(<CronRoute />)} />
             <Route path="/im/*" element={withBoundary(<ImOnboardingRoute />)} />
@@ -143,6 +129,7 @@ function BackendApp() {
             <Route path="/kernel" element={withBoundary(<AdvancedRoute />)} />
             <Route path="/env" element={withBoundary(<AdvancedRoute />)} />
             <Route path="/coding-agents" element={withBoundary(<CodingAgentsRoute />)} />
+            <Route path="/updates" element={withBoundary(<UpdatesRoute />)} />
             <Route path="/about" element={withBoundary(<AdvancedRoute />)} />
             <Route path="/advanced/*" element={withBoundary(<AdvancedRoute />)} />
             <Route path="/settings" element={<Navigate to="/common" replace />} />
@@ -152,16 +139,38 @@ function BackendApp() {
       </AppShell>
       <ProfileSwitchOverlay />
       <RuntimeUpdateOverlay />
-      <DesktopUpdateNotifier />
       <ConnectionAuthBanner />
       <CommandPalette />
+      <NotificationActivationListener />
     </>
   );
 }
 
+function subscribeRuntime(listener: () => void) {
+  window.addEventListener("hermes-runtime-changed", listener);
+  return () => window.removeEventListener("hermes-runtime-changed", listener);
+}
+
 export function App() {
+  const backendReady = useSyncExternalStore(subscribeRuntime, () => runtime.isBackendReady());
   const platform = usePlatform();
   const hydrateTheme = useSetAtom(hydrateThemeAtom);
+  const store = useStore();
+  useEffect(() => {
+    if (platform === "web") return;
+    const mac = navigator.platform.startsWith("Mac");
+    const onKeyDown = (event: KeyboardEvent) => {
+      const current = store.get(themeAtom).scale;
+      const scale = scaleForShortcut(event, current, mac);
+      if (scale === undefined) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (scale !== current) store.set(themeWriteAtom, { scale });
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [platform, store]);
+
   const location = useLocation();
   useEffect(() => {
     hydrateTheme(readUiValue<Partial<ThemeConfig>>("hermes-theme", DEFAULT_THEME_CONFIG));
@@ -171,15 +180,23 @@ export function App() {
     if (runtime.isBackendReady()) void sendTokenUsageTelemetryIfDue();
   }, []);
 
+  useEffect(() => {
+    const savedRoute = readUiValue<string | null>(UPDATE_ROUTE_KEY, null);
+    if (savedRoute?.startsWith("#/")) {
+      removeUiValue(UPDATE_ROUTE_KEY);
+      window.location.hash = savedRoute;
+    }
+  }, []);
+
   const isGuide = location.pathname === "/guide";
   let content: ReactNode;
   if (isGuide) {
     content = withSuspense(withBoundary(<GuideRoute />));
-  } else if (!runtime.isBackendReady()) {
+  } else if (!backendReady) {
     content = withSuspense(<OfflineShell />);
   } else {
     content = <BackendApp />;
   }
 
-  return <div lang="zh-CN" data-hermes-platform={platform}>{content}</div>;
+  return <div lang="zh-CN" data-hermes-platform={platform}>{content}<DesktopUpdateNotifier /></div>;
 }

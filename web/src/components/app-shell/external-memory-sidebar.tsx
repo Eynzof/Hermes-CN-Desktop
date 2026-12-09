@@ -1,5 +1,6 @@
 import { Link, useLocation } from "react-router-dom";
 import { Brain, BrainCircuit, Database, SlidersHorizontal, type LucideIcon } from "lucide-react";
+import { useSupportedMemoryProviders } from "@/hooks/use-memory-provider-support";
 import s from "./debug-sidebar.module.css";
 
 interface ExternalMemoryItem {
@@ -8,6 +9,8 @@ interface ExternalMemoryItem {
   icon: LucideIcon;
   exact?: boolean;
   title: string;
+  /** Set on an external backend's entry; hidden when the kernel cannot run it (D-0061). */
+  provider?: "openviking" | "hindsight";
 }
 
 export const EXTERNAL_MEMORY_ITEMS: readonly ExternalMemoryItem[] = [
@@ -28,12 +31,14 @@ export const EXTERNAL_MEMORY_ITEMS: readonly ExternalMemoryItem[] = [
   {
     label: "OpenViking",
     path: "/openviking",
+    provider: "openviking",
     icon: Database,
     title: "配置并监控 OpenViking",
   },
   {
     label: "Hindsight",
     path: "/hindsight",
+    provider: "hindsight",
     icon: BrainCircuit,
     title: "配置并监控 Hindsight",
   },
@@ -41,19 +46,21 @@ export const EXTERNAL_MEMORY_ITEMS: readonly ExternalMemoryItem[] = [
 
 export function ExternalMemorySidebar() {
   const location = useLocation();
+  const supported = useSupportedMemoryProviders();
+  const items = EXTERNAL_MEMORY_ITEMS.filter((item) => !item.provider || supported.includes(item.provider));
   const isActive = (item: ExternalMemoryItem) => item.exact
     ? location.pathname === item.path
     : location.pathname === item.path || location.pathname.startsWith(`${item.path}/`);
 
   return (
-    <aside className={s.sidebar} aria-label="Hermes 记忆侧栏">
+    <aside className={s.sidebar} aria-label="记忆系统侧栏">
       <div className={s.scrollY}>
         <section className={s.section}>
           <div className={s.label}>
-            <span>§051 · Hermes 记忆</span>
+            <span>§051 · 记忆系统</span>
             <span className={s.labelNum}>✕✕</span>
           </div>
-          {EXTERNAL_MEMORY_ITEMS.map((item) => {
+          {items.map((item) => {
             const Icon = item.icon;
             return (
               <Link

@@ -77,9 +77,9 @@ function findPython() {
     const version = capture(candidate, ["-c", "import sys; print('.'.join(map(str, sys.version_info[:2])))"]);
     if (!version) continue;
     const [major, minor] = version.split(".").map(Number);
-    if (major > 3 || (major === 3 && minor >= 11)) return candidate;
+    if (major > 3 || (major === 3 && minor >= 14)) return candidate;
   }
-  throw new Error("Python 3.11+ was not found. Set PYTHON=/path/to/python3.11 and retry.");
+  throw new Error("Python 3.14+ was not found. Set PYTHON=/path/to/python3.14 and retry.");
 }
 
 function dataDir() {
@@ -285,22 +285,3 @@ writeFileSync(join(target, "manifest.json"), `${JSON.stringify({
 
 console.log(`wrote ${currentPath}`);
 console.log(`managed runtime executable: ${installedExecutable}`);
-
-// Embedded runtime dev support (docs/embedded-python.md): in embedded mode
-// the interpreter must be able to import `hermes_embedded`. The package lives
-// in the Core checkout (the desktop repo carries no embedded package).
-if (process.env.HERMES_DESKTOP_EMBEDDED_PYTHON === "1") {
-  const embeddedSource = [resolve(sourceRoot, "hermes_embedded")].find((candidate) =>
-    existsSync(join(candidate, "api.py")),
-  );
-  if (!embeddedSource) {
-    console.warn(
-      `[install-local-runtime] embedded mode requested but ${sourceRoot} has no hermes_embedded package; ` +
-        "the embedded runtime will fall back to the subprocess managed runtime",
-    );
-  } else {
-    // Note: the env var is informational here — the actual dev payload env is
-    // set by tauri-dev-managed.mjs (child env mutations do not propagate back).
-    console.log(`[install-local-runtime] embedded payload: ${embeddedSource}`);
-  }
-}

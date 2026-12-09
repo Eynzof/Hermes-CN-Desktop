@@ -1,0 +1,17 @@
+.group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--h-button-gap);
+  min-width: 0;
+}
+
+.group[data-align="start"] {
+  justify-content: flex-start;
+}
+
+/* 文字按钮统一最小宽度；图标按钮与 plain 链接按钮不受影响。 */
+.group > button:not([data-icon-only="true"]):not([data-variant="plain"]) {
+  min-width: var(--h-button-min-width);
+}

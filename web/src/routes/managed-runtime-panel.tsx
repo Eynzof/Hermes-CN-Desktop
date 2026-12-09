@@ -1,24 +1,24 @@
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { useSoftwareUpdate } from "@/hooks/use-software-update";
 import { Download, PackageX, Play, RefreshCw, RotateCcw, Settings2, Square, Trash2 } from "lucide-react";
-import type { RuntimeControlResult, UpdateConfig } from "@hermes/protocol";
+import type { RuntimeControlResult, UpdateConfig, UpdateCredentialStatus } from "@hermes/protocol";
 import { Alert, Button, LoadingIndicator } from "@hermes/shared-ui";
 import { resolveManagedRuntimePresentation } from "@/lib/managed-runtime-presentation";
 import { useConfirm } from "@/lib/use-confirm";
 import { runtime } from "@/lib/runtime";
 import {
   defaultUpdateConfig,
+  getUpdateCredentialStatus,
   getUpdateConfig,
   hasUpdateConfigBridge,
+  importUpdateInvitation,
   normalizeUpdateConfig,
   setUpdateConfig,
   validateUpdateConfig,
 } from "@/lib/update-config";
-import { parseAppUpdateCheckResult } from "@/lib/app-update";
-import { useAppUpdateCheck, useAppUpdateInstall } from "@/hooks/use-app-update";
 import { useHotUpdateBackend } from "@/hooks/use-hot-update-backend";
 import { useRuntimeInfo } from "@/hooks/use-runtime-update";
-import { useUiUpdateCheck, useUiUpdateInstall, useUiUpdateRollback } from "@/hooks/use-ui-update";
-import { versionLabel } from "@/lib/build-info";
 import s from "./managed-runtime-panel.module.css";
 
 type RuntimeAction =
@@ -30,7 +30,7 @@ type RuntimeAction =
   | "reinstall"
   | "switch";
 
-export function ManagedRuntimePanel({ compact = false }: { compact?: boolean }) {
+export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }: { compact?: boolean; advancedUpdates?: boolean }) {
   const desktop = typeof window === "undefined" ? undefined : window.hermesDesktop;
   const [control, setControl] = useState<RuntimeControlResult | null>(null);
   const [busy, setBusy] = useState<RuntimeAction | null>(null);
@@ -38,23 +38,22 @@ export function ManagedRuntimePanel({ compact = false }: { compact?: boolean }) 
   const { confirm } = useConfirm();
   const attached = runtime.isAttached();
 
-  // --- Unified app update (frontend + backend at one version) ---
-  const appCheck = useAppUpdateCheck();
-  const appInstall = useAppUpdateInstall();
+  // --- Signed shell update (target bundled Core checked by compatibility matrix) ---
+  const updates = useSoftwareUpdate();
   const hotUpdate = useHotUpdateBackend();
-  const uiCheck = useUiUpdateCheck();
-  const uiInstall = useUiUpdateInstall();
-  const uiRollback = useUiUpdateRollback();
   const runtimeInfoQuery = useRuntimeInfo();
   const isLocalSource =
     runtimeInfoQuery.data?.current?.source === "local-source";
-  const [lastCheck, setLastCheck] = useState<string | null>(null);
   const [updateSourceOpen, setUpdateSourceOpen] = useState(false);
   const [cfgDraft, setCfgDraft] = useState<UpdateConfig>(() => defaultUpdateConfig());
   const [cfgLoaded, setCfgLoaded] = useState(false);
   const [cfgSaving, setCfgSaving] = useState(false);
   const [cfgError, setCfgError] = useState<string | null>(null);
-  const updateBridgeReady = Boolean(desktop?.appUpdateCheck && desktop?.appUpdateInstall);
+  const [invitationText, setInvitationText] = useState("");
+  const [credentialStatus, setCredentialStatus] = useState<UpdateCredentialStatus | null>(null);
+  const updateBridgeReady = Boolean(
+    desktop?.appUpdateCheck && desktop?.appUpdateDownload && desktop?.appUpdateInstall,
+  );
   // Track B UI hot update — a pure web-asset swap, independent of the kernel.
   const uiBridgeReady = Boolean(desktop?.uiCheckUpdate && desktop?.uiInstallUpdate && desktop?.uiRollback);
   const managed = runtime.isManaged();
@@ -65,58 +64,36 @@ export function ManagedRuntimePanel({ compact = false }: { compact?: boolean }) 
       const snapshot = await getUpdateConfig();
       setCfgDraft(normalizeUpdateConfig(snapshot.config));
       setCfgError(snapshot.configError ?? null);
+      if (window.hermesDesktop?.getUpdateCredentialStatus) {
+        setCredentialStatus(await getUpdateCredentialStatus());
+      }
       setCfgLoaded(true);
     } catch (error) {
       setCfgError(error instanceof Error ? error.message : String(error));
     }
   }, []);
 
-  const handleCheckUpdate = useCallback(async () => {
-    setMessage(null);
-    try {
-      const result = parseAppUpdateCheckResult(await appCheck.mutateAsync());
-      if (!result.ok) {
-        setMessage({ tone: "error", text: result.error ?? "检查更新失败" });
-        setLastCheck(null);
-        return;
-      }
-      if (!result.sameVersion) {
-        setMessage({ tone: "error", text: "清单前后端版本不一致，已暂停更新" });
-        setLastCheck("inconsistent");
-        return;
-      }
-      setLastCheck(result.updateAvailable ? result.latestVersion ?? "new" : "latest");
-      setMessage({
-        tone: result.updateAvailable ? "ok" : "ok",
-        text: result.updateAvailable
-          ? `发现新版本 ${versionLabel(result.latestVersion)}，可一键更新`
-          : `已是最新版本（${versionLabel(result.currentVersion)}）`,
-      });
-    } catch (error) {
-      setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
-    }
-  }, [appCheck]);
+  const handleCheckUpdate = () => updates.check("app");
+  const handleInstallUpdate = () => updates.download();
 
-  const handleInstallUpdate = useCallback(async () => {
-    const ok = await confirm({
-      title: "一键更新 Hermes",
-      body: "将下载并安装新版桌面端与内置内核（同一版本），期间应用会退出并自动重启。确定继续吗？",
-      confirmLabel: "立即更新",
-      danger: false,
-    });
-    if (!ok) return;
-    setMessage(null);
+  const handleImportInvitation = useCallback(async () => {
+    setCfgSaving(true);
+    setCfgError(null);
     try {
-      const result = await appInstall.mutateAsync();
-      if (!result.ok) {
-        setMessage({ tone: "error", text: result.error ?? "更新失败" });
-        return;
-      }
-      setMessage({ tone: "ok", text: "更新已就绪，应用即将退出并自动重启…" });
+      const saved = await importUpdateInvitation(invitationText);
+      setCfgDraft(normalizeUpdateConfig(saved.config));
+      setInvitationText("");
+      setCredentialStatus(await getUpdateCredentialStatus());
+      await updates.check();
+      setMessage({ tone: "ok", text: "邀请配置已导入，令牌已保存到系统凭据库" });
     } catch (error) {
-      setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      const message = error instanceof Error ? error.message : String(error);
+      setCfgError(message);
+      setMessage({ tone: "error", text: message });
+    } finally {
+      setCfgSaving(false);
     }
-  }, [appInstall, confirm]);
+  }, [invitationText, updates.check]);
 
   const handleSaveUpdateConfig = useCallback(async (testConnection: boolean) => {
     setCfgSaving(true);
@@ -125,14 +102,12 @@ export function ManagedRuntimePanel({ compact = false }: { compact?: boolean }) 
       const saved = await setUpdateConfig(cfgDraft);
       setCfgDraft(normalizeUpdateConfig(saved.config));
       setCfgError(saved.configError ?? null);
-      setMessage({ tone: "ok", text: "更新源配置已保存" });
+      setMessage({ tone: "ok", text: "更新源已保存" });
+      const result = await updates.check();
       if (testConnection) {
-        const result = parseAppUpdateCheckResult(await appCheck.mutateAsync());
         setMessage({
-          tone: result.ok ? "ok" : "error",
-          text: result.ok
-            ? `连接正常：最新版本 ${versionLabel(result.latestVersion)}`
-            : `连接失败：${result.error ?? "未知错误"}`,
+          tone: result.phase === "error" ? "error" : "ok",
+          text: result.phase === "error" ? `连接失败：${result.error?.detail ?? "未知错误"}` : "更新源已保存，连接正常",
         });
       }
     } catch (error) {
@@ -141,13 +116,14 @@ export function ManagedRuntimePanel({ compact = false }: { compact?: boolean }) 
     } finally {
       setCfgSaving(false);
     }
-  }, [cfgDraft, appCheck]);
+  }, [cfgDraft, updates.check]);
 
   const cfgValidationError = validateUpdateConfig(cfgDraft);
 
-  const handleHotUpdateBackend = useCallback(async () => {    const ok = await confirm({
-      title: "热更新后端（本地源码）",
-      body: "将从本地 Core 源码仓库 git pull 最新代码并重装进 dev-runtime，随后自动重启内核。确定继续吗？",
+  const handleHotUpdateBackend = useCallback(async () => {
+    const ok = await confirm({
+      title: "热更新内核（本地源码）",
+      body: "会从本地 Core 源码仓库拉取最新代码，重新装进开发内核，然后自动重启内核。确定继续吗？",
       confirmLabel: "热更新",
       danger: false,
     });
@@ -161,77 +137,36 @@ export function ManagedRuntimePanel({ compact = false }: { compact?: boolean }) 
       }
       setMessage({
         tone: "ok",
-        text: `后端已热更新${result.commit ? `（${result.commit.slice(0, 12)}）` : ""}，内核已重启`,
+        text: `内核已热更新${result.commit ? `（${result.commit.slice(0, 12)}）` : ""}，内核已重启`,
       });
     } catch (error) {
       setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
     }
   }, [hotUpdate, confirm]);
 
-  const [lastUiCheck, setLastUiCheck] = useState<string | null>(null);
-
-  const handleUiCheckUpdate = useCallback(async () => {
-    setMessage(null);
-    try {
-      const result = await uiCheck.mutateAsync();
-      if (!result.ok) {
-        setMessage({ tone: "error", text: result.error ?? "检查界面更新失败" });
-        setLastUiCheck(null);
-        return;
-      }
-      setLastUiCheck(result.updateAvailable ? result.manifest?.uiVersion ?? "new" : "latest");
-      setMessage({
-        tone: "ok",
-        text: result.updateAvailable
-          ? `发现新界面版本 ${result.manifest?.uiVersion ?? ""}，可热更新`
-          : `界面已是最新（${result.currentUiVersion ?? "内嵌"}）`,
-      });
-    } catch (error) {
-      setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
-    }
-  }, [uiCheck]);
-
-  const handleUiInstallUpdate = useCallback(async () => {
-    const ok = await confirm({
-      title: "UI 热更新",
-      body: "将下载并安装新版界面包（仅替换界面资源，不重启内核）。确定继续吗？",
-      confirmLabel: "立即热更新",
-      danger: false,
-    });
-    if (!ok) return;
-    setMessage(null);
-    try {
-      const result = await uiInstall.mutateAsync();
-      if (!result.ok) {
-        setMessage({ tone: "error", text: result.error ?? "界面热更新失败" });
-        return;
-      }
-      setMessage({ tone: "ok", text: "界面已更新，正在刷新…" });
-    } catch (error) {
-      setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
-    }
-  }, [uiInstall, confirm]);
+  const handleUiCheckUpdate = () => updates.check("ui");
+  const handleUiInstallUpdate = () => updates.download();
 
   const handleUiRollback = useCallback(async () => {
     const ok = await confirm({
       title: "回退界面版本",
-      body: "将回退到上一个界面版本（本机已有，无需联网）。确定继续吗？",
+      body: "会退回到上一个界面版本（本机已保存，不需要联网）。确定继续吗？",
       confirmLabel: "回退",
       danger: true,
     });
     if (!ok) return;
     setMessage(null);
     try {
-      const result = await uiRollback.mutateAsync();
-      if (!result.ok) {
-        setMessage({ tone: "error", text: result.error ?? "界面回退失败" });
+      const result = await updates.rollback("ui");
+      if (result.phase === "error") {
+        setMessage({ tone: "error", text: result.error?.message ?? "界面回退失败" });
         return;
       }
       setMessage({ tone: "ok", text: "界面已回退，正在刷新…" });
     } catch (error) {
       setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
     }
-  }, [uiRollback, confirm]);
+  }, [updates.rollback, confirm]);
 
   const adopt = useCallback((result: RuntimeControlResult) => {
     setControl(result);
@@ -310,16 +245,17 @@ export function ManagedRuntimePanel({ compact = false }: { compact?: boolean }) 
     lifecycleState: lifecycle,
     desiredState,
   });
-  const anyBusy = busy !== null;
+  const anyBusy = busy !== null || updates.busy;
 
   return (
     <section className={s.panel} data-compact={compact ? "true" : undefined}>
+      {!advancedUpdates && <>
       <div className={s.header}>
         <div>
-          <p className={s.eyebrow}>内置内核生命周期</p>
+          <p className={s.eyebrow}>内置内核管理</p>
           <h3>安装、启停和卸载都由你决定</h3>
           <p>
-            停止状态会跨桌面重启保留；卸载只删除内核文件与缓存，不会删除模型配置、会话、档案或连接设置。
+            停止后，下次打开桌面端也保持停止状态。卸载只删除内核文件和缓存，模型配置、对话、档案和连接设置都会保留。
           </p>
         </div>
         <span
@@ -340,8 +276,8 @@ export function ManagedRuntimePanel({ compact = false }: { compact?: boolean }) 
             <strong>{presentation.explicitlyUninstalled ? "内置内核已卸载" : "内置内核尚未安装"}</strong>
             <span>
               {presentation.explicitlyUninstalled
-                ? "内核文件已从本机移除，模型配置、会话、档案和外部连接设置仍然保留。"
-                : "安装完成后才能启动或切换到内置内核。"}
+                ? "内核文件已删除，模型配置、对话、档案和连接设置都还在。"
+                : "安装后才能启动或切换到内置内核。"}
             </span>
           </div>
         </div>
@@ -349,7 +285,7 @@ export function ManagedRuntimePanel({ compact = false }: { compact?: boolean }) 
 
       {attached && !presentation.unavailable && (
         <Alert tone="info" size="sm">
-          当前使用外部 Hermes。安装或重装只准备本机文件，不会启动第二个内核；需要使用时再执行“启动并切换”。
+          当前正在使用外部 Hermes。安装或重装只会准备好内核文件，不会启动它；要用时再点“启动并切换到内置内核”。
         </Alert>
       )}
 
@@ -410,12 +346,12 @@ export function ManagedRuntimePanel({ compact = false }: { compact?: boolean }) 
               void (async () => {
                 const ok = await confirm({
                   title: "卸载内置内核",
-                  body: "确定卸载内置内核吗？模型配置、会话、档案和外部连接设置都会保留。",
+                  body: "确定卸载内置内核吗？模型配置、对话、档案和连接设置都会保留。",
                   confirmLabel: "卸载",
                   danger: true,
                 });
                 if (!ok) return;
-                void run("uninstall", desktop?.uninstallManagedRuntime?.bind(desktop), "内置内核已卸载，用户数据已保留。");
+                void run("uninstall", desktop?.uninstallManagedRuntime?.bind(desktop), "内置内核已卸载，你的数据都还在。");
               })();
             }}
             disabled={anyBusy}
@@ -430,7 +366,10 @@ export function ManagedRuntimePanel({ compact = false }: { compact?: boolean }) 
         </Button>
       </div>
 
-      {managed && (isLocalSource || updateBridgeReady) && (
+      <Link to="/updates" className={s.updatePageLink}>软件更新 →</Link>
+      </>}
+
+      {advancedUpdates && (isLocalSource || updateBridgeReady) && (
         <div className={s.actions}>
           {managed && isLocalSource && desktop?.hotUpdateBackend && (
             <Button
@@ -439,7 +378,7 @@ export function ManagedRuntimePanel({ compact = false }: { compact?: boolean }) 
               disabled={anyBusy || hotUpdate.isPending}
             >
               {hotUpdate.isPending ? <LoadingIndicator size="xs" /> : <RefreshCw size={12} />}
-              热更新后端（dev）
+              热更新内核（开发用）
             </Button>
           )}
           {updateBridgeReady && (
@@ -447,21 +386,21 @@ export function ManagedRuntimePanel({ compact = false }: { compact?: boolean }) 
               <Button
                 variant="outline"
                 onClick={() => void handleCheckUpdate()}
-                disabled={anyBusy || appCheck.isPending}
+                disabled={anyBusy || updates.busy}
               >
-                {appCheck.isPending ? <LoadingIndicator size="xs" /> : <RefreshCw size={12} />}
-                检查更新
+                {updates.busy ? <LoadingIndicator size="xs" /> : <RefreshCw size={12} />}
+                检查桌面应用更新
               </Button>
               <Button
                 variant="solid"
                 tone="accent"
                 onClick={() => void handleInstallUpdate()}
                 disabled={
-                  anyBusy || appCheck.isPending || appInstall.isPending || lastCheck === null || lastCheck === "inconsistent" || lastCheck === "latest"
+                  anyBusy || updates.busy || !updates.state.targets.some((target) => target.kind === "app")
                 }
               >
-                {appInstall.isPending ? <LoadingIndicator size="xs" /> : <Download size={12} />}
-                一键更新
+                {updates.busy ? <LoadingIndicator size="xs" /> : <Download size={12} />}
+                下载桌面应用更新
               </Button>
               <Button
                 variant="ghost"
@@ -479,56 +418,67 @@ export function ManagedRuntimePanel({ compact = false }: { compact?: boolean }) 
         </div>
       )}
 
-      {managed && uiBridgeReady && (
+      {advancedUpdates && uiBridgeReady && (
         <div className={s.actions}>
           <Button
             variant="outline"
             onClick={() => void handleUiCheckUpdate()}
-            disabled={anyBusy || uiCheck.isPending}
+            disabled={anyBusy || updates.busy}
           >
-            {uiCheck.isPending ? <LoadingIndicator size="xs" /> : <RefreshCw size={12} />}
+            {updates.busy ? <LoadingIndicator size="xs" /> : <RefreshCw size={12} />}
             检查界面更新
           </Button>
           <Button
             variant="solid"
             tone="accent"
             onClick={() => void handleUiInstallUpdate()}
-            disabled={anyBusy || uiCheck.isPending || uiInstall.isPending || lastUiCheck === "latest"}
+            disabled={anyBusy || updates.busy || !updates.state.targets.some((target) => target.kind === "ui")}
           >
-            {uiInstall.isPending ? <LoadingIndicator size="xs" /> : <Download size={12} />}
-            UI 热更新
+            {updates.busy ? <LoadingIndicator size="xs" /> : <Download size={12} />}
+            下载界面更新
           </Button>
           <Button
             variant="ghost"
             onClick={() => void handleUiRollback()}
-            disabled={anyBusy || uiRollback.isPending}
+            disabled={anyBusy || updates.busy}
           >
-            {uiRollback.isPending ? <LoadingIndicator size="xs" /> : <RotateCcw size={12} />}
+            {updates.busy ? <LoadingIndicator size="xs" /> : <RotateCcw size={12} />}
             回退界面
           </Button>
         </div>
       )}
 
-      {updateSourceOpen && (
+      {advancedUpdates && updateSourceOpen && (
         <div className={s.updateSource}>
-          <p className={s.updateSourceTitle}>更新下载源（update-config.json）</p>
+          <h3 className={s.updateSourceTitle}>更新渠道</h3>
+          <p className={s.updateSourceHint}>nightly 构建仍使用原来的分发渠道，请选择对应的渠道和邀请配置。切换渠道不会自动降级。</p>
           <p className={s.updateSourceHint}>
-            统一控制桌面端与内置内核的下载地址。修改后点“保存”立即生效；测试连接会先保存再拉取最新清单。
+            更新清单来自 Cloudflare，安装包优先从 Cloudflare 缓存下载，必要时改从 GitHub 下载。令牌只保存在系统凭据库，不会写进 update-config.json。
           </p>
           <label className={s.fieldLabel}>
-            channel
+            更新渠道（channel）
             <select
               className={s.fieldInput}
               value={cfgDraft.channel}
               onChange={(e) => setCfgDraft((c) => ({ ...c, channel: e.target.value }))}
             >
-              {["stable", "beta", "canary"].map((ch) => (
-                <option key={ch} value={ch}>{ch}</option>
+              {[["stable", "正式版（stable）"], ["beta", "测试版（beta）"], ["canary", "预览版（canary）"], ["prototype", "内部测试（prototype）"]].map(([ch, label]) => (
+                <option key={ch} value={ch}>{label}</option>
               ))}
             </select>
           </label>
+          <h3 className={s.updateSourceTitle}>更新源与连接</h3>
           <label className={s.fieldLabel}>
-            releaseManifestUrl（统一更新清单）
+            shellUpdaterEndpoint（Tauri 动态检查端点）
+            <input
+              className={s.fieldInput}
+              value={cfgDraft.shellUpdaterEndpoint}
+              onChange={(e) => setCfgDraft((c) => ({ ...c, shellUpdaterEndpoint: e.target.value }))}
+              placeholder="https://staging.example.workers.dev/v1/check/{{channel}}/{{target}}/{{arch}}/{{current_version}}"
+            />
+          </label>
+          <label className={s.fieldLabel}>
+            releaseManifestUrl（旧清单兼容保留）
             <input
               className={s.fieldInput}
               value={cfgDraft.releaseManifestUrl}
@@ -551,7 +501,7 @@ export function ManagedRuntimePanel({ compact = false }: { compact?: boolean }) 
               className={s.fieldInput}
               value={cfgDraft.runtimeManifestUrl}
               onChange={(e) => setCfgDraft((c) => ({ ...c, runtimeManifestUrl: e.target.value }))}
-              placeholder="留空则按 baseUrl + channel 自动拼接"
+              placeholder="留空则根据 baseUrl 和渠道自动生成"
             />
           </label>
           <label className={s.fieldLabel}>
@@ -565,14 +515,44 @@ export function ManagedRuntimePanel({ compact = false }: { compact?: boolean }) 
               onChange={(e) => setCfgDraft((c) => ({ ...c, timeoutSeconds: Number(e.target.value) }))}
             />
           </label>
+          <h3 className={s.updateSourceTitle}>内测配置</h3>
+          <label className={s.fieldLabel}>
+            deviceId（非密钥）
+            <input
+              className={s.fieldInput}
+              value={cfgDraft.deviceId}
+              onChange={(e) => setCfgDraft((c) => ({ ...c, deviceId: e.target.value }))}
+              placeholder="正式版首次检查时自动生成；内测版由邀请配置提供"
+            />
+          </label>
+          <label className={s.fieldLabel}>
+            一次性邀请配置（JSON）
+            <textarea
+              className={s.fieldInput}
+              rows={5}
+              value={invitationText}
+              onChange={(e) => setInvitationText(e.target.value)}
+              placeholder='{"schemaVersion":1,"endpoint":"https://.../v1/check/{{channel}}/{{target}}/{{arch}}/{{current_version}}","channel":"canary","deviceId":"...","token":"..."}'
+            />
+          </label>
+          <p className={s.updateSourceHint}>
+            凭据状态：{credentialStatus?.configured ? "已配置（系统凭据库）" : "未配置或无法读取"}
+          </p>
           {(cfgError || cfgValidationError) && (
             <Alert tone="error" size="sm">{cfgError ?? cfgValidationError}</Alert>
           )}
           <div className={s.actions}>
             <Button
               variant="outline"
+              onClick={() => void handleImportInvitation()}
+              disabled={anyBusy || cfgSaving || !invitationText.trim()}
+            >
+              导入邀请配置
+            </Button>
+            <Button
+              variant="outline"
               onClick={() => void handleSaveUpdateConfig(false)}
-              disabled={cfgSaving || Boolean(cfgValidationError)}
+              disabled={anyBusy || cfgSaving || Boolean(cfgValidationError)}
             >
               {cfgSaving ? <LoadingIndicator size="xs" /> : null}
               保存
@@ -580,9 +560,9 @@ export function ManagedRuntimePanel({ compact = false }: { compact?: boolean }) 
             <Button
               variant="outline"
               onClick={() => void handleSaveUpdateConfig(true)}
-              disabled={cfgSaving || Boolean(cfgValidationError) || appCheck.isPending}
+              disabled={anyBusy || cfgSaving || Boolean(cfgValidationError) || updates.busy}
             >
-              {appCheck.isPending ? <LoadingIndicator size="xs" /> : null}
+              {updates.busy ? <LoadingIndicator size="xs" /> : null}
               保存并测试连接
             </Button>
           </div>

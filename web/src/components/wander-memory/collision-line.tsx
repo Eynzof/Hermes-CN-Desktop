@@ -36,7 +36,7 @@ export function CollisionLine({
   if (clean) {
     return (
       <p className={s.clean} role="status">
-        collision: none — 已直接存储
+        无冲突，已直接保存
       </p>
     );
   }
@@ -49,8 +49,8 @@ export function CollisionLine({
   return (
     <div className={s.line} data-variant="conflict">
       <div className={s.head}>
-        <strong className={s.title}>与 {affected} 条既有记忆冲突</strong>
-        {!collision.stored_new ? <span className={s.notStored}>未存储</span> : null}
+        <strong className={s.title}>与 {affected} 条已有记忆冲突</strong>
+        {!collision.stored_new ? <span className={s.notStored}>未保存</span> : null}
       </div>
       <p className={s.detail}>{detail}</p>
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ActiveProfileResponse,
+  ApprovalRespondParams,
   AnalyticsResponse,
   AudioSpeakResponse,
   AudioTranscriptionResponse,
@@ -28,6 +29,20 @@ import {
   StatusResponse,
 } from "./hermes-api";
 
+
+describe("Desktop approval responses", () => {
+  it("encodes an affirmative click as a single-use approval", () => {
+    const request = { session_id: "session-1", request_id: "request-1" };
+    for (const choice of ["approve", "once", "deny"]) {
+      expect(ApprovalRespondParams.parse({ ...request, choice })).toEqual({
+        ...request, choice: choice === "deny" ? "deny" : "once",
+      });
+    }
+    for (const choice of ["session", "always", "unknown"]) {
+      expect(ApprovalRespondParams.safeParse({ ...request, choice }).success).toBe(false);
+    }
+  });
+});
 
 describe("Gateway model provider schemas", () => {
   it("parses models.dev capability metadata returned by Core", () => {
@@ -622,6 +637,13 @@ describe("SessionSummary cwd (#216)", () => {
     estimated_cost_usd: null,
   };
 
+  it("读取内核保存的数字归档状态", () => {
+    for (const archived of [false, true, 0, 1]) {
+      expect(SessionSummary.parse({ ...baseSession, archived }).archived).toBe(Boolean(archived));
+    }
+    expect(SessionSummary.safeParse({ ...baseSession, archived: 2 }).success).toBe(false);
+  });
+
   it("carries the backend per-session cwd", () => {
     const parsed = SessionSummary.parse({ ...baseSession, cwd: "/Users/claw/project-a" });
     expect(parsed.cwd).toBe("/Users/claw/project-a");
@@ -804,6 +826,11 @@ describe("StatusResponse schema", () => {
 });
 
 describe("ProviderModelsListResult schema", () => {
+  it("保留账号模型目录格式错误的原因", () => {
+    const parsed = ProviderModelsListResult.parse({ ok: false, status_code: 200, error_kind: "protocol" });
+    expect(parsed.error_kind).toBe("protocol");
+  });
+
   it("parses a successful provider.models result", () => {
     const parsed = ProviderModelsListResult.parse({
       ok: true,
@@ -850,7 +877,7 @@ describe("MoaConfigResponse schema", () => {
       default: {
         enabled: true,
         reference_models: [
-          { provider: "openai-codex", model: "gpt-5.5" },
+          { enabled: false, reasoning_effort: "low", provider: "openai-codex", model: "gpt-5.5" },
           { provider: "openrouter", model: "deepseek/deepseek-v4-pro" },
         ],
         aggregator: { provider: "openrouter", model: "anthropic/claude-opus-4.8" },
@@ -870,7 +897,7 @@ describe("MoaConfigResponse schema", () => {
   it("parses the backend-normalized shape and keeps UI-unedited fields via passthrough", () => {
     const parsed = MoaConfigResponse.parse(normalized);
     expect(parsed.default_preset).toBe("default");
-    expect(parsed.presets.default.reference_models).toHaveLength(2);
+    expect(parsed.presets.default.reference_models).toEqual(normalized.presets.default.reference_models);
     expect(parsed.presets.default.aggregator.model).toBe("anthropic/claude-opus-4.8");
     // passthrough：编辑器不渲染这些字段，但读取/回写时不能弄丢。
     expect(parsed.presets.default.reference_max_tokens).toBe(600);

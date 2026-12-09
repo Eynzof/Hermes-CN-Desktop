@@ -34,23 +34,23 @@ export const CONFIG_ITEMS: readonly CapabilityItem[] = [
     label: "档案",
     path: "/profiles",
     icon: Boxes,
-    title: "档案：拥有独立配置、密钥、会话和技能的环境",
+    title: "档案：每个档案有各自的配置、密钥、对话和技能",
   },
   { label: "技能", path: "/skills", icon: Sparkles },
   { label: "MCP", path: "/mcp", icon: Puzzle },
-  { label: "终端", path: "/console", icon: TerminalSquare, title: "Hermes Console：直接运行 Hermes 命令" },
+  { label: "终端", path: "/console", icon: TerminalSquare, title: "终端：直接运行 Hermes 命令" },
   {
     label: "人格",
     path: "/soul",
     icon: Ghost,
-    title: "人格市场与 SOUL.md 自定义设定",
+    title: "从人格市场挑选人格，或自己编辑 SOUL.md",
     prefetch: prefetchSoul,
   },
   {
-    label: "编程Agent",
+    label: "编程 Agent",
     path: "/coding-agents",
     icon: SquareCode,
-    title: "检测 Claude Code / Codex CLI 并配置委派可视化",
+    title: "检测本机的 Claude Code、Codex CLI，设置委派任务",
   },
 ];
 

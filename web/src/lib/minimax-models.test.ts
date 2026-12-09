@@ -19,7 +19,8 @@ describe("current MiniMax text choices", () => {
     ]);
     expect(currentTextModelChoices("opencode", ["minimax-m2.5", "minimax-m3.1-flash-free"]))
       .toEqual(["minimax-m3.1-flash-free"]);
-    expect(currentTextModelChoices("gateway", ["minimax/MiniMax-M4"])).toEqual(["minimax/MiniMax-M4"]);
+    const advertised = ["minimax/MiniMax-M4", "minimax/MiniMax-M4-deployment"];
+    expect(currentTextModelChoices("gateway", advertised)).toEqual(advertised);
     expect(currentTextModelChoices("gateway", ["minimax-m2.5", "other-model"]))
       .toEqual(["other-model"]);
   });

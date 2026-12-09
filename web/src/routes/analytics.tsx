@@ -116,9 +116,9 @@ function formatKpiValue(kpi: AnalyticsKpiView): string {
 }
 
 function kpiSubLabel(kpi: AnalyticsKpiView): string {
-  if (kpi.changePercent === 0) return "较上期持平";
+  if (kpi.changePercent === 0) return "与上期持平";
   if (kpi.changePercent === null) return kpi.value > 0 ? "上期为 0" : "暂无上期数据";
-  return `较上期 ${formatPercent(kpi.changePercent)}`;
+  return `比上期 ${formatPercent(kpi.changePercent)}`;
 }
 
 function KpiCard({ kpi }: { kpi: AnalyticsKpiView }) {
@@ -322,7 +322,7 @@ function TokenTrendChart({ daily }: { daily: AnalyticsDailyPoint[] }) {
       <div className={s.panelHeader}>
         <div>
           <h2>Token 使用趋势</h2>
-          <p>按天展示输入、输出与推理 Token，缓存读取以折线辅助观察。</p>
+          <p>每天的输入、输出和推理 Token，折线为缓存读取量。</p>
         </div>
       </div>
       <div className={s.chartBox}>
@@ -361,11 +361,11 @@ function ModelTokenChart({ models }: { models: AnalyticsModelView[] }) {
       <div className={s.panelHeader}>
         <div>
           <h2>模型 Token 占比</h2>
-          <p>按 Token 总量展示主要模型分布，帮助判断用量集中在哪些模型。</p>
+          <p>各模型的 Token 用量占比，看看用量主要花在哪里。</p>
         </div>
       </div>
       {data.length === 0 ? (
-        <div className={s.emptyPanel}>暂无模型用量。</div>
+        <div className={s.emptyPanel}>还没有模型用量。</div>
       ) : (
         <div className={s.modelChartLayout}>
           <div className={s.pieBox}>
@@ -403,7 +403,7 @@ function CachePerformanceChart({ daily }: { daily: AnalyticsPerformanceDailyPoin
       <div className={s.panelHeader}>
         <div>
           <h2>缓存趋势</h2>
-          <p>柱形展示缓存读写 Token，折线展示缓存命中率。</p>
+          <p>柱形为缓存读写的 Token 数，折线为缓存命中率。</p>
         </div>
       </div>
       <div className={s.chartBox}>
@@ -431,19 +431,19 @@ function TopSessionsTable({ sessions, onOpen }: { sessions: AnalyticsTopSessionV
     <section className={s.panel}>
       <div className={s.panelHeader}>
         <div>
-          <h2>高用量会话</h2>
-          <p>按 Token 总量排序，展示当前周期内最值得复盘的会话。</p>
+          <h2>用量最高的对话</h2>
+          <p>按 Token 总量排序，方便找出这段时间最耗 Token 的对话。</p>
         </div>
       </div>
       {sessions.length === 0 ? (
-        <div className={s.emptyPanel}>暂无高用量会话。</div>
+        <div className={s.emptyPanel}>还没有对话记录。</div>
       ) : (
         <>
           <div className={s.tableWrap}>
             <table className={s.table}>
               <thead>
                 <tr>
-                  <th>会话</th>
+                  <th>对话</th>
                   <th>模型</th>
                   <th>时间</th>
                   <th>输入</th>
@@ -488,7 +488,7 @@ function DailyTable({ daily }: { daily: AnalyticsDailyPoint[] }) {
       <div className={s.panelHeader}>
         <div>
           <h2>每日明细</h2>
-          <p>按日期拆解 Token、缓存读写、推理 Token、会话和 API 调用；默认最新日期在前。</p>
+          <p>按天列出 Token、缓存读写、推理 Token、对话数和 API 调用次数，最新的排在前面。</p>
         </div>
       </div>
       <div className={s.tableWrap}>
@@ -502,7 +502,7 @@ function DailyTable({ daily }: { daily: AnalyticsDailyPoint[] }) {
               <th>缓存写</th>
               <th>推理</th>
               <th>总量</th>
-              <th>会话</th>
+              <th>对话</th>
               <th>API</th>
             </tr>
           </thead>
@@ -534,11 +534,11 @@ function PerformanceModelTable({ models }: { models: AnalyticsPerformanceModelVi
       <div className={s.panelHeader}>
         <div>
           <h2>模型性能</h2>
-          <p>按桌面端采样聚合各模型 TTFT 和输出速度。</p>
+          <p>根据桌面端的采样，统计各模型的首字延迟（TTFT）和输出速度。</p>
         </div>
       </div>
       {models.length === 0 ? (
-        <div className={s.emptyPanel}>暂无可用于模型性能聚合的采样。</div>
+        <div className={s.emptyPanel}>还没有采样数据。</div>
       ) : (
         <div className={s.tableWrap}>
           <table className={s.table}>
@@ -581,18 +581,18 @@ function PerformanceSessionTable({ sessions, onOpen }: { sessions: AnalyticsPerf
       <div className={s.panelHeader}>
         <div>
           <h2>速度采样</h2>
-          <p>展示最近采样的单轮 TTFT、耗时和输出速度。</p>
+          <p>最近几次回复的首字延迟、耗时和输出速度。</p>
         </div>
       </div>
       {sessions.length === 0 ? (
-        <div className={s.emptyPanel}>暂无 TTFT / Token Speed 采样。</div>
+        <div className={s.emptyPanel}>还没有采样数据。</div>
       ) : (
         <>
           <div className={s.tableWrap}>
             <table className={s.table}>
               <thead>
                 <tr>
-                  <th>会话</th>
+                  <th>对话</th>
                   <th>模型</th>
                   <th>TTFT</th>
                   <th>耗时</th>
@@ -633,22 +633,22 @@ function PerformancePanel({ perf, statsLoading, onOpen }: { perf: AnalyticsPerfo
         <PerformanceKpiCard
           label="缓存命中率"
           value={formatRate(perf.cacheHitRate)}
-          sub={`${formatTokens(perf.cacheReadTokens)} 读 / ${formatTokens(perf.cacheWriteTokens)} 写`}
+          sub={`读 ${formatTokens(perf.cacheReadTokens)} / 写 ${formatTokens(perf.cacheWriteTokens)}`}
         />
         <PerformanceKpiCard
           label="TTFT P50"
           value={formatNullableDuration(perf.p50TtftMs)}
-          sub={perf.ttftSamples > 0 ? `${formatInteger(perf.ttftSamples)} 个首 token 采样` : statsLoading ? "正在读取采样" : "暂无首 token 采样"}
+          sub={perf.ttftSamples > 0 ? `${formatInteger(perf.ttftSamples)} 次首字延迟采样` : statsLoading ? "正在读取采样…" : "还没有采样"}
         />
         <PerformanceKpiCard
           label="Token Speed P50"
           value={formatNullableSpeed(perf.p50TokPerSec)}
-          sub={perf.speedSamples > 0 ? `${formatInteger(perf.speedSamples)} 个速度采样` : statsLoading ? "正在读取采样" : "暂无速度采样"}
+          sub={perf.speedSamples > 0 ? `${formatInteger(perf.speedSamples)} 次速度采样` : statsLoading ? "正在读取采样…" : "还没有采样"}
         />
         <PerformanceKpiCard
           label="TTFT P95"
           value={formatNullableDuration(perf.p95TtftMs)}
-          sub={`平均 ${formatNullableDuration(perf.avgTtftMs)} · 速度均值 ${formatNullableSpeed(perf.avgTokPerSec)}`}
+          sub={`平均 ${formatNullableDuration(perf.avgTtftMs)} · 平均速度 ${formatNullableSpeed(perf.avgTokPerSec)}`}
         />
       </div>
 
@@ -693,8 +693,8 @@ export function AnalyticsRoute() {
   const vm = useMemo(() => query.data ? buildAnalyticsViewModel(query.data) : null, [query.data]);
   const perf = useMemo(() => vm ? buildAnalyticsPerformanceViewModel(vm, turnStats) : null, [vm, turnStats]);
   const subtitle = vm
-    ? `${vm.periodDays} 天 · ${formatTokens(vm.totals.total_tokens)} tokens · ${formatInteger(vm.totals.total_api_calls)} 次 API 调用`
-    : "查看 Token、会话、API 调用、缓存与模型性能。";
+    ? `${vm.periodDays} 天 · ${formatTokens(vm.totals.total_tokens)} Token · ${formatInteger(vm.totals.total_api_calls)} 次 API 调用`
+    : "查看 Token 用量、对话、API 调用、缓存和模型性能。";
 
   useEffect(() => {
     if (!query.data) {
@@ -745,7 +745,7 @@ export function AnalyticsRoute() {
           <div className={s.stateCard} data-tone="error">
             <BarChart3 size={24} />
             <div>
-              <strong>无法加载数据分析</strong>
+              <strong>数据分析加载失败</strong>
               <p>{analyticsContractErrorMessage(query.error)}</p>
             </div>
           </div>
@@ -756,8 +756,8 @@ export function AnalyticsRoute() {
               <div className={s.stateCard}>
                 <BarChart3 size={24} />
                 <div>
-                  <strong>这个时间范围内暂无用量数据</strong>
-                  <p>开始一次会话后，这里会展示 Token、API 调用、缓存与模型性能。</p>
+                  <strong>这段时间还没有用量</strong>
+                  <p>开始对话后，这里会显示 Token 用量、API 调用、缓存和模型性能。</p>
                 </div>
               </div>
             </>

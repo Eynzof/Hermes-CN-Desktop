@@ -27,6 +27,15 @@ describe("MiniMax catalog refresh", () => {
     }
   });
 
+  it("respects a newer upstream catalog's model order and default", () => {
+    const published = { ...preset, defaultModel: "MiniMax-M4", models: [{ id: "MiniMax-M4" }, { id: "future-model" }] };
+    const remote = { version: "2099.01.01.1", providers: [published] };
+    const merged = mergeProviderCatalog(BUILTIN_PROVIDER_CATALOG, remote);
+    expect(merged.providers.find(provider => provider.id === preset.id)).toMatchObject({
+      defaultModel: published.defaultModel, models: published.models,
+    });
+  });
+
   it("defaults new configuration to Flash without overwriting saved legacy model metadata or media", () => {
     const input = { apiKey: "", baseUrl: "", model: "" };
     expect(buildProviderConfigUpdate({}, preset, input).model.default).toBe("MiniMax-M3.1-Flash");

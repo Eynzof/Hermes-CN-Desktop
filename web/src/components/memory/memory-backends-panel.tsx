@@ -12,6 +12,7 @@ import {
   useSetupMemoryProvider,
   type VisibleMemoryProvider,
 } from "@/hooks/use-memory";
+import { useSupportedMemoryProviders } from "@/hooks/use-memory-provider-support";
 import { MemoryProviderConfig } from "./memory-provider-config";
 import { MemoryProviderStatus } from "./memory-provider-status";
 import {
@@ -33,6 +34,7 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
   const isConfigView = view === "config";
   const selected: VisibleMemoryProvider = view === "config" ? "openviking" : view;
   const providersQuery = useMemoryProviders({ enabled: true });
+  const supportedProviders = useSupportedMemoryProviders();
   const openVikingStatus = useMemoryProviderStatus("openviking", isConfigView || selected === "openviking");
   const hindsightStatus = useMemoryProviderStatus("hindsight", isConfigView || selected === "hindsight");
   const [actionError, setActionError] = useState("");
@@ -56,6 +58,9 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
     ? MEMORY_BACKEND_META[active as VisibleMemoryProvider]
     : undefined;
   const overallState = memoryBackendState(activeStatus);
+  // D-0061: a profile already on a provider this kernel can no longer run (Hindsight on 0.23+)
+  // has no card to switch from, so the config page offers the way back to built-in memory.
+  const activeUnsupported = Boolean(activeMeta) && !supportedProviders.includes(active as VisibleMemoryProvider);
 
   const refreshAll = () => {
     void providersQuery.refetch();
@@ -77,7 +82,14 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
   const handleSetup = async () => {
     setActionError("");
     try {
-      await setupProvider.mutateAsync(selected);
+      const result = await setupProvider.mutateAsync(selected);
+      if (!result.ok) {
+        const failed = result.results.find((step) => step.status === "failed");
+        const reason = [failed?.error, failed?.stderr].find(
+          (value): value is string => typeof value === "string" && value.trim().length > 0,
+        );
+        setActionError(reason ?? "依赖安装失败，请重试。");
+      }
       await Promise.all([configQuery.refetch(), selectedStatusQuery.refetch(), providersQuery.refetch()]);
     } catch (error) {
       setActionError(message(error));
@@ -95,15 +107,25 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
     }
   };
 
+  const handleUseBuiltin = async () => {
+    setActionError("");
+    try {
+      await setProvider.mutateAsync("");
+      await providersQuery.refetch();
+    } catch (error) {
+      setActionError(message(error));
+    }
+  };
+
   if (isConfigView) {
     return (
       <section className={s.backendPanel}>
         <header className={s.backendSummary}>
           <div className={s.summaryIcon}><Database size={20} /></div>
           <div>
-            <small>当前启用后端</small>
-            <strong>{activeMeta?.label ?? "未启用外置后端"}</strong>
-            <span>{activeMeta ? overallState.label : "内置记忆继续可用"}</span>
+            <small>当前使用的后端</small>
+            <strong>{activeMeta?.label ?? "未使用外置后端"}</strong>
+            <span>{activeMeta ? overallState.label : "内置记忆照常可用"}</span>
           </div>
           <div className={s.summaryCheck}>
             <small>总体状态</small>
@@ -124,13 +146,30 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
         </header>
 
         <p className={s.backendIntro}>
-          每个 Hermes 档案只能启用一个外置记忆后端。先保存并检测，确认在线可用后再设为当前；另一个后端的配置不会被删除。
+          每个档案只能使用一个外置记忆后端。请先保存并检测，确认能连上后再设为当前使用；另一个后端的配置会保留。
         </p>
 
-        {providersQuery.isError && <div className={s.inlineError}>无法读取记忆后端列表：{message(providersQuery.error)}</div>}
+        {providersQuery.isError && <div className={s.inlineError}>记忆后端列表读取失败：{message(providersQuery.error)}</div>}
+
+        {activeUnsupported && (
+          <div className={s.offlineHint} role="alert">
+            <p>当前内核版本不再支持 {activeMeta?.label}，这个档案的外置记忆已无法使用。改用内置记忆后，可以再选其他后端。</p>
+            <Button
+              type="button"
+              variant="solid"
+              tone="accent"
+              size="sm"
+              disabled={setProvider.isPending}
+              onClick={() => void handleUseBuiltin()}
+            >
+              改用内置记忆
+            </Button>
+            {actionError && <div className={s.inlineError}>{actionError}</div>}
+          </div>
+        )}
 
         <div className={s.backendSwitcher}>
-          {VISIBLE_MEMORY_PROVIDERS.map((provider) => {
+          {supportedProviders.map((provider) => {
             const meta = MEMORY_BACKEND_META[provider];
             const status = statusQueries[provider].data;
             const state = memoryBackendState(status);
@@ -147,7 +186,7 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
                 </span>
                 <span>{meta.description}</span>
                 <small>
-                  {status?.version ? `v${status.version}` : statusQueries[provider].isFetching ? "检测中…" : "尚未返回版本"}
+                  {status?.version ? `v${status.version}` : statusQueries[provider].isFetching ? "检测中…" : "版本未知"}
                   {status?.active && <b><Check size={12} /> 当前</b>}
                 </small>
               </Link>
@@ -160,11 +199,11 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
 
   return (
     <section className={s.backendPanel} data-view="provider">
-      {providersQuery.isError && <div className={s.inlineError}>无法读取记忆后端列表：{message(providersQuery.error)}</div>}
+      {providersQuery.isError && <div className={s.inlineError}>记忆后端列表读取失败：{message(providersQuery.error)}</div>}
       <div className={s.backendDetail} data-standalone="true">
         <div className={s.detailHeader}>
           <div>
-            <small>正在配置</small>
+            <small>配置</small>
             <strong>{MEMORY_BACKEND_META[selected].label}</strong>
           </div>
           <Button
@@ -191,6 +230,10 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
           onRefresh={() => void selectedStatusQuery.refetch()}
         />
 
+        {setupProvider.data?.ok && setupProvider.data.provider === selected &&
+          setupProvider.data.results.some((step) => step.status === "restart_required") && (
+          <p role="status">外置记忆组件已安装，重启 Hermes 后生效。</p>
+        )}
         <MemoryProviderConfig
           provider={selected}
           config={configQuery.data}

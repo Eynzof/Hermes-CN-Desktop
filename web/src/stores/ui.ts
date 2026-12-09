@@ -1,6 +1,8 @@
 import { atom } from "jotai";
+import { sessionStorageKey } from "@/lib/connection-scope";
 import type { ComposerSubmitShortcut } from "@/lib/composer-submit-shortcut";
 import { readUiValue, removeUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
+import { clearTelemetryLocalState } from "@/lib/telemetry";
 import hermesDefaultAvatar from "@/assets/hermes-default-avatar.png";
 
 function persistedUiBaseAtom<T>(read: () => T) {
@@ -16,7 +18,7 @@ function persistedUiBaseAtom<T>(read: () => T) {
 const ACTIVE_SESSION_ID_KEY = "hermes.active-session-id";
 
 const activeSessionIdBaseAtom = persistedUiBaseAtom<string | null>(
-  () => readUiValue<string | null>(ACTIVE_SESSION_ID_KEY, null),
+  () => readUiValue<string | null>(sessionStorageKey(ACTIVE_SESSION_ID_KEY), null),
 );
 
 /**
@@ -37,9 +39,9 @@ export const activeSessionIdAtom = atom(
   (_get, set, next: string | null) => {
     set(activeSessionIdBaseAtom, next);
     if (next) {
-      writeUiValue(ACTIVE_SESSION_ID_KEY, next);
+      writeUiValue(sessionStorageKey(ACTIVE_SESSION_ID_KEY), next);
     } else {
-      removeUiValue(ACTIVE_SESSION_ID_KEY);
+      removeUiValue(sessionStorageKey(ACTIVE_SESSION_ID_KEY));
     }
   },
 );
@@ -259,7 +261,7 @@ export const showReasoningAtom = atom(
   },
 );
 
-// 匿名使用统计开关（默认开启）。发送端在 lib/telemetry.ts 直接读 ui-store，
+// 使用统计开关（默认开启）。发送端在 lib/telemetry.ts 直接读 ui-store，
 // 这个 atom 只服务设置页 UI。key 与 lib/telemetry.ts 的 TELEMETRY_ENABLED_KEY 一致。
 const TELEMETRY_ENABLED_UI_KEY = "hermes.telemetry-enabled";
 const telemetryEnabledBaseAtom = persistedUiBaseAtom<boolean>(
@@ -270,21 +272,8 @@ export const telemetryEnabledAtom = atom(
   (_get, set, next: boolean) => {
     set(telemetryEnabledBaseAtom, next);
     writeUiValue(TELEMETRY_ENABLED_UI_KEY, next);
-  },
-);
-
-// Task-detail right rail (issue #233): rich preview panel visibility. Persisted
-// so the user's last choice survives reload; ⌘B toggles it. The active tab
-// lives in the `?panel=` query, not here (see lib/preview-rail.ts).
-const RIGHT_RAIL_VISIBLE_KEY = "hermes.right-rail-visible";
-const rightRailVisibleBaseAtom = persistedUiBaseAtom<boolean>(
-  () => readUiValue<unknown>(RIGHT_RAIL_VISIBLE_KEY, false) === true,
-);
-export const rightRailVisibleAtom = atom(
-  (get) => get(rightRailVisibleBaseAtom),
-  (_get, set, next: boolean) => {
-    set(rightRailVisibleBaseAtom, next === true);
-    writeUiValue(RIGHT_RAIL_VISIBLE_KEY, next === true);
+    // 关闭时清掉本地的统计 id 和待发状态；再打开会重新生成新的 id。
+    if (!next) clearTelemetryLocalState();
   },
 );
 
@@ -295,7 +284,7 @@ function normalizeComposerSubmitShortcut(value: unknown): ComposerSubmitShortcut
 }
 
 const composerSubmitShortcutBaseAtom = persistedUiBaseAtom<ComposerSubmitShortcut>(
-  () => normalizeComposerSubmitShortcut(readUiValue(COMPOSER_SUBMIT_SHORTCUT_KEY, "ctrl-enter")),
+  () => normalizeComposerSubmitShortcut(readUiValue(COMPOSER_SUBMIT_SHORTCUT_KEY, "enter")),
 );
 export const composerSubmitShortcutAtom = atom(
   (get) => get(composerSubmitShortcutBaseAtom),
@@ -423,15 +412,6 @@ export function hydratePersistedUiAtoms(store: ReturnType<typeof import("jotai/v
     }
   }
 
-  // 8. Right rail visible
-  const rightRail = readUiValue<unknown>(RIGHT_RAIL_VISIBLE_KEY, undefined);
-  if (rightRail !== undefined) {
-    const visible = rightRail === true;
-    if (store.get(rightRailVisibleBaseAtom) !== visible) {
-      store.set(rightRailVisibleBaseAtom as any, visible);
-    }
-  }
-
   // 9. Composer submit shortcut
   const shortcut = readUiValue<unknown>(COMPOSER_SUBMIT_SHORTCUT_KEY, undefined);
   if (shortcut !== undefined) {
@@ -442,15 +422,10 @@ export function hydratePersistedUiAtoms(store: ReturnType<typeof import("jotai/v
   }
 
   // 10. Active session ID — use exported atom (write handler handles set/null)
-  const activeSessionId = readUiValue<string | null | undefined>(ACTIVE_SESSION_ID_KEY, undefined);
-  // We read the store's current value from the exported atom's getter, not
-  // the private base atom, because the exported atom layers on top of the base.
-  // For null comparison we check if the stored value is explicitly null vs absent.
-  if (activeSessionId !== undefined) {
-    const current = store.get(activeSessionIdAtom);
-    if (current !== activeSessionId) {
-      store.set(activeSessionIdAtom, activeSessionId);
-    }
+  const activeSessionId = readUiValue<string | null>(sessionStorageKey(ACTIVE_SESSION_ID_KEY), null);
+  // A target with no saved session must clear the previous target's selection.
+  if (store.get(activeSessionIdAtom) !== activeSessionId) {
+    store.set(activeSessionIdAtom, activeSessionId);
   }
 
   // 11-15. Notification flags — use exported atoms (write handler is idempotent)

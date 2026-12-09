@@ -1,0 +1,37 @@
+{
+  "desktopVersion": "0.9.0",
+  "desktopCodeCommit": "71af0da7e8cafc42c987c9451de310f60e3f1c66",
+  "desktopSourceCommit": "71af0da7e8cafc42c987c9451de310f60e3f1c66",
+  "installedDesktopSha256": "2cfe6a8fa0f972de2c68fd1dc3f52af3b0dec27cd9a9ba782e1b7751461107d6",
+  "runtimeVersion": "0.21.0-cn.12",
+  "coreCommit": "92d532982c23627ccd7defe88519c462cbbb3656",
+  "provider": "deepseek",
+  "model": "deepseek-v4-flash",
+  "baseUrl": "https://api.deepseek.com/v1",
+  "acceptanceBuild": {
+    "productName": "Hermes v090 Acceptance",
+    "features": [
+      "reqwest/rustls-tls-native-roots"
+    ],
+    "testSigningKey": true,
+    "productionReleaseArtifact": false,
+    "windowsAuthenticodeSigned": false,
+    "nsisCompression": "zlib"
+  },
+  "desktopInstallerSha256": "91b99b20cf4cb751766045162d1c7148df96dd973490d0dd695bb7e1c0e9e115",
+  "runtimeArchiveSha256": "48be060f30b3ea74be98b93b6db7855c9289a243e2b7d62502f09abda7701148",
+  "desktopArtifactsDir": "desktop-0.9.0-ux12",
+  "shellUpdateCandidate": {
+    "version": "0.9.1-prototype.ux.6",
+    "desktopCodeCommit": "71af0da7e8cafc42c987c9451de310f60e3f1c66",
+    "installerSha256": "8da39dfd12ab4a487ed1343ee2ab648447f44877d4685895a301042c94dc6c34",
+    "exeSha256": "0b6ed7b18911aa9917a8903c3c43b56c4e268712bafc48aff2ddb211d3637efb",
+    "runtimeVersion": "0.21.0-cn.12"
+  },
+  "sourceSnapshot": {
+    "dirty": true,
+    "desktopManifest": "desktop-source.json",
+    "coreManifest": "core-source.json",
+    "note": "提交号是基点；本轮产品改动尚未提交，确切源码以验收证据中的逐文件摘要为准。"
+  }
+}

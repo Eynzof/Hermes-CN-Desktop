@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayClient } from "./gateway-client";
+import * as versionCheck from "./version-check";
 
 class MockWebSocket {
   static CONNECTING = 0;
@@ -27,8 +28,13 @@ class MockWebSocket {
     this.onerror?.();
   }
 
+  /** 包括连接握手 client.capabilities 在内的全部写出帧。 */
+  all: string[] = [];
+
   send(data: string) {
-    this.sent.push(data);
+    this.all.push(data);
+    // 握手帧单独记，旧用例按「业务帧」数个数。
+    if (JSON.parse(data).method !== "client.capabilities") this.sent.push(data);
   }
 
   close(code?: number, reason?: string) {
@@ -40,6 +46,18 @@ class MockWebSocket {
 }
 
 describe("GatewayClient", () => {
+  it("can reconnect after the version gate was still checking", async () => {
+    vi.spyOn(versionCheck, "assertCompatible").mockImplementationOnce(() => {
+      throw new Error("backend version check has not completed");
+    });
+    const client = new GatewayClient();
+    await expect(client.connect()).rejects.toThrow("version check");
+    const retry = client.connect();
+    expect(MockWebSocket.instances).toHaveLength(1);
+    MockWebSocket.instances[0].open();
+    await expect(retry).resolves.toBeUndefined();
+    client.close();
+  });
   beforeEach(() => {
     MockWebSocket.instances = [];
     vi.stubGlobal("WebSocket", MockWebSocket);
@@ -68,6 +86,61 @@ describe("GatewayClient", () => {
 
     MockWebSocket.instances[0].open();
     await expect(first).resolves.toBeUndefined();
+    client.close();
+  });
+
+  it("重连后在写入前重新检查首条消息是否已取消", async () => {
+    const client = new GatewayClient();
+    const onDispatched = vi.fn();
+    let cancelled = false;
+    const result = client.request("prompt.submit", { session_id: "s1", text: "hi" }, {
+      dispatch: { beforeSend() { if (cancelled) throw Error("已取消"); }, onDispatched },
+    });
+    cancelled = true;
+    const ws = MockWebSocket.instances[0];
+    ws.open();
+    await expect(result).rejects.toThrow("已取消");
+    expect(ws.sent.some((frame) => JSON.parse(frame).method === "prompt.submit")).toBe(false);
+    expect(onDispatched).not.toHaveBeenCalled();
+    client.close();
+  });
+
+  it("超时后仅接受原请求的成功回执一次", async () => {
+    vi.useFakeTimers();
+    const client = new GatewayClient();
+    const acknowledge = vi.fn();
+    const result = client.request("prompt.submit", {}, { timeoutMs: 20, dispatch: {
+      beforeSend() {}, onDispatched() {}, lateReceipt: { signal: new AbortController().signal, acknowledge },
+    } });
+    const ws = MockWebSocket.instances[0];
+    ws.open();
+    const timedOut = expect(result).rejects.toThrow("RPC timeout");
+    await vi.advanceTimersByTimeAsync(21);
+    await timedOut;
+    const { id } = JSON.parse(ws.sent.at(-1)!);
+    function reply(replyId: string) {
+      ws.onmessage?.({ data: JSON.stringify({ jsonrpc: "2.0", id: replyId, result: {} }) });
+    }
+    reply("different-request");
+    expect(acknowledge).not.toHaveBeenCalled();
+    reply(id);
+    reply(id);
+    expect(acknowledge).toHaveBeenCalledOnce();
+    client.close();
+  });
+
+  it("套接字接收写入后，即使丢失回执仍记录为已交给传输", async () => {
+    vi.useFakeTimers();
+    const client = new GatewayClient();
+    const onDispatched = vi.fn();
+    const result = client.request("prompt.submit", {}, {
+      timeoutMs: 20, dispatch: { beforeSend() {}, onDispatched },
+    });
+    MockWebSocket.instances[0].open();
+    const failure = expect(result).rejects.toThrow("RPC timeout");
+    await vi.advanceTimersByTimeAsync(21);
+    await failure;
+    expect(onDispatched).toHaveBeenCalledTimes(1);
     client.close();
   });
 
@@ -162,7 +235,6 @@ describe("GatewayClient", () => {
 
     MockWebSocket.instances[0].onmessage?.({
       data: JSON.stringify({
-        jsonrpc: "2.0",
         method: "event",
         params: {
           type: "message.complete",
@@ -179,71 +251,6 @@ describe("GatewayClient", () => {
         payload: { text: "done" },
       }),
     ]);
-    client.close();
-  });
-
-  it("resolves a pending RPC when the relay delivers a raw response frame", async () => {
-    // Wire contract shared by the TCP relay (ws_proxy.rs) and the embedded
-    // transport: an RPC response must arrive as a raw `{jsonrpc,id,result}`
-    // frame so handleFrame can match the pending request by id.
-    const client = new GatewayClient();
-    const connected = client.connect();
-    MockWebSocket.instances[0].open();
-    await connected;
-
-    const request = client.request("session.create", { cwd: "C:/dev" });
-    await Promise.resolve();
-    const sent = JSON.parse(MockWebSocket.instances[0].sent[0]);
-
-    MockWebSocket.instances[0].onmessage?.({
-      data: JSON.stringify({
-        jsonrpc: "2.0",
-        id: sent.id,
-        result: { session_id: "s1" },
-      }),
-    });
-
-    await expect(request).resolves.toEqual({ session_id: "s1" });
-    expect(client.state).toBe("open");
-    client.close();
-  });
-
-  it("keeps a pending RPC pending when the relay delivers an event-wrapped response", async () => {
-    // Bug reproduction (embedded transport, pre-fix): responses were emitted
-    // as `{method:"event",params:{type:"response",payload:{frame:...}}}`
-    // instead of a raw frame, so handleFrame never matched the pending id and
-    // 工作台 发送 (session.create) hung until the 120s RPC timeout. The wrapped
-    // frame must NOT settle the request — only the raw frame does.
-    vi.useFakeTimers();
-    const client = new GatewayClient();
-    const connected = client.connect();
-    MockWebSocket.instances[0].open();
-    await connected;
-
-    const request = client.request("session.create", {}, { timeoutMs: 1_000 });
-    await Promise.resolve();
-    const sent = JSON.parse(MockWebSocket.instances[0].sent[0]);
-
-    MockWebSocket.instances[0].onmessage?.({
-      data: JSON.stringify({
-        method: "event",
-        params: {
-          type: "response",
-          payload: { frame: { jsonrpc: "2.0", id: sent.id, result: { session_id: "s1" } } },
-        },
-      }),
-    });
-
-    // The wrapped response is routed to the event listeners, not to the
-    // pending map — the request is still unsettled and only the RPC timeout
-    // releases it (the "stuck" symptom on the workbench).
-    let settled = false;
-    void request.finally(() => { settled = true; }).catch(() => {});
-    await vi.advanceTimersByTimeAsync(500);
-    expect(settled).toBe(false);
-
-    await vi.advanceTimersByTimeAsync(500);
-    await expect(request).rejects.toThrow("RPC timeout: session.create");
     client.close();
   });
 
@@ -618,10 +625,11 @@ describe("GatewayClient", () => {
       const request = client.request<{ ok: boolean }>("some.method", {});
       await Promise.resolve();
       expect(active.sent).toHaveLength(1);
+      const { id } = JSON.parse(active.sent[0]!);
 
       stale.close();
       active.onmessage?.({
-        data: JSON.stringify({ jsonrpc: "2.0", id: "w1", result: { ok: true } }),
+        data: JSON.stringify({ jsonrpc: "2.0", id, result: { ok: true } }),
       });
 
       await expect(request).resolves.toEqual({ ok: true });
@@ -644,12 +652,13 @@ describe("GatewayClient", () => {
 
       const request = client.request<{ ok: boolean }>("some.method", {});
       await Promise.resolve();
+      const { id } = JSON.parse(active.sent[0]!);
 
       stale.onmessage?.({
-        data: JSON.stringify({ jsonrpc: "2.0", id: "w1", result: { ok: false } }),
+        data: JSON.stringify({ jsonrpc: "2.0", id, result: { ok: false } }),
       });
       active.onmessage?.({
-        data: JSON.stringify({ jsonrpc: "2.0", id: "w1", result: { ok: true } }),
+        data: JSON.stringify({ jsonrpc: "2.0", id, result: { ok: true } }),
       });
 
       await expect(request).resolves.toEqual({ ok: true });
@@ -1004,5 +1013,187 @@ describe("GatewayClient", () => {
       expect(states).toEqual(["idle"]);
       client.close();
     });
+  });
+});
+
+describe("GatewayClient 服务端请求（新内核）", () => {
+  beforeEach(() => {
+    MockWebSocket.instances = [];
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    vi.stubGlobal("window", {
+      location: { href: "http://localhost:9545/tasks/s1", protocol: "http:" },
+      __HERMES_SESSION_TOKEN__: "t",
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  async function connected() {
+    const client = new GatewayClient();
+    const events: Array<{ type: string; session_id?: string; payload?: any }> = [];
+    client.onAny((event) => events.push(event as any));
+    const ready = client.connect();
+    const ws = MockWebSocket.instances[0];
+    ws.open();
+    await ready;
+    const deliver = (frame: unknown) => ws.onmessage?.({ data: JSON.stringify(frame) });
+    const sent = () => ws.all.map((frame) => JSON.parse(frame));
+    return { client, ws, events, deliver, sent };
+  }
+
+  it("连上后第一帧声明 server_requests", async () => {
+    const { client, sent, deliver } = await connected();
+    const [first] = sent();
+    expect(first).toMatchObject({ method: "client.capabilities", params: { server_requests: true } });
+    expect(client.serverRequestsSupported).toBeNull();
+    deliver({ jsonrpc: "2.0", id: first.id, result: { server_requests: ["clarify"] } });
+    expect(client.serverRequestsSupported).toBe(true);
+    client.close();
+  });
+
+  it("旧内核拒绝 client.capabilities 时退回旧协议", async () => {
+    const { client, sent, deliver } = await connected();
+    deliver({ jsonrpc: "2.0", id: sent()[0].id, error: { code: -32601, message: "unknown method" } });
+    expect(client.serverRequestsSupported).toBe(false);
+    // 旧协议的 request_id 照旧走 *.respond。
+    const answer = client.request("sudo.respond", { request_id: "abcd1234", password: "pw" });
+    await Promise.resolve();
+    const frame = sent().at(-1);
+    expect(frame).toMatchObject({ method: "sudo.respond", params: { request_id: "abcd1234", password: "pw" } });
+    deliver({ jsonrpc: "2.0", id: frame.id, result: { status: "ok" } });
+    await expect(answer).resolves.toEqual({ status: "ok" });
+    client.close();
+  });
+
+  it("clarify 请求翻成 clarify.request，逐题锁定走 clarify.lock", async () => {
+    const { client, events, deliver, sent } = await connected();
+    deliver({
+      jsonrpc: "2.0", id: "srq-000000000001", method: "clarify",
+      params: { session_id: "s1", questions: [{ qid: "q1", question: "选哪个？", choices: ["A", "B"], multi_select: false }] },
+    });
+    expect(events.at(-1)).toMatchObject({
+      type: "clarify.request", session_id: "s1",
+      payload: { request_id: "srq-000000000001", questions: [{ qid: "q1", question: "选哪个？" }] },
+    });
+
+    const locked = client.request("clarify.respond", {
+      session_id: "s1", request_id: "srq-000000000001", question_id: "q1", answer: "A",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const frame = sent().at(-1);
+    // 契约里 clarify.lock 没有 session_id：带上会被新网关以 4000 拒绝。
+    expect(frame).toMatchObject({ method: "clarify.lock", params: { request_id: "srq-000000000001", question_id: "q1", answer: "A" } });
+    expect(frame.params).not.toHaveProperty("session_id");
+    deliver({ jsonrpc: "2.0", id: frame.id, result: { status: "ok", remaining: [] } });
+    await expect(locked).resolves.toEqual({ status: "ok", remaining: [] });
+    client.close();
+  });
+
+  it("已结束的提问锁定返回 expired 时卡片收起", async () => {
+    const { client, deliver, sent } = await connected();
+    const locked = client.request("clarify.respond", { request_id: "srq-000000000009", question_id: "q1", answer: "A" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    deliver({ jsonrpc: "2.0", id: sent().at(-1).id, result: { status: "expired" } });
+    await expect(locked).resolves.toEqual({ status: "expired", remaining: [] });
+    client.close();
+  });
+
+  it("跳过整组提问、sudo、密钥都以 response 帧作答", async () => {
+    const { client, deliver, sent, events } = await connected();
+    deliver({ jsonrpc: "2.0", id: "srq-0000000000a1", method: "sudo", params: { session_id: "s1", command: "sudo ls" } });
+    deliver({ jsonrpc: "2.0", id: "srq-0000000000a2", method: "secret", params: { session_id: "s1", env_var: "API_KEY", prompt: "填一下" } });
+    expect(events.map((event) => event.type)).toEqual(["sudo.request", "secret.request"]);
+    expect(events[0].payload).toEqual({ request_id: "srq-0000000000a1", command: "sudo ls" });
+    expect(events[1].payload).toEqual({ request_id: "srq-0000000000a2", env_var: "API_KEY", prompt: "填一下" });
+
+    await expect(client.request("sudo.respond", { request_id: "srq-0000000000a1", password: "pw" })).resolves.toEqual({ status: "ok" });
+    await expect(client.request("secret.respond", { request_id: "srq-0000000000a2", value: "sk" })).resolves.toEqual({ status: "ok" });
+    await expect(client.request("clarify.respond", { session_id: "s1", request_id: "srq-0000000000a3", answer: "" })).resolves.toEqual({ status: "ok" });
+    expect(sent().slice(-3)).toEqual([
+      { jsonrpc: "2.0", id: "srq-0000000000a1", result: { value: "pw" } },
+      { jsonrpc: "2.0", id: "srq-0000000000a2", result: { value: "sk" } },
+      { jsonrpc: "2.0", id: "srq-0000000000a3", result: { outcome: "cancelled" } },
+    ]);
+    client.close();
+  });
+
+  it("approval 请求翻成 approval.request，撤回时按审批 id 收起卡片", async () => {
+    const { client, deliver, events } = await connected();
+    deliver({
+      jsonrpc: "2.0", id: "srq-0000000000b1", method: "approval",
+      params: { session_id: "s1", request_id: "ap-1", command: "rm -rf /tmp/x", description: "危险命令", choices: ["once", "deny"] },
+    });
+    expect(events.at(-1)).toMatchObject({
+      type: "approval.request", session_id: "s1",
+      payload: { request_id: "ap-1", command: "rm -rf /tmp/x", description: "危险命令" },
+    });
+    expect(events.at(-1)!.payload).not.toHaveProperty("session_id");
+    deliver({ method: "event", params: { type: "request.cancel", session_id: "s1", payload: { id: "srq-0000000000b1", method: "approval", reason: "resolved" } } });
+    expect(events.map((event) => event.type)).toContain("approval.expire");
+    expect(events.find((event) => event.type === "approval.expire")!.payload).toEqual({ request_id: "ap-1" });
+    client.close();
+  });
+
+  it("request.cancel 收起提问与 sudo 卡片", async () => {
+    const { client, deliver, events } = await connected();
+    deliver({ jsonrpc: "2.0", id: "srq-0000000000c1", method: "sudo", params: { session_id: "s1" } });
+    deliver({ method: "event", params: { type: "request.cancel", session_id: "s1", payload: { id: "srq-0000000000c1", method: "sudo", reason: "timeout" } } });
+    deliver({ method: "event", params: { type: "request.cancel", session_id: "s1", payload: { id: "srq-0000000000c2", method: "clarify", reason: "interrupted" } } });
+    const expires = events.filter((event) => event.type.endsWith(".expire"));
+    expect(expires).toEqual([
+      expect.objectContaining({ type: "sudo.expire", session_id: "s1", payload: { request_id: "srq-0000000000c1" } }),
+      expect.objectContaining({ type: "clarify.expire", session_id: "s1", payload: { request_id: "srq-0000000000c2" } }),
+    ]);
+    client.close();
+  });
+
+  it("没有界面的服务端请求立刻回 -32601", async () => {
+    const { client, deliver, sent, events } = await connected();
+    for (const method of ["terminal.read", "preview.read", "preview.act", "window.read", "tour", "theme.pick", "setup_beat", "vault.code", "display.install.sudo"]) {
+      deliver({ jsonrpc: "2.0", id: `srq-${method}`, method, params: { session_id: "s1" } });
+      expect(sent().at(-1)).toMatchObject({ id: `srq-${method}`, error: { code: -32601 } });
+    }
+    expect(events).toEqual([]);
+    client.close();
+  });
+
+  it("session.resume 的 open_requests 重新交给界面，并补上 pending_clarify", async () => {
+    vi.useFakeTimers();
+    const { client, deliver, sent, events } = await connected();
+    const resumed = client.request<Record<string, unknown>>("session.resume", { session_id: "p1" });
+    await vi.advanceTimersByTimeAsync(0);
+    deliver({
+      jsonrpc: "2.0", id: sent().at(-1).id,
+      result: {
+        session_id: "s2",
+        open_requests: [
+          { id: "srq-0000000000d1", method: "clarify", params: { session_id: "s2", questions: [{ qid: "q1", question: "a?" }, { qid: "q2", question: "b?" }], answers: { q1: "x" } } },
+          { id: "srq-0000000000d2", method: "sudo", params: { session_id: "s2", command: "" } },
+        ],
+      },
+    });
+    const result = await resumed;
+    expect(result.pending_clarify).toEqual({
+      request_id: "srq-0000000000d1",
+      questions: [{ qid: "q1", question: "a?" }, { qid: "q2", question: "b?" }],
+      answers: { q1: "x" },
+    });
+    expect(events.filter((event) => event.type !== "gateway.disconnected")).toEqual([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events.map((event) => event.type)).toEqual(["clarify.request", "sudo.request"]);
+    // 回放的请求能直接作答。
+    await expect(client.request("sudo.respond", { request_id: "srq-0000000000d2", password: "pw" })).resolves.toEqual({ status: "ok" });
+    client.close();
+  });
+
+  it("没连上时作答报错，卡片可重试", async () => {
+    const { client, ws } = await connected();
+    ws.readyState = MockWebSocket.CLOSED;
+    vi.spyOn(client, "connect").mockResolvedValue(undefined);
+    await expect(client.request("sudo.respond", { request_id: "srq-0000000000e1", password: "pw" })).rejects.toThrow("not connected");
+    client.close();
   });
 });

@@ -188,6 +188,14 @@ export interface DesktopNotifyInput {
   /** 「仅窗口在后台时通知」；测试按钮传 false。 */
   respectFocus: boolean;
   requestAttention: boolean;
+  /** 通知对应的会话（持久化 id）；点击通知后切到该会话（#660）。 */
+  sessionId?: string;
+}
+
+/** 点击系统通知后 Rust 发来的 `desktop-notification-activated` 载荷。 */
+export interface NotificationActivationPayload {
+  kind: DesktopNotifyInput["kind"];
+  sessionId?: string;
 }
 
 export interface DesktopNotifyResult {
@@ -244,9 +252,15 @@ export interface TerminalEventPayload {
 // Right-rail rich preview (issue #233). Mirrors the Rust commands in
 // src/commands/preview.rs and the upstream Electron preload API.
 export interface ReadWorkspaceFileInput {
-  /** Absolute path, or relative to `root`. Must resolve inside `root`. */
+  /**
+   * Absolute path, or relative to `root`. Must resolve inside `root` (or,
+   * when `root` is empty/stale, inside the user's home subtree).
+   */
   path: string;
-  /** Session workspace root; reads are confined to this directory. */
+  /**
+   * Session workspace root; reads are confined to this directory. When it
+   * cannot be resolved, reads are confined to the home subtree instead.
+   */
   root: string;
 }
 
@@ -445,15 +459,12 @@ declare global {
       backendReady?: boolean;
       /** Why only the offline repair shell is mounted instead of the backend UI. */
       backendRecoveryReason?: BackendRecoveryReason;
+      backendRecoveryDetail?: string;
       guideState?: import("@hermes/protocol").GuideState;
       managedRuntimeDesiredState?: import("@hermes/protocol").ManagedRuntimeDesiredState;
       managedRuntimeLifecycleState?: import("@hermes/protocol").ManagedRuntimeLifecycleState;
       /** Running as the portable (unzip-and-run) desktop distribution. */
       portable?: boolean;
-      /** True when the managed runtime runs in-process (embedded CPython).
-       *  apiBaseUrl is the `embedded://local` placeholder; REST goes through
-       *  native IPC and the gateway rides the in-memory relay (zero HTTP). */
-      embedded?: boolean;
       /** UI is running in a system browser through the desktop loopback relay. */
       browserCompanion?: boolean;
     };
@@ -468,6 +479,8 @@ declare global {
       pickFiles?(): Promise<ElectronFilePickerResult>;
       pickDirectory?(): Promise<ElectronFilePickerResult>;
       requestMicrophoneAccess?(): Promise<boolean>;
+      getMicrophoneBlocked?(): Promise<boolean>;
+      resetMicrophonePermission?(): Promise<void>;
       createWorkspaceProject?(): Promise<ElectronFilePickerResult>;
       openWorkspacePath?(input: { path: string }): Promise<ElectronApiRequestResult>;
       openExternalUrl?(input: { url: string }): Promise<ElectronSimpleResult>;
@@ -480,7 +493,19 @@ declare global {
       checkDesktopUpdate?(): Promise<DesktopUpdateManifestFetchResult>;
       getUpdateConfig?(): Promise<import("@hermes/protocol").UpdateConfigSnapshot>;
       setUpdateConfig?(config: import("@hermes/protocol").UpdateConfig): Promise<import("@hermes/protocol").UpdateConfigSnapshot>;
+      importUpdateInvitation?(input: import("@hermes/protocol").ImportUpdateInvitationInput): Promise<import("@hermes/protocol").UpdateConfigSnapshot>;
+      getUpdateCredentialStatus?(): Promise<import("@hermes/protocol").UpdateCredentialStatus>;
+      softwareUpdateSnapshot?(): Promise<import("@hermes/protocol").SoftwareUpdateState>;
+      softwareUpdateCheck?(component?: import("@hermes/protocol").SoftwareUpdateComponent): Promise<import("@hermes/protocol").SoftwareUpdateState>;
+      softwareUpdateDownload?(): Promise<import("@hermes/protocol").SoftwareUpdateState>;
+      softwareUpdateRollback?(component: "runtime" | "ui"): Promise<import("@hermes/protocol").SoftwareUpdateState>;
+      softwareUpdateCancel?(): Promise<import("@hermes/protocol").SoftwareUpdateState>;
+      softwareUpdateApply?(): Promise<import("@hermes/protocol").SoftwareUpdateState>;
+      softwareUpdateAcknowledge?(): Promise<import("@hermes/protocol").SoftwareUpdateState>;
+      onSoftwareUpdateState?(handler: (state: import("@hermes/protocol").SoftwareUpdateState) => void): () => void;
       appUpdateCheck?(): Promise<import("@hermes/protocol").AppUpdateCheckResult>;
+      appUpdatePending?(): Promise<import("@hermes/protocol").AppUpdatePendingResult>;
+      appUpdateDownload?(): Promise<import("@hermes/protocol").AppUpdateDownloadResult>;
       appUpdateInstall?(): Promise<import("@hermes/protocol").AppUpdateInstallResult>;
       onAppUpdateProgress?(handler: (payload: import("@hermes/protocol").AppUpdateProgressPayload) => void): () => void;
       /** Track B UI hot update: signed web-dist zip swap without restarting the
@@ -490,12 +515,11 @@ declare global {
       uiInstallUpdate?(): Promise<UiInstallUpdateResult>;
       uiRollback?(): Promise<UiInstallUpdateResult>;
       onUiUpdateReady?(handler: (payload: UiUpdateReadyPayload) => void): () => void;
+      onNotificationActivated?(handler: (payload: NotificationActivationPayload) => void): () => void;
       hotUpdateBackend?(input: { sourceRoot?: string; skipGit?: boolean }): Promise<import("@hermes/protocol").HotUpdateBackendResult>;
       onHotUpdateProgress?(handler: (payload: import("@hermes/protocol").HotUpdateProgressPayload) => void): () => void;
       getRuntimeConfig?(): Window["__HERMES_RUNTIME__"];
       refreshGatewayUrl?(): Promise<{ gatewayUrl: string; sessionToken?: string }>;
-      /** Embedded mode only: Core version read from Python via IPC (no HTTP). */
-      getBackendVersion?(): Promise<{ version: string }>;
       getRuntimeInfo?(): Promise<RuntimeInfo>;
       checkRuntimeUpdate?(): Promise<RuntimeUpdateCheckResult>;
       installRuntimeUpdate?(): Promise<RuntimeInstallUpdateResult>;
@@ -537,6 +561,9 @@ declare global {
       updateMemoryEntry?(index: number, content: string): Promise<MemoryMutationResult>;
       removeMemoryEntry?(index: number): Promise<boolean>;
       writeUserProfile?(content: string): Promise<MemoryMutationResult>;
+      soulStoreRead?(input: { profile: string; name: string }): Promise<string | null>;
+      soulStoreWrite?(input: { profile: string; name: string; content: string }): Promise<boolean>;
+      soulStoreRemove?(input: { profile: string; name: string }): Promise<boolean>;
       uiStoreSnapshot?(): Promise<UiStoreSnapshot>;
       uiStoreSetKv?(input: { key: string; value: unknown }): Promise<boolean>;
       uiStoreRemoveKv?(input: { key: string }): Promise<boolean>;
@@ -640,8 +667,10 @@ export const runtime = {
     // backend's readiness/recovery gate. For managed mode, preserve the
     // intentional-offline exemption after stop/uninstall refreshes.
     if (window.__HERMES_RUNTIME__.connectionMode !== "local"
-      && window.__HERMES_RUNTIME__.connectionMode !== "remote") {
-      resetVersionCheck();
+      && window.__HERMES_RUNTIME__.connectionMode !== "remote"
+      && !(window.__HERMES_RUNTIME__.backendRecoveryReason === "managed-backend-unreachable"
+        && result.desiredState === "running")) {
+      if (window.__HERMES_RUNTIME__.backendReady !== result.backendReady) resetVersionCheck();
       window.__HERMES_RUNTIME__.backendReady = result.backendReady;
       if (!result.backendReady && result.desiredState !== "running") {
         deferBackendVersionCheckForOfflineRuntime();
@@ -653,18 +682,13 @@ export const runtime = {
     window.__HERMES_RUNTIME__.guideState = result.guideState;
     window.__HERMES_RUNTIME__.managedRuntimeDesiredState = result.desiredState;
     window.__HERMES_RUNTIME__.managedRuntimeLifecycleState = result.lifecycleState;
+    window.dispatchEvent(new Event("hermes-runtime-changed"));
   },
 
-    /** True when running as the portable (unzip-and-run) desktop distribution. */
-    isPortable(): boolean {
-      return window.__HERMES_RUNTIME__?.portable ?? false;
-    },
-    /** True when the managed runtime runs in-process (embedded CPython).
-     *  In this mode REST must go through native IPC and the gateway must ride
-     *  the Rust relay — there is no loopback HTTP/WebSocket at all. */
-    isEmbedded(): boolean {
-      return window.__HERMES_RUNTIME__?.embedded ?? false;
-    },
+  /** True when running as the portable (unzip-and-run) desktop distribution. */
+  isPortable(): boolean {
+    return window.__HERMES_RUNTIME__?.portable ?? false;
+  },
 
   getApiUrl(path: string): string {
     const baseUrl = window.__HERMES_RUNTIME__?.apiBaseUrl;

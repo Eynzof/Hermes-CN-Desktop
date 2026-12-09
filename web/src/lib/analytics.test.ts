@@ -166,6 +166,6 @@ describe("buildAnalyticsViewModel", () => {
   });
 
   it("marks contract parsing failures with an upgrade message", () => {
-    expect(analyticsContractErrorMessage(new Error("Required at top_sessions"))).toContain("合约不匹配");
+    expect(analyticsContractErrorMessage(new Error("Required at top_sessions"))).toContain("内核版本过旧");
   });
 });

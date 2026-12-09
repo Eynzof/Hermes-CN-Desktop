@@ -42,9 +42,9 @@ describe("SkillsRoute tabs", () => {
       <MemoryRouter><SkillsRoute /></MemoryRouter>,
     );
 
-    const market = html.indexOf("Skill 市场");
+    const market = html.indexOf("技能市场");
     const stats = html.indexOf(">统计<");
-    const mine = html.indexOf("我的 Skills");
+    const mine = html.indexOf("我的技能");
     expect(market).toBeGreaterThan(-1);
     expect(stats).toBeGreaterThan(market);
     expect(mine).toBeGreaterThan(stats);

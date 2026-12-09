@@ -104,7 +104,7 @@ function DialoguePage() {
           onChange={(e) => setText(e.target.value)}
           rows={14}
           placeholder={
-            "paste a transcript (one utterance per line)…\n\nuser: 我对花生过敏\nassistant: 已记下\n\n…or a JSON array of {\"role\",\"content\"} messages — it is sent verbatim."
+            "粘贴对话记录（每行一句）…\n\nuser: 我对花生过敏\nassistant: 已记下\n\n…也可以粘贴由 {\"role\",\"content\"} 消息组成的 JSON 数组，会原样发送。"
           }
           mono
           className={s.dialogueTextarea}

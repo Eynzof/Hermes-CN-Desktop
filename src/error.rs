@@ -77,6 +77,9 @@ pub enum AppError {
     #[error("API proxy error: {0}")]
     ProxyError(String),
 
+    #[error("API proxy error: Request timed out: {0}")]
+    ProxyTimeout(String),
+
     #[error("Request outside allowed origin: {0}")]
     OriginViolation(String),
 
@@ -97,14 +100,10 @@ pub enum AppError {
     // --- State ---
     #[error("App state lock poisoned")]
     StateLockPoisoned,
+
     #[error("Desktop runtime not ready")]
     NotReady,
-    // --- Embedded Python (docs/embedded-python.md) ---
-    #[error("Embedded Python error: {msg}")]
-    EmbeddedPython {
-        msg: String,
-        traceback: Option<String>,
-    },
+
     // --- Generic (escape hatch for truly unexpected errors) ---
     #[error("{0}")]
     Internal(String),
@@ -143,14 +142,13 @@ impl AppError {
             AppError::ProfileNotOwner => "profile_not_owner",
             AppError::ProfileSwitchFailed(_) => "profile_switch_failed",
             AppError::InvalidRequest(_) => "invalid_request",
-            AppError::ProxyError(_) => "proxy_error",
+            AppError::ProxyError(_) | AppError::ProxyTimeout(_) => "proxy_error",
             AppError::OriginViolation(_) => "origin_violation",
             AppError::AuthSessionExpired(_) => "auth_session_expired",
             AppError::FileError(_) => "file_error",
             AppError::Git(_) => "git",
             AppError::StateLockPoisoned => "state_lock_poisoned",
             AppError::NotReady => "not_ready",
-            AppError::EmbeddedPython { .. } => "embedded_python",
             AppError::Internal(_) => "internal",
         }
     }
@@ -178,12 +176,12 @@ impl AppError {
             | AppError::ProfileSwitchFailed(_) => "profile",
             AppError::InvalidRequest(_)
             | AppError::ProxyError(_)
+            | AppError::ProxyTimeout(_)
             | AppError::OriginViolation(_) => "api_proxy",
             AppError::AuthSessionExpired(_) => "auth",
             AppError::FileError(_) => "file",
             AppError::Git(_) => "git",
             AppError::StateLockPoisoned | AppError::NotReady => "state",
-            AppError::EmbeddedPython { .. } => "embedded_python",
             AppError::Internal(_) => "internal",
         }
     }
@@ -193,6 +191,7 @@ impl AppError {
             AppError::RuntimeChecksumMismatch { expected, actual } => {
                 Some(serde_json::json!({ "expected": expected, "actual": actual }))
             }
+            AppError::ProxyTimeout(_) => Some(serde_json::json!({ "timeout": true })),
             _ => None,
         }
     }
@@ -224,7 +223,7 @@ impl<T> From<std::sync::PoisonError<T>> for AppError {
 impl From<reqwest::Error> for AppError {
     fn from(e: reqwest::Error) -> Self {
         if e.is_timeout() {
-            AppError::ProxyError(format!("Request timed out: {}", e))
+            AppError::ProxyTimeout(e.to_string())
         } else if e.is_connect() {
             AppError::DashboardUnreachable(e.to_string())
         } else {
@@ -247,23 +246,6 @@ impl From<url::ParseError> for AppError {
     }
 }
 
-// Convenience: convert PyO3 errors into a stable AppError variant. The
-// Python traceback is extracted here (not at the call site) so every
-// src/embedded/call.rs failure path maps identically. Feature-gated: the
-// embedded architecture compiles without pyo3 (stub backend).
-#[cfg(feature = "embedded-python")]
-impl From<pyo3::PyErr> for AppError {
-    fn from(e: pyo3::PyErr) -> Self {
-        use pyo3::prelude::*;
-        let traceback =
-            Python::attach(|py| e.traceback(py).map(|tb| tb.format().unwrap_or_default()));
-        AppError::EmbeddedPython {
-            msg: e.to_string(),
-            traceback,
-        }
-    }
-}
-
 pub type AppResult<T> = Result<T, AppError>;
 
 #[cfg(test)]
@@ -271,6 +253,15 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use std::sync::{Mutex, PoisonError};
+
+    #[test]
+    fn proxy_timeout_preserves_its_ipc_code_and_exposes_a_typed_detail() {
+        let timeout = serde_json::to_value(AppError::ProxyTimeout("probe".into())).unwrap();
+        assert_eq!(timeout["code"], "proxy_error");
+        assert_eq!(timeout["details"]["timeout"], true);
+        let other = serde_json::to_value(AppError::ProxyError("probe".into())).unwrap();
+        assert!(other["details"].is_null());
+    }
 
     #[test]
     fn from_io_error_maps_to_file_error() {

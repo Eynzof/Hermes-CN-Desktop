@@ -5,6 +5,10 @@
 // existing call sites (settings.tsx, projects.tsx, goose-composer.tsx, etc.)
 // work without any changes.
 
+import { closeExistingGateway, forceExistingGatewayReconnect } from "./gateway-client";
+import { flushUiStore } from "./ui-store";
+import { detectHostOS } from "./runtime";
+
 import type {
   ApiRequestInput,
   ApiRequestResult,
@@ -48,7 +52,11 @@ import type {
   TestConnectionResult,
   UpdateConfig,
   UpdateConfigSnapshot,
+  ImportUpdateInvitationInput,
+  UpdateCredentialStatus,
   AppUpdateCheckResult,
+  AppUpdateDownloadResult,
+  AppUpdatePendingResult,
   AppUpdateInstallResult,
   AppUpdateProgressPayload,
   HotUpdateBackendResult,
@@ -250,6 +258,12 @@ function normalizeFileDropPayload(payload: TauriFileDropEventPayload): DesktopFi
 }
 
 const tauriBridge = {
+  ...(detectHostOS() === "windows" && window.location.origin === "http://hermesui.localhost" ? {
+    getMicrophoneBlocked: () => invokeCommand<boolean>("windows_microphone_permission", { reset: false }),
+    resetMicrophonePermission: async () => {
+      await invokeCommand<boolean>("windows_microphone_permission", { reset: true });
+    },
+  } : {}),
   windowType: "tauri" as const,
 
   async fatalErrorAndExit(input: { title: string; message: string }): Promise<never> {
@@ -367,8 +381,54 @@ const tauriBridge = {
     return invokeCommand("set_update_config", { input: { config } });
   },
 
+  async importUpdateInvitation(input: ImportUpdateInvitationInput): Promise<UpdateConfigSnapshot> {
+    return invokeCommand("import_update_invitation", { input });
+  },
+
+  async getUpdateCredentialStatus(): Promise<UpdateCredentialStatus> {
+    return invokeCommand("get_update_credential_status");
+  },
+
+  async softwareUpdateSnapshot(): Promise<import("@hermes/protocol").SoftwareUpdateState> {
+    return invokeCommand("software_update_snapshot");
+  },
+  async softwareUpdateCheck(component: import("@hermes/protocol").SoftwareUpdateComponent = "all"): Promise<import("@hermes/protocol").SoftwareUpdateState> {
+    return invokeCommand("software_update_check", { component });
+  },
+  async softwareUpdateDownload(): Promise<import("@hermes/protocol").SoftwareUpdateState> {
+    return invokeCommand("software_update_download");
+  },
+  async softwareUpdateRollback(component: "runtime" | "ui"): Promise<import("@hermes/protocol").SoftwareUpdateState> {
+    return invokeCommand("software_update_rollback", { component });
+  },
+  async softwareUpdateCancel(): Promise<import("@hermes/protocol").SoftwareUpdateState> {
+    return invokeCommand("software_update_cancel");
+  },
+  async softwareUpdateApply(): Promise<import("@hermes/protocol").SoftwareUpdateState> {
+    return invokeCommand("software_update_apply");
+  },
+  async softwareUpdateAcknowledge(): Promise<import("@hermes/protocol").SoftwareUpdateState> {
+    return invokeCommand("software_update_acknowledge", { sourceCommit: BUILD_COMMIT });
+  },
+  onSoftwareUpdateState(handler: (state: import("@hermes/protocol").SoftwareUpdateState) => void): () => void {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    import("@tauri-apps/api/event").then(({ listen }) =>
+      listen<import("@hermes/protocol").SoftwareUpdateState>("software-update-state", (event) => handler(event.payload)),
+    ).then((fn) => { if (disposed) safeUnlisten(fn); else unlisten = fn; }).catch(() => {});
+    return () => { disposed = true; safeUnlisten(unlisten); };
+  },
+
   async appUpdateCheck(): Promise<AppUpdateCheckResult> {
     return invokeCommand("app_update_check");
+  },
+
+  async appUpdatePending(): Promise<AppUpdatePendingResult> {
+    return invokeCommand("app_update_pending");
+  },
+
+  async appUpdateDownload(): Promise<AppUpdateDownloadResult> {
+    return invokeCommand("app_update_download");
   },
 
   async appUpdateInstall(): Promise<AppUpdateInstallResult> {
@@ -390,11 +450,41 @@ const tauriBridge = {
   },
 
   async uiInstallUpdate(): Promise<UiInstallUpdateResult> {
-    return invokeCommand("ui_install_update");
+    const result = await invokeCommand<UiInstallUpdateResult>("ui_install_update");
+    // Reload only after IPC is acknowledged. Reloading inside the Rust command
+    // aborts its response and Tauri replays the mutation via postMessage.
+    if (result.ok) window.setTimeout(() => window.location.reload(), 0);
+    return result;
   },
 
   async uiRollback(): Promise<UiInstallUpdateResult> {
-    return invokeCommand("ui_rollback");
+    const result = await invokeCommand<UiInstallUpdateResult>("ui_rollback");
+    // Reload only after IPC is acknowledged. Reloading inside the Rust command
+    // aborts its response and Tauri replays the mutation via postMessage.
+    if (result.ok) window.setTimeout(() => window.location.reload(), 0);
+    return result;
+  },
+
+  onNotificationActivated(
+    handler: (payload: import("@/lib/runtime").NotificationActivationPayload) => void,
+  ): () => void {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<import("@/lib/runtime").NotificationActivationPayload>(
+          "desktop-notification-activated",
+          (event) => handler(event.payload),
+        ))
+      .then((fn) => {
+        if (disposed) safeUnlisten(fn);
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      safeUnlisten(unlisten);
+    };
   },
 
   onUiUpdateReady(handler: (payload: UiUpdateReadyPayload) => void): () => void {
@@ -459,11 +549,23 @@ const tauriBridge = {
   },
 
   async refreshGatewayUrl(): Promise<{ gatewayUrl: string; sessionToken?: string }> {
-    return invokeCommand("refresh_gateway_url");
-  },
-
-  async getBackendVersion(): Promise<{ version: string }> {
-    return invokeCommand("get_backend_version");
+    const result = await invokeCommand<{ gatewayUrl: string; sessionToken?: string }>("refresh_gateway_url");
+    const config = await invokeCommand<Partial<NonNullable<Window["__HERMES_RUNTIME__"]>>>("get_runtime_config");
+    if (window.__HERMES_RUNTIME__) {
+      const active = window.__HERMES_RUNTIME__;
+      if (active.backendRecoveryReason === "managed-backend-unreachable" && config.backendReady) {
+        // The native snapshot may still say ready after a child exits. Only
+        // expose the workspace after probing the current process and version.
+        const checked = await verifyBackendVersion(config.apiBaseUrl, {
+          connectionMode: "managed", expectedVersion: config.kernelVersion ?? active.kernelVersion,
+        });
+        if (checked.kind !== "ok") assertCompatible();
+        active.backendRecoveryReason = undefined;
+      }
+      Object.assign(active, config);
+      window.dispatchEvent(new Event("hermes-runtime-changed"));
+    }
+    return result;
   },
 
   async getRuntimeInfo(): Promise<RuntimeInfo> {
@@ -489,11 +591,23 @@ const tauriBridge = {
 
   async importProfileBackup(): Promise<BackupImportResult> {
     const inv = await ensureInvoke();
-    return inv("backup_import_profile");
+    const result = await inv<BackupImportResult>("backup_import_profile");
+    if (result.ok || result.recoveredPreviousProfile) {
+      try {
+        await tauriBridge.refreshGatewayUrl();
+      } catch (error) {
+        console.warn("Failed to refresh the connection after backup import", error);
+      }
+    }
+    return result;
   },
 
   async switchProfile(input: SwitchProfileInput): Promise<SwitchProfileResult> {
-    return invokeCommand("switch_profile", { input });
+    const result = await invokeCommand<SwitchProfileResult>("switch_profile", { input });
+    // Reconnects can observe backendReady=false while the old Core is stopped.
+    // Publish the actual final state, including failed or recovered switches.
+    await tauriBridge.refreshGatewayUrl();
+    return result;
   },
 
   async getConnectionConfig(): Promise<ConnectionConfigView> {
@@ -505,7 +619,19 @@ const tauriBridge = {
   },
 
   async applyConnectionConfig(input: ConnectionConfigInput): Promise<ApplyConnectionResult> {
-    return invokeCommand("apply_connection_config", { input });
+    await flushUiStore();
+    // Stop the old socket before native IPC changes the HTTP/WS destination.
+    // Otherwise its reconnect can resume an old session on the new backend
+    // during the short interval before the caller reloads the renderer.
+    closeExistingGateway();
+    try {
+      const result = await invokeCommand<ApplyConnectionResult>("apply_connection_config", { input });
+      if (!result.ok) forceExistingGatewayReconnect("connection-switch-failed");
+      return result;
+    } catch (error) {
+      forceExistingGatewayReconnect("connection-switch-failed");
+      throw error;
+    }
   },
 
   async testConnectionConfig(input: ConnectionConfigInput): Promise<TestConnectionResult> {
@@ -525,7 +651,16 @@ const tauriBridge = {
   },
 
   async startManagedRuntime(): Promise<RuntimeControlResult> {
-    return invokeCommand("managed_runtime_start");
+    const recovering = window.__HERMES_RUNTIME__?.backendRecoveryReason === "managed-backend-unreachable";
+    if (recovering) {
+      // A dead Dashboard can still have a native handle. Clear it before
+      // starting, otherwise managed_runtime_start may reuse the stale handle.
+      const stopped = await invokeCommand<RuntimeControlResult>("managed_runtime_stop");
+      if (!stopped.ok) return stopped;
+    }
+    const result = await invokeCommand<RuntimeControlResult>("managed_runtime_start");
+    if (recovering && result.ok && result.backendReady) await tauriBridge.refreshGatewayUrl();
+    return result;
   },
 
   async stopManagedRuntime(): Promise<RuntimeControlResult> {
@@ -616,6 +751,18 @@ const tauriBridge = {
 
   async writeUserProfile(content: string) {
     return invokeCommand("write_user_profile", { content });
+  },
+
+  async soulStoreRead(input: { profile: string; name: string }): Promise<string | null> {
+    return invokeCommand("soul_store_read", { input });
+  },
+
+  async soulStoreWrite(input: { profile: string; name: string; content: string }): Promise<boolean> {
+    return invokeCommand("soul_store_write", { input });
+  },
+
+  async soulStoreRemove(input: { profile: string; name: string }): Promise<boolean> {
+    return invokeCommand("soul_store_remove", { input });
   },
 
   async uiStoreSnapshot(): Promise<UiStoreSnapshot> {
@@ -806,7 +953,7 @@ function showBootstrapOverlay(initialMessage: string): {
     "style",
     "position:fixed;inset:0;background:#111111;" +
       "color:#fbfaf6;display:flex;align-items:center;justify-content:center;" +
-      "font-family:'HarmonyOS Sans SC','HarmonyOS Sans','PingFang SC','Segoe UI',sans-serif;" +
+      "font-family:var(--h-font-ui);" +
       "z-index:2147483647;padding:48px;box-sizing:border-box;overflow:auto;",
   );
 
@@ -886,8 +1033,35 @@ function showBootstrapOverlay(initialMessage: string): {
       "font-family:inherit;cursor:pointer;",
   );
   copyButton.textContent = "复制错误信息";
-  detailHeader.appendChild(copyButton);
+  const actions = document.createElement("div");
+  actions.style.cssText = "display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;";
+  const exportButton = document.createElement("button");
+  exportButton.type = "button";
+  exportButton.style.cssText = copyButton.style.cssText;
+  exportButton.textContent = "导出诊断信息";
+  actions.append(copyButton, exportButton);
+  detailHeader.appendChild(actions);
   detail.appendChild(detailHeader);
+
+  const exportStatus = document.createElement("div");
+  exportStatus.setAttribute("role", "status");
+  exportStatus.style.cssText = "padding:8px 16px;text-align:left;font-size:12px;overflow-wrap:anywhere;user-select:text;";
+  exportStatus.hidden = true;
+  detail.appendChild(exportStatus);
+
+  exportButton.addEventListener("click", async () => {
+    exportButton.disabled = true;
+    exportStatus.hidden = false;
+    exportStatus.textContent = "正在导出诊断信息…";
+    try {
+      const result = await tauriBridge.exportDebugBundle();
+      exportStatus.textContent = `诊断包已保存到 ${result.zipPath}`;
+    } catch (error) {
+      exportStatus.textContent = `导出失败，可以重试。${normalizeTauriInvokeError(error).message}`;
+    } finally {
+      exportButton.disabled = false;
+    }
+  });
 
   const errorText = document.createElement("pre");
   errorText.id = "hermes-bootstrap-error-text";
@@ -896,7 +1070,7 @@ function showBootstrapOverlay(initialMessage: string): {
     "style",
     "margin:0;max-height:min(300px,38vh);overflow:auto;padding:16px;text-align:left;" +
       "white-space:pre-wrap;word-break:break-word;user-select:text;" +
-      "font-family:'JetBrains Mono','SFMono-Regular',Consolas,ui-monospace,monospace;" +
+      "font-family:var(--h-font-mono);" +
       "font-size:12px;line-height:1.6;color:rgba(251,250,246,0.88);",
   );
   detail.appendChild(errorText);
@@ -906,7 +1080,6 @@ function showBootstrapOverlay(initialMessage: string): {
   versionPanel.setAttribute(
     "style",
     "display:flex;flex-direction:column;align-items:center;gap:4px;margin-top:4px;" +
-      "font-family:'JetBrains Mono','SFMono-Regular',Consolas,ui-monospace,monospace;" +
       "font-size:10px;line-height:1.45;letter-spacing:0.06em;color:rgba(133,126,111,0.76);",
   );
 
@@ -928,7 +1101,7 @@ function showBootstrapOverlay(initialMessage: string): {
   sub.id = "hermes-bootstrap-sub";
   sub.setAttribute(
     "style",
-    "font-family:'JetBrains Mono',ui-monospace,monospace;font-size:11px;" +
+    "font-size:11px;" +
       "color:rgba(255,255,255,0.45);letter-spacing:0.06em;text-transform:uppercase;",
   );
   sub.textContent = "Hermes Agent 中文社区桌面版 · 启动中";
@@ -969,7 +1142,7 @@ function showBootstrapOverlay(initialMessage: string): {
         lastErrorMessage = msg || "未知启动错误";
         root.setAttribute("role", "alert");
         panel.setAttribute("aria-live", "assertive");
-        message.textContent = "启动 Hermes Agent 内核时遇到问题，请复制下方完整错误信息用于排查。";
+        message.textContent = "启动 Hermes Agent 内核时遇到问题。你可以复制错误信息或导出诊断包。";
         errorText.textContent = lastErrorMessage;
         detail.style.display = "block";
         copyButton.disabled = false;
@@ -1096,6 +1269,34 @@ function registerDevtoolsShortcut(): void {
   );
 }
 
+let contextMenuGuardBound = false;
+
+/**
+ * Keep WebView2's / WKWebView's native menu (Back, Reload, Inspect, …) out of
+ * the app (#468). Text inputs and selected text keep it, so copy / paste via
+ * right-click still work. Devtools stay reachable through the shortcut above.
+ */
+export function shouldKeepNativeContextMenu(target: EventTarget | null, selection: string): boolean {
+  if (selection.trim()) return true;
+  const element = typeof Element !== "undefined" && target instanceof Element ? target : null;
+  if (!element) return false;
+  return Boolean(
+    element.closest("input, textarea, select, [contenteditable=''], [contenteditable='true'], .xterm"),
+  );
+}
+
+function registerContextMenuGuard(): void {
+  if (contextMenuGuardBound || typeof window === "undefined") return;
+  if (typeof window.addEventListener !== "function") return;
+  contextMenuGuardBound = true;
+  window.addEventListener("contextmenu", (event) => {
+    if (event.defaultPrevented) return;
+    const selection = window.getSelection?.()?.toString() ?? "";
+    if (shouldKeepNativeContextMenu(event.target, selection)) return;
+    event.preventDefault();
+  });
+}
+
 export function shouldWaitForManagedRuntimeConfig(config: {
   apiBaseUrl?: string;
   backendReady?: boolean;
@@ -1123,7 +1324,6 @@ export async function installTauriBridge(): Promise<void> {
     currentProfile: string;
     connectionMode?: "managed" | "local" | "remote";
     portable?: boolean;
-    embedded?: boolean;
     backendReady?: boolean;
     guideState?: GuideState;
     managedRuntimeDesiredState?: import("@hermes/protocol").ManagedRuntimeDesiredState;
@@ -1151,7 +1351,7 @@ export async function installTauriBridge(): Promise<void> {
   // the React app from racing the managed dashboard startup.
   if (shouldWaitForManagedRuntimeConfig(config)) {
     const result = await waitForBootstrap(
-      "正在唤醒Hermes...",
+      "正在唤醒 Hermes…",
       () => invokeCommand("get_runtime_config"),
       () => invokeCommand("runtime_info"),
     );
@@ -1172,8 +1372,8 @@ export async function installTauriBridge(): Promise<void> {
   (window as any).hermesDesktop = tauriBridge;
 
   // Reset any stale version check state, then verify before we let the React
-  // app run against this backend. A mismatch or unreachable /api/version
-  // triggers a fatal dialog and force-quits. We pass the config's apiBaseUrl
+  // app run against this backend. Managed runtime failures remain fatal;
+  // external connection failures mount the recovery UI. Pass apiBaseUrl
   // explicitly because window.__HERMES_RUNTIME__ is not populated yet.
   resetVersionCheck();
   recordRuntimeKernelVersion(config.kernelVersion);
@@ -1184,13 +1384,15 @@ export async function installTauriBridge(): Promise<void> {
     !config.apiBaseUrl &&
     (config.managedRuntimeDesiredState ?? "running") !== "running";
   let backendRecoveryReason: BackendRecoveryReason | undefined;
+  let backendRecoveryDetail: string | undefined;
   if (managedRuntimeIntentionallyOffline) {
     deferBackendVersionCheckForOfflineRuntime();
     backendRecoveryReason = "managed-runtime-offline";
   } else {
-    const versionState = await verifyBackendVersion(config.apiBaseUrl, { connectionMode });
+    const versionState = await verifyBackendVersion(config.apiBaseUrl, { connectionMode, startup: true });
     if (versionState.kind === "deferred") {
       backendRecoveryReason = versionState.reason;
+      backendRecoveryDetail = versionState.detail;
     } else if (versionState.kind !== "ok") {
       assertCompatible();
       throw new Error("version check failed during bridge installation");
@@ -1213,15 +1415,22 @@ export async function installTauriBridge(): Promise<void> {
     currentProfile: config.currentProfile,
     connectionMode,
     portable: config.portable ?? false,
-    embedded: config.embedded ?? false,
     backendReady: backendRecoveryReason
       ? false
       : config.backendReady ?? Boolean(config.apiBaseUrl),
     backendRecoveryReason,
+    backendRecoveryDetail,
     guideState: config.guideState ?? "completed",
     managedRuntimeDesiredState: config.managedRuntimeDesiredState ?? "running",
     managedRuntimeLifecycleState: config.managedRuntimeLifecycleState ?? "running",
   };
 
   registerDevtoolsShortcut();
+  registerContextMenuGuard();
+  const { listen } = await import("@tauri-apps/api/event");
+  await listen("managed-runtime-changed", () => {
+    void tauriBridge.refreshGatewayUrl().catch((error) => {
+      console.error("Cannot refresh the recovered managed runtime", error);
+    });
+  });
 }

@@ -24,12 +24,12 @@ describe("MiniMax probe HTTP boundary", () => {
     });
   });
 
-  it.each(["https://api.minimax.io", "https://api.minimaxi.com"])(
+  it.each(["https://api.minimax.io", "https://api.minimax.cn", "https://api.minimaxi.com"])(
     "preserves selected IDs over both existing protocols at %s", async (origin) => {
       vi.stubGlobal("window", {});
       const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
       vi.stubGlobal("fetch", fetchMock);
-      for (const model of ["MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M2.7", "custom-model"]) {
+      for (const model of ["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7", "custom-model"]) {
         for (const anthropic of [true, false]) {
           const probe = anthropic ? probeAnthropicMessagesProvider : probeChatCompletionsProvider;
           await probe({ apiKey: "fixture-key", baseUrl: `${origin}/${anthropic ? "anthropic" : "v1"}`, model });

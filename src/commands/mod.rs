@@ -18,12 +18,16 @@ pub mod hot_update;
 pub mod im_onboarding;
 pub mod log_export;
 pub mod memory;
+#[cfg(windows)]
+pub mod microphone;
 pub mod notify;
 pub mod preview;
 pub mod profiles;
 pub mod restart;
 pub mod runtime_manager;
 pub mod session_export;
+pub mod software_update;
+pub mod soul_store;
 pub mod terminal;
 pub mod ui_store;
 pub mod ui_update;

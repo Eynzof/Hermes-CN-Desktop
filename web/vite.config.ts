@@ -87,8 +87,8 @@ const API_PROXY_TARGET = process.env.HERMES_DASHBOARD_ORIGIN || "http://127.0.0.
  * bind for `localhost` and, if the preferred port is blocked, fall back to a
  * free port (strictPort then applies to the chosen port).
  *
- * The probe is skipped when E2E_VITE_PORT is explicitly set (the e2e harness
- * has already verified the port) and under `tauri dev`, whose devUrl
+ * The probe is skipped when E2E_VITE_PORT is explicitly set (run.py / the e2e
+ * harness have already verified the port) and under `tauri dev`, whose devUrl
  * is a static http://localhost:9545 — silently moving ports there would just
  * leave the WebView pointing at a dead URL, so it fails loudly instead.
  */
@@ -427,6 +427,14 @@ export default defineConfig({
         target: API_PROXY_TARGET,
         changeOrigin: true,
         ws: true,
+        // changeOrigin 只改 Host，不改 Origin。v0.23 内核的 /api/ws 拒绝
+        // 其他本机端口的 Origin（403 origin_mismatch），cn.27 不拒。开发服务器
+        // 和 e2e 的页面都在 Vite 端口上，所以 WS 握手时把 Origin 改成内核自己的地址。
+        configure: (proxy) => {
+          proxy.on("proxyReqWs", (proxyReq) => {
+            proxyReq.setHeader("origin", new URL(API_PROXY_TARGET).origin);
+          });
+        },
       },
       // MemOS FS proxy must be registered BEFORE /v1 — Vite matches proxy
       // contexts in registration order (see vite proxyMiddleware).
@@ -442,6 +450,7 @@ export default defineConfig({
     },
   },
   build: {
+    target: ["es2020", "safari15"],
     // Split heavy third-party libraries into their own chunks so the app
     // shell + route chunks stay small and, critically, Rollup never merges a
     // big vendor (e.g. the 3.3 MB mermaid bundle) into the startup chunk.

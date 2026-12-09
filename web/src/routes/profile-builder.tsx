@@ -100,11 +100,11 @@ export function ProfileBuilderRoute() {
   const addMcpDraft = () => {
     const n = mcpDraft.name.trim();
     if (!n) {
-      setError("MCP server 需要一个名字");
+      setError("请给 MCP 服务起个名字");
       return;
     }
     if (!mcpDraft.url.trim() && !mcpDraft.command.trim()) {
-      setError("给 MCP server 一个 URL 或 command");
+      setError("请填写 MCP 服务的 URL 或启动命令");
       return;
     }
     setError(null);
@@ -123,12 +123,12 @@ export function ProfileBuilderRoute() {
     setError(null);
     if (!nameValid) {
       setStep("identity");
-      setError("名称只允许小写字母 / 数字 / - / _，以字母或数字开头，最长 64 字符");
+      setError("名称只能用小写字母、数字、- 和 _，以字母或数字开头，最多 64 个字符");
       return;
     }
     if (duplicate) {
       setStep("identity");
-      setError("已存在同名档案");
+      setError("已经有同名的档案了");
       return;
     }
     create.mutate(
@@ -153,8 +153,8 @@ export function ProfileBuilderRoute() {
     if (step === "identity" && (!nameValid || duplicate)) {
       setError(
         duplicate
-          ? "已存在同名档案"
-          : "名称只允许小写字母 / 数字 / - / _，以字母或数字开头，最长 64 字符",
+          ? "已经有同名的档案了"
+          : "名称只能用小写字母、数字、- 和 _，以字母或数字开头，最多 64 个字符",
       );
       return;
     }
@@ -174,7 +174,7 @@ export function ProfileBuilderRoute() {
   return (
     <SectionShell
       title="新建档案"
-      sub="分步创建"
+      sub="按步骤创建"
       right={
         <Button variant="outline" size="sm" leadingIcon={<ArrowLeft size={16} />} onClick={() => navigate("/profiles")}>
           返回档案
@@ -216,7 +216,7 @@ export function ProfileBuilderRoute() {
               <Textarea
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="一两句话说明这个档案的角色。"
+                placeholder="用一两句话说明这个档案是做什么的。"
                 style={{ minHeight: 80 }}
               />
             </Field>
@@ -225,7 +225,7 @@ export function ProfileBuilderRoute() {
 
         {step === "model" && (
           <div className={s.panel}>
-            <p className={s.panelHint}>给这个档案选择服务商和模型；留空则用默认，可稍后再设。</p>
+            <p className={s.panelHint}>给这个档案选服务商和模型。不选则用默认，之后也可以再设。</p>
             <Field label="模型">
               <ProfileModelSelect
                 value={modelKey}
@@ -243,7 +243,7 @@ export function ProfileBuilderRoute() {
               <input type="checkbox" checked={keepAll} onChange={(e) => setKeepAll(e.target.checked)} />
               <span className={s.skillMain}>
                 <span className={s.skillName}>从完整默认技能包开始（推荐）</span>
-                <span className={s.skillDesc}>取消勾选可只保留下方选中的技能（其余在新档案里禁用）。</span>
+                <span className={s.skillDesc}>取消勾选后可以自己挑选要保留的技能。hermes-agent 是必需的，会一直保留；没选中的技能在新档案里会被停用。</span>
               </span>
             </label>
 
@@ -252,7 +252,7 @@ export function ProfileBuilderRoute() {
                 <Input
                   value={skillFilter}
                   onChange={(e) => setSkillFilter(e.target.value)}
-                  placeholder="过滤技能（名称 / 描述 / 分类）"
+                  placeholder="按名称、描述或分类筛选技能"
                   controlSize="sm"
                 />
                 <div className={s.list}>
@@ -265,12 +265,14 @@ export function ProfileBuilderRoute() {
                       <label key={sk.name} className={s.skillRow}>
                         <input
                           type="checkbox"
-                          checked={keptSkills.has(sk.name)}
+                          checked={sk.name === "hermes-agent" || keptSkills.has(sk.name)}
+                          disabled={sk.name === "hermes-agent"}
                           onChange={() => toggleKept(sk.name)}
                         />
                         <span className={s.skillMain}>
                           <span className={s.skillName}>
                             {sk.name}
+                            {sk.name === "hermes-agent" && <Badge size="sm">必需</Badge>}
                             {sk.category && (
                               <Badge variant="outline" size="sm">
                                 {sk.category}
@@ -286,12 +288,12 @@ export function ProfileBuilderRoute() {
               </>
             )}
 
-            <Field label="从技能 hub 添加" hint="搜索后台安装的 hub 技能（如 linear、hyperliquid）。">
+            <Field label="从技能中心添加" hint="搜索并安装技能中心里的技能，如 linear、hyperliquid。">
               <div className={s.searchRow}>
                 <Input
                   value={hubQuery}
                   onChange={(e) => setHubQuery(e.target.value)}
-                  placeholder="搜索 hub…"
+                  placeholder="搜索技能中心…"
                   controlSize="sm"
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
@@ -353,7 +355,7 @@ export function ProfileBuilderRoute() {
 
         {step === "mcp" && (
           <div className={s.panel}>
-            <p className={s.panelHint}>给这个档案加 MCP server。HTTP 用 URL；stdio 用 command + args。可留空跳过。</p>
+            <p className={s.panelHint}>给这个档案添加 MCP 服务：HTTP 类型填 URL，stdio 类型填命令和参数。不需要的话可以跳过。</p>
             <div className={s.mcpGrid}>
               <Field label="名称">
                 <Input
@@ -378,7 +380,7 @@ export function ProfileBuilderRoute() {
                   mono
                 />
               </Field>
-              <Field label="args（空格分隔）">
+              <Field label="参数（用空格分隔）">
                 <Input
                   value={mcpDraft.args}
                   onChange={(e) => setMcpDraft((d) => ({ ...d, args: e.target.value }))}
@@ -389,7 +391,7 @@ export function ProfileBuilderRoute() {
             </div>
             <div>
               <Button variant="outline" size="sm" leadingIcon={<Plus size={12} />} onClick={addMcpDraft}>
-                添加 server
+                添加服务
               </Button>
             </div>
             {mcpServers.length > 0 && (
@@ -427,11 +429,11 @@ export function ProfileBuilderRoute() {
               value={
                 keepAll
                   ? "完整默认技能包"
-                  : `保留 ${keptSkills.size} 个内置/可选技能`
+                  : `保留 ${keptSkills.size} 个技能`
               }
             />
             {hubSkills.length > 0 && (
-              <ReviewRow label="hub 技能" value={hubSkills.map((h) => h.name).join("、")} />
+              <ReviewRow label="技能中心" value={hubSkills.map((h) => h.name).join("、")} />
             )}
             <ReviewRow
               label="MCP"

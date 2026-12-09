@@ -27,8 +27,8 @@ const LEGACY_SECTION_PATHS: Record<string, AdvancedSection> = {
 };
 
 const SECTION_META: Record<AdvancedSection, { title: string; sub: string }> = {
-  general: { title: "常规", sub: "调整会话显示与输入偏好。" },
-  notifications: { title: "通知", sub: "控制任务完成与权限确认的系统通知、提示音。" },
+  general: { title: "常规", sub: "调整对话显示和输入偏好。" },
+  notifications: { title: "通知", sub: "设置回复完成、需要确认权限时的系统通知和提示音。" },
   config: { title: "配置", sub: "编辑 Hermes config.yaml 中的高级配置项。" },
   connection: { title: "连接", sub: "选择本机内核或连接远程 Hermes Agent 实例。" },
   kernel: { title: "内核", sub: "查看内核、版本和本地路径信息。" },
@@ -38,7 +38,7 @@ const SECTION_META: Record<AdvancedSection, { title: string; sub: string }> = {
 
 export function ThemeRoute() {
   return (
-    <SectionShell title="主题" sub="选择皮肤、信息密度和对话字号。">
+    <SectionShell title="主题" sub="调整整个界面的缩放、对话正文的字号和主题。">
       <ThemeSection showHeading={false} />
     </SectionShell>
   );

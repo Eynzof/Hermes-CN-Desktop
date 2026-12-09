@@ -1,5 +1,11 @@
 import { runtime } from "./runtime";
-import { EXPECTED_BACKEND_VERSION } from "./build-info";
+import { isLoopbackHttpOrigin } from "./browser-companion";
+import { DESKTOP_VERSION, EXPECTED_BACKEND_VERSION } from "./build-info";
+import {
+  expectedCoreSeriesLabel,
+  externalCoreSeriesForDesktop,
+  isDesktopCoreCompatible,
+} from "./version-compatibility";
 import type { ConnectionMode } from "@hermes/protocol";
 
 export interface BackendVersionInfo {
@@ -9,29 +15,34 @@ export interface BackendVersionInfo {
 
 export type BackendRecoveryReason =
   | "managed-runtime-offline"
+  | "managed-backend-unreachable"
   | "external-backend-unreachable"
-  | "external-backend-auth-required";
+  | "external-backend-auth-required"
+  | "external-backend-incompatible"
+  | "external-backend-version-unavailable";
 
 export type VersionCheckState =
   | { kind: "unchecked" }
-  | { kind: "deferred"; reason: BackendRecoveryReason }
+  | { kind: "deferred"; reason: BackendRecoveryReason; detail?: string }
   | { kind: "ok"; backendVersion: string }
-  | { kind: "mismatch"; backendVersion: string; expectedVersion: string }
+  | { kind: "mismatch"; backendVersion: string; expectedVersion: string; seriesMismatch: boolean }
   | { kind: "unavailable"; reason: string };
 
 export interface VersionCheckOptions {
   connectionMode?: ConnectionMode;
   expectedVersion?: string;
+  startup?: boolean;
 }
 
 let state: VersionCheckState = { kind: "unchecked" };
+let generation = 0;
+let pendingCheck: Promise<VersionCheckState> | null = null;
 
 /**
  * Kernel version recorded from the managed runtime install record (set by the
- * runtime/app-update hooks). When present it is the preferred expected version
- * for the unified self-update flow — after a backend update the kernel is
- * verified against the manifest version, and the baked constant is only the
- * build-time fallback.
+ * runtime hooks). In managed mode this is an integrity check: the running Core
+ * must match its install record exactly. Desktop↔Core product compatibility is
+ * evaluated separately through compatibility/desktop-core.json.
  */
 let runtimeKernelVersion: string | null = null;
 
@@ -49,6 +60,8 @@ export function getVersionCheckState(): VersionCheckState {
 }
 
 export function resetVersionCheck(): void {
+  generation += 1;
+  pendingCheck = null;
   state = { kind: "unchecked" };
   runtimeKernelVersion = null;
 }
@@ -59,6 +72,8 @@ export function resetVersionCheck(): void {
  * before a subsequently started backend can serve REST or WebSocket traffic.
  */
 export function deferBackendVersionCheckForOfflineRuntime(): void {
+  generation += 1;
+  pendingCheck = null;
   state = { kind: "deferred", reason: "managed-runtime-offline" };
 }
 
@@ -90,6 +105,15 @@ function isExternalConnection(mode: ConnectionMode | undefined): boolean {
   return mode === "local" || mode === "remote";
 }
 
+function isCompatibleExternalVersion(actual: string): boolean {
+  // Preserve versions already accepted by the original Core matrix, including
+  // community build suffixes; only the newly added external series is strict.
+  if (isDesktopCoreCompatible(DESKTOP_VERSION, actual)) return true;
+  const parts = /^(\d+)\.(\d+)\.(\d+)$/.exec(actual);
+  return parts !== null
+    && externalCoreSeriesForDesktop(DESKTOP_VERSION).includes(`${Number(parts[1])}.${Number(parts[2])}`);
+}
+
 function ipcErrorCode(error: unknown): string | undefined {
   if (!error || typeof error !== "object") return undefined;
   const code = (error as { code?: unknown }).code;
@@ -115,13 +139,13 @@ function isExternalBackendUnreachable(error: unknown): boolean {
  * `http://hermesui.localhost` on Windows), so a native browser fetch would be
  * rejected by the dashboard's intentionally narrow localhost CORS policy.
  */
-async function fetchBackendVersion(apiBaseUrl?: string): Promise<BackendVersionInfo> {
+async function fetchVersionEndpoint(path: string, apiBaseUrl?: string): Promise<BackendVersionInfo> {
   if (runtime.platform === "tauri") {
     const request = window.hermesDesktop?.request;
     if (!request) {
       throw new Error("desktop IPC bridge unavailable");
     }
-    const response = await request({ path: "/api/version", method: "GET" });
+    const response = await request({ path, method: "GET" });
     if (!response.ok) {
       throw new BackendVersionHttpError(response.status, response.body);
     }
@@ -129,8 +153,8 @@ async function fetchBackendVersion(apiBaseUrl?: string): Promise<BackendVersionI
   }
 
   const url = apiBaseUrl
-    ? `${apiBaseUrl.replace(/\/$/, "")}/api/version`
-    : runtime.getApiUrl("/api/version");
+    ? `${apiBaseUrl.replace(/\/$/, "")}${path}`
+    : runtime.getApiUrl(path);
   const response = await fetch(url);
   if (!response.ok) {
     throw new BackendVersionHttpError(response.status, await response.text());
@@ -138,11 +162,34 @@ async function fetchBackendVersion(apiBaseUrl?: string): Promise<BackendVersionI
   return parseBackendVersion(await response.json());
 }
 
-export async function verifyBackendVersion(
+async function fetchBackendVersion(apiBaseUrl: string | undefined, external: boolean): Promise<BackendVersionInfo> {
+  try {
+    return await fetchVersionEndpoint("/api/version", apiBaseUrl);
+  } catch (error) {
+    // Official CLI 0.21/0.22 exposes version on /api/status instead. Only a
+    // missing route on an attached server selects this documented contract;
+    // authentication errors and managed runtime integrity failures stay strict.
+    if (external && error instanceof BackendVersionHttpError && error.status === 404) {
+      return fetchVersionEndpoint("/api/status", apiBaseUrl);
+    }
+    throw error;
+  }
+}
+
+async function checkBackendVersion(
   apiBaseUrl?: string,
   options: VersionCheckOptions = {},
 ): Promise<VersionCheckState> {
-  const expected = options.expectedVersion ?? expectedBackendVersion();
+  let state: VersionCheckState;
+  const external = isExternalConnection(options.connectionMode ?? runtime.getConnectionMode());
+  // A managed install record must not constrain a separately managed server.
+  const exactExpected = options.expectedVersion
+    ?? (external ? null : runtimeKernelVersion);
+  const expected = exactExpected
+    ?? (external
+      ? externalCoreSeriesForDesktop(DESKTOP_VERSION).map((series) => `${series}.x`).join(" / ")
+      : expectedCoreSeriesLabel(DESKTOP_VERSION))
+    ?? EXPECTED_BACKEND_VERSION;
   if (runtime.platform === "web") {
     // Web/browser-companion mode: no managed runtime; skip the gate.
     state = { kind: "ok", backendVersion: "web" };
@@ -155,19 +202,33 @@ export async function verifyBackendVersion(
   }
 
   try {
-    const info = await fetchBackendVersion(apiBaseUrl);
-    if (info.version !== expected) {
+    const info = await fetchBackendVersion(apiBaseUrl, external);
+    const versionMismatch = exactExpected !== null
+      ? info.version !== exactExpected
+      : false;
+    const seriesMismatch = external
+      ? !isCompatibleExternalVersion(info.version)
+      : !isDesktopCoreCompatible(DESKTOP_VERSION, info.version);
+    if (versionMismatch || seriesMismatch) {
+      if (external) {
+        return {
+          kind: "deferred",
+          reason: "external-backend-incompatible",
+          detail: `内核版本为 ${info.version}，当前界面需要 ${expected}。`,
+        };
+      }
       state = {
         kind: "mismatch",
         backendVersion: info.version,
         expectedVersion: expected,
+        seriesMismatch,
       };
       return state;
     }
     state = { kind: "ok", backendVersion: info.version };
     return state;
   } catch (error) {
-    if (isExternalConnection(options.connectionMode)) {
+    if (external) {
       if (error instanceof BackendVersionHttpError && (error.status === 401 || error.status === 403)) {
         state = { kind: "deferred", reason: "external-backend-auth-required" };
         return state;
@@ -176,6 +237,18 @@ export async function verifyBackendVersion(
         state = { kind: "deferred", reason: "external-backend-unreachable" };
         return state;
       }
+      return {
+        kind: "deferred",
+        reason: "external-backend-version-unavailable",
+        detail: error instanceof Error ? error.message : String(error),
+      };
+    }
+    if (options.startup && apiBaseUrl && isLoopbackHttpOrigin(apiBaseUrl)) {
+      const code = ipcErrorCode(error);
+      const details = (error as { details?: { timeout?: boolean } } | null)?.details;
+      if (code === "dashboard_unreachable" || (code === "proxy_error" && details?.timeout === true)) {
+        return { kind: "deferred", reason: "managed-backend-unreachable" };
+      }
     }
     state = {
       kind: "unavailable",
@@ -183,6 +256,30 @@ export async function verifyBackendVersion(
     };
     return state;
   }
+}
+
+export async function verifyBackendVersion(
+  apiBaseUrl?: string,
+  options: VersionCheckOptions = {},
+): Promise<VersionCheckState> {
+  const startedGeneration = generation;
+  const result = await checkBackendVersion(apiBaseUrl, options);
+  // A stopped/replaced backend invalidates in-flight probes from its predecessor.
+  if (generation === startedGeneration) state = result;
+  return state;
+}
+
+export async function ensureBackendCompatible(): Promise<void> {
+  while (state.kind === "unchecked" || state.kind === "unavailable") {
+    if (!pendingCheck) {
+      const check = verifyBackendVersion(undefined, { connectionMode: runtime.getConnectionMode() });
+      pendingCheck = check;
+      void check.finally(() => { if (pendingCheck === check) pendingCheck = null; });
+    }
+    await pendingCheck;
+    if (state.kind !== "unchecked") break;
+  }
+  assertCompatible();
 }
 
 async function fatalErrorAndExit(title: string, message: string): Promise<never> {
@@ -211,29 +308,22 @@ export function assertCompatible(): void {
   }
 
   if (state.kind === "mismatch") {
+    const expectation = state.seriesMismatch
+      ? `当前桌面端兼容的内核版本：${expectedCoreSeriesLabel(DESKTOP_VERSION) ?? "未声明"}`
+      : `内核安装记录中的版本：${state.expectedVersion}`;
     const message =
-      `前端与后端版本不兼容。\n` +
-      `前端期望后端版本：${state.expectedVersion}\n` +
-      `后端实际版本：${state.backendVersion}\n\n` +
-      `请升级 Hermes Agent CN Desktop 到与后端匹配的版本，或重新安装内置内核。`;
+      `界面与内核版本不匹配。\n${expectation}\n` +
+      `内核实际版本：${state.backendVersion}\n\n` +
+      `请把桌面端升级到与内核匹配的版本，或重新安装内置内核。`;
     void fatalErrorAndExit("版本不匹配", message);
     throw new Error(`backend version mismatch: expected ${state.expectedVersion}, got ${state.backendVersion}`);
   }
 
   if (state.kind === "unavailable") {
-    // The backend does not expose the API (very old backend) or is unreachable.
-    // For strict enforcement, treat this as a fatal error in Tauri builds.
-    const message =
-      `无法验证后端版本：${state.reason}\n\n` +
-      `请确认后端已启动，且与当前桌面端版本兼容。`;
-    void fatalErrorAndExit("版本验证失败", message);
+    // A stopped or restarting Core is recoverable; background requests must
+    // never terminate the desktop shell while its lifecycle UI is operating.
     throw new Error(`backend version unavailable: ${state.reason}`);
   }
 
-  // unchecked: trigger the async verification. The current call must still
-  // fail fast so callers don't proceed against an unchecked backend.
-  void verifyBackendVersion(undefined, { connectionMode: runtime.getConnectionMode() }).then((s) => {
-    if (s.kind !== "ok" && s.kind !== "deferred") assertCompatible();
-  });
   throw new Error("backend version check has not completed");
 }

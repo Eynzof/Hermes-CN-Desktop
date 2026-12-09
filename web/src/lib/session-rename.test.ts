@@ -23,7 +23,7 @@ describe("renameSession", () => {
     const resumeSession = vi.fn();
     await expect(
       renameSession("sess_1", "   ", { setSessionTitle, resumeSession }),
-    ).rejects.toThrow(/请输入会话名称/);
+    ).rejects.toThrow(/请输入对话名称/);
     expect(setSessionTitle).not.toHaveBeenCalled();
     expect(resumeSession).not.toHaveBeenCalled();
   });

@@ -16,8 +16,7 @@ export function currentTextModelChoices(
   }
   // Filter only the MiniMax text family. Speech, image and other providers' IDs
   // are not text catalog migrations. Gateway routes must already be advertised.
-  const current = models.filter((id) => !/(?:^|\/)minimax-m\d/i.test(id)
-    || /(?:^|\/)minimax-(?:m4|m3(?:\.1-flash(?:-free)?)?)(?::free)?$/i.test(id));
+  const current = models.filter((id) => !/(?:^|\/)minimax-m[12](?:[.:/-]|$)/i.test(id));
   const textFamily = /(?:^|\/)minimax-m\d/i;
   const ordered = current.filter((id) => textFamily.test(id))
     .sort((a, b) => Number(!/m3\.1-flash/i.test(a)) - Number(!/m3\.1-flash/i.test(b)));

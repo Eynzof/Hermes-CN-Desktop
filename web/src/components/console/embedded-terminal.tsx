@@ -86,7 +86,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
 
       if (!window.hermesDesktop?.terminalStart) {
         setStatus("unsupported");
-        onError?.("Hermes 终端需要在桌面端中打开。");
+        onError?.("终端只能在桌面端使用。");
         return;
       }
 
@@ -94,7 +94,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
       const term = new Terminal({
         cursorBlink: true,
         cursorStyle: "bar",
-        fontFamily: "JetBrains Mono, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+        fontFamily: getComputedStyle(containerRef.current).getPropertyValue("--h-font-mono").trim(),
         fontSize: 13.5,
         lineHeight: 1.22,
         letterSpacing: 0.1,
@@ -138,12 +138,12 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
       if (showBanner) {
         term.writeln("\x1b[38;5;214mHermes\x1b[0m \x1b[38;5;81mConsole\x1b[0m");
         term.writeln(
-          "这里是真实终端。你可以直接输入 Hermes 命令，也可以点常用操作自动填入。推荐先运行 hermes。",
+          "这是一个真实的终端，可以直接输入 Hermes 命令，也可以点右侧的常用操作自动填入。建议先运行 hermes。",
         );
         if (purpose === "gatewaySetup") {
-          term.writeln("正在为你打开消息平台接入向导\r\n");
+          term.writeln("正在打开消息平台接入向导\r\n");
         } else if (purpose === "gatewayStatus") {
-          term.writeln("正在为你查看消息平台接入状态\r\n");
+          term.writeln("正在查看消息网关状态\r\n");
         } else {
           term.writeln("");
         }

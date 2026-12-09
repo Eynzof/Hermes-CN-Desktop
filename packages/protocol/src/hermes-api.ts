@@ -46,6 +46,7 @@ export const StatusResponse = z.object({
   gateway_state: NullableStringAsEmpty,
   gateway_platforms: z.record(z.string(), PlatformStatus).optional(),
   gateway_exit_reason: z.string().nullable(),
+  gateway_channel_notice: z.string().nullish(),
   gateway_updated_at: z.string().nullable(),
   active_sessions: z.number(),
   // v0.18.0 上游新增（scale-to-zero / drain 协调 / dashboard 鉴权）。
@@ -178,6 +179,9 @@ export const SessionSummary = z.object({
   cwd: z.string().nullable().optional(),
   started_at: z.number(),
   ended_at: z.number().nullable(),
+  last_activity_at: z.number().nullable().optional(),
+  // Effective activity across compressed conversation segments, computed by Core.
+  last_active: z.number().nullable().optional(),
   end_reason: z.string().nullable().optional(),
   message_count: z.number(),
   tool_call_count: z.number().optional(),
@@ -192,7 +196,7 @@ export const SessionSummary = z.object({
   // Desktop-only UI state injected by the Rust proxy when a request carries
   // ?include_archived=true. Absent on the default (active) list — the proxy
   // strips archived sessions there. See src/session_archive.rs.
-  archived: z.boolean().optional(),
+  archived: z.union([z.boolean(), z.literal(0), z.literal(1)]).transform(Boolean).optional(),
 });
 export type SessionSummary = z.infer<typeof SessionSummary>;
 
@@ -231,6 +235,11 @@ export type SessionDetail = z.infer<typeof SessionDetail>;
 
 export const SessionsResponse = z.object({
   sessions: z.array(SessionSummary),
+  // The desktop archive filter may hide rows from Core's paging window.
+  raw_count: z.number().int().nonnegative().optional(),
+  raw_total: z.number().int().nonnegative().optional(),
+  next_offset: z.number().int().nonnegative().nullable().optional(),
+  has_more: z.boolean().optional(),
   total: z.number(),
   limit: z.number(),
   offset: z.number(),
@@ -307,6 +316,10 @@ export const HermesMessageMetadata = z
     costUsd: z.number().nullable().optional(),
     costStatus: z.string().optional(),
     persistedId: z.union([z.string(), z.number()]).optional(),
+    /** Core 的稳定消息 id（P0-2 起事件与落库行都带）；有就按它对齐。 */
+    messageId: z.string().optional(),
+    /** Core 的回合 id（turn_id）。 */
+    gatewayTurnId: z.string().optional(),
   })
   .passthrough();
 export type HermesMessageMetadata = z.infer<typeof HermesMessageMetadata>;
@@ -381,6 +394,16 @@ const HermesMoaReferenceMessagePart = z.object({
   count: z.number().optional(),
 });
 
+// 中途转向（steering）：回复进行中用户点「立即发送」送达 agent 的消息。
+// 它属于当前这轮回复（不开新一轮），所以作为 assistant 消息里的一个 part，
+// 落在发送那一刻已经输出的内容之后。仅客户端产生（session.redirect /
+// session.steer 被接受时），以及从落库工具结果里的
+// "User injection prompt:" 标记还原。
+const HermesSteerMessagePart = z.object({
+  type: z.literal("steer"),
+  text: z.string(),
+});
+
 export const HermesMessagePart = z.discriminatedUnion("type", [
   HermesTextMessagePart,
   HermesReasoningMessagePart,
@@ -389,6 +412,7 @@ export const HermesMessagePart = z.discriminatedUnion("type", [
   HermesToolMessagePart,
   HermesNoticeMessagePart,
   HermesMoaReferenceMessagePart,
+  HermesSteerMessagePart,
 ]);
 export type HermesMessagePart = z.infer<typeof HermesMessagePart>;
 
@@ -621,7 +645,7 @@ export type ModelInfo = z.infer<typeof ModelInfo>;
 export const MoaModelSlot = z.object({
   provider: z.string(),
   model: z.string(),
-});
+}).passthrough();
 export type MoaModelSlot = z.infer<typeof MoaModelSlot>;
 
 // passthrough 保留后端归一化返回里 UI 不编辑的字段（reference_max_tokens、
@@ -967,6 +991,10 @@ export const CronJob = z.object({
   prompt: z.string().nullable().optional(),
   script: z.string().nullable().optional(),
   deliver: z.string().nullable().optional(),
+  context_from: z.array(z.string()).nullable().optional(),
+  monitor_url: z.string().nullable().optional(),
+  monitor_script: z.string().nullable().optional(),
+  no_agent: z.boolean().optional(),
   enabled: z.boolean().default(true),
   state: z.string().nullable().optional(),
   last_run: z.number().nullable().optional(),
@@ -1317,6 +1345,7 @@ export const SessionTitleResult = z.object({
 export type SessionTitleResult = z.infer<typeof SessionTitleResult>;
 
 export const PromptSubmitParams = z.object({
+  queued: z.boolean().optional(),
   session_id: z.string(),
   text: z.string(),
   images: z.array(z.string()).optional(),
@@ -1416,6 +1445,7 @@ export const GatewayModelProvider = z.object({
   is_user_defined: z.boolean().optional(),
   source: z.string().optional(),
   warning: z.string().optional(),
+  route_conflict: z.boolean().optional(),
   capabilities: z.record(z.string(), GatewayModelCapabilities).optional(),
 }).passthrough();
 export type GatewayModelProvider = z.infer<typeof GatewayModelProvider>;
@@ -1448,7 +1478,7 @@ export const ProviderModelsListResult = z.object({
   model_count: z.number().default(0),
   status_code: z.number().nullable().default(null),
   error: z.string().nullable().default(null),
-  error_kind: z.enum(["auth", "timeout", "http", "network", "unknown"]).nullable().default(null),
+  error_kind: z.enum(["auth", "timeout", "http", "network", "protocol", "unknown"]).nullable().default(null),
 }).passthrough();
 export type ProviderModelsListResult = z.infer<typeof ProviderModelsListResult>;
 
@@ -1456,6 +1486,11 @@ export const ConfigSetResult = z.object({
   key: z.string().optional(),
   value: z.string().optional(),
   warning: z.string().optional(),
+  confirm_required: z.boolean().optional(),
+  confirm_message: z.string().optional(),
+  /** Session was busy: Core stashed the pick and applies it at the next turn start. */
+  deferred: z.boolean().optional(),
+  scope: z.string().optional(),
 }).passthrough();
 export type ConfigSetResult = z.infer<typeof ConfigSetResult>;
 
@@ -1528,9 +1563,9 @@ export type InputDetectDropResult = z.infer<typeof InputDetectDropResult>;
 export const ApprovalRespondParams = z.object({
   session_id: z.string(),
   request_id: z.string(),
-  choice: z.enum(["approve", "deny"]),
+  choice: z.enum(["once", "deny", "approve"]).transform(choice => choice === "approve" ? "once" : choice),
 });
-export type ApprovalRespondParams = z.infer<typeof ApprovalRespondParams>;
+export type ApprovalRespondParams = z.input<typeof ApprovalRespondParams>;
 
 export const GatewayMessageUsage = z
   .object({
@@ -1750,3 +1785,22 @@ export function parseGatewayEvent(value: unknown): GatewayEvent {
   if (known.success) return known.data;
   return RawGatewayEvent.parse(value);
 }
+
+// session.redirect：回复进行中把一条消息即时送达 agent（Desktop「立即发送」）。
+// redirected = 正在等模型时取消本次请求、带上这条消息重试（已完成的工具结果
+// 保留）；工具执行中 Core 自动降级为 steer，在这批工具结束后注入，同样回
+// redirected。queued = 回合刚启动、agent 还没建好，Core 把它排成下一轮。
+// rejected = 回合已经结束或运行时不支持，客户端回落到自己的排队。
+export const SessionRedirectResult = z.object({
+  status: z.enum(["redirected", "queued", "rejected"]),
+  text: z.string().optional(),
+});
+
+export const SubagentSteerResult = z.object({
+  status: z.enum(["queued", "rejected"]),
+  subagent_id: z.string(),
+});
+export const SubagentInterruptResult = z.object({
+  found: z.boolean(),
+  subagent_id: z.string(),
+});

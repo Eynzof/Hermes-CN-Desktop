@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { SessionSummary } from "@hermes/protocol";
-import { deriveSidebarSessionLists } from "./sidebar-session-lists";
+import { SessionSummary } from "@hermes/protocol";
+import { deriveSidebarSessionLists, lastActivitySec } from "./sidebar-session-lists";
 
 function session(id: string, startedAt: number, endedAt: number | null = startedAt + 10): SessionSummary {
   return {
@@ -17,6 +17,26 @@ function session(id: string, startedAt: number, endedAt: number | null = started
 }
 
 describe("deriveSidebarSessionLists", () => {
+  it("uses the effective activity of a compressed conversation returned by Core", () => {
+    const compressed = SessionSummary.parse({
+      ...session("compressed", 1, 10), last_activity_at: 8, last_active: 60,
+    });
+    const recent = session("new", 20, 30);
+    expect(deriveSidebarSessionLists([recent, compressed], [], () => false).recent.map(item => item.id))
+      .toEqual(["compressed", "new"]);
+  });
+  it("keeps the backend activity time through parsing and moves resumed chats first", () => {
+    const resumed = SessionSummary.parse({ ...session("resumed", 1, null), last_activity_at: 50 });
+    const recent = session("new", 20, 30);
+    expect(lastActivitySec(resumed)).toBe(50);
+    expect(deriveSidebarSessionLists([recent, resumed], [], () => false).recent.map(item => item.id))
+      .toEqual(["resumed", "new"]);
+  });
+  it("keeps legacy times when the activity fields are absent or null", () => {
+    expect(lastActivitySec(session("finished", 5, 9))).toBe(9);
+    expect(lastActivitySec({ ...session("open", 5, null), last_active: null })).toBe(5);
+  });
+
   it("keeps pinned sessions before recent and excludes them from recent", () => {
     const lists = deriveSidebarSessionLists(
       [session("s1", 10), session("s2", 20), session("s3", 30)],
@@ -67,5 +87,13 @@ describe("deriveSidebarSessionLists", () => {
 
     expect(lists.active.map((item) => item.id)).toEqual(["running"]);
     expect(lists.recent.map((item) => item.id)).toEqual(["done"]);
+  });
+
+  it("orders recent sessions by last activity, not creation time (#609)", () => {
+    const older = { ...session("old-but-active", 100, null), last_active: 900 };
+    const newer = { ...session("new-idle", 500, null), last_active: 510 };
+    const lists = deriveSidebarSessionLists([newer, older], [], () => false);
+
+    expect(lists.recent.map((item) => item.id)).toEqual(["old-but-active", "new-idle"]);
   });
 });

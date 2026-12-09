@@ -115,7 +115,7 @@ function OpenVikingStatus({ status }: { status: MemoryProviderRuntimeStatusRespo
         <section className={s.monitorCard}>
           <h4><Cpu size={16} /> 模型使用</h4>
           <div className={s.tableWrap}>
-            <table><thead><tr><th>类型</th><th>模型</th><th>Provider</th><th>调用</th><th>Token</th></tr></thead>
+            <table><thead><tr><th>类型</th><th>模型</th><th>服务商</th><th>调用</th><th>Token</th></tr></thead>
               <tbody>{details.model_usage.map((item, index) => (
                 <tr key={`${item.kind}-${item.model}-${index}`}><td>{item.kind}</td><td>{item.model}</td><td>{item.provider}</td><td>{item.calls}</td><td>{item.total_tokens.toLocaleString()}</td></tr>
               ))}</tbody></table>
@@ -164,8 +164,8 @@ function HindsightStatus({ status }: { status: MemoryProviderRuntimeStatusRespon
           <h4><Database size={16} /> 当前 Bank</h4>
           <div className={s.bankSummary}>
             <strong>{details.bank_id || "—"}</strong>
-            <span>{String(asRecord(details.bank).name ?? "未返回 bank 详情")}</span>
-            <small>共 {details.banks_count} 个 bank</small>
+            <span>{String(asRecord(details.bank).name ?? "未返回 Bank 详情")}</span>
+            <small>共 {details.banks_count} 个 Bank</small>
           </div>
         </section>
       </div>
@@ -178,7 +178,7 @@ function HindsightStatus({ status }: { status: MemoryProviderRuntimeStatusRespon
               <div key={`${model.label}-${index}`}>
                 <span>{humanizeKey(model.label)}</span>
                 <strong>{model.model || "默认模型"}</strong>
-                <small>{model.provider || "未声明 provider"}</small>
+                <small>{model.provider || "未指定服务商"}</small>
               </div>
             ))}
           </div>
@@ -186,7 +186,7 @@ function HindsightStatus({ status }: { status: MemoryProviderRuntimeStatusRespon
       )}
 
       {!details.runtime_config && status.reachable && (
-        <div className={s.compatNotice}>当前 Hindsight 版本未提供 runtime-config；基础健康与 bank 统计仍然可用。</div>
+        <div className={s.compatNotice}>当前版本的 Hindsight 不提供运行配置，基本状态和 Bank 统计仍可查看。</div>
       )}
     </div>
   );
@@ -221,8 +221,8 @@ export function MemoryProviderStatus({ provider, status, loading, refreshing, on
         </div>
       )}
 
-      {status?.configured && !status.reachable && <div className={s.offlineNotice}>{status.error || "服务当前不可达。"}</div>}
-      {status?.reachable && !status.healthy && <div className={s.inlineError}>{status.error || "后端返回了异常运行状态。"}</div>}
+      {status?.configured && !status.reachable && <div className={s.offlineNotice}>{status.error || "暂时连不上这个服务。"}</div>}
+      {status?.reachable && !status.healthy && <div className={s.inlineError}>{status.error || "服务报告了异常状态。"}</div>}
       {status?.reachable && status.error && status.healthy && <div className={s.compatNotice}>{status.error}</div>}
 
       {status && <OpenVikingStatus status={status} />}

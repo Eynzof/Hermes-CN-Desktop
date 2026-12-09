@@ -17,6 +17,16 @@
   --h-button-font-size-lg: 13px;
   --h-button-radius: var(--h-radius-sm);
   --h-button-gap: 8px;
+  /* Shortest width of a text button inside a ButtonGroup, so rows of
+     actions (登录 / 复制命令 / 断开 / 文档) line up column by column. */
+  --h-button-min-width: 80px;
+
+  /* Status badges have fixed heights on the same 4px grid as buttons:
+     sm/md are visibly smaller labels, lg matches a md button so a badge
+     can sit in an action row at the same height as its neighbours. */
+  --h-badge-height-sm: 20px;
+  --h-badge-height-md: 24px;
+  --h-badge-height-lg: var(--h-button-height-md);
 
   /* Button-shaped controls with distinct semantics. */
   --h-segment-height: 24px;
@@ -25,6 +35,9 @@
   --h-switch-height: 20px;
   --h-switch-thumb-size: 12px;
   --h-status-dot-size: 8px;
+
+  /* Selected tabs / segments look bolder without changing their width. */
+  --h-active-text-stroke: 0.35px currentColor;
 }
 
 :root,

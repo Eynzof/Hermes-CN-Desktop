@@ -14,7 +14,7 @@ describe("persona overwrite confirmation", () => {
 
   it("uses explicit overwrite copy in the modal", () => {
     expect(PERSONA_OVERWRITE_DIALOG_TITLE).toBe("覆盖当前人格？");
-    expect(PERSONA_OVERWRITE_DIALOG_DESCRIPTION).toContain("当前人格不为空");
-    expect(PERSONA_OVERWRITE_DIALOG_DESCRIPTION).toContain("完整替换");
+    expect(PERSONA_OVERWRITE_DIALOG_DESCRIPTION).toContain("当前已经设置了人格");
+    expect(PERSONA_OVERWRITE_DIALOG_DESCRIPTION).toContain("替换掉现有的 SOUL.md");
   });
 });

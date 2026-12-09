@@ -108,6 +108,9 @@ function desktopAttachmentLabel(ref: string): string | null {
   const path = contextRefPath(ref);
   if (
     !path.startsWith(DESKTOP_ATTACHMENT_DIR) &&
+    !path.startsWith(".hermes/attachments/") &&
+    // Core returns a relative ref when the workspace contains the managed profile.
+    !/(?:^|\/)(?:hermes-home|profiles\/[^/]+)\/attachments\/[^/]+$/.test(path) &&
     !path.includes(`/${DESKTOP_ATTACHMENT_DIR}`) &&
     !isAbsoluteProfileAttachment(path)
   ) {
@@ -199,7 +202,7 @@ function buildWorkspaceContext(workspacePath?: string): string {
   return [
     WORKSPACE_BLOCK_START,
     `workspace=${path}`,
-    "instruction=Treat this as the active workspace/root for file paths and shell commands.",
+    "instruction=The user selected this folder as the workspace. Use it as the root for relative file paths and new shell commands, unless the user or your own later cd moves elsewhere.",
     WORKSPACE_BLOCK_END,
   ].join("\n");
 }
@@ -277,6 +280,14 @@ export async function prepareComposerPrompt(
   },
   options: {
     transportText?: string;
+    // On a manual resend validate this attempt's staged paths before reading the original files again.
+    previousPaths?: ReadonlyMap<string, string>;
+    beforeAttachment?(): void;
+    stagedFiles?: ReadonlyMap<string, FileAttachResult>;
+    onFileStaged?(id: string, result: FileAttachResult): void;
+    detachImage?(sessionId: string, path: string): Promise<unknown>;
+    // False once this session already received the block for this workspace.
+    announceWorkspace?: boolean;
   } = {},
 ): Promise<{
   promptText: string;
@@ -300,8 +311,10 @@ export async function prepareComposerPrompt(
 
   for (const attachment of payload.attachments) {
     try {
+      options.beforeAttachment?.();
       let path = attachment.uploadedPath || attachment.path || "";
       let uploadedName = attachment.uploadedName;
+      const previousPath = options.previousPaths?.get(attachment.id);
 
       const looksLikeImage =
         attachment.kind === "image" ||
@@ -315,14 +328,25 @@ export async function prepareComposerPrompt(
       // fork-only REST /api/upload endpoint, which Core drops/restores across
       // upstream syncs — matching the official desktop's image-attach path.
       if (looksLikeImage) {
-        let attached: ImageAttachResult;
+        let attached: ImageAttachResult | undefined;
+        if (previousPath && options.detachImage) {
+          await options.detachImage(sessionId, previousPath);
+          try {
+            options.beforeAttachment?.();
+            attached = await helpers.attachImage(sessionId, previousPath);
+            if (attached.attached === false) throw new Error(attached.text || "图片附件未能添加");
+          } catch (error) {
+            if (!/image not found/i.test(messageFromError(error))) throw error;
+            attached = undefined;
+          }
+        }
         // Send bytes when there's no gateway-readable path (an in-browser File,
         // e.g. a pasted screenshot) OR when remote (the gateway can't read this
         // machine's paths). Otherwise pass the path. This mirrors the official
         // desktop's `remote ? attach_bytes : attach{path}`, extended to also
         // cover our pathless pasted Files.
         const useBytes = !path || !!helpers.remote;
-        if (useBytes) {
+        if (!attached && useBytes) {
           if (!helpers.attachImageBytes) {
             throw new Error("当前环境不支持上传这个图片附件");
           }
@@ -349,6 +373,7 @@ export async function prepareComposerPrompt(
             throw new Error("无法读取图片数据");
           }
           helpers.onAttachmentUpdate?.(attachment.id, { status: "processing", progress: 100 });
+          options.beforeAttachment?.();
           attached = await helpers.attachImageBytes(sessionId, contentBase64, filename);
           if (attached.attached === false) {
             throw new Error(attached.text || "图片附件未能添加");
@@ -362,7 +387,7 @@ export async function prepareComposerPrompt(
             path: attached.path,
             mimeType: attachment.mimeType,
           });
-        } else {
+        } else if (!attached) {
           if (!path) {
             throw new Error("附件缺少可读取路径");
           }
@@ -373,6 +398,7 @@ export async function prepareComposerPrompt(
           }
         }
 
+        if (attached.path) helpers.onAttachmentUpdate?.(attachment.id, { uploadedPath: attached.path });
         if (attached.text?.trim()) {
           // Core deliberately renames byte uploads to a collision-safe storage
           // filename. Keep the user-facing source name in the persisted UI
@@ -415,18 +441,29 @@ export async function prepareComposerPrompt(
           error: undefined,
         });
         const name = attachment.name || uploadedName || fileNameFromPath(path);
-        const dataUrl = attachment.file
-          ? await readFileAsDataUrl(attachment.file)
-          : helpers.remote && path && helpers.readFileDataUrl
-            ? await helpers.readFileDataUrl(path)
-            : undefined;
-        if (!path && !dataUrl) {
-          throw new Error("无法读取文件数据");
+        let attached: FileAttachResult | undefined;
+        const saved = options.stagedFiles?.get(attachment.id);
+        if (saved?.path) {
+          // file.attach may copy even a valid staged path. Verify the original file without copying it.
+          const existing = await helpers.detectDroppedPath(sessionId, saved.path);
+          if (existing.matched && !existing.is_image) attached = saved;
         }
-        const attached = await helpers.attachFile(sessionId, path || undefined, dataUrl || undefined, name);
+        if (!attached) {
+          const dataUrl = attachment.file
+            ? await readFileAsDataUrl(attachment.file)
+            : helpers.remote && path && helpers.readFileDataUrl
+              ? await helpers.readFileDataUrl(path)
+              : undefined;
+          if (!path && !dataUrl) {
+            throw new Error("无法读取文件数据");
+          }
+          options.beforeAttachment?.();
+          attached = await helpers.attachFile(sessionId, path || undefined, dataUrl || undefined, name);
+        }
         if (attached.attached === false) {
           throw new Error(attached.ref_text || "文件附件未能添加");
         }
+        options.onFileStaged?.(attachment.id, attached);
         const refText = attached.ref_text || (attached.ref_path ? `@file:${attached.ref_path}` : "");
         if (refText) {
           parts.push(refText);
@@ -501,7 +538,7 @@ export async function prepareComposerPrompt(
   const text = (options.transportText ?? payload.text).trim();
   if (text) parts.push(text);
 
-  const workspace = buildWorkspaceContext(payload.workspacePath);
+  const workspace = options.announceWorkspace === false ? "" : buildWorkspaceContext(payload.workspacePath);
   if (workspace) parts.unshift(workspace);
 
   const promptText = parts.join("\n\n").trim();

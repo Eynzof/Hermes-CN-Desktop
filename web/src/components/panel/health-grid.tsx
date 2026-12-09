@@ -88,7 +88,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function toneLabel(tone: Tone): string {
   if (tone === "ok") return "正常";
-  if (tone === "warn") return "注意";
+  if (tone === "warn") return "需留意";
   return "异常";
 }
 
@@ -105,9 +105,9 @@ function groupTitle(group: HealthGroup): string {
 }
 
 function groupSub(group: HealthGroup): string {
-  if (group === "runtime") return "内核、网关与本地数据目录。";
-  if (group === "model") return "默认模型、模型密钥与服务商字段校验。";
-  return "技能、MCP 以及会话扩展能力。";
+  if (group === "runtime") return "内核、网关和本地数据目录。";
+  if (group === "model") return "默认模型、密钥和服务商配置。";
+  return "技能和 MCP 等扩展能力。";
 }
 
 function groupIcon(group: HealthGroup): ReactNode {
@@ -141,7 +141,7 @@ function currentInlineCredential(
     || !configuredProviderId
     || configuredProviderId === currentProviderId;
   if (modelKeyBelongsToCurrentProvider && nonEmptyString(model.api_key)) {
-    return { source: "model", label: "当前模型内联凭证已保存" };
+    return { source: "model", label: "当前模型的密钥已保存" };
   }
 
   if (!currentProviderId) return null;
@@ -149,7 +149,7 @@ function currentInlineCredential(
   if (!nonEmptyString(provider.api_key)) return null;
   return {
     source: "provider",
-    label: `${nonEmptyString(provider.name) || currentProviderId} 内联凭证已保存`,
+    label: `${nonEmptyString(provider.name) || currentProviderId} 的密钥已保存`,
   };
 }
 
@@ -169,7 +169,7 @@ function formatTokenNames(keys: string[]): string {
 
 function healthDigestText(counts: { ok: number; warn: number; err: number }, total: number): string {
   const parts = [`${counts.ok}/${total} 项正常`];
-  if (counts.warn > 0) parts.push(`${counts.warn} 项注意`);
+  if (counts.warn > 0) parts.push(`${counts.warn} 项需留意`);
   if (counts.err > 0) parts.push(`${counts.err} 项异常`);
   return parts.join(" · ");
 }
@@ -355,8 +355,8 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
               : "内核就绪"
             : "正在连接",
         detail: dashboardReachable
-          ? "聊天通过本机内核传输；gateway_state=stopped 不代表不可用。"
-          : "如果长时间停留在连接中，请确认本机内核已启动，或在状态栏重启网关。",
+          ? "对话直接经由内核传输，消息网关停止不影响使用。"
+          : "如果一直显示“正在连接”，请确认内核已启动，或在底部状态栏重启网关。",
         mono: true,
         title: `dashboardReachable=${dashboardReachable}; gateway_state=${gatewayState}. /api/ws 在 dashboard 进程内 dispatch，gateway_state=stopped 是预期值。`,
       },
@@ -366,10 +366,10 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
         label: "Hermes Home",
         tone: status?.hermes_home ? "ok" : "warn",
         value: status?.hermes_home || "—",
-        sub: status?.hermes_home ? "数据目录已识别" : "正在读取数据目录",
+        sub: status?.hermes_home ? "已找到数据目录" : "正在读取数据目录…",
         detail: status?.config_path || status?.env_path
           ? `配置：${status?.config_path ?? "—"}；环境变量：${status?.env_path ?? "—"}`
-          : "这是桌面端当前 profile 的配置、会话和环境变量根目录。",
+          : "当前档案的配置、对话和环境变量都保存在这里。",
         mono: true,
       },
       {
@@ -378,10 +378,10 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
         label: "默认模型",
         tone: modelName !== "—" ? "ok" : "warn",
         value: modelName,
-        sub: modelName !== "—" ? ctxLabel : "尚未选择可用模型",
+        sub: modelName !== "—" ? ctxLabel : "还没有选择模型",
         detail: modelName !== "—"
           ? `Provider：${lastUsedModel?.providerName ?? lastUsedModel?.provider ?? modelInfo?.provider ?? "—"}`
-          : "没有默认模型时，新任务可能无法直接发送。",
+          : "没有默认模型时，新对话可能发不出去。",
         mono: true,
         actionTo: modelName === "—" ? "/models" : undefined,
         actionLabel: "配置模型",
@@ -389,7 +389,7 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
       {
         id: "token",
         group: "model",
-        label: "模型凭证",
+        label: "模型密钥",
         tone: envQuery.isError ? "err" : env ? (anyModelCredential ? "ok" : "warn") : "warn",
         value: envQuery.isError ? "读取失败" : env ? (anyModelCredential ? "已配置" : "未配置") : "检测中",
         sub: currentOAuthLoggedIn
@@ -398,43 +398,43 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
             ? inlineCredential.label
             : anyTokenSet
               ? formatTokenNames(setTokens)
-              : "模型调用需要 API Key 或 OAuth 凭证",
+              : "调用模型需要 API Key 或 OAuth 登录",
         detail: currentOAuthLoggedIn
-          ? "当前主模型使用 OAuth 登录凭证，无需额外 API Token。"
+          ? "当前主模型通过 OAuth 登录，不需要另外填 API Key。"
           : inlineCredential
-            ? "凭证保存在当前 Profile 的模型或 Provider 配置中；健康检查只读取是否存在，不会展示密钥内容。"
+            ? "密钥保存在当前档案的模型或服务商配置里。这里只检查是否存在，不会显示密钥内容。"
             : anyTokenSet
-              ? "仅展示已设置的变量名称，不会暴露密钥内容。"
-              : "可在模型设置里补齐 API Key，或完成支持 OAuth 的模型登录。",
+              ? "只显示已设置的变量名，不会显示密钥内容。"
+              : "可以到“模型”页填写 API Key，或登录支持 OAuth 的服务商。",
         actionTo: anyModelCredential ? undefined : "/models",
-        actionLabel: "配置凭证",
+        actionLabel: "去配置",
       },
       {
         id: "provider",
         group: "model",
-        label: "Provider 配置",
+        label: "服务商配置",
         tone: providersOk ? "ok" : "warn",
         value: currentOAuthLoggedIn
           ? "OAuth 有效"
           : providerTotal === 0
           ? "未配置"
           : invalidProviders.length > 0
-            ? `${invalidProviders.length} / ${providerTotal} 异常`
+            ? `${invalidProviders.length} / ${providerTotal} 个有问题`
             : `${providerTotal} 个有效`,
         sub: currentOAuthLoggedIn
-          ? `${currentProviderId} 已通过 OAuth 提供模型凭证`
+          ? `${currentProviderId} 已通过 OAuth 登录`
           : invalidProviders.length > 0
-          ? `api_key 是 URL：${invalidProviders.join(", ")}`
+          ? `api_key 填成了网址：${invalidProviders.join("、")}`
           : providerTotal === 0
-            ? "缺少 providers 配置"
-            : "api_key 字段形态正常",
+            ? "还没有服务商配置"
+            : "api_key 格式正常",
         detail: currentOAuthLoggedIn
-          ? "当前后端 /api/model/info 与 OAuth 状态一致，健康检查不再要求 providers.api_key。"
+          ? "当前服务商通过 OAuth 登录，不需要 api_key。"
           : invalidProviders.length > 0
-          ? "这些 provider 会把 URL 当作 Bearer token 发送，上游通常会返回 401。"
+          ? "这些服务商的 api_key 填成了网址，请求时会被当作密钥发出，通常会返回 401。请到“模型”页改正。"
           : providerTotal === 0
-            ? "选择服务商并保存模型后会自动写入 provider 配置。"
-            : "已完成基础形态检查；真实额度与连通性仍以模型页探测结果为准。",
+            ? "在“模型”页选好服务商并保存后，会自动生成配置。"
+            : "这里只检查格式，额度和连通性请到“模型”页测试。",
         actionTo: providersOk ? undefined : "/models",
         actionLabel: "修正配置",
       },
@@ -443,24 +443,24 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
         group: "extensions",
         label: "Skills",
         tone: skillsQuery.isError ? "err" : skills ? (skillsEnabled > 0 ? "ok" : "warn") : "warn",
-        value: skillsQuery.isError ? "读取失败" : skills ? `${skillsEnabled} 启用` : "检测中",
-        sub: skills ? `共 ${skillsTotal} 个` : "正在读取 Skill 列表",
+        value: skillsQuery.isError ? "读取失败" : skills ? `${skillsEnabled} 个已启用` : "检测中",
+        sub: skills ? `共 ${skillsTotal} 个` : "正在读取技能列表…",
         detail: skillsEnabled > 0
-          ? "新任务可通过 / 选择已启用 Skill。"
-          : "未启用 Skill 不影响基础对话，但会降低任务模板和专长能力。",
+          ? "在输入框输入 / 就能使用已启用的技能。"
+          : "不启用技能也能正常对话，只是少了一些专项能力。",
       },
       {
         id: "mcp",
         group: "extensions",
         label: "MCP 服务",
         tone: mcpQuery.isError ? "err" : mcp ? (mcpTotal === 0 ? "warn" : "ok") : "warn",
-        value: mcpQuery.isError ? "未接入" : mcp ? `${mcpEnabled} / ${mcpTotal}` : "检测中",
-        sub: mcpQuery.isError ? "需重启 dashboard" : mcp ? (mcpTotal === 0 ? "未配置" : `共 ${mcpTotal} 个`) : "正在读取 MCP 列表",
+        value: mcpQuery.isError ? "读取失败" : mcp ? `${mcpEnabled} / ${mcpTotal}` : "检测中",
+        sub: mcpQuery.isError ? "请重启内核" : mcp ? (mcpTotal === 0 ? "未配置" : `共 ${mcpTotal} 个`) : "正在读取 MCP 列表…",
         detail: mcpQuery.isError
-          ? "Dashboard 没有返回 MCP 列表，通常由后端尚未加载或运行时状态过期导致。"
+          ? "内核没有返回 MCP 列表，通常是还没加载完或状态过期了，重启内核一般可以解决。"
           : mcpTotal === 0
-            ? "没有 MCP 不影响基础聊天；需要外部工具时再接入。"
-            : "启用的 MCP 会作为外部工具能力参与任务执行。",
+            ? "没有 MCP 也能正常对话，需要外部工具时再添加。"
+            : "已启用的 MCP 会作为外部工具供 Hermes 调用。",
         mono: Boolean(mcp),
       },
     ];
@@ -473,8 +473,8 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
     const summaryLabel = overallTone === "err"
       ? `${counts.err} 项异常`
       : overallTone === "warn"
-        ? `${counts.warn} 项需要关注`
-        : "系统正常";
+        ? `${counts.warn} 项需留意`
+        : "一切正常";
     const summarySub = healthDigestText(counts, items.length);
 
     return {
@@ -487,8 +487,8 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
       invalidProviders,
       metrics: [
         { label: "正常项", value: String(counts.ok), sub: `共 ${items.length} 项`, tone: "ok" as Tone },
-        { label: "注意项", value: String(counts.warn), sub: counts.warn ? "建议尽快处理" : "无需处理", tone: counts.warn ? "warn" as Tone : "ok" as Tone },
-        { label: "异常项", value: String(counts.err), sub: counts.err ? "影响功能可用性" : "未发现异常", tone: counts.err ? "err" as Tone : "ok" as Tone },
+        { label: "需留意", value: String(counts.warn), sub: counts.warn ? "建议尽快处理" : "无需处理", tone: counts.warn ? "warn" as Tone : "ok" as Tone },
+        { label: "异常项", value: String(counts.err), sub: counts.err ? "会影响正常使用" : "未发现异常", tone: counts.err ? "err" as Tone : "ok" as Tone },
       ] satisfies HealthMetric[],
     };
   }, [config, env, envQuery.isError, lastUsedModel, mcp, mcpQuery.isError, modelInfo, oauthProviders, skills, skillsQuery.isError, status, statusQuery.isError]);
@@ -533,10 +533,10 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
             <h2>{health.summaryLabel}</h2>
             <p>
               {status
-                ? `内核已响应，当前版本 ${status.version}，活跃会话 ${status.active_sessions} 个。这里展示启动状态、模型配置和扩展能力的实时诊断结果。`
+                ? `内核运行正常，版本 ${status.version}，有 ${status.active_sessions} 个活跃对话。下面是内核、模型和扩展能力的实时检查结果。`
                 : statusQuery.isError
-                  ? "无法读取内核状态，请先确认本机内核是否已启动。"
-                  : "正在读取内核状态、模型配置、环境变量、技能与 MCP 服务。"}
+                  ? "读不到内核状态，请先确认内核已经启动。"
+                  : "正在检查内核、模型配置、环境变量、技能和 MCP…"}
             </p>
           </div>
           <div className={s.heroActions}>
@@ -631,7 +631,7 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
               ) : (
                 <div className={s.emptyState}>
                   <ShieldCheck size={20} aria-hidden="true" />
-                  <span>当前没有需要处理的健康项，可以直接新建任务。</span>
+                  <span>没有需要处理的问题，可以直接开始对话。</span>
                 </div>
               )}
             </div>
@@ -642,7 +642,7 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
                 <span>刷新节奏</span>
               </div>
               <p className={s.asideText}>
-                状态会自动刷新，其它配置项在进入页面和手动刷新时读取。详情默认全部展开，避免排查时漏看异常项。
+                运行状态会自动刷新，其他项目在打开页面或点击刷新时更新。详情默认全部展开，方便排查。
               </p>
             </div>
           </aside>

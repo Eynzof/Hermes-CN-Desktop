@@ -15,7 +15,7 @@ export function SessionBranchErrorModal({ error, onClose }: SessionBranchErrorMo
         <Dialog.Overlay className={s.modalBackdrop} />
         <Dialog.Content className={s.renameModal} aria-describedby={BRANCH_ERROR_ID}>
           <Dialog.Title asChild>
-            <h2>会话分叉失败</h2>
+            <h2>分叉对话失败</h2>
           </Dialog.Title>
           <div id={BRANCH_ERROR_ID} className={s.renameError}>
             {error}

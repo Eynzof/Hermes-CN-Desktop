@@ -5,6 +5,7 @@ import {
   mirrorSessionWorkspaceMapping,
   readSessionWorkspaceMap,
   readWorkspaceProjects,
+  rememberAnnouncedWorkspace,
   rememberSessionWorkspace,
   rememberWorkspaceProject,
   removeWorkspaceProject,
@@ -13,6 +14,7 @@ import {
   unpinWorkspaceProjects,
   writePinnedWorkspaceProjectPaths,
   workspaceNameFromPath,
+  workspaceNeedsAnnouncement,
   workspaceStorageScope,
 } from "./workspaces";
 import { rememberSessionMapping } from "./session-map";
@@ -26,6 +28,28 @@ describe("workspace persistence helpers", () => {
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
     });
+  });
+
+  it("announces a workspace once per session and again after a switch", () => {
+    expect(workspaceNeedsAnnouncement(["sid-1"], "")).toBe(false);
+    expect(workspaceNeedsAnnouncement(["sid-1", "20261205_013420_b7a8b4"], "/srv/v1")).toBe(true);
+
+    rememberAnnouncedWorkspace(["sid-1", "20261205_013420_b7a8b4"], "/srv/v1/");
+    expect(workspaceNeedsAnnouncement(["sid-1"], "/srv/v1")).toBe(false);
+    // A resumed chat gets a new gateway id but keeps its persistent id.
+    expect(workspaceNeedsAnnouncement(["sid-2", "20261205_013420_b7a8b4"], "/srv/v1")).toBe(false);
+    expect(workspaceNeedsAnnouncement(["sid-3"], "/srv/v1")).toBe(true);
+
+    expect(workspaceNeedsAnnouncement(["sid-1"], "/srv/v2")).toBe(true);
+    rememberAnnouncedWorkspace(["sid-1"], "/srv/v2");
+    expect(workspaceNeedsAnnouncement(["sid-1"], "/srv/v2")).toBe(false);
+    expect(workspaceNeedsAnnouncement(["sid-1"], "/srv/v1")).toBe(true);
+  });
+
+  it("follows gateway-to-persistent session aliases when checking announcements", () => {
+    rememberSessionMapping("gw-9", "20261205_000000_aaaaaa");
+    rememberAnnouncedWorkspace(["20261205_000000_aaaaaa"], "/srv/v1");
+    expect(workspaceNeedsAnnouncement(["gw-9"], "/srv/v1")).toBe(false);
   });
 
   it("normalizes paths and derives project names", () => {

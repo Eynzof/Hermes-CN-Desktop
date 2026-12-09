@@ -10,7 +10,12 @@ import {
   sendTokenUsageTelemetryIfDue,
   TELEMETRY_ENABLED_KEY,
   TOKEN_USAGE_LAST_REPORTED_KEY,
+  TELEMETRY_SCHEMA_VERSION,
+  clearTelemetryLocalState,
+  telemetryMonth,
 } from "./telemetry";
+
+const TURN = { scope: "delta" };
 import {
   getUiTurnStatsWindow,
   readUiValue,
@@ -79,12 +84,28 @@ describe("sendTelemetryPingIfDue", () => {
     expect(mockedFetch).not.toHaveBeenCalled();
   });
 
-  it("keeps the device id stable across pings", async () => {
-    await sendTelemetryPingIfDue(1_000);
-    await sendTelemetryPingIfDue(1_000 + PING_INTERVAL_MS + 1);
-    const first = JSON.parse(String(mockedFetch.mock.calls[0]![1]?.body)).device_id;
-    const second = JSON.parse(String(mockedFetch.mock.calls[1]![1]?.body)).device_id;
-    expect(first).toBe(second);
+  it("rotates the statistics id every calendar month and drops the legacy device id", async () => {
+    writeUiValue("hermes.telemetry-device-id", "legacy-forever-id");
+    const dec1 = Date.UTC(2026, 11, 1, 12);
+    const dec20 = Date.UTC(2026, 11, 20, 12);
+    const jan2 = Date.UTC(2027, 0, 2, 12);
+    await sendTelemetryPingIfDue(dec1);
+    await sendTelemetryPingIfDue(dec20);
+    await sendTelemetryPingIfDue(jan2);
+    const ids = mockedFetch.mock.calls.map((call) => JSON.parse(String(call[1]?.body)).device_id);
+    expect(ids[0]).toBe(ids[1]);
+    expect(ids[2]).not.toBe(ids[0]);
+    expect(ids).not.toContain("legacy-forever-id");
+    expect(readUiValue("hermes.telemetry-device-id", null)).toBeNull();
+    expect(telemetryMonth(dec1)).toBe("2026-12");
+  });
+
+  it("clears the statistics id when telemetry is turned off", async () => {
+    await sendTelemetryPingIfDue(Date.UTC(2026, 11, 1));
+    clearTelemetryLocalState();
+    await sendTelemetryPingIfDue(Date.UTC(2026, 11, 3));
+    const ids = mockedFetch.mock.calls.map((call) => JSON.parse(String(call[1]?.body)).device_id);
+    expect(ids[0]).not.toBe(ids[1]);
   });
 });
 
@@ -113,7 +134,14 @@ describe("buildTelemetryPayload", () => {
       "event",
       "locale",
       "os",
+      "schema_version",
     ]);
+    expect(payload.schema_version).toBe(TELEMETRY_SCHEMA_VERSION);
+  });
+
+  it("masks custom provider names in promo clicks", () => {
+    expect(buildTelemetryPayload("promo_click", "d", "custom:my-home-relay").provider_id).toBe("custom");
+    expect(buildTelemetryPayload("promo_click", "d", "packycode").provider_id).toBe("packycode");
   });
 });
 
@@ -132,7 +160,7 @@ describe("buildTokenUsageTelemetryPayload", () => {
         cacheWrite: 1,
         reasoningTokens: 3,
         apiCalls: 1,
-        metadata: { persistedId: "message-secret", profile: "research", content: "prompt text" },
+        metadata: { persistedId: "message-secret", profile: "research", content: "prompt text", turnUsage: TURN },
       },
       {
         id: "row-2",
@@ -143,6 +171,7 @@ describe("buildTokenUsageTelemetryPayload", () => {
         tokensOutput: 6,
         tokensTotal: 10,
         apiCalls: 2,
+        metadata: { turnUsage: TURN },
       },
       {
         id: "row-3",
@@ -151,6 +180,7 @@ describe("buildTokenUsageTelemetryPayload", () => {
         tokensInput: 8,
         tokensTotal: 12,
         cacheRead: 1,
+        metadata: { turnUsage: TURN },
       },
     ];
 
@@ -174,6 +204,7 @@ describe("buildTokenUsageTelemetryPayload", () => {
         reasoning_tokens: 3,
         api_calls: 3,
         turns: 3,
+        failed_turns: 0,
       },
     });
     expect(payload?.models).toEqual([
@@ -186,8 +217,8 @@ describe("buildTokenUsageTelemetryPayload", () => {
         turns: 2,
       }),
       expect.objectContaining({
-        provider: "anthropic",
-        model: "anthropic/claude-sonnet-4",
+        provider: "unknown",
+        model: "claude-sonnet-4",
         input_tokens: 8,
         output_tokens: 4,
         total_tokens: 12,
@@ -204,12 +235,14 @@ describe("buildTokenUsageTelemetryPayload", () => {
       "os",
       "period_end_ms",
       "period_start_ms",
+      "schema_version",
       "totals",
     ]);
     expect(Object.keys(payload?.totals ?? {}).sort()).toEqual([
       "api_calls",
       "cache_read_tokens",
       "cache_write_tokens",
+      "failed_turns",
       "input_tokens",
       "output_tokens",
       "reasoning_tokens",
@@ -220,6 +253,7 @@ describe("buildTokenUsageTelemetryPayload", () => {
       "api_calls",
       "cache_read_tokens",
       "cache_write_tokens",
+      "failed_turns",
       "input_tokens",
       "model",
       "output_tokens",
@@ -235,9 +269,9 @@ describe("buildTokenUsageTelemetryPayload", () => {
     expect(serialized).not.toContain("research");
   });
 
-  it("returns null when there are no token totals to report", () => {
+  it("skips rows recorded before per-turn usage (session-cumulative tokens)", () => {
     expect(buildTokenUsageTelemetryPayload([
-      { id: "row-1", sessionId: "s1", model: "gpt-5", tokensTotal: 0 },
+      { id: "row-1", sessionId: "s1", model: "gpt-5", tokensTotal: 99_999_999 },
     ], {
       deviceId: "device-1",
       periodStartMs: 1_000,
@@ -266,6 +300,7 @@ describe("sendTokenUsageTelemetryIfDue", () => {
         tokensOutput: 5,
         tokensTotal: 15,
         apiCalls: 1,
+        metadata: { turnUsage: TURN },
       },
     ]);
 
@@ -286,7 +321,7 @@ describe("sendTokenUsageTelemetryIfDue", () => {
     expect(mockedFetch).toHaveBeenCalledTimes(1);
   });
 
-  it("does not send an empty token usage payload", async () => {
+  it("does not send a payload when no row carries per-turn usage", async () => {
     mockedGetTurnStatsWindow.mockResolvedValue([
       { id: "row-1", sessionId: "s1", model: "gpt-5", tokensTotal: 0 },
     ]);
@@ -294,5 +329,22 @@ describe("sendTokenUsageTelemetryIfDue", () => {
     expect(await sendTokenUsageTelemetryIfDue(5_000_000)).toBe(false);
     expect(mockedGetTurnStatsWindow).toHaveBeenCalledTimes(1);
     expect(mockedFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("buildTokenUsageTelemetryPayload (schema 2)", () => {
+  it("counts failed turns, masks custom providers and unknown model names", () => {
+    const payload = buildTokenUsageTelemetryPayload([
+      { id: "a", sessionId: "s", model: "[官转]Claude-Sonnet-4-5-20250929", provider: "custom:my-relay", tokensTotal: 10, status: "complete", metadata: { turnUsage: TURN } },
+      { id: "b", sessionId: "s", model: "my-private-finetune", provider: "custom:my-relay", tokensTotal: 0, status: "error", metadata: { turnUsage: TURN } },
+      { id: "a", sessionId: "s", model: "duplicate row", tokensTotal: 10, metadata: { turnUsage: TURN } },
+    ], { deviceId: "d", periodStartMs: 0, periodEndMs: 1 });
+    expect(payload?.totals).toMatchObject({ turns: 2, failed_turns: 1, total_tokens: 10 });
+    expect(payload?.models).toEqual(expect.arrayContaining([
+      expect.objectContaining({ provider: "custom", model: "claude-sonnet-4-5", turns: 1 }),
+      expect.objectContaining({ provider: "custom", model: "other", failed_turns: 1 }),
+    ]));
+    expect(JSON.stringify(payload)).not.toContain("my-relay");
+    expect(JSON.stringify(payload)).not.toContain("finetune");
   });
 });

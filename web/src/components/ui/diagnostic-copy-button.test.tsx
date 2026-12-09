@@ -11,6 +11,6 @@ describe("DiagnosticCopyButton", () => {
     expect(html).toContain('data-diagnostic-copy="true"');
     expect(html).toContain('data-variant="outline"');
     expect(html).toContain('data-size="md"');
-    expect(html).toContain("复制诊断 JSON");
+    expect(html).toContain("复制诊断信息");
   });
 });

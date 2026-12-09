@@ -42,19 +42,19 @@ export const WANDER_MEMORY_ITEMS: readonly WanderMemoryItem[] = [
     label: "聊天",
     path: WANDER_MEMORY_PATHS.chat,
     icon: MessagesSquare,
-    title: "基于记忆的 MemOS 聊天",
+    title: "带上记忆，和 MemOS 聊天",
   },
   {
     label: "上下文",
     path: WANDER_MEMORY_PATHS.context,
     icon: FileText,
-    title: "预览当前上下文构建结果",
+    title: "预览会发给模型的上下文",
   },
   {
     label: "状态",
     path: WANDER_MEMORY_PATHS.status,
     icon: Activity,
-    title: "服务健康、端点发现与维护操作",
+    title: "服务状态、端点与维护操作",
   },
   {
     label: "API 文档",

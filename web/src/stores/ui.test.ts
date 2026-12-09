@@ -149,10 +149,10 @@ describe("showReasoningAtom (persisted)", () => {
 });
 
 describe("composerSubmitShortcutAtom (persisted)", () => {
-  it("defaults to Ctrl+Enter submit when nothing is stored", async () => {
+  it("defaults to Enter submit when nothing is stored", async () => {
     const { composerSubmitShortcutAtom } = await loadUi();
     const store = createStore();
-    expect(store.get(composerSubmitShortcutAtom)).toBe("ctrl-enter");
+    expect(store.get(composerSubmitShortcutAtom)).toBe("enter");
   });
 
   it("restores Ctrl+Enter submit from the UI store", async () => {
@@ -306,21 +306,6 @@ describe("notification settings atoms (persisted)", () => {
   });
 });
 
-describe("rightRailVisibleAtom (persisted)", () => {
-  it("defaults to hidden and restores a persisted visible rail after reload (F5)", async () => {
-    const fresh = await loadUi();
-    expect(createStore().get(fresh.rightRailVisibleAtom)).toBe(false);
-
-    const first = await loadUi();
-    const store = createStore();
-    store.set(first.rightRailVisibleAtom, true);
-    expect(first.uiStore.readUiValue("hermes.right-rail-visible", false)).toBe(true);
-
-    const restored = await loadUi({ "hermes.right-rail-visible": true });
-    expect(createStore().get(restored.rightRailVisibleAtom)).toBe(true);
-  });
-});
-
 describe("profileSwitchingAtom", () => {
   it("defaults to { active: false }", async () => {
     const { profileSwitchingAtom } = await loadUi();
@@ -425,7 +410,7 @@ describe("persisted atoms follow late ui-store hydration (#480)", () => {
     const unsubscribes = atoms.map((targetAtom) => store.sub(targetAtom, () => {}));
 
     expect(store.get(showReasoningAtom)).toBe(false);
-    expect(store.get(composerSubmitShortcutAtom)).toBe("ctrl-enter");
+    expect(store.get(composerSubmitShortcutAtom)).toBe("enter");
     expect(store.get(assistantDisplayNameAtom)).toBe("Hermes");
     expect(store.get(assistantAvatarDataUrlAtom)).toBe("");
 

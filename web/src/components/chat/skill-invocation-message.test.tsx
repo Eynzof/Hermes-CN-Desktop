@@ -35,7 +35,7 @@ describe("SkillInvocationMessage", () => {
 
     expect(html).toContain('data-skill-invocation="true"');
     expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain("展开 Skill 内容");
-    expect(html).not.toContain("收起 Skill 内容");
+    expect(html).toContain("展开技能内容");
+    expect(html).not.toContain("收起技能内容");
   });
 });

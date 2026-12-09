@@ -72,8 +72,8 @@ export function dayLabel(unixSec: number): string {
   const target = new Date(unixSec * 1000);
   const today = new Date();
   const diffDays = differenceInCalendarDays(today, target);
-  if (diffDays === 0) return "今日";
-  if (diffDays === 1) return "昨日";
+  if (diffDays === 0) return "今天";
+  if (diffDays === 1) return "昨天";
   if (target.getFullYear() === today.getFullYear()) {
     return formatDate(target, "M月d日");
   }
@@ -91,9 +91,9 @@ export function isToday(unixSec: number): boolean {
 export function relativeTime(unixSec: number): string {
   const diff = ((Date.now() / 1000 - unixSec) | 0);
   if (diff < 60) return "刚刚";
-  if (diff < 3600) return `${(diff / 60) | 0}分前`;
-  if (diff < 86400) return `${(diff / 3600) | 0}时前`;
-  if (diff < 604800) return `${(diff / 86400) | 0}天前`;
+  if (diff < 3600) return `${(diff / 60) | 0} 分钟前`;
+  if (diff < 86400) return `${(diff / 3600) | 0} 小时前`;
+  if (diff < 604800) return `${(diff / 86400) | 0} 天前`;
   return new Date(unixSec * 1000).toLocaleDateString("zh-CN", {
     month: "numeric",
     day: "numeric",

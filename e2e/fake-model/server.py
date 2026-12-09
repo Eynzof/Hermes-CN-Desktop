@@ -10,6 +10,8 @@ provider:
 
   * POST /v1/chat/completions  — streaming (SSE) and non-streaming.
   * GET  /v1/models            — some clients probe this on startup.
+  * POST /v1/images/generations — stands in for a 中转站's OpenAI image API;
+    every request is recorded and readable at GET /e2e/image-requests.
   * GET  /health               — readiness probe for the harness.
 
 Vision proof: when the last user message carries an `image_url` content part,
@@ -25,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import time
 import uuid
 from typing import Any
@@ -66,16 +69,24 @@ def _extract_image_bytes(content: Any) -> int:
     return total
 
 
+# v0.23 内核会在安装后的第一条用户消息末尾追加 "\n\n[System note: ...]"
+# （agent/onboarding.py 的首条消息引导），配置开关只能换掉内容、去不掉。
+# 触发词要整句匹配，所以识别前先把这段剥掉。
+_SYSTEM_NOTE_SUFFIX = re.compile(r"\s*\[System note:.*\]\s*$", re.S)
+
+
 def _text_of(content: Any) -> str:
     if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return " ".join(
+        text = content
+    elif isinstance(content, list):
+        text = " ".join(
             part.get("text", "")
             for part in content
             if isinstance(part, dict) and part.get("type") == "text"
         )
-    return ""
+    else:
+        return ""
+    return _SYSTEM_NOTE_SUFFIX.sub("", text)
 
 
 DELEGATE_MARKER = "delegate-cli-e2e:"
@@ -112,11 +123,11 @@ def _delegate_request(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
     return args
 
 
-def _tool_call_payload(args: dict[str, Any]) -> dict[str, Any]:
+def _tool_call_payload(args: dict[str, Any], name: str = "terminal") -> dict[str, Any]:
     return {
         "id": f"call_e2e_{uuid.uuid4().hex[:12]}",
         "type": "function",
-        "function": {"name": "terminal", "arguments": json.dumps(args, ensure_ascii=False)},
+        "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)},
     }
 
 
@@ -156,6 +167,46 @@ def _chunk(delta: dict[str, Any], finish: str | None = None) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+# 1×1 PNG returned by the fake image API.
+_IMAGE_PNG_B64 = base64.b64encode(bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4"
+    "890000000d49444154789c6300010000000500010d0a2db40000000049454e44ae426082"
+)).decode()
+IMAGE_GEN_MARKER = "image-gen-e2e:"
+
+# 触发词 -> (工具名, 参数)。sudo 用 `sudo -n true`：免密探测失败就会向用户要密码，
+# 拿到密码后命令仍带 -n，sudo 不会真的校验密码，测试机不留失败的提权记录。
+SERVER_REQUEST_TOOL_CALLS: dict[str, tuple[str, dict[str, Any]]] = {
+    "approval-e2e": ("terminal", {"command": "rm -rf /tmp/hermes-e2e-approval-probe-does-not-exist"}),
+    "sudo-e2e": ("terminal", {"command": "sudo -n true"}),
+    "secret-e2e": ("skill_view", {"name": "e2e-secret-skill"}),
+}
+_image_requests: list[dict[str, Any]] = []
+
+
+@app.post("/v1/images/generations")
+async def images_generations(request: Request) -> dict[str, Any]:
+    body = await request.json()
+    _image_requests.append({
+        "model": body.get("model"),
+        "prompt": body.get("prompt"),
+        "has_quality": "quality" in body,
+        "authorization": request.headers.get("authorization", ""),
+    })
+    return {"created": int(time.time()), "data": [{"b64_json": _IMAGE_PNG_B64}]}
+
+
+@app.get("/e2e/image-requests")
+async def image_requests() -> list[dict[str, Any]]:
+    return _image_requests
+
+
+@app.delete("/e2e/image-requests")
+async def clear_image_requests() -> dict[str, bool]:
+    _image_requests.clear()
+    return {"ok": True}
+
+
 @app.get("/health")
 async def health() -> dict[str, bool]:
     return {"ok": True}
@@ -175,8 +226,32 @@ async def chat_completions(request: Request):
     messages = body.get("messages") or []
 
     delegate_args = _delegate_request(messages)
+    tool_name = "terminal"
+    last_user = next((m for m in reversed(messages) if m.get("role") == "user"), {})
+    user_text = _text_of(last_user.get("content")).strip()
+    after_tool = messages and messages[-1].get("role") == "tool"
+    if user_text.startswith(IMAGE_GEN_MARKER) and not after_tool:
+        tool_name = "image_generate"
+        delegate_args = {"prompt": user_text[len(IMAGE_GEN_MARKER):].strip() or "a red square"}
+    elif user_text == "clarify-batch-e2e" and not after_tool:
+        tool_name = "clarify"
+        delegate_args = {"questions": [
+            {"question": "选择平台", "choices": ["Mac", "Windows"], "multi_select": True},
+            {"question": "填写验收标记"},
+        ]}
+    elif user_text in SERVER_REQUEST_TOOL_CALLS and not after_tool:
+        # 驱动 Core 向 Desktop 要答案：审批（危险命令）、sudo 密码、技能缺的密钥。
+        # 旧内核走 *.request 事件 + *.respond，新内核走服务端 JSON-RPC 请求。
+        tool_name, delegate_args = SERVER_REQUEST_TOOL_CALLS[user_text]
+    elif user_text == "v090-subagent-control" and not after_tool:
+        tool_name = "delegate_task"
+        delegate_args = {"tasks": [{"goal": "v090-child-wait: 验证桌面子任务控制。", "toolsets": ["terminal"]}]}
+    elif user_text.startswith("v090-child-wait:") and not after_tool:
+        # Keep a real child agent in a provider step long enough to steer/stop
+        # through the Desktop. The agent and gateway lifecycle remain real.
+        await asyncio.sleep(15)
     if delegate_args is not None:
-        tool_call = _tool_call_payload(delegate_args)
+        tool_call = _tool_call_payload(delegate_args, tool_name)
         if body.get("stream"):
 
             async def tool_gen():
@@ -187,7 +262,7 @@ async def chat_completions(request: Request):
                         "id": tool_call["id"],
                         "type": "function",
                         "function": {
-                            "name": "terminal",
+                            "name": tool_name,
                             "arguments": tool_call["function"]["arguments"],
                         },
                     }],
@@ -217,7 +292,13 @@ async def chat_completions(request: Request):
             }
         )
 
-    if messages and messages[-1].get("role") == "tool":
+    if after_tool and user_text.startswith(IMAGE_GEN_MARKER):
+        reply = "IMAGE-GEN-E2E-DONE：" + _text_of(messages[-1].get("content"))[:400]
+    elif after_tool and user_text in SERVER_REQUEST_TOOL_CALLS:
+        reply = f"{user_text} result: " + _text_of(messages[-1].get("content"))[:600]
+    elif after_tool and user_text == "clarify-batch-e2e":
+        reply = "Clarify result: " + _text_of(messages[-1].get("content"))
+    elif messages and messages[-1].get("role") == "tool":
         reply = "DELEGATION-E2E-DONE：外部编码代理已完成任务。"
     else:
         reply = _reply_for(messages)

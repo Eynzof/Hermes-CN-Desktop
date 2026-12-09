@@ -8,48 +8,22 @@ import type {
 } from "@/components/chat/composer-types";
 import type { ReasoningEffort } from "@/lib/reasoning-effort";
 import { activeSessionIdAtom } from "@/stores/ui";
-import { buildComposerDisplayText, prepareComposerPrompt } from "@/lib/composer-prompt";
-import { resolveComposerSkillCommand } from "@/lib/composer-skills";
 import { rememberSessionModelOverride } from "@/lib/session-model-override";
 import { titleFromPrompt, titleWithSessionSuffix } from "@/lib/session-title";
-import { isRemoteConnection, readFileDataUrl, readImageBytesFromPath, uploadAttachmentFile } from "@/lib/transport";
-import {
-  rememberSessionWorkspace,
-  rememberWorkspaceProject,
-} from "@/lib/workspaces";
+import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
+import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
 
 interface CreateAndSendOptions {
+  defaultModel?: ComposerSubmitPayload["modelSelection"] | null;
   createSession?: (options?: { cwd?: string; reasoningEffort?: ReasoningEffort | null }) => Promise<string>;
 }
 
-function readFileAsDataUrl(file: File): Promise<string | undefined> {
-  if (typeof FileReader === "undefined") return Promise.resolve(undefined);
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.addEventListener("load", () => {
-      resolve(typeof reader.result === "string" ? reader.result : undefined);
-    }, { once: true });
-    reader.addEventListener("error", () => resolve(undefined), { once: true });
-    reader.readAsDataURL(file);
-  });
-}
 
 export function useCreateAndSendSession() {
   const navigate = useNavigate();
-  const {
-    createSession,
-    beginPrompt,
-    failPrompt,
-    sendPrompt,
-    setSessionTitle,
-    setSessionModel,
-    setSessionReasoningEffort,
-    dispatchCommand,
-    attachImage,
-    attachImageBytes,
-    attachFile,
-    detectDroppedPath,
-  } = useGateway();
+  const gateway = useGateway();
+  const submitPrompt = useSubmitRecoverablePrompt(gateway);
+  const { createSession, closeSession, setSessionTitle } = gateway;
   const setActiveSessionId = useSetAtom(activeSessionIdAtom);
 
   return useCallback(async (
@@ -57,7 +31,7 @@ export function useCreateAndSendSession() {
     controls: ComposerSubmitControls,
     options?: CreateAndSendOptions,
   ) => {
-    const submittedAt = Date.now();
+    const startedAt = performance.now();
     const workspacePath = payload.workspacePath?.trim() || undefined;
     // Bake the composer's thinking-effort into session.create so the backend
     // builds the first-turn agent with the user's effort instead of its
@@ -69,85 +43,26 @@ export function useCreateAndSendSession() {
         ? { reasoningEffort: payload.reasoningEffort }
         : {}),
     });
+    const createdMs = Math.round(performance.now() - startedAt);
     const title = titleFromPrompt(payload.text || payload.attachments[0]?.name || "");
-    const optimisticDisplayText = buildComposerDisplayText(payload);
-    const optimisticDisplayImages = await Promise.all(payload.attachments
-      .filter((attachment) => attachment.kind === "image")
-      .map(async (attachment) => ({
-        url: attachment.file
-          ? await readFileAsDataUrl(attachment.file)
-          : attachment.previewUrl || attachment.path,
-        alt: attachment.name,
-        title: attachment.name,
-        name: attachment.name,
-        mimeType: attachment.mimeType,
-      })));
-
     if (payload.modelSelection?.model) {
       rememberSessionModelOverride(sessionId, payload.modelSelection);
     }
-    if (workspacePath) {
-      rememberWorkspaceProject(workspacePath);
-      rememberSessionWorkspace(sessionId, workspacePath);
+    try {
+      await submitPrompt({
+        kind: "new", sessionId, defaultModel: options?.defaultModel,
+        open() {
+          setActiveSessionId(sessionId);
+          navigate(`/tasks/${sessionId}`);
+          console.debug(`[new-session] opened after ${Math.round(performance.now() - startedAt)}ms (create ${createdMs}ms)`);
+        },
+      }, payload, controls);
+    } catch (error) {
+      // A pre-send failure before the chat opened (e.g. the profile switched):
+      // drop the empty session this call created; the composer keeps the draft.
+      if (error instanceof ModelSelectionCancelled) await closeSession(sessionId).catch(() => {});
+      throw error;
     }
-
-    beginPrompt(sessionId, optimisticDisplayText, submittedAt, optimisticDisplayImages);
-    setActiveSessionId(sessionId);
-    navigate(`/tasks/${sessionId}`);
-
-    void (async () => {
-      try {
-        if (payload.modelSelection?.model) {
-          // Composer selection is the user's explicit source of truth.  Do not
-          // skip this just because /api/model/info already reports the same
-          // model: that REST value comes from config.yaml, while the live
-          // gateway process may still carry an older HERMES_MODEL or a
-          // prewarmed draft session built before the config save.
-          await setSessionModel(
-            sessionId,
-            payload.modelSelection.model,
-            payload.modelSelection.provider,
-          );
-        }
-        if (payload.reasoningEffort) {
-          await setSessionReasoningEffort(sessionId, payload.reasoningEffort);
-        }
-        let transportText: string | undefined;
-        const skillCommand = resolveComposerSkillCommand(
-          payload.text,
-          payload.skillCommandNames,
-        );
-        if (skillCommand) {
-          const dispatched = await dispatchCommand(
-            sessionId,
-            skillCommand.name,
-            skillCommand.arg,
-          );
-          if (dispatched.type === "skill" && dispatched.message?.trim()) {
-            transportText = dispatched.message;
-          }
-        }
-        const prepared = await prepareComposerPrompt(sessionId, payload, {
-          attachImage,
-          attachImageBytes,
-          attachFile,
-          remote: isRemoteConnection(),
-          readImageBytes: readImageBytesFromPath,
-          readFileDataUrl,
-          detectDroppedPath,
-          uploadFile: uploadAttachmentFile,
-          onAttachmentUpdate: controls.updateAttachment,
-        }, { transportText });
-        await sendPrompt(sessionId, prepared.promptText, {
-          displayText: prepared.displayText,
-          displayImages: prepared.displayImages,
-          skipOptimisticStart: true,
-        });
-      } catch (err) {
-        console.error("Failed to submit session:", err);
-        failPrompt(sessionId, err);
-      }
-    })();
 
     if (title) {
       void setSessionTitle(sessionId, title).catch((titleError) => {
@@ -163,20 +78,5 @@ export function useCreateAndSendSession() {
     }
 
     return sessionId;
-  }, [
-    attachImage,
-    attachImageBytes,
-    attachFile,
-    beginPrompt,
-    createSession,
-    detectDroppedPath,
-    dispatchCommand,
-    failPrompt,
-    navigate,
-    sendPrompt,
-    setActiveSessionId,
-    setSessionModel,
-    setSessionReasoningEffort,
-    setSessionTitle,
-  ]);
+  }, [closeSession, createSession, submitPrompt, navigate, setActiveSessionId, setSessionTitle]);
 }

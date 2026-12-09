@@ -4,5 +4,7 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Hermes 需要访问麦克风，用于在 Composer 中录音并转写为文本。</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Hermes 需要访问本地网络，用于连接你在局域网内部署的模型服务（如 Ollama）和其他设备上的 Hermes。</string>
 </dict>
 </plist>

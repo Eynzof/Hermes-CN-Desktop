@@ -9,10 +9,12 @@ import {
   SessionDetail,
   SessionsResponse,
   type SearchResult,
+  type SessionSummary,
 } from "@hermes/protocol";
 
 export const DELETE_SESSION_CONCURRENCY = 3;
 export const SESSIONS_API_PAGE_LIMIT = 100;
+const MAX_SESSION_LIST_PAGES = 100;
 
 export interface DeleteSessionsFailure {
   id: string;
@@ -81,8 +83,19 @@ interface FetchSessionsOptions extends UseSessionsOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * 新内核（官方 v0.23 起）全新安装、还没建过会话时，state.db 不存在，
+ * `GET /api/sessions` 返回 503「Session store is not initialized」，第一次
+ * session.create 之后才恢复 200。旧内核这时返回空列表，这里按空列表处理。
+ * 只认这一种 503：存储忙、库损坏的 503 仍然报错，侧栏保留原来的列表。
+ */
+export function isUninitializedSessionStoreError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return /^HTTP 503:/.test(error.message) && /session store is not initialized/i.test(error.message);
+}
+
 function sessionsPath(limit: number, offset: number, includeArchived: boolean): string {
-  return `/api/sessions?limit=${limit}&offset=${offset}${includeArchived ? "&include_archived=true" : ""}`;
+  return `/api/sessions?limit=${limit}&offset=${offset}&order=recent${includeArchived ? "&include_archived=true" : ""}`;
 }
 
 function normalizePageNumber(value: number, fallback: number): number {
@@ -99,43 +112,49 @@ export async function fetchSessionsList(
   const requestedOffset = normalizePageNumber(offset, 0);
   const includeArchived = opts.includeArchived ?? false;
 
-  const firstLimit = Math.min(requestedLimit, SESSIONS_API_PAGE_LIMIT);
-  const first = await fetchJSON(
-    sessionsPath(firstLimit, requestedOffset, includeArchived),
-    { signal: opts.signal },
-    SessionsResponse,
-  );
+  const endOffset = requestedOffset + requestedLimit;
+  const sessions = new Map<string, SessionSummary>();
+  let pageOffset = requestedOffset;
+  let pageLimit = Math.min(requestedLimit, SESSIONS_API_PAGE_LIMIT);
+  let total = 0;
 
-  if (requestedLimit <= SESSIONS_API_PAGE_LIMIT) return first;
+  for (let count = 0; count < MAX_SESSION_LIST_PAGES; count += 1) {
+    let page: SessionsResponse;
+    try {
+      page = await fetchJSON(
+        sessionsPath(pageLimit, pageOffset, includeArchived),
+        { signal: opts.signal },
+        SessionsResponse,
+      );
+    } catch (error) {
+      if (!isUninitializedSessionStoreError(error)) throw error;
+      break;
+    }
+    if (count === 0) total = page.total;
+    const previousSize = sessions.size;
+    for (const session of page.sessions) {
+      if (!sessions.has(session.id)) sessions.set(session.id, session);
+    }
 
-  const sessions = [...first.sessions];
-  let total = first.total;
-  let nextOffset = requestedOffset + sessions.length;
-  let remaining = Math.min(
-    requestedLimit - sessions.length,
-    Math.max(0, total - nextOffset),
-  );
+    // Core appends out-of-page pins. They are visible but don't consume an
+    // additional offset. The native archive filter can also hide an entire page.
+    const rawCount = page.raw_count ?? page.sessions.length;
+    const next = page.next_offset ?? pageOffset + pageLimit;
+    const sourceTotal = page.raw_total ?? page.total;
+    const hasPagingHint = page.has_more !== undefined || page.next_offset !== undefined;
+    const hasMore = hasPagingHint
+      ? (page.has_more ?? page.next_offset != null)
+      : rawCount >= pageLimit && next < sourceTotal;
+    const noNewRows = sessions.size === previousSize && rawCount === page.sessions.length;
+    if (!hasMore || noNewRows || next <= pageOffset || next >= endOffset) break;
 
-  while (remaining > 0) {
-    const pageLimit = Math.min(remaining, SESSIONS_API_PAGE_LIMIT);
-    const page = await fetchJSON(
-      sessionsPath(pageLimit, nextOffset, includeArchived),
-      { signal: opts.signal },
-      SessionsResponse,
-    );
-    total = page.total;
-    if (page.sessions.length === 0) break;
-    sessions.push(...page.sessions);
-    nextOffset += page.sessions.length;
-    remaining = Math.min(
-      requestedLimit - sessions.length,
-      Math.max(0, total - nextOffset),
-    );
+    pageOffset = next;
+    const end = hasPagingHint ? endOffset : Math.min(endOffset, sourceTotal);
+    pageLimit = Math.min(SESSIONS_API_PAGE_LIMIT, end - pageOffset);
   }
 
   return {
-    ...first,
-    sessions,
+    sessions: [...sessions.values()],
     total,
     limit: requestedLimit,
     offset: requestedOffset,

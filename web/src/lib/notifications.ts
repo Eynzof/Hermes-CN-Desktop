@@ -95,8 +95,8 @@ export function decideNotification(input: {
     return {
       dedupeKey,
       kind: "approval",
-      title: "需要权限确认",
-      body: truncate(detail ?? "任务等待你的确认后才能继续", MAX_BODY_CHARS),
+      title: "需要你确认",
+      body: truncate(detail ?? "Hermes 在等你确认，确认后才能继续", MAX_BODY_CHARS),
     };
   }
 
@@ -119,15 +119,15 @@ export function decideNotification(input: {
       return {
         dedupeKey,
         kind: "error",
-        title: "任务出错",
-        body: truncate(detail ?? "任务执行失败，请回来查看详情", MAX_BODY_CHARS),
+        title: "回复出错",
+        body: truncate(detail ?? "这次回复没有完成，点击查看详情", MAX_BODY_CHARS),
       };
     }
     return {
       dedupeKey,
       kind: "complete",
-      title: "任务完成",
-      body: lastUserPromptSummary(prevRuntime, SUMMARY_CHARS) ?? "会话回复已就绪",
+      title: "回复完成",
+      body: lastUserPromptSummary(prevRuntime, SUMMARY_CHARS) ?? "Hermes 已经回复",
     };
   }
 
@@ -265,6 +265,7 @@ export function notifyFromGatewayEvent(
         withSound: settings.sound,
         respectFocus: settings.onlyBackground,
         requestAttention: true,
+        sessionId: resolvePersistentSessionId(event.session_id) ?? event.session_id,
       })
       .then((result) => {
         if (result && shouldPlayFallbackSound(settings, result)) playChime();
