@@ -634,6 +634,7 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
       defaultModel: "MiniMax-M3.1-Flash",
       models: [
         { id: "MiniMax-M3.1-Flash", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true },
+        { id: "MiniMax-M4", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
         { id: "MiniMax-M3", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true },
       ],
       supportsModelListing: false,

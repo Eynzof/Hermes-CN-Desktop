@@ -17,9 +17,10 @@ describe("MiniMax catalog refresh", () => {
     const merged = mergeProviderCatalog(BUILTIN_PROVIDER_CATALOG, remote);
     const current = merged.providers.find((entry) => entry.id === preset.id)!;
     expect(current.defaultModel).toBe("MiniMax-M3.1-Flash");
-    expect(current.models.map((entry) => entry.id)).toEqual(["MiniMax-M3.1-Flash", "MiniMax-M3"]);
+    expect(current.models.map((entry) => entry.id)).toEqual(["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"]);
     expect(current.models[0].contextWindow).toBe(1_000_000);
-    expect(current.models[1].supportsVision).toBe(true);
+    expect(current.models.find((model) => model.id === "MiniMax-M3")?.supportsVision).toBe(true);
+    expect(current.models.find((model) => model.id === "MiniMax-M4")).toMatchObject({ contextWindow: 1_000_000, supportsVision: true });
     expect(remote.providers[0].defaultModel).toBe("MiniMax-M2.7");
     for (const provider of BUILTIN_PROVIDER_CATALOG.providers) {
       if (provider.id !== preset.id) expect(merged.providers.find((entry) => entry.id === provider.id)).toEqual(provider);

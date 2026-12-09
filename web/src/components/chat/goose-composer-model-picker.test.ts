@@ -19,10 +19,10 @@ describe("buildCandidates", () => {
 
     const buckets = buildCandidates(options, []);
     expect(buckets.all.map((candidate) => candidate.model)).toEqual([
-      "MiniMax-M2.7", "MiniMax-M3.1-Flash", "MiniMax-M3",
+      "MiniMax-M2.7", "MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3",
     ]);
     expect(buildCandidates({ ...options, model: "MiniMax-M3.1-Flash" }, []).all
-      .map((candidate) => candidate.model)).toEqual(["MiniMax-M3.1-Flash", "MiniMax-M3"]);
+      .map((candidate) => candidate.model)).toEqual(["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"]);
     const m3 = buckets.all.find((candidate) =>
       candidate.providerSlug === "minimax-cn" && candidate.model === "MiniMax-M3");
 
@@ -170,11 +170,9 @@ describe("buildCandidates", () => {
       .map((candidate) => candidate.model);
 
     expect(minimaxModels).toEqual([
+      "MiniMax-M3.1-Flash",
+      "MiniMax-M4",
       "MiniMax-M3",
-      "MiniMax-M2.7",
-      "MiniMax-M2.7-highspeed",
-      "MiniMax-M2.5",
-      "MiniMax-M2.5-highspeed",
     ]);
   });
 

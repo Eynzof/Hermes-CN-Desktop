@@ -535,7 +535,7 @@ describe("provider catalog config updates", () => {
       supportsTools: true,
       supportsReasoning: true,
     });
-    expect(preset!.models.map((model) => model.id)).toEqual(["MiniMax-M3.1-Flash", "MiniMax-M3"]);
+    expect(preset!.models.map((model) => model.id)).toEqual(["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"]);
     expect(preset!.models[0]).toMatchObject({ contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true });
 
     const config = buildProviderSettingsUpdate(
