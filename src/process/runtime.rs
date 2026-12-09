@@ -273,13 +273,39 @@ pub(crate) fn current_platform() -> &'static str {
     }
 }
 
+/// Architecture of the runtime assets this desktop build uses (manifest names,
+/// executable names, install records).
+///
+/// Normally the shell's own architecture. A Windows arm64 shell can be built
+/// with `HERMES_RUNTIME_ARCH_OVERRIDE=x64` to use the x64 runtime under Prism
+/// emulation instead, while no native arm64 runtime has been released
+/// (docs/windows-arm64.md). The override is ignored on every other target.
 pub(crate) fn current_arch() -> &'static str {
+    runtime_arch_for(
+        native_arch(),
+        cfg!(all(target_os = "windows", target_arch = "aarch64")),
+        option_env!("HERMES_RUNTIME_ARCH_OVERRIDE"),
+    )
+}
+
+fn native_arch() -> &'static str {
     if cfg!(target_arch = "x86_64") {
         "x64"
     } else if cfg!(target_arch = "aarch64") {
         "arm64"
     } else {
         std::env::consts::ARCH
+    }
+}
+
+fn runtime_arch_for(
+    native: &'static str,
+    windows_arm64: bool,
+    override_arch: Option<&str>,
+) -> &'static str {
+    match (windows_arm64, override_arch.map(str::trim)) {
+        (true, Some("x64")) => "x64",
+        _ => native,
     }
 }
 
@@ -4264,6 +4290,17 @@ mod tests {
                 MAX_ZIP_ENTRIES
             )
         );
+    }
+
+    #[test]
+    fn runtime_arch_override_only_applies_to_windows_arm64() {
+        assert_eq!(runtime_arch_for("arm64", true, Some("x64")), "x64");
+        assert_eq!(runtime_arch_for("arm64", true, Some(" x64 ")), "x64");
+        assert_eq!(runtime_arch_for("arm64", true, None), "arm64");
+        assert_eq!(runtime_arch_for("arm64", true, Some("")), "arm64");
+        assert_eq!(runtime_arch_for("arm64", true, Some("arm64")), "arm64");
+        assert_eq!(runtime_arch_for("arm64", false, Some("x64")), "arm64");
+        assert_eq!(runtime_arch_for("x64", false, Some("x64")), "x64");
     }
 
     #[test]
