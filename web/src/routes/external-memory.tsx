@@ -1,4 +1,6 @@
+import { Navigate } from "react-router-dom";
 import { BrainCircuit, Database, SlidersHorizontal } from "lucide-react";
+import { useSupportedMemoryProviders } from "@/hooks/use-memory-provider-support";
 import { MemoryBackendsPanel } from "@/components/memory/memory-backends-panel";
 import { MEMORY_BACKEND_META } from "@/components/memory/memory-backend-utils";
 import type { VisibleMemoryProvider } from "@/hooks/use-memory";
@@ -16,7 +18,7 @@ const PAGE_COPY = {
     sub: "配置",
     eyebrow: "Hermes Agent 外置记忆",
     heading: "外置记忆配置",
-    description: "查看当前档案启用的记忆后端及总体状态，并进入 OpenViking 或 Hindsight 完成接入配置。",
+    description: "查看当前档案启用的记忆后端及总体状态，并进入外置记忆后端完成接入配置。",
     icon: SlidersHorizontal,
   },
   openviking: {
@@ -38,6 +40,9 @@ const PAGE_COPY = {
 } as const;
 
 export function ExternalMemoryRoute({ page }: ExternalMemoryRouteProps) {
+  const supported = useSupportedMemoryProviders();
+  // D-0061: a backend this kernel cannot run (Hindsight from 0.23 on) has no page of its own.
+  if (page !== "config" && !supported.includes(page)) return <Navigate to="/memconfig" replace />;
   const copy = PAGE_COPY[page];
   const Icon = copy.icon;
   return (

@@ -7,6 +7,7 @@ import { AppTopBar } from "./app-top-bar";
 import { AppSidebar } from "./app-sidebar";
 import { AppStatusBar } from "./app-status-bar";
 import { ConnectionTargetNotice } from "./connection-target-notice";
+import { TelemetryNotice } from "@/components/telemetry-notice";
 import { ModelOnboardingDialog } from "./model-onboarding-dialog";
 import s from "./app-shell.module.css";
 
@@ -47,6 +48,7 @@ export function AppShell({ children }: AppShellProps) {
       </div>
       <div className={s.mainSlot}>
         <ConnectionTargetNotice />
+        <TelemetryNotice />
         {children}
         <ModelOnboardingDialog />
       </div>

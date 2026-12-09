@@ -77,6 +77,7 @@ import { gatewayRestartButtonLabel, gatewayRestartTitle } from "@/lib/gateway-re
 import { composerModifiedEnterLabel, type ComposerSubmitShortcut } from "@/lib/composer-submit-shortcut";
 import type { ConfigSchemaField, CronJob, DesktopUpdateCheckResult, RuntimeInfo, RuntimeUpdateCheckResult } from "@hermes/protocol";
 import { CopyButton } from "@/components/ui/copy-button";
+import { TELEMETRY_FIELDS_SUMMARY, TELEMETRY_NOT_COLLECTED_SUMMARY, TELEMETRY_PRIVACY_URL } from "@/components/telemetry-notice";
 import { DiagnosticCopyButton } from "@/components/ui/diagnostic-copy-button";
 import { useCommunityFeed } from "@/hooks/use-community-feed";
 import { WandermindsMark } from "@/components/brand/wanderminds-mark";
@@ -191,7 +192,7 @@ export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
       } />
       {assistantProfileError ? <p className={s.assistantProfileError}>{assistantProfileError}</p> : null}
       <p className={s.assistantProfileStorageHint}>名称和头像只影响桌面端的显示，不会改变模型本身。清空名称、移除头像即可恢复默认。</p>
-      <Row label="匿名使用统计" sub="发送版本号、系统类型、语言等匿名信息，帮助我们改进产品。不会包含对话内容、密钥或任何能识别你身份的信息。" right={
+      <Row label="使用统计" sub={<>每天上报一次：{TELEMETRY_FIELDS_SUMMARY}{TELEMETRY_NOT_COLLECTED_SUMMARY}数据存放在境外的 Cloudflare，保存 3 个月。<button type="button" className={s.inlineLinkButton} onClick={() => void openExternalUrl(TELEMETRY_PRIVACY_URL)}>隐私说明</button></>} right={
         <RadioGroup value={telemetryEnabled ? "on" : "off"} options={[{ value: "off", label: "关闭" }, { value: "on", label: "开启" }]} onChange={(v) => setTelemetryEnabled(v === "on")} />
       } />
       <ApprovalModeSection />
@@ -1794,7 +1795,7 @@ function formatRuntimeUpdateResult(result: RuntimeUpdateCheckResult): string {
 
 /* ── Shared Components ───────────────────────────────────────────────── */
 
-function Row({ label, sub, right }: { label: string; sub?: string; right: React.ReactNode }) {
+function Row({ label, sub, right }: { label: string; sub?: React.ReactNode; right: React.ReactNode }) {
   return (
     <div className={s.row}>
       <div className={s.rowLeft}>
