@@ -2,6 +2,16 @@ import { invalidateAttachedSessions } from "./session-map";
 import { parseGatewayEvent, type GatewayEvent } from "@hermes/protocol";
 import { runtime } from "./runtime";
 import { assertCompatible, ensureBackendCompatible, getVersionCheckState, resetVersionCheck } from "./version-check";
+import {
+  METHOD_NOT_FOUND,
+  clarifyPayloadFromRequest,
+  expireEventForCancel,
+  isServerRequestFrame,
+  translateLegacyAnswer,
+  translateServerRequest,
+  type OpenServerRequest,
+  type ServerRequestFrame,
+} from "./gateway-server-requests";
 
 export type ConnectionState = "idle" | "connecting" | "open" | "closed" | "error";
 
@@ -72,6 +82,16 @@ export class GatewayClient {
   private nextId = 1;
   private lateReceipts = new EventTarget();
   private abortConnect: (() => void) | null = null;
+  /** 服务端请求（新内核）：按 id 记着还没答完的，撤回和断线回放都按它对。 */
+  private openServerRequests = new Map<string, OpenServerRequest>();
+  /**
+   * 当前连接的网关是否接受 `client.capabilities {server_requests: true}`。
+   * null = 还没答复；false = 旧内核（cn.27 没有这个方法）。只用于诊断，
+   * 应答走哪套协议按 request_id 判断（见 gateway-server-requests.ts）。
+   */
+  private _serverRequests: boolean | null = null;
+
+  get serverRequestsSupported(): boolean | null { return this._serverRequests; }
 
   private autoReconnect = false;
   private reconnectAttempts = 0;
@@ -163,6 +183,9 @@ export class GatewayClient {
         settled = true;
         clearConnectState();
         this.reconnectAttempts = 0;
+        // 本连接的第一帧：声明会应答服务端请求。必须在任何 session.resume /
+        // prompt.submit 之前写出，否则新内核会把这条连接当成老客户端。
+        this.advertiseCapabilities(ws);
         this.setState("open");
         resolve();
       };
@@ -322,7 +345,95 @@ export class GatewayClient {
     }
   }
 
+  private advertiseCapabilities(ws: WebSocket) {
+    this._serverRequests = null;
+    const id = `w${this.nextId++}`;
+    const timer = setTimeout(() => this.pending.delete(id), DEFAULT_CONNECT_TIMEOUT_MS);
+    this.pending.set(id, {
+      resolve: () => { if (this.ws === ws) this._serverRequests = true; },
+      // 旧内核没有 client.capabilities：报错即旧协议，照旧用事件 + *.respond。
+      reject: () => { if (this.ws === ws) this._serverRequests = false; },
+      timer,
+    });
+    try {
+      ws.send(JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method: "client.capabilities",
+        params: { server_requests: true },
+      }));
+    } catch {
+      clearTimeout(timer);
+      this.pending.delete(id);
+    }
+  }
+
+  private sendFrame(frame: Record<string, unknown>): boolean {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      ws.send(JSON.stringify({ jsonrpc: "2.0", ...frame }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private handleServerRequest(request: ServerRequestFrame) {
+    const translated = translateServerRequest(request);
+    if (!translated) {
+      this.sendFrame({
+        id: request.id,
+        error: { code: METHOD_NOT_FOUND, message: `Hermes CN Desktop 不处理 ${request.method}` },
+      });
+      return;
+    }
+    this.openServerRequests.set(request.id, translated.open);
+    this.emit(translated.event);
+  }
+
+  /** 新协议的 response 帧。没连上时抛错，卡片保留、用户可重试（服务端请求在重连后仍有效）。 */
+  private respondServerRequest(id: string, result: Record<string, unknown>) {
+    if (!this.sendFrame({ id, result })) throw new Error("WebSocket not connected");
+    this.openServerRequests.delete(id);
+  }
+
+  /** `session.resume` 的 open_requests：断线期间没答完的服务端请求，原样重新交给界面。 */
+  private replayOpenRequests(result: unknown) {
+    if (!result || typeof result !== "object") return;
+    const record = result as Record<string, unknown>;
+    const entries = Array.isArray(record.open_requests) ? record.open_requests : [];
+    const requests = entries.filter(isServerRequestFrame);
+    if (!requests.length) return;
+    // 界面恢复提问卡片读的是 pending_clarify；新内核不再给这个字段，从回放里补上。
+    const clarify = requests.find((request) => request.method === "clarify");
+    if (clarify && record.pending_clarify == null) {
+      record.pending_clarify = clarifyPayloadFromRequest(clarify.id, clarify.params ?? {});
+    }
+    // resume 的调用方拿到结果后会先重置该会话的运行时，回放要排在那之后。
+    setTimeout(() => requests.forEach((request) => this.handleServerRequest(request)), 0);
+  }
+
+  private handleRequestCancel(payload: unknown, sessionId: unknown) {
+    if (!payload || typeof payload !== "object") return;
+    const { id, method } = payload as { id?: unknown; method?: unknown };
+    if (typeof id !== "string") return;
+    const open = this.openServerRequests.get(id);
+    this.openServerRequests.delete(id);
+    const expire = expireEventForCancel(open, {
+      id,
+      method: typeof method === "string" ? method : "",
+      sessionId: typeof sessionId === "string" ? sessionId : "",
+    });
+    if (expire) this.emit(expire);
+  }
+
   private handleFrame(frame: any) {
+    if (isServerRequestFrame(frame)) {
+      this.handleServerRequest(frame);
+      return;
+    }
+
     if (frame.id != null && this.pending.has(String(frame.id))) {
       const p = this.pending.get(String(frame.id))!;
       this.pending.delete(String(frame.id));
@@ -341,6 +452,9 @@ export class GatewayClient {
     }
 
     if (frame.method === "event" && frame.params) {
+      if (frame.params.type === "request.cancel") {
+        this.handleRequestCancel(frame.params.payload, frame.params.session_id);
+      }
       const ev = parseGatewayEvent({
         type: frame.params.type,
         session_id: frame.params.session_id,
@@ -356,6 +470,29 @@ export class GatewayClient {
   }
 
   async request<T = unknown>(
+    method: string,
+    params?: Record<string, unknown>,
+    options?: GatewayRequestOptions | number,
+  ): Promise<T> {
+    // 界面按旧协议应答（clarify/sudo/secret 的 *.respond）；request_id 是服务端
+    // 请求的 id 时改走新协议。
+    const answer = translateLegacyAnswer(method, params ?? {});
+    if (answer?.kind === "respond") {
+      await this.connect();
+      this.respondServerRequest(answer.id, answer.result);
+      return answer.reply as T;
+    }
+    if (answer?.kind === "lock") {
+      const locked = await this.send<{ status?: string; remaining?: unknown }>("clarify.lock", answer.params, options);
+      // expired：这次提问已结束（超时 / 被撤回），卡片直接收起。
+      return (locked?.status === "expired" ? { ...locked, remaining: [] } : locked) as T;
+    }
+    const result = await this.send<T>(method, params, options);
+    if (method === "session.resume") this.replayOpenRequests(result);
+    return result;
+  }
+
+  private async send<T = unknown>(
     method: string,
     params?: Record<string, unknown>,
     options?: GatewayRequestOptions | number,

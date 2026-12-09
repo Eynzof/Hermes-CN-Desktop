@@ -61,7 +61,7 @@ describe("official CLI remote compatibility regression", () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
-  it.each([{}, { version: "0.23.0" }])("keeps recovery reachable for unsupported status response %j", async (status) => {
+  it.each([{}, { version: "0.24.0" }])("keeps recovery reachable for unsupported status response %j", async (status) => {
     request.mockResolvedValueOnce(reply(404, {})).mockResolvedValueOnce(reply(200, status));
     expect(await verifyBackendVersion()).toMatchObject({ kind: "deferred", reason: "version" in status ? "external-backend-incompatible" : "external-backend-version-unavailable" });
     expect(() => assertCompatible()).not.toThrow();

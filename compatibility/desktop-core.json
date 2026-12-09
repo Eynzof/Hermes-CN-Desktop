@@ -4,11 +4,13 @@
     {
       "desktopSeries": "0.9",
       "coreSeries": [
-        "0.21"
+        "0.21",
+        "0.23"
       ],
       "externalCoreSeries": [
         "0.21",
-        "0.22"
+        "0.22",
+        "0.23"
       ],
       "runtimeManifestSchemas": [
         2

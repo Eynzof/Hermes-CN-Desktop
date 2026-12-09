@@ -24,8 +24,10 @@ import {
   recoverCompletedTurnFromStoredMessagesAtom,
   removeApprovalAtom,
   removeClarificationAtom,
+  removeSecretPromptAtom,
   recordClarificationAnswerAtom,
   type PendingClarification,
+  type PendingSecretPrompt,
 } from "@/stores/chat";
 import { useSession, useSessionMessages, useSessions } from "@/hooks/use-sessions";
 import { useSkills } from "@/hooks/use-skills";
@@ -49,6 +51,7 @@ import { parseBuiltinComposerCommand } from "@/lib/builtin-commands";
 import { formatCompressNotice } from "@/lib/compress-feedback";
 import { formatElapsedTimer } from "@/lib/format";
 import { getGatewayClient } from "@/lib/gateway-client";
+import { clarifyChoiceLabel } from "@/lib/gateway-server-requests";
 import { useSessionTurnStats } from "@/hooks/use-session-turn-stats";
 import {
   buildComposerContextUsage,
@@ -688,6 +691,7 @@ export function DetailRoute() {
     [config, contextSelection],
   );
   const pendingApproval = runtime.pendingApprovals[0] ?? null;
+  const pendingSecret = runtime.pendingSecrets?.[0] ?? null;
 
   const composerTick = useComposerTimer(runtimeIsBusy, runtime.turnStartedAt);
   // Task-level stall watchdog: detects a turn wedged on a dead provider call
@@ -808,8 +812,9 @@ export function DetailRoute() {
             loading={isLoading && runtime.messages.length === 0}
             statusMessage={timelineStatus}
             pendingApproval={
-              pendingApproval || pendingClarification ? <>
+              pendingApproval || pendingClarification || pendingSecret ? <>
                 {pendingApproval && <ApprovalDialog approval={pendingApproval} />}
+                {pendingSecret && <SecretPromptDialog key={pendingSecret.requestId} request={pendingSecret} />}
                 {pendingClarification && (
                   <ClarificationDialog
                     key={`${pendingClarification.requestId}:${Object.keys(pendingClarification.answers ?? {}).length}`}
@@ -975,7 +980,7 @@ function ClarificationDialog({ request }: { request: PendingClarification }) {
               onChange={(event) => setSelected(multiSelect
                 ? event.target.checked ? [...selected, choice] : selected.filter((item) => item !== choice)
                 : [choice])} />
-            {choice}
+            {clarifyChoiceLabel(choice)}
           </label>
         ))}
       </div>
@@ -983,6 +988,62 @@ function ClarificationDialog({ request }: { request: PendingClarification }) {
       {error && <div className={s.approvalError}>发送失败：{error}</div>}
       <div className={s.approvalActions}>
         <button className={s.approvalApprove} type="submit" disabled={sending || !canSend}>{sending ? "发送中…" : "提交回答"}</button>
+      </div>
+    </form>
+  );
+}
+
+// sudo 密码 / 密钥输入。旧内核走 sudo.respond {password} / secret.respond {value}，
+// 新内核由 GatewayClient 按 request_id 改成服务端请求的 response 帧。空字符串 = 跳过。
+function SecretPromptDialog({ request }: { request: PendingSecretPrompt }) {
+  const remove = useSetAtom(removeSecretPromptAtom);
+  const [value, setValue] = useState("");
+  const [sending, setSending] = useState<"submit" | "skip" | null>(null);
+  const [error, setError] = useState("");
+  const isSudo = request.kind === "sudo";
+  const respond = async (answer: string, action: "submit" | "skip") => {
+    if (sending) return;
+    setSending(action);
+    setError("");
+    try {
+      await getGatewayClient().request(isSudo ? "sudo.respond" : "secret.respond", {
+        request_id: request.requestId,
+        ...(isSudo ? { password: answer } : { value: answer }),
+      });
+      setValue("");
+      remove(request);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSending(null);
+    }
+  };
+  const title = isSudo ? "需要 sudo 密码" : `需要填写 ${request.envVar || "密钥"}`;
+  return (
+    <form className={s.approvalCard} aria-label={title} onSubmit={(event) => { event.preventDefault(); if (value) void respond(value, "submit"); }}>
+      <div className={s.approvalHeader}>🔒 {title}</div>
+      {isSudo && request.command && <div className={s.approvalCommand}>{request.command}</div>}
+      {!isSudo && request.prompt && <div className={s.approvalReason}>{request.prompt}</div>}
+      <input
+        className={s.clarificationInput}
+        style={{ minHeight: 0 }}
+        type="password"
+        autoComplete="off"
+        aria-label={isSudo ? "sudo 密码" : "密钥"}
+        placeholder={isSudo ? "输入本机登录密码，只用于这条命令" : "粘贴后提交，会写入当前档案的 .env"}
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        disabled={sending !== null}
+        autoFocus
+      />
+      {error && <div className={s.approvalError}>发送失败：{error}</div>}
+      <div className={s.approvalActions}>
+        <button className={s.approvalApprove} type="submit" disabled={sending !== null || !value}>
+          {sending === "submit" ? "发送中…" : "提交"}
+        </button>
+        <button className={s.approvalDeny} type="button" onClick={() => void respond("", "skip")} disabled={sending !== null}>
+          {sending === "skip" ? "发送中…" : "跳过"}
+        </button>
       </div>
     </form>
   );

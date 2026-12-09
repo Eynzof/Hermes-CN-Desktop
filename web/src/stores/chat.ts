@@ -71,6 +71,17 @@ export interface PendingApproval {
   reason?: string;
 }
 
+export interface PendingSecretPrompt {
+  requestId: string;
+  sessionId: string;
+  kind: "sudo" | "secret";
+  /** sudo：要执行的命令（服务端已脱敏，旧内核不给）。 */
+  command?: string;
+  /** secret：要写入的环境变量名与提示语。 */
+  envVar?: string;
+  prompt?: string;
+}
+
 export interface PendingClarificationQuestion {
   qid: string;
   question: string;
@@ -103,6 +114,8 @@ export interface ChatSessionRuntime {
   streamStatus: StreamStatus;
   pendingApprovals: PendingApproval[];
   pendingClarifications?: PendingClarification[];
+  /** sudo 密码 / 密钥输入（旧内核 sudo.request、secret.request；新内核 sudo、secret 服务端请求）。 */
+  pendingSecrets?: PendingSecretPrompt[];
   statusMessage: string;
   statusKind?: string;
   statusUpdatedAt?: number;
@@ -233,6 +246,7 @@ function resetStream(runtime: ChatSessionRuntime, now: number): ChatSessionRunti
   return {
     ...runtime,
     pendingClarifications: [],
+    pendingSecrets: [],
     statusMessage: "",
     statusKind: undefined,
     statusUpdatedAt: undefined,
@@ -1096,6 +1110,7 @@ function reduceGatewayEventInner(
       return {
         ...next,
         pendingClarifications: [],
+        pendingSecrets: [],
         streamStatus: isErrorCompletion ? "error" : "complete",
         settledTurn: { at: now, turnId: settledTurnIdFor(runtime, event, payload) },
         pendingTurnStart: undefined,
@@ -1236,6 +1251,40 @@ function reduceGatewayEventInner(
     case "clarify.expire":
       return { ...runtime, pendingClarifications: (runtime.pendingClarifications ?? []).filter((r) => r.requestId !== payload.request_id) };
 
+    case "approval.expire":
+      return {
+        ...runtime,
+        pendingApprovals: runtime.pendingApprovals.filter((item) => item.requestId !== payload.request_id),
+      };
+
+    case "sudo.request":
+    case "secret.request": {
+      if (typeof payload.request_id !== "string" || !payload.request_id) return runtime;
+      const kind = event.type === "sudo.request" ? "sudo" : "secret";
+      const prompt: PendingSecretPrompt = {
+        requestId: payload.request_id,
+        sessionId,
+        kind,
+        ...(typeof payload.command === "string" && payload.command ? { command: payload.command } : {}),
+        ...(typeof payload.env_var === "string" && payload.env_var ? { envVar: payload.env_var } : {}),
+        ...(typeof payload.prompt === "string" && payload.prompt ? { prompt: payload.prompt } : {}),
+      };
+      return {
+        ...runtime,
+        pendingSecrets: [
+          ...(runtime.pendingSecrets ?? []).filter((item) => item.requestId !== prompt.requestId),
+          prompt,
+        ],
+        updatedAt: now,
+      };
+    }
+    case "sudo.expire":
+    case "secret.expire":
+      return {
+        ...runtime,
+        pendingSecrets: (runtime.pendingSecrets ?? []).filter((item) => item.requestId !== payload.request_id),
+      };
+
     case "approval.request": {
       const requestId = String(payload.request_id ?? `approval-${now}`);
       const approval: PendingApproval = {
@@ -1286,6 +1335,7 @@ function reduceGatewayEventInner(
       return {
         ...next,
         pendingClarifications: [],
+        pendingSecrets: [],
         streamStatus: "error",
         settledTurn: { at: now, turnId: settledTurnIdFor(runtime, event, payload) },
         pendingTurnStart: undefined,
@@ -1369,6 +1419,7 @@ export const markSessionInterruptedAtom = atom(null, (get, set, sessionId: strin
       ...runtime,
       interrupted: true,
       pendingClarifications: [],
+      pendingSecrets: [],
       streamStatus: waiting ? runtime.streamStatus : "idle",
       statusMessage: "",
       statusKind: undefined,
@@ -1420,7 +1471,8 @@ function isRecoverableStoredAssistant(liveAssistant: HermesUIMessage, storedAssi
  * 留下的残片，Core 不会再为它发 message.complete。返回这条残片的 id。
  */
 function strandedAssistantId(runtime: ChatSessionRuntime): string | undefined {
-  if (runtime.pendingApprovals.length > 0 || (runtime.pendingClarifications?.length ?? 0) > 0) return undefined;
+  if (runtime.pendingApprovals.length > 0 || (runtime.pendingClarifications?.length ?? 0) > 0
+    || (runtime.pendingSecrets?.length ?? 0) > 0) return undefined;
   const activeCandidate = runtime.activeAssistantId
     ? runtime.messages.find((message) => message.id === runtime.activeAssistantId)
     : undefined;
@@ -1992,6 +2044,13 @@ export const restorePendingClarificationAtom = atom(null, (_get, set, sessionId:
       : runtime;
     return reduceGatewayEvent(current, { type: "clarify.request", session_id: sessionId, payload: pending });
   }));
+});
+
+export const removeSecretPromptAtom = atom(null, (_get, set, request: Pick<PendingSecretPrompt, "sessionId" | "requestId">) => {
+  set(chatRuntimeBySessionAtom, (state) => updateSessionRuntime(state, request.sessionId, (runtime) => ({
+    ...runtime,
+    pendingSecrets: (runtime.pendingSecrets ?? []).filter((r) => r.requestId !== request.requestId),
+  })));
 });
 
 export const removeClarificationAtom = atom(null, (_get, set, request: PendingClarification) => {

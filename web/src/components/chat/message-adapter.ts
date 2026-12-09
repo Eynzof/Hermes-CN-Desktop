@@ -338,10 +338,33 @@ function normalizeProcessNotificationText(text: string): string | null {
 // blank the whole history, but we drop them here cleanly.
 const RENDERABLE_LEGACY_ROLES = new Set(["user", "assistant", "system", "tool"]);
 
+// 新内核（官方 v0.23 起）把回复中途的 /steer 落成一条独立的 user 行
+// （display_kind = "steer"），内容是给模型看的带外标记：
+//   [OUT-OF-BAND USER MESSAGE — …]\nUser injection prompt: <原话>\n[/OUT-OF-BAND USER MESSAGE]
+// REST 另给 display_content（用户原话）。显示时只取原话，和 live 侧的 steer part
+// 对得上（expandPersistedSteers 按文字匹配）。旧内核没有这种行，不受影响。
+const STEER_MARKER_OPEN_RE = /^\s*\[OUT-OF-BAND USER MESSAGE[^\]\n]*\]\s*/;
+const STEER_MARKER_CLOSE_RE = /\s*\[\/OUT-OF-BAND USER MESSAGE\]\s*$/;
+
+export function steerRowText(msg: Pick<SessionMessage, "role" | "content"> & { display_kind?: unknown; display_content?: unknown }): string | undefined {
+  if (msg.role !== "user" || msg.display_kind !== "steer") return undefined;
+  if (typeof msg.display_content === "string" && msg.display_content.trim()) return msg.display_content.trim();
+  if (typeof msg.content !== "string") return undefined;
+  const text = msg.content
+    .replace(STEER_MARKER_OPEN_RE, "")
+    .replace(STEER_MARKER_CLOSE_RE, "")
+    .replace(/^(?:User injection prompt:\s*)+/, "")
+    .trim();
+  return text || undefined;
+}
+
 export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): HermesUIMessage | null {
   const createdAt = msg.timestamp ? msg.timestamp * 1000 : Date.now();
 
   if (!RENDERABLE_LEGACY_ROLES.has(msg.role)) return null;
+
+  const steerText = steerRowText(msg);
+  if (steerText !== undefined) msg = { ...msg, content: steerText };
 
   // Belt-and-suspenders: drop metadata-only user messages that slipped past
   // the Core API-boundary filter (_normalize_message_content in web_server.py).

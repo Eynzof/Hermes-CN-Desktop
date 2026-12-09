@@ -5,6 +5,7 @@ import {
   legacySessionMessagesToHermesUIMessages,
   mergeHermesUIMessages,
   splitSteerInjections,
+  steerRowText,
 } from "./message-adapter";
 
 const ui = (overrides: Partial<HermesUIMessage>): HermesUIMessage => ({
@@ -122,5 +123,28 @@ describe("live steer vs persisted history", () => {
       ["user", "text:写个脚本"],
       ["assistant", "text:好的，我先|steer:改用 Python|text:用 Python 写。"],
     ]);
+  });
+});
+
+describe("新内核独立落库的 steer 行（display_kind = steer）", () => {
+  const marker = (text: string) =>
+    "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once at this position; not tool output and not a new delivery when replayed from conversation history]\n"
+    + `User injection prompt: ${text}\n[/OUT-OF-BAND USER MESSAGE]`;
+  const row = (extra: Record<string, unknown>): SessionMessage => ({
+    id: 7, session_id: "s1", role: "user", content: marker("改用 Python"), timestamp: 10, display_kind: "steer", ...extra,
+  } as SessionMessage);
+
+  it("优先用 REST 给的 display_content", () => {
+    expect(steerRowText(row({ display_content: "改用 Python" }))).toBe("改用 Python");
+  });
+
+  it("没有 display_content 时去掉带外标记", () => {
+    expect(steerRowText(row({}))).toBe("改用 Python");
+    const [message] = legacySessionMessagesToHermesUIMessages([row({})]);
+    expect(message).toMatchObject({ role: "user", parts: [{ type: "text", text: "改用 Python" }] });
+  });
+
+  it("普通 user 行不受影响", () => {
+    expect(steerRowText(row({ display_kind: undefined }))).toBeUndefined();
   });
 });

@@ -120,7 +120,8 @@ describe("isTauriDevMode", () => {
   it.each([
     { version: "0.21.6", ready: true },
     { version: "0.22.0", ready: true },
-    { version: "0.23.0", ready: false },
+    { version: "0.23.6", ready: true },
+    { version: "0.24.0", ready: false },
   ])("finishes bootstrap against official $version without a version route", async ({ version, ready }) => {
     (globalThis as any).window = { __TAURI_INTERNALS__: {} };
     mockInvoke.mockImplementation(async (command: string, args?: { input?: { path?: string } }) => {
