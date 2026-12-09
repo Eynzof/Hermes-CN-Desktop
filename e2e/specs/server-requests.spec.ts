@@ -16,7 +16,7 @@ async function send(page: Page, text: string) {
 
 const replies = (page: Page) => page.getByRole("log").locator('[data-role="assistant"]');
 
-// cn.27 在发出审批前要做一轮较慢的危险命令检查，实测 16 秒以上才出卡片。
+// cn.27 的危险命令检查比新内核慢（tirith 已在 harness 里关掉），留些余量。
 const APPROVAL_TIMEOUT = 60_000;
 
 test("审批卡片：允许后命令继续执行", async ({ page }) => {
