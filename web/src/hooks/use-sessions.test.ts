@@ -282,3 +282,19 @@ describe("fetchSessionMessages 历史回退", () => {
     expect(result.messages).toHaveLength(3);
   });
 });
+
+describe("新内核全新安装时的会话列表", () => {
+  beforeEach(() => mockFetchJSON.mockReset());
+
+  it("503 Session store is not initialized 按空列表处理", async () => {
+    mockFetchJSON.mockRejectedValueOnce(new Error(
+      'HTTP 503: {"detail":"Session store is not initialized. Start this profile\'s gateway to initialize it."}',
+    ));
+    await expect(fetchSessionsList(50, 0)).resolves.toMatchObject({ sessions: [], total: 0 });
+  });
+
+  it("其它 503（存储忙、库损坏）照旧报错", async () => {
+    mockFetchJSON.mockRejectedValueOnce(new Error('HTTP 503: {"detail":"Session store is busy (disk I/O or lock). Retry; the list was not cleared."}'));
+    await expect(fetchSessionsList(50, 0)).rejects.toThrow("busy");
+  });
+});

@@ -427,6 +427,14 @@ export default defineConfig({
         target: API_PROXY_TARGET,
         changeOrigin: true,
         ws: true,
+        // changeOrigin 只改 Host，不改 Origin。v0.23 内核的 /api/ws 拒绝
+        // 其他本机端口的 Origin（403 origin_mismatch），cn.27 不拒。开发服务器
+        // 和 e2e 的页面都在 Vite 端口上，所以 WS 握手时把 Origin 改成内核自己的地址。
+        configure: (proxy) => {
+          proxy.on("proxyReqWs", (proxyReq) => {
+            proxyReq.setHeader("origin", new URL(API_PROXY_TARGET).origin);
+          });
+        },
       },
       // MemOS FS proxy must be registered BEFORE /v1 — Vite matches proxy
       // contexts in registration order (see vite proxyMiddleware).

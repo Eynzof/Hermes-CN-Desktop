@@ -83,6 +83,17 @@ interface FetchSessionsOptions extends UseSessionsOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * 新内核（官方 v0.23 起）全新安装、还没建过会话时，state.db 不存在，
+ * `GET /api/sessions` 返回 503「Session store is not initialized」，第一次
+ * session.create 之后才恢复 200。旧内核这时返回空列表，这里按空列表处理。
+ * 只认这一种 503：存储忙、库损坏的 503 仍然报错，侧栏保留原来的列表。
+ */
+export function isUninitializedSessionStoreError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return /^HTTP 503:/.test(error.message) && /session store is not initialized/i.test(error.message);
+}
+
 function sessionsPath(limit: number, offset: number, includeArchived: boolean): string {
   return `/api/sessions?limit=${limit}&offset=${offset}&order=recent${includeArchived ? "&include_archived=true" : ""}`;
 }
@@ -108,11 +119,17 @@ export async function fetchSessionsList(
   let total = 0;
 
   for (let count = 0; count < MAX_SESSION_LIST_PAGES; count += 1) {
-    const page = await fetchJSON(
-      sessionsPath(pageLimit, pageOffset, includeArchived),
-      { signal: opts.signal },
-      SessionsResponse,
-    );
+    let page: SessionsResponse;
+    try {
+      page = await fetchJSON(
+        sessionsPath(pageLimit, pageOffset, includeArchived),
+        { signal: opts.signal },
+        SessionsResponse,
+      );
+    } catch (error) {
+      if (!isUninitializedSessionStoreError(error)) throw error;
+      break;
+    }
     if (count === 0) total = page.total;
     const previousSize = sessions.size;
     for (const session of page.sessions) {

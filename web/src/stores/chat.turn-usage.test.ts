@@ -43,6 +43,10 @@ async function runTurn(
   text: string,
   payload: Record<string, unknown>,
 ): Promise<void> {
+  // 助手消息 id 是 live-assistant-<毫秒>。CI 机器快，同一会话两轮可能落在同一毫秒，
+  // id 相同，后一轮的统计行就覆盖了前一轮。每轮开始前等时钟走过一毫秒。
+  const startedAt = Date.now();
+  while (Date.now() === startedAt) await new Promise((resolve) => setTimeout(resolve, 1));
   store.set(applyGatewayEventAtom, ev(sessionId, "message.start"));
   store.set(applyGatewayEventAtom, ev(sessionId, "message.delta", { text }));
   store.set(applyGatewayEventAtom, ev(sessionId, "message.complete", { text, status: "complete", ...payload }));

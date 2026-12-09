@@ -287,9 +287,9 @@ describe("version-check", () => {
     });
 
     it.each([
-      ["0.23.0", "0.23.0", "当前桌面端兼容的内核版本：0.21.x"],
+      ["0.24.0", "0.24.0", "当前桌面端兼容的内核版本：0.21.x / 0.23.x"],
       ["0.21.0", "0.21.1", "内核安装记录中的版本：0.21.0"],
-      ["0.21.0", "0.23.0", "当前桌面端兼容的内核版本：0.21.x"],
+      ["0.21.0", "0.24.0", "当前桌面端兼容的内核版本：0.21.x / 0.23.x"],
     ])("explains a managed mismatch for record %s and backend %s", async (record, actual, expectedLine) => {
       const fatalErrorAndExit = vi.fn(() => new Promise<never>(() => {}));
       stubDesktopRequest({ version: actual, name: "hermes-agent" });

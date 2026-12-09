@@ -1667,10 +1667,12 @@ mod tests {
             .unwrap_err()
             .contains("不能低于"));
 
+        // Desktop 0.9.8 起内置 v0.23.6 内核，0.9 壳接受 0.23；更早的壳内嵌的是
+        // 自己那份矩阵，仍然拒绝只换内核的升级（0.8 壳见上一个用例）。
         assert!(CompatibilityMatrix::parse_embedded()
             .unwrap()
             .check(env!("CARGO_PKG_VERSION"), "0.23.0-cn.20")
-            .is_err());
+            .is_ok());
     }
 
     #[test]

@@ -79,5 +79,8 @@ export function coreEnv() {
     OPENAI_API_KEY: "e2e-test-key",
     // Keep model-catalog/telemetry lookups from reaching the network in CI.
     HERMES_NO_ANALYTICS: "1",
+    // cn.27 首次跑危险命令检查时会从 GitHub 下载 tirith 扫描器，审批卡片要等几十秒，
+    // 时长看网速。e2e 测的是卡片流程，关掉它（v0.23 已不带 tirith）。
+    TIRITH_ENABLED: "false",
   };
 }

@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import time
 import uuid
 from typing import Any
@@ -68,16 +69,24 @@ def _extract_image_bytes(content: Any) -> int:
     return total
 
 
+# v0.23 内核会在安装后的第一条用户消息末尾追加 "\n\n[System note: ...]"
+# （agent/onboarding.py 的首条消息引导），配置开关只能换掉内容、去不掉。
+# 触发词要整句匹配，所以识别前先把这段剥掉。
+_SYSTEM_NOTE_SUFFIX = re.compile(r"\s*\[System note:.*\]\s*$", re.S)
+
+
 def _text_of(content: Any) -> str:
     if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return " ".join(
+        text = content
+    elif isinstance(content, list):
+        text = " ".join(
             part.get("text", "")
             for part in content
             if isinstance(part, dict) and part.get("type") == "text"
         )
-    return ""
+    else:
+        return ""
+    return _SYSTEM_NOTE_SUFFIX.sub("", text)
 
 
 DELEGATE_MARKER = "delegate-cli-e2e:"
@@ -164,6 +173,14 @@ _IMAGE_PNG_B64 = base64.b64encode(bytes.fromhex(
     "890000000d49444154789c6300010000000500010d0a2db40000000049454e44ae426082"
 )).decode()
 IMAGE_GEN_MARKER = "image-gen-e2e:"
+
+# 触发词 -> (工具名, 参数)。sudo 用 `sudo -n true`：免密探测失败就会向用户要密码，
+# 拿到密码后命令仍带 -n，sudo 不会真的校验密码，测试机不留失败的提权记录。
+SERVER_REQUEST_TOOL_CALLS: dict[str, tuple[str, dict[str, Any]]] = {
+    "approval-e2e": ("terminal", {"command": "rm -rf /tmp/hermes-e2e-approval-probe-does-not-exist"}),
+    "sudo-e2e": ("terminal", {"command": "sudo -n true"}),
+    "secret-e2e": ("skill_view", {"name": "e2e-secret-skill"}),
+}
 _image_requests: list[dict[str, Any]] = []
 
 
@@ -222,6 +239,10 @@ async def chat_completions(request: Request):
             {"question": "选择平台", "choices": ["Mac", "Windows"], "multi_select": True},
             {"question": "填写验收标记"},
         ]}
+    elif user_text in SERVER_REQUEST_TOOL_CALLS and not after_tool:
+        # 驱动 Core 向 Desktop 要答案：审批（危险命令）、sudo 密码、技能缺的密钥。
+        # 旧内核走 *.request 事件 + *.respond，新内核走服务端 JSON-RPC 请求。
+        tool_name, delegate_args = SERVER_REQUEST_TOOL_CALLS[user_text]
     elif user_text == "v090-subagent-control" and not after_tool:
         tool_name = "delegate_task"
         delegate_args = {"tasks": [{"goal": "v090-child-wait: 验证桌面子任务控制。", "toolsets": ["terminal"]}]}
@@ -273,6 +294,8 @@ async def chat_completions(request: Request):
 
     if after_tool and user_text.startswith(IMAGE_GEN_MARKER):
         reply = "IMAGE-GEN-E2E-DONE：" + _text_of(messages[-1].get("content"))[:400]
+    elif after_tool and user_text in SERVER_REQUEST_TOOL_CALLS:
+        reply = f"{user_text} result: " + _text_of(messages[-1].get("content"))[:600]
     elif after_tool and user_text == "clarify-batch-e2e":
         reply = "Clarify result: " + _text_of(messages[-1].get("content"))
     elif messages and messages[-1].get("role") == "tool":
