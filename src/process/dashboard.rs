@@ -1017,8 +1017,13 @@ fn spawn_dashboard(
     // reserved key, so this explicit set is the single source of child PATH.
     // Prepend the bundled node bin dir (P-032) so /chat's Ink TUI and
     // node-based MCP servers work without a host Node install.
-    let effective_path = crate::process::runtime::prepend_bundled_node_to_path(
-        crate::path_resolver::effective_path_os(),
+    // `desktop-bin` (the managed runtime's `hermes` launcher) goes first so
+    // the Agent's terminal tool runs the desktop's own CLI, not another
+    // install on the login PATH.
+    let effective_path = crate::process::runtime::prepend_desktop_cli_to_path(
+        crate::process::runtime::prepend_bundled_node_to_path(
+            crate::path_resolver::effective_path_os(),
+        ),
     );
     cmd.env("PATH", &effective_path);
     let session_token = session_token_for_spawn();
@@ -1052,6 +1057,12 @@ fn spawn_dashboard(
     }
     cmd.args(&prefix_args)
         .env("HERMES_HOME", &options.hermes_home)
+        // Core (P-109) re-pins this dir first on every terminal-tool command,
+        // after its login-shell snapshot has reordered PATH.
+        .env(
+            "HERMES_DESKTOP_CLI_DIR",
+            crate::process::runtime::desktop_cli_dir(),
+        )
         .env(
             "HERMES_DASHBOARD_TUI",
             std::env::var("HERMES_DASHBOARD_TUI").unwrap_or_else(|_| "1".to_string()),

@@ -1304,6 +1304,33 @@ pub fn current_tui_dir() -> Option<PathBuf> {
 /// child resolves the runtime's `node`/`npm`/`npx` via PATH — for the Ink TUI,
 /// node-based MCP stdio servers, playwright, and `npx tsc`. Returns `base`
 /// unchanged when no bundled node is installed. See FORK_NOTES P-032.
+/// Directory holding the `hermes` launcher (`hermes` / `hermes.cmd`) that
+/// always points at the active managed runtime. Refreshed by
+/// `current_runtime_with_cli()` before every dashboard spawn.
+pub fn desktop_cli_dir() -> PathBuf {
+    runtime_root().join("desktop-bin")
+}
+
+/// Put `desktop-bin` first on a spawned child's PATH, so `hermes` typed by the
+/// Agent in its terminal tool runs the desktop's own runtime against the
+/// desktop's HERMES_HOME — not some other install that happens to be on the
+/// login PATH (e.g. `~/.local/bin/hermes` from the official installer, which
+/// reads and writes `~/.hermes`). Found by the agent self-audit: the skill told
+/// it to `hermes config set ...` and the change landed in the wrong home.
+pub fn prepend_desktop_cli_to_path(base: std::ffi::OsString) -> std::ffi::OsString {
+    prepend_dir_to_path(&desktop_cli_dir(), base)
+}
+
+/// Prepend `dir` (when it exists) and drop later duplicates of it.
+pub(crate) fn prepend_dir_to_path(dir: &Path, base: std::ffi::OsString) -> std::ffi::OsString {
+    if !dir.is_dir() {
+        return base;
+    }
+    let mut dirs = vec![dir.to_path_buf()];
+    dirs.extend(std::env::split_paths(&base).filter(|p| p.as_path() != dir));
+    std::env::join_paths(dirs).unwrap_or(base)
+}
+
 pub fn prepend_bundled_node_to_path(base: std::ffi::OsString) -> std::ffi::OsString {
     let Some(node_bin) = current_node_bin_dir() else {
         return base;
@@ -3165,6 +3192,46 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prepend_dir_to_path_puts_desktop_cli_first_and_dedups() {
+        let tmp = TempDir::new().unwrap();
+        let cli = tmp.path().join("desktop-bin");
+        fs::create_dir_all(&cli).unwrap();
+        let other = tmp.path().join("local-bin");
+        let base = std::env::join_paths([other.clone(), cli.clone()]).unwrap();
+        let out = prepend_dir_to_path(&cli, base);
+        let parts: Vec<PathBuf> = std::env::split_paths(&out).collect();
+        assert_eq!(parts, vec![cli, other]);
+    }
+
+    #[test]
+    fn prepend_dir_to_path_leaves_path_alone_when_dir_missing() {
+        let tmp = TempDir::new().unwrap();
+        let base = std::ffi::OsString::from("/usr/bin");
+        let out = prepend_dir_to_path(&tmp.path().join("missing"), base.clone());
+        assert_eq!(out, base);
+    }
+
+    #[test]
+    #[serial]
+    fn desktop_cli_dir_is_where_the_shim_is_written() {
+        let tmp = TempDir::new().unwrap();
+        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+        assert_eq!(desktop_cli_dir(), tmp.path().join("desktop-bin"));
+        let exe = tmp.path().join("runtime-exe");
+        fs::write(&exe, b"").unwrap();
+        ensure_hermes_shim(&desktop_cli_dir(), &exe).unwrap();
+        for name in CLI_ENTRYPOINTS {
+            assert!(desktop_cli_dir().join(name).is_file());
+        }
+        let out = prepend_desktop_cli_to_path(std::ffi::OsString::from("/usr/bin"));
+        assert_eq!(
+            std::env::split_paths(&out).next().unwrap(),
+            tmp.path().join("desktop-bin")
+        );
+        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+    }
+
     use super::*;
     use base64::Engine;
     use ed25519_dalek::pkcs8::EncodePublicKey;
