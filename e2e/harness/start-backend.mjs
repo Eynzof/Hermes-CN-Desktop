@@ -95,6 +95,29 @@ async function main() {
     ].join("\n"),
   );
 
+  // A skill that needs a secret the profile does not have: skill_view asks the
+  // Desktop for it (secret.request on cn.27, a `secret` server request on 0.23+).
+  const secretSkillDir = resolve(HERMES_HOME, "skills", "user", "e2e-secret-skill");
+  mkdirSync(secretSkillDir, { recursive: true });
+  writeFileSync(
+    resolve(secretSkillDir, "SKILL.md"),
+    [
+      "---",
+      "name: e2e-secret-skill",
+      "description: E2E skill that requires a secret.",
+      "category: testing",
+      "required_environment_variables:",
+      "  - name: E2E_SMOKE_TOKEN",
+      "    prompt: E2E 冒烟用的令牌",
+      "---",
+      "",
+      "# Secret Skill",
+      "",
+      "E2E secret skill body.",
+      "",
+    ].join("\n"),
+  );
+
   // Stub SPA dist: index.html (token injected at `</head>`) + an assets dir the
   // dashboard StaticFiles mount requires to exist.
   mkdirSync(resolve(WEB_DIST, "assets"), { recursive: true });
