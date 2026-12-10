@@ -1135,8 +1135,16 @@ fn runtime_bundled_skills_dir(runtime_dir: &Path) -> PathBuf {
     runtime_dir.join("_internal").join(BUNDLED_SKILLS_DIR)
 }
 
+/// The kernel's own plugin tree. Archives may contain a named PyInstaller
+/// directory inside the version directory, and plugins frozen into the runtime
+/// only exist in that directory's `_internal`. Syncing to (and exporting
+/// `HERMES_BUNDLED_PLUGINS` from) any other place hides them from the kernel.
 fn runtime_bundled_plugins_dir(runtime_dir: &Path) -> PathBuf {
-    runtime_dir.join("_internal").join(BUNDLED_PLUGINS_DIR)
+    let payload = find_executable_in(runtime_dir, 2)
+        .and_then(|executable| executable.parent().map(Path::to_path_buf))
+        .filter(|dir| dir.join("_internal").is_dir())
+        .unwrap_or_else(|| runtime_dir.to_path_buf());
+    payload.join("_internal").join(BUNDLED_PLUGINS_DIR)
 }
 
 pub fn current_dashboard_web_dist_dir() -> Option<PathBuf> {
@@ -4689,6 +4697,39 @@ mod tests {
         assert_eq!(read("platforms/feishu/__init__.py"), "runtime");
         assert_eq!(read("memory/mem0/__init__.py"), "runtime");
         assert!(!target.join("leftover").exists());
+    }
+
+    #[test]
+    fn sync_bundled_plugins_targets_the_kernel_payload_dir() {
+        let dir = TempDir::new().unwrap();
+        let resource = dir.path().join("resources");
+        let write_plugin = |root: &Path| {
+            std::fs::create_dir_all(root).unwrap();
+            std::fs::write(root.join("plugin.yaml"), b"name: demo\n").unwrap();
+            std::fs::write(root.join("__init__.py"), b"").unwrap();
+        };
+        write_plugin(
+            &resource
+                .join(BUNDLED_PLUGINS_RESOURCE_DIR)
+                .join("platforms")
+                .join("telegram"),
+        );
+        // Released archives unpack to `<version>/<runtime name>/<executable>`.
+        let runtime = dir.path().join("0.23.6-cn.1");
+        let payload = runtime.join("hermes-agent-cn-runtime");
+        let frozen = payload.join("_internal").join(BUNDLED_PLUGINS_DIR);
+        write_plugin(&frozen.join("platforms").join("feishu"));
+        std::fs::write(payload.join(primary_runtime_name()), b"").unwrap();
+
+        let target = sync_bundled_plugins_from_resource(Some(&resource), &runtime)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(target, frozen);
+        assert_eq!(runtime_bundled_plugins_dir(&runtime), frozen);
+        assert!(frozen.join("platforms/telegram/plugin.yaml").is_file());
+        assert!(frozen.join("platforms/feishu/plugin.yaml").is_file());
+        assert!(!runtime.join("_internal").exists());
     }
 
     #[test]
