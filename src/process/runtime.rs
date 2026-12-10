@@ -1393,10 +1393,33 @@ fn sync_bundled_plugins_from_resource(
 
     let target = runtime_bundled_plugins_dir(runtime_dir);
     if target.exists() {
-        fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+        remove_replaced_plugins(&source, &target)?;
     }
     copy_dir_all(&source, &target)?;
     Ok(Some(target))
+}
+
+/// Clear `target` for a fresh copy of `source`, but keep plugins that only the
+/// runtime ships. Since Core 0.23 the Feishu, WeCom, WeChat… adapters and the
+/// external memory providers are added while the runtime is frozen and are not
+/// in the Core `plugins/` tree this resource is staged from; wiping the whole
+/// directory would remove them from the desktop.
+fn remove_replaced_plugins(source: &Path, target: &Path) -> Result<(), String> {
+    for entry in fs::read_dir(target).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+            fs::remove_file(&path).map_err(|e| e.to_string())?;
+            continue;
+        }
+        let replacement = source.join(entry.file_name());
+        if replacement.is_dir() {
+            remove_replaced_plugins(&replacement, &path)?;
+        } else if !contains_plugin_manifest(&path) {
+            fs::remove_dir_all(&path).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 fn sync_runtime_resources_from_resource(
@@ -4627,6 +4650,45 @@ mod tests {
             .join("dashboard")
             .join("plugin_api.py")
             .is_file());
+    }
+
+    #[test]
+    fn sync_bundled_plugins_from_resource_keeps_runtime_only_plugins() {
+        let dir = TempDir::new().unwrap();
+        let resource = dir.path().join("resources");
+        let source = resource.join(BUNDLED_PLUGINS_RESOURCE_DIR);
+        let runtime = dir.path().join("runtime");
+        let target = runtime.join("_internal").join("plugins");
+        let write_plugin = |root: &Path, body: &str| {
+            std::fs::create_dir_all(root).unwrap();
+            std::fs::write(root.join("plugin.yaml"), b"name: demo\n").unwrap();
+            std::fs::write(root.join("__init__.py"), body).unwrap();
+        };
+        write_plugin(&source.join("platforms").join("telegram"), "new");
+        write_plugin(&target.join("platforms").join("telegram"), "old");
+        std::fs::write(
+            target.join("platforms").join("telegram").join("dropped.py"),
+            "old",
+        )
+        .unwrap();
+        // Frozen into the runtime only: one beside a shared category, one in a
+        // category the resource does not have at all.
+        write_plugin(&target.join("platforms").join("feishu"), "runtime");
+        write_plugin(&target.join("memory").join("mem0"), "runtime");
+        std::fs::create_dir_all(target.join("leftover")).unwrap();
+        std::fs::write(target.join("leftover").join("x.py"), "old").unwrap();
+
+        // Every desktop start syncs again, so the result must be stable.
+        for _ in 0..2 {
+            sync_bundled_plugins_from_resource(Some(&resource), &runtime).unwrap();
+        }
+
+        let read = |path: &str| std::fs::read_to_string(target.join(path)).unwrap();
+        assert_eq!(read("platforms/telegram/__init__.py"), "new");
+        assert!(!target.join("platforms/telegram/dropped.py").exists());
+        assert_eq!(read("platforms/feishu/__init__.py"), "runtime");
+        assert_eq!(read("memory/mem0/__init__.py"), "runtime");
+        assert!(!target.join("leftover").exists());
     }
 
     #[test]
