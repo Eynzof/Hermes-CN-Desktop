@@ -19,8 +19,9 @@
 //   SMOKE_TIMEOUT_SECS  override the cap (default 180, matching the Rust
 //                       SMOKE_TIMEOUT after the Python 3.14 runtime fix)
 import { spawn } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const TIMEOUT_SECS = Number(process.env.SMOKE_TIMEOUT_SECS ?? 180);
@@ -41,6 +42,9 @@ if (!exe) {
   process.exit(2);
 }
 const workdir = dirname(exe);
+// The kernel seeds and migrates its data directory even for --help; never let that be the real one.
+const smokeHome = mkdtempSync(join(tmpdir(), "hermes-smoke-home-"));
+process.on("exit", () => rmSync(smokeHome, { recursive: true, force: true }));
 console.log(`exe     : ${exe}`);
 console.log(`size    : ${statSync(exe).size} bytes`);
 console.log(`cwd     : ${workdir}`);
@@ -55,6 +59,7 @@ function runOnce() {
       stdio: "ignore", // stdout/stderr/stdin nulled, like Rust Stdio::null()
       env: {
         ...process.env,
+        HERMES_HOME: smokeHome,
         HERMES_DISABLE_LAZY_INSTALLS: "1",
         HERMES_DASHBOARD_PREWARM_AGENT: "0",
       },

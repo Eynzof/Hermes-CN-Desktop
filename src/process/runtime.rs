@@ -629,16 +629,28 @@ const CLI_ENTRYPOINTS: &[&str] = &["hermes.cmd", "hermes.bat"];
 #[cfg(not(windows))]
 const CLI_ENTRYPOINTS: &[&str] = &["hermes"];
 
-fn cli_script(executable: &Path) -> String {
+/// `dir` is `<runtime root>/desktop-bin`. The app's own terminals and the dashboard pass
+/// HERMES_HOME; a shell outside the app does not, and the kernel would then use (and migrate)
+/// the data directory of an official Hermes install. Fall back to the desktop's own data.
+fn cli_script(dir: &Path, executable: &Path) -> String {
+    let root = dir.parent().unwrap_or(dir);
+    let home = root.join("hermes-home");
+    let gateway = root.join("gateway-runtime");
     #[cfg(windows)]
     {
-        let path = executable.to_string_lossy().replace('%', "%%");
-        format!("@echo off\r\n\"{path}\" %*\r\n")
+        let quote = |path: &Path| path.to_string_lossy().replace('%', "%%");
+        let (path, home, gateway) = (quote(executable), quote(&home), quote(&gateway));
+        format!(
+            "@echo off\r\nsetlocal\r\nif defined HERMES_HOME goto run\r\nset \"HERMES_HOME={home}\"\r\nset \"HERMES_GATEWAY_RUNTIME_DIR={gateway}\"\r\n:run\r\n\"{path}\" %*\r\n"
+        )
     }
     #[cfg(not(windows))]
     {
-        let path = executable.to_string_lossy().replace('\'', "'\\''");
-        format!("#!/bin/sh\nexec '{path}' \"$@\"\n")
+        let quote = |path: &Path| path.to_string_lossy().replace('\'', "'\\''");
+        let (path, home, gateway) = (quote(executable), quote(&home), quote(&gateway));
+        format!(
+            "#!/bin/sh\nif [ -z \"$HERMES_HOME\" ]; then\n  export HERMES_HOME='{home}'\n  export HERMES_GATEWAY_RUNTIME_DIR='{gateway}'\nfi\nexec '{path}' \"$@\"\n"
+        )
     }
 }
 
@@ -673,7 +685,7 @@ pub(crate) fn cli_entrypoint_status(
     dir: &Path,
     executable: &Path,
 ) -> std::collections::BTreeMap<&'static str, &'static str> {
-    let script = cli_script(executable);
+    let script = cli_script(dir, executable);
     CLI_ENTRYPOINTS
         .iter()
         .map(|&name| (name, entrypoint_status(&dir.join(name), script.as_bytes())))
@@ -683,7 +695,7 @@ pub(crate) fn cli_entrypoint_status(
 fn ensure_hermes_shim(dir: &Path, executable: &Path) -> Result<(), String> {
     use std::io::Write;
     fs::create_dir_all(dir).map_err(|e| format!("无法创建 Hermes 命令目录：{e}"))?;
-    let script = cli_script(executable);
+    let script = cli_script(dir, executable);
     let mut errors = Vec::new();
     for &name in CLI_ENTRYPOINTS {
         let path = dir.join(name);
@@ -1996,6 +2008,11 @@ async fn wait_for_smoke_child(
 
 async fn smoke_check_runtime(executable_path: &Path) -> Result<(), String> {
     smoke_output::clear_last_failure();
+    // Even `--help` makes the kernel seed its data directory and migrate an existing
+    // config.yaml. Give this run a disposable one: without HERMES_HOME it would be the
+    // official install's (~/.hermes, %LOCALAPPDATA%\hermes), and the desktop's own must
+    // not be migrated by a runtime that has not passed this check yet.
+    let smoke_home = create_runtime_staging_dir()?;
     let workdir = executable_path.parent().unwrap_or_else(|| Path::new("."));
     let executable_display = executable_path.display().to_string();
     let workdir_display = workdir.display().to_string();
@@ -2012,6 +2029,7 @@ async fn smoke_check_runtime(executable_path: &Path) -> Result<(), String> {
             .hide_console_window()
             .current_dir(workdir)
             .args(["dashboard", "--help"])
+            .env("HERMES_HOME", smoke_home.path())
             .env("HERMES_DISABLE_LAZY_INSTALLS", "1")
             .env("HERMES_DASHBOARD_PREWARM_AGENT", "0")
             .stdout(Stdio::piped())
@@ -4061,14 +4079,17 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn smoke_check_runs_from_executable_directory() {
+    #[serial]
+    async fn smoke_check_uses_executable_directory_and_disposable_home() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = TempDir::new().unwrap();
+        let root = dir.path().join("runtime-root");
+        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", &root);
         let executable = dir.path().join(primary_runtime_name());
         std::fs::write(
             &executable,
-            b"#!/bin/sh\n[ -f smoke-marker.txt ] || exit 42\nexit 0\n",
+            b"#!/bin/sh\n[ -f smoke-marker.txt ] || exit 42\n[ -d \"$HERMES_HOME\" ] || exit 43\necho seeded > \"$HERMES_HOME/SOUL.md\"\nprintf %s \"$HERMES_HOME\" > used-home.txt\n",
         )
         .unwrap();
         std::fs::write(dir.path().join("smoke-marker.txt"), b"ok").unwrap();
@@ -4076,9 +4097,88 @@ mod tests {
         perms.set_mode(0o755);
         std::fs::set_permissions(&executable, perms).unwrap();
 
-        smoke_check_runtime(&executable)
-            .await
-            .expect("smoke check should use executable parent as cwd");
+        let result = smoke_check_runtime(&executable).await;
+        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        result.expect("smoke check should use executable parent as cwd");
+
+        let used = PathBuf::from(fs::read_to_string(dir.path().join("used-home.txt")).unwrap());
+        assert!(used.starts_with(&root), "{}", used.display());
+        assert!(!used.exists(), "the disposable home must be removed");
+        assert!(!root.join("hermes-home").exists());
+    }
+
+    /// The entrypoint must not fall back to the official install's data directory, and must
+    /// keep the HERMES_HOME of a profile chosen by the caller.
+    #[cfg(unix)]
+    #[test]
+    fn cli_entrypoint_defaults_to_the_desktop_home() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("it's root");
+        let bin = root.join("desktop-bin");
+        fs::create_dir_all(&bin).unwrap();
+        let exe = root.join("kernel");
+        fs::write(
+            &exe,
+            "#!/bin/sh\nprintf '%s|%s|%s' \"$HERMES_HOME\" \"$HERMES_GATEWAY_RUNTIME_DIR\" \"$1\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_hermes_shim(&bin, &exe).unwrap();
+        let run = |home: Option<&str>| {
+            let mut cmd = std::process::Command::new(bin.join("hermes"));
+            cmd.arg("a b")
+                .env_remove("HERMES_HOME")
+                .env_remove("HERMES_GATEWAY_RUNTIME_DIR");
+            if let Some(home) = home {
+                cmd.env("HERMES_HOME", home);
+            }
+            String::from_utf8(cmd.output().unwrap().stdout).unwrap()
+        };
+        assert_eq!(
+            run(None),
+            format!(
+                "{}|{}|a b",
+                root.join("hermes-home").display(),
+                root.join("gateway-runtime").display()
+            )
+        );
+        assert_eq!(run(Some("/other/profile")), "/other/profile||a b");
+    }
+
+    /// Every direct kernel launch must choose its data directory explicitly.
+    #[test]
+    fn every_kernel_launch_sets_hermes_home() {
+        let mut launches = 0;
+        for (name, source) in [
+            ("runtime.rs", include_str!("runtime.rs")),
+            ("dashboard.rs", include_str!("dashboard.rs")),
+            ("gateway.rs", include_str!("gateway.rs")),
+            (
+                "im_onboarding.rs",
+                include_str!("../commands/im_onboarding.rs"),
+            ),
+        ] {
+            let source = source.replace("\r\n", "\n");
+            let source = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+            for (at, _) in source.match_indices("Command::new(") {
+                let target = source[at..].split(')').next().unwrap();
+                if !target.contains("executable_path") && !target.ends_with("&program") {
+                    continue;
+                }
+                launches += 1;
+                let body = source[at..].split("\n}\n").next().unwrap();
+                assert!(
+                    body.contains("\"HERMES_HOME\"") || body.contains("apply_managed_gateway_env("),
+                    "{name}: {target}) starts the kernel without HERMES_HOME"
+                );
+            }
+        }
+        assert_eq!(
+            launches, 4,
+            "kernel launch added or moved: check HERMES_HOME"
+        );
     }
 
     #[test]
