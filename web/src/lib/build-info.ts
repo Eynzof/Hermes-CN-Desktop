@@ -11,7 +11,7 @@ export const DESKTOP_VERSION = import.meta.env.VITE_HERMES_DESKTOP_VERSION || UN
  * compatibility/desktop-core.json; this constant remains independent of the
  * Desktop shell version.
  */
-export const EXPECTED_BACKEND_VERSION = "0.21.0";
+export const EXPECTED_BACKEND_VERSION = "0.23.6";
 export const BUILD_COMMIT = import.meta.env.VITE_HERMES_BUILD_COMMIT || "unknown";
 export const BUILD_DATE = import.meta.env.VITE_HERMES_BUILD_DATE || "unknown";
 
