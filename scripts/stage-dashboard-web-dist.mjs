@@ -102,6 +102,15 @@ function npmCommand() {
   return process.platform === "win32" ? "npm.cmd" : "npm";
 }
 
+function extractZipWithWindowsTar(zip, dest) {
+  const tar = join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
+  const result = spawnSync(tar, ["-xf", zip, "-C", dest], { encoding: "utf8" });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`tar failed with exit code ${result.status}: ${result.stderr || result.stdout}`);
+  }
+}
+
 // The runtime zip ships the dashboard its own Core commit built. Core 0.23
 // moved that build to Node 26 and a pinned pnpm, so release builds reuse it.
 function extractRuntimeWebDist(zip, dest) {
@@ -110,9 +119,15 @@ function extractRuntimeWebDist(zip, dest) {
   const result = spawnSync("unzip", ["-q", zip, "*_internal?hermes_cli?web_dist?*", "-d", dest], {
     encoding: "utf8",
   });
-  if (result.error) throw result.error;
-  if (result.status !== 0 && result.status !== 1) {
-    throw new Error(`unzip failed with exit code ${result.status}: ${result.stderr || result.stdout}`);
+  if (result.error?.code === "ENOENT" && process.platform === "win32") {
+    // GitHub's windows-2025 image dropped unzip (20261207). The bsdtar in
+    // System32 reads zip archives; it extracts everything into the temp dir.
+    extractZipWithWindowsTar(zip, dest);
+  } else {
+    if (result.error) throw result.error;
+    if (result.status !== 0 && result.status !== 1) {
+      throw new Error(`unzip failed with exit code ${result.status}: ${result.stderr || result.stdout}`);
+    }
   }
   const named = zip.split(/[\\/]/).pop().replace(/\.zip$/, "");
   const dist = [join(dest, named), dest]
