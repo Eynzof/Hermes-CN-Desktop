@@ -49,11 +49,12 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
     hermes_agent_cn::gateway_watchdog::mark_shutting_down();
 
     let state = app.state::<AppState>();
-    let (gateway_ws, mut dashboard_handle, session_token) = match state.inner.lock() {
+    let (gateway_ws, mut dashboard_handle, session_token, hermes_home) = match state.inner.lock() {
         Ok(mut inner) => (
             inner.gateway_ws.take(),
             inner.dashboard_handle.take(),
             inner.session_token.clone(),
+            inner.hermes_home.clone(),
         ),
         Err(err) => {
             log::warn!(
@@ -79,6 +80,10 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
             handle.ownership_marker_path
         );
         handle.stop_with_token(session_token.as_deref());
+        if handle.owns_process {
+            // Detached from our process tree, so the dashboard stop misses it.
+            hermes_agent_cn::gateway_watchdog::stop_sessions_only_gateway(&hermes_home);
+        }
     }
 }
 

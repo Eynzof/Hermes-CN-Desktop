@@ -495,13 +495,13 @@ fn spawn_gateway_stop_helper(
 }
 
 #[cfg(unix)]
-fn terminate_pid(pid: u32, force: bool) {
+pub(crate) fn terminate_pid(pid: u32, force: bool) {
     let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
     let _ = unsafe { libc::kill(pid as libc::pid_t, signal) };
 }
 
 #[cfg(windows)]
-fn terminate_pid(pid: u32, force: bool) {
+pub(crate) fn terminate_pid(pid: u32, force: bool) {
     let pid_arg = pid.to_string();
     let mut args = vec!["/PID", pid_arg.as_str(), "/T"];
     if force {
@@ -516,7 +516,7 @@ fn terminate_pid(pid: u32, force: bool) {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn terminate_pid(_pid: u32, _force: bool) {}
+pub(crate) fn terminate_pid(_pid: u32, _force: bool) {}
 
 pub fn preflight_managed_gateway_restart(
     record: &RuntimeInstallRecord,

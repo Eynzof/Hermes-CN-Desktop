@@ -18,6 +18,15 @@
 //!
 //! It starts the gateway the same way the status-bar button does
 //! (`POST /api/gateway/restart`), so the kernel keeps owning the process.
+//!
+//! Kernels from v1.0 can also run a sessions-only gateway
+//! (`gateway run --idle-exit --sessions-only`) that serves sessions but no
+//! messaging platform. Its `gateway_state.json` reads `running` like a full
+//! gateway's; only the argv in `gateway.pid` tells them apart. When the
+//! messaging gateway is wanted and that slot is held by a sessions-only
+//! gateway, the watchdog replaces it with `gateway run --replace` (the
+//! sessions-only owner then exits cleanly). Older kernels never write that
+//! flag, so this path stays inert for them.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -118,6 +127,10 @@ static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
 /// What one poll saw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Observation {
+    /// A sessions-only gateway holds the slot: no messaging platform runs.
+    SessionsOnly {
+        pid: u32,
+    },
     Running,
     /// Starting, draining, or a restart action still in flight: hands off.
     Busy,
@@ -135,6 +148,9 @@ pub enum Decision {
     Start {
         reason: String,
         attempt: u32,
+        /// Start with `gateway run --replace` instead of the dashboard's
+        /// restart action: a sessions-only gateway must be taken over.
+        replace: bool,
     },
     /// Backing off before the next attempt.
     Wait,
@@ -195,6 +211,20 @@ impl Watchdog {
                 Decision::Idle
             }
             Observation::Busy => Decision::Idle,
+            Observation::SessionsOnly { pid } => {
+                // Not the messaging gateway: it neither counts as running nor
+                // creates the wish for one.
+                self.running_since = None;
+                self.seen_running = false;
+                if !self.want {
+                    return Decision::Idle;
+                }
+                let reason = match self.startup_reason.clone() {
+                    Some(reason) => format!("{reason}; a sessions-only gateway (pid {pid}) holds the gateway slot"),
+                    None => format!("a sessions-only gateway (pid {pid}) holds the gateway slot, so no messaging platform is connected"),
+                };
+                self.start(reason, true, now)
+            }
             Observation::Down {
                 raw_state,
                 exit_reason,
@@ -209,27 +239,34 @@ impl Watchdog {
                     return Decision::PlannedStop;
                 }
                 let was_running = std::mem::replace(&mut self.seen_running, false);
-                if self.attempts >= MAX_ATTEMPTS {
-                    if self.paused_reported {
-                        return Decision::Wait;
-                    }
-                    self.paused_reported = true;
-                    return Decision::Paused;
-                }
-                if self.next_allowed.is_some_and(|at| now < at) {
-                    return Decision::Wait;
-                }
-                let reason = match self.startup_reason.take() {
+                let reason = match self.startup_reason.clone() {
                     Some(reason) => reason,
                     None => down_reason(was_running, raw_state.as_deref(), exit_reason.as_deref()),
                 };
-                self.attempts += 1;
-                self.next_allowed = Some(now + BACKOFF[(self.attempts - 1) as usize]);
-                Decision::Start {
-                    reason,
-                    attempt: self.attempts,
-                }
+                self.start(reason, false, now)
             }
+        }
+    }
+
+    /// Spend one attempt from the budget, honouring backoff and the cap.
+    fn start(&mut self, reason: String, replace: bool, now: Instant) -> Decision {
+        if self.attempts >= MAX_ATTEMPTS {
+            if self.paused_reported {
+                return Decision::Wait;
+            }
+            self.paused_reported = true;
+            return Decision::Paused;
+        }
+        if self.next_allowed.is_some_and(|at| now < at) {
+            return Decision::Wait;
+        }
+        self.startup_reason = None;
+        self.attempts += 1;
+        self.next_allowed = Some(now + BACKOFF[(self.attempts - 1) as usize]);
+        Decision::Start {
+            reason,
+            attempt: self.attempts,
+            replace,
         }
     }
 }
@@ -244,10 +281,25 @@ fn down_reason(was_running: bool, raw_state: Option<&str>, exit_reason: Option<&
     }
 }
 
-/// Classify `/api/status` plus the raw state file.
-pub fn classify(status: &Value, restart_action_running: bool, raw: Option<&Value>) -> Observation {
+/// Classify `/api/status` plus the raw state file. `sessions_only` is the pid
+/// of a live sessions-only gateway, if `gateway.pid` names one.
+pub fn classify(
+    status: &Value,
+    restart_action_running: bool,
+    raw: Option<&Value>,
+    sessions_only: Option<u32>,
+) -> Observation {
     if status.get("gateway_running").and_then(Value::as_bool) == Some(true) {
-        return Observation::Running;
+        let reported = status
+            .get("gateway_pid")
+            .and_then(Value::as_u64)
+            .and_then(|pid| u32::try_from(pid).ok());
+        return match sessions_only {
+            Some(pid) if reported.is_none_or(|reported| reported == pid) => {
+                Observation::SessionsOnly { pid }
+            }
+            _ => Observation::Running,
+        };
     }
     let state = status.get("gateway_state").and_then(Value::as_str);
     if restart_action_running || matches!(state, Some("starting" | "draining" | "stopping")) {
@@ -287,6 +339,69 @@ fn read_state_file(hermes_home: &str) -> Option<Value> {
         Path::new(hermes_home).join("gateway_state.json"),
         crate::process::runtime::gateway_runtime_dir().join("gateway_state.json"),
     ])
+}
+
+/// The kernel's `gateway.pid` record (`{"pid", "kind", "argv", ...}`), from the
+/// same two places as the state file.
+fn read_pid_record(hermes_home: &str) -> Option<Value> {
+    newest_state_file(&[
+        Path::new(hermes_home).join("gateway.pid"),
+        crate::process::runtime::gateway_runtime_dir().join("gateway.pid"),
+    ])
+}
+
+const SESSIONS_ONLY_FLAG: &str = "--sessions-only";
+
+/// The pid a `gateway.pid` record names when its argv is a sessions-only
+/// gateway's. Kernels before v1.0 have no such flag and never match.
+pub fn sessions_only_pid(record: &Value) -> Option<u32> {
+    let argv = record.get("argv")?.as_array()?;
+    if !argv
+        .iter()
+        .any(|arg| arg.as_str() == Some(SESSIONS_ONLY_FLAG))
+    {
+        return None;
+    }
+    let pid = u32::try_from(record.get("pid")?.as_u64()?).ok()?;
+    (pid != 0).then_some(pid)
+}
+
+/// The record's pid is alive and its command line still carries the flag, so
+/// a recycled pid is never mistaken for (or signalled as) the gateway.
+fn live_sessions_only_pid(record: &Value) -> Option<u32> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let pid = sessions_only_pid(record)?;
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[Pid::from_u32(pid)]),
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    let process = system.process(Pid::from_u32(pid))?;
+    process
+        .cmd()
+        .iter()
+        .any(|arg| arg.to_str() == Some(SESSIONS_ONLY_FLAG))
+        .then_some(pid)
+}
+
+/// App exit: a sessions-only gateway runs detached from the app's process
+/// tree, so killing the tree misses it and it would linger until its idle
+/// exit (up to ten minutes). Ask it to stop.
+pub fn stop_sessions_only_gateway(hermes_home: &str) {
+    let Some(pid) = read_pid_record(hermes_home)
+        .as_ref()
+        .and_then(live_sessions_only_pid)
+    else {
+        return;
+    };
+    record(
+        log::Level::Info,
+        &format!("app exit: stopping the sessions-only gateway (pid {pid})"),
+    );
+    // SIGTERM on unix (the gateway exits cleanly on it); Windows has no
+    // graceful signal for a console-less process, so end it outright.
+    crate::process::gateway::terminate_pid(pid, cfg!(windows));
 }
 
 fn newest_state_file(candidates: &[std::path::PathBuf]) -> Option<Value> {
@@ -433,10 +548,44 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
         } else {
             read_state_file(&snap.hermes_home)
         };
-        let observation = classify(&status, action_running, raw.as_ref());
+        let sessions_only = if gateway_running {
+            read_pid_record(&snap.hermes_home)
+                .as_ref()
+                .and_then(live_sessions_only_pid)
+        } else {
+            None
+        };
+        let observation = classify(&status, action_running, raw.as_ref(), sessions_only);
 
         match watchdog.observe(&observation, Instant::now()) {
-            Decision::Start { reason, attempt } => {
+            Decision::Start {
+                reason,
+                attempt,
+                replace: true,
+            } => {
+                if SHUTTING_DOWN.load(Ordering::SeqCst) {
+                    return;
+                }
+                record(
+                    log::Level::Warn,
+                    &format!("{reason}; replacing it with the full gateway (attempt {attempt}/{MAX_ATTEMPTS})"),
+                );
+                let home = snap.hermes_home.clone();
+                match tokio::task::spawn_blocking(move || {
+                    crate::commands::im_onboarding::spawn_managed_gateway_process(&home)
+                })
+                .await
+                {
+                    Ok(Ok((pid, _log))) => {
+                        record(log::Level::Info, &format!("gateway run --replace started (pid {pid})"));
+                    }
+                    Ok(Err(e)) => record(log::Level::Warn, &format!("gateway run --replace failed: {e}")),
+                    Err(e) => record(log::Level::Warn, &format!("gateway run --replace failed: {e}")),
+                }
+            }
+            Decision::Start {
+                reason, attempt, ..
+            } => {
                 if SHUTTING_DOWN.load(Ordering::SeqCst) {
                     return;
                 }
@@ -495,7 +644,9 @@ mod tests {
         let mut wd = Watchdog::default();
         wd.want_for_startup("platforms [feishu]".into());
         match wd.observe(&down(Some("stopped")), Instant::now()) {
-            Decision::Start { reason, attempt } => {
+            Decision::Start {
+                reason, attempt, ..
+            } => {
                 assert_eq!(attempt, 1);
                 assert!(reason.contains("feishu"));
             }
@@ -509,7 +660,9 @@ mod tests {
         let t = Instant::now();
         assert_eq!(wd.observe(&Observation::Running, t), Decision::Idle);
         match wd.observe(&down(Some("running")), t) {
-            Decision::Start { reason, attempt: 1 } => assert!(reason.contains("unexpectedly")),
+            Decision::Start {
+                reason, attempt: 1, ..
+            } => assert!(reason.contains("unexpectedly")),
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -606,12 +759,13 @@ mod tests {
         let mut wd = Watchdog::default();
         wd.want_for_startup("x".into());
         let status = json!({"gateway_running": false, "gateway_state": "starting"});
-        let obs = classify(&status, false, None);
+        let obs = classify(&status, false, None, None);
         assert_eq!(obs, Observation::Busy);
         assert_eq!(wd.observe(&obs, Instant::now()), Decision::Idle);
         let obs = classify(
             &json!({"gateway_running": false, "gateway_state": "stopped"}),
             true,
+            None,
             None,
         );
         assert_eq!(obs, Observation::Busy);
@@ -622,14 +776,14 @@ mod tests {
         let status = json!({"gateway_running": false, "gateway_state": "stopped", "gateway_exit_reason": null});
         let raw = json!({"gateway_state": "running", "exit_reason": "boom"});
         assert_eq!(
-            classify(&status, false, Some(&raw)),
+            classify(&status, false, Some(&raw), None),
             Observation::Down {
                 raw_state: Some("running".into()),
                 exit_reason: Some("boom".into())
             }
         );
         assert_eq!(
-            classify(&json!({"gateway_running": true}), false, None),
+            classify(&json!({"gateway_running": true}), false, None, None),
             Observation::Running
         );
     }
@@ -648,6 +802,112 @@ mod tests {
         assert_eq!(got["gateway_state"], "running");
         assert!(newest_state_file(&[dir.join("nope.json")]).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sessions_only_gateway_is_replaced_when_platforms_are_wanted() {
+        let mut wd = Watchdog::default();
+        let t = Instant::now();
+        let held = Observation::SessionsOnly { pid: 4242 };
+        // No platform wanted: leave it alone, and it does not create the wish.
+        assert_eq!(wd.observe(&held, t), Decision::Idle);
+        assert_eq!(wd.observe(&down(Some("stopped")), t), Decision::Idle);
+
+        wd.want_for_startup("platforms [feishu]".into());
+        match wd.observe(&held, t) {
+            Decision::Start {
+                reason,
+                attempt: 1,
+                replace: true,
+            } => {
+                assert!(reason.contains("feishu"));
+                assert!(reason.contains("sessions-only"));
+            }
+            other => panic!("expected a replacing start, got {other:?}"),
+        }
+        // Still held during backoff: wait, then retry with --replace.
+        assert_eq!(
+            wd.observe(&held, t + Duration::from_secs(1)),
+            Decision::Wait
+        );
+        assert!(matches!(
+            wd.observe(&held, t + Duration::from_secs(11)),
+            Decision::Start {
+                attempt: 2,
+                replace: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn sessions_only_idle_exit_is_not_a_planned_stop() {
+        let mut wd = Watchdog::default();
+        let t = Instant::now();
+        wd.observe(&Observation::Running, t);
+        wd.observe(&Observation::SessionsOnly { pid: 7 }, t);
+        // It idle-exits and writes `stopped`; the messaging gateway is still wanted.
+        assert!(matches!(
+            wd.observe(&down(Some("stopped")), t + Duration::from_secs(20)),
+            Decision::Start { replace: false, .. }
+        ));
+    }
+
+    #[test]
+    fn classify_spots_a_sessions_only_gateway() {
+        let status = json!({"gateway_running": true, "gateway_pid": 4242});
+        assert_eq!(
+            classify(&status, false, None, Some(4242)),
+            Observation::SessionsOnly { pid: 4242 }
+        );
+        // The dashboard reports a different gateway: the record is stale.
+        assert_eq!(
+            classify(&status, false, None, Some(99)),
+            Observation::Running
+        );
+        assert_eq!(
+            classify(&json!({"gateway_running": true}), false, None, Some(4242)),
+            Observation::SessionsOnly { pid: 4242 }
+        );
+        assert_eq!(classify(&status, false, None, None), Observation::Running);
+    }
+
+    #[test]
+    fn sessions_only_pid_reads_the_argv_flag() {
+        let record = |argv: Value| json!({"pid": 4242, "kind": "hermes-gateway", "argv": argv});
+        assert_eq!(
+            sessions_only_pid(&record(json!([
+                "hermes",
+                "gateway",
+                "run",
+                "--quiet",
+                "--idle-exit",
+                "--sessions-only"
+            ]))),
+            Some(4242)
+        );
+        // A full gateway, an older kernel's record, or a malformed one.
+        assert_eq!(
+            sessions_only_pid(&record(json!(["hermes", "gateway", "run", "--replace"]))),
+            None
+        );
+        assert_eq!(sessions_only_pid(&json!({"pid": 4242})), None);
+        assert_eq!(
+            sessions_only_pid(&json!({"argv": ["--sessions-only"]})),
+            None
+        );
+        assert_eq!(
+            sessions_only_pid(&json!({"pid": 0, "argv": ["--sessions-only"]})),
+            None
+        );
+    }
+
+    #[test]
+    fn live_check_rejects_a_pid_without_the_flag() {
+        // Our own pid is alive but is not a sessions-only gateway.
+        let record =
+            json!({"pid": std::process::id(), "argv": ["gateway", "run", "--sessions-only"]});
+        assert_eq!(live_sessions_only_pid(&record), None);
     }
 
     #[test]
