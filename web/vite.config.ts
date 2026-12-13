@@ -21,7 +21,9 @@ function hermesTokenPlugin(): Plugin {
         try {
           const html = await fetch(`${process.env.HERMES_DASHBOARD_ORIGIN || "http://127.0.0.1:9120"}/`).then((r) => r.text());
           const match = html.match(/__HERMES_SESSION_TOKEN__="([^"]+)"/);
-          token = match?.[1] ?? null;
+          // v1.0 kernels stop injecting the token for a Desktop backend
+          // (HERMES_DESKTOP=1); fall back to the one the dashboard was started with.
+          token = match?.[1] ?? (process.env.HERMES_DASHBOARD_SESSION_TOKEN?.trim() || null);
         } catch {
           token = null;
         }
