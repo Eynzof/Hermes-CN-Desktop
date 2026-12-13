@@ -31,6 +31,12 @@ const DEFAULT_TELEMETRY_URL = "https://desktop.hermesagent.org.cn/api/telemetry"
 export const TELEMETRY_SCHEMA_VERSION = 2;
 
 export const TELEMETRY_ENABLED_KEY = "hermes.telemetry-enabled";
+export const TELEMETRY_PRIVACY_URL = "https://desktop.hermesagent.org.cn/privacy";
+/**
+ * 设置页「使用统计」的一句话说明。安装条款 legal/EULA.zh-CN.txt 里的「使用统计」
+ * 段落用同样的说法，改这里要同步改那边。
+ */
+export const TELEMETRY_SETTINGS_SUMMARY = "收集必要的使用信息，帮助改进社区版。";
 export const TOKEN_USAGE_LAST_REPORTED_KEY = "hermes.telemetry-token-usage-last-reported-at";
 /** 旧版长期不变的 device_id：升级后删除，不再上报。 */
 const LEGACY_DEVICE_ID_KEY = "hermes.telemetry-device-id";
