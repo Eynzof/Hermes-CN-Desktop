@@ -318,7 +318,7 @@ export function MetaStrip({ platform, profile, statusData, configured, platformI
         <div className={s.gatewayStart} role="group" aria-label="启动网关">
           <span>网关没有运行，消息收不到。用已保存的设置启动即可，不用重新扫码。</span>
           <button type="button" className={`${s.btn} ${s.primary}`} onClick={gatewayStart.onStart} disabled={gatewayStart.busy} aria-busy={gatewayStart.busy}>
-            <RotateCw size={14} aria-hidden="true" />{gatewayStart.busy ? "正在启动网关…" : "启动网关"}
+            <RotateCw size={16} aria-hidden="true" />{gatewayStart.busy ? "正在启动网关…" : "启动网关"}
           </button>
           {gatewayStart.message ? <small role="status">{gatewayStart.message}</small> : null}
         </div>
