@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createStore } from "jotai";
+import { hydratePersistedUiAtoms, telemetryEnabledAtom } from "@/stores/ui";
 import { fetchExternalJSON } from "./transport";
 import {
   buildTokenUsageTelemetryPayload,
@@ -346,5 +348,41 @@ describe("buildTokenUsageTelemetryPayload (schema 2)", () => {
     ]));
     expect(JSON.stringify(payload)).not.toContain("my-relay");
     expect(JSON.stringify(payload)).not.toContain("finetune");
+  });
+});
+
+describe("settings toggle", () => {
+  it("stops every upload once the user turns usage statistics off in settings", async () => {
+    const store = createStore();
+    store.set(telemetryEnabledAtom, false);
+    expect(readUiValue(TELEMETRY_ENABLED_KEY, true)).toBe(false);
+
+    const now = Date.UTC(2026, 11, 13, 12);
+    await sendTelemetryPingIfDue(now);
+    await sendTokenUsageTelemetryIfDue(now);
+    reportPromoClick("deepseek");
+
+    expect(mockedFetch).not.toHaveBeenCalled();
+    expect(mockedGetTurnStatsWindow).not.toHaveBeenCalled();
+  });
+
+  it("keeps statistics off for users who unticked the old first-run banner", async () => {
+    // 旧版横幅取消勾选时写的就是同一个 key；横幅本身的 dismissed 标记留在库里也无影响。
+    __resetUiStoreForTests({
+      [TELEMETRY_ENABLED_KEY]: false,
+      "hermes.telemetry-notice-dismissed": true,
+    });
+    const store = createStore();
+    hydratePersistedUiAtoms(store);
+    expect(store.get(telemetryEnabledAtom)).toBe(false);
+
+    await sendTelemetryPingIfDue(Date.UTC(2026, 11, 13, 12));
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it("is on by default for new installs", () => {
+    const store = createStore();
+    hydratePersistedUiAtoms(store);
+    expect(store.get(telemetryEnabledAtom)).toBe(true);
   });
 });
