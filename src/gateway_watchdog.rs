@@ -53,6 +53,59 @@ pub fn mark_shutting_down() {
     SHUTTING_DOWN.store(true, Ordering::SeqCst);
 }
 
+const LOG_FILE: &str = "gateway-watchdog.log";
+const LOG_MAX_BYTES: u64 = 512 * 1024;
+
+/// Log through `log` and append to `<runtime root>/logs/gateway-watchdog.log`.
+/// The desktop logger only reaches stderr, so without the file a user could not
+/// send back why their gateway was restarted; the debug bundle collects that
+/// directory as `logs/desktop`.
+fn record(level: log::Level, message: &str) {
+    log::log!(level, "Gateway watchdog: {message}");
+    let dir = crate::process::runtime::runtime_root().join("logs");
+    let path = dir.join(LOG_FILE);
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX_BYTES) {
+        let _ = std::fs::rename(&path, dir.join(format!("{LOG_FILE}.1")));
+    }
+    let line = format!(
+        "{} {level} {message}\n",
+        utc_timestamp(std::time::SystemTime::now())
+    );
+    let _ = std::fs::create_dir_all(&dir).and_then(|_| {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)?
+            .write_all(line.as_bytes())
+    });
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` without pulling in a date crate.
+fn utc_timestamp(now: std::time::SystemTime) -> String {
+    let secs = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    // Howard Hinnant's civil_from_days.
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
@@ -387,24 +440,32 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
                 if SHUTTING_DOWN.load(Ordering::SeqCst) {
                     return;
                 }
-                log::warn!("Gateway watchdog: {reason}; starting gateway (attempt {attempt}/{MAX_ATTEMPTS})");
+                record(
+                    log::Level::Warn,
+                    &format!("{reason}; starting gateway (attempt {attempt}/{MAX_ATTEMPTS})"),
+                );
                 match request(reqwest::Method::POST, &snap.api_base, "/api/gateway/restart", token)
                     .json(&serde_json::json!({}))
                     .send()
                     .await
                 {
                     Ok(resp) if resp.status().is_success() => {
-                        log::info!("Gateway watchdog: start requested");
+                        record(log::Level::Info, "start requested");
                     }
-                    Ok(resp) => log::warn!("Gateway watchdog: start request returned HTTP {}", resp.status()),
-                    Err(e) => log::warn!("Gateway watchdog: start request failed: {e}"),
+                    Ok(resp) => record(
+                        log::Level::Warn,
+                        &format!("start request returned HTTP {}", resp.status()),
+                    ),
+                    Err(e) => record(log::Level::Warn, &format!("start request failed: {e}")),
                 }
             }
-            Decision::Paused => log::error!(
-                "Gateway watchdog: gateway failed to stay up after {MAX_ATTEMPTS} attempts; pausing automatic restarts until it runs again"
+            Decision::Paused => record(
+                log::Level::Error,
+                &format!("gateway failed to stay up after {MAX_ATTEMPTS} attempts; pausing automatic restarts until it runs again"),
             ),
-            Decision::PlannedStop => log::info!(
-                "Gateway watchdog: gateway was stopped on request; not restarting it"
+            Decision::PlannedStop => record(
+                log::Level::Info,
+                "gateway was stopped on request; not restarting it",
             ),
             Decision::Idle | Decision::Wait => {}
         }
@@ -587,6 +648,14 @@ mod tests {
         assert_eq!(got["gateway_state"], "running");
         assert!(newest_state_file(&[dir.join("nope.json")]).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn utc_timestamp_formats_known_instants() {
+        let at = |secs| utc_timestamp(std::time::UNIX_EPOCH + Duration::from_secs(secs));
+        assert_eq!(at(0), "1970-01-01T00:00:00Z");
+        assert_eq!(at(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(at(1_797_163_323), "2026-12-13T12:02:03Z");
     }
 
     #[test]
