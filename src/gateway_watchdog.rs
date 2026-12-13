@@ -31,7 +31,7 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 use tauri::Manager;
@@ -139,6 +139,8 @@ pub enum Observation {
         /// reconciled view, which reports `stopped` for a dead PID either way).
         raw_state: Option<String>,
         exit_reason: Option<String>,
+        /// When that file was last written.
+        written: Option<SystemTime>,
     },
 }
 
@@ -171,6 +173,9 @@ pub struct Watchdog {
     next_allowed: Option<Instant>,
     paused_reported: bool,
     startup_reason: Option<String>,
+    /// Wall-clock time of the last start request, to tell a state file the
+    /// kernel rewrote after it from one left over from before.
+    last_start: Option<SystemTime>,
 }
 
 impl Watchdog {
@@ -228,12 +233,23 @@ impl Watchdog {
             Observation::Down {
                 raw_state,
                 exit_reason,
+                written,
             } => {
                 self.running_since = None;
                 if !self.want {
                     return Decision::Idle;
                 }
-                if self.seen_running && raw_state.as_deref() == Some("stopped") {
+                // The kernel writes `stopped` only for a planned stop (a failed
+                // start writes `startup_failed`). It counts when we saw the
+                // gateway run, or when the file was rewritten after our last
+                // start request: a stop that came before the next poll.
+                let rewritten_since_start = matches!(
+                    (written, self.last_start),
+                    (Some(written), Some(start)) if *written > start
+                );
+                if (self.seen_running || rewritten_since_start)
+                    && raw_state.as_deref() == Some("stopped")
+                {
                     self.want = false;
                     self.seen_running = false;
                     return Decision::PlannedStop;
@@ -261,6 +277,7 @@ impl Watchdog {
             return Decision::Wait;
         }
         self.startup_reason = None;
+        self.last_start = Some(SystemTime::now());
         self.attempts += 1;
         self.next_allowed = Some(now + BACKOFF[(self.attempts - 1) as usize]);
         Decision::Start {
@@ -287,6 +304,7 @@ pub fn classify(
     status: &Value,
     restart_action_running: bool,
     raw: Option<&Value>,
+    raw_written: Option<SystemTime>,
     sessions_only: Option<u32>,
 ) -> Observation {
     if status.get("gateway_running").and_then(Value::as_bool) == Some(true) {
@@ -311,6 +329,7 @@ pub fn classify(
     Observation::Down {
         raw_state: text(raw.and_then(|r| r.get("gateway_state"))),
         exit_reason,
+        written: raw_written,
     }
 }
 
@@ -334,7 +353,7 @@ pub fn enabled_platforms(body: &Value) -> Vec<String> {
 /// The kernel's own `gateway_state.json`. Kernels up to 0.21 (Desktop 0.9.7 and
 /// earlier) write it to the Desktop gateway runtime dir, 0.23+ to HERMES_HOME;
 /// read whichever was written last so one Desktop works with either kernel.
-fn read_state_file(hermes_home: &str) -> Option<Value> {
+fn read_state_file(hermes_home: &str) -> Option<(SystemTime, Value)> {
     newest_state_file(&[
         Path::new(hermes_home).join("gateway_state.json"),
         crate::process::runtime::gateway_runtime_dir().join("gateway_state.json"),
@@ -348,6 +367,7 @@ fn read_pid_record(hermes_home: &str) -> Option<Value> {
         Path::new(hermes_home).join("gateway.pid"),
         crate::process::runtime::gateway_runtime_dir().join("gateway.pid"),
     ])
+    .map(|(_, value)| value)
 }
 
 const SESSIONS_ONLY_FLAG: &str = "--sessions-only";
@@ -404,7 +424,7 @@ pub fn stop_sessions_only_gateway(hermes_home: &str) {
     crate::process::gateway::terminate_pid(pid, cfg!(windows));
 }
 
-fn newest_state_file(candidates: &[std::path::PathBuf]) -> Option<Value> {
+fn newest_state_file(candidates: &[std::path::PathBuf]) -> Option<(SystemTime, Value)> {
     candidates
         .iter()
         .filter_map(|path| {
@@ -413,7 +433,6 @@ fn newest_state_file(candidates: &[std::path::PathBuf]) -> Option<Value> {
             Some((modified, value))
         })
         .max_by_key(|(modified, _)| *modified)
-        .map(|(_, value)| value)
 }
 
 fn request(
@@ -555,7 +574,13 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
         } else {
             None
         };
-        let observation = classify(&status, action_running, raw.as_ref(), sessions_only);
+        let observation = classify(
+            &status,
+            action_running,
+            raw.as_ref().map(|(_, value)| value),
+            raw.as_ref().map(|(written, _)| *written),
+            sessions_only,
+        );
 
         match watchdog.observe(&observation, Instant::now()) {
             Decision::Start {
@@ -630,6 +655,15 @@ mod tests {
         Observation::Down {
             raw_state: raw.map(str::to_string),
             exit_reason: None,
+            written: None,
+        }
+    }
+
+    fn down_written(raw: &str, written: SystemTime) -> Observation {
+        Observation::Down {
+            raw_state: Some(raw.to_string()),
+            exit_reason: None,
+            written: Some(written),
         }
     }
 
@@ -682,6 +716,36 @@ mod tests {
         assert!(matches!(
             wd.observe(&down(Some("running")), t + Duration::from_secs(80)),
             Decision::Start { .. }
+        ));
+    }
+
+    #[test]
+    fn stop_written_after_our_start_is_planned_even_if_never_seen_running() {
+        let mut wd = Watchdog::default();
+        let t = Instant::now();
+        wd.want_for_startup("x".into());
+        assert!(matches!(
+            wd.observe(&down(Some("stopped")), t),
+            Decision::Start { attempt: 1, .. }
+        ));
+        // The gateway came up and the user stopped it before the next poll:
+        // the kernel rewrote the file with `stopped` after our request.
+        let after = SystemTime::now() + Duration::from_secs(1);
+        assert_eq!(
+            wd.observe(&down_written("stopped", after), t + Duration::from_secs(10)),
+            Decision::PlannedStop
+        );
+        // A `stopped` file older than the request is the leftover: retry.
+        let mut wd = Watchdog::default();
+        wd.want_for_startup("x".into());
+        let before = SystemTime::now() - Duration::from_secs(60);
+        wd.observe(&down_written("stopped", before), t);
+        assert!(matches!(
+            wd.observe(
+                &down_written("stopped", before),
+                t + Duration::from_secs(11)
+            ),
+            Decision::Start { attempt: 2, .. }
         ));
     }
 
@@ -759,12 +823,13 @@ mod tests {
         let mut wd = Watchdog::default();
         wd.want_for_startup("x".into());
         let status = json!({"gateway_running": false, "gateway_state": "starting"});
-        let obs = classify(&status, false, None, None);
+        let obs = classify(&status, false, None, None, None);
         assert_eq!(obs, Observation::Busy);
         assert_eq!(wd.observe(&obs, Instant::now()), Decision::Idle);
         let obs = classify(
             &json!({"gateway_running": false, "gateway_state": "stopped"}),
             true,
+            None,
             None,
             None,
         );
@@ -776,14 +841,15 @@ mod tests {
         let status = json!({"gateway_running": false, "gateway_state": "stopped", "gateway_exit_reason": null});
         let raw = json!({"gateway_state": "running", "exit_reason": "boom"});
         assert_eq!(
-            classify(&status, false, Some(&raw), None),
+            classify(&status, false, Some(&raw), None, None),
             Observation::Down {
                 raw_state: Some("running".into()),
-                exit_reason: Some("boom".into())
+                exit_reason: Some("boom".into()),
+                written: None,
             }
         );
         assert_eq!(
-            classify(&json!({"gateway_running": true}), false, None, None),
+            classify(&json!({"gateway_running": true}), false, None, None, None),
             Observation::Running
         );
     }
@@ -799,7 +865,7 @@ mod tests {
         std::fs::write(&new, r#"{"gateway_state":"running"}"#).unwrap();
         let missing = dir.join("missing.json");
         let got = newest_state_file(&[old.clone(), missing, new.clone()]).unwrap();
-        assert_eq!(got["gateway_state"], "running");
+        assert_eq!(got.1["gateway_state"], "running");
         assert!(newest_state_file(&[dir.join("nope.json")]).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -857,19 +923,28 @@ mod tests {
     fn classify_spots_a_sessions_only_gateway() {
         let status = json!({"gateway_running": true, "gateway_pid": 4242});
         assert_eq!(
-            classify(&status, false, None, Some(4242)),
+            classify(&status, false, None, None, Some(4242)),
             Observation::SessionsOnly { pid: 4242 }
         );
         // The dashboard reports a different gateway: the record is stale.
         assert_eq!(
-            classify(&status, false, None, Some(99)),
+            classify(&status, false, None, None, Some(99)),
             Observation::Running
         );
         assert_eq!(
-            classify(&json!({"gateway_running": true}), false, None, Some(4242)),
+            classify(
+                &json!({"gateway_running": true}),
+                false,
+                None,
+                None,
+                Some(4242)
+            ),
             Observation::SessionsOnly { pid: 4242 }
         );
-        assert_eq!(classify(&status, false, None, None), Observation::Running);
+        assert_eq!(
+            classify(&status, false, None, None, None),
+            Observation::Running
+        );
     }
 
     #[test]
