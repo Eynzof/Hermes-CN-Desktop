@@ -320,12 +320,16 @@ impl Default for AppState {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
+    #[cfg(unix)]
     use serial_test::serial;
+    #[cfg(unix)]
     use std::os::unix::process::CommandExt;
 
+    #[cfg(unix)]
     fn owned_handle_without_process() -> DashboardHandle {
         DashboardHandle {
             api_base_url: "http://127.0.0.1:1".to_string(),
@@ -347,6 +351,7 @@ mod tests {
     /// Regression: the exit path checked `owns_process` after the dashboard
     /// stop had already cleared it, so a sessions-only gateway outlived the
     /// app on v1.0 kernels.
+    #[cfg(unix)]
     #[test]
     #[serial]
     fn app_exit_stops_a_sessions_only_gateway_after_the_dashboard() {
