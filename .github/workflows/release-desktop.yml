@@ -23,7 +23,7 @@ on:
         required: true
       bundled_runtime_tag:
         description: "要内置的 Hermes-CN-Core runtime 固定 tag；禁止 latest"
-        default: "runtime-v0.23.6-cn.3"
+        default: "runtime-v1.0.3-cn.2"
         required: true
       bundled_runtime_channel:
         description: "固定 runtime tag 中的 manifest 渠道"
@@ -100,7 +100,7 @@ jobs:
         shell: bash
         env:
           INPUT_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-          INPUT_RUNTIME_TAG: ${{ github.event.inputs.bundled_runtime_tag || 'runtime-v0.23.6-cn.3' }}
+          INPUT_RUNTIME_TAG: ${{ github.event.inputs.bundled_runtime_tag || 'runtime-v1.0.3-cn.2' }}
           INPUT_RUNTIME_CHANNEL: ${{ inputs.bundled_runtime_channel }}
           RECOVERY_SOURCE_SHA: ${{ inputs.recovery_source_sha }}
           INPUT_CHANNEL: ${{ inputs.channel }}
@@ -172,24 +172,32 @@ jobs:
         include:
           - runner: windows-latest
             cn19_manifest_sha256: 8ba08d226db250a0c8fb37ce232474eb693ca2ae9b0a4749eb1eeb416d05e526
+            cn2_runtime_zip_sha256: 46243ef585873cfb8bd155ff1201beaa4755327555aec668df8b8f53eda24ca3
+            cn2_runtime_zip_size: 225100724
             target: x86_64-pc-windows-msvc
             runtime_platform: win32
             runtime_arch: x64
             bundles: nsis
           - runner: macos-15
             cn19_manifest_sha256: d2e4f0f3c850dd3296c3af3b2908b0d360b89e7f87508937b7e88f643a7e91ab
+            cn2_runtime_zip_sha256: ebd9f5a8ead132dfe43321733a7b50c4492f296e2b9a79aec36f1b2287a4800a
+            cn2_runtime_zip_size: 218059862
             target: aarch64-apple-darwin
             runtime_platform: darwin
             runtime_arch: arm64
             bundles: app,dmg
           - runner: macos-15-intel
             cn19_manifest_sha256: fa892b7370f9e798945b6b1cc1788468a4e22fda16d5700fba521466df42e2ef
+            cn2_runtime_zip_sha256: 64e1f9c7a4a713f4f6d5a159d047a6662e9afd1b7c3ff21479b98633ceefa757
+            cn2_runtime_zip_size: 213050751
             target: x86_64-apple-darwin
             runtime_platform: darwin
             runtime_arch: x64
             bundles: app,dmg
           - runner: ubuntu-22.04
             cn19_manifest_sha256: b555cf96b2ae67f5b984b0676245c3917b53eb78369216f902ab3d739f3028f9
+            cn2_runtime_zip_sha256: 1aa2ae11eaa0c4cf8dd35c2b1de740088796c51c91021774c5bc51295a4da946
+            cn2_runtime_zip_size: 287942615
             target: x86_64-unknown-linux-gnu
             runtime_platform: linux
             runtime_arch: x64
@@ -285,6 +293,27 @@ jobs:
           # the recovery checkout, whose older script has no --runtime-zip.
           node scripts/stage-dashboard-web-dist.mjs --source hermes-agent-cn-source \
             --runtime-zip "static/bundled-runtime/hermes-agent-cn-runtime-${{ matrix.runtime_platform }}-${{ matrix.runtime_arch }}.zip"
+      # Desktop 1.0 ships runtime-v1.0.3-cn.2 (a pre-release, not latest): the
+      # staged zip must be byte-for-byte the accepted one, not just match its
+      # own manifest.
+      - name: Check bundled runtime-v1.0.3-cn.2 against its pinned sha256
+        if: needs.preflight.outputs.runtime_tag == 'runtime-v1.0.3-cn.2'
+        shell: bash
+        env:
+          RUNTIME_ZIP: static/bundled-runtime/hermes-agent-cn-runtime-${{ matrix.runtime_platform }}-${{ matrix.runtime_arch }}.zip
+          EXPECTED_SHA256: ${{ matrix.cn2_runtime_zip_sha256 }}
+          EXPECTED_SIZE: ${{ matrix.cn2_runtime_zip_size }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const bytes = fs.readFileSync(process.env.RUNTIME_ZIP);
+            const digest = require("node:crypto").createHash("sha256").update(bytes).digest("hex");
+            if (bytes.length !== Number(process.env.EXPECTED_SIZE) || digest !== process.env.EXPECTED_SHA256) {
+              console.error(`bundled runtime ${bytes.length} bytes ${digest} != pinned ${process.env.EXPECTED_SIZE} ${process.env.EXPECTED_SHA256}`);
+              process.exit(1);
+            }
+            console.log(`bundled runtime matches pinned sha256 ${digest}`);
+          '
       - name: Check staged runtime manifest against the accepted recovery input
         if: inputs.recovery_source_sha
         shell: bash
