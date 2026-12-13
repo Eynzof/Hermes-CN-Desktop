@@ -46,6 +46,8 @@ fn external_dev_handle(api_base_url: String) -> DashboardHandle {
 fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
     use tauri::Manager;
 
+    hermes_agent_cn::gateway_watchdog::mark_shutting_down();
+
     let state = app.state::<AppState>();
     let (gateway_ws, mut dashboard_handle, session_token) = match state.inner.lock() {
         Ok(mut inner) => (
@@ -566,6 +568,11 @@ fn main() {
                                 app_handle.clone(),
                             ),
                         );
+                        tauri::async_runtime::spawn(
+                            hermes_agent_cn::gateway_watchdog::watch_managed_gateway(
+                                app_handle.clone(),
+                            ),
+                        );
                     }
                 });
 
@@ -697,6 +704,11 @@ fn main() {
             tauri::async_runtime::spawn(hermes_agent_cn::supervisor::supervise_managed_dashboard(
                 app.handle().clone(),
             ));
+            // Keep the messaging gateway up too: start it when IM platforms are
+            // enabled and revive it after an unexpected exit.
+            tauri::async_runtime::spawn(
+                hermes_agent_cn::gateway_watchdog::watch_managed_gateway(app.handle().clone()),
+            );
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

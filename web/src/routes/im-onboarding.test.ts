@@ -236,6 +236,35 @@ it("shows the gateway configuration notice on the channel page, including after 
   expect(markup()).not.toContain('role="status"');
 });
 
+describe("网关未运行时的启动按钮", () => {
+  const base = {
+    version: "test", release_date: "", gateway_running: false, gateway_state: "stopped",
+    gateway_exit_reason: null, gateway_updated_at: null, gateway_platforms: {}, active_sessions: 0,
+  };
+  const keys = { FEISHU_APP_ID: { isSet: true }, FEISHU_APP_SECRET: { isSet: true } };
+  const render = (running: boolean, configured: Record<string, { isSet: boolean }>, busy = false) =>
+    renderToStaticMarkup(createElement(MetaStrip, {
+      platform: "feishu", profile: "default", configured,
+      statusData: StatusResponse.parse({ ...base, gateway_running: running, gateway_state: running ? "running" : "stopped" }),
+      gatewayStart: { onStart: () => {}, busy },
+    }));
+
+  it("凭据已保存、网关未运行时显示，不要求重新扫码", () => {
+    const html = render(false, keys);
+    expect(html).toContain("启动网关");
+    expect(html).toContain("不用重新扫码");
+  });
+  it("网关在运行或凭据没保存时不显示", () => {
+    expect(render(true, keys)).not.toContain("不用重新扫码");
+    expect(render(false, {})).not.toContain("不用重新扫码");
+  });
+  it("启动中禁用按钮", () => {
+    const html = render(false, keys, true);
+    expect(html).toContain("正在启动网关");
+    expect(html).toMatch(/<button[^>]*disabled/);
+  });
+});
+
 describe("飞书接入状态", () => {
   const keys = { FEISHU_APP_ID: { isSet: true }, FEISHU_APP_SECRET: { isSet: true } };
   const official = (configured: boolean) => MessagingPlatformInfo.parse({
