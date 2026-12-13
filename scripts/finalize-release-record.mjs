@@ -8,7 +8,20 @@ const fragments = readdirSync(root)
   .filter((name) => name.startsWith("release-fragment-") && name.endsWith(".json"))
   .sort()
   .map((name) => JSON.parse(readFileSync(path.join(root, name), "utf8")));
-if (fragments.length !== 4) throw new Error(`必须有 4 个平台 release fragment，实际 ${fragments.length}`);
+// Optional targets the workflow was asked to build (e.g. windows/aarch64). Once
+// requested they are as mandatory as the four base platforms.
+const optionalTargets = new Set(["windows/aarch64"]);
+const extraTargets = (process.env.HERMES_RELEASE_EXTRA_TARGETS ?? "")
+  .split(",")
+  .map((value) => value.trim())
+  .filter(Boolean);
+for (const target of extraTargets) {
+  if (!optionalTargets.has(target)) throw new Error(`不支持的额外 release 平台：${target}`);
+}
+const expectedFragments = 4 + extraTargets.length;
+if (fragments.length !== expectedFragments) {
+  throw new Error(`必须有 ${expectedFragments} 个平台 release fragment，实际 ${fragments.length}`);
+}
 
 const first = fragments[0];
 for (const fragment of fragments.slice(1)) {
@@ -32,7 +45,7 @@ if (first.runtimeManifestSchemaVersion !== 2) {
 }
 const assets = fragments.flatMap((fragment) => fragment.assets);
 const keys = new Set(assets.map((asset) => `${asset.target}/${asset.arch}`));
-for (const required of ["windows/x86_64", "darwin/aarch64", "darwin/x86_64", "linux/x86_64", "linux-deb/x86_64"]) {
+for (const required of ["windows/x86_64", "darwin/aarch64", "darwin/x86_64", "linux/x86_64", "linux-deb/x86_64", ...extraTargets]) {
   if (!keys.has(required)) throw new Error(`release record 缺少 ${required}`);
 }
 const assetNames = new Set();

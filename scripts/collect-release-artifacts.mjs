@@ -20,7 +20,17 @@ function filesUnder(root) {
 }
 
 const platform = option("platform");
+// Desktop shell architecture: names the updater asset and the fragment.
 const arch = option("arch");
+// The embedded runtime normally matches the shell. A Windows arm64 shell may
+// embed the x64 runtime (run under Prism) until an arm64 runtime is accepted.
+const runtimeArchIndex = process.argv.indexOf("--runtime-arch");
+const runtimeArch = runtimeArchIndex >= 0 && process.argv[runtimeArchIndex + 1]
+  ? process.argv[runtimeArchIndex + 1]
+  : arch;
+if (runtimeArch !== arch && !(platform === "win32" && arch === "arm64" && runtimeArch === "x64")) {
+  throw new Error(`不支持 ${platform}/${arch} 内置 ${runtimeArch} runtime`);
+}
 const target = option("target");
 const runtimeTag = option("runtime-tag");
 const desktopSha = option("desktop-sha");
@@ -30,7 +40,7 @@ const output = path.resolve(outputIndex >= 0 && process.argv[outputIndex + 1]
   : "release-assets");
 const desktopPackage = JSON.parse(readFileSync("package.json", "utf8"));
 const runtimeManifest = JSON.parse(
-  readFileSync(`static/bundled-runtime/stable-${platform}-${arch}.json`, "utf8"),
+  readFileSync(`static/bundled-runtime/stable-${platform}-${runtimeArch}.json`, "utf8"),
 );
 
 const suffixes = {
