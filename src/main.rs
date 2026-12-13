@@ -46,12 +46,15 @@ fn external_dev_handle(api_base_url: String) -> DashboardHandle {
 fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
     use tauri::Manager;
 
+    hermes_agent_cn::gateway_watchdog::mark_shutting_down();
+
     let state = app.state::<AppState>();
-    let (gateway_ws, mut dashboard_handle, session_token) = match state.inner.lock() {
+    let (gateway_ws, mut dashboard_handle, session_token, hermes_home) = match state.inner.lock() {
         Ok(mut inner) => (
             inner.gateway_ws.take(),
             inner.dashboard_handle.take(),
             inner.session_token.clone(),
+            inner.hermes_home.clone(),
         ),
         Err(err) => {
             log::warn!(
@@ -77,6 +80,10 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
             handle.ownership_marker_path
         );
         handle.stop_with_token(session_token.as_deref());
+        if handle.owns_process {
+            // Detached from our process tree, so the dashboard stop misses it.
+            hermes_agent_cn::gateway_watchdog::stop_sessions_only_gateway(&hermes_home);
+        }
     }
 }
 
@@ -566,6 +573,11 @@ fn main() {
                                 app_handle.clone(),
                             ),
                         );
+                        tauri::async_runtime::spawn(
+                            hermes_agent_cn::gateway_watchdog::watch_managed_gateway(
+                                app_handle.clone(),
+                            ),
+                        );
                     }
                 });
 
@@ -697,6 +709,11 @@ fn main() {
             tauri::async_runtime::spawn(hermes_agent_cn::supervisor::supervise_managed_dashboard(
                 app.handle().clone(),
             ));
+            // Keep the messaging gateway up too: start it when IM platforms are
+            // enabled and revive it after an unexpected exit.
+            tauri::async_runtime::spawn(
+                hermes_agent_cn::gateway_watchdog::watch_managed_gateway(app.handle().clone()),
+            );
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

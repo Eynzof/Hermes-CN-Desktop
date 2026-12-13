@@ -30,6 +30,7 @@ import type {
   MessagingPlatformTestResponse,
 } from "@hermes/protocol";
 import { useStatus } from "@/hooks/use-status";
+import { useGatewayRestartAction } from "@/hooks/use-gateway-restart";
 import { useVisibleInterval } from "@/hooks/use-visible-interval";
 import { CopyButton } from "@/components/ui/copy-button";
 import {
@@ -277,12 +278,20 @@ function ActionFeedback({ busy, error, flow, status, onJump }: {
   );
 }
 
-export function MetaStrip({ platform, profile, statusData, configured, platformInfo }: {
+export type GatewayStartControl = {
+  onStart: () => void;
+  busy: boolean;
+  message?: string | null;
+};
+
+export function MetaStrip({ platform, profile, statusData, configured, platformInfo, gatewayStart }: {
   platform: ImPlatform;
   profile: string;
   statusData: ReturnType<typeof useStatus>["data"];
   configured: Record<string, ImRedactedValue>;
   platformInfo?: MessagingPlatformInfo | null;
+  /** Start the gateway from the saved settings, without scanning again. */
+  gatewayStart?: GatewayStartControl;
 }) {
   const runtime = platformState(statusData, platform);
   const mode = configured.FEISHU_CONNECTION_MODE?.redactedValue;
@@ -305,6 +314,15 @@ export function MetaStrip({ platform, profile, statusData, configured, platformI
         <div><span>密钥</span><b data-tone={credentialSet === undefined ? undefined : credentialSet ? "ok" : "warn"}>{credentialLabel}</b></div>
         <div><span>平台连接</span><b data-tone={runtime?.state === "connected" ? "ok" : undefined}>{runtime?.state === "connected" ? "已连接" : "待连接"}</b></div>
       </div>
+      {gatewayStart && statusData && !statusData.gateway_running && credentialSet ? (
+        <div className={s.gatewayStart} role="group" aria-label="启动网关">
+          <span>网关没有运行，消息收不到。用已保存的设置启动即可，不用重新扫码。</span>
+          <button type="button" className={`${s.btn} ${s.primary}`} onClick={gatewayStart.onStart} disabled={gatewayStart.busy} aria-busy={gatewayStart.busy}>
+            <RotateCw size={16} aria-hidden="true" />{gatewayStart.busy ? "正在启动网关…" : "启动网关"}
+          </button>
+          {gatewayStart.message ? <small role="status">{gatewayStart.message}</small> : null}
+        </div>
+      ) : null}
     </>
   );
 }
@@ -797,7 +815,17 @@ function ApplyResult({ result }: { result: ImOnboardingApplyResult | null }) {
   );
 }
 
+function useGatewayStartControl(): GatewayStartControl {
+  const gatewayRestart = useGatewayRestartAction();
+  return {
+    onStart: () => void gatewayRestart.restart(),
+    busy: gatewayRestart.busy || gatewayRestart.locked,
+    message: gatewayRestart.phase === "idle" ? null : gatewayRestart.message,
+  };
+}
+
 function FeishuRoute() {
+  const gatewayStart = useGatewayStartControl();
   const stateQuery = useImOnboardingState("feishu");
   const statusQuery = useStatus();
   const begin = useBeginImOnboarding();
@@ -977,7 +1005,7 @@ function FeishuRoute() {
         <main className={s.mainCol}>
           <Hero platform="feishu" stateSub={`当前档案：${stateQuery.data?.currentProfile ?? "default"}`} onPrimary={start} primaryBusy={busy} />
           <ActionFeedback busy={begin.isPending} error={begin.error} flow={flow} status={status} onJump={jumpToQr} />
-          <MetaStrip platform="feishu" profile={stateQuery.data?.currentProfile ?? "default"} statusData={statusQuery.data} configured={configured} platformInfo={messagingPlatformQuery.data} />
+          <MetaStrip platform="feishu" profile={stateQuery.data?.currentProfile ?? "default"} statusData={statusQuery.data} configured={configured} platformInfo={messagingPlatformQuery.data} gatewayStart={gatewayStart} />
           <FlowSteps platform="feishu" status={status} saved={Boolean(result?.restart.ok)} />
           <div ref={qrAnchorRef} className={s.anchorBlock}>
             <SectionTitle num="[ STEP 01 ]" title="用飞书扫码确认" meta={flow ? `每 ${flow.intervalSeconds} 秒自动检查一次；成功后继续下一步` : "二维码只在当前页面临时使用"} />
@@ -1076,6 +1104,7 @@ function FeishuRoute() {
 }
 
 function WeixinRoute() {
+  const gatewayStart = useGatewayStartControl();
   const stateQuery = useImOnboardingState("weixin");
   const statusQuery = useStatus();
   const begin = useBeginImOnboarding();
@@ -1275,7 +1304,7 @@ function WeixinRoute() {
         <main className={s.mainCol}>
           <Hero platform="weixin" stateSub={`当前档案：${stateQuery.data?.currentProfile ?? "default"}`} onPrimary={start} primaryBusy={busy} />
           <ActionFeedback busy={begin.isPending} error={begin.error} flow={flow} status={status} onJump={jumpToQr} />
-          <MetaStrip platform="weixin" profile={stateQuery.data?.currentProfile ?? "default"} statusData={statusQuery.data} configured={configured} />
+          <MetaStrip platform="weixin" profile={stateQuery.data?.currentProfile ?? "default"} statusData={statusQuery.data} configured={configured} gatewayStart={gatewayStart} />
           <FlowSteps platform="weixin" status={status} saved={Boolean(result?.ok)} />
           <SectionTitle num="[ STEP 01 ]" title="先检查能不能接收消息" meta="桌面端会检查所需组件和网关" />
           <section className={s.section}><div className={s.verifyGrid}>

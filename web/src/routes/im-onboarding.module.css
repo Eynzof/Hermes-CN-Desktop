@@ -39,6 +39,9 @@
 .metaStrip b { color: var(--h-text); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
 .metaStrip b[data-tone="ok"] { color: var(--h-ok); }
 .metaStrip b[data-tone="warn"] { color: var(--h-warn); }
+.gatewayStart { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 12px; border: 1px solid color-mix(in srgb, var(--h-warn) 40%, var(--h-line)); background: var(--h-bg-pane); }
+.gatewayStart > span { flex: 1 1 260px; color: var(--h-text-2); font-size: 13px; }
+.gatewayStart > small { flex-basis: 100%; color: var(--h-text-3); font-size: 12px; }
 .flowSteps { display: grid; grid-template-columns: repeat(auto-fit, minmax(152px, 1fr)); gap: 8px; }
 .step { display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; align-items: center; padding: 12px; border: 1px solid var(--h-line); border-radius: 0; background: var(--h-bg-pane); }
 .step span { grid-row: span 2; width: 24px; height: 24px; border-radius: 0; display: grid; place-items: center; color: var(--h-text-2); background: var(--h-bg-soft); font-family: var(--h-font-mono); font-size: 11px; }

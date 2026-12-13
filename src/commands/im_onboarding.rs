@@ -1594,7 +1594,7 @@ fn validate_managed_gateway_target(
     Ok(())
 }
 
-fn spawn_managed_gateway_process(hermes_home: &str) -> Result<(u32, PathBuf), String> {
+pub(crate) fn spawn_managed_gateway_process(hermes_home: &str) -> Result<(u32, PathBuf), String> {
     let record = crate::process::runtime::read_current_record().ok_or_else(|| {
         format!(
             "Managed runtime 未安装或 current.json 无效，无法启动 Gateway。请先在运行时管理里安装 runtime：{}",

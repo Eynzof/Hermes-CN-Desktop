@@ -895,6 +895,22 @@ fn generate_session_token() -> Option<String> {
     Some(URL_SAFE_NO_PAD.encode(bytes))
 }
 
+/// Kernels from v1.0 treat a dashboard as the desktop's backend only when it
+/// has both `HERMES_DESKTOP=1` and a non-empty `HERMES_DASHBOARD_SESSION_TOKEN`
+/// (`desktop_pool_backend()`). Without either, the dashboard turns on its
+/// session relay and spawns a detached sessions-only gateway on its own.
+fn apply_desktop_backend_env(cmd: &mut Command, session_token: Option<&str>) {
+    cmd.env("HERMES_DESKTOP", "1");
+    match session_token.map(str::trim).filter(|token| !token.is_empty()) {
+        Some(token) => {
+            cmd.env("HERMES_DASHBOARD_SESSION_TOKEN", token);
+        }
+        None => log::error!(
+            "Dashboard spawns without a session token: v1.0+ kernels will not treat it as the desktop backend"
+        ),
+    }
+}
+
 fn session_token_for_spawn() -> Option<String> {
     configured_session_token().or_else(generate_session_token)
 }
@@ -1080,9 +1096,6 @@ fn spawn_dashboard(
             "HERMES_DASHBOARD_PREWARM_AGENT",
             std::env::var("HERMES_DASHBOARD_PREWARM_AGENT").unwrap_or_else(|_| "0".to_string()),
         );
-    if let Some(token) = session_token.as_deref() {
-        cmd.env("HERMES_DASHBOARD_SESSION_TOKEN", token);
-    }
     if let Some(web_dist) = crate::process::runtime::current_dashboard_web_dist_dir() {
         cmd.env("HERMES_WEB_DIST", &web_dist);
     } else {
@@ -1118,8 +1131,8 @@ fn spawn_dashboard(
             "HERMES_DESKTOP_UPDATE_REGISTRY",
             crate::update_activity::root(),
         )
-        .env("HERMES_DESKTOP", "1")
         .env("HERMES_GATEWAY_DETACHED", "1");
+    apply_desktop_backend_env(&mut cmd, session_token.as_deref());
     // Identity-proving readiness channel: the kernel atomically writes
     // {"port": N} here once its socket is bound (Core:
     // _write_dashboard_ready_file). The unique path doubles as the identity
@@ -1766,6 +1779,41 @@ mod tests {
     use serial_test::serial;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn env_of(cmd: &Command, name: &str) -> Option<String> {
+        cmd.get_envs()
+            .find(|(key, _)| *key == name)
+            .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+    }
+
+    /// v1.0 kernels start their own sessions-only gateway when the dashboard
+    /// is missing either variable; both must reach every dashboard spawn.
+    #[test]
+    #[serial]
+    fn dashboard_spawn_is_marked_as_the_desktop_backend() {
+        std::env::remove_var("HERMES_DESKTOP_SESSION_TOKEN");
+        std::env::remove_var("HERMES_DASHBOARD_SESSION_TOKEN");
+        let token = session_token_for_spawn().expect("a generated session token");
+        assert!(!token.trim().is_empty());
+
+        let mut cmd = Command::new("hermes");
+        // A user .env that tries to turn the desktop flag off loses.
+        cmd.env("HERMES_DESKTOP", "0");
+        apply_desktop_backend_env(&mut cmd, Some(&token));
+        assert_eq!(env_of(&cmd, "HERMES_DESKTOP").as_deref(), Some("1"));
+        assert_eq!(
+            env_of(&cmd, "HERMES_DASHBOARD_SESSION_TOKEN").as_deref(),
+            Some(token.as_str())
+        );
+
+        let src = include_str!("dashboard.rs");
+        let body = &src[src.find("fn spawn_dashboard(").unwrap()..];
+        let body = &body[..body.find("\nfn ").unwrap()];
+        assert!(
+            body.contains("apply_desktop_backend_env(&mut cmd, session_token.as_deref());"),
+            "spawn_dashboard must apply the desktop backend env"
+        );
+    }
 
     #[test]
     #[serial]
