@@ -9,6 +9,15 @@ import {
 import { EXPECTED_BACKEND_VERSION } from "./build-info";
 import { __resetUiStoreForTests, writeUiValue } from "./ui-store";
 
+// These cases pin the Desktop 0.9 rule (Core 0.21 / 0.23, official 0.21–0.23
+// remotes), which 0.9.x shells still ship; Desktop 1.0 is covered in
+// version-check-desktop-10.test.ts.
+vi.mock("./build-info", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./build-info")>()),
+  DESKTOP_VERSION: "0.9.7",
+  EXPECTED_BACKEND_VERSION: "0.23.6",
+}));
+
 const gatewaySwitchMocks = vi.hoisted(() => ({ close: vi.fn(), reconnect: vi.fn() }));
 vi.mock("./gateway-client", () => ({
   closeExistingGateway: gatewaySwitchMocks.close,
