@@ -1,6 +1,6 @@
 {
   "name": "@hermes/web",
-  "version": "1.0.0",
+  "version": "1.0.0-qa.4",
   "private": true,
   "type": "module",
   "scripts": {
