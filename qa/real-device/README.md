@@ -1,0 +1,76 @@
+# 真机测试（qa/real-device）
+
+固定用例库，按级别跑在真机上：mac（一台真机为主，控制端所在的虚拟机补充）和 Windows，对话类用例走真实模型 Strata。用例表见 [CASES.zh.md](CASES.zh.md)；判定规则、报告格式以测试组的 SOP 为准。这里只说怎么跑、怎么改。
+
+只用标准库：控制端和 mac 执行端用系统自带的 `/usr/bin/python3`（≥ 3.9），Windows 执行端用 Python 3 和 PowerShell 5.1。不装 npm 或 pip 依赖。
+
+## 站点配置
+
+机器地址、ssh 别名、包目录这些不进仓库，放在 `~/.config/hermes-qa/rdqa-site.json`（或环境变量 `RDQA_SITE` 指的文件），字段见 `site.example.json`：
+
+- `host`：中转机的 ssh 别名。包、Strata 网关、git、证据归档都在这台上。
+- `host_qa_dir` / `local_qa_dir`：测试包根目录，分别是中转机上（相对 `$HOME`）和控制端挂载看到的路径。
+- `host_desktop_repo`：中转机上 Desktop 仓库的位置（相对 `$HOME`），用来按 desktopSha 构建界面、读 release workflow。
+- `mb.ssh`、`win.ssh`、`win.ssh_opts`：从中转机再跳到 mac 真机和 Windows 的 ssh 目标。
+
+Strata 网关在中转机上启动，`--upstream`、`--model`、`--key-file` 都要显式给，key 只在中转机上。
+
+## 跑
+
+在控制端（mac）上：
+
+```bash
+python3 qa/real-device/rdqa.py run --pkg 1.0.0-qa.3 --tier P0 --target a7
+python3 qa/real-device/rdqa.py run --pkg 1.0.0-qa.4 --tier P0 --target all --against <上一轮 run-id>
+python3 qa/real-device/rdqa.py run --pkg 1.0.0-qa.4 --tier P0 --cases 'GW-*,CRON-02' --only --target win
+python3 qa/real-device/rdqa.py report <run-id> --against <run-id>
+python3 qa/real-device/rdqa.py doctor
+python3 qa/real-device/rdqa.py cases --markdown
+```
+
+- `--pkg`：版本号（在测试包根目录下找 `<版本>/`，核对 `SHA256SUMS`）或目录。
+- `--target`：`a7`（控制端本机）、`mb`（mac 真机）、`win`，逗号分隔；`all` = `mb,win`，两台并行。
+- `--cases`：在 `--tier` 选出的用例之外追加这些编号（支持 `*`，可以跨级别）；加 `--only` 则只跑这些编号，用于调试和复测，不能当准入结论。
+- `--from`：升级用例的起点版本，默认 `expect/1.0.json` 的 `prev_release`。
+- 退出码：0 全部 PASS/KNOWN；1 有 FAIL 或 NOTRUN；2 环境问题（网关或 Strata 不通），没开始测。
+
+在别人日常用的机器上弹窗口的轮次，先按 SOP 2.3 告知机器主人。
+
+## 结构
+
+| 路径 | 作用 |
+|---|---|
+| `rdqa.py` | 入口 |
+| `cases/*.py` | 用例。每条一个函数，`@case(编号, 级别, 标题, plat=, phase=, order=, timeout=, regress=)` |
+| `cases/_h.py` | 用例共用：拉起 App、经页面聊天、轮询状态、退出后查残留 |
+| `expect/1.0.json` | 版本线期望值（平台数、预装插件数、时限、内核版本）。改期望只改这里 |
+| `known-issues.json` | 已知问题：用例、平台、问题链接、`until`（预计修复版本）、批准人。到期自动变 FAIL |
+| `lib/core.py` | 用例注册、`T`（用例拿到的上下文）、单条用例的执行和重试规则 |
+| `lib/runner.py` | 每个执行端一个线程，按 phase/order 顺序跑；mac 真机上每条用例后查真实目录，有变化就中止 |
+| `lib/site.py`、`site.example.json` | 站点配置（仓库外的 JSON） |
+| `lib/runctx.py` | 一轮的状态；`AppCtl` 管 App 的启动、退出、box 切换 |
+| `lib/execs.py` | 三种执行端：怎么部署、怎么连到 agent |
+| `lib/transport.py` | 控制端和 agent 之间的 JSON 行协议 |
+| `lib/wsrpc.py` | 内核 `/api/ws` JSON-RPC 客户端（标准库实现），升级用例在上一版上造数据用 |
+| `lib/report.py` | `results.json`、`report.zh.md`，和基线对比 |
+| `lib/pkgs.py` | 找包、核对哈希、读 release-fragment、在中转机构建同一 commit 的界面 |
+| `agentcore.py` | agent 的平台无关部分：页面驱动、内核 API、限定在运行目录里的文件操作 |
+| `mac/agent.py`、`mac/macapp.py` | mac 执行端：隔离环境、`open -g` 启动并把焦点还回去、退出、只认本轮进程 |
+| `win/agent.py`、`win/winlib.py` | Windows 执行端：交互式计划任务里运行，作业对象，托盘菜单退出，控制台窗口监视 |
+| `win/relay.py`、`win/task.ps1` | ssh 会话里的转发；注册和删除计划任务 |
+| `driver/inject.py`、`driver/page_server.py` | 把同一 desktopSha 构建的界面装进运行目录的 `ui/versions/9.9.9-qa`，注入驱动脚本 |
+| `driver/ui.js` | 页面操作库，所有选择器集中在开头的 `SEL` |
+| `gate/strata_gate.py` | 中转机上的 Strata 网关：唯一持有 key，限并发，记参数摘要和流式增量数，故障注入 |
+| `gate/scan_evidence.py` | 在中转机上扫证据目录，确认没有 key 或 key 的片段 |
+
+## 隔离
+
+每轮一个运行目录（mac `~/<mac_base>/<run-id>/<执行端>/`，Windows `<win_base>\<run-id>\`），下分 box：`main`（主流程）、`upg`（升级）。HOME、CFFIXED_USER_HOME（mac 上 WebKit 存储靠它隔离）、TMPDIR、USERPROFILE/LOCALAPPDATA/APPDATA（Windows）、HERMES_DESKTOP_RUNTIME_ROOT、HERMES_GATEWAY_LOCK_DIR 都指进 box。只杀本轮的进程（按运行目录和进程树，Windows 另核对创建时间）。Strata 只经 127.0.0.1 上的网关访问，key 不离开中转机。
+
+## 加用例
+
+1. 在 `cases/` 对应文件里加一个函数，编号按 SOP 3.1 分配，不复用。
+2. 断言只看标记、工具调用、接口和磁盘状态，不看措辞。模型没照做用 `t.flake()`（新会话重试一次，记 FLAKE-M）；产品问题用 `t.check()`，不重试。
+3. 选择器加在 `driver/ui.js` 的 `SEL`，优先 `aria-label`、`data-*`。
+4. 期望值放 `expect/`。
+5. 重新生成用例表：`python3 qa/real-device/rdqa.py cases --markdown`，写进 `CASES.zh.md`。
