@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 
@@ -72,9 +73,41 @@ class AppCtl:
         self.launches.append({"box": self.box, "t": t0, "ready": w})
         return w
 
-    def stop(self, how="nsapp"):
+    def booted(self):
+        """Has the App finished its own startup since its last launch (app.log: "bootstrapping in background", then
+        "... ready")? None when the log cannot be read."""
+        txt = self.ex.call("read", path=self.rel("logs/app.log"), max=400_000, tail=True)
+        i = (txt or "").rfind("bootstrapping in background")
+        if i < 0:
+            return None
+        return bool(re.search(r"bootstrap\][^\n]* ready\s*$", txt[i:], re.M))
+
+    def wait_booted(self, timeout=30) -> float | None:
+        """Wait for the App's own "ready" after a launch (the kernel API can answer first, at once for an adopted
+        kernel). Returns the seconds waited, or None when it did not come or the log cannot be read."""
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            b = self.booted()
+            if b is None:
+                return None
+            if b:
+                return round(time.time() - t0, 1)
+            time.sleep(0.5)
+        return None
+
+    def stop(self, how="nsapp", wait_boot=True):
+        # The page and the kernel API answer before the App has registered the kernel as its own; a quit in that
+        # gap leaves the kernel behind (F-09). A case that means to quit a started App waits for the App's "ready".
+        waited = None
+        if how == "nsapp" and wait_boot and self.running:
+            t0 = time.time()
+            while time.time() - t0 < 30 and self.booted() is False:
+                time.sleep(0.5)
+            waited = round(time.time() - t0, 1)
         r = self.ex.call("quit", timeout=90, how=how)
         self.running = not r.get("exited")
+        if waited:
+            r["waited_boot_s"] = waited
         return r
 
 

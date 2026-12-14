@@ -21,6 +21,11 @@ def run_executor(run, ex, cases, logfile, out: list):
             r = core.Result(c.id, ex.name, "NOTRUN", summary=run.abort[ex.name])
             out.append(r)
             continue
+        excl = getattr(ex, "case_skip", None)  # ({ids}, reason): --skip-cases, e.g. signing checks on a local build
+        if excl and c.id in excl[0]:
+            out.append(core.Result(c.id, ex.name, "SKIP", details={"skip": "excluded"}, summary=f"{excl[1]}（SKIP）"))
+            log(f"[{ex.name}] {c.id} -> SKIP (excluded)", logfile)
+            continue
         skip = getattr(ex, "page_skip", None)  # (kind, reason): a locked screen, or --no-page
         if skip and c.phase != "pkg" and not c.no_page:
             out.append(core.Result(c.id, ex.name, "SKIP", details={"skip": skip[0]},

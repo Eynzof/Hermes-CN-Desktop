@@ -10,7 +10,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from lib import execs
+from lib import execs, pkgs
 from lib.site import SITE
 from lib.core import case
 
@@ -180,7 +180,7 @@ def pkg04(t):
     chan_ok = ('DEFAULT_CHANNEL: &str = "stable"' in uc
                and 'DEFAULT_RUNTIME_BASE_URL: &str = "https://desktop.hermesagent.org.cn/runtime"' in uc
                and '"https://desktop.hermesagent.org.cn/latest.json"' in du)
-    rt_plat = "darwin-arm64" if plat == "mac" else "win32-x64"
+    rt_plat = f"darwin-{pkgs.MAC_ARCH}" if plat == "mac" else "win32-x64"
     st_rt, rt = _get_json(f"https://desktop.hermesagent.org.cn/runtime/stable-{rt_plat}.json")
     st_dl, latest = _get_json("https://desktop.hermesagent.org.cn/latest.json")
     online_rt = (rt or {}).get("runtimeVersion") or (rt or {}).get("version")
