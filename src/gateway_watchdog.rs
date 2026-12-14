@@ -178,21 +178,35 @@ pub struct Watchdog {
     /// Wall-clock time of the last start request, to tell a state file the
     /// kernel rewrote after it from one left over from before.
     last_start: Option<SystemTime>,
+    /// The gateway was seen stopped on request (the user's stop). Survives a
+    /// new dashboard instance, so a kernel crash does not undo it; cleared
+    /// once the gateway runs again.
+    stopped_on_request: bool,
 }
 
 impl Watchdog {
     /// A new dashboard process came up: forget per-process observations.
     /// The retry budget carries over, so a crash loop still ends at the cap.
+    ///
+    /// Between instances the desktop itself stops the gateway (the preflight
+    /// before a dashboard spawn) and that stop writes `stopped` like a user's
+    /// stop would. Forget the last start request so the new instance does not
+    /// read that file as a stop that came after it.
     pub fn new_instance(&mut self) {
         self.want = false;
         self.seen_running = false;
         self.running_since = None;
         self.next_allowed = None;
         self.startup_reason = None;
+        self.last_start = None;
     }
 
-    /// Messaging platforms are enabled for this instance: bring the gateway up.
+    /// Messaging platforms are enabled for this instance: bring the gateway up,
+    /// unless the user stopped it.
     pub fn want_for_startup(&mut self, reason: String) {
+        if self.stopped_on_request {
+            return;
+        }
         self.want = true;
         self.startup_reason = Some(reason);
     }
@@ -202,6 +216,7 @@ impl Watchdog {
             Observation::Running => {
                 // Running means somebody wants it, including a manual start.
                 self.want = true;
+                self.stopped_on_request = false;
                 self.startup_reason = None;
                 if !self.seen_running {
                     self.seen_running = true;
@@ -259,6 +274,7 @@ impl Watchdog {
                 {
                     self.want = false;
                     self.seen_running = false;
+                    self.stopped_on_request = true;
                     return Decision::PlannedStop;
                 }
                 let was_running = std::mem::replace(&mut self.seen_running, false);
@@ -459,29 +475,59 @@ fn live_sessions_only_pid(record: &Value) -> Option<u32> {
 /// (`HERMES_DESKTOP_MANAGED=1` and this `HERMES_HOME`), so a gateway the user
 /// runs outside the app is left alone.
 pub fn stop_detached_gateway(hermes_home: &str) {
-    let Some(pid_record) = read_pid_record(hermes_home) else {
-        return;
-    };
-    let (pid, what) = if let Some(pid) = live_sessions_only_pid(&pid_record) {
-        (pid, "the sessions-only gateway")
-    } else if let Some(pid) = live_app_gateway_pid(&pid_record, hermes_home) {
-        (pid, "the gateway the kernel started outside the app")
-    } else {
-        return;
-    };
-    record(
-        log::Level::Info,
-        &format!("app exit: stopping {what} (pid {pid})"),
-    );
-    // SIGTERM on unix (the gateway exits cleanly on it); Windows has no
-    // graceful signal for a console-less process, so end it outright.
-    crate::process::gateway::terminate_pid(pid, cfg!(windows));
+    let sessions_only = read_pid_record(hermes_home)
+        .as_ref()
+        .and_then(live_sessions_only_pid);
+    let stops = sessions_only
+        .map(|pid| (pid, "the sessions-only gateway"))
+        .into_iter()
+        .chain(
+            app_gateway_pids(hermes_home)
+                .into_iter()
+                .filter(|pid| Some(*pid) != sessions_only)
+                .map(|pid| (pid, "the gateway the kernel started outside the app")),
+        );
+    for (pid, what) in stops {
+        record(
+            log::Level::Info,
+            &format!("app exit: stopping {what} (pid {pid})"),
+        );
+        // SIGTERM on unix (the gateway exits cleanly on it); Windows has no
+        // graceful signal for a console-less process, so end it outright.
+        crate::process::gateway::terminate_pid(pid, cfg!(windows));
+    }
 }
 
-/// The record's pid is a live gateway process started for this app.
-fn live_app_gateway_pid(record: &Value, hermes_home: &str) -> Option<u32> {
+/// Live gateways started for this app (see `is_app_gateway`) that this
+/// home's runtime files name. `gateway.pid` is not enough: a gateway that
+/// `gateway restart` brought up after a stop is named only by
+/// `gateway.lock` and `gateway_state.json`.
+pub(crate) fn app_gateway_pids(hermes_home: &str) -> Vec<u32> {
+    let home = Path::new(hermes_home);
+    let mut pids: Vec<u32> = Vec::new();
+    for path in [
+        home.join("gateway.pid"),
+        home.join("gateway.lock"),
+        home.join("gateway_state.json"),
+        crate::process::runtime::gateway_runtime_dir().join("gateway.pid"),
+    ] {
+        let pid = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|value| value.get("pid")?.as_u64())
+            .and_then(|pid| u32::try_from(pid).ok());
+        if let Some(pid) = pid {
+            if !pids.contains(&pid) && live_app_gateway_pid(pid, hermes_home).is_some() {
+                pids.push(pid);
+            }
+        }
+    }
+    pids
+}
+
+/// The pid is a live gateway process started for this app.
+fn live_app_gateway_pid(pid: u32, hermes_home: &str) -> Option<u32> {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    let pid = u32::try_from(record.get("pid")?.as_u64()?).ok()?;
     if pid == 0 || pid == std::process::id() {
         return None;
     }
@@ -1006,6 +1052,53 @@ mod tests {
         wd.observe(&Observation::Running, t + Duration::from_secs(70));
         assert!(matches!(
             wd.observe(&down(Some("running")), t + Duration::from_secs(80)),
+            Decision::Start { .. }
+        ));
+    }
+
+    #[test]
+    fn desktop_stop_between_instances_is_not_a_users_stop() {
+        // F-04: the watchdog started the gateway, the kernel crashed, and the
+        // preflight before the new dashboard stopped the gateway cleanly
+        // (`stopped`, written after our start request).
+        let mut wd = Watchdog::default();
+        let t = Instant::now();
+        wd.want_for_startup("platforms [webhook]".into());
+        assert!(matches!(
+            wd.observe(&down(Some("stopped")), t),
+            Decision::Start { attempt: 1, .. }
+        ));
+        wd.observe(&Observation::Running, t + Duration::from_secs(5));
+        wd.new_instance();
+        wd.want_for_startup("platforms [webhook]".into());
+        let preflight = SystemTime::now() + Duration::from_secs(1);
+        assert!(matches!(
+            wd.observe(
+                &down_written("stopped", preflight),
+                t + Duration::from_secs(30)
+            ),
+            Decision::Start { attempt: 2, .. }
+        ));
+    }
+
+    #[test]
+    fn users_stop_survives_a_kernel_crash() {
+        let mut wd = Watchdog::default();
+        let t = Instant::now();
+        wd.want_for_startup("platforms [webhook]".into());
+        wd.observe(&Observation::Running, t);
+        assert_eq!(wd.observe(&down(Some("stopped")), t), Decision::PlannedStop);
+        wd.new_instance();
+        wd.want_for_startup("platforms [webhook]".into());
+        let later = SystemTime::now() + Duration::from_secs(1);
+        assert_eq!(
+            wd.observe(&down_written("stopped", later), t + Duration::from_secs(30)),
+            Decision::Idle
+        );
+        // Started again by hand: the watchdog looks after it once more.
+        wd.observe(&Observation::Running, t + Duration::from_secs(40));
+        assert!(matches!(
+            wd.observe(&down(Some("running")), t + Duration::from_secs(50)),
             Decision::Start { .. }
         ));
     }
