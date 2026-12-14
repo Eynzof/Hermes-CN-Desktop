@@ -203,7 +203,7 @@ impl DashboardHandle {
         let owned = self.owns_process;
         let stopped = self.stop_with_token(session_token);
         if owned {
-            crate::gateway_watchdog::stop_sessions_only_gateway(hermes_home);
+            crate::gateway_watchdog::stop_detached_gateway(hermes_home);
         }
         stopped
     }
@@ -394,5 +394,89 @@ mod tests {
             "the sessions-only gateway should be stopped on app exit"
         );
         assert!(!handle.owns_process);
+    }
+
+    /// Spawn a stand-in `gateway run --idle-exit` (what the kernel starts when
+    /// a scheduled task fires with no gateway), record it in `gateway.pid`,
+    /// exit the app, and report whether it was stopped.
+    #[cfg(unix)]
+    fn app_exit_stops_on_demand_gateway(env: &[(&str, &str)], home_override: Option<&str>) -> bool {
+        let dir = tempfile::TempDir::new().unwrap();
+        let home = dir.path().join("hermes-home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", dir.path());
+
+        let mut command = std::process::Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                "sleep 30; true",
+                "gateway",
+                "run",
+                "--quiet",
+                "--idle-exit",
+            ])
+            .env(
+                "HERMES_HOME",
+                home_override
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or(home.clone()),
+            )
+            .env_remove("HERMES_DESKTOP_MANAGED")
+            .process_group(0);
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        let mut gateway = command.spawn().unwrap();
+        let pid = gateway.id();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::fs::write(
+            home.join("gateway.pid"),
+            serde_json::json!({"pid": pid, "kind": "hermes-gateway",
+                "argv": ["hermes", "gateway", "run", "--quiet", "--idle-exit"]})
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut handle = owned_handle_without_process();
+        handle.stop_for_app_exit(None, home.to_str().unwrap());
+
+        let mut exited = false;
+        for _ in 0..30 {
+            if gateway.try_wait().unwrap().is_some() {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        unsafe { libc::killpg(pid as i32, libc::SIGKILL) };
+        let _ = gateway.wait();
+        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        exited
+    }
+
+    /// Regression (1.0): a gateway a scheduled task started outlived the app
+    /// on macOS and kept running scheduled tasks.
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn app_exit_stops_a_gateway_a_scheduled_task_started() {
+        assert!(app_exit_stops_on_demand_gateway(
+            &[("HERMES_DESKTOP_MANAGED", "1")],
+            None
+        ));
+    }
+
+    /// A gateway the user runs outside the app is left alone, even when
+    /// `gateway.pid` names it.
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn app_exit_leaves_a_gateway_it_did_not_start() {
+        assert!(!app_exit_stops_on_demand_gateway(&[], None));
+        assert!(!app_exit_stops_on_demand_gateway(
+            &[("HERMES_DESKTOP_MANAGED", "1")],
+            Some("/somewhere/else/hermes-home"),
+        ));
     }
 }
