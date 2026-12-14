@@ -194,6 +194,10 @@ pub struct Watchdog {
     stopped_on_request: bool,
     /// An outdated gateway being stopped, and how many polls asked so far.
     retiring: Option<(u32, u32)>,
+    /// Our last start request has not shown up as a running gateway (nor
+    /// failed) yet. A gateway seen running while this is false was started
+    /// by hand.
+    awaiting_start: bool,
 }
 
 impl Watchdog {
@@ -234,6 +238,15 @@ impl Watchdog {
                 if !self.seen_running {
                     self.seen_running = true;
                     self.running_since = Some(now);
+                    // Started by hand (we were not waiting for our own start,
+                    // or we had given up): the user gets a fresh budget.
+                    let by_hand = !self.awaiting_start || self.attempts >= MAX_ATTEMPTS;
+                    self.awaiting_start = false;
+                    if by_hand && self.attempts > 0 {
+                        self.attempts = 0;
+                        self.next_allowed = None;
+                        self.paused_reported = false;
+                    }
                 }
                 if self
                     .running_since
@@ -283,6 +296,8 @@ impl Watchdog {
                 written,
             } => {
                 self.running_since = None;
+                // Whatever our last request did, it is over.
+                self.awaiting_start = false;
                 if !self.want {
                     return Decision::Idle;
                 }
@@ -342,6 +357,7 @@ impl Watchdog {
         }
         self.startup_reason = None;
         self.last_start = Some(SystemTime::now());
+        self.awaiting_start = true;
         self.attempts += 1;
         self.next_allowed = Some(now + BACKOFF[(self.attempts - 1) as usize]);
         Decision::Start {
@@ -1066,7 +1082,7 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
             }
             Decision::Paused => record(
                 log::Level::Error,
-                &format!("gateway failed to stay up after {MAX_ATTEMPTS} attempts; pausing automatic restarts until it runs again"),
+                &format!("gateway failed to stay up after {MAX_ATTEMPTS} attempts; pausing automatic restarts until the gateway is started by hand"),
             ),
             Decision::PlannedStop => record(
                 log::Level::Info,
@@ -1323,6 +1339,57 @@ mod tests {
             wd.observe(&down(Some("startup_failed")), t + Duration::from_secs(3600)),
             Decision::Wait
         );
+    }
+
+    #[test]
+    fn a_start_by_hand_resets_the_budget() {
+        // F-08: the budget ran out; the user starts the gateway by hand.
+        let mut wd = Watchdog::default();
+        let t = Instant::now();
+        wd.observe(&Observation::Running, t);
+        let mut at = t;
+        for _ in 0..MAX_ATTEMPTS {
+            at += Duration::from_secs(1000);
+            assert!(matches!(
+                wd.observe(&down(Some("running")), at),
+                Decision::Start { .. }
+            ));
+        }
+        at += Duration::from_secs(1000);
+        assert_eq!(wd.observe(&down(Some("running")), at), Decision::Paused);
+        wd.observe(&Observation::Running, at + Duration::from_secs(5));
+        assert!(matches!(
+            wd.observe(&down(Some("running")), at + Duration::from_secs(65)),
+            Decision::Start { attempt: 1, .. }
+        ));
+
+        // Not paused: a gateway we did not start is a start by hand too.
+        let mut wd = Watchdog::default();
+        wd.observe(&Observation::Running, t);
+        assert!(matches!(
+            wd.observe(&down(Some("running")), t),
+            Decision::Start { attempt: 1, .. }
+        ));
+        // Our start failed; the user then restarts it by hand.
+        wd.observe(&down(Some("running")), t + Duration::from_secs(1));
+        wd.observe(&Observation::Running, t + Duration::from_secs(30));
+        assert!(matches!(
+            wd.observe(&down(Some("running")), t + Duration::from_secs(90)),
+            Decision::Start { attempt: 1, .. }
+        ));
+
+        // Our own start coming up does not reset it.
+        let mut wd = Watchdog::default();
+        wd.observe(&Observation::Running, t);
+        assert!(matches!(
+            wd.observe(&down(Some("running")), t),
+            Decision::Start { attempt: 1, .. }
+        ));
+        wd.observe(&Observation::Running, t + Duration::from_secs(5));
+        assert!(matches!(
+            wd.observe(&down(Some("running")), t + Duration::from_secs(60)),
+            Decision::Start { attempt: 2, .. }
+        ));
     }
 
     #[test]
