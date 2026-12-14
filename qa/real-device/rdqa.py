@@ -86,6 +86,8 @@ def cmd_run(a) -> int:
         try:
             ex.deploy(pkg, dist_host, pkg.desktop_sha, prev)
             ex.start()
+            if a.no_page and not getattr(ex, "page_skip", None):
+                ex.page_skip = ("no-page", f"{t} 本轮按 --no-page 只跑不驱动页面的检查")
         except Exception as e:  # noqa: BLE001
             busy = isinstance(e, execs.Busy)
             runner.log(f"[{t}] {'machine busy' if busy else 'blocked' if isinstance(e, execs.Blocked) else 'start failed'}: {e}", logf)
@@ -223,8 +225,12 @@ def main():
     r.add_argument("--from", dest="prev")
     r.add_argument("--against")
     r.add_argument("--run-id")
-    r.add_argument("--when-locked", choices=["refuse", "pkg-only"],
-                   help="mac executor with a locked screen: refuse to start (default), or run only the pkg-phase cases")
+    r.add_argument("--no-page", action="store_true",
+                   help="run only the cases that never drive the App's page (pkg phase and no_page cases) whatever the "
+                        "screen state; the rest SKIP (e.g. the MacBook when only its non-page checks are agreed)")
+    r.add_argument("--when-locked", choices=["refuse", "no-page"],
+                   help="mac executor with a locked screen: refuse to start (default), or run only the cases that never "
+                        "drive the App's page (pkg phase and no_page cases such as LIFE-01, ISO-04); the rest SKIP")
     p = sub.add_parser("report")
     p.add_argument("run_id", help="run id, or several comma-separated (merged; later runs win for the same case and executor)")
     p.add_argument("--against", help="baseline run id(s), comma-separated")

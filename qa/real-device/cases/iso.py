@@ -10,7 +10,7 @@ from lib.core import case
 
 
 @case("ISO-01", "P0", "预置的官方 Hermes 数据目录整轮不变；不预置时不新建", phase="final", order=90, timeout=420,
-      regress="0.9.8 自检改写官方 config")
+      regress="0.9.8 自检改写官方 config", no_page=True)
 def iso01(t):
     base = t.state.get("official_snap")
     if base is None:
@@ -37,11 +37,17 @@ def iso01(t):
 
 
 @case("ISO-04", "P0", "真实用户目录里这个 bundle id 的条目整轮不变", plat="mac", phase="final", order=91, timeout=120,
-      regress="A7 上只重定向 HOME 时 WebKit 存储写进真实目录")
+      regress="A7 上只重定向 HOME 时 WebKit 存储写进真实目录", no_page=True)
 def iso04(t):
     r = t.call("iso_check")
-    t.save("fs.txt", repr(r))
-    t.note(changed=r.get("changed"), isolated=[p.split("/home/")[-1] for p in r.get("isolated") or []])
+    foreign = t.call("foreign") or []
+    t.save("fs.txt", repr(dict(r, foreign=foreign)))
+    t.note(changed=r.get("changed"), isolated=[p.split("/home/")[-1] for p in r.get("isolated") or []],
+           foreign=[(x["pid"], x["cmd"][:100]) for x in foreign][:5])
+    if r.get("changed") and foreign:
+        # a shared VM where another session runs a build with the same bundle id: the change cannot be pinned on us
+        t.skip(f"本轮期间这台机器上有不属于测试的同一 App 在跑（{[(x['pid'], x['cmd'][:60]) for x in foreign][:3]}），"
+               f"真实目录的变化无法归因，比对跳过；这一条以 MacBook 为准。变化：{r.get('changed')}")
     t.check(not r.get("changed"), f"真实目录有变化：{r.get('changed')}")
     t.check(any("WebKit" in p for p in r.get("isolated") or []), "隔离目录里没有本轮的 WebKit 存储（隔离可能没生效）")
     t.note(summary="真实目录里的 WebKit/Caches/HTTPStorages/Preferences/Application Support 条目和 ~/.hermes 不变；"
@@ -59,7 +65,7 @@ def win01(t):
 
 
 @case("MAC-01", "P1", "整轮前后：~/Library/LaunchAgents 没有新增 hermes 的 plist；退出后 launchctl 没有 hermes 标签",
-      plat="mac", phase="final", order=93, timeout=120)
+      plat="mac", phase="final", order=93, timeout=120, no_page=True)
 def mac01(t):
     if t.app.running:
         t.app.stop()

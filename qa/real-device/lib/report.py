@@ -65,7 +65,7 @@ def relabel_known(res: dict, known) -> list:
     for r in res["results"]:
         if r["status"] != "FAIL":
             continue
-        k = known.match(r["id"], plat.get(r["executor"], ""), res["package"])
+        k = known.match(r["id"], plat.get(r["executor"], ""), res["package"], res.get("runtime"))
         if k:
             r["status"] = "KNOWN"
             r.setdefault("details", {})["known"] = dict(k, relabelled=True)

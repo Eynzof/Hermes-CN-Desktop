@@ -40,15 +40,16 @@ class Case:
     timeout: float
     fn: object = None
     regress: str = ""
+    no_page: bool = False  # never drives the App's page: still runs on a mac whose screen is locked
 
 
 CASES: dict = {}
 PHASES = ["pkg", "install", "main", "gateway", "life", "upgrade", "final"]
 
 
-def case(id, tier, title, plat="both", auto="A", phase="main", order=50, timeout=600, regress=""):
+def case(id, tier, title, plat="both", auto="A", phase="main", order=50, timeout=600, regress="", no_page=False):
     def deco(fn):
-        CASES[id] = Case(id, tier, plat, auto, title, phase, order, timeout, fn, regress)
+        CASES[id] = Case(id, tier, plat, auto, title, phase, order, timeout, fn, regress, no_page)
         return fn
     return deco
 
@@ -249,7 +250,7 @@ def run_case(run, ex, c: Case) -> Result:
             (ev / "gate.jsonl").write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in run.gate_log(ex.name, t0)), encoding="utf-8")
     except Exception:  # noqa: BLE001
         pass
-    k = run.known.match(c.id, ex.platform, run.pkg.version) if res.status == "FAIL" else None
+    k = run.known.match(c.id, ex.platform, run.pkg.version, run.runtime_version()) if res.status == "FAIL" else None
     if k:
         res.status = "KNOWN"
         res.details["known"] = k
@@ -294,14 +295,18 @@ class Known:
         pn = re.findall(r"\d+", pre)
         return nums + ((0, int(pn[-1]) if pn else 0) if pre else (1, 0))
 
-    def match(self, cid: str, plat: str, version: str):
+    def match(self, cid: str, plat: str, version: str, runtime: str | None = None):
         for k in self.items:
             if k.get("case") != cid or k.get("platform", "both") not in ("both", plat):
                 continue
             until = k.get("until")
             if until and self._ver(version) >= self._ver(until) and version != k.get("version_seen"):
                 return None  # expired -> stays FAIL
-            return {"issue": k.get("issue"), "note": k.get("note"), "until": until}
+            # a kernel (Core) issue: known while the bundled kernel is this one or older; the next kernel version ends it
+            through = k.get("runtime_through")
+            if through and runtime and self._ver(runtime) > self._ver(through):
+                return None
+            return {"issue": k.get("issue"), "note": k.get("note"), "until": until or (f"内核 {through} 之后" if through else None)}
         return None
 
 

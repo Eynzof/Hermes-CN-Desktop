@@ -45,7 +45,9 @@ class AppCtl:
 
     def prepare(self, zip_path=None, fresh_rt=False, config=None, env_file=None, slot="app"):
         args = {"zip": zip_path or self.ex.paths()["zip"], "fresh_rt": fresh_rt, "slot": slot,
-                "caffeinate": self.ex.name == "mb"}
+                # off unless the site config asks: on someone else's Mac it changes power behaviour (and cannot help
+                # with a locked screen anyway)
+                "caffeinate": bool(execs.SITE.get(self.ex.name, {}).get("caffeinate"))}
         if config is not None:
             args["config"] = config
         if env_file is not None:
@@ -60,7 +62,8 @@ class AppCtl:
 
     def start(self, wait_page=None, timeout=180, env=None):
         if wait_page is None:
-            wait_page = self.injected
+            # a locked mac suspends the page: the no_page cases that run there only need the kernel
+            wait_page = self.injected and not getattr(self.ex, "page_skip", None)
         t0 = time.time()
         self.ex.call("launch", timeout=120, env=env or {})
         w = self.ex.call("wait_ready", timeout=timeout + 30, t=timeout, page=wait_page)
@@ -97,6 +100,17 @@ class Run:
         self.execs[ex.name] = ex
         self.state[ex.name] = {}
         self.apps[ex.name] = AppCtl(self, ex)
+
+    def runtime_version(self):
+        """The kernel version bundled in this package (for kernel-scoped known issues)."""
+        for plat in ("mac", "win"):
+            try:
+                v = self.pkg.fragment(plat).get("bundledRuntimeVersion")
+            except Exception:  # noqa: BLE001 - a package without this platform
+                v = None
+            if v:
+                return v
+        return None
 
     def secrets(self):
         return []  # session tokens stay inside the agents; the Strata key never leaves the host

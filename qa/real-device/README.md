@@ -15,7 +15,8 @@
 - `min_idle_s`（mb、win）：最近这么多秒内有键鼠输入，或开着不属于本轮的 Hermes，就不开跑（退出码 3）。
 - `screenshots`（mac 执行端，可选，默认关）：用例失败时（以及用例自己调用 `t.shot()` 时）只截这一轮 App 自己的窗口（`screencapture -l <窗口号>`），不截全屏，存进证据目录。只在那台机器给控制端授了“录屏”权限、且不是别人日常用的机器时打开；MacBook 不开。
 - `iso_exclude`（各执行端，可选）：这台机器上别人或别的会话的工作目录（`~/...`），ISO-03 查“写到便携目录以外”时跳过它们，并在结果里写明跳过了哪些。只放和本轮无关的目录，不能放 App 自己会写的路径。
-- mac 执行端屏幕锁定时（`ioreg` 的 `CGSSessionScreenIsLocked`）不开跑，退出码 2：锁屏或屏幕熄灭时 WKWebView 被挂起，驱动页面的用例全会超时。夜里在别人的 Mac 上跑，要那台机器保持解锁、屏幕常亮。机器锁着又想先做不开 App 的检查时，加 `--when-locked pkg-only`（或站点配置 `when_locked: pkg-only`）：只跑 pkg 阶段的用例（哈希、签名公证、更新通道），其余记 NOTRUN 并写明屏幕锁定，不能当准入结论。
+- ISO-04（mac）比对真实用户目录里这个 bundle id 的条目。mac 执行端每 10 秒记一次不属于本测试的同一 App 进程（比如共用虚拟机上别的会话在跑同一 bundle id 的本地构建）；真实目录变了而期间有这种进程时，ISO-04 记 SKIP 并写明是谁，不判失败。比对的基线是执行端第一次 prepare 时拍的，每轮都重拍。
+- mac 执行端屏幕锁定时（`ioreg` 的 `CGSSessionScreenIsLocked`）不开跑，退出码 2：锁屏或屏幕熄灭时 WKWebView 被挂起，驱动页面的用例全会超时。夜里在别人的 Mac 上跑，要那台机器保持解锁、屏幕常亮。机器锁着时加 `--when-locked no-page`（或站点配置 `when_locked: no-page`）：只跑不驱动页面的用例——pkg 阶段（哈希、签名公证、更新通道）和标了 `no_page` 的 LIFE-01、ISO-01、ISO-04、MAC-01（App 照常启动退出，只等内核就绪），其余记 SKIP 并写明“锁屏，WKWebView 被挂起”；mac 的页面用例以 A7 为准。`--no-page` 不管屏幕锁没锁都这样跑（MacBook 只做不驱动页面的检查时用），SKIP 原因写成 no-page。
 - `guard_focus`（a7、mb）：App 启动抢到前台后是否把焦点还回去。mac 上窗口被完全遮住时 WKWebView 会被挂起，页面驱动随之停住，所以无人值守的轮次要设成 `false`，让 App 留在前台；屏幕熄灭或锁屏时也一样会挂起。
 
 Strata 网关在中转机上启动，`--upstream`、`--model`、`--key-file` 都要显式给，key 只在中转机上。
@@ -51,7 +52,7 @@ python3 qa/real-device/rdqa.py cases --markdown
 | `cases/*.py` | 用例。每条一个函数，`@case(编号, 级别, 标题, plat=, phase=, order=, timeout=, regress=)` |
 | `cases/_h.py` | 用例共用：拉起 App、经页面聊天、轮询状态、退出后查残留 |
 | `expect/1.0.json` | 版本线期望值（平台数、预装插件数、时限、内核版本）。改期望只改这里 |
-| `known-issues.json` | 已知问题：用例、平台、问题链接、`until`（预计修复版本）、批准人。到期自动变 FAIL |
+| `known-issues.json` | 已知问题：用例、平台、问题链接、`until`（预计修复的 Desktop 版本）或 `runtime_through`（内核问题：内置内核是这个版本或更早时算已知，换了新内核就失效）、批准人。到期自动变 FAIL |
 | `lib/core.py` | 用例注册、`T`（用例拿到的上下文）、单条用例的执行和重试规则 |
 | `lib/runner.py` | 每个执行端一个线程，按 phase/order 顺序跑；mac 真机上每条用例后查真实目录，有变化就中止 |
 | `lib/site.py`、`site.example.json` | 站点配置（仓库外的 JSON） |

@@ -54,8 +54,9 @@ def check_idle(ex) -> dict:
     if 0 <= r.get("idle_s", -1) < need:
         raise Busy(f"{ex.name}: last input {r['idle_s']:.0f}s ago (< {need:.0f}s)")
     if r.get("screen_locked"):
-        if SITE.get(ex.name, {}).get("when_locked") == "pkg-only":
-            ex.locked = True  # the runner runs only cases that never open the App (phase "pkg"); the rest NOTRUN
+        if SITE.get(ex.name, {}).get("when_locked") == "no-page":
+            # the runner runs only cases that never drive the page (pkg phase, no_page); the rest SKIP
+            ex.page_skip = ("locked", f"{ex.name} 锁屏，WKWebView 被挂起")
             return r
         raise Blocked(f"{ex.name}: screen is locked; the App's page would be suspended (keep it unlocked with the display on)")
     return r

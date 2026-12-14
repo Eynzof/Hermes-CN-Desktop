@@ -49,7 +49,36 @@ class MacCore(agentcore.Core):
         self.top_base = None
         self.caff = None
         self._stop = threading.Event()
+        self.foreign: dict = {}
         threading.Thread(target=self._focus_loop, daemon=True).start()
+        threading.Thread(target=self._foreign_loop, daemon=True).start()
+
+    # ------------------------------------------------------------ other copies of the App on this machine
+    def _others(self) -> list:
+        """Hermes App / kernel processes that are not this harness's (any run under the runs root)."""
+        base = str(self.run.parent)
+        ps = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+        out = []
+        for line in ps.splitlines():
+            pid, _, cmd = line.strip().partition(" ")
+            hit = ("Hermes Agent CN Desktop" in cmd or "hermes-agent-cn-runtime" in cmd
+                   or "hermes-agent-cn-desktop" in cmd.lower())
+            if hit and base not in cmd:
+                out.append({"pid": int(pid), "cmd": cmd[:200]})
+        return out
+
+    def _foreign_loop(self):
+        # e.g. another session's local build of the same bundle id on a shared VM: it writes the real WebKit/Caches
+        # entries ISO-04 watches, so ISO-04 needs to know it ran (sampled every 10 s)
+        while not self._stop.is_set():
+            try:
+                now = time.time()
+                for p in self._others():
+                    k = f"{p['pid']}|{p['cmd'][:120]}"
+                    self.foreign.setdefault(k, {"pid": p["pid"], "cmd": p["cmd"], "first": now})["last"] = now
+            except Exception:
+                pass
+            self._stop.wait(10)
 
     # ------------------------------------------------------------ focus guard
     def _focus_loop(self):
@@ -279,6 +308,10 @@ class MacCore(agentcore.Core):
         return {"changed": macapp.snapshot_diff(base, now), "isolated": isolated,
                 "guarded": {k: (v or {}).get("files") for k, v in now.items()}}
 
+    def op_foreign(self, a):
+        """Other copies of the App seen since this agent started (pid, command, first/last seen)."""
+        return sorted(self.foreign.values(), key=lambda x: x["first"])
+
     def op_launchd(self, a):
         """launchd jobs pointing into this run dir (residue check)."""
         return macapp.own_launchd_jobs(self.dirs)
@@ -363,13 +396,7 @@ class MacCore(agentcore.Core):
         out = subprocess.run(["ioreg", "-c", "IOHIDSystem"], capture_output=True, text=True).stdout
         m = re.search(r'"HIDIdleTime" = (\d+)', out)
         idle = int(m.group(1)) / 1e9 if m else -1.0
-        base = str(self.run.parent)
-        ps = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
-        others = []
-        for line in ps.splitlines():
-            pid, _, cmd = line.strip().partition(" ")
-            if ("Hermes Agent CN Desktop" in cmd or "hermes-agent-cn-runtime" in cmd) and base not in cmd:
-                others.append({"pid": int(pid), "cmd": cmd[:200]})
+        others = self._others()
         # a locked screen (or the lock screen of a sleeping display) suspends the App's WKWebView: nothing that
         # drives the page can run, so the controller refuses to start instead of failing every page case
         root = subprocess.run(["ioreg", "-n", "Root", "-d1"], capture_output=True, text=True).stdout

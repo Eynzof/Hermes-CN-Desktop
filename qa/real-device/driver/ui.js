@@ -264,6 +264,32 @@
       await S(800);
       return true;
     },
+    // 设置 → 常规 → 危险命令审批模式: each radio's label, its badges (默认 / 当前 / 保存中…) and checked state
+    approvalModes: () => {
+      const g = $$("[role=radiogroup]").find((e) => e.getAttribute("aria-label") === "危险命令审批模式");
+      if (!g) return null;
+      return $$("[role=radio]", g).map((r) => {
+        const title = $("[class*=approvalModeOptionTitle]", r) || r;
+        const badges = $$("[class*=approvalModeBadge]", title).map(txt);
+        let label = txt(title);
+        for (const b of badges) label = label.replace(b, "");
+        return { label: label.trim(), badges, checked: r.getAttribute("aria-checked") === "true", disabled: !!r.disabled };
+      });
+    },
+    // 配置页: the <select> in the row whose key line ends with `key` (e.g. "approvals.mode"); selected text and options
+    configSelect: (key) => {
+      const leaf = $$("main *").find((e) => e.children.length === 0 && txt(e).endsWith(key));
+      let row = leaf;
+      for (let k = 0; k < 6 && row; k++) {
+        row = row.parentElement;
+        const sel = row && $("select", row);
+        if (sel) {
+          const opts = [...sel.options].map((o) => ({ value: o.value, text: o.text }));
+          return { value: sel.value, text: (sel.selectedOptions[0] || {}).text || "", options: opts };
+        }
+      }
+      return null;
+    },
     // settings rows: <label text> ... <button>option</button>
     settingRadio: async (label, option) => {
       const lab = $$("main *").find((e) => e.children.length === 0 && txt(e) === label);
