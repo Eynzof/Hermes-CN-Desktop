@@ -204,6 +204,7 @@ impl DashboardHandle {
         let stopped = self.stop_with_token(session_token);
         if owned {
             crate::gateway_watchdog::stop_detached_gateway(hermes_home);
+            crate::gateway_watchdog::remove_launchd_jobs(hermes_home);
         }
         stopped
     }

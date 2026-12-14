@@ -510,6 +510,12 @@ fn is_app_gateway(cmd: &[String], environ: &[String], hermes_home: &str) -> bool
     let runs_gateway = cmd.windows(2).any(|pair| {
         pair[0] == "gateway" && matches!(pair[1].as_str(), "run" | "restart" | "start")
     });
+    runs_gateway && environment_is_this_app(environ, hermes_home)
+}
+
+/// `KEY=VALUE` entries carrying this app's marker (`HERMES_DESKTOP_MANAGED=1`)
+/// and this `HERMES_HOME`.
+fn environment_is_this_app(environ: &[String], hermes_home: &str) -> bool {
     let var = |name: &str| {
         environ.iter().find_map(|entry| {
             let (key, value) = entry.split_once('=')?;
@@ -531,7 +537,127 @@ fn is_app_gateway(cmd: &[String], environ: &[String], hermes_home: &str) -> bool
             a == b
         }
     });
-    runs_gateway && var("HERMES_DESKTOP_MANAGED") == Some("1") && same_home
+    var("HERMES_DESKTOP_MANAGED") == Some("1") && same_home
+}
+
+/// Label prefix of the one-off launchd job the kernel starts an on-demand
+/// gateway in on macOS (`hermes_cli/gateway_launchd_runtime.py`; the suffix is
+/// random, so the job's environment is what ties it to a home).
+#[cfg(any(target_os = "macos", test))]
+const LAUNCHD_JOB_PREFIX: &str = "com.nousresearch.hermes.runtime.";
+
+/// macOS: the kernel runs a gateway it starts on its own (a scheduled task
+/// with no gateway up) as a one-off launchd job, and the job stays listed
+/// after the gateway is gone. On app exit, remove the jobs whose environment
+/// shows they were started for this app and this home; anyone else's are left
+/// alone. A job still running gets a few seconds to finish the SIGTERM its
+/// gateway was just sent, so `launchctl remove` does not cut its shutdown short.
+#[cfg(target_os = "macos")]
+pub fn remove_launchd_jobs(hermes_home: &str) {
+    let uid = unsafe { libc::getuid() };
+    let mine: Vec<String> = launchd_jobs()
+        .into_iter()
+        .map(|(label, _)| label)
+        .filter(|label| {
+            launchctl(&["print", &format!("gui/{uid}/{label}")]).is_some_and(|printed| {
+                environment_is_this_app(&launchd_job_environment(&printed), hermes_home)
+            })
+        })
+        .collect();
+    if mine.is_empty() {
+        return;
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline
+        && launchd_jobs()
+            .iter()
+            .any(|(label, running)| *running && mine.contains(label))
+    {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    for label in mine {
+        record(
+            log::Level::Info,
+            &format!("app exit: removing the kernel's launchd job {label}"),
+        );
+        let _ = launchctl(&["remove", &label]);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn remove_launchd_jobs(_hermes_home: &str) {}
+
+/// The kernel's gateway jobs in `launchctl list`: (label, has a live process).
+#[cfg(target_os = "macos")]
+fn launchd_jobs() -> Vec<(String, bool)> {
+    launchctl(&["list"])
+        .map(|listed| parse_launchd_list(&listed))
+        .unwrap_or_default()
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_launchd_list(listed: &str) -> Vec<(String, bool)> {
+    listed
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            match fields.as_slice() {
+                [pid, _, label] if label.starts_with(LAUNCHD_JOB_PREFIX) => {
+                    Some((label.to_string(), *pid != "-"))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The job's own `environment = { KEY => VALUE }` block from `launchctl
+/// print`, as `KEY=VALUE` entries (not the inherited or default blocks).
+#[cfg(any(target_os = "macos", test))]
+fn launchd_job_environment(printed: &str) -> Vec<String> {
+    let mut lines = printed.lines();
+    let mut found = Vec::new();
+    if lines.by_ref().any(|line| line.trim() == "environment = {") {
+        for line in lines {
+            let line = line.trim();
+            if line == "}" {
+                break;
+            }
+            if let Some((key, value)) = line.split_once(" => ") {
+                found.push(format!("{key}={value}"));
+            }
+        }
+    }
+    found
+}
+
+#[cfg(target_os = "macos")]
+fn launchctl(args: &[&str]) -> Option<String> {
+    let mut child = std::process::Command::new("/bin/launchctl")
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut out = String::new();
+                std::io::Read::read_to_string(child.stdout.as_mut()?, &mut out).ok()?;
+                return status.success().then_some(out);
+            }
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
 }
 
 fn newest_state_file(candidates: &[std::path::PathBuf]) -> Option<(SystemTime, Value)> {
@@ -1129,6 +1255,50 @@ mod tests {
             wd.observe(&down(Some("running")), t0),
             Decision::Start { attempt: 1, .. }
         ));
+    }
+
+    #[test]
+    fn launchd_job_is_matched_by_its_own_environment() {
+        let listed = "PID\tStatus\tLabel\n\
+            -\t0\tcom.nousresearch.hermes.runtime.cc527c45060a\n\
+            812\t0\tcom.nousresearch.hermes.runtime.0123456789ab\n\
+            -\t0\tai.hermes.gateway\n\
+            433\t0\tcom.apple.something\n";
+        assert_eq!(
+            parse_launchd_list(listed),
+            vec![
+                (
+                    "com.nousresearch.hermes.runtime.cc527c45060a".to_string(),
+                    false
+                ),
+                (
+                    "com.nousresearch.hermes.runtime.0123456789ab".to_string(),
+                    true
+                ),
+            ]
+        );
+
+        let printed = "gui/501/com.nousresearch.hermes.runtime.cc527c45060a = {\n\
+            \tinherited environment = {\n\
+            \t\tHERMES_HOME => /elsewhere\n\
+            \t}\n\
+            \tdefault environment = {\n\
+            \t\tPATH => /usr/bin:/bin\n\
+            \t}\n\
+            \tenvironment = {\n\
+            \t\tHERMES_DESKTOP_MANAGED => 1\n\
+            \t\tHERMES_HOME => /Users/me/Library/Hermes CN/home\n\
+            \t\tXPC_SERVICE_NAME => com.nousresearch.hermes.runtime.cc527c45060a\n\
+            \t}\n\
+            \tstate = not running\n\
+            }\n";
+        let environ = launchd_job_environment(printed);
+        assert!(environment_is_this_app(
+            &environ,
+            "/Users/me/Library/Hermes CN/home"
+        ));
+        assert!(!environment_is_this_app(&environ, "/elsewhere"));
+        assert!(launchd_job_environment("gui/501/x = {\n\tstate = not running\n}\n").is_empty());
     }
 
     #[test]
