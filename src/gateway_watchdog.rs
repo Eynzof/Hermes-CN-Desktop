@@ -139,6 +139,8 @@ pub enum Observation {
         /// reconciled view, which reports `stopped` for a dead PID either way).
         raw_state: Option<String>,
         exit_reason: Option<String>,
+        /// `restart_requested` from the state file: the stop was part of a restart.
+        restart_requested: bool,
         /// When that file was last written.
         written: Option<SystemTime>,
     },
@@ -233,6 +235,7 @@ impl Watchdog {
             Observation::Down {
                 raw_state,
                 exit_reason,
+                restart_requested,
                 written,
             } => {
                 self.running_since = None;
@@ -248,7 +251,11 @@ impl Watchdog {
                     (Some(written), Some(start)) if *written > start
                 );
                 if (self.seen_running || rewritten_since_start)
-                    && raw_state.as_deref() == Some("stopped")
+                    && is_planned_stop(
+                        raw_state.as_deref(),
+                        exit_reason.as_deref(),
+                        *restart_requested,
+                    )
                 {
                     self.want = false;
                     self.seen_running = false;
@@ -285,6 +292,23 @@ impl Watchdog {
             attempt: self.attempts,
             replace,
         }
+    }
+}
+
+/// `stopped` is a planned stop. So is a stop whose drain wedged: v1.0 kernels
+/// then force the exit after 60 s and write `degraded` with exit reason
+/// `shutdown_watchdog` (seen when a stop lands while a platform is still
+/// connecting). A wedged restart drain records `restart_requested` and is not
+/// a stop.
+fn is_planned_stop(
+    raw_state: Option<&str>,
+    exit_reason: Option<&str>,
+    restart_requested: bool,
+) -> bool {
+    match raw_state {
+        Some("stopped") => true,
+        Some("degraded") => exit_reason == Some("shutdown_watchdog") && !restart_requested,
+        _ => false,
     }
 }
 
@@ -328,6 +352,10 @@ pub fn classify(
         .or_else(|| text(raw.and_then(|r| r.get("exit_reason"))));
     Observation::Down {
         raw_state: text(raw.and_then(|r| r.get("gateway_state"))),
+        restart_requested: raw
+            .and_then(|r| r.get("restart_requested"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         exit_reason,
         written: raw_written,
     }
@@ -655,6 +683,7 @@ mod tests {
         Observation::Down {
             raw_state: raw.map(str::to_string),
             exit_reason: None,
+            restart_requested: false,
             written: None,
         }
     }
@@ -663,8 +692,47 @@ mod tests {
         Observation::Down {
             raw_state: Some(raw.to_string()),
             exit_reason: None,
+            restart_requested: false,
             written: Some(written),
         }
+    }
+
+    fn wedged(restart_requested: bool) -> Observation {
+        Observation::Down {
+            raw_state: Some("degraded".into()),
+            exit_reason: Some("shutdown_watchdog".into()),
+            restart_requested,
+            written: None,
+        }
+    }
+
+    #[test]
+    fn a_stop_whose_drain_wedged_is_still_planned() {
+        let mut wd = Watchdog::default();
+        let t = Instant::now();
+        assert_eq!(wd.observe(&Observation::Running, t), Decision::Idle);
+        assert_eq!(wd.observe(&wedged(false), t), Decision::PlannedStop);
+        assert_eq!(wd.observe(&wedged(false), t), Decision::Idle);
+    }
+
+    #[test]
+    fn a_wedged_restart_drain_is_restarted() {
+        let mut wd = Watchdog::default();
+        let t = Instant::now();
+        assert_eq!(wd.observe(&Observation::Running, t), Decision::Idle);
+        assert!(matches!(
+            wd.observe(&wedged(true), t),
+            Decision::Start { .. }
+        ));
+        let mut wd = Watchdog::default();
+        assert_eq!(wd.observe(&Observation::Running, t), Decision::Idle);
+        let other = Observation::Down {
+            raw_state: Some("degraded".into()),
+            exit_reason: Some("loop_stalled".into()),
+            restart_requested: false,
+            written: None,
+        };
+        assert!(matches!(wd.observe(&other, t), Decision::Start { .. }));
     }
 
     #[test]
@@ -845,6 +913,7 @@ mod tests {
             Observation::Down {
                 raw_state: Some("running".into()),
                 exit_reason: Some("boom".into()),
+                restart_requested: false,
                 written: None,
             }
         );

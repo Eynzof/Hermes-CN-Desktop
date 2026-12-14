@@ -575,6 +575,20 @@ fn validate_update_target(
     raw_json: &serde_json::Value,
     expected_channel: &str,
 ) -> Result<ShellUpdateMetadata, String> {
+    validate_update_target_for_shell(
+        env!("CARGO_PKG_VERSION"),
+        target_desktop_version,
+        raw_json,
+        expected_channel,
+    )
+}
+
+fn validate_update_target_for_shell(
+    shell_version: &str,
+    target_desktop_version: &str,
+    raw_json: &serde_json::Value,
+    expected_channel: &str,
+) -> Result<ShellUpdateMetadata, String> {
     let metadata = parse_update_metadata(raw_json)?;
     if metadata.channel != expected_channel {
         return Err(format!(
@@ -604,7 +618,7 @@ fn validate_update_target(
     }
     let matrix = CompatibilityMatrix::parse_embedded()?;
     let bundled_series = matrix
-        .rule_for_desktop(env!("CARGO_PKG_VERSION"))
+        .rule_for_desktop(shell_version)
         .and_then(|rule| rule.core_series.first())
         .ok_or("当前外壳缺少随附 Core 的兼容声明")?;
     let floor = semver::Version::parse(&format!("{bundled_series}.0"))
@@ -1522,6 +1536,9 @@ fn install_failure(error: impl Into<String>) -> AppUpdateInstallResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The last 0.9 shell, for the rule a 0.9.x Desktop still ships with.
+    const SHELL_09: &str = "0.9.7";
     use pretty_assertions::assert_eq;
 
     #[test]
@@ -1619,7 +1636,8 @@ mod tests {
 
     #[test]
     fn accepts_full_installer_with_matching_supported_core() {
-        let metadata = validate_update_target(
+        let metadata = validate_update_target_for_shell(
+            SHELL_09,
             "0.8.1-hotupdate.1",
             &raw_update("0.23.0", "0.23.0-cn.20"),
             "prototype",
@@ -1630,7 +1648,8 @@ mod tests {
 
     #[test]
     fn full_installer_can_replace_the_shell_and_core_together() {
-        let metadata = validate_update_target(
+        let metadata = validate_update_target_for_shell(
+            SHELL_09,
             "0.8.1-hotupdate.1",
             &raw_update("0.23.0", "0.23.0-cn.19"),
             "prototype",
@@ -1658,21 +1677,54 @@ mod tests {
         raw["metadata"]["channel"] = serde_json::json!("stable");
         raw["metadata"]["runtimeRevision"] = serde_json::json!(20);
 
-        let metadata = validate_update_target(target, &raw, "stable").unwrap();
+        let metadata = validate_update_target_for_shell(SHELL_09, target, &raw, "stable").unwrap();
         assert_eq!(metadata.bundled_runtime_version, "0.23.0-cn.20");
         raw["metadata"]["bundledCoreVersion"] = serde_json::json!("0.19.9");
         raw["metadata"]["bundledRuntimeVersion"] = serde_json::json!("0.19.9-cn.7");
         raw["metadata"]["runtimeRevision"] = serde_json::json!(7);
-        assert!(validate_update_target(target, &raw, "stable")
-            .unwrap_err()
-            .contains("不能低于"));
+        assert!(
+            validate_update_target_for_shell(SHELL_09, target, &raw, "stable")
+                .unwrap_err()
+                .contains("不能低于")
+        );
 
-        // Desktop 0.9.8 起内置 v0.23.6 内核，0.9 壳接受 0.23；更早的壳内嵌的是
-        // 自己那份矩阵，仍然拒绝只换内核的升级（0.8 壳见上一个用例）。
+        // 0.9 壳接受 0.23；更早的壳内嵌的是自己那份矩阵，仍然拒绝只换内核的升级
+        // （0.8 壳见上一个用例）。
         assert!(CompatibilityMatrix::parse_embedded()
             .unwrap()
-            .check(env!("CARGO_PKG_VERSION"), "0.23.0-cn.20")
+            .check(SHELL_09, "0.23.0-cn.20")
             .is_ok());
+    }
+
+    /// Desktop 1.0 ships Core 1.0: a full installer may carry 1.0.x, never an
+    /// older series, and the 1.0 shell takes no runtime-only 0.2x upgrade.
+    #[test]
+    fn desktop_10_full_installer_floor_is_core_10() {
+        let target = "1.0.1";
+        let mut raw = raw_update("1.0.4", "1.0.4-cn.3");
+        raw["version"] = serde_json::json!(target);
+        raw["metadata"]["releaseId"] = serde_json::json!(expected_release_id(target).unwrap());
+        raw["metadata"]["githubReleaseTag"] = serde_json::json!("v1.0.1");
+        raw["url"] = serde_json::json!("https://dl-desktop.hermesagent.org.cn/v1.0.1/update.exe");
+        raw["metadata"]["githubFallbackUrl"] = serde_json::json!(
+            "https://github.com/Eynzof/Hermes-CN-Desktop/releases/download/v1.0.1/update.exe"
+        );
+        raw["metadata"]["channel"] = serde_json::json!("stable");
+        raw["metadata"]["runtimeRevision"] = serde_json::json!(3);
+        let metadata = validate_update_target_for_shell("1.0.0", target, &raw, "stable").unwrap();
+        assert_eq!(metadata.bundled_core_version, "1.0.4");
+
+        raw["metadata"]["bundledCoreVersion"] = serde_json::json!("0.23.6");
+        raw["metadata"]["bundledRuntimeVersion"] = serde_json::json!("0.23.6-cn.3");
+        assert!(
+            validate_update_target_for_shell("1.0.0", target, &raw, "stable")
+                .unwrap_err()
+                .contains("不能低于当前 1.0.x")
+        );
+        assert!(CompatibilityMatrix::parse_embedded()
+            .unwrap()
+            .check("1.0.0", "0.23.6-cn.3")
+            .is_err());
     }
 
     #[test]

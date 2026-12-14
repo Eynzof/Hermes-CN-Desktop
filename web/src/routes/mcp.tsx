@@ -1,46 +1,34 @@
 import { useCallback, useState } from "react";
 import { Button, LoadingState } from "@hermes/shared-ui";
-import { Package, Plus, RefreshCw, Server } from "lucide-react";
-import type { McpCatalogEntry, McpServer, McpTestResult } from "@hermes/protocol";
+import { Plus, RefreshCw, Server } from "lucide-react";
+import type { McpServer, McpTestResult } from "@hermes/protocol";
 import {
   reloadMcp,
-  useInstallCatalogEntry,
-  useMcpCatalog,
   useMcpServersFull,
   useSetMcpEnabled,
   useTestMcpServer,
 } from "@/hooks/use-mcp";
-import {
-  McpAddDialog,
-  McpCatalogCard,
-  McpDeleteDialog,
-  McpInstallDialog,
-  McpServerCard,
-} from "@/components/mcp";
+import { McpAddDialog, McpDeleteDialog, McpServerCard } from "@/components/mcp";
 import { errText } from "@/components/mcp/parse";
 import { SectionShell } from "./section-shell";
 import s from "./mcp.module.css";
 
-type Editor =
-  | { kind: "add" }
-  | { kind: "install"; entry: McpCatalogEntry }
-  | { kind: "delete"; name: string };
+// The v1.0 kernel no longer ships the official MCP catalog (/api/mcp/catalog is
+// empty and install returns 410), so servers are added by hand only.
+type Editor = { kind: "add" } | { kind: "delete"; name: string };
 
 type Notice = { tone: "ok" | "warn" | "err"; text: string };
 
 export function McpRoute() {
   const serversQuery = useMcpServersFull();
-  const catalogQuery = useMcpCatalog();
   const setEnabled = useSetMcpEnabled();
   const testMut = useTestMcpServer();
-  const installMut = useInstallCatalogEntry();
 
   const [editor, setEditor] = useState<Editor | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [testResults, setTestResults] = useState<Record<string, McpTestResult>>({});
   const [testingName, setTestingName] = useState<string | null>(null);
   const [togglingName, setTogglingName] = useState<string | null>(null);
-  const [installingName, setInstallingName] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
 
   const servers = serversQuery.data ?? [];
@@ -110,31 +98,6 @@ export function McpRoute() {
     });
   };
 
-  const handleInstallClick = (entry: McpCatalogEntry) => {
-    if (entry.required_env.length > 0) {
-      setEditor({ kind: "install", entry });
-      return;
-    }
-    setInstallingName(entry.name);
-    installMut.mutate(
-      { name: entry.name, enable: true },
-      {
-        onSuccess: (res) =>
-          res.background
-            ? setNotice({ tone: "ok", text: `${entry.name} 正在后台安装…` })
-            : runReload(`已安装 ${entry.name}`),
-        onError: (err) => setNotice({ tone: "err", text: errText(err) }),
-        onSettled: () => setInstallingName(null),
-      },
-    );
-  };
-
-  const catalog = catalogQuery.data?.entries ?? [];
-  const diagnosticsByName: Record<string, string[]> = {};
-  (catalogQuery.data?.diagnostics ?? []).forEach((d) => {
-    (diagnosticsByName[d.name] ??= []).push(d.message);
-  });
-
   return (
     <SectionShell
       title="MCP 服务"
@@ -165,7 +128,7 @@ export function McpRoute() {
       }
     >
       <p className={s.desc}>
-        MCP（Model Context Protocol）服务可以给 Hermes 接入外部工具。在这里可以添加、启停和测试服务，或从官方目录一键安装。改动会立即生效，不用手动改配置或重启。
+        MCP（Model Context Protocol）服务可以给 Hermes 接入外部工具。在这里可以添加、启停和测试服务。改动会立即生效，不用手动改配置或重启。
       </p>
 
       {notice && (
@@ -198,7 +161,7 @@ export function McpRoute() {
         <LoadingState variant="block" label="正在加载 MCP 服务…" />
       ) : servers.length === 0 ? (
         <div className={s.emptyState}>
-          还没有 MCP 服务。点右上角的“添加服务”，或从下方目录一键安装。
+          还没有 MCP 服务。点右上角的“添加服务”。
         </div>
       ) : (
         <div className={s.list}>
@@ -218,50 +181,11 @@ export function McpRoute() {
         </div>
       )}
 
-      {/* ── 服务目录 ── */}
-      <div className={s.sectionHead}>
-        <Package size={16} />
-        <span className={s.sectionTitle}>服务目录</span>
-        {catalogQuery.data && <span className={s.sectionCount}>{catalog.length}</span>}
-      </div>
-      <p className={s.sectionDesc}>官方审核过的 MCP 服务，可以一键安装。</p>
-
-      {catalogQuery.isError ? (
-        <div className={s.emptyState}>目录暂时无法加载。</div>
-      ) : catalogQuery.isLoading ? (
-        <LoadingState variant="block" label="正在加载 MCP 目录…" />
-      ) : catalog.length === 0 ? (
-        <div className={s.emptyState}>目录里暂时没有内容。</div>
-      ) : (
-        <div className={s.list}>
-          {catalog.map((entry) => (
-            <McpCatalogCard
-              key={entry.name}
-              entry={entry}
-              diagnostics={diagnosticsByName[entry.name] ?? []}
-              installing={installingName === entry.name}
-              onInstall={() => handleInstallClick(entry)}
-            />
-          ))}
-        </div>
-      )}
-
       {editor?.kind === "add" && (
         <McpAddDialog
           existingNames={servers.map((srv) => srv.name)}
           onClose={() => setEditor(null)}
           onSaved={() => runReload("服务已添加")}
-        />
-      )}
-      {editor?.kind === "install" && (
-        <McpInstallDialog
-          entry={editor.entry}
-          onClose={() => setEditor(null)}
-          onInstalled={(background) =>
-            background
-              ? setNotice({ tone: "ok", text: `${editor.entry.name} 正在后台安装…` })
-              : runReload(`已安装 ${editor.entry.name}`)
-          }
         />
       )}
       {editor?.kind === "delete" && (

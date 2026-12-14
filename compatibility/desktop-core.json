@@ -2,6 +2,19 @@
   "schemaVersion": 1,
   "rules": [
     {
+      "desktopSeries": "1.0",
+      "coreSeries": [
+        "1.0"
+      ],
+      "externalCoreSeries": [
+        "1.0"
+      ],
+      "runtimeManifestSchemas": [
+        2
+      ],
+      "status": "current"
+    },
+    {
       "desktopSeries": "0.9",
       "coreSeries": [
         "0.21",
