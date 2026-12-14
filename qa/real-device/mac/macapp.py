@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shutil
 import signal
 import subprocess
 import time
@@ -354,3 +355,96 @@ def snapshot_diff(a: dict, b: dict) -> list[str]:
 def save_json(path: Path, obj) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+# ----------------------------------------------------------------- older runs
+PRUNE_PARTS = ("app", "rt/versions")  # the unpacked App and kernel copies; logs/, the rest of rt/ and app-prev stay
+NOT_RUNS = {"runs", "ui", "pkgs", "harness", "run", "tools"}  # siblings of the run dirs under the mac base
+
+
+def _boxes(run_dir: Path) -> list:
+    """The boxes of a run dir (a dir with logs/ and rt/): <run>/<executor>/<box>, or shallower in old layouts."""
+    found = []
+    for d in [run_dir, *run_dir.glob("*"), *run_dir.glob("*/*")]:
+        if d.is_dir() and not d.is_symlink() and (d / "logs").is_dir() and (d / "rt").is_dir():
+            found.append(d)
+    return found
+
+
+def _last_activity(boxes) -> float:
+    t = 0.0
+    for b in boxes:
+        for f in [b / "logs", *(b / "logs").glob("*")]:
+            try:
+                t = max(t, f.stat().st_mtime)
+            except OSError:
+                pass
+    return t
+
+
+def _size(p: Path) -> int:
+    n = 0
+    for root, _dirs, files in os.walk(p):
+        for f in files:
+            try:
+                n += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return n
+
+
+def _pids_under(prefix: str) -> list:
+    out = subprocess.run(["/bin/ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+    return [int(ln.split(None, 1)[0]) for ln in out.splitlines() if prefix in ln and ln.strip().split(None, 1)[0].isdigit()]
+
+
+def _rmtree(p: Path):
+    def fix(func, path, _exc):
+        try:
+            os.chmod(os.path.dirname(path), 0o700)
+            if os.path.isdir(path) and not os.path.islink(path):
+                os.chmod(path, 0o700)
+            func(path)
+        except OSError:
+            pass
+    shutil.rmtree(p, onerror=fix)
+
+
+def prune_runs(base: Path, current: str = "", keep: int = 2, dry: bool = False, idle_s: int = 1800) -> dict:
+    """Older run dirs under the mac base: delete their unpacked App and kernel copies (PRUNE_PARTS), which can be
+    unpacked again from the package; logs/, hermes-home and the evidence under runs/ stay. The newest `keep` runs
+    (the current one counts) stay whole, and so does a run that may be in use: a process runs from it, or its logs
+    changed in the last idle_s seconds."""
+    base = Path(base)
+    runs = []
+    for d in base.iterdir():
+        if d.name in NOT_RUNS or d.name == current or d.is_symlink() or not d.is_dir():
+            continue
+        boxes = _boxes(d)
+        if boxes:
+            runs.append((_last_activity(boxes), d, boxes))
+    runs.sort(key=lambda x: x[0], reverse=True)
+    free0 = shutil.disk_usage(base).free
+    out = {"keep": keep, "kept": [current] if current else [], "pruned": [], "busy": [], "dry": dry}
+    slots = max(0, keep - (1 if current else 0))
+    for i, (t, d, boxes) in enumerate(runs):
+        if i < slots:
+            out["kept"].append(d.name)
+            continue
+        parts = [b / x for b in boxes for x in PRUNE_PARTS if (b / x).is_dir() and not (b / x).is_symlink()]
+        if not parts:
+            continue
+        pids = _pids_under(str(d) + "/")
+        if pids or time.time() - t < idle_s:
+            out["busy"].append({"run": d.name, "pids": pids, "idle_s": round(time.time() - t)})
+            continue
+        size = sum(_size(x) for x in parts)
+        if not dry:
+            for x in parts:
+                _rmtree(x)
+        left = [str(x) for x in parts if x.exists()]
+        out["pruned"].append({"run": d.name, "parts": len(parts), "bytes": size, "left": left})
+    out["freed_bytes"] = (sum(x["bytes"] for x in out["pruned"]) if dry
+                          else max(0, shutil.disk_usage(base).free - free0))
+    out["free_bytes"] = shutil.disk_usage(base).free
+    return out

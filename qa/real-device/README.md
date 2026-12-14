@@ -32,6 +32,7 @@ python3 qa/real-device/rdqa.py run --pkg 1.0.0-qa.4 --tier P0 --cases 'GW-*,CRON
 python3 qa/real-device/rdqa.py report <run-id> --against <run-id>
 python3 qa/real-device/rdqa.py report <a7-run>,<win-run>,<mb-run> --against <上一包的同样几轮> --name std-<版本> --publish
 python3 qa/real-device/rdqa.py doctor
+python3 qa/real-device/rdqa.py prune --dry-run
 python3 qa/real-device/rdqa.py cases --markdown
 ```
 
@@ -79,6 +80,8 @@ python3 qa/real-device/rdqa.py cases --markdown
 ## 隔离
 
 每轮一个运行目录（mac `~/<mac_base>/<run-id>/<执行端>/`，Windows `<win_base>\<run-id>\`），下分 box：`main`（主流程）、`upg`（升级）。HOME、CFFIXED_USER_HOME（mac 上 WebKit 存储靠它隔离）、TMPDIR、USERPROFILE/LOCALAPPDATA/APPDATA（Windows）、HERMES_DESKTOP_RUNTIME_ROOT、HERMES_GATEWAY_LOCK_DIR 都指进 box。只杀本轮的进程（按运行目录和进程树，Windows 另核对创建时间）。Windows 上每条用例前后各查一次名为 `Hermes_Gateway*` 的计划任务：0.9.x 内核的 `gateway start` 没有控制台可问时会默认装这个登录自启任务，它是唯一会跑出重定向目录的东西。跑上一版时给它设 `HERMES_GATEWAY_INSTALL_START_ON_LOGIN=0` 防止装上；用例期间新出现、且运行的命令在本测试目录下的，测试删掉并写进结果（升级用例记为观察，其余用例判 FAIL）；机器上已有不属于本测试的同名任务时，升级用例直接 SKIP，不去碰它。Strata 只经 127.0.0.1 上的网关访问，key 不离开中转机。
+
+- 旧运行目录：每轮结束时，mac 执行端上更早的运行目录删掉解开的 App 副本（box 下的 `app/`）和内核副本（`rt/versions/`），这两样能从测试包重新解开；`logs/`、`rt/hermes-home/`、`rt/downloads/`、`app-prev/` 和控制端的证据 `runs/` 都留着。最近几轮保持完整，按日志最后写入的时间算：站点配置 `keep_runs`，A7 默认 2 轮，MacBook 默认 1 轮，本轮也算在里面。有进程从那个目录运行、或日志 30 分钟内还有写入的轮次不动。报告的“环境卫生”一节写明删了几轮、释放多少、还剩多少。`--no-prune` 跳过这一步。`rdqa.py prune [--keep N] [--dry-run]` 在 A7 上手动做同样的事。Windows 执行端不做这一步。`rdqa.py clean <run-id>` 仍会删掉那一轮的整个运行目录，日志也一起删。
 
 ## 加用例
 

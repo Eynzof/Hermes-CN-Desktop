@@ -121,6 +121,13 @@ def cmd_run(a) -> int:
                               f"清理后本轮进程 {len(left)} 个、launchd 条目 {len(ld)} 个")
             except Exception as e:  # noqa: BLE001
                 hygiene[n] = f"收尾清理出错：{e}"
+            if ex.platform == "mac" and not a.no_prune:
+                keep = int(execs.SITE.get(n, {}).get("keep_runs", 2))
+                try:
+                    pr = ex.call("prune", keep=keep, timeout=900)
+                    hygiene[n] += "；" + _prune_line(pr)
+                except Exception as e:  # noqa: BLE001
+                    hygiene[n] += f"；清理更早的运行目录出错：{e}"
             ex.teardown()
         if tunnel:
             tunnel.terminate()
@@ -227,6 +234,30 @@ def cmd_doctor(a) -> int:
     return 0 if out["gate"]["ok"] else 2
 
 
+def _prune_line(pr: dict) -> str:
+    busy = f"，{len(pr['busy'])} 轮可能在用没动" if pr.get("busy") else ""
+    left = sum(len(x.get("left") or []) for x in pr.get("pruned", []))
+    left = f"，{left} 个目录没删掉" if left else ""
+    return (f"更早的运行目录：{len(pr['pruned'])} 轮{'可' if pr.get('dry') else ''}删掉 App 和内核副本，"
+            f"{'约可' if pr.get('dry') else ''}释放 {pr['freed_bytes'] / 2**30:.1f} GB（保留最近 {pr['keep']} 轮完整{busy}{left}），"
+            f"剩余 {pr['free_bytes'] / 2**30:.1f} GB")
+
+
+def cmd_prune(a) -> int:
+    sys.path.insert(0, str(HERE / "mac"))
+    import macapp  # noqa: E402
+    keep = a.keep if a.keep is not None else int(execs.SITE.get("a7", {}).get("keep_runs", 2))
+    pr = macapp.prune_runs(Path.home() / execs.MAC_BASE, "", keep, dry=a.dry_run)
+    for x in pr["pruned"]:
+        print(f"{'would prune' if a.dry_run else 'pruned'} {x['run']}: {x['parts']} dirs, {x['bytes'] / 2**30:.2f} GB"
+              + (f", left {x['left']}" if x["left"] else ""))
+    for x in pr["busy"]:
+        print(f"skipped (maybe in use) {x['run']}: pids {x['pids']}, logs idle {x['idle_s']}s")
+    print("kept whole:", ", ".join(pr["kept"]) or "-")
+    print(_prune_line(pr))
+    return 0
+
+
 def cmd_clean(a) -> int:
     d = RUNS / a.run_id
     print("evidence stays on the host under", HOST_RUNS, "; removing local run dirs for", a.run_id)
@@ -259,6 +290,9 @@ def main():
     r.add_argument("--variant-label", help="platform label of that column")
     r.add_argument("--skip-cases", help="case ids to record as SKIP without running (comma-separated)")
     r.add_argument("--skip-reason", help="why --skip-cases are skipped (goes into the report)")
+    r.add_argument("--no-prune", action="store_true",
+                   help="after the run, leave older run dirs on the mac executors alone (default: drop their App and "
+                        "kernel copies, keeping the newest keep_runs runs whole)")
     r.add_argument("--when-locked", choices=["refuse", "no-page"],
                    help="mac executor with a locked screen: refuse to start (default), or run only the cases that never "
                         "drive the App's page (pkg phase and no_page cases such as LIFE-01, ISO-04); the rest SKIP")
@@ -276,11 +310,14 @@ def main():
     c = sub.add_parser("clean")
     c.add_argument("run_id")
     c.add_argument("--evidence", action="store_true")
+    pr = sub.add_parser("prune", help="on this machine (A7): drop the App and kernel copies of older run dirs")
+    pr.add_argument("--keep", type=int, help="newest runs to keep whole (default: site a7.keep_runs, 2)")
+    pr.add_argument("--dry-run", action="store_true", help="only list what would go")
     sub.add_parser("doctor")
     k = sub.add_parser("cases")
     k.add_argument("--markdown", action="store_true")
     a = ap.parse_args()
-    sys.exit({"run": cmd_run, "report": cmd_report, "clean": cmd_clean, "doctor": cmd_doctor, "cases": cmd_cases}[a.cmd](a))
+    sys.exit({"run": cmd_run, "report": cmd_report, "clean": cmd_clean, "prune": cmd_prune, "doctor": cmd_doctor, "cases": cmd_cases}[a.cmd](a))
 
 
 if __name__ == "__main__":

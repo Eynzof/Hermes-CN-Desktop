@@ -391,6 +391,11 @@ class MacCore(agentcore.Core):
             self.caff = None
         return out
 
+    def op_prune(self, a):
+        """Older run dirs on this machine: drop their App and kernel copies, keep the newest `keep` runs whole."""
+        run_root = self.run.parent  # <mac base>/<run-id>/<executor>
+        return macapp.prune_runs(run_root.parent, run_root.name, int(a.get("keep", 2)), dry=bool(a.get("dry")))
+
     def op_idle(self, a):
         """Is someone using this machine? HID idle time, and Hermes processes that are not this run's."""
         out = subprocess.run(["ioreg", "-c", "IOHIDSystem"], capture_output=True, text=True).stdout
