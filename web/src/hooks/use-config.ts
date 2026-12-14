@@ -28,6 +28,17 @@ export function useConfig(enabled = true) {
   });
 }
 
+export function useConfigDefaults() {
+  // 内核的 DEFAULT_CONFIG，与 profile 无关。设置页用它标“默认”，不在前端写死。
+  return useQuery<Record<string, unknown>>({
+    queryKey: ["config-defaults"],
+    queryFn: ({ signal }) => fetchJSON<Record<string, unknown>>("/api/config/defaults", { signal }),
+    enabled: runtime.isBackendReady(),
+    staleTime: 5 * 60_000,
+    retry: 1,
+  });
+}
+
 export function useConfigSchema() {
   // schema 是上游 hermes-agent 代码里的 dataclass，与具体 profile 无关
   return useQuery<ConfigSchemaResponse>({

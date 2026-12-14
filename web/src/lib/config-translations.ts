@@ -414,10 +414,12 @@ export const configOptionTranslations: Record<string, string> = {
   "delegation.reasoning_effort::medium": "中",
   "delegation.reasoning_effort::high": "高",
   "memory.provider::builtin": "内置",
-  "approvals.mode::manual": "手动审批（默认）",
-  "approvals.mode::default": "手动审批（默认）",
-  "approvals.mode::ask": "手动审批（默认）",
-  "approvals.mode::smart": "智能审批",
+  // 内核没设置 approvals.mode 时生效的是 smart（Core config_defaults.py，runtime 0.19.0 起），
+  // “（默认）”要标在它上面。设置页“危险命令审批模式”一节按内核 /api/config/defaults 动态标注。
+  "approvals.mode::manual": "手动审批",
+  "approvals.mode::default": "手动审批",
+  "approvals.mode::ask": "手动审批",
+  "approvals.mode::smart": "智能审批（默认）",
   "approvals.mode::yolo": "YOLO（全部放行）",
   "approvals.mode::off": "YOLO（全部放行）",
   "approvals.mode::deny": "拒绝",
