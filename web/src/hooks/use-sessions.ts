@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tansta
 import { fetchJSON, deleteJSON, postJSON } from "@/lib/transport";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { unpinSessions } from "@/lib/session-ui-state";
+import { deleteSessionFenced, describeSessionMutationError } from "@/lib/session-mutations";
 import {
   MessagesResponse,
   MutationOkResponse,
@@ -12,7 +13,10 @@ import {
   type SessionSummary,
 } from "@hermes/protocol";
 
-export const DELETE_SESSION_CONCURRENCY = 3;
+// v1.0 内核在没有网关的 Desktop 后端里，每次删除都要拿 profile 的独占维护锁；
+// 并发删除会互相撞锁，返回 409 "Exclusive maintenance refused"。和上游 Desktop
+// 一样逐个删除。
+export const DELETE_SESSION_CONCURRENCY = 1;
 export const SESSIONS_API_PAGE_LIMIT = 100;
 const MAX_SESSION_LIST_PAGES = 100;
 
@@ -229,8 +233,9 @@ function normalizeSessionIds(ids: Iterable<string>): string[] {
   });
 }
 
+// v1.0 内核的 DELETE 必须带 mutation-snapshot 读到的修改凭据，裸 DELETE 一律 409。
 async function deleteSessionRequest(id: string): Promise<void> {
-  await deleteJSON(`/api/sessions/${encodeURIComponent(id)}`, undefined, MutationOkResponse);
+  await deleteSessionFenced(id);
 }
 
 export async function deleteSessionsInBatches(
@@ -252,10 +257,7 @@ export async function deleteSessionsInBatches(
         await deleteOne(id);
         succeededIds.push(id);
       } catch (error) {
-        failed.push({
-          id,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        failed.push({ id, error: describeSessionMutationError(error) });
       }
     }
   }
