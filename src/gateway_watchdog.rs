@@ -695,7 +695,8 @@ fn is_app_gateway(
 }
 
 /// `KEY=VALUE` entries carrying this app's marker (`HERMES_DESKTOP_MANAGED=1`)
-/// and this `HERMES_HOME`.
+/// and this `HERMES_HOME`. Only the launchd job check (macOS) needs both.
+#[cfg(any(target_os = "macos", test))]
 fn environment_is_this_app(environ: &[String], hermes_home: &str) -> bool {
     environment_var(environ, "HERMES_DESKTOP_MANAGED") == Some("1")
         && environment_has_home(environ, hermes_home)
