@@ -436,18 +436,6 @@ pub async fn collect_environment_check(input: EnvironmentCheckInput) -> Environm
         missing_summary: "ffmpeg 未找到；音视频转码、部分语音/媒体能力会受限",
         recommendation: Some("安装 ffmpeg：brew install ffmpeg / winget install Gyan.FFmpeg"),
     }));
-    let mut agent_browser = tool_item(ToolCheck {
-        id: "agent-browser",
-        label: "agent-browser",
-        commands: agent_browser_candidates().as_slice(),
-        version_args: &["--version"],
-        required: false,
-        ok_summary: "agent-browser CLI 可用，浏览器自动化能力更完整",
-        missing_summary: "agent-browser 未找到；浏览器自动化工具可能不可用",
-        recommendation: Some("安装 Node.js 后运行 npm install -g agent-browser"),
-    });
-    agent_browser.category = EnvironmentCheckCategory::Browser;
-    items.push(agent_browser);
     // 编程Agent CLI（P-047 委派可视化的检测基本盘）。这里只做 PATH 快检；
     // 额外安装点与登录态的深度检测在 coding_agents.rs（「编程Agent」设置页）。
     items.push(tool_item(ToolCheck {
@@ -474,7 +462,6 @@ pub async fn collect_environment_check(input: EnvironmentCheckInput) -> Environm
             "安装 Codex CLI：npm install -g @openai/codex，安装后运行 codex login 完成登录",
         ),
     }));
-    items.push(browser_executable_item(Path::new(&hermes_home)));
     items.push(managed_env_file_item(Path::new(&hermes_home)));
     items.push(effective_path_item(
         &crate::path_resolver::snapshot(),
@@ -677,44 +664,6 @@ fn check_node_item() -> EnvironmentCheckItem {
     .recommendation((!ok_version).then_some("升级到 Node.js 20.19+ 或 22.12+"))
 }
 
-fn browser_executable_item(hermes_home: &Path) -> EnvironmentCheckItem {
-    let env_path = find_env_value(&hermes_home.join(".env"), "AGENT_BROWSER_EXECUTABLE_PATH");
-    match env_path {
-        Some(path) if Path::new(&path).is_file() => EnvironmentCheckItem::new(
-            "browser-executable",
-            EnvironmentCheckCategory::Browser,
-            "浏览器执行文件",
-            EnvironmentCheckStatus::Ok,
-            false,
-            "AGENT_BROWSER_EXECUTABLE_PATH 指向的浏览器存在",
-        )
-        .path(Some(path)),
-        Some(path) => EnvironmentCheckItem::new(
-            "browser-executable",
-            EnvironmentCheckCategory::Browser,
-            "浏览器执行文件",
-            EnvironmentCheckStatus::Warning,
-            false,
-            "AGENT_BROWSER_EXECUTABLE_PATH 已配置，但目标文件不存在",
-        )
-        .path(Some(path))
-        .recommendation(Some(
-            "更新 .env 中的 AGENT_BROWSER_EXECUTABLE_PATH，或重新安装浏览器工具",
-        )),
-        None => EnvironmentCheckItem::new(
-            "browser-executable",
-            EnvironmentCheckCategory::Browser,
-            "浏览器执行文件",
-            EnvironmentCheckStatus::Unknown,
-            false,
-            "未在 .env 中配置 AGENT_BROWSER_EXECUTABLE_PATH；浏览器工具会尝试使用自身默认策略",
-        )
-        .recommendation(Some(
-            "如浏览器工具不可用，可安装 agent-browser 或配置 AGENT_BROWSER_EXECUTABLE_PATH",
-        )),
-    }
-}
-
 /// The desktop's isolated `.env` is a recurring support pitfall: users edit
 /// `~/.hermes/.env` (the CLI's home) and wonder why the desktop never sees
 /// their keys. Surface the real location prominently. (#197)
@@ -815,30 +764,6 @@ fn path_source_label(source: crate::path_resolver::PathSource) -> &'static str {
         PathSource::RegistryUser => "用户注册表",
         PathSource::WellKnown => "常见目录",
     }
-}
-
-fn find_env_value(path: &Path, key: &str) -> Option<String> {
-    let content = fs::read_to_string(path).ok()?;
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let Some((left, right)) = trimmed.split_once('=') else {
-            continue;
-        };
-        if left.trim() != key {
-            continue;
-        }
-        let mut value = right.trim().to_string();
-        if (value.starts_with('"') && value.ends_with('"'))
-            || (value.starts_with('\'') && value.ends_with('\''))
-        {
-            value = value[1..value.len().saturating_sub(1)].to_string();
-        }
-        return Some(value).filter(|v| !v.trim().is_empty());
-    }
-    None
 }
 
 pub(crate) fn probe_commands(commands: &[&str], version_args: &[&str]) -> CommandProbe {
@@ -980,17 +905,6 @@ fn npm_candidates() -> Vec<&'static str> {
     }
 }
 
-fn agent_browser_candidates() -> Vec<&'static str> {
-    #[cfg(target_os = "windows")]
-    {
-        vec!["agent-browser.cmd", "agent-browser.exe", "agent-browser"]
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        vec!["agent-browser"]
-    }
-}
-
 fn node_satisfies_build(version: &str) -> bool {
     let Some((major, minor, _patch)) = parse_semverish(version) else {
         return false;
@@ -1048,22 +962,6 @@ mod tests {
         assert_eq!(parse_semverish("node 20.19.1"), Some((20, 19, 1)));
         assert_eq!(parse_semverish("git version 2.54.0"), Some((2, 54, 0)));
         assert_eq!(parse_semverish("not a version"), None);
-    }
-
-    #[test]
-    fn env_value_parser_handles_quotes_and_comments() {
-        let dir = tempfile::tempdir().unwrap();
-        let env_file = dir.path().join(".env");
-        fs::write(
-            &env_file,
-            "# comment\nOPENAI_API_KEY=secret\nAGENT_BROWSER_EXECUTABLE_PATH=\"/Applications/Browser.app/bin\"\n",
-        )
-        .unwrap();
-        assert_eq!(
-            find_env_value(&env_file, "AGENT_BROWSER_EXECUTABLE_PATH"),
-            Some("/Applications/Browser.app/bin".to_string())
-        );
-        assert_eq!(find_env_value(&env_file, "MISSING"), None);
     }
 
     #[test]

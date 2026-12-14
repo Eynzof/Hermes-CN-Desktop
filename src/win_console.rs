@@ -79,6 +79,7 @@ mod tests {
             ("commands/app_update.rs", "(&app_exe)"),       // GUI desktop exe
             ("coding_agents.rs", "\"security\""),           // macOS only
             ("process/gateway.rs", "\"ps\""),               // unix only
+            ("gateway_watchdog.rs", "\"/bin/launchctl\""),  // macOS only
             ("path_resolver.rs", "(program)"),              // unix login-shell probe
             ("process/dashboard.rs", "(&program)"), // flags set further down (CREATE_NO_WINDOW)
             ("commands/im_onboarding.rs", "(&record.executable_path)"), // flags set further down

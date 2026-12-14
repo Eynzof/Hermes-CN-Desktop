@@ -518,6 +518,17 @@ pub(crate) fn terminate_pid(pid: u32, force: bool) {
 #[cfg(not(any(unix, windows)))]
 pub(crate) fn terminate_pid(_pid: u32, _force: bool) {}
 
+fn wait_for_pid_exit(pid: u32, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while pid_is_running(pid) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
 pub fn preflight_managed_gateway_restart(
     record: &RuntimeInstallRecord,
     hermes_home: &str,
@@ -535,8 +546,12 @@ pub fn preflight_managed_gateway_restart(
         cleanup_stale_gateway_token_lock_files(gateway_lock_dir, &runtime_root);
     let runtime_files_exist = gateway_pid_path(gateway_runtime_dir).exists()
         || gateway_lock_path(gateway_runtime_dir).exists();
+    // v1 kernels record the gateway in `HERMES_HOME/gateway.pid`, not in the
+    // runtime dir above; one started for this app is ours to stop too.
+    let app_gateways = crate::gateway_watchdog::app_gateway_pids(hermes_home);
 
     if runtime_files_exist
+        || !app_gateways.is_empty()
         || !managed_gateway_pid_candidates(gateway_runtime_dir, gateway_lock_dir, &runtime_root)
             .is_empty()
         || gateway_runtime_lock_active(gateway_runtime_dir)
@@ -595,11 +610,26 @@ pub fn preflight_managed_gateway_restart(
         }
     }
 
+    for pid in crate::gateway_watchdog::app_gateway_pids(hermes_home) {
+        // The stop helper did not end it.
+        terminate_pid(pid, false);
+        if !wait_for_pid_exit(pid, GATEWAY_FORCE_SETTLE_TIMEOUT) {
+            terminate_pid(pid, true);
+            report.force_killed_pids.push(pid);
+            let _ = wait_for_pid_exit(pid, GATEWAY_FORCE_SETTLE_TIMEOUT);
+        }
+    }
+
     report.stale_files_removed += cleanup_stale_gateway_runtime_files(gateway_runtime_dir);
     report.stale_files_removed +=
         cleanup_stale_gateway_token_lock_files(gateway_lock_dir, &runtime_root);
     report.remaining_pids =
         managed_gateway_pid_candidates(gateway_runtime_dir, gateway_lock_dir, &runtime_root);
+    for pid in crate::gateway_watchdog::app_gateway_pids(hermes_home) {
+        if !report.remaining_pids.contains(&pid) {
+            report.remaining_pids.push(pid);
+        }
+    }
     report.lock_active = gateway_runtime_lock_active(gateway_runtime_dir)
         || !gateway_token_lock_pid_candidates(gateway_lock_dir, &runtime_root).is_empty();
     Ok(report)
@@ -609,6 +639,74 @@ pub fn preflight_managed_gateway_restart(
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    /// F-02: a gateway the kernel restarted for this app (`gateway restart
+    /// --interrupt`) is recorded only in `HERMES_HOME/gateway.pid`; the
+    /// preflight before a dashboard spawn must still stop it.
+    #[cfg(unix)]
+    #[test]
+    fn preflight_stops_this_apps_gateway_named_only_by_its_lock() {
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("hermes-home");
+        let runtime_dir = dir.path().join("gateway-runtime");
+        let lock_dir = dir.path().join("locks");
+        fs::create_dir_all(&home).expect("home");
+        let mut gateway = Command::new("/bin/sh")
+            .args(["-c", "sleep 30; true", "gateway", "restart", "--interrupt"])
+            .env("HERMES_HOME", &home)
+            .env("HERMES_DESKTOP_MANAGED", "1")
+            .process_group(0)
+            .spawn()
+            .expect("spawn");
+        let pid = gateway.id();
+        thread::sleep(Duration::from_millis(200));
+        // After a stop, `gateway restart` leaves no gateway.pid: only the
+        // lock and the state file name the gateway.
+        fs::write(
+            home.join("gateway.lock"),
+            serde_json::json!({"pid": pid, "kind": "hermes-gateway",
+                "argv": ["hermes", "gateway", "restart", "--interrupt"]})
+            .to_string(),
+        )
+        .expect("lock file");
+        fs::write(
+            home.join("gateway_state.json"),
+            serde_json::json!({"pid": pid, "gateway_state": "running"}).to_string(),
+        )
+        .expect("state file");
+        let record: RuntimeInstallRecord = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1, "runtimeVersion": "test", "kernelVersion": "test",
+            "runtimeFlavor": "test", "runtimeRevision": 0, "platform": "test",
+            "arch": "test", "path": "/", "executablePath": "/usr/bin/false",
+            "source": "test", "installedAt": "test"
+        }))
+        .expect("record");
+
+        let report = preflight_managed_gateway_restart(
+            &record,
+            home.to_str().unwrap(),
+            &runtime_dir,
+            &lock_dir,
+        )
+        .expect("preflight");
+
+        let mut exited = false;
+        for _ in 0..30 {
+            if gateway.try_wait().expect("wait").is_some() {
+                exited = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        if !exited {
+            let _ = gateway.kill();
+            let _ = gateway.wait();
+        }
+        assert!(report.stop_attempted);
+        assert!(exited, "the app's gateway outlived the preflight");
+        assert!(report.remaining_pids.is_empty());
+    }
 
     #[test]
     fn parse_gateway_runtime_record_accepts_plain_pid() {
