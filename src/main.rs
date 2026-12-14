@@ -71,6 +71,17 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
         relay.notify.notify_waiters();
     }
 
+    // Found before the handle stops: that stop removes the shared marker.
+    let registered_pid = dashboard_handle.as_ref().and_then(|handle| {
+        handle
+            .child
+            .as_ref()
+            .map(|child| child.id())
+            .or(handle.attached_pid)
+    });
+    let unregistered =
+        hermes_agent_cn::process::dashboard::own_unregistered_dashboard(registered_pid);
+
     if let Some(ref mut handle) = dashboard_handle {
         log::info!(
             "Stopping desktop-owned dashboard during {} (api={}, owns_process={}, marker={:?})",
@@ -80,6 +91,22 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
             handle.ownership_marker_path
         );
         handle.stop_for_app_exit(session_token.as_deref(), &hermes_home);
+    }
+
+    // Quit while startup (or a restart) was still waiting for the dashboard it
+    // spawned: no handle holds it yet (F-09).
+    if let Some(found) = unregistered {
+        log::info!(
+            "Stopping the dashboard this app started but had not registered yet during {} (api={}, pid={})",
+            reason,
+            found.api_base_url,
+            found.pid
+        );
+        if !hermes_agent_cn::process::dashboard::stop_unregistered_dashboard(&found) {
+            log::warn!("Dashboard pid {} did not stop during {}", found.pid, reason);
+        }
+        hermes_agent_cn::gateway_watchdog::stop_detached_gateway(&hermes_home);
+        hermes_agent_cn::gateway_watchdog::remove_launchd_jobs(&hermes_home);
     }
 }
 
