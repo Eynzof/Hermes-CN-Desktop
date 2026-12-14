@@ -5,8 +5,6 @@ import { getGatewayClient } from "@/lib/gateway-client";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { gwSessionIdAtom } from "@/stores/chat";
 import {
-  McpCatalogInstallResponse,
-  McpCatalogResponse,
   McpEnabledResponse,
   McpServer,
   McpServerCreate,
@@ -15,11 +13,11 @@ import {
   MutationOkResponse,
 } from "@hermes/protocol";
 
-// 桌面版的 MCP 管理直接打官方上游接口 /api/mcp/*（增删改 / 启停 / 测试 / 目录），
+// 桌面版的 MCP 管理直接打官方上游接口 /api/mcp/*（增删改 / 启停 / 测试）。
+// v1.0 内核不再带官方目录（/api/mcp/catalog 为空、安装返回 410），这里不再请求。
 // 与只读的 fork 端点 /api/mcp-servers（health 面板用）相互独立。
 
 const SERVERS_KEY = "mcp-servers-full";
-const CATALOG_KEY = "mcp-catalog";
 
 const mcpPath = (name: string, suffix = "") =>
   `/api/mcp/servers/${encodeURIComponent(name)}${suffix}`;
@@ -38,16 +36,6 @@ export function useMcpServersFull() {
   });
 }
 
-// GET /api/mcp/catalog — Nous 官方目录 + 诊断。
-export function useMcpCatalog() {
-  const profile = useActiveProfileName();
-  return useQuery<McpCatalogResponse>({
-    queryKey: [CATALOG_KEY, profile],
-    queryFn: ({ signal }) => fetchJSON("/api/mcp/catalog", { signal }, McpCatalogResponse),
-    staleTime: 60_000,
-  });
-}
-
 export function useAddMcpServer() {
   const qc = useQueryClient();
   return useMutation<McpServer, Error, McpServerCreate>({
@@ -60,10 +48,7 @@ export function useRemoveMcpServer() {
   const qc = useQueryClient();
   return useMutation<MutationOkResponse, Error, string>({
     mutationFn: (name) => deleteJSON(mcpPath(name), undefined, MutationOkResponse),
-    onSuccess: () => Promise.all([
-      qc.invalidateQueries({ queryKey: [SERVERS_KEY] }),
-      qc.invalidateQueries({ queryKey: [CATALOG_KEY] }),
-    ]),
+    onSuccess: () => qc.invalidateQueries({ queryKey: [SERVERS_KEY] }),
   });
 }
 
@@ -86,28 +71,6 @@ export function useSetMcpEnabled() {
 export function useTestMcpServer() {
   return useMutation<McpTestResult, Error, string>({
     mutationFn: (name) => postJSON(mcpPath(name, "/test"), {}, McpTestResult),
-  });
-}
-
-export interface InstallCatalogInput {
-  name: string;
-  env?: Record<string, string>;
-  enable?: boolean;
-}
-
-export function useInstallCatalogEntry() {
-  const qc = useQueryClient();
-  return useMutation<McpCatalogInstallResponse, Error, InstallCatalogInput>({
-    mutationFn: ({ name, env, enable = true }) =>
-      postJSON(
-        "/api/mcp/catalog/install",
-        { name, env: env ?? {}, enable },
-        McpCatalogInstallResponse,
-      ),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: [SERVERS_KEY] });
-      qc.invalidateQueries({ queryKey: [CATALOG_KEY] });
-    },
   });
 }
 

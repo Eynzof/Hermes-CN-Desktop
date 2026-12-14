@@ -4,6 +4,7 @@ import {
   HERMES_HOME,
   VITE_PORT,
   DESKTOP_DIR,
+  DASHBOARD_TOKEN,
 } from "./harness/config.mjs";
 
 const wanderMemoryE2E = process.env.WANDER_MEMORY_E2E !== "false";
@@ -59,6 +60,9 @@ export default defineConfig({
       env: {
         HERMES_DASHBOARD_ORIGIN: DASHBOARD_ORIGIN,
         HERMES_HOME,
+        // A v1.0 Desktop backend no longer injects its token into the page;
+        // the dev server hands this pinned one to the browser instead.
+        HERMES_DASHBOARD_SESSION_TOKEN: DASHBOARD_TOKEN,
       },
     },
     ...(wanderMemoryE2E

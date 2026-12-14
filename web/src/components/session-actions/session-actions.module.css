@@ -183,6 +183,14 @@
   font-family: var(--h-font-mono);
 }
 
+.confirmError {
+  margin-top: 12px;
+  color: var(--h-err);
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
 .confirmActions {
   display: flex;
   justify-content: flex-end;

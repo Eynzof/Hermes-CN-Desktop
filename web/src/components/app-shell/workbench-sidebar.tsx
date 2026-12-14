@@ -302,7 +302,8 @@ export function WorkbenchSidebar() {
     (succeededIds: string[]) => {
       // If the session being viewed was deleted, leave its detail route so we
       // don't fall back to loading a now-missing session id.
-      if (activeSessionId && succeededIds.includes(activeSessionId)) {
+      // 路由里是运行时 id，删除结果是持久 id，按别名比对。
+      if (succeededIds.some((id) => sessionIdMatches(activeSessionId, id))) {
         setActiveId(null);
         navigate("/");
       }
@@ -510,6 +511,7 @@ export function WorkbenchSidebar() {
         <SessionDeleteModal
           sessions={rowActions.deleteTargets}
           deleting={rowActions.isDeleting}
+          error={rowActions.deleteError}
           onClose={rowActions.closeDeleteDialog}
           onConfirm={rowActions.confirmDelete}
         />

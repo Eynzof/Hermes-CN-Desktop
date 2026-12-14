@@ -1544,7 +1544,13 @@ fn validate_manifest_for_current_platform(
 fn validate_manifest_for_desktop_compatibility(
     manifest: &RuntimeUpdateManifest,
 ) -> Result<(), String> {
-    let desktop_version = env!("CARGO_PKG_VERSION");
+    validate_manifest_for_shell(env!("CARGO_PKG_VERSION"), manifest)
+}
+
+fn validate_manifest_for_shell(
+    desktop_version: &str,
+    manifest: &RuntimeUpdateManifest,
+) -> Result<(), String> {
     let matrix = crate::version_compatibility::CompatibilityMatrix::parse_embedded()?;
     matrix.check(desktop_version, &manifest.kernel_version)?;
     matrix.check(desktop_version, &manifest.runtime_version)?;
@@ -1587,10 +1593,20 @@ fn bundled_runtime_would_downgrade(
     current: &RuntimeInstallRecord,
     bundled: &RuntimeUpdateManifest,
 ) -> bool {
+    bundled_runtime_would_downgrade_for_shell(env!("CARGO_PKG_VERSION"), current, bundled)
+}
+
+/// An installed runtime the shell no longer accepts (Desktop 1.0 meeting the
+/// 0.21 runtime a 0.9.7 install left behind) is never "newer": the bundled one
+/// replaces it, so an in-place upgrade does not stop at an incompatibility.
+fn bundled_runtime_would_downgrade_for_shell(
+    desktop_version: &str,
+    current: &RuntimeInstallRecord,
+    bundled: &RuntimeUpdateManifest,
+) -> bool {
     if current.runtime_flavor != bundled.runtime_flavor {
         return false;
     }
-    let desktop_version = env!("CARGO_PKG_VERSION");
     let Ok(matrix) = crate::version_compatibility::CompatibilityMatrix::parse_embedded() else {
         return false;
     };
@@ -3457,6 +3473,9 @@ mod tests {
         (signing_key, pem)
     }
 
+    /// The last 0.9 shell, for the rule a 0.9.x Desktop still ships with.
+    const SHELL_09: &str = "0.9.7";
+
     fn fixture_manifest() -> RuntimeUpdateManifest {
         RuntimeUpdateManifest {
             schema_version: MANIFEST_SCHEMA_VERSION,
@@ -3548,10 +3567,14 @@ mod tests {
         let mut bundled = fixture_manifest();
         bundled.runtime_version = "0.21.0-cn.9".to_string();
         bundled.runtime_revision = 9;
-        assert!(bundled_runtime_would_downgrade(&current, &bundled));
+        assert!(bundled_runtime_would_downgrade_for_shell(
+            SHELL_09, &current, &bundled
+        ));
 
         let current = fixture_install_record("0.21.0", 10);
-        assert!(bundled_runtime_would_downgrade(&current, &bundled));
+        assert!(bundled_runtime_would_downgrade_for_shell(
+            SHELL_09, &current, &bundled
+        ));
     }
 
     #[test]
@@ -3561,10 +3584,46 @@ mod tests {
         bundled.runtime_revision = 9;
 
         let older = fixture_install_record("0.21.0", 8);
-        assert!(!bundled_runtime_would_downgrade(&older, &bundled));
+        assert!(!bundled_runtime_would_downgrade_for_shell(
+            SHELL_09, &older, &bundled
+        ));
 
         let incompatible = fixture_install_record("0.22.0", 10);
-        assert!(!bundled_runtime_would_downgrade(&incompatible, &bundled));
+        assert!(!bundled_runtime_would_downgrade_for_shell(
+            SHELL_09,
+            &incompatible,
+            &bundled
+        ));
+    }
+
+    /// Desktop 1.0 over a 0.9.7 install: the 0.21 runtime it left (cn.27) is
+    /// replaced by the bundled 1.0 one; a newer 1.0 runtime is kept.
+    #[test]
+    fn desktop_10_replaces_the_runtime_a_097_install_left() {
+        let mut bundled = fixture_manifest();
+        bundled.kernel_version = "1.0.3".to_string();
+        bundled.runtime_version = "1.0.3-cn.2".to_string();
+        bundled.runtime_revision = 2;
+
+        let from_097 = fixture_install_record("0.21.0", 27);
+        assert!(!bundled_runtime_would_downgrade_for_shell(
+            "1.0.0", &from_097, &bundled
+        ));
+        assert!(validate_manifest_for_shell("1.0.0", &bundled).is_ok());
+        assert!(validate_manifest_for_shell("1.0.0", &fixture_manifest()).is_err());
+        // The 0.9 shell keeps its own rule.
+        assert!(validate_manifest_for_shell(SHELL_09, &bundled).is_err());
+
+        let newer = fixture_install_record("1.0.3", 5);
+        assert!(bundled_runtime_would_downgrade_for_shell(
+            "1.0.0", &newer, &bundled
+        ));
+        let later_patch = fixture_install_record("1.0.4", 1);
+        assert!(bundled_runtime_would_downgrade_for_shell(
+            "1.0.0",
+            &later_patch,
+            &bundled
+        ));
     }
 
     // -------- containment roots --------
@@ -5013,7 +5072,8 @@ mod tests {
 
         let (key, pem) = test_keypair();
         let mut manifest = fixture_manifest();
-        manifest.runtime_version = "0.21.0-cn.9".to_string();
+        manifest.kernel_version = "1.0.3".to_string();
+        manifest.runtime_version = "1.0.3-cn.9".to_string();
         manifest.runtime_revision = 9;
         manifest.platform = current_platform().to_string();
         manifest.arch = current_arch().to_string();
@@ -5032,7 +5092,7 @@ mod tests {
 
         assert!(result.ok, "unexpected install error: {:?}", result.error);
         let installed = result.installed.expect("runtime should be installed");
-        assert_eq!(installed.runtime_version, "0.21.0-cn.9");
+        assert_eq!(installed.runtime_version, "1.0.3-cn.9");
         assert_eq!(installed.source, "bundled");
         assert_eq!(
             installed.artifact_sha256.as_deref(),
@@ -5061,15 +5121,17 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         for (kernel, flavor, revision, executable_present, should_install) in [
-            ("0.21.0", "cn", 10, true, false),
-            ("0.21.0", "cn", 100, true, false),
-            ("0.21.1", "cn", 1, true, false),
-            ("0.21.0", "cn", 9, true, false),
-            ("0.21.0", "cn", 8, true, true),
-            ("0.19.0", "cn", 99, true, true),
-            ("0.22.0", "cn", 1, true, true),
-            ("0.21.0", "other", 10, true, true),
-            ("0.21.0", "cn", 10, false, true),
+            ("1.0.3", "cn", 10, true, false),
+            ("1.0.3", "cn", 100, true, false),
+            ("1.0.4", "cn", 1, true, false),
+            ("1.0.3", "cn", 9, true, false),
+            ("1.0.3", "cn", 8, true, true),
+            ("0.23.6", "cn", 99, true, true),
+            // In-place upgrade from 0.9.7: its 0.21 runtime gives way to the bundled one.
+            ("0.21.0", "cn", 27, true, true),
+            ("1.1.0", "cn", 1, true, true),
+            ("1.0.3", "other", 10, true, true),
+            ("1.0.3", "cn", 10, false, true),
         ] {
             let dir = TempDir::new().unwrap();
             let runtime_root = dir.path().join("runtime");
@@ -5083,8 +5145,8 @@ mod tests {
 
             let (key, pem) = test_keypair();
             let mut bundled_manifest = fixture_manifest();
-            bundled_manifest.kernel_version = "0.21.0".into();
-            bundled_manifest.runtime_version = "0.21.0-cn.9".into();
+            bundled_manifest.kernel_version = "1.0.3".into();
+            bundled_manifest.runtime_version = "1.0.3-cn.9".into();
             bundled_manifest.runtime_revision = 9;
             bundled_manifest.platform = current_platform().into();
             bundled_manifest.arch = current_arch().into();
@@ -5187,8 +5249,8 @@ mod tests {
 
         let (key, pem) = test_keypair();
         let mut manifest = fixture_manifest();
-        manifest.runtime_version = "0.21.0-cn.4".to_string();
-        manifest.kernel_version = "0.21.0".to_string();
+        manifest.runtime_version = "1.0.3-cn.4".to_string();
+        manifest.kernel_version = "1.0.3".to_string();
         manifest.runtime_revision = 4;
         manifest.platform = current_platform().to_string();
         manifest.arch = current_arch().to_string();
@@ -5281,8 +5343,8 @@ mod tests {
 
         let (key, pem) = test_keypair();
         let mut manifest = fixture_manifest();
-        manifest.runtime_version = "0.21.0-cn.4".to_string();
-        manifest.kernel_version = "0.21.0".to_string();
+        manifest.runtime_version = "1.0.3-cn.4".to_string();
+        manifest.kernel_version = "1.0.3".to_string();
         manifest.runtime_revision = 4;
         manifest.platform = current_platform().to_string();
         manifest.arch = current_arch().to_string();
@@ -5339,7 +5401,7 @@ mod tests {
         assert_eq!(archived.source, "local-source");
         let after = after.expect("bundled current record should exist");
         assert_eq!(after.source, "bundled");
-        assert_eq!(after.runtime_version, "0.21.0-cn.4");
+        assert_eq!(after.runtime_version, "1.0.3-cn.4");
     }
 
     #[cfg(unix)]
@@ -5393,7 +5455,8 @@ mod tests {
 
         let (key, pem) = test_keypair();
         let mut manifest = fixture_manifest();
-        manifest.runtime_version = "0.21.0-cn.10".to_string();
+        manifest.kernel_version = "1.0.3".to_string();
+        manifest.runtime_version = "1.0.3-cn.10".to_string();
         manifest.runtime_revision = 10;
         manifest.platform = current_platform().to_string();
         manifest.arch = current_arch().to_string();
@@ -5412,7 +5475,7 @@ mod tests {
         assert!(result.ok, "unexpected install error: {:?}", result.error);
         let installed = result.installed.expect("runtime should be installed");
         let installed_root = Path::new(&installed.path).join(runtime_dir_name);
-        assert_eq!(installed.runtime_version, "0.21.0-cn.10");
+        assert_eq!(installed.runtime_version, "1.0.3-cn.10");
         assert_eq!(
             std::fs::read_link(installed_root.join("link.txt")).unwrap(),
             PathBuf::from("target.txt")

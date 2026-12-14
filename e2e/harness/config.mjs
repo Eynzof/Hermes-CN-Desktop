@@ -72,6 +72,11 @@ export function coreEnv() {
     HERMES_HOME,
     HERMES_WEB_DIST: WEB_DIST,
     HERMES_DASHBOARD_SESSION_TOKEN: DASHBOARD_TOKEN,
+    // Launch the dashboard the way the App does (apply_desktop_backend_env):
+    // v1.0 treats HERMES_DESKTOP=1 + session token as a Desktop pool backend
+    // and keeps chats in-process. Without it the standalone dashboard relays
+    // /api/ws to a sessions-only gateway, which the App never runs.
+    HERMES_DESKTOP: "1",
     // Belt-and-suspenders: config.base_url already wins, but these guarantee the
     // OpenAI-compatible client targets the fake server even if provider
     // resolution is surprising.

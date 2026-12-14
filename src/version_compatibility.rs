@@ -200,6 +200,16 @@ mod tests {
     }
 
     #[test]
+    fn desktop_10_accepts_only_core_10_series() {
+        let matrix = CompatibilityMatrix::parse_embedded().unwrap();
+        let matched = matrix.check("1.0.0-qa.1", "1.0.3").unwrap();
+        assert_eq!(matched.desktop_series, "1.0");
+        assert_eq!(matched.core_series, "1.0");
+        assert!(matrix.check("1.0.0", "0.23.6").is_err());
+        assert!(matrix.check("0.9.7", "1.0.3").is_err());
+    }
+
+    #[test]
     fn incompatible_series_is_rejected() {
         let matrix = CompatibilityMatrix::parse_embedded().unwrap();
         let error = matrix.check("0.8.0", "0.19.9").unwrap_err();

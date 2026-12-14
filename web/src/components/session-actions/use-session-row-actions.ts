@@ -3,10 +3,15 @@ import type { SessionSummary } from "@hermes/protocol";
 import { exportSessionJson } from "@/lib/session-export";
 import { renameSession, type RenameDeps } from "@/lib/session-rename";
 import { togglePinnedSession, unpinSessions } from "@/lib/session-ui-state";
+import {
+  describeDeleteFailure,
+  describeSessionMutationError,
+  type DeleteOutcome,
+} from "@/lib/session-mutations";
 
 export interface UseSessionRowActionsOptions {
   /** Delete sessions and resolve with the ids that actually succeeded. */
-  deleteSessions: (ids: string[]) => Promise<{ succeededIds: string[] } | undefined>;
+  deleteSessions: (ids: string[]) => Promise<DeleteOutcome | undefined>;
   /** True while a delete request is in flight (disables menu/confirm buttons). */
   isDeleting: boolean;
   /** Gateway rename deps, typically destructured from `useGateway()`. */
@@ -43,6 +48,8 @@ export interface UseSessionRowActions {
   handleExport: (session: SessionSummary) => Promise<void>;
   // delete (array form works for single or many)
   deleteTargets: SessionSummary[] | null;
+  /** 删除失败的原因；对话框保持打开，显示在按钮上方。 */
+  deleteError: string | null;
   openDeleteDialog: (targets: SessionSummary[]) => void;
   closeDeleteDialog: () => void;
   confirmDelete: () => Promise<void>;
@@ -72,6 +79,7 @@ export function useSessionRowActions({
   const [renameError, setRenameError] = useState("");
   const [renameSaving, setRenameSaving] = useState(false);
   const [deleteTargets, setDeleteTargets] = useState<SessionSummary[] | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [exportError, setExportError] = useState("");
 
   const togglePin = useCallback((sessionId: string) => {
@@ -148,17 +156,26 @@ export function useSessionRowActions({
     );
     if (uniqueTargets.length === 0) return;
     setOpenMenuId(null);
+    setDeleteError(null);
     setDeleteTargets(uniqueTargets);
   }, []);
 
   const closeDeleteDialog = useCallback(() => {
-    if (!isDeleting) setDeleteTargets(null);
+    if (isDeleting) return;
+    setDeleteTargets(null);
+    setDeleteError(null);
   }, [isDeleting]);
 
   const confirmDelete = useCallback(async () => {
     if (!deleteTargets?.length) return;
     const ids = deleteTargets.map((session) => session.id);
-    const result = await deleteSessions(ids);
+    let result: DeleteOutcome | undefined;
+    try {
+      result = await deleteSessions(ids);
+    } catch (error) {
+      setDeleteError(`删除失败：${describeSessionMutationError(error)}`);
+      return;
+    }
     const succeededIds = result?.succeededIds ?? [];
     if (succeededIds.length > 0) {
       // Defensive: the delete mutation already unpins, but unpinSessions is
@@ -166,6 +183,15 @@ export function useSessionRowActions({
       unpinSessions(succeededIds);
       onDeleted?.(succeededIds);
     }
+    const failure = result ? describeDeleteFailure(result) : null;
+    if (failure && result?.failed?.length) {
+      // 失败的对话留在对话框里，原因写清楚，用户可以直接重试或取消。
+      const failedIds = new Set(result.failed.map((item) => item.id));
+      setDeleteTargets(deleteTargets.filter((session) => failedIds.has(session.id)));
+      setDeleteError(failure);
+      return;
+    }
+    setDeleteError(null);
     setDeleteTargets(null);
   }, [deleteSessions, deleteTargets, onDeleted]);
 
@@ -187,6 +213,7 @@ export function useSessionRowActions({
     clearExportError,
     handleExport,
     deleteTargets,
+    deleteError,
     openDeleteDialog,
     closeDeleteDialog,
     confirmDelete,
