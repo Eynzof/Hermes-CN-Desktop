@@ -178,21 +178,35 @@ pub struct Watchdog {
     /// Wall-clock time of the last start request, to tell a state file the
     /// kernel rewrote after it from one left over from before.
     last_start: Option<SystemTime>,
+    /// The gateway was seen stopped on request (the user's stop). Survives a
+    /// new dashboard instance, so a kernel crash does not undo it; cleared
+    /// once the gateway runs again.
+    stopped_on_request: bool,
 }
 
 impl Watchdog {
     /// A new dashboard process came up: forget per-process observations.
     /// The retry budget carries over, so a crash loop still ends at the cap.
+    ///
+    /// Between instances the desktop itself stops the gateway (the preflight
+    /// before a dashboard spawn) and that stop writes `stopped` like a user's
+    /// stop would. Forget the last start request so the new instance does not
+    /// read that file as a stop that came after it.
     pub fn new_instance(&mut self) {
         self.want = false;
         self.seen_running = false;
         self.running_since = None;
         self.next_allowed = None;
         self.startup_reason = None;
+        self.last_start = None;
     }
 
-    /// Messaging platforms are enabled for this instance: bring the gateway up.
+    /// Messaging platforms are enabled for this instance: bring the gateway up,
+    /// unless the user stopped it.
     pub fn want_for_startup(&mut self, reason: String) {
+        if self.stopped_on_request {
+            return;
+        }
         self.want = true;
         self.startup_reason = Some(reason);
     }
@@ -202,6 +216,7 @@ impl Watchdog {
             Observation::Running => {
                 // Running means somebody wants it, including a manual start.
                 self.want = true;
+                self.stopped_on_request = false;
                 self.startup_reason = None;
                 if !self.seen_running {
                     self.seen_running = true;
@@ -259,6 +274,7 @@ impl Watchdog {
                 {
                     self.want = false;
                     self.seen_running = false;
+                    self.stopped_on_request = true;
                     return Decision::PlannedStop;
                 }
                 let was_running = std::mem::replace(&mut self.seen_running, false);
@@ -269,6 +285,18 @@ impl Watchdog {
                 self.start(reason, false, now)
             }
         }
+    }
+
+    /// The start just decided is not needed: no messaging platform is enabled
+    /// (the gateway that went away was one a scheduled task started on
+    /// demand, which the kernel starts again when the next task fires). Give
+    /// the attempt back and stop wanting a gateway.
+    pub fn stand_down(&mut self) {
+        self.want = false;
+        self.seen_running = false;
+        self.running_since = None;
+        self.attempts = self.attempts.saturating_sub(1);
+        self.next_allowed = None;
     }
 
     /// Spend one attempt from the budget, honouring backoff and the cap.
@@ -433,23 +461,249 @@ fn live_sessions_only_pid(record: &Value) -> Option<u32> {
         .then_some(pid)
 }
 
-/// App exit: a sessions-only gateway runs detached from the app's process
-/// tree, so killing the tree misses it and it would linger until its idle
-/// exit (up to ten minutes). Ask it to stop.
-pub fn stop_sessions_only_gateway(hermes_home: &str) {
-    let Some(pid) = read_pid_record(hermes_home)
+/// App exit: stop a gateway that runs detached from the app's process tree,
+/// which the dashboard tree stop misses. Two kinds are left behind otherwise:
+/// - a sessions-only gateway, until its idle exit (up to ten minutes);
+/// - a full gateway the kernel started on demand when a scheduled task fired
+///   with no gateway running (`gateway run --quiet --idle-exit`). On macOS it
+///   runs under launchd and never idles out, because it inherits
+///   `HERMES_DESKTOP_MANAGED`; it would keep running scheduled tasks until the
+///   next launch, logout or reboot. Desktop 0.9.7 left nothing behind.
+///
+/// Only the live `gateway run` process that this home's `gateway.pid` names is
+/// touched, and only when its environment shows it belongs to this app
+/// (`HERMES_DESKTOP_MANAGED=1` and this `HERMES_HOME`), so a gateway the user
+/// runs outside the app is left alone.
+pub fn stop_detached_gateway(hermes_home: &str) {
+    let sessions_only = read_pid_record(hermes_home)
         .as_ref()
-        .and_then(live_sessions_only_pid)
-    else {
-        return;
-    };
-    record(
-        log::Level::Info,
-        &format!("app exit: stopping the sessions-only gateway (pid {pid})"),
+        .and_then(live_sessions_only_pid);
+    let stops = sessions_only
+        .map(|pid| (pid, "the sessions-only gateway"))
+        .into_iter()
+        .chain(
+            app_gateway_pids(hermes_home)
+                .into_iter()
+                .filter(|pid| Some(*pid) != sessions_only)
+                .map(|pid| (pid, "the gateway the kernel started outside the app")),
+        );
+    for (pid, what) in stops {
+        record(
+            log::Level::Info,
+            &format!("app exit: stopping {what} (pid {pid})"),
+        );
+        // SIGTERM on unix (the gateway exits cleanly on it); Windows has no
+        // graceful signal for a console-less process, so end it outright.
+        crate::process::gateway::terminate_pid(pid, cfg!(windows));
+    }
+}
+
+/// Live gateways started for this app (see `is_app_gateway`) that this
+/// home's runtime files name. `gateway.pid` is not enough: a gateway that
+/// `gateway restart` brought up after a stop is named only by
+/// `gateway.lock` and `gateway_state.json`.
+pub(crate) fn app_gateway_pids(hermes_home: &str) -> Vec<u32> {
+    let home = Path::new(hermes_home);
+    let mut pids: Vec<u32> = Vec::new();
+    for path in [
+        home.join("gateway.pid"),
+        home.join("gateway.lock"),
+        home.join("gateway_state.json"),
+        crate::process::runtime::gateway_runtime_dir().join("gateway.pid"),
+    ] {
+        let pid = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|value| value.get("pid")?.as_u64())
+            .and_then(|pid| u32::try_from(pid).ok());
+        if let Some(pid) = pid {
+            if !pids.contains(&pid) && live_app_gateway_pid(pid, hermes_home).is_some() {
+                pids.push(pid);
+            }
+        }
+    }
+    pids
+}
+
+/// The pid is a live gateway process started for this app.
+fn live_app_gateway_pid(pid: u32, hermes_home: &str) -> Option<u32> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    if pid == 0 || pid == std::process::id() {
+        return None;
+    }
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[Pid::from_u32(pid)]),
+        true,
+        ProcessRefreshKind::nothing()
+            .with_cmd(UpdateKind::Always)
+            .with_environ(UpdateKind::Always),
     );
-    // SIGTERM on unix (the gateway exits cleanly on it); Windows has no
-    // graceful signal for a console-less process, so end it outright.
-    crate::process::gateway::terminate_pid(pid, cfg!(windows));
+    let process = system.process(Pid::from_u32(pid))?;
+    let text = |items: &[std::ffi::OsString]| -> Vec<String> {
+        items
+            .iter()
+            .map(|item| item.to_string_lossy().into_owned())
+            .collect()
+    };
+    is_app_gateway(&text(process.cmd()), &text(process.environ()), hermes_home).then_some(pid)
+}
+
+/// A `gateway run` (or `restart` / `start`, whose process stays on as the
+/// gateway) command line whose environment carries this app's marker
+/// and home. An unreadable environment never matches.
+fn is_app_gateway(cmd: &[String], environ: &[String], hermes_home: &str) -> bool {
+    let runs_gateway = cmd.windows(2).any(|pair| {
+        pair[0] == "gateway" && matches!(pair[1].as_str(), "run" | "restart" | "start")
+    });
+    runs_gateway && environment_is_this_app(environ, hermes_home)
+}
+
+/// `KEY=VALUE` entries carrying this app's marker (`HERMES_DESKTOP_MANAGED=1`)
+/// and this `HERMES_HOME`.
+fn environment_is_this_app(environ: &[String], hermes_home: &str) -> bool {
+    let var = |name: &str| {
+        environ.iter().find_map(|entry| {
+            let (key, value) = entry.split_once('=')?;
+            let same = if cfg!(windows) {
+                key.eq_ignore_ascii_case(name)
+            } else {
+                key == name
+            };
+            same.then_some(value)
+        })
+    };
+    let same_home = var("HERMES_HOME").is_some_and(|home| {
+        let (a, b) = (Path::new(home), Path::new(hermes_home));
+        if cfg!(windows) {
+            a.to_string_lossy()
+                .trim_end_matches(['\\', '/'])
+                .eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches(['\\', '/']))
+        } else {
+            a == b
+        }
+    });
+    var("HERMES_DESKTOP_MANAGED") == Some("1") && same_home
+}
+
+/// Label prefix of the one-off launchd job the kernel starts an on-demand
+/// gateway in on macOS (`hermes_cli/gateway_launchd_runtime.py`; the suffix is
+/// random, so the job's environment is what ties it to a home).
+#[cfg(any(target_os = "macos", test))]
+const LAUNCHD_JOB_PREFIX: &str = "com.nousresearch.hermes.runtime.";
+
+/// macOS: the kernel runs a gateway it starts on its own (a scheduled task
+/// with no gateway up) as a one-off launchd job, and the job stays listed
+/// after the gateway is gone. On app exit, remove the jobs whose environment
+/// shows they were started for this app and this home; anyone else's are left
+/// alone. A job still running gets a few seconds to finish the SIGTERM its
+/// gateway was just sent, so `launchctl remove` does not cut its shutdown short.
+#[cfg(target_os = "macos")]
+pub fn remove_launchd_jobs(hermes_home: &str) {
+    let uid = unsafe { libc::getuid() };
+    let mine: Vec<String> = launchd_jobs()
+        .into_iter()
+        .map(|(label, _)| label)
+        .filter(|label| {
+            launchctl(&["print", &format!("gui/{uid}/{label}")]).is_some_and(|printed| {
+                environment_is_this_app(&launchd_job_environment(&printed), hermes_home)
+            })
+        })
+        .collect();
+    if mine.is_empty() {
+        return;
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline
+        && launchd_jobs()
+            .iter()
+            .any(|(label, running)| *running && mine.contains(label))
+    {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    for label in mine {
+        record(
+            log::Level::Info,
+            &format!("app exit: removing the kernel's launchd job {label}"),
+        );
+        let _ = launchctl(&["remove", &label]);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn remove_launchd_jobs(_hermes_home: &str) {}
+
+/// The kernel's gateway jobs in `launchctl list`: (label, has a live process).
+#[cfg(target_os = "macos")]
+fn launchd_jobs() -> Vec<(String, bool)> {
+    launchctl(&["list"])
+        .map(|listed| parse_launchd_list(&listed))
+        .unwrap_or_default()
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_launchd_list(listed: &str) -> Vec<(String, bool)> {
+    listed
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            match fields.as_slice() {
+                [pid, _, label] if label.starts_with(LAUNCHD_JOB_PREFIX) => {
+                    Some((label.to_string(), *pid != "-"))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The job's own `environment = { KEY => VALUE }` block from `launchctl
+/// print`, as `KEY=VALUE` entries (not the inherited or default blocks).
+#[cfg(any(target_os = "macos", test))]
+fn launchd_job_environment(printed: &str) -> Vec<String> {
+    let mut lines = printed.lines();
+    let mut found = Vec::new();
+    if lines.by_ref().any(|line| line.trim() == "environment = {") {
+        for line in lines {
+            let line = line.trim();
+            if line == "}" {
+                break;
+            }
+            if let Some((key, value)) = line.split_once(" => ") {
+                found.push(format!("{key}={value}"));
+            }
+        }
+    }
+    found
+}
+
+#[cfg(target_os = "macos")]
+fn launchctl(args: &[&str]) -> Option<String> {
+    let mut child = std::process::Command::new("/bin/launchctl")
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut out = String::new();
+                std::io::Read::read_to_string(child.stdout.as_mut()?, &mut out).ok()?;
+                return status.success().then_some(out);
+            }
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
 }
 
 fn newest_state_file(candidates: &[std::path::PathBuf]) -> Option<(SystemTime, Value)> {
@@ -610,7 +864,22 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
             sessions_only,
         );
 
-        match watchdog.observe(&observation, Instant::now()) {
+        let mut decision = watchdog.observe(&observation, Instant::now());
+        if matches!(decision, Decision::Start { .. }) {
+            // Only a messaging gateway is worth bringing back. If the list
+            // cannot be read, start as before.
+            if let Ok(body) = get_json(&snap.api_base, "/api/messaging/platforms", token).await {
+                if enabled_platforms(&body).is_empty() {
+                    watchdog.stand_down();
+                    record(
+                        log::Level::Info,
+                        "gateway is down but no messaging platform is enabled; not starting one",
+                    );
+                    decision = Decision::Idle;
+                }
+            }
+        }
+        match decision {
             Decision::Start {
                 reason,
                 attempt,
@@ -783,6 +1052,53 @@ mod tests {
         wd.observe(&Observation::Running, t + Duration::from_secs(70));
         assert!(matches!(
             wd.observe(&down(Some("running")), t + Duration::from_secs(80)),
+            Decision::Start { .. }
+        ));
+    }
+
+    #[test]
+    fn desktop_stop_between_instances_is_not_a_users_stop() {
+        // F-04: the watchdog started the gateway, the kernel crashed, and the
+        // preflight before the new dashboard stopped the gateway cleanly
+        // (`stopped`, written after our start request).
+        let mut wd = Watchdog::default();
+        let t = Instant::now();
+        wd.want_for_startup("platforms [webhook]".into());
+        assert!(matches!(
+            wd.observe(&down(Some("stopped")), t),
+            Decision::Start { attempt: 1, .. }
+        ));
+        wd.observe(&Observation::Running, t + Duration::from_secs(5));
+        wd.new_instance();
+        wd.want_for_startup("platforms [webhook]".into());
+        let preflight = SystemTime::now() + Duration::from_secs(1);
+        assert!(matches!(
+            wd.observe(
+                &down_written("stopped", preflight),
+                t + Duration::from_secs(30)
+            ),
+            Decision::Start { attempt: 2, .. }
+        ));
+    }
+
+    #[test]
+    fn users_stop_survives_a_kernel_crash() {
+        let mut wd = Watchdog::default();
+        let t = Instant::now();
+        wd.want_for_startup("platforms [webhook]".into());
+        wd.observe(&Observation::Running, t);
+        assert_eq!(wd.observe(&down(Some("stopped")), t), Decision::PlannedStop);
+        wd.new_instance();
+        wd.want_for_startup("platforms [webhook]".into());
+        let later = SystemTime::now() + Duration::from_secs(1);
+        assert_eq!(
+            wd.observe(&down_written("stopped", later), t + Duration::from_secs(30)),
+            Decision::Idle
+        );
+        // Started again by hand: the watchdog looks after it once more.
+        wd.observe(&Observation::Running, t + Duration::from_secs(40));
+        assert!(matches!(
+            wd.observe(&down(Some("running")), t + Duration::from_secs(50)),
             Decision::Start { .. }
         ));
     }
@@ -1014,6 +1330,96 @@ mod tests {
             classify(&status, false, None, None, None),
             Observation::Running
         );
+    }
+
+    #[test]
+    fn stand_down_forgets_the_wish_and_refunds_the_attempt() {
+        let mut wd = Watchdog::default();
+        let t0 = Instant::now();
+        wd.observe(&Observation::Running, t0);
+        let decision = wd.observe(&down(Some("running")), t0);
+        assert!(matches!(decision, Decision::Start { attempt: 1, .. }));
+        wd.stand_down();
+        // The gateway stays down: nothing more is wanted from it.
+        assert_eq!(wd.observe(&down(Some("running")), t0), Decision::Idle);
+        // A later run (say the IM gateway) is wanted again, with a full budget.
+        wd.observe(&Observation::Running, t0);
+        assert!(matches!(
+            wd.observe(&down(Some("running")), t0),
+            Decision::Start { attempt: 1, .. }
+        ));
+    }
+
+    #[test]
+    fn launchd_job_is_matched_by_its_own_environment() {
+        let listed = "PID\tStatus\tLabel\n\
+            -\t0\tcom.nousresearch.hermes.runtime.cc527c45060a\n\
+            812\t0\tcom.nousresearch.hermes.runtime.0123456789ab\n\
+            -\t0\tai.hermes.gateway\n\
+            433\t0\tcom.apple.something\n";
+        assert_eq!(
+            parse_launchd_list(listed),
+            vec![
+                (
+                    "com.nousresearch.hermes.runtime.cc527c45060a".to_string(),
+                    false
+                ),
+                (
+                    "com.nousresearch.hermes.runtime.0123456789ab".to_string(),
+                    true
+                ),
+            ]
+        );
+
+        let printed = "gui/501/com.nousresearch.hermes.runtime.cc527c45060a = {\n\
+            \tinherited environment = {\n\
+            \t\tHERMES_HOME => /elsewhere\n\
+            \t}\n\
+            \tdefault environment = {\n\
+            \t\tPATH => /usr/bin:/bin\n\
+            \t}\n\
+            \tenvironment = {\n\
+            \t\tHERMES_DESKTOP_MANAGED => 1\n\
+            \t\tHERMES_HOME => /Users/me/Library/Hermes CN/home\n\
+            \t\tXPC_SERVICE_NAME => com.nousresearch.hermes.runtime.cc527c45060a\n\
+            \t}\n\
+            \tstate = not running\n\
+            }\n";
+        let environ = launchd_job_environment(printed);
+        assert!(environment_is_this_app(
+            &environ,
+            "/Users/me/Library/Hermes CN/home"
+        ));
+        assert!(!environment_is_this_app(&environ, "/elsewhere"));
+        assert!(launchd_job_environment("gui/501/x = {\n\tstate = not running\n}\n").is_empty());
+    }
+
+    #[test]
+    fn app_gateway_needs_the_marker_and_this_home() {
+        let cmd: Vec<String> = ["/x/hermes", "gateway", "run", "--quiet", "--idle-exit"]
+            .map(String::from)
+            .to_vec();
+        let env = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let ours = env(&["HERMES_HOME=/a/hermes-home", "HERMES_DESKTOP_MANAGED=1"]);
+        assert!(is_app_gateway(&cmd, &ours, "/a/hermes-home"));
+        assert!(is_app_gateway(&cmd, &ours, "/a/hermes-home/"));
+        // After /api/gateway/restart the restart process stays on as the gateway.
+        let restarted: Vec<String> = ["/x/hermes", "gateway", "restart", "--interrupt"]
+            .map(String::from)
+            .to_vec();
+        assert!(is_app_gateway(&restarted, &ours, "/a/hermes-home"));
+        // Another home, no marker, an unreadable environment, not a gateway run.
+        assert!(!is_app_gateway(&cmd, &ours, "/b/hermes-home"));
+        assert!(!is_app_gateway(
+            &cmd,
+            &env(&["HERMES_HOME=/a/hermes-home"]),
+            "/a/hermes-home"
+        ));
+        assert!(!is_app_gateway(&cmd, &[], "/a/hermes-home"));
+        let dashboard: Vec<String> = ["/x/hermes", "dashboard", "--port", "1"]
+            .map(String::from)
+            .to_vec();
+        assert!(!is_app_gateway(&dashboard, &ours, "/a/hermes-home"));
     }
 
     #[test]
