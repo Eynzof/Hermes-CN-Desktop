@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MessagesResponse, SearchResult, SessionsResponse, SessionSummary } from "@hermes/protocol";
-import { fetchJSON } from "@/lib/transport";
+import { deleteJSON, fetchJSON } from "@/lib/transport";
 import {
   deleteSessionsInBatches,
   fetchSessionsList,
@@ -16,6 +16,7 @@ vi.mock("@/lib/transport", () => ({
 }));
 
 const mockFetchJSON = fetchJSON as unknown as ReturnType<typeof vi.fn>;
+const mockDeleteJSON = deleteJSON as unknown as ReturnType<typeof vi.fn>;
 
 function session(id: string): SessionSummary {
   return {
@@ -99,6 +100,72 @@ describe("deleteSessionsInBatches", () => {
     expect(result.failed).toEqual([{ id: "s2", error: "boom" }]);
     expect(result.successCount).toBe(2);
     expect(result.failureCount).toBe(1);
+  });
+});
+
+describe("deleteSessionsInBatches 默认按 v1.0 内核协议删除（F-01）", () => {
+  beforeEach(() => {
+    mockFetchJSON.mockReset();
+    mockDeleteJSON.mockReset();
+  });
+
+  it("每个对话先读 mutation-snapshot，再带凭据发 DELETE；被拒的写明原因", async () => {
+    mockFetchJSON.mockImplementation(async (path: string) => {
+      if (path.endsWith("/mutation-snapshot")) {
+        return { session_id: "x", exists: true, runtime_revision: 3, runtime_generation: 1 };
+      }
+      throw new Error(`unexpected GET ${path}`);
+    });
+    mockDeleteJSON.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/sessions/f01-busy?")) throw new Error('HTTP 409: {"detail":"session_busy"}');
+      return { ok: true, deleted_ids: [path] };
+    });
+
+    const result = await deleteSessionsInBatches(["f01-ok", "f01-busy"]);
+
+    expect(result.succeededIds).toEqual(["f01-ok"]);
+    expect(result.failed).toEqual([
+      { id: "f01-busy", error: "这个对话正在运行或还有排队的消息，等它结束后再删除（HTTP 409 session_busy）" },
+    ]);
+    expect(mockFetchJSON.mock.calls.map(([path]) => path).sort()).toEqual([
+      "/api/sessions/f01-busy/mutation-snapshot",
+      "/api/sessions/f01-ok/mutation-snapshot",
+    ]);
+    for (const [path] of mockDeleteJSON.mock.calls) {
+      expect(path).toMatch(/^\/api\/sessions\/f01-(ok|busy)\?request_id=[0-9a-f-]{36}&expected_revision=3&expected_generation=1$/);
+    }
+  });
+
+  it("默认逐个删除，不并发（并发会撞内核的独占维护锁）", async () => {
+    mockFetchJSON.mockResolvedValue({ session_id: "x", exists: true, runtime_revision: 1, runtime_generation: 0 });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    mockDeleteJSON.mockImplementation(async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight -= 1;
+      return { ok: true };
+    });
+
+    const result = await deleteSessionsInBatches(["f01-s1", "f01-s2", "f01-s3", "f01-s4"]);
+
+    expect(result.successCount).toBe(4);
+    expect(maxInFlight).toBe(1);
+  });
+
+  it("从不发不带凭据的裸 DELETE", async () => {
+    mockFetchJSON.mockResolvedValue({ session_id: "x", exists: true, runtime_revision: 0, runtime_generation: 0 });
+    mockDeleteJSON.mockResolvedValue({ ok: true });
+
+    await deleteSessionsInBatches(["f01-a", "f01-b", "f01-c"]);
+
+    expect(mockDeleteJSON).toHaveBeenCalledTimes(3);
+    for (const [path] of mockDeleteJSON.mock.calls) {
+      expect(path).toContain("request_id=");
+      expect(path).toContain("expected_revision=0");
+      expect(path).toContain("expected_generation=0");
+    }
   });
 });
 
