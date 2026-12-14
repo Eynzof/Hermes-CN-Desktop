@@ -24,6 +24,57 @@ def write_results(run, results: list, extra: dict) -> Path:
     return p
 
 
+def merge(runs: list, name: str | None = None) -> dict | None:
+    """One result set from several runs of the same package (e.g. one run per machine). A later run's result for
+    the same case on the same executor replaces the earlier one, unless it is only a SKIP/NOTRUN; `sources` says
+    where each came from."""
+    runs = [r for r in runs if r]
+    if not runs:
+        return None
+    if len(runs) == 1 and not name:
+        return runs[0]
+    pkgs_ = {r["package"] for r in runs}
+    if len(pkgs_) > 1:
+        raise SystemExit(f"runs are of different packages: {sorted(pkgs_)}")
+    out = dict(runs[0])
+    out["run_id"] = name or "+".join(r["run_id"] for r in runs)
+    out["executors"], out["hygiene"], res = {}, {}, {}
+    for r in runs:
+        out["executors"].update(r["executors"])
+        for n, h in (r.get("hygiene") or {}).items():
+            out["hygiene"][n] = f"{h}（{r['run_id']}）"
+        for x in r["results"]:
+            k = (x["id"], x["executor"])
+            prev = res.get(k)
+            # a targeted re-run that skipped a case (its prerequisite was not in that run) keeps the earlier result
+            if prev and x["status"] in ("SKIP", "NOTRUN") and prev["status"] not in ("SKIP", "NOTRUN"):
+                continue
+            res[k] = dict(x, run_id=r["run_id"])
+    out["results"] = list(res.values())
+    out["started"] = min(r["started"] for r in runs)
+    out["ended"] = max(r["ended"] for r in runs)
+    out["sources"] = [{"run_id": r["run_id"], "executors": list(r["executors"]), "tier": r["tier"]} for r in runs]
+    out["tier"] = max((r["tier"] for r in runs), key=lambda t: core.TIERS.get(t, 0))
+    return out
+
+
+def relabel_known(res: dict, known) -> list:
+    """FAIL -> KNOWN where the current known-issues list (for this package version) covers it. Returns the relabelled."""
+    plat = {n: e.get("platform") for n, e in res["executors"].items()}
+    out = []
+    for r in res["results"]:
+        if r["status"] != "FAIL":
+            continue
+        k = known.match(r["id"], plat.get(r["executor"], ""), res["package"])
+        if k:
+            r["status"] = "KNOWN"
+            r.setdefault("details", {})["known"] = dict(k, relabelled=True)
+            out.append(f"{r['id']}（{r['executor']}）")
+    if out:
+        res["relabelled_known"] = out
+    return out
+
+
 def _cell(r) -> str:
     if r is None:
         return "—"
@@ -52,6 +103,8 @@ def render(res: dict, baseline: dict | None = None) -> str:
         f"- 安装包：{res['package']}（desktopSha {res['desktop_sha'][:8]}，内核 {res['runtime']}）；包 sha256 见各平台 PKG-01/env.json",
         f"- 对比基线：{baseline['run_id'] + '（' + baseline['package'] + '）' if baseline else '无（第一轮）'}",
         f"- 级别：{res['tier']}；平台：" + "、".join(f"{v['label']}" for v in execs.values()),
+        *([f"- 合并自：" + "；".join(f"{x['run_id']}（{'、'.join(x['executors'])}）" for x in res["sources"])] if res.get("sources") else []),
+        *([f"- 出报告时按当前 known-issues.json 改记为 KNOWN：{'、'.join(res['relabelled_known'])}"] if res.get("relabelled_known") else []),
         f"- 模型：Strata（经宿主机网关，别名 rdqa-strata）；本轮请求 {gate_req} 次，失败 {gate_err} 次",
         f"- 界面：注入驱动，界面由同一 desktopSha 构建（dist sha256 {res.get('ui_dist_sha256', '')[:12]}）",
         f"- 开始/结束：{time.strftime('%m-%d %H:%M', time.localtime(res['started']))} ～ {time.strftime('%H:%M', time.localtime(res['ended']))}，用时 {mins} 分钟",
@@ -64,13 +117,23 @@ def render(res: dict, baseline: dict | None = None) -> str:
         lines.append(f"| {e['label']} | {c['PASS']} | {c['FAIL']} | {c['KNOWN']} | {c['FLAKE-M']} | {c['SKIP']} | {c['NOTRUN']} |")
     lines += ["", "## 和上一轮比", ""]
     if baseline:
-        old = {(r["id"], PLAT_LABEL.get(r["executor"], r["executor"])): r for r in baseline["results"]}
-        new = {(r["id"], PLAT_LABEL.get(r["executor"], r["executor"])): r for r in rs}
+        # same executor if the baseline ran on it; otherwise the baseline's run on the same platform
+        base_ex = {r["executor"] for r in baseline["results"]}
+        def key(r, exs):
+            return (r["id"], r["executor"] if r["executor"] in exs else PLAT_LABEL.get(r["executor"], r["executor"]))
+        old = {}
+        for r in baseline["results"]:
+            old[(r["id"], r["executor"])] = r
+            old.setdefault((r["id"], PLAT_LABEL.get(r["executor"], r["executor"])), r)
+        new = {key(r, base_ex): r for r in rs}
         ok = ("PASS", "FLAKE-M", "KNOWN")
         newly = [f"{i}（{p}）" for (i, p), r in new.items() if r["status"] == "FAIL" and old.get((i, p), {}).get("status") in ("PASS", "FLAKE-M")]
         fixed = [f"{i}（{p}）" for (i, p), r in new.items() if r["status"] in ("PASS", "FLAKE-M") and old.get((i, p), {}).get("status") in ("FAIL", "KNOWN")]
         still = [f"{i}（{p}）" for (i, p), r in new.items() if r["status"] == "FAIL" and old.get((i, p), {}).get("status") == "FAIL"]
-        gone = [f"{i}（{p}）" for (i, p) in old if (i, p) not in new]
+        new_ex = {r["executor"] for r in rs}
+        have = {(r["id"], r["executor"]) for r in rs} | {(r["id"], PLAT_LABEL.get(r["executor"], r["executor"])) for r in rs}
+        gone = [f"{r['id']}（{r['executor']}）" for r in baseline["results"]
+                if (r["id"], r["executor"] if r["executor"] in new_ex else PLAT_LABEL.get(r["executor"], r["executor"])) not in have]
         slow = [f"{i}（{p}）{old[(i, p)]['secs']}→{r['secs']}s" for (i, p), r in new.items()
                 if (i, p) in old and old[(i, p)]["status"] in ok and r["status"] in ok and old[(i, p)]["secs"] > 5 and r["secs"] > old[(i, p)]["secs"] * 1.5]
         lines += ["| 变化 | 用例 |", "|---|---|", f"| 新失败 | {'、'.join(newly) or '无'} |", f"| 已修好 | {'、'.join(fixed) or '无'} |",
@@ -92,12 +155,46 @@ def render(res: dict, baseline: dict | None = None) -> str:
         cells = [_cell(by[i].get(n)) for n in execs]
         notes = "；".join(f"{execs[n]['label'].split(' ')[0]}: {r['summary']}" for n, r in by[i].items() if r.get("summary"))[:300]
         lines.append(f"| {i} | {c.tier if c else '?'} | {c.title if c else ''} | " + " | ".join(cells) + f" | {notes.replace('|', '/')} |")
+    pr = perf_rows(res, baseline)
+    lines += ["", "## 性能（PERF-01）", ""]
+    if pr:
+        lines += ["| 指标 | 平台 | 本轮 | 上一轮 | |", "|---|---|---|---|---|"]
+        for x in pr:
+            lines.append(f"| {x['label']}（{x['case']}） | {execs.get(x['executor'], {}).get('label', x['executor'])} | {x['now']}s | "
+                         f"{str(x['old']) + 's' if x['old'] is not None else '—'} | {'🟡 慢 50% 以上' if x['slow'] else ''} |")
+    else:
+        lines.append("本轮没有可汇总的耗时。")
     hyg = res.get("hygiene", {})
     lines += ["", "## 环境卫生", ""]
     for n, h in hyg.items():
         lines.append(f"- {execs.get(n, {}).get('label', n)}：{h}")
     lines += ["", "## 人工清单", "", "M-01～M-08：待人工执行", ""]
     return "\n".join(lines)
+
+
+# PERF-01: timings other cases already record (case id, detail key, label). Slower than the baseline by more
+# than 50% is marked yellow and listed.
+PERF = [("INS-01", "input_s", "首启到能输入"), ("INS-04", "input_s", "热启到能输入"), ("INS-03", "first_s", "平台列表首次加载"),
+        ("CHAT-01", "reply_s", "首条回复（整条）"), ("GW-01", "since_launch_s", "启动后网关自动 running"),
+        ("GW-03", "secs", "强杀网关后看门狗拉起"), ("GW-06", "api_back_s", "强杀内核后接口恢复")]
+
+
+def perf_rows(res: dict, baseline: dict | None) -> list:
+    def val(rs, cid, key, ex):
+        r = next((x for x in rs if x["id"] == cid and x["executor"] == ex), None)
+        v = ((r or {}).get("details") or {}).get(key)
+        return v if isinstance(v, (int, float)) else None
+    out = []
+    exs = sorted({r["executor"] for r in res["results"]})
+    for cid, key, label in PERF:
+        for ex in exs:
+            now = val(res["results"], cid, key, ex)
+            if now is None:
+                continue
+            old = val(baseline["results"], cid, key, ex) if baseline else None
+            slow = old is not None and old > 0 and now > old * 1.5 and now - old > 1
+            out.append({"label": label, "case": cid, "executor": ex, "now": now, "old": old, "slow": slow})
+    return out
 
 
 def _ev(r) -> str:

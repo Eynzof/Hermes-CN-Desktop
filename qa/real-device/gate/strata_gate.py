@@ -33,7 +33,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ALIASES = {"rdqa-strata": None, "rdqa-strata-2": None}  # None -> real model
-BROKEN = "rdqa-broken"
+BROKEN = "rdqa-broken"     # 503: the provider is down for now (the kernel retries it as transient)
+MISSING = "rdqa-missing"   # listed, but chat answers 404 model_not_found (pickable in the UI; not retried by the kernel)
 
 
 class Gate:
@@ -48,6 +49,7 @@ class Gate:
         self.active = 0
         self.faults: list[dict] = []
         self.mark: dict = {}
+        self.watch: dict = {}   # executor -> needles whose presence (not text) is logged
         self.stats: dict = {}
         self.ring: list = []
         os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
@@ -105,15 +107,30 @@ CONTENT_RX = re.compile(rb'"content":\s*"(?!")')
 TOOLNAME_RX = re.compile(rb'"function":\s*\{\s*"name":\s*"([^"]+)"')
 
 
-def summarize_request(body: dict) -> dict:
+def _tool_names(body: dict) -> list:
+    out = []
+    for t in body.get("tools") or []:
+        if isinstance(t, dict):
+            f = t.get("function") if isinstance(t.get("function"), dict) else t
+            if f.get("name"):
+                out.append(str(f["name"])[:80])
+    return sorted(out)
+
+
+def summarize_request(body: dict, needles: list | None = None) -> dict:
+    """What the log keeps of a request: sizes, parameters, offered tool names, and for each watched needle
+    (a test marker or a skill/tool name set by a case) only whether it occurs. Never message text."""
     msgs = body.get("messages") or []
     chars = 0
+    texts = []
     for m in msgs:
         c = m.get("content")
         if isinstance(c, str):
             chars += len(c)
+            texts.append(c)
         elif isinstance(c, list):
             chars += sum(len(p.get("text", "")) for p in c if isinstance(p, dict))
+            texts.extend(str(p.get("text", "")) for p in c if isinstance(p, dict))
     out = {
         "model": body.get("model"),
         "stream": bool(body.get("stream")),
@@ -130,6 +147,10 @@ def summarize_request(body: dict) -> dict:
     eb = body.get("extra_body")
     if isinstance(eb, dict):
         out["extra_body_keys"] = sorted(eb.keys())
+    out["offered"] = _tool_names(body)
+    if needles:
+        hay = "\n".join(texts) + "\n" + json.dumps(body.get("tools") or [], ensure_ascii=False)
+        out["watch"] = {n: n in hay for n in needles}
     return out
 
 
@@ -155,7 +176,7 @@ def make_handler(gate: Gate, executor: str):
         def do_GET(self):
             if self.path.rstrip("/").endswith("/models"):
                 data = [{"id": a, "object": "model", "owned_by": "rdqa", "context_length": 262144}
-                        for a in (*ALIASES, BROKEN)]
+                        for a in (*ALIASES, BROKEN, MISSING)]
                 return self._json(200, {"object": "list", "data": data})
             return self._json(404, {"error": "not found"})
 
@@ -170,8 +191,15 @@ def make_handler(gate: Gate, executor: str):
                 rec.update(status=400, error="bad json")
                 gate.log(rec)
                 return self._json(400, {"error": {"message": "bad json"}})
-            rec.update(summarize_request(body))
+            with gate.lock:
+                needles = list(gate.watch.get(executor) or [])
+            rec.update(summarize_request(body, needles))
             alias = body.get("model") or ""
+            if alias == MISSING:
+                rec.update(status=404, error="missing alias")
+                gate.log(rec)
+                return self._json(404, {"error": {"message": f"The model `{MISSING}` does not exist", "type": "invalid_request_error",
+                                                  "code": "model_not_found"}})
             if alias == BROKEN:
                 rec.update(status=503, error="broken alias")
                 gate.log(rec)
@@ -341,6 +369,9 @@ def make_admin(gate: Gate):
                     gate.faults.append({k: d[k] for k in ("mode", "count", "executor", "delay") if k in d})
                 elif self.path == "/__concurrency":
                     gate.limit = max(1, min(2, int(d.get("value", 1))))
+                elif self.path == "/__watch":
+                    ex = str(d.get("executor") or "")
+                    gate.watch[ex] = [str(n)[:120] for n in (d.get("needles") or [])[:10] if str(n).strip()]
                 elif self.path == "/__mark":
                     gate.mark = {k: str(v) for k, v in d.items() if k in ("run", "case")}
                 else:

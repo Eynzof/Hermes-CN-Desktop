@@ -8,7 +8,29 @@
   "mac_base": ".cache/hermes-qa/real-device",
   "win_base": "C:/HermesAcceptance/rdqa",
   "notes_dir": "",
-  "a7": {"label": "mac arm64 (VM)"},
-  "mb": {"ssh": "macbook", "ssh_opts": [], "label": "mac arm64 (MacBook)"},
-  "win": {"ssh": "user@windows-host", "ssh_opts": ["-o", "HostKeyAlias=windows-host"], "label": "Windows x64"}
+  "a7": {
+    "label": "mac arm64 (VM)",
+    "guard_focus": false,
+    "iso_exclude": [
+      "~/other-session-work-dir"
+    ],
+    "screenshots": true
+  },
+  "mb": {
+    "ssh": "macbook",
+    "ssh_opts": [],
+    "label": "mac arm64 (MacBook)",
+    "guard_focus": true,
+    "min_idle_s": 1800,
+    "screenshots": false
+  },
+  "win": {
+    "ssh": "user@windows-host",
+    "ssh_opts": [
+      "-o",
+      "HostKeyAlias=windows-host"
+    ],
+    "label": "Windows x64",
+    "min_idle_s": 1800
+  }
 }

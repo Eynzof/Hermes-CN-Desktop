@@ -94,6 +94,7 @@ class T:
         self.ev_dir = ev_dir
         self.details: dict = {}
         self.t0 = time.time()
+        self.watching = False
         self.plat = ex.platform
         self.expect = run.expect
         self.state = run.state[ex.name]
@@ -114,8 +115,8 @@ class T:
         code = (lib + "\nreturn await window.__rdqaUI[" + json.dumps(fn) + "](..." + json.dumps(list(args), ensure_ascii=False) + ");")
         return self.js(code, timeout)
 
-    def api(self, path, method=None, body=None, timeout=20, auth=True):
-        return self.ex.call("api", timeout=timeout + 10, path=path, method=method, body=body, t=timeout, auth=auth)
+    def api(self, path, method=None, body=None, timeout=20, auth=True, token=None):
+        return self.ex.call("api", timeout=timeout + 10, path=path, method=method, body=body, t=timeout, auth=auth, token=token)
 
     # ---- result helpers
     def note(self, **kw):
@@ -140,6 +141,25 @@ class T:
         p.write_text(redact.text(data, self.run.secrets()), encoding="utf-8")
         return p
 
+    def shot(self, name: str = "screen") -> str | None:
+        """Save a PNG of the App window to the evidence dir, where the site config enables screenshots
+        (`screenshots: true`, a7 only; never on someone's daily machine). Best effort: returns the file name or None."""
+        from lib.site import SITE
+        if not SITE.get(self.ex.name, {}).get("screenshots") or self.plat != "mac":
+            return None
+        try:
+            r = self.ex.call("screenshot", timeout=40)
+        except Exception:  # noqa: BLE001
+            return None
+        if not r.get("ok"):
+            self.details.setdefault("screenshot_err", r.get("err"))
+            return None
+        import base64
+        self.ev_dir.mkdir(parents=True, exist_ok=True)
+        fn = f"{name}.png"
+        (self.ev_dir / fn).write_bytes(base64.b64decode(r["png"]))
+        return fn
+
     def marker(self, prefix="RDQA") -> str:
         import secrets
         return f"{prefix}-{secrets.token_hex(3).upper()}"
@@ -147,11 +167,26 @@ class T:
     def gate(self, since: float | None = None) -> list:
         return self.run.gate_log(self.ex.name, since if since is not None else self.t0)
 
+    def watch(self, needles: list) -> None:
+        """Have the gate log, for each later request of this executor, whether each needle occurs in it
+        (messages and offered tools; never the text itself). Cleared when the case ends."""
+        self.watching = True
+        self.run.gate_watch(self.ex.name, list(needles))
+
 
 def run_case(run, ex, c: Case) -> Result:
     res = Result(c.id, ex.name)
     ev = run.evidence / ex.name / c.id
     t0 = time.time()
+    auto0 = _autostart(ex)
+    if auto0 is not None and c.phase == "upgrade" and any(not v["ours"] for v in auto0["tasks"].values()):
+        others = [n for n, v in auto0["tasks"].items() if not v["ours"]]
+        res.status, res.summary = "SKIP", (f"机器上已有不属于本测试的 {others}：上一版内核没有控制台时会默认装同名登录自启任务，"
+                                           "可能改动它，这条不跑")
+        res.secs, res.evidence = 0.0, str(ev)
+        ev.mkdir(parents=True, exist_ok=True)
+        (ev / "result.json").write_text(json.dumps(res.__dict__, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+        return res
     for attempt in (1, 2):
         res.attempts = attempt
         t = T(run, ex, c, ev)
@@ -171,16 +206,42 @@ def run_case(run, ex, c: Case) -> Result:
             break
         except Fail as e:
             res.status, res.summary = "FAIL", str(e)
+            shot = t.shot("fail")
+            if shot:
+                t.details["screenshot"] = shot
             break
         except Exception as e:  # noqa: BLE001 - harness or product exception
             if "agent gone" in str(e) or "agent exited" in str(e):
                 raise  # the executor is lost: the runner marks this and the rest NOTRUN
             res.status, res.summary = "FAIL", f"{type(e).__name__}: {e}"
             res.details["traceback"] = traceback.format_exc()[-2000:]
+            shot = t.shot("fail")
+            if shot:
+                t.details["screenshot"] = shot
             break
         finally:
             res.details.update(t.details)
+            if t.watching:
+                run.gate_watch(ex.name, [])
     res.secs = round(time.time() - t0, 1)
+    auto1 = _autostart(ex) if auto0 is not None else None
+    if auto1 is not None:
+        new_tasks = sorted(set(auto1["tasks"]) - set(auto0["tasks"]))
+        new_startup = sorted(set(auto1["startup"]) - set(auto0["startup"]))
+        if new_tasks or new_startup:
+            rm = {}
+            try:
+                rm = ex.call("autostart_remove", timeout=120, names=new_tasks) if new_tasks else {}
+            except Exception as e:  # noqa: BLE001
+                rm = {"error": str(e)}
+            res.details["autostart_created"] = {"tasks": {n: auto1["tasks"][n] for n in new_tasks}, "startup": new_startup,
+                                                "removed_by_test": rm}
+            what = "、".join(new_tasks + [Path(x).name for x in new_startup])
+            if c.phase == "upgrade":
+                # the previous release's kernel did it: an observation about it, not a verdict on this package
+                res.details["observation"] = f"上一版运行期间新建了登录自启项 {what}（已由测试删除）"
+            elif res.status in ("PASS", "FLAKE-M"):
+                res.status, res.summary = "FAIL", f"本用例期间新建了登录自启项 {what}（已由测试删除）；{res.summary}"
     try:
         res.details["gate"] = summarize_gate(run.gate_log(ex.name, t0))
         if res.details["gate"]["requests"]:
@@ -197,6 +258,16 @@ def run_case(run, ex, c: Case) -> Result:
     (ev / "result.json").write_text(redact.text(json.dumps(res.__dict__, ensure_ascii=False, indent=1, default=str),
                                                 run.secrets()), encoding="utf-8")
     return res
+
+
+def _autostart(ex):
+    """Windows only: logon-persistence snapshot around each case (None elsewhere or if the agent can't tell)."""
+    if getattr(ex, "platform", "") != "win":
+        return None
+    try:
+        return ex.call("autostart", timeout=120)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def summarize_gate(lines: list) -> dict:
@@ -217,8 +288,11 @@ class Known:
 
     @staticmethod
     def _ver(v: str):
-        nums = re.findall(r"\d+", v.split("-")[0])
-        return tuple(int(x) for x in nums[:3])
+        """1.0.0-qa.3 < 1.0.0-qa.4 < 1.0.0: prereleases order by their number and come before the release."""
+        core_, _, pre = v.partition("-")
+        nums = tuple(int(x) for x in re.findall(r"\d+", core_)[:3])
+        pn = re.findall(r"\d+", pre)
+        return nums + ((0, int(pn[-1]) if pn else 0) if pre else (1, 0))
 
     def match(self, cid: str, plat: str, version: str):
         for k in self.items:

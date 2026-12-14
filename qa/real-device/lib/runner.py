@@ -21,6 +21,10 @@ def run_executor(run, ex, cases, logfile, out: list):
             r = core.Result(c.id, ex.name, "NOTRUN", summary=run.abort[ex.name])
             out.append(r)
             continue
+        if getattr(ex, "locked", False) and c.phase != "pkg":
+            out.append(core.Result(c.id, ex.name, "NOTRUN", summary="屏幕锁定：这台机器本轮只跑不打开 App 的检查（pkg 阶段）"))
+            log(f"[{ex.name}] {c.id} -> NOTRUN (screen locked)", logfile)
+            continue
         log(f"[{ex.name}] {c.id} {c.title}", logfile)
         try:
             r = core.run_case(run, ex, c)

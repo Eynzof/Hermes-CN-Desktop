@@ -120,6 +120,19 @@ def procs_at(t, marks=(3, 60)) -> dict:
     return out
 
 
+def gw_stop(t) -> dict:
+    """Planned stop through the kernel API (what `hermes gateway stop` does; the page has no stop button).
+    The kernel refuses (409) while a session is live unless asked to interrupt it: retry that way and say so."""
+    r = t.api("/api/gateway/stop", "POST", {}, timeout=60)
+    out = {"status": r.get("status")}
+    if r.get("status") == 409:
+        out["refused"] = str((r.get("json") or {}).get("detail") or r.get("text") or "")[:160]
+        r = t.api("/api/gateway/stop?interrupt=true", "POST", {}, timeout=60)
+        out["status_interrupt"] = r.get("status")
+    out["ok"] = r.get("status") == 200
+    return out
+
+
 def ports_free(t, ports) -> dict:
     return t.call("ports", ports=list(ports))
 
@@ -134,3 +147,88 @@ def last_request(lines: list) -> dict:
 
 def j(o) -> str:
     return json.dumps(o, ensure_ascii=False, indent=1, default=str)
+
+
+def abs_path(t, rel: str) -> str:
+    """Absolute path (as the app sees it) of a path relative to the run root."""
+    base = t.call("hello")["run"].rstrip("/\\")
+    p = base + "/" + rel
+    return p.replace("/", "\\") if t.plat == "win" else p
+
+
+def rel_path(t, absp: str) -> str:
+    """Run-root-relative path of an absolute path the app reported; ValueError if it is outside the run root."""
+    base = t.call("hello")["run"].rstrip("/\\").replace("\\", "/")
+    p = str(absp).replace("\\", "/")
+    if t.plat == "win":
+        base, cmp = base.lower(), p.lower()
+    else:
+        cmp = p
+    if not cmp.startswith(base + "/"):
+        raise ValueError(f"outside run root: {absp}")
+    return p[len(base) + 1:]
+
+
+def drive(t, marker: str, timeout: float = 240, approve: bool = True) -> dict:
+    """Wait for an assistant reply containing marker; approve approval cards and answer clarify cards
+    (first choice) on the way. Returns waitReply's result plus what was clicked."""
+    acted, idle_n = [], 0
+    end = time.time() + timeout
+    r: dict = {}
+    while time.time() < end:
+        r = t.ui("waitReply", marker, 4000, timeout=15) or {}
+        if r.get("ok"):
+            break
+        if approve and t.ui("approval", timeout=10):
+            t.ui("approve", timeout=10)
+            acted.append("approve")
+            idle_n = 0
+            continue
+        if t.ui("clarify", timeout=10):
+            t.ui("clarifyAnswer", 0, timeout=20)
+            acted.append("clarify")
+            idle_n = 0
+            continue
+        idle_n = idle_n + 1 if not r.get("busy") else 0
+        if idle_n >= 4:
+            break
+    r["acted"] = acted
+    return r
+
+
+def tool_calls(lines: list) -> list:
+    """Tool names the model called, in order, from gate log lines."""
+    return [n for x in lines for n in (x.get("tool_names") or [])]
+
+
+def ui_kv(t, timeout: float = 45) -> dict:
+    """The UI store's key/value map. Right after an App (re)start the native store bridge is not ready for a few
+    seconds and the call throws, so retry until it answers."""
+    end = time.time() + timeout
+    while True:
+        try:
+            s = t.js("return await window.hermesDesktop.uiStoreSnapshot()", 15) or {}
+            return dict(s.get("kv") or {})
+        except Fail:
+            if time.time() > end:
+                raise
+            time.sleep(1.5)
+
+
+def ui_kv_save(t, prefix: str) -> dict:
+    """UI-store entries whose key starts with prefix (e.g. the remembered model selection)."""
+    return {k: v for k, v in ui_kv(t).items() if k.startswith(prefix)}
+
+
+def ui_kv_restore(t, prefix: str, saved: dict) -> bool:
+    """Put the prefix's UI-store entries back as saved (drop added ones), then reload the page so it reads them."""
+    now = ui_kv_save(t, prefix)
+    for k in now:
+        if k not in saved:
+            t.js("await window.hermesDesktop.uiStoreRemoveKv({key: %s}); return true" % json.dumps(k), 15)
+    for k, v in saved.items():
+        if now.get(k) != v:
+            t.js("await window.hermesDesktop.uiStoreSetKv({key: %s, value: %s}); return true" % (json.dumps(k), json.dumps(v)), 15)
+    t.js("setTimeout(() => location.reload(), 50); return true", 10)
+    time.sleep(6)
+    return ui_kv_save(t, prefix) == saved

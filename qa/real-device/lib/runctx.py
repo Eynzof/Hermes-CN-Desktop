@@ -107,6 +107,12 @@ class Run:
         except OSError:
             pass
 
+    def gate_watch(self, executor, needles):
+        try:
+            core.gate_admin("/__watch", {"executor": executor, "needles": needles})
+        except OSError:
+            pass
+
     def gate_log(self, executor, since):
         try:
             return core.gate_admin(f"/__log?executor={executor}&since={since}", timeout=10).get("lines", [])

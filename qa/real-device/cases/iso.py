@@ -1,9 +1,11 @@
 """ISO / WIN-01: isolation from real user data, and no console windows on Windows."""
 from __future__ import annotations
 
+import re
 import time
 
 from cases import _h
+from lib.site import SITE
 from lib.core import case
 
 
@@ -54,3 +56,64 @@ def win01(t):
     t.check(r.get("selftest"), "窗口监视器自检没通过（没看到自检控制台），结果不可信")
     t.check(not r.get("consoles"), f"出现控制台窗口：{r.get('consoles')[:5]}")
     t.note(summary=f"监视器自检通过；整轮 {len(r.get('events') or [])} 个窗口事件，没有控制台窗口")
+
+
+@case("MAC-01", "P1", "整轮前后：~/Library/LaunchAgents 没有新增 hermes 的 plist；退出后 launchctl 没有 hermes 标签",
+      plat="mac", phase="final", order=93, timeout=120)
+def mac01(t):
+    if t.app.running:
+        t.app.stop()
+        time.sleep(3)
+    d = t.call("launchd_diff")
+    # labels the App left behind that earlier cases' cleanups already removed would otherwise be invisible here
+    removed = {k[len("residue_cleanup_"):]: v.get("launchd_removed")
+               for k, v in t.state.items() if k.startswith("residue_cleanup_") and isinstance(v, dict) and v.get("launchd_removed")}
+    d["removed_by_cleanup"] = removed
+    t.save("launchd.json", d)
+    t.note(new_plists=d.get("new_plists"), new_labels=d.get("new_labels"), labels_before=d["base"]["labels"],
+           removed_by_cleanup=removed)
+    t.check(not d.get("new_plists"), f"新增了 hermes 的 LaunchAgents plist：{d.get('new_plists')}")
+    t.check(not d.get("new_labels"), f"退出后 launchctl 里多了 hermes 标签：{d.get('new_labels')}")
+    oneshot = all(lb.startswith("com.nousresearch.hermes.runtime.") for v in removed.values() for lb in v)
+    t.check(not removed, f"本轮中途有 hermes 的 launchd 标签留在 launchctl 里，被测试的清理删掉了：{removed}"
+                         + ("（都是内核一次性拉起网关用的 runtime 标签，网关退出后标签没摘；没有 plist 文件，用户看不到）" if oneshot else ""))
+    t.note(summary="整轮前后 LaunchAgents 没有新增 hermes plist，launchctl 没有新增 hermes 标签（只比名字）")
+
+
+OURS = re.compile(r"hermes|nous|tauri|cn\.org|mem0|openviking|honcho|agent-cn", re.I)
+CONTROLLER = ["~/.cache/hermes-qa", "~/.config/hermes-qa", "~/rdqa-src", "~/rdqa-night"]
+
+
+@case("ISO-02", "P1", "整轮前后：用户目录顶层、Library 顶层、LaunchAgents 没有新增和这个 App 有关的条目（只比名字）",
+      plat="mac", phase="final", order=94, timeout=120)
+def iso02(t):
+    d = t.call("top_diff")
+    t.save("top.json", d)
+    added = {k: v["added"] for k, v in d.items() if v["added"]}
+    ours = {k: [n for n in v if OURS.search(n) and not n.startswith("rdqa")] for k, v in added.items()}
+    ours = {k: v for k, v in ours.items() if v}
+    t.note(added=added, ours=ours)
+    t.check(not ours, f"用户目录新增了和这个 App 有关的条目：{ours}")
+    t.note(summary="用户目录、Library、LaunchAgents 顶层没有新增和这个 App 有关的条目"
+                   + (f"（其他新增 {sum(len(v) for v in added.values())} 项与 App 无关，见 top.json）" if added else ""))
+
+
+@case("ISO-03", "P1", "便携版写到自己目录以外的文件：只允许网关锁目录（本方案已重定向进便携目录）",
+      plat="mac", phase="final", order=95, timeout=180, regress="0.9.8 自检写出便携目录")
+def iso03(t):
+    # site config may list other people's / sessions' work dirs on a shared machine (never the App's own paths)
+    site_ex = list(SITE.get(t.ex.name, {}).get("iso_exclude") or [])
+    d = t.call("outside_writes", exclude=CONTROLLER + site_ex)
+    if site_ex:
+        t.note(site_excluded=site_ex)
+    ents = d.get("entries") or []
+    ours = [e for e in ents if OURS.search(e["path"].rsplit("/", 1)[-1])]
+    mem0 = [e for e in ours if e["path"].endswith("/.mem0")]
+    bad = [e for e in ours if e not in mem0]
+    t.save("outside.json", d)
+    t.note(changed_outside=len(ents), ours=[e["path"] for e in ours])
+    if mem0:
+        t.note(known_mem0=[e["path"] for e in mem0])
+    t.check(not bad, f"写到便携目录以外：{[e['path'] for e in bad][:8]}")
+    t.note(summary="便携目录以外没有这个 App 写的文件" + ("（~/.mem0 为已知）" if mem0 else "")
+                   + f"；同期目录外有 {len(ents)} 处变动与 App 无关（本机其他程序），见 outside.json")

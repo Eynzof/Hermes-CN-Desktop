@@ -1,4 +1,59 @@
 {
   "note": "A FAIL listed here reports as KNOWN until `until` (a Desktop version). Needs an issue link and who approved it. Remove the entry once fixed.",
-  "items": []
+  "items": [
+    {
+      "case": "CRON-02",
+      "platform": "both",
+      "until": "1.0.0-qa.4",
+      "issue": "D1 PR（正在开；退出后零网关进程、零本 App 的 hermes launchd 条目）",
+      "note": "没配 IM 时定时任务拉起的按需网关和 launchd 标签在 App 退出后还在。定性：退出后定时任务不在后台继续跑，和 0.9.7 一样",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    },
+    {
+      "case": "GW-08",
+      "platform": "both",
+      "until": "1.0.0-qa.4",
+      "issue": "D1 PR（正在开；退出后零网关进程、零本 App 的 hermes launchd 条目）",
+      "note": "前面用例留下的网关被沿用（残留网关）",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    },
+    {
+      "case": "LIFE-02",
+      "platform": "both",
+      "until": "1.0.0-qa.4",
+      "issue": "D1 PR（正在开；退出后零网关进程、零本 App 的 hermes launchd 条目）",
+      "note": "反复打开退出后有残留网关",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    },
+    {
+      "case": "GW-05",
+      "platform": "both",
+      "until": "1.0.0-qa.4",
+      "issue": "D1 PR（正在开；退出后零网关进程、零本 App 的 hermes launchd 条目）",
+      "note": "停止网关后残留网关 / launchd 条目",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    },
+    {
+      "case": "ENV-01",
+      "platform": "both",
+      "until": "1.0.0-qa.4",
+      "issue": "ffaca22a（删掉环境检查的两项浏览器能力），随 D1 同一个 PR",
+      "note": "qa.3 仍有 agent-browser、浏览器执行文件两项",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    },
+    {
+      "case": "CHAT-10",
+      "platform": "both",
+      "until": "1.0.0-qa.4",
+      "issue": "F-01：desktop-10-fixes 单独开的 PR（删除对话补上 mutation-snapshot 字段）",
+      "note": "删除对话不带 mutation-snapshot 字段，内核返回 409，页面不报错",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    }
+  ]
 }

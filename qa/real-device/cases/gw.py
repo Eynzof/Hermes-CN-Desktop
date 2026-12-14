@@ -111,7 +111,7 @@ def cron02(t):
         raise Fail(f"App 没起来：{ready}")
     g = _gw(t)
     if g["running"]:
-        t.api("/api/gateway/stop", "POST", {}, timeout=60)
+        _h.gw_stop(t)
         time.sleep(3)
     mk = t.marker("RDQA-CR2")
     job = t.api("/api/cron/jobs", "POST", {"name": "rdqa-cron02", "schedule": "every 1h", "deliver": "local",
