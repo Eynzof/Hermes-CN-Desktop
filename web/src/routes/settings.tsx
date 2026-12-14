@@ -30,7 +30,7 @@ import {
   X,
 } from "lucide-react";
 import { Alert, Button, Dialog, Field, Input, LoadingState, Select, StatusDot, useTheme, type ThemeConfig } from "@hermes/shared-ui";
-import { useConfig, useConfigSchema, useSaveConfig } from "@/hooks/use-config";
+import { useConfig, useConfigDefaults, useConfigSchema, useSaveConfig } from "@/hooks/use-config";
 import { useSkills, useToggleSkill } from "@/hooks/use-skills";
 import { cronJobProfile, useCronJobs, useCreateCronJob, useDeleteCronJob, useCronAction } from "@/hooks/use-cron";
 import { useLogs } from "@/hooks/use-logs";
@@ -67,8 +67,9 @@ import { DESKTOP_VERSION, versionLabel } from "@/lib/build-info";
 import {
   approvalModeConfigValue,
   approvalModeLabel,
+  effectiveApprovalMode,
   isApprovalModeAvailable,
-  normalizeApprovalMode,
+  kernelDefaultApprovalMode,
   type ApprovalMode,
 } from "@/lib/approval-mode";
 import { buildNestedConfigUpdate, mergeConfigUpdate } from "@/lib/config-update";
@@ -509,7 +510,7 @@ function ThemeSkinPicker({
 /* ── Approval mode ───────────────────────────────────────────────────── */
 
 const APPROVAL_MODE_DESC: Record<ApprovalMode, string> = {
-  default: "遇到有风险的命令时请你确认。适合大多数情况，也是默认选项。",
+  default: "每条有风险的命令都先请你确认再执行。最稳妥，但需要你在场。",
   smart: "先让辅助模型判断风险：低风险的直接执行，高风险的直接拒绝，拿不准时再问你。",
   yolo: "所有有风险的命令都自动批准。请只在可信或隔离的环境中使用。",
 };
@@ -519,6 +520,7 @@ function ApprovalModeSection() {
   const navigate = useNavigate();
   const { data: config } = useConfig();
   const { data: schema } = useConfigSchema();
+  const { data: configDefaults } = useConfigDefaults();
   const saveConfig = useSaveConfig();
   const { data: yolo } = useYoloMode();
   const setYolo = useSetYoloMode();
@@ -533,7 +535,10 @@ function ApprovalModeSection() {
   const rawConfigMode = getNestedValue(config, "approvals.mode");
   const yoloEnabled = !!yolo?.enabled;
   const yoloEffective = !!yolo?.effective;
-  const currentMode: ApprovalMode = yoloEnabled || yoloEffective ? "yolo" : normalizeApprovalMode(rawConfigMode);
+  // “默认”标在内核没设置时实际生效的模式上（v1.0 与 0.9.x 内核都是 smart）。
+  const defaultMode = kernelDefaultApprovalMode(configDefaults);
+  const currentMode: ApprovalMode =
+    yoloEnabled || yoloEffective ? "yolo" : effectiveApprovalMode(rawConfigMode, defaultMode);
   const yoloPending = yolo != null && yolo.enabled !== yolo.effective;
   const busy = saveConfig.isPending || setYolo.isPending || restartInFlight || pendingMode !== null;
   const smartAvailable = isApprovalModeAvailable("smart", approvalOptions, schema?.fields);
@@ -649,6 +654,7 @@ function ApprovalModeSection() {
             >
               <span className={s.approvalModeOptionTitle}>
                 {approvalModeLabel(mode)}
+                {mode === defaultMode && <span className={s.approvalModeBadge}>默认</span>}
                 {isCurrent && <span className={s.approvalModeBadge}>当前</span>}
                 {isSaving && <span className={s.approvalModeBadge}>保存中…</span>}
               </span>
