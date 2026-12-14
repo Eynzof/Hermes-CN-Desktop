@@ -132,6 +132,11 @@ pub enum Observation {
         pid: u32,
     },
     Running,
+    /// A gateway started for this app by a kernel other than the bundled
+    /// one (left over from the previous version) holds the slot.
+    Outdated {
+        pid: u32,
+    },
     /// Starting, draining, or a restart action still in flight: hands off.
     Busy,
     Down {
@@ -162,6 +167,11 @@ pub enum Decision {
     Paused,
     /// The gateway was stopped on request; first report only.
     PlannedStop,
+    /// Stop an outdated gateway; the bundled kernel's starts after it.
+    Retire {
+        pid: u32,
+        force: bool,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -182,6 +192,8 @@ pub struct Watchdog {
     /// new dashboard instance, so a kernel crash does not undo it; cleared
     /// once the gateway runs again.
     stopped_on_request: bool,
+    /// An outdated gateway being stopped, and how many polls asked so far.
+    retiring: Option<(u32, u32)>,
 }
 
 impl Watchdog {
@@ -217,6 +229,7 @@ impl Watchdog {
                 // Running means somebody wants it, including a manual start.
                 self.want = true;
                 self.stopped_on_request = false;
+                self.retiring = None;
                 self.startup_reason = None;
                 if !self.seen_running {
                     self.seen_running = true;
@@ -233,6 +246,22 @@ impl Watchdog {
                 Decision::Idle
             }
             Observation::Busy => Decision::Idle,
+            Observation::Outdated { pid } => {
+                // Its stop writes `stopped` like a user's would: forget our
+                // last start so that is not read as a stop on request.
+                self.seen_running = false;
+                self.running_since = None;
+                self.last_start = None;
+                let polls = match self.retiring {
+                    Some((retiring, polls)) if retiring == *pid => polls + 1,
+                    _ => 1,
+                };
+                self.retiring = Some((*pid, polls));
+                Decision::Retire {
+                    pid: *pid,
+                    force: polls > RETIRE_GRACE_POLLS,
+                }
+            }
             Observation::SessionsOnly { pid } => {
                 // Not the messaging gateway: it neither counts as running nor
                 // creates the wish for one.
@@ -389,6 +418,28 @@ pub fn classify(
     }
 }
 
+/// Polls an outdated gateway gets to exit on SIGTERM before it is killed.
+const RETIRE_GRACE_POLLS: u32 = 3;
+
+/// A running gateway (`Running`) is `Outdated` when the reported pid is the
+/// outdated gateway found for this app.
+pub fn mark_outdated(
+    observation: Observation,
+    status: &Value,
+    outdated: Option<u32>,
+) -> Observation {
+    let reported = status
+        .get("gateway_pid")
+        .and_then(Value::as_u64)
+        .and_then(|pid| u32::try_from(pid).ok());
+    match (observation, outdated) {
+        (Observation::Running, Some(pid)) if reported.is_none_or(|reported| reported == pid) => {
+            Observation::Outdated { pid }
+        }
+        (observation, _) => observation,
+    }
+}
+
 /// Enabled and configured messaging platforms from `/api/messaging/platforms`.
 pub fn enabled_platforms(body: &Value) -> Vec<String> {
     body.get("platforms")
@@ -503,8 +554,28 @@ pub fn stop_detached_gateway(hermes_home: &str) {
 /// `gateway restart` brought up after a stop is named only by
 /// `gateway.lock` and `gateway_state.json`.
 pub(crate) fn app_gateway_pids(hermes_home: &str) -> Vec<u32> {
+    app_gateway_processes(hermes_home)
+        .into_iter()
+        .map(|(pid, _)| pid)
+        .collect()
+}
+
+/// A gateway started for this app by a kernel other than the bundled one:
+/// its program is not under the current runtime's install directory (a
+/// 0.9.x gateway left running across an in-place upgrade). (pid, program)
+pub(crate) fn outdated_app_gateway(hermes_home: &str) -> Option<(u32, String)> {
+    let current = crate::process::runtime::read_current_record()?;
+    let current_dir = Path::new(&current.path);
+    app_gateway_processes(hermes_home)
+        .into_iter()
+        .find(|(_, program)| !program.is_empty() && !path_is_under(program, current_dir))
+}
+
+/// `app_gateway_pids` with each gateway's program path.
+fn app_gateway_processes(hermes_home: &str) -> Vec<(u32, String)> {
     let home = Path::new(hermes_home);
-    let mut pids: Vec<u32> = Vec::new();
+    let runtime_root = crate::process::runtime::runtime_root();
+    let mut found: Vec<(u32, String)> = Vec::new();
     for path in [
         home.join("gateway.pid"),
         home.join("gateway.lock"),
@@ -517,16 +588,20 @@ pub(crate) fn app_gateway_pids(hermes_home: &str) -> Vec<u32> {
             .and_then(|value| value.get("pid")?.as_u64())
             .and_then(|pid| u32::try_from(pid).ok());
         if let Some(pid) = pid {
-            if !pids.contains(&pid) && live_app_gateway_pid(pid, hermes_home).is_some() {
-                pids.push(pid);
+            if found.iter().any(|(known, _)| *known == pid) {
+                continue;
+            }
+            if let Some(program) = live_app_gateway_program(pid, hermes_home, &runtime_root) {
+                found.push((pid, program));
             }
         }
     }
-    pids
+    found
 }
 
-/// The pid is a live gateway process started for this app.
-fn live_app_gateway_pid(pid: u32, hermes_home: &str) -> Option<u32> {
+/// The program of the live gateway process `pid`, when it was started for
+/// this app.
+fn live_app_gateway_program(pid: u32, hermes_home: &str, runtime_root: &Path) -> Option<String> {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     if pid == 0 || pid == std::process::id() {
         return None;
@@ -546,34 +621,84 @@ fn live_app_gateway_pid(pid: u32, hermes_home: &str) -> Option<u32> {
             .map(|item| item.to_string_lossy().into_owned())
             .collect()
     };
-    is_app_gateway(&text(process.cmd()), &text(process.environ()), hermes_home).then_some(pid)
+    let cmd = text(process.cmd());
+    if !is_app_gateway(&cmd, &text(process.environ()), hermes_home, runtime_root) {
+        return None;
+    }
+    Some(
+        cmd.first()
+            .cloned()
+            .filter(|program| !program.is_empty())
+            .or_else(|| process.exe().map(|exe| exe.to_string_lossy().into_owned()))
+            .unwrap_or_default(),
+    )
+}
+
+/// `path` lies inside `dir` (case-insensitively on Windows; the canonical
+/// form of `dir` counts too, for symlinked parents such as /var on macOS).
+fn path_is_under(path: &str, dir: &Path) -> bool {
+    let norm = |text: &str| {
+        let text = text.replace('\\', "/");
+        let text = text.trim_end_matches('/').to_string();
+        if cfg!(windows) {
+            text.to_lowercase()
+        } else {
+            text
+        }
+    };
+    let path = norm(path);
+    let mut dirs = vec![norm(&dir.to_string_lossy())];
+    if let Ok(canonical) = std::fs::canonicalize(dir) {
+        dirs.push(norm(&canonical.to_string_lossy()));
+    }
+    dirs.iter()
+        .filter(|dir| !dir.is_empty())
+        .any(|dir| path.starts_with(&format!("{dir}/")))
 }
 
 /// A `gateway run` (or `restart` / `start`, whose process stays on as the
-/// gateway) command line whose environment carries this app's marker
-/// and home. An unreadable environment never matches.
-fn is_app_gateway(cmd: &[String], environ: &[String], hermes_home: &str) -> bool {
+/// gateway) command line for this `HERMES_HOME` that the app started: its
+/// environment carries the app's marker, or its program is one of the app's
+/// own runtimes (a gateway an earlier version of the app started). An
+/// unreadable environment never matches.
+fn is_app_gateway(
+    cmd: &[String],
+    environ: &[String],
+    hermes_home: &str,
+    runtime_root: &Path,
+) -> bool {
     let runs_gateway = cmd.windows(2).any(|pair| {
         pair[0] == "gateway" && matches!(pair[1].as_str(), "run" | "restart" | "start")
     });
-    runs_gateway && environment_is_this_app(environ, hermes_home)
+    let apps_runtime = cmd
+        .first()
+        .is_some_and(|program| path_is_under(program, &runtime_root.join("versions")));
+    runs_gateway
+        && environment_has_home(environ, hermes_home)
+        && (environment_var(environ, "HERMES_DESKTOP_MANAGED") == Some("1") || apps_runtime)
 }
 
 /// `KEY=VALUE` entries carrying this app's marker (`HERMES_DESKTOP_MANAGED=1`)
 /// and this `HERMES_HOME`.
 fn environment_is_this_app(environ: &[String], hermes_home: &str) -> bool {
-    let var = |name: &str| {
-        environ.iter().find_map(|entry| {
-            let (key, value) = entry.split_once('=')?;
-            let same = if cfg!(windows) {
-                key.eq_ignore_ascii_case(name)
-            } else {
-                key == name
-            };
-            same.then_some(value)
-        })
-    };
-    let same_home = var("HERMES_HOME").is_some_and(|home| {
+    environment_var(environ, "HERMES_DESKTOP_MANAGED") == Some("1")
+        && environment_has_home(environ, hermes_home)
+}
+
+fn environment_var<'a>(environ: &'a [String], name: &str) -> Option<&'a str> {
+    environ.iter().find_map(|entry| {
+        let (key, value) = entry.split_once('=')?;
+        let same = if cfg!(windows) {
+            key.eq_ignore_ascii_case(name)
+        } else {
+            key == name
+        };
+        same.then_some(value)
+    })
+}
+
+fn environment_has_home(environ: &[String], hermes_home: &str) -> bool {
+    environment_var(environ, "HERMES_HOME").is_some_and(|home| {
         let (a, b) = (Path::new(home), Path::new(hermes_home));
         if cfg!(windows) {
             a.to_string_lossy()
@@ -582,8 +707,7 @@ fn environment_is_this_app(environ: &[String], hermes_home: &str) -> bool {
         } else {
             a == b
         }
-    });
-    var("HERMES_DESKTOP_MANAGED") == Some("1") && same_home
+    })
 }
 
 /// Label prefix of the one-off launchd job the kernel starts an on-demand
@@ -864,6 +988,16 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
             sessions_only,
         );
 
+        // A gateway an earlier version's kernel started (kept running across
+        // an in-place upgrade) is not this kernel's: retire it.
+        let outdated = if gateway_running && sessions_only.is_none() {
+            outdated_app_gateway(&snap.hermes_home)
+        } else {
+            None
+        };
+        let observation =
+            mark_outdated(observation, &status, outdated.as_ref().map(|(pid, _)| *pid));
+
         let mut decision = watchdog.observe(&observation, Instant::now());
         if matches!(decision, Decision::Start { .. }) {
             // Only a messaging gateway is worth bringing back. If the list
@@ -938,6 +1072,20 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
                 log::Level::Info,
                 "gateway was stopped on request; not restarting it",
             ),
+            Decision::Retire { pid, force } => {
+                let program = outdated
+                    .as_ref()
+                    .map(|(_, program)| program.as_str())
+                    .unwrap_or("?");
+                record(
+                    log::Level::Warn,
+                    &format!(
+                        "gateway pid {pid} runs {program}, not the bundled kernel; {} it so the bundled kernel's gateway takes over",
+                        if force { "killing" } else { "stopping" }
+                    ),
+                );
+                crate::process::gateway::terminate_pid(pid, force || cfg!(windows));
+            }
             Decision::Idle | Decision::Wait => {}
         }
     }
@@ -1401,25 +1549,170 @@ mod tests {
             .to_vec();
         let env = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let ours = env(&["HERMES_HOME=/a/hermes-home", "HERMES_DESKTOP_MANAGED=1"]);
-        assert!(is_app_gateway(&cmd, &ours, "/a/hermes-home"));
-        assert!(is_app_gateway(&cmd, &ours, "/a/hermes-home/"));
+        assert!(is_app_gateway(
+            &cmd,
+            &ours,
+            "/a/hermes-home",
+            Path::new("/rt")
+        ));
+        assert!(is_app_gateway(
+            &cmd,
+            &ours,
+            "/a/hermes-home/",
+            Path::new("/rt")
+        ));
         // After /api/gateway/restart the restart process stays on as the gateway.
         let restarted: Vec<String> = ["/x/hermes", "gateway", "restart", "--interrupt"]
             .map(String::from)
             .to_vec();
-        assert!(is_app_gateway(&restarted, &ours, "/a/hermes-home"));
+        assert!(is_app_gateway(
+            &restarted,
+            &ours,
+            "/a/hermes-home",
+            Path::new("/rt")
+        ));
         // Another home, no marker, an unreadable environment, not a gateway run.
-        assert!(!is_app_gateway(&cmd, &ours, "/b/hermes-home"));
+        assert!(!is_app_gateway(
+            &cmd,
+            &ours,
+            "/b/hermes-home",
+            Path::new("/rt")
+        ));
         assert!(!is_app_gateway(
             &cmd,
             &env(&["HERMES_HOME=/a/hermes-home"]),
-            "/a/hermes-home"
+            "/a/hermes-home",
+            Path::new("/rt")
         ));
-        assert!(!is_app_gateway(&cmd, &[], "/a/hermes-home"));
+        assert!(!is_app_gateway(
+            &cmd,
+            &[],
+            "/a/hermes-home",
+            Path::new("/rt")
+        ));
         let dashboard: Vec<String> = ["/x/hermes", "dashboard", "--port", "1"]
             .map(String::from)
             .to_vec();
-        assert!(!is_app_gateway(&dashboard, &ours, "/a/hermes-home"));
+        assert!(!is_app_gateway(
+            &dashboard,
+            &ours,
+            "/a/hermes-home",
+            Path::new("/rt")
+        ));
+    }
+
+    #[test]
+    fn app_gateway_from_an_earlier_runtime_needs_no_marker() {
+        // 0.9.x gateways ran from the app's own runtime dir; the marker is the
+        // only thing an upgrade may not carry over.
+        let old: Vec<String> = [
+            "/rt/versions/0.21.0-cn.27/hermes-agent-cn-runtime/hermes-agent-cn-runtime",
+            "gateway",
+            "run",
+            "--replace",
+        ]
+        .map(String::from)
+        .to_vec();
+        let home_only = vec!["HERMES_HOME=/a/hermes-home".to_string()];
+        assert!(is_app_gateway(
+            &old,
+            &home_only,
+            "/a/hermes-home",
+            Path::new("/rt")
+        ));
+        // Not this home, or a program outside the app's runtimes: not ours.
+        assert!(!is_app_gateway(
+            &old,
+            &home_only,
+            "/b/hermes-home",
+            Path::new("/rt")
+        ));
+        let elsewhere: Vec<String> = ["/usr/local/bin/hermes", "gateway", "run"]
+            .map(String::from)
+            .to_vec();
+        assert!(!is_app_gateway(
+            &elsewhere,
+            &home_only,
+            "/a/hermes-home",
+            Path::new("/rt")
+        ));
+        assert!(!is_app_gateway(
+            &old,
+            &[],
+            "/a/hermes-home",
+            Path::new("/rt")
+        ));
+    }
+
+    #[test]
+    fn path_is_under_needs_a_whole_component() {
+        assert!(path_is_under(
+            "/rt/versions/1.0.3-cn.2/bin/hermes",
+            Path::new("/rt/versions/1.0.3-cn.2")
+        ));
+        assert!(path_is_under(
+            "/rt/versions/1.0.3-cn.2/bin/hermes",
+            Path::new("/rt/versions/1.0.3-cn.2/")
+        ));
+        assert!(!path_is_under(
+            "/rt/versions/1.0.3-cn.20/bin/hermes",
+            Path::new("/rt/versions/1.0.3-cn.2")
+        ));
+        assert!(!path_is_under(
+            "/rt/versions/0.21.0-cn.27/bin/hermes",
+            Path::new("/rt/versions/1.0.3-cn.2")
+        ));
+        assert!(!path_is_under(
+            "/rt/versions/1.0.3-cn.2",
+            Path::new("/rt/versions/1.0.3-cn.2")
+        ));
+    }
+
+    #[test]
+    fn outdated_gateway_is_retired_then_replaced() {
+        let status = json!({"gateway_running": true, "gateway_pid": 43237});
+        assert_eq!(
+            mark_outdated(Observation::Running, &status, Some(43237)),
+            Observation::Outdated { pid: 43237 }
+        );
+        assert_eq!(
+            mark_outdated(Observation::Running, &status, Some(7)),
+            Observation::Running
+        );
+        assert_eq!(
+            mark_outdated(Observation::Running, &status, None),
+            Observation::Running
+        );
+
+        let mut wd = Watchdog::default();
+        let t = Instant::now();
+        wd.want_for_startup("platforms [webhook]".into());
+        let outdated = Observation::Outdated { pid: 43237 };
+        for poll in 1..=RETIRE_GRACE_POLLS {
+            assert_eq!(
+                wd.observe(&outdated, t + Duration::from_secs(u64::from(poll))),
+                Decision::Retire {
+                    pid: 43237,
+                    force: false
+                }
+            );
+        }
+        assert_eq!(
+            wd.observe(&outdated, t + Duration::from_secs(10)),
+            Decision::Retire {
+                pid: 43237,
+                force: true
+            }
+        );
+        // Its clean exit wrote `stopped`: not a stop on request.
+        let stopped_now = SystemTime::now() + Duration::from_secs(1);
+        assert!(matches!(
+            wd.observe(
+                &down_written("stopped", stopped_now),
+                t + Duration::from_secs(12)
+            ),
+            Decision::Start { attempt: 1, .. }
+        ));
     }
 
     #[test]
