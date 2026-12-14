@@ -56,6 +56,10 @@ def preflight() -> dict:
 
 
 def cmd_run(a) -> int:
+    if a.mac_arch != "arm64":
+        pkgs.set_mac_arch(a.mac_arch)
+    if a.variant:
+        report.VARIANT = (a.variant, a.variant_label)
     pkg = pkgs.Package(a.pkg)
     prev_v = a.prev or json.loads((HERE / "expect/1.0.json").read_text())["prev_release"]
     try:
@@ -86,6 +90,8 @@ def cmd_run(a) -> int:
         try:
             ex.deploy(pkg, dist_host, pkg.desktop_sha, prev)
             ex.start()
+            if a.skip_cases:
+                ex.case_skip = ({x.strip() for x in a.skip_cases.split(",")}, a.skip_reason or "本轮按 --skip-cases 不跑")
             if a.no_page and not getattr(ex, "page_skip", None):
                 ex.page_skip = ("no-page", f"{t} 本轮按 --no-page 只跑不驱动页面的检查")
         except Exception as e:  # noqa: BLE001
@@ -160,6 +166,23 @@ def cmd_report(a) -> int:
     res = report.merge([_load(i) for i in ids], a.name if len(ids) > 1 or a.name else None)
     if a.relabel_known:
         report.relabel_known(res, core.Known(HERE / "known-issues.json"))
+    for spec in a.notrun_reason or []:
+        ex, _, why = spec.partition("=")
+        n = 0
+        for r in res["results"]:
+            if r["executor"] == ex and r["status"] == "NOTRUN":
+                r["summary"] = f"{why}（当时记录：{r['summary']}）"
+                n += 1
+        res.setdefault("notrun_reasons", {})[ex] = why
+        if not n:
+            raise SystemExit(f"--notrun-reason {ex}: no NOTRUN result on that executor")
+    if a.notes:
+        res["notes"] = Path(a.notes).read_text(encoding="utf-8").strip()
+    for spec in a.label or []:
+        ex, _, lab = spec.partition("=")
+        if ex not in res["executors"]:
+            raise SystemExit(f"--label {ex}: no such executor in these runs ({', '.join(res['executors'])})")
+        res["executors"][ex]["label"] = lab
     base = report.merge([_load(i) for i in a.against.split(",")], "+".join(a.against.split(","))) if a.against else None
     md = report.render(res, base)
     out = RUNS / (a.name or ids[0])
@@ -228,6 +251,14 @@ def main():
     r.add_argument("--no-page", action="store_true",
                    help="run only the cases that never drive the App's page (pkg phase and no_page cases) whatever the "
                         "screen state; the rest SKIP (e.g. the MacBook when only its non-page checks are agreed)")
+    r.add_argument("--mac-arch", choices=["arm64", "x64"], default="arm64",
+                   help="mac package to test: x64 runs the x86_64 build under Rosetta (needs Rosetta on the machine); "
+                        "its results are reported under a7-x64 / mb-x64, apart from arm64")
+    r.add_argument("--variant", help="report this run's mac results under <executor>-<VARIANT> (own column, compared with "
+                                     "the machine's baseline), e.g. local for a local build that is not a CI package")
+    r.add_argument("--variant-label", help="platform label of that column")
+    r.add_argument("--skip-cases", help="case ids to record as SKIP without running (comma-separated)")
+    r.add_argument("--skip-reason", help="why --skip-cases are skipped (goes into the report)")
     r.add_argument("--when-locked", choices=["refuse", "no-page"],
                    help="mac executor with a locked screen: refuse to start (default), or run only the cases that never "
                         "drive the App's page (pkg phase and no_page cases such as LIFE-01, ISO-04); the rest SKIP")
@@ -236,6 +267,10 @@ def main():
     p.add_argument("--against", help="baseline run id(s), comma-separated")
     p.add_argument("--name", help="id for the merged report (its results.json and report.zh.md go to runs/<name>/)")
     p.add_argument("--publish", action="store_true", help="also copy the report to the shared notes folder")
+    p.add_argument("--notrun-reason", action="append", metavar="EXECUTOR=TEXT",
+                   help="why that executor's NOTRUN cases did not run (replaces the raw error in the report; kept in summary)")
+    p.add_argument("--notes", metavar="FILE", help="markdown shown as a 说明 section near the top of the report")
+    p.add_argument("--label", action="append", metavar="EXECUTOR=TEXT", help="platform label of a column in this report")
     p.add_argument("--relabel-known", action="store_true",
                    help="apply the current known-issues.json to FAIL results (runs made before an entry was approved)")
     c = sub.add_parser("clean")

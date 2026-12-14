@@ -135,6 +135,15 @@
       "note": "同 APR-05，升级路径：qa.3 把“手动审批”写死成默认",
       "approved_by": "总控（12-14）",
       "approved_at": "2026-12-14"
+    },
+    {
+      "case": "LIFE-06",
+      "platform": "both",
+      "until": "1.0.1",
+      "issue": "F-09（Desktop 修复 PR 准备中）",
+      "note": "App 接管了留下的内核之后，这个内核崩溃不会被拉起；内核接口已应答、App 还没登记自己的内核时退出，会把内核留下",
+      "approved_by": "总控（12-15）",
+      "approved_at": "2026-12-15"
     }
   ]
 }

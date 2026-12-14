@@ -60,6 +60,7 @@
 | LIFE-03 | P1 | 双 | A | 回复过程中强杀内核：约 10 秒恢复，回复续完（页面跳回首页登记为 KNOWN） |  |
 | LIFE-04 | P1 | 双 | A | 回复过程中强杀内核，恢复后退出 App：不留网关 | 0.9.8-qa.3 问题 3 |
 | LIFE-05 | P1 | 双 | A | 强杀 App 本体再打开：不出现两个内核，端口不冲突，数据完好 |  |
+| LIFE-06 | P1 | 双 | A | 启动没完成就退出不留内核；App 被强杀后再打开、接管留下的内核，之后内核崩溃仍会被自动拉起 | F-09（qa.4 上发现） |
 | MAC-01 | P1 | mac | A | 整轮前后：~/Library/LaunchAgents 没有新增 hermes 的 plist；退出后 launchctl 没有 hermes 标签 |  |
 | MAC-02 | P1 | mac | A | 便携 App 的副本加上 quarantine 属性后，spctl 评估通过（实际启动会弹 Gatekeeper 对话框，放人工清单） |  |
 | MCP-01 | P1 | 双 | A | MCP 页添加本地 stdio 服务（内置内核跑 echo）：测试连接、agent 调到工具、停用后不可用、删除干净 |  |
@@ -87,4 +88,4 @@
 | WIN-02 | P1 | win | A | Defender：本轮没有新增检测；便携 zip 和解压后的 App 扫描无威胁 |  |
 | WIN-03 | P1 | 双 | A | 原生 WebSocket 连不上（打包 webview 被拒）时自动切到 Rust 中继，对话正常 |  |
 
-82 cases: P0 21, P1 61, P2 0
+83 cases: P0 21, P1 62, P2 0

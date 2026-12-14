@@ -13,6 +13,17 @@ LOCAL_QA = Path(SITE["local_qa_dir"] or "/nonexistent")   # the hub's package ro
 HOST_QA_REL = SITE["host_qa_dir"]                          # the same root, relative to the hub's $HOME
 PLAT_DIR = {"mac": "release-darwin-arm64", "win": "release-win32-x64"}
 ZIP_GLOB = {"mac": "*aarch64-macos-portable.zip", "win": "*x64-windows-portable.zip"}
+MAC_ARCH = "arm64"
+# any release dir means the new layout (a package may arrive one platform at a time)
+ALL_DIRS = ("release-darwin-arm64", "release-darwin-x64", "release-win32-x64")
+
+
+def set_mac_arch(arch: str) -> None:
+    """Test the mac x64 build (under Rosetta) instead of arm64. Results are reported under <executor>-x64."""
+    global MAC_ARCH
+    MAC_ARCH = arch
+    PLAT_DIR["mac"] = "release-darwin-x64" if arch == "x64" else "release-darwin-arm64"
+    ZIP_GLOB["mac"] = "*x64-macos-portable.zip" if arch == "x64" else "*aarch64-macos-portable.zip"
 
 
 def sha256(p: Path) -> str:
@@ -33,7 +44,8 @@ class Package:
         if not self.dir.is_dir():
             raise SystemExit(f"package dir not found: {self.dir}")
         self.version = self.dir.name
-        self.flat = not (self.dir / PLAT_DIR["mac"]).is_dir()  # old releases (0.9.7) keep zips at top level
+        # old releases (0.9.7) keep zips at top level; a package may arrive one platform at a time
+        self.flat = not any((self.dir / d).is_dir() for d in ALL_DIRS)
 
     def _pdir(self, plat: str) -> Path:
         return self.dir if self.flat else self.dir / PLAT_DIR[plat]
@@ -56,13 +68,17 @@ class Package:
         return json.loads(hits[0].read_text(encoding="utf-8")) if hits else {}
 
     def sums(self) -> dict:
-        f = self.dir / "SHA256SUMS"
+        """SHA256SUMS plus per-platform SHA256SUMS.<plat> files (a package may arrive one platform at a time)."""
         out = {}
-        if f.exists():
-            for line in f.read_text().splitlines():
-                m = re.match(r"([0-9a-f]{64})\s+\*?(.+)$", line.strip())
+        for f in sorted(self.dir.glob("SHA256SUMS*")):
+            try:
+                text = f.read_text(errors="replace")
+            except OSError:
+                continue
+            for line in text.splitlines():
+                m = re.match(r"([0-9a-f]{64})\s+\*?(.+)$", line.strip().strip("\0"))
                 if m:
-                    out[m.group(2)] = m.group(1)
+                    out.setdefault(m.group(2), m.group(1))
         return out
 
     def verify(self, plat: str) -> dict:

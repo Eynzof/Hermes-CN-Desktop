@@ -8,6 +8,36 @@ from pathlib import Path
 from . import core
 
 PLAT_LABEL = {"a7": "mac", "mb": "mac", "win": "win"}
+# A run can be kept apart from the machine's normal results (own column), e.g. the mac x64 build under Rosetta
+# (a7-x64, mb-x64) or a local build (a7-local). Such an executor is compared with the same machine's baseline.
+VARIANT: tuple | None = None   # (tag, label) set by `run --variant`
+
+
+def base_name(ex: str) -> str:
+    return ex.split("-", 1)[0]
+
+
+def _plat(ex: str) -> str:
+    return PLAT_LABEL.get(base_name(ex), ex)
+
+
+def _variant(results: dict, tag: str, label: str | None = None) -> None:
+    """Rename this run's mac executors to <name>-<tag>; label defaults to the x64 wording."""
+    ren = {n: f"{n}-{tag}" for n, e in results["executors"].items() if e.get("platform") == "mac"}
+    for n, x in list(results["executors"].items()):
+        if n in ren:
+            lab = label
+            if not lab:
+                lab = x["label"].replace("mac arm64", "mac x64", 1)
+                lab = lab.replace("（", "（Rosetta，", 1) if "（" in lab else lab + "（Rosetta）"
+            elif len(ren) > 1:
+                lab = f"{lab}（{n}）"
+            results["executors"][ren[n]] = dict(x, label=lab, variant=tag)
+            del results["executors"][n]
+    for r in results["results"]:
+        r["executor"] = ren.get(r["executor"], r["executor"])
+    results["hygiene"] = {ren.get(n, n): h for n, h in (results.get("hygiene") or {}).items()}
+    results["variant"] = tag
 
 
 def write_results(run, results: list, extra: dict) -> Path:
@@ -19,6 +49,12 @@ def write_results(run, results: list, extra: dict) -> Path:
         "started": run.started, "ended": time.time(), "ui_dist_sha256": run.dist_hash,
         "results": [r.__dict__ for r in results], **extra,
     }
+    out = json.loads(json.dumps(out, ensure_ascii=False, default=str))
+    from . import pkgs
+    if VARIANT:
+        _variant(out, *VARIANT)
+    elif pkgs.MAC_ARCH == "x64":
+        _variant(out, "x64")
     p = run.evidence / "results.json"
     p.write_text(json.dumps(out, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     return p
@@ -115,27 +151,33 @@ def render(res: dict, baseline: dict | None = None) -> str:
         mine = [r for r in rs if r["executor"] == n]
         c = {s: sum(1 for r in mine if r["status"] == s) for s in core.STATUSES}
         lines.append(f"| {e['label']} | {c['PASS']} | {c['FAIL']} | {c['KNOWN']} | {c['FLAKE-M']} | {c['SKIP']} | {c['NOTRUN']} |")
+    if res.get("notes"):
+        lines += ["", "## 说明", "", res["notes"]]
     lines += ["", "## 和上一轮比", ""]
     if baseline:
         # same executor if the baseline ran on it; otherwise the baseline's run on the same platform
         base_ex = {r["executor"] for r in baseline["results"]}
-        def key(r, exs):
-            return (r["id"], r["executor"] if r["executor"] in exs else PLAT_LABEL.get(r["executor"], r["executor"]))
+
+        def base_of(ex):
+            for cand in (ex, base_name(ex)):
+                if cand and cand in base_ex:
+                    return cand
+            return _plat(ex)
         old = {}
         for r in baseline["results"]:
             old[(r["id"], r["executor"])] = r
-            old.setdefault((r["id"], PLAT_LABEL.get(r["executor"], r["executor"])), r)
-        new = {key(r, base_ex): r for r in rs}
+            old.setdefault((r["id"], _plat(r["executor"])), r)
+        pairs = [(r["id"], r["executor"], r, old.get((r["id"], base_of(r["executor"])))) for r in rs]
         ok = ("PASS", "FLAKE-M", "KNOWN")
-        newly = [f"{i}（{p}）" for (i, p), r in new.items() if r["status"] == "FAIL" and old.get((i, p), {}).get("status") in ("PASS", "FLAKE-M")]
-        fixed = [f"{i}（{p}）" for (i, p), r in new.items() if r["status"] in ("PASS", "FLAKE-M") and old.get((i, p), {}).get("status") in ("FAIL", "KNOWN")]
-        still = [f"{i}（{p}）" for (i, p), r in new.items() if r["status"] == "FAIL" and old.get((i, p), {}).get("status") == "FAIL"]
-        new_ex = {r["executor"] for r in rs}
-        have = {(r["id"], r["executor"]) for r in rs} | {(r["id"], PLAT_LABEL.get(r["executor"], r["executor"])) for r in rs}
+        newly = [f"{i}（{e}）" for i, e, r, o in pairs if r["status"] == "FAIL" and (o or {}).get("status") in ("PASS", "FLAKE-M")]
+        fixed = [f"{i}（{e}）" for i, e, r, o in pairs if r["status"] in ("PASS", "FLAKE-M") and (o or {}).get("status") in ("FAIL", "KNOWN")]
+        still = [f"{i}（{e}）" for i, e, r, o in pairs if r["status"] == "FAIL" and (o or {}).get("status") == "FAIL"]
+        covered = {base_of(r["executor"]) for r in rs}
+        have = {(r["id"], base_of(r["executor"])) for r in rs} | {(r["id"], _plat(r["executor"])) for r in rs}
         gone = [f"{r['id']}（{r['executor']}）" for r in baseline["results"]
-                if (r["id"], r["executor"] if r["executor"] in new_ex else PLAT_LABEL.get(r["executor"], r["executor"])) not in have]
-        slow = [f"{i}（{p}）{old[(i, p)]['secs']}→{r['secs']}s" for (i, p), r in new.items()
-                if (i, p) in old and old[(i, p)]["status"] in ok and r["status"] in ok and old[(i, p)]["secs"] > 5 and r["secs"] > old[(i, p)]["secs"] * 1.5]
+                if (r["id"], r["executor"] if r["executor"] in covered else _plat(r["executor"])) not in have]
+        slow = [f"{i}（{e}）{o['secs']}→{r['secs']}s" for i, e, r, o in pairs
+                if o and o["status"] in ok and r["status"] in ok and o["secs"] > 5 and r["secs"] > o["secs"] * 1.5]
         lines += ["| 变化 | 用例 |", "|---|---|", f"| 新失败 | {'、'.join(newly) or '无'} |", f"| 已修好 | {'、'.join(fixed) or '无'} |",
                   f"| 仍失败 | {'、'.join(still) or '无'} |", f"| 本轮没跑 | {'、'.join(gone) or '无'} |", f"| 变慢超过 50% | {'、'.join(slow) or '无'} |"]
     else:
@@ -153,7 +195,7 @@ def render(res: dict, baseline: dict | None = None) -> str:
     for i in ids:
         c = core.CASES.get(i)
         cells = [_cell(by[i].get(n)) for n in execs]
-        notes = "；".join(f"{execs[n]['label'].split(' ')[0]}: {r['summary']}" for n, r in by[i].items() if r.get("summary"))[:300]
+        notes = "；".join(f"{n}: {r['summary']}" for n, r in by[i].items() if r.get("summary"))[:300]
         lines.append(f"| {i} | {c.tier if c else '?'} | {c.title if c else ''} | " + " | ".join(cells) + f" | {notes.replace('|', '/')} |")
     pr = perf_rows(res, baseline)
     lines += ["", "## 性能（PERF-01）", ""]
@@ -191,7 +233,7 @@ def perf_rows(res: dict, baseline: dict | None) -> list:
             now = val(res["results"], cid, key, ex)
             if now is None:
                 continue
-            old = val(baseline["results"], cid, key, ex) if baseline else None
+            old = val(baseline["results"], cid, key, ex if any(r["executor"] == ex for r in baseline["results"]) else base_name(ex)) if baseline else None
             slow = old is not None and old > 0 and now > old * 1.5 and now - old > 1
             out.append({"label": label, "case": cid, "executor": ex, "now": now, "old": old, "slow": slow})
     return out
