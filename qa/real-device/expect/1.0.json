@@ -1,0 +1,16 @@
+{
+  "line": "1.0",
+  "note": "Expected values for the Desktop 1.0 line. Change values here, not in cases. Counts marked 'baseline' were read from 1.0.0-qa.3 and need a human look when they move.",
+  "runtime": {"core_version": "1.0.3", "runtime_version_prefix": "1.0.3-cn."},
+  "mac": {"min_macos": "14.0", "bundle_id": "cn.org.hermesagent.desktop", "team_notarized": true},
+  "win": {"authenticode": "NotSigned"},
+  "plugins": {"bundled_count": 62, "bundled_count_note": "baseline qa.3: /api/dashboard/plugins/hub, source=bundled",
+              "must_have": ["feishu", "dingtalk", "qqbot", "yuanbao"]},
+  "platforms": {"count": 32, "count_note": "baseline qa.3: /api/messaging/platforms",
+                "must_have": ["feishu", "weixin", "qqbot", "dingtalk", "wecom", "wecom_callback", "yuanbao", "webhook"]},
+  "timing": {"input_ready_s": {"mac": 60, "win": 90}, "platforms_first_s": 5, "gateway_auto_s": 60,
+             "watchdog_min_s": 10, "watchdog_max_s": 40, "residue_check_s": [3, 60]},
+  "config": {"latest_version": 58},
+  "residue": {"mac_launchd_prefix": "com.nousresearch.hermes.runtime."},
+  "prev_release": "0.9.7"
+}

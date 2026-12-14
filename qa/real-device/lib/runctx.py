@@ -1,0 +1,114 @@
+"""A run: package, executors, app lifecycle per executor, gate access, evidence."""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+from . import core, execs
+
+CODE = execs.CODE
+
+
+def strata_config(gate_port: int, extra: str = "") -> str:
+    return ("model:\n  provider: custom\n  default: rdqa-strata\n"
+            f"  base_url: http://127.0.0.1:{gate_port}/v1\n  api_key: rdqa-dummy\n  context_length: 262144\n" + extra)
+
+
+WEBHOOK_ENV = (f"WEBHOOK_ENABLED=true\nWEBHOOK_PORT={execs.PORTS['webhook']}\nWEBHOOK_SECRET=rdqa-local-secret\n")
+
+
+class AppCtl:
+    """Lifecycle of the app on one executor. One box (sub-dir of the run) at a time."""
+
+    def __init__(self, run, ex):
+        self.run = run
+        self.ex = ex
+        self.box = "main"
+        self.running = False
+        self.injected = False
+        self.launches: list = []
+
+    def use_box(self, name: str):
+        if self.running:
+            self.stop()
+        self.ex.call("box", name=name)
+        self.box = name
+        self.injected = False
+
+    def rel(self, path: str) -> str:
+        """Path relative to the run root for a file in the current box."""
+        return f"{self.box}/{path}"
+
+    def hh(self, path: str = "") -> str:
+        return self.rel("rt/hermes-home/" + path).rstrip("/")
+
+    def prepare(self, zip_path=None, fresh_rt=False, config=None, env_file=None, slot="app"):
+        args = {"zip": zip_path or self.ex.paths()["zip"], "fresh_rt": fresh_rt, "slot": slot,
+                "caffeinate": self.ex.name == "mb"}
+        if config is not None:
+            args["config"] = config
+        if env_file is not None:
+            args["env_file"] = env_file
+        return self.ex.call("prepare", timeout=900, **args)
+
+    def inject(self):
+        r = self.ex.call("inject", timeout=120, dist=self.ex.paths()["dist"])
+        self.run.dist_hash = r.get("dist_sha256")
+        self.injected = True
+        return r
+
+    def start(self, wait_page=None, timeout=180, env=None):
+        if wait_page is None:
+            wait_page = self.injected
+        t0 = time.time()
+        self.ex.call("launch", timeout=120, env=env or {})
+        w = self.ex.call("wait_ready", timeout=timeout + 30, t=timeout, page=wait_page)
+        self.running = not w.get("app_exited") and w.get("api_s") is not None
+        w["launch_t"] = t0
+        self.launches.append({"box": self.box, "t": t0, "ready": w})
+        return w
+
+    def stop(self, how="nsapp"):
+        r = self.ex.call("quit", timeout=90, how=how)
+        self.running = not r.get("exited")
+        return r
+
+
+class Run:
+    def __init__(self, run_id, pkg, tier, evidence: Path, prev_pkg=None, baseline=None):
+        self.id = run_id
+        self.pkg = pkg
+        self.prev_pkg = prev_pkg
+        self.tier = tier
+        self.evidence = evidence
+        self.expect = json.loads((CODE / "expect" / "1.0.json").read_text(encoding="utf-8"))
+        self.known = core.Known(CODE / "known-issues.json")
+        self.ui_js = (CODE / "driver" / "ui.js").read_text(encoding="utf-8")
+        self.state: dict = {}
+        self.apps: dict = {}
+        self.execs: dict = {}
+        self.dist_hash = ""
+        self.baseline = baseline
+        self.started = time.time()
+        self.abort: dict = {}
+
+    def add_executor(self, ex):
+        self.execs[ex.name] = ex
+        self.state[ex.name] = {}
+        self.apps[ex.name] = AppCtl(self, ex)
+
+    def secrets(self):
+        return []  # session tokens stay inside the agents; the Strata key never leaves the host
+
+    def gate_mark(self, case_id):
+        try:
+            core.gate_admin("/__mark", {"run": self.id, "case": case_id})
+        except OSError:
+            pass
+
+    def gate_log(self, executor, since):
+        try:
+            return core.gate_admin(f"/__log?executor={executor}&since={since}", timeout=10).get("lines", [])
+        except OSError:
+            return []
