@@ -75,7 +75,7 @@ def gw03(t):
     t.note(summary=f"kill -9 后 {secs}s 新网关 PID {g['pid']} running，webhook 重新连上")
 
 
-@case("LIFE-01", "P0", "正常退出：3 秒和 60 秒时本轮进程为 0，端口释放", phase="life", order=60, timeout=300)
+@case("LIFE-01", "P0", "正常退出：3 秒和 60 秒时本轮进程为 0，端口释放", phase="life", order=60, timeout=300, no_page=True)
 def life01(t):
     _h.ensure_running(t)
     before = t.call("procs")
@@ -111,7 +111,7 @@ def cron02(t):
         raise Fail(f"App 没起来：{ready}")
     g = _gw(t)
     if g["running"]:
-        t.api("/api/gateway/stop", "POST", {}, timeout=60)
+        _h.gw_stop(t)
         time.sleep(3)
     mk = t.marker("RDQA-CR2")
     job = t.api("/api/cron/jobs", "POST", {"name": "rdqa-cron02", "schedule": "every 1h", "deliver": "local",

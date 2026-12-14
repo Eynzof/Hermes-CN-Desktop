@@ -54,6 +54,10 @@ def check_idle(ex) -> dict:
     if 0 <= r.get("idle_s", -1) < need:
         raise Busy(f"{ex.name}: last input {r['idle_s']:.0f}s ago (< {need:.0f}s)")
     if r.get("screen_locked"):
+        if SITE.get(ex.name, {}).get("when_locked") == "no-page":
+            # the runner runs only cases that never drive the page (pkg phase, no_page); the rest SKIP
+            ex.page_skip = ("locked", f"{ex.name} 锁屏，WKWebView 被挂起")
+            return r
         raise Blocked(f"{ex.name}: screen is locked; the App's page would be suspended (keep it unlocked with the display on)")
     return r
 
@@ -149,8 +153,14 @@ class A7(Executor):
                                                   "-L", f"{GATE_ADMIN}:127.0.0.1:{GATE_ADMIN}", HOST],
                                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             time.sleep(1.5)
+        # A fully covered WKWebView is suspended, so an unattended run lets the App keep the foreground
+        # (site a7.guard_focus=false); with guard_focus the agent hands the focus back after each launch.
         argv = ["/usr/bin/python3", "-u", str(CODE / "mac" / "agent.py"), "--run", str(self.run_dir),
-                "--api-port", str(PORTS["api"]), "--drv-port", str(PORTS["drv"]), "--guard-focus"]
+                "--api-port", str(PORTS["api"]), "--drv-port", str(PORTS["drv"])]
+        if SITE["a7"].get("guard_focus", True):
+            argv.append("--guard-focus")
+        else:
+            argv.append("--reveal")
         self.agent = transport.Agent(self.name, argv, self.evidence / "agent.log")
         self.info = self.call("hello")
 
@@ -201,7 +211,8 @@ class MacBook(Executor):
 
     def start(self):
         cmd = (f"/usr/bin/python3 -u {self.harness}/mac/agent.py --run $HOME/{self.run_rel} "
-               f"--api-port {PORTS['api']} --drv-port {PORTS['drv']} --guard-focus")
+               f"--api-port {PORTS['api']} --drv-port {PORTS['drv']}"
+               + (" --guard-focus" if SITE["mb"].get("guard_focus", True) else ""))
         inner = (f"{MB_SSH} -o ExitOnForwardFailure=yes -R {GATE['mb']}:127.0.0.1:{GATE['mb']} "
                  f"{MB_ADDR} {shlex.quote(cmd)}")
         self.agent = transport.Agent(self.name, SSH + [HOST, inner], self.evidence / "agent.log")

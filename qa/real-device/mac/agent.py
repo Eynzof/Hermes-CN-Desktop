@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -34,17 +35,50 @@ def bundle_of(front: str) -> str:
 class MacCore(agentcore.Core):
     platform = "mac"
 
-    def __init__(self, run, api_port, drv_port, guard_focus):
+    def __init__(self, run, api_port, drv_port, guard_focus, reveal=False):
         super().__init__(run, api_port, drv_port)
         self.dirs = macapp.RunDirs(self.run / "main", self.run).make()
         self.guard_focus = guard_focus
+        self.reveal_ok = bool(reveal) and not guard_focus
         self.pid = None
         self.t_launch = None
         self.focus_events: list = []
         self.iso_base = None
+        self.launchd_base = None
+        self.iso_t0 = None
+        self.top_base = None
         self.caff = None
         self._stop = threading.Event()
+        self.foreign: dict = {}
         threading.Thread(target=self._focus_loop, daemon=True).start()
+        threading.Thread(target=self._foreign_loop, daemon=True).start()
+
+    # ------------------------------------------------------------ other copies of the App on this machine
+    def _others(self) -> list:
+        """Hermes App / kernel processes that are not this harness's (any run under the runs root)."""
+        base = str(self.run.parent)
+        ps = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+        out = []
+        for line in ps.splitlines():
+            pid, _, cmd = line.strip().partition(" ")
+            hit = ("Hermes Agent CN Desktop" in cmd or "hermes-agent-cn-runtime" in cmd
+                   or "hermes-agent-cn-desktop" in cmd.lower())
+            if hit and base not in cmd:
+                out.append({"pid": int(pid), "cmd": cmd[:200]})
+        return out
+
+    def _foreign_loop(self):
+        # e.g. another session's local build of the same bundle id on a shared VM: it writes the real WebKit/Caches
+        # entries ISO-04 watches, so ISO-04 needs to know it ran (sampled every 10 s)
+        while not self._stop.is_set():
+            try:
+                now = time.time()
+                for p in self._others():
+                    k = f"{p['pid']}|{p['cmd'][:120]}"
+                    self.foreign.setdefault(k, {"pid": p["pid"], "cmd": p["cmd"], "first": now})["last"] = now
+            except Exception:
+                pass
+            self._stop.wait(10)
 
     # ------------------------------------------------------------ focus guard
     def _focus_loop(self):
@@ -106,16 +140,25 @@ class MacCore(agentcore.Core):
             capture_output=True, text=True).stdout.strip()}
         if self.iso_base is None:
             self.iso_base = macapp.snapshot(macapp.guarded_paths(macapp.real_home()))
+        if self.launchd_base is None:
+            self.launchd_base = macapp.launchd_view([macapp.real_home(), self.dirs.home])
+        if self.iso_t0 is None:
+            self.iso_t0 = time.time() - 2
+            self.top_base = macapp.top_names(macapp.real_home())
         return info
 
     def op_launch(self, a):
         if self.pid and self._alive(self.pid):
             return {"pid": self.pid, "already": True}
         self.ensure_driver()
-        self.token = a.get("token") or macapp.new_token()
+        # One token for the agent's lifetime. The Desktop takes HERMES_DESKTOP_SESSION_TOKEN over the token it would
+        # read from a dashboard it adopts (a kernel left by a crashed launch): a fresh token per launch would lock the
+        # reopened App out of that kernel, which a real install (no such variable) never sees.
+        self.token = a.get("token") or self.token or macapp.new_token()
         env = macapp.build_env(self.dirs, self.api_port, self.token, a.get("env"))
         self.t_launch = time.time()
-        self.pid = macapp.launch(self.dirs, env, mode=a.get("mode", "open"), hidden=bool(a.get("hidden")))
+        self.pid = macapp.launch(self.dirs, env, mode=a.get("mode", "open"), hidden=bool(a.get("hidden")),
+                                 app_args=a.get("args"))
         return {"pid": self.pid, "t": self.t_launch}
 
     def _alive(self, pid):
@@ -190,6 +233,65 @@ class MacCore(agentcore.Core):
     def op_kill_all(self, a):
         return macapp.kill_mine(self.dirs)
 
+    def reveal(self) -> bool:
+        """A fully covered WKWebView is suspended. Bring our own app (by pid, never by bundle id: the user may
+        have the release installed) to the front. Only on executors that allow it (--reveal, no --guard-focus)."""
+        if not self.reveal_ok or not self.pid or not self._alive(self.pid):
+            return False
+        js = ("ObjC.import('AppKit'); var a=$.NSRunningApplication.runningApplicationWithProcessIdentifier(%d);"
+              "a ? a.activateWithOptions($.NSApplicationActivateIgnoringOtherApps) : false" % int(self.pid))
+        try:
+            r = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", js], capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        self.reveals = getattr(self, "reveals", 0) + 1
+        return r.returncode == 0
+
+    def op_hide(self, a):
+        """Hide our own app (by pid), like Cmd+H: its window goes away and the page turns hidden. Only where
+        reveal is allowed, since showing it again takes focus."""
+        if not self.reveal_ok or not self.pid or not self._alive(self.pid):
+            return {"ok": False}
+        js = ("ObjC.import('AppKit'); var a=$.NSRunningApplication.runningApplicationWithProcessIdentifier(%d);"
+              "a ? a.hide : false" % int(self.pid))
+        try:
+            r = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", js], capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            return {"ok": False}
+        return {"ok": r.returncode == 0}
+
+    def op_screenshot(self, a):
+        """PNG (base64) of our own App's largest on-screen window only, never the full screen. The controller asks
+        only where the site config enables screenshots (that machine granted screen recording to the controller)."""
+        if not self.pid or not self._alive(self.pid):
+            return {"ok": False, "err": "app not running"}
+        js = ("ObjC.import('CoreGraphics');"
+              "var l=ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly,$.kCGNullWindowID)))||[];"
+              "var w=l.filter(function(x){return x.kCGWindowOwnerPID==%d&&x.kCGWindowLayer==0&&x.kCGWindowBounds;});"
+              "w.sort(function(a,b){return b.kCGWindowBounds.Width*b.kCGWindowBounds.Height-a.kCGWindowBounds.Width*a.kCGWindowBounds.Height;});"
+              "w.length?String(w[0].kCGWindowNumber):''" % int(self.pid))
+        try:
+            r = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", js], capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return {"ok": False, "err": f"window lookup: {e}"}
+        wid = r.stdout.strip()
+        if not wid.isdigit():
+            return {"ok": False, "err": "no on-screen window" + (f": {r.stderr.strip()[:200]}" if r.stderr.strip() else "")}
+        out = self.dirs.tmp / f"shot-{int(time.time() * 1000)}.png"
+        try:
+            subprocess.run(["/usr/sbin/screencapture", "-x", "-o", "-l", wid, str(out)], capture_output=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return {"ok": False, "err": f"screencapture: {e}"}
+        if not out.exists() or out.stat().st_size == 0:
+            return {"ok": False, "err": "screencapture wrote nothing (screen recording not granted?)"}
+        b = out.read_bytes()
+        out.unlink()
+        import base64
+        return {"ok": True, "png": base64.b64encode(b).decode(), "window": int(wid), "bytes": len(b)}
+
+    def op_reveal(self, a):
+        return {"ok": self.reveal(), "count": getattr(self, "reveals", 0)}
+
     def op_front(self, a):
         return bundle_of(macapp.frontmost())
 
@@ -206,9 +308,78 @@ class MacCore(agentcore.Core):
         return {"changed": macapp.snapshot_diff(base, now), "isolated": isolated,
                 "guarded": {k: (v or {}).get("files") for k, v in now.items()}}
 
+    def op_foreign(self, a):
+        """Other copies of the App seen since this agent started (pid, command, first/last seen)."""
+        return sorted(self.foreign.values(), key=lambda x: x["first"])
+
     def op_launchd(self, a):
         """launchd jobs pointing into this run dir (residue check)."""
         return macapp.own_launchd_jobs(self.dirs)
+
+    def op_launchd_diff(self, a):
+        """Hermes launchd plists / labels now vs. before this agent's first prepare (names only)."""
+        now = macapp.launchd_view([macapp.real_home(), self.dirs.home])
+        base = self.launchd_base or now
+        new_plists = {h: sorted(set(v) - set(base["plists"].get(h, []))) for h, v in now["plists"].items()}
+        return {"base": base, "now": now, "new_plists": {h: v for h, v in new_plists.items() if v},
+                "new_labels": sorted(set(now["labels"]) - set(base["labels"]))}
+
+    def op_outside_writes(self, a):
+        """Names (never content) of entries outside this run dir changed since the first prepare."""
+        since = self.iso_t0 or (time.time() - 3600)
+        return {"since": since, "entries": macapp.changed_outside(macapp.real_home(), self.dirs.run, since,
+                                                                  a.get("exclude") or [])}
+
+    def op_top_diff(self, a):
+        """Top-level names of the real home and its Library now vs. the first prepare."""
+        now = macapp.top_names(macapp.real_home())
+        base = self.top_base or now
+        return {k: {"added": sorted(set(now.get(k, [])) - set(base.get(k, []))),
+                    "removed": sorted(set(base.get(k, [])) - set(now.get(k, [])))} for k in now}
+
+    def op_rt_cli(self, a):
+        """Run the box's own kernel CLI with the box environment. Only `plugins ...`; never anything else."""
+        args = [str(x) for x in a.get("args") or []]
+        if not args or args[0] != "plugins":
+            raise PermissionError("rt_cli only runs `plugins ...`")
+        exes = sorted(self.dirs.rt.glob("versions/*/hermes-agent-cn-runtime-*/hermes-agent-cn-runtime-*"))
+        exes = [e for e in exes if e.is_file()]
+        if not exes:
+            return {"rc": None, "err": "no runtime"}
+        env = macapp.build_env(self.dirs, self.api_port, "")
+        env.pop("HERMES_DESKTOP_SESSION_TOKEN", None)
+        # the Desktop's data home, not HERMES_HOME's planted "official" home (ISO-01 guards that one)
+        env["HERMES_HOME"] = str(self.dirs.rt / "hermes-home")
+        t0 = time.time()
+        try:
+            r = subprocess.run([str(exes[-1]), *args], env=env, cwd=str(self.dirs.tmp), capture_output=True,
+                               text=True, timeout=float(a.get("t", 120)), stdin=subprocess.DEVNULL)
+            return {"rc": r.returncode, "out": r.stdout[-6000:], "err": r.stderr[-4000:], "secs": round(time.time() - t0, 1)}
+        except subprocess.TimeoutExpired:
+            return {"rc": None, "err": "timeout", "secs": round(time.time() - t0, 1)}
+
+    def op_rt_sessions_gateway(self, a):
+        """Start, detached, the sessions-only gateway a CLI chat would leave behind (GW-07), or with mode=full the
+        `gateway run --replace` an App's IM onboarding spawns (UPG-03, from the previous version's runtime). Nothing else."""
+        exes = sorted(x for x in self.dirs.rt.glob("versions/*/hermes-agent-cn-runtime-*/hermes-agent-cn-runtime-*") if x.is_file())
+        if not exes:
+            return {"pid": None, "err": "no runtime"}
+        env = macapp.build_env(self.dirs, self.api_port, "")
+        env.pop("HERMES_DESKTOP_SESSION_TOKEN", None)
+        env["HERMES_HOME"] = str(self.dirs.rt / "hermes-home")
+        full = a.get("mode") == "full"
+        logp = self.dirs.rt / "hermes-home" / "logs" / ("rdqa-full-gateway.log" if full else "rdqa-sessions-gateway.log")
+        logp.parent.mkdir(parents=True, exist_ok=True)
+        args = ["gateway", "run", "--replace"] if full else ["gateway", "run", "--quiet", "--idle-exit", "--sessions-only"]
+        argv = " ".join(shlex.quote(x) for x in [str(exes[-1])] + args)
+        # through `sh … &` so it is reparented to launchd like a CLI chat's leftover: a child of this agent would be
+        # filtered out of `procs` as one of our own helpers
+        r = subprocess.run(["/bin/sh", "-c", f"{argv} >> {shlex.quote(str(logp))} 2>&1 < /dev/null & echo $!"], env=env,
+                           cwd=str(self.dirs.tmp), capture_output=True, text=True, start_new_session=True, timeout=20)
+        try:
+            return {"pid": int(r.stdout.strip().splitlines()[-1])}
+        except (ValueError, IndexError):
+            return {"pid": None, "err": (r.stdout + r.stderr)[-200:]}
 
     def op_cleanup(self, a):
         out = {"killed": macapp.kill_mine(self.dirs), "launchd_removed": []}
@@ -225,13 +396,7 @@ class MacCore(agentcore.Core):
         out = subprocess.run(["ioreg", "-c", "IOHIDSystem"], capture_output=True, text=True).stdout
         m = re.search(r'"HIDIdleTime" = (\d+)', out)
         idle = int(m.group(1)) / 1e9 if m else -1.0
-        base = str(self.run.parent)
-        ps = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
-        others = []
-        for line in ps.splitlines():
-            pid, _, cmd = line.strip().partition(" ")
-            if ("Hermes Agent CN Desktop" in cmd or "hermes-agent-cn-runtime" in cmd) and base not in cmd:
-                others.append({"pid": int(pid), "cmd": cmd[:200]})
+        others = self._others()
         # a locked screen (or the lock screen of a sleeping display) suspends the App's WKWebView: nothing that
         # drives the page can run, so the controller refuses to start instead of failing every page case
         root = subprocess.run(["ioreg", "-n", "Root", "-d1"], capture_output=True, text=True).stdout
@@ -249,8 +414,9 @@ def main():
     ap.add_argument("--api-port", type=int, default=29120)
     ap.add_argument("--drv-port", type=int, default=29545)
     ap.add_argument("--guard-focus", action="store_true")
+    ap.add_argument("--reveal", action="store_true", help="bring our own app forward when its page is suspended")
     a = ap.parse_args()
-    core = MacCore(a.run, a.api_port, a.drv_port, a.guard_focus)
+    core = MacCore(a.run, a.api_port, a.drv_port, a.guard_focus, a.reveal)
 
     def on_exit():
         # controller gone (ssh dropped): never leave our processes behind

@@ -27,15 +27,35 @@ class Driver:
         self.href = ""
         self.sid = ""
         self.polls = 0
+        self.vis = ""
+        self.hidden_since = None
+        self.delivered: dict = {}   # command id -> page sid it was handed to
+        self.pending: dict = {}     # command id -> command (for re-delivery after a reload)
 
     def run_js(self, js: str, timeout: float = 60.0) -> dict:
         i = uuid.uuid4().hex
         e = threading.Event()
         self.ev[i] = e
         t = time.time()
-        self.cmds.put({"id": i, "js": js})
-        ok = e.wait(timeout)
+        cmd = {"id": i, "js": js}
+        self.pending[i] = cmd
+        self.cmds.put(cmd)
+        ok = False
+        resent = False
+        end = t + timeout
+        while time.time() < end:
+            if e.wait(min(0.5, max(0.01, end - time.time()))):
+                ok = True
+                break
+            # the page that took the command went away (reload/navigation) before answering: hand it to the new page once
+            got = self.delivered.get(i)
+            if got and self.sid and got != self.sid and not resent:
+                resent = True
+                self.delivered.pop(i, None)
+                self.cmds.put(cmd)
         self.ev.pop(i, None)
+        self.pending.pop(i, None)
+        delivered = self.delivered.pop(i, None) is not None or resent
         if not ok:
             # drop the command if it is still queued, so a late page does not run it
             keep = []
@@ -48,7 +68,14 @@ class Driver:
                     keep.append(c)
             for c in keep:
                 self.cmds.put(c)
-            return {"ok": False, "err": "TIMEOUT", "value": None, "wall_ms": int((time.time() - t) * 1000)}
+            age = time.time() - self.last_poll if self.last_poll else -1
+            why = "TIMEOUT"
+            if age > timeout / 2:
+                why += f" (page silent for {age:.0f}s, last visibility {self.vis or '?'}"
+                if self.hidden_since:
+                    why += f", hidden since {time.time() - self.hidden_since:.0f}s ago: a fully covered macOS window is suspended"
+                why += ")"
+            return {"ok": False, "err": why, "value": None, "delivered": delivered, "wall_ms": int((time.time() - t) * 1000)}
         r = self.res.pop(i, {})
         return {"ok": r.get("err") is None, "value": r.get("o"), "err": r.get("err"),
                 "ms": r.get("ms"), "wall_ms": int((time.time() - t) * 1000)}
@@ -88,21 +115,35 @@ def make_handler(drv: Driver):
                 q = dict(p.split("=", 1) for p in qs.split("&") if "=" in p)
                 drv.last_poll = time.time()
                 drv.polls += 1
-                drv.sid = q.get("sid", "")
+                me = q.get("sid", "")
+                drv.sid = me
                 from urllib.parse import unquote
                 drv.href = unquote(q.get("href", ""))
+                vis = q.get("vis", "")
+                if vis and vis != drv.vis:
+                    drv.hidden_since = time.time() if vis == "hidden" else None
+                drv.vis = vis
                 try:
                     c = drv.cmds.get(timeout=15)
                 except queue.Empty:
                     return self.out(204)
+                if c["id"] not in drv.pending:
+                    return self.out(204)   # its caller already gave up
+                if me != drv.sid:
+                    # a newer page has polled since this request started: this poller belongs to a page that
+                    # reloaded or navigated away, and its socket may still accept the write. Leave it to the new page.
+                    drv.cmds.put(c)
+                    return self.out(204)
+                drv.delivered[c["id"]] = me
                 try:
                     return self.out(200, json.dumps(c).encode())
                 except OSError:
+                    drv.delivered.pop(c["id"], None)
                     drv.cmds.put(c)
                     return None
             if path == "/__ping":
                 return self.out(200, json.dumps({"last_poll": drv.last_poll, "age": time.time() - drv.last_poll,
-                                                 "href": drv.href, "sid": drv.sid, "polls": drv.polls}).encode())
+                                                 "href": drv.href, "sid": drv.sid, "polls": drv.polls, "vis": drv.vis}).encode())
             return self.out(404)
 
         def do_POST(self):

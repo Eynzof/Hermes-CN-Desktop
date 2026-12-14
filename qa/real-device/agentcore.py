@@ -66,15 +66,43 @@ class Core:
         inject.remove(self.inside(a["rt"]))
         return True
 
+    def reveal(self) -> bool:
+        """Platform hook: bring our own app window forward when the page is suspended. Default: nothing."""
+        return False
+
+    def _page_asleep(self) -> bool:
+        d = self.driver
+        return bool(d and d.last_poll and (d.vis == "hidden" or time.time() - d.last_poll > 20))
+
+    def _wake_page(self, wait: float = 8.0) -> bool:
+        if not self.reveal():
+            return False
+        t0 = time.time()
+        while time.time() - t0 < wait:
+            if self.driver.last_poll > t0 and self.driver.vis != "hidden":
+                return True
+            time.sleep(0.2)
+        return False
+
     def op_js(self, a):
         self.ensure_driver()
-        return self.driver.run_js(a["code"], float(a.get("t", 60)))
+        woke = self._wake_page() if self._page_asleep() else None
+        r = self.driver.run_js(a["code"], float(a.get("t", 60)))
+        if not r.get("ok") and str(r.get("err") or "").startswith("TIMEOUT") and not r.get("delivered") and self._page_asleep():
+            # the page went to sleep before it took the command: wake it and run the command once more
+            woke = self._wake_page()
+            if woke:
+                r = self.driver.run_js(a["code"], float(a.get("t", 60)))
+        if woke is not None:
+            r["woke_page"] = woke
+        return r
 
     def op_page(self, a):
         self.ensure_driver()
         d = self.driver
         return {"alive": d.alive(float(a.get("within", 30))), "age": time.time() - d.last_poll if d.last_poll else None,
-                "href": d.href, "sid": d.sid, "polls": d.polls}
+                "href": d.href, "sid": d.sid, "polls": d.polls, "vis": d.vis,
+                "hidden_s": round(time.time() - d.hidden_since, 1) if d.hidden_since else 0}
 
     def op_api(self, a):
         url = f"http://127.0.0.1:{self.api_port}{a['path']}"
@@ -83,9 +111,10 @@ class Core:
             data = json.dumps(a["body"]).encode()
         req = urllib.request.Request(url, data=data, method=a.get("method") or ("POST" if data else "GET"))
         req.add_header("content-type", "application/json")
-        if a.get("auth", True) and self.token:
-            req.add_header("Authorization", "Bearer " + self.token)
-            req.add_header("X-Hermes-Session-Token", self.token)
+        tok = a.get("token") or self.token  # an explicit token: e.g. the previous launch's, after a crash
+        if a.get("auth", True) and tok:
+            req.add_header("Authorization", "Bearer " + tok)
+            req.add_header("X-Hermes-Session-Token", tok)
         t = time.time()
         try:
             with NOPROXY.open(req, timeout=float(a.get("t", 20))) as r:
@@ -134,6 +163,29 @@ class Core:
             if p.is_file() and a.get("hash") and st.st_size < 50_000_000:
                 d["sha256"] = hashlib.sha256(p.read_bytes()).hexdigest()
             out[s] = d
+        return out
+
+    def op_zipscan(self, a):
+        """List a zip and count needle / regex hits per member. Never returns member content."""
+        import re
+        import zipfile
+        p = self.inside(a["path"])
+        needles = [str(n).encode() for n in a.get("needles") or []]
+        regs = [re.compile(str(r).encode()) for r in a.get("regex") or []]
+        out = {"names": [], "hits": []}
+        with zipfile.ZipFile(p) as z:
+            for info in z.infolist():
+                out["names"].append([info.filename, info.file_size])
+                if info.is_dir() or info.file_size > 50_000_000:
+                    continue
+                b = z.read(info)
+                for i, n in enumerate(needles):
+                    if n and n in b:
+                        out["hits"].append({"member": info.filename, "needle": i})
+                for r in regs:
+                    k = len(r.findall(b))
+                    if k:
+                        out["hits"].append({"member": info.filename, "regex": r.pattern.decode(), "count": k})
         return out
 
     def op_ls(self, a):
@@ -239,6 +291,52 @@ class Core:
                     continue
                 out[str(p.relative_to(root))] = [st.st_size if n in fns else -1, round(st.st_mtime, 3), oct(st.st_mode & 0o7777)]
         return out
+
+    def op_port_open(self, a):
+        """Does something accept TCP connections on 127.0.0.1:<port> right now?"""
+        import socket
+        try:
+            with socket.create_connection(("127.0.0.1", int(a["port"])), timeout=float(a.get("t", 2))):
+                return True
+        except OSError:
+            return False
+
+    def op_token(self, a):
+        """The session token of the current launch (made by this harness for the test, not a user secret)."""
+        return self.token
+
+    def op_webhook(self, a):
+        """POST a generic-HMAC-V2 signed JSON body to the gateway's webhook listener on loopback."""
+        import hmac
+        body = json.dumps(a["body"], ensure_ascii=False).encode()
+        ts = str(int(time.time()))
+        sig = hmac.new(a["secret"].encode(), ts.encode() + b"." + body, hashlib.sha256).hexdigest()
+        rid = a.get("delivery") or ("rdqa-" + ts + "-" + hashlib.sha256(body).hexdigest()[:8])
+
+        def send(host):
+            req = urllib.request.Request(f"http://{host}:{int(a['port'])}/webhooks/{a['route']}", data=body, method="POST")
+            req.add_header("content-type", "application/json")
+            req.add_header("X-Webhook-Timestamp", ts)
+            req.add_header("X-Webhook-Signature-V2", sig)
+            req.add_header("X-Request-ID", rid)
+            t = time.time()
+            try:
+                with NOPROXY.open(req, timeout=float(a.get("t", 20))) as r:
+                    raw, status = r.read(), r.status
+            except urllib.error.HTTPError as e:
+                raw, status = e.read(), e.code
+            except (OSError, urllib.error.URLError) as e:
+                return {"status": 0, "error": type(e).__name__ + ": " + str(e)[:200]}
+            try:
+                out = json.loads(raw)
+            except ValueError:
+                out = raw.decode("utf-8", "replace")[:2000]
+            return {"status": status, "json": out, "ms": int((time.time() - t) * 1000)}
+        r = send("127.0.0.1")
+        if r["status"] == 0:
+            # refused on IPv4: say whether the listener answers on IPv6 loopback (a v6-only socket)
+            r["ipv6_loopback"] = send("[::1]")
+        return r
 
     def op_db(self, a):
         """Read-only SQL on a sqlite file inside the run dir."""

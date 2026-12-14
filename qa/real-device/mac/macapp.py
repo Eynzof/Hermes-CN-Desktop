@@ -154,14 +154,14 @@ def main_pid(dirs: RunDirs) -> int | None:
 
 
 # ---------------------------------------------------------------- launch / quit
-def launch(dirs: RunDirs, env: dict, mode: str = "open", hidden: bool = False) -> int | None:
+def launch(dirs: RunDirs, env: dict, mode: str = "open", hidden: bool = False, app_args=None) -> int | None:
     """mode=open: LaunchServices, in the background (-g), optionally hidden (-j).
     mode=exec: run the binary directly as our child."""
     app = dirs.app()
     log = dirs.logs / "app.log"
     if mode == "exec":
         f = open(log, "ab")
-        p = subprocess.Popen([str(app / EXE_REL)], cwd=str(dirs.run), env=env, stdout=f,
+        p = subprocess.Popen([str(app / EXE_REL)] + list(app_args or []), cwd=str(dirs.run), env=env, stdout=f,
                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         return p.pid
     args = ["open", "-n", "-g"] + (["-j"] if hidden else [])
@@ -174,6 +174,8 @@ def launch(dirs: RunDirs, env: dict, mode: str = "open", hidden: bool = False) -
         if k not in env:
             args += ["--env", f"{k}="]
     args += ["--stdout", str(log), "--stderr", str(log), str(app)]
+    if app_args:
+        args += ["--args"] + list(app_args)
     subprocess.run(args, check=True, env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": os.environ.get("HOME", "")})
     for _ in range(100):
         pid = main_pid(dirs)
@@ -240,6 +242,69 @@ def remove_launchd(label: str) -> bool:
 def real_home() -> Path:
     import pwd
     return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def launchd_view(homes) -> dict:
+    """Names only: hermes-looking plists in each home's LaunchAgents, and hermes labels in `launchctl list`."""
+    import re as _re
+    pat = _re.compile(r"hermes|cn\.org\.hermesagent", _re.I)
+    plists = {}
+    for h in homes:
+        d = Path(h) / "Library" / "LaunchAgents"
+        plists[str(h)] = sorted(x.name for x in d.glob("*.plist") if pat.search(x.name)) if d.is_dir() else []
+    out = subprocess.run(["launchctl", "list"], capture_output=True, text=True, timeout=30).stdout
+    labels = sorted({ln.split("\t")[-1] for ln in out.splitlines()[1:] if pat.search(ln)})
+    return {"plists": plists, "labels": labels}
+
+
+def _confdir(name: str):
+    try:
+        out = subprocess.run(["getconf", name], capture_output=True, text=True, timeout=10).stdout.strip()
+        return Path(out) if out else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def top_names(home: Path) -> dict:
+    """Names only: entries directly under the real home, its Library, and Library/LaunchAgents."""
+    out = {}
+    for key, d in (("home", home), ("Library", home / "Library"), ("LaunchAgents", home / "Library" / "LaunchAgents")):
+        try:
+            out[key] = sorted(x.name for x in d.iterdir())
+        except OSError:
+            out[key] = []
+    return out
+
+
+def changed_outside(home: Path, run: Path, since: float, exclude) -> list:
+    """Entries (depth 1 under each root) whose mtime is >= since, outside the run dir. Names and mtimes only."""
+    lib = home / "Library"
+    roots = [home, home / ".cache", home / ".config", home / ".local" / "share",
+             lib / "Application Support", lib / "Caches", lib / "Preferences", lib / "Logs", lib / "WebKit",
+             lib / "HTTPStorages", lib / "Saved Application State", lib / "LaunchAgents", lib / "Containers",
+             Path("/private/tmp")]
+    for name in ("DARWIN_USER_CACHE_DIR", "DARWIN_USER_TEMP_DIR"):
+        d = _confdir(name)
+        if d:
+            roots.append(d)
+    ex = [str(Path(e).expanduser()) for e in exclude] + [str(run)]
+    out = []
+    for r in roots:
+        try:
+            kids = list(r.iterdir())
+        except OSError:
+            continue
+        for k in kids:
+            ks = str(k)
+            if any(ks == e or ks.startswith(e.rstrip("/") + "/") for e in ex):
+                continue
+            try:
+                st = k.lstat()
+            except OSError:
+                continue
+            if st.st_mtime >= since:
+                out.append({"path": ks.replace(str(home), "~"), "mtime": round(st.st_mtime, 1), "dir": k.is_dir()})
+    return out
 
 
 def guarded_paths(home: Path) -> list[Path]:

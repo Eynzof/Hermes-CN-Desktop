@@ -1,4 +1,140 @@
 {
-  "note": "A FAIL listed here reports as KNOWN until `until` (a Desktop version). Needs an issue link and who approved it. Remove the entry once fixed.",
-  "items": []
+  "note": "A FAIL listed here reports as KNOWN until `until` (a Desktop version), or for a kernel (Core) issue while the bundled kernel is `runtime_through` or older. Needs an issue link and who approved it. Remove the entry once fixed.",
+  "items": [
+    {
+      "case": "CRON-02",
+      "platform": "both",
+      "until": "1.0.0-qa.4",
+      "issue": "D1 PR（正在开；退出后零网关进程、零本 App 的 hermes launchd 条目）",
+      "note": "没配 IM 时定时任务拉起的按需网关和 launchd 标签在 App 退出后还在。定性：退出后定时任务不在后台继续跑，和 0.9.7 一样",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    },
+    {
+      "case": "GW-08",
+      "platform": "both",
+      "until": "1.0.0-qa.4",
+      "issue": "D1 PR（正在开；退出后零网关进程、零本 App 的 hermes launchd 条目）",
+      "note": "前面用例留下的网关被沿用（残留网关）",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    },
+    {
+      "case": "LIFE-02",
+      "platform": "both",
+      "until": "1.0.0-qa.4",
+      "issue": "D1 PR（正在开；退出后零网关进程、零本 App 的 hermes launchd 条目）",
+      "note": "反复打开退出后有残留网关",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    },
+    {
+      "case": "GW-05",
+      "platform": "both",
+      "until": "1.0.0-qa.4",
+      "issue": "D1 PR（正在开；退出后零网关进程、零本 App 的 hermes launchd 条目）",
+      "note": "停止网关后残留网关 / launchd 条目",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    },
+    {
+      "case": "ENV-01",
+      "platform": "both",
+      "until": "1.0.0-qa.4",
+      "issue": "ffaca22a（删掉环境检查的两项浏览器能力），随 D1 同一个 PR",
+      "note": "qa.3 仍有 agent-browser、浏览器执行文件两项",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    },
+    {
+      "case": "CHAT-10",
+      "platform": "both",
+      "until": "1.0.0-qa.4",
+      "issue": "F-01：desktop-10-fixes 单独开的 PR（删除对话补上 mutation-snapshot 字段）",
+      "note": "删除对话不带 mutation-snapshot 字段，内核返回 409，页面不报错",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    },
+    {
+      "case": "LIFE-04",
+      "platform": "both",
+      "until": "1.0.0-qa.4",
+      "issue": "D1 PR #763（看门狗和退出清理；退出后零网关进程、零本 App 的 hermes launchd 条目）",
+      "note": "F-02：强杀内核后网关被挂到 launchd 下活下来，之后退出 App 也不停它。qa.4 起要求零残留，判定不放宽",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    },
+    {
+      "case": "GW-06",
+      "platform": "both",
+      "until": "1.0.0-qa.4",
+      "issue": "D1 PR #763（已合并，带 F-04 的修复）",
+      "note": "F-04：内核崩溃恢复时桌面端自己停掉网关，看门狗当成用户停止，不再拉起，IM 一直断（只在 mac 上复现）",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    },
+    {
+      "case": "GW-07",
+      "platform": "both",
+      "until": "1.0.0-qa.4",
+      "issue": "D1 PR #763（看门狗和退出清理；退出后零网关进程、零本 App 的 hermes launchd 条目）",
+      "note": "F-05：看门狗用 gateway run --replace 顶替 sessions-only 网关后，退出 App 不停这个网关（A7、Windows 都复现）。qa.4 起要求零残留，判定不放宽",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    },
+    {
+      "case": "MAC-01",
+      "platform": "mac",
+      "until": "1.0.0-qa.4",
+      "issue": "D1 PR #763（看门狗和退出清理；退出后零网关进程、零本 App 的 hermes launchd 条目）",
+      "note": "CRON-02 那条问题留下的 com.nousresearch.hermes.runtime.* launchd 标签（同因）",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    },
+    {
+      "case": "UPG-03",
+      "platform": "both",
+      "until": "1.0.0-qa.4",
+      "issue": "F-07：Desktop 在 #763 合并后另开的 PR（启动时替换不是当前内核起的网关，退出时连旧版本的网关一起清掉）",
+      "note": "从 0.9.7 升级：上一版留下的 IM 网关被 1.0 当成自己的继续用，1.0 退出后还在（A7、Windows 都复现）。qa.4 起要求只有一个网关、退出零残留",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    },
+    {
+      "case": "APR-05",
+      "platform": "both",
+      "until": "1.0.0-qa.4",
+      "issue": "#762（审批默认标注，只改标注不迁移）",
+      "note": "qa.3 的审批设置把“手动审批”写死成默认，和内核实际生效的 smart 不一致",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    },
+    {
+      "case": "IM-04",
+      "platform": "both",
+      "runtime_through": "1.0.3-cn.2",
+      "issue": "F-06：Core 问题，1.0 用内核 1.0.3-cn.2，不出新内核，1.0 里不修；发布说明列为已知问题",
+      "note": "飞书凭据无效、适配器重试时停止网关要卡约 60 秒。IM-04 按观察项记录，不判失败；登记在这里供下一个内核版本复核",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    },
+    {
+      "case": "MOD-04",
+      "platform": "both",
+      "runtime_through": "1.0.3-cn.2",
+      "issue": "F-03：Core 文案，1.0 不修，记入 Core 跟进清单",
+      "note": "模型服务 503 重试提示、404 找不到模型时内核写进对话的提示是英文（界面自己的错误卡片是中文）。MOD-04 只核对界面的中文卡片，不判这一条",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    },
+    {
+      "case": "APR-06",
+      "platform": "both",
+      "until": "1.0.0-qa.4",
+      "issue": "#762（审批默认标注，只改标注不迁移）",
+      "note": "同 APR-05，升级路径：qa.3 把“手动审批”写死成默认",
+      "approved_by": "总控（12-14）",
+      "approved_at": "2026-12-14"
+    }
+  ]
 }

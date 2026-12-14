@@ -2,7 +2,7 @@
 """Hermes CN Desktop real-device QA. Runs on the controller (a mac); drives it, a remote mac and a Windows machine.
 
   rdqa.py run    --pkg 1.0.0-qa.3 --tier P0 --target a7|mb|win|all [--cases 'GW-*,CRON-02'] [--from 0.9.7]
-  rdqa.py report <run-id> [--against <run-id>]
+  rdqa.py report <run-id>[,<run-id>...] [--against <run-id>[,...]] [--name <id>] [--publish]
   rdqa.py clean  <run-id>
   rdqa.py doctor
   rdqa.py cases  [--markdown]
@@ -80,10 +80,14 @@ def cmd_run(a) -> int:
     for t in targets:
         ex = execs.EXECUTORS[t](run_id, ev / t)
         (ev / t).mkdir(parents=True, exist_ok=True)
+        if a.when_locked:
+            execs.SITE.setdefault(t, {})["when_locked"] = a.when_locked
         runner.log(f"[{t}] deploy", logf)
         try:
             ex.deploy(pkg, dist_host, pkg.desktop_sha, prev)
             ex.start()
+            if a.no_page and not getattr(ex, "page_skip", None):
+                ex.page_skip = ("no-page", f"{t} 本轮按 --no-page 只跑不驱动页面的检查")
         except Exception as e:  # noqa: BLE001
             busy = isinstance(e, execs.Busy)
             runner.log(f"[{t}] {'machine busy' if busy else 'blocked' if isinstance(e, execs.Blocked) else 'start failed'}: {e}", logf)
@@ -148,11 +152,24 @@ def _publish(run_id, ev: Path):
 
 
 def cmd_report(a) -> int:
-    res = _load(a.run_id)
-    if not res:
-        raise SystemExit("no results.json for " + a.run_id)
-    md = report.render(res, _load(a.against) if a.against else None)
-    (RUNS / a.run_id / "report.zh.md").write_text(md, encoding="utf-8")
+    """One run, or several runs merged (e.g. one per machine) into a report named --name."""
+    ids = [x.strip() for x in a.run_id.split(",") if x.strip()]
+    missing = [i for i in ids if not _load(i)]
+    if missing:
+        raise SystemExit("no results.json for " + ", ".join(missing))
+    res = report.merge([_load(i) for i in ids], a.name if len(ids) > 1 or a.name else None)
+    if a.relabel_known:
+        report.relabel_known(res, core.Known(HERE / "known-issues.json"))
+    base = report.merge([_load(i) for i in a.against.split(",")], "+".join(a.against.split(","))) if a.against else None
+    md = report.render(res, base)
+    out = RUNS / (a.name or ids[0])
+    out.mkdir(parents=True, exist_ok=True)
+    if len(ids) > 1 or a.name:
+        (out / "results.json").write_text(json.dumps(res, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    (out / "report.zh.md").write_text(md, encoding="utf-8")
+    if a.publish and NOTES:
+        NOTES.mkdir(parents=True, exist_ok=True)
+        shutil.copy(out / "report.zh.md", NOTES / f"{a.name or ids[0]}.zh.md")
     print(md)
     return 0
 
@@ -208,9 +225,19 @@ def main():
     r.add_argument("--from", dest="prev")
     r.add_argument("--against")
     r.add_argument("--run-id")
+    r.add_argument("--no-page", action="store_true",
+                   help="run only the cases that never drive the App's page (pkg phase and no_page cases) whatever the "
+                        "screen state; the rest SKIP (e.g. the MacBook when only its non-page checks are agreed)")
+    r.add_argument("--when-locked", choices=["refuse", "no-page"],
+                   help="mac executor with a locked screen: refuse to start (default), or run only the cases that never "
+                        "drive the App's page (pkg phase and no_page cases such as LIFE-01, ISO-04); the rest SKIP")
     p = sub.add_parser("report")
-    p.add_argument("run_id")
-    p.add_argument("--against")
+    p.add_argument("run_id", help="run id, or several comma-separated (merged; later runs win for the same case and executor)")
+    p.add_argument("--against", help="baseline run id(s), comma-separated")
+    p.add_argument("--name", help="id for the merged report (its results.json and report.zh.md go to runs/<name>/)")
+    p.add_argument("--publish", action="store_true", help="also copy the report to the shared notes folder")
+    p.add_argument("--relabel-known", action="store_true",
+                   help="apply the current known-issues.json to FAIL results (runs made before an entry was approved)")
     c = sub.add_parser("clean")
     c.add_argument("run_id")
     c.add_argument("--evidence", action="store_true")

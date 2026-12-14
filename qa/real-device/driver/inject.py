@@ -26,8 +26,8 @@ for(const k of["log","warn","error"]){const o=console[k];console[k]=(...a)=>{try
 addEventListener("error",e=>R.errors.push([Date.now(),String(e.message||e).slice(0,400)]));
 addEventListener("unhandledrejection",e=>R.errors.push([Date.now(),"unhandled: "+String((e.reason&&e.reason.message)||e.reason).slice(0,400)]));
 const AF=Object.getPrototypeOf(async function(){}).constructor;
-(async()=>{for(;;){try{const r=await fetch(P+"/__next?sid="+R.sid+"&href="+encodeURIComponent(location.href),{cache:"no-store"});
-if(r.status===200){const c=await r.json();let o=null,err=null;const t=Date.now();try{o=await(new AF(c.js))();if(o===undefined)o=null}catch(e){err=String((e&&e.stack)||e).slice(0,3000)}
+(async()=>{for(;;){try{const r=await fetch(P+"/__next?sid="+R.sid+"&href="+encodeURIComponent(location.href)+"&vis="+document.visibilityState,{cache:"no-store"});
+if(r.status===200){const c=await r.json();let o=null,err=null;const t=Date.now();try{o=await(new AF(c.js))();if(o===undefined)o=null}catch(e){err=String(e&&e.message?e.name+": "+e.message+"\n"+(e.stack||""):e).slice(0,3000)}
 await fetch(P+"/__done",{method:"POST",body:JSON.stringify({id:c.id,o,err,ms:Date.now()-t})})}}catch(_){await new Promise(z=>setTimeout(z,500))}}})();})();</script>"""
 
 

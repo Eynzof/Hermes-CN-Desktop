@@ -21,6 +21,12 @@ def run_executor(run, ex, cases, logfile, out: list):
             r = core.Result(c.id, ex.name, "NOTRUN", summary=run.abort[ex.name])
             out.append(r)
             continue
+        skip = getattr(ex, "page_skip", None)  # (kind, reason): a locked screen, or --no-page
+        if skip and c.phase != "pkg" and not c.no_page:
+            out.append(core.Result(c.id, ex.name, "SKIP", details={"skip": skip[0]},
+                                   summary=f"{skip[1]}：这条要驱动页面，本轮不跑（SKIP {skip[0]}）；mac 的页面用例以 A7 为准"))
+            log(f"[{ex.name}] {c.id} -> SKIP ({skip[0]})", logfile)
+            continue
         log(f"[{ex.name}] {c.id} {c.title}", logfile)
         try:
             r = core.run_case(run, ex, c)
