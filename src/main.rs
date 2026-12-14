@@ -79,11 +79,7 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
             handle.owns_process,
             handle.ownership_marker_path
         );
-        handle.stop_with_token(session_token.as_deref());
-        if handle.owns_process {
-            // Detached from our process tree, so the dashboard stop misses it.
-            hermes_agent_cn::gateway_watchdog::stop_sessions_only_gateway(&hermes_home);
-        }
+        handle.stop_for_app_exit(session_token.as_deref(), &hermes_home);
     }
 }
 

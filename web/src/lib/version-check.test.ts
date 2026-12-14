@@ -11,6 +11,15 @@ import {
 } from "./version-check";
 import { EXPECTED_BACKEND_VERSION } from "./build-info";
 
+// These cases pin the Desktop 0.9 rule (Core 0.21 / 0.23, official 0.21–0.23
+// remotes), which 0.9.x shells still ship; Desktop 1.0 is covered in
+// version-check-desktop-10.test.ts.
+vi.mock("./build-info", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./build-info")>()),
+  DESKTOP_VERSION: "0.9.7",
+  EXPECTED_BACKEND_VERSION: "0.23.6",
+}));
+
 function stubDesktopRequest(response: unknown, status = 200) {
   const request = vi.fn(async () => ({
     ok: status >= 200 && status < 300,

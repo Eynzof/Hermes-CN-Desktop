@@ -31,7 +31,7 @@ function wrapperFor(client: QueryClient) {
 describe("useRemoveMcpServer", () => {
   beforeEach(() => deleteJSON.mockClear());
 
-  it("refreshes both installed servers and catalog installation state", async () => {
+  it("refreshes the installed servers and never touches the removed catalog", async () => {
     const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
     const invalidate = vi.spyOn(client, "invalidateQueries");
     const { result } = renderHook(() => useRemoveMcpServer(), {
@@ -48,6 +48,6 @@ describe("useRemoveMcpServer", () => {
       expect.anything(),
     );
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["mcp-servers-full"] });
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["mcp-catalog"] });
+    expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ["mcp-catalog"] });
   });
 });

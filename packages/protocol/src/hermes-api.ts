@@ -834,58 +834,6 @@ export const McpEnabledResponse = z.object({
 });
 export type McpEnabledResponse = z.infer<typeof McpEnabledResponse>;
 
-// GET /api/mcp/catalog — Nous 官方审核过的 MCP 目录（optional-mcps/ manifest）。
-export const McpCatalogRequiredEnv = z.object({
-  name: z.string(),
-  prompt: z.string().optional().default(""),
-  required: z.boolean().optional().default(false),
-});
-export type McpCatalogRequiredEnv = z.infer<typeof McpCatalogRequiredEnv>;
-
-export const McpCatalogEntry = z.object({
-  name: z.string(),
-  description: z.string().optional().default(""),
-  source: z.string().optional().default(""),
-  transport: z.string(),
-  auth_type: z.string().optional().default("none"),
-  required_env: z.array(McpCatalogRequiredEnv).optional().default([]),
-  command: z.string().nullable().optional(),
-  args: z.array(z.string()).optional().default([]),
-  url: z.string().nullable().optional(),
-  // git bootstrap（仅 clone+build 类条目有）。
-  install_url: z.string().nullable().optional(),
-  install_ref: z.string().nullable().optional(),
-  bootstrap: z.array(z.string()).optional().default([]),
-  default_enabled: z.array(z.string()).nullable().optional(),
-  post_install: z.string().optional().default(""),
-  needs_install: z.boolean().optional().default(false),
-  installed: z.boolean().optional().default(false),
-  enabled: z.boolean().optional().default(false),
-});
-export type McpCatalogEntry = z.infer<typeof McpCatalogEntry>;
-
-export const McpCatalogDiagnostic = z.object({
-  name: z.string(),
-  kind: z.string(),
-  message: z.string(),
-});
-export type McpCatalogDiagnostic = z.infer<typeof McpCatalogDiagnostic>;
-
-export const McpCatalogResponse = z.object({
-  entries: z.array(McpCatalogEntry),
-  diagnostics: z.array(McpCatalogDiagnostic).optional().default([]),
-});
-export type McpCatalogResponse = z.infer<typeof McpCatalogResponse>;
-
-// POST /api/mcp/catalog/install。background=true 表示 git clone/build 在后台进行。
-export const McpCatalogInstallResponse = z.object({
-  ok: z.boolean(),
-  name: z.string().optional(),
-  background: z.boolean().optional().default(false),
-  action: z.string().nullable().optional(),
-});
-export type McpCatalogInstallResponse = z.infer<typeof McpCatalogInstallResponse>;
-
 // ── Analytics (/api/analytics/usage) ──────────────────────────────────
 
 export const AnalyticsTotals = z.object({

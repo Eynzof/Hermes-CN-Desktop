@@ -21,12 +21,13 @@ import {
   prefetchSessionMessages,
   useArchiveSession,
   useDeleteSessions,
+  type DeleteSessionsResult,
   useSessions,
   useUnarchiveSession,
 } from "@/hooks/use-sessions";
 import { useGateway } from "@/hooks/use-gateway";
 import { useSessionBranch } from "@/hooks/use-session-branch";
-import { isSessionRunning } from "@/lib/session-activity";
+import { isSessionRunning, sessionIdMatches } from "@/lib/session-activity";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { lastActivitySec } from "@/lib/sidebar-session-lists";
 import {
@@ -58,6 +59,7 @@ import {
 } from "@/lib/source-pin";
 import { renameSession } from "@/lib/session-rename";
 import { exportSessionJson } from "@/lib/session-export";
+import { describeDeleteFailure, describeSessionMutationError } from "@/lib/session-mutations";
 import {
   SessionDeleteModal,
   SessionBranchErrorModal,
@@ -545,13 +547,23 @@ export function HistoryRoute() {
   }, []);
 
   const closeDeleteDialog = useCallback(() => {
-    if (!deleteSessions.isPending) setDeleteTargets(null);
-  }, [deleteSessions.isPending]);
+    if (deleteSessions.isPending) return;
+    setDeleteTargets(null);
+    // 批量模式下失败原因留在批量栏里；单条删除关掉对话框就不再需要它。
+    if (!bulkDeleteMode) setDeleteFeedback(null);
+  }, [bulkDeleteMode, deleteSessions.isPending]);
 
   const confirmDelete = useCallback(async () => {
     if (!deleteTargets?.length) return;
     const targetIds = deleteTargets.map((session) => session.id);
-    const result = await deleteSessions.mutateAsync(targetIds);
+    setDeleteFeedback(null);
+    let result: DeleteSessionsResult;
+    try {
+      result = await deleteSessions.mutateAsync(targetIds);
+    } catch (error) {
+      setDeleteFeedback(`删除失败：${describeSessionMutationError(error)}`);
+      return;
+    }
     if (result.succeededIds.length > 0) {
       unpinSessions(result.succeededIds);
       setPinnedSessionIds(readPinnedSessionIds());
@@ -560,18 +572,23 @@ export function HistoryRoute() {
         for (const id of result.succeededIds) next.delete(id);
         return next;
       });
-      if (activeSessionId && result.succeededIds.includes(activeSessionId)) {
+      // activeSessionId 可能是运行时 id，删除结果是持久 id，按别名比对。
+      if (result.succeededIds.some((id) => sessionIdMatches(activeSessionId, id))) {
         setActiveSessionId(null);
       }
     }
-    if (result.failureCount > 0) {
-      const sample = result.failed[0]?.error ? `：${result.failed[0].error}` : "";
-      setDeleteFeedback(`已删除 ${result.successCount} 个对话，${result.failureCount} 个删除失败${sample}`);
-    } else {
-      setDeleteFeedback(null);
-      setBulkDeleteMode(false);
-      setSelectedSessionIds(new Set());
+    const failure = describeDeleteFailure(result);
+    if (failure) {
+      // 以前这里只把原因写进批量栏，单条删除时批量栏不显示，用户什么也看不到（F-01）。
+      // 现在对话框不关，只留下失败的对话，原因显示在对话框里，可以直接重试。
+      const failedIds = new Set(result.failed.map((item) => item.id));
+      setDeleteFeedback(failure);
+      setDeleteTargets(deleteTargets.filter((session) => failedIds.has(session.id)));
+      return;
     }
+    setDeleteFeedback(null);
+    setBulkDeleteMode(false);
+    setSelectedSessionIds(new Set());
     setDeleteTargets(null);
   }, [activeSessionId, deleteSessions, deleteTargets, setActiveSessionId]);
 
@@ -924,6 +941,7 @@ export function HistoryRoute() {
         <SessionDeleteModal
           sessions={deleteTargets}
           deleting={deleteSessions.isPending}
+          error={deleteFeedback}
           onClose={closeDeleteDialog}
           onConfirm={confirmDelete}
         />

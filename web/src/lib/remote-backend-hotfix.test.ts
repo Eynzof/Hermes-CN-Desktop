@@ -1,6 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertCompatible, getVersionCheckState, recordRuntimeKernelVersion, resetVersionCheck, verifyBackendVersion } from "./version-check";
 
+// These cases pin the Desktop 0.9 rule (Core 0.21 / 0.23, official 0.21–0.23
+// remotes), which 0.9.x shells still ship; Desktop 1.0 is covered in
+// version-check-desktop-10.test.ts.
+vi.mock("./build-info", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./build-info")>()),
+  DESKTOP_VERSION: "0.9.7",
+  EXPECTED_BACKEND_VERSION: "0.23.6",
+}));
+
 function reply(status: number, body: unknown) {
   return { ok: status === 200, status, statusText: String(status), headers: {}, body: JSON.stringify(body) };
 }
