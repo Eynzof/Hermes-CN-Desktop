@@ -23,8 +23,8 @@ DEFAULTS = {
     "win_base": "C:/HermesAcceptance/rdqa",      # run root on the Windows executor
     "notes_dir": "",                             # optional: also copy report.zh.md here
     "a7": {"label": "mac arm64 (local VM)"},
-    "mb": {"ssh": "", "ssh_opts": [], "label": "mac arm64 (remote)"},
-    "win": {"ssh": "", "ssh_opts": [], "label": "Windows x64"},
+    "mb": {"ssh": "", "ssh_opts": [], "label": "mac arm64 (remote)", "min_idle_s": 1800},
+    "win": {"ssh": "", "ssh_opts": [], "label": "Windows x64", "min_idle_s": 1800},
 }
 
 

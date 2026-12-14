@@ -36,6 +36,28 @@ GATE = {"a7": 28080, "win": 28081, "mb": 28082}
 GATE_ADMIN = 28089
 
 
+class Blocked(RuntimeError):
+    """The machine cannot run the cases now (e.g. its screen is locked): not started, exit 2."""
+
+
+class Busy(RuntimeError):
+    """Someone is using the machine (recent input, or their own Hermes is open): try later."""
+
+
+def check_idle(ex) -> dict:
+    """Refuse to drive a machine someone is using (site: <executor>.min_idle_s, default 1800)."""
+    need = float(SITE.get(ex.name, {}).get("min_idle_s", 1800))
+    r = ex.call("idle", timeout=60)
+    ex.info["idle"] = r
+    if r.get("other_hermes"):
+        raise Busy(f"{ex.name}: other Hermes running: {[o.get('path') or o.get('cmd') for o in r['other_hermes']][:3]}")
+    if 0 <= r.get("idle_s", -1) < need:
+        raise Busy(f"{ex.name}: last input {r['idle_s']:.0f}s ago (< {need:.0f}s)")
+    if r.get("screen_locked"):
+        raise Blocked(f"{ex.name}: screen is locked; the App's page would be suspended (keep it unlocked with the display on)")
+    return r
+
+
 def sh(argv, timeout=600, check=True, input=None) -> str:
     r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout, input=input)
     if check and r.returncode != 0:
@@ -184,6 +206,7 @@ class MacBook(Executor):
                  f"{MB_ADDR} {shlex.quote(cmd)}")
         self.agent = transport.Agent(self.name, SSH + [HOST, inner], self.evidence / "agent.log")
         self.info = self.call("hello")
+        check_idle(self)
         self.run_abs = self.info["run"]
         home = self.run_abs.split("/" + MAC_BASE)[0]
         self.zip = self.zip.replace("$HOME", home)
@@ -252,6 +275,9 @@ class Win(Executor):
                 break
             except transport.AgentError:
                 time.sleep(1)
+        else:
+            raise RuntimeError("win agent did not answer hello")
+        check_idle(self)
 
     def paths(self):
         return {"zip": self.zip, "dist": self.dist, "prev_zip": self.prev_zip}

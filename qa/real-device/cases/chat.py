@@ -72,8 +72,13 @@ def tool01(t):
     a, b = "RDQA", t.marker("T1").split("-", 1)[1]
     mk = f"{a}-{b}"
     t0 = time.time()
-    # the joined marker only exists in the command's output, never in the command text
-    r = _h.chat(t, f"请用终端工具执行这条命令：printf '%s-%s\\n' {a} {b} ，然后把命令输出原样告诉我。", mk)
+    if t.plat == "win":
+        # the Windows shell may be PowerShell or Git Bash: use a command both run the same way
+        cmd, word = f"echo {a}-{b}", "echo"
+    else:
+        # the joined marker only exists in the command's output, never in the command text
+        cmd, word = f"printf '%s-%s\\n' {a} {b}", "printf"
+    r = _h.chat(t, f"请用终端工具执行这条命令：{cmd} ，然后把命令输出原样告诉我。", mk)
     tools = t.ui("tools", timeout=10)
     lines = t.gate(t0)
     names = sorted({n for x in lines for n in (x.get("tool_names") or [])})
@@ -82,7 +87,7 @@ def tool01(t):
     _h.dom(t)
     if "terminal" not in names:
         t.flake(f"模型没有调用终端工具（调用了 {names}）")
-    t.check(any("printf" in (x.get("text") or "") for x in tools), "页面上没有终端工具卡")
+    t.check(any(word in (x.get("text") or "") for x in tools), "页面上没有终端工具卡")
     t.check(r.get("ok") and asst and mk in asst[-1], f"回复里没有命令输出 {mk}")
     t.note(summary=f"调用 terminal，工具卡 {len(tools)} 个，回复含输出 {mk}")
 

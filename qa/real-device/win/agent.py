@@ -88,15 +88,22 @@ class WinCore(agentcore.Core):
                     return
                 c = wl.cls(h)
                 p = wl.wpid(h)
+                if p == os.getpid():
+                    if c == "ConsoleWindowClass":
+                        self.selftest = True
+                    return
                 img = wl.image(p)
                 mine = img.lower().startswith(str(self.run).lower()) or p in self._live_pids()
                 if c in wl.CONSOLE_CLASSES:
+                    # With Windows Terminal as the default console host, a console our App opens shows up
+                    # in a WindowsTerminal.exe window that is not in our process tree: flag every terminal
+                    # window that appears while our App runs.
+                    during = bool(self.app and self.app.poll() is None)
                     rec = {"t": time.time(), "ev": {0x8002: "show", 0x8000: "create", 3: "fg"}.get(ev, ev), "cls": c, "pid": p,
-                           "exe": os.path.basename(img), "mine": mine, "visible": bool(wl.u.IsWindowVisible(h))}
+                           "exe": os.path.basename(img), "mine": mine, "during_app": during,
+                           "visible": bool(wl.u.IsWindowVisible(h))}
                     with self.lock:
                         self.events.append(rec)
-                        if rec["exe"].lower() == "cmd.exe" and getattr(self, "_probe_pid", None) in (p, None):
-                            self.selftest = True
                 elif mine and ev == 3:
                     with self.lock:
                         self.fg.append({"t": time.time(), "cls": c, "pid": p, "exe": os.path.basename(img),
@@ -107,6 +114,10 @@ class WinCore(agentcore.Core):
         self._cb = PROC(on)
         for a, b in ((0x8000, 0x8002), (3, 3)):
             wl.u.SetWinEventHook(a, b, None, self._cb, 0, 0, 0)
+        try:
+            wl.hidden_console_class_window()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
         m = W.MSG()
         while wl.u.GetMessageW(C.byref(m), None, 0, 0) > 0:
             wl.u.TranslateMessage(C.byref(m))
@@ -123,7 +134,7 @@ class WinCore(agentcore.Core):
 
     def _live_pids(self) -> set:
         try:
-            return set(wl.tree(str(self.run), self.roots, os.getpid()))
+            return set(wl.tree(str(self.run), self.roots | wl.job_pids(self.job), os.getpid()))
         except Exception:  # noqa: BLE001
             return set()
 
@@ -160,24 +171,12 @@ class WinCore(agentcore.Core):
             (hh / ".env").write_text(a["env_file"], encoding="utf-8")
         if self.iso_base is None:
             self.iso_base = self._real_snapshot()
-        if not self.selftest:
-            self._probe_console()
-        return {"app": str(exe), "version": self._file_version(exe)}
+        return {"app": str(exe), "version": self._file_version(exe), "hook_selftest": self.selftest}
 
     def _file_version(self, exe: Path) -> str:
         r = subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Item -LiteralPath '{exe}').VersionInfo.ProductVersion"],
                            capture_output=True, text=True, creationflags=0x08000000)
         return r.stdout.strip()
-
-    def _probe_console(self):
-        """Monitor self-test: a minimised, non-activating console must be seen by the hook."""
-        si = subprocess.STARTUPINFO()
-        si.dwFlags = 1
-        si.wShowWindow = 7  # SW_SHOWMINNOACTIVE
-        p = subprocess.Popen(["cmd", "/c", "ping -n 2 127.0.0.1 >nul"], creationflags=0x10, startupinfo=si)
-        self._probe_pid = None
-        p.wait()
-        time.sleep(0.5)
 
     def _env(self, extra):
         b = self.box
@@ -189,9 +188,32 @@ class WinCore(agentcore.Core):
                  HERMES_DESKTOP_API_PORT=str(self.api_port), HERMES_DESKTOP_SESSION_TOKEN=self.token,
                  HERMES_NO_ANALYTICS="1", NO_PROXY="127.0.0.1,localhost",
                  HERMES_RUNTIME_UPDATE_MANIFEST_URL="http://127.0.0.1:9/off", HERMES_UI_UPDATE_MANIFEST_URL="http://127.0.0.1:9/off",
-                 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=29222")
+                 # nobody watches the window: keep the page running when it is covered or the screen is off
+                 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=("--remote-debugging-port=29222 --disable-backgrounding-occluded-windows "
+                                                        "--disable-renderer-backgrounding --disable-background-timer-throttling "
+                                                        "--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling"))
         e.update(extra or {})
         return e
+
+    def op_inject(self, a):
+        self.ensure_driver()
+        rt = self.inside(a["rt"]) if a.get("rt") else self.box.rt
+        return agentcore.inject.install(rt, Path(a["dist"]), self.drv_port)
+
+    def op_idle(self, a):
+        """Is someone using this machine? Input idle time of this session, and Hermes processes not ours."""
+        base = str(self.run.parent).lower()
+        others = []
+        for p, (pp, exe) in wl.snap().items():
+            x = exe.lower()
+            if x == APP_EXE.lower() or x.startswith("hermes-agent-cn-runtime") or x == "hermes.exe":
+                img = wl.image(p)
+                if not img.lower().startswith(base):
+                    others.append({"pid": p, "exe": exe, "path": img})
+        return {"idle_s": round(wl.idle_seconds(), 1), "other_hermes": others}
+
+    def op_bye(self, a):
+        return self.op_cleanup(a)
 
     def op_launch(self, a):
         if self.app and self.app.poll() is None:
@@ -202,7 +224,7 @@ class WinCore(agentcore.Core):
         self.job = self.job or wl.job(80, breakaway=True, kill_on_close=True)
         log = open(self.box.logs / time.strftime("app-%H%M%S.log"), "wb")
         self.t_launch = time.time()
-        self.app = wl.spawn([str(exe)], self.job, self._env(a.get("env")), str(exe.parent), log, hidden=False)
+        self.app = wl.spawn([str(exe)], self.job, self._env(a.get("env")), str(exe.parent), log, hidden=False, noactivate=True)
         self.roots = {self.app.pid}
         return {"pid": self.app.pid, "t": self.t_launch}
 
@@ -255,7 +277,7 @@ class WinCore(agentcore.Core):
 
     def op_procs(self, a):
         rows = []
-        for p, (pp, exe, b) in sorted(wl.tree(str(self.run), self.roots, os.getpid()).items()):
+        for p, (pp, exe, b) in sorted(wl.tree(str(self.run), self.roots | wl.job_pids(self.job), os.getpid()).items()):
             cmd = wl.cmdline(p) if "hermes-agent-cn-runtime" in exe.lower() else ""
             rows.append({"pid": p, "ppid": pp, "born": b, "exe": exe, "role": self._role(exe, cmd),
                          "cmd": (cmd or wl.image(p)).replace(str(self.run), "<run>")[:300]})
@@ -274,7 +296,7 @@ class WinCore(agentcore.Core):
     def op_kill_all(self, a):
         killed = []
         for _ in range(3):
-            t = wl.tree(str(self.run), self.roots, os.getpid())
+            t = wl.tree(str(self.run), self.roots | wl.job_pids(self.job), os.getpid())
             if not t:
                 break
             for p, (pp, exe, b) in t.items():
@@ -303,7 +325,7 @@ class WinCore(agentcore.Core):
     def op_console_events(self, a):
         with self.lock:
             ev = list(self.events)
-        consoles = [e for e in ev if e.get("mine")]
+        consoles = [e for e in ev if e.get("mine") or (e.get("during_app") and e.get("exe", "").lower() in wl.TERMINAL_EXES)]
         return {"selftest": self.selftest, "events": ev[-200:], "consoles": consoles}
 
     def op_authenticode(self, a):

@@ -81,8 +81,20 @@ def cmd_run(a) -> int:
         ex = execs.EXECUTORS[t](run_id, ev / t)
         (ev / t).mkdir(parents=True, exist_ok=True)
         runner.log(f"[{t}] deploy", logf)
-        ex.deploy(pkg, dist_host, pkg.desktop_sha, prev)
-        ex.start()
+        try:
+            ex.deploy(pkg, dist_host, pkg.desktop_sha, prev)
+            ex.start()
+        except Exception as e:  # noqa: BLE001
+            busy = isinstance(e, execs.Busy)
+            runner.log(f"[{t}] {'machine busy' if busy else 'blocked' if isinstance(e, execs.Blocked) else 'start failed'}: {e}", logf)
+            for other in [ex] + list(run.execs.values()):
+                try:
+                    other.teardown()
+                except Exception as e2:  # noqa: BLE001
+                    runner.log(f"[{other.name}] teardown: {e2}", logf)
+            if tunnel:
+                tunnel.terminate()
+            return 3 if busy else 2
         runner.log(f"[{t}] agent up: {ex.info}", logf)
         run.add_executor(ex)
         selected[t] = core.select(a.tier, ex.platform, patterns, only=a.only)

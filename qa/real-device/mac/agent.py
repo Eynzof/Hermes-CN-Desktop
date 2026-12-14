@@ -220,6 +220,24 @@ class MacCore(agentcore.Core):
             self.caff = None
         return out
 
+    def op_idle(self, a):
+        """Is someone using this machine? HID idle time, and Hermes processes that are not this run's."""
+        out = subprocess.run(["ioreg", "-c", "IOHIDSystem"], capture_output=True, text=True).stdout
+        m = re.search(r'"HIDIdleTime" = (\d+)', out)
+        idle = int(m.group(1)) / 1e9 if m else -1.0
+        base = str(self.run.parent)
+        ps = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+        others = []
+        for line in ps.splitlines():
+            pid, _, cmd = line.strip().partition(" ")
+            if ("Hermes Agent CN Desktop" in cmd or "hermes-agent-cn-runtime" in cmd) and base not in cmd:
+                others.append({"pid": int(pid), "cmd": cmd[:200]})
+        # a locked screen (or the lock screen of a sleeping display) suspends the App's WKWebView: nothing that
+        # drives the page can run, so the controller refuses to start instead of failing every page case
+        root = subprocess.run(["ioreg", "-n", "Root", "-d1"], capture_output=True, text=True).stdout
+        locked = '"CGSSessionScreenIsLocked"=Yes' in root
+        return {"idle_s": round(idle, 1), "other_hermes": others, "screen_locked": locked}
+
     def op_bye(self, a):
         self._stop.set()
         return self.op_cleanup(a)

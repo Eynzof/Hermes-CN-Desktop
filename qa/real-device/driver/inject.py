@@ -33,9 +33,9 @@ await fetch(P+"/__done",{method:"POST",body:JSON.stringify({id:c.id,o,err,ms:Dat
 
 def sha256_dir(path: Path) -> str:
     h = hashlib.sha256()
-    for p in sorted(path.rglob("*")):
+    for p in sorted(path.rglob("*"), key=lambda q: q.relative_to(path).as_posix()):
         if p.is_file():
-            h.update(str(p.relative_to(path)).encode())
+            h.update(p.relative_to(path).as_posix().encode())
             h.update(hashlib.sha256(p.read_bytes()).digest())
     return h.hexdigest()
 

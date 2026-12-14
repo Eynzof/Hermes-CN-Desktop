@@ -36,7 +36,7 @@ def ins01(t):
 @case("INS-02", "P0", "页脚显示 App 和内核版本", phase="install", order=11, timeout=120)
 def ins02(t):
     _h.ensure_running(t)
-    foot, _ = _h.poll(lambda: t.ui("footer", timeout=10), 30, 1)
+    foot, _ = _h.poll(lambda: (lambda x: x if isinstance(x, str) and x else None)(t.ui("footer", timeout=10)), 30, 1)
     frag = t.run.pkg.fragment(t.plat)
     want = {"app": "v" + t.run.pkg.version, "kernel": "v" + t.expect["runtime"]["core_version"],
             "kernel_sha": (frag.get("coreSha") or "")[:4], "ui_sha": (frag.get("desktopSha") or "")[:4]}

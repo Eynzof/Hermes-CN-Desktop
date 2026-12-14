@@ -32,7 +32,8 @@ python3 qa/real-device/rdqa.py cases --markdown
 - `--target`：`a7`（控制端本机）、`mb`（mac 真机）、`win`，逗号分隔；`all` = `mb,win`，两台并行。
 - `--cases`：在 `--tier` 选出的用例之外追加这些编号（支持 `*`，可以跨级别）；加 `--only` 则只跑这些编号，用于调试和复测，不能当准入结论。
 - `--from`：升级用例的起点版本，默认 `expect/1.0.json` 的 `prev_release`。
-- 退出码：0 全部 PASS/KNOWN；1 有 FAIL 或 NOTRUN；2 环境问题（网关或 Strata 不通），没开始测。
+- 退出码：0 全部 PASS/KNOWN；1 有 FAIL 或 NOTRUN；2 环境问题（网关或 Strata 不通、执行端起不来），没开始测；3 机器有人在用（最近 `min_idle_s` 秒内有键鼠输入，或开着不属于本轮的 Hermes），没开始测，稍后再跑。
+- mac 执行端屏幕锁定时（`ioreg` 的 `CGSSessionScreenIsLocked`）不开跑，退出码 2：锁屏或屏幕熄灭时 WKWebView 被挂起，驱动页面的用例全会超时。夜里在别人的 Mac 上跑，要那台机器保持解锁、屏幕常亮。
 
 在别人日常用的机器上弹窗口的轮次，先按 SOP 2.3 告知机器主人。
 

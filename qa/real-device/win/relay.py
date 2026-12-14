@@ -20,6 +20,7 @@ def main():
         line = line.strip()
         if not line:
             continue
+        msg = None
         try:
             msg = json.loads(line)
             req = urllib.request.Request(url, data=line.encode(), method="POST", headers={"content-type": "application/json"})
@@ -32,5 +33,4 @@ def main():
 
 
 if __name__ == "__main__":
-    msg = None
     main()

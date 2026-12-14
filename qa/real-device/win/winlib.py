@@ -28,6 +28,9 @@ k.QueryFullProcessImageNameW.argtypes = [W.HANDLE, W.DWORD, W.LPWSTR, C.POINTER(
 k.CreateToolhelp32Snapshot.restype = W.HANDLE
 k.CreateToolhelp32Snapshot.argtypes = [W.DWORD, W.DWORD]
 k.GetProcessTimes.argtypes = [W.HANDLE] + [C.c_void_p] * 4
+k.GetModuleHandleW.restype = W.HMODULE
+k.GetModuleHandleW.argtypes = [W.LPCWSTR]
+k.GetTickCount.restype = W.DWORD
 nt.NtResumeProcess.argtypes = [W.HANDLE]
 u.GetClassNameW.argtypes = [W.HWND, W.LPWSTR, C.c_int]
 u.GetWindowThreadProcessId.argtypes = [W.HWND, C.POINTER(W.DWORD)]
@@ -37,6 +40,46 @@ u.GetForegroundWindow.restype = W.HWND
 u.SetWinEventHook.restype = W.HANDLE
 
 CONSOLE_CLASSES = ("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow")
+TERMINAL_EXES = ("windowsterminal.exe", "openconsole.exe", "conhost.exe")
+
+
+class LASTINPUTINFO(C.Structure):
+    _fields_ = [("cbSize", W.UINT), ("dwTime", W.DWORD)]
+
+
+def idle_seconds() -> float:
+    """Seconds since the last keyboard/mouse input in this (interactive) session."""
+    li = LASTINPUTINFO()
+    li.cbSize = C.sizeof(li)
+    if not u.GetLastInputInfo(C.byref(li)):
+        return -1.0
+    return ((k.GetTickCount() - li.dwTime) & 0xFFFFFFFF) / 1000.0
+
+
+def hidden_console_class_window() -> None:
+    """Create and destroy a never-visible window whose class name is ConsoleWindowClass in this process.
+    The WinEvent hook must see it: proves the console monitor works without showing anything."""
+    WNDPROC = C.WINFUNCTYPE(C.c_ssize_t, W.HWND, W.UINT, W.WPARAM, W.LPARAM)
+    u.DefWindowProcW.restype = C.c_ssize_t
+    u.DefWindowProcW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
+
+    class WNDCLASSW(C.Structure):
+        _fields_ = [("style", W.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", C.c_int), ("cbWndExtra", C.c_int),
+                    ("hInstance", W.HINSTANCE), ("hIcon", W.HICON), ("hCursor", W.HANDLE), ("hbrBackground", W.HBRUSH),
+                    ("lpszMenuName", W.LPCWSTR), ("lpszClassName", W.LPCWSTR)]
+
+    proc = WNDPROC(lambda h, m, w, l: u.DefWindowProcW(h, m, w, l))
+    wc = WNDCLASSW()
+    wc.lpfnWndProc = proc
+    wc.hInstance = k.GetModuleHandleW(None)
+    wc.lpszClassName = "ConsoleWindowClass"
+    u.RegisterClassW(C.byref(wc))
+    u.CreateWindowExW.restype = W.HWND
+    u.CreateWindowExW.argtypes = [W.DWORD, W.LPCWSTR, W.LPCWSTR, W.DWORD, C.c_int, C.c_int, C.c_int, C.c_int,
+                                  W.HWND, W.HMENU, W.HINSTANCE, W.LPVOID]
+    h = u.CreateWindowExW(0x08000080, "ConsoleWindowClass", "rdqa-hook-selftest", 0, 0, 0, 0, 0, None, None, wc.hInstance, None)
+    hidden_console_class_window._keep = proc
+    return h
 
 
 class BASIC(C.Structure):
@@ -63,10 +106,31 @@ def job(limit: int, breakaway: bool = True, kill_on_close: bool = True):
     return h
 
 
-def spawn(argv, h_job, env, cwd, out=None, hidden=False):
-    """Start suspended, put into the job, resume: children can never escape the limit before assignment."""
+def job_pids(h_job) -> set:
+    """Processes still in our job object, even when their parent is gone (orphaned WebView2 helpers...)."""
+    if not h_job:
+        return set()
+    n = 2048
+
+    class L(C.Structure):
+        _fields_ = [("assigned", W.DWORD), ("listed", W.DWORD), ("ids", C.c_size_t * n)]
+
+    lst = L()
+    if not k.QueryInformationJobObject(h_job, 3, C.byref(lst), C.sizeof(lst), None):
+        return set()
+    return {int(lst.ids[i]) for i in range(lst.listed)}
+
+
+def spawn(argv, h_job, env, cwd, out=None, hidden=False, noactivate=False):
+    """Start suspended, put into the job, resume: children can never escape the limit before assignment.
+    noactivate: ask for SW_SHOWNOACTIVATE so the first window does not take the foreground."""
+    si = None
+    if noactivate:
+        si = subprocess.STARTUPINFO()
+        si.dwFlags = 1          # STARTF_USESHOWWINDOW
+        si.wShowWindow = 4      # SW_SHOWNOACTIVATE
     p = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out or subprocess.DEVNULL,
-                         stderr=subprocess.STDOUT, creationflags=0x4 | (0x08000000 if hidden else 0))
+                         stderr=subprocess.STDOUT, creationflags=0x4 | (0x08000000 if hidden else 0), startupinfo=si)
     if not k.AssignProcessToJobObject(h_job, int(p._handle)):
         err = C.get_last_error()
         p.kill()
