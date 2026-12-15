@@ -67,6 +67,7 @@ class WinCore(agentcore.Core):
         super().__init__(run, api_port, drv_port)
         self.box = Box(self.run, "main")
         self.app = None          # Popen of the App
+        self.app_slot = None     # slot of the App started last ("app-prev" = the previous release, see op_console_events)
         self.job = None
         self.t_launch = None
         self.roots: set = set()
@@ -101,7 +102,7 @@ class WinCore(agentcore.Core):
                     # window that appears while our App runs.
                     during = bool(self.app and self.app.poll() is None)
                     rec = {"t": time.time(), "ev": {0x8002: "show", 0x8000: "create", 3: "fg"}.get(ev, ev), "cls": c, "pid": p,
-                           "exe": os.path.basename(img), "mine": mine, "during_app": during,
+                           "exe": os.path.basename(img), "mine": mine, "during_app": during, "slot": self.app_slot,
                            "visible": bool(wl.u.IsWindowVisible(h))}
                     with self.lock:
                         self.events.append(rec)
@@ -232,6 +233,7 @@ class WinCore(agentcore.Core):
         self.job = self.job or wl.job(80, breakaway=True, kill_on_close=True)
         log = open(self.box.logs / time.strftime("app-%H%M%S.log"), "wb")
         self.t_launch = time.time()
+        self.app_slot = self.box.slot
         self.app = wl.spawn([str(exe)], self.job, self._env(a.get("env")), str(exe.parent), log, hidden=False, noactivate=True)
         self.roots = {self.app.pid}
         return {"pid": self.app.pid, "t": self.t_launch}
@@ -457,8 +459,12 @@ class WinCore(agentcore.Core):
     def op_console_events(self, a):
         with self.lock:
             ev = list(self.events)
-        consoles = [e for e in ev if e.get("mine") or (e.get("during_app") and e.get("exe", "").lower() in wl.TERMINAL_EXES)]
-        return {"selftest": self.selftest, "events": ev[-200:], "consoles": consoles}
+        hit = [e for e in ev if e.get("mine") or (e.get("during_app") and e.get("exe", "").lower() in wl.TERMINAL_EXES)]
+        # The UPG/APR cases first run the previous release (slot app-prev) to make its data. Windows that appear
+        # while it is the App started last are its own, not the package under test's: list them apart.
+        prev = [e for e in hit if e.get("slot") == "app-prev"]
+        return {"selftest": self.selftest, "events": ev[-200:], "consoles": [e for e in hit if e not in prev],
+                "prev_consoles": prev}
 
     def op_authenticode(self, a):
         try:

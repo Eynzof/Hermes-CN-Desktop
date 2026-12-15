@@ -58,10 +58,13 @@ def iso04(t):
 def win01(t):
     r = t.call("console_events")
     t.save("win.jsonl", "\n".join(repr(x) for x in r.get("events") or []))
-    t.note(selftest=r.get("selftest"), events=len(r.get("events") or []), consoles=r.get("consoles"))
+    prev = r.get("prev_consoles") or []
+    t.note(selftest=r.get("selftest"), events=len(r.get("events") or []), consoles=r.get("consoles"), prev_consoles=prev)
     t.check(r.get("selftest"), "窗口监视器自检没通过（没看到自检控制台），结果不可信")
     t.check(not r.get("consoles"), f"出现控制台窗口：{r.get('consoles')[:5]}")
-    t.note(summary=f"监视器自检通过；整轮 {len(r.get('events') or [])} 个窗口事件，没有控制台窗口")
+    # 升级用例先起上一正式版造数据：那段时间弹出的窗口是上一版的，不算本包的，只在摘要里说明
+    pv = f"；上一正式版运行时另有 {sum(1 for e in prev if e.get('ev') == 'create')} 个控制台窗口（不计入，见 prev_consoles）" if prev else ""
+    t.note(summary=f"监视器自检通过；整轮 {len(r.get('events') or [])} 个窗口事件，本包没有控制台窗口{pv}")
 
 
 @case("MAC-01", "P1", "整轮前后：~/Library/LaunchAgents 没有新增 hermes 的 plist；退出后 launchctl 没有 hermes 标签",
