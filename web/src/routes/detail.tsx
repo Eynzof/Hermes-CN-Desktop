@@ -143,8 +143,6 @@ export function DetailRoute() {
     setSessionReasoningEffort,
     completePath,
   } = gateway;
-  const { data: config } = useConfig();
-  const { data: modelInfo } = useModelInfo();
   const { data: modelOptionsCache } = useModelOptions();
   const skillsQuery = useSkills();
   const activeProfile = useActiveProfileName();
@@ -229,6 +227,9 @@ export function DetailRoute() {
   const recordedProfile = useSessionProfile(restSessionId ?? taskId);
   const ownerProfile = routeProfile && urlTaskId === taskId ? routeProfile : recordedProfile;
   const isOtherProfile = ownerProfile !== activeProfile;
+  // 别的档案的对话：全局配置（思考强度、上下文窗口、朗读）按那个档案读。
+  const { data: config } = useConfig(true, isOtherProfile ? ownerProfile : undefined);
+  const { data: modelInfo } = useModelInfo(isOtherProfile ? ownerProfile : undefined);
   useEffect(() => {
     if (urlTaskId && routeProfile) rememberSessionProfile(urlTaskId, routeProfile);
   }, [routeProfile, urlTaskId]);
