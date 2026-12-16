@@ -401,3 +401,25 @@
   color: var(--h-text-3);
   font-family: var(--h-font-ui);
 }
+
+/* 别的档案的对话：行尾标上档案名。 */
+.metaProfile {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 96px;
+  margin-left: auto;
+  padding: 0 4px;
+  overflow: hidden;
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-chip);
+  color: var(--h-text-2);
+  font-family: var(--h-font-mono);
+  font-size: 10px;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metaProject + .metaProfile {
+  margin-left: 4px;
+}

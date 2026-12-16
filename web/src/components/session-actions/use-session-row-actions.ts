@@ -7,11 +7,13 @@ import {
   describeDeleteFailure,
   describeSessionMutationError,
   type DeleteOutcome,
+  type SessionRef,
 } from "@/lib/session-mutations";
 
 export interface UseSessionRowActionsOptions {
   /** Delete sessions and resolve with the ids that actually succeeded. */
-  deleteSessions: (ids: string[]) => Promise<DeleteOutcome | undefined>;
+  /** 连档案一起给：同一个 id 可能在几个档案里（导入备份），删的是列表里这一行。 */
+  deleteSessions: (targets: SessionRef[]) => Promise<DeleteOutcome | undefined>;
   /** True while a delete request is in flight (disables menu/confirm buttons). */
   isDeleting: boolean;
   /** Gateway rename deps, typically destructured from `useGateway()`. */
@@ -118,14 +120,14 @@ export function useSessionRowActions({
     setRenameSaving(true);
     setRenameError("");
     try {
-      await renameSession(session.id, title, { setSessionTitle, resumeSession });
+      await renameSession(session.id, title, { setSessionTitle, resumeSession }, session.profile ?? profile);
       closeRename();
     } catch (error) {
       setRenameError(error instanceof Error ? error.message : "重命名失败");
     } finally {
       setRenameSaving(false);
     }
-  }, [closeRename, renameValue, renamingSession, resumeSession, setSessionTitle]);
+  }, [closeRename, profile, renameValue, renamingSession, resumeSession, setSessionTitle]);
 
   const handleArchive = useCallback(
     (session: SessionSummary) => {
@@ -142,7 +144,7 @@ export function useSessionRowActions({
       setOpenMenuId(null);
       setExportError("");
       try {
-        await exportSessionJson(session.id, profile);
+        await exportSessionJson(session.id, session.profile ?? profile);
       } catch (error) {
         setExportError(error instanceof Error ? error.message : "导出对话失败");
       }
@@ -168,10 +170,10 @@ export function useSessionRowActions({
 
   const confirmDelete = useCallback(async () => {
     if (!deleteTargets?.length) return;
-    const ids = deleteTargets.map((session) => session.id);
+    const targets = deleteTargets.map((session) => ({ id: session.id, profile: session.profile ?? profile }));
     let result: DeleteOutcome | undefined;
     try {
-      result = await deleteSessions(ids);
+      result = await deleteSessions(targets);
     } catch (error) {
       setDeleteError(`删除失败：${describeSessionMutationError(error)}`);
       return;
@@ -193,7 +195,7 @@ export function useSessionRowActions({
     }
     setDeleteError(null);
     setDeleteTargets(null);
-  }, [deleteSessions, deleteTargets, onDeleted]);
+  }, [deleteSessions, deleteTargets, onDeleted, profile]);
 
   return {
     openMenuId,

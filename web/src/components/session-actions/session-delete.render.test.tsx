@@ -93,7 +93,7 @@ describe("侧栏删除（useSessionRowActions）", () => {
       await result.current.confirmDelete();
     });
 
-    expect(deleteSessions).toHaveBeenLastCalledWith(["b"]);
+    expect(deleteSessions).toHaveBeenLastCalledWith([{ id: "b", profile: undefined }]);
     expect(result.current.deleteTargets).toBeNull();
     expect(result.current.deleteError).toBeNull();
   });

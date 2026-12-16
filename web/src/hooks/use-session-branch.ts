@@ -8,6 +8,7 @@ import { useGateway } from "@/hooks/use-gateway";
 import { fetchSessionMessages } from "@/hooks/use-sessions";
 import { sessionBranchMessages, withOptimisticBranch } from "@/lib/session-branch";
 import { rememberSessionWorkspace } from "@/lib/workspaces";
+import { launchProfile, sessionRoute } from "@/lib/session-profile";
 
 export interface UseSessionBranch {
   branchSession: (session: SessionSummary) => Promise<string | null>;
@@ -62,16 +63,19 @@ export function useSessionBranch(): UseSessionBranch {
         output_tokens: 0,
         estimated_cost_usd: null,
         is_active: false,
+        profile: session.profile,
       };
 
-      queryClient.setQueriesData<SessionsResponse>({ queryKey: ["sessions"] }, (data) =>
+      // 分叉留在原对话的档案里，只插进那个档案的列表。
+      const owner = session.profile ?? launchProfile();
+      queryClient.setQueriesData<SessionsResponse>({ queryKey: ["sessions", owner] }, (data) =>
         withOptimisticBranch(data, branch),
       );
       if (session.cwd) {
         rememberSessionWorkspace(created.storedSessionId, session.cwd);
       }
       setActiveSessionId(created.storedSessionId);
-      navigate(`/tasks/${encodeURIComponent(created.storedSessionId)}`);
+      navigate(sessionRoute(created.storedSessionId));
       return created.storedSessionId;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "分叉对话失败");

@@ -1,8 +1,18 @@
-import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { useQueries, useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { fetchJSON, deleteJSON, postJSON } from "@/lib/transport";
-import { useActiveProfileName } from "@/hooks/use-profiles";
+import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
+import { runtime } from "@/lib/runtime";
+import {
+  launchProfile,
+  noteListedSessions,
+  sessionProfileOf,
+  useSessionProfile,
+  wireProfile,
+  withProfileQuery,
+} from "@/lib/session-profile";
 import { unpinSessions } from "@/lib/session-ui-state";
-import { deleteSessionFenced, describeSessionMutationError } from "@/lib/session-mutations";
+import { deleteSessionFenced, describeSessionMutationError, type SessionRef } from "@/lib/session-mutations";
 import {
   MessagesResponse,
   MutationOkResponse,
@@ -41,7 +51,13 @@ function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
 }
 
-async function fetchSessionLogMessages(id: string, signal?: AbortSignal): Promise<MessagesResponse | null> {
+async function fetchSessionLogMessages(
+  id: string,
+  signal: AbortSignal | undefined,
+  profile: string | null,
+): Promise<MessagesResponse | null> {
+  // 本地会话日志只有当前档案的；别的档案的对话没有这条兜底。
+  if (wireProfile(profile)) return null;
   try {
     const result = await fetchJSON(
       `/__hermes_session_log/${encodeURIComponent(id)}`,
@@ -55,11 +71,19 @@ async function fetchSessionLogMessages(id: string, signal?: AbortSignal): Promis
   }
 }
 
-export async function fetchSessionMessages(id: string, signal?: AbortSignal): Promise<MessagesResponse> {
+/**
+ * 一个对话的全部消息。`profile` 不传时按记录查这个对话属于哪个档案（见 lib/session-profile.ts），
+ * 别的档案的对话会带上 `?profile=`。
+ */
+export async function fetchSessionMessages(
+  id: string,
+  signal?: AbortSignal,
+  profile: string | null = sessionProfileOf(id) ?? null,
+): Promise<MessagesResponse> {
   let result: MessagesResponse;
   try {
     result = await fetchJSON(
-      `/api/sessions/${id}/messages`,
+      withProfileQuery(`/api/sessions/${id}/messages`, profile),
       { signal },
       MessagesResponse,
     );
@@ -68,12 +92,12 @@ export async function fetchSessionMessages(id: string, signal?: AbortSignal): Pr
     // 主端点 404（会话 id 形态与后端不一致 / 尚未落盘等）会让 fetchJSON 直接 throw，
     // 之前不会触发下面的会话日志兜底，导致历史整段丢失。先退回 /__hermes_session_log，
     // 拿不到再把原始错误抛给 React Query。
-    const fallback = await fetchSessionLogMessages(id, signal);
+    const fallback = await fetchSessionLogMessages(id, signal, profile);
     if (fallback) return fallback;
     throw error;
   }
   if (hasAnyMessages(result)) return result;
-  return await fetchSessionLogMessages(id, signal) ?? result;
+  return await fetchSessionLogMessages(id, signal, profile) ?? result;
 }
 
 export interface UseSessionsOptions {
@@ -87,6 +111,11 @@ interface FetchSessionsOptions extends UseSessionsOptions {
   signal?: AbortSignal;
 }
 
+export interface UseProfileSessionsOptions extends UseSessionsOptions {
+  /** 列哪个档案的对话；不传是当前档案。 */
+  profile?: string | null;
+}
+
 /**
  * 新内核（官方 v0.23 起）全新安装、还没建过会话时，state.db 不存在，
  * `GET /api/sessions` 返回 503「Session store is not initialized」，第一次
@@ -98,8 +127,11 @@ export function isUninitializedSessionStoreError(error: unknown): boolean {
   return /^HTTP 503:/.test(error.message) && /session store is not initialized/i.test(error.message);
 }
 
-function sessionsPath(limit: number, offset: number, includeArchived: boolean): string {
-  return `/api/sessions?limit=${limit}&offset=${offset}&order=recent${includeArchived ? "&include_archived=true" : ""}`;
+function sessionsPath(limit: number, offset: number, includeArchived: boolean, profile?: string | null): string {
+  return withProfileQuery(
+    `/api/sessions?limit=${limit}&offset=${offset}&order=recent${includeArchived ? "&include_archived=true" : ""}`,
+    profile,
+  );
 }
 
 function normalizePageNumber(value: number, fallback: number): number {
@@ -110,7 +142,7 @@ function normalizePageNumber(value: number, fallback: number): number {
 export async function fetchSessionsList(
   limit = 50,
   offset = 0,
-  opts: FetchSessionsOptions = {},
+  opts: FetchSessionsOptions & { profile?: string | null } = {},
 ): Promise<SessionsResponse> {
   const requestedLimit = normalizePageNumber(limit, 50);
   const requestedOffset = normalizePageNumber(offset, 0);
@@ -126,7 +158,7 @@ export async function fetchSessionsList(
     let page: SessionsResponse;
     try {
       page = await fetchJSON(
-        sessionsPath(pageLimit, pageOffset, includeArchived),
+        sessionsPath(pageLimit, pageOffset, includeArchived, opts.profile),
         { signal: opts.signal },
         SessionsResponse,
       );
@@ -157,28 +189,105 @@ export async function fetchSessionsList(
     pageLimit = Math.min(SESSIONS_API_PAGE_LIMIT, end - pageOffset);
   }
 
+  // 1.0 内核会给每一行标上档案；老内核没有，就按请求的档案补上。记下来，打开、删除、续聊时按它走。
+  const rowProfile = opts.profile?.trim() || launchProfile();
+  const rows = [...sessions.values()].map((session) =>
+    session.profile ? session : { ...session, profile: rowProfile });
+  const listed = new Map<string, string[]>();
+  for (const session of rows) listed.set(session.profile!, [...(listed.get(session.profile!) ?? []), session.id]);
+  for (const [profile, ids] of listed) noteListedSessions(profile, ids);
+
   return {
-    sessions: [...sessions.values()],
+    sessions: rows,
     total,
     limit: requestedLimit,
     offset: requestedOffset,
   };
 }
 
-export function useSessions(limit = 50, offset = 0, opts: UseSessionsOptions = {}) {
-  const profile = useActiveProfileName();
-  const includeArchived = opts.includeArchived ?? false;
-  return useQuery<SessionsResponse>({
-    queryKey: ["sessions", profile, limit, offset, includeArchived ? "all" : "active"],
-    queryFn: ({ signal }) => fetchSessionsList(limit, offset, { includeArchived, signal }),
-  });
+function sessionsQuery(profile: string, limit: number, offset: number, includeArchived: boolean) {
+  return {
+    queryKey: ["sessions", profile, limit, offset, includeArchived ? "all" : "active"] as const,
+    queryFn: ({ signal }: { signal?: AbortSignal }) =>
+      fetchSessionsList(limit, offset, { includeArchived, signal, profile }),
+  };
 }
 
-export function useSession(id: string | undefined) {
-  const profile = useActiveProfileName();
+export function useSessions(limit = 50, offset = 0, opts: UseProfileSessionsOptions = {}) {
+  const active = useActiveProfileName();
+  const profile = opts.profile?.trim() || active;
+  return useQuery<SessionsResponse>(sessionsQuery(profile, limit, offset, opts.includeArchived ?? false));
+}
+
+/** 对话最近一次活动的时间，用来把几个档案的列表合在一起排序。 */
+export function sessionRecency(session: SessionSummary): number {
+  return session.last_active ?? session.last_activity_at ?? session.started_at ?? 0;
+}
+
+/**
+ * 把几个档案的「最近对话」合成一个列表，按最近活动排序。
+ * `lists` 里第一个是当前档案；读失败或还没读到的档案先跳过，不影响别的档案。
+ */
+export function mergeProfileSessionLists(
+  lists: ReadonlyArray<SessionsResponse | undefined>,
+  limit: number,
+): SessionsResponse | undefined {
+  const [own, ...others] = lists;
+  if (!own) return undefined;
+  const loaded = others.filter((list): list is SessionsResponse => !!list);
+  if (loaded.length === 0) return own;
+  const seen = new Set<string>();
+  const sessions: SessionSummary[] = [];
+  for (const session of [own, ...loaded].flatMap((list) => list.sessions)) {
+    if (seen.has(session.id)) continue;
+    seen.add(session.id);
+    sessions.push(session);
+  }
+  sessions.sort((a, b) => sessionRecency(b) - sessionRecency(a));
+  return {
+    sessions,
+    total: [own, ...loaded].reduce((sum, list) => sum + list.total, 0),
+    limit,
+    offset: 0,
+  };
+}
+
+function pickQueryData<T>(results: ReadonlyArray<{ data: T | undefined }>): Array<T | undefined> {
+  return results.map((result) => result.data);
+}
+
+/**
+ * 侧栏等「最近对话」：所有档案的对话合在一起。只有一个档案时和 `useSessions(limit)` 完全一样，
+ * 多个档案时每个档案各拉一页（`?profile=`），合并后按最近活动排序。
+ * 只在内置内核下合并：外接的 Hermes 未必认 profile 参数，那时只列当前档案。
+ */
+export function useAllProfilesSessions(limit = 50) {
+  const active = useActiveProfileName();
+  const profilesQuery = useProfiles();
+  const managed = runtime.isManaged();
+  const others = useMemo(
+    () => managed
+      ? (profilesQuery.data ?? []).map((profile) => profile.name).filter((name) => name && name !== active)
+      : [],
+    [active, managed, profilesQuery.data],
+  );
+  const own = useSessions(limit);
+  const otherData = useQueries({
+    queries: others.map((profile) => ({ ...sessionsQuery(profile, limit, 0, false), retry: 1 })),
+    combine: pickQueryData,
+  });
+  const data = useMemo(() => mergeProfileSessionLists([own.data, ...otherData], limit), [own.data, otherData, limit]);
+  // 所有档案都读到了才算完整（清理失效的置顶等要等它）。
+  const complete = !!own.data && (!managed || profilesQuery.isSuccess) && otherData.every((list) => list !== undefined);
+  return { ...own, data, complete };
+}
+
+export function useSession(id: string | undefined, ownerProfile?: string | null) {
+  const recorded = useSessionProfile(id);
+  const profile = ownerProfile?.trim() || recorded;
   return useQuery<SessionDetail>({
     queryKey: ["session", profile, id],
-    queryFn: ({ signal }) => fetchJSON(`/api/sessions/${id}`, { signal }, SessionDetail),
+    queryFn: ({ signal }) => fetchJSON(withProfileQuery(`/api/sessions/${id}`, profile), { signal }, SessionDetail),
     enabled: !!id,
   });
 }
@@ -188,11 +297,12 @@ export function useSession(id: string | undefined) {
 // 内容走 Jotai runtime bucket，不依赖这里的新鲜度。
 export const SESSION_MESSAGES_STALE_TIME_MS = 30_000;
 
-export function useSessionMessages(id: string | undefined) {
-  const profile = useActiveProfileName();
+export function useSessionMessages(id: string | undefined, ownerProfile?: string | null) {
+  const recorded = useSessionProfile(id);
+  const profile = ownerProfile?.trim() || recorded;
   return useQuery<MessagesResponse>({
     queryKey: ["session-messages", profile, id],
-    queryFn: ({ signal }) => fetchSessionMessages(id!, signal),
+    queryFn: ({ signal }) => fetchSessionMessages(id!, signal, profile),
     enabled: !!id,
     staleTime: SESSION_MESSAGES_STALE_TIME_MS,
   });
@@ -200,6 +310,7 @@ export function useSessionMessages(id: string | undefined) {
 
 // 侧边栏 / 历史列表 hover 时预取，点击进入详情页时数据已在缓存或在途。
 // prefetchQuery 对未过期数据是 no-op，hover 抖动不会放大后端压力。
+// `profile` 是这个对话所属的档案（列表行上的 profile），不一定是当前档案。
 export function prefetchSessionMessages(
   qc: QueryClient,
   profile: string,
@@ -208,7 +319,7 @@ export function prefetchSessionMessages(
   if (!id) return;
   void qc.prefetchQuery({
     queryKey: ["session-messages", profile, id],
-    queryFn: ({ signal }) => fetchSessionMessages(id, signal),
+    queryFn: ({ signal }) => fetchSessionMessages(id, signal, profile),
     staleTime: SESSION_MESSAGES_STALE_TIME_MS,
   });
 }
@@ -233,17 +344,33 @@ function normalizeSessionIds(ids: Iterable<string>): string[] {
   });
 }
 
+/** 要删的对话：只给 id 时按记录找档案；列表行要连档案一起给（同一个 id 可能在几个档案里）。 */
+export type SessionTarget = string | SessionRef;
+
+function normalizeSessionTargets(targets: Iterable<SessionTarget>): Array<{ id: string; profile?: string }> {
+  const seen = new Set<string>();
+  return Array.from(targets).flatMap((target) => {
+    const id = (typeof target === "string" ? target : target.id).trim();
+    if (!id || seen.has(id)) return [];
+    seen.add(id);
+    const profile = typeof target === "string" ? undefined : target.profile?.trim() || undefined;
+    return [{ id, profile }];
+  });
+}
+
 // v1.0 内核的 DELETE 必须带 mutation-snapshot 读到的修改凭据，裸 DELETE 一律 409。
-async function deleteSessionRequest(id: string): Promise<void> {
-  await deleteSessionFenced(id);
+async function deleteSessionRequest(id: string, profile?: string): Promise<void> {
+  await deleteSessionFenced({ id, profile });
 }
 
 export async function deleteSessionsInBatches(
-  ids: Iterable<string>,
-  deleteOne: (id: string) => Promise<void> = deleteSessionRequest,
+  ids: Iterable<SessionTarget>,
+  deleteOne: (id: string, profile?: string) => Promise<void> = deleteSessionRequest,
   concurrency = DELETE_SESSION_CONCURRENCY,
 ): Promise<DeleteSessionsResult> {
-  const requestedIds = normalizeSessionIds(ids);
+  const targets = normalizeSessionTargets(ids);
+  const requestedIds = targets.map((target) => target.id);
+  const profileOf = new Map(targets.map((target) => [target.id, target.profile]));
   const succeededIds: string[] = [];
   const failed: DeleteSessionsFailure[] = [];
   const workers = Math.max(1, Math.floor(concurrency));
@@ -254,7 +381,7 @@ export async function deleteSessionsInBatches(
       const id = requestedIds[cursor];
       cursor += 1;
       try {
-        await deleteOne(id);
+        await deleteOne(id, profileOf.get(id));
         succeededIds.push(id);
       } catch (error) {
         failed.push({ id, error: describeSessionMutationError(error) });
@@ -309,12 +436,21 @@ export function withoutSearchResults(
   return nextResults.length === results.results.length ? results : { ...results, results: nextResults };
 }
 
-function removeDeletedSessionsFromCache(qc: QueryClient, ids: Iterable<string>): void {
-  const cleanIds = normalizeSessionIds(ids);
+function removeDeletedSessionsFromCache(qc: QueryClient, ids: Iterable<SessionTarget>): void {
+  const targets = normalizeSessionTargets(ids);
+  const cleanIds = targets.map((target) => target.id);
   if (cleanIds.length === 0) return;
-  qc.setQueriesData<SessionsResponse>({ queryKey: ["sessions"] }, (data) =>
-    withoutSessions(data, cleanIds),
-  );
+  // 知道档案的只从那个档案的列表里拿掉：别的档案里同 id 的那份没删。
+  const byProfile = new Map<string, string[]>();
+  for (const target of targets) {
+    const key = target.profile ?? "";
+    byProfile.set(key, [...(byProfile.get(key) ?? []), target.id]);
+  }
+  for (const [profile, profileIds] of byProfile) {
+    qc.setQueriesData<SessionsResponse>({ queryKey: profile ? ["sessions", profile] : ["sessions"] }, (data) =>
+      withoutSessions(data, profileIds),
+    );
+  }
   qc.setQueriesData<{ results: SearchResult[] }>({ queryKey: ["sessions-search"] }, (data) =>
     withoutSearchResults(data, cleanIds),
   );
@@ -328,15 +464,15 @@ function invalidateSessionLists(qc: QueryClient): void {
 export function useDeleteSession() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (id: string) => {
-      const cleanId = id.trim();
-      if (!cleanId) throw new Error("缺少会话 ID");
-      await deleteSessionRequest(cleanId);
-      return cleanId;
+    mutationFn: async (target: SessionTarget) => {
+      const [ref] = normalizeSessionTargets([target]);
+      if (!ref) throw new Error("缺少会话 ID");
+      await deleteSessionRequest(ref.id, ref.profile);
+      return ref;
     },
-    onSuccess: (id) => {
-      unpinSessions([id]);
-      removeDeletedSessionsFromCache(qc, [id]);
+    onSuccess: (ref) => {
+      unpinSessions([ref.id]);
+      removeDeletedSessionsFromCache(qc, [ref]);
     },
     onSettled: () => {
       invalidateSessionLists(qc);
@@ -347,11 +483,15 @@ export function useDeleteSession() {
 export function useDeleteSessions() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (ids: Iterable<string>) => deleteSessionsInBatches(ids),
-    onSuccess: (result) => {
+    mutationFn: (ids: Iterable<SessionTarget>) => deleteSessionsInBatches(ids),
+    onSuccess: (result, ids) => {
       if (result.succeededIds.length > 0) {
+        const succeeded = new Set(result.succeededIds);
         unpinSessions(result.succeededIds);
-        removeDeletedSessionsFromCache(qc, result.succeededIds);
+        removeDeletedSessionsFromCache(
+          qc,
+          normalizeSessionTargets(ids).filter((target) => succeeded.has(target.id)),
+        );
       }
     },
     onSettled: () => {
