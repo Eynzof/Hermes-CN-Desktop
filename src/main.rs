@@ -105,8 +105,9 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
         if !hermes_agent_cn::process::dashboard::stop_unregistered_dashboard(&found) {
             log::warn!("Dashboard pid {} did not stop during {}", found.pid, reason);
         }
-        hermes_agent_cn::gateway_watchdog::stop_detached_gateway(&hermes_home);
-        hermes_agent_cn::gateway_watchdog::remove_launchd_jobs(&hermes_home);
+        // Also the root's gateway when the app runs on a named profile, as
+        // `DashboardHandle::stop_for_app_exit` does.
+        hermes_agent_cn::gateway_watchdog::stop_app_gateways_for_exit(&hermes_home);
     }
 }
 
@@ -756,6 +757,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::gateway::get_runtime_config,
+            commands::gateway::managed_gateway_status,
+            commands::gateway::start_managed_gateway,
             commands::gateway::refresh_gateway_url,
             commands::fatal_error::fatal_error_and_exit,
             #[cfg(windows)]

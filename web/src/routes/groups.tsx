@@ -5,7 +5,14 @@ import { Plus, Users } from "lucide-react";
 import { TopBarActionButton } from "@/components/top-bar/top-bar";
 import { CreateGroupDialog } from "@/components/group-chat/create-group-dialog";
 import { MemberAvatar } from "@/components/group-chat/member-avatar";
-import { useGroupCapabilities, useGroupRooms, useGroupsLiveSync } from "@/hooks/use-group-chat";
+import { useStartGroupGateway } from "@/hooks/use-start-group-gateway";
+import {
+  useGroupCapabilities,
+  useGroupGatewayPhase,
+  useGroupRooms,
+  useGroupsLiveSync,
+  type GroupGatewayPhase,
+} from "@/hooks/use-group-chat";
 import { groupErrorText, isGroupsUnsupported } from "@/lib/group-chat/labels";
 import { memberLabel } from "@/lib/group-chat/roster";
 import { SectionShell } from "./section-shell";
@@ -20,17 +27,27 @@ function updatedText(at: number): string {
   return `${d.getMonth() + 1}月${d.getDate()}日`;
 }
 
+/** 网关没在跑、群归它所有时，列表上方的说明。 */
+const GATEWAY_HINT: Partial<Record<GroupGatewayPhase, string>> = {
+  starting: "群聊服务启动中，已有的群稍后会出现。",
+  paused: "群聊服务没能启动，已有的群暂时看不到，成员也不会回复。",
+  stopped: "群聊服务已停止，已有的群暂时看不到，成员也不会回复。",
+};
+
 export function GroupsRoute() {
   useGroupsLiveSync();
   const navigate = useNavigate();
   const capabilities = useGroupCapabilities();
   const rooms = useGroupRooms();
+  const gatewayPhase = useGroupGatewayPhase();
+  const gatewayStart = useStartGroupGateway();
   const [creating, setCreating] = useState(false);
   const unsupported =
     isGroupsUnsupported(capabilities.error) || (capabilities.data && !capabilities.data.methods.includes("groups.create"));
   // 连不上（内核重启、网关正在起）和「内核不支持」分开：前者可以重试。
   const unreachable = capabilities.isError && !unsupported;
   const driverDown = capabilities.data && !capabilities.data.driver;
+  const gatewayHint = GATEWAY_HINT[gatewayPhase];
 
   const list = (rooms.data ?? []).filter((room) => !room.disbanded_at);
 
@@ -60,13 +77,33 @@ export function GroupsRoute() {
               重试
             </Button>
           </div>
+        ) : gatewayHint ? (
+          <div className={s.banner} data-tone={gatewayPhase === "starting" ? "info" : "warn"} role="status">
+            {gatewayPhase === "starting" && <LoadingIndicator size="xs" />}
+            {gatewayHint}
+            {gatewayPhase !== "starting" && (
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={gatewayStart.busy || gatewayStart.locked}
+                onClick={() => void gatewayStart.start()}
+              >
+                {gatewayStart.busy ? "启动中…" : "启动群聊服务"}
+              </Button>
+            )}
+            {gatewayPhase !== "starting" && gatewayStart.error && !gatewayStart.busy && (
+              <span className={s.bannerDetail} role="alert">
+                没能启动：{gatewayStart.error}
+              </span>
+            )}
+          </div>
         ) : driverDown ? (
           <div className={s.banner} data-tone="warn">
             群聊服务没有运行，成员暂时不会回复。可以重启 Hermes 后再试。
           </div>
         ) : null}
 
-        {rooms.isLoading ? (
+        {rooms.isLoading || (gatewayPhase === "starting" && list.length === 0) ? (
           <div className={s.loading}>
             <LoadingIndicator size="sm" />
           </div>
@@ -77,7 +114,7 @@ export function GroupsRoute() {
               重试
             </Button>
           </div>
-        ) : list.length === 0 ? (
+        ) : list.length === 0 && !gatewayHint ? (
           <div className={s.empty}>
             <Users size={28} />
             <h2>还没有群聊</h2>
@@ -89,7 +126,7 @@ export function GroupsRoute() {
               新建群聊
             </Button>
           </div>
-        ) : (
+        ) : list.length === 0 ? null : (
           <ul className={s.list}>
             {list.map((room) => (
               <li key={room.room_id}>

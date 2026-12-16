@@ -7,6 +7,7 @@ import {
   type GroupsStateResult,
 } from "@hermes/protocol";
 import { getGatewayClient } from "@/lib/gateway-client";
+import { fetchJSON } from "@/lib/transport";
 import { useVisibleInterval } from "@/hooks/use-visible-interval";
 import {
   approveGroupAction,
@@ -58,6 +59,56 @@ export function useGroupRooms() {
     queryFn: fetchGroupRooms,
     staleTime: 5_000,
   });
+}
+
+/** 桌面版看门狗对消息网关在做什么（Rust `gateway_watchdog::Phase`）。 */
+export type GroupGatewayPhase = "off" | "starting" | "running" | "paused" | "stopped";
+
+export const groupGatewayPhaseKey = ["managed-gateway-phase"] as const;
+const GATEWAY_STARTING_POLL_MS = 2_000;
+const GATEWAY_DOWN_POLL_MS = 5_000;
+const GATEWAY_SETTLED_POLL_MS = 15_000;
+/** 网关刚起来时群还在移交给它，过一会儿再拉一次列表。 */
+export const GROUP_HANDOFF_SETTLE_MS = 5_000;
+
+export async function fetchGroupGatewayPhase(): Promise<GroupGatewayPhase> {
+  const status = await window.hermesDesktop?.managedGatewayStatus?.();
+  const phase = status?.phase ?? "off";
+  if (phase === "off" || phase === "running") return phase;
+  // 看门狗每 10 秒才看一次，网关可能已经起来了（也可能是用户刚手动启动的）。
+  const runtimeStatus = await fetchJSON<{ gateway_running?: boolean }>("/api/status").catch(() => null);
+  return runtimeStatus?.gateway_running ? "running" : phase;
+}
+
+/**
+ * 有 bot 档案或消息平台时，群归网关所有，网关起来之前这些群不在列表里。
+ * 返回网关的状态，列表据此提示「群聊服务启动中」；网关起来后重新拉群列表。
+ * 浏览器里、外接内核时没有看门狗，一律是 off。
+ */
+export function useGroupGatewayPhase(): GroupGatewayPhase {
+  const queryClient = useQueryClient();
+  const supported = typeof window !== "undefined" && Boolean(window.hermesDesktop?.managedGatewayStatus);
+  const { data } = useQuery({
+    queryKey: groupGatewayPhaseKey,
+    queryFn: fetchGroupGatewayPhase,
+    enabled: supported,
+    refetchInterval: (query) => {
+      const phase = query.state.data;
+      if (phase === "starting") return GATEWAY_STARTING_POLL_MS;
+      return phase === "paused" || phase === "stopped" ? GATEWAY_DOWN_POLL_MS : GATEWAY_SETTLED_POLL_MS;
+    },
+  });
+  const previous = useRef<GroupGatewayPhase | undefined>(undefined);
+  useEffect(() => {
+    const was = previous.current;
+    previous.current = data;
+    if (data !== "running" || was === undefined || was === "running") return;
+    const refresh = () => void queryClient.invalidateQueries({ queryKey: groupQueryKeys.all });
+    refresh();
+    const timer = window.setTimeout(refresh, GROUP_HANDOFF_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [data, queryClient]);
+  return data ?? "off";
 }
 
 /**

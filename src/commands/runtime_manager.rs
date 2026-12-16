@@ -336,7 +336,7 @@ fn uninstall_runtime_payload_with(
     })
 }
 
-fn stop_managed_backend(state: &State<'_, AppState>) -> Result<(), AppError> {
+fn stop_managed_backend(state: &AppState) -> Result<(), AppError> {
     let mut inner = state.inner.lock()?;
     if inner.connection_mode != ConnectionMode::Managed {
         return Ok(());
@@ -346,8 +346,13 @@ fn stop_managed_backend(state: &State<'_, AppState>) -> Result<(), AppError> {
         relay.notify.notify_waiters();
     }
     let token = inner.session_token.clone();
+    let hermes_home = inner.hermes_home.clone();
     if let Some(handle) = inner.dashboard_handle.as_mut() {
-        if handle.owns_process && !handle.stop_with_token(token.as_deref()) {
+        // As the app's exit stops it: the gateway (and the bots it runs) is
+        // detached from the dashboard, on a named profile run from the root,
+        // so stopping the dashboard misses it; and with the handle dropped
+        // below, the exit cleanup would not reach it either.
+        if handle.owns_process && !handle.stop_for_app_exit(token.as_deref(), &hermes_home) {
             return Err(AppError::RuntimeUnavailable(
                 "未能确认内置内核进程已经退出".to_string(),
             ));
@@ -616,6 +621,75 @@ mod tests {
     use super::*;
     use serial_test::serial;
     use tempfile::TempDir;
+
+    /// 停止内核 stops the gateway the app started, not only the dashboard: it
+    /// runs detached (on a named profile, from the root), and once the handle
+    /// is gone the app's exit cleanup would not find it.
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn stopping_the_kernel_stops_the_gateway_too() {
+        use std::os::unix::process::CommandExt;
+        let dir = TempDir::new().expect("tempdir");
+        let root = dir.path().join("hermes-home");
+        let alice = root.join("profiles").join("alice");
+        std::fs::create_dir_all(&alice).unwrap();
+        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", dir.path());
+
+        let mut gateway = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 30; true", "gateway", "run", "--replace"])
+            .env("HERMES_HOME", &root)
+            .env("HERMES_DESKTOP_MANAGED", "1")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = gateway.id();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::fs::write(
+            root.join("gateway.pid"),
+            serde_json::json!({"pid": pid, "kind": "hermes-gateway",
+                "argv": ["hermes", "gateway", "run", "--replace"]})
+            .to_string(),
+        )
+        .unwrap();
+
+        let state = AppState::new();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.hermes_home = alice.to_string_lossy().to_string();
+            inner.dashboard_handle = Some(crate::state::DashboardHandle {
+                api_base_url: String::new(),
+                session_token: None,
+                owns_process: true,
+                command_program: None,
+                command_args: vec![],
+                gateway_runtime_dir: None,
+                gateway_lock_dir: None,
+                ownership_marker_path: None,
+                ownership_state: Some("owned".to_string()),
+                job_handle: None,
+                attached_pid: None,
+                child: None,
+                port_locks: None,
+            });
+        }
+        let stopped = stop_managed_backend(&state);
+
+        let mut exited = false;
+        for _ in 0..30 {
+            if gateway.try_wait().unwrap().is_some() {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        unsafe { libc::killpg(pid as i32, libc::SIGKILL) };
+        let _ = gateway.wait();
+        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        assert!(stopped.is_ok());
+        assert!(exited, "the gateway should stop with the kernel");
+        assert!(state.inner.lock().unwrap().dashboard_handle.is_none());
+    }
 
     fn with_runtime_root<T>(f: impl FnOnce(&std::path::Path) -> T) -> T {
         let dir = TempDir::new().expect("tempdir");

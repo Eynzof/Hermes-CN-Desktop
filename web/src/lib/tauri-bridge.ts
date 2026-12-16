@@ -389,6 +389,14 @@ const tauriBridge = {
     return invokeCommand("get_update_credential_status");
   },
 
+  async managedGatewayStatus(): Promise<{ phase: "off" | "starting" | "running" | "paused" | "stopped" }> {
+    return invokeCommand("managed_gateway_status");
+  },
+
+  async startManagedGateway(): Promise<{ handled: boolean }> {
+    return invokeCommand("start_managed_gateway");
+  },
+
   async softwareUpdateSnapshot(): Promise<import("@hermes/protocol").SoftwareUpdateState> {
     return invokeCommand("software_update_snapshot");
   },

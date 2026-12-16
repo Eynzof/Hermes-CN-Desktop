@@ -28,6 +28,64 @@ pub struct RuntimeConfig {
     pub portable: bool,
 }
 
+/// What the gateway watchdog is doing, for the group list's "群聊服务启动中".
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedGatewayStatus {
+    pub phase: crate::gateway_watchdog::Phase,
+}
+
+#[tauri::command]
+pub fn managed_gateway_status(
+    state: State<'_, AppState>,
+) -> Result<ManagedGatewayStatus, AppError> {
+    let managed = state.inner.lock()?.connection_mode == crate::connection::ConnectionMode::Managed;
+    Ok(ManagedGatewayStatus {
+        phase: if managed {
+            crate::gateway_watchdog::phase()
+        } else {
+            crate::gateway_watchdog::Phase::Off
+        },
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartManagedGatewayResult {
+    /// `false`: nothing done. The dashboard can start the gateway itself (the
+    /// app runs on the default profile, or on a kernel it does not manage);
+    /// use its restart action (`POST /api/gateway/restart`).
+    pub handled: bool,
+}
+
+/// The group list's "启动群聊服务". On a named profile the dashboard's restart
+/// action is refused (v1.0 kernels run the gateway from the root only), so
+/// the app starts it the way the watchdog does, and unparks the profile if
+/// `gateway stop` parked it. Errors are for the user.
+#[tauri::command]
+pub async fn start_managed_gateway(
+    state: State<'_, AppState>,
+) -> Result<StartManagedGatewayResult, AppError> {
+    let (managed, hermes_home) = {
+        let inner = state.inner.lock()?;
+        (
+            inner.connection_mode == crate::connection::ConnectionMode::Managed,
+            inner.hermes_home.clone(),
+        )
+    };
+    let root = crate::gateway_watchdog::gateway_home();
+    if !managed || !crate::gateway_watchdog::is_named_profile_home(&hermes_home, &root) {
+        return Ok(StartManagedGatewayResult { handled: false });
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::gateway_watchdog::start_for_named_profile(&hermes_home)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("没能启动群聊服务：{e}")))?
+    .map_err(AppError::Internal)?;
+    Ok(StartManagedGatewayResult { handled: true })
+}
+
 #[tauri::command]
 pub fn get_runtime_config(state: State<'_, AppState>) -> Result<RuntimeConfig, AppError> {
     let inner = state.inner.lock()?;
