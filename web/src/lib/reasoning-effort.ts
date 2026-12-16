@@ -3,8 +3,13 @@
 // 后端常量 `VALID_REASONING_EFFORTS = ("minimal", "low", "medium", "high",
 // "xhigh", "max")`（hermes_constants.py），外加特殊值 "none" 表示关闭推理
 // （parse_reasoning_effort("none") → {"enabled": False}）。
-// 配置落在 config.yaml 的 `agent.reasoning_effort`；网关 `config.set`
-// （key="reasoning"）会把字面字符串写进该字段，因此这里直接复用同一组取值。
+// 全局默认在 config.yaml 的 `agent.reasoning_effort`。在对话里选的档位只属于那个
+// 对话：网关 `config.set`（key="reasoning"，带 session_id）把它存进会话自己的
+// model_config.reasoning_config，不改 config.yaml。
+
+import { atom } from "jotai";
+import { modelSelectionScopeKey } from "@/lib/last-used-model";
+import { readUiValue, writeUiValue } from "@/lib/ui-store";
 
 export const REASONING_EFFORTS = [
   "none",
@@ -76,4 +81,50 @@ export function reasoningEffortFromConfig(
   return normalizeReasoningEffort(
     (agent as Record<string, unknown>)["reasoning_effort"],
   );
+}
+
+/**
+ * 这个对话自己的档位（会话详情的 model_config.reasoning_config）。
+ * 会话没有单独设置过时返回 null，调用方再看全局配置。
+ */
+export function reasoningEffortFromSession(
+  session: { model?: string; model_config?: unknown } | undefined | null,
+): ReasoningEffort | null {
+  let config = session?.model_config;
+  if (typeof config === "string") {
+    try { config = JSON.parse(config); } catch { return null; }
+  }
+  const reasoning = (config as { reasoning_config?: unknown } | null | undefined)?.reasoning_config;
+  if (!reasoning || typeof reasoning !== "object") return null;
+  const { enabled, effort } = reasoning as { enabled?: unknown; effort?: unknown };
+  return enabled === false ? "none" : normalizeReasoningEffort(effort);
+}
+
+/**
+ * 本次打开期间在各对话里选过的档位（key 是界面或网关用的会话 id）。会话详情要等
+ * 内核建好记录才读得到，新对话刚打开时靠它显示。写入 null 表示没设成功，去掉。
+ */
+const pickedEffortsBaseAtom = atom<Readonly<Record<string, ReasoningEffort>>>({});
+export const pickedEffortsAtom = atom(
+  (get) => get(pickedEffortsBaseAtom),
+  (get, set, ids: readonly (string | null | undefined)[], effort: ReasoningEffort | null) => {
+    const next = { ...get(pickedEffortsBaseAtom) };
+    for (const id of ids) {
+      if (!id) continue;
+      if (effort) next[id] = effort;
+      else delete next[id];
+    }
+    set(pickedEffortsBaseAtom, next);
+  },
+);
+
+// 在「新对话」里选的档位，和上次用的模型一样记住，下次新建对话接着用。
+const newChatEffortKey = () => `hermes:new-chat-reasoning-effort:${modelSelectionScopeKey()}`;
+
+export function readNewChatReasoningEffort(): ReasoningEffort | null {
+  return normalizeReasoningEffort(readUiValue<unknown>(newChatEffortKey(), null));
+}
+
+export function rememberNewChatReasoningEffort(effort: ReasoningEffort): void {
+  writeUiValue(newChatEffortKey(), effort);
 }

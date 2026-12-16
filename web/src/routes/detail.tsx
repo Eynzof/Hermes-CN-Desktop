@@ -58,7 +58,7 @@ import {
   estimateRenderedContextTokens,
 } from "@/lib/context-usage";
 import { resolveModelContextWindow } from "@/lib/model-context";
-import { reasoningEffortFromConfig, type ReasoningEffort } from "@/lib/reasoning-effort";
+import { pickedEffortsAtom, reasoningEffortFromConfig, reasoningEffortFromSession, type ReasoningEffort } from "@/lib/reasoning-effort";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import {
   readSessionTitleOverrides,
@@ -154,10 +154,9 @@ export function DetailRoute() {
     if (!taskId) return null;
     return pickedModel?.sessionId === taskId ? pickedModel.selection : readSessionModelOverride(taskId);
   }, [pickedModel, taskId]);
-  // 思考强度是全局配置（agent.reasoning_effort），不分会话；本地态仅用于
-  // 选中后即时反馈，等 config 重新拉到后两者一致。null 表示尚未本地改过，
-  // 以配置里的值为准（再读不到则回落到后端默认）。
-  const [reasoningEffortOverride, setReasoningEffortOverride] = useState<ReasoningEffort | null>(null);
+  // 思考强度是每个对话自己的：先看刚在这个对话里选的，再看会话详情里存的，
+  // 没单独设过的看全局配置。
+  const [pickedEfforts, setPickedEffort] = useAtom(pickedEffortsAtom);
   const [sessionIdCopyState, setSessionIdCopyState] = useState<"idle" | "copied" | "error">("idle");
   const [sessionTitleOverrides, setSessionTitleOverrides] = useState(readSessionTitleOverrides);
   const sessionIdCopyTimer = useRef<number | null>(null);
@@ -651,19 +650,21 @@ export function DetailRoute() {
   }, [navigate]);
 
   const configReasoningEffort = useMemo(() => reasoningEffortFromConfig(config), [config]);
-  const reasoningEffort = reasoningEffortOverride ?? configReasoningEffort;
+  const sessionReasoningEffort = useMemo(() => reasoningEffortFromSession(session), [session]);
+  const reasoningEffort = pickedEfforts[runtimeSessionId ?? ""] ?? pickedEfforts[taskId ?? ""]
+    ?? sessionReasoningEffort ?? configReasoningEffort;
 
   const onReasoningEffortSelect = useCallback(async (effort: ReasoningEffort) => {
-    setReasoningEffortOverride(effort); // 立即反馈，等 config 重新拉到后一致
+    setPickedEffort([runtimeSessionId, taskId], effort);
     try {
       const gatewaySessionId = await ensureGatewaySession();
       await setSessionReasoningEffort(gatewaySessionId, effort);
     } catch (error) {
-      // 失败则回退到配置里的实际值（override 置空 → 用 configReasoningEffort）
-      setReasoningEffortOverride(null);
+      // 没设成功：退回显示这个对话实际用的档位。
+      setPickedEffort([runtimeSessionId, taskId], null);
       console.error("设置思考强度失败：", error);
     }
-  }, [ensureGatewaySession, setSessionReasoningEffort]);
+  }, [ensureGatewaySession, runtimeSessionId, setPickedEffort, setSessionReasoningEffort, taskId]);
 
   const onStop = useCallback(async () => {
     const sessionId = runtimeSessionId ?? taskId;

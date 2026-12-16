@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createStore, Provider } from "jotai";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
+import { pickedEffortsAtom } from "@/lib/reasoning-effort";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { DetailRoute } from "./detail";
 
@@ -31,12 +32,12 @@ vi.mock("@/components/chat/preview-rail/preview-rail", () => ({ PreviewRail: () 
 
 afterEach(() => { cleanup(); resume.mockReset(); usage.mockReset(); submit.mockReset(); });
 
-function openConversation(seed?: (client: QueryClient, id: string) => void) {
+function openConversation(seed?: (client: QueryClient, id: string, store: ReturnType<typeof createStore>) => void) {
   const id = "20261124_090000_123abc";
   const store = createStore();
   store.set(activeSessionIdAtom, id);
   const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } });
-  seed?.(client, id);
+  seed?.(client, id, store);
   const tree = () => (
     <Provider store={store}><QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[`/tasks/${id}`]}>
@@ -137,4 +138,22 @@ it("无法确认模型时保留重试入口，详情恢复后显示原模型", a
   sessionQuery.mockReturnValue({ data: { model: "original" }, isError: false, refetch });
   rerender();
   expect(screen.getByRole("button", { name: /模型.*original/ })).toBeTruthy();
+});
+
+it("思考强度显示这个对话自己的档位，不显示全局配置的", async () => {
+  sessionQuery.mockReturnValue({ data: { model: "original", model_config: '{"model":"original","reasoning_config":{"enabled":true,"effort":"low"}}' } });
+  openConversation((client) => {
+    for (const key of [["config"], ["config", "default"]]) client.setQueryData(key, { agent: { reasoning_effort: "high" } });
+  });
+  expect(screen.getByTitle("思考强度：低")).toBeTruthy();
+});
+
+it("会话详情还没有时，先显示刚选的档位；别的对话选的不算", async () => {
+  sessionQuery.mockReturnValue({ data: undefined, isError: false });
+  openConversation((_client, id, store) => {
+    store.set(pickedEffortsAtom, ["another-chat"], "max");
+    store.set(pickedEffortsAtom, [id], "low");
+  });
+  expect(screen.getByTitle("思考强度：低")).toBeTruthy();
+  expect(screen.queryByTitle("思考强度：最大")).toBeNull();
 });

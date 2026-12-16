@@ -21,6 +21,7 @@ import {
 import { detectHostOS, runtime } from "@/lib/runtime";
 import { buildSidebarVersionRows } from "./sidebar-version-tag";
 import s from "./app-status-bar.module.css";
+import { CronResultsStatus } from "./cron-results-status";
 import { SoftwareUpdateStatus } from "./software-update-status";
 
 function formatModelShort(model: string | null | undefined): string {
@@ -167,6 +168,7 @@ export function AppStatusBar() {
           <span className={s.val}>{formatTokens(newSessionTokens)}</span>
         </span>
         <span className={s.sep} />
+        <CronResultsStatus />
         <SoftwareUpdateStatus />
       </div>
     </footer>
