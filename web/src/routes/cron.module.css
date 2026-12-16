@@ -649,3 +649,32 @@
     justify-content: flex-start;
   }
 }
+
+.newResult {
+  flex-shrink: 0;
+  color: var(--h-accent);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+}
+
+.outputToggle {
+  appearance: none;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-top: 1px solid var(--h-line-soft);
+  background: transparent;
+  color: var(--h-text-3);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.outputToggle:hover {
+  color: var(--h-text);
+}
+
+.outputToggle:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--h-accent) 45%, transparent);
+  outline-offset: -2px;
+}

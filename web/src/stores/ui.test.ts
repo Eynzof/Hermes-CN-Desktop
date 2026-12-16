@@ -297,6 +297,7 @@ describe("notification settings atoms (persisted)", () => {
       sound: true,
       onComplete: false,
       onApproval: true,
+      onCron: true,
       onlyBackground: true,
     });
 
