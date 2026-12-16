@@ -78,7 +78,14 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
                     // (or still-booting) child returns `Ok(None)`, so this never
                     // false-positives during startup.
                     Some(child) => matches!(child.try_wait(), Ok(Some(_))),
-                    None => false,
+                    // A dashboard adopted from the previous desktop has no
+                    // `Child`; watch its PID instead (F-09).
+                    None => handle.attached_pid.is_some_and(|pid| {
+                        !crate::process::dashboard::adopted_dashboard_alive(
+                            pid,
+                            &crate::process::runtime::runtime_root(),
+                        )
+                    }),
                 },
                 _ => false,
             };
@@ -88,6 +95,15 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
                 continue;
             }
             inner.dashboard_restart_in_flight = true;
+            if let Some(handle) = inner.dashboard_handle.as_mut() {
+                if handle.child.is_none() {
+                    if let Some(pid) = handle.attached_pid.take() {
+                        // Gone, or its PID now belongs to someone else: the
+                        // restart must not signal it.
+                        log::warn!("Adopted dashboard pid {} is no longer running.", pid);
+                    }
+                }
+            }
             // Release port locks held by the dying handle before respawn so
             // ensure_hermes_dashboard can reclaim the same port set.
             if let Some(handle) = inner.dashboard_handle.as_mut() {
