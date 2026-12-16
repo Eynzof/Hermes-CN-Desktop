@@ -5,6 +5,7 @@ import { Bot, Plus } from "lucide-react";
 import { TopBarActionButton } from "@/components/top-bar/top-bar";
 import { AgentAvatar } from "@/components/bots/agent-avatar";
 import { AgentCreateDialog } from "@/components/bots/agent-create-dialog";
+import { AgentEditDialog } from "@/components/bots/agent-edit-dialog";
 import { useAgents, useOpenAgentChat, useUpdateAgent } from "@/hooks/use-agents";
 import { agentHandle, agentLabel, type Agent, type RosterProfile } from "@/lib/bots/roster";
 import { groupErrorText } from "@/lib/group-chat/labels";
@@ -15,12 +16,14 @@ function AgentItem({
   agent,
   busy,
   onOpen,
+  onEdit,
   onToggleHidden,
   onRemove,
 }: {
   agent: Agent;
   busy: boolean;
   onOpen: () => void;
+  onEdit: () => void;
   onToggleHidden: () => void;
   onRemove: () => void;
 }) {
@@ -54,6 +57,9 @@ function AgentItem({
           <>
             <Button size="xs" variant="solid" tone="accent" onClick={onOpen}>
               对话
+            </Button>
+            <Button size="xs" variant="ghost" disabled={busy} onClick={onEdit}>
+              编辑
             </Button>
             <Button size="xs" variant="ghost" disabled={busy} onClick={onToggleHidden}>
               {agent.hidden ? "在侧栏显示" : "从侧栏隐藏"}
@@ -109,14 +115,17 @@ export function AgentsRoute() {
   const open = useOpenAgentChat();
   const update = useUpdateAgent();
   const creating = params.get("new") === "1";
+  // `?edit=名字`：侧栏菜单「编辑智能体」也走这里。
+  const editing = agents.find((agent) => agent.name === params.get("edit"));
   const names = profiles.map((p) => p.name);
 
-  const setCreating = (value: boolean) => {
+  const setParam = (key: "new" | "edit", value: string | null) => {
     const next = new URLSearchParams(params);
-    if (value) next.set("new", "1");
-    else next.delete("new");
+    if (value) next.set(key, value);
+    else next.delete(key);
     setParams(next, { replace: true });
   };
+  const setCreating = (value: boolean) => setParam("new", value ? "1" : null);
 
   const busyName = update.isPending ? update.variables?.name : undefined;
 
@@ -182,6 +191,7 @@ export function AgentsRoute() {
                       agent={agent}
                       busy={busyName === agent.name}
                       onOpen={() => open.mutate(agent.name)}
+                      onEdit={() => setParam("edit", agent.name)}
                       onToggleHidden={() => update.mutate({ name: agent.name, patch: { hidden: !agent.hidden } })}
                       onRemove={() => update.mutate({ name: agent.name, patch: null })}
                     />
@@ -209,6 +219,7 @@ export function AgentsRoute() {
           </>
         )}
       </div>
+      {editing ? <AgentEditDialog key={editing.name} agent={editing} onClose={() => setParam("edit", null)} /> : null}
       {creating ? (
         <AgentCreateDialog
           profiles={profiles}

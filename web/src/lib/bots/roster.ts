@@ -1,5 +1,6 @@
 import { getGatewayClient } from "@/lib/gateway-client";
 import { wireProfile } from "@/lib/session-profile";
+import { normalizeAgentColor } from "./agent-colors";
 
 /**
  * 智能体名册（Bot 模式）。
@@ -57,6 +58,8 @@ export interface Agent extends RosterProfile {
   /** 界面上显示的名字。 */
   label: string;
   hidden: boolean;
+  /** 自己选的颜色（色值）；没选是 undefined，按名字自动配色。 */
+  color?: string;
 }
 
 function text(value: unknown): string {
@@ -143,6 +146,7 @@ export function toAgents(profiles: readonly RosterProfile[]): Agent[] {
       handle: agentHandle(profile.name, names),
       label: agentLabel(profile, meta),
       hidden: meta.hidden === true,
+      color: normalizeAgentColor(meta.color),
     });
   }
   return agents.sort((a, b) =>
@@ -209,6 +213,25 @@ export function botChatCreateParams(profile: string): Record<string, unknown> {
     // 常驻对话一直跟着档案当前的模型走，不钉死在建立时的模型上。
     follow_profile_config: true,
   };
+}
+
+/**
+ * 改简介：写在 `profile.yaml` 顶层的 `description`，和档案页的「描述」是同一个。
+ * 内核把「头衔 — 简介」告诉别的智能体，让它们决定找谁。
+ */
+export async function writeAgentDescription(name: string, description: string): Promise<void> {
+  const result = await request("profiles.configure", { name, description: description.trim() });
+  const applied = isRecord(result) && isRecord(result.applied) ? result.applied : {};
+  if (applied.description !== true) throw new Error("没能保存简介");
+}
+
+/** 换头像（data URL，PNG / JPEG / WebP，不超过 2 MB）；传 null 是去掉头像。 */
+export async function writeAgentAvatar(name: string, dataUrl: string | null): Promise<void> {
+  const result = await request(
+    "profiles.set_asset",
+    dataUrl === null ? { name, asset: "avatar", clear: true } : { name, asset: "avatar", data: dataUrl },
+  );
+  if (!isRecord(result) || result.ok !== true) throw new Error(dataUrl === null ? "没能去掉头像" : "没能保存头像");
 }
 
 /** 头像图片（用户上传的）。没有就返回 null，界面用首字头像。 */

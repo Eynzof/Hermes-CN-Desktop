@@ -142,3 +142,63 @@
   color: var(--h-text-3);
   font-size: 12px;
 }
+
+/* ── 编辑智能体 ─────────────────────────────────────── */
+
+.editAvatarRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.hiddenFileInput {
+  display: none;
+}
+
+.colorRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.colorSwatch,
+.colorAuto {
+  box-sizing: border-box;
+  height: 24px;
+  border: 1px solid var(--h-line);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.colorSwatch {
+  width: 24px;
+  padding: 0;
+  color: #fff;
+}
+
+.colorAuto {
+  padding: 0 8px;
+  background: transparent;
+  color: var(--h-text-2);
+  font-size: 12px;
+}
+
+.colorSwatch[data-selected="true"],
+.colorAuto[data-selected="true"] {
+  outline: 2px solid var(--h-text);
+  outline-offset: 2px;
+}
+
+.colorSwatch:disabled,
+.colorAuto:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.editFooterActions {
+  display: inline-flex;
+  gap: 8px;
+}

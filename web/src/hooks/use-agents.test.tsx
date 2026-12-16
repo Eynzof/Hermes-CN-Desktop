@@ -22,11 +22,13 @@ vi.mock("react-router-dom", async (importOriginal) => ({
   useNavigate: () => h.navigate,
 }));
 
-import { updateAgentMeta, useCreateAgent, useOpenAgentChat } from "./use-agents";
+import { agentAvatarKey, updateAgentMeta, useCreateAgent, useEditAgent, useOpenAgentChat } from "./use-agents";
 
 let roster: Record<string, unknown>[] = [];
 const configureCalls: Record<string, unknown>[] = [];
+const assetCalls: Record<string, unknown>[] = [];
 let conflictsLeft = 0;
+let assetFails = false;
 
 function client() {
   return new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
@@ -41,13 +43,24 @@ beforeEach(() => {
   __resetSessionProfilesForTests();
   queryClient = client();
   configureCalls.length = 0;
+  assetCalls.length = 0;
   conflictsLeft = 0;
+  assetFails = false;
   roster = [
     { name: "default", is_default: true },
     { name: "alice", ui_meta: { "hermes-bots": { title: "研究员" } }, ui_meta_revisions: { "hermes-bots": 1 } },
   ];
   h.request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
     if (method === "profiles.list") return { profiles: roster };
+    if (method === "profiles.set_asset") {
+      assetCalls.push(params);
+      if (assetFails) throw new Error("asset too large");
+      return { ok: true, asset: "avatar" };
+    }
+    if (method === "profiles.configure" && typeof params.description === "string") {
+      configureCalls.push(params);
+      return { ok: true, applied: { description: true } };
+    }
     if (method === "profiles.configure") {
       configureCalls.push(params);
       if (conflictsLeft > 0) {
@@ -176,5 +189,43 @@ describe("新建智能体", () => {
       ui_meta: { "hermes-bots": { title: "审稿人", hidden: false } },
       ui_meta_expected_revisions: { "hermes-bots": 1 },
     });
+  });
+});
+
+describe("编辑智能体", () => {
+  it("只写改过的：先标记、再简介、再头像，头像马上进缓存", async () => {
+    const { result } = renderHook(() => useEditAgent(), { wrapper });
+    act(() => result.current.mutate({
+      name: "alice",
+      meta: { title: undefined, color: "#10b981" },
+      description: "查资料",
+      avatar: "data:image/png;base64,AAAA",
+    }));
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(configureCalls).toHaveLength(2);
+    const meta = (configureCalls[0]!.ui_meta as Record<string, Record<string, unknown>>)["hermes-bots"]!;
+    // 头衔清空：写出去的 JSON 里没有这个字段。
+    expect(JSON.parse(JSON.stringify(meta))).toEqual({ color: "#10b981" });
+    expect(configureCalls[1]).toEqual({ name: "alice", description: "查资料" });
+    expect(assetCalls).toEqual([{ name: "alice", asset: "avatar", data: "data:image/png;base64,AAAA" }]);
+    expect(queryClient.getQueryData(agentAvatarKey("alice"))).toBe("data:image/png;base64,AAAA");
+  });
+
+  it("只换头像时不碰标记和简介；去掉头像时清掉缓存里的旧图", async () => {
+    queryClient.setQueryData(agentAvatarKey("alice"), "data:image/png;base64,OLD");
+    const { result } = renderHook(() => useEditAgent(), { wrapper });
+    act(() => result.current.mutate({ name: "alice", avatar: null }));
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(configureCalls).toHaveLength(0);
+    expect(assetCalls).toEqual([{ name: "alice", asset: "avatar", clear: true }]);
+    expect(queryClient.getQueryData(agentAvatarKey("alice"))).toBeUndefined();
+  });
+
+  it("哪一样没保存就说哪一样", async () => {
+    assetFails = true;
+    const { result } = renderHook(() => useEditAgent(), { wrapper });
+    act(() => result.current.mutate({ name: "alice", description: "x", avatar: "data:image/png;base64,AAAA" }));
+    await waitFor(() => expect(result.current.error?.message).toBe("头像没保存：asset too large"));
+    expect(configureCalls).toHaveLength(1);
   });
 });
