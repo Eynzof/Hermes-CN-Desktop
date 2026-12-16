@@ -35,7 +35,7 @@
 .rosterAvatar {
   flex: 0 0 auto;
   display: inline-flex;
-  padding-top: 2px;
+  padding-top: 4px;
 }
 
 .rosterPreview {
@@ -72,7 +72,7 @@
 
 .chatNote svg {
   flex: 0 0 auto;
-  margin-top: 2px;
+  margin-top: 4px;
 }
 
 .chatNoteText {
@@ -93,9 +93,9 @@
 
 .teammateCard {
   display: grid;
-  gap: 6px;
+  gap: 8px;
   max-width: min(640px, 100%);
-  padding: 10px 12px;
+  padding: 8px 12px;
   border: 1px solid var(--h-line);
   border-left: 3px solid var(--h-accent);
   background: var(--h-bg-pane, transparent);
