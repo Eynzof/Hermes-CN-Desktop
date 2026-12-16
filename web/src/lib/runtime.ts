@@ -190,7 +190,7 @@ export interface DesktopNotifyInput {
   requestAttention: boolean;
   /** 通知对应的会话（持久化 id）；点击通知后切到该会话（#660）。 */
   sessionId?: string;
-  /** 通知对应的定时任务（`档案:任务 id`）；点击通知后打开该任务的结果。 */
+  /** 通知对应的定时任务（`档案:任务 id`）；点击通知后打开该任务的结果（同样只有 Windows 有点击回调）。 */
   cronJob?: string;
 }
 

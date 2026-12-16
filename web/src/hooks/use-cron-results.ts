@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import { useAtom, useAtomValue } from "jotai";
+import { useAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { CronRunsResponse, type CronJob } from "@hermes/protocol";
 import { cronJobProfile, useCronJobs } from "@/hooks/use-cron";
 import {
   cronJobKey,
   cronNotificationText,
+  cronResultStamp,
   hasReportableResult,
+  isNewerResult,
   markCronJobsSeen,
+  pruneCronSeen,
   unseenCronJobs,
 } from "@/lib/cron-results";
 import { getGatewayClient } from "@/lib/gateway-client";
@@ -61,8 +64,7 @@ async function notifyCronResult(job: CronJob): Promise<void> {
 export function CronResultNotifier() {
   const queryClient = useQueryClient();
   const jobs = useCronJobs({ watch: true }).data;
-  const seen = useAtomValue(cronSeenAtom);
-  const { markSeen } = useUnseenCronJobs();
+  const [seen, setSeen] = useAtom(cronSeenAtom);
   const known = useRef<Map<string, string> | null>(null);
 
   useEffect(
@@ -76,19 +78,27 @@ export function CronResultNotifier() {
 
   useEffect(() => {
     // 第一次用到这个功能：已有的结果都当作看过，不要一上来就是一堆未读。
-    if (jobs && seen === null) markSeen(jobs);
-  }, [jobs, seen, markSeen]);
+    if (jobs && seen === null) setSeen(markCronJobsSeen(null, jobs));
+  }, [jobs, seen, setSeen]);
 
   useEffect(() => {
     if (!jobs) return;
-    const previous = known.current;
-    known.current = new Map(jobs.map((job) => [cronJobKey(job), job.last_run_at ?? ""]));
     // 刚打开应用时拿到的是关着的时候跑出来的结果：只算未读，不逐条弹通知。
-    if (!previous) return;
-    for (const job of jobs) {
-      if ((previous.get(cronJobKey(job)) ?? "") === (job.last_run_at ?? "")) continue;
-      if (hasReportableResult(job)) void notifyCronResult(job).catch(() => {});
+    const first = known.current === null;
+    const latest = (known.current ??= new Map<string, string>());
+    if (first && seen) {
+      const kept = pruneCronSeen(seen, jobs);
+      if (kept !== seen) setSeen(kept);
     }
+    for (const job of jobs) {
+      const key = cronJobKey(job);
+      const stamp = cronResultStamp(job);
+      if (!isNewerResult(stamp, latest.get(key))) continue;
+      latest.set(key, stamp);
+      if (!first && hasReportableResult(job)) void notifyCronResult(job).catch(() => {});
+    }
+    // 只在任务列表变化时检查；seen 只在第一次用来清理旧记录。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jobs]);
 
   return null;

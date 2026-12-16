@@ -329,15 +329,25 @@ export const notifyOnCronAtom = makeNotifyFlagAtom(NOTIFY_ON_CRON_KEY);
 export const notifyOnlyBackgroundAtom = makeNotifyFlagAtom(NOTIFY_ONLY_BACKGROUND_KEY);
 
 // 每个定时任务看到哪一次运行了（lib/cron-results.ts）。null = 还没有记录过。
-const CRON_SEEN_KEY = "hermes.cron-results-seen";
-const cronSeenBaseAtom = persistedUiBaseAtom<CronSeenMap | null>(
-  () => normalizeCronSeen(readUiValue<unknown>(CRON_SEEN_KEY, null)),
-);
+// 任务列表是所有档案的，而 UI 数据库每个档案一份，所以存在 localStorage，切档案也算数。
+const CRON_SEEN_KEY = "hermes:cron-results-seen";
+function readCronSeen(): CronSeenMap | null {
+  try {
+    return normalizeCronSeen(JSON.parse(localStorage.getItem(CRON_SEEN_KEY) ?? "null"));
+  } catch {
+    return null;
+  }
+}
+const cronSeenBaseAtom = atom<CronSeenMap | null>(readCronSeen());
 export const cronSeenAtom = atom(
   (get) => get(cronSeenBaseAtom),
   (_get, set, next: CronSeenMap) => {
     set(cronSeenBaseAtom, next);
-    writeUiValue(CRON_SEEN_KEY, next);
+    try {
+      localStorage.setItem(CRON_SEEN_KEY, JSON.stringify(next));
+    } catch {
+      // 存不下时只在这次运行里有效。
+    }
   },
 );
 

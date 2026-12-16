@@ -22,6 +22,8 @@ const job = (at: string | null, over: Partial<CronJob> = {}): CronJob => ({
   profile: "default", last_run_at: at, last_status: at ? "ok" : null, ...over,
 });
 
+const [T1, T2, T3] = [1, 2, 3].map((n) => `2026-12-16T08:0${n}:00+08:00`);
+
 describe("CronResultNotifier", () => {
   const notify = vi.fn(async () => ({ delivered: true, focused: false, attentionRequested: true }));
   let store: ReturnType<typeof createStore>;
@@ -33,7 +35,10 @@ describe("CronResultNotifier", () => {
   );
 
   beforeEach(() => {
+    localStorage.clear();
     store = createStore();
+    store.set(cronSeenAtom, null as any);
+    localStorage.clear();
     client = new QueryClient();
     state.jobs = undefined;
     notify.mockClear();
@@ -42,12 +47,12 @@ describe("CronResultNotifier", () => {
   afterEach(() => { cleanup(); delete (window as any).hermesDesktop; });
 
   it("打开应用时已有的结果不弹通知；之后每次新结果弹一次，并带上任务", async () => {
-    state.jobs = [job("t1")];
+    state.jobs = [job(T1)];
     const view = render(ui());
-    await waitFor(() => expect(store.get(cronSeenAtom)).toEqual({ "default:j1": "t1" }));
+    await waitFor(() => expect(store.get(cronSeenAtom)).toEqual({ "default:j1": T1 }));
     expect(notify).not.toHaveBeenCalled();
 
-    state.jobs = [job("t2")];
+    state.jobs = [job(T2)];
     view.rerender(ui());
     await waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({
@@ -55,7 +60,7 @@ describe("CronResultNotifier", () => {
     }));
 
     // 同一次运行再刷新列表，不重复提醒。
-    state.jobs = [job("t2")];
+    state.jobs = [job(T2)];
     view.rerender(ui());
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(notify).toHaveBeenCalledTimes(1);
@@ -66,18 +71,45 @@ describe("CronResultNotifier", () => {
     const view = render(ui());
     state.jobs = [job(null)];
     view.rerender(ui());
-    state.jobs = [job("t1")];
+    state.jobs = [job(T1)];
     view.rerender(ui());
     await waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
   });
 
   it("已经发到飞书的结果不提醒", async () => {
-    state.jobs = [job("t1", { deliver: "feishu" })];
+    state.jobs = [job(T1, { deliver: "feishu" })];
     const view = render(ui());
-    state.jobs = [job("t2", { deliver: "feishu" })];
+    state.jobs = [job(T2, { deliver: "feishu" })];
     view.rerender(ui());
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("切档案先拿到旧列表、再拿到新列表，都不重复提醒", async () => {
+    state.jobs = [job(T1)];
+    const view = render(ui());
+    for (const at of [T3, T1, T3]) {
+      state.jobs = [job(at)];
+      view.rerender(ui());
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("排队投递的结果后来没发出去，补一次提醒", async () => {
+    state.jobs = [job(T1, { deliver: "feishu" })];
+    const view = render(ui());
+    state.jobs = [job(T2, { deliver: "feishu", last_status: "delivery_queued" })];
+    view.rerender(ui());
+    state.jobs = [job(T2, { deliver: "feishu", last_status: "delivery_failed", last_delivery_error: "no chat" })];
+    view.rerender(ui());
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+  });
+
+  it("已读记录不分档案，重新打开也还在", async () => {
+    state.jobs = [job(T1)];
+    render(ui());
+    await waitFor(() => expect(JSON.parse(localStorage.getItem("hermes:cron-results-seen")!)).toEqual({ "default:j1": T1 }));
   });
 
   it("收到 cron.changed 就刷新任务和运行记录", () => {
