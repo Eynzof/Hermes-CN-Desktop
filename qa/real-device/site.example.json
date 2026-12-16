@@ -14,7 +14,8 @@
     "iso_exclude": [
       "~/other-session-work-dir"
     ],
-    "screenshots": true
+    "screenshots": true,
+    "keep_runs": 2
   },
   "mb": {
     "ssh": "macbook",
@@ -22,7 +23,8 @@
     "label": "mac arm64 (MacBook)",
     "guard_focus": true,
     "min_idle_s": 1800,
-    "screenshots": false
+    "screenshots": false,
+    "keep_runs": 1
   },
   "win": {
     "ssh": "user@windows-host",

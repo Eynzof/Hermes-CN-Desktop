@@ -395,6 +395,76 @@ def life04(t):
     t.note(summary=f"杀内核后 {back}s 恢复；退出 App 后 60 秒零残留，没有留下网关")
 
 
+@case("LIFE-06", "P1", "启动没完成就退出不留内核；App 被强杀后再打开、接管留下的内核，之后内核崩溃仍会被自动拉起",
+      phase="life", order=65, timeout=600, regress="F-09（qa.4 上发现）")
+def life06(t):
+    app = t.app
+    _h.ensure_main(t)
+    if app.running:
+        app.stop()
+    log = lambda: t.call("read", path=app.rel("logs/app.log"), max=5_000_000) or ""
+    probs, note = [], {}
+    # A. quit the moment the kernel API answers, before the App has registered the kernel as its own
+    app.ex.call("launch", timeout=120, env={})
+    app.running = True
+    _, up_s = _h.poll(lambda: t.api("/api/status", auth=False, timeout=2).get("status") == 200, 120, 0.1)
+    booted = app.booted()
+    qa = app.stop(wait_boot=False)
+    time.sleep(5)
+    left_a = [p for p in t.call("procs") if p["role"] in ("kernel", "gateway")]
+    note.update(a_api_up_s=up_s, a_booted_at_quit=booted, a_quit=qa, a_left=[(p["pid"], p["role"]) for p in left_a])
+    if up_s is None:
+        probs.append("A：启动后 120 秒内核接口没起来")
+    elif booted is False and left_a:
+        probs.append(f"A：启动没完成就退出，内核留了下来：{[(p['pid'], p['role']) for p in left_a]}")
+    elif booted is not False:
+        note["a_window"] = "退出时 App 已经启动完（或读不到日志），没卡到启动中的窗口"
+    # B. a kernel the App adopted: A's leftover, else force-kill the App so its kernel is left behind
+    if not [p for p in left_a if p["role"] == "kernel"]:
+        if not app.running:
+            app.start(timeout=180)
+        main = [p for p in t.call("procs") if p["role"] == "app"]
+        if not main:
+            raise Fail("找不到 App 进程")
+        t.call("kill", pid=main[0]["pid"], sig="SIGKILL")
+        time.sleep(5)
+        app.running = False
+    n0 = len(log())
+    ready = app.start(timeout=240)
+    ready["booted_s"] = app.wait_booted(30)  # an adopted kernel answers at once; the App logs the adoption after
+    adopted = [ln[-200:] for ln in log()[n0:].splitlines() if "Adopting" in ln]
+    kern = [p for p in t.call("procs") if p["role"] == "kernel"]
+    note.update(b_ready=ready, b_adopted=adopted, b_kernels=[p["pid"] for p in kern])
+    if not app.running or not kern:
+        raise Fail(f"B：再打开没起来或找不到内核：{ready}")
+    if not adopted:
+        note["b_window"] = "再打开时没有接管旧内核（起了新内核），B 没测到"
+    else:
+        t.call("kill", pid=kern[0]["pid"], sig="SIGKILL")
+        time.sleep(1)
+        _, back = _h.poll(lambda: t.api("/api/status", auth=False, timeout=5).get("status") == 200, 90, 0.5)
+        sup = [ln[-160:] for ln in log()[n0:].splitlines() if "supervisor" in ln]
+        note.update(b_back_s=back, b_supervisor=sup)
+        if back is None:
+            probs.append(f"B：接管留下的内核后，内核崩溃 90 秒内没有被拉起（app.log 里 supervisor 记录：{sup or '无'}）")
+    q = app.stop()
+    marks = _h.procs_at(t, t.expect["timing"]["residue_check_s"])
+    last = marks[str(t.expect["timing"]["residue_check_s"][-1])]
+    t.save("proc.jsonl", "\n".join(_h.j(x) for x in [{"a_left": left_a}, {"quit": q}, marks]))
+    t.state["residue_cleanup_life06"] = t.call("cleanup")
+    note["left_at_exit"] = {k: [(p["pid"], p["role"]) for p in v["procs"]] for k, v in marks.items()}
+    t.note(**note)
+    if last["procs"] or last["launchd"]:
+        probs.append(f"退出后有残留：{[(p['pid'], p['role']) for p in last['procs']]} {last['launchd']}")
+    if probs:
+        raise Fail("；".join(probs))
+    if note.get("a_window") and note.get("b_window"):
+        t.skip("A、B 两种情形都没卡到")
+    t.note(summary="；".join(x for x in [
+        note.get("a_window") or "A：启动没完成就退出，没有留下内核",
+        note.get("b_window") or f"B：接管旧内核后杀内核，{note.get('b_back_s')}s 拉起", "退出零残留"]))
+
+
 @case("GW-04", "P1", "停止竞态：强杀网关、看门狗拉起后 4/8/12 秒发停止，再等 100 秒，三次都保持停止",
       phase="gateway", order=54, timeout=1500, regress="4cb6690、6ed5774")
 def gw04(t):
@@ -556,8 +626,10 @@ def gw07(t):
         app.start(timeout=240)
         status_at_start = _gw(t)
         new, secs = _h.poll(lambda: (lambda g: g if len(g) == 1 and g[0]["pid"] != so["pid"] else None)(gws()), 120, 2)
+        # the new gateway's process shows up before its webhook listener binds: send only once it takes connections
+        ready, ready_s = im._gw_ready(t, 120)
         mk = t.marker("GW7")
-        sent, row, rsecs = im._round(t, mk, timeout=120)
+        sent, row, rsecs = im._round(t, mk, timeout=120) if ready else ({"status": None}, None, None)
         after = gws()
         status = _gw(t)
         q = app.stop()
@@ -573,9 +645,10 @@ def gw07(t):
     left = [(p["pid"], p["role"]) for p in marks["60"]["procs"]]
     t.note(sessions_only_pid=so["pid"], visible=bool(up), takeover_s=secs, gateways_after=[(p["pid"], p["cmd"][-70:]) for p in after],
            sessions_only_still_running=still_so, status_reported=status, webhook_reply=bool(row), reply_s=rsecs,
-           sent=sent.get("status") if isinstance(sent, dict) else sent, left_after_quit=left)
+           sent=sent.get("status") if isinstance(sent, dict) else sent, listener_ready_s=ready_s, left_after_quit=left)
     t.check(up, "sessions-only 网关没起来（或进程列表里看不到）")
     t.check(new is not None and not still_so, f"App 启动后 120 秒内没有换成完整网关（sessions-only {so['pid']} 还在：{still_so}）")
+    t.check(ready is not None, "完整网关起来后 120 秒内 webhook 没接上（状态不是 connected 或端口不通）")
     t.check(row is not None, "App 运行期间 webhook 消息 120 秒内没有回复（消息平台没接上）")
     t.check(len(after) == 1, f"App 运行期间有 {len(after)} 个网关进程")
     t.check(not left, f"退出 60 秒后还有进程：{left}")

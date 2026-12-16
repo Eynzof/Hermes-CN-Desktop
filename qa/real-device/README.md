@@ -32,6 +32,7 @@ python3 qa/real-device/rdqa.py run --pkg 1.0.0-qa.4 --tier P0 --cases 'GW-*,CRON
 python3 qa/real-device/rdqa.py report <run-id> --against <run-id>
 python3 qa/real-device/rdqa.py report <a7-run>,<win-run>,<mb-run> --against <上一包的同样几轮> --name std-<版本> --publish
 python3 qa/real-device/rdqa.py doctor
+python3 qa/real-device/rdqa.py prune --dry-run
 python3 qa/real-device/rdqa.py cases --markdown
 ```
 
@@ -39,8 +40,13 @@ python3 qa/real-device/rdqa.py cases --markdown
 - `--target`：`a7`（控制端本机）、`mb`（mac 真机）、`win`，逗号分隔；`all` = `mb,win`，两台并行。
 - `--cases`：在 `--tier` 选出的用例之外追加这些编号（支持 `*`，可以跨级别）；加 `--only` 则只跑这些编号，用于调试和复测，不能当准入结论。
 - `--from`：升级用例的起点版本，默认 `expect/1.0.json` 的 `prev_release`。
-- `report` 给多个 run-id（逗号分隔）时合并成一份报告，存到 `runs/<--name>/`：每台机器各跑一轮、或复测了个别用例，都可以这样出一份总报告；同一用例、同一执行端以后面的 run 为准（后面那轮只是 SKIP 或 NOTRUN 时保留前面的实际结果），报告开头列出合并自哪几轮。和基线比时先找同一执行端，基线没有这台机器就和同平台的比（mb 对 a7）。`--publish` 另抄一份到共享笔记目录。`--relabel-known` 按当前的 `known-issues.json` 把 FAIL 改记为 KNOWN（用于登记之前跑的轮次；报告开头写明改了哪几条）。
+- 包目录可以一个平台一个平台地到（先有 `release-win32-x64/`，mac 的后到）；`SHA256SUMS` 之外也读 `SHA256SUMS.<平台>` 这类分平台的校验文件。
+- `--mac-arch x64`：测 mac 的 x64 包（`release-darwin-x64/`），在 Apple 芯片上靠 Rosetta 运行，机器上要装了 Rosetta。结果记在 `a7-x64`、`mb-x64` 这样的单独一列，和同一台机器的 arm64 基线比。
+- `--variant <名> --variant-label <标签>`：这一轮 mac 的结果记成单独一列（`a7-<名>`），例如本地构建、不是 CI 包的提前验证。`--skip-cases <编号,...> --skip-reason <原因>`：这些用例不跑，记 SKIP 并写明原因（例如本地构建的签名、公证检查）。
+- `report` 给多个 run-id（逗号分隔）时合并成一份报告，存到 `runs/<--name>/`：每台机器各跑一轮、或复测了个别用例，都可以这样出一份总报告；同一用例、同一执行端以后面的 run 为准（后面那轮只是 SKIP 或 NOTRUN 时保留前面的实际结果），报告开头列出合并自哪几轮。和基线比时先找同一执行端，基线没有这台机器就和同平台的比（mb 对 a7）。`--publish` 另抄一份到共享笔记目录。`--relabel-known` 按当前的 `known-issues.json` 把 FAIL 改记为 KNOWN（用于登记之前跑的轮次；报告开头写明改了哪几条）。`--notrun-reason <执行端>=<原因>` 给这台机器的 NOTRUN 写上原因（原始错误保留在括号里），`--label <执行端>=<标签>` 改这份报告里一列的平台名，`--notes <文件>` 把一段 markdown 放进报告开头的“说明”一节。
 - 退出码：0 全部 PASS/KNOWN；1 有 FAIL 或 NOTRUN；2 环境问题（网关或 Strata 不通、执行端起不来），没开始测；3 机器有人在用（最近 `min_idle_s` 秒内有键鼠输入，或开着不属于本轮的 Hermes），没开始测，稍后再跑。
+
+- 正常退出 App（`App.stop()`）前，先等 App 日志 `logs/app.log` 里这次启动的 “ready”（最多 30 秒）：内核接口和页面会先于 App 登记“自己的内核”应答，这段时间里退出会把内核留下（F-09，LIFE-06 专门复现）。要故意在启动中退出的用例传 `wait_boot=False`。
 
 在别人日常用的机器上弹窗口的轮次，先按 SOP 2.3 告知机器主人。
 
@@ -74,6 +80,8 @@ python3 qa/real-device/rdqa.py cases --markdown
 ## 隔离
 
 每轮一个运行目录（mac `~/<mac_base>/<run-id>/<执行端>/`，Windows `<win_base>\<run-id>\`），下分 box：`main`（主流程）、`upg`（升级）。HOME、CFFIXED_USER_HOME（mac 上 WebKit 存储靠它隔离）、TMPDIR、USERPROFILE/LOCALAPPDATA/APPDATA（Windows）、HERMES_DESKTOP_RUNTIME_ROOT、HERMES_GATEWAY_LOCK_DIR 都指进 box。只杀本轮的进程（按运行目录和进程树，Windows 另核对创建时间）。Windows 上每条用例前后各查一次名为 `Hermes_Gateway*` 的计划任务：0.9.x 内核的 `gateway start` 没有控制台可问时会默认装这个登录自启任务，它是唯一会跑出重定向目录的东西。跑上一版时给它设 `HERMES_GATEWAY_INSTALL_START_ON_LOGIN=0` 防止装上；用例期间新出现、且运行的命令在本测试目录下的，测试删掉并写进结果（升级用例记为观察，其余用例判 FAIL）；机器上已有不属于本测试的同名任务时，升级用例直接 SKIP，不去碰它。Strata 只经 127.0.0.1 上的网关访问，key 不离开中转机。
+
+- 旧运行目录：每轮结束时，mac 执行端上更早的运行目录删掉解开的 App 副本（box 下的 `app/`）和内核副本（`rt/versions/`），这两样能从测试包重新解开；`logs/`、`rt/hermes-home/`、`rt/downloads/`、`app-prev/` 和控制端的证据 `runs/` 都留着。最近几轮保持完整，按日志最后写入的时间算：站点配置 `keep_runs`，A7 默认 2 轮，MacBook 默认 1 轮，本轮也算在里面。有进程从那个目录运行、或日志 30 分钟内还有写入的轮次不动。报告的“环境卫生”一节写明删了几轮、释放多少、还剩多少。`--no-prune` 跳过这一步。`rdqa.py prune [--keep N] [--dry-run]` 在 A7 上手动做同样的事。Windows 执行端不做这一步。`rdqa.py clean <run-id>` 仍会删掉那一轮的整个运行目录，日志也一起删。
 
 ## 加用例
 

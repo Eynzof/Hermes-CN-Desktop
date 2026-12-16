@@ -72,8 +72,9 @@ def tool03(t):
     t.note(tool_calls=calls, cards=len(cards), acted=r.get("acted"))
     t.check(r.get("ok"), "没有等到最终回复")
     t.check(len(calls) >= 3, f"只调用了 {len(calls)} 次工具")
-    # a turn's tools are folded into one activity card: "运行了 6 个工具 · 2 次文件修改、2 次读取文件、2 条终端命令"
-    shown = sum(int(m.group(1)) if (m := re.search(r"运行了\s*(\d+)\s*个工具", c.get("text") or "")) else 1 for c in cards)
+    # a turn's tools are folded into one activity card: "运行了 6 个工具 · 2 次文件修改、2 次读取文件、2 条终端命令";
+    # a card of one kind names the kind instead: "运行了 4 条终端命令", and a single one "运行了终端命令"
+    shown = sum(int(m.group(1)) if (m := re.search(r"运行了\s*(\d+)\s*[个条次项]", c.get("text") or "")) else 1 for c in cards)
     t.note(tools_shown=shown)
     t.check(shown >= 3, f"页面上只显示了 {shown} 个工具（{len(cards)} 张卡）")
     t.check(all(c.get("status") not in ("running", "pending") for c in cards), f"有工具卡停在进行中：{cards}")

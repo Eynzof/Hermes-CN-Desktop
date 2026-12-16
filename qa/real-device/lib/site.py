@@ -22,8 +22,8 @@ DEFAULTS = {
     "mac_base": ".cache/hermes-qa/real-device",  # run root on mac executors, relative to $HOME (runs/ = evidence on the controller)
     "win_base": "C:/HermesAcceptance/rdqa",      # run root on the Windows executor
     "notes_dir": "",                             # optional: also copy report.zh.md here
-    "a7": {"label": "mac arm64 (local VM)"},
-    "mb": {"ssh": "", "ssh_opts": [], "label": "mac arm64 (remote)", "min_idle_s": 1800},
+    "a7": {"label": "mac arm64 (local VM)", "keep_runs": 2},  # keep_runs: newest runs kept whole (see rdqa prune)
+    "mb": {"ssh": "", "ssh_opts": [], "label": "mac arm64 (remote)", "min_idle_s": 1800, "keep_runs": 1},
     "win": {"ssh": "", "ssh_opts": [], "label": "Windows x64", "min_idle_s": 1800},
 }
 
