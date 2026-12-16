@@ -41,7 +41,7 @@ const POWERSHELL_APP_ID: &str =
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopNotifyInput {
-    /// "approval" | "complete" | "error" | "test"
+    /// "approval" | "complete" | "error" | "cron" | "test"
     pub kind: String,
     pub title: String,
     pub body: String,
@@ -55,6 +55,9 @@ pub struct DesktopNotifyInput {
     /// 通知对应的会话（持久化 id）。点击通知后前端据此切到该会话。
     #[serde(default)]
     pub session_id: Option<String>,
+    /// 通知对应的定时任务（`档案:任务 id`）。点击通知后前端据此打开它的结果。
+    #[serde(default)]
+    pub cron_job: Option<String>,
 }
 
 /// 点击通知时随 [`NOTIFICATION_ACTIVATED_EVENT`] 发给前端的载荷。
@@ -64,6 +67,8 @@ pub struct NotificationActivation {
     pub kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cron_job: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -84,6 +89,7 @@ enum NotifyKind {
     Approval,
     Complete,
     Error,
+    Cron,
     Test,
 }
 
@@ -92,6 +98,7 @@ fn parse_kind(kind: &str) -> Option<NotifyKind> {
         "approval" => Some(NotifyKind::Approval),
         "complete" => Some(NotifyKind::Complete),
         "error" => Some(NotifyKind::Error),
+        "cron" => Some(NotifyKind::Cron),
         "test" => Some(NotifyKind::Test),
         _ => None,
     }
@@ -102,22 +109,30 @@ fn kind_name(kind: NotifyKind) -> &'static str {
         NotifyKind::Approval => "approval",
         NotifyKind::Complete => "complete",
         NotifyKind::Error => "error",
+        NotifyKind::Cron => "cron",
         NotifyKind::Test => "test",
     }
 }
 
-fn activation_for(kind: NotifyKind, session_id: Option<&str>) -> NotificationActivation {
-    let session_id = session_id
-        .map(str::trim)
+fn clean_id(id: Option<&str>) -> Option<String> {
+    id.map(str::trim)
         .filter(|id| {
             !id.is_empty()
                 && id.chars().count() <= MAX_SESSION_ID_CHARS
                 && !id.chars().any(char::is_control)
         })
-        .map(str::to_string);
+        .map(str::to_string)
+}
+
+fn activation_for(
+    kind: NotifyKind,
+    session_id: Option<&str>,
+    cron_job: Option<&str>,
+) -> NotificationActivation {
     NotificationActivation {
         kind: kind_name(kind),
-        session_id,
+        session_id: clean_id(session_id),
+        cron_job: clean_id(cron_job),
     }
 }
 
@@ -304,7 +319,8 @@ fn notify_blocking(
     let mut delivered = false;
     let mut error = None;
     if input.show_system_notification {
-        let activation = activation_for(kind, input.session_id.as_deref());
+        let activation =
+            activation_for(kind, input.session_id.as_deref(), input.cron_job.as_deref());
         match show_system_notification(app, title, body, input.with_sound, activation) {
             Ok(()) => delivered = true,
             Err(err) => {
@@ -342,6 +358,7 @@ mod tests {
         assert_eq!(parse_kind("approval"), Some(NotifyKind::Approval));
         assert_eq!(parse_kind("complete"), Some(NotifyKind::Complete));
         assert_eq!(parse_kind("error"), Some(NotifyKind::Error));
+        assert_eq!(parse_kind("cron"), Some(NotifyKind::Cron));
         assert_eq!(parse_kind("test"), Some(NotifyKind::Test));
     }
 
@@ -461,26 +478,40 @@ mod tests {
     }
 
     #[test]
+    fn cron_notification_carries_its_job() {
+        assert_eq!(
+            serde_json::to_value(activation_for(
+                NotifyKind::Cron,
+                None,
+                Some("default:a7fe92254b68")
+            ))
+            .unwrap(),
+            serde_json::json!({ "kind": "cron", "cronJob": "default:a7fe92254b68" })
+        );
+    }
+
+    #[test]
     fn activation_carries_kind_and_clean_session_id() {
         assert_eq!(
-            serde_json::to_value(activation_for(NotifyKind::Approval, Some(" s-1 "))).unwrap(),
+            serde_json::to_value(activation_for(NotifyKind::Approval, Some(" s-1 "), None))
+                .unwrap(),
             serde_json::json!({ "kind": "approval", "sessionId": "s-1" })
         );
         assert_eq!(
-            serde_json::to_value(activation_for(NotifyKind::Complete, None)).unwrap(),
+            serde_json::to_value(activation_for(NotifyKind::Complete, None, None)).unwrap(),
             serde_json::json!({ "kind": "complete" })
         );
         assert_eq!(
-            activation_for(NotifyKind::Error, Some("   ")).session_id,
+            activation_for(NotifyKind::Error, Some("   "), None).session_id,
             None
         );
         assert_eq!(
-            activation_for(NotifyKind::Error, Some("a\nb")).session_id,
+            activation_for(NotifyKind::Error, Some("a\nb"), None).session_id,
             None
         );
         let long = "x".repeat(MAX_SESSION_ID_CHARS + 1);
         assert_eq!(
-            activation_for(NotifyKind::Test, Some(&long)).session_id,
+            activation_for(NotifyKind::Test, Some(&long), None).session_id,
             None
         );
     }

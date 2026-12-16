@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -27,6 +28,8 @@ import {
   useCronRuns,
   useDeleteCronJob,
 } from "@/hooks/use-cron";
+import { useUnseenCronJobs } from "@/hooks/use-cron-results";
+import { cronJobKey, cronRunResponse } from "@/lib/cron-results";
 import { useConfirm } from "@/lib/use-confirm";
 import { SectionShell } from "./section-shell";
 import s from "./cron.module.css";
@@ -126,10 +129,6 @@ function runStatusLabel(status: CronRun["status"]): string {
   return "未知";
 }
 
-function jobKey(job: CronJob): string {
-  return `${cronJobProfile(job)}:${job.id}`;
-}
-
 function parseTime(value: string | number | null | undefined): Date | null {
   if (value == null) return null;
   const date = typeof value === "number"
@@ -210,7 +209,10 @@ export function CronRoute() {
   const [query, setQuery] = useState("");
   const [profileFilter, setProfileFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const linkedJob = searchParams.get("job");
+  const [selectedKey, setSelectedKey] = useState<string | null>(linkedJob);
+  const { unseen, markSeen } = useUnseenCronJobs();
   const [selectedRunFilename, setSelectedRunFilename] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [editingJob, setEditingJob] = useState<CronJob | null>(null);
@@ -245,24 +247,40 @@ export function CronRoute() {
     });
   }, [jobs, profileFilter, query, statusFilter]);
 
+  // 从通知或状态栏点进来：选中那个任务，并清掉可能把它挡住的筛选。
+  useEffect(() => {
+    if (!linkedJob) return;
+    setQuery("");
+    setProfileFilter("all");
+    setStatusFilter("all");
+    setSelectedKey(linkedJob);
+    setSelectedRunFilename(null);
+    setSearchParams({}, { replace: true });
+  }, [linkedJob, setSearchParams]);
+
   useEffect(() => {
     if (filteredJobs.length === 0) {
       if (!jobsQuery.isFetching) setSelectedKey(null);
       return;
     }
     if (!selectedKey) {
-      setSelectedKey(jobKey(filteredJobs[0]));
+      setSelectedKey(cronJobKey(filteredJobs[0]));
       return;
     }
-    if (!filteredJobs.some((job) => jobKey(job) === selectedKey) && !jobsQuery.isFetching) {
-      setSelectedKey(jobKey(filteredJobs[0]));
+    if (!filteredJobs.some((job) => cronJobKey(job) === selectedKey) && !jobsQuery.isFetching) {
+      setSelectedKey(cronJobKey(filteredJobs[0]));
     }
   }, [filteredJobs, jobsQuery.isFetching, selectedKey]);
 
   const selectedJob = useMemo(() => {
     if (!selectedKey) return null;
-    return filteredJobs.find((job) => jobKey(job) === selectedKey) ?? null;
+    return filteredJobs.find((job) => cronJobKey(job) === selectedKey) ?? null;
   }, [filteredJobs, selectedKey]);
+
+  const unseenKeys = useMemo(() => new Set(unseen.map(cronJobKey)), [unseen]);
+  useEffect(() => {
+    if (selectedJob) markSeen([selectedJob]);
+  }, [markSeen, selectedJob]);
 
   const runsQuery = useCronRuns(selectedJob, 30);
   const runs = runsQuery.data ?? [];
@@ -378,7 +396,7 @@ export function CronRoute() {
       { id: job.id, profile: cronJobProfile(job), action },
       {
         onSuccess: (updated) => {
-          setSelectedKey(jobKey(updated));
+          setSelectedKey(cronJobKey(updated));
           if (action === "trigger") {
             setFeedback({
               tone: "info",
@@ -461,17 +479,18 @@ export function CronRoute() {
 
           <div className={s.jobList}>
             {filteredJobs.map((job) => {
-              const selected = selectedJob ? jobKey(job) === jobKey(selectedJob) : false;
+              const selected = selectedJob ? cronJobKey(job) === cronJobKey(selectedJob) : false;
               return (
                 <button
-                  key={jobKey(job)}
+                  key={cronJobKey(job)}
                   type="button"
                   className={s.jobRow}
                   data-selected={selected ? "true" : undefined}
-                  onClick={() => setSelectedKey(jobKey(job))}
+                  onClick={() => setSelectedKey(cronJobKey(job))}
                 >
                   <span className={s.jobRowTop}>
                     <span className={s.jobTitle}>{titleOf(job)}</span>
+                    {unseenKeys.has(cronJobKey(job)) ? <span className={s.newResult}>新结果</span> : null}
                     <StatusDot tone={statusTone(job)} />
                   </span>
                   <span className={s.jobMeta}>{scheduleDisplay(job)}</span>
@@ -576,7 +595,7 @@ export function CronRoute() {
               {runDetailQuery.data ? (
                 <>
                   {runDetailQuery.data.truncated ? <div className={s.truncated}>输出超过 2 MiB，只显示了前面一部分。</div> : null}
-                  <pre className={s.outputPre}>{runDetailQuery.data.content || "（没有输出）"}</pre>
+                  <RunOutput key={selectedRun.filename} content={runDetailQuery.data.content} />
                 </>
               ) : null}
             </div>
@@ -584,6 +603,22 @@ export function CronRoute() {
         </aside>
       </div>
     </SectionShell>
+  );
+}
+
+/** 先只显示回答；整段记录（含内核拼的提示词）收在后面，需要排查时再展开。 */
+function RunOutput({ content }: { content: string }) {
+  const [showAll, setShowAll] = useState(false);
+  const response = cronRunResponse(content);
+  return (
+    <>
+      <pre className={s.outputPre}>{(showAll ? null : response) ?? (content || "（没有输出）")}</pre>
+      {response ? (
+        <button type="button" className={s.outputToggle} onClick={() => setShowAll(!showAll)}>
+          {showAll ? "只看结果" : "查看完整记录"}
+        </button>
+      ) : null}
+    </>
   );
 }
 

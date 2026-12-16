@@ -21,6 +21,10 @@ describe("notificationTarget", () => {
     expect(notificationTarget({ kind: "complete", sessionId: "a/b c" })).toBe("/tasks/a%2Fb%20c");
   });
 
+  it("opens the scheduled task its notification is about", () => {
+    expect(notificationTarget({ kind: "cron", cronJob: "default:a7fe92254b68" })).toBe("/cron?job=default%3Aa7fe92254b68");
+  });
+
   it("stays put without a session", () => {
     expect(notificationTarget({ kind: "test" })).toBeNull();
     expect(notificationTarget({ kind: "complete", sessionId: "  " })).toBeNull();

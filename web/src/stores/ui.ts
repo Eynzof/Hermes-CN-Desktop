@@ -4,6 +4,7 @@ import type { ComposerSubmitShortcut } from "@/lib/composer-submit-shortcut";
 import { readUiValue, removeUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
 import { clearTelemetryLocalState } from "@/lib/telemetry";
 import hermesDefaultAvatar from "@/assets/hermes-default-avatar.png";
+import { normalizeCronSeen, type CronSeenMap } from "@/lib/cron-results";
 
 function persistedUiBaseAtom<T>(read: () => T) {
   const baseAtom = atom<T>(read());
@@ -302,6 +303,7 @@ const NOTIFY_SYSTEM_KEY = "hermes.notify-system";
 const NOTIFY_SOUND_KEY = "hermes.notify-sound";
 const NOTIFY_ON_COMPLETE_KEY = "hermes.notify-on-complete";
 const NOTIFY_ON_APPROVAL_KEY = "hermes.notify-on-approval";
+const NOTIFY_ON_CRON_KEY = "hermes.notify-on-cron";
 const NOTIFY_ONLY_BACKGROUND_KEY = "hermes.notify-only-background";
 
 function readNotifyFlag(key: string): boolean {
@@ -323,13 +325,28 @@ export const notifySystemAtom = makeNotifyFlagAtom(NOTIFY_SYSTEM_KEY);
 export const notifySoundAtom = makeNotifyFlagAtom(NOTIFY_SOUND_KEY);
 export const notifyOnCompleteAtom = makeNotifyFlagAtom(NOTIFY_ON_COMPLETE_KEY);
 export const notifyOnApprovalAtom = makeNotifyFlagAtom(NOTIFY_ON_APPROVAL_KEY);
+export const notifyOnCronAtom = makeNotifyFlagAtom(NOTIFY_ON_CRON_KEY);
 export const notifyOnlyBackgroundAtom = makeNotifyFlagAtom(NOTIFY_ONLY_BACKGROUND_KEY);
+
+// 每个定时任务看到哪一次运行了（lib/cron-results.ts）。null = 还没有记录过。
+const CRON_SEEN_KEY = "hermes.cron-results-seen";
+const cronSeenBaseAtom = persistedUiBaseAtom<CronSeenMap | null>(
+  () => normalizeCronSeen(readUiValue<unknown>(CRON_SEEN_KEY, null)),
+);
+export const cronSeenAtom = atom(
+  (get) => get(cronSeenBaseAtom),
+  (_get, set, next: CronSeenMap) => {
+    set(cronSeenBaseAtom, next);
+    writeUiValue(CRON_SEEN_KEY, next);
+  },
+);
 
 export interface NotificationSettings {
   system: boolean;
   sound: boolean;
   onComplete: boolean;
   onApproval: boolean;
+  onCron: boolean;
   onlyBackground: boolean;
 }
 
@@ -434,6 +451,7 @@ export function hydratePersistedUiAtoms(store: ReturnType<typeof import("jotai/v
     { atom: notifySoundAtom, key: NOTIFY_SOUND_KEY },
     { atom: notifyOnCompleteAtom, key: NOTIFY_ON_COMPLETE_KEY },
     { atom: notifyOnApprovalAtom, key: NOTIFY_ON_APPROVAL_KEY },
+    { atom: notifyOnCronAtom, key: NOTIFY_ON_CRON_KEY },
     { atom: notifyOnlyBackgroundAtom, key: NOTIFY_ONLY_BACKGROUND_KEY },
   ];
   for (const { atom: notifAtom, key } of notifyKeys) {
@@ -453,6 +471,7 @@ export function readNotificationSettings(): NotificationSettings {
     sound: readNotifyFlag(NOTIFY_SOUND_KEY),
     onComplete: readNotifyFlag(NOTIFY_ON_COMPLETE_KEY),
     onApproval: readNotifyFlag(NOTIFY_ON_APPROVAL_KEY),
+    onCron: readNotifyFlag(NOTIFY_ON_CRON_KEY),
     onlyBackground: readNotifyFlag(NOTIFY_ONLY_BACKGROUND_KEY),
   };
 }

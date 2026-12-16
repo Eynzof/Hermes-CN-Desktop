@@ -8,6 +8,7 @@ import { App } from "./app";
 import { installTauriBridge } from "./lib/tauri-bridge";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@/hooks/use-cron-results", () => ({ CronResultNotifier: () => null }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("@tauri-apps/api/webview", () => ({
