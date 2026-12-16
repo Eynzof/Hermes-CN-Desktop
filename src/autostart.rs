@@ -16,8 +16,18 @@ use serde::Serialize;
 /// 由系统登录项启动时带的参数：主窗口不弹出来，只留在托盘。
 pub const AUTOSTART_ARG: &str = "--autostart";
 
+/// 应用内更新后的重启会照原样带上启动参数；带着这个环境变量就当普通启动，显示窗口。
+pub const RELAUNCH_ENV: &str = "HERMES_DESKTOP_RELAUNCH";
+
 pub fn launched_at_login() -> bool {
-    std::env::args().skip(1).any(|arg| arg == AUTOSTART_ARG)
+    starts_hidden(
+        std::env::args().skip(1),
+        std::env::var_os(RELAUNCH_ENV).is_some(),
+    )
+}
+
+fn starts_hidden(mut args: impl Iterator<Item = String>, relaunched: bool) -> bool {
+    !relaunched && args.any(|arg| arg == AUTOSTART_ARG)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -31,10 +41,16 @@ pub struct AutostartStatus {
 
 pub fn status() -> AutostartStatus {
     match login_target() {
-        Ok(target) => AutostartStatus {
-            enabled: platform::read().is_some_and(|entry| entry.active && entry.target == target),
-            unavailable: None,
-        },
+        Ok(target) => {
+            let entry = platform::read().filter(|entry| entry.target == target);
+            AutostartStatus {
+                enabled: entry.as_ref().is_some_and(|entry| entry.active),
+                // 用户在系统设置里关掉的，应用自己打不开，要说明去哪里开。
+                unavailable: entry
+                    .filter(|entry| cfg!(target_os = "macos") && !entry.active)
+                    .map(|_| "已在“系统设置 → 通用 → 登录项与扩展”里关闭，请到那里重新打开".into()),
+            }
+        }
         Err(reason) => AutostartStatus {
             enabled: false,
             unavailable: Some(reason),
@@ -127,6 +143,21 @@ mod platform {
     const LABEL: &str = "cn.org.hermesagent.desktop.autostart";
     const BUNDLE_ID: &str = "cn.org.hermesagent.desktop";
 
+    #[link(name = "ServiceManagement", kind = "framework")]
+    extern "C" {}
+
+    /// 用户可以在「系统设置 → 登录项与扩展」里关掉它，plist 还在，但登录时不会运行。
+    fn allowed_by_user(plist: &Path) -> bool {
+        use objc2::{class, msg_send};
+        use objc2_foundation::{NSString, NSURL};
+        const REQUIRES_APPROVAL: isize = 2; // SMAppServiceStatusRequiresApproval
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&plist.to_string_lossy()));
+        // SAFETY: +[SMAppService statusForLegacyURL:]（macOS 13 起；应用最低 14）收一个
+        // NSURL，返回 NSInteger 枚举。
+        let status: isize = unsafe { msg_send![class!(SMAppService), statusForLegacyURL: &*url] };
+        status != REQUIRES_APPROVAL
+    }
+
     fn file() -> Result<PathBuf, String> {
         dirs::home_dir()
             .map(|home| home.join(format!("Library/LaunchAgents/{LABEL}.plist")))
@@ -182,7 +213,7 @@ mod platform {
         let content = std::fs::read_to_string(file().ok()?).ok()?;
         Some(Entry {
             target: parse(&content)?,
-            active: true,
+            active: allowed_by_user(&file().ok()?),
         })
     }
 
@@ -373,6 +404,14 @@ mod tests {
         assert!(!should_refresh(true, old, new, true), "另一份应用还在");
         assert!(!should_refresh(true, new, new, false));
         assert!(!should_refresh(false, old, new, false), "用户停用了");
+    }
+
+    #[test]
+    fn restart_after_update_shows_the_window() {
+        let login = || ["--autostart".to_string()].into_iter();
+        assert!(starts_hidden(login(), false));
+        assert!(!starts_hidden(login(), true));
+        assert!(!starts_hidden(std::iter::empty(), false));
     }
 
     #[cfg(target_os = "macos")]

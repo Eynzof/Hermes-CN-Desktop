@@ -323,6 +323,8 @@ fn main() {
     // Release it in RunEvent::Exit, before Tauri spawns a replacement process.
     // Holding it until process exit makes a restart look like a second launch.
     let launched_at_login = hermes_agent_cn::autostart::launched_at_login();
+    // 只对这次启动有效，不传给内核等子进程。
+    std::env::remove_var(hermes_agent_cn::autostart::RELAUNCH_ENV);
     let mut instance_guard = match instance::try_acquire() {
         instance::SingleInstance::Acquired(guard) => Some(guard),
         instance::SingleInstance::AlreadyRunning => {
