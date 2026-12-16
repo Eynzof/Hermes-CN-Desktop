@@ -5,7 +5,7 @@ import { Plus, Users } from "lucide-react";
 import { TopBarActionButton } from "@/components/top-bar/top-bar";
 import { CreateGroupDialog } from "@/components/group-chat/create-group-dialog";
 import { MemberAvatar } from "@/components/group-chat/member-avatar";
-import { useGatewayRestartAction } from "@/hooks/use-gateway-restart";
+import { useStartGroupGateway } from "@/hooks/use-start-group-gateway";
 import {
   useGroupCapabilities,
   useGroupGatewayPhase,
@@ -40,7 +40,7 @@ export function GroupsRoute() {
   const capabilities = useGroupCapabilities();
   const rooms = useGroupRooms();
   const gatewayPhase = useGroupGatewayPhase();
-  const gatewayRestart = useGatewayRestartAction();
+  const gatewayStart = useStartGroupGateway();
   const [creating, setCreating] = useState(false);
   const unsupported =
     isGroupsUnsupported(capabilities.error) || (capabilities.data && !capabilities.data.methods.includes("groups.create"));
@@ -85,11 +85,16 @@ export function GroupsRoute() {
               <Button
                 size="xs"
                 variant="ghost"
-                disabled={gatewayRestart.busy || gatewayRestart.locked}
-                onClick={() => void gatewayRestart.restart()}
+                disabled={gatewayStart.busy || gatewayStart.locked}
+                onClick={() => void gatewayStart.start()}
               >
-                {gatewayRestart.busy ? "启动中…" : "启动群聊服务"}
+                {gatewayStart.busy ? "启动中…" : "启动群聊服务"}
               </Button>
+            )}
+            {gatewayPhase !== "starting" && gatewayStart.error && !gatewayStart.busy && (
+              <span className={s.bannerDetail} role="alert">
+                没能启动：{gatewayStart.error}
+              </span>
             )}
           </div>
         ) : driverDown ? (

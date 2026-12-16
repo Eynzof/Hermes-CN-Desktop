@@ -6,6 +6,7 @@
 
 .banner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 12px 12px;
@@ -26,6 +27,14 @@
 .banner[data-tone="error"] {
   border-color: var(--h-err-border, var(--h-err));
   background: var(--h-err-soft, var(--h-bg-soft));
+}
+
+/* 横幅里的第二行：比如「启动群聊服务」没成功的原因。 */
+.bannerDetail {
+  flex-basis: 100%;
+  color: var(--h-err, var(--h-text));
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .loading {

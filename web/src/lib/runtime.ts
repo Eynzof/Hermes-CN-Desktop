@@ -497,6 +497,11 @@ declare global {
       getUpdateCredentialStatus?(): Promise<import("@hermes/protocol").UpdateCredentialStatus>;
       /** 内置内核的消息网关看门狗在做什么；外接内核时是 off。 */
       managedGatewayStatus?(): Promise<{ phase: "off" | "starting" | "running" | "paused" | "stopped" }>;
+      /**
+       * 群聊页「启动群聊服务」：App 跑在非 default 档案上时由桌面端从根目录起网关（顺带恢复被暂停的档案），
+       * handled 为 true；其余情况什么都不做，返回 false，由 dashboard 的重启来起。出错时 reject，消息给用户看。
+       */
+      startManagedGateway?(): Promise<{ handled: boolean }>;
       softwareUpdateSnapshot?(): Promise<import("@hermes/protocol").SoftwareUpdateState>;
       softwareUpdateCheck?(component?: import("@hermes/protocol").SoftwareUpdateComponent): Promise<import("@hermes/protocol").SoftwareUpdateState>;
       softwareUpdateDownload?(): Promise<import("@hermes/protocol").SoftwareUpdateState>;

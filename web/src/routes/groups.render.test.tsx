@@ -9,7 +9,7 @@ const h = vi.hoisted(() => ({
   capabilities: {} as Record<string, unknown>,
   rooms: [] as unknown[],
   gatewayPhase: "off",
-  restart: { busy: false, locked: false, restart: (() => undefined) as () => void },
+  start: { busy: false, locked: false, error: null as string | null, start: (() => undefined) as () => void },
 }));
 
 vi.mock("@/hooks/use-group-chat", () => ({
@@ -18,7 +18,7 @@ vi.mock("@/hooks/use-group-chat", () => ({
   useGroupRooms: () => ({ isLoading: false, isError: false, data: h.rooms }),
   useGroupGatewayPhase: () => h.gatewayPhase,
 }));
-vi.mock("@/hooks/use-gateway-restart", () => ({ useGatewayRestartAction: () => h.restart }));
+vi.mock("@/hooks/use-start-group-gateway", () => ({ useStartGroupGateway: () => h.start }));
 vi.mock("@/components/group-chat/create-group-dialog", () => ({ CreateGroupDialog: () => null }));
 
 const renderList = () =>
@@ -63,6 +63,7 @@ describe("群聊列表：网关没在跑时", () => {
     cleanup();
     h.rooms = [];
     h.gatewayPhase = "off";
+    h.start = { busy: false, locked: false, error: null, start: () => undefined };
   });
 
   const ready = () => {
@@ -90,13 +91,32 @@ describe("群聊列表：网关没在跑时", () => {
   it("网关被停了：说明看不到群，可以一键启动", () => {
     ready();
     h.gatewayPhase = "stopped";
-    const restart = vi.fn();
-    h.restart = { busy: false, locked: false, restart };
+    const start = vi.fn();
+    h.start = { busy: false, locked: false, error: null, start };
     renderList();
     expect(screen.getByText(/群聊服务已停止/)).toBeTruthy();
     expect(screen.queryByText("还没有群聊")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "启动群聊服务" }));
-    expect(restart).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it("一键启动没成功：把原因写出来，按钮还能再点", () => {
+    ready();
+    h.gatewayPhase = "paused";
+    h.start = { busy: false, locked: false, error: "群聊服务启动进程过早退出", start: vi.fn() };
+    renderList();
+    expect(screen.getByRole("alert").textContent).toBe("没能启动：群聊服务启动进程过早退出");
+    expect((screen.getByRole("button", { name: "启动群聊服务" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("启动中：按钮不能再点，不显示上次的错误", () => {
+    ready();
+    h.gatewayPhase = "stopped";
+    h.start = { busy: true, locked: false, error: "上次的错误", start: vi.fn() };
+    renderList();
+    expect((screen.getByRole("button", { name: "启动中…" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("网关多次没起来：说没能启动", () => {

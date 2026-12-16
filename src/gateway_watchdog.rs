@@ -44,6 +44,14 @@
 //! that profile) cannot start it: the kernel refuses a gateway of a named
 //! profile's own. So the watchdog reads the gateway's files from the root and,
 //! for such a dashboard, starts the gateway from the root itself.
+//!
+//! On such a profile `hermes gateway stop` does not stop that gateway: the
+//! kernel parks the profile (writes `gateway.parked` into its home) and the
+//! root gateway goes on serving the other profiles. The dashboard then reports
+//! no gateway while the root's state file still says `running`, and starting
+//! the root gateway again does not serve the profile. The watchdog takes a
+//! parked profile for a stop on request and leaves the gateway alone; the
+//! group list's "启动群聊服务" (`start_for_named_profile`) unparks it.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -191,6 +199,9 @@ pub enum Observation {
     },
     /// Starting, draining, or a restart action still in flight: hands off.
     Busy,
+    /// The app runs on a named profile that `hermes gateway stop` parked (see
+    /// the module docs): stopped on request, whatever the root gateway does.
+    Parked,
     Down {
         /// `gateway_state` from `gateway_state.json` (not the dashboard's
         /// reconciled view, which reports `stopped` for a dead PID either way).
@@ -330,6 +341,17 @@ impl Watchdog {
                 Decision::Idle
             }
             Observation::Busy => Decision::Idle,
+            Observation::Parked => {
+                self.want = false;
+                self.seen_running = false;
+                self.running_since = None;
+                self.awaiting_start = false;
+                if self.stopped_on_request {
+                    return Decision::Idle;
+                }
+                self.stopped_on_request = true;
+                Decision::PlannedStop
+            }
             Observation::Outdated { pid } => {
                 // Its stop writes `stopped` like a user's would: forget our
                 // last start so that is not read as a stop on request.
@@ -549,24 +571,100 @@ pub fn enabled_platforms(body: &Value) -> Vec<String> {
 /// reads it.
 const BOT_META_KEY: &str = "hermes-bots";
 
+/// Where `profile delete` records deleted profiles, under `profiles/`
+/// (the kernel's `_DELETED_PROFILES_DIR`).
+const DELETED_PROFILES_DIR: &str = ".deleted";
+
+/// The file `hermes -p <name> gateway stop` writes into a named profile's home
+/// to park it (the kernel's `parked_marker_path`); `gateway start` removes it.
+const PARKED_MARKER: &str = "gateway.parked";
+
+/// The runtime's HERMES root: where v1.0 kernels run the one gateway that
+/// serves every profile, and where it writes its files.
+pub fn gateway_home() -> String {
+    crate::process::runtime::hermes_home_dir()
+        .to_string_lossy()
+        .to_string()
+}
+
+/// `hermes_home` is a named profile under `root` (`<root>/profiles/<name>`),
+/// not the root itself.
+pub fn is_named_profile_home(hermes_home: &str, root: &str) -> bool {
+    let home = Path::new(hermes_home);
+    home.file_name().is_some()
+        && home.parent().is_some_and(|parent| {
+            crate::process::dashboard::same_path(
+                &parent.to_string_lossy(),
+                &Path::new(root).join("profiles").to_string_lossy(),
+            )
+        })
+}
+
+/// The named profile at `hermes_home` is parked (see the module docs).
+pub fn profile_is_parked(hermes_home: &str) -> bool {
+    Path::new(hermes_home).join(PARKED_MARKER).exists()
+}
+
+/// The home a `gateway stop` before a dashboard spawn must run as, so that it
+/// stops the gateway instead of parking the profile: the named profile's own
+/// home only while a gateway of its own runs for it (older kernels, or one
+/// left from them), else the root.
+pub fn stop_home_for<'a>(hermes_home: &'a str, root: &'a str, has_own_gateway: bool) -> &'a str {
+    if has_own_gateway || !is_named_profile_home(hermes_home, root) {
+        hermes_home
+    } else {
+        root
+    }
+}
+
+/// Homes whose app-started gateways go away with the app: the dashboard's and,
+/// for a named profile, the root's (where v1.0 kernels run the gateway).
+pub fn exit_cleanup_homes(hermes_home: &str, root: &str) -> Vec<String> {
+    let mut homes = vec![hermes_home.to_string()];
+    if !crate::process::dashboard::same_path(hermes_home, root) {
+        homes.push(root.to_string());
+    }
+    homes
+}
+
+/// App exit: stop the gateways this app started (see `stop_detached_gateway`)
+/// and remove its launchd jobs, for `hermes_home` and, when that is a named
+/// profile, for the root too.
+pub fn stop_app_gateways_for_exit(hermes_home: &str) {
+    for home in exit_cleanup_homes(hermes_home, &gateway_home()) {
+        stop_detached_gateway(&home);
+        remove_launchd_jobs(&home);
+    }
+}
+
 /// Bot Mode profiles under the runtime's HERMES root: `default` (the root's own
-/// `profile.yaml`) and every named profile under `profiles/` whose name is a
-/// valid profile id. Unreadable or malformed files count as not a bot. Deleted
-/// profiles live under `profiles/.deleted/`, which is not a valid id.
+/// `profile.yaml`) and every live named profile under `profiles/` whose name is
+/// a valid profile id. Unreadable or malformed files count as not a bot.
+///
+/// Live as the kernel's `named_profile_is_live` has it: `profile delete` first
+/// records the profile in `profiles/.deleted/<name>` and only then removes its
+/// directory, so a directory with that record is gone (or going), even with
+/// its `profile.yaml` still there. (The kernel also wants one of its identity
+/// files; `profile.yaml`, which a bot needs anyway, is one.)
 pub fn bot_profiles(root: &Path) -> Vec<String> {
     let mut bots = Vec::new();
     if is_bot_profile(root) {
         bots.push("default".to_string());
     }
-    let Ok(entries) = std::fs::read_dir(root.join("profiles")) else {
+    let profiles = root.join("profiles");
+    let Ok(entries) = std::fs::read_dir(&profiles) else {
         return bots;
     };
+    let deleted = profiles.join(DELETED_PROFILES_DIR);
     let mut named: Vec<(String, PathBuf)> = entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().to_str()?.to_string();
-            (name != "default" && is_profile_id(&name) && entry.path().is_dir())
-                .then(|| (name, entry.path()))
+            (name != "default"
+                && is_profile_id(&name)
+                && entry.path().is_dir()
+                && !deleted.join(&name).exists())
+            .then(|| (name, entry.path()))
         })
         .collect();
     named.sort();
@@ -1153,13 +1251,21 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
         } else {
             None
         };
-        let observation = classify(
-            &status,
-            action_running,
-            raw.as_ref().map(|(_, value)| value),
-            raw.as_ref().map(|(written, _)| *written),
-            sessions_only,
-        );
+        // A named profile that `gateway stop` parked: the root gateway may well
+        // run (its state file says so), it just does not serve this profile,
+        // and starting it again would not either (see the module docs).
+        let parked = named_launch && !gateway_running && profile_is_parked(&snap.hermes_home);
+        let observation = if parked {
+            Observation::Parked
+        } else {
+            classify(
+                &status,
+                action_running,
+                raw.as_ref().map(|(_, value)| value),
+                raw.as_ref().map(|(written, _)| *written),
+                sessions_only,
+            )
+        };
 
         // A gateway an earlier version's kernel started (kept running across
         // an in-place upgrade) is not this kernel's: retire it.
@@ -1244,6 +1350,10 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
                 log::Level::Error,
                 &format!("gateway failed to stay up after {MAX_ATTEMPTS} attempts; pausing automatic restarts until the gateway is started by hand"),
             ),
+            Decision::PlannedStop if parked => record(
+                log::Level::Info,
+                "this profile was parked (hermes gateway stop on a named profile); the gateway runs on for the other profiles and is not restarted",
+            ),
             Decision::PlannedStop => record(
                 log::Level::Info,
                 "gateway was stopped on request; not restarting it",
@@ -1265,6 +1375,69 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
             Decision::Idle | Decision::Wait => {}
         }
     }
+}
+
+/// `gateway_state` of a gateway this app started from `root` that is up (or
+/// coming up), or `None` when none runs there.
+fn live_root_gateway_state(root: &str) -> Option<String> {
+    let (_, state) = read_state_file(root)?;
+    let pid = u32::try_from(state.get("pid")?.as_u64()?).ok()?;
+    let gateway_state = state.get("gateway_state").and_then(Value::as_str)?;
+    (matches!(gateway_state, "running" | "degraded" | "starting")
+        && app_gateway_pids(root).contains(&pid))
+    .then(|| gateway_state.to_string())
+}
+
+/// "启动群聊服务" while the app runs on the named profile at `hermes_home`,
+/// whose dashboard cannot start the gateway (its restart action is refused):
+/// what the watchdog does for it, plus undoing a park. Blocking; the error is
+/// for the user.
+///
+/// - The root gateway runs: the profile can only be parked; unpark it with the
+///   kernel's own `gateway start` (it is served again at once).
+/// - None runs: drop the park record first, as `gateway start` does when no
+///   gateway runs, then start the gateway from the root; it serves the
+///   profile once up. The watchdog sees it running on its next poll and
+///   supervises it again.
+pub fn start_for_named_profile(hermes_home: &str) -> Result<(), String> {
+    let root = gateway_home();
+    let parked = profile_is_parked(hermes_home);
+    if let Some(state) = live_root_gateway_state(&root) {
+        if !parked && state == "starting" {
+            // Already coming up (a click right after the last one): it serves
+            // this profile once up.
+            return Ok(());
+        }
+        if !parked {
+            return Err(format!(
+                "群聊服务在运行（{state}），但没有接入当前档案。可以重启 Hermes 后再试。"
+            ));
+        }
+        record(
+            log::Level::Info,
+            "start requested from the app: unparking this profile (gateway start)",
+        );
+        return crate::process::gateway::unpark_profile(hermes_home);
+    }
+    if parked {
+        let marker = Path::new(hermes_home).join(PARKED_MARKER);
+        std::fs::remove_file(&marker)
+            .or_else(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => Ok(()),
+                _ => Err(e),
+            })
+            .map_err(|e| format!("没能恢复当前档案的群聊服务：{e}"))?;
+    }
+    record(
+        log::Level::Info,
+        "start requested from the app: starting the gateway from the default profile's home",
+    );
+    crate::commands::im_onboarding::spawn_managed_gateway_process(&root).map(|(pid, _log)| {
+        record(
+            log::Level::Info,
+            &format!("gateway run --replace started (pid {pid})"),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -2027,8 +2200,76 @@ mod tests {
         write_profile_yaml(&profiles.join(".deleted").join("heidi"), BOT_YAML);
         write_profile_yaml(&profiles.join("default"), BOT_YAML);
         std::fs::write(profiles.join("ivan"), BOT_YAML).unwrap();
+        // Deleted, or being deleted: `profile delete` records the name in
+        // `profiles/.deleted/` before it removes the directory.
+        write_profile_yaml(&profiles.join("judy"), BOT_YAML);
+        std::fs::write(profiles.join(".deleted").join("judy"), b"incomplete\n").unwrap();
 
         assert_eq!(bot_profiles(root), vec!["default", "alice", "bob-2"]);
+    }
+
+    #[test]
+    fn a_parked_profile_is_a_stop_on_request() {
+        let mut wd = Watchdog::default();
+        let t = Instant::now();
+        wd.want_for_startup("bot profiles [\"alice\"]".into());
+        assert_eq!(wd.observe(&Observation::Running, t), Decision::Idle);
+        // `hermes -p alice gateway stop`: the root gateway runs on (its state
+        // file says running), alice is no longer served. Not a crash.
+        assert_eq!(wd.observe(&Observation::Parked, t), Decision::PlannedStop);
+        assert_eq!(wd.phase(), Phase::Stopped);
+        assert_eq!(
+            wd.observe(&Observation::Parked, t + Duration::from_secs(10)),
+            Decision::Idle
+        );
+        // A new dashboard instance with bots does not undo it.
+        wd.new_instance();
+        wd.want_for_startup("bot profiles [\"alice\"]".into());
+        assert_eq!(wd.phase(), Phase::Stopped);
+        assert_eq!(wd.observe(&Observation::Parked, t), Decision::Idle);
+        // Unparked (`gateway start`): running and supervised again.
+        assert_eq!(wd.observe(&Observation::Running, t), Decision::Idle);
+        assert_eq!(wd.phase(), Phase::Running);
+        assert!(matches!(
+            wd.observe(&down(Some("running")), t + Duration::from_secs(20)),
+            Decision::Start { .. }
+        ));
+
+        // The app started on a profile parked before: no start either.
+        let mut wd = Watchdog::default();
+        wd.want_for_startup("bot profiles [\"alice\"]".into());
+        assert_eq!(wd.observe(&Observation::Parked, t), Decision::PlannedStop);
+        assert_eq!(wd.phase(), Phase::Stopped);
+    }
+
+    #[test]
+    fn a_named_profiles_gateway_stop_runs_as_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("hermes-home");
+        let alice = root.join("profiles").join("alice");
+        std::fs::create_dir_all(&alice).unwrap();
+        let root = root.to_string_lossy().to_string();
+        let alice = alice.to_string_lossy().to_string();
+
+        assert!(is_named_profile_home(&alice, &root));
+        assert!(!is_named_profile_home(&root, &root));
+        assert_eq!(stop_home_for(&alice, &root, false), root);
+        // A gateway of the profile's own (older kernels) is stopped as the profile.
+        assert_eq!(stop_home_for(&alice, &root, true), alice);
+        assert_eq!(stop_home_for(&root, &root, false), root);
+        // A home that is not one of this root's profiles stays as it is.
+        let elsewhere = dir.path().join("elsewhere").to_string_lossy().to_string();
+        assert_eq!(stop_home_for(&elsewhere, &root, false), elsewhere);
+
+        assert_eq!(
+            exit_cleanup_homes(&alice, &root),
+            vec![alice.clone(), root.clone()]
+        );
+        assert_eq!(exit_cleanup_homes(&root, &root), vec![root.clone()]);
+
+        assert!(!profile_is_parked(&alice));
+        std::fs::write(Path::new(&alice).join("gateway.parked"), b"").unwrap();
+        assert!(profile_is_parked(&alice));
     }
 
     #[test]

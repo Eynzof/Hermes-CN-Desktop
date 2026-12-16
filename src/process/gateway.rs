@@ -463,17 +463,18 @@ fn apply_managed_gateway_env(
     }
 }
 
-fn spawn_gateway_stop_helper(
+/// `hermes gateway <verb>` as `hermes_home`, with the app's gateway wiring,
+/// in its own process group and without a console window.
+fn gateway_helper_command(
     record: &RuntimeInstallRecord,
+    verb: &str,
     hermes_home: &str,
     gateway_runtime_dir: &Path,
     gateway_lock_dir: &Path,
-) -> Result<Child, String> {
+) -> Command {
     let mut cmd = Command::new(&record.executable_path);
-    cmd.args(["gateway", "stop"])
+    cmd.args(["gateway", verb])
         .current_dir(&record.path)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .stdin(Stdio::null());
     apply_managed_gateway_env(&mut cmd, hermes_home, gateway_runtime_dir, gateway_lock_dir);
 
@@ -489,9 +490,78 @@ fn spawn_gateway_stop_helper(
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
+    cmd
+}
 
-    cmd.spawn()
-        .map_err(|err| format!("无法启动 Gateway stop helper：{err}"))
+fn spawn_gateway_stop_helper(
+    record: &RuntimeInstallRecord,
+    hermes_home: &str,
+    gateway_runtime_dir: &Path,
+    gateway_lock_dir: &Path,
+) -> Result<Child, String> {
+    gateway_helper_command(
+        record,
+        "stop",
+        hermes_home,
+        gateway_runtime_dir,
+        gateway_lock_dir,
+    )
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .map_err(|err| format!("无法启动 Gateway stop helper：{err}"))
+}
+
+/// `gateway start` on a parked profile follows the root gateway's answer for
+/// up to 30 s (the kernel's `SETTLE_SECONDS`).
+const UNPARK_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// `hermes gateway start` as the parked named profile at `hermes_home`: the
+/// kernel removes the park record and has the running root gateway serve the
+/// profile again. Blocking; the error is for the user.
+pub fn unpark_profile(hermes_home: &str) -> Result<(), String> {
+    use std::io::Read;
+
+    let record = crate::process::runtime::read_current_record()
+        .ok_or_else(|| "内置内核没有安装，无法启动群聊服务。".to_string())?;
+    let gateway_runtime_dir = crate::process::runtime::gateway_runtime_dir();
+    let gateway_lock_dir = crate::process::runtime::gateway_lock_dir();
+    let mut child = gateway_helper_command(
+        &record,
+        "start",
+        hermes_home,
+        &gateway_runtime_dir,
+        &gateway_lock_dir,
+    )
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .map_err(|err| format!("没能恢复当前档案的群聊服务：{err}"))?;
+    let Some(code) = wait_for_child_exit(&mut child, UNPARK_TIMEOUT) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("恢复当前档案的群聊服务超时，请稍后再试。".to_string());
+    };
+    let mut output = String::new();
+    if let Some(mut out) = child.stdout.take() {
+        let _ = out.read_to_string(&mut output);
+    }
+    if let Some(mut err) = child.stderr.take() {
+        let _ = err.read_to_string(&mut output);
+    }
+    log::info!(
+        "gateway start as {hermes_home} exited with {code:?}: {}",
+        output.trim()
+    );
+    if code == Some(0) {
+        return Ok(());
+    }
+    let last = output
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .unwrap_or("内核没有说明原因");
+    Err(format!("没能恢复当前档案的群聊服务：{last}"))
 }
 
 #[cfg(unix)]
@@ -546,9 +616,21 @@ pub fn preflight_managed_gateway_restart(
         cleanup_stale_gateway_token_lock_files(gateway_lock_dir, &runtime_root);
     let runtime_files_exist = gateway_pid_path(gateway_runtime_dir).exists()
         || gateway_lock_path(gateway_runtime_dir).exists();
+    // v1 kernels run one gateway, from the root, for every profile. Run as a
+    // named profile with no gateway of its own, `gateway stop` does not stop
+    // it but parks the profile (the root gateway then stops serving it until
+    // `gateway start`; see gateway_watchdog), so the stop runs as the root.
+    let root = crate::gateway_watchdog::gateway_home();
+    let own_gateways = crate::gateway_watchdog::app_gateway_pids(hermes_home);
+    let stop_home =
+        crate::gateway_watchdog::stop_home_for(hermes_home, &root, !own_gateways.is_empty());
     // v1 kernels record the gateway in `HERMES_HOME/gateway.pid`, not in the
     // runtime dir above; one started for this app is ours to stop too.
-    let app_gateways = crate::gateway_watchdog::app_gateway_pids(hermes_home);
+    let app_gateways = if stop_home == hermes_home {
+        own_gateways
+    } else {
+        crate::gateway_watchdog::app_gateway_pids(stop_home)
+    };
 
     if runtime_files_exist
         || !app_gateways.is_empty()
@@ -557,8 +639,7 @@ pub fn preflight_managed_gateway_restart(
         || gateway_runtime_lock_active(gateway_runtime_dir)
     {
         report.stop_attempted = true;
-        match spawn_gateway_stop_helper(record, hermes_home, gateway_runtime_dir, gateway_lock_dir)
-        {
+        match spawn_gateway_stop_helper(record, stop_home, gateway_runtime_dir, gateway_lock_dir) {
             Ok(mut child) => match wait_for_child_exit(&mut child, GATEWAY_STOP_HELPER_TIMEOUT) {
                 Some(code) => report.stop_exit_code = code,
                 None => {

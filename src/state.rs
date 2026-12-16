@@ -205,17 +205,8 @@ impl DashboardHandle {
         if owned {
             // A dashboard on a named profile has the gateway run from the
             // runtime's root (v1 kernels: one gateway serves every profile);
-            // clean up there too.
-            let root = crate::process::runtime::hermes_home_dir();
-            let root = root.to_string_lossy();
-            let mut homes = vec![hermes_home];
-            if !crate::process::dashboard::same_path(hermes_home, &root) {
-                homes.push(&root);
-            }
-            for home in homes {
-                crate::gateway_watchdog::stop_detached_gateway(home);
-                crate::gateway_watchdog::remove_launchd_jobs(home);
-            }
+            // this cleans up there too.
+            crate::gateway_watchdog::stop_app_gateways_for_exit(hermes_home);
         }
         stopped
     }
