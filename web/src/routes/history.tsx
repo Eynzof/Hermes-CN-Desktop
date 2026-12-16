@@ -513,14 +513,15 @@ export function HistoryRoute() {
     setRenameSaving(true);
     setRenameError("");
     try {
-      await renameSession(session.id, title, { setSessionTitle, resumeSession });
+      // 和删除一样用这一行的档案：同一个 id 可能在几个档案里（导入备份）。
+      await renameSession(session.id, title, { setSessionTitle, resumeSession }, session.profile ?? listProfile);
       closeRename();
     } catch (error) {
       setRenameError(error instanceof Error ? error.message : "重命名失败");
     } finally {
       setRenameSaving(false);
     }
-  }, [closeRename, renameValue, renamingSession, resumeSession, setSessionTitle]);
+  }, [closeRename, listProfile, renameValue, renamingSession, resumeSession, setSessionTitle]);
 
   const handleArchive = useCallback(
     (session: SessionSummary) => {

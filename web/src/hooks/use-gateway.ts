@@ -51,7 +51,7 @@ import {
   type SessionBranchMessage,
 } from "@/lib/session-branch";
 import { sessionCreateParams } from "@/lib/session-create";
-import { rememberSessionProfiles, sessionProfileOf, wireProfile } from "@/lib/session-profile";
+import { attachedSessionOwner, rememberSessionProfiles, sessionProfileOf, wireProfile } from "@/lib/session-profile";
 import {
   applyGatewayEventAtom,
   chatRuntimeBySessionAtom,
@@ -125,11 +125,11 @@ async function reattachActiveSessionAfterReconnect(): Promise<void> {
     await reattachAfterReconnect({
       getActiveSessionId: () => store.get(gwSessionIdAtom),
       resolvePersistentId: (id) => resolvePersistentSessionId(id) ?? id,
-      resume: async (persistentId) => {
+      // 先按断开前连着的网关会话找档案，不按持久 id（见 attachedSessionOwner）。
+      resolveOwner: attachedSessionOwner,
+      resume: async (persistentId, owner) => {
         // 别的档案的对话要带上它的档案，否则内核会去当前档案里找，找不到。
-        // 先按断开前连着的网关会话找：同一个持久 id 可能在几个档案里（导入备份），网关会话 id 不会。
-        const attached = store.get(gwSessionIdAtom);
-        const profile = wireProfile((attached ? sessionProfileOf(attached) : undefined) ?? sessionProfileOf(persistentId));
+        const profile = wireProfile(owner);
         return SessionResumeResult.parse(
           // Resuming can rebuild the agent server-side (minutes-scale, runs in
           // the gateway's long-handler pool) — give it far more than the
@@ -142,8 +142,9 @@ async function reattachActiveSessionAfterReconnect(): Promise<void> {
           ),
         );
       },
-      onResumed: (gatewaySessionId, persistentId, pendingClarify, turnStartedAt) => {
-        rememberSessionProfiles([[gatewaySessionId, sessionProfileOf(persistentId)]]);
+      onResumed: (gatewaySessionId, persistentId, pendingClarify, turnStartedAt, owner) => {
+        // 新网关会话属于刚才恢复时用的档案。
+        rememberSessionProfiles([[gatewaySessionId, owner ?? sessionProfileOf(persistentId)]]);
         rememberSessionMapping(gatewaySessionId, persistentId);
         mirrorSessionWorkspaceMapping(gatewaySessionId, persistentId);
         store.set(gwSessionIdAtom, gatewaySessionId);
