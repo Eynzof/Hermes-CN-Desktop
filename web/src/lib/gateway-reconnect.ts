@@ -38,8 +38,13 @@ export interface ReattachAfterReconnectDeps {
   getActiveSessionId: () => string | null | undefined;
   /** Map a (possibly stale) gateway session id to its persistent session id. */
   resolvePersistentId: (sessionId: string) => string;
+  /**
+   * 这个对话属于哪个档案。同一个持久 id 可能在几个档案里（导入备份），要按断开前连着的网关会话找。
+   * 只算一次：resume 用它，onResumed 给新网关会话记的也是它，两处必须一致。
+   */
+  resolveOwner?: (activeSessionId: string, persistentId: string) => string | undefined;
   /** Issue `session.resume` for the given persistent id. */
-  resume: (persistentId: string) => Promise<ReconnectResumeResult>;
+  resume: (persistentId: string, owner: string | undefined) => Promise<ReconnectResumeResult>;
   /**
    * Called on success with the (possibly new) gateway id + the persistent id.
    * `turnStartedAt` is set (Core seconds) when the resumed session still has a
@@ -50,6 +55,7 @@ export interface ReattachAfterReconnectDeps {
     persistentId: string,
     pendingClarify: unknown,
     turnStartedAt: number | undefined,
+    owner: string | undefined,
   ) => void;
   /** Called when resume rejects or yields no session (session gone) so the caller can surface an error. */
   onResumeFailed: (error: unknown) => void;
@@ -68,15 +74,16 @@ export async function reattachAfterReconnect(deps: ReattachAfterReconnectDeps): 
   if (!activeSessionId) return;
 
   const persistentId = deps.resolvePersistentId(activeSessionId);
+  const owner = deps.resolveOwner?.(activeSessionId, persistentId);
   try {
-    const result = await deps.resume(persistentId);
+    const result = await deps.resume(persistentId, owner);
     // A new conversation may have been activated while resume was in flight.
     if (deps.getActiveSessionId() !== activeSessionId) return;
     if (!result?.session_id) {
       deps.onResumeFailed(new Error("session.resume returned no session_id"));
       return;
     }
-    deps.onResumed(result.session_id, result.resumed ?? persistentId, result.pending_clarify, runningTurnStartedAt(result));
+    deps.onResumed(result.session_id, result.resumed ?? persistentId, result.pending_clarify, runningTurnStartedAt(result), owner);
   } catch (error) {
     if (deps.getActiveSessionId() !== activeSessionId) return;
     deps.onResumeFailed(error);

@@ -1,10 +1,13 @@
 import { getDefaultStore } from "jotai";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { activeProfileAtom } from "@/stores/ui";
 import { __resetUiStoreForTests, readUiValue } from "./ui-store";
-import { invalidateAttachedSessions, rememberSessionMapping } from "./session-map";
+import { invalidateAttachedSessions, rememberSessionMapping, resolvePersistentSessionId } from "./session-map";
+import { reattachAfterReconnect } from "./gateway-reconnect";
 import {
   __resetSessionProfilesForTests,
+  attachedSessionOwner,
+  gatewaySessionMatchesProfile,
   isSharedSessionId,
   noteListedSessions,
   rememberSessionProfile,
@@ -94,6 +97,38 @@ describe("session-profile", () => {
 
       rememberSessionProfile("s1", "default");
       expect(sessionProfileOf("s1")).toBe("default");
+    });
+
+    it("在一份里聊过、点开另一份只看不发，再刷新或断线：恢复出的网关会话仍记在聊过的那一份", async () => {
+      noteListedSessions("default", ["s1"]);
+      noteListedSessions("restored-a", ["s1"]);
+      // 在 restored-a 那份里聊过：网关会话 g1 属于 restored-a。
+      rememberSessionProfile("s1", "restored-a");
+      rememberSessionProfiles([["g1", "restored-a"]]);
+      rememberSessionMapping("g1", "s1");
+      // 点开 default 那份只看不发：持久 id 最近打开的变成 default，连着的网关会话还是 g1。
+      rememberSessionProfile("s1", "default");
+      expect(sessionProfileOf("s1")).toBe("default");
+
+      const resume = vi.fn(async () => ({ session_id: "g2" }));
+      await reattachAfterReconnect({
+        getActiveSessionId: () => "g1",
+        resolvePersistentId: (id) => resolvePersistentSessionId(id) ?? id,
+        resolveOwner: attachedSessionOwner,
+        resume,
+        // 和 use-gateway 的 onResumed 一样记新网关会话的档案。
+        onResumed: (gatewaySessionId, persistentId, _clarify, _turn, owner) => {
+          rememberSessionProfiles([[gatewaySessionId, owner ?? sessionProfileOf(persistentId)]]);
+          rememberSessionMapping(gatewaySessionId, persistentId);
+        },
+        onResumeFailed: () => undefined,
+      });
+
+      expect(resume).toHaveBeenCalledWith("s1", "restored-a");
+      expect(sessionProfileOf("g2")).toBe("restored-a");
+      // default 那份的页面不会接上 g2，发消息时会按 default 另外恢复。
+      expect(gatewaySessionMatchesProfile("g2", "default")).toBe(false);
+      expect(gatewaySessionMatchesProfile("g2", "restored-a")).toBe(true);
     });
 
     it("链接总是带上档案，当前档案的那份也带；不重名的链接和以前一样", () => {

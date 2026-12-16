@@ -138,6 +138,18 @@ export function sessionProfileOf(id: string | null | undefined): string | undefi
 }
 
 /**
+ * 断线重连、刷新页面后恢复对话时，这个对话属于哪个档案：先按断开前连着的网关会话找。
+ * 同一个持久 id 可能在几个档案里（导入备份），持久 id 记的是最近打开的那一份，
+ * 可能只是点开看了一眼另一份；网关会话 id 只属于一个档案。
+ */
+export function attachedSessionOwner(
+  attachedGatewaySessionId: string | null | undefined,
+  persistentSessionId: string | null | undefined,
+): string | undefined {
+  return sessionProfileOf(attachedGatewaySessionId) ?? sessionProfileOf(persistentSessionId);
+}
+
+/**
  * 这个网关会话是不是这个档案的。恢复、新建对话时会记下网关会话属于哪个档案；没记过的当作是。
  * 同一个持久 id 在几个档案里时，各自恢复出来的网关会话不一样，靠这个分开。
  */
