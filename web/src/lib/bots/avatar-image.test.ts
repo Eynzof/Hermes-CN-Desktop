@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AvatarImageError, prepareAvatarImage } from "./avatar-image";
 import { agentToneColor, normalizeAgentColor } from "./agent-colors";
 
@@ -15,6 +15,25 @@ describe("头像图片", () => {
 
   it("太大的直接拒", async () => {
     await expect(prepareAvatarImage(png(10 * 1024 * 1024 + 1))).rejects.toThrow("10 MB");
+  });
+
+  describe("浏览器解不开的图", () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it("文件头对、内容坏了的直接拒，不用原图（不然到处显示裂图）", async () => {
+      vi.stubGlobal("createImageBitmap", vi.fn().mockRejectedValue(new DOMException("decode failed", "InvalidStateError")));
+      await expect(prepareAvatarImage(png(16))).rejects.toBeInstanceOf(AvatarImageError);
+      await expect(prepareAvatarImage(png(16))).rejects.toThrow("读不出这张图片");
+    });
+
+    it("宽或高是 0 的也拒", async () => {
+      const close = vi.fn();
+      vi.stubGlobal("createImageBitmap", vi.fn().mockResolvedValue({ width: 0, height: 10, close }));
+      await expect(prepareAvatarImage(png(16))).rejects.toThrow("读不出这张图片");
+      expect(close).toHaveBeenCalled();
+    });
   });
 
   it("没法缩小时用原图，但原图要在 2 MB 以内", async () => {

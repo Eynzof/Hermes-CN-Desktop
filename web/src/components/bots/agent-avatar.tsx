@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { MemberAvatar, avatarToneOf } from "@/components/group-chat/member-avatar";
 import { useAgentAvatar } from "@/hooks/use-agents";
 import { agentToneColor } from "@/lib/bots/agent-colors";
@@ -31,12 +32,24 @@ export function AgentInitialAvatar({ agent, size = 28 }: { agent: Omit<AvatarAge
   return <MemberAvatar name={agent.label} seed={agent.name} size={size} color={agent.color} />;
 }
 
-/** 智能体头像：上传过图片就用图片，否则首字头像。 */
+/** 智能体头像：上传过图片就用图片，否则首字头像。图片显示不出来（坏图）也退回首字头像。 */
 export function AgentAvatar({ agent, size = 28 }: { agent: AvatarAgent; size?: number }) {
   const avatar = useAgentAvatar(agent);
+  const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
   // 名册说没有头像就不用缓存里的图（刚去掉头像时缓存里可能还有旧的）。
-  if (agent.hasAvatar && avatar.data) {
-    return <img className={s.avatarImage} src={avatar.data} width={size} height={size} alt="" aria-hidden="true" />;
+  if (agent.hasAvatar && avatar.data && avatar.data !== brokenSrc) {
+    const src = avatar.data;
+    return (
+      <img
+        className={s.avatarImage}
+        src={src}
+        width={size}
+        height={size}
+        alt=""
+        aria-hidden="true"
+        onError={() => setBrokenSrc(src)}
+      />
+    );
   }
   return <AgentInitialAvatar agent={agent} size={size} />;
 }
