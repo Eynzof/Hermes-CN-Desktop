@@ -19,13 +19,18 @@ export function cronJobProfile(job: Pick<CronJob, "profile" | "profile_name"> | 
   return job?.profile || job?.profile_name || "default";
 }
 
-export function useCronJobs() {
+const CRON_WATCH_MS = 60_000;
+
+/** `watch`：有启用的任务时每分钟刷新一次，窗口藏进托盘也照常，用来发现新结果。 */
+export function useCronJobs({ watch = false }: { watch?: boolean } = {}) {
   const profile = useActiveProfileName();
   return useQuery<CronJob[]>({
     queryKey: ["cron-jobs", profile],
     queryFn: ({ signal }) => fetchJSON("/api/cron/jobs?profile=all", { signal }, CronJobsResponse),
     retry: 1,
     staleTime: 30_000,
+    refetchInterval: watch ? (query) => (query.state.data?.some((job) => job.enabled) ? CRON_WATCH_MS : false) : false,
+    refetchIntervalInBackground: watch,
   });
 }
 

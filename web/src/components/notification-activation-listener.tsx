@@ -8,6 +8,8 @@ import { useNavigate } from "react-router-dom";
 import type { NotificationActivationPayload } from "@/lib/runtime";
 
 export function notificationTarget(payload: NotificationActivationPayload | null | undefined): string | null {
+  const cronJob = typeof payload?.cronJob === "string" ? payload.cronJob.trim() : "";
+  if (cronJob) return `/cron?job=${encodeURIComponent(cronJob)}`;
   const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId.trim() : "";
   return sessionId ? `/tasks/${encodeURIComponent(sessionId)}` : null;
 }

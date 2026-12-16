@@ -18,6 +18,7 @@ function settings(overrides: Partial<NotificationSettings> = {}): NotificationSe
     sound: true,
     onComplete: true,
     onApproval: true,
+    onCron: true,
     onlyBackground: true,
     ...overrides,
   };

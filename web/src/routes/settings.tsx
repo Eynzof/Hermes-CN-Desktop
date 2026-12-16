@@ -50,6 +50,7 @@ import {
   conversationFontSizeAtom,
   notifyOnApprovalAtom,
   notifyOnCompleteAtom,
+  notifyOnCronAtom,
   notifyOnlyBackgroundAtom,
   notifySoundAtom,
   notifySystemAtom,
@@ -214,6 +215,7 @@ export function NotificationSection({ showHeading = true }: SettingsSectionProps
   const [notifySound, setNotifySound] = useAtom(notifySoundAtom);
   const [notifyOnComplete, setNotifyOnComplete] = useAtom(notifyOnCompleteAtom);
   const [notifyOnApproval, setNotifyOnApproval] = useAtom(notifyOnApprovalAtom);
+  const [notifyOnCron, setNotifyOnCron] = useAtom(notifyOnCronAtom);
   const [notifyOnlyBackground, setNotifyOnlyBackground] = useAtom(notifyOnlyBackgroundAtom);
   const [testState, setTestState] = useState<NotifyTestState>({ phase: "idle" });
 
@@ -243,6 +245,7 @@ export function NotificationSection({ showHeading = true }: SettingsSectionProps
         sound: notifySound,
         onComplete: true,
         onApproval: true,
+        onCron: true,
         onlyBackground: false,
       };
       if (shouldPlayFallbackSound(previewSettings, result)) playChime();
@@ -285,6 +288,9 @@ export function NotificationSection({ showHeading = true }: SettingsSectionProps
       } />
       <Row label="需要确认时通知" sub="Hermes 等你批准命令时提醒，并在任务栏或 Dock 上闪烁提示" right={
         <RadioGroup value={notifyOnApproval ? "on" : "off"} options={toggleOptions} onChange={(v) => setNotifyOnApproval(v === "on")} />
+      } />
+      <Row label="定时任务有结果时通知" sub="结果只存在本机、运行失败或没发出去时提醒；已经发到飞书、微信等的不重复提醒" right={
+        <RadioGroup value={notifyOnCron ? "on" : "off"} options={toggleOptions} onChange={(v) => setNotifyOnCron(v === "on")} />
       } />
       <Row label="仅在后台时通知" sub="开启后，窗口在前台时不打扰你" right={
         <RadioGroup value={notifyOnlyBackground ? "on" : "off"} options={toggleOptions} onChange={(v) => setNotifyOnlyBackground(v === "on")} />
