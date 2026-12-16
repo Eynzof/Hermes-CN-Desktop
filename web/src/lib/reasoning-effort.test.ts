@@ -6,7 +6,10 @@ import {
   REASONING_EFFORT_SHORT_LABELS,
   isReasoningEffort,
   normalizeReasoningEffort,
+  readNewChatReasoningEffort,
   reasoningEffortFromConfig,
+  reasoningEffortFromSession,
+  rememberNewChatReasoningEffort,
 } from "./reasoning-effort";
 
 describe("reasoning-effort", () => {
@@ -77,5 +80,27 @@ describe("reasoning-effort", () => {
       expect(reasoningEffortFromConfig({ agent: { reasoning_effort: "" } })).toBeNull();
       expect(reasoningEffortFromConfig({ agent: "nope" })).toBeNull();
     });
+  });
+});
+
+describe("对话自己的思考强度", () => {
+  it("读 model_config 里的档位，字符串和对象都认", () => {
+    const config = { model: "m", reasoning_config: { enabled: true, effort: "high" } };
+    expect(reasoningEffortFromSession({ model_config: JSON.stringify(config) })).toBe("high");
+    expect(reasoningEffortFromSession({ model_config: config })).toBe("high");
+  });
+
+  it("关闭思考和没设置要分开", () => {
+    expect(reasoningEffortFromSession({ model_config: { reasoning_config: { enabled: false } } })).toBe("none");
+    expect(reasoningEffortFromSession({ model_config: { model: "m" } })).toBeNull();
+    expect(reasoningEffortFromSession({ model_config: "{坏的" })).toBeNull();
+    expect(reasoningEffortFromSession({ model_config: null })).toBeNull();
+    expect(reasoningEffortFromSession(undefined)).toBeNull();
+  });
+
+  it("记住新对话里选的档位", () => {
+    expect(readNewChatReasoningEffort()).toBeNull();
+    rememberNewChatReasoningEffort("none");
+    expect(readNewChatReasoningEffort()).toBe("none");
   });
 });

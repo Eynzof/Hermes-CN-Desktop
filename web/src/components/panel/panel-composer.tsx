@@ -23,7 +23,9 @@ import {
   writeComposerDraftByKey,
 } from "@/lib/composer-drafts";
 import {
+  readNewChatReasoningEffort,
   reasoningEffortFromConfig,
+  rememberNewChatReasoningEffort,
   type ReasoningEffort,
 } from "@/lib/reasoning-effort";
 import { composerSubmitShortcutHint } from "@/lib/composer-submit-shortcut";
@@ -84,7 +86,7 @@ export function PanelComposer() {
     ? (otherProfileModel?.profile === chatProfile ? otherProfileModel.selection : null)
     : lastUsedModel;
   const [reasoningEffortOverride, setReasoningEffortOverride] =
-    useState<ReasoningEffort | null>(null);
+    useState<ReasoningEffort | null>(readNewChatReasoningEffort);
   const [prefilledDraft, setPrefilledDraft] = useState({ text: "", nonce: 0 });
   const [prefill, setPrefill] = useAtom(composerPrefillAtom);
   const composerSubmitShortcut = useAtomValue(composerSubmitShortcutAtom);
@@ -198,6 +200,7 @@ export function PanelComposer() {
 
   const onReasoningEffortSelect = useCallback((effort: ReasoningEffort) => {
     setReasoningEffortOverride(effort);
+    rememberNewChatReasoningEffort(effort);
   }, []);
 
   const onSelectAndSetDefault = useCallback(async (selection: ComposerModelSelection) => {

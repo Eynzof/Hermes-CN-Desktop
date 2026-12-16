@@ -27,6 +27,7 @@ import {
   Search,
   SlidersHorizontal,
   Sparkles,
+  Star,
   Video,
   Wrench,
   X,
@@ -43,11 +44,13 @@ import {
   type ProviderPreset,
 } from "@/lib/provider-catalog";
 import {
+  modelUsageKey,
   rankRecentModels,
   readModelUsageLog,
   subscribeModelUsage,
   type ModelUsageEntry,
 } from "@/lib/model-usage-log";
+import { toggleFavoriteModel, useFavoriteModels } from "@/lib/favorite-models";
 import { detectHostOS } from "@/lib/runtime";
 import { expandSearchQuery } from "@/lib/model-search-aliases";
 import { getProviderIconUrl } from "@/lib/provider-icons";
@@ -171,9 +174,10 @@ const CAPABILITIES: CapDescriptor[] = [
   },
 ];
 
-type GroupKey = "recent" | "configured" | "moa";
+type GroupKey = "favorite" | "recent" | "configured" | "moa";
 
 const GROUP_LABELS: Record<GroupKey, { name: string; subtitle: string }> = {
+  favorite: { name: "收藏", subtitle: "点模型右侧的星标添加或取消" },
   recent: { name: "最近", subtitle: "最近 7 天用过的模型" },
   configured: { name: "已配置", subtitle: "已配置服务商的模型" },
   moa: { name: "MoA", subtitle: "多模型协作预设" },
@@ -416,6 +420,12 @@ export function groupPickerRows(candidates: Candidate[], expanded: ReadonlySet<s
   }));
 }
 
+/** 收藏里现在能用的模型，按收藏的先后排。重名冲突的服务商分不清是哪一个，不算。 */
+export function favoriteCandidates(candidates: Candidate[], favorites: readonly string[]): Candidate[] {
+  const byKey = new Map(candidates.filter((c) => !c.routeConflict).map((c) => [modelUsageKey(c.providerSlug, c.model), c]));
+  return favorites.flatMap((key) => byKey.get(key) ?? []);
+}
+
 function candidateMatchesQuery(c: Candidate, expandedQuery: string): boolean {
   if (!expandedQuery) return true;
   const capabilityTerms = capabilityChips(c.caps).map((chip) => chip.label);
@@ -581,6 +591,12 @@ function ModelPickerBody({
     [modelOptions, usageEntries, selected],
   );
 
+  const favoriteKeys = useFavoriteModels();
+  const favorites = useMemo(
+    () => favoriteCandidates([...buckets.all, ...buckets.moa], favoriteKeys),
+    [buckets, favoriteKeys],
+  );
+
   const query = expandSearchQuery(modelSearch);
   const usageByKey = useMemo(() => {
     const map = new Map<string, ModelUsageEntry>();
@@ -626,15 +642,21 @@ function ModelPickerBody({
   );
 
   const visible = useMemo(() => {
+    const favorite = filterGroup(favorites);
     const recent = filterGroup(buckets.recent);
     const configured = filterGroup(buckets.configured);
     const moa = filterGroup(buckets.moa);
-    return { recent, configured, moa };
-  }, [buckets, filterGroup]);
+    return { favorite, recent, configured, moa };
+  }, [buckets, favorites, filterGroup]);
 
-  const recentVisibleKeys = useMemo(
-    () => new Set(visible.recent.map((candidate) => candidate.key)),
-    [visible.recent],
+  // 「全部」里同一个模型只出现一次：收藏 > 最近 > 已配置 / MoA。
+  const favoriteVisibleKeys = useMemo(
+    () => new Set(visible.favorite.map((candidate) => candidate.key)),
+    [visible.favorite],
+  );
+  const pinnedVisibleKeys = useMemo(
+    () => new Set([...visible.favorite, ...visible.recent].map((candidate) => candidate.key)),
+    [visible.favorite, visible.recent],
   );
   const filtering = Boolean(query || activeCaps.size);
   const providerGroups = groupPickerRows(visible.configured, expandedProviders, filtering);
@@ -726,9 +748,11 @@ function ModelPickerBody({
     const caps = capabilityChips(candidate.caps);
     const baseUrlHost = modelPickerHost(candidate, config);
 
+    const isFavorite = favoriteKeys.includes(modelUsageKey(candidate.providerSlug, candidate.model));
+
     return (
+      <div key={candidate.key} className={s.mpRowWrap} role="presentation">
       <button
-        key={candidate.key}
         type="button"
         className={s.mpRow}
         id={rowId}
@@ -793,12 +817,28 @@ function ModelPickerBody({
           {!isCurrent && <ArrowRight aria-hidden="true" />}
         </span>
       </button>
+      {!candidate.routeConflict && (
+        <button
+          type="button"
+          className={s.mpFavorite}
+          aria-pressed={isFavorite}
+          aria-label={`${isFavorite ? "取消收藏" : "收藏"} ${candidate.providerName} 的 ${candidate.model}`}
+          title={isFavorite ? "取消收藏" : "收藏"}
+          onClick={() => toggleFavoriteModel(candidate.providerSlug, candidate.model)}
+        >
+          <Star aria-hidden="true" />
+        </button>
+      )}
+      </div>
     );
   }
 
-  function renderSection(group: GroupKey, candidates: Candidate[]) {
+  function renderSection(group: GroupKey, groupCandidates: Candidate[]) {
+    const candidates = activeGroup === "all" && (group === "recent" || group === "moa")
+      ? groupCandidates.filter((c) => !favoriteVisibleKeys.has(c.key))
+      : groupCandidates;
     if (!showGroup(group) || candidates.length === 0) return null;
-    if (group === "configured" && activeGroup === "all" && candidates.every(c => recentVisibleKeys.has(c.key))) return null;
+    if (group === "configured" && activeGroup === "all" && candidates.every(c => pinnedVisibleKeys.has(c.key))) return null;
     return (
       <section className={s.mpGroup} key={group} role="group" aria-label={GROUP_LABELS[group].name}>
         <header className={s.mpGroupHeader}>
@@ -809,7 +849,7 @@ function ModelPickerBody({
         <div className={s.mpRows} role="presentation">
           {group === "configured" ? providerGroups.map(({ slug, total, rows }) => (
             <Fragment key={slug}>
-              {rows.filter(c => activeGroup !== "all" || !recentVisibleKeys.has(c.key)).map(candidate => renderRow(candidate, group))}
+              {rows.filter(c => activeGroup !== "all" || !pinnedVisibleKeys.has(c.key)).map(candidate => renderRow(candidate, group))}
               {!filtering && total > MAX_MODELS_PER_PROVIDER && (
                 <button
                   type="button"
@@ -940,6 +980,7 @@ function ModelPickerBody({
                 </div>
               ) : (
                 <>
+                  {renderSection("favorite", visible.favorite)}
                   {renderSection("recent", visible.recent)}
                   {renderSection("configured", visible.configured)}
                   {renderSection("moa", visible.moa)}
@@ -952,7 +993,7 @@ function ModelPickerBody({
               <button type="button" data-active={activeGroup === "all"} aria-pressed={activeGroup === "all"} onClick={() => setActiveGroup("all")}>
                 <Sparkles aria-hidden="true" />全部 <span>{totalVisible}</span>
               </button>
-              {(["configured", "recent", "moa"] as const).map((group) => (
+              {(["favorite", "configured", "recent", "moa"] as const).map((group) => (
                 <button
                   key={group}
                   type="button"
