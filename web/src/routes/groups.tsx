@@ -6,7 +6,7 @@ import { TopBarActionButton } from "@/components/top-bar/top-bar";
 import { CreateGroupDialog } from "@/components/group-chat/create-group-dialog";
 import { MemberAvatar } from "@/components/group-chat/member-avatar";
 import { useGroupCapabilities, useGroupRooms, useGroupsLiveSync } from "@/hooks/use-group-chat";
-import { groupErrorText } from "@/lib/group-chat/labels";
+import { groupErrorText, isGroupsUnsupported } from "@/lib/group-chat/labels";
 import { memberLabel } from "@/lib/group-chat/roster";
 import { SectionShell } from "./section-shell";
 import s from "./groups.module.css";
@@ -26,7 +26,10 @@ export function GroupsRoute() {
   const capabilities = useGroupCapabilities();
   const rooms = useGroupRooms();
   const [creating, setCreating] = useState(false);
-  const unsupported = capabilities.isError || (capabilities.data && !capabilities.data.methods.includes("groups.create"));
+  const unsupported =
+    isGroupsUnsupported(capabilities.error) || (capabilities.data && !capabilities.data.methods.includes("groups.create"));
+  // 连不上（内核重启、网关正在起）和「内核不支持」分开：前者可以重试。
+  const unreachable = capabilities.isError && !unsupported;
   const driverDown = capabilities.data && !capabilities.data.driver;
 
   const list = (rooms.data ?? []).filter((room) => !room.disbanded_at);
@@ -49,6 +52,13 @@ export function GroupsRoute() {
         {unsupported ? (
           <div className={s.banner} data-tone="error">
             当前内核不支持群聊。请在「设置 → 更新」里把 Hermes 内核升级到 1.0 或更新版本。
+          </div>
+        ) : unreachable ? (
+          <div className={s.banner} data-tone="warn">
+            暂时连不上群聊服务：{groupErrorText(capabilities.error)}
+            <Button size="xs" variant="ghost" disabled={capabilities.isFetching} onClick={() => void capabilities.refetch()}>
+              重试
+            </Button>
           </div>
         ) : driverDown ? (
           <div className={s.banner} data-tone="warn">

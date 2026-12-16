@@ -4,6 +4,7 @@ import {
   GroupsContextResult,
   GroupsContinueResult,
   GroupsDisbandResult,
+  GroupsDiscardResult,
   GroupsListResult,
   GroupsLogResult,
   GroupsRetryResult,
@@ -50,12 +51,12 @@ export function fetchGroupState(roomId: string) {
   return call(GroupsStateResult, "groups.state", { room_id: roomId });
 }
 
-/** 从 `sinceSeq` 之后把日志一页页拉完。 */
+/** 从 `sinceSeq` 之后把日志一页页拉完。`cursor` 是拉完后内核给的位置，下次从这里接着拉。 */
 export async function fetchGroupLog(
   roomId: string,
   sinceSeq: number,
   limit = 500,
-): Promise<{ events: GroupRoomEvent[]; latestSeq: number }> {
+): Promise<{ events: GroupRoomEvent[]; cursor: number; latestSeq: number }> {
   const events: GroupRoomEvent[] = [];
   let cursor = sinceSeq;
   let latestSeq = sinceSeq;
@@ -63,10 +64,12 @@ export async function fetchGroupLog(
     const result = await call(GroupsLogResult, "groups.log", { room_id: roomId, since_seq: cursor, limit });
     events.push(...result.events);
     latestSeq = result.latest_seq;
-    if (!result.has_more || result.cursor <= cursor) break;
-    cursor = result.cursor;
+    const next = Math.max(cursor, result.cursor);
+    const advanced = next > cursor;
+    cursor = next;
+    if (!result.has_more || !advanced) break;
   }
-  return { events, latestSeq };
+  return { events, cursor, latestSeq };
 }
 
 export function createGroupRoom(input: { roomId: string; name: string; members: GroupRosterEntry[] }) {
@@ -125,6 +128,19 @@ export function retryGroupTask(input: { roomId: string; taskId: string; memberId
     task_id: input.taskId,
     ...(input.memberId ? { member_id: input.memberId } : {}),
     ...(typeof input.executionGeneration === "number" ? { execution_generation: input.executionGeneration } : {}),
+  });
+}
+
+/**
+ * 丢弃一条结果不确定的回合：Hermes 在成员回答到一半时退出，内核不知道它做完没有，
+ * 群会停在这里等你决定。丢弃后这一轮不会重试。只有托管这个群的网关提供这个操作。
+ */
+export function discardGroupTask(input: { roomId: string; taskId: string; memberId: string; executionGeneration: number }) {
+  return call(GroupsDiscardResult, "groups.discard", {
+    room_id: input.roomId,
+    member_id: input.memberId,
+    task_id: input.taskId,
+    execution_generation: input.executionGeneration,
   });
 }
 

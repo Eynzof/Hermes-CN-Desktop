@@ -1,5 +1,6 @@
+import { useState } from "react";
 import { Button } from "@hermes/shared-ui";
-import { ShieldAlert, RotateCcw } from "lucide-react";
+import { CircleHelp, ShieldAlert, RotateCcw } from "lucide-react";
 import type { GroupPendingAction, GroupRoomMember } from "@hermes/protocol";
 import { memberLabel } from "@/lib/group-chat/roster";
 import s from "./group-pending-actions.module.css";
@@ -41,10 +42,15 @@ interface GroupPendingActionsProps {
   busy: boolean;
   onApprove: (input: ApprovalChoiceInput) => void;
   onRetry: (input: { taskId: string; memberId?: string; executionGeneration?: number }) => void;
+  onDiscard: (input: { taskId: string; memberId: string; executionGeneration: number }) => void;
 }
 
-/** 群在等你处理的事：成员要执行危险操作（审批），或结果不确定的回合（重试）。 */
-export function GroupPendingActions({ actions, members, busy, onApprove, onRetry }: GroupPendingActionsProps) {
+/**
+ * 群在等你处理的事：成员要执行危险操作（审批），结果不确定的回合（重试，或者由托管群的网关
+ * 提供的丢弃）。
+ */
+export function GroupPendingActions({ actions, members, busy, onApprove, onRetry, onDiscard }: GroupPendingActionsProps) {
+  const [confirming, setConfirming] = useState("");
   if (!actions.length) return null;
   const nameOf = (id: unknown): string => {
     if (Array.isArray(id)) return id.map(nameOf).join("、");
@@ -121,6 +127,49 @@ export function GroupPendingActions({ actions, members, busy, onApprove, onRetry
                 >
                   重试
                 </Button>
+              </div>
+            </div>
+          );
+        }
+        if (action.kind === "discard" && action.task_id) {
+          const memberId = typeof action.member_id === "string" ? action.member_id : "";
+          const generation = action.execution_generation;
+          const ready = !!memberId && typeof generation === "number" && generation >= 1;
+          return (
+            <div key={key} className={s.card} data-kind="discard">
+              <div className={s.head}>
+                <CircleHelp size={16} />
+                <strong>{nameOf(action.member_id)} 的回复被打断了</strong>
+              </div>
+              <div className={s.desc}>
+                {confirming === key
+                  ? "丢弃后这一轮不会再重试。如果它其实已经执行了什么操作，结果不会再回到群里。"
+                  : "Hermes 在它回答到一半时退出了，不确定这一轮做完没有。可以丢弃这一轮，或者直接发新消息继续讨论。"}
+              </div>
+              <div className={s.actions}>
+                {!ready ? null : confirming === key ? (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      tone="danger"
+                      disabled={busy}
+                      onClick={() => {
+                        setConfirming("");
+                        onDiscard({ taskId: action.task_id!, memberId, executionGeneration: generation! });
+                      }}
+                    >
+                      确认丢弃
+                    </Button>
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirming("")}>
+                      取消
+                    </Button>
+                  </>
+                ) : (
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirming(key)}>
+                    丢弃这一轮
+                  </Button>
+                )}
               </div>
             </div>
           );

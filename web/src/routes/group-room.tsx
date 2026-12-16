@@ -15,8 +15,9 @@ import {
   useGroupsLiveSync,
   useSendGroupMessage,
 } from "@/hooks/use-group-chat";
-import { groupErrorText, ROUTING_LABELS } from "@/lib/group-chat/labels";
+import { groupErrorText, isGroupNotFound, ROUTING_LABELS } from "@/lib/group-chat/labels";
 import { memberLabel } from "@/lib/group-chat/roster";
+import { sendAttemptFor, type PendingSend } from "@/lib/group-chat/sync";
 import { awaitingRoute, buildGroupTimeline, memberLiveStatus } from "@/lib/group-chat/timeline";
 import s from "./group-room.module.css";
 
@@ -35,6 +36,7 @@ export function GroupRoomRoute() {
   const composer = useRef<GroupComposerHandle>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const pendingSend = useRef<PendingSend | null>(null);
   const [draft, setDraft] = useState("");
   const [actionError, setActionError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -56,8 +58,9 @@ export function GroupRoomRoute() {
     () => !working && awaitingRoute(events ?? [], state.data?.context?.routing, targets.map((target) => target.handle)),
     [working, events, state.data?.context?.routing, targets],
   );
-  const disbanded = !!room?.disbanded_at;
   const driverDown = (driver && !driver.running) || capabilities.data?.driver === false;
+  // 日志还没成功加载过：不显示「群已建好」，也先不让发言（发了也看不到前面的记录）。
+  const logMissing = !log.data;
 
   // 新内容到了：用户本来就在底部附近才跟着滚，正在往上翻历史时不打扰。
   useLayoutEffect(() => {
@@ -76,13 +79,19 @@ export function GroupRoomRoute() {
 
   const submit = () => {
     const text = draft.trim();
-    if (!text || send.isPending) return;
+    if (!text || send.isPending || logMissing) return;
     setActionError("");
     stick.current = true;
+    // 同一份草稿重发时沿用同一个 event_id：上次其实已经发到内核、只是没收到回包时，不会发出两条。
+    const attempt = sendAttemptFor(pendingSend.current, text);
+    pendingSend.current = attempt;
     send.mutate(
-      { text },
+      { text, eventId: attempt.eventId },
       {
-        onSuccess: () => setDraft(""),
+        onSuccess: () => {
+          if (pendingSend.current === attempt) pendingSend.current = null;
+          setDraft("");
+        },
         onError: (error) => setActionError(groupErrorText(error)),
       },
     );
@@ -101,15 +110,22 @@ export function GroupRoomRoute() {
     );
   }
 
-  if (state.isError || !room) {
+  if (!room || isGroupNotFound(state.error)) {
     return (
       <main className={s.page}>
         <TopBar title="群聊" />
         <div className={s.center}>
           <p>{state.error ? groupErrorText(state.error) : "找不到这个群。"}</p>
-          <Button variant="outline" onClick={() => navigate("/groups")}>
-            返回群聊列表
-          </Button>
+          <div className={s.centerActions}>
+            {state.isError && !isGroupNotFound(state.error) ? (
+              <Button variant="outline" disabled={state.isFetching} onClick={() => void state.refetch()}>
+                重试
+              </Button>
+            ) : null}
+            <Button variant="outline" onClick={() => navigate("/groups")}>
+              返回群聊列表
+            </Button>
+          </div>
         </div>
       </main>
     );
@@ -133,7 +149,6 @@ export function GroupRoomRoute() {
         right={
           <TopBarActionButton
             leadingIcon={<Settings2 size={12} />}
-            disabled={disbanded}
             onClick={() => setSettingsOpen(true)}
           >
             群设置
@@ -173,7 +188,14 @@ export function GroupRoomRoute() {
         }}
       >
         <div className={s.column}>
-          {!items.some((item) => item.type === "user" || item.type === "member") && !working ? (
+          {log.isError && logMissing ? (
+            <div className={s.intro} role="alert">
+              <p>聊天记录没有加载出来：{groupErrorText(log.error)}</p>
+              <Button size="sm" variant="outline" disabled={log.isFetching} onClick={() => void log.refetch()}>
+                重试
+              </Button>
+            </div>
+          ) : !logMissing && !items.some((item) => item.type === "user" || item.type === "member") && !working ? (
             <div className={s.intro}>
               <p>群已建好。说一句话，{routing === "everyone" ? "每个成员都会" : "合适的成员会"}依次回答；输入 @ 可以点名。</p>
               {state.data?.context?.purpose ? <p className={s.purpose}>群目标：{state.data.context.purpose}</p> : null}
@@ -193,16 +215,28 @@ export function GroupRoomRoute() {
       </div>
 
       <div className={s.composerArea}>
-        {driverDown && !disbanded ? (
+        {state.isError ? (
+          <div className={s.warn}>暂时连不上群聊服务：{groupErrorText(state.error)}。会自动重试。</div>
+        ) : null}
+        {log.isError && !logMissing ? (
+          <div className={s.warn}>
+            最新消息没有拉下来：{groupErrorText(log.error)}
+            <Button size="xs" variant="ghost" disabled={log.isFetching} onClick={() => void log.refetch()}>
+              重试
+            </Button>
+          </div>
+        ) : null}
+        {driverDown ? (
           <div className={s.warn}>群聊服务没有运行，成员暂时不会回复。重启 Hermes 后再试。</div>
         ) : null}
         {driver?.last_error ? <div className={s.warn}>有成员没能加入讨论：{driver.last_error}</div> : null}
         <GroupPendingActions
           actions={driver?.pending_actions ?? []}
           members={members}
-          busy={actions.approve.isPending || actions.retry.isPending}
+          busy={actions.approve.isPending || actions.retry.isPending || actions.discard.isPending}
           onApprove={(input) => void run(() => actions.approve.mutateAsync(input))}
           onRetry={(input) => void run(() => actions.retry.mutateAsync(input))}
+          onDiscard={(input) => void run(() => actions.discard.mutateAsync(input))}
         />
         {actionError ? (
           <div className={s.error} role="alert">
@@ -217,8 +251,8 @@ export function GroupRoomRoute() {
           sending={send.isPending}
           working={working || busy}
           stopping={actions.stop.isPending}
-          disabled={disbanded}
-          disabledReason="这个群已经解散"
+          disabled={logMissing}
+          disabledReason="聊天记录还没加载出来"
           onSend={submit}
           onStop={() => void run(() => actions.stop.mutateAsync())}
         />

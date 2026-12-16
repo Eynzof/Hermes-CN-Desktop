@@ -174,6 +174,8 @@ export const GroupsStopResult = z.object({ cancelled: z.number() }).passthrough(
 export const GroupsContinueResult = z.object({ continued: z.boolean().default(true) }).passthrough();
 export const GroupsApproveResult = z.object({ approved: z.boolean().default(true) }).passthrough();
 export const GroupsRetryResult = z.object({ retried: z.boolean().default(true) }).passthrough();
+/** `groups.discard`：丢弃一条结果不确定的回合（只有托管这个群的网关才提供）。 */
+export const GroupsDiscardResult = z.object({}).passthrough();
 export const GroupsContextResult = z.object({ context: GroupRoomContext }).passthrough();
 export const GroupsDisbandResult = z
   .object({
@@ -181,8 +183,8 @@ export const GroupsDisbandResult = z
   })
   .passthrough();
 
-/** `groups.changed` 事件：这些群有新动静（新消息、状态变化、改名……）。 */
+/** `groups.changed` 事件：这些群有新动静（新消息、状态变化、改名……）。没带 `room_ids` 时表示不限于某几个群。 */
 export const GroupsChangedPayload = z
-  .object({ room_ids: z.array(z.string()).default([]) })
+  .object({ room_ids: z.array(z.string()).optional() })
   .passthrough();
 export type GroupsChangedPayload = z.infer<typeof GroupsChangedPayload>;

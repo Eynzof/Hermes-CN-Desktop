@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
-  GroupsChangedPayload,
   type GroupRoom,
   type GroupRoomEvent,
   type GroupRoutingMode,
@@ -13,6 +12,7 @@ import {
   approveGroupAction,
   continueGroupDiscussion,
   createGroupRoom,
+  discardGroupTask,
   disbandGroupRoom,
   fetchGroupCapabilities,
   fetchGroupLog,
@@ -25,22 +25,19 @@ import {
   stopGroupRoom,
   updateGroupMembers,
 } from "@/lib/group-chat/client";
-import { mergeRoomEvents } from "@/lib/group-chat/timeline";
+import { applyLogDelta, changedRoomIds, mergeLocalEvent, type GroupLogData } from "@/lib/group-chat/sync";
 import type { GroupRosterEntry } from "@/lib/group-chat/roster";
+
+export type { GroupLogData } from "@/lib/group-chat/sync";
 
 export const groupQueryKeys = {
   all: ["groups"] as const,
   capabilities: ["groups", "capabilities"] as const,
   list: ["groups", "list"] as const,
+  states: ["groups", "state"] as const,
   state: (roomId: string) => ["groups", "state", roomId] as const,
   log: (roomId: string) => ["groups", "log", roomId] as const,
 };
-
-export interface GroupLogData {
-  events: GroupRoomEvent[];
-  /** 已经拉到的最大 seq。 */
-  lastSeq: number;
-}
 
 /** 群在干活时轮询快一些（`groups.changed` 事件丢了也能跟上），空闲时慢一些。 */
 const WORKING_POLL_MS = 3_000;
@@ -89,20 +86,18 @@ export function createCoalescedRunner(run: () => Promise<unknown>): () => Promis
   };
 }
 
+/** 从缓存的游标往后增量拉日志。游标只按内核返回的结果推进（见 `GroupLogData.lastSeq`）。 */
 async function loadLogDelta(queryClient: QueryClient, roomId: string): Promise<GroupLogData> {
-  const previous = queryClient.getQueryData<GroupLogData>(groupQueryKeys.log(roomId));
-  const since = previous?.lastSeq ?? 0;
-  const { events } = await fetchGroupLog(roomId, since);
-  const merged = mergeRoomEvents(previous?.events ?? [], events);
-  return { events: merged, lastSeq: merged.at(-1)?.seq ?? since };
+  const key = groupQueryKeys.log(roomId);
+  const since = queryClient.getQueryData<GroupLogData>(key)?.lastSeq ?? 0;
+  const delta = await fetchGroupLog(roomId, since);
+  // 拉取期间可能有本地事件（刚发出的消息）并进了缓存：以拉完时的缓存为准，别把它覆盖掉。
+  return applyLogDelta(queryClient.getQueryData<GroupLogData>(key), since, delta);
 }
 
-/** 把一条刚发出的事件直接并进日志缓存，不用等下一次刷新。 */
+/** 把一条刚发出的事件直接并进日志缓存，不用等下一次刷新；不推进游标，缓存没加载出来时不动。 */
 function mergeEventIntoLog(queryClient: QueryClient, roomId: string, event: GroupRoomEvent) {
-  queryClient.setQueryData<GroupLogData>(groupQueryKeys.log(roomId), (previous) => {
-    const events = mergeRoomEvents(previous?.events ?? [], [event]);
-    return { events, lastSeq: Math.max(previous?.lastSeq ?? 0, event.seq) };
-  });
+  queryClient.setQueryData<GroupLogData>(groupQueryKeys.log(roomId), (previous) => mergeLocalEvent(previous, event));
 }
 
 /**
@@ -134,11 +129,16 @@ export function useGroupsLiveSync() {
       runnerFor(`room:${roomId}`, () =>
         queryClient.refetchQueries({ queryKey: groupQueryKeys.state(roomId), exact: true, type: "active" }),
       )();
+    const refreshOpenRooms = runnerFor("rooms", () =>
+      queryClient.refetchQueries({ queryKey: groupQueryKeys.states, type: "active" }),
+    );
 
     const offChanged = client.on("groups.changed", (event) => {
-      const parsed = GroupsChangedPayload.safeParse((event as { payload?: unknown }).payload ?? {});
+      const roomIds = changedRoomIds((event as { payload?: unknown }).payload);
       void refreshList();
-      for (const roomId of parsed.success ? parsed.data.room_ids : []) void refreshRoom(roomId);
+      // 没说是哪些群：打开着的群都刷新一遍。
+      if (roomIds === null) void refreshOpenRooms();
+      else for (const roomId of roomIds) void refreshRoom(roomId);
     });
     // 重连后事件可能丢了：整体刷新一次。
     let wasOpen = client.state === "open";
@@ -263,7 +263,7 @@ export function useSendGroupMessage(roomId: string | undefined) {
   });
 }
 
-/** 停止、继续、审批、重试、改名、设置、改成员、解散：成功后刷新这个群。 */
+/** 停止、继续、审批、重试、丢弃、改名、设置、改成员、解散：成功后刷新这个群。 */
 export function useGroupRoomActions(roomId: string | undefined) {
   const queryClient = useQueryClient();
   const refresh = useRoomRefresh(roomId);
@@ -293,6 +293,11 @@ export function useGroupRoomActions(roomId: string | undefined) {
       retryGroupTask({ roomId: need(), ...input }),
     onSuccess,
   });
+  const discard = useMutation({
+    mutationFn: (input: { taskId: string; memberId: string; executionGeneration: number }) =>
+      discardGroupTask({ roomId: need(), ...input }),
+    onSuccess,
+  });
   const rename = useMutation({ mutationFn: (name: string) => renameGroupRoom(need(), name), onSuccess });
   const context = useMutation({
     mutationFn: (input: { purpose: string; notes: string; routing: GroupRoutingMode; leadMemberId?: string }) =>
@@ -315,5 +320,5 @@ export function useGroupRoomActions(roomId: string | undefined) {
     },
   });
 
-  return { stop, resume, approve, retry, rename, context, members, disband };
+  return { stop, resume, approve, retry, discard, rename, context, members, disband };
 }

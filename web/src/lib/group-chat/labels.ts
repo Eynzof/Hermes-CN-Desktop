@@ -1,3 +1,4 @@
+import { GatewayRpcError } from "@/lib/gateway-client";
 import { humanizeGatewayError } from "@/lib/gateway-result";
 
 /**
@@ -39,6 +40,8 @@ const ERROR_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/is not local to this gateway|profile '.*' is unavailable/i, "有成员身份不在这台电脑上，可能已被删除。"],
   [/member handles must be unique/i, "成员名字重复了。"],
   [/room is disbanded/i, "这个群已经解散。"],
+  [/hosted room not found/i, "找不到这个群，可能已经解散了。"],
+  [/only the hermes gateway that owns this group chat can discard/i, "这个群由本机直接托管，不能丢弃，请用「重试」。"],
   [/room approval is no longer pending/i, "这条审批已经结束了（可能已超时或被停止）。"],
   [/user payload must contain text/i, "消息不能为空。"],
   [/user payload text must be a bounded string/i, "消息太长了。"],
@@ -49,6 +52,20 @@ const ERROR_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/no retryable room task/i, "这条任务已经不需要重试了。"],
   [/expected_revision|revision mismatch|stale revision/i, "群信息刚被别处修改过，请刷新后再试。"],
 ];
+
+/** 内核说这个群不存在（`groups.state` 不返回已解散的群，解散后也是这个错误）。 */
+export function isGroupNotFound(error: unknown): boolean {
+  if (!error) return false;
+  if (error instanceof GatewayRpcError && error.code === 4114) return true;
+  return /hosted room not found/i.test(error instanceof Error ? error.message : String(error));
+}
+
+/** 内核不认识 `groups.*` 方法：内核太旧，不支持群聊。其他错误（连不上、超时）不算。 */
+export function isGroupsUnsupported(error: unknown): boolean {
+  if (!error) return false;
+  if (error instanceof GatewayRpcError && error.code === -32601) return true;
+  return /unknown method|method not found/i.test(error instanceof Error ? error.message : String(error));
+}
 
 export function groupErrorText(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error ?? "");

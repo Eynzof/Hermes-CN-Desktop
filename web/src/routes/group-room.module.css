@@ -20,6 +20,11 @@
   font-size: 13px;
 }
 
+.centerActions {
+  display: flex;
+  gap: 8px;
+}
+
 .title {
   display: inline-flex;
   align-items: center;
