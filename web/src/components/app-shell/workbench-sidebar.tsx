@@ -3,7 +3,7 @@ import { useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useLocation } from "react-router-dom";
 import { Popover, StatusDot, type StatusDotTone } from "@hermes/shared-ui";
-import { Folder, MessageSquare, MoreHorizontal, Plus, Users } from "lucide-react";
+import { Bot, Folder, MessageSquare, MoreHorizontal, Plus, Users } from "lucide-react";
 import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -48,6 +48,9 @@ import {
   type WorkspaceProject,
 } from "@/lib/workspaces";
 import type { SessionSummary } from "@hermes/protocol";
+import { AgentRosterSection } from "@/components/bots/agent-roster-section";
+import { useAgents } from "@/hooks/use-agents";
+import { BOT_CHAT_TITLE } from "@/lib/bots/roster";
 import s from "./workbench-sidebar.module.css";
 
 function relTime(unixSec: number, now: Date) {
@@ -217,6 +220,7 @@ export function WorkbenchSidebar() {
   const [projects, setProjects] = useState<WorkspaceProject[]>(readWorkspaceProjects);
   const [pinnedProjectPaths, setPinnedProjectPaths] = useState(readPinnedWorkspaceProjectPaths);
   const [sessionWorkspaceMap, setSessionWorkspaceMap] = useState(readSessionWorkspaceMap);
+  const { agents } = useAgents();
 
   useEffect(
     () =>
@@ -237,15 +241,20 @@ export function WorkbenchSidebar() {
   );
 
   const sessions = useMemo(
-    () =>
-      mergeLiveRuntimeSessions(
+    () => {
+      // 智能体的常驻对话从「智能体」一段进，不在对话列表里重复出现。
+      const agentNames = new Set(agents.map((agent) => agent.name));
+      const isAgentChat = (sess: SessionSummary) =>
+        sess.title === BOT_CHAT_TITLE && agentNames.has(sess.profile ?? sessionProfileOf(sess.id) ?? profile);
+      return mergeLiveRuntimeSessions(
         (data?.sessions ?? []).map((sess) => {
           const override = titleOverrides[sess.id];
           return override ? { ...sess, title: override } : sess;
         }),
         runtimeBySession,
-      ),
-    [data?.sessions, runtimeBySession, titleOverrides],
+      ).filter((sess) => !isAgentChat(sess));
+    },
+    [agents, data?.sessions, profile, runtimeBySession, titleOverrides],
   );
 
   useEffect(() => {
@@ -389,6 +398,18 @@ export function WorkbenchSidebar() {
         <button
           type="button"
           className={s.quickNavButton}
+          data-active={location.pathname.startsWith("/agents") ? "true" : undefined}
+          onClick={() => navigate("/agents")}
+        >
+          <span className={s.entryIcon}>
+            <Bot size={16} />
+          </span>
+          <span className={s.entryLabel}>智能体</span>
+          <span className={s.entryCommand}>/agents</span>
+        </button>
+        <button
+          type="button"
+          className={s.quickNavButton}
           data-active={location.pathname.startsWith("/kanban") ? "true" : undefined}
           onClick={() => navigate("/kanban")}
         >
@@ -426,6 +447,8 @@ export function WorkbenchSidebar() {
             ))
           )}
         </section>
+
+        <AgentRosterSection activeSessionId={activeSessionId} />
 
         {showPinned ? (
           <section className={s.section}>

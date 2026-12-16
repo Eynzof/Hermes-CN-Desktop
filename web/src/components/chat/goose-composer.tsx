@@ -15,6 +15,7 @@ import { useAtomValue } from "jotai";
 import { useNavigate } from "react-router-dom";
 import {
   AtSign,
+  Bot,
   Cpu,
   FileText,
   GitBranch,
@@ -193,6 +194,8 @@ function MentionIcon({ kind }: { kind: MentionKind }) {
       return <MessageSquare aria-hidden="true" />;
     case "file":
       return <FileText aria-hidden="true" />;
+    case "agent":
+      return <Bot aria-hidden="true" />;
     default:
       return <AtSign aria-hidden="true" />;
   }
@@ -656,6 +659,7 @@ export function GooseComposer({
       completePath: picker.completePath,
       sessions: picker.sessions,
       profile: picker.profile,
+      agents: picker.agents,
     };
     const timer = setTimeout(() => {
       void getMentionCandidates(query, source).then((candidates) => {

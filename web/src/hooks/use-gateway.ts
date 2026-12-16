@@ -314,6 +314,12 @@ interface CreateSessionOptions {
    * — see lib/session-create.ts). Without it the backend builds the first
    * turn with its default (medium). */
   reasoningEffort?: ReasoningEffort | null;
+  /** 建立时就定下的标题（智能体的常驻对话用 `Bot Chat`）。 */
+  title?: string;
+  /** 不出现在普通对话列表里。 */
+  hidden?: boolean;
+  /** 一直跟着档案当前的模型走（常驻对话用）。 */
+  followProfileConfig?: boolean;
 }
 
 export interface CreateBranchSessionOptions {
@@ -404,7 +410,13 @@ export function useGateway() {
       SessionCreateResult,
       await getGatewayClient().request(
         "session.create",
-        { ...sessionCreateParams(options?.cwd, options?.reasoningEffort), ...(profile ? { profile } : {}) },
+        {
+          ...sessionCreateParams(options?.cwd, options?.reasoningEffort),
+          ...(profile ? { profile } : {}),
+          ...(options?.title ? { title: options.title } : {}),
+          ...(options?.hidden ? { hidden: true } : {}),
+          ...(options?.followProfileConfig ? { follow_profile_config: true } : {}),
+        },
       ),
       "session.create",
     );

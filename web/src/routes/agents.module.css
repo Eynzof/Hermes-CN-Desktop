@@ -1,0 +1,138 @@
+/* 智能体页。版式和群聊页一致：上面说明，下面一行一个。 */
+
+.layout {
+  display: grid;
+  gap: 20px;
+  font-family: var(--h-font-cn);
+}
+
+.intro {
+  margin: 0;
+  color: var(--h-text-2);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--h-line);
+  color: var(--h-text);
+  font-size: 13px;
+}
+
+.banner[data-tone="error"] {
+  border-color: var(--h-err-border, var(--h-err));
+  background: var(--h-err-soft, var(--h-bg-soft));
+}
+
+.loading {
+  display: flex;
+  justify-content: center;
+  padding: 48px 0;
+}
+
+.empty {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 56px 24px;
+  border: 1px dashed var(--h-line);
+  color: var(--h-text-3);
+  text-align: center;
+}
+
+.empty h2 {
+  margin: 0;
+  color: var(--h-text);
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.empty p {
+  max-width: 460px;
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.heading {
+  margin: 0 0 8px;
+  color: var(--h-text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--h-line-soft);
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 8px;
+  border-bottom: 1px solid var(--h-line-soft);
+}
+
+.item[data-hidden="true"] > :first-child {
+  opacity: 0.5;
+}
+
+.itemText {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.itemName {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  color: var(--h-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.handle {
+  color: var(--h-text-3);
+  font-family: var(--h-font-mono);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.tag {
+  padding: 0 6px;
+  border: 1px solid var(--h-line);
+  color: var(--h-text-3);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.itemMeta {
+  overflow: hidden;
+  color: var(--h-text-3);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.itemActions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.confirmText {
+  color: var(--h-text-2);
+  font-size: 12px;
+}

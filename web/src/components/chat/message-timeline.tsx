@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type { ReactNode, Ref } from "react";
 import { useAtomValue } from "jotai";
 import { AlertTriangle, ArrowDown, ChevronRight, Info, RotateCcw, Volume2, VolumeX } from "lucide-react";
@@ -6,6 +6,9 @@ import { LoadingIndicator } from "@hermes/shared-ui";
 import { assistantAvatarEffectiveAtom, assistantDisplayNameAtom, showReasoningAtom } from "@/stores/ui";
 import type { AssistantMessageStats, ChatMessage, ChatToolItem } from "./chat-types";
 import { AssistantProfileCard } from "./assistant-profile-card";
+import { AssistantIdentityContext } from "./assistant-identity";
+import { TeammateCard } from "@/components/bots/teammate-card";
+import { parseTeammateIncoming, parseTeammateReply } from "@/lib/bots/teammate-messages";
 import { CliDelegationCard, entryFromChatTool } from "./cli-delegation-card";
 import { cliDelegationsByToolIdAtom } from "@/stores/cli-delegations";
 import { MessageImage } from "./message-image";
@@ -887,11 +890,20 @@ function ErrorNotice({ text, onRetry }: { text: string; onRetry?: () => void }) 
 
 function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, speech, onRetry }: MessageBubbleProps) {
   const showReasoning = useAtomValue(showReasoningAtom);
-  const assistantDisplayName = useAtomValue(assistantDisplayNameAtom);
-  const assistantAvatarDataUrl = useAtomValue(assistantAvatarEffectiveAtom);
+  const identity = useContext(AssistantIdentityContext);
+  const globalDisplayName = useAtomValue(assistantDisplayNameAtom);
+  const globalAvatarDataUrl = useAtomValue(assistantAvatarEffectiveAtom);
+  const assistantDisplayName = identity?.name ?? globalDisplayName;
+  const assistantAvatarDataUrl = identity?.avatarUrl ?? globalAvatarDataUrl;
   const isUser = message.role === "user";
   const isToolOnly = message.role === "tool";
   const isSystem = message.role === "system";
+  // 智能体之间互发的消息：收到的一条（user）和对方的回复通知（system）都画成署名卡片。
+  const teammate = isUser
+    ? parseTeammateIncoming(message.text)
+    : isSystem && !message.error
+      ? parseTeammateReply(message.text)
+      : null;
   const streaming = message.status === "streaming";
   const copyable = getCopyableText(message);
   const readable = !isUser && !isSystem && !isToolOnly && !streaming && message.status !== "error"
@@ -902,6 +914,14 @@ function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, sp
   const hasBlocks = !isUser && Boolean(message.blocks?.length);
   const hasSkillInvocation = isSkillInvocationText(message.text);
   const messageStats = message.stats ?? sessionUsageFallbackStats(message, sessionUsage);
+
+  if (teammate) {
+    return (
+      <div className={s.messageRow} data-role="teammate" data-teammate={teammate.kind}>
+        <TeammateCard message={teammate} />
+      </div>
+    );
+  }
 
   if (hasSkillInvocation) {
     return (

@@ -40,6 +40,7 @@ const ProjectDetailRoute = lazy(() => import("@/routes/project-detail").then((m)
 const KanbanRoute = lazy(() => import("@/routes/kanban").then((m) => ({ default: m.KanbanRoute })));
 const GroupsRoute = lazy(() => import("@/routes/groups").then((m) => ({ default: m.GroupsRoute })));
 const GroupRoomRoute = lazy(() => import("@/routes/group-room").then((m) => ({ default: m.GroupRoomRoute })));
+const AgentsRoute = lazy(() => import("@/routes/agents").then((m) => ({ default: m.AgentsRoute })));
 const SkillsRoute = lazy(() => import("@/routes/skills").then((m) => ({ default: m.SkillsRoute })));
 const ModelsRoute = lazy(() => import("@/routes/models").then((m) => ({ default: m.ModelsRoute })));
 const VoiceRoute = lazy(() => import("@/routes/voice").then((m) => ({ default: m.VoiceRoute })));
@@ -104,6 +105,7 @@ function BackendApp() {
             <Route path="/kanban" element={withBoundary(<KanbanRoute />)} />
             <Route path="/groups" element={withBoundary(<GroupsRoute />)} />
             <Route path="/groups/:roomId" element={withBoundary(<GroupRoomRoute />)} />
+            <Route path="/agents" element={withBoundary(<AgentsRoute />)} />
             <Route path="/skills" element={withBoundary(<SkillsRoute />)} />
             <Route path="/models" element={withBoundary(<ModelsRoute />)} />
             <Route path="/voice" element={withBoundary(<VoiceRoute />)} />

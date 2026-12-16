@@ -1,0 +1,117 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parseRoster, toAgents, type Agent } from "@/lib/bots/roster";
+
+const h = vi.hoisted(() => ({
+  visible: [] as Agent[],
+  hidden: [] as Agent[],
+  open: { mutate: vi.fn(), isPending: false, variables: undefined as string | undefined, error: null as Error | null },
+  update: { mutate: vi.fn() },
+}));
+vi.mock("@/hooks/use-agents", () => ({
+  useAgents: () => ({ agents: [...h.visible, ...h.hidden], visible: h.visible, hidden: h.hidden }),
+  useOpenAgentChat: () => h.open,
+  useUpdateAgent: () => h.update,
+  useAgentAvatar: () => ({ data: undefined }),
+}));
+
+import { AgentRosterSection } from "./agent-roster-section";
+import { TeammateCard } from "./teammate-card";
+import { BotChatNote } from "./bot-chat-note";
+
+const agents = toAgents(parseRoster({
+  profiles: [
+    { name: "alice", ui_meta: { "hermes-bots": { title: "研究员" } }, canonical_session: { id: "s1", resolved_id: "s2", preview: "资料找好了", last_active: 200 } },
+    { name: "bob", ui_meta: { "hermes-bots": { title: "审稿人" } } },
+    { name: "carol", ui_meta: { "hermes-bots": { hidden: true } } },
+  ],
+}));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  h.visible = agents.filter((a) => !a.hidden);
+  h.hidden = agents.filter((a) => a.hidden);
+  h.open.error = null;
+});
+afterEach(cleanup);
+
+const renderRoster = (activeSessionId: string | null = null) =>
+  render(
+    <MemoryRouter>
+      <AgentRosterSection activeSessionId={activeSessionId} />
+    </MemoryRouter>,
+  );
+
+describe("侧栏的智能体名册", () => {
+  it("没有智能体时整段不显示", () => {
+    h.visible = [];
+    h.hidden = [];
+    const { container } = renderRoster();
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("一个智能体一行：显示名、常驻对话预览；隐藏的只给个数", () => {
+    renderRoster();
+    expect(screen.getByRole("heading", { name: "智能体" })).toBeTruthy();
+    expect(screen.getByText("研究员")).toBeTruthy();
+    expect(screen.getByText("资料找好了")).toBeTruthy();
+    expect(screen.getByText("审稿人")).toBeTruthy();
+    expect(screen.getByText("还没聊过")).toBeTruthy();
+    expect(screen.queryByText("carol")).toBeNull();
+    expect(screen.getByText("已隐藏 1 个")).toBeTruthy();
+  });
+
+  it("点一行打开它的常驻对话；正在看的那个高亮", () => {
+    renderRoster("s2");
+    const row = screen.getByTitle("和 研究员 的常驻对话");
+    expect(row.getAttribute("data-active")).toBe("true");
+    expect(screen.getByTitle("和 审稿人 的常驻对话").getAttribute("data-active")).toBeNull();
+    fireEvent.click(row);
+    expect(h.open.mutate).toHaveBeenCalledWith("alice");
+  });
+
+  it("打不开时在名册下面说原因", () => {
+    h.open.error = new Error("找不到这个智能体");
+    renderRoster();
+    expect(screen.getByRole("alert").textContent).toContain("找不到这个智能体");
+  });
+});
+
+describe("互发消息的署名卡片", () => {
+  it("收到的消息写明是谁发来的", () => {
+    render(<TeammateCard message={{ kind: "incoming", name: "Alice", handle: "alice", body: "帮我看看", notifyOnly: true }} />);
+    expect(screen.getByText("Alice")).toBeTruthy();
+    expect(screen.getByText("@alice")).toBeTruthy();
+    expect(screen.getByText("帮我看看")).toBeTruthy();
+    expect(screen.getByText(/不用回复/)).toBeTruthy();
+  });
+
+  it("对方的回复按名册显示名字", () => {
+    render(<TeammateCard message={{ kind: "reply", handle: "bob", reply: "改好了", failed: false, outcome: "@bob answered." }} />);
+    expect(screen.getByText("审稿人")).toBeTruthy();
+    expect(screen.getByText(/回复了/)).toBeTruthy();
+    expect(screen.getByText("改好了")).toBeTruthy();
+  });
+
+  it("没送到的说原因", () => {
+    render(<TeammateCard message={{ kind: "reply", handle: "bob", reply: "", failed: true, outcome: "@bob never answered: profile authority is not ready — NOT sent." }} />);
+    expect(screen.getByText(/没有回复/)).toBeTruthy();
+    expect(screen.getByText(/内核网关没在运行/)).toBeTruthy();
+  });
+});
+
+describe("常驻对话顶部的说明", () => {
+  it("说明 /new 的变化和后台审批会自动拒绝，点「知道了」后不再出现", () => {
+    const { container } = render(<BotChatNote label="研究员" />);
+    expect(container.textContent).toContain("和 研究员 的常驻对话");
+    expect(container.textContent).toContain("/new 会压缩上下文");
+    expect(container.textContent).toContain("5 分钟后会自动拒绝");
+    fireEvent.click(screen.getByRole("button", { name: "知道了" }));
+    expect(container.innerHTML).toBe("");
+    cleanup();
+    const again = render(<BotChatNote label="研究员" />);
+    expect(again.container.innerHTML).toBe("");
+  });
+});

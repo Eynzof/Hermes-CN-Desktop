@@ -49,6 +49,11 @@ import {
   writeComposerDraftByKey,
 } from "@/lib/composer-drafts";
 import { parseBuiltinComposerCommand } from "@/lib/builtin-commands";
+import { useAgents } from "@/hooks/use-agents";
+import { chatAgentOf, isFreshStartCommand } from "@/lib/bots/bot-chat";
+import { BotChatNote } from "@/components/bots/bot-chat-note";
+import { useAgentAvatarUrl } from "@/components/bots/agent-avatar";
+import { AssistantIdentityContext, type AssistantIdentity } from "@/components/chat/assistant-identity";
 import { formatCompressNotice } from "@/lib/compress-feedback";
 import { formatElapsedTimer } from "@/lib/format";
 import { getGatewayClient } from "@/lib/gateway-client";
@@ -253,8 +258,28 @@ export function DetailRoute() {
   }, [deliveryNotices, restSessionId, messagesData]);
   const { data: sessionsData } = useSessions(50, 0, { profile: ownerProfile });
   const sessionData = session;
+  const { agents } = useAgents();
   const sessionSummary = sessionsData?.sessions.find(
     (item) => item.id === restSessionId || item.id === taskId,
+  );
+  // 智能体的常驻对话：标题是 `Bot Chat`，或者名册登记的就是这个会话。
+  const chatAgent = chatAgentOf(agents, {
+    profile: ownerProfile,
+    title: sessionData?.title ?? sessionSummary?.title,
+    sessionIds: [restSessionId, taskId, sessionData?.id, sessionSummary?.id],
+  });
+  const chatAgentAvatarUrl = useAgentAvatarUrl(chatAgent);
+  const assistantIdentity = useMemo<AssistantIdentity | null>(
+    () => (chatAgent ? { name: chatAgent.label, avatarUrl: chatAgentAvatarUrl } : null),
+    [chatAgent, chatAgentAvatarUrl],
+  );
+  const mentionAgents = useMemo(
+    () => (chatAgent
+      ? agents
+        .filter((agent) => agent.name !== chatAgent.name)
+        .map((agent) => ({ handle: agent.handle, label: agent.label, role: agent.description }))
+      : undefined),
+    [agents, chatAgent],
   );
   const queryClient = useQueryClient();
   const historyModel = useMemo(() => {
@@ -478,9 +503,10 @@ export function DetailRoute() {
       return;
     }
     const builtin = parseBuiltinComposerCommand(payload.text);
-    if (builtin?.name === "compress") {
+    // 常驻对话只有一个：/new、/reset 改成压缩上下文，不另开新对话（和官方桌面端一致）。
+    if (builtin?.name === "compress" || (chatAgent && isFreshStartCommand(payload.text))) {
       const sessionId = await ensureGatewaySession();
-      void runManualCompress(sessionId, builtin.arg);
+      void runManualCompress(sessionId, builtin?.arg ?? "");
       return;
     }
     // Queue before releasing the tool: the turn can settle as soon as the
@@ -506,7 +532,7 @@ export function DetailRoute() {
     }
     if (!runtimeIsBusy) await submitPayload(payload, controls.updateAttachment);
     followAcceptedSend?.();
-  }, [ensureGatewaySession, pendingClarification, removeClarification, runManualCompress, runtimeIsBusy, stop, submitPayload, taskId]);
+  }, [chatAgent, ensureGatewaySession, pendingClarification, removeClarification, runManualCompress, runtimeIsBusy, stop, submitPayload, taskId]);
 
   // 错误卡上的「重试」：把这一轮的提问原样再发一次（附件不重发）。
   const retryLastPrompt = useCallback(() => {
@@ -687,7 +713,9 @@ export function DetailRoute() {
     await interruptSession(sessionId);
   }, [interruptSession, runtimeIsBusy, runtimeSessionId, taskId]);
 
-  const title = sessionData || sessionSummary
+  const title = chatAgent
+    ? chatAgent.label
+    : sessionData || sessionSummary
     ? sessionDisplayTitle({
         id: sessionData?.id ?? sessionSummary?.id ?? taskId ?? "",
         title:
@@ -712,7 +740,7 @@ export function DetailRoute() {
   const stall = useStallWatchdog(runtime);
 
   const composerLoadingPlaceholder = runtimeIsBusy && runtime.turnStartedAt
-    ? `${assistantDisplayName} 思考中 · ${formatElapsedTimer(composerTick)}`
+    ? `${assistantIdentity?.name ?? assistantDisplayName} 思考中 · ${formatElapsedTimer(composerTick)}`
     : undefined;
 
   // 错误已经作为时间线里的错误卡出现，底部状态行不再重复一遍（P0-3）。
@@ -760,7 +788,7 @@ export function DetailRoute() {
       <TopBar
         title={title}
         sub={[
-          isOtherProfile ? `档案 ${ownerProfile}` : "",
+          chatAgent ? `常驻对话 · @${chatAgent.handle}` : isOtherProfile ? `档案 ${ownerProfile}` : "",
           model ? `当前模型 ${model}` : "",
         ].filter(Boolean).join(" · ") || undefined}
         right={
@@ -817,34 +845,38 @@ export function DetailRoute() {
       />
       <div className={s.workArea}>
         <div className={s.chatColumn}>
-          {/* key={taskId}：切会话强制重挂载时间线。layout effect 在首帧绘制前就
+          {chatAgent ? <BotChatNote label={chatAgent.label} /> : null}
+          {/* 常驻对话里助手的名字和头像换成这个智能体的。
+              key={taskId}：切会话强制重挂载时间线。layout effect 在首帧绘制前就
               把滚动定位到底部，避免新会话内容先以上一个会话的滚动位置绘制、再
               在 650ms 的滚动校正窗口里反复跳动（用户感知为"闪烁两下"）。 */}
-          <MessageTimeline
-            jumpRef={timelineRef}
-            key={taskId}
-            messages={chatMessages}
-            deliveryNotices={deliveryNotices}
-            loading={isLoading && runtime.messages.length === 0}
-            statusMessage={timelineStatus}
-            pendingApproval={
-              pendingApproval || pendingClarification || pendingSecret ? <>
-                {pendingApproval && <ApprovalDialog approval={pendingApproval} />}
-                {pendingSecret && <SecretPromptDialog key={pendingSecret.requestId} request={pendingSecret} />}
-                {pendingClarification && (
-                  <ClarificationDialog
-                    key={`${pendingClarification.requestId}:${Object.keys(pendingClarification.answers ?? {}).length}`}
-                    request={pendingClarification}
-                  />
-                )}
-              </> : undefined
-            }
-            turnStartedAt={runtimeIsBusy ? runtime.turnStartedAt : undefined}
-            sessionUsage={runtimeIsBusy ? sessionUsage : undefined}
-            progressModel={runtimeIsBusy ? model || undefined : undefined}
-            autoTts={autoTts}
-            onRetryError={runtimeIsBusy ? undefined : retryLastPrompt}
-          />
+          <AssistantIdentityContext.Provider value={assistantIdentity}>
+            <MessageTimeline
+              jumpRef={timelineRef}
+              key={taskId}
+              messages={chatMessages}
+              deliveryNotices={deliveryNotices}
+              loading={isLoading && runtime.messages.length === 0}
+              statusMessage={timelineStatus}
+              pendingApproval={
+                pendingApproval || pendingClarification || pendingSecret ? <>
+                  {pendingApproval && <ApprovalDialog approval={pendingApproval} />}
+                  {pendingSecret && <SecretPromptDialog key={pendingSecret.requestId} request={pendingSecret} />}
+                  {pendingClarification && (
+                    <ClarificationDialog
+                      key={`${pendingClarification.requestId}:${Object.keys(pendingClarification.answers ?? {}).length}`}
+                      request={pendingClarification}
+                    />
+                  )}
+                </> : undefined
+              }
+              turnStartedAt={runtimeIsBusy ? runtime.turnStartedAt : undefined}
+              sessionUsage={runtimeIsBusy ? sessionUsage : undefined}
+              progressModel={runtimeIsBusy ? model || undefined : undefined}
+              autoTts={autoTts}
+              onRetryError={runtimeIsBusy ? undefined : retryLastPrompt}
+            />
+          </AssistantIdentityContext.Provider>
           <div className={s.composerArea}>
             {runtimeIsBusy && stall.isStalled ? (
               <StallNotice silenceMs={stall.silenceMs} onInterrupt={onStop} />
@@ -909,6 +941,7 @@ export function DetailRoute() {
                   }),
                 sessions: sessionsData?.sessions,
                 profile: activeProfile,
+                agents: mentionAgents,
                 disabled: runtimeIsBusy,
               }}
               contextUsage={contextUsage}

@@ -1,0 +1,139 @@
+/* Bot 模式的公共样式：头像、侧栏名册、常驻对话里的说明和署名卡片。 */
+
+.avatarImage {
+  flex: 0 0 auto;
+  display: block;
+  object-fit: cover;
+}
+
+/* ── 侧栏名册 ─────────────────────────────────────── */
+
+.rosterHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-right: 12px;
+}
+
+.rosterAdd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--h-button-height-xs, 20px);
+  height: var(--h-button-height-xs, 20px);
+  border: none;
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+}
+
+.rosterAdd:hover {
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+}
+
+.rosterAvatar {
+  flex: 0 0 auto;
+  display: inline-flex;
+  padding-top: 2px;
+}
+
+.rosterPreview {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--h-font-cn);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.rosterError {
+  padding: 4px 16px 4px 20px;
+  color: var(--h-err);
+  font-size: 11px;
+}
+
+/* ── 常驻对话顶部的说明 ─────────────────────────────── */
+
+.chatNote {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 auto;
+  width: var(--conversation-max-width, 100%);
+  padding: 8px 12px;
+  border: 1px solid var(--h-line-soft);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+  font-family: var(--h-font-cn);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.chatNote svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.chatNoteText {
+  flex: 1;
+  min-width: 0;
+}
+
+.chatNoteClose {
+  flex: 0 0 auto;
+  border: none;
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+/* ── 署名卡片 ─────────────────────────────────────── */
+
+.teammateCard {
+  display: grid;
+  gap: 6px;
+  max-width: min(640px, 100%);
+  padding: 10px 12px;
+  border: 1px solid var(--h-line);
+  border-left: 3px solid var(--h-accent);
+  background: var(--h-bg-pane, transparent);
+  font-family: var(--h-font-cn);
+}
+
+.teammateCard[data-failed="true"] {
+  border-left-color: var(--h-warn);
+}
+
+.teammateHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--h-text-2);
+  font-size: 12px;
+}
+
+.teammateName {
+  color: var(--h-text);
+  font-weight: 600;
+}
+
+.teammateHandle {
+  color: var(--h-text-3);
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+}
+
+.teammateBody {
+  color: var(--h-text);
+  font-size: var(--conversation-font-size, 14px);
+  line-height: var(--conversation-line-height, 1.7);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.teammateDetail {
+  color: var(--h-text-3);
+  font-size: 12px;
+}
