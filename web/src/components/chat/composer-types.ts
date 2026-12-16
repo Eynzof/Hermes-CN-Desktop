@@ -5,6 +5,7 @@ import type {
   SlashCompletionResult,
 } from "@hermes/protocol";
 import type { ReasoningEffort } from "@/lib/reasoning-effort";
+import type { MentionAgent } from "@/lib/composer-mentions";
 
 export type ComposerAttachmentKind = "image" | "file" | "directory";
 export type ComposerAttachmentSource = "browser" | "path" | "uploaded";
@@ -98,6 +99,8 @@ export interface ComposerMentionPickerProps {
   sessions?: SessionSummary[];
   /** Profile prefix baked into `@session:<profile>/<id>` tokens (default "default"). */
   profile?: string;
+  /** 智能体常驻对话里能 @ 的别的智能体。 */
+  agents?: MentionAgent[];
   disabled?: boolean;
 }
 

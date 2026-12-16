@@ -5,7 +5,7 @@ import type { SessionSummary, SlashCompletionItem } from "@hermes/protocol";
 // attached context at submit time, so the frontend only needs detection +
 // completion + token insertion — no special send path.
 
-export type MentionKind = "file" | "folder" | "url" | "git" | "session" | "simple";
+export type MentionKind = "file" | "folder" | "url" | "git" | "session" | "simple" | "agent";
 
 export interface MentionToken {
   /** Index of the leading `@`. */
@@ -114,10 +114,47 @@ export function filterSessionMentions(
   return out;
 }
 
+/** 能在常驻对话里 @ 的智能体。 */
+export interface MentionAgent {
+  handle: string;
+  label: string;
+  /** 头衔或简介，补全列表里的说明。 */
+  role?: string;
+}
+
+/**
+ * 按名字筛出能 @ 的智能体。插入的是纯文本 `@handle`：内核不把它当引用展开，
+ * 原样交给模型，常驻对话里的协议说明会让它用 `message_agent` 去找对方。
+ */
+export function filterAgentMentions(
+  agents: readonly MentionAgent[] | null | undefined,
+  query: string,
+  limit = 8,
+): MentionCandidate[] {
+  const q = query.trim().toLowerCase();
+  if (q.includes(":")) return [];
+  const out: MentionCandidate[] = [];
+  for (const agent of agents ?? []) {
+    const handle = agent.handle.toLowerCase();
+    if (q && !handle.startsWith(q) && !agent.label.toLowerCase().includes(q)) continue;
+    out.push({
+      insertText: `@${agent.handle}`,
+      display: agent.label === agent.handle ? `@${agent.handle}` : `${agent.label} @${agent.handle}`,
+      meta: agent.role?.trim() || "智能体",
+      kind: "agent",
+      keepOpen: false,
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 export interface MentionFetchSource {
   completePath: (word: string) => Promise<{ items: SlashCompletionItem[] }>;
   sessions?: readonly SessionSummary[] | null;
   profile?: string;
+  /** 常驻对话里可以 @ 的别的智能体；有就排在最前面。 */
+  agents?: readonly MentionAgent[] | null;
 }
 
 /**
@@ -126,6 +163,24 @@ export interface MentionFetchSource {
  * completion. Falls back to the starters on error or empty results.
  */
 export async function getMentionCandidates(
+  query: string,
+  source: MentionFetchSource,
+): Promise<MentionCandidate[]> {
+  const agents = filterAgentMentions(source.agents, query);
+  const rest = await getReferenceCandidates(query, source);
+  if (!agents.length) return rest;
+  // 内核的补全也会给出同名的 @档案，留我们这条（带显示名和说明）。
+  const taken = new Set(agents.map((candidate) => candidate.insertText.toLowerCase()));
+  return [
+    ...agents,
+    ...rest.filter((candidate) =>
+      !taken.has(candidate.insertText.toLowerCase()) && (!query || !REF_STARTER_TEXTS.has(candidate.insertText))),
+  ];
+}
+
+const REF_STARTER_TEXTS = new Set(MENTION_STARTERS.map((candidate) => candidate.insertText));
+
+async function getReferenceCandidates(
   query: string,
   source: MentionFetchSource,
 ): Promise<MentionCandidate[]> {

@@ -1,6 +1,7 @@
 import s from "./group-chat.module.css";
 
-function toneOf(key: string): number {
+/** 头像颜色的序号（0～5），按身份名固定。智能体头像也用它，同一个档案在哪儿都是同一个颜色。 */
+export function avatarToneOf(key: string): number {
   let hash = 0;
   for (const char of key) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
   return hash % 6;
@@ -12,7 +13,7 @@ export function MemberAvatar({ name, seed, size = 28 }: { name: string; seed?: s
   return (
     <span
       className={s.avatar}
-      data-tone={toneOf(seed ?? name)}
+      data-tone={avatarToneOf(seed ?? name)}
       style={{ width: size, height: size, fontSize: Math.round(size * 0.46) }}
       aria-hidden="true"
     >

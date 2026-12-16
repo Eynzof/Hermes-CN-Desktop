@@ -25,6 +25,8 @@ describe("TOP_TABS", () => {
     expect(tabFor("/groups")).toBe("workbench");
     expect(tabFor("/groups/room-123")).toBe("workbench");
     expect(tabFor("/groupsx")).toBeUndefined();
+    expect(tabFor("/agents")).toBe("workbench");
+    expect(tabFor("/agentsx")).toBeUndefined();
   });
 
   it("keeps canonical advanced pages and updates under the advanced tab", () => {
