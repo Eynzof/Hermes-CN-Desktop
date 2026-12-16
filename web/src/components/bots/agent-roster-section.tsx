@@ -150,7 +150,7 @@ export function AgentRosterSection({ activeSessionId }: { activeSessionId: strin
       {hidden.length > 0 ? (
         <button type="button" className={sidebar.sideItem} onClick={() => navigate("/agents")}>
           <span className={sidebar.sideItemIcon}>
-            <EyeOff size={14} />
+            <EyeOff size={12} />
           </span>
           <span className={sidebar.sideItemLabel}>已隐藏 {hidden.length} 个</span>
         </button>

@@ -110,7 +110,7 @@
 }
 
 .tag {
-  padding: 0 6px;
+  padding: 0 4px;
   border: 1px solid var(--h-line);
   color: var(--h-text-3);
   font-size: 11px;
