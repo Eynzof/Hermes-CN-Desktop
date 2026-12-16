@@ -51,6 +51,40 @@ describe("智能体互发的消息", () => {
     expect(parseTeammateReply(notice)).toMatchObject({ handle: "bob", reply: "", failed: true });
   });
 
+  it("一次发给几个智能体：每个智能体一份，回了的、没回完的分开标", () => {
+    // 内核 bots/dm_coordination.py run_fan_out 的输出（1.0.3-cn.2）。
+    const notice = [
+      "后台进程通知：proc_7 completed (exit code 1).",
+      "Command: /rt/hermes-agent-cn-runtime -m bots.dm_delivery --fan-out /h/bots/dm/fanout-1.json",
+      "Output:",
+      JSON.stringify({
+        outcome: "@bob answered. @carol never answered within the wait: its turn is still running.",
+        replies: [
+          { to: "@bob", delivery_id: "d1", status: "settled", reply: "bob 的看法" },
+          { to: "@carol", delivery_id: "d2", status: "pending", detail: "No outcome within the bound. Do not resend." },
+          { to: "@dave", delivery_id: "d3", status: "failed", error: "NOT sent: the fan-out runner did not start" },
+        ],
+        settled: 1,
+        of: 3,
+      }),
+    ].join("\n");
+    const parsed = parseTeammateReply(notice);
+    expect(parsed?.kind).toBe("replies");
+    const replies = parsed?.kind === "replies" ? parsed.replies : [];
+    expect(replies.map((r) => [r.handle, r.reply, r.failed])).toEqual([
+      ["bob", "bob 的看法", false],
+      ["carol", "", true],
+      ["dave", "", true],
+    ]);
+    expect(replies[1]!.outcome).toMatch(/within the wait/);
+    expect(replies[2]!.outcome).toMatch(/NOT sent/);
+  });
+
+  it("认不出的投递输出（没有 status，也没有 replies）不当成失败，按普通通知显示", () => {
+    const notice = REPLY_NOTICE.replace(/\{"outcome".*\}/, JSON.stringify({ outcome: "@bob answered.", reply: "hi" }));
+    expect(parseTeammateReply(notice)).toBeNull();
+  });
+
   it("别的后台进程通知不动", () => {
     expect(parseTeammateReply("后台进程通知：proc_1 completed normally (exit code 0).\nCommand: npm test\nOutput:\n{}")).toBeNull();
     expect(parseTeammateReply("后台进程通知：bots.dm_delivery 没有输出")).toBeNull();

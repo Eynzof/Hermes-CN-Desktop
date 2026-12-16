@@ -1,6 +1,6 @@
 import { Bot } from "lucide-react";
 import { useAgents } from "@/hooks/use-agents";
-import type { TeammateIncoming, TeammateReply } from "@/lib/bots/teammate-messages";
+import type { TeammateIncoming, TeammateReplies, TeammateReply } from "@/lib/bots/teammate-messages";
 import s from "./bots.module.css";
 
 /** 内核给的失败原因是英文句子；常见的几种换成中文，其余照原样放在详情里。 */
@@ -12,9 +12,15 @@ export function teammateFailureText(outcome: string): string {
   return "没有收到回复。";
 }
 
-/** 智能体之间互发的消息，画成带署名的卡片。 */
-export function TeammateCard({ message }: { message: TeammateIncoming | TeammateReply }) {
-  const { agents } = useAgents();
+/** 智能体之间互发的消息，画成带署名的卡片。一次发给几个智能体的，每个智能体一张。 */
+export function TeammateCard({ message }: { message: TeammateIncoming | TeammateReply | TeammateReplies }) {
+  if (message.kind === "replies") {
+    return (
+      <div className={s.teammateGroup}>
+        {message.replies.map((reply, index) => <TeammateReplyCard key={`${reply.handle}-${index}`} message={reply} />)}
+      </div>
+    );
+  }
   if (message.kind === "incoming") {
     return (
       <div className={s.teammateCard} data-kind="incoming">
@@ -30,6 +36,11 @@ export function TeammateCard({ message }: { message: TeammateIncoming | Teammate
       </div>
     );
   }
+  return <TeammateReplyCard message={message} />;
+}
+
+function TeammateReplyCard({ message }: { message: TeammateReply }) {
+  const { agents } = useAgents();
   const agent = agents.find((candidate) => candidate.handle === message.handle || candidate.name === message.handle);
   const name = agent?.label ?? (message.handle ? `@${message.handle}` : "对方");
   const failed = message.failed || !message.reply;
