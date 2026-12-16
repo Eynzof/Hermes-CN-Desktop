@@ -33,6 +33,7 @@ import { Alert, Button, Dialog, Field, Input, LoadingState, Select, StatusDot, u
 import { useConfig, useConfigDefaults, useConfigSchema, useSaveConfig } from "@/hooks/use-config";
 import { useSkills, useToggleSkill } from "@/hooks/use-skills";
 import { cronJobProfile, useCronJobs, useCreateCronJob, useDeleteCronJob, useCronAction } from "@/hooks/use-cron";
+import { useAutostart } from "@/hooks/use-autostart";
 import { useLogs } from "@/hooks/use-logs";
 import { useStatus } from "@/hooks/use-status";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -99,6 +100,7 @@ export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
   const [composerSubmitShortcut, setComposerSubmitShortcut] = useAtom(composerSubmitShortcutAtom);
   const [assistantDisplayName, setAssistantDisplayName] = useAtom(assistantDisplayNameAtom);
   const [assistantAvatarDataUrl, setAssistantAvatarDataUrl] = useAtom(assistantAvatarDataUrlAtom);
+  const autostart = useAutostart();
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const [assistantProfileError, setAssistantProfileError] = useState("");
 
@@ -194,6 +196,11 @@ export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
       } />
       {assistantProfileError ? <p className={s.assistantProfileError}>{assistantProfileError}</p> : null}
       <p className={s.assistantProfileStorageHint}>名称和头像只影响桌面端的显示，不会改变模型本身。清空名称、移除头像即可恢复默认。</p>
+      {autostart.supported && (
+        <Row label="开机自启" sub={autostart.note || "登录系统后自动启动，不弹出窗口，从托盘图标打开"} right={
+          <RadioGroup value={autostart.enabled ? "on" : "off"} options={[{ value: "off", label: "关闭" }, { value: "on", label: "开启" }]} onChange={(v) => void autostart.setEnabled(v === "on")} />
+        } />
+      )}
       <Row label="使用统计" sub={<>{TELEMETRY_SETTINGS_SUMMARY}<button type="button" className={s.inlineLinkButton} onClick={() => void openExternalUrl(TELEMETRY_PRIVACY_URL)}>隐私说明</button></>} right={
         <RadioGroup value={telemetryEnabled ? "on" : "off"} options={[{ value: "off", label: "关闭" }, { value: "on", label: "开启" }]} onChange={(v) => setTelemetryEnabled(v === "on")} />
       } />

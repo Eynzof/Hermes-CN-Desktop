@@ -194,6 +194,12 @@ export interface DesktopNotifyInput {
   cronJob?: string;
 }
 
+/** 开机自启（src/autostart.rs）。unavailable 是当前运行方式不能设置的原因。 */
+export interface AutostartStatus {
+  enabled: boolean;
+  unavailable?: string;
+}
+
 /** 点击系统通知后 Rust 发来的 `desktop-notification-activated` 载荷。 */
 export interface NotificationActivationPayload {
   kind: DesktopNotifyInput["kind"];
@@ -574,6 +580,8 @@ declare global {
       uiStoreGetTurnStats?(input: { sessionId: string }): Promise<UiTurnStats[]>;
       uiStoreGetTurnStatsWindow?(input: { sinceMs?: number; limit?: number }): Promise<UiTurnStats[]>;
       uiStoreRecordEvent?(input: UiEventInput): Promise<boolean>;
+      autostartStatus?(): Promise<AutostartStatus>;
+      setAutostart?(enabled: boolean): Promise<AutostartStatus>;
       desktopNotify?(input: DesktopNotifyInput): Promise<DesktopNotifyResult>;
       terminalStart?(input: TerminalStartInput): Promise<TerminalStartResult>;
       terminalOpenExternal?(input: TerminalOpenExternalInput): Promise<ExternalTerminalResult>;
