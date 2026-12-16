@@ -11,7 +11,7 @@ import {
 import s from "./reasoning-effort-menu.module.css";
 
 export interface ReasoningEffortMenuProps {
-  /** 当前思考强度；null 表示配置里未显式设置（后端回落到默认档）。 */
+  /** 当前思考强度；null 表示对话和配置里都没设置（后端回落到默认档）。 */
   value: ReasoningEffort | null;
   onSelect: (effort: ReasoningEffort) => void | Promise<void>;
   disabled?: boolean;
@@ -19,9 +19,8 @@ export interface ReasoningEffortMenuProps {
 
 /**
  * 工具栏里的「思考强度」入口：紧贴模型选择按钮，展示当前会话的思考强度，
- * 点开后可在 关闭/最小/低/中/高/极高 之间切换。选择后通过网关
- * `config.set`（key="reasoning"）落到 config.yaml 并即时作用于当前会话，
- * 下一轮对话生效。
+ * 点开后可在 关闭/最小/低/中/高/极高/最大 之间切换。只影响当前对话，
+ * 下一轮生效。
  */
 export function ReasoningEffortMenu({ value, onSelect, disabled }: ReasoningEffortMenuProps) {
   const [open, setOpen] = useState(false);

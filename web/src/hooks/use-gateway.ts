@@ -37,7 +37,7 @@ import {
   invalidateModelOptionsCache,
 } from "@/lib/model-options-cache";
 import { buildGatewayModelConfigValue } from "@/lib/provider-id";
-import type { ReasoningEffort } from "@/lib/reasoning-effort";
+import { pickedEffortsAtom, type ReasoningEffort } from "@/lib/reasoning-effort";
 import {
   rememberSessionMapping,
   resolveGatewaySessionId,
@@ -803,9 +803,9 @@ export function useGateway() {
   );
 
   // 思考强度走和模型选择同一条路：网关 config.set（key="reasoning"）。
-  // 后端会把字面档位写进 config.yaml 的 agent.reasoning_effort，并即时更新
-  // 该会话在内存里的 agent.reasoning_config，从而下一轮对话生效。
-  // （PUT /api/config 只落盘、不热更新当前会话，不满足"下一轮生效"。）
+  // 带 session_id 时只改这个对话（下一轮生效，并存进它的 model_config），
+  // 不写 config.yaml，所以要刷新的是会话详情。
+  const setPickedEffort = useSetAtom(pickedEffortsAtom);
   const setSessionReasoningEffort = useCallback(
     async (sessionId: string, effort: ReasoningEffort): Promise<ConfigSetResult> => {
       ensureSubscribed();
@@ -818,13 +818,12 @@ export function useGateway() {
         }),
         "config.set",
       );
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["config"] }),
-        queryClient.invalidateQueries({ queryKey: ["model-info"] }),
-      ]);
+      setPickedEffort([sessionId], effort);
+      // 不等刷新完：新对话的详情要等首条消息发出后才有，等它会卡住发送。
+      void queryClient.invalidateQueries({ queryKey: ["session"] });
       return result;
     },
-    [ensureSubscribed, queryClient],
+    [ensureSubscribed, queryClient, setPickedEffort],
   );
 
   const attachImage = useCallback(

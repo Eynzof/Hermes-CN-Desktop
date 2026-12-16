@@ -6,6 +6,7 @@ import type { PropsWithChildren } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HermesUIMessage, MessagesResponse } from "@hermes/protocol";
 import { mergeHermesUIMessages } from "@/components/chat/message-adapter";
+import { pickedEffortsAtom } from "@/lib/reasoning-effort";
 import { rememberSessionMapping } from "@/lib/session-map";
 import { activeProfileAtom } from "@/stores/ui";
 import { applyGatewayEventAtom, chatRuntimeBySessionAtom, markSessionInterruptedAtom } from "@/stores/chat";
@@ -213,4 +214,12 @@ describe("会话切换模型后发送首条消息", () => {
     await expect(result.current.setSessionModel(gatewayId, "trial/maple", "nous")).rejects.toThrow("model rejected");
     expect(refresh).not.toHaveBeenCalled();
   });
+});
+
+it("设置思考强度不等会话详情刷新：新对话的详情还不存在，等它会卡住首条消息", async () => {
+  const { result, store, queryClient } = setup();
+  const refresh = vi.spyOn(queryClient, "invalidateQueries").mockReturnValue(new Promise<void>(() => {}));
+  await act(async () => { await result.current.setSessionReasoningEffort(gatewayId, "low"); });
+  expect(refresh).toHaveBeenCalledWith({ queryKey: ["session"] });
+  expect(store.get(pickedEffortsAtom)).toEqual({ [gatewayId]: "low" });
 });
