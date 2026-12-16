@@ -568,11 +568,12 @@ export function HistoryRoute() {
 
   const confirmDelete = useCallback(async () => {
     if (!deleteTargets?.length) return;
-    const targetIds = deleteTargets.map((session) => session.id);
+    // 连档案一起给：同一个 id 可能在几个档案里（导入备份），删的是列表里这一行。
+    const targets = deleteTargets.map((session) => ({ id: session.id, profile: session.profile ?? listProfile }));
     setDeleteFeedback(null);
     let result: DeleteSessionsResult;
     try {
-      result = await deleteSessions.mutateAsync(targetIds);
+      result = await deleteSessions.mutateAsync(targets);
     } catch (error) {
       setDeleteFeedback(`删除失败：${describeSessionMutationError(error)}`);
       return;
@@ -603,7 +604,7 @@ export function HistoryRoute() {
     setBulkDeleteMode(false);
     setSelectedSessionIds(new Set());
     setDeleteTargets(null);
-  }, [activeSessionId, deleteSessions, deleteTargets, setActiveSessionId]);
+  }, [activeSessionId, deleteSessions, deleteTargets, listProfile, setActiveSessionId]);
 
   const totalTokens = useMemo(
     () =>

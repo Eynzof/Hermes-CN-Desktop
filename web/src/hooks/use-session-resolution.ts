@@ -9,6 +9,7 @@ import {
 } from "@/stores/chat";
 import { isRuntimeRunning } from "@/lib/session-activity";
 import { resolveGatewaySessionId, resolvePersistentSessionId } from "@/lib/session-map";
+import { gatewaySessionMatchesProfile, useSessionProfilesVersion } from "@/lib/session-profile";
 
 export interface SessionResolution {
   restSessionId: string | undefined;
@@ -23,12 +24,19 @@ export interface SessionResolution {
 
 // Pure so it can be unit-tested without React. Decides which runtime bucket the
 // detail view should render for `taskId`.
+//
+// `ownerProfile` is the profile this route shows. One persistent id can exist in
+// several profiles (a restored backup copies state.db into a new profile); each
+// copy is resumed into its own gateway session, recorded with its profile. A
+// gateway session of another profile's copy is never this route's runtime.
 export function resolveSessionRuntime(
   taskId: string | undefined,
   gwSessionId: string | null,
   runtimeBySession: ChatRuntimeBySession,
+  ownerProfile?: string,
 ): SessionResolution {
   const restSessionId = resolvePersistentSessionId(taskId);
+  const ownGateway = (gatewayId: string) => gatewaySessionMatchesProfile(gatewayId, ownerProfile);
 
   // The live gateway session is the ground truth for what is streaming *right
   // now*. When it belongs to the same persistent session this route is showing,
@@ -38,10 +46,10 @@ export function resolveSessionRuntime(
   // user message + streaming assistant reading from the bucket the send wrote
   // into, instead of an orphaned empty runtime — even if the map is still dirty.
   const liveGatewaySessionId =
-    gwSessionId && resolvePersistentSessionId(gwSessionId) === restSessionId
+    gwSessionId && resolvePersistentSessionId(gwSessionId) === restSessionId && ownGateway(gwSessionId)
       ? gwSessionId
       : undefined;
-  const mappedGatewaySessionId = liveGatewaySessionId ?? resolveGatewaySessionId(restSessionId);
+  const mappedGatewaySessionId = liveGatewaySessionId ?? resolveGatewaySessionId(restSessionId, ownGateway);
   const activeMappedGatewaySessionId =
     mappedGatewaySessionId &&
     (gwSessionId === mappedGatewaySessionId || runtimeBySession[mappedGatewaySessionId])
@@ -59,7 +67,7 @@ export function resolveSessionRuntime(
     taskId &&
       (gwSessionId === taskId ||
         gwSessionId === activeMappedGatewaySessionId ||
-        resolvePersistentSessionId(gwSessionId ?? undefined) === restSessionId),
+        (resolvePersistentSessionId(gwSessionId ?? undefined) === restSessionId && ownGateway(gwSessionId ?? ""))),
   );
 
   // Stay in live mode whenever runtime messages have unsynced content, regardless
@@ -83,12 +91,13 @@ export function resolveSessionRuntime(
   };
 }
 
-export function useSessionResolution(taskId: string | undefined) {
+export function useSessionResolution(taskId: string | undefined, ownerProfile?: string) {
   const gwSessionId = useAtomValue(gwSessionIdAtom);
   const runtimeBySession = useAtomValue(chatRuntimeBySessionAtom);
+  const profilesVersion = useSessionProfilesVersion();
 
-  return useMemo(
-    () => resolveSessionRuntime(taskId, gwSessionId, runtimeBySession),
-    [gwSessionId, runtimeBySession, taskId],
-  );
+  return useMemo(() => {
+    void profilesVersion; // which profile each gateway session belongs to lives in the registry
+    return resolveSessionRuntime(taskId, gwSessionId, runtimeBySession, ownerProfile);
+  }, [gwSessionId, runtimeBySession, taskId, ownerProfile, profilesVersion]);
 }

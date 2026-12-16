@@ -64,6 +64,8 @@ vi.mock("@/hooks/use-profiles", () => ({
 
 import { PanelComposer } from "./panel-composer";
 import { newChatProfileAtom } from "@/lib/session-profile";
+import { rememberNewChatReasoningEffort } from "@/lib/reasoning-effort";
+import { __resetUiStoreForTests } from "@/lib/ui-store";
 
 function render(): string {
   return ReactDOMServer.renderToStaticMarkup(
@@ -113,6 +115,16 @@ describe("PanelComposer", () => {
     expect(mocks.useConfig).toHaveBeenLastCalledWith(true, "work");
     expect(mocks.useSkills).toHaveBeenLastCalledWith("work");
     expect(mocks.useSessions).toHaveBeenLastCalledWith(50, 0, { profile: "work" });
+  });
+
+  it("记住的思考强度是当前档案的：新对话发给别的档案时按那个档案自己的配置", () => {
+    rememberNewChatReasoningEffort("high");
+    expect(render()).toContain("思考强度：高");
+
+    mocks.profiles = [{ name: "default" }, { name: "work" }];
+    getDefaultStore().set(newChatProfileAtom, "work");
+    expect(render()).toContain("思考强度：低");
+    __resetUiStoreForTests();
   });
 
   it("选中的档案已经不在了，就回到当前档案", () => {

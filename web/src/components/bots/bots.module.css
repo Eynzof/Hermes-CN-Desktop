@@ -102,6 +102,11 @@
   font-family: var(--h-font-cn);
 }
 
+.teammateGroup {
+  display: grid;
+  gap: 8px;
+}
+
 .teammateCard[data-failed="true"] {
   border-left-color: var(--h-warn);
 }

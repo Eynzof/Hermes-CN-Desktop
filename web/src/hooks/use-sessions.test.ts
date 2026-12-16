@@ -94,6 +94,14 @@ describe("deleteSessionsInBatches", () => {
     expect(result.failureCount).toBe(0);
   });
 
+  it("连档案一起删：每个对话按自己的档案发请求", async () => {
+    const deleteOne = vi.fn().mockResolvedValue(undefined);
+
+    await deleteSessionsInBatches([{ id: "s1", profile: "default" }, { id: "s2", profile: "restored-a" }, "s3"], deleteOne, 1);
+
+    expect(deleteOne.mock.calls).toEqual([["s1", "default"], ["s2", "restored-a"], ["s3", undefined]]);
+  });
+
   it("keeps partial failures visible to callers", async () => {
     const deleteOne = vi.fn(async (id: string) => {
       if (id === "s2") throw new Error("boom");

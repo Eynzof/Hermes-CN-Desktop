@@ -82,7 +82,10 @@ export function resolvePersistentSessionId(sessionId: string | undefined): strin
   return entry.persistentId;
 }
 
-export function resolveGatewaySessionId(sessionId: string | undefined): string | undefined {
+export function resolveGatewaySessionId(
+  sessionId: string | undefined,
+  accept?: (gatewayId: string) => boolean,
+): string | undefined {
   if (!sessionId) return undefined;
   const map = readMap();
   const now = Date.now();
@@ -94,7 +97,7 @@ export function resolveGatewaySessionId(sessionId: string | undefined): string |
   let bestId: string | undefined;
   let bestTs = -Infinity;
   for (const [gatewayId, entry] of Object.entries(map)) {
-    if (entry.persistentId === sessionId && now - entry.ts < MAX_AGE_MS && entry.ts > bestTs) {
+    if (entry.persistentId === sessionId && now - entry.ts < MAX_AGE_MS && entry.ts > bestTs && (!accept || accept(gatewayId))) {
       bestId = gatewayId;
       bestTs = entry.ts;
     }

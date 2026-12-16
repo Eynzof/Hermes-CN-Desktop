@@ -45,7 +45,7 @@ function AgentItem({
       <div className={s.itemActions}>
         {confirming ? (
           <>
-            <span className={s.confirmText}>移出后它不再是智能体，档案和对话都保留。</span>
+            <span className={s.confirmText}>移出后它不再是智能体，档案保留。它的常驻对话不会出现在侧栏里，重新设为智能体就能找回。</span>
             <Button size="xs" variant="solid" tone="danger" disabled={busy} onClick={onRemove}>
               移出
             </Button>

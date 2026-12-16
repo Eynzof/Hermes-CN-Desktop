@@ -11,6 +11,7 @@ import {
 } from "@/stores/chat";
 import { __resetUiStoreForTests, writeUiValue } from "@/lib/ui-store";
 import { rememberSessionMapping } from "@/lib/session-map";
+import { __resetSessionProfilesForTests, rememberSessionProfiles } from "@/lib/session-profile";
 import { resolveSessionRuntime } from "./use-session-resolution";
 
 const MAP_KEY = "hermes:gateway-session-map";
@@ -38,6 +39,33 @@ function firstText(runtime: ChatSessionRuntime): string | undefined {
 describe("resolveSessionRuntime", () => {
   beforeEach(() => {
     __resetUiStoreForTests();
+    __resetSessionProfilesForTests();
+  });
+
+  it("同一个持久 id 在两个档案里：只用这个档案那一份的网关会话，不显示、不接着用另一份的", () => {
+    // 先打开恢复出来的那份（restored-a）聊了一轮，它的网关会话还连着。
+    rememberSessionMapping("gw-restored", "s1");
+    rememberSessionProfiles([["s1", "restored-a"], ["gw-restored", "restored-a"]]);
+    const runtimes = { "gw-restored": runtimeWith("gw-restored", "restored turn") };
+
+    // 再打开当前档案（default）的那份：不能拿 restored-a 的运行时和网关会话。
+    const own = resolveSessionRuntime("s1", "gw-restored", runtimes, "default");
+    expect(own.activeMappedGatewaySessionId).toBeUndefined();
+    expect(own.runtimeSessionId).toBeUndefined();
+    expect(own.isGatewayLinked).toBe(false);
+    expect(own.runtime.messages).toEqual([]);
+
+    // 回到 restored-a 那份：照旧用它的。
+    const restored = resolveSessionRuntime("s1", "gw-restored", runtimes, "restored-a");
+    expect(restored.activeMappedGatewaySessionId).toBe("gw-restored");
+    expect(firstText(restored.runtime)).toBe("restored turn");
+
+    // default 那份恢复出自己的网关会话后，各用各的。
+    rememberSessionMapping("gw-default", "s1");
+    rememberSessionProfiles([["gw-default", "default"]]);
+    const both = { ...runtimes, "gw-default": runtimeWith("gw-default", "default turn") };
+    expect(resolveSessionRuntime("s1", "gw-restored", both, "default").activeMappedGatewaySessionId).toBe("gw-default");
+    expect(resolveSessionRuntime("s1", "gw-default", both, "restored-a").activeMappedGatewaySessionId).toBe("gw-restored");
   });
 
   it("resumes old deep links after a profile round trip replaces the Core process", () => {

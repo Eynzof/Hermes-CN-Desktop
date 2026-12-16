@@ -7,6 +7,10 @@
  * - 发出的一方：对方回完后，后台投递进程结束，内核往发送方的对话里放一条后台进程完成通知，
  *   命令是 `… -m bots.dm_delivery …`，输出是一行 JSON：`{"outcome", "reply", "status", …}`。
  *   这条通知在界面上本来显示成「后台进程通知：…」。
+ * - 一次发给几个智能体时（`message_agent` 的 target 写成 "a,b"，`bots/dm_coordination.py`），
+ *   等全部回完只有一条通知，命令带 `--fan-out`，输出是
+ *   `{"outcome", "replies": [{"to": "@a", "status", "reply" | "error" | "detail"}, …], "settled", "of"}`。
+ * 认不出的格式返回 null，按原来的「后台进程通知」显示，不当成失败。
  */
 
 export interface TeammateIncoming {
@@ -16,6 +20,12 @@ export interface TeammateIncoming {
   body: string;
   /** 对方说了不用回。 */
   notifyOnly: boolean;
+}
+
+/** 一次发给几个智能体，全部回完后的那条通知：每个智能体一份。 */
+export interface TeammateReplies {
+  kind: "replies";
+  replies: TeammateReply[];
 }
 
 export interface TeammateReply {
@@ -70,15 +80,43 @@ function deliveryOutput(text: string): Record<string, unknown> | null {
   }
 }
 
-export function parseTeammateReply(text: string | null | undefined): TeammateReply | null {
+const HANDLE_RE = /^@([A-Za-z0-9_.:/-]+)/;
+const NOT_YET = new Set(["queued", "claimed", "pending"]);
+
+/** 多人通知里一个智能体的结果。内核把每人的 outcome 去掉了，这里按状态补一句（和内核的说法一致）。 */
+function fanOutEntry(entry: Record<string, unknown>): TeammateReply {
+  const status = str(entry.status);
+  const reply = str(entry.reply);
+  const why = str(entry.error) || str(entry.detail);
+  const outcome =
+    status === "settled" ? (reply ? "answered." : "finished its turn without replying.")
+    : status === "cancelled" ? "never answered: the request was cancelled."
+    : NOT_YET.has(status) ? `never answered within the wait. ${why}`.trim()
+    : `never answered: ${why || "the delivery failed"}`;
+  return {
+    kind: "reply",
+    handle: str(entry.to).match(HANDLE_RE)?.[1] ?? "",
+    reply,
+    failed: status !== "settled" || !!str(entry.error),
+    outcome,
+  };
+}
+
+export function parseTeammateReply(text: string | null | undefined): TeammateReply | TeammateReplies | null {
   const value = text ?? "";
   if (!value.includes("bots.dm_delivery")) return null;
   const output = deliveryOutput(value);
   if (!output) return null;
+  if (Array.isArray(output.replies)) {
+    const replies = output.replies.filter(isRecord).map(fanOutEntry);
+    return replies.length ? { kind: "replies", replies } : null;
+  }
+  // 没有 status 的不是一次投递的结果（格式变了或别的输出），按普通通知显示。
+  if (typeof output.status !== "string") return null;
   const outcome = str(output.outcome);
   const reply = str(output.reply);
   const handle =
-    outcome.match(/^@([A-Za-z0-9_.:/-]+)/)?.[1]
+    outcome.match(HANDLE_RE)?.[1]
     ?? value.match(/hermes -p ([A-Za-z0-9_-]+)\s*(?:\n|$)/)?.[1]
     ?? "";
   const failed = output.status !== "settled" || !!str(output.error);

@@ -10,6 +10,8 @@ import {
 } from "./session-mutations";
 
 vi.mock("@/lib/transport", () => ({ fetchJSON: vi.fn(), deleteJSON: vi.fn() }));
+import { __resetSessionProfilesForTests, noteListedSessions, rememberSessionProfile } from "./session-profile";
+import { __resetUiStoreForTests } from "./ui-store";
 
 const UPGRADE_409 =
   'HTTP 409: {"detail":"client_upgrade_required: this app is out of sync (different versions) with the Hermes backend; update the app to edit sessions"}';
@@ -59,6 +61,32 @@ describe("deleteSessionFenced", () => {
       expected_revision: "7",
       expected_generation: "2",
     });
+  });
+
+  it("按列表行的档案删：同一个 id 在别的档案里也有、而且最近打开的是那一份，也不会删错", async () => {
+    __resetUiStoreForTests();
+    __resetSessionProfilesForTests();
+    noteListedSessions("default", ["s1"]);
+    noteListedSessions("restored-a", ["s1"]);
+    rememberSessionProfile("s1", "restored-a");
+    const fetchJSON = vi.fn(async (_path: string) => snapshot());
+    const deleteJSON = vi.fn(async (_path: string) => ({ ok: true, deleted_ids: ["s1"] }));
+    const t = { fetchJSON, deleteJSON } as unknown as SessionMutationTransport;
+    const mutate = createSessionMutationClient(ids());
+
+    await deleteSessionFenced({ id: "s1", profile: "default" }, t, mutate);
+    expect(fetchJSON).toHaveBeenLastCalledWith("/api/sessions/s1/mutation-snapshot");
+    expect(new URL(deleteJSON.mock.calls[0][0], "http://x").searchParams.get("profile")).toBeNull();
+
+    await deleteSessionFenced({ id: "s1", profile: "restored-a" }, t, mutate);
+    expect(fetchJSON).toHaveBeenLastCalledWith("/api/sessions/s1/mutation-snapshot?profile=restored-a");
+    expect(new URL(deleteJSON.mock.calls[1][0], "http://x").searchParams.get("profile")).toBe("restored-a");
+
+    // 只给 id 时按记录找：最近打开的是恢复出来的那份。
+    await deleteSessionFenced("s1", t, mutate);
+    expect(fetchJSON).toHaveBeenLastCalledWith("/api/sessions/s1/mutation-snapshot?profile=restored-a");
+    __resetUiStoreForTests();
+    __resetSessionProfilesForTests();
   });
 
   it("快照显示会话已经不在时不发 DELETE，按已删除处理", async () => {

@@ -95,6 +95,24 @@ describe("互发消息的署名卡片", () => {
     expect(screen.getByText("改好了")).toBeTruthy();
   });
 
+  it("一次发给几个智能体：每人一张卡片，回了的显示回复，没回完的说原因", () => {
+    render(
+      <TeammateCard
+        message={{
+          kind: "replies",
+          replies: [
+            { kind: "reply", handle: "bob", reply: "改好了", failed: false, outcome: "answered." },
+            { kind: "reply", handle: "alice", reply: "", failed: true, outcome: "never answered within the wait." },
+          ],
+        }}
+      />,
+    );
+    expect(screen.getByText("审稿人")).toBeTruthy();
+    expect(screen.getByText("改好了")).toBeTruthy();
+    expect(screen.getByText("研究员")).toBeTruthy();
+    expect(screen.getByText(/对方还没回完/)).toBeTruthy();
+  });
+
   it("没送到的说原因", () => {
     render(<TeammateCard message={{ kind: "reply", handle: "bob", reply: "", failed: true, outcome: "@bob never answered: profile authority is not ready — NOT sent." }} />);
     expect(screen.getByText(/没有回复/)).toBeTruthy();
