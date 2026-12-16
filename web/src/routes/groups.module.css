@@ -14,6 +14,10 @@
   font-size: 13px;
 }
 
+.banner[data-tone="info"] {
+  background: var(--h-bg-soft);
+}
+
 .banner[data-tone="warn"] {
   border-color: var(--h-warn-border, var(--h-warn));
   background: var(--h-warn-soft, var(--h-bg-soft));

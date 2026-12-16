@@ -28,6 +28,27 @@ pub struct RuntimeConfig {
     pub portable: bool,
 }
 
+/// What the gateway watchdog is doing, for the group list's "群聊服务启动中".
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedGatewayStatus {
+    pub phase: crate::gateway_watchdog::Phase,
+}
+
+#[tauri::command]
+pub fn managed_gateway_status(
+    state: State<'_, AppState>,
+) -> Result<ManagedGatewayStatus, AppError> {
+    let managed = state.inner.lock()?.connection_mode == crate::connection::ConnectionMode::Managed;
+    Ok(ManagedGatewayStatus {
+        phase: if managed {
+            crate::gateway_watchdog::phase()
+        } else {
+            crate::gateway_watchdog::Phase::Off
+        },
+    })
+}
+
 #[tauri::command]
 pub fn get_runtime_config(state: State<'_, AppState>) -> Result<RuntimeConfig, AppError> {
     let inner = state.inner.lock()?;

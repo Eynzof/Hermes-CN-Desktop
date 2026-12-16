@@ -9,7 +9,8 @@
 //!
 //! This task polls the managed dashboard and:
 //! - on every new dashboard instance (app start, supervisor respawn), starts the
-//!   gateway when a messaging platform is enabled and configured;
+//!   gateway when a messaging platform is enabled and configured, or when a
+//!   profile is a Bot Mode agent (see below);
 //! - restarts a gateway that was running and exited unexpectedly, with backoff
 //!   and an attempt cap;
 //! - leaves a gateway alone after a planned stop (`hermes gateway stop`,
@@ -27,9 +28,25 @@
 //! gateway, the watchdog replaces it with `gateway run --replace` (the
 //! sessions-only owner then exits cleanly). Older kernels never write that
 //! flag, so this path stays inert for them.
+//!
+//! Bot Mode agents (profiles whose `profile.yaml` carries
+//! `ui_meta['hermes-bots']`) message each other through the gateway: v1.0
+//! kernels deliver `message_agent` only to the profile's authority, the gateway
+//! that serves it, and answer `runtime_unavailable` when none runs. Hosted group
+//! rooms also live in the gateway. So while any such profile exists the gateway
+//! is kept up even with no messaging platform, and a profile that becomes a bot
+//! while the kernel runs brings it up on the next poll. Users with neither keep
+//! today's behaviour: no gateway is started for them.
+//!
+//! v1.0 kernels run one gateway per install, started from the default
+//! profile's home (the runtime's HERMES root), and it serves every profile. A
+//! dashboard whose HERMES_HOME is a named profile (the app was launched on
+//! that profile) cannot start it: the kernel refuses a gateway of a named
+//! profile's own. So the watchdog reads the gateway's files from the root and,
+//! for such a dashboard, starts the gateway from the root itself.
 
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -58,6 +75,41 @@ static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
 /// Called when the app tears its runtime down, so the watchdog never revives a
 /// gateway that is being stopped on purpose.
+/// What the watchdog is doing about the gateway, for the UI (the group list
+/// says "群聊服务启动中" instead of showing no rooms while it comes up).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    /// No gateway wanted (no messaging platform, no bot profile), or no
+    /// managed kernel to watch.
+    Off = 0,
+    /// Wanted and not seen running yet: starting, or backing off between
+    /// attempts.
+    Starting = 1,
+    Running = 2,
+    /// Gave up after the attempt cap until the gateway is started by hand.
+    Paused = 3,
+    /// Stopped on request; not restarted.
+    Stopped = 4,
+}
+
+static PHASE: AtomicU8 = AtomicU8::new(Phase::Off as u8);
+
+/// The phase the watchdog last published.
+pub fn phase() -> Phase {
+    match PHASE.load(Ordering::SeqCst) {
+        1 => Phase::Starting,
+        2 => Phase::Running,
+        3 => Phase::Paused,
+        4 => Phase::Stopped,
+        _ => Phase::Off,
+    }
+}
+
+fn publish(phase: Phase) {
+    PHASE.store(phase as u8, Ordering::SeqCst);
+}
+
 pub fn mark_shutting_down() {
     SHUTTING_DOWN.store(true, Ordering::SeqCst);
 }
@@ -217,8 +269,27 @@ impl Watchdog {
         self.last_start = None;
     }
 
-    /// Messaging platforms are enabled for this instance: bring the gateway up,
-    /// unless the user stopped it.
+    /// Whether a gateway is wanted now.
+    pub fn wants(&self) -> bool {
+        self.want
+    }
+
+    pub fn phase(&self) -> Phase {
+        if self.stopped_on_request {
+            Phase::Stopped
+        } else if self.seen_running {
+            Phase::Running
+        } else if !self.want {
+            Phase::Off
+        } else if self.paused_reported {
+            Phase::Paused
+        } else {
+            Phase::Starting
+        }
+    }
+
+    /// Messaging platforms are enabled, or a profile is a bot: bring the
+    /// gateway up, unless the user stopped it.
     pub fn want_for_startup(&mut self, reason: String) {
         if self.stopped_on_request {
             return;
@@ -332,9 +403,9 @@ impl Watchdog {
     }
 
     /// The start just decided is not needed: no messaging platform is enabled
-    /// (the gateway that went away was one a scheduled task started on
-    /// demand, which the kernel starts again when the next task fires). Give
-    /// the attempt back and stop wanting a gateway.
+    /// and no profile is a bot (the gateway that went away was one a scheduled
+    /// task started on demand, which the kernel starts again when the next task
+    /// fires). Give the attempt back and stop wanting a gateway.
     pub fn stand_down(&mut self) {
         self.want = false;
         self.seen_running = false;
@@ -471,6 +542,78 @@ pub fn enabled_platforms(body: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// `profile.yaml` key that marks a profile as a Bot Mode agent
+/// (`ui_meta['hermes-bots']`, a mapping), as the kernel's `bots/roster_probe.py`
+/// reads it.
+const BOT_META_KEY: &str = "hermes-bots";
+
+/// Bot Mode profiles under the runtime's HERMES root: `default` (the root's own
+/// `profile.yaml`) and every named profile under `profiles/` whose name is a
+/// valid profile id. Unreadable or malformed files count as not a bot. Deleted
+/// profiles live under `profiles/.deleted/`, which is not a valid id.
+pub fn bot_profiles(root: &Path) -> Vec<String> {
+    let mut bots = Vec::new();
+    if is_bot_profile(root) {
+        bots.push("default".to_string());
+    }
+    let Ok(entries) = std::fs::read_dir(root.join("profiles")) else {
+        return bots;
+    };
+    let mut named: Vec<(String, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str()?.to_string();
+            (name != "default" && is_profile_id(&name) && entry.path().is_dir())
+                .then(|| (name, entry.path()))
+        })
+        .collect();
+    named.sort();
+    bots.extend(
+        named
+            .into_iter()
+            .filter(|(_, dir)| is_bot_profile(dir))
+            .map(|(name, _)| name),
+    );
+    bots
+}
+
+/// `^[a-z0-9][a-z0-9_-]{0,63}$`, the kernel's `PROFILE_ID_RE`.
+fn is_profile_id(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
+}
+
+fn is_bot_profile(dir: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(dir.join("profile.yaml")) else {
+        return false;
+    };
+    let Ok(data) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
+        return false;
+    };
+    data.get("ui_meta")
+        .and_then(|meta| meta.get(BOT_META_KEY))
+        .is_some_and(serde_yaml::Value::is_mapping)
+}
+
+/// Why the gateway should run, if it should: messaging platforms first (the
+/// existing reason), then bot profiles.
+pub fn gateway_wanted_reason(platforms: &[String], bots: &[String]) -> Option<String> {
+    if !platforms.is_empty() {
+        Some(format!("enabled messaging platforms {platforms:?}"))
+    } else if !bots.is_empty() {
+        Some(format!(
+            "bot profiles {bots:?} (agents message each other and keep group rooms through the gateway)"
+        ))
+    } else {
+        None
+    }
 }
 
 /// The kernel's own `gateway_state.json`. Kernels up to 0.21 (Desktop 0.9.7 and
@@ -947,6 +1090,10 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
             watchdog.new_instance();
             startup_checked = false;
         }
+        let root = crate::process::runtime::hermes_home_dir();
+        // Where the gateway runs and writes its files: the root (see above).
+        let gateway_home = root.to_string_lossy().to_string();
+        let named_launch = !crate::process::dashboard::same_path(&snap.hermes_home, &gateway_home);
         let token = snap.token.as_deref();
         // Fails while the dashboard is still booting; try again next tick.
         let Ok(status) = get_json(&snap.api_base, "/api/status", token).await else {
@@ -958,16 +1105,25 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
                 Ok(body) => {
                     startup_checked = true;
                     let enabled = enabled_platforms(&body);
-                    if !enabled.is_empty() {
-                        watchdog.want_for_startup(format!(
-                            "kernel started with enabled messaging platforms {enabled:?} and no gateway"
-                        ));
+                    if let Some(why) = gateway_wanted_reason(&enabled, &bot_profiles(&root)) {
+                        watchdog
+                            .want_for_startup(format!("kernel started with {why} and no gateway"));
                     }
                 }
                 Err(e) => {
                     log::debug!("Gateway watchdog: platform list not ready: {e}");
                     continue;
                 }
+            }
+        }
+
+        // A profile that became a bot while this kernel runs (a new agent)
+        // needs the gateway too. Cheap: a directory listing and a few small
+        // YAML files, and only while no gateway is wanted.
+        if !watchdog.wants() && watchdog.phase() != Phase::Stopped {
+            let bots = bot_profiles(&root);
+            if let Some(why) = gateway_wanted_reason(&[], &bots) {
+                watchdog.want_for_startup(why);
             }
         }
 
@@ -988,10 +1144,10 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
         let raw = if gateway_running {
             None
         } else {
-            read_state_file(&snap.hermes_home)
+            read_state_file(&gateway_home)
         };
         let sessions_only = if gateway_running {
-            read_pid_record(&snap.hermes_home)
+            read_pid_record(&gateway_home)
                 .as_ref()
                 .and_then(live_sessions_only_pid)
         } else {
@@ -1008,7 +1164,7 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
         // A gateway an earlier version's kernel started (kept running across
         // an in-place upgrade) is not this kernel's: retire it.
         let outdated = if gateway_running && sessions_only.is_none() {
-            outdated_app_gateway(&snap.hermes_home)
+            outdated_app_gateway(&gateway_home)
         } else {
             None
         };
@@ -1017,50 +1173,53 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
 
         let mut decision = watchdog.observe(&observation, Instant::now());
         if matches!(decision, Decision::Start { .. }) {
-            // Only a messaging gateway is worth bringing back. If the list
-            // cannot be read, start as before.
+            // Only a gateway that serves messaging platforms or bots is worth
+            // bringing back. If the list cannot be read, start as before.
             if let Ok(body) = get_json(&snap.api_base, "/api/messaging/platforms", token).await {
-                if enabled_platforms(&body).is_empty() {
+                if gateway_wanted_reason(&enabled_platforms(&body), &bot_profiles(&root)).is_none()
+                {
                     watchdog.stand_down();
                     record(
                         log::Level::Info,
-                        "gateway is down but no messaging platform is enabled; not starting one",
+                        "gateway is down but no messaging platform is enabled and no profile is a bot; not starting one",
                     );
                     decision = Decision::Idle;
                 }
             }
         }
+        publish(watchdog.phase());
         match decision {
             Decision::Start {
                 reason,
                 attempt,
-                replace: true,
+                replace,
             } => {
                 if SHUTTING_DOWN.load(Ordering::SeqCst) {
                     return;
                 }
-                record(
-                    log::Level::Warn,
-                    &format!("{reason}; replacing it with the full gateway (attempt {attempt}/{MAX_ATTEMPTS})"),
-                );
-                let home = snap.hermes_home.clone();
-                match tokio::task::spawn_blocking(move || {
-                    crate::commands::im_onboarding::spawn_managed_gateway_process(&home)
-                })
-                .await
-                {
-                    Ok(Ok((pid, _log))) => {
-                        record(log::Level::Info, &format!("gateway run --replace started (pid {pid})"));
+                if replace || named_launch {
+                    let how = if replace {
+                        "replacing it with the full gateway"
+                    } else {
+                        "starting the gateway from the default profile's home (the kernel refuses one of a named profile's own)"
+                    };
+                    record(
+                        log::Level::Warn,
+                        &format!("{reason}; {how} (attempt {attempt}/{MAX_ATTEMPTS})"),
+                    );
+                    let home = gateway_home.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        crate::commands::im_onboarding::spawn_managed_gateway_process(&home)
+                    })
+                    .await
+                    {
+                        Ok(Ok((pid, _log))) => {
+                            record(log::Level::Info, &format!("gateway run --replace started (pid {pid})"));
+                        }
+                        Ok(Err(e)) => record(log::Level::Warn, &format!("gateway run --replace failed: {e}")),
+                        Err(e) => record(log::Level::Warn, &format!("gateway run --replace failed: {e}")),
                     }
-                    Ok(Err(e)) => record(log::Level::Warn, &format!("gateway run --replace failed: {e}")),
-                    Err(e) => record(log::Level::Warn, &format!("gateway run --replace failed: {e}")),
-                }
-            }
-            Decision::Start {
-                reason, attempt, ..
-            } => {
-                if SHUTTING_DOWN.load(Ordering::SeqCst) {
-                    return;
+                    continue;
                 }
                 record(
                     log::Level::Warn,
@@ -1838,5 +1997,125 @@ mod tests {
         ]});
         assert_eq!(enabled_platforms(&body), vec!["feishu".to_string()]);
         assert!(enabled_platforms(&json!({})).is_empty());
+    }
+
+    fn write_profile_yaml(dir: &Path, text: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("profile.yaml"), text).unwrap();
+    }
+
+    const BOT_YAML: &str = "ui_meta:\n  hermes-bots:\n    title: 研究员\n";
+
+    #[test]
+    fn bot_profiles_follow_the_kernels_rule() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let profiles = root.join("profiles");
+        write_profile_yaml(root, BOT_YAML);
+        write_profile_yaml(&profiles.join("alice"), BOT_YAML);
+        write_profile_yaml(
+            &profiles.join("bob-2"),
+            "display_name: Bob\nui_meta:\n  hermes-bots: {}\n",
+        );
+        // Not bots: the key is not a mapping, another ui_meta key, no file,
+        // malformed YAML, a name that is not a profile id, a deleted profile.
+        write_profile_yaml(&profiles.join("carol"), "ui_meta:\n  hermes-bots: true\n");
+        write_profile_yaml(&profiles.join("dave"), "ui_meta:\n  other: {}\n");
+        std::fs::create_dir_all(profiles.join("erin")).unwrap();
+        write_profile_yaml(&profiles.join("frank"), "ui_meta: [unclosed\n");
+        write_profile_yaml(&profiles.join("Grace"), BOT_YAML);
+        write_profile_yaml(&profiles.join(".deleted").join("heidi"), BOT_YAML);
+        write_profile_yaml(&profiles.join("default"), BOT_YAML);
+        std::fs::write(profiles.join("ivan"), BOT_YAML).unwrap();
+
+        assert_eq!(bot_profiles(root), vec!["default", "alice", "bob-2"]);
+    }
+
+    #[test]
+    fn no_bot_profiles_without_profile_files() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(bot_profiles(root.path()).is_empty());
+        assert!(bot_profiles(&root.path().join("missing")).is_empty());
+    }
+
+    #[test]
+    fn profile_ids_match_the_kernel() {
+        for ok in ["a", "0", "work", "my_bot-2", &"a".repeat(64)] {
+            assert!(is_profile_id(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "Work",
+            "-a",
+            "_a",
+            ".deleted",
+            "a b",
+            "名字",
+            &"a".repeat(65),
+        ] {
+            assert!(!is_profile_id(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn gateway_is_wanted_for_platforms_or_bots() {
+        let feishu = vec!["feishu".to_string()];
+        let bots = vec!["alice".to_string()];
+        assert!(gateway_wanted_reason(&[], &[]).is_none());
+        assert!(gateway_wanted_reason(&feishu, &[])
+            .unwrap()
+            .contains("feishu"));
+        assert!(gateway_wanted_reason(&[], &bots).unwrap().contains("alice"));
+        assert!(gateway_wanted_reason(&feishu, &bots)
+            .unwrap()
+            .contains("feishu"));
+    }
+
+    #[test]
+    fn phase_follows_the_watchdog() {
+        let mut wd = Watchdog::default();
+        let t = Instant::now();
+        assert_eq!(wd.phase(), Phase::Off);
+        wd.want_for_startup("bot profiles [\"alice\"]".into());
+        assert_eq!(wd.phase(), Phase::Starting);
+        assert!(matches!(wd.observe(&down(None), t), Decision::Start { .. }));
+        assert_eq!(wd.phase(), Phase::Starting);
+        assert_eq!(wd.observe(&Observation::Running, t), Decision::Idle);
+        assert_eq!(wd.phase(), Phase::Running);
+        assert_eq!(wd.observe(&down(Some("stopped")), t), Decision::PlannedStop);
+        assert_eq!(wd.phase(), Phase::Stopped);
+        // A stopped gateway stays stopped for a new instance with bots.
+        wd.new_instance();
+        wd.want_for_startup("bot profiles [\"alice\"]".into());
+        assert_eq!(wd.phase(), Phase::Stopped);
+        assert_eq!(wd.observe(&down(Some("stopped")), t), Decision::Idle);
+        // Started by hand: running again.
+        assert_eq!(wd.observe(&Observation::Running, t), Decision::Idle);
+        assert_eq!(wd.phase(), Phase::Running);
+    }
+
+    #[test]
+    fn phase_reports_paused_after_the_cap_and_off_after_standing_down() {
+        let mut wd = Watchdog::default();
+        wd.want_for_startup("x".into());
+        let mut at = Instant::now();
+        loop {
+            match wd.observe(&down(Some("running")), at) {
+                Decision::Paused => break,
+                Decision::Start { .. } | Decision::Wait => at += Duration::from_secs(301),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(wd.phase(), Phase::Paused);
+
+        let mut wd = Watchdog::default();
+        wd.want_for_startup("x".into());
+        assert!(matches!(
+            wd.observe(&down(None), Instant::now()),
+            Decision::Start { .. }
+        ));
+        wd.stand_down();
+        assert_eq!(wd.phase(), Phase::Off);
+        assert!(!wd.wants());
     }
 }

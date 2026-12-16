@@ -219,7 +219,8 @@ pub fn remove_ownership_marker_path(path: Option<&str>) {
     }
 }
 
-fn same_path(left: &str, right: &str) -> bool {
+/// The same directory, however it is spelled (symlinks, trailing separator).
+pub(crate) fn same_path(left: &str, right: &str) -> bool {
     let left = fs::canonicalize(left).unwrap_or_else(|_| PathBuf::from(left));
     let right = fs::canonicalize(right).unwrap_or_else(|_| PathBuf::from(right));
     left == right

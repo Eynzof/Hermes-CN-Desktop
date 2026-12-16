@@ -203,8 +203,19 @@ impl DashboardHandle {
         let owned = self.owns_process;
         let stopped = self.stop_with_token(session_token);
         if owned {
-            crate::gateway_watchdog::stop_detached_gateway(hermes_home);
-            crate::gateway_watchdog::remove_launchd_jobs(hermes_home);
+            // A dashboard on a named profile has the gateway run from the
+            // runtime's root (v1 kernels: one gateway serves every profile);
+            // clean up there too.
+            let root = crate::process::runtime::hermes_home_dir();
+            let root = root.to_string_lossy();
+            let mut homes = vec![hermes_home];
+            if !crate::process::dashboard::same_path(hermes_home, &root) {
+                homes.push(&root);
+            }
+            for home in homes {
+                crate::gateway_watchdog::stop_detached_gateway(home);
+                crate::gateway_watchdog::remove_launchd_jobs(home);
+            }
         }
         stopped
     }
@@ -401,7 +412,13 @@ mod tests {
     /// a scheduled task fires with no gateway), record it in `gateway.pid`,
     /// exit the app, and report whether it was stopped.
     #[cfg(unix)]
-    fn app_exit_stops_on_demand_gateway(env: &[(&str, &str)], home_override: Option<&str>) -> bool {
+    /// `dashboard_profile`: the app runs a named profile, so the dashboard's
+    /// home is `profiles/<name>` while the gateway runs from the root.
+    fn app_exit_stops_on_demand_gateway(
+        env: &[(&str, &str)],
+        home_override: Option<&str>,
+        dashboard_profile: Option<&str>,
+    ) -> bool {
         let dir = tempfile::TempDir::new().unwrap();
         let home = dir.path().join("hermes-home");
         std::fs::create_dir_all(&home).unwrap();
@@ -439,8 +456,13 @@ mod tests {
         )
         .unwrap();
 
+        let dashboard_home = match dashboard_profile {
+            Some(name) => home.join("profiles").join(name),
+            None => home.clone(),
+        };
+        std::fs::create_dir_all(&dashboard_home).unwrap();
         let mut handle = owned_handle_without_process();
-        handle.stop_for_app_exit(None, home.to_str().unwrap());
+        handle.stop_for_app_exit(None, dashboard_home.to_str().unwrap());
 
         let mut exited = false;
         for _ in 0..30 {
@@ -464,7 +486,21 @@ mod tests {
     fn app_exit_stops_a_gateway_a_scheduled_task_started() {
         assert!(app_exit_stops_on_demand_gateway(
             &[("HERMES_DESKTOP_MANAGED", "1")],
+            None,
             None
+        ));
+    }
+
+    /// The app runs a named profile: the gateway runs from the root (v1
+    /// kernels refuse one of a named profile's own) and is stopped on exit too.
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn app_exit_stops_the_root_gateway_of_a_named_profile_app() {
+        assert!(app_exit_stops_on_demand_gateway(
+            &[("HERMES_DESKTOP_MANAGED", "1")],
+            None,
+            Some("alice")
         ));
     }
 
@@ -474,10 +510,16 @@ mod tests {
     #[test]
     #[serial]
     fn app_exit_leaves_a_gateway_it_did_not_start() {
-        assert!(!app_exit_stops_on_demand_gateway(&[], None));
+        assert!(!app_exit_stops_on_demand_gateway(&[], None, None));
         assert!(!app_exit_stops_on_demand_gateway(
             &[("HERMES_DESKTOP_MANAGED", "1")],
             Some("/somewhere/else/hermes-home"),
+            None,
+        ));
+        assert!(!app_exit_stops_on_demand_gateway(
+            &[("HERMES_DESKTOP_MANAGED", "1")],
+            Some("/somewhere/else/hermes-home"),
+            Some("alice"),
         ));
     }
 }

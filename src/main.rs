@@ -741,6 +741,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::gateway::get_runtime_config,
+            commands::gateway::managed_gateway_status,
             commands::gateway::refresh_gateway_url,
             commands::fatal_error::fatal_error_and_exit,
             #[cfg(windows)]

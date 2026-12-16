@@ -495,6 +495,8 @@ declare global {
       setUpdateConfig?(config: import("@hermes/protocol").UpdateConfig): Promise<import("@hermes/protocol").UpdateConfigSnapshot>;
       importUpdateInvitation?(input: import("@hermes/protocol").ImportUpdateInvitationInput): Promise<import("@hermes/protocol").UpdateConfigSnapshot>;
       getUpdateCredentialStatus?(): Promise<import("@hermes/protocol").UpdateCredentialStatus>;
+      /** 内置内核的消息网关看门狗在做什么；外接内核时是 off。 */
+      managedGatewayStatus?(): Promise<{ phase: "off" | "starting" | "running" | "paused" | "stopped" }>;
       softwareUpdateSnapshot?(): Promise<import("@hermes/protocol").SoftwareUpdateState>;
       softwareUpdateCheck?(component?: import("@hermes/protocol").SoftwareUpdateComponent): Promise<import("@hermes/protocol").SoftwareUpdateState>;
       softwareUpdateDownload?(): Promise<import("@hermes/protocol").SoftwareUpdateState>;
