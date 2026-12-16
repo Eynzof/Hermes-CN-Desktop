@@ -431,6 +431,97 @@ fn force_kill_process_tree(pid: u32) {
         .status();
 }
 
+/// Whether the dashboard we adopted (by PID, without a `Child`) is still
+/// running: the PID is alive and, when its program can be read, it is a
+/// runtime under `runtime_root` rather than an unrelated process that reused
+/// the PID.
+pub(crate) fn adopted_dashboard_alive(pid: u32, runtime_root: &Path) -> bool {
+    match process_program(pid) {
+        ProcessProgram::Gone => false,
+        ProcessProgram::Unknown => true,
+        ProcessProgram::Path(program) => {
+            crate::gateway_watchdog::path_is_under(&program, runtime_root)
+        }
+    }
+}
+
+enum ProcessProgram {
+    Gone,
+    Unknown,
+    Path(String),
+}
+
+fn process_program(pid: u32) -> ProcessProgram {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    if pid == 0 || !pid_is_running(pid) {
+        return ProcessProgram::Gone;
+    }
+    let mut system = System::new();
+    let target = Pid::from_u32(pid);
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[target]),
+        true,
+        ProcessRefreshKind::nothing()
+            .with_cmd(UpdateKind::Always)
+            .with_exe(UpdateKind::Always),
+    );
+    let Some(process) = system.process(target) else {
+        return ProcessProgram::Unknown;
+    };
+    let program = process
+        .cmd()
+        .first()
+        .map(|arg| arg.to_string_lossy().to_string())
+        .filter(|arg| !arg.is_empty())
+        .or_else(|| process.exe().map(|exe| exe.to_string_lossy().to_string()));
+    program.map_or(ProcessProgram::Unknown, ProcessProgram::Path)
+}
+
+/// A dashboard this desktop process spawned but has not registered as its
+/// handle yet (the app quit while startup was still waiting for it), or one a
+/// restart spawned after the old handle was taken. The ownership marker is
+/// written right after spawn and names this process as its owner.
+pub struct UnregisteredDashboard {
+    pub api_base_url: String,
+    pub pid: u32,
+}
+
+/// Look for such a dashboard. `registered_pid` is the PID of the handle the
+/// app is about to stop, which is not "unregistered".
+pub fn own_unregistered_dashboard(registered_pid: Option<u32>) -> Option<UnregisteredDashboard> {
+    let marker = read_ownership_marker()?;
+    unregistered_from_marker(&marker, std::process::id(), registered_pid)
+        .filter(|found| adopted_dashboard_alive(found.pid, Path::new(&marker.runtime_root)))
+}
+
+fn unregistered_from_marker(
+    marker: &DashboardOwnershipMarker,
+    desktop_pid: u32,
+    registered_pid: Option<u32>,
+) -> Option<UnregisteredDashboard> {
+    (marker.desktop_pid == desktop_pid
+        && marker.dashboard_pid != 0
+        && Some(marker.dashboard_pid) != registered_pid)
+        .then(|| UnregisteredDashboard {
+            api_base_url: marker.api_base_url.clone(),
+            pid: marker.dashboard_pid,
+        })
+}
+
+/// Stop a dashboard found by [`own_unregistered_dashboard`] and drop its
+/// marker. No session token is known yet, so this goes straight to signals.
+pub fn stop_unregistered_dashboard(found: &UnregisteredDashboard) -> bool {
+    let stopped = terminate_owned_dashboard_tree(&found.api_base_url, None, Some(found.pid), None);
+    if stopped {
+        if let Some(marker) = read_ownership_marker() {
+            if marker.dashboard_pid == found.pid {
+                remove_ownership_marker_path(None);
+            }
+        }
+    }
+    stopped
+}
+
 pub fn terminate_owned_dashboard_tree(
     api_base_url: &str,
     child: Option<&mut Child>,
@@ -1956,6 +2047,51 @@ mod tests {
             runtime_version: Some("test".to_string()),
             claimed_ports: vec![],
         }
+    }
+
+    #[test]
+    fn unregistered_dashboard_is_ours_and_not_the_registered_one() {
+        let mut marker = test_marker(4242, "http://127.0.0.1:19120", "/home");
+        marker.dashboard_pid = 777;
+        let found = unregistered_from_marker(&marker, 4242, None).expect("ours, no handle yet");
+        assert_eq!(
+            (found.pid, found.api_base_url.as_str()),
+            (777, "http://127.0.0.1:19120")
+        );
+        // Another desktop process wrote it.
+        assert!(unregistered_from_marker(&marker, 4243, None).is_none());
+        // It is the handle the app is about to stop anyway.
+        assert!(unregistered_from_marker(&marker, 4242, Some(777)).is_none());
+        // A restart spawned a new one after the old handle was taken.
+        assert!(unregistered_from_marker(&marker, 4242, Some(778)).is_some());
+        marker.dashboard_pid = 0;
+        assert!(unregistered_from_marker(&marker, 4242, None).is_none());
+    }
+
+    #[test]
+    fn adopted_dashboard_alive_checks_pid_and_program() {
+        let exe = std::env::current_exe().expect("test exe");
+        let dir = exe.parent().expect("exe dir");
+        // This test process runs a program under `dir`.
+        assert!(adopted_dashboard_alive(std::process::id(), dir));
+        // Same PID, but its program is not under the runtime root: PID reuse.
+        assert!(!adopted_dashboard_alive(
+            std::process::id(),
+            Path::new("/nonexistent-hermes-runtime-root")
+        ));
+        // Exited.
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+            .args(if cfg!(windows) {
+                &["/C", "exit"][..]
+            } else {
+                &[][..]
+            })
+            .spawn()
+            .expect("spawn");
+        let pid = child.id();
+        child.wait().expect("wait");
+        assert!(!adopted_dashboard_alive(pid, dir));
+        assert!(!adopted_dashboard_alive(0, dir));
     }
 
     fn host_port_from_uri(uri: &str) -> (String, u16) {

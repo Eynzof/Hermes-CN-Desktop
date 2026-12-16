@@ -652,7 +652,7 @@ fn live_app_gateway_program(pid: u32, hermes_home: &str, runtime_root: &Path) ->
 
 /// `path` lies inside `dir` (case-insensitively on Windows; the canonical
 /// form of `dir` counts too, for symlinked parents such as /var on macOS).
-fn path_is_under(path: &str, dir: &Path) -> bool {
+pub(crate) fn path_is_under(path: &str, dir: &Path) -> bool {
     let norm = |text: &str| {
         let text = text.replace('\\', "/");
         let text = text.trim_end_matches('/').to_string();
