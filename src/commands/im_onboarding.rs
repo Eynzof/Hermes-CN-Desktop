@@ -1766,7 +1766,8 @@ async fn restart_gateway(state: &State<'_, AppState>, requested: bool) -> ImRest
         };
     }
 
-    match spawn_managed_gateway_process(&hermes_home) {
+    // On a named profile the gateway runs from the root (v1.0 kernels).
+    match crate::gateway_watchdog::restart_for_messaging(&hermes_home) {
         Ok((pid, log_path)) => ImRestartResult {
             requested: true,
             ok: true,

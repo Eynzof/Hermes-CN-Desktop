@@ -49,9 +49,11 @@
 //! kernel parks the profile (writes `gateway.parked` into its home) and the
 //! root gateway goes on serving the other profiles. The dashboard then reports
 //! no gateway while the root's state file still says `running`, and starting
-//! the root gateway again does not serve the profile. The watchdog takes a
-//! parked profile for a stop on request and leaves the gateway alone; the
-//! group list's "启动群聊服务" (`start_for_named_profile`) unparks it.
+//! the root gateway again does not serve the profile. While the profile is
+//! parked the watchdog reports a stop on request for it (the group list offers
+//! "启动群聊服务", `start_for_named_profile`, which unparks it) and supervises
+//! the root gateway from its state file instead, for the other profiles: up
+//! after a launch, back after a crash, left alone after a stop on request.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -199,9 +201,6 @@ pub enum Observation {
     },
     /// Starting, draining, or a restart action still in flight: hands off.
     Busy,
-    /// The app runs on a named profile that `hermes gateway stop` parked (see
-    /// the module docs): stopped on request, whatever the root gateway does.
-    Parked,
     Down {
         /// `gateway_state` from `gateway_state.json` (not the dashboard's
         /// reconciled view, which reports `stopped` for a dead PID either way).
@@ -341,17 +340,6 @@ impl Watchdog {
                 Decision::Idle
             }
             Observation::Busy => Decision::Idle,
-            Observation::Parked => {
-                self.want = false;
-                self.seen_running = false;
-                self.running_since = None;
-                self.awaiting_start = false;
-                if self.stopped_on_request {
-                    return Decision::Idle;
-                }
-                self.stopped_on_request = true;
-                Decision::PlannedStop
-            }
             Observation::Outdated { pid } => {
                 // Its stop writes `stopped` like a user's would: forget our
                 // last start so that is not read as a stop on request.
@@ -525,6 +513,27 @@ pub fn classify(
         exit_reason,
         written: raw_written,
     }
+}
+
+/// What the root gateway is doing, from its state file alone: the dashboard of
+/// a parked named profile reports no gateway whatever the root gateway does
+/// (see the module docs). `pid_alive`: the process the file names still runs.
+pub fn root_observation(
+    raw: Option<&Value>,
+    raw_written: Option<SystemTime>,
+    pid_alive: bool,
+) -> Observation {
+    let state = raw
+        .and_then(|r| r.get("gateway_state"))
+        .and_then(Value::as_str);
+    if pid_alive {
+        match state {
+            Some("running" | "degraded") => return Observation::Running,
+            Some("starting" | "draining" | "stopping") => return Observation::Busy,
+            _ => {}
+        }
+    }
+    classify(&Value::Null, false, raw, raw_written, None)
 }
 
 /// Polls an outdated gateway gets to exit on SIGTERM before it is killed.
@@ -1174,6 +1183,8 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
     let mut watchdog = Watchdog::default();
     let mut instance: Option<(String, u32)> = None;
     let mut startup_checked = false;
+    // The launch profile was parked at the last poll (logged on change).
+    let mut was_parked = false;
 
     loop {
         ticker.tick().await;
@@ -1253,10 +1264,32 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
         };
         // A named profile that `gateway stop` parked: the root gateway may well
         // run (its state file says so), it just does not serve this profile,
-        // and starting it again would not either (see the module docs).
+        // and starting it again would not either (see the module docs). It
+        // still serves the other profiles: watch it from its state file.
         let parked = named_launch && !gateway_running && profile_is_parked(&snap.hermes_home);
+        if parked != was_parked {
+            was_parked = parked;
+            record(
+                log::Level::Info,
+                if parked {
+                    "this profile is parked (hermes gateway stop on a named profile): it is not served until \"启动群聊服务\"; the root gateway is still watched for the other profiles"
+                } else {
+                    "this profile is no longer parked"
+                },
+            );
+        }
         let observation = if parked {
-            Observation::Parked
+            let pid_alive = raw
+                .as_ref()
+                .and_then(|(_, value)| value.get("pid"))
+                .and_then(Value::as_u64)
+                .and_then(|pid| u32::try_from(pid).ok())
+                .is_some_and(crate::process::port_lock::pid_is_running);
+            root_observation(
+                raw.as_ref().map(|(_, value)| value),
+                raw.as_ref().map(|(written, _)| *written),
+                pid_alive,
+            )
         } else {
             classify(
                 &status,
@@ -1293,7 +1326,12 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
                 }
             }
         }
-        publish(watchdog.phase());
+        // Parked: this profile is stopped on request, whatever the root does.
+        publish(if parked {
+            Phase::Stopped
+        } else {
+            watchdog.phase()
+        });
         match decision {
             Decision::Start {
                 reason,
@@ -1350,10 +1388,6 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
                 log::Level::Error,
                 &format!("gateway failed to stay up after {MAX_ATTEMPTS} attempts; pausing automatic restarts until the gateway is started by hand"),
             ),
-            Decision::PlannedStop if parked => record(
-                log::Level::Info,
-                "this profile was parked (hermes gateway stop on a named profile); the gateway runs on for the other profiles and is not restarted",
-            ),
             Decision::PlannedStop => record(
                 log::Level::Info,
                 "gateway was stopped on request; not restarting it",
@@ -1388,6 +1422,50 @@ fn live_root_gateway_state(root: &str) -> Option<String> {
     .then(|| gateway_state.to_string())
 }
 
+/// Restart the gateway after the IM page saved a platform's settings
+/// (`im_onboarding::restart_gateway`). Blocking; the error is for the user.
+///
+/// On a named profile this goes the way the watchdog and
+/// `start_for_named_profile` go: v1.0 kernels refuse a gateway of the
+/// profile's own (and the stop before it, run as the root, stops the root
+/// gateway), so `gateway run --replace` runs from the root, with the root's
+/// `.env`. The kernel reads each profile's credentials from that profile's own
+/// `.env` (its secret scope), never from the process environment, which holds
+/// the default profile's. A park is dropped first: the user just saved this
+/// profile's messaging settings to have it served.
+pub fn restart_for_messaging(hermes_home: &str) -> Result<(u32, PathBuf), String> {
+    let root = gateway_home();
+    let home = messaging_restart_home(hermes_home, &root)?;
+    if home != hermes_home {
+        record(
+            log::Level::Info,
+            "messaging settings saved on this profile: restarting the gateway from the default profile's home",
+        );
+    }
+    crate::commands::im_onboarding::spawn_managed_gateway_process(home)
+}
+
+/// The home `restart_for_messaging` runs the gateway from: the root for a
+/// named profile, whose park it drops; `hermes_home` itself otherwise.
+fn messaging_restart_home<'a>(hermes_home: &'a str, root: &'a str) -> Result<&'a str, String> {
+    if !is_named_profile_home(hermes_home, root) {
+        return Ok(hermes_home);
+    }
+    drop_park_marker(hermes_home)?;
+    Ok(root)
+}
+
+/// Remove the park record (`gateway start` does this when no gateway runs).
+fn drop_park_marker(hermes_home: &str) -> Result<(), String> {
+    let marker = Path::new(hermes_home).join(PARKED_MARKER);
+    std::fs::remove_file(&marker)
+        .or_else(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => Ok(()),
+            _ => Err(e),
+        })
+        .map_err(|e| format!("没能恢复当前档案的群聊服务：{e}"))
+}
+
 /// "启动群聊服务" while the app runs on the named profile at `hermes_home`,
 /// whose dashboard cannot start the gateway (its restart action is refused):
 /// what the watchdog does for it, plus undoing a park. Blocking; the error is
@@ -1420,13 +1498,7 @@ pub fn start_for_named_profile(hermes_home: &str) -> Result<(), String> {
         return crate::process::gateway::unpark_profile(hermes_home);
     }
     if parked {
-        let marker = Path::new(hermes_home).join(PARKED_MARKER);
-        std::fs::remove_file(&marker)
-            .or_else(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => Ok(()),
-                _ => Err(e),
-            })
-            .map_err(|e| format!("没能恢复当前档案的群聊服务：{e}"))?;
+        drop_park_marker(hermes_home)?;
     }
     record(
         log::Level::Info,
@@ -2209,36 +2281,89 @@ mod tests {
     }
 
     #[test]
-    fn a_parked_profile_is_a_stop_on_request() {
-        let mut wd = Watchdog::default();
-        let t = Instant::now();
-        wd.want_for_startup("bot profiles [\"alice\"]".into());
-        assert_eq!(wd.observe(&Observation::Running, t), Decision::Idle);
-        // `hermes -p alice gateway stop`: the root gateway runs on (its state
-        // file says running), alice is no longer served. Not a crash.
-        assert_eq!(wd.observe(&Observation::Parked, t), Decision::PlannedStop);
-        assert_eq!(wd.phase(), Phase::Stopped);
-        assert_eq!(
-            wd.observe(&Observation::Parked, t + Duration::from_secs(10)),
-            Decision::Idle
+    fn messaging_settings_saved_on_a_named_profile_restart_the_root_gateway() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("hermes-home");
+        let alice = root.join("profiles").join("alice");
+        std::fs::create_dir_all(&alice).unwrap();
+        let (root, alice) = (
+            root.to_string_lossy().to_string(),
+            alice.to_string_lossy().to_string(),
         );
-        // A new dashboard instance with bots does not undo it.
-        wd.new_instance();
-        wd.want_for_startup("bot profiles [\"alice\"]".into());
-        assert_eq!(wd.phase(), Phase::Stopped);
-        assert_eq!(wd.observe(&Observation::Parked, t), Decision::Idle);
-        // Unparked (`gateway start`): running and supervised again.
-        assert_eq!(wd.observe(&Observation::Running, t), Decision::Idle);
-        assert_eq!(wd.phase(), Phase::Running);
+        std::fs::write(Path::new(&alice).join("gateway.parked"), b"").unwrap();
+
+        assert_eq!(messaging_restart_home(&alice, &root).unwrap(), root);
+        // Saved to be served: the park is gone.
+        assert!(!profile_is_parked(&alice));
+        assert_eq!(messaging_restart_home(&alice, &root).unwrap(), root);
+        // The default profile restarts its own, as before.
+        assert_eq!(messaging_restart_home(&root, &root).unwrap(), root);
+    }
+
+    #[test]
+    fn a_parked_profiles_root_gateway_is_read_from_its_state_file() {
+        let t = SystemTime::now();
+        let running = json!({"gateway_state": "running", "pid": 42});
+        assert_eq!(
+            root_observation(Some(&running), Some(t), true),
+            Observation::Running
+        );
+        let degraded = json!({"gateway_state": "degraded", "pid": 42});
+        assert_eq!(
+            root_observation(Some(&degraded), Some(t), true),
+            Observation::Running
+        );
+        let starting = json!({"gateway_state": "starting", "pid": 42});
+        assert_eq!(
+            root_observation(Some(&starting), Some(t), true),
+            Observation::Busy
+        );
+        // Says running, but the process is gone: a crash.
         assert!(matches!(
-            wd.observe(&down(Some("running")), t + Duration::from_secs(20)),
+            root_observation(Some(&running), Some(t), false),
+            Observation::Down { raw_state: Some(ref s), .. } if s == "running"
+        ));
+        let stopped = json!({"gateway_state": "stopped", "pid": 42});
+        assert!(matches!(
+            root_observation(Some(&stopped), Some(t), false),
+            Observation::Down { raw_state: Some(ref s), .. } if s == "stopped"
+        ));
+        assert!(matches!(
+            root_observation(None, None, false),
+            Observation::Down {
+                raw_state: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_parked_profile_still_gets_the_root_gateway_watched() {
+        let t = Instant::now();
+        let mut wd = Watchdog::default();
+        wd.want_for_startup("bot profiles [\"alice\", \"bob\"]".into());
+        // App launched on parked alice: the preflight before the dashboard
+        // stopped the root gateway (`stopped`, before any start of ours).
+        // Bob still needs it: start it.
+        assert!(matches!(
+            wd.observe(&down(Some("stopped")), t),
             Decision::Start { .. }
         ));
-
-        // The app started on a profile parked before: no start either.
-        let mut wd = Watchdog::default();
-        wd.want_for_startup("bot profiles [\"alice\"]".into());
-        assert_eq!(wd.observe(&Observation::Parked, t), Decision::PlannedStop);
+        assert_eq!(wd.observe(&Observation::Running, t), Decision::Idle);
+        // The root gateway crashed (its file still says running): back up.
+        assert!(matches!(
+            wd.observe(&down(Some("running")), t + Duration::from_secs(60)),
+            Decision::Start { .. }
+        ));
+        assert_eq!(
+            wd.observe(&Observation::Running, t + Duration::from_secs(70)),
+            Decision::Idle
+        );
+        // Stopped on request as the root (`hermes gateway stop`): left alone.
+        assert_eq!(
+            wd.observe(&down(Some("stopped")), t + Duration::from_secs(80)),
+            Decision::PlannedStop
+        );
         assert_eq!(wd.phase(), Phase::Stopped);
     }
 
