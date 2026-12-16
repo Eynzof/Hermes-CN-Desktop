@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
 import { useAtom, useAtomValue } from "jotai";
+import { NewChatProfilePicker } from "@/components/panel/new-chat-profile-picker";
+import { newChatProfileAtom } from "@/lib/session-profile";
+import { runtime } from "@/lib/runtime";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useGateway } from "@/hooks/use-gateway";
 import { useCreateAndSendSession } from "@/hooks/use-create-and-send-session";
@@ -8,7 +11,7 @@ import { useConfig, useModelInfo, useSaveConfig } from "@/hooks/use-config";
 import { useModelOptions } from "@/hooks/use-model-options";
 import { useSkills } from "@/hooks/use-skills";
 import { useSessions } from "@/hooks/use-sessions";
-import { useActiveProfileName } from "@/hooks/use-profiles";
+import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
 import { buildPickerDefaultUpdate } from "@/lib/provider-catalog";
 import { resolveModelContextWindow } from "@/lib/model-context";
 import { useLastUsedModel, rememberLastUsedModel } from "@/lib/last-used-model";
@@ -51,15 +54,35 @@ export function PanelComposer() {
     adoptCreatedSession,
   } = useGateway();
   const createAndSendSession = useCreateAndSendSession();
-  const { data: config } = useConfig();
-  const { data: modelInfo } = useModelInfo();
-  const { data: modelOptionsCache } = useModelOptions();
-  const skillsQuery = useSkills();
-  const { data: sessionsData } = useSessions();
   const activeProfile = useActiveProfileName();
+  // 新对话发给哪个档案：默认当前档案；选了别的档案就直接在那个档案里新建，不切换、不重启内核。
+  // 只在内置内核下提供（外接的 Hermes 未必认 profile 参数）。
+  const profilesQuery = useProfiles();
+  const profileNames = useMemo(
+    () => (profilesQuery.data ?? []).map((profile) => profile.name).filter(Boolean),
+    [profilesQuery.data],
+  );
+  const [pickedProfile, setPickedProfile] = useAtom(newChatProfileAtom);
+  const canPickProfile = runtime.isManaged() && profileNames.length > 1;
+  const chatProfile = canPickProfile && pickedProfile && profileNames.includes(pickedProfile)
+    ? pickedProfile
+    : activeProfile;
+  const isOtherProfile = chatProfile !== activeProfile;
+  const profileOverride = isOtherProfile ? chatProfile : undefined;
+  const { data: config } = useConfig(true, profileOverride);
+  const { data: modelInfo } = useModelInfo(profileOverride);
+  const { data: modelOptionsCache } = useModelOptions();
+  const skillsQuery = useSkills(profileOverride);
+  const { data: sessionsData } = useSessions(50, 0, { profile: chatProfile });
   const saveConfig = useSaveConfig();
   const [sending, setSending] = useState(false);
-  const selectedModel = useLastUsedModel();
+  const lastUsedModel = useLastUsedModel();
+  // 「上次用的模型」是当前档案的；发给别的档案时只记这次在这里选的，默认用那个档案自己的模型。
+  const [otherProfileModel, setOtherProfileModel] =
+    useState<{ profile: string; selection: ComposerModelSelection } | null>(null);
+  const selectedModel = isOtherProfile
+    ? (otherProfileModel?.profile === chatProfile ? otherProfileModel.selection : null)
+    : lastUsedModel;
   const [reasoningEffortOverride, setReasoningEffortOverride] =
     useState<ReasoningEffort | null>(null);
   const [prefilledDraft, setPrefilledDraft] = useState({ text: "", nonce: 0 });
@@ -67,9 +90,9 @@ export function PanelComposer() {
   const composerSubmitShortcut = useAtomValue(composerSubmitShortcutAtom);
   const wrapperRef = useRef<HTMLDivElement>(null);
   // Pre-warmed draft session (created by the effect below). Holds the backend
-  // session id + the cwd it was built for, so send only reuses it while the
-  // requested workspace still matches.
-  const draftRef = useRef<{ id: string; cwd: string } | null>(null);
+  // session id + the cwd (and profile) it was built for, so send only reuses it
+  // while the requested workspace and profile still match.
+  const draftRef = useRef<{ id: string; cwd: string; profile?: string } | null>(null);
   const initialWorkspacePath = normalizeWorkspacePath(searchParams.get("workspace"));
   const submitShortcutHint = composerSubmitShortcutHint(composerSubmitShortcut);
   const newTaskDraftKey = useMemo(
@@ -116,12 +139,12 @@ export function PanelComposer() {
       try {
         await connect();
         if (cancelled) return;
-        const id = await createSession({ cwd: cwd || undefined, activate: false });
+        const id = await createSession({ cwd: cwd || undefined, activate: false, profile: profileOverride });
         if (cancelled) {
           void closeSession(id).catch(() => {});
           return;
         }
-        draftRef.current = { id, cwd };
+        draftRef.current = { id, cwd, profile: profileOverride };
       } catch {
         draftRef.current = null;
       }
@@ -132,7 +155,7 @@ export function PanelComposer() {
       draftRef.current = null;
       if (draft) void closeSession(draft.id).catch(() => {});
     };
-  }, [connect, createSession, closeSession, initialWorkspacePath]);
+  }, [connect, createSession, closeSession, initialWorkspacePath, profileOverride]);
 
   const contextSelection = useMemo(() => {
     const model = selectedModel?.model ?? modelInfo?.model;
@@ -158,9 +181,13 @@ export function PanelComposer() {
       ...selection,
       contextWindow: resolveModelContextWindow(config, selection),
     };
-    rememberLastUsedModel(enriched);
+    if (profileOverride) {
+      setOtherProfileModel({ profile: profileOverride, selection: enriched });
+    } else {
+      rememberLastUsedModel(enriched);
+    }
     recordModelUsage(enriched);
-  }, [config]);
+  }, [config, profileOverride]);
 
   const onConfigureProvider = useCallback((providerId: string) => {
     navigate(`/models#provider-${providerId}`);
@@ -189,7 +216,7 @@ export function PanelComposer() {
       const draft = draftRef.current;
       const requestedCwd = payload.workspacePath?.trim() || "";
       let options: { createSession: () => Promise<string> } | undefined;
-      if (draft && draft.cwd === requestedCwd) {
+      if (draft && draft.cwd === requestedCwd && draft.profile === profileOverride) {
         // Reuse the pre-warmed draft — its agent has been building for this exact
         // cwd. Claim it (null the ref so unmount cleanup won't close it) and
         // adopt it as the live session, mirroring a normal create.
@@ -202,12 +229,16 @@ export function PanelComposer() {
           },
         };
       } else if (draft) {
-        // Workspace changed since pre-warm → the warm agent has the wrong cwd.
+        // Workspace (or profile) changed since pre-warm → the warm agent is the wrong one.
         // Release it and let createAndSendSession make a fresh (cold) session.
         draftRef.current = null;
         void closeSession(draft.id).catch(() => {});
       }
-      await createAndSendSession(payload, controls, { ...options, defaultModel: contextSelection });
+      await createAndSendSession(payload, controls, {
+        ...options,
+        defaultModel: contextSelection,
+        profile: profileOverride,
+      });
       forgetComposerDraftByKey(newTaskDraftKey);
     } catch (err) {
       if (!(err instanceof ModelSelectionCancelled)) console.error("Failed to create session:", err);
@@ -222,6 +253,7 @@ export function PanelComposer() {
     adoptCreatedSession,
     closeSession,
     newTaskDraftKey,
+    profileOverride,
   ]);
 
   const onDraftChange = useCallback((text: string) => {
@@ -241,6 +273,15 @@ export function PanelComposer() {
         placeholder={`说说你想做什么，${submitShortcutHint}…`}
         variant="big"
         headerLabel="新对话"
+        headerExtra={canPickProfile ? (
+          <NewChatProfilePicker
+            profiles={profileNames}
+            launchProfile={activeProfile}
+            value={chatProfile}
+            onChange={(name) => setPickedProfile(name === activeProfile ? null : name)}
+            disabled={sending}
+          />
+        ) : null}
         showCompressCommand={false}
         showMeta={false}
         loading={sending}
@@ -249,10 +290,11 @@ export function PanelComposer() {
           selected: selectedModel,
           defaultSelection: contextSelection,
           label: modelInfo?.model,
-          loadOptions: () => getModelOptions(),
-          initialOptions: modelOptionsCache ?? null,
+          loadOptions: () => getModelOptions(undefined, profileOverride),
+          initialOptions: profileOverride ? null : modelOptionsCache ?? null,
           onSelect: onModelSelect,
-          onSelectAndSetDefault,
+          // 「设为默认」写的是当前档案的配置；发给别的档案时不提供。
+          onSelectAndSetDefault: profileOverride ? undefined : onSelectAndSetDefault,
           onConfigureProvider,
           disabled: sending,
         }}
@@ -273,7 +315,7 @@ export function PanelComposer() {
           completePath: (word) =>
             completePath(word, { cwd: initialWorkspacePath || undefined }),
           sessions: sessionsData?.sessions,
-          profile: activeProfile,
+          profile: chatProfile,
           disabled: sending,
         }}
         contextUsage={

@@ -142,7 +142,7 @@ export function useSessionRowActions({
       setOpenMenuId(null);
       setExportError("");
       try {
-        await exportSessionJson(session.id, profile);
+        await exportSessionJson(session.id, session.profile ?? profile);
       } catch (error) {
         setExportError(error instanceof Error ? error.message : "导出对话失败");
       }

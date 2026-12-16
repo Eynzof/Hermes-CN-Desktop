@@ -3,6 +3,7 @@ import { fetchJSON, putJSON } from "@/lib/transport";
 import { refreshModelOptions } from "@/lib/model-options-cache";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { runtime } from "@/lib/runtime";
+import { withProfileQuery } from "@/lib/session-profile";
 import {
   ConfigResponse,
   ConfigSchemaResponse,
@@ -15,11 +16,13 @@ export function buildConfigUpdateRequest(config: Record<string, any>): ConfigUpd
   return ConfigUpdateRequest.parse({ config });
 }
 
-export function useConfig(enabled = true) {
-  const profile = useActiveProfileName();
+/** `profileOverride` 读别的档案的配置（新对话发给别的档案时用）；不传是当前档案，和以前一样。 */
+export function useConfig(enabled = true, profileOverride?: string | null) {
+  const active = useActiveProfileName();
+  const profile = profileOverride?.trim() || active;
   return useQuery<Record<string, any>>({
     queryKey: ["config", profile],
-    queryFn: ({ signal }) => fetchJSON("/api/config", { signal }, ConfigResponse),
+    queryFn: ({ signal }) => fetchJSON(withProfileQuery("/api/config", profile), { signal }, ConfigResponse),
     enabled: enabled && runtime.isBackendReady(),
     // Config changes only via saves (which invalidate this query), so avoid the
     // focus-refetch storm that re-hits the Models page's backing endpoints.
@@ -49,11 +52,12 @@ export function useConfigSchema() {
   });
 }
 
-export function useModelInfo() {
-  const profile = useActiveProfileName();
+export function useModelInfo(profileOverride?: string | null) {
+  const active = useActiveProfileName();
+  const profile = profileOverride?.trim() || active;
   return useQuery<ModelInfo>({
     queryKey: ["model-info", profile],
-    queryFn: ({ signal }) => fetchJSON("/api/model/info", { signal }, ModelInfo),
+    queryFn: ({ signal }) => fetchJSON(withProfileQuery("/api/model/info", profile), { signal }, ModelInfo),
     enabled: runtime.isBackendReady(),
     // Model metadata changes via config saves (which invalidate this) or an
     // explicit model switch (via CLI or WS event); poll every 15s so the UI

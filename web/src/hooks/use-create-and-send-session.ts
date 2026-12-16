@@ -12,10 +12,13 @@ import { rememberSessionModelOverride } from "@/lib/session-model-override";
 import { titleFromPrompt, titleWithSessionSuffix } from "@/lib/session-title";
 import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
 import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
+import { sessionRoute } from "@/lib/session-profile";
 
 interface CreateAndSendOptions {
   defaultModel?: ComposerSubmitPayload["modelSelection"] | null;
   createSession?: (options?: { cwd?: string; reasoningEffort?: ReasoningEffort | null }) => Promise<string>;
+  /** 在哪个档案里新建对话；不传是当前档案。 */
+  profile?: string | null;
 }
 
 
@@ -42,6 +45,7 @@ export function useCreateAndSendSession() {
       ...(payload.reasoningEffort
         ? { reasoningEffort: payload.reasoningEffort }
         : {}),
+      ...(options?.profile ? { profile: options.profile } : {}),
     });
     const createdMs = Math.round(performance.now() - startedAt);
     const title = titleFromPrompt(payload.text || payload.attachments[0]?.name || "");
@@ -53,7 +57,7 @@ export function useCreateAndSendSession() {
         kind: "new", sessionId, defaultModel: options?.defaultModel,
         open() {
           setActiveSessionId(sessionId);
-          navigate(`/tasks/${sessionId}`);
+          navigate(sessionRoute(sessionId, options?.profile));
           console.debug(`[new-session] opened after ${Math.round(performance.now() - startedAt)}ms (create ${createdMs}ms)`);
         },
       }, payload, controls);

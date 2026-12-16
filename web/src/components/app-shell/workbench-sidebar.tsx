@@ -9,10 +9,11 @@ import { activeSessionIdAtom } from "@/stores/ui";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import {
   prefetchSessionMessages,
+  useAllProfilesSessions,
   useArchiveSession,
   useDeleteSessions,
-  useSessions,
 } from "@/hooks/use-sessions";
+import { sessionProfileOf, sessionRoute } from "@/lib/session-profile";
 import { useGateway } from "@/hooks/use-gateway";
 import { useSessionBranch } from "@/hooks/use-session-branch";
 import {
@@ -91,6 +92,8 @@ interface SessionRowProps {
   active: boolean;
   meta: string;
   projectName?: string;
+  /** 别的档案的对话标上档案名；当前档案的不标。 */
+  profileName?: string;
   pinned: boolean;
   menuDisabled?: boolean;
   actions: UseSessionRowActions;
@@ -106,6 +109,7 @@ function SessionRow({
   active,
   meta,
   projectName,
+  profileName,
   pinned,
   menuDisabled = false,
   actions,
@@ -154,6 +158,11 @@ function SessionRow({
               {projectName}
             </span>
           ) : null}
+          {profileName ? (
+            <span className={s.metaProfile} title={`档案 ${profileName}`}>
+              {profileName}
+            </span>
+          ) : null}
         </div>
       </div>
       <Popover.Root
@@ -197,7 +206,8 @@ export function WorkbenchSidebar() {
   const runtimeBySession = useAtomValue(chatRuntimeBySessionAtom);
   const queryClient = useQueryClient();
   const profile = useActiveProfileName();
-  const { data } = useSessions();
+  // 最近对话包括所有档案的对话；别的档案的对话点开就在那个档案里续聊，不用切换档案。
+  const { data, complete: allProfilesLoaded } = useAllProfilesSessions();
   const archiveSession = useArchiveSession();
   const deleteSessions = useDeleteSessions();
   const { setSessionTitle, resumeSession } = useGateway();
@@ -239,11 +249,11 @@ export function WorkbenchSidebar() {
   );
 
   useEffect(() => {
-    if (!data || data.total > sessions.length || pinnedSessionIds.size === 0) return;
+    if (!data || !allProfilesLoaded || data.total > sessions.length || pinnedSessionIds.size === 0) return;
     const liveIds = new Set(sessions.map((session) => session.id));
     const staleIds = Array.from(pinnedSessionIds).filter((id) => !liveIds.has(id));
     if (staleIds.length > 0) setPinnedSessionIds(unpinSessions(staleIds));
-  }, [data, pinnedSessionIds, sessions]);
+  }, [allProfilesLoaded, data, pinnedSessionIds, sessions]);
 
   const now = new Date();
 
@@ -285,13 +295,19 @@ export function WorkbenchSidebar() {
     if (stalePaths.length > 0) setPinnedProjectPaths(unpinWorkspaceProjects(stalePaths));
   }, [pinnedProjectPaths, projects]);
 
+  const ownerOf = (sess: SessionSummary) => sess.profile ?? sessionProfileOf(sess.id) ?? profile;
+  const profileTag = (sess: SessionSummary) => {
+    const owner = ownerOf(sess);
+    return owner !== profile ? owner : undefined;
+  };
+
   const goSession = (sess: SessionSummary) => {
     setActiveId(sess.id);
-    navigate(`/tasks/${sess.id}`);
+    navigate(sessionRoute(sess.id, ownerOf(sess)));
   };
 
   const hoverSession = (sess: SessionSummary) => {
-    prefetchSessionMessages(queryClient, profile, sess.id);
+    prefetchSessionMessages(queryClient, ownerOf(sess), sess.id);
   };
 
   const activeSessionId = location.pathname.startsWith("/tasks/")
@@ -398,6 +414,7 @@ export function WorkbenchSidebar() {
                 active={sessionIdMatches(sess.id, activeSessionId)}
                 meta={`${modelShort(sess.model)} · ${elapsed(sess.started_at, now)}`}
                 projectName={projectNameBySessionId.get(sess.id)}
+                profileName={profileTag(sess)}
                 pinned={pinnedSessionIds.has(sess.id)}
                 menuDisabled
                 actions={rowActions}
@@ -430,6 +447,7 @@ export function WorkbenchSidebar() {
                   active={sessionIdMatches(sess.id, activeSessionId)}
                   meta={running ? `${modelShort(sess.model)} · ${elapsed(sess.started_at, now)}` : relTime(ts, now)}
                   projectName={projectNameBySessionId.get(sess.id)}
+                  profileName={profileTag(sess)}
                   pinned={pinnedSessionIds.has(sess.id)}
                   menuDisabled={running}
                   actions={rowActions}
@@ -495,6 +513,7 @@ export function WorkbenchSidebar() {
                   active={sessionIdMatches(sess.id, activeSessionId)}
                   meta={meta}
                   projectName={projectNameBySessionId.get(sess.id)}
+                  profileName={profileTag(sess)}
                   pinned={pinnedSessionIds.has(sess.id)}
                   actions={rowActions}
                   onClick={() => goSession(sess)}

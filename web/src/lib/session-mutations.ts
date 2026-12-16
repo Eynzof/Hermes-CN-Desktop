@@ -1,4 +1,5 @@
 import { deleteJSON, fetchJSON } from "@/lib/transport";
+import { sessionProfileOf, wireProfile, withProfileQuery } from "@/lib/session-profile";
 
 /**
  * 内核 v1.0 起，按会话修改的 HTTP 写接口（DELETE / PATCH /api/sessions/{id}、
@@ -174,11 +175,14 @@ function sessionPath(id: string): string {
   return `/api/sessions/${encodeURIComponent(id)}`;
 }
 
+/** 别的档案的对话要带上 `profile`，否则内核在当前档案里找不到它。 */
 export function fetchSessionMutationSnapshot(
   id: string,
   transport: SessionMutationTransport = defaultTransport,
 ): Promise<SessionMutationSnapshot> {
-  return transport.fetchJSON<SessionMutationSnapshot>(`${sessionPath(id)}/mutation-snapshot`);
+  return transport.fetchJSON<SessionMutationSnapshot>(
+    withProfileQuery(`${sessionPath(id)}/mutation-snapshot`, sessionProfileOf(id)),
+  );
 }
 
 /**
@@ -227,6 +231,8 @@ async function deleteSessionOnce(
     (identity) => {
       const params = new URLSearchParams();
       for (const [name, value] of Object.entries(identity)) params.set(name, String(value));
+      const profile = wireProfile(sessionProfileOf(id));
+      if (profile) params.set("profile", profile);
       return transport.deleteJSON<DeleteSessionResult>(`${path}?${params}`);
     },
   );

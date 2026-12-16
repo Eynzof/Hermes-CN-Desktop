@@ -7,7 +7,7 @@ import { useEffect, useMemo, useCallback, useRef, useState, type CSSProperties }
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import type { SessionsResponse } from "@hermes/protocol";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Bot, Check, Copy, PanelRight } from "lucide-react";
 import {
   activeSessionIdAtom,
@@ -32,6 +32,7 @@ import {
 import { useSession, useSessionMessages, useSessions } from "@/hooks/use-sessions";
 import { useSkills } from "@/hooks/use-skills";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { rememberSessionProfile, sessionRoute, useSessionProfile } from "@/lib/session-profile";
 import { useGateway } from "@/hooks/use-gateway";
 import { useConfig, useModelInfo } from "@/hooks/use-config";
 import { useModelOptions } from "@/hooks/use-model-options";
@@ -117,6 +118,9 @@ export function DetailRoute() {
   // keeps async work (resumeSession, RPCs) from racing the route.
   // See issue #53.
   const { taskId: urlTaskId } = useParams<{ taskId: string }>();
+  // 别的档案的对话，链接上带 ?profile=（见 lib/session-profile.ts）。
+  const [searchParams] = useSearchParams();
+  const routeProfile = searchParams.get("profile")?.trim() || undefined;
   const navigate = useNavigate();
   const [activeSessionId, setActiveId] = useAtom(activeSessionIdAtom);
   const [conversationWidthMode, setConversationWidthMode] = useAtom(conversationWidthModeAtom);
@@ -221,9 +225,16 @@ export function DetailRoute() {
     taskId,
     usageGatewaySessionId,
   ]);
-  const sessionQuery = useSession(restSessionId);
+  // 这个对话属于哪个档案。第一次渲染时记录可能还没写进去，先用链接上的 ?profile=。
+  const recordedProfile = useSessionProfile(restSessionId ?? taskId);
+  const ownerProfile = routeProfile && urlTaskId === taskId ? routeProfile : recordedProfile;
+  const isOtherProfile = ownerProfile !== activeProfile;
+  useEffect(() => {
+    if (urlTaskId && routeProfile) rememberSessionProfile(urlTaskId, routeProfile);
+  }, [routeProfile, urlTaskId]);
+  const sessionQuery = useSession(restSessionId, ownerProfile);
   const session = sessionQuery.data;
-  const messagesQuery = useSessionMessages(restSessionId);
+  const messagesQuery = useSessionMessages(restSessionId, ownerProfile);
   const { data: messagesData, isLoading } = messagesQuery;
   useEffect(() => {
     if (!deliveryNotices.length || runtime.streamStatus !== "complete") return;
@@ -239,7 +250,7 @@ export function DetailRoute() {
       for (const notice of deliveryNotices) notice.observeHistory(restSessionId, messagesData);
     }
   }, [deliveryNotices, restSessionId, messagesData]);
-  const { data: sessionsData } = useSessions();
+  const { data: sessionsData } = useSessions(50, 0, { profile: ownerProfile });
   const sessionData = session;
   const sessionSummary = sessionsData?.sessions.find(
     (item) => item.id === restSessionId || item.id === taskId,
@@ -248,16 +259,16 @@ export function DetailRoute() {
   const historyModel = useMemo(() => {
     if (sessionSummary?.model) return sessionSummary.model;
     // History also caches archived sessions and pages outside the sidebar's first page.
-    const pages = queryClient.getQueriesData<SessionsResponse>({ queryKey: ["sessions", activeProfile] });
+    const pages = queryClient.getQueriesData<SessionsResponse>({ queryKey: ["sessions", ownerProfile] });
     for (const [, page] of pages) {
       const row = page?.sessions.find((item) => item.id === restSessionId || item.id === taskId);
       if (row?.model) return row.model;
     }
     return undefined;
-  }, [activeProfile, queryClient, restSessionId, sessionSummary, taskId]);
+  }, [ownerProfile, queryClient, restSessionId, sessionSummary, taskId]);
   const recordedModel = useMemo(() => storedSessionModel(sessionData), [sessionData]);
   const { model: contextSelection, confirm, status } = useSessionModelConfirmation({
-    profile: activeProfile, sessionId: restSessionId, detail: recordedModel, selected: selectedModel,
+    profile: ownerProfile, sessionId: restSessionId, detail: recordedModel, selected: selectedModel,
     history: historyModel, usage: sessionUsage, refresh: refreshUsage,
   });
   const model = contextSelection?.model;
@@ -352,11 +363,11 @@ export function DetailRoute() {
     if (!taskId) throw new Error("缺少会话 ID");
     if (restSessionId) {
       const attachedId = resolveGatewaySessionId(restSessionId);
-      if (!attachedId || !isGatewaySessionAttached(attachedId)) return await resumeSession(restSessionId);
+      if (!attachedId || !isGatewaySessionAttached(attachedId)) return await resumeSession(restSessionId, ownerProfile);
       return attachedId;
     }
     return activeMappedGatewaySessionId ?? taskId;
-  }, [activeMappedGatewaySessionId, restSessionId, resumeSession, taskId]);
+  }, [activeMappedGatewaySessionId, ownerProfile, restSessionId, resumeSession, taskId]);
 
   const connectForPrompt = useCallback(() => confirm(ensureGatewaySession), [confirm, ensureGatewaySession]);
 
@@ -378,8 +389,8 @@ export function DetailRoute() {
     if (!tip) return;
     // The URL effect selects the tip after navigation. Selecting it early lets
     // the previous URL restore the old session while the navigation is pending.
-    navigate(`/tasks/${tip}`, { replace: true });
-  }, [tipRedirects, urlTaskId, taskId, restSessionId, activeSessionId, navigate]);
+    navigate(sessionRoute(tip, ownerProfile), { replace: true });
+  }, [tipRedirects, urlTaskId, taskId, restSessionId, activeSessionId, navigate, ownerProfile]);
 
   const storedMessages = useMemo(
     () => attachTurnStatsMetadata(messagesResponseToHermesUIMessages(messagesData), turnStats),
@@ -620,9 +631,10 @@ export function DetailRoute() {
   // mid-reconnect, the resume call hangs and the picker spinner hangs with
   // it. The session_id was only used by the backend to highlight "current
   // model" — useModelInfo gives us that without needing a live session.
+  // 别的档案的对话按那个档案列模型（服务商、密钥可能不一样）。
   const loadModelOptions = useCallback(
-    () => getModelOptions(),
-    [getModelOptions],
+    () => (isOtherProfile ? getModelOptions(undefined, ownerProfile) : getModelOptions()),
+    [getModelOptions, isOtherProfile, ownerProfile],
   );
 
   const confirmModel = useOptionalConfirm()?.confirm ?? declineGuardedModel;
@@ -746,7 +758,10 @@ export function DetailRoute() {
     <div className={s.page} data-conversation-width={conversationWidthMode} style={pageStyle}>
       <TopBar
         title={title}
-        sub={model ? `当前模型 ${model}` : undefined}
+        sub={[
+          isOtherProfile ? `档案 ${ownerProfile}` : "",
+          model ? `当前模型 ${model}` : "",
+        ].filter(Boolean).join(" · ") || undefined}
         right={
           <>
             <ConversationWidthControl
@@ -867,7 +882,7 @@ export function DetailRoute() {
                   if (usageGatewaySessionId) void refreshUsage(usageGatewaySessionId);
                 },
                 loadOptions: loadModelOptions,
-                initialOptions: modelOptionsCache ?? null,
+                initialOptions: isOtherProfile ? null : modelOptionsCache ?? null,
                 onSelect: onModelSelect,
                 onConfigureProvider,
                 disabled: runtimeIsBusy,

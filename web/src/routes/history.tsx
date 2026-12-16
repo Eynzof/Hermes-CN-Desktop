@@ -16,7 +16,9 @@ import {
 import type { SessionSummary } from "@hermes/protocol";
 import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { activeSessionIdAtom } from "@/stores/ui";
-import { useActiveProfileName } from "@/hooks/use-profiles";
+import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
+import { runtime } from "@/lib/runtime";
+import { sessionRoute } from "@/lib/session-profile";
 import {
   prefetchSessionMessages,
   useArchiveSession,
@@ -237,7 +239,19 @@ export function HistoryRoute() {
   // the Rust proxy) so both scopes share one query and their counts are always
   // known; we split client-side by `archived`. The sidebar keeps the default
   // active-only query, so archived sessions never leak there.
-  const { data, isLoading, isError } = useSessions(PAGE_SIZE, 0, { includeArchived: true });
+  // 看哪个档案的对话：默认当前档案；有多个档案时可以切换着看，不用切换当前档案。
+  const activeProfile = useActiveProfileName();
+  const profilesQuery = useProfiles();
+  const profileNames = useMemo(
+    () => (profilesQuery.data ?? []).map((profile) => profile.name).filter(Boolean),
+    [profilesQuery.data],
+  );
+  const [pickedListProfile, setPickedListProfile] = useState<string | null>(null);
+  const canPickProfile = runtime.isManaged() && profileNames.length > 1;
+  const listProfile = canPickProfile && pickedListProfile && profileNames.includes(pickedListProfile)
+    ? pickedListProfile
+    : activeProfile;
+  const { data, isLoading, isError } = useSessions(PAGE_SIZE, 0, { includeArchived: true, profile: listProfile });
   const archiveSession = useArchiveSession();
   const unarchiveSession = useUnarchiveSession();
   const deleteSessions = useDeleteSessions();
@@ -454,12 +468,11 @@ export function HistoryRoute() {
   const activeSessionId = useAtomValue(activeSessionIdAtom);
   const setActiveSessionId = useSetAtom(activeSessionIdAtom);
   const queryClient = useQueryClient();
-  const activeProfile = useActiveProfileName();
   const hoverSession = useCallback(
     (session: SessionSummary) => {
-      prefetchSessionMessages(queryClient, activeProfile, session.id);
+      prefetchSessionMessages(queryClient, session.profile ?? listProfile, session.id);
     },
-    [activeProfile, queryClient],
+    [listProfile, queryClient],
   );
   const goSession = useCallback(
     (session: SessionSummary) => {
@@ -471,9 +484,9 @@ export function HistoryRoute() {
       // navigate so any async work that mounts as part of the detail
       // route reads the post-click value, not the previous one.
       setActiveSessionId(session.id);
-      navigate(`/tasks/${session.id}`);
+      navigate(sessionRoute(session.id, session.profile ?? listProfile));
     },
-    [bulkDeleteMode, navigate, selectedSessionIds, setActiveSessionId, toggleSelectedSession],
+    [bulkDeleteMode, listProfile, navigate, selectedSessionIds, setActiveSessionId, toggleSelectedSession],
   );
 
   const startRename = useCallback((session: SessionSummary) => {
@@ -522,7 +535,7 @@ export function HistoryRoute() {
       setOpenMenuId(null);
       setExportError("");
       try {
-        await exportSessionJson(session.id, activeProfile);
+        await exportSessionJson(session.id, session.profile ?? activeProfile);
       } catch (error) {
         setExportError(error instanceof Error ? error.message : "导出对话失败");
       }
@@ -744,6 +757,27 @@ export function HistoryRoute() {
             <span className={s.segCount}>{archivedCount}</span>
           </button>
         </div>
+        {canPickProfile ? (
+          <div className={s.seg} role="tablist" aria-label="档案筛选">
+            {profileNames.map((name) => (
+              <button
+                key={name}
+                type="button"
+                role="tab"
+                aria-selected={listProfile === name}
+                className={s.segItem}
+                data-active={listProfile === name ? "true" : undefined}
+                title={name === activeProfile ? `当前档案 ${name}` : `档案 ${name} 的对话`}
+                onClick={() => {
+                  setPickedListProfile(name === activeProfile ? null : name);
+                  setSelectedSessionIds(new Set());
+                }}
+              >
+                {name}
+              </button>
+            ))}
+          </div>
+        ) : null}
         </div>
       </div>
 

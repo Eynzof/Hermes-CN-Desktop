@@ -51,6 +51,7 @@ import {
   type SessionBranchMessage,
 } from "@/lib/session-branch";
 import { sessionCreateParams } from "@/lib/session-create";
+import { rememberSessionProfiles, sessionProfileOf, wireProfile } from "@/lib/session-profile";
 import {
   applyGatewayEventAtom,
   chatRuntimeBySessionAtom,
@@ -124,19 +125,23 @@ async function reattachActiveSessionAfterReconnect(): Promise<void> {
     await reattachAfterReconnect({
       getActiveSessionId: () => store.get(gwSessionIdAtom),
       resolvePersistentId: (id) => resolvePersistentSessionId(id) ?? id,
-      resume: async (persistentId) =>
-        SessionResumeResult.parse(
+      resume: async (persistentId) => {
+        // 别的档案的对话要带上它的档案，否则内核会去当前档案里找，找不到。
+        const profile = wireProfile(sessionProfileOf(persistentId));
+        return SessionResumeResult.parse(
           // Resuming can rebuild the agent server-side (minutes-scale, runs in
           // the gateway's long-handler pool) — give it far more than the
           // default request timeout; the UI already shows a transient
           // "reconnecting" state while this is pending.
           await getGatewayClient().request(
             "session.resume",
-            { session_id: persistentId },
+            { session_id: persistentId, ...(profile ? { profile } : {}) },
             { timeoutMs: 300_000 },
           ),
-        ),
+        );
+      },
       onResumed: (gatewaySessionId, persistentId, pendingClarify, turnStartedAt) => {
+        rememberSessionProfiles([[gatewaySessionId, sessionProfileOf(persistentId)]]);
         rememberSessionMapping(gatewaySessionId, persistentId);
         mirrorSessionWorkspaceMapping(gatewaySessionId, persistentId);
         store.set(gwSessionIdAtom, gatewaySessionId);
@@ -292,6 +297,7 @@ async function rememberPersistentSessionKey(gatewaySessionId: string) {
       "session.title",
     );
     if (result.session_key) {
+      rememberSessionProfiles([[result.session_key, sessionProfileOf(gatewaySessionId)]]);
       rememberSessionMapping(gatewaySessionId, result.session_key);
       mirrorSessionWorkspaceMapping(gatewaySessionId, result.session_key);
     }
@@ -301,6 +307,8 @@ async function rememberPersistentSessionKey(gatewaySessionId: string) {
 interface CreateSessionOptions {
   activate?: boolean;
   cwd?: string;
+  /** 在哪个档案里新建；不传或等于当前档案时不带 `profile`，和以前一样。 */
+  profile?: string | null;
   /** Composer thinking-effort to bake into the session at create time
    * (backend `session.create` param `reasoning_effort`, per-session override
    * — see lib/session-create.ts). Without it the backend builds the first
@@ -337,7 +345,8 @@ export function useGateway() {
   const activeProfile = useAtomValue(activeProfileAtom);
   const startPrompt = useCallback((params: Parameters<typeof startPromptInStore>[0]) => {
     const persistentId = resolvePersistentSessionId(params.sessionId) ?? params.sessionId;
-    const history = queryClient.getQueryData<MessagesResponse>(["session-messages", activeProfile, persistentId]);
+    const owner = sessionProfileOf(persistentId) ?? activeProfile;
+    const history = queryClient.getQueryData<MessagesResponse>(["session-messages", owner, persistentId]);
     startPromptInStore({
       ...params,
       // Capture at submission, before a refetch can include this new turn.
@@ -390,14 +399,21 @@ export function useGateway() {
 
   const createSession = useCallback(async (options?: CreateSessionOptions): Promise<string> => {
     ensureSubscribed();
+    const profile = wireProfile(options?.profile);
     const result = parseGatewayResult(
       SessionCreateResult,
       await getGatewayClient().request(
         "session.create",
-        sessionCreateParams(options?.cwd, options?.reasoningEffort),
+        { ...sessionCreateParams(options?.cwd, options?.reasoningEffort), ...(profile ? { profile } : {}) },
       ),
       "session.create",
     );
+    if (profile) {
+      rememberSessionProfiles([
+        [result.session_id, profile],
+        [result.stored_session_id, profile],
+      ]);
+    }
     if (options?.activate !== false) {
       adoptCreatedSession(result.session_id);
     }
@@ -412,15 +428,22 @@ export function useGateway() {
     if (options.messages.length === 0) throw new Error("当前对话还没有内容，无法分叉");
 
     ensureSubscribed();
+    // 分叉留在原对话的档案里。
+    const parentProfile = sessionProfileOf(parentSessionId);
+    const profile = wireProfile(parentProfile);
     const result = parseGatewayResult(
       SessionCreateResult,
       await getGatewayClient().request(
         "session.create",
-        sessionBranchCreateParams(parentSessionId, options.cwd, options.messages),
+        { ...sessionBranchCreateParams(parentSessionId, options.cwd, options.messages), ...(profile ? { profile } : {}) },
       ),
       "session.create",
     );
     const storedSessionId = result.stored_session_id?.trim() || result.session_id;
+    rememberSessionProfiles([
+      [result.session_id, parentProfile],
+      [storedSessionId, parentProfile],
+    ]);
 
     rememberSessionMapping(result.session_id, storedSessionId);
     setGwSessionId(result.session_id);
@@ -462,16 +485,24 @@ export function useGateway() {
     [setSessionError],
   );
 
-  const resumeSession = useCallback(async (persistentSessionId: string): Promise<string> => {
+  const resumeSession = useCallback(async (persistentSessionId: string, ownerProfile?: string | null): Promise<string> => {
     ensureSubscribed();
+    const owner = ownerProfile ?? sessionProfileOf(persistentSessionId);
+    const profile = wireProfile(owner);
     const result = parseGatewayResult(
       SessionResumeResult,
       await getGatewayClient().request("session.resume", {
         session_id: persistentSessionId,
+        ...(profile ? { profile } : {}),
       }),
       "session.resume",
     );
     const resumed = result.resumed ?? persistentSessionId;
+    rememberSessionProfiles([
+      [persistentSessionId, owner],
+      [resumed, owner],
+      [result.session_id, owner],
+    ]);
     rememberSessionMapping(result.session_id, resumed);
     mirrorSessionWorkspaceMapping(result.session_id, resumed);
     setGwSessionId(result.session_id);
@@ -583,10 +614,12 @@ export function useGateway() {
   );
 
   const getModelOptions = useCallback(
-    async (sessionId?: string): Promise<ModelOptionsResult> => {
+    async (sessionId?: string, profileName?: string | null): Promise<ModelOptionsResult> => {
       ensureSubscribed();
+      // 没有会话时（新对话）按选中的档案列模型：别的档案配的服务商可能不一样。
+      const profile = sessionId ? undefined : wireProfile(profileName);
       return getCachedModelOptions(
-        sessionId,
+        sessionId ?? (profile ? `profile:${profile}` : undefined),
         async () => parseGatewayResult(
           ModelOptionsResult,
           await getGatewayClient().request(
@@ -594,6 +627,7 @@ export function useGateway() {
             {
               slug_filter: MODEL_OPTIONS_SLUG_FILTER,
               ...(sessionId ? { session_id: sessionId } : {}),
+              ...(profile ? { profile } : {}),
             },
           ),
           "model.options",
@@ -936,6 +970,7 @@ export function useGateway() {
         "session.title",
       );
       if (result.session_key) {
+        rememberSessionProfiles([[result.session_key, sessionProfileOf(sessionId)]]);
         rememberSessionMapping(sessionId, result.session_key);
         mirrorSessionWorkspaceMapping(sessionId, result.session_key);
       }

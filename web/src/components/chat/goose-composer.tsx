@@ -9,6 +9,7 @@ import {
   type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 import { useAtomValue } from "jotai";
 import { useNavigate } from "react-router-dom";
@@ -155,6 +156,8 @@ interface GooseComposerProps {
   variant?: "default" | "big";
   /** Label shown on the left of the big-variant header bar. Default "新任务". */
   headerLabel?: string;
+  /** Extra control after the big-variant header label (e.g. the new-chat profile picker). */
+  headerExtra?: ReactNode;
   /** Empty-state hints shown when the textarea is empty. */
   hints?: ComposerHint[];
   /** Keyboard shortcut for submitting; defaults to the global composer setting. */
@@ -241,6 +244,7 @@ export function GooseComposer({
   flushBottom = false,
   variant = "default",
   headerLabel = "新对话",
+  headerExtra,
   loadingPlaceholder,
   hints,
   submitShortcut,
@@ -1373,6 +1377,7 @@ export function GooseComposer({
             <span className={s.bigHeaderLabel}>
               <span className={s.bigHeaderDot} aria-hidden="true" />
               {headerLabel}
+              {headerExtra}
             </span>
             <span className={s.bigHeaderRight}>
               <span className={s.bigHeaderChars}>{displayedTextLength} 字</span>

@@ -1,13 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MessagesResponse, SearchResult, SessionsResponse, SessionSummary } from "@hermes/protocol";
 import { deleteJSON, fetchJSON } from "@/lib/transport";
+import { getDefaultStore } from "jotai";
 import {
   deleteSessionsInBatches,
   fetchSessionsList,
   fetchSessionMessages,
+  mergeProfileSessionLists,
   withoutSearchResults,
   withoutSessions,
 } from "./use-sessions";
+import { activeProfileAtom } from "@/stores/ui";
+import { __resetUiStoreForTests } from "@/lib/ui-store";
+import { __resetSessionProfilesForTests, rememberSessionProfile, sessionProfileOf } from "@/lib/session-profile";
 
 vi.mock("@/lib/transport", () => ({
   fetchJSON: vi.fn(),
@@ -363,5 +368,85 @@ describe("新内核全新安装时的会话列表", () => {
   it("其它 503（存储忙、库损坏）照旧报错", async () => {
     mockFetchJSON.mockRejectedValueOnce(new Error('HTTP 503: {"detail":"Session store is busy (disk I/O or lock). Retry; the list was not cleared."}'));
     await expect(fetchSessionsList(50, 0)).rejects.toThrow("busy");
+  });
+});
+
+describe("多档案的对话", () => {
+  beforeEach(() => {
+    mockFetchJSON.mockReset();
+    mockDeleteJSON.mockReset();
+    __resetUiStoreForTests();
+    __resetSessionProfilesForTests();
+    getDefaultStore().set(activeProfileAtom, "default");
+  });
+
+  it("列别的档案的对话时带上 profile，并记下每一行属于哪个档案", async () => {
+    mockFetchJSON.mockResolvedValue({
+      ...sessionsPage(["w1", "w2"], 2, 50, 0),
+      sessions: [session("w1"), { ...session("w2"), profile: "work" }],
+    });
+
+    const result = await fetchSessionsList(50, 0, { profile: "work" });
+
+    expect(mockFetchJSON.mock.calls[0][0]).toBe("/api/sessions?limit=50&offset=0&order=recent&profile=work");
+    expect(result.sessions.map((row) => row.profile)).toEqual(["work", "work"]);
+    expect(sessionProfileOf("w1")).toBe("work");
+    expect(sessionProfileOf("w2")).toBe("work");
+  });
+
+  it("当前档案的列表请求和以前一样，不带 profile", async () => {
+    mockFetchJSON.mockResolvedValue(sessionsPage(["d1"], 1, 50, 0));
+
+    const result = await fetchSessionsList(50, 0, { profile: "default" });
+
+    expect(mockFetchJSON.mock.calls[0][0]).toBe("/api/sessions?limit=50&offset=0&order=recent");
+    expect(result.sessions[0]?.profile).toBe("default");
+  });
+
+  it("别的档案的对话按它的档案读消息，不去读当前档案的本地日志", async () => {
+    rememberSessionProfile("w1", "work");
+    mockFetchJSON.mockRejectedValue(new Error("HTTP 404: not found"));
+
+    await expect(fetchSessionMessages("w1")).rejects.toThrow("404");
+    expect(mockFetchJSON.mock.calls.map((call) => call[0])).toEqual(["/api/sessions/w1/messages?profile=work"]);
+  });
+
+  it("删除别的档案的对话：快照和 DELETE 都带上 profile", async () => {
+    rememberSessionProfile("w1", "work");
+    mockFetchJSON.mockResolvedValue({
+      session_id: "w1", exists: true, runtime_revision: 0, runtime_generation: 0, project_id: null,
+    });
+    mockDeleteJSON.mockResolvedValue({ ok: true, deleted_ids: ["w1"] });
+
+    const result = await deleteSessionsInBatches(["w1"]);
+
+    expect(result.succeededIds).toEqual(["w1"]);
+    expect(mockFetchJSON.mock.calls[0][0]).toBe("/api/sessions/w1/mutation-snapshot?profile=work");
+    const url = new URL(mockDeleteJSON.mock.calls[0][0], "http://x");
+    expect(url.pathname).toBe("/api/sessions/w1");
+    expect(url.searchParams.get("profile")).toBe("work");
+  });
+
+  it("几个档案的最近对话合成一个列表，按最近活动排序", () => {
+    const own: SessionsResponse = {
+      sessions: [{ ...session("d-new"), last_active: 30 }, { ...session("d-old"), last_active: 10 }],
+      total: 5,
+      limit: 50,
+      offset: 0,
+    };
+    const work: SessionsResponse = {
+      sessions: [{ ...session("w-mid"), last_active: 20, profile: "work" }, { ...session("d-old"), last_active: 10 }],
+      total: 2,
+      limit: 50,
+      offset: 0,
+    };
+
+    const merged = mergeProfileSessionLists([own, work, undefined], 50);
+
+    expect(merged?.sessions.map((row) => row.id)).toEqual(["d-new", "w-mid", "d-old"]);
+    expect(merged?.total).toBe(7);
+    // 别的档案还没读到：先只显示当前档案的，原样返回。
+    expect(mergeProfileSessionLists([own, undefined], 50)).toBe(own);
+    expect(mergeProfileSessionLists([undefined, work], 50)).toBeUndefined();
   });
 });
