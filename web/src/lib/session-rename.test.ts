@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renameSession } from "./session-rename";
 import { readSessionTitleOverrides } from "./session-ui-state";
 import { __resetUiStoreForTests } from "./ui-store";
+import { invalidateAttachedSessions, rememberSessionMapping } from "./session-map";
+import { __resetSessionProfilesForTests, rememberSessionProfile } from "./session-profile";
 
 beforeEach(() => {
   __resetUiStoreForTests();
@@ -65,10 +67,30 @@ describe("renameSession", () => {
     expect(result).toBe("OK");
     expect(setSessionTitle).toHaveBeenCalledTimes(2);
     expect(setSessionTitle).toHaveBeenNthCalledWith(2, "sess_3_resumed", "标题");
-    expect(resumeSession).toHaveBeenCalledWith("sess_3");
+    expect(resumeSession).toHaveBeenCalledWith("sess_3", undefined);
     const overrides = readSessionTitleOverrides();
     expect(overrides.sess_3).toBe("OK");
     expect(overrides.sess_3_resumed).toBe("OK");
+  });
+
+  it("给了档案时：连着的网关会话属于别的档案（同 id 的另一份）就不用它，按这个档案恢复", async () => {
+    invalidateAttachedSessions();
+    __resetSessionProfilesForTests();
+    rememberSessionMapping("gw-other", "sess_9");
+    rememberSessionProfile("gw-other", "restored-a");
+    const setSessionTitle = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Session not found"))
+      .mockResolvedValueOnce("OK");
+    const resumeSession = vi.fn().mockResolvedValue("gw-new");
+
+    await renameSession("sess_9", "标题", { setSessionTitle, resumeSession }, "default");
+
+    expect(setSessionTitle).toHaveBeenNthCalledWith(1, "sess_9", "标题");
+    expect(resumeSession).toHaveBeenCalledWith("sess_9", "default");
+    expect(setSessionTitle).toHaveBeenNthCalledWith(2, "gw-new", "标题");
+    invalidateAttachedSessions();
+    __resetSessionProfilesForTests();
   });
 
   it("persists locally when resume also reports session-not-found", async () => {

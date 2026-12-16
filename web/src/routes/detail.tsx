@@ -32,7 +32,7 @@ import {
 import { useSession, useSessionMessages, useSessions } from "@/hooks/use-sessions";
 import { useSkills } from "@/hooks/use-skills";
 import { useActiveProfileName } from "@/hooks/use-profiles";
-import { rememberSessionProfile, sessionRoute, useSessionProfile } from "@/lib/session-profile";
+import { gatewaySessionMatchesProfile, rememberSessionProfile, sessionRoute, useSessionProfile } from "@/lib/session-profile";
 import { useGateway } from "@/hooks/use-gateway";
 import { useConfig, useModelInfo } from "@/hooks/use-config";
 import { useModelOptions } from "@/hooks/use-model-options";
@@ -144,13 +144,8 @@ export function DetailRoute() {
     completePath,
   } = gateway;
   const { data: modelOptionsCache } = useModelOptions();
-  const skillsQuery = useSkills();
   const activeProfile = useActiveProfileName();
   const preview = useSessionPreviewPanel(activeProfile, resolvePersistentSessionId(urlTaskId));
-  const enabledSkills = useMemo(
-    () => (skillsQuery.data ?? []).filter((skill) => skill.enabled),
-    [skillsQuery.data],
-  );
   const [pickedModel, setPickedModel] = useState<{ sessionId: string; selection: ComposerModelSelection } | null>(null);
   const selectedModel = useMemo(() => {
     if (!taskId) return null;
@@ -165,6 +160,10 @@ export function DetailRoute() {
   const recoverCompletedTurnFromStoredMessages = useSetAtom(recoverCompletedTurnFromStoredMessagesAtom);
   const appendNotice = useSetAtom(appendNoticeAtom);
 
+  // 这个对话属于哪个档案。第一次渲染时记录可能还没写进去，先用链接上的 ?profile=。
+  // 同一个 id 可能在几个档案里（导入备份），运行时和续聊用的网关会话也按它挑。
+  const recordedProfile = useSessionProfile(resolvePersistentSessionId(taskId) ?? taskId);
+  const ownerProfile = routeProfile && urlTaskId === taskId ? routeProfile : recordedProfile;
   const {
     restSessionId,
     activeMappedGatewaySessionId,
@@ -173,7 +172,7 @@ export function DetailRoute() {
     runtime,
     runtimeIsBusy,
     isLiveSession,
-  } = useSessionResolution(taskId);
+  } = useSessionResolution(taskId, ownerProfile);
   const stop = useAtomValue(stoppingTurnsAtom)[runtimeSessionId ?? taskId ?? ""];
   const notices = useAtomValue(promptNoticesAtom);
   const deliveryNotices = useMemo(() => Object.values(notices).filter((notice) =>
@@ -222,13 +221,16 @@ export function DetailRoute() {
     taskId,
     usageGatewaySessionId,
   ]);
-  // 这个对话属于哪个档案。第一次渲染时记录可能还没写进去，先用链接上的 ?profile=。
-  const recordedProfile = useSessionProfile(restSessionId ?? taskId);
-  const ownerProfile = routeProfile && urlTaskId === taskId ? routeProfile : recordedProfile;
   const isOtherProfile = ownerProfile !== activeProfile;
   // 别的档案的对话：全局配置（思考强度、上下文窗口、朗读）按那个档案读。
   const { data: config } = useConfig(true, isOtherProfile ? ownerProfile : undefined);
   const { data: modelInfo } = useModelInfo(isOtherProfile ? ownerProfile : undefined);
+  // 技能菜单也按对话所属的档案列。
+  const skillsQuery = useSkills(isOtherProfile ? ownerProfile : undefined);
+  const enabledSkills = useMemo(
+    () => (skillsQuery.data ?? []).filter((skill) => skill.enabled),
+    [skillsQuery.data],
+  );
   useEffect(() => {
     if (urlTaskId && routeProfile) rememberSessionProfile(urlTaskId, routeProfile);
   }, [routeProfile, urlTaskId]);
@@ -362,7 +364,8 @@ export function DetailRoute() {
   const ensureGatewaySession = useCallback(async (): Promise<string> => {
     if (!taskId) throw new Error("缺少会话 ID");
     if (restSessionId) {
-      const attachedId = resolveGatewaySessionId(restSessionId);
+      // 只用这个档案那一份的网关会话：同一个 id 在别的档案里的那份可能也连着。
+      const attachedId = resolveGatewaySessionId(restSessionId, (id) => gatewaySessionMatchesProfile(id, ownerProfile));
       if (!attachedId || !isGatewaySessionAttached(attachedId)) return await resumeSession(restSessionId, ownerProfile);
       return attachedId;
     }

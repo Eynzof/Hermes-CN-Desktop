@@ -127,7 +127,9 @@ async function reattachActiveSessionAfterReconnect(): Promise<void> {
       resolvePersistentId: (id) => resolvePersistentSessionId(id) ?? id,
       resume: async (persistentId) => {
         // 别的档案的对话要带上它的档案，否则内核会去当前档案里找，找不到。
-        const profile = wireProfile(sessionProfileOf(persistentId));
+        // 先按断开前连着的网关会话找：同一个持久 id 可能在几个档案里（导入备份），网关会话 id 不会。
+        const attached = store.get(gwSessionIdAtom);
+        const profile = wireProfile((attached ? sessionProfileOf(attached) : undefined) ?? sessionProfileOf(persistentId));
         return SessionResumeResult.parse(
           // Resuming can rebuild the agent server-side (minutes-scale, runs in
           // the gateway's long-handler pool) — give it far more than the
