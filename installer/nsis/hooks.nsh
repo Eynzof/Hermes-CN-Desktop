@@ -83,6 +83,11 @@
   Pop $R2
   Pop $R1
   Pop $R0
+  ; $R0 is the version comparison of the maintenance page: 0 means the user chose
+  ; to uninstall. Otherwise a new version follows, so keep the login item.
+  ${If} $R0 <> 0
+    StrCpy $R1 "$R1 /KEEPAUTOSTART"
+  ${EndIf}
   ; Reading the optional digest of a legacy install sets the NSIS error flag.
   ; ExecWait must report only its own launch failure to the maintenance page.
   ClearErrors
@@ -144,4 +149,19 @@
     MessageBox MB_YESNO|MB_ICONQUESTION "是否同时删除个人数据（会话 / 配置 / 缓存）？$\r$\n位置：$INSTDIR\data" IDNO hermes_keep_userdata
     RMDir /r "$INSTDIR\data"
   hermes_keep_userdata:
+  ; 真正卸载时才删掉指向这里的开机自启记录（src/autostart.rs）。应用内更新带 /UPDATE，
+  ; 手动运行新安装包、先卸载再安装时带 /KEEPAUTOSTART（GuardHermesUninstallHandoff）。
+  ClearErrors
+  ${GetOptions} $CMDLINE "/KEEPAUTOSTART" $R3
+  ${If} ${Errors}
+  ${AndIf} $UpdateMode <> 1
+    ReadRegStr $R0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "HermesAgentCNDesktop"
+    StrCpy $R1 '"$INSTDIR\'
+    StrLen $R2 $R1
+    StrCpy $R0 $R0 $R2
+    ${If} $R0 == $R1
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "HermesAgentCNDesktop"
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "HermesAgentCNDesktop"
+    ${EndIf}
+  ${EndIf}
 !macroend

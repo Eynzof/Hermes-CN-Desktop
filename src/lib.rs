@@ -1,3 +1,4 @@
+pub mod autostart;
 pub mod bootstrap;
 pub mod coding_agents;
 pub mod commands;

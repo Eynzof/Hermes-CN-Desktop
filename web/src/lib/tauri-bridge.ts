@@ -793,6 +793,14 @@ const tauriBridge = {
     return invokeCommand("ui_store_record_event", { input });
   },
 
+  async autostartStatus(): Promise<import("@/lib/runtime").AutostartStatus> {
+    return invokeCommand("autostart_status");
+  },
+
+  async setAutostart(enabled: boolean): Promise<import("@/lib/runtime").AutostartStatus> {
+    return invokeCommand("set_autostart", { enabled });
+  },
+
   async desktopNotify(input: DesktopNotifyInput): Promise<DesktopNotifyResult> {
     return invokeCommand("desktop_notify", { input });
   },
