@@ -1,6 +1,21 @@
 import ReactDOMServer from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { getDefaultStore } from "jotai";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  profiles: [{ name: "default" }] as Array<{ name: string }>,
+  useConfig: vi.fn((_enabled?: boolean, _profile?: string | null) => ({ data: { agent: { reasoning_effort: "low" } } })),
+  useModelInfo: vi.fn((_profile?: string | null) => ({ data: { model: "test-model", provider: "test-provider" } })),
+  useSkills: vi.fn((_profile?: string | null) => ({
+    data: [],
+    error: null,
+    isError: false,
+    isFetching: false,
+    isLoading: false,
+  })),
+  useSessions: vi.fn((_limit?: number, _offset?: number, _opts?: { profile?: string | null }) => ({ data: { sessions: [] } })),
+}));
 
 vi.mock("@/hooks/use-gateway", () => ({
   useGateway: () => ({
@@ -18,8 +33,8 @@ vi.mock("@/hooks/use-create-and-send-session", () => ({
 }));
 
 vi.mock("@/hooks/use-config", () => ({
-  useConfig: () => ({ data: { agent: { reasoning_effort: "low" } } }),
-  useModelInfo: () => ({ data: { model: "test-model", provider: "test-provider" } }),
+  useConfig: mocks.useConfig,
+  useModelInfo: mocks.useModelInfo,
   useSaveConfig: () => ({ mutate: vi.fn() }),
 }));
 
@@ -28,24 +43,43 @@ vi.mock("@/hooks/use-model-options", () => ({
 }));
 
 vi.mock("@/hooks/use-skills", () => ({
-  useSkills: () => ({
-    data: [],
-    error: null,
-    isError: false,
-    isFetching: false,
-    isLoading: false,
-  }),
+  useSkills: mocks.useSkills,
 }));
 
 vi.mock("@/hooks/use-sessions", () => ({
-  useSessions: () => ({ data: { sessions: [] } }),
+  useSessions: mocks.useSessions,
 }));
+
+vi.mock("@/lib/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/runtime")>();
+  // 不展开 runtime：它有读 window 的 getter，测试环境没有 window。
+  const runtime = Object.create(actual.runtime, { isManaged: { value: () => true } });
+  return { ...actual, runtime };
+});
 
 vi.mock("@/hooks/use-profiles", () => ({
   useActiveProfileName: () => "default",
+  useProfiles: () => ({ data: mocks.profiles }),
 }));
 
 import { PanelComposer } from "./panel-composer";
+import { newChatProfileAtom } from "@/lib/session-profile";
+import { rememberNewChatReasoningEffort } from "@/lib/reasoning-effort";
+import { __resetUiStoreForTests } from "@/lib/ui-store";
+
+function render(): string {
+  return ReactDOMServer.renderToStaticMarkup(
+    <MemoryRouter>
+      <PanelComposer />
+    </MemoryRouter>,
+  );
+}
+
+afterEach(() => {
+  mocks.profiles = [{ name: "default" }];
+  getDefaultStore().set(newChatProfileAtom, null);
+  vi.clearAllMocks();
+});
 
 describe("PanelComposer", () => {
   it("在新任务工具栏显示当前推理强度入口", () => {
@@ -57,5 +91,46 @@ describe("PanelComposer", () => {
 
     expect(html).toContain("思考强度：低");
     expect(html).toContain(">思考<");
+  });
+
+  it("只有一个档案时不显示档案选择", () => {
+    expect(render()).not.toContain("新对话发给档案");
+  });
+
+  it("有多个档案时，新对话默认发给当前档案，读当前档案的配置", () => {
+    mocks.profiles = [{ name: "default" }, { name: "work" }];
+    const html = render();
+    expect(html).toContain("新对话发给档案 default");
+    expect(mocks.useModelInfo).toHaveBeenLastCalledWith(undefined);
+    expect(mocks.useConfig).toHaveBeenLastCalledWith(true, undefined);
+    expect(mocks.useSessions).toHaveBeenLastCalledWith(50, 0, { profile: "default" });
+  });
+
+  it("选了别的档案后，模型、配置、技能和 @对话 都按那个档案读，不切换当前档案", () => {
+    mocks.profiles = [{ name: "default" }, { name: "work" }];
+    getDefaultStore().set(newChatProfileAtom, "work");
+    const html = render();
+    expect(html).toContain("新对话发给档案 work");
+    expect(mocks.useModelInfo).toHaveBeenLastCalledWith("work");
+    expect(mocks.useConfig).toHaveBeenLastCalledWith(true, "work");
+    expect(mocks.useSkills).toHaveBeenLastCalledWith("work");
+    expect(mocks.useSessions).toHaveBeenLastCalledWith(50, 0, { profile: "work" });
+  });
+
+  it("记住的思考强度是当前档案的：新对话发给别的档案时按那个档案自己的配置", () => {
+    rememberNewChatReasoningEffort("high");
+    expect(render()).toContain("思考强度：高");
+
+    mocks.profiles = [{ name: "default" }, { name: "work" }];
+    getDefaultStore().set(newChatProfileAtom, "work");
+    expect(render()).toContain("思考强度：低");
+    __resetUiStoreForTests();
+  });
+
+  it("选中的档案已经不在了，就回到当前档案", () => {
+    mocks.profiles = [{ name: "default" }, { name: "work" }];
+    getDefaultStore().set(newChatProfileAtom, "gone");
+    expect(render()).toContain("新对话发给档案 default");
+    expect(mocks.useModelInfo).toHaveBeenLastCalledWith(undefined);
   });
 });

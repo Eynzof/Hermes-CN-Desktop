@@ -8,6 +8,7 @@ import type {
 } from "@/components/chat/composer-types";
 import type { StopOutcome } from "@/stores/stopping-turn";
 import { activeProfileAtom } from "@/stores/ui";
+import { rememberSessionProfile, sessionProfileOf, withProfileQuery } from "@/lib/session-profile";
 import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { promptNoticeKey, promptNoticesAtom, replayModelBySessionAtom } from "@/stores/prompt-recovery";
 import { mergeHermesUIMessages, messagesResponseToHermesUIMessages } from "@/components/chat/message-adapter";
@@ -45,7 +46,10 @@ async function readPreSendBoundary(id: string, previous?: HermesUIMessage): Prom
   try {
     const limit = previous ? 24 : 1;
     const history = await fetchJSON(
-      `/api/sessions/${encodeURIComponent(id)}/messages?order=latest&limit=${limit}&inline_images=false`,
+      withProfileQuery(
+        `/api/sessions/${encodeURIComponent(id)}/messages?order=latest&limit=${limit}&inline_images=false`,
+        sessionProfileOf(id),
+      ),
       { signal: controller.signal }, MessagesResponse,
     );
     if (previous) {
@@ -147,13 +151,17 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           "session.title", { session_id: sessionId }, { timeoutMs: 4000, connectTimeoutMs: 4000 },
         );
         persistentSessionId = title.session_key || sessionId;
+        rememberSessionProfile(persistentSessionId, sessionProfileOf(sessionId));
       }
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5000);
       try {
         const history = await fetchSessionMessages(persistentSessionId, controller.signal);
         if (!matchesHistory(persistentSessionId, history)) return false;
-        queryClient.setQueryData(["session-messages", profile, persistentSessionId], history);
+        queryClient.setQueryData(
+          ["session-messages", sessionProfileOf(persistentSessionId) ?? profile, persistentSessionId],
+          history,
+        );
         return true;
       } finally {
         clearTimeout(timer);

@@ -1,0 +1,45 @@
+.trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: 0;
+  background: transparent;
+  color: var(--h-text-3);
+  font-family: var(--h-font-cn);
+  font-size: 11px;
+  font-weight: 400;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.trigger:hover,
+.trigger[data-state="open"] {
+  border-color: var(--h-line);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+}
+
+.trigger[data-other="true"] {
+  border-color: var(--h-line);
+  color: var(--h-text);
+}
+
+.trigger:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.label {
+  color: var(--h-text-3);
+}
+
+.name {
+  max-width: 160px;
+  overflow: hidden;
+  font-family: var(--h-font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

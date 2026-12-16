@@ -197,6 +197,9 @@ export const SessionSummary = z.object({
   // ?include_archived=true. Absent on the default (active) list — the proxy
   // strips archived sessions there. See src/session_archive.rs.
   archived: z.union([z.boolean(), z.literal(0), z.literal(1)]).transform(Boolean).optional(),
+  // 1.0 内核给 /api/sessions 的每一行标上它属于哪个档案（请求带 ?profile= 时就是那个档案）。
+  // 桌面端据此在同一个内核里打开别的档案的对话，见 web/src/lib/session-profile.ts。
+  profile: z.string().optional(),
 });
 export type SessionSummary = z.infer<typeof SessionSummary>;
 

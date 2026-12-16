@@ -1,6 +1,7 @@
 import type { FsEntry, SessionSummary, SkillInfo } from "@hermes/protocol";
 import { resolveSkillOrigin } from "@/lib/skill-origin";
 import { sessionDisplayTitle } from "@/lib/session-title";
+import { sessionRoute } from "@/lib/session-profile";
 import { translateCategory, translateSkill } from "@/lib/skill-translations";
 import type { WorkspaceProject } from "@/lib/workspaces";
 
@@ -381,7 +382,7 @@ function buildSessionItems(sessions: readonly SessionSummary[]): CommandPaletteI
         subtitle: [model || "对话", preview].filter(Boolean).join(" · "),
         keywords: [session.id, title, preview, model, "session", "chat", "conversation", "会话", "对话"].filter(Boolean),
         icon: "history",
-        to: `/tasks/${encodeURIComponent(session.id)}`,
+        to: sessionRoute(session.id, session.profile),
         defaultVisible: index < 5,
         priority: index,
       });
