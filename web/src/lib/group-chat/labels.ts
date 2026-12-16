@@ -1,0 +1,65 @@
+import { humanizeGatewayError } from "@/lib/gateway-result";
+
+/**
+ * 成员回合失败 / 群暂停的原因码（Core `bots/failure_reasons.py` 与
+ * `gateway/hosted_room_discussion.py`）翻成中文。没收录的原因码原样显示。
+ */
+const REASON_TEXT: Record<string, string> = {
+  runtime_offline: "这个身份的运行环境不在线",
+  queued_expired: "排队太久，已过期",
+  delivery_timeout: "等待回复超时",
+  agent_blocked: "被安全策略拦下",
+  cancelled: "已取消",
+  provider_auth_or_access: "模型服务鉴权失败，请检查 API Key",
+  provider_quota_limit: "模型服务额度或余额不足",
+  provider_rate_limit: "模型服务限流，请稍后再试",
+  provider_server_error: "模型服务出错",
+  context_overflow: "上下文太长，超出模型上限",
+  missing_config: "这个身份还没配置模型",
+  model_unavailable: "模型不可用",
+  target_scope_unresolved: "读不到这个身份的配置",
+  unknown: "未知错误",
+  member_unavailable: "成员没有回应",
+  silent_round: "大家都没有新的补充",
+  max_rounds: "讨论轮数到上限",
+  max_messages: "发言条数到上限",
+  stopped: "已停止",
+  user_stop: "你停止了讨论",
+};
+
+export function groupReasonText(reason: unknown): string {
+  if (typeof reason !== "string" || !reason.trim()) return "";
+  return REASON_TEXT[reason] ?? reason;
+}
+
+/** 内核常见的英文报错，换成用户看得懂的中文。 */
+const ERROR_PATTERNS: ReadonlyArray<[RegExp, string]> = [
+  [/group chat worker is unavailable|hosted room driver is unavailable/i, "群聊服务没有运行，请重启 Hermes 后再试。"],
+  [/members must contain between/i, "一个群需要 2～6 个成员。"],
+  [/is not local to this gateway|profile '.*' is unavailable/i, "有成员身份不在这台电脑上，可能已被删除。"],
+  [/member handles must be unique/i, "成员名字重复了。"],
+  [/room is disbanded/i, "这个群已经解散。"],
+  [/room approval is no longer pending/i, "这条审批已经结束了（可能已超时或被停止）。"],
+  [/user payload must contain text/i, "消息不能为空。"],
+  [/user payload text must be a bounded string/i, "消息太长了。"],
+  [/managed by another gateway/i, "这个群由另一个 Hermes 网关管理，这里不能修改。"],
+  [/already used every continue/i, "这轮讨论的「继续」次数已经用完了。"],
+  [/discussion is not paused/i, "这轮讨论已经不在暂停状态。"],
+  [/room kept changing/i, "群里刚有新动静，请再点一次「继续」。"],
+  [/no retryable room task/i, "这条任务已经不需要重试了。"],
+  [/expected_revision|revision mismatch|stale revision/i, "群信息刚被别处修改过，请刷新后再试。"],
+];
+
+export function groupErrorText(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? "");
+  for (const [pattern, text] of ERROR_PATTERNS) {
+    if (pattern.test(raw)) return text;
+  }
+  return humanizeGatewayError(error);
+}
+
+export const ROUTING_LABELS: Record<"everyone" | "lead" | "auto", { title: string; hint: string }> = {
+  everyone: { title: "每个人都回答", hint: "没 @ 人的消息，群里每个成员都会回复。" },
+  auto: { title: "自动挑人回答", hint: "没 @ 人时，由辅助模型挑最合适的成员回复。" },
+  lead: { title: "组长分配", hint: "没 @ 人时，交给组长决定谁来回答。" },
+};

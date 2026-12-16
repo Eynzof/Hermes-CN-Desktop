@@ -1,0 +1,58 @@
+.stack {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-family: var(--h-font-cn);
+}
+
+.card {
+  display: grid;
+  gap: 8px;
+  padding: 12px 12px;
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-pane);
+  outline: none;
+}
+
+.card[data-kind="approval"] {
+  border-color: var(--h-warn-border, var(--h-warn));
+  background: var(--h-warn-soft, var(--h-bg-soft));
+}
+
+.card:focus-visible {
+  box-shadow: 0 0 0 2px var(--h-accent-border, var(--h-accent));
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--h-text);
+  font-size: 13px;
+}
+
+.desc {
+  color: var(--h-text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.command {
+  margin: 0;
+  padding: 8px 8px;
+  max-height: 120px;
+  overflow: auto;
+  border: 1px solid var(--h-line-soft);
+  background: var(--h-bg-code, var(--h-bg-soft));
+  color: var(--h-text);
+  font-family: var(--h-font-mono, monospace);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

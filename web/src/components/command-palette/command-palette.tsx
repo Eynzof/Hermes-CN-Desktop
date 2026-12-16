@@ -24,6 +24,7 @@ import {
   Settings,
   Sparkles,
   TerminalSquare,
+  Users,
   type LucideIcon,
 } from "lucide-react";
 import { FsListResponse } from "@hermes/protocol";
@@ -60,6 +61,7 @@ const ICONS: Record<CommandPaletteIconKey, LucideIcon> = {
   debug: Bug,
   file: FileText,
   folder: Folder,
+  group: Users,
   health: HeartPulse,
   history: History,
   mcp: Puzzle,

@@ -1,0 +1,163 @@
+import {
+  GroupsApproveResult,
+  GroupsCapabilitiesResult,
+  GroupsContextResult,
+  GroupsContinueResult,
+  GroupsDisbandResult,
+  GroupsListResult,
+  GroupsLogResult,
+  GroupsRetryResult,
+  GroupsRoomResult,
+  GroupsSendResult,
+  GroupsStateResult,
+  GroupsStopResult,
+  type GroupRoom,
+  type GroupRoomEvent,
+  type GroupRoutingMode,
+} from "@hermes/protocol";
+import { getGatewayClient } from "@/lib/gateway-client";
+import { parseGatewayResult } from "@/lib/gateway-result";
+import type { GroupRosterEntry } from "./roster";
+import { newEventId } from "./roster";
+
+/**
+ * `groups.*` JSON-RPC 的薄封装。群聊由内核（dashboard 进程里的 hosted room
+ * 服务）托管：成员回合、轮次、暂停都在内核里跑，桌面端只负责发消息和展示日志。
+ */
+
+async function call<T>(schema: { parse: (value: unknown) => T }, method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<T> {
+  const raw = await getGatewayClient().request(method, params, timeoutMs ? { timeoutMs } : undefined);
+  return parseGatewayResult(schema, raw, method);
+}
+
+export function fetchGroupCapabilities() {
+  return call(GroupsCapabilitiesResult, "groups.capabilities", {});
+}
+
+/** 列出全部群（分页拉完），最近有动静的在前。 */
+export async function fetchGroupRooms(): Promise<GroupRoom[]> {
+  const rooms: GroupRoom[] = [];
+  let offset: number | null | undefined = 0;
+  for (let page = 0; page < 20 && offset !== null && offset !== undefined; page += 1) {
+    const result: GroupsListResult = await call(GroupsListResult, "groups.list", { limit: 200, offset });
+    rooms.push(...result.rooms);
+    offset = result.next_offset;
+  }
+  return rooms;
+}
+
+export function fetchGroupState(roomId: string) {
+  return call(GroupsStateResult, "groups.state", { room_id: roomId });
+}
+
+/** 从 `sinceSeq` 之后把日志一页页拉完。 */
+export async function fetchGroupLog(
+  roomId: string,
+  sinceSeq: number,
+  limit = 500,
+): Promise<{ events: GroupRoomEvent[]; latestSeq: number }> {
+  const events: GroupRoomEvent[] = [];
+  let cursor = sinceSeq;
+  let latestSeq = sinceSeq;
+  for (let page = 0; page < 200; page += 1) {
+    const result = await call(GroupsLogResult, "groups.log", { room_id: roomId, since_seq: cursor, limit });
+    events.push(...result.events);
+    latestSeq = result.latest_seq;
+    if (!result.has_more || result.cursor <= cursor) break;
+    cursor = result.cursor;
+  }
+  return { events, latestSeq };
+}
+
+export function createGroupRoom(input: { roomId: string; name: string; members: GroupRosterEntry[] }) {
+  return call(GroupsRoomResult, "groups.create", {
+    room_id: input.roomId,
+    name: input.name,
+    members: input.members,
+  });
+}
+
+/**
+ * 在群里发一句话。`threadId` 留空表示开新话题（用这条消息自己的 id）；
+ * 回复某条消息时沿用它的话题。
+ */
+export function sendGroupMessage(input: { roomId: string; text: string; threadId?: string; eventId?: string }) {
+  const eventId = input.eventId ?? newEventId();
+  return call(GroupsSendResult, "groups.send", {
+    room_id: input.roomId,
+    event_id: eventId,
+    payload: { text: input.text, thread_id: input.threadId ?? eventId },
+  });
+}
+
+export function stopGroupRoom(roomId: string) {
+  return call(GroupsStopResult, "groups.stop", { room_id: roomId, cancel_id: newEventId() });
+}
+
+export function continueGroupDiscussion(roomId: string, discussionEventId: string) {
+  return call(GroupsContinueResult, "groups.continue", {
+    room_id: roomId,
+    discussion_event_id: discussionEventId,
+  });
+}
+
+export function approveGroupAction(input: {
+  roomId: string;
+  memberId: string;
+  taskId: string;
+  executionGeneration: number;
+  requestId: string;
+  choice: "once" | "deny";
+}) {
+  return call(GroupsApproveResult, "groups.approve", {
+    room_id: input.roomId,
+    member_id: input.memberId,
+    task_id: input.taskId,
+    execution_generation: input.executionGeneration,
+    request_id: input.requestId,
+    choice: input.choice,
+  });
+}
+
+export function retryGroupTask(input: { roomId: string; taskId: string; memberId?: string; executionGeneration?: number }) {
+  return call(GroupsRetryResult, "groups.retry", {
+    room_id: input.roomId,
+    task_id: input.taskId,
+    ...(input.memberId ? { member_id: input.memberId } : {}),
+    ...(typeof input.executionGeneration === "number" ? { execution_generation: input.executionGeneration } : {}),
+  });
+}
+
+export function renameGroupRoom(roomId: string, name: string) {
+  return call(GroupsRoomResult, "groups.rename", { room_id: roomId, event_id: newEventId(), name });
+}
+
+export function setGroupContext(input: {
+  roomId: string;
+  purpose: string;
+  notes: string;
+  routing?: GroupRoutingMode;
+  leadMemberId?: string;
+}) {
+  return call(GroupsContextResult, "groups.context", {
+    room_id: input.roomId,
+    event_id: newEventId(),
+    purpose: input.purpose,
+    notes: input.notes,
+    ...(input.routing ? { routing: input.routing } : {}),
+    ...(input.routing === "lead" ? { lead_member_id: input.leadMemberId ?? "" } : {}),
+  });
+}
+
+export function updateGroupMembers(input: { roomId: string; expectedRevision: number; members: GroupRosterEntry[] }) {
+  return call(GroupsRoomResult, "groups.members.update", {
+    room_id: input.roomId,
+    event_id: newEventId(),
+    expected_revision: input.expectedRevision,
+    members: input.members,
+  });
+}
+
+export function disbandGroupRoom(roomId: string) {
+  return call(GroupsDisbandResult, "groups.disband", { room_id: roomId, cancel_id: newEventId() });
+}

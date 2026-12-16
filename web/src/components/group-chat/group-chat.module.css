@@ -1,0 +1,215 @@
+/* 群聊公共样式：头像、对话框、表单行。颜色、字号都走设计 token。 */
+
+.avatar {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0;
+  color: var(--h-accent-contrast, #fff);
+  font-family: var(--h-font-cn);
+  font-weight: 650;
+  line-height: 1;
+  user-select: none;
+}
+
+.avatar[data-tone="0"] { background: var(--persimmon); }
+.avatar[data-tone="1"] { background: var(--moss); }
+.avatar[data-tone="2"] { background: var(--sky); }
+.avatar[data-tone="3"] { background: var(--plum); }
+.avatar[data-tone="4"] { background: var(--amber); }
+.avatar[data-tone="5"] { background: var(--rust); }
+
+/* ── 对话框 ─────────────────────────────────────────── */
+
+.dialog {
+  width: min(520px, calc(100vw - 32px));
+  font-family: var(--h-font-cn);
+}
+
+.dialogHead {
+  padding: 20px 20px 4px;
+}
+
+.dialogHead h2 {
+  margin: 0;
+  color: var(--h-text);
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.dialogHead p {
+  margin: 8px 0 0;
+  color: var(--h-text-3);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.dialogBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 20px 8px;
+  display: grid;
+  gap: 16px;
+}
+
+.dialogFoot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--h-line-soft);
+}
+
+.dialogFoot .footNote {
+  margin-right: auto;
+  color: var(--h-text-3);
+  font-size: 12px;
+}
+
+.field {
+  display: grid;
+  gap: 8px;
+}
+
+.fieldLabel {
+  color: var(--h-text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.fieldHint {
+  color: var(--h-text-3);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.textInput,
+.textArea,
+.select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  border: 1px solid var(--h-line);
+  border-radius: 0;
+  background: var(--h-bg-input);
+  color: var(--h-text);
+  font-family: var(--h-font-cn);
+  font-size: 13px;
+  outline: none;
+}
+
+.textArea {
+  min-height: 64px;
+  resize: vertical;
+  line-height: 1.55;
+}
+
+.textInput:focus,
+.textArea:focus,
+.select:focus {
+  border-color: var(--h-accent-border, var(--h-accent));
+}
+
+.memberList {
+  display: grid;
+  gap: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--h-line-soft);
+  padding: 4px;
+}
+
+.memberOption {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 8px;
+  cursor: pointer;
+  color: var(--h-text);
+  font-size: 13px;
+}
+
+.memberOption:hover {
+  background: var(--h-bg-soft);
+}
+
+.memberOption[data-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.memberOption input {
+  margin: 0;
+  accent-color: var(--h-accent);
+}
+
+.memberOptionText {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.memberOptionName {
+  font-weight: 600;
+}
+
+.memberOptionMeta {
+  overflow: hidden;
+  color: var(--h-text-3);
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.radioList {
+  display: grid;
+  gap: 4px;
+}
+
+.radioOption {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 8px;
+  border: 1px solid var(--h-line-soft);
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--h-text);
+}
+
+.radioOption[data-checked="true"] {
+  border-color: var(--h-accent-border, var(--h-accent));
+  background: var(--h-accent-soft);
+}
+
+.radioOption input {
+  margin: 4px 0 0;
+  accent-color: var(--h-accent);
+}
+
+.radioOption small {
+  display: block;
+  margin-top: 4px;
+  color: var(--h-text-3);
+  font-size: 11px;
+}
+
+.error {
+  color: var(--h-err);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.dangerZone {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--h-line);
+  color: var(--h-text-3);
+  font-size: 12px;
+}

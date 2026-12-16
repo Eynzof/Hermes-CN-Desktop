@@ -1,0 +1,104 @@
+.composer {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-input);
+  font-family: var(--h-font-cn);
+}
+
+.composer:focus-within {
+  border-color: var(--h-accent-border, var(--h-accent));
+}
+
+.composer[data-disabled="true"] {
+  opacity: 0.7;
+}
+
+.input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 52px;
+  max-height: 220px;
+  padding: 12px 12px 4px;
+  border: none;
+  background: transparent;
+  color: var(--h-text);
+  font-family: var(--h-font-cn);
+  font-size: 14px;
+  line-height: 1.6;
+  resize: none;
+  outline: none;
+  field-sizing: content;
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 8px;
+}
+
+.hint {
+  flex: 1;
+  color: var(--h-text-4, var(--h-text-3));
+  font-size: 11px;
+}
+
+.mentionButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+}
+
+.mentionButton:hover:not(:disabled) {
+  border-color: var(--h-line);
+  color: var(--h-text);
+}
+
+.mentionMenu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 8px;
+  z-index: 20;
+  min-width: 220px;
+  max-height: 240px;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-soft, none);
+}
+
+.mentionOption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px;
+  color: var(--h-text);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.mentionOption[data-active="true"] {
+  background: var(--h-accent-soft);
+}
+
+.mentionLabel {
+  font-weight: 600;
+}
+
+.mentionHandle {
+  margin-left: auto;
+  color: var(--h-text-3);
+  font-size: 11px;
+}

@@ -21,6 +21,7 @@ export type CommandPaletteIconKey =
   | "debug"
   | "file"
   | "folder"
+  | "group"
   | "health"
   | "history"
   | "mcp"
@@ -129,6 +130,16 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
     icon: "project",
     action: { type: "navigate", to: "/kanban" },
     defaultVisible: true,
+    priority: 3,
+  },
+  {
+    id: "command-groups",
+    group: "commands",
+    label: "群聊",
+    subtitle: "/groups · 把几个身份拉进一个群一起讨论",
+    keywords: ["group", "groups", "group chat", "room", "bot", "群聊", "群", "多人", "多身份"],
+    icon: "group",
+    action: { type: "navigate", to: "/groups" },
     priority: 3,
   },
   {
