@@ -13,6 +13,8 @@ import {
   botMetaOf,
   parseRoster,
   toAgents,
+  writeAgentAvatar,
+  writeAgentDescription,
   writeBotMeta,
 } from "./roster";
 
@@ -152,5 +154,40 @@ describe("名册：写入和建常驻对话", () => {
     expect(BOT_CHAT_TITLE).toBe("Bot Chat");
     // 当前档案自己的常驻对话不带 profile，请求和单档案时一样。
     expect(botChatCreateParams("default")).not.toHaveProperty("profile");
+  });
+});
+
+describe("名册：编辑", () => {
+  afterEach(() => h.request.mockReset());
+
+  it("颜色只认色值，别的写法当没设", () => {
+    const agents = toAgents(parseRoster({
+      profiles: [
+        row("a", { ui_meta: { "hermes-bots": { color: "#10B981" } } }),
+        row("b", { ui_meta: { "hermes-bots": { color: "green" } } }),
+        row("c", { ui_meta: { "hermes-bots": {} } }),
+      ],
+    }));
+    expect(agents.map((a) => [a.name, a.color])).toEqual([["a", "#10b981"], ["b", undefined], ["c", undefined]]);
+  });
+
+  it("简介写进档案的 description", async () => {
+    h.request.mockResolvedValue({ ok: true, applied: { description: true } });
+    await writeAgentDescription("alice", "  查资料  ");
+    expect(h.request).toHaveBeenCalledWith("profiles.configure", { name: "alice", description: "查资料" });
+    h.request.mockResolvedValue({ ok: false, applied: { description: false } });
+    await expect(writeAgentDescription("alice", "x")).rejects.toThrow("没能保存简介");
+  });
+
+  it("头像：换图传 data，去掉传 clear", async () => {
+    h.request.mockResolvedValue({ ok: true, asset: "avatar", size: 3 });
+    await writeAgentAvatar("alice", "data:image/png;base64,AAAA");
+    await writeAgentAvatar("alice", null);
+    expect(h.request.mock.calls).toEqual([
+      ["profiles.set_asset", { name: "alice", asset: "avatar", data: "data:image/png;base64,AAAA" }],
+      ["profiles.set_asset", { name: "alice", asset: "avatar", clear: true }],
+    ]);
+    h.request.mockResolvedValue({ ok: false });
+    await expect(writeAgentAvatar("alice", null)).rejects.toThrow("没能去掉头像");
   });
 });

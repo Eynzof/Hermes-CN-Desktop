@@ -12,6 +12,8 @@ import {
   fetchAgentAvatar,
   fetchRoster,
   toAgents,
+  writeAgentAvatar,
+  writeAgentDescription,
   writeBotMeta,
   type Agent,
   type BotMeta,
@@ -192,10 +194,51 @@ export function useCreateAgent() {
   });
 }
 
+export const agentAvatarKey = (name: string) => ["agents", "avatar", name] as const;
+
+export interface EditAgentInput {
+  name: string;
+  /** 要改的标记字段（头衔、颜色）；值是 undefined 的字段会被去掉。不改就不传。 */
+  meta?: Partial<BotMeta>;
+  /** 新简介；不改就不传。 */
+  description?: string;
+  /** 新头像（data URL）；null 是去掉头像；不改就不传。 */
+  avatar?: string | null;
+}
+
+/**
+ * 编辑智能体：头衔和颜色写进智能体标记，简介写进档案，头像另存。三样分开写，
+ * 只写改过的；哪一样没写成就说哪一样，前面写成的不回滚。
+ */
+export function useEditAgent() {
+  const queryClient = useQueryClient();
+  return useMutation<void, Error, EditAgentInput>({
+    mutationFn: async ({ name, meta, description, avatar }) => {
+      const step = async (what: string, run: () => Promise<void>) => {
+        try {
+          await run();
+        } catch (error) {
+          const reason = error instanceof Error && error.message ? error.message : "没有成功";
+          throw new Error(`${what}没保存：${reason}`);
+        }
+      };
+      if (meta) await step("头衔和颜色", () => updateAgentMeta(queryClient, name, meta));
+      if (description !== undefined) await step("简介", () => writeAgentDescription(name, description));
+      if (avatar !== undefined) {
+        await step("头像", () => writeAgentAvatar(name, avatar));
+        // 马上换掉缓存里的图；去掉头像时把旧图清掉，免得名册刷新前还显示旧的。
+        if (avatar === null) queryClient.removeQueries({ queryKey: agentAvatarKey(name) });
+        else queryClient.setQueryData(agentAvatarKey(name), avatar);
+      }
+    },
+    onSettled: () => invalidateRoster(queryClient),
+  });
+}
+
 /** 上传过头像的智能体，取它的头像图片。 */
 export function useAgentAvatar(agent: Pick<Agent, "name" | "hasAvatar"> | null | undefined) {
   return useQuery<string | null>({
-    queryKey: ["agents", "avatar", agent?.name ?? ""],
+    queryKey: agentAvatarKey(agent?.name ?? ""),
     queryFn: () => fetchAgentAvatar(agent!.name),
     enabled: !!agent?.hasAvatar,
     staleTime: 5 * 60_000,

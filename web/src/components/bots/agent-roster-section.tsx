@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Popover } from "@hermes/shared-ui";
-import { EyeOff, MoreHorizontal, Plus, Settings2 } from "lucide-react";
+import { EyeOff, MoreHorizontal, Pencil, Plus } from "lucide-react";
 import { useAgents, useOpenAgentChat, useUpdateAgent } from "@/hooks/use-agents";
 import { sessionIdMatches } from "@/lib/session-activity";
 import type { Agent } from "@/lib/bots/roster";
@@ -31,14 +31,14 @@ function AgentRow({
   opening,
   onOpen,
   onHide,
-  onManage,
+  onEdit,
 }: {
   agent: Agent;
   active: boolean;
   opening: boolean;
   onOpen: () => void;
   onHide: () => void;
-  onManage: () => void;
+  onEdit: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const preview = agent.canonical?.preview || "还没聊过";
@@ -99,8 +99,8 @@ function AgentRow({
               </button>
             </Popover.Close>
             <Popover.Close asChild>
-              <button type="button" role="menuitem" onClick={onManage}>
-                <Settings2 size={12} /> 管理智能体
+              <button type="button" role="menuitem" onClick={onEdit}>
+                <Pencil size={12} /> 编辑智能体
               </button>
             </Popover.Close>
           </Popover.Content>
@@ -144,7 +144,7 @@ export function AgentRosterSection({ activeSessionId }: { activeSessionId: strin
           opening={open.isPending && open.variables === agent.name}
           onOpen={() => open.mutate(agent.name)}
           onHide={() => update.mutate({ name: agent.name, patch: { hidden: true } })}
-          onManage={() => navigate("/agents")}
+          onEdit={() => navigate(`/agents?edit=${encodeURIComponent(agent.name)}`)}
         />
       ))}
       {hidden.length > 0 ? (

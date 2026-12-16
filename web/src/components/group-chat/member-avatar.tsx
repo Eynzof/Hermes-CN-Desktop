@@ -7,14 +7,24 @@ export function avatarToneOf(key: string): number {
   return hash % 6;
 }
 
-/** 群成员头像：取名字首字，颜色按身份名固定。 */
-export function MemberAvatar({ name, seed, size = 28 }: { name: string; seed?: string; size?: number }) {
+/** 群成员头像：取名字首字，颜色按身份名固定；给了 `color`（智能体自己选的颜色）就用它。 */
+export function MemberAvatar({
+  name,
+  seed,
+  size = 28,
+  color,
+}: {
+  name: string;
+  seed?: string;
+  size?: number;
+  color?: string;
+}) {
   const initial = Array.from(name.trim())[0]?.toUpperCase() ?? "?";
   return (
     <span
       className={s.avatar}
       data-tone={avatarToneOf(seed ?? name)}
-      style={{ width: size, height: size, fontSize: Math.round(size * 0.46) }}
+      style={{ width: size, height: size, fontSize: Math.round(size * 0.46), ...(color ? { background: color } : {}) }}
       aria-hidden="true"
     >
       {initial}
