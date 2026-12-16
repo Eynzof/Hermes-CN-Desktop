@@ -5,6 +5,8 @@ import { __resetUiStoreForTests, readUiValue } from "./ui-store";
 import { invalidateAttachedSessions, rememberSessionMapping } from "./session-map";
 import {
   __resetSessionProfilesForTests,
+  isSharedSessionId,
+  noteListedSessions,
   rememberSessionProfile,
   rememberSessionProfiles,
   sessionProfileOf,
@@ -65,4 +67,71 @@ describe("session-profile", () => {
     expect(sessionRoute("s-unknown")).toBe("/tasks/s-unknown");
     expect(sessionRoute("a/b", "x y")).toBe("/tasks/a%2Fb?profile=x%20y");
   });
+
+  describe("同一个 id 在几个档案里（导入备份把 state.db 原样恢复成新档案）", () => {
+    it("没打开过时按当前档案，不管哪个档案的列表先到", () => {
+      noteListedSessions("restored-a", ["s1"]);
+      noteListedSessions("default", ["s1", "s2"]);
+      expect(sessionProfileOf("s1")).toBe("default");
+
+      __resetUiStoreForTests();
+      __resetSessionProfilesForTests();
+      noteListedSessions("default", ["s1"]);
+      noteListedSessions("restored-a", ["s1"]);
+      expect(sessionProfileOf("s1")).toBe("default");
+      expect(isSharedSessionId("s1")).toBe(true);
+    });
+
+    it("打开、续聊过哪一份就按哪一份；列表刷新不改", () => {
+      noteListedSessions("default", ["s1"]);
+      noteListedSessions("restored-a", ["s1"]);
+      rememberSessionProfile("s1", "restored-a");
+      expect(sessionProfileOf("s1")).toBe("restored-a");
+
+      noteListedSessions("default", ["s1"]);
+      noteListedSessions("restored-a", ["s1"]);
+      expect(sessionProfileOf("s1")).toBe("restored-a");
+
+      rememberSessionProfile("s1", "default");
+      expect(sessionProfileOf("s1")).toBe("default");
+    });
+
+    it("链接总是带上档案，当前档案的那份也带；不重名的链接和以前一样", () => {
+      noteListedSessions("default", ["s1", "s2"]);
+      noteListedSessions("restored-a", ["s1"]);
+      expect(sessionRoute("s1", "default")).toBe("/tasks/s1?profile=default");
+      expect(sessionRoute("s1", "restored-a")).toBe("/tasks/s1?profile=restored-a");
+      expect(sessionRoute("s2", "default")).toBe("/tasks/s2");
+      expect(isSharedSessionId("s2")).toBe(false);
+    });
+
+    it("写进存储：重名的记成一组，读回来顺序不变", () => {
+      noteListedSessions("default", ["s1", "s2"]);
+      noteListedSessions("restored-a", ["s1"]);
+      expect(readUiValue("hermes.session-profiles", {})).toEqual({ s1: ["restored-a", "default"], s2: "default" });
+      __resetSessionProfilesForTests();
+      expect(sessionProfileOf("s1")).toBe("default");
+      expect(isSharedSessionId("s1")).toBe(true);
+    });
+  });
+
+  it("切换档案后 UI 存储换成新档案那份：并进内存，写入时不盖掉新档案原有的记录", () => {
+    rememberSessionProfile("s-old", "work");
+    // 切换档案：UI 存储重新加载成新档案的那份（里面是新档案上次记下的）。
+    __resetUiStoreForTests({ "hermes.session-profiles": { "s-new": "default", "s-both": ["work", "default"] } });
+    getDefaultStore().set(activeProfileAtom, "work");
+
+    expect(sessionProfileOf("s-new")).toBe("default");
+    expect(sessionProfileOf("s-both")).toBe("default");
+    expect(sessionProfileOf("s-old")).toBe("work");
+
+    rememberSessionProfile("s-3", "default");
+    expect(readUiValue("hermes.session-profiles", {})).toEqual({
+      "s-old": "work",
+      "s-new": "default",
+      "s-both": ["work", "default"],
+      "s-3": "default",
+    });
+  });
 });
+

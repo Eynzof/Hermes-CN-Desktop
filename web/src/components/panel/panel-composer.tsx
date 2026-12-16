@@ -85,8 +85,15 @@ export function PanelComposer() {
   const selectedModel = isOtherProfile
     ? (otherProfileModel?.profile === chatProfile ? otherProfileModel.selection : null)
     : lastUsedModel;
-  const [reasoningEffortOverride, setReasoningEffortOverride] =
+  // 思考强度和模型一样：记住的是当前档案的；发给别的档案时只用这次在这里选的，默认按那个档案自己的配置，
+  // 也不写回当前档案的记录。
+  const [rememberedEffort, setRememberedEffort] =
     useState<ReasoningEffort | null>(readNewChatReasoningEffort);
+  const [otherProfileEffort, setOtherProfileEffort] =
+    useState<{ profile: string; effort: ReasoningEffort } | null>(null);
+  const reasoningEffortOverride = isOtherProfile
+    ? (otherProfileEffort?.profile === chatProfile ? otherProfileEffort.effort : null)
+    : rememberedEffort;
   const [prefilledDraft, setPrefilledDraft] = useState({ text: "", nonce: 0 });
   const [prefill, setPrefill] = useAtom(composerPrefillAtom);
   const composerSubmitShortcut = useAtomValue(composerSubmitShortcutAtom);
@@ -199,9 +206,13 @@ export function PanelComposer() {
   const reasoningEffort = reasoningEffortOverride ?? configReasoningEffort;
 
   const onReasoningEffortSelect = useCallback((effort: ReasoningEffort) => {
-    setReasoningEffortOverride(effort);
+    if (profileOverride) {
+      setOtherProfileEffort({ profile: profileOverride, effort });
+      return;
+    }
+    setRememberedEffort(effort);
     rememberNewChatReasoningEffort(effort);
-  }, []);
+  }, [profileOverride]);
 
   const onSelectAndSetDefault = useCallback(async (selection: ComposerModelSelection) => {
     if (!config) throw new Error("配置还没加载完，请稍后再试");

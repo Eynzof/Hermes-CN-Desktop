@@ -175,13 +175,26 @@ function sessionPath(id: string): string {
   return `/api/sessions/${encodeURIComponent(id)}`;
 }
 
-/** 别的档案的对话要带上 `profile`，否则内核在当前档案里找不到它。 */
+/** 一个对话和它所属的档案。同一个 id 可能出现在几个档案里（导入备份），列表行上的档案为准。 */
+export interface SessionRef {
+  id: string;
+  profile?: string | null;
+}
+
+function refOf(target: string | SessionRef): { id: string; profile: string | undefined } {
+  const id = typeof target === "string" ? target : target.id;
+  const given = typeof target === "string" ? "" : target.profile?.trim() ?? "";
+  return { id, profile: given || sessionProfileOf(id) };
+}
+
+/** 别的档案的对话要带上 `profile`，否则内核在当前档案里找不到它。不传档案时按记录找。 */
 export function fetchSessionMutationSnapshot(
   id: string,
   transport: SessionMutationTransport = defaultTransport,
+  profile: string | null | undefined = sessionProfileOf(id),
 ): Promise<SessionMutationSnapshot> {
   return transport.fetchJSON<SessionMutationSnapshot>(
-    withProfileQuery(`${sessionPath(id)}/mutation-snapshot`, sessionProfileOf(id)),
+    withProfileQuery(`${sessionPath(id)}/mutation-snapshot`, profile),
   );
 }
 
@@ -202,14 +215,15 @@ function sleep(ms: number): Promise<void> {
 }
 
 export async function deleteSessionFenced(
-  id: string,
+  target: string | SessionRef,
   transport: SessionMutationTransport = defaultTransport,
   mutate: SessionMutate = sharedMutate,
   wait: (ms: number) => Promise<void> = sleep,
 ): Promise<DeleteSessionResult> {
+  const { id, profile } = refOf(target);
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await deleteSessionOnce(id, transport, mutate);
+      return await deleteSessionOnce(id, profile, transport, mutate);
     } catch (error) {
       // 撞上内核的维护锁时凭据还留着（不是明确拒绝），重试沿用同一个 request_id。
       const delay = LOCK_RETRY_DELAYS_MS[attempt];
@@ -221,17 +235,18 @@ export async function deleteSessionFenced(
 
 async function deleteSessionOnce(
   id: string,
+  owner: string | undefined,
   transport: SessionMutationTransport,
   mutate: SessionMutate,
 ): Promise<DeleteSessionResult> {
   const path = sessionPath(id);
+  const profile = wireProfile(owner);
   const result = await mutate(
-    JSON.stringify([id, "DELETE"]),
-    () => fetchSessionMutationSnapshot(id, transport),
+    JSON.stringify(profile ? [id, "DELETE", profile] : [id, "DELETE"]),
+    () => fetchSessionMutationSnapshot(id, transport, owner),
     (identity) => {
       const params = new URLSearchParams();
       for (const [name, value] of Object.entries(identity)) params.set(name, String(value));
-      const profile = wireProfile(sessionProfileOf(id));
       if (profile) params.set("profile", profile);
       return transport.deleteJSON<DeleteSessionResult>(`${path}?${params}`);
     },

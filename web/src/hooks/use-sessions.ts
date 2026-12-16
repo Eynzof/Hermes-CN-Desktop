@@ -5,14 +5,14 @@ import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
 import { runtime } from "@/lib/runtime";
 import {
   launchProfile,
-  rememberSessionProfiles,
+  noteListedSessions,
   sessionProfileOf,
   useSessionProfile,
   wireProfile,
   withProfileQuery,
 } from "@/lib/session-profile";
 import { unpinSessions } from "@/lib/session-ui-state";
-import { deleteSessionFenced, describeSessionMutationError } from "@/lib/session-mutations";
+import { deleteSessionFenced, describeSessionMutationError, type SessionRef } from "@/lib/session-mutations";
 import {
   MessagesResponse,
   MutationOkResponse,
@@ -193,7 +193,9 @@ export async function fetchSessionsList(
   const rowProfile = opts.profile?.trim() || launchProfile();
   const rows = [...sessions.values()].map((session) =>
     session.profile ? session : { ...session, profile: rowProfile });
-  rememberSessionProfiles(rows.map((session) => [session.id, session.profile] as const));
+  const listed = new Map<string, string[]>();
+  for (const session of rows) listed.set(session.profile!, [...(listed.get(session.profile!) ?? []), session.id]);
+  for (const [profile, ids] of listed) noteListedSessions(profile, ids);
 
   return {
     sessions: rows,
@@ -342,17 +344,33 @@ function normalizeSessionIds(ids: Iterable<string>): string[] {
   });
 }
 
+/** 要删的对话：只给 id 时按记录找档案；列表行要连档案一起给（同一个 id 可能在几个档案里）。 */
+export type SessionTarget = string | SessionRef;
+
+function normalizeSessionTargets(targets: Iterable<SessionTarget>): Array<{ id: string; profile?: string }> {
+  const seen = new Set<string>();
+  return Array.from(targets).flatMap((target) => {
+    const id = (typeof target === "string" ? target : target.id).trim();
+    if (!id || seen.has(id)) return [];
+    seen.add(id);
+    const profile = typeof target === "string" ? undefined : target.profile?.trim() || undefined;
+    return [{ id, profile }];
+  });
+}
+
 // v1.0 内核的 DELETE 必须带 mutation-snapshot 读到的修改凭据，裸 DELETE 一律 409。
-async function deleteSessionRequest(id: string): Promise<void> {
-  await deleteSessionFenced(id);
+async function deleteSessionRequest(id: string, profile?: string): Promise<void> {
+  await deleteSessionFenced({ id, profile });
 }
 
 export async function deleteSessionsInBatches(
-  ids: Iterable<string>,
-  deleteOne: (id: string) => Promise<void> = deleteSessionRequest,
+  ids: Iterable<SessionTarget>,
+  deleteOne: (id: string, profile?: string) => Promise<void> = deleteSessionRequest,
   concurrency = DELETE_SESSION_CONCURRENCY,
 ): Promise<DeleteSessionsResult> {
-  const requestedIds = normalizeSessionIds(ids);
+  const targets = normalizeSessionTargets(ids);
+  const requestedIds = targets.map((target) => target.id);
+  const profileOf = new Map(targets.map((target) => [target.id, target.profile]));
   const succeededIds: string[] = [];
   const failed: DeleteSessionsFailure[] = [];
   const workers = Math.max(1, Math.floor(concurrency));
@@ -363,7 +381,7 @@ export async function deleteSessionsInBatches(
       const id = requestedIds[cursor];
       cursor += 1;
       try {
-        await deleteOne(id);
+        await deleteOne(id, profileOf.get(id));
         succeededIds.push(id);
       } catch (error) {
         failed.push({ id, error: describeSessionMutationError(error) });
@@ -418,12 +436,21 @@ export function withoutSearchResults(
   return nextResults.length === results.results.length ? results : { ...results, results: nextResults };
 }
 
-function removeDeletedSessionsFromCache(qc: QueryClient, ids: Iterable<string>): void {
-  const cleanIds = normalizeSessionIds(ids);
+function removeDeletedSessionsFromCache(qc: QueryClient, ids: Iterable<SessionTarget>): void {
+  const targets = normalizeSessionTargets(ids);
+  const cleanIds = targets.map((target) => target.id);
   if (cleanIds.length === 0) return;
-  qc.setQueriesData<SessionsResponse>({ queryKey: ["sessions"] }, (data) =>
-    withoutSessions(data, cleanIds),
-  );
+  // 知道档案的只从那个档案的列表里拿掉：别的档案里同 id 的那份没删。
+  const byProfile = new Map<string, string[]>();
+  for (const target of targets) {
+    const key = target.profile ?? "";
+    byProfile.set(key, [...(byProfile.get(key) ?? []), target.id]);
+  }
+  for (const [profile, profileIds] of byProfile) {
+    qc.setQueriesData<SessionsResponse>({ queryKey: profile ? ["sessions", profile] : ["sessions"] }, (data) =>
+      withoutSessions(data, profileIds),
+    );
+  }
   qc.setQueriesData<{ results: SearchResult[] }>({ queryKey: ["sessions-search"] }, (data) =>
     withoutSearchResults(data, cleanIds),
   );
@@ -437,15 +464,15 @@ function invalidateSessionLists(qc: QueryClient): void {
 export function useDeleteSession() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (id: string) => {
-      const cleanId = id.trim();
-      if (!cleanId) throw new Error("缺少会话 ID");
-      await deleteSessionRequest(cleanId);
-      return cleanId;
+    mutationFn: async (target: SessionTarget) => {
+      const [ref] = normalizeSessionTargets([target]);
+      if (!ref) throw new Error("缺少会话 ID");
+      await deleteSessionRequest(ref.id, ref.profile);
+      return ref;
     },
-    onSuccess: (id) => {
-      unpinSessions([id]);
-      removeDeletedSessionsFromCache(qc, [id]);
+    onSuccess: (ref) => {
+      unpinSessions([ref.id]);
+      removeDeletedSessionsFromCache(qc, [ref]);
     },
     onSettled: () => {
       invalidateSessionLists(qc);
@@ -456,11 +483,15 @@ export function useDeleteSession() {
 export function useDeleteSessions() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (ids: Iterable<string>) => deleteSessionsInBatches(ids),
-    onSuccess: (result) => {
+    mutationFn: (ids: Iterable<SessionTarget>) => deleteSessionsInBatches(ids),
+    onSuccess: (result, ids) => {
       if (result.succeededIds.length > 0) {
+        const succeeded = new Set(result.succeededIds);
         unpinSessions(result.succeededIds);
-        removeDeletedSessionsFromCache(qc, result.succeededIds);
+        removeDeletedSessionsFromCache(
+          qc,
+          normalizeSessionTargets(ids).filter((target) => succeeded.has(target.id)),
+        );
       }
     },
     onSettled: () => {

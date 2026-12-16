@@ -51,6 +51,8 @@ type Listener = () => void;
 const UI_STORE_BACKUP_KEY = "hermes_ui_backup";
 
 const listeners = new Set<Listener>();
+/** 每次（重新）加载存储加一：切换档案后存储换成了新档案的那份，缓存了旧内容的模块据此重读。 */
+let generation = 0;
 let kvCache: Record<string, unknown> = {};
 let initialized = false;
 let initPromise: Promise<void> | null = null;
@@ -98,6 +100,7 @@ export async function initUiStore(): Promise<void> {
       kvCache = {};
     } finally {
       initialized = true;
+      generation += 1;
       installGlobalUiStoreBridge();
       notify();
     }
@@ -161,6 +164,10 @@ export function removeUiValue(key: string): void {
   }
 }
 
+export function uiStoreGeneration(): number {
+  return generation;
+}
+
 export function subscribeUiStore(listener: Listener): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
@@ -171,6 +178,7 @@ export function __resetUiStoreForTests(seed: Record<string, unknown> = {}): void
   lastWriteError = undefined;
   kvCache = clone(seed);
   initialized = true;
+  generation += 1;
   initPromise = null;
   installGlobalUiStoreBridge();
   notify();
