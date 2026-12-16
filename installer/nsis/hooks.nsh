@@ -144,4 +144,15 @@
     MessageBox MB_YESNO|MB_ICONQUESTION "是否同时删除个人数据（会话 / 配置 / 缓存）？$\r$\n位置：$INSTDIR\data" IDNO hermes_keep_userdata
     RMDir /r "$INSTDIR\data"
   hermes_keep_userdata:
+  ; 真正卸载时（不是更新）删掉指向这里的开机自启记录（src/autostart.rs）。
+  ${If} $UpdateMode <> 1
+    ReadRegStr $R0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "HermesAgentCNDesktop"
+    StrCpy $R1 '"$INSTDIR\'
+    StrLen $R2 $R1
+    StrCpy $R0 $R0 $R2
+    ${If} $R0 == $R1
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "HermesAgentCNDesktop"
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "HermesAgentCNDesktop"
+    ${EndIf}
+  ${EndIf}
 !macroend
