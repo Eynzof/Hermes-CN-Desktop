@@ -12,6 +12,7 @@ vi.mock("@/hooks/use-status", () => ({ useStatus: () => ({}) }));
 vi.mock("@/hooks/use-config", () => ({ useModelInfo: () => ({}) }));
 vi.mock("@/hooks/use-runtime-update", () => ({ useRuntimeInfo: () => ({}) }));
 vi.mock("@/hooks/use-gateway-restart", () => ({ useGatewayRestartAction: () => ({ phase: "idle" }) }));
+vi.mock("./cron-results-status", () => ({ CronResultsStatus: () => null }));
 vi.mock("./software-update-status", () => ({ SoftwareUpdateStatus: () => null }));
 vi.mock("@/hooks/use-analytics", () => ({
   useAnalytics: (days: number) => {

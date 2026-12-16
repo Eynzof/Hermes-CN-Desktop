@@ -37,6 +37,15 @@ test("an absent legacy digest does not become an ExecWait failure", () => {
   assert.match(guard.trimEnd(), /ClearErrors$/);
 });
 
+test("upgrading through the maintenance page keeps the login item, uninstalling removes it", () => {
+  const hooks = read("../installer/nsis/hooks.nsh");
+  const guard = hooks.split("!macro GuardHermesUninstallHandoff\n")[1].split("!macroend")[0];
+  // After the registers are restored: $R0 is the version comparison, $R1 the command.
+  assert.match(guard, /Pop \$R1\n\s+Pop \$R0\n(?:\s+;[^\n]*\n)*\s+\$\{If\} \$R0 <> 0\n\s+StrCpy \$R1 "\$R1 \/KEEPAUTOSTART"\n\s+\$\{EndIf\}/);
+  const uninstall = hooks.split("!macro NSIS_HOOK_PREUNINSTALL\n")[1].split("!macroend")[0];
+  assert.match(uninstall, /ClearErrors\n\s+\$\{GetOptions\} \$CMDLINE "\/KEEPAUTOSTART" \$R3\n\s+\$\{If\} \$\{Errors\}\n\s+\$\{AndIf\} \$UpdateMode <> 1\n\s+ReadRegStr/);
+});
+
 test("quoted uninstall commands are passed directly from the NSIS register", () => {
   const guard = read("../installer/nsis/hooks.nsh").split("!macro GuardHermesUninstallHandoff\n")[1].split("!macroend")[0];
   assert.ok(guard.includes('SetEnvironmentVariableW(w "HERMES_NSIS_REGISTERED_UNINSTALLER", w R1)'));

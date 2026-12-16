@@ -322,6 +322,9 @@ fn main() {
     // distinct roots (portable copies side by side) keep coexisting. The
     // Release it in RunEvent::Exit, before Tauri spawns a replacement process.
     // Holding it until process exit makes a restart look like a second launch.
+    let launched_at_login = hermes_agent_cn::autostart::launched_at_login();
+    // 只对这次启动有效，不传给内核等子进程。
+    std::env::remove_var(hermes_agent_cn::autostart::RELAUNCH_ENV);
     let mut instance_guard = match instance::try_acquire() {
         instance::SingleInstance::Acquired(guard) => Some(guard),
         instance::SingleInstance::AlreadyRunning => {
@@ -329,7 +332,10 @@ fn main() {
                 "another desktop instance owns {}; requesting focus and exiting",
                 runtime::runtime_root().display()
             );
-            instance::notify_running_instance();
+            // 登录项启动时应用已经开着（系统恢复了上次的窗口），不用抢到前台。
+            if !launched_at_login {
+                instance::notify_running_instance();
+            }
             return;
         }
         instance::SingleInstance::Unavailable(reason) => {
@@ -385,10 +391,14 @@ fn main() {
             let window_builder = tauri::WebviewWindowBuilder::new(app, tray::MAIN_WINDOW_LABEL, window_url)
                 .title("Hermes Agent 中文社区桌面版")
                 .inner_size(1240.0, 820.0)
-                .min_inner_size(960.0, 680.0);
+                .min_inner_size(960.0, 680.0)
+                // 收到托盘后页面还要发通知、刷新状态；系统默认几分钟后会把隐藏的页面整个暂停。
+                .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Throttle);
             #[cfg(target_os = "macos")]
             let window_builder = window_builder.title_bar_style(tauri::TitleBarStyle::Transparent);
-            window_builder.build()?;
+            // 开机自启时不弹主窗口，从托盘或 Dock 打开。Linux 的托盘不一定可见，照常显示。
+            let start_hidden = launched_at_login && !cfg!(target_os = "linux");
+            window_builder.visible(!start_hidden).build()?;
             let bundled_resource_dir = app.path().resource_dir().ok();
 
             // Focus channel for the single-instance guard: consume any stale
@@ -404,8 +414,13 @@ fn main() {
                 }
                 Err(err) => {
                     log::warn!("Failed to install system tray: {}", err);
+                    if start_hidden {
+                        tray::show_main_window(app.handle());
+                    }
                 }
             }
+
+            hermes_agent_cn::autostart::refresh_moved_entry();
 
             // Data-root diagnostics: one line so support logs show where the
             // tree is anchored and whether the portable marker was honored.
@@ -806,6 +821,8 @@ fn main() {
             commands::runtime_manager::managed_runtime_uninstall,
             commands::runtime_manager::managed_runtime_reinstall,
             commands::profiles::switch_profile,
+            commands::autostart::autostart_status,
+            commands::autostart::set_autostart,
             commands::yolo::get_yolo_mode,
             commands::yolo::set_yolo_mode,
             commands::memory::read_memory,

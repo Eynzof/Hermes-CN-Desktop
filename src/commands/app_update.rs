@@ -1225,7 +1225,11 @@ async fn perform_install(
     );
     match launch_verified_update(&update, bytes) {
         Ok(()) => {
-            restart_after_install(std::env::consts::OS, || app.restart());
+            restart_after_install(std::env::consts::OS, || {
+                // 新进程继承它：从登录项启动的应用，更新后也要显示窗口。
+                std::env::set_var(crate::autostart::RELAUNCH_ENV, "1");
+                app.restart()
+            });
             AppUpdateInstallResult {
                 ok: true,
                 install_started: true,
@@ -1283,6 +1287,7 @@ fn launch_verified_update(_update: &Update, bytes: Vec<u8>) -> Result<(), String
         .arg(&installer)
         .arg(&current_exe)
         .args(restart_args)
+        .env(crate::autostart::RELAUNCH_ENV, "1")
         .spawn()
         .map_err(|error| format!("启动 Windows updater helper 失败：{error}"))?;
     std::process::exit(0);
