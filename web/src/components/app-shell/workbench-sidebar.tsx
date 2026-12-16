@@ -3,7 +3,7 @@ import { useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useLocation } from "react-router-dom";
 import { Popover, StatusDot, type StatusDotTone } from "@hermes/shared-ui";
-import { Folder, MessageSquare, MoreHorizontal, Plus } from "lucide-react";
+import { Folder, MessageSquare, MoreHorizontal, Plus, Users } from "lucide-react";
 import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -357,6 +357,18 @@ export function WorkbenchSidebar() {
           </span>
           <span className={s.entryLabel}>项目</span>
           <span className={s.entryCommand}>/projects</span>
+        </button>
+        <button
+          type="button"
+          className={s.quickNavButton}
+          data-active={location.pathname.startsWith("/groups") ? "true" : undefined}
+          onClick={() => navigate("/groups")}
+        >
+          <span className={s.entryIcon}>
+            <Users size={16} />
+          </span>
+          <span className={s.entryLabel}>群聊</span>
+          <span className={s.entryCommand}>/groups</span>
         </button>
         <button
           type="button"

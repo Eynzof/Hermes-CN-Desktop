@@ -21,6 +21,12 @@ describe("TOP_TABS", () => {
     expect(tabFor("/kanban")).toBe("workbench");
   });
 
+  it("keeps group chat under the 01 workbench tab", () => {
+    expect(tabFor("/groups")).toBe("workbench");
+    expect(tabFor("/groups/room-123")).toBe("workbench");
+    expect(tabFor("/groupsx")).toBeUndefined();
+  });
+
   it("keeps canonical advanced pages and updates under the advanced tab", () => {
     expect(tabFor("/common")).toBe("advanced");
     expect(tabFor("/notifications")).toBe("advanced");

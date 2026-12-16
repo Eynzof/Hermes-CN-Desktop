@@ -1,0 +1,157 @@
+import { describe, expect, it } from "vitest";
+import type { GroupRoomEvent, GroupRoomMember } from "@hermes/protocol";
+import { awaitingRoute, buildGroupTimeline, memberLiveStatus, mergeRoomEvents, pausedDiscussions } from "./timeline";
+
+const members: GroupRoomMember[] = [
+  { member_id: "alice", profile: "alice", handle: "alice" },
+  { member_id: "bob", profile: "bob", handle: "bob", display_name: "老鲍" },
+];
+
+let nextSeq = 1;
+function ev(kind: string, payload: Record<string, unknown>, actor: Partial<GroupRoomEvent["actor"]> = {}, eventId?: string): GroupRoomEvent {
+  const seq = nextSeq++;
+  return {
+    room_id: "room-1",
+    seq,
+    event_id: eventId ?? `e${seq}`,
+    kind,
+    actor: { kind: "gateway", id: "install:x", ...actor },
+    payload,
+    created_at: 1_800_000_000 + seq,
+  };
+}
+
+/** 真实内核一轮「到上限暂停」的日志形状（来自 1.0.3-cn.2 实测）。 */
+function boundedDiscussion() {
+  nextSeq = 1;
+  const user = ev("message.user", { text: "#pingpong 讨论", thread_id: "t1" }, { kind: "user", id: "desktop" }, "user:d1");
+  const a = ev("message.member", { text: "我先说 @bob", member_id: "alice", discussion_event_id: "user:d1", thread_id: "t1" }, { kind: "member", id: "alice", profile: "alice" }, "dmessage:a");
+  const settled = ev("turn.settled", { member_id: "alice", passed: false, discussion_event_id: "user:d1", thread_id: "t1" });
+  const b = ev("message.member", { text: "我补充 @alice", member_id: "bob", discussion_event_id: "user:d1", thread_id: "t1" }, { kind: "member", id: "bob", profile: "bob" }, "dmessage:b");
+  const bounded = ev("room.activity", { status: "bounded", reason_code: "max_rounds", discussion_event_id: "user:d1", thread_id: "t1" });
+  return [user, a, settled, b, bounded];
+}
+
+describe("mergeRoomEvents", () => {
+  it("dedupes by seq and keeps order", () => {
+    const [u, a, s] = boundedDiscussion();
+    expect(mergeRoomEvents([u!, s!], [a!, s!]).map((e) => e.seq)).toEqual([1, 2, 3]);
+  });
+});
+
+describe("buildGroupTimeline", () => {
+  it("renders user and member messages with names, and hides bookkeeping events", () => {
+    const items = buildGroupTimeline(boundedDiscussion(), members, { maxContinues: 5 });
+    expect(items.map((item) => item.type)).toEqual(["user", "member", "member", "paused"]);
+    expect(items[1]).toMatchObject({ type: "member", name: "alice", handle: "alice", text: "我先说 @bob" });
+    expect(items[2]).toMatchObject({ type: "member", name: "老鲍" });
+    expect(items[3]).toMatchObject({
+      type: "paused",
+      discussionEventId: "user:d1",
+      count: 2,
+      actionable: true,
+      reason: "讨论轮数到上限",
+    });
+  });
+
+  it("attaches recorded tools and explains failures in Chinese", () => {
+    nextSeq = 1;
+    const events = [
+      ev("message.member", { text: "做完了", member_id: "alice" }, { kind: "member", id: "alice" }, "dmessage:x"),
+      ev("turn.tools", { message_event_id: "dmessage:x", tools: [{ name: "terminal", status: "ok" }, { name: "web", status: "error" }] }),
+      ev("turn.failed", { member_id: "bob", error: "HTTP 429", reason_code: "provider_rate_limit" }),
+      ev("room.stop_requested", { cancel_id: "c1" }),
+    ];
+    const items = buildGroupTimeline(events, members);
+    expect(items[0]).toMatchObject({ type: "member", tools: [{ name: "terminal", status: "ok" }, { name: "web", status: "error" }] });
+    expect(items[1]).toMatchObject({ type: "notice", tone: "error", text: "老鲍 没能回复：模型服务限流，请稍后再试" });
+    expect(items[2]).toMatchObject({ type: "notice", text: "已停止讨论" });
+  });
+
+  it("names routed and assigned members and keeps departed members' names", () => {
+    nextSeq = 1;
+    const events = [
+      ev("room.routed", { member_ids: ["bob"], everyone: false, fallback: false, discussion_event_id: "d", thread_id: "t" }),
+      ev("room.assignment", { member_ids: ["alice"], lead_member_id: "bob", fallback: false }),
+      ev("room.assignment", { member_ids: ["bob"], lead_member_id: "bob", fallback: true }),
+      ev(
+        "room.members_changed",
+        {
+          previous_members: [...members, { member_id: "carol", profile: "carol", handle: "carol" }],
+          members,
+        },
+        { kind: "system", id: "room-control" },
+      ),
+      ev("message.member", { text: "我还在", member_id: "carol" }, { kind: "member", id: "carol" }),
+    ];
+    const texts = buildGroupTimeline(events, members).map((item) => (item.type === "notice" ? item.text : item.type === "member" ? item.name : ""));
+    expect(texts).toEqual(["交给 老鲍 回答", "组长 老鲍 把问题交给 alice", "组长 老鲍 没有分配，自己来回答", "carol 离开了群", "carol"]);
+  });
+});
+
+describe("pausedDiscussions", () => {
+  it("stops offering Continue after a Stop, a Continue, or a new message in the thread", () => {
+    const base = boundedDiscussion();
+    const boundedSeq = base.at(-1)!.seq;
+    expect(pausedDiscussions(base, 5).get(boundedSeq)).toEqual({ count: 2, actionable: true });
+
+    const stopped = [...base, ev("room.stop_requested", { cancel_id: "c" })];
+    expect(pausedDiscussions(stopped, 5).get(boundedSeq)?.actionable).toBe(false);
+
+    const continued = [...boundedDiscussion(), ev("room.continued", { discussion_event_id: "user:d1", grant: 1 })];
+    expect(pausedDiscussions(continued, 5).get(boundedSeq)?.actionable).toBe(false);
+
+    const followUp = [...boundedDiscussion(), ev("message.user", { text: "换个话题", thread_id: "t1" }, { kind: "user", id: "desktop" })];
+    expect(pausedDiscussions(followUp, 5).get(boundedSeq)?.actionable).toBe(false);
+  });
+
+  it("refuses Continue once the discussion used every grant", () => {
+    nextSeq = 1;
+    const events = [
+      ev("message.user", { text: "x", thread_id: "t1" }, { kind: "user", id: "desktop" }, "user:d1"),
+      ev("room.continued", { discussion_event_id: "user:d1", grant: 1 }),
+      ev("room.activity", { status: "bounded", reason_code: "max_rounds", discussion_event_id: "user:d1", thread_id: "t1" }),
+    ];
+    expect(pausedDiscussions(events, 1).get(3)?.actionable).toBe(false);
+    expect(pausedDiscussions(events, 2).get(3)?.actionable).toBe(true);
+  });
+});
+
+describe("memberLiveStatus", () => {
+  it("maps driver activity to phases, preferring a running task", () => {
+    const live = memberLiveStatus([
+      { member_id: "alice", status: "queued" },
+      { member_id: "alice", status: "running", tool: "terminal", started_at: 5 },
+      { member_id: "bob", status: "stopping" },
+    ]);
+    expect(live.get("alice")).toEqual({ phase: "working", tool: "terminal", startedAt: 5 });
+    expect(live.get("bob")).toEqual({ phase: "stopping" });
+    expect(live.has("carol")).toBe(false);
+  });
+});
+
+describe("awaitingRoute", () => {
+  const handles = ["alice", "bob"];
+  const user = (text: string, thread: string, actorId = "desktop") =>
+    ev("message.user", { text, thread_id: thread }, { kind: "user", id: actorId }, `user:${nextSeq}`);
+
+  it("waits only in auto rooms for an unaddressed message in a new thread", () => {
+    nextSeq = 1;
+    const events = [user("谁懂露营？", "t1")];
+    expect(awaitingRoute(events, "auto", handles)).toBe(true);
+    expect(awaitingRoute(events, "everyone", handles)).toBe(false);
+    expect(awaitingRoute([user("@bob 你呢", "t2")], "auto", handles)).toBe(false);
+    expect(awaitingRoute([user("@all 早", "t3")], "auto", handles)).toBe(false);
+    expect(awaitingRoute([user("提醒", "t4", "cron:job1")], "auto", handles)).toBe(false);
+  });
+
+  it("stops waiting once the route lands, a turn starts or the user stops", () => {
+    nextSeq = 1;
+    const asked = user("谁懂露营？", "t1");
+    const routed = ev("room.routed", { member_ids: ["bob"], everyone: false, fallback: false, discussion_event_id: asked.event_id, thread_id: "t1" });
+    expect(awaitingRoute([asked, routed], "auto", handles)).toBe(false);
+    expect(awaitingRoute([asked, ev("room.stop_requested", { cancel_id: "c" })], "auto", handles)).toBe(false);
+    // 在已有话题里的回复不走路由。
+    expect(awaitingRoute([asked, routed, user("再说说", "t1")], "auto", handles)).toBe(false);
+  });
+});

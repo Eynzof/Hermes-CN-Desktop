@@ -1,0 +1,324 @@
+import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  type GroupRoom,
+  type GroupRoomEvent,
+  type GroupRoutingMode,
+  type GroupsStateResult,
+} from "@hermes/protocol";
+import { getGatewayClient } from "@/lib/gateway-client";
+import { useVisibleInterval } from "@/hooks/use-visible-interval";
+import {
+  approveGroupAction,
+  continueGroupDiscussion,
+  createGroupRoom,
+  discardGroupTask,
+  disbandGroupRoom,
+  fetchGroupCapabilities,
+  fetchGroupLog,
+  fetchGroupRooms,
+  fetchGroupState,
+  renameGroupRoom,
+  retryGroupTask,
+  sendGroupMessage,
+  setGroupContext,
+  stopGroupRoom,
+  updateGroupMembers,
+} from "@/lib/group-chat/client";
+import { applyLogDelta, changedRoomIds, mergeLocalEvent, type GroupLogData } from "@/lib/group-chat/sync";
+import type { GroupRosterEntry } from "@/lib/group-chat/roster";
+
+export type { GroupLogData } from "@/lib/group-chat/sync";
+
+export const groupQueryKeys = {
+  all: ["groups"] as const,
+  capabilities: ["groups", "capabilities"] as const,
+  list: ["groups", "list"] as const,
+  states: ["groups", "state"] as const,
+  state: (roomId: string) => ["groups", "state", roomId] as const,
+  log: (roomId: string) => ["groups", "log", roomId] as const,
+};
+
+/** 群在干活时轮询快一些（`groups.changed` 事件丢了也能跟上），空闲时慢一些。 */
+const WORKING_POLL_MS = 3_000;
+const IDLE_POLL_MS = 20_000;
+
+export function useGroupCapabilities() {
+  return useQuery({
+    queryKey: groupQueryKeys.capabilities,
+    queryFn: fetchGroupCapabilities,
+    staleTime: 30_000,
+    retry: 1,
+  });
+}
+
+export function useGroupRooms() {
+  return useQuery({
+    queryKey: groupQueryKeys.list,
+    queryFn: fetchGroupRooms,
+    staleTime: 5_000,
+  });
+}
+
+/**
+ * 串行化的刷新：正在刷新时又来了新信号，就在这次结束后再刷一次，
+ * 不会并发也不会漏掉最后一次变化。
+ */
+export function createCoalescedRunner(run: () => Promise<unknown>): () => Promise<void> {
+  let running: Promise<void> | null = null;
+  let dirty = false;
+  return () => {
+    if (running) {
+      dirty = true;
+      return running;
+    }
+    running = (async () => {
+      try {
+        do {
+          dirty = false;
+          await run().catch(() => undefined);
+        } while (dirty);
+      } finally {
+        running = null;
+      }
+    })();
+    return running;
+  };
+}
+
+/** 从缓存的游标往后增量拉日志。游标只按内核返回的结果推进（见 `GroupLogData.lastSeq`）。 */
+async function loadLogDelta(queryClient: QueryClient, roomId: string): Promise<GroupLogData> {
+  const key = groupQueryKeys.log(roomId);
+  const since = queryClient.getQueryData<GroupLogData>(key)?.lastSeq ?? 0;
+  const delta = await fetchGroupLog(roomId, since);
+  // 拉取期间可能有本地事件（刚发出的消息）并进了缓存：以拉完时的缓存为准，别把它覆盖掉。
+  return applyLogDelta(queryClient.getQueryData<GroupLogData>(key), since, delta);
+}
+
+/** 把一条刚发出的事件直接并进日志缓存，不用等下一次刷新；不推进游标，缓存没加载出来时不动。 */
+function mergeEventIntoLog(queryClient: QueryClient, roomId: string, event: GroupRoomEvent) {
+  queryClient.setQueryData<GroupLogData>(groupQueryKeys.log(roomId), (previous) => mergeLocalEvent(previous, event));
+}
+
+/**
+ * 订阅 `groups.changed`：群列表和打开着的群跟着内核刷新。
+ * 群聊页面挂载时调用一次即可。
+ */
+export function useGroupsLiveSync() {
+  const queryClient = useQueryClient();
+  const runners = useRef(new Map<string, () => Promise<void>>());
+
+  const runnerFor = useCallback(
+    (key: string, run: () => Promise<unknown>) => {
+      let runner = runners.current.get(key);
+      if (!runner) {
+        runner = createCoalescedRunner(run);
+        runners.current.set(key, runner);
+      }
+      return runner;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const client = getGatewayClient();
+    const refreshList = runnerFor("list", () =>
+      queryClient.refetchQueries({ queryKey: groupQueryKeys.list, exact: true, type: "active" }),
+    );
+    const refreshRoom = (roomId: string) =>
+      runnerFor(`room:${roomId}`, () =>
+        queryClient.refetchQueries({ queryKey: groupQueryKeys.state(roomId), exact: true, type: "active" }),
+      )();
+    const refreshOpenRooms = runnerFor("rooms", () =>
+      queryClient.refetchQueries({ queryKey: groupQueryKeys.states, type: "active" }),
+    );
+
+    const offChanged = client.on("groups.changed", (event) => {
+      const roomIds = changedRoomIds((event as { payload?: unknown }).payload);
+      void refreshList();
+      // 没说是哪些群：打开着的群都刷新一遍。
+      if (roomIds === null) void refreshOpenRooms();
+      else for (const roomId of roomIds) void refreshRoom(roomId);
+    });
+    // 重连后事件可能丢了：整体刷新一次。
+    let wasOpen = client.state === "open";
+    const offState = client.onState((state) => {
+      if (state === "open" && !wasOpen) {
+        void queryClient.invalidateQueries({ queryKey: groupQueryKeys.all });
+      }
+      wasOpen = state === "open";
+    });
+    return () => {
+      offChanged();
+      offState();
+    };
+  }, [queryClient, runnerFor]);
+}
+
+/**
+ * 一个群的实时数据：`groups.state`（成员状态、待审批、上下文）和增量拉取的日志。
+ * state 发现有新事件（latest_seq 变大）时自动补拉日志。
+ */
+export function useGroupRoom(roomId: string | undefined) {
+  const queryClient = useQueryClient();
+  const enabled = !!roomId;
+
+  const state = useQuery<GroupsStateResult>({
+    queryKey: groupQueryKeys.state(roomId ?? ""),
+    queryFn: () => fetchGroupState(roomId!),
+    enabled,
+    staleTime: 1_000,
+  });
+
+  const log = useQuery<GroupLogData>({
+    queryKey: groupQueryKeys.log(roomId ?? ""),
+    queryFn: () => loadLogDelta(queryClient, roomId!),
+    enabled,
+    staleTime: Infinity,
+  });
+
+  const refreshLog = useMemo(
+    () =>
+      roomId
+        ? createCoalescedRunner(() =>
+            queryClient.refetchQueries({ queryKey: groupQueryKeys.log(roomId), exact: true, type: "active" }),
+          )
+        : () => Promise.resolve(),
+    [queryClient, roomId],
+  );
+
+  const latestSeq = state.data?.room.latest_seq ?? 0;
+  const lastSeq = log.data?.lastSeq ?? 0;
+  useEffect(() => {
+    if (log.isSuccess && latestSeq > lastSeq) void refreshLog();
+  }, [latestSeq, lastSeq, log.isSuccess, refreshLog]);
+
+  const driver = state.data?.driver_status ?? null;
+  const busy = !!driver && (driver.working || driver.pending_actions.length > 0 || driver.member_activity.length > 0);
+  const changeEvents = state.data?.change_events === true;
+  useVisibleInterval(
+    () => void state.refetch(),
+    enabled ? (busy || !changeEvents ? WORKING_POLL_MS : IDLE_POLL_MS) : null,
+    { catchUpOnVisible: true },
+  );
+
+  return { state, log, driver, busy };
+}
+
+function useRoomRefresh(roomId: string | undefined) {
+  const queryClient = useQueryClient();
+  return useCallback(async () => {
+    if (!roomId) return;
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: groupQueryKeys.state(roomId) }),
+      queryClient.invalidateQueries({ queryKey: groupQueryKeys.list }),
+    ]);
+  }, [queryClient, roomId]);
+}
+
+export function useCreateGroupRoom() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: {
+      roomId: string;
+      name: string;
+      members: GroupRosterEntry[];
+      routing?: GroupRoutingMode;
+      leadMemberId?: string;
+      purpose?: string;
+    }) => {
+      const { room } = await createGroupRoom(input);
+      const routing = input.routing ?? "everyone";
+      const purpose = input.purpose?.trim() ?? "";
+      if (routing !== "everyone" || purpose) {
+        await setGroupContext({
+          roomId: room.room_id,
+          purpose,
+          notes: "",
+          routing,
+          leadMemberId: input.leadMemberId,
+        });
+      }
+      return room;
+    },
+    onSuccess: (room: GroupRoom) => {
+      queryClient.setQueryData<GroupRoom[]>(groupQueryKeys.list, (rooms) =>
+        rooms ? [room, ...rooms.filter((r) => r.room_id !== room.room_id)] : rooms,
+      );
+      void queryClient.invalidateQueries({ queryKey: groupQueryKeys.list });
+    },
+  });
+}
+
+export function useSendGroupMessage(roomId: string | undefined) {
+  const queryClient = useQueryClient();
+  const refresh = useRoomRefresh(roomId);
+  return useMutation({
+    mutationFn: (input: { text: string; threadId?: string; eventId?: string }) =>
+      sendGroupMessage({ roomId: roomId!, ...input }),
+    onSuccess: (result) => {
+      if (roomId) mergeEventIntoLog(queryClient, roomId, result.event);
+      void refresh();
+    },
+  });
+}
+
+/** 停止、继续、审批、重试、丢弃、改名、设置、改成员、解散：成功后刷新这个群。 */
+export function useGroupRoomActions(roomId: string | undefined) {
+  const queryClient = useQueryClient();
+  const refresh = useRoomRefresh(roomId);
+  const onSuccess = () => void refresh();
+  const need = () => {
+    if (!roomId) throw new Error("没有打开的群聊");
+    return roomId;
+  };
+
+  const stop = useMutation({ mutationFn: () => stopGroupRoom(need()), onSuccess });
+  const resume = useMutation({
+    mutationFn: (discussionEventId: string) => continueGroupDiscussion(need(), discussionEventId),
+    onSuccess,
+  });
+  const approve = useMutation({
+    mutationFn: (input: {
+      memberId: string;
+      taskId: string;
+      executionGeneration: number;
+      requestId: string;
+      choice: "once" | "deny";
+    }) => approveGroupAction({ roomId: need(), ...input }),
+    onSuccess,
+  });
+  const retry = useMutation({
+    mutationFn: (input: { taskId: string; memberId?: string; executionGeneration?: number }) =>
+      retryGroupTask({ roomId: need(), ...input }),
+    onSuccess,
+  });
+  const discard = useMutation({
+    mutationFn: (input: { taskId: string; memberId: string; executionGeneration: number }) =>
+      discardGroupTask({ roomId: need(), ...input }),
+    onSuccess,
+  });
+  const rename = useMutation({ mutationFn: (name: string) => renameGroupRoom(need(), name), onSuccess });
+  const context = useMutation({
+    mutationFn: (input: { purpose: string; notes: string; routing: GroupRoutingMode; leadMemberId?: string }) =>
+      setGroupContext({ roomId: need(), ...input }),
+    onSuccess,
+  });
+  const members = useMutation({
+    mutationFn: (input: { expectedRevision: number; members: GroupRosterEntry[] }) =>
+      updateGroupMembers({ roomId: need(), ...input }),
+    onSuccess,
+  });
+  const disband = useMutation({
+    mutationFn: () => disbandGroupRoom(need()),
+    onSuccess: () => {
+      const id = roomId;
+      queryClient.setQueryData<GroupRoom[]>(groupQueryKeys.list, (rooms) =>
+        rooms?.filter((room) => room.room_id !== id),
+      );
+      void queryClient.invalidateQueries({ queryKey: groupQueryKeys.list });
+    },
+  });
+
+  return { stop, resume, approve, retry, discard, rename, context, members, disband };
+}

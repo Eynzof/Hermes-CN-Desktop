@@ -59,6 +59,13 @@ describe("command palette item building and filtering", () => {
     expect(groupLabels("看板")).toContain("看板");
   });
 
+  it("includes a group chat command", () => {
+    const command = COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-groups");
+    expect(command?.action).toEqual({ type: "navigate", to: "/groups" });
+    expect(groupLabels("群聊")).toContain("群聊");
+    expect(groupLabels("group chat")).toContain("群聊");
+  });
+
   it("provides separate built-in and external memory commands", () => {
     const builtIn = COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-memory");
     const external = COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-external-memory");

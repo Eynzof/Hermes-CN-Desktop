@@ -1,0 +1,407 @@
+import type { GroupMemberActivity, GroupRoomEvent, GroupRoomMember } from "@hermes/protocol";
+import { groupReasonText } from "./labels";
+import { parseMentions } from "./mentions";
+import { memberLabel } from "./roster";
+
+/**
+ * 把群聊的事件日志（`groups.log`，按 seq 单调递增）折叠成界面要画的时间线。
+ *
+ * 事件种类见 Core `gateway/hosted_rooms.py::_EVENT_KINDS_BY_ACTOR`。暂停/继续的
+ * 判定参考了官方桌面端 `hermes-bots/canonical-group-routed.tsx`（MIT）。
+ */
+
+export interface GroupToolRecord {
+  name: string;
+  status: "ok" | "error";
+}
+
+export type GroupTimelineItem =
+  | {
+      type: "user";
+      key: string;
+      seq: number;
+      text: string;
+      at: number;
+      threadId?: string;
+      /** 定时任务发到群里的消息。 */
+      scheduled: boolean;
+    }
+  | {
+      type: "member";
+      key: string;
+      seq: number;
+      memberId: string;
+      name: string;
+      handle?: string;
+      text: string;
+      at: number;
+      threadId?: string;
+      tools: GroupToolRecord[];
+    }
+  | {
+      type: "notice";
+      key: string;
+      seq: number;
+      tone: "info" | "warn" | "error";
+      text: string;
+      at: number;
+    }
+  | {
+      type: "paused";
+      key: string;
+      seq: number;
+      discussionEventId: string;
+      /** 这轮讨论暂停前一共说了几条。 */
+      count: number;
+      /** 「继续 / 停止」还有意义：之后没有别的事把讨论推走。 */
+      actionable: boolean;
+      reason: string;
+      at: number;
+    };
+
+/** 按 seq 合并两段日志并去重，结果有序。 */
+export function mergeRoomEvents(
+  existing: readonly GroupRoomEvent[],
+  incoming: readonly GroupRoomEvent[],
+): GroupRoomEvent[] {
+  if (!incoming.length) return existing as GroupRoomEvent[];
+  const bySeq = new Map<number, GroupRoomEvent>();
+  for (const event of existing) bySeq.set(event.seq, event);
+  for (const event of incoming) bySeq.set(event.seq, event);
+  return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+}
+
+const str = (value: unknown): string => (typeof value === "string" ? value : "");
+const discussionOf = (event: GroupRoomEvent) => str(event.payload.discussion_event_id);
+const isBounded = (event: GroupRoomEvent) =>
+  event.kind === "room.activity" && event.payload.status === "bounded";
+
+export interface PausedDiscussion {
+  count: number;
+  actionable: boolean;
+}
+
+/**
+ * 日志里每个 `bounded`（讨论到上限暂停）事件：暂停前说了几条，以及「继续 / 停止」
+ * 是否还有意义。停止、改成员、同一话题里的新消息、之后的「继续」都会让旧的暂停失效；
+ * 「继续」次数用完也不能再继续。
+ */
+export function pausedDiscussions(
+  events: readonly GroupRoomEvent[],
+  maxContinues: number,
+): Map<number, PausedDiscussion> {
+  const ordered = [...events].sort((a, b) => a.seq - b.seq);
+  const said = new Map<string, number>();
+  const grants = new Map<string, number>();
+  const counts = new Map<number, number>();
+  for (const event of ordered) {
+    const discussion = discussionOf(event);
+    if (!discussion) continue;
+    if (event.kind === "message.member") said.set(discussion, (said.get(discussion) ?? 0) + 1);
+    if (event.kind === "room.continued") grants.set(discussion, (grants.get(discussion) ?? 0) + 1);
+    if (isBounded(event)) counts.set(event.seq, said.get(discussion) ?? 0);
+  }
+
+  // 倒着扫：哪些暂停之后已经有事把讨论推走了。
+  const moved = new Set<number>();
+  const laterDiscussions = new Set<string>();
+  const laterThreads = new Set<string>();
+  let laterStop = false;
+  for (let index = ordered.length - 1; index >= 0; index -= 1) {
+    const event = ordered[index]!;
+    const discussion = discussionOf(event);
+    const thread = str(event.payload.thread_id);
+    if (
+      isBounded(event) &&
+      (laterStop || laterDiscussions.has(discussion) || (thread && laterThreads.has(thread)))
+    ) {
+      moved.add(event.seq);
+    }
+    if (event.kind === "room.stop_requested" || event.kind === "room.members_changed") laterStop = true;
+    if (discussion && (event.kind === "room.continued" || isBounded(event))) laterDiscussions.add(discussion);
+    if (event.kind === "message.user" && thread) laterThreads.add(thread);
+  }
+
+  // 停止、改成员、同话题新消息只要发生在这轮讨论的起点之后，就算比暂停事件还早，
+  // 内核也会拒绝继续。
+  let lastStop = 0;
+  const sourceSeq = new Map<string, number>();
+  const lastUserInThread = new Map<string, number>();
+  for (const event of ordered) {
+    if (event.kind === "room.stop_requested" || event.kind === "room.members_changed") lastStop = event.seq;
+    if (event.kind === "message.user") {
+      sourceSeq.set(event.event_id, event.seq);
+      const thread = str(event.payload.thread_id);
+      if (thread) lastUserInThread.set(thread, event.seq);
+    }
+  }
+
+  const result = new Map<number, PausedDiscussion>();
+  for (const event of ordered) {
+    if (!isBounded(event)) continue;
+    const discussion = discussionOf(event);
+    const source = sourceSeq.get(discussion) ?? event.seq;
+    const thread = str(event.payload.thread_id);
+    const fenced = lastStop > source || (!!thread && (lastUserInThread.get(thread) ?? 0) > source);
+    result.set(event.seq, {
+      count: counts.get(event.seq) ?? 0,
+      actionable:
+        !!discussion && !fenced && !moved.has(event.seq) && (grants.get(discussion) ?? 0) < maxContinues,
+    });
+  }
+  return result;
+}
+
+/** 每条成员回复用了哪些工具（`turn.tools`，按 message_event_id 对应）。 */
+function toolsByMessage(events: readonly GroupRoomEvent[]): Map<string, GroupToolRecord[]> {
+  const byMessage = new Map<string, GroupToolRecord[]>();
+  for (const event of events) {
+    if (event.kind !== "turn.tools") continue;
+    const messageId = str(event.payload.message_event_id);
+    const tools = event.payload.tools;
+    if (!messageId || !Array.isArray(tools)) continue;
+    byMessage.set(
+      messageId,
+      tools.flatMap((tool) => {
+        const name = tool && typeof tool === "object" ? str((tool as { name?: unknown }).name) : "";
+        if (!name) return [];
+        return [{ name, status: (tool as { status?: unknown }).status === "error" ? "error" : "ok" } as const];
+      }),
+    );
+  }
+  return byMessage;
+}
+
+function namesOf(ids: unknown, roster: Map<string, GroupRoomMember>): string[] {
+  if (!Array.isArray(ids)) return [];
+  return ids.flatMap((id) => {
+    const member = typeof id === "string" ? roster.get(id) : undefined;
+    return member ? [memberLabel(member)] : [];
+  });
+}
+
+export interface BuildTimelineOptions {
+  /** 一轮讨论最多「继续」几次；内核没给时按 0 处理（不显示继续按钮）。 */
+  maxContinues?: number | null;
+}
+
+export function buildGroupTimeline(
+  events: readonly GroupRoomEvent[],
+  members: readonly GroupRoomMember[],
+  options: BuildTimelineOptions = {},
+): GroupTimelineItem[] {
+  // 已被移出群的成员仍要能显示名字：从改成员事件里补回旧名单。
+  const roster = new Map<string, GroupRoomMember>();
+  for (const event of events) {
+    if (event.kind === "room.members_changed" && Array.isArray(event.payload.previous_members)) {
+      for (const member of event.payload.previous_members as GroupRoomMember[]) {
+        if (member && typeof member.member_id === "string") roster.set(member.member_id, member);
+      }
+    }
+  }
+  for (const member of members) roster.set(member.member_id, member);
+
+  const nameOf = (id: string, actorLabel?: string | null) => {
+    const member = roster.get(id);
+    return actorLabel?.trim() || (member ? memberLabel(member) : id);
+  };
+  const pauses = pausedDiscussions(events, options.maxContinues ?? 0);
+  const tools = toolsByMessage(events);
+  const items: GroupTimelineItem[] = [];
+  const notice = (event: GroupRoomEvent, tone: "info" | "warn" | "error", text: string) => {
+    items.push({ type: "notice", key: `n${event.seq}`, seq: event.seq, tone, text, at: event.created_at });
+  };
+
+  for (const event of events) {
+    const payload = event.payload;
+    const memberId = str(payload.member_id);
+    const reason = groupReasonText(payload.reason_code) || groupReasonText(payload.reason) || str(payload.error);
+    switch (event.kind) {
+      case "message.user":
+        items.push({
+          type: "user",
+          key: `u${event.seq}`,
+          seq: event.seq,
+          text: str(payload.text),
+          at: event.created_at,
+          threadId: str(payload.thread_id) || undefined,
+          scheduled: /^cron(-notice)?:/.test(event.actor.id),
+        });
+        break;
+      case "message.member": {
+        const id = event.actor.kind === "member" ? event.actor.id : memberId;
+        const member = roster.get(id);
+        items.push({
+          type: "member",
+          key: `m${event.seq}`,
+          seq: event.seq,
+          memberId: id,
+          name: nameOf(id, event.actor.display_name),
+          handle: member?.handle,
+          text: str(payload.text),
+          at: event.created_at,
+          threadId: str(payload.thread_id) || undefined,
+          tools: tools.get(event.event_id) ?? [],
+        });
+        break;
+      }
+      case "turn.failed":
+        notice(event, "error", `${nameOf(memberId)} 没能回复${reason ? `：${reason}` : ""}`);
+        break;
+      case "turn.cancelled":
+        notice(event, "info", `${nameOf(memberId)} 的回复已取消`);
+        break;
+      case "turn.deferred":
+        notice(event, "warn", `${nameOf(memberId)} 的回复暂缓${reason ? `：${reason}` : ""}`);
+        break;
+      case "member.unavailable":
+        notice(event, "warn", memberId ? `${nameOf(memberId)} 暂时联系不上` : `有成员暂时联系不上${reason ? `：${reason}` : ""}`);
+        break;
+      case "room.stop_requested":
+        notice(event, "info", "已停止讨论");
+        break;
+      case "room.disbanded":
+        notice(event, "info", "群已解散");
+        break;
+      case "room.renamed":
+        notice(event, "info", `群名改为「${str(payload.name)}」`);
+        break;
+      case "room.context_set":
+        // 建群时顺手写入的设置不算「更新」：第一条消息之前的不显示。
+        if (items.some((item) => item.type === "user" || item.type === "member")) {
+          notice(event, "info", "群设置已更新");
+        }
+        break;
+      case "authority.lost":
+        notice(event, "warn", "这个群已交给另一个 Hermes 网关管理");
+        break;
+      case "room.continued":
+        notice(event, "info", "你让大家接着讨论");
+        break;
+      case "room.routed": {
+        const names = namesOf(payload.member_ids, roster);
+        const text = payload.fallback
+          ? "没挑出合适的人，改为所有人一起回答"
+          : payload.everyone
+            ? "所有人一起回答"
+            : names.length
+              ? `交给 ${names.join("、")} 回答`
+              : "";
+        if (text) notice(event, "info", text);
+        break;
+      }
+      case "room.assignment": {
+        const lead = nameOf(str(payload.lead_member_id));
+        const names = namesOf(payload.member_ids, roster);
+        const text = payload.fallback
+          ? `组长 ${lead} 没有分配，自己来回答`
+          : names.length
+            ? `组长 ${lead} 把问题交给 ${names.join("、")}`
+            : "";
+        if (text) notice(event, "info", text);
+        break;
+      }
+      case "room.members_changed": {
+        const before = new Map(
+          (Array.isArray(payload.previous_members) ? (payload.previous_members as GroupRoomMember[]) : []).map(
+            (member) => [member.member_id, member],
+          ),
+        );
+        const after = new Map(
+          (Array.isArray(payload.members) ? (payload.members as GroupRoomMember[]) : []).map((member) => [
+            member.member_id,
+            member,
+          ]),
+        );
+        for (const [id, member] of before) {
+          if (!after.has(id)) notice(event, "info", `${memberLabel(member)} 离开了群`);
+        }
+        for (const [id, member] of after) {
+          if (!before.has(id)) notice(event, "info", `${memberLabel(member)} 加入了群`);
+        }
+        break;
+      }
+      case "room.activity":
+        if (isBounded(event)) {
+          const paused = pauses.get(event.seq) ?? { count: 0, actionable: false };
+          items.push({
+            type: "paused",
+            key: `p${event.seq}`,
+            seq: event.seq,
+            discussionEventId: discussionOf(event),
+            count: paused.count,
+            actionable: paused.actionable,
+            reason: groupReasonText(payload.reason_code),
+            at: event.created_at,
+          });
+        }
+        break;
+      default:
+        // turn.settled / turn.started / turn.tools / room.created 等只影响状态，不单独显示。
+        break;
+    }
+  }
+  // `notice` 在 members_changed 里一次可能推多条，key 要唯一。
+  const seen = new Map<string, number>();
+  for (const item of items) {
+    const count = seen.get(item.key) ?? 0;
+    seen.set(item.key, count + 1);
+    if (count) item.key = `${item.key}.${count}`;
+  }
+  return items;
+}
+
+export type GroupMemberPhase = "idle" | "queued" | "working" | "stopping";
+
+export interface GroupMemberLive {
+  phase: GroupMemberPhase;
+  /** 正在用的工具。 */
+  tool?: string;
+  startedAt?: number;
+}
+
+/** 每个成员此刻在干什么（来自 `groups.state.driver_status.member_activity`）。 */
+export function memberLiveStatus(
+  activity: readonly GroupMemberActivity[] | undefined,
+): Map<string, GroupMemberLive> {
+  const live = new Map<string, GroupMemberLive>();
+  for (const row of activity ?? []) {
+    const phase: GroupMemberPhase =
+      row.status === "running" ? "working" : row.status === "stopping" ? "stopping" : "queued";
+    const previous = live.get(row.member_id);
+    // 同一成员有多条时，运行中的优先。
+    if (previous && previous.phase === "working") continue;
+    live.set(row.member_id, {
+      phase,
+      ...(row.tool ? { tool: row.tool } : {}),
+      ...(typeof row.started_at === "number" ? { startedAt: row.started_at } : {}),
+    });
+  }
+  return live;
+}
+
+/**
+ * 「自动挑人」的群里，最新一条消息还在等内核挑人回答。内核的路由调用最长约 20 秒
+ * （`auxiliary.group_router.timeout`），这段时间既没有成员在跑、也不会有新事件，界面要单独提示。
+ * 内核的规则：@ 了人或 @all、定时任务、在已有话题里的回复都不走路由。
+ */
+export function awaitingRoute(
+  events: readonly GroupRoomEvent[],
+  routing: string | undefined,
+  handles: readonly string[],
+): boolean {
+  if (routing !== "auto") return false;
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]!;
+    if (event.kind === "message.user") {
+      if (/^cron(-notice)?:/.test(event.actor.id)) return false;
+      const mentions = parseMentions(str(event.payload.text), handles);
+      if (mentions.everyone || mentions.handles.length > 0) return false;
+      const thread = str(event.payload.thread_id);
+      return !thread || !events.slice(0, index).some((earlier) => str(earlier.payload.thread_id) === thread);
+    }
+    // 之后已经有挑人结果、成员轮次或停止：路由已经结束。
+    if (event.kind === "room.stop_requested" || discussionOf(event)) return false;
+  }
+  return false;
+}

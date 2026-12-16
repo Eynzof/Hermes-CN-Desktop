@@ -1,0 +1,272 @@
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import { Button, LoadingIndicator } from "@hermes/shared-ui";
+import { ChevronLeft, Settings2 } from "lucide-react";
+import { TopBar, TopBarActionButton } from "@/components/top-bar/top-bar";
+import { GroupComposer, type GroupComposerHandle } from "@/components/group-chat/group-composer";
+import { GroupPendingActions } from "@/components/group-chat/group-pending-actions";
+import { GroupSettingsDialog } from "@/components/group-chat/group-settings-dialog";
+import { GroupTimeline } from "@/components/group-chat/group-timeline";
+import { MemberAvatar } from "@/components/group-chat/member-avatar";
+import {
+  useGroupCapabilities,
+  useGroupRoom,
+  useGroupRoomActions,
+  useGroupsLiveSync,
+  useSendGroupMessage,
+} from "@/hooks/use-group-chat";
+import { groupErrorText, isGroupNotFound, ROUTING_LABELS } from "@/lib/group-chat/labels";
+import { memberLabel } from "@/lib/group-chat/roster";
+import { sendAttemptFor, type PendingSend } from "@/lib/group-chat/sync";
+import { awaitingRoute, buildGroupTimeline, memberLiveStatus } from "@/lib/group-chat/timeline";
+import s from "./group-room.module.css";
+
+/** 离底部多近算「在看最新消息」：这时新消息到了自动滚到底。 */
+const STICK_THRESHOLD_PX = 120;
+
+export function GroupRoomRoute() {
+  useGroupsLiveSync();
+  const navigate = useNavigate();
+  const { roomId: rawRoomId } = useParams();
+  const roomId = rawRoomId ? decodeURIComponent(rawRoomId) : undefined;
+  const { state, log, driver, busy } = useGroupRoom(roomId);
+  const capabilities = useGroupCapabilities();
+  const send = useSendGroupMessage(roomId);
+  const actions = useGroupRoomActions(roomId);
+  const composer = useRef<GroupComposerHandle>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const pendingSend = useRef<PendingSend | null>(null);
+  const [draft, setDraft] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const room = state.data?.room;
+  const members = useMemo(() => room?.members ?? [], [room?.members]);
+  const events = log.data?.events;
+  const items = useMemo(
+    () => buildGroupTimeline(events ?? [], members, { maxContinues: driver?.max_continues }),
+    [events, members, driver?.max_continues],
+  );
+  const live = useMemo(() => memberLiveStatus(driver?.member_activity), [driver?.member_activity]);
+  const targets = useMemo(
+    () => members.map((member) => ({ handle: member.handle, label: memberLabel(member) })),
+    [members],
+  );
+  const working = !!driver && (driver.working || driver.member_activity.length > 0);
+  const routingPending = useMemo(
+    () => !working && awaitingRoute(events ?? [], state.data?.context?.routing, targets.map((target) => target.handle)),
+    [working, events, state.data?.context?.routing, targets],
+  );
+  const driverDown = (driver && !driver.running) || capabilities.data?.driver === false;
+  // 日志还没成功加载过：不显示「群已建好」，也先不让发言（发了也看不到前面的记录）。
+  const logMissing = !log.data;
+
+  // 新内容到了：用户本来就在底部附近才跟着滚，正在往上翻历史时不打扰。
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [items.length, live]);
+
+  const run = useCallback(async (job: () => Promise<unknown>) => {
+    setActionError("");
+    try {
+      await job();
+    } catch (error) {
+      setActionError(groupErrorText(error));
+    }
+  }, []);
+
+  const submit = () => {
+    const text = draft.trim();
+    if (!text || send.isPending || logMissing) return;
+    setActionError("");
+    stick.current = true;
+    // 同一份草稿重发时沿用同一个 event_id：上次其实已经发到内核、只是没收到回包时，不会发出两条。
+    const attempt = sendAttemptFor(pendingSend.current, text);
+    pendingSend.current = attempt;
+    send.mutate(
+      { text, eventId: attempt.eventId },
+      {
+        onSuccess: () => {
+          if (pendingSend.current === attempt) pendingSend.current = null;
+          setDraft("");
+        },
+        onError: (error) => setActionError(groupErrorText(error)),
+      },
+    );
+  };
+
+  if (!roomId) return null;
+
+  if (state.isLoading || (log.isLoading && !log.data)) {
+    return (
+      <main className={s.page}>
+        <TopBar title="群聊" />
+        <div className={s.center}>
+          <LoadingIndicator size="sm" />
+        </div>
+      </main>
+    );
+  }
+
+  if (!room || isGroupNotFound(state.error)) {
+    return (
+      <main className={s.page}>
+        <TopBar title="群聊" />
+        <div className={s.center}>
+          <p>{state.error ? groupErrorText(state.error) : "找不到这个群。"}</p>
+          <div className={s.centerActions}>
+            {state.isError && !isGroupNotFound(state.error) ? (
+              <Button variant="outline" disabled={state.isFetching} onClick={() => void state.refetch()}>
+                重试
+              </Button>
+            ) : null}
+            <Button variant="outline" onClick={() => navigate("/groups")}>
+              返回群聊列表
+            </Button>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  const routing = state.data?.context?.routing ?? "everyone";
+  const pauseBusy = actions.resume.isPending || actions.stop.isPending;
+
+  return (
+    <main className={s.page}>
+      <TopBar
+        title={
+          <span className={s.title}>
+            <button type="button" className={s.back} aria-label="返回群聊列表" onClick={() => navigate("/groups")}>
+              <ChevronLeft size={16} />
+            </button>
+            {room.name}
+          </span>
+        }
+        sub={`${members.length} 位成员 · ${ROUTING_LABELS[routing].title}`}
+        right={
+          <TopBarActionButton
+            leadingIcon={<Settings2 size={12} />}
+            onClick={() => setSettingsOpen(true)}
+          >
+            群设置
+          </TopBarActionButton>
+        }
+      />
+
+      <div className={s.memberBar} aria-label="群成员">
+        {members.map((member) => {
+          const status = live.get(member.member_id);
+          const name = memberLabel(member);
+          const lead = routing === "lead" && state.data?.context?.lead_member_id === member.member_id;
+          return (
+            <button
+              key={member.member_id}
+              type="button"
+              className={s.memberChip}
+              data-phase={status?.phase ?? "idle"}
+              title={`@${member.handle}`}
+              onClick={() => composer.current?.mention(member.handle)}
+            >
+              <MemberAvatar name={name} seed={member.member_id} size={20} />
+              <span>{name}</span>
+              {lead ? <span className={s.leadBadge}>组长</span> : null}
+              {status ? <span className={s.dot} aria-label={status.phase === "working" ? "正在回复" : "排队中"} /> : null}
+            </button>
+          );
+        })}
+      </div>
+
+      <div
+        ref={scroller}
+        className={s.scroll}
+        onScroll={(event) => {
+          const el = event.currentTarget;
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_THRESHOLD_PX;
+        }}
+      >
+        <div className={s.column}>
+          {log.isError && logMissing ? (
+            <div className={s.intro} role="alert">
+              <p>聊天记录没有加载出来：{groupErrorText(log.error)}</p>
+              <Button size="sm" variant="outline" disabled={log.isFetching} onClick={() => void log.refetch()}>
+                重试
+              </Button>
+            </div>
+          ) : !logMissing && !items.some((item) => item.type === "user" || item.type === "member") && !working ? (
+            <div className={s.intro}>
+              <p>群已建好。说一句话，{routing === "everyone" ? "每个成员都会" : "合适的成员会"}依次回答；输入 @ 可以点名。</p>
+              {state.data?.context?.purpose ? <p className={s.purpose}>群目标：{state.data.context.purpose}</p> : null}
+            </div>
+          ) : null}
+          <GroupTimeline
+            items={items}
+            members={members}
+            live={live}
+            routing={routingPending}
+            pauseBusy={pauseBusy}
+            onContinue={(discussionEventId) => void run(() => actions.resume.mutateAsync(discussionEventId))}
+            onStop={() => void run(() => actions.stop.mutateAsync())}
+            onReply={(handle) => composer.current?.mention(handle)}
+          />
+        </div>
+      </div>
+
+      <div className={s.composerArea}>
+        {state.isError ? (
+          <div className={s.warn}>暂时连不上群聊服务：{groupErrorText(state.error)}。会自动重试。</div>
+        ) : null}
+        {log.isError && !logMissing ? (
+          <div className={s.warn}>
+            最新消息没有拉下来：{groupErrorText(log.error)}
+            <Button size="xs" variant="ghost" disabled={log.isFetching} onClick={() => void log.refetch()}>
+              重试
+            </Button>
+          </div>
+        ) : null}
+        {driverDown ? (
+          <div className={s.warn}>群聊服务没有运行，成员暂时不会回复。重启 Hermes 后再试。</div>
+        ) : null}
+        {driver?.last_error ? <div className={s.warn}>有成员没能加入讨论：{driver.last_error}</div> : null}
+        <GroupPendingActions
+          actions={driver?.pending_actions ?? []}
+          members={members}
+          busy={actions.approve.isPending || actions.retry.isPending || actions.discard.isPending}
+          onApprove={(input) => void run(() => actions.approve.mutateAsync(input))}
+          onRetry={(input) => void run(() => actions.retry.mutateAsync(input))}
+          onDiscard={(input) => void run(() => actions.discard.mutateAsync(input))}
+        />
+        {actionError ? (
+          <div className={s.error} role="alert">
+            {actionError}
+          </div>
+        ) : null}
+        <GroupComposer
+          ref={composer}
+          value={draft}
+          onChange={setDraft}
+          targets={targets}
+          sending={send.isPending}
+          working={working || busy}
+          stopping={actions.stop.isPending}
+          disabled={logMissing}
+          disabledReason="聊天记录还没加载出来"
+          onSend={submit}
+          onStop={() => void run(() => actions.stop.mutateAsync())}
+        />
+      </div>
+
+      <GroupSettingsDialog
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        room={room}
+        context={state.data?.context}
+        routingModes={driver?.routing_modes}
+        busy={working}
+        onDisbanded={() => navigate("/groups")}
+      />
+    </main>
+  );
+}

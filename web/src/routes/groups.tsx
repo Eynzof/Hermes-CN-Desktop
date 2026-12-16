@@ -1,0 +1,122 @@
+import { useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { Button, LoadingIndicator } from "@hermes/shared-ui";
+import { Plus, Users } from "lucide-react";
+import { TopBarActionButton } from "@/components/top-bar/top-bar";
+import { CreateGroupDialog } from "@/components/group-chat/create-group-dialog";
+import { MemberAvatar } from "@/components/group-chat/member-avatar";
+import { useGroupCapabilities, useGroupRooms, useGroupsLiveSync } from "@/hooks/use-group-chat";
+import { groupErrorText, isGroupsUnsupported } from "@/lib/group-chat/labels";
+import { memberLabel } from "@/lib/group-chat/roster";
+import { SectionShell } from "./section-shell";
+import s from "./groups.module.css";
+
+function updatedText(at: number): string {
+  const d = new Date(at * 1000);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) {
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
+  return `${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
+export function GroupsRoute() {
+  useGroupsLiveSync();
+  const navigate = useNavigate();
+  const capabilities = useGroupCapabilities();
+  const rooms = useGroupRooms();
+  const [creating, setCreating] = useState(false);
+  const unsupported =
+    isGroupsUnsupported(capabilities.error) || (capabilities.data && !capabilities.data.methods.includes("groups.create"));
+  // 连不上（内核重启、网关正在起）和「内核不支持」分开：前者可以重试。
+  const unreachable = capabilities.isError && !unsupported;
+  const driverDown = capabilities.data && !capabilities.data.driver;
+
+  const list = (rooms.data ?? []).filter((room) => !room.disbanded_at);
+
+  return (
+    <SectionShell
+      title="群聊"
+      sub="把几个身份拉进一个群，让它们一起讨论、互相补充"
+      right={
+        <TopBarActionButton
+          leadingIcon={<Plus size={12} />}
+          disabled={!!unsupported}
+          onClick={() => setCreating(true)}
+        >
+          新建群聊
+        </TopBarActionButton>
+      }
+    >
+      <div className={s.layout}>
+        {unsupported ? (
+          <div className={s.banner} data-tone="error">
+            当前内核不支持群聊。请在「设置 → 更新」里把 Hermes 内核升级到 1.0 或更新版本。
+          </div>
+        ) : unreachable ? (
+          <div className={s.banner} data-tone="warn">
+            暂时连不上群聊服务：{groupErrorText(capabilities.error)}
+            <Button size="xs" variant="ghost" disabled={capabilities.isFetching} onClick={() => void capabilities.refetch()}>
+              重试
+            </Button>
+          </div>
+        ) : driverDown ? (
+          <div className={s.banner} data-tone="warn">
+            群聊服务没有运行，成员暂时不会回复。可以重启 Hermes 后再试。
+          </div>
+        ) : null}
+
+        {rooms.isLoading ? (
+          <div className={s.loading}>
+            <LoadingIndicator size="sm" />
+          </div>
+        ) : rooms.isError ? (
+          <div className={s.banner} data-tone="error">
+            读取群聊失败：{groupErrorText(rooms.error)}
+            <Button size="xs" variant="ghost" onClick={() => void rooms.refetch()}>
+              重试
+            </Button>
+          </div>
+        ) : list.length === 0 ? (
+          <div className={s.empty}>
+            <Users size={28} />
+            <h2>还没有群聊</h2>
+            <p>
+              给不同的身份配上不同的模型和人设，再把它们拉进一个群：比如一个负责查资料、一个负责挑毛病、一个负责总结。
+              你在群里说一句话，它们会依次回答，还能互相 @ 对方接着聊。
+            </p>
+            <Button variant="solid" tone="accent" disabled={!!unsupported} onClick={() => setCreating(true)}>
+              新建群聊
+            </Button>
+          </div>
+        ) : (
+          <ul className={s.list}>
+            {list.map((room) => (
+              <li key={room.room_id}>
+                <button type="button" className={s.row} onClick={() => navigate(`/groups/${encodeURIComponent(room.room_id)}`)}>
+                  <span className={s.faces} aria-hidden="true">
+                    {room.members.slice(0, 4).map((member) => (
+                      <MemberAvatar key={member.member_id} name={memberLabel(member)} seed={member.member_id} size={24} />
+                    ))}
+                  </span>
+                  <span className={s.rowText}>
+                    <span className={s.rowName}>{room.name}</span>
+                    <span className={s.rowMeta}>
+                      {room.members.map(memberLabel).join("、")}
+                    </span>
+                  </span>
+                  <time className={s.rowTime}>{updatedText(room.updated_at)}</time>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <CreateGroupDialog
+        open={creating}
+        onOpenChange={setCreating}
+        onCreated={(room) => navigate(`/groups/${encodeURIComponent(room.room_id)}`)}
+      />
+    </SectionShell>
+  );
+}
