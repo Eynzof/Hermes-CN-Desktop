@@ -195,9 +195,9 @@ impl DashboardHandle {
 }
 
 impl DashboardHandle {
-    /// App exit: stop the dashboard, then a sessions-only gateway it left
-    /// behind (v1.0 kernels run one detached from our process tree, so the
-    /// dashboard stop misses it). `stop_with_token` clears `owns_process`
+    /// App exit (and 停止内核, `runtime_manager::stop_managed_backend`): stop
+    /// the dashboard, then the gateways it left behind (v1.0 kernels run them
+    /// detached from our process tree, so the dashboard stop misses them). `stop_with_token` clears `owns_process`
     /// once the dashboard is down, so ownership is read before stopping.
     pub fn stop_for_app_exit(&mut self, session_token: Option<&str>, hermes_home: &str) -> bool {
         let owned = self.owns_process;
