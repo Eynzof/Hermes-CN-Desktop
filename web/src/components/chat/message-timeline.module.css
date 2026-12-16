@@ -155,6 +155,11 @@
   justify-content: center;
 }
 
+/* 智能体之间互发的消息（署名卡片）靠左，和助手的回答对齐。 */
+.messageRow[data-role="teammate"] {
+  justify-content: flex-start;
+}
+
 .systemNotice {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
