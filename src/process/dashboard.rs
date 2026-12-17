@@ -2278,6 +2278,7 @@ mod tests {
                 &script,
                 format!(
                     "#!{}\n\
+                     [ \"$1\" = probe ] && exit 0\n\
                      port=\n\
                      while [ $# -gt 0 ]; do [ \"$1\" = --port ] && port=\"$2\"; shift; done\n\
                      echo $$ >> {spawns}\n\
@@ -2291,6 +2292,12 @@ mod tests {
             .expect("script");
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
                 .expect("chmod");
+            // Linux: a process another test forked while the script was open
+            // for writing keeps that descriptor until it execs, and exec fails
+            // with ETXTBSY meanwhile. One successful run means it is gone.
+            spawn_retrying_busy(Command::new(&script).arg("probe"))
+                .wait()
+                .expect("probe run");
             crate::process::runtime::write_test_current_record(&script);
             let home = root.path().join("hermes-home");
             std::fs::create_dir_all(&home).expect("home");
@@ -2332,6 +2339,20 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         }
+    }
+
+    #[cfg(unix)]
+    fn spawn_retrying_busy(cmd: &mut Command) -> Child {
+        for _ in 0..50 {
+            match cmd.spawn() {
+                Ok(child) => return child,
+                Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) => {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(err) => panic!("spawn: {err}"),
+            }
+        }
+        panic!("executable stayed busy");
     }
 
     #[cfg(unix)]
@@ -2486,14 +2507,14 @@ mod tests {
             .join("hermes-fake-runtime");
         let orphan_port = fake.port.wrapping_add(1);
         let ready = fake.root.path().join("orphan-ready.json");
-        let mut orphan = Command::new(&script)
+        let mut orphan_cmd = Command::new(&script);
+        orphan_cmd
             .args(["dashboard", "--host", "127.0.0.1", "--port"])
             .arg(orphan_port.to_string())
             .arg("--no-open")
             .env("HERMES_DESKTOP_READY_FILE", &ready)
-            .process_group(0)
-            .spawn()
-            .expect("orphan");
+            .process_group(0);
+        let mut orphan = spawn_retrying_busy(&mut orphan_cmd);
         fake.wait_for_spawns(1).await;
         let orphan_url = dashboard_base_url("127.0.0.1", orphan_port);
         let marker = DashboardOwnershipMarker {
@@ -2524,13 +2545,13 @@ mod tests {
             .join("fake")
             .join("hermes-fake-runtime");
         let orphan_port = fake.port.wrapping_add(1);
-        let mut other = Command::new(&script)
+        let mut other_cmd = Command::new(&script);
+        other_cmd
             .args(["dashboard", "--host", "127.0.0.1", "--port"])
             .arg(orphan_port.wrapping_add(1).to_string())
             .env("HERMES_DESKTOP_READY_FILE", fake.root.path().join("r.json"))
-            .process_group(0)
-            .spawn()
-            .expect("other");
+            .process_group(0);
+        let mut other = spawn_retrying_busy(&mut other_cmd);
         fake.wait_for_spawns(1).await;
         let marker = DashboardOwnershipMarker {
             dashboard_pid: other.id(),
@@ -2559,6 +2580,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[serial]
     fn orphan_marker_needs_another_port_and_a_gone_desktop() {
         let home = std::env::temp_dir().to_string_lossy().to_string();
         let runtime_root = crate::process::runtime::runtime_root()
