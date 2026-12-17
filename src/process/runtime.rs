@@ -599,6 +599,35 @@ fn current_record_path() -> PathBuf {
     runtime_root().join(CURRENT_FILE)
 }
 
+/// Point the current runtime record at `executable` (tests that spawn a fake
+/// dashboard).
+#[cfg(test)]
+pub(crate) fn write_test_current_record(executable: &Path) {
+    let record = RuntimeInstallRecord {
+        schema_version: MANIFEST_SCHEMA_VERSION,
+        runtime_version: "0.0.0-test".to_string(),
+        kernel_version: "0.0.0".to_string(),
+        runtime_flavor: "test".to_string(),
+        runtime_revision: 0,
+        platform: current_platform().to_string(),
+        arch: current_arch().to_string(),
+        path: executable
+            .parent()
+            .unwrap_or(executable)
+            .to_string_lossy()
+            .to_string(),
+        executable_path: executable.to_string_lossy().to_string(),
+        source: "test".to_string(),
+        installed_at: "1970-01-01T00:00:00Z".to_string(),
+        source_repo: None,
+        source_commit: None,
+        local_dirty_hash: None,
+        artifact_sha256: None,
+        previous_runtime_version: None,
+    };
+    write_json_file(&current_record_path(), &record).expect("write test runtime record");
+}
+
 pub fn current_record_path_display() -> String {
     current_record_path().to_string_lossy().to_string()
 }

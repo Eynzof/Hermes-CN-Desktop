@@ -47,6 +47,9 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
     use tauri::Manager;
 
     hermes_agent_cn::gateway_watchdog::mark_shutting_down();
+    // From here on startup and restarts start no dashboard; one spawned before
+    // this has its ownership marker written, found below (LIFE-06).
+    hermes_agent_cn::process::dashboard::mark_app_exiting();
 
     let state = app.state::<AppState>();
     let (gateway_ws, mut dashboard_handle, session_token, hermes_home) = match state.inner.lock() {

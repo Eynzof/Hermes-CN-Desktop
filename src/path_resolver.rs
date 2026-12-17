@@ -18,7 +18,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{mpsc, Arc, OnceLock, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -298,25 +298,34 @@ enum RunError {
     Failed(String),
 }
 
-/// Run a command with stdin detached, killing it at the deadline. Polling
-/// `try_wait` keeps this dependency-free; the probe output is far below pipe
-/// buffer capacity, so a successful child never blocks on writes.
+/// Run a command with stdin detached; nothing here waits past the deadline.
+/// Output is read on background threads: a process the shell's profile
+/// started in the background can keep the pipes open after the shell exits,
+/// and reading to EOF would then wait for it. The command runs in its own
+/// process group, which is killed at the deadline so such descendants go too.
 #[allow(dead_code)]
 fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<std::process::Output, RunError> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let mut child = cmd.spawn().map_err(|e| RunError::Failed(e.to_string()))?;
+    let pid = child.id();
     let deadline = Instant::now() + timeout;
-    loop {
+    let (tx, rx) = mpsc::channel::<(bool, Vec<u8>)>();
+    spawn_pipe_reader(child.stdout.take(), true, tx.clone());
+    spawn_pipe_reader(child.stderr.take(), false, tx);
+
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                return child
-                    .wait_with_output()
-                    .map_err(|e| RunError::Failed(e.to_string()));
-            }
+            Ok(Some(status)) => break status,
             Ok(None) => {
                 if Instant::now() >= deadline {
+                    kill_process_group(pid);
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(RunError::Timeout);
@@ -324,13 +333,69 @@ fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<std::process:
                 thread::sleep(Duration::from_millis(10));
             }
             Err(e) => {
+                kill_process_group(pid);
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(RunError::Failed(e.to_string()));
             }
         }
+    };
+
+    let mut stdout = None;
+    let mut stderr = None;
+    let mut killed = false;
+    while stdout.is_none() || stderr.is_none() {
+        let wait = if killed {
+            Duration::from_millis(500)
+        } else {
+            deadline.saturating_duration_since(Instant::now())
+        };
+        match rx.recv_timeout(wait) {
+            Ok((true, buf)) => stdout = Some(buf),
+            Ok((false, buf)) => stderr = Some(buf),
+            Err(mpsc::RecvTimeoutError::Timeout) if !killed => {
+                // The shell is done; whatever still holds its pipes is a
+                // leftover in its group.
+                kill_process_group(pid);
+                killed = true;
+            }
+            Err(_) => return Err(RunError::Timeout),
+        }
+    }
+    Ok(std::process::Output {
+        status,
+        stdout: stdout.unwrap_or_default(),
+        stderr: stderr.unwrap_or_default(),
+    })
+}
+
+#[allow(dead_code)]
+fn spawn_pipe_reader<R>(pipe: Option<R>, is_stdout: bool, tx: mpsc::Sender<(bool, Vec<u8>)>)
+where
+    R: std::io::Read + Send + 'static,
+{
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        let _ = tx.send((is_stdout, buf));
+    });
+}
+
+#[cfg(unix)]
+#[allow(dead_code)]
+fn kill_process_group(pid: u32) {
+    if pid != 0 {
+        unsafe {
+            libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+        }
     }
 }
+
+#[cfg(not(unix))]
+#[allow(dead_code)]
+fn kill_process_group(_pid: u32) {}
 
 /// Merge PATH entry lists, deduping while keeping the first occurrence.
 /// Order: `primary` (login shell / registry — matches what the user's
@@ -761,6 +826,54 @@ mod tests {
         let result = run_with_timeout(cmd, Duration::from_millis(100));
         assert!(matches!(result, Err(RunError::Timeout)));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_with_timeout_does_not_wait_for_a_background_process_holding_the_pipes() {
+        // The shell prints and exits at once, but leaves a child holding its
+        // stdout: reading to EOF used to wait the full 30 s.
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 30 & printf hi"]);
+        let started = Instant::now();
+        let output = run_with_timeout(cmd, Duration::from_millis(500)).expect("output");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "hi");
+        assert!(output.status.success());
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_with_timeout_kills_the_whole_process_group_at_the_deadline() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pid_file = dir.path().join("pid");
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            &format!("sleep 30 & echo $! > {}; wait", pid_file.display()),
+        ]);
+        let started = Instant::now();
+        let result = run_with_timeout(cmd, Duration::from_millis(300));
+        assert!(matches!(result, Err(RunError::Timeout)));
+        assert!(started.elapsed() < Duration::from_secs(3));
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .expect("pid file")
+            .trim()
+            .parse()
+            .expect("pid");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_ne!(
+            unsafe { libc::kill(pid, 0) },
+            0,
+            "background sleep survived"
+        );
     }
 
     #[test]
