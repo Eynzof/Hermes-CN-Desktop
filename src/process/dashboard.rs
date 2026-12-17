@@ -48,27 +48,48 @@ const DASHBOARD_PORT_FALLBACK_LIMIT: u16 = 20;
 /// otherwise burn the entire fallback range one kernel at a time.
 const SPAWN_ATTEMPT_LIMIT: usize = 3;
 
-/// Set once the app has begun exiting. Spawning a dashboard and writing its
-/// ownership marker happen under this lock, and the exit path sets the flag
-/// under it before it looks for a dashboard to stop. So a dashboard is either
-/// spawned before the flag, and its marker is there for the exit path to find,
-/// or not spawned at all: startup cannot start a new one while the app quits
-/// (LIFE-06).
-static APP_EXITING: Mutex<bool> = Mutex::new(false);
+/// Exit coordination for dashboard spawns (LIFE-06). `exiting` is set once
+/// the app has begun exiting; `spawned` lists the dashboards this process
+/// started that startup has not stopped itself. Starting a child (and writing
+/// its ownership marker) happens under this lock, and the exit path sets the
+/// flag under it before it looks for dashboards to stop. So a dashboard is
+/// either started before the flag, and listed here for the exit path even if
+/// its marker could not be written, or not started at all. Only the spawn and
+/// the marker write are inside the lock; the slow gateway preflight is not.
+struct SpawnGate {
+    exiting: bool,
+    spawned: Vec<UnregisteredDashboard>,
+}
 
-/// Called by the app's exit path before it stops the dashboard. Waits for a
-/// spawn that is in progress to finish writing its marker.
+static SPAWN_GATE: Mutex<SpawnGate> = Mutex::new(SpawnGate {
+    exiting: false,
+    spawned: Vec::new(),
+});
+
+fn spawn_gate() -> std::sync::MutexGuard<'static, SpawnGate> {
+    SPAWN_GATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Called by the app's exit path before it stops the dashboard. Waits only
+/// for a spawn in progress to start its child and write its marker.
 pub fn mark_app_exiting() {
-    *APP_EXITING.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    spawn_gate().exiting = true;
 }
 
 fn app_exiting() -> bool {
-    *APP_EXITING.lock().unwrap_or_else(|e| e.into_inner())
+    spawn_gate().exiting
+}
+
+/// Startup stopped this child itself (failed attempt, or exit during startup).
+fn forget_spawned(pid: u32) {
+    spawn_gate().spawned.retain(|found| found.pid != pid);
 }
 
 #[cfg(test)]
 fn reset_app_exiting_for_tests() {
-    *APP_EXITING.lock().unwrap_or_else(|e| e.into_inner()) = false;
+    let mut gate = spawn_gate();
+    gate.exiting = false;
+    gate.spawned.clear();
 }
 
 fn app_exiting_error() -> AppError {
@@ -568,18 +589,37 @@ fn process_program(pid: u32) -> ProcessProgram {
 /// A dashboard this desktop process spawned but has not registered as its
 /// handle yet (the app quit while startup was still waiting for it), or one a
 /// restart spawned after the old handle was taken. The ownership marker is
-/// written right after spawn and names this process as its owner.
+/// written right after spawn and names this process as its owner; the spawn
+/// gate keeps the same in memory.
+#[derive(Debug, Clone)]
 pub struct UnregisteredDashboard {
     pub api_base_url: String,
     pub pid: u32,
 }
 
-/// Look for such a dashboard. `registered_pid` is the PID of the handle the
-/// app is about to stop, which is not "unregistered".
-pub fn own_unregistered_dashboard(registered_pid: Option<u32>) -> Option<UnregisteredDashboard> {
-    let marker = read_ownership_marker()?;
-    unregistered_from_marker(&marker, std::process::id(), registered_pid)
-        .filter(|found| adopted_dashboard_alive(found.pid, Path::new(&marker.runtime_root)))
+/// Look for such dashboards, in the ownership marker and in the spawn gate.
+/// `registered_pid` is the PID of the handle the app is about to stop, which
+/// is not "unregistered". Call after [`mark_app_exiting`].
+pub fn own_unregistered_dashboards(registered_pid: Option<u32>) -> Vec<UnregisteredDashboard> {
+    let runtime_root = crate::process::runtime::runtime_root();
+    let mut found: Vec<UnregisteredDashboard> = Vec::new();
+    if let Some(marker) = read_ownership_marker() {
+        if let Some(entry) = unregistered_from_marker(&marker, std::process::id(), registered_pid)
+            .filter(|entry| adopted_dashboard_alive(entry.pid, Path::new(&marker.runtime_root)))
+        {
+            found.push(entry);
+        }
+    }
+    for entry in spawn_gate().spawned.iter() {
+        if Some(entry.pid) != registered_pid
+            && !found.iter().any(|known| known.pid == entry.pid)
+            && !pid_has_exited(entry.pid)
+            && adopted_dashboard_alive(entry.pid, &runtime_root)
+        {
+            found.push(entry.clone());
+        }
+    }
+    found
 }
 
 fn unregistered_from_marker(
@@ -596,11 +636,12 @@ fn unregistered_from_marker(
         })
 }
 
-/// Stop a dashboard found by [`own_unregistered_dashboard`] and drop its
+/// Stop a dashboard found by [`own_unregistered_dashboards`] and drop its
 /// marker. No session token is known yet, so this goes straight to signals.
 pub fn stop_unregistered_dashboard(found: &UnregisteredDashboard) -> bool {
     let stopped = terminate_owned_dashboard_tree(&found.api_base_url, None, Some(found.pid), None);
     if stopped {
+        forget_spawned(found.pid);
         if let Some(marker) = read_ownership_marker() {
             if marker.dashboard_pid == found.pid {
                 remove_ownership_marker_path(None);
@@ -1282,6 +1323,11 @@ fn spawn_dashboard(
     options: &EnsureDashboardOptions,
     claimed_ports: Vec<u16>,
 ) -> Result<SpawnedDashboard, AppError> {
+    // Checked again under the lock right before the spawn; this one skips the
+    // gateway preflight below when the app is already exiting.
+    if app_exiting() {
+        return Err(app_exiting_error());
+    }
     let (program, mut prefix_args) = resolve_hermes_command(options.allow_external_agent)?;
 
     let api_args = vec![
@@ -1462,9 +1508,19 @@ fn spawn_dashboard(
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
 
+    let api_base_url = dashboard_base_url(&options.host, options.port);
+    let mut gate = spawn_gate();
+    if gate.exiting {
+        return Err(app_exiting_error());
+    }
     let mut child = cmd
         .spawn()
         .map_err(|e| AppError::DashboardStartup(e.to_string()))?;
+    gate.spawned.retain(|entry| !pid_has_exited(entry.pid));
+    gate.spawned.push(UnregisteredDashboard {
+        api_base_url: api_base_url.clone(),
+        pid: child.id(),
+    });
     crate::path_resolver::mark_applied_to_runtime(&effective_path);
     let job_handle = {
         #[cfg(windows)]
@@ -1482,7 +1538,6 @@ fn spawn_dashboard(
             None
         }
     };
-    let api_base_url = dashboard_base_url(&options.host, options.port);
     let marker_path = ownership_marker_path_display();
     let runtime_version =
         crate::process::runtime::read_current_record().map(|record| record.runtime_version);
@@ -1505,6 +1560,7 @@ fn spawn_dashboard(
     if let Err(err) = write_ownership_marker(&marker) {
         log::warn!("Failed to write dashboard ownership marker: {}", err);
     }
+    drop(gate);
     drain_dashboard_output(&mut child);
     Ok(SpawnedDashboard {
         child,
@@ -1961,13 +2017,7 @@ pub async fn ensure_hermes_dashboard(
             ownership_marker_path,
             job_handle,
             ready_file,
-        } = {
-            let exiting = APP_EXITING.lock().unwrap_or_else(|e| e.into_inner());
-            if *exiting {
-                return Err(app_exiting_error());
-            }
-            spawn_dashboard(&spawn_options, claimed_ports)?
-        };
+        } = spawn_dashboard(&spawn_options, claimed_ports)?;
         let child_url = dashboard_base_url(&spawn_options.host, spawn_options.port);
 
         let outcome = wait_for_spawned_dashboard(
@@ -1990,6 +2040,7 @@ pub async fn ensure_hermes_dashboard(
                     None,
                     session_token.as_deref(),
                 );
+                forget_spawned(child.id());
                 remove_ownership_marker_path(Some(&ownership_marker_path));
                 remove_ready_file(&ready_file);
                 return Err(app_exiting_error());
@@ -2022,6 +2073,7 @@ pub async fn ensure_hermes_dashboard(
             }
             WaitOutcome::TimedOut => {
                 terminate_owned_dashboard_tree(&child_url, Some(&mut child), None, None);
+                forget_spawned(child.id());
                 remove_ownership_marker_path(Some(&ownership_marker_path));
                 remove_ready_file(&ready_file);
                 // A kernel that is alive but not serving after 120s is not a
@@ -2041,6 +2093,7 @@ pub async fn ensure_hermes_dashboard(
         };
 
         terminate_owned_dashboard_tree(&child_url, Some(&mut child), None, None);
+        forget_spawned(child.id());
         remove_ownership_marker_path(Some(&ownership_marker_path));
         remove_ready_file(&ready_file);
 
@@ -2406,9 +2459,10 @@ mod tests {
 
         // What shutdown_owned_runtime does.
         mark_app_exiting();
-        let found = own_unregistered_dashboard(None).expect("the spawned dashboard");
-        assert_eq!(found.pid, fake.spawned()[0]);
-        assert!(stop_unregistered_dashboard(&found));
+        let found = own_unregistered_dashboards(None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].pid, fake.spawned()[0]);
+        assert!(stop_unregistered_dashboard(&found[0]));
 
         let err = match startup.await.expect("join") {
             Ok(_) => panic!("startup must give up while the app exits"),
@@ -2452,14 +2506,68 @@ mod tests {
         let pid = fake.spawned()[0];
 
         mark_app_exiting();
-        let found = own_unregistered_dashboard(None).expect("unregistered dashboard");
-        assert_eq!(found.pid, pid);
+        let found = own_unregistered_dashboards(None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].pid, pid);
         assert!(
-            stop_unregistered_dashboard(&found),
+            stop_unregistered_dashboard(&found[0]),
             "zombie counted as running"
         );
         assert!(pid_has_exited(pid));
         drop(handle);
+    }
+
+    /// The marker could not be written: the exit path still finds the child
+    /// through the spawn gate.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn exit_finds_a_starting_dashboard_whose_marker_was_not_written() {
+        let fake = FakeRuntime::new(30);
+        std::fs::create_dir_all(ownership_marker_path()).expect("block the marker path");
+        let startup = tokio::spawn(ensure_hermes_dashboard(fake.options()));
+        fake.wait_for_spawns(1).await;
+        assert!(read_ownership_marker().is_none());
+
+        mark_app_exiting();
+        let found = own_unregistered_dashboards(None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].pid, fake.spawned()[0]);
+        assert!(stop_unregistered_dashboard(&found[0]));
+        assert!(startup.await.expect("join").is_err());
+        assert_eq!(fake.spawned().len(), 1);
+    }
+
+    /// The exit path arriving at different moments around the spawn: whatever
+    /// startup managed to start, the exit path finds and stops it, and nothing
+    /// is started after it.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn exit_at_any_moment_around_the_spawn_leaves_no_dashboard() {
+        for delay_ms in [0u64, 2, 5, 10, 25, 60] {
+            let fake = FakeRuntime::new(30);
+            let startup = tokio::spawn(ensure_hermes_dashboard(fake.options()));
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+
+            mark_app_exiting();
+            for found in own_unregistered_dashboards(None) {
+                assert!(
+                    stop_unregistered_dashboard(&found),
+                    "pid {} survived",
+                    found.pid
+                );
+            }
+            let _ = startup.await.expect("join");
+            let spawned = fake.spawned();
+            assert!(spawned.len() <= 1, "respawned during exit: {spawned:?}");
+            for pid in spawned {
+                assert!(
+                    wait_exited(pid).await,
+                    "dashboard {pid} left running ({delay_ms} ms)"
+                );
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -2470,9 +2578,13 @@ mod tests {
             .spawn()
             .expect("spawn");
         let pid = child.id();
-        thread::sleep(Duration::from_millis(300));
-        assert!(pid_is_running(pid), "kill(pid, 0) still sees the zombie");
+        // Not reaped: kill(pid, 0) keeps seeing it once it has exited.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pid_has_exited(pid) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
         assert!(pid_has_exited(pid));
+        assert!(pid_is_running(pid), "kill(pid, 0) still sees the zombie");
         let _ = child.wait();
 
         let mut live = Command::new("sleep").arg("5").spawn().expect("spawn");

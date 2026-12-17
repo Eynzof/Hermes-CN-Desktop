@@ -191,6 +191,7 @@ fn resolve(timeout: Duration) -> EffectivePath {
             Err(RunError::Failed(error)) => {
                 (Vec::new(), ShellProbeOutcome::Failed { shell, error })
             }
+            Err(RunError::Unfinished(_)) => (Vec::new(), ShellProbeOutcome::Timeout { shell }),
         }
     };
 
@@ -246,7 +247,15 @@ fn probe_login_shell_path(shell: &str, timeout: Duration) -> Result<String, RunE
     let (program, args) = login_shell_invocation(shell);
     let mut cmd = Command::new(program);
     cmd.args(args);
-    let output = run_with_timeout(cmd, timeout)?;
+    let output = match run_with_timeout(cmd, timeout) {
+        Ok(output) => output,
+        // The shell finished, but something it started still holds the pipe.
+        // A complete PATH line is as good as a clean EOF.
+        Err(RunError::Unfinished(output)) => {
+            return complete_login_shell_path(&output).ok_or(RunError::Timeout);
+        }
+        Err(err) => return Err(err),
+    };
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(RunError::Failed(format!(
@@ -258,6 +267,21 @@ fn probe_login_shell_path(shell: &str, timeout: Duration) -> Result<String, RunE
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     parse_login_shell_path_output(&stdout)
         .ok_or_else(|| RunError::Failed("empty PATH output".to_string()))
+}
+
+/// The PATH from a probe whose output did not reach EOF: only when the shell
+/// exited successfully and the marker's line is complete (ends in a newline;
+/// `printenv` prints one).
+fn complete_login_shell_path(output: &std::process::Output) -> Option<String> {
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let after = &stdout[stdout.rfind(PATH_MARKER)? + PATH_MARKER.len()..];
+    if !after.contains('\n') {
+        return None;
+    }
+    parse_login_shell_path_output(&stdout)
 }
 
 /// Login shell, non-interactive: `-l -c`. Never `-i` — interactive shells can
@@ -296,13 +320,22 @@ fn parse_login_shell_path_output(stdout: &str) -> Option<String> {
 enum RunError {
     Timeout,
     Failed(String),
+    /// The command exited, but its output did not reach EOF by the deadline
+    /// (a descendant outside its process group still holds a pipe). Carries
+    /// what was read so far.
+    Unfinished(std::process::Output),
 }
 
 /// Run a command with stdin detached; nothing here waits past the deadline.
 /// Output is read on background threads: a process the shell's profile
 /// started in the background can keep the pipes open after the shell exits,
-/// and reading to EOF would then wait for it. The command runs in its own
-/// process group, which is killed at the deadline so such descendants go too.
+/// and reading to EOF would then wait for it. The command gets its own session
+/// (so its own process group, and no controlling terminal: a profile touching
+/// `/dev/tty` gets an error instead of stopping on SIGTTIN/SIGTTOU when the app
+/// runs from a terminal). At the deadline that group is killed, which takes
+/// such descendants with it. One that left the group (its own `setsid`) keeps
+/// its reader thread blocked until it closes the pipe: at most two threads per
+/// probe, and only when a profile leaves such a process behind.
 #[allow(dead_code)]
 fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<std::process::Output, RunError> {
     cmd.stdin(Stdio::null())
@@ -311,14 +344,21 @@ fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<std::process:
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
+        // SAFETY: setsid is async-signal-safe and touches no Rust state.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
     }
     let mut child = cmd.spawn().map_err(|e| RunError::Failed(e.to_string()))?;
     let pid = child.id();
     let deadline = Instant::now() + timeout;
-    let (tx, rx) = mpsc::channel::<(bool, Vec<u8>)>();
-    spawn_pipe_reader(child.stdout.take(), true, tx.clone());
-    spawn_pipe_reader(child.stderr.take(), false, tx);
+    let stdout = PipeCapture::start(child.stdout.take());
+    let stderr = PipeCapture::start(child.stderr.take());
 
     let status = loop {
         match child.try_wait() {
@@ -341,46 +381,75 @@ fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<std::process:
         }
     };
 
-    let mut stdout = None;
-    let mut stderr = None;
-    let mut killed = false;
-    while stdout.is_none() || stderr.is_none() {
-        let wait = if killed {
-            Duration::from_millis(500)
-        } else {
-            deadline.saturating_duration_since(Instant::now())
-        };
-        match rx.recv_timeout(wait) {
-            Ok((true, buf)) => stdout = Some(buf),
-            Ok((false, buf)) => stderr = Some(buf),
-            Err(mpsc::RecvTimeoutError::Timeout) if !killed => {
-                // The shell is done; whatever still holds its pipes is a
-                // leftover in its group.
-                kill_process_group(pid);
-                killed = true;
-            }
-            Err(_) => return Err(RunError::Timeout),
-        }
+    let mut finished = stdout.wait_until(deadline) && stderr.wait_until(deadline);
+    if !finished {
+        // The shell is done; whatever still holds its pipes is a leftover.
+        kill_process_group(pid);
+        let grace = Instant::now() + Duration::from_millis(500);
+        finished = stdout.wait_until(grace) && stderr.wait_until(grace);
     }
-    Ok(std::process::Output {
+    let output = std::process::Output {
         status,
-        stdout: stdout.unwrap_or_default(),
-        stderr: stderr.unwrap_or_default(),
-    })
+        stdout: stdout.snapshot(),
+        stderr: stderr.snapshot(),
+    };
+    if finished {
+        Ok(output)
+    } else {
+        Err(RunError::Unfinished(output))
+    }
+}
+
+/// A pipe read to EOF on a background thread, its bytes visible as they come.
+struct PipeCapture {
+    buf: Arc<std::sync::Mutex<Vec<u8>>>,
+    done: mpsc::Receiver<()>,
+    finished: std::cell::Cell<bool>,
 }
 
 #[allow(dead_code)]
-fn spawn_pipe_reader<R>(pipe: Option<R>, is_stdout: bool, tx: mpsc::Sender<(bool, Vec<u8>)>)
-where
-    R: std::io::Read + Send + 'static,
-{
-    thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut buf);
+impl PipeCapture {
+    fn start<R>(pipe: Option<R>) -> Self
+    where
+        R: std::io::Read + Send + 'static,
+    {
+        let buf = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (tx, done) = mpsc::channel();
+        let sink = Arc::clone(&buf);
+        thread::spawn(move || {
+            if let Some(mut pipe) = pipe {
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match pipe.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => sink
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .extend_from_slice(&chunk[..n]),
+                    }
+                }
+            }
+            let _ = tx.send(());
+        });
+        Self {
+            buf,
+            done,
+            finished: std::cell::Cell::new(false),
         }
-        let _ = tx.send((is_stdout, buf));
-    });
+    }
+
+    /// Whether the pipe reached EOF by `deadline`.
+    fn wait_until(&self, deadline: Instant) -> bool {
+        if !self.finished.get() {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            self.finished.set(self.done.recv_timeout(wait).is_ok());
+        }
+        self.finished.get()
+    }
+
+    fn snapshot(&self) -> Vec<u8> {
+        self.buf.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
 }
 
 #[cfg(unix)]
@@ -874,6 +943,87 @@ mod tests {
             0,
             "background sleep survived"
         );
+    }
+
+    /// A profile that leaves a process in its own session holding stdout:
+    /// killing the group cannot reach it, but the shell already printed the
+    /// whole PATH line, which is used.
+    #[cfg(unix)]
+    #[test]
+    fn probe_keeps_a_complete_path_when_a_detached_process_holds_the_pipe() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let holder = dir.path().join("holder.pid");
+        let shell = dir.path().join("fake-shell");
+        std::fs::write(
+            &shell,
+            format!(
+                "#!/bin/sh\n\
+                 perl -MPOSIX -e 'POSIX::setsid(); sleep 30' &\n\
+                 echo $! > {}\n\
+                 printf '%s' '{}'; echo /opt/a/bin:/usr/bin\n",
+                holder.display(),
+                PATH_MARKER
+            ),
+        )
+        .expect("script");
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let started = Instant::now();
+        let path = probe_login_shell_path(&shell.to_string_lossy(), Duration::from_millis(400));
+        let elapsed = started.elapsed();
+        if let Ok(pid) = std::fs::read_to_string(&holder) {
+            if let Ok(pid) = pid.trim().parse::<i32>() {
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+        assert_eq!(path.ok().as_deref(), Some("/opt/a/bin:/usr/bin"));
+        assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    }
+
+    #[test]
+    fn unfinished_output_needs_a_whole_path_line() {
+        let output = |stdout: &str, ok: bool| std::process::Output {
+            status: exit_status(ok),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        };
+        let line = format!("noise\n{PATH_MARKER}/a:/b\n");
+        assert_eq!(
+            complete_login_shell_path(&output(&line, true)).as_deref(),
+            Some("/a:/b")
+        );
+        let cut = format!("{PATH_MARKER}/a:/b");
+        assert_eq!(complete_login_shell_path(&output(&cut, true)), None);
+        assert_eq!(complete_login_shell_path(&output(&line, false)), None);
+        assert_eq!(complete_login_shell_path(&output("/a:/b\n", true)), None);
+    }
+
+    #[cfg(unix)]
+    fn exit_status(ok: bool) -> std::process::ExitStatus {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(if ok { 0 } else { 1 << 8 })
+    }
+
+    #[cfg(windows)]
+    fn exit_status(ok: bool) -> std::process::ExitStatus {
+        use std::os::windows::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(if ok { 0 } else { 1 })
+    }
+
+    /// From a terminal the probe must not stop on SIGTTIN: it has no
+    /// controlling terminal, so opening /dev/tty fails at once.
+    #[cfg(unix)]
+    #[test]
+    fn probe_shell_has_no_controlling_terminal() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "read x < /dev/tty; printf done"]);
+        let started = Instant::now();
+        let output = run_with_timeout(cmd, Duration::from_secs(2)).expect("output");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "done");
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

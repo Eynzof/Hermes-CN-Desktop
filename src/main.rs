@@ -83,7 +83,7 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
             .or(handle.attached_pid)
     });
     let unregistered =
-        hermes_agent_cn::process::dashboard::own_unregistered_dashboard(registered_pid);
+        hermes_agent_cn::process::dashboard::own_unregistered_dashboards(registered_pid);
 
     if let Some(ref mut handle) = dashboard_handle {
         log::info!(
@@ -98,16 +98,18 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
 
     // Quit while startup (or a restart) was still waiting for the dashboard it
     // spawned: no handle holds it yet (F-09).
-    if let Some(found) = unregistered {
+    for found in &unregistered {
         log::info!(
             "Stopping the dashboard this app started but had not registered yet during {} (api={}, pid={})",
             reason,
             found.api_base_url,
             found.pid
         );
-        if !hermes_agent_cn::process::dashboard::stop_unregistered_dashboard(&found) {
+        if !hermes_agent_cn::process::dashboard::stop_unregistered_dashboard(found) {
             log::warn!("Dashboard pid {} did not stop during {}", found.pid, reason);
         }
+    }
+    if !unregistered.is_empty() {
         // Also the root's gateway when the app runs on a named profile, as
         // `DashboardHandle::stop_for_app_exit` does.
         hermes_agent_cn::gateway_watchdog::stop_app_gateways_for_exit(&hermes_home);
