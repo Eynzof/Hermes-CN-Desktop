@@ -125,13 +125,19 @@ pub async fn acquire_managed_dashboard(
     emit_runtime_status(app, "checking-env", "正在检查本机环境...");
     // Resolve the user's real PATH (login shell / registry) before anything
     // spawns, so the dashboard and its MCP descendants inherit it.
-    let _ = tauri::async_runtime::spawn_blocking(|| {
+    log::info!("Bootstrap: resolve PATH");
+    let resolved = tauri::async_runtime::spawn_blocking(|| {
         crate::path_resolver::refresh_blocking(crate::path_resolver::SHELL_PROBE_TIMEOUT, true)
     })
     .await;
+    match resolved {
+        Ok(path) => log::info!("Bootstrap: PATH resolved ({:?})", path.probe),
+        Err(err) => log::warn!("Bootstrap: PATH resolution task failed: {}", err),
+    }
     if let Err(err) = environment::check_bootstrap_environment(&options.hermes_home) {
         return Err(record_bootstrap_error(app, err));
     }
+    log::info!("Bootstrap: runtime directories are writable");
 
     if install_bundled && !install_bundled_runtime_for_bootstrap(app, resource_dir.as_deref()).await
     {

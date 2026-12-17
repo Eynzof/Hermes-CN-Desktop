@@ -10,7 +10,7 @@ use std::io::Write;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{
     io::{BufRead, BufReader, Read},
@@ -47,6 +47,54 @@ const DASHBOARD_PORT_FALLBACK_LIMIT: u16 = 20;
 /// giving up — bounds the damage of a crash-looping runtime, which would
 /// otherwise burn the entire fallback range one kernel at a time.
 const SPAWN_ATTEMPT_LIMIT: usize = 3;
+
+/// Exit coordination for dashboard spawns (LIFE-06). `exiting` is set once
+/// the app has begun exiting; `spawned` lists the dashboards this process
+/// started that startup has not stopped itself. Starting a child (and writing
+/// its ownership marker) happens under this lock, and the exit path sets the
+/// flag under it before it looks for dashboards to stop. So a dashboard is
+/// either started before the flag, and listed here for the exit path even if
+/// its marker could not be written, or not started at all. Only the spawn and
+/// the marker write are inside the lock; the slow gateway preflight is not.
+struct SpawnGate {
+    exiting: bool,
+    spawned: Vec<UnregisteredDashboard>,
+}
+
+static SPAWN_GATE: Mutex<SpawnGate> = Mutex::new(SpawnGate {
+    exiting: false,
+    spawned: Vec::new(),
+});
+
+fn spawn_gate() -> std::sync::MutexGuard<'static, SpawnGate> {
+    SPAWN_GATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Called by the app's exit path before it stops the dashboard. Waits only
+/// for a spawn in progress to start its child and write its marker.
+pub fn mark_app_exiting() {
+    spawn_gate().exiting = true;
+}
+
+fn app_exiting() -> bool {
+    spawn_gate().exiting
+}
+
+/// Startup stopped this child itself (failed attempt, or exit during startup).
+fn forget_spawned(pid: u32) {
+    spawn_gate().spawned.retain(|found| found.pid != pid);
+}
+
+#[cfg(test)]
+fn reset_app_exiting_for_tests() {
+    let mut gate = spawn_gate();
+    gate.exiting = false;
+    gate.spawned.clear();
+}
+
+fn app_exiting_error() -> AppError {
+    AppError::DashboardStartup("the app is exiting; the dashboard was not started".to_string())
+}
 static SESSION_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"__HERMES_SESSION_TOKEN__="([^"]+)""#).expect("valid session token regex")
 });
@@ -265,12 +313,72 @@ fn wait_for_child_exit(child: &mut Child, timeout: Duration) -> bool {
 fn wait_for_pid_exit(pid: u32, timeout: Duration) -> bool {
     let start = Instant::now();
     while start.elapsed() < timeout {
-        if !pid_is_running(pid) {
+        if pid_has_exited(pid) {
             return true;
         }
         thread::sleep(Duration::from_millis(80));
     }
-    !pid_is_running(pid)
+    pid_has_exited(pid)
+}
+
+/// `kill(pid, 0)` also succeeds for a zombie: a child of this process that
+/// has exited but is not reaped yet because its `Child` is held elsewhere (the
+/// startup task waiting for the dashboard). That process has exited.
+fn pid_has_exited(pid: u32) -> bool {
+    if !pid_is_running(pid) {
+        return true;
+    }
+    pid_is_zombie(pid)
+}
+
+#[cfg(target_os = "macos")]
+fn pid_is_zombie(pid: u32) -> bool {
+    // `struct kinfo_proc` from sysctl(KERN_PROC_PID), as `ps` reads it. The
+    // libc crate does not define it; only `kp_proc.p_stat` is needed, at a
+    // fixed offset (after p_un, p_vmspace, p_sigacts, p_flag) on 64-bit macOS.
+    const KINFO_PROC_SIZE: usize = 648;
+    const P_STAT_OFFSET: usize = 36;
+    const SZOMB: u8 = 5; // <sys/proc.h>
+    let mut buf = [0u64; KINFO_PROC_SIZE / 8];
+    let mut size = KINFO_PROC_SIZE;
+    let mut mib = [
+        libc::CTL_KERN,
+        libc::KERN_PROC,
+        libc::KERN_PROC_PID,
+        pid as libc::c_int,
+    ];
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            buf.as_mut_ptr() as *mut libc::c_void,
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || size != KINFO_PROC_SIZE {
+        return false;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, KINFO_PROC_SIZE) };
+    bytes[P_STAT_OFFSET] == SZOMB
+}
+
+#[cfg(target_os = "linux")]
+fn pid_is_zombie(pid: u32) -> bool {
+    // /proc/<pid>/stat: "pid (comm) state ..."; comm may contain spaces.
+    fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| {
+            let after = &stat[stat.rfind(')')? + 1..];
+            after.split_whitespace().next().map(|state| state == "Z")
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn pid_is_zombie(_pid: u32) -> bool {
+    false
 }
 
 fn request_dashboard_shutdown(api_base_url: &str, session_token: Option<&str>) -> bool {
@@ -481,18 +589,37 @@ fn process_program(pid: u32) -> ProcessProgram {
 /// A dashboard this desktop process spawned but has not registered as its
 /// handle yet (the app quit while startup was still waiting for it), or one a
 /// restart spawned after the old handle was taken. The ownership marker is
-/// written right after spawn and names this process as its owner.
+/// written right after spawn and names this process as its owner; the spawn
+/// gate keeps the same in memory.
+#[derive(Debug, Clone)]
 pub struct UnregisteredDashboard {
     pub api_base_url: String,
     pub pid: u32,
 }
 
-/// Look for such a dashboard. `registered_pid` is the PID of the handle the
-/// app is about to stop, which is not "unregistered".
-pub fn own_unregistered_dashboard(registered_pid: Option<u32>) -> Option<UnregisteredDashboard> {
-    let marker = read_ownership_marker()?;
-    unregistered_from_marker(&marker, std::process::id(), registered_pid)
-        .filter(|found| adopted_dashboard_alive(found.pid, Path::new(&marker.runtime_root)))
+/// Look for such dashboards, in the ownership marker and in the spawn gate.
+/// `registered_pid` is the PID of the handle the app is about to stop, which
+/// is not "unregistered". Call after [`mark_app_exiting`].
+pub fn own_unregistered_dashboards(registered_pid: Option<u32>) -> Vec<UnregisteredDashboard> {
+    let runtime_root = crate::process::runtime::runtime_root();
+    let mut found: Vec<UnregisteredDashboard> = Vec::new();
+    if let Some(marker) = read_ownership_marker() {
+        if let Some(entry) = unregistered_from_marker(&marker, std::process::id(), registered_pid)
+            .filter(|entry| adopted_dashboard_alive(entry.pid, Path::new(&marker.runtime_root)))
+        {
+            found.push(entry);
+        }
+    }
+    for entry in spawn_gate().spawned.iter() {
+        if Some(entry.pid) != registered_pid
+            && !found.iter().any(|known| known.pid == entry.pid)
+            && !pid_has_exited(entry.pid)
+            && adopted_dashboard_alive(entry.pid, &runtime_root)
+        {
+            found.push(entry.clone());
+        }
+    }
+    found
 }
 
 fn unregistered_from_marker(
@@ -509,11 +636,12 @@ fn unregistered_from_marker(
         })
 }
 
-/// Stop a dashboard found by [`own_unregistered_dashboard`] and drop its
+/// Stop a dashboard found by [`own_unregistered_dashboards`] and drop its
 /// marker. No session token is known yet, so this goes straight to signals.
 pub fn stop_unregistered_dashboard(found: &UnregisteredDashboard) -> bool {
     let stopped = terminate_owned_dashboard_tree(&found.api_base_url, None, Some(found.pid), None);
     if stopped {
+        forget_spawned(found.pid);
         if let Some(marker) = read_ownership_marker() {
             if marker.dashboard_pid == found.pid {
                 remove_ownership_marker_path(None);
@@ -521,6 +649,103 @@ pub fn stop_unregistered_dashboard(found: &UnregisteredDashboard) -> bool {
         }
     }
     stopped
+}
+
+/// A dashboard a previous desktop left on a port other than the one this
+/// launch uses (for example one started while that desktop was quitting,
+/// LIFE-06) is never adopted: adoption only looks at the primary port. Stop it
+/// only when the ownership marker proves it is ours: same runtime root and
+/// HERMES_HOME, the desktop that wrote the marker is gone, and the PID still
+/// runs a program under our runtime root as `dashboard --port <marker port>`.
+fn stop_orphan_dashboard_on_other_port(api_base_url: &str, hermes_home: &str) {
+    let Some(marker) = read_ownership_marker() else {
+        return;
+    };
+    if !orphan_marker_on_other_port(&marker, api_base_url, hermes_home) {
+        return;
+    }
+    let Some(port) = url_port(&marker.api_base_url) else {
+        return;
+    };
+    if !process_is_runtime_dashboard(marker.dashboard_pid, Path::new(&marker.runtime_root), port) {
+        return;
+    }
+    log::warn!(
+        "Stopping the dashboard a previous desktop (pid {}) left at {} (pid {})",
+        marker.desktop_pid,
+        marker.api_base_url,
+        marker.dashboard_pid
+    );
+    if terminate_owned_dashboard_tree(&marker.api_base_url, None, Some(marker.dashboard_pid), None)
+    {
+        release_orphaned_port_locks(&marker.claimed_ports, Path::new(hermes_home));
+        remove_ownership_marker_path(None);
+    } else {
+        log::warn!(
+            "Dashboard pid {} left by a previous desktop did not stop",
+            marker.dashboard_pid
+        );
+    }
+}
+
+fn orphan_marker_on_other_port(
+    marker: &DashboardOwnershipMarker,
+    api_base_url: &str,
+    hermes_home: &str,
+) -> bool {
+    marker.schema_version == OWNERSHIP_MARKER_SCHEMA_VERSION
+        && marker.api_base_url != api_base_url
+        && marker.dashboard_pid != 0
+        && marker.desktop_pid != std::process::id()
+        && !pid_is_running(marker.desktop_pid)
+        && same_path(&marker.hermes_home, hermes_home)
+        && same_path(
+            &marker.runtime_root,
+            &crate::process::runtime::runtime_root().to_string_lossy(),
+        )
+}
+
+fn url_port(api_base_url: &str) -> Option<u16> {
+    url::Url::parse(api_base_url).ok()?.port()
+}
+
+/// The PID runs a program under `runtime_root` with `dashboard` and
+/// `--port <port>` among its arguments. Unreadable means no.
+fn process_is_runtime_dashboard(pid: u32, runtime_root: &Path, port: u16) -> bool {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    if pid == 0 || pid_has_exited(pid) {
+        return false;
+    }
+    let mut system = System::new();
+    let target = Pid::from_u32(pid);
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[target]),
+        true,
+        ProcessRefreshKind::nothing()
+            .with_cmd(UpdateKind::Always)
+            .with_exe(UpdateKind::Always),
+    );
+    let Some(process) = system.process(target) else {
+        return false;
+    };
+    let args: Vec<String> = process
+        .cmd()
+        .iter()
+        .map(|arg| arg.to_string_lossy().to_string())
+        .collect();
+    dashboard_command_matches(&args, runtime_root, port)
+}
+
+fn dashboard_command_matches(args: &[String], runtime_root: &Path, port: u16) -> bool {
+    let Some(program) = args.first() else {
+        return false;
+    };
+    let port = port.to_string();
+    crate::gateway_watchdog::path_is_under(program, runtime_root)
+        && args.iter().skip(1).any(|arg| arg == "dashboard")
+        && args
+            .windows(2)
+            .any(|pair| pair[0] == "--port" && pair[1] == port)
 }
 
 pub fn terminate_owned_dashboard_tree(
@@ -1098,6 +1323,11 @@ fn spawn_dashboard(
     options: &EnsureDashboardOptions,
     claimed_ports: Vec<u16>,
 ) -> Result<SpawnedDashboard, AppError> {
+    // Checked again under the lock right before the spawn; this one skips the
+    // gateway preflight below when the app is already exiting.
+    if app_exiting() {
+        return Err(app_exiting_error());
+    }
     let (program, mut prefix_args) = resolve_hermes_command(options.allow_external_agent)?;
 
     let api_args = vec![
@@ -1278,9 +1508,19 @@ fn spawn_dashboard(
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
 
+    let api_base_url = dashboard_base_url(&options.host, options.port);
+    let mut gate = spawn_gate();
+    if gate.exiting {
+        return Err(app_exiting_error());
+    }
     let mut child = cmd
         .spawn()
         .map_err(|e| AppError::DashboardStartup(e.to_string()))?;
+    gate.spawned.retain(|entry| !pid_has_exited(entry.pid));
+    gate.spawned.push(UnregisteredDashboard {
+        api_base_url: api_base_url.clone(),
+        pid: child.id(),
+    });
     crate::path_resolver::mark_applied_to_runtime(&effective_path);
     let job_handle = {
         #[cfg(windows)]
@@ -1298,7 +1538,6 @@ fn spawn_dashboard(
             None
         }
     };
-    let api_base_url = dashboard_base_url(&options.host, options.port);
     let marker_path = ownership_marker_path_display();
     let runtime_version =
         crate::process::runtime::read_current_record().map(|record| record.runtime_version);
@@ -1321,6 +1560,7 @@ fn spawn_dashboard(
     if let Err(err) = write_ownership_marker(&marker) {
         log::warn!("Failed to write dashboard ownership marker: {}", err);
     }
+    drop(gate);
     drain_dashboard_output(&mut child);
     Ok(SpawnedDashboard {
         child,
@@ -1539,6 +1779,7 @@ pub async fn ensure_hermes_dashboard(
     // per-root single-instance lock no sibling shell can be mid-spawn, so
     // everything matching the prefix is stale.
     sweep_stale_ready_files();
+    stop_orphan_dashboard_on_other_port(&api_base_url, &options.hermes_home);
 
     let mut primary_occupied = probe_dashboard_port(&api_base_url);
     let ownership_marker = read_ownership_marker();
@@ -1788,6 +2029,22 @@ pub async fn ensure_hermes_dashboard(
         .await;
 
         let failure_reason = match outcome {
+            WaitOutcome::Ready { .. } if app_exiting() => {
+                log::info!(
+                    "Dashboard at {} became ready while the app is exiting; stopping it",
+                    child_url
+                );
+                terminate_owned_dashboard_tree(
+                    &child_url,
+                    Some(&mut child),
+                    None,
+                    session_token.as_deref(),
+                );
+                forget_spawned(child.id());
+                remove_ownership_marker_path(Some(&ownership_marker_path));
+                remove_ready_file(&ready_file);
+                return Err(app_exiting_error());
+            }
             WaitOutcome::Ready { actual_port } => {
                 remove_ready_file(&ready_file);
                 // Trust the kernel-reported bound port when present (today it
@@ -1816,6 +2073,7 @@ pub async fn ensure_hermes_dashboard(
             }
             WaitOutcome::TimedOut => {
                 terminate_owned_dashboard_tree(&child_url, Some(&mut child), None, None);
+                forget_spawned(child.id());
                 remove_ownership_marker_path(Some(&ownership_marker_path));
                 remove_ready_file(&ready_file);
                 // A kernel that is alive but not serving after 120s is not a
@@ -1835,8 +2093,20 @@ pub async fn ensure_hermes_dashboard(
         };
 
         terminate_owned_dashboard_tree(&child_url, Some(&mut child), None, None);
+        forget_spawned(child.id());
         remove_ownership_marker_path(Some(&ownership_marker_path));
         remove_ready_file(&ready_file);
+
+        // The app's exit path stopped it (or is about to): not a lost bind
+        // race, so do not start another one on the next port.
+        if app_exiting() {
+            log::info!(
+                "Dashboard on {} ended while the app is exiting ({}); not retrying",
+                child_url,
+                failure_reason
+            );
+            return Err(app_exiting_error());
+        }
 
         if !options.allow_port_fallback {
             // Dev semantics: the Vite proxy target is fixed, so surface the
@@ -2027,6 +2297,482 @@ mod tests {
         // Only http/https are rewritten — anything else passes through.
         let out = build_gateway_url("file:///local", None);
         assert_eq!(out, "file:///local/api/ws");
+    }
+
+    /// A fake managed runtime for the exit-race tests (LIFE-06): a copy of
+    /// bash inside the runtime root runs a script that records each spawn,
+    /// waits `ready_delay` seconds, writes the ready file and then idles. The
+    /// interpreter lives under the runtime root so the process looks like our
+    /// runtime to `adopted_dashboard_alive`.
+    #[cfg(unix)]
+    struct FakeRuntime {
+        root: tempfile::TempDir,
+        home: String,
+        port: u16,
+    }
+
+    #[cfg(unix)]
+    impl FakeRuntime {
+        fn new(ready_delay: u32) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            reset_app_exiting_for_tests();
+            let root = tempfile::tempdir().expect("runtime root");
+            std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", root.path());
+            let bin = root.path().join("versions").join("fake");
+            std::fs::create_dir_all(&bin).expect("bin dir");
+            let shell = bin.join("fake-sh");
+            let source = ["/bin/bash", "/usr/bin/bash", "/bin/sh"]
+                .into_iter()
+                .find(|path| Path::new(path).is_file())
+                .expect("a shell");
+            std::fs::copy(source, &shell).expect("copy shell");
+            let script = bin.join("hermes-fake-runtime");
+            std::fs::write(
+                &script,
+                format!(
+                    "#!{}\n\
+                     [ \"$1\" = probe ] && exit 0\n\
+                     port=\n\
+                     while [ $# -gt 0 ]; do [ \"$1\" = --port ] && port=\"$2\"; shift; done\n\
+                     echo $$ >> {spawns}\n\
+                     sleep {ready_delay}\n\
+                     printf '{{\"port\": %s}}' \"$port\" > \"$HERMES_DESKTOP_READY_FILE\"\n\
+                     while :; do sleep 1; done\n",
+                    shell.display(),
+                    spawns = root.path().join("spawns").display(),
+                ),
+            )
+            .expect("script");
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod");
+            // Linux: a process another test forked while the script was open
+            // for writing keeps that descriptor until it execs, and exec fails
+            // with ETXTBSY meanwhile. One successful run means it is gone.
+            spawn_retrying_busy(Command::new(&script).arg("probe"))
+                .wait()
+                .expect("probe run");
+            crate::process::runtime::write_test_current_record(&script);
+            let home = root.path().join("hermes-home");
+            std::fs::create_dir_all(&home).expect("home");
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .and_then(|listener| listener.local_addr())
+                .expect("free port")
+                .port();
+            Self {
+                home: home.to_string_lossy().to_string(),
+                root,
+                port,
+            }
+        }
+
+        fn options(&self) -> EnsureDashboardOptions {
+            EnsureDashboardOptions {
+                host: "127.0.0.1".to_string(),
+                port: self.port,
+                hermes_home: self.home.clone(),
+                allow_external_agent: false,
+                allow_port_fallback: true,
+                connection_mode: crate::connection::ConnectionMode::Managed,
+                remote_base_url: None,
+            }
+        }
+
+        fn spawned(&self) -> Vec<u32> {
+            std::fs::read_to_string(self.root.path().join("spawns"))
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| line.trim().parse().ok())
+                .collect()
+        }
+
+        async fn wait_for_spawns(&self, count: usize) {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while self.spawned().len() < count {
+                assert!(Instant::now() < deadline, "fake dashboard never spawned");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn spawn_retrying_busy(cmd: &mut Command) -> Child {
+        for _ in 0..50 {
+            match cmd.spawn() {
+                Ok(child) => return child,
+                Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) => {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(err) => panic!("spawn: {err}"),
+            }
+        }
+        panic!("executable stayed busy");
+    }
+
+    #[cfg(unix)]
+    impl Drop for FakeRuntime {
+        fn drop(&mut self) {
+            for pid in self.spawned() {
+                signal_process_group(pid, libc::SIGKILL);
+            }
+            reset_app_exiting_for_tests();
+            std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        }
+    }
+
+    #[cfg(unix)]
+    async fn wait_exited(pid: u32) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !pid_has_exited(pid) {
+            if Instant::now() > deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        true
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn exit_before_the_spawn_starts_no_dashboard() {
+        let fake = FakeRuntime::new(0);
+        mark_app_exiting();
+        let err = match ensure_hermes_dashboard(fake.options()).await {
+            Ok(_) => panic!("must not start a dashboard while the app exits"),
+            Err(err) => err.to_string(),
+        };
+        assert!(err.contains("exiting"), "{err}");
+        assert!(fake.spawned().is_empty());
+        assert!(read_ownership_marker().is_none());
+    }
+
+    /// LIFE-06 A1: the exit path stops the dashboard startup is still waiting
+    /// for; startup must not take that for a lost bind race and respawn on the
+    /// next port.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn exit_while_waiting_for_ready_does_not_retry_on_another_port() {
+        let fake = FakeRuntime::new(30);
+        let startup = tokio::spawn(ensure_hermes_dashboard(fake.options()));
+        fake.wait_for_spawns(1).await;
+
+        // What shutdown_owned_runtime does.
+        mark_app_exiting();
+        let found = own_unregistered_dashboards(None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].pid, fake.spawned()[0]);
+        assert!(stop_unregistered_dashboard(&found[0]));
+
+        let err = match startup.await.expect("join") {
+            Ok(_) => panic!("startup must give up while the app exits"),
+            Err(err) => err.to_string(),
+        };
+        assert!(err.contains("exiting"), "{err}");
+        assert_eq!(fake.spawned().len(), 1, "respawned during exit");
+        assert!(read_ownership_marker().is_none());
+    }
+
+    /// The exit path ran while the dashboard was still starting and missed it
+    /// (or could not stop it); once it reports ready, startup stops it.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn dashboard_that_becomes_ready_during_exit_is_stopped() {
+        let fake = FakeRuntime::new(2);
+        let startup = tokio::spawn(ensure_hermes_dashboard(fake.options()));
+        fake.wait_for_spawns(1).await;
+        mark_app_exiting();
+
+        assert!(startup.await.expect("join").is_err());
+        let pid = fake.spawned()[0];
+        assert!(wait_exited(pid).await, "dashboard {pid} kept running");
+        assert_eq!(fake.spawned().len(), 1);
+        assert!(read_ownership_marker().is_none());
+    }
+
+    /// Ready before the exit, but not registered in the app state yet: the
+    /// exit path finds it through the marker and stops it. Its `Child` is held
+    /// (not reaped), so after the kill it is a zombie, which must count as
+    /// stopped.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn exit_after_ready_stops_the_unregistered_dashboard() {
+        let fake = FakeRuntime::new(0);
+        let handle = ensure_hermes_dashboard(fake.options())
+            .await
+            .expect("fake dashboard starts");
+        let pid = fake.spawned()[0];
+
+        mark_app_exiting();
+        let found = own_unregistered_dashboards(None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].pid, pid);
+        assert!(
+            stop_unregistered_dashboard(&found[0]),
+            "zombie counted as running"
+        );
+        assert!(pid_has_exited(pid));
+        drop(handle);
+    }
+
+    /// The marker could not be written: the exit path still finds the child
+    /// through the spawn gate.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn exit_finds_a_starting_dashboard_whose_marker_was_not_written() {
+        let fake = FakeRuntime::new(30);
+        std::fs::create_dir_all(ownership_marker_path()).expect("block the marker path");
+        let startup = tokio::spawn(ensure_hermes_dashboard(fake.options()));
+        fake.wait_for_spawns(1).await;
+        assert!(read_ownership_marker().is_none());
+
+        mark_app_exiting();
+        let found = own_unregistered_dashboards(None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].pid, fake.spawned()[0]);
+        assert!(stop_unregistered_dashboard(&found[0]));
+        assert!(startup.await.expect("join").is_err());
+        assert_eq!(fake.spawned().len(), 1);
+    }
+
+    /// The exit path arriving at different moments around the spawn: whatever
+    /// startup managed to start, the exit path finds and stops it, and nothing
+    /// is started after it.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn exit_at_any_moment_around_the_spawn_leaves_no_dashboard() {
+        for delay_ms in [0u64, 2, 5, 10, 25, 60] {
+            let fake = FakeRuntime::new(30);
+            let startup = tokio::spawn(ensure_hermes_dashboard(fake.options()));
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+
+            mark_app_exiting();
+            for found in own_unregistered_dashboards(None) {
+                assert!(
+                    stop_unregistered_dashboard(&found),
+                    "pid {} survived",
+                    found.pid
+                );
+            }
+            let _ = startup.await.expect("join");
+            let spawned = fake.spawned();
+            assert!(spawned.len() <= 1, "respawned during exit: {spawned:?}");
+            for pid in spawned {
+                assert!(
+                    wait_exited(pid).await,
+                    "dashboard {pid} left running ({delay_ms} ms)"
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_zombie_child_has_exited() {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("spawn");
+        let pid = child.id();
+        // Not reaped: kill(pid, 0) keeps seeing it once it has exited.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pid_has_exited(pid) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(pid_has_exited(pid));
+        assert!(pid_is_running(pid), "kill(pid, 0) still sees the zombie");
+        let _ = child.wait();
+
+        let mut live = Command::new("sleep").arg("5").spawn().expect("spawn");
+        assert!(!pid_is_zombie(live.id()));
+        assert!(!pid_has_exited(live.id()));
+        let _ = live.kill();
+        let _ = live.wait();
+    }
+
+    #[cfg(unix)]
+    fn dead_pid() -> u32 {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("spawn");
+        let pid = child.id();
+        let _ = child.wait();
+        pid
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn launch_stops_our_orphan_dashboard_on_another_port() {
+        use std::os::unix::process::CommandExt;
+        let fake = FakeRuntime::new(0);
+        let script = fake
+            .root
+            .path()
+            .join("versions")
+            .join("fake")
+            .join("hermes-fake-runtime");
+        let orphan_port = fake.port.wrapping_add(1);
+        let ready = fake.root.path().join("orphan-ready.json");
+        let mut orphan_cmd = Command::new(&script);
+        orphan_cmd
+            .args(["dashboard", "--host", "127.0.0.1", "--port"])
+            .arg(orphan_port.to_string())
+            .arg("--no-open")
+            .env("HERMES_DESKTOP_READY_FILE", &ready)
+            .process_group(0);
+        let mut orphan = spawn_retrying_busy(&mut orphan_cmd);
+        fake.wait_for_spawns(1).await;
+        let orphan_url = dashboard_base_url("127.0.0.1", orphan_port);
+        let marker = DashboardOwnershipMarker {
+            dashboard_pid: orphan.id(),
+            runtime_root: fake.root.path().to_string_lossy().to_string(),
+            ..test_marker(dead_pid(), &orphan_url, &fake.home)
+        };
+        write_ownership_marker(&marker).expect("marker");
+
+        let primary = dashboard_base_url("127.0.0.1", fake.port);
+        stop_orphan_dashboard_on_other_port(&primary, &fake.home);
+
+        assert!(wait_exited(orphan.id()).await, "orphan kept running");
+        assert!(read_ownership_marker().is_none());
+        let _ = orphan.wait();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn launch_leaves_a_dashboard_whose_command_does_not_match() {
+        use std::os::unix::process::CommandExt;
+        let fake = FakeRuntime::new(0);
+        let script = fake
+            .root
+            .path()
+            .join("versions")
+            .join("fake")
+            .join("hermes-fake-runtime");
+        let orphan_port = fake.port.wrapping_add(1);
+        let mut other_cmd = Command::new(&script);
+        other_cmd
+            .args(["dashboard", "--host", "127.0.0.1", "--port"])
+            .arg(orphan_port.wrapping_add(1).to_string())
+            .env("HERMES_DESKTOP_READY_FILE", fake.root.path().join("r.json"))
+            .process_group(0);
+        let mut other = spawn_retrying_busy(&mut other_cmd);
+        fake.wait_for_spawns(1).await;
+        let marker = DashboardOwnershipMarker {
+            dashboard_pid: other.id(),
+            runtime_root: fake.root.path().to_string_lossy().to_string(),
+            ..test_marker(
+                dead_pid(),
+                &dashboard_base_url("127.0.0.1", orphan_port),
+                &fake.home,
+            )
+        };
+        write_ownership_marker(&marker).expect("marker");
+
+        stop_orphan_dashboard_on_other_port(
+            &dashboard_base_url("127.0.0.1", fake.port),
+            &fake.home,
+        );
+
+        assert!(
+            !pid_has_exited(other.id()),
+            "stopped a process on another port"
+        );
+        assert!(read_ownership_marker().is_some());
+        let _ = other.kill();
+        let _ = other.wait();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn orphan_marker_needs_another_port_and_a_gone_desktop() {
+        let home = std::env::temp_dir().to_string_lossy().to_string();
+        let runtime_root = crate::process::runtime::runtime_root()
+            .to_string_lossy()
+            .to_string();
+        let marker = |desktop_pid, url: &str| DashboardOwnershipMarker {
+            dashboard_pid: 4242,
+            runtime_root: runtime_root.clone(),
+            ..test_marker(desktop_pid, url, &home)
+        };
+        let primary = "http://127.0.0.1:9120";
+        let other = "http://127.0.0.1:9121";
+        let gone = dead_pid();
+
+        assert!(orphan_marker_on_other_port(
+            &marker(gone, other),
+            primary,
+            &home
+        ));
+        // The primary port is the adoption path's business.
+        assert!(!orphan_marker_on_other_port(
+            &marker(gone, primary),
+            primary,
+            &home
+        ));
+        // Ours (a restart in this process) or a desktop that is still running.
+        assert!(!orphan_marker_on_other_port(
+            &marker(std::process::id(), other),
+            primary,
+            &home
+        ));
+        assert!(!orphan_marker_on_other_port(
+            &marker(1, other),
+            primary,
+            &home
+        ));
+        // Another HERMES_HOME.
+        assert!(!orphan_marker_on_other_port(
+            &marker(gone, other),
+            primary,
+            "/nonexistent/other-home"
+        ));
+    }
+
+    #[test]
+    fn dashboard_command_match_needs_our_runtime_and_the_marker_port() {
+        let root = Path::new("/opt/hermes-rt");
+        let args = |program: &str, port: &str| -> Vec<String> {
+            [
+                program,
+                "dashboard",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                port,
+                "--no-open",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+        };
+        assert!(dashboard_command_matches(
+            &args("/opt/hermes-rt/versions/1/hermes", "9121"),
+            root,
+            9121
+        ));
+        assert!(!dashboard_command_matches(
+            &args("/opt/hermes-rt/versions/1/hermes", "9122"),
+            root,
+            9121
+        ));
+        assert!(!dashboard_command_matches(
+            &args("/usr/local/bin/hermes", "9121"),
+            root,
+            9121
+        ));
+        let mut gateway = args("/opt/hermes-rt/versions/1/hermes", "9121");
+        gateway[1] = "gateway".to_string();
+        assert!(!dashboard_command_matches(&gateway, root, 9121));
+        assert!(!dashboard_command_matches(&[], root, 9121));
     }
 
     fn test_marker(
