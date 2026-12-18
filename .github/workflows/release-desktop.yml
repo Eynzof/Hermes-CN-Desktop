@@ -66,10 +66,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # 构建类任务（preflight、build、prepare-draft）用不带审批的 hot-update-<env>-build 环境，
+  # 只读 HOT_UPDATE_CONTROL_ENDPOINT、HOT_UPDATE_MIRROR_ORIGIN 两个变量；签名用的 secret 都在仓库级。
+  # 只有对用户生效的 release（publish、promote）用 hot-update-<env>，由那里的审批人把关（2026-12-18 Enzo 定）。
   preflight:
     if: inputs.action == 'build' || inputs.draft_mode == 'manual'
     runs-on: ubuntu-latest
-    environment: hot-update-${{ inputs.release_environment }}
+    environment: hot-update-${{ inputs.release_environment }}-build
     outputs:
       source_sha: ${{ steps.meta.outputs.source_sha }}
       tag: ${{ steps.meta.outputs.tag }}
@@ -165,7 +168,7 @@ jobs:
 
   build:
     needs: preflight
-    environment: hot-update-${{ inputs.release_environment }}
+    environment: hot-update-${{ inputs.release_environment }}-build
     strategy:
       fail-fast: false
       matrix:
@@ -564,7 +567,7 @@ jobs:
   prepare-draft:
     needs: [preflight, build]
     runs-on: ubuntu-latest
-    environment: hot-update-${{ inputs.release_environment }}
+    environment: hot-update-${{ inputs.release_environment }}-build
     env:
       RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
       RELEASE_SHA: ${{ needs.preflight.outputs.source_sha }}
