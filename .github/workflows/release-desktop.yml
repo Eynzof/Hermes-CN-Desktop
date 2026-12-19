@@ -53,6 +53,10 @@ on:
       candidate_sha256:
         description: "publish / promote 必填：已验收草稿 checksums.txt 的 SHA256"
         required: false
+      qa_admission_override:
+        description: "紧急放行：填原因则跳过 QA 准入核对。原因会公开显示在 step summary，不要写内部信息"
+        required: false
+        type: string
       recovery_source_sha:
         description: "补建 0.9.2 草稿时填写原桌面标签的完整提交 SHA"
         required: false
@@ -162,7 +166,7 @@ jobs:
         run: |
           pnpm typecheck
           pnpm hot-update:control:test
-          node --test scripts/desktop-release-policy.test.mjs
+          node --test scripts/desktop-release-policy.test.mjs scripts/check-qa-admission.test.mjs
           pnpm --dir infra/hot-update-staging test
           pnpm --dir infra/release-mirror test
 
@@ -696,6 +700,16 @@ jobs:
           if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
             test "$(git rev-parse "$RELEASE_TAG^{commit}")" = "$source_sha"
           fi
+      - name: Check the QA admission record
+        # Warn only until the repository variable QA_ADMISSION_ENFORCE is 1.
+        continue-on-error: ${{ vars.QA_ADMISSION_ENFORCE != '1' }}
+        env:
+          QA_ADMISSION_TOKEN: ${{ secrets.QA_ADMISSION_TOKEN }}
+          # Step env is printed in the public log and only secrets are masked,
+          # so a secret of the same name wins over the variable.
+          QA_ADMISSION_REPO: ${{ secrets.QA_ADMISSION_REPO || vars.QA_ADMISSION_REPO }}
+          QA_ADMISSION_ENFORCE: ${{ vars.QA_ADMISSION_ENFORCE }}
+        run: node scripts/check-qa-admission.mjs release-assets
       - name: Publish accepted assets without making latest
         if: inputs.action == 'publish'
         run: |
