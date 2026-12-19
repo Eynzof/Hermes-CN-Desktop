@@ -19,6 +19,11 @@ the reply embeds the DECODED image byte count. A passing assertion on that numbe
 proves the image bytes actually traversed frontend -> gateway -> provider, i.e.
 the model genuinely "read" the image rather than the test faking it.
 
+Group chat: a member turn (the prompt opens with `[Discussion: "..."] You are
+@<handle>,`) is answered with `GROUP-E2E-REPLY <handle>：<the user's words>`,
+never containing an `@`, so a reply cannot pull another member into the next
+round. `group-slow-e2e` in the user's words makes the reply stream slowly.
+
 Run: uvicorn server:app --host 127.0.0.1 --port 8099
 """
 
@@ -129,6 +134,30 @@ def _tool_call_payload(args: dict[str, Any], name: str = "terminal") -> dict[str
         "type": "function",
         "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)},
     }
+
+
+# 群聊成员回合：内核把一轮讨论包成一条 user 消息，开头是
+# `[Discussion: "<群名>"] You are @<handle>, one participant with @<别人>...`，
+# 用户的话在 `User (user): <原话>` 行里（Core gateway/hosted_room_discussion.py 的 _build_prompt）。
+# 普通回显会把整段提示词连同 @别人 原样带回去，内核把成员回复里的 @handle 当点名，
+# 被点到的人会被拉进下一轮，“只有被 @ 的人回复”就测不出来。所以群聊回复不带任何 @。
+_GROUP_PROMPT_RE = re.compile(r'\[Discussion: "[^"]*"\] You are @([A-Za-z0-9][A-Za-z0-9._:-]*),')
+_GROUP_USER_LINE_RE = re.compile(r"^\s*User \(user\): (.*)$", re.M)
+_MENTION_TOKEN_RE = re.compile(r"@[A-Za-z0-9][A-Za-z0-9._:-]*\s*")
+# 用户的话里带这个标记时成员慢慢流式回复（约 20 秒），留出在“正在回复…”时点停止的时间。
+GROUP_SLOW_MARKER = "group-slow-e2e"
+GROUP_SLOW_CHUNKS = 40
+GROUP_SLOW_INTERVAL_S = 0.5
+
+
+def _group_reply(text: str) -> tuple[str, bool] | None:
+    """群聊成员的确定回复：`GROUP-E2E-REPLY <handle>：<去掉 @ 的用户原话>`，以及要不要慢速回复。"""
+    match = _GROUP_PROMPT_RE.search(text)
+    if match is None:
+        return None
+    said = _GROUP_USER_LINE_RE.findall(text)
+    latest = _MENTION_TOKEN_RE.sub("", said[-1] if said else "").strip()
+    return f"GROUP-E2E-REPLY {match.group(1)}：{latest}", GROUP_SLOW_MARKER in latest
 
 
 def _reply_for(messages: list[dict[str, Any]]) -> str:
@@ -292,6 +321,8 @@ async def chat_completions(request: Request):
             }
         )
 
+    group = None if after_tool else _group_reply(user_text)
+    group_slow = False
     if after_tool and user_text.startswith(IMAGE_GEN_MARKER):
         reply = "IMAGE-GEN-E2E-DONE：" + _text_of(messages[-1].get("content"))[:400]
     elif after_tool and user_text in SERVER_REQUEST_TOOL_CALLS:
@@ -300,6 +331,8 @@ async def chat_completions(request: Request):
         reply = "Clarify result: " + _text_of(messages[-1].get("content"))
     elif messages and messages[-1].get("role") == "tool":
         reply = "DELEGATION-E2E-DONE：外部编码代理已完成任务。"
+    elif group is not None:
+        reply, group_slow = group
     else:
         reply = _reply_for(messages)
 
@@ -309,6 +342,15 @@ async def chat_completions(request: Request):
             if reply.startswith("scroll-follow-token-0"):
                 await asyncio.sleep(0.25)
             yield _chunk({"role": "assistant"})
+            if group_slow:
+                # 一点点往外吐，内核每收到一块都会检查停止请求。
+                yield _chunk({"content": reply})
+                for index in range(GROUP_SLOW_CHUNKS):
+                    await asyncio.sleep(GROUP_SLOW_INTERVAL_S)
+                    yield _chunk({"content": f" 慢速片段{index}"})
+                yield _chunk({}, finish="stop")
+                yield "data: [DONE]\n\n"
+                return
             if reply == STREAM_ORDER_REPLY:
                 # Span many 33ms Core coalescing windows. Two-character chunks
                 # plus a small delay make overlapping timer/completion batches
@@ -329,6 +371,8 @@ async def chat_completions(request: Request):
 
         return StreamingResponse(gen(), media_type="text/event-stream")
 
+    if group_slow:
+        await asyncio.sleep(GROUP_SLOW_CHUNKS * GROUP_SLOW_INTERVAL_S)
     return JSONResponse(
         {
             "id": f"chatcmpl-{uuid.uuid4().hex[:24]}",

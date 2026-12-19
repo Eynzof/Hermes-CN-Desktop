@@ -1,0 +1,183 @@
+import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { DASHBOARD_ORIGIN, DASHBOARD_TOKEN } from "../harness/config.mjs";
+import { gatewayRpc } from "../harness/gateway-rpc.mjs";
+
+// 智能体（Bot 模式）：/agents 页、侧栏名册、常驻对话（Bot Chat）。
+// 对应 QA 用例 BOT-01、02、03、05、08。真实 Core + 假模型；断言只看页面和内核
+// `profiles.list`，不依赖真实模型。智能体之间传话（message_agent）要内核消息网关，
+// e2e 里没有起，不在这里测。
+
+const headers = { "X-Hermes-Session-Token": DASHBOARD_TOKEN };
+/** 先建成普通档案、再在页面上“设为智能体”的那个。 */
+const PEER = "e2e-bot-peer";
+/** 一直是普通档案，名册和 @ 补全里都不该有它。 */
+const PLAIN = "e2e-bot-plain";
+/** 在“新建智能体”对话框里建的。 */
+const NEW = "e2e-bot-new";
+const NEW_TITLE = "E2E 新智能体";
+const BOT_META_KEY = "hermes-bots";
+
+interface RosterRow {
+  name: string;
+  ui_meta?: Record<string, unknown> | null;
+  canonical_session?: { id?: string; resolved_id?: string } | null;
+}
+
+async function roster(): Promise<RosterRow[]> {
+  const result = (await gatewayRpc("profiles.list", { include_sessions: true })) as { profiles: RosterRow[] };
+  return result.profiles;
+}
+
+async function rosterRow(name: string): Promise<RosterRow | undefined> {
+  return (await roster()).find((row) => row.name === name);
+}
+
+async function deleteProfile(request: APIRequestContext, name: string) {
+  await request.delete(`${DASHBOARD_ORIGIN}/api/profiles/${name}`, { headers, timeout: 30_000 }).catch(() => undefined);
+}
+
+/** 会话 id：常驻对话的地址是 /tasks/<id>?profile=<档案>。 */
+function sessionIdOf(page: Page): string {
+  const match = new URL(page.url()).pathname.match(/^\/tasks\/([^/]+)$/);
+  expect(match, page.url()).toBeTruthy();
+  return decodeURIComponent(match![1]!);
+}
+
+const composer = (page: Page) => page.getByRole("textbox", { name: "输入消息" });
+const mentionMenu = (page: Page) => page.getByRole("listbox", { name: "插入引用" });
+/** 侧栏的“智能体”一段（`<section aria-label="智能体">`）。 */
+const sidebarRoster = (page: Page) => page.getByRole("region", { name: "智能体" });
+/** 智能体页正文里，标题为 `heading` 的那一段。 */
+const pageSection = (page: Page, heading: string) =>
+  page.getByRole("main").locator("section").filter({ has: page.getByRole("heading", { level: 2, name: heading, exact: true }) });
+const pageRow = (page: Page, heading: string, name: string) =>
+  pageSection(page, heading).locator("li").filter({ hasText: `@${name}` });
+
+test.describe.configure({ mode: "serial" });
+
+test.beforeAll(async ({ request }) => {
+  for (const name of [NEW, PEER, PLAIN]) await deleteProfile(request, name);
+  // 从 default 复制，档案的模型配置就指向假模型。
+  for (const name of [PEER, PLAIN]) {
+    const created = await request.post(`${DASHBOARD_ORIGIN}/api/profiles`, {
+      headers,
+      data: { name, clone_from: "default" },
+      timeout: 60_000,
+    });
+    expect(created.ok(), await created.text()).toBeTruthy();
+  }
+});
+
+// 不留智能体给后面的 spec：有智能体时侧栏多出一段，常驻对话也会多出 message_agent 工具。
+test.afterAll(async ({ request }) => {
+  for (const name of [NEW, PEER, PLAIN]) await deleteProfile(request, name);
+});
+
+test("智能体页列出档案，设为智能体后进名册和侧栏", async ({ page }) => {
+  await page.goto("/agents");
+  await expect(page.getByRole("heading", { level: 1, name: "智能体" })).toBeVisible();
+
+  // BOT-01：还不是智能体的档案在“其他档案”里，侧栏没有它们。
+  await expect(pageRow(page, "其他档案", PEER)).toBeVisible();
+  await expect(pageRow(page, "其他档案", PLAIN)).toBeVisible();
+  await expect(sidebarRoster(page).getByText(PEER, { exact: true })).toHaveCount(0);
+
+  await pageRow(page, "其他档案", PEER).getByRole("button", { name: "设为智能体" }).click();
+
+  await expect(pageRow(page, "智能体", PEER)).toBeVisible();
+  await expect(pageRow(page, "其他档案", PEER)).toHaveCount(0);
+  await expect(pageRow(page, "其他档案", PLAIN)).toBeVisible();
+  await expect(sidebarRoster(page).getByText(PEER, { exact: true })).toBeVisible();
+  await expect(sidebarRoster(page).getByText(PLAIN, { exact: true })).toHaveCount(0);
+
+  // 内核：智能体标记写进了档案的 ui_meta，普通档案没有。
+  await expect.poll(async () => typeof (await rosterRow(PEER))?.ui_meta?.[BOT_META_KEY]).toBe("object");
+  expect((await rosterRow(PLAIN))?.ui_meta?.[BOT_META_KEY]).toBeUndefined();
+});
+
+test("新建智能体：进名册、打开常驻对话、假模型回复、@ 补全只列别的智能体", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto("/agents");
+  await page.getByRole("main").getByRole("button", { name: "新建智能体" }).first().click();
+
+  // BOT-02：名字、头衔、从 default 复制（带上假模型配置），创建后直接进常驻对话。
+  const dialog = page.getByRole("dialog", { name: "新建智能体" });
+  await dialog.getByPlaceholder("例如 researcher").fill(NEW);
+  await dialog.getByPlaceholder("例如 资料研究员").fill(NEW_TITLE);
+  await dialog.getByLabel("复制自").selectOption("default");
+  await dialog.getByRole("button", { name: "创建并开始对话" }).click();
+
+  await expect(page).toHaveURL(new RegExp(`/tasks/[^?]+\\?profile=${NEW}$`), { timeout: 30_000 });
+  await expect(page.getByText(`常驻对话 · @${NEW}`)).toBeVisible();
+  await expect(sidebarRoster(page).getByText(NEW_TITLE, { exact: true })).toBeVisible();
+
+  // 常驻对话里发一句，假模型照原话回。
+  await composer(page).fill("bot-chat-e2e-hello");
+  await page.getByRole("button", { name: "发送消息" }).click();
+  await expect(page.getByRole("log").locator('[data-role="assistant"]').last()).toContainText("bot-chat-e2e-hello", {
+    timeout: 30_000,
+  });
+
+  // 内核：新档案是智能体，头衔写在标记里，名册登记了它的常驻对话。
+  await expect.poll(async () => {
+    const row = await rosterRow(NEW);
+    const meta = row?.ui_meta?.[BOT_META_KEY] as { title?: string } | undefined;
+    return { title: meta?.title, chat: !!row?.canonical_session?.id };
+  }).toEqual({ title: NEW_TITLE, chat: true });
+  const canonical = (await rosterRow(NEW))!.canonical_session!;
+  const botChatId = canonical.resolved_id || canonical.id!;
+
+  // BOT-05：常驻对话里输入 @，补全列出别的智能体（带“智能体”说明），没有它自己，也没有普通档案。
+  await composer(page).fill("@");
+  const menu = mentionMenu(page);
+  await expect(menu).toBeVisible();
+  const peerOption = menu.getByRole("option", { name: new RegExp(`@${PEER}\\b`) });
+  await expect(peerOption).toBeVisible();
+  await expect(peerOption).toContainText("智能体");
+  await expect(menu.getByRole("option", { name: new RegExp(`@${NEW}\\b`) })).toHaveCount(0);
+  await expect(menu.getByRole("option", { name: new RegExp(`@${PLAIN}\\b`) })).toHaveCount(0);
+  await composer(page).press("Escape");
+  await composer(page).fill("");
+
+  // BOT-03：从智能体页、侧栏再打开，都是名册登记的那一个常驻对话，前面的对话还在，不会另建。
+  await page.goto("/agents");
+  await pageRow(page, "智能体", NEW).getByRole("button", { name: "对话", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/tasks/${encodeURIComponent(botChatId)}\\?profile=${NEW}$`));
+  expect(sessionIdOf(page)).toBe(botChatId);
+  await expect(page.getByRole("log").locator('[data-role="assistant"]').last()).toContainText("bot-chat-e2e-hello");
+  await page.goto("/agents");
+  await sidebarRoster(page).getByText(NEW_TITLE, { exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/tasks/${encodeURIComponent(botChatId)}\\?profile=${NEW}$`));
+  await expect(page.getByRole("log").locator('[data-role="assistant"]').last()).toContainText("bot-chat-e2e-hello");
+  const after = (await rosterRow(NEW))!.canonical_session!;
+  expect(after.resolved_id || after.id).toBe(botChatId);
+
+  // 普通对话里输入 @，不列智能体。
+  await page.goto("/");
+  await composer(page).fill("@");
+  await expect(mentionMenu(page)).toBeVisible();
+  await expect(mentionMenu(page).getByRole("option", { name: new RegExp(`@${PEER}\\b`) })).toHaveCount(0);
+});
+
+test("移出名册后档案还在，重新设为智能体打开的还是原来的常驻对话", async ({ page }) => {
+  const before = await rosterRow(NEW);
+  const botChatId = before?.canonical_session?.resolved_id || before?.canonical_session?.id;
+  expect(botChatId, "上一条用例应已建好常驻对话").toBeTruthy();
+
+  await page.goto("/agents");
+  // BOT-08：移出要先确认；之后档案回到“其他档案”，侧栏没有它。
+  const row = pageRow(page, "智能体", NEW);
+  await row.getByRole("button", { name: "移出名册" }).click();
+  await expect(row).toContainText("档案保留");
+  await row.getByRole("button", { name: "移出", exact: true }).click();
+  await expect(pageRow(page, "其他档案", NEW)).toBeVisible();
+  await expect(pageRow(page, "智能体", NEW)).toHaveCount(0);
+  await expect(sidebarRoster(page).getByText(NEW_TITLE, { exact: true })).toHaveCount(0);
+  await expect.poll(async () => (await rosterRow(NEW))?.ui_meta?.[BOT_META_KEY] ?? null).toBeNull();
+
+  await pageRow(page, "其他档案", NEW).getByRole("button", { name: "设为智能体" }).click();
+  await expect(pageRow(page, "智能体", NEW)).toBeVisible();
+  await pageRow(page, "智能体", NEW).getByRole("button", { name: "对话", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/tasks/${encodeURIComponent(botChatId!)}\\?profile=${NEW}$`));
+  await expect(page.getByRole("log").locator('[data-role="assistant"]').last()).toContainText("bot-chat-e2e-hello");
+});
