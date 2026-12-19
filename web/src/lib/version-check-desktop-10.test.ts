@@ -7,7 +7,7 @@ import {
 } from "./version-compatibility";
 import { resetVersionCheck, verifyBackendVersion } from "./version-check";
 
-// Desktop 1.0 ships Core 1.0 (runtime-v1.0.3-cn.3) and accepts only the 1.0
+// Desktop 1.0 ships Core 1.0 (runtime-v1.0.3-cn.4) and accepts only the 1.0
 // series, for the managed runtime and for attached servers alike.
 function stubTauriBackend(version: string) {
   vi.stubGlobal("window", {
