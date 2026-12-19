@@ -357,6 +357,14 @@ describe("shouldPlayFallbackSound", () => {
     expect(shouldPlayFallbackSound(settings(), delivered)).toBe(false);
   });
 
+  it("stays silent when Rust already sent this turn's notice from the tray (F-19)", async () => {
+    const { shouldPlayFallbackSound } = await loadNotifications();
+    expect(shouldPlayFallbackSound(settings(), { ...undelivered, duplicate: true })).toBe(false);
+    expect(
+      shouldPlayFallbackSound(settings({ system: false }), { ...undelivered, duplicate: true }),
+    ).toBe(false);
+  });
+
   it("plays when system notifications are disabled or failed", async () => {
     const { shouldPlayFallbackSound } = await loadNotifications();
     expect(shouldPlayFallbackSound(settings({ system: false }), undelivered)).toBe(true);
@@ -427,6 +435,26 @@ describe("notifyFromGatewayEvent", () => {
       requestAttention: true,
       sessionId: "s1",
     });
+  });
+
+  it("tags turn notices with the gateway session id so Rust can dedupe (F-19)", async () => {
+    const { notifyFromGatewayEvent } = await loadNotifications();
+    const desktopNotify = vi
+      .fn()
+      .mockResolvedValue({ delivered: false, focused: false, attentionRequested: false, duplicate: true });
+    (globalThis as any).window = { hermesDesktop: { desktopNotify } };
+
+    notifyFromGatewayEvent(
+      completeEvent({}, "gw-1"),
+      runtimeWith({ activeAssistantId: "a1", messages: [userMessage("只回复 OK")] }),
+    );
+    await flushAsync();
+
+    expect(desktopNotify).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "complete", gatewaySessionId: "gw-1" }),
+    );
+    // Rust 已经发过：页面不补提示音。
+    expect(FakeAudioContext.created).toBe(0);
   });
 
   it("does not notify twice for a replayed event", async () => {

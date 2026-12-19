@@ -192,6 +192,11 @@ export interface DesktopNotifyInput {
   sessionId?: string;
   /** 通知对应的定时任务（`档案:任务 id`）；点击通知后打开该任务的结果（同样只有 Windows 有点击回调）。 */
   cronJob?: string;
+  /**
+   * 回合完成 / 出错通知对应的网关会话 id（事件里的 session_id）。窗口收在托盘里时
+   * Rust 可能已经替页面发过同一回合的通知（F-19），据此去重。
+   */
+  gatewaySessionId?: string;
 }
 
 /** 开机自启（src/autostart.rs）。unavailable 是当前运行方式不能设置的原因。 */
@@ -215,6 +220,13 @@ export interface DesktopNotifyResult {
   attentionRequested: boolean;
   /** 系统通知发送失败原因（非致命）。 */
   error?: string;
+  /** Rust 已经替页面发过这一回合的通知（窗口收在托盘里时，F-19），这次没再弹。 */
+  duplicate?: boolean;
+}
+
+/** 主窗口从托盘重新显示出来（F-19）：收起了多久。 */
+export interface MainWindowShownPayload {
+  hiddenForMs: number;
 }
 
 export interface TerminalStartInput {
@@ -606,6 +618,8 @@ declare global {
       onPreviewFileChanged?(handler: (payload: PreviewFileChangedPayload) => void): () => void;
       onFileDrop?(handler: (payload: DesktopFileDropPayload) => void): () => void;
       onSystemResume?(handler: () => void): () => void;
+      /** 主窗口从托盘重新显示出来（Rust `main-window-shown`，F-19）。 */
+      onMainWindowShown?(handler: (payload: MainWindowShownPayload) => void): () => void;
       /** Native webview page zoom (reflows layout + viewport) for the interface
        *  scale setting. Fire-and-forget; far better than CSS `zoom`, which leaves
        *  viewport units un-scaled and overflows the fixed window. */

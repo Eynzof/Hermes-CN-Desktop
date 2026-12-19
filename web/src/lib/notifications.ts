@@ -185,9 +185,11 @@ function bodyWithSessionTitle(body: string, sessionId: string): string {
 
 export function shouldPlayFallbackSound(
   settings: NotificationSettings,
-  result: Pick<DesktopNotifyResult, "delivered" | "focused" | "error">,
+  result: Pick<DesktopNotifyResult, "delivered" | "focused" | "error" | "duplicate">,
 ): boolean {
   if (!settings.sound) return false;
+  // 窗口收在托盘里时 Rust 已经替页面发过这一回合的通知（F-19），不再补声音。
+  if (result.duplicate) return false;
   // 窗口在前台且用户只要后台提醒：Rust 侧已整体抑制，这里也保持安静。
   if (result.focused && settings.onlyBackground) return false;
   // 系统通知正常发出时提示音由通知自身携带，不再补播。
@@ -266,6 +268,8 @@ export function notifyFromGatewayEvent(
         respectFocus: settings.onlyBackground,
         requestAttention: true,
         sessionId: resolvePersistentSessionId(event.session_id) ?? event.session_id,
+        // 回合通知带上网关会话 id：窗口收在托盘里时 Rust 可能已经替页面发过（F-19），据此去重。
+        ...(action.kind === "approval" ? {} : { gatewaySessionId: event.session_id }),
       })
       .then((result) => {
         if (result && shouldPlayFallbackSound(settings, result)) playChime();

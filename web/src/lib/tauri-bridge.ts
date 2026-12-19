@@ -73,6 +73,7 @@ import type {
   DownloadExternalImageInput,
   DownloadedImageResult,
   FilePreview,
+  MainWindowShownPayload,
   PreviewFileChangedPayload,
   ReadWorkspaceFileInput,
   ExportDebugBundleInput,
@@ -928,6 +929,25 @@ const tauriBridge = {
     let disposed = false;
     import("@tauri-apps/api/event")
       .then(({ listen }) => listen("system-resume", handler))
+      .then((fn) => {
+        if (disposed) safeUnlisten(fn);
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      safeUnlisten(unlisten);
+    };
+  },
+
+  onMainWindowShown(handler: (payload: MainWindowShownPayload) => void): () => void {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<MainWindowShownPayload>("main-window-shown", (event) => {
+          handler(event.payload);
+        }))
       .then((fn) => {
         if (disposed) safeUnlisten(fn);
         else unlisten = fn;

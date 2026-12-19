@@ -19,6 +19,7 @@ pub mod session_log;
 pub mod state;
 pub mod supervisor;
 pub mod tray;
+pub mod turn_notify;
 pub mod ui_store;
 pub mod update_activity;
 pub mod update_config;

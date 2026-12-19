@@ -68,6 +68,46 @@ describe("reattachAfterReconnect", () => {
     expect(onResumed).toHaveBeenCalledWith("gw-new", "sess-1", undefined, undefined, undefined);
   });
 
+  it("Core 说没有回合在跑：收起/断开期间结束的回合交给调用方收尾（F-19），在 onResumed 之后", async () => {
+    const order: string[] = [];
+    const onTurnNotRunning = vi.fn(() => order.push("settle"));
+    const { deps } = makeDeps({
+      resume: vi.fn(async () => ({ session_id: "gw-new", running: false })),
+      onResumed: vi.fn(() => order.push("resumed")),
+      onTurnNotRunning,
+    });
+    await reattachAfterReconnect(deps);
+    expect(onTurnNotRunning).toHaveBeenCalledWith("gw-old", "gw-new");
+    expect(order).toEqual(["resumed", "settle"]);
+  });
+
+  it("回合还在跑、或老内核不返回 running：不收尾", async () => {
+    for (const result of [
+      { session_id: "gw-new", running: true, turn_started_at: 1_796_559_532.5 },
+      { session_id: "gw-new" },
+    ]) {
+      const onTurnNotRunning = vi.fn();
+      const { deps } = makeDeps({ resume: vi.fn(async () => result), onTurnNotRunning });
+      await reattachAfterReconnect(deps);
+      expect(onTurnNotRunning).not.toHaveBeenCalled();
+    }
+  });
+
+  it("resume 期间切到了别的对话：不收尾", async () => {
+    let active = "gw-old";
+    const onTurnNotRunning = vi.fn();
+    const { deps } = makeDeps({
+      getActiveSessionId: () => active,
+      resume: vi.fn(async () => {
+        active = "gw-other";
+        return { session_id: "gw-new", running: false };
+      }),
+      onTurnNotRunning,
+    });
+    await reattachAfterReconnect(deps);
+    expect(onTurnNotRunning).not.toHaveBeenCalled();
+  });
+
   it("档案只算一次：恢复用的档案和给新网关会话记的档案是同一个", async () => {
     const resolveOwner = vi.fn(() => "restored-a");
     const { deps, resume, onResumed } = makeDeps({ resolveOwner });

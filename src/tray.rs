@@ -4,11 +4,20 @@
 //! the visible affordance for bringing the UI back or explicitly quitting the
 //! whole desktop runtime.
 
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
 use tauri::menu::MenuBuilder;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{App, AppHandle, Manager, Runtime, Window};
+use tauri::{App, AppHandle, Emitter, Manager, Runtime, Window};
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
+
+/// 主窗口从托盘重新显示出来时发给页面（F-19）。窗口收在托盘里时，Windows 上的
+/// WebView2 页面处理不到网关帧；页面收到这个事件就核对一次进行中的回合，
+/// 把收起期间结束的回复补出来。载荷见 [`MainWindowShown`]。
+pub const MAIN_WINDOW_SHOWN_EVENT: &str = "main-window-shown";
 
 const TRAY_ID: &str = "hermes-main-tray";
 const MENU_OPEN_MAIN: &str = "hermes-tray-open-main";
@@ -79,10 +88,67 @@ pub fn install(app: &App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// 主窗口什么时候收进托盘的；没收起时是 None。
+#[derive(Debug, Default)]
+struct HiddenToTray {
+    since: Option<Instant>,
+}
+
+impl HiddenToTray {
+    fn hide(&mut self, now: Instant) {
+        // 已经收着时再收一次（重复的关闭请求）不重置时间。
+        self.since.get_or_insert(now);
+    }
+
+    /// 窗口重新显示：返回收起了多久，并清掉记录。
+    fn show(&mut self, now: Instant) -> Option<Duration> {
+        self.since
+            .take()
+            .map(|since| now.saturating_duration_since(since))
+    }
+}
+
+static HIDDEN_TO_TRAY: Mutex<HiddenToTray> = Mutex::new(HiddenToTray { since: None });
+
+/// 主窗口现在是否收在托盘里（关闭按钮收起，还没被重新显示）。
+pub fn main_window_hidden_to_tray() -> bool {
+    HIDDEN_TO_TRAY
+        .lock()
+        .map(|state| state.since.is_some())
+        .unwrap_or(false)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MainWindowShown {
+    pub hidden_for_ms: u64,
+}
+
+/// 主窗口重新显示出来了（托盘、点通知、再次启动，或别的途径让它拿到焦点）。
+/// 之前收在托盘里时，告诉页面收起了多久。
+pub fn note_main_window_shown<R: Runtime>(app: &AppHandle<R>) {
+    let hidden_for = HIDDEN_TO_TRAY
+        .lock()
+        .ok()
+        .and_then(|mut state| state.show(Instant::now()));
+    let Some(hidden_for) = hidden_for else {
+        return;
+    };
+    let payload = MainWindowShown {
+        hidden_for_ms: u64::try_from(hidden_for.as_millis()).unwrap_or(u64::MAX),
+    };
+    if let Err(err) = app.emit(MAIN_WINDOW_SHOWN_EVENT, payload) {
+        log::warn!("Failed to emit {}: {}", MAIN_WINDOW_SHOWN_EVENT, err);
+    }
+}
+
 pub fn hide_main_window_to_tray<R: Runtime>(window: &Window<R>) {
     if let Err(err) = window.hide() {
         log::warn!("Failed to hide main window to tray: {}", err);
     } else {
+        if let Ok(mut state) = HIDDEN_TO_TRAY.lock() {
+            state.hide(Instant::now());
+        }
         log::info!("Main window hidden to system tray");
     }
 }
@@ -106,6 +172,7 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     if let Err(err) = window.set_focus() {
         log::debug!("Failed to focus main window after tray restore: {}", err);
     }
+    note_main_window_shown(app);
 }
 
 #[cfg(test)]
@@ -138,5 +205,21 @@ mod tests {
             Some(MouseButtonState::Up)
         ));
         assert!(!click_should_open_main(MouseButton::Middle, None));
+    }
+
+    #[test]
+    fn hidden_to_tray_reports_duration_once() {
+        let mut state = HiddenToTray::default();
+        let t0 = Instant::now();
+        assert_eq!(state.show(t0), None);
+        state.hide(t0);
+        // 重复收起不重置起点。
+        state.hide(t0 + Duration::from_secs(5));
+        assert_eq!(
+            state.show(t0 + Duration::from_secs(700)),
+            Some(Duration::from_secs(700))
+        );
+        // 已经显示过：之后的焦点变化不再算一次“重新显示”。
+        assert_eq!(state.show(t0 + Duration::from_secs(800)), None);
     }
 }

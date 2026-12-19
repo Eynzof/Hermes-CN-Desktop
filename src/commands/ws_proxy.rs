@@ -24,6 +24,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,7 @@ use crate::process::dashboard::{
     build_gateway_url, build_gateway_ws_url_with_ticket, fetch_session_token,
 };
 use crate::state::{AppState, GatewayWsHandle};
+use crate::{tray, turn_notify};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -269,6 +271,7 @@ pub async fn gateway_ws_open(
                                 "gateway-ws-message",
                                 WsMessagePayload { connection_id: cid.clone(), data: t.to_string() },
                             );
+                            fallback_turn_notification(&app_r, t.as_str());
                         }
                         // The JSON-RPC gateway speaks text frames only; ping/pong are
                         // handled inside tungstenite, binary is unexpected — ignore both.
@@ -332,6 +335,36 @@ pub async fn gateway_ws_open(
     Ok(())
 }
 
+/// 回合完成时主窗口收在托盘里：给页面 [`turn_notify::PAGE_GRACE`] 自己发完成通知，
+/// 页面没发（Windows 上收进托盘后 WebView2 页面处理不到中继转发的帧，F-19）就由 Rust 发。
+/// 窗口在宽限期内被重新打开时不发：页面会核对回合并显示回复。
+fn fallback_turn_notification(app: &tauri::AppHandle, frame: &str) {
+    let Some(finished) = turn_notify::observe_inbound(frame, Instant::now()) else {
+        return;
+    };
+    if !tray::main_window_hidden_to_tray() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(turn_notify::PAGE_GRACE).await;
+        if !tray::main_window_hidden_to_tray() {
+            return;
+        }
+        let claimed = turn_notify::watch()
+            .lock()
+            .map(|mut watch| watch.claim_fallback(&finished, Instant::now()))
+            .unwrap_or(false);
+        if !claimed {
+            return;
+        }
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            crate::commands::notify::notify_finished_turn_from_relay(&app, finished)
+        })
+        .await;
+    });
+}
+
 /// Map a tungstenite connect error to an auth error when the upgrade was
 /// rejected with HTTP 401/403 (some servers reject before accepting the WS).
 fn map_ws_connect_error(err: tokio_tungstenite::tungstenite::Error) -> AppError {
@@ -362,10 +395,21 @@ pub async fn gateway_ws_send(
 ) -> Result<(), AppError> {
     let inner = state.inner.lock()?;
     match &inner.gateway_ws {
-        Some(handle) if handle.connection_id == input.connection_id => handle
-            .tx
-            .send(input.data)
-            .map_err(|_| AppError::GatewayWs("relay send channel closed".to_string())),
+        Some(handle) if handle.connection_id == input.connection_id => {
+            // 记下页面发起的回合（prompt.submit / session.interrupt），供收进托盘时兜底通知。
+            // 只看不改；排进发送队列成功后才记，没发出去的 prompt 不算回合。
+            let observed = turn_notify::parse_outbound(&input.data);
+            handle
+                .tx
+                .send(input.data)
+                .map_err(|_| AppError::GatewayWs("relay send channel closed".to_string()))?;
+            if let Some(outbound) = observed {
+                if let Ok(mut watch) = turn_notify::watch().lock() {
+                    watch.on_outbound(outbound);
+                }
+            }
+            Ok(())
+        }
         _ => Err(AppError::GatewayWs(
             "no active relay connection".to_string(),
         )),

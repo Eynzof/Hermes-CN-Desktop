@@ -893,6 +893,11 @@ fn main() {
                 api.prevent_close();
                 tray::hide_main_window_to_tray(window);
             }
+            // 托盘以外的途径让收起的主窗口重新出现（拿到焦点）也算重新显示：
+            // 通知页面核对收起期间的回合（F-19）。没收起过时什么都不做。
+            tauri::WindowEvent::Focused(true) if window.label() == tray::MAIN_WINDOW_LABEL => {
+                tray::note_main_window_shown(tauri::Manager::app_handle(window));
+            }
             tauri::WindowEvent::Destroyed if window.label() == tray::MAIN_WINDOW_LABEL => {
                 log::info!("Main window destroyed");
             }

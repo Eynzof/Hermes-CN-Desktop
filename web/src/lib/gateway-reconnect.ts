@@ -59,6 +59,13 @@ export interface ReattachAfterReconnectDeps {
   ) => void;
   /** Called when resume rejects or yields no session (session gone) so the caller can surface an error. */
   onResumeFailed: (error: unknown) => void;
+  /**
+   * Core 明确回答「这个会话现在没有回合在跑」（`running: false`）时调用，在 onResumed 之后。
+   * 断开或窗口收起期间结束的回合，结束事件页面没收到，运行时还停在「进行中」（F-19）；
+   * 调用方据此收尾。`previousGatewaySessionId` 是 resume 之前的网关会话 id，可能和新的不同。
+   * 老内核不返回 running 字段时不调用，保持原来的行为。
+   */
+  onTurnNotRunning?: (previousGatewaySessionId: string, gatewaySessionId: string) => void;
 }
 
 /** Only explicit server-side absence is terminal; timeouts are recoverable. */
@@ -84,6 +91,7 @@ export async function reattachAfterReconnect(deps: ReattachAfterReconnectDeps): 
       return;
     }
     deps.onResumed(result.session_id, result.resumed ?? persistentId, result.pending_clarify, runningTurnStartedAt(result), owner);
+    if (result.running === false) deps.onTurnNotRunning?.(activeSessionId, result.session_id);
   } catch (error) {
     if (deps.getActiveSessionId() !== activeSessionId) return;
     deps.onResumeFailed(error);

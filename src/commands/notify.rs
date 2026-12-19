@@ -58,6 +58,10 @@ pub struct DesktopNotifyInput {
     /// 通知对应的定时任务（`档案:任务 id`）。点击通知后前端据此打开它的结果。
     #[serde(default)]
     pub cron_job: Option<String>,
+    /// 回合完成/出错通知对应的网关会话 id（事件里的 session_id）。窗口收在托盘里时
+    /// Rust 可能已经替页面发过这条（见 `turn_notify`），据此去重。
+    #[serde(default)]
+    pub gateway_session_id: Option<String>,
 }
 
 /// 点击通知时随 [`NOTIFICATION_ACTIVATED_EVENT`] 发给前端的载荷。
@@ -82,6 +86,10 @@ pub struct DesktopNotifyResult {
     /// 系统通知发送失败的原因（非致命，不走 Err）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// 窗口收在托盘里时 Rust 已经替页面发过这一回合的通知，这次没有再弹。
+    /// 前端据此也不补播提示音。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub duplicate: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,6 +287,26 @@ pub async fn desktop_notify(
     }
     let body = sanitize_text(&input.body, MAX_BODY_CHARS);
 
+    if matches!(kind, NotifyKind::Complete | NotifyKind::Error) {
+        if let Some(gateway_session_id) = clean_id(input.gateway_session_id.as_deref()) {
+            let duplicate = crate::turn_notify::watch()
+                .lock()
+                .map(|mut watch| {
+                    watch.page_notified(&gateway_session_id, std::time::Instant::now())
+                })
+                .unwrap_or(false);
+            if duplicate {
+                return Ok(DesktopNotifyResult {
+                    delivered: false,
+                    focused: false,
+                    attention_requested: false,
+                    error: None,
+                    duplicate: true,
+                });
+            }
+        }
+    }
+
     tauri::async_runtime::spawn_blocking(move || notify_blocking(&app, kind, &title, &body, &input))
         .await
         .map_err(|e| AppError::Internal(format!("desktop_notify task failed: {e}")))
@@ -313,6 +341,7 @@ fn notify_blocking(
             focused: foreground,
             attention_requested: false,
             error: None,
+            duplicate: false,
         };
     }
 
@@ -345,6 +374,48 @@ fn notify_blocking(
         focused: foreground,
         attention_requested,
         error,
+        duplicate: false,
+    }
+}
+
+/// 窗口收在托盘里、页面没在宽限期内发出回合完成通知时，由中继直接发（F-19）。
+/// 开关和页面一致：读界面设置里的「系统通知」「回复完成时」「提示音」。
+/// 「系统通知」关掉时不发：页面那边是用提示音兜底，Rust 这里播不了。
+pub fn notify_finished_turn_from_relay(
+    app: &AppHandle,
+    finished: crate::turn_notify::FinishedTurn,
+) {
+    use crate::turn_notify::{notify_flag, FinishedKind};
+
+    let hermes_home = match app.state::<crate::state::AppState>().inner.lock() {
+        Ok(inner) => inner.hermes_home.clone(),
+        Err(_) => return,
+    };
+    let flag = |key: &str| {
+        notify_flag(
+            crate::ui_store::kv_value(&hermes_home, key)
+                .ok()
+                .flatten()
+                .as_ref(),
+        )
+    };
+    if !flag("hermes.notify-system") || !flag("hermes.notify-on-complete") {
+        return;
+    }
+    let with_sound = flag("hermes.notify-sound");
+    let kind = match finished.kind {
+        FinishedKind::Complete => NotifyKind::Complete,
+        FinishedKind::Error => NotifyKind::Error,
+    };
+    let title = sanitize_text(&finished.title, MAX_TITLE_CHARS);
+    let body = sanitize_text(&finished.body, MAX_BODY_CHARS);
+    let activation = activation_for(kind, Some(&finished.session_id), None);
+    match show_system_notification(app, &title, &body, with_sound, activation) {
+        Ok(()) => log::info!(
+            "Turn {} notification sent natively while the window is in the tray",
+            finished.kind.as_str()
+        ),
+        Err(err) => log::warn!("Native turn notification failed: {}", err),
     }
 }
 
@@ -543,6 +614,7 @@ mod tests {
             focused: false,
             attention_requested: true,
             error: None,
+            duplicate: false,
         };
         assert_eq!(
             serde_json::to_value(&ok).unwrap(),
@@ -558,10 +630,51 @@ mod tests {
             focused: false,
             attention_requested: false,
             error: Some("denied".to_string()),
+            duplicate: false,
         };
         assert_eq!(
             serde_json::to_value(&failed).unwrap()["error"],
             serde_json::json!("denied")
         );
+
+        let duplicate = DesktopNotifyResult {
+            delivered: false,
+            focused: false,
+            attention_requested: false,
+            error: None,
+            duplicate: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&duplicate).unwrap()["duplicate"],
+            serde_json::json!(true)
+        );
+    }
+
+    #[test]
+    fn input_accepts_optional_gateway_session_id() {
+        let input: DesktopNotifyInput = serde_json::from_value(serde_json::json!({
+            "kind": "complete",
+            "title": "回复完成",
+            "body": "hi",
+            "showSystemNotification": true,
+            "withSound": true,
+            "respectFocus": true,
+            "requestAttention": true,
+            "sessionId": "20261219_205536_274ade",
+            "gatewaySessionId": "274ade01",
+        }))
+        .unwrap();
+        assert_eq!(input.gateway_session_id.as_deref(), Some("274ade01"));
+        let legacy: DesktopNotifyInput = serde_json::from_value(serde_json::json!({
+            "kind": "complete",
+            "title": "t",
+            "body": "b",
+            "showSystemNotification": true,
+            "withSound": false,
+            "respectFocus": true,
+            "requestAttention": false,
+        }))
+        .unwrap();
+        assert_eq!(legacy.gateway_session_id, None);
     }
 }

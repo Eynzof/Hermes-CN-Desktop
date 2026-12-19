@@ -73,6 +73,9 @@ import { activeProfileAtom, sessionTipRedirectAtom } from "@/stores/ui";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { recordTipRedirect } from "@/lib/session-tip-redirect";
 import { createDeltaCoalescer } from "@/lib/gateway-delta-coalescer";
+import { subscribeAppVisibility } from "@/lib/app-visibility";
+import { installVisibleResync } from "@/lib/visible-resync";
+import { promptNoticesAtom } from "@/stores/prompt-recovery";
 import { queryClient as appQueryClient } from "@/lib/query-client";
 import {
   gatewayEventChangesSessionList,
@@ -92,6 +95,7 @@ interface GatewaySubscriptionBridge {
   unsubscribeState: () => void;
   unsubscribeAny: () => void;
   unsubscribeDisconnect: () => void;
+  unsubscribeVisibleResync: () => void;
   flushPendingDeltas: () => void;
 }
 
@@ -111,6 +115,68 @@ function forEachSubscriber(
 }
 
 let reattachInFlight = false;
+
+function isTurnInFlight(status: string | undefined): boolean {
+  return status === "streaming" || status === "connecting";
+}
+
+/**
+ * 断开或窗口收起期间结束的回合（F-19）：结束事件页面没收到，运行时还停在「进行中」
+ * （「正在唤醒 Hermes…」或「连接断开，正在重新连接…」），Core 却说没有回合在跑。
+ * 回复已经在历史里：先重新拉历史，再清掉这个会话残留的实时状态，和刷新页面后看到的一样。
+ * 拉历史期间这个会话又有事件进来（回合其实还在收尾，或用户又发了一条），就不动它。
+ */
+export async function settleTurnEndedWhileDetached(sessionIds: string[]): Promise<void> {
+  const store = getDefaultStore();
+  const before = store.get(chatRuntimeBySessionAtom);
+  const stale = [...new Set(sessionIds)]
+    .filter((id) => isTurnInFlight(before[id]?.streamStatus))
+    .map((id) => [id, before[id]!] as const);
+  if (stale.length === 0) return;
+  try {
+    await appQueryClient.invalidateQueries({ queryKey: ["session-messages"] });
+  } catch {
+    // 历史拉不到也照样收尾：卡在「进行中」比暂时看不到回复更糟，下次打开对话会再拉。
+  }
+  const after = store.get(chatRuntimeBySessionAtom);
+  for (const [id, runtime] of stale) {
+    const current = after[id];
+    if (!current || !isTurnInFlight(current.streamStatus)) continue;
+    if (
+      current.activeAssistantId !== runtime.activeAssistantId ||
+      current.turnStartedAt !== runtime.turnStartedAt ||
+      current.updatedAt !== runtime.updatedAt
+    ) continue;
+    store.set(resetChatSessionAtom, id);
+  }
+}
+
+/** 窗口重新显示时要不要核对当前对话：有回合在进行，或有一条「可能已发送」。 */
+export function activeSessionNeedsResync(): boolean {
+  const store = getDefaultStore();
+  const active = store.get(gwSessionIdAtom);
+  if (!active) return false;
+  if (isTurnInFlight(store.get(chatRuntimeBySessionAtom)[active]?.streamStatus)) return true;
+  return Object.values(store.get(promptNoticesAtom)).some(
+    (notice) => notice.sessionId === active && notice.status === "uncertain",
+  );
+}
+
+/**
+ * 窗口收起后重新显示（F-19）：连接还在时直接在这条连接上 session.resume，
+ * 回合还在跑就重新接上，已经结束就按历史收尾。连接已经断了就交给原来的重连流程，
+ * 它连上后会自己 resume；正在连时什么都不做。
+ */
+export async function resyncActiveSessionAfterHidden(reason: string): Promise<void> {
+  const client = getGatewayClient();
+  if (client.state === "open") {
+    await reattachActiveSessionAfterReconnect();
+    void appQueryClient.invalidateQueries({ queryKey: ["session-messages"] });
+    return;
+  }
+  if (client.state === "connecting") return;
+  client.forceReconnect(`resync:${reason}`);
+}
 
 // On a transport reconnect, re-pin the active session's live backend turn by
 // re-issuing session.resume (the gateway has no socket-level replay). Runs
@@ -159,6 +225,9 @@ async function reattachActiveSessionAfterReconnect(): Promise<void> {
         }
         store.set(restorePendingClarificationAtom, gatewaySessionId, pendingClarify);
       },
+      onTurnNotRunning: (previousGatewaySessionId, gatewaySessionId) => {
+        void settleTurnEndedWhileDetached([previousGatewaySessionId, gatewaySessionId]);
+      },
       onResumeFailed: (error) => {
         // A timeout or temporarily wedged backend does not mean the persistent
         // session vanished. Keep the runtime in reconnecting state so it stays
@@ -183,6 +252,7 @@ function ensureGatewayBridge(): GatewaySubscriptionBridge {
     unsubscribeState: () => {},
     unsubscribeAny: () => {},
     unsubscribeDisconnect: () => {},
+    unsubscribeVisibleResync: () => {},
     flushPendingDeltas: () => {},
   };
   const client = getGatewayClient();
@@ -242,6 +312,17 @@ function ensureGatewayBridge(): GatewaySubscriptionBridge {
   bridge.unsubscribeAny = client.onAny((event) => {
     coalescer.dispatch(event);
   });
+  // 窗口收进托盘再打开（F-19）：收起期间页面可能没处理到网关帧，连接却没断，
+  // 上面的「断线后 resume」不会触发。窗口重新显示时核对一次当前对话。
+  const desktop = typeof window !== "undefined" ? window.hermesDesktop : undefined;
+  const onMainWindowShown = desktop?.onMainWindowShown?.bind(desktop);
+  bridge.unsubscribeVisibleResync = installVisibleResync({
+    subscribeVisibility: subscribeAppVisibility,
+    onMainWindowShown,
+    now: () => Date.now(),
+    needsResync: activeSessionNeedsResync,
+    resync: resyncActiveSessionAfterHidden,
+  });
   bridge.unsubscribeDisconnect = client.on("gateway.disconnected", () => {
     // A disconnect that the transport could not silently recover. Flush any
     // buffered deltas first so the in-flight turn's last tokens aren't stranded,
@@ -276,6 +357,7 @@ function subscribeGateway(
       bridge.unsubscribeState();
       bridge.unsubscribeAny();
       bridge.unsubscribeDisconnect();
+      bridge.unsubscribeVisibleResync();
       getGatewayClient().disableAutoReconnect();
       gatewayBridge = null;
     }
