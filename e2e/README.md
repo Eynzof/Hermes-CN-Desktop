@@ -12,6 +12,19 @@ repeatable, so it can gate every PR.
 |------|------|---------|
 | New chat → long streamed reply → navigate to history → continue | `specs/chat-loop.spec.ts` | a session is created, the URL moves to `/tasks/:id`, every delta lands before completion, persisted/live rows render once, and a follow-up turn works |
 | Paste an image → the model reads it | `specs/image-paste.spec.ts` | the pasted image attaches, and the model's reply embeds the **decoded image byte count** (proof the bytes really reached the model) |
+| Agents (Bot mode): roster → create → resident chat | `specs/agents.spec.ts` | a profile moves between 其他档案 / 智能体 and the sidebar roster follows; a new agent opens its resident chat (`Bot Chat`) and the fake model replies; `@` completion lists the other agents only; reopening (and re-adding after 移出名册) lands on the same resident chat. Core side: `profiles.list` `ui_meta['hermes-bots']` + `canonical_session` (QA BOT-01/02/03/05/08) |
+| Group chat: create → talk → @mention → stop → rename → disband | `specs/groups.spec.ts` | a 3-member 每个人都回答 room answers once per member in order and settles; `@member` gets only that member; 停止 mid-reply shows 已停止讨论 and nobody speaks after; rename and disband match in page and Core. Core side: `groups.list` / `groups.state` / `groups.log` (QA GRP-01/02/03/04/08/09) |
+
+The agent and group specs create real profiles through `POST /api/profiles`
+(`clone_from: default`, so they talk to the fake model) and delete them in
+`afterAll`. Core also writes a `~/.local/bin/<profile>` command alias for each
+new profile and removes it with the profile, which is why the profile names all
+start with `e2e-`. In group chat the fake model answers a member turn with
+`GROUP-E2E-REPLY <handle>：<the user's words, @mentions stripped>` and never
+writes an `@` itself (Core treats a member's `@handle` as pulling that member
+into the next round); words containing `group-slow-e2e` make it stream slowly
+(~20 s) so the stop button can be exercised mid-reply. `harness/gateway-rpc.mjs`
+sends one JSON-RPC over `/api/ws` so specs can check Core's own state.
 
 ## Architecture
 
@@ -86,6 +99,7 @@ e2e/
 │   ├── config.mjs              shared paths/ports + the Core config.yaml it writes
 │   ├── start-backend.mjs       spawns fake model + Core dashboard, waits for ready
 │   ├── protocol-smoke.mjs      browserless WS proof of all four loops
+│   ├── gateway-rpc.mjs         one-shot JSON-RPC over /api/ws, for Core-side assertions
 │   └── wait.mjs                tiny poll/readiness helpers
 ├── fixtures/red-square.mjs     the 1×1 PNG shared by smoke + image spec
 └── specs/
