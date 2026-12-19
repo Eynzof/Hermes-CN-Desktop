@@ -307,7 +307,8 @@ fn main() {
         return;
     }
 
-    env_logger::init();
+    // F-19 诊断包：env_logger 照旧，另外写 <runtime_root>/logs/desktop-diag.log。
+    hermes_agent_cn::diag::init_logging();
     install_panic_log();
 
     // Windows: keep the WebView2 user-data folder (network cache, IndexedDB,
@@ -404,7 +405,19 @@ fn main() {
             let window_builder = window_builder.title_bar_style(tauri::TitleBarStyle::Transparent);
             // 开机自启时不弹主窗口，从托盘或 Dock 打开。Linux 的托盘不一定可见，照常显示。
             let start_hidden = launched_at_login && !cfg!(target_os = "linux");
-            window_builder.visible(!start_hidden).build()?;
+            let main_window = window_builder.visible(!start_hidden).build()?;
+            hermes_agent_cn::diag::event(
+                "main_window_built",
+                format!("start_hidden={start_hidden} launched_at_login={launched_at_login}"),
+            );
+            #[cfg(windows)]
+            match main_window.hwnd() {
+                Ok(hwnd) => hermes_agent_cn::diag::set_main_hwnd(hwnd.0 as isize),
+                Err(err) => hermes_agent_cn::diag::event("main_hwnd_failed", format!("err={err}")),
+            }
+            #[cfg(not(windows))]
+            let _ = &main_window;
+            hermes_agent_cn::diag::start_main_thread_watchdog(app.handle().clone());
             let bundled_resource_dir = app.path().resource_dir().ok();
 
             // Focus channel for the single-instance guard: consume any stale
@@ -890,15 +903,27 @@ fn main() {
                     && close_tray_available.load(Ordering::Relaxed)
                     && !close_quit_requested.load(Ordering::Relaxed) =>
             {
+                hermes_agent_cn::diag::event("close_requested", "label=main action=hide_to_tray");
                 api.prevent_close();
                 tray::hide_main_window_to_tray(window);
             }
             // 托盘以外的途径让收起的主窗口重新出现（拿到焦点）也算重新显示：
             // 通知页面核对收起期间的回合（F-19）。没收起过时什么都不做。
             tauri::WindowEvent::Focused(true) if window.label() == tray::MAIN_WINDOW_LABEL => {
+                hermes_agent_cn::diag::event(
+                    "main_focused",
+                    format!("focused=true hidden_to_tray={}", tray::main_window_hidden_to_tray()),
+                );
                 tray::note_main_window_shown(tauri::Manager::app_handle(window));
             }
+            tauri::WindowEvent::Focused(false) if window.label() == tray::MAIN_WINDOW_LABEL => {
+                hermes_agent_cn::diag::event(
+                    "main_focused",
+                    format!("focused=false hidden_to_tray={}", tray::main_window_hidden_to_tray()),
+                );
+            }
             tauri::WindowEvent::Destroyed if window.label() == tray::MAIN_WINDOW_LABEL => {
+                hermes_agent_cn::diag::event("main_destroyed", "");
                 log::info!("Main window destroyed");
             }
             _ => {}
@@ -911,6 +936,7 @@ fn main() {
             quit_requested.store(true, Ordering::Relaxed);
         }
         tauri::RunEvent::Exit => {
+            hermes_agent_cn::diag::event("app_exit", "");
             shutdown_owned_runtime(app_handle, "app exit");
             drop(instance_guard.take());
         }

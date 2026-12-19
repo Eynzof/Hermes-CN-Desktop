@@ -1,6 +1,6 @@
 [package]
 name = "hermes-agent-cn-desktop"
-version = "1.0.3-qa.4"
+version = "1.0.3-qa.4.diag1"
 edition = "2021"
 description = "Hermes Agent CN Desktop (Tauri)"
 authors = ["Hermes Agent CN Contributors"]
@@ -80,6 +80,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
+    # F-19 诊断包：主线程 WM_NULL 探测（diag/f19-mainthread，不合并）。
+    "Win32_UI_WindowsAndMessaging",
 ] }
 # Read-only registry access for live PATH/PATHEXT resolution (path_resolver.rs).
 winreg = "0.55"

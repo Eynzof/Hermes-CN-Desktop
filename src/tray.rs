@@ -56,6 +56,22 @@ fn tray_event_should_open_main(event: &TrayIconEvent) -> bool {
     }
 }
 
+/// 诊断日志里托盘事件的简短写法（F-19 诊断包）。
+fn describe_tray_event(event: &TrayIconEvent) -> String {
+    match event {
+        TrayIconEvent::Click {
+            button,
+            button_state,
+            ..
+        } => format!("Click({button:?},{button_state:?})"),
+        TrayIconEvent::DoubleClick { button, .. } => format!("DoubleClick({button:?})"),
+        TrayIconEvent::Enter { .. } => "Enter".to_string(),
+        TrayIconEvent::Move { .. } => "Move".to_string(),
+        TrayIconEvent::Leave { .. } => "Leave".to_string(),
+        _ => "Other".to_string(),
+    }
+}
+
 pub fn install(app: &App) -> tauri::Result<()> {
     let menu = MenuBuilder::new(app)
         .text(MENU_OPEN_MAIN, "打开主窗口")
@@ -67,13 +83,36 @@ pub fn install(app: &App) -> tauri::Result<()> {
         .menu(&menu)
         .tooltip("Hermes Agent 中文社区桌面版")
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match action_for_menu_id(event.id().as_ref()) {
-            Some(TrayMenuAction::OpenMainWindow) => show_main_window(app),
-            Some(TrayMenuAction::Quit) => app.exit(0),
-            None => {}
+        .on_menu_event(|app, event| {
+            let action = action_for_menu_id(event.id().as_ref());
+            crate::diag::event(
+                "tray_menu_event",
+                format!(
+                    "id={:?} action={action:?} hidden_to_tray={}",
+                    event.id().as_ref(),
+                    main_window_hidden_to_tray()
+                ),
+            );
+            match action {
+                Some(TrayMenuAction::OpenMainWindow) => show_main_window(app),
+                Some(TrayMenuAction::Quit) => app.exit(0),
+                None => {}
+            }
         })
         .on_tray_icon_event(|tray, event| {
-            if tray_event_should_open_main(&event) {
+            let opens = tray_event_should_open_main(&event);
+            // 鼠标划过图标的 Move 事件太多，不记。
+            if !matches!(event, TrayIconEvent::Move { .. }) {
+                crate::diag::event(
+                    "tray_icon_event",
+                    format!(
+                        "event={} opens_main={opens} hidden_to_tray={}",
+                        describe_tray_event(&event),
+                        main_window_hidden_to_tray()
+                    ),
+                );
+            }
+            if opens {
                 show_main_window(tray.app_handle());
             }
         });
@@ -137,13 +176,20 @@ pub fn note_main_window_shown<R: Runtime>(app: &AppHandle<R>) {
     let payload = MainWindowShown {
         hidden_for_ms: u64::try_from(hidden_for.as_millis()).unwrap_or(u64::MAX),
     };
+    crate::diag::event(
+        "main_window_shown_event",
+        format!("hidden_for_ms={}", payload.hidden_for_ms),
+    );
     if let Err(err) = app.emit(MAIN_WINDOW_SHOWN_EVENT, payload) {
         log::warn!("Failed to emit {}: {}", MAIN_WINDOW_SHOWN_EVENT, err);
     }
 }
 
 pub fn hide_main_window_to_tray<R: Runtime>(window: &Window<R>) {
-    if let Err(err) = window.hide() {
+    crate::diag::event("hide_to_tray_begin", "");
+    let hidden = window.hide();
+    crate::diag::event("hide_to_tray_end", format!("result={hidden:?}"));
+    if let Err(err) = hidden {
         log::warn!("Failed to hide main window to tray: {}", err);
     } else {
         if let Ok(mut state) = HIDDEN_TO_TRAY.lock() {
@@ -154,25 +200,48 @@ pub fn hide_main_window_to_tray<R: Runtime>(window: &Window<R>) {
 }
 
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
+    let t0 = Instant::now();
+    crate::diag::event(
+        "show_main_begin",
+        format!("hidden_to_tray={}", main_window_hidden_to_tray()),
+    );
     let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+        crate::diag::event("show_main_end", "result=window_not_found");
         log::warn!("Main window not found while restoring from tray");
         return;
     };
 
-    if let Err(err) = window.unminimize() {
+    let unminimized = window.unminimize();
+    if let Err(err) = &unminimized {
         log::debug!(
             "Failed to unminimize main window while restoring from tray: {}",
             err
         );
     }
-    if let Err(err) = window.show() {
+    let shown = window.show();
+    if let Err(err) = &shown {
+        crate::diag::event(
+            "show_main_end",
+            format!(
+                "result=show_failed unminimize={unminimized:?} show={shown:?} ms={}",
+                t0.elapsed().as_millis()
+            ),
+        );
         log::warn!("Failed to show main window from tray: {}", err);
         return;
     }
-    if let Err(err) = window.set_focus() {
+    let focused = window.set_focus();
+    if let Err(err) = &focused {
         log::debug!("Failed to focus main window after tray restore: {}", err);
     }
     note_main_window_shown(app);
+    crate::diag::event(
+        "show_main_end",
+        format!(
+            "result=ok unminimize={unminimized:?} show={shown:?} set_focus={focused:?} ms={}",
+            t0.elapsed().as_millis()
+        ),
+    );
 }
 
 #[cfg(test)]

@@ -191,6 +191,13 @@ pub async fn gateway_ws_open(
     let connection_id = input.connection_id;
     shutdown_active(&state)?;
     let stream = connect_gateway_stream(&app, &state).await?;
+    crate::diag::event(
+        "relay_opened",
+        format!(
+            "connection_id={connection_id} hidden_to_tray={}",
+            tray::main_window_hidden_to_tray()
+        ),
+    );
 
     let (mut sink, mut read) = stream.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
@@ -267,10 +274,11 @@ pub async fn gateway_ws_open(
                     _ = notify_r.notified() => break,
                     item = read.next() => match item {
                         Some(Ok(Message::Text(t))) => {
-                            let _ = app_r.emit(
+                            let emitted = app_r.emit(
                                 "gateway-ws-message",
                                 WsMessagePayload { connection_id: cid.clone(), data: t.to_string() },
                             );
+                            crate::diag::relay_emit_result("gateway-ws-message", &emitted);
                             fallback_turn_notification(&app_r, t.as_str());
                         }
                         // The JSON-RPC gateway speaks text frames only; ping/pong are
@@ -321,7 +329,11 @@ pub async fn gateway_ws_open(
                     }
                 }
             }
-            let _ = app_r.emit(
+            crate::diag::event(
+                "relay_closed",
+                format!("connection_id={cid} code={close_code:?} reason={reason:?}"),
+            );
+            let emitted = app_r.emit(
                 "gateway-ws-closed",
                 WsClosedPayload {
                     connection_id: cid,
@@ -329,6 +341,7 @@ pub async fn gateway_ws_open(
                     code: close_code,
                 },
             );
+            crate::diag::relay_emit_result("gateway-ws-closed", &emitted);
         });
     }
 

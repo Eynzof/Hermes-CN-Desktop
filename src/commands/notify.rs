@@ -164,8 +164,13 @@ pub fn activate_from_notification<R: Runtime>(
     app: &AppHandle<R>,
     activation: NotificationActivation,
 ) {
+    crate::diag::event(
+        "notification_activated",
+        "scheduling show_main_window on main thread",
+    );
     let handle = app.clone();
     let scheduled = app.run_on_main_thread(move || {
+        crate::diag::event("notification_activated_on_main", "");
         crate::tray::show_main_window(&handle);
         if let Err(err) = handle.emit(NOTIFICATION_ACTIVATED_EVENT, &activation) {
             log::warn!("Failed to emit notification activation: {}", err);

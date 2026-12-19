@@ -1,6 +1,6 @@
 {
   "name": "@hermes/shared-ui",
-  "version": "1.0.3-qa.4",
+  "version": "1.0.3-qa.4.diag1",
   "private": true,
   "type": "module",
   "main": "./src/index.ts",
