@@ -1,4 +1,5 @@
 import { fetchExternalJSON } from "./transport";
+import { currentTextModelChoices, isDirectMiniMaxProvider, MINIMAX_TEXT_MODELS } from "./minimax-models";
 
 export type ProviderTransport = "openai_chat" | "anthropic_messages" | "codex_responses";
 export type ProviderApiMode = "chat_completions" | "anthropic_messages" | "codex_responses";
@@ -325,7 +326,7 @@ export function parseContextWindowInput(raw: string | undefined): number {
   return Math.floor(parsed);
 }
 
-export const BUILTIN_PROVIDER_CATALOG_VERSION = "2026.12.04.1";
+export const BUILTIN_PROVIDER_CATALOG_VERSION = "2026.12.10.1";
 
 /** 智谱 / Z.AI GLM 编程套餐：模型列表按账号从套餐端点 /models 读取。 */
 export const CODING_PLAN_PROVIDER_IDS: ReadonlySet<string> = new Set(["zai-coding-cn", "zai-coding-global"]);
@@ -650,7 +651,6 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
         { id: "doubao-seed-2.0-pro", supportsTools: true },
         { id: "doubao-seed-2.0-lite", supportsTools: true },
         { id: "doubao-seed-code", supportsTools: true },
-        { id: "minimax-m2.5", supportsTools: true },
         { id: "glm-4.7", supportsTools: true, supportsReasoning: true },
         { id: "deepseek-v3.2", supportsTools: true, supportsReasoning: true },
         { id: "kimi-k2.5", supportsTools: true },
@@ -659,7 +659,7 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
     },
     {
       id: "minimax-cn",
-      name: "MiniMax · Token Plan",
+      name: "MiniMax · API",
       vendor: "MiniMax",
       region: "cn",
       baseUrl: "https://api.minimaxi.com/anthropic",
@@ -669,16 +669,11 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
       icon: "minimax",
       websiteUrl: "https://platform.minimaxi.com",
       docsUrl: "https://platform.minimaxi.com/document",
-      defaultModel: "MiniMax-M3",
+      defaultModel: "MiniMax-M3.1-Flash",
       models: [
+        { id: "MiniMax-M3.1-Flash", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true },
+        { id: "MiniMax-M4", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
         { id: "MiniMax-M3", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true },
-        { id: "MiniMax-M2.7", contextWindow: 204_800, supportsTools: true, supportsReasoning: true },
-        { id: "MiniMax-M2.7-highspeed", contextWindow: 204_800, supportsTools: true, supportsReasoning: true },
-        { id: "MiniMax-M2.5", contextWindow: 204_800, supportsTools: true },
-        { id: "MiniMax-M2.5-highspeed", contextWindow: 204_800, supportsTools: true },
-        { id: "MiniMax-M2.1", contextWindow: 204_800, supportsTools: true },
-        { id: "MiniMax-M2.1-highspeed", contextWindow: 204_800, supportsTools: true },
-        { id: "MiniMax-M2", contextWindow: 204_800, supportsTools: true },
       ],
       supportsModelListing: false,
     },
@@ -1568,7 +1563,9 @@ export function buildProviderSettingsUpdate(
   const existingProvider = getProviderEntry(config, preset.id);
   const nextApiKey = input.apiKey.trim() || providerKeyForSave(config, preset.id, existingProvider);
   const baseUrl = input.baseUrl.trim() || preset.baseUrl;
-  const model = input.model.trim() || preset.defaultModel;
+  const model = input.model.trim()
+    || (isDirectMiniMaxProvider(preset.id) ? String(existingProvider.model || "") : "")
+    || preset.defaultModel;
   const providerEntry: Record<string, any> = {
     ...existingProvider,
     name: preset.name,
@@ -1576,7 +1573,14 @@ export function buildProviderSettingsUpdate(
     api_mode: preset.apiMode,
     transport: preset.transport,
     model,
-    models: cleanModels(preset.models),
+    models: isDirectMiniMaxProvider(preset.id)
+      ? {
+        ...asRecord(existingProvider.models),
+        ...Object.fromEntries(Object.entries(cleanModels(preset.models)).map(([id, metadata]) => [
+          id, { ...asRecord(asRecord(existingProvider.models)[id]), ...metadata },
+        ])),
+      }
+      : cleanModels(preset.models),
   };
 
   if (nextApiKey) providerEntry.api_key = nextApiKey;
@@ -1695,8 +1699,8 @@ export function modelLifecycleNotice(providerId: string, model: string): string 
 export function mergeProviderCatalog(base: ProviderCatalog, remote: ProviderCatalog): ProviderCatalog {
   // 旧网站目录仍可更新推广信息，不能把新版客户端的内置型号换回旧清单。
   const datedVersion = /^\d{4}\.\d{2}\.\d{2}\.\d+$/;
-  const olderModels = datedVersion.test(base.version) && datedVersion.test(remote.version)
-    && remote.version.localeCompare(base.version, "en", { numeric: true }) < 0;
+  const versionsKnown = datedVersion.test(base.version) && datedVersion.test(remote.version);
+  const olderModels = versionsKnown && remote.version.localeCompare(base.version, "en", { numeric: true }) < 0;
   const byId = new Map(base.providers.map((provider) => [provider.id, provider]));
   for (const provider of remote.providers) {
     const builtin = byId.get(provider.id);
@@ -1720,7 +1724,23 @@ export function mergeProviderCatalog(base: ProviderCatalog, remote: ProviderCata
   }
   return {
     version: remote.version || base.version,
-    providers: Array.from(byId.values()),
+    providers: Array.from(byId.values()).map((provider) => {
+      if (versionsKnown || provider.isCustom) return provider;
+      const ids = currentTextModelChoices(provider.id, provider.models.map((model) => model.id));
+      if (!isDirectMiniMaxProvider(provider.id)
+        && ids.length === provider.models.length
+        && ids.every((id, index) => id === provider.models[index]?.id)) return provider;
+      const models = ids.map((id) => provider.models.find((model) => model.id === id)
+        ?? base.providers.find((entry) => entry.id === provider.id)?.models.find((model) => model.id === id)
+        ?? { id });
+      return {
+        ...provider,
+        defaultModel: isDirectMiniMaxProvider(provider.id)
+          ? MINIMAX_TEXT_MODELS[0]
+          : ids.includes(provider.defaultModel) ? provider.defaultModel : ids[0] ?? "",
+        models,
+      };
+    }),
   };
 }
 
