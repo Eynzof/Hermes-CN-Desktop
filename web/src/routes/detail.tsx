@@ -1,7 +1,12 @@
 import { stoppingTurnsAtom, type StopOutcome } from "@/stores/stopping-turn";
 import { confirmSessionModel } from "@/lib/confirm-session-model";
 import { useOptionalConfirm } from "@/lib/use-confirm";
-import { isGatewaySessionAttached, resolveGatewaySessionId, resolvePersistentSessionId } from "@/lib/session-map";
+import {
+  isGatewaySessionAttached,
+  persistentSessionIdOf,
+  resolveGatewaySessionId,
+  resolvePersistentSessionId,
+} from "@/lib/session-map";
 import { ApprovalRespondParams } from "@hermes/protocol";
 import { useEffect, useMemo, useCallback, useRef, useState, type CSSProperties } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
@@ -94,7 +99,19 @@ import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-promp
 import { StallNotice } from "@/components/chat/stall-notice";
 import { SubagentPanel, useSessionCliDelegations, useSessionSubagents } from "@/components/chat/subagent-panel";
 import { PreviewRail } from "@/components/chat/preview-rail/preview-rail";
-import { rememberSessionWorkspace } from "@/lib/workspaces";
+import {
+  healedWorkspaceOrigin,
+  normalizeWorkspacePath,
+  projectForWorkspace,
+  readWorkspaceProjects,
+  rememberSessionWorkspace,
+  resolveSessionWorkspace,
+  sessionIdsInWorkspace,
+  subscribeWorkspaceChanges,
+  workspaceFolderOwner,
+} from "@/lib/workspaces";
+import { useFolderStatus } from "@/hooks/use-folder-status";
+import { describeRelocateResult, useWorkspaceActions } from "@/hooks/use-workspace-actions";
 import { useSessionPreviewPanel } from "@/hooks/use-session-preview-panel";
 import { activeCliDelegationCount, clearFinishedCliDelegationsAtom } from "@/stores/cli-delegations";
 import { activeSubagentCount, clearFinishedSubagentsAtom } from "@/stores/subagents";
@@ -305,12 +322,76 @@ export function DetailRoute() {
 
   // Only Core can establish the directory used by this conversation's tools.
   const storedSession = sessionData ?? sessionSummary;
-  const sessionWorkspace = storedSession?.cwd?.trim() || "";
+  const backendWorkspace = storedSession?.cwd?.trim() || "";
   const storedSessionId = storedSession?.id;
+  // 文件夹被挪走后，内核续聊时会把对话的 cwd 换成上级目录写回库里（见 healedWorkspaceOrigin）。
+  // 内核的 cwd 是本地记录路径的上级、且本地记的文件夹确实不存在时：仍按原文件夹显示并提示失效，
+  // 也不把对话改记到上级目录，免得它从原项目里消失。其余情况以内核为准。
+  const [workspaceRecordVersion, setWorkspaceRecordVersion] = useState(0);
+  useEffect(() => subscribeWorkspaceChanges(() => setWorkspaceRecordVersion((version) => version + 1)), []);
+  const recordedWorkspace = useMemo(
+    () => resolveSessionWorkspace(null, [storedSessionId, restSessionId, taskId]),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 本地记录变了要重读
+    [restSessionId, storedSessionId, taskId, workspaceRecordVersion],
+  );
+  const driftedFrom = healedWorkspaceOrigin(recordedWorkspace, backendWorkspace);
+  const driftedFromStatus = useFolderStatus(driftedFrom, ownerProfile);
+  const sessionWorkspace = driftedFrom && driftedFromStatus === "missing" ? driftedFrom : backendWorkspace;
   useEffect(() => {
     // The Projects view indexes sessions by their confirmed workspace.
-    if (storedSessionId && sessionWorkspace) rememberSessionWorkspace(storedSessionId, sessionWorkspace);
-  }, [storedSessionId, sessionWorkspace]);
+    if (!storedSessionId || !backendWorkspace) return;
+    if (driftedFrom && driftedFromStatus !== "ok") return;
+    rememberSessionWorkspace(storedSessionId, backendWorkspace);
+  }, [backendWorkspace, driftedFrom, driftedFromStatus, storedSessionId]);
+  const sessionWorkspaceMissing = useFolderStatus(sessionWorkspace, ownerProfile) === "missing";
+  // 文件夹不存在时不把它当工作区告诉模型，工具实际用的是内核的 cwd。
+  const effectiveWorkspace = sessionWorkspaceMissing ? backendWorkspace : sessionWorkspace;
+  const workspaceActions = useWorkspaceActions();
+  const workspaceConfirm = useOptionalConfirm()?.confirm;
+  // 输入框里的“更改工作目录”。文件夹已经不存在、又是某个项目的文件夹时，按“文件夹挪了位置”
+  // 处理：整个项目换成新路径，项目里记在旧路径下的对话一起迁过去（先确认，和项目页一样）。
+  const onChangeSessionWorkspace = useCallback(async (path: string) => {
+    const sessionIds = [taskId, restSessionId, runtimeSessionId, storedSessionId];
+    let partial = "";
+    if (sessionWorkspaceMissing && sessionWorkspace && !runtimeIsBusy) {
+      const project = projectForWorkspace(readWorkspaceProjects(), sessionWorkspace);
+      if (project) {
+        const target = normalizeWorkspacePath(path);
+        const owner = workspaceFolderOwner(target, project.id);
+        const others = new Set(sessionIdsInWorkspace(sessionWorkspace).map(persistentSessionIdOf)).size;
+        const ok = !workspaceConfirm || await workspaceConfirm({
+          title: "重新选择文件夹",
+          body: [
+            `项目「${project.name}」的文件夹 ${sessionWorkspace} 会换成 ${target}，`
+              + `记在旧文件夹下的 ${Math.max(others, 1)} 个对话会一起迁过去。`,
+            owner ? `${target} 现在属于项目「${owner.name}」，换过来后它下面的对话也会归到「${project.name}」。` : "",
+          ].filter(Boolean).join(" "),
+          confirmLabel: "换过去",
+        });
+        if (!ok) return;
+        const outcome = await workspaceActions.relocateProjectFolder(
+          project, sessionWorkspace, target, sessionsData?.sessions ?? [], ownerProfile,
+        );
+        if (outcome.keptOldFolder) partial = describeRelocateResult(outcome).text;
+        if (sessionIds.some((id) => id && outcome.moved.includes(persistentSessionIdOf(id)))) {
+          if (partial) throw new Error(partial);
+          return;
+        }
+      }
+    }
+    await workspaceActions.changeSessionCwd({
+      cwd: path,
+      runtimeSessionId,
+      storedSessionId: storedSessionId ?? restSessionId,
+      profile: ownerProfile,
+      busy: runtimeIsBusy,
+      sessionIds,
+    });
+    if (partial) throw new Error(partial);
+  }, [
+    ownerProfile, restSessionId, runtimeIsBusy, runtimeSessionId, sessionWorkspace, sessionWorkspaceMissing,
+    sessionsData?.sessions, storedSessionId, taskId, workspaceActions, workspaceConfirm,
+  ]);
   const composerDraftKey = useMemo(
     () => composerDraftStorageKey({
       kind: "session",
@@ -485,8 +566,11 @@ export function DetailRoute() {
     if (!taskId) return;
     await submitRecoverable({
       kind: "existing", sessionId: taskId, persistentId: restSessionId, connect: connectForPrompt, ...delivery,
-    }, { ...payload, workspacePath: sessionWorkspace || undefined }, { updateAttachment });
-  }, [connectForPrompt, restSessionId, sessionWorkspace, submitRecoverable, taskId]);
+    }, {
+      ...payload,
+      workspacePath: (sessionWorkspaceMissing ? "" : sessionWorkspace) || undefined,
+    }, { updateAttachment });
+  }, [connectForPrompt, restSessionId, sessionWorkspace, sessionWorkspaceMissing, submitRecoverable, taskId]);
 
   const pendingClarification = runtime.pendingClarifications?.[0];
   const removeClarification = useSetAtom(removeClarificationAtom);
@@ -900,6 +984,8 @@ export function DetailRoute() {
               key={routeDraftKey ?? taskId}
               flushBottom
               sessionWorkspacePath={sessionWorkspace}
+              sessionWorkspaceMissing={sessionWorkspaceMissing}
+              onChangeSessionWorkspace={restSessionId || runtimeSessionId ? onChangeSessionWorkspace : undefined}
               initial={composerInitial}
               initialNonce={composerInitialNonce}
               initialAttachments={hasActiveComposerPrefill ? composerPrefill.attachments : undefined}
@@ -941,7 +1027,7 @@ export function DetailRoute() {
                 completePath: (word) =>
                   completePath(word, {
                     sessionId: runtimeSessionId ?? undefined,
-                    cwd: sessionWorkspace || undefined,
+                    cwd: effectiveWorkspace || undefined,
                   }),
                 sessions: sessionsData?.sessions,
                 profile: activeProfile,
@@ -955,7 +1041,7 @@ export function DetailRoute() {
         {preview.panel && taskId ? (
           <PreviewRail
             sessionId={taskId}
-            workspaceRoot={sessionWorkspace}
+            workspaceRoot={effectiveWorkspace}
             active={preview.panel}
             onSelect={preview.select}
             onClose={() => preview.select(null)}

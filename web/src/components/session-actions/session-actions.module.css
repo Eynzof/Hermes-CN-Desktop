@@ -44,6 +44,31 @@
   background: color-mix(in srgb, var(--h-err) 12%, transparent);
 }
 
+.menuGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.menuTrailing {
+  margin-left: auto;
+  color: var(--h-text-3);
+}
+
+.menuIndent {
+  width: 12px;
+  flex: none;
+}
+
+.menuHint {
+  margin-left: auto;
+  padding-left: 8px;
+  color: var(--h-text-3);
+  font-size: 11px;
+}
+
 .modalBackdrop {
   background: rgb(0 0 0 / 18%);
 }

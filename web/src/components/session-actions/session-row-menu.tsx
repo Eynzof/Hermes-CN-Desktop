@@ -1,6 +1,82 @@
+import { useState } from "react";
 import { Popover } from "@hermes/shared-ui";
-import { Archive, ArchiveRestore, Download, Edit3, GitFork, Pin, PinOff, Trash2 } from "lucide-react";
+import {
+  Archive,
+  ArchiveRestore,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Edit3,
+  FolderInput,
+  GitFork,
+  Pin,
+  PinOff,
+  Trash2,
+} from "lucide-react";
 import s from "./session-actions.module.css";
+
+export interface SessionMoveTarget {
+  id: string;
+  name: string;
+  /** 主文件夹；没有文件夹的项目不能移入。 */
+  path: string;
+}
+
+interface MoveToProjectProps {
+  targets: SessionMoveTarget[];
+  currentProjectId?: string | null;
+  disabled?: boolean;
+  onMove: (projectId: string) => void;
+}
+
+/**
+ * 「移到项目」：点开后在同一个菜单里换成项目列表（官方是子菜单）。当前所在的项目
+ * 不列；没有文件夹的项目列出来但不能选。
+ */
+function MoveToProject({ targets, currentProjectId, disabled, onMove }: MoveToProjectProps) {
+  const [open, setOpen] = useState(false);
+  const candidates = targets.filter((target) => target.id !== currentProjectId);
+  if (!open) {
+    return (
+      <button
+        type="button"
+        role="menuitem"
+        aria-haspopup="menu"
+        disabled={disabled}
+        onClick={() => setOpen(true)}
+      >
+        <FolderInput size={12} /> 移到项目
+        <ChevronRight size={12} className={s.menuTrailing} aria-hidden />
+      </button>
+    );
+  }
+  return (
+    <div role="group" aria-label="移到项目" className={s.menuGroup}>
+      <button type="button" role="menuitem" onClick={() => setOpen(false)}>
+        <ChevronLeft size={12} /> 移到项目
+      </button>
+      {candidates.length === 0 ? (
+        <button type="button" role="menuitem" disabled>没有其他项目</button>
+      ) : (
+        candidates.map((target) => (
+          <Popover.Close asChild key={target.id}>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={disabled || !target.path}
+              title={target.path || "这个项目还没有文件夹"}
+              onClick={() => onMove(target.id)}
+            >
+              <span className={s.menuIndent} aria-hidden />
+              {target.name}
+              {target.path ? null : <span className={s.menuHint}>没有文件夹</span>}
+            </button>
+          </Popover.Close>
+        ))
+      )}
+    </div>
+  );
+}
 
 export interface SessionRowMenuProps {
   pinned: boolean;
@@ -15,6 +91,10 @@ export interface SessionRowMenuProps {
   /** Restore an archived session. Required when `archived` is true. */
   onUnarchive?: () => void;
   onDelete: () => void;
+  /** 可移入的项目；和 onMoveToProject 一起给才显示「移到项目」。 */
+  moveTargets?: SessionMoveTarget[];
+  currentProjectId?: string | null;
+  onMoveToProject?: (projectId: string) => void;
 }
 
 /**
@@ -34,6 +114,9 @@ export function SessionRowMenu({
   onArchive,
   onUnarchive,
   onDelete,
+  moveTargets,
+  currentProjectId,
+  onMoveToProject,
 }: SessionRowMenuProps) {
   return (
     <Popover.Portal>
@@ -61,6 +144,14 @@ export function SessionRowMenu({
             <GitFork size={12} /> 分叉
           </button>
         </Popover.Close>
+        {moveTargets && onMoveToProject ? (
+          <MoveToProject
+            targets={moveTargets}
+            currentProjectId={currentProjectId}
+            disabled={disabled}
+            onMove={onMoveToProject}
+          />
+        ) : null}
         <Popover.Close asChild>
           <button type="button" onClick={onExport} role="menuitem" disabled={disabled}>
             <Download size={12} /> 导出 JSON

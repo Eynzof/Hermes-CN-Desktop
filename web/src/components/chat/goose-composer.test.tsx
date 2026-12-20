@@ -106,6 +106,27 @@ describe("GooseComposer workspace picker", () => {
     expect(html).not.toContain("选择工作区");
   });
 
+  it("lets an existing session change its directory when the page wires it", () => {
+    const html = renderComposer(
+      <GooseComposer sessionWorkspacePath="/actual/project-A" onChangeSessionWorkspace={async () => {}} />,
+    );
+    expect(html).toContain("更改工作目录，当前：/actual/project-A");
+    expect(html).not.toContain("要换的话请新建对话");
+  });
+
+  it("warns when the session's folder no longer exists and offers to pick it again", () => {
+    const html = renderComposer(
+      <GooseComposer
+        sessionWorkspacePath="/moved/project"
+        sessionWorkspaceMissing
+        onChangeSessionWorkspace={async () => {}}
+      />,
+    );
+    expect(html).toContain("文件夹不存在：/moved/project");
+    expect(html).toContain("重新选择文件夹");
+    expect(html).toContain('data-missing="true"');
+  });
+
   it("ignores the new-chat default in an existing unbound session", () => {
     writeWorkspacePath("/some-other-session");
     try {

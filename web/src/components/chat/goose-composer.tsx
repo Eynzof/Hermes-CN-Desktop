@@ -14,6 +14,7 @@ import {
 import { useAtomValue } from "jotai";
 import { useNavigate } from "react-router-dom";
 import {
+  AlertTriangle,
   AtSign,
   Bot,
   Cpu,
@@ -110,6 +111,7 @@ import {
   modelButtonText,
 } from "./goose-composer-model-picker";
 import { WorkspacePickerModal } from "@/components/composer/workspace-picker";
+import { CWD_BUSY_MESSAGE } from "@/lib/session-workspace";
 import { UrlDialog } from "@/components/composer/url-dialog";
 import { isSingleUrl, urlReferenceText } from "@/lib/composer-url";
 import { filesFromClipboardData, imageFileFromClipboardData, readClipboardImageAsFile } from "@/lib/clipboard-image";
@@ -175,6 +177,13 @@ interface GooseComposerProps {
   initialWorkspacePath?: string;
   /** Existing conversations use only the directory confirmed by Core. */
   sessionWorkspacePath?: string;
+  /**
+   * 改这个对话的工作目录（内核 session.cwd.set / session.workspace.move）。给了才能点工作区按钮换目录；
+   * 回复进行中不发请求，直接提示先停止。
+   */
+  onChangeSessionWorkspace?: (path: string) => Promise<void>;
+  /** 对话的工作目录在磁盘上已经不存在（被移走或删掉）。 */
+  sessionWorkspaceMissing?: boolean;
   voiceConfig?: Record<string, unknown> | null;
 }
 
@@ -260,6 +269,8 @@ export function GooseComposer({
   showCompressCommand = true,
   initialWorkspacePath = "",
   sessionWorkspacePath,
+  onChangeSessionWorkspace,
+  sessionWorkspaceMissing = false,
   voiceConfig = null,
 }: GooseComposerProps) {
   const navigate = useNavigate();
@@ -285,6 +296,8 @@ export function GooseComposer({
   const nameCharacters = Array.from(workspaceName);
   const [submitError, setSubmitError] = useState("");
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState("");
+  const [workspaceChanging, setWorkspaceChanging] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [modelOptions, setModelOptions] = useState<ModelOptionsResult | null>(
     modelPicker?.initialOptions ?? null,
@@ -809,7 +822,26 @@ export function GooseComposer({
     setUrlDialog(null);
   };
 
+  const changeSessionWorkspace = async (path: string) => {
+    const nextPath = normalizeWorkspacePath(path);
+    if (!nextPath || !onChangeSessionWorkspace || nextPath === normalizeWorkspacePath(sessionWorkspacePath)) return;
+    setWorkspaceChanging(true);
+    setWorkspaceError("");
+    try {
+      await onChangeSessionWorkspace(nextPath);
+    } catch (error) {
+      setWorkspaceError(messageFromError(error));
+    } finally {
+      setWorkspaceChanging(false);
+    }
+  };
+
   const applyWorkspacePath = (path: string) => {
+    // 已有对话：选的是这个对话的新工作目录，经内核改。
+    if (sessionWorkspacePath !== undefined) {
+      void changeSessionWorkspace(path);
+      return;
+    }
     const nextPath = normalizeWorkspacePath(path);
     if (!nextPath) return;
     setWorkspacePath(nextPath);
@@ -823,6 +855,27 @@ export function GooseComposer({
     setWorkspacePath("");
     writeWorkspacePath("");
     setWorkspacePickerOpen(false);
+  };
+
+  // 已有对话的“更改工作目录”：回复进行中内核会拒绝，这里先拦下并说明原因（参照官方）。
+  const pickSessionWorkspace = async () => {
+    if (!onChangeSessionWorkspace || workspaceChanging) return;
+    if (loading) {
+      setWorkspaceError(CWD_BUSY_MESSAGE);
+      return;
+    }
+    if (disabled) return;
+    setWorkspaceError("");
+    try {
+      if (!runtime.isRemote() && window.hermesDesktop?.pickDirectory) {
+        const result = await window.hermesDesktop.pickDirectory();
+        if (!result.canceled) await changeSessionWorkspace(result.paths[0] ?? "");
+        return;
+      }
+      setWorkspacePickerOpen(true);
+    } catch (error) {
+      setWorkspaceError(messageFromError(error));
+    }
   };
 
   const pickWorkspace = async () => {
@@ -1622,6 +1675,26 @@ export function GooseComposer({
             onConfigureVoice={() => navigate("/voice")}
           />
         ) : null}
+        {sessionWorkspaceMissing && sessionWorkspacePath ? (
+          <div className={s.workspaceMissing} role="alert" data-testid="session-workspace-missing">
+            <span>文件夹不存在：{sessionWorkspacePath}。它可能被移走或删掉了，工具会找不到文件。</span>
+            {onChangeSessionWorkspace ? (
+              <button
+                type="button"
+                className={s.errorAction}
+                onClick={() => void pickSessionWorkspace()}
+                disabled={disabled || workspaceChanging}
+              >
+                重新选择文件夹
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {workspaceError ? (
+          <div className={s.workspaceError} role="alert" data-testid="session-workspace-error">
+            {workspaceError}
+          </div>
+        ) : null}
 
         {contextWarning ? (
           <div className={s.contextWarning} data-risk={contextRisk}>
@@ -1670,8 +1743,33 @@ export function GooseComposer({
                 <Mic className={s.toolIcon} aria-hidden="true" />
               )}
             </button>
-            {sessionWorkspacePath !== undefined ? (
-              <span className={s.sessionWorkspace} title={workspacePath ? `${workspacePath} · 这个对话的工作区，要换的话请新建对话` : "这个对话没有设置工作区"}>
+            {sessionWorkspacePath !== undefined && onChangeSessionWorkspace ? (
+              <button
+                className={s.sessionWorkspace}
+                type="button"
+                data-editable="true"
+                data-missing={sessionWorkspaceMissing ? "true" : undefined}
+                onClick={() => void pickSessionWorkspace()}
+                disabled={disabled || workspaceChanging}
+                aria-label={workspacePath
+                  ? `更改工作目录，当前：${workspacePath}${sessionWorkspaceMissing ? "（文件夹不存在）" : ""}`
+                  : "选择这个对话的工作目录"}
+                title={workspacePath
+                  ? `${workspacePath}${sessionWorkspaceMissing ? " · 文件夹不存在" : ""} · 点击更改工作目录`
+                  : "这个对话没有设置工作区，点击选择"}
+              >
+                {sessionWorkspaceMissing
+                  ? <AlertTriangle className={s.toolIcon} aria-hidden="true" />
+                  : <Folder className={s.toolIcon} aria-hidden="true" />}
+                {workspaceChanging ? <span>正在更改…</span> : workspacePath ? (
+                  <>
+                    <span className={s.workspaceFullName}>{workspaceName}</span>
+                    <span className={s.workspaceCompactName}>{truncateMiddle(workspaceName, 11)}</span>
+                  </>
+                ) : <span>未设置工作区</span>}
+              </button>
+            ) : sessionWorkspacePath !== undefined ? (
+              <span className={s.sessionWorkspace} title={workspacePath ? `${workspacePath} · 这个对话的工作区` : "这个对话没有设置工作区"}>
                 <Folder className={s.toolIcon} aria-hidden="true" />
                 {workspacePath ? (
                   <>

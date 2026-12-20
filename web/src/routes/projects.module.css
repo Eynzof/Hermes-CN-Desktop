@@ -338,3 +338,17 @@
 .footAction:hover {
   background: var(--h-bg-chip);
 }
+
+.missingChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--h-warn-border);
+  background: var(--h-warn-soft);
+  color: var(--h-warn);
+  font-family: var(--h-font-cn);
+  font-size: 11px;
+  line-height: 18px;
+}

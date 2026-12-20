@@ -394,13 +394,13 @@ function buildProjectItems(projects: readonly WorkspaceProject[]): CommandPalett
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, 100)
     .map((project, index) => makeNavigateItem({
-      id: `project-${project.path}`,
+      id: `project-${project.id}`,
       group: "projects",
       label: project.name,
-      subtitle: project.path,
-      keywords: [project.name, project.path, "project", "workspace", "folder", "项目", "工作区"],
+      subtitle: project.path || "还没有文件夹",
+      keywords: [project.name, ...project.folders, "project", "workspace", "folder", "项目", "工作区"],
       icon: "project",
-      to: `/projects/${encodeURIComponent(project.path)}`,
+      to: `/projects/${encodeURIComponent(project.id)}`,
       defaultVisible: index < 5,
       priority: index,
     }));

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { LoadingState, Popover } from "@hermes/shared-ui";
 import {
+  AlertTriangle,
+  Edit3,
   ExternalLink,
   FolderPlus,
   MoreHorizontal,
@@ -16,16 +18,22 @@ import { useSessions } from "@/hooks/use-sessions";
 import { formatTokens, relativeTime } from "@/lib/format";
 import { shortenPath } from "@/lib/paths";
 import {
+  createWorkspaceProject,
   normalizeWorkspacePath,
+  projectForWorkspace,
   readPinnedWorkspaceProjectPaths,
   readSessionWorkspaceMap,
   readWorkspaceProjects,
   rememberWorkspaceProject,
   removeWorkspaceProject,
+  renameWorkspaceProject,
   subscribeWorkspaceChanges,
   togglePinnedWorkspaceProject,
+  workspaceProjectRoute,
   type WorkspaceProject,
 } from "@/lib/workspaces";
+import { useFolderStatuses } from "@/hooks/use-folder-status";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useConfirm } from "@/lib/use-confirm";
 import { runtime } from "@/lib/runtime";
 import { TopBar, TopBarActionButton } from "@/components/top-bar/top-bar";
@@ -70,11 +78,12 @@ interface RowMenuProps {
   pinned: boolean;
   desktopAvailable: boolean;
   onTogglePin: () => void;
+  onRename: () => void;
   onOpenInFinder: () => void;
   onDelete: () => void;
 }
 
-function RowMenu({ pinned, desktopAvailable, onTogglePin, onOpenInFinder, onDelete }: RowMenuProps) {
+function RowMenu({ pinned, desktopAvailable, onTogglePin, onRename, onOpenInFinder, onDelete }: RowMenuProps) {
   return (
     <Popover.Portal>
       <Popover.Content
@@ -89,6 +98,11 @@ function RowMenu({ pinned, desktopAvailable, onTogglePin, onOpenInFinder, onDele
           <button type="button" onClick={onTogglePin} role="menuitem">
             {pinned ? <PinOff size={12} /> : <Pin size={12} />}
             {pinned ? "取消置顶" : "置顶项目"}
+          </button>
+        </Popover.Close>
+        <Popover.Close asChild>
+          <button type="button" onClick={onRename} role="menuitem">
+            <Edit3 size={12} /> 重命名
           </button>
         </Popover.Close>
         {desktopAvailable ? (
@@ -116,6 +130,8 @@ export function ProjectsRoute() {
   const [pinnedProjectPaths, setPinnedProjectPaths] = useState(readPinnedWorkspaceProjectPaths);
   const [searchQuery, setSearchQuery] = useState("");
   const [openMenuPath, setOpenMenuPath] = useState<string | null>(null);
+  const activeProfile = useActiveProfileName();
+  const folderStatuses = useFolderStatuses(projects.map((project) => project.path), activeProfile);
   const { confirm, prompt } = useConfirm();
 
   useEffect(() => {
@@ -130,21 +146,17 @@ export function ProjectsRoute() {
 
   const aggregates = useMemo<ProjectAggregate[]>(() => {
     const sessions = data?.sessions ?? [];
-    const byPath = new Map<string, SessionSummary[]>();
+    const byProject = new Map<string, SessionSummary[]>();
     for (const project of projects) {
-      byPath.set(project.path, []);
+      byProject.set(project.id, []);
     }
     for (const session of sessions) {
-      const workspace = normalizeWorkspacePath(sessionWorkspaceMap[session.id]);
-      if (!workspace) continue;
-      const list = byPath.get(workspace);
-      if (list) {
-        list.push(session);
-      }
+      const owner = projectForWorkspace(projects, sessionWorkspaceMap[session.id]);
+      if (owner) byProject.get(owner.id)?.push(session);
     }
     const nowSec = Date.now() / 1000;
     return projects.map((project) => {
-      const projectSessions = byPath.get(project.path) ?? [];
+      const projectSessions = byProject.get(project.id) ?? [];
       let weekSessions = 0;
       let totalTokens = 0;
       let lastActivity = project.updatedAt / 1000;
@@ -172,7 +184,7 @@ export function ProjectsRoute() {
       list = list.filter(
         (item) =>
           item.project.name.toLowerCase().includes(q) ||
-          item.project.path.toLowerCase().includes(q),
+          item.project.folders.some((folder) => folder.toLowerCase().includes(q)),
       );
     }
     return [...list].sort((a, b) => b.lastActivity - a.lastActivity);
@@ -210,6 +222,29 @@ export function ProjectsRoute() {
     }
   }, [desktopAvailable, prompt]);
 
+  // 先只起个名字，文件夹以后在项目页里再加（参照官方：项目可以没有文件夹）。
+  const handleCreateProject = useCallback(async () => {
+    const name = await prompt({
+      title: "新建项目",
+      body: "先给项目起个名字，文件夹可以之后在项目页里添加。",
+      confirmLabel: "创建",
+      input: { label: "项目名称", placeholder: "例如 官网改版" },
+    });
+    if (!name?.trim()) return;
+    const project = createWorkspaceProject(name);
+    navigate(workspaceProjectRoute(project));
+  }, [navigate, prompt]);
+
+  const handleRename = useCallback(async (project: WorkspaceProject) => {
+    setOpenMenuPath(null);
+    const next = await prompt({
+      title: "重命名项目",
+      confirmLabel: "保存",
+      input: { label: "项目名称", initialValue: project.name, placeholder: project.name },
+    });
+    if (next?.trim()) renameWorkspaceProject(project.id, next);
+  }, [prompt]);
+
   const handleOpenInFinder = useCallback(async (project: WorkspaceProject) => {
     setOpenMenuPath(null);
     try {
@@ -224,7 +259,7 @@ export function ProjectsRoute() {
 
   const handleTogglePin = useCallback((project: WorkspaceProject) => {
     setOpenMenuPath(null);
-    setPinnedProjectPaths(togglePinnedWorkspaceProject(project.path));
+    setPinnedProjectPaths(togglePinnedWorkspaceProject(project.id));
   }, []);
 
   const handleDelete = useCallback(async (project: WorkspaceProject) => {
@@ -236,14 +271,14 @@ export function ProjectsRoute() {
       danger: true,
     });
     if (!confirmed) return;
-    removeWorkspaceProject(project.path);
+    removeWorkspaceProject(project.id);
     setProjects(readWorkspaceProjects());
     setPinnedProjectPaths(readPinnedWorkspaceProjectPaths());
   }, [confirm]);
 
   const goProject = useCallback(
     (project: WorkspaceProject) => {
-      navigate(`/projects/${encodeURIComponent(project.path)}`);
+      navigate(workspaceProjectRoute(project));
     },
     [navigate],
   );
@@ -258,10 +293,16 @@ export function ProjectsRoute() {
             : `${projects.length} 个项目 · ${totalSessionCount} 个对话`
         }
         right={
-          <TopBarActionButton onClick={handleAddProject}>
-            <FolderPlus size={12} />
-            添加项目
-          </TopBarActionButton>
+          <>
+            <TopBarActionButton onClick={() => void handleCreateProject()}>
+              <Plus size={12} />
+              新建项目
+            </TopBarActionButton>
+            <TopBarActionButton onClick={handleAddProject}>
+              <FolderPlus size={12} />
+              添加项目
+            </TopBarActionButton>
+          </>
         }
       />
 
@@ -318,22 +359,33 @@ export function ProjectsRoute() {
               <tbody>
                 {filtered.map((item) => {
                   const { project } = item;
-                  const pinned = pinnedProjectPaths.has(project.path);
+                  const pinned = pinnedProjectPaths.has(project.id);
+                  const missing = Boolean(project.path) && folderStatuses[project.path] === "missing";
                   return (
                     <tr
-                      key={project.path}
+                      key={project.id}
                       onClick={() => goProject(project)}
-                      data-active={openMenuPath === project.path ? "true" : undefined}
+                      data-active={openMenuPath === project.id ? "true" : undefined}
+                      data-testid="project-row"
+                      data-folder-status={project.path ? folderStatuses[project.path] ?? "unknown" : "none"}
                     >
                       <td>
                         <span className={s.colorDot} aria-hidden />
                       </td>
-                      <td className={s.projectCell} title={`${project.name}\n${project.path}`}>
+                      <td className={s.projectCell} title={`${project.name}\n${project.folders.join("\n")}`}>
                         <span className={s.nameLine}>
                           <span className={s.nameCell}>{project.name}</span>
                           {pinned ? <Pin size={12} className={s.titlePin} aria-hidden /> : null}
                         </span>
-                        <span className={s.pathCell}>{shortenPath(project.path)}</span>
+                        <span className={s.pathCell}>
+                          {project.path ? shortenPath(project.path) : "还没有文件夹"}
+                          {project.folders.length > 1 ? ` 等 ${project.folders.length} 个文件夹` : ""}
+                        </span>
+                        {missing ? (
+                          <span className={s.missingChip}>
+                            <AlertTriangle size={12} aria-hidden /> 文件夹不存在
+                          </span>
+                        ) : null}
                       </td>
                       <td className={s.metricCell}>{item.sessions.length}</td>
                       <td className={s.activityCell}>
@@ -345,9 +397,9 @@ export function ProjectsRoute() {
                       </td>
                       <td className={s.menuCell} onClick={(event) => event.stopPropagation()}>
                         <Popover.Root
-                          open={openMenuPath === project.path}
+                          open={openMenuPath === project.id}
                           onOpenChange={(open) =>
-                            setOpenMenuPath(open ? project.path : null)
+                            setOpenMenuPath(open ? project.id : null)
                           }
                         >
                           <Popover.Trigger asChild>
@@ -361,8 +413,9 @@ export function ProjectsRoute() {
                           </Popover.Trigger>
                           <RowMenu
                             pinned={pinned}
-                            desktopAvailable={desktopAvailable}
+                            desktopAvailable={desktopAvailable && Boolean(project.path)}
                             onTogglePin={() => handleTogglePin(project)}
+                            onRename={() => void handleRename(project)}
                             onOpenInFinder={() => handleOpenInFinder(project)}
                             onDelete={() => handleDelete(project)}
                           />

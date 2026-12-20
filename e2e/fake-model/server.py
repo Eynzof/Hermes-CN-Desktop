@@ -22,7 +22,8 @@ the model genuinely "read" the image rather than the test faking it.
 Group chat: a member turn (the prompt opens with `[Discussion: "..."] You are
 @<handle>,`) is answered with `GROUP-E2E-REPLY <handle>：<the user's words>`,
 never containing an `@`, so a reply cannot pull another member into the next
-round. `group-slow-e2e` in the user's words makes the reply stream slowly.
+round. `group-slow-e2e` in the user's words makes the reply stream slowly;
+`slow-reply-e2e` does the same in an ordinary chat.
 
 Run: uvicorn server:app --host 127.0.0.1 --port 8099
 """
@@ -148,6 +149,8 @@ _MENTION_TOKEN_RE = re.compile(r"@[A-Za-z0-9][A-Za-z0-9._:-]*\s*")
 GROUP_SLOW_MARKER = "group-slow-e2e"
 GROUP_SLOW_CHUNKS = 40
 GROUP_SLOW_INTERVAL_S = 0.5
+# 普通对话里带这个标记也慢速回复（同样约 20 秒），用来测“回复进行中”的限制（如改工作目录被拒）。
+CHAT_SLOW_MARKER = "slow-reply-e2e"
 
 
 def _group_reply(text: str) -> tuple[str, bool] | None:
@@ -335,6 +338,7 @@ async def chat_completions(request: Request):
         reply, group_slow = group
     else:
         reply = _reply_for(messages)
+        group_slow = not after_tool and CHAT_SLOW_MARKER in user_text
 
     if body.get("stream"):
 

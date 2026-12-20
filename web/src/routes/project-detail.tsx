@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { LoadingState, Popover } from "@hermes/shared-ui";
 import {
   ChevronLeft,
+  Edit3,
   ExternalLink,
   Folder,
   MoreHorizontal,
@@ -16,13 +17,16 @@ import { formatTokens, relativeTime } from "@/lib/format";
 import { shortenPath } from "@/lib/paths";
 import { getSourceMeta } from "@/lib/source-meta";
 import {
+  findWorkspaceProject,
   normalizeWorkspacePath,
   readSessionWorkspaceMap,
   readWorkspaceProjects,
   removeWorkspaceProject,
+  renameWorkspaceProject,
   subscribeWorkspaceChanges,
   type WorkspaceProject,
 } from "@/lib/workspaces";
+import { ProjectFolders } from "@/components/projects/project-folders";
 import { TopBar, TopBarActionButton } from "@/components/top-bar/top-bar";
 import { WorktreePanel } from "@/components/projects/worktree-panel";
 import { useConfirm } from "@/lib/use-confirm";
@@ -49,11 +53,12 @@ function formatTimestampDate(unixSec: number): string {
 
 interface MenuProps {
   desktopAvailable: boolean;
+  onRename: () => void;
   onOpenInFinder: () => void;
   onDelete: () => void;
 }
 
-function ProjectMenu({ desktopAvailable, onOpenInFinder, onDelete }: MenuProps) {
+function ProjectMenu({ desktopAvailable, onRename, onOpenInFinder, onDelete }: MenuProps) {
   return (
     <Popover.Portal>
       <Popover.Content
@@ -64,6 +69,11 @@ function ProjectMenu({ desktopAvailable, onOpenInFinder, onDelete }: MenuProps) 
         role="menu"
         onClick={(event) => event.stopPropagation()}
       >
+        <Popover.Close asChild>
+          <button type="button" onClick={onRename} role="menuitem">
+            <Edit3 size={12} /> 重命名
+          </button>
+        </Popover.Close>
         {desktopAvailable ? (
           <Popover.Close asChild>
             <button type="button" onClick={onOpenInFinder} role="menuitem">
@@ -83,16 +93,15 @@ function ProjectMenu({ desktopAvailable, onOpenInFinder, onDelete }: MenuProps) 
 
 export function ProjectDetailRoute() {
   const navigate = useNavigate();
+  // 地址里是项目 id；老链接是文件夹路径，也能找到。react-router 给的参数已经解码过，
+  // 不能再 decodeURIComponent（路径里有 % 时会抛 URIError，页面崩溃）。
   const params = useParams<{ workspacePath: string }>();
-  const workspacePath = useMemo(
-    () => normalizeWorkspacePath(decodeURIComponent(params.workspacePath ?? "")),
-    [params.workspacePath],
-  );
+  const projectKey = (params.workspacePath ?? "").trim();
   const { data, isLoading } = useSessions(200, 0);
   const [projects, setProjects] = useState<WorkspaceProject[]>(readWorkspaceProjects);
   const [sessionWorkspaceMap, setSessionWorkspaceMap] = useState(readSessionWorkspaceMap);
   const [menuOpen, setMenuOpen] = useState(false);
-  const { confirm } = useConfirm();
+  const { confirm, prompt } = useConfirm();
 
   useEffect(() => {
     return subscribeWorkspaceChanges(() => {
@@ -102,21 +111,23 @@ export function ProjectDetailRoute() {
   }, []);
 
   const project = useMemo(
-    () => projects.find((p) => p.path === workspacePath) ?? null,
-    [projects, workspacePath],
+    () => findWorkspaceProject(projects, projectKey),
+    [projects, projectKey],
   );
+  const workspacePath = project?.path ?? "";
 
   const projectSessions = useMemo<SessionSummary[]>(() => {
-    if (!workspacePath) return [];
+    if (!project || project.folders.length === 0) return [];
+    const folders = new Set(project.folders);
     const all = data?.sessions ?? [];
     const matched: SessionSummary[] = [];
     for (const session of all) {
-      if (normalizeWorkspacePath(sessionWorkspaceMap[session.id]) === workspacePath) {
+      if (folders.has(normalizeWorkspacePath(sessionWorkspaceMap[session.id]))) {
         matched.push(session);
       }
     }
     return matched.sort((a, b) => lastActivitySec(b) - lastActivitySec(a));
-  }, [data?.sessions, sessionWorkspaceMap, workspacePath]);
+  }, [data?.sessions, project, sessionWorkspaceMap]);
 
   const stats = useMemo(() => {
     const nowSec = Date.now() / 1000;
@@ -159,6 +170,17 @@ export function ProjectDetailRoute() {
     }
   }, [project]);
 
+  const handleRename = useCallback(async () => {
+    setMenuOpen(false);
+    if (!project) return;
+    const next = await prompt({
+      title: "重命名项目",
+      confirmLabel: "保存",
+      input: { label: "项目名称", initialValue: project.name, placeholder: project.name },
+    });
+    if (next?.trim()) renameWorkspaceProject(project.id, next);
+  }, [project, prompt]);
+
   const handleDelete = useCallback(async () => {
     setMenuOpen(false);
     if (!project) return;
@@ -169,11 +191,11 @@ export function ProjectDetailRoute() {
       danger: true,
     });
     if (!confirmed) return;
-    removeWorkspaceProject(project.path);
+    removeWorkspaceProject(project.id);
     navigate("/projects");
   }, [confirm, navigate, project]);
 
-  if (!workspacePath) {
+  if (!projectKey) {
     return (
       <main className={s.page}>
         <TopBar title="项目详情" sub="缺少项目路径" />
@@ -192,7 +214,7 @@ export function ProjectDetailRoute() {
       <main className={s.page}>
         <TopBar
           title="项目详情"
-          sub={shortenPath(workspacePath)}
+          sub={shortenPath(projectKey)}
           right={
             <TopBarActionButton onClick={() => navigate("/projects")}>
               <ChevronLeft size={12} />
@@ -226,10 +248,14 @@ export function ProjectDetailRoute() {
             <span className={s.crumbCurrent}>{project.name}</span>
           </span>
         }
-        sub={shortenPath(project.path)}
+        sub={project.path ? shortenPath(project.path) : "还没有文件夹"}
         right={
           <>
-            <TopBarActionButton onClick={goNewTask}>
+            <TopBarActionButton
+              onClick={goNewTask}
+              disabled={!project.path}
+              title={project.path ? undefined : "先给项目添加一个文件夹"}
+            >
               <Plus size={12} />
               新对话
             </TopBarActionButton>
@@ -240,7 +266,8 @@ export function ProjectDetailRoute() {
                 </TopBarActionButton>
               </Popover.Trigger>
               <ProjectMenu
-                desktopAvailable={desktopAvailable}
+                desktopAvailable={desktopAvailable && Boolean(project.path)}
+                onRename={() => void handleRename()}
                 onOpenInFinder={handleOpenInFinder}
                 onDelete={handleDelete}
               />
@@ -257,7 +284,7 @@ export function ProjectDetailRoute() {
             </span>
             <div className={s.heroMeta}>
               <h2>{project.name}</h2>
-              <div className={s.heroPath}>{project.path}</div>
+              <div className={s.heroPath}>{project.path || "还没有文件夹"}</div>
               <div className={s.heroDates}>
                 创建于 {formatTimestampDate(project.createdAt / 1000)} · 更新于{" "}
                 {formatTimestampDate(project.updatedAt / 1000)}
@@ -301,13 +328,17 @@ export function ProjectDetailRoute() {
           </div>
         </section>
 
-        <section className={s.sec}>
-          {runtime.isRemote() ? (
-            <div className={s.emptyHint}>连接远程 Hermes 时无法使用 Worktree 面板，因为它依赖本机的 Git 和文件系统。</div>
-          ) : (
-            <WorktreePanel repoPath={project.path} />
-          )}
-        </section>
+        <ProjectFolders project={project} sessions={data?.sessions} />
+
+        {project.path ? (
+          <section className={s.sec}>
+            {runtime.isRemote() ? (
+              <div className={s.emptyHint}>连接远程 Hermes 时无法使用 Worktree 面板，因为它依赖本机的 Git 和文件系统。</div>
+            ) : (
+              <WorktreePanel repoPath={project.path} />
+            )}
+          </section>
+        ) : null}
 
         <section className={s.sec}>
           <div className={s.secHead}>
@@ -319,7 +350,11 @@ export function ProjectDetailRoute() {
           {isLoading ? (
             <LoadingState variant="block" label="正在加载对话…" />
           ) : projectSessions.length === 0 ? (
-            <div className={s.emptyHint}>这个项目下还没有对话，点上方“新对话”开始吧。</div>
+            <div className={s.emptyHint}>
+              {project.path
+                ? "这个项目下还没有对话，点上方“新对话”开始吧。"
+                : "先添加一个文件夹，再在这个项目里开始对话。"}
+            </div>
           ) : (
             <div className={s.tableWrap}>
               <table className={s.table}>
