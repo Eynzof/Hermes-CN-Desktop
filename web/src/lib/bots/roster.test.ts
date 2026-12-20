@@ -160,15 +160,15 @@ describe("名册：写入和建常驻对话", () => {
 describe("名册：编辑", () => {
   afterEach(() => h.request.mockReset());
 
-  it("颜色只认色值，别的写法当没设", () => {
+  it("挑的团子只认内置的 id，别的写法（包括旧的颜色）当没挑", () => {
     const agents = toAgents(parseRoster({
       profiles: [
-        row("a", { ui_meta: { "hermes-bots": { color: "#10B981" } } }),
-        row("b", { ui_meta: { "hermes-bots": { color: "green" } } }),
+        row("a", { ui_meta: { "hermes-bots": { blob: "blob-07" } } }),
+        row("b", { ui_meta: { "hermes-bots": { blob: "blob-99", color: "#10B981" } } }),
         row("c", { ui_meta: { "hermes-bots": {} } }),
       ],
     }));
-    expect(agents.map((a) => [a.name, a.color])).toEqual([["a", "#10b981"], ["b", undefined], ["c", undefined]]);
+    expect(agents.map((a) => [a.name, a.blob])).toEqual([["a", "blob-07"], ["b", undefined], ["c", undefined]]);
   });
 
   it("简介写进档案的 description", async () => {

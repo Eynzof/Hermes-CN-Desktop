@@ -1,24 +1,4 @@
-/* 群聊公共样式：头像、对话框、表单行。颜色、字号都走设计 token。 */
-
-.avatar {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 0;
-  color: var(--h-accent-contrast, #fff);
-  font-family: var(--h-font-cn);
-  font-weight: 650;
-  line-height: 1;
-  user-select: none;
-}
-
-.avatar[data-tone="0"] { background: var(--persimmon); }
-.avatar[data-tone="1"] { background: var(--moss); }
-.avatar[data-tone="2"] { background: var(--sky); }
-.avatar[data-tone="3"] { background: var(--plum); }
-.avatar[data-tone="4"] { background: var(--amber); }
-.avatar[data-tone="5"] { background: var(--rust); }
+/* 群聊公共样式：对话框、表单行。颜色、字号都走设计 token。 */
 
 /* ── 对话框 ─────────────────────────────────────────── */
 

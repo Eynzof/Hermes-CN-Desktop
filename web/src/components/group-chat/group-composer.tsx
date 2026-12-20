@@ -15,7 +15,7 @@ import {
 } from "react";
 import { useAtomValue } from "jotai";
 import { Button } from "@hermes/shared-ui";
-import { ArrowUp, AtSign, ImagePlus, Plus, Square } from "lucide-react";
+import { ArrowUp, AtSign, ImagePlus, Plus, Square, Users } from "lucide-react";
 import { composerSubmitShortcutAtom } from "@/stores/ui";
 import { composerSubmitShortcutHint, shouldSubmitComposerKey } from "@/lib/composer-submit-shortcut";
 import {
@@ -35,7 +35,7 @@ import {
   revokeAttachmentPreview,
   uniquePaths,
 } from "@/components/chat/goose-composer-attachments";
-import { MemberAvatar } from "./member-avatar";
+import { ProfileAvatar } from "@/components/bots/profile-avatar";
 import s from "./group-composer.module.css";
 
 export interface GroupComposerHandle {
@@ -360,7 +360,13 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
               }}
               onMouseEnter={() => setHighlight(index)}
             >
-              <MemberAvatar name={target.label} seed={target.handle === "all" ? "all" : target.handle} size={20} />
+              {target.profile ? (
+                <ProfileAvatar profile={target.profile} size={20} />
+              ) : (
+                <span className={s.mentionEveryone} aria-hidden="true">
+                  <Users size={12} />
+                </span>
+              )}
               <span className={s.mentionLabel}>{target.label}</span>
               <span className={s.mentionHandle}>@{target.handle}</span>
             </li>

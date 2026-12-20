@@ -153,7 +153,7 @@ function GroupRoom() {
   );
   const live = useMemo(() => memberLiveStatus(driver?.member_activity), [driver?.member_activity]);
   const targets = useMemo(
-    () => members.map((member) => ({ handle: member.handle, label: memberLabel(member) })),
+    () => members.map((member) => ({ handle: member.handle, label: memberLabel(member), profile: member.profile })),
     [members],
   );
   const working = workingNow(driver);

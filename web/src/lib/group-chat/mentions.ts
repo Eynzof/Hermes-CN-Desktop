@@ -10,6 +10,8 @@ const MENTION_RE = /@([A-Za-z0-9][A-Za-z0-9._:-]*)/g;
 export interface MentionTarget {
   handle: string;
   label: string;
+  /** 成员对应的档案名，@ 菜单里按它显示头像。「所有人」没有。 */
+  profile?: string;
 }
 
 /** 文本里 @ 到的成员 handle（小写），以及是否 @ 了全体。 */

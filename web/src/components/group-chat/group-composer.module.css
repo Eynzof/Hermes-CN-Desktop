@@ -89,6 +89,18 @@
   cursor: pointer;
 }
 
+/* 「所有人」没有头像，放一个图标，和成员头像一样大。 */
+.mentionEveryone {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--h-bg-chip);
+  color: var(--h-text-2);
+}
+
 .mentionOption[data-active="true"] {
   background: var(--h-accent-soft);
 }

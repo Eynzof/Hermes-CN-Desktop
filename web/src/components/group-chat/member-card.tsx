@@ -47,11 +47,11 @@ export function useMemberName(member: GroupRoomMember | undefined, fallback: str
   return member ? identityOf(directory, member).name : fallback;
 }
 
-/** 群里的成员头像：智能体上传过头像就用图片，选过颜色就用那个颜色，否则首字头像。 */
+/** 群里的成员头像：智能体上传过头像就用图片，否则它挑的团子；还不是智能体的按档案名分团子。 */
 export function GroupMemberAvatar({ member, size = 28 }: { member: GroupRoomMember; size?: number }) {
   const { agent, name } = useMemberIdentity(member);
   if (agent) return <AgentAvatar agent={agent} size={size} />;
-  return <MemberAvatar name={name} seed={member.member_id} size={size} />;
+  return <MemberAvatar name={name} seed={member.profile || member.member_id} size={size} />;
 }
 
 interface GroupMemberCardProps {

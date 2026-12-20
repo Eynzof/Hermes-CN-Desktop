@@ -155,45 +155,50 @@
   display: none;
 }
 
-.colorRow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+/* 内置团子头像：直角方框容器，底色跟着主题。 */
+.blobAvatar {
+  flex: 0 0 auto;
+  display: inline-flex;
+  background: var(--h-bg-chip);
+  user-select: none;
 }
 
-.colorSwatch,
-.colorAuto {
+.blobAvatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* 编辑框里挑团子：一格一个，选中的描边。 */
+.blobGrid {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: repeat(10, 32px);
+  gap: 8px;
+}
+
+.blobOption {
   box-sizing: border-box;
-  height: 24px;
-  border: 1px solid var(--h-line);
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
   cursor: pointer;
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
 }
 
-.colorSwatch {
-  width: 24px;
-  padding: 0;
-  color: #fff;
-}
-
-.colorAuto {
-  padding: 0 8px;
-  background: transparent;
-  color: var(--h-text-2);
-  font-size: 12px;
-}
-
-.colorSwatch[data-selected="true"],
-.colorAuto[data-selected="true"] {
+.blobOption[data-selected="true"] {
   outline: 2px solid var(--h-text);
   outline-offset: 2px;
 }
 
-.colorSwatch:disabled,
-.colorAuto:disabled {
+.blobOption:focus-visible {
+  outline: 2px solid var(--h-accent);
+  outline-offset: 2px;
+}
+
+.blobOption:disabled {
   cursor: default;
   opacity: 0.6;
 }

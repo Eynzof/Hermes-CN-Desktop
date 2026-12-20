@@ -14,7 +14,7 @@ import {
   rosterProblemText,
 } from "@/lib/group-chat/roster";
 import { groupErrorText } from "@/lib/group-chat/labels";
-import { MemberAvatar } from "./member-avatar";
+import { ProfileAvatar } from "@/components/bots/profile-avatar";
 import { RoutingPicker } from "./routing-picker";
 import s from "./group-chat.module.css";
 
@@ -175,7 +175,7 @@ export function CreateGroupDialog({ open, onOpenChange, onCreated }: CreateGroup
                             disabled={disabled}
                             onChange={() => toggle(row.profile)}
                           />
-                          <MemberAvatar name={row.label} seed={row.profile} size={24} />
+                          <ProfileAvatar profile={row.profile} size={24} />
                           <span className={s.memberOptionText}>
                             <span className={s.memberOptionName}>
                               {row.label}
