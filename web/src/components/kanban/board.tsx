@@ -66,7 +66,9 @@ import {
   $completionRequest,
   $newTaskLane,
   askCompletionNote,
+  keptResult,
   needsCompletionNote,
+  planBulkCompletion,
   useDefaultAssignee,
   useOrchestration,
 } from "./hooks";
@@ -844,11 +846,14 @@ function SelectionBar({
   onClear,
   onDone,
   selected,
+  tasks,
 }: {
   columns: string[];
   onClear: () => void;
   onDone: (failed: string[]) => void;
   selected: ReadonlySet<string>;
+  /** 看板上的卡片，批量完成时看哪些已有结果。 */
+  tasks: ReadonlyMap<string, KanbanTask>;
 }) {
   const qc = useQueryClient();
   const scope = useKanbanScope();
@@ -866,6 +871,34 @@ function SelectionBar({
     onError: (err) => kanbanNotify({ kind: "error", message: errText(err) }),
     onSuccess: (data) => finish(data.results.filter((r) => !r.ok)),
   });
+  // 批量完成：已有结果的逐张带回原结果，缺结果的才用这次填的说明（见 planBulkCompletion）。
+  const bulkComplete = useMutation({
+    mutationFn: async ({ note, plan }: { note: string | undefined; plan: ReturnType<typeof planBulkCompletion> }) => {
+      const failed: Array<{ error?: string; id: string }> = [];
+      const collect = async (ids: string[], patch: Record<string, unknown>) => {
+        if (ids.length === 0) return;
+        try {
+          const data = await bulkTasks(ids, patch);
+          failed.push(...data.results.filter((r) => !r.ok));
+        } catch (err) {
+          failed.push(...ids.map((id) => ({ error: errText(err), id })));
+        }
+      };
+      await Promise.all([
+        ...plan.keep.map(async ({ id, result }) => {
+          try {
+            await patchTask(id, { result, status: "done" });
+          } catch (err) {
+            failed.push({ error: errText(err), id });
+          }
+        }),
+        collect(plan.plain, { status: "done" }),
+        note === undefined ? Promise.resolve() : collect(plan.missing, { result: note, status: "done" }),
+      ]);
+      return failed;
+    },
+    onSuccess: finish,
+  });
   // 内核没有批量删除，逐个删，部分失败同样处理。
   const bulkDelete = useMutation({
     mutationFn: async () => {
@@ -878,14 +911,20 @@ function SelectionBar({
     },
     onSuccess: finish,
   });
-  const busy = bulk.isPending || bulkDelete.isPending;
+  const busy = bulk.isPending || bulkDelete.isPending || bulkComplete.isPending;
   const moveSelected = async (status: string) => {
     if (status !== "done") {
       bulk.mutate({ status });
       return;
     }
-    const note = await askCompletionNote(selected.size);
-    if (note !== null) bulk.mutate({ result: note, status });
+    const plan = planBulkCompletion(selected, tasks);
+    let note: string | undefined;
+    if (plan.missing.length > 0) {
+      const answer = await askCompletionNote(plan.missing.length);
+      if (answer === null) return;
+      note = answer;
+    }
+    bulkComplete.mutate({ note, plan });
   };
 
   return (
@@ -1024,6 +1063,10 @@ export function KanbanBoardPage() {
   }, [selected.size]);
 
   const columnNames = board?.columns.map((col) => col.name) ?? [];
+  const tasksById = useMemo(
+    () => new Map((board?.columns ?? []).flatMap((col) => col.tasks.map((task) => [task.id, task] as const))),
+    [board],
+  );
   const parentOptions = useMemo(
     () => board?.columns.flatMap((col) => col.tasks).map((task) => ({ id: task.id, title: task.title })) ?? [],
     [board],
@@ -1083,7 +1126,8 @@ export function KanbanBoardPage() {
       kanbanNotify({ kind: "info", message: lockedReason(status) });
       return;
     }
-    let result: string | undefined;
+    // 已有结果的卡原样带回去，不然内核会把它清空。
+    let result = status === "done" ? keptResult(task) : undefined;
     if (status === "done" && needsCompletionNote(task)) {
       const note = await askCompletionNote();
       if (note === null) return;
@@ -1222,6 +1266,7 @@ export function KanbanBoardPage() {
           onClear={() => setSelected(new Set())}
           onDone={(failed) => setSelected(new Set(failed))}
           selected={selected}
+          tasks={tasksById}
         />
       ) : null}
 

@@ -446,4 +446,7 @@ export const autoDescribeProfile = (name: string) =>
   );
 
 /** 给任务加附件（存到内核的 attachments_root/<任务 id>/）。 */
+/** 内核单个附件的上限（kanban_db.KANBAN_ATTACHMENT_MAX_BYTES，25 MiB）；超过的在前端就拦下，不读进内存。 */
+export const KANBAN_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
+
 export const uploadAttachment = (id: string, file: File) => uploadKanbanAttachment(id, $boardSlug.get(), file);

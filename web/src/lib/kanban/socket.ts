@@ -17,8 +17,14 @@ export interface KanbanEventsQuery {
 
 export const KANBAN_EVENTS_PATH = "/api/plugins/kanban/events";
 
-/** 内核关流时这两个码不重连：1008 = 凭据 / 看板不存在，1001 = 看板被归档。 */
-const FINAL_CLOSE_CODES = new Set([1001, 1008, 4401, 4403]);
+/**
+ * 这些关闭码不再重连：
+ * - 1008 = 凭据 / 看板不存在，1001 = 看板被归档（内核 accept 之后关流）；
+ * - 4401 / 4403 / 4404 = 握手阶段就被内核拒绝（HTTP 401/403/404）或登录已失效，
+ *   由 Rust 中继 / 浏览器伴侣换算成 4000 + 状态码。重试只会每 15 秒再抓一次
+ *   Dashboard、再铸两张票。
+ */
+export const FINAL_CLOSE_CODES: ReadonlySet<number> = new Set([1001, 1008, 4401, 4403, 4404]);
 const MAX_BACKOFF_MS = 15_000;
 
 /** 由网关地址推出事件流地址：保留令牌 / 票据和远程路径前缀。 */
@@ -88,6 +94,11 @@ interface RelayClosed {
   code?: number;
 }
 
+/** `kanban_events_open` 的结果：`rejected` 是握手被拒时的 HTTP 状态码。 */
+interface RelayOpened {
+  rejected?: number | null;
+}
+
 function relayId(): string {
   try {
     if (typeof crypto?.randomUUID === "function") return crypto.randomUUID();
@@ -95,7 +106,7 @@ function relayId(): string {
   return `kanban-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function relayChannel(query: KanbanEventsQuery, handlers: ChannelHandlers): Channel {
+export function relayChannel(query: KanbanEventsQuery, handlers: ChannelHandlers): Channel {
   const connectionId = relayId();
   let closed = false;
   const unlisten: Array<() => void> = [];
@@ -125,9 +136,13 @@ function relayChannel(query: KanbanEventsQuery, handlers: ChannelHandlers): Chan
         unlisten.forEach((fn) => fn());
         return;
       }
-      await invoke("kanban_events_open", {
+      const opened = await invoke<RelayOpened | null>("kanban_events_open", {
         input: { connectionId, board: query.board || null, since: query.since ?? null },
       });
+      if (opened?.rejected) {
+        finish(4000 + opened.rejected);
+        return;
+      }
       if (closed) {
         void invoke("kanban_events_close", { input: { connectionId } }).catch(() => undefined);
         return;

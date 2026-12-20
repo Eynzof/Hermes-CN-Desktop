@@ -83,6 +83,8 @@ mod tests {
             ("path_resolver.rs", "(program)"),              // unix login-shell probe
             ("process/dashboard.rs", "(&program)"), // flags set further down (CREATE_NO_WINDOW)
             ("commands/im_onboarding.rs", "(&record.executable_path)"), // flags set further down
+            ("commands/kanban_attachments.rs", "(\"open\")"), // macOS only (Finder reveal)
+            ("commands/kanban_attachments.rs", "(\"explorer.exe\")"), // GUI program
         ];
         let mut offenders = Vec::new();
         let mut stack = vec![root.clone()];

@@ -8,12 +8,16 @@ import { $boardSlug, $introDismissed, __setKanbanRestForTests } from "@/lib/kanb
 import type { KanbanBoard } from "@/lib/kanban/types";
 import { KanbanBoardPage, lanePhaseSignature, moveCard, prunedLaneOverrides, removeCard } from "./board";
 import { eventText } from "./task-drawer";
-import { $completionRequest, askCompletionNote, needsCompletionNote } from "./hooks";
+import { $completionRequest, askCompletionNote, keptResult, needsCompletionNote, planBulkCompletion } from "./hooks";
+import { isInsideKanbanToasts } from "./primitives";
 
 const BOARD: KanbanBoard = {
   columns: [
     { name: "triage", tasks: [] },
-    { name: "ready", tasks: [{ id: "t_ready1", title: "整理周报", status: "ready", assignee: "writer" }] },
+    {
+      name: "ready",
+      tasks: [{ id: "t_ready1", title: "整理周报", status: "ready", assignee: "writer", result: "周报初稿已交付" }],
+    },
     {
       name: "running",
       tasks: [{ id: "t_run1", title: "翻译文档", status: "running", assignee: "coder", last_heartbeat_at: Date.now() / 1000 }],
@@ -32,6 +36,40 @@ describe("看板纯函数", () => {
     expect(needsCompletionNote({ status: "ready", result: "  " })).toBe(true);
     expect(needsCompletionNote({ status: "ready", result: "已交付" })).toBe(false);
     expect(needsCompletionNote({ status: "review" })).toBe(false);
+  });
+
+  it("标完成带回原结果：内核 SET result = ?，不带就清空", () => {
+    expect(keptResult({ result: "已交付" })).toBe("已交付");
+    expect(keptResult({ result: "  " })).toBeUndefined();
+    expect(keptResult({ result: null })).toBeUndefined();
+    expect(keptResult({})).toBeUndefined();
+  });
+
+  it("批量完成：有结果的保留原结果，审查通过的直接改，缺结果的才问", () => {
+    const tasks = new Map([
+      ["a", { status: "ready", result: "A 的结果" }],
+      ["b", { status: "blocked" }],
+      ["c", { status: "review" }],
+      ["d", { status: "todo", result: " " }],
+    ]);
+    expect(planBulkCompletion(["a", "b", "c", "d", "gone"], tasks)).toEqual({
+      keep: [{ id: "a", result: "A 的结果" }],
+      plain: ["c"],
+      missing: ["b", "d", "gone"],
+    });
+    expect(planBulkCompletion(["a"], tasks).missing).toEqual([]);
+  });
+
+  it("提醒区里的点击不算点到抽屉外面", () => {
+    const region = document.createElement("div");
+    region.setAttribute("data-kanban-toasts", "");
+    const button = document.createElement("button");
+    region.appendChild(button);
+    document.body.appendChild(region);
+    expect(isInsideKanbanToasts(button)).toBe(true);
+    expect(isInsideKanbanToasts(document.body)).toBe(false);
+    expect(isInsideKanbanToasts(null)).toBe(false);
+    region.remove();
   });
 
   it("完成说明请求：新请求把旧的当作取消", async () => {
@@ -68,10 +106,21 @@ describe("看板纯函数", () => {
 
 describe("看板页", () => {
   let restore: () => void;
+  let writes: Array<{ body: unknown; method: string; path: string }>;
   beforeEach(() => {
     $boardSlug.set("");
     $introDismissed.set(true);
-    restore = __setKanbanRestForTests(async <T,>(path: string) => {
+    writes = [];
+    restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { body?: unknown; method?: string }) => {
+      // 写操作之后 400 毫秒的调度器推动（/dispatch）不算在内。
+      if (opts?.method && opts.method !== "GET" && !path.startsWith("/dispatch")) {
+        writes.push({ body: opts.body, method: opts.method, path });
+        if (path.startsWith("/tasks/bulk")) {
+          const ids = (opts.body as { ids: string[] }).ids;
+          return { results: ids.map((id) => ({ id, ok: true })) } as T;
+        }
+        return {} as T;
+      }
       if (path === "/boards") return { boards: [{ slug: "default", name: "默认看板", total: 3 }], current: "default" } as T;
       if (path.startsWith("/board")) return BOARD as T;
       if (path === "/orchestration")
@@ -125,5 +174,60 @@ describe("看板页", () => {
     await screen.findByRole("region", { name: "就绪（1）" });
     fireEvent.change(screen.getByRole("textbox", { name: "筛选卡片…" }), { target: { value: "不存在的卡片" } });
     expect(await screen.findByText("没有符合筛选条件的任务")).toBeTruthy();
+  });
+
+  it("已有结果的卡移到完成：不弹说明框，PATCH 带上原结果", async () => {
+    renderPage();
+    const ready = await screen.findByRole("region", { name: "就绪（1）" });
+    fireEvent.contextMenu(within(ready).getByRole("button", { name: "整理周报" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "移动到 完成" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect($completionRequest.get()).toBeNull();
+    expect(writes[0]).toEqual({
+      method: "PATCH",
+      path: "/tasks/t_ready1",
+      body: { result: "周报初稿已交付", status: "done" },
+    });
+  });
+
+  it("没有结果的卡移到完成：先问一句，用这句当结果", async () => {
+    renderPage();
+    const running = await screen.findByRole("region", { name: "运行中（1）" });
+    fireEvent.contextMenu(within(running).getByRole("button", { name: "翻译文档" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "移动到 完成" }));
+    const note = await screen.findByRole("textbox", { name: "完成说明" });
+    fireEvent.change(note, { target: { value: "译稿已提交" } });
+    fireEvent.click(screen.getByRole("button", { name: "标记完成" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]).toEqual({
+      method: "PATCH",
+      path: "/tasks/t_run1",
+      body: { result: "译稿已提交", status: "done" },
+    });
+  });
+
+  it("批量完成：有结果的保留原结果，只为缺结果的问一句", async () => {
+    renderPage();
+    const ready = await screen.findByRole("region", { name: "就绪（1）" });
+    const running = screen.getByRole("region", { name: "运行中（1）" });
+    for (const card of [within(ready).getByRole("button", { name: "整理周报" }), within(running).getByRole("button", { name: "翻译文档" })]) {
+      fireEvent.contextMenu(card);
+      fireEvent.click(await screen.findByRole("menuitem", { name: /^选择/ }));
+    }
+    const bar = await screen.findByRole("toolbar", { name: "批量操作" });
+    expect(within(bar).getByText("已选择 2 个")).toBeTruthy();
+    fireEvent.click(within(bar).getByRole("button", { name: "移动到" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "完成" }));
+    // 只有 1 张缺结果：标题按单张问。
+    await waitFor(() => expect($completionRequest.get()?.count).toBe(1));
+    fireEvent.change(await screen.findByRole("textbox", { name: "完成说明" }), { target: { value: "一起收尾" } });
+    fireEvent.click(screen.getByRole("button", { name: "标记完成" }));
+    await waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes).toEqual(
+      expect.arrayContaining([
+        { method: "PATCH", path: "/tasks/t_ready1", body: { result: "周报初稿已交付", status: "done" } },
+        { method: "POST", path: "/tasks/bulk", body: { ids: ["t_run1"], result: "一起收尾", status: "done" } },
+      ]),
+    );
   });
 });

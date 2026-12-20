@@ -339,6 +339,10 @@ const tauriBridge = {
     return invokeCommand("open_workspace_path", { input });
   },
 
+  async revealKanbanAttachment(input: { path: string }): Promise<void> {
+    return invokeCommand("kanban_reveal_attachment", { input });
+  },
+
   async openExternalUrl(input: { url: string }): Promise<{ ok: boolean; message?: string | null }> {
     return invokeCommand("open_external_url", { input });
   },

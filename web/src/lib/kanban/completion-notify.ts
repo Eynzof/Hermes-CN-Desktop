@@ -92,7 +92,12 @@ function bodyFor(kind: string, ev: CompletionEvent): string {
 const rawErrorFor = (kind: string, ev: CompletionEvent): string =>
   kind === "gave_up" ? trimmed(ev.payload?.error) : "";
 
-function notifyOne(kind: string, spec: { title: string; toast: KanbanToastKind }, ev: CompletionEvent): void {
+function notifyOne(
+  slug: string,
+  kind: string,
+  spec: { title: string; toast: KanbanToastKind },
+  ev: CompletionEvent & { id: number },
+): void {
   const taskId = (ev.task_id ?? "").trim();
   const body = bodyFor(kind, ev);
   const artifacts =
@@ -132,6 +137,8 @@ function notifyOne(kind: string, spec: { title: string; toast: KanbanToastKind }
       withSound: settings.sound,
       respectFocus: true,
       requestAttention: kind !== "completed",
+      // 与 src/kanban_notify.rs 的 event_key 一致：托盘里 Rust 发过就不再弹第二次。
+      kanbanEvent: `${slug}#${ev.id}`,
     })
       .then((result) => {
         if (result && shouldPlayFallbackSound(settings, result)) playChime();
@@ -161,7 +168,7 @@ export async function onKanbanEventsFrame(slug: string, events?: CompletionEvent
     const spec = TERMINAL_NOTIFY.get(ev.kind ?? "");
     if (spec) {
       try {
-        notifyOne(ev.kind!, spec, ev);
+        notifyOne(slug, ev.kind!, spec, { ...ev, id: ev.id });
         fired = true;
       } catch {
         // 吞掉

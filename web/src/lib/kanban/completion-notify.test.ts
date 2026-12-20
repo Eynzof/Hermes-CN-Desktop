@@ -40,7 +40,14 @@ describe("看板完成通知", () => {
     expect(toasts[0]).toMatchObject({ kind: "success", title: "任务已完成", message: "写好了", detail: "t_1 · report.md" });
     expect(toasts[0].action).toEqual({ label: "打开看板", to: "/kanban" });
     expect(desktopNotify).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: "kanban", title: "任务已完成", respectFocus: true, showSystemNotification: true }),
+      expect.objectContaining({
+        kind: "kanban",
+        title: "任务已完成",
+        respectFocus: true,
+        showSystemNotification: true,
+        // 托盘兜底去重键，与 Rust kanban_notify::event_key 一致。
+        kanbanEvent: "default#12",
+      }),
     );
     // 同一个事件再来一遍（重连重放）不会重复提醒。
     expect(await onKanbanEventsFrame("default", [{ id: 12, kind: "completed", task_id: "t_1" }])).toBe(false);

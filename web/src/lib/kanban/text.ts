@@ -178,6 +178,8 @@ export const K = {
   attachments: (n: number) => `附件・${n}`,
   noAttachments: '暂无附件。',
   uploadAttachment: '上传附件',
+  revealAttachment: (name: string) => `在文件夹中显示 ${name}`,
+  attachmentTooLarge: (name: string, limitMb: number) => `${name} 超过 ${limitMb} MB，内核不收这么大的附件。`,
   taskActions: '任务操作',
   copyTaskId: '复制任务 ID',
   copyTitle: '复制标题',

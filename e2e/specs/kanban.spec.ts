@@ -24,6 +24,7 @@ interface Task {
   title: string;
   status: string;
   assignee?: string | null;
+  result?: string | null;
 }
 
 interface BoardMeta {
@@ -191,6 +192,22 @@ test("KAN-03/04 状态流转与完成提醒", async ({ page, request }, testInfo
   const done = toasts(page).getByRole("status", { includeHidden: true }).filter({ hasText: "任务已完成" });
   await expect(done).toBeVisible();
   await expect(done.getByRole("button", { name: "打开看板", includeHidden: true })).toBeVisible();
+
+  // 抽屉开着时关掉提醒：只关提醒，抽屉不跟着关。
+  await done.getByRole("button", { name: "关闭提醒", includeHidden: true }).click();
+  await expect(done).toBeHidden();
+  await expect(drawer(page)).toBeVisible();
+
+  // 已有结果的卡重新打开再标完成：不再问说明，原结果保留（内核 SET result = ?）。
+  await drawer(page).getByRole("button", { name: "状态：完成" }).click();
+  await page.getByRole("menuitem", { name: "就绪" }).click();
+  await expect.poll(async () => (await taskByTitle(request, CARD_FLOW))?.status).toBe("ready");
+  await expect(drawer(page).getByRole("button", { name: "状态：就绪" })).toBeVisible();
+  await drawer(page).getByRole("button", { name: "状态：就绪" }).click();
+  await page.getByRole("menuitem", { name: "完成" }).click();
+  await expect.poll(async () => (await taskByTitle(request, CARD_FLOW))?.status).toBe("done");
+  await expect(note).toBeHidden();
+  expect((await taskByTitle(request, CARD_FLOW))?.result).toBe("e2e：人工确认完成。");
 
   // 活动记录里能看到这几次状态变化。
   await drawer(page).getByRole("tab", { name: /活动/ }).click();

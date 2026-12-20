@@ -38,7 +38,10 @@ export function KanbanRuntime() {
   return <KanbanToasts />;
 }
 
-/** 状态栏：有运行中或就绪的卡片时显示数量，点了去看板；没有就不占位置。 */
+/**
+ * 状态栏：有运行中或就绪的卡片时显示数量，点了去看板；没有就不占位置。
+ * 移植自上游 apps/desktop/src/plugins/kanban/plugin.tsx 的 KanbanCount（MIT，见 legal/hermes-agent.MIT.txt）。
+ */
 export function KanbanStatusCount() {
   const scope = useKanbanScope();
   const slug = useAtomValue($boardSlug);

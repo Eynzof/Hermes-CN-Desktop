@@ -289,7 +289,16 @@ export function KanbanDialog({
     <Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay />
-        <Dialog.Content className={s.dialog} data-width={wide ?? "md"} data-testid={testId} aria-describedby={undefined}>
+        <Dialog.Content
+          className={s.dialog}
+          data-width={wide ?? "md"}
+          data-testid={testId}
+          aria-describedby={undefined}
+          // 点看板提醒（关掉 / 打开看板）不算点到对话框外面，抽屉不跟着关。
+          onInteractOutside={(event) => {
+            if (isInsideKanbanToasts(event.target)) event.preventDefault();
+          }}
+        >
           {header}
           <Dialog.Title asChild>
             <h2 className={hideTitle ? s.visuallyHidden : s.dialogTitle}>{title}</h2>
@@ -300,6 +309,11 @@ export function KanbanDialog({
       </Dialog.Portal>
     </Dialog.Root>
   );
+}
+
+/** 事件目标在看板提醒区里（见 KanbanToasts 的 data-kanban-toasts）。 */
+export function isInsideKanbanToasts(target: EventTarget | null): boolean {
+  return typeof Element !== "undefined" && target instanceof Element && target.closest("[data-kanban-toasts]") !== null;
 }
 
 // ── 识别与状态 ─────────────────────────────────────────────────────────────
@@ -401,7 +415,7 @@ export function KanbanToasts() {
   const navigate = useNavigate();
   if (toasts.length === 0) return null;
   return (
-    <div className={s.toasts} role="region" aria-label="看板提醒">
+    <div className={s.toasts} role="region" aria-label="看板提醒" data-kanban-toasts="">
       {toasts.map((toast) => (
         <div key={toast.id} className={s.toast} data-kind={toast.kind} role="status">
           <div className={s.toastBody}>

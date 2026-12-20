@@ -62,6 +62,10 @@ pub struct DesktopNotifyInput {
     /// Rust 可能已经替页面发过这条（见 `turn_notify`），据此去重。
     #[serde(default)]
     pub gateway_session_id: Option<String>,
+    /// 看板提醒对应的事件（`<看板>#<事件 id>`）。窗口收在托盘里时 Rust 可能已经替页面
+    /// 发过这条（见 `kanban_notify`），据此去重。
+    #[serde(default)]
+    pub kanban_event: Option<String>,
 }
 
 /// 点击通知时随 [`NOTIFICATION_ACTIVATED_EVENT`] 发给前端的载荷。
@@ -311,6 +315,24 @@ pub async fn desktop_notify(
         }
     }
 
+    if kind == NotifyKind::Kanban {
+        if let Some(key) = clean_id(input.kanban_event.as_deref()) {
+            let duplicate = crate::kanban_notify::watch()
+                .lock()
+                .map(|mut watch| watch.page_notified(&key, std::time::Instant::now()))
+                .unwrap_or(false);
+            if duplicate {
+                return Ok(DesktopNotifyResult {
+                    delivered: false,
+                    focused: false,
+                    attention_requested: false,
+                    error: None,
+                    duplicate: true,
+                });
+            }
+        }
+    }
+
     tauri::async_runtime::spawn_blocking(move || notify_blocking(&app, kind, &title, &body, &input))
         .await
         .map_err(|e| AppError::Internal(format!("desktop_notify task failed: {e}")))
@@ -420,6 +442,36 @@ pub fn notify_finished_turn_from_relay(
             finished.kind.as_str()
         ),
         Err(err) => log::warn!("Native turn notification failed: {}", err),
+    }
+}
+
+/// 窗口收在托盘里、页面没在宽限期内发出看板提醒时，由事件流中继直接发（同 F-19）。
+/// 开关和看板页一致：只看「系统通知」「提示音」；「系统通知」关掉时不发。
+pub fn notify_kanban_event_from_relay(app: &AppHandle, title: &str, body: &str) {
+    use crate::turn_notify::notify_flag;
+
+    let hermes_home = match app.state::<crate::state::AppState>().inner.lock() {
+        Ok(inner) => inner.hermes_home.clone(),
+        Err(_) => return,
+    };
+    let flag = |key: &str| {
+        notify_flag(
+            crate::ui_store::kv_value(&hermes_home, key)
+                .ok()
+                .flatten()
+                .as_ref(),
+        )
+    };
+    if !flag("hermes.notify-system") {
+        return;
+    }
+    let with_sound = flag("hermes.notify-sound");
+    let title = sanitize_text(title, MAX_TITLE_CHARS);
+    let body = sanitize_text(body, MAX_BODY_CHARS);
+    let activation = activation_for(NotifyKind::Kanban, None, None);
+    match show_system_notification(app, &title, &body, with_sound, activation) {
+        Ok(()) => log::info!("Kanban notification sent natively while the window is in the tray"),
+        Err(err) => log::warn!("Native kanban notification failed: {}", err),
     }
 }
 

@@ -17,6 +17,7 @@ pub mod gateway;
 pub mod git;
 pub mod hot_update;
 pub mod im_onboarding;
+pub mod kanban_attachments;
 pub mod kanban_events;
 pub mod log_export;
 pub mod memory;

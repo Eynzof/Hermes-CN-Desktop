@@ -30,6 +30,7 @@ import {
   fetchLog,
   fetchProfiles,
   fetchTask,
+  KANBAN_ATTACHMENT_MAX_BYTES,
   logKey,
   patchTask,
   profilesKey,
@@ -67,7 +68,7 @@ import {
   SegmentedControl,
   StatusMenu,
 } from "./primitives";
-import { askCompletionNote, needsCompletionNote, useDefaultAssignee } from "./hooks";
+import { askCompletionNote, keptResult, needsCompletionNote, useDefaultAssignee } from "./hooks";
 import s from "./kanban.module.css";
 
 /** task_events 一行 → 给人看的一句话；不认识的种类退回“种类 + key=value”。 */
@@ -361,7 +362,10 @@ function DescriptionSection({ body, onSave }: { body: null | string | undefined;
   );
 }
 
-/** 附件：上传到内核；本机内核时点文件名用系统程序打开。 */
+/**
+ * 附件：上传到内核；本机内核时点文件名在 Finder / 资源管理器里选中它。不直接用系统
+ * 程序打开：附件可能是智能体上传的可执行文件（.exe / .cmd / .command …）。
+ */
 function AttachmentsSection({
   attachments,
   onUpload,
@@ -372,7 +376,7 @@ function AttachmentsSection({
   pending: boolean;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
-  const canOpen = !isRemoteConnection() && typeof window.hermesDesktop?.openWorkspacePath === "function";
+  const canOpen = !isRemoteConnection() && typeof window.hermesDesktop?.revealKanbanAttachment === "function";
   return (
     <Section
       label={K.attachments(attachments.length)}
@@ -386,8 +390,16 @@ function AttachmentsSection({
             data-testid="kanban-attachment-input"
             onChange={(event) => {
               const file = event.target.files?.[0];
-              if (file) onUpload(file);
               event.target.value = "";
+              if (!file) return;
+              if (file.size > KANBAN_ATTACHMENT_MAX_BYTES) {
+                kanbanNotify({
+                  kind: "warning",
+                  message: K.attachmentTooLarge(file.name, KANBAN_ATTACHMENT_MAX_BYTES / (1024 * 1024)),
+                });
+                return;
+              }
+              onUpload(file);
             }}
           />
           <button
@@ -412,11 +424,11 @@ function AttachmentsSection({
                 <button
                   type="button"
                   className={s.linkButton}
-                  title={canOpen ? `打开 ${attachment.filename}` : attachment.filename}
+                  title={canOpen ? K.revealAttachment(attachment.filename) : attachment.filename}
                   disabled={!canOpen || !path}
                   onClick={() => {
                     if (path) {
-                      void window.hermesDesktop?.openWorkspacePath?.({ path }).catch((err) =>
+                      void window.hermesDesktop?.revealKanbanAttachment?.({ path }).catch((err) =>
                         kanbanNotify({ kind: "error", message: errText(err) }),
                       );
                     }
@@ -711,7 +723,8 @@ export function TaskDrawer({
       kanbanNotify({ kind: "info", message: lockedReason(status) });
       return;
     }
-    let result: string | undefined;
+    // 已有结果的卡原样带回去，不然内核会把它清空。
+    let result = status === "done" ? keptResult(task) : undefined;
     if (status === "done" && needsCompletionNote(task)) {
       const note = await askCompletionNote();
       if (note === null) return;

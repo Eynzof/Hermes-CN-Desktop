@@ -94,6 +94,7 @@ pub async fn respawn_managed_dashboard(
             relay.abort.store(true, Ordering::Relaxed);
             relay.notify.notify_waiters();
         }
+        crate::commands::kanban_events::shutdown();
         let session_token = inner.session_token.clone();
         if let Some(ref mut handle) = inner.dashboard_handle {
             if handle.owns_process && !handle.stop_with_token(session_token.as_deref()) {
