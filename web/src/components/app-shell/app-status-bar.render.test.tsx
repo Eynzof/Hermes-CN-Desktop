@@ -14,6 +14,7 @@ vi.mock("@/hooks/use-runtime-update", () => ({ useRuntimeInfo: () => ({}) }));
 vi.mock("@/hooks/use-gateway-restart", () => ({ useGatewayRestartAction: () => ({ phase: "idle" }) }));
 vi.mock("./cron-results-status", () => ({ CronResultsStatus: () => null }));
 vi.mock("./software-update-status", () => ({ SoftwareUpdateStatus: () => null }));
+vi.mock("@/components/kanban/runtime", () => ({ KanbanStatusCount: () => null }));
 vi.mock("@/hooks/use-analytics", () => ({
   useAnalytics: (days: number) => {
     expect(days).toBe(1);

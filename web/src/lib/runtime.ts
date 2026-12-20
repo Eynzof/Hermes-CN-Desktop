@@ -178,7 +178,7 @@ export interface ExportDebugBundleResult {
 }
 
 export interface DesktopNotifyInput {
-  kind: "approval" | "complete" | "error" | "cron" | "test";
+  kind: "approval" | "complete" | "error" | "cron" | "kanban" | "test";
   title: string;
   body: string;
   /** 设置「系统通知」开关；false 时仅做焦点判定与注意力请求。 */

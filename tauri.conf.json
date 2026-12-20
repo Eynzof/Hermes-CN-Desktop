@@ -53,6 +53,7 @@
       "static/bundled-skills/": "bundled-skills/",
       "static/bundled-plugins/": "bundled-plugins/",
       "legal/agency-agents.MIT.txt": "agency-agents.MIT.txt",
+      "legal/hermes-agent.MIT.txt": "hermes-agent.MIT.txt",
       "legal/HarmonyOS_Sans_LICENSE.txt": "HarmonyOS_Sans_LICENSE.txt"
     },
     "windows": {

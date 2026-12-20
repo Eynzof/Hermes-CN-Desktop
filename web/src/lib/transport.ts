@@ -410,6 +410,42 @@ export async function uploadAttachmentFile(
   });
 }
 
+/**
+ * 看板任务附件上传（内核看板插件的 multipart 接口）。打包态走 Rust 的 upload_file
+ * （带会话令牌）；浏览器 / 开发态直接 POST。返回内核的 JSON。
+ */
+export async function uploadKanbanAttachment(
+  taskId: string,
+  board: string,
+  file: File,
+): Promise<unknown> {
+  await ensureBackendCompatible();
+  const uploadFile = window.hermesDesktop?.uploadFile;
+  if (uploadFile) {
+    const result = await uploadFile({
+      sessionId: "",
+      name: file.name,
+      type: file.type || undefined,
+      data: await file.arrayBuffer(),
+      kanbanTask: taskId,
+      kanbanBoard: board || undefined,
+    });
+    if (!result.ok) throw new Error(`HTTP ${result.status}: ${result.body}`);
+    return result.body ? JSON.parse(result.body) : null;
+  }
+  const form = new FormData();
+  form.append("file", file, file.name);
+  const query = board ? `?board=${encodeURIComponent(board)}` : "";
+  const path = `/api/plugins/kanban/tasks/${encodeURIComponent(taskId)}/attachments${query}`;
+  const res = await fetch(runtime.getApiUrl(path), { method: "POST", headers: authOnlyHeaders(), body: form });
+  if (!res.ok) {
+    const body = await res.text();
+    reportRestFailure("POST", path, res.status, body);
+    throw new Error(`HTTP ${res.status}: ${body}`);
+  }
+  return res.json();
+}
+
 /** True when attached to a remote gateway (a different machine's filesystem). */
 export function isRemoteConnection(): boolean {
   return runtime.isRemote();

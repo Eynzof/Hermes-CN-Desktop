@@ -287,6 +287,8 @@ const tauriBridge = {
         name: input.name,
         type: input.type,
         data: base64,
+        kanbanTask: input.kanbanTask,
+        kanbanBoard: input.kanbanBoard,
       },
     });
   },

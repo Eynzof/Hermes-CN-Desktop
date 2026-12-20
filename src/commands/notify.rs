@@ -41,7 +41,7 @@ const POWERSHELL_APP_ID: &str =
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopNotifyInput {
-    /// "approval" | "complete" | "error" | "cron" | "test"
+    /// "approval" | "complete" | "error" | "cron" | "kanban" | "test"
     pub kind: String,
     pub title: String,
     pub body: String,
@@ -98,6 +98,8 @@ enum NotifyKind {
     Complete,
     Error,
     Cron,
+    /// 看板任务完成 / 受阻 / 失败（点击后打开看板）。
+    Kanban,
     Test,
 }
 
@@ -107,6 +109,7 @@ fn parse_kind(kind: &str) -> Option<NotifyKind> {
         "complete" => Some(NotifyKind::Complete),
         "error" => Some(NotifyKind::Error),
         "cron" => Some(NotifyKind::Cron),
+        "kanban" => Some(NotifyKind::Kanban),
         "test" => Some(NotifyKind::Test),
         _ => None,
     }
@@ -118,6 +121,7 @@ fn kind_name(kind: NotifyKind) -> &'static str {
         NotifyKind::Complete => "complete",
         NotifyKind::Error => "error",
         NotifyKind::Cron => "cron",
+        NotifyKind::Kanban => "kanban",
         NotifyKind::Test => "test",
     }
 }
@@ -430,6 +434,8 @@ mod tests {
         assert_eq!(parse_kind("complete"), Some(NotifyKind::Complete));
         assert_eq!(parse_kind("error"), Some(NotifyKind::Error));
         assert_eq!(parse_kind("cron"), Some(NotifyKind::Cron));
+        assert_eq!(parse_kind("kanban"), Some(NotifyKind::Kanban));
+        assert_eq!(kind_name(NotifyKind::Kanban), "kanban");
         assert_eq!(parse_kind("test"), Some(NotifyKind::Test));
     }
 

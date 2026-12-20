@@ -842,6 +842,8 @@ fn main() {
             commands::ws_proxy::gateway_ws_open,
             commands::ws_proxy::gateway_ws_send,
             commands::ws_proxy::gateway_ws_close,
+            commands::kanban_events::kanban_events_open,
+            commands::kanban_events::kanban_events_close,
             commands::soul_store::soul_store_read,
             commands::soul_store::soul_store_write,
             commands::soul_store::soul_store_remove,
