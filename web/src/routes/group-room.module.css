@@ -25,14 +25,28 @@
   gap: 8px;
 }
 
+/* 标题栏和普通对话页一样按基线排：群名和后面的灰色副标题落在同一条基线上。
+   返回按钮没有文字，不参与基线（居中放），整个标题的基线取自群名。 */
 .title {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 4px;
   min-width: 0;
+  max-width: 100%;
+}
+
+.titleText {
+  min-width: 0;
+  /* 截断要 overflow: hidden；行高留出余量，括号和字母的下伸部分不被裁掉。 */
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .back {
+  align-self: center;
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -81,6 +95,46 @@
 
 .memberChip[data-phase="working"] {
   border-color: var(--h-accent-border, var(--h-accent));
+  color: var(--h-text);
+}
+
+.replyChip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--h-line-soft);
+  background: var(--h-bg-soft);
+  color: var(--h-text-3);
+  font-family: var(--h-font-cn);
+  font-size: 12px;
+}
+
+.replyLabel {
+  flex: 0 0 auto;
+  color: var(--h-text);
+  font-weight: 600;
+}
+
+.replyQuote {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.replyCancel {
+  display: inline-flex;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+}
+
+.replyCancel:hover {
   color: var(--h-text);
 }
 

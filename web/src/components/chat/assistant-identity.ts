@@ -6,6 +6,9 @@ import { createContext } from "react";
 export interface AssistantIdentity {
   name: string;
   avatarUrl?: string;
+  /** 智能体常驻对话：这个智能体的档案名。点头像弹的是它自己的资料卡，不是主档案的。 */
+  profile?: string;
+  handle?: string;
 }
 
 export const AssistantIdentityContext = createContext<AssistantIdentity | null>(null);

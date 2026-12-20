@@ -1,13 +1,20 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
-import { ChevronLeft, Settings2 } from "lucide-react";
+import { ChevronLeft, CornerUpLeft, Settings2, X } from "lucide-react";
+import type { GroupRoomMember } from "@hermes/protocol";
 import { TopBar, TopBarActionButton } from "@/components/top-bar/top-bar";
+import { AgentDialogsProvider } from "@/components/bots/agent-profile-card";
 import { GroupComposer, type GroupComposerHandle } from "@/components/group-chat/group-composer";
 import { GroupPendingActions } from "@/components/group-chat/group-pending-actions";
 import { GroupSettingsDialog } from "@/components/group-chat/group-settings-dialog";
-import { GroupTimeline } from "@/components/group-chat/group-timeline";
-import { MemberAvatar } from "@/components/group-chat/member-avatar";
+import { GroupTimeline, type GroupReplyTarget } from "@/components/group-chat/group-timeline";
+import {
+  GroupMemberAvatar,
+  GroupMemberCard,
+  MemberDirectoryProvider,
+  useMemberIdentity,
+} from "@/components/group-chat/member-card";
 import {
   useGroupCapabilities,
   useGroupRoom,
@@ -17,14 +24,64 @@ import {
 } from "@/hooks/use-group-chat";
 import { groupErrorText, isGroupNotFound, ROUTING_LABELS } from "@/lib/group-chat/labels";
 import { memberLabel } from "@/lib/group-chat/roster";
+import { useSpeechPlayback } from "@/hooks/use-speech-playback";
 import { sendAttemptFor, type PendingSend } from "@/lib/group-chat/sync";
-import { awaitingRoute, buildGroupTimeline, memberLiveStatus } from "@/lib/group-chat/timeline";
+import { awaitingRoute, buildGroupTimeline, memberLiveStatus, type GroupMemberLive } from "@/lib/group-chat/timeline";
 import s from "./group-room.module.css";
 
 /** 离底部多近算「在看最新消息」：这时新消息到了自动滚到底。 */
 const STICK_THRESHOLD_PX = 120;
 
 export function GroupRoomRoute() {
+  return (
+    <MemberDirectoryProvider>
+      <AgentDialogsProvider>
+        <GroupRoom />
+      </AgentDialogsProvider>
+    </MemberDirectoryProvider>
+  );
+}
+
+/** 成员栏里的一个成员：点开资料卡（@ 此成员、发消息、编辑资料）。 */
+function MemberChip({
+  member,
+  status,
+  lead,
+  onMention,
+  onError,
+}: {
+  member: GroupRoomMember;
+  status: GroupMemberLive | undefined;
+  lead: boolean;
+  onMention: (handle: string) => void;
+  onError: (message: string) => void;
+}) {
+  const { name } = useMemberIdentity(member);
+  return (
+    <GroupMemberCard
+      member={member}
+      side="bottom"
+      onMention={onMention}
+      onError={onError}
+      trigger={
+        <button
+          type="button"
+          className={s.memberChip}
+          data-phase={status?.phase ?? "idle"}
+          data-handle={member.handle}
+          title={`查看 ${name} 的资料`}
+        >
+          <GroupMemberAvatar member={member} size={20} />
+          <span>{name}</span>
+          {lead ? <span className={s.leadBadge}>组长</span> : null}
+          {status ? <span className={s.dot} aria-label={status.phase === "working" ? "正在回复" : "排队中"} /> : null}
+        </button>
+      }
+    />
+  );
+}
+
+function GroupRoom() {
   useGroupsLiveSync();
   const navigate = useNavigate();
   const { roomId: rawRoomId } = useParams();
@@ -40,6 +97,9 @@ export function GroupRoomRoute() {
   const [draft, setDraft] = useState("");
   const [actionError, setActionError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // 「回复」某条消息：输入框上方挂一条引用，发出去接着那条消息的话题。
+  const [reply, setReply] = useState<GroupReplyTarget | null>(null);
+  const { controls: speech } = useSpeechPlayback();
 
   const room = state.data?.room;
   const members = useMemo(() => room?.members ?? [], [room?.members]);
@@ -83,14 +143,15 @@ export function GroupRoomRoute() {
     setActionError("");
     stick.current = true;
     // 同一份草稿重发时沿用同一个 event_id：上次其实已经发到内核、只是没收到回包时，不会发出两条。
-    const attempt = sendAttemptFor(pendingSend.current, text);
+    const attempt = sendAttemptFor(pendingSend.current, text, undefined, reply?.threadId);
     pendingSend.current = attempt;
     send.mutate(
-      { text, eventId: attempt.eventId },
+      { text, eventId: attempt.eventId, threadId: attempt.threadId },
       {
         onSuccess: () => {
           if (pendingSend.current === attempt) pendingSend.current = null;
           setDraft("");
+          setReply(null);
         },
         onError: (error) => setActionError(groupErrorText(error)),
       },
@@ -133,6 +194,22 @@ export function GroupRoomRoute() {
 
   const routing = state.data?.context?.routing ?? "everyone";
   const pauseBusy = actions.resume.isPending || actions.stop.isPending;
+  const mention = (handle: string) => composer.current?.mention(handle);
+  // 回复谁就在开头 @ 谁；换一条回复或取消回复时，把上一次回复加的 @ 去掉。
+  const startReply = (target: GroupReplyTarget) => {
+    const previous = reply?.handle;
+    setReply(target);
+    if (target.handle) {
+      composer.current?.mention(target.handle, previous);
+      return;
+    }
+    if (previous) composer.current?.unmention(previous);
+    composer.current?.focus();
+  };
+  const cancelReply = () => {
+    if (reply?.handle) composer.current?.unmention(reply.handle);
+    setReply(null);
+  };
 
   return (
     <main className={s.page}>
@@ -142,7 +219,9 @@ export function GroupRoomRoute() {
             <button type="button" className={s.back} aria-label="返回群聊列表" onClick={() => navigate("/groups")}>
               <ChevronLeft size={16} />
             </button>
-            {room.name}
+            <span className={s.titleText} title={room.name}>
+              {room.name}
+            </span>
           </span>
         }
         sub={`${members.length} 位成员 · ${ROUTING_LABELS[routing].title}`}
@@ -157,26 +236,16 @@ export function GroupRoomRoute() {
       />
 
       <div className={s.memberBar} aria-label="群成员">
-        {members.map((member) => {
-          const status = live.get(member.member_id);
-          const name = memberLabel(member);
-          const lead = routing === "lead" && state.data?.context?.lead_member_id === member.member_id;
-          return (
-            <button
-              key={member.member_id}
-              type="button"
-              className={s.memberChip}
-              data-phase={status?.phase ?? "idle"}
-              title={`@${member.handle}`}
-              onClick={() => composer.current?.mention(member.handle)}
-            >
-              <MemberAvatar name={name} seed={member.member_id} size={20} />
-              <span>{name}</span>
-              {lead ? <span className={s.leadBadge}>组长</span> : null}
-              {status ? <span className={s.dot} aria-label={status.phase === "working" ? "正在回复" : "排队中"} /> : null}
-            </button>
-          );
-        })}
+        {members.map((member) => (
+          <MemberChip
+            key={member.member_id}
+            member={member}
+            status={live.get(member.member_id)}
+            lead={routing === "lead" && state.data?.context?.lead_member_id === member.member_id}
+            onMention={mention}
+            onError={setActionError}
+          />
+        ))}
       </div>
 
       <div
@@ -209,7 +278,10 @@ export function GroupRoomRoute() {
             pauseBusy={pauseBusy}
             onContinue={(discussionEventId) => void run(() => actions.resume.mutateAsync(discussionEventId))}
             onStop={() => void run(() => actions.stop.mutateAsync())}
-            onReply={(handle) => composer.current?.mention(handle)}
+            onReply={startReply}
+            onMention={mention}
+            speech={speech}
+            onError={setActionError}
           />
         </div>
       </div>
@@ -241,6 +313,16 @@ export function GroupRoomRoute() {
         {actionError ? (
           <div className={s.error} role="alert">
             {actionError}
+          </div>
+        ) : null}
+        {reply ? (
+          <div className={s.replyChip} data-testid="group-reply-chip">
+            <CornerUpLeft size={12} aria-hidden="true" />
+            <span className={s.replyLabel}>{reply.name ? `回复 ${reply.name}` : "接着这条说"}</span>
+            {reply.quote ? <span className={s.replyQuote}>{reply.quote}</span> : null}
+            <button type="button" className={s.replyCancel} aria-label="取消回复" title="取消回复" onClick={cancelReply}>
+              <X size={12} />
+            </button>
           </div>
         ) : null}
         <GroupComposer

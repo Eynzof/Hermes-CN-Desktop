@@ -1,11 +1,13 @@
 import { memo } from "react";
-import { Button } from "@hermes/shared-ui";
-import { CornerUpLeft, Wrench } from "lucide-react";
+import { Button, LoadingIndicator } from "@hermes/shared-ui";
+import { CornerUpLeft, Volume2, VolumeX, Wrench } from "lucide-react";
 import type { GroupRoomMember } from "@hermes/protocol";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
+import { CopyButton } from "@/components/ui/copy-button";
+import type { SpeechPlaybackControls } from "@/hooks/use-speech-playback";
 import { splitMentions } from "@/lib/group-chat/mentions";
-import { memberLabel } from "@/lib/group-chat/roster";
 import type { GroupMemberLive, GroupTimelineItem } from "@/lib/group-chat/timeline";
+import { GroupMemberAvatar, GroupMemberCard, useMemberIdentity, useMemberName } from "./member-card";
 import { MemberAvatar } from "./member-avatar";
 import s from "./group-timeline.module.css";
 
@@ -14,6 +16,13 @@ function clock(at: number): string {
   const now = new Date();
   const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   return d.toDateString() === now.toDateString() ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+}
+
+/** 引用条里的一句：消息的第一行有字的，太长截断。 */
+export function replyQuote(text: string): string {
+  const line = text.split("\n").map((part) => part.trim()).find(Boolean) ?? "";
+  const chars = Array.from(line);
+  return chars.length > 60 ? `${chars.slice(0, 60).join("")}…` : line;
 }
 
 function MentionText({ text, handles }: { text: string; handles: readonly string[] }) {
@@ -32,6 +41,15 @@ function MentionText({ text, handles }: { text: string; handles: readonly string
   );
 }
 
+/** 「回复」：在输入框上方挂一条引用，接着这条消息的话题说；回复成员时顺便 @ TA。 */
+export interface GroupReplyTarget {
+  /** 引用条上的称呼：成员的名字；回复自己的话时是 null。 */
+  name: string | null;
+  handle?: string;
+  quote: string;
+  threadId?: string;
+}
+
 interface GroupTimelineProps {
   items: readonly GroupTimelineItem[];
   members: readonly GroupRoomMember[];
@@ -42,8 +60,161 @@ interface GroupTimelineProps {
   pauseBusy?: boolean;
   onContinue: (discussionEventId: string) => void;
   onStop: () => void;
-  /** 回复某个成员：在输入框里 @ 他。 */
-  onReply: (handle: string) => void;
+  onReply: (target: GroupReplyTarget) => void;
+  /** 资料卡上的「@ 此成员」。 */
+  onMention: (handle: string) => void;
+  /** 朗读成员的回复；不给就不显示朗读。 */
+  speech?: SpeechPlaybackControls;
+  onError?: (message: string) => void;
+}
+
+function SpeakButton({ id, text, speech }: { id: string; text: string; speech: SpeechPlaybackControls }) {
+  const status = speech.state.messageId === id ? speech.state.status : "idle";
+  const busy = status === "preparing" || status === "speaking";
+  return (
+    <button
+      type="button"
+      data-speech-state={status}
+      aria-pressed={busy}
+      title={busy ? "停止朗读" : "朗读回复"}
+      onClick={() => (busy ? speech.onStop() : speech.onSpeak(id, text))}
+    >
+      {status === "preparing" ? (
+        <LoadingIndicator size="xs" />
+      ) : status === "speaking" ? (
+        <VolumeX aria-hidden="true" />
+      ) : (
+        <Volume2 aria-hidden="true" />
+      )}
+      <span>{busy ? "停止" : "朗读"}</span>
+    </button>
+  );
+}
+
+function MemberMessage({
+  item,
+  member,
+  speech,
+  onReply,
+  onMention,
+  onError,
+}: {
+  item: Extract<GroupTimelineItem, { type: "member" }>;
+  member: GroupRoomMember | undefined;
+  speech?: SpeechPlaybackControls;
+  onReply: GroupTimelineProps["onReply"];
+  onMention: GroupTimelineProps["onMention"];
+  onError?: GroupTimelineProps["onError"];
+}) {
+  const name = useMemberName(member, item.name);
+  return (
+    <div className={s.memberRow} data-testid="group-member-message">
+      {member ? (
+        <KnownMemberHead member={member} onMention={onMention} onError={onError} />
+      ) : (
+        <span className={s.avatarSlot}>
+          <MemberAvatar name={item.name} seed={item.memberId} />
+        </span>
+      )}
+      <div className={s.memberBody}>
+        <div className={s.memberMeta}>
+          <span className={s.memberName}>{name}</span>
+          {item.handle && item.handle !== name ? <span className={s.memberHandle}>@{item.handle}</span> : null}
+          <time>{clock(item.at)}</time>
+        </div>
+        {item.tools.length ? (
+          <div className={s.tools}>
+            {item.tools.map((tool, index) => (
+              <span key={index} className={s.tool} data-status={tool.status}>
+                <Wrench size={12} />
+                {tool.name}
+              </span>
+            ))}
+          </div>
+        ) : null}
+        <div className={s.memberText}>
+          <MarkdownText text={item.text} />
+        </div>
+        {item.text ? (
+          <div className={s.actions}>
+            <CopyButton text={item.text} showStatusIcon={false}>
+              复制
+            </CopyButton>
+            {item.handle ? (
+              <button
+                type="button"
+                title={`回复 ${name}`}
+                onClick={() =>
+                  onReply({ name, handle: item.handle, quote: replyQuote(item.text), threadId: item.threadId })
+                }
+              >
+                <CornerUpLeft aria-hidden="true" />
+                <span>回复</span>
+              </button>
+            ) : null}
+            {speech ? <SpeakButton id={item.key} text={item.text} speech={speech} /> : null}
+            {speech?.error?.messageId === item.key ? <span className={s.actionError}>{speech.error.message}</span> : null}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** 可点的成员头像：点开资料卡。 */
+function KnownMemberHead({
+  member,
+  size = 28,
+  onMention,
+  onError,
+}: {
+  member: GroupRoomMember;
+  size?: number;
+  onMention: GroupTimelineProps["onMention"];
+  onError?: GroupTimelineProps["onError"];
+}) {
+  const { name } = useMemberIdentity(member);
+  return (
+    <GroupMemberCard
+      member={member}
+      onMention={onMention}
+      onError={onError}
+      trigger={
+        <button type="button" className={s.avatarButton} aria-label={`查看 ${name} 的资料`} title={`查看 ${name} 的资料`}>
+          <GroupMemberAvatar member={member} size={size} />
+        </button>
+      }
+    />
+  );
+}
+
+function TypingRow({
+  member,
+  status,
+  onMention,
+  onError,
+}: {
+  member: GroupRoomMember;
+  status: GroupMemberLive;
+  onMention: GroupTimelineProps["onMention"];
+  onError?: GroupTimelineProps["onError"];
+}) {
+  const { name } = useMemberIdentity(member);
+  const text =
+    status.phase === "queued"
+      ? "排队中…"
+      : status.phase === "stopping"
+        ? "正在停止…"
+        : status.tool
+          ? `正在使用 ${status.tool}…`
+          : "正在回复…";
+  return (
+    <div className={s.typingRow}>
+      <KnownMemberHead member={member} size={20} onMention={onMention} onError={onError} />
+      <span className={s.memberName}>{name}</span>
+      <span className={s.typingText}>{text}</span>
+    </div>
+  );
 }
 
 export const GroupTimeline = memo(function GroupTimeline({
@@ -55,8 +226,12 @@ export const GroupTimeline = memo(function GroupTimeline({
   onContinue,
   onStop,
   onReply,
+  onMention,
+  speech,
+  onError,
 }: GroupTimelineProps) {
   const handles = members.map((member) => member.handle);
+  const byId = new Map(members.map((member) => [member.member_id, member]));
   const working = members.filter((member) => {
     const phase = live.get(member.member_id)?.phase;
     return phase === "working" || phase === "queued" || phase === "stopping";
@@ -68,7 +243,7 @@ export const GroupTimeline = memo(function GroupTimeline({
         switch (item.type) {
           case "user":
             return (
-              <div key={item.key} className={s.userRow}>
+              <div key={item.key} className={s.userRow} data-testid="group-user-message">
                 <div className={s.userMeta}>
                   {item.scheduled ? <span className={s.badge}>定时任务</span> : null}
                   <span>{item.scheduled ? "定时消息" : "你"}</span>
@@ -77,46 +252,34 @@ export const GroupTimeline = memo(function GroupTimeline({
                 <div className={s.userBubble}>
                   <MentionText text={item.text} handles={handles} />
                 </div>
+                {item.text ? (
+                  <div className={s.actions}>
+                    <CopyButton text={item.text} showStatusIcon={false}>
+                      复制
+                    </CopyButton>
+                    <button
+                      type="button"
+                      title="接着这条消息的话题说"
+                      onClick={() => onReply({ name: null, quote: replyQuote(item.text), threadId: item.threadId })}
+                    >
+                      <CornerUpLeft aria-hidden="true" />
+                      <span>回复</span>
+                    </button>
+                  </div>
+                ) : null}
               </div>
             );
           case "member":
             return (
-              <div key={item.key} className={s.memberRow}>
-                <MemberAvatar name={item.name} seed={item.memberId} />
-                <div className={s.memberBody}>
-                  <div className={s.memberMeta}>
-                    <span className={s.memberName}>{item.name}</span>
-                    {item.handle && item.handle !== item.name ? (
-                      <span className={s.memberHandle}>@{item.handle}</span>
-                    ) : null}
-                    <time>{clock(item.at)}</time>
-                    {item.handle ? (
-                      <button
-                        type="button"
-                        className={s.replyButton}
-                        aria-label={`回复 ${item.name}`}
-                        title={`回复 ${item.name}`}
-                        onClick={() => onReply(item.handle!)}
-                      >
-                        <CornerUpLeft size={12} />
-                      </button>
-                    ) : null}
-                  </div>
-                  {item.tools.length ? (
-                    <div className={s.tools}>
-                      {item.tools.map((tool, index) => (
-                        <span key={index} className={s.tool} data-status={tool.status}>
-                          <Wrench size={12} />
-                          {tool.name}
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-                  <div className={s.memberText}>
-                    <MarkdownText text={item.text} />
-                  </div>
-                </div>
-              </div>
+              <MemberMessage
+                key={item.key}
+                item={item}
+                member={byId.get(item.memberId)}
+                speech={speech}
+                onReply={onReply}
+                onMention={onMention}
+                onError={onError}
+              />
             );
           case "notice":
             return (
@@ -156,25 +319,15 @@ export const GroupTimeline = memo(function GroupTimeline({
           <span className={s.typingText}>正在挑选合适的成员回答…</span>
         </div>
       ) : null}
-      {working.map((member) => {
-        const status = live.get(member.member_id)!;
-        const name = memberLabel(member);
-        const text =
-          status.phase === "queued"
-            ? "排队中…"
-            : status.phase === "stopping"
-              ? "正在停止…"
-              : status.tool
-                ? `正在使用 ${status.tool}…`
-                : "正在回复…";
-        return (
-          <div key={`typing-${member.member_id}`} className={s.typingRow}>
-            <MemberAvatar name={name} seed={member.member_id} size={20} />
-            <span className={s.memberName}>{name}</span>
-            <span className={s.typingText}>{text}</span>
-          </div>
-        );
-      })}
+      {working.map((member) => (
+        <TypingRow
+          key={`typing-${member.member_id}`}
+          member={member}
+          status={live.get(member.member_id)!}
+          onMention={onMention}
+          onError={onError}
+        />
+      ))}
     </div>
   );
 });

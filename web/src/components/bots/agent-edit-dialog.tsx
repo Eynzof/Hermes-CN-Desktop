@@ -38,7 +38,16 @@ export function agentEditChanges(
 /**
  * 编辑智能体：头像、颜色、头衔、简介。模型、人设（SOUL.md）和技能在档案页里改，这里给个入口。
  */
-export function AgentEditDialog({ agent, onClose }: { agent: Agent; onClose: () => void }) {
+export function AgentEditDialog({
+  agent,
+  note,
+  onClose,
+}: {
+  agent: Agent;
+  /** 编辑框顶上的一句说明（比如群里编辑一个还不是智能体的档案）。 */
+  note?: string;
+  onClose: () => void;
+}) {
   const navigate = useNavigate();
   const edit = useEditAgent();
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -108,6 +117,8 @@ export function AgentEditDialog({ agent, onClose }: { agent: Agent; onClose: () 
         </>
       }
     >
+      {note ? <p className={s.editNote}>{note}</p> : null}
+
       <Field label="头像" hint="PNG、JPG 或 WebP，会裁成正方形。没有头像时用首字和下面的颜色。">
         <div className={s.editAvatarRow}>
           {avatar.kind === "set" ? (

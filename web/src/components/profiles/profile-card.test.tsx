@@ -56,6 +56,12 @@ describe("ProfileCard", () => {
     expect(html).not.toContain("切换到 work 档案");
   });
 
+  it("marks the profile a profile card's 档案设置 link points at", () => {
+    expect(renderCard({ focused: true })).toContain('data-focused="true"');
+    expect(renderCard()).not.toContain("data-focused");
+    expect(renderCard()).toContain('data-profile="work"');
+  });
+
   it("shows an accessible pending state while switching", () => {
     const html = renderCard({ isSwitching: true, switchDisabled: true });
 

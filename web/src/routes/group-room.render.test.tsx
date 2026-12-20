@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayRpcError } from "@/lib/gateway-client";
@@ -12,6 +12,10 @@ const h = vi.hoisted(() => ({
   log: {} as Record<string, unknown>,
   sendResults: [] as ("ok" | "fail")[],
   mutate: vi.fn(),
+  openChat: vi.fn(),
+  timeline: null as null | Record<string, (...args: never[]) => unknown>,
+  profiles: [] as Record<string, unknown>[],
+  agents: [] as Record<string, unknown>[],
 }));
 
 const mutation = () => ({ isPending: false, mutateAsync: vi.fn() });
@@ -34,7 +38,33 @@ vi.mock("@/hooks/use-group-chat", () => ({
     discard: mutation(),
   }),
 }));
-vi.mock("@/components/group-chat/group-timeline", () => ({ GroupTimeline: () => null }));
+vi.mock("@/components/group-chat/group-timeline", () => ({
+  GroupTimeline: (props: Record<string, (...args: never[]) => unknown>) => {
+    h.timeline = props;
+    return null;
+  },
+}));
+vi.mock("@/hooks/use-agents", () => ({
+  useAgents: () => ({ profiles: h.profiles, agents: h.agents }),
+  useOpenAgentChat: () => ({ mutate: h.openChat, isPending: false }),
+  useAgentAvatar: () => ({ data: null }),
+}));
+vi.mock("@/hooks/use-profiles", () => ({
+  useActiveProfileName: () => "default",
+  useProfiles: () => ({ data: [] }),
+}));
+vi.mock("@/components/profiles/profile-editors", () => ({
+  ProfileSoulDialog: () => null,
+  ProfileModelDialog: () => null,
+}));
+vi.mock("@/components/bots/agent-edit-dialog", () => ({
+  AgentEditDialog: ({ agent, note }: { agent: { name: string }; note?: string }) => (
+    <div role="dialog" aria-label="编辑智能体">
+      编辑 {agent.name}
+      {note ? <p>{note}</p> : null}
+    </div>
+  ),
+}));
 vi.mock("@/components/group-chat/group-settings-dialog", () => ({ GroupSettingsDialog: () => null }));
 
 const room = {
@@ -45,6 +75,21 @@ const room = {
     { member_id: "bob", profile: "bob", handle: "bob" },
   ],
 };
+
+function profile(name: string, description: string) {
+  return {
+    name,
+    isDefault: false,
+    displayName: "",
+    description,
+    model: "test-model",
+    provider: "",
+    hasAvatar: false,
+    uiMeta: null,
+    revisions: {},
+    canonical: null,
+  };
+}
 
 function okState() {
   return { isLoading: false, isError: false, isFetching: false, error: null, refetch: vi.fn(), data: { room, context: { routing: "everyone" } } };
@@ -70,6 +115,13 @@ describe("群聊页面", () => {
     h.state = okState();
     h.log = okLog();
     h.sendResults = [];
+    h.timeline = null;
+    h.openChat.mockReset();
+    h.profiles = [
+      profile("alice", "Alice 的描述"),
+      profile("bob", ""),
+    ];
+    h.agents = [{ ...h.profiles[0], meta: { title: "研究员" }, handle: "alice", label: "研究员", hidden: false }];
     h.mutate.mockReset();
     h.mutate.mockImplementation((_input: unknown, options: SendOptions) => {
       if (h.sendResults.shift() === "fail") options.onError?.(new Error("request timeout"));
@@ -136,5 +188,118 @@ describe("群聊页面", () => {
     send(); // 草稿改过：新 id
     expect(eventIdOf(3)).not.toBe(eventIdOf(2));
     expect(h.mutate.mock.calls.map((call) => (call[0] as { text: string }).text)).toEqual(["大家好", "大家好", "大家好", "大家好！"]);
+  });
+
+  it("点成员栏的成员弹出资料卡，不再直接往输入框塞 @；名字跟着智能体的头衔走", () => {
+    renderRoom();
+    const input = screen.getByLabelText("群聊消息") as HTMLTextAreaElement;
+    fireEvent.click(screen.getByRole("button", { name: /研究员/ }));
+    expect(input.value).toBe("");
+    const card = screen.getByRole("dialog", { name: "研究员 资料卡" });
+    expect(card.textContent).toContain("@alice");
+    expect(card.textContent).toContain("Alice 的描述");
+    expect(card.textContent).toContain("test-model");
+    fireEvent.click(screen.getByRole("button", { name: "@ 此成员" }));
+    expect(input.value).toBe("@alice ");
+  });
+
+  it("资料卡里的「发消息」打开和智能体的单独对话", () => {
+    renderRoom();
+    fireEvent.click(screen.getByRole("button", { name: /研究员/ }));
+    fireEvent.click(screen.getByRole("button", { name: "发消息" }));
+    expect(h.openChat).toHaveBeenCalledWith("alice", expect.anything());
+  });
+
+  it("资料卡里的「编辑资料」打开编辑智能体；还不是智能体的档案给出说明", () => {
+    renderRoom();
+    fireEvent.click(screen.getByRole("button", { name: /研究员/ }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑资料" }));
+    expect(screen.getByRole("dialog", { name: "编辑智能体" }).textContent).toContain("编辑 alice");
+    cleanup();
+
+    renderRoom();
+    fireEvent.click(screen.getByRole("button", { name: /bob/ }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑资料" }));
+    expect(screen.getByRole("dialog", { name: "编辑智能体" }).textContent).toContain("还不是智能体");
+  });
+
+  it("档案已经删掉的成员：资料卡只能 @，发消息和编辑资料不可用", () => {
+    h.profiles = [profile("bob", "")];
+    h.agents = [];
+    renderRoom();
+    fireEvent.click(screen.getByRole("button", { name: /alice/ }));
+    expect((screen.getByRole("button", { name: "发消息" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "编辑资料" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/这个档案已经不在了/)).toBeTruthy();
+  });
+
+  it("主档案还不是智能体：资料卡不给「编辑资料」（会把主档案变成智能体），人格和模型照常；已经是智能体就给", () => {
+    const withHermes = { ...room, members: [...room.members, { member_id: "hermes", profile: "default", handle: "hermes" }] };
+    h.state = { ...okState(), data: { room: withHermes, context: { routing: "everyone" } } };
+    const main = { ...profile("default", "主档案"), isDefault: true };
+    h.profiles = [...h.profiles, main];
+    renderRoom();
+    fireEvent.click(screen.getByRole("button", { name: "Hermes" }));
+    const card = screen.getByRole("dialog", { name: "Hermes 资料卡" });
+    expect(screen.queryByRole("button", { name: "编辑资料" })).toBeNull();
+    expect(screen.getByRole("button", { name: "@ 此成员" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "编辑人格" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "模型设置" })).toBeTruthy();
+    expect(card.textContent).toContain("default");
+    cleanup();
+
+    h.agents = [...h.agents, { ...main, meta: { title: "总管" }, handle: "hermes", label: "总管", hidden: false }];
+    renderRoom();
+    fireEvent.click(screen.getByRole("button", { name: /总管/ }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑资料" }));
+    expect(screen.getByRole("dialog", { name: "编辑智能体" }).textContent).toContain("编辑 default");
+  });
+
+  it("换一条回复时去掉上一次回复加的 @，取消回复也去掉；自己打的字留着", () => {
+    renderRoom();
+    const input = screen.getByLabelText("群聊消息") as HTMLTextAreaElement;
+    act(() => {
+      h.timeline!.onReply({ name: "研究员", handle: "alice", quote: "A 说的", threadId: "thread-a" } as never);
+    });
+    fireEvent.change(input, { target: { value: "@alice 我觉得" } });
+    act(() => {
+      h.timeline!.onReply({ name: "bob", handle: "bob", quote: "B 说的", threadId: "thread-b" } as never);
+    });
+    expect(input.value).toBe("@bob 我觉得");
+    fireEvent.click(screen.getByRole("button", { name: "取消回复" }));
+    expect(input.value).toBe("我觉得");
+  });
+
+  it("回复成员的消息：输入框上方挂引用、@ TA，发出去沿用那条消息的话题；发完引用消失", () => {
+    h.sendResults = ["ok"];
+    renderRoom();
+    const input = screen.getByLabelText("群聊消息") as HTMLTextAreaElement;
+    act(() => {
+      h.timeline!.onReply({ name: "研究员", handle: "alice", quote: "第一行", threadId: "thread-a" } as never);
+    });
+    const chip = screen.getByTestId("group-reply-chip");
+    expect(chip.textContent).toContain("回复 研究员");
+    expect(chip.textContent).toContain("第一行");
+    expect(input.value).toBe("@alice ");
+
+    fireEvent.change(input, { target: { value: "@alice 同意" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(h.mutate.mock.calls[0]![0]).toMatchObject({ text: "@alice 同意", threadId: "thread-a" });
+    expect(screen.queryByTestId("group-reply-chip")).toBeNull();
+  });
+
+  it("回复可以取消；不回复时发言开新话题（不带 threadId）", () => {
+    h.sendResults = ["ok"];
+    renderRoom();
+    act(() => {
+      h.timeline!.onReply({ name: null, quote: "我说的", threadId: "thread-b" } as never);
+    });
+    expect(screen.getByTestId("group-reply-chip").textContent).toContain("接着这条说");
+    fireEvent.click(screen.getByRole("button", { name: "取消回复" }));
+    expect(screen.queryByTestId("group-reply-chip")).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("群聊消息"), { target: { value: "新话题" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect((h.mutate.mock.calls[0]![0] as { threadId?: string }).threadId).toBeUndefined();
   });
 });

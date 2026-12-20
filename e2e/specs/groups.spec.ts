@@ -2,7 +2,8 @@ import { test, expect, type APIRequestContext, type Page } from "@playwright/tes
 import { DASHBOARD_ORIGIN, DASHBOARD_TOKEN } from "../harness/config.mjs";
 import { gatewayRpc } from "../harness/gateway-rpc.mjs";
 
-// 群聊：/groups 与 /groups/:roomId。对应 QA 用例 GRP-01、02、03、04、08（改群名）、09。
+// 群聊：/groups 与 /groups/:roomId。对应 QA 用例 GRP-01、02、03、04、08（改群名）、09，
+// 以及 GRP-10～13（选中复制、复制按钮、回复沿用话题、成员资料卡）。
 // e2e 没有起内核消息网关，群由 dashboard 进程自己托管（standalone）。成员回合跑真实 Core，
 // 模型是假模型：成员回复 `GROUP-E2E-REPLY <handle>：<去掉 @ 的用户原话>`，不带 @，
 // 不会把别人拉进下一轮；原话里带 group-slow-e2e 时慢慢流式回复，留出点“停止”的时间。
@@ -137,7 +138,7 @@ test("新建三人群（每个人都回答），不 @ 人时每人按顺序各�
   await expect(page.getByText("3 位成员 · 每个人都回答", { exact: true })).toBeVisible();
   const chips = page.locator('[aria-label="群成员"] button');
   await expect(chips).toHaveCount(3);
-  for (const handle of HANDLES) await expect(page.locator(`[aria-label="群成员"] button[title="@${handle}"]`)).toHaveCount(1);
+  for (const handle of HANDLES) await expect(page.locator(`[aria-label="群成员"] button[data-handle="${handle}"]`)).toHaveCount(1);
 
   // 群聊列表里有这个群。
   await page.goto("/groups");
@@ -198,6 +199,102 @@ test("@ 某个成员时只有他回复", async ({ page }) => {
   expect(memberSpeakers(after)).toEqual([A]);
 });
 
+/** 时间线里某条成员消息（整行，含头像和操作）。 */
+const memberMessage = (page: Page, text: string) => page.getByTestId("group-member-message").filter({ hasText: text });
+
+test("消息文字能选中，「复制」复制原文；「回复」挂引用并沿用那条消息的话题", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.goto(`/groups/${encodeURIComponent(roomId)}`);
+  await expect(groupInput(page)).toBeEnabled();
+  const replyText = `GROUP-E2E-REPLY ${A}：group-e2e-mention`;
+  const row = memberMessage(page, replyText);
+  await expect(row).toHaveCount(1);
+
+  // GRP-10：成员回复和自己的话都能用鼠标选中。
+  const replyLine = repliesTo(page, "group-e2e-mention");
+  await expect(replyLine).toHaveCSS("user-select", "text");
+  await replyLine.click({ clickCount: 3 });
+  expect(await page.evaluate(() => window.getSelection()?.toString() ?? "")).toContain(replyText);
+  const mine = page.getByTestId("group-user-message").filter({ hasText: "group-e2e-mention" });
+  const myText = mine.getByText(`@${A} group-e2e-mention`);
+  await myText.click({ clickCount: 3 });
+  expect(await page.evaluate(() => window.getSelection()?.toString() ?? "")).toContain("group-e2e-mention");
+
+  // GRP-11：「复制」把原文放进剪贴板，按钮短暂显示“已复制”。
+  await row.getByRole("button", { name: "复制" }).click();
+  await expect(row.getByRole("button", { name: "已复制" })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(replyText);
+  await mine.getByRole("button", { name: "复制" }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`@${A} group-e2e-mention`);
+
+  // GRP-12：回复 A 的这条：输入框上方出现引用，输入框以 @A 开头；发出去的话接着那条消息的话题。
+  await row.getByRole("button", { name: "回复" }).click();
+  const chip = page.getByTestId("group-reply-chip");
+  await expect(chip).toContainText("回复");
+  await expect(chip).toContainText(replyText);
+  await expect(groupInput(page)).toHaveValue(`@${A} `);
+  await send(page, `@${A} group-e2e-reply`);
+  await expect(chip).toHaveCount(0);
+  await expect(repliesTo(page, "group-e2e-reply")).toHaveCount(1, { timeout: 45_000 });
+  await waitRoomIdle();
+  const events = await roomLog();
+  const replied = events.find(
+    (event) => event.kind === "message.member" && String(event.payload.text) === replyText,
+  );
+  const { user, after } = await eventsAfter("group-e2e-reply");
+  expect(user.payload.thread_id).toBeTruthy();
+  expect(user.payload.thread_id).toBe(replied?.payload.thread_id);
+  expect(memberSpeakers(after)).toEqual([A]);
+});
+
+test("点成员头像弹资料卡：@ 此成员、编辑资料（改头衔后群里跟着变）、发消息", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.goto(`/groups/${encodeURIComponent(roomId)}`);
+  await expect(groupInput(page)).toBeEnabled();
+  const chipA = page.locator(`[aria-label="群成员"] button[data-handle="${A}"]`);
+
+  // GRP-13：点成员栏的 A：弹资料卡，不往输入框里塞 @；卡上「@ 此成员」才 @。
+  await chipA.click();
+  await expect(groupInput(page)).toHaveValue("");
+  const card = page.getByRole("dialog", { name: /资料卡$/ });
+  await expect(card).toContainText(`@${A}`);
+  await expect(card).toContainText(`档案${A}`);
+  await card.getByRole("button", { name: "@ 此成员" }).click();
+  await expect(card).toBeHidden();
+  await expect(groupInput(page)).toHaveValue(`@${A} `);
+  await groupInput(page).fill("");
+
+  // 主档案（Hermes）还不是智能体：资料卡不给「编辑资料」（会把主档案变成智能体），人格、模型照常。
+  await page.locator(`[aria-label="群成员"] button[data-handle="hermes"]`).click();
+  const mainCard = page.getByRole("dialog", { name: /资料卡$/ });
+  await expect(mainCard).toContainText("档案default");
+  await expect(mainCard.getByRole("button", { name: "编辑资料" })).toHaveCount(0);
+  await expect(mainCard.getByRole("button", { name: "编辑人格" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(mainCard).toBeHidden();
+
+  // 时间线里点 A 的头像，同样的资料卡；「编辑资料」打开编辑框。A 还不是智能体，框里说明改头衔的后果。
+  const row = memberMessage(page, `GROUP-E2E-REPLY ${A}：group-e2e-mention`);
+  await row.getByRole("button", { name: /^查看 .+ 的资料$/ }).click();
+  await page.getByRole("dialog", { name: /资料卡$/ }).getByRole("button", { name: "编辑资料" }).click();
+  const edit = page.getByRole("dialog", { name: "编辑智能体" });
+  await expect(edit).toContainText("还不是智能体");
+  const title = "E2E 研究员";
+  await edit.getByPlaceholder(A).fill(title);
+  await edit.getByRole("button", { name: "保存" }).click();
+  await expect(edit).toBeHidden({ timeout: 20_000 });
+
+  // 群里的名字跟着新头衔变：成员栏、时间线都换成新名字，@ 名字不变。
+  await expect(chipA).toContainText(title, { timeout: 20_000 });
+  await expect(row).toContainText(title);
+  await expect(row).toContainText(`@${A}`);
+
+  // 「发消息」打开和 A 的单独对话（A 现在是智能体：它的常驻对话）。
+  await chipA.click();
+  await page.getByRole("dialog", { name: `${title} 资料卡` }).getByRole("button", { name: "发消息" }).click();
+  await expect(page).toHaveURL(new RegExp(`/tasks/[^?]+\\?profile=${A}$`), { timeout: 30_000 });
+});
+
 test("成员回复过程中点停止，显示“已停止讨论”，之后没人再发言", async ({ page }) => {
   test.setTimeout(120_000);
   await page.goto(`/groups/${encodeURIComponent(roomId)}`);
@@ -216,10 +313,14 @@ test("成员回复过程中点停止，显示“已停止讨论”，之后没�
   await expect(repliesTo(page, "group-slow-e2e")).toHaveCount(0);
 
   // 内核：记下了停止请求，进行中的回合被取消，这句话之后没有任何成员发言。
+  // 回合取消的记录可能比群空闲晚一点写进日志（本地连跑偶尔遇到），等一会儿再判。
+  await expect
+    .poll(async () => (await eventsAfter("group-slow-e2e")).after.map((event) => event.kind), {
+      timeout: 15_000,
+      intervals: [500],
+    })
+    .toEqual(expect.arrayContaining(["room.stop_requested", "turn.cancelled"]));
   const { after } = await eventsAfter("group-slow-e2e");
-  const kinds = after.map((event) => event.kind);
-  expect(kinds).toContain("room.stop_requested");
-  expect(kinds).toContain("turn.cancelled");
   expect(memberSpeakers(after)).toEqual([]);
 });
 

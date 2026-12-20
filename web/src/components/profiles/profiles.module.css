@@ -23,6 +23,11 @@
   background: var(--h-bg-pane);
 }
 
+.card[data-focused="true"] {
+  border-color: var(--h-accent);
+  box-shadow: 0 0 0 1px var(--h-accent);
+}
+
 .cardHead {
   display: flex;
   align-items: flex-start;
