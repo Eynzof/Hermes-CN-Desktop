@@ -1594,6 +1594,44 @@ button.toolButton:hover:not(:disabled),
   flex-shrink: 1;
 }
 
+.sessionWorkspace[data-editable="true"] {
+  cursor: pointer;
+}
+
+.sessionWorkspace[data-missing="true"] {
+  color: var(--h-warn);
+  background: var(--h-warn-soft);
+}
+
+.workspaceMissing,
+.workspaceError {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.workspaceMissing {
+  border: 1px solid color-mix(in srgb, var(--h-warn) 38%, var(--h-line));
+  background: var(--h-warn-soft);
+  color: var(--h-warn);
+  padding: 6px 10px;
+  word-break: break-all;
+}
+
+.workspaceError {
+  color: var(--h-err);
+}
+
+.box[data-variant="big"] .workspaceMissing,
+.box[data-variant="big"] .workspaceError {
+  margin-left: 20px;
+  margin-right: 20px;
+}
+
 .toolIcon {
   width: 16px;
   height: 16px;

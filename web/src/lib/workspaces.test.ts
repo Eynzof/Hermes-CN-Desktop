@@ -1,5 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  addWorkspaceProjectFolder,
+  createWorkspaceProject,
+  findWorkspaceProject,
+  moveSessionWorkspaces,
+  projectForWorkspace,
+  readWorkspacePath,
+  removeWorkspaceProjectFolder,
+  renameWorkspaceProject,
+  replaceWorkspaceProjectFolder,
+  sessionIdsInWorkspace,
+  setWorkspaceProjectPrimary,
+  workspaceFolderOwner,
+  workspaceProjectRoute,
+  writeWorkspacePath,
   normalizeWorkspacePath,
   readPinnedWorkspaceProjectPaths,
   mirrorSessionWorkspaceMapping,
@@ -243,5 +257,112 @@ describe("workspace persistence helpers", () => {
 
     (window as any).__HERMES_RUNTIME__.dashboardApiBaseUrl = "https://one.example/hermes";
     expect(readWorkspaceProjects()[0]?.path).toBe("/srv/one");
+  });
+
+  describe("项目文件夹（多文件夹、可改）", () => {
+    it("老数据的 id 就是原路径，置顶和老链接不用迁移", () => {
+      __resetUiStoreForTests({
+        "hermes-cn-ui.workspaceProjects": [{ path: "/Users/claw/Old", name: "Old", createdAt: 1, updatedAt: 2 }],
+      });
+      const [project] = readWorkspaceProjects();
+      expect(project).toMatchObject({ id: "/Users/claw/Old", path: "/Users/claw/Old", folders: ["/Users/claw/Old"] });
+      expect(findWorkspaceProject(readWorkspaceProjects(), "/Users/claw/Old/")?.id).toBe("/Users/claw/Old");
+      expect(workspaceProjectRoute(project)).toBe(`/projects/${encodeURIComponent("/Users/claw/Old")}`);
+    });
+
+    it("可以先建没有文件夹的项目，之后补一个（第一个就是主文件夹）", () => {
+      const created = createWorkspaceProject("官网改版");
+      expect(created).toMatchObject({ name: "官网改版", path: "", folders: [] });
+      expect(created.id).toMatch(/^prj_/);
+      expect(readWorkspaceProjects()).toHaveLength(1);
+
+      const withFolder = addWorkspaceProjectFolder(created.id, "/srv/site/");
+      expect(withFolder).toMatchObject({ path: "/srv/site", folders: ["/srv/site"] });
+      expect(findWorkspaceProject(readWorkspaceProjects(), created.id)?.name).toBe("官网改版");
+    });
+
+    it("追加、设主、移除文件夹；移除主文件夹时剩下的第一个接替", () => {
+      const { id } = createWorkspaceProject("多目录", ["/srv/a"]);
+      addWorkspaceProjectFolder(id, "/srv/b");
+      addWorkspaceProjectFolder(id, "/srv/c", { primary: true });
+      expect(findWorkspaceProject(readWorkspaceProjects(), id)).toMatchObject({
+        path: "/srv/c",
+        folders: ["/srv/a", "/srv/b", "/srv/c"],
+      });
+      setWorkspaceProjectPrimary(id, "/srv/b");
+      expect(findWorkspaceProject(readWorkspaceProjects(), id)?.path).toBe("/srv/b");
+      setWorkspaceProjectPrimary(id, "/srv/not-in-project");
+      expect(findWorkspaceProject(readWorkspaceProjects(), id)?.path).toBe("/srv/b");
+
+      removeWorkspaceProjectFolder(id, "/srv/b");
+      expect(findWorkspaceProject(readWorkspaceProjects(), id)).toMatchObject({ path: "/srv/a", folders: ["/srv/a", "/srv/c"] });
+      removeWorkspaceProjectFolder(id, "/srv/a");
+      removeWorkspaceProjectFolder(id, "/srv/c");
+      expect(findWorkspaceProject(readWorkspaceProjects(), id)).toMatchObject({ path: "", folders: [] });
+    });
+
+    it("改名只改名字", () => {
+      const project = rememberWorkspaceProject("/srv/app")!;
+      renameWorkspaceProject(project.id, "  新名字 ");
+      expect(findWorkspaceProject(readWorkspaceProjects(), project.id)).toMatchObject({ name: "新名字", path: "/srv/app" });
+      expect(renameWorkspaceProject(project.id, "  ")).toBeNull();
+    });
+
+    it("文件夹挪了位置：换成新路径，主文件夹身份、顺序、新对话默认目录都跟着变", () => {
+      const { id } = createWorkspaceProject("挪过", ["/old/a", "/old/b"]);
+      setWorkspaceProjectPrimary(id, "/old/b");
+      writeWorkspacePath("/old/b");
+      replaceWorkspaceProjectFolder(id, "/old/b", "/new/b");
+      expect(findWorkspaceProject(readWorkspaceProjects(), id)).toMatchObject({
+        path: "/new/b",
+        folders: ["/old/a", "/new/b"],
+      });
+      expect(readWorkspacePath()).toBe("/new/b");
+      expect(projectForWorkspace(readWorkspaceProjects(), "/new/b")?.id).toBe(id);
+      expect(projectForWorkspace(readWorkspaceProjects(), "/old/b")).toBeNull();
+    });
+
+    it("一个文件夹只归一个项目：拿走自动建的项目的唯一文件夹会去掉那个项目，起过名的留着", () => {
+      const auto = rememberWorkspaceProject("/srv/shared")!;
+      const named = createWorkspaceProject("我的项目", ["/srv/named"]);
+      writePinnedWorkspaceProjectPaths([auto.id, named.id]);
+      const target = createWorkspaceProject("目标");
+      expect(workspaceFolderOwner("/srv/shared", target.id)?.id).toBe(auto.id);
+
+      addWorkspaceProjectFolder(target.id, "/srv/shared");
+      addWorkspaceProjectFolder(target.id, "/srv/named");
+      const projects = readWorkspaceProjects();
+      expect(projectForWorkspace(projects, "/srv/shared")?.id).toBe(target.id);
+      expect(projects.some((project) => project.id === auto.id)).toBe(false);
+      expect(findWorkspaceProject(projects, named.id)).toMatchObject({ name: "我的项目", folders: [] });
+      expect(Array.from(readPinnedWorkspaceProjectPaths())).toEqual([named.id]);
+    });
+
+    it("对话迁到新文件夹：别名一起改，项目里能按新路径找到", () => {
+      rememberSessionMapping("gw-7", "20261220_000000_abcdef");
+      rememberSessionWorkspace("gw-7", "/old/proj");
+      expect(sessionIdsInWorkspace("/old/proj").sort()).toEqual(["20261220_000000_abcdef", "gw-7"]);
+
+      const project = projectForWorkspace(readWorkspaceProjects(), "/old/proj")!;
+      replaceWorkspaceProjectFolder(project.id, "/old/proj", "/new/proj");
+      moveSessionWorkspaces(["20261220_000000_abcdef"], "/new/proj");
+      expect(readSessionWorkspaceMap()).toMatchObject({
+        "gw-7": "/new/proj",
+        "20261220_000000_abcdef": "/new/proj",
+      });
+      expect(sessionIdsInWorkspace("/old/proj")).toEqual([]);
+      expect(readWorkspaceProjects()).toHaveLength(1);
+    });
+
+    it("删除项目按 id，所有文件夹下的对话一起解除归属", () => {
+      const { id } = createWorkspaceProject("要删", ["/srv/x", "/srv/y"]);
+      rememberSessionWorkspace("s-x", "/srv/x");
+      rememberSessionWorkspace("s-y", "/srv/y");
+      rememberSessionWorkspace("s-z", "/srv/z");
+      writePinnedWorkspaceProjectPaths([id]);
+      removeWorkspaceProject(id);
+      expect(readSessionWorkspaceMap()).toEqual({ "s-z": "/srv/z" });
+      expect(Array.from(readPinnedWorkspaceProjectPaths())).toEqual([]);
+    });
   });
 });

@@ -38,15 +38,19 @@ import {
   useSessionRowActions,
   type UseSessionRowActions,
 } from "@/components/session-actions";
+import type { SessionMoveTarget } from "@/components/session-actions/session-row-menu";
 import {
+  projectForWorkspace,
   readPinnedWorkspaceProjectPaths,
   readSessionWorkspaceMap,
   readWorkspaceProjects,
   subscribeWorkspaceChanges,
   unpinWorkspaceProjects,
   workspaceNameFromPath,
+  workspaceProjectRoute,
   type WorkspaceProject,
 } from "@/lib/workspaces";
+import { useWorkspaceActions } from "@/hooks/use-workspace-actions";
 import type { SessionSummary } from "@hermes/protocol";
 import { AgentRosterSection } from "@/components/bots/agent-roster-section";
 import { useAgents } from "@/hooks/use-agents";
@@ -104,6 +108,9 @@ interface SessionRowProps {
   onHover?: () => void;
   onBranch: () => void;
   branching?: boolean;
+  moveTargets?: SessionMoveTarget[];
+  currentProjectId?: string | null;
+  onMoveToProject?: (projectId: string) => void;
 }
 
 function SessionRow({
@@ -120,6 +127,9 @@ function SessionRow({
   onHover,
   onBranch,
   branching = false,
+  moveTargets,
+  currentProjectId,
+  onMoveToProject,
 }: SessionRowProps) {
   const title = sessionDisplayTitle(session);
   const dotState = state === "idle" ? undefined : state;
@@ -196,6 +206,9 @@ function SessionRow({
           onExport={() => void actions.handleExport(session)}
           onArchive={() => actions.handleArchive(session)}
           onDelete={() => actions.openDeleteDialog([session])}
+          moveTargets={moveTargets}
+          currentProjectId={currentProjectId}
+          onMoveToProject={onMoveToProject}
         />
       </Popover.Root>
     </div>
@@ -276,33 +289,60 @@ export function WorkbenchSidebar() {
     [pinnedSessionIds, runtimeBySession, sessions],
   );
 
+  // 置顶按项目 id 记；老数据的 id 就是原路径。
   const pinnedProjects = useMemo(
     () => {
-      const projectByPath = new Map(projects.map((project) => [project.path, project]));
-      return Array.from(pinnedProjectPaths).flatMap((path) => {
-        const project = projectByPath.get(path);
+      const projectById = new Map(projects.map((project) => [project.id, project]));
+      return Array.from(pinnedProjectPaths).flatMap((id) => {
+        const project = projectById.get(id);
         return project ? [project] : [];
       });
     },
     [pinnedProjectPaths, projects],
   );
 
-  const projectNameBySessionId = useMemo(() => {
-    const projectNameByPath = new Map(projects.map((project) => [project.path, project.name]));
-    return new Map(
-      Object.entries(sessionWorkspaceMap).flatMap(([sessionId, workspacePath]) => {
-        const projectName = projectNameByPath.get(workspacePath) ?? workspaceNameFromPath(workspacePath);
-        return projectName ? [[sessionId, projectName]] : [];
-      }),
-    );
-  }, [projects, sessionWorkspaceMap]);
+  const projectBySessionId = useMemo(() => new Map(
+    Object.entries(sessionWorkspaceMap).flatMap(([sessionId, workspacePath]) => {
+      const project = projectForWorkspace(projects, workspacePath);
+      const name = project?.name ?? workspaceNameFromPath(workspacePath);
+      return name ? [[sessionId, { id: project?.id ?? null, name }] as const] : [];
+    }),
+  ), [projects, sessionWorkspaceMap]);
+  const projectNameBySessionId = useMemo(
+    () => new Map(Array.from(projectBySessionId, ([id, project]) => [id, project.name])),
+    [projectBySessionId],
+  );
 
   useEffect(() => {
     if (pinnedProjectPaths.size === 0) return;
-    const livePaths = new Set(projects.map((project) => project.path));
-    const stalePaths = Array.from(pinnedProjectPaths).filter((path) => !livePaths.has(path));
-    if (stalePaths.length > 0) setPinnedProjectPaths(unpinWorkspaceProjects(stalePaths));
+    const liveIds = new Set(projects.map((project) => project.id));
+    const staleIds = Array.from(pinnedProjectPaths).filter((id) => !liveIds.has(id));
+    if (staleIds.length > 0) setPinnedProjectPaths(unpinWorkspaceProjects(staleIds));
   }, [pinnedProjectPaths, projects]);
+
+  // 「移到项目」：经内核 session.workspace.move 改对话的工作目录，失败弹窗说明原因。
+  const { moveSessionToProject } = useWorkspaceActions();
+  const [moveError, setMoveError] = useState("");
+  const moveTargets = useMemo<SessionMoveTarget[]>(
+    () => projects.map((project) => ({ id: project.id, name: project.name, path: project.path })),
+    [projects],
+  );
+  const moveProps = (sess: SessionSummary) => ({
+    moveTargets,
+    currentProjectId: projectBySessionId.get(sess.id)?.id ?? null,
+    onMoveToProject: (projectId: string) => {
+      const project = projects.find((item) => item.id === projectId);
+      if (!project) return;
+      setMoveError("");
+      moveSessionToProject({
+        sessionId: sess.id,
+        profile: ownerOf(sess),
+        busy: isSessionRunning(sess, runtimeBySession),
+      }, project).catch((error: unknown) => {
+        setMoveError(error instanceof Error ? error.message : String(error));
+      });
+    },
+  });
 
   const ownerOf = (sess: SessionSummary) => sess.profile ?? sessionProfileOf(sess.id) ?? profile;
   const profileTag = (sess: SessionSummary) => {
@@ -470,6 +510,7 @@ export function WorkbenchSidebar() {
                   active={sessionIdMatches(sess.id, activeSessionId)}
                   meta={running ? `${modelShort(sess.model)} · ${elapsed(sess.started_at, now)}` : relTime(ts, now)}
                   projectName={projectNameBySessionId.get(sess.id)}
+                  {...moveProps(sess)}
                   profileName={profileTag(sess)}
                   pinned={pinnedSessionIds.has(sess.id)}
                   menuDisabled={running}
@@ -499,15 +540,15 @@ export function WorkbenchSidebar() {
             </button>
           ) : (
             pinnedProjects.map((proj) => {
-              const target = `/projects/${encodeURIComponent(proj.path)}`;
+              const target = workspaceProjectRoute(proj);
               return (
                 <button
                   type="button"
-                  key={proj.path}
+                  key={proj.id}
                   className={s.sideItem}
                   data-active={location.pathname === target ? "true" : undefined}
                   onClick={() => navigate(target)}
-                  title={proj.path}
+                  title={proj.path || proj.name}
                 >
                   <span className={s.sideItemIcon}>
                     <Folder size={16} />
@@ -536,6 +577,7 @@ export function WorkbenchSidebar() {
                   active={sessionIdMatches(sess.id, activeSessionId)}
                   meta={meta}
                   projectName={projectNameBySessionId.get(sess.id)}
+                  {...moveProps(sess)}
                   profileName={profileTag(sess)}
                   pinned={pinnedSessionIds.has(sess.id)}
                   actions={rowActions}
@@ -575,6 +617,14 @@ export function WorkbenchSidebar() {
         <SessionExportErrorModal
           error={rowActions.exportError}
           onClose={rowActions.clearExportError}
+        />
+      ) : null}
+
+      {moveError ? (
+        <SessionBranchErrorModal
+          title="无法移动对话"
+          error={moveError}
+          onClose={() => setMoveError("")}
         />
       ) : null}
 

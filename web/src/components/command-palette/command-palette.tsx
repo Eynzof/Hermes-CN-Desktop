@@ -77,7 +77,8 @@ const ICONS: Record<CommandPaletteIconKey, LucideIcon> = {
 };
 
 function sortProjectsForFileSearch(projects: readonly WorkspaceProject[]): WorkspaceProject[] {
-  return [...projects]
+  return projects
+    .filter((project) => project.path)
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, FILE_PROJECT_LIMIT);
 }

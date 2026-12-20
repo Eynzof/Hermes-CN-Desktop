@@ -23,6 +23,7 @@ import { useModelInfo } from "@/hooks/use-config";
 import {
   readWorkspaceProjects,
   subscribeWorkspaceChanges,
+  workspaceProjectRoute,
   type WorkspaceProject,
 } from "@/lib/workspaces";
 import { ProfileSelector } from "./profile-selector";
@@ -246,15 +247,15 @@ export function Sidebar() {
             </button>
           ) : (
             sortedProjects.slice(0, PROJECT_QUICK_LIMIT).map((project) => {
-              const target = `/projects/${encodeURIComponent(project.path)}`;
+              const target = workspaceProjectRoute(project);
               return (
                 <NavItem
-                  key={project.path}
+                  key={project.id}
                   icon={Folder}
                   label={project.name}
                   active={path === target}
                   onClick={() => navigate(target)}
-                  title={project.path}
+                  title={project.path || project.name}
                 />
               );
             })

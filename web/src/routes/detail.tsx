@@ -94,7 +94,15 @@ import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-promp
 import { StallNotice } from "@/components/chat/stall-notice";
 import { SubagentPanel, useSessionCliDelegations, useSessionSubagents } from "@/components/chat/subagent-panel";
 import { PreviewRail } from "@/components/chat/preview-rail/preview-rail";
-import { rememberSessionWorkspace } from "@/lib/workspaces";
+import {
+  projectForWorkspace,
+  readWorkspaceProjects,
+  rememberSessionWorkspace,
+  resolveSessionWorkspace,
+  subscribeWorkspaceChanges,
+} from "@/lib/workspaces";
+import { useFolderStatus } from "@/hooks/use-folder-status";
+import { useWorkspaceActions } from "@/hooks/use-workspace-actions";
 import { useSessionPreviewPanel } from "@/hooks/use-session-preview-panel";
 import { activeCliDelegationCount, clearFinishedCliDelegationsAtom } from "@/stores/cli-delegations";
 import { activeSubagentCount, clearFinishedSubagentsAtom } from "@/stores/subagents";
@@ -305,12 +313,59 @@ export function DetailRoute() {
 
   // Only Core can establish the directory used by this conversation's tools.
   const storedSession = sessionData ?? sessionSummary;
-  const sessionWorkspace = storedSession?.cwd?.trim() || "";
+  const backendWorkspace = storedSession?.cwd?.trim() || "";
   const storedSessionId = storedSession?.id;
+  // 文件夹被挪走后，内核续聊时会把对话的 cwd 悄悄换成最近一级还在的上级目录（或它的 git 根）
+  // 并写回库里（session_workdir._display_session_cwd）。本地记的文件夹和内核的不一样、且本地记的
+  // 已经不存在时，认定是被这样“修”过：仍按原文件夹显示并提示失效，也不把对话改记到上级目录，
+  // 免得它从原项目里消失。
+  const [workspaceRecordVersion, setWorkspaceRecordVersion] = useState(0);
+  useEffect(() => subscribeWorkspaceChanges(() => setWorkspaceRecordVersion((version) => version + 1)), []);
+  const recordedWorkspace = useMemo(
+    () => resolveSessionWorkspace(null, [storedSessionId, restSessionId, taskId]),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 本地记录变了要重读
+    [restSessionId, storedSessionId, taskId, workspaceRecordVersion],
+  );
+  const driftedFrom = recordedWorkspace && backendWorkspace && recordedWorkspace !== backendWorkspace
+    ? recordedWorkspace
+    : "";
+  const driftedFromStatus = useFolderStatus(driftedFrom);
+  const sessionWorkspace = driftedFrom && driftedFromStatus === "missing" ? driftedFrom : backendWorkspace;
   useEffect(() => {
     // The Projects view indexes sessions by their confirmed workspace.
-    if (storedSessionId && sessionWorkspace) rememberSessionWorkspace(storedSessionId, sessionWorkspace);
-  }, [storedSessionId, sessionWorkspace]);
+    if (!storedSessionId || !backendWorkspace) return;
+    if (driftedFrom && driftedFromStatus !== "ok") return;
+    rememberSessionWorkspace(storedSessionId, backendWorkspace);
+  }, [backendWorkspace, driftedFrom, driftedFromStatus, storedSessionId]);
+  const sessionWorkspaceMissing = useFolderStatus(sessionWorkspace) === "missing";
+  // 文件夹不存在时不把它当工作区告诉模型，工具实际用的是内核的 cwd。
+  const effectiveWorkspace = sessionWorkspaceMissing ? backendWorkspace : sessionWorkspace;
+  const workspaceActions = useWorkspaceActions();
+  // 输入框里的“更改工作目录”。文件夹已经不存在、又是某个项目的文件夹时，按“文件夹挪了位置”
+  // 处理：整个项目换成新路径，项目里记在旧路径下的对话一起迁过去。
+  const onChangeSessionWorkspace = useCallback(async (path: string) => {
+    const sessionIds = [taskId, restSessionId, runtimeSessionId, storedSessionId];
+    if (sessionWorkspaceMissing && sessionWorkspace && !runtimeIsBusy) {
+      const project = projectForWorkspace(readWorkspaceProjects(), sessionWorkspace);
+      if (project) {
+        const outcome = await workspaceActions.relocateProjectFolder(
+          project, sessionWorkspace, path, sessionsData?.sessions ?? [],
+        );
+        if (sessionIds.some((id) => id && outcome.moved.includes(id))) return;
+      }
+    }
+    await workspaceActions.changeSessionCwd({
+      cwd: path,
+      runtimeSessionId,
+      storedSessionId: storedSessionId ?? restSessionId,
+      profile: ownerProfile,
+      busy: runtimeIsBusy,
+      sessionIds,
+    });
+  }, [
+    ownerProfile, restSessionId, runtimeIsBusy, runtimeSessionId, sessionWorkspace, sessionWorkspaceMissing,
+    sessionsData?.sessions, storedSessionId, taskId, workspaceActions,
+  ]);
   const composerDraftKey = useMemo(
     () => composerDraftStorageKey({
       kind: "session",
@@ -485,8 +540,11 @@ export function DetailRoute() {
     if (!taskId) return;
     await submitRecoverable({
       kind: "existing", sessionId: taskId, persistentId: restSessionId, connect: connectForPrompt, ...delivery,
-    }, { ...payload, workspacePath: sessionWorkspace || undefined }, { updateAttachment });
-  }, [connectForPrompt, restSessionId, sessionWorkspace, submitRecoverable, taskId]);
+    }, {
+      ...payload,
+      workspacePath: (sessionWorkspaceMissing ? "" : sessionWorkspace) || undefined,
+    }, { updateAttachment });
+  }, [connectForPrompt, restSessionId, sessionWorkspace, sessionWorkspaceMissing, submitRecoverable, taskId]);
 
   const pendingClarification = runtime.pendingClarifications?.[0];
   const removeClarification = useSetAtom(removeClarificationAtom);
@@ -900,6 +958,8 @@ export function DetailRoute() {
               key={routeDraftKey ?? taskId}
               flushBottom
               sessionWorkspacePath={sessionWorkspace}
+              sessionWorkspaceMissing={sessionWorkspaceMissing}
+              onChangeSessionWorkspace={restSessionId || runtimeSessionId ? onChangeSessionWorkspace : undefined}
               initial={composerInitial}
               initialNonce={composerInitialNonce}
               initialAttachments={hasActiveComposerPrefill ? composerPrefill.attachments : undefined}
@@ -941,7 +1001,7 @@ export function DetailRoute() {
                 completePath: (word) =>
                   completePath(word, {
                     sessionId: runtimeSessionId ?? undefined,
-                    cwd: sessionWorkspace || undefined,
+                    cwd: effectiveWorkspace || undefined,
                   }),
                 sessions: sessionsData?.sessions,
                 profile: activeProfile,
@@ -955,7 +1015,7 @@ export function DetailRoute() {
         {preview.panel && taskId ? (
           <PreviewRail
             sessionId={taskId}
-            workspaceRoot={sessionWorkspace}
+            workspaceRoot={effectiveWorkspace}
             active={preview.panel}
             onSelect={preview.select}
             onClose={() => preview.select(null)}

@@ -25,7 +25,7 @@ function session(id: string, title: string, preview = ""): SessionSummary {
 }
 
 function project(path: string, name: string): WorkspaceProject {
-  return { path, name, createdAt: 1, updatedAt: 2 };
+  return { id: path, path, name, folders: [path], createdAt: 1, updatedAt: 2 };
 }
 
 function skill(name: string, description: string, enabled = true): SkillInfo {

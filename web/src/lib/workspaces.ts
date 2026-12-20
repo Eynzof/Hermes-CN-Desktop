@@ -1,14 +1,27 @@
 import { readUiValue, removeUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
 import { resolveSessionIdAliases } from "@/lib/session-map";
 import { runtime } from "@/lib/runtime";
+/**
+ * 一个项目：名字 + 零到多个文件夹，其中一个是主文件夹（`path`）。
+ *
+ * 项目存在 Desktop 自己的 ui-store 里，不是内核的 `projects.*`。老版本一个项目就是
+ * 一个路径，读回来时 `id` 取原路径、`folders` 只有它，所以老数据和按路径存的置顶
+ * 都不用迁移。对话按它的工作目录（会话 cwd）落在某个文件夹上，就算这个项目的对话。
+ */
 export interface WorkspaceProject {
+  id: string;
+  /** 主文件夹；没有文件夹的项目是 ""。 */
   path: string;
   name: string;
+  /** 全部文件夹，按添加顺序；主文件夹也在里面。 */
+  folders: string[];
   createdAt: number;
   updatedAt: number;
 }
 
 export const WORKSPACE_STORAGE_KEY = "hermes-cn-ui.workspacePath";
+
+const UNNAMED_PROJECT = "未命名项目";
 
 const WORKSPACE_PROJECTS_STORAGE_KEY = "hermes-cn-ui.workspaceProjects";
 const SESSION_WORKSPACE_STORAGE_KEY = "hermes-cn-ui.sessionWorkspaces";
@@ -88,31 +101,93 @@ export function writeWorkspacePath(path: string): void {
 export function readWorkspaceProjects(): WorkspaceProject[] {
   const rawValue = readJSON<unknown>(WORKSPACE_PROJECTS_STORAGE_KEY, []);
   const raw = Array.isArray(rawValue) ? rawValue : [];
-  const seen = new Set<string>();
+  const seenIds = new Set<string>();
+  // 一个文件夹只归一个项目，重复的留给先出现的那个。
+  const seenFolders = new Set<string>();
   return raw.flatMap((item) => {
     if (!isRecord(item)) return [];
-    const path = normalizeWorkspacePath(item.path);
-    if (!path || seen.has(path)) return [];
-    seen.add(path);
+    const storedPath = normalizeWorkspacePath(item.path);
+    const storedId = typeof item.id === "string" ? item.id.trim() : "";
+    const id = storedId || storedPath;
+    if (!id || seenIds.has(id)) return [];
+    // 老数据只有 path；新数据 folders 按添加顺序，path 是其中的主文件夹。
+    const allFolders = normalizeWorkspacePathList([
+      ...(Array.isArray(item.folders) ? item.folders : []),
+      ...(storedPath ? [storedPath] : []),
+    ]).filter((folder) => !seenFolders.has(folder));
+    if (!storedId && allFolders.length === 0) return [];
+    seenIds.add(id);
+    for (const folder of allFolders) seenFolders.add(folder);
+    const path = storedPath && allFolders.includes(storedPath) ? storedPath : allFolders[0] ?? "";
     const name = typeof item.name === "string" ? item.name.trim() : "";
     const createdAt = typeof item.createdAt === "number" && Number.isFinite(item.createdAt) ? item.createdAt : Date.now();
     const updatedAt = typeof item.updatedAt === "number" && Number.isFinite(item.updatedAt) ? item.updatedAt : Date.now();
     return [{
+      id,
       path,
-      name: name || workspaceNameFromPath(path),
+      name: name || (path ? workspaceNameFromPath(path) : UNNAMED_PROJECT),
+      folders: allFolders,
       createdAt,
       updatedAt,
     }];
   });
 }
 
+function writeWorkspaceProjects(projects: WorkspaceProject[]): void {
+  writeJSON(
+    WORKSPACE_PROJECTS_STORAGE_KEY,
+    projects.map(({ id, path, name, folders, createdAt, updatedAt }) => ({
+      id, path, name, folders, createdAt, updatedAt,
+    })),
+  );
+}
+
+function newProjectId(): string {
+  const random = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID().replace(/-/g, "").slice(0, 12)
+    : Math.random().toString(36).slice(2, 14);
+  return `prj_${random}`;
+}
+
+/** 按 id 找项目；老链接（`/projects/<路径>`）按文件夹路径也能找到。 */
+export function findWorkspaceProject(
+  projects: readonly WorkspaceProject[],
+  key: string | null | undefined,
+): WorkspaceProject | null {
+  const raw = typeof key === "string" ? key.trim() : "";
+  if (!raw) return null;
+  const byId = projects.find((project) => project.id === raw);
+  if (byId) return byId;
+  const path = normalizeWorkspacePath(raw);
+  return projects.find((project) => project.folders.includes(path)) ?? null;
+}
+
+/** 这个工作目录属于哪个项目（文件夹完全相同才算）。 */
+export function projectForWorkspace(
+  projects: readonly WorkspaceProject[],
+  workspacePath: string | null | undefined,
+): WorkspaceProject | null {
+  const path = normalizeWorkspacePath(workspacePath);
+  if (!path) return null;
+  return projects.find((project) => project.folders.includes(path)) ?? null;
+}
+
+/** 项目详情页的地址。 */
+export function workspaceProjectRoute(project: Pick<WorkspaceProject, "id">): string {
+  return `/projects/${encodeURIComponent(project.id)}`;
+}
+
+/**
+ * 记住一个文件夹对应的项目：已经属于某个项目就只刷新时间（给了名字顺带改名），
+ * 否则新建一个只有这个文件夹的项目。
+ */
 export function rememberWorkspaceProject(path: string, name?: string): WorkspaceProject | null {
   const normalized = normalizeWorkspacePath(path);
   if (!normalized) return null;
 
   const now = Date.now();
   const projects = readWorkspaceProjects();
-  const existing = projects.find((item) => item.path === normalized);
+  const existing = projectForWorkspace(projects, normalized);
   const displayName = typeof name === "string" ? name.trim() : "";
   const nextProject: WorkspaceProject = existing
     ? {
@@ -121,18 +196,149 @@ export function rememberWorkspaceProject(path: string, name?: string): Workspace
         updatedAt: now,
       }
     : {
+        id: newProjectId(),
         path: normalized,
         name: displayName || workspaceNameFromPath(normalized),
+        folders: [normalized],
         createdAt: now,
         updatedAt: now,
       };
 
-  const next = [
+  writeWorkspaceProjects([
     nextProject,
-    ...projects.filter((item) => item.path !== normalized),
-  ];
-  writeJSON(WORKSPACE_PROJECTS_STORAGE_KEY, next);
+    ...projects.filter((item) => item.id !== nextProject.id),
+  ]);
   return nextProject;
+}
+
+/** 新建项目，可以先不给文件夹。 */
+export function createWorkspaceProject(name: string, folders: string[] = []): WorkspaceProject {
+  const now = Date.now();
+  const projects = readWorkspaceProjects();
+  const clean = normalizeWorkspacePathList(folders);
+  const taken = new Set(projects.flatMap((project) => project.folders));
+  const owned = clean.filter((folder) => !taken.has(folder));
+  const project: WorkspaceProject = {
+    id: newProjectId(),
+    path: owned[0] ?? "",
+    name: name.trim() || (owned[0] ? workspaceNameFromPath(owned[0]) : UNNAMED_PROJECT),
+    folders: owned,
+    createdAt: now,
+    updatedAt: now,
+  };
+  writeWorkspaceProjects([project, ...projects]);
+  return project;
+}
+
+function updateWorkspaceProject(
+  key: string,
+  change: (project: WorkspaceProject, others: WorkspaceProject[]) => WorkspaceProject,
+): WorkspaceProject | null {
+  const projects = readWorkspaceProjects();
+  const current = findWorkspaceProject(projects, key);
+  if (!current) return null;
+  const others = projects.filter((item) => item.id !== current.id);
+  const changed = change(current, others);
+  const folders = normalizeWorkspacePathList(changed.folders);
+  const next: WorkspaceProject = {
+    ...changed,
+    folders,
+    path: folders.includes(changed.path) ? changed.path : folders[0] ?? "",
+    updatedAt: Date.now(),
+  };
+  // 一个文件夹只属于一个项目：挪进来的文件夹从别的项目里拿掉，别的项目因此一个
+  // 文件夹都不剩、又是自动建的（名字就是文件夹名）时整个去掉。
+  const claimed = new Set(next.folders);
+  const removedIds: string[] = [];
+  const rest = others.flatMap((item) => {
+    if (!item.folders.some((folder) => claimed.has(folder))) return [item];
+    const remaining = item.folders.filter((folder) => !claimed.has(folder));
+    const autoNamed = item.folders.some((folder) => workspaceNameFromPath(folder) === item.name);
+    if (remaining.length === 0 && autoNamed) {
+      removedIds.push(item.id);
+      return [];
+    }
+    return [{
+      ...item,
+      folders: remaining,
+      path: remaining.includes(item.path) ? item.path : remaining[0] ?? "",
+    }];
+  });
+  writeWorkspaceProjects(projects.flatMap((item) => {
+    if (item.id === current.id) return [next];
+    return rest.filter((other) => other.id === item.id);
+  }));
+  if (removedIds.length > 0) unpinWorkspaceProjects(removedIds);
+  return next;
+}
+
+/** 这个文件夹现在归哪个项目（不含 exceptId 自己）。 */
+export function workspaceFolderOwner(path: string, exceptId?: string): WorkspaceProject | null {
+  const normalized = normalizeWorkspacePath(path);
+  if (!normalized) return null;
+  return readWorkspaceProjects().find(
+    (project) => project.id !== exceptId && project.folders.includes(normalized),
+  ) ?? null;
+}
+
+export function renameWorkspaceProject(key: string, name: string): WorkspaceProject | null {
+  const nextName = name.trim();
+  if (!nextName) return null;
+  return updateWorkspaceProject(key, (project) => ({ ...project, name: nextName }));
+}
+
+/** 追加一个文件夹；primary 为 true 时设成主文件夹。没有文件夹的项目加的第一个就是主文件夹。 */
+export function addWorkspaceProjectFolder(
+  key: string,
+  path: string,
+  options: { primary?: boolean } = {},
+): WorkspaceProject | null {
+  const folder = normalizeWorkspacePath(path);
+  if (!folder) return null;
+  return updateWorkspaceProject(key, (project) => ({
+    ...project,
+    folders: project.folders.includes(folder) ? project.folders : [...project.folders, folder],
+    path: options.primary || !project.path ? folder : project.path,
+  }));
+}
+
+/** 移除一个文件夹；移除的是主文件夹时，剩下的第一个接替。 */
+export function removeWorkspaceProjectFolder(key: string, path: string): WorkspaceProject | null {
+  const folder = normalizeWorkspacePath(path);
+  return updateWorkspaceProject(key, (project) => {
+    const folders = project.folders.filter((item) => item !== folder);
+    return { ...project, folders, path: project.path === folder ? folders[0] ?? "" : project.path };
+  });
+}
+
+export function setWorkspaceProjectPrimary(key: string, path: string): WorkspaceProject | null {
+  const folder = normalizeWorkspacePath(path);
+  return updateWorkspaceProject(key, (project) => (
+    project.folders.includes(folder) ? { ...project, path: folder } : project
+  ));
+}
+
+/**
+ * 把项目里的一个文件夹换成新路径（文件夹挪了位置），位置和主文件夹身份不变。
+ * 只改项目本身；对话的工作目录由调用方经内核迁移后再用 {@link moveSessionWorkspaces} 记下。
+ */
+export function replaceWorkspaceProjectFolder(
+  key: string,
+  fromPath: string,
+  toPath: string,
+): WorkspaceProject | null {
+  const from = normalizeWorkspacePath(fromPath);
+  const to = normalizeWorkspacePath(toPath);
+  if (!to) return null;
+  const project = updateWorkspaceProject(key, (current) => {
+    const folders = current.folders.includes(from)
+      ? current.folders.map((item) => (item === from ? to : item))
+      : [...current.folders, to];
+    const path = current.path === from || !current.path ? to : current.path;
+    return { ...current, folders, path };
+  });
+  if (project && from && readWorkspacePath() === from) writeWorkspacePath(to);
+  return project;
 }
 
 export function readPinnedWorkspaceProjectPaths(): Set<string> {
@@ -195,24 +401,25 @@ function withSessionIdAliases(map: Record<string, string>): Record<string, strin
   return expanded;
 }
 
-export function removeWorkspaceProject(path: string): void {
-  const normalized = normalizeWorkspacePath(path);
-  if (!normalized) return;
+export function removeWorkspaceProject(key: string): void {
+  const projects = readWorkspaceProjects();
+  const project = findWorkspaceProject(projects, key);
+  if (!project) return;
 
-  const projects = readWorkspaceProjects().filter((item) => item.path !== normalized);
+  const folders = new Set(project.folders);
   const sessionMap = readRawSessionWorkspaceMap();
   const nextSessionMap = Object.fromEntries(
-    Object.entries(sessionMap).filter(([, workspacePath]) => workspacePath !== normalized),
+    Object.entries(sessionMap).filter(([, workspacePath]) => !folders.has(workspacePath)),
   );
 
-  writeJSON(WORKSPACE_PROJECTS_STORAGE_KEY, projects);
+  writeWorkspaceProjects(projects.filter((item) => item.id !== project.id));
   writeJSON(SESSION_WORKSPACE_STORAGE_KEY, nextSessionMap);
 
-  if (readWorkspacePath() === normalized) {
+  if (folders.has(readWorkspacePath())) {
     writeWorkspacePath("");
   }
 
-  unpinWorkspaceProjects([normalized]);
+  unpinWorkspaceProjects([project.id, ...project.folders]);
 }
 
 export function readSessionWorkspaceMap(): Record<string, string> {
@@ -231,6 +438,39 @@ export function rememberSessionWorkspace(sessionId: string | null | undefined, p
   }
   writeJSON(SESSION_WORKSPACE_STORAGE_KEY, map);
   rememberWorkspaceProject(normalizedPath);
+}
+
+/**
+ * 对话的工作目录在内核里已经改好（`session.cwd.set` / `session.workspace.move`）后，
+ * 把本地的对话 → 文件夹记录跟着改：这些 id 及其别名都指到新文件夹。
+ */
+export function moveSessionWorkspaces(sessionIds: Array<string | null | undefined>, path: string): void {
+  const normalizedPath = normalizeWorkspacePath(path);
+  if (!normalizedPath) return;
+  const map = readRawSessionWorkspaceMap();
+  let changed = false;
+  for (const sessionId of sessionIds) {
+    const key = sessionId?.trim();
+    if (!key) continue;
+    const aliases = resolveSessionIdAliases(key, { includeExpired: true });
+    for (const alias of [key, ...aliases]) {
+      if (map[alias] !== normalizedPath) {
+        map[alias] = normalizedPath;
+        changed = true;
+      }
+    }
+  }
+  if (changed) writeJSON(SESSION_WORKSPACE_STORAGE_KEY, map);
+  rememberWorkspaceProject(normalizedPath);
+}
+
+/** 记录在这个文件夹下的对话 id（含别名）。 */
+export function sessionIdsInWorkspace(path: string): string[] {
+  const normalized = normalizeWorkspacePath(path);
+  if (!normalized) return [];
+  return Object.entries(readRawSessionWorkspaceMap())
+    .filter(([, workspacePath]) => workspacePath === normalized)
+    .map(([sessionId]) => sessionId);
 }
 
 /**
