@@ -6,6 +6,8 @@ import { LoadingIndicator } from "@hermes/shared-ui";
 import { assistantAvatarEffectiveAtom, assistantDisplayNameAtom, showReasoningAtom } from "@/stores/ui";
 import type { AssistantMessageStats, ChatMessage, ChatToolItem } from "./chat-types";
 import { AssistantProfileCard } from "./assistant-profile-card";
+import profileCard from "./assistant-profile-card.module.css";
+import { AgentProfileCard } from "@/components/bots/agent-profile-card";
 import { AssistantIdentityContext } from "./assistant-identity";
 import { TeammateCard } from "@/components/bots/teammate-card";
 import { parseTeammateIncoming, parseTeammateReply } from "@/lib/bots/teammate-messages";
@@ -895,6 +897,16 @@ function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, sp
   const hasBlocks = !isUser && Boolean(message.blocks?.length);
   const hasSkillInvocation = isSkillInvocationText(message.text);
   const messageStats = message.stats ?? sessionUsageFallbackStats(message, sessionUsage);
+  const avatarTrigger = (
+    <button
+      type="button"
+      className={s.avatarButton}
+      title={`查看 ${assistantDisplayName} 资料`}
+      aria-label={`查看 ${assistantDisplayName} 资料`}
+    >
+      <img className={s.rowAvatar} src={assistantAvatarDataUrl} alt="" />
+    </button>
+  );
 
   if (teammate) {
     return (
@@ -972,18 +984,20 @@ function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, sp
           不显示头像与昵称，气泡右贴。 */}
       {!isUser ? (
         <div className={s.avatarCol}>
-          <AssistantProfileCard
-            model={progressModel || sessionUsage?.model}
-            trigger={
-              <button type="button" className={s.avatarButton} title={`查看 ${assistantDisplayName} 资料`}>
-                <img
-                  className={s.rowAvatar}
-                  src={assistantAvatarDataUrl}
-                  alt={`${assistantDisplayName} 头像`}
-                />
-              </button>
-            }
-          />
+          {identity?.profile ? (
+            // 智能体常驻对话：弹这个智能体自己的资料卡，按钮作用在它的档案上。
+            <AgentProfileCard
+              profile={identity.profile}
+              name={assistantDisplayName}
+              handle={identity.handle}
+              avatar={<img className={profileCard.bigAvatar} src={assistantAvatarDataUrl} alt={`${assistantDisplayName} 头像`} />}
+              actions={["edit", "soul", "model"]}
+              links={["skills", "profiles"]}
+              trigger={avatarTrigger}
+            />
+          ) : (
+            <AssistantProfileCard model={progressModel || sessionUsage?.model} trigger={avatarTrigger} />
+          )}
         </div>
       ) : null}
       <div className={s.messageContent}>

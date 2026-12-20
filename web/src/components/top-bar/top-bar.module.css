@@ -28,6 +28,8 @@
 }
 
 .title {
+  /* 标题太长时让它先缩（标题自己负责截断），副标题和右边的按钮不被挤走。 */
+  min-width: 0;
   margin: 0;
   font-size: 13px;
   font-weight: 600;
@@ -36,9 +38,11 @@
 }
 
 .sub {
+  flex: 0 0 auto;
   font-size: 11px;
   color: var(--h-text-3);
   line-height: 1;
+  white-space: nowrap;
 }
 
 .spacer {

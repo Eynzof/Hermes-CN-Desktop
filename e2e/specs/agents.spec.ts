@@ -152,6 +152,22 @@ test("新建智能体：进名册、打开常驻对话、假模型回复、@ 补
   const after = (await rosterRow(NEW))!.canonical_session!;
   expect(after.resolved_id || after.id).toBe(botChatId);
 
+  // 常驻对话里点智能体的头像：弹它自己的资料卡（不是主档案的），「编辑人格」编辑的是它的 SOUL.md。
+  await page.getByRole("button", { name: `查看 ${NEW_TITLE} 资料` }).last().click();
+  const card = page.getByRole("dialog", { name: `${NEW_TITLE} 资料卡` });
+  await expect(card).toContainText(`@${NEW}`);
+  await expect(card).toContainText(`档案${NEW}`);
+  await expect(card.getByRole("button", { name: "更换头像" })).toHaveCount(0);
+  await card.getByRole("button", { name: "编辑人格" }).click();
+  const soul = page.getByRole("dialog", { name: /编辑 SOUL\.md/ });
+  await expect(soul).toContainText(NEW);
+  await page.keyboard.press("Escape");
+  await expect(soul).toBeHidden();
+  await page.getByRole("button", { name: `查看 ${NEW_TITLE} 资料` }).last().click();
+  await page.getByRole("dialog", { name: `${NEW_TITLE} 资料卡` }).getByRole("button", { name: "模型设置" }).click();
+  await expect(page.getByRole("dialog", { name: /模型/ })).toContainText(NEW);
+  await page.keyboard.press("Escape");
+
   // 普通对话里输入 @，不列智能体。
   await page.goto("/");
   await composer(page).fill("@");

@@ -13,6 +13,14 @@ vi.mock("@/hooks/use-agents", () => ({
   useOpenAgentChat: () => ({ mutate: vi.fn(), isPending: false }),
   useAgentAvatar: () => ({ data: null }),
 }));
+vi.mock("@/hooks/use-profiles", () => ({
+  useActiveProfileName: () => "default",
+  useProfiles: () => ({ data: [] }),
+}));
+vi.mock("@/components/profiles/profile-editors", () => ({
+  ProfileSoulDialog: () => null,
+  ProfileModelDialog: () => null,
+}));
 vi.mock("@/components/chat/markdown-renderer", () => ({
   MarkdownText: ({ text }: { text: string }) => <div>{text}</div>,
 }));

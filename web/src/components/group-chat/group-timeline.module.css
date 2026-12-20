@@ -136,18 +136,6 @@
   color: var(--h-err);
 }
 
-.cardDescription {
-  margin: 12px 0 0;
-  color: var(--h-text-2);
-  font-size: 12px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-line-clamp: 4;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
 
 /* 全局把 #root 下的文字都设成不可选（桌面应用的习惯）；消息正文要能选中复制，在这里打开。 */
 :global(#root) .userBubble,

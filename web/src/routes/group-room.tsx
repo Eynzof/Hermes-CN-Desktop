@@ -206,7 +206,9 @@ function GroupRoom() {
             <button type="button" className={s.back} aria-label="返回群聊列表" onClick={() => navigate("/groups")}>
               <ChevronLeft size={16} />
             </button>
-            {room.name}
+            <span className={s.titleText} title={room.name}>
+              {room.name}
+            </span>
           </span>
         }
         sub={`${members.length} 位成员 · ${ROUTING_LABELS[routing].title}`}

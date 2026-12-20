@@ -49,6 +49,14 @@ vi.mock("@/hooks/use-agents", () => ({
   useOpenAgentChat: () => ({ mutate: h.openChat, isPending: false }),
   useAgentAvatar: () => ({ data: null }),
 }));
+vi.mock("@/hooks/use-profiles", () => ({
+  useActiveProfileName: () => "default",
+  useProfiles: () => ({ data: [] }),
+}));
+vi.mock("@/components/profiles/profile-editors", () => ({
+  ProfileSoulDialog: () => null,
+  ProfileModelDialog: () => null,
+}));
 vi.mock("@/components/bots/agent-edit-dialog", () => ({
   AgentEditDialog: ({ agent, note }: { agent: { name: string }; note?: string }) => (
     <div role="dialog" aria-label="编辑智能体">

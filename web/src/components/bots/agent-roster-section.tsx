@@ -1,13 +1,14 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Popover } from "@hermes/shared-ui";
-import { EyeOff, MoreHorizontal, Pencil, Plus } from "lucide-react";
+import { Cpu, EyeOff, Ghost, MoreHorizontal, Pencil, Plus } from "lucide-react";
 import { useAgents, useOpenAgentChat, useUpdateAgent } from "@/hooks/use-agents";
 import { sessionIdMatches } from "@/lib/session-activity";
 import type { Agent } from "@/lib/bots/roster";
 import sidebar from "@/components/app-shell/workbench-sidebar.module.css";
 import menu from "@/components/session-actions/session-actions.module.css";
 import { AgentAvatar } from "./agent-avatar";
+import { useAgentDialogs, type AgentDialogKind } from "./agent-profile-card";
 import s from "./bots.module.css";
 
 /** 侧栏里的时间：今天显示时分，更早显示几月几日。 */
@@ -32,6 +33,7 @@ function AgentRow({
   onOpen,
   onHide,
   onEdit,
+  onDialog,
 }: {
   agent: Agent;
   active: boolean;
@@ -39,6 +41,8 @@ function AgentRow({
   onOpen: () => void;
   onHide: () => void;
   onEdit: () => void;
+  /** 编辑这个智能体自己的人格、模型。 */
+  onDialog: (kind: AgentDialogKind) => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const preview = agent.canonical?.preview || "还没聊过";
@@ -103,6 +107,16 @@ function AgentRow({
                 <Pencil size={12} /> 编辑智能体
               </button>
             </Popover.Close>
+            <Popover.Close asChild>
+              <button type="button" role="menuitem" onClick={() => onDialog("soul")}>
+                <Ghost size={12} /> 编辑人格
+              </button>
+            </Popover.Close>
+            <Popover.Close asChild>
+              <button type="button" role="menuitem" onClick={() => onDialog("model")}>
+                <Cpu size={12} /> 模型设置
+              </button>
+            </Popover.Close>
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>
@@ -119,6 +133,7 @@ export function AgentRosterSection({ activeSessionId }: { activeSessionId: strin
   const { visible, hidden } = useAgents();
   const open = useOpenAgentChat();
   const update = useUpdateAgent();
+  const dialogs = useAgentDialogs();
 
   if (visible.length === 0 && hidden.length === 0) return null;
 
@@ -145,6 +160,7 @@ export function AgentRosterSection({ activeSessionId }: { activeSessionId: strin
           onOpen={() => open.mutate(agent.name)}
           onHide={() => update.mutate({ name: agent.name, patch: { hidden: true } })}
           onEdit={() => navigate(`/agents?edit=${encodeURIComponent(agent.name)}`)}
+          onDialog={(kind) => dialogs.open(kind, agent.name)}
         />
       ))}
       {hidden.length > 0 ? (
@@ -155,6 +171,7 @@ export function AgentRosterSection({ activeSessionId }: { activeSessionId: strin
           <span className={sidebar.sideItemLabel}>已隐藏 {hidden.length} 个</span>
         </button>
       ) : null}
+      {dialogs.element}
       {open.error ? (
         <div className={s.rosterError} role="alert">
           没能打开对话：{open.error.message}

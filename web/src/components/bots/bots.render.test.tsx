@@ -17,6 +17,15 @@ vi.mock("@/hooks/use-agents", () => ({
   useAgentAvatar: () => ({ data: undefined }),
 }));
 
+vi.mock("@/hooks/use-profiles", () => ({
+  useActiveProfileName: () => "default",
+  useProfiles: () => ({ data: [{ name: "alice", model: "m", provider: "p" }] }),
+}));
+vi.mock("@/components/profiles/profile-editors", () => ({
+  ProfileSoulDialog: ({ profile }: { profile: { name: string } }) => <div role="dialog" aria-label="编辑 SOUL.md">{profile.name}</div>,
+  ProfileModelDialog: ({ profile }: { profile: { name: string } }) => <div role="dialog" aria-label="改模型">{profile.name}</div>,
+}));
+
 import { AgentRosterSection } from "./agent-roster-section";
 import { TeammateCard } from "./teammate-card";
 import { BotChatNote } from "./bot-chat-note";
@@ -131,5 +140,21 @@ describe("常驻对话顶部的说明", () => {
     cleanup();
     const again = render(<BotChatNote label="研究员" />);
     expect(again.container.innerHTML).toBe("");
+  });
+});
+
+describe("侧栏智能体行的菜单", () => {
+  it("「编辑人格」「模型设置」打开这个智能体档案自己的编辑框", () => {
+    render(
+      <MemoryRouter>
+        <AgentRosterSection activeSessionId={null} />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "研究员 的操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /编辑人格/ }));
+    expect(screen.getByRole("dialog", { name: "编辑 SOUL.md" }).textContent).toBe("alice");
+    fireEvent.click(screen.getByRole("button", { name: "研究员 的操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /模型设置/ }));
+    expect(screen.getByRole("dialog", { name: "改模型" }).textContent).toBe("alice");
   });
 });

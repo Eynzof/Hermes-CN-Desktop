@@ -288,7 +288,9 @@ export function DetailRoute() {
   });
   const chatAgentAvatarUrl = useAgentAvatarUrl(chatAgent);
   const assistantIdentity = useMemo<AssistantIdentity | null>(
-    () => (chatAgent ? { name: chatAgent.label, avatarUrl: chatAgentAvatarUrl } : null),
+    () => (chatAgent
+      ? { name: chatAgent.label, avatarUrl: chatAgentAvatarUrl, profile: chatAgent.name, handle: chatAgent.handle }
+      : null),
     [chatAgent, chatAgentAvatarUrl],
   );
   const mentionAgents = useMemo(
