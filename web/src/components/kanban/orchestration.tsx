@@ -4,7 +4,7 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Input } from "@hermes/shared-ui";
+import { Button, Input, Select } from "@hermes/shared-ui";
 import {
   autoDescribeProfile,
   fetchOrchestration,
@@ -38,8 +38,7 @@ function ProfilePicker({
   return (
     <label className={s.field}>
       <FieldLabel>{label}</FieldLabel>
-      <select
-        className={s.select}
+      <Select
         aria-label={label}
         value={value || DEFAULT_SENTINEL}
         onChange={(event) => onSave(event.target.value === DEFAULT_SENTINEL ? "" : event.target.value)}
@@ -50,7 +49,7 @@ function ProfilePicker({
             {profile.name}
           </option>
         ))}
-      </select>
+      </Select>
     </label>
   );
 }

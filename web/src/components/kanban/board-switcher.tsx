@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Download, FolderKanban, Package, Pencil, Pin, PinOff, Plus, Settings, Trash2 } from "lucide-react";
-import { Button, Input } from "@hermes/shared-ui";
+import { Button, Input, Select } from "@hermes/shared-ui";
 import { useConfirm } from "@/lib/use-confirm";
 import {
   $boardSlug,
@@ -79,8 +79,7 @@ function ProjectPicker({ onChange, value }: { onChange: (choice: BoardProjectCho
   return (
     <label className={s.field}>
       <FieldLabel>{K.project}</FieldLabel>
-      <select
-        className={s.select}
+      <Select
         aria-label={K.project}
         value={choiceValue(value)}
         onChange={(event) => onChange(choiceFromValue(event.target.value))}
@@ -103,7 +102,7 @@ function ProjectPicker({ onChange, value }: { onChange: (choice: BoardProjectCho
             ))
           ),
         )}
-      </select>
+      </Select>
       <span className={s.hint}>
         {K.projectHintPre}
         <code>{K.projectHintCmd}</code>。
