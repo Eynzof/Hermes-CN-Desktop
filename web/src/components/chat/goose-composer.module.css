@@ -1618,7 +1618,7 @@ button.toolButton:hover:not(:disabled),
   border: 1px solid color-mix(in srgb, var(--h-warn) 38%, var(--h-line));
   background: var(--h-warn-soft);
   color: var(--h-warn);
-  padding: 6px 10px;
+  padding: 8px 12px;
   word-break: break-all;
 }
 

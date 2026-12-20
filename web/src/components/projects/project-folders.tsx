@@ -149,7 +149,7 @@ export function ProjectFolders({ project, sessions = [] }: ProjectFoldersProps) 
                 data-folder={folder}
               >
                 <span className={s.icon} aria-hidden>
-                  {missing ? <AlertTriangle size={14} /> : <Folder size={14} />}
+                  {missing ? <AlertTriangle size={16} /> : <Folder size={16} />}
                 </span>
                 <span className={s.pathBlock}>
                   <span className={s.path} title={folder}>{folder}</span>

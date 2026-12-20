@@ -26,7 +26,7 @@
   margin-left: auto;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   border: 1px solid var(--h-line-soft);
   border-radius: 0;
   background: var(--h-bg-pane);
@@ -34,7 +34,7 @@
   font: inherit;
   font-family: var(--h-font-cn);
   font-size: 12px;
-  padding: 4px 10px;
+  padding: 4px 12px;
   cursor: pointer;
 }
 
@@ -54,8 +54,8 @@
 .row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 12px;
+  padding: 12px;
   border-bottom: 1px solid var(--h-line-soft);
 }
 
@@ -80,7 +80,7 @@
 .pathBlock {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   min-width: 0;
   flex: 1;
 }
@@ -106,7 +106,7 @@
   font-family: var(--h-font-cn);
   color: var(--h-accent);
   border: 1px solid var(--h-line-soft);
-  padding: 0 6px;
+  padding: 0 8px;
   line-height: 18px;
 }
 
@@ -121,12 +121,12 @@
 .primaryButton {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   border-radius: 0;
   font: inherit;
   font-family: var(--h-font-cn);
   font-size: 12px;
-  padding: 3px 8px;
+  padding: 4px 8px;
   cursor: pointer;
 }
 
@@ -165,7 +165,7 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 10px;
+  gap: 12px;
   padding: 16px;
   border: 1px dashed var(--h-line-soft);
   color: var(--h-text-2);
@@ -177,7 +177,7 @@
 }
 
 .notice {
-  margin: 10px 0 0;
+  margin: 12px 0 0;
   font-size: 12px;
   font-family: var(--h-font-cn);
   color: var(--h-text-2);

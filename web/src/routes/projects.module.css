@@ -344,7 +344,7 @@
   align-items: center;
   gap: 4px;
   margin-top: 4px;
-  padding: 0 6px;
+  padding: 0 8px;
   border: 1px solid var(--h-warn-border);
   background: var(--h-warn-soft);
   color: var(--h-warn);

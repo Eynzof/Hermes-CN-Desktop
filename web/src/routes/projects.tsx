@@ -380,7 +380,7 @@ export function ProjectsRoute() {
                         </span>
                         {missing ? (
                           <span className={s.missingChip}>
-                            <AlertTriangle size={11} aria-hidden /> 文件夹不存在
+                            <AlertTriangle size={12} aria-hidden /> 文件夹不存在
                           </span>
                         ) : null}
                       </td>
