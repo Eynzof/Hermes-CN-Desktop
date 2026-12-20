@@ -26,17 +26,28 @@ import { groupErrorText, isGroupNotFound, ROUTING_LABELS } from "@/lib/group-cha
 import { memberLabel } from "@/lib/group-chat/roster";
 import { useSpeechPlayback } from "@/hooks/use-speech-playback";
 import { sendAttemptFor, type PendingSend } from "@/lib/group-chat/sync";
+import { uploadGroupAttachments, type GroupAttachmentManifestEntry } from "@/lib/group-chat/attachments";
+import { readComposerDraft, writeComposerDraft } from "@/lib/composer-drafts";
+import type { ComposerAttachment } from "@/components/chat/composer-types";
+import { revokeAttachmentPreview } from "@/components/chat/goose-composer-attachments";
 import { awaitingRoute, buildGroupTimeline, memberLiveStatus, type GroupMemberLive } from "@/lib/group-chat/timeline";
 import s from "./group-room.module.css";
+
+/** 群里正有成员在回答（或排着队等回答）。 */
+function workingNow(driver: { working: boolean; member_activity: readonly unknown[] } | null | undefined): boolean {
+  return !!driver && (driver.working || driver.member_activity.length > 0);
+}
 
 /** 离底部多近算「在看最新消息」：这时新消息到了自动滚到底。 */
 const STICK_THRESHOLD_PX = 120;
 
 export function GroupRoomRoute() {
+  const { roomId } = useParams();
+  // 换群时整个页面重来：草稿、附件、回复引用都是每个群自己的。
   return (
     <MemberDirectoryProvider>
       <AgentDialogsProvider>
-        <GroupRoom />
+        <GroupRoom key={roomId} />
       </AgentDialogsProvider>
     </MemberDirectoryProvider>
   );
@@ -94,7 +105,15 @@ function GroupRoom() {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const pendingSend = useRef<PendingSend | null>(null);
-  const [draft, setDraft] = useState("");
+  // 草稿按群存，离开再回来还在（和普通对话一样）。
+  const [draft, setDraftState] = useState(() => readComposerDraft({ kind: "group", roomId }));
+  const setDraft = useCallback((text: string) => {
+    setDraftState(text);
+    writeComposerDraft({ kind: "group", roomId }, text);
+  }, [roomId]);
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const uploaded = useRef(new Map<string, GroupAttachmentManifestEntry>());
+  const [uploading, setUploading] = useState(false);
   const [actionError, setActionError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 「回复」某条消息：输入框上方挂一条引用，发出去接着那条消息的话题。
@@ -105,15 +124,16 @@ function GroupRoom() {
   const members = useMemo(() => room?.members ?? [], [room?.members]);
   const events = log.data?.events;
   const items = useMemo(
-    () => buildGroupTimeline(events ?? [], members, { maxContinues: driver?.max_continues }),
-    [events, members, driver?.max_continues],
+    () => buildGroupTimeline(events ?? [], members, { maxContinues: driver?.max_continues, working: workingNow(driver) }),
+    [events, members, driver],
   );
   const live = useMemo(() => memberLiveStatus(driver?.member_activity), [driver?.member_activity]);
   const targets = useMemo(
     () => members.map((member) => ({ handle: member.handle, label: memberLabel(member) })),
     [members],
   );
-  const working = !!driver && (driver.working || driver.member_activity.length > 0);
+  const working = workingNow(driver);
+  const attachmentsSupported = !!capabilities.data?.methods.includes("groups.attachment.upload");
   const routingPending = useMemo(
     () => !working && awaitingRoute(events ?? [], state.data?.context?.routing, targets.map((target) => target.handle)),
     [working, events, state.data?.context?.routing, targets],
@@ -137,26 +157,61 @@ function GroupRoom() {
     }
   }, []);
 
-  const submit = () => {
+  const updateAttachment = useCallback((id: string, patch: Partial<ComposerAttachment>) => {
+    setAttachments((current) => current.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  }, []);
+
+  const submit = async () => {
     const text = draft.trim();
-    if (!text || send.isPending || logMissing) return;
+    const files = attachments;
+    if ((!text && !files.length) || send.isPending || uploading || logMissing || !roomId) return;
     setActionError("");
     stick.current = true;
+    // 附件先存进群（重试时已存好的跳过），再发言引用它们。
+    let manifest: GroupAttachmentManifestEntry[] = [];
+    if (files.length) {
+      setUploading(true);
+      try {
+        manifest = await uploadGroupAttachments(roomId, files, uploaded.current, updateAttachment);
+      } catch (error) {
+        setActionError(groupErrorText(error));
+        return;
+      } finally {
+        setUploading(false);
+      }
+    }
     // 同一份草稿重发时沿用同一个 event_id：上次其实已经发到内核、只是没收到回包时，不会发出两条。
-    const attempt = sendAttemptFor(pendingSend.current, text, undefined, reply?.threadId);
+    const attempt = sendAttemptFor(
+      pendingSend.current,
+      text,
+      undefined,
+      reply?.threadId,
+      files.map((file) => file.id).join(","),
+    );
     pendingSend.current = attempt;
     send.mutate(
-      { text, eventId: attempt.eventId, threadId: attempt.threadId },
+      { text, eventId: attempt.eventId, threadId: attempt.threadId, attachments: manifest },
       {
         onSuccess: () => {
           if (pendingSend.current === attempt) pendingSend.current = null;
           setDraft("");
           setReply(null);
+          // 上传时附件对象被换过（带上了进度），按 id 清。
+          const sent = new Set(files.map((file) => file.id));
+          files.forEach(revokeAttachmentPreview);
+          setAttachments((current) => current.filter((item) => !sent.has(item.id)));
+          for (const id of sent) uploaded.current.delete(id);
         },
         onError: (error) => setActionError(groupErrorText(error)),
       },
     );
   };
+
+  // 讨论停了没人回答的消息：把原话放回输入框（附件要重新加）。
+  const restore = useCallback((text: string) => {
+    setDraft(draft.trim() ? `${draft.trimEnd()}\n${text}` : text);
+    requestAnimationFrame(() => composer.current?.focus());
+  }, [draft, setDraft]);
 
   if (!roomId) return null;
 
@@ -282,6 +337,8 @@ function GroupRoom() {
             onMention={mention}
             speech={speech}
             onError={setActionError}
+            roomId={roomId}
+            onRestore={restore}
           />
         </div>
       </div>
@@ -330,12 +387,14 @@ function GroupRoom() {
           value={draft}
           onChange={setDraft}
           targets={targets}
-          sending={send.isPending}
+          sending={send.isPending || uploading}
           working={working || busy}
           stopping={actions.stop.isPending}
           disabled={logMissing}
           disabledReason="聊天记录还没加载出来"
-          onSend={submit}
+          onSend={() => void submit()}
+          attachments={attachmentsSupported ? attachments : undefined}
+          onAttachmentsChange={attachmentsSupported ? setAttachments : undefined}
           onStop={() => void run(() => actions.stop.mutateAsync())}
         />
       </div>

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { GroupRoomEvent, GroupRoomMember } from "@hermes/protocol";
-import { awaitingRoute, buildGroupTimeline, memberLiveStatus, mergeRoomEvents, pausedDiscussions } from "./timeline";
+import {
+  awaitingRoute,
+  buildGroupTimeline,
+  memberLiveStatus,
+  mergeRoomEvents,
+  pausedDiscussions,
+  userMessageStates,
+} from "./timeline";
 
 const members: GroupRoomMember[] = [
   { member_id: "alice", profile: "alice", handle: "alice" },
@@ -153,5 +160,81 @@ describe("awaitingRoute", () => {
     expect(awaitingRoute([asked, ev("room.stop_requested", { cancel_id: "c" })], "auto", handles)).toBe(false);
     // 在已有话题里的回复不走路由。
     expect(awaitingRoute([asked, routed, user("再说说", "t1")], "auto", handles)).toBe(false);
+  });
+});
+
+describe("userMessageStates（排队和停止后没人回答）", () => {
+  const user = (text: string, thread: string, id: string) =>
+    ev("message.user", { text, thread_id: thread }, { kind: "user", id: "desktop" }, id);
+  const reply = (thread: string, discussion: string) =>
+    ev("message.member", { text: "答", member_id: "alice", discussion_event_id: discussion, thread_id: thread }, { kind: "member", id: "alice" });
+  const done = (discussion: string, status = "settled") =>
+    ev("room.activity", { discussion_event_id: discussion, status });
+
+  it("还没答完的里面最早那条在讨论，后面的排队；讨论结束后下一条接上", () => {
+    nextSeq = 1;
+    const first = user("第一个", "q1", "q1");
+    const second = user("第二个", "q2", "q2");
+    const third = user("第三个", "q3", "q3");
+    let states = userMessageStates([first, second, third]);
+    expect(states.get(first.seq)).toBe("active");
+    expect(states.get(second.seq)).toBe("queued");
+    expect(states.get(third.seq)).toBe("queued");
+
+    states = userMessageStates([first, second, third, reply("q1", "q1"), done("q1")]);
+    expect(states.has(first.seq)).toBe(false);
+    expect(states.get(second.seq)).toBe("active");
+    expect(states.get(third.seq)).toBe("queued");
+  });
+
+  it("同一个话题里接着说的，并进那轮讨论，不算排队", () => {
+    nextSeq = 1;
+    const first = user("第一个", "q1", "q1");
+    const follow = user("补充一句", "q1", "q1b");
+    const states = userMessageStates([first, follow]);
+    expect(states.has(first.seq)).toBe(false);
+    expect(states.get(follow.seq)).toBe("active");
+  });
+
+  it("停止之前发的：没人回答的标出来，已经有人回答的不标；停止之后发的照常", () => {
+    nextSeq = 1;
+    const answered = user("有人答了", "q1", "q1");
+    const answer = reply("q1", "q1");
+    const waiting = user("还在排队", "q2", "q2");
+    const stop = ev("room.stop_requested", {});
+    const after = user("停了以后再问", "q3", "q3");
+    const states = userMessageStates([answered, answer, waiting, stop, after]);
+    expect(states.has(answered.seq)).toBe(false);
+    expect(states.get(waiting.seq)).toBe("unanswered");
+    expect(states.get(after.seq)).toBe("active");
+  });
+
+  it("「继续」重新打开到上限暂停的讨论", () => {
+    nextSeq = 1;
+    const first = user("讨论", "q1", "q1");
+    const bounded = done("q1", "bounded");
+    const second = user("下一个", "q2", "q2");
+    expect(userMessageStates([first, bounded, second]).get(second.seq)).toBe("active");
+    const resumed = ev("room.continued", { discussion_event_id: "q1" });
+    const states = userMessageStates([first, bounded, second, resumed]);
+    expect(states.get(first.seq)).toBe("active");
+    expect(states.get(second.seq)).toBe("queued");
+  });
+
+  it("时间线只在有人回答时标「排队中」，附件跟着消息走", () => {
+    nextSeq = 1;
+    const first = user("第一个", "q1", "q1");
+    const second = ev("message.user", {
+      text: "",
+      thread_id: "q2",
+      attachments: [{ attachment_id: "att-1", kind: "image", name: "图.png", size: 10, mime: "image/png" }],
+    }, { kind: "user", id: "desktop" }, "q2");
+    const idle = buildGroupTimeline([first, second], members);
+    const busy = buildGroupTimeline([first, second], members, { working: true });
+    const last = (items: ReturnType<typeof buildGroupTimeline>) => items.at(-1) as Extract<(typeof items)[number], { type: "user" }>;
+    expect(last(idle).status).toBeUndefined();
+    expect(last(busy).status).toBe("queued");
+    expect(last(busy).eventId).toBe("q2");
+    expect(last(busy).attachments).toEqual([{ attachmentId: "att-1", kind: "image", name: "图.png", size: 10, mime: "image/png" }]);
   });
 });

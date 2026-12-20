@@ -56,6 +56,8 @@ export interface PendingSend {
   eventId: string;
   /** 回复某条消息时接着的话题；新话题是 undefined。 */
   threadId?: string;
+  /** 带的附件（输入框里附件的 id，按顺序拼起来）；附件换了也要换新 id。 */
+  attachmentKey?: string;
 }
 
 /**
@@ -67,7 +69,15 @@ export function sendAttemptFor(
   text: string,
   make: () => string = newEventId,
   threadId?: string,
+  attachmentKey?: string,
 ): PendingSend {
-  if (pending && pending.text === text && pending.threadId === threadId) return pending;
-  return threadId ? { text, eventId: make(), threadId } : { text, eventId: make() };
+  if (pending && pending.text === text && pending.threadId === threadId && (pending.attachmentKey || "") === (attachmentKey || "")) {
+    return pending;
+  }
+  return {
+    text,
+    eventId: make(),
+    ...(threadId ? { threadId } : {}),
+    ...(attachmentKey ? { attachmentKey } : {}),
+  };
 }

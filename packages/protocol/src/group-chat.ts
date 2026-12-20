@@ -170,6 +170,25 @@ export const GroupsSendResult = z
   .passthrough();
 export type GroupsSendResult = z.infer<typeof GroupsSendResult>;
 
+/** 群里的一个附件：`groups.attachment.upload` 存好后返回，发言时把其中几项写进 `attachments`。 */
+export const GroupRoomAttachment = z
+  .object({
+    attachment_id: z.string(),
+    kind: z.string(),
+    name: z.string(),
+    size: z.number(),
+    mime: z.string(),
+    sha256: z.string().optional(),
+    state: z.string().optional(),
+    event_id: z.string().nullish(),
+  })
+  .passthrough();
+export type GroupRoomAttachment = z.infer<typeof GroupRoomAttachment>;
+export const GroupsAttachmentUploadResult = GroupRoomAttachment;
+/** `groups.attachment.download`：附件的内容（base64）。 */
+export const GroupsAttachmentDownloadResult = GroupRoomAttachment.extend({ data_base64: z.string() });
+export type GroupsAttachmentDownloadResult = z.infer<typeof GroupsAttachmentDownloadResult>;
+
 export const GroupsStopResult = z.object({ cancelled: z.number() }).passthrough();
 export const GroupsContinueResult = z.object({ continued: z.boolean().default(true) }).passthrough();
 export const GroupsApproveResult = z.object({ approved: z.boolean().default(true) }).passthrough();

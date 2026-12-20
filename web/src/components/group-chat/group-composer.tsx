@@ -1,7 +1,21 @@
-import { forwardRef, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type Dispatch,
+  type DragEvent,
+  type KeyboardEvent,
+  type SetStateAction,
+} from "react";
 import { useAtomValue } from "jotai";
 import { Button } from "@hermes/shared-ui";
-import { ArrowUp, AtSign, Square } from "lucide-react";
+import { ArrowUp, AtSign, ImagePlus, Plus, Square } from "lucide-react";
 import { composerSubmitShortcutAtom } from "@/stores/ui";
 import { composerSubmitShortcutHint, shouldSubmitComposerKey } from "@/lib/composer-submit-shortcut";
 import {
@@ -10,6 +24,18 @@ import {
   insertMention,
   type MentionTarget,
 } from "@/lib/group-chat/mentions";
+import { groupAttachmentProblem } from "@/lib/group-chat/attachments";
+import { filesFromClipboardData, imageFileFromClipboardData, readClipboardImageAsFile } from "@/lib/clipboard-image";
+import type { ComposerAttachment } from "@/components/chat/composer-types";
+import {
+  AttachmentTray,
+  attachmentIdentity,
+  createFileAttachment,
+  createPathAttachment,
+  isAttachmentBusy,
+  revokeAttachmentPreview,
+  uniquePaths,
+} from "@/components/chat/goose-composer-attachments";
 import { MemberAvatar } from "./member-avatar";
 import s from "./group-composer.module.css";
 
@@ -26,13 +52,20 @@ interface GroupComposerProps {
   onChange: (value: string) => void;
   targets: readonly MentionTarget[];
   sending: boolean;
-  /** 群里有成员在回复：显示停止按钮。 */
+  /** 群里有成员在回复：显示停止按钮；这时发的消息排在当前讨论后面。 */
   working: boolean;
   stopping: boolean;
   disabled?: boolean;
   disabledReason?: string;
   onSend: () => void;
   onStop: () => void;
+  /** 输入框里待发的附件（上传状态由发送方更新）。不传就不能加附件（内核不支持时）。 */
+  attachments?: ComposerAttachment[];
+  onAttachmentsChange?: Dispatch<SetStateAction<ComposerAttachment[]>>;
+}
+
+function messageFromError(error: unknown): string {
+  return error instanceof Error && error.message ? error.message : "没能读取附件";
 }
 
 /** 去掉开头的 `@handle `。 */
@@ -44,14 +77,148 @@ function stripMention(text: string, handle: string): string {
 const EVERYONE: MentionTarget = { handle: "all", label: "所有人" };
 
 export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>(function GroupComposer(
-  { value, onChange, targets, sending, working, stopping, disabled, disabledReason, onSend, onStop },
+  {
+    value,
+    onChange,
+    targets,
+    sending,
+    working,
+    stopping,
+    disabled,
+    disabledReason,
+    onSend,
+    onStop,
+    attachments = [],
+    onAttachmentsChange,
+  },
   ref,
 ) {
   const shortcut = useAtomValue(composerSubmitShortcutAtom);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [caret, setCaret] = useState(0);
   const [highlight, setHighlight] = useState(0);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
+  const [attachError, setAttachError] = useState("");
+  const [dragActive, setDragActive] = useState(false);
+  const canAttach = !!onAttachmentsChange && !disabled && !sending;
+  const attachmentsBusy = attachments.some(isAttachmentBusy);
+
+  // 和普通对话的输入框一样：加进来先排查文件夹、空文件、超限，再去重。
+  const addAttachments = useCallback((drafts: ComposerAttachment[]) => {
+    if (!drafts.length || !onAttachmentsChange) return;
+    onAttachmentsChange((current) => {
+      const problem = groupAttachmentProblem(current, drafts);
+      if (problem) {
+        drafts.forEach(revokeAttachmentPreview);
+        setAttachError(problem);
+        return current;
+      }
+      setAttachError("");
+      const seen = new Set(current.map(attachmentIdentity));
+      const fresh = drafts.filter((draft) => {
+        const identity = attachmentIdentity(draft);
+        if (seen.has(identity)) {
+          revokeAttachmentPreview(draft);
+          return false;
+        }
+        seen.add(identity);
+        return true;
+      });
+      return fresh.length ? [...current, ...fresh] : current;
+    });
+  }, [onAttachmentsChange]);
+  const addFiles = useCallback(
+    (files: File[] | FileList) => addAttachments(Array.from(files).map((file, index) => createFileAttachment(file, index))),
+    [addAttachments],
+  );
+  const addPaths = useCallback(
+    (paths: string[]) => addAttachments(uniquePaths(paths).map((path, index) => createPathAttachment(path, index))),
+    [addAttachments],
+  );
+  const removeAttachment = (id: string) => {
+    onAttachmentsChange?.((current) => {
+      const gone = current.find((item) => item.id === id);
+      if (gone) revokeAttachmentPreview(gone);
+      return current.filter((item) => item.id !== id);
+    });
+    setAttachError("");
+  };
+
+  const pickFiles = async () => {
+    if (!canAttach) return;
+    setAttachError("");
+    try {
+      if (window.hermesDesktop?.pickFiles) {
+        const result = await window.hermesDesktop.pickFiles();
+        if (!result.canceled) addPaths(result.paths);
+        return;
+      }
+      fileInput.current?.click();
+    } catch (error) {
+      setAttachError(messageFromError(error));
+    }
+  };
+
+  const attachClipboardImage = async () => {
+    if (!canAttach) return;
+    setAttachError("");
+    try {
+      const file = await readClipboardImageAsFile();
+      if (!file) {
+        setAttachError("剪贴板里没有图片。");
+        return;
+      }
+      addFiles([file]);
+    } catch (error) {
+      setAttachError(messageFromError(error));
+    }
+  };
+
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!canAttach) return;
+    const data = event.clipboardData;
+    const pasted = filesFromClipboardData(data);
+    const image = pasted.length ? null : imageFileFromClipboardData(data);
+    if (pasted.length || image) {
+      event.preventDefault();
+      addFiles(pasted.length ? pasted : [image!]);
+      return;
+    }
+    if (!data.getData("text/plain")) {
+      // 桌面端截图有时不进网页剪贴板，找桌面端要一次。
+      event.preventDefault();
+      void readClipboardImageAsFile(null).then((file) => {
+        if (file) addFiles([file]);
+      });
+    }
+  };
+
+  const onDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDragActive(false);
+    if (!canAttach) return;
+    const paths = Array.from(event.dataTransfer.files).flatMap((file) => {
+      const path = (file as File & { path?: string }).path;
+      return path ? [path] : [];
+    });
+    if (paths.length) addPaths(paths);
+    else if (event.dataTransfer.files.length) addFiles(event.dataTransfer.files);
+  };
+
+  // 桌面端把拖进窗口的文件以路径的形式交过来。
+  useEffect(() => {
+    const onFileDrop = window.hermesDesktop?.onFileDrop;
+    if (!onFileDrop || !canAttach) return;
+    return onFileDrop((payload) => {
+      if (payload.phase === "enter" || payload.phase === "over") setDragActive(true);
+      else setDragActive(false);
+      if (payload.phase === "drop") {
+        if (payload.paths.length) addPaths(payload.paths);
+        else setAttachError("没能读取拖进来的文件，请点 + 添加附件。");
+      }
+    });
+  }, [addPaths, canAttach]);
 
   const query = activeMentionQuery(value, caret);
   const options = useMemo(
@@ -59,7 +226,7 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
     [query, targets],
   );
   const popoverOpen = !!query && options.length > 0 && dismissedAt !== query.start;
-  const canSend = !disabled && !sending && value.trim().length > 0;
+  const canSend = !disabled && !sending && !attachmentsBusy && (value.trim().length > 0 || attachments.length > 0);
 
   const setText = (text: string, nextCaret: number) => {
     onChange(text);
@@ -132,7 +299,35 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
   const syncCaret = () => setCaret(textarea.current?.selectionStart ?? value.length);
 
   return (
-    <div className={s.composer} data-disabled={disabled || undefined}>
+    <div
+      className={s.composer}
+      data-disabled={disabled || undefined}
+      data-drag-active={dragActive || undefined}
+      onDragOver={(event) => {
+        if (!canAttach) return;
+        event.preventDefault();
+        setDragActive(true);
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragActive(false);
+      }}
+      onDrop={onDrop}
+    >
+      {onAttachmentsChange ? (
+        <input
+          ref={fileInput}
+          type="file"
+          multiple
+          hidden
+          tabIndex={-1}
+          aria-label="选择附件"
+          onChange={(event: ChangeEvent<HTMLInputElement>) => {
+            if (canAttach && event.target.files) addFiles(event.target.files);
+            event.target.value = "";
+          }}
+        />
+      ) : null}
+      {dragActive ? <div className={s.dropOverlay}>松开即可添加为附件</div> : null}
       {popoverOpen ? (
         <ul className={s.mentionMenu} role="listbox" aria-label="选择要 @ 的成员">
           {options.map((target, index) => (
@@ -155,6 +350,11 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
           ))}
         </ul>
       ) : null}
+      {attachments.length ? (
+        <div className={s.tray} data-testid="group-attachment-tray">
+          <AttachmentTray attachments={attachments} onRemove={removeAttachment} />
+        </div>
+      ) : null}
       <textarea
         ref={textarea}
         className={s.input}
@@ -170,11 +370,41 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
           setDismissedAt(null);
         }}
         onKeyDown={onKeyDown}
+        onPaste={onPaste}
         onKeyUp={syncCaret}
         onClick={syncCaret}
         onSelect={syncCaret}
       />
+      {attachError ? (
+        <div className={s.attachError} role="status">
+          {attachError}
+        </div>
+      ) : null}
       <div className={s.footer}>
+        {onAttachmentsChange ? (
+          <>
+            <button
+              type="button"
+              className={s.mentionButton}
+              disabled={!canAttach}
+              title="添加附件"
+              aria-label="添加附件"
+              onClick={() => void pickFiles()}
+            >
+              <Plus size={16} />
+            </button>
+            <button
+              type="button"
+              className={s.mentionButton}
+              disabled={!canAttach}
+              title="添加剪贴板图片"
+              aria-label="添加剪贴板图片"
+              onClick={() => void attachClipboardImage()}
+            >
+              <ImagePlus size={16} />
+            </button>
+          </>
+        ) : null}
         <button
           type="button"
           className={s.mentionButton}
@@ -191,7 +421,10 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
         >
           <AtSign size={16} />
         </button>
-        <span className={s.hint}>{composerSubmitShortcutHint(shortcut)}</span>
+        <span className={s.hint}>
+          {working ? "成员正在回答，现在发的消息会排在后面 · " : ""}
+          {composerSubmitShortcutHint(shortcut)}
+        </span>
         {working ? (
           <Button
             size="sm"
@@ -210,7 +443,8 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
           variant="solid"
           tone="accent"
           iconOnly
-          aria-label="发送"
+          aria-label={working ? "排队发送" : "发送"}
+          title={working ? "排队发送：成员回答完前面的消息，接着回答这条" : "发送"}
           loading={sending}
           disabled={!canSend}
           onClick={onSend}

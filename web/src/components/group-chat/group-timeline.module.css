@@ -233,3 +233,105 @@
     animation: none;
   }
 }
+
+/* 用户消息里的附件：图片直接显示，文件显示名字、大小和下载按钮。 */
+.attachments {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: min(560px, 80%);
+}
+
+.attachmentImage {
+  display: block;
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-pane);
+}
+
+.attachmentImage img {
+  display: block;
+  min-width: 64px;
+  min-height: 64px;
+  max-width: 240px;
+  max-height: 200px;
+  object-fit: contain;
+}
+
+.attachmentFile {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 280px;
+  padding: 8px 8px 8px 12px;
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-pane);
+  color: var(--h-text-2);
+  font-size: 12px;
+}
+
+.attachmentFile > svg {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+}
+
+.attachmentName {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--h-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachmentSize {
+  flex: 0 0 auto;
+  color: var(--h-text-3);
+}
+
+.attachmentSave {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+}
+
+.attachmentSave:hover:not(:disabled) {
+  border-color: var(--h-line);
+  color: var(--h-text);
+}
+
+.attachmentSave svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* 排队中 / 讨论停了没人回答 */
+.userStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--h-text-3);
+  font-size: 11px;
+}
+
+.userStatus svg {
+  width: 12px;
+  height: 12px;
+}
+
+.userStatus button {
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  color: var(--h-accent);
+  font-size: 11px;
+  cursor: pointer;
+}

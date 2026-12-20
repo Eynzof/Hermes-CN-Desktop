@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import type { GroupAttachmentManifestEntry } from "@/lib/group-chat/attachments";
 import {
   type GroupRoom,
   type GroupRoomEvent,
@@ -305,7 +306,7 @@ export function useSendGroupMessage(roomId: string | undefined) {
   const queryClient = useQueryClient();
   const refresh = useRoomRefresh(roomId);
   return useMutation({
-    mutationFn: (input: { text: string; threadId?: string; eventId?: string }) =>
+    mutationFn: (input: { text: string; threadId?: string; eventId?: string; attachments?: GroupAttachmentManifestEntry[] }) =>
       sendGroupMessage({ roomId: roomId!, ...input }),
     onSuccess: (result) => {
       if (roomId) mergeEventIntoLog(queryClient, roomId, result.event);

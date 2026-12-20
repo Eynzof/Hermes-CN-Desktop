@@ -1,6 +1,6 @@
 import { memo } from "react";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
-import { CornerUpLeft, Volume2, VolumeX, Wrench } from "lucide-react";
+import { Clock, CornerUpLeft, Volume2, VolumeX, Wrench } from "lucide-react";
 import type { GroupRoomMember } from "@hermes/protocol";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { CopyButton } from "@/components/ui/copy-button";
@@ -8,6 +8,7 @@ import type { SpeechPlaybackControls } from "@/hooks/use-speech-playback";
 import { splitMentions } from "@/lib/group-chat/mentions";
 import type { GroupMemberLive, GroupTimelineItem } from "@/lib/group-chat/timeline";
 import { GroupMemberAvatar, GroupMemberCard, useMemberIdentity, useMemberName } from "./member-card";
+import { GroupMessageAttachments } from "./group-attachments";
 import { MemberAvatar } from "./member-avatar";
 import s from "./group-timeline.module.css";
 
@@ -66,6 +67,10 @@ interface GroupTimelineProps {
   /** 朗读成员的回复；不给就不显示朗读。 */
   speech?: SpeechPlaybackControls;
   onError?: (message: string) => void;
+  /** 用来下载消息里的附件。 */
+  roomId?: string;
+  /** 「放回输入框」：讨论停了没人回答的消息，把原话放回输入框。 */
+  onRestore?: (text: string) => void;
 }
 
 function SpeakButton({ id, text, speech }: { id: string; text: string; speech: SpeechPlaybackControls }) {
@@ -229,6 +234,8 @@ export const GroupTimeline = memo(function GroupTimeline({
   onMention,
   speech,
   onError,
+  roomId,
+  onRestore,
 }: GroupTimelineProps) {
   const handles = members.map((member) => member.handle);
   const byId = new Map(members.map((member) => [member.member_id, member]));
@@ -249,18 +256,43 @@ export const GroupTimeline = memo(function GroupTimeline({
                   <span>{item.scheduled ? "定时消息" : "你"}</span>
                   <time>{clock(item.at)}</time>
                 </div>
-                <div className={s.userBubble}>
-                  <MentionText text={item.text} handles={handles} />
-                </div>
                 {item.text ? (
+                  <div className={s.userBubble}>
+                    <MentionText text={item.text} handles={handles} />
+                  </div>
+                ) : null}
+                <GroupMessageAttachments roomId={roomId} eventId={item.eventId} attachments={item.attachments} />
+                {item.status === "queued" ? (
+                  <div className={s.userStatus} data-status="queued" data-testid="group-queued">
+                    <Clock aria-hidden="true" />
+                    <span>排队中 · 前面的讨论结束后接着回答</span>
+                  </div>
+                ) : item.status === "unanswered" ? (
+                  <div className={s.userStatus} data-status="unanswered" data-testid="group-unanswered">
+                    <span>讨论停止了，这条没人回答</span>
+                    {item.text && onRestore ? (
+                      <button type="button" onClick={() => onRestore(item.text)}>
+                        放回输入框
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+                {item.text || item.attachments.length ? (
                   <div className={s.actions}>
-                    <CopyButton text={item.text} showStatusIcon={false}>
-                      复制
-                    </CopyButton>
+                    {item.text ? (
+                      <CopyButton text={item.text} showStatusIcon={false}>
+                        复制
+                      </CopyButton>
+                    ) : null}
                     <button
                       type="button"
                       title="接着这条消息的话题说"
-                      onClick={() => onReply({ name: null, quote: replyQuote(item.text), threadId: item.threadId })}
+                      onClick={() =>
+                        onReply({
+                          name: null,
+                          quote: replyQuote(item.text) || item.attachments.map((file) => file.name).join("、"),
+                          threadId: item.threadId,
+                        })}
                     >
                       <CornerUpLeft aria-hidden="true" />
                       <span>回复</span>

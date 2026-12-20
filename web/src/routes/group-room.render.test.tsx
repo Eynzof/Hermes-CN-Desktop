@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayRpcError } from "@/lib/gateway-client";
+import { forgetComposerDraft, readComposerDraft } from "@/lib/composer-drafts";
 import { GroupRoomRoute } from "./group-room";
 
 type SendOptions = { onSuccess?: () => void; onError?: (error: unknown) => void };
@@ -16,13 +17,16 @@ const h = vi.hoisted(() => ({
   timeline: null as null | Record<string, (...args: never[]) => unknown>,
   profiles: [] as Record<string, unknown>[],
   agents: [] as Record<string, unknown>[],
+  methods: ["groups.create"] as string[],
+  upload: vi.fn(),
 }));
+vi.mock("@/lib/group-chat/client", () => ({ uploadGroupAttachment: h.upload }));
 
 const mutation = () => ({ isPending: false, mutateAsync: vi.fn() });
 
 vi.mock("@/hooks/use-group-chat", () => ({
   useGroupsLiveSync: () => undefined,
-  useGroupCapabilities: () => ({ data: { driver: true, methods: ["groups.create"] } }),
+  useGroupCapabilities: () => ({ data: { driver: true, methods: h.methods } }),
   useGroupRoom: () => ({
     state: h.state,
     log: h.log,
@@ -123,6 +127,9 @@ describe("群聊页面", () => {
     ];
     h.agents = [{ ...h.profiles[0], meta: { title: "研究员" }, handle: "alice", label: "研究员", hidden: false }];
     h.mutate.mockReset();
+    h.methods = ["groups.create"];
+    h.upload.mockReset();
+    forgetComposerDraft({ kind: "group", roomId: "room-1" });
     h.mutate.mockImplementation((_input: unknown, options: SendOptions) => {
       if (h.sendResults.shift() === "fail") options.onError?.(new Error("request timeout"));
       else options.onSuccess?.();
@@ -301,5 +308,77 @@ describe("群聊页面", () => {
     fireEvent.change(screen.getByLabelText("群聊消息"), { target: { value: "新话题" } });
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     expect((h.mutate.mock.calls[0]![0] as { threadId?: string }).threadId).toBeUndefined();
+  });
+});
+
+describe("群聊输入框：附件、草稿、放回输入框", () => {
+  afterEach(cleanup);
+  beforeEach(() => {
+    h.state = okState();
+    h.log = okLog();
+    h.timeline = null;
+    h.profiles = [];
+    h.agents = [];
+    h.methods = ["groups.create", "groups.attachment.upload"];
+    h.upload.mockReset();
+    h.mutate.mockReset();
+    h.mutate.mockImplementation((_input: unknown, options: SendOptions) => options.onSuccess?.());
+    forgetComposerDraft({ kind: "group", roomId: "room-1" });
+    Object.assign(URL, { createObjectURL: vi.fn(() => "blob:preview"), revokeObjectURL: vi.fn() });
+  });
+
+  it("带附件发言：先把附件存进群，发言里引用存好的附件；发完清空附件条", async () => {
+    h.upload.mockResolvedValue({ attachment_id: "att-saved", kind: "file", name: "说明.txt", size: 5, mime: "text/plain" });
+    renderRoom();
+    fireEvent.change(screen.getByLabelText("选择附件"), {
+      target: { files: [new File([new Uint8Array(5).fill(65)], "说明.txt", { type: "text/plain" })] },
+    });
+    expect(screen.getByTestId("group-attachment-tray").textContent).toContain("说明.txt");
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(h.mutate).toHaveBeenCalledTimes(1));
+    expect(h.upload.mock.calls[0]![0]).toMatchObject({ roomId: "room-1", kind: "file", name: "说明.txt", mime: "text/plain" });
+    expect(h.mutate.mock.calls[0]![0]).toMatchObject({
+      text: "",
+      attachments: [{ attachment_id: "att-saved", kind: "file", name: "说明.txt", size: 5, mime: "text/plain" }],
+    });
+    await waitFor(() => expect(screen.queryByTestId("group-attachment-tray")).toBeNull());
+  });
+
+  it("附件没存进去：不发言，提示原因，附件留在输入框里", async () => {
+    h.upload.mockRejectedValue(new Error("网关没回应"));
+    renderRoom();
+    fireEvent.change(screen.getByLabelText("选择附件"), {
+      target: { files: [new File([new Uint8Array(5).fill(65)], "说明.txt", { type: "text/plain" })] },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("说明.txt");
+    expect(h.mutate).not.toHaveBeenCalled();
+    expect(screen.getByTestId("group-attachment-tray").textContent).toContain("说明.txt");
+  });
+
+  it("内核不支持附件：不显示附件按钮", () => {
+    h.methods = ["groups.create"];
+    renderRoom();
+    expect(screen.queryByRole("button", { name: "添加附件" })).toBeNull();
+  });
+
+  it("草稿按群保存，重新打开还在；发出去就清掉", () => {
+    renderRoom();
+    fireEvent.change(screen.getByLabelText("群聊消息"), { target: { value: "还没想好" } });
+    expect(readComposerDraft({ kind: "group", roomId: "room-1" })).toBe("还没想好");
+    cleanup();
+    renderRoom();
+    expect((screen.getByLabelText("群聊消息") as HTMLTextAreaElement).value).toBe("还没想好");
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(readComposerDraft({ kind: "group", roomId: "room-1" })).toBe("");
+  });
+
+  it("讨论停了没人回答的消息「放回输入框」：原话进输入框", () => {
+    renderRoom();
+    act(() => {
+      (h.timeline!.onRestore as (text: string) => void)("刚才那个问题");
+    });
+    expect((screen.getByLabelText("群聊消息") as HTMLTextAreaElement).value).toBe("刚才那个问题");
   });
 });

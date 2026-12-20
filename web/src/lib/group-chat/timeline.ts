@@ -1,4 +1,5 @@
 import type { GroupMemberActivity, GroupRoomEvent, GroupRoomMember } from "@hermes/protocol";
+import { messageAttachments, type GroupMessageAttachment } from "./attachments";
 import { groupReasonText } from "./labels";
 import { parseMentions } from "./mentions";
 import { memberLabel } from "./roster";
@@ -20,11 +21,15 @@ export type GroupTimelineItem =
       type: "user";
       key: string;
       seq: number;
+      eventId: string;
       text: string;
       at: number;
       threadId?: string;
       /** 定时任务发到群里的消息。 */
       scheduled: boolean;
+      attachments: GroupMessageAttachment[];
+      /** queued：前面的讨论还没完，排着队；unanswered：讨论停止了，这条没人回答。 */
+      status?: GroupUserMessageStatus;
     }
   | {
       type: "member";
@@ -58,6 +63,47 @@ export type GroupTimelineItem =
       reason: string;
       at: number;
     };
+
+export type GroupUserMessageStatus = "queued" | "unanswered";
+
+/**
+ * 用户消息排队到哪了，和内核挑下一轮讨论的规则一致（hosted_room_discussion._pending_discussion）：
+ * 每个话题只看最新一条用户消息；停止之前发的不再回答；讨论结束（settled / bounded）后
+ * 除非又「继续」，就算答完了。还没答完的里面最早那条正在讨论，后面的都在排队。
+ * 停止之前发的、话题里之后也没有成员发言的，算「没人回答」。
+ */
+export function userMessageStates(events: readonly GroupRoomEvent[]): Map<number, GroupUserMessageStatus | "active"> {
+  const ordered = [...events].sort((a, b) => a.seq - b.seq);
+  let lastStop = 0;
+  const continuedAt = new Map<string, number>();
+  const latestInThread = new Map<string, GroupRoomEvent>();
+  const lastMemberInThread = new Map<string, number>();
+  for (const event of ordered) {
+    if (event.kind === "room.stop_requested") lastStop = event.seq;
+    if (event.kind === "room.continued") continuedAt.set(discussionOf(event), event.seq);
+    const thread = str(event.payload.thread_id);
+    if (event.kind === "message.user") latestInThread.set(thread || event.event_id, event);
+    if (event.kind === "message.member" && thread) lastMemberInThread.set(thread, event.seq);
+  }
+  const completed = new Set<string>();
+  for (const event of ordered) {
+    if (event.kind !== "room.activity" || !["settled", "bounded"].includes(str(event.payload.status))) continue;
+    const discussion = discussionOf(event);
+    if (event.seq > (continuedAt.get(discussion) ?? 0)) completed.add(discussion);
+  }
+  const result = new Map<number, GroupUserMessageStatus | "active">();
+  let head = true;
+  for (const [thread, event] of [...latestInThread].sort((a, b) => a[1].seq - b[1].seq)) {
+    if (completed.has(event.event_id)) continue;
+    if (event.seq < lastStop) {
+      if ((lastMemberInThread.get(thread) ?? 0) < event.seq) result.set(event.seq, "unanswered");
+      continue;
+    }
+    result.set(event.seq, head ? "active" : "queued");
+    head = false;
+  }
+  return result;
+}
 
 /** 按 seq 合并两段日志并去重，结果有序。 */
 export function mergeRoomEvents(
@@ -183,6 +229,8 @@ function namesOf(ids: unknown, roster: Map<string, GroupRoomMember>): string[] {
 export interface BuildTimelineOptions {
   /** 一轮讨论最多「继续」几次；内核没给时按 0 处理（不显示继续按钮）。 */
   maxContinues?: number | null;
+  /** 群里正有成员在回答：这时才把后面的消息标成「排队中」。 */
+  working?: boolean;
 }
 
 export function buildGroupTimeline(
@@ -206,6 +254,7 @@ export function buildGroupTimeline(
     return actorLabel?.trim() || (member ? memberLabel(member) : id);
   };
   const pauses = pausedDiscussions(events, options.maxContinues ?? 0);
+  const states = userMessageStates(events);
   const tools = toolsByMessage(events);
   const items: GroupTimelineItem[] = [];
   const notice = (event: GroupRoomEvent, tone: "info" | "warn" | "error", text: string) => {
@@ -218,16 +267,23 @@ export function buildGroupTimeline(
     const reason = groupReasonText(payload.reason_code) || groupReasonText(payload.reason) || str(payload.error);
     switch (event.kind) {
       case "message.user":
+      {
+        const state = states.get(event.seq);
+        const status = state === "unanswered" || (state === "queued" && options.working) ? state : undefined;
         items.push({
           type: "user",
           key: `u${event.seq}`,
           seq: event.seq,
+          eventId: event.event_id,
           text: str(payload.text),
           at: event.created_at,
           threadId: str(payload.thread_id) || undefined,
           scheduled: /^cron(-notice)?:/.test(event.actor.id),
+          attachments: messageAttachments(payload.attachments),
+          ...(status ? { status } : {}),
         });
         break;
+      }
       case "message.member": {
         const id = event.actor.kind === "member" ? event.actor.id : memberId;
         const member = roster.get(id);
