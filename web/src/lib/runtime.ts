@@ -178,7 +178,7 @@ export interface ExportDebugBundleResult {
 }
 
 export interface DesktopNotifyInput {
-  kind: "approval" | "complete" | "error" | "cron" | "test";
+  kind: "approval" | "complete" | "error" | "cron" | "kanban" | "test";
   title: string;
   body: string;
   /** 设置「系统通知」开关；false 时仅做焦点判定与注意力请求。 */
@@ -197,6 +197,11 @@ export interface DesktopNotifyInput {
    * Rust 可能已经替页面发过同一回合的通知（F-19），据此去重。
    */
   gatewaySessionId?: string;
+  /**
+   * 看板提醒对应的事件（`看板#事件 id`）。窗口收在托盘里时 Rust 可能已经替页面发过
+   * 这条（src/kanban_notify.rs），据此去重。
+   */
+  kanbanEvent?: string;
 }
 
 /** 开机自启（src/autostart.rs）。unavailable 是当前运行方式不能设置的原因。 */
@@ -504,6 +509,8 @@ declare global {
       resetMicrophonePermission?(): Promise<void>;
       createWorkspaceProject?(): Promise<ElectronFilePickerResult>;
       openWorkspacePath?(input: { path: string }): Promise<ElectronApiRequestResult>;
+      /** 在 Finder / 资源管理器里选中看板附件（只认附件目录里的文件，不打开它）。 */
+      revealKanbanAttachment?(input: { path: string }): Promise<void>;
       openExternalUrl?(input: { url: string }): Promise<ElectronSimpleResult>;
       openBrowserCompanion?(): Promise<{ ok: boolean; url: string; port: number }>;
       exportLogSnapshot?(input: ExportLogSnapshotInput): Promise<ExportLogSnapshotResult>;

@@ -45,6 +45,10 @@ export interface FileUploadInput {
   name: string;
   type?: string;
   data: ArrayBuffer;
+  /** 看板任务附件：传到内核看板插件，不走会话的 /api/upload。 */
+  kanbanTask?: string;
+  /** 附件所在看板（空 = 内核当前看板）。 */
+  kanbanBoard?: string;
 }
 
 export interface FilePickerResult {

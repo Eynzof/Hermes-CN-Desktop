@@ -1088,11 +1088,16 @@ pub async fn upload_file_impl(
         .file_name(input.name.clone())
         .mime_str(mime_type)?;
 
-    let form = reqwest::multipart::Form::new()
-        .text("session_id", input.session_id)
-        .part("file", file_part);
+    let target = upload_target_path(&input)?;
+    let form = if input.kanban_task.is_some() {
+        reqwest::multipart::Form::new().part("file", file_part)
+    } else {
+        reqwest::multipart::Form::new()
+            .text("session_id", input.session_id)
+            .part("file", file_part)
+    };
 
-    let url = format!("{}/api/upload", api_base_url.trim_end_matches('/'));
+    let url = format!("{}{}", api_base_url.trim_end_matches('/'), target);
     let mut req = UPLOAD_HTTP_CLIENT.post(&url).multipart(form);
 
     if let Some(token) = session_token {
@@ -1143,6 +1148,49 @@ pub struct UploadFileInput {
     pub r#type: Option<String>,
     /// Base64-encoded file content.
     pub data: String,
+    /// 看板任务附件：设了就传到内核看板插件的
+    /// `/api/plugins/kanban/tasks/<id>/attachments`，不走会话的 `/api/upload`。
+    #[serde(default)]
+    pub kanban_task: Option<String>,
+    /// 附件所在看板（空 = 内核当前看板）。
+    #[serde(default)]
+    pub kanban_board: Option<String>,
+}
+
+fn valid_kanban_task_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// 上传目标路径：会话附件或看板任务附件。
+pub fn upload_target_path(input: &UploadFileInput) -> Result<String, AppError> {
+    let Some(task) = input.kanban_task.as_deref() else {
+        return Ok("/api/upload".to_string());
+    };
+    if !valid_kanban_task_id(task) {
+        return Err(AppError::InvalidRequest(format!(
+            "invalid kanban task id: {task}"
+        )));
+    }
+    let mut path = format!("/api/plugins/kanban/tasks/{task}/attachments");
+    if let Some(board) = input
+        .kanban_board
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+    {
+        if !crate::commands::kanban_events::valid_board_slug(board) {
+            return Err(AppError::InvalidRequest(format!(
+                "invalid kanban board: {board}"
+            )));
+        }
+        path.push_str("?board=");
+        path.push_str(board);
+    }
+    Ok(path)
 }
 
 #[cfg(test)]

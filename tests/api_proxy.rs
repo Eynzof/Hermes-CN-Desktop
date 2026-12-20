@@ -660,6 +660,8 @@ async fn upload_file_rejects_invalid_base64() {
             name: "a.txt".to_string(),
             r#type: Some("text/plain".to_string()),
             data: "!!!not base64$$$".to_string(),
+            kanban_task: None,
+            kanban_board: None,
         },
         &server.uri(),
         None,
@@ -721,6 +723,8 @@ async fn upload_file_posts_multipart_with_auth_header() {
             name: "a.txt".to_string(),
             r#type: Some("text/plain".to_string()),
             data: b64(b"hello world"),
+            kanban_task: None,
+            kanban_board: None,
         },
         &server.uri(),
         Some("my-token"),
@@ -739,6 +743,70 @@ async fn upload_file_posts_multipart_with_auth_header() {
         Some("Bearer my-token"),
         "auth header missing or wrong"
     );
+}
+
+#[tokio::test]
+async fn upload_file_routes_kanban_attachments_to_the_plugin() {
+    let server = MockServer::start().await;
+    let saw_sess = Arc::new(AtomicBool::new(false));
+    let saw_file = Arc::new(AtomicBool::new(false));
+    let auth = Arc::new(std::sync::Mutex::new(None));
+    Mock::given(method("POST"))
+        .and(path("/api/plugins/kanban/tasks/t_abc123/attachments"))
+        .and(wiremock::matchers::query_param("board", "team"))
+        .respond_with(CaptureUpload {
+            saw_session_id: saw_sess.clone(),
+            saw_file_part: saw_file.clone(),
+            auth_header: auth.clone(),
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let result = upload_file_impl(
+        UploadFileInput {
+            session_id: String::new(),
+            // CaptureUpload 认的文件名是 a.txt。
+            name: "a.txt".to_string(),
+            r#type: Some("text/plain".to_string()),
+            data: b64(b"kanban"),
+            kanban_task: Some("t_abc123".to_string()),
+            kanban_board: Some("team".to_string()),
+        },
+        &server.uri(),
+        Some("my-token"),
+    )
+    .await
+    .expect("ok");
+
+    assert_eq!(result.status, 200);
+    assert!(
+        !saw_sess.load(Ordering::SeqCst),
+        "kanban upload must not carry session_id"
+    );
+    assert!(saw_file.load(Ordering::SeqCst), "file part missing");
+    assert_eq!(auth.lock().unwrap().as_deref(), Some("Bearer my-token"));
+}
+
+#[tokio::test]
+async fn upload_file_rejects_unsafe_kanban_targets() {
+    for (task, board) in [("../x", None), ("t_1", Some("../etc")), ("t 1", None)] {
+        let err = upload_file_impl(
+            UploadFileInput {
+                session_id: String::new(),
+                name: "a.txt".to_string(),
+                r#type: None,
+                data: b64(b"x"),
+                kanban_task: Some(task.to_string()),
+                kanban_board: board.map(str::to_string),
+            },
+            "http://127.0.0.1:9",
+            None,
+        )
+        .await
+        .expect_err("unsafe target must be refused before any request");
+        assert!(err.to_string().contains("invalid kanban"), "{err}");
+    }
 }
 
 // --- Counter mock for sanity ----------------------------------------------

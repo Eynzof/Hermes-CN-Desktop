@@ -35,7 +35,10 @@ use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 use tokio_tungstenite::WebSocketStream;
 
 use crate::commands::api_proxy::{api_request_from_state, ApiRequestInput};
-use crate::commands::ws_proxy::connect_gateway_stream;
+use crate::commands::kanban_events::{
+    events_query, final_rejection, rejection_close_code, KANBAN_EVENTS_PATH,
+};
+use crate::commands::ws_proxy::{connect_core_stream_checked, CoreSocket};
 use crate::error::AppError;
 use crate::state::{AppState, BrowserCompanionHandle, DashboardAuth};
 
@@ -245,7 +248,31 @@ async fn handle_request(
                 cors_origin.as_ref(),
             ));
         }
-        return Ok(websocket_upgrade(&mut request, app));
+        return Ok(websocket_upgrade(&mut request, app, None));
+    }
+
+    // 看板事件流：和 /api/ws 一样由 Rust 带桌面端凭据去连，浏览器只拿得到伴生令牌。
+    if path == KANBAN_EVENTS_PATH {
+        if !has_companion_token(&request, &token) {
+            return Ok(with_cors(
+                text_response(StatusCode::UNAUTHORIZED, "Unauthorized"),
+                cors_origin.as_ref(),
+            ));
+        }
+        let query = match kanban_events_query(request.uri().query()) {
+            Ok(query) => query,
+            Err(error) => {
+                return Ok(with_cors(
+                    text_response(StatusCode::BAD_REQUEST, &error.to_string()),
+                    cors_origin.as_ref(),
+                ))
+            }
+        };
+        let socket = CoreSocket {
+            path: KANBAN_EVENTS_PATH,
+            query,
+        };
+        return Ok(websocket_upgrade(&mut request, app, Some(socket)));
     }
 
     if path == "/__hermes_runtime" {
@@ -269,7 +296,8 @@ async fn handle_request(
                 cors_origin.as_ref(),
             ));
         }
-        let response = if path == "/api/upload" {
+        // 上传和附件下载是二进制，不能走要求 UTF-8 的 proxy_desktop_api。
+        let response = if path == "/api/upload" || is_binary_kanban_route(request.method(), &path) {
             proxy_http(request, &app).await
         } else {
             proxy_desktop_api(request, &app).await
@@ -353,6 +381,33 @@ async fn proxy_desktop_api(
         response.headers_mut().append(name, value);
     }
     response
+}
+
+/// 看板附件的上传（multipart）和下载（文件内容）。
+fn is_binary_kanban_route(method: &Method, path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/api/plugins/kanban/") else {
+        return false;
+    };
+    (method == Method::POST && rest.starts_with("tasks/") && rest.ends_with("/attachments"))
+        || (method == Method::GET && rest.starts_with("attachments/"))
+}
+
+/// 浏览器带来的事件流查询参数里只取 board / since（校验后重建），伴生令牌不往内核带。
+fn kanban_events_query(query: Option<&str>) -> Result<Vec<(String, String)>, AppError> {
+    let mut board = None;
+    let mut since = None;
+    for (key, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
+        match key.as_ref() {
+            "board" => board = Some(value.into_owned()),
+            "since" => {
+                since = Some(value.parse::<u64>().map_err(|_| {
+                    AppError::InvalidRequest(format!("invalid kanban cursor: {value}"))
+                })?)
+            }
+            _ => {}
+        }
+    }
+    events_query(board.as_deref(), since)
 }
 
 fn valid_host(value: Option<&HeaderValue>, port: u16) -> bool {
@@ -546,6 +601,7 @@ fn should_forward_response_header(name: &str) -> bool {
 fn websocket_upgrade(
     request: &mut Request<Incoming>,
     app: tauri::AppHandle,
+    socket: Option<CoreSocket>,
 ) -> Response<CompanionBody> {
     let key = request
         .headers()
@@ -585,7 +641,7 @@ fn websocket_upgrade(
         };
         let client =
             WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
-        if let Err(error) = relay_websocket(client, app).await {
+        if let Err(error) = relay_websocket(client, app, socket).await {
             log::debug!("Browser companion WebSocket relay ended: {error}");
         }
     });
@@ -599,25 +655,39 @@ fn websocket_upgrade(
         .expect("valid WebSocket upgrade response")
 }
 
+/// `socket` 为 None 时连 `/api/ws`；否则连同一内核的另一条 WebSocket（看板事件流）。
 async fn relay_websocket<S>(
     mut client: WebSocketStream<S>,
     app: tauri::AppHandle,
+    socket: Option<CoreSocket>,
 ) -> Result<(), AppError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
     let state = app.state::<AppState>();
-    let mut upstream = match connect_gateway_stream(&app, &state).await {
+    let mut upstream = match connect_core_stream_checked(&app, &state, socket.as_ref()).await {
         Ok(upstream) => upstream,
-        Err(error) => {
-            let reason = Utf8Bytes::from(error.to_string().chars().take(100).collect::<String>());
+        Err(failure) => {
+            // 看板事件流握手被内核拒绝时给页面 44xx，页面当作终态不再重连。
+            let code = socket
+                .as_ref()
+                .and_then(|_| final_rejection(failure.http_status, &failure.error))
+                .map(|status| CloseCode::from(rejection_close_code(status)))
+                .unwrap_or(CloseCode::Error);
+            let reason = Utf8Bytes::from(
+                failure
+                    .error
+                    .to_string()
+                    .chars()
+                    .take(100)
+                    .collect::<String>(),
+            );
             let _ = client
-                .send(Message::Close(Some(CloseFrame {
-                    code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Error,
-                    reason,
-                })))
+                .send(Message::Close(Some(CloseFrame { code, reason })))
                 .await;
-            return Err(error);
+            return Err(failure.error);
         }
     };
     let mut keepalive = tokio::time::interval(Duration::from_secs(10));
@@ -807,6 +877,40 @@ mod tests {
             Some("assets/app.js".to_string())
         );
         assert_eq!(normalize_asset_path("/../secret"), None);
+    }
+
+    #[test]
+    fn kanban_attachment_bytes_bypass_the_utf8_proxy() {
+        let post = Method::POST;
+        let get = Method::GET;
+        assert!(is_binary_kanban_route(
+            &post,
+            "/api/plugins/kanban/tasks/t_1/attachments"
+        ));
+        assert!(is_binary_kanban_route(
+            &get,
+            "/api/plugins/kanban/attachments/12"
+        ));
+        assert!(!is_binary_kanban_route(
+            &get,
+            "/api/plugins/kanban/tasks/t_1/attachments"
+        ));
+        assert!(!is_binary_kanban_route(&post, "/api/plugins/kanban/tasks"));
+        assert!(!is_binary_kanban_route(&post, "/api/upload"));
+    }
+
+    #[test]
+    fn kanban_events_query_keeps_only_board_and_cursor() {
+        assert_eq!(
+            kanban_events_query(Some("token=secret&board=team&since=9")).unwrap(),
+            vec![
+                ("board".to_string(), "team".to_string()),
+                ("since".to_string(), "9".to_string())
+            ]
+        );
+        assert_eq!(kanban_events_query(None).unwrap(), vec![]);
+        assert!(kanban_events_query(Some("board=../x")).is_err());
+        assert!(kanban_events_query(Some("since=-1")).is_err());
     }
 
     #[test]

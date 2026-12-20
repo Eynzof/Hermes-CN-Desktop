@@ -73,6 +73,7 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
         relay.abort.store(true, Ordering::Relaxed);
         relay.notify.notify_waiters();
     }
+    commands::kanban_events::shutdown();
 
     // Found before the handle stops: that stop removes the shared marker.
     let registered_pid = dashboard_handle.as_ref().and_then(|handle| {
@@ -842,6 +843,9 @@ fn main() {
             commands::ws_proxy::gateway_ws_open,
             commands::ws_proxy::gateway_ws_send,
             commands::ws_proxy::gateway_ws_close,
+            commands::kanban_events::kanban_events_open,
+            commands::kanban_events::kanban_events_close,
+            commands::kanban_attachments::kanban_reveal_attachment,
             commands::soul_store::soul_store_read,
             commands::soul_store::soul_store_write,
             commands::soul_store::soul_store_remove,

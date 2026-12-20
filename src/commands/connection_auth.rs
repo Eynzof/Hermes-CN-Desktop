@@ -324,6 +324,7 @@ pub async fn connection_oauth_logout(
         let mut inner = state.inner.lock()?;
         if inner.api_base_url == base_url {
             inner.oauth_session = None;
+            crate::commands::kanban_events::shutdown();
         }
     }
 

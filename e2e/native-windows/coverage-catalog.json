@@ -142,7 +142,7 @@
   {
     "id": "KANBAN-001",
     "route": "/kanban",
-    "requirement": "打开真实看板、卡片创建编辑、状态迁移及删除",
+    "requirement": "原生看板：建卡、改描述、评论、附件、状态迁移、事件流实时提醒（Rust 中继）及删除",
     "prerequisite": null
   },
   {

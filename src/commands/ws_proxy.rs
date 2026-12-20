@@ -90,6 +90,32 @@ fn shutdown_active(state: &State<'_, AppState>) -> Result<(), AppError> {
 
 pub type GatewayWebSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
+/// Another Core WebSocket on the same dashboard, opened with the gateway's own
+/// auth: `path` replaces `/api/ws` (any remote path prefix is kept) and `query`
+/// is appended after the credential. Used by the kanban events relay.
+pub struct CoreSocket {
+    pub path: &'static str,
+    pub query: Vec<(String, String)>,
+}
+
+impl CoreSocket {
+    /// Point a gateway URL (`…/api/ws?token=…` or `?ticket=…`) at this socket.
+    pub fn url(&self, gateway_url: &str) -> String {
+        let Ok(mut url) = url::Url::parse(gateway_url) else {
+            return gateway_url.to_string();
+        };
+        let prefix = url.path().strip_suffix("/api/ws").unwrap_or("").to_string();
+        url.set_path(&format!("{prefix}{}", self.path));
+        if !self.query.is_empty() {
+            let mut pairs = url.query_pairs_mut();
+            for (key, value) in &self.query {
+                pairs.append_pair(key, value);
+            }
+        }
+        url.to_string()
+    }
+}
+
 /// Open the currently configured Core gateway with the desktop-owned auth.
 /// Both the webview relay and the browser companion use this one path so token
 /// refresh and gated-remote OAuth ticket behavior cannot drift apart.
@@ -97,8 +123,58 @@ pub async fn connect_gateway_stream(
     app: &tauri::AppHandle,
     state: &AppState,
 ) -> Result<GatewayWebSocket, AppError> {
+    connect_core_stream(app, state, None).await
+}
+
+/// [`connect_gateway_stream`] for `socket` (None = the gateway itself).
+pub async fn connect_core_stream(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    socket: Option<&CoreSocket>,
+) -> Result<GatewayWebSocket, AppError> {
+    connect_core_stream_checked(app, state, socket)
+        .await
+        .map_err(|failure| failure.error)
+}
+
+/// A failed Core WebSocket connect. `http_status` is set when the server
+/// answered the upgrade with a plain HTTP response (e.g. 401/403/404) instead
+/// of switching protocols — a rejection, not a network blip.
+#[derive(Debug)]
+pub struct CoreConnectError {
+    pub error: AppError,
+    pub http_status: Option<u16>,
+}
+
+impl From<AppError> for CoreConnectError {
+    fn from(error: AppError) -> Self {
+        Self {
+            error,
+            http_status: None,
+        }
+    }
+}
+
+/// HTTP status of a rejected WebSocket upgrade, if that is what failed.
+pub fn ws_http_status(err: &tokio_tungstenite::tungstenite::Error) -> Option<u16> {
+    match err {
+        tokio_tungstenite::tungstenite::Error::Http(resp) => Some(resp.status().as_u16()),
+        _ => None,
+    }
+}
+
+/// [`connect_core_stream`] that keeps the handshake's HTTP status.
+pub async fn connect_core_stream_checked(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    socket: Option<&CoreSocket>,
+) -> Result<GatewayWebSocket, CoreConnectError> {
+    let aim = |url: String| match socket {
+        Some(socket) => socket.url(&url),
+        None => url,
+    };
     let (api_base_url, auth, is_remote) = {
-        let inner = state.inner.lock()?;
+        let inner = state.inner.lock().map_err(AppError::from)?;
         (
             inner.api_base_url.clone(),
             inner.dashboard_auth(),
@@ -117,10 +193,10 @@ pub async fn connect_gateway_stream(
                     if let AppError::AuthSessionExpired(_) = &err {
                         emit_ws_auth_expired(app, &api_base_url);
                     }
-                    return Err(err);
+                    return Err(err.into());
                 }
             };
-            let url = build_gateway_ws_url_with_ticket(&api_base_url, &ticket);
+            let url = aim(build_gateway_ws_url_with_ticket(&api_base_url, &ticket));
             match tokio_tungstenite::connect_async(url).await {
                 Ok((ws, _)) => Ok(ws),
                 Err(_) => {
@@ -131,45 +207,57 @@ pub async fn connect_gateway_stream(
                             if let AppError::AuthSessionExpired(_) = &err {
                                 emit_ws_auth_expired(app, &api_base_url);
                             }
-                            return Err(err);
+                            return Err(err.into());
                         }
                     };
-                    let url2 = build_gateway_ws_url_with_ticket(&api_base_url, &ticket2);
+                    let url2 = aim(build_gateway_ws_url_with_ticket(&api_base_url, &ticket2));
                     tokio_tungstenite::connect_async(url2)
                         .await
                         .map(|(ws, _)| ws)
-                        .map_err(map_ws_connect_error)
+                        .map_err(|err| CoreConnectError {
+                            http_status: ws_http_status(&err),
+                            error: map_ws_connect_error(err),
+                        })
                 }
             }
         }
         crate::state::DashboardAuth::Token(token) => {
             let token = token.clone();
-            match tokio_tungstenite::connect_async(build_gateway_url(
+            match tokio_tungstenite::connect_async(aim(build_gateway_url(
                 &api_base_url,
                 token.as_deref(),
-            ))
+            )))
             .await
             {
                 Ok((ws, _resp)) => Ok(ws),
                 // Remote tokens are static; scraping the remote's HTML for a
                 // fresh one would just hammer it with a doomed retry.
-                Err(first_err) if is_remote => Err(AppError::GatewayWs(first_err.to_string())),
+                Err(first_err) if is_remote => Err(CoreConnectError {
+                    http_status: ws_http_status(&first_err),
+                    error: AppError::GatewayWs(first_err.to_string()),
+                }),
                 Err(first_err) => {
                     // Token may have rotated (dashboard restarted). Refresh once.
                     match fetch_session_token(&api_base_url).await {
                         Some(fresh) => {
                             let fresh_url = build_gateway_url(&api_base_url, Some(&fresh));
                             {
-                                let mut inner = state.inner.lock()?;
+                                let mut inner = state.inner.lock().map_err(AppError::from)?;
                                 inner.session_token = Some(fresh.clone());
                                 inner.gateway_url = fresh_url.clone();
                             }
-                            tokio_tungstenite::connect_async(fresh_url)
+                            tokio_tungstenite::connect_async(aim(fresh_url))
                                 .await
                                 .map(|(ws, _)| ws)
-                                .map_err(|e| AppError::GatewayWs(e.to_string()))
+                                .map_err(|e| CoreConnectError {
+                                    http_status: ws_http_status(&e),
+                                    error: AppError::GatewayWs(e.to_string()),
+                                })
                         }
-                        None => Err(AppError::GatewayWs(first_err.to_string())),
+                        None => Err(CoreConnectError {
+                            http_status: ws_http_status(&first_err),
+                            error: AppError::GatewayWs(first_err.to_string()),
+                        }),
                     }
                 }
             }

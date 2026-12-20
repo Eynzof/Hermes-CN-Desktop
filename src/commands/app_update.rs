@@ -1436,6 +1436,7 @@ fn stop_owned_runtime(state: &State<'_, AppState>) -> Result<(), String> {
         relay.abort.store(true, Ordering::Relaxed);
         relay.notify.notify_waiters();
     }
+    crate::commands::kanban_events::shutdown();
     let stop_failed = dashboard_handle.as_mut().is_some_and(|handle| {
         handle.owns_process
             && !dashboard::terminate_owned_dashboard_tree(
