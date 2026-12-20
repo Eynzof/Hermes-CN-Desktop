@@ -12,5 +12,6 @@ describe("文件夹状态", () => {
 
   it("同一个文件夹（尾部斜杠不同）共用一份缓存", () => {
     expect(folderStatusQueryKey("/srv/a/")).toEqual(folderStatusQueryKey("/srv/a"));
+    expect(folderStatusQueryKey("C:/code/app/")).toEqual(folderStatusQueryKey("c:\\code\\app"));
   });
 });

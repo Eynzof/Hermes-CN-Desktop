@@ -1,19 +1,23 @@
-import { mkdirSync, renameSync, rmSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
-import { DASHBOARD_ORIGIN, DASHBOARD_TOKEN, E2E_DIR } from "../harness/config.mjs";
+import { DASHBOARD_ORIGIN, DASHBOARD_TOKEN } from "../harness/config.mjs";
 import { gatewayRpc } from "../harness/gateway-rpc.mjs";
 
-// 项目文件夹可改（对应真机 QA 用例 PRJ-01…PRJ-08）：
-// 改项目文件夹、给没文件夹的项目补一个、对话改工作目录、回复中改目录被拒、
-// 把对话移到另一个项目、文件夹被挪走后重新选择。真实 Core + 假模型，
-// 浏览器里没有原生选择框，选文件夹走输入路径的对话框 / 目录浏览弹窗。
+// 项目文件夹可改（对应真机 QA 用例 PRJ-01…PRJ-08、PRJ-11）：
+// 给没文件夹的项目补一个、追加 / 设主 / 移除、改名；对还在的文件夹点“更换文件夹”；
+// 对话改工作目录、回复中改目录被拒；把对话移到另一个项目；文件夹被挪走后在项目页 /
+// 对话里重新选择；迁移时有对话正在回复。真实 Core + 假模型，浏览器里没有原生选择框，
+// 选文件夹走输入路径的对话框 / 目录浏览弹窗。
 
 const headers = { "X-Hermes-Session-Token": DASHBOARD_TOKEN };
-// 放在仓库的 e2e/.runtime 下（在用户主目录里，目录浏览弹窗能进去）；每轮起后端时会被清掉。
-const ROOT = resolve(E2E_DIR, ".runtime", "project-folder-e2e");
+// 测试文件夹放在系统临时目录里，不在任何 git 仓库下：文件夹被挪走后，内核把对话的 cwd
+// “修”成最近的上级目录（在仓库里会修成仓库根目录，linked worktree 下甚至是主仓库），
+// 本机和 CI 行为一致。realpath 去掉 macOS 的 /var → /private/var 差异。
+let ROOT = "";
 // 每条用例（含 --repeat-each / 重试）用自己的一套文件夹和标记，互不干扰。
-let runRoot = ROOT;
+let runRoot = "";
 let tag = "";
 const dir = (name: string) => resolve(runRoot, name);
 const mark = (name: string) => `${name}-${tag}`;
@@ -29,19 +33,19 @@ interface StoredSession {
 test.describe.configure({ mode: "serial" });
 
 test.beforeAll(() => {
-  rmSync(ROOT, { recursive: true, force: true });
+  ROOT = realpathSync(mkdtempSync(join(tmpdir(), "hermes-pf-e2e-")));
 });
 
 test.beforeEach(({}, testInfo) => {
   tag = `${testInfo.repeatEachIndex}${testInfo.retry}${Date.now().toString(36)}`;
   runRoot = resolve(ROOT, tag);
-  for (const name of ["alpha", "beta", "chat-a", "chat-b", "target", "moving", "gone"]) {
+  for (const name of ["alpha", "beta", "chat-a", "chat-b", "target", "moving", "gone", "swap-old", "swap-new", "busy-old", "busy-new"]) {
     mkdirSync(dir(name), { recursive: true });
   }
 });
 
 test.afterAll(() => {
-  rmSync(ROOT, { recursive: true, force: true });
+  if (ROOT) rmSync(ROOT, { recursive: true, force: true });
 });
 
 const composer = (page: Page) => page.getByRole("textbox", { name: "输入消息" });
@@ -86,7 +90,7 @@ async function answerPrompt(page: Page, title: string, value: string, confirm: s
 
 /** 浏览器里的目录浏览弹窗：输入路径回车，再点“选择这个文件夹”。 */
 async function pickInBrowser(page: Page, folder: string) {
-  const picker = page.getByRole("dialog");
+  const picker = page.getByRole("dialog").filter({ has: page.getByPlaceholder(/粘贴主目录下的路径/) });
   const manual = picker.getByPlaceholder(/粘贴主目录下的路径/);
   await manual.fill(folder);
   await manual.press("Enter");
@@ -95,10 +99,27 @@ async function pickInBrowser(page: Page, folder: string) {
   await expect(picker).toHaveCount(0);
 }
 
-async function openProject(page: Page, name: string) {
-  await page.goto("/projects");
+/** 打开项目页。`spa`：不整页刷新（正在回复的对话保持连接）。 */
+async function openProject(page: Page, name: string, options: { spa?: boolean } = {}) {
+  if (options.spa) {
+    await page.evaluate(() => {
+      window.history.pushState({}, "", "/projects");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+  } else {
+    await page.goto("/projects");
+  }
   await page.getByTestId("project-row").filter({ hasText: name }).first().click();
   await expect(page.getByRole("heading", { level: 2, name })).toBeVisible();
+}
+
+interface LiveSession { id: string; status?: string; preview?: string; title?: string }
+
+/** 网关里正在回复（或等审批）的、预览里带 `marker` 的对话。 */
+async function replyingSession(marker: string): Promise<LiveSession | undefined> {
+  const live = (await gatewayRpc("session.active_list", {})) as { sessions: LiveSession[] };
+  return live.sessions.find((item) => (item.status === "working" || item.status === "waiting")
+    && `${item.preview ?? ""} ${item.title ?? ""}`.includes(marker));
 }
 
 test("PRJ-01/02：没有文件夹的项目可以补一个，再追加、设主、移除文件夹，改名", async ({ page }) => {
@@ -144,6 +165,31 @@ test("PRJ-01/02：没有文件夹的项目可以补一个，再追加、设主�
   await page.reload();
   await expect(page.getByRole("heading", { level: 2, name: "E2E 改名后" })).toBeVisible();
   await expect(folderRow(page, dir("beta"))).toBeVisible();
+});
+
+test("PRJ-03：对还在的文件夹点“更换文件夹”，项目和旧对话一起换过去", async ({ page, request }) => {
+  await startChat(page, dir("swap-old"), `${mark("e2e-swap")} 换之前的对话`);
+  await openProject(page, "swap-old");
+  const oldRow = folderRow(page, dir("swap-old"));
+  await expect(oldRow).toHaveAttribute("data-status", "ok");
+  await expect(oldRow.getByRole("alert")).toHaveCount(0);
+
+  await oldRow.getByRole("button", { name: "更换文件夹" }).click();
+  await answerPrompt(page, "更换文件夹", dir("swap-new"), "换成这个文件夹");
+
+  await expect(page.getByRole("status").filter({ hasText: `已换成 ${dir("swap-new")}` })).toContainText("1 个对话已跟着迁移");
+  await expect(oldRow).toHaveCount(0);
+  await expect(folderRow(page, dir("swap-new"))).toContainText("主");
+  await expect(folderRow(page, dir("swap-new"))).toHaveAttribute("data-status", "ok");
+  await expect.poll(() => storedCwdOf(request, mark("e2e-swap"))).toBe(dir("swap-new"));
+
+  // 旧对话：工作目录是新路径，还能接着聊。
+  await page.getByRole("main").getByRole("row").filter({ hasText: mark("e2e-swap") }).click();
+  await expect(workspaceButton(page)).toHaveAttribute("aria-label", `更改工作目录，当前：${dir("swap-new")}`);
+  await composer(page).fill("换完以后继续");
+  await page.getByRole("button", { name: "发送消息" }).click();
+  await expect(assistantReplies(page).last()).toContainText("换完以后继续", { timeout: 30_000 });
+  expect(await storedCwdOf(request, mark("e2e-swap"))).toBe(dir("swap-new"));
 });
 
 test("PRJ-04/05：已有对话改工作目录；回复进行中改目录被拒", async ({ page, request }) => {
@@ -229,7 +275,9 @@ test("PRJ-07：项目文件夹被挪走后，项目页提示并重新选择，�
 
   await expect(page.getByRole("status").filter({ hasText: `已换成 ${dir("moved")}` })).toContainText("1 个对话已跟着迁移");
   await expect(folderRow(page, dir("moved"))).toContainText("主");
+  await expect(folderRow(page, dir("moved"))).toHaveAttribute("data-status", "ok");
   await expect(folderRow(page, dir("moved")).getByRole("alert")).toHaveCount(0);
+  await expect(folderRow(page, dir("moving"))).toHaveCount(0);
   await expect.poll(() => storedCwdOf(request, mark("e2e-relocate"))).toBe(dir("moved"));
 
   // 旧对话：工作目录是新路径，没有失效提示，能继续聊。
@@ -241,7 +289,7 @@ test("PRJ-07：项目文件夹被挪走后，项目页提示并重新选择，�
   await expect(assistantReplies(page).last()).toContainText("挪完以后继续", { timeout: 30_000 });
 });
 
-test("PRJ-08：对话里看到“文件夹不存在”，直接重新选择", async ({ page, request }) => {
+test("PRJ-08：对话里看到“文件夹不存在”，直接重新选择（先确认），项目一起换过去", async ({ page, request }) => {
   await startChat(page, dir("gone"), `${mark("e2e-chat-missing")} 文件夹会被挪走`);
   renameSync(dir("gone"), dir("found"));
   await page.reload();
@@ -252,10 +300,63 @@ test("PRJ-08：对话里看到“文件夹不存在”，直接重新选择", as
   await warning.getByRole("button", { name: "重新选择文件夹" }).click();
   await pickInBrowser(page, dir("found"));
 
+  // 和项目页一样先确认：说清楚项目的文件夹会换、旧文件夹下的对话会一起迁。
+  const confirmDialog = page.getByRole("dialog").filter({ has: page.getByRole("button", { name: "换过去" }) });
+  await expect(confirmDialog).toContainText(`项目「gone」的文件夹 ${dir("gone")} 会换成 ${dir("found")}`);
+  await expect(confirmDialog).toContainText(/个对话会一起迁过去/);
+  await confirmDialog.getByRole("button", { name: "换过去" }).click();
+  await expect(confirmDialog).toHaveCount(0);
+
   await expect(workspaceButton(page)).toHaveAttribute("aria-label", `更改工作目录，当前：${dir("found")}`);
   await expect(warning).toHaveCount(0);
+  await expect(page.getByTestId("session-workspace-error")).toHaveCount(0);
   await expect.poll(() => storedCwdOf(request, mark("e2e-chat-missing"))).toBe(dir("found"));
-  // 文件夹属于自动建的项目 gone：项目也换成了新路径。
+
+  // 文件夹属于自动建的项目 gone：项目也换成了新路径，状态正常，没有多出项目。
   await page.goto("/projects");
-  await expect(page.getByTestId("project-row").filter({ hasText: "gone" }).first()).not.toContainText("文件夹不存在");
+  const projectRow = page.getByTestId("project-row").filter({ hasText: "gone" }).first();
+  await expect(projectRow).toHaveAttribute("data-folder-status", "ok");
+  await expect(projectRow).not.toContainText("文件夹不存在");
+  await projectRow.click();
+  await expect(folderRow(page, dir("found"))).toHaveAttribute("data-status", "ok");
+  await expect(folderRow(page, dir("found"))).toContainText("主");
+  await expect(folderRow(page, dir("gone"))).toHaveCount(0);
+  await expect(page.getByRole("main").getByRole("row").filter({ hasText: mark("e2e-chat-missing") })).toBeVisible();
+});
+
+test("PRJ-11：迁移时有对话正在回复：它不动，旧文件夹先留着；回复完再换一次就齐了", async ({ page, request }) => {
+  await startChat(page, dir("busy-old"), `${mark("e2e-busy-idle")} 空闲的对话`);
+  // 第二个对话慢慢回复，回复进行中去项目页换文件夹（不整页刷新）。
+  await page.goto(`/?workspace=${encodeURIComponent(dir("busy-old"))}`);
+  await composer(page).fill(`slow-reply-e2e ${mark("e2e-busy-run")} 正在回复的对话`);
+  await page.getByRole("button", { name: "发送消息" }).click();
+  await expect(page).toHaveURL(/\/tasks\//);
+  await expect(page.getByRole("button", { name: "停止回复" })).toBeVisible();
+  await expect.poll(async () => Boolean(await replyingSession(mark("e2e-busy-run")))).toBe(true);
+
+  await openProject(page, "busy-old", { spa: true });
+  await folderRow(page, dir("busy-old")).getByRole("button", { name: "更换文件夹" }).click();
+  await answerPrompt(page, "更换文件夹", dir("busy-new"), "换成这个文件夹");
+
+  const notice = page.getByRole("alert").filter({ hasText: `已添加新文件夹 ${dir("busy-new")}` });
+  await expect(notice).toContainText(/个对话已迁过去/);
+  await expect(notice).toContainText(/个对话正在回复，没有动/);
+  await expect(notice).toContainText("旧文件夹先保留");
+  await expect(folderRow(page, dir("busy-old"))).toBeVisible();
+  await expect(folderRow(page, dir("busy-new"))).toContainText("主");
+  await expect.poll(() => storedCwdOf(request, mark("e2e-busy-idle"))).toBe(dir("busy-new"));
+  expect(await storedCwdOf(request, mark("e2e-busy-run"))).toBe(dir("busy-old"));
+
+  // 停掉回复，再对旧文件夹点一次：剩下的对话迁过去，旧文件夹去掉。
+  const running = await replyingSession(mark("e2e-busy-run"));
+  if (running) await gatewayRpc("session.interrupt", { session_id: running.id });
+  await expect.poll(async () => Boolean(await replyingSession(mark("e2e-busy-run"))), { timeout: 30_000 }).toBe(false);
+
+  await folderRow(page, dir("busy-old")).getByRole("button", { name: "更换文件夹" }).click();
+  await answerPrompt(page, "更换文件夹", dir("busy-new"), "换成这个文件夹");
+  await expect(page.getByRole("status").filter({ hasText: `已换成 ${dir("busy-new")}` })).toBeVisible();
+  await expect(folderRow(page, dir("busy-old"))).toHaveCount(0);
+  await expect(folderRow(page, dir("busy-new"))).toContainText("主");
+  await expect.poll(() => storedCwdOf(request, mark("e2e-busy-run"))).toBe(dir("busy-new"));
+  expect(await storedCwdOf(request, mark("e2e-busy-idle"))).toBe(dir("busy-new"));
 });

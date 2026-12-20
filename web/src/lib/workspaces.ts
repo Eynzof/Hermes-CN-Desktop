@@ -29,6 +29,8 @@ const ANNOUNCED_WORKSPACE_STORAGE_KEY = "hermes-cn-ui.announcedSessionWorkspaces
 const ANNOUNCED_WORKSPACE_LIMIT = 500;
 const PINNED_WORKSPACE_PROJECTS_STORAGE_KEY = "hermes-cn-ui.pinnedWorkspaceProjects";
 const WORKSPACE_CHANGED_EVENT = "hermes-cn-ui.workspaces.changed";
+// 用户从项目里移除（或删掉项目）的文件夹：之后打开其中的对话，不再自动给它建项目。
+const DETACHED_WORKSPACE_FOLDERS_STORAGE_KEY = "hermes-cn-ui.detachedWorkspaceFolders";
 
 export function workspaceStorageScope(): string {
   if (typeof window === "undefined") return "managed";
@@ -45,8 +47,48 @@ function scopedKey(key: string): string {
   return scope === "managed" ? key : `${key}::${scope}`;
 }
 
+const WINDOWS_DRIVE = /^[A-Za-z]:/;
+const WINDOWS_UNC = /^\\\\/;
+
+/**
+ * 路径的统一写法，项目文件夹、对话记录和内核返回的 cwd 都按它比较：
+ * - Windows（盘符开头或 `\\server\share`）：分隔符统一成 `\`、盘符大写、去掉重复和结尾的 `\`（`C:\` 保留）；
+ * - 其余按 POSIX：去掉重复和结尾的 `/`（根目录 `/` 保留）。
+ * `~` 不在这里展开（不知道是哪台机器的主目录），由内核返回的写法接替，见 use-workspace-actions。
+ */
 export function normalizeWorkspacePath(path: unknown): string {
-  return typeof path === "string" ? path.trim().replace(/\/+$/, "") : "";
+  if (typeof path !== "string") return "";
+  const value = path.trim();
+  if (!value) return "";
+  if (WINDOWS_DRIVE.test(value) || WINDOWS_UNC.test(value)) {
+    const unc = WINDOWS_UNC.test(value);
+    let windows = value.replace(/\//g, "\\").replace(/\\{2,}/g, "\\");
+    if (unc) windows = `\\${windows}`;
+    windows = windows.replace(/^([a-z]):/, (_match, drive: string) => `${drive.toUpperCase()}:`);
+    windows = windows.replace(/\\+$/, "");
+    return /^[A-Z]:$/.test(windows) ? `${windows}\\` : windows;
+  }
+  const posix = value.replace(/\/{2,}/g, "/");
+  return posix === "/" ? "/" : posix.replace(/\/+$/, "");
+}
+
+/**
+ * 文件夹被挪走后，内核续聊时会把对话的 cwd 换成最近一级还在的上级目录（或它的 git 根）并写回库里
+ * （内核 session_workdir._display_session_cwd → _heal_dead_cwd）。内核的 cwd 是本地记录路径的上级目录时，
+ * 返回本地记录的原文件夹（调用方再确认它确实不存在）；否则返回 ""，以内核为准。
+ */
+export function healedWorkspaceOrigin(recorded: unknown, backend: unknown): string {
+  const original = normalizeWorkspacePath(recorded);
+  return original && isWorkspaceAncestor(backend, original) ? original : "";
+}
+
+/** `parent` 是不是 `child` 的上级目录（不含相同）。 */
+export function isWorkspaceAncestor(parent: unknown, child: unknown): boolean {
+  const up = normalizeWorkspacePath(parent);
+  const down = normalizeWorkspacePath(child);
+  if (!up || !down || up === down) return false;
+  const separator = WINDOWS_DRIVE.test(up) || WINDOWS_UNC.test(up) ? "\\" : "/";
+  return down.startsWith(up.endsWith(separator) ? up : `${up}${separator}`);
 }
 
 export function workspaceNameFromPath(path: string): string {
@@ -181,13 +223,22 @@ export function workspaceProjectRoute(project: Pick<WorkspaceProject, "id">): st
  * 记住一个文件夹对应的项目：已经属于某个项目就只刷新时间（给了名字顺带改名），
  * 否则新建一个只有这个文件夹的项目。
  */
-export function rememberWorkspaceProject(path: string, name?: string): WorkspaceProject | null {
+export function rememberWorkspaceProject(
+  path: string,
+  name?: string,
+  options: { implicit?: boolean } = {},
+): WorkspaceProject | null {
   const normalized = normalizeWorkspacePath(path);
   if (!normalized) return null;
 
   const now = Date.now();
   const projects = readWorkspaceProjects();
   const existing = projectForWorkspace(projects, normalized);
+  // 顺带记录（打开对话、发消息）时，用户移除过的文件夹不再自动建项目；用户亲手选的才算。
+  if (!existing) {
+    if (options.implicit && readDetachedWorkspaceFolders().has(normalized)) return null;
+    attachWorkspaceFolders([normalized]);
+  }
   const displayName = typeof name === "string" ? name.trim() : "";
   const nextProject: WorkspaceProject = existing
     ? {
@@ -211,6 +262,29 @@ export function rememberWorkspaceProject(path: string, name?: string): Workspace
   return nextProject;
 }
 
+function readDetachedWorkspaceFolders(): Set<string> {
+  return new Set(normalizeWorkspacePathList(readJSON<unknown>(DETACHED_WORKSPACE_FOLDERS_STORAGE_KEY, [])));
+}
+
+function detachWorkspaceFolders(paths: Iterable<string>): void {
+  const detached = readDetachedWorkspaceFolders();
+  const before = detached.size;
+  for (const path of paths) {
+    const folder = normalizeWorkspacePath(path);
+    if (folder) detached.add(folder);
+  }
+  if (detached.size !== before) writeJSON(DETACHED_WORKSPACE_FOLDERS_STORAGE_KEY, Array.from(detached).slice(-500));
+}
+
+function attachWorkspaceFolders(paths: Iterable<string>): void {
+  const detached = readDetachedWorkspaceFolders();
+  let changed = false;
+  for (const path of paths) {
+    if (detached.delete(normalizeWorkspacePath(path))) changed = true;
+  }
+  if (changed) writeJSON(DETACHED_WORKSPACE_FOLDERS_STORAGE_KEY, Array.from(detached));
+}
+
 /** 新建项目，可以先不给文件夹。 */
 export function createWorkspaceProject(name: string, folders: string[] = []): WorkspaceProject {
   const now = Date.now();
@@ -218,6 +292,7 @@ export function createWorkspaceProject(name: string, folders: string[] = []): Wo
   const clean = normalizeWorkspacePathList(folders);
   const taken = new Set(projects.flatMap((project) => project.folders));
   const owned = clean.filter((folder) => !taken.has(folder));
+  attachWorkspaceFolders(owned);
   const project: WorkspaceProject = {
     id: newProjectId(),
     path: owned[0] ?? "",
@@ -264,6 +339,7 @@ function updateWorkspaceProject(
       path: remaining.includes(item.path) ? item.path : remaining[0] ?? "",
     }];
   });
+  attachWorkspaceFolders(next.folders);
   writeWorkspaceProjects(projects.flatMap((item) => {
     if (item.id === current.id) return [next];
     return rest.filter((other) => other.id === item.id);
@@ -305,10 +381,12 @@ export function addWorkspaceProjectFolder(
 /** 移除一个文件夹；移除的是主文件夹时，剩下的第一个接替。 */
 export function removeWorkspaceProjectFolder(key: string, path: string): WorkspaceProject | null {
   const folder = normalizeWorkspacePath(path);
-  return updateWorkspaceProject(key, (project) => {
-    const folders = project.folders.filter((item) => item !== folder);
-    return { ...project, folders, path: project.path === folder ? folders[0] ?? "" : project.path };
+  const project = updateWorkspaceProject(key, (current) => {
+    const folders = current.folders.filter((item) => item !== folder);
+    return { ...current, folders, path: current.path === folder ? folders[0] ?? "" : current.path };
   });
+  if (project) detachWorkspaceFolders([folder]);
+  return project;
 }
 
 export function setWorkspaceProjectPrimary(key: string, path: string): WorkspaceProject | null {
@@ -414,6 +492,7 @@ export function removeWorkspaceProject(key: string): void {
 
   writeWorkspaceProjects(projects.filter((item) => item.id !== project.id));
   writeJSON(SESSION_WORKSPACE_STORAGE_KEY, nextSessionMap);
+  detachWorkspaceFolders(project.folders);
 
   if (folders.has(readWorkspacePath())) {
     writeWorkspacePath("");
@@ -437,7 +516,7 @@ export function rememberSessionWorkspace(sessionId: string | null | undefined, p
     map[alias] = normalizedPath;
   }
   writeJSON(SESSION_WORKSPACE_STORAGE_KEY, map);
-  rememberWorkspaceProject(normalizedPath);
+  rememberWorkspaceProject(normalizedPath, undefined, { implicit: true });
 }
 
 /**
@@ -521,7 +600,7 @@ export function mirrorSessionWorkspaceMapping(
   map[gatewayId] = workspacePath;
   map[persistentId] = workspacePath;
   writeJSON(SESSION_WORKSPACE_STORAGE_KEY, map);
-  rememberWorkspaceProject(workspacePath);
+  rememberWorkspaceProject(workspacePath, undefined, { implicit: true });
 }
 
 export function subscribeWorkspaceChanges(listener: () => void): () => void {

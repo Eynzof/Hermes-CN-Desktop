@@ -1,7 +1,9 @@
 import { useCallback, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { FsListResponse, type SessionSummary } from "@hermes/protocol";
 import { getGatewayClient } from "@/lib/gateway-client";
-import { sessionProfileOf, wireProfile } from "@/lib/session-profile";
+import { persistentSessionIdOf } from "@/lib/session-map";
+import { sessionProfileOf, wireProfile, withProfileQuery } from "@/lib/session-profile";
 import {
   changeSessionWorkingDirectory,
   moveStoredSessionWorkspace,
@@ -9,18 +11,22 @@ import {
   SessionWorkspaceError,
   type GatewayRequest,
   type RelocateOutcome,
+  type RelocateSessionTarget,
   type WorkspaceChangeResult,
 } from "@/lib/session-workspace";
+import { fetchJSON } from "@/lib/transport";
 import {
+  addWorkspaceProjectFolder,
+  isWorkspaceAncestor,
   moveSessionWorkspaces,
   normalizeWorkspacePath,
+  projectForWorkspace,
+  readWorkspaceProjects,
   replaceWorkspaceProjectFolder,
   sessionIdsInWorkspace,
   type WorkspaceProject,
 } from "@/lib/workspaces";
-import { FsListResponse, type SessionSummary } from "@hermes/protocol";
-import { fetchJSON } from "@/lib/transport";
-import { folderStatusFromListing, folderStatusQueryKey } from "@/hooks/use-folder-status";
+import { folderStatusFromListing } from "@/hooks/use-folder-status";
 
 export interface ChangeCwdArgs {
   cwd: string;
@@ -36,6 +42,27 @@ export interface MoveSessionArgs {
   sessionId: string;
   profile?: string | null;
   busy?: boolean;
+}
+
+export interface RelocateResult extends RelocateOutcome {
+  /** 有对话没迁过去（正在回复或失败）：旧文件夹留在项目里，新文件夹只是追加。 */
+  keptOldFolder: boolean;
+}
+
+// 内核的存档 id 形如 20261205_013420_b7a8b4。
+const STORED_SESSION_ID = /^\d{8}_\d{6}_[0-9a-z]+$/i;
+
+/**
+ * 内核返回的 cwd 和本地项目里的写法不同（`~`、大小写、多余分隔符）时，把项目里的那个
+ * 文件夹换成内核的写法，免得对话记到新路径后又自动建出一个重复项目。
+ */
+function adoptKernelSpelling(picked: string, kernelCwd: string): void {
+  const from = normalizeWorkspacePath(picked);
+  const to = normalizeWorkspacePath(kernelCwd);
+  if (!from || !to || from === to) return;
+  const projects = readWorkspaceProjects();
+  const owner = projectForWorkspace(projects, from);
+  if (owner && !projectForWorkspace(projects, to)) replaceWorkspaceProjectFolder(owner.id, from, to);
 }
 
 /**
@@ -66,24 +93,49 @@ export function useWorkspaceActions() {
     }
     void queryClient.invalidateQueries({ queryKey: ["session"] });
     void queryClient.invalidateQueries({ queryKey: ["sessions"] });
-    for (const path of paths) void queryClient.invalidateQueries({ queryKey: folderStatusQueryKey(path) });
+    for (const path of paths) {
+      void queryClient.invalidateQueries({ queryKey: ["folder-status", normalizeWorkspacePath(path)] });
+    }
   }, [queryClient]);
 
-  /** 选好的文件夹先确认存在（手输的路径可能打错）；查不了时放行，交给内核再校验。 */
-  const verifyFolder = useCallback(async (path: string): Promise<string> => {
+  /**
+   * 选好的文件夹先确认存在（手输的路径可能打错），`~` 开头的换成内核展开后的绝对路径。
+   * 查不了时放行，交给内核再校验。`profile` 是查哪个档案的机器（SSH 档案查的是远程）。
+   */
+  const verifyFolder = useCallback(async (path: string, profile?: string | null): Promise<string> => {
     const folder = normalizeWorkspacePath(path);
     if (!folder) throw new SessionWorkspaceError("failed", "请选择一个文件夹。");
     let listing: { error?: string | null } | null = null;
     try {
-      listing = await fetchJSON(`/api/fs/list?path=${encodeURIComponent(folder)}`, {}, FsListResponse);
+      listing = await fetchJSON(
+        withProfileQuery(`/api/fs/list?path=${encodeURIComponent(folder)}`, profile),
+        {},
+        FsListResponse,
+      );
     } catch {
       return folder;
     }
     if (folderStatusFromListing(listing) === "missing") {
       throw new SessionWorkspaceError("missing", `文件夹不存在：${folder}。请重新选择文件夹。`);
     }
+    if (folder.startsWith("~")) {
+      try {
+        const wire = wireProfile(profile);
+        const info = await request<{ cwd?: string }>("config.get", {
+          key: "project",
+          cwd: folder,
+          ...(wire ? { profile: wire } : {}),
+        });
+        const expanded = normalizeWorkspacePath(info?.cwd);
+        // 内核找不到目录时会退回启动目录，只认结尾对得上的结果。
+        const rest = folder.slice(1);
+        if (expanded && !expanded.startsWith("~") && (!rest || expanded.endsWith(rest))) return expanded;
+      } catch {
+        // 留着 ~ 写法，内核迁移时会返回展开后的路径。
+      }
+    }
     return folder;
-  }, []);
+  }, [request]);
 
   const changeSessionCwd = useCallback(async (args: ChangeCwdArgs): Promise<WorkspaceChangeResult> => {
     const result = await changeSessionWorkingDirectory(request, {
@@ -93,6 +145,7 @@ export function useWorkspaceActions() {
       profile: wireProfile(args.profile),
       busy: args.busy,
     });
+    adoptKernelSpelling(args.cwd, result.cwd);
     const ids = [...(args.sessionIds ?? []), args.runtimeSessionId, args.storedSessionId];
     moveSessionWorkspaces(ids, result.cwd);
     refresh([result.cwd], { ids, cwd: result.cwd });
@@ -112,41 +165,84 @@ export function useWorkspaceActions() {
       profile: wireProfile(args.profile ?? sessionProfileOf(args.sessionId)),
       busy: args.busy,
     });
+    adoptKernelSpelling(project.path, result.cwd);
     moveSessionWorkspaces([args.sessionId], result.cwd);
     refresh([result.cwd], { ids: [args.sessionId], cwd: result.cwd });
     return result;
   }, [refresh, request]);
 
-  /** 项目的一个文件夹挪了位置：换成新路径，原来记在旧路径下的对话一起迁过去。 */
+  /**
+   * 项目的一个文件夹挪了位置（或想换一个）：记在旧文件夹下的对话迁到新路径。
+   * 全部迁过去才把旧文件夹换掉；有正在回复或失败的，旧文件夹留着、新文件夹追加，
+   * 用户处理完后可以再点一次。
+   */
   const relocateProjectFolder = useCallback(async (
     project: WorkspaceProject,
     fromPath: string,
     toPath: string,
     knownSessions: readonly SessionSummary[] = [],
-  ): Promise<RelocateOutcome> => {
+    profile?: string | null,
+  ): Promise<RelocateResult> => {
     const from = normalizeWorkspacePath(fromPath);
-    await verifyFolder(toPath);
-    // 本地记录过的对话，加上会话列表里内核记的 cwd 就是旧文件夹的对话。
+    const to = await verifyFolder(toPath, profile);
     const rows = new Map(knownSessions.map((session) => [session.id, session]));
-    const keys = new Set(sessionIdsInWorkspace(from));
-    for (const session of knownSessions) {
-      if (normalizeWorkspacePath(session.cwd) === from) keys.add(session.id);
+    // 本地记录过的对话（网关 id 换成存档 id），加上会话列表里内核记的 cwd 就是旧文件夹的对话。
+    const targets = new Map<string, RelocateSessionTarget>();
+    for (const key of sessionIdsInWorkspace(from)) {
+      const stored = persistentSessionIdOf(key);
+      const row = rows.get(stored);
+      const kernelCwd = normalizeWorkspacePath(row?.cwd);
+      // 内核里已经在别处（被别的客户端改过）的不动；被内核“修”成上级目录的照样迁。
+      if (kernelCwd && kernelCwd !== from && !isWorkspaceAncestor(kernelCwd, from)) continue;
+      const known = Boolean(row) || stored !== key || STORED_SESSION_ID.test(stored);
+      targets.set(stored, {
+        sessionKey: stored,
+        profile: wireProfile(row?.profile ?? sessionProfileOf(stored)),
+        alias: !known,
+      });
     }
-    const targets = Array.from(keys, (sessionKey) => ({
-      sessionKey,
-      profile: wireProfile(rows.get(sessionKey)?.profile ?? sessionProfileOf(sessionKey)),
-    }));
-    const outcome = targets.length > 0
-      ? await relocateSessionWorkspaces(request, targets, toPath)
-      : { moved: [], skipped: [], failed: [], cwd: toPath.trim() };
-    replaceWorkspaceProjectFolder(project.id, fromPath, outcome.cwd);
-    moveSessionWorkspaces([...outcome.moved, ...outcome.skipped], outcome.cwd);
-    refresh([fromPath, outcome.cwd], { ids: outcome.moved, cwd: outcome.cwd });
-    return outcome;
+    for (const session of knownSessions) {
+      if (normalizeWorkspacePath(session.cwd) === from && !targets.has(session.id)) {
+        targets.set(session.id, { sessionKey: session.id, profile: wireProfile(session.profile ?? sessionProfileOf(session.id)) });
+      }
+    }
+    const outcome = targets.size > 0
+      ? await relocateSessionWorkspaces(request, Array.from(targets.values()), to)
+      : { moved: [], busy: [], notFound: [], failed: [], cwd: to };
+    const keptOldFolder = outcome.busy.length > 0 || outcome.failed.length > 0;
+    if (keptOldFolder) {
+      addWorkspaceProjectFolder(project.id, outcome.cwd, { primary: project.path === from });
+    } else {
+      replaceWorkspaceProjectFolder(project.id, from, outcome.cwd);
+    }
+    moveSessionWorkspaces(outcome.moved, outcome.cwd);
+    refresh([from, outcome.cwd], { ids: outcome.moved, cwd: outcome.cwd });
+    return { ...outcome, keptOldFolder };
   }, [refresh, request, verifyFolder]);
 
   return useMemo(
     () => ({ verifyFolder, changeSessionCwd, moveSessionToProject, relocateProjectFolder, refreshFolders: refresh }),
     [changeSessionCwd, moveSessionToProject, refresh, relocateProjectFolder, verifyFolder],
   );
+}
+
+/** 迁移结果的一句话说明（项目页和对话页共用）。 */
+export function describeRelocateResult(result: RelocateResult): { tone: "ok" | "error"; text: string } {
+  const moved = result.moved.length;
+  if (!result.keptOldFolder) {
+    return {
+      tone: "ok",
+      text: moved > 0 ? `已换成 ${result.cwd}，${moved} 个对话已跟着迁移。` : `已换成 ${result.cwd}。`,
+    };
+  }
+  const parts = [`已添加新文件夹 ${result.cwd}`];
+  if (moved > 0) parts.push(`${moved} 个对话已迁过去`);
+  if (result.busy.length > 0) parts.push(`${result.busy.length} 个对话正在回复，没有动`);
+  if (result.failed.length > 0) {
+    parts.push(`${result.failed.length} 个对话没能迁移（${result.failed[0]?.message ?? ""}）`);
+  }
+  return {
+    tone: "error",
+    text: `${parts.join("，")}。旧文件夹先保留，处理完后对它再换一次即可。`,
+  };
 }

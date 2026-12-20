@@ -33,6 +33,7 @@ import {
   type WorkspaceProject,
 } from "@/lib/workspaces";
 import { useFolderStatuses } from "@/hooks/use-folder-status";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useConfirm } from "@/lib/use-confirm";
 import { runtime } from "@/lib/runtime";
 import { TopBar, TopBarActionButton } from "@/components/top-bar/top-bar";
@@ -129,7 +130,8 @@ export function ProjectsRoute() {
   const [pinnedProjectPaths, setPinnedProjectPaths] = useState(readPinnedWorkspaceProjectPaths);
   const [searchQuery, setSearchQuery] = useState("");
   const [openMenuPath, setOpenMenuPath] = useState<string | null>(null);
-  const folderStatuses = useFolderStatuses(projects.map((project) => project.path));
+  const activeProfile = useActiveProfileName();
+  const folderStatuses = useFolderStatuses(projects.map((project) => project.path), activeProfile);
   const { confirm, prompt } = useConfirm();
 
   useEffect(() => {
@@ -365,6 +367,7 @@ export function ProjectsRoute() {
                       onClick={() => goProject(project)}
                       data-active={openMenuPath === project.id ? "true" : undefined}
                       data-testid="project-row"
+                      data-folder-status={project.path ? folderStatuses[project.path] ?? "unknown" : "none"}
                     >
                       <td>
                         <span className={s.colorDot} aria-hidden />

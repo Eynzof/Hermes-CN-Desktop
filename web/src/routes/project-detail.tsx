@@ -93,12 +93,10 @@ function ProjectMenu({ desktopAvailable, onRename, onOpenInFinder, onDelete }: M
 
 export function ProjectDetailRoute() {
   const navigate = useNavigate();
-  // 地址里是项目 id；老链接是文件夹路径，也能找到。
+  // 地址里是项目 id；老链接是文件夹路径，也能找到。react-router 给的参数已经解码过，
+  // 不能再 decodeURIComponent（路径里有 % 时会抛 URIError，页面崩溃）。
   const params = useParams<{ workspacePath: string }>();
-  const projectKey = useMemo(
-    () => decodeURIComponent(params.workspacePath ?? "").trim(),
-    [params.workspacePath],
-  );
+  const projectKey = (params.workspacePath ?? "").trim();
   const { data, isLoading } = useSessions(200, 0);
   const [projects, setProjects] = useState<WorkspaceProject[]>(readWorkspaceProjects);
   const [sessionWorkspaceMap, setSessionWorkspaceMap] = useState(readSessionWorkspaceMap);

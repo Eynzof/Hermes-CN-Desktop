@@ -3,7 +3,8 @@ import { AlertTriangle, Folder, FolderPlus } from "lucide-react";
 import type { SessionSummary } from "@hermes/protocol";
 import { useFolderStatuses } from "@/hooks/use-folder-status";
 import { usePickFolder } from "@/hooks/use-pick-folder";
-import { useWorkspaceActions } from "@/hooks/use-workspace-actions";
+import { describeRelocateResult, useWorkspaceActions } from "@/hooks/use-workspace-actions";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useConfirm } from "@/lib/use-confirm";
 import {
   addWorkspaceProjectFolder,
@@ -31,7 +32,8 @@ function errorText(error: unknown): string {
  * 文件夹不存在时标出来，给「重新选择文件夹」。参照官方桌面版的项目文件夹列表。
  */
 export function ProjectFolders({ project, sessions = [] }: ProjectFoldersProps) {
-  const statuses = useFolderStatuses(project.folders);
+  const profile = useActiveProfileName();
+  const statuses = useFolderStatuses(project.folders, profile);
   const pickFolder = usePickFolder();
   const { confirm } = useConfirm();
   const { verifyFolder, relocateProjectFolder } = useWorkspaceActions();
@@ -43,7 +45,7 @@ export function ProjectFolders({ project, sessions = [] }: ProjectFoldersProps) 
     try {
       const picked = await pickFolder({ title: "添加文件夹", confirmLabel: "添加" });
       if (!picked) return;
-      const folder = await verifyFolder(picked);
+      const folder = await verifyFolder(picked, profile);
       if (project.folders.includes(folder)) {
         setNotice({ tone: "error", text: `这个项目已经有文件夹 ${folder}` });
         return;
@@ -62,13 +64,13 @@ export function ProjectFolders({ project, sessions = [] }: ProjectFoldersProps) 
     } catch (error) {
       setNotice({ tone: "error", text: errorText(error) });
     }
-  }, [confirm, pickFolder, project.folders, project.id, project.name, verifyFolder]);
+  }, [confirm, pickFolder, profile, project.folders, project.id, project.name, verifyFolder]);
 
-  const relocate = useCallback(async (fromPath: string) => {
+  const relocate = useCallback(async (fromPath: string, missing: boolean) => {
     setNotice(null);
     try {
       const picked = await pickFolder({
-        title: "重新选择文件夹",
+        title: missing ? "重新选择文件夹" : "更换文件夹",
         body: `原来的文件夹：${fromPath}\n选新的位置后，这个文件夹下的对话会跟着换过去。`,
         confirmLabel: "换成这个文件夹",
         initialPath: fromPath,
@@ -84,26 +86,14 @@ export function ProjectFolders({ project, sessions = [] }: ProjectFoldersProps) 
         if (!ok) return;
       }
       setWorkingPath(fromPath);
-      const outcome = await relocateProjectFolder(project, fromPath, picked, sessions);
-      const moved = outcome.moved.length;
-      const failed = outcome.failed.length;
-      setNotice(failed > 0
-        ? {
-            tone: "error",
-            text: `已换成 ${outcome.cwd}，但有 ${failed} 个对话没能迁移：${outcome.failed[0]?.message ?? ""}`,
-          }
-        : {
-            tone: "ok",
-            text: moved > 0
-              ? `已换成 ${outcome.cwd}，${moved} 个对话已跟着迁移。`
-              : `已换成 ${outcome.cwd}。`,
-          });
+      const outcome = await relocateProjectFolder(project, fromPath, picked, sessions, profile);
+      setNotice(describeRelocateResult(outcome));
     } catch (error) {
       setNotice({ tone: "error", text: errorText(error) });
     } finally {
       setWorkingPath(null);
     }
-  }, [confirm, pickFolder, project, relocateProjectFolder, sessions]);
+  }, [confirm, pickFolder, profile, project, relocateProjectFolder, sessions]);
 
   const removeFolder = useCallback(async (path: string) => {
     setNotice(null);
@@ -122,7 +112,12 @@ export function ProjectFolders({ project, sessions = [] }: ProjectFoldersProps) 
       <div className={s.head}>
         <h2>文件夹</h2>
         <span className={s.meta}>{project.folders.length} 个</span>
-        <button type="button" className={s.headAction} onClick={() => void addFolder()}>
+        <button
+          type="button"
+          className={s.headAction}
+          disabled={workingPath !== null}
+          onClick={() => void addFolder()}
+        >
           <FolderPlus size={12} /> 添加文件夹
         </button>
       </div>
@@ -140,6 +135,8 @@ export function ProjectFolders({ project, sessions = [] }: ProjectFoldersProps) 
             const primary = folder === project.path;
             const missing = statuses[folder] === "missing";
             const busy = workingPath === folder;
+            // 迁移进行中整个区域都不能动，免得同时移除旧文件夹或再起一次迁移。
+            const locked = workingPath !== null;
             return (
               <li
                 key={folder}
@@ -147,6 +144,7 @@ export function ProjectFolders({ project, sessions = [] }: ProjectFoldersProps) 
                 data-missing={missing ? "true" : undefined}
                 data-testid="project-folder-row"
                 data-folder={folder}
+                data-status={statuses[folder] ?? "unknown"}
               >
                 <span className={s.icon} aria-hidden>
                   {missing ? <AlertTriangle size={16} /> : <Folder size={16} />}
@@ -165,8 +163,8 @@ export function ProjectFolders({ project, sessions = [] }: ProjectFoldersProps) 
                     <button
                       type="button"
                       className={s.primaryButton}
-                      disabled={busy}
-                      onClick={() => void relocate(folder)}
+                      disabled={locked}
+                      onClick={() => void relocate(folder, missing)}
                     >
                       {busy ? "正在迁移…" : "重新选择文件夹"}
                     </button>
@@ -174,8 +172,8 @@ export function ProjectFolders({ project, sessions = [] }: ProjectFoldersProps) 
                     <button
                       type="button"
                       className={s.textButton}
-                      disabled={busy}
-                      onClick={() => void relocate(folder)}
+                      disabled={locked}
+                      onClick={() => void relocate(folder, missing)}
                     >
                       {busy ? "正在迁移…" : "更换文件夹"}
                     </button>
@@ -184,6 +182,7 @@ export function ProjectFolders({ project, sessions = [] }: ProjectFoldersProps) 
                     <button
                       type="button"
                       className={s.textButton}
+                      disabled={locked}
                       onClick={() => setWorkspaceProjectPrimary(project.id, folder)}
                     >
                       设为主文件夹
@@ -193,6 +192,7 @@ export function ProjectFolders({ project, sessions = [] }: ProjectFoldersProps) 
                     type="button"
                     className={s.textButton}
                     data-tone="danger"
+                    disabled={locked}
                     onClick={() => void removeFolder(folder)}
                   >
                     移除

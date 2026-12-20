@@ -190,3 +190,8 @@
 .notice[data-tone="error"] {
   color: var(--h-err);
 }
+
+.headAction:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

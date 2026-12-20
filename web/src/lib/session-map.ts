@@ -82,6 +82,11 @@ export function resolvePersistentSessionId(sessionId: string | undefined): strin
   return entry.persistentId;
 }
 
+/** 网关 id 对应的存档 id（不管记录多旧）；本身就是存档 id 或查不到时原样返回。 */
+export function persistentSessionIdOf(sessionId: string): string {
+  return readMap()[sessionId]?.persistentId ?? sessionId;
+}
+
 export function resolveGatewaySessionId(
   sessionId: string | undefined,
   accept?: (gatewayId: string) => boolean,

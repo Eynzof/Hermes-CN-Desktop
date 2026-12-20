@@ -1,5 +1,6 @@
 import { useQueries } from "@tanstack/react-query";
 import { FsListResponse } from "@hermes/protocol";
+import { wireProfile, withProfileQuery } from "@/lib/session-profile";
 import { fetchJSON } from "@/lib/transport";
 import { normalizeWorkspacePath } from "@/lib/workspaces";
 
@@ -14,21 +15,29 @@ export function folderStatusFromListing(listing: { error?: string | null } | nul
   return listing.error && MISSING_CODES.has(listing.error) ? "missing" : "ok";
 }
 
-export function folderStatusQueryKey(path: string) {
-  return ["folder-status", normalizeWorkspacePath(path)] as const;
+export function folderStatusQueryKey(path: string, profile?: string | null) {
+  return ["folder-status", normalizeWorkspacePath(path), wireProfile(profile) ?? ""] as const;
 }
 
 /**
- * 查一组文件夹还在不在。走内核的 `/api/fs/list`，所以连远程 Hermes 时查的是
- * 远程机器上的路径。窗口重新获得焦点时重查（用户可能刚在访达里把文件夹挪回来）。
+ * 查一组文件夹还在不在。走内核的 `/api/fs/list`，并带上档案：SSH 档案查的是远程机器，
+ * 连远程 Hermes 时查的是远程机器上的路径。窗口重新获得焦点时重查（用户可能刚在访达里
+ * 把文件夹挪回来）。
  */
-export function useFolderStatuses(paths: readonly string[]): Record<string, FolderStatus> {
+export function useFolderStatuses(
+  paths: readonly string[],
+  profile?: string | null,
+): Record<string, FolderStatus> {
   const unique = Array.from(new Set(paths.map(normalizeWorkspacePath).filter(Boolean)));
   const results = useQueries({
     queries: unique.map((path) => ({
-      queryKey: folderStatusQueryKey(path),
+      queryKey: folderStatusQueryKey(path, profile),
       queryFn: ({ signal }: { signal: AbortSignal }) =>
-        fetchJSON(`/api/fs/list?path=${encodeURIComponent(path)}`, { signal }, FsListResponse),
+        fetchJSON(
+          withProfileQuery(`/api/fs/list?path=${encodeURIComponent(path)}`, profile),
+          { signal },
+          FsListResponse,
+        ),
       staleTime: 15_000,
       gcTime: 60_000,
       retry: false,
@@ -43,8 +52,8 @@ export function useFolderStatuses(paths: readonly string[]): Record<string, Fold
   return statuses;
 }
 
-export function useFolderStatus(path: string | null | undefined): FolderStatus {
+export function useFolderStatus(path: string | null | undefined, profile?: string | null): FolderStatus {
   const normalized = normalizeWorkspacePath(path);
-  const statuses = useFolderStatuses(normalized ? [normalized] : []);
+  const statuses = useFolderStatuses(normalized ? [normalized] : [], profile);
   return normalized ? statuses[normalized] ?? "unknown" : "unknown";
 }

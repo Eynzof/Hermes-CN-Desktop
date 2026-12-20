@@ -30,6 +30,9 @@ import {
   workspaceNameFromPath,
   workspaceNeedsAnnouncement,
   workspaceStorageScope,
+  healedWorkspaceOrigin,
+  isWorkspaceAncestor,
+  isWorkspaceProjectPinned,
 } from "./workspaces";
 import { rememberSessionMapping } from "./session-map";
 import { __resetUiStoreForTests, writeUiValue } from "./ui-store";
@@ -263,9 +266,14 @@ describe("workspace persistence helpers", () => {
     it("老数据的 id 就是原路径，置顶和老链接不用迁移", () => {
       __resetUiStoreForTests({
         "hermes-cn-ui.workspaceProjects": [{ path: "/Users/claw/Old", name: "Old", createdAt: 1, updatedAt: 2 }],
+        "hermes-cn-ui.pinnedWorkspaceProjects": ["/Users/claw/Old/"],
       });
       const [project] = readWorkspaceProjects();
       expect(project).toMatchObject({ id: "/Users/claw/Old", path: "/Users/claw/Old", folders: ["/Users/claw/Old"] });
+      // 老版本按路径记的置顶，新版本按 id 读出来还是置顶。
+      expect(isWorkspaceProjectPinned(project.id)).toBe(true);
+      renameWorkspaceProject(project.id, "改过名");
+      expect(Array.from(readPinnedWorkspaceProjectPaths())).toEqual([project.id]);
       expect(findWorkspaceProject(readWorkspaceProjects(), "/Users/claw/Old/")?.id).toBe("/Users/claw/Old");
       expect(workspaceProjectRoute(project)).toBe(`/projects/${encodeURIComponent("/Users/claw/Old")}`);
     });
@@ -352,6 +360,59 @@ describe("workspace persistence helpers", () => {
       });
       expect(sessionIdsInWorkspace("/old/proj")).toEqual([]);
       expect(readWorkspaceProjects()).toHaveLength(1);
+    });
+
+    it("路径写法统一：Windows 反斜杠、盘符大小写、重复分隔符、根目录", () => {
+      expect(normalizeWorkspacePath("c:/Code//App/")).toBe("C:\\Code\\App");
+      expect(normalizeWorkspacePath("C:\\Code\\App\\")).toBe("C:\\Code\\App");
+      expect(normalizeWorkspacePath("d:")).toBe("D:\\");
+      expect(normalizeWorkspacePath("D:\\")).toBe("D:\\");
+      expect(normalizeWorkspacePath("\\\\nas\\share\\proj\\")).toBe("\\\\nas\\share\\proj");
+      expect(normalizeWorkspacePath("/srv//app///")).toBe("/srv/app");
+      expect(normalizeWorkspacePath("/")).toBe("/");
+      expect(normalizeWorkspacePath("~/code/")).toBe("~/code");
+
+      // 内核回来的写法和项目里的不同，也认成同一个文件夹，不会多出一个项目。
+      const { id } = createWorkspaceProject("Win", ["C:\\Code\\App"]);
+      expect(projectForWorkspace(readWorkspaceProjects(), "c:/Code/App/")?.id).toBe(id);
+      rememberWorkspaceProject("c:/Code/App", undefined, { implicit: true });
+      expect(readWorkspaceProjects()).toHaveLength(1);
+    });
+
+    it("上级目录判断：只认真正的上级，不认同名前缀", () => {
+      expect(isWorkspaceAncestor("/srv", "/srv/app")).toBe(true);
+      expect(isWorkspaceAncestor("/", "/srv/app")).toBe(true);
+      expect(isWorkspaceAncestor("/srv/app", "/srv/app")).toBe(false);
+      expect(isWorkspaceAncestor("/srv/ap", "/srv/app")).toBe(false);
+      expect(isWorkspaceAncestor("C:\\", "c:/code")).toBe(true);
+      expect(isWorkspaceAncestor("C:\\Code", "C:\\CodeX")).toBe(false);
+
+      // 内核把丢了的目录“修”成上级目录时才认作漂移；换到无关目录（比如 git 主仓库）就信内核。
+      expect(healedWorkspaceOrigin("/srv/app/sub", "/srv/app")).toBe("/srv/app/sub");
+      expect(healedWorkspaceOrigin("/wt/feature", "/repos/main")).toBe("");
+      expect(healedWorkspaceOrigin("/srv/app", "/srv/app")).toBe("");
+      expect(healedWorkspaceOrigin("", "/srv")).toBe("");
+    });
+
+    it("从项目里移除的文件夹：打开旧对话不会自动建回项目，亲手选才会", () => {
+      const { id } = createWorkspaceProject("多目录", ["/srv/keep", "/srv/drop"]);
+      removeWorkspaceProjectFolder(id, "/srv/drop");
+      expect(rememberWorkspaceProject("/srv/drop", undefined, { implicit: true })).toBeNull();
+      rememberSessionWorkspace("s-old", "/srv/drop");
+      expect(readSessionWorkspaceMap()).toMatchObject({ "s-old": "/srv/drop" });
+      expect(projectForWorkspace(readWorkspaceProjects(), "/srv/drop")).toBeNull();
+
+      const picked = rememberWorkspaceProject("/srv/drop");
+      expect(picked?.folders).toEqual(["/srv/drop"]);
+      // 重新挂上后，顺带记录也照常归到这个项目。
+      expect(rememberWorkspaceProject("/srv/drop", undefined, { implicit: true })?.id).toBe(picked?.id);
+
+      const gone = createWorkspaceProject("要删", ["/srv/gone"]);
+      removeWorkspaceProject(gone.id);
+      rememberSessionWorkspace("s-gone", "/srv/gone");
+      expect(projectForWorkspace(readWorkspaceProjects(), "/srv/gone")).toBeNull();
+      addWorkspaceProjectFolder(id, "/srv/gone");
+      expect(projectForWorkspace(readWorkspaceProjects(), "/srv/gone")?.id).toBe(id);
     });
 
     it("删除项目按 id，所有文件夹下的对话一起解除归属", () => {

@@ -121,7 +121,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
       requireOriginalProfile();
       beginPrompt(sessionId, optimisticDisplayText, submittedAt, optimisticDisplayImages);
       if (workspacePath) {
-        rememberWorkspaceProject(workspacePath);
+        rememberWorkspaceProject(workspacePath, undefined, { implicit: true });
         rememberSessionWorkspace(sessionId, workspacePath);
       }
       target.open();
@@ -200,7 +200,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           optimisticSessionId = sessionId;
         }
         if (workspacePath && target.kind === "existing") {
-          rememberWorkspaceProject(workspacePath);
+          rememberWorkspaceProject(workspacePath, undefined, { implicit: true });
           rememberSessionWorkspace(sessionId, workspacePath);
           rememberSessionWorkspace(target.sessionId, workspacePath);
           if (persistentSessionId) rememberSessionWorkspace(persistentSessionId, workspacePath);
