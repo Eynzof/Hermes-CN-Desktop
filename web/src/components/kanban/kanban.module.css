@@ -295,6 +295,25 @@
   background: color-mix(in srgb, var(--h-accent) 8%, var(--h-bg-pane));
 }
 .card[data-dragging="true"] { opacity: 0.4; }
+/* 指针拖动（pointer-drag.ts）：跟着指针的卡片标题；不挡 elementFromPoint 找放下的列。 */
+.dragGhost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: var(--h-z-popover);
+  max-width: 240px;
+  overflow: hidden;
+  padding: 4px 8px;
+  border: 1px solid var(--h-line);
+  border-left: 2px solid var(--kanban-tone, var(--h-accent));
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+:global(body[data-kanban-dragging]) { cursor: grabbing; user-select: none; }
 .cardTitle {
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -411,6 +430,8 @@
 }
 .orchestrationRow { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px; }
 .orchestrationRow .field { width: 200px; }
+.restartRow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.restartRow .hint { flex: 1; min-width: 200px; margin: 0; }
 .profileList { display: flex; flex-direction: column; gap: 8px; }
 .profileRow { display: grid; grid-template-columns: 120px minmax(0, 1fr) auto auto; align-items: center; gap: 8px; }
 .profileName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; color: var(--h-text-2); }

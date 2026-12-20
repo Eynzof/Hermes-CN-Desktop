@@ -11,6 +11,20 @@ import { eventText } from "./task-drawer";
 import { $completionRequest, askCompletionNote, keptResult, needsCompletionNote, planBulkCompletion } from "./hooks";
 import { isInsideKanbanToasts } from "./primitives";
 
+// jsdom 没有 PointerEvent 时补一个：拖动用的是指针事件（见 pointer-drag.ts）。
+if (typeof window.PointerEvent === "undefined") {
+  class PointerEventPolyfill extends MouseEvent {
+    readonly pointerId: number;
+    readonly isPrimary: boolean;
+    constructor(type: string, init: PointerEventInit = {}) {
+      super(type, init);
+      this.pointerId = init.pointerId ?? 1;
+      this.isPrimary = init.isPrimary ?? true;
+    }
+  }
+  window.PointerEvent = PointerEventPolyfill as unknown as typeof PointerEvent;
+}
+
 const BOARD: KanbanBoard = {
   columns: [
     { name: "triage", tasks: [] },
@@ -250,6 +264,55 @@ describe("看板页", () => {
     const effort = within(dialog).getByRole("combobox", { name: "思考深度" });
     fireEvent.change(effort, { target: { value: "high" } });
     expect((effort as HTMLSelectElement).value).toBe("high");
+  });
+
+  it("指针拖动卡片换列：不用 HTML5 拖放，松开后 PATCH 新状态，紧跟的点击不开详情", async () => {
+    renderPage();
+    const ready = await screen.findByRole("region", { name: "就绪（1）" });
+    const card = within(ready).getByRole("button", { name: "整理周报" });
+    // Windows 上 Tauri 的拖放处理会吞掉页面内的 HTML5 拖动，卡片不能再靠 draggable。
+    expect(card.getAttribute("draggable")).toBeNull();
+    const triage = screen.getByRole("button", { name: "展开 分诊" });
+    const original = document.elementFromPoint;
+    document.elementFromPoint = () => triage;
+    try {
+      fireEvent.pointerDown(card, { button: 0, isPrimary: true, pointerId: 7, clientX: 10, clientY: 10 });
+      // 没过阈值不算拖动。
+      fireEvent.pointerMove(window, { pointerId: 7, clientX: 12, clientY: 10 });
+      expect(card.getAttribute("data-dragging")).toBeNull();
+      fireEvent.pointerMove(window, { pointerId: 7, clientX: 60, clientY: 10 });
+      expect(card.getAttribute("data-dragging")).toBe("true");
+      expect(triage.getAttribute("data-over")).toBe("true");
+      fireEvent.pointerUp(window, { pointerId: 7, clientX: 60, clientY: 10 });
+      expect(card.getAttribute("data-dragging")).toBeNull();
+      expect(triage.getAttribute("data-over")).toBeNull();
+      fireEvent.click(card);
+    } finally {
+      document.elementFromPoint = original;
+    }
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]).toEqual({ method: "PATCH", path: "/tasks/t_ready1", body: { status: "triage" } });
+    expect(screen.queryByTestId("kanban-task-drawer")).toBeNull();
+  });
+
+  it("拖动中按 Esc 取消，不改状态", async () => {
+    renderPage();
+    const ready = await screen.findByRole("region", { name: "就绪（1）" });
+    const card = within(ready).getByRole("button", { name: "整理周报" });
+    const triage = screen.getByRole("button", { name: "展开 分诊" });
+    const original = document.elementFromPoint;
+    document.elementFromPoint = () => triage;
+    try {
+      fireEvent.pointerDown(card, { button: 0, isPrimary: true, pointerId: 8, clientX: 10, clientY: 10 });
+      fireEvent.pointerMove(window, { pointerId: 8, clientX: 60, clientY: 10 });
+      fireEvent.keyDown(window, { key: "Escape" });
+      fireEvent.pointerUp(window, { pointerId: 8, clientX: 60, clientY: 10 });
+    } finally {
+      document.elementFromPoint = original;
+    }
+    expect(card.getAttribute("data-dragging")).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(writes).toHaveLength(0);
   });
 });
 

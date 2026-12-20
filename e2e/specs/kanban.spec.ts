@@ -52,6 +52,7 @@ async function boards(request: APIRequestContext): Promise<{ current: string; bo
 }
 
 async function cleanUp(request: APIRequestContext) {
+  await request.put(`${API}/orchestration`, { headers, data: { default_assignee: "" } }).catch(() => undefined);
   const list = await boards(request).catch(() => null);
   for (const meta of list?.boards ?? []) {
     if (meta.name === SECOND_BOARD) {
@@ -162,6 +163,8 @@ test("KAN-03/04 状态流转与完成提醒", async ({ page, request }, testInfo
   await expect.poll(async () => (await taskByTitle(request, CARD_FLOW))?.status).toBe("ready");
 
   // 拖到“受阻”：内核记一条 blocked 事件，事件流推回来，弹“需要你的输入”提醒。
+  // 拖动用指针事件，不用 HTML5 拖放：Windows 上 Tauri 的拖放处理会吞掉页面内的 HTML5 拖动。
+  await expect(card(column(page, "就绪"), CARD_FLOW)).not.toHaveAttribute("draggable", /.*/);
   const blockedTarget = page.getByRole("button", { name: "展开 受阻", exact: true });
   await card(column(page, "就绪"), CARD_FLOW).dragTo(
     (await blockedTarget.isVisible().catch(() => false)) ? blockedTarget : column(page, "受阻"),
@@ -251,6 +254,10 @@ test("KAN-05 新建并切换看板", async ({ page, request }) => {
   await expect.poll(async () => (await taskByTitle(request, CARD_SECOND, second!.slug))?.status).toBe("triage");
   expect(await taskByTitle(request, CARD_SECOND, "default")).toBeUndefined();
 
+  // 固定这个看板，下面拖动排序用。
+  await page.getByRole("button", { name: `看板：${SECOND_BOARD}` }).click();
+  await page.getByRole("menuitem", { name: "固定看板" }).click();
+
   // 切回原看板：原来的卡回来，第二个看板的卡不在。
   await page.getByRole("button", { name: `看板：${SECOND_BOARD}` }).click();
   await page.getByRole("menuitem", { name: defaultLabel }).click();
@@ -258,7 +265,33 @@ test("KAN-05 新建并切换看板", async ({ page, request }) => {
   await expect(card(main(page), CARD_ASSIGNED)).toBeVisible();
   await expect(card(main(page), CARD_SECOND)).toHaveCount(0);
 
+  // 固定的看板标签拖动排序（同样是指针拖动）。
+  await page.getByRole("button", { name: `看板：${defaultLabel}` }).click();
+  await page.getByRole("menuitem", { name: "固定看板" }).click();
+  const tabs = page.getByRole("group", { name: "已固定看板" }).getByRole("button");
+  await expect(tabs).toHaveText([SECOND_BOARD, defaultLabel]);
+  await tabs.nth(1).dragTo(tabs.nth(0));
+  await expect(tabs).toHaveText([defaultLabel, SECOND_BOARD]);
+  // 拖完不算点击：还停在原看板。
+  await expect(page.getByRole("button", { name: `看板：${defaultLabel}` })).toBeVisible();
+
   // 选中的看板记在本地：刷新后还在原看板。
   await page.reload();
   await expect(page.getByRole("button", { name: `看板：${defaultLabel}` })).toBeVisible();
 });
+
+test("KAN-09 改默认负责人提示重启网关", async ({ page, request }) => {
+  // 内核网关里的调度器只在启动时读 kanban.default_assignee：改完要提示重启网关才生效。
+  // 不点重启：e2e 不起网关。
+  await page.goto("/kanban");
+  await page.getByRole("button", { name: "编排设置" }).click();
+  const settings = page.getByRole("region", { name: "编排设置" });
+  await expect(settings).toBeVisible();
+  await expect(settings.getByText("默认负责人已保存，重启网关后生效")).toHaveCount(0);
+  await settings.getByRole("combobox", { name: "默认负责人" }).selectOption(AGENT);
+  await expect(settings.getByText("默认负责人已保存，重启网关后生效")).toBeVisible();
+  await expect(settings.getByRole("button", { name: "重启网关" })).toBeEnabled();
+  const saved = await request.get(`${API}/orchestration`, { headers });
+  expect((await saved.json()).default_assignee).toBe(AGENT);
+});
+

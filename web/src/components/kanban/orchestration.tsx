@@ -2,7 +2,7 @@
 // 移植自 NousResearch/hermes-agent apps/desktop/src/plugins/kanban/orchestration.tsx
 // （MIT，Copyright (c) 2025 Nous Research，全文见 legal/hermes-agent.MIT.txt）。
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Input, Select } from "@hermes/shared-ui";
 import {
@@ -15,11 +15,14 @@ import {
   saveProfileDescription,
   useKanbanScope,
 } from "@/lib/kanban/api";
+import { useGatewayRestartAction } from "@/hooks/use-gateway-restart";
+import { gatewayRestartButtonLabel } from "@/lib/gateway-restart";
 import { errText } from "@/lib/kanban/format";
 import { K } from "@/lib/kanban/text";
 import { kanbanNotify } from "@/lib/kanban/toast";
-import type { KanbanProfile } from "@/lib/kanban/types";
-import { FieldLabel, Switch } from "./primitives";
+import { SEVERITY_TONE, type KanbanProfile } from "@/lib/kanban/types";
+import { runtime } from "@/lib/runtime";
+import { Callout, FieldLabel, Switch } from "./primitives";
 import s from "./kanban.module.css";
 
 const DEFAULT_SENTINEL = "__default__";
@@ -106,16 +109,54 @@ function ProfileDescriptionRow({ profile }: { profile: KanbanProfile }) {
   );
 }
 
+/**
+ * 改了默认负责人之后的提示：内核网关里的调度器只在启动时读这项（cn.4 没有重新读取的接口），
+ * 不重启网关就还按旧值派活。内置内核给“重启网关”按钮（和状态栏同一个动作）；
+ * 连的是外部 Hermes 时网关归它自己管，只提示。重启成功后提示消失。
+ */
+function DefaultAssigneeRestartNotice({ onDone }: { onDone: () => void }) {
+  const restart = useGatewayRestartAction();
+  const attached = runtime.isAttached();
+  useEffect(() => {
+    if (restart.phase !== "success") return;
+    kanbanNotify({ kind: "success", message: restart.message || "网关已重启" });
+    onDone();
+  }, [onDone, restart.message, restart.phase]);
+  return (
+    <Callout title={attached ? K.defaultAssigneeRestartAttached : K.defaultAssigneeRestartTitle} tone={SEVERITY_TONE.warning}>
+      {attached ? null : (
+        <div className={s.restartRow}>
+          <p className={s.hint}>{K.defaultAssigneeRestartBody}</p>
+          <Button
+            size="xs"
+            variant="outline"
+            loading={restart.busy}
+            disabled={restart.locked}
+            onClick={() => void restart.restart()}
+          >
+            {gatewayRestartButtonLabel(restart.phase)}
+          </Button>
+        </div>
+      )}
+      {!attached && restart.phase === "error" && restart.message ? <p className={s.hint}>{restart.message}</p> : null}
+    </Callout>
+  );
+}
+
 export function OrchestrationPanel() {
   const qc = useQueryClient();
   const scope = useKanbanScope();
   const { data: settings } = useQuery({ queryKey: orchestrationKey(scope), queryFn: fetchOrchestration });
   const { data: roster } = useQuery({ queryKey: profilesKey(scope), queryFn: fetchProfiles, staleTime: 60_000 });
+  const [assigneeChanged, setAssigneeChanged] = useState(false);
 
   const save = useMutation({
     mutationFn: (patch: Record<string, unknown>) => saveOrchestration(patch),
     onError: (err) => kanbanNotify({ kind: "error", message: errText(err) }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: orchestrationKey(scope) }),
+    onSuccess: (_data, patch) => {
+      if ("default_assignee" in patch) setAssigneeChanged(true);
+      void qc.invalidateQueries({ queryKey: orchestrationKey(scope) });
+    },
   });
 
   if (!settings || !roster) return null;
@@ -131,7 +172,9 @@ export function OrchestrationPanel() {
         />
         <ProfilePicker
           label={K.defaultAssignee}
-          onSave={(name) => save.mutate({ default_assignee: name })}
+          onSave={(name) => {
+            if (name !== settings.default_assignee) save.mutate({ default_assignee: name });
+          }}
           profiles={roster.profiles}
           value={settings.default_assignee}
         />
@@ -144,6 +187,7 @@ export function OrchestrationPanel() {
           {K.autoDecompose}
         </label>
       </div>
+      {assigneeChanged ? <DefaultAssigneeRestartNotice onDone={() => setAssigneeChanged(false)} /> : null}
       <div className={s.profileList}>
         <FieldLabel>{K.profileDescriptions}</FieldLabel>
         <p className={s.hint}>{K.profileDescriptionsHint}</p>
