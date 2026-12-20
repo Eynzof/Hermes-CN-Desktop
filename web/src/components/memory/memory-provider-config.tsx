@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ExternalLink, Save } from "lucide-react";
-import { Button, LoadingState } from "@hermes/shared-ui";
+import { Button, LoadingState, Select } from "@hermes/shared-ui";
 import type { MemoryProviderConfigResponse } from "@hermes/protocol";
 import type { VisibleMemoryProvider } from "@/hooks/use-memory";
 import { openExternalUrl } from "@/lib/external-links";
@@ -89,7 +89,7 @@ export function MemoryProviderConfig({
           {field.required && <em>必填</em>}
         </span>
         {field.kind === "select" ? (
-          <select
+          <Select
             id={id}
             value={String(value ?? "")}
             onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))}
@@ -97,7 +97,7 @@ export function MemoryProviderConfig({
             {field.options.map((option) => (
               <option value={option.value} key={option.value}>{option.label || option.value}</option>
             ))}
-          </select>
+          </Select>
         ) : (
           <input
             id={id}

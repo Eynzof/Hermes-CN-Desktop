@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MutationOkResponse, type GatewayModelProvider, type OAuthProvider } from "@hermes/protocol";
-import { Button } from "@hermes/shared-ui";
+import { Button, Select } from "@hermes/shared-ui";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useGateway } from "@/hooks/use-gateway";
 import { invalidateModelOptionsCache, refreshModelOptions } from "@/lib/model-options-cache";
@@ -72,12 +72,12 @@ function AccountModels({ profile, currentModel }: { profile: string; currentMode
         {catalog.isLoading || row?.catalog_state === "loading" ? <p role="status">正在获取账号模型…</p>
           : models.length ? (
             <>
-              <select aria-label="Nous Portal 账号模型" value={choice} onChange={e => setSelected(e.target.value)}>
+              <Select aria-label="Nous Portal 账号模型" fullWidth={false} value={choice} onChange={e => setSelected(e.target.value)}>
                 {!choice && <option value="">请选择模型</option>}
                 {models.map(model => <option key={model} value={model} disabled={locked.has(model)}>
                   {model}{locked.has(model) ? pending ? " · 正在核对权限" : " · 当前套餐不可用" : ""}
                 </option>)}
-              </select>
+              </Select>
               <Button variant="outline" disabled={!choice || choice === currentModel || save.isPending || Boolean(error) || row?.catalog_state === "error"}
                 onClick={() => save.mutate(choice)}>{choice && choice === currentModel ? "正在使用" : "使用此模型"}</Button>
             </>

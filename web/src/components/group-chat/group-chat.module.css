@@ -107,6 +107,12 @@
   line-height: 1.55;
 }
 
+/* 下拉框用共享 Select，它的尺寸规则优先级更高：上下内边距和字号跟本表单的文本框对齐，两者等高。 */
+.field .select[data-size] {
+  padding-block: 8px;
+  font-size: 13px;
+}
+
 .textInput:focus,
 .textArea:focus,
 .select:focus {

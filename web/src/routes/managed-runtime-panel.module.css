@@ -154,6 +154,12 @@
   font: 12px/1.4 var(--h-font-mono);
 }
 
+/* 下拉框用共享 Select：上下内边距跟同面板的输入框一致，两者等高。 */
+select.fieldInput[data-size] {
+  padding-block: 8px;
+  font: 12px/1.4 var(--h-font-mono);
+}
+
 .fieldInput:focus {
   outline: 1px solid var(--h-accent);
 }

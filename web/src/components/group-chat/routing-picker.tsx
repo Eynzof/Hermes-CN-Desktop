@@ -1,4 +1,5 @@
 import type { GroupRoutingMode } from "@hermes/protocol";
+import { Select } from "@hermes/shared-ui";
 import { ROUTING_LABELS } from "@/lib/group-chat/labels";
 import s from "./group-chat.module.css";
 
@@ -41,7 +42,7 @@ export function RoutingPicker({ value, onChange, leadOptions, lead, onLeadChange
       {value === "lead" ? (
         <label className={s.field}>
           <span className={s.fieldHint}>组长</span>
-          <select
+          <Select
             className={s.select}
             value={lead}
             disabled={disabled || leadOptions.length === 0}
@@ -53,7 +54,7 @@ export function RoutingPicker({ value, onChange, leadOptions, lead, onLeadChange
                 {option.label}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
       ) : null}
       <span className={s.fieldHint}>@ 某个成员时只有被 @ 的人回答；@all 是所有人。</span>

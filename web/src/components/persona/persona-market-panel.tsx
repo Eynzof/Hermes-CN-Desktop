@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { BookmarkPlus, Check, ChevronRight, ExternalLink, Search, Sparkles, TriangleAlert, X } from "lucide-react";
-import { Button, Dialog } from "@hermes/shared-ui";
+import { Button, Dialog, Select } from "@hermes/shared-ui";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import {
   filterPersonaMarket,
@@ -157,12 +157,12 @@ export function PersonaMarketPanel({
         </label>
         <label className={s.categorySelect}>
           <span>领域</span>
-          <select value={category} onChange={(event) => setCategory(event.target.value)}>
+          <Select fullWidth={false} value={category} onChange={(event) => setCategory(event.target.value)}>
             <option value="all">全部领域</option>
             {personaMarketCategories.map((item) => (
               <option key={item.id} value={item.id}>{item.label}</option>
             ))}
-          </select>
+          </Select>
         </label>
       </div>
 
