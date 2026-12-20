@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { CheckCircle2, KeyRound, Mic, Play, Save, Volume2 } from "lucide-react";
-import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
+import { LoadingIndicator, LoadingState, Select } from "@hermes/shared-ui";
 import type { ConfigSchemaResponse, ElevenLabsVoicesResponse, EnvVarInfo } from "@hermes/protocol";
 import { useConfig, useConfigSchema, useSaveConfig } from "@/hooks/use-config";
 import { useEnvVars, useSetEnv } from "@/hooks/use-env";
@@ -181,7 +181,7 @@ function ProviderFields({
           <div key={key} className={s.field}>
             <label htmlFor={`voice-field-${key}`}>{label}</label>
             {options ? (
-              <select
+              <Select
                 id={`voice-field-${key}`}
                 className={s.select}
                 value={String(value ?? "")}
@@ -191,7 +191,7 @@ function ProviderFields({
                 {options.map((option) => (
                   <option key={option} value={option}>{fieldOptionLabel(key, option, elevenLabsVoices)}</option>
                 ))}
-              </select>
+              </Select>
             ) : (
               <input
                 id={`voice-field-${key}`}

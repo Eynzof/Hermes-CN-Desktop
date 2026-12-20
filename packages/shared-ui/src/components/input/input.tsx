@@ -75,6 +75,12 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
 
 export interface SelectProps extends SelectHTMLAttributes<HTMLSelectElement>, ControlProps {}
 
+/**
+ * 下拉单选框：仍是原生 <select>（键盘、读屏、选项弹层都交给系统），
+ * 只去掉系统外观，盒子与 Input 共用 .control（同高、同边框、同内边距、直角），
+ * 右侧画一个和界面其他图标同款的 chevron（lucide chevron-down 的路径）。
+ * className 仍落在 <select> 上；外层 span 只负责叠放箭头。
+ */
 export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select(
   {
     className,
@@ -88,16 +94,36 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select
   ref,
 ) {
   return (
-    <select
-      {...props}
-      ref={ref}
-      className={cn(s.control, s.select, className)}
+    <span
+      className={s.selectWrap}
       data-size={controlSize}
-      data-invalid={invalid ? "true" : undefined}
-      data-mono={mono || hasDataMono(props) ? "true" : undefined}
       data-full-width={fullWidth ? undefined : "false"}
+      data-disabled={props.disabled ? "true" : undefined}
     >
-      {children}
-    </select>
+      <select
+        {...props}
+        ref={ref}
+        className={cn(s.control, s.select, className)}
+        data-size={controlSize}
+        data-invalid={invalid ? "true" : undefined}
+        data-mono={mono || hasDataMono(props) ? "true" : undefined}
+        data-full-width={fullWidth ? undefined : "false"}
+      >
+        {children}
+      </select>
+      <svg
+        className={s.selectIcon}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <path d="m6 9 6 6 6-6" />
+      </svg>
+    </span>
   );
 });

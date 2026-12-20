@@ -64,11 +64,58 @@
   resize: vertical;
 }
 
-.select {
-  appearance: auto;
-  padding-right: 8px;
-}
-
 .control[data-full-width="false"] {
   width: auto;
+}
+
+/* ── Select：原生 <select> 去掉系统外观，盒子完全沿用 .control。
+   外层 span 用单格 grid 把箭头叠在 select 右侧，不改变 select 的尺寸。 */
+.selectWrap {
+  --h-select-icon-size: 12px;
+  --h-select-icon-inset: var(--h-input-padding-x);
+  display: inline-grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  vertical-align: middle;
+}
+
+.selectWrap[data-size="lg"] {
+  --h-select-icon-inset: calc(var(--h-input-padding-x) + 4px);
+}
+
+.selectWrap[data-full-width="false"] {
+  width: auto;
+}
+
+.selectWrap > .select,
+.selectWrap > .selectIcon {
+  grid-area: 1 / 1;
+}
+
+.control.select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: calc(var(--h-select-icon-inset) + var(--h-select-icon-size) + 8px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.control.select:disabled {
+  cursor: not-allowed;
+}
+
+.selectIcon {
+  justify-self: end;
+  width: var(--h-select-icon-size);
+  height: var(--h-select-icon-size);
+  margin-right: var(--h-select-icon-inset);
+  color: var(--h-color-fg-muted);
+  pointer-events: none;
+}
+
+.selectWrap[data-disabled="true"] > .selectIcon {
+  opacity: 0.58;
 }

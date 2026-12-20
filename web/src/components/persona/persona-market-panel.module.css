@@ -115,7 +115,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 12px;
+  padding: 0 0 0 12px;
   border: 1px solid var(--h-line);
   border-radius: 0;
   background: var(--h-bg-input);
@@ -123,6 +123,11 @@
   font-size: 12px;
 }
 
+.categorySelect:focus-within {
+  border-color: var(--h-accent-border);
+}
+
+/* 外框就是输入框，里面的共享 Select 去掉自己的边框；箭头留在外框右侧 12px。 */
 .categorySelect select {
   min-width: 120px;
   border: 0;
@@ -130,6 +135,10 @@
   background: transparent;
   color: var(--h-text);
   font: inherit;
+}
+
+.categorySelect select[data-size] {
+  padding-left: 0;
 }
 
 .resultBar {

@@ -16,7 +16,7 @@ import {
   Zap,
 } from "lucide-react";
 import type { CronJob, CronRun } from "@hermes/protocol";
-import { LoadingState, StatusDot } from "@hermes/shared-ui";
+import { LoadingState, Select, StatusDot } from "@hermes/shared-ui";
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
 import {
   cronJobProfile,
@@ -458,15 +458,15 @@ export function CronRoute() {
             <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索任务名称、内容或档案…" />
           </div>
           <div className={s.filters}>
-            <select value={profileFilter} onChange={(event) => setProfileFilter(event.target.value)} aria-label="按档案筛选">
+            <Select value={profileFilter} onChange={(event) => setProfileFilter(event.target.value)} aria-label="按档案筛选">
               <option value="all">全部档案</option>
               {profiles.map((profile) => (
                 <option key={profile.name} value={profile.name}>{profile.name === "default" ? "default" : profile.name}</option>
               ))}
-            </select>
-            <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as StatusFilter)} aria-label="按状态筛选">
+            </Select>
+            <Select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as StatusFilter)} aria-label="按状态筛选">
               {STATUS_FILTERS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-            </select>
+            </Select>
           </div>
 
           {jobsQuery.isLoading ? <LoadingState variant="block" label="正在加载定时任务…" /> : null}
@@ -659,15 +659,15 @@ function CreateJobPanel(props: CreateJobPanelProps) {
       <div className={s.formGrid}>
         <label className={s.field}>
           <span>Profile</span>
-          <select disabled={props.editing} value={props.profile || props.activeProfile} onChange={(event) => props.onProfile(event.target.value)}>
+          <Select disabled={props.editing} value={props.profile || props.activeProfile} onChange={(event) => props.onProfile(event.target.value)}>
             {profileOptions.map((profile) => <option key={profile} value={profile}>{profile}</option>)}
-          </select>
+          </Select>
         </label>
         <label className={s.field}>
           <span>发送目标</span>
-          <select value={props.deliver} onChange={(event) => props.onDeliver(event.target.value)}>
+          <Select value={props.deliver} onChange={(event) => props.onDeliver(event.target.value)}>
             {DELIVERY_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-          </select>
+          </Select>
         </label>
         <label className={s.field}>
           <span>名称（可选）</span>
@@ -685,10 +685,10 @@ function CreateJobPanel(props: CreateJobPanelProps) {
       <div className={s.formGrid}>
         <label className={`${s.field} ${s.fieldFull}`}>
           <span>运行记忆</span>
-          <select aria-label="运行记忆" value={props.continuity ? "on" : "off"} onChange={(event) => props.onContinuity(event.target.value === "on")}>
+          <Select aria-label="运行记忆" value={props.continuity ? "on" : "off"} onChange={(event) => props.onContinuity(event.target.value === "on")}>
             <option value="off">每次独立执行</option>
             <option value="on">延续上次运行</option>
-          </select>
+          </Select>
           <small>开启后会参考上次的结果，适合持续跟进的任务，也能避免重复汇报。</small>
         </label>
         <label className={`${s.field} ${s.fieldFull}`}>

@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useSoftwareUpdate } from "@/hooks/use-software-update";
 import { Download, PackageX, Play, RefreshCw, RotateCcw, Settings2, Square, Trash2 } from "lucide-react";
 import type { RuntimeControlResult, UpdateConfig, UpdateCredentialStatus } from "@hermes/protocol";
-import { Alert, Button, LoadingIndicator } from "@hermes/shared-ui";
+import { Alert, Button, LoadingIndicator, Select } from "@hermes/shared-ui";
 import { resolveManagedRuntimePresentation } from "@/lib/managed-runtime-presentation";
 import { useConfirm } from "@/lib/use-confirm";
 import { runtime } from "@/lib/runtime";
@@ -457,7 +457,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
           </p>
           <label className={s.fieldLabel}>
             更新渠道（channel）
-            <select
+            <Select
               className={s.fieldInput}
               value={cfgDraft.channel}
               onChange={(e) => setCfgDraft((c) => ({ ...c, channel: e.target.value }))}
@@ -465,7 +465,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
               {[["stable", "正式版（stable）"], ["beta", "测试版（beta）"], ["canary", "预览版（canary）"], ["prototype", "内部测试（prototype）"]].map(([ch, label]) => (
                 <option key={ch} value={ch}>{label}</option>
               ))}
-            </select>
+            </Select>
           </label>
           <h3 className={s.updateSourceTitle}>更新源与连接</h3>
           <label className={s.fieldLabel}>

@@ -706,17 +706,6 @@
   cursor: default;
 }
 
-.reviewCommitMode {
-  flex: 0 0 auto;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-input);
-  color: var(--h-text-2);
-  font-size: 11px;
-  padding: 4px 4px;
-  cursor: pointer;
-}
-
 /* Destructive revert confirm. */
 .reviewModalBackdrop {
   position: absolute;

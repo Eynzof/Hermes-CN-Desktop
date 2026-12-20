@@ -497,7 +497,8 @@
   gap: 8px;
 }
 
-.configField > span,
+/* 只管标题那一行：下拉框外层也是 span，别把加粗、小字号传给它。 */
+.configField > span:first-child,
 .booleanField strong {
   color: var(--h-text-2);
   font-size: 11px;
@@ -567,6 +568,11 @@
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* 共享 Select 的内边距规则优先级更高，这里跟同表单的输入框对齐到 8px。 */
+.configField select[data-size] {
+  padding-left: 8px;
 }
 
 .configField input:focus,

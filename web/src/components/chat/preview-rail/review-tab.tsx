@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import type { ReviewFile } from "@/lib/runtime";
-import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
+import { LoadingIndicator, LoadingState, Select } from "@hermes/shared-ui";
 import { buildReviewFlatList, buildReviewTree, type ReviewTreeNode } from "@/lib/review-tree";
 import { useReview, type CommitAction } from "@/hooks/use-review";
 import s from "./preview-rail.module.css";
@@ -516,8 +516,9 @@ function ReviewShipBar({
         >
           {commitDefault === "commitPush" ? "提交并推送" : "提交"}
         </button>
-        <select
-          className={s.reviewCommitMode}
+        <Select
+          controlSize="sm"
+          fullWidth={false}
           value={commitDefault}
           disabled={busy}
           onChange={(event) => onSetCommitDefault(event.target.value as CommitAction)}
@@ -526,7 +527,7 @@ function ReviewShipBar({
         >
           <option value="commit">提交</option>
           <option value="commitPush">提交并推送</option>
-        </select>
+        </Select>
         <button
           type="button"
           className={s.iconBtn}
