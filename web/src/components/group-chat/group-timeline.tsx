@@ -9,7 +9,7 @@ import { splitMentions } from "@/lib/group-chat/mentions";
 import type { GroupMemberLive, GroupTimelineItem } from "@/lib/group-chat/timeline";
 import { GroupMemberAvatar, GroupMemberCard, useMemberIdentity, useMemberName } from "./member-card";
 import { GroupMessageAttachments } from "./group-attachments";
-import { MemberAvatar } from "./member-avatar";
+import { ProfileAvatar } from "@/components/bots/profile-avatar";
 import s from "./group-timeline.module.css";
 
 function clock(at: number): string {
@@ -126,7 +126,7 @@ function MemberMessage({
         <KnownMemberHead member={member} onMention={onMention} onError={onError} />
       ) : (
         <span className={s.avatarSlot}>
-          <MemberAvatar name={item.name} seed={item.memberId} />
+          <ProfileAvatar profile={item.profile ?? item.memberId} fallbackSeed={item.memberId} />
         </span>
       )}
       <div className={s.memberBody}>

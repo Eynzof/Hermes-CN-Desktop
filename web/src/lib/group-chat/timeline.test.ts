@@ -50,7 +50,7 @@ describe("buildGroupTimeline", () => {
   it("renders user and member messages with names, and hides bookkeeping events", () => {
     const items = buildGroupTimeline(boundedDiscussion(), members, { maxContinues: 5 });
     expect(items.map((item) => item.type)).toEqual(["user", "member", "member", "paused"]);
-    expect(items[1]).toMatchObject({ type: "member", name: "alice", handle: "alice", text: "我先说 @bob" });
+    expect(items[1]).toMatchObject({ type: "member", name: "alice", handle: "alice", profile: "alice", text: "我先说 @bob" });
     expect(items[2]).toMatchObject({ type: "member", name: "老鲍" });
     expect(items[3]).toMatchObject({
       type: "paused",
@@ -93,6 +93,8 @@ describe("buildGroupTimeline", () => {
     ];
     const texts = buildGroupTimeline(events, members).map((item) => (item.type === "notice" ? item.text : item.type === "member" ? item.name : ""));
     expect(texts).toEqual(["交给 老鲍 回答", "组长 老鲍 把问题交给 alice", "组长 老鲍 没有分配，自己来回答", "carol 离开了群", "carol"]);
+    // 离群成员的发言记下档案名，头像靠它查名册。
+    expect(buildGroupTimeline(events, members).at(-1)).toMatchObject({ type: "member", memberId: "carol", profile: "carol" });
   });
 });
 

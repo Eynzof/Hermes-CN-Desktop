@@ -36,6 +36,8 @@ export type GroupTimelineItem =
       key: string;
       seq: number;
       memberId: string;
+      /** 发言时成员对应的档案名（成员离群后头像靠它查名册）。 */
+      profile?: string;
       name: string;
       handle?: string;
       text: string;
@@ -292,6 +294,7 @@ export function buildGroupTimeline(
           key: `m${event.seq}`,
           seq: event.seq,
           memberId: id,
+          profile: str(event.actor.profile) || member?.profile || undefined,
           name: nameOf(id, event.actor.display_name),
           handle: member?.handle,
           text: str(payload.text),

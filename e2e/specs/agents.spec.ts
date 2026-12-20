@@ -16,9 +16,12 @@ const PLAIN = "e2e-bot-plain";
 const NEW = "e2e-bot-new";
 const NEW_TITLE = "E2E 新智能体";
 const BOT_META_KEY = "hermes-bots";
+/** 1×1 的 PNG，当上传的头像图片用。 */
+const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 interface RosterRow {
   name: string;
+  has_avatar?: boolean;
   ui_meta?: Record<string, unknown> | null;
   canonical_session?: { id?: string; resolved_id?: string } | null;
 }
@@ -200,6 +203,39 @@ test("默认头像是内置团子；编辑里挑一个别的团子，侧栏和�
     const meta = (await rosterRow(NEW))?.ui_meta?.[BOT_META_KEY] as { blob?: string } | undefined;
     return meta?.blob;
   }).toBe(pickId);
+});
+
+test("上传图片后再挑团子：只去掉正在编辑的这个智能体的图片，别的档案的头像不动", async ({ page }) => {
+  // 另一个智能体也有上传的头像；主档案的头像状态记下来，最后核对没变。
+  await gatewayRpc("profiles.set_asset", { name: PEER, asset: "avatar", data: `data:image/png;base64,${PNG_BASE64}` });
+  const mainBefore = (await roster()).find((row) => row.name === "default")?.has_avatar ?? false;
+
+  await page.goto("/agents");
+  const editNew = async () => {
+    await pageRow(page, "智能体", NEW).getByRole("button", { name: "编辑", exact: true }).click();
+    return page.getByRole("dialog", { name: /编辑智能体/ });
+  };
+
+  // 给 NEW 上传一张图：侧栏换成图片。
+  let dialog = await editNew();
+  await dialog.getByLabel("选择头像图片").setInputFiles({ name: "a.png", mimeType: "image/png", buffer: Buffer.from(PNG_BASE64, "base64") });
+  await expect(dialog.getByAltText("新头像预览")).toBeVisible();
+  await dialog.getByRole("button", { name: "保存" }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(async () => (await rosterRow(NEW))?.has_avatar).toBe(true);
+  const sideNew = sidebarRoster(page).locator(`[title="和 ${NEW_TITLE} 的常驻对话"]`);
+  await expect(sideNew.locator("img:not([src^='data:image/svg'])")).toHaveCount(1);
+
+  // 再挑一个团子：NEW 的图片去掉，换成团子；PEER 和主档案的头像都还在。
+  dialog = await editNew();
+  await dialog.getByRole("radiogroup", { name: "内置头像" }).getByRole("radio", { name: "团子 7", exact: true }).click();
+  await dialog.getByRole("button", { name: "保存" }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(async () => (await rosterRow(NEW))?.has_avatar ?? false).toBe(false);
+  await expect(sideNew.locator("[data-blob]")).toHaveAttribute("data-blob", "blob-07");
+  const after = await roster();
+  expect(after.find((row) => row.name === PEER)?.has_avatar).toBe(true);
+  expect(after.find((row) => row.name === "default")?.has_avatar ?? false).toBe(mainBefore);
 });
 
 test("移出名册后档案还在，重新设为智能体打开的还是原来的常驻对话", async ({ page }) => {

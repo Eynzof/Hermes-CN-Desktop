@@ -6,7 +6,7 @@ import { ProfileDialogShell } from "@/components/profiles/profile-dialog-shell";
 import { useEditAgent, type EditAgentInput } from "@/hooks/use-agents";
 import { AVATAR_ACCEPT, AvatarImageError, prepareAvatarImage } from "@/lib/bots/avatar-image";
 import { BLOB_AVATARS } from "@/lib/bots/blob-avatars";
-import type { Agent } from "@/lib/bots/roster";
+import { botMetaOf, type Agent } from "@/lib/bots/roster";
 import profileStyles from "@/components/profiles/profiles.module.css";
 import { AgentAvatar, AgentBlobAvatar, agentBlobOf } from "./agent-avatar";
 import { BlobAvatar } from "./blob-avatar";
@@ -17,11 +17,24 @@ type AvatarChange = { kind: "keep" } | { kind: "set"; data: string } | { kind: "
 
 export const AGENT_TITLE_MAX = 40;
 
+type AvatarRuleAgent = Pick<Agent, "isDefault" | "hasAvatar" | "uiMeta">;
+
+/**
+ * 头像这一栏能改什么。主档案（default）的头像在普通对话里它自己的资料卡上换：这里不换图、不去图，
+ * 挑团子也绝不清掉它上传过的头像（有图时就不让挑）；还不是智能体时也不能挑（一写 `hermes-bots`
+ * 主档案就成了智能体，入口本来也不给打开，这里兜底）。
+ */
+export function avatarRulesOf(agent: AvatarRuleAgent): { canPickBlob: boolean; canEditImage: boolean } {
+  if (!agent.isDefault) return { canPickBlob: true, canEditImage: true };
+  return { canPickBlob: !!botMetaOf(agent) && !agent.hasAvatar, canEditImage: false };
+}
+
 /** 对比原来的设置，只留下改过的部分；什么都没改是 null。 */
 export function agentEditChanges(
-  agent: Pick<Agent, "name" | "meta" | "description" | "blob">,
+  agent: Pick<Agent, "name" | "meta" | "description" | "blob"> & AvatarRuleAgent,
   form: { title: string; description: string; blob: string; avatar: AvatarChange },
 ): EditAgentInput | null {
+  const rules = avatarRulesOf(agent);
   const out: EditAgentInput = { name: agent.name };
   const meta: EditAgentInput["meta"] = {};
   const title = form.title.trim();
@@ -29,11 +42,11 @@ export function agentEditChanges(
     meta.title = title || undefined;
   }
   // 挑了团子才记下来；没挑过、也没换的不写（按档案名分的那个不用存）。
-  if (form.blob !== agentBlobOf(agent)) meta.blob = form.blob;
+  if (rules.canPickBlob && form.blob !== agentBlobOf(agent)) meta.blob = form.blob;
   if (Object.keys(meta).length) out.meta = meta;
   if (form.description.trim() !== agent.description.trim()) out.description = form.description.trim();
-  if (form.avatar.kind === "set") out.avatar = form.avatar.data;
-  if (form.avatar.kind === "clear") out.avatar = null;
+  if (rules.canEditImage && form.avatar.kind === "set") out.avatar = form.avatar.data;
+  if (rules.canEditImage && form.avatar.kind === "clear") out.avatar = null;
   return Object.keys(out).length > 1 ? out : null;
 }
 
@@ -63,6 +76,12 @@ export function AgentEditDialog({
   const changes = agentEditChanges(agent, { title, description, blob, avatar });
   const busy = edit.isPending || reading;
   const hasImage = avatar.kind === "set" || (avatar.kind === "keep" && agent.hasAvatar);
+  const { canPickBlob, canEditImage } = avatarRulesOf(agent);
+  const avatarHint = canEditImage
+    ? "挑一个团子，或者上传图片（PNG、JPG 或 WebP，会裁成正方形）。"
+    : canPickBlob
+      ? "挑一个团子。主档案的图片头像在普通对话里它自己的资料卡上换。"
+      : "主档案的头像在普通对话里它自己的资料卡上换。";
 
   const pickFile = async (file: File | undefined) => {
     if (!file) return;
@@ -120,7 +139,7 @@ export function AgentEditDialog({
     >
       {note ? <p className={s.editNote}>{note}</p> : null}
 
-      <Field label="头像" hint="挑一个团子，或者上传图片（PNG、JPG 或 WebP，会裁成正方形）。">
+      <Field label="头像" hint={avatarHint}>
         <div className={s.editAvatarRow}>
           {avatar.kind === "set" ? (
             <img className={s.avatarImage} src={avatar.data} width={48} height={48} alt="新头像预览" />
@@ -129,59 +148,65 @@ export function AgentEditDialog({
           ) : (
             <AgentAvatar agent={{ name: agent.name, label: agent.label, hasAvatar: agent.hasAvatar, blob }} size={48} />
           )}
-          <input
-            ref={fileRef}
-            className={s.hiddenFileInput}
-            type="file"
-            accept={AVATAR_ACCEPT}
-            aria-label="选择头像图片"
-            onChange={(event) => void pickFile(event.target.files?.[0])}
-          />
-          <Button
-            size="sm"
-            variant="outline"
-            leadingIcon={<ImageUp size={12} />}
-            loading={reading}
-            disabled={busy}
-            onClick={() => fileRef.current?.click()}
-          >
-            {hasImage ? "换一张图片" : "上传图片"}
-          </Button>
-          {hasImage ? (
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setAvatar({ kind: "clear" })}>
-              去掉图片
-            </Button>
-          ) : avatar.kind === "clear" ? (
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setAvatar({ kind: "keep" })}>
-              撤销
-            </Button>
+          {canEditImage ? (
+            <>
+              <input
+                ref={fileRef}
+                className={s.hiddenFileInput}
+                type="file"
+                accept={AVATAR_ACCEPT}
+                aria-label="选择头像图片"
+                onChange={(event) => void pickFile(event.target.files?.[0])}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                leadingIcon={<ImageUp size={12} />}
+                loading={reading}
+                disabled={busy}
+                onClick={() => fileRef.current?.click()}
+              >
+                {hasImage ? "换一张图片" : "上传图片"}
+              </Button>
+              {hasImage ? (
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setAvatar({ kind: "clear" })}>
+                  去掉图片
+                </Button>
+              ) : avatar.kind === "clear" ? (
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setAvatar({ kind: "keep" })}>
+                  撤销
+                </Button>
+              ) : null}
+            </>
           ) : null}
         </div>
-        <div className={s.blobGrid} role="radiogroup" aria-label="内置头像">
-          {BLOB_AVATARS.map((item) => {
-            const selected = !hasImage && blob === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                aria-label={`团子 ${item.index}`}
-                title={`团子 ${item.index}`}
-                className={s.blobOption}
-                data-selected={selected ? "true" : undefined}
-                disabled={busy}
-                onClick={() => {
-                  setBlob(item.id);
-                  // 有图片时图片优先显示；挑了团子就是要用团子，把图片去掉。
-                  if (hasImage) setAvatar(agent.hasAvatar ? { kind: "clear" } : { kind: "keep" });
-                }}
-              >
-                <BlobAvatar id={item.id} size={32} />
-              </button>
-            );
-          })}
-        </div>
+        {canPickBlob ? (
+          <div className={s.blobGrid} role="radiogroup" aria-label="内置头像">
+            {BLOB_AVATARS.map((item) => {
+              const selected = !hasImage && blob === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  aria-label={`团子 ${item.index}`}
+                  title={`团子 ${item.index}`}
+                  className={s.blobOption}
+                  data-selected={selected ? "true" : undefined}
+                  disabled={busy}
+                  onClick={() => {
+                    setBlob(item.id);
+                    // 有图片时图片优先显示；挑了团子就是要用团子，把图片去掉。
+                    if (hasImage && canEditImage) setAvatar(agent.hasAvatar ? { kind: "clear" } : { kind: "keep" });
+                  }}
+                >
+                  <BlobAvatar id={item.id} size={32} />
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
       </Field>
 
       <Field label="头衔" hint="界面上显示的名字。留空就显示档案名。">

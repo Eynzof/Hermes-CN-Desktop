@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { blobIdOf } from "@/lib/bots/blob-avatars";
-import { parseRoster, toAgents } from "@/lib/bots/roster";
+import { parseRoster, toAgents, type Agent } from "@/lib/bots/roster";
 
 const h = vi.hoisted(() => ({
   edit: { mutate: vi.fn(), isPending: false },
@@ -17,7 +17,7 @@ vi.mock("react-router-dom", async (importOriginal) => ({
   useNavigate: () => h.navigate,
 }));
 
-import { AgentEditDialog, agentEditChanges } from "./agent-edit-dialog";
+import { AgentEditDialog, agentEditChanges, avatarRulesOf } from "./agent-edit-dialog";
 
 const [alice, bob] = toAgents(parseRoster({
   profiles: [
@@ -25,6 +25,16 @@ const [alice, bob] = toAgents(parseRoster({
     { name: "bob", ui_meta: { "hermes-bots": { blob: "blob-03", color: "#ef4444", created: 1 } } },
   ],
 }));
+
+// 主档案：已经是智能体、上传过头像的；已经是智能体、没传图的；还不是智能体的（群里「编辑资料」按智能体的样子造的）。
+const [mainWithImage] = toAgents(parseRoster({
+  profiles: [{ name: "default", is_default: true, has_avatar: true, ui_meta: { "hermes-bots": { created: 1 } } }],
+}));
+const [mainNoImage] = toAgents(parseRoster({
+  profiles: [{ name: "default", is_default: true, ui_meta: { "hermes-bots": { created: 1 } } }],
+}));
+const [mainProfile] = parseRoster({ profiles: [{ name: "default", is_default: true, has_avatar: true }] });
+const mainPlain: Agent = { ...mainProfile!, meta: {}, handle: "hermes", label: "Hermes", hidden: false };
 
 beforeEach(() => vi.clearAllMocks());
 afterEach(cleanup);
@@ -46,6 +56,42 @@ describe("编辑智能体：算出改了什么", () => {
       .toEqual({ name: "bob", meta: { blob: "blob-05" } });
     expect(agentEditChanges(alice!, { ...same, description: "写综述" })).toEqual({ name: "alice", description: "写综述" });
     expect(agentEditChanges(alice!, { ...same, avatar: { kind: "clear" } })).toEqual({ name: "alice", avatar: null });
+  });
+});
+
+describe("编辑智能体：主档案的头像", () => {
+  const form = (blob: string, avatar: Parameters<typeof agentEditChanges>[1]["avatar"]) => ({ title: "", description: "", blob, avatar });
+
+  it("别的档案随便挑；主档案不换图不去图，有图或还不是智能体时不能挑团子", () => {
+    expect(avatarRulesOf(alice!)).toEqual({ canPickBlob: true, canEditImage: true });
+    expect(avatarRulesOf(mainWithImage!)).toEqual({ canPickBlob: false, canEditImage: false });
+    expect(avatarRulesOf(mainNoImage!)).toEqual({ canPickBlob: true, canEditImage: false });
+    expect(avatarRulesOf(mainPlain)).toEqual({ canPickBlob: false, canEditImage: false });
+  });
+
+  it("无论怎么填，都不会清掉主档案的头像，也不会给还不是智能体的主档案写团子", () => {
+    const other = blobIdOf("default") === "blob-09" ? "blob-10" : "blob-09";
+    expect(agentEditChanges(mainWithImage!, form(other, { kind: "clear" }))).toBeNull();
+    expect(agentEditChanges(mainWithImage!, form(other, { kind: "set", data: "data:image/png;base64,AA" }))).toBeNull();
+    expect(agentEditChanges(mainPlain, form(other, { kind: "clear" }))).toBeNull();
+    expect(agentEditChanges(mainNoImage!, form(other, { kind: "keep" }))).toEqual({ name: "default", meta: { blob: other } });
+  });
+
+  it("主档案有图：没有挑团子的格子，也没有上传、去掉图片的按钮，说明去哪儿换", () => {
+    render(<AgentEditDialog agent={mainWithImage!} onClose={vi.fn()} />);
+    expect(screen.queryByRole("radiogroup", { name: "内置头像" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /上传图片|换一张图片|去掉图片/ })).toBeNull();
+    expect(screen.queryByLabelText("选择头像图片")).toBeNull();
+    expect(screen.getByText("主档案的头像在普通对话里它自己的资料卡上换。")).toBeTruthy();
+  });
+
+  it("主档案没图（已是智能体）：能挑团子，保存只写团子", () => {
+    render(<AgentEditDialog agent={mainNoImage!} onClose={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: /上传图片/ })).toBeNull();
+    const pick = blobIdOf("default") === "blob-04" ? "团子 5" : "团子 4";
+    fireEvent.click(screen.getByRole("radio", { name: pick }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(h.edit.mutate.mock.calls[0]![0]).toEqual({ name: "default", meta: { blob: pick === "团子 5" ? "blob-05" : "blob-04" } });
   });
 });
 
