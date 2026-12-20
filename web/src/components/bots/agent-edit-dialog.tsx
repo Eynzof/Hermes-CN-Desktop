@@ -1,14 +1,15 @@
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button, Field, Input, Textarea } from "@hermes/shared-ui";
-import { Check, ImageUp } from "lucide-react";
+import { ImageUp } from "lucide-react";
 import { ProfileDialogShell } from "@/components/profiles/profile-dialog-shell";
 import { useEditAgent, type EditAgentInput } from "@/hooks/use-agents";
-import { AGENT_COLORS } from "@/lib/bots/agent-colors";
 import { AVATAR_ACCEPT, AvatarImageError, prepareAvatarImage } from "@/lib/bots/avatar-image";
+import { BLOB_AVATARS } from "@/lib/bots/blob-avatars";
 import type { Agent } from "@/lib/bots/roster";
 import profileStyles from "@/components/profiles/profiles.module.css";
-import { AgentAvatar, AgentInitialAvatar } from "./agent-avatar";
+import { AgentAvatar, AgentBlobAvatar, agentBlobOf } from "./agent-avatar";
+import { BlobAvatar } from "./blob-avatar";
 import s from "./bots.module.css";
 
 /** 头像改成什么：不动、换成新图、去掉。 */
@@ -18,8 +19,8 @@ export const AGENT_TITLE_MAX = 40;
 
 /** 对比原来的设置，只留下改过的部分；什么都没改是 null。 */
 export function agentEditChanges(
-  agent: Pick<Agent, "name" | "meta" | "description" | "color">,
-  form: { title: string; description: string; color: string; avatar: AvatarChange },
+  agent: Pick<Agent, "name" | "meta" | "description" | "blob">,
+  form: { title: string; description: string; blob: string; avatar: AvatarChange },
 ): EditAgentInput | null {
   const out: EditAgentInput = { name: agent.name };
   const meta: EditAgentInput["meta"] = {};
@@ -27,7 +28,8 @@ export function agentEditChanges(
   if (title !== (typeof agent.meta.title === "string" ? agent.meta.title.trim() : "")) {
     meta.title = title || undefined;
   }
-  if (form.color !== (agent.color ?? "")) meta.color = form.color || undefined;
+  // 挑了团子才记下来；没挑过、也没换的不写（按档案名分的那个不用存）。
+  if (form.blob !== agentBlobOf(agent)) meta.blob = form.blob;
   if (Object.keys(meta).length) out.meta = meta;
   if (form.description.trim() !== agent.description.trim()) out.description = form.description.trim();
   if (form.avatar.kind === "set") out.avatar = form.avatar.data;
@@ -36,7 +38,7 @@ export function agentEditChanges(
 }
 
 /**
- * 编辑智能体：头像、颜色、头衔、简介。模型、人设（SOUL.md）和技能在档案页里改，这里给个入口。
+ * 编辑智能体：头像（挑一个内置团子，或者上传图片）、头衔、简介。模型、人设（SOUL.md）和技能在档案页里改，这里给个入口。
  */
 export function AgentEditDialog({
   agent,
@@ -53,14 +55,13 @@ export function AgentEditDialog({
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [title, setTitle] = useState(typeof agent.meta.title === "string" ? agent.meta.title : "");
   const [description, setDescription] = useState(agent.description);
-  const [color, setColor] = useState(agent.color ?? "");
+  const [blob, setBlob] = useState(() => agentBlobOf(agent));
   const [avatar, setAvatar] = useState<AvatarChange>({ kind: "keep" });
   const [reading, setReading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const changes = agentEditChanges(agent, { title, description, color, avatar });
+  const changes = agentEditChanges(agent, { title, description, blob, avatar });
   const busy = edit.isPending || reading;
-  const previewLabel = title.trim() || agent.label;
   const hasImage = avatar.kind === "set" || (avatar.kind === "keep" && agent.hasAvatar);
 
   const pickFile = async (file: File | undefined) => {
@@ -119,17 +120,14 @@ export function AgentEditDialog({
     >
       {note ? <p className={s.editNote}>{note}</p> : null}
 
-      <Field label="头像" hint="PNG、JPG 或 WebP，会裁成正方形。没有头像时用首字和下面的颜色。">
+      <Field label="头像" hint="挑一个团子，或者上传图片（PNG、JPG 或 WebP，会裁成正方形）。">
         <div className={s.editAvatarRow}>
           {avatar.kind === "set" ? (
             <img className={s.avatarImage} src={avatar.data} width={48} height={48} alt="新头像预览" />
           ) : avatar.kind === "clear" ? (
-            <AgentInitialAvatar agent={{ name: agent.name, label: previewLabel, color: color || undefined }} size={48} />
+            <AgentBlobAvatar agent={{ name: agent.name, blob }} size={48} />
           ) : (
-            <AgentAvatar
-              agent={{ name: agent.name, label: previewLabel, hasAvatar: agent.hasAvatar, color: color || undefined }}
-              size={48}
-            />
+            <AgentAvatar agent={{ name: agent.name, label: agent.label, hasAvatar: agent.hasAvatar, blob }} size={48} />
           )}
           <input
             ref={fileRef}
@@ -147,11 +145,11 @@ export function AgentEditDialog({
             disabled={busy}
             onClick={() => fileRef.current?.click()}
           >
-            {hasImage ? "换一张" : "上传"}
+            {hasImage ? "换一张图片" : "上传图片"}
           </Button>
           {hasImage ? (
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => setAvatar({ kind: "clear" })}>
-              去掉头像
+              去掉图片
             </Button>
           ) : avatar.kind === "clear" ? (
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => setAvatar({ kind: "keep" })}>
@@ -159,38 +157,30 @@ export function AgentEditDialog({
             </Button>
           ) : null}
         </div>
-      </Field>
-
-      <Field label="颜色">
-        <div className={s.colorRow} role="radiogroup" aria-label="颜色">
-          <button
-            type="button"
-            role="radio"
-            aria-checked={color === ""}
-            className={s.colorAuto}
-            data-selected={color === "" ? "true" : undefined}
-            disabled={busy}
-            onClick={() => setColor("")}
-          >
-            自动
-          </button>
-          {AGENT_COLORS.map((item) => (
-            <button
-              key={item.hex}
-              type="button"
-              role="radio"
-              aria-checked={color === item.hex}
-              aria-label={item.name}
-              title={item.name}
-              className={s.colorSwatch}
-              data-selected={color === item.hex ? "true" : undefined}
-              style={{ background: item.hex }}
-              disabled={busy}
-              onClick={() => setColor(item.hex)}
-            >
-              {color === item.hex ? <Check size={12} /> : null}
-            </button>
-          ))}
+        <div className={s.blobGrid} role="radiogroup" aria-label="内置头像">
+          {BLOB_AVATARS.map((item) => {
+            const selected = !hasImage && blob === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                aria-label={`团子 ${item.index}`}
+                title={`团子 ${item.index}`}
+                className={s.blobOption}
+                data-selected={selected ? "true" : undefined}
+                disabled={busy}
+                onClick={() => {
+                  setBlob(item.id);
+                  // 有图片时图片优先显示；挑了团子就是要用团子，把图片去掉。
+                  if (hasImage) setAvatar(agent.hasAvatar ? { kind: "clear" } : { kind: "keep" });
+                }}
+              >
+                <BlobAvatar id={item.id} size={32} />
+              </button>
+            );
+          })}
         </div>
       </Field>
 

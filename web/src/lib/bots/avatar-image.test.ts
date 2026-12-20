@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AvatarImageError, prepareAvatarImage } from "./avatar-image";
-import { agentToneColor, normalizeAgentColor } from "./agent-colors";
 
 const png = (bytes: number) =>
   new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, ...new Array(Math.max(0, bytes - 4)).fill(0)])], "a.png", { type: "image/png" });
@@ -40,21 +39,5 @@ describe("头像图片", () => {
     // jsdom 没有 createImageBitmap，走的就是这条路。
     await expect(prepareAvatarImage(png(16))).resolves.toMatch(/^data:image\/png;base64,/);
     await expect(prepareAvatarImage(png(2_000_001))).rejects.toThrow("2 MB");
-  });
-});
-
-describe("智能体颜色", () => {
-  it("认色值，统一成小写", () => {
-    expect(normalizeAgentColor(" #FF7A3D ")).toBe("#ff7a3d");
-    expect(normalizeAgentColor("orange")).toBeUndefined();
-    expect(normalizeAgentColor("#fff")).toBeUndefined();
-    expect(normalizeAgentColor(3)).toBeUndefined();
-  });
-
-  it("没选颜色时的色调按当前主题取，取不到用色板的色值", () => {
-    document.documentElement.style.setProperty("--moss", "#16825d");
-    expect(agentToneColor(1)).toBe("#16825d");
-    document.documentElement.style.removeProperty("--moss");
-    expect(agentToneColor(1)).toBe("#10b981");
   });
 });

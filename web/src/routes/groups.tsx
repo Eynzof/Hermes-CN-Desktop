@@ -4,7 +4,7 @@ import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import { Plus, Users } from "lucide-react";
 import { TopBarActionButton } from "@/components/top-bar/top-bar";
 import { CreateGroupDialog } from "@/components/group-chat/create-group-dialog";
-import { MemberAvatar } from "@/components/group-chat/member-avatar";
+import { ProfileAvatar } from "@/components/bots/profile-avatar";
 import { useStartGroupGateway } from "@/hooks/use-start-group-gateway";
 import {
   useGroupCapabilities,
@@ -133,7 +133,7 @@ export function GroupsRoute() {
                 <button type="button" className={s.row} onClick={() => navigate(`/groups/${encodeURIComponent(room.room_id)}`)}>
                   <span className={s.faces} aria-hidden="true">
                     {room.members.slice(0, 4).map((member) => (
-                      <MemberAvatar key={member.member_id} name={memberLabel(member)} seed={member.member_id} size={24} />
+                      <ProfileAvatar key={member.member_id} profile={member.profile || member.member_id} size={24} />
                     ))}
                   </span>
                   <span className={s.rowText}>

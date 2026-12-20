@@ -198,7 +198,7 @@ export const agentAvatarKey = (name: string) => ["agents", "avatar", name] as co
 
 export interface EditAgentInput {
   name: string;
-  /** 要改的标记字段（头衔、颜色）；值是 undefined 的字段会被去掉。不改就不传。 */
+  /** 要改的标记字段（头衔、挑的团子）；值是 undefined 的字段会被去掉。不改就不传。 */
   meta?: Partial<BotMeta>;
   /** 新简介；不改就不传。 */
   description?: string;
@@ -207,7 +207,7 @@ export interface EditAgentInput {
 }
 
 /**
- * 编辑智能体：头衔和颜色写进智能体标记，简介写进档案，头像另存。三样分开写，
+ * 编辑智能体：头衔和挑的团子写进智能体标记，简介写进档案，头像另存。三样分开写，
  * 只写改过的；哪一样没写成就说哪一样，前面写成的不回滚。
  */
 export function useEditAgent() {
@@ -222,7 +222,7 @@ export function useEditAgent() {
           throw new Error(`${what}没保存：${reason}`);
         }
       };
-      if (meta) await step("头衔和颜色", () => updateAgentMeta(queryClient, name, meta));
+      if (meta) await step("头衔和头像", () => updateAgentMeta(queryClient, name, meta));
       if (description !== undefined) await step("简介", () => writeAgentDescription(name, description));
       if (avatar !== undefined) {
         await step("头像", () => writeAgentAvatar(name, avatar));

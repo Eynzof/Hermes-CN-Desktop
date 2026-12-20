@@ -1,38 +1,28 @@
 import { useState } from "react";
-import { MemberAvatar, avatarToneOf } from "@/components/group-chat/member-avatar";
 import { useAgentAvatar } from "@/hooks/use-agents";
-import { agentToneColor } from "@/lib/bots/agent-colors";
+import { blobAvatarImageUrl, blobIdOf } from "@/lib/bots/blob-avatars";
 import type { Agent } from "@/lib/bots/roster";
+import { BlobAvatar } from "./blob-avatar";
 import s from "./bots.module.css";
 
-type AvatarAgent = Pick<Agent, "name" | "label" | "hasAvatar"> & { color?: string };
+type AvatarAgent = Pick<Agent, "name" | "label" | "hasAvatar"> & { blob?: string };
 
-function escapeXml(value: string): string {
-  return value.replace(/[<>&"']/g, (char) => `&#${char.charCodeAt(0)};`);
+/** 智能体用哪个团子：自己挑过就用挑的，否则按档案名固定分一个。 */
+export function agentBlobOf(agent: Pick<AvatarAgent, "name" | "blob">): string {
+  return agent.blob ?? blobIdOf(agent.name);
 }
 
-/** 首字头像用的颜色：自己选过就用选的，否则按名字固定一个色调（跟着主题）。 */
-function fillOf(seed: string, color: string | undefined): string {
-  return color ?? agentToneColor(avatarToneOf(seed));
+/** 团子头像的图片地址（带方框底色），对话里的头像位用。 */
+export function agentBlobAvatarUrl(agent: Pick<AvatarAgent, "name" | "blob">): string {
+  return blobAvatarImageUrl(agentBlobOf(agent));
 }
 
-/** 首字头像的图片地址（SVG），对话里的头像位用。 */
-export function agentInitialAvatarUrl(label: string, seed: string, color?: string): string {
-  const initial = escapeXml(Array.from(label.trim())[0]?.toUpperCase() ?? "?");
-  const svg =
-    `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">`
-    + `<rect width="64" height="64" fill="${fillOf(seed, color)}"/>`
-    + `<text x="32" y="33" fill="#fff" font-size="30" font-weight="650" text-anchor="middle" dominant-baseline="middle"`
-    + ` font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif">${initial}</text></svg>`;
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+/** 团子头像（不取上传的图片）。 */
+export function AgentBlobAvatar({ agent, size = 28 }: { agent: Pick<AvatarAgent, "name" | "blob">; size?: number }) {
+  return <BlobAvatar id={agentBlobOf(agent)} size={size} />;
 }
 
-/** 首字头像（不取上传的图片）。编辑时预览颜色也用它。 */
-export function AgentInitialAvatar({ agent, size = 28 }: { agent: Omit<AvatarAgent, "hasAvatar">; size?: number }) {
-  return <MemberAvatar name={agent.label} seed={agent.name} size={size} color={agent.color} />;
-}
-
-/** 智能体头像：上传过图片就用图片，否则首字头像。图片显示不出来（坏图）也退回首字头像。 */
+/** 智能体头像：上传过图片就用图片，否则团子。图片显示不出来（坏图）也退回团子。 */
 export function AgentAvatar({ agent, size = 28 }: { agent: AvatarAgent; size?: number }) {
   const avatar = useAgentAvatar(agent);
   const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
@@ -51,12 +41,12 @@ export function AgentAvatar({ agent, size = 28 }: { agent: AvatarAgent; size?: n
       />
     );
   }
-  return <AgentInitialAvatar agent={agent} size={size} />;
+  return <AgentBlobAvatar agent={agent} size={size} />;
 }
 
 /** 对话里显示的智能体头像地址。 */
 export function useAgentAvatarUrl(agent: AvatarAgent | null | undefined): string | undefined {
   const avatar = useAgentAvatar(agent);
   if (!agent) return undefined;
-  return (agent.hasAvatar ? avatar.data : null) ?? agentInitialAvatarUrl(agent.label, agent.name, agent.color);
+  return (agent.hasAvatar ? avatar.data : null) ?? agentBlobAvatarUrl(agent);
 }

@@ -13,7 +13,7 @@ import {
 } from "@/lib/group-chat/roster";
 import { groupErrorText } from "@/lib/group-chat/labels";
 import { useGroupCandidates } from "./create-group-dialog";
-import { MemberAvatar } from "./member-avatar";
+import { ProfileAvatar } from "@/components/bots/profile-avatar";
 import { RoutingPicker } from "./routing-picker";
 import s from "./group-chat.module.css";
 
@@ -181,7 +181,7 @@ export function GroupSettingsDialog({
                             )
                           }
                         />
-                        <MemberAvatar name={row.label} seed={row.profile} size={24} />
+                        <ProfileAvatar profile={row.profile} size={24} />
                         <span className={s.memberOptionText}>
                           <span className={s.memberOptionName}>{row.label}</span>
                           <span className={s.memberOptionMeta}>{row.meta}</span>

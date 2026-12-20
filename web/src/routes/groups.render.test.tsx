@@ -19,6 +19,10 @@ vi.mock("@/hooks/use-group-chat", () => ({
   useGroupGatewayPhase: () => h.gatewayPhase,
 }));
 vi.mock("@/hooks/use-start-group-gateway", () => ({ useStartGroupGateway: () => h.start }));
+vi.mock("@/hooks/use-agents", () => ({
+  useAgents: () => ({ profiles: [], agents: [] }),
+  useAgentAvatar: () => ({ data: null }),
+}));
 vi.mock("@/components/group-chat/create-group-dialog", () => ({ CreateGroupDialog: () => null }));
 
 const renderList = () =>

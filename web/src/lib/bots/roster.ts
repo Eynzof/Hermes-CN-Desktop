@@ -1,6 +1,6 @@
 import { getGatewayClient } from "@/lib/gateway-client";
 import { wireProfile } from "@/lib/session-profile";
-import { normalizeAgentColor } from "./agent-colors";
+import { normalizeBlobId } from "./blob-avatars";
 
 /**
  * 智能体名册（Bot 模式）。
@@ -21,6 +21,9 @@ export const BOT_CHAT_TITLE = "Bot Chat";
 export interface BotMeta {
   title?: string;
   description?: string;
+  /** 挑的内置团子头像（`blob-07`）。 */
+  blob?: string;
+  /** 旧版、官方客户端写的颜色。社区版不再用（头像改成挑团子），留着不动。 */
   color?: string;
   hidden?: boolean;
   created?: number;
@@ -58,8 +61,8 @@ export interface Agent extends RosterProfile {
   /** 界面上显示的名字。 */
   label: string;
   hidden: boolean;
-  /** 自己选的颜色（色值）；没选是 undefined，按名字自动配色。 */
-  color?: string;
+  /** 自己挑的团子头像；没挑是 undefined，按档案名自动分一个。 */
+  blob?: string;
 }
 
 function text(value: unknown): string {
@@ -146,7 +149,7 @@ export function toAgents(profiles: readonly RosterProfile[]): Agent[] {
       handle: agentHandle(profile.name, names),
       label: agentLabel(profile, meta),
       hidden: meta.hidden === true,
-      color: normalizeAgentColor(meta.color),
+      blob: normalizeBlobId(meta.blob),
     });
   }
   return agents.sort((a, b) =>

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { blobIdOf } from "@/lib/bots/blob-avatars";
 import { parseRoster, toAgents } from "@/lib/bots/roster";
 
 const h = vi.hoisted(() => ({
@@ -21,7 +22,7 @@ import { AgentEditDialog, agentEditChanges } from "./agent-edit-dialog";
 const [alice, bob] = toAgents(parseRoster({
   profiles: [
     { name: "alice", description: "查资料", has_avatar: true, ui_meta: { "hermes-bots": { title: "研究员", created: 2 } } },
-    { name: "bob", ui_meta: { "hermes-bots": { color: "#ef4444", created: 1 } } },
+    { name: "bob", ui_meta: { "hermes-bots": { blob: "blob-03", color: "#ef4444", created: 1 } } },
   ],
 }));
 
@@ -29,17 +30,20 @@ beforeEach(() => vi.clearAllMocks());
 afterEach(cleanup);
 
 describe("编辑智能体：算出改了什么", () => {
-  const same = { title: "研究员", description: "查资料", color: "", avatar: { kind: "keep" } as const };
+  const same = { title: "研究员", description: "查资料", blob: blobIdOf("alice"), avatar: { kind: "keep" } as const };
+  const other = blobIdOf("alice") === "blob-09" ? "blob-10" : "blob-09";
 
   it("什么都没改是 null", () => {
     expect(agentEditChanges(alice!, same)).toBeNull();
     expect(agentEditChanges(alice!, { ...same, title: " 研究员 ", description: "查资料 " })).toBeNull();
   });
 
-  it("只带改过的部分；清空头衔、改回自动配色都是去掉字段", () => {
+  it("只带改过的部分；清空头衔是去掉字段；挑了别的团子才写 blob，旧的颜色不动", () => {
     expect(agentEditChanges(alice!, { ...same, title: "" })).toEqual({ name: "alice", meta: { title: undefined } });
-    expect(agentEditChanges(bob!, { title: "", description: "", color: "", avatar: { kind: "keep" } }))
-      .toEqual({ name: "bob", meta: { color: undefined } });
+    expect(agentEditChanges(alice!, { ...same, blob: other })).toEqual({ name: "alice", meta: { blob: other } });
+    expect(agentEditChanges(bob!, { title: "", description: "", blob: "blob-03", avatar: { kind: "keep" } })).toBeNull();
+    expect(agentEditChanges(bob!, { title: "", description: "", blob: "blob-05", avatar: { kind: "keep" } }))
+      .toEqual({ name: "bob", meta: { blob: "blob-05" } });
     expect(agentEditChanges(alice!, { ...same, description: "写综述" })).toEqual({ name: "alice", description: "写综述" });
     expect(agentEditChanges(alice!, { ...same, avatar: { kind: "clear" } })).toEqual({ name: "alice", avatar: null });
   });
@@ -59,20 +63,37 @@ describe("编辑智能体对话框", () => {
     expect(h.edit.mutate).toHaveBeenCalledWith({ name: "alice", meta: { title: "资料研究员" } }, expect.anything());
   });
 
-  it("选颜色", () => {
-    render(<AgentEditDialog agent={alice!} onClose={vi.fn()} />);
-    expect(screen.getByRole("radio", { name: "自动" }).getAttribute("aria-checked")).toBe("true");
-    fireEvent.click(screen.getByRole("radio", { name: "绿" }));
-    expect(screen.getByRole("radio", { name: "绿" }).getAttribute("aria-checked")).toBe("true");
+  it("没颜色可选了，只能挑团子；挑过的那个是选中的", () => {
+    render(<AgentEditDialog agent={bob!} onClose={vi.fn()} />);
+    expect(screen.queryByRole("radiogroup", { name: "颜色" })).toBeNull();
+    const group = screen.getByRole("radiogroup", { name: "内置头像" });
+    expect(group.querySelectorAll('[role="radio"]')).toHaveLength(20);
+    expect(screen.getByRole("radio", { name: "团子 3" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByRole("radio", { name: "团子 5" }));
+    expect(screen.getByRole("radio", { name: "团子 5" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("radio", { name: "团子 3" }).getAttribute("aria-checked")).toBe("false");
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
-    expect(h.edit.mutate.mock.calls[0]![0]).toEqual({ name: "alice", meta: { color: "#10b981" } });
+    expect(h.edit.mutate.mock.calls[0]![0]).toEqual({ name: "bob", meta: { blob: "blob-05" } });
   });
 
-  it("去掉头像可以撤销；保存时传 null", () => {
+  it("有上传的图片时哪个团子都没选中；挑一个团子就去掉图片", () => {
     render(<AgentEditDialog agent={alice!} onClose={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "去掉头像" }));
+    const radios = screen.getAllByRole("radio");
+    expect(radios.every((radio) => radio.getAttribute("aria-checked") === "false")).toBe(true);
+    fireEvent.click(screen.getByRole("radio", { name: "团子 9" }));
+    expect(screen.getByRole("radio", { name: "团子 9" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("button", { name: "上传图片" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    const sent = h.edit.mutate.mock.calls[0]![0];
+    expect(sent).toMatchObject({ name: "alice", avatar: null });
+    expect(sent.meta).toEqual(blobIdOf("alice") === "blob-09" ? undefined : { blob: "blob-09" });
+  });
+
+  it("去掉图片可以撤销；保存时传 null", () => {
+    render(<AgentEditDialog agent={alice!} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "去掉图片" }));
     expect(screen.getByRole("button", { name: "撤销" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "上传" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "上传图片" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
     expect(h.edit.mutate.mock.calls[0]![0]).toEqual({ name: "alice", avatar: null });
   });

@@ -56,7 +56,7 @@ function AgentDialogHost({ kind, profile: name, onClose }: { kind: AgentDialogKi
 }
 
 /**
- * 「编辑资料」能不能给这个档案用。资料（头像、颜色、头衔）写在 `hermes-bots` 标记里，一写就成了智能体；
+ * 「编辑资料」能不能给这个档案用。资料（挑的团子、头衔）写在 `hermes-bots` 标记里，一写就成了智能体；
  * 主档案还不是智能体时不给编辑资料，免得把主档案变成智能体（人格、模型、技能照常能改）。
  * 规则见总控笔记 group-chat-polish/avatar-menu.zh.md 末尾。
  */
