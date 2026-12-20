@@ -153,14 +153,28 @@ GROUP_SLOW_INTERVAL_S = 0.5
 CHAT_SLOW_MARKER = "slow-reply-e2e"
 
 
-def _group_reply(text: str) -> tuple[str, bool] | None:
-    """群聊成员的确定回复：`GROUP-E2E-REPLY <handle>：<去掉 @ 的用户原话>`，以及要不要慢速回复。"""
+# 内核把群里发的文件写成这样一行附在成员的提示词后面（session_rules/media.py 的 HOSTED_DOCUMENT_LINE）。
+_GROUP_SHARED_FILE_RE = re.compile(r"^\[Shared attachment\] file: (.+)$", re.M)
+
+
+def _group_reply(text: str, content: Any = None) -> tuple[str, bool] | None:
+    """群聊成员的确定回复：`GROUP-E2E-REPLY <handle>：<去掉 @ 的用户原话>`，以及要不要慢速回复。
+
+    群里发了图片时补一句看到的图片字节数，发了文件时补一句看到几个文件：证明附件真的交到了成员手里。
+    """
     match = _GROUP_PROMPT_RE.search(text)
     if match is None:
         return None
     said = _GROUP_USER_LINE_RE.findall(text)
     latest = _MENTION_TOKEN_RE.sub("", said[-1] if said else "").strip()
-    return f"GROUP-E2E-REPLY {match.group(1)}：{latest}", GROUP_SLOW_MARKER in latest
+    reply = f"GROUP-E2E-REPLY {match.group(1)}：{latest}"
+    image_bytes = _extract_image_bytes(content)
+    if image_bytes > 0:
+        reply += f"（看到图片 {image_bytes} 字节）"
+    files = _GROUP_SHARED_FILE_RE.findall(text)
+    if files:
+        reply += f"（看到 {len(files)} 个文件）"
+    return reply, GROUP_SLOW_MARKER in latest
 
 
 def _reply_for(messages: list[dict[str, Any]]) -> str:
@@ -324,7 +338,7 @@ async def chat_completions(request: Request):
             }
         )
 
-    group = None if after_tool else _group_reply(user_text)
+    group = None if after_tool else _group_reply(user_text, last_user.get("content"))
     group_slow = False
     if after_tool and user_text.startswith(IMAGE_GEN_MARKER):
         reply = "IMAGE-GEN-E2E-DONE：" + _text_of(messages[-1].get("content"))[:400]

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayRpcError } from "@/lib/gateway-client";
+import { forgetComposerDraft, readComposerDraft } from "@/lib/composer-drafts";
 import { GroupRoomRoute } from "./group-room";
 
 type SendOptions = { onSuccess?: () => void; onError?: (error: unknown) => void };
@@ -16,13 +17,16 @@ const h = vi.hoisted(() => ({
   timeline: null as null | Record<string, (...args: never[]) => unknown>,
   profiles: [] as Record<string, unknown>[],
   agents: [] as Record<string, unknown>[],
+  methods: ["groups.create"] as string[],
+  upload: vi.fn(),
 }));
+vi.mock("@/lib/group-chat/client", () => ({ uploadGroupAttachment: h.upload }));
 
 const mutation = () => ({ isPending: false, mutateAsync: vi.fn() });
 
 vi.mock("@/hooks/use-group-chat", () => ({
   useGroupsLiveSync: () => undefined,
-  useGroupCapabilities: () => ({ data: { driver: true, methods: ["groups.create"] } }),
+  useGroupCapabilities: () => ({ data: { driver: true, methods: h.methods } }),
   useGroupRoom: () => ({
     state: h.state,
     log: h.log,
@@ -39,6 +43,7 @@ vi.mock("@/hooks/use-group-chat", () => ({
   }),
 }));
 vi.mock("@/components/group-chat/group-timeline", () => ({
+  replyQuote: (text: string) => text.split("\n")[0] ?? "",
   GroupTimeline: (props: Record<string, (...args: never[]) => unknown>) => {
     h.timeline = props;
     return null;
@@ -123,6 +128,9 @@ describe("群聊页面", () => {
     ];
     h.agents = [{ ...h.profiles[0], meta: { title: "研究员" }, handle: "alice", label: "研究员", hidden: false }];
     h.mutate.mockReset();
+    h.methods = ["groups.create"];
+    h.upload.mockReset();
+    forgetComposerDraft({ kind: "group", roomId: "room-1" });
     h.mutate.mockImplementation((_input: unknown, options: SendOptions) => {
       if (h.sendResults.shift() === "fail") options.onError?.(new Error("request timeout"));
       else options.onSuccess?.();
@@ -301,5 +309,187 @@ describe("群聊页面", () => {
     fireEvent.change(screen.getByLabelText("群聊消息"), { target: { value: "新话题" } });
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     expect((h.mutate.mock.calls[0]![0] as { threadId?: string }).threadId).toBeUndefined();
+  });
+});
+
+describe("群聊输入框：附件、草稿、放回输入框", () => {
+  afterEach(cleanup);
+  beforeEach(() => {
+    h.state = okState();
+    h.log = okLog();
+    h.timeline = null;
+    h.profiles = [];
+    h.agents = [];
+    h.methods = ["groups.create", "groups.attachment.upload"];
+    h.upload.mockReset();
+    h.mutate.mockReset();
+    h.mutate.mockImplementation((_input: unknown, options: SendOptions) => options.onSuccess?.());
+    forgetComposerDraft({ kind: "group", roomId: "room-1" });
+    Object.assign(URL, { createObjectURL: vi.fn(() => "blob:preview"), revokeObjectURL: vi.fn() });
+  });
+
+  it("带附件发言：先把附件存进群，发言里引用存好的附件；发完清空附件条", async () => {
+    h.upload.mockResolvedValue({ attachment_id: "att-saved", kind: "file", name: "说明.txt", size: 5, mime: "text/plain" });
+    renderRoom();
+    fireEvent.change(screen.getByLabelText("选择附件"), {
+      target: { files: [new File([new Uint8Array(5).fill(65)], "说明.txt", { type: "text/plain" })] },
+    });
+    expect(screen.getByTestId("group-attachment-tray").textContent).toContain("说明.txt");
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(h.mutate).toHaveBeenCalledTimes(1));
+    expect(h.upload.mock.calls[0]![0]).toMatchObject({ roomId: "room-1", kind: "file", name: "说明.txt", mime: "text/plain" });
+    expect(h.mutate.mock.calls[0]![0]).toMatchObject({
+      text: "",
+      attachments: [{ attachment_id: "att-saved", kind: "file", name: "说明.txt", size: 5, mime: "text/plain" }],
+    });
+    await waitFor(() => expect(screen.queryByTestId("group-attachment-tray")).toBeNull());
+  });
+
+  it("附件没存进去：不发言，提示原因，附件留在输入框里", async () => {
+    h.upload.mockRejectedValue(new Error("网关没回应"));
+    renderRoom();
+    fireEvent.change(screen.getByLabelText("选择附件"), {
+      target: { files: [new File([new Uint8Array(5).fill(65)], "说明.txt", { type: "text/plain" })] },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("说明.txt");
+    expect(h.mutate).not.toHaveBeenCalled();
+    expect(screen.getByTestId("group-attachment-tray").textContent).toContain("说明.txt");
+  });
+
+  it("内核不支持附件：不显示附件按钮", () => {
+    h.methods = ["groups.create"];
+    renderRoom();
+    expect(screen.queryByRole("button", { name: "添加附件" })).toBeNull();
+  });
+
+  it("草稿按群保存，重新打开还在；发出去就清掉", () => {
+    renderRoom();
+    fireEvent.change(screen.getByLabelText("群聊消息"), { target: { value: "还没想好" } });
+    expect(readComposerDraft({ kind: "group", roomId: "room-1" })).toBe("还没想好");
+    cleanup();
+    renderRoom();
+    expect((screen.getByLabelText("群聊消息") as HTMLTextAreaElement).value).toBe("还没想好");
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(readComposerDraft({ kind: "group", roomId: "room-1" })).toBe("");
+  });
+
+  it("讨论停了没人回答的消息「放回输入框」：原话进输入框、接着原来的话题，提示附件要重新加", () => {
+    renderRoom();
+    act(() => {
+      (h.timeline!.onRestore as (message: unknown) => void)({ text: "刚才那个问题", threadId: "thread-x", attachments: ["图.png"] });
+    });
+    expect((screen.getByLabelText("群聊消息") as HTMLTextAreaElement).value).toBe("刚才那个问题");
+    expect(screen.getByTestId("group-reply-chip").textContent).toContain("刚才那个问题");
+    expect(screen.getByTestId("group-restore-note").textContent).toContain("附件要重新添加：图.png");
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(h.mutate.mock.calls[0]![0]).toMatchObject({ text: "刚才那个问题", threadId: "thread-x" });
+    expect(screen.queryByTestId("group-restore-note")).toBeNull();
+  });
+
+  /** 一个上传请求先挂着，测试里再放行。 */
+  function pendingUpload() {
+    let release: () => void = () => undefined;
+    h.upload.mockImplementation(
+      (input: { uploadId: string; name: string; mime: string; kind: string }) =>
+        new Promise((resolve) => {
+          release = () => resolve({ attachment_id: `saved-${input.uploadId}`, kind: input.kind, name: input.name, size: 5, mime: input.mime });
+        }),
+    );
+    return () => release();
+  }
+  const addFile = (name = "说明.txt") =>
+    fireEvent.change(screen.getByLabelText("选择附件"), {
+      target: { files: [new File([new Uint8Array(5).fill(65)], name, { type: "text/plain" })] },
+    });
+
+  it("上传途中打的字留着，只清掉发出去的那句", async () => {
+    const release = pendingUpload();
+    renderRoom();
+    fireEvent.change(screen.getByLabelText("群聊消息"), { target: { value: "看附件" } });
+    addFile();
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(h.upload).toHaveBeenCalled());
+    fireEvent.change(screen.getByLabelText("群聊消息"), { target: { value: "还有一句" } });
+    await act(async () => release());
+    await waitFor(() => expect(h.mutate).toHaveBeenCalledTimes(1));
+    expect(h.mutate.mock.calls[0]![0]).toMatchObject({ text: "看附件" });
+    expect((screen.getByLabelText("群聊消息") as HTMLTextAreaElement).value).toBe("还有一句");
+  });
+
+  it("上传途中附件条禁用、不能移除；发出去的就是点发送时那几个", async () => {
+    const release = pendingUpload();
+    renderRoom();
+    addFile();
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(h.upload).toHaveBeenCalled());
+    const tray = screen.getByTestId("group-attachment-tray") as HTMLFieldSetElement;
+    expect(tray.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /移除/ }));
+    await act(async () => release());
+    await waitFor(() => expect(h.mutate).toHaveBeenCalledTimes(1));
+    expect((h.mutate.mock.calls[0]![0] as { attachments: unknown[] }).attachments).toHaveLength(1);
+  });
+
+  it("上传途中离开群：不再发言，草稿还在", async () => {
+    const release = pendingUpload();
+    renderRoom();
+    fireEvent.change(screen.getByLabelText("群聊消息"), { target: { value: "离开前写的" } });
+    addFile();
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(h.upload).toHaveBeenCalled());
+    cleanup();
+    await act(async () => release());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.mutate).not.toHaveBeenCalled();
+    expect(readComposerDraft({ kind: "group", roomId: "room-1" })).toBe("离开前写的");
+  });
+
+  it("发送时先清掉存着的草稿（途中离开回来不会重发）；失败放回去", () => {
+    let fail: (error: unknown) => void = () => undefined;
+    h.mutate.mockImplementation((_input: unknown, options: SendOptions) => {
+      fail = (error) => options.onError?.(error);
+    });
+    renderRoom();
+    fireEvent.change(screen.getByLabelText("群聊消息"), { target: { value: "发出去的话" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(readComposerDraft({ kind: "group", roomId: "room-1" })).toBe("");
+    act(() => fail(new Error("request timeout")));
+    expect(readComposerDraft({ kind: "group", roomId: "room-1" })).toBe("发出去的话");
+  });
+
+  it("引用的附件过期了：提示后再发会重新上传，换新的 upload_id 和 event_id", async () => {
+    h.upload.mockImplementation(async (input: { uploadId: string; name: string; mime: string; kind: string }) => ({
+      attachment_id: `saved-${input.uploadId}`, kind: input.kind, name: input.name, size: 5, mime: input.mime,
+    }));
+    let call = 0;
+    h.mutate.mockImplementation((_input: unknown, options: SendOptions) => {
+      call += 1;
+      if (call === 1) options.onError?.(new Error("attachment not found or expired"));
+      else options.onSuccess?.();
+    });
+    renderRoom();
+    addFile();
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByText(/附件在群里过期了/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(h.mutate).toHaveBeenCalledTimes(2));
+    const ids = h.upload.mock.calls.map((args) => (args[0] as { uploadId: string }).uploadId);
+    expect(ids).toHaveLength(2);
+    expect(ids[1]).toBe(`${ids[0]}.r1`);
+    const [first, second] = h.mutate.mock.calls.map((args) => args[0] as { eventId: string; attachments: { attachment_id: string }[] });
+    expect(second!.eventId).not.toBe(first!.eventId);
+    expect(second!.attachments[0]!.attachment_id).toBe(`saved-${ids[1]}`);
+  });
+
+  it("附件冲突（可能已经发出）：提示先看看群里", async () => {
+    h.upload.mockResolvedValue({ attachment_id: "saved", kind: "file", name: "说明.txt", size: 5, mime: "text/plain" });
+    h.mutate.mockImplementation((_input: unknown, options: SendOptions) =>
+      options.onError?.(new Error("attachment conflict: already committed to another event")));
+    renderRoom();
+    addFile();
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByText(/可能已经发出去了/)).toBeTruthy();
   });
 });

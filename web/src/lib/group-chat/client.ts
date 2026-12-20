@@ -1,5 +1,7 @@
 import {
   GroupsApproveResult,
+  GroupsAttachmentDownloadResult,
+  GroupsAttachmentUploadResult,
   GroupsCapabilitiesResult,
   GroupsContextResult,
   GroupsContinueResult,
@@ -18,6 +20,7 @@ import {
 } from "@hermes/protocol";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { parseGatewayResult } from "@/lib/gateway-result";
+import type { GroupAttachmentManifestEntry } from "./attachments";
 import type { GroupRosterEntry } from "./roster";
 import { newEventId } from "./roster";
 
@@ -84,13 +87,51 @@ export function createGroupRoom(input: { roomId: string; name: string; members: 
  * 在群里发一句话。`threadId` 留空表示开新话题（用这条消息自己的 id）；
  * 回复某条消息时沿用它的话题。
  */
-export function sendGroupMessage(input: { roomId: string; text: string; threadId?: string; eventId?: string }) {
+export function sendGroupMessage(input: {
+  roomId: string;
+  text: string;
+  threadId?: string;
+  eventId?: string;
+  attachments?: GroupAttachmentManifestEntry[];
+}) {
   const eventId = input.eventId ?? newEventId();
   return call(GroupsSendResult, "groups.send", {
     room_id: input.roomId,
     event_id: eventId,
-    payload: { text: input.text, thread_id: input.threadId ?? eventId },
+    payload: {
+      text: input.text,
+      thread_id: input.threadId ?? eventId,
+      ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+    },
   });
+}
+
+/** 先把附件存进群里（同一个 upload_id 重传不会存两份），发言时再引用返回的 attachment_id。 */
+export function uploadGroupAttachment(input: {
+  roomId: string;
+  uploadId: string;
+  kind: string;
+  name: string;
+  mime: string;
+  dataBase64: string;
+}) {
+  return call(GroupsAttachmentUploadResult, "groups.attachment.upload", {
+    room_id: input.roomId,
+    upload_id: input.uploadId,
+    kind: input.kind,
+    name: input.name,
+    mime: input.mime,
+    data_base64: input.dataBase64,
+  }, 120_000);
+}
+
+/** 读一条消息里的附件内容。 */
+export function downloadGroupAttachment(input: { roomId: string; eventId: string; attachmentId: string }) {
+  return call(GroupsAttachmentDownloadResult, "groups.attachment.download", {
+    room_id: input.roomId,
+    event_id: input.eventId,
+    attachment_id: input.attachmentId,
+  }, 120_000);
 }
 
 export function stopGroupRoom(roomId: string) {

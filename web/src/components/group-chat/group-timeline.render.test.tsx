@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GroupRoomMember } from "@hermes/protocol";
 import type { SpeechPlaybackControls } from "@/hooks/use-speech-playback";
@@ -8,6 +9,8 @@ import type { GroupTimelineItem } from "@/lib/group-chat/timeline";
 import { GroupTimeline, replyQuote } from "./group-timeline";
 import { MemberDirectoryProvider } from "./member-card";
 
+const download = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/group-chat/client", () => ({ downloadGroupAttachment: download }));
 vi.mock("@/hooks/use-agents", () => ({
   useAgents: () => ({ profiles: [], agents: [] }),
   useOpenAgentChat: () => ({ mutate: vi.fn(), isPending: false }),
@@ -30,7 +33,17 @@ const members: GroupRoomMember[] = [
 ];
 
 const items: GroupTimelineItem[] = [
-  { type: "user", key: "u1", seq: 1, text: "@alice 你怎么看？", at: 1_800_000_000, threadId: "t-user", scheduled: false },
+  {
+    type: "user",
+    key: "u1",
+    seq: 1,
+    eventId: "e1",
+    text: "@alice 你怎么看？",
+    at: 1_800_000_000,
+    threadId: "t-user",
+    scheduled: false,
+    attachments: [],
+  },
   {
     type: "member",
     key: "m2",
@@ -62,11 +75,13 @@ function renderTimeline(overrides: Partial<Parameters<typeof GroupTimeline>[0]> 
     ...overrides,
   };
   render(
-    <MemoryRouter>
-      <MemberDirectoryProvider>
-        <GroupTimeline {...props} />
-      </MemberDirectoryProvider>
-    </MemoryRouter>,
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>
+        <MemberDirectoryProvider>
+          <GroupTimeline {...props} />
+        </MemberDirectoryProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
   );
   return props;
 }
@@ -126,5 +141,102 @@ describe("群聊时间线的消息操作", () => {
   it("引用只取第一行有字的，太长截断", () => {
     expect(replyQuote("\n\n  第一行  \n第二行")).toBe("第一行");
     expect(replyQuote("字".repeat(80))).toBe(`${"字".repeat(60)}…`);
+  });
+});
+
+describe("群聊时间线里的附件和排队", () => {
+  afterEach(cleanup);
+  const userItem = (overrides: Partial<Extract<GroupTimelineItem, { type: "user" }>>): GroupTimelineItem => ({
+    type: "user",
+    key: "u9",
+    seq: 9,
+    eventId: "e9",
+    text: "看看这个",
+    at: 1_800_000_009,
+    threadId: "e9",
+    scheduled: false,
+    attachments: [],
+    ...overrides,
+  });
+
+  it("图片直接显示（按消息和附件去下载），文件显示名字和大小", async () => {
+    download.mockResolvedValue({ attachment_id: "a1", kind: "image", name: "截图.png", size: 4, mime: "image/png", data_base64: "iVBORw==" });
+    renderTimeline({
+      roomId: "room-1",
+      items: [
+        userItem({
+          attachments: [
+            { attachmentId: "a1", kind: "image", name: "截图.png", size: 4, mime: "image/png" },
+            { attachmentId: "a2", kind: "file", name: "说明.txt", size: 2048, mime: "text/plain" },
+          ],
+        }),
+      ],
+    });
+    const image = await screen.findByRole("img", { name: "截图.png" });
+    // 用 Blob URL 显示，不用 data URL。
+    expect(image.getAttribute("src")).toMatch(/^blob:/);
+    expect(download).toHaveBeenCalledWith({ roomId: "room-1", eventId: "e9", attachmentId: "a1" });
+    const files = screen.getByTestId("group-message-attachments");
+    expect(within(files).getByText("说明.txt")).toBeTruthy();
+    expect(within(files).getByText("2 KB")).toBeTruthy();
+    expect(within(files).getByRole("button", { name: "下载 说明.txt" })).toBeTruthy();
+    expect(download).toHaveBeenCalledTimes(1);
+  });
+
+  it("只带附件没有文字的消息：不显示空气泡，也能「回复」（引用附件名）", () => {
+    const props = renderTimeline({
+      items: [userItem({ text: "", attachments: [{ attachmentId: "a2", kind: "file", name: "说明.txt", size: 10, mime: "text/plain" }] })],
+    });
+    const row = screen.getByTestId("group-user-message");
+    expect(within(row).queryByRole("button", { name: "复制" })).toBeNull();
+    fireEvent.click(within(row).getByRole("button", { name: /回复/ }));
+    expect(props.onReply).toHaveBeenCalledWith({ name: null, quote: "说明.txt", threadId: "e9" });
+  });
+
+  it("排队中的消息有标记；讨论停了没人回答的可以放回输入框", () => {
+    const props = renderTimeline({
+      onRestore: vi.fn(),
+      items: [
+        userItem({ key: "u1", seq: 1, eventId: "e1", text: "第二个问题", status: "queued" }),
+        userItem({ key: "u2", seq: 2, eventId: "e2", text: "第三个问题", status: "unanswered" }),
+      ],
+    });
+    expect(screen.getByTestId("group-queued").textContent).toContain("排队中");
+    const dropped = screen.getByTestId("group-unanswered");
+    expect(dropped.textContent).toContain("讨论停止了，这条没人回答");
+    fireEvent.click(within(dropped).getByRole("button", { name: "放回输入框" }));
+    expect(props.onRestore).toHaveBeenCalledWith({ text: "第三个问题", threadId: "e9", attachments: [] });
+  });
+
+  it("只带附件的消息也能放回输入框（带上附件名，提示重新添加）", () => {
+    const props = renderTimeline({
+      onRestore: vi.fn(),
+      items: [
+        userItem({
+          text: "",
+          status: "unanswered",
+          attachments: [{ attachmentId: "a1", kind: "image", name: "图.png", size: 4, mime: "image/png" }],
+        }),
+      ],
+    });
+    fireEvent.click(within(screen.getByTestId("group-unanswered")).getByRole("button", { name: "放回输入框" }));
+    expect(props.onRestore).toHaveBeenCalledWith({ text: "", threadId: "e9", attachments: ["图.png"] });
+  });
+
+  it("点文件的下载：桌面端走原生保存，内容是下载到的附件", async () => {
+    download.mockResolvedValue({ attachment_id: "a2", kind: "file", name: "说明.txt", size: 3, mime: "text/plain", data_base64: "YWJj" });
+    const save = vi.fn(async () => ({ ok: true, canceled: false, bytes: 3 }));
+    Object.assign(window, { hermesDesktop: { saveDownloadFile: save } });
+    try {
+      renderTimeline({
+        roomId: "room-1",
+        items: [userItem({ attachments: [{ attachmentId: "a2", kind: "file", name: "说明.txt", size: 3, mime: "text/plain" }] })],
+      });
+      fireEvent.click(screen.getByRole("button", { name: "下载 说明.txt" }));
+      await waitFor(() => expect(save).toHaveBeenCalledWith({ fileName: "说明.txt", contentBase64: "YWJj" }));
+      expect(download).toHaveBeenCalledWith({ roomId: "room-1", eventId: "e9", attachmentId: "a2" });
+    } finally {
+      delete (window as { hermesDesktop?: unknown }).hermesDesktop;
+    }
   });
 });

@@ -3,7 +3,8 @@ import { DASHBOARD_ORIGIN, DASHBOARD_TOKEN } from "../harness/config.mjs";
 import { gatewayRpc } from "../harness/gateway-rpc.mjs";
 
 // 群聊：/groups 与 /groups/:roomId。对应 QA 用例 GRP-01、02、03、04、08（改群名）、09，
-// 以及 GRP-10～13（选中复制、复制按钮、回复沿用话题、成员资料卡）。
+// 以及 GRP-10～13（选中复制、复制按钮、回复沿用话题、成员资料卡）、GRP-19～21（发图、发文件、
+// 回答中排队、停止后排队的消息不再回答）。
 // e2e 没有起内核消息网关，群由 dashboard 进程自己托管（standalone）。成员回合跑真实 Core，
 // 模型是假模型：成员回复 `GROUP-E2E-REPLY <handle>：<去掉 @ 的用户原话>`，不带 @，
 // 不会把别人拉进下一轮；原话里带 group-slow-e2e 时慢慢流式回复，留出点“停止”的时间。
@@ -84,6 +85,22 @@ async function send(page: Page, text: string) {
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await expect(groupInput(page)).toHaveValue("");
 }
+
+/** 成员正在回答时发：按钮是「排队发送」。 */
+async function sendQueued(page: Page, text: string) {
+  await groupInput(page).fill(text);
+  await page.getByRole("button", { name: "排队发送", exact: true }).click();
+  await expect(groupInput(page)).toHaveValue("");
+}
+
+/** 时间线里自己发的、包含 `marker` 的那条消息。 */
+const myMessage = (page: Page, marker: string) => page.getByTestId("group-user-message").filter({ hasText: marker });
+
+// 1×1 的 PNG。
+const PIXEL_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+  "base64",
+);
 
 async function deleteProfile(request: APIRequestContext, name: string) {
   await request.delete(`${DASHBOARD_ORIGIN}/api/profiles/${name}`, { headers, timeout: 30_000 }).catch(() => undefined);
@@ -293,6 +310,109 @@ test("点成员头像弹资料卡：@ 此成员、编辑资料（改头衔后群
   await chipA.click();
   await page.getByRole("dialog", { name: `${title} 资料卡` }).getByRole("button", { name: "发消息" }).click();
   await expect(page).toHaveURL(new RegExp(`/tasks/[^?]+\\?profile=${A}$`), { timeout: 30_000 });
+});
+
+test("发图片和文件：先存进群再发言，成员真的收到了，消息里显示图片和文件", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.goto(`/groups/${encodeURIComponent(roomId)}`);
+  await waitRoomIdle();
+
+  // GRP-19：用「添加附件」选一张图和一个文本文件，附件条里列出来。
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "添加附件" }).click();
+  await (await chooser).setFiles([
+    { name: "pixel.png", mimeType: "image/png", buffer: PIXEL_PNG },
+    { name: "说明.txt", mimeType: "text/plain", buffer: Buffer.from("群聊附件 e2e\n") },
+  ]);
+  const tray = page.getByTestId("group-attachment-tray");
+  await expect(tray).toContainText("pixel.png");
+  await expect(tray).toContainText("说明.txt");
+  await send(page, `@${A} 看看附件 group-att-e2e`);
+  await expect(tray).toBeHidden();
+
+  // 自己的消息里：图片直接显示，文件显示名字和下载按钮。
+  const mine = myMessage(page, "group-att-e2e");
+  await expect(mine.getByRole("img", { name: "pixel.png" })).toBeVisible({ timeout: 15_000 });
+  await expect(mine.getByRole("button", { name: "下载 说明.txt" })).toBeVisible();
+
+  // 点下载：存下来的内容和发出去的文件一样（网页里用 Blob 下载）。
+  const downloading = page.waitForEvent("download");
+  await mine.getByRole("button", { name: "下载 说明.txt" }).click();
+  const saved = await downloading;
+  expect(saved.suggestedFilename()).toBe("说明.txt");
+  const stream = await saved.createReadStream();
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+  expect(Buffer.concat(chunks).toString("utf-8")).toBe("群聊附件 e2e\n");
+
+  // 成员收到了图片（看得到字节数）和文件（提示词里附了文件路径）。
+  const reply = repliesTo(page, "看看附件 group-att-e2e");
+  await expect(reply).toHaveCount(1, { timeout: 45_000 });
+  await expect(reply).toContainText(/看到图片 \d+ 字节/);
+  await expect(reply).toContainText("看到 1 个文件");
+
+  // 内核：这条用户消息带着两个附件，类型分别是图片和文件。
+  const { user, after } = await eventsAfter("group-att-e2e");
+  const attachments = user.payload.attachments as Array<{ kind: string; name: string; size: number }>;
+  expect(attachments.map((item) => [item.kind, item.name])).toEqual([["image", "pixel.png"], ["file", "说明.txt"]]);
+  expect(attachments[0]!.size).toBe(PIXEL_PNG.length);
+  expect(memberSpeakers(after)).toEqual([A]);
+  await waitRoomIdle();
+});
+
+test("成员回答时发的消息排队：标「排队中」，前面那条答完后接着回答", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto(`/groups/${encodeURIComponent(roomId)}`);
+  await waitRoomIdle();
+
+  // GRP-20：A 慢慢回答第一条时，发第二条给 B：按钮是「排队发送」，消息标「排队中」。
+  await send(page, `@${A} 先说这个 group-slow-e2e q1-e2e`);
+  await expect(page.getByText("正在回复…").first()).toBeVisible({ timeout: 30_000 });
+  await sendQueued(page, `@${B} 排队的问题 q2-e2e`);
+  const queued = myMessage(page, "q2-e2e");
+  await expect(queued.getByTestId("group-queued")).toBeVisible({ timeout: 10_000 });
+  await expect(queued.getByTestId("group-queued")).toContainText("排队中");
+
+  // A 答完第一条，B 接着答第二条，「排队中」消失。
+  await expect(repliesTo(page, "排队的问题 q2-e2e")).toHaveCount(1, { timeout: 90_000 });
+  await expect(queued.getByTestId("group-queued")).toBeHidden();
+  await waitRoomIdle();
+
+  // 内核：第二条的回答排在第一条的回答之后。
+  const events = await roomLog();
+  const said = events.filter((event) => event.kind === "message.member").map((event) => String(event.payload.text));
+  const first = said.findIndex((text) => text.includes("q1-e2e"));
+  const second = said.findIndex((text) => text.includes("q2-e2e"));
+  expect(first).toBeGreaterThanOrEqual(0);
+  expect(second).toBeGreaterThan(first);
+});
+
+test("排队时点停止：排着的消息不再回答，可以放回输入框", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto(`/groups/${encodeURIComponent(roomId)}`);
+  await waitRoomIdle();
+
+  // GRP-21：A 慢慢回答时排一条给 B，然后点停止。
+  await send(page, `@${A} 讲个长的 group-slow-e2e q3-e2e`);
+  await expect(page.getByText("正在回复…").first()).toBeVisible({ timeout: 30_000 });
+  await sendQueued(page, `@${B} 停止前排着的 q4-e2e`);
+  await expect(myMessage(page, "q4-e2e").getByTestId("group-queued")).toBeVisible({ timeout: 10_000 });
+  await page.getByRole("button", { name: "停止", exact: true }).click();
+  await expect(page.getByText("已停止讨论", { exact: true }).last()).toBeVisible({ timeout: 30_000 });
+  await waitRoomIdle(60_000);
+
+  // 排着的那条标「没人回答」，B 没有回答它；「放回输入框」把原话放回来。
+  const dropped = myMessage(page, "q4-e2e").getByTestId("group-unanswered");
+  await expect(dropped).toContainText("讨论停止了，这条没人回答");
+  await expect(repliesTo(page, "停止前排着的 q4-e2e")).toHaveCount(0);
+  await dropped.getByRole("button", { name: "放回输入框" }).click();
+  await expect(groupInput(page)).toHaveValue(`@${B} 停止前排着的 q4-e2e`);
+  // 接着原来的话题：输入框上方挂着那条消息的引用。
+  await expect(page.getByTestId("group-reply-chip")).toContainText("停止前排着的 q4-e2e");
+  await page.getByRole("button", { name: "取消回复" }).click();
+  await groupInput(page).fill("");
+  const { after } = await eventsAfter("q4-e2e");
+  expect(memberSpeakers(after)).toEqual([]);
 });
 
 test("成员回复过程中点停止，显示“已停止讨论”，之后没人再发言", async ({ page }) => {

@@ -103,3 +103,14 @@ describe("group error kinds", () => {
     expect(isGroupsUnsupported(undefined)).toBe(false);
   });
 });
+
+describe("sendAttemptFor 带附件", () => {
+  it("附件换了就换新 id，附件没变沿用", () => {
+    let n = 0;
+    const make = () => `id-${(n += 1)}`;
+    const first = sendAttemptFor(null, "看图", make, undefined, "att-1");
+    expect(sendAttemptFor(first, "看图", make, undefined, "att-1")).toBe(first);
+    expect(sendAttemptFor(first, "看图", make, undefined, "att-1,att-2").eventId).toBe("id-2");
+    expect(sendAttemptFor(first, "看图", make).eventId).toBe("id-3");
+  });
+});

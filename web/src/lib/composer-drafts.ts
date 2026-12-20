@@ -4,7 +4,8 @@ const STORAGE_KEY_PREFIX = "hermes-cn-ui.composerDraft";
 
 export type ComposerDraftTarget =
   | { kind: "new"; profile?: string | null }
-  | { kind: "session"; sessionId?: string | null; profile?: string | null };
+  | { kind: "session"; sessionId?: string | null; profile?: string | null }
+  | { kind: "group"; roomId?: string | null };
 
 function cleanPart(value: string | null | undefined, fallback: string): string {
   const text = (value ?? "").trim();
@@ -20,8 +21,12 @@ function runtimeScopeParts(): string[] {
 
 export function composerDraftStorageKey(target: ComposerDraftTarget | null | undefined): string | null {
   if (!target) return null;
-  const profile = cleanPart(target.profile, "default");
   const [mode, baseUrl] = runtimeScopeParts();
+  if (target.kind === "group") {
+    const roomId = (target.roomId ?? "").trim();
+    return roomId ? [STORAGE_KEY_PREFIX, mode, baseUrl, "group", encodeURIComponent(roomId)].join(":") : null;
+  }
+  const profile = cleanPart(target.profile, "default");
   if (target.kind === "new") {
     return [STORAGE_KEY_PREFIX, mode, baseUrl, profile, "new"].join(":");
   }
@@ -64,4 +69,8 @@ export function readComposerDraft(target: ComposerDraftTarget | null | undefined
 
 export function writeComposerDraft(target: ComposerDraftTarget | null | undefined, text: string): void {
   writeComposerDraftByKey(composerDraftStorageKey(target), text);
+}
+
+export function forgetComposerDraft(target: ComposerDraftTarget | null | undefined): void {
+  forgetComposerDraftByKey(composerDraftStorageKey(target));
 }

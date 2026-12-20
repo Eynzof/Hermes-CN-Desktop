@@ -102,3 +102,37 @@
   color: var(--h-text-3);
   font-size: 11px;
 }
+
+.composer[data-drag-active="true"] {
+  border-color: var(--h-accent);
+}
+
+.dropOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--h-bg-input) 88%, transparent);
+  color: var(--h-text-2);
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.attachError {
+  padding: 0 12px 4px;
+  color: var(--h-danger, var(--h-text-2));
+  font-size: 12px;
+}
+
+.tray {
+  min-width: 0;
+  margin: 0;
+  padding: 12px 12px 0;
+  border: none;
+}
+
+.tray > * {
+  margin-bottom: 0;
+}
