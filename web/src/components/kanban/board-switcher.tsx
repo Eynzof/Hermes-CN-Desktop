@@ -34,6 +34,7 @@ import { K } from "@/lib/kanban/text";
 import { kanbanNotify } from "@/lib/kanban/toast";
 import type { BoardMeta, KanbanAgentProject } from "@/lib/kanban/types";
 import { FieldLabel, KanbanDialog, Menu, MenuItem, MenuSeparator } from "./primitives";
+import { targetAt, usePointerDrag, type DragPoint } from "./pointer-drag";
 import s from "./kanban.module.css";
 
 const NO_PROJECT = "__none__";
@@ -298,60 +299,89 @@ function PinnedBoardTabs({
   serverCurrent: string;
 }) {
   const pinned = useAtomValue($pinnedBoards);
-  // 拖动开始时的连接：换了连接再放下，不能去改另一个内核的固定项。
-  const drag = useRef<{ scope: string; slug: string } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const visible = pinned.flatMap((slug) => boards.filter((meta) => meta.slug === slug));
   if (!visible.length) return null;
-  const canDrop = () => drag.current?.scope === kanbanConnectionScope();
-  const endDrag = () => {
-    drag.current = null;
-    setDropTarget(null);
-  };
   return (
     <div role="group" aria-label={K.pinnedBoards} className={s.pinnedTabs}>
       {visible.map((board, index) => (
-        <button
+        <PinnedTab
           key={board.slug}
-          type="button"
-          title={K.pinnedBoardsHint}
-          aria-pressed={board.slug === currentSlug}
-          className={s.pinnedTab}
-          data-drop-target={dropTarget === board.slug ? "true" : undefined}
-          draggable
-          onClick={() => $boardSlug.set(board.slug === serverCurrent ? "" : board.slug)}
-          onDragEnd={endDrag}
-          onDragOver={(event) => {
-            if (canDrop()) {
-              event.preventDefault();
-              event.dataTransfer.dropEffect = "move";
-              setDropTarget(board.slug);
-            }
-          }}
-          onDragStart={(event) => {
-            drag.current = { scope: kanbanConnectionScope(), slug: board.slug };
-            event.dataTransfer.effectAllowed = "move";
-          }}
-          onDrop={(event) => {
-            if (canDrop() && drag.current) {
-              event.preventDefault();
-              movePinnedBoard(drag.current.slug, board.slug);
-            }
-            endDrag();
-          }}
-          onKeyDown={(event) => {
-            const step = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
-            const target = visible[index + step];
-            if (event.altKey && step && target) {
-              event.preventDefault();
-              movePinnedBoard(board.slug, target.slug);
-            }
-          }}
-        >
-          <span className={s.truncate}>{board.name || board.slug}</span>
-        </button>
+          board={board}
+          current={board.slug === currentSlug}
+          dropTarget={dropTarget === board.slug}
+          neighbor={(step) => visible[index + step]?.slug}
+          onDropTarget={setDropTarget}
+          serverCurrent={serverCurrent}
+        />
       ))}
     </div>
+  );
+}
+
+const pinnedSlugAt = (point: DragPoint): null | string => targetAt(point, "data-pinned-slug")?.dataset.pinnedSlug ?? null;
+
+/** 一个固定标签：指针拖动排序（见 pointer-drag.ts，Windows 上 HTML5 拖放不可用）。 */
+function PinnedTab({
+  board,
+  current,
+  dropTarget,
+  neighbor,
+  onDropTarget,
+  serverCurrent,
+}: {
+  board: BoardMeta;
+  current: boolean;
+  dropTarget: boolean;
+  neighbor: (step: number) => string | undefined;
+  onDropTarget: (slug: string | null) => void;
+  serverCurrent: string;
+}) {
+  // 拖动开始时的连接：换了连接再放下，不能去改另一个内核的固定项。
+  const scope = useRef<string | null>(null);
+  const target = (point: DragPoint) => {
+    const slug = pinnedSlugAt(point);
+    return slug && slug !== board.slug ? slug : null;
+  };
+  const { onClickCapture, onPointerDown } = usePointerDrag({
+    onStart: (point) => {
+      scope.current = kanbanConnectionScope();
+      onDropTarget(target(point));
+    },
+    onMove: (point) => onDropTarget(target(point)),
+    onDrop: (point) => {
+      const to = target(point);
+      onDropTarget(null);
+      if (to && scope.current === kanbanConnectionScope()) movePinnedBoard(board.slug, to);
+      scope.current = null;
+    },
+    onCancel: () => {
+      onDropTarget(null);
+      scope.current = null;
+    },
+  });
+  return (
+    <button
+      type="button"
+      title={K.pinnedBoardsHint}
+      aria-pressed={current}
+      className={s.pinnedTab}
+      data-drop-target={dropTarget ? "true" : undefined}
+      data-pinned-slug={board.slug}
+      onClick={() => $boardSlug.set(board.slug === serverCurrent ? "" : board.slug)}
+      onClickCapture={onClickCapture}
+      onPointerDown={onPointerDown}
+      onKeyDown={(event) => {
+        const step = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+        const to = step ? neighbor(step) : undefined;
+        if (event.altKey && to) {
+          event.preventDefault();
+          movePinnedBoard(board.slug, to);
+        }
+      }}
+    >
+      <span className={s.truncate}>{board.name || board.slug}</span>
+    </button>
   );
 }
 

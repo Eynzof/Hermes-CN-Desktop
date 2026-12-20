@@ -1,5 +1,5 @@
 // 看板页（/kanban）：顶栏（数量、切换看板、筛选、搜索、编排设置、新建任务），
-// 按内核 BOARD_COLUMNS 顺序排列的各列，拖动换列（乐观更新、内核校验工作流），
+// 按内核 BOARD_COLUMNS 顺序排列的各列，拖动换列（指针拖动，见 pointer-drag.ts；乐观更新、内核校验工作流），
 // ⌘/Ctrl 点击多选和底部批量操作条，右键菜单，以及任务详情。每次改动都会顺手推一下调度器。
 // 移植自 NousResearch/hermes-agent apps/desktop/src/plugins/kanban/board.tsx
 // （MIT，Copyright (c) 2025 Nous Research，全文见 legal/hermes-agent.MIT.txt）。
@@ -10,7 +10,6 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type DragEvent as ReactDragEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
@@ -57,7 +56,8 @@ import {
   useKanbanScope,
 } from "@/lib/kanban/api";
 import { ago, arcState, compactNumber, errText, isLockedTarget, shortId, type ArcState } from "@/lib/kanban/format";
-import { useAtomValue } from "@/lib/kanban/store";
+import { createPortal } from "react-dom";
+import { atom, useAtomValue } from "@/lib/kanban/store";
 import { columnHelp, columnLabel, K, lockedReason } from "@/lib/kanban/text";
 import { kanbanNotify } from "@/lib/kanban/toast";
 import { columnTone, type KanbanBoard, type KanbanTask, type TaskEstimate } from "@/lib/kanban/types";
@@ -88,6 +88,7 @@ import {
   RunClock,
   Switch,
 } from "./primitives";
+import { edgeAutoScroll, targetAt, usePointerDrag, type DragPoint } from "./pointer-drag";
 import { TaskDrawer } from "./task-drawer";
 import s from "./kanban.module.css";
 
@@ -249,8 +250,38 @@ function Card({
   selected: boolean;
   task: KanbanTask;
 }) {
-  const [dragging, setDragging] = useState(false);
+  const [drag, setDrag] = useState<DragPoint | null>(null);
+  const dragging = drag !== null;
   const tone = columnTone(task.status);
+  const scroll = useRef<ReturnType<typeof edgeAutoScroll> | null>(null);
+  const endDrag = () => {
+    scroll.current?.stop();
+    scroll.current = null;
+    setDrag(null);
+    $dragOverColumn.set(null);
+  };
+  const { onClickCapture, onPointerDown } = usePointerDrag({
+    onStart: (point) => {
+      scroll.current = edgeAutoScroll(
+        () => document.querySelector<HTMLElement>("[data-kanban-lanes]"),
+        (at) => $dragOverColumn.set(columnAt(at)),
+      );
+      setDrag(point);
+      $dragOverColumn.set(columnAt(point));
+    },
+    onMove: (point) => {
+      scroll.current?.update(point);
+      setDrag(point);
+      $dragOverColumn.set(columnAt(point));
+    },
+    onDrop: (point) => {
+      const target = columnAt(point);
+      endDrag();
+      // 放到锁定列（运行中 / 审查 / 已排期）也交给 onMove：它会提示原因。
+      if (target && target !== task.status) onMove(task.id, target);
+    },
+    onCancel: endDrag,
+  });
   const summary = task.latest_summary || task.body;
   const fallback = useDefaultAssignee();
   const arc = arcState(task, fallback);
@@ -295,20 +326,15 @@ function Card({
         data-dragging={dragging ? "true" : undefined}
         aria-label={task.title || task.id}
         aria-pressed={selected}
-        draggable
         style={{ "--kanban-tone": tone } as CSSProperties}
         onClick={(event) => (event.metaKey || event.ctrlKey ? onToggleSelect(task.id) : onOpen(task.id))}
+        onClickCapture={onClickCapture}
+        onPointerDown={onPointerDown}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             onOpen(task.id);
           }
-        }}
-        onDragEnd={() => setDragging(false)}
-        onDragStart={(event) => {
-          event.dataTransfer.setData("text/plain", task.id);
-          event.dataTransfer.effectAllowed = "move";
-          setDragging(true);
         }}
       >
         {(arc === "running" || arc === "stale") && !dragging && !selected ? (
@@ -317,6 +343,18 @@ function Card({
         <span className={s.cardTitle}>{task.title || task.id}</span>
         {summary ? <span className={s.cardSummary}>{summary}</span> : null}
         <CardFooter arc={arc} task={task} />
+        {drag && typeof document !== "undefined"
+          ? createPortal(
+              <div
+                aria-hidden="true"
+                className={s.dragGhost}
+                style={{ "--kanban-tone": tone, transform: `translate(${drag.x + 12}px, ${drag.y + 12}px)` } as CSSProperties}
+              >
+                {task.title || task.id}
+              </div>,
+              document.body,
+            )
+          : null}
       </div>
     </ContextMenu>
   );
@@ -326,13 +364,17 @@ function Card({
 
 const UNASSIGNED_LANE = "未分配";
 
+/** 拖动中指针所在的列（列根元素带 data-column）。 */
+const $dragOverColumn = atom<null | string>(null);
+
+const columnAt = (point: DragPoint): null | string => targetAt(point, "data-column")?.dataset.column ?? null;
+
 function Column({
   collapsed,
   column,
   columns,
   onAdd,
   onDelete,
-  onDropTask,
   onMove,
   onOpen,
   onToggle,
@@ -344,14 +386,13 @@ function Column({
   columns: string[];
   onAdd: (status: string) => void;
   onDelete: (id: string) => void;
-  onDropTask: (id: string, status: string) => void;
   onMove: (id: string, status: string) => void;
   onOpen: (id: string) => void;
   onToggle: () => void;
   onToggleSelect: (id: string) => void;
   selected: ReadonlySet<string>;
 }) {
-  const [over, setOver] = useState(false);
+  const over = useAtomValue($dragOverColumn) === column.name;
   const tone = columnTone(column.name);
   const label = columnLabel(column.name);
   const locked = isLockedTarget(column.name);
@@ -367,26 +408,6 @@ function Column({
     }
     return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b));
   }, [byProfile, column]);
-
-  const dragHandlers = {
-    onDragLeave: () => setOver(false),
-    onDragOver: (event: ReactDragEvent<HTMLElement>) => {
-      // 系统占用的列不 preventDefault：系统显示禁止光标，drop 也不会触发。
-      if (locked) {
-        event.dataTransfer.dropEffect = "none";
-        return;
-      }
-      event.preventDefault();
-      event.dataTransfer.dropEffect = "move";
-      setOver(true);
-    },
-    onDrop: (event: ReactDragEvent<HTMLElement>) => {
-      event.preventDefault();
-      setOver(false);
-      const id = event.dataTransfer.getData("text/plain");
-      if (id) onDropTask(id, column.name);
-    },
-  };
 
   const renderCard = (task: KanbanTask) => (
     <Card
@@ -405,7 +426,6 @@ function Column({
     return (
       <button
         type="button"
-        {...dragHandlers}
         aria-label={K.expand(label)}
         className={s.rail}
         data-over={over && !locked ? "true" : undefined}
@@ -421,7 +441,6 @@ function Column({
 
   return (
     <section
-      {...dragHandlers}
       className={s.column}
       data-over={over && !locked ? "true" : undefined}
       data-column={column.name}
@@ -1236,7 +1255,7 @@ export function KanbanBoardPage() {
           </div>
         </div>
       ) : (
-        <div className={s.lanes} data-grabbing={grabbing ? "true" : undefined} onMouseDown={onMouseDown} ref={lanesRef}>
+        <div className={s.lanes} data-grabbing={grabbing ? "true" : undefined} data-kanban-lanes="" onMouseDown={onMouseDown} ref={lanesRef}>
           {filtered.columns.map((col) => {
             const auto = boardHasWork && col.tasks.length === 0;
             return (
@@ -1247,7 +1266,6 @@ export function KanbanBoardPage() {
                 key={col.name}
                 onAdd={setAddStatus}
                 onDelete={(id) => deleteMut.mutate(id)}
-                onDropTask={onMove}
                 onMove={onMove}
                 onOpen={setOpenId}
                 onToggle={() => toggleLane(col.name, auto)}

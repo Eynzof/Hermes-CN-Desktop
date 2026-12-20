@@ -221,6 +221,10 @@ export const K = {
   createBoard: '创建看板',
   orchestratorProfile: '编排者档案',
   defaultAssignee: '默认负责人',
+  // 内核网关里的调度器只在启动时读 kanban.default_assignee（cn.4 gateway/kanban_watchers_dispatcher.py）。
+  defaultAssigneeRestartTitle: '默认负责人已保存，重启网关后生效',
+  defaultAssigneeRestartBody: '网关里的调度器只在启动时读取默认负责人。重启网关后，没有负责人的就绪任务才会派给新的默认负责人。',
+  defaultAssigneeRestartAttached: '默认负责人已保存。这个 Hermes 的网关由它自己管理，请在那边重启网关后生效。',
   defaultParen: '（默认）',
   autoDecompose: '自动分解分诊任务',
   profileDescriptions: '档案说明',
