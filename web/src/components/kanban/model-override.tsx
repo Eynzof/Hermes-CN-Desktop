@@ -7,7 +7,7 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, X } from "lucide-react";
-import { Popover } from "@hermes/shared-ui";
+import { Popover, Select } from "@hermes/shared-ui";
 import { fetchModelOptions, modelOptionsKey, useKanbanScope } from "@/lib/kanban/api";
 import { K } from "@/lib/kanban/text";
 import { REASONING_EFFORTS, REASONING_EFFORT_LABELS, type ReasoningEffort } from "@/lib/reasoning-effort";
@@ -152,8 +152,8 @@ export function ModelOverrideField({
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>
-      <select
-        className={s.effortSelect}
+      <Select
+        fullWidth={false}
         aria-label="思考深度"
         value={value.effort}
         onChange={(event) => onChange({ ...value, effort: event.target.value })}
@@ -164,7 +164,7 @@ export function ModelOverrideField({
             思考深度：{REASONING_EFFORT_LABELS[effort]}
           </option>
         ))}
-      </select>
+      </Select>
       {!inherited ? (
         <button type="button" className={s.iconButton} aria-label={K.modelClear} title={K.modelClear} onClick={() => onChange(EMPTY_OVERRIDE)}>
           <X size={12} />

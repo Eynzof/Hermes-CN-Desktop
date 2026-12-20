@@ -230,4 +230,26 @@ describe("看板页", () => {
       ]),
     );
   });
+
+  it("新建任务里的下拉框都是共享 Select：和输入框同一套方框，值照旧", async () => {
+    renderPage();
+    await screen.findByRole("region", { name: "就绪（1）" });
+    fireEvent.click(screen.getByRole("button", { name: "新建任务" }));
+    const dialog = await screen.findByRole("dialog");
+    const title = within(dialog).getAllByRole("textbox")[0];
+    const boxClass = title.className.split(/\s+/)[0];
+    expect(boxClass).toBeTruthy();
+    const selects = within(dialog).getAllByRole("combobox");
+    // 工作区、负责人、思考深度（没有可选父任务时不显示“父任务”）。
+    expect(selects.length).toBeGreaterThanOrEqual(3);
+    for (const select of selects) {
+      expect(select.tagName).toBe("SELECT");
+      expect(select.classList.contains(boxClass)).toBe(true);
+      expect(select.parentElement?.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+    }
+    const effort = within(dialog).getByRole("combobox", { name: "思考深度" });
+    fireEvent.change(effort, { target: { value: "high" } });
+    expect((effort as HTMLSelectElement).value).toBe("high");
+  });
 });
+

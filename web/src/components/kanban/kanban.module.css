@@ -420,20 +420,7 @@
 .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .fieldLabel { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; color: var(--h-text-3); }
 .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.select,
-.effortSelect {
-  height: var(--h-control-height-md);
-  min-width: 0;
-  padding: 0 8px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-input);
-  color: var(--h-text);
-  font: inherit;
-  font-size: 12px;
-}
-.select:focus,
-.effortSelect:focus { outline: none; border-color: var(--h-accent); }
+/* 下拉框用共享 Select（和输入框同一套方框）；模型选择按钮和它并排，内边距对齐输入框。 */
 .selectButton {
   display: flex;
   align-items: center;
@@ -442,7 +429,7 @@
   flex: 1;
   min-width: 0;
   height: var(--h-control-height-md);
-  padding: 0 8px;
+  padding: 0 var(--h-input-padding-x);
   border: 1px solid var(--h-line);
   border-radius: 0;
   background: var(--h-bg-input);
@@ -454,7 +441,6 @@
 }
 .selectButton.mutedText { color: var(--h-text-3); }
 .modelField { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
-.modelField .effortSelect { flex: 0 1 auto; }
 .modelPopover { width: 300px; max-width: 300px; }
 .modelList { max-height: 260px; overflow-y: auto; padding: 4px; }
 .modelManual { border-top: 1px solid var(--h-line-soft); }

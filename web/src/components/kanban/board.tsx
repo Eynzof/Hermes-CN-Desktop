@@ -34,7 +34,7 @@ import {
   ExternalLink,
   CheckSquare,
 } from "lucide-react";
-import { Button, Input, LoadingState, Textarea } from "@hermes/shared-ui";
+import { Button, Input, LoadingState, Select, Textarea } from "@hermes/shared-ui";
 import { TopBar } from "@/components/top-bar/top-bar";
 import {
   $boardSlug,
@@ -634,14 +634,14 @@ function NewTaskDialog({
             <Input type="number" value={priority} onChange={(event) => setPriority(event.target.value)} />
           </Field>
           <Field label={K.workspace}>
-            <select className={s.select} value={workspaceKind} onChange={(event) => setWorkspaceKind(event.target.value)}>
+            <Select value={workspaceKind} onChange={(event) => setWorkspaceKind(event.target.value)}>
               {WORKSPACE_KINDS.map((kind) => (
                 <option key={kind} value={kind}>
                   {kind}
                   {kind === boardDefaultKind ? K.boardDefaultSuffix : ""}
                 </option>
               ))}
-            </select>
+            </Select>
           </Field>
         </div>
         {workspaceKind !== "scratch" ? (
@@ -655,8 +655,7 @@ function NewTaskDialog({
           </Field>
         ) : null}
         <Field label={K.assignee}>
-          <select
-            className={s.select}
+          <Select
             value={assignee || NO_PARENT}
             onChange={(event) => setAssignee(event.target.value === NO_PARENT ? "" : event.target.value)}
           >
@@ -669,7 +668,7 @@ function NewTaskDialog({
                 </option>
               ))}
             <option value={PARKED}>{K.parkedOption}</option>
-          </select>
+          </Select>
         </Field>
         <Field label={K.skills}>
           <Input placeholder={K.skillsPlaceholder} value={skills} onChange={(event) => setSkills(event.target.value)} />
@@ -681,14 +680,14 @@ function NewTaskDialog({
         </div>
         {parents.length > 0 ? (
           <Field label={K.parent}>
-            <select className={s.select} value={parent || NO_PARENT} onChange={(event) => setParent(event.target.value === NO_PARENT ? "" : event.target.value)}>
+            <Select value={parent || NO_PARENT} onChange={(event) => setParent(event.target.value === NO_PARENT ? "" : event.target.value)}>
               <option value={NO_PARENT}>{K.noParent}</option>
               {parents.map((option) => (
                 <option key={option.id} value={option.id}>
                   {option.title || option.id}
                 </option>
               ))}
-            </select>
+            </Select>
           </Field>
         ) : null}
         <label className={s.switchLabel}>
