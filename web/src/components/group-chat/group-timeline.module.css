@@ -71,27 +71,91 @@
   color: var(--h-text-3);
 }
 
-.replyButton {
+.avatarSlot,
+.avatarButton {
+  flex: 0 0 auto;
+  display: inline-flex;
+  line-height: 0;
+}
+
+.avatarButton {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.avatarButton:focus-visible {
+  outline: 2px solid var(--h-accent);
+  outline-offset: 2px;
+}
+
+/* 消息下面的一排操作：复制、回复、朗读。和普通对话的消息操作一样常显、小字。 */
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 16px;
+  color: var(--h-text-3);
+  font-size: 11px;
+}
+
+.userRow .actions {
+  justify-content: flex-end;
+}
+
+.actions button {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
+  gap: 4px;
   padding: 0;
-  border: none;
+  border: 0;
   background: transparent;
   color: var(--h-text-3);
   cursor: pointer;
-  opacity: 0;
+  font-size: 11px;
 }
 
-.memberRow:hover .replyButton,
-.replyButton:focus-visible {
-  opacity: 1;
+.actions button:hover {
+  color: var(--h-text);
 }
 
-.replyButton:hover {
-  color: var(--h-accent);
+.actions button svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2;
+}
+
+.actions button[data-copy-state="copied"] {
+  color: var(--h-ok);
+}
+
+.actions button[data-copy-state="error"],
+.actionError {
+  color: var(--h-err);
+}
+
+.cardDescription {
+  margin: 12px 0 0;
+  color: var(--h-text-2);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* 全局把 #root 下的文字都设成不可选（桌面应用的习惯）；消息正文要能选中复制，在这里打开。 */
+:global(#root) .userBubble,
+:global(#root) .userBubble *,
+:global(#root) .memberText,
+:global(#root) .memberText * {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .memberText {

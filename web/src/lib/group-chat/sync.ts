@@ -50,16 +50,24 @@ export function changedRoomIds(payload: unknown): string[] | null {
   return ids.filter((id): id is string => typeof id === "string" && id.length > 0);
 }
 
-/** 一次发言尝试：草稿文字和它的 event_id。 */
+/** 一次发言尝试：草稿文字、回复的话题和它的 event_id。 */
 export interface PendingSend {
   text: string;
   eventId: string;
+  /** 回复某条消息时接着的话题；新话题是 undefined。 */
+  threadId?: string;
 }
 
 /**
  * 发言用的 event_id。同一份草稿重发时沿用上次的 id：内核按 event_id 去重，
- * 请求其实已经到了内核、只是回包丢了时，重发不会在群里多出一条。草稿改过就换新 id。
+ * 请求其实已经到了内核、只是回包丢了时，重发不会在群里多出一条。草稿或回复的话题改过就换新 id。
  */
-export function sendAttemptFor(pending: PendingSend | null, text: string, make: () => string = newEventId): PendingSend {
-  return pending && pending.text === text ? pending : { text, eventId: make() };
+export function sendAttemptFor(
+  pending: PendingSend | null,
+  text: string,
+  make: () => string = newEventId,
+  threadId?: string,
+): PendingSend {
+  if (pending && pending.text === text && pending.threadId === threadId) return pending;
+  return threadId ? { text, eventId: make(), threadId } : { text, eventId: make() };
 }

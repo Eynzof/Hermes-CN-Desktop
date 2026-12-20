@@ -84,6 +84,46 @@
   color: var(--h-text);
 }
 
+.replyChip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--h-line-soft);
+  background: var(--h-bg-soft);
+  color: var(--h-text-3);
+  font-family: var(--h-font-cn);
+  font-size: 12px;
+}
+
+.replyLabel {
+  flex: 0 0 auto;
+  color: var(--h-text);
+  font-weight: 600;
+}
+
+.replyQuote {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.replyCancel {
+  display: inline-flex;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+}
+
+.replyCancel:hover {
+  color: var(--h-text);
+}
+
 .leadBadge {
   padding: 0 4px;
   border: 1px solid var(--h-line);

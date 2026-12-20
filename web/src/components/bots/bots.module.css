@@ -202,3 +202,13 @@
   display: inline-flex;
   gap: 8px;
 }
+
+.editNote {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--h-line-soft);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+  font-size: 12px;
+  line-height: 1.6;
+}

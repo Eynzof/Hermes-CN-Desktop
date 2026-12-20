@@ -76,6 +76,16 @@ describe("sendAttemptFor", () => {
     expect(sendAttemptFor(first, "大家好", make)).toBe(first);
     expect(sendAttemptFor(first, "大家好！", make)).toEqual({ text: "大家好！", eventId: "id-2" });
   });
+
+  it("回复的话题换了也换新 event_id，同一话题重发沿用", () => {
+    let n = 0;
+    const make = () => `id-${++n}`;
+    const plain = sendAttemptFor(null, "同意", make);
+    const reply = sendAttemptFor(plain, "同意", make, "thread-a");
+    expect(reply).toEqual({ text: "同意", eventId: "id-2", threadId: "thread-a" });
+    expect(sendAttemptFor(reply, "同意", make, "thread-a")).toBe(reply);
+    expect(sendAttemptFor(reply, "同意", make)).toEqual({ text: "同意", eventId: "id-3" });
+  });
 });
 
 describe("group error kinds", () => {

@@ -22,7 +22,7 @@ import { summarizeToolActivity } from "./tool-activity";
 import { groupConsecutiveTools, groupElapsedMs } from "./group-tools";
 import { truncateMiddle } from "@/lib/truncate-middle";
 import type { SessionPromptNotice } from "@/stores/prompt-recovery";
-import { sanitizeTextForSpeech, speakText, voiceErrorMessage } from "@/lib/voice";
+import { useSpeechPlayback, type SpeechPlaybackControls } from "@/hooks/use-speech-playback";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
 import { presentError } from "@/lib/error-presentation";
 import {
@@ -66,25 +66,6 @@ interface TurnAnchor {
   id: string;
   index: number;
   title: string;
-}
-
-type SpeechPlaybackStatus = "idle" | "preparing" | "speaking";
-
-interface SpeechPlaybackState {
-  messageId: string | null;
-  status: SpeechPlaybackStatus;
-}
-
-interface SpeechPlaybackError {
-  message: string;
-  messageId: string;
-}
-
-interface SpeechPlaybackControls {
-  error: SpeechPlaybackError | null;
-  onSpeak: (messageId: string, text: string) => void;
-  onStop: () => void;
-  state: SpeechPlaybackState;
 }
 
 function formatDay(timestamp: number): string {
@@ -1100,17 +1081,10 @@ export function MessageTimeline({
   const containerRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
   const turnAnchorRefs = useRef<Map<string, HTMLDivElement>>(new Map());
-  const speechAudioRef = useRef<HTMLAudioElement | null>(null);
-  const speechStopRef = useRef<(() => void) | null>(null);
-  const speechSequenceRef = useRef(0);
   const autoTtsSeenRef = useRef<Set<string>>(new Set());
   const autoTtsSessionKeyRef = useRef<string | undefined>(undefined);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
-  const [speechState, setSpeechState] = useState<SpeechPlaybackState>({
-    messageId: null,
-    status: "idle",
-  });
-  const [speechError, setSpeechError] = useState<SpeechPlaybackError | null>(null);
+  const { controls: speechControls, play: playSpeech } = useSpeechPlayback();
   const visibleMessages = useMemo(
     () =>
       messages.filter(
@@ -1149,87 +1123,6 @@ export function MessageTimeline({
 
   useImperativeHandle(jumpRef, () => showLatestTurn, [showLatestTurn]);
 
-  const stopSpeech = useCallback(() => {
-    speechSequenceRef.current += 1;
-    speechStopRef.current?.();
-    speechStopRef.current = null;
-    if (speechAudioRef.current) {
-      speechAudioRef.current.pause();
-      speechAudioRef.current.src = "";
-      speechAudioRef.current.load();
-      speechAudioRef.current = null;
-    }
-    setSpeechState({ messageId: null, status: "idle" });
-  }, []);
-
-  const playSpeech = useCallback(async (messageId: string, text: string) => {
-    const speakableText = sanitizeTextForSpeech(text);
-    if (!speakableText) {
-      setSpeechError({ messageId, message: "这条消息没有可以朗读的文字。" });
-      return;
-    }
-
-    stopSpeech();
-    const ownSequence = speechSequenceRef.current;
-    setSpeechError(null);
-    setSpeechState({ messageId, status: "preparing" });
-
-    try {
-      const response = await speakText(speakableText);
-      if (speechSequenceRef.current !== ownSequence) return;
-
-      const audio = new Audio(response.data_url);
-      speechAudioRef.current = audio;
-      setSpeechState({ messageId, status: "speaking" });
-
-      await new Promise<void>((resolve, reject) => {
-        const cleanup = () => {
-          audio.removeEventListener("ended", onEnded);
-          audio.removeEventListener("error", onError);
-          if (speechStopRef.current === onStop) speechStopRef.current = null;
-        };
-        const onEnded = () => {
-          cleanup();
-          resolve();
-        };
-        const onError = () => {
-          cleanup();
-          reject(new Error("音频播放失败"));
-        };
-        const onStop = () => {
-          cleanup();
-          resolve();
-        };
-        speechStopRef.current = onStop;
-        audio.addEventListener("ended", onEnded, { once: true });
-        audio.addEventListener("error", onError, { once: true });
-        void audio.play().catch(reject);
-      });
-
-      if (speechSequenceRef.current !== ownSequence) return;
-      speechAudioRef.current = null;
-      setSpeechState({ messageId: null, status: "idle" });
-    } catch (error) {
-      if (speechSequenceRef.current !== ownSequence) return;
-      speechAudioRef.current = null;
-      speechStopRef.current = null;
-      setSpeechState({ messageId: null, status: "idle" });
-      setSpeechError({ messageId, message: voiceErrorMessage(error, "朗读失败") });
-    }
-  }, [stopSpeech]);
-
-  useEffect(() => () => {
-    speechSequenceRef.current += 1;
-    speechStopRef.current?.();
-    speechStopRef.current = null;
-    if (speechAudioRef.current) {
-      speechAudioRef.current.pause();
-      speechAudioRef.current.src = "";
-      speechAudioRef.current.load();
-      speechAudioRef.current = null;
-    }
-  }, []);
-
   useEffect(() => {
     const completed = messages.filter((message) =>
       message.role === "assistant" &&
@@ -1252,12 +1145,6 @@ export function MessageTimeline({
     if (target && text) void playSpeech(target.id, text);
   }, [autoTts, messages, playSpeech]);
 
-  const speechControls = useMemo<SpeechPlaybackControls>(() => ({
-    error: speechError,
-    onSpeak: (messageId, text) => void playSpeech(messageId, text),
-    onStop: stopSpeech,
-    state: speechState,
-  }), [playSpeech, speechError, speechState, stopSpeech]);
 
   const setTurnAnchorNode = useCallback((id: string, node: HTMLDivElement | null) => {
     if (node) {
