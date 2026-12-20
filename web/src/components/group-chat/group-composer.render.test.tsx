@@ -36,6 +36,27 @@ function Harness({
   );
 }
 
+/** 正在发送（sending）时的输入框，带着一张图。 */
+function HarnessSending() {
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>([
+    { id: "att-1", source: "browser", name: "截图.png", kind: "image", status: "done", size: 4 },
+  ]);
+  return (
+    <GroupComposer
+      value=""
+      onChange={vi.fn()}
+      targets={targets}
+      sending
+      working={false}
+      stopping={false}
+      onSend={vi.fn()}
+      onStop={vi.fn()}
+      attachments={attachments}
+      onAttachmentsChange={setAttachments}
+    />
+  );
+}
+
 const image = (name = "截图.png") => new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], name, { type: "image/png" });
 const text = (name: string, size = 5) => new File([new Uint8Array(size).fill(65)], name, { type: "text/plain" });
 
@@ -88,8 +109,46 @@ describe("群聊输入框的附件（复用普通对话输入框的附件条）"
   it("拖进来的文件也加进附件条", () => {
     render(<Harness />);
     const box = screen.getByRole("textbox", { name: "群聊消息" }).parentElement!;
-    fireEvent.drop(box, { dataTransfer: { files: [image("拖进来.png")], getData: () => "" } });
+    fireEvent.drop(box, { dataTransfer: { files: [image("拖进来.png")], types: ["Files"], getData: () => "" } });
     expect(within(screen.getByTestId("group-attachment-tray")).getByText("拖进来.png")).toBeTruthy();
+  });
+
+  it("拖进来的是文字不是文件：不拦，照常放进输入框", () => {
+    render(<Harness />);
+    const box = screen.getByRole("textbox", { name: "群聊消息" }).parentElement!;
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.assign(drop, { dataTransfer: { files: [], types: ["text/plain"], getData: () => "一段文字" } });
+    box.dispatchEvent(drop);
+    expect(drop.defaultPrevented).toBe(false);
+    expect(screen.queryByTestId("group-attachment-tray")).toBeNull();
+  });
+
+  it("桌面端选的文件先读出来：加的时候就知道大小；太大的说清楚原因", async () => {
+    const read = vi.fn(async (path: string) => {
+      if (path.endsWith("大视频.mov")) throw new Error("file is too large (20000000 bytes; limit 16777216 bytes)");
+      return `data:text/plain;base64,${btoa("hello")}`;
+    });
+    Object.assign(window, {
+      hermesDesktop: { pickFiles: vi.fn(async () => ({ canceled: false, paths: ["/Users/me/说明.txt", "/Users/me/大视频.mov"] })), readFileDataUrl: read },
+    });
+    try {
+      render(<Harness />);
+      fireEvent.click(screen.getByRole("button", { name: "添加附件" }));
+      const tray = await screen.findByTestId("group-attachment-tray");
+      expect(within(tray).getByText("说明.txt")).toBeTruthy();
+      expect(within(tray).getByText("5 B")).toBeTruthy();
+      expect(screen.getByRole("status").textContent).toContain("大视频.mov 超过 15 MB");
+    } finally {
+      delete (window as { hermesDesktop?: unknown }).hermesDesktop;
+    }
+  });
+
+  it("正在发送时附件条整排禁用，不能移除", () => {
+    render(<HarnessSending />);
+    const tray = screen.getByTestId("group-attachment-tray") as HTMLFieldSetElement;
+    expect(tray.disabled).toBe(true);
+    fireEvent.click(within(tray).getByRole("button", { name: /移除/ }));
+    expect(within(tray).getByText("截图.png")).toBeTruthy();
   });
 
   it("内核不支持附件时不显示附件按钮", () => {

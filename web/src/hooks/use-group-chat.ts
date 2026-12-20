@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { GroupAttachmentManifestEntry } from "@/lib/group-chat/attachments";
+import { readComposerDraft, writeComposerDraft } from "@/lib/composer-drafts";
 import {
   type GroupRoom,
   type GroupRoomEvent,
@@ -311,6 +312,11 @@ export function useSendGroupMessage(roomId: string | undefined) {
     onSuccess: (result) => {
       if (roomId) mergeEventIntoLog(queryClient, roomId, result.event);
       void refresh();
+    },
+    // 群聊页发送时先清掉存着的草稿；发送失败而页面已经离开时，在这里把原话放回草稿。
+    onError: (_error, input) => {
+      const target = { kind: "group" as const, roomId };
+      if (roomId && input.text && !readComposerDraft(target).trim()) writeComposerDraft(target, input.text);
     },
   });
 }

@@ -51,6 +51,14 @@ export interface GroupReplyTarget {
   threadId?: string;
 }
 
+/** 「放回输入框」要放回的东西。 */
+export interface GroupRestoreMessage {
+  text: string;
+  threadId?: string;
+  /** 原来带的附件名：不能直接放回，要提示重新添加。 */
+  attachments: string[];
+}
+
 interface GroupTimelineProps {
   items: readonly GroupTimelineItem[];
   members: readonly GroupRoomMember[];
@@ -69,8 +77,8 @@ interface GroupTimelineProps {
   onError?: (message: string) => void;
   /** 用来下载消息里的附件。 */
   roomId?: string;
-  /** 「放回输入框」：讨论停了没人回答的消息，把原话放回输入框。 */
-  onRestore?: (text: string) => void;
+  /** 「放回输入框」：讨论停了没人回答的消息，把原话放回输入框、接着原来的话题；附件要重新加。 */
+  onRestore?: (message: GroupRestoreMessage) => void;
 }
 
 function SpeakButton({ id, text, speech }: { id: string; text: string; speech: SpeechPlaybackControls }) {
@@ -270,8 +278,16 @@ export const GroupTimeline = memo(function GroupTimeline({
                 ) : item.status === "unanswered" ? (
                   <div className={s.userStatus} data-status="unanswered" data-testid="group-unanswered">
                     <span>讨论停止了，这条没人回答</span>
-                    {item.text && onRestore ? (
-                      <button type="button" onClick={() => onRestore(item.text)}>
+                    {(item.text || item.attachments.length) && onRestore ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onRestore({
+                            text: item.text,
+                            threadId: item.threadId,
+                            attachments: item.attachments.map((file) => file.name),
+                          })}
+                      >
                         放回输入框
                       </button>
                     ) : null}

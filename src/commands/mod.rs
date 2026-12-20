@@ -13,6 +13,7 @@ pub mod devtools;
 pub mod environment;
 pub mod fatal_error;
 pub mod file_dialogs;
+pub mod file_save;
 pub mod gateway;
 pub mod git;
 pub mod hot_update;

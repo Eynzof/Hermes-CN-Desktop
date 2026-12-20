@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Download, FileText } from "lucide-react";
 import { downloadGroupAttachment } from "@/lib/group-chat/client";
-import type { GroupMessageAttachment } from "@/lib/group-chat/attachments";
+import { base64ToBytes, saveGroupAttachment, type GroupMessageAttachment } from "@/lib/group-chat/attachments";
 import { groupErrorText } from "@/lib/group-chat/labels";
 import s from "./group-timeline.module.css";
 
@@ -12,13 +12,13 @@ function formatSize(size: number): string {
   return `${size} B`;
 }
 
-/** 附件内容按 data URL 缓存：同一条消息的图片翻回来不再下载。 */
-function useAttachmentDataUrl(roomId: string, eventId: string, attachment: GroupMessageAttachment, enabled: boolean) {
+/** 附件内容（base64）按消息和附件缓存：同一条消息的图片翻回来不再下载。 */
+function useAttachmentContent(roomId: string, eventId: string, attachment: GroupMessageAttachment, enabled: boolean) {
   return useQuery({
     queryKey: ["group-attachment", roomId, eventId, attachment.attachmentId],
     queryFn: async () => {
       const saved = await downloadGroupAttachment({ roomId, eventId, attachmentId: attachment.attachmentId });
-      return `data:${saved.mime || attachment.mime || "application/octet-stream"};base64,${saved.data_base64}`;
+      return { base64: saved.data_base64, mime: saved.mime || attachment.mime || "application/octet-stream" };
     },
     enabled,
     staleTime: Infinity,
@@ -27,12 +27,25 @@ function useAttachmentDataUrl(roomId: string, eventId: string, attachment: Group
   });
 }
 
+/** 图片用 Blob URL 显示（大图的 data URL 在 Chromium 里不稳），卸载时释放。 */
+function useBlobUrl(content: { base64: string; mime: string } | undefined): string | undefined {
+  const url = useMemo(
+    () => (content ? URL.createObjectURL(new Blob([base64ToBytes(content.base64) as BlobPart], { type: content.mime })) : undefined),
+    [content],
+  );
+  useEffect(() => () => {
+    if (url) URL.revokeObjectURL(url);
+  }, [url]);
+  return url;
+}
+
 function GroupImageAttachment({ roomId, eventId, attachment }: { roomId: string; eventId: string; attachment: GroupMessageAttachment }) {
-  const image = useAttachmentDataUrl(roomId, eventId, attachment, true);
-  if (image.data) {
+  const image = useAttachmentContent(roomId, eventId, attachment, true);
+  const url = useBlobUrl(image.data);
+  if (url) {
     return (
       <span className={s.attachmentImage} title={attachment.name}>
-        <img src={image.data} alt={attachment.name} />
+        <img src={url} alt={attachment.name} />
       </span>
     );
   }
@@ -47,20 +60,20 @@ function GroupImageAttachment({ roomId, eventId, attachment }: { roomId: string;
 
 function GroupFileAttachment({ roomId, eventId, attachment }: { roomId: string; eventId: string; attachment: GroupMessageAttachment }) {
   const [wanted, setWanted] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const file = useAttachmentDataUrl(roomId, eventId, attachment, wanted);
+  const file = useAttachmentContent(roomId, eventId, attachment, wanted);
   const save = async () => {
     setError("");
     setWanted(true);
+    setSaving(true);
     try {
-      const dataUrl = file.data ?? (await file.refetch({ throwOnError: true })).data;
-      if (!dataUrl) return;
-      const anchor = document.createElement("a");
-      anchor.href = dataUrl;
-      anchor.download = attachment.name;
-      anchor.click();
+      const content = file.data ?? (await file.refetch({ throwOnError: true })).data;
+      if (content) await saveGroupAttachment(attachment.name, content.base64);
     } catch (cause) {
       setError(groupErrorText(cause));
+    } finally {
+      setSaving(false);
     }
   };
   return (
@@ -73,7 +86,7 @@ function GroupFileAttachment({ roomId, eventId, attachment }: { roomId: string; 
         className={s.attachmentSave}
         aria-label={`下载 ${attachment.name}`}
         title="下载"
-        disabled={file.isFetching}
+        disabled={saving}
         onClick={() => void save()}
       >
         <Download aria-hidden="true" />

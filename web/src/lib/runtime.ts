@@ -83,6 +83,20 @@ export interface DownloadedImageResult {
   size: number;
 }
 
+/** 原生「保存」对话框存文件（`save_download_file`）。 */
+export interface SaveDownloadFileInput {
+  fileName: string;
+  contentBase64: string;
+}
+
+export interface SaveDownloadFileResult {
+  ok: boolean;
+  canceled: boolean;
+  path?: string;
+  bytes: number;
+  error?: string;
+}
+
 export interface ElectronSimpleResult {
   ok: boolean;
   message?: string | null;
@@ -515,6 +529,8 @@ declare global {
       openBrowserCompanion?(): Promise<{ ok: boolean; url: string; port: number }>;
       exportLogSnapshot?(input: ExportLogSnapshotInput): Promise<ExportLogSnapshotResult>;
       exportSessionJson?(input: ExportSessionJsonInput): Promise<ExportSessionJsonResult>;
+      /** 弹「保存」对话框，把内容（base64）存成本机文件。群聊附件下载用。 */
+      saveDownloadFile?(input: SaveDownloadFileInput): Promise<SaveDownloadFileResult>;
       exportDebugBundle?(input?: ExportDebugBundleInput): Promise<ExportDebugBundleResult>;
       environmentCheck?(): Promise<EnvironmentCheckResult>;
       codingAgentsCheck?(): Promise<CodingAgentsCheckResult>;

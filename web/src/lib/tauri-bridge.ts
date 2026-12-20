@@ -90,6 +90,8 @@ import type {
   WriteWorkspaceFileInput,
   WriteWorkspaceFileResult,
   HermesGitBridge,
+  SaveDownloadFileInput,
+  SaveDownloadFileResult,
 } from "./runtime";
 import { BUILD_COMMIT, DESKTOP_VERSION, versionLabel } from "./build-info";
 import {
@@ -361,6 +363,10 @@ const tauriBridge = {
 
   async exportSessionJson(input: ExportSessionJsonInput): Promise<ExportSessionJsonResult> {
     return invokeCommand("export_session_json", { input });
+  },
+
+  async saveDownloadFile(input: SaveDownloadFileInput): Promise<SaveDownloadFileResult> {
+    return invokeCommand("save_download_file", { input });
   },
 
   async exportDebugBundle(input?: ExportDebugBundleInput): Promise<ExportDebugBundleResult> {

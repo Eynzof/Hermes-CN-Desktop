@@ -127,7 +127,10 @@
 }
 
 .tray {
+  min-width: 0;
+  margin: 0;
   padding: 12px 12px 0;
+  border: none;
 }
 
 .tray > * {

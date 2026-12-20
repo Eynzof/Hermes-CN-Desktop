@@ -335,6 +335,16 @@ test("发图片和文件：先存进群再发言，成员真的收到了，消�
   await expect(mine.getByRole("img", { name: "pixel.png" })).toBeVisible({ timeout: 15_000 });
   await expect(mine.getByRole("button", { name: "下载 说明.txt" })).toBeVisible();
 
+  // 点下载：存下来的内容和发出去的文件一样（网页里用 Blob 下载）。
+  const downloading = page.waitForEvent("download");
+  await mine.getByRole("button", { name: "下载 说明.txt" }).click();
+  const saved = await downloading;
+  expect(saved.suggestedFilename()).toBe("说明.txt");
+  const stream = await saved.createReadStream();
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+  expect(Buffer.concat(chunks).toString("utf-8")).toBe("群聊附件 e2e\n");
+
   // 成员收到了图片（看得到字节数）和文件（提示词里附了文件路径）。
   const reply = repliesTo(page, "看看附件 group-att-e2e");
   await expect(reply).toHaveCount(1, { timeout: 45_000 });
@@ -397,6 +407,9 @@ test("排队时点停止：排着的消息不再回答，可以放回输入框",
   await expect(repliesTo(page, "停止前排着的 q4-e2e")).toHaveCount(0);
   await dropped.getByRole("button", { name: "放回输入框" }).click();
   await expect(groupInput(page)).toHaveValue(`@${B} 停止前排着的 q4-e2e`);
+  // 接着原来的话题：输入框上方挂着那条消息的引用。
+  await expect(page.getByTestId("group-reply-chip")).toContainText("停止前排着的 q4-e2e");
+  await page.getByRole("button", { name: "取消回复" }).click();
   await groupInput(page).fill("");
   const { after } = await eventsAfter("q4-e2e");
   expect(memberSpeakers(after)).toEqual([]);

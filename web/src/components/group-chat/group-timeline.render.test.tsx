@@ -173,7 +173,8 @@ describe("群聊时间线里的附件和排队", () => {
       ],
     });
     const image = await screen.findByRole("img", { name: "截图.png" });
-    expect(image.getAttribute("src")).toBe("data:image/png;base64,iVBORw==");
+    // 用 Blob URL 显示，不用 data URL。
+    expect(image.getAttribute("src")).toMatch(/^blob:/);
     expect(download).toHaveBeenCalledWith({ roomId: "room-1", eventId: "e9", attachmentId: "a1" });
     const files = screen.getByTestId("group-message-attachments");
     expect(within(files).getByText("说明.txt")).toBeTruthy();
@@ -204,6 +205,38 @@ describe("群聊时间线里的附件和排队", () => {
     const dropped = screen.getByTestId("group-unanswered");
     expect(dropped.textContent).toContain("讨论停止了，这条没人回答");
     fireEvent.click(within(dropped).getByRole("button", { name: "放回输入框" }));
-    expect(props.onRestore).toHaveBeenCalledWith("第三个问题");
+    expect(props.onRestore).toHaveBeenCalledWith({ text: "第三个问题", threadId: "e9", attachments: [] });
+  });
+
+  it("只带附件的消息也能放回输入框（带上附件名，提示重新添加）", () => {
+    const props = renderTimeline({
+      onRestore: vi.fn(),
+      items: [
+        userItem({
+          text: "",
+          status: "unanswered",
+          attachments: [{ attachmentId: "a1", kind: "image", name: "图.png", size: 4, mime: "image/png" }],
+        }),
+      ],
+    });
+    fireEvent.click(within(screen.getByTestId("group-unanswered")).getByRole("button", { name: "放回输入框" }));
+    expect(props.onRestore).toHaveBeenCalledWith({ text: "", threadId: "e9", attachments: ["图.png"] });
+  });
+
+  it("点文件的下载：桌面端走原生保存，内容是下载到的附件", async () => {
+    download.mockResolvedValue({ attachment_id: "a2", kind: "file", name: "说明.txt", size: 3, mime: "text/plain", data_base64: "YWJj" });
+    const save = vi.fn(async () => ({ ok: true, canceled: false, bytes: 3 }));
+    Object.assign(window, { hermesDesktop: { saveDownloadFile: save } });
+    try {
+      renderTimeline({
+        roomId: "room-1",
+        items: [userItem({ attachments: [{ attachmentId: "a2", kind: "file", name: "说明.txt", size: 3, mime: "text/plain" }] })],
+      });
+      fireEvent.click(screen.getByRole("button", { name: "下载 说明.txt" }));
+      await waitFor(() => expect(save).toHaveBeenCalledWith({ fileName: "说明.txt", contentBase64: "YWJj" }));
+      expect(download).toHaveBeenCalledWith({ roomId: "room-1", eventId: "e9", attachmentId: "a2" });
+    } finally {
+      delete (window as { hermesDesktop?: unknown }).hermesDesktop;
+    }
   });
 });

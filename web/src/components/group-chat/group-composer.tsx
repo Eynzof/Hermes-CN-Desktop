@@ -24,14 +24,13 @@ import {
   insertMention,
   type MentionTarget,
 } from "@/lib/group-chat/mentions";
-import { groupAttachmentProblem } from "@/lib/group-chat/attachments";
+import { fileFromDesktopPath, groupAttachmentProblem } from "@/lib/group-chat/attachments";
 import { filesFromClipboardData, imageFileFromClipboardData, readClipboardImageAsFile } from "@/lib/clipboard-image";
 import type { ComposerAttachment } from "@/components/chat/composer-types";
 import {
   AttachmentTray,
   attachmentIdentity,
   createFileAttachment,
-  createPathAttachment,
   isAttachmentBusy,
   revokeAttachmentPreview,
   uniquePaths,
@@ -62,6 +61,10 @@ interface GroupComposerProps {
   /** 输入框里待发的附件（上传状态由发送方更新）。不传就不能加附件（内核不支持时）。 */
   attachments?: ComposerAttachment[];
   onAttachmentsChange?: Dispatch<SetStateAction<ComposerAttachment[]>>;
+}
+
+function hasFiles(event: DragEvent<HTMLDivElement>): boolean {
+  return Array.from(event.dataTransfer?.types ?? []).includes("Files");
 }
 
 function messageFromError(error: unknown): string {
@@ -107,14 +110,14 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
   // 和普通对话的输入框一样：加进来先排查文件夹、空文件、超限，再去重。
   const addAttachments = useCallback((drafts: ComposerAttachment[]) => {
     if (!drafts.length || !onAttachmentsChange) return;
+    const problem = groupAttachmentProblem(attachments, drafts);
+    if (problem) {
+      drafts.forEach(revokeAttachmentPreview);
+      setAttachError(problem);
+      return;
+    }
+    setAttachError("");
     onAttachmentsChange((current) => {
-      const problem = groupAttachmentProblem(current, drafts);
-      if (problem) {
-        drafts.forEach(revokeAttachmentPreview);
-        setAttachError(problem);
-        return current;
-      }
-      setAttachError("");
       const seen = new Set(current.map(attachmentIdentity));
       const fresh = drafts.filter((draft) => {
         const identity = attachmentIdentity(draft);
@@ -127,16 +130,28 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
       });
       return fresh.length ? [...current, ...fresh] : current;
     });
-  }, [onAttachmentsChange]);
+  }, [attachments, onAttachmentsChange]);
   const addFiles = useCallback(
     (files: File[] | FileList) => addAttachments(Array.from(files).map((file, index) => createFileAttachment(file, index))),
     [addAttachments],
   );
-  const addPaths = useCallback(
-    (paths: string[]) => addAttachments(uniquePaths(paths).map((path, index) => createPathAttachment(path, index))),
-    [addAttachments],
-  );
+  // 桌面端给的是路径：先读成文件（这样加的时候就知道大小），读不了的说清楚原因。
+  const addPaths = useCallback(async (paths: string[]) => {
+    const files: File[] = [];
+    const problems: string[] = [];
+    for (const path of uniquePaths(paths)) {
+      try {
+        files.push(await fileFromDesktopPath(path));
+      } catch (error) {
+        problems.push(messageFromError(error));
+      }
+    }
+    if (files.length) addFiles(files);
+    if (problems.length) setAttachError(problems.slice(0, 2).join("；"));
+  }, [addFiles]);
   const removeAttachment = (id: string) => {
+    // 正在上传或发送时不能移除：这一批已经在发了。
+    if (!canAttach) return;
     onAttachmentsChange?.((current) => {
       const gone = current.find((item) => item.id === id);
       if (gone) revokeAttachmentPreview(gone);
@@ -151,7 +166,7 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
     try {
       if (window.hermesDesktop?.pickFiles) {
         const result = await window.hermesDesktop.pickFiles();
-        if (!result.canceled) addPaths(result.paths);
+        if (!result.canceled) await addPaths(result.paths);
         return;
       }
       fileInput.current?.click();
@@ -195,14 +210,16 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
   };
 
   const onDrop = (event: DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
     setDragActive(false);
+    // 拖进来的是文字（不是文件）时照常放进输入框。
+    if (!hasFiles(event)) return;
+    event.preventDefault();
     if (!canAttach) return;
     const paths = Array.from(event.dataTransfer.files).flatMap((file) => {
       const path = (file as File & { path?: string }).path;
       return path ? [path] : [];
     });
-    if (paths.length) addPaths(paths);
+    if (paths.length) void addPaths(paths);
     else if (event.dataTransfer.files.length) addFiles(event.dataTransfer.files);
   };
 
@@ -214,7 +231,7 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
       if (payload.phase === "enter" || payload.phase === "over") setDragActive(true);
       else setDragActive(false);
       if (payload.phase === "drop") {
-        if (payload.paths.length) addPaths(payload.paths);
+        if (payload.paths.length) void addPaths(payload.paths);
         else setAttachError("没能读取拖进来的文件，请点 + 添加附件。");
       }
     });
@@ -304,7 +321,7 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
       data-disabled={disabled || undefined}
       data-drag-active={dragActive || undefined}
       onDragOver={(event) => {
-        if (!canAttach) return;
+        if (!canAttach || !hasFiles(event)) return;
         event.preventDefault();
         setDragActive(true);
       }}
@@ -351,9 +368,10 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
         </ul>
       ) : null}
       {attachments.length ? (
-        <div className={s.tray} data-testid="group-attachment-tray">
+        // 正在上传或发送时整排附件不能动（fieldset 一并禁用里面的移除按钮）。
+        <fieldset className={s.tray} data-testid="group-attachment-tray" disabled={!canAttach}>
           <AttachmentTray attachments={attachments} onRemove={removeAttachment} />
-        </div>
+        </fieldset>
       ) : null}
       <textarea
         ref={textarea}

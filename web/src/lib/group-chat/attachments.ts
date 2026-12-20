@@ -1,4 +1,5 @@
 import type { ComposerAttachment } from "@/components/chat/composer-types";
+import { fileNameFromPath } from "@/lib/composer-prompt";
 import { readFileDataUrl } from "@/lib/transport";
 import { uploadGroupAttachment } from "./client";
 
@@ -101,7 +102,41 @@ export function groupAttachmentProblem(
   if (existing.length + adding.length > GROUP_ATTACHMENT_MAX_COUNT) {
     return `一条消息最多带 ${GROUP_ATTACHMENT_MAX_COUNT} 个附件。`;
   }
+  const total = [...existing, ...adding].reduce((sum, item) => sum + (item.size ?? 0), 0);
+  if (total > GROUP_MESSAGE_ATTACHMENT_MAX_BYTES) {
+    return `一条消息的附件加起来不能超过 ${formatMB(GROUP_MESSAGE_ATTACHMENT_MAX_BYTES)}。`;
+  }
   return "";
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (error && typeof error === "object" && typeof (error as { message?: unknown }).message === "string") {
+    return (error as { message: string }).message;
+  }
+  return typeof error === "string" ? error : "";
+}
+
+/**
+ * 桌面端选的、拖进来的文件（路径）先读成 File：加附件时就知道大小，能和网页选的文件一样
+ * 检查上限；读不了时说清楚原因（太大、是文件夹），不笼统地说「读不到」。
+ */
+export async function fileFromDesktopPath(path: string): Promise<File> {
+  const name = fileNameFromPath(path);
+  const reader = window.hermesDesktop?.readFileDataUrl;
+  if (!reader) throw new Error(`读不到 ${name}，请重新添加。`);
+  let dataUrl: string;
+  try {
+    dataUrl = await reader(path);
+  } catch (error) {
+    const message = errorMessage(error);
+    if (/too large/i.test(message)) throw new Error(`${name} 超过 ${formatMB(GROUP_ATTACHMENT_MAX_BYTES)}，群聊发不了。`);
+    if (/not a regular file|is a directory/i.test(message)) throw new Error("群聊里不能发文件夹，请选文件。");
+    throw new Error(`读不到 ${name}${message ? `：${message}` : ""}`);
+  }
+  if (!dataUrl) throw new Error(`读不到 ${name}，请重新添加。`);
+  const { bytes, mime } = decodeDataUrl(dataUrl);
+  return new File([bytes as BlobPart], name, { type: mime ?? "" });
 }
 
 function decodeDataUrl(dataUrl: string): { bytes: Uint8Array; mime?: string } {
@@ -133,9 +168,48 @@ export async function readGroupAttachment(attachment: ComposerAttachment): Promi
   throw new Error(`读不到 ${attachment.name}，请重新添加。`);
 }
 
-/** `upload_id` 只能是字母、数字和 `._:-`；同一个附件重试时不变，内核就不会存两份。 */
-export function groupUploadId(attachment: Pick<ComposerAttachment, "id">): string {
-  return attachment.id.replace(/[^A-Za-z0-9._:-]/g, "-").slice(0, 128) || "upload";
+/**
+ * `upload_id` 只能是字母、数字和 `._:-`；同一个附件重试时不变，内核就不会存两份。
+ * 存好的附件过期或冲突后要重新上传，这时换一代（`generation`），用新的 upload_id。
+ */
+export function groupUploadId(attachment: Pick<ComposerAttachment, "id">, generation = 0): string {
+  const base = attachment.id.replace(/[^A-Za-z0-9._:-]/g, "-").slice(0, 120) || "upload";
+  return generation ? `${base}.r${generation}` : base;
+}
+
+/** 已经存进群的附件（按输入框里附件的 id），和每个附件重传到第几代。 */
+export interface GroupUploadCache {
+  entries: Map<string, GroupAttachmentManifestEntry>;
+  generations: Map<string, number>;
+}
+
+export function newGroupUploadCache(): GroupUploadCache {
+  return { entries: new Map(), generations: new Map() };
+}
+
+/** 存好的附件不能再用了（过期、冲突）：忘掉它们，下次发送重新上传。 */
+export function forgetGroupUploads(cache: GroupUploadCache, ids: Iterable<string>): void {
+  for (const id of ids) {
+    cache.entries.delete(id);
+    cache.generations.set(id, (cache.generations.get(id) ?? 0) + 1);
+  }
+}
+
+/** 这批附件的版本：附件换了、或重新上传过，发言就换新的 event_id。 */
+export function groupAttachmentKey(cache: GroupUploadCache, attachments: readonly Pick<ComposerAttachment, "id">[]): string {
+  return attachments.map((item) => `${item.id}.${cache.generations.get(item.id) ?? 0}`).join(",");
+}
+
+/**
+ * 发言失败是不是因为引用的附件不能用了：expired（过期或找不到，重新上传就行）、
+ * conflict（这批附件已经被别的发言用过，可能其实已经发出去了）。
+ */
+export function groupAttachmentSendProblem(error: unknown): "expired" | "conflict" | null {
+  const message = errorMessage(error);
+  if (!/attachment/i.test(message)) return null;
+  if (/conflict|reused|already|another/i.test(message)) return "conflict";
+  if (/not found|unknown|expired|unavailable|missing/i.test(message)) return "expired";
+  return null;
 }
 
 /**
@@ -145,13 +219,16 @@ export function groupUploadId(attachment: Pick<ComposerAttachment, "id">): strin
 export async function uploadGroupAttachments(
   roomId: string,
   attachments: readonly ComposerAttachment[],
-  uploaded: Map<string, GroupAttachmentManifestEntry>,
+  cache: GroupUploadCache,
   onUpdate: (id: string, patch: Partial<ComposerAttachment>) => void = () => undefined,
 ): Promise<GroupAttachmentManifestEntry[]> {
+  // 先一次查完个数和大小，免得传了几个才发现超限、留下一堆存了却用不上的附件。
+  const problem = groupAttachmentProblem([], attachments);
+  if (problem) throw new Error(problem);
   const manifest: GroupAttachmentManifestEntry[] = [];
   let total = 0;
   for (const attachment of attachments) {
-    const done = uploaded.get(attachment.id);
+    const done = cache.entries.get(attachment.id);
     if (done) {
       manifest.push(done);
       total += done.size;
@@ -170,7 +247,7 @@ export async function uploadGroupAttachments(
       const type = groupAttachmentType(bytes, mime ?? attachment.mimeType);
       const saved = await uploadGroupAttachment({
         roomId,
-        uploadId: groupUploadId(attachment),
+        uploadId: groupUploadId(attachment, cache.generations.get(attachment.id) ?? 0),
         kind: type.kind,
         name: attachment.name,
         mime: type.mime,
@@ -183,7 +260,7 @@ export async function uploadGroupAttachments(
         size: saved.size,
         mime: saved.mime,
       };
-      uploaded.set(attachment.id, entry);
+      cache.entries.set(attachment.id, entry);
       manifest.push(entry);
       total += entry.size;
       onUpdate(attachment.id, { status: "done", progress: 100, size: entry.size });
@@ -194,6 +271,26 @@ export async function uploadGroupAttachments(
     }
   }
   return manifest;
+}
+
+/**
+ * 把消息里的附件存到本机：桌面端弹原生「保存」对话框；网页里用 Blob 下载
+ * （不用 data URL：Chromium 对大的 data URL 下载会失败）。取消了返回 false。
+ */
+export async function saveGroupAttachment(name: string, dataBase64: string): Promise<boolean> {
+  const save = window.hermesDesktop?.saveDownloadFile;
+  if (save) {
+    const result = await save({ fileName: name, contentBase64: dataBase64 });
+    if (!result.ok && !result.canceled) throw new Error(result.error || "没能保存");
+    return result.ok;
+  }
+  const url = URL.createObjectURL(new Blob([base64ToBytes(dataBase64) as BlobPart], { type: "application/octet-stream" }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = name;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+  return true;
 }
 
 /** 消息里引用的附件（从日志读出来的）。 */

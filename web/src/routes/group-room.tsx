@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import { ChevronLeft, CornerUpLeft, Settings2, X } from "lucide-react";
@@ -8,7 +8,12 @@ import { AgentDialogsProvider } from "@/components/bots/agent-profile-card";
 import { GroupComposer, type GroupComposerHandle } from "@/components/group-chat/group-composer";
 import { GroupPendingActions } from "@/components/group-chat/group-pending-actions";
 import { GroupSettingsDialog } from "@/components/group-chat/group-settings-dialog";
-import { GroupTimeline, type GroupReplyTarget } from "@/components/group-chat/group-timeline";
+import {
+  GroupTimeline,
+  replyQuote,
+  type GroupReplyTarget,
+  type GroupRestoreMessage,
+} from "@/components/group-chat/group-timeline";
 import {
   GroupMemberAvatar,
   GroupMemberCard,
@@ -26,7 +31,14 @@ import { groupErrorText, isGroupNotFound, ROUTING_LABELS } from "@/lib/group-cha
 import { memberLabel } from "@/lib/group-chat/roster";
 import { useSpeechPlayback } from "@/hooks/use-speech-playback";
 import { sendAttemptFor, type PendingSend } from "@/lib/group-chat/sync";
-import { uploadGroupAttachments, type GroupAttachmentManifestEntry } from "@/lib/group-chat/attachments";
+import {
+  forgetGroupUploads,
+  groupAttachmentKey,
+  groupAttachmentSendProblem,
+  newGroupUploadCache,
+  uploadGroupAttachments,
+  type GroupAttachmentManifestEntry,
+} from "@/lib/group-chat/attachments";
 import { readComposerDraft, writeComposerDraft } from "@/lib/composer-drafts";
 import type { ComposerAttachment } from "@/components/chat/composer-types";
 import { revokeAttachmentPreview } from "@/components/chat/goose-composer-attachments";
@@ -112,12 +124,24 @@ function GroupRoom() {
     writeComposerDraft({ kind: "group", roomId }, text);
   }, [roomId]);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
-  const uploaded = useRef(new Map<string, GroupAttachmentManifestEntry>());
+  const uploaded = useRef(newGroupUploadCache());
   const [uploading, setUploading] = useState(false);
   const [actionError, setActionError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 「回复」某条消息：输入框上方挂一条引用，发出去接着那条消息的话题。
   const [reply, setReply] = useState<GroupReplyTarget | null>(null);
+  // 「放回输入框」带附件的消息时提示：附件要重新添加。
+  const [restoreNote, setRestoreNote] = useState("");
+  // 发送是异步的：回包到的时候看「现在」的草稿、回复对象、附件，不看点发送那一刻的。
+  const latest = useRef({ draft, reply, attachments });
+  latest.current = { draft, reply, attachments };
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   const { controls: speech } = useSpeechPlayback();
 
   const room = state.data?.room;
@@ -164,7 +188,9 @@ function GroupRoom() {
   const submit = async () => {
     const text = draft.trim();
     const files = attachments;
+    const replyAtSubmit = reply;
     if ((!text && !files.length) || send.isPending || uploading || logMissing || !roomId) return;
+    const draftTarget = { kind: "group" as const, roomId };
     setActionError("");
     stick.current = true;
     // 附件先存进群（重试时已存好的跳过），再发言引用它们。
@@ -174,42 +200,74 @@ function GroupRoom() {
       try {
         manifest = await uploadGroupAttachments(roomId, files, uploaded.current, updateAttachment);
       } catch (error) {
-        setActionError(groupErrorText(error));
+        if (alive.current) setActionError(groupErrorText(error));
         return;
       } finally {
-        setUploading(false);
+        if (alive.current) setUploading(false);
+      }
+      // 上传途中离开了群：不再发言（草稿还存着，回来自己再发）。
+      if (!alive.current) return;
+      // 上传途中附件被改过：不发，免得发出去的和看到的不一样。
+      if (latest.current.attachments.map((item) => item.id).join(",") !== files.map((item) => item.id).join(",")) {
+        setActionError("上传时附件改过了，请确认后再点发送。");
+        return;
       }
     }
     // 同一份草稿重发时沿用同一个 event_id：上次其实已经发到内核、只是没收到回包时，不会发出两条。
+    // 附件重新上传过（过期、冲突）就算另一份，换新 id。
     const attempt = sendAttemptFor(
       pendingSend.current,
       text,
       undefined,
-      reply?.threadId,
-      files.map((file) => file.id).join(","),
+      replyAtSubmit?.threadId,
+      groupAttachmentKey(uploaded.current, files),
     );
     pendingSend.current = attempt;
+    // 先把存着的草稿清掉：发送途中离开群，回来不会看到这句又发一遍。失败时放回去
+    // （还在这个页面由下面的 onError 放；已经离开由 useSendGroupMessage 放）。
+    if (latest.current.draft.trim() === text) writeComposerDraft(draftTarget, "");
     send.mutate(
       { text, eventId: attempt.eventId, threadId: attempt.threadId, attachments: manifest },
       {
         onSuccess: () => {
           if (pendingSend.current === attempt) pendingSend.current = null;
-          setDraft("");
-          setReply(null);
+          // 发送途中又打的字、换的回复对象留着。
+          if (latest.current.draft.trim() === text) setDraft("");
+          if (latest.current.reply === replyAtSubmit) setReply(null);
+          setRestoreNote("");
           // 上传时附件对象被换过（带上了进度），按 id 清。
           const sent = new Set(files.map((file) => file.id));
           files.forEach(revokeAttachmentPreview);
           setAttachments((current) => current.filter((item) => !sent.has(item.id)));
-          for (const id of sent) uploaded.current.delete(id);
+          for (const id of sent) uploaded.current.entries.delete(id);
         },
-        onError: (error) => setActionError(groupErrorText(error)),
+        onError: (error) => {
+          writeComposerDraft(draftTarget, latest.current.draft);
+          const problem = manifest.length ? groupAttachmentSendProblem(error) : null;
+          if (problem) forgetGroupUploads(uploaded.current, files.map((file) => file.id));
+          setActionError(
+            problem === "conflict"
+              ? "这批附件已经用在一条发言里，可能已经发出去了。先看看群里有没有这条消息；没有的话再点发送（附件会重新上传）。"
+              : problem === "expired"
+                ? "附件在群里过期了，再点一次发送会重新上传。"
+                : groupErrorText(error),
+          );
+        },
       },
     );
   };
 
-  // 讨论停了没人回答的消息：把原话放回输入框（附件要重新加）。
-  const restore = useCallback((text: string) => {
-    setDraft(draft.trim() ? `${draft.trimEnd()}\n${text}` : text);
+  // 讨论停了没人回答的消息：原话放回输入框、接着原来的话题；附件不能直接放回，提示重新添加。
+  const restore = useCallback((message: GroupRestoreMessage) => {
+    if (message.text) setDraft(draft.trim() ? `${draft.trimEnd()}\n${message.text}` : message.text);
+    if (message.threadId) {
+      setReply({
+        name: null,
+        quote: replyQuote(message.text) || message.attachments.join("、"),
+        threadId: message.threadId,
+      });
+    }
+    setRestoreNote(message.attachments.length ? `原来带的附件要重新添加：${message.attachments.join("、")}` : "");
     requestAnimationFrame(() => composer.current?.focus());
   }, [draft, setDraft]);
 
@@ -367,6 +425,11 @@ function GroupRoom() {
           onRetry={(input) => void run(() => actions.retry.mutateAsync(input))}
           onDiscard={(input) => void run(() => actions.discard.mutateAsync(input))}
         />
+        {restoreNote ? (
+          <div className={s.warn} role="status" data-testid="group-restore-note">
+            {restoreNote}
+          </div>
+        ) : null}
         {actionError ? (
           <div className={s.error} role="alert">
             {actionError}
