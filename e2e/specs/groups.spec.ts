@@ -264,6 +264,15 @@ test("点成员头像弹资料卡：@ 此成员、编辑资料（改头衔后群
   await expect(groupInput(page)).toHaveValue(`@${A} `);
   await groupInput(page).fill("");
 
+  // 主档案（Hermes）还不是智能体：资料卡不给「编辑资料」（会把主档案变成智能体），人格、模型照常。
+  await page.locator(`[aria-label="群成员"] button[data-handle="hermes"]`).click();
+  const mainCard = page.getByRole("dialog", { name: /资料卡$/ });
+  await expect(mainCard).toContainText("档案default");
+  await expect(mainCard.getByRole("button", { name: "编辑资料" })).toHaveCount(0);
+  await expect(mainCard.getByRole("button", { name: "编辑人格" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(mainCard).toBeHidden();
+
   // 时间线里点 A 的头像，同样的资料卡；「编辑资料」打开编辑框。A 还不是智能体，框里说明改头衔的后果。
   const row = memberMessage(page, `GROUP-E2E-REPLY ${A}：group-e2e-mention`);
   await row.getByRole("button", { name: /^查看 .+ 的资料$/ }).click();

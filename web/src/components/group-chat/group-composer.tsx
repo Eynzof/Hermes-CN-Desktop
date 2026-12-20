@@ -15,7 +15,9 @@ import s from "./group-composer.module.css";
 
 export interface GroupComposerHandle {
   /** 在输入框开头 @ 某个成员并聚焦（回复按钮用）。 */
-  mention: (handle: string) => void;
+  mention: (handle: string, replacing?: string) => void;
+  /** 去掉开头的 @某人（取消回复时用）；开头不是它就不动。 */
+  unmention: (handle: string) => void;
   focus: () => void;
 }
 
@@ -31,6 +33,12 @@ interface GroupComposerProps {
   disabledReason?: string;
   onSend: () => void;
   onStop: () => void;
+}
+
+/** 去掉开头的 `@handle `。 */
+function stripMention(text: string, handle: string): string {
+  const prefix = `@${handle} `;
+  return text.startsWith(prefix) ? text.slice(prefix.length) : text;
 }
 
 const EVERYONE: MentionTarget = { handle: "all", label: "所有人" };
@@ -72,10 +80,14 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
   };
 
   useImperativeHandle(ref, () => ({
-    mention: (handle: string) => {
+    mention: (handle: string, replacing?: string) => {
       const prefix = `@${handle} `;
-      const rest = value.startsWith(prefix) ? value.slice(prefix.length) : value;
+      const rest = stripMention(replacing && replacing !== handle ? stripMention(value, replacing) : value, handle);
       setText(prefix + rest, prefix.length + rest.length);
+    },
+    unmention: (handle: string) => {
+      const rest = stripMention(value, handle);
+      if (rest !== value) setText(rest, rest.length);
     },
     focus: () => textarea.current?.focus(),
   }));

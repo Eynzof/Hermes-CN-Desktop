@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { Badge, Button, StatusDot } from "@hermes/shared-ui";
 import { ArrowRightLeft, Package } from "lucide-react";
 import type { ProfileSummary } from "@hermes/protocol";
@@ -17,6 +18,8 @@ export interface ProfileCardProps {
   onRename: () => void;
   onDelete: () => void;
   fetchSetupCommand: (name: string) => Promise<string>;
+  /** 从别处（资料卡的「档案设置」）点进来要找的档案：滚到它并高亮。 */
+  focused?: boolean;
 }
 
 /**
@@ -37,7 +40,12 @@ export function ProfileCard({
   onRename,
   onDelete,
   fetchSetupCommand,
+  focused = false,
 }: ProfileCardProps) {
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focused) root.current?.scrollIntoView?.({ block: "center" });
+  }, [focused]);
   const distribution = p.distribution_name
     ? p.distribution_version
       ? `${p.distribution_name}@${p.distribution_version}`
@@ -45,7 +53,13 @@ export function ProfileCard({
     : null;
 
   return (
-    <div className={s.card} data-active={isActive ? "true" : undefined}>
+    <div
+      ref={root}
+      className={s.card}
+      data-active={isActive ? "true" : undefined}
+      data-focused={focused ? "true" : undefined}
+      data-profile={p.name}
+    >
       <div className={s.cardHead}>
         <div className={s.cardHeadMain}>
           <span className={s.name} title={p.name}>

@@ -1,7 +1,7 @@
 // 智能体（档案）资料卡：点常驻对话、群聊里的智能体头像弹出。头部是这个档案自己的头像、名字、@名字，
 // 下面是简介、档案名、模型；底部按入口给不同的按钮。卡里打开的编辑框都作用在这个档案上，
 // 不是当前激活的档案。各入口放哪些按钮见总控笔记 group-chat-polish/avatar-menu.zh.md。
-import { useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { useSetAtom } from "jotai";
 import { AtSign, Cpu, Ghost, MessageCircle, Pencil } from "lucide-react";
@@ -17,7 +17,7 @@ import s from "./bots.module.css";
 
 export type AgentDialogKind = "edit" | "soul" | "model";
 
-/** 还不是智能体的档案也能编辑资料：按智能体的样子给编辑框；改头衔或颜色时会把它加进智能体列表。 */
+/** 还不是智能体的档案也能编辑资料：按智能体的样子给编辑框；保存后它会成为智能体。 */
 function asEditable(profile: RosterProfile, profiles: readonly RosterProfile[]): Agent {
   return {
     ...profile,
@@ -35,12 +35,13 @@ function AgentDialogHost({ kind, profile: name, onClose }: { kind: AgentDialogKi
   if (kind === "edit") {
     const agent = agents.find((row) => row.name === name);
     const profile = agent ?? profiles.find((row) => row.name === name);
-    if (!profile) return null;
+    // 主档案还不是智能体时不编辑资料：一保存就会把主档案变成智能体（见 canEditAgentProfile）。
+    if (!profile || !canEditAgentProfile(profile, agent)) return null;
     return (
       <AgentEditDialog
         key={profile.name}
         agent={agent ?? asEditable(profile, profiles)}
-        note={agent ? undefined : `${agentLabel(profile, null)} 还不是智能体：改头衔或颜色后，TA 会出现在侧栏的智能体列表里。`}
+        note={agent ? undefined : `${agentLabel(profile, null)} 还不是智能体：保存后 TA 会成为智能体，出现在侧栏的智能体列表里。`}
         onClose={onClose}
       />
     );
@@ -55,18 +56,47 @@ function AgentDialogHost({ kind, profile: name, onClose }: { kind: AgentDialogKi
 }
 
 /**
+ * 「编辑资料」能不能给这个档案用。资料（头像、颜色、头衔）写在 `hermes-bots` 标记里，一写就成了智能体；
+ * 主档案还不是智能体时不给编辑资料，免得把主档案变成智能体（人格、模型、技能照常能改）。
+ * 规则见总控笔记 group-chat-polish/avatar-menu.zh.md 末尾。
+ */
+export function canEditAgentProfile(profile: { isDefault: boolean } | undefined, agent: unknown): boolean {
+  if (!profile) return false;
+  return !!agent || !profile.isDefault;
+}
+
+type OpenAgentDialog = (kind: AgentDialogKind, profile: string) => void;
+
+/**
  * 编辑某个档案的资料、人格、模型的三个编辑框。`open` 打开，`element` 放进页面里。
  * 资料卡、侧栏智能体菜单共用。
  */
 export function useAgentDialogs(): {
-  open: (kind: AgentDialogKind, profile: string) => void;
+  open: OpenAgentDialog;
   element: ReactNode;
 } {
   const [current, setCurrent] = useState<{ kind: AgentDialogKind; profile: string } | null>(null);
+  const open = useCallback<OpenAgentDialog>((kind, profile) => setCurrent({ kind, profile }), []);
   return {
-    open: (kind, profile) => setCurrent({ kind, profile }),
+    open,
     element: current ? <AgentDialogHost kind={current.kind} profile={current.profile} onClose={() => setCurrent(null)} /> : null,
   };
+}
+
+const AgentDialogsContext = createContext<OpenAgentDialog | null>(null);
+
+/**
+ * 把资料卡打开的编辑框放到页面一级：群聊里「正在回复…」那一行答完就没了，
+ * 编辑框要是挂在那一行的资料卡下面会跟着消失，没保存的修改也丢了。
+ */
+export function AgentDialogsProvider({ children }: { children: ReactNode }) {
+  const dialogs = useAgentDialogs();
+  return (
+    <AgentDialogsContext.Provider value={dialogs.open}>
+      {children}
+      {dialogs.element}
+    </AgentDialogsContext.Provider>
+  );
 }
 
 /** 卡片底部一排大按钮。 */
@@ -142,7 +172,9 @@ export function AgentProfileCard({
   const openChat = useOpenAgentChat();
   const activeProfile = useActiveProfileName();
   const setNewChatProfile = useSetAtom(newChatProfileAtom);
-  const dialogs = useAgentDialogs();
+  const shared = useContext(AgentDialogsContext);
+  const local = useAgentDialogs();
+  const openDialog = shared ?? local.open;
   const shownHandle = handle ?? agent?.handle ?? agentHandle(profileName, profiles.map((row) => row.name));
   const title = agent && typeof agent.meta.title === "string" ? agent.meta.title.trim() : "";
   const description = (profile?.description ?? "").trim();
@@ -171,17 +203,19 @@ export function AgentProfileCard({
       case "edit":
       case "soul":
       case "model":
-        dialogs.open(action, profileName);
+        openDialog(action, profileName);
         return;
       case "skills":
         navigate(`/skills?profile=${encodeURIComponent(profileName)}`);
         return;
       case "profiles":
-        navigate("/profiles");
+        navigate(`/profiles?profile=${encodeURIComponent(profileName)}`);
         return;
     }
   };
   const needsProfile = (action: AgentCardAction | AgentCardLink) => action !== "mention" && !profile;
+  // 主档案还不是智能体：不给「编辑资料」（档案还没拉到时先照常显示、按钮不可点）。
+  const shownActions = actions.filter((action) => action !== "edit" || !profile || canEditAgentProfile(profile, agent));
 
   return (
     <>
@@ -228,7 +262,7 @@ export function AgentProfileCard({
 
             <div className={card.divider} />
             <div className={card.actions}>
-              {actions.map((action) => (
+              {shownActions.map((action) => (
                 <Popover.Close asChild key={action}>
                   <button type="button" className={card.action} disabled={needsProfile(action)} onClick={() => run(action)}>
                     <ActionIcon action={action} />
@@ -251,7 +285,7 @@ export function AgentProfileCard({
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>
-      {dialogs.element}
+      {shared ? null : local.element}
     </>
   );
 }

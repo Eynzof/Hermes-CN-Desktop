@@ -233,6 +233,43 @@ describe("群聊页面", () => {
     expect(screen.getByText(/这个档案已经不在了/)).toBeTruthy();
   });
 
+  it("主档案还不是智能体：资料卡不给「编辑资料」（会把主档案变成智能体），人格和模型照常；已经是智能体就给", () => {
+    const withHermes = { ...room, members: [...room.members, { member_id: "hermes", profile: "default", handle: "hermes" }] };
+    h.state = { ...okState(), data: { room: withHermes, context: { routing: "everyone" } } };
+    const main = { ...profile("default", "主档案"), isDefault: true };
+    h.profiles = [...h.profiles, main];
+    renderRoom();
+    fireEvent.click(screen.getByRole("button", { name: "Hermes" }));
+    const card = screen.getByRole("dialog", { name: "Hermes 资料卡" });
+    expect(screen.queryByRole("button", { name: "编辑资料" })).toBeNull();
+    expect(screen.getByRole("button", { name: "@ 此成员" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "编辑人格" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "模型设置" })).toBeTruthy();
+    expect(card.textContent).toContain("default");
+    cleanup();
+
+    h.agents = [...h.agents, { ...main, meta: { title: "总管" }, handle: "hermes", label: "总管", hidden: false }];
+    renderRoom();
+    fireEvent.click(screen.getByRole("button", { name: /总管/ }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑资料" }));
+    expect(screen.getByRole("dialog", { name: "编辑智能体" }).textContent).toContain("编辑 default");
+  });
+
+  it("换一条回复时去掉上一次回复加的 @，取消回复也去掉；自己打的字留着", () => {
+    renderRoom();
+    const input = screen.getByLabelText("群聊消息") as HTMLTextAreaElement;
+    act(() => {
+      h.timeline!.onReply({ name: "研究员", handle: "alice", quote: "A 说的", threadId: "thread-a" } as never);
+    });
+    fireEvent.change(input, { target: { value: "@alice 我觉得" } });
+    act(() => {
+      h.timeline!.onReply({ name: "bob", handle: "bob", quote: "B 说的", threadId: "thread-b" } as never);
+    });
+    expect(input.value).toBe("@bob 我觉得");
+    fireEvent.click(screen.getByRole("button", { name: "取消回复" }));
+    expect(input.value).toBe("我觉得");
+  });
+
   it("回复成员的消息：输入框上方挂引用、@ TA，发出去沿用那条消息的话题；发完引用消失", () => {
     h.sendResults = ["ok"];
     renderRoom();

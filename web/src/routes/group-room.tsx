@@ -4,6 +4,7 @@ import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import { ChevronLeft, CornerUpLeft, Settings2, X } from "lucide-react";
 import type { GroupRoomMember } from "@hermes/protocol";
 import { TopBar, TopBarActionButton } from "@/components/top-bar/top-bar";
+import { AgentDialogsProvider } from "@/components/bots/agent-profile-card";
 import { GroupComposer, type GroupComposerHandle } from "@/components/group-chat/group-composer";
 import { GroupPendingActions } from "@/components/group-chat/group-pending-actions";
 import { GroupSettingsDialog } from "@/components/group-chat/group-settings-dialog";
@@ -34,7 +35,9 @@ const STICK_THRESHOLD_PX = 120;
 export function GroupRoomRoute() {
   return (
     <MemberDirectoryProvider>
-      <GroupRoom />
+      <AgentDialogsProvider>
+        <GroupRoom />
+      </AgentDialogsProvider>
     </MemberDirectoryProvider>
   );
 }
@@ -192,10 +195,20 @@ function GroupRoom() {
   const routing = state.data?.context?.routing ?? "everyone";
   const pauseBusy = actions.resume.isPending || actions.stop.isPending;
   const mention = (handle: string) => composer.current?.mention(handle);
+  // 回复谁就在开头 @ 谁；换一条回复或取消回复时，把上一次回复加的 @ 去掉。
   const startReply = (target: GroupReplyTarget) => {
+    const previous = reply?.handle;
     setReply(target);
-    if (target.handle) mention(target.handle);
-    else composer.current?.focus();
+    if (target.handle) {
+      composer.current?.mention(target.handle, previous);
+      return;
+    }
+    if (previous) composer.current?.unmention(previous);
+    composer.current?.focus();
+  };
+  const cancelReply = () => {
+    if (reply?.handle) composer.current?.unmention(reply.handle);
+    setReply(null);
   };
 
   return (
@@ -307,7 +320,7 @@ function GroupRoom() {
             <CornerUpLeft size={12} aria-hidden="true" />
             <span className={s.replyLabel}>{reply.name ? `回复 ${reply.name}` : "接着这条说"}</span>
             {reply.quote ? <span className={s.replyQuote}>{reply.quote}</span> : null}
-            <button type="button" className={s.replyCancel} aria-label="取消回复" title="取消回复" onClick={() => setReply(null)}>
+            <button type="button" className={s.replyCancel} aria-label="取消回复" title="取消回复" onClick={cancelReply}>
               <X size={12} />
             </button>
           </div>

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { Button, LoadingState } from "@hermes/shared-ui";
 import { Plus, Wand2 } from "lucide-react";
 import type { ProfileSummary } from "@hermes/protocol";
@@ -28,6 +28,9 @@ type Editor = { kind: EditorKind; profile?: ProfileSummary };
 
 export function ProfilesRoute() {
   const navigate = useNavigate();
+  // 资料卡「档案设置」带着 ?profile= 进来：滚到那个档案并高亮。
+  const [searchParams] = useSearchParams();
+  const focusedProfile = searchParams.get("profile");
   const profilesQuery = useProfiles();
   const activeQuery = useActiveProfile();
   const setActive = useSetActiveProfile();
@@ -181,6 +184,7 @@ export function ProfilesRoute() {
               onRename={open("rename", p)}
               onDelete={open("delete", p)}
               fetchSetupCommand={(name) => setupCmd.mutateAsync(name)}
+              focused={p.name === focusedProfile}
             />
           ))}
         </div>
