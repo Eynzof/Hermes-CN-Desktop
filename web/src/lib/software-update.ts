@@ -114,6 +114,11 @@ export function updateStatusLabel(state: SoftwareUpdateState): string {
   }
 }
 
+/** 没有可用更新（idle / completed）时状态栏只显示版本，不带升级图标。 */
+export function showsUpdateIndicator(state: SoftwareUpdateState): boolean {
+  return state.phase !== "idle" && state.phase !== "completed";
+}
+
 export function updateImpact(state: SoftwareUpdateState): string {
   if (state.targets.some((target) => target.kind === "app")) return "下载期间可以继续使用，安装时需要重启应用。";
   if (state.targets.some((target) => target.kind === "runtime")) return "应用更新时会短暂重启内核，对话和设置将保留。";

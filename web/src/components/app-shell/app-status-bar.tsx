@@ -1,18 +1,11 @@
-import { useMemo } from "react";
-import { useAtomValue } from "jotai";
 import { RotateCcw } from "lucide-react";
 import { LoadingIndicator, StatusDot } from "@hermes/shared-ui";
 import { useStatus } from "@/hooks/use-status";
 import { useModelInfo } from "@/hooks/use-config";
-import { useSessions } from "@/hooks/use-sessions";
-import { useAnalytics } from "@/hooks/use-analytics";
 import { useGatewayRestartAction } from "@/hooks/use-gateway-restart";
 import { useRuntimeInfo } from "@/hooks/use-runtime-update";
-import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { dashboardPortFromUrl, dashboardUrlFromInputs } from "@/lib/dashboard-url";
 import { openExternalUrl } from "@/lib/external-links";
-import { isSessionRunning, mergeLiveRuntimeSessions } from "@/lib/session-activity";
-import { formatTokens } from "@/lib/format";
 import {
   gatewayRestartAntivirusHint,
   gatewayRestartButtonLabel,
@@ -40,10 +33,7 @@ function formatContext(ctx: number | null | undefined): string {
 export function AppStatusBar() {
   const { data: status, isError: statusError } = useStatus();
   const { data: modelInfo } = useModelInfo();
-  const { data: sessions } = useSessions(20);
-  const { data: analytics } = useAnalytics(1);
   const { data: runtimeInfo } = useRuntimeInfo();
-  const runtimeBySession = useAtomValue(chatRuntimeBySessionAtom);
   const gatewayRestart = useGatewayRestartAction();
 
   const dashboardUrl = dashboardUrlFromInputs({
@@ -65,17 +55,6 @@ export function AppStatusBar() {
   );
   const versionRows = buildSidebarVersionRows({ status, runtimeInfo, connectionMode: runtime.getConnectionMode() });
 
-  const runningCount = useMemo(() => {
-    const merged = mergeLiveRuntimeSessions(sessions?.sessions ?? [], runtimeBySession);
-    const localCount = merged.filter((sess) => isSessionRunning(sess, runtimeBySession)).length;
-    if (sessions?.sessions) return localCount;
-    return Math.max(localCount, status?.active_sessions ?? 0);
-  }, [sessions, runtimeBySession, status?.active_sessions]);
-
-  const recentErrors = sessions?.sessions.filter(
-    (session) => session.ended_at != null && session.end_reason === "error",
-  ).length;
-  const newSessionTokens = analytics?.totals.total_tokens;
   const restartTitle = gatewayOnline || gatewayRestart.phase !== "idle"
     ? gatewayRestartTitle(gatewayRestart.phase, gatewayRestart.message)
     : "连接状态未知，仍会尝试重启网关";
@@ -140,38 +119,11 @@ export function AppStatusBar() {
         <span className={s.lbl}>上下文</span>
         <span className={s.val}>{contextLabel}</span>
       </span>
-      <span className={s.sep} />
-      <span className={s.stat} title={versionRows.kernel}>
-        <span className={s.lbl}>内核</span>
-        <span className={s.val}>{versionRows.kernelLine.version}</span>
-        <span className={s.val}>{versionRows.kernelLine.commit}</span>
-      </span>
-      <span className={s.sep} />
-      <span className={s.stat} title={versionRows.ui}>
-        <span className={s.lbl}>界面</span>
-        <span className={s.val}>{versionRows.uiLine.version}</span>
-        <span className={s.val}>{versionRows.uiLine.commit}</span>
-      </span>
 
       <div className={s.right}>
-        <span className={s.stat}>
-          <span className={s.lbl}>进行中</span>
-          <span className={s.val}>{runningCount}</span>
-        </span>
-        <span className={s.sep} />
-        <span className={s.stat} data-tone={recentErrors ? "warn" : undefined} title="最近 20 个对话中，以出错结束的数量">
-          <span className={s.lbl}>近 20 个对话出错</span>
-          <span className={s.val}>{recentErrors ?? "—"}</span>
-        </span>
-        <span className={s.sep} />
-        <span className={s.stat} title="最近 24 小时内新建对话的输入与输出 Token 总量">
-          <span className={s.lbl}>24 小时新对话 Token</span>
-          <span className={s.val}>{formatTokens(newSessionTokens)}</span>
-        </span>
-        <span className={s.sep} />
         <KanbanStatusCount />
         <CronResultsStatus />
-        <SoftwareUpdateStatus />
+        <SoftwareUpdateStatus versions={versionRows} />
       </div>
     </footer>
   );
