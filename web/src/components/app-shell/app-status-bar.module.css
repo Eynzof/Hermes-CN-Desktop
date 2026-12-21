@@ -131,6 +131,7 @@
 
 .right {
   margin-left: auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 16px;
@@ -212,7 +213,39 @@
 .updateLink[data-attention="true"] { color: var(--h-accent); }
 .updateLink:hover { color: var(--h-text); }
 .updateLink:focus-visible { outline: 1px solid var(--h-accent); outline-offset: 4px; }
+/* 右侧「内核 · 界面 · 软件更新」一组：整组是去软件更新页的入口。 */
+.versionGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  overflow: hidden;
+  padding: 4px 0;
+  color: var(--h-text-2);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.versionCell {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-shrink: 1;
+  min-width: 0;
+}
+.updateBadge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 8px;
+  color: var(--h-text-2);
+}
+.updateBadge[data-attention="true"] { color: var(--h-accent); }
+.versionLink:hover .lbl,
+.versionLink:hover .val,
+.versionLink:hover .updateBadge { color: var(--h-accent); }
+.versionLink:focus-visible { outline: 1px solid var(--h-accent); outline-offset: 4px; overflow: visible; }
 @media (max-width: 1100px) {
   .statusbar > .stat, .statusbar > .sep, .right > .stat, .right > .sep { display: none; }
   .right { margin-left: auto; }
+  .versionCommit { display: none; }
 }
