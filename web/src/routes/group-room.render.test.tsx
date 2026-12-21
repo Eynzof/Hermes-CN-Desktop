@@ -19,6 +19,9 @@ const h = vi.hoisted(() => ({
   agents: [] as Record<string, unknown>[],
   methods: ["groups.create"] as string[],
   upload: vi.fn(),
+  gatewayPhase: "off" as string,
+  driver: null as null | Record<string, unknown>,
+  actions: null as null | Record<string, { isPending: boolean; mutateAsync: ReturnType<typeof vi.fn> }>,
 }));
 vi.mock("@/lib/group-chat/client", () => ({ uploadGroupAttachment: h.upload }));
 
@@ -30,17 +33,19 @@ vi.mock("@/hooks/use-group-chat", () => ({
   useGroupRoom: () => ({
     state: h.state,
     log: h.log,
-    driver: { running: true, working: false, member_activity: [], pending_actions: [] },
+    driver: h.driver ?? { running: true, working: false, member_activity: [], pending_actions: [] },
     busy: false,
   }),
+  useGroupGatewayPhase: () => h.gatewayPhase,
   useSendGroupMessage: () => ({ isPending: false, mutate: h.mutate }),
-  useGroupRoomActions: () => ({
-    stop: mutation(),
-    resume: mutation(),
-    approve: mutation(),
-    retry: mutation(),
-    discard: mutation(),
-  }),
+  useGroupRoomActions: () =>
+    (h.actions ??= {
+      stop: mutation(),
+      resume: mutation(),
+      approve: mutation(),
+      retry: mutation(),
+      discard: mutation(),
+    }),
 }));
 vi.mock("@/components/group-chat/group-timeline", () => ({
   replyQuote: (text: string) => text.split("\n")[0] ?? "",
@@ -121,6 +126,9 @@ describe("群聊页面", () => {
     h.log = okLog();
     h.sendResults = [];
     h.timeline = null;
+    h.gatewayPhase = "off";
+    h.driver = null;
+    h.actions = null;
     h.openChat.mockReset();
     h.profiles = [
       profile("alice", "Alice 的描述"),
@@ -491,5 +499,122 @@ describe("群聊输入框：附件、草稿、放回输入框", () => {
     addFile();
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     expect(await screen.findByText(/可能已经发出去了/)).toBeTruthy();
+  });
+});
+
+/** 群先由 Hermes 自己托管、成员答过一句（epoch 1），网关接管后（epoch 3）又有新话题。 */
+function handedOffLog() {
+  const event = (seq: number, kind: string, epoch: number, payload: Record<string, unknown>) => ({
+    room_id: "room-1",
+    seq,
+    event_id: `e${seq}`,
+    kind,
+    actor: { kind: kind === "message.user" ? "user" : "member", id: "alice" },
+    authority_epoch: epoch,
+    payload,
+    created_at: 1_800_000_000 + seq,
+  });
+  const events = [
+    event(1, "message.user", 1, { text: "@alice 只回一行", thread_id: "t-old" }),
+    event(2, "message.member", 1, { text: "好的", member_id: "alice", thread_id: "t-old" }),
+    event(3, "authority.claimed", 3, { authority_epoch: 3 }),
+    event(4, "message.user", 3, { text: "@alice 新话题", thread_id: "t-new" }),
+  ];
+  return { ...okLog(), data: { events, lastSeq: 4 } };
+}
+
+describe("群聊服务接管之前的话题（内核 cn.4 接不上，接上去整个群会卡住）", () => {
+  afterEach(cleanup);
+  beforeEach(() => {
+    h.state = okState();
+    h.log = okLog();
+    h.sendResults = [];
+    h.timeline = null;
+    h.gatewayPhase = "off";
+    h.driver = null;
+    h.actions = null;
+    h.profiles = [profile("alice", "Alice 的描述"), profile("bob", "")];
+    h.agents = [{ ...h.profiles[0], meta: { title: "研究员" }, handle: "alice", label: "研究员", hidden: false }];
+    h.mutate.mockReset();
+    h.mutate.mockImplementation((_input: unknown, options: SendOptions) => {
+      if (h.sendResults.shift() === "fail") options.onError?.(new Error("request timeout"));
+      else options.onSuccess?.();
+    });
+    forgetComposerDraft({ kind: "group", roomId: "room-1" });
+  });
+
+  it("回复接管前的消息：引用条照常、照常 @ TA，但另起话题；接管后的消息照常沿用话题", () => {
+    h.log = handedOffLog();
+    h.sendResults = ["ok", "ok"];
+    renderRoom();
+    act(() => {
+      h.timeline!.onReply({ name: "研究员", handle: "alice", quote: "好的", threadId: "t-old" } as never);
+    });
+    expect(screen.getByTestId("group-reply-chip").textContent).toContain("好的");
+    const input = screen.getByLabelText("群聊消息") as HTMLTextAreaElement;
+    expect(input.value).toBe("@alice ");
+    fireEvent.change(input, { target: { value: "@alice 接着说" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    const first = h.mutate.mock.calls[0]![0] as { threadId?: string };
+    expect(first.threadId).toBeUndefined();
+
+    act(() => {
+      h.timeline!.onReply({ name: "研究员", handle: "alice", quote: "新话题", threadId: "t-new" } as never);
+    });
+    fireEvent.change(input, { target: { value: "@alice 再说" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(h.mutate.mock.calls[1]![0]).toMatchObject({ threadId: "t-new" });
+  });
+
+  it("放回输入框：接管前的话题不再挂引用（另起话题）", () => {
+    h.log = handedOffLog();
+    renderRoom();
+    act(() => {
+      (h.timeline!.onRestore as (message: unknown) => void)({ text: "@alice 只回一行", threadId: "t-old", attachments: [] });
+    });
+    expect((screen.getByLabelText("群聊消息") as HTMLTextAreaElement).value).toBe("@alice 只回一行");
+    expect(screen.queryByTestId("group-reply-chip")).toBeNull();
+  });
+
+  it("网关正在起来：先不让发（发的话会横跨移交），说明原因", () => {
+    h.gatewayPhase = "starting";
+    renderRoom();
+    const input = screen.getByLabelText("群聊消息") as HTMLTextAreaElement;
+    expect(input.disabled).toBe(true);
+    expect(input.placeholder).toBe("群聊服务启动中，稍等一下再发");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(h.mutate).not.toHaveBeenCalled();
+  });
+
+  it("群卡住了：「停止卡住的讨论」先停止，再让群重新准备一次", async () => {
+    const log = handedOffLog();
+    log.data.events.push({
+      room_id: "room-1",
+      seq: 5,
+      event_id: "prepare-stalled:4",
+      kind: "member.unavailable",
+      actor: { kind: "gateway", id: "install:x" },
+      authority_epoch: 3,
+      payload: {
+        error: "Members could not be woken: message.member authority epoch does not match the room",
+        reason_code: "prepare_failed",
+      },
+      created_at: 1_800_000_005,
+    } as never);
+    h.log = log;
+    h.driver = {
+      running: true,
+      working: false,
+      member_activity: [],
+      pending_actions: [{ kind: "retry", member_id: "alice", task_id: "prepare:room-1", execution_generation: 1 }],
+    };
+    renderRoom();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "停止卡住的讨论" }));
+    await waitFor(() => expect(h.actions!.retry!.mutateAsync).toHaveBeenCalledWith({ taskId: "prepare:room-1" }));
+    expect(h.actions!.stop!.mutateAsync).toHaveBeenCalledTimes(1);
+    expect(h.actions!.stop!.mutateAsync.mock.invocationCallOrder[0]!).toBeLessThan(
+      h.actions!.retry!.mutateAsync.mock.invocationCallOrder[0]!,
+    );
   });
 });

@@ -1,6 +1,6 @@
 import type { GroupMemberActivity, GroupRoomEvent, GroupRoomMember } from "@hermes/protocol";
 import { messageAttachments, type GroupMessageAttachment } from "./attachments";
-import { groupReasonText } from "./labels";
+import { groupReasonText, isHandoffMismatch, knownReasonText } from "./labels";
 import { parseMentions } from "./mentions";
 import { memberLabel } from "./roster";
 
@@ -107,6 +107,34 @@ export function userMessageStates(events: readonly GroupRoomEvent[]): Map<number
   return result;
 }
 
+/** 群现在的权威代数：日志里最大的 `authority_epoch`（老内核不带这个字段时是 0）。 */
+export function currentAuthorityEpoch(events: readonly GroupRoomEvent[]): number {
+  let current = 0;
+  for (const event of events) {
+    if (typeof event.authority_epoch === "number" && event.authority_epoch > current) current = event.authority_epoch;
+  }
+  return current;
+}
+
+/**
+ * 群聊服务接管这个群之前就有的话题（话题里有消息的 `authority_epoch` 比现在小）。
+ *
+ * 没装智能体时群由 Hermes 自己托管；网关起来后（新建第一个智能体、或者冷启动时网关还没起来就建了群）
+ * 群会移交给网关，权威代数变大。内核 cn.4 接不上移交之前的话题：回复、放回、继续这类话题都会让
+ * 整个群卡住（成员不再回复）。所以这些话题不再沿用，另起一个话题（和 1.0.3 的「回复」一样只 @ 对方）。
+ */
+export function handedOffThreads(events: readonly GroupRoomEvent[]): Set<string> {
+  const current = currentAuthorityEpoch(events);
+  const result = new Set<string>();
+  if (!current) return result;
+  for (const event of events) {
+    if (event.kind !== "message.user" && event.kind !== "message.member") continue;
+    const thread = str(event.payload.thread_id);
+    if (thread && typeof event.authority_epoch === "number" && event.authority_epoch < current) result.add(thread);
+  }
+  return result;
+}
+
 /** 按 seq 合并两段日志并去重，结果有序。 */
 export function mergeRoomEvents(
   existing: readonly GroupRoomEvent[],
@@ -184,13 +212,16 @@ export function pausedDiscussions(
     }
   }
 
+  // 群聊服务接管之前暂停的讨论，内核接不上（见 handedOffThreads），不能「继续」。
+  const epoch = currentAuthorityEpoch(ordered);
   const result = new Map<number, PausedDiscussion>();
   for (const event of ordered) {
     if (!isBounded(event)) continue;
     const discussion = discussionOf(event);
     const source = sourceSeq.get(discussion) ?? event.seq;
     const thread = str(event.payload.thread_id);
-    const fenced = lastStop > source || (!!thread && (lastUserInThread.get(thread) ?? 0) > source);
+    const handedOff = typeof event.authority_epoch === "number" && event.authority_epoch < epoch;
+    const fenced = handedOff || lastStop > source || (!!thread && (lastUserInThread.get(thread) ?? 0) > source);
     result.set(event.seq, {
       count: counts.get(event.seq) ?? 0,
       actionable:
@@ -266,7 +297,14 @@ export function buildGroupTimeline(
   for (const event of events) {
     const payload = event.payload;
     const memberId = str(payload.member_id);
-    const reason = groupReasonText(payload.reason_code) || groupReasonText(payload.reason) || str(payload.error);
+    // reason_code 是 unknown 时，error 里常常有更具体的原因码（比如 runtime_draining）。
+    const code = str(payload.reason_code);
+    const reason =
+      (code && code !== "unknown" ? groupReasonText(code) : "") ||
+      groupReasonText(payload.reason) ||
+      knownReasonText(payload.error) ||
+      groupReasonText(code) ||
+      str(payload.error);
     switch (event.kind) {
       case "message.user":
       {
@@ -314,6 +352,16 @@ export function buildGroupTimeline(
         notice(event, "warn", `${nameOf(memberId)} 的回复暂缓${reason ? `：${reason}` : ""}`);
         break;
       case "member.unavailable":
+        if (code === "prepare_failed") {
+          notice(
+            event,
+            "warn",
+            isHandoffMismatch(payload.error)
+              ? "这条消息接在群聊服务接管这个群之前的话题上，成员接不上，没有回复"
+              : "成员没能被唤起，没有回复",
+          );
+          break;
+        }
         notice(event, "warn", memberId ? `${nameOf(memberId)} 暂时联系不上` : `有成员暂时联系不上${reason ? `：${reason}` : ""}`);
         break;
       case "room.stop_requested":

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Button } from "@hermes/shared-ui";
 import { CircleHelp, ShieldAlert, RotateCcw } from "lucide-react";
 import type { GroupPendingAction, GroupRoomMember } from "@hermes/protocol";
+import { isHandoffMismatch } from "@/lib/group-chat/labels";
 import { memberLabel } from "@/lib/group-chat/roster";
 import s from "./group-pending-actions.module.css";
 
@@ -43,13 +44,26 @@ interface GroupPendingActionsProps {
   onApprove: (input: ApprovalChoiceInput) => void;
   onRetry: (input: { taskId: string; memberId?: string; executionGeneration?: number }) => void;
   onDiscard: (input: { taskId: string; memberId: string; executionGeneration: number }) => void;
+  /** 群卡在「成员没能加入讨论」时，内核记下的原因（最近一条 prepare_failed 的 error）。 */
+  stallError?: string;
+  /** 停止卡住的讨论，再让群重新准备一次：之后发的消息成员会照常回复。 */
+  onClearStall?: (taskId: string) => void;
 }
 
 /**
  * 群在等你处理的事：成员要执行危险操作（审批），结果不确定的回合（重试，或者由托管群的网关
  * 提供的丢弃）。
  */
-export function GroupPendingActions({ actions, members, busy, onApprove, onRetry, onDiscard }: GroupPendingActionsProps) {
+export function GroupPendingActions({
+  actions,
+  members,
+  busy,
+  onApprove,
+  onRetry,
+  onDiscard,
+  stallError,
+  onClearStall,
+}: GroupPendingActionsProps) {
   const [confirming, setConfirming] = useState("");
   if (!actions.length) return null;
   const nameOf = (id: unknown): string => {
@@ -101,6 +115,9 @@ export function GroupPendingActions({ actions, members, busy, onApprove, onRetry
           );
         }
         if (action.kind === "retry" && action.task_id) {
+          const preparing = action.task_id.startsWith("prepare:");
+          // 接不上接管前的话题：重试多少次都一样，只能停掉卡住的讨论。
+          const handoff = preparing && isHandoffMismatch(stallError);
           return (
             <div key={key} className={s.card} data-kind="retry">
               <div className={s.head}>
@@ -111,22 +128,41 @@ export function GroupPendingActions({ actions, members, busy, onApprove, onRetry
                     : `${nameOf(action.member_id)} 的回复结果不确定`}
                 </strong>
               </div>
-              <div className={s.desc}>可能是网络中断或 Hermes 重启了。确认后重试一次。</div>
+              <div className={s.desc}>
+                {handoff
+                  ? "卡住的消息接在群聊服务接管这个群之前的话题上，成员接不上，重试也没用。停止卡住的讨论后就能接着用这个群；没回答的消息可以放回输入框重新发。"
+                  : preparing
+                    ? "可能是网络中断或 Hermes 重启了。先重试一次；一直不行的话停止卡住的讨论，没回答的消息可以放回输入框重新发。"
+                    : "可能是网络中断或 Hermes 重启了。确认后重试一次。"}
+              </div>
               <div className={s.actions}>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() =>
-                    onRetry({
-                      taskId: action.task_id!,
-                      memberId: typeof action.member_id === "string" ? action.member_id : undefined,
-                      executionGeneration: action.execution_generation,
-                    })
-                  }
-                >
-                  重试
-                </Button>
+                {handoff ? null : (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() =>
+                      onRetry({
+                        taskId: action.task_id!,
+                        memberId: typeof action.member_id === "string" ? action.member_id : undefined,
+                        executionGeneration: action.execution_generation,
+                      })
+                    }
+                  >
+                    重试
+                  </Button>
+                )}
+                {preparing && onClearStall ? (
+                  <Button
+                    size="sm"
+                    variant={handoff ? "solid" : "ghost"}
+                    tone={handoff ? "accent" : undefined}
+                    disabled={busy}
+                    onClick={() => onClearStall(action.task_id!)}
+                  >
+                    停止卡住的讨论
+                  </Button>
+                ) : null}
               </div>
             </div>
           );

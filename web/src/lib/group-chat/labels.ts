@@ -26,7 +26,22 @@ const REASON_TEXT: Record<string, string> = {
   max_messages: "发言条数到上限",
   stopped: "已停止",
   user_stop: "你停止了讨论",
+  runtime_draining: "TA 刚启动，还没准备好，稍后再发一次",
 };
+
+/** 只翻收录了的原因码；没收录的返回空串（不把英文报错原样显示出来）。 */
+export function knownReasonText(reason: unknown): string {
+  return typeof reason === "string" ? (REASON_TEXT[reason.trim()] ?? "") : "";
+}
+
+/**
+ * 内核 cn.4 接不上「群聊服务接管这个群之前」开始的话题（`message.member authority epoch does
+ * not match the room`）：独立后端建的群在网关起来后移交给网关，epoch 变大，旧话题里的事件
+ * 就过不了校验。
+ */
+export function isHandoffMismatch(error: unknown): boolean {
+  return typeof error === "string" && /authority epoch does not match/i.test(error);
+}
 
 export function groupReasonText(reason: unknown): string {
   if (typeof reason !== "string" || !reason.trim()) return "";

@@ -81,6 +81,10 @@ describe("群聊列表：网关没在跑时", () => {
     expect(screen.getByText(/群聊服务启动中/)).toBeTruthy();
     expect(screen.queryByText("还没有群聊")).toBeNull();
     expect(screen.queryByRole("button", { name: "启动群聊服务" })).toBeNull();
+    // 这时建的群由 Hermes 自己托管、马上又要移交给网关：等网关起来再建。
+    const create = screen.getByRole("button", { name: /新建群聊/ }) as HTMLButtonElement;
+    expect(create.disabled).toBe(true);
+    expect(create.title).toContain("群聊服务启动中");
   });
 
   it("网关启动中、已有群：照常列出", () => {
