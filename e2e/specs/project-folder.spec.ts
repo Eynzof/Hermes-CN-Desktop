@@ -7,7 +7,7 @@ import { gatewayRpc } from "../harness/gateway-rpc.mjs";
 
 // 项目文件夹可改（对应真机 QA 用例 PRJ-01…PRJ-08、PRJ-11）：
 // 给没文件夹的项目补一个、追加 / 设主 / 移除、改名；对还在的文件夹点“更换文件夹”；
-// 对话改工作目录、回复中改目录被拒；把对话移到另一个项目；文件夹被挪走后在项目页 /
+// 对话改工作目录、回复中改目录被拒、停止后马上改目录；把对话移到另一个项目；文件夹被挪走后在项目页 /
 // 对话里重新选择；迁移时有对话正在回复。真实 Core + 假模型，浏览器里没有原生选择框，
 // 选文件夹走输入路径的对话框 / 目录浏览弹窗。
 
@@ -225,6 +225,37 @@ test("PRJ-04/05：已有对话改工作目录；回复进行中改目录被拒",
 
   await page.getByRole("button", { name: "停止回复" }).click();
   await expect(page.getByRole("button", { name: "停止回复" })).toHaveCount(0, { timeout: 30_000 });
+});
+
+test("PRJ-05：点“停止回复”后马上改工作目录：等这一轮收尾再改，不提示“请先停止”", async ({ page, request }) => {
+  await startChat(page, dir("chat-a"), `${mark("e2e-stop-cwd")} 第一句`);
+  await composer(page).fill(`slow-reply-e2e 停止后马上改目录 ${tag}`);
+  await page.getByRole("button", { name: "发送消息" }).click();
+  await expect(page.getByRole("button", { name: "停止回复" })).toBeVisible();
+  await workspaceButton(page).click();
+  await expect(page.getByTestId("session-workspace-error")).toHaveText(CWD_BUSY);
+
+  // 真机的节奏：点“停止回复”，按钮一消失就点文件夹按钮，系统选择框立即返回（内核这时多半还没收尾）。
+  // 浏览器里没有原生选择框，点之前临时装一个立即返回的替身，点完就拿掉。
+  const target = dir("chat-b");
+  await page.evaluate(async (folder) => {
+    const stopButton = () => document.querySelector<HTMLButtonElement>('button[aria-label="停止回复"]');
+    stopButton()?.click();
+    const started = performance.now();
+    while (stopButton() && performance.now() - started < 5_000) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+    const host = window as unknown as { hermesDesktop?: Record<string, unknown> };
+    const previous = host.hermesDesktop;
+    host.hermesDesktop = { ...previous, pickDirectory: async () => ({ canceled: false, paths: [folder] }) };
+    document.querySelector<HTMLButtonElement>('button[aria-label^="更改工作目录，当前："]')?.click();
+    host.hermesDesktop = previous;
+  }, target);
+
+  // 停止前留下的“请先停止”红字不再留着；这一轮收尾后目录改过去。
+  await expect(workspaceButton(page)).toHaveAttribute("aria-label", `更改工作目录，当前：${target}`, { timeout: 15_000 });
+  await expect(page.getByTestId("session-workspace-error")).toHaveCount(0);
+  await expect.poll(() => storedCwdOf(request, mark("e2e-stop-cwd"))).toBe(target);
 });
 
 test("PRJ-06：把对话移到另一个项目", async ({ page, request }) => {

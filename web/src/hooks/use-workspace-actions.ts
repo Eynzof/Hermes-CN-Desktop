@@ -34,6 +34,8 @@ export interface ChangeCwdArgs {
   storedSessionId?: string | null;
   profile?: string | null;
   busy?: boolean;
+  /** 刚停止回复时等内核收尾的时长，见 `ChangeSessionCwdInput.settleMs`。 */
+  settleMs?: number;
   /** 这个对话在本地的所有 id（网关 id、存档 id），改完一起指到新文件夹。 */
   sessionIds?: Array<string | null | undefined>;
 }
@@ -144,6 +146,7 @@ export function useWorkspaceActions() {
       storedSessionId: args.storedSessionId,
       profile: wireProfile(args.profile),
       busy: args.busy,
+      settleMs: args.settleMs,
     });
     adoptKernelSpelling(args.cwd, result.cwd);
     const ids = [...(args.sessionIds ?? []), args.runtimeSessionId, args.storedSessionId];

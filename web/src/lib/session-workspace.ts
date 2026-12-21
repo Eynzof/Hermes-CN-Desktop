@@ -88,6 +88,34 @@ export interface ChangeSessionCwdInput {
   profile?: string | null;
   /** 回复进行中：直接拒绝，不发请求。 */
   busy?: boolean;
+  /**
+   * 页面已经不认为在回复（比如刚停止）时，内核收尾的那一小段里仍可能说“正在回复”
+   * （cn.4 先发 message.complete、后清 running）：在这段时间里按退避重试，超时才报错。
+   */
+  settleMs?: number;
+}
+
+/** 停止后等内核收尾的最长时间（见 {@link ChangeSessionCwdInput.settleMs}）。 */
+export const TURN_SETTLE_MS = 2_000;
+const SETTLE_STEPS_MS = [50, 100, 200, 400, 800];
+
+const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+
+/**
+ * 点了“停止回复”以后，输入框马上就能用（“停止回复”按钮立即消失），但这一轮要等内核发来终止帧
+ * 才算结束：通常几十毫秒，前台工具还在跑时最长 10 秒（`STOP_WAIT_MS`）。改目录这时不能拿停止前的
+ * “正在回复”直接拒绝，要先等这一轮收尾。`stop` 是 `stoppingTurnsAtom` 里这个会话的记录。
+ */
+export async function settleStoppingTurn(
+  stop: { done: Promise<string> } | null | undefined,
+  busy: boolean,
+): Promise<{ busy: boolean; settleMs: number }> {
+  if (stop) {
+    // failed：停止请求本身失败，这一轮可能还在跑。
+    const outcome = await stop.done;
+    return outcome === "failed" ? { busy: true, settleMs: 0 } : { busy: false, settleMs: TURN_SETTLE_MS };
+  }
+  return busy ? { busy: true, settleMs: 0 } : { busy: false, settleMs: TURN_SETTLE_MS };
 }
 
 /** 改一个对话的工作目录（输入框里的“更改工作目录”）。 */
@@ -98,6 +126,23 @@ export async function changeSessionWorkingDirectory(
   const cwd = input.cwd.trim();
   if (!cwd) throw new SessionWorkspaceError("failed", "请选择一个文件夹。");
   if (input.busy) throw new SessionWorkspaceError("busy", CWD_BUSY_MESSAGE);
+  const deadline = Date.now() + Math.max(0, input.settleMs ?? 0);
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await changeSessionWorkingDirectoryOnce(request, input, cwd);
+    } catch (error) {
+      const left = deadline - Date.now();
+      if (!(error instanceof SessionWorkspaceError && error.reason === "busy") || left <= 0) throw error;
+      await sleep(Math.min(SETTLE_STEPS_MS[Math.min(attempt, SETTLE_STEPS_MS.length - 1)], left));
+    }
+  }
+}
+
+async function changeSessionWorkingDirectoryOnce(
+  request: GatewayRequest,
+  input: ChangeSessionCwdInput,
+  cwd: string,
+): Promise<WorkspaceChangeResult> {
   const runtimeId = input.runtimeSessionId?.trim();
   if (runtimeId) {
     try {

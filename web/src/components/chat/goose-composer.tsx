@@ -297,6 +297,10 @@ export function GooseComposer({
   const [submitError, setSubmitError] = useState("");
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   const [workspaceError, setWorkspaceError] = useState("");
+  // 回复中点文件夹按钮留下的“请先停止”，在停止（或回复结束）后就过时了，不再留着。
+  useEffect(() => {
+    if (!loading) setWorkspaceError((current) => (current === CWD_BUSY_MESSAGE ? "" : current));
+  }, [loading]);
   const [workspaceChanging, setWorkspaceChanging] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [modelOptions, setModelOptions] = useState<ModelOptionsResult | null>(

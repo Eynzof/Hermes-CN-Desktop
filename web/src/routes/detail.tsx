@@ -8,7 +8,7 @@ import {
   resolvePersistentSessionId,
 } from "@/lib/session-map";
 import { ApprovalRespondParams } from "@hermes/protocol";
-import { useEffect, useMemo, useCallback, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useCallback, useRef, useState, type CSSProperties } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import type { SessionsResponse } from "@hermes/protocol";
@@ -112,6 +112,7 @@ import {
 } from "@/lib/workspaces";
 import { useFolderStatus } from "@/hooks/use-folder-status";
 import { describeRelocateResult, useWorkspaceActions } from "@/hooks/use-workspace-actions";
+import { settleStoppingTurn } from "@/lib/session-workspace";
 import { useSessionPreviewPanel } from "@/hooks/use-session-preview-panel";
 import { activeCliDelegationCount, clearFinishedCliDelegationsAtom } from "@/stores/cli-delegations";
 import { activeSubagentCount, clearFinishedSubagentsAtom } from "@/stores/subagents";
@@ -350,12 +351,19 @@ export function DetailRoute() {
   const effectiveWorkspace = sessionWorkspaceMissing ? backendWorkspace : sessionWorkspace;
   const workspaceActions = useWorkspaceActions();
   const workspaceConfirm = useOptionalConfirm()?.confirm;
+  // 选文件夹要花时间（系统选择框开着时这一轮可能已经结束），改目录时读最新的回复状态。
+  const turnStateRef = useRef({ busy: runtimeIsBusy, stop });
+  useLayoutEffect(() => {
+    turnStateRef.current = { busy: runtimeIsBusy, stop };
+  }, [runtimeIsBusy, stop]);
   // 输入框里的“更改工作目录”。文件夹已经不存在、又是某个项目的文件夹时，按“文件夹挪了位置”
   // 处理：整个项目换成新路径，项目里记在旧路径下的对话一起迁过去（先确认，和项目页一样）。
   const onChangeSessionWorkspace = useCallback(async (path: string) => {
     const sessionIds = [taskId, restSessionId, runtimeSessionId, storedSessionId];
+    // 刚点了“停止回复”：输入框已经能用，这一轮还在收尾。等它结束再改，不拿停止前的“正在回复”拒绝。
+    const turn = await settleStoppingTurn(turnStateRef.current.stop, turnStateRef.current.busy);
     let partial = "";
-    if (sessionWorkspaceMissing && sessionWorkspace && !runtimeIsBusy) {
+    if (sessionWorkspaceMissing && sessionWorkspace && !turn.busy) {
       const project = projectForWorkspace(readWorkspaceProjects(), sessionWorkspace);
       if (project) {
         const target = normalizeWorkspacePath(path);
@@ -386,12 +394,13 @@ export function DetailRoute() {
       runtimeSessionId,
       storedSessionId: storedSessionId ?? restSessionId,
       profile: ownerProfile,
-      busy: runtimeIsBusy,
+      busy: turn.busy,
+      settleMs: turn.settleMs,
       sessionIds,
     });
     if (partial) throw new Error(partial);
   }, [
-    ownerProfile, restSessionId, runtimeIsBusy, runtimeSessionId, sessionWorkspace, sessionWorkspaceMissing,
+    ownerProfile, restSessionId, runtimeSessionId, sessionWorkspace, sessionWorkspaceMissing,
     sessionsData?.sessions, storedSessionId, taskId, workspaceActions, workspaceConfirm,
   ]);
   const composerDraftKey = useMemo(

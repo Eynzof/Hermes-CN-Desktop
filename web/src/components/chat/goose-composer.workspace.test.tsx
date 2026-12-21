@@ -32,6 +32,20 @@ describe("对话的工作目录按钮", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  it("停止回复后，回复中留下的“请先停止”红字自动消失", async () => {
+    const onChange = vi.fn(async () => {});
+    const view = renderComposer({ loading: true, onStop: () => {}, onChangeSessionWorkspace: onChange });
+    fireEvent.click(screen.getByRole("button", { name: /更改工作目录/ }));
+    expect((await screen.findByTestId("session-workspace-error")).textContent).toBe(CWD_BUSY_MESSAGE);
+
+    view.rerender(
+      <MemoryRouter>
+        <GooseComposer sessionWorkspacePath="/srv/project" loading={false} onStop={() => {}} onChangeSessionWorkspace={onChange} />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.queryByTestId("session-workspace-error")).toBeNull());
+  });
+
   it("空闲时选好文件夹就交给页面去改；失败原因显示出来", async () => {
     const onChange = vi.fn(async () => {
       throw new Error("文件夹不存在：/srv/other。请重新选择文件夹。");
