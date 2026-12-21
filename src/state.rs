@@ -399,6 +399,51 @@ mod tests {
         assert!(!handle.owns_process);
     }
 
+    /// Regression (1.0.4-qa.1): app exit stops the kernel's kanban workers
+    /// too; one left running started a new gateway after the app was gone.
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn app_exit_stops_the_kernels_kanban_workers() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let home = dir.path().join("hermes-home");
+        let profile = home.join("profiles").join("kw");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", dir.path());
+
+        let mut worker = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "sleep 30; true",
+                "-P",
+                "-m",
+                "hermes_cli.kanban_worker_client",
+            ])
+            .env("HERMES_DESKTOP_MANAGED", "1")
+            .env("HERMES_HOME", &profile)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = worker.id();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        let mut handle = owned_handle_without_process();
+        handle.stop_for_app_exit(None, home.to_str().unwrap());
+
+        let mut exited = false;
+        for _ in 0..30 {
+            if worker.try_wait().unwrap().is_some() {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        unsafe { libc::killpg(pid as i32, libc::SIGKILL) };
+        let _ = worker.wait();
+        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        assert!(exited, "the kanban worker should be stopped on app exit");
+    }
+
     /// Spawn a stand-in `gateway run --idle-exit` (what the kernel starts when
     /// a scheduled task fires with no gateway), record it in `gateway.pid`,
     /// exit the app, and report whether it was stopped.
