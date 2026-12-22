@@ -9,6 +9,7 @@ pub mod env_file;
 pub mod environment;
 pub mod error;
 pub mod gateway_watchdog;
+pub mod kanban_exit;
 pub mod kanban_notify;
 pub mod oauth_session;
 pub mod path_resolver;

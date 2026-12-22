@@ -636,14 +636,230 @@ pub fn exit_cleanup_homes(hermes_home: &str, root: &str) -> Vec<String> {
     homes
 }
 
+/// How long app exit waits for the gateways it signalled to end before the
+/// last sweep of kanban workers (a gateway drains its adapters first).
+const GATEWAY_EXIT_WAIT: Duration = Duration::from_secs(5);
+
 /// App exit: stop the gateways this app started (see `stop_detached_gateway`)
 /// and remove its launchd jobs, for `hermes_home` and, when that is a named
-/// profile, for the root too.
+/// profile, for the root too. The kernel's kanban workers go first, and once
+/// more after the gateways have ended (see `stop_kanban_workers`): a worker
+/// that loses its gateway starts a new one by itself.
 pub fn stop_app_gateways_for_exit(hermes_home: &str) {
-    for home in exit_cleanup_homes(hermes_home, &gateway_home()) {
-        stop_detached_gateway(&home);
-        remove_launchd_jobs(&home);
+    stop_app_gateways_for_exit_with(hermes_home, &|| {});
+}
+
+/// `stop_app_gateways_for_exit`, running `after_gateways` once the gateways
+/// have ended and before the last sweep (the dashboard's exit puts the tasks a
+/// dispatcher started in the meantime back in the queue there, see
+/// `DashboardHandle::stop_for_app_exit`).
+pub fn stop_app_gateways_for_exit_with(hermes_home: &str, after_gateways: &dyn Fn()) {
+    let root = gateway_home();
+    let homes = exit_cleanup_homes(hermes_home, &root);
+    stop_kanban_workers(&root);
+    let mut signalled = Vec::new();
+    for home in &homes {
+        signalled.extend(stop_detached_gateway(home));
     }
+    // A gateway's dispatcher tick that was running when the signal came runs to
+    // its end (cn.4 `gateway/kanban_watchers.py`) and may start a worker after
+    // the signal; once the gateways are gone nothing dispatches any more.
+    wait_for_exit(&signalled, GATEWAY_EXIT_WAIT);
+    after_gateways();
+    stop_kanban_workers(&root);
+    // A worker that got to its reconnect before that sweep may have started a
+    // gateway again. (One still draining has had its signal.)
+    for home in &homes {
+        stop_detached_gateway_skipping(home, &signalled);
+    }
+    for home in &homes {
+        remove_launchd_jobs(home);
+    }
+}
+
+/// Wait up to `limit` for `pids` to end (a zombie has ended).
+fn wait_for_exit(pids: &[u32], limit: Duration) {
+    let deadline = Instant::now() + limit;
+    let mut left = live_pids(pids);
+    while !left.is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        left = live_pids(&left);
+    }
+}
+
+/// The module the kernel's kanban dispatcher runs each task's worker as
+/// (`[python, "-P", "-m", "hermes_cli.kanban_worker_client"]`, cn.4
+/// `hermes_cli/kanban_db_dispatch.py`; the frozen runtime takes the same
+/// command line).
+const KANBAN_WORKER_MODULE: &str = "hermes_cli.kanban_worker_client";
+
+/// App exit (and 停止内核): stop the kernel's kanban workers for this app's
+/// runtime, before and right after its gateway stop.
+///
+/// A worker only hands its task to the gateway and waits for the result. The
+/// dispatcher that claimed the task starts it in a session of its own: the
+/// gateway's dispatcher, or the dashboard's `/dispatch`, which the kanban page
+/// calls after every change. So neither the dashboard tree stop nor the gateway
+/// stop reaches it. A worker whose gateway goes away reconnects within a second
+/// or two, and that reconnect starts a full gateway (`gateway run --quiet
+/// --idle-exit`; on macOS a one-off launchd job) after the app is gone: IM bots
+/// back online, scheduled and kanban tasks running. It idles out after ten
+/// minutes only with no bot, no scheduled task and no kanban work, and never
+/// when the worker carried the app's marker (a task for the default profile).
+///
+/// A worker stopped here ends its task's run as when the gateway stops under
+/// it: the kernel books it as crashed (cn.4 `kanban_db_dispatch._dead_worker`),
+/// and three at once trip its breaker for all of them. So the dashboard's exit
+/// first hands the running tasks back through the kernel's reclaim, which
+/// stops their workers without that (`DashboardHandle::stop_for_app_exit`);
+/// this sweep stops what is left.
+pub fn stop_kanban_workers(root: &str) {
+    let workers = app_kanban_workers(root);
+    if workers.is_empty() {
+        return;
+    }
+    for (pid, _) in &workers {
+        record(
+            log::Level::Info,
+            &format!("app exit: stopping a kanban worker (pid {pid})"),
+        );
+        // A worker has no SIGTERM handler: it ends at once. Windows: outright,
+        // as for the gateway.
+        crate::process::gateway::terminate_pid(*pid, cfg!(windows));
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut left = live_workers(&workers);
+    while !left.is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        left = live_workers(&left);
+    }
+    // Checked again just before: a pid that was given to another process in
+    // the meantime started later than the worker did.
+    for (pid, _) in live_workers(&left) {
+        crate::process::gateway::terminate_pid(pid, true);
+    }
+}
+
+/// Of `workers` (pid, start time), the ones still running as that same
+/// process: not a zombie, and not a pid another process got since.
+fn live_workers(workers: &[(u32, u64)]) -> Vec<(u32, u64)> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
+    let wanted: Vec<Pid> = workers.iter().map(|(pid, _)| Pid::from_u32(*pid)).collect();
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&wanted),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    workers
+        .iter()
+        .copied()
+        .filter(|(pid, started)| {
+            system.process(Pid::from_u32(*pid)).is_some_and(|process| {
+                process.status() != ProcessStatus::Zombie && process.start_time() == *started
+            })
+        })
+        .collect()
+}
+
+/// The kanban workers (see `is_app_kanban_worker`) of the homes under `root`,
+/// as (pid, start time).
+fn app_kanban_workers(root: &str) -> Vec<(u32, u64)> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let text = |items: &[std::ffi::OsString]| -> Vec<String> {
+        items
+            .iter()
+            .map(|item| item.to_string_lossy().into_owned())
+            .collect()
+    };
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    let candidates: Vec<sysinfo::Pid> = system
+        .processes()
+        .iter()
+        .filter(|(pid, process)| {
+            pid.as_u32() != std::process::id()
+                && process
+                    .cmd()
+                    .iter()
+                    .any(|arg| arg.to_str() == Some(KANBAN_WORKER_MODULE))
+        })
+        .map(|(pid, _)| *pid)
+        .collect();
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&candidates),
+        true,
+        ProcessRefreshKind::nothing()
+            .with_cmd(UpdateKind::Always)
+            .with_environ(UpdateKind::Always),
+    );
+    let runtime_root = crate::process::runtime::runtime_root();
+    candidates
+        .into_iter()
+        .filter_map(|pid| {
+            let process = system.process(pid)?;
+            is_app_kanban_worker(
+                &text(process.cmd()),
+                &text(process.environ()),
+                root,
+                &runtime_root,
+            )
+            .then(|| (pid.as_u32(), process.start_time()))
+        })
+        .collect()
+}
+
+/// `-m hermes_cli.kanban_worker_client` for `root` or a profile under it, that
+/// this app's kernel started: its program is one of the app's runtimes, or its
+/// environment carries the app's marker. A worker for a named profile has
+/// neither the marker nor most of its environment (the kernel hands it host
+/// plumbing only), so the program is what ties it to the app.
+fn is_app_kanban_worker(
+    cmd: &[String],
+    environ: &[String],
+    root: &str,
+    runtime_root: &Path,
+) -> bool {
+    let runs_worker = cmd
+        .windows(2)
+        .any(|pair| pair[0] == "-m" && pair[1] == KANBAN_WORKER_MODULE);
+    let apps_runtime = cmd
+        .first()
+        .is_some_and(|program| path_is_under(program, &runtime_root.join("versions")));
+    let ours = environment_has_home(environ, root)
+        || environment_var(environ, "HERMES_HOME")
+            .is_some_and(|home| path_is_under(home, Path::new(root)));
+    runs_worker
+        && ours
+        && (apps_runtime || environment_var(environ, "HERMES_DESKTOP_MANAGED") == Some("1"))
+}
+
+/// The pids in `pids` still running (a zombie has ended).
+fn live_pids(pids: &[u32]) -> Vec<u32> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
+    let wanted: Vec<Pid> = pids.iter().map(|pid| Pid::from_u32(*pid)).collect();
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&wanted),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    wanted
+        .into_iter()
+        .filter(|pid| {
+            system
+                .process(*pid)
+                .is_some_and(|process| process.status() != ProcessStatus::Zombie)
+        })
+        .map(|pid| pid.as_u32())
+        .collect()
 }
 
 /// Bot Mode profiles under the runtime's HERMES root: `default` (the root's own
@@ -791,7 +1007,13 @@ fn live_sessions_only_pid(record: &Value) -> Option<u32> {
 /// touched, and only when its environment shows it belongs to this app
 /// (`HERMES_DESKTOP_MANAGED=1` and this `HERMES_HOME`), so a gateway the user
 /// runs outside the app is left alone.
-pub fn stop_detached_gateway(hermes_home: &str) {
+pub fn stop_detached_gateway(hermes_home: &str) -> Vec<u32> {
+    stop_detached_gateway_skipping(hermes_home, &[])
+}
+
+/// `stop_detached_gateway`, leaving the pids in `skip` alone; returns the
+/// pids it signalled.
+fn stop_detached_gateway_skipping(hermes_home: &str, skip: &[u32]) -> Vec<u32> {
     let sessions_only = read_pid_record(hermes_home)
         .as_ref()
         .and_then(live_sessions_only_pid);
@@ -804,7 +1026,8 @@ pub fn stop_detached_gateway(hermes_home: &str) {
                 .filter(|pid| Some(*pid) != sessions_only)
                 .map(|pid| (pid, "the gateway the kernel started outside the app")),
         );
-    for (pid, what) in stops {
+    let mut signalled = Vec::new();
+    for (pid, what) in stops.filter(|(pid, _)| !skip.contains(pid)) {
         record(
             log::Level::Info,
             &format!("app exit: stopping {what} (pid {pid})"),
@@ -812,7 +1035,9 @@ pub fn stop_detached_gateway(hermes_home: &str) {
         // SIGTERM on unix (the gateway exits cleanly on it); Windows has no
         // graceful signal for a console-less process, so end it outright.
         crate::process::gateway::terminate_pid(pid, cfg!(windows));
+        signalled.push(pid);
     }
+    signalled
 }
 
 /// Live gateways started for this app (see `is_app_gateway`) that this
@@ -972,7 +1197,10 @@ fn environment_has_home(environ: &[String], hermes_home: &str) -> bool {
                 .trim_end_matches(['\\', '/'])
                 .eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches(['\\', '/']))
         } else {
-            a == b
+            // The kernel writes a home it starts a gateway for resolved
+            // (`HERMES_HOME=str(home.resolve())`), and that gateway's workers
+            // keep it: a root reached through a symlink is spelled otherwise.
+            a == b || crate::process::dashboard::same_path(home, hermes_home)
         }
     })
 }
@@ -983,36 +1211,41 @@ fn environment_has_home(environ: &[String], hermes_home: &str) -> bool {
 #[cfg(any(target_os = "macos", test))]
 const LAUNCHD_JOB_PREFIX: &str = "com.nousresearch.hermes.runtime.";
 
-/// macOS: the kernel runs a gateway it starts on its own (a scheduled task
-/// with no gateway up) as a one-off launchd job, and the job stays listed
-/// after the gateway is gone. On app exit, remove the jobs whose environment
-/// shows they were started for this app and this home; anyone else's are left
-/// alone. A job still running gets a few seconds to finish the SIGTERM its
-/// gateway was just sent, so `launchctl remove` does not cut its shutdown short.
+/// macOS: the kernel runs a gateway it starts on its own (a scheduled task or
+/// a kanban worker with no gateway up) as a one-off launchd job, and the job
+/// stays listed after the gateway is gone. On app exit, remove this home's
+/// jobs (see `launchd_jobs_to_remove`); anyone else's are left alone. A job
+/// still running gets a few seconds to finish the SIGTERM its gateway was just
+/// sent, so `launchctl remove` does not cut its shutdown short.
 #[cfg(target_os = "macos")]
 pub fn remove_launchd_jobs(hermes_home: &str) {
     let uid = unsafe { libc::getuid() };
-    let mine: Vec<String> = launchd_jobs()
+    let jobs: Vec<(String, bool)> = launchd_jobs()
         .into_iter()
-        .map(|(label, _)| label)
-        .filter(|label| {
-            launchctl(&["print", &format!("gui/{uid}/{label}")]).is_some_and(|printed| {
-                environment_is_this_app(&launchd_job_environment(&printed), hermes_home)
-            })
+        .filter_map(|(label, _)| {
+            let printed = launchctl(&["print", &format!("gui/{uid}/{label}")])?;
+            let environ = launchd_job_environment(&printed);
+            environment_has_home(&environ, hermes_home)
+                .then(|| (label, environment_is_this_app(&environ, hermes_home)))
         })
         .collect();
-    if mine.is_empty() {
+    if jobs.is_empty() {
         return;
     }
     let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline
-        && launchd_jobs()
-            .iter()
-            .any(|(label, running)| *running && mine.contains(label))
-    {
+    let running = || -> Vec<String> {
+        launchd_jobs()
+            .into_iter()
+            .filter(|(label, running)| *running && jobs.iter().any(|(job, _)| job == label))
+            .map(|(label, _)| label)
+            .collect()
+    };
+    let mut live = running();
+    while !live.is_empty() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(200));
+        live = running();
     }
-    for label in mine {
+    for label in launchd_jobs_to_remove(&jobs, &live) {
         record(
             log::Level::Info,
             &format!("app exit: removing the kernel's launchd job {label}"),
@@ -1023,6 +1256,19 @@ pub fn remove_launchd_jobs(hermes_home: &str) {
 
 #[cfg(not(target_os = "macos"))]
 pub fn remove_launchd_jobs(_hermes_home: &str) {}
+
+/// Which of a home's launchd jobs, (label, carries the app's marker), app exit
+/// removes; `running`: those with a live process. A job with the marker always
+/// goes. One without it goes once it has finished: a kanban worker for a named
+/// profile starts its gateway with host plumbing only, no marker, and a job
+/// still running without one may be a gateway the user started on this home.
+#[cfg(any(target_os = "macos", test))]
+fn launchd_jobs_to_remove(jobs: &[(String, bool)], running: &[String]) -> Vec<String> {
+    jobs.iter()
+        .filter(|(label, marked)| *marked || !running.contains(label))
+        .map(|(label, _)| label.clone())
+        .collect()
+}
 
 /// The kernel's gateway jobs in `launchctl list`: (label, has a live process).
 #[cfg(target_os = "macos")]
@@ -1968,6 +2214,177 @@ mod tests {
             wd.observe(&down(Some("running")), t0),
             Decision::Start { attempt: 1, .. }
         ));
+    }
+
+    /// Review of #804 (L2): the kernel starts a gateway with the home resolved,
+    /// and the default profile's workers keep that spelling; a root reached
+    /// through a symlink is still theirs.
+    #[cfg(unix)]
+    #[test]
+    fn kanban_worker_with_the_resolved_root_as_its_home_is_this_apps() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let real = dir.path().join("real-home");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = dir.path().join("hermes-home");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let resolved = real.canonicalize().unwrap();
+        let worker: Vec<String> = ["/usr/bin/python3", "-P", "-m", KANBAN_WORKER_MODULE]
+            .map(String::from)
+            .to_vec();
+        let environ = vec![
+            "HERMES_DESKTOP_MANAGED=1".to_string(),
+            format!("HERMES_HOME={}", resolved.display()),
+        ];
+        assert!(is_app_kanban_worker(
+            &worker,
+            &environ,
+            link.to_str().unwrap(),
+            Path::new("/nowhere"),
+        ));
+        // Another directory still is not.
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(!is_app_kanban_worker(
+            &worker,
+            &environ,
+            other.to_str().unwrap(),
+            Path::new("/nowhere"),
+        ));
+    }
+
+    #[test]
+    fn kanban_worker_is_this_apps_by_its_runtime_or_the_marker() {
+        let runtime_root = Path::new("/rt");
+        let root = "/rt/hermes-home";
+        let worker = |program: &str| -> Vec<String> {
+            [program, "-P", "-m", KANBAN_WORKER_MODULE]
+                .map(String::from)
+                .to_vec()
+        };
+        let env = |pairs: &[&str]| -> Vec<String> { pairs.iter().map(|p| p.to_string()).collect() };
+        let bundled = worker("/rt/versions/1.0.3-cn.4/hermes/hermes");
+
+        // A named profile's worker: host plumbing only, no marker.
+        assert!(is_app_kanban_worker(
+            &bundled,
+            &env(&["PATH=/usr/bin", "HERMES_HOME=/rt/hermes-home/profiles/kw"]),
+            root,
+            runtime_root,
+        ));
+        // The default profile's worker keeps the dashboard's marker.
+        assert!(is_app_kanban_worker(
+            &worker("/usr/bin/python3"),
+            &env(&["HERMES_DESKTOP_MANAGED=1", "HERMES_HOME=/rt/hermes-home"]),
+            root,
+            runtime_root,
+        ));
+        // Another install's worker, a home elsewhere, or not a worker at all.
+        assert!(!is_app_kanban_worker(
+            &worker("/usr/bin/python3"),
+            &env(&["HERMES_HOME=/rt/hermes-home/profiles/kw"]),
+            root,
+            runtime_root,
+        ));
+        assert!(!is_app_kanban_worker(
+            &bundled,
+            &env(&["HERMES_DESKTOP_MANAGED=1", "HERMES_HOME=/Users/me/.hermes"]),
+            root,
+            runtime_root,
+        ));
+        assert!(!is_app_kanban_worker(
+            &bundled,
+            &env(&[
+                "HERMES_DESKTOP_MANAGED=1",
+                "HERMES_HOME=/rt/hermes-home-old/profiles/kw"
+            ]),
+            root,
+            runtime_root,
+        ));
+        assert!(!is_app_kanban_worker(
+            &[
+                "/rt/versions/1.0.3-cn.4/hermes/hermes",
+                "gateway",
+                "run",
+                "--quiet",
+                "--idle-exit"
+            ]
+            .map(String::from),
+            &env(&["HERMES_DESKTOP_MANAGED=1", "HERMES_HOME=/rt/hermes-home"]),
+            root,
+            runtime_root,
+        ));
+        assert!(!is_app_kanban_worker(
+            &bundled,
+            &env(&["HERMES_DESKTOP_MANAGED=1"]),
+            root,
+            runtime_root,
+        ));
+    }
+
+    /// Regression (1.0.4-qa.1): a kanban worker left running when the app
+    /// quit started a new gateway 1.5 s after the app stopped its own, and that
+    /// gateway ran on for ten minutes. Exit now stops the app's workers; a
+    /// process that is not one of them is left alone.
+    #[cfg(unix)]
+    #[test]
+    fn app_exit_stops_this_apps_kanban_workers_only() {
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path().join("hermes-home");
+        std::fs::create_dir_all(root.join("profiles").join("kw")).unwrap();
+        let spawn = |args: &[&str], home: &Path| {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", "sleep 30; true"])
+                .args(args)
+                .env("HERMES_DESKTOP_MANAGED", "1")
+                .env("HERMES_HOME", home)
+                .process_group(0)
+                .spawn()
+                .unwrap()
+        };
+        let worker_args = ["-P", "-m", KANBAN_WORKER_MODULE];
+        let mut ours = spawn(&worker_args, &root.join("profiles").join("kw"));
+        let mut elsewhere = spawn(&worker_args, &dir.path().join("other-home"));
+        let mut not_a_worker = spawn(&["gateway", "run"], &root);
+        std::thread::sleep(Duration::from_millis(200));
+
+        stop_kanban_workers(&root.to_string_lossy());
+
+        let mut stopped = false;
+        for _ in 0..30 {
+            if ours.try_wait().unwrap().is_some() {
+                stopped = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let elsewhere_alive = elsewhere.try_wait().unwrap().is_none();
+        let other_alive = not_a_worker.try_wait().unwrap().is_none();
+        for child in [&mut ours, &mut elsewhere, &mut not_a_worker] {
+            unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+            let _ = child.wait();
+        }
+        assert!(stopped, "the app's kanban worker should be stopped");
+        assert!(
+            elsewhere_alive,
+            "a worker for another home is not the app's"
+        );
+        assert!(other_alive, "only kanban workers are stopped here");
+    }
+
+    #[test]
+    fn launchd_jobs_without_the_marker_go_once_finished() {
+        let jobs = vec![
+            ("marked-running".to_string(), true),
+            ("marked-done".to_string(), true),
+            ("unmarked-running".to_string(), false),
+            ("unmarked-done".to_string(), false),
+        ];
+        let running = vec!["marked-running".to_string(), "unmarked-running".to_string()];
+        assert_eq!(
+            launchd_jobs_to_remove(&jobs, &running),
+            vec!["marked-running", "marked-done", "unmarked-done"]
+        );
     }
 
     #[test]
