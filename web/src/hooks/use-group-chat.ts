@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { GroupAttachmentManifestEntry } from "@/lib/group-chat/attachments";
 import { readComposerDraft, writeComposerDraft } from "@/lib/composer-drafts";
@@ -10,6 +10,7 @@ import {
 } from "@hermes/protocol";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { fetchJSON } from "@/lib/transport";
+import { groupGatewayPhaseKey } from "@/lib/group-chat/gateway-phase-key";
 import { useVisibleInterval } from "@/hooks/use-visible-interval";
 import {
   approveGroupAction,
@@ -66,14 +67,30 @@ export function useGroupRooms() {
 /** 桌面版看门狗对消息网关在做什么（Rust `gateway_watchdog::Phase`）。 */
 export type GroupGatewayPhase = "off" | "starting" | "running" | "paused" | "stopped";
 
-export const groupGatewayPhaseKey = ["managed-gateway-phase"] as const;
+export { groupGatewayPhaseKey };
 const GATEWAY_STARTING_POLL_MS = 2_000;
 const GATEWAY_DOWN_POLL_MS = 5_000;
 const GATEWAY_SETTLED_POLL_MS = 15_000;
 /** 网关刚起来时群还在移交给它，过一会儿再拉一次列表。 */
 export const GROUP_HANDOFF_SETTLE_MS = 5_000;
 
-export async function fetchGroupGatewayPhase(): Promise<GroupGatewayPhase> {
+/**
+ * 「启动中」最多拦多久（群里发言、新建群）。网关起来前建的群、发的话会横跨接管，内核 cn.4 接不上，
+ * 所以先拦着；但网关反复起不来时，看门狗要试满 5 次（约 230 秒，加上每次启动本身的时间，Windows 上
+ * 4～8 分钟）才转「已暂停」，而这时 Hermes 自己托管的群其实能用。真机上从 App 启动到网关接管：
+ * Windows 约 50 秒、macOS 几秒。取 120 秒：比 Windows 实测多一倍多，慢一些的机器也能等到接管；
+ * 真起不来时最多锁 2 分钟，之后只提示、不拦。
+ */
+export const GATEWAY_START_HOLD_MS = 120_000;
+
+/** 这一段「启动中」从什么时候开始（各页面共用；看到不是 starting 就清掉）。 */
+let startingSince: number | null = null;
+
+export function __resetGroupGatewayHoldForTests(): void {
+  startingSince = null;
+}
+
+async function readGroupGatewayPhase(): Promise<GroupGatewayPhase> {
   const status = await window.hermesDesktop?.managedGatewayStatus?.();
   const phase = status?.phase ?? "off";
   if (phase === "off" || phase === "running") return phase;
@@ -82,15 +99,35 @@ export async function fetchGroupGatewayPhase(): Promise<GroupGatewayPhase> {
   return runtimeStatus?.gateway_running ? "running" : phase;
 }
 
+export async function fetchGroupGatewayPhase(): Promise<GroupGatewayPhase> {
+  const phase = await readGroupGatewayPhase();
+  startingSince = phase === "starting" ? (startingSince ?? Date.now()) : null;
+  return phase;
+}
+
+export interface GroupGatewayState {
+  phase: GroupGatewayPhase;
+  /**
+   * 现在要不要拦着建群、在群里发言：网关正在起来（马上要接管群），这一段还没超过
+   * GATEWAY_START_HOLD_MS，并且状态查得到。已暂停、已停止、查询出错都不拦。
+   */
+  holdWrites: boolean;
+}
+
 /**
  * 有 bot 档案或消息平台时，群归网关所有，网关起来之前这些群不在列表里。
  * 返回网关的状态，列表据此提示「群聊服务启动中」；网关起来后重新拉群列表。
  * 浏览器里、外接内核时没有看门狗，一律是 off。
  */
 export function useGroupGatewayPhase(): GroupGatewayPhase {
+  return useGroupGatewayState().phase;
+}
+
+/** 网关状态，加上「启动中」现在要不要拦（见 GATEWAY_START_HOLD_MS）。 */
+export function useGroupGatewayState(): GroupGatewayState {
   const queryClient = useQueryClient();
   const supported = typeof window !== "undefined" && Boolean(window.hermesDesktop?.managedGatewayStatus);
-  const { data } = useQuery({
+  const { data, isError } = useQuery({
     queryKey: groupGatewayPhaseKey,
     queryFn: fetchGroupGatewayPhase,
     enabled: supported,
@@ -110,7 +147,19 @@ export function useGroupGatewayPhase(): GroupGatewayPhase {
     const timer = window.setTimeout(refresh, GROUP_HANDOFF_SETTLE_MS);
     return () => window.clearTimeout(timer);
   }, [data, queryClient]);
-  return data ?? "off";
+
+  // 到了上限就重画一次，不拦了。
+  const since = data === "starting" ? startingSince : null;
+  const holdUntil = since === null ? 0 : since + GATEWAY_START_HOLD_MS;
+  const [, wake] = useReducer((count: number) => count + 1, 0);
+  useEffect(() => {
+    if (!holdUntil) return;
+    const left = holdUntil - Date.now();
+    if (left <= 0) return;
+    const timer = window.setTimeout(wake, left);
+    return () => window.clearTimeout(timer);
+  }, [holdUntil]);
+  return { phase: data ?? "off", holdWrites: data === "starting" && !isError && holdUntil > Date.now() };
 }
 
 /**

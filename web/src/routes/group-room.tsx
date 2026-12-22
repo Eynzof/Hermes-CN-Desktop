@@ -26,8 +26,9 @@ import {
   useGroupRoomActions,
   useGroupsLiveSync,
   useSendGroupMessage,
+  useGroupGatewayState,
 } from "@/hooks/use-group-chat";
-import { groupErrorText, isGroupNotFound, ROUTING_LABELS } from "@/lib/group-chat/labels";
+import { groupErrorText, isGroupNotFound, isNothingToRetry, ROUTING_LABELS } from "@/lib/group-chat/labels";
 import { memberLabel } from "@/lib/group-chat/roster";
 import { useSpeechPlayback } from "@/hooks/use-speech-playback";
 import { sendAttemptFor, type PendingSend } from "@/lib/group-chat/sync";
@@ -42,7 +43,13 @@ import {
 import { readComposerDraft, writeComposerDraft } from "@/lib/composer-drafts";
 import type { ComposerAttachment } from "@/components/chat/composer-types";
 import { revokeAttachmentPreview } from "@/components/chat/goose-composer-attachments";
-import { awaitingRoute, buildGroupTimeline, memberLiveStatus, type GroupMemberLive } from "@/lib/group-chat/timeline";
+import {
+  awaitingRoute,
+  buildGroupTimeline,
+  handedOffThreads,
+  memberLiveStatus,
+  type GroupMemberLive,
+} from "@/lib/group-chat/timeline";
 import s from "./group-room.module.css";
 
 /** 群里正有成员在回答（或排着队等回答）。 */
@@ -109,7 +116,7 @@ function GroupRoom() {
   const navigate = useNavigate();
   const { roomId: rawRoomId } = useParams();
   const roomId = rawRoomId ? decodeURIComponent(rawRoomId) : undefined;
-  const { state, log, driver, busy } = useGroupRoom(roomId);
+  const { state, log, driver } = useGroupRoom(roomId);
   const capabilities = useGroupCapabilities();
   const send = useSendGroupMessage(roomId);
   const actions = useGroupRoomActions(roomId);
@@ -157,6 +164,16 @@ function GroupRoom() {
     [members],
   );
   const working = workingNow(driver);
+  // 「排队发送」只在新消息真要等的时候说：有人正在回复、群被挡着（结果不确定的一轮）、或者有事
+  // 要你先处理（审批、群准备失败）。被搁置的一轮（deferred，比如网关接管群时丢了的那轮）只留下
+  // 「重试」卡片，不挡后面的消息，这时还是「发送」。
+  const queueHeld =
+    working ||
+    !!driver?.blocked ||
+    (driver?.pending_actions ?? []).some(
+      (action) =>
+        !((action.kind === "retry" || action.kind === "discard") && !String(action.task_id ?? "").startsWith("prepare:")),
+    );
   const attachmentsSupported = !!capabilities.data?.methods.includes("groups.attachment.upload");
   const routingPending = useMemo(
     () => !working && awaitingRoute(events ?? [], state.data?.context?.routing, targets.map((target) => target.handle)),
@@ -165,6 +182,24 @@ function GroupRoom() {
   const driverDown = (driver && !driver.running) || capabilities.data?.driver === false;
   // 日志还没成功加载过：不显示「群已建好」，也先不让发言（发了也看不到前面的记录）。
   const logMissing = !log.data;
+  // 网关正在起来、马上要接管群：这时发的话可能横跨移交，内核 cn.4 接不上，等它起来再发。
+  // 最多拦 GATEWAY_START_HOLD_MS；已暂停、已停止、状态查不到都不拦。
+  const gatewayStarting = useGroupGatewayState().holdWrites;
+  const composerBlocked = logMissing ? "聊天记录还没加载出来" : gatewayStarting ? "群聊服务启动中，稍等一下再发" : "";
+  // 群聊服务接管之前的话题：回复、放回输入框时另起话题（见 handedOffThreads）。
+  const handedOff = useMemo(() => handedOffThreads(events ?? []), [events]);
+  // 群卡在「成员没能加入讨论」时现在的原因：优先用群状态里的 last_error（每次准备失败都更新）；
+  // 日志里的 prepare_failed 只在第一次卡住时写一条，之后可能已经过时。
+  const stallError = useMemo(() => {
+    if (driver?.last_error) return driver.last_error;
+    for (let index = (events?.length ?? 0) - 1; index >= 0; index -= 1) {
+      const event = events![index]!;
+      if (event.kind === "member.unavailable" && event.payload.reason_code === "prepare_failed") {
+        return typeof event.payload.error === "string" ? event.payload.error : "";
+      }
+    }
+    return "";
+  }, [events, driver?.last_error]);
 
   // 新内容到了：用户本来就在底部附近才跟着滚，正在往上翻历史时不打扰。
   useLayoutEffect(() => {
@@ -189,7 +224,7 @@ function GroupRoom() {
     const text = draft.trim();
     const files = attachments;
     const replyAtSubmit = reply;
-    if ((!text && !files.length) || send.isPending || uploading || logMissing || !roomId) return;
+    if ((!text && !files.length) || send.isPending || uploading || composerBlocked || !roomId) return;
     const draftTarget = { kind: "group" as const, roomId };
     setActionError("");
     stick.current = true;
@@ -260,7 +295,7 @@ function GroupRoom() {
   // 讨论停了没人回答的消息：原话放回输入框、接着原来的话题；附件不能直接放回，提示重新添加。
   const restore = useCallback((message: GroupRestoreMessage) => {
     if (message.text) setDraft(draft.trim() ? `${draft.trimEnd()}\n${message.text}` : message.text);
-    if (message.threadId) {
+    if (message.threadId && !handedOff.has(message.threadId)) {
       setReply({
         name: null,
         quote: replyQuote(message.text) || message.attachments.join("、"),
@@ -269,7 +304,7 @@ function GroupRoom() {
     }
     setRestoreNote(message.attachments.length ? `原来带的附件要重新添加：${message.attachments.join("、")}` : "");
     requestAnimationFrame(() => composer.current?.focus());
-  }, [draft, setDraft]);
+  }, [draft, setDraft, handedOff]);
 
   if (!roomId) return null;
 
@@ -311,7 +346,8 @@ function GroupRoom() {
   // 回复谁就在开头 @ 谁；换一条回复或取消回复时，把上一次回复加的 @ 去掉。
   const startReply = (target: GroupReplyTarget) => {
     const previous = reply?.handle;
-    setReply(target);
+    // 接管前的话题接不上：引用条照常挂着、照常 @ 对方，但另起话题。
+    setReply(target.threadId && handedOff.has(target.threadId) ? { ...target, threadId: undefined } : target);
     if (target.handle) {
       composer.current?.mention(target.handle, previous);
       return;
@@ -420,10 +456,24 @@ function GroupRoom() {
         <GroupPendingActions
           actions={driver?.pending_actions ?? []}
           members={members}
-          busy={actions.approve.isPending || actions.retry.isPending || actions.discard.isPending}
+          busy={
+            actions.approve.isPending || actions.retry.isPending || actions.discard.isPending || actions.stop.isPending
+          }
           onApprove={(input) => void run(() => actions.approve.mutateAsync(input))}
           onRetry={(input) => void run(() => actions.retry.mutateAsync(input))}
           onDiscard={(input) => void run(() => actions.discard.mutateAsync(input))}
+          stallError={stallError}
+          onClearStall={(taskId) =>
+            void run(async () => {
+              // 停止后卡住的讨论不再挑出来；再准备一次，群就不再算「卡住」。停止失败就不再准备（错误显示出来）；
+              // 准备时说「已经不卡了」不算错，别的错误照常显示。
+              await actions.stop.mutateAsync();
+              try {
+                await actions.retry.mutateAsync({ taskId });
+              } catch (error) {
+                if (!isNothingToRetry(error)) throw error;
+              }
+            })}
         />
         {restoreNote ? (
           <div className={s.warn} role="status" data-testid="group-restore-note">
@@ -451,10 +501,10 @@ function GroupRoom() {
           onChange={setDraft}
           targets={targets}
           sending={send.isPending || uploading}
-          working={working || busy}
+          working={queueHeld}
           stopping={actions.stop.isPending}
-          disabled={logMissing}
-          disabledReason="聊天记录还没加载出来"
+          disabled={!!composerBlocked}
+          disabledReason={composerBlocked}
           onSend={() => void submit()}
           attachments={attachmentsSupported ? attachments : undefined}
           onAttachmentsChange={attachmentsSupported ? setAttachments : undefined}

@@ -42,11 +42,34 @@ pub fn managed_gateway_status(
     let managed = state.inner.lock()?.connection_mode == crate::connection::ConnectionMode::Managed;
     Ok(ManagedGatewayStatus {
         phase: if managed {
-            crate::gateway_watchdog::phase()
+            reported_phase(crate::gateway_watchdog::phase(), || {
+                !crate::gateway_watchdog::bot_profiles(&crate::process::runtime::hermes_home_dir())
+                    .is_empty()
+            })
         } else {
             crate::gateway_watchdog::Phase::Off
         },
     })
+}
+
+/// The watchdog decides only on its next poll (every 10 s, and at startup only once the
+/// dashboard answers), so for a while after the app starts, or after a profile becomes a
+/// bot, it still says `Off` though it is about to start the gateway. Group Chats made or
+/// talked to in that window are hosted by the dashboard and handed to the gateway when it
+/// comes up; a turn running across that handoff is lost and a topic started before it can
+/// no longer be continued (kernel 1.0.3-cn.4). A bot profile means the gateway is wanted,
+/// so report `Starting` until the watchdog catches up. Platforms-only installs still wait
+/// for the watchdog: telling those needs the dashboard API.
+fn reported_phase(
+    published: crate::gateway_watchdog::Phase,
+    has_bots: impl FnOnce() -> bool,
+) -> crate::gateway_watchdog::Phase {
+    use crate::gateway_watchdog::Phase;
+    if published == Phase::Off && has_bots() {
+        Phase::Starting
+    } else {
+        published
+    }
 }
 
 #[derive(Serialize)]
@@ -178,4 +201,31 @@ pub async fn refresh_gateway_url(
         gateway_url: fresh_url,
         session_token: fresh_token,
     })
+}
+
+#[cfg(test)]
+mod reported_phase_tests {
+    use super::reported_phase;
+    use crate::gateway_watchdog::Phase;
+
+    #[test]
+    fn off_with_bot_profiles_is_starting_until_the_watchdog_decides() {
+        assert_eq!(reported_phase(Phase::Off, || true), Phase::Starting);
+        assert_eq!(reported_phase(Phase::Off, || false), Phase::Off);
+    }
+
+    #[test]
+    fn a_decided_phase_is_reported_as_is_without_scanning_profiles() {
+        for phase in [
+            Phase::Starting,
+            Phase::Running,
+            Phase::Paused,
+            Phase::Stopped,
+        ] {
+            assert_eq!(
+                reported_phase(phase, || panic!("profiles scanned for {phase:?}")),
+                phase
+            );
+        }
+    }
 }

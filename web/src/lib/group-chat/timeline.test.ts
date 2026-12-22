@@ -3,6 +3,7 @@ import type { GroupRoomEvent, GroupRoomMember } from "@hermes/protocol";
 import {
   awaitingRoute,
   buildGroupTimeline,
+  handedOffThreads,
   memberLiveStatus,
   mergeRoomEvents,
   pausedDiscussions,
@@ -238,5 +239,56 @@ describe("userMessageStates（排队和停止后没人回答）", () => {
     expect(last(busy).status).toBe("queued");
     expect(last(busy).eventId).toBe("q2");
     expect(last(busy).attachments).toEqual([{ attachmentId: "att-1", kind: "image", name: "图.png", size: 10, mime: "image/png" }]);
+  });
+});
+
+/**
+ * Enzo-Win 上 1.0.4-qa.1 的真实形状：Hermes 自己托管时建群、成员答了一句（epoch 1），
+ * 网关起来后接管（authority.lost 2、authority.claimed 3），之后的事件都是 epoch 3。
+ */
+function handedOffRoom() {
+  nextSeq = 1;
+  const at = (event: GroupRoomEvent, epoch: number): GroupRoomEvent => ({ ...event, authority_epoch: epoch });
+  return [
+    at(ev("message.user", { text: "@alice 只回一行", thread_id: "t-old" }, { kind: "user", id: "desktop" }, "user:old"), 1),
+    at(ev("message.member", { text: "好的", member_id: "alice", discussion_event_id: "user:old", thread_id: "t-old" }, { kind: "member", id: "alice", profile: "alice" }, "dmessage:old"), 1),
+    at(ev("turn.settled", { member_id: "alice", passed: false, discussion_event_id: "user:old" }), 1),
+    at(ev("room.activity", { status: "settled", reason_code: "silent_round", discussion_event_id: "user:old", thread_id: "t-old" }), 1),
+    at(ev("authority.lost", { authority_epoch: 2 }, { kind: "system", id: "authority-control" }), 2),
+    at(ev("authority.claimed", { authority_epoch: 3 }, { kind: "system", id: "authority-control" }), 3),
+    at(ev("message.user", { text: "@alice 新话题", thread_id: "t-new" }, { kind: "user", id: "desktop" }, "user:new"), 3),
+    at(ev("message.member", { text: "收到", member_id: "alice", discussion_event_id: "user:new", thread_id: "t-new" }, { kind: "member", id: "alice", profile: "alice" }, "dmessage:new"), 3),
+  ];
+}
+
+describe("群聊服务接管之前的话题（内核 cn.4 接不上）", () => {
+  it("handedOffThreads：话题里有比现在 epoch 小的消息才算；老内核不带 epoch 时一个都不算", () => {
+    expect([...handedOffThreads(handedOffRoom())]).toEqual(["t-old"]);
+    expect(handedOffThreads(boundedDiscussion()).size).toBe(0);
+  });
+
+  it("接管之前暂停的讨论不能「继续」", () => {
+    const events = boundedDiscussion().map((event) => ({ ...event, authority_epoch: 1 }));
+    nextSeq = events.length + 1;
+    const claimed = { ...ev("authority.claimed", { authority_epoch: 3 }, { kind: "system", id: "authority-control" }), authority_epoch: 3 };
+    expect(pausedDiscussions(events, 5).get(5)?.actionable).toBe(true);
+    expect(pausedDiscussions([...events, claimed], 5).get(5)?.actionable).toBe(false);
+  });
+
+  it("卡住时的提示说清楚：接不上接管前的话题；刚启动没准备好的失败不再说「未知错误」", () => {
+    const events = handedOffRoom();
+    nextSeq = events.length + 1;
+    const stuck = { ...ev("member.unavailable", {
+      error: "Members could not be woken: message.member authority epoch does not match the room",
+      reason_code: "prepare_failed",
+    }), authority_epoch: 3 };
+    const draining = { ...ev("turn.failed", {
+      member_id: "alice", error: "runtime_draining", reason_code: "unknown", discussion_event_id: "user:new",
+    }), authority_epoch: 3 };
+    const texts = buildGroupTimeline([...events, stuck, draining], members)
+      .filter((item) => item.type === "notice")
+      .map((item) => (item as { text: string }).text);
+    expect(texts).toContain("这条消息接在群聊服务接管这个群之前的话题上，成员接不上，没有回复");
+    expect(texts).toContain("alice 没能回复：TA 刚启动，还没准备好，稍后再发一次");
   });
 });
