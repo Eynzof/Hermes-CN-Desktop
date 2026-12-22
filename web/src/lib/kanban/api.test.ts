@@ -6,6 +6,8 @@ import {
   $boardSlug,
   $pinnedBoards,
   __setKanbanRestForTests,
+  archiveBoard,
+  BoardArchiveError,
   bindKanban,
   boardKey,
   boardsKey,
@@ -13,6 +15,7 @@ import {
   movePinnedBoard,
   onEventsFrame,
   patchTask,
+  runningTaskCount,
   setBoardPinned,
   taskKey,
 } from "./api";
@@ -139,4 +142,106 @@ describe("看板数据层", () => {
       vi.useRealTimers();
     }
   });
+
+  describe("归档看板", () => {
+    const noWait = async () => undefined;
+
+    /** 模拟内核：DELETE 前 `failures` 次回 500（Windows 上看板文件夹被占用），之后成功。 */
+    function kernel(failures: number, opts: { status?: number; goneAfter?: number; onDelete?: () => void } = {}) {
+      let deletes = 0;
+      const live = new Set(["default", "team"]);
+      restore();
+      restore = __setKanbanRestForTests(async <T,>(path: string, o?: { method?: string; body?: unknown }) => {
+        calls.push({ path, method: o?.method, body: o?.body });
+        if (path === "/boards/team" && o?.method === "DELETE") {
+          deletes += 1;
+          opts.onDelete?.();
+          if (opts.goneAfter !== undefined && deletes > opts.goneAfter) live.delete("team");
+          if (deletes <= failures) throw new Error(`HTTP ${opts.status ?? 500}: Internal Server Error`);
+          live.delete("team");
+          return { result: { action: "archived", new_path: "/h/kanban/boards/_archived/team-1" }, current: "default" } as T;
+        }
+        if (path === "/boards") return { boards: [...live].map((slug) => ({ slug })), current: "default" } as T;
+        if (path.startsWith("/board")) return { columns: [], tenants: [], assignees: [], latest_event_id: 40, now: 0 } as T;
+        return {} as T;
+      });
+    }
+
+    const last = <T,>(items: T[]) => items[items.length - 1];
+
+    it("先关事件流再删：内核那头连着这个看板的数据库，Windows 上文件夹改不了名", async () => {
+      const { opener, opened } = fakeOpener();
+      let streamOpenAtDelete: boolean | null = null;
+      kernel(0, { onDelete: () => (streamOpenAtDelete = opened.some((entry) => !entry.closed)) });
+      const unbind = bindKanban(opener);
+      await flush();
+      await flush();
+      $boardSlug.set("team");
+      await flush();
+      await flush();
+      expect(last(opened).query().board).toBe("team");
+      await expect(archiveBoard("team", noWait)).resolves.toEqual({ new_path: "/h/kanban/boards/_archived/team-1" });
+      expect(streamOpenAtDelete).toBe(false);
+      unbind();
+    });
+
+    it("500 隔一会儿再试；一直失败就报 BoardArchiveError，事件流照旧开回这个看板", async () => {
+      kernel(5);
+      const { opener, opened } = fakeOpener();
+      const unbind = bindKanban(opener);
+      await flush();
+      await flush();
+      $boardSlug.set("team");
+      await flush();
+      await flush();
+      const before = opened.length;
+      const failed = await archiveBoard("team", noWait).catch((err: unknown) => err);
+      expect(failed).toBeInstanceOf(BoardArchiveError);
+      expect(String((failed as BoardArchiveError).failure)).toContain("HTTP 500");
+      expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(3);
+      await flush();
+      await flush();
+      expect(opened.length).toBeGreaterThan(before);
+      expect(last(opened).closed).toBe(false);
+      expect(last(opened).query().board).toBe("team");
+      unbind();
+    });
+
+    it("第二次成功就算成功", async () => {
+      kernel(1);
+      await expect(archiveBoard("team", noWait)).resolves.toEqual({ new_path: "/h/kanban/boards/_archived/team-1" });
+      expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(2);
+    });
+
+    it("再试前看板已经不在列表里：当作已归档，不再删", async () => {
+      kernel(5, { goneAfter: 0 });
+      await expect(archiveBoard("team", noWait)).resolves.toEqual({ new_path: "" });
+      expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
+    });
+
+    it("4xx 不重试，原样抛出", async () => {
+      kernel(5, { status: 400 });
+      const failed = await archiveBoard("team", noWait).catch((err: unknown) => err);
+      expect(failed).not.toBeInstanceOf(BoardArchiveError);
+      expect(String(failed)).toContain("HTTP 400");
+      expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
+    });
+
+    it("运行中的任务数从看板快照里数", async () => {
+      restore();
+      restore = __setKanbanRestForTests(async <T,>(path: string) => {
+        if (path === "/board?board=team")
+          return {
+            columns: [
+              { name: "ready", tasks: [{ id: "a" }] },
+              { name: "running", tasks: [{ id: "b" }, { id: "c" }] },
+            ],
+          } as T;
+        throw new Error("HTTP 404: no");
+      });
+      await expect(runningTaskCount("team")).resolves.toBe(2);
+      await expect(runningTaskCount("gone")).resolves.toBeNull();
+    });
+  });
 });
+

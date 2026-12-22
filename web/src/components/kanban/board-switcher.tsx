@@ -12,10 +12,11 @@ import { useConfirm } from "@/lib/use-confirm";
 import {
   $boardSlug,
   $pinnedBoards,
+  archiveBoard,
+  BoardArchiveError,
   type BoardProjectChoice,
   boardsKey,
   createBoard,
-  deleteBoard,
   exportBoard,
   fetchAgentProjects,
   fetchBoards,
@@ -24,9 +25,11 @@ import {
   movePinnedBoard,
   projectFields,
   projectsKey,
+  runningTaskCount,
   setBoardPinned,
   updateBoard,
   useKanbanScope,
+  withKanbanEventsPaused,
 } from "@/lib/kanban/api";
 import { boardSlugFromName, errText } from "@/lib/kanban/format";
 import { useAtomValue } from "@/lib/kanban/store";
@@ -405,22 +408,38 @@ export function BoardSwitcher() {
   const current = useMemo(() => boards?.boards.find((meta) => meta.slug === currentSlug), [boards, currentSlug]);
 
   // 归档而不是删除，误点也能找回；内核把当前看板退回 default，这边也跟着清掉选择。
+  // 有任务在跑先说清楚：执行进程占着看板文件夹，Windows 上改不了名，删不掉。
   const archive = async (target: BoardMeta) => {
+    const running = await runningTaskCount(target.slug);
     const ok = await confirm({
       title: K.deleteBoardTitle(target.name || target.slug),
-      body: K.deleteBoardConfirm,
+      body: running ? (
+        <>
+          <p>{K.deleteBoardConfirm}</p>
+          <p>{K.deleteBoardRunning(running)}</p>
+        </>
+      ) : (
+        K.deleteBoardConfirm
+      ),
       confirmLabel: K.delete,
       danger: true,
     });
     if (!ok) return;
     try {
-      const { result } = await deleteBoard(target.slug);
-      $boardSlug.set("");
-      setBoardPinned(target.slug, false);
-      void qc.invalidateQueries({ queryKey: boardsKey(scope) });
-      kanbanNotify({ kind: "success", message: K.boardArchived(result.new_path) });
+      // 事件流整个关着，直到选择换到别的看板：不在已归档的看板上重开一次。
+      await withKanbanEventsPaused(async () => {
+        const result = await archiveBoard(target.slug);
+        $boardSlug.set("");
+        setBoardPinned(target.slug, false);
+        kanbanNotify({ kind: "success", message: K.boardArchived(result.new_path) });
+      });
     } catch (err) {
-      kanbanNotify({ kind: "error", message: errText(err) });
+      kanbanNotify({
+        kind: "error",
+        message: err instanceof BoardArchiveError ? K.boardArchiveFailed(errText(err.failure)) : errText(err),
+      });
+    } finally {
+      void qc.invalidateQueries({ queryKey: boardsKey(scope) });
     }
   };
 

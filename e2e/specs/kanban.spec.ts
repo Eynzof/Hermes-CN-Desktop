@@ -278,6 +278,19 @@ test("KAN-05 新建并切换看板", async ({ page, request }) => {
   // 选中的看板记在本地：刷新后还在原看板。
   await page.reload();
   await expect(page.getByRole("button", { name: `看板：${defaultLabel}` })).toBeVisible();
+
+  // 删除（归档）第二个看板：删的是页面开着的看板，事件流先关掉再删（Windows 上内核连着它的
+  // 数据库时文件夹改不了名）；归档后回到原看板，内核列表里没有它，标签也取消固定。
+  await tabs.filter({ hasText: SECOND_BOARD }).click();
+  await expect(page.getByRole("button", { name: `看板：${SECOND_BOARD}` })).toBeVisible();
+  await page.getByRole("button", { name: `看板：${SECOND_BOARD}` }).click();
+  await page.getByRole("menuitem", { name: "删除" }).click();
+  const confirmDelete = page.getByRole("dialog").filter({ hasText: `确定删除“${SECOND_BOARD}”？` });
+  await confirmDelete.getByRole("button", { name: "删除" }).click();
+  await expect(toasts(page).getByText(/看板已归档/)).toBeVisible();
+  await expect(page.getByRole("button", { name: `看板：${defaultLabel}` })).toBeVisible();
+  await expect.poll(async () => (await boards(request)).boards.some((meta) => meta.name === SECOND_BOARD)).toBe(false);
+  await expect(tabs).toHaveText([defaultLabel]);
 });
 
 test("KAN-09 改默认负责人提示重启网关", async ({ page, request }) => {

@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ConfirmProvider } from "@/lib/use-confirm";
 import { $boardSlug, $introDismissed, __setKanbanRestForTests } from "@/lib/kanban/api";
+import { $kanbanToasts } from "@/lib/kanban/toast";
 import type { KanbanBoard } from "@/lib/kanban/types";
 import { KanbanBoardPage, lanePhaseSignature, moveCard, prunedLaneOverrides, removeCard } from "./board";
 import { eventText } from "./task-drawer";
@@ -314,5 +315,42 @@ describe("看板页", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(writes).toHaveLength(0);
   });
+
+  it("删看板：有任务在跑先提醒；内核改名失败时说清楚看板和任务都还在，选择不变", async () => {
+    restore();
+    let deletes = 0;
+    restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { method?: string }) => {
+      if (path === "/boards/team" && opts?.method === "DELETE") {
+        deletes += 1;
+        throw new Error("HTTP 500: Internal Server Error");
+      }
+      if (path === "/boards")
+        return {
+          boards: [
+            { slug: "default", name: "默认看板", total: 3 },
+            { slug: "team", name: "团队", total: 3 },
+          ],
+          current: "default",
+        } as T;
+      if (path.startsWith("/board")) return BOARD as T;
+      if (path === "/orchestration")
+        return { orchestrator_profile: "", default_assignee: "", auto_decompose: false, resolved_orchestrator_profile: "default", resolved_default_assignee: "default" } as T;
+      return {} as T;
+    });
+    $kanbanToasts.set([]);
+    $boardSlug.set("team");
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "看板：团队" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/还有 1 个任务在运行/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
+    await waitFor(() => expect($kanbanToasts.get().some((toast) => toast.kind === "error")).toBe(true), { timeout: 4_000 });
+    const error = $kanbanToasts.get().find((toast) => toast.kind === "error");
+    expect(error?.message).toContain("看板没有删除");
+    expect(error?.message).toContain("看板和其中的任务都还在");
+    expect(deletes).toBe(3);
+    expect($boardSlug.get()).toBe("team");
+  }, 10_000);
 });
 
