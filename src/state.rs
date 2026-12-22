@@ -195,20 +195,37 @@ impl DashboardHandle {
 }
 
 impl DashboardHandle {
-    /// App exit (and 停止内核, `runtime_manager::stop_managed_backend`): stop
-    /// the dashboard, then the gateways it left behind (v1.0 kernels run them
-    /// detached from our process tree, so the dashboard stop misses them). `stop_with_token` clears `owns_process`
-    /// once the dashboard is down, so ownership is read before stopping.
+    /// App exit (and 停止内核, `runtime_manager::stop_managed_backend`): the
+    /// gateways this app started (v1.0 kernels run them detached from our
+    /// process tree, so the dashboard stop misses them), then the dashboard.
+    ///
+    /// The dashboard goes last because it is what can hand the running kanban
+    /// tasks back to the queue (`kanban_exit`): once before the gateways stop,
+    /// and once more after they have ended, for a task a dispatcher started in
+    /// between. A task whose worker is just stopped counts as crashed instead.
     pub fn stop_for_app_exit(&mut self, session_token: Option<&str>, hermes_home: &str) -> bool {
-        let owned = self.owns_process;
-        let stopped = self.stop_with_token(session_token);
-        if owned {
+        if self.owns_process {
+            let api_base = self.api_base_url.clone();
+            let reached = crate::kanban_exit::requeue_running_tasks(
+                &api_base,
+                session_token,
+                crate::kanban_exit::FIRST_PASS_BUDGET,
+            )
+            .is_some();
             // A dashboard on a named profile has the gateway run from the
             // runtime's root (v1 kernels: one gateway serves every profile);
             // this cleans up there too.
-            crate::gateway_watchdog::stop_app_gateways_for_exit(hermes_home);
+            crate::gateway_watchdog::stop_app_gateways_for_exit_with(hermes_home, &|| {
+                if reached {
+                    crate::kanban_exit::requeue_running_tasks(
+                        &api_base,
+                        session_token,
+                        crate::kanban_exit::SECOND_PASS_BUDGET,
+                    );
+                }
+            });
         }
-        stopped
+        self.stop_with_token(session_token)
     }
 }
 
@@ -442,6 +459,71 @@ mod tests {
         let _ = worker.wait();
         std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
         assert!(exited, "the kanban worker should be stopped on app exit");
+    }
+
+    /// Review of #804 (M1): a gateway's dispatcher tick that was running when
+    /// the signal came runs to its end and may start a worker after the signal.
+    /// App exit waits for the gateway to end before its last sweep.
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn app_exit_stops_a_worker_the_gateway_started_after_its_signal() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let home = dir.path().join("hermes-home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", dir.path());
+        let worker_pid_file = dir.path().join("worker.pid");
+
+        // On SIGTERM: start a worker, then take a while to end.
+        let script = format!(
+            "trap 'HERMES_DESKTOP_MANAGED=1 /bin/sh -c \"sleep 30; true\" -P -m hermes_cli.kanban_worker_client & echo $! > {}; sleep 0.6; exit 0' TERM; while :; do sleep 0.05; done",
+            worker_pid_file.display()
+        );
+        let mut gateway = std::process::Command::new("/bin/sh")
+            .args(["-c", &script, "gateway", "run", "--quiet", "--idle-exit"])
+            .env("HERMES_HOME", &home)
+            .env("HERMES_DESKTOP_MANAGED", "1")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = gateway.id();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::fs::write(
+            home.join("gateway.pid"),
+            serde_json::json!({"pid": pid, "kind": "hermes-gateway",
+                "argv": ["hermes", "gateway", "run", "--quiet", "--idle-exit"]})
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut handle = owned_handle_without_process();
+        handle.stop_for_app_exit(None, home.to_str().unwrap());
+
+        let worker = std::fs::read_to_string(&worker_pid_file)
+            .ok()
+            .and_then(|text| text.trim().parse::<i32>().ok());
+        let mut worker_gone = false;
+        if let Some(worker) = worker {
+            for _ in 0..30 {
+                if unsafe { libc::kill(worker, 0) } != 0 {
+                    worker_gone = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            unsafe { libc::kill(worker, libc::SIGKILL) };
+        }
+        unsafe { libc::killpg(pid as i32, libc::SIGKILL) };
+        let _ = gateway.wait();
+        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        assert!(
+            worker.is_some(),
+            "the stand-in gateway should have started a worker"
+        );
+        assert!(
+            worker_gone,
+            "a worker the gateway started after its signal should be stopped on app exit"
+        );
     }
 
     /// Spawn a stand-in `gateway run --idle-exit` (what the kernel starts when
