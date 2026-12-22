@@ -160,6 +160,25 @@ export const MessagingPlatformTestResponse = z
   .passthrough();
 export type MessagingPlatformTestResponse = z.infer<typeof MessagingPlatformTestResponse>;
 
+// ── Pairing (/api/pairing) ─────────────────────────────────────────────
+
+const PairingUser = z
+  .object({
+    platform: z.string(),
+    user_id: z.string(),
+    user_name: z.string().nullable().optional(),
+  })
+  .passthrough();
+export type PairingUser = z.infer<typeof PairingUser>;
+
+export const PairingListResponse = z
+  .object({
+    pending: z.array(PairingUser.extend({ request_id: z.string(), age_minutes: z.number() })),
+    approved: z.array(PairingUser),
+  })
+  .passthrough();
+export type PairingListResponse = z.infer<typeof PairingListResponse>;
+
 // ── Sessions (/api/sessions) ──────────────────────────────────────────
 
 export const SessionSummary = z.object({

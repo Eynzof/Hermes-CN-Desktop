@@ -1,0 +1,19 @@
+.panel { display: grid; gap: 12px; border: 1px solid var(--h-line); background: var(--h-bg-pane); padding: 16px; }
+.head { display: grid; gap: 4px; }
+.head b { color: var(--h-text); font-size: 13px; }
+.head span { color: var(--h-text-2); font-size: 12px; line-height: 1.6; }
+.list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 1px solid var(--h-line-soft); background: var(--h-bg-soft); padding: 12px; }
+.who { display: grid; gap: 4px; min-width: 0; }
+.who b { overflow: hidden; color: var(--h-text); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.who span { color: var(--h-text-3); font-size: 12px; line-height: 1.6; }
+.who code { font-family: var(--h-font-mono); font-size: 11px; }
+.allow { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 8px; height: var(--h-button-height-md); border: 1px solid var(--h-accent); color: var(--h-accent-contrast); background: var(--h-accent); padding: 0 16px; font-size: 13px; cursor: pointer; }
+.allow:hover:not(:disabled) { background: color-mix(in srgb, var(--h-accent) 88%, var(--h-text)); }
+.allow:focus-visible { outline: 2px solid color-mix(in srgb, var(--h-accent) 45%, transparent); outline-offset: 2px; }
+.allow:disabled { opacity: .45; cursor: not-allowed; }
+.empty, .done, .error, .approved { margin: 0; font-size: 12px; line-height: 1.6; }
+.empty, .approved { color: var(--h-text-3); }
+.approved { overflow-wrap: anywhere; }
+.done { color: var(--h-ok); }
+.error { color: var(--h-err); }

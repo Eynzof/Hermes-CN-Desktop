@@ -502,7 +502,7 @@ export interface SwitchProfileInput {
 
 // Desktop-only IM onboarding bridge types. Secrets are returned as
 // RedactedValue and must not be cached or rendered in plaintext.
-export type ImPlatform = "feishu" | "weixin";
+export type ImPlatform = "feishu" | "weixin" | "dingtalk";
 
 export interface ImOnboardingStateInput {
   platform: ImPlatform;
@@ -580,6 +580,8 @@ export interface ImManualCredentials {
   token?: string;
   baseUrl?: string;
   userId?: string;
+  clientId?: string;
+  clientSecret?: string;
 }
 
 export interface ImOnboardingApplyInput {

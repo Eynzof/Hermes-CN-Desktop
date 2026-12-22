@@ -1,0 +1,71 @@
+import { useState } from "react";
+import { UserCheck } from "lucide-react";
+import type { PairingUser } from "@hermes/protocol";
+import { useApprovePairing, usePairing } from "@/hooks/use-pairing";
+import s from "./pairing-requests.module.css";
+
+const displayName = (user: PairingUser) => user.user_name?.trim() || "没有显示名字的人";
+
+function ageText(minutes: number): string {
+  return minutes < 1 ? "刚刚" : `${minutes} 分钟前`;
+}
+
+export function approveErrorText(error: Error): string {
+  return /HTTP 404/.test(error.message)
+    ? "这条申请已经过期（申请 1 小时内有效）。请对方再发一条消息，会重新出现在这里。"
+    : "没能允许，请稍后再试。如果一直不行，重启 Hermes 后再点。";
+}
+
+/** 逐个允许陌生人使用机器人。任何走内核配对的消息平台都能用。 */
+export function PairingRequests({ platform, platformLabel }: { platform: string; platformLabel: string }) {
+  const pairing = usePairing(platform);
+  const approve = useApprovePairing(platform);
+  const [allowed, setAllowed] = useState<string | null>(null);
+  const pending = pairing.data?.pending ?? [];
+  const approved = pairing.data?.approved ?? [];
+
+  const allow = (requestId: string, name: string) => {
+    setAllowed(null);
+    approve.mutate(requestId, { onSuccess: () => setAllowed(name) });
+  };
+
+  return (
+    <section className={s.panel} aria-label={`${platformLabel}使用申请`}>
+      <div className={s.head}>
+        <b>{pending.length ? `${pending.length} 个人在等你允许` : "谁在等你允许"}</b>
+        <span>允许后，对方可以让 Hermes 在这台电脑上做事。只允许你认识、信得过的人。</span>
+      </div>
+      {pairing.isError ? <p className={s.error} role="alert">暂时读不到申请，正在自动重试。</p> : null}
+      {pending.length ? (
+        <ul className={s.list}>
+          {pending.map((item) => {
+            const name = displayName(item);
+            const busy = approve.isPending && approve.variables === item.request_id;
+            return (
+              <li key={item.request_id}>
+                <div className={s.who}>
+                  <b title={name}>{name}</b>
+                  <span>想和 Hermes 对话 · {ageText(item.age_minutes)} · 编号末尾 <code>{item.user_id.slice(-6)}</code></span>
+                </div>
+                <button
+                  className={s.allow}
+                  type="button"
+                  onClick={() => allow(item.request_id, name)}
+                  disabled={approve.isPending}
+                  aria-label={`允许 ${name}`}
+                >
+                  <UserCheck size={16} aria-hidden="true" />{busy ? "正在允许…" : "允许"}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : pairing.isSuccess ? (
+        <p className={s.empty}>现在没有人在等。别人第一次在{platformLabel}里私聊机器人，就会出现在这里。</p>
+      ) : null}
+      {allowed ? <p className={s.done} role="status">已允许 {allowed}。请对方再发一条消息，就能收到回复。</p> : null}
+      {approve.error ? <p className={s.error} role="alert">{approveErrorText(approve.error)}</p> : null}
+      {approved.length ? <p className={s.approved}>已经允许：{approved.map(displayName).join("、")}</p> : null}
+    </section>
+  );
+}
