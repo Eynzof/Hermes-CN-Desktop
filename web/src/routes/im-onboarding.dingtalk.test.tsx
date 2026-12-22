@@ -180,6 +180,24 @@ describe("扫码", () => {
     await waitFor(() => expect(desktop.imOnboardingApply).toHaveBeenCalledTimes(1), { timeout: 4_000 });
   });
 
+  it("配置还没读完就点扫码，读完后照样继续；读不到就说明", async () => {
+    const state = await desktop.imOnboardingState();
+    let ready = (_: unknown) => {};
+    desktop.imOnboardingState.mockImplementation(() => new Promise((resolve) => { ready = resolve; }));
+    const { unmount } = open();
+    fireEvent.click((await screen.findAllByRole("button", { name: "生成二维码" }))[0]!);
+    expect(desktop.imOnboardingBegin).not.toHaveBeenCalled();
+    ready(state);
+    await waitFor(() => expect(desktop.imOnboardingBegin).toHaveBeenCalledTimes(1));
+    unmount();
+
+    desktop.imOnboardingState.mockRejectedValue(new Error("读不到配置"));
+    open();
+    fireEvent.click((await screen.findAllByRole("button", { name: "生成二维码" }))[0]!);
+    expect((await screen.findAllByText(/读不到配置/)).length).toBeGreaterThan(0);
+    expect(desktop.imOnboardingBegin).toHaveBeenCalledTimes(1);
+  });
+
   it("保存失败时能重试，不用重新扫码", async () => {
     desktop.imOnboardingApply.mockRejectedValueOnce(new Error("钉钉暂时没有响应，还没有保存。"));
     open();

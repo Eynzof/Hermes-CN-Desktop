@@ -1610,11 +1610,11 @@ function DingtalkRoute() {
   const jumpToQr = () => qrAnchorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   const start = () => {
     testPlatform.reset();
-    onboarding.start(() => window.requestAnimationFrame(jumpToQr));
+    void onboarding.start(() => window.requestAnimationFrame(jumpToQr));
   };
   const saveManual = () => {
     testPlatform.reset();
-    onboarding.save({ clientId: clientId.trim(), clientSecret: clientSecret.trim() });
+    void onboarding.save({ clientId: clientId.trim(), clientSecret: clientSecret.trim() });
   };
   useEffect(() => {
     if (saveState === "saved") setClientSecret("");
@@ -1661,7 +1661,7 @@ function DingtalkRoute() {
         <div className={s.errorBox} role="alert">
           <XCircle size={16} />
           <span>{onboarding.saveError}</span>
-          {savedManually ? null : <button className={s.inlineBtn} type="button" onClick={() => onboarding.save()}>再试一次</button>}
+          {savedManually ? null : <button className={s.inlineBtn} type="button" onClick={() => void onboarding.save()}>再试一次</button>}
         </div>
       ) : null}
       <ApplyResult result={result} />
@@ -1673,7 +1673,7 @@ function DingtalkRoute() {
       <div className={s.wrap}>
         <main className={s.mainCol}>
           <Hero platform="dingtalk" stateSub={`当前档案：${profile}`} onPrimary={start} primaryBusy={busy} />
-          <ActionFeedback busy={onboarding.beginning} error={onboarding.beginError} flow={showQr ? flow : null} status={status} onJump={jumpToQr} />
+          <ActionFeedback busy={onboarding.beginning} error={onboarding.beginError ?? stateQuery.error} flow={showQr ? flow : null} status={status} onJump={jumpToQr} />
           <MetaStrip platform="dingtalk" profile={profile} statusData={statusQuery.data} configured={configured} platformInfo={platformInfo} gatewayStart={gatewayStart} />
           {problem ? (
             <div className={s.actionFeedback} data-tone={problem.level === "error" ? "error" : "info"} role="status">
@@ -1749,7 +1749,6 @@ function DingtalkRoute() {
               : "先扫码，再回来看连接状态。"}
           />
           <DiagnosticAssistant bundle={diagnosticBundle} onAskHermes={askHermesToDiagnose} asking={diagnosticPending} askError={diagnosticError} />
-          {stateQuery.error ? <div className={s.errorBox}><XCircle size={16} />{textFromError(stateQuery.error)}</div> : null}
         </main>
       </div>
     </SectionShell>

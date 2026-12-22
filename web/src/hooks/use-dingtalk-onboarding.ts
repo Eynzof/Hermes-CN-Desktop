@@ -47,7 +47,12 @@ export function useDingtalkOnboarding() {
   const flow = session?.flow ?? null;
   const status = session?.poll?.status ?? flow?.status;
 
-  const start = (onReady?: () => void) => {
+  // 页面刚打开、配置还没读完时就点了按钮：等读完再继续，不能没有反应。
+  // 读不到时原因在 stateQuery.error 里，由页面显示。
+  const resolveHome = async () => home ?? (await stateQuery.refetch({ cancelRefetch: false })).data?.hermesHome;
+
+  const start = async (onReady?: () => void) => {
+    const home = await resolveHome();
     if (!home) return;
     poll.reset();
     begin.mutate({ platform: "dingtalk" }, {
@@ -70,7 +75,8 @@ export function useDingtalkOnboarding() {
   const polling = Boolean(flow) && !TERMINAL.has(status ?? "");
   useVisibleInterval(pollOnce, polling ? Math.max(2, flow?.intervalSeconds ?? 3) * 1000 : null, { catchUpOnVisible: true });
 
-  const save = (credentials?: DingtalkManualCredentials) => {
+  const save = async (credentials?: DingtalkManualCredentials) => {
+    const home = await resolveHome();
     if (!home) return;
     const flowId = credentials ? undefined : flow?.flowId;
     const input: ImOnboardingApplyInput = {
@@ -93,7 +99,7 @@ export function useDingtalkOnboarding() {
   // 扫码成功后自动保存并启动，用户不用再点一次。
   const readyToSave = status === "confirmed" && session?.save === "idle";
   useEffect(() => {
-    if (readyToSave) save();
+    if (readyToSave) void save();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 每个二维码只自动保存一次，由 session.save 控制
   }, [readyToSave]);
 
