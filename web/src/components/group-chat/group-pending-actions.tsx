@@ -46,7 +46,10 @@ interface GroupPendingActionsProps {
   onDiscard: (input: { taskId: string; memberId: string; executionGeneration: number }) => void;
   /** 群卡在「成员没能加入讨论」时，内核记下的原因（最近一条 prepare_failed 的 error）。 */
   stallError?: string;
-  /** 停止卡住的讨论，再让群重新准备一次：之后发的消息成员会照常回复。 */
+  /**
+   * 停止群里全部讨论（内核的停止对整个群生效：卡住的和排在它后面、还没回答的消息都不再回答），
+   * 再让群重新准备一次：之后发的消息成员会照常回复。
+   */
   onClearStall?: (taskId: string) => void;
 }
 
@@ -130,9 +133,9 @@ export function GroupPendingActions({
               </div>
               <div className={s.desc}>
                 {handoff
-                  ? "卡住的消息接在群聊服务接管这个群之前的话题上，成员接不上，重试也没用。停止卡住的讨论后就能接着用这个群；没回答的消息可以放回输入框重新发。"
+                  ? "卡住的消息接在群聊服务接管这个群之前的话题上，成员接不上，重试也没用。点「停止全部讨论」后就能接着用这个群：群里所有还没回答的消息（包括卡住之后发的）都不再回答，可以放回输入框重新发。"
                   : preparing
-                    ? "可能是网络中断或 Hermes 重启了。先重试一次；一直不行的话停止卡住的讨论，没回答的消息可以放回输入框重新发。"
+                    ? "可能是网络中断或 Hermes 重启了。先重试一次；一直不行的话点「停止全部讨论」：群里所有还没回答的消息都不再回答，可以放回输入框重新发。"
                     : "可能是网络中断或 Hermes 重启了。确认后重试一次。"}
               </div>
               <div className={s.actions}>
@@ -160,7 +163,7 @@ export function GroupPendingActions({
                     disabled={busy}
                     onClick={() => onClearStall(action.task_id!)}
                   >
-                    停止卡住的讨论
+                    停止全部讨论
                   </Button>
                 ) : null}
               </div>

@@ -8,7 +8,7 @@ import { ProfileAvatar } from "@/components/bots/profile-avatar";
 import { useStartGroupGateway } from "@/hooks/use-start-group-gateway";
 import {
   useGroupCapabilities,
-  useGroupGatewayPhase,
+  useGroupGatewayState,
   useGroupRooms,
   useGroupsLiveSync,
   type GroupGatewayPhase,
@@ -39,7 +39,7 @@ export function GroupsRoute() {
   const navigate = useNavigate();
   const capabilities = useGroupCapabilities();
   const rooms = useGroupRooms();
-  const gatewayPhase = useGroupGatewayPhase();
+  const { phase: gatewayPhase, holdWrites } = useGroupGatewayState();
   const gatewayStart = useStartGroupGateway();
   const [creating, setCreating] = useState(false);
   const unsupported =
@@ -50,7 +50,8 @@ export function GroupsRoute() {
   const gatewayHint = GATEWAY_HINT[gatewayPhase];
   // 网关正在起来时建的群由 Hermes 自己托管，网关一起来就会移交过去；移交前成员说过的话，
   // 内核 cn.4 之后接不上。等网关起来再建。
-  const createBlocked = gatewayPhase === "starting" ? "群聊服务启动中，稍等一下再建群" : "";
+  // 最多拦 GATEWAY_START_HOLD_MS；已暂停、已停止、状态查不到都不拦。
+  const createBlocked = holdWrites ? "群聊服务启动中，稍等一下再建群" : "";
 
   const list = (rooms.data ?? []).filter((room) => !room.disbanded_at);
 

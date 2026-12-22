@@ -39,6 +39,12 @@ export function knownReasonText(reason: unknown): string {
  * not match the room`）：独立后端建的群在网关起来后移交给网关，epoch 变大，旧话题里的事件
  * 就过不了校验。
  */
+/** 重试时内核说已经没有要重试的了（群已经不卡了）。 */
+export function isNothingToRetry(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return /no retryable room task/i.test(text);
+}
+
 export function isHandoffMismatch(error: unknown): boolean {
   return typeof error === "string" && /authority epoch does not match/i.test(error);
 }

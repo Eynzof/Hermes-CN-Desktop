@@ -20,6 +20,8 @@ const h = vi.hoisted(() => ({
   methods: ["groups.create"] as string[],
   upload: vi.fn(),
   gatewayPhase: "off" as string,
+  /** 不设就按 gatewayPhase === "starting"。 */
+  gatewayHold: undefined as boolean | undefined,
   driver: null as null | Record<string, unknown>,
   actions: null as null | Record<string, { isPending: boolean; mutateAsync: ReturnType<typeof vi.fn> }>,
 }));
@@ -36,7 +38,7 @@ vi.mock("@/hooks/use-group-chat", () => ({
     driver: h.driver ?? { running: true, working: false, member_activity: [], pending_actions: [] },
     busy: false,
   }),
-  useGroupGatewayPhase: () => h.gatewayPhase,
+  useGroupGatewayState: () => ({ phase: h.gatewayPhase, holdWrites: h.gatewayHold ?? h.gatewayPhase === "starting" }),
   useSendGroupMessage: () => ({ isPending: false, mutate: h.mutate }),
   useGroupRoomActions: () =>
     (h.actions ??= {
@@ -127,6 +129,7 @@ describe("群聊页面", () => {
     h.sendResults = [];
     h.timeline = null;
     h.gatewayPhase = "off";
+    h.gatewayHold = undefined;
     h.driver = null;
     h.actions = null;
     h.openChat.mockReset();
@@ -531,6 +534,7 @@ describe("群聊服务接管之前的话题（内核 cn.4 接不上，接上去�
     h.sendResults = [];
     h.timeline = null;
     h.gatewayPhase = "off";
+    h.gatewayHold = undefined;
     h.driver = null;
     h.actions = null;
     h.profiles = [profile("alice", "Alice 的描述"), profile("bob", "")];
@@ -606,7 +610,18 @@ describe("群聊服务接管之前的话题（内核 cn.4 接不上，接上去�
     expect(screen.getByRole("button", { name: "排队发送" })).toBeTruthy();
   });
 
-  it("群卡住了：「停止卡住的讨论」先停止，再让群重新准备一次", async () => {
+  it("网关启动太久（超过上限）、已暂停、已停止：照常能发", () => {
+    for (const [phase, hold] of [["starting", false], ["paused", undefined], ["stopped", undefined]] as const) {
+      h.gatewayPhase = phase;
+      h.gatewayHold = hold;
+      renderRoom();
+      const input = screen.getByLabelText("群聊消息") as HTMLTextAreaElement;
+      expect(input.disabled).toBe(false);
+      cleanup();
+    }
+  });
+
+  it("群卡住了：「停止全部讨论」先停止，再让群重新准备一次", async () => {
     const log = handedOffLog();
     log.data.events.push({
       room_id: "room-1",
@@ -630,11 +645,102 @@ describe("群聊服务接管之前的话题（内核 cn.4 接不上，接上去�
     };
     renderRoom();
     expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "停止卡住的讨论" }));
+    fireEvent.click(screen.getByRole("button", { name: "停止全部讨论" }));
     await waitFor(() => expect(h.actions!.retry!.mutateAsync).toHaveBeenCalledWith({ taskId: "prepare:room-1" }));
     expect(h.actions!.stop!.mutateAsync).toHaveBeenCalledTimes(1);
     expect(h.actions!.stop!.mutateAsync.mock.invocationCallOrder[0]!).toBeLessThan(
       h.actions!.retry!.mutateAsync.mock.invocationCallOrder[0]!,
     );
+  });
+
+  /** 卡住的群：日志里记着 logError，群状态里现在的原因是 lastError。 */
+  function stalledRoom(logError: string, lastError?: string) {
+    const log = handedOffLog();
+    log.data.events.push({
+      room_id: "room-1",
+      seq: 5,
+      event_id: "prepare-stalled:4",
+      kind: "member.unavailable",
+      actor: { kind: "gateway", id: "install:x" },
+      authority_epoch: 3,
+      payload: { error: logError, reason_code: "prepare_failed" },
+      created_at: 1_800_000_005,
+    } as never);
+    h.log = log;
+    h.driver = {
+      running: true,
+      working: false,
+      member_activity: [],
+      last_error: lastError,
+      pending_actions: [{ kind: "retry", member_id: "alice", task_id: "prepare:room-1", execution_generation: 1 }],
+    };
+  }
+  const HANDOFF = "Members could not be woken: message.member authority epoch does not match the room";
+
+  it("现在的原因以群状态（last_error）为准，日志里那条可能已经过时", () => {
+    stalledRoom("Members could not be woken: unknown Discussion member 'bob'", HANDOFF);
+    const { unmount } = renderRoom();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(screen.getByRole("button", { name: "停止全部讨论" })).toBeTruthy();
+    unmount();
+
+    stalledRoom(HANDOFF, "Members could not be woken: database is locked");
+    renderRoom();
+    expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
+  });
+
+  it("停止失败：显示错误，不再去准备", async () => {
+    stalledRoom(HANDOFF, HANDOFF);
+    h.actions = {
+      stop: { isPending: false, mutateAsync: vi.fn().mockRejectedValue(new Error("request timeout")) },
+      resume: mutation(),
+      approve: mutation(),
+      retry: mutation(),
+      discard: mutation(),
+    };
+    renderRoom();
+    fireEvent.click(screen.getByRole("button", { name: "停止全部讨论" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(h.actions.retry!.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("停止后再准备还是失败：显示错误；内核说已经不卡了不算错", async () => {
+    stalledRoom(HANDOFF, HANDOFF);
+    h.actions = {
+      stop: mutation(),
+      resume: mutation(),
+      approve: mutation(),
+      retry: { isPending: false, mutateAsync: vi.fn().mockRejectedValue(new Error("database is locked")) },
+      discard: mutation(),
+    };
+    const { unmount } = renderRoom();
+    fireEvent.click(screen.getByRole("button", { name: "停止全部讨论" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("database is locked");
+    unmount();
+
+    h.actions.retry = {
+      isPending: false,
+      mutateAsync: vi.fn().mockRejectedValue(new Error("no retryable room task matches task_id")),
+    };
+    renderRoom();
+    fireEvent.click(screen.getByRole("button", { name: "停止全部讨论" }));
+    await waitFor(() => expect(h.actions!.retry!.mutateAsync).toHaveBeenCalled());
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("停止还没返回：按钮禁用，不会重复停止", () => {
+    stalledRoom(HANDOFF, HANDOFF);
+    h.actions = {
+      stop: { isPending: true, mutateAsync: vi.fn() },
+      resume: mutation(),
+      approve: mutation(),
+      retry: mutation(),
+      discard: mutation(),
+    };
+    renderRoom();
+    const button = screen.getByRole("button", { name: "停止全部讨论" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(h.actions.stop!.mutateAsync).not.toHaveBeenCalled();
   });
 });

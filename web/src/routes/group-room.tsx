@@ -26,9 +26,9 @@ import {
   useGroupRoomActions,
   useGroupsLiveSync,
   useSendGroupMessage,
-  useGroupGatewayPhase,
+  useGroupGatewayState,
 } from "@/hooks/use-group-chat";
-import { groupErrorText, isGroupNotFound, ROUTING_LABELS } from "@/lib/group-chat/labels";
+import { groupErrorText, isGroupNotFound, isNothingToRetry, ROUTING_LABELS } from "@/lib/group-chat/labels";
 import { memberLabel } from "@/lib/group-chat/roster";
 import { useSpeechPlayback } from "@/hooks/use-speech-playback";
 import { sendAttemptFor, type PendingSend } from "@/lib/group-chat/sync";
@@ -183,12 +183,15 @@ function GroupRoom() {
   // 日志还没成功加载过：不显示「群已建好」，也先不让发言（发了也看不到前面的记录）。
   const logMissing = !log.data;
   // 网关正在起来、马上要接管群：这时发的话可能横跨移交，内核 cn.4 接不上，等它起来再发。
-  const gatewayStarting = useGroupGatewayPhase() === "starting";
+  // 最多拦 GATEWAY_START_HOLD_MS；已暂停、已停止、状态查不到都不拦。
+  const gatewayStarting = useGroupGatewayState().holdWrites;
   const composerBlocked = logMissing ? "聊天记录还没加载出来" : gatewayStarting ? "群聊服务启动中，稍等一下再发" : "";
   // 群聊服务接管之前的话题：回复、放回输入框时另起话题（见 handedOffThreads）。
   const handedOff = useMemo(() => handedOffThreads(events ?? []), [events]);
-  // 群卡在「成员没能加入讨论」时内核记下的原因。
+  // 群卡在「成员没能加入讨论」时现在的原因：优先用群状态里的 last_error（每次准备失败都更新）；
+  // 日志里的 prepare_failed 只在第一次卡住时写一条，之后可能已经过时。
   const stallError = useMemo(() => {
+    if (driver?.last_error) return driver.last_error;
     for (let index = (events?.length ?? 0) - 1; index >= 0; index -= 1) {
       const event = events![index]!;
       if (event.kind === "member.unavailable" && event.payload.reason_code === "prepare_failed") {
@@ -196,7 +199,7 @@ function GroupRoom() {
       }
     }
     return "";
-  }, [events]);
+  }, [events, driver?.last_error]);
 
   // 新内容到了：用户本来就在底部附近才跟着滚，正在往上翻历史时不打扰。
   useLayoutEffect(() => {
@@ -453,16 +456,23 @@ function GroupRoom() {
         <GroupPendingActions
           actions={driver?.pending_actions ?? []}
           members={members}
-          busy={actions.approve.isPending || actions.retry.isPending || actions.discard.isPending}
+          busy={
+            actions.approve.isPending || actions.retry.isPending || actions.discard.isPending || actions.stop.isPending
+          }
           onApprove={(input) => void run(() => actions.approve.mutateAsync(input))}
           onRetry={(input) => void run(() => actions.retry.mutateAsync(input))}
           onDiscard={(input) => void run(() => actions.discard.mutateAsync(input))}
           stallError={stallError}
           onClearStall={(taskId) =>
             void run(async () => {
-              // 停止后卡住的讨论不再挑出来；再准备一次，群就不再算「卡住」（失败也不要紧，下次发言会再准备）。
+              // 停止后卡住的讨论不再挑出来；再准备一次，群就不再算「卡住」。停止失败就不再准备（错误显示出来）；
+              // 准备时说「已经不卡了」不算错，别的错误照常显示。
               await actions.stop.mutateAsync();
-              await actions.retry.mutateAsync({ taskId }).catch(() => undefined);
+              try {
+                await actions.retry.mutateAsync({ taskId });
+              } catch (error) {
+                if (!isNothingToRetry(error)) throw error;
+              }
             })}
         />
         {restoreNote ? (

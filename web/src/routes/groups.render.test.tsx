@@ -9,6 +9,8 @@ const h = vi.hoisted(() => ({
   capabilities: {} as Record<string, unknown>,
   rooms: [] as unknown[],
   gatewayPhase: "off",
+  /** 不设就按 gatewayPhase === "starting"。 */
+  gatewayHold: undefined as boolean | undefined,
   start: { busy: false, locked: false, error: null as string | null, start: (() => undefined) as () => void },
 }));
 
@@ -16,7 +18,7 @@ vi.mock("@/hooks/use-group-chat", () => ({
   useGroupsLiveSync: () => undefined,
   useGroupCapabilities: () => h.capabilities,
   useGroupRooms: () => ({ isLoading: false, isError: false, data: h.rooms }),
-  useGroupGatewayPhase: () => h.gatewayPhase,
+  useGroupGatewayState: () => ({ phase: h.gatewayPhase, holdWrites: h.gatewayHold ?? h.gatewayPhase === "starting" }),
 }));
 vi.mock("@/hooks/use-start-group-gateway", () => ({ useStartGroupGateway: () => h.start }));
 vi.mock("@/hooks/use-agents", () => ({
@@ -67,6 +69,7 @@ describe("群聊列表：网关没在跑时", () => {
     cleanup();
     h.rooms = [];
     h.gatewayPhase = "off";
+    h.gatewayHold = undefined;
     h.start = { busy: false, locked: false, error: null, start: () => undefined };
   });
 
@@ -125,6 +128,27 @@ describe("群聊列表：网关没在跑时", () => {
     renderList();
     expect((screen.getByRole("button", { name: "启动中…" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("启动太久（超过上限）：还提示启动中，但能新建群", () => {
+    ready();
+    h.gatewayPhase = "starting";
+    h.gatewayHold = false;
+    renderList();
+    expect(screen.getByText(/群聊服务启动中/)).toBeTruthy();
+    const create = screen.getByRole("button", { name: /新建群聊/ }) as HTMLButtonElement;
+    expect(create.disabled).toBe(false);
+    expect(create.title).toBe("");
+  });
+
+  it("已暂停、已停止：能新建群（这时的群由 Hermes 自己托管，照常能用）", () => {
+    ready();
+    for (const phase of ["paused", "stopped"]) {
+      h.gatewayPhase = phase;
+      renderList();
+      expect((screen.getByRole("button", { name: /新建群聊/ }) as HTMLButtonElement).disabled).toBe(false);
+      cleanup();
+    }
   });
 
   it("网关多次没起来：说没能启动", () => {
