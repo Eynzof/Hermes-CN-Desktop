@@ -1,4 +1,4 @@
-import { readUiValue, writeUiValue } from "@/lib/ui-store";
+import { peekUiValue, readUiValue, writeUiValue } from "@/lib/ui-store";
 import { sessionStorageKey } from "@/lib/connection-scope";
 
 const STORAGE_KEY = "hermes:gateway-session-map";
@@ -19,7 +19,22 @@ export function isGatewaySessionAttached(id: string): boolean { return attachedS
 export function invalidateAttachedSessions(): void { attachedSessions.clear(); }
 
 
-function readMap(): SessionMap {
+let parsedCache: { raw: unknown; map: Readonly<SessionMap> } | null = null;
+
+/**
+ * 侧栏每次重渲染都会按「会话 × 运行时」逐个查别名，而整张表一次拷贝加校验的开销随对话数增长，
+ * 每查一次就重来一遍会让长时间不刷新的窗口越来越慢。存储里的那份没换就直接用上次的结果。
+ */
+function readMap(): Readonly<SessionMap> {
+  const raw = peekUiValue(sessionStorageKey(STORAGE_KEY));
+  if (raw !== undefined && parsedCache?.raw === raw) return parsedCache.map;
+  const map = parseMap();
+  // 旧格式迁移时 parseMap 会写回新表，raw 已经过期，下次读按新表重新缓存。
+  parsedCache = { raw, map };
+  return map;
+}
+
+function parseMap(): SessionMap {
   const parsed = readUiValue<unknown>(sessionStorageKey(STORAGE_KEY), {});
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return {};
@@ -51,7 +66,7 @@ function writeMap(map: SessionMap) {
   writeUiValue(sessionStorageKey(STORAGE_KEY), map);
 }
 
-function pruneExpired(map: SessionMap): SessionMap {
+function pruneExpired(map: Readonly<SessionMap>): SessionMap {
   const now = Date.now();
   const entries = Object.entries(map).filter(
     ([, entry]) => now - entry.ts < MAX_AGE_MS,
