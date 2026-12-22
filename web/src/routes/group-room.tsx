@@ -116,7 +116,7 @@ function GroupRoom() {
   const navigate = useNavigate();
   const { roomId: rawRoomId } = useParams();
   const roomId = rawRoomId ? decodeURIComponent(rawRoomId) : undefined;
-  const { state, log, driver, busy } = useGroupRoom(roomId);
+  const { state, log, driver } = useGroupRoom(roomId);
   const capabilities = useGroupCapabilities();
   const send = useSendGroupMessage(roomId);
   const actions = useGroupRoomActions(roomId);
@@ -164,6 +164,16 @@ function GroupRoom() {
     [members],
   );
   const working = workingNow(driver);
+  // 「排队发送」只在新消息真要等的时候说：有人正在回复、群被挡着（结果不确定的一轮）、或者有事
+  // 要你先处理（审批、群准备失败）。被搁置的一轮（deferred，比如网关接管群时丢了的那轮）只留下
+  // 「重试」卡片，不挡后面的消息，这时还是「发送」。
+  const queueHeld =
+    working ||
+    !!driver?.blocked ||
+    (driver?.pending_actions ?? []).some(
+      (action) =>
+        !((action.kind === "retry" || action.kind === "discard") && !String(action.task_id ?? "").startsWith("prepare:")),
+    );
   const attachmentsSupported = !!capabilities.data?.methods.includes("groups.attachment.upload");
   const routingPending = useMemo(
     () => !working && awaitingRoute(events ?? [], state.data?.context?.routing, targets.map((target) => target.handle)),
@@ -481,7 +491,7 @@ function GroupRoom() {
           onChange={setDraft}
           targets={targets}
           sending={send.isPending || uploading}
-          working={working || busy}
+          working={queueHeld}
           stopping={actions.stop.isPending}
           disabled={!!composerBlocked}
           disabledReason={composerBlocked}

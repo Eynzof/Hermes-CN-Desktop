@@ -586,6 +586,26 @@ describe("群聊服务接管之前的话题（内核 cn.4 接不上，接上去�
     expect(h.mutate).not.toHaveBeenCalled();
   });
 
+  it("被搁置的一轮（接管时丢了）只给「重试」，不挡后面的消息：按钮还是「发送」；群被挡着时才是「排队发送」", () => {
+    h.driver = {
+      running: true,
+      working: false,
+      blocked: false,
+      member_activity: [],
+      pending_actions: [{ kind: "retry", member_id: "alice", task_id: "dtask:lost", execution_generation: 1 }],
+    };
+    const { unmount } = renderRoom();
+    expect(screen.getByText(/回复结果不确定/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "发送" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "排队发送" })).toBeNull();
+    unmount();
+
+    h.driver = { ...h.driver, blocked: true };
+    renderRoom();
+    expect(screen.getByRole("button", { name: "排队发送" })).toBeTruthy();
+  });
+
   it("群卡住了：「停止卡住的讨论」先停止，再让群重新准备一次", async () => {
     const log = handedOffLog();
     log.data.events.push({

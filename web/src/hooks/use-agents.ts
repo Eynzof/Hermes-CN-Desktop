@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { ProfileCreateResponse } from "@hermes/protocol";
 import { useGateway } from "@/hooks/use-gateway";
 import { postJSON } from "@/lib/transport";
+import { groupGatewayPhaseKey } from "@/lib/group-chat/gateway-phase-key";
 import { rememberSessionProfiles, sessionRoute } from "@/lib/session-profile";
 import {
   BOT_CHAT_TITLE,
@@ -76,6 +77,8 @@ function freshRoster(queryClient: QueryClient): Promise<RosterProfile[]> {
 function invalidateRoster(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: agentRosterKey });
   void queryClient.invalidateQueries({ queryKey: ["profiles"] });
+  // 第一个智能体出现后网关就要起来、接管群：群聊页马上知道「启动中」，这时先不让发。
+  void queryClient.invalidateQueries({ queryKey: groupGatewayPhaseKey });
 }
 
 /** 同一个智能体的常驻对话只建一次：连点两下也只发一次。 */

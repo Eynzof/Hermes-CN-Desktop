@@ -22,7 +22,7 @@ vi.mock("react-router-dom", async (importOriginal) => ({
   useNavigate: () => h.navigate,
 }));
 
-import { agentAvatarKey, updateAgentMeta, useCreateAgent, useEditAgent, useOpenAgentChat } from "./use-agents";
+import { agentAvatarKey, updateAgentMeta, useCreateAgent, useEditAgent, useOpenAgentChat, useUpdateAgent } from "./use-agents";
 
 let roster: Record<string, unknown>[] = [];
 const configureCalls: Record<string, unknown>[] = [];
@@ -189,6 +189,17 @@ describe("新建智能体", () => {
       ui_meta: { "hermes-bots": { title: "审稿人", hidden: false } },
       ui_meta_expected_revisions: { "hermes-bots": 1 },
     });
+  });
+});
+
+describe("改了智能体后重新问网关状态", () => {
+  it("设为智能体（可能是第一个）后，群聊页马上重新问网关状态", async () => {
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const { result } = renderHook(() => useUpdateAgent(), { wrapper });
+    act(() => result.current.mutate({ name: "default", patch: { hidden: false } }));
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["managed-gateway-phase"] });
+    invalidate.mockRestore();
   });
 });
 

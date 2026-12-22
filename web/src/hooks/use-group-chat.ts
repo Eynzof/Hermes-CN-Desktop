@@ -10,6 +10,7 @@ import {
 } from "@hermes/protocol";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { fetchJSON } from "@/lib/transport";
+import { groupGatewayPhaseKey } from "@/lib/group-chat/gateway-phase-key";
 import { useVisibleInterval } from "@/hooks/use-visible-interval";
 import {
   approveGroupAction,
@@ -66,7 +67,7 @@ export function useGroupRooms() {
 /** 桌面版看门狗对消息网关在做什么（Rust `gateway_watchdog::Phase`）。 */
 export type GroupGatewayPhase = "off" | "starting" | "running" | "paused" | "stopped";
 
-export const groupGatewayPhaseKey = ["managed-gateway-phase"] as const;
+export { groupGatewayPhaseKey };
 const GATEWAY_STARTING_POLL_MS = 2_000;
 const GATEWAY_DOWN_POLL_MS = 5_000;
 const GATEWAY_SETTLED_POLL_MS = 15_000;
