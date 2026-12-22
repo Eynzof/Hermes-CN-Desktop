@@ -8,8 +8,8 @@ import {
   resolvePersistentSessionId,
 } from "@/lib/session-map";
 import { ApprovalRespondParams } from "@hermes/protocol";
-import { useEffect, useLayoutEffect, useMemo, useCallback, useRef, useState, type CSSProperties } from "react";
-import { useAtom, useAtomValue, useSetAtom } from "jotai";
+import { useEffect, useMemo, useCallback, useRef, useState, type CSSProperties } from "react";
+import { useAtom, useAtomValue, useSetAtom, useStore } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import type { SessionsResponse } from "@hermes/protocol";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -113,6 +113,7 @@ import {
 import { useFolderStatus } from "@/hooks/use-folder-status";
 import { describeRelocateResult, useWorkspaceActions } from "@/hooks/use-workspace-actions";
 import { settleStoppingTurn } from "@/lib/session-workspace";
+import { readSessionTurnState } from "@/stores/session-turn-state";
 import { useSessionPreviewPanel } from "@/hooks/use-session-preview-panel";
 import { activeCliDelegationCount, clearFinishedCliDelegationsAtom } from "@/stores/cli-delegations";
 import { activeSubagentCount, clearFinishedSubagentsAtom } from "@/stores/subagents";
@@ -351,18 +352,25 @@ export function DetailRoute() {
   const effectiveWorkspace = sessionWorkspaceMissing ? backendWorkspace : sessionWorkspace;
   const workspaceActions = useWorkspaceActions();
   const workspaceConfirm = useOptionalConfirm()?.confirm;
-  // 选文件夹要花时间（系统选择框开着时这一轮可能已经结束），改目录时读最新的回复状态。
-  const turnStateRef = useRef({ busy: runtimeIsBusy, stop });
-  useLayoutEffect(() => {
-    turnStateRef.current = { busy: runtimeIsBusy, stop };
-  }, [runtimeIsBusy, stop]);
+  // 选文件夹要花时间（系统选择框开着时这一轮可能已经结束，也可能切到了别的对话），
+  // 改目录时按这个对话自己的 key 从 store 读最新的回复状态。
+  const store = useStore();
   // 输入框里的“更改工作目录”。文件夹已经不存在、又是某个项目的文件夹时，按“文件夹挪了位置”
   // 处理：整个项目换成新路径，项目里记在旧路径下的对话一起迁过去（先确认，和项目页一样）。
   const onChangeSessionWorkspace = useCallback(async (path: string) => {
     const sessionIds = [taskId, restSessionId, runtimeSessionId, storedSessionId];
     // 刚点了“停止回复”：输入框已经能用，这一轮还在收尾。等它结束再改，不拿停止前的“正在回复”拒绝。
-    const turn = await settleStoppingTurn(turnStateRef.current.stop, turnStateRef.current.busy);
-    let partial = "";
+    const now = readSessionTurnState(store, runtimeSessionId ?? taskId ?? "");
+    const turn = await settleStoppingTurn(now.stop, now.busy);
+    const changeThisSession = () => workspaceActions.changeSessionCwd({
+      cwd: path,
+      runtimeSessionId,
+      storedSessionId: storedSessionId ?? restSessionId,
+      profile: ownerProfile,
+      busy: turn.busy,
+      settleMs: turn.settleMs,
+      sessionIds,
+    });
     if (sessionWorkspaceMissing && sessionWorkspace && !turn.busy) {
       const project = projectForWorkspace(readWorkspaceProjects(), sessionWorkspace);
       if (project) {
@@ -379,29 +387,25 @@ export function DetailRoute() {
           confirmLabel: "换过去",
         });
         if (!ok) return;
+        // 先改这个对话：它改不了（这一轮还没收尾、新文件夹不存在）就到此为止，项目一点都不动，
+        // 不会出现项目迁了一半、说明却被“请先停止”盖掉的情况。
+        const changed = await changeThisSession();
+        const own = new Set(sessionIds.filter(Boolean).map((id) => persistentSessionIdOf(id!)));
         const outcome = await workspaceActions.relocateProjectFolder(
-          project, sessionWorkspace, target, sessionsData?.sessions ?? [], ownerProfile,
+          project,
+          sessionWorkspace,
+          changed.cwd,
+          (sessionsData?.sessions ?? []).filter((row) => !own.has(row.id)),
+          ownerProfile,
         );
-        if (outcome.keptOldFolder) partial = describeRelocateResult(outcome).text;
-        if (sessionIds.some((id) => id && outcome.moved.includes(persistentSessionIdOf(id)))) {
-          if (partial) throw new Error(partial);
-          return;
-        }
+        if (outcome.keptOldFolder) throw new Error(describeRelocateResult(outcome).text);
+        return;
       }
     }
-    await workspaceActions.changeSessionCwd({
-      cwd: path,
-      runtimeSessionId,
-      storedSessionId: storedSessionId ?? restSessionId,
-      profile: ownerProfile,
-      busy: turn.busy,
-      settleMs: turn.settleMs,
-      sessionIds,
-    });
-    if (partial) throw new Error(partial);
+    await changeThisSession();
   }, [
     ownerProfile, restSessionId, runtimeSessionId, sessionWorkspace, sessionWorkspaceMissing,
-    sessionsData?.sessions, storedSessionId, taskId, workspaceActions, workspaceConfirm,
+    sessionsData?.sessions, store, storedSessionId, taskId, workspaceActions, workspaceConfirm,
   ]);
   const composerDraftKey = useMemo(
     () => composerDraftStorageKey({

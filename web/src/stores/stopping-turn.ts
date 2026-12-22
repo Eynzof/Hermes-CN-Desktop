@@ -1,7 +1,7 @@
 import { atom } from "jotai";
 
 export type StopOutcome = "finished" | "timed-out" | "failed";
-interface StoppingTurn {
+export interface StoppingTurn {
   waiting: boolean;
   done: Promise<StopOutcome>;
   finish: (outcome: StopOutcome) => void;

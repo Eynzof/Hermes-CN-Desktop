@@ -88,13 +88,19 @@ async function answerPrompt(page: Page, title: string, value: string, confirm: s
   await expect(dialog).toHaveCount(0);
 }
 
-/** 浏览器里的目录浏览弹窗：输入路径回车，再点“选择这个文件夹”。 */
-async function pickInBrowser(page: Page, folder: string) {
+/**
+ * 点 `open` 打开目录浏览弹窗并选 `folder`。回复刚结束时输入框偶尔会重建、弹窗跟着关掉（机器忙时更常见），
+ * 这时重新打开再选一次。
+ */
+async function openAndPick(page: Page, folder: string, open: () => Promise<void>) {
   const picker = page.getByRole("dialog").filter({ has: page.getByPlaceholder(/粘贴主目录下的路径/) });
-  const manual = picker.getByPlaceholder(/粘贴主目录下的路径/);
-  await manual.fill(folder);
-  await manual.press("Enter");
-  await expect(picker.getByText(folder).first()).toBeVisible();
+  await expect(async () => {
+    if ((await picker.count()) === 0) await open();
+    const manual = picker.getByPlaceholder(/粘贴主目录下的路径/);
+    await manual.fill(folder, { timeout: 5_000 });
+    await manual.press("Enter", { timeout: 5_000 });
+    await expect(picker.getByText(folder).first()).toBeVisible({ timeout: 5_000 });
+  }).toPass({ timeout: 30_000 });
   await picker.getByRole("button", { name: "选择这个文件夹" }).click();
   await expect(picker).toHaveCount(0);
 }
@@ -197,8 +203,7 @@ test("PRJ-04/05：已有对话改工作目录；回复进行中改目录被拒",
   await expect(workspaceButton(page)).toHaveAttribute("aria-label", `更改工作目录，当前：${dir("chat-a")}`);
 
   // 空闲时改到 chat-b：内核里的 cwd 跟着变，刷新后输入框显示新目录。
-  await workspaceButton(page).click();
-  await pickInBrowser(page, dir("chat-b"));
+  await openAndPick(page, dir("chat-b"), () => workspaceButton(page).click());
   await expect(workspaceButton(page)).toHaveAttribute("aria-label", `更改工作目录，当前：${dir("chat-b")}`);
   await expect.poll(() => storedCwdOf(request, mark("e2e-cwd-change"))).toBe(dir("chat-b"));
   await page.reload();
@@ -265,6 +270,8 @@ test("PRJ-06：把对话移到另一个项目", async ({ page, request }) => {
   await answerPrompt(page, "新建项目", "E2E 目标项目", "创建");
   await page.getByRole("region", { name: "项目文件夹" }).getByRole("button", { name: "添加文件夹" }).first().click();
   await answerPrompt(page, "添加文件夹", dir("target"), "添加");
+  // 加文件夹要先查一下文件夹在不在，等它真的加上再离开页面。
+  await expect(folderRow(page, dir("target"))).toContainText("主");
 
   await startChat(page, dir("chat-a"), `${mark("e2e-move-project")} 要移走的对话`);
   const row = page.locator("aside").getByRole("button").filter({ hasText: mark("e2e-move-project") }).first();
@@ -328,8 +335,7 @@ test("PRJ-08：对话里看到“文件夹不存在”，直接重新选择（�
   const warning = page.getByTestId("session-workspace-missing");
   await expect(warning).toContainText(`文件夹不存在：${dir("gone")}`);
   await expect(page.getByRole("button", { name: /（文件夹不存在）$/ })).toBeVisible();
-  await warning.getByRole("button", { name: "重新选择文件夹" }).click();
-  await pickInBrowser(page, dir("found"));
+  await openAndPick(page, dir("found"), () => warning.getByRole("button", { name: "重新选择文件夹" }).click());
 
   // 和项目页一样先确认：说清楚项目的文件夹会换、旧文件夹下的对话会一起迁。
   const confirmDialog = page.getByRole("dialog").filter({ has: page.getByRole("button", { name: "换过去" }) });
