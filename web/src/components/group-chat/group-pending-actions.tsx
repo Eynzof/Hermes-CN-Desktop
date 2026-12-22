@@ -50,7 +50,7 @@ interface GroupPendingActionsProps {
    * 停止群里全部讨论（内核的停止对整个群生效：卡住的和排在它后面、还没回答的消息都不再回答），
    * 再让群重新准备一次：之后发的消息成员会照常回复。
    */
-  onClearStall?: (taskId: string) => void;
+  onClearStall?: (input: { taskId: string; memberId?: string; executionGeneration?: number }) => void;
 }
 
 /**
@@ -161,7 +161,13 @@ export function GroupPendingActions({
                     variant={handoff ? "solid" : "ghost"}
                     tone={handoff ? "accent" : undefined}
                     disabled={busy}
-                    onClick={() => onClearStall(action.task_id!)}
+                    onClick={() =>
+                      onClearStall({
+                        taskId: action.task_id!,
+                        memberId: typeof action.member_id === "string" ? action.member_id : undefined,
+                        executionGeneration: action.execution_generation,
+                      })
+                    }
                   >
                     停止全部讨论
                   </Button>

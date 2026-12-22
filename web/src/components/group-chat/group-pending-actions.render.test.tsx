@@ -24,7 +24,12 @@ describe("群卡在「成员没能加入讨论」", () => {
     expect(screen.getByText(/群聊服务接管这个群之前的话题/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "停止全部讨论" }));
-    expect(props.onClearStall).toHaveBeenCalledWith("prepare:room-1");
+    // 原样带上卡片里内核给的成员和执行代次：groups.retry 少了这两项会回 invalid_params。
+    expect(props.onClearStall).toHaveBeenCalledWith({
+      taskId: "prepare:room-1",
+      memberId: "alice, bob",
+      executionGeneration: 1,
+    });
   });
 
   it("别的原因：先重试，也可以停止全部讨论", () => {

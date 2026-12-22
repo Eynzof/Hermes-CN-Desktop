@@ -215,6 +215,17 @@ function GroupRoom() {
       setActionError(groupErrorText(error));
     }
   }, []);
+  // 同一个操作还没返回时再点不再发请求。用 ref 同步上锁：按钮靠 isPending 重绘禁用前，
+  // 0.1 秒内连点两下会发两次（QA 实测「停止全部讨论」写了两条 room.stop_requested）。
+  const inFlight = useRef(new Set<string>());
+  const runOnce = useCallback(
+    (key: string, job: () => Promise<unknown>) => {
+      if (inFlight.current.has(key)) return;
+      inFlight.current.add(key);
+      void run(job).finally(() => inFlight.current.delete(key));
+    },
+    [run],
+  );
 
   const updateAttachment = useCallback((id: string, patch: Partial<ComposerAttachment>) => {
     setAttachments((current) => current.map((item) => (item.id === id ? { ...item, ...patch } : item)));
@@ -425,8 +436,8 @@ function GroupRoom() {
             live={live}
             routing={routingPending}
             pauseBusy={pauseBusy}
-            onContinue={(discussionEventId) => void run(() => actions.resume.mutateAsync(discussionEventId))}
-            onStop={() => void run(() => actions.stop.mutateAsync())}
+            onContinue={(discussionEventId) => runOnce("resume", () => actions.resume.mutateAsync(discussionEventId))}
+            onStop={() => runOnce("stop", () => actions.stop.mutateAsync())}
             onReply={startReply}
             onMention={mention}
             speech={speech}
@@ -459,17 +470,17 @@ function GroupRoom() {
           busy={
             actions.approve.isPending || actions.retry.isPending || actions.discard.isPending || actions.stop.isPending
           }
-          onApprove={(input) => void run(() => actions.approve.mutateAsync(input))}
-          onRetry={(input) => void run(() => actions.retry.mutateAsync(input))}
-          onDiscard={(input) => void run(() => actions.discard.mutateAsync(input))}
+          onApprove={(input) => runOnce("pending-action", () => actions.approve.mutateAsync(input))}
+          onRetry={(input) => runOnce("pending-action", () => actions.retry.mutateAsync(input))}
+          onDiscard={(input) => runOnce("pending-action", () => actions.discard.mutateAsync(input))}
           stallError={stallError}
-          onClearStall={(taskId) =>
-            void run(async () => {
-              // 停止后卡住的讨论不再挑出来；再准备一次，群就不再算「卡住」。停止失败就不再准备（错误显示出来）；
-              // 准备时说「已经不卡了」不算错，别的错误照常显示。
+          onClearStall={(attempt) =>
+            runOnce("pending-action", async () => {
+              // 停止后卡住的讨论不再挑出来；再准备一次，群就不再算「卡住」。重试要原样带上卡片的成员和执行代次，
+              // 少了内核回 invalid_params。停止失败就不再准备（错误显示出来）；准备时说「已经不卡了」不算错。
               await actions.stop.mutateAsync();
               try {
-                await actions.retry.mutateAsync({ taskId });
+                await actions.retry.mutateAsync(attempt);
               } catch (error) {
                 if (!isNothingToRetry(error)) throw error;
               }
@@ -508,7 +519,7 @@ function GroupRoom() {
           onSend={() => void submit()}
           attachments={attachmentsSupported ? attachments : undefined}
           onAttachmentsChange={attachmentsSupported ? setAttachments : undefined}
-          onStop={() => void run(() => actions.stop.mutateAsync())}
+          onStop={() => runOnce("stop", () => actions.stop.mutateAsync())}
         />
       </div>
 
