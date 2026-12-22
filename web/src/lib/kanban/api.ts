@@ -184,6 +184,8 @@ export function onEventsFrame(scope: string, slug: string, data: unknown, select
 type Opener = (query: () => KanbanEventsQuery, onMessage: (data: unknown) => void) => () => void;
 
 let bound = false;
+/** bindKanban 期间：关掉事件流直到返回的函数被调用（见 withKanbanEventsPaused）。 */
+let pauseEvents: null | (() => () => void) = null;
 
 /**
  * 绑定事件流和持久化状态，返回解绑函数。整个应用只绑一份（KanbanRuntime）。
@@ -207,6 +209,7 @@ export function bindKanban(opener: Opener = openKanbanEvents): () => void {
 
   let close: (() => void) | null = null;
   let generation = 0;
+  let paused = 0;
 
   const dial = (scope: string, slug: string, since: number | undefined) => {
     const mine = generation;
@@ -231,6 +234,8 @@ export function bindKanban(opener: Opener = openKanbanEvents): () => void {
     const scope = $scope.get();
     close?.();
     close = null;
+    // 暂停期间换了看板：恢复时按那时选中的看板重开。
+    if (paused > 0) return;
 
     const openResolved = (slug: string) => {
       if (mine !== generation) return;
@@ -288,9 +293,24 @@ export function bindKanban(opener: Opener = openKanbanEvents): () => void {
     }),
   );
 
+  pauseEvents = () => {
+    paused += 1;
+    generation += 1;
+    close?.();
+    close = null;
+    let resumed = false;
+    return () => {
+      if (resumed) return;
+      resumed = true;
+      paused -= 1;
+      if (paused === 0 && bound) open($boardSlug.get());
+    };
+  };
+
   return () => {
     generation += 1;
     bound = false;
+    pauseEvents = null;
     bindCompletionNotify(null);
     eventCursorByBoard.clear();
     unsubs.forEach((unsub) => unsub());
@@ -422,6 +442,71 @@ export const deleteBoard = (slug: string) =>
     `/boards/${encodeURIComponent(slug)}`,
     { method: "DELETE" },
   );
+
+/** 关掉事件流跑完 `fn` 再按选中的看板重开。没绑事件流（测试、浏览器里还没进看板）就直接跑。 */
+export async function withKanbanEventsPaused<T>(fn: () => Promise<T>): Promise<T> {
+  const resume = pauseEvents?.() ?? (() => undefined);
+  try {
+    return await fn();
+  } finally {
+    resume();
+  }
+}
+
+/** 内核回了 5xx：归档时它没接住改名失败（cn.4 `kanban_db_boards.remove_board`），只回 500。 */
+export class BoardArchiveError extends Error {
+  constructor(readonly failure: unknown) {
+    super(failure instanceof Error ? failure.message : String(failure));
+    this.name = "BoardArchiveError";
+  }
+}
+
+const serverError = (err: unknown) => /^HTTP 5\d\d\b/.test(err instanceof Error ? err.message : String(err));
+
+/** 归档失败后再试之前等的毫秒数。 */
+export const ARCHIVE_RETRY_DELAYS_MS = [400, 1_200];
+
+/**
+ * 归档看板。内核把看板文件夹整个改名挪进 boards/_archived/；Windows 上文件夹里
+ * 有文件开着就改不了名，内核回 500，看板原样留着。开着的有两类：
+ * - 事件流：内核为每条事件流一直连着这个看板的 kanban.db，而删的正是页面开着的
+ *   这个看板，所以先关事件流。关掉要一会儿才传到内核，失败了隔一会儿再试，
+ *   再试之前先看看板是不是其实已经没了；
+ * - 运行中任务的执行进程：工作目录和日志都在这个文件夹里，等不来，只能报清楚。
+ */
+export async function archiveBoard(
+  slug: string,
+  wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+): Promise<{ new_path: string }> {
+  return withKanbanEventsPaused(async () => {
+    let failure: unknown = null;
+    for (const delay of [0, ...ARCHIVE_RETRY_DELAYS_MS]) {
+      if (delay > 0) {
+        await wait(delay);
+        const boards = await kanbanRest<BoardsResponse>("/boards").catch(() => null);
+        if (boards && !boards.boards.some((meta) => meta.slug === slug)) return { new_path: "" };
+      }
+      try {
+        const { result } = await deleteBoard(slug);
+        return { new_path: result?.new_path ?? "" };
+      } catch (err) {
+        if (!serverError(err)) throw err;
+        failure = err;
+      }
+    }
+    throw new BoardArchiveError(failure);
+  });
+}
+
+/** 看板上“运行中”的任务数；拿不到就是 null。 */
+export async function runningTaskCount(slug: string): Promise<number | null> {
+  try {
+    const board = await kanbanRest<KanbanBoard>(boardSnapshotPath(slug));
+    return board.columns.find((column) => column.name === "running")?.tasks.length ?? 0;
+  } catch {
+    return null;
+  }
+}
 
 // 导入导出交换的是内核所在机器上的路径，不是字节。
 export const exportBoard = (slug: string, output: string) =>
