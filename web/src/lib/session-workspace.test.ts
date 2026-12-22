@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { GatewayRpcError } from "@/lib/gateway-client";
 import {
   CWD_BUSY_MESSAGE,
@@ -7,6 +7,8 @@ import {
   describeSessionWorkspaceError,
   moveStoredSessionWorkspace,
   relocateSessionWorkspaces,
+  settleStoppingTurn,
+  TURN_SETTLE_MS,
   type GatewayRequest,
 } from "./session-workspace";
 
@@ -152,5 +154,72 @@ describe("移到项目 / 迁移旧对话", () => {
     await expect(relocateSessionWorkspaces(request, [{ sessionKey: "a" }, { sessionKey: "b" }], "/nope"))
       .rejects.toMatchObject({ reason: "missing" });
     expect(calls.filter((call) => call.method === "session.workspace.move")).toHaveLength(1);
+  });
+});
+
+describe("停止回复后马上改工作目录", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("刚点了停止：等这一轮收尾再放行，不拿停止前的“正在回复”拒绝", async () => {
+    let finish!: (outcome: string) => void;
+    const stop = { done: new Promise<string>((resolve) => { finish = resolve; }) };
+    let settled = false;
+    const pending = settleStoppingTurn(stop, true).then((turn) => { settled = true; return turn; });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    finish("finished");
+    await expect(pending).resolves.toEqual({ busy: false, settleMs: TURN_SETTLE_MS });
+
+    // 10 秒没等到终止帧：交给内核判断（内核还忙会回 4009，再按 settleMs 重试）。
+    await expect(settleStoppingTurn({ done: Promise.resolve("timed-out") }, true))
+      .resolves.toEqual({ busy: false, settleMs: TURN_SETTLE_MS });
+    // 停止请求本身失败：这一轮可能还在跑，照旧拦下。
+    await expect(settleStoppingTurn({ done: Promise.resolve("failed") }, false))
+      .resolves.toEqual({ busy: true, settleMs: 0 });
+    await expect(settleStoppingTurn(undefined, true)).resolves.toEqual({ busy: true, settleMs: 0 });
+    await expect(settleStoppingTurn(undefined, false)).resolves.toEqual({ busy: false, settleMs: TURN_SETTLE_MS });
+  });
+
+  it("内核收尾的那一下仍回 4009：短暂重试后改成功", async () => {
+    vi.useFakeTimers();
+    let busyLeft = 2;
+    const { request, calls } = fakeRequest(() => {
+      if (busyLeft > 0) {
+        busyLeft -= 1;
+        throw new GatewayRpcError(4009, "session busy");
+      }
+      return { cwd: "/srv/new", branch: null };
+    });
+    const pending = changeSessionWorkingDirectory(request, {
+      cwd: "/srv/new", runtimeSessionId: "gw-1", settleMs: TURN_SETTLE_MS,
+    });
+    await vi.runAllTimersAsync();
+    await expect(pending).resolves.toEqual({ cwd: "/srv/new", branch: null });
+    expect(calls.map((call) => call.method)).toEqual(["session.cwd.set", "session.cwd.set", "session.cwd.set"]);
+  });
+
+  it("一直回 4009（真的还在回复）：重试到时限就报“请先停止”；没给 settleMs 不重试；别的错误不重试", async () => {
+    vi.useFakeTimers();
+    const busy = fakeRequest(() => { throw new GatewayRpcError(4009, "session busy"); });
+    const pending = changeSessionWorkingDirectory(busy.request, {
+      cwd: "/srv/new", runtimeSessionId: "gw-1", settleMs: TURN_SETTLE_MS,
+    });
+    const outcome = expect(pending).rejects.toMatchObject({ reason: "busy", message: CWD_BUSY_MESSAGE });
+    await vi.runAllTimersAsync();
+    await outcome;
+    expect(busy.calls.length).toBeGreaterThan(2);
+
+    const once = fakeRequest(() => { throw new GatewayRpcError(4009, "session busy"); });
+    await expect(changeSessionWorkingDirectory(once.request, { cwd: "/srv/new", runtimeSessionId: "gw-1" }))
+      .rejects.toMatchObject({ reason: "busy" });
+    expect(once.calls).toHaveLength(1);
+
+    const missing = fakeRequest(() => { throw new GatewayRpcError(4017, "working directory does not exist"); });
+    await expect(changeSessionWorkingDirectory(missing.request, {
+      cwd: "/srv/gone", runtimeSessionId: "gw-1", settleMs: TURN_SETTLE_MS,
+    })).rejects.toMatchObject({ reason: "missing" });
+    expect(missing.calls).toHaveLength(1);
   });
 });
