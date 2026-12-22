@@ -646,7 +646,13 @@ describe("群聊服务接管之前的话题（内核 cn.4 接不上，接上去�
     renderRoom();
     expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "停止全部讨论" }));
-    await waitFor(() => expect(h.actions!.retry!.mutateAsync).toHaveBeenCalledWith({ taskId: "prepare:room-1" }));
+    await waitFor(() =>
+      expect(h.actions!.retry!.mutateAsync).toHaveBeenCalledWith({
+        taskId: "prepare:room-1",
+        memberId: "alice",
+        executionGeneration: 1,
+      }),
+    );
     expect(h.actions!.stop!.mutateAsync).toHaveBeenCalledTimes(1);
     expect(h.actions!.stop!.mutateAsync.mock.invocationCallOrder[0]!).toBeLessThan(
       h.actions!.retry!.mutateAsync.mock.invocationCallOrder[0]!,
@@ -742,5 +748,28 @@ describe("群聊服务接管之前的话题（内核 cn.4 接不上，接上去�
     expect(button.disabled).toBe(true);
     fireEvent.click(button);
     expect(h.actions.stop!.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("连点两下「停止全部讨论」（按钮还没来得及禁用）：只停一次、只重试一次", async () => {
+    stalledRoom(HANDOFF, HANDOFF);
+    let finishStop: () => void = () => undefined;
+    h.actions = {
+      // isPending 一直是 false：模拟按钮重绘禁用之前的那一瞬间。
+      stop: { isPending: false, mutateAsync: vi.fn(() => new Promise<void>((resolve) => (finishStop = resolve))) },
+      resume: mutation(),
+      approve: mutation(),
+      retry: mutation(),
+      discard: mutation(),
+    };
+    renderRoom();
+    const button = screen.getByRole("button", { name: "停止全部讨论" });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(h.actions.stop!.mutateAsync).toHaveBeenCalledTimes(1);
+    finishStop();
+    await waitFor(() => expect(h.actions!.retry!.mutateAsync).toHaveBeenCalledTimes(1));
+    // 上一次做完了，可以再点。
+    fireEvent.click(button);
+    await waitFor(() => expect(h.actions!.stop!.mutateAsync).toHaveBeenCalledTimes(2));
   });
 });

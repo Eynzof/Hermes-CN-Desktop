@@ -145,7 +145,7 @@ export function continueGroupDiscussion(roomId: string, discussionEventId: strin
   });
 }
 
-export function approveGroupAction(input: {
+export async function approveGroupAction(input: {
   roomId: string;
   memberId: string;
   taskId: string;
@@ -153,6 +153,10 @@ export function approveGroupAction(input: {
   requestId: string;
   choice: "once" | "deny";
 }) {
+  // 内核要求：execution_generation 是 ≥1 的整数，request_id 非空，choice 只能是 once / deny。
+  if (!Number.isInteger(input.executionGeneration) || input.executionGeneration < 1 || !input.requestId) {
+    throw new GroupAttemptParamsError();
+  }
   return call(GroupsApproveResult, "groups.approve", {
     room_id: input.roomId,
     member_id: input.memberId,
@@ -163,26 +167,49 @@ export function approveGroupAction(input: {
   });
 }
 
-export function retryGroupTask(input: { roomId: string; taskId: string; memberId?: string; executionGeneration?: number }) {
-  return call(GroupsRetryResult, "groups.retry", {
-    room_id: input.roomId,
-    task_id: input.taskId,
-    ...(input.memberId ? { member_id: input.memberId } : {}),
-    ...(typeof input.executionGeneration === "number" ? { execution_generation: input.executionGeneration } : {}),
-  });
+/** 待处理操作里的一次尝试：重试、丢弃都要原样带回内核给的这三项。 */
+export interface GroupTaskAttempt {
+  taskId: string;
+  memberId: string;
+  executionGeneration: number;
+}
+
+/** 少了哪项，内核（网关托管的群）直接回 invalid_params；先在这里拦下，说清楚。 */
+export class GroupAttemptParamsError extends Error {
+  constructor() {
+    super("这条待处理的操作缺少成员或执行代次，刷新后再试");
+    this.name = "GroupAttemptParamsError";
+  }
+}
+
+/**
+ * groups.retry / groups.discard 的参数。内核的要求（gateway/session_group_controls.py attempt_control）：
+ * task_id、member_id 非空，execution_generation 是 ≥1 的整数。准备失败那张卡（task_id 以 prepare: 开头）
+ * 也一样：内核给的 member_id 是没唤起的成员名，execution_generation 是 1。
+ */
+export function groupAttemptParams(roomId: string, attempt: Partial<GroupTaskAttempt>): Record<string, unknown> {
+  const generation = attempt.executionGeneration;
+  if (!attempt.taskId || !attempt.memberId || !Number.isInteger(generation) || (generation as number) < 1) {
+    throw new GroupAttemptParamsError();
+  }
+  return {
+    room_id: roomId,
+    task_id: attempt.taskId,
+    member_id: attempt.memberId,
+    execution_generation: generation,
+  };
+}
+
+export async function retryGroupTask(input: { roomId: string; taskId: string; memberId?: string; executionGeneration?: number }) {
+  return call(GroupsRetryResult, "groups.retry", groupAttemptParams(input.roomId, input));
 }
 
 /**
  * 丢弃一条结果不确定的回合：Hermes 在成员回答到一半时退出，内核不知道它做完没有，
  * 群会停在这里等你决定。丢弃后这一轮不会重试。只有托管这个群的网关提供这个操作。
  */
-export function discardGroupTask(input: { roomId: string; taskId: string; memberId: string; executionGeneration: number }) {
-  return call(GroupsDiscardResult, "groups.discard", {
-    room_id: input.roomId,
-    member_id: input.memberId,
-    task_id: input.taskId,
-    execution_generation: input.executionGeneration,
-  });
+export async function discardGroupTask(input: { roomId: string } & GroupTaskAttempt) {
+  return call(GroupsDiscardResult, "groups.discard", groupAttemptParams(input.roomId, input));
 }
 
 export function renameGroupRoom(roomId: string, name: string) {
