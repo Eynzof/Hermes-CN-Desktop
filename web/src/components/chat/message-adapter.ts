@@ -1677,6 +1677,17 @@ export function mergeHermesUIMessages(
     if (liveMessage.role !== "user") continue;
     const boundaryId = liveMessage.metadata?.historyBoundaryId;
     if (boundaryId === undefined) {
+      // The next prompt may have been sent while the cached history still
+      // lacked this one (a reply answered at once in a new chat). Its boundary
+      // is then older than this prompt, which has to be found after it.
+      if (!storedTurnByLiveTurn.has(index)) {
+        const claimed = new Set(storedTurnByLiveTurn.values());
+        const userIndex = stored.findIndex((message, storedIndex) =>
+          storedIndex > afterStoredIndex && !claimed.has(storedIndex) && message.role === "user" &&
+          isSameCanonicalMessage(message, liveMessage),
+        );
+        if (userIndex >= 0) storedTurnByLiveTurn.set(index, userIndex);
+      }
       afterStoredIndex = storedTurnByLiveTurn.get(index) ?? afterStoredIndex;
       continue;
     }
