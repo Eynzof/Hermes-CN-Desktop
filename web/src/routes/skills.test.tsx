@@ -12,6 +12,8 @@ vi.mock("@/hooks/use-skills", () => ({
     refetch: vi.fn(),
   }),
   useToggleSkill: () => ({ mutate: vi.fn(), isPending: false }),
+  useBundledSkills: () => ({ data: null }),
+  useSwitchBundledSkills: () => ({ mutate: vi.fn(), isPending: false, error: null }),
   useCopyBuiltinSkill: () => ({
     error: null,
     isError: false,

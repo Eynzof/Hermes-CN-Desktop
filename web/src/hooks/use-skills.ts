@@ -2,11 +2,13 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { fetchJSON, postJSON, putJSON } from "@/lib/transport";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import {
+  BundledSkillsStatus,
   MutationOkResponse,
   SkillContentResponse,
   SkillWriteResponse,
   SkillsHubSearchResponse,
   SkillsResponse,
+  type BundledSkillsAction,
   type SkillInfo,
 } from "@hermes/protocol";
 
@@ -66,6 +68,39 @@ export function useToggleSkill(profileOverride?: string | null) {
         MutationOkResponse,
       ),
     // 失效所有档案的 skills query（含 scoped 与活跃），两边都会重新拉。
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["skills"] }),
+  });
+}
+
+/** 内置技能总开关的状态。旧内核没有这个接口，返回 null，界面就不显示批量按钮。 */
+export function useBundledSkills(profileOverride?: string | null) {
+  const active = useActiveProfileName();
+  const eff = profileOverride || active;
+  return useQuery<BundledSkillsStatus | null>({
+    queryKey: ["skills", eff, "bundled"],
+    queryFn: async ({ signal }) => {
+      try {
+        return await fetchJSON(scopedPath("/api/skills/bundled", profileOverride), { signal }, BundledSkillsStatus);
+      } catch (error) {
+        if (error instanceof Error && /^HTTP (404|405):/.test(error.message)) return null;
+        throw error;
+      }
+    },
+    retry: false,
+    staleTime: 0,
+  });
+}
+
+/** 一次写完配置：全部关闭 / 恢复 / 全部开启，或整组（names）开关。 */
+export function useSwitchBundledSkills(profileOverride?: string | null) {
+  const qc = useQueryClient();
+  return useMutation<BundledSkillsStatus, Error, { action: BundledSkillsAction; names?: string[] }>({
+    mutationFn: (vars) =>
+      putJSON(
+        "/api/skills/bundled",
+        profileOverride ? { ...vars, profile: profileOverride } : vars,
+        BundledSkillsStatus,
+      ),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["skills"] }),
   });
 }
