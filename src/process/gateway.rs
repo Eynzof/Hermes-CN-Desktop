@@ -891,10 +891,10 @@ mod tests {
         let lock_path = lock_dir.join("weixin.lock");
         fs::write(
             &lock_path,
-            format!(
-                r#"{{"pid":0,"kind":"hermes-gateway","argv":["{}/versions/old/hermes","gateway","run"]}}"#,
-                runtime_root.display()
-            ),
+            // Not by hand: a Windows path needs its backslashes escaped.
+            serde_json::json!({"pid": 0, "kind": "hermes-gateway",
+                "argv": [runtime_root.join("versions/old/hermes"), "gateway", "run"]})
+            .to_string(),
         )
         .expect("lock");
 
@@ -939,11 +939,10 @@ mod tests {
         let pid = std::process::id();
         fs::write(
             lock_dir.join("weixin.lock"),
-            format!(
-                r#"{{"pid":{},"kind":"hermes-gateway","argv":["{}/versions/old/hermes","gateway","run","--replace"]}}"#,
-                pid,
-                runtime_root.display()
-            ),
+            // Not by hand: a Windows path needs its backslashes escaped.
+            serde_json::json!({"pid": pid, "kind": "hermes-gateway",
+                "argv": [runtime_root.join("versions/old/hermes"), "gateway", "run", "--replace"]})
+            .to_string(),
         )
         .expect("lock");
 
@@ -964,11 +963,10 @@ mod tests {
         fs::create_dir_all(&lock_dir).expect("locks");
         fs::write(
             lock_dir.join("weixin.lock"),
-            format!(
-                r#"{{"pid":{},"kind":"hermes-gateway","argv":["{}/versions/old/hermes","gateway","run","--replace"]}}"#,
-                std::process::id(),
-                other_root.display()
-            ),
+            // Not by hand: a Windows path needs its backslashes escaped.
+            serde_json::json!({"pid": std::process::id(), "kind": "hermes-gateway",
+                "argv": [other_root.join("versions/old/hermes"), "gateway", "run", "--replace"]})
+            .to_string(),
         )
         .expect("lock");
 
