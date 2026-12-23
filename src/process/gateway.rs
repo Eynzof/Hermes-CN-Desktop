@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use fs2::FileExt;
 use serde_json::Value;
 
+use crate::process::gateway_stop::{stop_gateways, Target};
 use crate::process::runtime::RuntimeInstallRecord;
 
 const GATEWAY_PID_FILE: &str = "gateway.pid";
@@ -621,6 +622,31 @@ pub fn preflight_managed_gateway_restart(
     // it but parks the profile (the root gateway then stops serving it until
     // `gateway start`; see gateway_watchdog), so the stop runs as the root.
     let root = crate::gateway_watchdog::gateway_home();
+    if cfg!(windows) {
+        // Ask before running `gateway stop`: that refuses while a turn or a
+        // kanban task is running, and what follows it here ends a Windows
+        // process outright.
+        let own = crate::gateway_watchdog::app_gateway_pids(hermes_home);
+        let home = crate::gateway_watchdog::stop_home_for(hermes_home, &root, !own.is_empty());
+        let targets: Vec<Target> = crate::gateway_watchdog::app_gateway_pids(home)
+            .into_iter()
+            .map(|pid| Target {
+                home: home.to_string(),
+                pid,
+            })
+            .collect();
+        for one in stop_gateways(
+            &targets,
+            crate::gateway_watchdog::GATEWAY_REPLACE_WAIT,
+            &|| {},
+        ) {
+            crate::gateway_watchdog::record_gateway_stop("before a kernel start", &one);
+            report.stop_attempted = true;
+            if !one.graceful {
+                report.force_killed_pids.push(one.pid);
+            }
+        }
+    }
     let own_gateways = crate::gateway_watchdog::app_gateway_pids(hermes_home);
     let stop_home =
         crate::gateway_watchdog::stop_home_for(hermes_home, &root, !own_gateways.is_empty());
@@ -865,10 +891,10 @@ mod tests {
         let lock_path = lock_dir.join("weixin.lock");
         fs::write(
             &lock_path,
-            format!(
-                r#"{{"pid":0,"kind":"hermes-gateway","argv":["{}/versions/old/hermes","gateway","run"]}}"#,
-                runtime_root.display()
-            ),
+            // Not by hand: a Windows path needs its backslashes escaped.
+            serde_json::json!({"pid": 0, "kind": "hermes-gateway",
+                "argv": [runtime_root.join("versions/old/hermes"), "gateway", "run"]})
+            .to_string(),
         )
         .expect("lock");
 
@@ -913,11 +939,10 @@ mod tests {
         let pid = std::process::id();
         fs::write(
             lock_dir.join("weixin.lock"),
-            format!(
-                r#"{{"pid":{},"kind":"hermes-gateway","argv":["{}/versions/old/hermes","gateway","run","--replace"]}}"#,
-                pid,
-                runtime_root.display()
-            ),
+            // Not by hand: a Windows path needs its backslashes escaped.
+            serde_json::json!({"pid": pid, "kind": "hermes-gateway",
+                "argv": [runtime_root.join("versions/old/hermes"), "gateway", "run", "--replace"]})
+            .to_string(),
         )
         .expect("lock");
 
@@ -938,11 +963,10 @@ mod tests {
         fs::create_dir_all(&lock_dir).expect("locks");
         fs::write(
             lock_dir.join("weixin.lock"),
-            format!(
-                r#"{{"pid":{},"kind":"hermes-gateway","argv":["{}/versions/old/hermes","gateway","run","--replace"]}}"#,
-                std::process::id(),
-                other_root.display()
-            ),
+            // Not by hand: a Windows path needs its backslashes escaped.
+            serde_json::json!({"pid": std::process::id(), "kind": "hermes-gateway",
+                "argv": [other_root.join("versions/old/hermes"), "gateway", "run", "--replace"]})
+            .to_string(),
         )
         .expect("lock");
 

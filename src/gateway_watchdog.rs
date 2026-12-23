@@ -64,6 +64,7 @@ use serde_json::Value;
 use tauri::Manager;
 
 use crate::connection::ConnectionMode;
+use crate::process::gateway_stop::{stop_gateways, Stopped, Target};
 use crate::state::AppState;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(10);
@@ -153,7 +154,7 @@ fn record(level: log::Level, message: &str) {
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ` without pulling in a date crate.
-fn utc_timestamp(now: std::time::SystemTime) -> String {
+pub(crate) fn utc_timestamp(now: std::time::SystemTime) -> String {
     let secs = now
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -637,8 +638,28 @@ pub fn exit_cleanup_homes(hermes_home: &str, root: &str) -> Vec<String> {
 }
 
 /// How long app exit waits for the gateways it signalled to end before the
-/// last sweep of kanban workers (a gateway drains its adapters first).
+/// last sweep of kanban workers (a gateway drains its adapters first). On
+/// Windows one still running then is ended outright.
 const GATEWAY_EXIT_WAIT: Duration = Duration::from_secs(5);
+/// Windows: how long an outdated gateway, or one in the way of a new kernel,
+/// gets to shut down. Nobody is waiting for the app to close here.
+pub(crate) const GATEWAY_REPLACE_WAIT: Duration = Duration::from_secs(10);
+
+pub(crate) fn record_gateway_stop(what: &str, stopped: &Stopped) {
+    let how = if stopped.graceful {
+        "shut down"
+    } else {
+        "did not shut down and was ended"
+    };
+    record(
+        log::Level::Info,
+        &format!(
+            "{what}: gateway pid {} {how} after {} ms",
+            stopped.pid,
+            stopped.took.as_millis()
+        ),
+    );
+}
 
 /// App exit: stop the gateways this app started (see `stop_detached_gateway`)
 /// and remove its launchd jobs, for `hermes_home` and, when that is a named
@@ -656,15 +677,34 @@ pub fn stop_app_gateways_for_exit(hermes_home: &str) {
 pub fn stop_app_gateways_for_exit_with(hermes_home: &str, after_gateways: &dyn Fn()) {
     let root = gateway_home();
     let homes = exit_cleanup_homes(hermes_home, &root);
-    stop_kanban_workers(&root);
     let mut signalled = Vec::new();
-    for home in &homes {
-        signalled.extend(stop_detached_gateway(home));
+    if cfg!(windows) {
+        let targets: Vec<Target> = homes
+            .iter()
+            .flat_map(|home| {
+                detached_gateways(home).into_iter().map(|(pid, _)| Target {
+                    home: home.clone(),
+                    pid,
+                })
+            })
+            .collect();
+        // Asked before the workers go: the gateway then books their tasks as
+        // stopped with it, not as crashed.
+        for one in stop_gateways(&targets, GATEWAY_EXIT_WAIT, &|| stop_kanban_workers(&root)) {
+            record_gateway_stop("app exit", &one);
+            signalled.push(one.pid);
+        }
+    } else {
+        stop_kanban_workers(&root);
+        for home in &homes {
+            signalled.extend(stop_detached_gateway(home));
+        }
+        // A gateway's dispatcher tick that was running when the signal came
+        // runs to its end (cn.4 `gateway/kanban_watchers.py`) and may start a
+        // worker after the signal; once the gateways are gone nothing
+        // dispatches any more.
+        wait_for_exit(&signalled, GATEWAY_EXIT_WAIT);
     }
-    // A gateway's dispatcher tick that was running when the signal came runs to
-    // its end (cn.4 `gateway/kanban_watchers.py`) and may start a worker after
-    // the signal; once the gateways are gone nothing dispatches any more.
-    wait_for_exit(&signalled, GATEWAY_EXIT_WAIT);
     after_gateways();
     stop_kanban_workers(&root);
     // A worker that got to its reconnect before that sweep may have started a
@@ -1014,10 +1054,28 @@ pub fn stop_detached_gateway(hermes_home: &str) -> Vec<u32> {
 /// `stop_detached_gateway`, leaving the pids in `skip` alone; returns the
 /// pids it signalled.
 fn stop_detached_gateway_skipping(hermes_home: &str, skip: &[u32]) -> Vec<u32> {
+    let mut signalled = Vec::new();
+    let stops = detached_gateways(hermes_home);
+    for (pid, what) in stops.into_iter().filter(|(pid, _)| !skip.contains(pid)) {
+        record(
+            log::Level::Info,
+            &format!("app exit: stopping {what} (pid {pid})"),
+        );
+        // SIGTERM on unix (the gateway exits cleanly on it). On Windows only a
+        // gateway that came up while the others were stopping gets here, with
+        // no work of its own yet: end it outright.
+        crate::process::gateway::terminate_pid(pid, cfg!(windows));
+        signalled.push(pid);
+    }
+    signalled
+}
+
+/// The gateways of `hermes_home` that app exit stops: (pid, what it is).
+fn detached_gateways(hermes_home: &str) -> Vec<(u32, &'static str)> {
     let sessions_only = read_pid_record(hermes_home)
         .as_ref()
         .and_then(live_sessions_only_pid);
-    let stops = sessions_only
+    sessions_only
         .map(|pid| (pid, "the sessions-only gateway"))
         .into_iter()
         .chain(
@@ -1025,19 +1083,8 @@ fn stop_detached_gateway_skipping(hermes_home: &str, skip: &[u32]) -> Vec<u32> {
                 .into_iter()
                 .filter(|pid| Some(*pid) != sessions_only)
                 .map(|pid| (pid, "the gateway the kernel started outside the app")),
-        );
-    let mut signalled = Vec::new();
-    for (pid, what) in stops.filter(|(pid, _)| !skip.contains(pid)) {
-        record(
-            log::Level::Info,
-            &format!("app exit: stopping {what} (pid {pid})"),
-        );
-        // SIGTERM on unix (the gateway exits cleanly on it); Windows has no
-        // graceful signal for a console-less process, so end it outright.
-        crate::process::gateway::terminate_pid(pid, cfg!(windows));
-        signalled.push(pid);
-    }
-    signalled
+        )
+        .collect()
 }
 
 /// Live gateways started for this app (see `is_app_gateway`) that this
@@ -1650,7 +1697,21 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
                         if force { "killing" } else { "stopping" }
                     ),
                 );
-                crate::process::gateway::terminate_pid(pid, force || cfg!(windows));
+                if cfg!(windows) {
+                    let target = Target {
+                        home: gateway_home.clone(),
+                        pid,
+                    };
+                    let stopped = tokio::task::spawn_blocking(move || {
+                        stop_gateways(&[target], GATEWAY_REPLACE_WAIT, &|| {})
+                    })
+                    .await;
+                    for one in stopped.into_iter().flatten() {
+                        record_gateway_stop("outdated", &one);
+                    }
+                } else {
+                    crate::process::gateway::terminate_pid(pid, force);
+                }
             }
             Decision::Idle | Decision::Wait => {}
         }
@@ -2370,6 +2431,39 @@ mod tests {
             "a worker for another home is not the app's"
         );
         assert!(other_alive, "only kanban workers are stopped here");
+    }
+
+    /// Windows: app exit lets this home's gateway shut down by itself, and
+    /// leaves a gateway of another home alone.
+    #[cfg(windows)]
+    #[test]
+    #[serial_test::serial]
+    fn app_exit_asks_this_homes_gateway_to_shut_down() {
+        use crate::process::gateway_stop::tests::spawn_fake;
+        let dir = tempfile::TempDir::new().unwrap();
+        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", dir.path());
+        let home = dir.path().join("hermes-home");
+        let other = dir.path().join("other-home");
+        let mut gateways = [&home, &other].map(|home| {
+            std::fs::create_dir_all(home).unwrap();
+            spawn_fake(&home.to_string_lossy(), "answers")
+        });
+        // The other gateway is named here too, as a stale file would.
+        for (file, gateway) in ["gateway.pid", "gateway.lock"].iter().zip(&gateways) {
+            std::fs::write(home.join(file), json!({"pid": gateway.id()}).to_string()).unwrap();
+        }
+
+        let begun = Instant::now();
+        stop_app_gateways_for_exit(&home.to_string_lossy());
+        println!("app exit took {:?}", begun.elapsed());
+
+        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        let other_alive = gateways[1].try_wait().unwrap().is_none();
+        let _ = gateways[1].kill();
+        let _ = gateways[1].wait();
+        assert!(other_alive, "another home's gateway was stopped");
+        assert!(gateways[0].wait().unwrap().success());
+        assert!(home.join("drained").exists());
     }
 
     #[test]
