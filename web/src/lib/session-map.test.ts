@@ -51,6 +51,25 @@ describe("session-map", () => {
     ]);
   });
 
+  it("does not re-parse the stored map on every lookup, and still sees later writes", () => {
+    for (let i = 0; i < 100; i += 1) rememberSessionMapping(`gw-${i}`, `sess-${i}`);
+    resolvePersistentSessionId("gw-0");
+    const parse = vi.spyOn(JSON, "parse");
+    for (let i = 0; i < 100; i += 1) {
+      expect(resolvePersistentSessionId(`gw-${i}`)).toBe(`sess-${i}`);
+      expect(resolveSessionIdAliases(`sess-${i}`)).toEqual([`sess-${i}`, `gw-${i}`]);
+    }
+    expect(parse).not.toHaveBeenCalled();
+
+    rememberSessionMapping("gw-0", "sess-moved");
+    expect(resolvePersistentSessionId("gw-0")).toBe("sess-moved");
+    rememberSessionMapping("gw-new", "sess-new");
+    expect(resolveGatewaySessionId("sess-new")).toBe("gw-new");
+    // 切换档案会换成另一份存储。
+    __resetUiStoreForTests();
+    expect(resolvePersistentSessionId("gw-0")).toBe("gw-0");
+  });
+
   it("expires entries older than 24 hours", () => {
     rememberSessionMapping("gw-old", "sess-old");
     const raw = readUiValue<Record<string, { persistentId: string; ts: number }>>(

@@ -63,3 +63,13 @@ test("both modes report the digest of the same candidate file", () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("Linux is included by default and can be left out of the candidate", () => {
+  const input = workflow.on.workflow_dispatch.inputs.include_linux;
+  assert.equal(input.type, "boolean");
+  assert.equal(input.default, true);
+  const download = draft.steps.find(step => step.uses?.startsWith("actions/download-artifact"));
+  assert.equal(download.with.pattern, "${{ inputs.include_linux && 'release-*' || 'release-{win32,darwin}-*' }}");
+  const finalize = draft.steps.find(step => step.run?.includes("finalize-release-record.mjs"));
+  assert.equal(finalize.env.INCLUDE_LINUX, "${{ inputs.include_linux }}");
+});

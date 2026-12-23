@@ -119,6 +119,14 @@ export function readUiValue<T>(key: string, fallback: T): T {
   return value === undefined ? fallback : clone(value as T);
 }
 
+/**
+ * 只读地拿到存着的那份原值，不拷贝。每次写入都会换成新对象，所以引用没变就是内容没变，
+ * 给高频读取的模块做缓存用（见 session-map）。拿到的对象不能改；要改用 readUiValue。
+ */
+export function peekUiValue(key: string): unknown {
+  return kvCache[key];
+}
+
 const pendingWrites = new Set<Promise<unknown>>();
 let lastWriteError: unknown;
 function trackWrite(promise: Promise<unknown> | undefined): void {
