@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { UserCheck } from "lucide-react";
 import type { PairingUser } from "@hermes/protocol";
-import { useApprovePairing, usePairing } from "@/hooks/use-pairing";
+import { ReloadRefusedError, useApprovePairing, usePairing } from "@/hooks/use-pairing";
 import s from "./pairing-requests.module.css";
 
 const displayName = (user: PairingUser) => user.user_name?.trim() || "没有显示名字的人";
@@ -10,7 +10,10 @@ function ageText(minutes: number): string {
   return minutes < 1 ? "刚刚" : `${minutes} 分钟前`;
 }
 
-export function approveErrorText(error: Error): string {
+export function approveErrorText(error: Error, platform: string): string {
+  if (error instanceof ReloadRefusedError) {
+    return `没能允许：现在连着的 Hermes 不让桌面端更新名单，它多半不是由桌面端启动的。请对方把配对码发给你，再在启动它的那台电脑的终端里执行：hermes pairing approve ${platform} 配对码`;
+  }
   return /HTTP 404/.test(error.message)
     ? "这条申请已经过期（申请 1 小时内有效）。请对方再发一条消息，会重新出现在这里。"
     : "没能允许，请稍后再试。如果一直不行，重启 Hermes 后再点。";
@@ -64,7 +67,7 @@ export function PairingRequests({ platform, platformLabel }: { platform: string;
         <p className={s.empty}>现在没有人在等。别人第一次在{platformLabel}里私聊机器人，就会出现在这里。</p>
       ) : null}
       {allowed ? <p className={s.done} role="status">已允许 {allowed}。请对方再发一条消息，就能收到回复。</p> : null}
-      {approve.error ? <p className={s.error} role="alert">{approveErrorText(approve.error)}</p> : null}
+      {approve.error ? <p className={s.error} role="alert">{approveErrorText(approve.error, platform)}</p> : null}
       {approved.length ? <p className={s.approved}>已经允许：{approved.map(displayName).join("、")}</p> : null}
     </section>
   );

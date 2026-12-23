@@ -523,6 +523,8 @@ export interface ImOnboardingStateResult {
   envPath: string;
   configured: Record<string, ImRedactedValue>;
   feishuGroupPolicy?: string | null;
+  /** 钉钉现在是不是谁都能用。 */
+  dingtalkOpenToAll?: boolean | null;
 }
 
 export interface ImOnboardingBeginInput {
@@ -590,6 +592,8 @@ export interface ImOnboardingApplyInput {
   manualCredentials?: ImManualCredentials;
   settings: Record<string, string>;
   restartGateway?: boolean;
+  /** 页面以为自己在给哪个档案保存；和实际不一致时拒绝保存。 */
+  expectedHermesHome?: string;
 }
 
 export interface ImRestartResult {

@@ -150,6 +150,7 @@ describe("扫码", () => {
     await waitFor(() => expect(desktop.imOnboardingApply).toHaveBeenCalledTimes(1));
     expect(desktop.imOnboardingApply).toHaveBeenCalledWith({
       platform: "dingtalk", flowId: "flow-1", manualCredentials: undefined, settings: {}, restartGateway: true,
+      expectedHermesHome: "/tmp/hh",
     });
     expect(desktop.imOnboardingApply).toHaveBeenCalledTimes(1);
     expect(((await screen.findByRole("button", { name: "立即检查" })) as HTMLButtonElement).disabled).toBe(true);
@@ -259,6 +260,146 @@ describe("扫码", () => {
       flowId: undefined, manualCredentials: { clientId: "ding-1", clientSecret: "s" },
     })));
   });
+});
+
+describe("手填和扫码先后保存", () => {
+  const deferred = <T,>() => {
+    let resolve!: (value: T) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<T>((ok, no) => { resolve = ok; reject = no; });
+    return { promise, resolve, reject };
+  };
+  const calls = () => desktop.imOnboardingApply.mock.calls.map(([input]) => (input.flowId ? "scan" : "manual"));
+  async function saveManually() {
+    if (!screen.queryByLabelText(/Client ID/)) fireEvent.click(screen.getByRole("button", { name: /手动填写/ }));
+    fireEvent.change(screen.getByLabelText(/Client ID/), { target: { value: "ding-1" } });
+    fireEvent.change(screen.getByLabelText(/Client Secret/), { target: { value: "s" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "验证并保存" })); });
+  }
+
+  it.each(["成功", "失败"])("手填保存%s后再扫同一个码，照样自动保存，失败了也能重试", async (outcome) => {
+    open();
+    const check = await scan();
+    if (outcome === "失败") desktop.imOnboardingApply.mockRejectedValueOnce(new Error("钉钉不认"));
+    await saveManually();
+    await waitFor(() => expect(calls()).toEqual(["manual"]));
+
+    desktop.imOnboardingApply.mockRejectedValueOnce(new Error("钉钉暂时没有响应"));
+    desktop.imOnboardingPoll.mockResolvedValue(confirmed);
+    await check();
+    await waitFor(() => expect(calls()).toEqual(["manual", "scan"]));
+    fireEvent.click(await screen.findByRole("button", { name: "再试一次" }));
+    await waitFor(() => expect(calls()).toEqual(["manual", "scan", "scan"]));
+  });
+
+  it("手填正在保存时扫码成功：不同时保存；手填存成后由用户决定换不换", async () => {
+    const manual = deferred<ImOnboardingApplyResult>();
+    open();
+    const check = await scan();
+    // “立即检查”在保存期间不能点，靠轮询拿到结果。
+    void check;
+    desktop.imOnboardingApply.mockReturnValueOnce(manual.promise);
+    await saveManually();
+    desktop.imOnboardingPoll.mockResolvedValue(confirmed);
+    await screen.findByText(/机器人：Hermes/, {}, { timeout: 4_000 });
+    expect(calls()).toEqual(["manual"]);
+
+    await act(async () => { manual.resolve(applied); });
+    const swap = await screen.findByRole("button", { name: "改用扫码的机器人" });
+    expect(calls()).toEqual(["manual"]);
+    // 之后手填又失败一次，也不能趁机自动换掉。
+    desktop.imOnboardingApply.mockRejectedValueOnce(new Error("钉钉不认"));
+    await saveManually();
+    await screen.findByText("钉钉不认");
+    expect(calls()).toEqual(["manual", "manual"]);
+    expect(swap).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "改用扫码的机器人" }));
+    await waitFor(() => expect(calls()).toEqual(["manual", "manual", "scan"]));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "改用扫码的机器人" })).toBeNull());
+  }, 10_000);
+
+  it("手填正在保存时扫码成功：手填没存成就自动保存扫码的", async () => {
+    const manual = deferred<ImOnboardingApplyResult>();
+    open();
+    await scan();
+    desktop.imOnboardingApply.mockReturnValueOnce(manual.promise);
+    await saveManually();
+    desktop.imOnboardingPoll.mockResolvedValue(confirmed);
+    await screen.findByText(/机器人：Hermes/, {}, { timeout: 4_000 });
+    expect(calls()).toEqual(["manual"]);
+    await act(async () => { manual.reject(new Error("钉钉不认")); });
+    await waitFor(() => expect(calls()).toEqual(["manual", "scan"]));
+  }, 10_000);
+
+  it("扫码中途重新生成：旧码的结果不保存，只认新码", async () => {
+    open();
+    const check = await scan();
+    desktop.imOnboardingPoll.mockResolvedValue(polled("scanned", "已扫码，请继续"));
+    await check();
+    const oldPoll = deferred<ImOnboardingPollResult>();
+    desktop.imOnboardingPoll.mockReturnValueOnce(oldPoll.promise);
+    await check();
+    const next = deferred<typeof flow>();
+    desktop.imOnboardingBegin.mockReturnValueOnce(next.promise);
+    fireEvent.click(await screen.findByRole("button", { name: "重新扫码" }));
+    // 新码还没回来，旧码先成功了。
+    await act(async () => { oldPoll.resolve(confirmed); });
+    expect(calls()).toEqual([]);
+
+    desktop.imOnboardingPoll.mockResolvedValue({ ...confirmed, flowId: "flow-2" });
+    await act(async () => { next.resolve({ ...flow, flowId: "flow-2" }); });
+    await waitFor(() => expect(desktop.imOnboardingApply).toHaveBeenCalledTimes(1), { timeout: 4_000 });
+    expect(desktop.imOnboardingApply.mock.calls[0]?.[0].flowId).toBe("flow-2");
+  }, 10_000);
+});
+
+describe("保存结果如实显示", () => {
+  const step = (label: string) => screen.getByText(label, { selector: "b" }).parentElement?.getAttribute("data-done");
+
+  it("保存了但没启动成功时，“验证并启动”和“连上钉钉”都不打勾", async () => {
+    // 旧网关还连着旧机器人。
+    platforms = async () => ({ platforms: [platform(cn5, { state: "connected" })] });
+    status = gateway(true);
+    desktop.imOnboardingApply.mockResolvedValue({ ...applied, restart: { requested: true, ok: false, message: "网关没有起来" } });
+    open();
+    await waitFor(() => expect(step("连上钉钉")).toBe("true"));
+    const check = await scan();
+    desktop.imOnboardingPoll.mockResolvedValue(confirmed);
+    await check();
+    await screen.findByText("网关没有起来");
+    expect(step("扫码创建")).toBe("true");
+    expect(step("自动保存")).toBeNull();
+    expect(step("连上钉钉")).toBeNull();
+    expect(screen.getByText(/没有启动成功，原因见上面/)).toBeTruthy();
+  });
+
+  it("切了档案被拒绝时说明原因，切回来能重试", async () => {
+    desktop.imOnboardingApply.mockRejectedValueOnce(new Error("还没有保存：当前档案已经换了。"));
+    open();
+    const check = await scan();
+    desktop.imOnboardingPoll.mockResolvedValue(confirmed);
+    await check();
+    expect((await screen.findByText(/当前档案已经换了/)).closest("[role=alert]")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "再试一次" }));
+    await waitFor(() => expect(desktop.imOnboardingApply).toHaveBeenCalledTimes(2));
+    for (const [input] of desktop.imOnboardingApply.mock.calls) expect(input.expectedHermesHome).toBe("/tmp/hh");
+  });
+
+  it.each([[true, "现在所有人都能用"], [false, "扫码的人直接能用，其他人由你逐个允许"]])(
+    "允许所有人=%s 时，页面按实际情况说明", async (dingtalkOpenToAll, meta) => {
+      desktop.imOnboardingState.mockResolvedValue({
+        platform: "dingtalk", currentProfile: "default", hermesHome: "/tmp/hh", envPath: "/tmp/hh/.env",
+        configured: { DINGTALK_CLIENT_ID: { isSet: true, redactedValue: "ding…t-1" } }, dingtalkOpenToAll,
+      });
+      open();
+      await screen.findByText(meta);
+      expect(Boolean(screen.queryByText(/不用你允许。想改成逐个允许/))).toBe(dingtalkOpenToAll);
+      expect(Boolean(screen.queryByRole("link", { name: "打开环境设置" }))).toBe(dingtalkOpenToAll);
+      expect(Boolean(screen.queryByText(/现在群里每个人都能用/))).toBe(dingtalkOpenToAll);
+      // 扫码前就提示：换机器人不会让以前的批准失效。
+      expect(screen.getByText(/以前在下面点过“允许”的人仍然有效/)).toBeTruthy();
+    },
+  );
 });
 
 describe("连接状态说明", () => {

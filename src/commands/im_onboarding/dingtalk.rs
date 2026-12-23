@@ -219,12 +219,20 @@ fn expired_message(last_status: &str) -> &'static str {
     }
 }
 
-fn fail_status(reason: Option<&str>) -> (&'static str, String) {
+/// 钉钉没有公布失败原因的固定写法：分不清是谁拒绝时，不说是用户自己取消的。
+fn fail_status(reason: Option<&str>, last_status: &str) -> (&'static str, String) {
+    let says = |words: &[&str]| reason.is_some_and(|r| words.iter().any(|word| r.contains(word)));
     match reason {
-        Some(reason) if reason.contains("拒绝") || reason.contains("取消") => (
-            "denied",
-            "你在手机上取消了授权。需要接入时，请重新扫码。".to_string(),
-        ),
+        Some(reason) if says(&["拒绝", "取消", "驳回", "不通过", "未通过"]) => {
+            let by_admin =
+                says(&["管理员", "审批"]) || (last_status == "approving" && !says(&["用户"]));
+            let message = if by_admin {
+                format!("企业管理员没有通过这次申请。请联系管理员，通过后再重新扫码。钉钉的说明：{reason}")
+            } else {
+                format!("这次授权被取消或拒绝了。需要接入时，请重新扫码。钉钉的说明：{reason}")
+            };
+            ("denied", message)
+        }
         Some(reason) => ("failed", format!("钉钉没有完成创建：{reason}")),
         None => (
             "failed",
@@ -319,7 +327,8 @@ pub(super) async fn poll(flow_id: &str) -> Result<ImOnboardingPollResult, AppErr
             Ok(done)
         }
         "FAIL" => {
-            let (status, message) = fail_status(text(&res, "fail_reason").as_deref());
+            let (status, message) =
+                fail_status(text(&res, "fail_reason").as_deref(), flow.last_status);
             Ok(result(status, message, None))
         }
         "EXPIRED" => Ok(result(
@@ -426,6 +435,24 @@ pub(super) fn fill_patch(
         }
     }
     Ok(())
+}
+
+/// 按内核的授权规则判断：现在是不是找得到机器人的人都能用。
+pub(super) fn open_to_all(env: &BTreeMap<String, String>) -> bool {
+    let value = |key: &str| unquoted(env.get(key).map(|v| v.trim()).unwrap_or_default()).trim();
+    let on = |key: &str| {
+        matches!(
+            value(key).to_ascii_lowercase().as_str(),
+            "true" | "1" | "yes" | "on"
+        )
+    };
+    let lists = ["DINGTALK_ALLOWED_USERS", "GATEWAY_ALLOWED_USERS"].map(value);
+    on("DINGTALK_ALLOW_ALL_USERS")
+        || lists
+            .iter()
+            .any(|list| list.split(',').any(|item| item.trim() == "*"))
+        // 总开关只在没有任何名单时才起作用。
+        || (lists.iter().all(|list| list.is_empty()) && on("GATEWAY_ALLOW_ALL_USERS"))
 }
 
 /// 去掉 `.env` 里整个值外面成对的引号。

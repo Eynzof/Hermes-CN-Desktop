@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Navigate, useLocation } from "react-router-dom";
+import { Link, Navigate, useLocation } from "react-router-dom";
 import QRCode from "qrcode";
 import {
   BadgeInfo,
@@ -43,7 +43,7 @@ import {
   usePollImOnboarding,
   useTestMessagingPlatform,
 } from "@/hooks/use-im-onboarding";
-import { useDingtalkOnboarding } from "@/hooks/use-dingtalk-onboarding";
+import { useDingtalkOnboarding, type DingtalkSave } from "@/hooks/use-dingtalk-onboarding";
 import { PairingRequests } from "@/components/pairing/pairing-requests";
 import { useCreateAndSendSession } from "@/hooks/use-create-and-send-session";
 import { openExternalUrl } from "@/lib/external-links";
@@ -311,6 +311,8 @@ function ActionFeedback({ busy, error, flow, status, onJump }: {
 
 export type GatewayStartControl = {
   onStart: () => void;
+  /** 刚刚启动成功。 */
+  started?: boolean;
   busy: boolean;
   message?: string | null;
 };
@@ -743,7 +745,7 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
           },
           {
             title: "谁能用",
-            items: ["扫码的人直接能用", "其他人先私聊机器人，再由你在本页点“允许”", "被允许的人可以让 Hermes 在这台电脑上做事"],
+            items: ["扫码的人直接能用", "其他人先私聊机器人，再由你在本页点“允许”；如果打开过“允许所有人”，本页会提示", "被允许的人可以让 Hermes 在这台电脑上做事"],
           },
         ],
       },
@@ -907,6 +909,7 @@ function useGatewayStartControl(): GatewayStartControl {
   const gatewayRestart = useGatewayRestartAction();
   return {
     onStart: () => void gatewayRestart.restart(),
+    started: gatewayRestart.phase === "success",
     busy: gatewayRestart.busy || gatewayRestart.locked,
     message: gatewayRestart.phase === "idle" ? null : gatewayRestart.message,
   };
@@ -1553,7 +1556,38 @@ function DingtalkPermissionHelp() {
   );
 }
 
-function DingtalkUsageNotes() {
+function DingtalkSaveFeedback({ save, onRetry }: { save: DingtalkSave; onRetry?: () => void }) {
+  return (
+    <>
+      {save.state === "saving" ? <div className={s.summaryLine} role="status">正在验证密钥、保存并启动…</div> : null}
+      {save.error ? (
+        <div className={s.errorBox} role="alert">
+          <XCircle size={16} />
+          <span>{save.error}</span>
+          {onRetry ? <button className={s.inlineBtn} type="button" onClick={onRetry}>再试一次</button> : null}
+        </div>
+      ) : null}
+      <ApplyResult result={save.result} />
+    </>
+  );
+}
+
+/** 不替用户改设置，只说清现状和怎么收紧。 */
+function DingtalkOpenNotice({ gatewayStart }: { gatewayStart: GatewayStartControl }) {
+  return (
+    <div className={s.errorBox} role="alert">
+      <XCircle size={16} />
+      <span>
+        现在找得到机器人的人都能用，不用你允许。想改成逐个允许：在环境设置里关掉“钉钉允许所有人”，并去掉允许名单里的 *（也检查 GATEWAY_ALLOW_ALL_USERS 和 GATEWAY_ALLOWED_USERS），保存后重启网关。
+        {gatewayStart.message ? ` ${gatewayStart.message}` : null}
+      </span>
+      <Link className={s.inlineBtn} to="/env">打开环境设置</Link>
+      <button className={s.inlineBtn} type="button" onClick={gatewayStart.onStart} disabled={gatewayStart.busy}>重启网关</button>
+    </div>
+  );
+}
+
+function DingtalkUsageNotes({ openToAll }: { openToAll: boolean }) {
   return (
     <div className={s.consoleSteps}>
       <div className={s.consoleStep}>
@@ -1564,7 +1598,7 @@ function DingtalkUsageNotes() {
       <div className={s.consoleStep}>
         <span>2</span>
         <b>群聊</b>
-        <p>只能加到同一个组织的内部群，@ 它才会回复。除你以外，群里每个人都要先私聊机器人，并在上面被允许一次。群里 @ 它时带不了文件。</p>
+        <p>只能加到同一个组织的内部群，@ 它才会回复。{openToAll ? "现在群里每个人都能用。" : "除你以外，群里每个人都要先私聊机器人，并在上面被允许一次。"}群里 @ 它时带不了文件。</p>
       </div>
       <div className={s.consoleStep}>
         <span>3</span>
@@ -1589,7 +1623,9 @@ function DingtalkRoute() {
   const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
   const qrAnchorRef = useRef<HTMLDivElement>(null);
 
-  const { stateQuery, flow, pollResult, status, credential, saveState, savedManually, result, busy } = onboarding;
+  const { stateQuery, flow, pollResult, status, credential, latestSave, busy } = onboarding;
+  const { state: saveState, result } = latestSave;
+  const openToAll = stateQuery.data?.dingtalkOpenToAll === true;
   const configured = stateQuery.data?.configured ?? {};
   const profile = stateQuery.data?.currentProfile ?? "default";
   const platformInfo = localizeDingtalkPlatform(messagingPlatformQuery.data);
@@ -1600,6 +1636,13 @@ function DingtalkRoute() {
     void statusQuery.refetch();
     void messagingPlatformQuery.refetch();
   }, saveState === "saved" && !settled ? 3_000 : null);
+  // 存好了但没启动成功：这时显示的“已连接”是旧网关的，不能算这次接好了。
+  const [recovered, setRecovered] = useState<ImOnboardingApplyResult | null>(null);
+  useEffect(() => {
+    if (gatewayStart.started) setRecovered(result);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只认这次保存之后的启动，之后新的保存不算
+  }, [gatewayStart.started]);
+  const notStarted = Boolean(result && !result.restart.ok && result !== recovered);
   const testResult = localizeDingtalkTest(testPlatform.data, messagingPlatformQuery.data);
   const raw = messagingPlatformQuery.data;
   const problem = raw?.error_code && raw.state !== "connected" ? explainDingtalkFailure(raw.error_code, raw.error_message) : null;
@@ -1633,7 +1676,7 @@ function DingtalkRoute() {
     applyResult: result,
     beginError: onboarding.beginError,
     pollError: onboarding.pollError,
-    applyError: onboarding.saveError,
+    applyError: latestSave.error,
     stateError: stateQuery.error,
     qrStatus: status,
     qrMessage: pollResult?.message ?? flow?.message,
@@ -1654,20 +1697,6 @@ function DingtalkRoute() {
     }
   };
 
-  const saveFeedback = (
-    <>
-      {saveState === "saving" ? <div className={s.summaryLine} role="status">正在验证密钥、保存并启动…</div> : null}
-      {onboarding.saveError ? (
-        <div className={s.errorBox} role="alert">
-          <XCircle size={16} />
-          <span>{onboarding.saveError}</span>
-          {savedManually ? null : <button className={s.inlineBtn} type="button" onClick={() => void onboarding.save()}>再试一次</button>}
-        </div>
-      ) : null}
-      <ApplyResult result={result} />
-    </>
-  );
-
   return (
     <SectionShell title="消息平台接入 · 钉钉" sub="03 消息接入 / 031 消息平台接入" rail={<Rail platform="dingtalk" />} railLabel="钉钉接入诊断边栏">
       <div className={s.wrap}>
@@ -1683,7 +1712,7 @@ function DingtalkRoute() {
               </div>
             </div>
           ) : null}
-          <FlowSteps platform="dingtalk" status={status} saved={saveState === "saved"} connected={platformInfo?.state === "connected"} />
+          <FlowSteps platform="dingtalk" status={status} saved={saveState === "saved" && !notStarted} connected={platformInfo?.state === "connected" && !notStarted} />
 
           <div ref={qrAnchorRef} className={s.anchorBlock}>
             <SectionTitle num="[ STEP 01 ]" title="用手机钉钉扫码" meta="会自动创建一个只属于你的机器人，不用填任何密钥" />
@@ -1706,7 +1735,14 @@ function DingtalkRoute() {
           </div>
 
           {credential ? <div className={s.summaryLine}>机器人：{credential.botName ?? "Hermes"} · Client ID {last(credential.appId)} · {credential.userId ? "扫码的人可以直接使用" : "扫码的人也需要在下面点一次“允许”"}</div> : null}
-          {savedManually ? null : saveFeedback}
+          {showQr && configured.DINGTALK_CLIENT_ID?.isSet ? <small className={s.scopeNote}>换成另一个机器人时，配置里的用户名单会清空；以前在下面点过“允许”的人仍然有效。</small> : null}
+          {onboarding.scanHeld ? (
+            <div className={s.summaryLine} role="status">
+              扫码的机器人已经建好，还没有保存。现在用的是你刚才手动填写的机器人。
+              <button className={s.inlineBtn} type="button" onClick={() => void onboarding.save()}>改用扫码的机器人</button>
+            </div>
+          ) : null}
+          <DingtalkSaveFeedback save={onboarding.scanSave} onRetry={() => void onboarding.save()} />
 
           <DingtalkPermissionHelp />
 
@@ -1724,16 +1760,17 @@ function DingtalkRoute() {
                 <Field label="Client Secret" desc="敏感信息，只保存在当前档案。旧版叫 AppSecret。" meta="DINGTALK_CLIENT_SECRET"><input type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} placeholder={last(configured.DINGTALK_CLIENT_SECRET)} autoComplete="off" /></Field>
                 <div className={s.advancedHint}><b>手动填写时，你自己也要被允许一次</b><span>保存后先私聊机器人，再回到这里，在下面点“允许”。换成另一个机器人时，配置里的用户名单会清空；以前在下面点过“允许”的人仍然有效。</span></div>
                 <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} type="button" onClick={saveManual} disabled={busy || !clientId.trim() || !clientSecret.trim()}><Save size={16} />验证并保存</button></div>
-                {savedManually ? saveFeedback : null}
+                <DingtalkSaveFeedback save={onboarding.manualSave} />
               </div>
             ) : null}
           </div>
 
-          <SectionTitle num="[ STEP 02 ]" title="谁可以用" meta="扫码的人直接能用，其他人由你逐个允许" />
+          <SectionTitle num="[ STEP 02 ]" title="谁可以用" meta={openToAll ? "现在所有人都能用" : "扫码的人直接能用，其他人由你逐个允许"} />
+          {openToAll ? <DingtalkOpenNotice gatewayStart={gatewayStart} /> : null}
           <PairingRequests platform="dingtalk" platformLabel="钉钉" />
 
           <SectionTitle num="[ STEP 03 ]" title="发一条消息试试" meta="在钉钉里搜索机器人的名字" />
-          <DingtalkUsageNotes />
+          <DingtalkUsageNotes openToAll={openToAll} />
           <MessagingTestGuide
             result={result}
             platform={platformInfo}
@@ -1744,7 +1781,7 @@ function DingtalkRoute() {
             onTest={() => testPlatform.mutate()}
             platformLabel="钉钉"
             readyCopy="已经保存并启动。平台状态变成“已连接”后，去钉钉里给机器人发一句“你好”。"
-            notReadyCopy={platformInfo?.state === "connected"
+            notReadyCopy={notStarted ? "已经保存，但没有启动成功，原因见上面的保存结果。" : platformInfo?.state === "connected"
               ? "钉钉已连接，去钉钉里给机器人发一句“你好”。"
               : "先扫码，再回来看连接状态。"}
           />

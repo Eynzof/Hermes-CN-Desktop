@@ -172,6 +172,8 @@ pub struct ImOnboardingApplyInput {
     pub manual_credentials: Option<ImManualCredentials>,
     pub settings: BTreeMap<String, String>,
     pub restart_gateway: Option<bool>,
+    /// 页面以为自己在给哪个档案保存。带了就核对，对不上不写；飞书和微信不带。
+    pub expected_hermes_home: Option<String>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -213,6 +215,8 @@ pub struct ImOnboardingStateResult {
     pub configured: BTreeMap<String, RedactedValue>,
     /// Non-secret policy; credential summaries remain redacted.
     pub feishu_group_policy: Option<String>,
+    /// 钉钉现在是不是谁都能用；其他平台为 `None`。
+    pub dingtalk_open_to_all: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -347,6 +351,16 @@ fn same_path(left: &str, right: &str) -> bool {
     let left = fs::canonicalize(left).unwrap_or_else(|_| PathBuf::from(left));
     let right = fs::canonicalize(right).unwrap_or_else(|_| PathBuf::from(right));
     left == right
+}
+
+/// 扫码或验证密钥期间用户可能切了档案：不能把密钥写进另一个档案。
+fn ensure_same_home(expected: Option<&str>, current: &str) -> Result<(), AppError> {
+    match expected {
+        Some(expected) if !same_path(expected, current) => Err(AppError::InvalidRequest(
+            "还没有保存：当前档案已经换了。请切回开始接入时的档案，再点一次保存。".to_string(),
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn expires_at_ms_from(timeout: Duration) -> u64 {
@@ -1224,6 +1238,8 @@ fn state_snapshot(
         } else {
             None
         },
+        dingtalk_open_to_all: (platform == ImPlatform::Dingtalk)
+            .then(|| dingtalk::open_to_all(&env)),
     })
 }
 
@@ -1833,6 +1849,8 @@ pub async fn im_onboarding_apply(
         let inner = state.inner.lock()?;
         (inner.hermes_home.clone(), inner.current_profile.clone())
     };
+    let expected_home = input.expected_hermes_home.as_deref();
+    ensure_same_home(expected_home, &hermes_home)?;
     let path = env_path(&hermes_home);
     let existing_env = parse_env(&path)?;
     let patch = apply_patch_from_input_with_existing(&input, Some(&existing_env))?;
@@ -1840,6 +1858,9 @@ pub async fn im_onboarding_apply(
         && (input.flow_id.is_some() || input.manual_credentials.is_some())
     {
         dingtalk::verify(&patch).await?;
+        // 验证要联网，等的这几秒里也可能切档案。
+        let current_home = state.inner.lock()?.hermes_home.clone();
+        ensure_same_home(expected_home, &current_home)?;
     }
     let backup = write_env_patch(&path, input.platform, &patch)?;
     if input.platform == ImPlatform::Weixin {
@@ -1884,6 +1905,21 @@ mod tests {
         ] {
             std::env::remove_var(key);
         }
+    }
+
+    #[test]
+    fn saving_is_refused_after_the_profile_changed() {
+        let (scanned, other) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let home = |dir: &TempDir| dir.path().to_string_lossy().to_string();
+        ensure_same_home(Some(&home(&scanned)), &home(&scanned)).unwrap();
+        let err = ensure_same_home(Some(&home(&scanned)), &home(&other)).unwrap_err();
+        assert!(err.to_string().contains("还没有保存"), "{err}");
+        // 飞书和微信不带这个字段，行为不变。
+        ensure_same_home(None, &home(&other)).unwrap();
+        let feishu: ImOnboardingApplyInput =
+            serde_json::from_value(serde_json::json!({ "platform": "feishu", "settings": {} }))
+                .unwrap();
+        assert_eq!(feishu.expected_hermes_home, None);
     }
 
     #[test]
@@ -1974,6 +2010,7 @@ mod tests {
             manual_credentials: None,
             settings: BTreeMap::new(),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
         let err = apply_patch_from_input(&input).unwrap_err();
         assert!(err.to_string().contains("WEIXIN_ACCOUNT_ID"));
@@ -2021,6 +2058,7 @@ mod tests {
                 ),
             ]),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
 
         let patch = apply_patch_from_input(&input).unwrap();
@@ -2069,6 +2107,7 @@ mod tests {
                 FEISHU_SCANNED_OPEN_ID_TOKEN.to_string(),
             )]),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
 
         let err = apply_patch_from_input(&input).unwrap_err();
@@ -2098,6 +2137,7 @@ mod tests {
                 "webhook".to_string(),
             )]),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
 
         let err = apply_patch_from_input(&input).unwrap_err();
@@ -2124,6 +2164,7 @@ mod tests {
                 ),
             ]),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
         let patch = apply_patch_from_input(&ok_input).unwrap();
         assert_eq!(
@@ -2174,6 +2215,7 @@ mod tests {
                 ),
             ]),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
 
         let patch = apply_patch_from_input(&input).unwrap();
@@ -2206,6 +2248,7 @@ mod tests {
             }),
             settings: BTreeMap::from([("WEIXIN_DM_POLICY".to_string(), "pairing".to_string())]),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
 
         let patch = apply_patch_from_input(&input).unwrap();
@@ -2228,6 +2271,7 @@ mod tests {
             manual_credentials: None,
             settings: BTreeMap::new(),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
         let existing = BTreeMap::from([
             ("WEIXIN_ACCOUNT_ID".to_string(), "wx_bot_saved".to_string()),
@@ -2453,6 +2497,7 @@ mod tests {
             }),
             settings: BTreeMap::new(),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
         let patch = apply_patch_from_input(&input).unwrap();
         assert_eq!(
@@ -2482,6 +2527,7 @@ mod tests {
             }),
             settings: BTreeMap::new(),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
         let err = apply_patch_from_input(&input).unwrap_err();
         assert!(
@@ -2499,6 +2545,7 @@ mod tests {
             manual_credentials: None,
             settings: BTreeMap::new(),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
         let err = apply_patch_from_input(&input).unwrap_err();
         assert!(

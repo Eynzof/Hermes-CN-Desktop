@@ -2,11 +2,15 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { GatewayRpcError } from "@/lib/gateway-client";
 import { fetchJSON, postJSON } from "@/lib/transport";
 import { PairingRequests } from "./pairing-requests";
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }));
-vi.mock("@/lib/gateway-client", () => ({ getGatewayClient: () => ({ request }) }));
+vi.mock("@/lib/gateway-client", () => ({
+  getGatewayClient: () => ({ request }),
+  GatewayRpcError: class extends Error { constructor(readonly code: number, message: string) { super(message); } },
+}));
 vi.mock("@/lib/transport", () => ({ fetchJSON: vi.fn(), postJSON: vi.fn() }));
 
 const fetchMock = vi.mocked(fetchJSON);
@@ -72,6 +76,17 @@ it("内核没能重读配置时不批准", async () => {
   show();
   fireEvent.click(await screen.findByRole("button", { name: "允许 小王" }));
   expect((await screen.findByRole("alert")).textContent).toContain("没能允许");
+  expect(postMock).not.toHaveBeenCalled();
+});
+
+it("内核拒绝重读配置时说清原因和别的办法，不让用户白等", async () => {
+  request.mockRejectedValue(new GatewayRpcError(4001, "session not found"));
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "允许 小王" }));
+  const alert = (await screen.findByRole("alert")).textContent;
+  expect(alert).toContain("不是由桌面端启动");
+  expect(alert).toContain("hermes pairing approve dingtalk");
+  expect(alert).not.toContain("session not found");
   expect(postMock).not.toHaveBeenCalled();
 });
 

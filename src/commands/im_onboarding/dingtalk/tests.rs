@@ -89,6 +89,7 @@ fn input(flow_id: Option<&str>, manual: Option<(&str, &str)>) -> ImOnboardingApp
         }),
         settings: BTreeMap::new(),
         restart_gateway: Some(false),
+        expected_hermes_home: None,
     }
 }
 
@@ -168,7 +169,9 @@ async fn poll_covers_every_documented_status() {
         ("APPROVING", None, "approving", "企业管理员"),
         // 审批拖过有效期：告诉用户通过后再扫一次，而不是只说过期。
         ("EXPIRED", None, "expired", "先让管理员审批"),
-        ("FAIL", Some("用户拒绝授权"), "denied", "取消了授权"),
+        ("FAIL", Some("用户拒绝授权"), "denied", "被取消或拒绝"),
+        // 审批中被拒绝，是管理员拒的，不能说成用户自己取消。
+        ("FAIL", Some("已拒绝"), "denied", "管理员没有通过"),
         ("FAIL", Some("组织应用数已满"), "failed", "组织应用数已满"),
         ("FAIL", None, "failed", "没有说明原因"),
         ("SOMETHING_NEW", None, "pending", "继续完成"),
@@ -389,4 +392,59 @@ async fn credentials_are_checked_before_saving() {
     );
     let err = verify(&ready).await.unwrap_err().to_string();
     assert!(err.contains(NETWORK_ERROR), "{err}");
+}
+
+#[test]
+fn a_refusal_is_not_blamed_on_the_wrong_person() {
+    for (reason, last_status, copy) in [
+        ("已拒绝", "scanned", "被取消或拒绝"),
+        ("用户取消", "approving", "被取消或拒绝"),
+        ("管理员拒绝了申请", "scanned", "管理员没有通过"),
+        ("审批未通过", "approving", "管理员没有通过"),
+    ] {
+        let (status, message) = fail_status(Some(reason), last_status);
+        assert_eq!(status, "denied");
+        assert!(
+            message.contains(copy) && message.contains(reason),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn open_to_all_follows_the_kernel_rules() {
+    for (items, open) in [
+        (vec![], false),
+        (vec![("DINGTALK_ALLOWED_USERS", "001")], false),
+        (vec![("DINGTALK_ALLOW_ALL_USERS", "\"True\"")], true),
+        (vec![("DINGTALK_ALLOW_ALL_USERS", "false")], false),
+        (vec![("DINGTALK_ALLOWED_USERS", "'001, *'")], true),
+        (vec![("GATEWAY_ALLOWED_USERS", "*")], true),
+        (vec![("GATEWAY_ALLOW_ALL_USERS", "true")], true),
+        (
+            vec![
+                ("GATEWAY_ALLOW_ALL_USERS", "true"),
+                ("DINGTALK_ALLOWED_USERS", "001"),
+            ],
+            false,
+        ),
+    ] {
+        assert_eq!(open_to_all(&env(&items)), open, "{items:?}");
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn rescanning_the_same_bot_keeps_the_open_setting_and_says_so() {
+    let server = DingtalkServer::start().await.with_qr().await;
+    let flow_id = confirmed_flow(&server).await;
+    let mut saved = env(&[
+        ("DINGTALK_CLIENT_ID", "ding-client-1"),
+        ("DINGTALK_ALLOW_ALL_USERS", "true"),
+    ]);
+    let next = apply_patch_from_input_with_existing(&input(Some(&flow_id), None), Some(&saved));
+    let next = next.unwrap();
+    assert!(!next.contains_key("DINGTALK_ALLOW_ALL_USERS"));
+    saved.extend(next);
+    assert!(open_to_all(&saved));
 }
