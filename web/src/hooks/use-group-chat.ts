@@ -85,9 +85,15 @@ export const GATEWAY_START_HOLD_MS = 120_000;
 
 /** 这一段「启动中」从什么时候开始（各页面共用；看到不是 starting 就清掉）。 */
 let startingSince: number | null = null;
+/**
+ * 第一次要网关状态是什么时候（冷启动后第一次状态回来之前，也按「启动中」拦，同样最多拦
+ * GATEWAY_START_HOLD_MS）。只记一次：状态一旦回来过，react-query 缓存里就一直有值。
+ */
+let firstAskedAt: number | null = null;
 
 export function __resetGroupGatewayHoldForTests(): void {
   startingSince = null;
+  firstAskedAt = null;
 }
 
 async function readGroupGatewayPhase(): Promise<GroupGatewayPhase> {
@@ -108,10 +114,19 @@ export async function fetchGroupGatewayPhase(): Promise<GroupGatewayPhase> {
 export interface GroupGatewayState {
   phase: GroupGatewayPhase;
   /**
-   * 现在要不要拦着建群、在群里发言：网关正在起来（马上要接管群），这一段还没超过
-   * GATEWAY_START_HOLD_MS，并且状态查得到。已暂停、已停止、查询出错都不拦。
+   * 现在要不要拦着建群、在群里发言：网关正在起来（马上要接管群），或者冷启动后第一次状态还没回来；
+   * 这一段还没超过 GATEWAY_START_HOLD_MS，并且状态查询没出错。已暂停、已停止、查询出错都不拦；
+   * 浏览器里、外接内核时没有看门狗，也不拦。
    */
   holdWrites: boolean;
+  /** 拦着是因为第一次状态还没回来（不是确定在启动中）。 */
+  checking: boolean;
+}
+
+/** 建群被拦时的说明（群列表的按钮、建群对话框共用）。 */
+export function groupCreateHoldText(state: GroupGatewayState): string {
+  if (!state.holdWrites) return "";
+  return state.checking ? "正在确认群聊服务状态，稍等一下再建群" : "群聊服务启动中，稍等一下再建群";
 }
 
 /**
@@ -127,6 +142,7 @@ export function useGroupGatewayPhase(): GroupGatewayPhase {
 export function useGroupGatewayState(): GroupGatewayState {
   const queryClient = useQueryClient();
   const supported = typeof window !== "undefined" && Boolean(window.hermesDesktop?.managedGatewayStatus);
+  if (supported && firstAskedAt === null) firstAskedAt = Date.now();
   const { data, isError } = useQuery({
     queryKey: groupGatewayPhaseKey,
     queryFn: fetchGroupGatewayPhase,
@@ -149,7 +165,8 @@ export function useGroupGatewayState(): GroupGatewayState {
   }, [data, queryClient]);
 
   // 到了上限就重画一次，不拦了。
-  const since = data === "starting" ? startingSince : null;
+  const checking = supported && data === undefined;
+  const since = data === "starting" ? startingSince : checking ? firstAskedAt : null;
   const holdUntil = since === null ? 0 : since + GATEWAY_START_HOLD_MS;
   const [, wake] = useReducer((count: number) => count + 1, 0);
   useEffect(() => {
@@ -159,7 +176,8 @@ export function useGroupGatewayState(): GroupGatewayState {
     const timer = window.setTimeout(wake, left);
     return () => window.clearTimeout(timer);
   }, [holdUntil]);
-  return { phase: data ?? "off", holdWrites: data === "starting" && !isError && holdUntil > Date.now() };
+  const holding = (data === "starting" || checking) && !isError && holdUntil > Date.now();
+  return { phase: data ?? "off", holdWrites: holding, checking: holding && checking };
 }
 
 /**

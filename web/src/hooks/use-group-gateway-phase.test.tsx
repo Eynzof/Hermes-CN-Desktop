@@ -112,11 +112,11 @@ describe("「启动中」拦着建群、发言：有上限，查不到不拦", (
       desktop("starting");
       fetchJSON.mockResolvedValue({ gateway_running: false });
       const { result } = setup();
-      await waitFor(() => expect(result.current).toEqual({ phase: "starting", holdWrites: true }));
+      await waitFor(() => expect(result.current).toEqual({ phase: "starting", holdWrites: true, checking: false }));
       await vi.advanceTimersByTimeAsync(GATEWAY_START_HOLD_MS - 5_000);
       expect(result.current.holdWrites).toBe(true);
       await vi.advanceTimersByTimeAsync(10_000);
-      await waitFor(() => expect(result.current).toEqual({ phase: "starting", holdWrites: false }));
+      await waitFor(() => expect(result.current).toEqual({ phase: "starting", holdWrites: false, checking: false }));
     } finally {
       vi.useRealTimers();
     }
@@ -136,7 +136,7 @@ describe("「启动中」拦着建群、发言：有上限，查不到不拦", (
       await waitFor(() => expect(result.current.phase).toBe("running"));
       desktop("starting");
       await client.refetchQueries({ queryKey: groupGatewayPhaseKey });
-      await waitFor(() => expect(result.current).toEqual({ phase: "starting", holdWrites: true }));
+      await waitFor(() => expect(result.current).toEqual({ phase: "starting", holdWrites: true, checking: false }));
     } finally {
       vi.useRealTimers();
     }
@@ -147,8 +147,8 @@ describe("「启动中」拦着建群、发言：有上限，查不到不拦", (
       desktop(phase);
       fetchJSON.mockResolvedValue({ gateway_running: false });
       const { result } = setup();
-      await waitFor(() => expect(result.current.phase).toBe(phase));
-      expect(result.current.holdWrites).toBe(false);
+      // 第一次状态回来之前（正在确认）会先拦一下，回来后就不拦了。
+      await waitFor(() => expect(result.current).toEqual({ phase, holdWrites: false, checking: false }));
       cleanup();
     }
   });
@@ -168,3 +168,69 @@ describe("「启动中」拦着建群、发言：有上限，查不到不拦", (
     expect(result.current.phase).toBe("starting");
   });
 });
+
+describe("冷启动后第一次网关状态回来之前", () => {
+  const setup = () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: PropsWithChildren) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    return { client, ...renderHook(() => useGroupGatewayState(), { wrapper }) };
+  };
+  /** 看门狗的状态查询一直不回，直到调用 answer。 */
+  const pendingDesktop = () => {
+    let answer: (phase: GroupGatewayPhase) => void = () => undefined;
+    (window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
+      managedGatewayStatus: vi.fn(() => new Promise((resolve) => (answer = (phase) => resolve({ phase })))),
+    };
+    return (phase: GroupGatewayPhase) => answer(phase);
+  };
+
+  it("先拦着（正在确认）；状态回来后按状态：在跑就不拦", async () => {
+    const answer = pendingDesktop();
+    const { result } = setup();
+    expect(result.current).toEqual({ phase: "off", holdWrites: true, checking: true });
+    answer("running");
+    await waitFor(() => expect(result.current).toEqual({ phase: "running", holdWrites: false, checking: false }));
+  });
+
+  it("状态回来是启动中：接着拦（不再说正在确认）", async () => {
+    const answer = pendingDesktop();
+    fetchJSON.mockResolvedValue({ gateway_running: false });
+    const { result } = setup();
+    expect(result.current.checking).toBe(true);
+    answer("starting");
+    await waitFor(() => expect(result.current).toEqual({ phase: "starting", holdWrites: true, checking: false }));
+  });
+
+  it("状态一直不回：最多拦 2 分钟", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      pendingDesktop();
+      const { result } = setup();
+      expect(result.current.holdWrites).toBe(true);
+      await vi.advanceTimersByTimeAsync(GATEWAY_START_HOLD_MS - 5_000);
+      expect(result.current.holdWrites).toBe(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await waitFor(() => expect(result.current).toEqual({ phase: "off", holdWrites: false, checking: false }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("状态查询出错：不拦（不会永久锁死）", async () => {
+    (window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
+      managedGatewayStatus: vi.fn(async () => {
+        throw new Error("ipc down");
+      }),
+    };
+    const { result } = setup();
+    await waitFor(() => expect(result.current.holdWrites).toBe(false));
+  });
+
+  it("浏览器里、外接内核（没有看门狗）：不拦", () => {
+    const { result } = setup();
+    expect(result.current).toEqual({ phase: "off", holdWrites: false, checking: false });
+  });
+});
+

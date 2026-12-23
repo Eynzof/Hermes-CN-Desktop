@@ -22,6 +22,8 @@ const h = vi.hoisted(() => ({
   gatewayPhase: "off" as string,
   /** 不设就按 gatewayPhase === "starting"。 */
   gatewayHold: undefined as boolean | undefined,
+  /** 第一次网关状态还没回来。 */
+  gatewayChecking: false,
   driver: null as null | Record<string, unknown>,
   actions: null as null | Record<string, { isPending: boolean; mutateAsync: ReturnType<typeof vi.fn> }>,
 }));
@@ -38,7 +40,11 @@ vi.mock("@/hooks/use-group-chat", () => ({
     driver: h.driver ?? { running: true, working: false, member_activity: [], pending_actions: [] },
     busy: false,
   }),
-  useGroupGatewayState: () => ({ phase: h.gatewayPhase, holdWrites: h.gatewayHold ?? h.gatewayPhase === "starting" }),
+  useGroupGatewayState: () => ({
+    phase: h.gatewayPhase,
+    holdWrites: h.gatewayHold ?? (h.gatewayChecking || h.gatewayPhase === "starting"),
+    checking: h.gatewayChecking,
+  }),
   useSendGroupMessage: () => ({ isPending: false, mutate: h.mutate }),
   useGroupRoomActions: () =>
     (h.actions ??= {
@@ -130,6 +136,7 @@ describe("群聊页面", () => {
     h.timeline = null;
     h.gatewayPhase = "off";
     h.gatewayHold = undefined;
+    h.gatewayChecking = false;
     h.driver = null;
     h.actions = null;
     h.openChat.mockReset();
@@ -535,6 +542,7 @@ describe("群聊服务接管之前的话题（内核 cn.4 接不上，接上去�
     h.timeline = null;
     h.gatewayPhase = "off";
     h.gatewayHold = undefined;
+    h.gatewayChecking = false;
     h.driver = null;
     h.actions = null;
     h.profiles = [profile("alice", "Alice 的描述"), profile("bob", "")];
@@ -608,6 +616,14 @@ describe("群聊服务接管之前的话题（内核 cn.4 接不上，接上去�
     h.driver = { ...h.driver, blocked: true };
     renderRoom();
     expect(screen.getByRole("button", { name: "排队发送" })).toBeTruthy();
+  });
+
+  it("冷启动后第一次网关状态还没回来：输入框先禁用，说正在确认", () => {
+    h.gatewayChecking = true;
+    renderRoom();
+    const input = screen.getByLabelText("群聊消息") as HTMLTextAreaElement;
+    expect(input.disabled).toBe(true);
+    expect(input.placeholder).toBe("正在确认群聊服务状态，稍等一下再发");
   });
 
   it("网关启动太久（超过上限）、已暂停、已停止：照常能发", () => {

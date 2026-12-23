@@ -2,7 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Dialog, LoadingIndicator } from "@hermes/shared-ui";
 import type { GroupRoom, GroupRoutingMode } from "@hermes/protocol";
 import { useProfiles } from "@/hooks/use-profiles";
-import { useCreateGroupRoom, useGroupCapabilities } from "@/hooks/use-group-chat";
+import {
+  groupCreateHoldText,
+  useCreateGroupRoom,
+  useGroupCapabilities,
+  useGroupGatewayState,
+} from "@/hooks/use-group-chat";
 import {
   GROUP_MAX_MEMBERS,
   GROUP_MIN_MEMBERS,
@@ -88,9 +93,15 @@ export function CreateGroupDialog({ open, onOpenChange, onCreated }: CreateGroup
   const built = buildGroupRoster(selected.map((profile) => ({ profile })));
   const leadOptions = selected.map((profile) => ({ id: profile, label: labelOf(profile) }));
   const effectiveLead = lead && selected.includes(lead) ? lead : selected[0] ?? "";
-  const canSubmit = selected.length >= GROUP_MIN_MEMBERS && !create.isPending;
+  // 对话框开着时网关可能重启：和群列表的「新建群聊」一样，网关起来（或第一次状态回来）之前不让建。
+  const holdText = groupCreateHoldText(useGroupGatewayState());
+  const canSubmit = selected.length >= GROUP_MIN_MEMBERS && !create.isPending && !holdText;
 
   const submit = () => {
+    if (holdText) {
+      setError(holdText);
+      return;
+    }
     if ("problem" in built) {
       setError(rosterProblemText(built.problem));
       return;
@@ -211,6 +222,11 @@ export function CreateGroupDialog({ open, onOpenChange, onCreated }: CreateGroup
                 <span className={s.fieldHint}>每个成员回答时都会看到这段说明。</span>
               </label>
 
+              {holdText ? (
+                <div className={s.fieldHint} role="status" data-testid="group-create-hold">
+                  {holdText}
+                </div>
+              ) : null}
               {error ? <div className={s.error} role="alert">{error}</div> : null}
             </div>
             <div className={s.dialogFoot}>

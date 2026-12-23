@@ -11,6 +11,8 @@ const h = vi.hoisted(() => ({
   gatewayPhase: "off",
   /** 不设就按 gatewayPhase === "starting"。 */
   gatewayHold: undefined as boolean | undefined,
+  /** 第一次网关状态还没回来。 */
+  gatewayChecking: false,
   start: { busy: false, locked: false, error: null as string | null, start: (() => undefined) as () => void },
 }));
 
@@ -18,7 +20,13 @@ vi.mock("@/hooks/use-group-chat", () => ({
   useGroupsLiveSync: () => undefined,
   useGroupCapabilities: () => h.capabilities,
   useGroupRooms: () => ({ isLoading: false, isError: false, data: h.rooms }),
-  useGroupGatewayState: () => ({ phase: h.gatewayPhase, holdWrites: h.gatewayHold ?? h.gatewayPhase === "starting" }),
+  useGroupGatewayState: () => ({
+    phase: h.gatewayPhase,
+    holdWrites: h.gatewayHold ?? (h.gatewayChecking || h.gatewayPhase === "starting"),
+    checking: h.gatewayChecking,
+  }),
+  groupCreateHoldText: (state: { holdWrites: boolean; checking: boolean }) =>
+    !state.holdWrites ? "" : state.checking ? "正在确认群聊服务状态，稍等一下再建群" : "群聊服务启动中，稍等一下再建群",
 }));
 vi.mock("@/hooks/use-start-group-gateway", () => ({ useStartGroupGateway: () => h.start }));
 vi.mock("@/hooks/use-agents", () => ({
@@ -70,6 +78,7 @@ describe("群聊列表：网关没在跑时", () => {
     h.rooms = [];
     h.gatewayPhase = "off";
     h.gatewayHold = undefined;
+    h.gatewayChecking = false;
     h.start = { busy: false, locked: false, error: null, start: () => undefined };
   });
 
@@ -128,6 +137,17 @@ describe("群聊列表：网关没在跑时", () => {
     renderList();
     expect((screen.getByRole("button", { name: "启动中…" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("冷启动后第一次网关状态还没回来：「新建群聊」先灰着，说正在确认", () => {
+    ready();
+    h.gatewayChecking = true;
+    renderList();
+    // 顶栏和空列表里的两个「新建群聊」都灰着。
+    for (const create of createButtons()) {
+      expect(create.disabled).toBe(true);
+      expect(create.title).toBe("正在确认群聊服务状态，稍等一下再建群");
+    }
   });
 
   it("启动太久（超过上限）：还提示启动中，但能新建群", () => {
