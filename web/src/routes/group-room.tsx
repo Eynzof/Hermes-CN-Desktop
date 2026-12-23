@@ -184,8 +184,15 @@ function GroupRoom() {
   const logMissing = !log.data;
   // 网关正在起来、马上要接管群：这时发的话可能横跨移交，内核 cn.4 接不上，等它起来再发。
   // 最多拦 GATEWAY_START_HOLD_MS；已暂停、已停止、状态查不到都不拦。
-  const gatewayStarting = useGroupGatewayState().holdWrites;
-  const composerBlocked = logMissing ? "聊天记录还没加载出来" : gatewayStarting ? "群聊服务启动中，稍等一下再发" : "";
+  // 冷启动后第一次状态回来之前也先拦着。
+  const gatewayHold = useGroupGatewayState();
+  const composerBlocked = logMissing
+    ? "聊天记录还没加载出来"
+    : gatewayHold.holdWrites
+      ? gatewayHold.checking
+        ? "正在确认群聊服务状态，稍等一下再发"
+        : "群聊服务启动中，稍等一下再发"
+      : "";
   // 群聊服务接管之前的话题：回复、放回输入框时另起话题（见 handedOffThreads）。
   const handedOff = useMemo(() => handedOffThreads(events ?? []), [events]);
   // 群卡在「成员没能加入讨论」时现在的原因：优先用群状态里的 last_error（每次准备失败都更新）；

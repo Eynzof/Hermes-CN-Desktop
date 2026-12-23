@@ -9,6 +9,7 @@ import { useStartGroupGateway } from "@/hooks/use-start-group-gateway";
 import {
   useGroupCapabilities,
   useGroupGatewayState,
+  groupCreateHoldText,
   useGroupRooms,
   useGroupsLiveSync,
   type GroupGatewayPhase,
@@ -39,7 +40,8 @@ export function GroupsRoute() {
   const navigate = useNavigate();
   const capabilities = useGroupCapabilities();
   const rooms = useGroupRooms();
-  const { phase: gatewayPhase, holdWrites } = useGroupGatewayState();
+  const gatewayState = useGroupGatewayState();
+  const gatewayPhase = gatewayState.phase;
   const gatewayStart = useStartGroupGateway();
   const [creating, setCreating] = useState(false);
   const unsupported =
@@ -50,8 +52,9 @@ export function GroupsRoute() {
   const gatewayHint = GATEWAY_HINT[gatewayPhase];
   // 网关正在起来时建的群由 Hermes 自己托管，网关一起来就会移交过去；移交前成员说过的话，
   // 内核 cn.4 之后接不上。等网关起来再建。
-  // 最多拦 GATEWAY_START_HOLD_MS；已暂停、已停止、状态查不到都不拦。
-  const createBlocked = holdWrites ? "群聊服务启动中，稍等一下再建群" : "";
+  // 冷启动后第一次状态回来之前也先拦着（那时可能正要起网关）。
+  // 最多拦 GATEWAY_START_HOLD_MS；已暂停、已停止、状态查询出错都不拦。
+  const createBlocked = groupCreateHoldText(gatewayState);
 
   const list = (rooms.data ?? []).filter((room) => !room.disbanded_at);
 
@@ -127,7 +130,13 @@ export function GroupsRoute() {
               给不同的身份配上不同的模型和人设，再把它们拉进一个群：比如一个负责查资料、一个负责挑毛病、一个负责总结。
               你在群里说一句话，它们会依次回答，还能互相 @ 对方接着聊。
             </p>
-            <Button variant="solid" tone="accent" disabled={!!unsupported} onClick={() => setCreating(true)}>
+            <Button
+              variant="solid"
+              tone="accent"
+              disabled={!!unsupported || !!createBlocked}
+              title={createBlocked || undefined}
+              onClick={() => setCreating(true)}
+            >
               新建群聊
             </Button>
           </div>
