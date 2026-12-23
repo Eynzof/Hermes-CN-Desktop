@@ -2,6 +2,7 @@ export * from "./hermes-api";
 export * from "./channels";
 export * from "./session-log";
 export * from "./group-chat";
+export * from "./context-inventory";
 
 export type WindowType = "electron" | "tauri" | "web";
 export type BuildFlavor = "dev" | "prod";

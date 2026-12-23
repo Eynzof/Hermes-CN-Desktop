@@ -801,10 +801,13 @@ export const ToolsetInfo = z.object({
   name: z.string(),
   label: z.string().optional(),
   description: z.string().optional(),
-  enabled: z.boolean().optional(),
-  tools: z.array(z.any()).optional(),
+  enabled: z.boolean().default(false),
+  /** false：还缺密钥或服务商设置，开了也用不了。 */
+  configured: z.boolean().optional(),
+  tools: z.array(z.string()).default([]),
 });
 export type ToolsetInfo = z.infer<typeof ToolsetInfo>;
+export const ToolsetsResponse = z.array(ToolsetInfo);
 
 // ── MCP Servers (/api/mcp-servers) ────────────────────────────────────
 

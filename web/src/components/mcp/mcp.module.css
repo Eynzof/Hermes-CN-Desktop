@@ -90,6 +90,10 @@
   background: var(--h-bg-pane);
 }
 
+.card[data-focused="true"] {
+  border-color: var(--h-accent);
+}
+
 .cardDisabled {
   opacity: 0.6;
 }

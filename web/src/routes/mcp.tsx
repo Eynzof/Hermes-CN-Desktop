@@ -1,4 +1,5 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Button, LoadingState } from "@hermes/shared-ui";
 import { Plus, RefreshCw, Server } from "lucide-react";
 import type { McpServer, McpTestResult } from "@hermes/protocol";
@@ -32,6 +33,13 @@ export function McpRoute() {
   const [reloading, setReloading] = useState(false);
 
   const servers = serversQuery.data ?? [];
+  // 从占用分析跳过来：滚到那个服务并标出来。
+  const focused = useSearchParams()[0].get("server");
+  const focusedFound = Boolean(focused) && servers.some((server) => server.name === focused);
+  useEffect(() => {
+    if (!focusedFound) return;
+    document.querySelector('[data-focused="true"]')?.scrollIntoView({ block: "center" });
+  }, [focused, focusedFound]);
   const isError = serversQuery.isError;
   const isLoading = serversQuery.isLoading;
   const enabledCount = servers.filter((srv) => srv.enabled).length;
@@ -169,6 +177,7 @@ export function McpRoute() {
             <McpServerCard
               key={server.name}
               server={server}
+              focused={server.name === focused}
               result={testResults[server.name]}
               testing={testingName === server.name}
               toggling={togglingName === server.name}

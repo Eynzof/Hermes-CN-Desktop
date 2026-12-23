@@ -8,6 +8,7 @@ import s from "./mcp.module.css";
 
 export function McpServerCard({
   server,
+  focused = false,
   result,
   testing,
   reloading,
@@ -17,6 +18,7 @@ export function McpServerCard({
   onDelete,
 }: {
   server: McpServer;
+  focused?: boolean;
   result?: McpTestResult;
   testing: boolean;
   reloading: boolean;
@@ -34,7 +36,7 @@ export function McpServerCard({
       : [server.command, ...(server.args ?? [])].filter(Boolean).join(" ") || "—";
 
   return (
-    <div className={`${s.card} ${!server.enabled ? s.cardDisabled : ""}`}>
+    <div className={`${s.card} ${!server.enabled ? s.cardDisabled : ""}`} data-focused={focused ? "true" : undefined}>
       <div className={s.cardMain}>
         <div className={s.cardHead}>
           <span className={s.cardName}>{server.name}</span>

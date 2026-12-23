@@ -57,6 +57,7 @@ import {
   type MentionCandidate,
   type MentionKind,
 } from "@/lib/composer-mentions";
+import type { ContextInspector } from "@/hooks/use-context-inventory";
 import { contextUsageRisk } from "@/lib/context-usage";
 import {
   composerSubmitShortcutHint,
@@ -171,6 +172,7 @@ interface GooseComposerProps {
   skillPicker?: ComposerSkillPickerProps;
   mentionPicker?: ComposerMentionPickerProps;
   contextUsage?: ComposerContextUsage | null;
+  contextInspector?: ContextInspector;
   onDraftChange?: (text: string) => void;
   /** Hide `/compress` affordances when the composer is not bound to an existing session. */
   showCompressCommand?: boolean;
@@ -265,6 +267,7 @@ export function GooseComposer({
   skillPicker,
   mentionPicker,
   contextUsage,
+  contextInspector,
   onDraftChange,
   showCompressCommand = true,
   initialWorkspacePath = "",
@@ -1462,6 +1465,8 @@ export function GooseComposer({
                   usage={contextUsage}
                   active={loading}
                   showCompressCommand={showCompressCommand}
+                  inspector={contextInspector}
+                  side="left"
                 />
               ) : null}
             </span>
@@ -1873,6 +1878,7 @@ export function GooseComposer({
                 usage={contextUsage}
                 active={loading}
                 showCompressCommand={showCompressCommand}
+                inspector={contextInspector}
               />
             ) : loading ? (
               <span className={s.liveDot} aria-hidden="true" />

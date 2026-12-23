@@ -1718,20 +1718,25 @@ button.toolButton:hover:not(:disabled),
 }
 
 .contextPopover {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 8px);
-  z-index: 20;
   display: grid;
   width: 240px;
+  max-width: var(--radix-popover-content-available-width);
+  max-height: min(640px, var(--radix-popover-content-available-height));
   gap: 8px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  overflow-y: auto;
   background: var(--h-bg-input);
-  box-shadow: none;
-  color: var(--h-text);
   padding: 12px;
   text-align: left;
+}
+
+.contextPopover[data-wide="true"] {
+  width: 420px;
+  padding: 16px;
+}
+
+.contextSummary {
+  display: grid;
+  gap: 8px;
 }
 
 .contextPopoverTitle {
