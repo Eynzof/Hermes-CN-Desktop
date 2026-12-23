@@ -523,7 +523,7 @@ export interface ImOnboardingStateResult {
   envPath: string;
   configured: Record<string, ImRedactedValue>;
   feishuGroupPolicy?: string | null;
-  /** 钉钉现在是不是谁都能用。 */
+  /** 钉钉现在是不是谁都能用；null = 读不准，以内核设置为准。 */
   dingtalkOpenToAll?: boolean | null;
 }
 

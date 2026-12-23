@@ -1573,12 +1573,14 @@ function DingtalkSaveFeedback({ save, onRetry }: { save: DingtalkSave; onRetry?:
 }
 
 /** 不替用户改设置，只说清现状和怎么收紧。 */
-function DingtalkOpenNotice({ gatewayStart }: { gatewayStart: GatewayStartControl }) {
+function DingtalkOpenNotice({ unsure, gatewayStart }: { unsure: boolean; gatewayStart: GatewayStartControl }) {
   return (
     <div className={s.errorBox} role="alert">
       <XCircle size={16} />
       <span>
-        现在找得到机器人的人都能用，不用你允许。想改成逐个允许：在环境设置里关掉“钉钉允许所有人”，并去掉允许名单里的 *（也检查 GATEWAY_ALLOW_ALL_USERS 和 GATEWAY_ALLOWED_USERS），保存后重启网关。
+        {unsure
+          ? "这里读不准谁能用，以内核设置为准：可能找得到机器人的人都能用。想确保逐个允许："
+          : "现在找得到机器人的人都能用，不用你允许。想改成逐个允许："}在环境设置里关掉“钉钉允许所有人”，并去掉允许名单里的 *（也检查 GATEWAY_ALLOW_ALL_USERS、GATEWAY_ALLOWED_USERS，以及 config.yaml 里的 allowed_users 和 allow_all_users），保存后重启网关。
         {gatewayStart.message ? ` ${gatewayStart.message}` : null}
       </span>
       <Link className={s.inlineBtn} to="/env">打开环境设置</Link>
@@ -1587,7 +1589,7 @@ function DingtalkOpenNotice({ gatewayStart }: { gatewayStart: GatewayStartContro
   );
 }
 
-function DingtalkUsageNotes({ openToAll }: { openToAll: boolean }) {
+function DingtalkUsageNotes({ openToAll }: { openToAll: boolean | null }) {
   return (
     <div className={s.consoleSteps}>
       <div className={s.consoleStep}>
@@ -1598,7 +1600,9 @@ function DingtalkUsageNotes({ openToAll }: { openToAll: boolean }) {
       <div className={s.consoleStep}>
         <span>2</span>
         <b>群聊</b>
-        <p>只能加到同一个组织的内部群，@ 它才会回复。{openToAll ? "现在群里每个人都能用。" : "除你以外，群里每个人都要先私聊机器人，并在上面被允许一次。"}群里 @ 它时带不了文件。</p>
+        <p>只能加到同一个组织的内部群，@ 它才会回复。{openToAll === null
+          ? "群里谁能用，以内核设置为准。"
+          : openToAll ? "现在群里每个人都能用。" : "除你以外，群里每个人都要先私聊机器人，并在上面被允许一次。"}群里 @ 它时带不了文件。</p>
       </div>
       <div className={s.consoleStep}>
         <span>3</span>
@@ -1624,25 +1628,36 @@ function DingtalkRoute() {
   const qrAnchorRef = useRef<HTMLDivElement>(null);
 
   const { stateQuery, flow, pollResult, status, credential, latestSave, busy } = onboarding;
-  const { state: saveState, result } = latestSave;
-  const openToAll = stateQuery.data?.dingtalkOpenToAll === true;
+  const { state: saveState } = latestSave;
+  // null = 读不准：不说放开，也不说只有允许的人能用。
+  const openToAll = stateQuery.data?.dingtalkOpenToAll ?? null;
   const configured = stateQuery.data?.configured ?? {};
   const profile = stateQuery.data?.currentProfile ?? "default";
   const platformInfo = localizeDingtalkPlatform(messagingPlatformQuery.data);
+  // 存好了但没启动成功：旧网关可能还连着，它的“已连接”不能算这次接好了。
+  // 之后不管从哪里启动，只要换了进程，用的就是新配置。
+  const [recovered, setRecovered] = useState<ImOnboardingApplyResult | null>(null);
+  const gatewayPid = statusQuery.data?.gateway_running ? statusQuery.data.gateway_pid ?? null : null;
+  const current = (save: DingtalkSave): DingtalkSave => {
+    const { result, gatewayBefore } = save;
+    if (!result || result.restart.ok) return save;
+    const replaced = gatewayBefore !== undefined && gatewayPid !== null && gatewayPid !== gatewayBefore;
+    if (!replaced && result !== recovered) return save;
+    return { ...save, result: { ...result, restart: { ...result.restart, ok: true, message: "网关后来已经启动，正在使用新配置。" } } };
+  };
+  const { result } = current(latestSave);
+  const notStarted = Boolean(result && !result.restart.ok);
   // 平时一分钟才刷新一次网关状态；刚保存时会停在启动前的旧值，所以盯到连上为止。
   const settled = platformInfo?.state === "fatal"
     || (platformInfo?.state === "connected" && statusQuery.data?.gateway_running === true);
   useVisibleInterval(() => {
     void statusQuery.refetch();
     void messagingPlatformQuery.refetch();
-  }, saveState === "saved" && !settled ? 3_000 : null);
-  // 存好了但没启动成功：这时显示的“已连接”是旧网关的，不能算这次接好了。
-  const [recovered, setRecovered] = useState<ImOnboardingApplyResult | null>(null);
+  }, saveState === "saved" && (!settled || notStarted) ? 3_000 : null);
   useEffect(() => {
-    if (gatewayStart.started) setRecovered(result);
+    if (gatewayStart.started) setRecovered(latestSave.result);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 只认这次保存之后的启动，之后新的保存不算
   }, [gatewayStart.started]);
-  const notStarted = Boolean(result && !result.restart.ok && result !== recovered);
   const testResult = localizeDingtalkTest(testPlatform.data, messagingPlatformQuery.data);
   const raw = messagingPlatformQuery.data;
   const problem = raw?.error_code && raw.state !== "connected" ? explainDingtalkFailure(raw.error_code, raw.error_message) : null;
@@ -1742,7 +1757,7 @@ function DingtalkRoute() {
               <button className={s.inlineBtn} type="button" onClick={() => void onboarding.save()}>改用扫码的机器人</button>
             </div>
           ) : null}
-          <DingtalkSaveFeedback save={onboarding.scanSave} onRetry={() => void onboarding.save()} />
+          <DingtalkSaveFeedback save={current(onboarding.scanSave)} onRetry={() => void onboarding.save()} />
 
           <DingtalkPermissionHelp />
 
@@ -1760,13 +1775,13 @@ function DingtalkRoute() {
                 <Field label="Client Secret" desc="敏感信息，只保存在当前档案。旧版叫 AppSecret。" meta="DINGTALK_CLIENT_SECRET"><input type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} placeholder={last(configured.DINGTALK_CLIENT_SECRET)} autoComplete="off" /></Field>
                 <div className={s.advancedHint}><b>手动填写时，你自己也要被允许一次</b><span>保存后先私聊机器人，再回到这里，在下面点“允许”。换成另一个机器人时，配置里的用户名单会清空；以前在下面点过“允许”的人仍然有效。</span></div>
                 <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} type="button" onClick={saveManual} disabled={busy || !clientId.trim() || !clientSecret.trim()}><Save size={16} />验证并保存</button></div>
-                <DingtalkSaveFeedback save={onboarding.manualSave} />
+                <DingtalkSaveFeedback save={current(onboarding.manualSave)} />
               </div>
             ) : null}
           </div>
 
-          <SectionTitle num="[ STEP 02 ]" title="谁可以用" meta={openToAll ? "现在所有人都能用" : "扫码的人直接能用，其他人由你逐个允许"} />
-          {openToAll ? <DingtalkOpenNotice gatewayStart={gatewayStart} /> : null}
+          <SectionTitle num="[ STEP 02 ]" title="谁可以用" meta={openToAll === null ? stateQuery.data ? "以内核设置为准" : "正在读取" : openToAll ? "现在所有人都能用" : "扫码的人直接能用，其他人由你逐个允许"} />
+          {stateQuery.data && openToAll !== false ? <DingtalkOpenNotice unsure={openToAll === null} gatewayStart={gatewayStart} /> : null}
           <PairingRequests platform="dingtalk" platformLabel="钉钉" />
 
           <SectionTitle num="[ STEP 03 ]" title="发一条消息试试" meta="在钉钉里搜索机器人的名字" />

@@ -11,12 +11,15 @@ import {
   useImOnboardingState,
   usePollImOnboarding,
 } from "@/hooks/use-im-onboarding";
+import { useStatus } from "@/hooks/use-status";
 import { useVisibleInterval } from "@/hooks/use-visible-interval";
 
 export interface DingtalkSave {
   state: "idle" | "saving" | "saved" | "failed";
   result: ImOnboardingApplyResult | null;
   error: string | null;
+  /** 保存前正在运行的网关进程；没在运行为 null，没查到为 undefined。 */
+  gatewayBefore?: number | null;
 }
 const NOT_SAVED: DingtalkSave = { state: "idle", result: null, error: null };
 
@@ -52,6 +55,7 @@ export function useDingtalkOnboarding() {
   const begin = useBeginImOnboarding();
   const poll = usePollImOnboarding();
   const apply = useApplyImOnboarding("dingtalk");
+  const statusQuery = useStatus();
   const [stored, setStored] = useAtom(dingtalkSessionAtom);
   const pollInFlight = useRef(false);
   const saveInFlight = useRef(false);
@@ -109,6 +113,11 @@ export function useDingtalkOnboarding() {
         return { ...base, [kind]: next, latest: kind, held };
       });
       update({ state: "saving", result: null, error: null });
+      // 记下旧网关是哪个进程：重启失败后，换了进程才说明新配置生效了。
+      const before = await statusQuery.refetch();
+      const gatewayBefore = before.isSuccess
+        ? before.data.gateway_running ? before.data.gateway_pid ?? undefined : null
+        : undefined;
       await apply.mutateAsync({
         platform: "dingtalk",
         flowId,
@@ -117,7 +126,7 @@ export function useDingtalkOnboarding() {
         restartGateway: true,
         expectedHermesHome: target,
       }).then(
-        (result) => update({ state: "saved", result, error: null }),
+        (result) => update({ state: "saved", result, error: null, gatewayBefore }),
         (error) => update({ state: "failed", result: null, error: errorText(error) }),
       );
     } finally {

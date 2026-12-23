@@ -1,6 +1,7 @@
 use super::*;
 use pretty_assertions::assert_eq;
 use serial_test::serial;
+use tempfile::TempDir;
 use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -413,8 +414,14 @@ fn a_refusal_is_not_blamed_on_the_wrong_person() {
 
 #[test]
 fn open_to_all_follows_the_kernel_rules() {
+    use serde_yaml::Value::Null;
     for (items, open) in [
         (vec![], false),
+        // 内核不认 on。
+        (vec![("DINGTALK_ALLOW_ALL_USERS", "on")], false),
+        (vec![("GATEWAY_ALLOW_ALL_USERS", "on")], false),
+        (vec![("DINGTALK_ALLOW_ALL_USERS", "true # 临时")], true),
+        (vec![("DINGTALK_ALLOWED_USERS", r#"["001", "*"]"#)], true),
         (vec![("DINGTALK_ALLOWED_USERS", "001")], false),
         (vec![("DINGTALK_ALLOW_ALL_USERS", "\"True\"")], true),
         (vec![("DINGTALK_ALLOW_ALL_USERS", "false")], false),
@@ -429,8 +436,74 @@ fn open_to_all_follows_the_kernel_rules() {
             false,
         ),
     ] {
-        assert_eq!(open_to_all(&env(&items)), open, "{items:?}");
+        assert_eq!(
+            open_to_all(&env(&items), Some(&Null)),
+            Some(open),
+            "{items:?}"
+        );
     }
+}
+
+#[test]
+fn open_to_all_reads_config_yaml_like_the_kernel() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().to_str().unwrap();
+    let listed = vec![("DINGTALK_ALLOWED_USERS", "001")];
+    for (items, yaml, open) in [
+        (vec![], "dingtalk: {allowed_users: '*'}", Some(true)),
+        (vec![], "dingtalk: {allowed_users: ['001', '*']}", Some(true)),
+        (
+            vec![],
+            "gateway: {platforms: {dingtalk: {extra: {allowed_users: ['*']}}}}",
+            Some(true),
+        ),
+        (
+            vec![],
+            "platforms: {dingtalk: {extra: {allowed_users: '001'}}}\nallow_all_users: true",
+            Some(false),
+        ),
+        (vec![], "allow_all_users: true", Some(true)),
+        (vec![], "gateway: {allow_all_users: 'yes'}", Some(true)),
+        (vec![], "allow_all_users: 'on'", Some(false)),
+        (vec![], "model: test", Some(false)),
+        // `.env` 里填了的优先。
+        (listed.clone(), "dingtalk: {allowed_users: '*'}", Some(false)),
+        (
+            vec![("GATEWAY_ALLOW_ALL_USERS", "false")],
+            "allow_all_users: true",
+            Some(false),
+        ),
+        (
+            vec![("GATEWAY_ALLOWED_USERS", "001")],
+            "dingtalk: {allowed_users: '*'}",
+            Some(true),
+        ),
+        // 读不准：几处不一致、要展开变量、适配器自己的名单、格式坏了。
+        (
+            vec![],
+            "dingtalk: {allowed_users: '*'}\nplatforms: {dingtalk: {extra: {allowed_users: '001'}}}",
+            None,
+        ),
+        (vec![], "dingtalk: {allowed_users: '${WHO}'}", None),
+        (vec![("DINGTALK_ALLOWED_USERS", "${WHO}")], "", None),
+        (vec![], "dingtalk: {allow_from: '*'}", None),
+        (vec![], "dingtalk: [", None),
+        // 名单已经写在 `.env` 里，config.yaml 坏了也读得准。
+        (listed, "dingtalk: [", Some(false)),
+    ] {
+        fs::write(dir.path().join("config.yaml"), yaml).unwrap();
+        let config = read_config(home);
+        assert_eq!(
+            open_to_all(&env(&items), config.as_ref()),
+            open,
+            "{items:?} {yaml}"
+        );
+    }
+    fs::remove_file(dir.path().join("config.yaml")).unwrap();
+    assert_eq!(
+        open_to_all(&env(&[]), read_config(home).as_ref()),
+        Some(false)
+    );
 }
 
 #[tokio::test]
@@ -446,5 +519,5 @@ async fn rescanning_the_same_bot_keeps_the_open_setting_and_says_so() {
     let next = next.unwrap();
     assert!(!next.contains_key("DINGTALK_ALLOW_ALL_USERS"));
     saved.extend(next);
-    assert!(open_to_all(&saved));
+    assert_eq!(open_to_all(&saved, None), Some(true));
 }

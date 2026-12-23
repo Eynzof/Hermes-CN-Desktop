@@ -215,7 +215,7 @@ pub struct ImOnboardingStateResult {
     pub configured: BTreeMap<String, RedactedValue>,
     /// Non-secret policy; credential summaries remain redacted.
     pub feishu_group_policy: Option<String>,
-    /// 钉钉现在是不是谁都能用；其他平台为 `None`。
+    /// 钉钉现在是不是谁都能用；读不准时和其他平台一样为 `None`。
     pub dingtalk_open_to_all: Option<bool>,
 }
 
@@ -1239,7 +1239,8 @@ fn state_snapshot(
             None
         },
         dingtalk_open_to_all: (platform == ImPlatform::Dingtalk)
-            .then(|| dingtalk::open_to_all(&env)),
+            .then(|| dingtalk::open_to_all(&env, dingtalk::read_config(hermes_home).as_ref()))
+            .flatten(),
     })
 }
 

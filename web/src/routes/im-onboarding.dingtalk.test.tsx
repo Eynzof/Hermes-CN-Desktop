@@ -39,7 +39,8 @@ const desktop = {
 
 let platforms: () => Promise<unknown>;
 let status: unknown;
-const gateway = (running: boolean) => ({
+const gateway = (running: boolean, gateway_pid: number | null = running ? 100 : null) => ({
+  gateway_pid,
   version: "test", release_date: "", gateway_running: running, gateway_state: running ? "running" : "stopped",
   gateway_exit_reason: null, gateway_updated_at: null, active_sessions: 0, gateway_platforms: {},
 });
@@ -55,7 +56,7 @@ beforeEach(() => {
     throw new Error(`unexpected ${path}`);
   });
   desktop.imOnboardingState.mockImplementation(async () => ({
-    platform: "dingtalk", currentProfile: "default", hermesHome: "/tmp/hh", envPath: "/tmp/hh/.env", configured: {},
+    platform: "dingtalk", currentProfile: "default", hermesHome: "/tmp/hh", envPath: "/tmp/hh/.env", configured: {}, dingtalkOpenToAll: false,
   }));
   desktop.imOnboardingBegin.mockResolvedValue(flow);
   desktop.imOnboardingApply.mockResolvedValue(applied);
@@ -371,6 +372,54 @@ describe("保存结果如实显示", () => {
     expect(step("自动保存")).toBeNull();
     expect(step("连上钉钉")).toBeNull();
     expect(screen.getByText(/没有启动成功，原因见上面/)).toBeTruthy();
+  });
+
+  it.each([
+    ["旧网关还在，后来换了新进程", gateway(true, 100), gateway(true, 200)],
+    ["保存前没在运行，后来启动了", gateway(false), gateway(true, 200)],
+  ])("重启失败后网关从别处恢复：%s", async (_name, before, after) => {
+    platforms = async () => ({ platforms: [platform(cn5, { state: "connected" })] });
+    status = before;
+    desktop.imOnboardingApply.mockResolvedValue({ ...applied, restart: { requested: true, ok: false, message: "网关没有起来" } });
+    open();
+    const check = await scan();
+    desktop.imOnboardingPoll.mockResolvedValue(confirmed);
+    await check();
+    await screen.findByText("网关没有起来");
+    status = after;
+    await screen.findAllByText("网关后来已经启动，正在使用新配置。", {}, { timeout: 4_500 });
+    expect(screen.queryByText("网关没有起来")).toBeNull();
+    expect(screen.queryByText(/没有启动成功/)).toBeNull();
+    expect(step("自动保存")).toBe("true");
+    expect(step("连上钉钉")).toBe("true");
+  }, 10_000);
+
+  it("重启失败后旧网关一直没换：不当成恢复", async () => {
+    platforms = async () => ({ platforms: [platform(cn5, { state: "connected" })] });
+    status = gateway(true);
+    desktop.imOnboardingApply.mockResolvedValue({ ...applied, restart: { requested: true, ok: false, message: "网关没有起来" } });
+    open();
+    const check = await scan();
+    desktop.imOnboardingPoll.mockResolvedValue(confirmed);
+    await check();
+    await screen.findByText("网关没有起来");
+    const asked = () => vi.mocked(fetchJSON).mock.calls.filter(([path]) => path === "/api/status").length;
+    const seen = asked();
+    await waitFor(() => expect(asked()).toBeGreaterThan(seen), { timeout: 4_500 });
+    expect(screen.getByText("网关没有起来")).toBeTruthy();
+    expect(step("连上钉钉")).toBeNull();
+  }, 10_000);
+
+  it("读不准谁能用时只说以内核设置为准，不给安心的说法", async () => {
+    desktop.imOnboardingState.mockResolvedValue({
+      platform: "dingtalk", currentProfile: "default", hermesHome: "/tmp/hh", envPath: "/tmp/hh/.env", configured: {}, dingtalkOpenToAll: null,
+    });
+    open();
+    await screen.findByText("以内核设置为准");
+    expect(screen.getByText(/这里读不准谁能用/)).toBeTruthy();
+    expect(screen.queryByText(/其他人由你逐个允许/)).toBeNull();
+    expect(screen.queryByText(/除你以外，群里每个人都要/)).toBeNull();
+    expect(screen.queryByText(/现在群里每个人都能用/)).toBeNull();
   });
 
   it("切了档案被拒绝时说明原因，切回来能重试", async () => {
