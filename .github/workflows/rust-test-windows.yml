@@ -32,4 +32,5 @@ jobs:
           workspaces: ". -> target"
 
       - name: cargo test（PATH、.env、子进程启动）
-        run: cargo test --locked --lib -- path_resolver:: env_file:: spawn_error::
+        run: |
+          cargo test --locked --lib -- path_resolver:: env_file:: spawn_error::
