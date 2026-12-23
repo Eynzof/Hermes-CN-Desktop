@@ -733,10 +733,7 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
       websiteUrl: "https://platform.xiaomimimo.com",
       apiKeyAliases: ["MIMO_API_KEY"],
       docsUrl: "https://platform.xiaomimimo.com/docs/en-US/api/chat/openai-api",
-      defaultModel: "mimo-v2.6-pro",
       models: [
-        { id: "mimo-v2.6-pro", supportsTools: true, supportsVision: true, supportsReasoning: true },
-        { id: "mimo-v2.6-flash", supportsTools: true, supportsVision: true, supportsReasoning: true },
       ],
     },
     {
@@ -751,10 +748,7 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
       icon: "xiaomi-mimo",
       websiteUrl: "https://platform.xiaomimimo.com/#/token-plan",
       docsUrl: "https://platform.xiaomimimo.com/#/console/plan-manage",
-      defaultModel: "mimo-v2.6-pro",
       models: [
-        { id: "mimo-v2.6-pro", label: "MiMo v2.6 Pro", supportsTools: true, supportsVision: true, supportsReasoning: true },
-        { id: "mimo-v2.6-flash", label: "MiMo v2.6 Flash", supportsTools: true, supportsVision: true, supportsReasoning: true },
       ],
       supportsModelListing: false,
     },

@@ -325,7 +325,6 @@ export function GooseComposer({
   const [voiceElapsedSeconds, setVoiceElapsedSeconds] = useState(0);
   const { handle: micRecorder, level: voiceLevel } = useMicRecorder();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const composingRef = useRef(false);
   const valueRef = useRef(initial);
   const voiceStatusRef = useRef(voiceStatus);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1524,8 +1523,6 @@ export function GooseComposer({
           onClick={syncTextareaSelection}
           onSelect={syncTextareaSelection}
           onPaste={handlePaste}
-          onCompositionStart={() => { composingRef.current = true; }}
-          onCompositionEnd={() => { setTimeout(() => { composingRef.current = false; }, 0); }}
           placeholder={loading ? (loadingPlaceholder || "Hermes 正在回复…") : resolvedPlaceholder}
           rows={1}
           className={s.textarea}

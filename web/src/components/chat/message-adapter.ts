@@ -1644,13 +1644,10 @@ export function mergeHermesUIMessages(
     });
   };
   const storedTurns = userTurns(stored);
-  const liveTurns = userTurns(live);
   const storedTurnByLiveTurn = new Map<number, number>();
   // Older live snapshots have no submission boundary. Preserve their suffix
   // matching, but never use text alone to cross a known history boundary.
   let beforeStoredIndex = stored.length;
-  for (let index = live.length - 1; index >= 0; index--) {
-    const liveMessage = live[index]!;
     if (liveMessage.role !== "user") continue;
     const boundaryId = liveMessage.metadata?.historyBoundaryId;
     if (boundaryId !== undefined) {
@@ -1673,7 +1670,6 @@ export function mergeHermesUIMessages(
   // Walk forwards so several queued/repeated prompts sharing a stale cache
   // boundary consume distinct user turns, including while only some are saved.
   let afterStoredIndex = -1;
-  for (const [index, liveMessage] of live.entries()) {
     if (liveMessage.role !== "user") continue;
     const boundaryId = liveMessage.metadata?.historyBoundaryId;
     if (boundaryId === undefined) {
