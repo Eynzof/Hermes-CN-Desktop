@@ -275,9 +275,13 @@ export const GroupTimeline = memo(function GroupTimeline({
                     <Clock aria-hidden="true" />
                     <span>排队中 · 前面的讨论结束后接着回答</span>
                   </div>
-                ) : item.status === "unanswered" ? (
-                  <div className={s.userStatus} data-status="unanswered" data-testid="group-unanswered">
-                    <span>讨论停止了，这条没人回答</span>
+                ) : item.status === "unanswered" || item.status === "unreadable" ? (
+                  <div className={s.userStatus} data-status={item.status} data-testid="group-unanswered">
+                    <span>
+                      {item.status === "unreadable"
+                        ? "这条消息接不上前面的聊天记录，没人回答，可以放回输入框重新发"
+                        : "讨论停止了，这条没人回答"}
+                    </span>
                     {(item.text || item.attachments.length) && onRestore ? (
                       <button
                         type="button"
