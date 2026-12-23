@@ -453,7 +453,10 @@ export async function withKanbanEventsPaused<T>(fn: () => Promise<T>): Promise<T
   }
 }
 
-/** 内核回了 5xx：归档时它没接住改名失败（cn.4 `kanban_db_boards.remove_board`），只回 500。 */
+/**
+ * 看板没归档，还在原处：内核没能把看板文件夹改名挪走。cn.5 起回 409（正文是英文说明），
+ * cn.4 没接住改名失败，只回 500。`failure` 是原始错误，不给用户看；请求失败已记进调试面板。
+ */
 export class BoardArchiveError extends Error {
   constructor(readonly failure: unknown) {
     super(failure instanceof Error ? failure.message : String(failure));
@@ -461,14 +464,16 @@ export class BoardArchiveError extends Error {
   }
 }
 
-const serverError = (err: unknown) => /^HTTP 5\d\d\b/.test(err instanceof Error ? err.message : String(err));
+const httpStatus = (err: unknown): number =>
+  Number(/^HTTP (\d{3})\b/.exec(err instanceof Error ? err.message : String(err))?.[1] ?? 0);
 
 /** 归档失败后再试之前等的毫秒数。 */
 export const ARCHIVE_RETRY_DELAYS_MS = [400, 1_200];
 
 /**
  * 归档看板。内核把看板文件夹整个改名挪进 boards/_archived/；Windows 上文件夹里
- * 有文件开着就改不了名，内核回 500，看板原样留着。开着的有两类：
+ * 有文件开着就改不了名，看板原样留着：cn.5 自己先等约 2 秒再回 409，这边不再重试；
+ * cn.4 马上回 500，由这边隔一会儿再试。开着的有两类：
  * - 事件流：内核为每条事件流一直连着这个看板的 kanban.db，而删的正是页面开着的
  *   这个看板，所以先关事件流。关掉要一会儿才传到内核，失败了隔一会儿再试，
  *   再试之前先看看板是不是其实已经没了；
@@ -490,7 +495,9 @@ export async function archiveBoard(
         const { result } = await deleteBoard(slug);
         return { new_path: result?.new_path ?? "" };
       } catch (err) {
-        if (!serverError(err)) throw err;
+        const status = httpStatus(err);
+        if (status === 409) throw new BoardArchiveError(err);
+        if (status < 500) throw err;
         failure = err;
       }
     }

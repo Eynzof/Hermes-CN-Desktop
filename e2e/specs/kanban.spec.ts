@@ -286,6 +286,22 @@ test("KAN-05 新建并切换看板", async ({ page, request }) => {
   await page.getByRole("button", { name: `看板：${SECOND_BOARD}` }).click();
   await page.getByRole("menuitem", { name: "删除" }).click();
   const confirmDelete = page.getByRole("dialog").filter({ hasText: `确定删除“${SECOND_BOARD}”？` });
+  // 文件夹被占用：cn.5 回 409 加英文说明，页面用中文说看板还在，也确实还停在这个看板上。
+  const deleteUrl = /\/api\/plugins\/kanban\/boards\/[^/?]+$/;
+  await page.route(deleteUrl, (route) =>
+    route.request().method() === "DELETE"
+      ? route.fulfill({ status: 409, json: { detail: "board was not removed and nothing was lost" } })
+      : route.fallback(),
+  );
+  await confirmDelete.getByRole("button", { name: "删除" }).click();
+  await expect(toasts(page).getByText(/看板没有删除.*看板和其中的任务都还在/)).toBeVisible();
+  await expect(toasts(page).getByText(/nothing was lost/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: `看板：${SECOND_BOARD}` })).toBeVisible();
+  await page.unroute(deleteUrl);
+
+  // 占用解除后再删。
+  await page.getByRole("button", { name: `看板：${SECOND_BOARD}` }).click();
+  await page.getByRole("menuitem", { name: "删除" }).click();
   await confirmDelete.getByRole("button", { name: "删除" }).click();
   await expect(toasts(page).getByText(/看板已归档/)).toBeVisible();
   await expect(page.getByRole("button", { name: `看板：${defaultLabel}` })).toBeVisible();

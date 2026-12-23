@@ -219,7 +219,14 @@ describe("看板数据层", () => {
       expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
     });
 
-    it("4xx 不重试，原样抛出", async () => {
+    it("cn.5 回 409：内核已经等过了，不重试，报 BoardArchiveError", async () => {
+      kernel(5, { status: 409 });
+      const failed = await archiveBoard("team", noWait).catch((err: unknown) => err);
+      expect(failed).toBeInstanceOf(BoardArchiveError);
+      expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
+    });
+
+    it("其他 4xx 不重试，原样抛出", async () => {
       kernel(5, { status: 400 });
       const failed = await archiveBoard("team", noWait).catch((err: unknown) => err);
       expect(failed).not.toBeInstanceOf(BoardArchiveError);
