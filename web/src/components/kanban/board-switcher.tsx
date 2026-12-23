@@ -436,7 +436,7 @@ export function BoardSwitcher() {
     } catch (err) {
       kanbanNotify({
         kind: "error",
-        message: err instanceof BoardArchiveError ? K.boardArchiveFailed(errText(err.failure)) : errText(err),
+        message: err instanceof BoardArchiveError ? K.boardArchiveFailed : errText(err),
       });
     } finally {
       void qc.invalidateQueries({ queryKey: boardsKey(scope) });

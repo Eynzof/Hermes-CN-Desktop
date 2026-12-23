@@ -325,7 +325,8 @@ export function GooseComposer({
   const [voiceElapsedSeconds, setVoiceElapsedSeconds] = useState(0);
   const { handle: micRecorder, level: voiceLevel } = useMicRecorder();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const composingRef = useRef(false);
+  const imeComposingRef = useRef(false);
+  const imeEndTimerRef = useRef<number | undefined>(undefined);
   const valueRef = useRef(initial);
   const voiceStatusRef = useRef(voiceStatus);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -622,6 +623,7 @@ export function GooseComposer({
   }, [voiceStatus]);
 
   useEffect(() => () => clearVoiceTimers(), [clearVoiceTimers]);
+  useEffect(() => () => window.clearTimeout(imeEndTimerRef.current), []);
 
   useEffect(() => {
     attachmentsRef.current = attachments;
@@ -1085,9 +1087,22 @@ export function GooseComposer({
     }
   };
 
+  const handleCompositionStart = () => {
+    window.clearTimeout(imeEndTimerRef.current);
+    imeComposingRef.current = true;
+  };
+
+  // WebKit 先发 compositionend，再发确认候选词的那次回车，所以等这一轮事件处理完才算结束。
+  const handleCompositionEnd = () => {
+    window.clearTimeout(imeEndTimerRef.current);
+    imeEndTimerRef.current = window.setTimeout(() => {
+      imeComposingRef.current = false;
+    }, 0);
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     const isComposing = isComposerComposing({
-      tracked: composingRef.current,
+      tracked: imeComposingRef.current,
       native: event.nativeEvent.isComposing,
     });
     // WebKit can report IME confirmation after compositionend with isComposing already false.
@@ -1520,12 +1535,12 @@ export function GooseComposer({
             setDismissedMentionToken("");
           }}
           onKeyDown={handleKeyDown}
+          onCompositionStart={handleCompositionStart}
+          onCompositionEnd={handleCompositionEnd}
           onKeyUp={syncTextareaSelection}
           onClick={syncTextareaSelection}
           onSelect={syncTextareaSelection}
           onPaste={handlePaste}
-          onCompositionStart={() => { composingRef.current = true; }}
-          onCompositionEnd={() => { setTimeout(() => { composingRef.current = false; }, 0); }}
           placeholder={loading ? (loadingPlaceholder || "Hermes 正在回复…") : resolvedPlaceholder}
           rows={1}
           className={s.textarea}

@@ -1,0 +1,36 @@
+name: rust-test-windows
+
+# rust-test.yml 只在 Linux 上跑，读注册表 PATH 的代码在那里不参与编译。
+# 这里只在相关文件改动时，用 Windows 跑这几个模块的测试。
+on:
+  pull_request:
+    branches:
+      - main
+      - "release/**"
+    paths:
+      - "src/path_resolver.rs"
+      - "src/env_file.rs"
+      - "src/spawn_error.rs"
+      - ".github/workflows/rust-test-windows.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  spawn-inputs:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: cargo test（PATH、.env、子进程启动）
+        run: |
+          cargo test --locked --lib -- path_resolver:: env_file:: spawn_error::

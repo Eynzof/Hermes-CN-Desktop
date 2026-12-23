@@ -25,12 +25,13 @@ import {
 } from "@/stores/ui";
 import { pickTipRedirect } from "@/lib/session-tip-redirect";
 import {
+  answerClarificationQuestionAtom,
   appendNoticeAtom,
+  nextClarificationIndex,
   recoverCompletedTurnFromStoredMessagesAtom,
   removeApprovalAtom,
   removeClarificationAtom,
   removeSecretPromptAtom,
-  recordClarificationAnswerAtom,
   type PendingClarification,
   type PendingSecretPrompt,
 } from "@/stores/chat";
@@ -1079,69 +1080,120 @@ export function DetailRoute() {
 
 /* ── Approval Dialog ──────────────────────────────────────────────────── */
 
-function ClarificationDialog({ request }: { request: PendingClarification }) {
-  const remove = useSetAtom(removeClarificationAtom);
-  const recordAnswer = useSetAtom(recordClarificationAnswerAtom);
-  const [selected, setSelected] = useState<string[]>([]);
-  const [text, setText] = useState("");
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState("");
-  // Batch clarifies arrive as `questions` (the gateway's native shape) and are
-  // answered one question at a time: each `clarify.respond` reply carries the
-  // `remaining` qids until every question has an answer.
-  const batch = request.questions ?? [];
-  const answers = request.answers ?? {};
-  const current = batch.length > 0 ? batch.find((q) => !(q.qid in answers)) : undefined;
-  const choices = current ? current.choices : request.choices;
-  const multiSelect = current ? current.multiSelect : request.multiSelect;
-  const question = current ? current.question : request.question;
-  const answer = text.trim() || (multiSelect ? JSON.stringify(selected) : selected[0] ?? "");
-  const canSend = Boolean(text.trim() || selected.length);
-  const progress = batch.length > 1 ? `（第 ${Object.keys(answers).length + 1}/${batch.length} 题）` : "";
-  const respond = async () => {
-    if (sending || !canSend) return;
-    setSending(true);
-    setError("");
-    try {
-      const result = (await getGatewayClient().request("clarify.respond", {
-        session_id: request.sessionId,
-        request_id: request.requestId,
-        answer,
-        ...(current ? { question_id: current.qid } : {}),
-      })) as { remaining?: unknown } | undefined;
-      const remaining = Array.isArray(result?.remaining) ? result.remaining : [];
-      if (current && remaining.length > 0) {
-        recordAnswer({ sessionId: request.sessionId, requestId: request.requestId, qid: current.qid, answer });
-        setSelected([]);
-        setText("");
-      } else {
-        remove(request);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSending(false);
-    }
+function ClarificationOptions({ options, multiple, chosen, disabled, name, onChange }: {
+  options: string[];
+  multiple: boolean;
+  chosen: string[];
+  disabled: boolean;
+  name: string;
+  onChange: (chosen: string[]) => void;
+}) {
+  const toggle = (option: string, checked: boolean) => {
+    if (!multiple) onChange([option]);
+    else onChange(checked ? [...chosen, option] : chosen.filter((item) => item !== option));
   };
   return (
-    <form className={s.approvalCard} aria-label="补充信息" onSubmit={(event) => { event.preventDefault(); void respond(); }}>
-      <div className={s.approvalHeader}>{question}{progress}</div>
-      <div className={s.clarificationChoices}>
-        {choices.map((choice) => (
-          <label key={choice}>
-            <input type={multiSelect ? "checkbox" : "radio"} name={request.requestId}
-              checked={selected.includes(choice)} disabled={sending}
-              onChange={(event) => setSelected(multiSelect
-                ? event.target.checked ? [...selected, choice] : selected.filter((item) => item !== choice)
-                : [choice])} />
-            {clarifyChoiceLabel(choice)}
-          </label>
-        ))}
-      </div>
-      <textarea className={s.clarificationInput} aria-label="补充回答" placeholder="也可以输入自己的回答" value={text} onChange={(event) => setText(event.target.value)} disabled={sending} />
-      {error && <div className={s.approvalError}>发送失败：{error}</div>}
+    <div className={s.clarificationChoices}>
+      {options.map((option) => (
+        <label key={option}>
+          <input
+            type={multiple ? "checkbox" : "radio"}
+            name={name}
+            checked={chosen.includes(option)}
+            disabled={disabled}
+            onChange={(event) => toggle(option, event.target.checked)}
+          />
+          {clarifyChoiceLabel(option)}
+        </label>
+      ))}
+    </div>
+  );
+}
+
+/** 手写的回答优先；多选交 JSON 数组，单选交选项原文。什么都没填时返回 null。 */
+function clarificationAnswer(typed: string, chosen: string[], multiple: boolean): string | null {
+  const written = typed.trim();
+  if (written) return written;
+  if (chosen.length === 0) return null;
+  return multiple ? JSON.stringify(chosen) : chosen[0];
+}
+
+/** 送出一个回答，返回这组提问是否还有没答的题；单题（没有 qid）总是 false。 */
+async function sendClarificationAnswer(request: PendingClarification, answer: string, qid?: string): Promise<boolean> {
+  const params = { session_id: request.sessionId, request_id: request.requestId, answer };
+  const reply = await getGatewayClient().request<{ remaining?: unknown } | null>(
+    "clarify.respond",
+    qid === undefined ? params : { ...params, question_id: qid },
+  );
+  return qid !== undefined && Array.isArray(reply?.remaining) && reply.remaining.length > 0;
+}
+
+function ClarificationDialog({ request }: { request: PendingClarification }) {
+  const closeCard = useSetAtom(removeClarificationAtom);
+  const saveAnswer = useSetAtom(answerClarificationQuestionAtom);
+  const [chosen, setChosen] = useState<string[]>([]);
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+
+  const step = nextClarificationIndex(request);
+  const batchItem = request.questions?.[step];
+  const current = batchItem ?? request;
+  const total = request.questions?.length ?? 0;
+  const progress = batchItem && total > 1 ? `（第 ${step + 1}/${total} 题）` : "";
+  const answer = clarificationAnswer(typed, chosen, current.multiSelect);
+
+  const submitAnswer = async () => {
+    if (busy || answer === null) return;
+    setBusy(true);
+    setFailure("");
+    try {
+      const hasMore = await sendClarificationAnswer(request, answer, batchItem?.qid);
+      if (hasMore && batchItem) {
+        saveAnswer({ sessionId: request.sessionId, requestId: request.requestId, qid: batchItem.qid, answer });
+        setChosen([]);
+        setTyped("");
+      } else {
+        closeCard(request);
+      }
+    } catch (cause) {
+      setFailure(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form
+      className={s.approvalCard}
+      aria-label="补充信息"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submitAnswer();
+      }}
+    >
+      <div className={s.approvalHeader}>{current.question}{progress}</div>
+      <ClarificationOptions
+        options={current.choices}
+        multiple={current.multiSelect}
+        chosen={chosen}
+        disabled={busy}
+        name={request.requestId}
+        onChange={setChosen}
+      />
+      <textarea
+        className={s.clarificationInput}
+        aria-label="补充回答"
+        placeholder="也可以输入自己的回答"
+        value={typed}
+        onChange={(event) => setTyped(event.target.value)}
+        disabled={busy}
+      />
+      {failure && <div className={s.approvalError}>发送失败：{failure}</div>}
       <div className={s.approvalActions}>
-        <button className={s.approvalApprove} type="submit" disabled={sending || !canSend}>{sending ? "发送中…" : "提交回答"}</button>
+        <button className={s.approvalApprove} type="submit" disabled={busy || answer === null}>
+          {busy ? "发送中…" : "提交回答"}
+        </button>
       </div>
     </form>
   );

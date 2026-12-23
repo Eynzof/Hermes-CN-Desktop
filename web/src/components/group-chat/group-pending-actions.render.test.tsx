@@ -51,5 +51,7 @@ describe("群卡在「成员没能加入讨论」", () => {
     );
     expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "停止全部讨论" })).toBeNull();
+    // 上一次可能已经执行过工具：重试前提醒用户先确认。
+    expect(screen.getByText(/上一次可能已经做了一部分操作/)).toBeTruthy();
   });
 });

@@ -210,8 +210,8 @@ export const K = {
   boardArchived: (path: string) => (path ? `看板已归档至 ${path}` : '看板已归档'),
   deleteBoardRunning: (count: number) =>
     `这个看板上还有 ${count} 个任务在运行。现在删除会打断它们，运行结果可能写不回看板；任务还在跑时看板文件夹被占用，有时也删不掉。建议等它们结束再删除。`,
-  boardArchiveFailed: (detail: string) =>
-    `看板没有删除：内核没能把看板文件夹移进归档，通常是文件夹正被占用（有任务还在运行，或在资源管理器、编辑器里开着）。看板和其中的任务都还在，占用解除后再试。（${detail}）`,
+  boardArchiveFailed:
+    '看板没有删除：内核没能把看板文件夹移进归档，通常是文件夹正被占用（有任务还在运行，或在资源管理器、编辑器里开着）。看板和其中的任务都还在，占用解除后再试。',
   boardSettingsFor: (name: string) => `看板设置 — ${name}`,
   projectOwnerMissing: (agent: string) => `此看板的项目属于智能体“${agent}”，但该智能体已不再拥有它。在此重新选择项目之前，无法新建任务。`,
   name: '名称',

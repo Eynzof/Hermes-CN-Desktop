@@ -52,26 +52,103 @@ fn is_reserved(key: &str) -> bool {
     RESERVED_KEYS.contains(&key) || key.starts_with(RESERVED_PREFIX)
 }
 
-/// Read `$hermes_home/.env` without touching the desktop process
-/// environment. Returns pairs in file order (later duplicates win once
-/// applied to a `Command` env map, matching python-dotenv). Missing file
-/// yields an empty list; a parse error stops reading at the offending line
-/// and everything before it is still returned.
-pub fn read_env_file_vars(hermes_home: &str) -> Vec<(String, String)> {
-    let path = Path::new(hermes_home).join(".env");
-    if !path.is_file() {
-        return Vec::new();
+/// What was read from a `.env`, and what was not. Only `vars` holds values:
+/// the rest is shown to the user, logged and exported in debug bundles.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct EnvFile {
+    pub vars: Vec<(String, String)>,
+    /// Names whose value contains a NUL character; not passed to children.
+    pub nul_names: Vec<String>,
+    /// Why (part of) the file could not be read, for the user.
+    pub problems: Vec<String>,
+}
+
+/// The file as text. UTF-16 with a byte order mark (Notepad's "Unicode") is
+/// converted; the kernel reads such a file the same way. Text that is not
+/// valid UTF-8 is cut before its first bad line.
+fn decode_env_file(bytes: &[u8]) -> (String, Option<String>) {
+    // The UTF-32 LE mark starts with the UTF-16 LE one, so it goes first.
+    if bytes.starts_with(&[0xFF, 0xFE, 0, 0]) || bytes.starts_with(&[0, 0, 0xFE, 0xFF]) {
+        return (
+            String::new(),
+            Some("文件是 UTF-32 编码，无法读取；请另存为 UTF-8".to_string()),
+        );
     }
-    let iter = match dotenvy::from_path_iter(&path) {
-        Ok(iter) => iter,
+    let to_u16: Option<fn([u8; 2]) -> u16> = match bytes {
+        [0xFF, 0xFE, ..] => Some(u16::from_le_bytes),
+        [0xFE, 0xFF, ..] => Some(u16::from_be_bytes),
+        _ => None,
+    };
+    if let Some(to_u16) = to_u16 {
+        let (pairs, rest) = bytes[2..].as_chunks::<2>();
+        let units: Vec<u16> = pairs.iter().map(|pair| to_u16(*pair)).collect();
+        return match String::from_utf16(&units) {
+            Ok(text) if rest.is_empty() => (text, None),
+            _ => (
+                String::new(),
+                Some("文件是 UTF-16 编码但内容已损坏，无法读取".to_string()),
+            ),
+        };
+    }
+
+    // ASCII in UTF-16 has a NUL in every other byte. Without the mark this is
+    // a guess, good enough for the message but not for reading secrets.
+    if let [a, b, c, d, ..] = *bytes {
+        let nul = [a == 0, b == 0, c == 0, d == 0];
+        if nul == [false, true, false, true] || nul == [true, false, true, false] {
+            return (
+                String::new(),
+                Some("文件像是没有 BOM 标记的 UTF-16 编码，没有读取；请另存为 UTF-8".to_string()),
+            );
+        }
+    }
+
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    match std::str::from_utf8(bytes) {
+        Ok(text) => (text.to_string(), None),
+        Err(err) => {
+            let valid = String::from_utf8_lossy(&bytes[..err.valid_up_to()]);
+            let kept = valid.rfind('\n').map_or("", |end| &valid[..=end]);
+            let line = kept.lines().count() + 1;
+            (
+                kept.to_string(),
+                Some(format!(
+                    "第 {line} 行不是 UTF-8 编码，从这一行起没有读取；请另存为 UTF-8"
+                )),
+            )
+        }
+    }
+}
+
+/// Read `$hermes_home/.env` without touching the desktop process
+/// environment or the file. `vars` is in file order (later duplicates win
+/// once applied to a `Command` env map, matching python-dotenv). A missing
+/// file yields nothing; a parse error stops reading at the offending line
+/// and everything before it is still returned.
+pub fn read_env_file(hermes_home: &str) -> EnvFile {
+    let mut out = EnvFile::default();
+    let path = Path::new(hermes_home).join(".env");
+    if hermes_home.is_empty() || !path.is_file() {
+        return out;
+    }
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
         Err(err) => {
             log::warn!("Failed to read {}: {}", path.display(), err);
-            return Vec::new();
+            out.problems.push(format!("文件无法读取：{err}"));
+            return out;
         }
     };
+    let (text, problem) = decode_env_file(&bytes);
+    out.problems.extend(problem);
+    // A power loss can leave the end of a file filled with NULs.
+    let content = text.trim_end_matches('\0');
+    if content.len() < text.len() {
+        out.problems
+            .push("文件末尾有空字符（\\0），可能是写入时中断；请核对最后几项是否完整".to_string());
+    }
 
-    let mut vars: Vec<(String, String)> = Vec::new();
-    for item in iter {
+    for item in dotenvy::from_read_iter(content.as_bytes()) {
         match item {
             Ok((key, value)) => {
                 if is_reserved(&key) {
@@ -86,34 +163,42 @@ pub fn read_env_file_vars(hermes_home: &str) -> Vec<(String, String)> {
                 // InvalidInput; the backend sanitizes these on its own
                 // load, so just skip the broken entry here.
                 if key.contains('\0') || value.contains('\0') {
-                    log::warn!(
-                        "Ignoring key {} in {}: embedded NUL in value",
-                        key,
-                        path.display()
-                    );
+                    let key = key.replace('\0', "");
+                    if !out.nul_names.contains(&key) {
+                        out.nul_names.push(key);
+                    }
                     continue;
                 }
-                vars.push((key, value));
+                out.vars.push((key, value));
             }
-            Err(err) => {
-                log::warn!(
-                    "Stopped reading {} after {} vars: {}",
-                    path.display(),
-                    vars.len(),
-                    err
-                );
+            Err(_) => {
+                // The error text quotes the whole line, secrets included.
+                out.problems.push(format!(
+                    "读取 {} 项后遇到无法识别的一行，它和后面的内容没有读取",
+                    out.vars.len() + out.nul_names.len()
+                ));
                 break;
             }
         }
     }
-    vars
+    for name in &out.nul_names {
+        log::warn!(
+            "Ignoring key {} in {}: embedded NUL in value",
+            name,
+            path.display()
+        );
+    }
+    for problem in &out.problems {
+        log::warn!("Problem in {}: {}", path.display(), problem);
+    }
+    out
 }
 
 /// Inject the child-HERMES_HOME's `.env` into `cmd`. Call before the
 /// explicit `.env(...)` wiring so desktop-controlled keys win even if a
 /// future key is missing from `RESERVED_KEYS`.
 pub fn inject_env_file(cmd: &mut Command, hermes_home: &str, child: &str) {
-    let vars = read_env_file_vars(hermes_home);
+    let vars = read_env_file(hermes_home).vars;
     if vars.is_empty() {
         return;
     }
@@ -141,7 +226,85 @@ mod tests {
     }
 
     fn read(dir: &TempDir) -> Vec<(String, String)> {
-        read_env_file_vars(dir.path().to_str().unwrap())
+        read_env_file(dir.path().to_str().unwrap()).vars
+    }
+
+    fn read_bytes(bytes: &[u8]) -> EnvFile {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join(".env"), bytes).unwrap();
+        let file = read_env_file(dir.path().to_str().unwrap());
+        assert_eq!(
+            fs::read(dir.path().join(".env")).unwrap(),
+            bytes,
+            "reading must not change the file"
+        );
+        file
+    }
+
+    fn pair(key: &str, value: &str) -> (String, String) {
+        (key.to_string(), value.to_string())
+    }
+
+    #[test]
+    fn reads_utf16_and_utf8_with_a_byte_order_mark() {
+        let text = "\u{feff}# 注释\r\nTAVILY_API_KEY=ok\r\nOTHER=值\r\n";
+        let le: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let be: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        for bytes in [le.as_slice(), be.as_slice(), text.as_bytes()] {
+            assert_eq!(
+                read_bytes(bytes),
+                EnvFile {
+                    vars: vec![pair("TAVILY_API_KEY", "ok"), pair("OTHER", "值")],
+                    ..EnvFile::default()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn unreadable_encodings_are_reported() {
+        for bytes in [
+            &b"\xFF\xFE\0\0A\0\0\0"[..],
+            &b"\xFF\xFEA\0=\0b"[..],
+            &b"\xFF\xFE\x00\xD8"[..],
+        ] {
+            let file = read_bytes(bytes);
+            assert_eq!(file.vars, vec![]);
+            assert_eq!(file.problems.len(), 1, "{bytes:?}");
+        }
+        // A GBK comment: the lines before it still count.
+        let file = read_bytes(b"A=1\nB=2\n# \xD6\xD0\nC=3\n");
+        assert_eq!(file.vars, vec![pair("A", "1"), pair("B", "2")]);
+        assert!(file.problems[0].contains("第 3 行"));
+    }
+
+    #[test]
+    fn utf16_without_a_byte_order_mark_is_named_as_such() {
+        let text = "TAVILY_API_KEY=ok\n";
+        let le: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let be: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        for bytes in [le, be] {
+            let file = read_bytes(&bytes);
+            assert_eq!(file.vars, vec![]);
+            assert_eq!(file.problems.len(), 1);
+            assert!(file.problems[0].contains("UTF-16"), "{:?}", file.problems);
+        }
+    }
+
+    #[test]
+    fn a_nul_filled_tail_keeps_the_values_and_is_reported() {
+        let file = read_bytes(b"A=1\nB=2\n\0\0\0\0");
+        assert_eq!(file.vars, vec![pair("A", "1"), pair("B", "2")]);
+        assert!(file.problems[0].contains("末尾"));
+    }
+
+    #[test]
+    fn reports_name_keys_and_never_values() {
+        let file = read_bytes(b"A=1\nBROKEN_API_KEY=sec\0ret\nB=2\nsecret line\nC=3\n");
+        assert_eq!(file.vars, vec![pair("A", "1"), pair("B", "2")]);
+        assert_eq!(file.nul_names, vec!["BROKEN_API_KEY".to_string()]);
+        assert_eq!(file.problems.len(), 1);
+        assert!(!file.problems[0].contains("secret"));
     }
 
     #[test]

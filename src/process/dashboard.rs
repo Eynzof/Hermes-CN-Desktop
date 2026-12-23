@@ -1515,7 +1515,7 @@ fn spawn_dashboard(
     }
     let mut child = cmd
         .spawn()
-        .map_err(|e| AppError::DashboardStartup(e.to_string()))?;
+        .map_err(|e| AppError::DashboardStartup(crate::spawn_error::describe(&cmd, &e)))?;
     gate.spawned.retain(|entry| !pid_has_exited(entry.pid));
     gate.spawned.push(UnregisteredDashboard {
         api_base_url: api_base_url.clone(),

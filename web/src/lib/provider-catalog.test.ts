@@ -86,6 +86,19 @@ describe("builtin provider catalog", () => {
     expect(modelLifecycleNotice("opencode-go", oldModel)).toBeUndefined();
   });
 
+  it("小米两个入口型号一致，但不共用同一个对象", () => {
+    const [payg, tokenPlan] = ["xiaomi", "xiaomi-token-plan"].map((id) => BUILTIN_PROVIDER_CATALOG.providers.find((p) => p.id === id)!);
+    const capabilities = { supportsTools: true, supportsVision: true, supportsReasoning: true };
+    expect(payg.defaultModel).toBe("mimo-v2.6-pro");
+    expect(payg.models).toEqual([
+      { id: "mimo-v2.6-pro", label: "MiMo v2.6 Pro", ...capabilities },
+      { id: "mimo-v2.6-flash", label: "MiMo v2.6 Flash", ...capabilities },
+    ]);
+    expect(tokenPlan).toMatchObject({ defaultModel: payg.defaultModel, models: payg.models });
+    expect(tokenPlan.models).not.toBe(payg.models);
+    tokenPlan.models.forEach((model, index) => expect(model).not.toBe(payg.models[index]));
+  });
+
   it("ships the current Kimi and SiliconFlow coding models", () => {
     expect(BUILTIN_PROVIDER_CATALOG_VERSION).toBe("2026.12.04.1");
 
