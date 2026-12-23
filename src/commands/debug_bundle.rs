@@ -141,7 +141,7 @@ pub async fn export_debug_bundle(
 }
 
 fn capture_debug_state(state: &State<'_, AppState>) -> AppResult<DebugStateSnapshot> {
-    let (last_error, process, desktop_state) = {
+    let (last_error, process, mut desktop_state) = {
         let inner = state.inner.lock()?;
         let dashboard = inner.dashboard_handle.as_ref();
         let process = dashboard.map(|handle| RuntimeProcessSnapshot {
@@ -265,6 +265,23 @@ fn capture_debug_state(state: &State<'_, AppState>) -> AppResult<DebugStateSnaps
                 .map(ToOwned::to_owned)
         })
         .unwrap_or_else(|| "default".to_string());
+
+    // Broken inputs of the kernel spawn: sources and variable names, no values.
+    let env_file = crate::env_file::read_env_file(&hermes_home);
+    if let Some(state) = desktop_state.as_object_mut() {
+        state.insert(
+            "spawnInputs".to_string(),
+            json!({
+                "pathNulSources": crate::path_resolver::snapshot()
+                    .nul_sources
+                    .iter()
+                    .map(|source| format!("{source:?}"))
+                    .collect::<Vec<_>>(),
+                "envFileNulNames": env_file.nul_names,
+                "envFileProblems": env_file.problems,
+            }),
+        );
+    }
 
     Ok(DebugStateSnapshot {
         generated_at_unix_ms: now_unix_ms(),

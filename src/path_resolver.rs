@@ -71,6 +71,9 @@ pub struct EffectivePath {
     pub probe: ShellProbeOutcome,
     /// Windows: PATHEXT read from the registry (machine hive), if any.
     pub pathext: Option<String>,
+    /// Sources whose PATH contained a NUL character. The entries around it
+    /// are kept; the environment page names the source so the user can fix it.
+    pub nul_sources: Vec<PathSource>,
 }
 
 struct CacheState {
@@ -199,10 +202,13 @@ fn resolve(timeout: Duration) -> EffectivePath {
         .map(|home| well_known_unix_dirs(&home))
         .unwrap_or_default();
 
+    let process = process_path_entries();
+    let nul_sources = nul_sources(&primary, &process);
     EffectivePath {
-        entries: merge_path_entries(primary, process_path_entries(), well_known, false),
+        entries: merge_path_entries(primary, process, well_known, false),
         probe,
         pathext: None,
+        nul_sources,
     }
 }
 
@@ -220,10 +226,14 @@ fn resolve(_timeout: Duration) -> EffectivePath {
         .map(|v| expand_windows_placeholders(v, &lookup));
     let primary = merge_windows_paths(machine.as_deref(), user.as_deref());
 
+    let process = process_path_entries();
+    let nul_sources = nul_sources(&primary, &process);
     EffectivePath {
-        entries: merge_path_entries(primary, process_path_entries(), Vec::new(), true),
+        entries: merge_path_entries(primary, process, Vec::new(), true),
         probe: ShellProbeOutcome::NotApplicable,
-        pathext: registry.machine_pathext,
+        // A NUL here only separates extensions; it must not hide the rest.
+        pathext: registry.machine_pathext.map(|v| v.replace('\0', ";")),
+        nul_sources,
     }
 }
 
@@ -466,6 +476,40 @@ fn kill_process_group(pid: u32) {
 #[allow(dead_code)]
 fn kill_process_group(_pid: u32) {}
 
+/// The PATH sources holding a NUL character, each listed once.
+fn nul_sources(primary: &[(PathBuf, PathSource)], process: &[PathBuf]) -> Vec<PathSource> {
+    let mut out: Vec<PathSource> = Vec::new();
+    let process = process.iter().map(|path| (path, PathSource::Process));
+    for (path, source) in primary
+        .iter()
+        .map(|(path, source)| (path, *source))
+        .chain(process)
+    {
+        if path.to_string_lossy().contains('\0') && !out.contains(&source) {
+            log::warn!("PATH from {source:?} contains a NUL character; splitting the entry there");
+            out.push(source);
+        }
+    }
+    out
+}
+
+/// Split a PATH entry at NUL characters. Windows lets a registry string carry
+/// one in the middle (a program wrote the value with its terminator and then
+/// something was appended), and `winreg` only trims trailing ones. `Command`
+/// refuses to spawn with a NUL in any environment value, so a single such
+/// entry used to stop the kernel from starting at all.
+fn split_at_nul(path: PathBuf) -> Vec<PathBuf> {
+    let text = path.to_string_lossy();
+    if !text.contains('\0') {
+        return vec![path];
+    }
+    text.split('\0')
+        .map(|piece| piece.trim().trim_matches('"'))
+        .filter(|piece| !piece.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
 /// Merge PATH entry lists, deduping while keeping the first occurrence.
 /// Order: `primary` (login shell / registry — matches what the user's
 /// terminal resolves), then process-PATH extras, then existing well-known
@@ -496,10 +540,14 @@ fn merge_path_entries(
         out.push((path, source));
     };
     for (path, source) in primary {
-        push(path, source, &mut out);
+        for path in split_at_nul(path) {
+            push(path, source, &mut out);
+        }
     }
     for path in process {
-        push(path, PathSource::Process, &mut out);
+        for path in split_at_nul(path) {
+            push(path, PathSource::Process, &mut out);
+        }
     }
     for path in well_known {
         push(path, PathSource::WellKnown, &mut out);
@@ -670,23 +718,23 @@ struct RegistryEnvironment {
 #[cfg(target_os = "windows")]
 fn read_registry_environment() -> RegistryEnvironment {
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-    use winreg::RegKey;
-
-    fn read_value(hive: winreg::HKEY, subkey: &str, name: &str) -> Option<String> {
-        RegKey::predef(hive)
-            .open_subkey(subkey)
-            .ok()?
-            .get_value::<String, _>(name)
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-    }
 
     const MACHINE_ENV: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
     RegistryEnvironment {
-        machine_path: read_value(HKEY_LOCAL_MACHINE, MACHINE_ENV, "Path"),
-        user_path: read_value(HKEY_CURRENT_USER, "Environment", "Path"),
-        machine_pathext: read_value(HKEY_LOCAL_MACHINE, MACHINE_ENV, "PATHEXT"),
+        machine_path: read_registry_string(HKEY_LOCAL_MACHINE, MACHINE_ENV, "Path"),
+        user_path: read_registry_string(HKEY_CURRENT_USER, "Environment", "Path"),
+        machine_pathext: read_registry_string(HKEY_LOCAL_MACHINE, MACHINE_ENV, "PATHEXT"),
     }
+}
+
+#[cfg(target_os = "windows")]
+fn read_registry_string(hive: winreg::HKEY, subkey: &str, name: &str) -> Option<String> {
+    winreg::RegKey::predef(hive)
+        .open_subkey(subkey)
+        .ok()?
+        .get_value::<String, _>(name)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
 }
 
 #[cfg(test)]
@@ -1024,6 +1072,114 @@ mod tests {
         let output = run_with_timeout(cmd, Duration::from_secs(2)).expect("output");
         assert_eq!(String::from_utf8_lossy(&output.stdout), "done");
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    /// A trivial child given `path` as its PATH, like the kernel spawn does.
+    fn spawn_with_path(path: &OsStr) -> std::io::Result<std::process::ExitStatus> {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut cmd = Command::new(r"C:\Windows\System32\cmd.exe");
+            cmd.args(["/C", "exit 0"]);
+            cmd
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", "exit 0"]);
+            cmd
+        };
+        cmd.env("PATH", path).status()
+    }
+
+    #[cfg(windows)]
+    const TAINTED_PATH: &str = "C:\\Windows;C:\\Tools\\bin\0;C:\\Other\0C:\\Third;\0";
+    #[cfg(windows)]
+    const TAINTED_DIRS: &[&str] = &[r"C:\Windows", r"C:\Tools\bin", r"C:\Other", r"C:\Third"];
+    #[cfg(not(windows))]
+    const TAINTED_PATH: &str = "/usr/bin;/opt/tools/bin\0;/opt/other\0/opt/third;\0";
+    #[cfg(not(windows))]
+    const TAINTED_DIRS: &[&str] = &["/usr/bin", "/opt/tools/bin", "/opt/other", "/opt/third"];
+
+    /// 0.9.7: a NUL in the registry PATH stopped the kernel from starting with
+    /// "nul byte found in provided data".
+    #[test]
+    fn nul_in_the_registry_path_does_not_stop_a_spawn() {
+        let err = spawn_with_path(OsStr::new(TAINTED_PATH)).unwrap_err();
+        assert_eq!(err.to_string(), "nul byte found in provided data");
+
+        let primary = merge_windows_paths(None, Some(TAINTED_PATH));
+        assert_eq!(nul_sources(&primary, &[]), vec![PathSource::RegistryUser]);
+        let merged = merge_path_entries(primary, Vec::new(), Vec::new(), true);
+        assert_eq!(
+            merged,
+            TAINTED_DIRS
+                .iter()
+                .map(|dir| (p(dir), PathSource::RegistryUser))
+                .collect::<Vec<_>>()
+        );
+        let joined = join_entries(&merged).expect("joined PATH");
+        assert!(spawn_with_path(&joined).expect("spawn").success());
+    }
+
+    #[test]
+    fn text_after_a_nul_is_kept_only_as_an_absolute_directory() {
+        let dir = TAINTED_DIRS[0];
+        let merged = merge_path_entries(
+            vec![(
+                p(&format!("{dir}\0junk\0./bin")),
+                PathSource::RegistryMachine,
+            )],
+            vec![p(dir)],
+            vec![],
+            true,
+        );
+        assert_eq!(merged, vec![(p(dir), PathSource::RegistryMachine)]);
+    }
+
+    #[test]
+    fn a_clean_path_reports_no_nul_source() {
+        let primary = merge_windows_paths(Some(TAINTED_DIRS[0]), Some(TAINTED_DIRS[1]));
+        assert_eq!(nul_sources(&primary, &[p(TAINTED_DIRS[2])]), vec![]);
+    }
+
+    /// The real registry round trip, in a throwaway key: `winreg` hands the
+    /// middle NULs through. Never touches the runner's own PATH.
+    #[cfg(windows)]
+    #[test]
+    fn registry_value_with_middle_nuls_is_read_and_made_spawnable() {
+        use winreg::enums::{HKEY_CURRENT_USER, REG_EXPAND_SZ};
+        use winreg::{RegKey, RegValue};
+
+        let subkey = format!(r"Software\HermesDesktopTest-{}", std::process::id());
+        let user = RegKey::predef(HKEY_CURRENT_USER);
+        let (key, _) = user.create_subkey(&subkey).expect("create key");
+        let bytes: Vec<u8> = TAINTED_PATH
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let written = key.set_raw_value(
+            "Path",
+            &RegValue {
+                bytes: bytes.into(),
+                vtype: REG_EXPAND_SZ,
+            },
+        );
+        let value = read_registry_string(HKEY_CURRENT_USER, &subkey, "Path");
+        user.delete_subkey_all(&subkey).expect("delete key");
+        written.expect("write value");
+
+        let value = value.expect("read value");
+        assert!(value.contains('\0'), "the middle NULs reach us");
+        let merged = merge_path_entries(
+            merge_windows_paths(None, Some(&value)),
+            Vec::new(),
+            Vec::new(),
+            true,
+        );
+        assert_eq!(merged.len(), TAINTED_DIRS.len());
+        let joined = join_entries(&merged).expect("joined PATH");
+        assert!(spawn_with_path(&joined).expect("spawn").success());
     }
 
     #[test]
