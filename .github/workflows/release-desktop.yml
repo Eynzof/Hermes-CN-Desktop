@@ -57,6 +57,11 @@ on:
         description: "补建 0.9.2 草稿时填写原桌面标签的完整提交 SHA"
         required: false
         type: string
+      include_linux:
+        description: "候选包是否带 Linux；不勾选时仍会构建、冒烟 Linux，但不放进草稿"
+        type: boolean
+        default: true
+        required: true
 
 permissions:
   contents: write
@@ -587,10 +592,12 @@ jobs:
           node-version: "22.22.0"
       - uses: actions/download-artifact@v4
         with:
-          pattern: release-*
+          pattern: ${{ inputs.include_linux && 'release-*' || 'release-{win32,darwin}-*' }}
           path: release-assets
           merge-multiple: true
       - name: Build release record and verify final updater signatures
+        env:
+          INCLUDE_LINUX: ${{ inputs.include_linux }}
         run: |
           set -euo pipefail
           sudo apt-get update

@@ -192,6 +192,27 @@ test("keeps both signed Mac architectures distinct when merging all four release
     assert.match(incomplete.stderr, /release record 缺少 linux-deb\/x86_64/);
     writeFileSync(linuxFragmentPath, linuxFragment);
 
+    const finalizeWithoutLinux = (directory) => spawnSync(process.execPath, [finalizer, directory], {
+      encoding: "utf8", env: { ...process.env, INCLUDE_LINUX: "false" },
+    });
+    const withoutLinux = path.join(root, "without-linux");
+    for (const name of ["darwin-arm64", "darwin-x64", "win32-x64"]) {
+      cpSync(path.join(root, name, "release-assets"), withoutLinux, { recursive: true });
+    }
+    const strict = spawnSync(process.execPath, [finalizer, withoutLinux], { encoding: "utf8" });
+    assert.notEqual(strict.status, 0);
+    assert.match(strict.stderr, /必须有 4 个平台/);
+    const trimmed = finalizeWithoutLinux(withoutLinux);
+    assert.equal(trimmed.status, 0, trimmed.stderr);
+    const trimmedRecord = JSON.parse(readFileSync(path.join(withoutLinux, "release-record.json"), "utf8"));
+    assert.deepEqual(trimmedRecord.assets.map((asset) => `${asset.target}/${asset.arch}`),
+      ["darwin/aarch64", "darwin/x86_64", "windows/x86_64"]);
+    writeFileSync(path.join(withoutLinux, "stray_amd64.deb"), "stray");
+    const stray = finalizeWithoutLinux(withoutLinux);
+    assert.notEqual(stray.status, 0);
+    assert.match(stray.stderr, /候选包里有 Linux 文件/);
+    assert.match(finalizeWithoutLinux(merged).stderr, /必须有 3 个平台/);
+
     const fragmentPath = path.join(merged, "release-fragment-darwin-x64.json");
     const duplicate = JSON.parse(readFileSync(fragmentPath, "utf8"));
     duplicate.assets[0].fileName = macAssets[0].fileName;
