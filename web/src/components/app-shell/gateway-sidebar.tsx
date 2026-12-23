@@ -1,5 +1,6 @@
 import { Link, useLocation } from "react-router-dom";
-import { MessageCircle, MessageSquareText, type LucideIcon } from "lucide-react";
+import { BellRing, MessageCircle, MessageSquareText, type LucideIcon } from "lucide-react";
+import { useDingtalkSupported } from "@/hooks/use-im-onboarding";
 import s from "./debug-sidebar.module.css";
 
 interface GatewayItem {
@@ -14,6 +15,11 @@ export const IM_ITEMS: readonly GatewayItem[] = [
   { label: "微信接入", path: "/im/weixin", icon: MessageSquareText, title: "接入微信，在微信里和 Hermes 对话" },
 ];
 
+/** 要等随附内核支持才显示，见 useDingtalkSupported。 */
+export const DINGTALK_ITEM: GatewayItem = {
+  label: "钉钉接入", path: "/im/dingtalk", icon: BellRing, title: "接入钉钉，在钉钉里和 Hermes 对话",
+};
+
 export const GATEWAY_SECTIONS: readonly {
   label: string;
   items: readonly GatewayItem[];
@@ -23,6 +29,7 @@ export const GATEWAY_SECTIONS: readonly {
 
 export function GatewaySidebar() {
   const location = useLocation();
+  const dingtalkSupported = useDingtalkSupported();
   const isActive = (path: string) =>
     location.pathname === path || location.pathname.startsWith(`${path}/`);
 
@@ -35,7 +42,7 @@ export function GatewaySidebar() {
               <span>{section.label}</span>
               <span className={s.labelNum}>✕✕</span>
             </div>
-            {section.items.map((item) => {
+            {[...section.items, ...(section.items === IM_ITEMS && dingtalkSupported ? [DINGTALK_ITEM] : [])].map((item) => {
               const Icon = item.icon;
               return (
                 <Link

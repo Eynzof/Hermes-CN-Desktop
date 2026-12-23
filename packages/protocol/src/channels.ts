@@ -502,7 +502,7 @@ export interface SwitchProfileInput {
 
 // Desktop-only IM onboarding bridge types. Secrets are returned as
 // RedactedValue and must not be cached or rendered in plaintext.
-export type ImPlatform = "feishu" | "weixin";
+export type ImPlatform = "feishu" | "weixin" | "dingtalk";
 
 export interface ImOnboardingStateInput {
   platform: ImPlatform;
@@ -523,6 +523,8 @@ export interface ImOnboardingStateResult {
   envPath: string;
   configured: Record<string, ImRedactedValue>;
   feishuGroupPolicy?: string | null;
+  /** 钉钉现在是不是谁都能用；null = 读不准，以内核设置为准。 */
+  dingtalkOpenToAll?: boolean | null;
 }
 
 export interface ImOnboardingBeginInput {
@@ -580,6 +582,8 @@ export interface ImManualCredentials {
   token?: string;
   baseUrl?: string;
   userId?: string;
+  clientId?: string;
+  clientSecret?: string;
 }
 
 export interface ImOnboardingApplyInput {
@@ -588,6 +592,8 @@ export interface ImOnboardingApplyInput {
   manualCredentials?: ImManualCredentials;
   settings: Record<string, string>;
   restartGateway?: boolean;
+  /** 页面以为自己在给哪个档案保存；和实际不一致时拒绝保存。 */
+  expectedHermesHome?: string;
 }
 
 export interface ImRestartResult {

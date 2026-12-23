@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Navigate, useLocation } from "react-router-dom";
+import { Link, Navigate, useLocation } from "react-router-dom";
 import QRCode from "qrcode";
 import {
   BadgeInfo,
   CheckCircle2,
+  Clock3,
   ClipboardList,
   ExternalLink,
   KeyRound,
@@ -36,24 +37,30 @@ import { CopyButton } from "@/components/ui/copy-button";
 import {
   useApplyImOnboarding,
   useBeginImOnboarding,
+  useDingtalkSupported,
   useImOnboardingState,
   useMessagingPlatform,
   usePollImOnboarding,
   useTestMessagingPlatform,
 } from "@/hooks/use-im-onboarding";
+import { useDingtalkOnboarding, type DingtalkSave } from "@/hooks/use-dingtalk-onboarding";
+import { PairingRequests } from "@/components/pairing/pairing-requests";
 import { useCreateAndSendSession } from "@/hooks/use-create-and-send-session";
 import { openExternalUrl } from "@/lib/external-links";
 import {
   buildImDiagnosticBundle,
   buildImDiagnosticPrompt,
+  explainDingtalkFailure,
+  explainMessagingFailure,
   feishuCredentialsConfigured,
+  IM_PLATFORM_LABELS,
   platformStateLabel,
   type ImDiagnosticBundle,
 } from "@/lib/im-onboarding-diagnostics";
 import { SectionShell } from "./section-shell";
 import s from "./im-onboarding.module.css";
 
-type ImSection = "feishu" | "weixin" | "dingtalk";
+type ImSection = ImPlatform;
 type DmPolicy = "scanned" | "pairing" | "allowlist" | "open" | "disabled";
 
 const FEISHU_DEVELOPER_URL = "https://open.feishu.cn/app";
@@ -70,6 +77,9 @@ export const FEISHU_RECOMMENDED_SCOPES = [
   "cardkit:card:read",
 ] as const;
 const FEISHU_RECEIVE_EVENT = "im.message.receive_v1";
+const DINGTALK_DEVELOPER_URL = "https://open-dev.dingtalk.com/";
+/** 钉钉机器人接口收的文件格式，和内核插件一致。 */
+export const DINGTALK_SENDABLE_FILES = ["xlsx", "pdf", "zip", "rar", "doc", "docx"] as const;
 
 export function startSerialPolling(
   task: () => Promise<unknown>,
@@ -150,6 +160,11 @@ export function statusText(status?: string): string {
     case "expired": return "已过期";
     case "denied": return "已拒绝";
     case "pending": return "等待中";
+    case "creating": return "正在创建";
+    case "selecting": return "正在选择应用";
+    case "publishing": return "正在发布";
+    case "approving": return "等待管理员审批";
+    case "failed": return "没有成功";
     default: return status || "待开始";
   }
 }
@@ -230,26 +245,42 @@ function QrPanel({ data, url, status, message, onStart, startLabel, startBusy }:
   );
 }
 
+const HERO_COPY: Record<ImPlatform, { kicker: string; sub: string; icon: LucideIcon }> = {
+  feishu: {
+    kicker: "飞书 · Lark",
+    sub: "跟着向导扫码，保存后再按提示到飞书后台勾选权限并发布即可。",
+    icon: ScanLine,
+  },
+  weixin: {
+    kicker: "微信 · Weixin",
+    sub: "跟着向导用微信扫码确认，桌面端会保存接入账号并自动接收新消息。",
+    icon: MessageSquareText,
+  },
+  dingtalk: {
+    kicker: "钉钉 · DingTalk",
+    sub: "用手机钉钉扫一次码，就会创建一个属于你的机器人，并自动保存、启动。",
+    icon: ScanLine,
+  },
+};
+
 function Hero({ platform, stateSub, onPrimary, primaryBusy }: {
   platform: ImPlatform;
   stateSub: string;
   onPrimary: () => void;
   primaryBusy?: boolean;
 }) {
-  const isFeishu = platform === "feishu";
+  const { kicker, sub, icon: Icon } = HERO_COPY[platform];
   return (
     <div className={s.headBand}>
       <div className={s.heroCopy}>
-        <div className={s.heroKicker}><span>IM ONBOARDING</span><em>消息接入 / 消息平台接入 / {isFeishu ? "飞书 · Lark" : "微信 · Weixin"}</em></div>
-        <h1>将<em>{isFeishu ? "飞书" : "微信"}</em>接入<br />中文社区桌面版</h1>
-        <p className={s.sub}>{isFeishu
-          ? "跟着向导扫码，保存后再按提示到飞书后台勾选权限并发布即可。"
-          : "跟着向导用微信扫码确认，桌面端会保存接入账号并自动接收新消息。"}</p>
+        <div className={s.heroKicker}><span>IM ONBOARDING</span><em>消息接入 / 消息平台接入 / {kicker}</em></div>
+        <h1>将<em>{IM_PLATFORM_LABELS[platform]}</em>接入<br />中文社区桌面版</h1>
+        <p className={s.sub}>{sub}</p>
       </div>
       <div className={s.heroActions}>
         <span className={s.heroState}>{stateSub}</span>
         <button className={`${s.btn} ${s.primary}`} type="button" onClick={onPrimary} disabled={primaryBusy}>
-          {isFeishu ? <ScanLine size={16} /> : <MessageSquareText size={16} />}
+          <Icon size={16} />
           {primaryBusy ? "处理中…" : "开始扫码"}
         </button>
       </div>
@@ -280,6 +311,8 @@ function ActionFeedback({ busy, error, flow, status, onJump }: {
 
 export type GatewayStartControl = {
   onStart: () => void;
+  /** 刚刚启动成功。 */
+  started?: boolean;
   busy: boolean;
   message?: string | null;
 };
@@ -293,13 +326,20 @@ export function MetaStrip({ platform, profile, statusData, configured, platformI
   /** Start the gateway from the saved settings, without scanning again. */
   gatewayStart?: GatewayStartControl;
 }) {
-  const runtime = platformState(statusData, platform);
+  // /api/status 只列内核启动时就配好的平台，刚接入的钉钉不在里面，要看消息平台接口。
+  const runtime = platform === "dingtalk" && platformInfo ? platformInfo : platformState(statusData, platform);
   const mode = configured.FEISHU_CONNECTION_MODE?.redactedValue;
   const feishuMode = mode === "websocket" ? "长连接" : mode === "webhook" ? "Webhook 回调" : "未知";
-  const connectionLabel = platform === "feishu" ? feishuMode : "自动轮询";
+  const connectionLabel = { feishu: feishuMode, weixin: "自动轮询", dingtalk: "长连接" }[platform];
   const credentialSet = platform === "feishu"
     ? feishuCredentialsConfigured(platformInfo, configured)
-    : Boolean(configured.WEIXIN_ACCOUNT_ID?.isSet && configured.WEIXIN_TOKEN?.isSet);
+    : platform === "dingtalk"
+      ? Boolean(configured.DINGTALK_CLIENT_ID?.isSet && configured.DINGTALK_CLIENT_SECRET?.isSet)
+      : Boolean(configured.WEIXIN_ACCOUNT_ID?.isSet && configured.WEIXIN_TOKEN?.isSet);
+  // 钉钉的内核会如实报告重试和失败，直接说出来；其他平台保持原样。
+  const pendingLabel = platform === "dingtalk" && statusData?.gateway_running && runtime?.state
+    ? platformStateLabel(runtime.state)
+    : "待连接";
   let credentialLabel = credentialSet ? "已保存" : "未保存";
   if (platform === "feishu") {
     credentialLabel = credentialSet === undefined ? "待确认" : credentialSet ? "已配置" : "未配置";
@@ -312,7 +352,7 @@ export function MetaStrip({ platform, profile, statusData, configured, platformI
         <div><span>档案</span><b>{profile || "default"}</b></div>
         <div><span>网关</span><b data-tone={statusData?.gateway_running ? "ok" : "warn"}>{statusData?.gateway_running ? "已运行" : "未运行"}</b></div>
         <div><span>密钥</span><b data-tone={credentialSet === undefined ? undefined : credentialSet ? "ok" : "warn"}>{credentialLabel}</b></div>
-        <div><span>平台连接</span><b data-tone={runtime?.state === "connected" ? "ok" : undefined}>{runtime?.state === "connected" ? "已连接" : "待连接"}</b></div>
+        <div><span>平台连接</span><b data-tone={runtime?.state === "connected" ? "ok" : undefined}>{runtime?.state === "connected" ? "已连接" : pendingLabel}</b></div>
       </div>
       {gatewayStart && statusData && !statusData.gateway_running && credentialSet ? (
         <div className={s.gatewayStart} role="group" aria-label="启动网关">
@@ -327,20 +367,25 @@ export function MetaStrip({ platform, profile, statusData, configured, platformI
   );
 }
 
-function FlowSteps({ platform, status, saved }: { platform: ImPlatform; status?: string; saved: boolean }) {
+function FlowSteps({ platform, status, saved, connected = false }: {
+  platform: ImPlatform;
+  status?: string;
+  saved: boolean;
+  /** 只有钉钉用：内核确认连上才算完成。 */
+  connected?: boolean;
+}) {
   const scanned = status === "scanned" || status === "confirmed";
   const confirmed = status === "confirmed";
-  const labels = platform === "feishu"
-    ? [["扫码绑定", "用手机确认"], ["保存设置", "保存到当前档案"], ["打开权限", "按提示勾选发布"], ["试发消息", "私聊验证"]]
-    : [["环境检查", "确认能启动"], ["扫码绑定", "用微信确认"], ["访问范围", "设置可用用户"], ["保存验证", "重启后自动检查"]];
-  const states = platform === "feishu"
-    ? [scanned || confirmed, saved, false, false]
-    : [true, scanned || confirmed, confirmed, saved];
+  const steps: Record<ImPlatform, Array<[label: string, sub: string, done: boolean]>> = {
+    feishu: [["扫码绑定", "用手机确认", scanned], ["保存设置", "保存到当前档案", saved], ["打开权限", "按提示勾选发布", false], ["试发消息", "私聊验证", false]],
+    weixin: [["环境检查", "确认能启动", true], ["扫码绑定", "用微信确认", scanned], ["访问范围", "设置可用用户", confirmed], ["保存验证", "重启后自动检查", saved]],
+    dingtalk: [["扫码创建", "用手机钉钉", confirmed || saved || connected], ["自动保存", "验证并启动", saved || connected], ["连上钉钉", "通常十几秒", connected], ["试发消息", "说一句你好", false]],
+  };
   return (
     <div className={s.flowSteps} aria-label="消息平台接入步骤">
-      {labels.map(([label, sub], index) => (
-        <div key={label} className={s.step} data-done={states[index] ? "true" : undefined} data-active={!states[index] ? "true" : undefined}>
-          <span>{states[index] ? "✓" : index + 1}</span><b>{label}</b><em>{sub}</em>
+      {steps[platform].map(([label, sub, done], index) => (
+        <div key={label} className={s.step} data-done={done ? "true" : undefined} data-active={!done ? "true" : undefined}>
+          <span>{done ? "✓" : index + 1}</span><b>{label}</b><em>{sub}</em>
         </div>
       ))}
     </div>
@@ -683,6 +728,51 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
     ];
   }
 
+  if (platform === "dingtalk") {
+    return [
+      {
+        id: "check",
+        icon: ListChecks,
+        label: "检查",
+        tone: "ok",
+        eyebrow: "CHECKLIST",
+        title: "钉钉接入检查清单",
+        summary: "扫码后会自动创建、保存和启动，一般不用去钉钉后台操作。",
+        sections: [
+          {
+            title: "扫码时",
+            items: ["选对组织：机器人只能给这个组织里的人用", "选“一键创建新机器人”", "公司要审批时，请管理员在钉钉里通过，不要退出 Hermes"],
+          },
+          {
+            title: "谁能用",
+            items: ["扫码的人直接能用", "其他人先私聊机器人，再由你在本页点“允许”；如果打开过“允许所有人”，本页会提示", "被允许的人可以让 Hermes 在这台电脑上做事"],
+          },
+        ],
+      },
+      {
+        id: "diagnosis",
+        icon: Stethoscope,
+        label: "诊断",
+        tone: "warn",
+        eyebrow: "DIAGNOSIS",
+        title: "常见问题",
+        summary: "这里只列出常见原因，不会显示密钥。",
+        sections: [
+          {
+            title: "快速排查",
+            items: [
+              "搜不到机器人：确认手机钉钉切到了扫码时选的组织",
+              "收到配对码：说明还没被允许，在本页点“允许”后再发一次",
+              "群里不回复：要 @ 机器人，而且发消息的人已经被允许",
+              "一直在重试：检查网络，开着代理的话换个节点或关掉再试",
+              "密钥无效：重新扫码，或到开发者后台重新复制",
+            ],
+          },
+        ],
+      },
+    ];
+  }
+
   return [
     {
       id: "check",
@@ -733,7 +823,7 @@ function Rail({ platform }: { platform: ImPlatform }) {
 
   return (
     <div className={s.contextRail} data-open={activePanel ? "true" : undefined}>
-      <div className={s.railTrack} aria-label={`${platform === "feishu" ? "飞书" : "微信"}接入上下文`}>
+      <div className={s.railTrack} aria-label={`${IM_PLATFORM_LABELS[platform]}接入上下文`}>
         {panels.map((panel) => {
           const Icon = panel.icon;
           const isActive = active === panel.id;
@@ -819,6 +909,7 @@ function useGatewayStartControl(): GatewayStartControl {
   const gatewayRestart = useGatewayRestartAction();
   return {
     onStart: () => void gatewayRestart.restart(),
+    started: gatewayRestart.phase === "success",
     busy: gatewayRestart.busy || gatewayRestart.locked,
     message: gatewayRestart.phase === "idle" ? null : gatewayRestart.message,
   };
@@ -1405,19 +1496,322 @@ function WeixinRoute() {
   );
 }
 
-function DingtalkRoute() {
+/** 页面上的钉钉错误都说人话：内核给的是英文原文。 */
+export function localizeDingtalkPlatform(info?: MessagingPlatformInfo | null): MessagingPlatformInfo | null | undefined {
+  if (!info || info.state === "connected") return info;
+  const problem = explainDingtalkFailure(info.error_code, info.error_message);
+  return problem ? { ...info, error_message: `${problem.detail}${problem.nextStep}` } : info;
+}
+
+export function localizeDingtalkTest(
+  result: MessagingPlatformTestResponse | undefined,
+  info?: MessagingPlatformInfo | null,
+): MessagingPlatformTestResponse | undefined {
+  if (!result) return result;
+  if (result.ok) return { ...result, message: "钉钉已连接，可以去钉钉里发消息了。" };
+  const problem = explainDingtalkFailure(info?.error_code, result.message)
+    ?? explainMessagingFailure("dingtalk", result.message);
+  return { ...result, message: problem ? `${problem.title}。${problem.nextStep}` : result.message };
+}
+
+/** 扫过码以后二维码就没用了，换成进度，免得空框让人以为出错。 */
+function DingtalkProgress({ status, message }: { status: string; message?: string | null }) {
+  const failed = status === "expired" || status === "denied" || status === "failed";
+  const done = status === "confirmed";
+  const Icon = failed ? XCircle : done ? CheckCircle2 : Clock3;
   return (
-    <SectionShell title="钉钉接入" sub="03 消息接入 / 031 消息平台接入">
-      <div className={s.container}>
-        <main className={s.main}>
-          <div className={s.emptyState}>
-            <h2>钉钉接入正在开发中</h2>
-            <p>目前已支持飞书和微信，钉钉接入还在开发中，敬请期待。</p>
+    <div className={s.actionFeedback} data-tone={failed ? "error" : done ? "ok" : "info"} role="status">
+      <div>
+        <b>{statusText(status)}</b>
+        <span>{message}</span>
+      </div>
+      <Icon size={20} aria-hidden="true" />
+    </div>
+  );
+}
+
+function DingtalkPermissionHelp() {
+  return (
+    <section className={`${s.section} ${s.backendChecklist}`}>
+      <div className={s.checkIntro}>
+        <div>
+          <h3>手机上提示没有权限？</h3>
+          <p>创建机器人需要所在组织的“开发者权限”。没有的话，下面两种办法选一种。</p>
+        </div>
+      </div>
+      <div className={s.scopeGrid}>
+        <div className={s.consoleStep}>
+          <span>1</span>
+          <b>在公司里用：向管理员申请</b>
+          <p>打开钉钉开发者后台，选择公司后按提示提交申请，或直接请企业管理员给你开通。开通后回来重新扫码。</p>
+          <div><button className={s.inlineBtn} type="button" onClick={() => openExternal(DINGTALK_DEVELOPER_URL)}>打开钉钉开发者后台</button></div>
+        </div>
+        <div className={s.consoleStep}>
+          <span>2</span>
+          <b>自己用：新建一个组织</b>
+          <p>在手机钉钉的通讯录里创建一个自己的组织，你就是管理员。再次扫码时选这个组织，机器人只有组织里的人能用。</p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function DingtalkSaveFeedback({ save, onRetry }: { save: DingtalkSave; onRetry?: () => void }) {
+  return (
+    <>
+      {save.state === "saving" ? <div className={s.summaryLine} role="status">正在验证密钥、保存并启动…</div> : null}
+      {save.error ? (
+        <div className={s.errorBox} role="alert">
+          <XCircle size={16} />
+          <span>{save.error}</span>
+          {onRetry ? <button className={s.inlineBtn} type="button" onClick={onRetry}>再试一次</button> : null}
+        </div>
+      ) : null}
+      <ApplyResult result={save.result} />
+    </>
+  );
+}
+
+/** 不替用户改设置，只说清现状和怎么收紧。 */
+function DingtalkOpenNotice({ unsure, gatewayStart }: { unsure: boolean; gatewayStart: GatewayStartControl }) {
+  return (
+    <div className={s.errorBox} role="alert">
+      <XCircle size={16} />
+      <span>
+        {unsure
+          ? "这里读不准谁能用，以内核设置为准：可能找得到机器人的人都能用。想确保逐个允许："
+          : "现在找得到机器人的人都能用，不用你允许。想改成逐个允许："}在环境设置里关掉“钉钉允许所有人”，并去掉允许名单里的 *（也检查 GATEWAY_ALLOW_ALL_USERS、GATEWAY_ALLOWED_USERS，以及 config.yaml 里的 allowed_users 和 allow_all_users），保存后重启网关。
+        {gatewayStart.message ? ` ${gatewayStart.message}` : null}
+      </span>
+      <Link className={s.inlineBtn} to="/env">打开环境设置</Link>
+      <button className={s.inlineBtn} type="button" onClick={gatewayStart.onStart} disabled={gatewayStart.busy}>重启网关</button>
+    </div>
+  );
+}
+
+function DingtalkUsageNotes({ openToAll }: { openToAll: boolean | null }) {
+  return (
+    <div className={s.consoleSteps}>
+      <div className={s.consoleStep}>
+        <span>1</span>
+        <b>私聊</b>
+        <p>在钉钉里搜索机器人的名字，发一句“你好”。可以发文字、图片和文件。</p>
+      </div>
+      <div className={s.consoleStep}>
+        <span>2</span>
+        <b>群聊</b>
+        <p>只能加到同一个组织的内部群，@ 它才会回复。{openToAll === null
+          ? "群里谁能用，以内核设置为准。"
+          : openToAll ? "现在群里每个人都能用。" : "除你以外，群里每个人都要先私聊机器人，并在上面被允许一次。"}群里 @ 它时带不了文件。</p>
+      </div>
+      <div className={s.consoleStep}>
+        <span>3</span>
+        <b>Hermes 能发回什么</b>
+        <p>文字、图片、MP4 视频，以及 {DINGTALK_SENDABLE_FILES.join("、")} 文件。其他格式（如 md、txt、pptx）钉钉不收，可以让 Hermes 先转成 pdf 或 zip。</p>
+      </div>
+    </div>
+  );
+}
+
+function DingtalkRoute() {
+  const gatewayStart = useGatewayStartControl();
+  const statusQuery = useStatus();
+  const onboarding = useDingtalkOnboarding();
+  const messagingPlatformQuery = useMessagingPlatform("dingtalk");
+  const testPlatform = useTestMessagingPlatform("dingtalk");
+  const createAndSendSession = useCreateAndSendSession();
+  const [showManual, setShowManual] = useState(false);
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+  const [diagnosticPending, setDiagnosticPending] = useState(false);
+  const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
+  const qrAnchorRef = useRef<HTMLDivElement>(null);
+
+  const { stateQuery, flow, pollResult, status, credential, latestSave, busy } = onboarding;
+  const { state: saveState } = latestSave;
+  // null = 读不准：不说放开，也不说只有允许的人能用。
+  const openToAll = stateQuery.data?.dingtalkOpenToAll ?? null;
+  const configured = stateQuery.data?.configured ?? {};
+  const profile = stateQuery.data?.currentProfile ?? "default";
+  const platformInfo = localizeDingtalkPlatform(messagingPlatformQuery.data);
+  // 存好了但没启动成功：旧网关可能还连着，它的“已连接”不能算这次接好了。
+  // 之后不管从哪里启动，只要换了进程，用的就是新配置。
+  const [recovered, setRecovered] = useState<ImOnboardingApplyResult | null>(null);
+  const gatewayPid = statusQuery.data?.gateway_running ? statusQuery.data.gateway_pid ?? null : null;
+  const current = (save: DingtalkSave): DingtalkSave => {
+    const { result, gatewayBefore } = save;
+    if (!result || result.restart.ok) return save;
+    const replaced = gatewayBefore !== undefined && gatewayPid !== null && gatewayPid !== gatewayBefore;
+    if (!replaced && result !== recovered) return save;
+    return { ...save, result: { ...result, restart: { ...result.restart, ok: true, message: "网关后来已经启动，正在使用新配置。" } } };
+  };
+  const { result } = current(latestSave);
+  const notStarted = Boolean(result && !result.restart.ok);
+  // 平时一分钟才刷新一次网关状态；刚保存时会停在启动前的旧值，所以盯到连上为止。
+  const settled = platformInfo?.state === "fatal"
+    || (platformInfo?.state === "connected" && statusQuery.data?.gateway_running === true);
+  useVisibleInterval(() => {
+    void statusQuery.refetch();
+    void messagingPlatformQuery.refetch();
+  }, saveState === "saved" && (!settled || notStarted) ? 3_000 : null);
+  useEffect(() => {
+    if (gatewayStart.started) setRecovered(latestSave.result);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只认这次保存之后的启动，之后新的保存不算
+  }, [gatewayStart.started]);
+  const testResult = localizeDingtalkTest(testPlatform.data, messagingPlatformQuery.data);
+  const raw = messagingPlatformQuery.data;
+  const problem = raw?.error_code && raw.state !== "connected" ? explainDingtalkFailure(raw.error_code, raw.error_message) : null;
+  const showQr = !status || status === "pending";
+  const progressMessage = onboarding.pollError
+    ? `${textFromError(onboarding.pollError)}网络恢复后会自动继续，不用重新扫码。`
+    : pollResult?.message ?? flow?.message;
+  const jumpToQr = () => qrAnchorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const start = () => {
+    testPlatform.reset();
+    void onboarding.start(() => window.requestAnimationFrame(jumpToQr));
+  };
+  const saveManual = () => {
+    testPlatform.reset();
+    void onboarding.save({ clientId: clientId.trim(), clientSecret: clientSecret.trim() });
+  };
+  useEffect(() => {
+    if (saveState === "saved") setClientSecret("");
+  }, [saveState]);
+
+  const diagnosticBundle = buildImDiagnosticBundle({
+    platform: "dingtalk",
+    currentProfile: stateQuery.data?.currentProfile,
+    hermesHome: stateQuery.data?.hermesHome,
+    envPath: stateQuery.data?.envPath,
+    configured,
+    statusData: statusQuery.data,
+    platformInfo: messagingPlatformQuery.data,
+    testResult: testPlatform.data,
+    testError: testPlatform.error,
+    applyResult: result,
+    beginError: onboarding.beginError,
+    pollError: onboarding.pollError,
+    applyError: latestSave.error,
+    stateError: stateQuery.error,
+    qrStatus: status,
+    qrMessage: pollResult?.message ?? flow?.message,
+    credential,
+  });
+  const askHermesToDiagnose = async () => {
+    setDiagnosticError(null);
+    setDiagnosticPending(true);
+    try {
+      await createAndSendSession({
+        text: buildImDiagnosticPrompt(diagnosticBundle),
+        attachments: [],
+      }, { updateAttachment: () => undefined });
+    } catch (error) {
+      setDiagnosticError(textFromError(error) ?? "没能打开排查对话，请稍后再试");
+    } finally {
+      setDiagnosticPending(false);
+    }
+  };
+
+  return (
+    <SectionShell title="消息平台接入 · 钉钉" sub="03 消息接入 / 031 消息平台接入" rail={<Rail platform="dingtalk" />} railLabel="钉钉接入诊断边栏">
+      <div className={s.wrap}>
+        <main className={s.mainCol}>
+          <Hero platform="dingtalk" stateSub={`当前档案：${profile}`} onPrimary={start} primaryBusy={busy} />
+          <ActionFeedback busy={onboarding.beginning} error={onboarding.beginError ?? stateQuery.error} flow={showQr ? flow : null} status={status} onJump={jumpToQr} />
+          <MetaStrip platform="dingtalk" profile={profile} statusData={statusQuery.data} configured={configured} platformInfo={platformInfo} gatewayStart={gatewayStart} />
+          {problem ? (
+            <div className={s.actionFeedback} data-tone={problem.level === "error" ? "error" : "info"} role="status">
+              <div>
+                <b>{problem.title}</b>
+                <span>{problem.detail}{problem.nextStep}</span>
+              </div>
+            </div>
+          ) : null}
+          <FlowSteps platform="dingtalk" status={status} saved={saveState === "saved" && !notStarted} connected={platformInfo?.state === "connected" && !notStarted} />
+
+          <div ref={qrAnchorRef} className={s.anchorBlock}>
+            <SectionTitle num="[ STEP 01 ]" title="用手机钉钉扫码" meta="会自动创建一个只属于你的机器人，不用填任何密钥" />
+            {showQr ? (
+              <QrPanel
+                data={flow?.qrScanData}
+                url={flow?.qrUrl}
+                status={status}
+                message={progressMessage}
+                onStart={start}
+                startLabel={flow ? "重新生成" : "开始扫码"}
+                startBusy={busy}
+              />
+            ) : <DingtalkProgress status={status} message={progressMessage} />}
           </div>
+          <div className={s.sectionActions}>
+            <button className={showQr ? `${s.btn} ${s.primary}` : s.btn} type="button" onClick={start} disabled={busy}><ScanLine size={16} />{showQr ? "生成二维码" : "重新扫码"}</button>
+            <button className={s.btn} type="button" onClick={onboarding.pollOnce} disabled={!onboarding.polling || busy}><RefreshCw size={16} />立即检查</button>
+            {showQr ? <small className={s.scopeNote}>扫码页可能显示 OpenClaw 字样，那是钉钉的默认页面，不影响使用。</small> : null}
+          </div>
+
+          {credential ? <div className={s.summaryLine}>机器人：{credential.botName ?? "Hermes"} · Client ID {last(credential.appId)} · {credential.userId ? "扫码的人可以直接使用" : "扫码的人也需要在下面点一次“允许”"}</div> : null}
+          {showQr && configured.DINGTALK_CLIENT_ID?.isSet ? <small className={s.scopeNote}>换成另一个机器人时，配置里的用户名单会清空；以前在下面点过“允许”的人仍然有效。</small> : null}
+          {onboarding.scanHeld ? (
+            <div className={s.summaryLine} role="status">
+              扫码的机器人已经建好，还没有保存。现在用的是你刚才手动填写的机器人。
+              <button className={s.inlineBtn} type="button" onClick={() => void onboarding.save()}>改用扫码的机器人</button>
+            </div>
+          ) : null}
+          <DingtalkSaveFeedback save={current(onboarding.scanSave)} onRetry={() => void onboarding.save()} />
+
+          <DingtalkPermissionHelp />
+
+          <div className={s.advancedPanel} data-open={showManual ? "true" : undefined}>
+            <button className={s.advancedHeader} type="button" onClick={() => setShowManual((value) => !value)} aria-expanded={showManual}>
+              <span>
+                <b>已经有钉钉应用？手动填写</b>
+                <small>扫不了码，或公司已经建好应用时用。应用要启用机器人，消息接收模式选 Stream，并且已经发布。</small>
+              </span>
+              <em>{showManual ? "收起" : "展开"}</em>
+            </button>
+            {showManual ? (
+              <div className={s.advancedBody}>
+                <Field label="Client ID" desc="在应用的“凭证与基础信息”里，旧版叫 AppKey。" meta="DINGTALK_CLIENT_ID"><input value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder={last(configured.DINGTALK_CLIENT_ID)} autoComplete="off" spellCheck={false} /></Field>
+                <Field label="Client Secret" desc="敏感信息，只保存在当前档案。旧版叫 AppSecret。" meta="DINGTALK_CLIENT_SECRET"><input type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} placeholder={last(configured.DINGTALK_CLIENT_SECRET)} autoComplete="off" /></Field>
+                <div className={s.advancedHint}><b>手动填写时，你自己也要被允许一次</b><span>保存后先私聊机器人，再回到这里，在下面点“允许”。换成另一个机器人时，配置里的用户名单会清空；以前在下面点过“允许”的人仍然有效。</span></div>
+                <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} type="button" onClick={saveManual} disabled={busy || !clientId.trim() || !clientSecret.trim()}><Save size={16} />验证并保存</button></div>
+                <DingtalkSaveFeedback save={current(onboarding.manualSave)} />
+              </div>
+            ) : null}
+          </div>
+
+          <SectionTitle num="[ STEP 02 ]" title="谁可以用" meta={openToAll === null ? stateQuery.data ? "以内核设置为准" : "正在读取" : openToAll ? "现在所有人都能用" : "扫码的人直接能用，其他人由你逐个允许"} />
+          {stateQuery.data && openToAll !== false ? <DingtalkOpenNotice unsure={openToAll === null} gatewayStart={gatewayStart} /> : null}
+          <PairingRequests platform="dingtalk" platformLabel="钉钉" />
+
+          <SectionTitle num="[ STEP 03 ]" title="发一条消息试试" meta="在钉钉里搜索机器人的名字" />
+          <DingtalkUsageNotes openToAll={openToAll} />
+          <MessagingTestGuide
+            result={result}
+            platform={platformInfo}
+            platformLoading={messagingPlatformQuery.isLoading}
+            testResult={testResult}
+            testError={testPlatform.error}
+            testPending={testPlatform.isPending}
+            onTest={() => testPlatform.mutate()}
+            platformLabel="钉钉"
+            readyCopy="已经保存并启动。平台状态变成“已连接”后，去钉钉里给机器人发一句“你好”。"
+            notReadyCopy={notStarted ? "已经保存，但没有启动成功，原因见上面的保存结果。" : platformInfo?.state === "connected"
+              ? "钉钉已连接，去钉钉里给机器人发一句“你好”。"
+              : "先扫码，再回来看连接状态。"}
+          />
+          <DiagnosticAssistant bundle={diagnosticBundle} onAskHermes={askHermesToDiagnose} asking={diagnosticPending} askError={diagnosticError} />
         </main>
       </div>
     </SectionShell>
   );
+}
+
+/** 内核不支持时不露出钉钉页面，直接输入地址也回到飞书。 */
+function DingtalkGate() {
+  const supported = useDingtalkSupported();
+  if (supported === undefined) return null;
+  return supported ? <DingtalkRoute /> : <Navigate to="/im/feishu" replace />;
 }
 
 export function ImOnboardingRoute() {
@@ -1426,6 +1820,5 @@ export function ImOnboardingRoute() {
   if (!section) return <Navigate to="/im/feishu" replace />;
   if (section === "feishu") return <FeishuRoute />;
   if (section === "weixin") return <WeixinRoute />;
-  // Dingtalk route — show a "coming soon" placeholder for now.
-  return <DingtalkRoute />;
+  return <DingtalkGate />;
 }

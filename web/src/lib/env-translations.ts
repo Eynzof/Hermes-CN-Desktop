@@ -207,6 +207,40 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
     description: "定时任务和通知默认发给谁，可以填扫码后返回的 user_id。",
   },
 
+  // ── 消息平台：钉钉 ───────────────────────────────────────────────────
+  DINGTALK_CLIENT_ID: {
+    label: "钉钉 Client ID",
+    description: "扫码成功后自动获取，也可以从钉钉开发者后台的“凭证与基础信息”里复制。",
+  },
+  DINGTALK_CLIENT_SECRET: {
+    label: "钉钉 Client Secret",
+    description: "机器人应用的密钥，只保存在当前档案。",
+  },
+  DINGTALK_ALLOWED_USERS: {
+    label: "钉钉允许用户",
+    description: "可以直接使用机器人的人，填员工号，多个值用英文逗号分隔。",
+  },
+  DINGTALK_ALLOW_ALL_USERS: {
+    label: "钉钉允许所有人",
+    description: "打开后，能找到机器人的人都可以让 Hermes 在这台电脑上做事，不建议打开。",
+  },
+  DINGTALK_DM_POLICY: {
+    label: "钉钉私聊策略",
+    description: "填 pairing 时，名单以外的人可以申请，由你逐个允许；留空时不回应名单以外的人。",
+  },
+  DINGTALK_REACTIONS: {
+    label: "钉钉表情反馈",
+    description: "机器人处理消息时是否显示“思考中”“完成”，填 false 关闭。",
+  },
+  DINGTALK_REQUIRE_MENTION: {
+    label: "钉钉群聊需 @",
+    description: "启用后，群聊里只有 @ 机器人才会响应。",
+  },
+  DINGTALK_HOME_CHANNEL: {
+    label: "钉钉 Home Channel",
+    description: "定时任务和通知默认发到哪个会话。",
+  },
+
   // ── 消息平台：其他 IM / Webhook ──────────────────────────────────────
   TELEGRAM_BOT_TOKEN: {
     label: "Telegram Bot Token",

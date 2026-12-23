@@ -16,6 +16,8 @@ use url::Url;
 use crate::error::AppError;
 use crate::state::AppState;
 
+mod dingtalk;
+
 static HTTP: LazyLock<Client> = LazyLock::new(|| {
     Client::builder()
         .timeout(Duration::from_secs(15))
@@ -38,17 +40,14 @@ const WEIXIN_QR_REFRESH_LIMIT: u8 = 3;
 const FEISHU_SCANNED_OPEN_ID_TOKEN: &str = "__HERMES_SCANNED_FEISHU_OPEN_ID__";
 const WEIXIN_SCANNED_USER_ID_TOKEN: &str = "__HERMES_SCANNED_WEIXIN_USER_ID__";
 
-const DINGTALK_SECRET_KEYS: &[&str] = &["DINGTALK_CLIENT_SECRET", "DINGTALK_ENCRYPT_KEY"];
+const DINGTALK_SECRET_KEYS: &[&str] = &["DINGTALK_CLIENT_SECRET"];
 const DINGTALK_ALLOWED_KEYS: &[&str] = &[
     "DINGTALK_CLIENT_ID",
     "DINGTALK_CLIENT_SECRET",
-    "DINGTALK_ENCRYPT_KEY",
-    "DINGTALK_WEBHOOK_HOST",
-    "DINGTALK_WEBHOOK_PORT",
-    "DINGTALK_WEBHOOK_PATH",
     "DINGTALK_ALLOW_ALL_USERS",
     "DINGTALK_ALLOWED_USERS",
-    "DINGTALK_GROUP_POLICY",
+    "DINGTALK_DM_POLICY",
+    "DINGTALK_REACTIONS",
     "DINGTALK_REQUIRE_MENTION",
     "DINGTALK_HOME_CHANNEL",
 ];
@@ -144,7 +143,7 @@ pub struct ImOnboardingPollInput {
     pub flow_id: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImManualCredentials {
     pub app_id: Option<String>,
@@ -157,6 +156,14 @@ pub struct ImManualCredentials {
     pub client_secret: Option<String>,
 }
 
+/// Holds secrets: never print the values.
+impl std::fmt::Debug for ImManualCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImManualCredentials")
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImOnboardingApplyInput {
@@ -165,6 +172,8 @@ pub struct ImOnboardingApplyInput {
     pub manual_credentials: Option<ImManualCredentials>,
     pub settings: BTreeMap<String, String>,
     pub restart_gateway: Option<bool>,
+    /// 页面以为自己在给哪个档案保存。带了就核对，对不上不写；飞书和微信不带。
+    pub expected_hermes_home: Option<String>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -191,6 +200,9 @@ const PLAIN_SETTING_KEYS: &[&str] = &[
     "WEIXIN_DM_POLICY",
     "WEIXIN_ALLOW_ALL_USERS",
     "WEIXIN_GROUP_POLICY",
+    "DINGTALK_ALLOW_ALL_USERS",
+    "DINGTALK_DM_POLICY",
+    "DINGTALK_REACTIONS",
 ];
 
 #[derive(Debug, Serialize)]
@@ -203,6 +215,8 @@ pub struct ImOnboardingStateResult {
     pub configured: BTreeMap<String, RedactedValue>,
     /// Non-secret policy; credential summaries remain redacted.
     pub feishu_group_policy: Option<String>,
+    /// 钉钉现在是不是谁都能用；读不准时和其他平台一样为 `None`。
+    pub dingtalk_open_to_all: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -273,6 +287,7 @@ pub struct ImOnboardingApplyResult {
 enum FlowState {
     Feishu(FeishuFlow),
     Weixin(WeixinFlow),
+    Dingtalk(dingtalk::DingtalkFlow),
 }
 
 #[derive(Debug, Clone)]
@@ -336,6 +351,16 @@ fn same_path(left: &str, right: &str) -> bool {
     let left = fs::canonicalize(left).unwrap_or_else(|_| PathBuf::from(left));
     let right = fs::canonicalize(right).unwrap_or_else(|_| PathBuf::from(right));
     left == right
+}
+
+/// 扫码或验证密钥期间用户可能切了档案：不能把密钥写进另一个档案。
+fn ensure_same_home(expected: Option<&str>, current: &str) -> Result<(), AppError> {
+    match expected {
+        Some(expected) if !same_path(expected, current) => Err(AppError::InvalidRequest(
+            "还没有保存：当前档案已经换了。请切回开始接入时的档案，再点一次保存。".to_string(),
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn expires_at_ms_from(timeout: Duration) -> u64 {
@@ -1213,6 +1238,9 @@ fn state_snapshot(
         } else {
             None
         },
+        dingtalk_open_to_all: (platform == ImPlatform::Dingtalk)
+            .then(|| dingtalk::open_to_all(&env, dingtalk::read_config(hermes_home).as_ref()))
+            .flatten(),
     })
 }
 
@@ -1368,29 +1396,13 @@ fn apply_patch_from_input_with_existing(
             }
         }
         ImPlatform::Dingtalk => {
-            // Dingtalk onboarding: populate basic required keys.
-            if let Some(manual) = &input.manual_credentials {
-                if let Some(client_id) = manual.client_id.as_ref().filter(|v| !v.trim().is_empty())
-                {
-                    patch.insert(
-                        "DINGTALK_CLIENT_ID".to_string(),
-                        client_id.trim().to_string(),
-                    );
-                }
-                if let Some(client_secret) = manual
-                    .client_secret
-                    .as_ref()
-                    .filter(|v| !v.trim().is_empty())
-                {
-                    patch.insert(
-                        "DINGTALK_CLIENT_SECRET".to_string(),
-                        client_secret.trim().to_string(),
-                    );
-                }
-            }
+            dingtalk::fill_patch(input, existing_env, &mut patch)?;
         }
     }
-    merge_existing_platform_values(input.platform, &mut patch, existing_env);
+    // 钉钉自己决定哪些旧值沿用（换了机器人就不沿用名单）。
+    if input.platform != ImPlatform::Dingtalk {
+        merge_existing_platform_values(input.platform, &mut patch, existing_env);
+    }
     validate_required(input.platform, &patch)?;
     Ok(patch)
 }
@@ -1500,6 +1512,15 @@ fn validate_required(
             {
                 return Err(AppError::InvalidRequest(
                     "DINGTALK_CLIENT_ID is required".to_string(),
+                ));
+            }
+            if patch
+                .get("DINGTALK_CLIENT_SECRET")
+                .map(|v| v.trim().is_empty())
+                .unwrap_or(true)
+            {
+                return Err(AppError::InvalidRequest(
+                    "DINGTALK_CLIENT_SECRET is required".to_string(),
                 ));
             }
         }
@@ -1805,9 +1826,7 @@ pub async fn im_onboarding_begin(
     match input.platform {
         ImPlatform::Feishu => begin_feishu(&input).await,
         ImPlatform::Weixin => begin_weixin(&input).await,
-        ImPlatform::Dingtalk => Err(AppError::InvalidRequest(
-            "钉钉接入正在开发中，请使用飞书或微信。".to_string(),
-        )),
+        ImPlatform::Dingtalk => dingtalk::begin().await,
     }
 }
 
@@ -1818,9 +1837,7 @@ pub async fn im_onboarding_poll(
     match input.platform {
         ImPlatform::Feishu => poll_feishu(&input.flow_id).await,
         ImPlatform::Weixin => poll_weixin(&input.flow_id).await,
-        ImPlatform::Dingtalk => Err(AppError::InvalidRequest(
-            "钉钉接入正在开发中，请使用飞书或微信。".to_string(),
-        )),
+        ImPlatform::Dingtalk => dingtalk::poll(&input.flow_id).await,
     }
 }
 
@@ -1833,9 +1850,19 @@ pub async fn im_onboarding_apply(
         let inner = state.inner.lock()?;
         (inner.hermes_home.clone(), inner.current_profile.clone())
     };
+    let expected_home = input.expected_hermes_home.as_deref();
+    ensure_same_home(expected_home, &hermes_home)?;
     let path = env_path(&hermes_home);
     let existing_env = parse_env(&path)?;
     let patch = apply_patch_from_input_with_existing(&input, Some(&existing_env))?;
+    if input.platform == ImPlatform::Dingtalk
+        && (input.flow_id.is_some() || input.manual_credentials.is_some())
+    {
+        dingtalk::verify(&patch).await?;
+        // 验证要联网，等的这几秒里也可能切档案。
+        let current_home = state.inner.lock()?.hermes_home.clone();
+        ensure_same_home(expected_home, &current_home)?;
+    }
     let backup = write_env_patch(&path, input.platform, &patch)?;
     if input.platform == ImPlatform::Weixin {
         write_weixin_account_store(&hermes_home, &patch)?;
@@ -1879,6 +1906,21 @@ mod tests {
         ] {
             std::env::remove_var(key);
         }
+    }
+
+    #[test]
+    fn saving_is_refused_after_the_profile_changed() {
+        let (scanned, other) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let home = |dir: &TempDir| dir.path().to_string_lossy().to_string();
+        ensure_same_home(Some(&home(&scanned)), &home(&scanned)).unwrap();
+        let err = ensure_same_home(Some(&home(&scanned)), &home(&other)).unwrap_err();
+        assert!(err.to_string().contains("还没有保存"), "{err}");
+        // 飞书和微信不带这个字段，行为不变。
+        ensure_same_home(None, &home(&other)).unwrap();
+        let feishu: ImOnboardingApplyInput =
+            serde_json::from_value(serde_json::json!({ "platform": "feishu", "settings": {} }))
+                .unwrap();
+        assert_eq!(feishu.expected_hermes_home, None);
     }
 
     #[test]
@@ -1969,6 +2011,7 @@ mod tests {
             manual_credentials: None,
             settings: BTreeMap::new(),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
         let err = apply_patch_from_input(&input).unwrap_err();
         assert!(err.to_string().contains("WEIXIN_ACCOUNT_ID"));
@@ -2016,6 +2059,7 @@ mod tests {
                 ),
             ]),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
 
         let patch = apply_patch_from_input(&input).unwrap();
@@ -2064,6 +2108,7 @@ mod tests {
                 FEISHU_SCANNED_OPEN_ID_TOKEN.to_string(),
             )]),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
 
         let err = apply_patch_from_input(&input).unwrap_err();
@@ -2093,6 +2138,7 @@ mod tests {
                 "webhook".to_string(),
             )]),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
 
         let err = apply_patch_from_input(&input).unwrap_err();
@@ -2119,6 +2165,7 @@ mod tests {
                 ),
             ]),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
         let patch = apply_patch_from_input(&ok_input).unwrap();
         assert_eq!(
@@ -2169,6 +2216,7 @@ mod tests {
                 ),
             ]),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
 
         let patch = apply_patch_from_input(&input).unwrap();
@@ -2201,6 +2249,7 @@ mod tests {
             }),
             settings: BTreeMap::from([("WEIXIN_DM_POLICY".to_string(), "pairing".to_string())]),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
 
         let patch = apply_patch_from_input(&input).unwrap();
@@ -2223,6 +2272,7 @@ mod tests {
             manual_credentials: None,
             settings: BTreeMap::new(),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
         let existing = BTreeMap::from([
             ("WEIXIN_ACCOUNT_ID".to_string(), "wx_bot_saved".to_string()),
@@ -2448,6 +2498,7 @@ mod tests {
             }),
             settings: BTreeMap::new(),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
         let patch = apply_patch_from_input(&input).unwrap();
         assert_eq!(
@@ -2477,6 +2528,7 @@ mod tests {
             }),
             settings: BTreeMap::new(),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
         let err = apply_patch_from_input(&input).unwrap_err();
         assert!(
@@ -2494,43 +2546,13 @@ mod tests {
             manual_credentials: None,
             settings: BTreeMap::new(),
             restart_gateway: Some(false),
+            expected_hermes_home: None,
         };
         let err = apply_patch_from_input(&input).unwrap_err();
         assert!(
             err.to_string().contains("DINGTALK_CLIENT_ID"),
             "should reject missing client_id: {}",
             err
-        );
-    }
-
-    #[tokio::test]
-    async fn dingtalk_begin_returns_not_available_error() {
-        let input = ImOnboardingBeginInput {
-            platform: ImPlatform::Dingtalk,
-            domain: None,
-            bot_type: None,
-        };
-        let err = im_onboarding_begin(input).await.unwrap_err();
-        let msg = err.to_string();
-        assert!(
-            msg.contains("开发中") || msg.contains("飞书") || msg.contains("微信"),
-            "should return a 'coming soon' message: {}",
-            msg
-        );
-    }
-
-    #[tokio::test]
-    async fn dingtalk_poll_returns_not_available_error() {
-        let input = ImOnboardingPollInput {
-            platform: ImPlatform::Dingtalk,
-            flow_id: "nonexistent".to_string(),
-        };
-        let err = im_onboarding_poll(input).await.unwrap_err();
-        let msg = err.to_string();
-        assert!(
-            msg.contains("开发中") || msg.contains("飞书") || msg.contains("微信"),
-            "should return a 'coming soon' message: {}",
-            msg
         );
     }
 }

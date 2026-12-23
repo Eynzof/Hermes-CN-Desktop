@@ -105,11 +105,30 @@ export interface BuildImDiagnosticInput {
 const DIAGNOSTIC_REQUIRED_KEYS: Record<ImPlatform, string[]> = {
   feishu: ["FEISHU_APP_ID", "FEISHU_APP_SECRET"],
   weixin: ["WEIXIN_ACCOUNT_ID", "WEIXIN_TOKEN"],
+  dingtalk: ["DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET"],
 };
+
+export const IM_PLATFORM_LABELS: Record<ImPlatform, string> = { feishu: "飞书", weixin: "微信", dingtalk: "钉钉" };
 
 const DIAGNOSTIC_POLICY_KEYS: Record<ImPlatform, string[]> = {
   feishu: ["FEISHU_DM_POLICY", "FEISHU_ALLOWED_USERS", "FEISHU_HOME_CHANNEL", "FEISHU_GROUP_POLICY"],
   weixin: ["WEIXIN_DM_POLICY", "WEIXIN_ALLOWED_USERS", "WEIXIN_HOME_CHANNEL", "WEIXIN_ALLOW_ALL_USERS"],
+  dingtalk: ["DINGTALK_DM_POLICY", "DINGTALK_ALLOWED_USERS", "DINGTALK_ALLOW_ALL_USERS", "DINGTALK_HOME_CHANNEL"],
+};
+
+const MISSING_CREDENTIAL_COPY: Record<ImPlatform, Pick<ImDiagnosticIssue, "detail" | "nextStep">> = {
+  feishu: {
+    detail: "还没有填好飞书的 App ID 和 App Secret。",
+    nextStep: "先扫码绑定飞书应用，或在高级设置里填入已有应用密钥。",
+  },
+  weixin: {
+    detail: "还没有绑定微信账号和口令，无法接收微信消息。",
+    nextStep: "建议直接扫码绑定微信，不必手动填写账号和口令。",
+  },
+  dingtalk: {
+    detail: "还没有保存钉钉机器人的 Client ID 和 Client Secret。",
+    nextStep: "用手机钉钉扫码，完成后会自动保存；已有应用也可以手动填写。",
+  },
 };
 
 function textFromUnknownError(error: unknown): string | null {
@@ -172,10 +191,57 @@ function addIssue(issues: ImDiagnosticIssue[], issue: ImDiagnosticIssue | null |
   issues.push(issue);
 }
 
+const DINGTALK_PROBLEMS = {
+  dingtalk_auth_failed: {
+    level: "error",
+    title: "钉钉不认这组密钥",
+    detail: "Client ID 或 Client Secret 不对，或者应用已经被停用、删除。Hermes 不会自动重试。",
+    nextStep: "重新扫码；如果是手动填写的，到钉钉开发者后台重新复制后再保存。",
+  },
+  dingtalk_stream_disconnected: {
+    level: "warn",
+    title: "暂时收不到钉钉消息",
+    detail: "和钉钉的连接断开了，Hermes 正在自动重连。",
+    nextStep: "等一两分钟；如果还没恢复，检查网络，开着代理的话换个节点或关掉再试。",
+  },
+  dingtalk_stream_error: {
+    level: "error",
+    title: "钉钉组件不能用",
+    detail: "内核里的钉钉组件和当前版本对不上。",
+    nextStep: "更新或重新安装桌面端，再重启网关。",
+  },
+} satisfies Record<string, ImDiagnosticIssue>;
+
+/** 钉钉的连接问题：先看内核给的错误码，没有错误码时再从文字里认。 */
+export function explainDingtalkFailure(errorCode?: string | null, rawMessage?: string | null): ImDiagnosticIssue | null {
+  const raw = rawMessage?.trim() ?? "";
+  let code = errorCode ?? "";
+  if (!(code in DINGTALK_PROBLEMS)) {
+    if (/refused the stream connection|check the dingtalk client id|不认这组/i.test(raw)) code = "dingtalk_auth_failed";
+    else if (/is not receiving messages|连不上钉钉|钉钉(暂时没有响应|系统繁忙)/i.test(raw)) code = "dingtalk_stream_disconnected";
+  }
+  const problem = DINGTALK_PROBLEMS[code as keyof typeof DINGTALK_PROBLEMS];
+  if (problem) return { ...problem, evidence: raw || code };
+  if (/missing required setup/i.test(raw)) {
+    return {
+      level: "warn",
+      title: "钉钉还没有接入",
+      detail: "还没有保存机器人的 Client ID 和 Client Secret。",
+      nextStep: "用手机钉钉扫码，完成后会自动保存。",
+      evidence: raw,
+    };
+  }
+  return null;
+}
+
 export function explainMessagingFailure(platform: ImPlatform, rawMessage?: string | null): ImDiagnosticIssue | null {
   const raw = rawMessage?.trim();
   if (!raw) return null;
   const message = raw.toLowerCase();
+
+  // 先认钉钉自己的错误：原文里带 port=，会被下面误判成端口占用。
+  const dingtalk = platform === "dingtalk" ? explainDingtalkFailure(null, raw) : null;
+  if (dingtalk) return dingtalk;
 
   if (/address already in use|eaddrinuse|\bport\b|端口|占用/.test(message)) {
     return {
@@ -268,7 +334,7 @@ export function explainMessagingFailure(platform: ImPlatform, rawMessage?: strin
 
   return {
     level: "warn",
-    title: `${platform === "feishu" ? "飞书" : "微信"}检测返回异常`,
+    title: `${IM_PLATFORM_LABELS[platform]}检测返回异常`,
     detail: "检测返回了错误，暂时无法自动判断原因。",
     nextStep: "复制诊断信息，让 Hermes 帮你继续排查。",
     evidence: raw,
@@ -276,7 +342,7 @@ export function explainMessagingFailure(platform: ImPlatform, rawMessage?: strin
 }
 
 export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagnosticBundle {
-  const platformLabel = input.platform === "feishu" ? "飞书" : "微信";
+  const platformLabel = IM_PLATFORM_LABELS[input.platform];
   const configured = input.configured ?? {};
   const statusPlatform = input.statusData?.gateway_platforms?.[input.platform];
   const testMessage = input.testResult?.message ?? textFromUnknownError(input.testError);
@@ -301,10 +367,7 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
     addIssue(issues, {
       level: "warn",
       title: `${platformLabel}凭据还没保存完整`,
-      detail: input.platform === "feishu"
-        ? "还没有填好飞书的 App ID 和 App Secret。"
-        : "还没有绑定微信账号和口令，无法接收微信消息。",
-      nextStep: input.platform === "feishu" ? "先扫码绑定飞书应用，或在高级设置里填入已有应用密钥。" : "建议直接扫码绑定微信，不必手动填写账号和口令。",
+      ...MISSING_CREDENTIAL_COPY[input.platform],
     });
   }
 
@@ -329,7 +392,11 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
   }
 
   const officialState = input.platformInfo?.state ?? statusPlatform?.state ?? null;
-  if (officialState && officialState !== "connected") {
+  const dingtalkProblem = input.platform === "dingtalk" && officialState !== "connected"
+    ? explainDingtalkFailure(input.platformInfo?.error_code ?? statusPlatform?.error_code, input.platformInfo?.error_message)
+    : null;
+  addIssue(issues, dingtalkProblem);
+  if (officialState && officialState !== "connected" && !dingtalkProblem) {
     const stateLabel = platformStateLabel(officialState);
     addIssue(issues, {
       level: officialState === "pending_restart" ? "warn" : "error",
@@ -374,7 +441,7 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
         nextStep: `确认已订阅 ${FEISHU_RECEIVE_EVENT}，并在飞书开发者后台创建版本发布。`,
       });
     }
-  } else {
+  } else if (input.platform === "weixin") {
     if (input.qrStatus === "expired" || input.qrStatus === "denied") {
       addIssue(issues, explainMessagingFailure("weixin", input.qrStatus === "expired" ? "二维码已过期" : "二维码已拒绝"));
     }
@@ -461,7 +528,8 @@ export function buildImDiagnosticPrompt(bundle: ImDiagnosticBundle): string {
 2. 先判断最可能的阻断点，再给出最多 3 个下一步操作，每一步都要能在桌面端或平台后台完成。
 3. 如果是飞书，优先检查应用发布、机器人能力、消息事件订阅、收发消息权限和允许用户列表。
 4. 如果是微信，优先检查二维码是否过期、扫码是否确认、iLink 服务是否可用、扫码用户是否写入允许列表、网关是否已重启。
-5. 如果证据不足，请让用户回到接入页点击“检测连接”或“重新扫码”，不要让用户执行复杂命令。
+5. 如果是钉钉，优先检查扫码是否完成、企业管理员是否审批、密钥是否有效、网络或代理是否能连上钉钉、对方是否已被允许使用。
+6. 如果证据不足，请让用户回到接入页点击“检测连接”或“重新扫码”，不要让用户执行复杂命令。
 
 诊断信息 JSON：
 \`\`\`json

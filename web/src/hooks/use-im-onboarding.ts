@@ -85,6 +85,27 @@ export function useMessagingPlatform(platform: ImPlatform) {
   });
 }
 
+/** cn.5 起的内核才认扫码人的员工号、才能如实报告连接状态；它的钉钉插件多了这个配置项。 */
+const DINGTALK_REQUIRED_KEY = "DINGTALK_DM_POLICY";
+
+export function kernelSupportsDingtalk(platforms: readonly MessagingPlatformInfo[]): boolean {
+  return platforms.some(
+    (item) => item.id === "dingtalk" && item.env_vars.some((field) => field.key === DINGTALK_REQUIRED_KEY),
+  );
+}
+
+/** 当前内核能不能用钉钉接入。`undefined` = 还没读到；读不到时按不能用处理，不显示入口。 */
+export function useDingtalkSupported(): boolean | undefined {
+  const profile = useActiveProfileName();
+  const query = useQuery<boolean>({
+    queryKey: ["messaging-platforms", "dingtalk-supported", profile],
+    queryFn: async ({ signal }) =>
+      kernelSupportsDingtalk((await fetchJSON("/api/messaging/platforms", { signal }, MessagingPlatformsResponse)).platforms),
+    staleTime: 60_000,
+  });
+  return query.data ?? (query.isError ? false : undefined);
+}
+
 export function useTestMessagingPlatform(platform: ImPlatform) {
   const qc = useQueryClient();
   return useMutation<MessagingPlatformTestResponseType, Error, void>({
