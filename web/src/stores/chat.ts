@@ -82,12 +82,23 @@ export interface PendingSecretPrompt {
   prompt?: string;
 }
 
+export interface ClarificationQuestion {
+  qid: string;
+  question: string;
+  choices: string[];
+  multiSelect: boolean;
+}
+
 export interface PendingClarification {
   requestId: string;
   sessionId: string;
   question: string;
   choices: string[];
   multiSelect: boolean;
+  /** 批量提问的各题，按提问顺序；单题卡片没有这个字段。 */
+  questions?: ClarificationQuestion[];
+  /** 批量提问里已答的题：qid → 答案（空字符串表示跳过，也算已答）。 */
+  answers?: Record<string, string>;
 }
 
 export type StreamStatus = "idle" | "connecting" | "streaming" | "complete" | "error";
@@ -790,6 +801,86 @@ function reduceAfterSettledTurn(
   return reduceGatewayEventInner(opened, event, now);
 }
 
+/** 需要用户回应的请求的编号；缺失或为空时返回空字符串。 */
+function promptRequestId({ request_id: id }: Record<string, unknown>): string {
+  return typeof id === "string" ? id : "";
+}
+
+function clarificationOptions(raw: Record<string, unknown>): Pick<ClarificationQuestion, "choices" | "multiSelect"> {
+  const choices = Array.isArray(raw.choices) ? raw.choices : [];
+  return {
+    choices: choices.filter((choice): choice is string => typeof choice === "string"),
+    multiSelect: raw.multi_select === true,
+  };
+}
+
+function clarificationQuestions(raw: unknown): ClarificationQuestion[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((entry): ClarificationQuestion[] => {
+    const { qid, question } = entry ?? {};
+    if (typeof qid !== "string" || !qid || typeof question !== "string") return [];
+    const text = question.trim();
+    return text ? [{ qid, question: text, ...clarificationOptions(entry) }] : [];
+  });
+}
+
+/** 按顺序找到第一道还没答案的题；单题卡片或全部答完时返回 -1。 */
+export function nextClarificationIndex({ questions = [], answers = {} }: Pick<PendingClarification, "questions" | "answers">): number {
+  return questions.findIndex(({ qid }) => !Object.hasOwn(answers, qid));
+}
+
+/** 载荷带的已答内容；缺失、null 或不是对象都算没带。 */
+function answersIn({ answers }: Record<string, unknown>): object | undefined {
+  return typeof answers === "object" && answers !== null ? answers : undefined;
+}
+
+/** 载荷 → 卡片；既没有有效的批量题，也没有单题文本时返回 undefined。 */
+function clarificationCard(
+  payload: Record<string, unknown>,
+  target: Pick<PendingClarification, "requestId" | "sessionId">,
+  knownAnswers: Record<string, string> = {},
+): PendingClarification | undefined {
+  const questions = clarificationQuestions(payload.questions);
+  if (questions.length === 0) {
+    const { question } = payload;
+    return typeof question === "string" ? { ...target, question, ...clarificationOptions(payload) } : undefined;
+  }
+  const incoming = new Map(Object.entries(answersIn(payload) ?? {}));
+  const answers = { ...knownAnswers };
+  for (const { qid } of questions) {
+    const value: unknown = incoming.get(qid);
+    if (typeof value === "string") answers[qid] = value;
+  }
+  return { ...target, question: "", choices: [], multiSelect: false, questions, answers };
+}
+
+function receiveClarification(
+  runtime: ChatSessionRuntime,
+  payload: Record<string, unknown> & { request_id: string },
+  sessionId: string,
+  now: number,
+): ChatSessionRuntime {
+  const cards = runtime.pendingClarifications ?? [];
+  const position = cards.findIndex((card) => card.requestId === payload.request_id);
+  const known = cards[position];
+  // 重发的请求不带已答的题，用它覆盖会让用户从头再答。
+  if (known && !answersIn(payload)) return runtime;
+
+  const card = clarificationCard(payload, { requestId: payload.request_id, sessionId }, known?.answers);
+  if (!card) return runtime;
+  const finished = card.questions !== undefined && nextClarificationIndex(card) < 0;
+  if (finished && !known) return runtime;
+
+  const replacement = finished ? [] : [card];
+  return {
+    ...runtime,
+    pendingClarifications: known
+      ? cards.flatMap((item, index) => index === position ? replacement : [item])
+      : [...cards, ...replacement],
+    updatedAt: now,
+  };
+}
+
 export function reduceGatewayEvent(
   runtime: ChatSessionRuntime,
   event: GatewayEvent,
@@ -1176,23 +1267,9 @@ function reduceGatewayEventInner(
     }
 
     case "clarify.request": {
-      const pending = runtime.pendingClarifications ?? [];
-      const existing = pending.find((card) => card.requestId === payload.request_id);
-      if (existing && !payload.answers) return runtime;
-        const answers = { ...existing?.answers };
-        for (const { qid } of batch) {
-          const answer = payload.answers?.[qid];
-          if (typeof answer === "string") answers[qid] = answer;
-        }
-        if (batch.every(({ qid }) => qid in answers)) {
-          return { ...runtime, pendingClarifications: pending.filter(card => card !== existing) };
-        }
-          answers,
-      return {
-        ...runtime,
-        pendingClarifications: existing ? pending.map((card) => card === existing ? request : card) : [...pending, request],
-        updatedAt: now,
-      };
+      const requestId = promptRequestId(payload);
+      if (!requestId) return runtime;
+      return receiveClarification(runtime, { ...payload, request_id: requestId }, sessionId, now);
     }
     case "clarify.expire":
       return { ...runtime, pendingClarifications: (runtime.pendingClarifications ?? []).filter((r) => r.requestId !== payload.request_id) };
@@ -1205,10 +1282,11 @@ function reduceGatewayEventInner(
 
     case "sudo.request":
     case "secret.request": {
-      if (typeof payload.request_id !== "string" || !payload.request_id) return runtime;
+      const requestId = promptRequestId(payload);
+      if (!requestId) return runtime;
       const kind = event.type === "sudo.request" ? "sudo" : "secret";
       const prompt: PendingSecretPrompt = {
-        requestId: payload.request_id,
+        requestId,
         sessionId,
         kind,
         ...(typeof payload.command === "string" && payload.command ? { command: payload.command } : {}),
@@ -2005,6 +2083,23 @@ export const removeClarificationAtom = atom(null, (_get, set, request: PendingCl
     pendingClarifications: (runtime.pendingClarifications ?? []).filter((r) => r.requestId !== request.requestId),
   })));
 });
+
+/** 记下批量提问里某一题的答案；会话或卡片已经不在时什么都不做。 */
+export const answerClarificationQuestionAtom = atom(
+  null,
+  (_get, set, target: { sessionId: string; requestId: string; qid: string; answer: string }) => {
+    set(chatRuntimeBySessionAtom, (state) => {
+      const cards = state[target.sessionId]?.pendingClarifications;
+      if (!cards?.some((card) => card.requestId === target.requestId)) return state;
+      return updateSessionRuntime(state, target.sessionId, (runtime) => ({
+        ...runtime,
+        pendingClarifications: cards.map((card) => card.requestId === target.requestId
+          ? { ...card, answers: { ...card.answers, [target.qid]: target.answer } }
+          : card),
+      }));
+    });
+  },
+);
 
 // ── Hydration ────────────────────────────────────────────────────────────────
 

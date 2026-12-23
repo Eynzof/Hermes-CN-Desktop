@@ -29,25 +29,22 @@ function isImageFile(file: File): boolean {
 export function filesFromClipboardData(clipboardData?: DataTransfer | null): File[] {
   if (!clipboardData) return [];
 
-  const files: File[] = [];
-  const seen = new Set<string>();
-  const add = (file: File | null) => {
-    if (!file) return;
-    const key = `${file.name}:${file.size}:${file.lastModified}:${file.type}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    files.push(file);
-  };
-
-    add(file);
+  // WebView2 会把同一张图同时放进 files 和 items，修改时间还可能差 1 毫秒，
+  // 跨来源无法可靠去重，所以只取一个来源。
+  let candidates: Array<File | null> = Array.from(clipboardData.files ?? []);
+  if (candidates.length === 0) {
+    candidates = Array.from(clipboardData.items ?? [])
+      .filter((item) => item.kind === "file")
+      .map((item) => item.getAsFile());
   }
 
-  for (const item of Array.from(clipboardData.items ?? [])) {
-    if (item.kind !== "file") continue;
-    add(item.getAsFile());
+  const unique = new Map<string, File>();
+  for (const file of candidates) {
+    if (!file) continue;
+    const key = [file.name, file.size, file.lastModified, file.type].join(":");
+    if (!unique.has(key)) unique.set(key, file);
   }
-
-  return files;
+  return [...unique.values()];
 }
 
 export function imageFileFromClipboardData(clipboardData?: DataTransfer | null): File | null {

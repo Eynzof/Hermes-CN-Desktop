@@ -1627,6 +1627,72 @@ function turnCreatedAt(turn: MessageTurn): number {
   return (turn.user ?? turn.items[0])?.createdAt ?? 0;
 }
 
+/**
+ * 线上提问 → 历史提问的对应关系，键和值都是各自数组里的下标。
+ * 找不到对应历史行的线上提问不在结果里。
+ */
+function matchLivePromptsToStored(stored: HermesUIMessage[], live: HermesUIMessage[]): Map<number, number> {
+  const matches = new Map<number, number>();
+  const prompts = [...live.entries()].filter(([, message]) => message.role === "user");
+  // 提交时可见的最后一条历史：null 表示当时没有历史（-1），找不到也是 -1。
+  const boundaryIndexOf = (boundaryId: unknown) =>
+    boundaryId === null ? -1 : stored.findIndex((message) => message.id === boundaryId);
+  const findStoredPrompt = (prompt: HermesUIMessage, accepts: (storedIndex: number) => boolean) =>
+    stored.findIndex((message, storedIndex) =>
+      message.role === "user" && accepts(storedIndex) && isSameCanonicalMessage(message, prompt));
+
+  // 旧快照没有提交边界：从后往前按文本对齐，但不越过后一条提问的已知边界，
+  // 因为第一条提问可能早于历史首次加载。
+  let beforeStoredIndex = stored.length;
+  for (const [index, prompt] of [...prompts].reverse()) {
+    const boundaryId = prompt.metadata?.historyBoundaryId;
+    if (boundaryId !== undefined) {
+      beforeStoredIndex = Math.min(beforeStoredIndex, boundaryIndexOf(boundaryId) + 1);
+      continue;
+    }
+    for (let storedIndex = beforeStoredIndex - 1; storedIndex >= 0; storedIndex--) {
+      const candidate = stored[storedIndex]!;
+      if (candidate.role !== "user" || !isSameCanonicalMessage(candidate, prompt)) continue;
+      matches.set(index, storedIndex);
+      beforeStoredIndex = storedIndex;
+      break;
+    }
+  }
+
+  // 有边界的提问从前往后对齐：几条排队或重复的提问可能共用同一个过时边界，
+  // 要各自占用不同的历史行，只落库了一部分时也一样。
+  let afterStoredIndex = -1;
+  for (const [index, prompt] of prompts) {
+    const boundaryId = prompt.metadata?.historyBoundaryId;
+    if (boundaryId === undefined) {
+      // 后一条提问的边界可能比这一条还旧（新对话里立刻得到回复），
+      // 上一步就找不到它，这里再往后找一次。
+      if (!matches.has(index)) {
+        const claimed = new Set(matches.values());
+        const found = findStoredPrompt(prompt, (at) => at > afterStoredIndex && !claimed.has(at));
+        if (found >= 0) matches.set(index, found);
+      }
+      afterStoredIndex = matches.get(index) ?? afterStoredIndex;
+      continue;
+    }
+    const boundaryIndex = boundaryIndexOf(boundaryId);
+    // 历史不完整、缺了边界那一行时，文本相同也证明不了是同一条。
+    if (boundaryId !== null && boundaryIndex < 0) continue;
+    const found = findStoredPrompt(prompt, (at) => at > Math.max(afterStoredIndex, boundaryIndex));
+    if (found < 0) continue;
+    matches.set(index, found);
+    afterStoredIndex = found;
+  }
+
+  // persistedId 是最强的身份：live user 已经知道自己落库的行。
+  for (const [index, prompt] of prompts) {
+    if (matches.has(index)) continue;
+    const found = stored.findIndex((message) => message.role === "user" && hasSamePersistedId(message, prompt));
+    if (found >= 0) matches.set(index, found);
+  }
+  return matches;
+}
+
 export function mergeHermesUIMessages(
   rawStored: HermesUIMessage[],
   rawLive: HermesUIMessage[],
@@ -1636,76 +1702,7 @@ export function mergeHermesUIMessages(
   const stored = rawStored;
   const live = expandPersistedSteers(rawStored, rawLive);
 
-  const userTurns = (messages: HermesUIMessage[]) => {
-    let userIndex = -1;
-    return messages.map((message, index) => {
-      if (message.role === "user") userIndex = index;
-      return userIndex;
-    });
-  };
-  const storedTurns = userTurns(stored);
-  const storedTurnByLiveTurn = new Map<number, number>();
-  // Older live snapshots have no submission boundary. Preserve their suffix
-  // matching, but never use text alone to cross a known history boundary.
-  let beforeStoredIndex = stored.length;
-    if (liveMessage.role !== "user") continue;
-    const boundaryId = liveMessage.metadata?.historyBoundaryId;
-    if (boundaryId !== undefined) {
-      // A first prompt can precede the initial history fetch. Its legacy
-      // match must stay before the next prompt's known submission boundary.
-      const boundaryIndex = boundaryId === null ? -1 : stored.findIndex((message) => message.id === boundaryId);
-      beforeStoredIndex = Math.min(beforeStoredIndex, boundaryIndex + 1);
-      continue;
-    }
-    for (let storedIndex = beforeStoredIndex - 1; storedIndex >= 0; storedIndex--) {
-      const storedMessage = stored[storedIndex]!;
-      if (storedMessage.role !== "user" || !isSameCanonicalMessage(storedMessage, liveMessage)) continue;
-      storedTurnByLiveTurn.set(index, storedIndex);
-      beforeStoredIndex = storedIndex;
-      break;
-    }
-  }
-
-  // New prompts retain the last persisted message visible before submission.
-  // Walk forwards so several queued/repeated prompts sharing a stale cache
-  // boundary consume distinct user turns, including while only some are saved.
-  let afterStoredIndex = -1;
-    if (liveMessage.role !== "user") continue;
-    const boundaryId = liveMessage.metadata?.historyBoundaryId;
-    if (boundaryId === undefined) {
-      // The next prompt may have been sent while the cached history still
-      // lacked this one (a reply answered at once in a new chat). Its boundary
-      // is then older than this prompt, which has to be found after it.
-      if (!storedTurnByLiveTurn.has(index)) {
-        const claimed = new Set(storedTurnByLiveTurn.values());
-        const userIndex = stored.findIndex((message, storedIndex) =>
-          storedIndex > afterStoredIndex && !claimed.has(storedIndex) && message.role === "user" &&
-          isSameCanonicalMessage(message, liveMessage),
-        );
-        if (userIndex >= 0) storedTurnByLiveTurn.set(index, userIndex);
-      }
-      afterStoredIndex = storedTurnByLiveTurn.get(index) ?? afterStoredIndex;
-      continue;
-    }
-    const boundaryIndex = boundaryId === null ? -1 : stored.findIndex((message) => message.id === boundaryId);
-    // A partial history without the boundary cannot prove a text match.
-    if (boundaryId !== null && boundaryIndex < 0) continue;
-    const userIndex = stored.findIndex((message, storedIndex) =>
-      storedIndex > Math.max(afterStoredIndex, boundaryIndex) && message.role === "user" &&
-      isSameCanonicalMessage(message, liveMessage),
-    );
-    if (userIndex < 0) continue;
-    storedTurnByLiveTurn.set(index, userIndex);
-    afterStoredIndex = userIndex;
-  }
-
-  // persistedId 是最强的身份：live user 已经知道自己落库的行。
-  live.forEach((message, index) => {
-    if (message.role !== "user" || storedTurnByLiveTurn.has(index)) return;
-    const storedIndex = stored.findIndex((candidate) => candidate.role === "user" && hasSamePersistedId(candidate, message));
-    if (storedIndex !== -1) storedTurnByLiveTurn.set(index, storedIndex);
-  });
-
+  const storedTurnByLiveTurn = matchLivePromptsToStored(stored, live);
   const storedSplit = splitIntoTurns(stored);
   const liveSplit = splitIntoTurns(live);
   const turns = storedSplit.turns.map((turn) => ({ ...turn, items: [...turn.items] }));
