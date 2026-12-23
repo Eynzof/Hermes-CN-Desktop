@@ -18,6 +18,7 @@ pub mod process;
 pub(crate) mod profile_name;
 pub mod session_archive;
 pub mod session_log;
+pub mod spawn_error;
 pub mod state;
 pub mod supervisor;
 pub mod tray;

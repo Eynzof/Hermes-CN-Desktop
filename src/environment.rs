@@ -670,6 +670,30 @@ fn check_node_item() -> EnvironmentCheckItem {
 fn managed_env_file_item(hermes_home: &Path) -> EnvironmentCheckItem {
     let env_file = hermes_home.join(".env");
     let exists = env_file.is_file();
+    let content = crate::env_file::read_env_file(&hermes_home.to_string_lossy());
+    let mut problems = content.problems;
+    if !content.nul_names.is_empty() {
+        // Names only; the values may be secrets.
+        problems.push(format!(
+            "这些变量的值里有空字符（\\0），启动内核时已跳过：{}",
+            content.nul_names.join("、")
+        ));
+    }
+    if !problems.is_empty() {
+        return EnvironmentCheckItem::new(
+            "managed-env-file",
+            EnvironmentCheckCategory::Paths,
+            "环境变量文件 (.env)",
+            EnvironmentCheckStatus::Warning,
+            false,
+            "文件里有内容没能正常读取，桌面端没有改动原文件",
+        )
+        .path(Some(&env_file))
+        .details(Some(problems.join("\n")))
+        .recommendation(Some(
+            "先备份此文件，再到设置页重新填写受影响的变量，或用记事本另存为 UTF-8，然后重启内核",
+        ));
+    }
     EnvironmentCheckItem::new(
         "managed-env-file",
         EnvironmentCheckCategory::Paths,
@@ -723,14 +747,27 @@ fn effective_path_item(
             format!("已合并注册表系统/用户 PATH，共 {entry_count} 个目录"),
         ),
     };
-    let mut recommendation: Option<String> = None;
+    let mut recommendations: Vec<String> = Vec::new();
+    if !snapshot.nul_sources.is_empty() {
+        status = EnvironmentCheckStatus::Warning;
+        let sources: Vec<&str> = snapshot
+            .nul_sources
+            .iter()
+            .map(|source| path_source_label(*source))
+            .collect();
+        recommendations.push(format!(
+            "PATH（{}）里混有空字符（\\0），桌面端已自动拆开并继续使用，没有改动系统设置。其他程序可能读不到空字符后面的目录；要彻底修好，请先备份 PATH，再在系统的环境变量设置里对照上面的目录重新填写",
+            sources.join("、")
+        ));
+    }
     if runtime_stale {
         status = EnvironmentCheckStatus::Warning;
-        recommendation = Some(
+        recommendations.push(
             "PATH 自内核启动后发生变化，请重启内核让运行中的工具（MCP、浏览器等）看到新 PATH"
                 .to_string(),
         );
     }
+    let recommendation = (!recommendations.is_empty()).then(|| recommendations.join("；"));
 
     const MAX_DETAIL_ENTRIES: usize = 15;
     let mut lines: Vec<String> = snapshot
@@ -1029,6 +1066,27 @@ mod tests {
         let present = managed_env_file_item(home.path());
         assert_eq!(present.status, EnvironmentCheckStatus::Ok);
         assert!(present.summary.contains("不是 ~/.hermes/.env"));
+
+        fs::write(home.path().join(".env"), b"TAVILY_API_KEY=sec\0ret\nA=1\n").unwrap();
+        let broken = managed_env_file_item(home.path());
+        assert_eq!(broken.status, EnvironmentCheckStatus::Warning);
+        let details = broken.details.unwrap();
+        assert!(details.contains("TAVILY_API_KEY"));
+        assert!(!details.contains("sec"), "values must not be shown");
+    }
+
+    #[test]
+    fn effective_path_item_names_the_source_of_a_nul() {
+        use crate::path_resolver::{EffectivePath, PathSource, ShellProbeOutcome};
+        let snapshot = EffectivePath {
+            entries: vec![(PathBuf::from("/tools"), PathSource::RegistryUser)],
+            probe: ShellProbeOutcome::NotApplicable,
+            pathext: None,
+            nul_sources: vec![PathSource::RegistryUser],
+        };
+        let item = effective_path_item(&snapshot, false);
+        assert_eq!(item.status, EnvironmentCheckStatus::Warning);
+        assert!(item.recommendation.unwrap().contains("用户注册表"));
     }
 
     #[test]
@@ -1040,6 +1098,7 @@ mod tests {
                 shell: "/bin/zsh".to_string(),
             },
             pathext: None,
+            nul_sources: Vec::new(),
         };
 
         let fresh = effective_path_item(&snapshot, false);
@@ -1066,6 +1125,7 @@ mod tests {
             entries,
             probe: ShellProbeOutcome::Disabled,
             pathext: None,
+            nul_sources: Vec::new(),
         };
         let item = effective_path_item(&snapshot, false);
         let details = item.details.unwrap();
