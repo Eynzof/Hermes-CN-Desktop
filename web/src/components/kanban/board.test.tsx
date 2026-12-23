@@ -316,13 +316,20 @@ describe("看板页", () => {
     expect(writes).toHaveLength(0);
   });
 
-  it("删看板：有任务在跑先提醒；内核改名失败时说清楚看板和任务都还在，选择不变", async () => {
+  it.each([
+    ["cn.4 回 500", "HTTP 500: Internal Server Error", 3],
+    [
+      "cn.5 回 409",
+      `HTTP 409: {"detail":"board 'team' was not removed and nothing was lost: its folder could not be moved (Access is denied)."}`,
+      1,
+    ],
+  ])("删看板：有任务在跑先提醒；%s 时用中文说清楚看板和任务都还在，选择不变", async (_kernel, failure, attempts) => {
     restore();
     let deletes = 0;
     restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { method?: string }) => {
       if (path === "/boards/team" && opts?.method === "DELETE") {
         deletes += 1;
-        throw new Error("HTTP 500: Internal Server Error");
+        throw new Error(failure);
       }
       if (path === "/boards")
         return {
@@ -349,7 +356,8 @@ describe("看板页", () => {
     const error = $kanbanToasts.get().find((toast) => toast.kind === "error");
     expect(error?.message).toContain("看板没有删除");
     expect(error?.message).toContain("看板和其中的任务都还在");
-    expect(deletes).toBe(3);
+    expect(error?.message).not.toMatch(/[A-Za-z]/); // 不露出内核的英文原文
+    expect(deletes).toBe(attempts);
     expect($boardSlug.get()).toBe("team");
   }, 10_000);
 });
