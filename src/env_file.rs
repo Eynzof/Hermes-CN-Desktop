@@ -80,18 +80,27 @@ fn decode_env_file(bytes: &[u8]) -> (String, Option<String>) {
         _ => None,
     };
     if let Some(to_u16) = to_u16 {
-        let body = &bytes[2..];
-        let units: Vec<u16> = body
-            .chunks_exact(2)
-            .map(|pair| to_u16([pair[0], pair[1]]))
-            .collect();
+        let (pairs, rest) = bytes[2..].as_chunks::<2>();
+        let units: Vec<u16> = pairs.iter().map(|pair| to_u16(*pair)).collect();
         return match String::from_utf16(&units) {
-            Ok(text) if body.len().is_multiple_of(2) => (text, None),
+            Ok(text) if rest.is_empty() => (text, None),
             _ => (
                 String::new(),
                 Some("文件是 UTF-16 编码但内容已损坏，无法读取".to_string()),
             ),
         };
+    }
+
+    // ASCII in UTF-16 has a NUL in every other byte. Without the mark this is
+    // a guess, good enough for the message but not for reading secrets.
+    if let [a, b, c, d, ..] = *bytes {
+        let nul = [a == 0, b == 0, c == 0, d == 0];
+        if nul == [false, true, false, true] || nul == [true, false, true, false] {
+            return (
+                String::new(),
+                Some("文件像是没有 BOM 标记的 UTF-16 编码，没有读取；请另存为 UTF-8".to_string()),
+            );
+        }
     }
 
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
@@ -267,6 +276,19 @@ mod tests {
         let file = read_bytes(b"A=1\nB=2\n# \xD6\xD0\nC=3\n");
         assert_eq!(file.vars, vec![pair("A", "1"), pair("B", "2")]);
         assert!(file.problems[0].contains("第 3 行"));
+    }
+
+    #[test]
+    fn utf16_without_a_byte_order_mark_is_named_as_such() {
+        let text = "TAVILY_API_KEY=ok\n";
+        let le: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let be: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        for bytes in [le, be] {
+            let file = read_bytes(&bytes);
+            assert_eq!(file.vars, vec![]);
+            assert_eq!(file.problems.len(), 1);
+            assert!(file.problems[0].contains("UTF-16"), "{:?}", file.problems);
+        }
     }
 
     #[test]
