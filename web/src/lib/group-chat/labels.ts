@@ -26,7 +26,12 @@ const REASON_TEXT: Record<string, string> = {
   max_messages: "发言条数到上限",
   stopped: "已停止",
   user_stop: "你停止了讨论",
-  runtime_draining: "TA 刚启动，还没准备好，稍后再发一次",
+  // 内核 cn.5 起这一轮会先排队等 TA 启动好，最多等 2 分钟；还没好才算失败。
+  runtime_draining: "TA 一直没启动好，稍后再发一次",
+  // 内核 cn.5：群聊服务接管这个群时 TA 正在回答，这一轮的结果不确定，不会自动重跑。
+  handoff_interrupted: "群聊服务接管这个群时 TA 正在回答，结果不确定",
+  // 内核 cn.5：这条消息所在的讨论读不了前面的聊天记录，内核把它结束了。
+  history_unreadable: "接不上前面的聊天记录",
 };
 
 /** 只翻收录了的原因码；没收录的返回空串（不把英文报错原样显示出来）。 */

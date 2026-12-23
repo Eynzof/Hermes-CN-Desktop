@@ -289,6 +289,43 @@ describe("群聊服务接管之前的话题（内核 cn.4 接不上）", () => {
       .filter((item) => item.type === "notice")
       .map((item) => (item as { text: string }).text);
     expect(texts).toContain("这条消息接在群聊服务接管这个群之前的话题上，成员接不上，没有回复");
-    expect(texts).toContain("alice 没能回复：TA 刚启动，还没准备好，稍后再发一次");
+    expect(texts).toContain("alice 没能回复：TA 一直没启动好，稍后再发一次");
+  });
+});
+
+describe("内核 cn.5 的新原因", () => {
+  it("读不了前面记录、被结束的讨论：那条消息算「没人回答」，能放回输入框", () => {
+    nextSeq = 1;
+    const user = ev("message.user", { text: "接着说", thread_id: "t1" }, { kind: "user", id: "desktop" }, "user:d1");
+    const closed = ev("room.activity", {
+      status: "settled", reason_code: "history_unreadable", discussion_event_id: "user:d1", thread_id: "t1",
+    });
+    const next = ev("message.user", { text: "新话题", thread_id: "t2" }, { kind: "user", id: "desktop" }, "user:d2");
+    const states = userMessageStates([user, closed, next]);
+    expect(states.get(user.seq)).toBe("unreadable");
+    expect(states.get(next.seq)).toBe("active");
+    const [item] = buildGroupTimeline([user, closed], members).filter((entry) => entry.type === "user");
+    expect((item as { status?: string }).status).toBe("unreadable");
+  });
+
+  it("平常答完的讨论（silent_round）不受影响", () => {
+    nextSeq = 1;
+    const user = ev("message.user", { text: "hi", thread_id: "t1" }, { kind: "user", id: "desktop" }, "user:d1");
+    const done = ev("room.activity", {
+      status: "settled", reason_code: "silent_round", discussion_event_id: "user:d1", thread_id: "t1",
+    });
+    expect(userMessageStates([user, done]).has(user.seq)).toBe(false);
+  });
+
+  it("接管时正在回答的一轮：说清楚结果不确定", () => {
+    nextSeq = 1;
+    const deferred = ev("turn.deferred", {
+      member_id: "alice", reason: "handoff_interrupted", execution_generation: 1, discussion_event_id: "user:d1",
+      thread_id: "t1",
+    });
+    const texts = buildGroupTimeline([deferred], members)
+      .filter((item) => item.type === "notice")
+      .map((item) => (item as { text: string }).text);
+    expect(texts).toContain("alice 的回复暂缓：群聊服务接管这个群时 TA 正在回答，结果不确定");
   });
 });

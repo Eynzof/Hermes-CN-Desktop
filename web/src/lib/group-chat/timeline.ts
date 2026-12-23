@@ -66,7 +66,7 @@ export type GroupTimelineItem =
       at: number;
     };
 
-export type GroupUserMessageStatus = "queued" | "unanswered";
+export type GroupUserMessageStatus = "queued" | "unanswered" | "unreadable";
 
 /**
  * 用户消息排队到哪了，和内核挑下一轮讨论的规则一致（hosted_room_discussion._pending_discussion）：
@@ -88,15 +88,23 @@ export function userMessageStates(events: readonly GroupRoomEvent[]): Map<number
     if (event.kind === "message.member" && thread) lastMemberInThread.set(thread, event.seq);
   }
   const completed = new Set<string>();
+  // 内核 cn.5 读不了前面记录、直接结束掉的讨论（history_unreadable）：结束了，但没人回答。
+  const unreadable = new Set<string>();
   for (const event of ordered) {
     if (event.kind !== "room.activity" || !["settled", "bounded"].includes(str(event.payload.status))) continue;
     const discussion = discussionOf(event);
     if (event.seq > (continuedAt.get(discussion) ?? 0)) completed.add(discussion);
+    if (str(event.payload.reason_code) === "history_unreadable") unreadable.add(discussion);
   }
   const result = new Map<number, GroupUserMessageStatus | "active">();
   let head = true;
   for (const [thread, event] of [...latestInThread].sort((a, b) => a[1].seq - b[1].seq)) {
-    if (completed.has(event.event_id)) continue;
+    if (completed.has(event.event_id)) {
+      if (unreadable.has(event.event_id) && (lastMemberInThread.get(thread) ?? 0) < event.seq) {
+        result.set(event.seq, "unreadable");
+      }
+      continue;
+    }
     if (event.seq < lastStop) {
       if ((lastMemberInThread.get(thread) ?? 0) < event.seq) result.set(event.seq, "unanswered");
       continue;
@@ -309,7 +317,8 @@ export function buildGroupTimeline(
       case "message.user":
       {
         const state = states.get(event.seq);
-        const status = state === "unanswered" || (state === "queued" && options.working) ? state : undefined;
+        const status =
+          state === "unanswered" || state === "unreadable" || (state === "queued" && options.working) ? state : undefined;
         items.push({
           type: "user",
           key: `u${event.seq}`,
