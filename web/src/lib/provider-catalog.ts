@@ -340,6 +340,20 @@ export function isCodingPlanProvider(id: string | undefined): boolean {
  */
 export const GLM_CODING_PLAN_INCLUDED_MODELS: readonly string[] = ["glm-5.4", "glm-5.3", "glm-5.3-flash"];
 
+const MIMO_DEFAULT_MODEL = "mimo-v2.6-pro";
+
+/** 小米两个入口的型号相同；每次返回新对象，改一个入口不会影响另一个。 */
+function xiaomiMimoModels(): Pick<ProviderPreset, "defaultModel" | "models"> {
+  const capabilities = { supportsTools: true, supportsVision: true, supportsReasoning: true };
+  return {
+    defaultModel: MIMO_DEFAULT_MODEL,
+    models: [
+      { id: MIMO_DEFAULT_MODEL, label: "MiMo v2.6 Pro", ...capabilities },
+      { id: "mimo-v2.6-flash", label: "MiMo v2.6 Flash", ...capabilities },
+    ],
+  };
+}
+
 export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
   version: BUILTIN_PROVIDER_CATALOG_VERSION,
   providers: [
@@ -733,11 +747,7 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
       websiteUrl: "https://platform.xiaomimimo.com",
       apiKeyAliases: ["MIMO_API_KEY"],
       docsUrl: "https://platform.xiaomimimo.com/docs/en-US/api/chat/openai-api",
-      defaultModel: "mimo-v2.6-pro",
-      models: [
-        { id: "mimo-v2.6-pro", supportsTools: true, supportsVision: true, supportsReasoning: true },
-        { id: "mimo-v2.6-flash", supportsTools: true, supportsVision: true, supportsReasoning: true },
-      ],
+      ...xiaomiMimoModels(),
     },
     {
       id: "xiaomi-token-plan",
@@ -751,11 +761,7 @@ export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
       icon: "xiaomi-mimo",
       websiteUrl: "https://platform.xiaomimimo.com/#/token-plan",
       docsUrl: "https://platform.xiaomimimo.com/#/console/plan-manage",
-      defaultModel: "mimo-v2.6-pro",
-      models: [
-        { id: "mimo-v2.6-pro", label: "MiMo v2.6 Pro", supportsTools: true, supportsVision: true, supportsReasoning: true },
-        { id: "mimo-v2.6-flash", label: "MiMo v2.6 Flash", supportsTools: true, supportsVision: true, supportsReasoning: true },
-      ],
+      ...xiaomiMimoModels(),
       supportsModelListing: false,
     },
     {

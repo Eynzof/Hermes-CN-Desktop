@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   HermesUIMessage as HermesUIMessageSchema,
   MessagesResponse,
+  type GatewayEvent,
   type HermesUIMessage,
   type SessionMessage,
 } from "@hermes/protocol";
@@ -1231,56 +1232,167 @@ describe("message adapter", () => {
   });
 });
 
-describe("assistant turns started by async delegation", () => {
-  function asyncFollowup(status: "streaming" | "complete", previousError = false) {
-    let runtime = createEmptyChatRuntime(1);
-    const apply = (type: string, payload: Record<string, unknown>, now: number) => {
-      runtime = reduceGatewayEvent(runtime, { type, session_id: "s1", payload }, now);
-    };
-    apply("message.start", {}, 1_000);
-    apply("tool.start", { tool_id: "old-tool", name: "delegate_task" }, 1_010);
-    apply("tool.complete", { tool_id: "old-tool", output: "delegated" }, 1_020);
-    apply("message.complete", { text: "Parallel work started", status: previousError ? "error" : "complete" }, 1_100);
-    const previous = structuredClone(runtime.messages[0]!);
-    // Async delegation completion starts another turn without startPromptAtom
-    // inserting an optimistic user row between the two assistant messages.
-    apply("message.start", {}, 2_000);
-    apply("tool.start", { tool_id: "new-tool", name: "terminal" }, 2_010);
-    apply("message.delta", { text: "Checking the result" }, 2_020);
-    if (status === "complete") {
-      apply("tool.complete", { tool_id: "new-tool", output: "verified" }, 2_030);
-      apply("message.complete", { text: "Checking the result", status: "complete" }, 2_100);
-    }
-    return { previous, runtime };
+/** 按网关事件推进一个会话；prompt 是用户在第一轮之前发的提问。 */
+function liveSession(prompt?: string) {
+  const session = {
+    runtime: createEmptyChatRuntime(0),
+    apply(type: string, payload: Record<string, unknown>, now: number) {
+      const event = { type, session_id: "s1", payload } as unknown as GatewayEvent;
+      session.runtime = reduceGatewayEvent(session.runtime, event, now);
+    },
+  };
+  if (prompt) {
+    session.runtime.messages = [uiMessage({
+      id: "live-user", role: "user", createdAt: 50_000, parts: [{ type: "text", text: prompt }],
+    })];
   }
+  return session;
+}
 
-  it.each(["streaming", "complete"] as const)("keeps a %s async follow-up separate from the persisted prior turn", (status) => {
-    const { previous, runtime } = asyncFollowup(status);
-    const stored = { ...previous, id: "stored-previous", metadata: { persistedId: 100 } };
-    const merged = mergeHermesUIMessages([stored], runtime.messages);
-    const chat = hermesUIMessagesToChatMessages(merged);
-    expect(chat).toHaveLength(2);
-    expect(chat.filter((message) => message.text?.includes("Parallel work started"))).toHaveLength(1);
-    expect(chat[0]?.status).toBe("complete");
-    expect(chat[0]?.tools?.map((tool) => tool.tool_id)).toEqual(["old-tool"]);
-    expect(chat[1]?.id).toBe("live-assistant-2000");
-    expect(chat[1]?.text).toBe("Checking the result");
-    expect(chat[1]?.status).toBe(status);
-    expect(chat[1]?.tools?.map((tool) => tool.tool_id)).toEqual(["new-tool"]);
-    expect(chat[1]?.createdAt).toBe(2_000);
-    if (status === "complete") expect(merged[1]?.metadata?.timing?.startedAt).toBe(2_000);
+describe("没有新提问时由后台开始的回复", () => {
+  const prompt = "统计仓库里的测试文件";
+  const history = [
+    sessionMessage({ id: 11, role: "user", content: prompt, timestamp: 50 }),
+    sessionMessage({ id: 12, content: "先数一下。", tool_calls: [toolCall("count-1", "terminal", { command: "ls" })], timestamp: 60 }),
+    sessionMessage({ id: 13, role: "tool", content: "42", tool_call_id: "count-1", tool_name: "terminal", timestamp: 61 }),
+    sessionMessage({ id: 14, content: "一共 42 个，已交给子任务复查。", timestamp: 62 }),
+  ];
+  const backgroundRows = [
+    sessionMessage({ id: 15, role: "user", content: "子任务结束", display_kind: "async_delegation_complete", timestamp: 90 }),
+    sessionMessage({ id: 16, content: "复查完毕，数量无误。", timestamp: 95 }),
+  ];
+  const playFirstTurn = (session: ReturnType<typeof liveSession>) => {
+    session.apply("message.start", {}, 60_000);
+    session.apply("message.delta", { text: "先数一下。" }, 60_100);
+    session.apply("tool.start", { tool_id: "count-1", name: "terminal" }, 60_200);
+    session.apply("tool.complete", { tool_id: "count-1", output: "42" }, 61_000);
+    session.apply("message.delta", { text: "一共 42 个，已交给子任务复查。" }, 61_500);
+    session.apply("message.complete", { text: "一共 42 个，已交给子任务复查。", status: "complete" }, 62_000);
+  };
+  const assistantsOf = (stored: SessionMessage[], session: ReturnType<typeof liveSession>) => {
+    const merged = mergeHermesUIMessages(legacySessionMessagesToHermesUIMessages(stored), session.runtime.messages);
+    expect(merged.filter((message) => message.role === "user")).toHaveLength(1);
+    return merged.filter((message) => message.role === "assistant");
+  };
+  const textsOf = (message: HermesUIMessage) =>
+    message.parts.flatMap((part) => part.type === "text" ? [part.text] : []);
+
+  it.each(["streaming", "complete"] as const)("第一轮已落库，第二轮 %s 时仍是两条互不混合的回复", (status) => {
+    const session = liveSession(prompt);
+    playFirstTurn(session);
+    session.apply("message.start", {}, 90_000);
+    session.apply("message.delta", { text: "复查完毕，" }, 91_000);
+    if (status === "complete") {
+      session.apply("message.delta", { text: "数量无误。" }, 92_000);
+      session.apply("message.complete", { text: "复查完毕，数量无误。", status: "complete" }, 95_000);
+    }
+
+    const assistants = assistantsOf(history, session);
+    expect(assistants).toHaveLength(2);
+    const [first, second] = assistants;
+    expect(textsOf(first)).toEqual(["先数一下。", "一共 42 个，已交给子任务复查。"]);
+    expect(first.parts.flatMap((part) => part.type === "tool" ? [[part.toolCallId, part.state]] : [])).toEqual([["count-1", "done"]]);
+    expect(first).toMatchObject({ status: "complete", createdAt: 60_000 });
+    expect(textsOf(second)).toEqual([status === "complete" ? "复查完毕，数量无误。" : "复查完毕，"]);
+    expect(second.parts.some((part) => part.type === "tool")).toBe(false);
+    expect(second).toMatchObject({ status, createdAt: 90_000 });
+    if (status === "complete") expect(second.metadata?.timing?.startedAt).toBe(90_000);
   });
 
-  it("reconciles both completed async turns without producing a combined third bubble", () => {
-    const { runtime } = asyncFollowup("complete");
-    const stored = runtime.messages.map((message, index) => ({
-      ...structuredClone(message), id: `stored-${index}`, metadata: { persistedId: 100 + index },
-    }));
-    const merged = mergeHermesUIMessages(stored, runtime.messages);
-    expect(merged).toHaveLength(2);
-    expect(merged.map((message) => hermesUIMessageToChatMessage(message)?.text)).toEqual([
-      "Parallel work started", "Checking the result",
+  it("两轮都落库后再合并，仍是两条且顺序不变", () => {
+    const session = liveSession(prompt);
+    playFirstTurn(session);
+    session.apply("message.start", {}, 90_000);
+    session.apply("message.delta", { text: "复查完毕，数量无误。" }, 91_000);
+    session.apply("message.complete", { text: "复查完毕，数量无误。", status: "complete" }, 95_000);
+
+    expect(assistantsOf([...history, ...backgroundRows], session).map(textsOf)).toEqual([
+      ["先数一下。", "一共 42 个，已交给子任务复查。"],
+      ["复查完毕，数量无误。"],
     ]);
+  });
+
+  it("第一轮出错不影响第二轮的状态", () => {
+    const session = liveSession();
+    session.apply("message.start", {}, 60_000);
+    session.apply("message.delta", { text: "正在统计" }, 60_100);
+    session.apply("message.complete", { text: "正在统计", status: "error" }, 61_000);
+    session.apply("message.start", {}, 90_000);
+    session.apply("message.delta", { text: "重新统计中" }, 91_000);
+
+    const replies = hermesUIMessagesToChatMessages(session.runtime.messages).filter((message) => message.role === "assistant");
+    expect(replies).toHaveLength(2);
+    expect(replies[0]).toMatchObject({ text: "正在统计", status: "error", error: true });
+    expect(replies[1]).toMatchObject({ text: "重新统计中", status: "streaming", error: false });
+  });
+
+  // 重新打开对话后，线上只有事件、没有用户提问；历史也只拿到第一轮的回复。
+  const reportRow = [
+    sessionMessage({ id: 31, content: "报告草稿已保存。", tool_calls: [toolCall("save-1", "write_file", { path: "报告.md" })], timestamp: 200 }),
+    sessionMessage({ id: 32, role: "tool", content: "已写入", tool_call_id: "save-1", tool_name: "write_file", timestamp: 201 }),
+  ];
+  const playEventsOnly = (finished: boolean, withTools: boolean) => {
+    const session = liveSession();
+    session.apply("message.start", {}, 200_000);
+    session.apply("message.delta", { text: "报告草稿已保存。" }, 200_100);
+    if (withTools) {
+      session.apply("tool.start", { tool_id: "save-1", name: "write_file" }, 200_200);
+      session.apply("tool.complete", { tool_id: "save-1", output: "已写入" }, 201_000);
+    }
+    session.apply("message.complete", { text: "报告草稿已保存。", status: "complete" }, 202_000);
+    session.apply("message.start", {}, 300_000);
+    if (withTools) {
+      session.apply("tool.start", { tool_id: "fetch-1", name: "web_search" }, 300_200);
+      if (finished) session.apply("tool.complete", { tool_id: "fetch-1", output: "三条结果" }, 301_000);
+    }
+    session.apply("message.delta", { text: "补充了三条引用" }, 302_000);
+    if (finished) session.apply("message.complete", { text: "补充了三条引用。", status: "complete" }, 303_000);
+    return session.runtime.messages;
+  };
+
+  it.each([
+    { phase: "流式中", finished: false },
+    { phase: "已完成", finished: true },
+  ])("线上没有用户提问、历史只有第一轮回复时仍是两条（第二轮$phase）", ({ finished }) => {
+    const stored = legacySessionMessagesToHermesUIMessages([sessionMessage({ id: 31, content: "报告草稿已保存。", timestamp: 200 })]);
+    const merged = mergeHermesUIMessages(stored, playEventsOnly(finished, false));
+    expect(merged.map((message) => [message.role, message.status, textsOf(message)])).toEqual([
+      ["assistant", "complete", ["报告草稿已保存。"]],
+      ["assistant", finished ? "complete" : "streaming", [finished ? "补充了三条引用。" : "补充了三条引用"]],
+    ]);
+  });
+
+  it.each([
+    { phase: "流式中", finished: false },
+    { phase: "已完成", finished: true },
+  ])("线上没有用户提问时，两轮的工具各归各的（第二轮$phase）", ({ finished }) => {
+    const merged = mergeHermesUIMessages(legacySessionMessagesToHermesUIMessages(reportRow), playEventsOnly(finished, true));
+    expect(merged.map(textsOf)).toEqual([["报告草稿已保存。"], [finished ? "补充了三条引用。" : "补充了三条引用"]]);
+    expect(merged.map((message) => message.parts.flatMap((part) =>
+      part.type === "tool" ? [[part.toolCallId, part.name, part.state]] : []))).toEqual([
+      [["save-1", "write_file", "done"]],
+      [["fetch-1", "web_search", finished ? "done" : "running"]],
+    ]);
+  });
+
+  it("出错的第一轮落库后再合并，错误留在第一轮，第二轮照常流式", () => {
+    const question = "把日志压缩一下";
+    const session = liveSession(question);
+    session.apply("message.start", {}, 60_000);
+    session.apply("message.delta", { text: "压缩到一半" }, 60_100);
+    session.apply("message.complete", { text: "压缩到一半", status: "error" }, 61_000);
+    session.apply("message.start", {}, 90_000);
+    session.apply("message.delta", { text: "换个办法继续" }, 91_000);
+    const stored = legacySessionMessagesToHermesUIMessages([
+      sessionMessage({ id: 41, role: "user", content: question, timestamp: 50 }),
+      sessionMessage({ id: 42, content: "压缩到一半", timestamp: 60 }),
+    ]);
+
+    const replies = hermesUIMessagesToChatMessages(mergeHermesUIMessages(stored, session.runtime.messages))
+      .filter((message) => message.role === "assistant");
+    expect(replies).toHaveLength(2);
+    expect(replies[0]).toMatchObject({ text: "压缩到一半", status: "error", error: true });
+    expect(replies[1]).toMatchObject({ text: "换个办法继续", status: "streaming", error: false });
   });
 
   it("uses the stored delegation notice as a system row, preserving a human's identical text", () => {
@@ -1293,10 +1405,8 @@ describe("assistant turns started by async delegation", () => {
   });
 
   it("keeps normal streamed text and multiple tools in one assistant message", () => {
-    let runtime = createEmptyChatRuntime(1);
-    const apply = (type: string, payload: Record<string, unknown>, now: number) => {
-      runtime = reduceGatewayEvent(runtime, { type, session_id: "s1", payload }, now);
-    };
+    const session = liveSession();
+    const { apply } = session;
     apply("message.start", {}, 1000);
     apply("message.delta", { text: "First " }, 1010);
     apply("message.delta", { text: "step" }, 1020);
@@ -1307,20 +1417,12 @@ describe("assistant turns started by async delegation", () => {
       apply("message.delta", { text: word }, 1050 + index * 30);
     }
     apply("message.complete", { text: "End" }, 1100);
-    const messages = hermesUIMessagesToChatMessages(runtime.messages);
+    const messages = hermesUIMessagesToChatMessages(session.runtime.messages);
     expect(messages).toHaveLength(1);
     expect(messages[0]?.blocks?.filter(b => b.type === "text").map(b => b.text)).toEqual(["First step", "Middle", "End"]);
     expect(messages[0]?.tools?.map(t => t.tool_id)).toEqual(["tool-0", "tool-1"]);
   });
 
-  it("does not carry an earlier turn's error into the next streaming turn", () => {
-    const { previous, runtime } = asyncFollowup("streaming", true);
-    const merged = mergeHermesUIMessages([{ ...previous, id: "stored-error" }], runtime.messages);
-    const assistants = hermesUIMessagesToChatMessages(merged).filter((message) => message.role === "assistant");
-    expect(assistants).toHaveLength(2);
-    expect(assistants[1]?.status).toBe("streaming");
-    expect(assistants[1]?.error).toBe(false);
-  });
 });
 
 describe("assistant stats derivation", () => {
