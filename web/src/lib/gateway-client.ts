@@ -65,6 +65,24 @@ export interface GatewayConnectOptions {
 // 两条路径线协议完全相同,客户端其余逻辑无感。
 export type GatewaySocketFactory = (url: string) => WebSocket;
 
+const EVENT_IDENTITY_KEYS = ["turn_id", "message_id", "client_message_id", "session_seq"] as const;
+
+/**
+ * 事件外层除了内容，还带着它属于哪个回合、哪条消息和序号。这些必须一起交给界面：
+ * 丢了它们，界面就只能靠文字和时间去猜一条回复是不是已经显示过。
+ */
+export function parseGatewayFrameParams(params: Record<string, unknown>): GatewayEvent {
+  const event = parseGatewayEvent({
+    type: params.type,
+    session_id: params.session_id,
+    payload: params.payload,
+  });
+  const identity = Object.fromEntries(
+    EVENT_IDENTITY_KEYS.flatMap((key) => (params[key] == null ? [] : [[key, params[key]]])),
+  );
+  return { ...event, ...identity } as GatewayEvent;
+}
+
 export class GatewayClient {
   private readonly socketFactory: GatewaySocketFactory;
 
@@ -455,13 +473,21 @@ export class GatewayClient {
       if (frame.params.type === "request.cancel") {
         this.handleRequestCancel(frame.params.payload, frame.params.session_id);
       }
-      const ev = parseGatewayEvent({
-        type: frame.params.type,
-        session_id: frame.params.session_id,
-        payload: frame.params.payload,
-      });
+      const ev = parseGatewayFrameParams(frame.params);
+      if (ev.type === "gateway.ready") this.noteReady(ev.payload);
       this.emit(ev);
     }
+  }
+
+  /** Core 的事件约定版本；0 表示旧内核，不认识 client_message_id 和 since_seq。 */
+  eventProtocol = 0;
+  /** 事件序号属于哪个内核进程；内核重启后会变。 */
+  replayEpoch: string | undefined;
+
+  private noteReady(payload: unknown) {
+    const ready = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    this.eventProtocol = typeof ready.cn_event_protocol === "number" ? ready.cn_event_protocol : 0;
+    this.replayEpoch = typeof ready.replay_epoch === "string" ? ready.replay_epoch : undefined;
   }
 
   private emit(ev: GatewayEvent) {
@@ -700,6 +726,8 @@ export class GatewayClient {
 // GatewaySocketFactory.
 export interface GatewayClientLike {
   state: ConnectionState;
+  /** 事件序号属于哪个内核进程。 */
+  replayEpoch?: string;
   connect(options?: GatewayConnectOptions | number): Promise<void>;
   request<T = unknown>(method: string, params?: Record<string, unknown>, options?: GatewayRequestOptions | number): Promise<T>;
   on(type: string, cb: (ev: GatewayEvent) => void): () => void;

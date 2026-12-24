@@ -52,6 +52,20 @@ describe("createDeltaCoalescer", () => {
     expect((applied[0].payload as Record<string, unknown>).text).toBe("Hello world");
   });
 
+  it("两个回合的正文不合在一起，并记下合并的起始序号", () => {
+    const { applied, coalescer } = setup();
+    const from = (turn: string, seq: number, text: string) =>
+      ({ ...delta("s1", text), turn_id: turn, session_seq: seq }) as GatewayEvent;
+    coalescer.dispatch(from("t1", 1, "甲"));
+    coalescer.dispatch(from("t1", 2, "乙"));
+    coalescer.dispatch(from("t2", 3, "丙"));
+    coalescer.flush();
+    expect(applied).toMatchObject([
+      { turn_id: "t1", session_seq: 2, session_seq_from: 1, payload: { text: "甲乙" } },
+      { turn_id: "t2", session_seq: 3, session_seq_from: 3, payload: { text: "丙" } },
+    ]);
+  });
+
   it("flushes buffered deltas before a non-delta event, preserving order", () => {
     const { applied, coalescer } = setup();
 

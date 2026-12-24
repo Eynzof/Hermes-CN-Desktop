@@ -6,7 +6,7 @@ import type {
 } from "@hermes/protocol";
 import {
   hermesUIMessageToChatMessage,
-  messagesResponseToHermesUIMessages,
+  sessionRowsToHermesUIMessages,
 } from "@/components/chat/message-adapter";
 
 export interface SessionBranchMessage {
@@ -44,7 +44,7 @@ export function sessionBranchCreateParams(
  * tool-only rows and empty messages.
  */
 export function sessionBranchMessages(response: MessagesResponse): SessionBranchMessage[] {
-  return messagesResponseToHermesUIMessages(response).flatMap((source) => {
+  return (response.ui_messages ?? sessionRowsToHermesUIMessages(response.messages)).flatMap((source) => {
     const message = hermesUIMessageToChatMessage(source);
     const content = message?.text?.trim();
     if (!message || !content || (message.role !== "user" && message.role !== "assistant")) {
@@ -61,6 +61,9 @@ export function branchRuntimeMessages(
 ): HermesUIMessage[] {
   return messages.map(({ source }, index) => ({
     ...source,
+    // 复制出来的是新对话，不能带着原对话的回合编号。
+    metadata: Object.fromEntries(Object.entries(source.metadata ?? {})
+      .filter(([key]) => !["gatewayTurnId", "messageId", "clientMessageId", "turnOpen"].includes(key))),
     id: `branch-${index + 1}-${source.id}`,
     sessionId,
     status: "complete",

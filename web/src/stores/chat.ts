@@ -141,6 +141,10 @@ export interface ChatSessionRuntime {
    * 会话改回进行中。本地发起新回合（startPrompt）时清除。
    */
   settledTurn?: { at: number; turnId?: string };
+  /** 最近结束的几个回合的编号：它们的迟到事件按编号丢弃，不会写进后来的回合。 */
+  settledTurnIds?: string[];
+  /** 已处理的最后一个事件序号（Core 按会话递增）。重连时从这里补漏掉的事件。 */
+  lastEventSeq?: number;
   /**
    * 回合结束后收到的 message.start。先只记下来，等这一回合真的有内容
    * （正文、推理、工具）时才开新回合：迟到或重复的 start 后面只跟空的
@@ -703,6 +707,156 @@ function eventTurnId(event: GatewayEvent, payload: Record<string, any>): string 
   return typeof fromEnvelope === "string" && fromEnvelope ? fromEnvelope : undefined;
 }
 
+function envelopeString(event: GatewayEvent, key: "message_id" | "client_message_id"): string | undefined {
+  const value = (event as Record<string, unknown>)[key];
+  return typeof value === "string" && value ? value : undefined;
+}
+
+export function eventSeq(event: GatewayEvent): number | undefined {
+  const value = (event as { session_seq?: unknown }).session_seq;
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function rememberSettledTurn(runtime: ChatSessionRuntime, turnId: string | undefined): string[] | undefined {
+  if (!turnId || runtime.settledTurnIds?.includes(turnId)) return runtime.settledTurnIds;
+  return [...(runtime.settledTurnIds ?? []), turnId].slice(-50);
+}
+
+/** 本机刚发出、还不知道编号的那条乐观回复。 */
+function isUnboundPrompt(message: HermesUIMessage | undefined): message is HermesUIMessage {
+  return Boolean(message && message.status === "streaming" && message.metadata?.clientMessageId && !message.metadata.gatewayTurnId);
+}
+
+function bindReplyToTurn(
+  runtime: ChatSessionRuntime,
+  assistantId: string,
+  turnId: string,
+  messageId: string | undefined,
+): ChatSessionRuntime {
+  const index = runtime.messages.findIndex((message) => message.id === assistantId);
+  if (index === -1) return runtime;
+  return {
+    ...runtime,
+    messages: runtime.messages.map((message, at) => {
+      const prompt = at === index - 1 && message.role === "user" && !message.metadata?.gatewayTurnId;
+      if (at !== index && !prompt) return message;
+      return {
+        ...message,
+        metadata: {
+          ...message.metadata,
+          gatewayTurnId: turnId,
+          ...(messageId && !prompt ? { messageId } : {}),
+          promptQueued: undefined,
+        },
+      };
+    }),
+  };
+}
+
+/**
+ * 带回合编号的流式事件只写进那个回合自己的回复。
+ *
+ * 以前一律写进「当前活动的回复」，所以后台进程触发的回合、漏掉结束事件的上一回合，
+ * 都可能写进别人的气泡。这里先按编号找到（或新建）这一回合的回复并设为当前，
+ * 后面各事件的处理逻辑不变。没有编号的旧内核不受影响。
+ */
+function routeToTurn(
+  runtime: ChatSessionRuntime,
+  event: GatewayEvent,
+  payload: Record<string, any>,
+  sessionId: string,
+  now: number,
+): ChatSessionRuntime {
+  if (!SETTLED_TURN_STREAM_EVENTS.has(event.type)) return runtime;
+  const turnId = eventTurnId(event, payload);
+  if (!turnId) return runtime;
+  const active = runtime.activeAssistantId
+    ? runtime.messages.find((message) => message.id === runtime.activeAssistantId)
+    : undefined;
+  if (active?.metadata?.gatewayTurnId === turnId) return runtime;
+  const messageId = envelopeString(event, "message_id");
+  const starts = event.type === "message.start";
+
+  const known = runtime.messages.find((message) =>
+    message.role === "assistant" && message.metadata?.gatewayTurnId === turnId);
+  if (known) return { ...runtime, activeAssistantId: known.id };
+
+  // 上一回合没等到结束事件的，不再显示「正在输出」。
+  const closed = (list: HermesUIMessage[]) => list.map((message) =>
+    message === active && message.metadata?.gatewayTurnId && message.status === "streaming"
+      ? { ...message, status: "complete" as const, parts: withoutProgressParts(message.parts) }
+      : message);
+
+  // 本机刚发出、还在等回合开始的那条。
+  const pending = isUnboundPrompt(active) ? active : runtime.messages.find(isUnboundPrompt);
+  if (pending) {
+    const mine = pending.metadata?.clientMessageId === envelopeString(event, "client_message_id") ||
+      // Core 把这条消息排进了队列：上一回合结束后开始的下一个回合就是它。
+      (pending.metadata?.promptQueued === true && starts);
+    if (mine) {
+      return bindReplyToTurn({ ...runtime, messages: closed(runtime.messages), activeAssistantId: pending.id }, pending.id, turnId, messageId);
+    }
+  } else if (active && !active.metadata?.gatewayTurnId) {
+    return bindReplyToTurn(runtime, active.id, turnId, messageId);
+  }
+
+  // 别的回合（后台进程通知等），单独一条，排在还没轮到的提问前面。
+  const messages = closed(runtime.messages);
+  const pendingAt = pending ? messages.findIndex((message) => message.id === pending.id) : -1;
+  const insertAt = pendingAt === -1 ? messages.length
+    : messages[pendingAt - 1]?.role === "user" ? pendingAt - 1 : pendingAt;
+  const id = `gateway-assistant-${turnId}`;
+  messages.splice(insertAt, 0, {
+    id,
+    sessionId,
+    role: "assistant",
+    createdAt: active ? now : runtime.turnStartedAt ?? now,
+    status: "streaming",
+    parts: [],
+    metadata: {
+      gatewayTurnId: turnId,
+      ...(messageId ? { messageId } : {}),
+      ...(starts ? {} : { joinedMidway: true }),
+    },
+  });
+  return {
+    ...runtime,
+    messages,
+    settledTurnIds: rememberSettledTurn(runtime, active?.metadata?.gatewayTurnId),
+    activeAssistantId: id,
+    ...(active ? { turnStartedAt: now, turnFirstTokenAt: undefined, turnJoinedMidway: undefined } : {}),
+  };
+}
+
+/** 序号跳了：中间有事件没收到，这条回复不再完整，合并时用历史补上缺的部分。 */
+function noteEventSeq(runtime: ChatSessionRuntime, event: GatewayEvent): ChatSessionRuntime {
+  const seq = eventSeq(event);
+  if (seq === undefined) return runtime;
+  const last = runtime.lastEventSeq;
+  if (last !== undefined && seq <= last) return runtime;
+  const from = (event as { session_seq_from?: unknown }).session_seq_from;
+  const first = typeof from === "number" ? from : seq;
+  const next = { ...runtime, lastEventSeq: seq };
+  return last !== undefined && first > last + 1 ? markActiveReplyIncomplete(next) : next;
+}
+
+function markActiveReplyIncomplete(runtime: ChatSessionRuntime): ChatSessionRuntime {
+  if (!runtime.messages.some((message) => message.role === "assistant" && message.status === "streaming")) return runtime;
+  return {
+    ...runtime,
+    messages: runtime.messages.map((message) => message.role === "assistant" && message.status === "streaming"
+      ? {
+        ...message,
+        metadata: { ...message.metadata, joinedMidway: true },
+        // 空的一段隔开缺口前后的文字：后面来的内容不能接在缺口前那句话的末尾。
+        parts: message.parts.some((part) => part.type !== "progress")
+          ? [...message.parts, { type: "text" as const, text: "" }]
+          : message.parts,
+      }
+      : message),
+  };
+}
+
 function settledTurnIdFor(runtime: ChatSessionRuntime, event: GatewayEvent, payload: Record<string, any>): string | undefined {
   const active = runtime.activeAssistantId
     ? runtime.messages.find((message) => message.id === runtime.activeAssistantId)
@@ -886,20 +1040,24 @@ export function reduceGatewayEvent(
   event: GatewayEvent,
   now = Date.now(),
 ): ChatSessionRuntime {
-  const next = reduceGatewayEventInner(runtime, event, now);
+  const seen = noteEventSeq(runtime, event);
+  const reduced = reduceGatewayEventInner(seen, event, now);
+  // 被丢弃的事件只推进序号，不算有动静。
+  if (reduced === seen) return seen;
+  const next = reduced;
   // Stamp the last time we heard from the backend. `next === runtime` means
   // the event was a no-op (e.g. a late event from an interrupted turn that was
   // dropped) — don't count those as activity. Everything the gateway actually
   // applies resets the stall watchdog's silence timer.
-  if (next === runtime) return next;
   return { ...next, lastActivityAt: now };
 }
 
 function reduceGatewayEventInner(
-  runtime: ChatSessionRuntime,
+  incoming: ChatSessionRuntime,
   event: GatewayEvent,
   now = Date.now(),
 ): ChatSessionRuntime {
+  let runtime = incoming;
   const payload = payloadOf(event);
   const sessionId = sessionIdFor(runtime, event);
 
@@ -914,8 +1072,13 @@ function reduceGatewayEventInner(
     }
   }
 
+  if (SETTLED_TURN_STREAM_EVENTS.has(event.type)) {
+    const turnId = eventTurnId(event, payload);
+    if (turnId && runtime.settledTurnIds?.includes(turnId)) return runtime;
+  }
   const afterSettled = reduceAfterSettledTurn(runtime, event, payload, now);
   if (afterSettled !== undefined) return afterSettled;
+  runtime = routeToTurn(runtime, event, payload, sessionId, now);
 
   switch (event.type) {
     case "session.info": {
@@ -942,9 +1105,11 @@ function reduceGatewayEventInner(
     }
 
     case "message.start": {
-      const gatewayTurnId = typeof payload.turn_id === "string" && payload.turn_id ? payload.turn_id : undefined;
-      const stableMessageId = typeof payload.message_id === "string" && payload.message_id ? payload.message_id : undefined;
-      const activeId = isStreamingStatus(runtime.streamStatus) ? runtime.activeAssistantId : undefined;
+      const gatewayTurnId = eventTurnId(event, payload);
+      const stableMessageId = typeof payload.message_id === "string" && payload.message_id
+        ? payload.message_id
+        : envelopeString(event, "message_id");
+      const activeId = isStreamingStatus(runtime.streamStatus) || gatewayTurnId ? runtime.activeAssistantId : undefined;
       const activeTurn = activeId && gatewayTurnId
         ? runtime.messages.find(message => message.id === activeId)?.metadata?.gatewayTurnId : undefined;
       const changedTurn = activeTurn !== undefined && activeTurn !== gatewayTurnId;
@@ -1183,12 +1348,15 @@ function reduceGatewayEventInner(
         next = appendNoticeMessage(next, sessionId, now + 2, pickErrorText(payload), "error");
       }
 
+      const waitingPrompt = next.messages.find((message) =>
+        message.role === "assistant" && message.id !== id && isUnboundPrompt(message));
       return {
         ...next,
         pendingClarifications: [],
         pendingSecrets: [],
         streamStatus: isErrorCompletion ? "error" : "complete",
         settledTurn: { at: now, turnId: settledTurnIdFor(runtime, event, payload) },
+        settledTurnIds: rememberSettledTurn(runtime, settledTurnIdFor(runtime, event, payload)),
         pendingTurnStart: undefined,
         normalCompletionCount: payload.status === "complete"
           ? (runtime.normalCompletionCount ?? 0) + 1
@@ -1202,6 +1370,13 @@ function reduceGatewayEventInner(
         activeAssistantId: undefined,
         interrupted: undefined,
         updatedAt: now,
+        // 后台回合结束了，本机刚发的那条还在等：继续等它。
+        ...(waitingPrompt ? {
+          streamStatus: "streaming" as const,
+          activeAssistantId: waitingPrompt.id,
+          turnStartedAt: waitingPrompt.createdAt,
+          settledTurn: undefined,
+        } : {}),
       };
     }
 
@@ -1362,6 +1537,7 @@ function reduceGatewayEventInner(
         pendingSecrets: [],
         streamStatus: "error",
         settledTurn: { at: now, turnId: settledTurnIdFor(runtime, event, payload) },
+        settledTurnIds: rememberSettledTurn(runtime, settledTurnIdFor(runtime, event, payload)),
         pendingTurnStart: undefined,
         statusMessage: text,
         statusKind: "error",
@@ -1455,6 +1631,8 @@ export const markSessionInterruptedAtom = atom(null, (get, set, sessionId: strin
 
 function isRecoverableStoredAssistant(liveAssistant: HermesUIMessage, storedAssistant: HermesUIMessage): boolean {
   if (storedAssistant.role !== "assistant" || storedAssistant.status !== "complete") return false;
+  // 落库的是进行中的回合：写到一半的内容不能当成已经结束。
+  if (storedAssistant.metadata?.turnOpen) return false;
   const liveTurn = liveAssistant.metadata?.gatewayTurnId;
   const storedTurn = storedAssistant.metadata?.gatewayTurnId;
   if (liveTurn && storedTurn && liveTurn !== storedTurn) return false;
@@ -1515,6 +1693,9 @@ function strandedAssistantId(runtime: ChatSessionRuntime): string | undefined {
     }
   }
   if (!completedReply) return undefined;
+  // 编号不同就是另一个回合刚开始，不是上一条留下的残片。
+  const turns = [liveAssistant, completedReply].map((message) => message.metadata?.gatewayTurnId);
+  if (turns[0] && turns[1] && turns[0] !== turns[1]) return undefined;
   const liveParts = withoutProgressParts(liveAssistant.parts);
   const empty = liveParts.every((part) => (part.type === "text" || part.type === "reasoning") && !part.text.trim());
   if (empty) return liveAssistant.id;
@@ -1543,15 +1724,15 @@ function recoverableAssistantId(
   while (userIndex >= 0 && runtime.messages[userIndex]?.role !== "user") userIndex--;
   const user = runtime.messages[userIndex];
   const boundary = user?.metadata?.historyBoundaryId;
+  const turnId = liveAssistant.metadata?.gatewayTurnId;
+  if (turnId && storedMessages.some(row => row.metadata?.gatewayTurnId === turnId && isRecoverableStoredAssistant(liveAssistant, row))) {
+    return liveAssistant.id;
+  }
   const boundaryIndex = typeof boundary === "string"
     ? storedMessages.findIndex(message => message.id === boundary) : -1;
   if (typeof boundary === "string" && boundaryIndex < 0) return undefined;
 
   const history = storedMessages.slice(boundaryIndex + 1);
-  const turnId = liveAssistant.metadata?.gatewayTurnId;
-  if (turnId && history.some(row => row.metadata?.gatewayTurnId === turnId && isRecoverableStoredAssistant(liveAssistant, row))) {
-    return liveAssistant.id;
-  }
   // Older Core has no turn IDs. Locate the submitted user by its position
   // after the captured boundary. Identical text and second-resolution clocks
   // cannot distinguish two prompts. Background follow-ups need an explicit ID.
@@ -1606,7 +1787,7 @@ export const recoverCompletedTurnFromStoredMessagesAtom = atom(
 
 export const startPromptAtom = atom(
   null,
-  (_get, set, params: { sessionId: string; text: string; retry?: boolean; images?: ImageEntry[]; now?: number; historyBoundaryId?: string | null }) => {
+  (_get, set, params: { sessionId: string; text: string; retry?: boolean; images?: ImageEntry[]; now?: number; historyBoundaryId?: string | null; clientMessageId?: string }) => {
     const now = params.now ?? Date.now();
     const assistantId = assistantClientId(now);
     const userParts: HermesMessagePart[] = [];
@@ -1633,7 +1814,12 @@ export const startPromptAtom = atom(
             createdAt: now,
             status: "complete",
             parts: userParts.length ? userParts : [{ type: "text", text: params.text }],
-            ...(params.historyBoundaryId !== undefined ? { metadata: { historyBoundaryId: params.historyBoundaryId } } : {}),
+            ...(params.historyBoundaryId !== undefined || params.clientMessageId ? {
+              metadata: {
+                ...(params.historyBoundaryId !== undefined ? { historyBoundaryId: params.historyBoundaryId } : {}),
+                ...(params.clientMessageId ? { clientMessageId: params.clientMessageId } : {}),
+              },
+            } : {}),
           },
           {
             id: assistantId,
@@ -1642,6 +1828,7 @@ export const startPromptAtom = atom(
             createdAt: now,
             status: "streaming",
             parts: [{ type: "progress", text: OPTIMISTIC_ASSISTANT_PROGRESS }],
+            ...(params.clientMessageId ? { metadata: { clientMessageId: params.clientMessageId } } : {}),
           },
         ],
         streamStatus: "streaming",
@@ -1654,6 +1841,87 @@ export const startPromptAtom = atom(
     );
   },
 );
+
+export interface PromptReceipt {
+  status?: unknown;
+  turn_id?: unknown;
+  message_id?: unknown;
+  client_message_id?: unknown;
+}
+
+/** Core 接受了一条消息：按回执把乐观显示的提问和回复挂到它真正的回合上。 */
+export const bindPromptReceiptAtom = atom(
+  null,
+  (_get, set, params: { sessionId: string; clientMessageId: string; receipt: PromptReceipt }) => {
+    const { receipt, clientMessageId } = params;
+    set(chatRuntimeBySessionAtom, (state) => {
+      const runtime = state[params.sessionId];
+      const reply = runtime?.messages.find((message) =>
+        message.role === "assistant" && message.metadata?.clientMessageId === clientMessageId);
+      if (!runtime || !isUnboundPrompt(reply)) return state;
+      const next = applyPromptReceipt(runtime, reply, receipt);
+      return next === runtime ? state : { ...state, [params.sessionId]: next };
+    });
+  },
+);
+
+function applyPromptReceipt(runtime: ChatSessionRuntime, reply: HermesUIMessage, receipt: PromptReceipt): ChatSessionRuntime {
+  const at = runtime.messages.indexOf(reply);
+  const other = runtime.messages.slice(0, at).reverse().find((message) =>
+    message.role === "assistant" && message.status === "streaming" && message.metadata?.gatewayTurnId);
+
+  if (typeof receipt.turn_id === "string" && receipt.turn_id) {
+    const messageId = typeof receipt.message_id === "string" ? receipt.message_id : undefined;
+    return bindReplyToTurn(runtime, reply.id, receipt.turn_id, messageId);
+  }
+  if (receipt.status === "queued") {
+    return updateMessage(runtime, reply.id, (message) => ({
+      ...message, metadata: { ...message.metadata, promptQueued: true },
+    }));
+  }
+  if ((receipt.status === "steered" || receipt.status === "redirected") && other) {
+    // Core 把它当成对正在跑的那个回合的补充：放进那条回复里，不另开气泡。
+    const prompt = runtime.messages[at - 1];
+    const parts: HermesMessagePart[] = (prompt?.role === "user" ? prompt.parts : []).flatMap((part) =>
+      part.type === "text" ? [{ type: "steer" as const, text: part.text }] : [part]);
+    const joined = updateMessage(runtime, other.id, (message) => ({
+      ...message, parts: [...withoutProgressParts(message.parts), ...parts],
+    }));
+    return {
+      ...joined,
+      messages: joined.messages.filter((message) => message !== reply && message !== prompt),
+      activeAssistantId: other.id,
+    };
+  }
+  // 没有回执编号（子进程跑的回合）：事件里也不会有，按老办法认当前这条。
+  const adoptable = {
+    ...runtime,
+    messages: runtime.messages.map((message) => {
+      if (message.metadata?.clientMessageId !== reply.metadata?.clientMessageId) return message;
+      const { clientMessageId: _dropped, ...metadata } = message.metadata ?? {};
+      return { ...message, metadata };
+    }),
+  };
+  // 回执之前就到了的事件已经另开了一条，收回来。
+  if (!other || other.createdAt < reply.createdAt || other.id !== runtime.activeAssistantId) return adoptable;
+  const { gatewayTurnId, messageId } = other.metadata ?? {};
+  const moved = {
+    ...adoptable,
+    activeAssistantId: reply.id,
+    messages: adoptable.messages.flatMap((message) => {
+      if (message.id === other.id) return [];
+      return [message.id === reply.id ? { ...message, parts: other.parts } : message];
+    }),
+  };
+  return bindReplyToTurn(moved, reply.id, gatewayTurnId!, messageId);
+}
+
+/** 重连后没能补齐漏掉的事件：当前回复缺了一段，合并时以历史补全。 */
+export const markReplyIncompleteAtom = atom(null, (_get, set, sessionId: string) => {
+  set(chatRuntimeBySessionAtom, (state) =>
+    state[sessionId] ? updateSessionRuntime(state, sessionId, markActiveReplyIncomplete) : state,
+  );
+});
 
 /**
  * 把一条已被 Core 接受的中途转向消息（session.redirect）挂到当前回复上：

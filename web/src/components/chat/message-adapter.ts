@@ -23,6 +23,7 @@ import {
 import { stableTextHash, type UiTurnStats } from "@/lib/ui-store";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
 import type { AssistantTurnBlock } from "@/stores/chat";
+import { foldTurns, IDENTITY_KEYS, mergeByTurn, turnIdOf, type TurnMergeDeps } from "./turn-merge";
 import type { AssistantMessageStats, ChatImageItem, ChatMessage, ChatToolItem } from "./chat-types";
 
 type HermesToolPart = Extract<HermesMessagePart, { type: "tool" }>;
@@ -311,8 +312,11 @@ function legacyMetadata(msg: SessionMessage): HermesMessageMetadata | undefined 
     persistedId: msg.id,
   };
   if (typeof msg.turn_id === "string" && msg.turn_id) metadata.gatewayTurnId = msg.turn_id;
-  const messageId = (msg as { message_id?: unknown }).message_id;
-  if (typeof messageId === "string" && messageId) metadata.messageId = messageId;
+  const identity = msg as { message_id?: unknown; client_message_id?: unknown; turn_open?: unknown; display_kind?: unknown };
+  if (typeof identity.message_id === "string" && identity.message_id) metadata.messageId = identity.message_id;
+  if (typeof identity.client_message_id === "string" && identity.client_message_id) metadata.clientMessageId = identity.client_message_id;
+  if (identity.turn_open === true) metadata.turnOpen = true;
+  if (typeof identity.display_kind === "string" && identity.display_kind) metadata.displayKind = identity.display_kind;
   if (typeof msg.finish_reason === "string" && msg.finish_reason) {
     metadata.finishReason = msg.finish_reason;
   }
@@ -533,7 +537,13 @@ function mergeToolResult(messages: HermesUIMessage[], msg: SessionMessage, steer
   return false;
 }
 
+/** 落库行转成界面消息，一个回合只留一条助手消息（中途补充的话在它里面）。 */
 export function legacySessionMessagesToHermesUIMessages(messages: SessionMessage[]): HermesUIMessage[] {
+  return foldTurns(sessionRowsToHermesUIMessages(messages), { mergeAssistant: mergeAssistantMessages });
+}
+
+/** 只合并相邻的助手行，中途补充的话仍是单独的用户消息。分叉对话要逐条复制时用。 */
+export function sessionRowsToHermesUIMessages(messages: SessionMessage[]): HermesUIMessage[] {
   const result: HermesUIMessage[] = [];
 
   for (const rawMsg of messages) {
@@ -559,7 +569,7 @@ export function legacySessionMessagesToHermesUIMessages(messages: SessionMessage
     if (!next) continue;
 
     const last = result[result.length - 1];
-    if (next.role === "assistant" && last?.role === "assistant") {
+    if (next.role === "assistant" && last?.role === "assistant" && turnIdOf(next) === turnIdOf(last)) {
       result[result.length - 1] = mergeAssistantMessages(last, next);
     } else {
       result.push(next);
@@ -695,6 +705,8 @@ function statsHashFromMessage(message: HermesUIMessage): string | undefined {
 
 function metadataFromTurnStats(stat: UiTurnStats): HermesMessageMetadata | undefined {
   const metadata: HermesMessageMetadata = { ...(stat.metadata ?? {}) };
+  // 统计只补用量和耗时，不能改写这条消息属于哪个回合。
+  for (const key of IDENTITY_KEYS) delete metadata[key];
   const usage: NonNullable<HermesMessageMetadata["usage"]> = {};
   const timing: NonNullable<HermesMessageMetadata["timing"]> = {};
 
@@ -765,13 +777,26 @@ export function attachTurnStatsMetadata(
   // 就贴错了消息（用户看到的"TTFT 时有时无"成因之一）。
   const used = new Set<number>();
   const statByMessage = new Map<number, number>();
+  const statTurn = (stat: UiTurnStats) => stat.metadata?.gatewayTurnId;
+
+  // 有回合编号就只按编号对。序号和哈希只留给没有编号的旧数据：对话里插过一次话，
+  // 历史和实时的序号就会错开，后面每一条都会贴到别的回合上。
+  messages.forEach((message, messageIndex) => {
+    const turn = turnIdOf(message);
+    if (message.role !== "assistant" || !turn) return;
+    const statIndex = stats.findIndex((stat, index) => !used.has(index) && statTurn(stat) === turn);
+    if (statIndex === -1) return;
+    used.add(statIndex);
+    statByMessage.set(messageIndex, statIndex);
+  });
 
   messages.forEach((message, messageIndex) => {
-    if (message.role !== "assistant") return;
+    if (message.role !== "assistant" || statByMessage.has(messageIndex)) return;
     const hash = statsHashFromMessage(message);
     if (!hash) return;
     const statIndex = stats.findIndex(
-      (stat, index) => !used.has(index) && stat.contentHash === hash,
+      (stat, index) => !used.has(index) && stat.contentHash === hash &&
+        !(turnIdOf(message) && statTurn(stat)),
     );
     if (statIndex !== -1) {
       used.add(statIndex);
@@ -790,10 +815,10 @@ export function attachTurnStatsMetadata(
     if (message.role !== "assistant") return;
     if (messages[messageIndex - 1]?.role !== "assistant") turnOrdinal += 1;
     const endsTurn = messages[messageIndex + 1]?.role !== "assistant";
-    if (!endsTurn || statByMessage.has(messageIndex)) return;
+    if (!endsTurn || statByMessage.has(messageIndex) || turnIdOf(message)) return;
     const ordinal = turnOrdinal;
     const statIndex = stats.findIndex(
-      (stat, index) => !used.has(index) && stat.turnIndex === ordinal,
+      (stat, index) => !used.has(index) && stat.turnIndex === ordinal && !statTurn(stat),
     );
     if (statIndex !== -1) {
       used.add(statIndex);
@@ -808,9 +833,7 @@ export function attachTurnStatsMetadata(
     if (!metadata) return message;
     return {
       ...message,
-      metadata: mergeMessageMetadata(message.metadata, metadata, {
-        persistedId: message.metadata?.persistedId ?? metadata.persistedId,
-      }),
+      metadata: mergeMessageMetadata(message.metadata, metadata),
     };
   });
 }
@@ -977,7 +1000,8 @@ function canonicalImages(message: HermesUIMessage): string {
 function canonicalToolIdentityComparable(message: HermesUIMessage): string {
   return message.parts
     .filter((part): part is HermesToolPart => part.type === "tool")
-    .map((tool) => [tool.toolCallId, tool.name].join(":"))
+    // 只看编号：落库的调用行可能只写着包装名 tool_call，实时事件给的是真实工具名。
+    .map((tool) => tool.toolCallId)
     .join("|");
 }
 
@@ -1008,7 +1032,7 @@ function isStaleInterruptedLiveMessage(
 // text) can't match it, and isStaleInterruptedLiveMessage ignores it because a
 // reconnect replay is not "interrupted" — that is the recurring duplicate.
 //
-// Drop it by matching tool-call IDENTITY (`toolCallId:name`) against a stored
+// Drop it by matching tool-call IDENTITY (`toolCallId`) against a stored
 // COMPLETE assistant turn it is a prefix of. toolCallId is a reliable replay
 // discriminator: a replay re-sends the SAME tool ids, whereas a genuinely new
 // turn mints new ones — so this won't drop a real follow-up turn. Mirrors how
@@ -1052,7 +1076,7 @@ function isReplayDuplicateLiveMessage(
 // including the final answer — a second time next to the stored rows.
 //
 // Recognize it: a COMPLETE, non-interrupted live assistant whose tool-call
-// identity (`toolCallId:name`, backend-unique) is a contiguous run of the stored
+// identity (`toolCallId`, backend-unique) is a contiguous run of the stored
 // assistant rows' identities, and whose text is contained in those same rows'
 // concatenated text, is already fully persisted — drop the live copy and let the
 // canonical stored rows render (mirrors how completion lets the stored turn win).
@@ -1239,7 +1263,7 @@ function toolSnapshotSource(stored: HermesUIMessage, live: HermesUIMessage): "li
   if (!saved.length) return;
   const active = live.parts.filter((p): p is HermesToolPart => p.type === "tool");
   if (saved.length > active.length || !saved.every((p, i) =>
-    p.toolCallId && p.toolCallId === active[i]?.toolCallId && p.name === active[i]?.name)) return;
+    p.toolCallId && p.toolCallId === active[i]?.toolCallId)) return;
   const reason = stored.metadata?.finishReason;
   if (stored.status === "error" || hasInterruptedCompletion(stored, canonicalText(stored)) ||
       (reason && reason !== "tool_calls" && reason !== "function_call")) {
@@ -1274,7 +1298,7 @@ function mergeMatchedMessage(storedMessage: HermesUIMessage, liveMessage: Hermes
   const parts = otherTools.size === 0 ? selected.parts : selected.parts.map((part) => {
     if (part.type !== "tool") return part;
     const other = otherTools.get(part.toolCallId);
-    if (!other || other.name !== part.name || other.state === "running") return part;
+    if (!other || other.state === "running") return part;
     if (part.state !== "running" && selected === storedMessage) return part;
     return { ...other, input: other.input ?? part.input, startedAt: other.startedAt ?? part.startedAt };
   });
@@ -1693,7 +1717,28 @@ function matchLivePromptsToStored(stored: HermesUIMessage[], live: HermesUIMessa
   return matches;
 }
 
+const TURN_MERGE_DEPS: TurnMergeDeps = {
+  mergeWithoutIds: (stored, live) => mergeWithoutTurnIds(stored, live),
+  mergePrompt: (stored, live) => mergeMatchedMessage(stored, live),
+  samePrompt: (stored, live) => isSameCanonicalMessage(stored, live),
+  mergeMetadata: mergeMessageMetadata,
+  mergeAssistant: mergeAssistantMessages,
+};
+
+/**
+ * 历史 + 实时 → 时间线。内核给了回合编号就只按编号合并（turn-merge.ts）；
+ * 两边都没有编号（旧内核、别的平台写的会话）才按内容对齐。
+ */
 export function mergeHermesUIMessages(
+  rawStored: HermesUIMessage[],
+  rawLive: HermesUIMessage[],
+): HermesUIMessage[] {
+  if (rawLive.length === 0) return rawStored;
+  if (rawStored.some(turnIdOf) || rawLive.some(turnIdOf)) return mergeByTurn(rawStored, rawLive, TURN_MERGE_DEPS);
+  return mergeWithoutTurnIds(rawStored, rawLive);
+}
+
+function mergeWithoutTurnIds(
   rawStored: HermesUIMessage[],
   rawLive: HermesUIMessage[],
 ): HermesUIMessage[] {
