@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Brain, Plus, RefreshCw, Trash2 } from "lucide-react";
 import {
   useAddMemoryEntry,
@@ -97,7 +98,10 @@ function RemoteMemoryRoute() {
 
 function LocalMemoryRoute() {
   const memoryQuery = useMemory();
-  const [tab, setTab] = useState<"entries" | "profile">("entries");
+  const [searchParams] = useSearchParams();
+  const [tab, setTab] = useState<"entries" | "profile">(
+    searchParams.get("tab") === "profile" ? "profile" : "entries",
+  );
   const addEntry = useAddMemoryEntry();
   const updateEntry = useUpdateMemoryEntry();
   const removeEntry = useRemoveMemoryEntry();

@@ -25,9 +25,11 @@ import {
   type PageTabItem,
 } from "@hermes/shared-ui";
 import {
+  useBundledSkills,
   useCopyBuiltinSkill,
   useSkillMarkdown,
   useSkills,
+  useSwitchBundledSkills,
   useToggleSkill,
 } from "@/hooks/use-skills";
 import {
@@ -47,6 +49,7 @@ import {
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { TopBar, TopBarActionButton } from "@/components/top-bar/top-bar";
 import { CopyButton } from "@/components/ui/copy-button";
+import { BundledSkillsBar } from "@/components/skills/bundled-skills-bar";
 import { SkillUsageStats } from "@/components/skills/skill-usage-stats";
 import {
   isUserSkill,
@@ -196,6 +199,10 @@ export function SkillsRoute() {
 
   const { data: skills, isLoading, isFetching, isError, error, refetch } = useSkills(scope);
   const toggleSkill = useToggleSkill(scope);
+  const bundledQuery = useBundledSkills(scope);
+  const switchBundled = useSwitchBundledSkills(scope);
+  const bundledStatus = bundledQuery.data ?? null;
+  const essential = useMemo(() => new Set(bundledStatus?.essential ?? []), [bundledStatus]);
   const copyBuiltinSkill = useCopyBuiltinSkill(scope);
   const [tab, setTab] = useState<Tab>("builtin");
   const [filter, setFilter] = useState<Filter>("all");
@@ -446,6 +453,19 @@ export function SkillsRoute() {
         <div className={s.split}>
           <aside className={s.listSide}>
             <div className={s.listTools}>
+              {tab === "builtin" && bundledStatus && (
+                <BundledSkillsBar
+                  // 个别内置技能在这台电脑上用不了，列表不显示；数字按列表里看得到的算。
+                  status={{
+                    ...bundledStatus,
+                    total: builtin.length,
+                    enabled: builtin.filter((sk) => sk.enabled).length,
+                  }}
+                  pending={switchBundled.isPending}
+                  error={switchBundled.error}
+                  onAction={(action) => switchBundled.mutate({ action })}
+                />
+              )}
               <div className={s.searchInput}>
                 <span style={{ opacity: 0.6 }}>⌕</span>
                 <input
@@ -491,6 +511,15 @@ export function SkillsRoute() {
                       <span className={s.groupHeadCn}>{translateCategory(category)}</span>
                       <span className={s.groupHeadEn}>{category}</span>
                       <span className={s.groupHeadNum}>{items.length}</span>
+                      {tab === "builtin" && bundledStatus && (
+                        <CategorySwitch
+                          label={translateCategory(category)}
+                          // 整组开关管这个分类的全部内置技能，和当前的搜索、筛选无关。
+                          skills={builtin.filter((sk) => (sk.category ?? "other") === category && !essential.has(sk.name))}
+                          pending={switchBundled.isPending}
+                          onSwitch={(action, names) => switchBundled.mutate({ action, names })}
+                        />
+                      )}
                     </div>
                     {items.map((sk) => (
                       <SkillRow
@@ -502,6 +531,7 @@ export function SkillsRoute() {
                           toggleSkill.mutate({ name: sk.name, enabled: !sk.enabled })
                         }
                         showBuiltinTag={tab === "builtin" && selected?.name === sk.name}
+                        essential={essential.has(sk.name)}
                       />
                     ))}
                   </div>
@@ -523,6 +553,7 @@ export function SkillsRoute() {
               lang={lang}
               setLang={setLang}
               profileOverride={scope}
+              essential={essential.has(selected.name)}
               onToggle={() =>
                 toggleSkill.mutate({ name: selected.name, enabled: !selected.enabled })
               }
@@ -612,6 +643,29 @@ export function SkillsRoute() {
   );
 }
 
+/* ── 分类整组开关 ─────────────────────────────────────────── */
+
+export function CategorySwitch({ label, skills, pending, onSwitch }: {
+  label: string;
+  skills: SkillInfo[];
+  pending: boolean;
+  onSwitch: (action: "enable" | "disable", names: string[]) => void;
+}) {
+  if (skills.length === 0) return null; // 只有必需技能的分类没有可关的
+  const anyOn = skills.some((sk) => sk.enabled);
+  return (
+    <button
+      type="button"
+      className={s.groupSwitch}
+      disabled={pending}
+      aria-label={`${anyOn ? "关闭" : "开启"}「${label}」整组`}
+      onClick={() => onSwitch(anyOn ? "disable" : "enable", skills.map((sk) => sk.name))}
+    >
+      {anyOn ? "整组关闭" : "整组开启"}
+    </button>
+  );
+}
+
 /* ── Skill 行 ─────────────────────────────────────────────── */
 
 interface SkillRowProps {
@@ -620,9 +674,10 @@ interface SkillRowProps {
   onSelect: () => void;
   onToggle: () => void;
   showBuiltinTag: boolean;
+  essential: boolean;
 }
 
-function SkillRow({ skill, active, onSelect, onToggle, showBuiltinTag }: SkillRowProps) {
+function SkillRow({ skill, active, onSelect, onToggle, showBuiltinTag, essential }: SkillRowProps) {
   const tr = translateSkill(skill.name, skill.description);
   const isTranslated = skill.name in skillTranslations;
 
@@ -647,7 +702,7 @@ function SkillRow({ skill, active, onSelect, onToggle, showBuiltinTag }: SkillRo
         <span className={s.skillRowName}>{tr.displayName}</span>
         {showBuiltinTag && <span className={`${s.rowTag} ${s.rowTagBuiltin}`}>内置</span>}
         <span className={s.skillToggleSlot} onClick={(e) => e.stopPropagation()}>
-          <button
+          {essential ? <span className={s.essentialTag} title="Hermes 运行需要它，不能关闭">必需</span> : <button
             type="button"
             className={s.toggle}
             data-on={skill.enabled}
@@ -656,7 +711,7 @@ function SkillRow({ skill, active, onSelect, onToggle, showBuiltinTag }: SkillRo
               onToggle();
             }}
             aria-label={skill.enabled ? "停用" : "启用"}
-          />
+          />}
         </span>
       </div>
       {isTranslated && <div className={s.skillRowNameEn}>{skill.name}</div>}
@@ -673,10 +728,12 @@ interface SkillDetailProps {
   lang: Lang;
   setLang: (l: Lang) => void;
   profileOverride?: string | null;
+  essential: boolean;
   onToggle: () => void;
 }
 
 function SkillDetail({
+  essential,
   skill,
   tab,
   lang,
@@ -725,14 +782,14 @@ function SkillDetail({
               <Copy size={12} />
               复制 ID
             </CopyButton>
-            <button
+            {!essential && <button
               type="button"
               className={s.btn}
               onClick={onToggle}
               title={skill.enabled ? "停用" : "启用"}
             >
               {skill.enabled ? "停用" : "启用"}
-            </button>
+            </button>}
           </div>
         </div>
         {isTranslated && (

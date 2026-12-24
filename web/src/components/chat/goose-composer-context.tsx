@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
+import { Popover } from "@hermes/shared-ui";
+import type { ContextInspector } from "@/hooks/use-context-inventory";
 import {
   contextUsagePercent,
   contextUsageRisk,
   type ContextRisk,
 } from "@/lib/context-usage";
 import type { ComposerContextUsage } from "./composer-types";
+import { ContextAnalyzer } from "./context-analyzer";
 import s from "./goose-composer.module.css";
 
 function formatTokenCount(value?: number): string {
@@ -68,13 +71,18 @@ export function ContextIndicator({
   usage,
   active = false,
   showCompressCommand = true,
+  inspector,
+  side = "top",
 }: {
   usage: ComposerContextUsage;
   active?: boolean;
   showCompressCommand?: boolean;
+  /** 给了就能看占用明细；没给只显示总数。 */
+  inspector?: ContextInspector;
+  /** 首页的输入框上方空间不够，弹层放到左边，能用整个窗口的高度。 */
+  side?: "top" | "left";
 }) {
   const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLSpanElement>(null);
   const rawPercent = contextUsagePercent(usage);
   const percent = Math.max(0, Math.min(100, rawPercent ?? 0));
   const risk = contextUsageRisk(usage);
@@ -93,62 +101,60 @@ export function ContextIndicator({
   const title = active ? `Hermes 正在回复 · ${contextTitle}` : contextTitle;
   const riskText = contextRiskText(risk, active);
 
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (rootRef.current?.contains(event.target as Node)) return;
-      setOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [open]);
-
-  return (
-    <span
-      ref={rootRef}
-      className={s.contextWrap}
-      title={title}
-    >
-      <button
-        type="button"
-        className={s.contextButton}
-        data-open={open}
-        data-active={active}
-        data-risk={risk}
-        aria-label="上下文窗口"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-      >
-        <ContextRing percent={percent} />
-        {active ? <span className={s.contextStatusDot} aria-hidden="true" /> : null}
-      </button>
-      {open ? (
-        <span className={s.contextPopover} role="dialog" aria-label="上下文窗口">
-          <span className={s.contextPopoverTitle}>上下文窗口</span>
-          {usage.model ? <span className={s.contextPopoverModel}>{usage.model}</span> : null}
-          <span className={s.contextPopoverMeter} aria-hidden="true">
-            <span style={{ width: `${percent}%` }} />
-          </span>
-          <span className={s.contextPopoverStats}>
-            <span>{label}</span>
-            <span>{percentLabel}</span>
-          </span>
-          {usage.estimated ? (
-            <span className={s.contextPopoverMeta}>根据当前对话内容估算，不等于累计消耗的 Token</span>
-          ) : null}
-          {typeof usage.compressions === "number" && usage.compressions > 0 ? (
-            <span className={s.contextPopoverMeta}>已压缩 {usage.compressions} 次</span>
-          ) : null}
-          {riskText ? (
-            <span className={s.contextPopoverWarning} data-risk={risk}>
-              {riskText}
-            </span>
-          ) : null}
-          {showCompressCommand ? (
-            <span className={s.contextPopoverMeta}>输入 /compress 手动压缩上下文</span>
-          ) : null}
-        </span>
+  const summary = (
+    <span className={s.contextSummary}>
+      <span className={s.contextPopoverTitle}>上下文窗口</span>
+      {usage.model ? <span className={s.contextPopoverModel}>{usage.model}</span> : null}
+      <span className={s.contextPopoverMeter} aria-hidden="true">
+        <span style={{ width: `${percent}%` }} />
+      </span>
+      <span className={s.contextPopoverStats}>
+        <span>{label}</span>
+        <span>{percentLabel}</span>
+      </span>
+      {usage.estimated ? (
+        <span className={s.contextPopoverMeta}>根据当前对话内容估算，不等于累计消耗的 Token</span>
+      ) : null}
+      {typeof usage.compressions === "number" && usage.compressions > 0 ? (
+        <span className={s.contextPopoverMeta}>已压缩 {usage.compressions} 次</span>
+      ) : null}
+      {showCompressCommand ? (
+        <span className={s.contextPopoverMeta}>输入 /compress 手动压缩上下文</span>
       ) : null}
     </span>
+  );
+
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <span className={s.contextWrap} title={open ? undefined : title}>
+        <Popover.Trigger asChild>
+          <button
+            type="button"
+            className={s.contextButton}
+            data-open={open}
+            data-active={active}
+            data-risk={risk}
+            aria-label="上下文窗口"
+          >
+            <ContextRing percent={percent} />
+            {active ? <span className={s.contextStatusDot} aria-hidden="true" /> : null}
+          </button>
+        </Popover.Trigger>
+      </span>
+      <Popover.Portal>
+        <Popover.Content
+          className={s.contextPopover}
+          data-wide={inspector ? "true" : undefined}
+          side={side}
+          align="end"
+          aria-label="上下文窗口"
+        >
+          {riskText ? (
+            <span className={s.contextPopoverWarning} data-risk={risk}>{riskText}</span>
+          ) : null}
+          {inspector ? <ContextAnalyzer inspector={inspector} busy={active} fallback={summary} /> : summary}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }

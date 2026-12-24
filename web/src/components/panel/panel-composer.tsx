@@ -9,6 +9,7 @@ import { useGateway } from "@/hooks/use-gateway";
 import { useCreateAndSendSession } from "@/hooks/use-create-and-send-session";
 import { useConfig, useModelInfo, useSaveConfig } from "@/hooks/use-config";
 import { useModelOptions } from "@/hooks/use-model-options";
+import type { ContextInspector } from "@/hooks/use-context-inventory";
 import { useSkills } from "@/hooks/use-skills";
 import { useSessions } from "@/hooks/use-sessions";
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
@@ -102,6 +103,10 @@ export function PanelComposer() {
   // session id + the cwd (and profile) it was built for, so send only reuses it
   // while the requested workspace and profile still match.
   const draftRef = useRef<{ id: string; cwd: string; profile?: string } | null>(null);
+  // 占用分析要看的就是这个提前准备好的会话；它还在建时等它建完。
+  const draftReadyRef = useRef<Promise<void>>(Promise.resolve());
+  // 在占用分析里关掉技能、工具后加一，换一个按新设置准备的会话。
+  const [draftRevision, setDraftRevision] = useState(0);
   const initialWorkspacePath = normalizeWorkspacePath(searchParams.get("workspace"));
   const submitShortcutHint = composerSubmitShortcutHint(composerSubmitShortcut);
   const newTaskDraftKey = useMemo(
@@ -144,7 +149,7 @@ export function PanelComposer() {
     if (!shouldPrewarmDraftSession(window.__HERMES_RUNTIME__?.connectionMode)) return;
     const cwd = initialWorkspacePath || "";
     let cancelled = false;
-    void (async () => {
+    draftReadyRef.current = (async () => {
       try {
         await connect();
         if (cancelled) return;
@@ -164,7 +169,20 @@ export function PanelComposer() {
       draftRef.current = null;
       if (draft) void closeSession(draft.id).catch(() => {});
     };
-  }, [connect, createSession, closeSession, initialWorkspacePath, profileOverride]);
+  }, [connect, createSession, closeSession, draftRevision, initialWorkspacePath, profileOverride]);
+
+  const contextInspector = useMemo<ContextInspector>(() => ({
+    key: `new:${chatProfile}:${initialWorkspacePath}`,
+    revision: draftRevision,
+    resolveSession: async () => {
+      // 弹层的 effect 比这里先跑：让一步，等上面的 effect 换好新会话再读。
+      await null;
+      await draftReadyRef.current;
+      return draftRef.current?.id ?? null;
+    },
+    profile: profileOverride,
+    onSettingsChanged: () => setDraftRevision((revision) => revision + 1),
+  }), [chatProfile, draftRevision, initialWorkspacePath, profileOverride]);
 
   const contextSelection = useMemo(() => {
     const model = selectedModel?.model ?? modelInfo?.model;
@@ -332,6 +350,7 @@ export function PanelComposer() {
           profile: chatProfile,
           disabled: sending,
         }}
+        contextInspector={contextInspector}
         contextUsage={
           contextSelection
             ? {

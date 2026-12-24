@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { RefreshCw, Sparkles, Store, UserRound } from "lucide-react";
 import { Button, LoadingState } from "@hermes/shared-ui";
 import { PersonaMarketPanel } from "@/components/persona/persona-market-panel";
@@ -25,7 +25,10 @@ export function SoulRoute() {
   const profile = useActiveProfileName();
   const editor = useSoulEditor(profile);
   const { soulQuery } = editor;
-  const [page, setPage] = useState<"market" | "custom">("market");
+  const [searchParams] = useSearchParams();
+  const [page, setPage] = useState<"market" | "custom">(
+    searchParams.get("tab") === "custom" ? "custom" : "market",
+  );
 
   const error = soulQuery.error;
   const errorMessage = error instanceof Error ? error.message : error ? String(error) : null;

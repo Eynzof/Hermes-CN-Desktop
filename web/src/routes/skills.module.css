@@ -145,6 +145,30 @@
   margin-left: auto;
 }
 
+.groupSwitch {
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: 0;
+  background: var(--h-bg-input);
+  color: var(--h-text-2);
+  font: inherit;
+  letter-spacing: 0;
+  cursor: pointer;
+}
+.groupSwitch:hover:not(:disabled) {
+  background: var(--h-bg-chip);
+  color: var(--h-text);
+}
+.groupSwitch:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.essentialTag {
+  color: var(--h-text-3);
+  font-size: 11px;
+}
+
 .skillRow {
   padding: 12px 20px;
   cursor: pointer;

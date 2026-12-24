@@ -740,6 +740,21 @@ export const SkillInfo = z.object({
 });
 export type SkillInfo = z.infer<typeof SkillInfo>;
 
+/** GET/PUT /api/skills/bundled（Core P-150）：内置技能的总开关。旧内核没有这个接口（404）。 */
+export const BundledSkillsStatus = z.object({
+  /** 处于「全部关闭」：以后同步进来的新内置技能也保持关闭。 */
+  off: z.boolean(),
+  total: z.number().int().nonnegative(),
+  enabled: z.number().int().nonnegative(),
+  /** 关闭之前用户自己关掉的，恢复后仍然是关的。 */
+  restore_disabled: z.array(z.string()),
+  /** 内核必需、不能关闭的。 */
+  essential: z.array(z.string()),
+});
+export type BundledSkillsStatus = z.infer<typeof BundledSkillsStatus>;
+
+export type BundledSkillsAction = "off" | "restore" | "on" | "enable" | "disable";
+
 export const SkillsResponse = z.array(SkillInfo);
 export type SkillsResponse = z.infer<typeof SkillsResponse>;
 
@@ -786,10 +801,13 @@ export const ToolsetInfo = z.object({
   name: z.string(),
   label: z.string().optional(),
   description: z.string().optional(),
-  enabled: z.boolean().optional(),
-  tools: z.array(z.any()).optional(),
+  enabled: z.boolean().default(false),
+  /** false：还缺密钥或服务商设置，开了也用不了。 */
+  configured: z.boolean().optional(),
+  tools: z.array(z.string()).default([]),
 });
 export type ToolsetInfo = z.infer<typeof ToolsetInfo>;
+export const ToolsetsResponse = z.array(ToolsetInfo);
 
 // ── MCP Servers (/api/mcp-servers) ────────────────────────────────────
 

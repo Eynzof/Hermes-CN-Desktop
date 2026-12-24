@@ -38,7 +38,8 @@ import {
 import { useSession, useSessionMessages, useSessions } from "@/hooks/use-sessions";
 import { useSkills } from "@/hooks/use-skills";
 import { useActiveProfileName } from "@/hooks/use-profiles";
-import { gatewaySessionMatchesProfile, rememberSessionProfile, sessionRoute, useSessionProfile } from "@/lib/session-profile";
+import { gatewaySessionMatchesProfile, rememberSessionProfile, sessionRoute, useSessionProfile, wireProfile } from "@/lib/session-profile";
+import type { ContextInspector } from "@/hooks/use-context-inventory";
 import { useGateway } from "@/hooks/use-gateway";
 import { useConfig, useModelInfo } from "@/hooks/use-config";
 import { useModelOptions } from "@/hooks/use-model-options";
@@ -574,6 +575,14 @@ export function DetailRoute() {
     }
   }, [appendNotice, compressSession, getSessionUsage, setSessionUsage]);
 
+  // 打开占用分析时才接上这个对话，不发消息、不影响正在进行的回复。
+  const contextInspector = useMemo<ContextInspector | undefined>(() => taskId ? {
+    key: `${ownerProfile ?? ""}:${restSessionId || taskId}`,
+    resolveSession: ensureGatewaySession,
+    profile: wireProfile(ownerProfile),
+    onCompress: async () => runManualCompress(await ensureGatewaySession(), ""),
+  } : undefined, [ensureGatewaySession, ownerProfile, restSessionId, runManualCompress, taskId]);
+
   const submitPayload = useCallback(async (
     payload: ComposerSubmitPayload,
     updateAttachment: ComposerSubmitControls["updateAttachment"] = () => {},
@@ -1051,6 +1060,7 @@ export function DetailRoute() {
                 disabled: runtimeIsBusy,
               }}
               contextUsage={contextUsage}
+              contextInspector={contextInspector}
             />
           </div>
         </div>

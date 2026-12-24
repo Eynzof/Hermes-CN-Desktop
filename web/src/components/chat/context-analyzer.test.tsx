@@ -1,0 +1,125 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ContextInventoryResult } from "@hermes/protocol";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const mocks = vi.hoisted(() => ({
+  state: undefined as unknown,
+  isError: false,
+  refetch: vi.fn(),
+  save: vi.fn(),
+  flip: vi.fn(),
+}));
+vi.mock("@/hooks/use-context-inventory", () => ({
+  useContextInventory: () => ({ state: mocks.state, isError: mocks.isError, refetch: mocks.refetch }),
+  useContextItemText: (_session: string, item: string) => ({ data: { text: `原文 ${item}`, masked: true }, isError: false }),
+  useSaveCompressionThreshold: () => ({ mutate: mocks.save, isPending: false, isError: false }),
+}));
+vi.mock("@/hooks/use-context-toggles", () => ({
+  useContextToggles: () => ({
+    toggleFor: (item: { kind: string }) => item.kind === "skill" ? { on: true, pending: false, flip: mocks.flip } : null,
+    closedToolsets: [],
+    error: "",
+  }),
+}));
+vi.mock("@/hooks/use-config", () => ({ useConfig: () => ({ data: { compression: { threshold: 0.5 } } }) }));
+
+import { ContextAnalyzer } from "./context-analyzer";
+
+const data = ContextInventoryResult.parse({
+  status: "ready",
+  context_max: 200_000,
+  context_used: 13_000,
+  groups: [
+    { id: "skills", tokens: 60, items: [
+      { id: "skill:small", kind: "skill", name: "small", tokens: 10, has_text: true, on_demand_tokens: 900 },
+      { id: "skill:large", kind: "skill", name: "large", tokens: 50, has_text: true, on_demand_tokens: 900 },
+    ] },
+  ],
+  compression: { enabled: true, threshold_tokens: 150_000, min_threshold_percent: 75, count: 0, last_at: null },
+});
+
+let root: Root;
+let host: HTMLElement;
+function Path() { const { pathname, search } = useLocation(); return <output>{pathname + search}</output>; }
+function render(busy = false, onCompress?: () => Promise<void>) {
+  act(() => root.render(
+    <MemoryRouter>
+      <ContextAnalyzer inspector={{ key: "k", resolveSession: async () => "s", onCompress }} busy={busy} fallback={<b>简单占用</b>} />
+      <Path />
+    </MemoryRouter>,
+  ));
+}
+const button = (label: string) => [...host.querySelectorAll("button")]
+  .find((node) => node.getAttribute("aria-label") === label || node.textContent?.includes(label))!;
+const click = async (label: string) => act(async () => button(label).click());
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.isError = false;
+  mocks.state = { status: "ready", detailed: true, sessionId: "s", data };
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+});
+afterEach(() => { act(() => root.unmount()); host.remove(); });
+
+describe("ContextAnalyzer", () => {
+  it("lists a category's items largest first, with their switch", async () => {
+    render();
+    await click("技能");
+    const names = [...host.querySelectorAll('[aria-label^="看「"]')].map((node) => node.getAttribute("aria-label"));
+    expect(names).toEqual(["看「large」的原文", "看「small」的原文"]);
+    await act(async () => host.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
+    expect(mocks.flip).toHaveBeenCalledTimes(1);
+  });
+
+  it("jumps to the skill on the skills page", async () => {
+    render();
+    await click("技能");
+    await click("打开「large」所在的页面");
+    expect(host.querySelector("output")!.textContent).toBe("/skills?skill=large");
+  });
+
+  it("separates what is sent at startup from what loads on use", async () => {
+    render();
+    await click("技能");
+    await click("看「large」的原文");
+    expect(host.querySelector("pre")!.textContent).toBe("原文 skill:large");
+    expect(host.textContent).toContain("密钥和令牌已经遮住");
+    await click("调用时加载");
+    expect(host.querySelector("pre")!.textContent).toBe("原文 skill_file:large");
+    expect(host.textContent).toContain("现在不在上下文里");
+  });
+
+  it("shows the threshold the kernel really uses, not a lower configured one", () => {
+    render();
+    const select = host.querySelector("select")!;
+    expect(select.value).toBe("75");
+    expect([...select.options].map((option) => option.value)).toEqual(["75", "80", "85", "90"]);
+  });
+
+  it("offers compaction only for a conversation, and not mid-reply", () => {
+    render();
+    expect(button("立即压缩")).toBeUndefined();
+    render(true, async () => {});
+    expect(button("立即压缩").disabled).toBe(true);
+  });
+
+  it("shows totals without expanding on a kernel that has no items", () => {
+    mocks.state = { status: "ready", detailed: false, sessionId: "s", data: { ...data, compression: null, groups: [{ id: "skills", tokens: 60, items: [] }] } };
+    render();
+    expect(host.querySelectorAll("[aria-expanded]")).toHaveLength(0);
+    expect(host.textContent).toContain("更新 Hermes 后可以看到每一项");
+  });
+
+  it("keeps the simple reading when there is nothing to analyse", () => {
+    mocks.state = { status: "unsupported" };
+    render();
+    expect(host.textContent).toContain("简单占用");
+    expect(host.textContent).toContain("更新 Hermes 后可以看到");
+  });
+});
