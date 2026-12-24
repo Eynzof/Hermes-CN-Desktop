@@ -37,9 +37,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Eynzof/Hermes-CN-Core
-          # Pin the runtime this desktop release ships with (1.0 → v1.0.3-cn.6);
+          # Pin the runtime this desktop release ships with (1.0 → v1.0.3-cn.7);
           # Core main is not the backend the release line talks to.
-          ref: runtime-v1.0.3-cn.6
+          ref: runtime-v1.0.3-cn.7
           path: Hermes-CN-Core
 
       - name: Verify Wander-Memory access is configured

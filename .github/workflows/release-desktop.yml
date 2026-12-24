@@ -23,7 +23,7 @@ on:
         required: true
       bundled_runtime_tag:
         description: "要内置的 Hermes-CN-Core runtime 固定 tag；禁止 latest"
-        default: "runtime-v1.0.3-cn.6"
+        default: "runtime-v1.0.3-cn.7"
         required: true
       bundled_runtime_channel:
         description: "固定 runtime tag 中的 manifest 渠道"
@@ -108,7 +108,7 @@ jobs:
         shell: bash
         env:
           INPUT_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-          INPUT_RUNTIME_TAG: ${{ github.event.inputs.bundled_runtime_tag || 'runtime-v1.0.3-cn.6' }}
+          INPUT_RUNTIME_TAG: ${{ github.event.inputs.bundled_runtime_tag || 'runtime-v1.0.3-cn.7' }}
           INPUT_RUNTIME_CHANNEL: ${{ inputs.bundled_runtime_channel }}
           RECOVERY_SOURCE_SHA: ${{ inputs.recovery_source_sha }}
           INPUT_CHANNEL: ${{ inputs.channel }}
@@ -180,32 +180,32 @@ jobs:
         include:
           - runner: windows-latest
             cn19_manifest_sha256: 8ba08d226db250a0c8fb37ce232474eb693ca2ae9b0a4749eb1eeb416d05e526
-            pinned_runtime_zip_sha256: 86f3f2a3f2f7a3009b1d7ab2ed32361ffcb684807e2c7f8690ee4eab30378b39
-            pinned_runtime_zip_size: 225225997
+            pinned_runtime_zip_sha256: 9aaa4121a6f2a857420799d741c321678b1da3d59a09ff336a9ec70d853f0885
+            pinned_runtime_zip_size: 225255028
             target: x86_64-pc-windows-msvc
             runtime_platform: win32
             runtime_arch: x64
             bundles: nsis
           - runner: macos-15
             cn19_manifest_sha256: d2e4f0f3c850dd3296c3af3b2908b0d360b89e7f87508937b7e88f643a7e91ab
-            pinned_runtime_zip_sha256: 460da1a29bdfec287bbfc49c68e3acda7274b312362dc6e9b095dcc6bca6241c
-            pinned_runtime_zip_size: 218185533
+            pinned_runtime_zip_sha256: 5da127f92ec6dbf7df9c31c8106d57258fc0563b13712b16bebd1d0dce39b66f
+            pinned_runtime_zip_size: 218214432
             target: aarch64-apple-darwin
             runtime_platform: darwin
             runtime_arch: arm64
             bundles: app,dmg
           - runner: macos-15-intel
             cn19_manifest_sha256: fa892b7370f9e798945b6b1cc1788468a4e22fda16d5700fba521466df42e2ef
-            pinned_runtime_zip_sha256: 57889ed8aadda2bf30d01d7b1f5dc8626787ade080f19fde8fc30ac2812f6df2
-            pinned_runtime_zip_size: 213175348
+            pinned_runtime_zip_sha256: de3063da8ea24e4a6fae059465b8c99768a355356a3444b59e7a8e563c364cf5
+            pinned_runtime_zip_size: 213205229
             target: x86_64-apple-darwin
             runtime_platform: darwin
             runtime_arch: x64
             bundles: app,dmg
           - runner: ubuntu-22.04
             cn19_manifest_sha256: b555cf96b2ae67f5b984b0676245c3917b53eb78369216f902ab3d739f3028f9
-            pinned_runtime_zip_sha256: ea61e9f8b1914389efa024648c71c16b66fd3866d184a342db63e4b87d482470
-            pinned_runtime_zip_size: 288067365
+            pinned_runtime_zip_sha256: 0a80a99cfd079cfab06aa421621df2163f5e853466c399f758c2a3a10b11f0a9
+            pinned_runtime_zip_size: 288096492
             target: x86_64-unknown-linux-gnu
             runtime_platform: linux
             runtime_arch: x64
@@ -301,11 +301,11 @@ jobs:
           # the recovery checkout, whose older script has no --runtime-zip.
           node scripts/stage-dashboard-web-dist.mjs --source hermes-agent-cn-source \
             --runtime-zip "static/bundled-runtime/hermes-agent-cn-runtime-${{ matrix.runtime_platform }}-${{ matrix.runtime_arch }}.zip"
-      # Desktop 1.0 ships runtime-v1.0.3-cn.6 (a pre-release, not latest): the
+      # Desktop 1.0 ships runtime-v1.0.3-cn.7 (a pre-release, not latest): the
       # staged zip must be byte-for-byte the accepted one, not just match its
       # own manifest.
-      - name: Check bundled runtime-v1.0.3-cn.6 against its pinned sha256
-        if: needs.preflight.outputs.runtime_tag == 'runtime-v1.0.3-cn.6'
+      - name: Check bundled runtime-v1.0.3-cn.7 against its pinned sha256
+        if: needs.preflight.outputs.runtime_tag == 'runtime-v1.0.3-cn.7'
         shell: bash
         env:
           RUNTIME_ZIP: static/bundled-runtime/hermes-agent-cn-runtime-${{ matrix.runtime_platform }}-${{ matrix.runtime_arch }}.zip
