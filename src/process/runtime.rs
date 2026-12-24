@@ -588,6 +588,7 @@ fn resolve_gateway_lock_dir(
         return PathBuf::from(path);
     }
     state_home
+        .filter(|path| path.is_absolute())
         .unwrap_or_else(|| {
             home.expect("无法确定用户主目录，请设置 HERMES_GATEWAY_LOCK_DIR")
                 .join(".local/state")
@@ -3348,6 +3349,11 @@ mod tests {
     #[test]
     fn gateway_token_locks_share_the_source_cli_directory() {
         let home = PathBuf::from("test-home");
+        let abs_xdg = if cfg!(windows) {
+            PathBuf::from(r"C:\xdg-state")
+        } else {
+            PathBuf::from("/xdg-state")
+        };
         assert_eq!(
             resolve_gateway_lock_dir(None, None, Some(home.clone())),
             home.join(".local/state/hermes/gateway-locks")
@@ -3361,8 +3367,17 @@ mod tests {
             PathBuf::from("isolated-locks")
         );
         assert_eq!(
-            resolve_gateway_lock_dir(None, Some("xdg-state".into()), None),
-            PathBuf::from("xdg-state/hermes/gateway-locks")
+            resolve_gateway_lock_dir(None, Some(abs_xdg.clone()), None),
+            abs_xdg.join("hermes/gateway-locks")
+        );
+        // XDG spec / Core gateway.status._get_lock_dir: ignore relative XDG_STATE_HOME.
+        assert_eq!(
+            resolve_gateway_lock_dir(
+                None,
+                Some(PathBuf::from("relative-xdg")),
+                Some(home.clone())
+            ),
+            home.join(".local/state/hermes/gateway-locks")
         );
     }
 

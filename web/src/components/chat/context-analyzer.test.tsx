@@ -122,4 +122,42 @@ describe("ContextAnalyzer", () => {
     expect(host.textContent).toContain("简单占用");
     expect(host.textContent).toContain("更新 Hermes 后可以看到");
   });
+
+  it("refreshes the inventory after saving a new compression threshold even without onSettingsChanged", async () => {
+    mocks.save.mockImplementation((_percent: number, opts?: { onSuccess?: () => void }) => {
+      opts?.onSuccess?.();
+    });
+    render();
+    const select = host.querySelector<HTMLSelectElement>("select")!;
+    await act(async () => {
+      select.value = "85";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(mocks.save).toHaveBeenCalledWith(85, expect.objectContaining({ onSuccess: expect.any(Function) }));
+    expect(mocks.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("calls onSettingsChanged after saving a new compression threshold when provided", async () => {
+    const onSettingsChanged = vi.fn();
+    mocks.save.mockImplementation((_percent: number, opts?: { onSuccess?: () => void }) => {
+      opts?.onSuccess?.();
+    });
+    act(() => root.render(
+      <MemoryRouter>
+        <ContextAnalyzer
+          inspector={{ key: "k", resolveSession: async () => "s", onSettingsChanged }}
+          busy={false}
+          fallback={<b>简单占用</b>}
+        />
+        <Path />
+      </MemoryRouter>,
+    ));
+    const select = host.querySelector<HTMLSelectElement>("select")!;
+    await act(async () => {
+      select.value = "85";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(onSettingsChanged).toHaveBeenCalledTimes(1);
+    expect(mocks.refetch).not.toHaveBeenCalled();
+  });
 });
