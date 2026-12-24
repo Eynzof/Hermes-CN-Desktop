@@ -41,11 +41,31 @@ pub fn try_begin_restart(state: &AppState) -> Result<bool, AppError> {
 
 /// Stop the dashboard the app is about to replace or leave, and forget it; one
 /// it does not own is only forgotten. Fails with `not_stopped` when an owned one
-/// keeps running.
+/// keeps running. On Windows its gateways shut down first, within
+/// `gateway_watchdog::GATEWAY_EXIT_WAIT`.
 pub(crate) async fn stop_current_dashboard(
     state: &AppState,
     not_stopped: &str,
 ) -> Result<(), AppError> {
+    let gateways_of = {
+        let inner = state.inner.lock()?;
+        inner
+            .dashboard_handle
+            .as_ref()
+            .filter(|handle| cfg!(windows) && handle.owns_process)
+            .map(|_| inner.hermes_home.clone())
+    };
+    if let Some(hermes_home) = gateways_of {
+        // Seconds, so neither under the state lock nor on an async thread.
+        let stopped = tokio::task::spawn_blocking(move || {
+            crate::gateway_watchdog::stop_app_gateways_for_restart(&hermes_home)
+        })
+        .await;
+        if let Err(err) = stopped {
+            log::warn!("stopping the gateway before the dashboard failed: {err}");
+        }
+    }
+
     let mut inner = state.inner.lock()?;
     if let Some(relay) = inner.gateway_ws.take() {
         relay.abort.store(true, Ordering::Relaxed);
