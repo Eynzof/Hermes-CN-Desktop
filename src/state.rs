@@ -195,8 +195,9 @@ impl DashboardHandle {
 }
 
 impl DashboardHandle {
-    /// App exit (and 停止内核, `runtime_manager::stop_managed_backend`): the
-    /// gateways this app started (v1.0 kernels run them detached from our
+    /// App exit (and 停止内核, `runtime_manager::stop_managed_backend`, and an
+    /// in-app update, `app_update::stop_owned_runtime`): the gateways this app
+    /// started (v1.0 kernels run them detached from our
     /// process tree, so the dashboard stop misses them), then the dashboard.
     ///
     /// The dashboard goes last because it is what can hand the running kanban
@@ -225,7 +226,12 @@ impl DashboardHandle {
                 }
             });
         }
-        self.stop_with_token(session_token)
+        let stopped = self.stop_with_token(session_token);
+        if !stopped {
+            // The app goes on with this dashboard, without the gateway.
+            crate::gateway_watchdog::note_gateway_stopped_by_app();
+        }
+        stopped
     }
 }
 

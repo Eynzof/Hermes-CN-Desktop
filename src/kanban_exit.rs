@@ -1,5 +1,5 @@
-//! App exit (and 停止内核): hand the kernel's running kanban tasks back to the
-//! queue before their workers are stopped.
+//! App exit (and 停止内核, and an in-app update): hand the kernel's running
+//! kanban tasks back to the queue before their workers are stopped.
 //!
 //! A worker stopped from outside ends its run as a crash in the kernel's books
 //! (cn.4 `hermes_cli/kanban_db_dispatch._dead_worker`): two in a row block the
@@ -230,14 +230,14 @@ fn dechunk(mut body: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
 
     /// A dashboard that answers the kanban routes below and records each
     /// request (request line, headers and body).
-    fn fake_dashboard(
+    pub(crate) fn fake_dashboard(
         respond: impl Fn(&str) -> (u16, String) + Send + 'static,
     ) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

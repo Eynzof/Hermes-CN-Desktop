@@ -83,6 +83,15 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 const RESTART_ACTION: &str = "gateway-restart";
 
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+static STOPPED_BY_APP: AtomicBool = AtomicBool::new(false);
+
+/// The app stopped the gateway but keeps running with the same dashboard (the
+/// dashboard did not stop, so an update was cancelled). Without this the
+/// `stopped` that gateway wrote reads as the user's stop, and it is not
+/// brought back.
+pub fn note_gateway_stopped_by_app() {
+    STOPPED_BY_APP.store(true, Ordering::SeqCst);
+}
 
 /// Called when the app tears its runtime down, so the watchdog never revives a
 /// gateway that is being stopped on purpose.
@@ -1487,6 +1496,9 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
         let Some(snap) = snapshot(&app.state::<AppState>()) else {
             continue;
         };
+        if STOPPED_BY_APP.swap(false, Ordering::SeqCst) {
+            instance = None;
+        }
         if instance.as_ref() != Some(&snap.instance) {
             instance = Some(snap.instance.clone());
             watchdog.new_instance();
