@@ -390,7 +390,12 @@ function Compaction({ data, inspector, busy, onDone }: {
             aria-label="用到多少时自动压缩"
             value={String(current)}
             disabled={save.isPending}
-            onChange={(event) => save.mutate(Number(event.target.value), { onSuccess: () => inspector.onSettingsChanged?.() })}
+            onChange={(event) => save.mutate(Number(event.target.value), {
+              onSuccess: () => {
+                if (inspector.onSettingsChanged) inspector.onSettingsChanged();
+                else onDone();
+              },
+            })}
           >
             {options.map((percent) => <option key={percent} value={percent}>{percent}%</option>)}
           </Select>

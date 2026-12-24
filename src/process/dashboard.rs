@@ -20,6 +20,7 @@ use std::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::error::AppError;
 use crate::process::port_lock::{
@@ -106,6 +107,7 @@ static PROBE_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
 });
 static SESSION_TOKEN_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
+        .no_proxy()
         .timeout(SESSION_TOKEN_TIMEOUT)
         .build()
         .expect("valid dashboard session token HTTP client")
@@ -1049,10 +1051,179 @@ async fn dashboard_matches_hermes_home(api_base_url: &str, hermes_home: &str) ->
     }
 }
 
-/// Fetch the session token from the dashboard's HTML page.
-/// The token is embedded as `__HERMES_SESSION_TOKEN__="<token>"`.
-pub async fn fetch_session_token(api_base_url: &str) -> Option<String> {
-    let url = format!("{}/", api_base_url);
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HostServeRecord {
+    role: String,
+    pid: u32,
+    #[serde(default)]
+    host: String,
+    port: Option<u16>,
+    protocol_version: u32,
+    #[serde(default)]
+    token_fingerprint: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct HostIdentityResponse {
+    #[serde(default)]
+    ok: bool,
+    pid: u32,
+    role: String,
+}
+
+fn is_loopback_target_url(parsed: &url::Url) -> bool {
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    match parsed.host() {
+        Some(url::Host::Domain(host)) => {
+            let lower = host.to_ascii_lowercase();
+            lower == "localhost" || lower.ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => std::net::IpAddr::V6(ip).is_loopback(),
+        None => false,
+    }
+}
+
+fn is_loopback_dialable_bind_host(host: &str) -> bool {
+    let normalized = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    matches!(
+        normalized.as_str(),
+        "" | "0.0.0.0" | "::" | "*" | "127.0.0.1" | "::1" | "localhost"
+    )
+}
+
+fn sha256_token_fingerprint(token: &str) -> String {
+    let digest = Sha256::digest(token.as_bytes());
+    let mut hex = String::with_capacity(16);
+    for byte in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+#[cfg(unix)]
+fn is_owned_regular_file(path: &Path, expected_uid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    match fs::symlink_metadata(path) {
+        Ok(meta) => meta.file_type().is_file() && meta.uid() == expected_uid,
+        Err(_) => false,
+    }
+}
+
+#[cfg(unix)]
+fn is_owned_dir(path: &Path, expected_uid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    match fs::metadata(path) {
+        Ok(meta) => meta.is_dir() && meta.uid() == expected_uid,
+        Err(_) => false,
+    }
+}
+
+/// Read the same-OS-user `host-serve.json` + `host-serve.token` published by
+/// Core `gateway/host_rendezvous.py`, returning `(pid, token)` only when the
+/// record is valid, loopback-dialable, matches `target_port`, and its token
+/// matches `tokenFingerprint`.
+fn read_host_rendezvous_candidate(api_base_url: &str, lock_dir: &Path) -> Option<(u32, String)> {
+    let parsed = url::Url::parse(api_base_url).ok()?;
+    if !is_loopback_target_url(&parsed) {
+        return None;
+    }
+    let target_port = parsed.port_or_known_default()?;
+
+    let record_path = lock_dir.join("host-serve.json");
+    let token_path = lock_dir.join("host-serve.token");
+
+    #[cfg(unix)]
+    {
+        let uid = unsafe { libc::geteuid() };
+        if !is_owned_dir(lock_dir, uid)
+            || !is_owned_regular_file(&record_path, uid)
+            || !is_owned_regular_file(&token_path, uid)
+        {
+            return None;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if !record_path.is_file() || !token_path.is_file() {
+            return None;
+        }
+    }
+
+    let raw_record = fs::read_to_string(&record_path).ok()?;
+    let record: HostServeRecord =
+        serde_json::from_str(raw_record.trim_start_matches('\u{feff}')).ok()?;
+    if record.protocol_version != 1
+        || record.role != "serve"
+        || record.pid == 0
+        || record.port != Some(target_port)
+        || !is_loopback_dialable_bind_host(&record.host)
+        || record.token_fingerprint.is_empty()
+    {
+        return None;
+    }
+
+    let raw_token = fs::read_to_string(&token_path).ok()?;
+    let token = raw_token.trim_start_matches('\u{feff}').trim().to_string();
+    if token.is_empty() {
+        return None;
+    }
+    if sha256_token_fingerprint(&token) != record.token_fingerprint {
+        return None;
+    }
+
+    Some((record.pid, token))
+}
+
+async fn verify_host_rendezvous_identity(
+    api_base_url: &str,
+    expected_pid: u32,
+    token: &str,
+) -> bool {
+    let url = format!("{}/api/host/identity", api_base_url.trim_end_matches('/'));
+    let Ok(res) = SESSION_TOKEN_HTTP_CLIENT
+        .get(&url)
+        .header("Accept", "application/json")
+        .header("X-Hermes-Session-Token", token)
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .await
+    else {
+        return false;
+    };
+    if !res.status().is_success() {
+        return false;
+    }
+    let Ok(identity) = res.json::<HostIdentityResponse>().await else {
+        return false;
+    };
+    identity.ok && identity.role == "serve" && identity.pid == expected_pid
+}
+
+async fn fetch_session_token_from_host_rendezvous(
+    api_base_url: &str,
+    lock_dir: &Path,
+) -> Option<String> {
+    let (pid, token) = read_host_rendezvous_candidate(api_base_url, lock_dir)?;
+    if verify_host_rendezvous_identity(api_base_url, pid, &token).await {
+        Some(token)
+    } else {
+        None
+    }
+}
+
+async fn fetch_session_token_from_html(api_base_url: &str) -> Option<String> {
+    let url = format!("{}/", api_base_url.trim_end_matches('/'));
 
     let res = SESSION_TOKEN_HTTP_CLIENT
         .get(&url)
@@ -1065,6 +1236,21 @@ pub async fn fetch_session_token(api_base_url: &str) -> Option<String> {
     }
     let html = res.text().await.ok()?;
     SESSION_TOKEN_RE.captures(&html).map(|c| c[1].to_string())
+}
+
+/// Fetch the session token for a loopback dashboard.
+///
+/// Core v1.0+ no longer embeds `__HERMES_SESSION_TOKEN__` into public HTML
+/// (`GET /`) and instead publishes a same-OS-user `host-serve.json` +
+/// `host-serve.token` pair under `gateway_lock_dir()`, verified via
+/// `GET /api/host/identity`. Fall back to legacy HTML extraction only when no
+/// matching live rendezvous owner is found (older Core versions).
+pub async fn fetch_session_token(api_base_url: &str) -> Option<String> {
+    let lock_dir = crate::process::runtime::gateway_lock_dir();
+    if let Some(token) = fetch_session_token_from_host_rendezvous(api_base_url, &lock_dir).await {
+        return Some(token);
+    }
+    fetch_session_token_from_html(api_base_url).await
 }
 
 /// Build a WebSocket gateway URL from the dashboard API base URL.
