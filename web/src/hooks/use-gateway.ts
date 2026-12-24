@@ -26,7 +26,7 @@ import {
 } from "@hermes/protocol";
 import { messagesResponseToHermesUIMessages } from "@/components/chat/message-adapter";
 import { MODEL_OPTIONS_SLUG_FILTER } from "@/lib/cn-provider-slugs";
-import { getGatewayClient, type GatewayDispatchObserver } from "@/lib/gateway-client";
+import { getGatewayClient, parseGatewayFrameParams, type GatewayDispatchObserver } from "@/lib/gateway-client";
 import {
   isDefinitiveMissingSessionError,
   reattachAfterReconnect,
@@ -57,10 +57,13 @@ import {
   chatRuntimeBySessionAtom,
   appendSteerAtom,
   createEmptyChatRuntime,
+  bindPromptReceiptAtom,
   ensureChatSessionAtom,
+  eventSeq,
   gwConnectionAtom,
   gwSessionIdAtom,
   markSessionInterruptedAtom,
+  markReplyIncompleteAtom,
   markStreamsReconnectingAtom,
   resetChatSessionAtom,
   restorePendingClarificationAtom,
@@ -68,6 +71,7 @@ import {
   startPromptAtom,
   terminateAllStreamsAtom,
   type ImageEntry,
+  type PromptReceipt,
 } from "@/stores/chat";
 import { activeProfileAtom, sessionTipRedirectAtom } from "@/stores/ui";
 import { activeSessionIdAtom } from "@/stores/ui";
@@ -97,6 +101,10 @@ interface GatewaySubscriptionBridge {
   unsubscribeDisconnect: () => void;
   unsubscribeVisibleResync: () => void;
   flushPendingDeltas: () => void;
+  /** 经过合帧的正常入口。 */
+  dispatchEvent: (event: GatewayEvent) => void;
+  /** 立即交给界面，不合帧。 */
+  applyEvent: (event: GatewayEvent) => void;
 }
 
 let gatewayBridge: GatewaySubscriptionBridge | null = null;
@@ -115,6 +123,53 @@ function forEachSubscriber(
 }
 
 let reattachInFlight = false;
+
+/** 网页端可能走不带加密的局域网地址，那里没有 randomUUID。 */
+const newClientMessageId = () => typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+  ? crypto.randomUUID()
+  : `cm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+
+/** 重连补漏期间先扣住新事件：漏掉的事件要按序号排在它们前面。 */
+const heldEvents = new Map<string, GatewayEvent[]>();
+const HOLD_LIMIT_MS = 5_000;
+
+function holdEvents(sessionId: string): () => void {
+  heldEvents.set(sessionId, []);
+  const release = () => {
+    clearTimeout(timer);
+    const held = heldEvents.get(sessionId);
+    heldEvents.delete(sessionId);
+    const last = getDefaultStore().get(chatRuntimeBySessionAtom)[sessionId]?.lastEventSeq ?? 0;
+    // 补漏时已经处理过的不再来一遍。
+    held?.filter((event) => (eventSeq(event) ?? Infinity) > last)
+      .forEach((event) => gatewayBridge?.dispatchEvent(event));
+  };
+  // 补漏迟迟没有结果就不等了；中间缺的一段由序号跳变标出来，用历史补。
+  const timer = setTimeout(release, HOLD_LIMIT_MS);
+  return release;
+}
+
+interface ReplayResult {
+  session_id?: unknown;
+  events?: unknown;
+  reset?: unknown;
+  truncated?: unknown;
+}
+
+/** 把断线期间漏掉的事件按序号补上；补不全时标记当前回复不完整。 */
+function applyMissedEvents(sessionId: string, replay: ReplayResult | undefined): void {
+  const store = getDefaultStore();
+  const usable = replay && replay.session_id === sessionId && replay.reset !== true && Array.isArray(replay.events);
+  if (!usable || replay.truncated === true) store.set(markReplyIncompleteAtom, sessionId);
+  if (!usable) return;
+  gatewayBridge?.flushPendingDeltas();
+  for (const raw of replay.events as Record<string, unknown>[]) {
+    const event = parseGatewayFrameParams(raw);
+    const seq = eventSeq(event);
+    const last = store.get(chatRuntimeBySessionAtom)[sessionId]?.lastEventSeq ?? 0;
+    if (event.session_id === sessionId && seq !== undefined && seq > last) gatewayBridge?.applyEvent(event);
+  }
+}
 
 function isTurnInFlight(status: string | undefined): boolean {
   return status === "streaming" || status === "connecting";
@@ -183,10 +238,12 @@ export async function resyncActiveSessionAfterHidden(reason: string): Promise<vo
 // against the default jotai store so it stays single-owner regardless of how
 // many components call useGateway(); guarded so overlapping reconnects don't
 // fire concurrent resumes. See docs/gateway-connection-overhaul.md (C2).
-async function reattachActiveSessionAfterReconnect(): Promise<void> {
+export async function reattachActiveSessionAfterReconnect(): Promise<void> {
   if (reattachInFlight) return;
   reattachInFlight = true;
   const store = getDefaultStore();
+  let replay: ReplayResult | undefined;
+  let release = () => {};
   try {
     await reattachAfterReconnect({
       getActiveSessionId: () => store.get(gwSessionIdAtom),
@@ -196,17 +253,31 @@ async function reattachActiveSessionAfterReconnect(): Promise<void> {
       resume: async (persistentId, owner) => {
         // 别的档案的对话要带上它的档案，否则内核会去当前档案里找，找不到。
         const profile = wireProfile(owner);
-        return SessionResumeResult.parse(
+        const client = getGatewayClient();
+        const attachedId = store.get(gwSessionIdAtom);
+        const lastSeq = attachedId ? store.get(chatRuntimeBySessionAtom)[attachedId]?.lastEventSeq : undefined;
+        if (attachedId && lastSeq !== undefined) release = holdEvents(attachedId);
+        const result = SessionResumeResult.parse(
           // Resuming can rebuild the agent server-side (minutes-scale, runs in
           // the gateway's long-handler pool) — give it far more than the
           // default request timeout; the UI already shows a transient
           // "reconnecting" state while this is pending.
-          await getGatewayClient().request(
+          await client.request(
             "session.resume",
-            { session_id: persistentId, ...(profile ? { profile } : {}) },
+            {
+              session_id: persistentId,
+              ...(profile ? { profile } : {}),
+              ...(lastSeq === undefined ? {} : {
+                since_seq: lastSeq,
+                since_session_id: attachedId,
+                ...(client.replayEpoch ? { epoch: client.replayEpoch } : {}),
+              }),
+            },
             { timeoutMs: 300_000 },
           ),
         );
+        replay = (result as { replay?: ReplayResult }).replay;
+        return result;
       },
       onResumed: (gatewaySessionId, persistentId, pendingClarify, turnStartedAt, owner) => {
         // 新网关会话属于刚才恢复时用的档案。
@@ -214,6 +285,8 @@ async function reattachActiveSessionAfterReconnect(): Promise<void> {
         rememberSessionMapping(gatewaySessionId, persistentId);
         mirrorSessionWorkspaceMapping(gatewaySessionId, persistentId);
         store.set(gwSessionIdAtom, gatewaySessionId);
+        applyMissedEvents(gatewaySessionId, replay);
+        release();
         // 刷新页面后运行时是空的：回合还在进行就标回「进行中」，显示「停止」，
         // 回合结束时的 busy→idle 才能把排队消息自动发出去。
         if (turnStartedAt !== undefined) {
@@ -239,7 +312,10 @@ async function reattachActiveSessionAfterReconnect(): Promise<void> {
       },
     });
   } finally {
+    release();
     reattachInFlight = false;
+    // 断线期间落库的内容。
+    void appQueryClient.invalidateQueries({ queryKey: ["session-messages"] });
     void invalidateSessionListQueries(appQueryClient);
   }
 }
@@ -254,6 +330,8 @@ function ensureGatewayBridge(): GatewaySubscriptionBridge {
     unsubscribeDisconnect: () => {},
     unsubscribeVisibleResync: () => {},
     flushPendingDeltas: () => {},
+    dispatchEvent: () => {},
+    applyEvent: () => {},
   };
   const client = getGatewayClient();
   client.enableAutoReconnect();
@@ -265,6 +343,8 @@ function ensureGatewayBridge(): GatewaySubscriptionBridge {
     primarySubscriber(bridge)?.applyGatewayEvent(event),
   );
   bridge.flushPendingDeltas = coalescer.flush;
+  bridge.dispatchEvent = coalescer.dispatch;
+  bridge.applyEvent = (event) => primarySubscriber(bridge)?.applyGatewayEvent(event);
 
   // Re-issue session.resume only after a disconnect, never on the very first
   // connect (there is no in-flight state to re-pin yet). `gateway.disconnected`
@@ -310,7 +390,9 @@ function ensureGatewayBridge(): GatewaySubscriptionBridge {
     }
   });
   bridge.unsubscribeAny = client.onAny((event) => {
-    coalescer.dispatch(event);
+    const held = event.session_id ? heldEvents.get(event.session_id) : undefined;
+    if (held) held.push(event);
+    else coalescer.dispatch(event);
   });
   // 窗口收进托盘再打开（F-19）：收起期间页面可能没处理到网关帧，连接却没断，
   // 上面的「断线后 resume」不会触发。窗口重新显示时核对一次当前对话。
@@ -433,6 +515,7 @@ export function useGateway() {
   const restorePendingClarification = useSetAtom(restorePendingClarificationAtom);
   const markSessionInterrupted = useSetAtom(markSessionInterruptedAtom);
   const startPromptInStore = useSetAtom(startPromptAtom);
+  const bindPromptReceipt = useSetAtom(bindPromptReceiptAtom);
   const activeProfile = useAtomValue(activeProfileAtom);
   const startPrompt = useCallback((params: Parameters<typeof startPromptInStore>[0]) => {
     const persistentId = resolvePersistentSessionId(params.sessionId) ?? params.sessionId;
@@ -440,6 +523,8 @@ export function useGateway() {
     const history = queryClient.getQueryData<MessagesResponse>(["session-messages", owner, persistentId]);
     startPromptInStore({
       ...params,
+      // Core 会在这一回合的事件和落库的提问上原样带回它。
+      clientMessageId: params.clientMessageId ?? newClientMessageId(),
       // Capture at submission, before a refetch can include this new turn.
       // Keep the boundary local to this profile and persistent conversation.
       historyBoundaryId: history ? messagesResponseToHermesUIMessages(history).at(-1)?.id ?? null : undefined,
@@ -652,14 +737,21 @@ export function useGateway() {
       }
 
       try {
+        const clientMessageId = store.get(chatRuntimeBySessionAtom)[sessionId]?.messages.filter((message) =>
+          message.role === "assistant" && message.status === "streaming" && !message.metadata?.gatewayTurnId)
+          .at(-1)?.metadata?.clientMessageId;
         const params = PromptSubmitParams.parse({
           session_id: sessionId,
           text,
+          ...(clientMessageId ? { client_message_id: clientMessageId } : {}),
           ...((stop || options?.afterStop) ? { queued: true } : {}),
           ...(options?.images?.length ? { images: options.images } : {}),
         });
 
-        await getGatewayClient().request("prompt.submit", params, options?.dispatch ? { dispatch: options.dispatch } : undefined);
+        const receipt = await getGatewayClient().request<PromptReceipt>(
+          "prompt.submit", params, options?.dispatch ? { dispatch: options.dispatch } : undefined,
+        );
+        if (clientMessageId) bindPromptReceipt({ sessionId, clientMessageId, receipt: receipt ?? {} });
 
         // `prompt.submit` has already acknowledged the turn. Session-title
         // lookup is only mapping maintenance and may contend with the active
@@ -670,7 +762,7 @@ export function useGateway() {
         throw error;
       }
     },
-    [ensureChatSession, ensureSubscribed, setSessionError, startPrompt, store],
+    [bindPromptReceipt, ensureChatSession, ensureSubscribed, setSessionError, startPrompt, store],
   );
 
   const getSessionUsage = useCallback(

@@ -342,6 +342,14 @@ export const HermesMessageMetadata = z
     messageId: z.string().optional(),
     /** Core 的回合 id（turn_id）。 */
     gatewayTurnId: z.string().optional(),
+    /** 本机发送时生成的编号，Core 在事件和落库行上原样带回。 */
+    clientMessageId: z.string().optional(),
+    /** 历史行：所属回合还在进行，这不是完整内容。 */
+    turnOpen: z.boolean().optional(),
+    /** 实时消息：没看到开头（刷新、重连后接上），或中间漏了事件。 */
+    joinedMidway: z.boolean().optional(),
+    /** 历史行的 display_kind（后台进程通知等）。 */
+    displayKind: z.string().optional(),
   })
   .passthrough();
 export type HermesMessageMetadata = z.infer<typeof HermesMessageMetadata>;
@@ -1334,6 +1342,7 @@ export type SessionTitleResult = z.infer<typeof SessionTitleResult>;
 
 export const PromptSubmitParams = z.object({
   queued: z.boolean().optional(),
+  client_message_id: z.string().optional(),
   session_id: z.string(),
   text: z.string(),
   images: z.array(z.string()).optional(),

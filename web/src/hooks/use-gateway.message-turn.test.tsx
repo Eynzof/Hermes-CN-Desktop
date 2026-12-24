@@ -167,7 +167,7 @@ describe("停止后发送", () => {
       await sending;
     });
     expect(gatewayRequest.mock.calls.filter(([method]) => method === "prompt.submit")).toEqual([
-      ["prompt.submit", { session_id: gatewayId, text: "下一条", queued: true }, undefined],
+      ["prompt.submit", { session_id: gatewayId, text: "下一条", queued: true, client_message_id: expect.any(String) }, undefined],
     ]);
     expect(gatewayRequest.mock.calls.some(([method]) => method === "session.steer")).toBe(false);
     expect(store.get(stoppingTurnsAtom)[gatewayId]).toBeUndefined();

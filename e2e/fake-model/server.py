@@ -202,6 +202,42 @@ def _reply_for(messages: list[dict[str, Any]]) -> str:
     return f"PONG: 收到「{text}」"
 
 
+LONG_TASK_MARKER = "long-task-e2e"
+_BACKGROUND_NOTICE = "[IMPORTANT: Background process"
+
+
+def _long_task_step(messages: list[dict[str, Any]]) -> tuple[str, dict[str, Any] | None] | None:
+    """长任务剧本：每一步先说一句唯一的话，再真的执行一条命令。
+
+    返回（这一步的正文，工具参数或 None）；不是这个剧本时返回 None。第一轮会起两个后台
+    进程，它们结束后由内核自己开新回合，正好覆盖「用户没发消息也来了回复」的情形。
+    """
+    openings = [
+        index for index, message in enumerate(messages)
+        if message.get("role") == "user"
+        and (LONG_TASK_MARKER in _text_of(message.get("content")) or _BACKGROUND_NOTICE in _text_of(message.get("content")))
+    ]
+    if not openings or not any(LONG_TASK_MARKER in _text_of(messages[i].get("content")) for i in openings):
+        return None
+    last = messages[-1]
+    before = messages[-2] if len(messages) > 1 else {}
+    if (last.get("role") == "user" and len(messages) - 1 not in openings
+            and before.get("role") == "assistant" and not before.get("tool_calls")):
+        # 补充到得晚，上一轮已经说完：内核把它当成新的一轮。
+        return "补充已收到。", None
+    start = openings[-1]
+    turn = len(openings)
+    done = sum(1 for message in messages[start:] if message.get("role") == "tool")
+    notice = _BACKGROUND_NOTICE in _text_of(messages[start].get("content"))
+    asked = sum(1 for i in openings if LONG_TASK_MARKER in _text_of(messages[i].get("content")))
+    label = f"轮{turn}步{done + 1}说明" + ("·后台" if notice else f"·事{asked}")
+    if done >= (1 if notice else 5):
+        return f"{label}，这一轮结束。", None
+    if turn == 1 and done in (0, 2):
+        return label, {"command": f"sleep {4 + done}; echo bg-{done}", "background": True, "notify_on_complete": True}
+    return label, {"command": f"sleep 0.6; echo out-{turn}-{done}"}
+
+
 def _chunk(delta: dict[str, Any], finish: str | None = None) -> str:
     payload = {
         "id": f"chatcmpl-{uuid.uuid4().hex[:24]}",
@@ -270,6 +306,23 @@ async def models() -> dict[str, Any]:
 async def chat_completions(request: Request):
     body = await request.json()
     messages = body.get("messages") or []
+
+    long_task = _long_task_step(messages)
+    if long_task is not None and body.get("stream") and body.get("tools"):
+        text, args = long_task
+
+        async def long_task_gen():
+            yield _chunk({"role": "assistant"})
+            for offset in range(0, len(text), 2):
+                yield _chunk({"content": text[offset : offset + 2]})
+                await asyncio.sleep(0.03)
+            if args is not None:
+                call = _tool_call_payload(args)
+                yield _chunk({"tool_calls": [{"index": 0, "id": call["id"], "type": "function", "function": call["function"]}]})
+            yield _chunk({}, finish="tool_calls" if args is not None else "stop")
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(long_task_gen(), media_type="text/event-stream")
 
     delegate_args = _delegate_request(messages)
     tool_name = "terminal"

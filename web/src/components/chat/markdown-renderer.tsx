@@ -5,6 +5,7 @@ import {
   memo,
   useContext,
   useMemo,
+  useRef,
   type CSSProperties,
   type ComponentProps,
   type MouseEvent,
@@ -646,9 +647,18 @@ export const MarkdownText = memo(function MarkdownText({
     () => normalizeTexMathDelimiters(normalizeMarkdownImageDestinations(text)),
     [text],
   );
+  // Streamdown 用低优先级更新换正文，回复正在输出时会一直排不上，界面停在旧文字。
+  // 接着往下写没关系；整段换成另一段（刷新后历史补到前面、各段顺移）时必须重建，
+  // 否则后面那段话会留在前面那段的位置上，看起来就是重复加乱序。
+  const segment = useRef({ text, generation: 0 });
+  if (segment.current.text !== text) {
+    const continued = text.startsWith(segment.current.text);
+    segment.current = { text, generation: segment.current.generation + (continued ? 0 : 1) };
+  }
 
   return (
     <Streamdown
+      key={segment.current.generation}
       className={s.markdownRoot}
       components={streamdownComponents}
       controls={streamdownControls}

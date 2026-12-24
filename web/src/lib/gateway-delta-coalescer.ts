@@ -65,7 +65,7 @@ export function createDeltaCoalescer(
 
   // session_id -> running text concat + the latest delta event used as a shape
   // template (its own `text` is overwritten with the concatenation on flush).
-  const pending = new Map<string, { text: string; template: GatewayEvent }>();
+  const pending = new Map<string, { text: string; template: GatewayEvent; turnId: unknown; firstSeq: unknown }>();
   let frameHandle: number | null = null;
 
   function flush(): void {
@@ -76,12 +76,17 @@ export function createDeltaCoalescer(
     if (pending.size === 0) return;
     const buffered = Array.from(pending.values());
     pending.clear();
-    for (const { text, template } of buffered) {
+    for (const { text, template, firstSeq } of buffered) {
       const basePayload =
         template.payload && typeof template.payload === "object"
           ? (template.payload as Record<string, unknown>)
           : {};
-      apply({ ...template, payload: { ...basePayload, text } } as GatewayEvent);
+      apply({
+        ...template,
+        // 合成的一条代表一段连续序号，接收方据此判断中间有没有漏事件。
+        ...(firstSeq === undefined ? {} : { session_seq_from: firstSeq }),
+        payload: { ...basePayload, text },
+      } as GatewayEvent);
     }
   }
 
@@ -90,8 +95,19 @@ export function createDeltaCoalescer(
     if (requestFrame && isCoalescablePureTextDelta(event)) {
       const sessionId = event.session_id as string;
       const chunk = (event.payload as Record<string, unknown>).text as string;
-      const prev = pending.get(sessionId);
-      pending.set(sessionId, { text: (prev?.text ?? "") + chunk, template: event });
+      const { turn_id: turnId, session_seq: seq } = event as { turn_id?: unknown; session_seq?: unknown };
+      let prev = pending.get(sessionId);
+      if (prev && prev.turnId !== turnId) {
+        // 两个回合的正文绝不能拼在一起。
+        flush();
+        prev = undefined;
+      }
+      pending.set(sessionId, {
+        text: (prev?.text ?? "") + chunk,
+        template: event,
+        turnId,
+        firstSeq: prev ? prev.firstSeq : seq,
+      });
       if (frameHandle === null) {
         frameHandle = requestFrame(() => {
           frameHandle = null;
