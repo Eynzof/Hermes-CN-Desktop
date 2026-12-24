@@ -588,25 +588,8 @@ pub async fn apply_connection_config(
     result
 }
 
-fn detach_current_backend(state: &State<'_, AppState>) -> Result<(), AppError> {
-    let mut inner = state.inner.lock()?;
-    if let Some(relay) = inner.gateway_ws.take() {
-        relay
-            .abort
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        relay.notify.notify_waiters();
-    }
-    crate::commands::kanban_events::shutdown();
-    let session_token = inner.session_token.clone();
-    if let Some(ref mut handle) = inner.dashboard_handle {
-        if handle.owns_process && !handle.stop_with_token(session_token.as_deref()) {
-            return Err(AppError::RuntimeUnavailable(
-                "未能确认当前内置内核已经停止，连接模式未切换".to_string(),
-            ));
-        }
-    }
-    inner.dashboard_handle = None;
-    Ok(())
+pub(crate) async fn detach_current_backend(state: &AppState) -> Result<(), AppError> {
+    restart::stop_current_dashboard(state, "未能确认当前内置内核已经停止，连接模式未切换").await
 }
 
 /// Switch the running desktop onto a remote Hermes Agent. The remote is probed
@@ -646,7 +629,7 @@ async fn apply_remote(
         });
     }
 
-    detach_current_backend(state)?;
+    detach_current_backend(state).await?;
 
     let gateway_url = dashboard::build_gateway_url(&base_url, Some(&token));
     {
@@ -712,7 +695,7 @@ async fn apply_remote_oauth(
         });
     }
 
-    detach_current_backend(state)?;
+    detach_current_backend(state).await?;
 
     // Gateway URL carries no token in oauth mode; the relay mints a ticket per
     // connect. Persist any cookies the verify captured.
@@ -815,7 +798,7 @@ async fn apply_local_connection(
         }
     };
     let gateway_url = dashboard::build_gateway_url(&base_url, Some(&token));
-    detach_current_backend(state)?;
+    detach_current_backend(state).await?;
 
     {
         let mut inner = state.inner.lock()?;
@@ -901,7 +884,7 @@ pub(crate) async fn apply_managed(
     let hermes_home = hermes_home.to_string_lossy().to_string();
 
     // Drop the attachment (stop_with_token is a no-op for it).
-    detach_current_backend(state)?;
+    detach_current_backend(state).await?;
 
     let (host, port) = restart::host_and_port();
     let options = dashboard::EnsureDashboardOptions {

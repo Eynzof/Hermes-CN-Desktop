@@ -86,7 +86,7 @@ fn forget_spawned(pid: u32) {
 }
 
 #[cfg(test)]
-fn reset_app_exiting_for_tests() {
+pub(crate) fn reset_app_exiting_for_tests() {
     let mut gate = spawn_gate();
     gate.exiting = false;
     gate.spawned.clear();
@@ -485,7 +485,7 @@ fn signal_process_group(pid: u32, signal: libc::c_int) {
 fn signal_process_group(_pid: u32, _signal: i32) {}
 
 #[cfg(windows)]
-fn create_dashboard_job(child: &Child) -> Result<DashboardJobHandle, String> {
+pub(crate) fn create_dashboard_job(child: &Child) -> Result<DashboardJobHandle, String> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::JobObjects::{
@@ -1731,6 +1731,9 @@ async fn wait_for_spawned_dashboard(
 pub async fn ensure_hermes_dashboard(
     options: EnsureDashboardOptions,
 ) -> Result<DashboardHandle, AppError> {
+    if app_exiting() {
+        return Err(app_exiting_error());
+    }
     // Clean up stale locks left by previous dead processes so they do not
     // interfere with port allocation or fallback decisions.
     cleanup_stale_port_locks(Path::new(&options.hermes_home));

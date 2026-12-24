@@ -957,34 +957,26 @@ pub async fn runtime_rollback(
 }
 
 /// Stop the current dashboard and spawn a new one.
-pub(crate) async fn restart_dashboard(state: &State<'_, AppState>) -> Result<(), AppError> {
-    let (host, port, hermes_home) = {
-        let mut inner = state.inner.lock()?;
-        crate::connection::require_managed_mode(inner.connection_mode, "内核重启")?;
-        // Stop existing dashboard and any live WS relay before swapping runtime.
-        if let Some(relay) = inner.gateway_ws.take() {
-            relay.abort.store(true, Ordering::Relaxed);
-            relay.notify.notify_waiters();
-        }
-        crate::commands::kanban_events::shutdown();
-        let session_token = inner.session_token.clone();
-        if let Some(ref mut handle) = inner.dashboard_handle {
-            if handle.owns_process && !handle.stop_with_token(session_token.as_deref()) {
-                return Err(AppError::RuntimeUnavailable(
-                    "未能确认旧内核进程已退出，已取消 Runtime 重启".to_string(),
-                ));
-            }
-        }
-        inner.dashboard_handle = None;
+///
+/// Holds the restart guard unless the caller does, so that neither the
+/// supervisor nor the gateway watchdog acts on a kernel that is half stopped.
+pub(crate) async fn restart_dashboard(state: &AppState) -> Result<(), AppError> {
+    let claimed = restart::try_begin_restart(state)?;
+    let result = restart_dashboard_guarded(state).await;
+    if claimed {
+        restart::end_restart(state);
+    }
+    result
+}
 
-        let host =
-            std::env::var("HERMES_DESKTOP_API_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
-        let port = std::env::var("HERMES_DESKTOP_API_PORT")
-            .ok()
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(dashboard::DEFAULT_DESKTOP_DASHBOARD_PORT);
+async fn restart_dashboard_guarded(state: &AppState) -> Result<(), AppError> {
+    let (host, port, hermes_home) = {
+        let inner = state.inner.lock()?;
+        crate::connection::require_managed_mode(inner.connection_mode, "内核重启")?;
+        let (host, port) = restart::host_and_port();
         (host, port, inner.hermes_home.clone())
     };
+    restart::stop_current_dashboard(state, "未能确认旧内核进程已退出，已取消 Runtime 重启").await?;
 
     tokio::time::sleep(std::time::Duration::from_millis(800)).await;
 

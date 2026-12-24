@@ -56,7 +56,7 @@
 //! after a launch, back after a crash, left alone after a stop on request.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -83,14 +83,15 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 const RESTART_ACTION: &str = "gateway-restart";
 
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
-static STOPPED_BY_APP: AtomicBool = AtomicBool::new(false);
+/// How often the app itself stopped the gateway while it keeps running.
+static STOPS_BY_APP: AtomicU64 = AtomicU64::new(0);
 
-/// The app stopped the gateway but keeps running with the same dashboard (the
-/// dashboard did not stop, so an update was cancelled). Without this the
-/// `stopped` that gateway wrote reads as the user's stop, and it is not
-/// brought back.
+/// The app stops the gateway but keeps running: before a dashboard restart, or
+/// when the dashboard then did not stop and an update was cancelled. Without
+/// this the `stopped` that gateway writes reads as the user's stop, and it is
+/// not brought back.
 pub fn note_gateway_stopped_by_app() {
-    STOPPED_BY_APP.store(true, Ordering::SeqCst);
+    STOPS_BY_APP.fetch_add(1, Ordering::SeqCst);
 }
 
 /// Called when the app tears its runtime down, so the watchdog never revives a
@@ -688,15 +689,7 @@ pub fn stop_app_gateways_for_exit_with(hermes_home: &str, after_gateways: &dyn F
     let homes = exit_cleanup_homes(hermes_home, &root);
     let mut signalled = Vec::new();
     if cfg!(windows) {
-        let targets: Vec<Target> = homes
-            .iter()
-            .flat_map(|home| {
-                detached_gateways(home).into_iter().map(|(pid, _)| Target {
-                    home: home.clone(),
-                    pid,
-                })
-            })
-            .collect();
+        let targets = detached_gateway_targets(&homes);
         // Asked before the workers go: the gateway then books their tasks as
         // stopped with it, not as crashed.
         for one in stop_gateways(&targets, GATEWAY_EXIT_WAIT, &|| stop_kanban_workers(&root)) {
@@ -724,6 +717,49 @@ pub fn stop_app_gateways_for_exit_with(hermes_home: &str, after_gateways: &dyn F
     for home in &homes {
         remove_launchd_jobs(home);
     }
+}
+
+/// Windows, before the app stops a dashboard it is about to replace or leave
+/// (kernel restart, profile switch, another connection): let this app's
+/// gateways shut down. They live in the dashboard's job object (the kernel asks
+/// to break away, and that job does not allow it), so closing the job ends them
+/// outright, and the kanban tasks they run count as crashed.
+///
+/// The workers are left alone until the gateway is gone: it has to record that
+/// it stopped them before its dispatcher can find one dead. No
+/// `kanban_exit::requeue_running_tasks` here: that record puts the tasks back
+/// in the queue (kernel cn.6, `hermes_cli/kanban_host_stop.py`).
+///
+/// Elsewhere this does nothing: the gateway is no part of the dashboard's
+/// process group, and the preflight before the next dashboard stops it with
+/// SIGTERM.
+pub fn stop_app_gateways_for_restart(hermes_home: &str) {
+    if !cfg!(windows) {
+        return;
+    }
+    let root = gateway_home();
+    let targets = detached_gateway_targets(&exit_cleanup_homes(hermes_home, &root));
+    if targets.is_empty() {
+        return;
+    }
+    note_gateway_stopped_by_app();
+    for one in stop_gateways(&targets, GATEWAY_EXIT_WAIT, &|| {}) {
+        record_gateway_stop("kernel restart", &one);
+    }
+    // One that got to its reconnect would start a gateway again.
+    stop_kanban_workers(&root);
+}
+
+fn detached_gateway_targets(homes: &[String]) -> Vec<Target> {
+    homes
+        .iter()
+        .flat_map(|home| {
+            detached_gateways(home).into_iter().map(|(pid, _)| Target {
+                home: home.clone(),
+                pid,
+            })
+        })
+        .collect()
 }
 
 /// Wait up to `limit` for `pids` to end (a zombie has ended).
@@ -1485,6 +1521,7 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
     let mut watchdog = Watchdog::default();
     let mut instance: Option<(String, u32)> = None;
     let mut startup_checked = false;
+    let mut stops_seen = 0;
     // The launch profile was parked at the last poll (logged on change).
     let mut was_parked = false;
 
@@ -1496,7 +1533,9 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
         let Some(snap) = snapshot(&app.state::<AppState>()) else {
             continue;
         };
-        if STOPPED_BY_APP.swap(false, Ordering::SeqCst) {
+        let stops = STOPS_BY_APP.load(Ordering::SeqCst);
+        if stops != stops_seen {
+            stops_seen = stops;
             instance = None;
         }
         if instance.as_ref() != Some(&snap.instance) {
@@ -1615,6 +1654,10 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
         let observation =
             mark_outdated(observation, &status, outdated.as_ref().map(|(pid, _)| *pid));
 
+        if STOPS_BY_APP.load(Ordering::SeqCst) != stops_seen {
+            // Stopped by the app while this poll was asking around.
+            continue;
+        }
         let mut decision = watchdog.observe(&observation, Instant::now());
         if matches!(decision, Decision::Start { .. }) {
             // Only a gateway that serves messaging platforms or bots is worth

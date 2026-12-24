@@ -11,8 +11,6 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use tauri::State;
-
 use crate::error::AppError;
 use crate::process::dashboard;
 use crate::state::AppState;
@@ -32,7 +30,7 @@ pub fn host_and_port() -> (String, u16) {
 /// now owns the restart and must call [`end_restart`] when done; `false` if a
 /// restart is already in flight. The check-and-set happens under a single lock,
 /// so two concurrent callers cannot both win.
-pub fn try_begin_restart(state: &State<'_, AppState>) -> Result<bool, AppError> {
+pub fn try_begin_restart(state: &AppState) -> Result<bool, AppError> {
     let mut inner = state.inner.lock()?;
     if inner.dashboard_restart_in_flight {
         return Ok(false);
@@ -41,8 +39,51 @@ pub fn try_begin_restart(state: &State<'_, AppState>) -> Result<bool, AppError> 
     Ok(true)
 }
 
+/// Stop the dashboard the app is about to replace or leave, and forget it; one
+/// it does not own is only forgotten. Fails with `not_stopped` when an owned one
+/// keeps running. On Windows its gateways shut down first, within
+/// `gateway_watchdog::GATEWAY_EXIT_WAIT`.
+pub(crate) async fn stop_current_dashboard(
+    state: &AppState,
+    not_stopped: &str,
+) -> Result<(), AppError> {
+    let gateways_of = {
+        let inner = state.inner.lock()?;
+        inner
+            .dashboard_handle
+            .as_ref()
+            .filter(|handle| cfg!(windows) && handle.owns_process)
+            .map(|_| inner.hermes_home.clone())
+    };
+    if let Some(hermes_home) = gateways_of {
+        // Seconds, so neither under the state lock nor on an async thread.
+        let stopped = tokio::task::spawn_blocking(move || {
+            crate::gateway_watchdog::stop_app_gateways_for_restart(&hermes_home)
+        })
+        .await;
+        if let Err(err) = stopped {
+            log::warn!("stopping the gateway before the dashboard failed: {err}");
+        }
+    }
+
+    let mut inner = state.inner.lock()?;
+    if let Some(relay) = inner.gateway_ws.take() {
+        relay.abort.store(true, Ordering::Relaxed);
+        relay.notify.notify_waiters();
+    }
+    crate::commands::kanban_events::shutdown();
+    let session_token = inner.session_token.clone();
+    if let Some(ref mut handle) = inner.dashboard_handle {
+        if handle.owns_process && !handle.stop_with_token(session_token.as_deref()) {
+            return Err(AppError::RuntimeUnavailable(not_stopped.to_string()));
+        }
+    }
+    inner.dashboard_handle = None;
+    Ok(())
+}
+
 /// Release the dashboard-restart guard claimed by [`try_begin_restart`].
-pub fn end_restart(state: &State<'_, AppState>) {
+pub fn end_restart(state: &AppState) {
     if let Ok(mut inner) = state.inner.lock() {
         inner.dashboard_restart_in_flight = false;
     }
@@ -81,30 +122,18 @@ pub struct RespawnResult {
 /// command-specific state (`current_profile`, `yolo_mode`, sticky file) and
 /// must hold the [`try_begin_restart`] guard for the duration.
 pub async fn respawn_managed_dashboard(
-    state: &State<'_, AppState>,
+    state: &AppState,
     host: &str,
     port: u16,
     target_home: &str,
     recovery_home: &str,
 ) -> Result<RespawnResult, AppError> {
     // 1. Stop the running dashboard.
-    {
-        let mut inner = state.inner.lock()?;
-        if let Some(relay) = inner.gateway_ws.take() {
-            relay.abort.store(true, Ordering::Relaxed);
-            relay.notify.notify_waiters();
-        }
-        crate::commands::kanban_events::shutdown();
-        let session_token = inner.session_token.clone();
-        if let Some(ref mut handle) = inner.dashboard_handle {
-            if handle.owns_process && !handle.stop_with_token(session_token.as_deref()) {
-                return Err(AppError::RuntimeUnavailable(
-                    "未能确认旧内核进程已退出，已取消重启以避免两个内核并存".to_string(),
-                ));
-            }
-        }
-        inner.dashboard_handle = None;
-    }
+    stop_current_dashboard(
+        state,
+        "未能确认旧内核进程已退出，已取消重启以避免两个内核并存",
+    )
+    .await?;
 
     tokio::time::sleep(Duration::from_millis(800)).await;
 
@@ -153,7 +182,7 @@ pub async fn respawn_managed_dashboard(
 /// the resulting connection into AppState. Returns the connection tuple on
 /// success. The session token is process-local and rotates on every restart.
 async fn spawn_and_adopt(
-    state: &State<'_, AppState>,
+    state: &AppState,
     host: &str,
     port: u16,
     hermes_home: &str,
@@ -192,4 +221,152 @@ async fn spawn_and_adopt(
     }
 
     Ok((api_base_url, gateway_url, token))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::process::gateway_stop::tests::spawn_fake;
+    use crate::state::DashboardHandle;
+    use serial_test::serial;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    /// A dashboard this app owns with a running gateway, on Windows in the
+    /// dashboard's job object as the kernel leaves it. The app counts as
+    /// exiting, so that the restarts below stop there and spawn nothing.
+    struct Running {
+        dir: tempfile::TempDir,
+        gateway: Arc<Mutex<std::process::Child>>,
+        /// Whether the gateway still ran when the dashboard was shut down.
+        at_shutdown: Arc<Mutex<Vec<bool>>>,
+        state: AppState,
+    }
+
+    impl Running {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", dir.path());
+            dashboard::mark_app_exiting();
+            let home = dir.path().join("hermes-home");
+            std::fs::create_dir_all(&home).unwrap();
+            let gateway = spawn_fake(&home.to_string_lossy(), "answers");
+            std::fs::write(
+                home.join("gateway.pid"),
+                serde_json::json!({ "pid": gateway.id() }).to_string(),
+            )
+            .unwrap();
+            #[cfg(windows)]
+            let job = dashboard::create_dashboard_job(&gateway).unwrap();
+
+            let gateway = Arc::new(Mutex::new(gateway));
+            let at_shutdown = Arc::new(Mutex::new(Vec::new()));
+            let (seen, log) = (gateway.clone(), at_shutdown.clone());
+            let (base, _) = crate::kanban_exit::tests::fake_dashboard(move |line| {
+                if line.contains("/api/shutdown") {
+                    let running = seen.lock().unwrap().try_wait().unwrap().is_none();
+                    log.lock().unwrap().push(running);
+                }
+                (200, "{}".to_string())
+            });
+            let mut handle = DashboardHandle::local(base, None);
+            handle.owns_process = true;
+            #[cfg(windows)]
+            {
+                handle.job_handle = Some(job);
+            }
+            let state = AppState::new();
+            {
+                let mut inner = state.inner.lock().unwrap();
+                inner.dashboard_handle = Some(handle);
+                inner.hermes_home = home.to_string_lossy().into_owned();
+                inner.session_token = Some("tok".to_string());
+            }
+            Self {
+                dir,
+                gateway,
+                at_shutdown,
+                state,
+            }
+        }
+
+        fn home(&self) -> PathBuf {
+            self.dir.path().join("hermes-home")
+        }
+
+        /// Windows: the gateway shut down by itself, before the dashboard was
+        /// stopped. Elsewhere nothing touched it; the preflight before the next
+        /// dashboard does that.
+        fn assert_gateway_not_killed(&self) {
+            let running = self.gateway.lock().unwrap().try_wait().unwrap().is_none();
+            let drained = self.home().join("drained").exists();
+            assert_eq!((running, drained), (!cfg!(windows), cfg!(windows)));
+            assert_eq!(*self.at_shutdown.lock().unwrap(), vec![!cfg!(windows)]);
+            assert!(self.state.inner.lock().unwrap().dashboard_handle.is_none());
+        }
+    }
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            dashboard::reset_app_exiting_for_tests();
+            std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+            let mut gateway = self.gateway.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = gateway.kill();
+            let _ = gateway.wait();
+        }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn a_kernel_restart_lets_the_gateway_shut_down() {
+        let running = Running::new();
+
+        let begun = Instant::now();
+        let restarted = crate::commands::runtime_manager::restart_dashboard(&running.state).await;
+        println!("kernel restart took {:?}", begun.elapsed());
+
+        assert!(restarted.is_err(), "nothing is spawned here");
+        running.assert_gateway_not_killed();
+        let guard = running
+            .state
+            .inner
+            .lock()
+            .unwrap()
+            .dashboard_restart_in_flight;
+        assert!(!guard, "the restart guard is released");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn a_profile_switch_lets_the_gateway_shut_down() {
+        let running = Running::new();
+        let home = running.home().to_string_lossy().into_owned();
+        let target = running.home().join("profiles").join("other");
+
+        let result = respawn_managed_dashboard(
+            &running.state,
+            "127.0.0.1",
+            1,
+            &target.to_string_lossy(),
+            &home,
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(result.outcome, RespawnOutcome::Down { .. }));
+        running.assert_gateway_not_killed();
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn leaving_for_another_connection_lets_the_gateway_shut_down() {
+        let running = Running::new();
+
+        crate::commands::connection::detach_current_backend(&running.state)
+            .await
+            .unwrap();
+
+        running.assert_gateway_not_killed();
+    }
 }

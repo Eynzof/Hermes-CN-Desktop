@@ -17,6 +17,10 @@ on:
       - "src/kanban_exit.rs"
       - "src/state.rs"
       - "src/commands/app_update.rs"
+      - "src/commands/restart.rs"
+      - "src/commands/runtime_manager.rs"
+      - "src/commands/connection.rs"
+      - "src/process/dashboard.rs"
       - ".github/workflows/rust-test-windows.yml"
 
 permissions:
@@ -39,4 +43,4 @@ jobs:
 
       - name: cargo test（PATH、.env、子进程启动、停网关）
         run: |
-          cargo test --locked --lib -- path_resolver:: env_file:: spawn_error:: gateway_watchdog:: process::gateway:: process::gateway_stop:: app_update::tests::stopping_for_an_install --show-output
+          cargo test --locked --lib -- path_resolver:: env_file:: spawn_error:: gateway_watchdog:: process::gateway:: process::gateway_stop:: app_update::tests::stopping_for_an_install commands::restart:: --show-output
