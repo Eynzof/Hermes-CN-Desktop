@@ -304,17 +304,29 @@
 
 .stateCard {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
   padding: 24px;
   color: var(--h-text-2);
+}
+
+.stateCardIcon {
+  flex: 0 0 auto;
+}
+
+.stateCardBody {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
 }
 
 .stateCard strong {
   display: block;
   color: var(--h-text);
   font-size: 13px;
-  margin-bottom: 4px;
+  margin-bottom: 0;
 }
 
 .stateCard p {
@@ -326,6 +338,34 @@
 
 .stateCard[data-tone="error"] {
   border-color: color-mix(in srgb, var(--h-err) 38%, var(--h-line));
+}
+
+.versionMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  color: var(--h-text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.versionMeta code,
+.errorDetail code {
+  color: var(--h-text);
+  font-family: var(--h-font-mono);
+}
+
+.errorDetail {
+  font-size: 11px;
+  word-break: break-word;
+}
+
+.stateCardActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
 }
 
 .emptyPanel {

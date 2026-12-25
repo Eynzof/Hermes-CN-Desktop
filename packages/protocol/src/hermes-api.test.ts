@@ -572,22 +572,121 @@ describe("AnalyticsResponse", () => {
     expect(parsed.comparison.previous_totals.total_tokens).toBe(5);
   });
 
-  it("rejects the old analytics contract without top_sessions and comparison", () => {
+  it("falls back safely on older 1.0.x Core payloads missing top_sessions and derived totals", () => {
+    const parsed = AnalyticsResponse.parse({
+      daily: [
+        {
+          day: "2026-06-07",
+          input_tokens: 100,
+          output_tokens: 50,
+          cache_read_tokens: 10,
+          reasoning_tokens: 5,
+          sessions: 2,
+          api_calls: 4,
+        },
+      ],
+      by_model: [
+        {
+          model: "deepseek-v4",
+          input_tokens: 100,
+          output_tokens: 50,
+          estimated_cost: 0.02,
+          sessions: 2,
+          api_calls: 4,
+        },
+      ],
+      totals: {
+        total_input: 100,
+        total_output: 50,
+        total_cache_read: 10,
+        total_reasoning: 5,
+        total_sessions: 2,
+        total_api_calls: 4,
+      },
+      comparison: { previous_totals: {} },
+      period_days: 30,
+      skills: {
+        summary: {
+          total_skill_loads: 0,
+          total_skill_edits: 0,
+          total_skill_actions: 0,
+          distinct_skills_used: 0,
+        },
+        top_skills: [],
+      },
+    });
+
+    expect(parsed.top_sessions).toEqual([]);
+    expect(parsed.daily[0]?.cache_write_tokens).toBe(0);
+    expect(parsed.by_model[0]).toMatchObject({
+      model: "deepseek-v4",
+      provider: "",
+      cache_read_tokens: 0,
+      cache_write_tokens: 0,
+      reasoning_tokens: 0,
+    });
+    expect(parsed.totals).toMatchObject({
+      total_input: 100,
+      total_output: 50,
+      total_tokens: 150,
+      total_cache_write: 0,
+      avg_tokens_per_session: 75,
+    });
+    expect(parsed.comparison.previous_totals).toMatchObject({
+      total_input: 0,
+      total_output: 0,
+      total_tokens: 0,
+      total_sessions: 0,
+      avg_tokens_per_session: 0,
+    });
+  });
+
+  it("coerces SQLite NULL sums on an empty window to numeric zeros", () => {
+    const parsed = AnalyticsResponse.parse({
+      daily: [],
+      by_model: [],
+      totals: {
+        total_input: null,
+        total_output: null,
+        total_cache_read: null,
+        total_reasoning: null,
+        total_estimated_cost: 0,
+        total_actual_cost: 0,
+        total_sessions: 0,
+        total_api_calls: null,
+      },
+      period_days: 7,
+    });
+
+    expect(parsed.top_sessions).toEqual([]);
+    expect(parsed.totals).toMatchObject({
+      total_input: 0,
+      total_output: 0,
+      total_tokens: 0,
+      total_cache_read: 0,
+      total_cache_write: 0,
+      total_reasoning: 0,
+      total_sessions: 0,
+      total_api_calls: 0,
+      avg_tokens_per_session: 0,
+    });
+  });
+
+  it("still rejects structurally broken analytics payloads", () => {
     expect(() =>
       AnalyticsResponse.parse({
-        daily: [],
+        daily: "not-an-array",
         by_model: [],
         totals: {},
         period_days: 7,
-        skills: {
-          summary: {
-            total_skill_loads: 0,
-            total_skill_edits: 0,
-            total_skill_actions: 0,
-            distinct_skills_used: 0,
-          },
-          top_skills: [],
-        },
+      }),
+    ).toThrow();
+    expect(() =>
+      AnalyticsResponse.parse({
+        daily: [],
+        by_model: [{ model: "m", input_tokens: "oops" }],
+        totals: {},
+        period_days: 7,
       }),
     ).toThrow();
   });

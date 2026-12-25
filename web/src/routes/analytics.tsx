@@ -15,14 +15,16 @@ import {
   YAxis,
 } from "recharts";
 import { BarChart3, RefreshCw } from "lucide-react";
-import { LoadingState } from "@hermes/shared-ui";
+import { Button, LoadingState } from "@hermes/shared-ui";
 import { SectionShell } from "./section-shell";
 import { TopBarActionButton } from "@/components/top-bar/top-bar";
 import { useAnalytics } from "@/hooks/use-analytics";
+import { useRuntimeInfo } from "@/hooks/use-runtime-update";
+import { useStatus } from "@/hooks/use-status";
 import {
-  analyticsContractErrorMessage,
   buildAnalyticsPerformanceViewModel,
   buildAnalyticsViewModel,
+  describeAnalyticsError,
   type AnalyticsDailyPoint,
   type AnalyticsKpiView,
   type AnalyticsModelView,
@@ -32,7 +34,9 @@ import {
   type AnalyticsPerformanceViewModel,
   type AnalyticsTopSessionView,
 } from "@/lib/analytics";
+import { versionLabel } from "@/lib/build-info";
 import { formatDurationMs, formatTokPerSec, formatTokens, relativeTime } from "@/lib/format";
+import { runtime } from "@/lib/runtime";
 import { getUiTurnStatsWindow, type UiTurnStats } from "@/lib/ui-store";
 import s from "./analytics.module.css";
 
@@ -689,7 +693,16 @@ export function AnalyticsRoute() {
   const [statsLoading, setStatsLoading] = useState(false);
   const [statsReloadKey, setStatsReloadKey] = useState(0);
   const query = useAnalytics(days);
+  const { data: status } = useStatus();
+  const { data: runtimeInfo } = useRuntimeInfo();
   const navigate = useNavigate();
+  const currentKernelVersion = runtime.isManaged()
+    ? runtimeInfo?.current?.runtimeVersion ?? runtimeInfo?.current?.kernelVersion ?? status?.version ?? null
+    : status?.version ?? null;
+  const errorView = useMemo(
+    () => (query.isError ? describeAnalyticsError(query.error, { currentKernelVersion }) : null),
+    [query.isError, query.error, currentKernelVersion],
+  );
   const vm = useMemo(() => query.data ? buildAnalyticsViewModel(query.data) : null, [query.data]);
   const perf = useMemo(() => vm ? buildAnalyticsPerformanceViewModel(vm, turnStats) : null, [vm, turnStats]);
   const subtitle = vm
@@ -741,12 +754,39 @@ export function AnalyticsRoute() {
       <div className={s.page}>
         {query.isLoading ? (
           <AnalyticsLoading />
-        ) : query.isError ? (
-          <div className={s.stateCard} data-tone="error">
-            <BarChart3 size={24} />
-            <div>
-              <strong>数据分析加载失败</strong>
-              <p>{analyticsContractErrorMessage(query.error)}</p>
+        ) : errorView ? (
+          <div className={s.stateCard} data-tone="error" data-error-kind={errorView.kind} role="alert">
+            <BarChart3 size={24} className={s.stateCardIcon} />
+            <div className={s.stateCardBody}>
+              <strong>{errorView.title}</strong>
+              <p>{errorView.message}</p>
+              {errorView.kind === "outdated_kernel" && (
+                <div className={s.versionMeta}>
+                  <span>
+                    当前内核版本：
+                    <code>{errorView.currentKernelVersion ? versionLabel(errorView.currentKernelVersion) : "未知"}</code>
+                  </span>
+                  <span>
+                    所需最低内核版本：
+                    <code>{errorView.requiredKernelVersion ? versionLabel(errorView.requiredKernelVersion) : "未知"}</code>
+                  </span>
+                </div>
+              )}
+              {errorView.detail && errorView.kind !== "outdated_kernel" && (
+                <p className={s.errorDetail}>
+                  <code>{errorView.detail}</code>
+                </p>
+              )}
+              <div className={s.stateCardActions}>
+                {errorView.showKernelManagementAction && (
+                  <Button variant="solid" tone="accent" size="sm" onClick={() => navigate("/kernel")}>
+                    前往内核管理
+                  </Button>
+                )}
+                <Button variant="outline" size="sm" onClick={refreshAll}>
+                  重试
+                </Button>
+              </div>
             </div>
           </div>
         ) : vm ? (
