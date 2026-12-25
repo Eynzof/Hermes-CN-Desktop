@@ -345,9 +345,10 @@ async def chat_completions(request: Request):
     elif user_text == "v090-subagent-control" and not after_tool:
         tool_name = "delegate_task"
         delegate_args = {"tasks": [{"goal": "v090-child-wait: 验证桌面子任务控制。", "toolsets": ["terminal"]}]}
-    elif user_text.startswith("v090-child-wait:") and not after_tool:
+    elif "v090-child-wait:" in user_text and not after_tool:
         # Keep a real child agent in a provider step long enough to steer/stop
-        # through the Desktop. The agent and gateway lifecycle remain real.
+        # through the Desktop. Core cn.11+ prepends the parent's verbatim request
+        # ahead of the delegated goal, so match by substring rather than prefix.
         await asyncio.sleep(15)
     if delegate_args is not None:
         tool_call = _tool_call_payload(delegate_args, tool_name)
