@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { AnalyticsResponse } from "@hermes/protocol";
-import { analyticsContractErrorMessage, buildAnalyticsViewModel } from "./analytics";
+import {
+  analyticsContractErrorMessage,
+  buildAnalyticsViewModel,
+  describeAnalyticsError,
+} from "./analytics";
+import { EXPECTED_BACKEND_VERSION } from "./build-info";
 
 function totals(overrides: Partial<AnalyticsResponse["totals"]> = {}): AnalyticsResponse["totals"] {
   return {
@@ -165,7 +170,78 @@ describe("buildAnalyticsViewModel", () => {
     expect(vm.topSessions[1]?.title).toBe("smaller");
   });
 
-  it("marks contract parsing failures with an upgrade message", () => {
-    expect(analyticsContractErrorMessage(new Error("Required at top_sessions"))).toContain("内核版本过旧");
+  it("classifies contract parse failures on a compatible kernel as contract_mismatch, not outdated kernel", () => {
+    const zodLikeError = Object.assign(new Error("Invalid analytics payload"), {
+      name: "ZodError",
+      issues: [
+        { path: ["daily", 0, "input_tokens"], code: "invalid_type", message: "Expected number, received string" },
+      ],
+    });
+
+    const view = describeAnalyticsError(zodLikeError, {
+      currentKernelVersion: EXPECTED_BACKEND_VERSION,
+      desktopVersion: "1.0.6",
+      versionCheckState: { kind: "ok", backendVersion: EXPECTED_BACKEND_VERSION },
+    });
+
+    expect(view.kind).toBe("contract_mismatch");
+    expect(view.title).toBe("数据分析字段契约不匹配");
+    expect(view.message).toContain("并非内核版本过旧");
+    expect(view.detail).toContain("daily.0.input_tokens");
+    expect(view.showKernelManagementAction).toBe(false);
+    expect(analyticsContractErrorMessage(new Error("Required at top_sessions"), {
+      currentKernelVersion: EXPECTED_BACKEND_VERSION,
+      desktopVersion: "1.0.6",
+      versionCheckState: { kind: "ok", backendVersion: EXPECTED_BACKEND_VERSION },
+    })).not.toContain("请前往内核管理页");
+  });
+
+  it("classifies HTTP 404/501 from /api/analytics/usage as outdated_kernel with version metadata", () => {
+    const view = describeAnalyticsError(new Error('HTTP 404: {"detail":"Not Found"}'), {
+      currentKernelVersion: "0.23.6",
+      desktopVersion: "1.0.6",
+      versionCheckState: { kind: "ok", backendVersion: "0.23.6" },
+    });
+
+    expect(view.kind).toBe("outdated_kernel");
+    expect(view.title).toContain("内核版本过旧");
+    expect(view.message).toContain("HTTP 404");
+    expect(view.currentKernelVersion).toBe("0.23.6");
+    expect(view.requiredKernelVersion).toBe(EXPECTED_BACKEND_VERSION);
+    expect(view.showKernelManagementAction).toBe(true);
+  });
+
+  it("classifies an actually incompatible kernel version as outdated_kernel", () => {
+    const view = describeAnalyticsError(new Error("Required at daily"), {
+      currentKernelVersion: "0.21.0",
+      desktopVersion: "1.0.6",
+      versionCheckState: {
+        kind: "mismatch",
+        backendVersion: "0.21.0",
+        expectedVersion: "1.0.x",
+        seriesMismatch: true,
+      },
+    });
+
+    expect(view.kind).toBe("outdated_kernel");
+    expect(view.currentKernelVersion).toBe("0.21.0");
+    expect(view.requiredKernelVersion).toBe(EXPECTED_BACKEND_VERSION);
+    expect(view.showKernelManagementAction).toBe(true);
+  });
+
+  it("classifies server 500/503 errors as request_error and extracts structured detail", () => {
+    const view = describeAnalyticsError(
+      new Error('HTTP 503: {"detail":{"error":"state_db_corrupt","message":"Session store is corrupt."}}'),
+      {
+        currentKernelVersion: EXPECTED_BACKEND_VERSION,
+        desktopVersion: "1.0.6",
+        versionCheckState: { kind: "ok", backendVersion: EXPECTED_BACKEND_VERSION },
+      },
+    );
+
+    expect(view.kind).toBe("request_error");
+    expect(view.title).toBe("数据分析加载失败");
+    expect(view.message).toBe("Session store is corrupt.");
+    expect(view.showKernelManagementAction).toBe(false);
   });
 });
