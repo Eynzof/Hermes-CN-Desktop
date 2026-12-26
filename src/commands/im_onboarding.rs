@@ -17,6 +17,7 @@ use crate::error::AppError;
 use crate::state::AppState;
 
 mod dingtalk;
+mod qq;
 mod wecom;
 
 static HTTP: LazyLock<Client> = LazyLock::new(|| {
@@ -65,6 +66,19 @@ const WECOM_ALLOWED_KEYS: &[&str] = &[
     "WECOM_HOME_CHANNEL",
 ];
 
+const QQ_SECRET_KEYS: &[&str] = &["QQ_CLIENT_SECRET"];
+const QQ_ALLOWED_KEYS: &[&str] = &[
+    "QQ_APP_ID",
+    "QQ_CLIENT_SECRET",
+    "QQ_DM_POLICY",
+    "QQ_GROUP_POLICY",
+    "QQ_ALLOWED_USERS",
+    "QQ_ALLOW_ALL_USERS",
+    "QQ_HOME_CHANNEL",
+    "QQBOT_HOME_CHANNEL",
+    "QQ_MARKDOWN_SUPPORT",
+];
+
 const FEISHU_SECRET_KEYS: &[&str] = &[
     "FEISHU_APP_SECRET",
     "FEISHU_ENCRYPT_KEY",
@@ -108,6 +122,7 @@ pub enum ImPlatform {
     Weixin,
     Dingtalk,
     Wecom,
+    Qqbot,
 }
 
 impl ImPlatform {
@@ -117,6 +132,7 @@ impl ImPlatform {
             ImPlatform::Weixin => "weixin",
             ImPlatform::Dingtalk => "dingtalk",
             ImPlatform::Wecom => "wecom",
+            ImPlatform::Qqbot => "qqbot",
         }
     }
 
@@ -126,6 +142,7 @@ impl ImPlatform {
             ImPlatform::Weixin => WEIXIN_ALLOWED_KEYS,
             ImPlatform::Dingtalk => DINGTALK_ALLOWED_KEYS,
             ImPlatform::Wecom => WECOM_ALLOWED_KEYS,
+            ImPlatform::Qqbot => QQ_ALLOWED_KEYS,
         }
     }
 
@@ -135,15 +152,16 @@ impl ImPlatform {
             ImPlatform::Weixin => WEIXIN_SECRET_KEYS,
             ImPlatform::Dingtalk => DINGTALK_SECRET_KEYS,
             ImPlatform::Wecom => WECOM_SECRET_KEYS,
+            ImPlatform::Qqbot => QQ_SECRET_KEYS,
         }
     }
 
     /// 返回 `(platform_name, env_prefix)`，用于公共的 `platform_open_to_all` 检查。
-    /// 后续新增平台（如 qqbot）只需在这里补一行即可复用。
     fn open_to_all_spec(self) -> Option<(&'static str, &'static str)> {
         match self {
             ImPlatform::Dingtalk => Some(("dingtalk", "DINGTALK")),
             ImPlatform::Wecom => Some(("wecom", "WECOM")),
+            ImPlatform::Qqbot => Some(("qqbot", "QQ")),
             ImPlatform::Feishu | ImPlatform::Weixin => None,
         }
     }
@@ -235,6 +253,10 @@ const PLAIN_SETTING_KEYS: &[&str] = &[
     "WECOM_DM_POLICY",
     "WECOM_GROUP_POLICY",
     "WECOM_ALLOW_ALL_USERS",
+    "QQ_DM_POLICY",
+    "QQ_GROUP_POLICY",
+    "QQ_ALLOW_ALL_USERS",
+    "QQ_MARKDOWN_SUPPORT",
 ];
 
 #[derive(Debug, Serialize)]
@@ -249,10 +271,12 @@ pub struct ImOnboardingStateResult {
     pub feishu_group_policy: Option<String>,
     /// 钉钉现在是不是谁都能用；读不准时和其他平台一样为 `None`。
     pub dingtalk_open_to_all: Option<bool>,
-    /// 当前平台现在是不是谁都能用（供钉钉 / 企业微信及后续平台复用）；读不准时为 `None`。
+    /// 当前平台现在是不是谁都能用（供钉钉 / 企业微信 / QQ 及后续平台复用）；读不准时为 `None`。
     pub open_to_all: Option<bool>,
     /// 企业微信群聊策略（非敏感枚举，默认 pairing）。
     pub wecom_group_policy: Option<String>,
+    /// QQ 群聊策略（非敏感枚举，默认 pairing）。
+    pub qq_group_policy: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -327,6 +351,7 @@ enum FlowState {
     Weixin(WeixinFlow),
     Dingtalk(dingtalk::DingtalkFlow),
     Wecom(wecom::WecomFlow),
+    Qqbot(qq::QqFlow),
 }
 
 #[derive(Debug, Clone)]
@@ -1446,6 +1471,13 @@ fn state_snapshot(
                     .filter(|value| !value.is_empty())
             })
             .flatten(),
+        qq_group_policy: (platform == ImPlatform::Qqbot)
+            .then(|| {
+                env.get("QQ_GROUP_POLICY")
+                    .map(|value| unquoted(dotenv_value(value)).to_string())
+                    .filter(|value| !value.is_empty())
+            })
+            .flatten(),
     })
 }
 
@@ -1606,9 +1638,15 @@ fn apply_patch_from_input_with_existing(
         ImPlatform::Wecom => {
             wecom::fill_patch(input, existing_env, &mut patch)?;
         }
+        ImPlatform::Qqbot => {
+            qq::fill_patch(input, existing_env, &mut patch)?;
+        }
     }
-    // 钉钉和企业微信自己决定哪些旧值沿用（换了机器人就不沿用名单）。
-    if !matches!(input.platform, ImPlatform::Dingtalk | ImPlatform::Wecom) {
+    // 钉钉、企业微信和 QQ 自己决定哪些旧值沿用（换了机器人就不沿用旧名单与通知对象）。
+    if !matches!(
+        input.platform,
+        ImPlatform::Dingtalk | ImPlatform::Wecom | ImPlatform::Qqbot
+    ) {
         merge_existing_platform_values(input.platform, &mut patch, existing_env);
     }
     validate_required(input.platform, &patch)?;
@@ -1764,6 +1802,42 @@ fn validate_required(
                         "WECOM_GROUP_POLICY must be open, allowlist, pairing, or disabled"
                             .to_string(),
                     ));
+                }
+            }
+        }
+        ImPlatform::Qqbot => {
+            if patch
+                .get("QQ_APP_ID")
+                .map(|v| unquoted(dotenv_value(v)).is_empty())
+                .unwrap_or(true)
+            {
+                return Err(AppError::InvalidRequest(
+                    "QQ_APP_ID is required".to_string(),
+                ));
+            }
+            if patch
+                .get("QQ_CLIENT_SECRET")
+                .map(|v| unquoted(dotenv_value(v)).is_empty())
+                .unwrap_or(true)
+            {
+                return Err(AppError::InvalidRequest(
+                    "QQ_CLIENT_SECRET is required".to_string(),
+                ));
+            }
+            for key in ["QQ_DM_POLICY", "QQ_GROUP_POLICY"] {
+                if let Some(policy) = patch
+                    .get(key)
+                    .map(|v| unquoted(dotenv_value(v)).to_ascii_lowercase())
+                    .filter(|v| !v.is_empty())
+                {
+                    if !matches!(
+                        policy.as_str(),
+                        "open" | "allowlist" | "pairing" | "disabled"
+                    ) {
+                        return Err(AppError::InvalidRequest(format!(
+                            "{key} must be open, allowlist, pairing, or disabled"
+                        )));
+                    }
                 }
             }
         }
@@ -2071,6 +2145,7 @@ pub async fn im_onboarding_begin(
         ImPlatform::Weixin => begin_weixin(&input).await,
         ImPlatform::Dingtalk => dingtalk::begin().await,
         ImPlatform::Wecom => wecom::begin().await,
+        ImPlatform::Qqbot => qq::begin().await,
     }
 }
 
@@ -2083,6 +2158,7 @@ pub async fn im_onboarding_poll(
         ImPlatform::Weixin => poll_weixin(&input.flow_id).await,
         ImPlatform::Dingtalk => dingtalk::poll(&input.flow_id).await,
         ImPlatform::Wecom => wecom::poll(&input.flow_id).await,
+        ImPlatform::Qqbot => qq::poll(&input.flow_id).await,
     }
 }
 
@@ -2119,6 +2195,10 @@ where
             // 验证要连 WS，等的这几秒里也可能切档案。
             ensure_same_home(expected_home, &current_home()?)?;
         }
+    } else if input.platform == ImPlatform::Qqbot && qq::credentials_changed(&existing_env, &patch) {
+        qq::verify(&patch).await?;
+        // 预检需要请求 QQ 开放平台接口，等的这几秒里也可能切档案。
+        ensure_same_home(expected_home, &current_home()?)?;
     }
 
     let backup = write_env_patch(&path, input.platform, &patch)?;

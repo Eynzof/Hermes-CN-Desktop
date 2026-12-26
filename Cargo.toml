@@ -32,6 +32,8 @@ reqwest = { version = "0.12", default-features = false, features = [
 ] }
 cookie = "0.18"
 sha2 = "0.10"
+# Pure-Rust AES-256-GCM decryption for QQ scan-to-configure `bot_encrypt_secret` (commands/im_onboarding/qq.rs).
+aes-gcm = "0.10"
 ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }
 zip = "2"
 dirs = "6"

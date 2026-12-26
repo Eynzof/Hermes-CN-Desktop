@@ -185,10 +185,10 @@ describe("企业微信能力探测与旧内核守卫", () => {
     expect(kernelSupportsWecom([])).toBe(false);
     expect(
       detectImPlatformCapabilities([dingtalkPlatform(dingtalkCn5), wecomPlatform(wecomCn13)]),
-    ).toEqual({ dingtalk: true, wecom: false });
+    ).toEqual({ dingtalk: true, wecom: false, qqbot: false });
     expect(
       detectImPlatformCapabilities([dingtalkPlatform(dingtalkCn5), wecomPlatform(wecomCn14)]),
-    ).toEqual({ dingtalk: true, wecom: true });
+    ).toEqual({ dingtalk: true, wecom: true, qqbot: false });
     expect(sectionFromPath("/im/wecom")).toBe("wecom");
   });
 

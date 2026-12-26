@@ -89,15 +89,19 @@ export function useMessagingPlatform(platform: ImPlatform) {
 const DINGTALK_REQUIRED_KEY = "DINGTALK_DM_POLICY";
 /** cn.14 补丁后企业微信插件才把 WECOM_SECRET 标为 required=true；旧内核 cn.13 中为 false。 */
 const WECOM_REQUIRED_KEY = "WECOM_SECRET";
+/** cn.14 补丁（P-185）后 QQ 插件才在 env_vars 暴露 QQ_DM_POLICY；旧内核 cn.13 中无此键。 */
+const QQBOT_REQUIRED_KEY = "QQ_DM_POLICY";
 
 export interface ImPlatformCapabilities {
   dingtalk: boolean;
   wecom: boolean;
+  qqbot: boolean;
 }
 
 const UNSUPPORTED_CAPABILITIES: ImPlatformCapabilities = {
   dingtalk: false,
   wecom: false,
+  qqbot: false,
 };
 
 export function kernelSupportsDingtalk(platforms: readonly MessagingPlatformInfo[]): boolean {
@@ -114,12 +118,19 @@ export function kernelSupportsWecom(platforms: readonly MessagingPlatformInfo[])
   );
 }
 
+export function kernelSupportsQqbot(platforms: readonly MessagingPlatformInfo[]): boolean {
+  return platforms.some(
+    (item) => item.id === "qqbot" && item.env_vars.some((field) => field.key === QQBOT_REQUIRED_KEY),
+  );
+}
+
 export function detectImPlatformCapabilities(
   platforms: readonly MessagingPlatformInfo[],
 ): ImPlatformCapabilities {
   return {
     dingtalk: kernelSupportsDingtalk(platforms),
     wecom: kernelSupportsWecom(platforms),
+    qqbot: kernelSupportsQqbot(platforms),
   };
 }
 
@@ -148,6 +159,11 @@ export function useDingtalkSupported(): boolean | undefined {
 /** 当前内核能不能用企业微信接入。`undefined` = 还没读到；旧内核中 WECOM_SECRET.required=false 时返回 false。 */
 export function useWecomSupported(): boolean | undefined {
   return useImPlatformCapabilities()?.wecom;
+}
+
+/** 当前内核能不能用 QQ 接入。`undefined` = 还没读到；旧内核缺少 QQ_DM_POLICY 时返回 false。 */
+export function useQqbotSupported(): boolean | undefined {
+  return useImPlatformCapabilities()?.qqbot;
 }
 
 export function useTestMessagingPlatform(platform: ImPlatform) {

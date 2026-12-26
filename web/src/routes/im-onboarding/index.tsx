@@ -1,5 +1,5 @@
 import { Navigate, useLocation } from "react-router-dom";
-import { useDingtalkSupported, useWecomSupported } from "@/hooks/use-im-onboarding";
+import { useDingtalkSupported, useQqbotSupported, useWecomSupported } from "@/hooks/use-im-onboarding";
 import { FeishuRoute, FeishuScanSaveAction } from "./feishu";
 import { WeixinRoute } from "./weixin";
 import {
@@ -13,6 +13,11 @@ import {
   localizeWecomPlatform,
   localizeWecomTest,
 } from "./wecom";
+import {
+  QqRoute,
+  localizeQqPlatform,
+  localizeQqTest,
+} from "./qq";
 import {
   FEISHU_GROUP_SCOPE,
   FEISHU_RECOMMENDED_SCOPES,
@@ -35,6 +40,8 @@ export {
   MetaStrip,
   localizeDingtalkPlatform,
   localizeDingtalkTest,
+  localizeQqPlatform,
+  localizeQqTest,
   localizeWecomPlatform,
   localizeWecomTest,
   railPanels,
@@ -59,6 +66,13 @@ function WecomGate() {
   return supported ? <WecomRoute /> : <Navigate to="/im/feishu" replace />;
 }
 
+/** 旧内核（qqbot 缺少 QQ_DM_POLICY）不露出 QQ 接入页面，直接输入地址也回到飞书。 */
+function QqGate() {
+  const supported = useQqbotSupported();
+  if (supported === undefined) return null;
+  return supported ? <QqRoute /> : <Navigate to="/im/feishu" replace />;
+}
+
 export function ImOnboardingRoute() {
   const { pathname } = useLocation();
   const section = sectionFromPath(pathname);
@@ -66,5 +80,6 @@ export function ImOnboardingRoute() {
   if (section === "feishu") return <FeishuRoute />;
   if (section === "weixin") return <WeixinRoute />;
   if (section === "dingtalk") return <DingtalkGate />;
-  return <WecomGate />;
+  if (section === "wecom") return <WecomGate />;
+  return <QqGate />;
 }

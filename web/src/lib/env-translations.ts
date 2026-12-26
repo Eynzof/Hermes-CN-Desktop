@@ -275,6 +275,56 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
     description: "定时任务和通知默认发往的企业微信私聊会话（群聊不支持主动推送）。",
   },
 
+  // ── 消息平台：QQ ─────────────────────────────────────────────────────
+  QQ_APP_ID: {
+    label: "QQ 机器人 AppID",
+    description: "来自 QQ 开放平台（q.qq.com）的机器人 AppID，扫码绑定后自动获取或手动复制。",
+  },
+  QQ_CLIENT_SECRET: {
+    label: "QQ 机器人 AppSecret",
+    description: "来自 QQ 开放平台的机器人 Client Secret，只保存在当前档案。",
+  },
+  QQ_DM_POLICY: {
+    label: "QQ 私聊策略",
+    description: "默认 pairing，扫码人自动加入允许列表，陌生人私聊后由你在桌面端逐个点允许；也可设为 allowlist / open / disabled。",
+  },
+  QQ_GROUP_POLICY: {
+    label: "QQ 群聊策略",
+    description: "默认 pairing（不直接放开群聊），设为 open 后允许在 QQ 群聊中 @机器人；也支持 allowlist / disabled。",
+  },
+  QQ_ALLOWED_USERS: {
+    label: "QQ 允许用户",
+    description: "允许使用机器人的 QQ 用户 OpenID 白名单，多个值用英文逗号分隔。",
+  },
+  QQ_GROUP_ALLOWED_USERS: {
+    label: "QQ 允许群聊",
+    description: "允许交互的 QQ 群 OpenID 白名单，多个值用英文逗号分隔。",
+  },
+  QQ_ALLOW_ALL_USERS: {
+    label: "QQ 允许所有人",
+    description: "打开后，所有能找到机器人的 QQ 用户都可以让 Hermes 在这台电脑上做事，不建议打开。",
+  },
+  QQ_HOME_CHANNEL: {
+    label: "QQ Home Channel",
+    description: "定时任务和通知默认发往的 QQ 会话 OpenID（兼容旧键名，推荐与 QQBOT_HOME_CHANNEL 保持一致）。",
+  },
+  QQBOT_HOME_CHANNEL: {
+    label: "QQ Home Channel",
+    description: "定时任务结果和通知默认发往的 QQ 私聊、群聊或频道。",
+  },
+  QQBOT_HOME_CHANNEL_NAME: {
+    label: "QQ Home Channel 名称",
+    description: "QQ 默认会话在日志和状态输出中的显示名称。",
+  },
+  QQ_MARKDOWN_SUPPORT: {
+    label: "QQ Markdown 支持",
+    description: "是否在 QQ 回复中使用 Markdown（内核已内置 400/403 无权限时自动降级纯文本，一般无需手动调整）。",
+  },
+  QQ_SANDBOX: {
+    label: "QQ 沙箱模式",
+    description: "是否启用 QQ 开发测试沙箱模式。",
+  },
+
   // ── 消息平台：其他 IM / Webhook ──────────────────────────────────────
   TELEGRAM_BOT_TOKEN: {
     label: "Telegram Bot Token",
@@ -431,38 +481,6 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
   BLUEBUBBLES_ALLOW_ALL_USERS: {
     label: "BlueBubbles 允许所有用户",
     description: "是否允许所有 BlueBubbles 用户使用机器人。",
-  },
-  QQ_APP_ID: {
-    label: "QQ Bot App ID",
-    description: "来自 QQ 开放平台 q.qq.com 的机器人 App ID。",
-  },
-  QQ_CLIENT_SECRET: {
-    label: "QQ Bot Client Secret",
-    description: "来自 QQ 开放平台的机器人 Client Secret。",
-  },
-  QQ_ALLOWED_USERS: {
-    label: "QQ 允许用户",
-    description: "允许使用机器人的 QQ 用户 ID，多个值用英文逗号分隔。",
-  },
-  QQ_GROUP_ALLOWED_USERS: {
-    label: "QQ 允许群聊",
-    description: "允许交互的 QQ 群 ID，多个值用英文逗号分隔。",
-  },
-  QQ_ALLOW_ALL_USERS: {
-    label: "QQ 允许所有用户",
-    description: "是否允许所有 QQ 用户使用机器人。",
-  },
-  QQBOT_HOME_CHANNEL: {
-    label: "QQ Home Channel",
-    description: "定时任务结果和通知默认发往的 QQ 频道或群。",
-  },
-  QQBOT_HOME_CHANNEL_NAME: {
-    label: "QQ Home Channel 名称",
-    description: "QQ 默认频道或群的显示名称。",
-  },
-  QQ_SANDBOX: {
-    label: "QQ 沙箱模式",
-    description: "是否启用 QQ 开发测试沙箱模式。",
   },
   IRC_SERVER: {
     label: "IRC 服务器",

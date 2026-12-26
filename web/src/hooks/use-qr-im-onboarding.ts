@@ -15,7 +15,7 @@ import {
 import { useStatus } from "@/hooks/use-status";
 import { useVisibleInterval } from "@/hooks/use-visible-interval";
 
-export type QrImPlatform = "dingtalk" | "wecom";
+export type QrImPlatform = "dingtalk" | "wecom" | "qqbot";
 
 export interface QrImSave {
   state: "idle" | "saving" | "saved" | "failed";
@@ -81,10 +81,12 @@ function createPlatformSessionAtom(platform: QrImPlatform) {
 const PLATFORM_SESSION_ATOMS = {
   dingtalk: createPlatformSessionAtom("dingtalk"),
   wecom: createPlatformSessionAtom("wecom"),
+  qqbot: createPlatformSessionAtom("qqbot"),
 } as const;
 
 export const dingtalkSessionAtom = PLATFORM_SESSION_ATOMS.dingtalk;
 export const wecomSessionAtom = PLATFORM_SESSION_ATOMS.wecom;
+export const qqbotSessionAtom = PLATFORM_SESSION_ATOMS.qqbot;
 
 const TERMINAL = new Set(["confirmed", "expired", "denied", "failed"]);
 
