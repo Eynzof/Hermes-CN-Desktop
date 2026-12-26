@@ -87,6 +87,7 @@ import { BlobAvatar } from "@/components/bots/blob-avatar";
 import { WandermindsMark } from "@/components/brand/wanderminds-mark";
 import { SettingsHero } from "./settings-hero";
 import { ManagedRuntimePanel } from "./managed-runtime-panel";
+import { ArtifactSandboxOfflineSetting } from "@/components/artifacts/artifact-sandbox-setting";
 import s from "./settings.module.css";
 
 /* ── General ─────────────────────────────────────────────────────────── */
@@ -207,6 +208,7 @@ export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
       <Row label="使用统计" sub={<>{TELEMETRY_SETTINGS_SUMMARY}<button type="button" className={s.inlineLinkButton} onClick={() => void openExternalUrl(TELEMETRY_PRIVACY_URL)}>隐私说明</button></>} right={
         <RadioGroup value={telemetryEnabled ? "on" : "off"} options={[{ value: "off", label: "关闭" }, { value: "on", label: "开启" }]} onChange={(v) => setTelemetryEnabled(v === "on")} />
       } />
+      <ArtifactSandboxOfflineSetting />
       <ApprovalModeSection />
     </div>
   );

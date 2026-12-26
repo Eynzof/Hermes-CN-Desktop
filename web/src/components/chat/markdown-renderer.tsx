@@ -19,6 +19,8 @@ import "katex/dist/katex.min.css";
 import { MessageImage } from "./message-image";
 import { isImageReference } from "@/lib/message-images";
 import { remarkSoftBreaks } from "./remark-soft-breaks";
+import { ArtifactCard } from "@/components/artifacts/artifact-card";
+import { splitMarkdownWithArtifacts } from "@/components/artifacts/artifact-detection";
 import s from "./markdown-renderer.module.css";
 
 interface MarkdownTextProps {
@@ -643,9 +645,19 @@ export const MarkdownText = memo(function MarkdownText({
   text,
   streaming = false,
 }: MarkdownTextProps) {
+  const segments = useMemo(
+    () => splitMarkdownWithArtifacts(text, streaming),
+    [streaming, text],
+  );
+  const hasArtifacts =
+    segments.length > 1 || (segments.length === 1 && segments[0]?.type === "artifact");
+
   const normalizedText = useMemo(
-    () => normalizeTexMathDelimiters(normalizeMarkdownImageDestinations(text)),
-    [text],
+    () =>
+      hasArtifacts
+        ? ""
+        : normalizeTexMathDelimiters(normalizeMarkdownImageDestinations(text)),
+    [hasArtifacts, text],
   );
   // Streamdown 用低优先级更新换正文，回复正在输出时会一直排不上，界面停在旧文字。
   // 接着往下写没关系；整段换成另一段（刷新后历史补到前面、各段顺移）时必须重建，
@@ -656,23 +668,63 @@ export const MarkdownText = memo(function MarkdownText({
     segment.current = { text, generation: segment.current.generation + (continued ? 0 : 1) };
   }
 
+  if (!hasArtifacts) {
+    return (
+      <Streamdown
+        key={segment.current.generation}
+        className={s.markdownRoot}
+        components={streamdownComponents}
+        controls={streamdownControls}
+        dir="auto"
+        isAnimating={streaming}
+        lineNumbers={false}
+        linkSafety={streamdownLinkSafety}
+        mode="streaming"
+        plugins={streamdownPlugins}
+        rehypePlugins={streamdownRehypePlugins}
+        remarkPlugins={streamdownRemarkPlugins}
+        translations={streamdownTranslations}
+      >
+        {normalizedText}
+      </Streamdown>
+    );
+  }
+
   return (
-    <Streamdown
-      key={segment.current.generation}
-      className={s.markdownRoot}
-      components={streamdownComponents}
-      controls={streamdownControls}
-      dir="auto"
-      isAnimating={streaming}
-      lineNumbers={false}
-      linkSafety={streamdownLinkSafety}
-      mode="streaming"
-      plugins={streamdownPlugins}
-      rehypePlugins={streamdownRehypePlugins}
-      remarkPlugins={streamdownRemarkPlugins}
-      translations={streamdownTranslations}
-    >
-      {normalizedText}
-    </Streamdown>
+    <div key={segment.current.generation} className={s.markdownRoot}>
+      {segments.map((part, index) => {
+        if (part.type === "artifact") {
+          return (
+            <ArtifactCard
+              key={`artifact-${part.artifact.kind}-${index}`}
+              artifact={part.artifact}
+              streaming={streaming}
+            />
+          );
+        }
+        const normalizedPart = normalizeTexMathDelimiters(
+          normalizeMarkdownImageDestinations(part.text),
+        );
+        return (
+          <Streamdown
+            key={`md-${index}`}
+            className={s.markdownRoot}
+            components={streamdownComponents}
+            controls={streamdownControls}
+            dir="auto"
+            isAnimating={streaming && index === segments.length - 1}
+            lineNumbers={false}
+            linkSafety={streamdownLinkSafety}
+            mode="streaming"
+            plugins={streamdownPlugins}
+            rehypePlugins={streamdownRehypePlugins}
+            remarkPlugins={streamdownRemarkPlugins}
+            translations={streamdownTranslations}
+          >
+            {normalizedPart}
+          </Streamdown>
+        );
+      })}
+    </div>
   );
 });

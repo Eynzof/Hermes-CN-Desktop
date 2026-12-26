@@ -13,6 +13,7 @@ import type {
   ApiRequestInput,
   ApiRequestResult,
   ApplyConnectionResult,
+  ArtifactSandboxInfo,
   BackupExportResult,
   BackupImportResult,
   ConfigMigrationImportInput,
@@ -367,6 +368,26 @@ const tauriBridge = {
 
   async saveDownloadFile(input: SaveDownloadFileInput): Promise<SaveDownloadFileResult> {
     return invokeCommand("save_download_file", { input });
+  },
+
+  async artifactSandboxInfo(): Promise<ArtifactSandboxInfo> {
+    return invokeCommand("artifact_sandbox_info");
+  },
+
+  async setArtifactSandboxOffline(offline: boolean): Promise<ArtifactSandboxInfo> {
+    return invokeCommand("set_artifact_sandbox_offline", { offline });
+  },
+
+  async revealInFileManager(path: string): Promise<void> {
+    return invokeCommand("reveal_in_file_manager", { path });
+  },
+
+  async openArtifactInBrowser(url: string): Promise<void> {
+    return invokeCommand("open_artifact_in_browser", { url });
+  },
+
+  async saveArtifactExport(defaultFilename: string, contentBase64: string): Promise<string | null> {
+    return invokeCommand("save_artifact_export", { defaultFilename, contentBase64 });
   },
 
   async exportDebugBundle(input?: ExportDebugBundleInput): Promise<ExportDebugBundleResult> {

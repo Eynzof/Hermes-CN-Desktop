@@ -1,4 +1,4 @@
-import type { FsEntry, SessionSummary, SkillInfo } from "@hermes/protocol";
+import type { ArtifactSummary, FsEntry, SessionSummary, SkillInfo } from "@hermes/protocol";
 import { resolveSkillOrigin } from "@/lib/skill-origin";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { sessionRoute } from "@/lib/session-profile";
@@ -7,6 +7,7 @@ import type { WorkspaceProject } from "@/lib/workspaces";
 
 export type CommandPaletteGroupId =
   | "commands"
+  | "artifacts"
   | "wanderMemory"
   | "sessions"
   | "projects"
@@ -15,6 +16,7 @@ export type CommandPaletteGroupId =
 
 export type CommandPaletteIconKey =
   | "analytics"
+  | "artifact"
   | "backup"
   | "config"
   | "console"
@@ -71,16 +73,18 @@ interface BuildCommandPaletteItemsInput {
   projects?: readonly WorkspaceProject[] | null;
   skills?: readonly SkillInfo[] | null;
   files?: readonly CommandPaletteFileCandidate[] | null;
+  artifacts?: readonly ArtifactSummary[] | null;
 }
 
 interface FilterOptions {
   maxPerGroup?: number;
 }
 
-const GROUP_ORDER: CommandPaletteGroupId[] = ["commands", "wanderMemory", "sessions", "projects", "skills", "files"];
+const GROUP_ORDER: CommandPaletteGroupId[] = ["commands", "artifacts", "wanderMemory", "sessions", "projects", "skills", "files"];
 
 export const COMMAND_PALETTE_GROUP_LABELS: Record<CommandPaletteGroupId, string> = {
   commands: "命令",
+  artifacts: "产物库",
   wanderMemory: "Wander 记忆",
   sessions: "对话",
   projects: "项目",
@@ -132,6 +136,27 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
     action: { type: "navigate", to: "/kanban" },
     defaultVisible: true,
     priority: 3,
+  },
+  {
+    id: "command-artifacts",
+    group: "commands",
+    label: "产物库",
+    subtitle: "/artifacts · 浏览、搜索和预览页面、幻灯片、文档与代码产物",
+    keywords: ["artifacts", "artifact", "slides", "page", "svg", "report", "产物", "产物库", "幻灯片", "报告"],
+    icon: "artifact",
+    action: { type: "navigate", to: "/artifacts" },
+    defaultVisible: true,
+    priority: 3,
+  },
+  {
+    id: "command-artifact-sandbox-offline",
+    group: "commands",
+    label: "HTML 产物沙箱纯离线模式",
+    subtitle: "/common#artifact-sandbox · 切换 HTML 产物沙箱是否禁止外链 CDN",
+    keywords: ["artifact", "sandbox", "offline", "csp", "沙箱", "纯离线", "离线模式", "产物安全"],
+    icon: "settings",
+    action: { type: "navigate", to: "/common#artifact-sandbox" },
+    priority: 13,
   },
   {
     id: "command-kanban-new-task",
@@ -465,14 +490,51 @@ export function buildFileItems(files: readonly CommandPaletteFileCandidate[]): C
   }));
 }
 
+export function buildArtifactItems(artifacts: readonly ArtifactSummary[]): CommandPaletteItem[] {
+  return [...artifacts]
+    .slice(0, 50)
+    .map((artifact, index) =>
+      makeNavigateItem({
+        id: `artifact-${artifact.slug}`,
+        group: "artifacts",
+        label: artifact.title,
+        subtitle: [
+          artifact.kind,
+          `v${artifact.current_version}`,
+          artifact.project || artifact.entry_file,
+          artifact.summary ? artifact.summary.slice(0, 48) : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        keywords: [
+          artifact.slug,
+          artifact.title,
+          artifact.kind,
+          artifact.entry_file,
+          artifact.project ?? "",
+          artifact.summary ?? "",
+          artifact.session_title ?? "",
+          "artifact",
+          "产物",
+        ].filter(Boolean),
+        icon: "artifact",
+        to: `/artifacts?slug=${encodeURIComponent(artifact.slug)}`,
+        defaultVisible: index < 4,
+        priority: index,
+      }),
+    );
+}
+
 export function buildCommandPaletteItems({
   sessions,
   projects,
   skills,
   files,
+  artifacts,
 }: BuildCommandPaletteItemsInput): CommandPaletteItem[] {
   return [
     ...COMMAND_PALETTE_COMMANDS,
+    ...buildArtifactItems(artifacts ?? []),
     ...buildSessionItems(sessions ?? []),
     ...buildProjectItems(projects ?? []),
     ...buildSkillItems(skills ?? []),

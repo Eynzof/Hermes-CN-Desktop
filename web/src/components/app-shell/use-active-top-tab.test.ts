@@ -21,6 +21,12 @@ describe("TOP_TABS", () => {
     expect(tabFor("/kanban")).toBe("workbench");
   });
 
+  it("keeps artifacts library under the 01 workbench tab without adding a 6th top tab", () => {
+    expect(tabFor("/artifacts")).toBe("workbench");
+    expect(tabFor("/artifacts/demo")).toBe("workbench");
+    expect(tabFor("/artifactsx")).toBeUndefined();
+  });
+
   it("keeps group chat under the 01 workbench tab", () => {
     expect(tabFor("/groups")).toBe("workbench");
     expect(tabFor("/groups/room-123")).toBe("workbench");

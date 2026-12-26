@@ -549,6 +549,13 @@ export function useGateway() {
       // The kernel posts completion before its usage writer has necessarily flushed.
       setTimeout(() => void queryClient.invalidateQueries({ queryKey: ["analytics", activeProfile] }), 500);
     }
+    if (
+      event.type === "artifact.created" ||
+      event.type === "artifact.updated" ||
+      event.type === "artifact.deleted"
+    ) {
+      void queryClient.invalidateQueries({ queryKey: ["artifacts"] });
+    }
   }, [activeProfile, applyGatewayEvent, queryClient]);
 
   const activeRuntime = gwSessionId ? runtimeBySession[gwSessionId] : undefined;

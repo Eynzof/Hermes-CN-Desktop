@@ -44,6 +44,7 @@ export const TOP_TABS: readonly TopTabDef[] = [
       path.startsWith("/history") ||
       path.startsWith("/projects") ||
       path.startsWith("/kanban") ||
+      isRoute(path, "/artifacts") ||
       isRoute(path, "/groups") ||
       isRoute(path, "/agents"),
   },

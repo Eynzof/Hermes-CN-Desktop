@@ -1,0 +1,250 @@
+import { createContext, useContext, useEffect, useState } from "react";
+import {
+  ChevronDown,
+  ChevronUp,
+  Code2,
+  ExternalLink,
+  FileText,
+  Globe,
+  Image as ImageIcon,
+  Layers,
+  Presentation,
+  Sparkles,
+} from "lucide-react";
+import type { ArtifactKind } from "@hermes/protocol";
+import {
+  createArtifact,
+  isHttpNotFoundError,
+  type ActiveArtifactSelection,
+} from "@/hooks/use-artifacts";
+import { ARTIFACT_KIND_LABELS } from "./artifact-meta";
+import type { DetectedArtifactBlock } from "./artifact-detection";
+import s from "./artifacts.module.css";
+
+export interface ArtifactChatContextValue {
+  /** Persistent session ID for idempotent `source: "auto"` persistence. */
+  sessionId?: string;
+  sessionTitle?: string;
+  /** Opens right-rail `PreviewRail` on the `artifacts` tab with the selected artifact. */
+  openArtifact: (selection: ActiveArtifactSelection) => void;
+}
+
+export const ArtifactChatContext = createContext<ArtifactChatContextValue | null>(null);
+
+// Module-level deduplication cache keyed by `${sessionId}:${contentHash}`.
+// Guarantees each detected chat artifact persists at most once per session
+// without spamming `POST /api/artifacts` across re-renders, while still letting
+// subsequent clicks jump straight to the persisted slug.
+const persistedSlugByKey = new Map<string, string>();
+const inFlightPersistKeys = new Set<string>();
+let artifactsEndpointUnavailable = false;
+
+export function resetArtifactCardPersistenceCacheForTests(): void {
+  persistedSlugByKey.clear();
+  inFlightPersistKeys.clear();
+  artifactsEndpointUnavailable = false;
+}
+
+function IconForKind({ kind }: { kind: ArtifactKind }) {
+  switch (kind) {
+    case "page":
+      return <Globe size={16} aria-hidden="true" />;
+    case "slides":
+      return <Presentation size={16} aria-hidden="true" />;
+    case "svg":
+      return <Sparkles size={16} aria-hidden="true" />;
+    case "markdown":
+      return <FileText size={16} aria-hidden="true" />;
+    case "image":
+      return <ImageIcon size={16} aria-hidden="true" />;
+    case "files":
+      return <Layers size={16} aria-hidden="true" />;
+    default:
+      return <Code2 size={16} aria-hidden="true" />;
+  }
+}
+
+export interface ArtifactCardProps {
+  artifact: DetectedArtifactBlock;
+  streaming?: boolean;
+}
+
+/**
+ * Compact inline chat card for threshold-exceeding HTML/SVG/Slides/Code fences.
+ *
+ * Strictly enforces `no-hijack`: NEVER auto-opens or switches `PreviewRail`
+ * while streaming or upon completion. Only an explicit click opens the right
+ * rail. Once complete, silently persists via idempotent `(session_id, content_hash)`
+ * `POST /api/artifacts` (`source: "auto"`).
+ */
+export function ArtifactCard({ artifact, streaming = false }: ArtifactCardProps) {
+  const chatCtx = useContext(ArtifactChatContext);
+  const [expanded, setExpanded] = useState(false);
+  const persistKey = chatCtx?.sessionId ? `${chatCtx.sessionId}:${artifact.contentHash}` : null;
+  const [persistedSlug, setPersistedSlug] = useState<string | null>(() =>
+    persistKey ? (persistedSlugByKey.get(persistKey) ?? null) : null,
+  );
+
+  // Silent idempotent auto-persistence after the message finishes streaming.
+  useEffect(() => {
+    if (streaming || artifact.incomplete || !chatCtx?.sessionId || !persistKey) return;
+    if (artifactsEndpointUnavailable) return;
+
+    const existing = persistedSlugByKey.get(persistKey);
+    if (existing) {
+      if (persistedSlug !== existing) setPersistedSlug(existing);
+      return;
+    }
+    if (inFlightPersistKeys.has(persistKey)) return;
+
+    let cancelled = false;
+    inFlightPersistKeys.add(persistKey);
+
+    void createArtifact({
+      title: artifact.title,
+      kind: artifact.kind,
+      source: "auto",
+      session_id: chatCtx.sessionId,
+      session_title: chatCtx.sessionTitle ?? null,
+      entry_file: artifact.entryFile,
+      content: artifact.content,
+      language: artifact.kind === "code" ? artifact.language || null : null,
+      content_hash: artifact.contentHash,
+    })
+      .then((detail) => {
+        persistedSlugByKey.set(persistKey, detail.slug);
+        if (!cancelled) setPersistedSlug(detail.slug);
+      })
+      .catch((error) => {
+        // Older kernels (e.g. cn.13 returning 404) stop issuing redundant POSTs
+        // and silently fall back to inline preview without breaking chat UX.
+        if (isHttpNotFoundError(error)) {
+          artifactsEndpointUnavailable = true;
+        }
+      })
+      .finally(() => {
+        inFlightPersistKeys.delete(persistKey);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    artifact.content,
+    artifact.contentHash,
+    artifact.entryFile,
+    artifact.incomplete,
+    artifact.kind,
+    artifact.language,
+    artifact.title,
+    chatCtx?.sessionId,
+    chatCtx?.sessionTitle,
+    persistKey,
+    persistedSlug,
+    streaming,
+  ]);
+
+  const isGenerating = streaming && artifact.incomplete;
+  const kindLabel = ARTIFACT_KIND_LABELS[artifact.kind];
+
+  const handleOpenPreview = () => {
+    if (!chatCtx) {
+      setExpanded((v) => !v);
+      return;
+    }
+    const slug = persistedSlug ?? (persistKey ? persistedSlugByKey.get(persistKey) ?? null : null);
+    chatCtx.openArtifact({
+      slug,
+      view: artifact.kind === "code" ? "source" : "preview",
+      inlineDraft: {
+        id: artifact.contentHash,
+        title: artifact.title,
+        kind: artifact.kind,
+        content: artifact.content,
+        language: artifact.language || null,
+        entryFile: artifact.entryFile,
+        sessionId: chatCtx.sessionId ?? null,
+        contentHash: artifact.contentHash,
+      },
+    });
+  };
+
+  return (
+    <div
+      className={s.inlineCard}
+      data-testid="chat-artifact-card"
+      data-artifact-kind={artifact.kind}
+      data-streaming={isGenerating ? "true" : undefined}
+    >
+      <div className={s.inlineCardHead}>
+        <button
+          type="button"
+          className={s.inlineCardTrigger}
+          onClick={handleOpenPreview}
+          aria-label={`打开产物预览：${artifact.title}`}
+        >
+          <span className={s.inlineCardIcon}>
+            <IconForKind kind={artifact.kind} />
+          </span>
+          <span className={s.inlineCardInfo}>
+            <span className={s.inlineCardTitleRow}>
+              <span className={s.inlineCardTitle}>{artifact.title}</span>
+              <span className={s.assetBadge}>{kindLabel}</span>
+              {isGenerating ? <span className={s.assetBadge}>正在生成…</span> : null}
+            </span>
+            <span className={s.inlineCardMeta}>
+              <span>{artifact.entryFile}</span>
+              <span>·</span>
+              <span>{artifact.lineCount} 行</span>
+              <span>·</span>
+              <span>{artifact.charCount} 字符</span>
+              {persistedSlug ? (
+                <>
+                  <span>·</span>
+                  <span>已收纳</span>
+                </>
+              ) : null}
+            </span>
+          </span>
+        </button>
+
+        <div className={s.inlineCardActions}>
+          {chatCtx ? (
+            <button
+              type="button"
+              className={s.actionBtn}
+              onClick={handleOpenPreview}
+            >
+              <ExternalLink size={12} aria-hidden="true" />
+              右栏预览
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className={s.actionBtn}
+            aria-expanded={expanded}
+            onClick={() => setExpanded((v) => !v)}
+          >
+            {expanded ? (
+              <>
+                <ChevronUp size={12} aria-hidden="true" />
+                收起源码
+              </>
+            ) : (
+              <>
+                <ChevronDown size={12} aria-hidden="true" />
+                展开源码
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {expanded ? (
+        <pre className={s.inlineCardSource}>
+          <code>{artifact.content}</code>
+        </pre>
+      ) : null}
+    </div>
+  );
+}

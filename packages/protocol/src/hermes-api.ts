@@ -57,6 +57,13 @@ export const StatusResponse = z.object({
   restart_drain_timeout: z.number().nullable().optional(),
   auth_required: z.boolean().optional(),
   auth_providers: z.unknown().optional(),
+  capabilities: z
+    .object({
+      artifacts: z.boolean().optional(),
+      report_export: z.boolean().optional(),
+    })
+    .passthrough()
+    .optional(),
 });
 export type StatusResponse = z.infer<typeof StatusResponse>;
 

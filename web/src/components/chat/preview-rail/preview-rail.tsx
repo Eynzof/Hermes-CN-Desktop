@@ -24,6 +24,7 @@ import { FilePreviewTab } from "./file-preview-tab";
 import { ReviewTab } from "./review-tab";
 import { TerminalTab } from "./terminal-tab";
 import { LogsTab } from "./logs-tab";
+import { ArtifactsTab } from "./artifacts-tab";
 import { PanelResizeHandle, usePanelWidth } from "../panel-resize";
 import { runtime } from "@/lib/runtime";
 import s from "./preview-rail.module.css";
@@ -45,11 +46,6 @@ const TABS: Array<{ key: PreviewPanel; label: string; icon: typeof Globe; hidden
   { key: "review", label: "改动", icon: GitPullRequest },
   { key: "terminal", label: "终端", icon: TerminalSquare },
   { key: "logs", label: "日志", icon: ScrollText },
-];
-
-// Tabs planned but blocked on backend (PRD §5 P0: artifact manifest). Shown
-// disabled so the layout matches the target spec.
-const PENDING_TABS: Array<{ key: string; label: string; icon: typeof Globe }> = [
   { key: "artifacts", label: "产物", icon: Package },
 ];
 
@@ -109,18 +105,6 @@ export function PreviewRail({ sessionId, workspaceRoot, active, onSelect, onClos
               ) : null}
             </button>
           ))}
-          {PENDING_TABS.map(({ key, label, icon: Icon }) => (
-            <button
-              key={key}
-              type="button"
-              className={s.tab}
-              disabled
-              title="即将推出"
-            >
-              <Icon size={12} aria-hidden />
-              {label}
-            </button>
-          ))}
         </div>
         <button className={s.close} type="button" onClick={onClose} aria-label="关闭预览面板">
           <X size={16} aria-hidden />
@@ -144,6 +128,7 @@ export function PreviewRail({ sessionId, workspaceRoot, active, onSelect, onClos
         ) : null}
         {!remote && active === "terminal" ? <TerminalTab /> : null}
         {active === "logs" ? <LogsTab /> : null}
+        {active === "artifacts" ? <ArtifactsTab sessionId={sessionId} /> : null}
       </div>
     </aside>
   );

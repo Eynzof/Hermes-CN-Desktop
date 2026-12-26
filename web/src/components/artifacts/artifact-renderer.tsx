@@ -1,0 +1,551 @@
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import {
+  Check,
+  Code2,
+  Copy,
+  Download,
+  ExternalLink,
+  Eye,
+  FileCode2,
+  FolderOpen,
+  MessageSquare,
+  Trash2,
+} from "lucide-react";
+import { LoadingState, useTheme } from "@hermes/shared-ui";
+import type { ArtifactDetail, ArtifactKind, ArtifactVersionSummary } from "@hermes/protocol";
+import {
+  encodeUtf8ToBase64,
+  hasRevealInFileManagerBridge,
+  openArtifactUrlInBrowser,
+  revealArtifactInFileManager,
+  saveArtifactExportFile,
+  useArtifactContent,
+  useArtifactSandboxInfo,
+  type ArtifactViewMode,
+  type InlineArtifactDraft,
+} from "@/hooks/use-artifacts";
+import { sessionRoute } from "@/lib/session-profile";
+import {
+  ARTIFACT_KIND_LABELS,
+  canToggleArtifactSourceView,
+  resolveArtifactFileUrl,
+  sanitizeExportFilename,
+} from "./artifact-meta";
+import { resolveArtifactThemeMode } from "./artifact-theme";
+import s from "./artifacts.module.css";
+
+// All heavy renderers are lazy-loaded so startup and chat routes stay lean.
+const LazyPageRenderer = lazy(() =>
+  import("./page-renderer").then((m) => ({ default: m.PageRenderer })),
+);
+const LazySlidesRenderer = lazy(() =>
+  import("./slides-renderer").then((m) => ({ default: m.SlidesRenderer })),
+);
+const LazyMarkdownRendererView = lazy(() =>
+  import("./markdown-renderer-view").then((m) => ({ default: m.MarkdownRendererView })),
+);
+const LazySvgRenderer = lazy(() =>
+  import("./svg-renderer").then((m) => ({ default: m.SvgRenderer })),
+);
+const LazyCodeRenderer = lazy(() =>
+  import("./code-renderer").then((m) => ({ default: m.CodeRenderer })),
+);
+const LazyImageRenderer = lazy(() =>
+  import("./image-renderer").then((m) => ({ default: m.ImageRenderer })),
+);
+const LazyPdfRenderer = lazy(() =>
+  import("./pdf-renderer").then((m) => ({ default: m.PdfRenderer })),
+);
+const LazyFilesRenderer = lazy(() =>
+  import("./files-renderer").then((m) => ({ default: m.FilesRenderer })),
+);
+const LazyLinkRenderer = lazy(() =>
+  import("./link-renderer").then((m) => ({ default: m.LinkRenderer })),
+);
+
+export interface ArtifactRendererProps {
+  /** Persisted artifact detail from Core REST API. */
+  artifact?: ArtifactDetail | null;
+  /** Optional inline draft when previewing an unpersisted chat artifact card. */
+  inlineDraft?: InlineArtifactDraft | null;
+  /** Selected version override (defaults to `artifact.current_version`). */
+  version?: number | null;
+  onVersionChange?: (version: number) => void;
+  /** Controlled or uncontrolled view mode (`preview | source`). */
+  view?: ArtifactViewMode;
+  onViewChange?: (view: ArtifactViewMode) => void;
+  /** Show the 「回到原会话」 button when `session_id` is available. */
+  showBackToSession?: boolean;
+  /** Optional delete action (e.g. inside `/artifacts` detail drawer). */
+  onDelete?: (artifact: ArtifactDetail) => void;
+}
+
+function isTextualContentKind(kind: ArtifactKind): boolean {
+  return (
+    kind === "page" ||
+    kind === "slides" ||
+    kind === "markdown" ||
+    kind === "svg" ||
+    kind === "code" ||
+    kind === "files"
+  );
+}
+
+function formatVersionOption(v: ArtifactVersionSummary): string {
+  return v.label ? `v${v.version} · ${v.label}` : `v${v.version}`;
+}
+
+export function ArtifactRenderer({
+  artifact,
+  inlineDraft,
+  version: controlledVersion,
+  onVersionChange,
+  view: controlledView,
+  onViewChange,
+  showBackToSession = true,
+  onDelete,
+}: ArtifactRendererProps) {
+  const navigate = useNavigate();
+  const { config } = useTheme();
+  const [internalView, setInternalView] = useState<ArtifactViewMode>("preview");
+  const [internalVersion, setInternalVersion] = useState<number | null>(null);
+  const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [notice, setNotice] = useState<{ tone: "ok" | "error" | "info"; message: string } | null>(null);
+
+  const view = controlledView ?? internalView;
+  const setView = (next: ArtifactViewMode) => {
+    setInternalView(next);
+    if (next === "preview" && kind === "files") {
+      setSelectedFile(null);
+    }
+    onViewChange?.(next);
+  };
+
+  const slug = artifact?.slug ?? null;
+  const kind: ArtifactKind = artifact?.kind ?? inlineDraft?.kind ?? "code";
+  const title = artifact?.title ?? inlineDraft?.title ?? "未命名产物";
+  const entryFile = artifact?.entry_file ?? inlineDraft?.entryFile ?? "artifact.txt";
+  const activeVersion =
+    controlledVersion ?? internalVersion ?? artifact?.current_version ?? 1;
+  const activePath = selectedFile ?? entryFile;
+  const versions = artifact?.versions ?? [];
+  const currentFiles = artifact?.current_files ?? [];
+
+  // Reset selected sub-file and notice whenever switching artifacts.
+  useEffect(() => {
+    setSelectedFile(null);
+    setInternalVersion(null);
+    setNotice(null);
+  }, [slug, inlineDraft?.id]);
+
+  const sandboxQuery = useArtifactSandboxInfo(
+    Boolean(slug) && (kind === "page" || kind === "pdf" || kind === "image"),
+  );
+  const sandboxInfo = sandboxQuery.data ?? null;
+
+  // Fetch textual/binary content when needed (for source view, text renderers, or export fallback).
+  const needsContent =
+    Boolean(slug) &&
+    (view === "source" ||
+      isTextualContentKind(kind) ||
+      (kind === "image" && !sandboxInfo));
+
+  const contentQuery = useArtifactContent(slug, activeVersion, activePath, {
+    enabled: needsContent,
+  });
+
+  const textContent = useMemo(() => {
+    if (contentQuery.data) {
+      return contentQuery.data.encoding === "utf-8" ? contentQuery.data.content : null;
+    }
+    if (!slug && inlineDraft) {
+      return inlineDraft.content;
+    }
+    return null;
+  }, [contentQuery.data, inlineDraft, slug]);
+
+  const streamUrl = useMemo(() => {
+    if (!slug) return null;
+    try {
+      return resolveArtifactFileUrl(sandboxInfo, {
+        slug,
+        version: activeVersion,
+        path: activePath,
+        mode: resolveArtifactThemeMode(config.theme),
+        theme: config.theme,
+      });
+    } catch {
+      return null;
+    }
+  }, [activePath, activeVersion, config.theme, sandboxInfo, slug]);
+
+  const imageSrc = useMemo(() => {
+    if (kind !== "image") return "";
+    if (sandboxInfo && streamUrl) return streamUrl;
+    if (contentQuery.data?.encoding === "base64") {
+      return `data:${contentQuery.data.mime_type || "image/png"};base64,${contentQuery.data.content}`;
+    }
+    return streamUrl ?? "";
+  }, [contentQuery.data, kind, sandboxInfo, streamUrl]);
+
+  const canToggleSource = canToggleArtifactSourceView(kind);
+  const effectiveView: ArtifactViewMode =
+    kind === "code" ? "source" : canToggleSource ? view : "preview";
+  const showFilePicker = currentFiles.length > 1 && (effectiveView === "source" || kind === "page");
+  const canRevealLocal = Boolean(artifact?.file_path && hasRevealInFileManagerBridge());
+  const browserUrl =
+    kind === "link"
+      ? artifact?.url?.trim() || null
+      : kind === "page" || kind === "pdf"
+        ? sandboxInfo && streamUrl
+          ? streamUrl
+          : null
+        : null;
+
+  const pushNotice = (tone: "ok" | "error" | "info", message: string) => {
+    setNotice({ tone, message });
+  };
+
+  const handleCopy = async () => {
+    const copyPayload =
+      kind === "link"
+        ? artifact?.url ?? ""
+        : textContent ?? "";
+    if (!copyPayload) return;
+    try {
+      await navigator.clipboard.writeText(copyPayload);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      pushNotice("error", "复制失败，请手动选中复制");
+    }
+  };
+
+  const handleSaveAs = async () => {
+    try {
+      const ext = activePath.includes(".")
+        ? activePath.split(".").pop() || "txt"
+        : kind === "page"
+          ? "html"
+          : kind === "slides" || kind === "markdown"
+            ? "md"
+            : kind === "svg"
+              ? "svg"
+              : kind === "pdf"
+                ? "pdf"
+                : "txt";
+      const filename = activePath.includes(".")
+        ? activePath.split("/").pop() || sanitizeExportFilename(title, ext)
+        : sanitizeExportFilename(title, ext);
+
+      if (contentQuery.data) {
+        const base64 =
+          contentQuery.data.encoding === "base64"
+            ? contentQuery.data.content
+            : encodeUtf8ToBase64(contentQuery.data.content);
+        const saved = await saveArtifactExportFile(filename, base64, contentQuery.data.mime_type);
+        if (saved) pushNotice("ok", `已保存到：${saved}`);
+        return;
+      }
+
+      if (textContent !== null) {
+        const saved = await saveArtifactExportFile(
+          filename,
+          encodeUtf8ToBase64(textContent),
+          "text/plain;charset=utf-8",
+        );
+        if (saved) pushNotice("ok", `已保存到：${saved}`);
+        return;
+      }
+
+      if (slug) {
+        const { getArtifactContent } = await import("@/hooks/use-artifacts");
+        const fetched = await getArtifactContent(slug, activeVersion, activePath);
+        const base64 =
+          fetched.encoding === "base64"
+            ? fetched.content
+            : encodeUtf8ToBase64(fetched.content);
+        const saved = await saveArtifactExportFile(filename, base64, fetched.mime_type);
+        if (saved) pushNotice("ok", `已保存到：${saved}`);
+      }
+    } catch (error) {
+      pushNotice("error", error instanceof Error ? error.message : "另存为失败");
+    }
+  };
+
+  const handleReveal = async () => {
+    if (!artifact?.file_path) return;
+    try {
+      await revealArtifactInFileManager(artifact.file_path);
+    } catch (error) {
+      pushNotice("error", error instanceof Error ? error.message : "无法在文件管理器中显示");
+    }
+  };
+
+  const handleOpenBrowser = async () => {
+    if (!browserUrl) return;
+    try {
+      await openArtifactUrlInBrowser(browserUrl);
+    } catch (error) {
+      pushNotice("error", error instanceof Error ? error.message : "无法在浏览器中打开");
+    }
+  };
+
+  const handleBackToSession = () => {
+    if (!artifact?.session_id) return;
+    navigate(sessionRoute(artifact.session_id, artifact.profile));
+  };
+
+  if (!artifact && !inlineDraft) {
+    return <div className={s.emptyState}>选择一个产物以在此预览。</div>;
+  }
+
+  return (
+    <div className={s.root} data-testid="artifact-renderer" data-artifact-kind={kind}>
+      {/* Unified Action Bar */}
+      <header className={s.actionBar}>
+        <div className={s.actionGroup}>
+          {canToggleSource ? (
+            <div className={s.segmented} role="tablist" aria-label="产物视图切换">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveView === "preview"}
+                className={s.segBtn}
+                data-active={effectiveView === "preview" ? "true" : undefined}
+                onClick={() => setView("preview")}
+              >
+                <Eye size={12} aria-hidden="true" />
+                预览
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveView === "source"}
+                className={s.segBtn}
+                data-active={effectiveView === "source" ? "true" : undefined}
+                onClick={() => setView("source")}
+              >
+                <Code2 size={12} aria-hidden="true" />
+                源码
+              </button>
+            </div>
+          ) : (
+            <span className={s.assetBadge}>{ARTIFACT_KIND_LABELS[kind]}</span>
+          )}
+
+          {versions.length > 0 ? (
+            <select
+              className={s.select}
+              aria-label="切换产物版本"
+              value={activeVersion}
+              onChange={(event) => {
+                const next = Number(event.target.value);
+                setInternalVersion(next);
+                onVersionChange?.(next);
+              }}
+            >
+              {[...versions]
+                .sort((a, b) => b.version - a.version)
+                .map((ver) => (
+                  <option key={ver.version} value={ver.version}>
+                    {formatVersionOption(ver)}
+                  </option>
+                ))}
+            </select>
+          ) : null}
+        </div>
+
+        <div className={s.actionGroup}>
+          {textContent !== null || (kind === "link" && artifact?.url) ? (
+            <button type="button" className={s.actionBtn} onClick={() => void handleCopy()}>
+              {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+              {copied ? "已复制" : "复制"}
+            </button>
+          ) : null}
+
+          {kind !== "link" ? (
+            <button type="button" className={s.actionBtn} onClick={() => void handleSaveAs()}>
+              <Download size={12} aria-hidden="true" />
+              另存为
+            </button>
+          ) : null}
+
+          {canRevealLocal ? (
+            <button
+              type="button"
+              className={s.actionBtn}
+              onClick={() => void handleReveal()}
+              title={artifact?.file_path ?? undefined}
+            >
+              <FolderOpen size={12} aria-hidden="true" />
+              在访达显示
+            </button>
+          ) : null}
+
+          {browserUrl ? (
+            <button
+              type="button"
+              className={s.actionBtn}
+              onClick={() => void handleOpenBrowser()}
+            >
+              <ExternalLink size={12} aria-hidden="true" />
+              在浏览器打开
+            </button>
+          ) : null}
+
+          {showBackToSession && artifact?.session_id ? (
+            <button
+              type="button"
+              className={s.actionBtn}
+              onClick={handleBackToSession}
+              title={artifact.session_title ?? artifact.session_id}
+            >
+              <MessageSquare size={12} aria-hidden="true" />
+              回到原会话
+            </button>
+          ) : null}
+
+          {artifact && onDelete ? (
+            <button
+              type="button"
+              className={`${s.actionBtn} ${s.actionBtnDanger}`}
+              onClick={() => onDelete(artifact)}
+              aria-label="删除产物"
+            >
+              <Trash2 size={12} aria-hidden="true" />
+              删除
+            </button>
+          ) : null}
+        </div>
+      </header>
+
+      {showFilePicker ? (
+        <div className={s.fileStrip} role="navigation" aria-label="多文件选择">
+          {currentFiles.map((file) => (
+            <button
+              key={file.path}
+              type="button"
+              className={s.fileChip}
+              data-active={activePath === file.path ? "true" : undefined}
+              onClick={() => {
+                setSelectedFile(file.path);
+                if (
+                  kind === "page" &&
+                  effectiveView === "preview" &&
+                  !/\.html?$/i.test(file.path)
+                ) {
+                  setView("source");
+                }
+              }}
+            >
+              <FileCode2 size={12} aria-hidden="true" />
+              {file.path}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {notice ? (
+        <div className={s.feedbackBanner} data-tone={notice.tone} role="status">
+          <span>{notice.message}</span>
+          <button type="button" className={s.actionBtn} onClick={() => setNotice(null)}>
+            关闭
+          </button>
+        </div>
+      ) : null}
+
+      <div className={s.body}>
+        <Suspense fallback={<LoadingState variant="block" label="正在加载产物渲染器…" />}>
+          {contentQuery.isLoading && needsContent && textContent === null ? (
+            <LoadingState variant="block" label="正在读取产物内容…" />
+          ) : contentQuery.isError && needsContent && textContent === null ? (
+            <div className={s.emptyState}>
+              <div>读取产物内容失败：{contentQuery.error instanceof Error ? contentQuery.error.message : "未知错误"}</div>
+            </div>
+          ) : effectiveView === "source" ? (
+            <LazyCodeRenderer
+              value={textContent ?? ""}
+              filePath={activePath}
+              language={artifact?.language ?? inlineDraft?.language ?? undefined}
+              ariaLabel={`${title} 源码预览`}
+            />
+          ) : kind === "page" ? (
+            <LazyPageRenderer
+              title={title}
+              slug={slug}
+              version={activeVersion}
+              entryFile={activePath.endsWith(".html") || activePath.endsWith(".htm") ? activePath : entryFile}
+              htmlContent={textContent}
+              sandboxInfo={sandboxInfo}
+              onNotice={pushNotice}
+            />
+          ) : kind === "slides" ? (
+            <LazySlidesRenderer
+              title={title}
+              markdown={textContent ?? ""}
+              onNotice={pushNotice}
+            />
+          ) : kind === "markdown" ? (
+            <LazyMarkdownRendererView
+              title={title}
+              markdown={textContent ?? ""}
+              filePath={artifact?.file_path}
+              sessionId={artifact?.session_id}
+              onNotice={pushNotice}
+            />
+          ) : kind === "svg" ? (
+            <LazySvgRenderer
+              title={title}
+              svgContent={textContent ?? ""}
+              onNotice={pushNotice}
+            />
+          ) : kind === "image" ? (
+            <LazyImageRenderer
+              title={title}
+              src={imageSrc}
+              onSaveAs={() => void handleSaveAs()}
+            />
+          ) : kind === "pdf" ? (
+            <LazyPdfRenderer
+              title={title}
+              streamUrl={streamUrl}
+              filePath={artifact?.file_path}
+              onSaveAs={() => void handleSaveAs()}
+              onNotice={pushNotice}
+            />
+          ) : kind === "files" && slug ? (
+            <LazyFilesRenderer
+              slug={slug}
+              version={activeVersion}
+              icon={artifact?.icon}
+              filePath={artifact?.file_path}
+              assetJsonContent={activePath === "asset.json" ? textContent : null}
+              files={currentFiles}
+              onInspectFile={(relPath) => {
+                setSelectedFile(relPath);
+                setView("source");
+              }}
+              onNotice={pushNotice}
+            />
+          ) : kind === "link" ? (
+            <LazyLinkRenderer
+              title={title}
+              url={artifact?.url ?? null}
+              summary={artifact?.summary}
+              onNotice={pushNotice}
+            />
+          ) : (
+            <LazyCodeRenderer
+              value={textContent ?? ""}
+              filePath={activePath}
+              language={artifact?.language ?? inlineDraft?.language}
+            />
+          )}
+        </Suspense>
+      </div>
+    </div>
+  );
+}

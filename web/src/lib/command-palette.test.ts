@@ -66,6 +66,42 @@ describe("command palette item building and filtering", () => {
     expect(groupLabels("group chat")).toContain("群聊");
   });
 
+  it("includes artifacts library command, sandbox offline command, and direct artifact entries", () => {
+    const command = COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-artifacts");
+    expect(command?.action).toEqual({ type: "navigate", to: "/artifacts" });
+    expect(groupLabels("产物库")).toContain("产物库");
+    expect(groupLabels("纯离线")).toContain("HTML 产物沙箱纯离线模式");
+
+    const items = buildCommandPaletteItems({
+      artifacts: [
+        {
+          slug: "q4-slides",
+          title: "Q4 汇报幻灯片",
+          kind: "slides",
+          source: "published",
+          icon: "slides",
+          summary: "季度复盘",
+          project: "hermes",
+          session_id: "s1",
+          session_title: "复盘会话",
+          profile: "default",
+          entry_file: "slides.md",
+          file_path: null,
+          url: null,
+          language: null,
+          current_version: 2,
+          version_count: 2,
+          size_bytes: 512,
+          file_count: 1,
+          created_at: "2026-12-26T10:00:00Z",
+          updated_at: "2026-12-26T12:00:00Z",
+        },
+      ],
+    });
+    const matched = filterCommandPaletteGroups(items, "Q4 汇报").flatMap((g) => g.items);
+    expect(matched.some((item) => item.action.type === "navigate" && item.action.to === "/artifacts?slug=q4-slides")).toBe(true);
+  });
+
   it("provides separate built-in and external memory commands", () => {
     const builtIn = COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-memory");
     const external = COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-external-memory");
