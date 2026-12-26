@@ -1108,6 +1108,8 @@ export const OAuthProviderStatus = z.object({
   logged_in: z.boolean(),
   source: z.string().nullable().optional(),
   source_label: z.string().nullable().optional(),
+  email: z.string().nullable().optional(),
+  account_email: z.string().nullable().optional(),
   token_preview: z.string().nullable().optional(),
   expires_at: z.union([z.string(), z.number()]).nullable().optional(),
   has_refresh_token: z.boolean().optional(),
@@ -1136,6 +1138,7 @@ const OAuthStartResponsePkce = z.object({
   flow: z.literal("pkce"),
   auth_url: z.string(),
   expires_in: z.number(),
+  poll_interval: z.number().optional(),
 });
 
 const OAuthStartResponseDeviceCode = z.object({
@@ -1152,6 +1155,7 @@ const OAuthStartResponseLoopback = z.object({
   flow: z.literal("loopback"),
   auth_url: z.string(),
   expires_in: z.number(),
+  poll_interval: z.number().optional(),
 });
 
 export const OAuthStartResponse = z.discriminatedUnion("flow", [
@@ -1163,16 +1167,18 @@ export type OAuthStartResponse = z.infer<typeof OAuthStartResponse>;
 
 export const OAuthSubmitResponse = z.object({
   ok: z.boolean(),
-  status: z.enum(["approved", "error"]),
-  message: z.string().optional(),
+  status: z.enum(["approved", "error", "denied", "expired", "cancelled", "pending"]),
+  message: z.string().nullable().optional(),
+  account_email: z.string().nullable().optional(),
 });
 export type OAuthSubmitResponse = z.infer<typeof OAuthSubmitResponse>;
 
 export const OAuthPollResponse = z.object({
   session_id: z.string(),
-  status: z.enum(["pending", "approved", "denied", "expired", "error"]),
+  status: z.enum(["pending", "approved", "denied", "expired", "error", "cancelled"]),
   error_message: z.string().nullable().optional(),
   expires_at: z.number().nullable().optional(),
+  account_email: z.string().nullable().optional(),
 });
 export type OAuthPollResponse = z.infer<typeof OAuthPollResponse>;
 

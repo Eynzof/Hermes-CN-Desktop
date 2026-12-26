@@ -113,15 +113,6 @@
   background: var(--h-line-soft);
 }
 
-.steps {
-  list-style: decimal;
-  padding-left: 20px;
-  font-size: 13px;
-  color: var(--h-text);
-  line-height: 1.7;
-  margin: 12px 0;
-}
-
 .userCode {
   font-family: var(--h-font-mono, monospace);
   font-size: 28px;
@@ -189,6 +180,64 @@
   background: var(--h-line-soft);
 }
 
+.guideText {
+  font-size: 13px;
+  color: var(--h-text);
+  line-height: 1.6;
+  margin: 0 0 8px;
+}
+
+.manualFallback {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--h-line-soft);
+}
+
+.manualToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 12px;
+  color: var(--h-text-3);
+  cursor: pointer;
+  text-align: left;
+}
+
+.manualToggle:hover:not(:disabled) {
+  color: var(--h-text);
+}
+
+.manualToggle:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.manualToggleArrow {
+  font-size: 11px;
+  line-height: 1;
+}
+
+.manualBody {
+  margin-top: 8px;
+}
+
+.manualHint {
+  font-size: 12px;
+  color: var(--h-text-3);
+  line-height: 1.5;
+  margin: 0 0 8px;
+}
+
+.manualActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 .linkBtn {
   background: none;
   border: none;
@@ -199,6 +248,11 @@
   text-decoration: underline;
 }
 
-.linkBtn:hover {
+.linkBtn:hover:not(:disabled) {
   color: var(--h-text);
+}
+
+.linkBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
