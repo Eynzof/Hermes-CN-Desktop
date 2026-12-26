@@ -93,10 +93,12 @@ This repository is the desktop shell. The agent runtime and Dashboard source liv
 
 - **One-click installation with a very low setup barrier**: adapted for Windows and macOS users, so you can install the app and start using it after configuring an API key or local model endpoint.
 - **Lightweight and cross-platform**: Tauri uses the system WebView instead of bundling Chromium, keeping the installer small while supporting Windows and macOS.
-- **Built-in independent Hermes Agent core**: the desktop app can install, update, verify, health-check, and roll back the local Hermes Agent core.
-- **Agent-first UI**: chat, streaming responses, attachments, MCP tools, skills, memory, profiles, scheduled tasks, LaTeX/Mermaid rendering, and runtime health panels.
-- **Chinese model and platform ecosystem**: support for major cloud model providers plus local deployments such as Ollama, vLLM, LM Studio, and llama.cpp, including Feishu integration setup; see the [Hermes Agent Chinese Community](https://hermesagent.org.cn) for more Chinese ecosystem content.
-- **Production transport bridge**: Rust commands proxy REST requests and uploads, while the Gateway uses the official `/api/ws` transport with a Rust WS relay fallback when packaged WebViews block native sockets.
+- **Bot Mode & multi-profile agents**: manage an independent agent roster with customizable blob avatars, persistent background gateway, optional launch-at-login, and one-click onboarding for Feishu, DingTalk (QR), WeChat, WeCom, QQ, and Yuanbao.
+- **Multi-Agent Group Chat & Native Kanban**: bring multiple specialized agents into one group chat with `@`-mention handoffs and unified file/image sending; manage visual task columns with automatic agent claiming and graceful task handback before updates or restarts.
+- **Built-in 1.0 community core (`1.0.3-cn.13`)**: compaction-window tool-surface freezing for stable prompt caching, convergence gates and exploration/delegation budgets for faster token and reasoning efficiency, Context Usage Analyzer, one-click built-in skill toggles, plus Ed25519 signature verification, health checks, and rollback.
+- **Agent-first UI**: turn-merged streaming chat, attachments, MCP tools, skills, memory, profiles, scheduled tasks with result notifications, favorite models, LaTeX/Mermaid rendering, `/analytics` usage views, and runtime health panels.
+- **Chinese model and platform ecosystem**: support for major cloud model providers (including Volcengine Ark) plus local deployments such as Ollama, vLLM, LM Studio, and llama.cpp; see the [Hermes Agent Chinese Community](https://hermesagent.org.cn) for more Chinese ecosystem content.
+- **Production transport bridge & graceful shutdown**: Rust commands proxy REST requests and uploads, the Gateway uses `/api/ws` with a Rust WS relay fallback, and Windows/macOS gracefully stop background gateways on quit, restart, profile/connection switches, and in-app updates.
 
 ## Download
 
@@ -108,7 +110,7 @@ The current release includes:
 - macOS Intel DMG: `Hermes.Agent.CN.Desktop_1.0.6_x64.dmg`
 - Windows x64 installer: `Hermes.Agent.CN.Desktop_1.0.6_x64-setup.exe`
 
-Both the Windows and macOS installers include a bundled `Hermes-CN-Core` runtime. On first launch, the app initializes the local core from the bundled runtime first; managed runtime download/update is only used for upgrades or fallback repair.
+Both the Windows and macOS installers include a bundled `Hermes-CN-Core` runtime (`runtime-v1.0.3-cn.13` in `v1.0.6`). On first launch, the app initializes the local core from the bundled runtime first; managed runtime download/update is only used for upgrades or fallback repair. `v1.0.6` targets Windows x64 and macOS 14+ (Apple Silicon / Intel); Linux desktop packages currently remain on `v0.9.7`.
 
 ## Requirements for development
 
