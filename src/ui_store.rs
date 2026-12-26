@@ -606,6 +606,33 @@ pub fn set_yolo_mode(hermes_home: &str, enabled: bool) -> AppResult<()> {
     )
 }
 
+/// UI-store KV key holding the artifact preview sandbox pure-offline flag.
+/// When true, the loopback sandbox CSP strips all external static CDN origins.
+pub const ARTIFACT_SANDBOX_OFFLINE_KEY: &str = "artifact_sandbox_offline";
+
+/// Read the persisted artifact preview sandbox pure-offline flag for
+/// `hermes_home`. Defaults to `false` when unset or on any read error.
+pub fn artifact_sandbox_offline(hermes_home: &str) -> bool {
+    if hermes_home.trim().is_empty() {
+        return false;
+    }
+    match kv_value(hermes_home, ARTIFACT_SANDBOX_OFFLINE_KEY) {
+        Ok(Some(value)) => value_is_truthy(&value),
+        _ => false,
+    }
+}
+
+/// Persist the artifact preview sandbox pure-offline flag for `hermes_home`.
+pub fn set_artifact_sandbox_offline(hermes_home: &str, offline: bool) -> AppResult<()> {
+    set_kv(
+        hermes_home,
+        UiStoreSetKvInput {
+            key: ARTIFACT_SANDBOX_OFFLINE_KEY.to_string(),
+            value: Value::Bool(offline),
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -646,6 +673,22 @@ mod tests {
         assert!(yolo_mode_enabled(home));
         set_yolo_mode(home, false).unwrap();
         assert!(!yolo_mode_enabled(home));
+    }
+
+    #[test]
+    fn artifact_sandbox_offline_defaults_false_and_roundtrips() {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().to_str().unwrap();
+        assert!(!artifact_sandbox_offline(""));
+        assert!(!artifact_sandbox_offline(home));
+        set_artifact_sandbox_offline(home, true).unwrap();
+        assert!(artifact_sandbox_offline(home));
+        assert_eq!(
+            kv_value(home, ARTIFACT_SANDBOX_OFFLINE_KEY).unwrap(),
+            Some(Value::Bool(true))
+        );
+        set_artifact_sandbox_offline(home, false).unwrap();
+        assert!(!artifact_sandbox_offline(home));
     }
 
     #[test]

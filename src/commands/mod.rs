@@ -1,5 +1,6 @@
 pub mod api_proxy;
 pub mod app_update;
+pub mod artifacts;
 pub mod autostart;
 pub mod backup;
 pub mod browser_companion;

@@ -332,6 +332,8 @@ pub async fn finalize_bootstrap(
         (hermes_home, hermes_home_base, profile)
     };
 
+    let sandbox_offline = crate::ui_store::artifact_sandbox_offline(&effective_home);
+
     {
         let state = app.state::<AppState>();
         let mut inner = state.inner.lock().unwrap();
@@ -350,6 +352,9 @@ pub async fn finalize_bootstrap(
         inner.connection_mode = mode;
         inner.oauth_session = oauth_session;
         inner.dashboard_handle = Some(handle);
+        if let Some(ref sandbox) = inner.preview_sandbox {
+            sandbox.set_pure_offline(sandbox_offline);
+        }
     }
 
     emit_runtime_status(app, "ready", "");

@@ -72,12 +72,15 @@ pub fn resolve_attachment(raw: &str, roots: &[PathBuf]) -> AppResult<PathBuf> {
 }
 
 /// Windows 的规范路径带 `\\?\`，资源管理器不认。
-fn display_path(path: &Path) -> String {
+pub(crate) fn display_path(path: &Path) -> String {
     let text = path.display().to_string();
     text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
 }
 
-fn reveal(path: &Path) -> std::io::Result<()> {
+/// Cross-platform helper to reveal a validated local file or directory in the
+/// OS file manager (Finder on macOS, Explorer `/select` on Windows, folder open
+/// on Linux). Never executes the target file.
+pub(crate) fn reveal_in_os_file_manager(path: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("open")
@@ -89,15 +92,30 @@ fn reveal(path: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        let shown = display_path(path);
+        if shown.contains('"')
+            || shown.contains('\0')
+            || shown.contains('\r')
+            || shown.contains('\n')
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Path contains characters unsafe for explorer.exe /select",
+            ));
+        }
         // explorer 自己解析 /select,"路径"；整体加引号它反而不认，所以用 raw_arg。
         std::process::Command::new("explorer.exe")
-            .raw_arg(format!("/select,\"{}\"", display_path(path)))
+            .raw_arg(format!("/select,\"{shown}\""))
             .spawn()
             .map(|_| ())
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        let folder = path.parent().unwrap_or(path);
+        let folder = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
         open::that(display_path(folder))
     }
 }
@@ -117,7 +135,8 @@ pub async fn kanban_reveal_attachment(
             .collect::<Vec<_>>()
     };
     let target = resolve_attachment(&input.path, &roots)?;
-    reveal(&target).map_err(|e| AppError::FileError(format!("无法在文件夹中显示: {e}")))
+    reveal_in_os_file_manager(&target)
+        .map_err(|e| AppError::FileError(format!("无法在文件夹中显示: {e}")))
 }
 
 #[cfg(test)]

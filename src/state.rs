@@ -257,6 +257,8 @@ pub struct AppStateInner {
     pub gateway_ws: Option<GatewayWsHandle>,
     /// Lazily started when the user chooses “在浏览器中打开社区桌面版”.
     pub browser_companion: Option<BrowserCompanionHandle>,
+    /// Process-lifetime loopback sandbox server for isolated Artifact previews.
+    pub preview_sandbox: Option<crate::preview_sandbox::PreviewSandboxHandle>,
     /// Set while a managed-dashboard restart is in progress (profile switch or
     /// YOLO toggle). Guards against two restarts racing on `dashboard_handle`.
     pub dashboard_restart_in_flight: bool,
@@ -327,6 +329,7 @@ impl AppState {
                 dashboard_handle: None,
                 gateway_ws: None,
                 browser_companion: None,
+                preview_sandbox: None,
                 dashboard_restart_in_flight: false,
                 last_runtime_error: None,
                 yolo_mode: false,

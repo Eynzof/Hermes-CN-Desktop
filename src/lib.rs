@@ -14,6 +14,7 @@ pub mod kanban_notify;
 pub mod oauth_session;
 pub mod path_resolver;
 pub mod prevent_sleep;
+pub mod preview_sandbox;
 pub mod process;
 pub(crate) mod profile_name;
 pub mod session_archive;
