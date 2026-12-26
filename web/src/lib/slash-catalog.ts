@@ -28,7 +28,8 @@ export type ClientSlashActionName =
   | "undo"
   | "retry"
   | "history"
-  | "stop";
+  | "stop"
+  | "memory_pending";
 
 export type ParsedSlashExecution =
   | { mode: "client"; action: ClientSlashActionName; arg: string }
@@ -182,10 +183,19 @@ export const CORE_SLASH_COMMANDS_ZH: Readonly<Record<string, CoreCommandMetaZh>>
   },
   memory: {
     displayName: "记忆管理",
-    description: "查看、检索或管理当前档案的长期记忆",
+    description: "查看、检索或管理长期记忆；输入 /memory pending 审查待审记忆 Diff",
     category: "工具与技能",
     kind: "backend",
+    argsHint: "[pending]",
     priority: 20,
+  },
+  "memory pending": {
+    displayName: "待审记忆 Diff 审批",
+    description: "打开待审记忆交互式 Diff 弹窗，逐条批准写入或丢弃",
+    category: "工具与技能",
+    kind: "builtin",
+    aliases: ["pending", "memory-pending"],
+    priority: 20.5,
   },
   skills: {
     displayName: "技能列表",
@@ -372,8 +382,8 @@ export function buildSlashCatalog(
     register(toEntry(SKILL_NAMESPACE, "", "命令组", [], "namespace"));
   }
 
-  // Always seed client-native commands first so /compress, /new, /branch, /undo, /retry stay predictable.
-  for (const token of ["compress", "new", "branch", "undo", "retry", "history", "stop"] as const) {
+  // Always seed client-native commands first so /compress, /new, /branch, /undo, /retry, /memory pending stay predictable.
+  for (const token of ["compress", "new", "branch", "undo", "retry", "history", "stop", "memory pending"] as const) {
     register(toEntry(token, "", "对话"));
   }
 
@@ -499,6 +509,14 @@ export function parseSlashExecution(
   if (!parsed) return null;
   const lowerName = parsed.name.toLowerCase();
   if (lowerName === SKILL_NAMESPACE) return null;
+
+  // P0-4: `/memory pending` opens the interactive pending-memory diff dialog in-place.
+  if (
+    (lowerName === "memory" && parsed.arg.trim().toLowerCase() === "pending") ||
+    lowerName === "memory-pending"
+  ) {
+    return { mode: "client", action: "memory_pending", arg: "" };
+  }
 
   const clientAction = CLIENT_ACTION_ALIASES[lowerName];
   if (clientAction) {

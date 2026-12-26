@@ -178,6 +178,16 @@ describe("parseSlashExecution", () => {
       name: "audit",
       arg: "--strict",
     });
+    expect(parseSlashExecution("/memory pending", catalog)).toEqual({
+      mode: "client",
+      action: "memory_pending",
+      arg: "",
+    });
+    expect(parseSlashExecution("/memory   PENDING", catalog)).toEqual({
+      mode: "client",
+      action: "memory_pending",
+      arg: "",
+    });
     // Skill namespace and filesystem paths must NOT be hijacked.
     expect(parseSlashExecution("/skill deep-research", catalog)).toBeNull();
     expect(parseSlashExecution("/Users/enzo/project", catalog)).toBeNull();

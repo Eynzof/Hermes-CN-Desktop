@@ -8,6 +8,7 @@ import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
 import { DESKTOP_VERSION, versionLabel } from "@/lib/build-info";
 import { openExternalUrl } from "@/lib/external-links";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import { TOP_TABS, rememberTopTabPath, topTabDestination } from "./use-active-top-tab";
 import s from "./app-top-bar.module.css";
 
@@ -17,6 +18,8 @@ export function AppTopBar() {
   const navigate = useNavigate();
   const location = useLocation();
   const activeProfile = useActiveProfileName();
+  const pendingMemorySummary = useMemoryPendingSummary();
+  const pendingMemoryCount = pendingMemorySummary.data?.pendingCount ?? 0;
   useEffect(() => {
     rememberTopTabPath(activeProfile, `${location.pathname}${location.search}`);
   }, [activeProfile, location.pathname, location.search]);
@@ -69,6 +72,16 @@ export function AppTopBar() {
           >
             <span className={s.navNum}>{tab.num}</span>
             {tab.label}
+            {tab.id === "hermesMemory" && pendingMemoryCount > 0 ? (
+              <span
+                className={s.navBadge}
+                data-testid="nav-memory-pending-badge"
+                aria-label={`${pendingMemoryCount} 条待审记忆`}
+                title={`有 ${pendingMemoryCount} 条待审记忆变更`}
+              >
+                {pendingMemoryCount > 99 ? "99+" : pendingMemoryCount}
+              </span>
+            ) : null}
           </a>
         ))}
       </nav>

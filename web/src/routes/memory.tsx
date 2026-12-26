@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useSetAtom } from "jotai";
 import { useSearchParams } from "react-router-dom";
 import { Brain, Plus, RefreshCw, Trash2 } from "lucide-react";
 import {
@@ -9,8 +10,11 @@ import {
   useSaveUserProfile,
   useUpdateMemoryEntry,
 } from "@/hooks/use-memory";
+import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import { Button, LoadingState } from "@hermes/shared-ui";
 import { MemoryLimitControl } from "@/components/memory/memory-limit-control";
+import { PendingMemoryBanner } from "@/components/memory/pending-memory-dialog";
+import { openPendingMemoryDialogAtom } from "@/stores/pending-memory";
 import { memoryPageStats, formatMemoryPageStat } from "@/lib/memory-page-stats";
 import { runtime } from "@/lib/runtime";
 import { SectionShell } from "./section-shell";
@@ -53,11 +57,20 @@ export function MemoryRoute() {
 
 function RemoteMemoryRoute() {
   const summary = useRemoteMemorySummary();
+  const openPendingDialog = useSetAtom(openPendingMemoryDialogAtom);
   const data = summary.data;
+  const pendingCount = data?.pending_count ?? 0;
   const refresh = (
-    <Button type="button" variant="outline" size="sm" disabled={summary.isFetching} onClick={() => void summary.refetch()}>
-      <RefreshCw size={12} />{summary.isError ? "重试" : "刷新"}
-    </Button>
+    <div className={s.headerActions}>
+      {pendingCount > 0 ? (
+        <Button type="button" variant="solid" tone="accent" size="sm" onClick={() => openPendingDialog()}>
+          待审记忆 ({pendingCount})
+        </Button>
+      ) : null}
+      <Button type="button" variant="outline" size="sm" disabled={summary.isFetching} onClick={() => void summary.refetch()}>
+        <RefreshCw size={12} />{summary.isError ? "重试" : "刷新"}
+      </Button>
+    </div>
   );
 
   return (
@@ -69,6 +82,11 @@ function RemoteMemoryRoute() {
         title="记忆摘要"
         description="这里可以查看远程 Hermes 的记忆后端和文件大小。要编辑内容，请到那台机器上打开对应文件。"
       />
+      {pendingCount > 0 ? (
+        <div className={s.pendingWrap}>
+          <PendingMemoryBanner pendingCount={pendingCount} onOpen={() => openPendingDialog()} />
+        </div>
+      ) : null}
       {summary.isPending ? (
         <LoadingState variant="page" label="正在读取远程记忆…" />
       ) : summary.isError ? (
@@ -98,6 +116,9 @@ function RemoteMemoryRoute() {
 
 function LocalMemoryRoute() {
   const memoryQuery = useMemory();
+  const pendingSummary = useMemoryPendingSummary();
+  const openPendingDialog = useSetAtom(openPendingMemoryDialogAtom);
+  const pendingCount = pendingSummary.data?.pendingCount ?? 0;
   const [searchParams] = useSearchParams();
   const [tab, setTab] = useState<"entries" | "profile">(
     searchParams.get("tab") === "profile" ? "profile" : "entries",
@@ -159,15 +180,32 @@ function LocalMemoryRoute() {
   };
 
   const right = (
-    <Button
-      type="button"
-      variant="outline"
-      loading={memoryQuery.isFetching}
-      leadingIcon={<RefreshCw size={16} />}
-      onClick={() => void memoryQuery.refetch()}
-    >
-      刷新
-    </Button>
+    <div className={s.headerActions}>
+      {pendingCount > 0 ? (
+        <Button
+          type="button"
+          variant="solid"
+          tone="accent"
+          size="sm"
+          onClick={() => openPendingDialog()}
+          data-testid="memory-pending-open-btn"
+        >
+          待审记忆 ({pendingCount})
+        </Button>
+      ) : null}
+      <Button
+        type="button"
+        variant="outline"
+        loading={memoryQuery.isFetching}
+        leadingIcon={<RefreshCw size={16} />}
+        onClick={() => {
+          void memoryQuery.refetch();
+          void pendingSummary.refetch();
+        }}
+      >
+        刷新
+      </Button>
+    </div>
   );
 
   return (
@@ -193,6 +231,7 @@ function LocalMemoryRoute() {
         <LoadingState variant="page" label="正在加载记忆…" />
       ) : (
         <div className={s.memoryPage}>
+          <PendingMemoryBanner pendingCount={pendingCount} onOpen={() => openPendingDialog()} />
           <div className={s.statsGrid}>
             {stats.map((item) => (
               <div key={item.label} className={s.statCard}>

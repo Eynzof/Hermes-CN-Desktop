@@ -169,6 +169,10 @@ export const PROFILE_AWARE_QUERY_KEYS = [
   "cron-jobs",
   "analytics",
   "im-onboarding",
+  "memory",
+  "memory-pending",
+  "memory-pending-summary",
+  "memory-providers",
 ] as const;
 
 // Mutation result distinguishes the two switching strategies for callers

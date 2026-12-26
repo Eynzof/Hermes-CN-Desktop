@@ -5,6 +5,17 @@
   max-width: var(--h-page-content-max-width);
 }
 
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pendingWrap {
+  margin-bottom: 16px;
+  max-width: var(--h-page-content-max-width);
+}
+
 .emptyState code {
   font-family: var(--h-font-mono);
   background: var(--h-bg-code);

@@ -169,6 +169,29 @@
   opacity: 0.72;
 }
 
+.navBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  margin-left: 8px;
+  padding: 0 4px;
+  border-radius: 0;
+  background: var(--h-status-warning);
+  color: var(--h-accent-contrast);
+  font-family: var(--h-font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.navLink[data-active="true"] .navBadge {
+  background: var(--h-bg-pane);
+  color: var(--h-accent);
+}
+
 .search {
   flex: 1 1 clamp(96px, 28vw, 360px);
   width: auto;

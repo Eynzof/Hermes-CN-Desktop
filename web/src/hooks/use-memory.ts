@@ -86,7 +86,11 @@ function ensureMemoryBridge() {
   return api;
 }
 
-const RemoteMemorySummary = MemoryProvidersResponse.pick({ active: true, builtin_files: true }).partial();
+const RemoteMemorySummary = MemoryProvidersResponse.pick({
+  active: true,
+  builtin_files: true,
+  pending_count: true,
+}).partial();
 
 export function useRemoteMemorySummary() {
   const profile = useActiveProfileName();

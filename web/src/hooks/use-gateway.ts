@@ -3,8 +3,10 @@ import { useCallback, useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { getDefaultStore, useAtomValue, useSetAtom, useStore } from "jotai";
 import {
+  ApprovalSaveRuleResult,
   CommandsCatalogResult,
   ConfigSetResult,
+  SessionYoloConfigResult,
   SubagentSteerResult,
   SubagentInterruptResult,
   SessionBranchResult,
@@ -74,6 +76,7 @@ import {
   resetChatSessionAtom,
   restorePendingClarificationAtom,
   setSessionErrorAtom,
+  setSessionYoloAtom,
   startPromptAtom,
   terminateAllStreamsAtom,
   type ImageEntry,
@@ -249,6 +252,7 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
   reattachInFlight = true;
   const store = getDefaultStore();
   let replay: ReplayResult | undefined;
+  let resumedYolo: boolean | undefined;
   let release = () => {};
   try {
     await reattachAfterReconnect({
@@ -283,6 +287,12 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
           ),
         );
         replay = (result as { replay?: ReplayResult }).replay;
+        resumedYolo =
+          typeof result.info?.yolo === "boolean"
+            ? result.info.yolo
+            : typeof result.yolo === "boolean"
+              ? result.yolo
+              : undefined;
         return result;
       },
       onResumed: (gatewaySessionId, persistentId, pendingClarify, turnStartedAt, owner) => {
@@ -295,11 +305,14 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
         release();
         // 刷新页面后运行时是空的：回合还在进行就标回「进行中」，显示「停止」，
         // 回合结束时的 busy→idle 才能把排队消息自动发出去。
-        if (turnStartedAt !== undefined) {
+        if (turnStartedAt !== undefined || resumedYolo !== undefined) {
           store.set(applyGatewayEventAtom, {
             type: "session.info",
             session_id: gatewaySessionId,
-            payload: { running: true, turn_started_at: turnStartedAt },
+            payload: {
+              ...(turnStartedAt !== undefined ? { running: true, turn_started_at: turnStartedAt } : {}),
+              ...(resumedYolo !== undefined ? { yolo: resumedYolo } : {}),
+            },
           });
         }
         store.set(restorePendingClarificationAtom, gatewaySessionId, pendingClarify);
@@ -537,6 +550,7 @@ export function useGateway() {
     });
   }, [activeProfile, queryClient, startPromptInStore]);
   const setSessionError = useSetAtom(setSessionErrorAtom);
+  const setSessionYoloInStore = useSetAtom(setSessionYoloAtom);
   const setSessionTipRedirect = useSetAtom(sessionTipRedirectAtom);
   const terminateAllStreams = useSetAtom(terminateAllStreamsAtom);
 
@@ -702,13 +716,22 @@ export function useGateway() {
     mirrorSessionWorkspaceMapping(result.session_id, resumed);
     setGwSessionId(result.session_id);
     resetChatSession(result.session_id);
-    // 回合进行中 resume：沿用 Core 记录的回合开始时间（计时不归零、TTFT 不记成 0）。
+    // 回合进行中 resume：沿用 Core 记录的回合开始时间（计时不归零、TTFT 不记成 0），并同步 info.yolo。
     const turnStartedAt = runningTurnStartedAt(result);
-    if (turnStartedAt !== undefined) {
+    const resumedYolo =
+      typeof result.info?.yolo === "boolean"
+        ? result.info.yolo
+        : typeof result.yolo === "boolean"
+          ? result.yolo
+          : undefined;
+    if (turnStartedAt !== undefined || resumedYolo !== undefined) {
       applyGatewayEvent({
         type: "session.info",
         session_id: result.session_id,
-        payload: { running: true, turn_started_at: turnStartedAt },
+        payload: {
+          ...(turnStartedAt !== undefined ? { running: true, turn_started_at: turnStartedAt } : {}),
+          ...(resumedYolo !== undefined ? { yolo: resumedYolo } : {}),
+        },
       });
     }
     restorePendingClarification(result.session_id, result.pending_clarify);
@@ -1209,6 +1232,76 @@ export function useGateway() {
     [ensureSubscribed, queryClient, setPickedEffort],
   );
 
+  // P0-2: Save an expired approval's proposed rule for future commands without re-running the expired action.
+  const saveExpiredApprovalRule = useCallback(
+    async (
+      sessionId: string,
+      requestId: string,
+      opts?: { profile?: string | null },
+    ): Promise<ApprovalSaveRuleResult> => {
+      ensureSubscribed();
+      const profile = wireProfile(opts?.profile);
+      return parseGatewayResult(
+        ApprovalSaveRuleResult,
+        await getGatewayClient().request("approval.save_rule", {
+          session_id: sessionId,
+          request_id: requestId,
+          ...(profile ? { profile } : {}),
+        }),
+        "approval.save_rule",
+      );
+    },
+    [ensureSubscribed],
+  );
+
+  // P0-2: Query per-session restart-free YOLO state (`config.get("yolo")`).
+  const getSessionYolo = useCallback(
+    async (
+      sessionId: string,
+      opts?: { profile?: string | null },
+    ): Promise<SessionYoloConfigResult> => {
+      ensureSubscribed();
+      const profile = wireProfile(opts?.profile);
+      const result = parseGatewayResult(
+        SessionYoloConfigResult,
+        await getGatewayClient().request("config.get", {
+          session_id: sessionId,
+          key: "yolo",
+          ...(profile ? { profile } : {}),
+        }),
+        "config.get",
+      );
+      setSessionYoloInStore({ sessionId, enabled: result.value === "1" });
+      return result;
+    },
+    [ensureSubscribed, setSessionYoloInStore],
+  );
+
+  // P0-2: Toggle per-session restart-free YOLO state (`config.set("yolo")`).
+  const setSessionYolo = useCallback(
+    async (
+      sessionId: string,
+      enabled?: boolean,
+      opts?: { profile?: string | null },
+    ): Promise<SessionYoloConfigResult> => {
+      ensureSubscribed();
+      const profile = wireProfile(opts?.profile);
+      const result = parseGatewayResult(
+        SessionYoloConfigResult,
+        await getGatewayClient().request("config.set", {
+          session_id: sessionId,
+          key: "yolo",
+          ...(enabled !== undefined ? { value: enabled ? "1" : "0" } : {}),
+          ...(profile ? { profile } : {}),
+        }),
+        "config.set",
+      );
+      setSessionYoloInStore({ sessionId, enabled: result.value === "1" });
+      return result;
+    },
+    [ensureSubscribed, setSessionYoloInStore],
+  );
+
   const attachImage = useCallback(
     async (sessionId: string, path: string): Promise<ImageAttachResult> => {
       ensureSubscribed();
@@ -1412,6 +1505,9 @@ export function useGateway() {
     setSessionModel,
     setRuntimeModel,
     setSessionReasoningEffort,
+    saveExpiredApprovalRule,
+    getSessionYolo,
+    setSessionYolo,
     attachImage,
     attachImageBytes,
     attachFile,
