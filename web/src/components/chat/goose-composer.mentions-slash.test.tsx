@@ -68,7 +68,11 @@ describe("GooseComposer Slash Catalog & @ Mention completion", () => {
     fireEvent.change(textarea, { target: { value: "请审查 @dif", selectionStart: 8, selectionEnd: 8 } });
 
     await waitFor(() => {
-      expect(screen.getByRole("listbox", { name: "插入引用" }).textContent).toContain("@diff");
+      const listbox = screen.getByRole("listbox", { name: "插入引用" });
+      expect(listbox.textContent).toContain("@diff");
+      const options = listbox.querySelectorAll('[role="option"]');
+      expect(options.length).toBeGreaterThan(0);
+      expect(Array.from(options).every((el) => el.getAttribute("data-kind") === "mention")).toBe(true);
     });
 
     // During CJK IME composition, Enter / Tab / ArrowDown must NOT accept mention or submit!

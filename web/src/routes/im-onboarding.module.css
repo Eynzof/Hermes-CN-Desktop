@@ -78,7 +78,7 @@
 .identityNote { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; border: 1px solid color-mix(in srgb, var(--h-ok) 30%, var(--h-line)); border-radius: 0; background: color-mix(in srgb, var(--h-ok) 7%, var(--h-bg-soft)); padding: 12px 12px; color: var(--h-text-2); font-size: 12px; line-height: 1.65; }
 .identityNote b { color: var(--h-text); white-space: nowrap; }
 .identityNote span { min-width: 0; }
-.identityNote code, .checkToggle code { color: var(--h-accent); font-family: var(--h-font-mono); font-size: 11px; }
+.identityNote code, .checkToggle code, .advancedHint code { color: var(--h-accent); font-family: var(--h-font-mono); font-size: 11px; }
 .checkToggle { display: flex; align-items: center; gap: 8px; border: 1px solid var(--h-line-soft); border-radius: 0; background: var(--h-bg-soft); padding: 12px 12px; color: var(--h-text-2); font-size: 12px; cursor: pointer; }
 .checkToggle input { width: 16px; height: 16px; accent-color: var(--h-accent); }
 .advancedPanel { border: 1px solid var(--h-line-soft); border-radius: 0; background: color-mix(in srgb, var(--h-bg-soft) 78%, transparent); overflow: hidden; }

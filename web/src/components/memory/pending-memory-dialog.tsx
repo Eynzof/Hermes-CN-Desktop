@@ -58,6 +58,96 @@ export function splitHighlightedSpan(
     : splitHighlightedRange(source, index, needle.length);
 }
 
+const AUTO_MEMORY_SUMMARY_RE =
+  /^(?:add to|remove from|patch(?:\s+in)?|replace(?:\s+in)?)\s+(?:memory|user profile)(?:\s*:|$)/i;
+
+export function shouldHideOperationHead(
+  item: MemoryPendingItem,
+  operation: MemoryPendingOperation,
+): boolean {
+  if (item.operations.length !== 1) return false;
+  if (operation.target !== item.target || operation.action !== item.action) return false;
+  if (operation.stale) return false;
+  if (!operation.pinned && operation.action !== "add") return false;
+  return true;
+}
+
+export function shouldShowItemSummary(item: MemoryPendingItem): boolean {
+  const summary = item.summary.trim();
+  if (!summary) return false;
+  if (item.operations.length === 1 && AUTO_MEMORY_SUMMARY_RE.test(summary)) {
+    return false;
+  }
+  return true;
+}
+
+function trimEntrySpans(spans: HighlightedSpan[]): HighlightedSpan[] {
+  const cleaned = spans.filter((seg) => seg.text.length > 0).map((seg) => ({ ...seg }));
+  while (cleaned.length > 0) {
+    const trimmed = cleaned[0]!.text.replace(/^\s+/, "");
+    if (trimmed.length === 0) {
+      cleaned.shift();
+    } else {
+      cleaned[0]!.text = trimmed;
+      break;
+    }
+  }
+  while (cleaned.length > 0) {
+    const last = cleaned[cleaned.length - 1]!;
+    const trimmed = last.text.replace(/\s+$/, "");
+    if (trimmed.length === 0) {
+      cleaned.pop();
+    } else {
+      last.text = trimmed;
+      break;
+    }
+  }
+  return cleaned;
+}
+
+/**
+ * Split diff text into highlighted entries around Hermes's `§` delimiter while
+ * preserving exact patch highlight offsets computed on the raw string.
+ */
+export function splitDiffEntries(
+  text: string | null | undefined,
+  highlight?: { start: number; length: number },
+): HighlightedSpan[][] {
+  const source = text ?? "";
+  const segments = highlight
+    ? splitHighlightedRange(source, highlight.start, highlight.length)
+    : [{ match: false, text: source }];
+
+  if (!source.includes("§")) {
+    return [segments];
+  }
+
+  const rawEntries: HighlightedSpan[][] = [[]];
+  for (const segment of segments) {
+    if (!segment.text.includes("§")) {
+      if (segment.text.length > 0) {
+        rawEntries[rawEntries.length - 1]!.push(segment);
+      }
+      continue;
+    }
+    const parts = segment.text.split("§");
+    parts.forEach((part, index) => {
+      if (index > 0) {
+        rawEntries.push([]);
+      }
+      if (part.length > 0) {
+        rawEntries[rawEntries.length - 1]!.push({ match: segment.match, text: part });
+      }
+    });
+  }
+
+  const entries = rawEntries
+    .map(trimEntrySpans)
+    .filter((entry) => entry.length > 0);
+
+  return entries.length > 0 ? entries : [[{ match: false, text: "" }]];
+}
+
 function targetBadgeLabel(target: string): string {
   if (target === "memory") return "MEMORY.md";
   if (target === "user") return "USER.md";
@@ -151,6 +241,22 @@ function feedbackFromAction(
   };
 }
 
+function renderHighlightedSpans(segments: HighlightedSpan[], tone: "add" | "remove") {
+  return segments.map((segment, index) =>
+    segment.match ? (
+      <mark
+        key={index}
+        className={tone === "remove" ? s.diffMarkRemove : s.diffMarkAdd}
+        data-highlight="true"
+      >
+        {segment.text}
+      </mark>
+    ) : (
+      <span key={index}>{segment.text}</span>
+    ),
+  );
+}
+
 function DiffBlock({
   tone,
   label,
@@ -164,9 +270,7 @@ function DiffBlock({
   text: string | null;
   highlight?: { start: number; length: number };
 }) {
-  const segments = highlight
-    ? splitHighlightedRange(text, highlight.start, highlight.length)
-    : [{ match: false, text: text ?? "" }];
+  const entries = splitDiffEntries(text, highlight);
 
   return (
     <div
@@ -178,26 +282,30 @@ function DiffBlock({
         <span aria-hidden="true">{sign}</span>
         <span>{label}</span>
       </div>
-      <p className={s.diffContent}>
-        {segments.map((segment, index) =>
-          segment.match ? (
-            <mark
-              key={index}
-              className={tone === "remove" ? s.diffMarkRemove : s.diffMarkAdd}
-              data-highlight="true"
-            >
-              {segment.text}
-            </mark>
-          ) : (
-            <span key={index}>{segment.text}</span>
-          ),
-        )}
-      </p>
+      {entries.length > 1 ? (
+        <ul className={s.diffEntryList} data-testid={`pending-memory-diff-entries-${tone}`}>
+          {entries.map((entry, entryIndex) => (
+            <li key={entryIndex} className={s.diffEntryItem}>
+              {renderHighlightedSpans(entry, tone)}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className={s.diffContent}>
+          {renderHighlightedSpans(entries[0] ?? [{ match: false, text: "" }], tone)}
+        </p>
+      )}
     </div>
   );
 }
 
-function OperationDiffView({ operation }: { operation: MemoryPendingOperation }) {
+function OperationDiffView({
+  operation,
+  hideHead = false,
+}: {
+  operation: MemoryPendingOperation;
+  hideHead?: boolean;
+}) {
   const showBefore = operation.action !== "add" && operation.before !== null;
   const showAfter = operation.action !== "remove" && operation.after !== null;
   const isPatch = operation.action === "patch";
@@ -223,14 +331,16 @@ function OperationDiffView({ operation }: { operation: MemoryPendingOperation })
 
   return (
     <div className={s.operation} data-testid="pending-memory-operation">
-      <div className={s.operationHead}>
-        <Badge tone="neutral">{targetBadgeLabel(operation.target)}</Badge>
-        <Badge tone={meta.tone}>{meta.label}</Badge>
-        {operation.stale ? <Badge tone="warning">原内容已变更</Badge> : null}
-        {!operation.pinned && operation.action !== "add" ? (
-          <Badge tone="warning">未锚定</Badge>
-        ) : null}
-      </div>
+      {!hideHead ? (
+        <div className={s.operationHead} data-testid="pending-memory-operation-head">
+          <Badge tone="neutral">{targetBadgeLabel(operation.target)}</Badge>
+          <Badge tone={meta.tone}>{meta.label}</Badge>
+          {operation.stale ? <Badge tone="warning">原内容已变更</Badge> : null}
+          {!operation.pinned && operation.action !== "add" ? (
+            <Badge tone="warning">未锚定</Badge>
+          ) : null}
+        </div>
+      ) : null}
       {showBefore ? (
         <DiffBlock
           tone="remove"
@@ -285,7 +395,11 @@ function PendingMemoryItemCard({
         {item.unpinned ? <Badge tone="warning">未锚定</Badge> : null}
       </div>
 
-      {item.summary ? <p className={s.itemSummary}>{item.summary}</p> : null}
+      {shouldShowItemSummary(item) ? (
+        <p className={s.itemSummary} data-testid={`pending-memory-summary-${item.id}`}>
+          {item.summary}
+        </p>
+      ) : null}
 
       {item.stale ? (
         <p className={s.warnNote} data-testid={`pending-memory-stale-${item.id}`}>
@@ -301,7 +415,11 @@ function PendingMemoryItemCard({
       {item.operations.length > 0 ? (
         <div className={s.operations}>
           {item.operations.map((op, index) => (
-            <OperationDiffView key={`${item.id}-op-${index}`} operation={op} />
+            <OperationDiffView
+              key={`${item.id}-op-${index}`}
+              operation={op}
+              hideHead={shouldHideOperationHead(item, op)}
+            />
           ))}
         </div>
       ) : (

@@ -141,11 +141,11 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
       data-aspect={deck.aspect}
       tabIndex={0}
     >
-      <div className={s.subToolbar}>
-        <div className={s.actionGroup}>
+      <div className={s.slidesToolbar}>
+        <div className={s.slidesToolbarGroup}>
           <button
             type="button"
-            className={s.actionBtn}
+            className={s.slidesToolbarBtn}
             onClick={goPrev}
             disabled={clampedIndex <= 0}
             aria-label="上一页"
@@ -158,7 +158,7 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
           </span>
           <button
             type="button"
-            className={s.actionBtn}
+            className={s.slidesToolbarBtn}
             onClick={goNext}
             disabled={clampedIndex >= deck.slides.length - 1}
             aria-label="下一页"
@@ -169,10 +169,10 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
           <span className={s.assetBadge}>{deck.aspect}</span>
         </div>
 
-        <div className={s.actionGroup}>
+        <div className={s.slidesToolbarGroup}>
           <button
             type="button"
-            className={s.actionBtn}
+            className={s.slidesToolbarBtn}
             data-active={showNotes ? "true" : undefined}
             aria-pressed={showNotes}
             onClick={() => setShowNotes((v) => !v)}
@@ -182,7 +182,7 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
           </button>
           <button
             type="button"
-            className={s.actionBtn}
+            className={s.slidesToolbarBtn}
             onClick={() => void handleExportHtmlDeck()}
           >
             <Download size={12} aria-hidden="true" />
@@ -190,7 +190,7 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
           </button>
           <button
             type="button"
-            className={s.actionBtn}
+            className={s.slidesToolbarBtn}
             onClick={handlePrintPdf}
           >
             <Printer size={12} aria-hidden="true" />
@@ -198,7 +198,7 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
           </button>
           <button
             type="button"
-            className={s.actionBtn}
+            className={s.slidesToolbarBtn}
             onClick={fullscreen ? exitFullscreen : enterFullscreen}
             aria-pressed={fullscreen}
           >

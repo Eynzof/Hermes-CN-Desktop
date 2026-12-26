@@ -270,6 +270,52 @@
   font-family: var(--h-font-cn);
 }
 
+.diffEntryList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.diffEntryItem {
+  position: relative;
+  padding-left: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--h-text);
+  font-family: var(--h-font-cn);
+}
+
+.diffEntryItem::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  width: 4px;
+  height: 4px;
+  border-radius: 0;
+  background: var(--h-text-3);
+}
+
+.diffBlock[data-tone="remove"] .diffEntryItem::before {
+  background: var(--h-status-danger);
+}
+
+.diffBlock[data-tone="add"] .diffEntryItem::before {
+  background: var(--h-status-success);
+}
+
+.diffEntryItem + .diffEntryItem {
+  padding-top: 8px;
+  border-top: 1px dashed var(--h-line-soft);
+}
+
+.diffEntryItem + .diffEntryItem::before {
+  top: 16px;
+}
+
 .diffMarkRemove {
   background: color-mix(in srgb, var(--h-status-danger) 24%, transparent);
   color: var(--h-color-danger-fg);

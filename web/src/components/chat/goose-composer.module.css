@@ -580,6 +580,32 @@
   color: var(--h-text);
 }
 
+.skillOption[data-kind="mention"] {
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.skillOption[data-kind="mention"] .skillCommand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  color: var(--h-text-2);
+}
+
+.skillOption[data-kind="mention"] .skillCommand svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.85;
+  flex-shrink: 0;
+}
+
+.skillOption[data-kind="mention"]:hover .skillCommand,
+.skillOption[data-kind="mention"][data-active="true"] .skillCommand {
+  color: var(--h-accent);
+}
+
 .skillCommand {
   min-width: 0;
   overflow: hidden;

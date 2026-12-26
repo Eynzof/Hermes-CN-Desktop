@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useAtom } from "jotai";
 import { useNavigate } from "react-router-dom";
 import { ExternalLink, Package } from "lucide-react";
@@ -7,12 +7,15 @@ import {
   activeArtifactSelectionAtom,
   useArtifactCapabilities,
   useArtifactDetail,
+  useArtifactsList,
   useSessionArtifacts,
 } from "@/hooks/use-artifacts";
 import { resolvePersistentSessionId } from "@/lib/session-map";
 import { ARTIFACT_KIND_LABELS } from "@/components/artifacts/artifact-meta";
 import { ArtifactRenderer } from "@/components/artifacts/artifact-renderer";
 import s from "@/components/artifacts/artifacts.module.css";
+
+export type RailArtifactScope = "session" | "all";
 
 export interface ArtifactsTabProps {
   /** Active conversation session id (runtime or persistent). */
@@ -24,97 +27,198 @@ export interface ArtifactsTabProps {
  *
  * Works in both local and remote connection modes (never gated by
  * `localOnlyPanel`). Coordinates bidirectionally with inline `ArtifactCard`
- * clicks via `activeArtifactSelectionAtom` and links out to `/artifacts`.
+ * clicks via `activeArtifactSelectionAtom`, supports toggling between
+ * current-session artifacts and all artifacts in the library, and links out
+ * to `/artifacts`.
  */
 export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
   const navigate = useNavigate();
   const [selection, setSelection] = useAtom(activeArtifactSelectionAtom);
+  const [scope, setScope] = useState<RailArtifactScope>("session");
   const persistentSessionId = resolvePersistentSessionId(sessionId) ?? sessionId;
   const capabilities = useArtifactCapabilities();
+
+  const prevSessionIdRef = useRef(persistentSessionId);
+  useEffect(() => {
+    if (prevSessionIdRef.current !== persistentSessionId) {
+      prevSessionIdRef.current = persistentSessionId;
+      setScope("session");
+    }
+  }, [persistentSessionId]);
+
+  // If the user clicks an inline ArtifactCard in chat while browsing "all",
+  // bring focus back to "session" so the clicked card previews immediately.
+  const lastInlineDraftIdRef = useRef<string | null>(selection?.inlineDraft?.id ?? null);
+  useEffect(() => {
+    const nextDraftId = selection?.inlineDraft?.id ?? null;
+    if (nextDraftId && nextDraftId !== lastInlineDraftIdRef.current) {
+      setScope("session");
+    }
+    lastInlineDraftIdRef.current = nextDraftId;
+  }, [selection?.inlineDraft?.id]);
 
   const sessionListQuery = useSessionArtifacts(persistentSessionId, {
     enabled: capabilities.artifactsSupported,
   });
 
+  const allListQuery = useArtifactsList(
+    { limit: 100 },
+    { enabled: capabilities.artifactsSupported && scope === "all" },
+  );
+
   const sessionItems = useMemo(
     () => sessionListQuery.data?.items ?? [],
     [sessionListQuery.data?.items],
   );
+  const allItems = useMemo(
+    () => allListQuery.data?.items ?? [],
+    [allListQuery.data?.items],
+  );
 
-  // If the current selection is an inline draft that has since been persisted
-  // into `sessionItems`, upgrade seamlessly to the persisted slug.
+  const activeListQuery = scope === "all" ? allListQuery : sessionListQuery;
+  const visibleItems = scope === "all" ? allItems : sessionItems;
+
+  // Resolve persisted slug within the active scope so switching between
+  // "session" and "all" (or switching chats) never leaves an orphaned slug.
   const matchedPersistedSlug = useMemo(() => {
-    if (selection?.slug) return selection.slug;
+    if (scope === "all") {
+      if (!selection?.slug) return null;
+      if (allListQuery.isLoading || allItems.some((item) => item.slug === selection.slug)) {
+        return selection.slug;
+      }
+      return null;
+    }
+
+    if (selection?.slug) {
+      if (
+        sessionListQuery.isLoading ||
+        Boolean(selection.inlineDraft) ||
+        sessionItems.some((item) => item.slug === selection.slug)
+      ) {
+        return selection.slug;
+      }
+      return null;
+    }
+
     const draft = selection?.inlineDraft;
     if (!draft) return null;
     const match = sessionItems.find(
       (item) => item.title === draft.title && item.kind === draft.kind,
     );
     return match?.slug ?? null;
-  }, [selection, sessionItems]);
+  }, [allItems, allListQuery.isLoading, scope, selection, sessionItems, sessionListQuery.isLoading]);
+
+  const activeInlineDraft =
+    scope === "session" && !matchedPersistedSlug && selection?.inlineDraft
+      ? selection.inlineDraft
+      : null;
 
   const activeSlug = useMemo(() => {
     if (matchedPersistedSlug) return matchedPersistedSlug;
-    if (selection?.inlineDraft) return null;
-    return sessionItems[0]?.slug ?? null;
-  }, [matchedPersistedSlug, selection?.inlineDraft, sessionItems]);
+    if (activeInlineDraft) return null;
+    return visibleItems[0]?.slug ?? null;
+  }, [activeInlineDraft, matchedPersistedSlug, visibleItems]);
 
   const detailQuery = useArtifactDetail(activeSlug, {
     enabled: capabilities.artifactsSupported && Boolean(activeSlug),
   });
 
-  // Keep atom in sync when auto-selecting the first session artifact.
+  // Keep atom in sync when auto-selecting the first artifact in the active scope.
   useEffect(() => {
     if (!selection && activeSlug) {
       setSelection({ slug: activeSlug, view: "preview" });
     }
   }, [activeSlug, selection, setSelection]);
 
-  const activeInlineDraft =
-    !activeSlug && selection?.inlineDraft ? selection.inlineDraft : null;
+  const handleScopeChange = (nextScope: RailArtifactScope) => {
+    if (nextScope === scope) return;
+    setScope(nextScope);
+    if (nextScope === "all") {
+      if (selection?.inlineDraft) {
+        setSelection(
+          selection.slug ? { slug: selection.slug, version: null, view: "preview", inlineDraft: null } : null,
+        );
+      }
+      return;
+    }
+    // Switching back to current session: drop selections that belong to other sessions.
+    if (selection?.slug && !selection.inlineDraft && !sessionItems.some((item) => item.slug === selection.slug)) {
+      setSelection(
+        sessionItems[0]
+          ? { slug: sessionItems[0].slug, version: null, view: "preview", inlineDraft: null }
+          : null,
+      );
+    }
+  };
 
   const openLibraryUrl = activeSlug
     ? `/artifacts?slug=${encodeURIComponent(activeSlug)}`
     : "/artifacts";
 
-  return (
-    <div className={s.root} data-testid="preview-rail-artifacts-tab">
-      <div className={s.railHeader}>
-        {sessionItems.length > 0 ? (
-          <select
-            className={s.railSelect}
-            aria-label="切换当前会话产物"
-            value={activeSlug ?? "__inline__"}
-            onChange={(event) => {
-              const val = event.target.value;
-              if (val === "__inline__") return;
-              setSelection({ slug: val, version: null, view: "preview", inlineDraft: null });
-            }}
-          >
-            {activeInlineDraft ? (
-              <option value="__inline__">{`[临时] ${activeInlineDraft.title}`}</option>
-            ) : null}
-            {sessionItems.map((item) => (
-              <option key={item.slug} value={item.slug}>
-                {`[${ARTIFACT_KIND_LABELS[item.kind]}] ${item.title} (v${item.current_version})`}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <span className={s.assetBadge}>
-            <Package size={12} aria-hidden="true" />
-            {activeInlineDraft ? activeInlineDraft.title : "当前会话产物"}
-          </span>
-        )}
+  const showPicker = visibleItems.length > 0 || Boolean(activeInlineDraft);
 
-        <button
-          type="button"
-          className={s.actionBtn}
-          onClick={() => navigate(openLibraryUrl)}
-        >
-          <ExternalLink size={12} aria-hidden="true" />
-          在产物库中查看
-        </button>
+  return (
+    <div className={s.root} data-testid="preview-rail-artifacts-tab" data-scope={scope}>
+      <div className={s.railHeader}>
+        <div className={s.railHeaderTop}>
+          <div className={s.segmented} role="tablist" aria-label="产物范围切换">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={scope === "session"}
+              className={s.segBtn}
+              data-active={scope === "session" ? "true" : undefined}
+              disabled={capabilities.needsKernelUpgrade}
+              onClick={() => handleScopeChange("session")}
+            >
+              当前会话
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={scope === "all"}
+              className={s.segBtn}
+              data-active={scope === "all" ? "true" : undefined}
+              disabled={capabilities.needsKernelUpgrade}
+              onClick={() => handleScopeChange("all")}
+            >
+              全部产物
+            </button>
+          </div>
+
+          <button
+            type="button"
+            className={s.actionBtn}
+            onClick={() => navigate(openLibraryUrl)}
+          >
+            <ExternalLink size={12} aria-hidden="true" />
+            在产物库中查看
+          </button>
+        </div>
+
+        {showPicker ? (
+          <div className={s.railHeaderPicker}>
+            <select
+              className={s.railSelect}
+              aria-label={scope === "all" ? "切换全部产物" : "切换当前会话产物"}
+              value={activeSlug ?? "__inline__"}
+              onChange={(event) => {
+                const val = event.target.value;
+                if (val === "__inline__") return;
+                setSelection({ slug: val, version: null, view: "preview", inlineDraft: null });
+              }}
+            >
+              {activeInlineDraft ? (
+                <option value="__inline__">{`[临时] ${activeInlineDraft.title}`}</option>
+              ) : null}
+              {visibleItems.map((item) => (
+                <option key={item.slug} value={item.slug}>
+                  {`[${ARTIFACT_KIND_LABELS[item.kind]}] ${item.title} (v${item.current_version})`}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
       </div>
 
       {capabilities.needsKernelUpgrade && !activeInlineDraft ? (
@@ -133,19 +237,47 @@ export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
           }
           showBackToSession={false}
         />
-      ) : sessionListQuery.isLoading && !activeSlug ? (
-        <LoadingState variant="block" label="正在加载会话产物…" />
-      ) : !activeSlug ? (
+      ) : activeListQuery.isLoading && !activeSlug ? (
+        <LoadingState
+          variant="block"
+          label={scope === "all" ? "正在加载全部产物…" : "正在加载会话产物…"}
+        />
+      ) : activeListQuery.isError && !activeSlug ? (
         <div className={s.emptyState}>
-          <Package size={24} aria-hidden="true" />
-          <div>这个对话里还没有已收纳或已发布的产物。</div>
-          <div>点击对话中的 HTML / 幻灯片 / SVG / 代码产物卡片即可在此预览。</div>
+          <div>
+            加载产物列表失败：
+            {activeListQuery.error instanceof Error ? activeListQuery.error.message : "未知错误"}
+          </div>
         </div>
+      ) : !activeSlug ? (
+        scope === "all" ? (
+          <div className={s.emptyState} data-testid="rail-artifacts-empty-all">
+            <Package size={24} aria-hidden="true" />
+            <div>产物库里还没有已收纳或已发布的产物。</div>
+            <div>在对话中生成 HTML 页面、幻灯片、SVG 或长代码后会自动汇集到这里。</div>
+          </div>
+        ) : (
+          <div className={s.emptyState} data-testid="rail-artifacts-empty-session">
+            <Package size={24} aria-hidden="true" />
+            <div>这个对话里还没有已收纳或已发布的产物。</div>
+            <div>点击对话中的 HTML / 幻灯片 / SVG / 代码产物卡片即可在此预览。</div>
+            <button
+              type="button"
+              className={s.actionBtn}
+              onClick={() => handleScopeChange("all")}
+            >
+              查看全部产物
+            </button>
+          </div>
+        )
       ) : detailQuery.isLoading ? (
         <LoadingState variant="block" label="正在加载产物详情…" />
       ) : detailQuery.isError ? (
         <div className={s.emptyState}>
-          <div>加载产物失败：{detailQuery.error instanceof Error ? detailQuery.error.message : "未知错误"}</div>
+          <div>
+            加载产物失败：
+            {detailQuery.error instanceof Error ? detailQuery.error.message : "未知错误"}
+          </div>
         </div>
       ) : detailQuery.data ? (
         <ArtifactRenderer

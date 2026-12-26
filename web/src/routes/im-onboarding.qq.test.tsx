@@ -268,7 +268,11 @@ describe("QQ 扫码与手填兜底", () => {
     expect(screen.getByText(/QQ 开放平台配置避坑提示/)).toBeTruthy();
     expect(screen.getByText(/开发管理 → IP 白名单/)).toBeTruthy();
     expect(screen.getByText(/沙箱配置中添加测试 QQ 号和测试群/)).toBeTruthy();
-    expect(screen.getByText(/私聊与群聊 `@` 事件权限/)).toBeTruthy();
+    expect(screen.getByText(/在能力配置中开通私聊与群聊/)).toBeTruthy();
+    // Ensure all inline code hints use real <code> elements with zero raw Markdown backticks.
+    expect(document.body.textContent).not.toContain("`");
+    const codeTexts = Array.from(document.querySelectorAll("code")).map((el) => el.textContent);
+    expect(codeTexts).toEqual(expect.arrayContaining(["@", "/gateway", ".env", "@机器人"]));
 
     const appIdInput = screen.getByLabelText(/AppID/);
     const secretInput = screen.getByLabelText(/AppSecret/);

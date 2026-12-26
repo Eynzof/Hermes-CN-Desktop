@@ -193,4 +193,158 @@ describe("PreviewRail artifacts tab", () => {
     fireEvent.click(screen.getByRole("tab", { name: "产物" }));
     expect(onSelect).toHaveBeenCalledWith("artifacts");
   });
+
+  it("defaults to current session and switches to all artifacts from empty state or header toggle", async () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "web",
+      connectionMode: "local",
+      backendReady: true,
+    };
+
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.7",
+          release_date: "2026-12-26",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 1,
+          capabilities: { artifacts: true, report_export: false },
+        };
+      }
+      if (path.startsWith("/api/artifacts?") && path.includes("session_id=sess-empty")) {
+        return {
+          items: [],
+          total: 0,
+          projects: [],
+          counts_by_kind: {},
+          indexed_at: null,
+        };
+      }
+      if (path.startsWith("/api/artifacts?")) {
+        return {
+          items: [
+            {
+              slug: "global-slides",
+              title: "全局架构幻灯片",
+              kind: "markdown",
+              source: "published",
+              icon: "doc",
+              summary: null,
+              project: null,
+              session_id: "sess-other",
+              session_title: "其他对话",
+              profile: "default",
+              entry_file: "deck.md",
+              file_path: null,
+              url: null,
+              language: null,
+              current_version: 2,
+              version_count: 2,
+              size_bytes: 48,
+              file_count: 1,
+              created_at: "2026-12-26T10:00:00Z",
+              updated_at: "2026-12-26T10:00:00Z",
+            },
+          ],
+          total: 1,
+          projects: [],
+          counts_by_kind: { markdown: 1 },
+          indexed_at: null,
+        };
+      }
+      if (path === "/api/artifacts/global-slides") {
+        return {
+          slug: "global-slides",
+          title: "全局架构幻灯片",
+          kind: "markdown",
+          source: "published",
+          icon: "doc",
+          summary: null,
+          project: null,
+          session_id: "sess-other",
+          session_title: "其他对话",
+          profile: "default",
+          entry_file: "deck.md",
+          file_path: null,
+          url: null,
+          language: null,
+          current_version: 2,
+          version_count: 2,
+          size_bytes: 48,
+          file_count: 1,
+          created_at: "2026-12-26T10:00:00Z",
+          updated_at: "2026-12-26T10:00:00Z",
+          versions: [
+            { version: 2, label: null, entry_file: "deck.md", file_count: 1, size_bytes: 48, sha256: "bbb", created_at: "2026-12-26T10:00:00Z" },
+          ],
+          current_files: [
+            { path: "deck.md", mime_type: "text/markdown", size_bytes: 48, sha256: "bbb" },
+          ],
+        };
+      }
+      if (path.includes("/versions/2/content")) {
+        return {
+          slug: "global-slides",
+          version: 2,
+          path: "deck.md",
+          mime_type: "text/markdown",
+          size_bytes: 48,
+          encoding: "utf-8",
+          content: "# 全局产物对照预览",
+          sha256: "bbb",
+        };
+      }
+      return {};
+    });
+
+    const store = createStore();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ConfirmProvider>
+              <PreviewRail
+                sessionId="sess-empty"
+                workspaceRoot=""
+                active="artifacts"
+                onSelect={vi.fn()}
+                onClose={vi.fn()}
+              />
+            </ConfirmProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    const sessionScopeTab = screen.getByRole("tab", { name: "当前会话" });
+    const allScopeTab = screen.getByRole("tab", { name: "全部产物" });
+    expect(sessionScopeTab.getAttribute("aria-selected")).toBe("true");
+    expect(allScopeTab.getAttribute("aria-selected")).toBe("false");
+
+    // Empty session shows CTA to switch to all artifacts.
+    const emptyState = await screen.findByTestId("rail-artifacts-empty-session");
+    expect(emptyState.textContent).toContain("这个对话里还没有已收纳或已发布的产物");
+    fireEvent.click(screen.getByRole("button", { name: "查看全部产物" }));
+
+    await waitFor(() => {
+      expect(allScopeTab.getAttribute("aria-selected")).toBe("true");
+      expect(screen.getByLabelText("切换全部产物")).toBeTruthy();
+    });
+
+    const select = screen.getByLabelText("切换全部产物") as HTMLSelectElement;
+    expect(select.value).toBe("global-slides");
+    expect(select.options[0]?.textContent).toContain("全局架构幻灯片");
+
+    // Switching back to current session clears the cross-session selection cleanly.
+    fireEvent.click(sessionScopeTab);
+    await waitFor(() => {
+      expect(sessionScopeTab.getAttribute("aria-selected")).toBe("true");
+      expect(screen.getByTestId("rail-artifacts-empty-session")).toBeTruthy();
+    });
+  });
 });
