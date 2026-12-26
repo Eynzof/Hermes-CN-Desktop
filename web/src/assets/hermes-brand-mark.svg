@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600" role="img" aria-labelledby="title desc">
+  <title id="title">Hermes Agent 中文社区</title>
+  <desc id="desc">白底黑线层叠透视金字塔标志</desc>
+  <rect width="600" height="600" fill="#FFFFFF"/>
+  <g transform="translate(48 118.56) scale(0.84)" fill="none" stroke="#111111" stroke-linecap="butt" stroke-linejoin="round">
+    <g stroke-width="4">
+      <polyline points="24,408 288,56 576,408"/>
+      <polyline points="24,408 276,88 576,408"/>
+      <polyline points="24,408 264,120 576,408"/>
+      <polyline points="24,408 252,152 576,408"/>
+      <polyline points="24,408 240,184 576,408"/>
+      <polyline points="24,408 228,216 576,408"/>
+      <polyline points="24,408 216,248 576,408"/>
+      <polyline points="24,408 204,280 576,408"/>
+      <polyline points="24,408 192,312 576,408"/>
+      <polyline points="24,408 180,344 576,408"/>
+      <polyline points="24,408 168,376 576,408"/>
+    </g>
+    <line x1="300" y1="24" x2="156" y2="408" stroke-width="4"/>
+    <polygon points="24,408 300,24 576,408" stroke-width="6"/>
+  </g>
+</svg>

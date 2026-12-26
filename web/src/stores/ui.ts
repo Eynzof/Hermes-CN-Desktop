@@ -3,7 +3,8 @@ import { sessionStorageKey } from "@/lib/connection-scope";
 import type { ComposerSubmitShortcut } from "@/lib/composer-submit-shortcut";
 import { readUiValue, removeUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
 import { clearTelemetryLocalState } from "@/lib/telemetry";
-import hermesDefaultAvatar from "@/assets/hermes-default-avatar.png";
+import { themeAtom } from "@hermes/shared-ui";
+import { blobAvatarImageUrl, blobBackground, blobIdOf } from "@/lib/bots/blob-avatars";
 import { normalizeCronSeen, type CronSeenMap } from "@/lib/cron-results";
 
 function persistedUiBaseAtom<T>(read: () => T) {
@@ -245,11 +246,18 @@ export const assistantAvatarDataUrlAtom = atom(
   },
 );
 
-/** 展示用头像：用户未自定义（存储为空）时回退到内置默认头像。
+/** 主档案未自定义头像时使用的内置小团子 ID（与智能体/群聊里的 default 档案一致）。 */
+export const DEFAULT_ASSISTANT_BLOB_ID = blobIdOf("default");
+
+/** 展示用头像：用户未自定义（存储为空）时回退到与 default 档案一致的内置小团子头像。
+ *  订阅 themeAtom 使深浅主题切换时方框底色同步更新。
  *  设置页请继续用 assistantAvatarDataUrlAtom（空=未设置 的原语义）。 */
-export const assistantAvatarEffectiveAtom = atom(
-  (get) => get(assistantAvatarDataUrlBaseAtom) || hermesDefaultAvatar,
-);
+export const assistantAvatarEffectiveAtom = atom((get) => {
+  const custom = get(assistantAvatarDataUrlBaseAtom);
+  if (custom) return custom;
+  const { theme } = get(themeAtom);
+  return blobAvatarImageUrl(DEFAULT_ASSISTANT_BLOB_ID, blobBackground(theme));
+});
 
 const showReasoningBaseAtom = persistedUiBaseAtom<boolean>(
   () => readUiValue("hermes.show-reasoning", false),

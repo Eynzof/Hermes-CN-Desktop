@@ -56,13 +56,25 @@ export function blobAvatar(id: string): BlobAvatar {
   return BY_ID.get(id) ?? BLOB_AVATARS[0]!;
 }
 
-/** 方框容器的底色：跟着主题（`--h-bg-chip`）。取不到（测试环境）就用浅色主题的值。 */
-export function blobBackground(): string {
+const THEME_CHIP_FALLBACK: Readonly<Record<string, string>> = {
+  light: "#f5f2ec",
+  "light-modern": "#ececeb",
+  dark: "#232120",
+  "dark-modern": "#2a2a2a",
+  dracula: "#44475a",
+  "catppuccin-mocha": "#45475a",
+};
+
+/** 方框容器的底色：跟着主题（`--h-bg-chip`）。取不到（测试/SSR 环境）时按主题名回退。 */
+export function blobBackground(theme?: string): string {
   if (typeof document !== "undefined" && typeof getComputedStyle === "function") {
-    const value = getComputedStyle(document.documentElement).getPropertyValue("--h-bg-chip").trim();
-    if (value) return value;
+    const domTheme = document.documentElement.getAttribute("data-theme");
+    if (!theme || !domTheme || domTheme === theme) {
+      const value = getComputedStyle(document.documentElement).getPropertyValue("--h-bg-chip").trim();
+      if (value && !value.startsWith("var(")) return value;
+    }
   }
-  return "#f5f2ec";
+  return (theme && THEME_CHIP_FALLBACK[theme]) || "#f5f2ec";
 }
 
 /**

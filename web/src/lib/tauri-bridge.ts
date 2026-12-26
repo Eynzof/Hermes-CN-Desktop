@@ -102,7 +102,7 @@ import {
   verifyBackendVersion,
   type BackendRecoveryReason,
 } from "./version-check";
-import hermesLogo from "@/assets/hermes-default-avatar.png";
+import hermesBrandMark from "@/assets/hermes-brand-mark.svg";
 
 let invoke: typeof import("@tauri-apps/api/core").invoke;
 
@@ -1014,7 +1014,7 @@ function showBootstrapOverlay(initialMessage: string): {
   );
 
   const mark = document.createElement("img");
-  mark.src = hermesLogo;
+  mark.src = hermesBrandMark;
   mark.alt = "Hermes Agent Logo";
   mark.setAttribute(
     "style",

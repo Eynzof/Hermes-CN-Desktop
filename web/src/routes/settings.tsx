@@ -17,7 +17,6 @@ import {
   GitFork,
   Globe2,
   Heart,
-  Image as ImageIcon,
   Info,
   MessageCircle,
   RefreshCw,
@@ -44,6 +43,7 @@ import {
 } from "@/hooks/use-runtime-update";
 import {
   CONVERSATION_FONT_SIZE_OPTIONS,
+  DEFAULT_ASSISTANT_BLOB_ID,
   DEFAULT_ASSISTANT_DISPLAY_NAME,
   assistantAvatarDataUrlAtom,
   assistantDisplayNameAtom,
@@ -83,6 +83,7 @@ import { CopyButton } from "@/components/ui/copy-button";
 import { TELEMETRY_PRIVACY_URL, TELEMETRY_SETTINGS_SUMMARY } from "@/lib/telemetry";
 import { DiagnosticCopyButton } from "@/components/ui/diagnostic-copy-button";
 import { useCommunityFeed } from "@/hooks/use-community-feed";
+import { BlobAvatar } from "@/components/bots/blob-avatar";
 import { WandermindsMark } from "@/components/brand/wanderminds-mark";
 import { SettingsHero } from "./settings-hero";
 import { ManagedRuntimePanel } from "./managed-runtime-panel";
@@ -170,7 +171,7 @@ export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
           ) : null}
         </div>
       } />
-      <Row label="Hermes 头像" sub="显示在 Hermes 的回复旁边，不设置则只显示名字。" right={
+      <Row label="Hermes 头像" sub="显示在 Hermes 的回复旁边，未自定义时使用默认头像。" right={
         <div className={s.assistantAvatarControl}>
           <input
             ref={avatarInputRef}
@@ -182,7 +183,9 @@ export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
           {assistantAvatarDataUrl ? (
             <img className={s.assistantAvatarPreview} src={assistantAvatarDataUrl} alt="Hermes 头像预览" />
           ) : (
-            <span className={s.assistantAvatarPlaceholder}><ImageIcon size={16} /></span>
+            <span className={s.assistantAvatarPlaceholder} title="当前使用默认小团子头像">
+              <BlobAvatar id={DEFAULT_ASSISTANT_BLOB_ID} size={36} />
+            </span>
           )}
           <button type="button" className={s.btn} onClick={() => avatarInputRef.current?.click()}>
             <Upload size={12} /> 上传

@@ -4,7 +4,7 @@ import { Moon, Search, Sun } from "lucide-react";
 import { useTheme } from "@hermes/shared-ui";
 import { useCommandPalette } from "@/components/command-palette";
 import { ProfileSelector } from "@/components/sidebar/profile-selector";
-import { CommunityMark } from "@/components/brand/community-mark";
+import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
 import { DESKTOP_VERSION, versionLabel } from "@/lib/build-info";
 import { openExternalUrl } from "@/lib/external-links";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -44,7 +44,7 @@ export function AppTopBar() {
         onClick={openBrandSite}
         data-no-drag
       >
-        <CommunityMark className={s.brandMark} width={32} />
+        <HermesLogoMark className={s.brandMark} size={32} />
         <span className={s.brandText}>
           <span className={s.wordmark}>Hermes Agent</span>
           <span className={s.brandMeta}>

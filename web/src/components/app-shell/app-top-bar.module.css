@@ -49,7 +49,6 @@
 .brandMark {
   flex: 0 0 auto;
   display: block;
-  color: var(--h-text);
 }
 
 .brandText {
