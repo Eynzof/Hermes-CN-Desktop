@@ -18,6 +18,7 @@ import {
   HeartPulse,
   History,
   MonitorCog,
+  Package,
   Plus,
   Puzzle,
   Search,
@@ -30,6 +31,7 @@ import {
 import { FsListResponse } from "@hermes/protocol";
 import { useSessions } from "@/hooks/use-sessions";
 import { useSkills } from "@/hooks/use-skills";
+import { useArtifactCapabilities, useArtifactsList } from "@/hooks/use-artifacts";
 import {
   buildCommandPaletteItems,
   filterCommandPaletteGroups,
@@ -54,6 +56,7 @@ const GROUP_ITEM_LIMIT = 8;
 
 const ICONS: Record<CommandPaletteIconKey, LucideIcon> = {
   analytics: BarChart3,
+  artifact: Package,
   backup: Archive,
   config: MonitorCog,
   console: TerminalSquare,
@@ -142,6 +145,11 @@ export function CommandPalette() {
   const navigate = useNavigate();
   const sessionsQuery = useSessions(200, 0);
   const skillsQuery = useSkills();
+  const artifactCapabilities = useArtifactCapabilities();
+  const artifactsQuery = useArtifactsList(
+    { q: search.trim() || undefined, limit: 24 },
+    { enabled: open && artifactCapabilities.artifactsSupported },
+  );
   const projects = useWorkspaceProjects();
   const { files, fetching: filesFetching } = useCommandPaletteFileCandidates(open, search, projects);
 
@@ -176,8 +184,16 @@ export function CommandPalette() {
       projects,
       skills: skillsQuery.data,
       files,
+      artifacts: artifactCapabilities.artifactsSupported ? artifactsQuery.data?.items : undefined,
     }),
-    [files, projects, sessionsQuery.data?.sessions, skillsQuery.data],
+    [
+      artifactCapabilities.artifactsSupported,
+      artifactsQuery.data?.items,
+      files,
+      projects,
+      sessionsQuery.data?.sessions,
+      skillsQuery.data,
+    ],
   );
 
   const groups = useMemo(
@@ -252,7 +268,7 @@ export function CommandPalette() {
                   event.preventDefault();
                   close();
                 }}
-                placeholder="搜索命令、对话、项目、文件或技能…"
+                placeholder="搜索命令、产物、对话、项目、文件或技能…"
                 autoComplete="off"
                 spellCheck={false}
               />

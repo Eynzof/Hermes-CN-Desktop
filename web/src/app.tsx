@@ -40,6 +40,7 @@ const HistoryRoute = lazy(() => import("@/routes/history").then((m) => ({ defaul
 const ProjectsRoute = lazy(() => import("@/routes/projects").then((m) => ({ default: m.ProjectsRoute })));
 const ProjectDetailRoute = lazy(() => import("@/routes/project-detail").then((m) => ({ default: m.ProjectDetailRoute })));
 const KanbanRoute = lazy(() => import("@/routes/kanban").then((m) => ({ default: m.KanbanRoute })));
+const ArtifactsRoute = lazy(() => import("@/routes/artifacts").then((m) => ({ default: m.ArtifactsRoute })));
 const GroupsRoute = lazy(() => import("@/routes/groups").then((m) => ({ default: m.GroupsRoute })));
 const GroupRoomRoute = lazy(() => import("@/routes/group-room").then((m) => ({ default: m.GroupRoomRoute })));
 const AgentsRoute = lazy(() => import("@/routes/agents").then((m) => ({ default: m.AgentsRoute })));
@@ -105,6 +106,7 @@ function BackendApp() {
             <Route path="/projects" element={withBoundary(<ProjectsRoute />)} />
             <Route path="/projects/:workspacePath" element={withBoundary(<ProjectDetailRoute />)} />
             <Route path="/kanban" element={withBoundary(<KanbanRoute />)} />
+            <Route path="/artifacts" element={withBoundary(<ArtifactsRoute />)} />
             <Route path="/groups" element={withBoundary(<GroupsRoute />)} />
             <Route path="/groups/:roomId" element={withBoundary(<GroupRoomRoute />)} />
             <Route path="/agents" element={withBoundary(<AgentsRoute />)} />

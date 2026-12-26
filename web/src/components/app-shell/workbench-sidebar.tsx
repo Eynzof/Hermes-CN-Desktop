@@ -3,7 +3,7 @@ import { useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useLocation } from "react-router-dom";
 import { Popover, StatusDot, type StatusDotTone } from "@hermes/shared-ui";
-import { Bot, Folder, MessageSquare, MoreHorizontal, Plus, Users } from "lucide-react";
+import { Bot, Folder, MessageSquare, MoreHorizontal, Package, Plus, Users } from "lucide-react";
 import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -458,6 +458,18 @@ export function WorkbenchSidebar() {
           </span>
           <span className={s.entryLabel}>看板</span>
           <span className={s.entryCommand}>/kanban</span>
+        </button>
+        <button
+          type="button"
+          className={s.quickNavButton}
+          data-active={location.pathname === "/artifacts" || location.pathname.startsWith("/artifacts/") ? "true" : undefined}
+          onClick={() => navigate("/artifacts")}
+        >
+          <span className={s.entryIcon}>
+            <Package size={16} />
+          </span>
+          <span className={s.entryLabel}>产物库</span>
+          <span className={s.entryCommand}>/artifacts</span>
         </button>
       </div>
 

@@ -107,6 +107,8 @@ import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-promp
 import { StallNotice } from "@/components/chat/stall-notice";
 import { SubagentPanel, useSessionCliDelegations, useSessionSubagents } from "@/components/chat/subagent-panel";
 import { PreviewRail } from "@/components/chat/preview-rail/preview-rail";
+import { ArtifactChatContext, type ArtifactChatContextValue } from "@/components/artifacts/artifact-card";
+import { activeArtifactSelectionAtom, type ActiveArtifactSelection } from "@/hooks/use-artifacts";
 import {
   healedWorkspaceOrigin,
   normalizeWorkspacePath,
@@ -1075,6 +1077,20 @@ export function DetailRoute() {
     [conversationFontSizeMode, conversationWidthMode],
   );
 
+  const setActiveArtifact = useSetAtom(activeArtifactSelectionAtom);
+  const openChatArtifact = useCallback((selection: ActiveArtifactSelection) => {
+    setActiveArtifact(selection);
+    preview.select("artifacts");
+  }, [preview, setActiveArtifact]);
+  const artifactChatContextValue = useMemo<ArtifactChatContextValue>(
+    () => ({
+      sessionId: restSessionId ?? taskId ?? undefined,
+      sessionTitle: title,
+      openArtifact: openChatArtifact,
+    }),
+    [openChatArtifact, restSessionId, taskId, title],
+  );
+
   return (
     <div className={s.page} data-conversation-width={conversationWidthMode} style={pageStyle}>
       <TopBar
@@ -1152,7 +1168,8 @@ export function DetailRoute() {
               把滚动定位到底部，避免新会话内容先以上一个会话的滚动位置绘制、再
               在 650ms 的滚动校正窗口里反复跳动（用户感知为"闪烁两下"）。 */}
           <AssistantIdentityContext.Provider value={assistantIdentity}>
-            <MessageTimeline
+            <ArtifactChatContext.Provider value={artifactChatContextValue}>
+              <MessageTimeline
               jumpRef={timelineRef}
               key={taskId}
               messages={chatMessages}
@@ -1190,6 +1207,7 @@ export function DetailRoute() {
                 onRewind: messageActions.rewindToMessage,
               }}
             />
+            </ArtifactChatContext.Provider>
           </AssistantIdentityContext.Provider>
           <div className={s.composerArea}>
             {runtimeIsBusy && stall.isStalled ? (

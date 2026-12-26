@@ -1,0 +1,175 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  classifyArtifactFence,
+  splitMarkdownWithArtifacts,
+} from "./artifact-detection";
+import {
+  ArtifactCard,
+  ArtifactChatContext,
+  resetArtifactCardPersistenceCacheForTests,
+} from "./artifact-card";
+
+vi.mock("@/lib/transport", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/transport")>();
+  return {
+    ...actual,
+    postJSON: vi.fn(),
+  };
+});
+
+import { postJSON } from "@/lib/transport";
+
+afterEach(() => {
+  cleanup();
+  resetArtifactCardPersistenceCacheForTests();
+  vi.clearAllMocks();
+});
+
+describe("ArtifactCard detection thresholds", () => {
+  it("detects full HTML document >= 160 chars and rejects shorter HTML", () => {
+    const shortHtml = "<!DOCTYPE html><html><body>hi</body></html>";
+    expect(classifyArtifactFence("html", shortHtml)).toBeNull();
+
+    const fullHtml = `<!DOCTYPE html><html><head><title>销售大盘</title></head><body><h1>销售大盘</h1><p>${"x".repeat(120)}</p></body></html>`;
+    const detected = classifyArtifactFence("html", fullHtml);
+    expect(detected?.kind).toBe("page");
+    expect(detected?.title).toBe("销售大盘");
+    expect(detected?.entryFile).toBe("index.html");
+  });
+
+  it("detects HTML fragment only when >= 1200 chars", () => {
+    const smallFragment = `<div class="card">${"a".repeat(400)}</div>`;
+    expect(classifyArtifactFence("html", smallFragment)).toBeNull();
+
+    const largeFragment = `<div class="card">${"a".repeat(1220)}</div>`;
+    expect(classifyArtifactFence("html", largeFragment)?.kind).toBe("page");
+  });
+
+  it("detects SVG >= 1200 chars containing <svg and rejects smaller or non-svg xml", () => {
+    const smallSvg = `<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>`;
+    expect(classifyArtifactFence("svg", smallSvg)).toBeNull();
+
+    const nonSvgXml = `<root>${"a".repeat(1400)}</root>`;
+    expect(classifyArtifactFence("xml", nonSvgXml)).toBeNull();
+
+    const largeSvg = `<svg xmlns="http://www.w3.org/2000/svg"><title>拓扑图</title><path d="${"M0 0 ".repeat(300)}"/></svg>`;
+    const detected = classifyArtifactFence("svg", largeSvg);
+    expect(detected?.kind).toBe("svg");
+    expect(detected?.title).toBe("拓扑图");
+  });
+
+  it("detects slides fence or markdown fence with <!-- aspect:", () => {
+    const slidesFence = "# 封面\n\n---\n\n## 内容页";
+    expect(classifyArtifactFence("slides", slidesFence)?.kind).toBe("slides");
+
+    const mdWithAspect = "<!-- aspect: 4:3 -->\n# 汇报\n\n---\n\n## 总结";
+    expect(classifyArtifactFence("markdown", mdWithAspect)?.kind).toBe("slides");
+
+    const ordinaryMd = "# 普通文档\n\n这里只有普通 Markdown 内容。";
+    expect(classifyArtifactFence("markdown", ordinaryMd)).toBeNull();
+  });
+
+  it("detects long code >= 48 lines or >= 3000 chars and excludes mermaid/diff/log/txt", () => {
+    const lines47 = Array.from({ length: 47 }, (_, i) => `const x${i} = ${i};`).join("\n");
+    expect(classifyArtifactFence("ts", lines47)).toBeNull();
+
+    const lines48 = Array.from({ length: 48 }, (_, i) => `const x${i} = ${i};`).join("\n");
+    expect(classifyArtifactFence("ts", lines48)?.kind).toBe("code");
+
+    const chars3000 = `const payload = "${"a".repeat(3005)}";`;
+    expect(classifyArtifactFence("ts", chars3000)?.kind).toBe("code");
+
+    for (const excluded of ["mermaid", "diff", "log", "txt"]) {
+      expect(classifyArtifactFence(excluded, lines48)).toBeNull();
+      expect(classifyArtifactFence(excluded, chars3000)).toBeNull();
+    }
+  });
+
+  it("returns a single markdown segment when no block meets artifact thresholds", () => {
+    const plain = "Hello\n\n```ts\nconst a = 1;\n```\n\nWorld";
+    const segments = splitMarkdownWithArtifacts(plain, false);
+    expect(segments).toEqual([{ type: "markdown", text: plain }]);
+  });
+});
+
+describe("ArtifactCard no-hijack and idempotent auto-persistence", () => {
+  const sampleHtml = `<!DOCTYPE html><html><head><title>可视化报表</title></head><body><main>${"data ".repeat(50)}</main></body></html>`;
+  const detected = classifyArtifactFence("html", sampleHtml)!;
+  const block = { ...detected, rawFence: `\`\`\`html\n${sampleHtml}\n\`\`\`` };
+
+  it("never auto-opens PreviewRail during streaming or after completion (strict no-hijack)", async () => {
+    const openArtifact = vi.fn();
+    vi.mocked(postJSON).mockResolvedValue({
+      slug: "auto-abc123def456",
+      title: "可视化报表",
+      kind: "page",
+      source: "auto",
+      icon: null,
+      summary: null,
+      project: null,
+      session_id: "sess-1",
+      session_title: "测试会话",
+      profile: "default",
+      entry_file: "index.html",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: sampleHtml.length,
+      file_count: 1,
+      created_at: "2026-12-26T10:00:00Z",
+      updated_at: "2026-12-26T10:00:00Z",
+      versions: [],
+      current_files: [],
+    });
+
+    const { rerender } = render(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-1", sessionTitle: "测试会话", openArtifact }}
+      >
+        <ArtifactCard artifact={{ ...block, incomplete: true }} streaming />
+      </ArtifactChatContext.Provider>,
+    );
+
+    // During streaming: no hijack, no premature persistence POST.
+    expect(openArtifact).not.toHaveBeenCalled();
+    expect(postJSON).not.toHaveBeenCalled();
+
+    // After streaming finishes: silently persists once, still NO hijack!
+    rerender(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-1", sessionTitle: "测试会话", openArtifact }}
+      >
+        <ArtifactCard artifact={{ ...block, incomplete: false }} streaming={false} />
+      </ArtifactChatContext.Provider>,
+    );
+
+    await waitFor(() => {
+      expect(postJSON).toHaveBeenCalledTimes(1);
+    });
+    expect(postJSON).toHaveBeenCalledWith(
+      "/api/artifacts",
+      expect.objectContaining({
+        kind: "page",
+        source: "auto",
+        session_id: "sess-1",
+        content_hash: block.contentHash,
+      }),
+      expect.anything(),
+    );
+    expect(openArtifact).not.toHaveBeenCalled();
+
+    // Only explicit user click opens PreviewRail with the persisted slug.
+    fireEvent.click(screen.getByRole("button", { name: /打开产物预览：可视化报表/ }));
+    expect(openArtifact).toHaveBeenCalledTimes(1);
+    expect(openArtifact).toHaveBeenCalledWith(
+      expect.objectContaining({
+        slug: "auto-abc123def456",
+        view: "preview",
+      }),
+    );
+  });
+});

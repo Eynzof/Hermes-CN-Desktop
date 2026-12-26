@@ -1,0 +1,95 @@
+import { Download, ExternalLink, FolderOpen } from "lucide-react";
+import {
+  hasRevealInFileManagerBridge,
+  openArtifactUrlInBrowser,
+  revealArtifactInFileManager,
+} from "@/hooks/use-artifacts";
+import s from "./artifacts.module.css";
+
+export interface PdfRendererProps {
+  title: string;
+  streamUrl: string | null;
+  filePath?: string | null;
+  onSaveAs?: () => void;
+  onNotice?: (tone: "ok" | "error" | "info", message: string) => void;
+}
+
+export function PdfRenderer({
+  title,
+  streamUrl,
+  filePath,
+  onSaveAs,
+  onNotice,
+}: PdfRendererProps) {
+  const canReveal = Boolean(filePath && hasRevealInFileManagerBridge());
+
+  const handleOpenSystem = async () => {
+    if (!streamUrl) return;
+    try {
+      await openArtifactUrlInBrowser(streamUrl);
+    } catch (error) {
+      onNotice?.("error", error instanceof Error ? error.message : "无法在系统浏览器中打开 PDF");
+    }
+  };
+
+  const handleReveal = async () => {
+    if (!filePath) return;
+    try {
+      await revealArtifactInFileManager(filePath);
+    } catch (error) {
+      onNotice?.("error", error instanceof Error ? error.message : "无法在文件管理器中显示 PDF");
+    }
+  };
+
+  return (
+    <>
+      <div className={s.subToolbar}>
+        <div className={s.actionGroup}>
+          <span className={s.assetBadge}>PDF · Range 流式预览</span>
+        </div>
+        <div className={s.actionGroup}>
+          {onSaveAs ? (
+            <button type="button" className={s.actionBtn} onClick={onSaveAs}>
+              <Download size={12} aria-hidden="true" />
+              另存为
+            </button>
+          ) : null}
+          {streamUrl ? (
+            <button
+              type="button"
+              className={s.actionBtn}
+              onClick={() => void handleOpenSystem()}
+            >
+              <ExternalLink size={12} aria-hidden="true" />
+              系统打开
+            </button>
+          ) : null}
+          {canReveal ? (
+            <button
+              type="button"
+              className={s.actionBtn}
+              onClick={() => void handleReveal()}
+            >
+              <FolderOpen size={12} aria-hidden="true" />
+              在访达显示
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {streamUrl ? (
+        <iframe
+          className={s.pdfFrame}
+          data-testid="artifact-pdf-iframe"
+          title={title}
+          src={streamUrl}
+          referrerPolicy="no-referrer"
+        />
+      ) : (
+        <div className={s.emptyState}>
+          <div>当前环境暂无法直接内嵌 PDF 流，请点击“另存为”或“在访达显示”查看。</div>
+        </div>
+      )}
+    </>
+  );
+}

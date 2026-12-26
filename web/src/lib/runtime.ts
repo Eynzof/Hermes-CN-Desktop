@@ -5,6 +5,7 @@ import {
 } from "./version-check";
 import type {
   ApplyConnectionResult,
+  ArtifactSandboxInfo,
   BackupExportResult,
   BackupImportResult,
   ConfigMigrationImportInput,
@@ -531,6 +532,16 @@ declare global {
       exportSessionJson?(input: ExportSessionJsonInput): Promise<ExportSessionJsonResult>;
       /** 弹「保存」对话框，把内容（base64）存成本机文件。群聊附件下载用。 */
       saveDownloadFile?(input: SaveDownloadFileInput): Promise<SaveDownloadFileResult>;
+      /** Artifact 本地 Loopback 预览沙箱信息（端口、nonce、纯离线标志）。 */
+      artifactSandboxInfo?(): Promise<ArtifactSandboxInfo>;
+      /** 持久化并即时切换 Artifact 预览沙箱纯离线模式，无需重启。 */
+      setArtifactSandboxOffline?(offline: boolean): Promise<ArtifactSandboxInfo>;
+      /** 在系统访达/资源管理器中定位并显示本地文件或目录。 */
+      revealInFileManager?(path: string): Promise<void>;
+      /** 仅放行本机沙箱 URL 或合法 https:// 外链，在系统浏览器中打开。 */
+      openArtifactInBrowser?(url: string): Promise<void>;
+      /** 弹出系统另存为对话框，将 base64 产物内容写出到本机；取消返回 null。 */
+      saveArtifactExport?(defaultFilename: string, contentBase64: string): Promise<string | null>;
       exportDebugBundle?(input?: ExportDebugBundleInput): Promise<ExportDebugBundleResult>;
       environmentCheck?(): Promise<EnvironmentCheckResult>;
       codingAgentsCheck?(): Promise<CodingAgentsCheckResult>;

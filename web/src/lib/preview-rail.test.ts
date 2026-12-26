@@ -29,6 +29,7 @@ describe("normalizePreviewPanel", () => {
     expect(normalizePreviewPanel("files")).toBe("files");
     expect(normalizePreviewPanel("terminal")).toBe("terminal");
     expect(normalizePreviewPanel("logs")).toBe("logs");
+    expect(normalizePreviewPanel("artifacts")).toBe("artifacts");
   });
 
   it("falls back to the default for unknown/empty values", () => {

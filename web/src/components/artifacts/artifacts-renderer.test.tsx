@@ -1,0 +1,389 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createStore, Provider as JotaiProvider } from "jotai";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_THEME_CONFIG, themeAtom, type ThemeVariant } from "@hermes/shared-ui";
+import type { ArtifactDetail, ArtifactSandboxInfo } from "@hermes/protocol";
+import {
+  ALL_ARTIFACT_THEMES,
+  buildArtifactThemeMessage,
+} from "./artifact-theme";
+import { ARTIFACT_IFRAME_SANDBOX, PageRenderer } from "./page-renderer";
+import { SlidesRenderer } from "./slides-renderer";
+import { sanitizeSvgMarkup, SvgRenderer } from "./svg-renderer";
+import { FilesRenderer } from "./files-renderer";
+import { LinkRenderer } from "./link-renderer";
+import { MarkdownRendererView } from "./markdown-renderer-view";
+import { ArtifactRenderer } from "./artifact-renderer";
+
+vi.mock("@/lib/transport", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/transport")>();
+  return {
+    ...actual,
+    fetchJSON: vi.fn(),
+    postJSON: vi.fn(),
+    patchJSON: vi.fn(),
+    deleteJSON: vi.fn(),
+  };
+});
+
+import { fetchJSON } from "@/lib/transport";
+
+const SAMPLE_SANDBOX: ArtifactSandboxInfo = {
+  baseUrl: "http://127.0.0.1:45678",
+  nonce: "0123456789abcdef0123456789abcdef",
+  pureOffline: false,
+};
+
+function renderWithProviders(
+  ui: React.ReactElement,
+  options?: { theme?: ThemeVariant },
+) {
+  const store = createStore();
+  if (options?.theme) {
+    store.set(themeAtom, { ...DEFAULT_THEME_CONFIG, theme: options.theme });
+  }
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const result = render(
+    <JotaiProvider store={store}>
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>{ui}</MemoryRouter>
+      </QueryClientProvider>
+    </JotaiProvider>,
+  );
+  return { ...result, store, qc };
+}
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe("PageRenderer security sandbox and 6-theme postMessage sync", () => {
+  it("sets strict iframe sandbox without allow-same-origin/top-navigation/modals/popups", () => {
+    renderWithProviders(
+      <PageRenderer
+        title="互动看板"
+        slug="demo-page"
+        version={2}
+        entryFile="index.html"
+        sandboxInfo={SAMPLE_SANDBOX}
+      />,
+      { theme: "dark-modern" },
+    );
+
+    const iframe = screen.getByTestId("artifact-page-iframe") as HTMLIFrameElement;
+    const sandboxAttr = iframe.getAttribute("sandbox") ?? "";
+
+    expect(sandboxAttr).toBe(ARTIFACT_IFRAME_SANDBOX);
+    expect(sandboxAttr).toContain("allow-scripts");
+    expect(sandboxAttr).toContain("allow-forms");
+    expect(sandboxAttr).not.toContain("allow-same-origin");
+    expect(sandboxAttr).not.toContain("allow-top-navigation");
+    expect(sandboxAttr).not.toContain("allow-modals");
+    expect(sandboxAttr).not.toContain("allow-popups");
+    expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(iframe.src).toContain(
+      "http://127.0.0.1:45678/p/0123456789abcdef0123456789abcdef/a/demo-page/v/2/index.html",
+    );
+    expect(iframe.src).toContain("mode=dark");
+    expect(iframe.src).toContain("theme=dark-modern");
+  });
+
+  it("pushes live hermes:theme postMessage for all 6 themes without recreating iframe", async () => {
+    const { store } = renderWithProviders(
+      <PageRenderer
+        title="主题联调页面"
+        slug="theme-demo"
+        version={1}
+        entryFile="index.html"
+        sandboxInfo={SAMPLE_SANDBOX}
+      />,
+      { theme: "light" },
+    );
+
+    const iframe = screen.getByTestId("artifact-page-iframe") as HTMLIFrameElement;
+    const postMessage = vi.fn();
+    Object.defineProperty(iframe, "contentWindow", {
+      value: { postMessage },
+      configurable: true,
+    });
+
+    fireEvent.load(iframe);
+    expect(postMessage).toHaveBeenLastCalledWith(
+      buildArtifactThemeMessage("light"),
+      "*",
+    );
+
+    for (const nextTheme of ALL_ARTIFACT_THEMES) {
+      store.set(themeAtom, { ...DEFAULT_THEME_CONFIG, theme: nextTheme });
+      await waitFor(() => {
+        expect(postMessage).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            type: "hermes:theme",
+            theme: nextTheme,
+            mode: nextTheme.startsWith("light") ? "light" : "dark",
+            tokens: expect.objectContaining({
+              bg: expect.any(String),
+              fg: expect.any(String),
+              surface: expect.any(String),
+              accent: expect.any(String),
+              border: expect.any(String),
+            }),
+          }),
+          "*",
+        );
+      });
+    }
+
+    // Switching themes must never remount or reload the iframe element.
+    expect(screen.getByTestId("artifact-page-iframe")).toBe(iframe);
+  });
+
+  it("switches between desktop and mobile 390px viewports", () => {
+    renderWithProviders(
+      <PageRenderer
+        title="响应式页面"
+        slug="resp-page"
+        version={1}
+        entryFile="index.html"
+        sandboxInfo={SAMPLE_SANDBOX}
+      />,
+    );
+
+    const iframe = screen.getByTestId("artifact-page-iframe");
+    expect(iframe.getAttribute("data-viewport")).toBe("desktop");
+
+    fireEvent.click(screen.getByRole("button", { name: /移动端 390px/ }));
+    expect(iframe.getAttribute("data-viewport")).toBe("mobile");
+  });
+});
+
+describe("SlidesRenderer navigation, speaker notes, and fullscreen presentation", () => {
+  const sampleDeck = [
+    "<!-- aspect: 4:3 -->",
+    "# 产品演示封面",
+    "",
+    "Note: 第一页演讲备注内容",
+    "",
+    "---",
+    "",
+    "## 第二页架构",
+    "",
+    "- 节点 A",
+    "",
+    "Note: 第二页演讲备注内容",
+  ].join("\n");
+
+  it("navigates with keyboard arrows/Space, toggles notes, and exits fullscreen on Escape", () => {
+    renderWithProviders(<SlidesRenderer title="演示文稿" markdown={sampleDeck} />);
+
+    const root = screen.getByTestId("artifact-slides-renderer");
+    const canvas = screen.getByTestId("slides-current-canvas");
+    expect(canvas.getAttribute("data-aspect")).toBe("4:3");
+    expect(canvas.getAttribute("data-cover")).toBe("true");
+    expect(screen.getByTestId("slides-page-counter").textContent).toBe("1 / 2");
+
+    // Toggle speaker notes
+    expect(screen.queryByTestId("slides-speaker-notes")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /演讲备注/ }));
+    expect(screen.getByTestId("slides-speaker-notes").textContent).toContain("第一页演讲备注内容");
+
+    // ArrowRight advances to slide 2
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.getByTestId("slides-page-counter").textContent).toBe("2 / 2");
+    expect(screen.getByTestId("slides-speaker-notes").textContent).toContain("第二页演讲备注内容");
+    expect(screen.getByTestId("slides-current-canvas").getAttribute("data-cover")).toBeNull();
+
+    // ArrowLeft goes back to slide 1
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(screen.getByTestId("slides-page-counter").textContent).toBe("1 / 2");
+
+    // Enter fullscreen, advance via Space, exit via Escape
+    fireEvent.click(screen.getByRole("button", { name: /全屏放映/ }));
+    expect(root.getAttribute("data-fullscreen")).toBe("true");
+    fireEvent.keyDown(window, { key: " " });
+    expect(screen.getByTestId("slides-page-counter").textContent).toBe("2 / 2");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(root.getAttribute("data-fullscreen")).toBeNull();
+  });
+});
+
+describe("SvgRenderer DOMPurify sanitization", () => {
+  it("strips script tags, foreignObject, and event handlers while preserving safe SVG shapes", () => {
+    const hostileSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" onload="alert(1)"><script>alert('xss')</script><foreignObject><body>bad</body></foreignObject><circle cx="50" cy="50" r="40" onclick="evil()" fill="currentColor" /></svg>`;
+    const clean = sanitizeSvgMarkup(hostileSvg);
+    expect(clean).not.toContain("<script");
+    expect(clean).not.toContain("foreignObject");
+    expect(clean).not.toContain("onload");
+    expect(clean).not.toContain("onclick");
+    expect(clean).toContain("<circle");
+
+    renderWithProviders(<SvgRenderer title="安全矢量图" svgContent={hostileSvg} />);
+    const canvas = screen.getByTestId("artifact-svg-canvas");
+    expect(canvas.querySelector("script")).toBeNull();
+    expect(canvas.querySelector("circle")).not.toBeNull();
+  });
+});
+
+describe("MarkdownRendererView report export menu", () => {
+  it("always keeps MD export enabled and shows clear Chinese hint when documents env is missing", async () => {
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.3",
+          release_date: "2026-12-26",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 1,
+          capabilities: { artifacts: true, report_export: true },
+        };
+      }
+      if (path.startsWith("/api/fs/export-report/preflight")) {
+        return {
+          formats: {
+            md: { available: true },
+            docx: { available: false, reason: "documents_env_missing" },
+            pdf: { available: false, reason: "documents_env_missing" },
+          },
+        };
+      }
+      return {};
+    });
+
+    renderWithProviders(
+      <MarkdownRendererView
+        title="分析报告"
+        markdown="# 季度总结\n\n正文内容"
+        filePath="/tmp/report.md"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("markdown-report-export-trigger"));
+
+    const mdBtn = await screen.findByRole("button", { name: /导出 Markdown/ });
+    expect((mdBtn as HTMLButtonElement).disabled).toBe(false);
+
+    await waitFor(() => {
+      const docxBtn = screen.getByRole("button", { name: /导出 Word/ }) as HTMLButtonElement;
+      expect(docxBtn.disabled).toBe(true);
+      expect(docxBtn.textContent).toContain("documents");
+    });
+  });
+});
+
+describe("FilesRenderer, LinkRenderer, and ArtifactRenderer unified action bar", () => {
+  it("parses asset.json guidelines and lists bundle files", () => {
+    renderWithProviders(
+      <FilesRenderer
+        slug="brand-pack"
+        version={1}
+        icon="brand"
+        assetJsonContent={JSON.stringify({
+          category: "brand",
+          description: "品牌 Logo 套件",
+          usage: "浅色背景使用深色版本，禁止拉伸比例",
+          files: [{ path: "logo-dark.svg", label: "深色 Logo", spec: "SVG 矢量" }],
+        })}
+        files={[
+          { path: "asset.json", mime_type: "application/json", size_bytes: 256, sha256: "aaa" },
+          { path: "logo-dark.svg", mime_type: "image/svg+xml", size_bytes: 2048, sha256: "bbb" },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("品牌资产")).toBeTruthy();
+    expect(screen.getByText(/禁止拉伸比例/)).toBeTruthy();
+    expect(screen.getByText("logo-dark.svg")).toBeTruthy();
+  });
+
+  it("blocks non-https schemes in LinkRenderer", () => {
+    renderWithProviders(
+      <LinkRenderer title="不安全链接" url="javascript:alert(1)" />,
+    );
+    const openBtn = screen.getByRole("button", { name: /在浏览器中打开/ }) as HTMLButtonElement;
+    expect(openBtn.disabled).toBe(true);
+  });
+
+  it("renders version switcher with labels and preview/source tabs in ArtifactRenderer", async () => {
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.includes("/versions/2/content")) {
+        return {
+          slug: "report-1",
+          version: 2,
+          path: "doc.md",
+          mime_type: "text/markdown",
+          size_bytes: 16,
+          encoding: "utf-8",
+          content: "# 第二版内容",
+          sha256: "sha2",
+        };
+      }
+      if (path.includes("/versions/1/content")) {
+        return {
+          slug: "report-1",
+          version: 1,
+          path: "doc.md",
+          mime_type: "text/markdown",
+          size_bytes: 16,
+          encoding: "utf-8",
+          content: "# 第一版内容",
+          sha256: "sha1",
+        };
+      }
+      return {};
+    });
+
+    const artifact: ArtifactDetail = {
+      slug: "report-1",
+      title: "季度报告",
+      kind: "markdown",
+      source: "published",
+      icon: "doc",
+      summary: "摘要",
+      project: "hermes",
+      session_id: "sess-1",
+      session_title: "测试会话",
+      profile: "default",
+      entry_file: "doc.md",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 2,
+      version_count: 2,
+      size_bytes: 16,
+      file_count: 1,
+      created_at: "2026-12-26T10:00:00Z",
+      updated_at: "2026-12-26T12:00:00Z",
+      versions: [
+        { version: 1, label: "初稿", entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "sha1", created_at: "2026-12-26T10:00:00Z" },
+        { version: 2, label: "终稿修订", entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "sha2", created_at: "2026-12-26T12:00:00Z" },
+      ],
+      current_files: [
+        { path: "doc.md", mime_type: "text/markdown", size_bytes: 16, sha256: "sha2" },
+      ],
+    };
+
+    const onVersionChange = vi.fn();
+    renderWithProviders(
+      <ArtifactRenderer artifact={artifact} onVersionChange={onVersionChange} />,
+    );
+
+    const versionSelect = screen.getByLabelText("切换产物版本") as HTMLSelectElement;
+    expect(versionSelect.options[0]?.textContent).toContain("v2 · 终稿修订");
+    expect(versionSelect.options[1]?.textContent).toContain("v1 · 初稿");
+
+    fireEvent.change(versionSelect, { target: { value: "1" } });
+    expect(onVersionChange).toHaveBeenCalledWith(1);
+
+    expect(screen.getByRole("tab", { name: /预览/ })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /源码/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /回到原会话/ })).toBeTruthy();
+  });
+});
