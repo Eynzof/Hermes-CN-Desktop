@@ -2195,10 +2195,13 @@ where
             // 验证要连 WS，等的这几秒里也可能切档案。
             ensure_same_home(expected_home, &current_home()?)?;
         }
-    } else if input.platform == ImPlatform::Qqbot && qq::credentials_changed(&existing_env, &patch) {
-        qq::verify(&patch).await?;
-        // 预检需要请求 QQ 开放平台接口，等的这几秒里也可能切档案。
-        ensure_same_home(expected_home, &current_home()?)?;
+    } else if input.platform == ImPlatform::Qqbot {
+        let need_verify = qq::credentials_changed(&existing_env, &patch);
+        if need_verify {
+            qq::verify(&patch).await?;
+            // 预检需要请求 QQ 开放平台接口，等的这几秒里也可能切档案。
+            ensure_same_home(expected_home, &current_home()?)?;
+        }
     }
 
     let backup = write_env_patch(&path, input.platform, &patch)?;
