@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { parseGatewayEvent, type ApprovalSaveRuleStatus } from "@hermes/protocol";
 import { createStore, Provider } from "jotai";
 import type { ReactNode } from "react";
@@ -187,6 +187,26 @@ describe("ApprovalCard — file_diff, runs_on + boundary, why, and graceful degr
     expect(screen.queryByTestId("approval-runs-on")).toBeNull();
     expect(screen.queryByTestId("approval-file-diff")).toBeNull();
     expect(screen.queryByTestId("approval-why")).toBeNull();
+  });
+
+  it("keeps the header text element as a direct child of the root card for E2E/QA parent-locator compatibility", () => {
+    const approval: PendingApproval = {
+      requestId: "req-e2e-compat",
+      sessionId: "sess-1",
+      command: "echo hermes-e2e-approval-probe",
+      reason: "Dangerous command probe",
+    };
+
+    render(
+      <Wrapper>
+        <ApprovalCard approval={approval} />
+      </Wrapper>,
+    );
+
+    const card = screen.getByText("需要你确认").parentElement;
+    expect(card).toBe(screen.getByTestId("approval-card"));
+    expect(card?.textContent).toContain("hermes-e2e-approval-probe");
+    expect(within(card!).getByRole("button", { name: "允许执行" })).toBeTruthy();
   });
 });
 

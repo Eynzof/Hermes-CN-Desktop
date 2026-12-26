@@ -211,17 +211,17 @@ export function ApprovalCard({
       data-expired={isExpired ? "true" : undefined}
       data-testid="approval-card"
     >
+      {/* Keep headerTitle as direct text inside a direct child of .card so
+          E2E/QA locators (`getByText("需要你确认").locator("..")`) resolve to the root card. */}
       <div className={s.header}>
-        <div className={s.headerTitle}>
-          {isExpired ? (
-            <Clock size={16} aria-hidden="true" />
-          ) : hasFileDiff ? (
-            <FileEdit size={16} aria-hidden="true" />
-          ) : (
-            <AlertTriangle size={16} aria-hidden="true" />
-          )}
-          <span>{headerTitle}</span>
-        </div>
+        {isExpired ? (
+          <Clock size={16} aria-hidden="true" />
+        ) : hasFileDiff ? (
+          <FileEdit size={16} aria-hidden="true" />
+        ) : (
+          <AlertTriangle size={16} aria-hidden="true" />
+        )}
+        {headerTitle}
         {isExpired ? (
           <button
             type="button"

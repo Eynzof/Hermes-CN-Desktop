@@ -18,24 +18,18 @@
 .header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.headerTitle {
-  display: flex;
-  align-items: center;
   gap: 8px;
   color: var(--h-color-warning-fg);
   font-size: 13px;
   font-weight: 650;
 }
 
-.card[data-expired="true"] .headerTitle {
+.card[data-expired="true"] .header {
   color: var(--h-text-2);
 }
 
 .dismissBtn {
+  margin-left: auto;
   appearance: none;
   border: 1px solid var(--h-line);
   background: transparent;
