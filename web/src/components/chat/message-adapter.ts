@@ -939,8 +939,17 @@ export function hermesUIMessageToChatMessage(msg: HermesUIMessage): ChatMessage 
 
   if (!text && !reasoning && !images?.length && !tools?.length && !blocks?.length) return null;
 
+  const rawPersistedId = msg.metadata?.persistedId;
+  const rowId =
+    typeof rawPersistedId === "number" && Number.isInteger(rawPersistedId)
+      ? rawPersistedId
+      : typeof rawPersistedId === "string" && /^\d+$/.test(rawPersistedId)
+        ? Number(rawPersistedId)
+        : undefined;
+
   return {
     id: msg.id,
+    ...(rowId !== undefined ? { rowId } : {}),
     role: displayRole,
     createdAt: msg.createdAt,
     text,

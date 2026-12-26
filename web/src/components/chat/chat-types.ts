@@ -27,6 +27,8 @@ export interface AssistantMessageStats {
 
 export interface ChatMessage {
   id: string;
+  /** Durable SQLite message row id from Core (SessionMessage.id / persistedId). */
+  rowId?: number;
   role: ChatRole;
   createdAt: number;
   text?: string;

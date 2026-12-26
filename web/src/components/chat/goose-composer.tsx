@@ -48,8 +48,11 @@ import {
   filterComposerCommands,
   isBuiltinComposerCommandToken,
   parseBuiltinComposerCommand,
-  type ComposerCommandCandidate,
 } from "@/lib/builtin-commands";
+import {
+  filterSlashCatalog,
+  type SlashCommandEntry,
+} from "@/lib/slash-catalog";
 import {
   buildMentionReplacement,
   getActiveMentionToken,
@@ -91,6 +94,7 @@ import {
   type ComposerModelSelection,
   type ComposerReasoningPickerProps,
   type ComposerSkillPickerProps,
+  type ComposerSlashCatalogProps,
   type ComposerSubmitControls,
   type ComposerSubmitPayload,
 } from "./composer-types";
@@ -170,6 +174,7 @@ interface GooseComposerProps {
   modelPicker?: ComposerModelPickerProps;
   reasoningPicker?: ComposerReasoningPickerProps;
   skillPicker?: ComposerSkillPickerProps;
+  slashCatalog?: ComposerSlashCatalogProps;
   mentionPicker?: ComposerMentionPickerProps;
   contextUsage?: ComposerContextUsage | null;
   contextInspector?: ContextInspector;
@@ -265,6 +270,7 @@ export function GooseComposer({
   modelPicker,
   reasoningPicker,
   skillPicker,
+  slashCatalog,
   mentionPicker,
   contextUsage,
   contextInspector,
@@ -328,6 +334,8 @@ export function GooseComposer({
   const [voiceElapsedSeconds, setVoiceElapsedSeconds] = useState(0);
   const { handle: micRecorder, level: voiceLevel } = useMicRecorder();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const slashListRef = useRef<HTMLDivElement>(null);
+  const mentionListRef = useRef<HTMLDivElement>(null);
   const imeComposingRef = useRef(false);
   const imeEndTimerRef = useRef<number | undefined>(undefined);
   const valueRef = useRef(initial);
@@ -423,18 +431,23 @@ export function GooseComposer({
       : [],
     [skillPicker, skillToken],
   );
-  // Command mode only: rank top-level commands (skill namespace shown only where
-  // a skill picker is wired). A fully-typed "/compress" sets builtinSlash, the
-  // panel closes, and Enter runs the command immediately.
-  const commandCandidates = useMemo(
-    () => !skillToken && slashToken && !builtinSlash
-      ? filterComposerCommands(slashToken.query, {
-          skillsAvailable,
-          includeCompress: showCompressCommand,
-        })
-      : [],
-    [builtinSlash, showCompressCommand, skillsAvailable, skillToken, slashToken],
-  );
+  // Command mode only: rank top-level commands (from Core's commands.catalog when
+  // wired, else built-in fallback). A fully-typed "/compress" sets builtinSlash,
+  // the panel closes, and Enter runs the command immediately.
+  const commandCandidates = useMemo<SlashCommandEntry[]>(() => {
+    if (skillToken || !slashToken || builtinSlash) return [];
+    if (slashCatalog) {
+      return filterSlashCatalog(slashCatalog.commands, slashToken.query);
+    }
+    return filterComposerCommands(slashToken.query, {
+      skillsAvailable,
+      includeCompress: showCompressCommand,
+    }).map((item) => ({
+      ...item,
+      category: item.kind === "namespace" ? "命令组" : "内置命令",
+      aliases: [item.token],
+    }));
+  }, [builtinSlash, showCompressCommand, skillsAvailable, skillToken, slashCatalog, slashToken]);
   const totalCandidates = commandCandidates.length + skillCandidates.length;
   const skillPanelOpen = Boolean(
     activeToken &&
@@ -656,6 +669,18 @@ export function GooseComposer({
     setSkillActiveIndex(0);
   }, [activeToken?.token, commandCandidates.length, skillCandidates.length]);
 
+  useEffect(() => {
+    if (!skillPanelOpen) return;
+    const activeEl = slashListRef.current?.querySelector<HTMLElement>('[data-active="true"]');
+    activeEl?.scrollIntoView?.({ block: "nearest" });
+  }, [skillActiveIndex, skillPanelOpen]);
+
+  useEffect(() => {
+    if (!mentionPanelOpen) return;
+    const activeEl = mentionListRef.current?.querySelector<HTMLElement>('[data-active="true"]');
+    activeEl?.scrollIntoView?.({ block: "nearest" });
+  }, [mentionActiveIndex, mentionPanelOpen]);
+
   // Keep the latest mentionPicker in a ref so the fetch effect can depend only
   // on the token (the parent recreates the picker object every render).
   const mentionPickerRef = useRef(mentionPicker);
@@ -665,6 +690,8 @@ export function GooseComposer({
 
   // Fetch `@` completion candidates for the active token (debounced; stale
   // responses dropped via a monotonically increasing request id).
+  const mentionIsGitRepo = mentionPicker?.isGitRepo;
+  const trimmedWorkspace = workspacePath.trim() || undefined;
   useEffect(() => {
     setMentionActiveIndex(0);
     const picker = mentionPickerRef.current;
@@ -682,6 +709,9 @@ export function GooseComposer({
       sessions: picker.sessions,
       profile: picker.profile,
       agents: picker.agents,
+      workspacePath: trimmedWorkspace,
+      isGitRepo: picker.isGitRepo,
+      listWorkspaceEntries: picker.listWorkspaceEntries,
     };
     const timer = setTimeout(() => {
       void getMentionCandidates(query, source).then((candidates) => {
@@ -691,7 +721,7 @@ export function GooseComposer({
       });
     }, 120);
     return () => clearTimeout(timer);
-  }, [mentionTokenKey]);
+  }, [mentionTokenKey, trimmedWorkspace, mentionIsGitRepo]);
 
   // Picker now groups candidates internally (configured / recent / MoA)
   // from the catalog + usage log. Composer just hands it the raw
@@ -988,11 +1018,10 @@ export function GooseComposer({
     });
   };
 
-  const commitCommandSelection = (candidate: ComposerCommandCandidate) => {
+  const commitCommandSelection = (candidate: SlashCommandEntry) => {
     if (!slashToken) return;
-    // Fill "/skill " (then the skill sub-picker opens) or "/compress " (then the
-    // user can append a focus topic; a following Enter runs it via the
-    // detail-route built-in interception).
+    // Fill "/skill " (then the skill sub-picker opens) or "/<cmd> " (then the
+    // user can append optional arguments or press Enter to execute).
     const next = replaceLeadingSlashToken(value, slashToken, candidate.token);
     setValue(next.text);
     setSelectionStart(next.cursor);
@@ -1563,7 +1592,7 @@ export function GooseComposer({
               <small>Enter / Tab 选择，Esc 关闭</small>
             </div>
             {commandCandidates.length > 0 ? (
-              <div className={s.skillList}>
+              <div ref={slashListRef} className={s.skillList}>
                 {commandCandidates.map((candidate, index) => (
                   <button
                     key={`cmd-${candidate.token}`}
@@ -1577,13 +1606,16 @@ export function GooseComposer({
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => commitCommandSelection(candidate)}
                   >
-                    <span className={s.skillCommand}>{candidate.command}</span>
+                    <span className={s.skillCommand}>
+                      {candidate.command}
+                      {candidate.argsHint ? ` ${candidate.argsHint}` : ""}
+                    </span>
                     <span className={s.skillMain}>
                       <span className={s.skillName}>{candidate.displayName}</span>
                       <span className={s.skillDesc}>{candidate.description}</span>
                     </span>
                     <span className={s.skillMeta}>
-                      {candidate.kind === "namespace" ? "命令组" : "内置命令"}
+                      {candidate.category}
                     </span>
                   </button>
                 ))}
@@ -1643,7 +1675,7 @@ export function GooseComposer({
             ) : mentionCandidates.length === 0 ? (
               <div className={s.skillPanelState}>没有匹配的引用</div>
             ) : (
-              <div className={s.skillList}>
+              <div ref={mentionListRef} className={s.skillList}>
                 {mentionCandidates.map((candidate, index) => (
                   <button
                     key={`${candidate.kind}-${candidate.insertText}-${index}`}

@@ -1,0 +1,158 @@
+// @vitest-environment jsdom
+import { act, renderHook } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { getDefaultStore } from "jotai";
+import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { GatewayRpcError } from "@/lib/gateway-client";
+import {
+  DEFAULT_MESSAGE_ACTION_CAPABILITIES,
+  planTimelineMessageActions,
+} from "@/lib/message-actions";
+import type { ChatMessage } from "@/components/chat/chat-types";
+import { messageActionCapabilitiesAtom, useMessageActions } from "./use-message-actions";
+
+const confirmMock = vi.fn();
+
+vi.mock("@/lib/use-confirm", () => ({
+  useOptionalConfirm: () => ({ confirm: confirmMock }),
+}));
+
+function wrapper({ children }: { children: ReactNode }) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+const sampleMessages: ChatMessage[] = [
+  { id: "u1", rowId: 101, role: "user", createdAt: 1, text: "第一轮" },
+  { id: "a1", rowId: 102, role: "assistant", createdAt: 2, status: "complete", text: "第一答" },
+  { id: "u2", rowId: 103, role: "user", createdAt: 3, text: "第二轮" },
+  { id: "a2", rowId: 104, role: "assistant", createdAt: 4, status: "complete", text: "第二答" },
+];
+
+afterEach(() => {
+  confirmMock.mockReset();
+  getDefaultStore().set(messageActionCapabilitiesAtom, DEFAULT_MESSAGE_ACTION_CAPABILITIES);
+});
+
+describe("useMessageActions", () => {
+  it("respects confirmation dialog before calling session.edit / session.regenerate / session.undo", async () => {
+    confirmMock.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const editSessionMessage = vi.fn().mockResolvedValue({ edited: true });
+    const undoSessionTurns = vi.fn().mockResolvedValue({ removed: 2, turns: 1, text: "第二轮" });
+    const prefill = vi.fn();
+    const onBeforeMutate = vi.fn();
+
+    const { result } = renderHook(
+      () =>
+        useMessageActions({
+          taskId: "sess-1",
+          restSessionId: "sess-1",
+          messages: sampleMessages,
+          gateway: {
+            editSessionMessage,
+            undoSessionTurns,
+          } as never,
+          ensureGatewaySession: vi.fn().mockResolvedValue("gw-1"),
+          onPrefillComposer: prefill,
+          onBeforeMutate,
+        }),
+      { wrapper },
+    );
+
+    const plans = planTimelineMessageActions(sampleMessages, DEFAULT_MESSAGE_ACTION_CAPABILITIES);
+
+    // User cancels edit confirmation → RPC never called.
+    let ok = false;
+    await act(async () => {
+      ok = await result.current.editAndResend(sampleMessages[0]!, "新提问", plans.get("u1")!);
+    });
+    expect(ok).toBe(false);
+    expect(editSessionMessage).not.toHaveBeenCalled();
+
+    // User confirms rewind of last turn → calls session.undo and refills composer.
+    await act(async () => {
+      ok = await result.current.rewindToMessage(sampleMessages[3]!, plans.get("a2")!);
+    });
+    expect(ok).toBe(true);
+    expect(onBeforeMutate).toHaveBeenCalledTimes(1);
+    expect(undoSessionTurns).toHaveBeenCalledWith("gw-1", { turns: 1, intent: "undo" });
+    expect(prefill).toHaveBeenCalledWith("第二轮");
+  });
+
+  it("degrades capability automatically when Core returns -32601 method not found", async () => {
+    confirmMock.mockResolvedValue(true);
+    const regenerateSessionMessage = vi
+      .fn()
+      .mockRejectedValue(new GatewayRpcError(-32601, "method not found: session.regenerate"));
+
+    const { result } = renderHook(
+      () =>
+        useMessageActions({
+          taskId: "sess-1",
+          restSessionId: "sess-1",
+          messages: sampleMessages,
+          gateway: { regenerateSessionMessage } as never,
+          ensureGatewaySession: vi.fn().mockResolvedValue("gw-1"),
+        }),
+      { wrapper },
+    );
+
+    const plans = planTimelineMessageActions(sampleMessages, DEFAULT_MESSAGE_ACTION_CAPABILITIES);
+    await act(async () => {
+      const ok = await result.current.regenerate(sampleMessages[3]!, plans.get("a2")!);
+      expect(ok).toBe(false);
+    });
+
+    expect(result.current.capabilities.regenerate).toBe(false);
+    expect(result.current.capabilities.fork).toBe(true);
+  });
+
+  it("uses native session.branch(through_row_id) and falls back to createBranchSession when unsupported", async () => {
+    const branchLiveSession = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Extra inputs are not permitted: through_row_id"))
+      .mockResolvedValueOnce({
+        session_id: "gw-child",
+        stored_session_id: "stored-child-native",
+        title: "分支 1",
+        message_count: 2,
+      });
+    const createBranchSession = vi.fn().mockResolvedValue({
+      runtimeSessionId: "gw-fallback",
+      storedSessionId: "stored-child-fallback",
+    });
+
+    const { result } = renderHook(
+      () =>
+        useMessageActions({
+          taskId: "sess-1",
+          restSessionId: "sess-1",
+          messages: sampleMessages,
+          gateway: { branchLiveSession, createBranchSession } as never,
+          ensureGatewaySession: vi.fn().mockResolvedValue("gw-1"),
+        }),
+      { wrapper },
+    );
+
+    // 1st call: through_row_id rejected → transparently falls back to createBranchSession.
+    let branchId: string | null = null;
+    await act(async () => {
+      branchId = await result.current.forkFromMessage(sampleMessages[1]!, 1);
+    });
+    expect(branchId).toBe("stored-child-fallback");
+    expect(createBranchSession).toHaveBeenCalledTimes(1);
+
+    // 2nd call: native session.branch succeeds directly.
+    await act(async () => {
+      branchId = await result.current.forkFromMessage(sampleMessages[1]!, 1);
+    });
+    expect(branchId).toBe("stored-child-native");
+    expect(branchLiveSession).toHaveBeenCalledWith("gw-1", { throughRowId: 102 });
+  });
+});

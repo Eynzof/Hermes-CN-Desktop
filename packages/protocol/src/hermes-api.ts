@@ -1862,3 +1862,108 @@ export const SubagentInterruptResult = z.object({
   found: z.boolean(),
   subagent_id: z.string(),
 });
+
+// ── Slash command catalog & execution (Core tui_gateway/methods_tools.py) ──
+
+export const CommandsCatalogMeta = z.object({
+  argument_mode: z.string().nullable().optional(),
+  desktop: z.string().nullable().optional(),
+  slash_exec: z.boolean().optional(),
+  subcommands: z.array(z.string()).optional(),
+}).passthrough();
+export type CommandsCatalogMeta = z.infer<typeof CommandsCatalogMeta>;
+
+export const CommandsCatalogCategory = z.object({
+  name: z.string(),
+  commands: z.array(z.array(z.string())).default([]),
+}).passthrough();
+export type CommandsCatalogCategory = z.infer<typeof CommandsCatalogCategory>;
+
+export const CommandsCatalogSkillEntry = z.object({
+  usage: z.number().optional(),
+  origin: z.string().optional(),
+}).passthrough();
+export type CommandsCatalogSkillEntry = z.infer<typeof CommandsCatalogSkillEntry>;
+
+export const CommandsCatalogResult = z.object({
+  pairs: z.array(z.array(z.string())).default([]),
+  sub: z.record(z.array(z.string())).default({}),
+  canon: z.record(z.string()).default({}),
+  commands: z.record(CommandsCatalogMeta).default({}),
+  categories: z.array(CommandsCatalogCategory).default([]),
+  skills: z.record(CommandsCatalogSkillEntry).default({}),
+  skill_count: z.number().default(0),
+  warning: z.string().default(""),
+  plugin_discovery_error: z.string().default(""),
+  plugin_commands: z.record(z.string()).default({}),
+  plugin_busy_commands: z.array(z.string()).default([]),
+  retired: z.record(z.string()).default({}),
+}).passthrough();
+export type CommandsCatalogResult = z.infer<typeof CommandsCatalogResult>;
+
+export const SlashExecResult = z.object({
+  output: z.string().nullable().optional(),
+  warning: z.string().nullable().optional(),
+  type: z.string().nullable().optional(),
+  target: z.string().nullable().optional(),
+  message: z.string().nullable().optional(),
+  notice: z.string().nullable().optional(),
+  display: z.string().nullable().optional(),
+  name: z.string().nullable().optional(),
+  status: z.string().nullable().optional(),
+}).passthrough();
+export type SlashExecResult = z.infer<typeof SlashExecResult>;
+
+// ── Per-message session mutations (Core P-097: branch / edit / regenerate / undo) ──
+
+export const SessionBranchResult = z.object({
+  session_id: z.string(),
+  stored_session_id: z.string(),
+  title: z.string().optional(),
+  parent: z.string().nullable().optional(),
+  message_count: z.number().optional(),
+  messages: z.array(z.unknown()).optional(),
+  messages_omitted: z.boolean().optional(),
+}).passthrough();
+export type SessionBranchResult = z.infer<typeof SessionBranchResult>;
+
+export const SessionEditOriginal = z.object({
+  stored_session_id: z.string().nullable().optional(),
+  title: z.string().nullable().optional(),
+  message_count: z.number().nullable().optional(),
+}).passthrough();
+export type SessionEditOriginal = z.infer<typeof SessionEditOriginal>;
+
+export const SessionEditResult = z.object({
+  edited: z.boolean(),
+  original: SessionEditOriginal.nullable().optional(),
+  status: z.string().optional(),
+  turn_id: z.string().optional(),
+  message_id: z.string().optional(),
+  client_message_id: z.string().optional(),
+}).passthrough();
+export type SessionEditResult = z.infer<typeof SessionEditResult>;
+
+export const SessionRegenerateResult = z.object({
+  regenerated: z.boolean(),
+  removed: z.number(),
+  text: z.string(),
+  status: z.string().optional(),
+  turn_id: z.string().optional(),
+  message_id: z.string().optional(),
+}).passthrough();
+export type SessionRegenerateResult = z.infer<typeof SessionRegenerateResult>;
+
+export const SessionUndoHint = z.object({
+  files: z.array(z.string()).optional(),
+  checkpoint_count: z.number().optional(),
+}).passthrough();
+export type SessionUndoHint = z.infer<typeof SessionUndoHint>;
+
+export const SessionUndoResult = z.object({
+  removed: z.number(),
+  turns: z.number().nullable().optional(),
+  text: z.string().nullable().optional(),
+  undo_hint: SessionUndoHint.nullable().optional(),
+}).passthrough();
+export type SessionUndoResult = z.infer<typeof SessionUndoResult>;

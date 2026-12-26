@@ -1,0 +1,99 @@
+.toast {
+  position: fixed;
+  right: 20px;
+  bottom: 40px;
+  z-index: var(--h-z-toast);
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 8px 12px;
+  border: 1px solid var(--h-line);
+  border-radius: 0;
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  font-family: var(--h-font-cn);
+  font-size: 12px;
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.message {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--h-text);
+  font-weight: 500;
+}
+
+.error {
+  color: var(--h-err);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.undoButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--h-accent-border);
+  border-radius: 0;
+  background: var(--h-accent-soft);
+  color: var(--h-text);
+  cursor: pointer;
+  font-family: var(--h-font-cn);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.undoButton:hover:not(:disabled) {
+  background: var(--h-accent);
+  border-color: var(--h-accent);
+  color: var(--h-accent-contrast);
+}
+
+.undoButton:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.closeButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+}
+
+.closeButton:hover:not(:disabled) {
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+}
+
+.closeButton:disabled {
+  cursor: default;
+  opacity: 0.45;
+}

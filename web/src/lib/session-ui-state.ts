@@ -76,6 +76,14 @@ export function togglePinnedSession(sessionId: string): Set<string> {
   return writePinnedSessionIds(ids);
 }
 
+export function pinSession(sessionId: string): Set<string> {
+  const cleanSessionId = sessionId.trim();
+  const ids = readPinnedSessionIds();
+  if (!cleanSessionId || ids.has(cleanSessionId)) return ids;
+  ids.add(cleanSessionId);
+  return writePinnedSessionIds(ids);
+}
+
 export function unpinSessions(sessionIds: Iterable<string>): Set<string> {
   const ids = readPinnedSessionIds();
   let changed = false;

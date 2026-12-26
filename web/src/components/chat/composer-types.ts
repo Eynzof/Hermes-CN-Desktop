@@ -6,6 +6,7 @@ import type {
 } from "@hermes/protocol";
 import type { ReasoningEffort } from "@/lib/reasoning-effort";
 import type { MentionAgent } from "@/lib/composer-mentions";
+import type { SlashCommandEntry } from "@/lib/slash-catalog";
 
 export type ComposerAttachmentKind = "image" | "file" | "directory";
 export type ComposerAttachmentSource = "browser" | "path" | "uploaded";
@@ -92,15 +93,24 @@ export interface ComposerSkillPickerProps {
   disabled?: boolean;
 }
 
+export interface ComposerSlashCatalogProps {
+  commands: readonly SlashCommandEntry[];
+  loading?: boolean;
+}
+
 export interface ComposerMentionPickerProps {
   /** Backend file/folder/url completion for an "@…" word (complete.path RPC). */
-  completePath: (word: string) => Promise<SlashCompletionResult>;
+  completePath: (word: string, workspacePath?: string) => Promise<SlashCompletionResult>;
   /** Past sessions, for `@session:` references. */
   sessions?: SessionSummary[];
   /** Profile prefix baked into `@session:<profile>/<id>` tokens (default "default"). */
   profile?: string;
   /** 智能体常驻对话里能 @ 的别的智能体。 */
   agents?: MentionAgent[];
+  /** Whether the active workspace is a Git repository (controls @diff / @staged availability). */
+  isGitRepo?: boolean;
+  /** Optional directory listing fallback when complete.path is unavailable. */
+  listWorkspaceEntries?: (dirPath: string) => Promise<Array<{ name: string; path: string; isDir: boolean }>>;
   disabled?: boolean;
 }
 

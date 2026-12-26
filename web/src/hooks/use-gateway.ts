@@ -3,10 +3,16 @@ import { useCallback, useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { getDefaultStore, useAtomValue, useSetAtom, useStore } from "jotai";
 import {
+  CommandsCatalogResult,
   ConfigSetResult,
   SubagentSteerResult,
   SubagentInterruptResult,
+  SessionBranchResult,
+  SessionEditResult,
   SessionRedirectResult,
+  SessionRegenerateResult,
+  SessionUndoResult,
+  SlashExecResult,
   CommandDispatchResult,
   FileAttachResult,
   ImageAttachResult,
@@ -838,6 +844,199 @@ export function useGateway() {
     [ensureSubscribed],
   );
 
+  const getCommandsCatalog = useCallback(
+    async (opts?: {
+      sessionId?: string;
+      cwd?: string;
+      profile?: string | null;
+    }): Promise<CommandsCatalogResult> => {
+      ensureSubscribed();
+      const profile = wireProfile(opts?.profile);
+      return parseGatewayResult(
+        CommandsCatalogResult,
+        await getGatewayClient().request("commands.catalog", {
+          ...(opts?.sessionId ? { session_id: opts.sessionId } : {}),
+          ...(opts?.cwd ? { cwd: opts.cwd } : {}),
+          ...(profile ? { profile } : {}),
+        }),
+        "commands.catalog",
+      );
+    },
+    [ensureSubscribed],
+  );
+
+  const execSlashCommand = useCallback(
+    async (
+      sessionId: string,
+      command: string,
+      opts?: { profile?: string | null },
+    ): Promise<SlashExecResult> => {
+      ensureSubscribed();
+      const profile = wireProfile(opts?.profile);
+      return parseGatewayResult(
+        SlashExecResult,
+        await getGatewayClient().request(
+          "slash.exec",
+          {
+            session_id: sessionId,
+            command,
+            ...(profile ? { profile } : {}),
+          },
+          { timeoutMs: 120_000 },
+        ),
+        "slash.exec",
+      );
+    },
+    [ensureSubscribed],
+  );
+
+  const branchLiveSession = useCallback(
+    async (
+      sessionId: string,
+      opts?: {
+        name?: string;
+        beforeRowId?: number;
+        throughRowId?: number;
+        count?: number;
+        idempotencyKey?: string;
+      },
+    ): Promise<SessionBranchResult> => {
+      ensureSubscribed();
+      const result = parseGatewayResult(
+        SessionBranchResult,
+        await getGatewayClient().request(
+          "session.branch",
+          {
+            session_id: sessionId,
+            ...(opts?.name ? { name: opts.name } : {}),
+            ...(opts?.beforeRowId !== undefined ? { before_row_id: opts.beforeRowId } : {}),
+            ...(opts?.throughRowId !== undefined ? { through_row_id: opts.throughRowId } : {}),
+            ...(opts?.count !== undefined ? { count: opts.count } : {}),
+            ...(opts?.idempotencyKey ? { idempotency_key: opts.idempotencyKey } : {}),
+          },
+          { timeoutMs: 60_000 },
+        ),
+        "session.branch",
+      );
+      const owner = sessionProfileOf(sessionId);
+      rememberSessionProfiles([
+        [result.session_id, owner],
+        [result.stored_session_id, owner],
+      ]);
+      rememberSessionMapping(result.session_id, result.stored_session_id);
+      setGwSessionId(result.session_id);
+      resetChatSession(result.session_id);
+      void invalidateSessionListQueries(queryClient);
+      return result;
+    },
+    [ensureSubscribed, queryClient, resetChatSession, setGwSessionId],
+  );
+
+  const editSessionMessage = useCallback(
+    async (
+      sessionId: string,
+      params: {
+        rowId: number;
+        text: string;
+        keepOriginal?: boolean;
+        branchName?: string;
+      },
+    ): Promise<SessionEditResult> => {
+      ensureSubscribed();
+      ensureChatSession(sessionId);
+      const result = parseGatewayResult(
+        SessionEditResult,
+        await getGatewayClient().request(
+          "session.edit",
+          {
+            session_id: sessionId,
+            row_id: params.rowId,
+            text: params.text,
+            ...(params.keepOriginal ? { keep_original: true } : {}),
+            ...(params.branchName ? { branch_name: params.branchName } : {}),
+          },
+          { timeoutMs: 120_000 },
+        ),
+        "session.edit",
+      );
+      resetChatSession(sessionId);
+      const clientMessageId = newClientMessageId();
+      startPrompt({ sessionId, text: params.text, clientMessageId });
+      bindPromptReceipt({
+        sessionId,
+        clientMessageId,
+        receipt: {
+          turn_id: result.turn_id,
+          message_id: result.message_id,
+          client_message_id: result.client_message_id ?? clientMessageId,
+        },
+      });
+      void queryClient.invalidateQueries({ queryKey: ["session-messages"] });
+      void invalidateSessionListQueries(queryClient);
+      return result;
+    },
+    [bindPromptReceipt, ensureChatSession, ensureSubscribed, queryClient, resetChatSession, startPrompt],
+  );
+
+  const regenerateSessionMessage = useCallback(
+    async (sessionId: string): Promise<SessionRegenerateResult> => {
+      ensureSubscribed();
+      ensureChatSession(sessionId);
+      const result = parseGatewayResult(
+        SessionRegenerateResult,
+        await getGatewayClient().request(
+          "session.regenerate",
+          { session_id: sessionId },
+          { timeoutMs: 120_000 },
+        ),
+        "session.regenerate",
+      );
+      resetChatSession(sessionId);
+      const clientMessageId = newClientMessageId();
+      startPrompt({ sessionId, text: result.text, clientMessageId });
+      bindPromptReceipt({
+        sessionId,
+        clientMessageId,
+        receipt: {
+          turn_id: result.turn_id,
+          message_id: result.message_id,
+          client_message_id: clientMessageId,
+        },
+      });
+      void queryClient.invalidateQueries({ queryKey: ["session-messages"] });
+      void invalidateSessionListQueries(queryClient);
+      return result;
+    },
+    [bindPromptReceipt, ensureChatSession, ensureSubscribed, queryClient, resetChatSession, startPrompt],
+  );
+
+  const undoSessionTurns = useCallback(
+    async (
+      sessionId: string,
+      opts?: { turns?: number; intent?: "undo" | "retry" },
+    ): Promise<SessionUndoResult> => {
+      ensureSubscribed();
+      const result = parseGatewayResult(
+        SessionUndoResult,
+        await getGatewayClient().request(
+          "session.undo",
+          {
+            session_id: sessionId,
+            ...(opts?.turns !== undefined ? { turns: opts.turns } : {}),
+            ...(opts?.intent ? { intent: opts.intent } : {}),
+          },
+          { timeoutMs: 60_000 },
+        ),
+        "session.undo",
+      );
+      resetChatSession(sessionId);
+      await queryClient.invalidateQueries({ queryKey: ["session-messages"] });
+      void invalidateSessionListQueries(queryClient);
+      return result;
+    },
+    [ensureSubscribed, queryClient, resetChatSession],
+  );
+
   // `@`-reference completion (files / folders / url / git starters). Mirrors the
   // backend `complete.path` used by the official desktop: a bare "@" returns the
   // reference starters, "@file:<basename>" fuzzy-matches repo files. `cwd` scopes
@@ -1193,8 +1392,14 @@ export function useGateway() {
     compressSession,
     getModelOptions,
     completeSlash,
+    getCommandsCatalog,
+    execSlashCommand,
     completePath,
     dispatchCommand,
+    branchLiveSession,
+    editSessionMessage,
+    regenerateSessionMessage,
+    undoSessionTurns,
     probeProvider,
     listProviderModels,
     setSessionModel,

@@ -1,0 +1,72 @@
+import { useEffect, useState } from "react";
+import { FsListResponse } from "@hermes/protocol";
+import { fetchJSON } from "@/lib/transport";
+import type { WorkspaceFsEntry } from "@/lib/composer-mentions";
+
+const GIT_STATUS_TTL_MS = 30_000;
+const gitStatusCache = new Map<string, { value: boolean; fetchedAt: number }>();
+
+/** Reuse Core/Desktop's existing `/api/fs/list` endpoint for workspace mention fallback search. */
+export async function listWorkspaceFsEntries(dirPath: string): Promise<WorkspaceFsEntry[]> {
+  const clean = dirPath.trim();
+  if (!clean) return [];
+  const data = await fetchJSON(
+    `/api/fs/list?path=${encodeURIComponent(clean)}`,
+    undefined,
+    FsListResponse,
+  );
+  return (data.entries ?? []).map((entry) => ({
+    name: entry.name,
+    path: entry.path,
+    isDir: entry.is_dir,
+  }));
+}
+
+/**
+ * Lightweight cached probe for whether `workspacePath` is inside a Git repository,
+ * reusing Core's existing `GET /api/git/review/rev-parse` endpoint (no new API).
+ * Uses a module-level TTL cache so isolated / SSR renders work without a QueryClient.
+ */
+export function useWorkspaceGitStatus(workspacePath?: string | null): boolean | undefined {
+  const clean = workspacePath?.trim() || "";
+  const [isGitRepo, setIsGitRepo] = useState<boolean | undefined>(() => {
+    if (!clean) return false;
+    const cached = gitStatusCache.get(clean);
+    return cached && Date.now() - cached.fetchedAt < GIT_STATUS_TTL_MS ? cached.value : undefined;
+  });
+
+  useEffect(() => {
+    if (!clean) {
+      setIsGitRepo(false);
+      return;
+    }
+    const cached = gitStatusCache.get(clean);
+    if (cached && Date.now() - cached.fetchedAt < GIT_STATUS_TTL_MS) {
+      setIsGitRepo(cached.value);
+      return;
+    }
+    const controller = new AbortController();
+    let cancelled = false;
+    void fetchJSON<{ sha?: string; ok?: boolean }>(
+      `/api/git/review/rev-parse?path=${encodeURIComponent(clean)}`,
+      { signal: controller.signal },
+    )
+      .then((res) => {
+        if (cancelled) return;
+        const next = Boolean(res && (res.sha || res.ok !== false));
+        gitStatusCache.set(clean, { value: next, fetchedAt: Date.now() });
+        setIsGitRepo(next);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        gitStatusCache.set(clean, { value: false, fetchedAt: Date.now() });
+        setIsGitRepo(false);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [clean]);
+
+  return isGitRepo;
+}
