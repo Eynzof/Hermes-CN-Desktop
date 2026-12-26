@@ -46,13 +46,6 @@ impl fmt::Debug for DingtalkFlow {
     }
 }
 
-fn base_from_env(key: &str, fallback: &str) -> String {
-    std::env::var(key)
-        .unwrap_or_else(|_| fallback.to_string())
-        .trim_end_matches('/')
-        .to_string()
-}
-
 fn registration_base() -> String {
     base_from_env("HERMES_IM_ONBOARDING_DINGTALK_URL", REGISTRATION_BASE)
 }
@@ -62,16 +55,11 @@ fn open_api_base() -> String {
 }
 
 fn text(value: &Value, key: &str) -> Option<String> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(ToString::to_string)
+    json_text(value, key)
 }
 
 fn errcode(value: &Value) -> i64 {
-    value.get("errcode").and_then(Value::as_i64).unwrap_or(0)
+    json_errcode(value)
 }
 
 /// 只有网络不通、限流、5xx 或返回的不是 JSON 才是 `Err`；业务错误由调用方看 `errcode`。
@@ -172,17 +160,12 @@ fn summary(value: &DingtalkCredential) -> CredentialSummary {
     CredentialSummary {
         app_id: Some(redacted(Some(&value.client_id), false)),
         app_secret: Some(redacted(Some(&value.client_secret), true)),
-        account_id: None,
-        token: None,
-        base_url: None,
-        domain: None,
         user_id: value
             .staff_id
             .as_deref()
             .map(|id| redacted(Some(id), false)),
         bot_name: value.robot_name.clone(),
-        bot_open_id: None,
-        open_id: None,
+        ..Default::default()
     }
 }
 
@@ -437,142 +420,9 @@ pub(super) fn fill_patch(
     Ok(())
 }
 
-/// 按内核的授权规则判断：现在是不是找得到机器人的人都能用。
-///
-/// `config` 是 config.yaml 的内容，读不出来时为 `None`。`.env` 里填了的以 `.env` 为准。
-/// 返回 `None` 表示读不准，页面只能说“以内核设置为准”。
-pub(super) fn open_to_all(
-    env: &BTreeMap<String, String>,
-    config: Option<&serde_yaml::Value>,
-) -> Option<bool> {
-    let value = |key: &str| dotenv_value(env.get(key).map(String::as_str).unwrap_or_default());
-    // 内核只认这三个词，不认 on。
-    let on = |value: &str| matches!(value.to_ascii_lowercase().as_str(), "true" | "1" | "yes");
-    let own = value("DINGTALK_ALLOWED_USERS");
-    let global = value("GATEWAY_ALLOWED_USERS");
-    let own_switch = value("DINGTALK_ALLOW_ALL_USERS");
-    let global_switch = value("GATEWAY_ALLOW_ALL_USERS");
-    if on(own_switch) || names_everyone(own) || names_everyone(global) {
-        return Some(true);
-    }
-    // `${变量}` 要到内核里才展开。
-    if [own, global, own_switch, global_switch]
-        .iter()
-        .any(|value| value.contains("${"))
-    {
-        return None;
-    }
-    if !own.is_empty() {
-        return Some(false);
-    }
-
-    let config = config?;
-    let blocks = [
-        &config["dingtalk"],
-        &config["platforms"]["dingtalk"],
-        &config["gateway"]["platforms"]["dingtalk"],
-    ];
-    let lists: Vec<String> = blocks
-        .iter()
-        .flat_map(|block| [&block["allowed_users"], &block["extra"]["allowed_users"]])
-        .filter_map(yaml_text)
-        .collect();
-    // 同一项写在几处而且结果不同，哪处生效由内核决定。
-    let kind = |list: &String| (list.is_empty(), names_everyone(list));
-    if lists.iter().any(|list| list.contains("${"))
-        || lists
-            .windows(2)
-            .any(|pair| kind(&pair[0]) != kind(&pair[1]))
-    {
-        return None;
-    }
-    if lists.iter().any(|list| names_everyone(list)) {
-        return Some(true);
-    }
-    if !global.is_empty() || lists.iter().any(|list| !list.is_empty()) {
-        return Some(false);
-    }
-    // 没有任何名单时，内核还会看适配器自己的名单，最后才看总开关。
-    if blocks
-        .iter()
-        .flat_map(|block| {
-            ["allow_from", "group_allow_from"].map(|key| [&block[key], &block["extra"][key]])
-        })
-        .flatten()
-        .filter_map(yaml_text)
-        .any(|list| names_everyone(&list) || list.contains("${"))
-    {
-        return None;
-    }
-    if !global_switch.is_empty() {
-        return Some(on(global_switch));
-    }
-    let switch = yaml_text(&config["allow_all_users"])
-        .or_else(|| yaml_text(&config["gateway"]["allow_all_users"]))
-        .unwrap_or_default();
-    (!switch.contains("${")).then(|| on(&switch))
-}
-
-/// config.yaml 不存在时为空配置；读不了或格式不对时为 `None`。
-pub(super) fn read_config(hermes_home: &str) -> Option<serde_yaml::Value> {
-    match fs::read_to_string(Path::new(hermes_home).join("config.yaml")) {
-        Ok(text) => serde_yaml::from_str(&text).ok(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(serde_yaml::Value::Null),
-        Err(_) => None,
-    }
-}
-
-/// 名单里有没有 `*`。名单可以是逗号分隔，也可以是 JSON 列表。
-fn names_everyone(list: &str) -> bool {
-    match serde_json::from_str::<Vec<Value>>(list) {
-        Ok(items) => items
-            .iter()
-            .any(|item| item.as_str().is_some_and(|item| item.trim() == "*")),
-        Err(_) => list.split(',').any(|item| item.trim() == "*"),
-    }
-}
-
-/// 把 YAML 的值写成 `.env` 里的样子；没填时为 `None`。
-fn yaml_text(value: &serde_yaml::Value) -> Option<String> {
-    use serde_yaml::Value as Yaml;
-    match value {
-        Yaml::Null => None,
-        Yaml::Bool(value) => Some(value.to_string()),
-        Yaml::Number(value) => Some(value.to_string()),
-        Yaml::String(value) => Some(value.trim().to_string()),
-        Yaml::Sequence(items) => Some(
-            items
-                .iter()
-                .filter_map(yaml_text)
-                .collect::<Vec<_>>()
-                .join(","),
-        ),
-        // 不该出现的写法：当成读不准。
-        _ => Some("${?}".to_string()),
-    }
-}
-
-/// `.env` 里一个值的实际内容：去掉引号，没加引号时去掉行尾注释。
-fn dotenv_value(raw: &str) -> &str {
-    let raw = raw.trim();
-    if let Some(quote @ ('"' | '\'')) = raw.chars().next() {
-        if let Some((inside, _)) = raw[1..].split_once(quote) {
-            return inside.trim();
-        }
-    }
-    let end = raw
-        .char_indices()
-        .find(|(at, c)| *c == '#' && (*at == 0 || raw[..*at].ends_with([' ', '\t'])))
-        .map_or(raw.len(), |(at, _)| at);
-    raw[..end].trim()
-}
-
-/// 去掉 `.env` 里整个值外面成对的引号。
-fn unquoted(value: &str) -> &str {
-    ['"', '\'']
-        .iter()
-        .find_map(|quote| value.strip_prefix(*quote)?.strip_suffix(*quote))
-        .unwrap_or(value)
+#[cfg(test)]
+fn open_to_all(env: &BTreeMap<String, String>, config: Option<&serde_yaml::Value>) -> Option<bool> {
+    platform_open_to_all("dingtalk", "DINGTALK", env, config)
 }
 
 /// 保存前用官方接口验一次密钥。验不过就不写配置，也不重启网关。

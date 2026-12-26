@@ -87,6 +87,18 @@ export function useMessagingPlatform(platform: ImPlatform) {
 
 /** cn.5 起的内核才认扫码人的员工号、才能如实报告连接状态；它的钉钉插件多了这个配置项。 */
 const DINGTALK_REQUIRED_KEY = "DINGTALK_DM_POLICY";
+/** cn.14 补丁后企业微信插件才把 WECOM_SECRET 标为 required=true；旧内核 cn.13 中为 false。 */
+const WECOM_REQUIRED_KEY = "WECOM_SECRET";
+
+export interface ImPlatformCapabilities {
+  dingtalk: boolean;
+  wecom: boolean;
+}
+
+const UNSUPPORTED_CAPABILITIES: ImPlatformCapabilities = {
+  dingtalk: false,
+  wecom: false,
+};
 
 export function kernelSupportsDingtalk(platforms: readonly MessagingPlatformInfo[]): boolean {
   return platforms.some(
@@ -94,16 +106,48 @@ export function kernelSupportsDingtalk(platforms: readonly MessagingPlatformInfo
   );
 }
 
-/** 当前内核能不能用钉钉接入。`undefined` = 还没读到；读不到时按不能用处理，不显示入口。 */
-export function useDingtalkSupported(): boolean | undefined {
+export function kernelSupportsWecom(platforms: readonly MessagingPlatformInfo[]): boolean {
+  return platforms.some(
+    (item) =>
+      item.id === "wecom" &&
+      item.env_vars.some((field) => field.key === WECOM_REQUIRED_KEY && field.required === true),
+  );
+}
+
+export function detectImPlatformCapabilities(
+  platforms: readonly MessagingPlatformInfo[],
+): ImPlatformCapabilities {
+  return {
+    dingtalk: kernelSupportsDingtalk(platforms),
+    wecom: kernelSupportsWecom(platforms),
+  };
+}
+
+/**
+ * 当前内核支持哪些需要新内核配合的 IM 接入页（单次 GET /api/messaging/platforms 共享缓存）。
+ * `undefined` = 还没读到；读不到时按均不支持处理，不误露入口。
+ */
+export function useImPlatformCapabilities(): ImPlatformCapabilities | undefined {
   const profile = useActiveProfileName();
-  const query = useQuery<boolean>({
-    queryKey: ["messaging-platforms", "dingtalk-supported", profile],
+  const query = useQuery<ImPlatformCapabilities>({
+    queryKey: ["messaging-platforms", "capabilities", profile],
     queryFn: async ({ signal }) =>
-      kernelSupportsDingtalk((await fetchJSON("/api/messaging/platforms", { signal }, MessagingPlatformsResponse)).platforms),
+      detectImPlatformCapabilities(
+        (await fetchJSON("/api/messaging/platforms", { signal }, MessagingPlatformsResponse)).platforms,
+      ),
     staleTime: 60_000,
   });
-  return query.data ?? (query.isError ? false : undefined);
+  return query.data ?? (query.isError ? UNSUPPORTED_CAPABILITIES : undefined);
+}
+
+/** 当前内核能不能用钉钉接入。`undefined` = 还没读到；读不到时按不能用处理，不显示入口。 */
+export function useDingtalkSupported(): boolean | undefined {
+  return useImPlatformCapabilities()?.dingtalk;
+}
+
+/** 当前内核能不能用企业微信接入。`undefined` = 还没读到；旧内核中 WECOM_SECRET.required=false 时返回 false。 */
+export function useWecomSupported(): boolean | undefined {
+  return useImPlatformCapabilities()?.wecom;
 }
 
 export function useTestMessagingPlatform(platform: ImPlatform) {

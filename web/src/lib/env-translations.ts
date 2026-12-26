@@ -241,6 +241,40 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
     description: "定时任务和通知默认发到哪个会话。",
   },
 
+  // ── 消息平台：企业微信 ───────────────────────────────────────────────
+  WECOM_BOT_ID: {
+    label: "企业微信 Bot ID",
+    description: "企业微信智能机器人的 Bot ID，扫码创建后自动获取，或从「工作台 → 智能机器人」复制。",
+  },
+  WECOM_SECRET: {
+    label: "企业微信 Secret",
+    description: "企业微信智能机器人的密钥，只保存在当前档案。",
+  },
+  WECOM_WEBSOCKET_URL: {
+    label: "企业微信 WebSocket 地址",
+    description: "智能机器人长连接地址，默认 wss://openws.work.weixin.qq.com，一般不用修改。",
+  },
+  WECOM_DM_POLICY: {
+    label: "企业微信私聊策略",
+    description: "默认 pairing，陌生用户私聊后在桌面端逐个点允许；也可设为 allowlist / open / disabled。",
+  },
+  WECOM_GROUP_POLICY: {
+    label: "企业微信群聊策略",
+    description: "默认 pairing（不直接放开群聊），设为 open 后允许在群聊中 @机器人（仅支持被动回复）。",
+  },
+  WECOM_ALLOWED_USERS: {
+    label: "企业微信允许用户",
+    description: "可以直接使用机器人的企业微信用户 ID，多个值用英文逗号分隔。",
+  },
+  WECOM_ALLOW_ALL_USERS: {
+    label: "企业微信允许所有人",
+    description: "打开后，能找到机器人的人都可以让 Hermes 在这台电脑上做事，不建议打开。",
+  },
+  WECOM_HOME_CHANNEL: {
+    label: "企业微信 Home Channel",
+    description: "定时任务和通知默认发往的企业微信私聊会话（群聊不支持主动推送）。",
+  },
+
   // ── 消息平台：其他 IM / Webhook ──────────────────────────────────────
   TELEGRAM_BOT_TOKEN: {
     label: "Telegram Bot Token",

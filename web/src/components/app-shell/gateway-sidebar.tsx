@@ -1,6 +1,6 @@
 import { Link, useLocation } from "react-router-dom";
-import { BellRing, MessageCircle, MessageSquareText, type LucideIcon } from "lucide-react";
-import { useDingtalkSupported } from "@/hooks/use-im-onboarding";
+import { BellRing, Building2, MessageCircle, MessageSquareText, type LucideIcon } from "lucide-react";
+import { useImPlatformCapabilities } from "@/hooks/use-im-onboarding";
 import s from "./debug-sidebar.module.css";
 
 interface GatewayItem {
@@ -15,9 +15,14 @@ export const IM_ITEMS: readonly GatewayItem[] = [
   { label: "微信接入", path: "/im/weixin", icon: MessageSquareText, title: "接入微信，在微信里和 Hermes 对话" },
 ];
 
-/** 要等随附内核支持才显示，见 useDingtalkSupported。 */
+/** 要等随附内核支持才显示，见 useImPlatformCapabilities。 */
 export const DINGTALK_ITEM: GatewayItem = {
   label: "钉钉接入", path: "/im/dingtalk", icon: BellRing, title: "接入钉钉，在钉钉里和 Hermes 对话",
+};
+
+/** 要等随附内核支持才显示（需 WECOM_SECRET.required === true），见 useImPlatformCapabilities。 */
+export const WECOM_ITEM: GatewayItem = {
+  label: "企业微信接入", path: "/im/wecom", icon: Building2, title: "接入企业微信，在企业微信里和 Hermes 对话",
 };
 
 export const GATEWAY_SECTIONS: readonly {
@@ -29,7 +34,7 @@ export const GATEWAY_SECTIONS: readonly {
 
 export function GatewaySidebar() {
   const location = useLocation();
-  const dingtalkSupported = useDingtalkSupported();
+  const capabilities = useImPlatformCapabilities();
   const isActive = (path: string) =>
     location.pathname === path || location.pathname.startsWith(`${path}/`);
 
@@ -42,7 +47,11 @@ export function GatewaySidebar() {
               <span>{section.label}</span>
               <span className={s.labelNum}>✕✕</span>
             </div>
-            {[...section.items, ...(section.items === IM_ITEMS && dingtalkSupported ? [DINGTALK_ITEM] : [])].map((item) => {
+            {[
+              ...section.items,
+              ...(section.items === IM_ITEMS && capabilities?.dingtalk ? [DINGTALK_ITEM] : []),
+              ...(section.items === IM_ITEMS && capabilities?.wecom ? [WECOM_ITEM] : []),
+            ].map((item) => {
               const Icon = item.icon;
               return (
                 <Link

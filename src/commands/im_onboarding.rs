@@ -17,6 +17,7 @@ use crate::error::AppError;
 use crate::state::AppState;
 
 mod dingtalk;
+mod wecom;
 
 static HTTP: LazyLock<Client> = LazyLock::new(|| {
     Client::builder()
@@ -50,6 +51,18 @@ const DINGTALK_ALLOWED_KEYS: &[&str] = &[
     "DINGTALK_REACTIONS",
     "DINGTALK_REQUIRE_MENTION",
     "DINGTALK_HOME_CHANNEL",
+];
+
+const WECOM_SECRET_KEYS: &[&str] = &["WECOM_SECRET"];
+const WECOM_ALLOWED_KEYS: &[&str] = &[
+    "WECOM_BOT_ID",
+    "WECOM_SECRET",
+    "WECOM_WEBSOCKET_URL",
+    "WECOM_DM_POLICY",
+    "WECOM_GROUP_POLICY",
+    "WECOM_ALLOW_ALL_USERS",
+    "WECOM_ALLOWED_USERS",
+    "WECOM_HOME_CHANNEL",
 ];
 
 const FEISHU_SECRET_KEYS: &[&str] = &[
@@ -94,6 +107,7 @@ pub enum ImPlatform {
     Feishu,
     Weixin,
     Dingtalk,
+    Wecom,
 }
 
 impl ImPlatform {
@@ -102,6 +116,7 @@ impl ImPlatform {
             ImPlatform::Feishu => "feishu",
             ImPlatform::Weixin => "weixin",
             ImPlatform::Dingtalk => "dingtalk",
+            ImPlatform::Wecom => "wecom",
         }
     }
 
@@ -110,6 +125,7 @@ impl ImPlatform {
             ImPlatform::Feishu => FEISHU_ALLOWED_KEYS,
             ImPlatform::Weixin => WEIXIN_ALLOWED_KEYS,
             ImPlatform::Dingtalk => DINGTALK_ALLOWED_KEYS,
+            ImPlatform::Wecom => WECOM_ALLOWED_KEYS,
         }
     }
 
@@ -118,6 +134,17 @@ impl ImPlatform {
             ImPlatform::Feishu => FEISHU_SECRET_KEYS,
             ImPlatform::Weixin => WEIXIN_SECRET_KEYS,
             ImPlatform::Dingtalk => DINGTALK_SECRET_KEYS,
+            ImPlatform::Wecom => WECOM_SECRET_KEYS,
+        }
+    }
+
+    /// 返回 `(platform_name, env_prefix)`，用于公共的 `platform_open_to_all` 检查。
+    /// 后续新增平台（如 qqbot）只需在这里补一行即可复用。
+    fn open_to_all_spec(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            ImPlatform::Dingtalk => Some(("dingtalk", "DINGTALK")),
+            ImPlatform::Wecom => Some(("wecom", "WECOM")),
+            ImPlatform::Feishu | ImPlatform::Weixin => None,
         }
     }
 }
@@ -143,7 +170,7 @@ pub struct ImOnboardingPollInput {
     pub flow_id: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImManualCredentials {
     pub app_id: Option<String>,
@@ -154,6 +181,8 @@ pub struct ImManualCredentials {
     pub user_id: Option<String>,
     pub client_id: Option<String>,
     pub client_secret: Option<String>,
+    pub bot_id: Option<String>,
+    pub bot_secret: Option<String>,
 }
 
 /// Holds secrets: never print the values.
@@ -203,6 +232,9 @@ const PLAIN_SETTING_KEYS: &[&str] = &[
     "DINGTALK_ALLOW_ALL_USERS",
     "DINGTALK_DM_POLICY",
     "DINGTALK_REACTIONS",
+    "WECOM_DM_POLICY",
+    "WECOM_GROUP_POLICY",
+    "WECOM_ALLOW_ALL_USERS",
 ];
 
 #[derive(Debug, Serialize)]
@@ -217,6 +249,10 @@ pub struct ImOnboardingStateResult {
     pub feishu_group_policy: Option<String>,
     /// 钉钉现在是不是谁都能用；读不准时和其他平台一样为 `None`。
     pub dingtalk_open_to_all: Option<bool>,
+    /// 当前平台现在是不是谁都能用（供钉钉 / 企业微信及后续平台复用）；读不准时为 `None`。
+    pub open_to_all: Option<bool>,
+    /// 企业微信群聊策略（非敏感枚举，默认 pairing）。
+    pub wecom_group_policy: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -233,11 +269,13 @@ pub struct ImOnboardingBeginResult {
     pub message: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CredentialSummary {
     pub app_id: Option<RedactedValue>,
     pub app_secret: Option<RedactedValue>,
+    pub bot_id: Option<RedactedValue>,
+    pub bot_secret: Option<RedactedValue>,
     pub account_id: Option<RedactedValue>,
     pub token: Option<RedactedValue>,
     pub base_url: Option<String>,
@@ -288,6 +326,7 @@ enum FlowState {
     Feishu(FeishuFlow),
     Weixin(WeixinFlow),
     Dingtalk(dingtalk::DingtalkFlow),
+    Wecom(wecom::WecomFlow),
 }
 
 #[derive(Debug, Clone)]
@@ -441,36 +480,191 @@ fn redacted(value: Option<&str>, secret: bool) -> RedactedValue {
     }
 }
 
+fn base_from_env(key: &str, fallback: &str) -> String {
+    std::env::var(key)
+        .unwrap_or_else(|_| fallback.to_string())
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn json_text(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToString::to_string)
+}
+
+fn json_errcode(value: &Value) -> i64 {
+    value.get("errcode").and_then(Value::as_i64).unwrap_or(0)
+}
+
+/// 按内核的授权规则判断：某个消息平台现在是不是找得到机器人的人都能用。
+///
+/// 供 `dingtalk` / `wecom` 及后续平台（如 `qqbot`）复用。
+/// `config` 是 `config.yaml` 的内容，读不出来时为 `None`。`.env` 里填了的以 `.env` 为准。
+/// 返回 `None` 表示读不准，页面只能说“以内核设置为准”。
+fn platform_open_to_all(
+    platform_name: &str,
+    env_prefix: &str,
+    env: &BTreeMap<String, String>,
+    config: Option<&serde_yaml::Value>,
+) -> Option<bool> {
+    let value = |key: &str| dotenv_value(env.get(key).map(String::as_str).unwrap_or_default());
+    // 内核只认这三个词，不认 on。
+    let on = |value: &str| matches!(value.to_ascii_lowercase().as_str(), "true" | "1" | "yes");
+    let own_key = format!("{env_prefix}_ALLOWED_USERS");
+    let own_switch_key = format!("{env_prefix}_ALLOW_ALL_USERS");
+    let own = value(&own_key);
+    let global = value("GATEWAY_ALLOWED_USERS");
+    let own_switch = value(&own_switch_key);
+    let global_switch = value("GATEWAY_ALLOW_ALL_USERS");
+    if on(own_switch) || names_everyone(own) || names_everyone(global) {
+        return Some(true);
+    }
+    // `${变量}` 要到内核里才展开。
+    if [own, global, own_switch, global_switch]
+        .iter()
+        .any(|value| value.contains("${"))
+    {
+        return None;
+    }
+    if !own.is_empty() {
+        return Some(false);
+    }
+
+    let config = config?;
+    let blocks = [
+        &config[platform_name],
+        &config["platforms"][platform_name],
+        &config["gateway"]["platforms"][platform_name],
+    ];
+    let lists: Vec<String> = blocks
+        .iter()
+        .flat_map(|block| [&block["allowed_users"], &block["extra"]["allowed_users"]])
+        .filter_map(yaml_text)
+        .collect();
+    // 同一项写在几处而且结果不同，哪处生效由内核决定。
+    let kind = |list: &String| (list.is_empty(), names_everyone(list));
+    if lists.iter().any(|list| list.contains("${"))
+        || lists
+            .windows(2)
+            .any(|pair| kind(&pair[0]) != kind(&pair[1]))
+    {
+        return None;
+    }
+    if lists.iter().any(|list| names_everyone(list)) {
+        return Some(true);
+    }
+    if !global.is_empty() || lists.iter().any(|list| !list.is_empty()) {
+        return Some(false);
+    }
+    // 没有任何名单时，内核还会看适配器自己的名单，最后才看总开关。
+    if blocks
+        .iter()
+        .flat_map(|block| {
+            ["allow_from", "group_allow_from"].map(|key| [&block[key], &block["extra"][key]])
+        })
+        .flatten()
+        .filter_map(yaml_text)
+        .any(|list| names_everyone(&list) || list.contains("${"))
+    {
+        return None;
+    }
+    if !global_switch.is_empty() {
+        return Some(on(global_switch));
+    }
+    let switch = yaml_text(&config["allow_all_users"])
+        .or_else(|| yaml_text(&config["gateway"]["allow_all_users"]))
+        .unwrap_or_default();
+    (!switch.contains("${")).then(|| on(&switch))
+}
+
+/// `config.yaml` 不存在时为空配置；读不了或格式不对时为 `None`。
+fn read_config(hermes_home: &str) -> Option<serde_yaml::Value> {
+    match fs::read_to_string(Path::new(hermes_home).join("config.yaml")) {
+        Ok(text) => serde_yaml::from_str(&text).ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(serde_yaml::Value::Null),
+        Err(_) => None,
+    }
+}
+
+/// 名单里有没有 `*`。名单可以是逗号分隔，也可以是 JSON 列表。
+fn names_everyone(list: &str) -> bool {
+    match serde_json::from_str::<Vec<Value>>(list) {
+        Ok(items) => items
+            .iter()
+            .any(|item| item.as_str().is_some_and(|item| item.trim() == "*")),
+        Err(_) => list.split(',').any(|item| item.trim() == "*"),
+    }
+}
+
+/// 把 YAML 的值写成 `.env` 里的样子；没填时为 `None`。
+fn yaml_text(value: &serde_yaml::Value) -> Option<String> {
+    use serde_yaml::Value as Yaml;
+    match value {
+        Yaml::Null => None,
+        Yaml::Bool(value) => Some(value.to_string()),
+        Yaml::Number(value) => Some(value.to_string()),
+        Yaml::String(value) => Some(value.trim().to_string()),
+        Yaml::Sequence(items) => Some(
+            items
+                .iter()
+                .filter_map(yaml_text)
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+        // 不该出现的写法：当成读不准。
+        _ => Some("${?}".to_string()),
+    }
+}
+
+/// `.env` 里一个值的实际内容：去掉引号，没加引号时去掉行尾注释。
+fn dotenv_value(raw: &str) -> &str {
+    let raw = raw.trim();
+    if let Some(quote @ ('"' | '\'')) = raw.chars().next() {
+        if let Some((inside, _)) = raw[1..].split_once(quote) {
+            return inside.trim();
+        }
+    }
+    let end = raw
+        .char_indices()
+        .find(|(at, c)| *c == '#' && (*at == 0 || raw[..*at].ends_with([' ', '\t'])))
+        .map_or(raw.len(), |(at, _)| at);
+    raw[..end].trim()
+}
+
+/// 去掉 `.env` 里整个值外面成对的引号。
+fn unquoted(value: &str) -> &str {
+    ['"', '\'']
+        .iter()
+        .find_map(|quote| value.strip_prefix(*quote)?.strip_suffix(*quote))
+        .unwrap_or(value)
+}
+
 fn credential_from_feishu(value: &FeishuCredential) -> CredentialSummary {
     CredentialSummary {
         app_id: Some(redacted(Some(&value.app_id), false)),
         app_secret: Some(redacted(Some(&value.app_secret), true)),
-        account_id: None,
-        token: None,
-        base_url: None,
         domain: Some(value.domain.clone()),
-        user_id: None,
         bot_name: value.bot_name.clone(),
         bot_open_id: value
             .bot_open_id
             .as_deref()
             .map(|v| redacted(Some(v), false)),
         open_id: value.open_id.as_deref().map(|v| redacted(Some(v), false)),
+        ..Default::default()
     }
 }
 
 fn credential_from_weixin(value: &WeixinCredential) -> CredentialSummary {
     CredentialSummary {
-        app_id: None,
-        app_secret: None,
         account_id: Some(redacted(Some(&value.account_id), false)),
         token: Some(redacted(Some(&value.token), true)),
         base_url: Some(value.base_url.clone()),
-        domain: None,
         user_id: value.user_id.as_deref().map(|v| redacted(Some(v), false)),
-        bot_name: None,
-        bot_open_id: None,
-        open_id: None,
+        ..Default::default()
     }
 }
 
@@ -613,7 +807,7 @@ fn configured_for(
         if let Some(value) = env.get(*key) {
             let mut entry = redacted(Some(value), platform.secret_keys().contains(key));
             if entry.is_set && PLAIN_SETTING_KEYS.contains(key) {
-                entry.value = Some(value.trim().to_string());
+                entry.value = Some(unquoted(dotenv_value(value)).to_string());
             }
             result.insert(key.to_string(), entry);
         }
@@ -1227,6 +1421,9 @@ fn state_snapshot(
 ) -> Result<ImOnboardingStateResult, AppError> {
     let path = env_path(hermes_home);
     let env = parse_env(&path)?;
+    let open_to_all = platform.open_to_all_spec().and_then(|(name, prefix)| {
+        platform_open_to_all(name, prefix, &env, read_config(hermes_home).as_ref())
+    });
     Ok(ImOnboardingStateResult {
         platform: platform.as_str().to_string(),
         current_profile: current_profile.to_string(),
@@ -1239,7 +1436,15 @@ fn state_snapshot(
             None
         },
         dingtalk_open_to_all: (platform == ImPlatform::Dingtalk)
-            .then(|| dingtalk::open_to_all(&env, dingtalk::read_config(hermes_home).as_ref()))
+            .then_some(open_to_all)
+            .flatten(),
+        open_to_all,
+        wecom_group_policy: (platform == ImPlatform::Wecom)
+            .then(|| {
+                env.get("WECOM_GROUP_POLICY")
+                    .map(|value| unquoted(dotenv_value(value)).to_string())
+                    .filter(|value| !value.is_empty())
+            })
             .flatten(),
     })
 }
@@ -1398,9 +1603,12 @@ fn apply_patch_from_input_with_existing(
         ImPlatform::Dingtalk => {
             dingtalk::fill_patch(input, existing_env, &mut patch)?;
         }
+        ImPlatform::Wecom => {
+            wecom::fill_patch(input, existing_env, &mut patch)?;
+        }
     }
-    // 钉钉自己决定哪些旧值沿用（换了机器人就不沿用名单）。
-    if input.platform != ImPlatform::Dingtalk {
+    // 钉钉和企业微信自己决定哪些旧值沿用（换了机器人就不沿用名单）。
+    if !matches!(input.platform, ImPlatform::Dingtalk | ImPlatform::Wecom) {
         merge_existing_platform_values(input.platform, &mut patch, existing_env);
     }
     validate_required(input.platform, &patch)?;
@@ -1522,6 +1730,41 @@ fn validate_required(
                 return Err(AppError::InvalidRequest(
                     "DINGTALK_CLIENT_SECRET is required".to_string(),
                 ));
+            }
+        }
+        ImPlatform::Wecom => {
+            if patch
+                .get("WECOM_BOT_ID")
+                .map(|v| unquoted(dotenv_value(v)).is_empty())
+                .unwrap_or(true)
+            {
+                return Err(AppError::InvalidRequest(
+                    "WECOM_BOT_ID is required".to_string(),
+                ));
+            }
+            if patch
+                .get("WECOM_SECRET")
+                .map(|v| unquoted(dotenv_value(v)).is_empty())
+                .unwrap_or(true)
+            {
+                return Err(AppError::InvalidRequest(
+                    "WECOM_SECRET is required".to_string(),
+                ));
+            }
+            if let Some(group_policy) = patch
+                .get("WECOM_GROUP_POLICY")
+                .map(|v| unquoted(dotenv_value(v)).to_ascii_lowercase())
+                .filter(|v| !v.is_empty())
+            {
+                if !matches!(
+                    group_policy.as_str(),
+                    "open" | "allowlist" | "pairing" | "disabled"
+                ) {
+                    return Err(AppError::InvalidRequest(
+                        "WECOM_GROUP_POLICY must be open, allowlist, pairing, or disabled"
+                            .to_string(),
+                    ));
+                }
             }
         }
     }
@@ -1827,6 +2070,7 @@ pub async fn im_onboarding_begin(
         ImPlatform::Feishu => begin_feishu(&input).await,
         ImPlatform::Weixin => begin_weixin(&input).await,
         ImPlatform::Dingtalk => dingtalk::begin().await,
+        ImPlatform::Wecom => wecom::begin().await,
     }
 }
 
@@ -1838,7 +2082,50 @@ pub async fn im_onboarding_poll(
         ImPlatform::Feishu => poll_feishu(&input.flow_id).await,
         ImPlatform::Weixin => poll_weixin(&input.flow_id).await,
         ImPlatform::Dingtalk => dingtalk::poll(&input.flow_id).await,
+        ImPlatform::Wecom => wecom::poll(&input.flow_id).await,
     }
+}
+
+/// 校验凭据并原子写入 `.env`（含档案防串写核对与备份）。
+///
+/// 抽成独立辅助以便单元测试不依赖 `tauri::State` 就能验证失败回滚与防互踢逻辑。
+async fn verify_and_apply_env_patch<F>(
+    input: &ImOnboardingApplyInput,
+    hermes_home: &str,
+    api_base_url: &str,
+    session_token: Option<&str>,
+    current_home: F,
+) -> Result<(PathBuf, Option<PathBuf>, BTreeMap<String, String>), AppError>
+where
+    F: Fn() -> Result<String, AppError>,
+{
+    let expected_home = input.expected_hermes_home.as_deref();
+    ensure_same_home(expected_home, hermes_home)?;
+    let path = env_path(hermes_home);
+    let existing_env = parse_env(&path)?;
+    let patch = apply_patch_from_input_with_existing(input, Some(&existing_env))?;
+    validate_env_patch(input.platform, &patch)?;
+
+    if input.platform == ImPlatform::Dingtalk
+        && (input.flow_id.is_some() || input.manual_credentials.is_some())
+    {
+        dingtalk::verify(&patch).await?;
+        // 验证要联网，等的这几秒里也可能切档案。
+        ensure_same_home(expected_home, &current_home()?)?;
+    } else if input.platform == ImPlatform::Wecom {
+        let gateway_connected = wecom::is_gateway_connected(api_base_url, session_token).await;
+        if wecom::should_verify(&existing_env, &patch, gateway_connected) {
+            wecom::verify(&patch, Some(&existing_env)).await?;
+            // 验证要连 WS，等的这几秒里也可能切档案。
+            ensure_same_home(expected_home, &current_home()?)?;
+        }
+    }
+
+    let backup = write_env_patch(&path, input.platform, &patch)?;
+    if input.platform == ImPlatform::Weixin {
+        write_weixin_account_store(hermes_home, &patch)?;
+    }
+    Ok((path, backup, patch))
 }
 
 #[tauri::command]
@@ -1846,27 +2133,23 @@ pub async fn im_onboarding_apply(
     input: ImOnboardingApplyInput,
     state: State<'_, AppState>,
 ) -> Result<ImOnboardingApplyResult, AppError> {
-    let (hermes_home, current_profile) = {
+    let (hermes_home, current_profile, api_base_url, session_token) = {
         let inner = state.inner.lock()?;
-        (inner.hermes_home.clone(), inner.current_profile.clone())
+        (
+            inner.hermes_home.clone(),
+            inner.current_profile.clone(),
+            inner.api_base_url.clone(),
+            inner.session_token.clone(),
+        )
     };
-    let expected_home = input.expected_hermes_home.as_deref();
-    ensure_same_home(expected_home, &hermes_home)?;
-    let path = env_path(&hermes_home);
-    let existing_env = parse_env(&path)?;
-    let patch = apply_patch_from_input_with_existing(&input, Some(&existing_env))?;
-    if input.platform == ImPlatform::Dingtalk
-        && (input.flow_id.is_some() || input.manual_credentials.is_some())
-    {
-        dingtalk::verify(&patch).await?;
-        // 验证要联网，等的这几秒里也可能切档案。
-        let current_home = state.inner.lock()?.hermes_home.clone();
-        ensure_same_home(expected_home, &current_home)?;
-    }
-    let backup = write_env_patch(&path, input.platform, &patch)?;
-    if input.platform == ImPlatform::Weixin {
-        write_weixin_account_store(&hermes_home, &patch)?;
-    }
+    let (path, backup, patch) = verify_and_apply_env_patch(
+        &input,
+        &hermes_home,
+        &api_base_url,
+        session_token.as_deref(),
+        || Ok(state.inner.lock()?.hermes_home.clone()),
+    )
+    .await?;
     let restart = restart_gateway(&state, input.restart_gateway.unwrap_or(true)).await;
     let mut written = BTreeMap::new();
     for (key, value) in &patch {
@@ -2122,12 +2405,7 @@ mod tests {
         let base = ImManualCredentials {
             app_id: Some("cli_test".to_string()),
             app_secret: Some("secret-test".to_string()),
-            account_id: None,
-            token: None,
-            base_url: None,
-            user_id: None,
-            client_id: None,
-            client_secret: None,
+            ..Default::default()
         };
         let input = ImOnboardingApplyInput {
             platform: ImPlatform::Feishu,
@@ -2150,12 +2428,7 @@ mod tests {
             manual_credentials: Some(ImManualCredentials {
                 app_id: Some("cli_test".to_string()),
                 app_secret: Some("secret-test".to_string()),
-                account_id: None,
-                token: None,
-                base_url: None,
-                user_id: None,
-                client_id: None,
-                client_secret: None,
+                ..Default::default()
             }),
             settings: BTreeMap::from([
                 ("FEISHU_CONNECTION_MODE".to_string(), "Webhook".to_string()),
@@ -2238,14 +2511,10 @@ mod tests {
             platform: ImPlatform::Weixin,
             flow_id: None,
             manual_credentials: Some(ImManualCredentials {
-                app_id: None,
-                app_secret: None,
                 account_id: Some("wx_bot_123456".to_string()),
                 token: Some("token-test".to_string()),
                 base_url: Some(WEIXIN_BASE_URL.to_string()),
-                user_id: None,
-                client_id: None,
-                client_secret: None,
+                ..Default::default()
             }),
             settings: BTreeMap::from([("WEIXIN_DM_POLICY".to_string(), "pairing".to_string())]),
             restart_gateway: Some(false),
@@ -2487,14 +2756,9 @@ mod tests {
             platform: ImPlatform::Dingtalk,
             flow_id: None,
             manual_credentials: Some(ImManualCredentials {
-                app_id: None,
-                app_secret: None,
-                account_id: None,
-                token: None,
-                base_url: None,
-                user_id: None,
                 client_id: Some("dingtalk-client-id-123".to_string()),
                 client_secret: Some("dingtalk-client-secret-456".to_string()),
+                ..Default::default()
             }),
             settings: BTreeMap::new(),
             restart_gateway: Some(false),
@@ -2517,14 +2781,8 @@ mod tests {
             platform: ImPlatform::Dingtalk,
             flow_id: None,
             manual_credentials: Some(ImManualCredentials {
-                app_id: None,
-                app_secret: None,
-                account_id: None,
-                token: None,
-                base_url: None,
-                user_id: None,
                 client_id: Some("   ".to_string()),
-                client_secret: None,
+                ..Default::default()
             }),
             settings: BTreeMap::new(),
             restart_gateway: Some(false),
