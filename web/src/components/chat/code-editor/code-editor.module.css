@@ -1,0 +1,128 @@
+/* CodeMirror 6 host wrapper & 6-theme token bridge.
+ * Every color resolves through packages/shared-ui/src/tokens/ CSS variables so
+ * all 6 themes (light, light-modern, dark, dark-modern, dracula,
+ * catppuccin-mocha) stay crisp without hardcoded hex values.
+ * All spatial dimensions adhere strictly to the 4px grid with zero border radius. */
+
+.host {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--cm-surface);
+
+  /* Default (light / light-modern) tokens */
+  --cm-surface: var(--h-bg-app);
+  --cm-gutter-bg: var(--h-bg-app);
+  --cm-gutter-fg: var(--h-text-4);
+  --cm-gutter-active-fg: var(--h-text-2);
+  --cm-gutter-border: var(--h-line-soft);
+  --cm-fg: var(--h-text);
+  --cm-caret: var(--h-text);
+  --cm-selection: color-mix(in srgb, var(--h-color-blue-500) 20%, transparent);
+  --cm-selection-unfocused: color-mix(in srgb, var(--h-color-blue-500) 12%, transparent);
+  --cm-active-line: color-mix(in srgb, var(--h-bg-chip) 55%, transparent);
+  --cm-matching-bracket: color-mix(in srgb, var(--h-color-blue-500) 18%, transparent);
+  --cm-search-match: color-mix(in srgb, var(--h-color-amber-500) 26%, transparent);
+  --cm-search-match-selected: color-mix(in srgb, var(--h-color-persimmon-500) 34%, transparent);
+  --cm-panel-bg: var(--h-bg-soft);
+  --cm-panel-border: var(--h-line);
+  --cm-input-bg: var(--h-bg-input);
+  --cm-button-bg: var(--h-bg-chip);
+  --cm-button-fg: var(--h-text-2);
+
+  /* Light syntax palette (derived from host tokens) */
+  --cm-syn-keyword: color-mix(in srgb, var(--h-color-red-500) 82%, var(--h-text));
+  --cm-syn-string: var(--h-color-green-800);
+  --cm-syn-regexp: var(--h-color-green-800);
+  --cm-syn-comment: var(--h-text-3);
+  --cm-syn-function: color-mix(in srgb, var(--plum) 84%, var(--h-text));
+  --cm-syn-number: var(--h-color-blue-500);
+  --cm-syn-constant: color-mix(in srgb, var(--h-color-blue-500) 85%, var(--h-text));
+  --cm-syn-type: var(--h-color-amber-800);
+  --cm-syn-tag: var(--h-color-green-800);
+  --cm-syn-attr: var(--h-color-persimmon-600);
+  --cm-syn-operator: var(--h-text-2);
+  --cm-syn-heading: var(--h-color-blue-500);
+  --cm-syn-link: var(--h-color-blue-500);
+  --cm-syn-invalid: var(--h-err);
+}
+
+/* Dark themes: dark + dark-modern */
+:global([data-theme="dark"]) .host,
+:global([data-theme="dark-modern"]) .host,
+:global([data-theme="dracula"]) .host,
+:global([data-theme="catppuccin-mocha"]) .host {
+  --cm-surface: var(--h-bg-app);
+  --cm-gutter-bg: var(--h-bg-app);
+  --cm-gutter-fg: var(--h-text-4);
+  --cm-gutter-active-fg: var(--h-text-2);
+  --cm-gutter-border: var(--h-line-soft);
+  --cm-fg: var(--h-text);
+  --cm-caret: var(--h-text);
+  --cm-selection: color-mix(in srgb, var(--h-color-blue-400) 24%, transparent);
+  --cm-selection-unfocused: color-mix(in srgb, var(--h-color-blue-400) 14%, transparent);
+  --cm-active-line: color-mix(in srgb, var(--h-bg-soft) 65%, transparent);
+  --cm-matching-bracket: color-mix(in srgb, var(--h-color-blue-400) 22%, transparent);
+  --cm-search-match: color-mix(in srgb, var(--h-color-amber-500) 28%, transparent);
+  --cm-search-match-selected: color-mix(in srgb, var(--h-color-persimmon-500) 40%, transparent);
+
+  /* Dark syntax palette (soft, high-contrast on dark ink/carbon surfaces) */
+  --cm-syn-keyword: color-mix(in srgb, var(--h-color-red-500) 76%, var(--h-text));
+  --cm-syn-string: color-mix(in srgb, var(--h-color-green-500) 80%, var(--h-text));
+  --cm-syn-regexp: var(--h-color-green-500);
+  --cm-syn-comment: var(--h-text-4);
+  --cm-syn-function: color-mix(in srgb, var(--plum) 88%, var(--h-text));
+  --cm-syn-number: var(--h-color-blue-400);
+  --cm-syn-constant: color-mix(in srgb, var(--h-color-sky-500) 85%, var(--h-text));
+  --cm-syn-type: color-mix(in srgb, var(--h-color-amber-500) 82%, var(--h-text));
+  --cm-syn-tag: var(--h-color-green-500);
+  --cm-syn-attr: color-mix(in srgb, var(--h-color-persimmon-500) 80%, var(--h-text));
+  --cm-syn-operator: var(--h-text-2);
+  --cm-syn-heading: var(--h-color-blue-400);
+  --cm-syn-link: var(--h-color-blue-400);
+  --cm-syn-invalid: var(--h-err);
+}
+
+/* Dracula & Catppuccin Mocha: lean into their signature violet/pink accents */
+:global([data-theme="dracula"]) .host,
+:global([data-theme="catppuccin-mocha"]) .host {
+  --cm-selection: color-mix(in srgb, var(--h-accent) 28%, transparent);
+  --cm-selection-unfocused: color-mix(in srgb, var(--h-accent) 16%, transparent);
+  --cm-matching-bracket: color-mix(in srgb, var(--h-accent) 24%, transparent);
+  --cm-syn-keyword: var(--plum);
+  --cm-syn-function: var(--h-accent);
+  --cm-syn-heading: var(--h-accent);
+}
+
+/* Global reset disables selection via `#root *`. Re-enable text selection ONLY
+ * inside `.cm-content` (including read-only mode where contenteditable is off),
+ * and lock `.cm-gutters` strictly unselectable so line numbers are never copied. */
+:global(#root) .host :global(.cm-content),
+:global(#root) .host :global(.cm-content *) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+:global(#root) .host :global(.cm-gutters),
+:global(#root) .host :global(.cm-gutters *) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.host :global(.cm-gutters) {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background-color: var(--cm-gutter-bg);
+}
+
+/* Suppress the global focus-visible outline on CodeMirror's own internal
+ * contenteditable/editor container so typing doesn't flash a thick box. */
+:global(#root) .host :global(.cm-editor),
+:global(#root) .host :global(.cm-scroller),
+:global(#root) .host :global(.cm-content) {
+  outline: none !important;
+}

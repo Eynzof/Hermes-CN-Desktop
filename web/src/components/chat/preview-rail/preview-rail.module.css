@@ -312,6 +312,7 @@
   flex: 0 0 auto;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--h-line-soft);
@@ -320,7 +321,7 @@
 }
 
 .fileMetaName {
-  flex: 1;
+  flex: 1 1 80px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -329,7 +330,92 @@
   color: var(--h-text-2);
 }
 
-.fileContent {
+.fileMetaSize {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.langBadge {
+  padding: 0 4px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: 0;
+  background: var(--h-bg-soft);
+  color: var(--h-text-3);
+  font-family: var(--h-font-mono);
+  font-size: 10px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.fileMetaActions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.metaToggleBtn,
+.metaSegmentBtn,
+.metaIconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border: 1px solid var(--h-line);
+  border-radius: 0;
+  background: transparent;
+  color: var(--h-text-3);
+  font-family: var(--h-font-cn);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.metaIconBtn {
+  padding: 4px 4px;
+}
+
+.metaToggleBtn:hover,
+.metaSegmentBtn:hover,
+.metaIconBtn:hover {
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+}
+
+.metaToggleBtn[data-active="true"],
+.metaSegmentBtn[data-active="true"] {
+  background: var(--h-bg-chip);
+  border-color: var(--h-accent-border);
+  color: var(--h-text);
+}
+
+.fileViewport {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.codePane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.codeSurface {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.markdownScroll {
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -338,12 +424,19 @@
 }
 
 /* The global reset disables selection via `#root *` (ID specificity), so a
-   plain class rule can't re-enable it — match that specificity. Mirrors the
-   standalone /logs route's approach. */
-:global(#root) .fileContent,
-:global(#root) .fileContent * {
+   plain class rule can't re-enable it — match that specificity. */
+:global(#root) .markdownScroll,
+:global(#root) .markdownScroll *,
+:global(#root) .protectedPath {
   -webkit-user-select: text;
   user-select: text;
+}
+
+.imageViewport {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 12px;
 }
 
 .fileImage {
@@ -351,23 +444,163 @@
   max-width: 100%;
   height: auto;
   margin: 0 auto;
+  cursor: zoom-in;
 }
 
-/* Raw source view: plain, always-visible, horizontally scrollable. */
-.codePre {
-  margin: 0;
-  white-space: pre;
-  tab-size: 2;
-  font-family: var(--h-font-mono);
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--h-text);
+.fileImage[data-zoomed="true"] {
+  cursor: zoom-out;
 }
 
 .markdownView {
   font-size: 13px;
   line-height: 1.7;
   color: var(--h-text);
+}
+
+/* ── Protected / Read-only safety cards & banners ────────────────────────── */
+
+.protectedCard {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 16px;
+  text-align: center;
+}
+
+.protectedIcon {
+  color: var(--h-warn);
+  flex: 0 0 auto;
+}
+
+.protectedTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--h-text);
+}
+
+.protectedBody {
+  margin: 0;
+  max-width: 360px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--h-text-2);
+}
+
+.protectedPath {
+  max-width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: 0;
+  background: var(--h-bg-soft);
+  color: var(--h-text-3);
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.protectedActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.protectedBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 12px;
+  border: 1px solid var(--h-line);
+  border-radius: 0;
+  background: var(--h-bg-chip);
+  color: var(--h-text-2);
+  font-family: var(--h-font-cn);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.protectedBtn:hover {
+  color: var(--h-text);
+  border-color: var(--h-accent-border);
+}
+
+.protectedBtn[data-variant="primary"] {
+  border-color: var(--h-accent-border);
+  background: var(--h-accent);
+  color: var(--h-accent-contrast);
+}
+
+.protectedBtn[data-variant="primary"]:hover {
+  opacity: 0.9;
+}
+
+.protectedLinkBtn {
+  border: 0;
+  background: transparent;
+  color: var(--h-text-3);
+  font-family: var(--h-font-cn);
+  font-size: 11px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  padding: 4px 4px;
+}
+
+.protectedLinkBtn:hover {
+  color: var(--h-text);
+}
+
+.protectedError {
+  color: var(--h-danger);
+  font-size: 11px;
+}
+
+.protectionBanner {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--h-line-soft);
+  background: var(--h-warn-soft);
+  color: var(--h-text);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.protectionBannerText {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.protectionBannerActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.protectionBannerBtn {
+  border: 1px solid var(--h-line);
+  border-radius: 0;
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  font-family: var(--h-font-cn);
+  font-size: 11px;
+  padding: 4px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.protectionBannerBtn:hover {
+  border-color: var(--h-accent-border);
 }
 
 /* ── Review pane (issue #328) ────────────────────────────────────────────── */
@@ -993,22 +1226,5 @@
   flex: 1;
   min-height: 0;
   display: flex;
-}
-
-.editor {
-  flex: 1;
-  min-height: 0;
-  width: 100%;
-  resize: none;
-  border: 0;
-  outline: none;
-  padding: 12px 12px;
-  background: transparent;
-  color: var(--h-text);
-  font-family: var(--h-font-mono);
-  font-size: 12px;
-  line-height: 1.6;
-  tab-size: 2;
-  white-space: pre;
-  overflow: auto;
+  overflow: hidden;
 }
