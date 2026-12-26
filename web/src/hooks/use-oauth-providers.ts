@@ -11,6 +11,35 @@ import {
   type OAuthProvider,
 } from "@hermes/protocol";
 
+export const DEFAULT_OAUTH_POLL_INTERVAL_MS = 2000;
+
+export function resolveOAuthPollIntervalMs(pollIntervalSeconds?: number): number {
+  if (typeof pollIntervalSeconds === "number" && Number.isFinite(pollIntervalSeconds) && pollIntervalSeconds > 0) {
+    return Math.max(1000, Math.round(pollIntervalSeconds * 1000));
+  }
+  return DEFAULT_OAUTH_POLL_INTERVAL_MS;
+}
+
+export function isFatalOAuthPollError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /\bHTTP\s+(400|401|403|404)\b/.test(message);
+}
+
+export function formatOAuthPollFailure(status: string, errorMessage?: string | null): string {
+  const trimmed = errorMessage?.trim();
+  if (trimmed) return trimmed;
+  switch (status) {
+    case "denied":
+      return "授权被拒绝";
+    case "expired":
+      return "授权已过期，请重新登录";
+    case "cancelled":
+      return "授权已取消";
+    default:
+      return "授权失败，请重试";
+  }
+}
+
 export function useOAuthProviders(enabled = true) {
   const profile = useActiveProfileName();
   return useQuery<OAuthProvider[]>({
@@ -30,11 +59,24 @@ export function useOAuthProviders(enabled = true) {
   });
 }
 
-function refreshAfterOAuthChange(client: QueryClient) {
-  return Promise.all([
+async function refreshAfterOAuthChange(
+  client: QueryClient,
+  options?: { bypassServerCache?: boolean },
+) {
+  if (options?.bypassServerCache) {
+    try {
+      const res = await fetchJSON("/api/providers/oauth?refresh=true", undefined, OAuthProvidersResponse);
+      client.setQueriesData({ queryKey: ["oauth-providers"] }, res.providers);
+    } catch {
+      // Fall back to regular query invalidation below.
+    }
+  }
+  await Promise.all([
     refreshModelOptions(client),
     client.resetQueries({ queryKey: ["nous-portal-models"] }),
     client.invalidateQueries({ queryKey: ["oauth-providers"] }),
+    client.invalidateQueries({ queryKey: ["config"] }),
+    client.invalidateQueries({ queryKey: ["model-info"] }),
   ]);
 }
 
@@ -72,7 +114,9 @@ export function useSubmitOAuthCode() {
         OAuthSubmitResponse,
       ),
     onSuccess: (result) => {
-      if (result.status === "approved") return refreshAfterOAuthChange(qc);
+      if (result.status === "approved") {
+        return refreshAfterOAuthChange(qc, { bypassServerCache: true });
+      }
     },
   });
 }
@@ -81,8 +125,10 @@ export function usePollOAuthSession(
   providerId: string | null,
   sessionId: string | null,
   enabled: boolean,
+  pollIntervalSeconds?: number,
 ) {
   const qc = useQueryClient();
+  const intervalMs = resolveOAuthPollIntervalMs(pollIntervalSeconds);
   return useQuery({
     queryKey: ["oauth-poll", providerId, sessionId],
     queryFn: async ({ signal }) => {
@@ -91,11 +137,26 @@ export function usePollOAuthSession(
         { signal },
         OAuthPollResponse,
       );
-      if (result.status === "approved") await refreshAfterOAuthChange(qc);
+      if (result.status === "approved") {
+        try {
+          await refreshAfterOAuthChange(qc);
+        } catch {
+          // Never turn an approved sign-in into a poll error if cache refresh fails.
+        }
+      }
       return result;
     },
     enabled: enabled && !!providerId && !!sessionId,
-    refetchInterval: enabled ? 2000 : false,
+    retry: false,
+    refetchInterval: (query) => {
+      if (!enabled) return false;
+      const status = query.state.data?.status;
+      if (status && status !== "pending") return false;
+      if (query.state.error && (isFatalOAuthPollError(query.state.error) || query.state.errorUpdateCount >= 3)) {
+        return false;
+      }
+      return intervalMs;
+    },
   });
 }
 

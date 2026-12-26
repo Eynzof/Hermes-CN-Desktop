@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { OAuthProvider } from "@hermes/protocol";
+import type { OAuthProvider, OAuthStartResponse } from "@hermes/protocol";
 import {
+  formatOAuthPollFailure,
+  isFatalOAuthPollError,
   useOAuthProviders,
   useDisconnectOAuth,
   useStartOAuthLogin,
@@ -100,6 +102,11 @@ export function OAuthProvidersSection({ onlyProvider, excludeProvider, reauthent
     [confirm, disconnect],
   );
 
+  const handleModalClose = useCallback(() => {
+    setLoginProvider(null);
+    void refetch();
+  }, [refetch]);
+
   if (isLoading) return <LoadingState variant="block" label="正在加载 OAuth 状态…" />;
   if (isError) {
     return (
@@ -136,6 +143,7 @@ export function OAuthProvidersSection({ onlyProvider, excludeProvider, reauthent
         );
         const canDisconnect = provider.status.logged_in && provider.flow !== "external";
         const expiry = formatExpiry(provider.status.expires_at);
+        const accountEmail = provider.status.account_email || provider.status.email;
 
         return (
           <div key={provider.id} className={s.providerRow}>
@@ -144,6 +152,7 @@ export function OAuthProvidersSection({ onlyProvider, excludeProvider, reauthent
               <div className={s.providerMeta}>
                 {flowLabel(provider.flow)}
                 {provider.status.source_label && ` · ${provider.status.source_label}`}
+                {accountEmail && accountEmail !== provider.status.source_label && ` · ${accountEmail}`}
                 {!onlyProvider && provider.status.token_preview && <> · <code>{provider.status.token_preview}</code></>}
                 {expiry && ` · ${expiry}`}
                 {provider.status.error && ` · ${provider.status.error}`}
@@ -184,10 +193,7 @@ export function OAuthProvidersSection({ onlyProvider, excludeProvider, reauthent
       {loginProvider && (
         <OAuthLoginModal
           provider={loginProvider}
-          onClose={() => {
-            setLoginProvider(null);
-            refetch();
-          }}
+          onClose={handleModalClose}
         />
       )}
     </div>
@@ -196,30 +202,7 @@ export function OAuthProvidersSection({ onlyProvider, excludeProvider, reauthent
 
 /* ── Login Modal ───────────────────────────────────────────────────── */
 
-type LoginPhase = "starting" | "awaiting_user" | "polling" | "approved" | "error";
-
-interface StartResultPkce {
-  flow: "pkce";
-  session_id: string;
-  auth_url: string;
-  expires_in: number;
-}
-
-interface StartResultDeviceCode {
-  flow: "device_code";
-  session_id: string;
-  user_code: string;
-  verification_url: string;
-  expires_in: number;
-  poll_interval: number;
-}
-
-interface StartResultLoopback {
-  flow: "loopback";
-  session_id: string;
-  auth_url: string;
-  expires_in: number;
-}
+type LoginPhase = "starting" | "awaiting_user" | "submitting" | "polling" | "approved" | "error";
 
 function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClose: () => void }) {
   const startLogin = useStartOAuthLogin();
@@ -227,16 +210,69 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
   const cancelSession = useCancelOAuthSession();
 
   const [phase, setPhase] = useState<LoginPhase>("starting");
-  const [startResult, setStartResult] = useState<StartResultPkce | StartResultDeviceCode | StartResultLoopback | null>(null);
+  const [startResult, setStartResult] = useState<OAuthStartResponse | null>(null);
   const [code, setCode] = useState("");
+  const [manualOpen, setManualOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
-  const [countdown, setCountdown] = useState(0);
+  const [accountEmail, setAccountEmail] = useState<string | null>(null);
+  const [countdown, setCountdown] = useState<number | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
   const sessionIdRef = useRef<string | null>(null);
+  const approvedRef = useRef(false);
+  const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (closeTimerRef.current !== null) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const clearAutoClose = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleAutoClose = useCallback(() => {
+    if (closeTimerRef.current !== null) return;
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null;
+      if (mountedRef.current) onCloseRef.current();
+    }, 1500);
+  }, []);
+
+  const pollSessionId =
+    startResult && (
+      startResult.flow === "pkce" ||
+      startResult.flow === "device_code" ||
+      startResult.flow === "loopback"
+    )
+      ? startResult.session_id
+      : null;
+  const pollIntervalSeconds =
+    startResult && "poll_interval" in startResult
+      ? startResult.poll_interval
+      : undefined;
+  const pollEnabled =
+    !!pollSessionId &&
+    (phase === "polling" || (phase === "awaiting_user" && startResult?.flow === "pkce"));
 
   const polling = usePollOAuthSession(
     provider.id,
-    startResult?.flow === "device_code" || startResult?.flow === "loopback" ? startResult.session_id : null,
-    phase === "polling",
+    pollSessionId,
+    pollEnabled,
+    pollIntervalSeconds,
   );
 
   useEffect(() => {
@@ -246,9 +282,9 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
         cancelSession.mutate(result.session_id);
         return;
       }
-      setStartResult(result as StartResultPkce | StartResultDeviceCode | StartResultLoopback);
+      setStartResult(result);
       sessionIdRef.current = result.session_id;
-      setCountdown(result.expires_in);
+      setCountdown(result.expires_in > 0 ? result.expires_in : null);
 
       if (result.flow === "pkce") {
         void openExternalUrl(result.auth_url);
@@ -267,64 +303,112 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
     });
     return () => { disposed = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [attempt, provider.id]);
 
+  const countdownRunning = countdown !== null && countdown > 0;
   useEffect(() => {
-    if (countdown <= 0) return;
+    if (!countdownRunning) return;
+    if (phase !== "awaiting_user" && phase !== "polling") return;
     const timer = setInterval(() => {
-      setCountdown((prev) => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          if (phase === "awaiting_user" || phase === "polling") {
-            setPhase("error");
-            setErrorMsg("授权已超时，请重新登录");
-          }
-          return 0;
-        }
-        return prev - 1;
-      });
+      setCountdown((prev) => (prev !== null && prev > 0 ? prev - 1 : 0));
     }, 1000);
     return () => clearInterval(timer);
-  }, [countdown > 0, phase]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [countdownRunning, phase]);
 
   useEffect(() => {
-    if (!polling.data) return;
+    if (countdown !== 0) return;
+    if (phase !== "awaiting_user" && phase !== "polling") return;
+    setPhase("error");
+    setErrorMsg("授权已超时，请重新登录");
+  }, [countdown, phase]);
+
+  useEffect(() => {
+    if (!polling.data || !startResult || polling.data.session_id !== startResult.session_id) return;
+    if (approvedRef.current || submittingRef.current) return;
+    if (phase !== "awaiting_user" && phase !== "polling") return;
+
     if (polling.data.status === "approved") {
+      approvedRef.current = true;
+      setAccountEmail(polling.data.account_email ?? null);
       setPhase("approved");
-      setTimeout(onClose, 1500);
-    } else if (polling.data.status === "denied" || polling.data.status === "expired" || polling.data.status === "error") {
+      scheduleAutoClose();
+    } else if (polling.data.status !== "pending") {
       setPhase("error");
-      setErrorMsg(polling.data.error_message ?? `授权${polling.data.status === "denied" ? "被拒绝" : polling.data.status === "expired" ? "已过期" : "失败"}`);
+      setErrorMsg(formatOAuthPollFailure(polling.data.status, polling.data.error_message));
     }
-  }, [polling.data, onClose]);
+  }, [phase, polling.data, scheduleAutoClose, startResult]);
+
+  useEffect(() => {
+    if (!polling.isError || !polling.error) return;
+    if (approvedRef.current || submittingRef.current) return;
+    if (phase !== "awaiting_user" && phase !== "polling") return;
+    if (!isFatalOAuthPollError(polling.error) && polling.errorUpdateCount < 3) return;
+
+    setPhase("error");
+    setErrorMsg(
+      isFatalOAuthPollError(polling.error)
+        ? "授权会话已失效或已过期，请重新登录"
+        : (polling.error instanceof Error ? polling.error.message : "轮询授权状态失败，请重试"),
+    );
+  }, [phase, polling.error, polling.errorUpdateCount, polling.isError]);
 
   const handleSubmitCode = useCallback(async () => {
     if (!startResult || startResult.flow !== "pkce" || !code.trim()) return;
+    if (approvedRef.current || submittingRef.current || phase !== "awaiting_user") return;
+
+    submittingRef.current = true;
+    setPhase("submitting");
     try {
       const res = await submitCode.mutateAsync({
         providerId: provider.id,
         sessionId: startResult.session_id,
         code: code.trim(),
       });
+      if (!mountedRef.current) return;
       if (res.status === "approved") {
+        approvedRef.current = true;
+        setAccountEmail(res.account_email ?? null);
         setPhase("approved");
-        setTimeout(onClose, 1500);
+        scheduleAutoClose();
       } else {
         setPhase("error");
-        setErrorMsg(res.message ?? "授权码不正确，请检查后重试");
+        setErrorMsg(res.message?.trim() || "授权码不正确或授权未完成，请检查后重试");
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       setPhase("error");
-      setErrorMsg(err instanceof Error ? err.message : "提交失败");
+      setErrorMsg(err instanceof Error ? err.message : "提交失败，请重试");
+    } finally {
+      submittingRef.current = false;
     }
-  }, [code, onClose, provider.id, startResult, submitCode]);
+  }, [code, phase, provider.id, scheduleAutoClose, startResult, submitCode]);
+
+  const handleRetry = useCallback(() => {
+    clearAutoClose();
+    if (sessionIdRef.current && !approvedRef.current) {
+      cancelSession.mutate(sessionIdRef.current);
+      sessionIdRef.current = null;
+    }
+    approvedRef.current = false;
+    submittingRef.current = false;
+    setStartResult(null);
+    setCode("");
+    setManualOpen(false);
+    setErrorMsg("");
+    setAccountEmail(null);
+    setCountdown(null);
+    setPhase("starting");
+    setAttempt((prev) => prev + 1);
+  }, [cancelSession, clearAutoClose]);
 
   const handleClose = useCallback(() => {
-    if (sessionIdRef.current && phase !== "approved") {
+    clearAutoClose();
+    if (sessionIdRef.current && !approvedRef.current && phase !== "approved") {
       cancelSession.mutate(sessionIdRef.current);
+      sessionIdRef.current = null;
     }
-    onClose();
-  }, [cancelSession, onClose, phase]);
+    onCloseRef.current();
+  }, [cancelSession, clearAutoClose, phase]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") handleClose(); };
@@ -338,6 +422,9 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
     return `${m}:${sec.toString().padStart(2, "0")}`;
   };
 
+  const isPkceActive = (phase === "awaiting_user" || phase === "submitting") && startResult?.flow === "pkce";
+  const isSubmitting = phase === "submitting" || submitCode.isPending;
+
   return createPortal(
     <div className={s.modalBackdrop} onClick={handleClose}>
       <div className={s.modal} onClick={(e) => e.stopPropagation()}>
@@ -350,46 +437,76 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
           <div className={s.statusMessage} data-type="pending">正在启动授权流程…</div>
         )}
 
-        {phase === "awaiting_user" && startResult?.flow === "pkce" && (
+        {isPkceActive && (
           <>
-            <ol className={s.steps}>
-              <li>已在浏览器中打开授权页面，请完成登录</li>
-              <li>授权后，复制页面上显示的授权码</li>
-              <li>把授权码粘贴到下面的输入框</li>
-            </ol>
-            <Input
-              className={s.codeInput}
-              mono
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-              placeholder="粘贴授权码…"
-              autoFocus
-              onKeyDown={(e) => { if (e.key === "Enter") handleSubmitCode(); }}
-            />
+            <p className={s.guideText}>
+              已在浏览器中打开授权页面，请完成登录。授权完成后会自动完成登录，无需手动复制授权码。
+            </p>
             <div className={s.modalActions}>
-              <Button
-                variant="solid"
-                tone="accent"
-                loading={submitCode.isPending}
-                disabled={!code.trim()}
-                onClick={handleSubmitCode}
-              >
-                提交
-              </Button>
               <button
+                type="button"
                 className={s.linkBtn}
-                onClick={() => void openExternalUrl((startResult as StartResultPkce).auth_url)}
+                disabled={isSubmitting}
+                onClick={() => void openExternalUrl(startResult.auth_url)}
               >
                 重新打开授权页
               </button>
             </div>
-            {countdown > 0 && <div className={s.countdown}>剩余时间：{formatCountdown(countdown)}</div>}
+            <div className={s.statusMessage} data-type="pending">
+              {isSubmitting ? "正在验证授权码…" : "等待浏览器完成授权…"}
+            </div>
+            <div className={s.manualFallback}>
+              <button
+                type="button"
+                className={s.manualToggle}
+                aria-expanded={manualOpen}
+                disabled={isSubmitting}
+                onClick={() => setManualOpen((prev) => !prev)}
+              >
+                <span className={s.manualToggleArrow} aria-hidden="true">{manualOpen ? "▾" : "▸"}</span>
+                <span>无法自动回调？手动粘贴授权码或回调链接</span>
+              </button>
+              {manualOpen && (
+                <div className={s.manualBody}>
+                  <p className={s.manualHint}>
+                    若浏览器未能自动跳回（如远程连接或无本地回调），请粘贴回调页地址栏中的完整链接或授权码：
+                  </p>
+                  <Input
+                    className={s.codeInput}
+                    mono
+                    value={code}
+                    disabled={isSubmitting}
+                    onChange={(e) => setCode(e.target.value)}
+                    placeholder="粘贴授权码或回调链接…"
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                        void handleSubmitCode();
+                      }
+                    }}
+                  />
+                  <div className={s.manualActions}>
+                    <Button
+                      variant="solid"
+                      tone="accent"
+                      loading={isSubmitting}
+                      disabled={!code.trim() || isSubmitting}
+                      onClick={() => void handleSubmitCode()}
+                    >
+                      提交授权码
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+            {countdown !== null && countdown > 0 && (
+              <div className={s.countdown}>剩余时间：{formatCountdown(countdown)}</div>
+            )}
           </>
         )}
 
         {phase === "polling" && startResult?.flow === "device_code" && (
           <>
-            <p style={{ fontSize: 13, color: "var(--h-text)", margin: "0 0 8px" }}>
+            <p className={s.guideText}>
               请在打开的页面中输入下面的验证码：
             </p>
             <div className={s.userCode}>{startResult.user_code}</div>
@@ -398,6 +515,7 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
                 复制验证码
               </CopyButton>
               <button
+                type="button"
                 className={s.linkBtn}
                 onClick={() => void openExternalUrl(startResult.verification_url)}
               >
@@ -405,17 +523,20 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
               </button>
             </div>
             <div className={s.statusMessage} data-type="pending">等待授权中…</div>
-            {countdown > 0 && <div className={s.countdown}>剩余时间：{formatCountdown(countdown)}</div>}
+            {countdown !== null && countdown > 0 && (
+              <div className={s.countdown}>剩余时间：{formatCountdown(countdown)}</div>
+            )}
           </>
         )}
 
         {phase === "polling" && startResult?.flow === "loopback" && (
           <>
-            <p style={{ fontSize: 13, color: "var(--h-text)", margin: "0 0 8px" }}>
+            <p className={s.guideText}>
               已在浏览器中打开授权页面，授权后会自动完成登录，不用复制验证码。
             </p>
             <div className={s.modalActions}>
               <button
+                type="button"
                 className={s.linkBtn}
                 onClick={() => void openExternalUrl(startResult.auth_url)}
               >
@@ -423,18 +544,23 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
               </button>
             </div>
             <div className={s.statusMessage} data-type="pending">等待浏览器完成授权…</div>
-            {countdown > 0 && <div className={s.countdown}>剩余时间：{formatCountdown(countdown)}</div>}
+            {countdown !== null && countdown > 0 && (
+              <div className={s.countdown}>剩余时间：{formatCountdown(countdown)}</div>
+            )}
           </>
         )}
 
         {phase === "approved" && (
-          <div className={s.statusMessage} data-type="success">登录成功，正在关闭…</div>
+          <div className={s.statusMessage} data-type="success">
+            {accountEmail ? `登录成功（${accountEmail}），正在关闭…` : "登录成功，正在关闭…"}
+          </div>
         )}
 
         {phase === "error" && (
           <>
             <div className={s.statusMessage} data-type="error">{errorMsg}</div>
             <div className={s.modalActions}>
+              <Button variant="solid" tone="accent" onClick={handleRetry}>重新登录</Button>
               <Button variant="outline" onClick={handleClose}>关闭</Button>
             </div>
           </>

@@ -15,6 +15,10 @@ import {
   MemoryProviderConfigResponse,
   MemoryProviderRuntimeStatusResponse,
   MoaConfigResponse,
+  OAuthPollResponse,
+  OAuthProvider,
+  OAuthStartResponse,
+  OAuthSubmitResponse,
   ProviderModelsListResult,
   ProfileCreateResponse,
   ProfileSummary,
@@ -1013,5 +1017,91 @@ describe("MoaConfigResponse schema", () => {
   it("parses the PUT echo carrying an ok flag", () => {
     const parsed = MoaConfigResponse.parse({ ok: true, ...normalized });
     expect(parsed.presets.default.max_tokens).toBe(4096);
+  });
+});
+
+describe("OAuth PKCE protocol schemas", () => {
+  it("preserves poll_interval on PKCE /start responses while staying compatible when omitted", () => {
+    const withInterval = OAuthStartResponse.parse({
+      session_id: "sid-pkce-1",
+      flow: "pkce",
+      auth_url: "https://accounts.example.com/oauth/authorize?state=abc",
+      expires_in: 600,
+      poll_interval: 3,
+    });
+    expect(withInterval).toMatchObject({
+      session_id: "sid-pkce-1",
+      flow: "pkce",
+      poll_interval: 3,
+    });
+
+    const withoutInterval = OAuthStartResponse.parse({
+      session_id: "sid-pkce-2",
+      flow: "pkce",
+      auth_url: "https://accounts.example.com/oauth/authorize?state=def",
+      expires_in: 600,
+    });
+    expect(withoutInterval.flow).toBe("pkce");
+  });
+
+  it("preserves account_email and cancelled status on /poll and /submit responses", () => {
+    const pollApproved = OAuthPollResponse.parse({
+      session_id: "sid-pkce-1",
+      status: "approved",
+      error_message: null,
+      expires_at: 1_800_000_000,
+      account_email: "ultra@example.com",
+    });
+    expect(pollApproved).toMatchObject({
+      status: "approved",
+      account_email: "ultra@example.com",
+    });
+
+    const pollCancelled = OAuthPollResponse.parse({
+      session_id: "sid-pkce-1",
+      status: "cancelled",
+      error_message: "OAuth session was cancelled.",
+    });
+    expect(pollCancelled.status).toBe("cancelled");
+
+    const submitApproved = OAuthSubmitResponse.parse({
+      ok: true,
+      status: "approved",
+      account_email: "ultra@example.com",
+    });
+    expect(submitApproved).toMatchObject({
+      ok: true,
+      status: "approved",
+      account_email: "ultra@example.com",
+    });
+
+    const submitCancelled = OAuthSubmitResponse.parse({
+      ok: false,
+      status: "cancelled",
+      message: "OAuth session was cancelled.",
+    });
+    expect(submitCancelled).toMatchObject({
+      ok: false,
+      status: "cancelled",
+      message: "OAuth session was cancelled.",
+    });
+  });
+
+  it("preserves email and account_email on OAuthProvider status", () => {
+    const parsed = OAuthProvider.parse({
+      id: "google-ai-ultra",
+      name: "Google AI Ultra",
+      flow: "pkce",
+      status: {
+        logged_in: true,
+        account_email: "ultra@example.com",
+        email: "ultra@example.com",
+      },
+    });
+    expect(parsed.status).toMatchObject({
+      logged_in: true,
+      account_email: "ultra@example.com",
+      email: "ultra@example.com",
+    });
   });
 });
