@@ -101,7 +101,7 @@ This repository is the desktop shell. The agent runtime and Dashboard source liv
 
 - **One-click installation with a very low setup barrier**: adapted for Windows and macOS users, so you can install the app and start using it after configuring an API key or local model endpoint.
 - **Lightweight and cross-platform**: Tauri uses the system WebView instead of bundling Chromium, keeping the installer small while supporting Windows and macOS.
-- **Bot Mode & multi-profile agents**: manage an independent agent roster with customizable blob avatars, persistent background gateway, optional launch-at-login, and one-click onboarding for Feishu, DingTalk (QR), WeChat, WeCom, QQ, and Yuanbao.
+- **Bot Mode & multi-profile agents**: manage an independent agent roster with customizable blob avatars, persistent background gateway, optional launch-at-login, and GUI onboarding for Feishu, WeChat, and DingTalk (QR).
 - **Multi-Agent Group Chat & Native Kanban**: bring multiple specialized agents into one group chat with `@`-mention handoffs and unified file/image sending; manage visual task columns with automatic agent claiming and graceful task handback before updates or restarts.
 - **Built-in 1.0 community core (`1.0.3-cn.13`)**: compaction-window tool-surface freezing for stable prompt caching, convergence gates and exploration/delegation budgets for faster token and reasoning efficiency, Context Usage Analyzer, one-click built-in skill toggles, plus Ed25519 signature verification, health checks, and rollback.
 - **Agent-first UI**: turn-merged streaming chat, attachments, MCP tools, skills, memory, profiles, scheduled tasks with result notifications, favorite models, LaTeX/Mermaid rendering, `/analytics` usage views, and runtime health panels.
