@@ -1,0 +1,423 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ExternalLink, RefreshCw, Save, ScanLine, XCircle } from "lucide-react";
+import type {
+  ImOnboardingApplyResult,
+  ImOnboardingBeginResult,
+  ImOnboardingPollResult,
+} from "@hermes/protocol";
+import { useStatus } from "@/hooks/use-status";
+import { useVisibleInterval } from "@/hooks/use-visible-interval";
+import {
+  useApplyImOnboarding,
+  useBeginImOnboarding,
+  useImOnboardingState,
+  useMessagingPlatform,
+  usePollImOnboarding,
+  useTestMessagingPlatform,
+} from "@/hooks/use-im-onboarding";
+import { useCreateAndSendSession } from "@/hooks/use-create-and-send-session";
+import {
+  buildImDiagnosticBundle,
+  buildImDiagnosticPrompt,
+  feishuCredentialsConfigured,
+} from "@/lib/im-onboarding-diagnostics";
+import { SectionShell } from "../section-shell";
+import s from "../im-onboarding.module.css";
+import {
+  ActionFeedback,
+  ApplyResult,
+  compactList,
+  copyText,
+  DiagnosticAssistant,
+  FEISHU_GROUP_SCOPE,
+  FEISHU_RECEIVE_EVENT,
+  FEISHU_RECOMMENDED_SCOPES,
+  FEISHU_REQUIRED_SCOPES,
+  Field,
+  FlowSteps,
+  Hero,
+  isSet,
+  last,
+  MessagingTestGuide,
+  MetaStrip,
+  openExternal,
+  PolicyCard,
+  QrPanel,
+  Rail,
+  ReviewTable,
+  SectionTitle,
+  splitAllowedUsers,
+  textFromError,
+  uniqueAllowedUserCount,
+  useGatewayStartControl,
+  type DmPolicy,
+} from "./shared";
+
+const FEISHU_DEVELOPER_URL = "https://open.feishu.cn/app";
+const FEISHU_SCANNED_OPEN_ID_TOKEN = "__HERMES_SCANNED_FEISHU_OPEN_ID__";
+
+function FeishuBackendChecklist({ groupEnabled }: { groupEnabled: boolean }) {
+  const requiredScopeList = [
+    ...FEISHU_REQUIRED_SCOPES,
+    ...(groupEnabled ? [FEISHU_GROUP_SCOPE] : []),
+  ];
+  const requiredScopes = requiredScopeList.join("\n");
+  const recommendedScopes = FEISHU_RECOMMENDED_SCOPES.join("\n");
+  const importJson = JSON.stringify({
+    scopes: {
+      tenant: [...requiredScopeList, ...FEISHU_RECOMMENDED_SCOPES],
+    },
+  }, null, 2);
+
+  return (
+    <section className={`${s.section} ${s.backendChecklist}`}>
+      <div className={s.checkIntro}>
+        <div>
+          <div className={s.miniEyebrow}>FEISHU CONSOLE</div>
+          <h3>飞书后台还要点几下</h3>
+          <p>{groupEnabled
+            ? "扫码只是把应用信息带回来。你已打开群聊高级选项，所以除了私聊权限，还要补上群聊 @ 消息权限，最后发布一次版本。"
+            : "扫码只是把应用信息带回来。还要在飞书后台打开机器人、订阅消息事件、开启发送权限，最后发布一次版本，私聊才能用。"}</p>
+        </div>
+        <button className={`${s.btn} ${s.externalBtn}`} type="button" onClick={() => openExternal(FEISHU_DEVELOPER_URL)}>
+          <ExternalLink size={16} />打开飞书开发者后台
+        </button>
+      </div>
+
+      <div className={s.consoleSteps}>
+        <div className={s.consoleStep}>
+          <span>1</span>
+          <b>先点上面的保存</b>
+          <p>保存后桌面端会启动网关，飞书才能把消息发送过来。</p>
+        </div>
+        <div className={s.consoleStep}>
+          <span>2</span>
+          <b>订阅接收消息</b>
+          <p>在「事件与回调」里选择长连接接收事件，然后添加「接收消息 v2.0」。{groupEnabled ? "群聊场景也需要在消息权限里勾选群聊 @ 消息。" : ""}</p>
+          <code>{FEISHU_RECEIVE_EVENT}</code>
+        </div>
+        <div className={s.consoleStep}>
+          <span>3</span>
+          <b>开权限并发布</b>
+          <p>权限加完以后记得创建版本并发布，否则飞书里看起来就像机器人没反应。</p>
+        </div>
+      </div>
+
+      <div className={s.scopeGrid}>
+        <div className={s.scopeBox}>
+          <div className={s.scopeHead}><b>当前必须权限</b><button type="button" onClick={() => copyText(requiredScopes)}>复制</button></div>
+          {requiredScopeList.map((scope) => <code key={scope}>{scope}</code>)}
+          {!groupEnabled ? <small className={s.scopeNote}>默认只开通私聊；需要群聊时再到高级设置打开。</small> : null}
+        </div>
+        <div className={s.scopeBox}>
+          <div className={s.scopeHead}><b>按需推荐</b><button type="button" onClick={() => copyText(recommendedScopes)}>复制</button></div>
+          {FEISHU_RECOMMENDED_SCOPES.map((scope) => <code key={scope}>{scope}</code>)}
+        </div>
+      </div>
+
+      <div className={s.importBox}>
+        <div className={s.scopeHead}><b>权限导入 JSON</b><button type="button" onClick={() => copyText(importJson)}>复制 JSON</button></div>
+        <pre>{importJson}</pre>
+      </div>
+    </section>
+  );
+}
+
+export function FeishuScanSaveAction({ ready, busy, onSave }: {
+  ready: boolean;
+  busy: boolean;
+  onSave: () => void;
+}) {
+  return (
+    <div className={s.sectionActions}>
+      <button
+        className={`${s.btn} ${s.primary}`}
+        onClick={onSave}
+        disabled={busy || !ready}
+        aria-describedby={ready ? undefined : "feishu-scan-save-hint"}
+      >
+        <Save size={16} />保存并启动网关
+      </button>
+      {!ready && <small id="feishu-scan-save-hint" className={s.scopeNote}>请先完成扫码确认并设置访问策略，再保存新连接。</small>}
+    </div>
+  );
+}
+
+export function FeishuRoute() {
+  const gatewayStart = useGatewayStartControl();
+  const stateQuery = useImOnboardingState("feishu");
+  const statusQuery = useStatus();
+  const begin = useBeginImOnboarding();
+  const poll = usePollImOnboarding();
+  const apply = useApplyImOnboarding("feishu");
+  const messagingPlatformQuery = useMessagingPlatform("feishu");
+  const testPlatform = useTestMessagingPlatform("feishu");
+  const createAndSendSession = useCreateAndSendSession();
+  const domain = "feishu";
+  const connectionMode = "websocket";
+  const [dmPolicy, setDmPolicy] = useState<DmPolicy>("pairing");
+  const [allowedUsers, setAllowedUsers] = useState("");
+  const [includeScannedOpenId, setIncludeScannedOpenId] = useState(true);
+  const [groupDraft, setGroupDraft] = useState<{ home: string; enabled: boolean } | null>(null);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [homeChannel, setHomeChannel] = useState("");
+  const [flow, setFlow] = useState<ImOnboardingBeginResult | null>(null);
+  const [pollResult, setPollResult] = useState<ImOnboardingPollResult | null>(null);
+  const [result, setResult] = useState<ImOnboardingApplyResult | null>(null);
+  const [diagnosticPending, setDiagnosticPending] = useState(false);
+  const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
+  const qrAnchorRef = useRef<HTMLDivElement>(null);
+
+  const configured = stateQuery.data?.configured ?? {};
+  const groupPolicy = groupDraft && groupDraft.home === stateQuery.data?.hermesHome
+    ? (groupDraft.enabled ? "open" : "disabled")
+    : stateQuery.data?.feishuGroupPolicy || "disabled";
+  const groupEnabled = groupPolicy.trim().toLowerCase() !== "disabled";
+  const status = pollResult?.status ?? flow?.status;
+  const credential = pollResult?.credentialSummary;
+  const scannedOpenId = isSet(credential?.openId) ? credential.openId : null;
+  const canApplyQr = Boolean(credential && pollResult?.status === "confirmed");
+  const busy = begin.isPending || poll.isPending || apply.isPending;
+  const jumpToQr = () => qrAnchorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+
+  const start = () => {
+    begin.reset();
+    poll.reset();
+    testPlatform.reset();
+    setResult(null);
+    begin.mutate({ platform: "feishu", domain }, {
+      onSuccess: (next) => {
+        setFlow(next);
+        setPollResult(null);
+        window.requestAnimationFrame(jumpToQr);
+      },
+    });
+  };
+  const pollOnce = () => {
+    const flowId = flow?.flowId;
+    if (!flowId) return;
+    poll.mutate({ platform: "feishu", flowId }, { onSuccess: setPollResult });
+  };
+  const qrPollActive = Boolean(flow?.flowId)
+    && pollResult?.status !== "confirmed" && pollResult?.status !== "expired" && pollResult?.status !== "denied";
+  useVisibleInterval(pollOnce, qrPollActive ? Math.max(2, flow?.intervalSeconds || 5) * 1000 : null, { catchUpOnVisible: true });
+  useEffect(() => {
+    if (pollResult?.status === "confirmed" && scannedOpenId && dmPolicy === "pairing") {
+      setDmPolicy("scanned");
+      setIncludeScannedOpenId(true);
+    }
+  }, [pollResult?.status, scannedOpenId?.fingerprint, dmPolicy]);
+
+  const shouldAutoHomeChannel = Boolean(scannedOpenId) && !homeChannel.trim();
+  const settings = () => {
+    const allowAll = dmPolicy === "open" ? "true" : "false";
+    const useScannedOpenId = Boolean(scannedOpenId) && (dmPolicy === "scanned" || (dmPolicy === "allowlist" && includeScannedOpenId));
+    const allowedList = dmPolicy === "scanned" || dmPolicy === "allowlist"
+      ? compactList([
+        ...(useScannedOpenId ? [FEISHU_SCANNED_OPEN_ID_TOKEN] : []),
+        ...splitAllowedUsers(allowedUsers),
+      ])
+      : "";
+    const patch: Record<string, string> = {
+      FEISHU_DOMAIN: domain,
+      FEISHU_CONNECTION_MODE: connectionMode,
+      FEISHU_ALLOW_ALL_USERS: allowAll,
+      FEISHU_ALLOWED_USERS: allowedList,
+      FEISHU_GROUP_POLICY: groupPolicy,
+      FEISHU_REQUIRE_MENTION: "true",
+    };
+    if (shouldAutoHomeChannel || homeChannel.trim()) {
+      patch.FEISHU_HOME_CHANNEL = shouldAutoHomeChannel ? FEISHU_SCANNED_OPEN_ID_TOKEN : homeChannel.trim();
+    }
+    return patch;
+  };
+  const save = () => {
+    apply.mutate({
+      platform: "feishu",
+      flowId: flow?.flowId,
+      manualCredentials: undefined,
+      settings: settings(),
+      restartGateway: true,
+    }, { onSuccess: setResult });
+  };
+  const manualAllowedCount = uniqueAllowedUserCount(allowedUsers);
+  const useScannedOpenId = Boolean(scannedOpenId) && (dmPolicy === "scanned" || (dmPolicy === "allowlist" && includeScannedOpenId));
+  const allowPolicyReady = dmPolicy === "scanned"
+    ? Boolean(scannedOpenId)
+    : dmPolicy === "allowlist"
+      ? Boolean(useScannedOpenId || manualAllowedCount > 0)
+      : true;
+  const allowlistReview = dmPolicy === "scanned"
+    ? `扫码用户 ${last(scannedOpenId)}`
+    : dmPolicy === "allowlist"
+      ? compactList([
+        ...(useScannedOpenId ? [`扫码用户 ${last(scannedOpenId)}`] : []),
+        ...(manualAllowedCount > 0 ? [`手动 ${manualAllowedCount} 个`] : []),
+      ]) || "未填写"
+      : "";
+  const allowlistStatus = dmPolicy === "open" ? "未限制" : dmPolicy === "pairing" ? "走配对确认" : allowPolicyReady ? "可保存" : "缺少 open_id";
+  const homeChannelReview = shouldAutoHomeChannel ? `扫码用户 ${last(scannedOpenId)}` : homeChannel.trim() || "保持原配置";
+  const homeChannelStatus = shouldAutoHomeChannel ? "自动设置" : homeChannel.trim() ? "已填写" : "不改动";
+  const rows: Array<[string, string, string]> = [
+    ["连接模式", `FEISHU_CONNECTION_MODE=${connectionMode}`, connectionMode === "websocket" ? "推荐" : "高级"],
+    ["区域", `FEISHU_DOMAIN=${domain}`, "已选择"],
+    ["私聊策略", `FEISHU_ALLOW_ALL_USERS=${dmPolicy === "open" ? "true" : "false"}`, dmPolicy === "scanned" ? "只允许扫码用户" : dmPolicy === "pairing" ? "需要确认" : dmPolicy],
+    ["允许对话用户", `FEISHU_ALLOWED_USERS=${allowlistReview}`, allowlistStatus],
+    ["群聊入口", `FEISHU_GROUP_POLICY=${groupPolicy}`, groupEnabled ? "高级：仅 @ 时响应" : "默认关闭"],
+    ["默认通知对象", `FEISHU_HOME_CHANNEL=${homeChannelReview}`, homeChannelStatus],
+  ];
+  const diagnosticBundle = useMemo(() => buildImDiagnosticBundle({
+    platform: "feishu",
+    currentProfile: stateQuery.data?.currentProfile,
+    hermesHome: stateQuery.data?.hermesHome,
+    envPath: stateQuery.data?.envPath,
+    configured,
+    statusData: statusQuery.data,
+    platformInfo: messagingPlatformQuery.data,
+    testResult: testPlatform.data,
+    testError: testPlatform.error,
+    applyResult: result,
+    beginError: begin.error,
+    pollError: poll.error,
+    applyError: apply.error,
+    stateError: stateQuery.error,
+    qrStatus: status,
+    qrMessage: pollResult?.message ?? flow?.message,
+    credential,
+  }), [
+    apply.error,
+    begin.error,
+    configured,
+    credential,
+    flow?.message,
+    messagingPlatformQuery.data,
+    poll.error,
+    pollResult?.message,
+    result,
+    stateQuery.data?.currentProfile,
+    stateQuery.data?.envPath,
+    stateQuery.data?.hermesHome,
+    stateQuery.error,
+    status,
+    statusQuery.data,
+    testPlatform.data,
+    testPlatform.error,
+  ]);
+  const askHermesToDiagnose = async () => {
+    setDiagnosticError(null);
+    setDiagnosticPending(true);
+    try {
+      await createAndSendSession({
+        text: buildImDiagnosticPrompt(diagnosticBundle),
+        attachments: [],
+      }, { updateAttachment: () => undefined });
+    } catch (error) {
+      setDiagnosticError(textFromError(error) ?? "没能打开排查对话，请稍后再试");
+    } finally {
+      setDiagnosticPending(false);
+    }
+  };
+
+  return (
+    <SectionShell title="消息平台接入 · 飞书" sub="03 消息接入 / 031 消息平台接入" rail={<Rail platform="feishu" />} railLabel="飞书接入诊断边栏">
+      <div className={s.wrap}>
+        <main className={s.mainCol}>
+          <Hero platform="feishu" stateSub={`当前档案：${stateQuery.data?.currentProfile ?? "default"}`} onPrimary={start} primaryBusy={busy} />
+          <ActionFeedback busy={begin.isPending} error={begin.error} flow={flow} status={status} onJump={jumpToQr} />
+          <MetaStrip platform="feishu" profile={stateQuery.data?.currentProfile ?? "default"} statusData={statusQuery.data} configured={configured} platformInfo={messagingPlatformQuery.data} gatewayStart={gatewayStart} />
+          <FlowSteps platform="feishu" status={status} saved={Boolean(result?.restart.ok)} />
+          <div ref={qrAnchorRef} className={s.anchorBlock}>
+            <SectionTitle num="[ STEP 01 ]" title="用飞书扫码确认" meta={flow ? `每 ${flow.intervalSeconds} 秒自动检查一次；成功后继续下一步` : "二维码只在当前页面临时使用"} />
+            <QrPanel
+              data={pollResult?.qrScanData ?? flow?.qrScanData}
+              url={pollResult?.qrUrl ?? flow?.qrUrl}
+              status={status}
+              message={pollResult?.message ?? flow?.message}
+              onStart={start}
+              startLabel="开始扫码"
+              startBusy={begin.isPending}
+            />
+          </div>
+          <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} onClick={start} disabled={busy}><ScanLine size={16} />生成二维码</button><button className={s.btn} onClick={pollOnce} disabled={!flow || busy}><RefreshCw size={16} />立即检查</button></div>
+
+          <SectionTitle num="[ STEP 02 ]" title="保存设置并启动网关" meta="只更新当前档案；之后还要到飞书后台按提示操作" />
+          <section className={s.section}>
+            <div className={s.policyGrid}>
+              {scannedOpenId && <PolicyCard active={dmPolicy === "scanned"} title="只允许扫码用户" desc={`把本次扫码用户的 open_id（${last(scannedOpenId)}）写入允许列表。`} onClick={() => setDmPolicy("scanned")} />}
+              <PolicyCard active={dmPolicy === "pairing"} title="需要确认再放行" desc="陌生用户先发起申请，管理员同意后可用。" onClick={() => setDmPolicy("pairing")} />
+              <PolicyCard active={dmPolicy === "allowlist"} title="只允许指定用户" desc="只让列表里的飞书 open_id 使用，可把扫码用户一起加入。" onClick={() => setDmPolicy("allowlist")} />
+              <PolicyCard active={dmPolicy === "open"} warning title="所有私聊都可用" desc="方便试用，但不建议长期开放。" onClick={() => setDmPolicy("open")} />
+            </div>
+            {scannedOpenId && (dmPolicy === "scanned" || dmPolicy === "allowlist") && (
+              <div className={s.identityNote}>
+                <b>已拿到扫码用户 open_id</b>
+                <span>界面上只显示部分字符 <code>{last(scannedOpenId)}</code>，保存时桌面端会把完整 open_id 写入 <code>FEISHU_ALLOWED_USERS</code>；默认通知对象留空时，也会自动写入 <code>FEISHU_HOME_CHANNEL</code>。</span>
+              </div>
+            )}
+            {dmPolicy === "allowlist" && <>
+              {scannedOpenId && (
+                <label className={s.checkToggle}>
+                  <input type="checkbox" checked={includeScannedOpenId} onChange={(e) => setIncludeScannedOpenId(e.target.checked)} />
+                  <span>同时加入本次扫码用户 <code>{last(scannedOpenId)}</code></span>
+                </label>
+              )}
+              <Field label="允许对话用户 open_id" desc={scannedOpenId ? "可继续添加其他飞书用户 open_id；多个值用英文逗号分隔。" : "多个飞书 open_id 用英文逗号分隔；可从飞书消息事件 sender_id.open_id 获取。"} meta="FEISHU_ALLOWED_USERS"><input value={allowedUsers} onChange={(e) => setAllowedUsers(e.target.value)} placeholder="ou_xxx,ou_yyy" /></Field>
+            </>}
+            <Field label="默认通知对象" desc={scannedOpenId ? "用于定时任务和跨平台通知；留空会自动使用本次扫码用户的私聊。" : "用于定时任务和跨平台通知；扫码成功后会自动填到当前用户，也可以手动填 chat_id。"} meta="FEISHU_HOME_CHANNEL"><input value={homeChannel} onChange={(e) => setHomeChannel(e.target.value)} placeholder={scannedOpenId ? "留空自动使用扫码用户" : "oc_xxx 或留空"} /></Field>
+            <div className={s.advancedPanel} data-open={showAdvanced ? "true" : undefined}>
+              <button className={s.advancedHeader} type="button" onClick={() => setShowAdvanced((value) => !value)} aria-expanded={showAdvanced}>
+                <span>
+                  <b>高级设置</b>
+                  <small>默认不需要动；只有要群聊、Lark 国际版或公司统一回调时才展开。</small>
+                </span>
+                <em>{showAdvanced ? "收起" : "展开"}</em>
+              </button>
+              {showAdvanced ? (
+                <div className={s.advancedBody}>
+                  <label className={s.checkToggle}>
+                    <input type="checkbox" checked={groupEnabled} disabled={!stateQuery.data} onChange={(e) => setGroupDraft({ home: stateQuery.data!.hermesHome, enabled: e.target.checked })} />
+                    <span>允许在群聊里 @ 机器人。打开后会写入 <code>FEISHU_GROUP_POLICY=open</code>，并在权限清单里补充 <code>{FEISHU_GROUP_SCOPE}</code>；关闭时保持 <code>disabled</code>。</span>
+                  </label>
+                  <div className={s.advancedHint}>
+                    <b>先别急着开高级项</b>
+                    <span>建议先跑通私聊。Webhook、Lark 国际版或已有企业应用的密钥，可以到环境变量页手动配置。这个向导默认使用飞书中国区的长连接，不需要准备公网回调地址。</span>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </section>
+
+          <SectionTitle num="[ REVIEW ]" title="保存前看一眼" meta="密钥会自动隐藏；保存后继续去飞书后台确认" />
+          {credential && <div className={s.summaryLine}>扫码结果：应用 ID {last(credential.appId)} · 应用密钥 {last(credential.appSecret)} · 扫码用户 open_id {last(credential.openId)} · 机器人 {credential.botName ?? "未知"}</div>}
+          <ReviewTable rows={rows} />
+          <FeishuScanSaveAction ready={canApplyQr && allowPolicyReady} busy={busy} onSave={save} />
+          <ApplyResult result={result} />
+          <SectionTitle num="[ STEP 03 ]" title="打开飞书后台完成权限" meta="按清单勾选权限、订阅消息并发布版本" />
+          <FeishuBackendChecklist groupEnabled={groupEnabled} />
+          <SectionTitle num="[ STEP 04 ]" title="发一条消息试试" meta="私聊机器人，确认真的能回复" />
+          <MessagingTestGuide
+            result={result}
+            platform={messagingPlatformQuery.data}
+            platformLoading={messagingPlatformQuery.isLoading}
+            testResult={testPlatform.data}
+            testError={testPlatform.error}
+            testPending={testPlatform.isPending}
+            onTest={() => testPlatform.mutate()}
+            platformLabel="飞书"
+            readyCopy="网关已经按当前档案重启。先点一次检测确认连接，再去飞书里私聊机器人发送 hi。"
+            notReadyCopy={feishuCredentialsConfigured(messagingPlatformQuery.data, configured) === false
+              ? "先保存、完成飞书后台设置并发布，再回来私聊机器人验证。"
+              : "点击检测查看飞书连接状态，连接成功后私聊机器人发送 hi。"}
+          />
+          <DiagnosticAssistant
+            bundle={diagnosticBundle}
+            onAskHermes={askHermesToDiagnose}
+            asking={diagnosticPending}
+            askError={diagnosticError}
+          />
+          {(begin.error || poll.error || apply.error || stateQuery.error) && <div className={s.errorBox}><XCircle size={16} />{textFromError(begin.error || poll.error || apply.error || stateQuery.error)}</div>}
+        </main>
+      </div>
+    </SectionShell>
+  );
+}
