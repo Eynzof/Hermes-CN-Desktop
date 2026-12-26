@@ -512,6 +512,24 @@ fn main() {
                 inner.current_profile = current_profile.clone();
             }
 
+            // Start the loopback-only Artifact preview sandbox immediately with
+            // the persisted `artifact_sandbox_offline` preference (default false).
+            let initial_sandbox_offline =
+                hermes_agent_cn::ui_store::artifact_sandbox_offline(&boot_home_str);
+            match hermes_agent_cn::preview_sandbox::start_for_app(
+                app.handle().clone(),
+                initial_sandbox_offline,
+            ) {
+                Ok(sandbox) => {
+                    if let Ok(mut inner) = state.inner.lock() {
+                        inner.preview_sandbox = Some(sandbox);
+                    }
+                }
+                Err(err) => {
+                    log::warn!("Failed to start artifact preview sandbox at startup: {}", err);
+                }
+            }
+
             // Persist the first-install/migration decision before resolving or
             // installing any backend. Standard clean installs start the
             // managed workspace; model onboarding is presented inside AppShell
@@ -792,6 +810,11 @@ fn main() {
             commands::file_dialogs::create_workspace_project,
             commands::file_dialogs::open_workspace_path,
             commands::file_dialogs::open_external_url,
+            commands::artifacts::artifact_sandbox_info,
+            commands::artifacts::set_artifact_sandbox_offline,
+            commands::artifacts::reveal_in_file_manager,
+            commands::artifacts::open_artifact_in_browser,
+            commands::artifacts::save_artifact_export,
             commands::log_export::export_log_snapshot,
             commands::file_save::save_download_file,
             commands::session_export::export_session_json,

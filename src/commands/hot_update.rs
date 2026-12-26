@@ -415,6 +415,7 @@ mod tests {
             dashboard_handle: None,
             gateway_ws: None,
             browser_companion: None,
+            preview_sandbox: None,
             dashboard_restart_in_flight: false,
             last_runtime_error: None,
             yolo_mode: false,

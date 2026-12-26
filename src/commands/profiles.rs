@@ -206,8 +206,12 @@ async fn do_switch_profile(
         RespawnOutcome::Spawned => {
             // respawn already adopted the new connection + hermes_home; record
             // the profile-specific state and persist the sticky default.
+            let sandbox_offline = crate::ui_store::artifact_sandbox_offline(new_home);
             if let Ok(mut inner) = state.inner.lock() {
                 inner.current_profile = name.to_string();
+                if let Some(ref sandbox) = inner.preview_sandbox {
+                    sandbox.set_pure_offline(sandbox_offline);
+                }
             }
             write_active_profile_sticky(base, name);
             SwitchProfileResult {
