@@ -536,8 +536,60 @@ export const MemoryProvidersResponse = z.object({
   active: z.string().optional().default(""),
   providers: z.array(MemoryProviderListItem).optional().default([]),
   builtin_files: z.record(z.number()).optional().default({}),
+  // P0-4 (Core P-187): pending memory writes awaiting user review; absent on older kernels (cn.13).
+  pending_count: z.number().int().nonnegative().optional(),
 }).passthrough();
 export type MemoryProvidersResponse = z.infer<typeof MemoryProvidersResponse>;
+
+// ── Pending memory write approval (/api/memory/pending/*) ─────────────
+// Core PR #304 (P-187): interactive diff review before writing MEMORY.md / USER.md.
+
+export const MemoryPendingOperation = z.object({
+  action: z.enum(["add", "patch", "replace", "remove"]),
+  target: z.enum(["memory", "user"]),
+  before: z.string().nullable().optional().transform((v) => v ?? null),
+  after: z.string().nullable().optional().transform((v) => v ?? null),
+  old_text: z.string().nullable().optional().transform((v) => v ?? null),
+  new_text: z.string().nullable().optional().transform((v) => v ?? null),
+  pinned: z.boolean().optional().default(true),
+  stale: z.boolean().optional().default(false),
+}).passthrough();
+export type MemoryPendingOperation = z.infer<typeof MemoryPendingOperation>;
+
+export const MemoryPendingItem = z.object({
+  id: z.string(),
+  origin: z.string().optional().default("foreground"),
+  target: z.string().optional().default("memory"),
+  action: z.string().optional().default(""),
+  created_at: z.number().optional().default(0),
+  summary: z.string().optional().default(""),
+  stale: z.boolean().optional().default(false),
+  unpinned: z.boolean().optional().default(false),
+  operations: z.array(MemoryPendingOperation).optional().default([]),
+}).passthrough();
+export type MemoryPendingItem = z.infer<typeof MemoryPendingItem>;
+
+export const MemoryPendingResponse = z.object({
+  write_approval: z.boolean().optional().default(false),
+  items: z.array(MemoryPendingItem).optional().default([]),
+}).passthrough();
+export type MemoryPendingResponse = z.infer<typeof MemoryPendingResponse>;
+
+export const MemoryPendingFailedItem = z.object({
+  id: z.string(),
+  error: z.string(),
+}).passthrough();
+export type MemoryPendingFailedItem = z.infer<typeof MemoryPendingFailedItem>;
+
+export const MemoryPendingActionResponse = z.object({
+  ok: z.boolean(),
+  applied: z.number().int().nonnegative().optional(),
+  discarded: z.number().int().nonnegative().optional(),
+  failed: z.array(MemoryPendingFailedItem).optional().default([]),
+  warnings: z.array(z.string()).optional().default([]),
+  remaining: z.number().int().nonnegative().optional().default(0),
+}).passthrough();
+export type MemoryPendingActionResponse = z.infer<typeof MemoryPendingActionResponse>;
 
 export const MemoryProviderConfigOption = z.object({
   value: z.string(),
@@ -1399,6 +1451,10 @@ export const SessionResumeResult = z.object({
   session_id: z.string(),
   resumed: z.string().optional(),
   message_count: z.number().optional(),
+  yolo: z.boolean().optional(),
+  info: z.object({
+    yolo: z.boolean().optional(),
+  }).passthrough().optional(),
 }).passthrough();
 export type SessionResumeResult = z.infer<typeof SessionResumeResult>;
 
@@ -1632,6 +1688,70 @@ export const ApprovalRespondParams = z.object({
 });
 export type ApprovalRespondParams = z.input<typeof ApprovalRespondParams>;
 
+// ── Security approval enhancements & per-session YOLO (Core PR #304 / P-187) ──
+
+export const ApprovalFileDiff = z.object({
+  path: z.string(),
+  diff: z.string(),
+  partial: z.boolean().optional().default(false),
+}).passthrough();
+export type ApprovalFileDiff = z.infer<typeof ApprovalFileDiff>;
+
+export const ApprovalBoundaryMounts = z.object({
+  scope: z.enum(["host", "device", "listed", "unknown"]),
+  source: z.enum(["verified", "configured", "unknown"]),
+  paths: z.array(z.string()).nullable().optional().transform((v) => v ?? []),
+  host_access: z.boolean().nullable().optional().transform((v) => v ?? false),
+  more_count: z.number().int().nonnegative().nullable().optional(),
+}).passthrough();
+export type ApprovalBoundaryMounts = z.infer<typeof ApprovalBoundaryMounts>;
+
+export const ApprovalBoundaryNetwork = z.object({
+  policy: z.enum(["unrestricted", "on", "off", "unknown"]),
+  source: z.enum(["verified", "configured", "unknown"]),
+}).passthrough();
+export type ApprovalBoundaryNetwork = z.infer<typeof ApprovalBoundaryNetwork>;
+
+export const ApprovalBoundary = z.object({
+  host: z.enum(["tool_host", "device"]),
+  availability: z.enum(["verified", "configured", "unavailable", "unknown"]),
+  mounts: ApprovalBoundaryMounts,
+  network: ApprovalBoundaryNetwork,
+}).passthrough();
+export type ApprovalBoundary = z.infer<typeof ApprovalBoundary>;
+
+export const ApprovalRuleProposal = z.object({
+  kind: z.literal("command_patterns"),
+  scope: z.literal("profile"),
+  pattern_keys: z.array(z.string()),
+}).passthrough();
+export type ApprovalRuleProposal = z.infer<typeof ApprovalRuleProposal>;
+
+export const ApprovalSaveRuleStatus = z.enum([
+  "saved",
+  "already_covered",
+  "already_saved",
+  "pending",
+  "unknown",
+  "not_allowed",
+  "profile_gone",
+  "not_saved",
+]);
+export type ApprovalSaveRuleStatus = z.infer<typeof ApprovalSaveRuleStatus>;
+
+export const ApprovalSaveRuleResult = z.object({
+  status: ApprovalSaveRuleStatus,
+  pattern_keys: z.array(z.string()).nullable().optional(),
+}).passthrough();
+export type ApprovalSaveRuleResult = z.infer<typeof ApprovalSaveRuleResult>;
+
+export const SessionYoloConfigResult = z.object({
+  key: z.literal("yolo"),
+  value: z.enum(["1", "0"]),
+  scope: z.string().optional().default("session"),
+}).passthrough();
+export type SessionYoloConfigResult = z.infer<typeof SessionYoloConfigResult>;
+
 export const GatewayMessageUsage = z
   .object({
     model: z.string().optional(),
@@ -1757,6 +1877,11 @@ export const GatewayKnownEvent = z.discriminatedUnion("type", [
       command: z.string().optional(),
       description: z.string().optional(),
       reason: z.string().optional(),
+      file_diff: ApprovalFileDiff.nullish(),
+      runs_on: z.string().nullish(),
+      boundary: ApprovalBoundary.nullish(),
+      why: z.string().nullish(),
+      rule_proposal: ApprovalRuleProposal.nullish(),
     }).passthrough().optional(),
   }).passthrough(),
   z.object({

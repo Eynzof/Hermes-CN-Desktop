@@ -1,6 +1,7 @@
 import { Link, useLocation } from "react-router-dom";
 import { Brain, BrainCircuit, Database, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import { useSupportedMemoryProviders } from "@/hooks/use-memory-provider-support";
+import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import s from "./debug-sidebar.module.css";
 
 interface ExternalMemoryItem {
@@ -47,6 +48,8 @@ export const EXTERNAL_MEMORY_ITEMS: readonly ExternalMemoryItem[] = [
 export function ExternalMemorySidebar() {
   const location = useLocation();
   const supported = useSupportedMemoryProviders();
+  const pendingSummary = useMemoryPendingSummary();
+  const pendingCount = pendingSummary.data?.pendingCount ?? 0;
   const items = EXTERNAL_MEMORY_ITEMS.filter((item) => !item.provider || supported.includes(item.provider));
   const isActive = (item: ExternalMemoryItem) => item.exact
     ? location.pathname === item.path
@@ -72,7 +75,17 @@ export function ExternalMemorySidebar() {
               >
                 <span className={s.itemIcon}><Icon size={16} /></span>
                 <span className={s.itemLabel}>{item.label}</span>
-                <span className={s.itemPath}>{item.path}</span>
+                {item.path === "/memory" && pendingCount > 0 ? (
+                  <span
+                    className={s.itemBadge}
+                    data-testid="sidebar-memory-pending-badge"
+                    aria-label={`${pendingCount} 条待审记忆`}
+                  >
+                    {pendingCount > 99 ? "99+" : pendingCount}
+                  </span>
+                ) : (
+                  <span className={s.itemPath}>{item.path}</span>
+                )}
               </Link>
             );
           })}

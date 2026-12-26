@@ -2,12 +2,15 @@ import { stoppingTurnsAtom } from "./stopping-turn";
 import { toolResultError } from "@/lib/tool-result";
 import { atom } from "jotai";
 import { sessionStorageKey } from "@/lib/connection-scope";
-import type {
-  GatewayEvent,
-  GatewayMessageUsageT,
-  HermesMessageMetadata,
-  HermesMessagePart,
-  HermesUIMessage,
+import {
+  ApprovalBoundary,
+  ApprovalFileDiff,
+  ApprovalRuleProposal,
+  type GatewayEvent,
+  type GatewayMessageUsageT,
+  type HermesMessageMetadata,
+  type HermesMessagePart,
+  type HermesUIMessage,
 } from "@hermes/protocol";
 import type { ConnectionState } from "@/lib/gateway-client";
 import {
@@ -69,6 +72,18 @@ export interface PendingApproval {
   sessionId: string;
   command: string;
   reason?: string;
+  /** P0-2: Guarded file write unified diff preview (redacted server-side). */
+  fileDiff?: ApprovalFileDiff;
+  /** P0-2: Execution backend/location identifier ("local", "docker", "ssh", "device", ...). */
+  runsOn?: string;
+  /** P0-2: Execution sandbox boundary facts. */
+  boundary?: ApprovalBoundary;
+  /** P0-2: Policy explanation line. */
+  why?: string;
+  /** P0-2: Narrow command pattern rule proposal eligible for saving after expiration. */
+  ruleProposal?: ApprovalRuleProposal;
+  /** P0-2: True after approval.expire when a saveable rule_proposal keeps the card visible. */
+  expired?: boolean;
 }
 
 export interface PendingSecretPrompt {
@@ -112,6 +127,8 @@ export interface ChatSessionRuntime {
   pendingClarifications?: PendingClarification[];
   /** sudo 密码 / 密钥输入（旧内核 sudo.request、secret.request；新内核 sudo、secret 服务端请求）。 */
   pendingSecrets?: PendingSecretPrompt[];
+  /** P0-2: Per-session restart-free YOLO toggle synced via session.info / session.resume / config.set("yolo"). */
+  sessionYolo?: boolean;
   statusMessage: string;
   statusKind?: string;
   statusUpdatedAt?: number;
@@ -1066,6 +1083,11 @@ function reduceGatewayEventInner(
       // 新回合开始即解除屏蔽，远程发起的回合和 busy 重试都依赖这里恢复渲染
       return reduceGatewayEvent({ ...runtime, interrupted: undefined }, event, now);
     }
+    if (event.type === "session.info" && typeof payload.yolo === "boolean") {
+      return payload.yolo !== runtime.sessionYolo
+        ? { ...runtime, sessionYolo: payload.yolo, updatedAt: now }
+        : runtime;
+    }
     if (event.type !== "message.complete" && event.type !== "error") {
       // 丢弃被中断回合迟到的流式事件；终态事件放行，让半截消息正常收尾
       return runtime;
@@ -1082,25 +1104,30 @@ function reduceGatewayEventInner(
 
   switch (event.type) {
     case "session.info": {
+      const nextYolo = typeof payload.yolo === "boolean" ? payload.yolo : undefined;
+      const withYolo: ChatSessionRuntime =
+        nextYolo !== undefined && nextYolo !== runtime.sessionYolo
+          ? { ...runtime, sessionYolo: nextYolo, updatedAt: now }
+          : runtime;
       // P0-9：重连 / resume 后 live 运行时被清空。Core 在 session.info 里带上
       // 回合真正的开始时间：计时器接着走，而不是从 0 重新开始；这一回合的
       // 首 token 已经错过，TTFT 不再记录成 0ms。
       const startedSeconds = typeof payload.turn_started_at === "number" ? payload.turn_started_at : undefined;
-      if (!payload.running || !startedSeconds) return runtime;
+      if (!payload.running || !startedSeconds) return withYolo;
       const startedAt = Math.round(startedSeconds * 1000);
       // 刷新 / resume 时回合还在进行：运行时已被清空成 idle，这里标回「进行中」。
       // 否则界面不显示「停止」，回合结束时也没有 busy→idle，排队消息不会自动发送。
       // 已结束的回合（settledTurn）由 reduceAfterSettledTurn 判断，不在这里翻回。
-      const joined: ChatSessionRuntime = isStreamingStatus(runtime.streamStatus) || runtime.settledTurn
-        ? runtime
-        : { ...runtime, streamStatus: "streaming", updatedAt: now };
+      const joined: ChatSessionRuntime = isStreamingStatus(withYolo.streamStatus) || withYolo.settledTurn
+        ? withYolo
+        : { ...withYolo, streamStatus: "streaming", updatedAt: now };
       if (joined.turnStartedAt !== undefined && joined.turnStartedAt <= startedAt) return joined;
       return {
         ...joined,
         turnStartedAt: startedAt,
-        turnJoinedMidway: runtime.turnFirstTokenAt === undefined && runtime.turnStartedAt === undefined
+        turnJoinedMidway: withYolo.turnFirstTokenAt === undefined && withYolo.turnStartedAt === undefined
           ? true
-          : runtime.turnJoinedMidway,
+          : withYolo.turnJoinedMidway,
       };
     }
 
@@ -1449,11 +1476,37 @@ function reduceGatewayEventInner(
     case "clarify.expire":
       return { ...runtime, pendingClarifications: (runtime.pendingClarifications ?? []).filter((r) => r.requestId !== payload.request_id) };
 
-    case "approval.expire":
+    case "approval.expire": {
+      const requestId = payload.request_id;
       return {
         ...runtime,
-        pendingApprovals: runtime.pendingApprovals.filter((item) => item.requestId !== payload.request_id),
+        pendingApprovals: runtime.pendingApprovals.flatMap((item) => {
+          if (item.requestId !== requestId) return [item];
+          if (item.ruleProposal && item.ruleProposal.pattern_keys.length > 0) {
+            return [{ ...item, expired: true }];
+          }
+          return [];
+        }),
+        updatedAt: now,
       };
+    }
+
+    case "approval.settled": {
+      const requestId = payload.request_id ?? payload.prompt_id;
+      const outcome = typeof payload.outcome === "string" ? payload.outcome.trim().toLowerCase() : "";
+      const timedOut = outcome === "timeout" || outcome === "expired";
+      return {
+        ...runtime,
+        pendingApprovals: runtime.pendingApprovals.flatMap((item) => {
+          if (item.requestId !== requestId) return [item];
+          if (timedOut && item.ruleProposal && item.ruleProposal.pattern_keys.length > 0) {
+            return [{ ...item, expired: true }];
+          }
+          return [];
+        }),
+        updatedAt: now,
+      };
+    }
 
     case "sudo.request":
     case "secret.request": {
@@ -1486,6 +1539,11 @@ function reduceGatewayEventInner(
 
     case "approval.request": {
       const requestId = String(payload.request_id ?? `approval-${now}`);
+      const parsedFileDiff = payload.file_diff ? ApprovalFileDiff.safeParse(payload.file_diff) : null;
+      const parsedBoundary = payload.boundary ? ApprovalBoundary.safeParse(payload.boundary) : null;
+      const parsedRuleProposal = payload.rule_proposal ? ApprovalRuleProposal.safeParse(payload.rule_proposal) : null;
+      const runsOn = typeof payload.runs_on === "string" && payload.runs_on.trim() ? payload.runs_on.trim() : undefined;
+      const why = typeof payload.why === "string" && payload.why.trim() ? payload.why.trim() : undefined;
       const approval: PendingApproval = {
         requestId,
         sessionId,
@@ -1496,6 +1554,13 @@ function reduceGatewayEventInner(
             : typeof payload.description === "string"
               ? payload.description
               : undefined,
+        ...(parsedFileDiff?.success ? { fileDiff: parsedFileDiff.data } : {}),
+        ...(runsOn ? { runsOn } : {}),
+        ...(parsedBoundary?.success ? { boundary: parsedBoundary.data } : {}),
+        ...(why ? { why } : {}),
+        ...(parsedRuleProposal?.success && parsedRuleProposal.data.pattern_keys.length > 0
+          ? { ruleProposal: parsedRuleProposal.data }
+          : {}),
       };
       return {
         ...runtime,
@@ -1673,7 +1738,7 @@ function isRecoverableStoredAssistant(liveAssistant: HermesUIMessage, storedAssi
  * 留下的残片，Core 不会再为它发 message.complete。返回这条残片的 id。
  */
 function strandedAssistantId(runtime: ChatSessionRuntime): string | undefined {
-  if (runtime.pendingApprovals.length > 0 || (runtime.pendingClarifications?.length ?? 0) > 0
+  if (runtime.pendingApprovals.some((item) => !item.expired) || (runtime.pendingClarifications?.length ?? 0) > 0
     || (runtime.pendingSecrets?.length ?? 0) > 0) return undefined;
   const activeCandidate = runtime.activeAssistantId
     ? runtime.messages.find((message) => message.id === runtime.activeAssistantId)
@@ -1777,7 +1842,7 @@ export const recoverCompletedTurnFromStoredMessagesAtom = atom(
           messages,
           settledTurn: { at: now, turnId: reply?.metadata?.gatewayTurnId ?? recovered?.metadata?.gatewayTurnId },
           streamStatus: "complete",
-          pendingApprovals: [],
+          pendingApprovals: runtime.pendingApprovals.filter((item) => item.expired && item.ruleProposal),
           updatedAt: now,
         },
       };
@@ -2317,6 +2382,20 @@ export const removeApprovalAtom = atom(
         pendingApprovals: runtime.pendingApprovals.filter(
           (item) => item.requestId !== params.requestId,
         ),
+      })),
+    );
+  },
+);
+
+export const setSessionYoloAtom = atom(
+  null,
+  (_get, set, params: { sessionId: string; enabled: boolean }) => {
+    const now = Date.now();
+    set(chatRuntimeBySessionAtom, (state) =>
+      updateSessionRuntime(state, params.sessionId, (runtime) => ({
+        ...runtime,
+        sessionYolo: params.enabled,
+        updatedAt: now,
       })),
     );
   },

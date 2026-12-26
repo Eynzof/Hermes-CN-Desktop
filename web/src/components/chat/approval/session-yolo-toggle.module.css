@@ -1,0 +1,97 @@
+.toggleBtn {
+  appearance: none;
+  box-sizing: border-box;
+  height: var(--h-button-height-sm);
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--h-line);
+  border-radius: 0;
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+  font-family: var(--h-font-cn);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+}
+
+.toggleBtn:hover:not(:disabled) {
+  color: var(--h-text);
+  background: var(--h-bg-chip);
+}
+
+.toggleBtn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.toggleBtn[data-active="true"] {
+  border-color: var(--h-color-danger-border);
+  background: var(--h-color-danger-bg);
+  color: var(--h-color-danger-fg);
+  font-weight: 650;
+}
+
+.toggleBtn[data-global="true"] {
+  border-color: var(--h-color-warning-border);
+  background: var(--h-color-warning-bg);
+  color: var(--h-color-warning-fg);
+  font-weight: 650;
+}
+
+.banner {
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--h-color-danger-border);
+  border-radius: 0;
+  background: var(--h-color-danger-bg);
+  color: var(--h-color-danger-fg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.banner[data-tone="warn"] {
+  border-color: var(--h-color-warning-border);
+  background: var(--h-color-warning-bg);
+  color: var(--h-color-warning-fg);
+}
+
+.bannerText {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.bannerCloseBtn {
+  appearance: none;
+  border: 1px solid currentColor;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-family: var(--h-font-cn);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.bannerCloseBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.bannerCloseBtn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}

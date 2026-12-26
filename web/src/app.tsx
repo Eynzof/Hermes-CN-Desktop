@@ -17,6 +17,7 @@ import { CommandPalette } from "@/components/command-palette";
 import { CronResultNotifier } from "@/hooks/use-cron-results";
 import { KanbanRuntime } from "@/components/kanban/runtime";
 import { NotificationActivationListener } from "@/components/notification-activation-listener";
+import { PendingMemoryDialogHost } from "@/components/memory/pending-memory-dialog";
 import { runtime } from "@/lib/runtime";
 
 // ---------------------------------------------------------------------------
@@ -154,6 +155,7 @@ function BackendApp() {
       <NotificationActivationListener />
       <CronResultNotifier />
       <KanbanRuntime />
+      <PendingMemoryDialogHost />
     </>
   );
 }

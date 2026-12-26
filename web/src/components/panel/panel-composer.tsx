@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
-import { useAtom, useAtomValue } from "jotai";
+import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { NewChatProfilePicker } from "@/components/panel/new-chat-profile-picker";
+import { openPendingMemoryDialogAtom } from "@/stores/pending-memory";
+import { parseSlashExecution } from "@/lib/slash-catalog";
 import { newChatProfileAtom } from "@/lib/session-profile";
 import { runtime } from "@/lib/runtime";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -101,6 +103,7 @@ export function PanelComposer() {
     : rememberedEffort;
   const [prefilledDraft, setPrefilledDraft] = useState({ text: "", nonce: 0 });
   const [prefill, setPrefill] = useAtom(composerPrefillAtom);
+  const openPendingMemoryDialog = useSetAtom(openPendingMemoryDialogAtom);
   const composerSubmitShortcut = useAtomValue(composerSubmitShortcutAtom);
   const wrapperRef = useRef<HTMLDivElement>(null);
   // Pre-warmed draft session (created by the effect below). Holds the backend
@@ -264,6 +267,11 @@ export function PanelComposer() {
     controls: ComposerSubmitControls,
   ) => {
     if (sending) return;
+    const slashExec = parseSlashExecution(payload.text, commandsCatalog.commands);
+    if (slashExec?.mode === "client" && slashExec.action === "memory_pending") {
+      openPendingMemoryDialog(profileOverride);
+      return;
+    }
     setSending(true);
     try {
       const draft = draftRef.current;
@@ -305,7 +313,9 @@ export function PanelComposer() {
     contextSelection,
     adoptCreatedSession,
     closeSession,
+    commandsCatalog.commands,
     newTaskDraftKey,
+    openPendingMemoryDialog,
     profileOverride,
   ]);
 

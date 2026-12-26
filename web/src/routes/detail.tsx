@@ -7,7 +7,6 @@ import {
   resolveGatewaySessionId,
   resolvePersistentSessionId,
 } from "@/lib/session-map";
-import { ApprovalRespondParams } from "@hermes/protocol";
 import { useEffect, useMemo, useCallback, useRef, useState, type CSSProperties } from "react";
 import { useAtom, useAtomValue, useSetAtom, useStore } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
@@ -29,12 +28,18 @@ import {
   appendNoticeAtom,
   nextClarificationIndex,
   recoverCompletedTurnFromStoredMessagesAtom,
-  removeApprovalAtom,
   removeClarificationAtom,
   removeSecretPromptAtom,
   type PendingClarification,
   type PendingSecretPrompt,
 } from "@/stores/chat";
+import { openPendingMemoryDialogAtom } from "@/stores/pending-memory";
+import {
+  ApprovalCard,
+  SessionYoloBanner,
+  SessionYoloToggle,
+  useSessionYolo,
+} from "@/components/chat/approval";
 import { useSession, useSessionMessages, useSessions } from "@/hooks/use-sessions";
 import { useSkills } from "@/hooks/use-skills";
 import { useCommandsCatalog } from "@/hooks/use-commands-catalog";
@@ -198,6 +203,7 @@ export function DetailRoute() {
   const sessionIdCopyTimer = useRef<number | null>(null);
   const recoverCompletedTurnFromStoredMessages = useSetAtom(recoverCompletedTurnFromStoredMessagesAtom);
   const appendNotice = useSetAtom(appendNoticeAtom);
+  const openPendingMemoryDialog = useSetAtom(openPendingMemoryDialogAtom);
 
   // 这个对话属于哪个档案。第一次渲染时记录可能还没写进去，先用链接上的 ?profile=。
   // 同一个 id 可能在几个档案里（导入备份），运行时和续聊用的网关会话也按它挑。
@@ -524,6 +530,15 @@ export function DetailRoute() {
 
   const connectForPrompt = useCallback(() => confirm(ensureGatewaySession), [confirm, ensureGatewaySession]);
 
+  const sessionYolo = useSessionYolo({
+    runtimeSessionId,
+    runtimeSessionYolo: runtime.sessionYolo,
+    ownerProfile,
+    config,
+    ensureGatewaySession,
+    gateway,
+  });
+
   // Follow the backend's compression tip (issue #305). When a session.resume is
   // redirected to a live continuation (recorded in sessionTipRedirectAtom), the
   // detail route is still pinned to the pre-compression id whose messages have
@@ -702,6 +717,10 @@ export function DetailRoute() {
           await onStopRef.current();
           return;
         }
+        if (slashExec.action === "memory_pending") {
+          openPendingMemoryDialog(ownerProfile);
+          return;
+        }
         if (slashExec.action === "branch") {
           const last = chatMessages.at(-1);
           if (last) {
@@ -812,6 +831,7 @@ export function DetailRoute() {
     execSlashCommand,
     messageActions,
     navigate,
+    openPendingMemoryDialog,
     ownerProfile,
     pendingClarification,
     prefillComposerText,
@@ -1101,6 +1121,14 @@ export function DetailRoute() {
         ].filter(Boolean).join(" · ") || undefined}
         right={
           <>
+            <SessionYoloToggle
+              sessionYolo={sessionYolo.sessionYolo}
+              globalYolo={sessionYolo.globalYolo}
+              busy={sessionYolo.busy}
+              unsupported={sessionYolo.unsupported}
+              onToggle={(next) => void sessionYolo.toggle(next)}
+              onOpenGlobalSettings={() => navigate("/common#approval-mode")}
+            />
             <ConversationWidthControl
               value={conversationWidthMode}
               onChange={setConversationWidthMode}
@@ -1178,7 +1206,7 @@ export function DetailRoute() {
               statusMessage={timelineStatus}
               pendingApproval={
                 pendingApproval || pendingClarification || pendingSecret ? <>
-                  {pendingApproval && <ApprovalDialog approval={pendingApproval} />}
+                  {pendingApproval && <ApprovalCard approval={pendingApproval} profile={ownerProfile} />}
                   {pendingSecret && <SecretPromptDialog key={pendingSecret.requestId} request={pendingSecret} />}
                   {pendingClarification && (
                     <ClarificationDialog
@@ -1210,6 +1238,14 @@ export function DetailRoute() {
             </ArtifactChatContext.Provider>
           </AssistantIdentityContext.Provider>
           <div className={s.composerArea}>
+            <SessionYoloBanner
+              sessionYolo={sessionYolo.sessionYolo}
+              globalYolo={sessionYolo.globalYolo}
+              busy={sessionYolo.busy}
+              notice={sessionYolo.notice}
+              onTurnOff={() => void sessionYolo.toggle(false)}
+              onDismissNotice={sessionYolo.dismissNotice}
+            />
             {runtimeIsBusy && stall.isStalled ? (
               <StallNotice silenceMs={stall.silenceMs} onInterrupt={onStop} />
             ) : null}
@@ -1487,54 +1523,6 @@ function SecretPromptDialog({ request }: { request: PendingSecretPrompt }) {
         </button>
       </div>
     </form>
-  );
-}
-
-function ApprovalDialog({ approval }: { approval: { requestId: string; sessionId: string; command: string; reason?: string } }) {
-  const navigate = useNavigate();
-  const removeApproval = useSetAtom(removeApprovalAtom);
-  const [responding, setResponding] = useState<"approve" | "deny" | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const respond = async (choice: "approve" | "deny") => {
-    if (responding) return;
-    setResponding(choice);
-    setError(null);
-    try {
-      const params = ApprovalRespondParams.parse({
-        session_id: approval.sessionId,
-        request_id: approval.requestId,
-        choice,
-      });
-      await getGatewayClient().request("approval.respond", params);
-      removeApproval({ sessionId: approval.sessionId, requestId: approval.requestId });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.error("Failed to respond to approval:", err);
-      setError(message || "没能发送你的选择，请重试");
-    } finally {
-      setResponding(null);
-    }
-  };
-
-  return (
-    <div className={s.approvalCard}>
-      <div className={s.approvalHeader}>⚠ 需要你确认</div>
-      <div className={s.approvalCommand}>{approval.command}</div>
-      {approval.reason && <div className={s.approvalReason}>{approval.reason}</div>}
-      {error && <div className={s.approvalError}>发送失败：{error}</div>}
-      <div className={s.approvalActions}>
-        <button className={s.approvalApprove} onClick={() => respond("approve")} disabled={responding !== null}>
-          {responding === "approve" ? "发送中…" : "允许执行"}
-        </button>
-        <button className={s.approvalDeny} onClick={() => respond("deny")} disabled={responding !== null}>
-          {responding === "deny" ? "发送中…" : "拒绝"}
-        </button>
-        <button className={s.approvalSettings} onClick={() => navigate("/common#approval-mode")} disabled={responding !== null}>
-          调整审批模式
-        </button>
-      </div>
-    </div>
   );
 }
 

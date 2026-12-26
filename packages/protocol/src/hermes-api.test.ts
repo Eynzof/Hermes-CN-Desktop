@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   ActiveProfileResponse,
+  ApprovalBoundary,
+  ApprovalFileDiff,
   ApprovalRespondParams,
+  ApprovalRuleProposal,
+  ApprovalSaveRuleResult,
   AnalyticsResponse,
   AudioSpeakResponse,
   AudioTranscriptionResponse,
@@ -13,8 +17,11 @@ import {
   ElevenLabsVoicesResponse,
   FsListResponse,
   GatewayModelProvider,
+  MemoryPendingActionResponse,
+  MemoryPendingResponse,
   MemoryProviderConfigResponse,
   MemoryProviderRuntimeStatusResponse,
+  MemoryProvidersResponse,
   MoaConfigResponse,
   OAuthPollResponse,
   OAuthProvider,
@@ -27,7 +34,9 @@ import {
   SessionBranchResult,
   SessionEditResult,
   SessionRegenerateResult,
+  SessionResumeResult,
   SessionUndoResult,
+  SessionYoloConfigResult,
   SessionsResponse,
   SkillContentResponse,
   SkillsResponse,
@@ -37,6 +46,7 @@ import {
   SessionCreateResult,
   SessionSummary,
   StatusResponse,
+  parseGatewayEvent,
 } from "./hermes-api";
 
 
@@ -1164,5 +1174,120 @@ describe("Slash catalog & single-message mutation schemas", () => {
         undo_hint: { files: ["src/app.ts"], checkpoint_count: 1 },
       }),
     ).toMatchObject({ removed: 2, turns: 1, undo_hint: { files: ["src/app.ts"] } });
+  });
+});
+
+describe("P0-4 pending memory & P0-2 approval/YOLO schemas (Core P-187)", () => {
+  it("parses GET /api/memory with optional pending_count and degrades when absent", () => {
+    expect(MemoryProvidersResponse.parse({ active: "", providers: [], builtin_files: {}, pending_count: 3 }).pending_count).toBe(3);
+    expect(MemoryProvidersResponse.parse({ active: "", providers: [], builtin_files: {} }).pending_count).toBeUndefined();
+  });
+
+  it("parses GET /api/memory/pending and approve/discard responses", () => {
+    const pending = MemoryPendingResponse.parse({
+      write_approval: true,
+      items: [
+        {
+          id: "deadbeef",
+          origin: "background_review",
+          target: "memory",
+          action: "patch",
+          created_at: 1735000000,
+          summary: "Update preference",
+          stale: false,
+          unpinned: false,
+          operations: [
+            {
+              action: "patch",
+              target: "memory",
+              before: "old line",
+              after: "new line",
+              old_text: "old",
+              new_text: "new",
+              pinned: true,
+              stale: false,
+            },
+          ],
+        },
+      ],
+    });
+    expect(pending.write_approval).toBe(true);
+    expect(pending.items[0]?.operations[0]).toMatchObject({
+      action: "patch",
+      target: "memory",
+      before: "old line",
+      after: "new line",
+    });
+
+    const actionRes = MemoryPendingActionResponse.parse({
+      ok: false,
+      applied: 1,
+      failed: [{ id: "deadbeef", error: "stale" }],
+      warnings: ["cron_warning"],
+      remaining: 1,
+    });
+    expect(actionRes.applied).toBe(1);
+    expect(actionRes.failed[0]).toEqual({ id: "deadbeef", error: "stale" });
+    expect(actionRes.remaining).toBe(1);
+  });
+
+  it("parses P0-2 approval payload extensions, approval.save_rule, session.resume info.yolo, and config.set yolo", () => {
+    const diff = ApprovalFileDiff.parse({ path: "~/.zshrc", diff: "+export A=1", partial: true });
+    expect(diff.partial).toBe(true);
+
+    const boundary = ApprovalBoundary.parse({
+      host: "tool_host",
+      availability: "verified",
+      mounts: { scope: "listed", source: "configured", paths: ["/workspace"], host_access: false },
+      network: { policy: "off", source: "configured" },
+    });
+    expect(boundary.mounts.paths).toEqual(["/workspace"]);
+
+    const proposal = ApprovalRuleProposal.parse({
+      kind: "command_patterns",
+      scope: "profile",
+      pattern_keys: ["rm_recursive"],
+    });
+    expect(proposal.pattern_keys).toEqual(["rm_recursive"]);
+
+    const event = parseGatewayEvent({
+      type: "approval.request",
+      session_id: "s1",
+      payload: {
+        request_id: "r1",
+        command: "rm -rf tmp",
+        file_diff: diff,
+        runs_on: "docker",
+        boundary,
+        why: "Matched `rm_recursive`",
+        rule_proposal: proposal,
+      },
+    });
+    expect(event.type).toBe("approval.request");
+
+    for (const status of [
+      "saved",
+      "already_covered",
+      "already_saved",
+      "pending",
+      "unknown",
+      "not_allowed",
+      "profile_gone",
+      "not_saved",
+    ] as const) {
+      expect(ApprovalSaveRuleResult.parse({ status }).status).toBe(status);
+    }
+
+    expect(SessionYoloConfigResult.parse({ key: "yolo", value: "1", scope: "session" })).toEqual({
+      key: "yolo",
+      value: "1",
+      scope: "session",
+    });
+
+    const resumed = SessionResumeResult.parse({
+      session_id: "gw-1",
+      info: { yolo: true },
+    });
+    expect(resumed.info?.yolo).toBe(true);
   });
 });

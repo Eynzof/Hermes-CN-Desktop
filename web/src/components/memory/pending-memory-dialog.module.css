@@ -1,0 +1,348 @@
+.dialog {
+  width: min(760px, calc(100vw - 32px));
+  max-height: calc(100vh - 64px);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  background: var(--h-bg-pane);
+  border: 1px solid var(--h-line);
+  border-radius: 0;
+  color: var(--h-text);
+  overflow: hidden;
+}
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--h-line-soft);
+}
+
+.headerMain {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--h-text);
+}
+
+.description {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--h-text-2);
+}
+
+.closeBtn {
+  appearance: none;
+  border: 1px solid var(--h-line);
+  background: transparent;
+  color: var(--h-text-2);
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border-radius: 0;
+  flex-shrink: 0;
+}
+
+.closeBtn:hover {
+  color: var(--h-text);
+  background: var(--h-bg-soft);
+}
+
+.batchBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px;
+  background: var(--h-bg-app);
+  border: 1px solid var(--h-line);
+  border-radius: 0;
+}
+
+.batchInfo {
+  font-size: 12px;
+  color: var(--h-text-2);
+}
+
+.batchActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.feedbackBox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--h-line);
+  border-radius: 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.feedbackBox[data-tone="ok"] {
+  background: var(--h-color-success-bg);
+  border-color: var(--h-color-success-border);
+  color: var(--h-color-success-fg);
+}
+
+.feedbackBox[data-tone="warn"] {
+  background: var(--h-color-warning-bg);
+  border-color: var(--h-color-warning-border);
+  color: var(--h-color-warning-fg);
+}
+
+.feedbackBox[data-tone="err"] {
+  background: var(--h-color-danger-bg);
+  border-color: var(--h-color-danger-border);
+  color: var(--h-color-danger-fg);
+}
+
+.feedbackList {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.feedbackCode {
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.emptyState {
+  padding: 32px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+  color: var(--h-text-3);
+  font-size: 13px;
+  border: 1px dashed var(--h-line);
+  border-radius: 0;
+}
+
+.itemCard {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  background: var(--h-bg-app);
+  border: 1px solid var(--h-line);
+  border-radius: 0;
+}
+
+.itemCard[data-stale="true"] {
+  border-color: var(--h-color-warning-border);
+}
+
+.itemMeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.metaText {
+  font-size: 12px;
+  color: var(--h-text-2);
+}
+
+.metaMono {
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  color: var(--h-text-3);
+}
+
+.itemSummary {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--h-text);
+  line-height: 1.6;
+}
+
+.warnNote {
+  margin: 0;
+  padding: 8px 12px;
+  background: var(--h-color-warning-bg);
+  border-left: 2px solid var(--h-status-warning);
+  color: var(--h-color-warning-fg);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.operations {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.operation {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.operationHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.diffBlock {
+  border-left: 2px solid var(--h-line);
+  padding: 8px 12px;
+  border-radius: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.diffBlock[data-tone="remove"] {
+  background: var(--h-color-danger-bg);
+  border-left-color: var(--h-status-danger);
+}
+
+.diffBlock[data-tone="add"] {
+  background: var(--h-color-success-bg);
+  border-left-color: var(--h-status-success);
+}
+
+.diffLabel {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.diffBlock[data-tone="remove"] .diffLabel {
+  color: var(--h-color-danger-fg);
+}
+
+.diffBlock[data-tone="add"] .diffLabel {
+  color: var(--h-color-success-fg);
+}
+
+.diffContent {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--h-text);
+  font-family: var(--h-font-cn);
+}
+
+.diffMarkRemove {
+  background: color-mix(in srgb, var(--h-status-danger) 24%, transparent);
+  color: var(--h-color-danger-fg);
+  text-decoration: line-through;
+  padding: 0 4px;
+}
+
+.diffMarkAdd {
+  background: color-mix(in srgb, var(--h-status-success) 24%, transparent);
+  color: var(--h-color-success-fg);
+  font-weight: 600;
+  padding: 0 4px;
+}
+
+.itemActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--h-line-soft);
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--h-line-soft);
+}
+
+/* Reusable banner on /memory page */
+.banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--h-color-warning-bg);
+  border: 1px solid var(--h-color-warning-border);
+  border-radius: 0;
+}
+
+.bannerText {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  color: var(--h-text);
+  font-size: 13px;
+}
+
+.bannerIcon {
+  color: var(--h-color-warning-fg);
+  flex-shrink: 0;
+}
+
+.bannerCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.bannerCopy strong {
+  color: var(--h-text);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.bannerCopy span {
+  color: var(--h-text-2);
+  font-size: 12px;
+}
