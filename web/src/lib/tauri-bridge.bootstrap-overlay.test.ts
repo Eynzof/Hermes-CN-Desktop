@@ -1,0 +1,172 @@
+// @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { EXPECTED_BACKEND_VERSION } from "./build-info";
+import {
+  installTauriBridge,
+  resolveBootstrapOverlayTone,
+  showBootstrapOverlay,
+} from "./tauri-bridge";
+
+const tauriBridgeSource = readFileSync(
+  resolve(__dirname, "./tauri-bridge.ts"),
+  "utf8",
+);
+
+const invoke = vi.hoisted(() => vi.fn());
+let runtimeStatusHandler: ((event: { payload: { phase: string; message: string } }) => void) | null = null;
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (eventName: string, handler: typeof runtimeStatusHandler) => {
+    if (eventName === "runtime-status") {
+      runtimeStatusHandler = handler;
+    }
+    return () => {};
+  }),
+}));
+
+afterEach(() => {
+  vi.useRealTimers();
+  runtimeStatusHandler = null;
+  invoke.mockReset();
+  document.documentElement.removeAttribute("data-theme");
+  document.body.innerHTML = "";
+});
+
+describe("tauri-bridge bootstrap splash overlay", () => {
+  it("renders a transparent white-line SVG pyramid with no white box or border on the default dark splash", () => {
+    const overlay = showBootstrapOverlay("正在安装内置 hermes-agent-cn runtime...");
+    try {
+      const root = document.getElementById("hermes-bootstrap-overlay") as HTMLDivElement | null;
+      expect(root).not.toBeNull();
+      expect(root?.getAttribute("data-bootstrap-theme")).toBe("dark");
+      expect(root?.style.background).toBe("rgb(17, 17, 17)");
+
+      expect(root?.querySelector("img")).toBeNull();
+
+      const svg = document.getElementById("hermes-bootstrap-logo") as SVGSVGElement | null;
+      expect(svg).not.toBeNull();
+      expect(svg?.tagName.toLowerCase()).toBe("svg");
+      expect(svg?.getAttribute("viewBox")).toBe("0 0 600 600");
+      expect(svg?.getAttribute("fill")).toBe("none");
+      expect(svg?.getAttribute("role")).toBe("img");
+      expect(svg?.getAttribute("aria-label")).toBe("Hermes Agent Logo");
+      expect(svg?.style.background).toBe("transparent");
+      expect(svg?.style.border).toBe("");
+      expect(svg?.style.color).toBe("rgb(255, 255, 255)");
+
+      // Transparent background: no solid white rect anywhere inside the splash SVG.
+      expect(svg?.querySelector("rect")).toBeNull();
+      expect(svg?.querySelector("g[stroke='currentColor']")).not.toBeNull();
+      expect(svg?.querySelectorAll("polyline")).toHaveLength(11);
+      expect(svg?.querySelector("polygon")?.getAttribute("points")).toBe("24,408 300,24 576,408");
+      expect(svg?.querySelector("line")?.getAttribute("x1")).toBe("300");
+
+      const msg = document.getElementById("hermes-bootstrap-message");
+      expect(msg?.textContent).toBe("正在安装内置 hermes-agent-cn runtime...");
+    } finally {
+      overlay.dismiss();
+    }
+    expect(document.getElementById("hermes-bootstrap-overlay")).toBeNull();
+  });
+
+  it("adapts to light splash background with transparent black-line SVG pyramid when light theme is active", () => {
+    document.documentElement.setAttribute("data-theme", "light-modern");
+    expect(resolveBootstrapOverlayTone()).toBe("light");
+
+    const overlay = showBootstrapOverlay("正在唤醒 Hermes…");
+    try {
+      const root = document.getElementById("hermes-bootstrap-overlay") as HTMLDivElement | null;
+      expect(root?.getAttribute("data-bootstrap-theme")).toBe("light");
+      expect(root?.style.background).toBe("rgb(251, 250, 247)");
+
+      const svg = document.getElementById("hermes-bootstrap-logo") as SVGSVGElement | null;
+      expect(svg).not.toBeNull();
+      expect(svg?.querySelector("rect")).toBeNull();
+      expect(svg?.style.background).toBe("transparent");
+      expect(svg?.style.color).toBe("rgb(17, 17, 17)");
+      expect(svg?.querySelector("g[stroke='currentColor']")).not.toBeNull();
+    } finally {
+      overlay.dismiss();
+    }
+  });
+
+  it("resolves dark tone for all dark themes and unset data-theme", () => {
+    expect(resolveBootstrapOverlayTone()).toBe("dark");
+    for (const theme of ["dark", "dark-modern", "dracula", "catppuccin-mocha"]) {
+      document.documentElement.setAttribute("data-theme", theme);
+      expect(resolveBootstrapOverlayTone()).toBe("dark");
+    }
+    document.documentElement.setAttribute("data-theme", "light");
+    expect(resolveBootstrapOverlayTone()).toBe("light");
+    expect(resolveBootstrapOverlayTone("dark")).toBe("dark");
+    expect(resolveBootstrapOverlayTone("light")).toBe("light");
+  });
+
+  it("never imports the white-background SVG asset in tauri-bridge.ts", () => {
+    expect(tauriBridgeSource).not.toContain("hermes-brand-mark.svg");
+  });
+
+  it("shows the transparent white-stroke pyramid during slow managed runtime installation in installTauriBridge", async () => {
+    vi.useFakeTimers();
+    let ready = false;
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "get_runtime_config") {
+        if (!ready) {
+          return { apiBaseUrl: "", connectionMode: "managed", backendReady: false };
+        }
+        return {
+          apiBaseUrl: "http://127.0.0.1:9120",
+          gatewayUrl: "ws://127.0.0.1:9120/api/ws",
+          sessionToken: "token",
+          currentProfile: "default",
+          connectionMode: "managed",
+          backendReady: true,
+        };
+      }
+      if (command === "runtime_info") {
+        return {};
+      }
+      if (command === "api_request") {
+        return {
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ version: EXPECTED_BACKEND_VERSION, name: "hermes-agent" }),
+        };
+      }
+      return {};
+    });
+
+    const pending = installTauriBridge();
+    await vi.advanceTimersByTimeAsync(1250);
+
+    runtimeStatusHandler?.({
+      payload: {
+        phase: "installing",
+        message: "正在安装内置 hermes-agent-cn runtime...",
+      },
+    });
+
+    const overlay = document.getElementById("hermes-bootstrap-overlay");
+    const svg = document.getElementById("hermes-bootstrap-logo") as SVGSVGElement | null;
+    expect(overlay).not.toBeNull();
+    expect(overlay?.querySelector("img")).toBeNull();
+    expect(svg?.querySelector("rect")).toBeNull();
+    expect(svg?.style.color).toBe("rgb(255, 255, 255)");
+    expect(svg?.style.background).toBe("transparent");
+    expect(document.getElementById("hermes-bootstrap-message")?.textContent).toBe(
+      "正在安装内置 hermes-agent-cn runtime...",
+    );
+
+    ready = true;
+    runtimeStatusHandler?.({ payload: { phase: "ready", message: "ready" } });
+    await vi.advanceTimersByTimeAsync(100);
+    await pending;
+
+    expect(document.getElementById("hermes-bootstrap-overlay")).toBeNull();
+  });
+});

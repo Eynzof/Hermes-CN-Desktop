@@ -1,0 +1,21 @@
+.mark {
+  display: block;
+  background: transparent;
+  border: 0;
+  color: var(--h-color-brand-mark, #111111);
+}
+
+:global([data-theme="dark"]) .mark,
+:global([data-theme="dark-modern"]) .mark,
+:global([data-theme="dracula"]) .mark,
+:global([data-theme="catppuccin-mocha"]) .mark {
+  color: var(--h-color-brand-mark, #ffffff);
+}
+
+.mark[data-tone="light"] {
+  color: #111111;
+}
+
+.mark[data-tone="dark"] {
+  color: #ffffff;
+}

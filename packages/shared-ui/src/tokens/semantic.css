@@ -22,6 +22,9 @@
   --h-color-fg-subtle: var(--h-text-3);
   --h-color-fg-disabled: var(--h-text-4);
   --h-color-fg-on-accent: var(--h-accent-contrast);
+  /* Transparent-background perspective pyramid brand mark strokes stay pure ink
+     on light surfaces and pure white on dark surfaces. */
+  --h-color-brand-mark: #111111;
 
   --h-color-border-default: var(--h-line);
   --h-color-border-subtle: var(--h-line-soft);
@@ -69,5 +72,6 @@
 [data-theme="dracula"],
 [data-theme="catppuccin-mocha"] {
   --h-color-bg-page-canvas: var(--h-bg-pane);
+  --h-color-brand-mark: #ffffff;
   --h-texture-pinhole-grid: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M0 0H24M0 0V24' fill='none' stroke='%23f1f1ef' stroke-opacity='.055' stroke-width='1'/%3E%3Ccircle cx='0' cy='0' r='1.5' fill='%23f1f1ef' fill-opacity='.16'/%3E%3C/svg%3E");
 }

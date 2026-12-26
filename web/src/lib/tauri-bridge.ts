@@ -102,7 +102,7 @@ import {
   verifyBackendVersion,
   type BackendRecoveryReason,
 } from "./version-check";
-import hermesBrandMark from "@/assets/hermes-brand-mark.svg";
+import { createHermesPyramidSvgElement } from "@/components/brand/hermes-pyramid-vector";
 
 let invoke: typeof import("@tauri-apps/api/core").invoke;
 
@@ -984,23 +984,103 @@ const tauriBridge = {
   },
 };
 
+export type BootstrapOverlayTone = "dark" | "light";
+
+const BOOTSTRAP_OVERLAY_PALETTE: Record<
+  BootstrapOverlayTone,
+  {
+    background: string;
+    foreground: string;
+    markColor: string;
+    brandColor: string;
+    messageColor: string;
+    detailBg: string;
+    detailBorder: string;
+    detailHeaderBorder: string;
+    detailTitleColor: string;
+    buttonBg: string;
+    buttonBorder: string;
+    buttonColor: string;
+    errorTextColor: string;
+    versionColor: string;
+    subColor: string;
+  }
+> = {
+  dark: {
+    background: "#111111",
+    foreground: "#fbfaf6",
+    markColor: "#FFFFFF",
+    brandColor: "rgba(251,250,246,0.54)",
+    messageColor: "rgba(251,250,246,0.9)",
+    detailBg: "#181818",
+    detailBorder: "rgba(251,250,246,0.14)",
+    detailHeaderBorder: "rgba(251,250,246,0.1)",
+    detailTitleColor: "rgba(251,250,246,0.72)",
+    buttonBg: "rgba(251,250,246,0.08)",
+    buttonBorder: "rgba(251,250,246,0.18)",
+    buttonColor: "#fbfaf6",
+    errorTextColor: "rgba(251,250,246,0.88)",
+    versionColor: "rgba(133,126,111,0.76)",
+    subColor: "rgba(255,255,255,0.45)",
+  },
+  light: {
+    background: "#fbfaf7",
+    foreground: "#171716",
+    markColor: "#111111",
+    brandColor: "rgba(23,23,22,0.56)",
+    messageColor: "rgba(23,23,22,0.88)",
+    detailBg: "#ffffff",
+    detailBorder: "rgba(23,23,22,0.14)",
+    detailHeaderBorder: "rgba(23,23,22,0.1)",
+    detailTitleColor: "rgba(23,23,22,0.72)",
+    buttonBg: "rgba(23,23,22,0.06)",
+    buttonBorder: "rgba(23,23,22,0.18)",
+    buttonColor: "#171716",
+    errorTextColor: "rgba(23,23,22,0.88)",
+    versionColor: "rgba(101,101,98,0.82)",
+    subColor: "rgba(23,23,22,0.48)",
+  },
+};
+
+export function resolveBootstrapOverlayTone(
+  explicitTone?: BootstrapOverlayTone,
+): BootstrapOverlayTone {
+  if (explicitTone === "light" || explicitTone === "dark") {
+    return explicitTone;
+  }
+  const docTheme =
+    typeof document !== "undefined"
+      ? document.documentElement?.getAttribute("data-theme")
+      : null;
+  if (docTheme === "light" || docTheme === "light-modern") {
+    return "light";
+  }
+  return "dark";
+}
+
 // Overlay shown while the Rust side prepares the managed runtime and
 // dashboard before React can mount. Pre-React, plain DOM — we can't mount
 // React yet because the bridge isn't ready (no apiBaseUrl => API calls
 // would throw). Phase strings match the `runtime-status` event emitted by
 // src/main.rs::emit_runtime_status.
-function showBootstrapOverlay(initialMessage: string): {
+export function showBootstrapOverlay(
+  initialMessage: string,
+  options?: { tone?: BootstrapOverlayTone },
+): {
   update(phase: string, message: string): void;
   dismiss(): void;
 } {
   let lastErrorMessage = "";
+  const tone = resolveBootstrapOverlayTone(options?.tone);
+  const palette = BOOTSTRAP_OVERLAY_PALETTE[tone];
 
   const root = document.createElement("div");
   root.id = "hermes-bootstrap-overlay";
+  root.setAttribute("data-bootstrap-theme", tone);
   root.setAttribute(
     "style",
-    "position:fixed;inset:0;background:#111111;" +
-      "color:#fbfaf6;display:flex;align-items:center;justify-content:center;" +
+    `position:fixed;inset:0;background:${palette.background};` +
+      `color:${palette.foreground};display:flex;align-items:center;justify-content:center;` +
       "font-family:var(--h-font-ui);" +
       "z-index:2147483647;padding:48px;box-sizing:border-box;overflow:auto;",
   );
@@ -1013,19 +1093,21 @@ function showBootstrapOverlay(initialMessage: string): {
       "align-items:center;gap:20px;text-align:center;",
   );
 
-  const mark = document.createElement("img");
-  mark.src = hermesBrandMark;
-  mark.alt = "Hermes Agent Logo";
+  const mark = createHermesPyramidSvgElement({
+    size: 104,
+    title: "Hermes Agent Logo",
+  });
+  mark.id = "hermes-bootstrap-logo";
   mark.setAttribute(
     "style",
-    "width:104px;height:104px;border:1px solid rgba(251,250,246,0.14);border-radius: 0;display:block;",
+    `width:104px;height:104px;display:block;background:transparent;color:${palette.markColor};`,
   );
   panel.appendChild(mark);
 
   const title = document.createElement("div");
   title.setAttribute(
     "style",
-    "font-size:16px;font-weight:700;letter-spacing:0.02em;color:#fbfaf6;",
+    `font-size:16px;font-weight:700;letter-spacing:0.02em;color:${palette.foreground};`,
   );
   title.textContent = "Hermes Agent 中文社区桌面版";
   panel.appendChild(title);
@@ -1033,7 +1115,7 @@ function showBootstrapOverlay(initialMessage: string): {
   const brand = document.createElement("div");
   brand.setAttribute(
     "style",
-    "margin-top:-12px;font-size:12px;font-weight:600;color:rgba(251,250,246,0.54);" +
+    `margin-top:-12px;font-size:12px;font-weight:600;color:${palette.brandColor};` +
       "letter-spacing:0.08em;text-transform:uppercase;",
   );
   brand.textContent = "Hermes Agent 中文社区 · hermesagent.org.cn";
@@ -1043,7 +1125,7 @@ function showBootstrapOverlay(initialMessage: string): {
   message.id = "hermes-bootstrap-message";
   message.setAttribute(
     "style",
-    "font-size:15px;color:rgba(251,250,246,0.9);max-width:620px;line-height:1.6;",
+    `font-size:15px;color:${palette.messageColor};max-width:620px;line-height:1.6;`,
   );
   message.textContent = initialMessage;
   panel.appendChild(message);
@@ -1052,21 +1134,21 @@ function showBootstrapOverlay(initialMessage: string): {
   detail.id = "hermes-bootstrap-error-detail";
   detail.setAttribute(
     "style",
-    "display:none;width:100%;box-sizing:border-box;margin-top:4px;border:1px solid rgba(251,250,246,0.14);" +
-      "border-radius: 0;background:#181818;overflow:hidden;",
+    `display:none;width:100%;box-sizing:border-box;margin-top:4px;border:1px solid ${palette.detailBorder};` +
+      `border-radius: 0;background:${palette.detailBg};overflow:hidden;`,
   );
 
   const detailHeader = document.createElement("div");
   detailHeader.setAttribute(
     "style",
     "display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;" +
-      "border-bottom:1px solid rgba(251,250,246,0.1);",
+      `border-bottom:1px solid ${palette.detailHeaderBorder};`,
   );
 
   const detailTitle = document.createElement("div");
   detailTitle.setAttribute(
     "style",
-    "font-size:12px;font-weight:700;color:rgba(251,250,246,0.72);letter-spacing:0.08em;text-transform:uppercase;",
+    `font-size:12px;font-weight:700;color:${palette.detailTitleColor};letter-spacing:0.08em;text-transform:uppercase;`,
   );
   detailTitle.textContent = "完整错误信息";
   detailHeader.appendChild(detailTitle);
@@ -1076,8 +1158,8 @@ function showBootstrapOverlay(initialMessage: string): {
   copyButton.disabled = true;
   copyButton.setAttribute(
     "style",
-    "appearance:none;border:1px solid rgba(251,250,246,0.18);background:rgba(251,250,246,0.08);" +
-      "color:#fbfaf6;border-radius: 0;padding:8px 12px;font-size:12px;font-weight:700;" +
+    `appearance:none;border:1px solid ${palette.buttonBorder};background:${palette.buttonBg};` +
+      `color:${palette.buttonColor};border-radius: 0;padding:8px 12px;font-size:12px;font-weight:700;` +
       "font-family:inherit;cursor:pointer;",
   );
   copyButton.textContent = "复制错误信息";
@@ -1119,7 +1201,7 @@ function showBootstrapOverlay(initialMessage: string): {
     "margin:0;max-height:min(300px,38vh);overflow:auto;padding:16px;text-align:left;" +
       "white-space:pre-wrap;word-break:break-word;user-select:text;" +
       "font-family:var(--h-font-mono);" +
-      "font-size:12px;line-height:1.6;color:rgba(251,250,246,0.88);",
+      `font-size:12px;line-height:1.6;color:${palette.errorTextColor};`,
   );
   detail.appendChild(errorText);
   panel.appendChild(detail);
@@ -1128,7 +1210,7 @@ function showBootstrapOverlay(initialMessage: string): {
   versionPanel.setAttribute(
     "style",
     "display:flex;flex-direction:column;align-items:center;gap:4px;margin-top:4px;" +
-      "font-size:10px;line-height:1.45;letter-spacing:0.06em;color:rgba(133,126,111,0.76);",
+      `font-size:10px;line-height:1.45;letter-spacing:0.06em;color:${palette.versionColor};`,
   );
 
   const uiVersionRow = document.createElement("div");
@@ -1136,7 +1218,7 @@ function showBootstrapOverlay(initialMessage: string): {
   const applyVersionRow = (rowEl: HTMLDivElement, line: BootstrapVersionLine) => {
     rowEl.setAttribute(
       "style",
-      "font-variant-numeric:tabular-nums;white-space:nowrap;color:rgba(133,126,111,0.76);",
+      `font-variant-numeric:tabular-nums;white-space:nowrap;color:${palette.versionColor};`,
     );
     rowEl.textContent = `${line.label} ${line.version} · ${line.commit}`;
   };
@@ -1150,7 +1232,7 @@ function showBootstrapOverlay(initialMessage: string): {
   sub.setAttribute(
     "style",
     "font-size:11px;" +
-      "color:rgba(255,255,255,0.45);letter-spacing:0.06em;text-transform:uppercase;",
+      `color:${palette.subColor};letter-spacing:0.06em;text-transform:uppercase;`,
   );
   sub.textContent = "Hermes Agent 中文社区桌面版 · 启动中";
   panel.appendChild(sub);
