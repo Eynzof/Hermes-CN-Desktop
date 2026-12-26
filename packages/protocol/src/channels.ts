@@ -502,7 +502,7 @@ export interface SwitchProfileInput {
 
 // Desktop-only IM onboarding bridge types. Secrets are returned as
 // RedactedValue and must not be cached or rendered in plaintext.
-export type ImPlatform = "feishu" | "weixin" | "dingtalk" | "wecom";
+export type ImPlatform = "feishu" | "weixin" | "dingtalk" | "wecom" | "qqbot";
 
 export interface ImOnboardingStateInput {
   platform: ImPlatform;
@@ -525,10 +525,12 @@ export interface ImOnboardingStateResult {
   feishuGroupPolicy?: string | null;
   /** 钉钉现在是不是谁都能用；null = 读不准，以内核设置为准。 */
   dingtalkOpenToAll?: boolean | null;
-  /** 当前平台现在是不是谁都能用（适用于钉钉 / 企业微信及后续平台）；null = 读不准，以内核设置为准。 */
+  /** 当前平台现在是不是谁都能用（适用于钉钉 / 企业微信 / QQ 及后续平台）；null = 读不准，以内核设置为准。 */
   openToAll?: boolean | null;
   /** 企业微信群聊策略（默认 pairing，显式放开为 open）。 */
   wecomGroupPolicy?: string | null;
+  /** QQ 群聊策略（默认 pairing，显式放开为 open）。 */
+  qqGroupPolicy?: string | null;
 }
 
 export interface ImOnboardingBeginInput {

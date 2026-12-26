@@ -107,6 +107,7 @@ const DIAGNOSTIC_REQUIRED_KEYS: Record<ImPlatform, string[]> = {
   weixin: ["WEIXIN_ACCOUNT_ID", "WEIXIN_TOKEN"],
   dingtalk: ["DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET"],
   wecom: ["WECOM_BOT_ID", "WECOM_SECRET"],
+  qqbot: ["QQ_APP_ID", "QQ_CLIENT_SECRET"],
 };
 
 export const IM_PLATFORM_LABELS: Record<ImPlatform, string> = {
@@ -114,6 +115,7 @@ export const IM_PLATFORM_LABELS: Record<ImPlatform, string> = {
   weixin: "微信",
   dingtalk: "钉钉",
   wecom: "企业微信",
+  qqbot: "QQ",
 };
 
 const DIAGNOSTIC_POLICY_KEYS: Record<ImPlatform, string[]> = {
@@ -121,6 +123,7 @@ const DIAGNOSTIC_POLICY_KEYS: Record<ImPlatform, string[]> = {
   weixin: ["WEIXIN_DM_POLICY", "WEIXIN_ALLOWED_USERS", "WEIXIN_HOME_CHANNEL", "WEIXIN_ALLOW_ALL_USERS"],
   dingtalk: ["DINGTALK_DM_POLICY", "DINGTALK_ALLOWED_USERS", "DINGTALK_ALLOW_ALL_USERS", "DINGTALK_HOME_CHANNEL"],
   wecom: ["WECOM_DM_POLICY", "WECOM_GROUP_POLICY", "WECOM_ALLOWED_USERS", "WECOM_ALLOW_ALL_USERS", "WECOM_HOME_CHANNEL"],
+  qqbot: ["QQ_DM_POLICY", "QQ_GROUP_POLICY", "QQ_ALLOWED_USERS", "QQ_ALLOW_ALL_USERS", "QQ_HOME_CHANNEL", "QQBOT_HOME_CHANNEL"],
 };
 
 const MISSING_CREDENTIAL_COPY: Record<ImPlatform, Pick<ImDiagnosticIssue, "detail" | "nextStep">> = {
@@ -139,6 +142,10 @@ const MISSING_CREDENTIAL_COPY: Record<ImPlatform, Pick<ImDiagnosticIssue, "detai
   wecom: {
     detail: "还没有保存企业微信智能机器人的 Bot ID 和 Secret。",
     nextStep: "用手机企业微信扫码创建，完成后会自动校验并保存；已有智能机器人也可以展开手动填写。",
+  },
+  qqbot: {
+    detail: "还没有保存 QQ 机器人的 AppID 和 AppSecret。",
+    nextStep: "用手机 QQ 扫码绑定机器人，完成后会自动校验并保存；已有 QQ 机器人也可以展开手动填写。",
   },
 };
 
@@ -303,16 +310,94 @@ export function explainWecomFailure(errorCode?: string | null, rawMessage?: stri
   return null;
 }
 
+const QQ_PROBLEMS = {
+  qq_auth_failed: {
+    level: "error",
+    title: "QQ 凭据无效或 IP 白名单未放行",
+    detail: "AppID 或 AppSecret 无效、已重置，或当前出口公网 IP 未加入 QQ 开放平台 IP 白名单。Hermes 不会自动重试。",
+    nextStep: "前往 QQ 开放平台（q.qq.com → 开发管理 → IP 白名单）添加当前出口公网 IP 并核对 AppID / AppSecret，或重新扫码绑定后保存。",
+  },
+  qq_intent_not_authorized: {
+    level: "error",
+    title: "QQ 机器人未开通私聊或群聊 @ 事件权限（4014）",
+    detail: "4014 机器人未开通私聊或群聊 @ 事件权限，QQ 网关拒绝订阅。",
+    nextStep: "请前往 QQ 开放平台（q.qq.com）确认已开通私聊与群聊 @ 事件能力配置，保存后再重启网关。",
+  },
+  qq_bot_offline_or_sandbox: {
+    level: "error",
+    title: "QQ 机器人已下线或仅在沙箱生效（4914）",
+    detail: "4914 机器人已下线或仅在沙箱生效，非沙箱成员或未发布上线时无法正常连接。",
+    nextStep: "请前往 QQ 开放平台（q.qq.com）确认已将当前 QQ 号与测试群加入沙箱，或已完成审核发布上线。",
+  },
+  qq_bot_banned: {
+    level: "error",
+    title: "QQ 机器人已被封禁（4915）",
+    detail: "4915 机器人已被平台封禁，无法建立连接。",
+    nextStep: "请前往 QQ 开放平台（q.qq.com）查看机器人封禁原因与状态，或更换新的机器人重新接入。",
+  },
+  qq_ws_disconnected: {
+    level: "warn",
+    title: "QQ 网关长连接波动",
+    detail: "QQ 网关长连接波动，Hermes 正在后台自动重连。",
+    nextStep: "等一两分钟观察恢复情况；若长时间未恢复，请检查网络或代理设置后再试。",
+  },
+  qq_missing_dependency: {
+    level: "error",
+    title: "QQ 接入组件不完整",
+    detail: "内核里缺少 QQ 机器人所需的运行组件（aiohttp / httpx）。",
+    nextStep: "更新或重新安装桌面端，再重启网关。",
+  },
+  qq_missing_credentials: {
+    level: "warn",
+    title: "QQ 还没有接入",
+    detail: "还没有保存 QQ 机器人的 AppID 和 AppSecret。",
+    nextStep: "用手机 QQ 扫码绑定机器人，完成后会自动保存；已有机器人也可以展开手动填写。",
+  },
+} satisfies Record<string, ImDiagnosticIssue>;
+
+/** QQ 机器人的连接问题：先看 Core cn.14 的精确错误码，没有明确错误码时再从文字里识别。 */
+export function explainQqFailure(errorCode?: string | null, rawMessage?: string | null): ImDiagnosticIssue | null {
+  const raw = rawMessage?.trim() ?? "";
+  let code = errorCode ?? "";
+  if (code === "qq_connect_error" || !(code in QQ_PROBLEMS)) {
+    if (/\b4915\b|banned|封禁/i.test(raw)) {
+      code = "qq_bot_banned";
+    } else if (/\b4914\b|offline or restricted to sandbox|仅在沙箱|已下线/i.test(raw)) {
+      code = "qq_bot_offline_or_sandbox";
+    } else if (/\b4014\b|intent is not authorized|未开通.*事件权限/i.test(raw)) {
+      code = "qq_intent_not_authorized";
+    } else if (
+      /\b4004\b|authentication failed|ip\s*白名单|whitelist|不认这组\s*AppID|AppID\s*或\s*AppSecret|invalid.*secret|token response missing access_token/i.test(raw)
+    ) {
+      code = "qq_auth_failed";
+    } else if (/aiohttp|httpx|not installed|组件不完整/i.test(raw)) {
+      code = "qq_missing_dependency";
+    } else if (/missing required setup|QQ_APP_ID and QQ_CLIENT_SECRET are required/i.test(raw)) {
+      code = "qq_missing_credentials";
+    } else if (
+      code === "qq_connect_error" ||
+      /websocket.*disconnected|reconnecting|api\.sgroup\.qq\.com|bots\.qq\.com|连不上\s*QQ|QQ.*(暂时繁忙|连接超时|长连接波动)/i.test(raw)
+    ) {
+      code = "qq_ws_disconnected";
+    }
+  }
+  const problem = QQ_PROBLEMS[code as keyof typeof QQ_PROBLEMS];
+  if (problem) return { ...problem, evidence: raw || code };
+  return null;
+}
+
 export function explainMessagingFailure(platform: ImPlatform, rawMessage?: string | null): ImDiagnosticIssue | null {
   const raw = rawMessage?.trim();
   if (!raw) return null;
   const message = raw.toLowerCase();
 
-  // 先认钉钉和企业微信自己的错误：原文里可能带 port=，避免被下面误判成端口占用。
+  // 先认钉钉、企业微信和 QQ 自己的错误：原文里可能带 port=，避免被下面误判成端口占用。
   const dingtalk = platform === "dingtalk" ? explainDingtalkFailure(null, raw) : null;
   if (dingtalk) return dingtalk;
   const wecom = platform === "wecom" ? explainWecomFailure(null, raw) : null;
   if (wecom) return wecom;
+  const qq = platform === "qqbot" ? explainQqFailure(null, raw) : null;
+  if (qq) return qq;
 
   if (/address already in use|eaddrinuse|\bport\b|端口|占用/.test(message)) {
     return {
@@ -468,7 +553,9 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
       ? explainDingtalkFailure(input.platformInfo?.error_code ?? statusPlatform?.error_code, input.platformInfo?.error_message ?? statusPlatform?.error_message)
       : input.platform === "wecom"
         ? explainWecomFailure(input.platformInfo?.error_code ?? statusPlatform?.error_code, input.platformInfo?.error_message ?? statusPlatform?.error_message)
-        : null
+        : input.platform === "qqbot"
+          ? explainQqFailure(input.platformInfo?.error_code ?? statusPlatform?.error_code, input.platformInfo?.error_message ?? statusPlatform?.error_message)
+          : null
     : null;
   addIssue(issues, officialProblem);
   if (officialState && officialState !== "connected" && !officialProblem) {
@@ -605,7 +692,8 @@ export function buildImDiagnosticPrompt(bundle: ImDiagnosticBundle): string {
 4. 如果是微信，优先检查二维码是否过期、扫码是否确认、iLink 服务是否可用、扫码用户是否写入允许列表、网关是否已重启。
 5. 如果是钉钉，优先检查扫码是否完成、企业管理员是否审批、密钥是否有效、网络或代理是否能连上钉钉、对方是否已被允许使用。
 6. 如果是企业微信，优先检查 Bot ID / Secret 是否有效（wecom_auth_failed）、是否多端同挂同一个机器人被顶掉（wecom_kicked）、网络或代理能否连上 openws.work.weixin.qq.com（wecom_ws_disconnected）、用户是否已私聊发“你好”并在桌面端点“允许”、群聊是否显式开启了 WECOM_GROUP_POLICY=open。
-7. 如果证据不足，请让用户回到接入页点击“检测连接”或“重新扫码”，不要让用户执行复杂命令。
+7. 如果是 QQ，优先检查 AppID / AppSecret 与当前出口公网 IP 白名单（qq_auth_failed）、是否开通私聊与群聊 @ 事件权限（qq_intent_not_authorized / 4014）、是否将测试 QQ 号/测试群加入沙箱或已发布上线（qq_bot_offline_or_sandbox / 4914）、机器人是否被封禁（qq_bot_banned / 4915）、网络与长连接是否波动（qq_ws_disconnected），以及群聊是否显式开启了 QQ_GROUP_POLICY=open。
+8. 如果证据不足，请让用户回到接入页点击“检测连接”或“重新扫码”，不要让用户执行复杂命令。
 
 诊断信息 JSON：
 \`\`\`json

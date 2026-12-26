@@ -93,6 +93,7 @@ export function sectionFromPath(pathname: string): ImSection | null {
   if (pathname === "/im/weixin") return "weixin";
   if (pathname === "/im/dingtalk") return "dingtalk";
   if (pathname === "/im/wecom") return "wecom";
+  if (pathname === "/im/qq") return "qqbot";
   return null;
 }
 
@@ -245,6 +246,11 @@ const HERO_COPY: Record<ImPlatform, { kicker: string; sub: string; icon: LucideI
     sub: "用手机企业微信扫一次码创建智能机器人，校验通过后自动保存并启动长连接。",
     icon: ScanLine,
   },
+  qqbot: {
+    kicker: "QQ · QQ Bot",
+    sub: "用手机 QQ 扫一次码绑定官方机器人，通过无状态预检后自动保存并建立纯出站长连接。",
+    icon: ScanLine,
+  },
 };
 
 export function Hero({ platform, stateSub, onPrimary, primaryBusy }: {
@@ -310,20 +316,22 @@ export function MetaStrip({ platform, profile, statusData, configured, platformI
   /** Start the gateway from the saved settings, without scanning again. */
   gatewayStart?: GatewayStartControl;
 }) {
-  const preferOfficialPlatform = platform === "dingtalk" || platform === "wecom";
-  // /api/status 只列内核启动时就配好的平台，刚接入的钉钉和企业微信不在里面，要看消息平台接口。
+  const preferOfficialPlatform = platform === "dingtalk" || platform === "wecom" || platform === "qqbot";
+  // /api/status 只列内核启动时就配好的平台，刚接入的钉钉、企业微信和 QQ 不在里面，要看消息平台接口。
   const runtime = preferOfficialPlatform && platformInfo ? platformInfo : platformState(statusData, platform);
   const mode = configured.FEISHU_CONNECTION_MODE?.redactedValue;
   const feishuMode = mode === "websocket" ? "长连接" : mode === "webhook" ? "Webhook 回调" : "未知";
-  const connectionLabel = { feishu: feishuMode, weixin: "自动轮询", dingtalk: "长连接", wecom: "长连接" }[platform];
+  const connectionLabel = { feishu: feishuMode, weixin: "自动轮询", dingtalk: "长连接", wecom: "长连接", qqbot: "长连接" }[platform];
   const credentialSet = platform === "feishu"
     ? feishuCredentialsConfigured(platformInfo, configured)
     : platform === "dingtalk"
       ? Boolean(configured.DINGTALK_CLIENT_ID?.isSet && configured.DINGTALK_CLIENT_SECRET?.isSet)
       : platform === "wecom"
         ? Boolean(configured.WECOM_BOT_ID?.isSet && configured.WECOM_SECRET?.isSet)
-        : Boolean(configured.WEIXIN_ACCOUNT_ID?.isSet && configured.WEIXIN_TOKEN?.isSet);
-  // 钉钉和企业微信的内核会如实报告重试和失败，直接说出来；其他平台保持原样。
+        : platform === "qqbot"
+          ? Boolean(configured.QQ_APP_ID?.isSet && configured.QQ_CLIENT_SECRET?.isSet)
+          : Boolean(configured.WEIXIN_ACCOUNT_ID?.isSet && configured.WEIXIN_TOKEN?.isSet);
+  // 钉钉、企业微信和 QQ 的内核会如实报告重试和失败，直接说出来；其他平台保持原样。
   const pendingLabel = preferOfficialPlatform && statusData?.gateway_running && runtime?.state
     ? platformStateLabel(runtime.state)
     : "待连接";
@@ -368,6 +376,7 @@ export function FlowSteps({ platform, status, saved, connected = false }: {
     weixin: [["环境检查", "确认能启动", true], ["扫码绑定", "用微信确认", scanned], ["访问范围", "设置可用用户", confirmed], ["保存验证", "重启后自动检查", saved]],
     dingtalk: [["扫码创建", "用手机钉钉", confirmed || saved || connected], ["自动保存", "验证并启动", saved || connected], ["连上钉钉", "通常十几秒", connected], ["试发消息", "说一句你好", false]],
     wecom: [["扫码创建", "用手机企业微信", confirmed || saved || connected], ["验证保存", "预检并启动", saved || connected], ["连上企微", "长连接就绪", connected], ["私聊配对", "发“你好”并允许", false]],
+    qqbot: [["扫码绑定", "用手机 QQ", confirmed || saved || connected], ["两步预检", "校验并启动", saved || connected], ["连上 QQ", "长连接就绪", connected], ["试发消息", "私聊发你好", false]],
   };
   return (
     <div className={s.flowSteps} aria-label="消息平台接入步骤">
@@ -726,6 +735,70 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
           {
             title: "错误码速查",
             chips: ["wecom_auth_failed", "wecom_ws_disconnected", "wecom_kicked"],
+          },
+        ],
+      },
+    ];
+  }
+
+  if (platform === "qqbot") {
+    return [
+      {
+        id: "check",
+        icon: ListChecks,
+        label: "检查",
+        tone: "ok",
+        eyebrow: "CHECKLIST",
+        title: "QQ 接入检查清单",
+        summary: "桌面端与 QQ 开放平台建立纯出站 WebSocket 长连接，无需公网 IP 或域名回调。",
+        sections: [
+          {
+            title: "QQ 开放平台必备",
+            items: [
+              "在 q.qq.com「开发管理 → IP 白名单」加入当前出口公网 IP（否则预检或连接会被拒）",
+              "沙箱模式下，在开放平台将你的 QQ 号和测试群加入沙箱列表；正式上线后所有成员可用",
+              "确认已开通私聊（C2C）与群聊 @ 事件能力配置，避免出现 4014 权限错误",
+            ],
+          },
+          {
+            title: "桌面端特性",
+            items: [
+              "扫码绑定会自动把你的 QQ 加入允许列表，其他人私聊后在本页点“允许”即可",
+              "内置 Markdown 无权限自动降级纯文本，无需额外申请 QQ Markdown 模板权限",
+              "支持 QQ 内联审批按钮与原生媒体收发",
+            ],
+            chips: ["纯出站长连接", "自动降级纯文本", "内联审批按钮"],
+          },
+        ],
+      },
+      {
+        id: "diagnosis",
+        icon: Stethoscope,
+        label: "诊断",
+        tone: "warn",
+        eyebrow: "DIAGNOSIS",
+        title: "QQ 常见错误与 IP 白名单排查",
+        summary: "按 Core cn.14 精确错误码给出中文排查路径，绝不显示明文 AppSecret。",
+        sections: [
+          {
+            title: "常见错误码",
+            items: [
+              "qq_auth_failed：AppID 或 AppSecret 无效/已重置，或当前出口公网 IP 未加入 QQ 开放平台 IP 白名单",
+              "qq_intent_not_authorized（4014）：机器人未开通私聊或群聊 @ 事件权限，请到 QQ 开放平台确认能力配置",
+              "qq_bot_offline_or_sandbox（4914）：机器人已下线或仅在沙箱生效，请确认已将当前 QQ 号/测试群加入沙箱，或已在开放平台发布上线",
+              "qq_bot_banned（4915）：机器人已被封禁，请前往 QQ 开放平台 q.qq.com 查看状态",
+              "qq_ws_disconnected：QQ 网关长连接波动，正在自动重连；持续异常时请检查网络或代理",
+            ],
+          },
+          {
+            title: "错误码速查",
+            chips: [
+              "qq_auth_failed",
+              "qq_intent_not_authorized",
+              "qq_bot_offline_or_sandbox",
+              "qq_bot_banned",
+              "qq_ws_disconnected",
+            ],
           },
         ],
       },

@@ -1,5 +1,5 @@
 import { Link, useLocation } from "react-router-dom";
-import { BellRing, Building2, MessageCircle, MessageSquareText, type LucideIcon } from "lucide-react";
+import { BellRing, Bot, Building2, MessageCircle, MessageSquareText, type LucideIcon } from "lucide-react";
 import { useImPlatformCapabilities } from "@/hooks/use-im-onboarding";
 import s from "./debug-sidebar.module.css";
 
@@ -23,6 +23,11 @@ export const DINGTALK_ITEM: GatewayItem = {
 /** 要等随附内核支持才显示（需 WECOM_SECRET.required === true），见 useImPlatformCapabilities。 */
 export const WECOM_ITEM: GatewayItem = {
   label: "企业微信接入", path: "/im/wecom", icon: Building2, title: "接入企业微信，在企业微信里和 Hermes 对话",
+};
+
+/** 要等随附内核支持才显示（需 qqbot 暴露 QQ_DM_POLICY），见 useImPlatformCapabilities。 */
+export const QQ_ITEM: GatewayItem = {
+  label: "QQ 接入", path: "/im/qq", icon: Bot, title: "接入 QQ，在 QQ 里和 Hermes 对话",
 };
 
 export const GATEWAY_SECTIONS: readonly {
@@ -51,6 +56,7 @@ export function GatewaySidebar() {
               ...section.items,
               ...(section.items === IM_ITEMS && capabilities?.dingtalk ? [DINGTALK_ITEM] : []),
               ...(section.items === IM_ITEMS && capabilities?.wecom ? [WECOM_ITEM] : []),
+              ...(section.items === IM_ITEMS && capabilities?.qqbot ? [QQ_ITEM] : []),
             ].map((item) => {
               const Icon = item.icon;
               return (
