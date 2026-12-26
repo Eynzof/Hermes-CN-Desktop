@@ -45,11 +45,19 @@ Click the preview image below, or open the [MP4 demo](./docs/assets/demo/hermes-
 
 ### Screenshots
 
-These screenshots are synced from the landing repository and cover the workbench, archives, chat, LaTeX/Markdown rendering, task console, Feishu integration, usage stats, health, Skills, Memory, model provider setup, runtime diagnostics, and logs.
+Captured from Desktop `v1.0.6` with the white-background perspective pyramid brand mark and colorful blob avatars, covering the workbench, multi-agent group chat, native Kanban, Bot Mode agent roster, archive themes, chat, LaTeX/Markdown rendering, task console, Feishu integration, `/analytics` usage charts, health, Skills, Memory, model provider setup, runtime diagnostics, and logs.
 
 | Workbench, dark theme | Workbench, light theme |
 | --- | --- |
 | <img src="./docs/assets/demo/screenshots/workbench-dark.png" alt="Hermes Agent CN Desktop workspace in dark theme" width="100%"> | <img src="./docs/assets/demo/screenshots/workbench-light.png" alt="Hermes Agent CN Desktop workspace in light theme" width="100%"> |
+
+| Multi-Agent Group Chat | Native Kanban Board |
+| --- | --- |
+| <img src="./docs/assets/demo/screenshots/group-chat.png" alt="Multi-Agent Group Chat" width="100%"> | <img src="./docs/assets/demo/screenshots/kanban.png" alt="Native Kanban Board" width="100%"> |
+
+| Bot Mode & Agent Roster | Software Updates |
+| --- | --- |
+| <img src="./docs/assets/demo/screenshots/bots.png" alt="Bot Mode and multi-agent roster" width="100%"> | <img src="./docs/assets/demo/screenshots/software-updates.png" alt="Software Updates panel" width="100%"> |
 
 | Archive workbench, dark theme | Archive workbench, light theme |
 | --- | --- |

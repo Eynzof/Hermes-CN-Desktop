@@ -45,11 +45,19 @@ Hermes Agent CN Desktop 由 Hermes Agent 中文社区维护。你可以访问 [H
 
 ### 界面截图
 
-下面的截图同步自官网 landing 仓库，覆盖工作台、归档、对话、LaTeX/Markdown、任务控制台、飞书接入、用量统计、健康状态、Skills、Memory、模型服务商配置、运行时诊断和日志等页面。
+下面的截图采集自 `v1.0.6` 正式版（新版白底透视金字塔标志与彩色小团子默认头像），覆盖工作台、多 Agent 群聊、原生看板、Bot 模式智能体名册、归档主题、对话与 LaTeX/Markdown 渲染、任务控制台、飞书接入、`/analytics` 用量统计、健康状态、Skills、Memory、模型服务商配置、运行时诊断和日志等页面。
 
 | 工作台（深色主题） | 工作台（浅色主题） |
 | --- | --- |
 | <img src="./docs/assets/demo/screenshots/workbench-dark.png" alt="Hermes Agent 中文社区桌面版深色主题工作台" width="100%"> | <img src="./docs/assets/demo/screenshots/workbench-light.png" alt="Hermes Agent 中文社区桌面版浅色主题工作台" width="100%"> |
+
+| 多 Agent 群聊协作 | 原生看板任务流转 |
+| --- | --- |
+| <img src="./docs/assets/demo/screenshots/group-chat.png" alt="多 Agent 群聊协作页面" width="100%"> | <img src="./docs/assets/demo/screenshots/kanban.png" alt="原生看板任务流转页面" width="100%"> |
+
+| Bot 模式与多智能体名册 | 软件更新 |
+| --- | --- |
+| <img src="./docs/assets/demo/screenshots/bots.png" alt="Bot 模式与多智能体名册页面" width="100%"> | <img src="./docs/assets/demo/screenshots/software-updates.png" alt="软件更新页面" width="100%"> |
 
 | 归档工作台（深色主题） | 归档工作台（浅色主题） |
 | --- | --- |
