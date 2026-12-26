@@ -8,6 +8,7 @@ import { AppSidebar } from "./app-sidebar";
 import { AppStatusBar } from "./app-status-bar";
 import { ConnectionTargetNotice } from "./connection-target-notice";
 import { ModelOnboardingDialog } from "./model-onboarding-dialog";
+import { ArchiveUndoToast } from "@/components/session-actions/archive-undo-toast";
 import s from "./app-shell.module.css";
 
 interface AppShellProps {
@@ -49,6 +50,7 @@ export function AppShell({ children }: AppShellProps) {
         <ConnectionTargetNotice />
         {children}
         <ModelOnboardingDialog />
+        <ArchiveUndoToast />
       </div>
       <div className={s.statusbarSlot}>
         <AppStatusBar />

@@ -1441,3 +1441,136 @@
 .errorActions button:hover {
   background: var(--h-err-soft);
 }
+
+/* 会话内查找（⌘F / Ctrl+F）高亮样式，适配全部 6 套主题 token。 */
+.findMatch {
+  background: var(--h-warn-soft);
+  color: var(--h-text);
+  border-radius: 0;
+  padding: 0;
+}
+
+.findMatch[data-find-active="true"] {
+  background: var(--h-accent);
+  color: var(--h-accent-contrast);
+  outline: 1px solid var(--h-accent-border);
+}
+
+/* 单条消息悬浮操作栏（编辑重发 / 重新生成 / 从此分叉 / 回溯） */
+.messageHoverActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.messageRow:hover .messageHoverActions,
+.messageRow:focus-within .messageHoverActions,
+.messageHoverActions[data-busy="true"] {
+  opacity: 1;
+}
+
+.messageActionButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+  font-size: 10px;
+  padding: 0;
+  white-space: nowrap;
+}
+
+.messageActionButton:hover:not(:disabled) {
+  color: var(--h-text);
+}
+
+.messageActionButton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.inlineEditBox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: min(440px, 68vw);
+}
+
+.inlineEditTextarea {
+  width: 100%;
+  min-height: 64px;
+  padding: 8px 12px;
+  border: 1px solid var(--h-accent-border);
+  border-radius: 0;
+  background: var(--h-bg-input);
+  color: var(--h-text);
+  font-family: var(--h-font-cn);
+  font-size: var(--conversation-font-size, 14px);
+  line-height: 1.6;
+  resize: vertical;
+  outline: 0;
+  box-sizing: border-box;
+}
+
+.inlineEditFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.inlineEditOption {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--h-text-2);
+  font-size: 11px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.inlineEditButtons {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inlineEditCancel,
+.inlineEditSubmit {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 0;
+  font-family: var(--h-font-cn);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.inlineEditCancel {
+  border: 1px solid var(--h-line);
+  background: transparent;
+  color: var(--h-text-2);
+}
+
+.inlineEditCancel:hover:not(:disabled) {
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+}
+
+.inlineEditSubmit {
+  border: 1px solid var(--h-accent);
+  background: var(--h-accent);
+  color: var(--h-accent-contrast);
+  font-weight: 600;
+}
+
+.inlineEditSubmit:disabled,
+.inlineEditCancel:disabled {
+  opacity: 0.55;
+  cursor: default;
+}

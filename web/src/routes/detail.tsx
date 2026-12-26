@@ -13,7 +13,7 @@ import { useAtom, useAtomValue, useSetAtom, useStore } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import type { SessionsResponse } from "@hermes/protocol";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { Bot, Check, Copy, PanelRight } from "lucide-react";
+import { Bot, Check, Copy, PanelRight, Search } from "lucide-react";
 import {
   activeSessionIdAtom,
   assistantDisplayNameAtom,
@@ -37,6 +37,12 @@ import {
 } from "@/stores/chat";
 import { useSession, useSessionMessages, useSessions } from "@/hooks/use-sessions";
 import { useSkills } from "@/hooks/use-skills";
+import { useCommandsCatalog } from "@/hooks/use-commands-catalog";
+import { useMessageActions } from "@/hooks/use-message-actions";
+import { listWorkspaceFsEntries, useWorkspaceGitStatus } from "@/hooks/use-workspace-git-status";
+import { isOpenFindShortcut } from "@/lib/chat-find";
+import { parseSlashExecution } from "@/lib/slash-catalog";
+import { isMethodUnsupportedError } from "@/lib/message-actions";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { gatewaySessionMatchesProfile, rememberSessionProfile, sessionRoute, useSessionProfile, wireProfile } from "@/lib/session-profile";
 import { CONTEXT_INVENTORY_KEY, type ContextInspector } from "@/hooks/use-context-inventory";
@@ -168,6 +174,9 @@ export function DetailRoute() {
     setSessionModel,
     setSessionReasoningEffort,
     completePath,
+    execSlashCommand,
+    undoSessionTurns,
+    regenerateSessionMessage,
   } = gateway;
   const { data: modelOptionsCache } = useModelOptions();
   const activeProfile = useActiveProfileName();
@@ -182,6 +191,8 @@ export function DetailRoute() {
   const [pickedEfforts, setPickedEffort] = useAtom(pickedEffortsAtom);
   const [sessionIdCopyState, setSessionIdCopyState] = useState<"idle" | "copied" | "error">("idle");
   const [sessionTitleOverrides, setSessionTitleOverrides] = useState(readSessionTitleOverrides);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findFocusNonce, setFindFocusNonce] = useState(0);
   const sessionIdCopyTimer = useRef<number | null>(null);
   const recoverCompletedTurnFromStoredMessages = useSetAtom(recoverCompletedTurnFromStoredMessagesAtom);
   const appendNotice = useSetAtom(appendNoticeAtom);
@@ -438,16 +449,30 @@ export function DetailRoute() {
     if (urlTaskId && urlTaskId !== activeSessionId) setActiveId(urlTaskId);
   }, [urlTaskId, activeSessionId, setActiveId]);
 
+  const openFindBar = useCallback(() => {
+    setFindOpen(true);
+    setFindFocusNonce((nonce) => nonce + 1);
+  }, []);
+
+  useEffect(() => {
+    setFindOpen(false);
+  }, [taskId]);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "b") {
         event.preventDefault();
         preview.toggle();
+        return;
+      }
+      if (isOpenFindShortcut(event)) {
+        event.preventDefault();
+        openFindBar();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [preview.toggle]);
+  }, [openFindBar, preview.toggle]);
 
   useEffect(() => {
     return subscribeSessionUiStateChanges(() => {
@@ -552,6 +577,39 @@ export function DetailRoute() {
     storedMessages,
   ]);
 
+  const commandsCatalog = useCommandsCatalog({
+    sessionId: runtimeSessionId ?? undefined,
+    cwd: effectiveWorkspace || undefined,
+    profile: ownerProfile,
+    skillsAvailable: true,
+    includeSessionCommands: true,
+  });
+  const isGitRepo = useWorkspaceGitStatus(effectiveWorkspace);
+  const [composerPrefill, setComposerPrefill] = useState<ComposerPrefillState>({ text: "", nonce: 0 });
+  const prefillComposerText = useCallback(
+    (text: string) => {
+      setComposerPrefill((prefill) => ({
+        text,
+        nonce: prefill.nonce + 1,
+        sessionId: taskId,
+      }));
+    },
+    [taskId],
+  );
+  const messageActions = useMessageActions({
+    taskId,
+    restSessionId,
+    ownerProfile,
+    sessionSummary: storedSession,
+    workspacePath: effectiveWorkspace,
+    messages: chatMessages,
+    gateway,
+    ensureGatewaySession,
+    onPrefillComposer: prefillComposerText,
+    onBeforeMutate: () => setFindOpen(false),
+  });
+  const onStopRef = useRef<() => Promise<void>>(async () => {});
+
   // Manual context compaction (/compress). Fire-and-forget so the composer
   // clears immediately; the backend pins a "正在压缩上下文…" status while it
   // works and we surface the before/after result as a system notice.
@@ -627,6 +685,99 @@ export function DetailRoute() {
       void runManualCompress(sessionId, builtin?.arg ?? "");
       return;
     }
+    const slashExec = parseSlashExecution(payload.text, commandsCatalog.commands);
+    if (slashExec) {
+      if (slashExec.mode === "client") {
+        if (slashExec.action === "new") {
+          navigate("/");
+          return;
+        }
+        if (slashExec.action === "history") {
+          navigate("/history");
+          return;
+        }
+        if (slashExec.action === "stop") {
+          await onStopRef.current();
+          return;
+        }
+        if (slashExec.action === "branch") {
+          const last = chatMessages.at(-1);
+          if (last) {
+            await messageActions.forkFromMessage(last, chatMessages.length - 1);
+          } else {
+            appendNotice({
+              sessionId: runtimeSessionId ?? taskId,
+              text: "当前对话还没有消息，无法分叉。",
+              level: "info",
+            });
+          }
+          return;
+        }
+        if (slashExec.action === "undo") {
+          const turns = /^\d+$/.test(slashExec.arg) ? Math.max(1, Number(slashExec.arg)) : 1;
+          const sessionId = await ensureGatewaySession();
+          try {
+            const result = await undoSessionTurns(sessionId, { turns, intent: "undo" });
+            if (result.text?.trim()) prefillComposerText(result.text.trim());
+            appendNotice({
+              sessionId,
+              text: result.removed > 0
+                ? `已撤回最近 ${result.turns ?? turns} 轮对话。`
+                : "当前没有可撤回的对话轮次。",
+              level: "system",
+            });
+          } catch (error) {
+            appendNotice({
+              sessionId,
+              text: `撤回失败：${error instanceof Error ? error.message : String(error)}`,
+              level: "error",
+            });
+          }
+          return;
+        }
+        if (slashExec.action === "retry") {
+          const sessionId = await ensureGatewaySession();
+          try {
+            await regenerateSessionMessage(sessionId);
+          } catch (error) {
+            appendNotice({
+              sessionId,
+              text: `重新生成失败：${error instanceof Error ? error.message : String(error)}`,
+              level: "error",
+            });
+          }
+          return;
+        }
+      } else {
+        const sessionId = await ensureGatewaySession();
+        try {
+          const result = await execSlashCommand(sessionId, slashExec.command, { profile: ownerProfile });
+          if ((result.type === "send" || result.type === "skill") && result.message?.trim()) {
+            await submitPayload({ ...payload, text: result.message }, controls.updateAttachment);
+            followAcceptedSend?.();
+            return;
+          }
+          const text = [result.output, result.display, result.notice, result.warning]
+            .map((part) => (typeof part === "string" ? part.trim() : ""))
+            .filter(Boolean)
+            .join("\n\n");
+          appendNotice({
+            sessionId,
+            text: text || `已执行 ${slashExec.command}。`,
+            level: result.warning && !result.output ? "warning" : "system",
+          });
+        } catch (error) {
+          appendNotice({
+            sessionId,
+            text: isMethodUnsupportedError(error)
+              ? `当前内核暂不支持执行 ${slashExec.command}。`
+              : `执行 ${slashExec.command} 失败：${error instanceof Error ? error.message : String(error)}`,
+            level: isMethodUnsupportedError(error) ? "info" : "error",
+          });
+        }
+        return;
+      }
+    }
     // Queue before releasing the tool: the turn can settle as soon as the
     // gateway processes the skip, and that transition drains the queue.
     if (runtimeIsBusy) {
@@ -650,7 +801,28 @@ export function DetailRoute() {
     }
     if (!runtimeIsBusy) await submitPayload(payload, controls.updateAttachment);
     followAcceptedSend?.();
-  }, [chatAgent, ensureGatewaySession, pendingClarification, removeClarification, runManualCompress, runtimeIsBusy, stop, submitPayload, taskId]);
+  }, [
+    appendNotice,
+    chatAgent,
+    chatMessages,
+    commandsCatalog.commands,
+    ensureGatewaySession,
+    execSlashCommand,
+    messageActions,
+    navigate,
+    ownerProfile,
+    pendingClarification,
+    prefillComposerText,
+    regenerateSessionMessage,
+    removeClarification,
+    runManualCompress,
+    runtimeIsBusy,
+    runtimeSessionId,
+    stop,
+    submitPayload,
+    taskId,
+    undoSessionTurns,
+  ]);
 
   // 错误卡上的「重试」：把这一轮的提问原样再发一次（附件不重发）。
   const retryLastPrompt = useCallback(() => {
@@ -661,7 +833,6 @@ export function DetailRoute() {
 
   // ---- Send queue (drain on settle, send-now / edit / delete) --------------
   const queuedPrompts = useQueuedPrompts(taskId);
-  const [composerPrefill, setComposerPrefill] = useState<ComposerPrefillState>({ text: "", nonce: 0 });
   const drainingRef = useRef(false);
   const normalCompletions = runtime.normalCompletionCount ?? 0;
   const previousTurnRef = useRef({ taskId, busy: runtimeIsBusy, normalCompletions });
@@ -832,6 +1003,7 @@ export function DetailRoute() {
     userInterruptedRef.current = true;
     await interruptSession(sessionId);
   }, [interruptSession, runtimeIsBusy, runtimeSessionId, taskId]);
+  onStopRef.current = onStop;
 
   const title = chatAgent
     ? chatAgent.label
@@ -917,6 +1089,15 @@ export function DetailRoute() {
               value={conversationWidthMode}
               onChange={setConversationWidthMode}
             />
+            <TopBarActionButton
+              onClick={openFindBar}
+              data-active={findOpen ? "true" : undefined}
+              title="查找对话内容（⌘F）"
+              aria-label="查找对话内容"
+              aria-pressed={findOpen}
+            >
+              <Search size={12} aria-hidden="true" />
+            </TopBarActionButton>
             {copyableSessionId ? (
               <TopBarActionButton
                 onClick={copySessionId}
@@ -995,6 +1176,19 @@ export function DetailRoute() {
               progressModel={runtimeIsBusy ? model || undefined : undefined}
               autoTts={autoTts}
               onRetryError={runtimeIsBusy ? undefined : retryLastPrompt}
+              findOpen={findOpen}
+              findFocusNonce={findFocusNonce}
+              onCloseFind={() => setFindOpen(false)}
+              messageActions={{
+                capabilities: messageActions.capabilities,
+                busy: runtimeIsBusy,
+                isBotChat: Boolean(chatAgent),
+                busyMessageId: messageActions.busyMessageId,
+                onEditResend: messageActions.editAndResend,
+                onRegenerate: messageActions.regenerate,
+                onFork: messageActions.forkFromMessage,
+                onRewind: messageActions.rewindToMessage,
+              }}
             />
           </AssistantIdentityContext.Provider>
           <div className={s.composerArea}>
@@ -1055,15 +1249,21 @@ export function DetailRoute() {
                   : undefined,
                 disabled: runtimeIsBusy,
               }}
+              slashCatalog={{
+                commands: commandsCatalog.commands,
+                loading: commandsCatalog.loading,
+              }}
               mentionPicker={{
-                completePath: (word) =>
+                completePath: (word, cwd) =>
                   completePath(word, {
                     sessionId: runtimeSessionId ?? undefined,
-                    cwd: effectiveWorkspace || undefined,
+                    cwd: cwd || effectiveWorkspace || undefined,
                   }),
                 sessions: sessionsData?.sessions,
                 profile: activeProfile,
                 agents: mentionAgents,
+                isGitRepo,
+                listWorkspaceEntries: listWorkspaceFsEntries,
                 disabled: runtimeIsBusy,
               }}
               contextUsage={contextUsage}

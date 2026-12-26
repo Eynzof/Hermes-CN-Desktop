@@ -7,7 +7,9 @@ import {
   filterSessionMentions,
   getActiveMentionToken,
   getMentionCandidates,
+  isIgnoredMentionPath,
   MENTION_STARTERS,
+  searchWorkspaceMentionsFallback,
 } from "./composer-mentions";
 
 function session(overrides: Partial<SessionSummary>): SessionSummary {
@@ -43,8 +45,18 @@ describe("getActiveMentionToken", () => {
     expect(token).toMatchObject({ start: 0, end: 5, query: "fi" });
   });
 
-  it("stops the query at a slash (basename-style completion)", () => {
-    expect(getActiveMentionToken("@file:src/main", 14)).toBeNull();
+  it("allows nested paths under explicit @file:/@folder: while ignoring bare @scope/pkg", () => {
+    expect(getActiveMentionToken("@file:src/main", 14)).toEqual({
+      start: 0,
+      end: 14,
+      query: "file:src/main",
+    });
+    expect(getActiveMentionToken("@folder:web/src", 15)).toEqual({
+      start: 0,
+      end: 15,
+      query: "folder:web/src",
+    });
+    expect(getActiveMentionToken("@hermes/web", 11)).toBeNull();
   });
 });
 
@@ -144,5 +156,57 @@ describe("getMentionCandidates", () => {
   it("falls back to starters when the backend errors", async () => {
     const completePath = vi.fn().mockRejectedValue(new Error("offline"));
     expect(await getMentionCandidates("file:x", { completePath })).toEqual([...MENTION_STARTERS]);
+  });
+
+  it("filters out noisy directories (.git, node_modules, target) from backend and fallback results", async () => {
+    expect(isIgnoredMentionPath("@file:node_modules/pkg/index.js")).toBe(true);
+    expect(isIgnoredMentionPath("@folder:.git/")).toBe(true);
+    expect(isIgnoredMentionPath("@file:target/debug/app")).toBe(true);
+    expect(isIgnoredMentionPath("@file:web/src/routes/detail.tsx")).toBe(false);
+
+    const completePath = vi.fn().mockResolvedValue({
+      items: [
+        { text: "@file:node_modules/react/index.js", display: "index.js", meta: "node_modules/react" },
+        { text: "@file:target/release/bin", display: "bin", meta: "target/release" },
+        { text: "@file:src/main.ts", display: "main.ts", meta: "src" },
+      ],
+    });
+    const out = await getMentionCandidates("file:main", { completePath });
+    expect(out.map((c) => c.insertText)).toEqual(["@file:src/main.ts"]);
+  });
+
+  it("hides @diff/@staged outside git repos and matches @dif/@sta inside git repos", async () => {
+    const completePath = vi.fn().mockResolvedValue({ items: [] });
+
+    const nonGit = await getMentionCandidates("", { completePath, isGitRepo: false });
+    expect(nonGit.map((c) => c.insertText)).not.toContain("@diff");
+    expect(nonGit.map((c) => c.insertText)).not.toContain("@staged");
+
+    const diffMatch = await getMentionCandidates("dif", { completePath, isGitRepo: true });
+    expect(diffMatch[0]?.insertText).toBe("@diff");
+
+    const stagedMatch = await getMentionCandidates("sta", { completePath, isGitRepo: true });
+    expect(stagedMatch[0]?.insertText).toBe("@staged");
+  });
+
+  it("falls back to workspace /api/fs/list fuzzy search when complete.path returns empty", async () => {
+    const completePath = vi.fn().mockResolvedValue({ items: [] });
+    const listWorkspaceEntries = vi.fn().mockResolvedValue([
+      { name: ".git", path: "/repo/.git", isDir: true },
+      { name: "node_modules", path: "/repo/node_modules", isDir: true },
+      { name: "target", path: "/repo/target", isDir: true },
+      { name: "src", path: "/repo/src", isDir: true },
+      { name: "README.md", path: "/repo/README.md", isDir: false },
+    ]);
+
+    const fallback = await searchWorkspaceMentionsFallback("file:rm", "/repo", listWorkspaceEntries);
+    expect(fallback.map((c) => c.insertText)).toEqual(["@file:README.md"]);
+
+    const folders = await getMentionCandidates("folder:", {
+      completePath,
+      workspacePath: "/repo",
+      listWorkspaceEntries,
+    });
+    expect(folders.map((c) => c.insertText)).toEqual(["@folder:src/"]);
   });
 });

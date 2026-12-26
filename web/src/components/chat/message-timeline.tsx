@@ -1,10 +1,35 @@
-import { useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import type { ReactNode, Ref } from "react";
+import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent, ReactNode, Ref } from "react";
 import { useAtomValue } from "jotai";
-import { AlertTriangle, ArrowDown, ChevronRight, Info, RotateCcw, Volume2, VolumeX } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowDown,
+  ChevronRight,
+  GitFork,
+  Info,
+  Pencil,
+  RefreshCw,
+  RotateCcw,
+  Undo2,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
 import { LoadingIndicator } from "@hermes/shared-ui";
 import { assistantAvatarEffectiveAtom, assistantDisplayNameAtom, showReasoningAtom } from "@/stores/ui";
 import type { AssistantMessageStats, ChatMessage, ChatToolItem } from "./chat-types";
+import { FindBar } from "./find-bar";
+import {
+  applyFindMarks,
+  clearFindMarks,
+  scrollFindMarkToCenter,
+  setActiveFindMark,
+  stepFindIndex,
+} from "@/lib/chat-find";
+import {
+  planTimelineMessageActions,
+  type MessageActionCapabilities,
+  type MessageActionPlan,
+} from "@/lib/message-actions";
 import { AssistantProfileCard } from "./assistant-profile-card";
 import profileCard from "./assistant-profile-card.module.css";
 import { AgentProfileCard } from "@/components/bots/agent-profile-card";
@@ -49,6 +74,22 @@ function PromptActions({ notice }: { notice: SessionPromptNotice }) {
   );
 }
 
+export interface TimelineMessageActionsProps {
+  capabilities: MessageActionCapabilities;
+  busy?: boolean;
+  isBotChat?: boolean;
+  busyMessageId?: string | null;
+  onEditResend?: (
+    message: ChatMessage,
+    nextText: string,
+    plan: MessageActionPlan,
+    options?: { keepOriginal?: boolean },
+  ) => Promise<boolean>;
+  onRegenerate?: (message: ChatMessage, plan: MessageActionPlan) => Promise<boolean>;
+  onFork?: (message: ChatMessage, messageIndex: number) => Promise<string | null>;
+  onRewind?: (message: ChatMessage, plan: MessageActionPlan) => Promise<boolean>;
+}
+
 interface MessageTimelineProps {
   jumpRef?: Ref<() => void>;
   deliveryNotices?: SessionPromptNotice[];
@@ -62,6 +103,12 @@ interface MessageTimelineProps {
   autoTts?: boolean;
   /** 最近一条错误下方的「重试」：重新发送这一轮的提问。 */
   onRetryError?: () => void;
+  /** 会话内查找栏（⌘F / Ctrl+F）状态。 */
+  findOpen?: boolean;
+  findFocusNonce?: number;
+  onCloseFind?: () => void;
+  /** 单条消息操作（编辑重发 / 重新生成 / 从此分叉 / 回溯）。 */
+  messageActions?: TimelineMessageActionsProps;
 }
 
 interface TurnAnchor {
@@ -840,11 +887,17 @@ function MessageStatsFooter({ stats }: { stats: AssistantMessageStats }) {
 
 interface MessageBubbleProps {
   message: ChatMessage;
+  messageIndex: number;
   turnStartedAt?: number;
   sessionUsage?: SessionUsageResult | null;
   progressModel?: string;
   speech?: SpeechPlaybackControls;
   onRetry?: () => void;
+  actionPlan?: MessageActionPlan;
+  actions?: TimelineMessageActionsProps;
+  editing?: boolean;
+  onStartEdit?: () => void;
+  onCancelEdit?: () => void;
 }
 
 function ErrorNotice({ text, onRetry }: { text: string; onRetry?: () => void }) {
@@ -871,7 +924,106 @@ function ErrorNotice({ text, onRetry }: { text: string; onRetry?: () => void }) 
   );
 }
 
-function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, speech, onRetry }: MessageBubbleProps) {
+function InlineUserEditBox({
+  initialText,
+  disabled,
+  onSave,
+  onCancel,
+}: {
+  initialText: string;
+  disabled: boolean;
+  onSave: (nextText: string, keepOriginal: boolean) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [draft, setDraft] = useState(initialText);
+  const [keepOriginal, setKeepOriginal] = useState(false);
+  const imeComposingRef = useRef(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+
+  const canSubmit = draft.trim().length > 0 && !disabled;
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (imeComposingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      onCancel();
+      return;
+    }
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && canSubmit) {
+      event.preventDefault();
+      void onSave(draft.trim(), keepOriginal);
+    }
+  };
+
+  return (
+    <div className={s.inlineEditBox} data-find-ignore="true">
+      <textarea
+        ref={textareaRef}
+        className={s.inlineEditTextarea}
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        onKeyDown={handleKeyDown}
+        onCompositionStart={() => { imeComposingRef.current = true; }}
+        onCompositionEnd={() => { imeComposingRef.current = false; }}
+        disabled={disabled}
+        aria-label="编辑消息内容"
+      />
+      <div className={s.inlineEditFooter}>
+        <label className={s.inlineEditOption}>
+          <input
+            type="checkbox"
+            checked={keepOriginal}
+            onChange={(event) => setKeepOriginal(event.target.checked)}
+            disabled={disabled}
+          />
+          <span>保留原对话为新分叉</span>
+        </label>
+        <div className={s.inlineEditButtons}>
+          <button
+            type="button"
+            className={s.inlineEditCancel}
+            onClick={onCancel}
+            disabled={disabled}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            className={s.inlineEditSubmit}
+            onClick={() => void onSave(draft.trim(), keepOriginal)}
+            disabled={!canSubmit}
+          >
+            {disabled ? "发送中…" : "保存并重发"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MessageBubble({
+  message,
+  messageIndex,
+  turnStartedAt,
+  sessionUsage,
+  progressModel,
+  speech,
+  onRetry,
+  actionPlan,
+  actions,
+  editing = false,
+  onStartEdit,
+  onCancelEdit,
+}: MessageBubbleProps) {
   const showReasoning = useAtomValue(showReasoningAtom);
   const identity = useContext(AssistantIdentityContext);
   const globalDisplayName = useAtomValue(assistantDisplayNameAtom);
@@ -1006,8 +1158,23 @@ function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, sp
             <span>{assistantDisplayName}</span>
           </div>
         ) : null}
-        <div className={s.bubble} data-role={isUser ? "user" : "assistant"}>
-          {hasBlocks ? (
+        <div
+          className={s.bubble}
+          data-role={isUser ? "user" : "assistant"}
+          data-find-searchable={editing ? undefined : "true"}
+          data-streaming={streaming ? "true" : undefined}
+        >
+          {editing && isUser && actionPlan && actions?.onEditResend ? (
+            <InlineUserEditBox
+              initialText={message.text ?? ""}
+              disabled={actions.busyMessageId === message.id}
+              onCancel={() => onCancelEdit?.()}
+              onSave={async (nextText, keepOriginal) => {
+                const ok = await actions.onEditResend!(message, nextText, actionPlan, { keepOriginal });
+                if (ok) onCancelEdit?.();
+              }}
+            />
+          ) : hasBlocks ? (
             <MessageBlocks
               message={message}
               streaming={streaming}
@@ -1036,7 +1203,7 @@ function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, sp
             </>
           )}
         </div>
-        <div className={s.messageActions}>
+        <div className={s.messageActions} data-find-ignore="true">
           <span className={s.messageActionsControls}>
             <span>{formatTime(message.createdAt)}</span>
             {copyable ? (
@@ -1068,6 +1235,61 @@ function MessageBubble({ message, turnStartedAt, sessionUsage, progressModel, sp
                 <span>{speechBusy ? "停止" : "朗读"}</span>
               </button>
             ) : null}
+            {actionPlan && actions && !editing ? (
+              <span
+                className={s.messageHoverActions}
+                data-busy={actions.busyMessageId === message.id ? "true" : undefined}
+              >
+                {actionPlan.canEdit && actions.onEditResend ? (
+                  <button
+                    type="button"
+                    className={s.messageActionButton}
+                    onClick={() => onStartEdit?.()}
+                    disabled={Boolean(actions.busyMessageId)}
+                    title="编辑并重新发送"
+                  >
+                    <Pencil size={12} aria-hidden="true" />
+                    <span>编辑重发</span>
+                  </button>
+                ) : null}
+                {actionPlan.canRegenerate && actions.onRegenerate ? (
+                  <button
+                    type="button"
+                    className={s.messageActionButton}
+                    onClick={() => void actions.onRegenerate!(message, actionPlan)}
+                    disabled={Boolean(actions.busyMessageId)}
+                    title="重新生成回复"
+                  >
+                    <RefreshCw size={12} aria-hidden="true" />
+                    <span>重新生成</span>
+                  </button>
+                ) : null}
+                {actionPlan.canFork && actions.onFork ? (
+                  <button
+                    type="button"
+                    className={s.messageActionButton}
+                    onClick={() => void actions.onFork!(message, messageIndex)}
+                    disabled={Boolean(actions.busyMessageId)}
+                    title="从此处创建新分叉对话"
+                  >
+                    <GitFork size={12} aria-hidden="true" />
+                    <span>从此分叉</span>
+                  </button>
+                ) : null}
+                {actionPlan.canRewind && actions.onRewind ? (
+                  <button
+                    type="button"
+                    className={s.messageActionButton}
+                    onClick={() => void actions.onRewind!(message, actionPlan)}
+                    disabled={Boolean(actions.busyMessageId)}
+                    title={actionPlan.rewindKeepsCurrentTurn ? "回溯到此条回复并移除后续轮次" : "撤回最近一轮对话"}
+                  >
+                    <Undo2 size={12} aria-hidden="true" />
+                    <span>{actionPlan.rewindLabel}</span>
+                  </button>
+                ) : null}
+              </span>
+            ) : null}
             {speech?.error?.messageId === message.id ? (
               <span className={s.messageSpeechError}>{speech.error.message}</span>
             ) : null}
@@ -1091,6 +1313,10 @@ export function MessageTimeline({
   progressModel,
   autoTts = false,
   onRetryError,
+  findOpen = false,
+  findFocusNonce = 0,
+  onCloseFind,
+  messageActions,
 }: MessageTimelineProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
@@ -1098,6 +1324,11 @@ export function MessageTimeline({
   const autoTtsSeenRef = useRef<Set<string>>(new Set());
   const autoTtsSessionKeyRef = useRef<string | undefined>(undefined);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [findQuery, setFindQuery] = useState("");
+  const [findActiveIndex, setFindActiveIndex] = useState(0);
+  const [findMatchCount, setFindMatchCount] = useState(0);
+  const findMarksRef = useRef<HTMLElement[]>([]);
   const { controls: speechControls, play: playSpeech } = useSpeechPlayback();
   const visibleMessages = useMemo(
     () =>
@@ -1125,6 +1356,20 @@ export function MessageTimeline({
     return anchors;
   }, [visibleMessages]);
   const showTurnRail = turnAnchors.length > 1;
+  const actionPlans = useMemo(
+    () =>
+      messageActions
+        ? planTimelineMessageActions(visibleMessages, messageActions.capabilities, {
+            busy: messageActions.busy,
+            isBotChat: messageActions.isBotChat,
+          })
+        : null,
+    [messageActions, visibleMessages],
+  );
+
+  useEffect(() => {
+    if (messageActions?.busy) setEditingMessageId(null);
+  }, [messageActions?.busy]);
 
   const { mode, current: scrollMode, navigationTarget, jumpToLatest, scrollToPosition, onScroll, onWheel } =
     useTimelineScroll(containerRef, messagesRef, messages.at(-1));
@@ -1226,8 +1471,80 @@ export function MessageTimeline({
     setActiveTurnId((previous) => previous === lastId ? previous : lastId);
   }, [activeTurnId, scrollMode, turnAnchors]);
 
+  // 会话内查找：按可见消息变化与查询词高亮匹配，关闭或卸载时干净还原 DOM。
+  const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
+  const searchableSignature = useMemo(
+    () =>
+      visibleMessages
+        .map((message) => `${message.id}:${message.status ?? ""}:${message.text?.length ?? 0}:${message.blocks?.length ?? 0}`)
+        .join("|"),
+    [visibleMessages],
+  );
+
+  useIsomorphicLayoutEffect(() => {
+    const root = messagesRef.current;
+    if (!findOpen || !findQuery.trim()) {
+      clearFindMarks(root);
+      findMarksRef.current = [];
+      setFindMatchCount(0);
+      setFindActiveIndex(0);
+      return;
+    }
+
+    const marks = applyFindMarks(root, findQuery, s.findMatch);
+    findMarksRef.current = marks;
+    setFindMatchCount(marks.length);
+    setFindActiveIndex((previous) => {
+      if (marks.length === 0) return 0;
+      return previous >= marks.length ? 0 : previous;
+    });
+
+    return () => {
+      clearFindMarks(root);
+      findMarksRef.current = [];
+    };
+  }, [findOpen, findQuery, searchableSignature]);
+
+  useEffect(() => {
+    if (!findOpen || findMatchCount === 0) return;
+    const clamped = Math.min(Math.max(findActiveIndex, 0), findMatchCount - 1);
+    const activeMark = setActiveFindMark(findMarksRef.current, clamped);
+    scrollFindMarkToCenter(activeMark, containerRef.current, scrollToPosition);
+  }, [findActiveIndex, findMatchCount, findOpen, findQuery, scrollToPosition]);
+
+  const handleFindQueryChange = useCallback((next: string) => {
+    setFindQuery(next);
+    setFindActiveIndex(0);
+  }, []);
+
+  const handleFindNext = useCallback(() => {
+    setFindActiveIndex((current) => stepFindIndex(current, findMatchCount, "next"));
+  }, [findMatchCount]);
+
+  const handleFindPrevious = useCallback(() => {
+    setFindActiveIndex((current) => stepFindIndex(current, findMatchCount, "previous"));
+  }, [findMatchCount]);
+
+  const handleCloseFind = useCallback(() => {
+    clearFindMarks(messagesRef.current);
+    findMarksRef.current = [];
+    setFindMatchCount(0);
+    onCloseFind?.();
+  }, [onCloseFind]);
+
   return (
     <div className={s.timelineFrame}>
+      <FindBar
+        open={findOpen}
+        query={findQuery}
+        activeIndex={findActiveIndex}
+        totalMatches={findMatchCount}
+        focusNonce={findFocusNonce}
+        onQueryChange={handleFindQueryChange}
+        onNext={handleFindNext}
+        onPrevious={handleFindPrevious}
+        onClose={handleCloseFind}
+      />
       <div
         ref={containerRef}
         className={s.scroll}
@@ -1291,11 +1608,17 @@ export function MessageTimeline({
                 {showDate ? <div className={s.dateSeparator}>{formatDay(message.createdAt)}</div> : null}
                 <MessageBubble
                   message={message}
+                  messageIndex={index}
                   turnStartedAt={isLast ? turnStartedAt : undefined}
                   sessionUsage={isLast ? sessionUsage : undefined}
                   progressModel={isLast ? progressModel : undefined}
                   speech={speechControls}
                   onRetry={retry}
+                  actionPlan={actionPlans?.get(message.id)}
+                  actions={messageActions}
+                  editing={editingMessageId === message.id}
+                  onStartEdit={() => setEditingMessageId(message.id)}
+                  onCancelEdit={() => setEditingMessageId((current) => (current === message.id ? null : current))}
                 />
                 {deliveryNotices?.filter((notice) => notice.messageId === message.id).map((notice) => (
                   <PromptActions key={notice.messageId} notice={notice} />

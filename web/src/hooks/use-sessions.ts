@@ -11,7 +11,9 @@ import {
   wireProfile,
   withProfileQuery,
 } from "@/lib/session-profile";
-import { unpinSessions } from "@/lib/session-ui-state";
+import { isSessionPinned, readSessionTitleOverrides, unpinSessions } from "@/lib/session-ui-state";
+import { forgetArchivedSession, rememberArchivedSession } from "@/stores/archive-undo";
+import { sessionDisplayTitle } from "@/lib/session-title";
 import { deleteSessionFenced, describeSessionMutationError, type SessionRef } from "@/lib/session-mutations";
 import {
   MessagesResponse,
@@ -515,6 +517,25 @@ export function useArchiveSession() {
         queryKey: ["sessions-search"],
       });
 
+      let archivedRow: SessionSummary | undefined;
+      for (const [, data] of sessionSnapshots) {
+        const hit = data?.sessions.find((session) => session.id === id);
+        if (hit) {
+          archivedRow = hit;
+          break;
+        }
+      }
+      const titleOverrides = readSessionTitleOverrides();
+      const title = archivedRow
+        ? sessionDisplayTitle({
+            id: archivedRow.id,
+            title: titleOverrides[archivedRow.id] ?? archivedRow.title,
+            preview: archivedRow.preview,
+          })
+        : titleOverrides[id] ?? `对话 ${id.slice(0, 8)}`;
+      const wasPinned = isSessionPinned(id);
+      const profile = archivedRow?.profile ?? sessionProfileOf(id);
+
       qc.setQueriesData<SessionsResponse>({ queryKey: ["sessions"] }, (data) =>
         withoutSessions(data, [id]),
       );
@@ -522,10 +543,16 @@ export function useArchiveSession() {
         withoutSearchResults(data, [id]),
       );
 
-      return { sessionSnapshots, searchSnapshots };
+      return { sessionSnapshots, searchSnapshots, title, wasPinned, profile };
     },
-    onSuccess: (_result, id) => {
+    onSuccess: (_result, id, context) => {
       unpinSessions([id]);
+      rememberArchivedSession({
+        sessionId: id,
+        title: context?.title ?? `对话 ${id.slice(0, 8)}`,
+        profile: context?.profile,
+        wasPinned: context?.wasPinned,
+      });
     },
     onError: (_error, _id, context) => {
       for (const [queryKey, data] of context?.sessionSnapshots ?? []) {
@@ -569,6 +596,9 @@ export function useUnarchiveSession() {
       );
 
       return { sessionSnapshots, searchSnapshots };
+    },
+    onSuccess: (_result, id) => {
+      forgetArchivedSession(id);
     },
     onError: (_error, _id, context) => {
       for (const [queryKey, data] of context?.sessionSnapshots ?? []) {

@@ -1,0 +1,90 @@
+.bar {
+  position: absolute;
+  top: 12px;
+  right: 16px;
+  z-index: var(--h-z-sticky);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 32px);
+  padding: 4px 8px;
+  border: 1px solid var(--h-line);
+  border-radius: 0;
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  font-family: var(--h-font-cn);
+}
+
+.bar:focus-within {
+  border-color: var(--h-accent-border);
+}
+
+.icon {
+  flex: 0 0 auto;
+  color: var(--h-text-3);
+}
+
+.input {
+  width: 200px;
+  min-width: 120px;
+  height: 28px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--h-text);
+  font-family: var(--h-font-cn);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.input::placeholder {
+  color: var(--h-text-3);
+}
+
+.counter {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  color: var(--h-text-2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.counter[data-empty="true"] {
+  color: var(--h-err);
+}
+
+.divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--h-line-soft);
+  flex: 0 0 auto;
+}
+
+.navButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--h-text-2);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.navButton:hover:not(:disabled) {
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+}
+
+.navButton:disabled {
+  color: var(--h-text-4);
+  cursor: default;
+}

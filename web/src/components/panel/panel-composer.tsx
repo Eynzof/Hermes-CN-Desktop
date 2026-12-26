@@ -12,6 +12,8 @@ import { useModelOptions } from "@/hooks/use-model-options";
 import type { ContextInspector } from "@/hooks/use-context-inventory";
 import { useSkills } from "@/hooks/use-skills";
 import { useSessions } from "@/hooks/use-sessions";
+import { useCommandsCatalog } from "@/hooks/use-commands-catalog";
+import { listWorkspaceFsEntries, useWorkspaceGitStatus } from "@/hooks/use-workspace-git-status";
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
 import { buildPickerDefaultUpdate } from "@/lib/provider-catalog";
 import { resolveModelContextWindow } from "@/lib/model-context";
@@ -33,7 +35,9 @@ import { composerSubmitShortcutHint } from "@/lib/composer-submit-shortcut";
 import { shouldPrewarmDraftSession } from "@/lib/draft-session-prewarm";
 import {
   normalizeWorkspacePath,
+  readWorkspacePath,
   rememberWorkspaceProject,
+  subscribeWorkspaceChanges,
   writeWorkspacePath,
 } from "@/lib/workspaces";
 import { composerPrefillAtom } from "@/stores/panel";
@@ -108,6 +112,23 @@ export function PanelComposer() {
   // 在占用分析里关掉技能、工具后加一，换一个按新设置准备的会话。
   const [draftRevision, setDraftRevision] = useState(0);
   const initialWorkspacePath = normalizeWorkspacePath(searchParams.get("workspace"));
+  const [activeWorkspace, setActiveWorkspace] = useState(
+    () => initialWorkspacePath || readWorkspacePath(),
+  );
+  useEffect(() => {
+    if (initialWorkspacePath) setActiveWorkspace(initialWorkspacePath);
+  }, [initialWorkspacePath]);
+  useEffect(
+    () => subscribeWorkspaceChanges(() => setActiveWorkspace(initialWorkspacePath || readWorkspacePath())),
+    [initialWorkspacePath],
+  );
+  const commandsCatalog = useCommandsCatalog({
+    cwd: activeWorkspace || undefined,
+    profile: profileOverride,
+    skillsAvailable: true,
+    includeSessionCommands: false,
+  });
+  const isGitRepo = useWorkspaceGitStatus(activeWorkspace || undefined);
   const submitShortcutHint = composerSubmitShortcutHint(composerSubmitShortcut);
   const newTaskDraftKey = useMemo(
     () => composerDraftStorageKey({ kind: "new", profile: activeProfile }),
@@ -343,11 +364,17 @@ export function PanelComposer() {
             : undefined,
           disabled: sending,
         }}
+        slashCatalog={{
+          commands: commandsCatalog.commands,
+          loading: commandsCatalog.loading,
+        }}
         mentionPicker={{
-          completePath: (word) =>
-            completePath(word, { cwd: initialWorkspacePath || undefined }),
+          completePath: (word, cwd) =>
+            completePath(word, { cwd: cwd || initialWorkspacePath || undefined }),
           sessions: sessionsData?.sessions,
           profile: chatProfile,
+          isGitRepo,
+          listWorkspaceEntries: listWorkspaceFsEntries,
           disabled: sending,
         }}
         contextInspector={contextInspector}

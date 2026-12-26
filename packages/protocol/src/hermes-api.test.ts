@@ -5,6 +5,7 @@ import {
   AnalyticsResponse,
   AudioSpeakResponse,
   AudioTranscriptionResponse,
+  CommandsCatalogResult,
   CronJob,
   CronJobsResponse,
   CronRunDetail,
@@ -23,10 +24,15 @@ import {
   ProfileCreateResponse,
   ProfileSummary,
   SearchResponse,
+  SessionBranchResult,
+  SessionEditResult,
+  SessionRegenerateResult,
+  SessionUndoResult,
   SessionsResponse,
   SkillContentResponse,
   SkillsResponse,
   SkillsHubSearchResponse,
+  SlashExecResult,
   SessionCompressResult,
   SessionCreateResult,
   SessionSummary,
@@ -1103,5 +1109,60 @@ describe("OAuth PKCE protocol schemas", () => {
       account_email: "ultra@example.com",
       email: "ultra@example.com",
     });
+  });
+});
+
+describe("Slash catalog & single-message mutation schemas", () => {
+  it("parses Core commands.catalog and slash.exec responses", () => {
+    const catalog = CommandsCatalogResult.parse({
+      pairs: [["/status", "Show status"]],
+      canon: { "/compact": "/compress" },
+      commands: { "/status": { desktop: null, slash_exec: true } },
+      categories: [{ name: "Info", commands: [["/status", "Show status"]] }],
+      plugin_commands: { audit: "Audit workspace" },
+      skill_count: 3,
+    });
+    expect(catalog.categories[0]?.name).toBe("Info");
+    expect(catalog.plugin_commands.audit).toBe("Audit workspace");
+
+    const exec = SlashExecResult.parse({ output: "Session ok", warning: null });
+    expect(exec.output).toBe("Session ok");
+  });
+
+  it("parses Core session.branch / session.edit / session.regenerate / session.undo responses", () => {
+    expect(
+      SessionBranchResult.parse({
+        session_id: "gw-2",
+        stored_session_id: "stored-2",
+        title: "分支 1",
+        parent: "stored-1",
+        message_count: 4,
+      }),
+    ).toMatchObject({ stored_session_id: "stored-2", message_count: 4 });
+
+    expect(
+      SessionEditResult.parse({
+        edited: true,
+        turn_id: "t-1",
+        original: { stored_session_id: "orig-1", title: "原对话", message_count: 6 },
+      }),
+    ).toMatchObject({ edited: true, original: { stored_session_id: "orig-1" } });
+
+    expect(
+      SessionRegenerateResult.parse({
+        regenerated: true,
+        removed: 2,
+        text: "原问题",
+      }),
+    ).toMatchObject({ regenerated: true, removed: 2, text: "原问题" });
+
+    expect(
+      SessionUndoResult.parse({
+        removed: 2,
+        turns: 1,
+        text: "被撤回的问题",
+        undo_hint: { files: ["src/app.ts"], checkpoint_count: 1 },
+      }),
+    ).toMatchObject({ removed: 2, turns: 1, undo_hint: { files: ["src/app.ts"] } });
   });
 });
