@@ -9,7 +9,7 @@ import {
   HeartHandshake,
   Sparkles,
 } from "lucide-react";
-import { Alert, Button, LoadingIndicator, useTheme } from "@hermes/shared-ui";
+import { Alert, Button, LoadingIndicator } from "@hermes/shared-ui";
 import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
 import { useCommunityFeed } from "@/hooks/use-community-feed";
 import { openExternalUrl } from "@/lib/external-links";
@@ -23,7 +23,6 @@ export function GuideRoute() {
   const navigate = useNavigate();
   const community = useCommunityFeed();
   const supportChannel = community.channels[0];
-  const { config: themeConfig } = useTheme();
   const desktop = typeof window === "undefined" ? undefined : window.hermesDesktop;
   const externalSetupRef = useRef<HTMLElement>(null);
   const [choice, setChoice] = useState<GuideChoice>(null);
@@ -90,11 +89,6 @@ export function GuideRoute() {
           className={s.brandMark}
           size={44}
           title="Hermes Agent 品牌 Logo"
-          tone={
-            themeConfig.theme === "light" || themeConfig.theme === "light-modern"
-              ? "dark"
-              : "light"
-          }
         />
         <div>
           <p>Hermes Agent 中文社区桌面版</p>
