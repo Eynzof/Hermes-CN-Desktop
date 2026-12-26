@@ -6,6 +6,9 @@ import { fetchJSON, postJSON } from "@/lib/transport";
 import {
   PendingMemoryBanner,
   PendingMemoryDialog,
+  shouldHideOperationHead,
+  shouldShowItemSummary,
+  splitDiffEntries,
   splitHighlightedRange,
   splitHighlightedSpan,
 } from "./pending-memory-dialog";
@@ -78,7 +81,7 @@ const SAMPLE_ITEMS = [
   },
 ];
 
-describe("splitHighlightedRange / splitHighlightedSpan", () => {
+describe("splitHighlightedRange / splitHighlightedSpan / splitDiffEntries", () => {
   it("highlights exact byte range without dropping surrounding text", () => {
     expect(splitHighlightedRange("Tea: whole milk; Coffee: whole milk", 25, 10)).toEqual([
       { match: false, text: "Tea: whole milk; Coffee: " },
@@ -91,6 +94,66 @@ describe("splitHighlightedRange / splitHighlightedSpan", () => {
     expect(splitHighlightedSpan("hello world", "missing")).toEqual([
       { match: false, text: "hello world" },
     ]);
+  });
+
+  it("splits §-delimited entries without leaking § or shifting patch highlights", () => {
+    expect(splitDiffEntries("用户偏好中文。§默认使用 TypeScript。")).toEqual([
+      [{ match: false, text: "用户偏好中文。" }],
+      [{ match: false, text: "默认使用 TypeScript。" }],
+    ]);
+
+    const source = "条目一：whole milk\n§\n条目二：Tea: whole milk; Coffee: whole milk\n§\n条目三";
+    const start = source.lastIndexOf("whole milk");
+    const entries = splitDiffEntries(source, { start, length: "whole milk".length });
+    expect(entries).toHaveLength(3);
+    expect(entries.flat().map((s) => s.text).join("")).not.toContain("§");
+    expect(entries[0]).toEqual([{ match: false, text: "条目一：whole milk" }]);
+    expect(entries[1]).toEqual([
+      { match: false, text: "条目二：Tea: whole milk; Coffee: " },
+      { match: true, text: "whole milk" },
+    ]);
+    expect(entries[2]).toEqual([{ match: false, text: "条目三" }]);
+  });
+
+  it("deduplicates single-operation heads and suppresses auto English summaries only when appropriate", () => {
+    expect(shouldHideOperationHead(SAMPLE_ITEMS[0]!, SAMPLE_ITEMS[0]!.operations[0]!)).toBe(true);
+    expect(shouldHideOperationHead(SAMPLE_ITEMS[1]!, SAMPLE_ITEMS[1]!.operations[0]!)).toBe(false);
+
+    const autoAdd = {
+      ...SAMPLE_ITEMS[0]!,
+      action: "add",
+      summary: "add to memory: 用户偏好简洁中文",
+      operations: [{ ...SAMPLE_ITEMS[0]!.operations[0]!, action: "add" as const }],
+    };
+    const autoRemoveUser = {
+      ...autoAdd,
+      target: "user",
+      action: "remove",
+      summary: "remove from user profile: 旧设置",
+    };
+    const autoPatchIn = {
+      ...autoAdd,
+      action: "patch",
+      summary: "patch in memory: entry matching: foo",
+    };
+    const autoReplace = {
+      ...autoAdd,
+      action: "replace",
+      summary: "replace in user profile: foo",
+    };
+    const batchItem = {
+      ...autoAdd,
+      action: "batch",
+      summary: "add to memory: batch",
+      operations: [autoAdd.operations[0]!, autoAdd.operations[0]!],
+    };
+
+    expect(shouldShowItemSummary(autoAdd)).toBe(false);
+    expect(shouldShowItemSummary(autoRemoveUser)).toBe(false);
+    expect(shouldShowItemSummary(autoPatchIn)).toBe(false);
+    expect(shouldShowItemSummary(autoReplace)).toBe(false);
+    expect(shouldShowItemSummary(SAMPLE_ITEMS[0]!)).toBe(true);
+    expect(shouldShowItemSummary(batchItem)).toBe(true);
   });
 });
 
@@ -118,8 +181,10 @@ describe("PendingMemoryDialog", () => {
     );
 
     const first = await screen.findByTestId("pending-memory-item-a1b2c3d4");
-    expect(within(first).getAllByText("MEMORY.md").length).toBeGreaterThan(0);
-    expect(within(first).getAllByText("修改").length).toBeGreaterThan(0);
+    // Single clean operation matching card target/action hides redundant inner operationHead.
+    expect(within(first).getAllByText("MEMORY.md")).toHaveLength(1);
+    expect(within(first).getAllByText("修改")).toHaveLength(1);
+    expect(within(first).queryByTestId("pending-memory-operation-head")).toBeNull();
     expect(within(first).getByText("后台记忆整理")).toBeTruthy();
     expect(within(first).getByTestId("pending-memory-diff-remove").textContent).toContain(
       "Tea: whole milk; Coffee: whole milk",
@@ -136,11 +201,109 @@ describe("PendingMemoryDialog", () => {
     );
 
     const second = screen.getByTestId("pending-memory-item-deadbeef");
+    // Single stale operation retains inner operationHead to surface operation-level warning.
+    expect(within(second).getByTestId("pending-memory-operation-head")).toBeTruthy();
     expect(within(second).getAllByText("USER.md").length).toBeGreaterThan(0);
     expect(within(second).getAllByText("新增").length).toBeGreaterThan(0);
     expect(within(second).getByText("对话写入")).toBeTruthy();
     expect(within(second).getByTestId("pending-memory-stale-deadbeef")).toBeTruthy();
     expect(within(second).getByTestId("pending-memory-unpinned-deadbeef")).toBeTruthy();
+  });
+
+  it("hides auto-generated English summaries, keeps multi-op headers, and splits § entries cleanly", async () => {
+    mockFetchJSON.mockResolvedValue({
+      write_approval: true,
+      items: [
+        {
+          id: "single-del",
+          origin: "foreground",
+          target: "memory",
+          action: "remove",
+          created_at: Math.floor(Date.now() / 1000) - 10,
+          summary: "remove from memory: 用户偏好简体中文。§默认使用 TypeScript。",
+          stale: false,
+          unpinned: false,
+          operations: [
+            {
+              action: "remove" as const,
+              target: "memory" as const,
+              before: "用户偏好简体中文。§默认使用 TypeScript。",
+              after: null,
+              old_text: null,
+              new_text: null,
+              pinned: true,
+              stale: false,
+            },
+          ],
+        },
+        {
+          id: "multi-batch",
+          origin: "background_review",
+          target: "memory",
+          action: "batch",
+          created_at: Math.floor(Date.now() / 1000) - 5,
+          summary: "批量整理 2 条记忆",
+          stale: false,
+          unpinned: false,
+          operations: [
+            {
+              action: "add" as const,
+              target: "memory" as const,
+              before: null,
+              after: "第一条新增记忆",
+              old_text: null,
+              new_text: null,
+              pinned: true,
+              stale: false,
+            },
+            {
+              action: "patch" as const,
+              target: "user" as const,
+              before: "条目甲\n§\n默认编辑器：Vim",
+              after: "条目甲\n§\n默认编辑器：Neovim",
+              old_text: "Vim",
+              new_text: "Neovim",
+              pinned: true,
+              stale: false,
+            },
+          ],
+        },
+      ],
+    });
+
+    const qc = createQueryClient();
+    render(
+      <QueryClientProvider client={qc}>
+        <PendingMemoryDialog open onOpenChange={() => {}} />
+      </QueryClientProvider>,
+    );
+
+    const singleCard = await screen.findByTestId("pending-memory-item-single-del");
+    expect(within(singleCard).queryByTestId("pending-memory-summary-single-del")).toBeNull();
+    expect(within(singleCard).queryByTestId("pending-memory-operation-head")).toBeNull();
+    expect(within(singleCard).getAllByText("MEMORY.md")).toHaveLength(1);
+    expect(within(singleCard).getAllByText("删除")).toHaveLength(1);
+
+    const removeEntries = within(singleCard).getByTestId("pending-memory-diff-entries-remove");
+    const listItems = within(removeEntries).getAllByRole("listitem");
+    expect(listItems).toHaveLength(2);
+    expect(listItems[0]?.textContent).toBe("用户偏好简体中文。");
+    expect(listItems[1]?.textContent).toBe("默认使用 TypeScript。");
+    expect(singleCard.textContent).not.toContain("§");
+
+    const batchCard = screen.getByTestId("pending-memory-item-multi-batch");
+    expect(within(batchCard).getByTestId("pending-memory-summary-multi-batch").textContent).toBe(
+      "批量整理 2 条记忆",
+    );
+    expect(within(batchCard).getAllByTestId("pending-memory-operation-head")).toHaveLength(2);
+    const batchOps = within(batchCard).getAllByTestId("pending-memory-operation");
+    expect(within(batchOps[1]!).getByTestId("pending-memory-diff-remove").querySelector("mark")?.textContent).toBe(
+      "Vim",
+    );
+    expect(within(batchOps[1]!).getByTestId("pending-memory-diff-add").querySelector("mark")?.textContent).toBe(
+      "Neovim",
+    );
+    expect(batchCard.textContent).not.toContain("§");
   });
 
   it("approves and discards individual pending entries and refreshes queries", async () => {

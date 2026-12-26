@@ -310,7 +310,7 @@ export function QqRoute() {
                   <span>
                     1）在「开发管理 → IP 白名单」配置当前出口公网 IP，否则预检或连接会返回鉴权/403 失败；
                     2）未正式发布前，请在沙箱配置中添加测试 QQ 号和测试群（避免 4914）；
-                    3）在能力配置中开通私聊与群聊 `@` 事件权限（避免 4014）。
+                    3）在能力配置中开通私聊与群聊 <code>@</code> 事件权限（避免 4014）。
                   </span>
                   <div>
                     <button className={s.inlineBtn} type="button" onClick={() => openExternal(QQ_OPEN_PLATFORM_URL)}>
@@ -326,7 +326,7 @@ export function QqRoute() {
                 </Field>
                 <div className={s.advancedHint}>
                   <b>保存前两步无状态 HTTP 预检</b>
-                  <span>点击“验证并保存”会先校验 AppID/AppSecret 换取访问令牌并请求 `/gateway` 确认网关权限，校验失败绝不修改 `.env` 也不会重启网关。</span>
+                  <span>点击“验证并保存”会先校验 AppID/AppSecret 换取访问令牌并请求 <code>/gateway</code> 确认网关权限，校验失败绝不修改 <code>.env</code> 也不会重启网关。</span>
                 </div>
                 <div className={s.sectionActions}>
                   <button className={`${s.btn} ${s.primary}`} type="button" onClick={saveManual} disabled={busy || !appId.trim() || !appSecret.trim()}>
@@ -364,8 +364,8 @@ export function QqRoute() {
                 onChange={(e) => toggleGroupChat(e.target.checked)}
               />
               <span>
-                <b>允许在 QQ 群聊中 `@机器人`</b>
-                {" "}（开启后写入 <code>QQ_GROUP_POLICY=open</code>；关闭时默认保持安全策略 <code>pairing</code>。请确认已在 QQ 开放平台开通群聊 `@` 事件权限并将测试群加入沙箱。）
+                <b>允许在 QQ 群聊中 <code>@机器人</code></b>
+                {" "}（开启后写入 <code>QQ_GROUP_POLICY=open</code>；关闭时默认保持安全策略 <code>pairing</code>。请确认已在 QQ 开放平台开通群聊 <code>@</code> 事件权限并将测试群加入沙箱。）
               </span>
             </label>
             <QrSaveFeedback

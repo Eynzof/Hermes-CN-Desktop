@@ -344,6 +344,14 @@
   overflow: hidden;
 }
 
+@media (min-width: 1280px) {
+  .drawer {
+    flex: 0 0 min(680px, 50%);
+    width: min(680px, 50%);
+    max-width: 56%;
+  }
+}
+
 .drawerHeader {
   flex: 0 0 auto;
   display: flex;
