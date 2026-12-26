@@ -390,6 +390,40 @@ describe("assistant display profile atoms (persisted)", () => {
     expect(store.get(assistantAvatarDataUrlAtom)).toBe("");
     expect(uiStore.readUiValue("hermes.assistant-avatar-data-url", "fallback")).toBe("");
   });
+
+  it("falls back to the default blob avatar with theme-aware background when unset", async () => {
+    const {
+      DEFAULT_ASSISTANT_BLOB_ID,
+      assistantAvatarDataUrlAtom,
+      assistantAvatarEffectiveAtom,
+    } = await loadUi();
+    const { DEFAULT_THEME_CONFIG, themeAtom } = await import("@hermes/shared-ui");
+    const { blobAvatar, blobIdOf } = await import("@/lib/bots/blob-avatars");
+    const store = createStore();
+
+    expect(DEFAULT_ASSISTANT_BLOB_ID).toBe(blobIdOf("default"));
+
+    const lightUrl = store.get(assistantAvatarEffectiveAtom);
+    expect(lightUrl.startsWith("data:image/svg+xml;charset=utf-8,")).toBe(true);
+    const lightSvg = decodeURIComponent(lightUrl.replace(/^data:image\/svg\+xml;charset=utf-8,/, ""));
+    expect(lightSvg).toContain('<rect width="64" height="64" fill="#ececeb"/>');
+    expect(lightSvg).toContain(
+      blobAvatar(DEFAULT_ASSISTANT_BLOB_ID).svg.replace(/^<svg[^>]*>/, "").replace(/<\/svg>$/, ""),
+    );
+
+    store.set(themeAtom, { ...DEFAULT_THEME_CONFIG, theme: "dark-modern" });
+    const darkSvg = decodeURIComponent(
+      store.get(assistantAvatarEffectiveAtom).replace(/^data:image\/svg\+xml;charset=utf-8,/, ""),
+    );
+    expect(darkSvg).toContain('<rect width="64" height="64" fill="#2a2a2a"/>');
+
+    const customAvatar = "data:image/png;base64,AAAA";
+    store.set(assistantAvatarDataUrlAtom, customAvatar);
+    expect(store.get(assistantAvatarEffectiveAtom)).toBe(customAvatar);
+
+    store.set(assistantAvatarDataUrlAtom, "");
+    expect(store.get(assistantAvatarEffectiveAtom)).toContain("data:image/svg+xml;charset=utf-8,");
+  });
 });
 
 describe("persisted atoms follow late ui-store hydration (#480)", () => {

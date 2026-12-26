@@ -3654,6 +3654,8 @@ button.providerWebsiteButton:hover {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
+  background: var(--h-bg-chip);
   color: var(--h-text-3);
 }
 
