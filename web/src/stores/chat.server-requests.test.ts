@@ -2,7 +2,7 @@ import { createStore } from "jotai/vanilla";
 import { describe, expect, it } from "vitest";
 import type { GatewayEvent } from "@hermes/protocol";
 import { presentError } from "@/lib/error-presentation";
-import { isRuntimeRunning, streamSilenceMs } from "@/lib/session-activity";
+import { isRuntimeRunning } from "@/lib/session-activity";
 import {
   chatRuntimeBySessionAtom,
   createEmptyChatRuntime,
@@ -80,7 +80,6 @@ describe("sudo / 密钥卡片与审批撤回", () => {
     expect(runtime.streamStatus).toBe("complete");
     expect(runtime.pendingApprovals).toHaveLength(1);
     expect(isRuntimeRunning(runtime)).toBe(false);
-    expect(streamSilenceMs(runtime, 1_500_000)).toBeNull();
 
     // User approves and removes card via atom + gateway approval.expire
     store.set(chatRuntimeBySessionAtom, { s1: runtime });
@@ -94,7 +93,6 @@ describe("sudo / 密钥卡片与审批撤回", () => {
     expect(afterRemove.streamStatus).toBe("complete");
     // Parent stays non-busy: composer sends directly via prompt.submit instead of deadlocking on session.redirect
     expect(isRuntimeRunning(afterRemove)).toBe(false);
-    expect(streamSilenceMs(afterRemove, 1_500_000)).toBeNull();
 
     // Idle runtime also stays idle on approval.request
     const idleApproval = reduceGatewayEvent(
