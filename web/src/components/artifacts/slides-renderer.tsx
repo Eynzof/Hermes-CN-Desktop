@@ -77,6 +77,7 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
         return;
       }
       if (event.key === "Escape" && fullscreen) {
+        if (event.isComposing || event.keyCode === 229) return;
         event.preventDefault();
         exitFullscreen();
         return;

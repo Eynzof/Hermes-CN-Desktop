@@ -134,7 +134,16 @@ export function MarkdownRendererView({
               </button>
             </Popover.Trigger>
             <Popover.Portal>
-              <Popover.Content className={s.exportPopover} align="start" side="bottom">
+              <Popover.Content
+                className={s.exportPopover}
+                align="start"
+                side="bottom"
+                onEscapeKeyDown={(event) => {
+                  if (event.isComposing || event.keyCode === 229) {
+                    event.preventDefault();
+                  }
+                }}
+              >
                 <button
                   type="button"
                   className={s.exportMenuItem}

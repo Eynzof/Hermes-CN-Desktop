@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   AiDatabaseIcon,
@@ -128,21 +128,57 @@ export function ArtifactsLibrary() {
       });
   }, [items, sandboxQuery.data]);
 
-  const selectArtifact = (slug: string | null) => {
-    lastUrlSlugRef.current = slug;
-    setSelectedSlug(slug);
-    setSelectedVersion(null);
-    setDrawerView("preview");
-    setSearchParams(
-      (prev) => {
-        const next = new URLSearchParams(prev);
-        if (slug) next.set("slug", slug);
-        else next.delete("slug");
-        return next;
-      },
-      { replace: true },
-    );
-  };
+  const selectArtifact = useCallback(
+    (slug: string | null) => {
+      lastUrlSlugRef.current = slug;
+      setSelectedSlug(slug);
+      setSelectedVersion(null);
+      setDrawerView("preview");
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (slug) next.set("slug", slug);
+          else next.delete("slug");
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
+  // Close the right preview drawer on Escape unless an IME composition,
+  // editable input, or inner overlay (export popover, confirm dialog, lightbox,
+  // or fullscreen slides deck) handles Escape first.
+  useEffect(() => {
+    if (!selectedSlug) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.defaultPrevented) return;
+      if (lightboxIndex !== null) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper], [data-testid="artifact-slides-renderer"][data-fullscreen="true"]',
+        )
+      ) {
+        return;
+      }
+      event.preventDefault();
+      selectArtifact(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lightboxIndex, selectArtifact, selectedSlug]);
 
   const handleReindex = async () => {
     setStatusNotice(null);
@@ -257,6 +293,16 @@ export function ArtifactsLibrary() {
                   placeholder="搜索产物标题、摘要或代码…"
                   value={searchInput}
                   onChange={(event) => setSearchInput(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Escape") return;
+                    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                    if (searchInput) {
+                      event.preventDefault();
+                      setSearchInput("");
+                    } else {
+                      event.currentTarget.blur();
+                    }
+                  }}
                 />
               </label>
 
