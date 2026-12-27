@@ -25,7 +25,11 @@ import {
   type MentionTarget,
 } from "@/lib/group-chat/mentions";
 import { fileFromDesktopPath, groupAttachmentProblem } from "@/lib/group-chat/attachments";
-import { filesFromClipboardData, imageFileFromClipboardData, readClipboardImageAsFile } from "@/lib/clipboard-image";
+import {
+  handleComposerPaste,
+  insertTextAtSelection,
+  readClipboardImageAsFile,
+} from "@/lib/clipboard-image";
 import type { ComposerAttachment } from "@/components/chat/composer-types";
 import {
   AttachmentTray,
@@ -192,21 +196,22 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
 
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (!canAttach) return;
-    const data = event.clipboardData;
-    const pasted = filesFromClipboardData(data);
-    const image = pasted.length ? null : imageFileFromClipboardData(data);
-    if (pasted.length || image) {
-      event.preventDefault();
-      addFiles(pasted.length ? pasted : [image!]);
-      return;
-    }
-    if (!data.getData("text/plain")) {
-      // 桌面端截图有时不进网页剪贴板，找桌面端要一次。
-      event.preventDefault();
-      void readClipboardImageAsFile(null).then((file) => {
-        if (file) addFiles([file]);
-      });
-    }
+    const el = textarea.current;
+    const pasteStart = el?.selectionStart ?? value.length;
+    const pasteEnd = el?.selectionEnd ?? value.length;
+    const expectedValue = el?.value ?? value;
+    handleComposerPaste(event, {
+      onFiles: addFiles,
+      onPaths: addPaths,
+      onFallbackText: (rawText) => {
+        const target = textarea.current;
+        const current = target?.value ?? expectedValue;
+        const start = current === expectedValue ? pasteStart : (target?.selectionStart ?? current.length);
+        const end = current === expectedValue ? pasteEnd : (target?.selectionEnd ?? current.length);
+        const next = insertTextAtSelection(current, start, end, rawText);
+        setText(next.text, next.cursor);
+      },
+    });
   };
 
   const onDrop = (event: DragEvent<HTMLDivElement>) => {

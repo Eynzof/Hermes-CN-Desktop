@@ -156,6 +156,60 @@ describe("群聊输入框的附件（复用普通对话输入框的附件条）"
     expect(screen.queryByRole("button", { name: "添加附件" })).toBeNull();
     expect(screen.queryByRole("button", { name: "添加剪贴板图片" })).toBeNull();
   });
+
+  it("粘贴 Finder / 微信伪文本图片名时通过桌面端剪贴板读取并附加", async () => {
+    const readClipboardMedia = vi.fn(async () => ({
+      kind: "files" as const,
+      paths: ["/tmp/wechat_shot.png"],
+    }));
+    const readFileDataUrl = vi.fn(
+      async () =>
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b8AAAAASUVORK5CYII=",
+    );
+    Object.assign(window, {
+      hermesDesktop: { windowType: "tauri", readClipboardMedia, readFileDataUrl },
+    });
+    try {
+      render(<Harness />);
+      const input = screen.getByRole("textbox", { name: "群聊消息" }) as HTMLTextAreaElement;
+      fireEvent.paste(input, {
+        clipboardData: {
+          files: [],
+          items: [],
+          types: ["text/plain"],
+          getData: (type: string) => (type === "text/plain" ? "wechat_shot.png" : ""),
+        },
+      });
+      const tray = await screen.findByTestId("group-attachment-tray");
+      expect(within(tray).getByText("wechat_shot.png")).toBeTruthy();
+      expect(input.value).toBe("");
+    } finally {
+      delete (window as { hermesDesktop?: unknown }).hermesDesktop;
+    }
+  });
+
+  it("粘贴普通文件名文字且剪贴板无图片时自动回填到光标处", async () => {
+    const readClipboardMedia = vi.fn(async () => ({ kind: "none" as const }));
+    Object.assign(window, { hermesDesktop: { windowType: "tauri", readClipboardMedia } });
+    try {
+      render(<Harness />);
+      const input = screen.getByRole("textbox", { name: "群聊消息" }) as HTMLTextAreaElement;
+      fireEvent.change(input, { target: { value: "看看 " } });
+      input.setSelectionRange(3, 3);
+      fireEvent.paste(input, {
+        clipboardData: {
+          files: [],
+          items: [],
+          types: ["text/plain"],
+          getData: (type: string) => (type === "text/plain" ? "icon.png" : ""),
+        },
+      });
+      await screen.findByDisplayValue("看看 icon.png");
+      expect(screen.queryByTestId("group-attachment-tray")).toBeNull();
+    } finally {
+      delete (window as { hermesDesktop?: unknown }).hermesDesktop;
+    }
+  });
 });
 
 describe("群聊输入框在成员回答时", () => {

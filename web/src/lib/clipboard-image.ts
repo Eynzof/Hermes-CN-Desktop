@@ -1,4 +1,5 @@
-import { isLikelyImageUrl } from "@/lib/composer-url";
+import { isLikelyImageUrl, isSingleUrl } from "@/lib/composer-url";
+import type { ClipboardImagePayload, ClipboardMediaResult } from "@/lib/runtime";
 
 export interface NativeClipboardImage {
   rgba(): Promise<Uint8Array>;
@@ -18,12 +19,93 @@ export interface ReadClipboardImageOptions {
   now?: () => Date;
 }
 
-function timestampName(now: () => Date): string {
-  return `clipboard-${now().toISOString().replace(/[:.]/g, "-")}.png`;
+export interface ClipboardPasteSnapshot {
+  files: File[];
+  text: string;
+  html: string;
+  types: string[];
+}
+
+export type ResolvedPasteMedia =
+  | { kind: "files"; files: File[] }
+  | { kind: "paths"; paths: string[] }
+  | { kind: "bundle"; paths: string[]; files: File[] }
+  | { kind: "none" };
+
+export interface ResolvePasteMediaOptions extends ReadClipboardImageOptions {
+  readClipboardMedia?: () => Promise<ClipboardMediaResult | null | undefined>;
+  readWebClipboard?: () => Promise<readonly ClipboardItem[]>;
+}
+
+export interface ComposerPasteHandlers {
+  onFiles: (files: File[]) => void;
+  onPaths: (paths: string[]) => void | Promise<void>;
+  onFallbackText?: (text: string) => void;
+}
+
+export interface HandleComposerPasteResult {
+  handled: boolean;
+  pending?: Promise<void>;
+}
+
+const MAX_CLIPBOARD_IMAGE_BYTES = 25 * 1024 * 1024;
+const MAX_CLIPBOARD_MEDIA_ITEMS = 16;
+const MAX_IMAGE_TEXT_LINES = 20;
+const MAX_BARE_FILENAME_LENGTH = 260;
+
+const IMAGE_FILE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp|tiff?|heic|heif|avif|apng)$/i;
+const SENTENCE_PUNCT_RE = /[，。！？；,;!?]/;
+const NATIVE_IMAGE_CLIPBOARD_TYPES = new Set([
+  "files",
+  "public.png",
+  "public.jpeg",
+  "public.tiff",
+  "public.heic",
+  "public.heif",
+  "public.file-url",
+  "org.webmproject.webp",
+  "com.compuserve.gif",
+  "com.microsoft.bmp",
+  "nsfilenamespboardtype",
+  "text/uri-list",
+]);
+
+const SAFE_RASTER_MIME_EXT: Record<string, { mime: string; ext: string }> = {
+  "image/png": { mime: "image/png", ext: "png" },
+  "image/jpeg": { mime: "image/jpeg", ext: "jpg" },
+  "image/jpg": { mime: "image/jpeg", ext: "jpg" },
+  "image/webp": { mime: "image/webp", ext: "webp" },
+  "image/gif": { mime: "image/gif", ext: "gif" },
+  "image/bmp": { mime: "image/bmp", ext: "bmp" },
+  "image/x-ms-bmp": { mime: "image/bmp", ext: "bmp" },
+  "image/avif": { mime: "image/avif", ext: "avif" },
+};
+
+const WEB_CLIPBOARD_IMAGE_MIMES = [
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+  "image/bmp",
+  "image/avif",
+] as const;
+
+function timestampName(now: () => Date, ext = "png", index = 0): string {
+  const stamp = now().toISOString().replace(/[:.]/g, "-");
+  return index > 0 ? `clipboard-${stamp}-${index + 1}.${ext}` : `clipboard-${stamp}.${ext}`;
 }
 
 function isImageFile(file: File): boolean {
   return file.type.startsWith("image/") || isLikelyImageUrl(file.name);
+}
+
+function safeGetClipboardData(clipboardData: DataTransfer | null | undefined, format: string): string {
+  if (!clipboardData || typeof clipboardData.getData !== "function") return "";
+  try {
+    return clipboardData.getData(format) ?? "";
+  } catch {
+    return "";
+  }
 }
 
 export function filesFromClipboardData(clipboardData?: DataTransfer | null): File[] {
@@ -55,6 +137,255 @@ export function imageFileFromClipboardData(clipboardData?: DataTransfer | null):
   }
 
   return null;
+}
+
+export function snapshotClipboardData(clipboardData?: DataTransfer | null): ClipboardPasteSnapshot {
+  return {
+    files: filesFromClipboardData(clipboardData),
+    text: safeGetClipboardData(clipboardData, "text/plain"),
+    html: safeGetClipboardData(clipboardData, "text/html"),
+    types: Array.from(clipboardData?.types ?? []),
+  };
+}
+
+function isSnapshot(value: unknown): value is ClipboardPasteSnapshot {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Array.isArray((value as ClipboardPasteSnapshot).files) &&
+    typeof (value as ClipboardPasteSnapshot).text === "string" &&
+    typeof (value as ClipboardPasteSnapshot).html === "string" &&
+    Array.isArray((value as ClipboardPasteSnapshot).types)
+  );
+}
+
+function stripMatchingQuotes(value: string): string {
+  if (
+    value.length >= 2 &&
+    ((value.startsWith("\"") && value.endsWith("\"")) ||
+      (value.startsWith("'") && value.endsWith("'")))
+  ) {
+    return value.slice(1, -1).trim();
+  }
+  return value;
+}
+
+function isSingleImageFileLine(rawLine: string): boolean {
+  const line = stripMatchingQuotes(rawLine.trim());
+  if (!line || line.includes("\t")) return false;
+
+  if (/^file:\/\//i.test(line)) {
+    try {
+      const parsed = new URL(line);
+      const decodedPath = decodeURIComponent(parsed.pathname);
+      return IMAGE_FILE_EXT_RE.test(decodedPath);
+    } catch {
+      return IMAGE_FILE_EXT_RE.test(line);
+    }
+  }
+
+  // HTTP(S) and other URL schemes are handled by the URL paste flow unless
+  // clipboard HTML or native types independently signal an image copy.
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(line)) {
+    return false;
+  }
+
+  // Local POSIX, home-relative, Windows drive, or UNC image path.
+  if (
+    line.startsWith("/") ||
+    line.startsWith("~/") ||
+    /^[A-Za-z]:[\\/]/.test(line) ||
+    line.startsWith("\\\\")
+  ) {
+    const filename = line.replace(/\\/g, "/").split("/").pop() ?? "";
+    return filename.length > 0 && IMAGE_FILE_EXT_RE.test(filename) && !filename.startsWith(".");
+  }
+
+  // Bare image filename placed in text/plain by Finder, WeChat, Snipaste, CleanShot, etc.
+  if (line.length > MAX_BARE_FILENAME_LENGTH) return false;
+  if (line.includes("/") || line.includes("\\") || line.includes(":")) return false;
+  if (SENTENCE_PUNCT_RE.test(line)) return false;
+  if (line.includes(" ") && line.length > 80) return false;
+  if (!IMAGE_FILE_EXT_RE.test(line)) return false;
+
+  const dot = line.lastIndexOf(".");
+  return dot > 0;
+}
+
+/**
+ * Returns true when `text/plain` looks like one or more image filenames, local
+ * image paths, or `file://` image URLs (the "pseudo-text" pattern written by
+ * Finder, Explorer, WeChat, Snipaste, CleanShot X, etc.).
+ */
+export function isLikelyImagePasteText(text: string): boolean {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0 || lines.length > MAX_IMAGE_TEXT_LINES) return false;
+  return lines.every(isSingleImageFileLine);
+}
+
+function decodeHtmlAttrEntities(value: string): string {
+  return value
+    .replace(/&amp;/gi, "&")
+    .replace(/&#38;/g, "&")
+    .replace(/&#x26;/gi, "&")
+    .replace(/&quot;/gi, "\"")
+    .replace(/&#39;|&apos;/gi, "'");
+}
+
+function htmlVisibleTextOutsideImg(html: string): string {
+  return html
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(head|style|script|title)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * True when clipboard HTML carries an `<img>` payload without substantial
+ * surrounding prose text (e.g. browser "Copy Image", WeChat/Feishu image copy,
+ * rich editor inline image copy). Prevents hijacking regular article copies
+ * that merely include an inline emoji or icon `<img>`.
+ */
+export function htmlHasStandaloneImage(html: string, plainText: string): boolean {
+  if (!html || !/<img\b/i.test(html)) return false;
+  const trimmedText = plainText.trim();
+  if (!trimmedText) return true;
+  if (isLikelyImagePasteText(trimmedText)) return true;
+  if (isSingleUrl(trimmedText)) return true;
+  return htmlVisibleTextOutsideImg(html).length === 0;
+}
+
+function base64ToUint8Array(base64: string): Uint8Array | null {
+  const compact = base64.replace(/\s+/g, "");
+  if (!compact) return null;
+  const maxB64Len = Math.ceil(MAX_CLIPBOARD_IMAGE_BYTES / 3) * 4 + 4;
+  if (compact.length > maxB64Len) return null;
+  try {
+    const binary = atob(compact);
+    if (binary.length === 0 || binary.length > MAX_CLIPBOARD_IMAGE_BYTES) return null;
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+function payloadToFile(payload: ClipboardImagePayload, fallbackNow: () => Date, index: number): File | null {
+  const normalizedMime = payload.mime.split(";")[0]?.trim().toLowerCase() ?? "";
+  const safe = SAFE_RASTER_MIME_EXT[normalizedMime];
+  if (!safe) return null;
+  const bytes = base64ToUint8Array(payload.dataBase64);
+  if (!bytes) return null;
+  const filename = payload.filename?.trim() || timestampName(fallbackNow, safe.ext, index);
+  return new File([bytes as BlobPart], filename, { type: safe.mime });
+}
+
+/**
+ * Extract safe raster `<img src="data:image/...;base64,...">` images from
+ * clipboard HTML, rejecting non-image MIME types, SVG, malformed base64, and
+ * oversized payloads.
+ */
+export function extractDataUrlImagesFromHtml(
+  html: string,
+  options: { now?: () => Date; maxCount?: number } = {},
+): File[] {
+  if (!html || !/<img\b/i.test(html)) return [];
+  const now = options.now ?? (() => new Date());
+  const maxCount = options.maxCount ?? MAX_CLIPBOARD_MEDIA_ITEMS;
+  const files: File[] = [];
+
+  for (const tagMatch of html.matchAll(/<img\b[^>]*>/gi)) {
+    if (files.length >= maxCount) break;
+    const srcMatch = tagMatch[0].match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i);
+    const rawSrc = srcMatch?.[1] ?? srcMatch?.[2] ?? srcMatch?.[3] ?? "";
+    const src = decodeHtmlAttrEntities(rawSrc.trim());
+    if (!/^data:/i.test(src)) continue;
+
+    const comma = src.indexOf(",");
+    if (comma < 0) continue;
+    const meta = src.slice(5, comma);
+    const payload = src.slice(comma + 1);
+    const parts = meta.split(";").map((part) => part.trim().toLowerCase());
+    const mime = parts[0] ?? "";
+    const isBase64 = parts.slice(1).includes("base64");
+    const safe = SAFE_RASTER_MIME_EXT[mime];
+    if (!safe || !isBase64) continue;
+
+    const bytes = base64ToUint8Array(payload);
+    if (!bytes) continue;
+
+    files.push(
+      new File([bytes as BlobPart], timestampName(now, safe.ext, files.length), {
+        type: safe.mime,
+      }),
+    );
+  }
+
+  return files;
+}
+
+export function hasNativeImageClipboardType(types: readonly string[]): boolean {
+  return types.some((type) => {
+    const normalized = type.trim().toLowerCase();
+    return normalized.startsWith("image/") || NATIVE_IMAGE_CLIPBOARD_TYPES.has(normalized);
+  });
+}
+
+function resolveDesktopClipboardMediaReader(
+  options?: ResolvePasteMediaOptions,
+): (() => Promise<ClipboardMediaResult | null | undefined>) | undefined {
+  if (options?.readClipboardMedia) return options.readClipboardMedia;
+  if (typeof window !== "undefined" && typeof window.hermesDesktop?.readClipboardMedia === "function") {
+    return () => window.hermesDesktop!.readClipboardMedia!();
+  }
+  return undefined;
+}
+
+function hasTauriRuntime(): boolean {
+  return typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
+}
+
+/**
+ * Decides whether a paste event with no direct `clipboardData.files` and no
+ * inline HTML data-URL image should be intercepted for an async native
+ * clipboard probe. Normal text/code pastes return `false` for zero latency.
+ */
+export function shouldProbeNativeClipboard(
+  snapshot: ClipboardPasteSnapshot,
+  options: ResolvePasteMediaOptions = {},
+): boolean {
+  if (options.nativeFallback === false) return false;
+  if (!snapshot.text.trim()) return true;
+
+  const hasDesktopBridge = Boolean(resolveDesktopClipboardMediaReader(options));
+  if (hasDesktopBridge) {
+    return (
+      isLikelyImagePasteText(snapshot.text) ||
+      hasNativeImageClipboardType(snapshot.types) ||
+      htmlHasStandaloneImage(snapshot.html, snapshot.text)
+    );
+  }
+
+  // Outside the desktop shell (plain browser), avoid prompting for clipboard
+  // read permissions on ordinary filename text unless explicit image/* types
+  // or a custom test reader is configured.
+  if (options.readNativeImage || options.readWebClipboard) {
+    return (
+      isLikelyImagePasteText(snapshot.text) ||
+      hasNativeImageClipboardType(snapshot.types) ||
+      htmlHasStandaloneImage(snapshot.html, snapshot.text)
+    );
+  }
+
+  return snapshot.types.some((type) => type.trim().toLowerCase().startsWith("image/"));
 }
 
 async function defaultReadNativeImage(): Promise<NativeClipboardImage> {
@@ -122,4 +453,189 @@ export async function readClipboardImageAsFile(
       // Closing a Tauri resource is best-effort only.
     }
   }
+}
+
+async function readImageFilesFromWebClipboard(options: ResolvePasteMediaOptions): Promise<File[]> {
+  const reader =
+    options.readWebClipboard ??
+    (typeof navigator !== "undefined" && typeof navigator.clipboard?.read === "function"
+      ? () => navigator.clipboard.read()
+      : undefined);
+  if (!reader) return [];
+
+  const now = options.now ?? (() => new Date());
+  try {
+    const items = await reader();
+    const files: File[] = [];
+    for (const item of items) {
+      if (files.length >= MAX_CLIPBOARD_MEDIA_ITEMS) break;
+      const mime = WEB_CLIPBOARD_IMAGE_MIMES.find((candidate) => item.types.includes(candidate));
+      if (!mime) continue;
+      const blob = await item.getType(mime);
+      if (!blob || blob.size === 0 || blob.size > MAX_CLIPBOARD_IMAGE_BYTES) continue;
+      const safe = SAFE_RASTER_MIME_EXT[mime];
+      if (!safe) continue;
+      files.push(new File([blob], timestampName(now, safe.ext, files.length), { type: safe.mime }));
+    }
+    return files;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Multi-path clipboard paste resolver supporting:
+ * 1. Direct `DataTransfer.files` / `items` (with WebView2 deduplication)
+ * 2. HTML `<img src="data:image/...">` inline raster images
+ * 3. Desktop native `readClipboardMedia()` (Finder/Explorer/WeChat/QQ/Snipaste/CleanShot
+ *    file references, raw PNG/JPEG/WebP/GIF, TIFF/HEIC -> PNG, HTML `file:///` refs)
+ * 4. Fallback to `tauri-plugin-clipboard-manager` / `navigator.clipboard.read()`
+ */
+export async function resolvePasteClipboardMedia(
+  clipboardData?: DataTransfer | ClipboardPasteSnapshot | null,
+  options: ResolvePasteMediaOptions = {},
+): Promise<ResolvedPasteMedia> {
+  const snapshot = isSnapshot(clipboardData)
+    ? clipboardData
+    : snapshotClipboardData(clipboardData);
+  const now = options.now ?? (() => new Date());
+
+  if (snapshot.files.length > 0) {
+    return { kind: "files", files: snapshot.files };
+  }
+
+  if (htmlHasStandaloneImage(snapshot.html, snapshot.text)) {
+    const dataUrlFiles = extractDataUrlImagesFromHtml(snapshot.html, { now });
+    if (dataUrlFiles.length > 0) {
+      return { kind: "files", files: dataUrlFiles };
+    }
+  }
+
+  if (!shouldProbeNativeClipboard(snapshot, options)) {
+    return { kind: "none" };
+  }
+
+  const desktopReader = resolveDesktopClipboardMediaReader(options);
+  if (desktopReader) {
+    try {
+      const native = await desktopReader();
+      if (native) {
+        if (native.kind === "files" && native.paths.length > 0) {
+          return { kind: "paths", paths: native.paths };
+        }
+        if (native.kind === "image") {
+          const file = payloadToFile(native, now, 0);
+          if (file) return { kind: "files", files: [file] };
+        }
+        if (native.kind === "bundle") {
+          const files = native.images
+            .map((item, index) => payloadToFile(item, now, index))
+            .filter((file): file is File => file !== null);
+          if (native.paths.length > 0 && files.length > 0) {
+            return { kind: "bundle", paths: native.paths, files };
+          }
+          if (native.paths.length > 0) {
+            return { kind: "paths", paths: native.paths };
+          }
+          if (files.length > 0) {
+            return { kind: "files", files };
+          }
+        }
+        if (native.kind === "none" && !options.readNativeImage) {
+          // Rust `read_clipboard_media` already performed the plugin RGBA fallback
+          // and explicitly guarded against Finder/Explorer non-image file icons.
+          return { kind: "none" };
+        }
+      }
+    } catch {
+      // Fall through to legacy plugin / Web Clipboard fallback if IPC fails.
+    }
+  }
+
+  if (options.readNativeImage || hasTauriRuntime()) {
+    const legacyImage = await readClipboardImageAsFile(null, options);
+    if (legacyImage) {
+      return { kind: "files", files: [legacyImage] };
+    }
+  }
+
+  const webFiles = await readImageFilesFromWebClipboard(options);
+  if (webFiles.length > 0) {
+    return { kind: "files", files: webFiles };
+  }
+
+  return { kind: "none" };
+}
+
+export function insertTextAtSelection(
+  current: string,
+  start: number,
+  end: number,
+  inserted: string,
+): { text: string; cursor: number } {
+  const safeStart = Math.max(0, Math.min(start, current.length));
+  const safeEnd = Math.max(safeStart, Math.min(end, current.length));
+  return {
+    text: `${current.slice(0, safeStart)}${inserted}${current.slice(safeEnd)}`,
+    cursor: safeStart + inserted.length,
+  };
+}
+
+/**
+ * Unified paste handler shared by `GooseComposer` and `GroupComposer`.
+ * Synchronously passes through normal text/code pastes without interception;
+ * intercepts direct files, HTML data-URL images, and candidate native-image
+ * pastes (restoring original text at the caret if native probing finds none).
+ */
+export function handleComposerPaste(
+  event: {
+    clipboardData: DataTransfer | null;
+    preventDefault: () => void;
+  },
+  handlers: ComposerPasteHandlers,
+  options: ResolvePasteMediaOptions = {},
+): HandleComposerPasteResult {
+  const snapshot = snapshotClipboardData(event.clipboardData);
+  const now = options.now ?? (() => new Date());
+
+  if (snapshot.files.length > 0) {
+    event.preventDefault();
+    handlers.onFiles(snapshot.files);
+    return { handled: true };
+  }
+
+  if (htmlHasStandaloneImage(snapshot.html, snapshot.text)) {
+    const dataUrlFiles = extractDataUrlImagesFromHtml(snapshot.html, { now });
+    if (dataUrlFiles.length > 0) {
+      event.preventDefault();
+      handlers.onFiles(dataUrlFiles);
+      return { handled: true };
+    }
+  }
+
+  if (!shouldProbeNativeClipboard(snapshot, options)) {
+    return { handled: false };
+  }
+
+  event.preventDefault();
+  const pending = resolvePasteClipboardMedia(snapshot, options).then(async (resolved) => {
+    if (resolved.kind === "files") {
+      handlers.onFiles(resolved.files);
+      return;
+    }
+    if (resolved.kind === "paths") {
+      await handlers.onPaths(resolved.paths);
+      return;
+    }
+    if (resolved.kind === "bundle") {
+      if (resolved.paths.length > 0) await handlers.onPaths(resolved.paths);
+      if (resolved.files.length > 0) handlers.onFiles(resolved.files);
+      return;
+    }
+    if (snapshot.text) {
+      handlers.onFallbackText?.(snapshot.text);
+    }
+  });
+
+  return { handled: true, pending };
 }

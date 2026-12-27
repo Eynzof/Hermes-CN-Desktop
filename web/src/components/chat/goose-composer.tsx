@@ -119,7 +119,11 @@ import { WorkspacePickerModal } from "@/components/composer/workspace-picker";
 import { CWD_BUSY_MESSAGE } from "@/lib/session-workspace";
 import { UrlDialog } from "@/components/composer/url-dialog";
 import { isSingleUrl, urlReferenceText } from "@/lib/composer-url";
-import { filesFromClipboardData, imageFileFromClipboardData, readClipboardImageAsFile } from "@/lib/clipboard-image";
+import {
+  handleComposerPaste,
+  insertTextAtSelection,
+  readClipboardImageAsFile,
+} from "@/lib/clipboard-image";
 import { downloadExternalImageFile } from "@/lib/transport";
 import { runtime } from "@/lib/runtime";
 import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
@@ -1236,35 +1240,49 @@ export function GooseComposer({
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (controlsDisabled) return;
-    const clipboardData = event.clipboardData;
-    const text = clipboardData.getData("text/plain");
-    const pastedFiles = filesFromClipboardData(clipboardData);
-    if (pastedFiles.length) {
-      event.preventDefault();
-      addBrowserFiles(pastedFiles);
-      return;
-    }
-    const pastedImage = imageFileFromClipboardData(clipboardData);
-    if (pastedImage) {
-      event.preventDefault();
-      addBrowserFiles([pastedImage]);
-      return;
-    }
-    if (!text) {
-      event.preventDefault();
-      void readClipboardImageAsFile(null).then((file) => {
-        if (!file) return;
-        addBrowserFiles([file]);
+    const textarea = textareaRef.current;
+    const pasteStart = textarea?.selectionStart ?? selectionStart;
+    const pasteEnd = textarea?.selectionEnd ?? selectionEnd;
+    const expectedValue = textarea?.value ?? value;
+    const text = event.clipboardData?.getData("text/plain") ?? "";
+
+    const restoreFallbackText = (rawText: string) => {
+      if (mentionPicker && !mentionPicker.disabled && isSingleUrl(rawText)) {
+        setUrlDialog({ url: rawText.trim(), start: pasteStart, end: pasteEnd });
+        return;
+      }
+      const el = textareaRef.current;
+      const current = el?.value ?? expectedValue;
+      const start = current === expectedValue ? pasteStart : (el?.selectionStart ?? current.length);
+      const end = current === expectedValue ? pasteEnd : (el?.selectionEnd ?? current.length);
+      const next = insertTextAtSelection(current, start, end, rawText);
+      setValue(next.text);
+      setSelectionStart(next.cursor);
+      setSelectionEnd(next.cursor);
+      setDismissedSlashToken("");
+      setDismissedMentionToken("");
+      window.requestAnimationFrame(() => {
+        const target = textareaRef.current;
+        if (!target) return;
+        target.focus();
+        target.setSelectionRange(next.cursor, next.cursor);
+        setSelectionStart(next.cursor);
+        setSelectionEnd(next.cursor);
       });
-      return;
-    }
+    };
+
+    const result = handleComposerPaste(event, {
+      onFiles: addBrowserFiles,
+      onPaths: addPathAttachments,
+      onFallbackText: restoreFallbackText,
+    });
+    if (result.handled) return;
+
     // A bare-URL paste offers to attach it as an `@url:` reference (only where
     // backend ref expansion is wired, i.e. a mention source is present).
-    if (mentionPicker && !mentionPicker.disabled) {
-      if (text && isSingleUrl(text)) {
-        event.preventDefault();
-        setUrlDialog({ url: text.trim(), start: selectionStart, end: selectionEnd });
-      }
+    if (mentionPicker && !mentionPicker.disabled && text && isSingleUrl(text)) {
+      event.preventDefault();
+      setUrlDialog({ url: text.trim(), start: pasteStart, end: pasteEnd });
     }
   };
 

@@ -1,15 +1,29 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  extractDataUrlImagesFromHtml,
   filesFromClipboardData,
+  handleComposerPaste,
+  htmlHasStandaloneImage,
   imageFileFromClipboardData,
+  insertTextAtSelection,
+  isLikelyImagePasteText,
   readClipboardImageAsFile,
+  resolvePasteClipboardMedia,
+  shouldProbeNativeClipboard,
+  snapshotClipboardData,
   type NativeClipboardImage,
 } from "./clipboard-image";
+
+const SAMPLE_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b8AAAAASUVORK5CYII=";
+const FIXED_NOW = () => new Date("2026-06-14T01:02:03.004Z");
 
 function clipboardDataWithFile(file: File): DataTransfer {
   return {
     files: [file],
     items: [],
+    types: ["Files"],
+    getData: () => "",
   } as unknown as DataTransfer;
 }
 
@@ -21,6 +35,40 @@ function clipboardDataWithItem(file: File): DataTransfer {
       type: file.type,
       getAsFile: () => file,
     }],
+    types: ["Files"],
+    getData: () => "",
+  } as unknown as DataTransfer;
+}
+
+function makeClipboardData({
+  files = [],
+  items = [],
+  text = "",
+  html = "",
+  types,
+}: {
+  files?: File[];
+  items?: Array<{ kind: string; type: string; getAsFile: () => File | null }>;
+  text?: string;
+  html?: string;
+  types?: string[];
+} = {}): DataTransfer {
+  const inferredTypes =
+    types ??
+    [
+      ...(files.length || items.some((i) => i.kind === "file") ? ["Files"] : []),
+      ...(text ? ["text/plain"] : []),
+      ...(html ? ["text/html"] : []),
+    ];
+  return {
+    files,
+    items,
+    types: inferredTypes,
+    getData: (format: string) => {
+      if (format === "text/plain") return text;
+      if (format === "text/html") return html;
+      return "";
+    },
   } as unknown as DataTransfer;
 }
 
@@ -84,7 +132,7 @@ describe("clipboard image helpers", () => {
     const out = await readClipboardImageAsFile(null, {
       readNativeImage: vi.fn(async () => nativeImage),
       encodeRgbaToPngFile: vi.fn(async () => encoded),
-      now: () => new Date("2026-06-14T01:02:03.004Z"),
+      now: FIXED_NOW,
     });
 
     expect(out).toBe(encoded);
@@ -100,5 +148,250 @@ describe("clipboard image helpers", () => {
       readClipboardImageAsFile(null, { nativeFallback: false, readNativeImage }),
     ).resolves.toBeNull();
     expect(readNativeImage).not.toHaveBeenCalled();
+  });
+});
+
+describe("universal clipboard media paste engine", () => {
+  it("recognizes pseudo-text image filenames, paths, and file URLs while rejecting prose and web URLs", () => {
+    expect(isLikelyImagePasteText("WeChat_20261227.png")).toBe(true);
+    expect(isLikelyImagePasteText("截屏 2026-12-27 16.09.35.png")).toBe(true);
+    expect(isLikelyImagePasteText("/tmp/shots/diagram.heic")).toBe(true);
+    expect(isLikelyImagePasteText('"C:\\Pictures\\shot 1.jpg"')).toBe(true);
+    expect(isLikelyImagePasteText("file:///tmp/photo%201.webp")).toBe(true);
+    expect(isLikelyImagePasteText("a.png\nb.JPG\nc.tiff")).toBe(true);
+
+    expect(isLikelyImagePasteText("")).toBe(false);
+    expect(isLikelyImagePasteText("https://example.com/photo.png")).toBe(false);
+    expect(isLikelyImagePasteText("帮我看看这个报错信息")).toBe(false);
+    expect(isLikelyImagePasteText("请检查一下 icon.png，这里有点问题。")).toBe(false);
+    expect(isLikelyImagePasteText("const icon = 'logo.png';")).toBe(false);
+    expect(isLikelyImagePasteText("report.pdf")).toBe(false);
+  });
+
+  it("extracts raster data-URL images from HTML and rejects SVG or non-image data URLs", () => {
+    const html = [
+      `<img src="data:image/svg+xml;base64,${btoa("<svg/>")}">`,
+      `<img src="data:text/plain;base64,${btoa("secret")}">`,
+      `<img src="data:image/png;base64,${SAMPLE_PNG_BASE64}">`,
+      `<img src='data:image/jpg;base64,${btoa("\xff\xd8\xff\xe0")}'>`,
+    ].join("");
+
+    const files = extractDataUrlImagesFromHtml(html, { now: FIXED_NOW });
+    expect(files).toHaveLength(2);
+    expect(files[0]!.type).toBe("image/png");
+    expect(files[0]!.name).toBe("clipboard-2026-06-14T01-02-03-004Z.png");
+    expect(files[1]!.type).toBe("image/jpeg");
+    expect(files[1]!.name).toBe("clipboard-2026-06-14T01-02-03-004Z-2.jpg");
+  });
+
+  it("does not treat a rich web article containing prose + an inline img as a standalone image paste", () => {
+    const articleHtml =
+      '<p>Here is a whole paragraph of documentation with an emoji <img src="https://example.com/e.png"> inside.</p>';
+    expect(
+      htmlHasStandaloneImage(
+        articleHtml,
+        "Here is a whole paragraph of documentation with an emoji inside.",
+      ),
+    ).toBe(false);
+
+    const copyImgHtml = '<html><body><!--StartFragment--><img src="file:///tmp/wechat.png"><!--EndFragment--></body></html>';
+    expect(htmlHasStandaloneImage(copyImgHtml, "")).toBe(true);
+    expect(htmlHasStandaloneImage(copyImgHtml, "wechat.png")).toBe(true);
+    expect(htmlHasStandaloneImage('<img src="https://cdn.example.com/a.png">', "https://cdn.example.com/a.png")).toBe(true);
+  });
+
+  it("resolves Finder / WeChat pseudo-text pastes via desktop readClipboardMedia() returning local paths", async () => {
+    const readClipboardMedia = vi.fn(async () => ({
+      kind: "files" as const,
+      paths: ["/tmp/WeChat_20261227.png", "/tmp/shot2.jpg"],
+    }));
+
+    const resolved = await resolvePasteClipboardMedia(
+      makeClipboardData({ text: "WeChat_20261227.png\nshot2.jpg", types: ["text/plain"] }),
+      { readClipboardMedia },
+    );
+
+    expect(readClipboardMedia).toHaveBeenCalledOnce();
+    expect(resolved).toEqual({
+      kind: "paths",
+      paths: ["/tmp/WeChat_20261227.png", "/tmp/shot2.jpg"],
+    });
+  });
+
+  it("resolves raw or converted desktop clipboard image bytes into a standard File", async () => {
+    const readClipboardMedia = vi.fn(async () => ({
+      kind: "image" as const,
+      mime: "image/png",
+      filename: "iphone_photo.png",
+      dataBase64: SAMPLE_PNG_BASE64,
+    }));
+
+    const resolved = await resolvePasteClipboardMedia(
+      makeClipboardData({ text: "iphone_photo.heic", types: ["text/plain"] }),
+      { readClipboardMedia, now: FIXED_NOW },
+    );
+
+    expect(resolved.kind).toBe("files");
+    if (resolved.kind === "files") {
+      expect(resolved.files).toHaveLength(1);
+      expect(resolved.files[0]!.name).toBe("iphone_photo.png");
+      expect(resolved.files[0]!.type).toBe("image/png");
+      expect(resolved.files[0]!.size).toBeGreaterThan(0);
+    }
+  });
+
+  it("resolves mixed multi-file bundle (e.g. PNG path + converted HEIC image)", async () => {
+    const readClipboardMedia = vi.fn(async () => ({
+      kind: "bundle" as const,
+      paths: ["/tmp/a.png"],
+      images: [{ mime: "image/png", filename: "b.png", dataBase64: SAMPLE_PNG_BASE64 }],
+    }));
+
+    const resolved = await resolvePasteClipboardMedia(
+      makeClipboardData({ text: "a.png\nb.heic", types: ["text/plain", "Files"] }),
+      { readClipboardMedia },
+    );
+
+    expect(resolved.kind).toBe("bundle");
+    if (resolved.kind === "bundle") {
+      expect(resolved.paths).toEqual(["/tmp/a.png"]);
+      expect(resolved.files.map((f) => f.name)).toEqual(["b.png"]);
+    }
+  });
+
+  it("resolves HTML data-URL images synchronously in handleComposerPaste without calling native IPC", () => {
+    const onFiles = vi.fn();
+    const onPaths = vi.fn();
+    const readClipboardMedia = vi.fn();
+    const preventDefault = vi.fn();
+
+    const result = handleComposerPaste(
+      {
+        clipboardData: makeClipboardData({
+          html: `<img src="data:image/png;base64,${SAMPLE_PNG_BASE64}">`,
+        }),
+        preventDefault,
+      },
+      { onFiles, onPaths },
+      { readClipboardMedia, now: FIXED_NOW },
+    );
+
+    expect(result.handled).toBe(true);
+    expect(result.pending).toBeUndefined();
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(readClipboardMedia).not.toHaveBeenCalled();
+    expect(onFiles).toHaveBeenCalledTimes(1);
+    expect(onFiles.mock.calls[0]![0][0].type).toBe("image/png");
+  });
+
+  it("triggers native probe for HTML file:/// image tags (WeChat / Feishu)", async () => {
+    const onFiles = vi.fn();
+    const onPaths = vi.fn();
+    const readClipboardMedia = vi.fn(async () => ({
+      kind: "files" as const,
+      paths: ["/tmp/wechat-cache/img.jpg"],
+    }));
+    const preventDefault = vi.fn();
+
+    const result = handleComposerPaste(
+      {
+        clipboardData: makeClipboardData({
+          html: '<img src="file:///tmp/wechat-cache/img.jpg">',
+          text: "",
+        }),
+        preventDefault,
+      },
+      { onFiles, onPaths },
+      { readClipboardMedia },
+    );
+
+    expect(result.handled).toBe(true);
+    expect(preventDefault).toHaveBeenCalledOnce();
+    await result.pending;
+    expect(readClipboardMedia).toHaveBeenCalledOnce();
+    expect(onPaths).toHaveBeenCalledWith(["/tmp/wechat-cache/img.jpg"]);
+  });
+
+  it("restores literal filename text when user pasted plain text 'icon.png' and native clipboard has no image", async () => {
+    const onFiles = vi.fn();
+    const onPaths = vi.fn();
+    const onFallbackText = vi.fn();
+    const readClipboardMedia = vi.fn(async () => ({ kind: "none" as const }));
+    const preventDefault = vi.fn();
+
+    const result = handleComposerPaste(
+      {
+        clipboardData: makeClipboardData({ text: "icon.png", types: ["text/plain"] }),
+        preventDefault,
+      },
+      { onFiles, onPaths, onFallbackText },
+      { readClipboardMedia },
+    );
+
+    expect(result.handled).toBe(true);
+    expect(preventDefault).toHaveBeenCalledOnce();
+    await result.pending;
+    expect(readClipboardMedia).toHaveBeenCalledOnce();
+    expect(onFiles).not.toHaveBeenCalled();
+    expect(onPaths).not.toHaveBeenCalled();
+    expect(onFallbackText).toHaveBeenCalledWith("icon.png");
+  });
+
+  it("does not intercept or delay normal prose / code / bare-URL text pastes", () => {
+    const readClipboardMedia = vi.fn();
+    for (const text of [
+      "帮我看看这段代码哪里有问题",
+      "const foo = 'bar';\nconsole.log(foo);",
+      "https://github.com/Eynzof/Hermes-CN-Desktop",
+    ]) {
+      const preventDefault = vi.fn();
+      const result = handleComposerPaste(
+        { clipboardData: makeClipboardData({ text, types: ["text/plain"] }), preventDefault },
+        { onFiles: vi.fn(), onPaths: vi.fn(), onFallbackText: vi.fn() },
+        { readClipboardMedia },
+      );
+      expect(result.handled).toBe(false);
+      expect(preventDefault).not.toHaveBeenCalled();
+    }
+    expect(readClipboardMedia).not.toHaveBeenCalled();
+  });
+
+  it("falls back to navigator.clipboard.read() when desktop bridge is unavailable", async () => {
+    const blob = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: "image/png" });
+    const readWebClipboard = vi.fn(async () => [
+      {
+        types: ["image/png"],
+        getType: async () => blob,
+      } as unknown as ClipboardItem,
+    ]);
+
+    const resolved = await resolvePasteClipboardMedia(
+      makeClipboardData({ text: "", types: [] }),
+      { readWebClipboard, now: FIXED_NOW },
+    );
+
+    expect(readWebClipboard).toHaveBeenCalledOnce();
+    expect(resolved.kind).toBe("files");
+    if (resolved.kind === "files") {
+      expect(resolved.files[0]!.type).toBe("image/png");
+    }
+  });
+
+  it("does not intercept plain filename text in browser mode when no desktop bridge exists", () => {
+    const snapshot = snapshotClipboardData(
+      makeClipboardData({ text: "icon.png", types: ["text/plain"] }),
+    );
+    expect(shouldProbeNativeClipboard(snapshot)).toBe(false);
+  });
+
+  it("inserts fallback text cleanly at any caret/selection range", () => {
+    expect(insertTextAtSelection("hello world", 5, 11, " icon.png")).toEqual({
+      text: "hello icon.png",
+      cursor: 14,
+    });
+    expect(insertTextAtSelection("abc", 1, 1, "icon.png")).toEqual({
+      text: "aicon.pngbc",
+      cursor: 9,
+    });
   });
 });

@@ -1,5 +1,6 @@
 pub mod autostart;
 pub mod bootstrap;
+pub mod clipboard_media;
 pub mod coding_agents;
 pub mod commands;
 pub mod connection;
