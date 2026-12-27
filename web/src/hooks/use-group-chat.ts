@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
+import { useSetAtom } from "jotai";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { GroupAttachmentManifestEntry } from "@/lib/group-chat/attachments";
 import { readComposerDraft, writeComposerDraft } from "@/lib/composer-drafts";
@@ -30,7 +31,12 @@ import {
   updateGroupMembers,
 } from "@/lib/group-chat/client";
 import { applyLogDelta, changedRoomIds, mergeLocalEvent, type GroupLogData } from "@/lib/group-chat/sync";
-import type { GroupRosterEntry } from "@/lib/group-chat/roster";
+import { memberLabel, type GroupRosterEntry } from "@/lib/group-chat/roster";
+import {
+  groupRoomsSnapshotAtom,
+  groupRoomSummariesAtom,
+  type GroupRoomRuntimeSummary,
+} from "@/stores/group-chat-ui";
 
 export type { GroupLogData } from "@/lib/group-chat/sync";
 
@@ -56,12 +62,52 @@ export function useGroupCapabilities() {
   });
 }
 
+function summarizeGroupState(state: GroupsStateResult): GroupRoomRuntimeSummary {
+  const { room, driver_status: driver, context } = state;
+  const members = room.members ?? [];
+  const memberById = new Map(members.map((m) => [m.member_id, m]));
+  const nameOf = (id: unknown): string | undefined => {
+    if (Array.isArray(id)) return id.map(nameOf).filter(Boolean).join("、") || undefined;
+    if (typeof id !== "string" || !id) return undefined;
+    const found = memberById.get(id);
+    return found ? memberLabel(found) : id;
+  };
+  const activities = driver?.member_activity ?? [];
+  const primary =
+    activities.find((row) => row.status === "running") ??
+    activities.find((row) => row.status === "stopping") ??
+    activities[0];
+  const pendingActions = driver?.pending_actions ?? [];
+  const approvalAction = pendingActions.find((a) => a.kind === "approval") ?? pendingActions[0];
+  return {
+    roomId: room.room_id,
+    working: Boolean(driver && (driver.working || activities.length > 0)),
+    blocked: Boolean(driver?.blocked),
+    pendingCount: pendingActions.length,
+    pendingMemberName: approvalAction ? nameOf(approvalAction.member_id) : undefined,
+    activeMemberId: primary?.member_id,
+    activeMemberName: primary ? nameOf(primary.member_id) : undefined,
+    activeTool: primary?.tool ?? undefined,
+    roundIndex: typeof primary?.round_index === "number" ? primary.round_index : undefined,
+    routing: context?.routing,
+    leadMemberId: context?.lead_member_id || undefined,
+    updatedAt: room.updated_at,
+  };
+}
+
 export function useGroupRooms() {
-  return useQuery({
+  const setSnapshot = useSetAtom(groupRoomsSnapshotAtom);
+  const query = useQuery({
     queryKey: groupQueryKeys.list,
     queryFn: fetchGroupRooms,
     staleTime: 5_000,
   });
+  useEffect(() => {
+    if (query.data) {
+      setSnapshot(query.data);
+    }
+  }, [query.data, setSnapshot]);
+  return query;
 }
 
 /** 桌面版看门狗对消息网关在做什么（Rust `gateway_watchdog::Phase`）。 */
@@ -281,6 +327,7 @@ export function useGroupsLiveSync() {
  */
 export function useGroupRoom(roomId: string | undefined) {
   const queryClient = useQueryClient();
+  const setSummaries = useSetAtom(groupRoomSummariesAtom);
   const enabled = !!roomId;
 
   const state = useQuery<GroupsStateResult>({
@@ -289,6 +336,12 @@ export function useGroupRoom(roomId: string | undefined) {
     enabled,
     staleTime: 1_000,
   });
+
+  useEffect(() => {
+    if (!state.data) return;
+    const summary = summarizeGroupState(state.data);
+    setSummaries((prev) => ({ ...prev, [summary.roomId]: summary }));
+  }, [setSummaries, state.data]);
 
   const log = useQuery<GroupLogData>({
     queryKey: groupQueryKeys.log(roomId ?? ""),
@@ -346,18 +399,25 @@ export function useCreateGroupRoom() {
       routing?: GroupRoutingMode;
       leadMemberId?: string;
       purpose?: string;
+      notes?: string;
+      initialMessage?: string;
     }) => {
       const { room } = await createGroupRoom(input);
       const routing = input.routing ?? "everyone";
       const purpose = input.purpose?.trim() ?? "";
-      if (routing !== "everyone" || purpose) {
+      const notes = input.notes?.trim() ?? "";
+      if (routing !== "everyone" || purpose || notes) {
         await setGroupContext({
           roomId: room.room_id,
           purpose,
-          notes: "",
+          notes,
           routing,
           leadMemberId: input.leadMemberId,
         });
+      }
+      const initialText = input.initialMessage?.trim();
+      if (initialText) {
+        await sendGroupMessage({ roomId: room.room_id, text: initialText });
       }
       return room;
     },
@@ -425,7 +485,7 @@ export function useGroupRoomActions(roomId: string | undefined) {
   });
   const rename = useMutation({ mutationFn: (name: string) => renameGroupRoom(need(), name), onSuccess });
   const context = useMutation({
-    mutationFn: (input: { purpose: string; notes: string; routing: GroupRoutingMode; leadMemberId?: string }) =>
+    mutationFn: (input: { purpose?: string; notes?: string; routing?: GroupRoutingMode; leadMemberId?: string }) =>
       setGroupContext({ roomId: need(), ...input }),
     onSuccess,
   });
@@ -446,4 +506,29 @@ export function useGroupRoomActions(roomId: string | undefined) {
   });
 
   return { stop, resume, approve, retry, discard, rename, context, members, disband };
+}
+
+/** 侧栏快捷管理用：按 roomId 直接改名或解散任意群。 */
+export function useGroupSidebarMutations() {
+  const queryClient = useQueryClient();
+  const rename = useMutation({
+    mutationFn: ({ roomId, name }: { roomId: string; name: string }) => renameGroupRoom(roomId, name),
+    onSuccess: (result) => {
+      queryClient.setQueryData<GroupRoom[]>(groupQueryKeys.list, (rooms) =>
+        rooms?.map((r) => (r.room_id === result.room.room_id ? result.room : r)),
+      );
+      void queryClient.invalidateQueries({ queryKey: groupQueryKeys.state(result.room.room_id) });
+      void queryClient.invalidateQueries({ queryKey: groupQueryKeys.list });
+    },
+  });
+  const disband = useMutation({
+    mutationFn: (roomId: string) => disbandGroupRoom(roomId),
+    onSuccess: (_result, roomId) => {
+      queryClient.setQueryData<GroupRoom[]>(groupQueryKeys.list, (rooms) =>
+        rooms?.filter((r) => r.room_id !== roomId),
+      );
+      void queryClient.invalidateQueries({ queryKey: groupQueryKeys.list });
+    },
+  });
+  return { rename, disband };
 }

@@ -223,8 +223,8 @@ describe("建群对话框：中文显示名优先、多选上限与组长联动"
     fireEvent.click(within(list).getByRole("checkbox", { name: /^财务官/ }));
     fireEvent.click(within(list).getByRole("checkbox", { name: /^幕僚长/ }));
 
-    // 切换到组长分配
-    fireEvent.click(screen.getByRole("radio", { name: /组长分配/ }));
+    // 切换到组长统筹
+    fireEvent.click(screen.getByRole("radio", { name: /组长统筹/ }));
     const leadSelect = screen.getByRole("combobox", { name: "组长" }) as HTMLSelectElement;
     expect(Array.from(leadSelect.options).map((o) => o.textContent)).toEqual(["档案官", "财务官", "幕僚长"]);
     expect(leadSelect.value).toBe("archivist");

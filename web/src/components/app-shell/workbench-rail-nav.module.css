@@ -346,6 +346,10 @@
   background: var(--h-session-status-running);
 }
 
+.railLiveDot[data-tone="pending"] {
+  background: var(--h-session-status-needs-human);
+}
+
 .kernelStatusDot[data-tone="online"] {
   background: var(--h-status-success-dot);
 }

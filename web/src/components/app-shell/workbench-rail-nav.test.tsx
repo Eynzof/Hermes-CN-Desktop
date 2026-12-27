@@ -516,4 +516,14 @@ describe("WorkbenchRailNav (Global Rail 1)", () => {
     fireEvent.click(screen.getByRole("button", { name: "对话" }));
     expect(screen.getByTestId("location-full").textContent).toBe("/");
   });
+
+  it("remembers the last visited group room when switching away from 群聊 and back", () => {
+    renderRail("/groups/room-pricing");
+
+    fireEvent.click(screen.getByRole("button", { name: "配置" }));
+    expect(screen.getByTestId("location-full").textContent).toBe("/models");
+
+    fireEvent.click(screen.getByRole("button", { name: "群聊" }));
+    expect(screen.getByTestId("location-full").textContent).toBe("/groups/room-pricing");
+  });
 });

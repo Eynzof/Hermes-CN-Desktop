@@ -104,7 +104,16 @@ export function groupErrorText(error: unknown): string {
 }
 
 export const ROUTING_LABELS: Record<"everyone" | "lead" | "auto", { title: string; hint: string }> = {
-  everyone: { title: "每个人都回答", hint: "没 @ 人的消息，群里每个成员都会回复。" },
-  auto: { title: "自动挑人回答", hint: "没 @ 人时，由辅助模型挑最合适的成员回复。" },
-  lead: { title: "组长分配", hint: "没 @ 人时，交给组长决定谁来回答。" },
+  lead: {
+    title: "组长统筹",
+    hint: "未 @ 人时先由组长拆解并指派给相关成员回答，适合评审与决策。",
+  },
+  auto: {
+    title: "智能分配",
+    hint: "未 @ 人时由辅助模型自动挑选最匹配的成员回应，适合日常多专家问答。",
+  },
+  everyone: {
+    title: "全员轮流",
+    hint: "未 @ 人时所有成员依次发表意见并互相补充，适合头脑风暴与并行调研。",
+  },
 };

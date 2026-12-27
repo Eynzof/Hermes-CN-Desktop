@@ -335,11 +335,72 @@ describe("群聊时间线的工具调用卡片（对齐主对话 ToolActivity）
     expect(screen.getByText(/\+ 99 元\/月定稿/)).toBeTruthy();
   });
 
-  it("成员正在执行工具时，实时状态行显示中文化语义动作", () => {
+  it("成员正在执行工具时，聚合接力进度卡显示中文化语义动作、排队接力顺序、轮次与停止本轮按钮", () => {
+    const onStop = vi.fn();
     renderTimeline({
       items: [],
-      live: new Map([["alice", { phase: "working", tool: "Web Search" }]]),
+      members: [
+        { member_id: "alice", profile: "alice", handle: "alice", display_name: "调研专家" },
+        { member_id: "bob", profile: "bob", handle: "bob", display_name: "财务官" },
+      ],
+      live: new Map([
+        ["alice", { phase: "working", tool: "Web Search", roundIndex: 2 }],
+        ["bob", { phase: "queued", roundIndex: 2 }],
+      ]),
+      maxRounds: 3,
+      onStop,
     });
-    expect(screen.getByText("正在网页搜索…")).toBeTruthy();
+    const card = screen.getByTestId("group-relay-card");
+    expect(card.textContent).toContain("正在网页搜索…");
+    expect(card.textContent).toContain("第 2/3 轮");
+    expect(card.textContent).toContain("随后接力：财务官");
+    fireEvent.click(within(card).getByRole("button", { name: "停止本轮" }));
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it("支持渲染引用回复头点击定位、toolsOmitted 提示、passed 灰行与产物快捷卡", () => {
+    const onJumpToMessage = vi.fn();
+    const onOpenDeliverables = vi.fn();
+    renderTimeline({
+      onJumpToMessage,
+      onOpenDeliverables,
+      items: [
+        {
+          type: "member",
+          key: "m-20",
+          seq: 20,
+          memberId: "alice",
+          name: "档案官",
+          handle: "archivist",
+          roundIndex: 2,
+          replyTo: { seq: 10, author: "你", quote: "请出评审纪要" },
+          text: "评审纪要（一页版）| ARCH-2026-0002\n结论成立。",
+          at: 1_800_000_020,
+          threadId: "t-20",
+          tools: [{ name: "web_search", status: "ok", durationMs: 1200 }],
+          toolsOmitted: 2,
+        },
+        {
+          type: "passed",
+          key: "ps-21",
+          seq: 21,
+          memberId: "bob",
+          name: "财务官",
+          text: "财务官 本轮无新增补充",
+          at: 1_800_000_021,
+        },
+      ],
+    });
+
+    fireEvent.click(screen.getByTestId("group-quote-ref"));
+    expect(onJumpToMessage).toHaveBeenCalledWith(10);
+
+    expect(screen.getByTestId("group-tools-omitted").textContent).toContain("另有 2 项工具调用已省略");
+    expect(screen.getByTestId("group-passed-notice").textContent).toBe("财务官 本轮无新增补充");
+
+    const deliv = screen.getByTestId("group-deliverable-card");
+    expect(deliv.textContent).toContain("ARCH-2026-0002");
+    fireEvent.click(within(deliv).getByRole("button", { name: /在右侧查看/ }));
+    expect(onOpenDeliverables).toHaveBeenCalledTimes(1);
   });
 });

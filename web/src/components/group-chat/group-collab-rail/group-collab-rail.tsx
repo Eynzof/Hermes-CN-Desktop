@@ -1,0 +1,255 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+  type TransitionEvent as ReactTransitionEvent,
+} from "react";
+import type {
+  GroupDriverStatus,
+  GroupRoom,
+  GroupRoomContext,
+} from "@hermes/protocol";
+import { PanelResizeHandle, usePanelWidth } from "@/components/chat/panel-resize";
+import {
+  createInitialRailMotionState,
+  prefersReducedMotion,
+  RAIL_MOVE_FALLBACK_BUFFER_MS,
+  reduceRailMotionState,
+  settleRailMotionState,
+} from "@/components/chat/preview-rail/preview-rail-motion";
+import shellStyles from "@/components/chat/preview-rail/preview-rail-shell.module.css";
+import type {
+  GroupAggregatedAttachment,
+  GroupDeliverableRef,
+} from "@/lib/group-chat/artifacts-extract";
+import type { GroupMemberLive } from "@/lib/group-chat/timeline";
+import type { GroupCollabTab } from "@/stores/group-chat-ui";
+import { CollabFilesTab } from "./collab-files-tab";
+import { CollabMembersTab } from "./collab-members-tab";
+import { CollabSettingsTab } from "./collab-settings-tab";
+import s from "./group-collab-rail.module.css";
+
+const DEFAULT_WIDTH = 380;
+const MIN_WIDTH = 320;
+const MAX_WIDTH = 560;
+
+export interface GroupCollabRailProps {
+  room: GroupRoom;
+  context: GroupRoomContext | null | undefined;
+  driver: GroupDriverStatus | null | undefined;
+  live: ReadonlyMap<string, GroupMemberLive>;
+  busy: boolean;
+  open: boolean;
+  activeTab: GroupCollabTab;
+  onSelectTab: (tab: GroupCollabTab) => void;
+  attachments: readonly GroupAggregatedAttachment[];
+  deliverables: readonly GroupDeliverableRef[];
+  onMention: (handle: string) => void;
+  onJumpToMessage: (seq: number) => void;
+  onArchived: () => void;
+  onDisbanded: () => void;
+}
+
+export function GroupCollabRail({
+  room,
+  context,
+  driver,
+  live,
+  busy,
+  open,
+  activeTab,
+  onSelectTab,
+  attachments,
+  deliverables,
+  onMention,
+  onJumpToMessage,
+  onArchived,
+  onDisbanded,
+}: GroupCollabRailProps) {
+  const shellRef = useRef<HTMLDivElement>(null);
+  const { width, resizing, onResizeStart } = usePanelWidth(
+    DEFAULT_WIDTH,
+    MIN_WIDTH,
+    MAX_WIDTH,
+  );
+
+  // Reuse PreviewRail's exact smooth open/close state machine.
+  const panelKey = open ? "files" : null;
+  const [motionState, setMotionState] = useState(() =>
+    createInitialRailMotionState({
+      sessionId: room.room_id,
+      open,
+      active: panelKey,
+      targetWidth: width,
+    }),
+  );
+
+  const nextMotionState = reduceRailMotionState(motionState, {
+    sessionId: room.room_id,
+    open,
+    active: panelKey,
+    targetWidth: width,
+    reducedMotion: prefersReducedMotion(),
+  });
+  if (nextMotionState !== motionState) {
+    setMotionState(nextMotionState);
+  }
+  const activeMotion = nextMotionState;
+  const isMounted = activeMotion.phase !== "closed";
+
+  useEffect(() => {
+    if (activeMotion.phase !== "opening" && activeMotion.phase !== "closing") return;
+    const timer = window.setTimeout(() => {
+      setMotionState((current) => settleRailMotionState(current));
+    }, activeMotion.durationMs + RAIL_MOVE_FALLBACK_BUFFER_MS);
+    return () => window.clearTimeout(timer);
+  }, [activeMotion.phase, activeMotion.durationMs, activeMotion.sessionId]);
+
+  useEffect(() => {
+    if (!activeMotion.snap) return;
+    if (typeof window.requestAnimationFrame !== "function") {
+      setMotionState((current) => (current.snap ? { ...current, snap: false } : current));
+      return;
+    }
+    let innerRaf = 0;
+    const outerRaf = window.requestAnimationFrame(() => {
+      innerRaf = window.requestAnimationFrame(() => {
+        setMotionState((current) => (current.snap ? { ...current, snap: false } : current));
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(outerRaf);
+      if (innerRaf) window.cancelAnimationFrame(innerRaf);
+    };
+  }, [activeMotion.snap]);
+
+  const handleShellTransitionEnd = useCallback(
+    (event: ReactTransitionEvent<HTMLDivElement>) => {
+      if (event.target !== shellRef.current || event.propertyName !== "width") return;
+      setMotionState((current) => settleRailMotionState(current));
+    },
+    [],
+  );
+
+  const handleResizePointerDown = useCallback(
+    (event: ReactPointerEvent) => {
+      setMotionState((current) =>
+        current.phase === "opening" ? settleRailMotionState(current) : current,
+      );
+      onResizeStart(event);
+    },
+    [onResizeStart],
+  );
+
+  const innerWidth = activeMotion.lockedWidth ?? width;
+  const shellWidth = activeMotion.open ? width : 0;
+  const shellStyle = {
+    width: shellWidth,
+    flexBasis: shellWidth,
+    "--h-rail-move-duration": `${activeMotion.durationMs}ms`,
+  } as CSSProperties;
+
+  const fileCount = attachments.length + deliverables.length;
+
+  return (
+    <div
+      ref={shellRef}
+      className={shellStyles.shell}
+      data-testid="group-collab-rail-shell"
+      data-state={activeMotion.phase}
+      data-resizing={resizing ? "true" : undefined}
+      data-snap={activeMotion.snap ? "true" : undefined}
+      aria-hidden={!activeMotion.open ? "true" : undefined}
+      inert={!activeMotion.open || undefined}
+      style={shellStyle}
+      onTransitionEnd={handleShellTransitionEnd}
+    >
+      {isMounted ? (
+        <aside
+          className={`${s.panel} ${shellStyles.inner}`}
+          aria-label="群协作面板"
+          data-testid="group-collab-rail"
+          style={{ width: innerWidth }}
+        >
+          {activeMotion.open ? (
+            <PanelResizeHandle
+              ariaLabel="调整群协作面板宽度"
+              resizing={resizing}
+              onPointerDown={handleResizePointerDown}
+            />
+          ) : null}
+
+          <header className={s.header}>
+            <div className={s.tabs} role="tablist" aria-label="群协作标签">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "members"}
+                className={s.tab}
+                data-active={activeTab === "members" ? "true" : undefined}
+                onClick={() => onSelectTab("members")}
+              >
+                <span>成员与分工</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "files"}
+                className={s.tab}
+                data-active={activeTab === "files" ? "true" : undefined}
+                onClick={() => onSelectTab("files")}
+              >
+                <span>文件与产物</span>
+                {fileCount > 0 ? <span className={s.tabCount}>{fileCount}</span> : null}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "settings"}
+                className={s.tab}
+                data-active={activeTab === "settings" ? "true" : undefined}
+                onClick={() => onSelectTab("settings")}
+              >
+                <span>设置与规则</span>
+              </button>
+            </div>
+          </header>
+
+          <div className={s.body}>
+            {activeTab === "members" ? (
+              <CollabMembersTab
+                room={room}
+                context={context}
+                live={live}
+                busy={busy}
+                attachments={attachments}
+                deliverables={deliverables}
+                onMention={onMention}
+                onOpenFilesTab={() => onSelectTab("files")}
+                onJumpToMessage={onJumpToMessage}
+              />
+            ) : activeTab === "files" ? (
+              <CollabFilesTab
+                roomId={room.room_id}
+                attachments={attachments}
+                deliverables={deliverables}
+                onJumpToMessage={onJumpToMessage}
+              />
+            ) : (
+              <CollabSettingsTab
+                room={room}
+                context={context}
+                driver={driver}
+                onArchived={onArchived}
+                onDisbanded={onDisbanded}
+              />
+            )}
+          </div>
+        </aside>
+      ) : null}
+    </div>
+  );
+}

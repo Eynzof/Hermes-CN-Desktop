@@ -377,3 +377,62 @@ describe("内核 cn.5 的新原因", () => {
     expect(texts).toContain("alice 的回复暂缓：群聊服务接管这个群时 TA 正在回答，结果不确定");
   });
 });
+
+describe("H165 Phase 2B：duration_s、omitted、passed、round_index 与话题引用链", () => {
+  it("保留 Core 的 turn.tools duration_s 与 omitted 截断计数，以及 message.member round_index", () => {
+    nextSeq = 1;
+    const events = [
+      ev("message.member", { text: "核验完成", member_id: "alice", round_index: 2, thread_id: "t1" }, { kind: "member", id: "alice" }, "m1"),
+      ev("turn.tools", {
+        message_event_id: "m1",
+        omitted: 3,
+        tools: [{ name: "web_search", status: "ok", duration_s: 1.25 }],
+      }),
+    ];
+    const items = buildGroupTimeline(events, members);
+    expect(items[0]).toMatchObject({
+      type: "member",
+      roundIndex: 2,
+      toolsOmitted: 3,
+      tools: [{ name: "web_search", status: "ok", durationMs: 1250 }],
+    });
+  });
+
+  it("turn.settled(passed=true) 输出克制的无新增补充条目；同 thread_id 接力与追问自动挂接 replyTo", () => {
+    nextSeq = 1;
+    const events = [
+      ev("message.user", { text: "先评审 99 元月付方案", thread_id: "t-price" }, { kind: "user", id: "desktop" }, "u1"),
+      ev("message.member", { text: "一页评审纪要：99 元成立。", member_id: "alice", thread_id: "t-price", round_index: 1 }, { kind: "member", id: "alice" }, "m1"),
+      ev("message.member", { text: "同意，毛利红线确认无误。", member_id: "bob", thread_id: "t-price", round_index: 1 }, { kind: "member", id: "bob" }, "m2"),
+      ev("turn.settled", { member_id: "bob", passed: true, thread_id: "t-price" }),
+      ev("message.user", { text: "再补充一下年付现金流", thread_id: "t-price" }, { kind: "user", id: "desktop" }, "u2"),
+    ];
+    const items = buildGroupTimeline(events, members);
+    expect(items.map((i) => i.type)).toEqual(["user", "member", "member", "passed", "user"]);
+    // 第一个成员紧跟用户消息，不重复挂引用；第二个成员接力第一个成员时挂接引用头
+    expect((items[1] as { replyTo?: unknown }).replyTo).toBeUndefined();
+    expect((items[2] as { replyTo?: { seq: number; author: string; quote: string } }).replyTo).toMatchObject({
+      seq: 2,
+      author: "alice",
+      quote: "一页评审纪要：99 元成立。",
+    });
+    expect(items[3]).toMatchObject({ type: "passed", text: "老鲍 本轮无新增补充" });
+    expect((items[4] as { replyTo?: { seq: number; author: string } }).replyTo).toMatchObject({
+      seq: 3,
+      author: "老鲍",
+    });
+  });
+
+  it("memberLiveStatus 保留 roundIndex 与 threadId", () => {
+    const live = memberLiveStatus([
+      { member_id: "alice", status: "running", tool: "web_search", started_at: 100, round_index: 2, thread_id: "t-9" },
+    ]);
+    expect(live.get("alice")).toEqual({
+      phase: "working",
+      tool: "web_search",
+      startedAt: 100,
+      roundIndex: 2,
+      threadId: "t-9",
+    });
+  });
+});
