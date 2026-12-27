@@ -1,0 +1,176 @@
+/* @dnd-kit drag-and-drop styles for workbench session sorting & project folder drops. */
+
+.sortableItem {
+  position: relative;
+  touch-action: none;
+}
+
+.sortableItem[data-dragging="true"] {
+  opacity: 0.35;
+}
+
+.sortableItem[data-drop-position="before"]::before,
+.sortableItem[data-drop-position="after"]::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 0;
+  border-top: 2px solid var(--h-accent);
+  pointer-events: none;
+  z-index: var(--h-z-popover);
+}
+
+.sortableItem[data-drop-position="before"]::before {
+  top: 0;
+}
+
+.sortableItem[data-drop-position="after"]::after {
+  bottom: 0;
+}
+
+/* ── Droppable Project Folder Highlight ───────────────────────────────────── */
+
+.projectDropZone {
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-md);
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.projectDropZone[data-drop-over="true"] {
+  border-color: var(--h-accent);
+  background: var(--h-accent-soft);
+}
+
+.projectDropZone[data-empty-slot="true"] {
+  border-style: dashed;
+  border-color: var(--h-line);
+}
+
+.projectDropZone[data-empty-slot="true"][data-drop-over="true"] {
+  border-style: solid;
+  border-color: var(--h-accent);
+  background: var(--h-accent-soft);
+}
+
+.projectMoveBadge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 8px;
+  height: 20px;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-accent);
+  color: var(--h-accent-contrast);
+  font-family: var(--h-font-ui);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.emptyProjectsHint {
+  padding: 4px 8px;
+  font-family: var(--h-font-ui);
+  font-size: 10.5px;
+  color: var(--h-text-3);
+}
+
+/* ── Group Header Controls ("按时间排序" Reset) ────────────────────────────── */
+
+.groupHeaderActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.sortResetBtn {
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  padding: 0 4px;
+  height: 20px;
+  color: var(--h-text-3);
+  font-family: var(--h-font-ui);
+  font-size: 10.5px;
+  line-height: 20px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+
+.sortResetBtn:hover {
+  color: var(--h-text);
+  background: var(--h-fill-subtle);
+}
+
+.projectHeaderWrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+.projectHeaderWrap > button:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* ── Floating DragOverlay Card ────────────────────────────────────────────── */
+
+.dragOverlayCard {
+  width: 240px;
+  padding: 8px 12px;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  pointer-events: none;
+  opacity: 0.96;
+}
+
+.dragOverlayTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dragOverlayTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--h-font-ui);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--h-text);
+}
+
+.dragOverlaySub {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-family: var(--h-font-ui);
+  font-size: 11px;
+  color: var(--h-text-3);
+}
+
+.dragOverlaySummary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

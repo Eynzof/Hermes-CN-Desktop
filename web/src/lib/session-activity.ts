@@ -1,6 +1,7 @@
 import { atom } from "jotai";
 import type { HermesMessagePart, HermesUIMessage, SessionSummary } from "@hermes/protocol";
 import { resolvePersistentSessionId, resolveSessionIdAliases } from "@/lib/session-map";
+import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import {
   chatRuntimeBySessionAtom,
   type ChatRuntimeBySession,
@@ -421,10 +422,37 @@ export interface ChatSessionSummary {
   startedAt: number;
   model: string;
   preview?: string;
+  /** Clean single-line preview of the latest settled message (only populated when not running to avoid 60 FPS churn). */
+  latestMessagePreview?: string;
+  /** Latest discrete live status phrase from the runtime (e.g. tool/wait status). */
+  statusMessage?: string;
   messageCount: number;
 }
 
 export type ChatSessionSummaryMap = Record<string, ChatSessionSummary>;
+
+function latestSettledMessagePreview(runtime: ChatSessionRuntime): string | undefined {
+  for (let i = runtime.messages.length - 1; i >= 0; i -= 1) {
+    const message = runtime.messages[i];
+    if (message.role !== "assistant") continue;
+    const text = compactText(
+      message.parts
+        .filter((part): part is Extract<HermesMessagePart, { type: "text" | "notice" }> => part.type === "text" || part.type === "notice")
+        .map((part) => part.text)
+        .filter(Boolean)
+        .join(" "),
+    );
+    const cleaned = stripMarkdownPreview(text, 120);
+    if (cleaned) return cleaned;
+  }
+  for (let i = runtime.messages.length - 1; i >= 0; i -= 1) {
+    const message = runtime.messages[i];
+    if (message.role !== "user") continue;
+    const cleaned = stripMarkdownPreview(messageText(message), 120);
+    if (cleaned) return cleaned;
+  }
+  return undefined;
+}
 
 function buildChatSessionSummary(runtime: ChatSessionRuntime): ChatSessionSummary {
   const running = isRuntimeRunning(runtime);
@@ -433,6 +461,7 @@ function buildChatSessionSummary(runtime: ChatSessionRuntime): ChatSessionSummar
     !isTerminalRuntime && runtime.statusKind && WAITING_RUNTIME_STATUS_KINDS.has(runtime.statusKind)
       ? runtime.statusKind
       : undefined;
+  const statusMessage = runtime.statusMessage?.trim() || undefined;
   return {
     running,
     streamStatus: runtime.streamStatus,
@@ -447,6 +476,8 @@ function buildChatSessionSummary(runtime: ChatSessionRuntime): ChatSessionSummar
       ? runtime.messages.find((message) => message.metadata?.model)?.metadata?.model ?? ""
       : "",
     preview: running ? firstUserPreview(runtime) : undefined,
+    latestMessagePreview: !running ? latestSettledMessagePreview(runtime) : undefined,
+    statusMessage,
     messageCount: running ? runtime.messages.length : 0,
   };
 }
@@ -465,6 +496,8 @@ function sameChatSessionSummary(a: ChatSessionSummary | undefined, b: ChatSessio
       a.startedAt === b.startedAt &&
       a.model === b.model &&
       a.preview === b.preview &&
+      a.latestMessagePreview === b.latestMessagePreview &&
+      a.statusMessage === b.statusMessage &&
       a.messageCount === b.messageCount,
   );
 }
@@ -507,7 +540,7 @@ export const chatSessionSummaryMapAtom = atom<ChatSessionSummaryMap>((get) => {
   return result;
 });
 
-function findSummaryForSession(
+export function findSummaryForSession(
   sessionId: string,
   summaryBySession: ChatSessionSummaryMap,
 ): ChatSessionSummary | undefined {

@@ -1,0 +1,194 @@
+import { describe, expect, it } from "vitest";
+import type { MessagesResponse, SessionSummary } from "@hermes/protocol";
+import type { SessionVisualState } from "@/lib/session-activity";
+import {
+  extractLatestMessagePreviewFromResponse,
+  formatHoverRelativeTime,
+  isSessionRecommendedArchive,
+  resolveWorkbenchRowSummary,
+  resolveWorkbenchSemanticStatus,
+} from "./workbench-session-summary";
+
+function makeSession(overrides: Partial<SessionSummary> = {}): SessionSummary {
+  return {
+    id: "sess-1",
+    title: "测试对话",
+    model: "claude-opus-5-6",
+    started_at: 1_700_000_000,
+    ended_at: 1_700_000_120,
+    last_active: 1_700_000_120,
+    message_count: 4,
+    input_tokens: 0,
+    output_tokens: 0,
+    estimated_cost_usd: null,
+    ...overrides,
+  };
+}
+
+function makeVisual(
+  status: SessionVisualState["status"],
+  overrides: Partial<SessionVisualState> = {},
+): SessionVisualState {
+  return {
+    status,
+    pendingHumanCount: status === "needs_human" ? 1 : 0,
+    pendingApprovalCount: 0,
+    waitingTaskCount: 0,
+    interrupted: false,
+    ...overrides,
+  };
+}
+
+describe("workbench-session-summary", () => {
+  it("classifies 推荐归档 strictly for non-archived, non-pinned completed substantive sessions", () => {
+    const completed = makeVisual("completed");
+
+    // Substantive completed session (message_count >= 2) -> recommended_archive
+    const substantive = makeSession({ message_count: 2, ended_at: null });
+    expect(isSessionRecommendedArchive(substantive, completed, false)).toBe(true);
+    expect(resolveWorkbenchSemanticStatus(substantive, completed, false)).toEqual({
+      kind: "recommended_archive",
+      tooltip: "推荐归档",
+    });
+
+    // Session with ended_at even if message_count is 1 -> recommended_archive
+    const ended = makeSession({ message_count: 1, ended_at: 1_700_000_200 });
+    expect(isSessionRecommendedArchive(ended, completed, false)).toBe(true);
+
+    // Empty / brand new session (message_count < 2 and no ended_at) -> neutral completed
+    const brandNew = makeSession({ message_count: 1, ended_at: null });
+    expect(isSessionRecommendedArchive(brandNew, completed, false)).toBe(false);
+    expect(resolveWorkbenchSemanticStatus(brandNew, completed, false)).toEqual({
+      kind: "completed",
+      tooltip: "已完成",
+    });
+
+    // Pinned session -> never recommended_archive
+    expect(isSessionRecommendedArchive(substantive, completed, true)).toBe(false);
+    expect(resolveWorkbenchSemanticStatus(substantive, completed, true)).toEqual({
+      kind: "pinned",
+      tooltip: "已置顶",
+    });
+
+    // Archived session -> never recommended_archive
+    const archived = makeSession({ archived: true });
+    expect(isSessionRecommendedArchive(archived, completed, false)).toBe(false);
+    expect(resolveWorkbenchSemanticStatus(archived, completed, false)).toEqual({
+      kind: "completed",
+      tooltip: "已归档",
+    });
+  });
+
+  it("maps running, waiting, needs_human, and error to accurate semantic icons and tooltips", () => {
+    const sess = makeSession();
+
+    expect(resolveWorkbenchSemanticStatus(sess, makeVisual("running"), false)).toEqual({
+      kind: "running",
+      tooltip: "正在处理",
+    });
+    expect(
+      resolveWorkbenchSemanticStatus(sess, makeVisual("waiting", { waitingTaskCount: 2 }), false),
+    ).toEqual({
+      kind: "waiting",
+      tooltip: "等待后台任务",
+    });
+    expect(resolveWorkbenchSemanticStatus(sess, makeVisual("waiting"), false)).toEqual({
+      kind: "waiting",
+      tooltip: "等待中",
+    });
+    expect(resolveWorkbenchSemanticStatus(sess, makeVisual("needs_human"), false)).toEqual({
+      kind: "needs_human",
+      tooltip: "等待确认",
+    });
+    expect(
+      resolveWorkbenchSemanticStatus(sess, makeVisual("error", { interrupted: true }), false),
+    ).toEqual({
+      kind: "error",
+      tooltip: "已中断",
+    });
+    expect(
+      resolveWorkbenchSemanticStatus(sess, makeVisual("error", { interrupted: false }), false),
+    ).toEqual({
+      kind: "error",
+      tooltip: "运行出错",
+    });
+  });
+
+  it("formats hover relative times accurately across buckets", () => {
+    const now = new Date(2026, 11, 27, 20, 0, 0); // 2026-12-27 20:00 local
+    const sec = (msAgo: number) => Math.floor((now.getTime() - msAgo) / 1000);
+
+    expect(formatHoverRelativeTime(sec(20_000), now)).toBe("刚刚");
+    expect(formatHoverRelativeTime(sec(5 * 60_000), now)).toBe("5 分钟前");
+    expect(formatHoverRelativeTime(sec(2 * 3_600_000), now)).toBe("2 小时前");
+
+    const yesterday = new Date(2026, 11, 26, 14, 0, 0);
+    expect(formatHoverRelativeTime(Math.floor(yesterday.getTime() / 1000), now)).toBe("昨天");
+
+    const earlier = new Date(2026, 11, 25, 10, 0, 0);
+    expect(formatHoverRelativeTime(Math.floor(earlier.getTime() / 1000), now)).toBe("12/25");
+  });
+
+  it("resolves row 2 summary prioritizing live states, cached messages, activity desc, distinct preview, and fallback", () => {
+    const sess = makeSession({
+      title: "修复登录竞态",
+      preview: "**修复登录竞态**",
+      message_count: 6,
+    });
+
+    // Live states
+    expect(resolveWorkbenchRowSummary(sess, makeVisual("running"))).toBe("正在回复…");
+    expect(
+      resolveWorkbenchRowSummary(sess, makeVisual("waiting", { waitingTaskCount: 3 })),
+    ).toBe("等待后台子任务（3）…");
+    expect(
+      resolveWorkbenchRowSummary(sess, makeVisual("needs_human", { pendingApprovalCount: 2 })),
+    ).toBe("等待你的确认 · 2 项审批");
+    expect(
+      resolveWorkbenchRowSummary(sess, makeVisual("error", { interrupted: true })),
+    ).toBe("已中断");
+
+    // Static completed: runtime summary > cachedMessages > last_activity_description > distinct preview > message count
+    const completed = makeVisual("completed");
+    expect(
+      resolveWorkbenchRowSummary(sess, completed, {
+        runtimeSummary: {
+          running: false,
+          streamStatus: "complete",
+          pendingApprovalCount: 0,
+          startedAt: 0,
+          model: "",
+          latestMessagePreview: "已完成 **PR #870** 的单测验证",
+          messageCount: 6,
+        },
+      }),
+    ).toBe("已完成 PR #870 的单测验证");
+
+    const cachedMessages: MessagesResponse = {
+      session_id: sess.id,
+      messages: [
+        { id: 1, session_id: sess.id, role: "user", content: "帮我查一下原因", timestamp: 1_700_000_010 },
+        { id: 2, session_id: sess.id, role: "assistant", content: "### 根因\n已定位到 `token` 刷新并发冲突。", timestamp: 1_700_000_020 },
+      ],
+    };
+    expect(extractLatestMessagePreviewFromResponse(cachedMessages)).toBe(
+      "根因 已定位到 token 刷新并发冲突。",
+    );
+    expect(resolveWorkbenchRowSummary(sess, completed, { cachedMessages })).toBe(
+      "根因 已定位到 token 刷新并发冲突。",
+    );
+
+    // Distinct preview beats fallback
+    const distinctPreviewSess = makeSession({
+      title: "周报整理",
+      preview: "本周完成了双竖栏重构与拖拽排序",
+      message_count: 4,
+    });
+    expect(resolveWorkbenchRowSummary(distinctPreviewSess, completed)).toBe(
+      "本周完成了双竖栏重构与拖拽排序",
+    );
+
+    // Duplicate preview falls back cleanly to message count (never blank, never timestamp)
+    expect(resolveWorkbenchRowSummary(sess, completed)).toBe("共 6 条消息");
+  });
+});

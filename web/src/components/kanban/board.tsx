@@ -1190,17 +1190,16 @@ export function KanbanBoardPage() {
         sub={<span className={s.count}>{total}</span>}
         right={
           <div className={s.topActions}>
-            <button
-              type="button"
-              className={s.iconButton}
-              data-active={settingsOpen ? "true" : undefined}
-              aria-label={K.orchestrationSettings}
+            <Button
+              variant={settingsOpen ? "soft" : "outline"}
+              size="sm"
+              leadingIcon={<ImNetworkIcon size={16} aria-hidden="true" />}
               aria-pressed={settingsOpen}
               title={K.orchestrationSettings}
               onClick={() => setSettingsOpen(!settingsOpen)}
             >
-              <ImNetworkIcon size={16} />
-            </button>
+              {K.orchestrationSettings}
+            </Button>
             <Button variant="solid" tone="accent" size="sm" leadingIcon={<CtrlPlusIcon size={16} />} onClick={() => setAddStatus("triage")}>
               {K.newTask}
             </Button>

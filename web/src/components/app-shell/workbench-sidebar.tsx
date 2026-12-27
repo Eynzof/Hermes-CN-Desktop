@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import { CtrlPlusIcon, NavAgentIcon } from "@hermes/icons";
+import type { MessagesResponse, SessionSummary } from "@hermes/protocol";
 import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import { subagentsBySessionAtom } from "@/stores/subagents";
 import { activeSessionIdAtom } from "@/stores/ui";
@@ -22,6 +23,7 @@ import { useSessionBranch } from "@/hooks/use-session-branch";
 import {
   chatSessionSummaryMapAtom,
   deriveSessionVisualState,
+  findSummaryForSession,
   isSessionActiveStatus,
   isSessionRunningFromSummary,
   mergeLiveRuntimeSummaries,
@@ -35,6 +37,16 @@ import {
   unpinSessions,
 } from "@/lib/session-ui-state";
 import { deriveSidebarSessionLists } from "@/lib/sidebar-session-lists";
+import { copyTextToClipboard } from "@/lib/workbench-clipboard";
+import {
+  applyGroupSessionOrder,
+  pruneWorkbenchSessionOrderMap,
+  readWorkbenchSessionOrderMap,
+  resetGroupSessionOrder,
+  saveGroupSessionOrder,
+  type WorkbenchSessionOrderMap,
+} from "@/lib/workbench-session-order";
+import { resolveWorkbenchRowSummary } from "@/lib/workbench-session-summary";
 import {
   SessionBranchErrorModal,
   SessionDeleteModal,
@@ -54,30 +66,41 @@ import {
   type WorkspaceProject,
 } from "@/lib/workspaces";
 import { useWorkspaceActions } from "@/hooks/use-workspace-actions";
-import type { SessionSummary } from "@hermes/protocol";
 import { AgentRosterSection, isAgentChatActive } from "@/components/bots/agent-roster-section";
 import { useAgents } from "@/hooks/use-agents";
 import { BOT_CHAT_TITLE } from "@/lib/bots/roster";
 import { WorkbenchRailNav } from "./workbench-rail-nav";
 import { WorkbenchSessionRow } from "./workbench-session-row";
 import { WorkbenchGroupsPane } from "./workbench-groups-pane";
-import { WorkbenchChatsPane, type RenderRowOptions } from "./workbench-chats-pane";
+import {
+  PINNED_GROUP_KEY,
+  RECENT_GROUP_KEY,
+  WorkbenchChatsPane,
+  projectGroupOrderKey,
+  type RenderRowOptions,
+} from "./workbench-chats-pane";
 import {
   WORKBENCH_RECENT_LIMIT,
   groupSessionsByProject,
   matchesSessionQuery,
   matchesStatusFilter,
   readCollapsedProjectKeys,
-  sidebarSessionMeta,
   writeCollapsedProjectKeys,
   type WorkbenchRailView,
   type WorkbenchStatusFilter,
 } from "./workbench-chat-helpers";
 import s from "./workbench-sidebar.module.css";
+import r from "./workbench-session-row.module.css";
 
 export interface WorkbenchSidebarProps {
   /** Collapses Rail 2 while keeping Rail 1 docked and interactive. */
   paneCollapsed?: boolean;
+}
+
+interface WorkbenchFeedbackToast {
+  id: number;
+  text: string;
+  tone: "ok" | "error";
 }
 
 export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProps) {
@@ -95,6 +118,48 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
   const [searchQuery, setSearchQuery] = useState("");
   const [manualRailView, setManualRailView] = useState<WorkbenchRailView | null>(null);
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(readCollapsedProjectKeys);
+  const [orderMap, setOrderMap] = useState<WorkbenchSessionOrderMap>(readWorkbenchSessionOrderMap);
+  const [feedbackToast, setFeedbackToast] = useState<WorkbenchFeedbackToast | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const [msgCacheTick, setMsgCacheTick] = useState(0);
+
+  const showFeedbackToast = useCallback((text: string, tone: "ok" | "error" = "ok") => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setFeedbackToast({ id: Date.now(), text, tone });
+    toastTimerRef.current = window.setTimeout(
+      () => {
+        setFeedbackToast(null);
+        toastTimerRef.current = null;
+      },
+      tone === "error" ? 4000 : 2400,
+    );
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Recompute row 2 latest-message previews when cached session-messages queries finish loading.
+  useEffect(() => {
+    const cache = queryClient.getQueryCache();
+    return cache.subscribe((event) => {
+      if (
+        event.type === "updated" &&
+        event.action.type === "success" &&
+        Array.isArray(event.query.queryKey) &&
+        event.query.queryKey[0] === "session-messages"
+      ) {
+        setMsgCacheTick((n) => n + 1);
+      }
+    });
+  }, [queryClient]);
 
   const includeArchived = statusFilter === "archived";
   const { data, complete: allProfilesLoaded } = useAllProfilesSessions(
@@ -150,12 +215,15 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
   }, [agents, data?.sessions, profile, summaryBySession, titleOverrides]);
 
   useEffect(() => {
-    if (includeArchived || !data || !allProfilesLoaded || data.total > sessions.length || pinnedSessionIds.size === 0) {
+    if (includeArchived || !data || !allProfilesLoaded || data.total > sessions.length) {
       return;
     }
     const liveIds = new Set(sessions.map((session) => session.id));
-    const staleIds = Array.from(pinnedSessionIds).filter((id) => !liveIds.has(id));
-    if (staleIds.length > 0) setPinnedSessionIds(unpinSessions(staleIds));
+    if (pinnedSessionIds.size > 0) {
+      const staleIds = Array.from(pinnedSessionIds).filter((id) => !liveIds.has(id));
+      if (staleIds.length > 0) setPinnedSessionIds(unpinSessions(staleIds));
+    }
+    setOrderMap((prev) => pruneWorkbenchSessionOrderMap(prev, liveIds));
   }, [allProfilesLoaded, data, includeArchived, pinnedSessionIds, sessions]);
 
   const visualInput = useMemo(
@@ -182,6 +250,24 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
     [profile],
   );
 
+  const summaryOf = useCallback(
+    (sess: SessionSummary): string => {
+      void msgCacheTick;
+      const owner = ownerOf(sess);
+      const cachedMessages = queryClient.getQueryData<MessagesResponse>([
+        "session-messages",
+        owner,
+        sess.id,
+      ]);
+      const runtimeSummary = findSummaryForSession(sess.id, summaryBySession);
+      return resolveWorkbenchRowSummary(sess, visualStateOf(sess), {
+        cachedMessages,
+        runtimeSummary,
+      });
+    },
+    [msgCacheTick, ownerOf, queryClient, summaryBySession, visualStateOf],
+  );
+
   const projectBySessionId = useMemo(
     () =>
       new Map(
@@ -192,6 +278,11 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
         }),
       ),
     [projects, sessionWorkspaceMap],
+  );
+
+  const projectIdOf = useCallback(
+    (sess: SessionSummary) => projectBySessionId.get(sess.id)?.id ?? null,
+    [projectBySessionId],
   );
 
   const pinnedProjects = useMemo(() => {
@@ -262,7 +353,7 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
 
   const isFilteredView = statusFilter !== "all" || searchQuery.trim().length > 0;
 
-  const { active, pinned, recent } = useMemo(
+  const { active, pinned: rawPinned, recent } = useMemo(
     () =>
       deriveSidebarSessionLists(
         filteredSessions,
@@ -273,21 +364,29 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
     [filteredSessions, pinnedSessionIds, visualStateOf],
   );
 
-  const { projectGroups, ungrouped } = useMemo(
+  const { projectGroups: rawProjectGroups, ungrouped: rawUngrouped } = useMemo(
     () => groupSessionsByProject(recent, projectBySessionId),
     [projectBySessionId, recent],
   );
 
-  const hasRunningSidebarSession =
-    active.some((sess) => visualStateOf(sess).status === "running") ||
-    pinned.some((sess) => visualStateOf(sess).status === "running") ||
-    filteredSessions.some((sess) => visualStateOf(sess).status === "running");
-  const [, setElapsedTick] = useState(0);
-  useEffect(() => {
-    if (!hasRunningSidebarSession) return;
-    const id = window.setInterval(() => setElapsedTick((n) => n + 1), 1000);
-    return () => window.clearInterval(id);
-  }, [hasRunningSidebarSession]);
+  const pinned = useMemo(
+    () => applyGroupSessionOrder(rawPinned, orderMap[PINNED_GROUP_KEY]),
+    [orderMap, rawPinned],
+  );
+
+  const projectGroups = useMemo(
+    () =>
+      rawProjectGroups.map((group) => ({
+        ...group,
+        sessions: applyGroupSessionOrder(group.sessions, orderMap[projectGroupOrderKey(group.key)]),
+      })),
+    [orderMap, rawProjectGroups],
+  );
+
+  const ungrouped = useMemo(
+    () => applyGroupSessionOrder(rawUngrouped, orderMap[RECENT_GROUP_KEY]),
+    [orderMap, rawUngrouped],
+  );
 
   const now = new Date();
   const { moveSessionToProject } = useWorkspaceActions();
@@ -297,25 +396,70 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
     [projects],
   );
 
-  const moveProps = (sess: SessionSummary) => ({
-    moveTargets,
-    currentProjectId: projectBySessionId.get(sess.id)?.id ?? null,
-    onMoveToProject: (projectId: string) => {
+  const moveSessionIntoProject = useCallback(
+    (sess: SessionSummary, projectId: string, source: "menu" | "dnd") => {
       const project = projects.find((item) => item.id === projectId);
       if (!project) return;
-      setMoveError("");
+      if (source === "menu") setMoveError("");
+      const busy =
+        isSessionRunningFromSummary(sess, summaryBySession) ||
+        isSessionActiveStatus(visualStateOf(sess).status);
       moveSessionToProject(
         {
           sessionId: sess.id,
           profile: ownerOf(sess),
-          busy: isSessionRunningFromSummary(sess, summaryBySession),
+          busy,
         },
         project,
-      ).catch((error: unknown) => {
-        setMoveError(error instanceof Error ? error.message : String(error));
+      )
+        .then(() => {
+          showFeedbackToast(`已移入项目「${project.name}」`, "ok");
+        })
+        .catch((error: unknown) => {
+          const msg = error instanceof Error ? error.message : String(error);
+          if (source === "dnd") {
+            showFeedbackToast(msg, "error");
+          } else {
+            setMoveError(msg);
+          }
+        });
+    },
+    [moveSessionToProject, ownerOf, projects, showFeedbackToast, summaryBySession, visualStateOf],
+  );
+
+  const moveProps = (sess: SessionSummary) => ({
+    moveTargets,
+    currentProjectId: projectBySessionId.get(sess.id)?.id ?? null,
+    onMoveToProject: (projectId: string) => moveSessionIntoProject(sess, projectId, "menu"),
+  });
+
+  const handleDropSessionToProject = useCallback(
+    (sess: SessionSummary, projectId: string) => {
+      moveSessionIntoProject(sess, projectId, "dnd");
+    },
+    [moveSessionIntoProject],
+  );
+
+  const handleReorderGroup = useCallback(
+    (groupKey: string, nextIds: string[]) => {
+      const liveIds = new Set(sessions.map((item) => item.id));
+      setOrderMap((prev) => saveGroupSessionOrder(prev, groupKey, nextIds, liveIds));
+    },
+    [sessions],
+  );
+
+  const handleResetGroupOrder = useCallback((groupKey: string) => {
+    setOrderMap((prev) => resetGroupSessionOrder(prev, groupKey));
+  }, []);
+
+  const handleCopySessionId = useCallback(
+    (sess: SessionSummary) => {
+      void copyTextToClipboard(sess.id).then((ok) => {
+        showFeedbackToast(ok ? "已复制会话 ID" : "复制会话 ID 失败", ok ? "ok" : "error");
       });
     },
-  });
+    [showFeedbackToast],
+  );
 
   const onSessionsDeleted = useCallback(
     (succeededIds: string[]) => {
@@ -337,7 +481,11 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
     onDeleted: onSessionsDeleted,
   });
 
-  const toggleProjectCollapsed = (key: string) => {
+  const handleDragStartSession = useCallback(() => {
+    rowActions.setOpenMenuId(null);
+  }, [rowActions]);
+
+  const toggleProjectCollapsed = useCallback((key: string) => {
     setCollapsedProjects((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
@@ -345,7 +493,17 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
       writeCollapsedProjectKeys(next);
       return next;
     });
-  };
+  }, []);
+
+  const expandProject = useCallback((key: string) => {
+    setCollapsedProjects((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      writeCollapsedProjectKeys(next);
+      return next;
+    });
+  }, []);
 
   const toggleAllProjects = () => {
     const allCollapsed =
@@ -368,14 +526,13 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
         session={sess}
         visualState={visualState}
         active={sessionIdMatches(sess.id, activeSessionId)}
-        meta={sidebarSessionMeta(sess, visualState, now)}
+        summary={summaryOf(sess)}
         now={now}
         projectName={projectBySessionId.get(sess.id)?.name}
         groupedUnderProject={opts.groupedUnderProject}
         profileLabel={ownerDisplay?.label}
         profileSlug={crossProfile ? owner : undefined}
         pinned={pinnedSessionIds.has(sess.id)}
-        pinnedCompleted={opts.pinnedCompleted}
         allowQuickArchive={opts.allowQuickArchive}
         menuDisabled={opts.menuDisabled}
         actions={rowActions}
@@ -388,6 +545,7 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
           preloadRoute("/tasks/detail");
         }}
         onBranch={() => void sessionBranch.branchSession(sess)}
+        onCopySessionId={() => handleCopySessionId(sess)}
         branching={sessionBranch.branchingSessionId === sess.id}
         onUnarchive={
           sess.archived ? () => void unarchiveSession.mutateAsync(sess.id) : undefined
@@ -459,12 +617,21 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
               pinned={pinned}
               projectGroups={projectGroups}
               ungrouped={ungrouped}
+              allProjects={projects}
               pinnedProjects={pinnedProjects}
               collapsedProjects={collapsedProjects}
               onToggleProjectCollapsed={toggleProjectCollapsed}
+              onExpandProject={expandProject}
               onToggleAllProjects={toggleAllProjects}
               pinnedSessionIds={pinnedSessionIds}
               visualStateOf={visualStateOf}
+              summaryOf={summaryOf}
+              projectIdOf={projectIdOf}
+              orderMap={orderMap}
+              onReorderGroup={handleReorderGroup}
+              onResetGroupOrder={handleResetGroupOrder}
+              onDragStartSession={handleDragStartSession}
+              onDropSessionToProject={handleDropSessionToProject}
               liveCounts={liveCounts}
               totalSessionCount={sessions.length}
               renderRow={renderRow}
@@ -514,6 +681,19 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
           error={sessionBranch.error}
           onClose={sessionBranch.clearError}
         />
+      ) : null}
+
+      {feedbackToast ? (
+        <div
+          key={feedbackToast.id}
+          className={r.feedbackToast}
+          data-tone={feedbackToast.tone}
+          data-testid="workbench-feedback-toast"
+          role={feedbackToast.tone === "error" ? "alert" : "status"}
+          aria-live="polite"
+        >
+          {feedbackToast.text}
+        </div>
       ) : null}
     </aside>
   );
