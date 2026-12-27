@@ -507,6 +507,8 @@ declare global {
       /** "managed" for desktop-owned runtime, "local"/"remote" for attached backends. */
       connectionMode?: ConnectionMode;
       backendReady?: boolean;
+      /** True while the managed dashboard is intentionally restarting (profile switch, update, etc.). */
+      backendRestarting?: boolean;
       /** Why only the offline repair shell is mounted instead of the backend UI. */
       backendRecoveryReason?: BackendRecoveryReason;
       backendRecoveryDetail?: string;
@@ -732,6 +734,10 @@ export const runtime = {
     return window.__HERMES_RUNTIME__?.backendReady ?? true;
   },
 
+  isBackendRestarting(): boolean {
+    return window.__HERMES_RUNTIME__?.backendRestarting === true;
+  },
+
   getGuideState(): import("@hermes/protocol").GuideState {
     return window.__HERMES_RUNTIME__?.guideState ?? "completed";
   },
@@ -748,11 +754,14 @@ export const runtime = {
         && result.desiredState === "running")) {
       if (window.__HERMES_RUNTIME__.backendReady !== result.backendReady) resetVersionCheck();
       window.__HERMES_RUNTIME__.backendReady = result.backendReady;
+      window.__HERMES_RUNTIME__.backendRestarting = false;
       if (!result.backendReady && result.desiredState !== "running") {
         deferBackendVersionCheckForOfflineRuntime();
         window.__HERMES_RUNTIME__.backendRecoveryReason = "managed-runtime-offline";
+        window.__HERMES_RUNTIME__.backendRecoveryDetail = undefined;
       } else {
         window.__HERMES_RUNTIME__.backendRecoveryReason = undefined;
+        window.__HERMES_RUNTIME__.backendRecoveryDetail = undefined;
       }
     }
     window.__HERMES_RUNTIME__.guideState = result.guideState;

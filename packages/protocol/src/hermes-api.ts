@@ -1200,6 +1200,8 @@ export const OAuthProviderStatus = z.object({
   account_email: z.string().nullable().optional(),
   token_preview: z.string().nullable().optional(),
   expires_at: z.union([z.string(), z.number()]).nullable().optional(),
+  refresh_token_expires_at: z.union([z.string(), z.number()]).nullable().optional(),
+  expired: z.boolean().optional(),
   has_refresh_token: z.boolean().optional(),
   last_refresh: z.string().nullable().optional(),
   error: z.string().optional(),

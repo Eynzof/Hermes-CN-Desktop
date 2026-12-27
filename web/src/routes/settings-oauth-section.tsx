@@ -42,9 +42,38 @@ function isExpired(raw: string | number | null | undefined): boolean {
   return !Number.isNaN(ms) && ms < Date.now();
 }
 
+function supportsAutoRefresh(provider: OAuthProvider): boolean {
+  return (
+    provider.id === "google-ai-ultra" ||
+    provider.status.refresh_token_expires_at != null ||
+    Boolean(provider.status.has_refresh_token && provider.flow === "pkce")
+  );
+}
+
+function isProviderExpired(provider: OAuthProvider): boolean {
+  if (!provider.status.logged_in) return false;
+  if (provider.status.expired === true) return true;
+  if (supportsAutoRefresh(provider)) {
+    return isExpired(provider.status.refresh_token_expires_at);
+  }
+  return isExpired(provider.status.expires_at);
+}
+
+function formatProviderExpiry(provider: OAuthProvider): string | null {
+  if (!provider.status.logged_in) return null;
+  if (supportsAutoRefresh(provider)) {
+    if (provider.status.expired === true || isExpired(provider.status.refresh_token_expires_at)) {
+      return "已过期";
+    }
+    const refreshExpiry = formatExpiry(provider.status.refresh_token_expires_at);
+    return refreshExpiry ? `自动续期 · ${refreshExpiry}` : "自动续期";
+  }
+  return formatExpiry(provider.status.expires_at);
+}
+
 function badgeStatus(provider: OAuthProvider): "connected" | "expired" | "disconnected" | "error" {
   if (provider.status.error) return "error";
-  if (provider.status.logged_in && isExpired(provider.status.expires_at)) return "expired";
+  if (isProviderExpired(provider)) return "expired";
   if (provider.status.logged_in) return "connected";
   return "disconnected";
 }
@@ -161,7 +190,7 @@ export function OAuthProvidersSection({
           provider.flow === "pkce" || provider.flow === "device_code" || provider.flow === "loopback"
         );
         const canDisconnect = provider.status.logged_in && provider.flow !== "external";
-        const expiry = formatExpiry(provider.status.expires_at);
+        const expiry = formatProviderExpiry(provider);
         const accountEmail = provider.status.account_email || provider.status.email;
 
         return (

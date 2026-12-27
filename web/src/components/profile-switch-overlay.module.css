@@ -1,14 +1,22 @@
 .backdrop {
   position: fixed;
   inset: 0;
-  background: color-mix(in srgb, var(--h-color-ink-000) 40%, transparent);
+  background: color-mix(in srgb, var(--h-color-ink-000) 20%, transparent);
   backdrop-filter: blur(4px);
   z-index: 1000;
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 24px;
   pointer-events: all;
-  animation: hermesProfileSwitchIn 160ms ease-out;
+  animation: hermesProfileSwitchIn var(--h-duration-normal) var(--h-ease-standard);
+}
+
+:global([data-theme="dark"]) .backdrop,
+:global([data-theme="dark-modern"]) .backdrop,
+:global([data-theme="dracula"]) .backdrop,
+:global([data-theme="catppuccin-mocha"]) .backdrop {
+  background: color-mix(in srgb, var(--h-color-ink-000) 52%, transparent);
 }
 
 @keyframes hermesProfileSwitchIn {
@@ -20,12 +28,13 @@
   background: var(--h-bg-elevated);
   border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-lg);
-  padding: 24px 28px;
+  padding: 20px 24px;
   min-width: 320px;
   max-width: 440px;
+  width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   box-shadow: var(--h-shadow-modal);
   font-family: var(--h-font-cn);
 }
@@ -36,13 +45,43 @@
   gap: 12px;
   font-size: 14px;
   font-weight: 600;
+  line-height: 1.4;
   color: var(--h-text);
+}
+
+.errorIcon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  color: var(--h-status-danger);
 }
 
 .body {
   font-size: 12.5px;
   color: var(--h-text-2);
   line-height: 1.6;
+}
+
+.transitionBody {
+  padding-left: 28px;
+  font-size: 12.5px;
+  color: var(--h-text-2);
+  line-height: 1.6;
+}
+
+.note {
+  padding-left: 28px;
+  font-size: 12px;
+  color: var(--h-text-3);
+  line-height: 1.5;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .target {
@@ -64,7 +103,7 @@
 .progressBar {
   height: 100%;
   background: var(--h-accent);
-  transition: width 180ms ease-out;
+  transition: width var(--h-duration-normal) var(--h-ease-standard);
 }
 
 .progressLabel {
@@ -90,4 +129,13 @@
 
 .cardWide {
   max-width: 560px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .backdrop,
+  .card,
+  .progressBar {
+    animation: none;
+    transition: none;
+  }
 }

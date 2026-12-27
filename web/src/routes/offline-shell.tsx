@@ -31,6 +31,7 @@ function OfflinePage({ title, sub, children }: { title: string; sub: string; chi
 function ManagedStartupRecovery() {
   const [restarting, setRestarting] = useState(false);
   const [error, setError] = useState("");
+  const recoveryDetail = window.__HERMES_RUNTIME__?.backendRecoveryDetail;
   async function restart() {
     setRestarting(true);
     setError("");
@@ -44,7 +45,10 @@ function ManagedStartupRecovery() {
     }
   }
   return (
-    <OfflinePage title="无法连接内置内核" sub="可以重新启动内核，或查看诊断日志找找原因。">
+    <OfflinePage
+      title="无法连接内置内核"
+      sub={recoveryDetail || "可以重新启动内核，或查看诊断日志找找原因。"}
+    >
       <div className={s.empty}>
         <ImDriveIcon size={32} />
         <div>

@@ -99,7 +99,11 @@ export function BackupRoute() {
     setError("");
     setLastImport(null);
     setLastExport(null);
-    setSwitching({ active: true, targetName: "备份与恢复" });
+    setSwitching({
+      active: true,
+      title: "正在恢复档案备份…",
+      body: "正在重启工作台内核并载入恢复的档案配置。",
+    });
     try {
       const api = window.hermesDesktop?.importProfileBackup;
       if (!api) throw new Error("导入备份只能在桌面端使用。");

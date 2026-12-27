@@ -5,6 +5,10 @@ import { debugBus } from "@/lib/debug-bus";
 import { forceExistingGatewayReconnect } from "@/lib/gateway-client";
 import { runtime } from "@/lib/runtime";
 import {
+  beginRuntimeTransition,
+  endRuntimeTransition,
+} from "@/lib/runtime-transition";
+import {
   GATEWAY_RESTART_ACTION_NAME,
   classifyGatewayActionStatus,
   gatewayRestartResponseError,
@@ -64,6 +68,15 @@ export function useGatewayRestartAction() {
   const mountedRef = useRef(true);
   const runIdRef = useRef(0);
   const resetTimerRef = useRef<number | null>(null);
+  const transitionTokenRef = useRef<number | null>(null);
+  const restartRef = useRef<(() => Promise<void>) | null>(null);
+
+  const releaseTransition = useCallback(() => {
+    if (transitionTokenRef.current !== null) {
+      endRuntimeTransition(transitionTokenRef.current);
+      transitionTokenRef.current = null;
+    }
+  }, []);
 
   const setState = useCallback((next: GatewayRestartState) => {
     stateRef.current = next;
@@ -91,9 +104,10 @@ export function useGatewayRestartAction() {
     return () => {
       mountedRef.current = false;
       clearResetTimer();
+      releaseTransition();
       runIdRef.current += 1;
     };
-  }, [clearResetTimer]);
+  }, [clearResetTimer, releaseTransition]);
 
   const refreshAfterRestart = useCallback(async () => {
     await Promise.allSettled([
@@ -109,8 +123,12 @@ export function useGatewayRestartAction() {
     recordRestartDebug("info", "Gateway restart completed", { message });
     setState({ phase: "success", message });
     scheduleSuccessReset();
-    await refreshAfterRestart();
-  }, [refreshAfterRestart, scheduleSuccessReset, setState]);
+    try {
+      await refreshAfterRestart();
+    } finally {
+      releaseTransition();
+    }
+  }, [refreshAfterRestart, releaseTransition, scheduleSuccessReset, setState]);
 
   const trackRestart = useCallback(async (runId: number) => {
     let statusFailures = 0;
@@ -159,6 +177,7 @@ export function useGatewayRestartAction() {
             message: classification.message,
             pid: status.pid,
           });
+          releaseTransition();
         }
         return;
       } catch {
@@ -185,8 +204,16 @@ export function useGatewayRestartAction() {
     }
 
     clearResetTimer();
+    releaseTransition();
     const runId = runIdRef.current + 1;
     runIdRef.current = runId;
+    transitionTokenRef.current = beginRuntimeTransition({
+      kind: "kernel-restart",
+      overlayMode: "when-offline",
+      onRetry: () => {
+        void restartRef.current?.();
+      },
+    });
     recordRestartDebug("info", "Gateway restart click accepted", {
       platform: runtime.platform,
       phase: stateRef.current.phase,
@@ -195,10 +222,16 @@ export function useGatewayRestartAction() {
 
     try {
       await runtime.refreshGatewayUrl();
-      if (!mountedRef.current || runIdRef.current !== runId) return;
+      if (!mountedRef.current || runIdRef.current !== runId) {
+        releaseTransition();
+        return;
+      }
 
       const response = await postJSON<GatewayRestartResponse>("/api/gateway/restart", {});
-      if (!mountedRef.current || runIdRef.current !== runId) return;
+      if (!mountedRef.current || runIdRef.current !== runId) {
+        releaseTransition();
+        return;
+      }
 
       const structuredError = gatewayRestartResponseError(response);
       if (structuredError) throw new Error(structuredError);
@@ -215,6 +248,7 @@ export function useGatewayRestartAction() {
       });
       void trackRestart(runId);
     } catch (error) {
+      releaseTransition();
       if (!mountedRef.current || runIdRef.current !== runId) return;
       const message = errorMessage(error);
       recordRestartDebug("error", "Gateway restart request failed", { message });
@@ -223,13 +257,16 @@ export function useGatewayRestartAction() {
         message,
       });
     }
-  }, [clearResetTimer, setState, trackRestart]);
+  }, [clearResetTimer, releaseTransition, setState, trackRestart]);
+
+  restartRef.current = restart;
 
   const reset = useCallback(() => {
     clearResetTimer();
+    releaseTransition();
     runIdRef.current += 1;
     setState(INITIAL_STATE);
-  }, [clearResetTimer, setState]);
+  }, [clearResetTimer, releaseTransition, setState]);
 
   return {
     ...state,

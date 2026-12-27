@@ -20,6 +20,10 @@ pub struct RuntimeConfig {
     pub connection_mode: String,
     /// Whether REST/Gateway requests can currently reach a configured backend.
     pub backend_ready: bool,
+    /// Whether the desktop is intentionally stopping and respawning the managed
+    /// dashboard (profile switch, YOLO toggle, backup/migration, runtime update,
+    /// or supervisor auto-restart) while desired state remains running.
+    pub backend_restarting: bool,
     pub guide_state: String,
     pub managed_runtime_desired_state: String,
     pub managed_runtime_lifecycle_state: String,
@@ -109,6 +113,16 @@ pub async fn start_managed_gateway(
     Ok(StartManagedGatewayResult { handled: true })
 }
 
+fn is_backend_restarting(
+    connection_mode: crate::connection::ConnectionMode,
+    dashboard_restart_in_flight: bool,
+    desired_state: crate::desktop_control::ManagedRuntimeDesiredState,
+) -> bool {
+    connection_mode == crate::connection::ConnectionMode::Managed
+        && dashboard_restart_in_flight
+        && desired_state == crate::desktop_control::ManagedRuntimeDesiredState::Running
+}
+
 #[tauri::command]
 pub fn get_runtime_config(state: State<'_, AppState>) -> Result<RuntimeConfig, AppError> {
     let inner = state.inner.lock()?;
@@ -129,6 +143,11 @@ pub fn get_runtime_config(state: State<'_, AppState>) -> Result<RuntimeConfig, A
             .is_some_and(|handle| handle.owns_process);
     let lifecycle =
         crate::desktop_control::managed_runtime_lifecycle_state(installed, managed_running);
+    let backend_restarting = is_backend_restarting(
+        inner.connection_mode,
+        inner.dashboard_restart_in_flight,
+        control.managed_runtime_desired_state,
+    );
     Ok(RuntimeConfig {
         api_base_url: inner.api_base_url.clone(),
         gateway_url: inner.gateway_url.clone(),
@@ -137,6 +156,7 @@ pub fn get_runtime_config(state: State<'_, AppState>) -> Result<RuntimeConfig, A
         current_profile: inner.current_profile.clone(),
         connection_mode: inner.connection_mode.as_str().to_string(),
         backend_ready: inner.dashboard_handle.is_some() && !inner.api_base_url.trim().is_empty(),
+        backend_restarting,
         guide_state: control.guide_state.as_str().to_string(),
         managed_runtime_desired_state: control.managed_runtime_desired_state.as_str().to_string(),
         managed_runtime_lifecycle_state: lifecycle.to_string(),
@@ -205,8 +225,11 @@ pub async fn refresh_gateway_url(
 
 #[cfg(test)]
 mod reported_phase_tests {
-    use super::reported_phase;
+    use super::{is_backend_restarting, reported_phase};
+    use crate::connection::ConnectionMode;
+    use crate::desktop_control::ManagedRuntimeDesiredState;
     use crate::gateway_watchdog::Phase;
+    use pretty_assertions::assert_eq;
 
     #[test]
     fn off_with_bot_profiles_is_starting_until_the_watchdog_decides() {
@@ -227,5 +250,57 @@ mod reported_phase_tests {
                 phase
             );
         }
+    }
+
+    #[test]
+    fn backend_restarting_only_true_for_managed_running_in_flight_restart() {
+        assert_eq!(
+            is_backend_restarting(
+                ConnectionMode::Managed,
+                true,
+                ManagedRuntimeDesiredState::Running,
+            ),
+            true
+        );
+        assert_eq!(
+            is_backend_restarting(
+                ConnectionMode::Managed,
+                false,
+                ManagedRuntimeDesiredState::Running,
+            ),
+            false
+        );
+        assert_eq!(
+            is_backend_restarting(
+                ConnectionMode::Managed,
+                true,
+                ManagedRuntimeDesiredState::Stopped,
+            ),
+            false
+        );
+        assert_eq!(
+            is_backend_restarting(
+                ConnectionMode::Managed,
+                true,
+                ManagedRuntimeDesiredState::Uninstalled,
+            ),
+            false
+        );
+        assert_eq!(
+            is_backend_restarting(
+                ConnectionMode::Local,
+                true,
+                ManagedRuntimeDesiredState::Running,
+            ),
+            false
+        );
+        assert_eq!(
+            is_backend_restarting(
+                ConnectionMode::Remote,
+                true,
+                ManagedRuntimeDesiredState::Running,
+            ),
+            false
+        );
     }
 }
