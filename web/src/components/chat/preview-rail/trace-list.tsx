@@ -9,6 +9,8 @@ export interface TraceListProps {
   view: TraceSessionView;
   filteredSpans: readonly TraceSpan[];
   selectedSpanId: string | null;
+  focusedTurn?: number | null;
+  onFocusTurn?: (turnIndex: number | null) => void;
   compact: boolean;
   onSelectSpan: (spanId: string) => void;
   onOpenSubagents?: () => void;
@@ -99,6 +101,8 @@ export function TraceList({
   view,
   filteredSpans,
   selectedSpanId,
+  focusedTurn = null,
+  onFocusTurn,
   compact,
   onSelectSpan,
   onOpenSubagents,
@@ -162,22 +166,38 @@ export function TraceList({
               .map(([tIdx, rows]) => {
                 const turnInfo = turnByIndex.get(tIdx);
                 const turnOpen = !collapsedTurns.has(tIdx);
+                const isFocused = focusedTurn === tIdx;
                 return (
                   <div key={`turn-${tIdx}`} data-testid={`trace-turn-group-${tIdx}`}>
-                    <button
-                      type="button"
-                      className={s.turnHeader}
-                      aria-expanded={turnOpen}
-                      onClick={() => toggleTurn(tIdx)}
-                    >
-                      <span className={s.turnTitleGroup}>
-                        <CollapsibleChevron open={turnOpen} size={12} />
-                        <span className={s.turnTitle}>第 {tIdx} 轮</span>
-                      </span>
-                      <span className={s.turnMeta}>
-                        {turnInfo ? formatTurnHeaderMeta(turnInfo) : `${rows.length} 步`}
-                      </span>
-                    </button>
+                    <div className={s.turnHeaderRow} data-focused={isFocused ? "true" : undefined}>
+                      <button
+                        type="button"
+                        className={s.turnHeader}
+                        aria-expanded={turnOpen}
+                        onClick={() => toggleTurn(tIdx)}
+                      >
+                        <span className={s.turnTitleGroup}>
+                          <CollapsibleChevron open={turnOpen} size={12} />
+                          <span className={s.turnTitle}>第 {tIdx} 轮</span>
+                        </span>
+                        <span className={s.turnMeta}>
+                          {turnInfo ? formatTurnHeaderMeta(turnInfo) : `${rows.length} 步`}
+                        </span>
+                      </button>
+                      {view.turns.length > 1 && onFocusTurn ? (
+                        <button
+                          type="button"
+                          className={s.turnFocusBtn}
+                          data-active={isFocused ? "true" : undefined}
+                          aria-pressed={isFocused}
+                          data-testid={`trace-focus-turn-${tIdx}`}
+                          title={isFocused ? "恢复查看全部轮次" : `在瀑布图中聚焦第 ${tIdx} 轮`}
+                          onClick={() => onFocusTurn(isFocused ? null : tIdx)}
+                        >
+                          {isFocused ? "已聚焦" : "聚焦"}
+                        </button>
+                      ) : null}
+                    </div>
                     <Collapsible open={turnOpen}>
                       {rows.map((span) => (
                         <SpanRowButton

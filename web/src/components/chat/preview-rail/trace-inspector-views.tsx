@@ -79,14 +79,18 @@ export function StatusIndicator({ status, suffix }: { status: TraceSpanStatus; s
   return (
     <span className={s.statusBadge} data-status={status}>
       {status === "ok" ? (
-        <SysSuccessIcon size={12} aria-hidden="true" />
+        <SysSuccessIcon size={12} className={s.statusIcon} aria-hidden="true" />
       ) : status === "error" ? (
-        <SysFailIcon size={12} aria-hidden="true" />
+        <SysFailIcon size={12} className={s.statusIcon} aria-hidden="true" />
       ) : (
-        <SysWarnIcon size={12} aria-hidden="true" />
+        <SysWarnIcon size={12} className={s.statusIcon} aria-hidden="true" />
       )}
-      <span>{statusLabel(status)}</span>
-      {suffix ? <span className={s.metaVal}>{suffix}</span> : null}
+      <span className={s.statusText}>{statusLabel(status)}</span>
+      {suffix ? (
+        <span className={s.statusSuffix} title={suffix}>
+          {suffix}
+        </span>
+      ) : null}
     </span>
   );
 }

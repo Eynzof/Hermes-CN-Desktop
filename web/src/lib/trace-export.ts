@@ -1,3 +1,4 @@
+import { formatDurationMs } from "./format";
 import type {
   TraceLane,
   TraceRoleFilter,
@@ -6,8 +7,11 @@ import type {
   TraceSpanKind,
   TraceViewMode,
   WaterfallBar,
+  WaterfallGapBreak,
   WaterfallLayout,
 } from "./trace-types";
+
+const IDLE_GAP_THRESHOLD_MS = 5_000;
 
 export function matchesRoleFilter(span: TraceSpan, role: TraceRoleFilter): boolean {
   if (role === "all") return true;
@@ -53,11 +57,18 @@ function ttftRatio(span: TraceSpan): number {
   return Math.min(70, Math.max(12, (span.ttftMs / span.durationMs) * 100));
 }
 
+function formatAxisTime(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "0.0s";
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  return formatDurationMs(ms);
+}
+
 export function computeWaterfallLayout(
   view: TraceSessionView,
   mode: TraceViewMode,
   isWide: boolean,
   visibleSpanIds?: ReadonlySet<string>,
+  focusedTurn?: number | null,
 ): WaterfallLayout {
   const lanes: Array<{ id: TraceLane; label: string }> = isWide
     ? [
@@ -72,7 +83,11 @@ export function computeWaterfallLayout(
         { id: "tool", label: "工具" },
       ];
 
+  const activeFocusTurn = focusedTurn ?? null;
   let targetSpans = view.spans.filter((s) => !visibleSpanIds || visibleSpanIds.has(s.spanId));
+  if (activeFocusTurn !== null) {
+    targetSpans = targetSpans.filter((s) => s.turnIndex === activeFocusTurn);
+  }
   if (mode === "subagent") {
     const subIds = new Set(targetSpans.filter((s) => s.kind === "subagent").map((s) => s.spanId));
     targetSpans = targetSpans.filter(
@@ -80,7 +95,15 @@ export function computeWaterfallLayout(
     );
   }
   if (targetSpans.length === 0) {
-    return { lanes, bars: [], ticks: [{ label: "0.0s", pct: 0 }], totalMs: 0 };
+    return {
+      lanes,
+      bars: [],
+      ticks: [{ label: "0.0s", pct: 0 }],
+      totalMs: 0,
+      breaks: [],
+      foldedIdleMs: 0,
+      focusedTurn: activeFocusTurn,
+    };
   }
 
   const mapVisualLane = (lane: TraceLane): TraceLane => (!isWide && lane === "subagent" ? "tool" : lane);
@@ -88,13 +111,15 @@ export function computeWaterfallLayout(
   if (mode === "call") {
     const count = targetSpans.length;
     const stepPct = 100 / count;
+    const gapPct = count > 80 ? 0.08 : count > 30 ? 0.2 : 0.45;
+    const widthPct = Math.max(0.28, stepPct - gapPct);
     const bars = targetSpans.map<WaterfallBar>((s, idx) => ({
       spanId: s.spanId,
       lane: s.lane,
       visualLane: mapVisualLane(s.lane),
       kind: s.kind,
-      leftPct: idx * stepPct,
-      widthPct: Math.max(2, stepPct - 0.6),
+      leftPct: Math.min(100 - widthPct, idx * stepPct),
+      widthPct,
       ttftPct: ttftRatio(s),
       status: s.status,
       label: s.name,
@@ -111,25 +136,38 @@ export function computeWaterfallLayout(
           { label: "#1", pct: 0 },
           { label: `#${count}`, pct: 100 },
         ];
-    return { lanes, bars, ticks, totalMs: view.kpi.totalDurationMs };
+    return {
+      lanes,
+      bars,
+      ticks,
+      totalMs: view.kpi.totalDurationMs,
+      breaks: [],
+      foldedIdleMs: 0,
+      focusedTurn: activeFocusTurn,
+    };
   }
 
   if (mode === "turn") {
     const activeTurns = [...new Set(targetSpans.map((s) => Math.max(1, s.turnIndex)))].sort((a, b) => a - b);
     const turnCount = Math.max(1, activeTurns.length);
     const slotPct = 100 / turnCount;
+    const turnGapPct = turnCount > 1 ? Math.min(1.5, 6 / turnCount) : 0;
+    const usableSlotPct = Math.max(1, slotPct - turnGapPct);
     const bars: WaterfallBar[] = [];
     activeTurns.forEach((tIdx, tPos) => {
       const group = targetSpans.filter((s) => Math.max(1, s.turnIndex) === tIdx);
-      const stepPct = (slotPct - 1.5) / Math.max(1, group.length);
+      const stepPct = usableSlotPct / Math.max(1, group.length);
+      const innerGap = group.length > 40 ? 0.06 : group.length > 15 ? 0.15 : 0.35;
+      const barW = Math.max(0.28, stepPct - innerGap);
       group.forEach((s, idx) => {
+        const leftPct = Math.min(100 - barW, tPos * slotPct + idx * stepPct);
         bars.push({
           spanId: s.spanId,
           lane: s.lane,
           visualLane: mapVisualLane(s.lane),
           kind: s.kind,
-          leftPct: tPos * slotPct + idx * stepPct,
-          widthPct: Math.max(2, stepPct - 0.4),
+          leftPct,
+          widthPct: Math.min(100 - leftPct, barW),
           ttftPct: ttftRatio(s),
           status: s.status,
           label: s.name,
@@ -142,28 +180,142 @@ export function computeWaterfallLayout(
       label: `第 ${tIdx} 轮`,
       pct: Math.round((pos / turnCount) * 100),
     }));
-    return { lanes, bars, ticks, totalMs: view.kpi.totalDurationMs };
+    return {
+      lanes,
+      bars,
+      ticks,
+      totalMs: view.kpi.totalDurationMs,
+      breaks: [],
+      foldedIdleMs: 0,
+      focusedTurn: activeFocusTurn,
+    };
   }
 
-  // Duration / Subagent real-time waterfall (compress inter-turn idle gaps)
-  const turnOffsets = new Map<number, { baseStart: number; virtualOffset: number }>();
-  let virtualCursor = 0;
-  const distinctTurns = [...new Set(targetSpans.map((s) => s.turnIndex))].sort((a, b) => a - b);
-  for (const tIdx of distinctTurns) {
-    const group = targetSpans.filter((s) => s.turnIndex === tIdx);
-    const minS = Math.min(...group.map((s) => s.startedAtMs));
-    const maxE = Math.max(...group.map((s) => s.endedAtMs));
-    turnOffsets.set(tIdx, { baseStart: minS, virtualOffset: virtualCursor });
-    virtualCursor += Math.max(200, maxE - minS) + (tIdx === 0 ? 150 : 300);
+  // Duration / Subagent real-time waterfall with active-time compression:
+  // Any idle gap > 5s (inter-turn human waits or intra-turn approval pauses) is folded
+  // into a narrow dashed break marker so active execution spreads cleanly across 100%.
+  const laneCounts = new Map<TraceLane, number>();
+  for (const s of targetSpans) {
+    const vl = mapVisualLane(s.lane);
+    laneCounts.set(vl, (laneCounts.get(vl) ?? 0) + 1);
   }
-  const totalVirtualMs = Math.max(1, virtualCursor - 300);
+  const maxLaneCount = Math.max(1, ...laneCounts.values());
+  const minBarPct = maxLaneCount > 80 ? 0.35 : maxLaneCount > 40 ? 0.55 : maxLaneCount > 18 ? 0.95 : 1.6;
+
+  const systemSpans = targetSpans.filter((s) => s.turnIndex === 0);
+  const timedSpans = targetSpans.filter((s) => s.turnIndex > 0);
+
+  if (timedSpans.length === 0) {
+    const bars = systemSpans.map<WaterfallBar>((s) => ({
+      spanId: s.spanId,
+      lane: s.lane,
+      visualLane: mapVisualLane(s.lane),
+      kind: s.kind,
+      leftPct: 0,
+      widthPct: Math.max(minBarPct, 4),
+      ttftPct: 0,
+      status: s.status,
+      label: s.name,
+      durationMs: s.durationMs,
+      timingEstimated: s.timingEstimated,
+    }));
+    return {
+      lanes,
+      bars,
+      ticks: [{ label: "0.0s", pct: 0 }],
+      totalMs: 0,
+      breaks: [],
+      foldedIdleMs: 0,
+      focusedTurn: activeFocusTurn,
+    };
+  }
+
+  const rawIntervals = timedSpans
+    .map((s) => ({ start: s.startedAtMs, end: Math.max(s.startedAtMs + 1, s.endedAtMs) }))
+    .sort((a, b) => a.start - b.start);
+
+  interface ActiveCluster {
+    start: number;
+    end: number;
+    virtualStart: number;
+  }
+  const clusters: ActiveCluster[] = [];
+  for (const iv of rawIntervals) {
+    const prev = clusters[clusters.length - 1];
+    if (!prev || iv.start - prev.end > IDLE_GAP_THRESHOLD_MS) {
+      clusters.push({ start: iv.start, end: iv.end, virtualStart: 0 });
+    } else if (iv.end > prev.end) {
+      prev.end = iv.end;
+    }
+  }
+
+  const rawActiveMs = Math.max(
+    150,
+    clusters.reduce((sum, c) => sum + Math.max(150, c.end - c.start), 0),
+  );
+  const gapCount = Math.max(0, clusters.length - 1);
+  const breakSlotMs =
+    gapCount > 0
+      ? Math.max(120, Math.min(Math.round(rawActiveMs * 0.028), Math.round((rawActiveMs * 0.18) / gapCount)))
+      : 0;
+  const sysLeadMs = systemSpans.length > 0 ? Math.max(100, Math.round(rawActiveMs * 0.024)) : 0;
+
+  let virtualCursor = sysLeadMs;
+  let foldedIdleMs = 0;
+  const breakPositions: Array<{ virtualMs: number; gapMs: number }> = [];
+
+  for (let i = 0; i < clusters.length; i += 1) {
+    const cluster = clusters[i]!;
+    if (i > 0) {
+      const gapMs = cluster.start - clusters[i - 1]!.end;
+      foldedIdleMs += gapMs;
+      breakPositions.push({ virtualMs: virtualCursor + breakSlotMs / 2, gapMs });
+      virtualCursor += breakSlotMs;
+    }
+    cluster.virtualStart = virtualCursor;
+    virtualCursor += Math.max(150, cluster.end - cluster.start);
+  }
+
+  const totalVirtualMs = Math.max(1, virtualCursor);
+  const breaks: WaterfallGapBreak[] = breakPositions.map((bp) => ({
+    pct: Number(((bp.virtualMs / totalVirtualMs) * 100).toFixed(3)),
+    gapMs: bp.gapMs,
+  }));
+
+  const findCluster = (ts: number): ActiveCluster => {
+    let lo = 0;
+    let hi = clusters.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const c = clusters[mid]!;
+      if (ts < c.start) hi = mid - 1;
+      else if (ts > c.end) lo = mid + 1;
+      else return c;
+    }
+    return clusters[Math.max(0, Math.min(clusters.length - 1, hi))]!;
+  };
 
   const bars = targetSpans.map<WaterfallBar>((s) => {
-    const off = turnOffsets.get(s.turnIndex) ?? { baseStart: s.startedAtMs, virtualOffset: 0 };
-    const relStart = off.virtualOffset + Math.max(0, s.startedAtMs - off.baseStart);
-    const visualDur = Math.max(s.durationMs, totalVirtualMs * 0.025);
-    const leftPct = Math.min(97, (relStart / totalVirtualMs) * 100);
-    const widthPct = Math.min(100 - leftPct, Math.max(2.4, (visualDur / totalVirtualMs) * 100));
+    if (s.turnIndex === 0) {
+      return {
+        spanId: s.spanId,
+        lane: s.lane,
+        visualLane: mapVisualLane(s.lane),
+        kind: s.kind,
+        leftPct: 0,
+        widthPct: Math.max(minBarPct, Math.min(2.2, (sysLeadMs * 0.7 / totalVirtualMs) * 100)),
+        ttftPct: 0,
+        status: s.status,
+        label: s.name,
+        durationMs: s.durationMs,
+        timingEstimated: s.timingEstimated,
+      };
+    }
+    const cluster = findCluster(s.startedAtMs);
+    const virtStart = cluster.virtualStart + Math.max(0, s.startedAtMs - cluster.start);
+    const spanDurMs = Math.max(0, Math.max(s.durationMs, s.endedAtMs - s.startedAtMs));
+    const leftPct = Math.min(100 - minBarPct, Math.max(0, (virtStart / totalVirtualMs) * 100));
+    const widthPct = Math.min(100 - leftPct, Math.max(minBarPct, (spanDurMs / totalVirtualMs) * 100));
     return {
       spanId: s.spanId,
       lane: s.lane,
@@ -179,16 +331,30 @@ export function computeWaterfallLayout(
     };
   });
 
-  const displayTotalMs = mode === "subagent" ? totalVirtualMs : Math.max(view.kpi.totalDurationMs, totalVirtualMs);
-  const fmtSec = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+  const displayTotalMs =
+    breaks.length > 0 || activeFocusTurn !== null || mode === "subagent"
+      ? rawActiveMs
+      : Math.max(view.kpi.totalDurationMs, rawActiveMs);
+
   const ticks = isWide
-    ? [0, 0.2, 0.4, 0.6, 0.8, 1].map((r) => ({ label: fmtSec(displayTotalMs * r), pct: Math.round(r * 100) }))
+    ? [0, 0.25, 0.5, 0.75, 1].map((r) => ({
+        label: r === 0 ? "0.0s" : formatAxisTime(displayTotalMs * r),
+        pct: Math.round(r * 100),
+      }))
     : [
         { label: "0.0s", pct: 0 },
-        { label: fmtSec(displayTotalMs), pct: 100 },
+        { label: formatAxisTime(displayTotalMs), pct: 100 },
       ];
 
-  return { lanes, bars, ticks, totalMs: displayTotalMs };
+  return {
+    lanes,
+    bars,
+    ticks,
+    totalMs: displayTotalMs,
+    breaks,
+    foldedIdleMs,
+    focusedTurn: activeFocusTurn,
+  };
 }
 
 // ── OTLP & Langfuse JSON Exporters ───────────────────────────────────────────

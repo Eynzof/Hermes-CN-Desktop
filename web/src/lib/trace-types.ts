@@ -191,11 +191,24 @@ export interface WaterfallBar {
   timingEstimated: boolean;
 }
 
+export interface WaterfallGapBreak {
+  /** Horizontal position (%) of the folded idle-gap divider on the track. */
+  pct: number;
+  /** Original idle gap duration (ms) that was folded. */
+  gapMs: number;
+}
+
 export interface WaterfallLayout {
   lanes: Array<{ id: TraceLane; label: string }>;
   bars: WaterfallBar[];
   ticks: Array<{ label: string; pct: number }>;
   totalMs: number;
+  /** Folded idle gaps (> 5s) compressed out of the active duration timeline. */
+  breaks?: WaterfallGapBreak[];
+  /** Total idle duration (ms) folded out by active-time compression. */
+  foldedIdleMs?: number;
+  /** Focused turn index when locally zoomed to one turn, else null. */
+  focusedTurn?: number | null;
 }
 
 const SINGLE_MESSAGE_RESPONSE = z.object({

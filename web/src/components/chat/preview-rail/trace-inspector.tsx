@@ -222,13 +222,21 @@ export function TraceInspector({
       <div className={s.body}>
         {span.kind === "tool" && activeTab === "overview" ? (
           <>
-            <div className={s.metaGrid}>
-              <div className={s.metaCell}>
+            <div className={s.metaGrid} data-testid="trace-inspector-meta">
+              <div className={`${s.metaCell} ${s.metaCellWide}`}>
                 <span className={s.metaKey}>层级</span>
                 {parentSpan ? (
-                  <button type="button" className={s.crumbChip} data-testid="trace-parent-crumb" onClick={() => onSelectSpan(parentSpan.spanId)}>
-                    <span>{parentSpan.kind === "generation" ? "助手消息" : parentSpan.name}</span>
-                    <CtrlChevronRightIcon size={12} aria-hidden="true" />
+                  <button
+                    type="button"
+                    className={s.crumbChip}
+                    data-testid="trace-parent-crumb"
+                    title={parentSpan.kind === "generation" ? "助手消息" : parentSpan.name}
+                    onClick={() => onSelectSpan(parentSpan.spanId)}
+                  >
+                    <span className={s.crumbChipLabel}>
+                      {parentSpan.kind === "generation" ? "助手消息" : parentSpan.name}
+                    </span>
+                    <CtrlChevronRightIcon size={12} className={s.crumbChipIcon} aria-hidden="true" />
                   </button>
                 ) : (
                   <span className={s.metaVal}>第 {span.turnIndex} 轮</span>
@@ -240,11 +248,15 @@ export function TraceInspector({
               </div>
               <div className={s.metaCell}>
                 <span className={s.metaKey}>工具</span>
-                <span className={s.metaVal}>{span.toolName ?? span.name}</span>
+                <span className={s.metaVal} title={span.toolName ?? span.name}>
+                  {span.toolName ?? span.name}
+                </span>
               </div>
-              <div className={s.metaCell}>
+              <div className={`${s.metaCell} ${s.metaCellWide}`}>
                 <span className={s.metaKey}>Span ID</span>
-                <span className={s.metaVal}>{span.spanId}</span>
+                <span className={s.metaVal} title={span.spanId}>
+                  {span.spanId}
+                </span>
               </div>
             </div>
 

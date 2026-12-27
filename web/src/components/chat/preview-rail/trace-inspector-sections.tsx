@@ -39,7 +39,7 @@ export function GenerationInspectorContent({
   if (activeTab === "overview") {
     return (
       <>
-        <div className={s.metaGrid}>
+        <div className={s.metaGrid} data-testid="trace-inspector-meta">
           <div className={s.metaCell}>
             <span className={s.metaKey}>层级</span>
             <span className={s.metaVal}>第 {span.turnIndex} 轮 (Turn)</span>
@@ -48,16 +48,23 @@ export function GenerationInspectorContent({
             <span className={s.metaKey}>状态</span>
             <StatusIndicator status={span.status} suffix={span.finishReason ? `(${span.finishReason})` : undefined} />
           </div>
-          <div className={s.metaCell}>
+          <div className={`${s.metaCell} ${s.metaCellWide}`}>
             <span className={s.metaKey}>模型</span>
-            <span className={s.metaVal}>{span.model ?? "—"}</span>
+            <span className={s.metaVal} title={span.model ?? undefined}>
+              {span.model ?? "—"}
+            </span>
           </div>
-          <div className={s.metaCell}>
+          <div className={`${s.metaCell} ${s.metaCellWide}`}>
             <span className={s.metaKey}>子调用</span>
             {childSpans.length > 0 ? (
-              <button type="button" className={s.crumbChip} onClick={() => onSelectSpan(childSpans[0]!.spanId)}>
-                <span>{childSpans.length} 个并行工具</span>
-                <CtrlChevronRightIcon size={12} aria-hidden="true" />
+              <button
+                type="button"
+                className={s.crumbChip}
+                title={`${childSpans.length} 个并行工具`}
+                onClick={() => onSelectSpan(childSpans[0]!.spanId)}
+              >
+                <span className={s.crumbChipLabel}>{childSpans.length} 个并行工具</span>
+                <CtrlChevronRightIcon size={12} className={s.crumbChipIcon} aria-hidden="true" />
               </button>
             ) : (
               <span className={s.metaVal}>无</span>
@@ -240,13 +247,19 @@ export function SubagentInspectorContent({
   if (activeTab === "overview") {
     return (
       <>
-        <div className={s.metaGrid}>
-          <div className={s.metaCell}>
+        <div className={s.metaGrid} data-testid="trace-inspector-meta">
+          <div className={`${s.metaCell} ${s.metaCellWide}`}>
             <span className={s.metaKey}>层级</span>
             {parentSpan ? (
-              <button type="button" className={s.crumbChip} onClick={() => onSelectSpan(parentSpan.spanId)}>
-                <span>{parentSpan.name}</span>
-                <CtrlChevronRightIcon size={12} aria-hidden="true" />
+              <button
+                type="button"
+                className={s.crumbChip}
+                data-testid="trace-parent-crumb"
+                title={parentSpan.name}
+                onClick={() => onSelectSpan(parentSpan.spanId)}
+              >
+                <span className={s.crumbChipLabel}>{parentSpan.name}</span>
+                <CtrlChevronRightIcon size={12} className={s.crumbChipIcon} aria-hidden="true" />
               </button>
             ) : (
               <span className={s.metaVal}>第 {span.turnIndex} 轮</span>
@@ -257,12 +270,14 @@ export function SubagentInspectorContent({
             <StatusIndicator status={span.status} />
           </div>
           <div className={s.metaCell}>
-            <span className={s.metaKey}>模型</span>
-            <span className={s.metaVal}>{span.model ?? "—"}</span>
-          </div>
-          <div className={s.metaCell}>
             <span className={s.metaKey}>子步骤</span>
             <span className={s.metaVal}>{childSpans.length} 步</span>
+          </div>
+          <div className={`${s.metaCell} ${s.metaCellWide}`}>
+            <span className={s.metaKey}>模型</span>
+            <span className={s.metaVal} title={span.model ?? undefined}>
+              {span.model ?? "—"}
+            </span>
           </div>
         </div>
 
@@ -361,10 +376,12 @@ export function ContextInspectorContent({
   if (activeTab === "overview") {
     return (
       <>
-        <div className={s.metaGrid}>
+        <div className={s.metaGrid} data-testid="trace-inspector-meta">
           <div className={s.metaCell}>
             <span className={s.metaKey}>类型</span>
-            <span className={s.metaVal}>{span.contextSubtype ?? "context_inject"}</span>
+            <span className={s.metaVal} title={span.contextSubtype ?? "context_inject"}>
+              {span.contextSubtype ?? "context_inject"}
+            </span>
           </div>
           <div className={s.metaCell}>
             <span className={s.metaKey}>前缀 Hash</span>
