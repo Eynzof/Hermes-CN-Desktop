@@ -17,7 +17,7 @@
     "ENVIRONMENT": "staging",
     "CNB_MIRROR_ENABLED": "false",
     "CNB_RELEASE_ORIGIN": "https://cnb.cool",
-    "CNB_DESKTOP_REPO": "",
-    "CNB_CORE_REPO": ""
+    "CNB_DESKTOP_REPO": "hermesagent-cn/Hermes-CN-Desktop",
+    "CNB_CORE_REPO": "hermesagent-cn/Hermes-CN-Core"
   }
 }
