@@ -481,7 +481,7 @@
 }
 
 .convRow[data-status="failed"] .titleText {
-  color: var(--h-err);
+  color: var(--h-session-status-error-text);
 }
 
 .cellSelect {
@@ -529,6 +529,29 @@
 .titlePin {
   color: var(--h-accent);
   flex-shrink: 0;
+}
+
+.statusTag {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--h-radius-xs);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.statusTag[data-tone="needs_human"] {
+  background: var(--h-session-status-needs-human-tint);
+  color: var(--h-session-status-needs-human-text);
+}
+
+.statusTag[data-tone="waiting"] {
+  background: var(--h-session-status-waiting-tint);
+  color: var(--h-text-2);
 }
 
 .cellMono {

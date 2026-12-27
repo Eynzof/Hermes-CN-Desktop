@@ -7,10 +7,50 @@ import {
   type ChatSessionRuntime,
   type StreamStatus,
 } from "@/stores/chat";
+import type { CliDelegationEntry } from "@/stores/cli-delegations";
+import type { SubagentProgress } from "@/stores/subagents";
+
+export type SessionVisualStatus =
+  | "needs_human"
+  | "running"
+  | "waiting"
+  | "error"
+  | "completed";
+
+export const WAITING_RUNTIME_STATUS_KINDS: ReadonlySet<string> = new Set([
+  "provider_wait",
+  "provider_retry",
+  "moa_aggregating",
+]);
+
+export interface SessionVisualStatusInput {
+  runtimeBySession?: ChatRuntimeBySession;
+  summaryBySession?: ChatSessionSummaryMap;
+  subagentsBySession?: Readonly<Record<string, readonly SubagentProgress[]>>;
+  cliDelegationsBySession?: Readonly<Record<string, readonly CliDelegationEntry[]>>;
+}
+
+export interface SessionVisualState {
+  status: SessionVisualStatus;
+  /** Active (non-expired) human blockers: command/file approvals + clarifications + secret prompts. */
+  pendingHumanCount: number;
+  /** Active (non-expired) command/file approval requests specifically. */
+  pendingApprovalCount: number;
+  /** Active queued/running background subagents and running CLI delegations for this session. */
+  waitingTaskCount: number;
+  /** Active provider/aggregator wait statusKind when applicable. */
+  waitingKind?: string;
+  /** True when an error/interrupted session was specifically interrupted. */
+  interrupted: boolean;
+}
+
+export function isSessionActiveStatus(status: SessionVisualStatus): boolean {
+  return status === "needs_human" || status === "running" || status === "waiting";
+}
 
 export function isRuntimeRunning(runtime: ChatSessionRuntime | undefined): boolean {
   if (!runtime) return false;
-  if (runtime.pendingClarifications?.length) return true;
+  if (runtime.pendingClarifications?.length || runtime.pendingSecrets?.length) return true;
   if (
     runtime.streamStatus === "error" ||
     runtime.streamStatus === "complete" ||
@@ -92,6 +132,170 @@ function findRuntimeForSession(
     }
   }
   return undefined;
+}
+
+function collectUniqueSessionEntries<T extends { id: string }>(
+  sessionId: string,
+  bySession: Readonly<Record<string, readonly T[]>> | undefined,
+): T[] {
+  if (!bySession) return [];
+  const seen = new Set<string>();
+  const collected: T[] = [];
+  for (const [entrySessionId, items] of Object.entries(bySession)) {
+    if (!items?.length) continue;
+    if (
+      entrySessionId === sessionId ||
+      resolvePersistentSessionId(entrySessionId) === sessionId ||
+      sessionIdMatches(sessionId, entrySessionId)
+    ) {
+      for (const item of items) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        collected.push(item);
+      }
+    }
+  }
+  return collected;
+}
+
+/**
+ * Pure 5-state semantic visual status derivation shared by the left sidebar
+ * and the `/history` route.
+ *
+ * Strict priority order:
+ *   P1 needs_human > P2 running > P3 waiting > P4 error > P5 completed
+ *
+ * Background subagents (`subagentsBySessionAtom`) and CLI delegations
+ * (`cliDelegationsBySessionAtom`) are both keyed by gateway `session_id` and
+ * matched against `session.id` through `resolvePersistentSessionId` /
+ * `sessionIdMatches` aliases.
+ */
+export function deriveSessionVisualState(
+  session: SessionSummary,
+  input: SessionVisualStatusInput = {},
+): SessionVisualState {
+  const runtime = input.runtimeBySession
+    ? findRuntimeForSession(session.id, input.runtimeBySession)
+    : undefined;
+  const summary =
+    !runtime && input.summaryBySession
+      ? findSummaryForSession(session.id, input.summaryBySession)
+      : undefined;
+
+  const streamStatus: StreamStatus | undefined = runtime?.streamStatus ?? summary?.streamStatus;
+  const isTerminalRuntime = streamStatus === "complete" || streamStatus === "error";
+
+  const pendingApprovalCount = runtime
+    ? runtime.pendingApprovals.filter((item) => !item.expired).length
+    : (summary?.pendingApprovalCount ?? 0);
+  const pendingClarificationCount = runtime
+    ? (runtime.pendingClarifications?.length ?? 0)
+    : (summary?.pendingClarificationCount ?? 0);
+  const pendingSecretCount = runtime
+    ? (runtime.pendingSecrets?.length ?? 0)
+    : (summary?.pendingSecretCount ?? 0);
+  const pendingHumanCount =
+    pendingApprovalCount + pendingClarificationCount + pendingSecretCount;
+
+  const subagents = collectUniqueSessionEntries(session.id, input.subagentsBySession);
+  const cliDelegations = collectUniqueSessionEntries(session.id, input.cliDelegationsBySession);
+  const activeSubagents = subagents.filter(
+    (item) => item.status === "queued" || item.status === "running",
+  ).length;
+  const activeCliDelegations = cliDelegations.filter(
+    (item) => item.status === "running",
+  ).length;
+  const waitingTaskCount = activeSubagents + activeCliDelegations;
+
+  const rawWaitingKind = runtime ? runtime.statusKind : summary?.waitingKind;
+  const waitingKind =
+    !isTerminalRuntime && rawWaitingKind && WAITING_RUNTIME_STATUS_KINDS.has(rawWaitingKind)
+      ? rawWaitingKind
+      : undefined;
+
+  const runtimeInterrupted = runtime ? runtime.interrupted === true : summary?.interrupted === true;
+  const interrupted = runtimeInterrupted || session.end_reason === "interrupted";
+  const runningTool = runtime
+    ? !isTerminalRuntime && hasRunningTool(runtime)
+    : Boolean(!isTerminalRuntime && summary?.hasRunningTool);
+  const streamActive = streamStatus === "connecting" || streamStatus === "streaming";
+  const hasLiveRecord = Boolean(runtime || summary);
+  const firstTurnActiveFallback =
+    !hasLiveRecord && session.is_active === true && session.message_count === 0;
+
+  // P1: Needs human confirmation (non-expired approvals, clarifications, secret prompts)
+  if (pendingHumanCount > 0) {
+    return {
+      status: "needs_human",
+      pendingHumanCount,
+      pendingApprovalCount,
+      waitingTaskCount,
+      waitingKind,
+      interrupted: false,
+    };
+  }
+
+  // P2: Actively running (connecting/streaming, running tool, or first-turn fallback).
+  // When the backend explicitly signals a provider/MoA wait statusKind during a
+  // live stream without an active tool, yield to P3 waiting so those wait phases
+  // remain observable instead of being permanently shadowed by streamStatus="streaming".
+  const isProviderWaiting = Boolean(
+    waitingKind && !runningTool && streamStatus !== "connecting",
+  );
+  if ((streamActive && !isProviderWaiting) || runningTool || firstTurnActiveFallback) {
+    return {
+      status: "running",
+      pendingHumanCount: 0,
+      pendingApprovalCount: 0,
+      waitingTaskCount,
+      waitingKind,
+      interrupted: false,
+    };
+  }
+
+  // P3: Waiting / background monitoring (provider wait/retry/MoA aggregation or active subagents/CLI delegations)
+  if (waitingKind || waitingTaskCount > 0) {
+    return {
+      status: "waiting",
+      pendingHumanCount: 0,
+      pendingApprovalCount: 0,
+      waitingTaskCount,
+      waitingKind,
+      interrupted: false,
+    };
+  }
+
+  // P4: Error or interrupted
+  if (
+    streamStatus === "error" ||
+    runtimeInterrupted ||
+    session.end_reason === "error" ||
+    session.end_reason === "interrupted"
+  ) {
+    return {
+      status: "error",
+      pendingHumanCount: 0,
+      pendingApprovalCount: 0,
+      waitingTaskCount: 0,
+      interrupted,
+    };
+  }
+
+  // P5: Completed (default for all normal historical sessions)
+  return {
+    status: "completed",
+    pendingHumanCount: 0,
+    pendingApprovalCount: 0,
+    waitingTaskCount: 0,
+    interrupted: false,
+  };
+}
+
+export function deriveSessionVisualStatus(
+  session: SessionSummary,
+  input: SessionVisualStatusInput = {},
+): SessionVisualStatus {
+  return deriveSessionVisualState(session, input).status;
 }
 
 export function isSessionRunning(
@@ -209,6 +413,11 @@ export interface ChatSessionSummary {
   running: boolean;
   streamStatus: StreamStatus;
   pendingApprovalCount: number;
+  pendingClarificationCount?: number;
+  pendingSecretCount?: number;
+  hasRunningTool?: boolean;
+  waitingKind?: string;
+  interrupted?: boolean;
   startedAt: number;
   model: string;
   preview?: string;
@@ -219,10 +428,20 @@ export type ChatSessionSummaryMap = Record<string, ChatSessionSummary>;
 
 function buildChatSessionSummary(runtime: ChatSessionRuntime): ChatSessionSummary {
   const running = isRuntimeRunning(runtime);
+  const isTerminalRuntime = runtime.streamStatus === "complete" || runtime.streamStatus === "error";
+  const waitingKind =
+    !isTerminalRuntime && runtime.statusKind && WAITING_RUNTIME_STATUS_KINDS.has(runtime.statusKind)
+      ? runtime.statusKind
+      : undefined;
   return {
     running,
     streamStatus: runtime.streamStatus,
-    pendingApprovalCount: runtime.pendingApprovals.length,
+    pendingApprovalCount: runtime.pendingApprovals.filter((item) => !item.expired).length,
+    pendingClarificationCount: runtime.pendingClarifications?.length ?? 0,
+    pendingSecretCount: runtime.pendingSecrets?.length ?? 0,
+    hasRunningTool: !isTerminalRuntime && hasRunningTool(runtime),
+    waitingKind,
+    interrupted: runtime.interrupted === true,
     startedAt: running ? runtimeStartedAt(runtime) : 0,
     model: running
       ? runtime.messages.find((message) => message.metadata?.model)?.metadata?.model ?? ""
@@ -238,6 +457,11 @@ function sameChatSessionSummary(a: ChatSessionSummary | undefined, b: ChatSessio
       a.running === b.running &&
       a.streamStatus === b.streamStatus &&
       a.pendingApprovalCount === b.pendingApprovalCount &&
+      a.pendingClarificationCount === b.pendingClarificationCount &&
+      a.pendingSecretCount === b.pendingSecretCount &&
+      a.hasRunningTool === b.hasRunningTool &&
+      a.waitingKind === b.waitingKind &&
+      a.interrupted === b.interrupted &&
       a.startedAt === b.startedAt &&
       a.model === b.model &&
       a.preview === b.preview &&
