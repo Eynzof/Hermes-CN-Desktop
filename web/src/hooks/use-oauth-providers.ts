@@ -85,16 +85,24 @@ export async function refreshAfterOAuthChange(
   ]);
 }
 
+export type DisconnectOAuthInput =
+  | string
+  | { providerId: string; mode?: "sign_out" | "disconnect" };
+
 export function useDisconnectOAuth() {
   const qc = useQueryClient();
   const profile = useActiveProfileName();
   return useMutation({
-    mutationFn: (providerId: string) =>
-      deleteJSON(
-        `/api/providers/oauth/${encodeURIComponent(providerId)}`,
+    mutationFn: (input: DisconnectOAuthInput) => {
+      const providerId = typeof input === "string" ? input : input.providerId;
+      const mode = typeof input === "string" ? undefined : input.mode;
+      const suffix = mode ? `?mode=${encodeURIComponent(mode)}` : "";
+      return deleteJSON(
+        `/api/providers/oauth/${encodeURIComponent(providerId)}${suffix}`,
         undefined,
         OAuthDisconnectResponse,
-      ),
+      );
+    },
     onSuccess: () => refreshAfterOAuthChange(qc, profile),
   });
 }

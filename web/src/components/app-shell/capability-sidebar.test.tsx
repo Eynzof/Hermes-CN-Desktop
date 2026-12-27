@@ -39,6 +39,7 @@ describe("configuration navigation", () => {
     const advancedTab = TOP_TABS.find((tab) => tab.num === "03");
     expect(configTab?.label).toBe("配置");
     expect(configTab?.matches("/im/feishu")).toBe(true);
+    expect(configTab?.matches("/subscriptions")).toBe(true);
     expect(configTab?.matches("/im/weixin")).toBe(true);
     expect(configTab?.matches("/background")).toBe(true);
     expect(advancedTab?.matches("/background")).toBe(false);
@@ -56,9 +57,15 @@ describe("configuration navigation", () => {
     ]);
   });
 
-  it("adds 消息接入, 后台服务 (directly below 消息接入), and 记忆系统 inside configuration without expanding sub-pages", () => {
+  it("places 订阅 directly below 模型 in §021 configuration and adds 消息接入, 后台服务, and 记忆系统 without expanding sub-pages", () => {
     const config = CAPABILITY_SECTIONS.find((section) => section.label === "§021 · 配置");
     const items = config?.items ?? [];
+    const modelsIdx = items.findIndex((item) => item.label === "模型" && item.path === "/models");
+    const subsIdx = items.findIndex((item) => item.label === "订阅" && item.path === "/subscriptions");
+    const voiceIdx = items.findIndex((item) => item.label === "语音" && item.path === "/voice");
+    expect(modelsIdx).toBe(0);
+    expect(subsIdx).toBe(1);
+    expect(voiceIdx).toBe(2);
     const imIdx = items.findIndex((item) => item.label === "消息接入" && item.path === "/im/feishu");
     const bgIdx = items.findIndex((item) => item.label === "后台服务" && item.path === "/background");
     expect(imIdx).toBeGreaterThan(-1);

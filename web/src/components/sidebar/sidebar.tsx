@@ -11,6 +11,7 @@ import {
   NavHistoryIcon,
   NavNewChatIcon,
   NavProjectIcon,
+  NavUserIcon,
   NavWorkbenchIcon,
   SysHealthIcon,
   SysLogsIcon,
@@ -197,6 +198,12 @@ export function Sidebar() {
             label="模型"
             active={matchPath("/models")}
             onClick={() => navigate("/models")}
+          />
+          <NavItem
+            icon={NavUserIcon}
+            label="订阅"
+            active={matchPath("/subscriptions")}
+            onClick={() => navigate("/subscriptions")}
           />
           <NavItem
             icon={AiProfilesIcon}

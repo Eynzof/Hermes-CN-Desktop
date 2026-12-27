@@ -35,6 +35,7 @@ import type {
   CodingAgentsCheckResult,
   EnvironmentCheckResult,
   LocalDiscoveryResult,
+  LocalSubscriptionPresenceResult,
   ExportLogSnapshotInput,
   ExportLogSnapshotResult,
   ExportSessionJsonInput,
@@ -295,6 +296,12 @@ const tauriBridge = {
 
   async localGatewaysDiscover(): Promise<LocalDiscoveryResult> {
     return invokeCommand("local_gateways_discover");
+  },
+
+  async localSubscriptionsDiscover(forceRefresh?: boolean): Promise<LocalSubscriptionPresenceResult> {
+    return invokeCommand("local_subscriptions_discover", {
+      forceRefresh: forceRefresh ?? false,
+    });
   },
 
   async importAllowlistedEnvKey(envVar: string): Promise<string | null> {

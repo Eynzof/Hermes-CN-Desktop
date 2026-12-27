@@ -64,6 +64,7 @@ function desktopRoutes(client: QueryClient) {
           <Routes>
             <Route path="/" element={<div>工作台</div>} />
             <Route path="/models" element={<ModelsSection />} />
+            <Route path="/subscriptions" element={<div data-testid="subscriptions-redirect-target">订阅页</div>} />
           </Routes>
         </ConfirmProvider>
       </HashRouter>
@@ -190,34 +191,23 @@ describe("桌面模型页的 HashRouter 深链", () => {
   });
 });
 
-describe("Nous Portal 账号设置", () => {
-  function openPortal(loggedIn: boolean) {
-    oauthProviders.push({ id: "nous", name: "Nous Portal", flow: "device_code", status: { logged_in: loggedIn } });
+describe("订阅深链与模型页解耦", () => {
+  it("访问 /models#provider-nous 自动重定向到 /subscriptions#provider-nous，且模型页不渲染 OAuth 登录块", async () => {
+    oauthProviders.push({ id: "nous", name: "Nous Portal", flow: "device_code", status: { logged_in: false } });
     window.history.replaceState(null, "", "/index.html#/models#provider-nous");
     renderDesktopRoutes();
-  }
-
-  it("未登录时主列表提供登录入口", async () => {
-    openPortal(false);
-    expect(await screen.findByRole("button", { name: "登录" })).toBeTruthy();
-    await waitFor(() => expect(document.getElementById("provider-nous")?.getAttribute("data-active")).toBe("true"));
-    expect(screen.queryByLabelText("Base URL")).toBeNull();
-    expect(document.querySelector('input[type="password"]')).toBeNull();
-    expect(getModelOptions).not.toHaveBeenCalled();
+    expect(await screen.findByTestId("subscriptions-redirect-target")).toBeTruthy();
+    expect(window.location.hash).toContain("/subscriptions#provider-nous");
   });
 
-  it("账号目录为空时显示空状态", async () => {
-    getModelOptions.mockResolvedValue({ providers: [{ slug: "nous", models: [], catalog_state: "empty" }] });
-    openPortal(true);
-    expect(await screen.findByText("这个账号暂无可用模型")).toBeTruthy();
-    expect(screen.queryByLabelText("Nous Portal 账号模型")).toBeNull();
-  });
-
-  it("认证失效时提供重新登录入口", async () => {
-    getModelOptions.mockResolvedValue({ providers: [{ slug: "nous", models: [], catalog_state: "reauth" }] });
-    openPortal(true);
-    expect(await screen.findByRole("button", { name: "重新登录" })).toBeTruthy();
-    expect(screen.queryByText("这个账号暂无可用模型")).toBeNull();
+  it("模型页仅展示 API Key / 本地部署管理，不渲染 OAuth 区块，且保留前往订阅的入口", async () => {
+    oauthProviders.push({ id: "google-ai-ultra", name: "Google AI Ultra", flow: "pkce", status: { logged_in: true } });
+    window.history.replaceState(null, "", "/index.html#/models");
+    renderDesktopRoutes();
+    expect(await screen.findByText(/前往「订阅」/)).toBeTruthy();
+    expect(screen.queryByText("OAuth 登录")).toBeNull();
+    expect(document.getElementById("provider-nous")).toBeNull();
+    expect(screen.getByText("按月套餐（API Key）")).toBeTruthy();
   });
 });
 

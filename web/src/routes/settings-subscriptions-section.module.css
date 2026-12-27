@@ -1,0 +1,417 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  max-width: 960px;
+}
+
+.pageHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.pageHeaderText {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.pageDesc {
+  margin: 0;
+  color: var(--h-text-2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.crossLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 4px;
+  color: var(--h-accent);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.crossLink:hover {
+  text-decoration: underline;
+}
+
+.headerActions {
+  flex: 0 0 auto;
+}
+
+/* ── 方案 A 静默本地发现引导卡 ──────────────────────────────────────── */
+
+.discoveryCard {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid color-mix(in srgb, var(--h-accent) 28%, var(--h-line));
+  border-radius: var(--h-radius-lg);
+  background: color-mix(in srgb, var(--h-accent) 5%, var(--h-bg-pane));
+}
+
+.discoveryHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.discoveryTitleRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--h-text);
+}
+
+.discoveryTitle {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--h-text);
+}
+
+.privacyPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.discoverySubtitle {
+  margin: 0;
+  color: var(--h-text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.discoveryList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.discoveryRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-elevated);
+}
+
+.discoveryBrand {
+  display: inline-flex;
+  flex: 0 0 32px;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-soft);
+}
+
+.discoveryInfo {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.discoveryToolName {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--h-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.discoveryDetail {
+  margin: 4px 0 0;
+  color: var(--h-text-3);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.discoveryRowActions {
+  flex: 0 0 auto;
+}
+
+/* ── 订阅分组与卡片 ─────────────────────────────────────────────────── */
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.groupHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.groupTitle {
+  margin: 0;
+  color: var(--h-text);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.groupCount {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-soft);
+  color: var(--h-text-3);
+  font-family: var(--h-font-mono);
+  font-size: 10px;
+}
+
+.cardList {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-lg);
+  background: var(--h-bg-pane);
+  overflow: hidden;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  padding: 16px;
+  border-bottom: 1px solid var(--h-line-soft);
+  transition: background-color 0.14s ease;
+}
+
+.card:last-child {
+  border-bottom: 0;
+}
+
+.card[data-highlighted="true"] {
+  background: color-mix(in srgb, var(--h-accent) 7%, var(--h-bg-pane));
+}
+
+.cardRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.cardBrand {
+  display: inline-flex;
+  flex: 0 0 36px;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-soft);
+}
+
+.cardBody {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cardTitleLine {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cardTitle {
+  margin: 0;
+  color: var(--h-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.cardSubtitle {
+  margin: 4px 0 0;
+  color: var(--h-text-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.cardMeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--h-text-3);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.metaDot {
+  opacity: 0.5;
+}
+
+.metaEmail {
+  color: var(--h-text-2);
+  font-family: var(--h-font-mono);
+}
+
+.metaError {
+  color: var(--h-err);
+}
+
+.planNotice {
+  margin: 8px 0 0;
+  color: var(--h-text-3);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.disconnectHint {
+  margin: 8px 0 0;
+  color: var(--h-text-3);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.cardActions {
+  flex: 0 0 auto;
+}
+
+.cardLinks {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 8px;
+  padding-left: 48px;
+}
+
+.inlineLinkBtn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--h-accent);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.inlineLinkBtn:hover {
+  text-decoration: underline;
+}
+
+.nousNestedPanel {
+  margin-top: 12px;
+  padding-top: 12px;
+  padding-left: 48px;
+  border-top: 1px solid var(--h-line-soft);
+}
+
+/* ── 外部受限与空态 ─────────────────────────────────────────────────── */
+
+.emptyBox {
+  padding: 20px 16px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  color: var(--h-text-2);
+  font-size: 13px;
+}
+
+.externalSection {
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  overflow: hidden;
+}
+
+.externalToggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 12px 16px;
+  border: 0;
+  background: transparent;
+  color: var(--h-text-2);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.externalToggle:hover {
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+}
+
+.externalBody {
+  padding: 0 16px 16px 36px;
+  border-top: 1px solid var(--h-line-soft);
+}
+
+.externalExplain {
+  margin: 12px 0;
+  color: var(--h-text-2);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.externalActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.linkAction,
+.alertLinkBtn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-elevated);
+  color: var(--h-text);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.linkAction:hover,
+.alertLinkBtn:hover {
+  border-color: var(--h-accent-border);
+  color: var(--h-accent);
+}
+
+@media (max-width: 720px) {
+  .discoveryRow,
+  .cardRow {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .cardLinks,
+  .nousNestedPanel {
+    padding-left: 0;
+  }
+}

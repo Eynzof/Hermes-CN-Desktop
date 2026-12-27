@@ -21,6 +21,7 @@ import type {
   CodingAgentsCheckResult,
   EnvironmentCheckResult,
   LocalDiscoveryResult,
+  LocalSubscriptionPresenceResult,
   ExportLogSnapshotInput,
   ExportLogSnapshotResult,
   ExportSessionJsonInput,
@@ -560,6 +561,7 @@ declare global {
       environmentCheck?(): Promise<EnvironmentCheckResult>;
       codingAgentsCheck?(): Promise<CodingAgentsCheckResult>;
       localGatewaysDiscover?(): Promise<LocalDiscoveryResult>;
+      localSubscriptionsDiscover?(forceRefresh?: boolean): Promise<LocalSubscriptionPresenceResult>;
       importAllowlistedEnvKey?(envVar: string): Promise<string | null>;
       checkDesktopUpdate?(): Promise<DesktopUpdateManifestFetchResult>;
       getUpdateConfig?(): Promise<import("@hermes/protocol").UpdateConfigSnapshot>;

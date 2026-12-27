@@ -58,6 +58,7 @@ const GroupRoomRoute = lazy(() => routeLoaders.groupRoom().then((m) => ({ defaul
 const AgentsRoute = lazy(() => routeLoaders.agents().then((m) => ({ default: m.AgentsRoute })));
 const SkillsRoute = lazy(() => routeLoaders.skills().then((m) => ({ default: m.SkillsRoute })));
 const ModelsRoute = lazy(() => routeLoaders.models().then((m) => ({ default: m.ModelsRoute })));
+const SubscriptionsRoute = lazy(() => routeLoaders.subscriptions().then((m) => ({ default: m.SubscriptionsRoute })));
 const VoiceRoute = lazy(() => routeLoaders.voice().then((m) => ({ default: m.VoiceRoute })));
 const BackupRoute = lazy(() => routeLoaders.backup().then((m) => ({ default: m.BackupRoute })));
 const ConfigMigrationRoute = lazy(() => routeLoaders.configMigration().then((m) => ({ default: m.ConfigMigrationRoute })));
@@ -126,6 +127,7 @@ function BackendApp() {
             <Route path="/agents" element={bound(<AgentsRoute />)} />
             <Route path="/skills" element={bound(<SkillsRoute />)} />
             <Route path="/models" element={bound(<ModelsRoute />)} />
+            <Route path="/subscriptions" element={bound(<SubscriptionsRoute />)} />
             <Route path="/voice" element={bound(<VoiceRoute />)} />
             <Route path="/backup" element={bound(<BackupRoute />)} />
             <Route path="/config-migration" element={bound(<ConfigMigrationRoute />)} />

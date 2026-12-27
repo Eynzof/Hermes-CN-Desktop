@@ -21,6 +21,7 @@ export const routeLoaders = {
   agents: () => import("@/routes/agents"),
   skills: () => import("@/routes/skills"),
   models: () => import("@/routes/models"),
+  subscriptions: () => import("@/routes/subscriptions"),
   voice: () => import("@/routes/voice"),
   backup: () => import("@/routes/backup"),
   configMigration: () => import("@/routes/config-migration"),
@@ -104,6 +105,7 @@ export function routeKeyForPath(rawPath: string): RouteLoaderKey | null {
   if (path === "/agents") return "agents";
   if (path === "/skills") return "skills";
   if (path === "/models") return "models";
+  if (path === "/subscriptions" || path.startsWith("/subscriptions/")) return "subscriptions";
   if (path === "/voice") return "voice";
   if (path === "/backup") return "backup";
   if (path === "/config-migration") return "configMigration";
