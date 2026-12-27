@@ -603,6 +603,7 @@ fn current_record_path() -> PathBuf {
 /// Point the current runtime record at `executable` (tests that spawn a fake
 /// dashboard).
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn write_test_current_record(executable: &Path) {
     let record = RuntimeInstallRecord {
         schema_version: MANIFEST_SCHEMA_VERSION,

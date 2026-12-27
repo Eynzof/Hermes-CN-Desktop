@@ -282,26 +282,48 @@ fn install_macos_app_menu(app: &tauri::App) -> tauri::Result<()> {
 /// `WM_ENDSESSION` on the main window so Hermes completes a fast (<= 3.5s)
 /// graceful shutdown inside Windows's 5-second grace window instead of being
 /// killed by CSRSS mid-write.
+///
+/// Uses `user32.dll`'s `SetWindowLongPtrW(GWLP_WNDPROC)` + `CallWindowProcW`
+/// instead of `comctl32.dll`'s `SetWindowSubclass` because `SetWindowSubclass`
+/// requires a ComCtl32 v6 side-by-side manifest that `cargo test` binaries do
+/// not embed (failing at loader time with `STATUS_ENTRYPOINT_NOT_FOUND`).
 #[cfg(target_os = "windows")]
 mod win_end_session {
+    use std::sync::atomic::{AtomicIsize, Ordering};
     use std::sync::OnceLock;
     use tauri::Manager;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        WM_ENDSESSION, WM_NCDESTROY, WM_QUERYENDSESSION,
+        CallWindowProcW, DefWindowProcW, SetWindowLongPtrW, GWLP_WNDPROC, WM_ENDSESSION,
+        WM_NCDESTROY, WM_QUERYENDSESSION, WNDPROC,
     };
 
-    const SUBCLASS_ID: usize = 0x4845_524D;
     static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
+    static PREV_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 
-    unsafe extern "system" fn subclass_proc(
+    unsafe fn call_prev(
+        prev: isize,
         hwnd: HWND,
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
-        uid_subclass: usize,
-        _ref_data: usize,
+    ) -> LRESULT {
+        if prev != 0 {
+            // SAFETY: `prev` was returned by `SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ...)`
+            // as the window's original `WNDPROC` function pointer.
+            let prev_fn: WNDPROC =
+                unsafe { std::mem::transmute::<*const (), WNDPROC>(prev as *const ()) };
+            unsafe { CallWindowProcW(prev_fn, hwnd, msg, wparam, lparam) }
+        } else {
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
     ) -> LRESULT {
         match msg {
             WM_QUERYENDSESSION => 1,
@@ -315,14 +337,26 @@ mod win_end_session {
                             crate::dashboard::ShutdownBudget::Fast,
                         );
                     }
+                    0
+                } else {
+                    let prev = PREV_WNDPROC.load(Ordering::Acquire);
+                    unsafe { call_prev(prev, hwnd, msg, wparam, lparam) }
                 }
-                0
             }
-            WM_NCDESTROY => unsafe {
-                RemoveWindowSubclass(hwnd, Some(subclass_proc), uid_subclass);
-                DefSubclassProc(hwnd, msg, wparam, lparam)
-            },
-            _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
+            WM_NCDESTROY => {
+                let prev = PREV_WNDPROC.swap(0, Ordering::AcqRel);
+                if prev != 0 {
+                    // SAFETY: restoring the original window procedure before teardown.
+                    unsafe {
+                        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, prev);
+                    }
+                }
+                unsafe { call_prev(prev, hwnd, msg, wparam, lparam) }
+            }
+            _ => {
+                let prev = PREV_WNDPROC.load(Ordering::Acquire);
+                unsafe { call_prev(prev, hwnd, msg, wparam, lparam) }
+            }
         }
     }
 
@@ -335,12 +369,15 @@ mod win_end_session {
             return;
         };
         let _ = APP_HANDLE.set(app.handle().clone());
+        let new_proc = wnd_proc as *const () as isize;
         // SAFETY: `hwnd.0` is a live top-level Win32 HWND created on the main
-        // thread in Tauri `setup`, and `subclass_proc` removes itself on `WM_NCDESTROY`.
-        let ok = unsafe { SetWindowSubclass(hwnd.0 as HWND, Some(subclass_proc), SUBCLASS_ID, 0) };
-        if ok == 0 {
-            log::warn!("SetWindowSubclass failed for WM_ENDSESSION handler");
+        // thread in Tauri `setup`, and `wnd_proc` restores `PREV_WNDPROC` on `WM_NCDESTROY`.
+        let prev = unsafe { SetWindowLongPtrW(hwnd.0 as HWND, GWLP_WNDPROC, new_proc) };
+        if prev == 0 {
+            log::warn!("SetWindowLongPtrW(GWLP_WNDPROC) failed for WM_ENDSESSION handler");
+            return;
         }
+        PREV_WNDPROC.store(prev, Ordering::Release);
     }
 }
 
