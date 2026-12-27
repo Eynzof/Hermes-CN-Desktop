@@ -193,7 +193,23 @@ fn has_migratable_content(path: &Path) -> bool {
 }
 
 fn profile_has_existing_config(path: &Path) -> bool {
-    has_migratable_content(path)
+    MIGRATABLE_ENTRIES.iter().any(|(rel, kind, _)| {
+        let candidate = entry_path(path, rel);
+        match kind {
+            CopyEntryKind::File => {
+                if !candidate.is_file() {
+                    return false;
+                }
+                if *rel == "config.yaml"
+                    && crate::environment::is_desktop_seeded_default_config(&candidate)
+                {
+                    return false;
+                }
+                true
+            }
+            CopyEntryKind::Directory => candidate.is_dir() && is_nonempty_dir(&candidate),
+        }
+    })
 }
 
 fn summarize_entry(
@@ -1039,6 +1055,20 @@ mod tests {
         let base = tmp.path().join("base");
         let current = base.clone();
         fs::create_dir_all(&current).unwrap();
+        let source = tmp.path().join("source/.hermes");
+        assert_eq!(
+            choose_target_profile(&base, "default", &current, &source, None, None),
+            "default"
+        );
+    }
+
+    #[test]
+    fn choose_target_ignores_desktop_seeded_default_config_on_fresh_home() {
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path().join("base");
+        let current = base.clone();
+        assert!(crate::environment::ensure_fresh_home_defaults(&current).unwrap());
+        assert!(!profile_has_existing_config(&current));
         let source = tmp.path().join("source/.hermes");
         assert_eq!(
             choose_target_profile(&base, "default", &current, &source, None, None),

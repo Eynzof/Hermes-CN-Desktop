@@ -77,9 +77,27 @@ function flowLabel(flow: string | undefined): string {
   }
 }
 
-export function OAuthProvidersSection({ onlyProvider, excludeProvider, reauthenticate = false }: { onlyProvider?: string; excludeProvider?: string; reauthenticate?: boolean } = {}) {
+export function OAuthProvidersSection({
+  onlyProvider,
+  excludeProvider,
+  excludeProviders,
+  reauthenticate = false,
+}: {
+  onlyProvider?: string;
+  excludeProvider?: string;
+  excludeProviders?: readonly string[];
+  reauthenticate?: boolean;
+} = {}) {
   const { data: accounts, isLoading, isError, error, refetch } = useOAuthProviders();
-  const providers = useMemo(() => accounts?.filter(p => (!onlyProvider || p.id === onlyProvider) && p.id !== excludeProvider), [accounts, onlyProvider, excludeProvider]);
+  const excludedSet = useMemo(() => {
+    const set = new Set<string>(excludeProviders ?? []);
+    if (excludeProvider) set.add(excludeProvider);
+    return set;
+  }, [excludeProvider, excludeProviders]);
+  const providers = useMemo(
+    () => accounts?.filter((p) => (!onlyProvider || p.id === onlyProvider) && !excludedSet.has(p.id)),
+    [accounts, onlyProvider, excludedSet],
+  );
   const disconnect = useDisconnectOAuth();
   const [loginProvider, setLoginProvider] = useState<OAuthProvider | null>(null);
   const { confirm } = useConfirm();
