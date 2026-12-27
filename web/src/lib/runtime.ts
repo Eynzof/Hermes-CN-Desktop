@@ -616,6 +616,7 @@ declare global {
       installManagedRuntime?(): Promise<RuntimeControlResult>;
       startManagedRuntime?(): Promise<RuntimeControlResult>;
       stopManagedRuntime?(): Promise<RuntimeControlResult>;
+      restartManagedRuntime?(): Promise<RuntimeControlResult>;
       uninstallManagedRuntime?(): Promise<RuntimeControlResult>;
       reinstallManagedRuntime?(): Promise<RuntimeControlResult>;
       probeConnectionConfig?(remoteUrl: string): Promise<ProbeConnectionResult>;
@@ -645,8 +646,8 @@ declare global {
       soulStoreWrite?(input: { profile: string; name: string; content: string }): Promise<boolean>;
       soulStoreRemove?(input: { profile: string; name: string }): Promise<boolean>;
       uiStoreSnapshot?(): Promise<UiStoreSnapshot>;
-      uiStoreSetKv?(input: { key: string; value: unknown }): Promise<boolean>;
-      uiStoreRemoveKv?(input: { key: string }): Promise<boolean>;
+      uiStoreSetKv?(input: { key: string; value: unknown; profile?: string }): Promise<boolean>;
+      uiStoreRemoveKv?(input: { key: string; profile?: string }): Promise<boolean>;
       uiStoreRecordTurnStats?(input: UiTurnStats): Promise<boolean>;
       uiStoreGetTurnStats?(input: { sessionId: string }): Promise<UiTurnStats[]>;
       uiStoreGetTurnStatsWindow?(input: { sinceMs?: number; limit?: number }): Promise<UiTurnStats[]>;
@@ -831,6 +832,10 @@ export const runtime = {
   // 所以也一起更新。
   applySwitchProfileResult(result: SwitchProfileResult): void {
     if (!result.ok || !window.__HERMES_RUNTIME__) return;
+    if (result.softSwitched) {
+      if (result.profileName) window.__HERMES_RUNTIME__.currentProfile = result.profileName;
+      return;
+    }
     // New profile may point to a different backend installation/version.
     resetVersionCheck();
     if (result.apiBaseUrl) window.__HERMES_RUNTIME__.apiBaseUrl = result.apiBaseUrl;

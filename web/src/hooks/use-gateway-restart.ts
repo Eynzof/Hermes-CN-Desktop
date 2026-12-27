@@ -221,6 +221,51 @@ export function useGatewayRestartAction() {
     setState({ phase: "starting", message: "正在请求重启网关…" });
 
     try {
+      // Unified Managed Gateway (v1.1 M2): chat and IM share one managed
+      // process. Confirm before restarting if turns are actively streaming,
+      // then restart through Desktop's unified lifecycle command instead of
+      // calling `/api/gateway/restart`.
+      const isUnifiedManaged =
+        runtime.isNativeGateway() &&
+        runtime.getConnectionMode() === "managed" &&
+        typeof window.hermesDesktop?.restartManagedRuntime === "function";
+
+      if (isUnifiedManaged) {
+        let activeTurns: number | null = 0;
+        if (typeof window.hermesDesktop?.backgroundStatus === "function") {
+          try {
+            const snapshot = await window.hermesDesktop.backgroundStatus();
+            activeTurns =
+              snapshot?.activeTurnsUnknown === true || typeof snapshot?.activeTurns !== "number"
+                ? null
+                : snapshot.activeTurns;
+          } catch {
+            activeTurns = null;
+          }
+        }
+        if (activeTurns === null || activeTurns > 0) {
+          const prompt = activeTurns === null
+            ? "无法确认是否有进行中的桌面、浏览器或 IM 任务，重启托管网关可能中断当前回复。确认重启吗？"
+            : `当前有 ${activeTurns} 个活跃对话或 IM 任务正在执行，重启托管网关会中断当前回复并随后自动重连。确认重启吗？`;
+          if (typeof window.confirm === "function" && !window.confirm(prompt)) {
+            releaseTransition();
+            setState(INITIAL_STATE);
+            return;
+          }
+        }
+        setState({ phase: "running", message: "正在重启托管网关…" });
+        const result = await window.hermesDesktop!.restartManagedRuntime!();
+        if (!mountedRef.current || runIdRef.current !== runId) {
+          releaseTransition();
+          return;
+        }
+        if (!result.ok) {
+          throw new Error(result.error || "托管网关重启失败");
+        }
+        await finishSuccess(runId, "托管网关已重启");
+        return;
+      }
+
       await runtime.refreshGatewayUrl();
       if (!mountedRef.current || runIdRef.current !== runId) {
         releaseTransition();

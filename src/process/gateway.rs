@@ -30,6 +30,8 @@ struct GatewayRuntimeRecord {
     pid: Option<u32>,
     kind: Option<String>,
     argv: Vec<String>,
+    hermes_home: Option<String>,
+    start_time: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -74,14 +76,42 @@ fn normalize_path_text(path: &Path) -> String {
         .to_lowercase()
 }
 
+fn text_contains_path_boundary(text: &str, needle: &str) -> bool {
+    let trimmed = needle.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = text[start..].find(trimmed) {
+        let idx = start + rel;
+        let end = idx + trimmed.len();
+        let left_ok = idx == 0
+            || matches!(
+                bytes[idx - 1],
+                b' ' | b'\t' | b'"' | b'\'' | b'=' | b':' | b';'
+            );
+        let right_ok = end == bytes.len()
+            || matches!(
+                bytes[end],
+                b'/' | b'\\' | b' ' | b'\t' | b'"' | b'\'' | b':' | b';'
+            );
+        if left_ok && right_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
 fn text_contains_path(text: &str, path: &Path) -> bool {
     let normalized_text = text.replace('\\', "/").to_lowercase();
     let raw = path.to_string_lossy().replace('\\', "/").to_lowercase();
-    if !raw.is_empty() && normalized_text.contains(&raw) {
+    if !raw.is_empty() && text_contains_path_boundary(&normalized_text, &raw) {
         return true;
     }
     let canonical = normalize_path_text(path);
-    !canonical.is_empty() && normalized_text.contains(&canonical)
+    !canonical.is_empty() && text_contains_path_boundary(&normalized_text, &canonical)
 }
 
 fn parse_pid_value(value: &Value) -> Option<u32> {
@@ -128,6 +158,14 @@ fn parse_gateway_runtime_record(raw: &str) -> Option<GatewayRuntimeRecord> {
                     .and_then(|value| value.as_str())
                     .map(ToString::to_string),
                 argv,
+                hermes_home: map
+                    .get("hermes_home")
+                    .and_then(|value| value.as_str())
+                    .map(ToString::to_string),
+                start_time: map.get("start_time").and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_f64().filter(|f| *f >= 0.0).map(|f| f as u64))
+                }),
             })
         }
         _ => None,
@@ -139,7 +177,7 @@ fn read_gateway_runtime_record(path: &Path) -> Option<GatewayRuntimeRecord> {
     parse_gateway_runtime_record(&content)
 }
 
-fn command_line_looks_like_gateway(command_line: &str) -> bool {
+pub(crate) fn command_line_looks_like_gateway(command_line: &str) -> bool {
     let normalized = command_line.replace('\\', "/").to_lowercase();
     [
         "hermes_cli.main gateway",
@@ -229,27 +267,80 @@ fn process_command_line(_pid: u32) -> Option<String> {
     None
 }
 
+/// Normalize a Core-recorded macOS/Windows epoch start_time into epoch seconds.
+/// Core (`gateway/status.py:512`) records `round(process_birth * 100)` (epoch
+/// centiseconds, ~1.7e11); older or alternate producers may write seconds
+/// (~1.7e9) or milliseconds (~1.7e12).
+#[cfg(any(not(target_os = "linux"), test))]
+fn normalize_recorded_epoch_seconds(rec: u64) -> u64 {
+    if rec >= 1_000_000_000_000 {
+        rec / 1000
+    } else if rec >= 100_000_000_000 {
+        rec / 100
+    } else {
+        rec
+    }
+}
+
+/// On Linux, Core records field 22 of `/proc/<pid>/stat` (clock ticks since
+/// boot). Parse the same field so we compare matching units (#7).
+#[cfg(target_os = "linux")]
+fn linux_proc_start_ticks(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after_comm = &stat[stat.rfind(')')? + 1..];
+    // Field 3 (`state`) is index 0 after ')'; field 22 (`starttime`) is index 19.
+    after_comm.split_whitespace().nth(19)?.parse::<u64>().ok()
+}
+
+fn process_start_time_conflicts(pid: u32, recorded: Option<u64>) -> bool {
+    let Some(rec) = recorded.filter(|v| *v > 0) else {
+        return false;
+    };
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(live_ticks) = linux_proc_start_ticks(pid) {
+            // Same process has identical kernel boot ticks; allow a tiny margin
+            // while rejecting recycled PIDs.
+            live_ticks.abs_diff(rec) > 5
+        } else {
+            false
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let mut system = System::new();
+        let target = Pid::from_u32(pid);
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[target]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        let Some(proc_info) = system.process(target) else {
+            return false;
+        };
+        let live_secs = proc_info.start_time();
+        let rec_secs = normalize_recorded_epoch_seconds(rec);
+        live_secs > 0 && live_secs.abs_diff(rec_secs) > 10
+    }
+}
+
 fn live_record_pid_is_gateway(
     record: &GatewayRuntimeRecord,
-    source: GatewayRecordSource,
+    _source: GatewayRecordSource,
 ) -> Option<u32> {
     let pid = record.pid?;
     if !pid_is_running(pid) {
         return None;
     }
-
-    if let Some(command_line) = process_command_line(pid) {
-        if command_line_looks_like_gateway(&command_line) || record_looks_like_gateway(record) {
-            return Some(pid);
-        }
+    if process_start_time_conflicts(pid, record.start_time) {
         return None;
     }
 
-    if source == GatewayRecordSource::PidFile || record_looks_like_gateway(record) {
-        Some(pid)
-    } else {
-        None
-    }
+    // Require positive verification of the LIVE process command line so a reused
+    // PID is never misidentified from a stale JSON record (#7).
+    let command_line = process_command_line(pid)?;
+    command_line_looks_like_gateway(&command_line).then_some(pid)
 }
 
 fn gateway_pid_candidates(runtime_dir: &Path) -> Vec<u32> {
@@ -293,15 +384,34 @@ fn token_lock_record_matches_managed_runtime(
     if !record_looks_like_gateway(record) {
         return false;
     }
-    if !record.argv.is_empty() && text_contains_path(&record.argv.join(" "), runtime_root) {
-        return true;
+    if process_start_time_conflicts(pid, record.start_time) {
+        return false;
     }
-    process_command_line(pid)
+    if let Some(ref home) = record.hermes_home {
+        if !text_contains_path(home, runtime_root) {
+            return false;
+        }
+    }
+    if pid_is_running(pid) {
+        // When the PID is alive, require positive verification against the LIVE
+        // process command line (never trust stale argv alone on a live PID) (#7).
+        return process_command_line(pid)
+            .as_deref()
+            .is_some_and(|command_line| {
+                command_line_looks_like_gateway(command_line)
+                    && (text_contains_path(command_line, runtime_root)
+                        || record
+                            .hermes_home
+                            .as_deref()
+                            .is_some_and(|h| text_contains_path(h, runtime_root)))
+            });
+    }
+    // Dead PID stale lock cleanup: match canonical recorded home or argv boundary.
+    record
+        .hermes_home
         .as_deref()
-        .is_some_and(|command_line| {
-            command_line_looks_like_gateway(command_line)
-                && text_contains_path(command_line, runtime_root)
-        })
+        .is_some_and(|h| text_contains_path(h, runtime_root))
+        || (!record.argv.is_empty() && text_contains_path(&record.argv.join(" "), runtime_root))
 }
 
 fn gateway_token_lock_pid_candidates(gateway_lock_dir: &Path, runtime_root: &Path) -> Vec<u32> {
@@ -334,32 +444,6 @@ fn managed_gateway_pid_candidates(
         runtime_root,
     ));
     pids.into_iter().collect()
-}
-
-fn cleanup_stale_gateway_token_lock_files(gateway_lock_dir: &Path, runtime_root: &Path) -> usize {
-    let mut removed = 0;
-    for path in token_lock_paths(gateway_lock_dir) {
-        let remove = match read_gateway_runtime_record(&path) {
-            Some(record) => match record.pid {
-                Some(pid) => {
-                    !pid_is_running(pid)
-                        && token_lock_record_matches_managed_runtime(&record, pid, runtime_root)
-                }
-                None => false,
-            },
-            // This directory is shared with source CLIs and other profiles.
-            // An incomplete record may belong to a process still writing it.
-            None => false,
-        };
-        if remove {
-            match fs::remove_file(&path) {
-                Ok(()) => removed += 1,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => {}
-            }
-        }
-    }
-    removed
 }
 
 fn gateway_runtime_lock_active(runtime_dir: &Path) -> bool {
@@ -424,7 +508,6 @@ fn wait_for_gateway_runtime_to_settle(
     let start = Instant::now();
     while start.elapsed() < timeout {
         let _ = cleanup_stale_gateway_runtime_files(runtime_dir);
-        let _ = cleanup_stale_gateway_token_lock_files(gateway_lock_dir, runtime_root);
         if managed_gateway_pid_candidates(runtime_dir, gateway_lock_dir, runtime_root).is_empty()
             && !gateway_runtime_lock_active(runtime_dir)
         {
@@ -566,28 +649,44 @@ pub fn unpark_profile(hermes_home: &str) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-pub(crate) fn terminate_pid(pid: u32, force: bool) {
+pub(crate) fn terminate_pid_until(pid: u32, force: bool, _deadline: Instant) {
     let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
     let _ = unsafe { libc::kill(pid as libc::pid_t, signal) };
 }
 
 #[cfg(windows)]
-pub(crate) fn terminate_pid(pid: u32, force: bool) {
+pub(crate) fn terminate_pid_until(pid: u32, force: bool, deadline: Instant) {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return;
+    }
     let pid_arg = pid.to_string();
     let mut args = vec!["/PID", pid_arg.as_str(), "/T"];
     if force {
         args.push("/F");
     }
-    let _ = Command::new("taskkill")
+    let Ok(mut child) = Command::new("taskkill")
         .hide_console_window()
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .spawn()
+    else {
+        return;
+    };
+    let wait = remaining.min(Duration::from_millis(800));
+    if !crate::process::dashboard::wait_for_child_exit(&mut child, wait) {
+        let _ = child.kill();
+        let _ = child.try_wait();
+    }
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(crate) fn terminate_pid(_pid: u32, _force: bool) {}
+pub(crate) fn terminate_pid_until(_pid: u32, _force: bool, _deadline: Instant) {}
+
+pub(crate) fn terminate_pid(pid: u32, force: bool) {
+    terminate_pid_until(pid, force, Instant::now() + Duration::from_secs(2));
+}
 
 fn wait_for_pid_exit(pid: u32, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
@@ -613,8 +712,10 @@ pub fn preflight_managed_gateway_restart(
 
     let mut report = ManagedGatewayPreflightReport::default();
     let runtime_root = crate::process::runtime::runtime_root();
-    report.stale_files_removed +=
-        cleanup_stale_gateway_token_lock_files(gateway_lock_dir, &runtime_root);
+    // Never directly unlink shared `HERMES_GATEWAY_LOCK_DIR/*.lock` files from
+    // Rust: Core's `.mutex`-serialized `acquire_scoped_lock` owns stale shared
+    // lock recovery so concurrent external gateways cannot lose a freshly
+    // recreated lock (#8).
     let runtime_files_exist = gateway_pid_path(gateway_runtime_dir).exists()
         || gateway_lock_path(gateway_runtime_dir).exists();
     // v1 kernels run one gateway, from the root, for every profile. Run as a
@@ -687,8 +788,6 @@ pub fn preflight_managed_gateway_restart(
     }
 
     report.stale_files_removed += cleanup_stale_gateway_runtime_files(gateway_runtime_dir);
-    report.stale_files_removed +=
-        cleanup_stale_gateway_token_lock_files(gateway_lock_dir, &runtime_root);
 
     let remaining =
         managed_gateway_pid_candidates(gateway_runtime_dir, gateway_lock_dir, &runtime_root);
@@ -728,8 +827,6 @@ pub fn preflight_managed_gateway_restart(
     }
 
     report.stale_files_removed += cleanup_stale_gateway_runtime_files(gateway_runtime_dir);
-    report.stale_files_removed +=
-        cleanup_stale_gateway_token_lock_files(gateway_lock_dir, &runtime_root);
     report.remaining_pids =
         managed_gateway_pid_candidates(gateway_runtime_dir, gateway_lock_dir, &runtime_root);
     for pid in crate::gateway_watchdog::app_gateway_pids(hermes_home) {
@@ -843,6 +940,8 @@ mod tests {
                 "gateway".to_string(),
                 "run".to_string(),
             ],
+            hermes_home: None,
+            start_time: None,
         };
         assert!(record_looks_like_gateway(&record));
     }
@@ -882,74 +981,173 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_stale_gateway_token_lock_files_removes_dead_pid() {
+    fn process_start_time_conflicts_handles_core_platform_units() {
+        let pid = std::process::id();
+        assert_eq!(
+            normalize_recorded_epoch_seconds(179_841_313_400),
+            1_798_413_134
+        );
+        assert_eq!(
+            normalize_recorded_epoch_seconds(1_798_413_134),
+            1_798_413_134
+        );
+        assert_eq!(
+            normalize_recorded_epoch_seconds(1_798_413_134_000),
+            1_798_413_134
+        );
+
+        #[cfg(target_os = "linux")]
+        {
+            let ticks = linux_proc_start_ticks(pid).expect("linux /proc/<pid>/stat starttime");
+            assert!(!process_start_time_conflicts(pid, Some(ticks)));
+            assert!(process_start_time_conflicts(
+                pid,
+                Some(ticks.saturating_add(500))
+            ));
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+            let mut system = System::new();
+            let target = Pid::from_u32(pid);
+            system.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&[target]),
+                true,
+                ProcessRefreshKind::nothing(),
+            );
+            let live_secs = system.process(target).expect("self process").start_time();
+            assert!(live_secs > 0);
+            // Core records epoch centiseconds on macOS/Windows (`round(birth * 100)`).
+            assert!(
+                !process_start_time_conflicts(pid, Some(live_secs * 100)),
+                "same process centiseconds must not conflict"
+            );
+            assert!(
+                process_start_time_conflicts(pid, Some((live_secs.saturating_sub(60)) * 100)),
+                "reused PID centiseconds must conflict"
+            );
+        }
+    }
+
+    #[test]
+    fn preflight_does_not_unlink_shared_token_lock_files_directly() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let runtime_root = temp.path().join("runtime");
-        fs::create_dir_all(&runtime_root).expect("runtime");
+        let home = temp.path().join("home");
+        let runtime_dir = temp.path().join("gateway-runtime");
         let lock_dir = temp.path().join("token-locks");
-        fs::create_dir_all(&lock_dir).expect("locks");
+        fs::create_dir_all(&home).expect("home");
+        fs::create_dir_all(&runtime_dir).expect("runtime_dir");
+        fs::create_dir_all(&lock_dir).expect("lock_dir");
         let lock_path = lock_dir.join("weixin.lock");
         fs::write(
             &lock_path,
-            // Not by hand: a Windows path needs its backslashes escaped.
             serde_json::json!({"pid": 0, "kind": "hermes-gateway",
-                "argv": [runtime_root.join("versions/old/hermes"), "gateway", "run"]})
+                "argv": [temp.path().join("versions/old/hermes"), "gateway", "run"]})
             .to_string(),
         )
         .expect("lock");
+        let record: RuntimeInstallRecord = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1, "runtimeVersion": "test", "kernelVersion": "test",
+            "runtimeFlavor": "test", "runtimeRevision": 0, "platform": "test",
+            "arch": "test", "path": "/", "executablePath": "/usr/bin/false",
+            "source": "test", "installedAt": "test"
+        }))
+        .expect("record");
 
-        let removed = cleanup_stale_gateway_token_lock_files(&lock_dir, &runtime_root);
+        let report = preflight_managed_gateway_restart(
+            &record,
+            home.to_str().unwrap(),
+            &runtime_dir,
+            &lock_dir,
+        )
+        .expect("preflight");
 
-        assert_eq!(removed, 1);
-        assert!(!lock_path.exists());
+        // Shared token lock file is preserved for Core's mutex-serialized recovery (#8).
+        assert!(lock_path.exists());
+        assert!(!report.lock_active);
     }
 
     #[test]
-    fn token_lock_cleanup_preserves_other_owners_and_incomplete_records() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let runtime_root = temp.path().join("managed");
-        for (name, contents) in [
-            (
-                "live.lock",
-                format!(r#"{{"pid":{},"kind":"other-worker"}}"#, std::process::id()),
-            ),
-            (
-                "source.lock",
-                r#"{"pid":0,"kind":"hermes-gateway","argv":["/source/cli","gateway","run"]}"#
-                    .to_string(),
-            ),
-            ("pending.lock", String::new()),
-        ] {
-            fs::write(temp.path().join(name), contents).unwrap();
-        }
-        assert_eq!(
-            cleanup_stale_gateway_token_lock_files(temp.path(), &runtime_root),
-            0
-        );
-        assert_eq!(token_lock_paths(temp.path()).len(), 3);
-    }
-
-    #[test]
-    fn gateway_token_lock_pid_candidates_accepts_managed_runtime_path() {
+    fn gateway_token_lock_pid_candidates_rejects_reused_non_gateway_pid() {
         let temp = tempfile::tempdir().expect("tempdir");
         let runtime_root = temp.path().join("runtime");
         fs::create_dir_all(&runtime_root).expect("runtime");
         let lock_dir = temp.path().join("token-locks");
         fs::create_dir_all(&lock_dir).expect("locks");
+        // Test runner PID is live, but its real command line is NOT a Hermes gateway (#7).
         let pid = std::process::id();
         fs::write(
             lock_dir.join("weixin.lock"),
-            // Not by hand: a Windows path needs its backslashes escaped.
             serde_json::json!({"pid": pid, "kind": "hermes-gateway",
                 "argv": [runtime_root.join("versions/old/hermes"), "gateway", "run", "--replace"]})
             .to_string(),
         )
         .expect("lock");
 
-        assert_eq!(
-            gateway_token_lock_pid_candidates(&lock_dir, &runtime_root),
-            vec![pid]
+        assert!(
+            gateway_token_lock_pid_candidates(&lock_dir, &runtime_root).is_empty(),
+            "reused non-gateway PID must never be selected for termination"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gateway_token_lock_pid_candidates_accepts_live_managed_gateway_and_enforces_path_boundary() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let runtime_root = temp.path().join("runtime");
+        let sibling_root = temp.path().join("runtime-other");
+        fs::create_dir_all(&runtime_root).expect("runtime");
+        fs::create_dir_all(&sibling_root).expect("sibling");
+        let lock_dir = temp.path().join("token-locks");
+        fs::create_dir_all(&lock_dir).expect("locks");
+
+        let fake_exe = runtime_root.join("versions/old/hermes");
+        let mut child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "sleep 15; true",
+                &fake_exe.to_string_lossy(),
+                "gateway",
+                "run",
+                "--replace",
+            ])
+            .spawn()
+            .expect("spawn dummy gateway");
+        let pid = child.id();
+        // Wait briefly for `/bin/sh` execve to publish its argv to `ps` on macOS.
+        for _ in 0..20 {
+            if process_command_line(pid)
+                .as_deref()
+                .is_some_and(|cmd| cmd.contains("gateway"))
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        fs::write(
+            lock_dir.join("weixin.lock"),
+            serde_json::json!({"pid": pid, "kind": "hermes-gateway",
+                "argv": [&fake_exe, "gateway", "run", "--replace"]})
+            .to_string(),
+        )
+        .expect("lock");
+
+        let matched = gateway_token_lock_pid_candidates(&lock_dir, &runtime_root);
+        // Sibling path sharing a string prefix (`runtime` vs `runtime-other`) must NOT match.
+        let sibling_fake = sibling_root.join("versions/old/hermes");
+        assert!(!text_contains_path(
+            &sibling_fake.to_string_lossy(),
+            &runtime_root
+        ));
+        assert!(text_contains_path(
+            &fake_exe.to_string_lossy(),
+            &runtime_root
+        ));
+
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(matched, vec![pid]);
     }
 
     #[test]

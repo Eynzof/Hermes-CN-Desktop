@@ -1106,6 +1106,20 @@ pub(crate) async fn run_install(
     if let Err(error) = set_in_flight(state) {
         return install_failure(error);
     }
+    // Hold the shared restart guard across stop -> install -> failure recovery
+    // so `supervisor.rs` cannot concurrently respawn a managed Gateway while
+    // the updater is stopping or replacing it (#9).
+    let restart_guard = match super::restart::RestartGuard::try_begin(state) {
+        Ok(Some(guard)) => guard,
+        Ok(None) => {
+            clear_in_flight(state);
+            return install_failure("内核正在重启或切换中，请稍后再试".to_string());
+        }
+        Err(error) => {
+            clear_in_flight(state);
+            return install_failure(format!("获取内核生命周期锁失败：{error}"));
+        }
+    };
     let was_running = state
         .inner
         .lock()
@@ -1118,13 +1132,14 @@ pub(crate) async fn run_install(
         .map(|s| s.dashboard_handle.is_none())
         .unwrap_or(false);
     if !result.ok && was_running && stopped {
-        let recovery = super::runtime_manager::restart_dashboard(state).await;
+        let recovery = super::runtime_manager::restart_dashboard_guarded(state).await;
         let detail = result.error.take().unwrap_or_default();
         result.error = Some(match recovery {
             Ok(()) => format!("{detail}；原内核已重新启动"),
             Err(error) => format!("{detail}；原内核恢复失败：{error}"),
         });
     }
+    drop(restart_guard);
     clear_in_flight(state);
     result
 }
@@ -1434,14 +1449,25 @@ async fn stop_owned_runtime_with(
     state: &AppState,
     stop: impl FnOnce(&mut DashboardHandle, Option<&str>, &str) -> bool + Send + 'static,
 ) -> Result<(), String> {
-    let (relay, dashboard_handle, session_token, hermes_home) = {
+    // Only take `dashboard_handle` / `native_gateway` when Desktop owns the
+    // process; externally attached gateways must never be stripped (#9).
+    let (relay, mut handle, native_gateway, session_token, hermes_home) = {
         let mut inner = state
             .inner
             .lock()
             .map_err(|error| format!("停止 Runtime 时状态锁失败：{error}"))?;
+        let owns = inner
+            .dashboard_handle
+            .as_ref()
+            .is_some_and(|handle| handle.owns_process);
+        if !owns {
+            return Ok(());
+        }
+        let handle = inner.dashboard_handle.take().expect("checked owns_process");
         (
             inner.gateway_ws.take(),
-            inner.dashboard_handle.take(),
+            handle,
+            inner.native_gateway.take(),
             inner.session_token.clone(),
             inner.hermes_home.clone(),
         )
@@ -1451,19 +1477,31 @@ async fn stop_owned_runtime_with(
         relay.notify.notify_waiters();
     }
     crate::commands::kanban_events::shutdown();
-    let Some(mut handle) = dashboard_handle.filter(|handle| handle.owns_process) else {
-        return Ok(());
-    };
-    let (stopped, handle) = tokio::task::spawn_blocking(move || {
+    let outcome = tokio::task::spawn_blocking(move || {
         let stopped = stop(&mut handle, session_token.as_deref(), &hermes_home);
         (stopped, handle)
     })
-    .await
-    .map_err(|error| format!("停止本应用管理的 Runtime 时出错，已取消安装：{error}"))?;
+    .await;
+    let (stopped, handle) = match outcome {
+        Ok(pair) => pair,
+        Err(error) => {
+            if let Ok(mut inner) = state.inner.lock() {
+                if inner.native_gateway.is_none() {
+                    inner.native_gateway = native_gateway;
+                }
+            }
+            return Err(format!(
+                "停止本应用管理的 Runtime 时出错，已取消安装：{error}"
+            ));
+        }
+    };
     if !stopped {
         if let Ok(mut inner) = state.inner.lock() {
             if inner.dashboard_handle.is_none() {
                 inner.dashboard_handle = Some(handle);
+            }
+            if inner.native_gateway.is_none() {
+                inner.native_gateway = native_gateway;
             }
         }
         return Err("无法停止本应用管理的 Runtime，已取消安装".to_string());
@@ -1667,6 +1705,80 @@ mod tests {
         let result = stop_owned_runtime_with(&state, |_, _, _| panic!("not ours to stop")).await;
 
         assert_eq!(result, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn stopping_for_an_install_preserves_external_native_gateway_and_restores_on_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = crate::process::gateway_control::GatewayEndpoint {
+            profile_id: dir.path().to_string_lossy().to_string(),
+            instance_id: "inst-test-1".to_string(),
+            authority_epoch: 1,
+            runtime_protocol: 1,
+            api_origin: "http://127.0.0.1:49152".to_string(),
+            capabilities: vec!["session-authority-v1".to_string()],
+            supervisor: "desktop".to_string(),
+            control_home: None,
+            code_sha: None,
+            transport: None,
+        };
+        let native =
+            std::sync::Arc::new(crate::process::gateway_control::NativeGatewayClient::new(
+                endpoint,
+                None,
+                vec![],
+                vec![],
+            ));
+
+        // 1. Unowned external local gateway: `native_gateway` must NOT be taken (#9).
+        let unowned = DashboardHandle::local_gateway("http://127.0.0.1:49152".into());
+        let state_unowned = state_with(unowned, dir.path());
+        state_unowned.inner.lock().unwrap().native_gateway = Some(native.clone());
+        let res =
+            stop_owned_runtime_with(&state_unowned, |_, _, _| panic!("must not stop unowned"))
+                .await;
+        assert_eq!(res, Ok(()));
+        assert!(
+            state_unowned.inner.lock().unwrap().native_gateway.is_some(),
+            "unowned external native_gateway must stay attached"
+        );
+
+        // 2. Owned managed gateway whose stop fails: BOTH handle & native_gateway restored (#9).
+        let state_owned = state_with(owned_handle("http://127.0.0.1:49152".into()), dir.path());
+        state_owned.inner.lock().unwrap().native_gateway = Some(native);
+        let err = stop_owned_runtime_with(&state_owned, |_, _, _| false)
+            .await
+            .unwrap_err();
+        assert!(err.contains("已取消安装"), "{err}");
+        let mut inner = state_owned.inner.lock().unwrap();
+        assert!(inner.native_gateway.is_some(), "native_gateway restored");
+        let mut h = inner
+            .dashboard_handle
+            .take()
+            .expect("dashboard_handle restored");
+        h.owns_process = false;
+    }
+
+    #[test]
+    fn restart_guard_blocks_concurrent_restart_and_releases_on_drop() {
+        let state = AppState::new();
+        {
+            let guard = crate::commands::restart::RestartGuard::try_begin(&state)
+                .unwrap()
+                .expect("first guard acquires lock");
+            assert!(state.inner.lock().unwrap().dashboard_restart_in_flight);
+            assert!(
+                crate::commands::restart::RestartGuard::try_begin(&state)
+                    .unwrap()
+                    .is_none(),
+                "second guard must fail while first is held"
+            );
+            drop(guard);
+        }
+        assert!(
+            !state.inner.lock().unwrap().dashboard_restart_in_flight,
+            "RestartGuard drop must always release dashboard_restart_in_flight flag"
+        );
     }
 
     #[test]

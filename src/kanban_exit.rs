@@ -42,9 +42,156 @@ pub fn requeue_running_tasks(
     token: Option<&str>,
     budget: Duration,
 ) -> Option<usize> {
+    requeue_running_tasks_with_auth(api_base, Auth::LegacyToken(token), budget)
+}
+
+/// Structured outcome of freezing Kanban dispatch and reclaiming running
+/// workers before stopping a unified Managed Gateway (#10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FreezeReclaimResult {
+    /// `true` unless Core returned HTTP 404 (legacy runtime lacking `/dispatch/freeze`).
+    pub freeze_supported: bool,
+    /// `true` only when Core explicitly confirmed `frozen == true && drained == true && in_flight == 0`.
+    pub freeze_confirmed_drained: bool,
+    /// Remaining in-flight dispatch count reported by Core, if known.
+    pub in_flight: Option<usize>,
+    /// Number of running Kanban tasks handed back to the queue, if reclaim ran.
+    pub reclaimed: Option<usize>,
+}
+
+/// Single-process managed Gateway shutdown helper:
+/// 1. Freeze embedded Kanban dispatch (`POST /api/plugins/kanban/dispatch/freeze?timeout_seconds=...`)
+///    with an HTTP client timeout strictly longer than `timeout_seconds`, and
+///    verify Core confirms `frozen: true, drained: true` (#10).
+/// 2. Reclaim every running task on every board using fresh single-use
+///    `X-Hermes-Gateway-Ticket` headers (strictly originless).
+pub fn freeze_and_requeue_running_tasks_with_ticket(
+    api_base: &str,
+    mint_ticket: &dyn Fn() -> Result<String, String>,
+    budget: Duration,
+) -> FreezeReclaimResult {
+    let deadline = Instant::now() + budget;
+    let freeze_client = Client {
+        api_base,
+        auth: Auth::GatewayTicket(mint_ticket),
+        deadline,
+    };
+    // Choose a server drain wait that leaves headroom for HTTP round-trip and
+    // subsequent task reclaims, while ensuring HTTP timeout > server timeout (#10).
+    let budget_secs = budget.as_secs_f64();
+    let server_timeout_secs = if budget_secs >= 3.0 {
+        (budget_secs * 0.5).clamp(1.0, 5.0)
+    } else {
+        (budget_secs * 0.5).clamp(0.1, 1.0)
+    };
+    let freeze_http_timeout = Duration::from_secs_f64(server_timeout_secs) + Duration::from_secs(1);
+    let freeze_path = format!("/dispatch/freeze?timeout_seconds={server_timeout_secs:.2}");
+
+    let (freeze_supported, freeze_confirmed_drained, in_flight) = match freeze_client.send(
+        "POST",
+        &freeze_path,
+        Some("{}"),
+        freeze_http_timeout,
+    ) {
+        Ok(val) => {
+            let frozen = val.get("frozen").and_then(Value::as_bool).unwrap_or(false);
+            let drained = val.get("drained").and_then(Value::as_bool).unwrap_or(false);
+            let in_flight = val
+                .get("in_flight")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize);
+            // Require explicit `in_flight == Some(0)` so malformed/partial
+            // responses missing `in_flight` are never treated as drained (#10).
+            let confirmed = frozen && drained && in_flight == Some(0);
+            if !confirmed {
+                log::warn!(
+                        "app exit: kanban dispatch freeze did not confirm drain (frozen={frozen}, drained={drained}, in_flight={in_flight:?})"
+                    );
+            }
+            (true, confirmed, in_flight)
+        }
+        Err(err) if err.contains("-> HTTP 404") => {
+            log::info!(
+                "app exit: kanban dispatch freeze unsupported (404), continuing legacy reclaim"
+            );
+            (false, false, None)
+        }
+        Err(err) => {
+            log::warn!("app exit: kanban dispatch freeze failed: {err}");
+            (true, false, None)
+        }
+    };
+
+    if freeze_supported && !freeze_confirmed_drained {
+        return FreezeReclaimResult {
+            freeze_supported,
+            freeze_confirmed_drained: false,
+            in_flight,
+            reclaimed: None,
+        };
+    }
+
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let reclaimed = if remaining.is_zero() {
+        Some(0)
+    } else {
+        requeue_running_tasks_with_auth(api_base, Auth::GatewayTicket(mint_ticket), remaining)
+    };
+    FreezeReclaimResult {
+        freeze_supported,
+        freeze_confirmed_drained,
+        in_flight,
+        reclaimed,
+    }
+}
+
+/// Best-effort task reclaim over originless single-use native tickets, used
+/// during irreversible process exit if Kanban freeze did not confirm drain so
+/// running tasks are still handed back before the Gateway is stopped.
+pub fn requeue_running_tasks_with_ticket(
+    api_base: &str,
+    mint_ticket: &dyn Fn() -> Result<String, String>,
+    budget: Duration,
+) -> Option<usize> {
+    requeue_running_tasks_with_auth(api_base, Auth::GatewayTicket(mint_ticket), budget)
+}
+
+/// Best-effort rollback when a managed Gateway planned stop fails/aborts after
+/// freezing Kanban dispatch: calls `POST /api/plugins/kanban/dispatch/unfreeze`
+/// over an originless single-use native ticket so the still-running Gateway does
+/// not remain permanently unable to dispatch Kanban tasks.
+pub fn unfreeze_kanban_dispatch_with_ticket(
+    api_base: &str,
+    mint_ticket: &dyn Fn() -> Result<String, String>,
+    budget: Duration,
+) -> bool {
     let client = Client {
         api_base,
-        token,
+        auth: Auth::GatewayTicket(mint_ticket),
+        deadline: Instant::now() + budget,
+    };
+    match client.send("POST", "/dispatch/unfreeze", Some("{}"), PROBE_TIMEOUT) {
+        Ok(_) => true,
+        Err(err) => {
+            log::warn!("app exit: kanban dispatch unfreeze after aborted stop failed: {err}");
+            false
+        }
+    }
+}
+
+enum Auth<'a> {
+    LegacyToken(Option<&'a str>),
+    GatewayTicket(&'a dyn Fn() -> Result<String, String>),
+}
+
+fn requeue_running_tasks_with_auth(
+    api_base: &str,
+    auth: Auth<'_>,
+    budget: Duration,
+) -> Option<usize> {
+    let client = Client {
+        api_base,
+        auth,
         deadline: Instant::now() + budget,
     };
     let boards = match client.send("GET", "/boards", None, PROBE_TIMEOUT) {
@@ -115,7 +262,7 @@ fn encode(value: &str) -> String {
 
 struct Client<'a> {
     api_base: &'a str,
-    token: Option<&'a str>,
+    auth: Auth<'a>,
     deadline: Instant,
 }
 
@@ -146,31 +293,77 @@ impl Client<'_> {
             .map_err(|err| err.to_string())?
             .next()
             .ok_or("no address")?;
+        let body = body.unwrap_or("");
+        let auth_headers = match self.auth {
+            Auth::LegacyToken(Some(token)) if !token.is_empty() => {
+                format!("Authorization: Bearer {token}\r\nX-Hermes-Session-Token: {token}\r\n")
+            }
+            Auth::LegacyToken(_) => String::new(),
+            Auth::GatewayTicket(mint) => {
+                let ticket = mint()?;
+                if ticket.is_empty() {
+                    String::new()
+                } else {
+                    format!("X-Hermes-Gateway-Ticket: {ticket}\r\n")
+                }
+            }
+        };
+
+        let timeout = timeout.min(self.remaining());
+        if timeout.is_zero() {
+            return Err("out of time".to_string());
+        }
+        let request_deadline = Instant::now() + timeout;
         let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT.min(timeout))
             .map_err(|err| err.to_string())?;
-        let _ = stream.set_read_timeout(Some(timeout));
-        let _ = stream.set_write_timeout(Some(timeout));
 
-        let body = body.unwrap_or("");
         let mut request = format!(
             "{method} {}{KANBAN_API}{path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
             url.path().trim_end_matches('/'),
             body.len()
         );
-        if let Some(token) = self.token.filter(|token| !token.is_empty()) {
-            request.push_str(&format!(
-                "Authorization: Bearer {token}\r\nX-Hermes-Session-Token: {token}\r\n"
-            ));
-        }
+        request.push_str(&auth_headers);
         request.push_str("\r\n");
         request.push_str(body);
-        stream
-            .write_all(request.as_bytes())
-            .map_err(|err| err.to_string())?;
+        let bytes = request.as_bytes();
+        let mut written = 0usize;
+        while written < bytes.len() {
+            let rem = request_deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return Err("out of time".to_string());
+            }
+            let _ = stream.set_write_timeout(Some(rem));
+            match stream.write(&bytes[written..]) {
+                Ok(0) => return Err("short write".to_string()),
+                Ok(n) => written += n,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err.to_string()),
+            }
+        }
+
+        // Enforce the overall request_deadline across every read chunk instead
+        // of relying on SO_RCVTIMEO alone (which resets per recv() on slow
+        // trickle responses and can overrun Fast shutdown budgets, #15).
         let mut response = Vec::new();
-        stream
-            .read_to_end(&mut response)
-            .map_err(|err| err.to_string())?;
+        let mut buf = [0u8; 4096];
+        loop {
+            let rem = request_deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return Err("out of time".to_string());
+            }
+            let _ = stream.set_read_timeout(Some(rem));
+            match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    response.extend_from_slice(&buf[..n]);
+                    if response.len() > 4 * 1024 * 1024 {
+                        return Err("response too large".to_string());
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err.to_string()),
+            }
+        }
         let (status, body) = parse_response(&response)?;
         if !(200..300).contains(&status) {
             return Err(format!("{method} {path} -> HTTP {status}"));
@@ -356,5 +549,138 @@ pub(crate) mod tests {
             (409, b"{\"a\":1}".to_vec())
         );
         assert!(parse_response(b"HTTP/1.1 200").is_err());
+    }
+
+    #[test]
+    fn freeze_and_requeue_with_ticket_freezes_first_and_mints_fresh_originless_tickets() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (base, log) = fake_dashboard(|req| {
+            let line = req.lines().next().unwrap_or("");
+            if line.starts_with("POST /api/plugins/kanban/dispatch/freeze?timeout_seconds=") {
+                (
+                    200,
+                    r#"{"ok":true,"frozen":true,"drained":true,"in_flight":0}"#.to_string(),
+                )
+            } else if line.starts_with("GET /api/plugins/kanban/boards ") {
+                (200, r#"{"boards":[{"slug":"default"}]}"#.to_string())
+            } else if line.starts_with("GET /api/plugins/kanban/workers/active?board=default ") {
+                (200, r#"{"workers":[{"task_id":"t_9"}]}"#.to_string())
+            } else if line.starts_with("POST /api/plugins/kanban/tasks/t_9/reclaim?board=default ")
+            {
+                (200, r#"{"ok":true}"#.to_string())
+            } else {
+                (404, "{}".to_string())
+            }
+        });
+
+        let seq = AtomicUsize::new(0);
+        let mint = || {
+            let n = seq.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(format!("single-use-t{n}"))
+        };
+
+        let res =
+            freeze_and_requeue_running_tasks_with_ticket(&base, &mint, Duration::from_secs(5));
+        assert!(res.freeze_supported);
+        assert!(res.freeze_confirmed_drained);
+        assert_eq!(res.in_flight, Some(0));
+        assert_eq!(res.reclaimed, Some(1));
+
+        let seen = log.lock().unwrap();
+        assert_eq!(seen.len(), 4);
+        assert!(seen[0].starts_with("POST /api/plugins/kanban/dispatch/freeze?timeout_seconds="));
+        assert!(seen[1].starts_with("GET /api/plugins/kanban/boards "));
+        assert!(seen[2].starts_with("GET /api/plugins/kanban/workers/active?board=default "));
+        assert!(seen[3].starts_with("POST /api/plugins/kanban/tasks/t_9/reclaim?board=default "));
+        for (i, req) in seen.iter().enumerate() {
+            assert!(
+                req.contains(&format!("X-Hermes-Gateway-Ticket: single-use-t{}", i + 1)),
+                "missing fresh ticket on request {i}: {req}"
+            );
+            assert!(!req.to_ascii_lowercase().contains("origin:"));
+            assert!(!req.to_ascii_lowercase().contains("authorization:"));
+            assert!(!req.to_ascii_lowercase().contains("x-hermes-session-token:"));
+        }
+    }
+
+    #[test]
+    fn freeze_and_requeue_reports_unconfirmed_when_in_flight_not_drained() {
+        let (base, log) = fake_dashboard(|req| {
+            let line = req.lines().next().unwrap_or("");
+            if line.starts_with("POST /api/plugins/kanban/dispatch/freeze?timeout_seconds=") {
+                (
+                    200,
+                    r#"{"ok":true,"frozen":true,"drained":false,"in_flight":2}"#.to_string(),
+                )
+            } else {
+                (200, r#"{"boards":[]}"#.to_string())
+            }
+        });
+        let mint = || Ok("single-use-t1".to_string());
+        let res =
+            freeze_and_requeue_running_tasks_with_ticket(&base, &mint, Duration::from_secs(5));
+        assert!(res.freeze_supported);
+        assert!(!res.freeze_confirmed_drained);
+        assert_eq!(res.in_flight, Some(2));
+        assert_eq!(res.reclaimed, None);
+        // Must stop immediately without proceeding to boards/reclaim when drain failed (#10).
+        assert_eq!(log.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn freeze_requires_explicit_zero_in_flight() {
+        let (base, log) = fake_dashboard(|req| {
+            let line = req.lines().next().unwrap_or("");
+            if line.starts_with("POST /api/plugins/kanban/dispatch/freeze?timeout_seconds=") {
+                (
+                    200,
+                    r#"{"ok":true,"frozen":true,"drained":true}"#.to_string(),
+                )
+            } else {
+                (200, r#"{"boards":[]}"#.to_string())
+            }
+        });
+        let mint = || Ok("single-use-t1".to_string());
+        let res =
+            freeze_and_requeue_running_tasks_with_ticket(&base, &mint, Duration::from_secs(5));
+        assert!(res.freeze_supported);
+        assert!(!res.freeze_confirmed_drained);
+        assert_eq!(res.in_flight, None);
+        assert_eq!(res.reclaimed, None);
+        assert_eq!(log.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn slow_drip_response_respects_total_budget_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req = [0u8; 1024];
+                let _ = stream.read(&mut req);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+                for _ in 0..25 {
+                    std::thread::sleep(Duration::from_millis(80));
+                    if stream.write_all(b" ").is_err() {
+                        break;
+                    }
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let base = format!("http://{addr}");
+        let mint = || Ok("single-use-t1".to_string());
+        let started = Instant::now();
+        let res =
+            freeze_and_requeue_running_tasks_with_ticket(&base, &mint, Duration::from_millis(300));
+        let elapsed = started.elapsed();
+        assert!(!res.freeze_confirmed_drained);
+        assert!(
+            elapsed < Duration::from_millis(900),
+            "slow-drip response must abort near 300ms budget, took {elapsed:?}"
+        );
+        let _ = server.join();
     }
 }

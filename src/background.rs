@@ -169,6 +169,7 @@ pub fn save_settings_patch(
             UiStoreSetKvInput {
                 key: KV_CLOSE_BEHAVIOR.to_string(),
                 value: Value::String(value.as_str().to_string()),
+                profile: None,
             },
         )?;
     }
@@ -191,6 +192,7 @@ pub fn save_settings_patch(
                 UiStoreSetKvInput {
                     key: key.to_string(),
                     value: Value::Bool(b),
+                    profile: None,
                 },
             )?;
         }
@@ -214,6 +216,7 @@ pub fn claim_one_shot_hint(hermes_home: &str, key: &str) -> bool {
         UiStoreSetKvInput {
             key: key.to_string(),
             value: Value::Bool(true),
+            profile: None,
         },
     );
     true
@@ -429,10 +432,20 @@ pub fn live_telemetry() -> LiveTelemetry {
         .clone()
 }
 
+/// Total active conversation/agent turns across native Desktop WS relay,
+/// Gateway-wide `/api/status` telemetry (`active_agents`, covering browser
+/// Webapp & IM turns), and Core `update_activity` entries (#11).
+pub fn total_active_turns() -> usize {
+    let relay_turns = crate::turn_notify::active_turn_count();
+    let gateway_agents = live_telemetry().active_agents as usize;
+    relay_turns.max(gateway_agents)
+}
+
 /// Total running background tasks visible to Rust (active turns via WS relay
-/// plus Core `update_activity` entries such as cron/kanban/chat tasks).
+/// or Gateway `/api/status` plus Core `update_activity` entries such as
+/// cron/kanban/chat tasks).
 pub fn current_active_task_count() -> usize {
-    let turn_count = crate::turn_notify::active_turn_count();
+    let turn_count = total_active_turns();
     let kernel_count = crate::update_activity::snapshot()
         .map(|items| items.len())
         .unwrap_or(0);
@@ -553,8 +566,12 @@ pub fn cancel_explicit_quit(app: &AppHandle, keep_in_background: bool) {
 /// backoff (Feishu/WeChat/DingTalk/QQ). Older kernels returning 404 are silently
 /// ignored.
 pub async fn call_core_gateway_wake(app: &AppHandle) -> bool {
-    let (api_base, token) = match app.state::<AppState>().inner.lock() {
-        Ok(inner) => (inner.api_base_url.clone(), inner.session_token.clone()),
+    let (api_base, token, native_gateway) = match app.state::<AppState>().inner.lock() {
+        Ok(inner) => (
+            inner.api_base_url.clone(),
+            inner.session_token.clone(),
+            inner.native_gateway.clone(),
+        ),
         Err(_) => return false,
     };
     if api_base.trim().is_empty() {
@@ -570,7 +587,24 @@ pub async fn call_core_gateway_wake(app: &AppHandle) -> bool {
         Err(_) => return false,
     };
     let mut req = client.post(url).json(&serde_json::json!({}));
-    if let Some(token) = token.as_deref().filter(|t| !t.is_empty()) {
+    if let Some(native) = native_gateway.as_ref() {
+        match native
+            .mint_ticket(
+                crate::process::gateway_control::GatewayTicketPurpose::NativeHttp,
+                None,
+                std::time::Duration::from_secs(3),
+            )
+            .await
+        {
+            Ok(ticket) => {
+                req = req.header("X-Hermes-Gateway-Ticket", ticket);
+            }
+            Err(err) => {
+                log::debug!("Core /api/gateway/wake ticket mint failed: {err}");
+                return false;
+            }
+        }
+    } else if let Some(token) = token.as_deref().filter(|t| !t.is_empty()) {
         req = req
             .header("Authorization", format!("Bearer {token}"))
             .header("X-Hermes-Session-Token", token);

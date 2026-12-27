@@ -6,9 +6,12 @@ import { invalidateAttachedSessions, rememberSessionMapping, resolvePersistentSe
 import { reattachAfterReconnect } from "./gateway-reconnect";
 import {
   __resetSessionProfilesForTests,
+  advanceProfileSwitchGeneration,
   attachedSessionOwner,
   explicitProfile,
   gatewaySessionMatchesProfile,
+  getProfileSwitchGeneration,
+  isCurrentProfileGeneration,
   isExplicitProfileRouting,
   isSharedSessionId,
   noteListedSessions,
@@ -183,6 +186,16 @@ describe("session-profile", () => {
       "s-both": ["work", "default"],
       "s-3": "default",
     });
+  });
+
+  it("软切换代次单调递增，可围栏过滤切档前的迟到响应", () => {
+    const g0 = getProfileSwitchGeneration();
+    expect(isCurrentProfileGeneration(g0)).toBe(true);
+
+    const g1 = advanceProfileSwitchGeneration();
+    expect(g1).toBe(g0 + 1);
+    expect(isCurrentProfileGeneration(g0)).toBe(false);
+    expect(isCurrentProfileGeneration(g1)).toBe(true);
   });
 });
 

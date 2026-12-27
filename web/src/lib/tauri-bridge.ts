@@ -540,6 +540,13 @@ const tauriBridge = {
   },
 
   async switchProfile(input: SwitchProfileInput): Promise<SwitchProfileResult> {
+    if (window.__HERMES_RUNTIME__?.nativeGateway) {
+      const result = await invokeCommand<SwitchProfileResult>("switch_profile", { input });
+      if (!result.softSwitched) {
+        await refreshGatewayUrlWithTransition({ settleTransition: true }).catch(() => {});
+      }
+      return result;
+    }
     return switchProfileWithTransition(input);
   },
 
@@ -602,6 +609,12 @@ const tauriBridge = {
 
   async stopManagedRuntime(): Promise<RuntimeControlResult> {
     return invokeCommand("managed_runtime_stop");
+  },
+
+  async restartManagedRuntime(): Promise<RuntimeControlResult> {
+    const result = await invokeCommand<RuntimeControlResult>("managed_runtime_restart");
+    if (result.ok && result.backendReady) await tauriBridge.refreshGatewayUrl();
+    return result;
   },
 
   async uninstallManagedRuntime(): Promise<RuntimeControlResult> {
@@ -709,11 +722,11 @@ const tauriBridge = {
     return invokeCommand("ui_store_snapshot");
   },
 
-  async uiStoreSetKv(input: { key: string; value: unknown }): Promise<boolean> {
+  async uiStoreSetKv(input: { key: string; value: unknown; profile?: string }): Promise<boolean> {
     return invokeCommand("ui_store_set_kv", { input });
   },
 
-  async uiStoreRemoveKv(input: { key: string }): Promise<boolean> {
+  async uiStoreRemoveKv(input: { key: string; profile?: string }): Promise<boolean> {
     return invokeCommand("ui_store_remove_kv", { input });
   },
 

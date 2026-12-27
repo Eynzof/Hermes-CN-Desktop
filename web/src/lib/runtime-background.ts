@@ -75,6 +75,7 @@ export interface BackgroundServiceSnapshot {
   sleepGuard: SleepGuardStatus;
   autostart: AutostartStatus;
   activeTurns: number;
+  activeTurnsUnknown?: boolean;
   activities: BackgroundActivityItem[];
   trayAvailable: boolean;
 }

@@ -753,6 +753,8 @@ export interface SwitchProfileResult {
   hermesHome?: string;
   error?: string;
   recoveredPreviousProfile?: boolean;
+  /** True when switched in-place on a multiplexed unified Managed Gateway without restart. */
+  softSwitched?: boolean;
 }
 
 // "YOLO mode" maps to the backend HERMES_YOLO_MODE=1 env var (equivalent to the

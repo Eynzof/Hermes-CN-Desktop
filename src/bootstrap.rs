@@ -63,6 +63,7 @@ pub fn finalize_offline_bootstrap(app: &tauri::AppHandle) {
         inner.gateway_url.clear();
         inner.session_token = None;
         inner.oauth_session = None;
+        inner.native_gateway = None;
         inner.dashboard_handle = None;
         inner.last_runtime_error = None;
     }
@@ -109,22 +110,19 @@ pub async fn install_bundled_runtime_for_bootstrap(
     true
 }
 
-/// Install the managed runtime if needed, sync bundled resources, and ensure
-/// the dashboard process is running. Shared by every (non-external, non-remote)
-/// bootstrap path. On failure the error is surfaced via
-/// `record_bootstrap_error` and returned as `Err`.
-///
-/// `install_bundled` controls whether the bundled-runtime install runs here;
-/// the synchronous fallback already does it up front and passes `false`.
-pub async fn acquire_managed_dashboard(
+/// Install the managed runtime if needed, sync bundled resources, and bring up
+/// the managed backend (unified Managed Gateway by default, falling back to
+/// legacy `hermes dashboard` when `HERMES_DESKTOP_LEGACY_DASHBOARD=1` or on
+/// older Core builds).
+pub async fn acquire_managed_backend(
     app: &tauri::AppHandle,
     options: dashboard::EnsureDashboardOptions,
     resource_dir: Option<PathBuf>,
     install_bundled: bool,
-) -> Result<DashboardHandle, String> {
+) -> Result<crate::process::managed_gateway::ManagedBackend, String> {
     emit_runtime_status(app, "checking-env", "正在检查本机环境...");
     // Resolve the user's real PATH (login shell / registry) before anything
-    // spawns, so the dashboard and its MCP descendants inherit it.
+    // spawns, so the backend and its MCP descendants inherit it.
     log::info!("Bootstrap: resolve PATH");
     let resolved = tauri::async_runtime::spawn_blocking(|| {
         crate::path_resolver::refresh_blocking(crate::path_resolver::SHELL_PROBE_TIMEOUT, true)
@@ -163,7 +161,7 @@ pub async fn acquire_managed_dashboard(
     } else if info.current.is_none() {
         log::warn!(
             "No managed runtime installed and update channel is not configured. \
-             PATH `hermes` fallback is disabled; dashboard startup will fail \
+             PATH `hermes` fallback is disabled; backend startup will fail \
              until a managed runtime is installed."
         );
     }
@@ -173,9 +171,21 @@ pub async fn acquire_managed_dashboard(
     }
 
     emit_runtime_status(app, "starting-dashboard", "正在启动内核服务...");
-    dashboard::ensure_hermes_dashboard(options)
+    crate::process::managed_gateway::ensure_managed_backend(options)
         .await
         .map_err(|e| record_bootstrap_error(app, format!("内核启动失败：{}", e)))
+}
+
+/// Legacy wrapper kept for callers that only need a [`DashboardHandle`].
+pub async fn acquire_managed_dashboard(
+    app: &tauri::AppHandle,
+    options: dashboard::EnsureDashboardOptions,
+    resource_dir: Option<PathBuf>,
+    install_bundled: bool,
+) -> Result<DashboardHandle, String> {
+    acquire_managed_backend(app, options, resource_dir, install_bundled)
+        .await
+        .map(|backend| backend.handle)
 }
 
 /// Attach to a remote Hermes Agent: no runtime install, no spawn, no ownership
@@ -373,23 +383,27 @@ pub async fn finalize_bootstrap_with_native_gateway(
     } else {
         dashboard::build_gateway_url(&handle.api_base_url, session_token.as_deref())
     };
-    let (effective_home, effective_home_base, effective_profile) = if let Some(ref native) =
-        native_gateway
+    // Only override active profile/home with the external Gateway's root in
+    // Local attach mode; in Managed mode preserve the user's sticky profile so
+    // non-default managed profiles survive restart.
+    let (effective_home, effective_home_base, effective_profile) = if mode == ConnectionMode::Local
     {
-        let home = native.endpoint().profile_id.clone();
-        (home.clone(), home, "default".to_string())
-    } else if mode == ConnectionMode::Local {
-        match dashboard::fetch_attached_dashboard_hermes_home(&handle.api_base_url)
-            .await
-            .filter(|h| !h.trim().is_empty())
-        {
-            Some(home) => (home.clone(), home, "default".to_string()),
-            None => {
-                log::warn!(
-                    "Local dashboard at {} did not return hermes_home; keeping bootstrap home until Settings reconnect succeeds",
-                    handle.api_base_url
-                );
-                (hermes_home, hermes_home_base, "default".to_string())
+        if let Some(ref native) = native_gateway {
+            let home = native.endpoint().profile_id.clone();
+            (home.clone(), home, "default".to_string())
+        } else {
+            match dashboard::fetch_attached_dashboard_hermes_home(&handle.api_base_url)
+                .await
+                .filter(|h| !h.trim().is_empty())
+            {
+                Some(home) => (home.clone(), home, "default".to_string()),
+                None => {
+                    log::warn!(
+                        "Local dashboard at {} did not return hermes_home; keeping bootstrap home until Settings reconnect succeeds",
+                        handle.api_base_url
+                    );
+                    (hermes_home, hermes_home_base, "default".to_string())
+                }
             }
         }
     } else {
@@ -408,10 +422,12 @@ pub async fn finalize_bootstrap_with_native_gateway(
         inner.session_token = session_token;
         inner.current_profile = effective_profile;
         inner.yolo_mode = match mode {
-            ConnectionMode::Managed => dashboard::yolo_mode_effective(&inner.hermes_home),
-            // YOLO is a managed-runtime launch flag; it has no meaning for a
-            // backend this desktop doesn't own.
-            ConnectionMode::Local | ConnectionMode::Remote => false,
+            // Unified multiplexed managed Gateway strips HERMES_YOLO_MODE (Core P-192);
+            // per-session YOLO lives on canonical `config.set(key="yolo")`.
+            ConnectionMode::Managed if native_gateway.is_none() => {
+                dashboard::yolo_mode_effective(&inner.hermes_home)
+            }
+            ConnectionMode::Managed | ConnectionMode::Local | ConnectionMode::Remote => false,
         };
         inner.connection_mode = mode;
         inner.oauth_session = oauth_session;

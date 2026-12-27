@@ -42,6 +42,10 @@ pub struct SwitchProfileResult {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovered_previous_profile: Option<bool>,
+    /// True when switched in-place on a multiplexed unified Managed Gateway
+    /// without restarting the backend process or disconnecting `/api/ws`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub soft_switched: Option<bool>,
 }
 
 fn profile_hermes_home(base: &str, profile: &str) -> PathBuf {
@@ -96,12 +100,11 @@ pub async fn switch_profile(
     }
 
     // Check preconditions
-    let (base, current_profile, _owns_process, previous_home) = {
+    let (base, current_profile, _owns_process, previous_home, is_unified_gateway) = {
         let inner = state.inner.lock()?;
 
-        // Profile switching requires a desktop-owned managed dashboard so the
-        // shell can restart it with a different HERMES_HOME. Attached local or
-        // remote agents own their own process/lifecycle.
+        // Profile switching requires a desktop-owned managed backend. Attached
+        // local or remote agents own their own process/lifecycle.
         if inner.connection_mode != crate::connection::ConnectionMode::Managed {
             return Ok(SwitchProfileResult {
                 ok: false,
@@ -123,6 +126,8 @@ pub async fn switch_profile(
             });
         }
 
+        let unified_gateway = inner.native_gateway.is_some();
+
         if name == inner.current_profile {
             return Ok(SwitchProfileResult {
                 ok: true,
@@ -131,6 +136,7 @@ pub async fn switch_profile(
                 gateway_url: Some(inner.gateway_url.clone()),
                 session_token: inner.session_token.clone(),
                 hermes_home: Some(inner.hermes_home.clone()),
+                soft_switched: unified_gateway.then_some(true),
                 ..Default::default()
             });
         }
@@ -140,6 +146,7 @@ pub async fn switch_profile(
             inner.current_profile.clone(),
             true,
             inner.hermes_home.clone(),
+            unified_gateway,
         )
     };
 
@@ -152,15 +159,22 @@ pub async fn switch_profile(
         });
     }
 
-    // Claim the shared dashboard-restart guard (atomic check-and-set) so a
-    // profile switch and a YOLO toggle can't race two restarts.
-    if !restart::try_begin_restart(&state)? {
+    // Unified Managed Gateway serves every profile multiplexed from one process:
+    // persist the sticky active profile locally in Rust and update AppState in
+    // place with ZERO backend restart and ZERO `/api/ws` teardown.
+    if is_unified_gateway {
+        return soft_switch_unified_gateway(&state, &name, &base, &new_home);
+    }
+
+    // Claim the shared dashboard-restart guard (RAII) so a profile switch and a
+    // YOLO toggle / update install can't race two restarts or leak the flag (#16).
+    let Some(_guard) = restart::RestartGuard::try_begin(&state)? else {
         return Ok(SwitchProfileResult {
             ok: false,
             error: Some("运行时正在切换中，请稍后再试".to_string()),
             ..Default::default()
         });
-    }
+    };
 
     let result = do_switch_profile(
         &state,
@@ -172,9 +186,55 @@ pub async fn switch_profile(
     )
     .await;
 
-    restart::end_restart(&state);
-
     Ok(result)
+}
+
+fn soft_switch_unified_gateway(
+    state: &AppState,
+    name: &str,
+    base: &str,
+    new_home: &Path,
+) -> Result<SwitchProfileResult, AppError> {
+    // Serialize soft switch with managed restarts/stops via RestartGuard so an
+    // in-flight `spawn_and_adopt` cannot overwrite `inner.hermes_home` with a
+    // stale pre-switch profile home (#16).
+    let Some(_guard) = restart::RestartGuard::try_begin(state)? else {
+        return Ok(SwitchProfileResult {
+            ok: false,
+            error: Some("运行时正在切换中，请稍后再试".to_string()),
+            ..Default::default()
+        });
+    };
+    let new_home_str = new_home.to_string_lossy().to_string();
+    let sandbox_offline = crate::ui_store::artifact_sandbox_offline(&new_home_str);
+    let (api_base_url, gateway_url) = {
+        let mut inner = state.inner.lock()?;
+        if inner.dashboard_handle.is_none() {
+            return Ok(SwitchProfileResult {
+                ok: false,
+                error: Some("内置网关当前未运行，无法切换档案".to_string()),
+                ..Default::default()
+            });
+        }
+        write_active_profile_sticky(base, name);
+        inner.current_profile = name.to_string();
+        inner.hermes_home = new_home_str.clone();
+        if let Some(ref sandbox) = inner.preview_sandbox {
+            sandbox.set_pure_offline(sandbox_offline);
+        }
+        (inner.api_base_url.clone(), inner.gateway_url.clone())
+    };
+    Ok(SwitchProfileResult {
+        ok: true,
+        profile_name: Some(name.to_string()),
+        api_base_url: Some(api_base_url),
+        gateway_url: Some(gateway_url),
+        session_token: None,
+        hermes_home: Some(new_home_str),
+        error: None,
+        recovered_previous_profile: None,
+        soft_switched: Some(true),
+    })
 }
 
 async fn do_switch_profile(
@@ -223,6 +283,7 @@ async fn do_switch_profile(
                 hermes_home: Some(new_home.to_string()),
                 error: None,
                 recovered_previous_profile: None,
+                soft_switched: None,
             }
         }
         RespawnOutcome::Recovered { error } => SwitchProfileResult {
@@ -350,5 +411,71 @@ mod tests {
             read_active_profile_sticky(dir.path().to_str().unwrap()),
             "default"
         );
+    }
+
+    #[test]
+    fn soft_switch_updates_state_and_sticky_without_restarting_gateway() {
+        let dir = TempDir::new().unwrap();
+        let base = dir.path().to_str().unwrap();
+        let work_home = dir.path().join("profiles").join("work");
+        std::fs::create_dir_all(&work_home).unwrap();
+
+        let state = AppState::new();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.api_base_url = "http://127.0.0.1:49152".to_string();
+            inner.gateway_url = "ws://127.0.0.1:49152/api/ws".to_string();
+            inner.hermes_home = base.to_string();
+            inner.hermes_home_base = base.to_string();
+            inner.current_profile = "default".to_string();
+            inner.dashboard_handle = Some(crate::state::DashboardHandle::local_gateway(
+                "http://127.0.0.1:49152".to_string(),
+            ));
+        }
+
+        let res = soft_switch_unified_gateway(&state, "work", base, &work_home).unwrap();
+        assert!(res.ok);
+        assert_eq!(res.soft_switched, Some(true));
+        assert_eq!(res.profile_name.as_deref(), Some("work"));
+        assert_eq!(res.api_base_url.as_deref(), Some("http://127.0.0.1:49152"));
+        assert_eq!(read_active_profile_sticky(base), "work");
+
+        let inner = state.inner.lock().unwrap();
+        assert_eq!(inner.current_profile, "work");
+        assert_eq!(inner.hermes_home, work_home.to_string_lossy());
+        assert!(
+            inner.dashboard_handle.is_some(),
+            "soft switch must keep the live gateway handle untouched"
+        );
+    }
+
+    #[test]
+    fn soft_switch_rejects_when_managed_restart_is_in_flight() {
+        let dir = TempDir::new().unwrap();
+        let base = dir.path().to_str().unwrap();
+        let work_home = dir.path().join("profiles").join("work");
+        std::fs::create_dir_all(&work_home).unwrap();
+
+        let state = AppState::new();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.hermes_home = base.to_string();
+            inner.hermes_home_base = base.to_string();
+            inner.current_profile = "default".to_string();
+            inner.dashboard_handle = Some(crate::state::DashboardHandle::local_gateway(
+                "http://127.0.0.1:49152".to_string(),
+            ));
+        }
+
+        let _active_restart = restart::RestartGuard::try_begin(&state)
+            .unwrap()
+            .expect("should claim restart guard");
+        let res = soft_switch_unified_gateway(&state, "work", base, &work_home).unwrap();
+        assert!(!res.ok);
+        assert!(res.error.unwrap_or_default().contains("切换中"));
+        assert_eq!(read_active_profile_sticky(base), "default");
+        let inner = state.inner.lock().unwrap();
+        assert_eq!(inner.current_profile, "default");
+        assert_eq!(inner.hermes_home, base);
     }
 }

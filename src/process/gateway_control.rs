@@ -40,6 +40,18 @@ pub const REQUIRED_TICKET_PURPOSES: &[&str] = &[
     "native-profile-registry",
 ];
 
+/// Minimum Core `managed_lifecycle_revision` required to run Desktop's unified
+/// Managed Gateway (`--profile default gateway run`) instead of legacy dashboard (#6).
+pub const MIN_MANAGED_LIFECYCLE_REVISION: u32 = 1;
+
+/// Core capabilities required in `gateway tickets --probe` before Desktop enables
+/// unified Managed Gateway (Core P-201 host-state isolation + P-203 Kanban freeze) (#6).
+pub const REQUIRED_MANAGED_CAPABILITIES: &[&str] =
+    &["host_state_isolation_v1", "kanban_dispatch_freeze_v1"];
+
+/// Core capability advertised once P-204 CN Basic-Auth Webapp is available (#6).
+pub const WEBAPP_BASIC_AUTH_CAPABILITY: &str = "webapp_basic_auth_v1";
+
 /// `/api/profiles/<suffix>` collection routes by HTTP method.
 /// Mirror of Core's `hermes_cli/dashboard_auth/native_http.py::PROFILE_COLLECTION_ROUTES`.
 const PROFILE_COLLECTION_ROUTES: &[(&str, &[&str])] = &[
@@ -590,6 +602,33 @@ pub struct TicketsProbeResult {
     pub purposes: Vec<String>,
     #[serde(default)]
     pub windows_service_session: bool,
+    #[serde(default)]
+    pub managed_lifecycle_revision: Option<u32>,
+    #[serde(default)]
+    pub managed_capabilities: Vec<String>,
+}
+
+impl TicketsProbeResult {
+    /// True only when Core explicitly advertises Desktop-managed lifecycle
+    /// revision >= 1 plus host-state isolation (`P-201`) and Kanban dispatch
+    /// freeze (`P-203`). Older Core runtimes (such as `cn.14`) emit only
+    /// `protocol` + `purposes` and must fall back to legacy `hermes dashboard` (#6).
+    pub fn supports_managed_gateway_v1(&self) -> bool {
+        self.managed_lifecycle_revision
+            .is_some_and(|rev| rev >= MIN_MANAGED_LIFECYCLE_REVISION)
+            && REQUIRED_MANAGED_CAPABILITIES
+                .iter()
+                .all(|req| self.managed_capabilities.iter().any(|cap| cap == req))
+    }
+
+    /// True when Core also advertises CN Basic-Auth Webapp support (`P-204`).
+    pub fn supports_webapp_basic_auth_v1(&self) -> bool {
+        self.supports_managed_gateway_v1()
+            && self
+                .managed_capabilities
+                .iter()
+                .any(|cap| cap == WEBAPP_BASIC_AUTH_CAPABILITY)
+    }
 }
 
 /// Probe what ticket protocol and purposes the local runtime supports.
@@ -820,16 +859,32 @@ impl GatewayTicketsBridge {
         .map_err(|_| GatewayControlError::Timeout("ticket mint timed out".to_string()))?
     }
 
-    /// Gracefully close stdin and reap the bridge process.
-    pub async fn shutdown(mut self) {
+    /// Gracefully close stdin and reap the bridge process bounded by `deadline` (#15).
+    pub async fn shutdown_bounded(mut self, deadline: std::time::Instant) {
         drop(self.stdin);
-        if tokio::time::timeout(Duration::from_millis(500), self.child.wait())
-            .await
-            .is_err()
+        let graceful = deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .min(Duration::from_millis(250));
+        if !graceful.is_zero()
+            && tokio::time::timeout(graceful, self.child.wait())
+                .await
+                .is_ok()
         {
-            let _ = self.child.kill().await;
-            let _ = self.child.wait().await;
+            return;
         }
+        let _ = self.child.start_kill();
+        let kill_wait = deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .min(Duration::from_millis(200));
+        if !kill_wait.is_zero() {
+            let _ = tokio::time::timeout(kill_wait, self.child.wait()).await;
+        }
+    }
+
+    /// Gracefully close stdin and reap the bridge process.
+    pub async fn shutdown(self) {
+        self.shutdown_bounded(std::time::Instant::now() + Duration::from_millis(500))
+            .await;
     }
 }
 
@@ -1505,6 +1560,23 @@ impl NativeGatewayClient {
         profile: Option<&str>,
         timeout: Duration,
     ) -> Result<String, GatewayControlError> {
+        self.mint_ticket_until(purpose, profile, std::time::Instant::now() + timeout)
+            .await
+    }
+
+    /// Mint one single-use ticket bounded by a single shared absolute `deadline` (#15).
+    pub async fn mint_ticket_until(
+        &self,
+        purpose: GatewayTicketPurpose,
+        profile: Option<&str>,
+        deadline: std::time::Instant,
+    ) -> Result<String, GatewayControlError> {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(GatewayControlError::Timeout(
+                "gateway ticket deadline exhausted".to_string(),
+            ));
+        }
         let effective_profile = if purpose == GatewayTicketPurpose::Interactive {
             None
         } else {
@@ -1514,7 +1586,7 @@ impl NativeGatewayClient {
         #[cfg(unix)]
         {
             let routed = routed_gateway_endpoint(&self.endpoint, effective_profile)?;
-            match mint_local_gateway_ticket_unix(&routed, purpose, timeout).await {
+            match mint_local_gateway_ticket_unix(&routed, purpose, remaining).await {
                 Ok(ticket) => return Ok(ticket),
                 Err(GatewayControlError::GroupWritableHome(dirs)) => {
                     if self.cli_program.is_none() {
@@ -1526,15 +1598,85 @@ impl NativeGatewayClient {
             }
         }
 
-        self.mint_via_bridge(purpose, effective_profile, timeout)
+        self.mint_via_bridge_until(purpose, effective_profile, deadline)
             .await
     }
 
-    async fn mint_via_bridge(
-        &self,
+    /// Start a single-pass synchronous ticket session bounded by one shared
+    /// absolute `deadline` across spawn, mints, bridge teardown, and `Drop` (#15).
+    pub fn start_sync_ticket_session(
+        self: &std::sync::Arc<Self>,
+        deadline: std::time::Instant,
+    ) -> Result<SyncTicketSession, GatewayControlError> {
+        let ephemeral = NativeGatewayClient::new(
+            self.endpoint.clone(),
+            self.cli_program.clone(),
+            self.cli_base_args.clone(),
+            self.cli_env.clone(),
+        );
+        let (req_tx, req_rx) = std::sync::mpsc::channel::<SyncTicketRequest>();
+        let worker_done =
+            std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let worker_done_bg = std::sync::Arc::clone(&worker_done);
+        let handle = std::thread::Builder::new()
+            .name("hermes-gw-ticket-sync".to_string())
+            .spawn(move || {
+                struct DoneSignal(std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
+                impl Drop for DoneSignal {
+                    fn drop(&mut self) {
+                        if let Ok(mut done) = self.0 .0.lock() {
+                            *done = true;
+                            self.0 .1.notify_all();
+                        }
+                    }
+                }
+                let _signal = DoneSignal(worker_done_bg);
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    return;
+                };
+                while let Ok(req) = req_rx.recv() {
+                    let result = rt.block_on(ephemeral.mint_ticket_until(
+                        req.purpose,
+                        req.profile.as_deref(),
+                        req.deadline,
+                    ));
+                    let _ = req.reply_tx.send(result);
+                }
+                rt.block_on(async {
+                    if let Some(bridge) = ephemeral.bridge.lock().await.take() {
+                        bridge.shutdown_bounded(deadline).await;
+                    }
+                });
+            })
+            .map_err(|err| GatewayControlError::Io(err.to_string()))?;
+        Ok(SyncTicketSession {
+            req_tx: Some(req_tx),
+            handle: Some(handle),
+            worker_done,
+            deadline,
+        })
+    }
+
+    /// Synchronous ticket minter safe to call from `Drop` / `stop_for_app_exit`
+    /// even when already running inside a Tokio worker thread.
+    pub fn mint_ticket_sync(
+        self: &std::sync::Arc<Self>,
         purpose: GatewayTicketPurpose,
         profile: Option<&str>,
         timeout: Duration,
+    ) -> Result<String, GatewayControlError> {
+        let session = self.start_sync_ticket_session(std::time::Instant::now() + timeout)?;
+        session.mint(purpose, profile, timeout)
+    }
+
+    async fn mint_via_bridge_until(
+        &self,
+        purpose: GatewayTicketPurpose,
+        profile: Option<&str>,
+        deadline: std::time::Instant,
     ) -> Result<String, GatewayControlError> {
         let Some(program) = self.cli_program.as_deref() else {
             return Err(GatewayControlError::ProcessFailed(
@@ -1544,28 +1686,40 @@ impl NativeGatewayClient {
 
         let mut guard = self.bridge.lock().await;
         for attempt in 0..2 {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(GatewayControlError::Timeout(
+                    "gateway ticket bridge deadline exhausted".to_string(),
+                ));
+            }
             if guard.is_none() {
                 let spawned = GatewayTicketsBridge::spawn(
                     program,
                     &self.cli_base_args,
                     &self.cli_env,
-                    timeout,
+                    remaining,
                 )
                 .await?;
                 if spawned.endpoint().instance_id != self.endpoint.instance_id {
-                    spawned.shutdown().await;
+                    spawned.shutdown_bounded(deadline).await;
                     return Err(GatewayControlError::StaleOwner(
                         "gateway instance changed during ticket bridge reconnect".to_string(),
                     ));
                 }
                 *guard = Some(spawned);
             }
+            let mint_remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if mint_remaining.is_zero() {
+                return Err(GatewayControlError::Timeout(
+                    "gateway ticket bridge deadline exhausted before mint".to_string(),
+                ));
+            }
             let bridge = guard.as_mut().expect("bridge initialized above");
-            match bridge.mint(purpose, profile, timeout).await {
+            match bridge.mint(purpose, profile, mint_remaining).await {
                 Ok(ticket) => return Ok(ticket),
                 Err(error) if attempt == 0 && error.is_stale_error() => {
                     if let Some(old) = guard.take() {
-                        old.shutdown().await;
+                        old.shutdown_bounded(deadline).await;
                     }
                 }
                 Err(error) => return Err(error),
@@ -1574,6 +1728,94 @@ impl NativeGatewayClient {
         Err(GatewayControlError::StaleOwner(
             "gateway ticket bridge failed after reconnect".to_string(),
         ))
+    }
+}
+
+struct SyncTicketRequest {
+    purpose: GatewayTicketPurpose,
+    profile: Option<String>,
+    deadline: std::time::Instant,
+    reply_tx: std::sync::mpsc::SyncSender<Result<String, GatewayControlError>>,
+}
+
+/// Single-pass synchronous ticket session bounded by an overall `deadline`.
+///
+/// Keeps one short-lived Tokio runtime and at most one `GatewayTicketsBridge`
+/// child alive across all ticket mints in a shutdown pass, shutting the bridge
+/// down bounded by `deadline` on `Drop` (#15).
+pub struct SyncTicketSession {
+    req_tx: Option<std::sync::mpsc::Sender<SyncTicketRequest>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+    worker_done: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    deadline: std::time::Instant,
+}
+
+impl SyncTicketSession {
+    pub fn mint(
+        &self,
+        purpose: GatewayTicketPurpose,
+        profile: Option<&str>,
+        per_call_cap: Duration,
+    ) -> Result<String, GatewayControlError> {
+        let now = std::time::Instant::now();
+        let remaining = self.deadline.saturating_duration_since(now);
+        if remaining.is_zero() {
+            return Err(GatewayControlError::Timeout(
+                "shutdown ticket session budget exhausted".to_string(),
+            ));
+        }
+        let Some(ref tx) = self.req_tx else {
+            return Err(GatewayControlError::Io(
+                "shutdown ticket session already closed".to_string(),
+            ));
+        };
+        let call_deadline = self.deadline.min(now + per_call_cap);
+        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+        tx.send(SyncTicketRequest {
+            purpose,
+            profile: profile.map(str::to_string),
+            deadline: call_deadline,
+            reply_tx,
+        })
+        .map_err(|_| {
+            GatewayControlError::ProcessFailed("sync ticket session worker stopped".to_string())
+        })?;
+        reply_rx
+            .recv_timeout(call_deadline.saturating_duration_since(std::time::Instant::now()))
+            .map_err(|_| {
+                GatewayControlError::Timeout(
+                    "shutdown ticket mint exceeded pass deadline".to_string(),
+                )
+            })?
+    }
+}
+
+impl Drop for SyncTicketSession {
+    fn drop(&mut self) {
+        drop(self.req_tx.take());
+        let wait_limit = self
+            .deadline
+            .saturating_duration_since(std::time::Instant::now());
+        if wait_limit.is_zero() {
+            return;
+        }
+        let (lock, cvar) = &*self.worker_done;
+        let finished = if let Ok(guard) = lock.lock() {
+            if *guard {
+                true
+            } else {
+                cvar.wait_timeout_while(guard, wait_limit, |done| !*done)
+                    .map(|(g, _)| *g)
+                    .unwrap_or(false)
+            }
+        } else {
+            false
+        };
+        if finished {
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
     }
 }
 
@@ -2309,5 +2551,94 @@ exit 2
         let routed = routed_gateway_endpoint(&ep, Some("current")).unwrap();
         assert_eq!(routed.profile_id, "/tmp/hermes-root/profiles/current");
         assert_eq!(routed.control_home.as_deref(), Some("/tmp/hermes-root"));
+    }
+
+    #[test]
+    fn tickets_probe_rejects_old_cn14_payload_and_requires_managed_capabilities() {
+        // Actual cn.14 / da9badcc payload (protocol 1 + purposes, NO managed lifecycle fields).
+        let old_cn14: TicketsProbeResult = serde_json::from_str(
+            r#"{"protocol":1,"purposes":["interactive","native-http","native-profile-create","native-profile-registry"],"windows_service_session":false}"#,
+        )
+        .unwrap();
+        assert!(!old_cn14.supports_managed_gateway_v1());
+        assert!(!old_cn14.supports_webapp_basic_auth_v1());
+
+        // Partial capabilities (P-201 only, missing P-203 kanban freeze) must also fail closed.
+        let partial: TicketsProbeResult = serde_json::from_str(
+            r#"{"protocol":1,"purposes":["interactive","native-http","native-profile-create","native-profile-registry"],"windows_service_session":false,"managed_lifecycle_revision":1,"managed_capabilities":["host_state_isolation_v1"]}"#,
+        )
+        .unwrap();
+        assert!(!partial.supports_managed_gateway_v1());
+
+        // M2-capable Core (P-201 + P-203).
+        let m2: TicketsProbeResult = serde_json::from_str(
+            r#"{"protocol":1,"purposes":["interactive","native-http","native-profile-create","native-profile-registry"],"windows_service_session":false,"managed_lifecycle_revision":1,"managed_capabilities":["host_state_isolation_v1","kanban_dispatch_freeze_v1"]}"#,
+        )
+        .unwrap();
+        assert!(m2.supports_managed_gateway_v1());
+        assert!(!m2.supports_webapp_basic_auth_v1());
+
+        // M3-capable Core (P-201 + P-203 + P-204).
+        let m3: TicketsProbeResult = serde_json::from_str(
+            r#"{"protocol":1,"purposes":["interactive","native-http","native-profile-create","native-profile-registry"],"windows_service_session":false,"managed_lifecycle_revision":1,"managed_capabilities":["host_state_isolation_v1","kanban_dispatch_freeze_v1","webapp_basic_auth_v1"]}"#,
+        )
+        .unwrap();
+        assert!(m3.supports_managed_gateway_v1());
+        assert!(m3.supports_webapp_basic_auth_v1());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_ticket_session_and_drop_stay_within_fast_shutdown_deadline_on_stalled_bridge() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::Builder::new()
+            .prefix("hgw-slow-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        // Make home group-writable (0o770) so NativeGatewayClient routes through the CLI bridge.
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o770)).unwrap();
+
+        let script = home.join("stalled-bridge.sh");
+        let ep = sample_endpoint(&home.to_string_lossy());
+        let ep_json = serde_json::to_string(&ep).unwrap();
+        // Emits hello quickly, then hangs forever on mint and ignores stdin EOF.
+        let body = format!(
+            r#"#!/bin/sh
+if [ "$1" = "gateway" ] && [ "$2" = "tickets" ] && [ "$3" = "--serve" ]; then
+  printf '%s\n' '{{"type":"hello","protocol":1,"endpoint":{ep_json}}}'
+  sleep 30
+fi
+exit 0
+"#
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let client =
+            std::sync::Arc::new(NativeGatewayClient::new(ep, Some(script), vec![], vec![]));
+        let started = std::time::Instant::now();
+        let deadline = started + Duration::from_millis(600);
+        {
+            let session = client.start_sync_ticket_session(deadline).unwrap();
+            let err = session
+                .mint(
+                    GatewayTicketPurpose::NativeHttp,
+                    None,
+                    Duration::from_secs(5),
+                )
+                .unwrap_err();
+            assert!(
+                matches!(err, GatewayControlError::Timeout(_)),
+                "expected Timeout from stalled bridge, got {err}"
+            );
+        }
+        let elapsed = started.elapsed();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            elapsed < Duration::from_millis(1600),
+            "SyncTicketSession + Drop must stay bounded under fast shutdown deadline; took {elapsed:?}"
+        );
     }
 }

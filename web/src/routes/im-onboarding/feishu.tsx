@@ -174,6 +174,7 @@ export function FeishuRoute() {
   const [diagnosticPending, setDiagnosticPending] = useState(false);
   const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
   const qrAnchorRef = useRef<HTMLDivElement>(null);
+  const flowHomeRef = useRef<string | undefined>(undefined);
 
   const configured = stateQuery.data?.configured ?? {};
   const groupPolicy = groupDraft && groupDraft.home === stateQuery.data?.hermesHome
@@ -185,15 +186,22 @@ export function FeishuRoute() {
   const scannedOpenId = isSet(credential?.openId) ? credential.openId : null;
   const canApplyQr = Boolean(credential && pollResult?.status === "confirmed");
   const busy = begin.isPending || poll.isPending || apply.isPending;
-  const jumpToQr = () => qrAnchorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const jumpToQr = () => qrAnchorRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
 
   const start = () => {
     begin.reset();
     poll.reset();
     testPlatform.reset();
     setResult(null);
+    // Clear any prior profile's QR flow before starting a new one so a failed
+    // re-Begin can never leave Profile A's flow paired with Profile B's home.
+    setFlow(null);
+    setPollResult(null);
+    flowHomeRef.current = undefined;
+    const startedHome = stateQuery.data?.hermesHome;
     begin.mutate({ platform: "feishu", domain }, {
       onSuccess: (next) => {
+        flowHomeRef.current = startedHome;
         setFlow(next);
         setPollResult(null);
         window.requestAnimationFrame(jumpToQr);
@@ -245,6 +253,7 @@ export function FeishuRoute() {
       manualCredentials: undefined,
       settings: settings(),
       restartGateway: true,
+      expectedHermesHome: flowHomeRef.current || stateQuery.data?.hermesHome,
     }, { onSuccess: setResult });
   };
   const manualAllowedCount = uniqueAllowedUserCount(allowedUsers);

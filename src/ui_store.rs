@@ -23,12 +23,16 @@ pub struct UiStoreSnapshot {
 pub struct UiStoreSetKvInput {
     pub key: String,
     pub value: Value,
+    #[serde(default)]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiStoreRemoveKvInput {
     pub key: String,
+    #[serde(default)]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -720,6 +724,7 @@ pub fn set_yolo_mode(hermes_home: &str, enabled: bool) -> AppResult<()> {
         UiStoreSetKvInput {
             key: YOLO_MODE_KEY.to_string(),
             value: Value::Bool(enabled),
+            profile: None,
         },
     )
 }
@@ -747,6 +752,7 @@ pub fn set_artifact_sandbox_offline(hermes_home: &str, offline: bool) -> AppResu
         UiStoreSetKvInput {
             key: ARTIFACT_SANDBOX_OFFLINE_KEY.to_string(),
             value: Value::Bool(offline),
+            profile: None,
         },
     )
 }
@@ -794,6 +800,7 @@ mod tests {
             UiStoreSetKvInput {
                 key: "hello".into(),
                 value: serde_json::json!({ "world": true }),
+                profile: None,
             },
         )
         .unwrap();
@@ -923,6 +930,7 @@ mod tests {
                 UiStoreSetKvInput {
                     key: YOLO_MODE_KEY.into(),
                     value: raw.clone(),
+                    profile: None,
                 },
             )
             .unwrap();
@@ -939,6 +947,7 @@ mod tests {
                 UiStoreSetKvInput {
                     key: YOLO_MODE_KEY.into(),
                     value: raw.clone(),
+                    profile: None,
                 },
             )
             .unwrap();
@@ -983,6 +992,7 @@ mod tests {
             UiStoreSetKvInput {
                 key: "k".into(),
                 value: serde_json::json!(1),
+                profile: None,
             },
         )
         .unwrap();

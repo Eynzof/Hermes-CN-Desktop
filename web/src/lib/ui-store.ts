@@ -54,6 +54,7 @@ const listeners = new Set<Listener>();
 const keyListeners = new Map<string, Set<Listener>>();
 /** 每次（重新）加载存储加一：切换档案后存储换成了新档案的那份，缓存了旧内容的模块据此重读。 */
 let generation = 0;
+let storeProfile: string | undefined;
 let kvCache: Record<string, unknown> = {};
 let initialized = false;
 let initPromise: Promise<void> | null = null;
@@ -61,6 +62,8 @@ let initPromise: Promise<void> | null = null;
 interface DebouncedEntry {
   op: "set" | "remove";
   value?: unknown;
+  ownerGeneration: number;
+  ownerProfile?: string;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -102,13 +105,37 @@ function persistLocalStorageBackup(): void {
   }
 }
 
-function commitPersistedKey(key: string, op: "set" | "remove", value?: unknown): void {
-  if (op === "set") {
-    trackWrite(bridge()?.uiStoreSetKv?.({ key, value }));
-  } else {
-    trackWrite(bridge()?.uiStoreRemoveKv?.({ key }));
+function currentRuntimeProfile(): string | undefined {
+  if (typeof window === "undefined") return undefined;
+  const name = window.__HERMES_RUNTIME__?.currentProfile?.trim();
+  return name || undefined;
+}
+
+function activeStoreProfile(): string | undefined {
+  return storeProfile ?? currentRuntimeProfile();
+}
+
+function commitPersistedKey(
+  key: string,
+  op: "set" | "remove",
+  value?: unknown,
+  ownerProfile?: string,
+  isCurrentGeneration = true,
+): void {
+  const native = bridge();
+  if (native) {
+    if (op === "set") {
+      const payload = ownerProfile ? { key, value, profile: ownerProfile } : { key, value };
+      trackWrite(native.uiStoreSetKv?.(payload));
+    } else {
+      const payload = ownerProfile ? { key, profile: ownerProfile } : { key };
+      trackWrite(native.uiStoreRemoveKv?.(payload));
+    }
+    return;
   }
-  persistLocalStorageBackup();
+  if (isCurrentGeneration) {
+    persistLocalStorageBackup();
+  }
 }
 
 function cancelDebouncedKey(key: string): void {
@@ -125,7 +152,13 @@ export function flushDebouncedUiWrites(): void {
   debouncedWrites.clear();
   for (const [key, entry] of entries) {
     clearTimeout(entry.timer);
-    commitPersistedKey(key, entry.op, entry.value);
+    commitPersistedKey(
+      key,
+      entry.op,
+      entry.value,
+      entry.ownerProfile,
+      entry.ownerGeneration === generation,
+    );
   }
 }
 
@@ -164,6 +197,7 @@ export async function initUiStore(): Promise<void> {
       kvCache = {};
     } finally {
       initialized = true;
+      storeProfile = currentRuntimeProfile();
       generation += 1;
       installGlobalUiStoreBridge();
       notify();
@@ -173,6 +207,9 @@ export async function initUiStore(): Promise<void> {
 }
 
 export async function reloadUiStore(): Promise<void> {
+  // Flush any pending debounced writes under their captured originating profile
+  // before wiping/reloading `kvCache` for the newly active profile (#2).
+  flushDebouncedUiWrites();
   initPromise = null;
   initialized = false;
   await initUiStore();
@@ -214,7 +251,7 @@ export function writeUiValue(key: string, value: unknown): void {
   cancelDebouncedKey(key);
   kvCache[key] = clone(value);
   notify(key);
-  commitPersistedKey(key, "set", value);
+  commitPersistedKey(key, "set", value, activeStoreProfile(), true);
 }
 
 export function writeUiValueDebounced(key: string, value: unknown, delayMs = 250): void {
@@ -222,18 +259,20 @@ export function writeUiValueDebounced(key: string, value: unknown, delayMs = 250
   kvCache[key] = clone(value);
   notify(key);
   ensureUnloadFlush();
+  const ownerGeneration = generation;
+  const ownerProfile = activeStoreProfile();
   const timer = setTimeout(() => {
     debouncedWrites.delete(key);
-    commitPersistedKey(key, "set", value);
+    commitPersistedKey(key, "set", value, ownerProfile, generation === ownerGeneration);
   }, delayMs);
-  debouncedWrites.set(key, { op: "set", value, timer });
+  debouncedWrites.set(key, { op: "set", value, ownerGeneration, ownerProfile, timer });
 }
 
 export function removeUiValue(key: string): void {
   cancelDebouncedKey(key);
   delete kvCache[key];
   notify(key);
-  commitPersistedKey(key, "remove");
+  commitPersistedKey(key, "remove", undefined, activeStoreProfile(), true);
 }
 
 export function removeUiValueDebounced(key: string, delayMs = 250): void {
@@ -242,11 +281,13 @@ export function removeUiValueDebounced(key: string, delayMs = 250): void {
   delete kvCache[key];
   if (existed) notify(key);
   ensureUnloadFlush();
+  const ownerGeneration = generation;
+  const ownerProfile = activeStoreProfile();
   const timer = setTimeout(() => {
     debouncedWrites.delete(key);
-    commitPersistedKey(key, "remove");
+    commitPersistedKey(key, "remove", undefined, ownerProfile, generation === ownerGeneration);
   }, delayMs);
-  debouncedWrites.set(key, { op: "remove", timer });
+  debouncedWrites.set(key, { op: "remove", ownerGeneration, ownerProfile, timer });
 }
 
 export function uiStoreGeneration(): number {
@@ -281,6 +322,7 @@ export function __resetUiStoreForTests(seed: Record<string, unknown> = {}): void
   lastWriteError = undefined;
   kvCache = clone(seed);
   initialized = true;
+  storeProfile = currentRuntimeProfile();
   generation += 1;
   initPromise = null;
   installGlobalUiStoreBridge();

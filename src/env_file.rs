@@ -194,11 +194,38 @@ pub fn read_env_file(hermes_home: &str) -> EnvFile {
     out
 }
 
+/// Web Access Basic Auth keys that must remain sourced from `$HERMES_HOME/.env`
+/// by Core's own `load_hermes_dotenv` rather than pre-injected into the child's
+/// OS environment, so Core accurately distinguishes true OS-inherited secrets
+/// from `.env`-managed credentials (#14).
+pub const WEBAPP_AUTH_DOTENV_KEYS: &[&str] = &[
+    "HERMES_DASHBOARD_BASIC_AUTH_USERNAME",
+    "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD",
+    "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH",
+    "HERMES_DASHBOARD_BASIC_AUTH_SECRET",
+];
+
 /// Inject the child-HERMES_HOME's `.env` into `cmd`. Call before the
 /// explicit `.env(...)` wiring so desktop-controlled keys win even if a
 /// future key is missing from `RESERVED_KEYS`.
 pub fn inject_env_file(cmd: &mut Command, hermes_home: &str, child: &str) {
-    let vars = read_env_file(hermes_home).vars;
+    inject_env_file_excluding(cmd, hermes_home, child, &[]);
+}
+
+/// Inject the child-HERMES_HOME's `.env` into `cmd`, skipping any keys matched
+/// case-insensitively in `exclude_keys` (so Core loads them directly from
+/// `.env` with `.env` provenance rather than seeing them as OS-inherited).
+pub fn inject_env_file_excluding(
+    cmd: &mut Command,
+    hermes_home: &str,
+    child: &str,
+    exclude_keys: &[&str],
+) {
+    let vars: Vec<(String, String)> = read_env_file(hermes_home)
+        .vars
+        .into_iter()
+        .filter(|(key, _)| !exclude_keys.iter().any(|ex| key.eq_ignore_ascii_case(ex)))
+        .collect();
     if vars.is_empty() {
         return;
     }
@@ -365,6 +392,29 @@ mod tests {
                 ),
                 (OsStr::new("TAVILY_API_KEY"), Some(OsStr::new("from-file"))),
             ]
+        );
+    }
+
+    #[test]
+    fn inject_env_file_excluding_skips_webapp_auth_keys_case_insensitively() {
+        let dir = home_with_env(
+            "TAVILY_API_KEY=from-file\n\
+             HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin\n\
+             HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH=pbkdf2$1\n\
+             hermes_dashboard_basic_auth_secret=signing-secret\n",
+        );
+        let mut cmd = Command::new("true");
+        inject_env_file_excluding(
+            &mut cmd,
+            dir.path().to_str().unwrap(),
+            "managed-gateway",
+            WEBAPP_AUTH_DOTENV_KEYS,
+        );
+
+        let envs: Vec<(&OsStr, Option<&OsStr>)> = cmd.get_envs().collect();
+        assert_eq!(
+            envs,
+            vec![(OsStr::new("TAVILY_API_KEY"), Some(OsStr::new("from-file")))]
         );
     }
 }

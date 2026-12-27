@@ -860,6 +860,12 @@ const KANBAN_WORKER_MODULE: &str = "hermes_cli.kanban_worker_client";
 /// stops their workers without that (`DashboardHandle::stop_for_app_exit`);
 /// this sweep stops what is left.
 pub fn stop_kanban_workers(root: &str) {
+    stop_kanban_workers_until(root, Instant::now() + Duration::from_secs(2));
+}
+
+/// Bounded variant of [`stop_kanban_workers`] that never sleeps past
+/// `overall_deadline` (used by Fast OS-shutdown exit paths, #15).
+pub fn stop_kanban_workers_until(root: &str, overall_deadline: Instant) {
     let workers = app_kanban_workers(root);
     if workers.is_empty() {
         return;
@@ -870,10 +876,10 @@ pub fn stop_kanban_workers(root: &str) {
             &format!("app exit: stopping a kanban worker (pid {pid})"),
         );
         // A worker has no SIGTERM handler: it ends at once. Windows: outright,
-        // as for the gateway.
-        crate::process::gateway::terminate_pid(*pid, cfg!(windows));
+        // as for the gateway, bounded by overall_deadline (#15).
+        crate::process::gateway::terminate_pid_until(*pid, cfg!(windows), overall_deadline);
     }
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = overall_deadline.min(Instant::now() + Duration::from_secs(2));
     let mut left = live_workers(&workers);
     while !left.is_empty() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
@@ -882,7 +888,7 @@ pub fn stop_kanban_workers(root: &str) {
     // Checked again just before: a pid that was given to another process in
     // the meantime started later than the worker did.
     for (pid, _) in live_workers(&left) {
-        crate::process::gateway::terminate_pid(pid, true);
+        crate::process::gateway::terminate_pid_until(pid, true, overall_deadline);
     }
 }
 
@@ -1578,11 +1584,38 @@ async fn get_json(api_base: &str, path: &str, token: Option<&str>) -> Result<Val
     resp.json::<Value>().await.map_err(|e| e.to_string())
 }
 
+async fn get_json_native(
+    api_base: &str,
+    path: &str,
+    native: &crate::process::gateway_control::NativeGatewayClient,
+) -> Result<Value, String> {
+    let ticket = native
+        .mint_ticket(
+            crate::process::gateway_control::GatewayTicketPurpose::NativeHttp,
+            None,
+            Duration::from_secs(3),
+        )
+        .await
+        .map_err(|err| err.to_string())?;
+    let url = format!("{}{}", api_base.trim_end_matches('/'), path);
+    let resp = CLIENT
+        .get(url)
+        .header("X-Hermes-Gateway-Ticket", ticket)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("{path} -> HTTP {}", resp.status()));
+    }
+    resp.json::<Value>().await.map_err(|e| e.to_string())
+}
+
 struct Snapshot {
     api_base: String,
     token: Option<String>,
     hermes_home: String,
     instance: (String, u32),
+    native_gateway: Option<std::sync::Arc<crate::process::gateway_control::NativeGatewayClient>>,
 }
 
 fn snapshot(state: &AppState) -> Option<Snapshot> {
@@ -1602,6 +1635,7 @@ fn snapshot(state: &AppState) -> Option<Snapshot> {
     let api_base = inner.api_base_url.clone();
     let token = inner.session_token.clone();
     let hermes_home = inner.hermes_home.clone();
+    let native_gateway = inner.native_gateway.clone();
     let handle = inner.dashboard_handle.as_mut()?;
     if !handle.owns_process {
         return None;
@@ -1617,6 +1651,7 @@ fn snapshot(state: &AppState) -> Option<Snapshot> {
         api_base,
         token,
         hermes_home,
+        native_gateway,
     })
 }
 
@@ -1654,6 +1689,18 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
             watchdog.new_instance();
             startup_checked = false;
         }
+        // Unified Managed Gateway (v1.1 M2): the Desktop-supervised child IS the
+        // gateway (`supervisor.rs` owns its restart lifecycle). Poll `/api/status`
+        // via originless `X-Hermes-Gateway-Ticket` for tray/background telemetry
+        // and never spawn a second detached gateway process.
+        if let Some(native) = snap.native_gateway.as_ref() {
+            if let Ok(status) = get_json_native(&snap.api_base, "/api/status", native).await {
+                crate::background::update_from_status(&app, &status);
+                publish(Phase::Running);
+            }
+            continue;
+        }
+
         let root = crate::process::runtime::hermes_home_dir();
         // Where the gateway runs and writes its files: the root (see above).
         let gateway_home = root.to_string_lossy().to_string();

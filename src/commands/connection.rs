@@ -1080,9 +1080,9 @@ pub(crate) async fn apply_managed(
     };
     let resource_dir = app.path().resource_dir().ok();
 
-    let handle =
-        match crate::bootstrap::acquire_managed_dashboard(app, options, resource_dir, true).await {
-            Ok(handle) => handle,
+    let backend =
+        match crate::bootstrap::acquire_managed_backend(app, options, resource_dir, true).await {
+            Ok(backend) => backend,
             Err(err) => {
                 return Ok(ApplyConnectionResult {
                     ok: false,
@@ -1092,16 +1092,22 @@ pub(crate) async fn apply_managed(
                 })
             }
         };
+    let handle = backend.handle;
+    let native_gateway = backend.native_gateway;
 
-    let token = match handle.session_token.clone() {
-        Some(token) => Some(token),
-        None => match std::env::var("HERMES_DESKTOP_SESSION_TOKEN")
-            .ok()
-            .or_else(|| std::env::var("HERMES_DASHBOARD_SESSION_TOKEN").ok())
-        {
+    let token = if native_gateway.is_some() {
+        None
+    } else {
+        match handle.session_token.clone() {
             Some(token) => Some(token),
-            None => dashboard::fetch_session_token(&handle.api_base_url).await,
-        },
+            None => match std::env::var("HERMES_DESKTOP_SESSION_TOKEN")
+                .ok()
+                .or_else(|| std::env::var("HERMES_DASHBOARD_SESSION_TOKEN").ok())
+            {
+                Some(token) => Some(token),
+                None => dashboard::fetch_session_token(&handle.api_base_url).await,
+            },
+        }
     };
     let gateway_url = dashboard::build_gateway_url(&handle.api_base_url, token.as_deref());
     let api_base_url = handle.api_base_url.clone();
@@ -1112,12 +1118,16 @@ pub(crate) async fn apply_managed(
         inner.gateway_url = gateway_url.clone();
         inner.session_token = token.clone();
         inner.oauth_session = None;
-        inner.native_gateway = None;
+        inner.native_gateway = native_gateway;
         inner.hermes_home = hermes_home.clone();
         inner.hermes_home_base = hermes_home_base;
         inner.current_profile = current_profile;
         inner.connection_mode = ConnectionMode::Managed;
-        inner.yolo_mode = dashboard::yolo_mode_effective(&hermes_home);
+        inner.yolo_mode = if inner.native_gateway.is_some() {
+            false
+        } else {
+            dashboard::yolo_mode_effective(&hermes_home)
+        };
         inner.last_runtime_error = None;
         inner.dashboard_handle = Some(handle);
     }

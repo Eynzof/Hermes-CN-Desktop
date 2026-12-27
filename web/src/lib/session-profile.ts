@@ -181,6 +181,31 @@ export function launchProfile(): string {
   return getDefaultStore().get(activeProfileAtom) || "default";
 }
 
+let profileSwitchGeneration = 0;
+const profileSwitchGenerationAtom = atom(0);
+
+/** 当前档案软切换代次（单调递增，用于围栏过滤切档前的迟到响应）。 */
+export function getProfileSwitchGeneration(): number {
+  return profileSwitchGeneration;
+}
+
+/** React 订阅当前档案软切换代次，确保保留型组件在软切后重算草稿与预热会话。 */
+export function useProfileSwitchGeneration(): number {
+  return useAtomValue(profileSwitchGenerationAtom);
+}
+
+/** 软切换档案时推进代次，并返回新代次。 */
+export function advanceProfileSwitchGeneration(): number {
+  profileSwitchGeneration += 1;
+  getDefaultStore().set(profileSwitchGenerationAtom, profileSwitchGeneration);
+  return profileSwitchGeneration;
+}
+
+/** 判断异步回调捕获的代次是否仍为当前活跃档案代次。 */
+export function isCurrentProfileGeneration(generation: number): boolean {
+  return generation === profileSwitchGeneration;
+}
+
 /**
  * 是否处于多档案规范网关显式路由模式：
  * - 规范多档案 Gateway 下，不省略与 activeProfile 相同的 `profile`，确保每次请求都携带
@@ -245,6 +270,8 @@ export function __resetSessionProfilesForTests(): void {
   memory = null;
   memoryStoreGeneration = -1;
   explicitProfileRoutingOverride = null;
+  profileSwitchGeneration = 0;
+  getDefaultStore().set(profileSwitchGenerationAtom, 0);
   getDefaultStore().set(versionAtom, 0);
   getDefaultStore().set(newChatProfileAtom, null);
 }

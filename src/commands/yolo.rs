@@ -68,9 +68,12 @@ pub struct SetYoloModeResult {
 #[tauri::command]
 pub fn get_yolo_mode(state: State<'_, AppState>) -> Result<YoloModeStatus, AppError> {
     let inner = state.inner.lock()?;
-    // YOLO is a launch flag of the desktop-owned managed runtime; attached
-    // local/remote agents decide their own approval policy.
-    if inner.connection_mode != crate::connection::ConnectionMode::Managed {
+    // YOLO is a launch flag of the legacy single-profile managed dashboard;
+    // attached backends and the unified multiplexed managed Gateway (Core P-192)
+    // never use process-global HERMES_YOLO_MODE (use per-session YOLO instead).
+    if inner.connection_mode != crate::connection::ConnectionMode::Managed
+        || inner.native_gateway.is_some()
+    {
         return Ok(YoloModeStatus {
             enabled: false,
             effective: false,
@@ -102,6 +105,19 @@ pub async fn set_yolo_mode(
                 enabled: false,
                 effective: false,
                 error: Some("当前连接的不是本机内核，YOLO 模式由当前后端自行配置".to_string()),
+                ..Default::default()
+            });
+        }
+        if inner.native_gateway.is_some() {
+            return Ok(SetYoloModeResult {
+                ok: false,
+                enabled: false,
+                effective: false,
+                restarted: false,
+                error: Some(
+                    "统一本地网关模式已禁用全局进程级 YOLO，请在单个对话内切换会话级免审批。"
+                        .to_string(),
+                ),
                 ..Default::default()
             });
         }
@@ -185,10 +201,17 @@ async fn restart_for_yolo(
         // For YOLO the recovery home is the same home, so a recovered spawn also
         // booted with the new preference — treat both as success.
         RespawnOutcome::Spawned | RespawnOutcome::Recovered { .. } => {
-            let effective = dashboard::yolo_mode_effective(hermes_home);
-            if let Ok(mut inner) = state.inner.lock() {
-                inner.yolo_mode = effective;
-            }
+            let effective = if let Ok(mut inner) = state.inner.lock() {
+                let eff = if inner.native_gateway.is_some() {
+                    false
+                } else {
+                    dashboard::yolo_mode_effective(hermes_home)
+                };
+                inner.yolo_mode = eff;
+                eff
+            } else {
+                false
+            };
             SetYoloModeResult {
                 ok: true,
                 enabled,

@@ -1,6 +1,9 @@
+use std::path::{Path, PathBuf};
+
 use tauri::State;
 
 use crate::error::{AppError, AppResult};
+use crate::profile_name::is_valid_profile_name;
 use crate::state::AppState;
 use crate::ui_store::{
     self, UiEventInput, UiStoreRemoveKvInput, UiStoreSetKvInput, UiStoreSnapshot, UiTurnStats,
@@ -22,6 +25,50 @@ where
         .map_err(|e| AppError::Internal(format!("ui_store task failed: {e}")))?
 }
 
+/// Resolve the target `HERMES_HOME` for a UI store KV write/remove.
+///
+/// When a debounced write carries its originating `profile` name across a
+/// soft-switch, route it back to that profile's own `desktop-ui.sqlite`
+/// instead of silently writing it into the newly active profile (#2).
+fn resolve_kv_home(state: &AppState, requested_profile: Option<&str>) -> AppResult<String> {
+    let (active_home, home_base, active_profile) = {
+        let inner = state.inner.lock()?;
+        (
+            inner.hermes_home.clone(),
+            inner.hermes_home_base.clone(),
+            inner.current_profile.clone(),
+        )
+    };
+    let Some(profile) = requested_profile.map(str::trim).filter(|p| !p.is_empty()) else {
+        return Ok(active_home);
+    };
+    if profile == active_profile {
+        return Ok(active_home);
+    }
+    if !is_valid_profile_name(profile) {
+        return Err(AppError::InvalidRequest(format!(
+            "Invalid UI store profile name: {profile}"
+        )));
+    }
+    if home_base.trim().is_empty() {
+        return Err(AppError::InvalidRequest(format!(
+            "Cannot target profile {profile} without a configured hermes_home_base"
+        )));
+    }
+    let target: PathBuf = if profile == "default" {
+        PathBuf::from(&home_base)
+    } else {
+        Path::new(&home_base).join("profiles").join(profile)
+    };
+    if profile != "default" && !target.is_dir() {
+        return Err(AppError::InvalidRequest(format!(
+            "Profile directory missing for UI store write: {}",
+            target.display()
+        )));
+    }
+    Ok(target.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 pub async fn ui_store_snapshot(state: State<'_, AppState>) -> AppResult<UiStoreSnapshot> {
     let home = hermes_home(&state)?;
@@ -33,9 +80,9 @@ pub async fn ui_store_set_kv(
     state: State<'_, AppState>,
     input: UiStoreSetKvInput,
 ) -> AppResult<bool> {
-    let home = hermes_home(&state)?;
+    let target_home = resolve_kv_home(&state, input.profile.as_deref())?;
     run_blocking(move || {
-        ui_store::set_kv(&home, input)?;
+        ui_store::set_kv(&target_home, input)?;
         Ok(true)
     })
     .await
@@ -46,9 +93,9 @@ pub async fn ui_store_remove_kv(
     state: State<'_, AppState>,
     input: UiStoreRemoveKvInput,
 ) -> AppResult<bool> {
-    let home = hermes_home(&state)?;
+    let target_home = resolve_kv_home(&state, input.profile.as_deref())?;
     run_blocking(move || {
-        ui_store::remove_kv(&home, input)?;
+        ui_store::remove_kv(&target_home, input)?;
         Ok(true)
     })
     .await
@@ -96,4 +143,41 @@ pub async fn ui_store_record_event(
         Ok(true)
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn resolve_kv_home_routes_late_profile_writes_to_origin_profile_and_rejects_traversal() {
+        let dir = TempDir::new().unwrap();
+        let base = dir.path().to_string_lossy().to_string();
+        let work = dir.path().join("profiles").join("work");
+        std::fs::create_dir_all(&work).unwrap();
+
+        let state = AppState::new();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.hermes_home_base = base.clone();
+            inner.hermes_home = work.to_string_lossy().to_string();
+            inner.current_profile = "work".to_string();
+        }
+
+        // Omitted or active profile -> active home (`work`).
+        assert_eq!(
+            resolve_kv_home(&state, None).unwrap(),
+            work.to_string_lossy()
+        );
+        assert_eq!(
+            resolve_kv_home(&state, Some("work")).unwrap(),
+            work.to_string_lossy()
+        );
+        // Late write tagged with previous profile (`default`) -> `default` home, NOT `work`.
+        assert_eq!(resolve_kv_home(&state, Some("default")).unwrap(), base);
+        // Invalid/traversal or nonexistent profile -> rejected.
+        assert!(resolve_kv_home(&state, Some("../escape")).is_err());
+        assert!(resolve_kv_home(&state, Some("ghost")).is_err());
+    }
 }

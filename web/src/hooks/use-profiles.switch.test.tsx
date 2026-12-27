@@ -20,11 +20,13 @@ import { PROFILE_AWARE_QUERY_KEYS, useSetActiveProfile } from "./use-profiles";
 
 vi.mock("@/lib/gateway-client", () => ({
   forceExistingGatewayReconnect: vi.fn(),
+  getGatewayClient: () => ({ isCanonicalGateway: false }),
 }));
 vi.mock("@/lib/ui-store", () => ({
   readUiValue: (_k: string, fallback: unknown) => fallback,
   writeUiValue: vi.fn(),
   removeUiValue: vi.fn(),
+  flushUiStore: vi.fn(async () => {}),
   reloadUiStore: vi.fn(async () => {}),
   subscribeUiKey: () => () => {},
   subscribeUiStore: () => () => {},

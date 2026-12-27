@@ -176,6 +176,9 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
         }
         let state = app.state::<AppState>();
 
+        // Read desired state from disk BEFORE acquiring `AppState::inner` mutex (#16).
+        let desired_state = crate::desktop_control::read().managed_runtime_desired_state;
+
         // Decide under the lock, then drop it before the async respawn. On a
         // detected unexpected death we claim the restart guard here so a manual
         // restart / profile switch can't race us on `dashboard_handle`.
@@ -184,7 +187,6 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
                 Ok(guard) => guard,
                 Err(_) => continue,
             };
-            let desired_state = crate::desktop_control::read().managed_runtime_desired_state;
             let liveness = match inner.dashboard_handle.as_mut() {
                 None => HandleLiveness::Missing,
                 Some(handle) if !handle.owns_process => HandleLiveness::Unowned,
@@ -223,6 +225,20 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
                 continue;
             }
             inner.dashboard_restart_in_flight = true;
+            inner.hermes_home.clone()
+        };
+
+        // Re-read desired state AFTER claiming `dashboard_restart_in_flight` so
+        // a manual `managed_runtime_stop` / uninstall that finished between our
+        // initial disk read and acquiring the mutex can never be overridden by
+        // a stale `Running` snapshot (#16).
+        let rechecked_desired = crate::desktop_control::read().managed_runtime_desired_state;
+        if rechecked_desired != ManagedRuntimeDesiredState::Running {
+            restart::end_restart(&state);
+            continue;
+        }
+
+        if let Ok(mut inner) = state.inner.lock() {
             if let Some(handle) = inner.dashboard_handle.as_mut() {
                 if handle.child.is_none() {
                     if let Some(pid) = handle.attached_pid.take() {
@@ -231,18 +247,15 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
                         log::warn!("Adopted dashboard pid {} is no longer running.", pid);
                     }
                 }
-            }
-            // Release port locks held by the dying handle before respawn so
-            // ensure_hermes_dashboard can reclaim the same port set.
-            if let Some(handle) = inner.dashboard_handle.as_mut() {
+                // Release port locks held by the dying handle before respawn so
+                // ensure_hermes_dashboard can reclaim the same port set.
                 if let Some(locks) = handle.port_locks.take() {
                     for lock in locks {
                         lock.release();
                     }
                 }
             }
-            inner.hermes_home.clone()
-        };
+        }
 
         let now = Instant::now();
         let Some(attempt) = tracker.next_attempt(now) else {

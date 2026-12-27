@@ -39,6 +39,28 @@ pub fn try_begin_restart(state: &AppState) -> Result<bool, AppError> {
     Ok(true)
 }
 
+/// RAII guard for [`try_begin_restart`] / [`end_restart`] so early returns and
+/// state-persistence errors can never leak `dashboard_restart_in_flight = true`.
+pub struct RestartGuard<'a> {
+    state: &'a AppState,
+}
+
+impl<'a> RestartGuard<'a> {
+    pub fn try_begin(state: &'a AppState) -> Result<Option<Self>, AppError> {
+        if try_begin_restart(state)? {
+            Ok(Some(Self { state }))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+impl Drop for RestartGuard<'_> {
+    fn drop(&mut self) {
+        end_restart(self.state);
+    }
+}
+
 /// Stop the dashboard the app is about to replace or leave, and forget it; one
 /// it does not own is only forgotten. Fails with `not_stopped` when an owned one
 /// keeps running. On Windows its gateways shut down first, within
@@ -52,7 +74,9 @@ pub(crate) async fn stop_current_dashboard(
         inner
             .dashboard_handle
             .as_ref()
-            .filter(|handle| cfg!(windows) && handle.owns_process)
+            .filter(|handle| {
+                cfg!(windows) && handle.owns_process && handle.managed_gateway.is_none()
+            })
             .map(|_| inner.hermes_home.clone())
     };
     if let Some(hermes_home) = gateways_of {
@@ -66,12 +90,14 @@ pub(crate) async fn stop_current_dashboard(
         }
     }
 
-    let (relay, dashboard_handle, session_token) = {
+    let (relay, dashboard_handle, native_gateway, session_token, hermes_home) = {
         let mut inner = state.inner.lock()?;
         (
             inner.gateway_ws.take(),
             inner.dashboard_handle.take(),
+            inner.native_gateway.take(),
             inner.session_token.clone(),
+            inner.hermes_home.clone(),
         )
     };
     if let Some(relay) = relay {
@@ -86,7 +112,11 @@ pub(crate) async fn stop_current_dashboard(
         return Ok(());
     }
     let (stopped, handle) = tauri::async_runtime::spawn_blocking(move || {
-        let stopped = handle.stop_with_token(session_token.as_deref());
+        let stopped = if handle.managed_gateway.is_some() {
+            handle.stop_for_app_exit(None, &hermes_home)
+        } else {
+            handle.stop_with_token(session_token.as_deref())
+        };
         (stopped, handle)
     })
     .await
@@ -95,6 +125,9 @@ pub(crate) async fn stop_current_dashboard(
         if let Ok(mut inner) = state.inner.lock() {
             if inner.dashboard_handle.is_none() {
                 inner.dashboard_handle = Some(handle);
+            }
+            if inner.native_gateway.is_none() {
+                inner.native_gateway = native_gateway;
             }
         }
         return Err(AppError::RuntimeUnavailable(not_stopped.to_string()));
@@ -215,26 +248,34 @@ async fn spawn_and_adopt(
     port: u16,
     hermes_home: &str,
 ) -> Result<(String, String, Option<String>), AppError> {
-    let handle = dashboard::ensure_hermes_dashboard(dashboard::EnsureDashboardOptions {
-        host: host.to_string(),
-        port,
-        hermes_home: hermes_home.to_string(),
-        allow_external_agent: dashboard::external_agent_allowed(),
-        allow_port_fallback: true,
-        connection_mode: crate::connection::ConnectionMode::Managed,
-        remote_base_url: None,
-    })
-    .await?;
-
-    let token = match handle.session_token.clone() {
-        Some(token) => Some(token),
-        None => match std::env::var("HERMES_DESKTOP_SESSION_TOKEN")
-            .ok()
-            .or_else(|| std::env::var("HERMES_DASHBOARD_SESSION_TOKEN").ok())
-        {
-            Some(token) => Some(token),
-            None => dashboard::fetch_session_token(&handle.api_base_url).await,
+    let backend = crate::process::managed_gateway::ensure_managed_backend(
+        dashboard::EnsureDashboardOptions {
+            host: host.to_string(),
+            port,
+            hermes_home: hermes_home.to_string(),
+            allow_external_agent: dashboard::external_agent_allowed(),
+            allow_port_fallback: true,
+            connection_mode: crate::connection::ConnectionMode::Managed,
+            remote_base_url: None,
         },
+    )
+    .await?;
+    let handle = backend.handle;
+    let native_gateway = backend.native_gateway;
+
+    let token = if native_gateway.is_some() {
+        None
+    } else {
+        match handle.session_token.clone() {
+            Some(token) => Some(token),
+            None => match std::env::var("HERMES_DESKTOP_SESSION_TOKEN")
+                .ok()
+                .or_else(|| std::env::var("HERMES_DASHBOARD_SESSION_TOKEN").ok())
+            {
+                Some(token) => Some(token),
+                None => dashboard::fetch_session_token(&handle.api_base_url).await,
+            },
+        }
     };
     let gateway_url = dashboard::build_gateway_url(&handle.api_base_url, token.as_deref());
     let api_base_url = handle.api_base_url.clone();
@@ -244,6 +285,7 @@ async fn spawn_and_adopt(
         inner.api_base_url = handle.api_base_url.clone();
         inner.gateway_url = gateway_url.clone();
         inner.session_token = token.clone();
+        inner.native_gateway = native_gateway;
         inner.hermes_home = hermes_home.to_string();
         inner.last_runtime_error = None;
         inner.dashboard_handle = Some(handle);
