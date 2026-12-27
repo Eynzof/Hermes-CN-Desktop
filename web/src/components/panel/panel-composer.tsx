@@ -23,6 +23,7 @@ import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
 import { buildPickerDefaultUpdate } from "@/lib/provider-catalog";
 import { resolveModelContextWindow } from "@/lib/model-context";
 import { useLastUsedModel, rememberLastUsedModel } from "@/lib/last-used-model";
+import { isSubscriptionProviderSlug } from "@/lib/subscription-providers";
 import { recordModelUsage } from "@/lib/model-usage-log";
 import {
   composerDraftStorageKey,
@@ -278,7 +279,8 @@ export function PanelComposer() {
   }, [config, profileOverride]);
 
   const onConfigureProvider = useCallback((providerId: string) => {
-    navigate(`/models#provider-${providerId}`);
+    const base = isSubscriptionProviderSlug(providerId) ? "/subscriptions" : "/models";
+    navigate(`${base}#provider-${encodeURIComponent(providerId)}`);
   }, [navigate]);
 
   const configReasoningEffort = useMemo(() => reasoningEffortFromConfig(config), [config]);

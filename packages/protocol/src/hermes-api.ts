@@ -1211,17 +1211,38 @@ export const OAuthProviderStatus = z.object({
   has_refresh_token: z.boolean().optional(),
   last_refresh: z.string().nullable().optional(),
   error: z.string().optional(),
-});
+  inherited: z.boolean().optional(),
+  inherited_from_default: z.boolean().optional(),
+  free_tier: z.boolean().optional(),
+  account_tier: z.string().nullable().optional(),
+  accounts: z.array(z.record(z.string(), z.unknown())).optional(),
+}).passthrough();
 export type OAuthProviderStatus = z.infer<typeof OAuthProviderStatus>;
+
+export const OAuthProviderLink = z.object({
+  label: z.string(),
+  url: z.string(),
+}).passthrough();
+export type OAuthProviderLink = z.infer<typeof OAuthProviderLink>;
 
 export const OAuthProvider = z.object({
   id: z.string(),
   name: z.string(),
-  flow: z.enum(["pkce", "device_code", "external", "loopback"]).optional(),
+  flow: z.union([z.enum(["pkce", "device_code", "external", "loopback"]), z.string()]).optional(),
   cli_command: z.string().optional(),
   docs_url: z.string().optional(),
+  subtitle: z.string().nullable().optional(),
+  plan_notice: z.string().nullable().optional(),
+  links: z.array(OAuthProviderLink).optional(),
+  disconnectable: z.boolean().optional(),
+  disconnect_hint: z.string().nullable().optional(),
+  disconnect_command: z.string().nullable().optional(),
+  split_sign_out: z.boolean().optional(),
+  completion: z.string().nullable().optional(),
+  route_slugs: z.array(z.string()).optional(),
   status: OAuthProviderStatus,
-});
+}).passthrough();
+export const OAuthProviderInfoSchema = OAuthProvider;
 export type OAuthProvider = z.infer<typeof OAuthProvider>;
 
 export const OAuthProvidersResponse = z.object({
@@ -1281,7 +1302,10 @@ export type OAuthPollResponse = z.infer<typeof OAuthPollResponse>;
 export const OAuthDisconnectResponse = z.object({
   ok: z.boolean(),
   provider: z.string(),
-});
+  mode: z.string().nullable().optional(),
+  revoked: z.boolean().optional(),
+  message: z.string().nullable().optional(),
+}).passthrough();
 export type OAuthDisconnectResponse = z.infer<typeof OAuthDisconnectResponse>;
 
 // ── Dashboard (/api/dashboard/themes) ─────────────────────────────────
@@ -1616,6 +1640,17 @@ export const GatewayModelProvider = z.object({
   is_current: z.boolean().optional(),
   is_user_defined: z.boolean().optional(),
   source: z.string().optional(),
+  auth_type: z.string().nullable().optional(),
+  auth_kind: z.string().nullable().optional(),
+  catalog_freshness: z.string().nullable().optional(),
+  catalog_state: z.string().nullable().optional(),
+  free_tier: z.boolean().optional(),
+  free_tier_pending: z.boolean().optional(),
+  pricing_pending: z.boolean().optional(),
+  unavailable_models: z.array(z.string()).optional(),
+  limit: z.record(z.string(), z.unknown()).nullable().optional(),
+  usage: z.record(z.string(), z.unknown()).nullable().optional(),
+  plan_usage: z.record(z.string(), z.unknown()).nullable().optional(),
   warning: z.string().optional(),
   route_conflict: z.boolean().optional(),
   capabilities: z.record(z.string(), GatewayModelCapabilities).optional(),

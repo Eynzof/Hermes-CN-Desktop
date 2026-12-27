@@ -296,6 +296,46 @@ export interface LocalDiscoveryResult {
   cliTools: LocalCliPresence[];
 }
 
+// 本机订阅 CLI / 桌面工具的零密钥 stat-only 存在性探测（Rust local_subscriptions.rs）。
+export type LocalSubscriptionToolId =
+  | "codex"
+  | "antigravity"
+  | "gemini-cli"
+  | "claude-code";
+
+export type LocalSubscriptionPresenceSignal =
+  | "detected"
+  | "installed_only"
+  | "not_found";
+
+export type LocalSubscriptionEvidenceKind =
+  | "binary_and_marker"
+  | "app_and_marker"
+  | "config_marker"
+  | "binary"
+  | "app"
+  | "none";
+
+export type LocalSubscriptionActionKind = "oauth_login" | "guidance_only";
+
+export interface DiscoveredLocalSubscriptionTool {
+  id: LocalSubscriptionToolId;
+  label: string;
+  installed: boolean;
+  hasAuthMarker: boolean;
+  signal: LocalSubscriptionPresenceSignal;
+  evidence: LocalSubscriptionEvidenceKind;
+  detail: string;
+  mappedOauthProviderId: string | null;
+  actionKind: LocalSubscriptionActionKind;
+}
+
+export interface LocalSubscriptionPresenceResult {
+  generatedAtMs: number;
+  managedLocalMode: boolean;
+  tools: DiscoveredLocalSubscriptionTool[];
+}
+
 
 export interface DesktopUpdateAsset {
   label?: string;

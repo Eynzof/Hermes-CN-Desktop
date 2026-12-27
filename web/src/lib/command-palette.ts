@@ -44,6 +44,7 @@ export type CommandPaletteIconKey =
   | "settings"
   | "skill"
   | "soul"
+  | "subscriptions"
   | "wanderMemory";
 
 export type CommandPaletteAction =
@@ -214,10 +215,21 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
     id: "command-models",
     group: "commands",
     label: "模型配置",
-    subtitle: "/models · 服务商、模型和上下文长度",
-    keywords: ["models", "provider", "llm", "ai", "模型", "供应商"],
+    subtitle: "/models · API Key、自定义中转与本地部署模型",
+    keywords: ["models", "provider", "llm", "ai", "api key", "模型", "供应商"],
     icon: "models",
     action: { type: "navigate", to: "/models" },
+    defaultVisible: true,
+    priority: 5,
+  },
+  {
+    id: "command-subscriptions",
+    group: "commands",
+    label: "订阅账号",
+    subtitle: "/subscriptions · 管理 Google AI Ultra、ChatGPT / Codex、Grok、Nous 等账号订阅",
+    keywords: ["subscriptions", "oauth", "chatgpt", "codex", "google", "ultra", "gemini", "grok", "nous", "订阅", "账号"],
+    icon: "subscriptions",
+    action: { type: "navigate", to: "/subscriptions" },
     defaultVisible: true,
     priority: 5,
   },

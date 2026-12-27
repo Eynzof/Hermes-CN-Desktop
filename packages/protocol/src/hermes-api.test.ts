@@ -27,6 +27,7 @@ import {
   MoaConfigResponse,
   OAuthPollResponse,
   OAuthProvider,
+  OAuthProviderInfoSchema,
   OAuthStartResponse,
   OAuthSubmitResponse,
   ProviderModelsListResult,
@@ -68,6 +69,43 @@ describe("Desktop approval responses", () => {
 });
 
 describe("Gateway model provider schemas", () => {
+  it("preserves OAuthProvider split_sign_out, disconnectable, inheritance, and passthrough metadata", () => {
+    const parsed = OAuthProviderInfoSchema.parse({
+      id: "google-ai-ultra",
+      name: "Google AI Ultra",
+      flow: "pkce",
+      subtitle: "Google Ultra subscription",
+      plan_notice: "Requires active Ultra subscription",
+      links: [{ label: "Console", url: "https://example.com" }],
+      disconnectable: false,
+      disconnect_hint: "Inherited from default profile",
+      split_sign_out: true,
+      route_slugs: ["google-ai-ultra"],
+      extra_future_field: "kept",
+      status: {
+        logged_in: true,
+        account_email: "user@example.com",
+        inherited: true,
+        inherited_from_default: true,
+        free_tier: false,
+        account_tier: "ultra",
+        future_status_flag: 42,
+      },
+    });
+
+    expect(parsed.disconnectable).toBe(false);
+    expect(parsed.disconnect_hint).toBe("Inherited from default profile");
+    expect(parsed.split_sign_out).toBe(true);
+    expect(parsed.subtitle).toBe("Google Ultra subscription");
+    expect(parsed.plan_notice).toBe("Requires active Ultra subscription");
+    expect(parsed.links?.[0]?.url).toBe("https://example.com");
+    expect((parsed as Record<string, unknown>).extra_future_field).toBe("kept");
+    expect(parsed.status.inherited).toBe(true);
+    expect(parsed.status.account_tier).toBe("ultra");
+    expect((parsed.status as Record<string, unknown>).future_status_flag).toBe(42);
+    expect(OAuthProvider.parse(parsed).split_sign_out).toBe(true);
+  });
+
   it("parses models.dev capability metadata returned by Core", () => {
     const parsed = GatewayModelProvider.parse({
       slug: "deepseek",

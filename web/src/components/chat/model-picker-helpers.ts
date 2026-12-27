@@ -1,16 +1,6 @@
-import {
-  AiAudioIcon,
-  AiReasoningIcon,
-  AiToolsIcon,
-  AiTurboIcon,
-  AiVideoIcon,
-  DocImageIcon,
-  DocPdfIcon,
-  SysUnlockIcon,
-  UiSlidersIcon,
-} from "@hermes/icons";
+import type { GatewayModelProvider, OAuthProvider } from "@hermes/protocol";
 import type { ModelUsageEntry } from "@/lib/model-usage-log";
-import type { ProviderCatalogModel } from "@/lib/provider-catalog";
+import { isSubscriptionProviderSlug } from "@/lib/subscription-providers";
 
 export const LIVE_DISCOVERY_FALLBACK_WARNING =
   "Live model discovery is unavailable; showing bundled fallback models.";
@@ -35,6 +25,36 @@ export function localizeModelPickerWarning(
       : "正在同步在线模型列表，当前暂展示内置列表（部分账号专属模型将在同步完成后显示）";
   }
   return trimmed;
+}
+
+export type PickerSourceKind = "subscription" | "api_local" | "moa";
+
+const LOCAL_PROVIDER_SLUGS = new Set(["ollama", "lmstudio", "vllm", "llamacpp"]);
+
+export function isLocalEndpointProvider(provider: GatewayModelProvider): boolean {
+  if (provider.source === "local-runtime" || provider.auth_kind === "local") return true;
+  const slug = provider.slug.trim().toLowerCase();
+  const bare = slug.startsWith("custom:") ? slug.slice("custom:".length) : slug;
+  if (LOCAL_PROVIDER_SLUGS.has(bare)) return true;
+  const url = typeof provider.api_url === "string" ? provider.api_url : "";
+  if (url && URL.canParse(url)) {
+    const host = new URL(url).hostname.toLowerCase();
+    if (host === "127.0.0.1" || host === "localhost" || host === "::1") return true;
+  }
+  return false;
+}
+
+export function classifyPickerSourceKind(
+  provider: GatewayModelProvider,
+  oauthProviders?: readonly OAuthProvider[],
+): PickerSourceKind {
+  const slug = provider.slug.trim().toLowerCase();
+  if (slug === "moa") return "moa";
+  if (provider.auth_kind === "subscription") return "subscription";
+  if (provider.auth_kind === "api_key" || provider.auth_kind === "local") return "api_local";
+  if (provider.auth_type === "oauth" && slug !== "anthropic") return "subscription";
+  if (isSubscriptionProviderSlug(slug, oauthProviders)) return "subscription";
+  return "api_local";
 }
 
 export interface ProviderFilterOption {
@@ -76,78 +96,6 @@ export function candidateMatchesProvider(
 ): boolean {
   if (!activeProvider) return true;
   return candidate.providerSlug === activeProvider;
-}
-
-export type CapabilityKey =
-  | "vision"
-  | "audio"
-  | "video"
-  | "pdf"
-  | "tools"
-  | "reasoning"
-  | "reasoningControl"
-  | "openWeights"
-  | "context128k"
-  | "context1m";
-
-export interface CapDescriptor {
-  key: CapabilityKey;
-  label: string;
-  Icon: typeof DocImageIcon;
-  match: (caps: ProviderCatalogModel | null) => boolean;
-}
-
-export const CAPABILITIES: CapDescriptor[] = [
-  { key: "vision", label: "视觉", Icon: DocImageIcon, match: (c) => Boolean(c?.supportsVision) },
-  { key: "audio", label: "音频理解", Icon: AiAudioIcon, match: (c) => Boolean(c?.supportsAudio) },
-  { key: "video", label: "视频理解", Icon: AiVideoIcon, match: (c) => Boolean(c?.supportsVideo) },
-  { key: "pdf", label: "可读取 PDF", Icon: DocPdfIcon, match: (c) => Boolean(c?.supportsPdf) },
-  { key: "tools", label: "工具调用", Icon: AiToolsIcon, match: (c) => Boolean(c?.supportsTools) },
-  { key: "reasoning", label: "深度推理", Icon: AiReasoningIcon, match: (c) => Boolean(c?.supportsReasoning) },
-  {
-    key: "reasoningControl",
-    label: "可调推理",
-    Icon: UiSlidersIcon,
-    match: (c) => Boolean(c?.supportsReasoningControl),
-  },
-  { key: "openWeights", label: "开源", Icon: SysUnlockIcon, match: (c) => Boolean(c?.openWeights) },
-  {
-    key: "context128k",
-    label: "≥ 128K 上下文",
-    Icon: AiTurboIcon,
-    match: (c) => (c?.contextWindow ?? 0) >= 128_000,
-  },
-  {
-    key: "context1m",
-    label: "≥ 1M 上下文",
-    Icon: AiTurboIcon,
-    match: (c) => (c?.contextWindow ?? 0) >= 1_000_000,
-  },
-];
-
-export function capabilityChips(caps: ProviderCatalogModel | null): { key: string; label: string; Icon: typeof DocImageIcon }[] {
-  if (!caps) return [];
-  const chips: { key: string; label: string; Icon: typeof DocImageIcon }[] = [];
-  if (caps.contextWindow) {
-    chips.push({
-      key: "ctx",
-      label: caps.contextWindow >= 1_000_000
-        ? `${Math.round(caps.contextWindow / 1_000_000)}M`
-        : `${Math.round(caps.contextWindow / 1_000)}K`,
-      Icon: AiTurboIcon,
-    });
-  }
-  if (caps.supportsTools) chips.push({ key: "tools", label: "工具", Icon: AiToolsIcon });
-  if (caps.supportsReasoning) chips.push({ key: "reasoning", label: "推理", Icon: AiReasoningIcon });
-  if (caps.supportsVision) chips.push({ key: "vision", label: "视觉", Icon: DocImageIcon });
-  if (caps.supportsAudio) chips.push({ key: "audio", label: "音频", Icon: AiAudioIcon });
-  if (caps.supportsVideo) chips.push({ key: "video", label: "视频", Icon: AiVideoIcon });
-  if (caps.supportsPdf) chips.push({ key: "pdf", label: "可读取 PDF", Icon: DocPdfIcon });
-  if (caps.supportsReasoningControl) {
-    chips.push({ key: "reasoning-control", label: "可调推理", Icon: UiSlidersIcon });
-  }
-  if (caps.openWeights) chips.push({ key: "open-weights", label: "开源", Icon: SysUnlockIcon });
-  return chips;
 }
 
 export function formatUsageMeta(entry: ModelUsageEntry | undefined, now = Date.now()): string {

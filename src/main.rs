@@ -1334,6 +1334,7 @@ fn main() {
             commands::coding_agents::coding_agents_check,
             commands::local_gateways::local_gateways_discover,
             commands::local_gateways::import_allowlisted_env_key,
+            commands::local_subscriptions::local_subscriptions_discover,
             commands::api_proxy::api_request,
             commands::api_proxy::external_request,
             commands::api_proxy::upload_file,

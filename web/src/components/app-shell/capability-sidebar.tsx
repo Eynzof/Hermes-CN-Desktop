@@ -14,6 +14,7 @@ import {
   AiVoiceIcon,
   ImChatMultiIcon,
   ImGatewayIcon,
+  NavUserIcon,
   type HermesIconComponent,
 } from "@hermes/icons";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
@@ -33,6 +34,12 @@ interface CapabilityItem {
 
 export const CONFIG_ITEMS: readonly CapabilityItem[] = [
   { label: "模型", path: "/models", icon: AiModelIcon },
+  {
+    label: "订阅",
+    path: "/subscriptions",
+    icon: NavUserIcon,
+    title: "管理 Google AI Ultra、ChatGPT / Codex、Grok、Nous 等账号订阅登录与本机发现",
+  },
   { label: "语音", path: "/voice", icon: AiVoiceIcon },
   {
     label: "档案",

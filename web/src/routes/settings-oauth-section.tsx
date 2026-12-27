@@ -15,6 +15,12 @@ import {
 import { useConfirm } from "@/lib/use-confirm";
 import { CopyButton } from "@/components/ui/copy-button";
 import { openExternalUrl } from "@/lib/external-links";
+import { runtime } from "@/lib/runtime";
+import {
+  canDisconnectOAuthProvider,
+  canStartInAppOAuth,
+  isInheritedOAuth,
+} from "@/lib/subscription-providers";
 import { Badge, Button, ButtonGroup, Dialog, Input, LoadingState } from "@hermes/shared-ui";
 import settings from "./settings.module.css";
 import s from "./settings-oauth-section.module.css";
@@ -50,7 +56,7 @@ function supportsAutoRefresh(provider: OAuthProvider): boolean {
   );
 }
 
-function isProviderExpired(provider: OAuthProvider): boolean {
+export function isProviderExpired(provider: OAuthProvider): boolean {
   if (!provider.status.logged_in) return false;
   if (provider.status.expired === true) return true;
   if (supportsAutoRefresh(provider)) {
@@ -59,7 +65,7 @@ function isProviderExpired(provider: OAuthProvider): boolean {
   return isExpired(provider.status.expires_at);
 }
 
-function formatProviderExpiry(provider: OAuthProvider): string | null {
+export function formatProviderExpiry(provider: OAuthProvider): string | null {
   if (!provider.status.logged_in) return null;
   if (supportsAutoRefresh(provider)) {
     if (provider.status.expired === true || isExpired(provider.status.refresh_token_expires_at)) {
@@ -71,14 +77,14 @@ function formatProviderExpiry(provider: OAuthProvider): string | null {
   return formatExpiry(provider.status.expires_at);
 }
 
-function badgeStatus(provider: OAuthProvider): "connected" | "expired" | "disconnected" | "error" {
+export function badgeStatus(provider: OAuthProvider): "connected" | "expired" | "disconnected" | "error" {
   if (provider.status.error) return "error";
   if (isProviderExpired(provider)) return "expired";
   if (provider.status.logged_in) return "connected";
   return "disconnected";
 }
 
-function badgeLabel(status: ReturnType<typeof badgeStatus>): string {
+export function badgeLabel(status: ReturnType<typeof badgeStatus>): string {
   switch (status) {
     case "connected": return "已连接";
     case "expired": return "已过期";
@@ -87,7 +93,7 @@ function badgeLabel(status: ReturnType<typeof badgeStatus>): string {
   }
 }
 
-function badgeTone(status: ReturnType<typeof badgeStatus>): "success" | "warning" | "danger" | "neutral" {
+export function badgeTone(status: ReturnType<typeof badgeStatus>): "success" | "warning" | "danger" | "neutral" {
   switch (status) {
     case "connected": return "success";
     case "expired": return "warning";
@@ -96,7 +102,7 @@ function badgeTone(status: ReturnType<typeof badgeStatus>): "success" | "warning
   }
 }
 
-function flowLabel(flow: string | undefined): string {
+export function flowLabel(flow: string | undefined): string {
   switch (flow) {
     case "pkce": return "浏览器授权";
     case "device_code": return "设备码登录";
@@ -186,10 +192,9 @@ export function OAuthProvidersSection({
       {providers.map((provider) => {
         const needsLogin = reauthenticate && provider.id === onlyProvider;
         const status = needsLogin ? "expired" : badgeStatus(provider);
-        const canLogin = (needsLogin || !provider.status.logged_in) && (
-          provider.flow === "pkce" || provider.flow === "device_code" || provider.flow === "loopback"
-        );
-        const canDisconnect = provider.status.logged_in && provider.flow !== "external";
+        const canLogin = (needsLogin || !provider.status.logged_in) && canStartInAppOAuth(provider);
+        const canDisconnect = canDisconnectOAuthProvider(provider);
+        const inherited = isInheritedOAuth(provider);
         const expiry = formatProviderExpiry(provider);
         const accountEmail = provider.status.account_email || provider.status.email;
 
@@ -201,6 +206,7 @@ export function OAuthProvidersSection({
                 {flowLabel(provider.flow)}
                 {provider.status.source_label && ` · ${provider.status.source_label}`}
                 {accountEmail && accountEmail !== provider.status.source_label && ` · ${accountEmail}`}
+                {inherited && " · 沿用默认档案"}
                 {!onlyProvider && provider.status.token_preview && <> · <code>{provider.status.token_preview}</code></>}
                 {expiry && ` · ${expiry}`}
                 {provider.status.error && ` · ${provider.status.error}`}
@@ -252,11 +258,12 @@ export function OAuthProvidersSection({
 
 type LoginPhase = "starting" | "awaiting_user" | "submitting" | "polling" | "approved" | "error";
 
-function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClose: () => void }) {
+export function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClose: () => void }) {
   const queryClient = useQueryClient();
   const startLogin = useStartOAuthLogin();
   const submitCode = useSubmitOAuthCode();
   const cancelSession = useCancelOAuthSession();
+  const isRemoteMode = runtime.getConnectionMode() === "remote";
 
   const invalidateAfterApproval = useCallback(() => {
     invalidateModelOptionsCache();
@@ -268,7 +275,7 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
   const [phase, setPhase] = useState<LoginPhase>("starting");
   const [startResult, setStartResult] = useState<OAuthStartResponse | null>(null);
   const [code, setCode] = useState("");
-  const [manualOpen, setManualOpen] = useState(false);
+  const [manualOpen, setManualOpen] = useState(isRemoteMode);
   const [errorMsg, setErrorMsg] = useState("");
   const [accountEmail, setAccountEmail] = useState<string | null>(null);
   const [countdown, setCountdown] = useState<number | null>(null);

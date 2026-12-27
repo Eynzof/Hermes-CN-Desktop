@@ -99,6 +99,7 @@ export const TOP_TABS: readonly TopTabDef[] = [
       path.startsWith("/mcp") ||
       path.startsWith("/profiles") ||
       path.startsWith("/models") ||
+      path.startsWith("/subscriptions") ||
       path.startsWith("/voice") ||
       path.startsWith("/config-migration") ||
       path.startsWith("/soul") ||

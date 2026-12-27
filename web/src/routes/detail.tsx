@@ -1,5 +1,6 @@
 import { stoppingTurnsAtom, type StopOutcome } from "@/stores/stopping-turn";
 import { confirmSessionModel } from "@/lib/confirm-session-model";
+import { isSubscriptionProviderSlug } from "@/lib/subscription-providers";
 import { useOptionalConfirm } from "@/lib/use-confirm";
 import {
   isGatewaySessionAttached,
@@ -930,7 +931,8 @@ export function DetailRoute() {
   }, [appendNotice, config, confirmModel, ensureGatewaySession, getSessionUsage, setSessionModel, setSessionUsage, taskId]);
 
   const onConfigureProvider = useCallback((providerId: string) => {
-    navigate(`/models#provider-${providerId}`);
+    const base = isSubscriptionProviderSlug(providerId) ? "/subscriptions" : "/models";
+    navigate(`${base}#provider-${encodeURIComponent(providerId)}`);
   }, [navigate]);
 
   const configReasoningEffort = useMemo(() => reasoningEffortFromConfig(config), [config]);

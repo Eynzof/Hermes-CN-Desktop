@@ -27,6 +27,7 @@ import {
   NavKanbanIcon,
   NavNewChatIcon,
   NavProjectIcon,
+  NavUserIcon,
   SysAnalyticsIcon,
   SysDebugIcon,
   SysEnvIcon,
@@ -94,6 +95,7 @@ const ICONS: Record<CommandPaletteIconKey, HermesIconComponent> = {
   settings: UiSettingsIcon,
   skill: AiSkillsIcon,
   soul: AiSoulIcon,
+  subscriptions: NavUserIcon,
   wanderMemory: AiDatabaseIcon,
 };
 

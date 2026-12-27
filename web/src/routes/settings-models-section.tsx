@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Dispatch, KeyboardEvent as ReactKeyboardEvent, SetStateAction } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   closestCenter,
   DndContext,
@@ -83,8 +83,7 @@ import type { EnvVarInfo } from "@hermes/protocol";
 import { CopyButton } from "@/components/ui/copy-button";
 import { LocalDiscoveryCard } from "@/components/onboarding/local-discovery-card";
 import { Alert, Button, ButtonGroup, Dialog, Field, Input, LoadingState, Select, Textarea } from "@hermes/shared-ui";
-import { NousPortalPanel } from "./settings-nous-portal";
-import { OAuthProvidersSection } from "./settings-oauth-section";
+import { isSubscriptionProviderSlug } from "@/lib/subscription-providers";
 import { MoaPanel } from "./settings-moa-panel";
 import { ImageGenPanel } from "./settings-image-gen-panel";
 import { describeImageGen, imageGenStateFromConfig } from "@/lib/image-gen-config";
@@ -584,16 +583,7 @@ export function ModelsSection() {
     ),
     [config, customImageProviders],
   );
-  const portalAccount = oauthProviders?.find(p => p.id === "nous");
-  const primaryProviders = useMemo(() => {
-    if (!portalAccount || allProviders.some(p => p.id === "nous")) return allProviders;
-    const preset: ProviderPreset = {
-      id: "nous", name: portalAccount.name, vendor: "Nous Research", region: "global",
-      apiMode: "chat_completions", transport: "openai_chat", baseUrl: "", apiKeyLabel: "",
-      models: [], defaultModel: "",
-    };
-    return [...allProviders, preset];
-  }, [allProviders, portalAccount]);
+  const primaryProviders = allProviders;
   const auxiliaryProviderOptions = useMemo(() => {
     const options = new Map<string, { id: string; name: string; hint: string }>();
     for (const provider of AUXILIARY_PROVIDER_PRESETS) {
@@ -673,13 +663,14 @@ export function ModelsSection() {
     [config],
   );
   const configuredCount = useMemo(
-    () => primaryProviders.filter((provider) => provider.id === "nous" ? portalAccount?.status.logged_in :
+    () => primaryProviders.filter((provider) =>
       providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)).length,
-    [primaryProviders, portalAccount, config, resolvedEnvVars],
+    [primaryProviders, config, resolvedEnvVars],
   );
   const currentProviderOAuthLoggedIn = useMemo(
     () => oauthProviders?.some((provider) =>
-      provider.id === currentProviderId && provider.status.logged_in) ?? false,
+      provider.status.logged_in &&
+      (provider.id === currentProviderId || isSubscriptionProviderSlug(provider.id, oauthProviders))) ?? false,
     [currentProviderId, oauthProviders],
   );
   const providerEnvEntries = useMemo(
@@ -941,7 +932,15 @@ export function ModelsSection() {
   // link must not override a newer selection when the user adds a provider.
   const providerAnchor = location.hash.match(/^#provider-(.+)$/);
   const linkedProviderId = providerAnchor ? decodeURIComponent(providerAnchor[1]) : "";
-  const providerLinkReady = !!linkedProviderId && primaryProviders.some((p) => p.id === linkedProviderId);
+  const isSubscriptionAnchor = Boolean(
+    linkedProviderId && isSubscriptionProviderSlug(linkedProviderId, oauthProviders),
+  );
+  const providerLinkReady = !!linkedProviderId && !isSubscriptionAnchor && primaryProviders.some((p) => p.id === linkedProviderId);
+
+  useEffect(() => {
+    if (!isSubscriptionAnchor) return;
+    navigate(`/subscriptions#provider-${encodeURIComponent(linkedProviderId)}`, { replace: true });
+  }, [isSubscriptionAnchor, linkedProviderId, navigate]);
 
   useEffect(() => {
     if (!providerLinkReady || appliedProviderLink.current === location) return;
@@ -1557,13 +1556,15 @@ export function ModelsSection() {
           <div className={s.modelsSectionHeader}>
             <div>
               <p className={s.desc}>
-                管理模型服务商和 API Key。
+                管理 API Key、自定义中转与本地部署服务商。
                 {modelInfo && (
                   <> 当前模型：<span className={s.inlineModelBadge}><ModelBrandIcon model={modelInfo.model} provider={modelInfo.provider} size={12} aria-hidden="true" /><b>{modelInfo.model}</b></span>（{modelInfo.provider}）</>
                 )}
                 {" · "}
                 {envPending ? "正在读取密钥状态…" : `已配置 ${configuredCount} 个`}
                 ，自定义 {customProviders.length} 个
+                {" · "}
+                使用账号订阅？<Link to="/subscriptions" className={s.link}>前往「订阅」→</Link>
               </p>
             </div>
             {catalogMessage ? (
@@ -1644,7 +1645,7 @@ export function ModelsSection() {
                               key={provider.id}
                               provider={provider}
                               active={Boolean(selectedProviderId || currentProviderId) && selectedProvider?.id === provider.id}
-                              configured={provider.id === "nous" ? Boolean(portalAccount?.status.logged_in) : providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)}
+                              configured={providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)}
                               envPending={envPending}
                               current={currentProviderId === provider.id}
                               canReorder={canReorderProviders}
@@ -1704,9 +1705,6 @@ export function ModelsSection() {
 
             {selectedProvider && (
               <div className={s.providerPresetPanel}>
-                {selectedProvider.id === "nous" && portalAccount ? (
-                  <NousPortalPanel account={portalAccount} currentModel={currentProviderId === "nous" ? modelInfo?.model : undefined} />
-                ) : (
                   <>
                     <div className={s.providerPresetHeader}>
                       <div>
@@ -1968,12 +1966,9 @@ export function ModelsSection() {
                       />
                     )}
                   </>
-                )}
               </div>
             )}
           </div>
-
-          <OAuthProvidersSection excludeProvider={selectedProvider?.id === "nous" && portalAccount ? "nous" : undefined} />
 
           <div className={s.advancedEnvBlock}>
             <button className={s.providerCardHeader} onClick={() => setShowEnvAdvanced((prev) => !prev)}>
@@ -2413,7 +2408,7 @@ function groupProvidersForDisplay(
   }
   return [
     { id: "official" as const, label: "官方直连", items: official },
-    { id: "plan" as const, label: "订阅套餐", items: plan },
+    { id: "plan" as const, label: "按月套餐（API Key）", items: plan },
     { id: "relay" as const, label: "中转与聚合", items: relay },
   ].filter((group) => group.items.length > 0);
 }
