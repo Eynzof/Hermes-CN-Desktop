@@ -60,6 +60,10 @@ export interface ComposerTelemetryProps {
   turns: number;
   /** Cumulative tool-call steps executed in this conversation. */
   steps: number;
+  /** Tool-call steps executed in the currently active turn (distinct from historical cumulative `steps`). */
+  currentTurnSteps?: number;
+  /** True while the active turn is still waiting for the model's first output or provider response. */
+  awaitingFirstOutput?: boolean;
   /** Turn start timestamp (ms) used for the live running stopwatch. */
   turnStartedAt?: number;
   /** Live session usage snapshot pushed by Core (`session.usage`). */

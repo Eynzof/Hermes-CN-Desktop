@@ -6,6 +6,25 @@ const HR_LINE_RE = /^[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const TABLE_SEPARATOR_RE = /^[ \t]*\|?(?:[ \t]*:?-{2,}:?[ \t]*\|)+[ \t]*:?-{2,}:?[ \t]*\|?[ \t]*$/;
 const REF_LINK_DEF_RE = /^[ \t]{0,3}\[[^\]]+\]:[ \t]+\S+(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?[ \t]*$/;
 
+// 桌面端发信前注入的 `[Hermes UI Workspace]...[/Hermes UI Workspace]` 系统上下文块，
+// 含旧版 Core 在 80 字符处截断留下的未闭合残段，以及异常缺失首 `[` 的残留前缀。
+const HERMES_UI_WORKSPACE_COMPLETE_RE =
+  /\[Hermes UI Workspace\][\s\S]*?\[\/Hermes UI Workspace\]/gi;
+const HERMES_UI_WORKSPACE_MISSING_OPEN_COMPLETE_RE =
+  /^\s*Hermes UI Workspace\][\s\S]*?\[\/Hermes UI Workspace\]/i;
+const HERMES_UI_WORKSPACE_TRUNCATED_RE =
+  /\[Hermes UI Workspace\][\s\S]*$/i;
+const HERMES_UI_WORKSPACE_MISSING_OPEN_TRUNCATED_RE =
+  /^\s*Hermes UI Workspace\](?:\s*(?:workspace\b|instruction\b|\.{3}|…|$)[\s\S]*|\s+[a-z]{1,9}(?:\.{3}|…)$)/i;
+
+function stripHermesUiWorkspaceBlocks(text: string): string {
+  return text
+    .replace(HERMES_UI_WORKSPACE_COMPLETE_RE, " ")
+    .replace(HERMES_UI_WORKSPACE_MISSING_OPEN_COMPLETE_RE, " ")
+    .replace(HERMES_UI_WORKSPACE_TRUNCATED_RE, "")
+    .replace(HERMES_UI_WORKSPACE_MISSING_OPEN_TRUNCATED_RE, "");
+}
+
 function cleanMarkdownLine(line: string): string {
   const trimmed = line.trim();
   if (!trimmed) return "";
@@ -100,7 +119,7 @@ export function stripMarkdownPreview(
   maxLength?: number,
 ): string {
   if (!raw) return "";
-  const normalized = raw.replace(/\r\n?/g, "\n");
+  const normalized = stripHermesUiWorkspaceBlocks(raw.replace(/\r\n?/g, "\n"));
   const lines = normalized
     .split("\n")
     .map(cleanMarkdownLine)

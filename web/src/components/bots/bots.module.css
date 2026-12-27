@@ -49,6 +49,69 @@
   text-overflow: ellipsis;
 }
 
+.rosterPreview[data-status-tone="running"] {
+  color: var(--h-session-status-running-text);
+  font-weight: 500;
+}
+
+.rosterPreview[data-status-tone="waiting"] {
+  color: var(--h-text-2);
+}
+
+.rosterPreview[data-status-tone="needs_human"] {
+  color: var(--h-session-status-needs-human-text);
+  font-weight: 500;
+}
+
+.rosterPreview[data-status-tone="error"] {
+  color: var(--h-session-status-error-text);
+  font-weight: 500;
+}
+
+.rosterStatusDot {
+  flex: 0 0 auto;
+  width: var(--h-status-dot-size);
+  height: var(--h-status-dot-size);
+  border-radius: 50%;
+  background: var(--h-session-status-completed);
+}
+
+.rosterStatusDot[data-status="running"] {
+  background: var(--h-session-status-running);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--h-session-status-running) 22%, transparent);
+  animation: rosterStatusPulse 1.8s ease-in-out infinite;
+}
+
+.rosterStatusDot[data-status="waiting"] {
+  background: var(--h-session-status-waiting);
+  animation: rosterStatusPulse 2.2s ease-in-out infinite;
+}
+
+.rosterStatusDot[data-status="needs_human"] {
+  background: var(--h-session-status-needs-human);
+}
+
+.rosterStatusDot[data-status="error"] {
+  background: var(--h-session-status-error);
+}
+
+@keyframes rosterStatusPulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rosterStatusDot[data-status="running"],
+  .rosterStatusDot[data-status="waiting"] {
+    animation: none;
+  }
+}
+
 .rosterWhen {
   flex: 0 0 auto;
   white-space: nowrap;

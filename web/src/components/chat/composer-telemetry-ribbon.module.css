@@ -67,6 +67,15 @@
   animation: ribbonPulse 1.8s ease-in-out infinite;
 }
 
+.ribbon[data-phase="waiting"] .statusGroup {
+  color: var(--h-text-2);
+}
+
+.ribbon[data-phase="waiting"] .pulseDot {
+  background: var(--h-session-status-waiting);
+  box-shadow: none;
+}
+
 .statusText {
   flex-shrink: 0;
 }

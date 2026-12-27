@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createStore, Provider } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseRoster, toAgents, type Agent } from "@/lib/bots/roster";
+import { chatRuntimeBySessionAtom, createEmptyChatRuntime, type ChatRuntimeBySession } from "@/stores/chat";
+import { subagentsBySessionAtom, type SubagentProgress } from "@/stores/subagents";
 
 const h = vi.hoisted(() => ({
   visible: [] as Agent[],
@@ -98,6 +101,97 @@ describe("侧栏的智能体名册", () => {
     h.open.error = new Error("找不到这个智能体");
     renderRoster();
     expect(screen.getByRole("alert").textContent).toContain("找不到这个智能体");
+  });
+
+  it("订阅实时运行态：在运行中、等待模型响应、等待审批与后台子任务时展示状态指示灯与紧凑状态文案", () => {
+    const store = createStore();
+    const runtimes: ChatRuntimeBySession = {
+      s2: {
+        ...createEmptyChatRuntime(100),
+        streamStatus: "streaming",
+      },
+      s3: {
+        ...createEmptyChatRuntime(100),
+        streamStatus: "streaming",
+        statusKind: "provider_wait",
+        statusMessage: "仍在等待 demo-model 响应（已 30 秒）…",
+      },
+      s4: {
+        ...createEmptyChatRuntime(100),
+        streamStatus: "streaming",
+        pendingApprovals: [
+          {
+            requestId: "req-1",
+            sessionId: "s4",
+            command: "rm -rf demo",
+          },
+        ],
+      },
+    };
+    const subagents: Record<string, SubagentProgress[]> = {
+      s5: [
+        {
+          id: "sub-1",
+          parentId: null,
+          goal: "分析日志",
+          status: "running",
+          taskCount: 1,
+          taskIndex: 0,
+          startedAt: 90,
+          updatedAt: 100,
+          filesRead: [],
+          filesWritten: [],
+          stream: [],
+        },
+      ],
+    };
+    store.set(chatRuntimeBySessionAtom, runtimes);
+    store.set(subagentsBySessionAtom, subagents);
+
+    h.visible = toAgents(parseRoster({
+      profiles: [
+        { name: "alice", ui_meta: { "hermes-bots": { title: "研究员" } }, canonical_session: { id: "s1", resolved_id: "s2", preview: "旧摘要", last_active: 200 } },
+        { name: "cfo", ui_meta: { "hermes-bots": { title: "财务助手" } }, canonical_session: { id: "s3", preview: "[Hermes UI Workspace] workspace=/demo...", last_active: 200 } },
+        { name: "ops", ui_meta: { "hermes-bots": { title: "运维助手" } }, canonical_session: { id: "s4", preview: "等待审批", last_active: 200 } },
+        { name: "arch", ui_meta: { "hermes-bots": { title: "架构助手" } }, canonical_session: { id: "s5", preview: "后台子任务", last_active: 200 } },
+        { name: "idle", ui_meta: { "hermes-bots": { title: "档案助手" } }, canonical_session: { id: "s6", preview: "Hermes UI Workspace] workspace...", last_active: 200 } },
+      ],
+    }));
+
+    // Active session is unrelated ("other-session") — running bots must still stand out at a glance.
+    render(
+      <Provider store={store}>
+        <MemoryRouter>
+          <AgentRosterSection activeSessionId="other-session" />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    const runningRow = screen.getByTitle("和 研究员 的常驻对话");
+    expect(runningRow.getAttribute("data-visual-status")).toBe("running");
+    expect(runningRow.querySelector('[data-status="running"]')).not.toBeNull();
+    expect(runningRow.textContent).toContain("正在回复…");
+
+    const waitingRow = screen.getByTitle("和 财务助手 的常驻对话");
+    expect(waitingRow.getAttribute("data-visual-status")).toBe("waiting");
+    expect(waitingRow.querySelector('[data-status="waiting"]')).not.toBeNull();
+    expect(waitingRow.textContent).toContain("仍在等待 demo-model 响应（已 30 秒）…");
+
+    const approvalRow = screen.getByTitle("和 运维助手 的常驻对话");
+    expect(approvalRow.getAttribute("data-visual-status")).toBe("needs_human");
+    expect(approvalRow.querySelector('[data-status="needs_human"]')).not.toBeNull();
+    expect(approvalRow.textContent).toContain("等待确认 · 1 项审批");
+
+    const subagentRow = screen.getByTitle("和 架构助手 的常驻对话");
+    expect(subagentRow.getAttribute("data-visual-status")).toBe("waiting");
+    expect(subagentRow.querySelector('[data-status="waiting"]')).not.toBeNull();
+    expect(subagentRow.textContent).toContain("等待后台子任务（1）…");
+
+    const idleWorkspaceRow = screen.getByTitle("和 档案助手 的常驻对话");
+    expect(idleWorkspaceRow.getAttribute("data-visual-status")).toBe("completed");
+    expect(idleWorkspaceRow.querySelector("[data-status]")).toBeNull();
+    expect(idleWorkspaceRow.textContent).not.toContain("Hermes UI Workspace");
+    expect(idleWorkspaceRow.textContent).toContain("常驻对话");
   });
 });
 

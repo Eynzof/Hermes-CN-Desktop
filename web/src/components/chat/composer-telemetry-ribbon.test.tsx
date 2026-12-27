@@ -13,6 +13,7 @@ import {
   formatStopwatch,
   resolveCacheHitPct,
   summarizeConversationTelemetry,
+  summarizeCurrentTurnTelemetry,
 } from "./composer-telemetry-ribbon";
 import type { ComposerTelemetryProps } from "./composer-types";
 import { GooseComposer } from "./goose-composer";
@@ -382,5 +383,114 @@ describe("ComposerTelemetryRibbon", () => {
     expect(host.querySelector('[data-testid="composer-telemetry-ribbon"]')).toBeNull();
     expect(host.querySelector('[data-testid="composer-telemetry-ear"]')).toBeNull();
     expect(host.querySelectorAll('button[aria-label="上下文窗口"]')).toHaveLength(0);
+  });
+
+  it("summarizes current-turn steps separately from historical turns and distinguishes awaiting-response state", () => {
+    const awaitingTurn = summarizeCurrentTurnTelemetry([
+      { id: "u1", role: "user", createdAt: 1, text: "历史提问" },
+      {
+        id: "a1",
+        role: "assistant",
+        createdAt: 2,
+        status: "complete",
+        text: "历史回答",
+        tools: [
+          { tool_id: "t1", name: "read_file", status: "done", startedAt: 1 },
+          { tool_id: "t2", name: "grep", status: "done", startedAt: 2 },
+          { tool_id: "t3", name: "read_file", status: "done", startedAt: 3 },
+          { tool_id: "t4", name: "read_file", status: "done", startedAt: 4 },
+        ],
+      },
+      { id: "u2", role: "user", createdAt: 100, text: "在吗" },
+      {
+        id: "a2",
+        role: "assistant",
+        createdAt: 100,
+        status: "streaming",
+        blocks: [{ type: "progress", text: "正在唤醒 Hermes…" }],
+      },
+    ]);
+    expect(awaitingTurn).toEqual({ steps: 0, awaitingFirstOutput: true });
+
+    const activeToolsTurn = summarizeCurrentTurnTelemetry([
+      { id: "u1", role: "user", createdAt: 1, text: "历史提问" },
+      {
+        id: "a1",
+        role: "assistant",
+        createdAt: 2,
+        status: "complete",
+        text: "历史回答",
+        tools: [
+          { tool_id: "t1", name: "read_file", status: "done", startedAt: 1 },
+          { tool_id: "t2", name: "grep", status: "done", startedAt: 2 },
+        ],
+      },
+      { id: "u2", role: "user", createdAt: 100, text: "帮我查一下" },
+      {
+        id: "a2",
+        role: "assistant",
+        createdAt: 100,
+        status: "streaming",
+        tools: [{ tool_id: "t3", name: "search", status: "running", startedAt: 105 }],
+      },
+    ]);
+    expect(activeToolsTurn).toEqual({ steps: 1, awaitingFirstOutput: false });
+  });
+
+  it("does not mislead users with historical cumulative steps while a new Bot Chat turn is waiting for first response", () => {
+    renderNode(
+      <ComposerTelemetryRibbon
+        standalone
+        telemetry={makeTelemetry({
+          running: true,
+          turns: 2,
+          steps: 4,
+          currentTurnSteps: 0,
+          awaitingFirstOutput: true,
+          elapsedMsOverride: 9_500,
+        })}
+      />,
+    );
+
+    const ribbon = host.querySelector('[data-testid="composer-telemetry-ribbon"]');
+    expect(ribbon?.getAttribute("data-phase")).toBe("waiting");
+    expect(ribbon?.textContent).toContain("等待响应");
+    expect(ribbon?.textContent).toContain("第 2 轮");
+    expect(ribbon?.textContent).not.toContain("2 轮 4 步");
+    expect(ribbon?.textContent).not.toContain("4 步");
+
+    // Once the current turn executes 2 tool steps, show current-turn step count (not historical cumulative 6).
+    renderNode(
+      <ComposerTelemetryRibbon
+        standalone
+        telemetry={makeTelemetry({
+          running: true,
+          turns: 2,
+          steps: 6,
+          currentTurnSteps: 2,
+          awaitingFirstOutput: false,
+          elapsedMsOverride: 18_000,
+        })}
+      />,
+    );
+    expect(ribbon?.getAttribute("data-phase")).toBe("running");
+    expect(ribbon?.textContent).toContain("运行中");
+    expect(ribbon?.textContent).toContain("本轮 2 步");
+    expect(ribbon?.textContent).not.toContain("6 步");
+
+    // Once finished (idle), cumulative session totals remain visible.
+    renderNode(
+      <ComposerTelemetryRibbon
+        standalone
+        telemetry={makeTelemetry({
+          running: false,
+          turns: 2,
+          steps: 6,
+          currentTurnSteps: 2,
+          awaitingFirstOutput: false,
+        })}
+      />,
+    );
+    expect(ribbon?.textContent).toContain("2 轮 6 步");
   });
 });

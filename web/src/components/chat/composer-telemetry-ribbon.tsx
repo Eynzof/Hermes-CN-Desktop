@@ -6,7 +6,9 @@ import {
   contextUsagePercent,
   contextUsageRisk,
 } from "@/lib/context-usage";
+import { isSkillInvocationText } from "@/lib/skill-invocation";
 import { readUiValue, subscribeUiKey, writeUiValue } from "@/lib/ui-store";
+import type { ContextInspector } from "@/hooks/use-context-inventory";
 import type { ChatMessage } from "./chat-types";
 import type {
   ComposerContextUsage,
@@ -27,6 +29,111 @@ export interface ConversationTelemetrySummary {
   turns: number;
   steps: number;
   fallbackAvgTps?: number;
+}
+
+export interface CurrentTurnTelemetrySummary {
+  steps: number;
+  awaitingFirstOutput: boolean;
+}
+
+function messageToolStepCount(message: ChatMessage): number {
+  if (message.tools?.length) return message.tools.length;
+  if (message.blocks?.length) {
+    return message.blocks.filter((block) => block.type === "tool").length;
+  }
+  return 0;
+}
+
+function messageHasSubstantiveOutput(message: ChatMessage): boolean {
+  if (message.text?.trim()) return true;
+  if (message.reasoning?.trim()) return true;
+  if (message.images?.length) return true;
+  if (messageToolStepCount(message) > 0) return true;
+  if (message.blocks?.length) {
+    return message.blocks.some((block) => {
+      if (block.type === "progress") return false;
+      if (block.type === "text" || block.type === "reasoning") {
+        return Boolean(block.text.trim());
+      }
+      return true;
+    });
+  }
+  return false;
+}
+
+/**
+ * 统计当前最新一轮（最后一条真实用户消息之后）的工具步数与是否仍在等待首响应。
+ * 用于常驻 Bot Chat 等多轮会话在刚发新消息时与历史累计步数区分开来。
+ */
+export function summarizeCurrentTurnTelemetry(
+  messages: readonly ChatMessage[],
+  options: { providerWaiting?: boolean } = {},
+): CurrentTurnTelemetrySummary {
+  let lastUserIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (msg?.role === "user" && !isSkillInvocationText(msg.text)) {
+      lastUserIndex = i;
+      break;
+    }
+  }
+
+  const currentMessages = lastUserIndex >= 0 ? messages.slice(lastUserIndex + 1) : messages;
+  let steps = 0;
+  let hasOutput = false;
+
+  for (const message of currentMessages) {
+    if (message.role === "system") continue;
+    steps += messageToolStepCount(message);
+    if (!hasOutput && messageHasSubstantiveOutput(message)) {
+      hasOutput = true;
+    }
+  }
+
+  return {
+    steps,
+    awaitingFirstOutput: Boolean(options.providerWaiting) || (steps === 0 && !hasOutput),
+  };
+}
+
+export function isProviderWaitStatusKind(kind: string | undefined): boolean {
+  return kind === "provider_wait" || kind === "provider_retry" || kind === "provider_stalled";
+}
+
+export function buildDetailComposerTelemetry(input: {
+  running: boolean;
+  messages: readonly ChatMessage[];
+  session?: SessionSummary | null;
+  turnStartedAt?: number;
+  statusKind?: string;
+  sessionUsage?: SessionUsageResult | null;
+  contextUsage?: ComposerContextUsage | null;
+  contextInspector?: ContextInspector;
+}): ComposerTelemetryProps {
+  const conversation = summarizeConversationTelemetry(input.messages, input.session);
+  const currentTurn = summarizeCurrentTurnTelemetry(input.messages, {
+    providerWaiting: isProviderWaitStatusKind(input.statusKind),
+  });
+  return {
+    running: input.running,
+    turns: conversation.turns,
+    steps: conversation.steps,
+    currentTurnSteps: currentTurn.steps,
+    awaitingFirstOutput: currentTurn.awaitingFirstOutput,
+    turnStartedAt: input.turnStartedAt,
+    sessionUsage: input.sessionUsage,
+    sessionTotals: input.session
+      ? {
+          inputTokens: input.session.input_tokens,
+          outputTokens: input.session.output_tokens,
+          cacheReadTokens: input.session.cache_read_tokens,
+        }
+      : null,
+    fallbackAvgTps: conversation.fallbackAvgTps,
+    contextUsage: input.contextUsage,
+    contextInspector: input.contextInspector,
+    showCompressCommand: true,
+  };
 }
 
 function finiteNumber(value: unknown): number | undefined {
@@ -526,12 +633,28 @@ export function ComposerTelemetryRibbon({
   const avgTps = resolveAvgTps(telemetry.sessionUsage, telemetry.fallbackAvgTps);
   const totalTokens = resolveTotalTokens(telemetry.sessionUsage, telemetry.sessionTotals);
   const cacheHitPct = resolveCacheHitPct(telemetry.sessionUsage, telemetry.sessionTotals);
-  const stepText = steps > 0 ? `${effectiveTurns} 轮 ${steps} 步` : `${effectiveTurns} 轮`;
+  const currentSteps = finiteNumber(telemetry.currentTurnSteps);
+  const isWaitingResponse = running && telemetry.awaitingFirstOutput === true;
+  const phase = !running ? "idle" : isWaitingResponse ? "waiting" : "running";
+  const statusLabel = isWaitingResponse ? "等待响应" : "运行中";
+  const stepText =
+    running && currentSteps !== undefined
+      ? currentSteps > 0
+        ? `第 ${effectiveTurns} 轮 · 本轮 ${Math.floor(currentSteps)} 步`
+        : `第 ${effectiveTurns} 轮`
+      : steps > 0
+        ? `${effectiveTurns} 轮 ${steps} 步`
+        : `${effectiveTurns} 轮`;
+  const stepTitle =
+    running && currentSteps !== undefined && steps > currentSteps
+      ? `累计 ${effectiveTurns} 轮 ${steps} 步（本轮 ${Math.floor(currentSteps)} 步）`
+      : undefined;
 
   return (
     <div
       className={s.ribbon}
       data-state={running ? "running" : "idle"}
+      data-phase={phase}
       data-testid="composer-telemetry-ribbon"
       role="status"
       aria-live="off"
@@ -541,12 +664,12 @@ export function ComposerTelemetryRibbon({
           <>
             <span className={s.statusGroup}>
               <span className={s.pulseDot} aria-hidden="true" />
-              <span className={s.statusText}>运行中</span>
+              <span className={s.statusText}>{statusLabel}</span>
             </span>
             <span className={s.sep} aria-hidden="true">·</span>
           </>
         ) : null}
-        <span className={s.steps}>{stepText}</span>
+        <span className={s.steps} title={stepTitle}>{stepText}</span>
         {running ? (
           <>
             <span className={s.sep} aria-hidden="true">·</span>

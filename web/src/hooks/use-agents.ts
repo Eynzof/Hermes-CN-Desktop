@@ -12,6 +12,7 @@ import {
   botMetaOf,
   fetchAgentAvatar,
   fetchRoster,
+  rememberAgentCanonicalSession,
   toAgents,
   writeAgentAvatar,
   writeAgentDescription,
@@ -102,6 +103,7 @@ export function useOpenAgentChat() {
         const profile = roster.find((row) => row.name === name);
         if (!profile) throw new Error("找不到这个智能体，可能已经被删除了");
         if (profile.canonical) {
+          rememberAgentCanonicalSession(name, profile.canonical.resolvedId);
           rememberSessionProfiles([
             [profile.canonical.id, name],
             [profile.canonical.resolvedId, name],
@@ -114,6 +116,7 @@ export function useOpenAgentChat() {
           hidden: true,
           followProfileConfig: true,
         });
+        rememberAgentCanonicalSession(name, sessionId);
         // 新建的会话要等第一条消息才落库；现在就把标题写进去，名册马上能认出它，不会再建第二个。
         await setSessionTitle(sessionId, BOT_CHAT_TITLE).catch(() => undefined);
         invalidateRoster(queryClient);
