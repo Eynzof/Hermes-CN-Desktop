@@ -69,6 +69,7 @@ export function resetStream(runtime: ChatSessionRuntime, now: number): ChatSessi
     statusMessage: "",
     statusKind: undefined,
     statusUpdatedAt: undefined,
+    retryWait: undefined,
     activeAssistantId: undefined,
     pendingTurnStart: undefined,
     turnStartedAt: undefined,
@@ -87,12 +88,17 @@ export function isMoaStatusKind(kind: string | undefined): boolean {
 }
 
 export function clearProviderStatus(runtime: ChatSessionRuntime): ChatSessionRuntime {
-  if (!isProviderStatusKind(runtime.statusKind)) return runtime;
+  if (!isProviderStatusKind(runtime.statusKind) && runtime.retryWait === undefined) return runtime;
   return {
     ...runtime,
-    statusMessage: "",
-    statusKind: undefined,
-    statusUpdatedAt: undefined,
+    ...(isProviderStatusKind(runtime.statusKind)
+      ? {
+          statusMessage: "",
+          statusKind: undefined,
+          statusUpdatedAt: undefined,
+        }
+      : {}),
+    retryWait: undefined,
   };
 }
 

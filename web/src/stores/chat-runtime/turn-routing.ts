@@ -35,6 +35,7 @@ export const SETTLED_TURN_STREAM_EVENTS = new Set([
   "tool.start",
   "tool.generating",
   "tool.complete",
+  "turn.phase",
   "moa.progress",
   "moa.phase",
   "moa.reference",

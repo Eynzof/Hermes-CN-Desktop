@@ -86,6 +86,21 @@ export interface PendingClarification {
 
 export type StreamStatus = "idle" | "connecting" | "streaming" | "complete" | "error";
 
+export interface RetryWaitState {
+  /** 1-based current retry attempt, when reported by Core or extracted from legacy copy. */
+  attempt?: number;
+  /** Maximum retry attempts in this backoff cycle, when known. */
+  maxAttempts?: number;
+  /** Initial backoff wait duration in seconds, when known. */
+  retryInS?: number;
+  /** Unix epoch ms timestamp when the next retry is scheduled to fire. */
+  retryAtMs: number;
+  /** Whether the user may trigger `session.retry_now` to skip remaining backoff. */
+  canRetryNow: boolean;
+  /** Concise localized cause label (e.g. "模型响应异常", "请求触发限流", "模型服务繁忙"). */
+  reasonLabel?: string;
+}
+
 export interface ChatSessionRuntime {
   /** Counts distinct locally submitted turns even after their optimistic rows have drained. */
   localPromptCount?: number;
@@ -100,6 +115,8 @@ export interface ChatSessionRuntime {
   statusMessage: string;
   statusKind?: string;
   statusUpdatedAt?: number;
+  /** Active API retry backoff wait countdown state (H175 / Core P-208). */
+  retryWait?: RetryWaitState;
   updatedAt: number;
   /**
    * Wall-clock ms of the last *backend* event reduced for this session. Unlike

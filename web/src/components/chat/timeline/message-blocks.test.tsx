@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "../chat-types";
 import {
@@ -150,5 +150,118 @@ describe("ProgressBlock slow wait feedback", () => {
     expect(screen.getByText("参考模型 openai-codex:gpt-6.3-astra（2/2）")).toBeTruthy();
     expect(screen.getByText("参考模型 legacy-zero（1/2）")).toBeTruthy();
     expect(screen.queryByText(/2\/1|0\/2/)).toBeNull();
+  });
+
+  it("ticks retry countdown every second, calls onRetryNow with disabled state, and clears at 0s", async () => {
+    const now = Date.now();
+    const onRetryNow = vi.fn(() => new Promise<{ ok: boolean; woke: boolean }>(() => {}));
+    const retryWait = {
+      attempt: 2,
+      maxAttempts: 3,
+      retryInS: 15,
+      retryAtMs: now + 15_000,
+      canRetryNow: true,
+      reasonLabel: "模型响应异常",
+    };
+
+    const { rerender } = render(
+      <ProgressBlock
+        turnStartedAt={now - 10_000}
+        retryWait={retryWait}
+        onRetryNow={onRetryNow}
+        awaitingFirstOutput
+      />,
+    );
+
+    const status = screen.getByRole("status");
+    expect(status.textContent).toContain("模型响应异常，第 2/3 次重试 · 15 秒后尝试");
+    const button = screen.getByRole("button", { name: "立即重试" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(status.textContent).toContain("模型响应异常，第 2/3 次重试 · 14 秒后尝试");
+
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(status.textContent).toContain("模型响应异常，第 2/3 次重试 · 12 秒后尝试");
+
+    // Clicking "立即重试" triggers RPC and immediately disables the button with "正在重试…".
+    fireEvent.click(button);
+    expect(onRetryNow).toHaveBeenCalledTimes(1);
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toBe("正在重试…");
+    expect(status.textContent).toContain("正在发起第 2/3 次重试…");
+
+    // Clearing retryWait removes the countdown and button immediately.
+    rerender(
+      <ProgressBlock
+        turnStartedAt={now - 10_000}
+        retryWait={undefined}
+        onRetryNow={onRetryNow}
+        replying
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /重试/ })).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("回复中");
+  });
+
+  it("transitions smoothly to '正在发起第 2/3 次重试…' when countdown reaches 0", () => {
+    const now = Date.now();
+    render(
+      <ProgressBlock
+        turnStartedAt={now - 5_000}
+        retryWait={{
+          attempt: 2,
+          maxAttempts: 3,
+          retryInS: 2,
+          retryAtMs: now + 2_000,
+          canRetryNow: true,
+          reasonLabel: "模型服务繁忙",
+        }}
+        onRetryNow={vi.fn()}
+        awaitingFirstOutput
+      />,
+    );
+    expect(screen.getByRole("status").textContent).toContain("模型服务繁忙，第 2/3 次重试 · 2 秒后尝试");
+
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(screen.getByRole("status").textContent).toContain("正在发起第 2/3 次重试…");
+    expect(screen.queryByRole("button", { name: "立即重试" })).toBeNull();
+  });
+
+  it("hides the retry-now button gracefully when an older kernel returns unsupported (-32601)", async () => {
+    const now = Date.now();
+    const onRetryNow = vi.fn().mockResolvedValue({ ok: false, woke: false, unsupported: true });
+
+    render(
+      <ProgressBlock
+        turnStartedAt={now - 5_000}
+        retryWait={{
+          attempt: 1,
+          maxAttempts: 3,
+          retryInS: 12,
+          retryAtMs: now + 12_000,
+          canRetryNow: true,
+          reasonLabel: "模型服务繁忙",
+        }}
+        onRetryNow={onRetryNow}
+        awaitingFirstOutput
+      />,
+    );
+
+    const button = screen.getByRole("button", { name: "立即重试" });
+    await act(async () => {
+      fireEvent.click(button);
+      await Promise.resolve();
+    });
+
+    expect(onRetryNow).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: /重试/ })).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("模型服务繁忙，第 1/3 次重试 · 12 秒后尝试");
   });
 });

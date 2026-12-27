@@ -178,6 +178,24 @@ describe("停止后发送", () => {
     expect(store.get(stoppingTurnsAtom)[gatewayId]).toBeUndefined();
   });
 
+  it("retryNowSession calls session.retry_now and gracefully degrades on -32601 method-not-found", async () => {
+    const { result, store } = setup();
+    gatewayRequest.mockResolvedValueOnce({ ok: true, woke: true });
+    const woke = await result.current.retryNowSession(gatewayId);
+    expect(woke).toEqual({ ok: true, woke: true });
+    expect(gatewayRequest).toHaveBeenCalledWith(
+      "session.retry_now",
+      { session_id: gatewayId },
+      { timeoutMs: 10_000 },
+    );
+
+    const notFound = Object.assign(new Error("method not found: session.retry_now"), { code: -32601 });
+    gatewayRequest.mockRejectedValueOnce(notFound);
+    const degraded = await result.current.retryNowSession(gatewayId);
+    expect(degraded).toEqual({ ok: false, woke: false, unsupported: true });
+    expect(store.get(chatRuntimeBySessionAtom)[gatewayId]?.streamStatus).not.toBe("error");
+  });
+
   it("缺少结束事件时有界等待，新回合开始后恢复常规发送", async () => {
     vi.useFakeTimers();
     try {

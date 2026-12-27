@@ -936,7 +936,7 @@
 
 .progressBlock {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   border: 0;
   background: transparent;
@@ -966,6 +966,7 @@
   color: var(--h-text-2);
   font-size: 12px;
   line-height: 16px;
+  font-variant-numeric: tabular-nums;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

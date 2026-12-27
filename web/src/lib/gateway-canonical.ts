@@ -379,6 +379,17 @@ export function translateCanonicalRequest(
       };
     }
 
+    case "session.retry_now": {
+      return {
+        kind: "send",
+        method: "session.retry_now",
+        params: {
+          session_id: params.session_id,
+          ...(effectiveProfile ? { profile: effectiveProfile } : {}),
+        },
+      };
+    }
+
     case "session.redirect":
     case "session.steer": {
       const gen = asInt(params.execution_generation) ?? meta?.executionGeneration ?? 0;

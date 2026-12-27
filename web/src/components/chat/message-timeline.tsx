@@ -27,7 +27,8 @@ import { useTimelineScroll } from "./use-timeline-scroll";
 import type { SessionPromptNotice } from "@/stores/prompt-recovery";
 import { useSpeechPlayback } from "@/hooks/use-speech-playback";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
-import { getReadableText } from "./timeline/message-blocks";
+import { getReadableText, type RetryNowResult } from "./timeline/message-blocks";
+import type { RetryWaitState } from "@/stores/chat-runtime/types";
 import { MessageBubble, type TimelineMessageActionsProps } from "./timeline/message-bubble";
 import {
   TIMELINE_WINDOW_EXPAND_STEP,
@@ -73,6 +74,10 @@ export interface MessageTimelineProps {
   messages: ChatMessage[];
   loading?: boolean;
   statusMessage?: string;
+  /** Active API retry backoff countdown state for the streaming assistant progress line (H175). */
+  retryWait?: RetryWaitState;
+  /** Invoke `session.retry_now` immediately when the user clicks "立即重试". */
+  onRetryNow?: () => Promise<RetryNowResult | void> | RetryNowResult | void;
   pendingApproval?: ReactNode;
   turnStartedAt?: number;
   sessionUsage?: SessionUsageResult | null;
@@ -120,6 +125,8 @@ export function MessageTimeline({
   deliveryNotices,
   loading = false,
   statusMessage,
+  retryWait,
+  onRetryNow,
   pendingApproval,
   turnStartedAt,
   sessionUsage,
@@ -654,6 +661,8 @@ export function MessageTimeline({
                         sessionUsage={isLast || isStreamingTarget ? sessionUsage : undefined}
                         progressModel={isLast || isStreamingTarget ? progressModel : undefined}
                         liveStatusMessage={isStreamingTarget ? liveStatusMessage : undefined}
+                        retryWait={isStreamingTarget ? retryWait : undefined}
+                        onRetryNow={isStreamingTarget ? onRetryNow : undefined}
                         speech={speechControls}
                         onRetry={retry}
                         actionPlan={actionPlans?.get(message.id)}
