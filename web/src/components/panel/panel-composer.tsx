@@ -52,6 +52,8 @@ import {
 import { composerPrefillAtom } from "@/stores/panel";
 import { composerSubmitShortcutAtom } from "@/stores/ui";
 import { GooseComposer } from "@/components/chat/goose-composer";
+import { recordComposerSendSnapshot } from "@/components/chat/send-transition";
+import { preloadRoute } from "@/lib/route-preload";
 import type {
   ComposerModelSelection,
   ComposerSubmitControls,
@@ -66,7 +68,11 @@ class UnconfiguredModelBlocked extends Error {
   }
 }
 
-export function PanelComposer() {
+export interface PanelComposerProps {
+  onSendingChange?: (sending: boolean) => void;
+}
+
+export function PanelComposer({ onSendingChange }: PanelComposerProps = {}) {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const {
@@ -122,6 +128,25 @@ export function PanelComposer() {
   const openPendingMemoryDialog = useSetAtom(openPendingMemoryDialogAtom);
   const composerSubmitShortcut = useAtomValue(composerSubmitShortcutAtom);
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    // Warm DetailRoute + markdown chunk while idle on home so the first prompt
+    // navigates without a Suspense fallback flash and runs the FLIP handoff cleanly.
+    let idleId: number | undefined;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    const warm = () => preloadRoute("/tasks/preload");
+    if (typeof window !== "undefined" && "requestIdleCallback" in window) {
+      idleId = window.requestIdleCallback(warm, { timeout: 1200 });
+    } else if (typeof window !== "undefined") {
+      timerId = setTimeout(warm, 120);
+    }
+    return () => {
+      mountedRef.current = false;
+      if (idleId !== undefined && typeof window !== "undefined") window.cancelIdleCallback(idleId);
+      if (timerId !== undefined) clearTimeout(timerId);
+    };
+  }, []);
   // Pre-warmed draft session (created by the effect below). Holds the backend
   // session id + the cwd (and profile) it was built for, so send only reuses it
   // while the requested workspace and profile still match.
@@ -306,6 +331,8 @@ export function PanelComposer() {
       throw new UnconfiguredModelBlocked();
     }
     setSending(true);
+    onSendingChange?.(true);
+    let opened = false;
     try {
       const draft = draftRef.current;
       const requestedCwd = payload.workspacePath?.trim() || "";
@@ -332,6 +359,15 @@ export function PanelComposer() {
         ...options,
         defaultModel: contextSelection,
         profile: profileOverride,
+        onBeforeOpen(sessionId) {
+          opened = true;
+          const box =
+            wrapperRef.current?.querySelector<HTMLElement>('[data-part="composer-box"]') ??
+            wrapperRef.current;
+          if (box) {
+            recordComposerSendSnapshot(sessionId, box.getBoundingClientRect());
+          }
+        },
       });
       if (targetFolder && createdSessionId) {
         assignSessionToFolder(createdSessionId, targetFolder.id, chatProfile);
@@ -343,7 +379,10 @@ export function PanelComposer() {
       }
       throw err;
     } finally {
-      setSending(false);
+      if (mountedRef.current) {
+        setSending(false);
+        if (!opened) onSendingChange?.(false);
+      }
     }
   }, [
     sending,
@@ -354,6 +393,7 @@ export function PanelComposer() {
     closeSession,
     commandsCatalog.commands,
     newTaskDraftKey,
+    onSendingChange,
     openPendingMemoryDialog,
     profileOverride,
     targetFolder,

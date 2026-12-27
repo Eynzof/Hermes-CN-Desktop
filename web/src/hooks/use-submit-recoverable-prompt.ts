@@ -12,6 +12,7 @@ import { rememberSessionProfile, sessionProfileOf, withProfileQuery } from "@/li
 import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { promptNoticeKey, promptNoticesAtom, replayModelBySessionAtom } from "@/stores/prompt-recovery";
 import { mergeHermesUIMessages, messagesResponseToHermesUIMessages } from "@/components/chat/message-adapter";
+import { markRecentlySentUserMessage } from "@/components/chat/send-transition";
 import { hasPromptReceipt, submitRecoverablePrompt } from "@/lib/prompt-delivery";
 import { confirmSessionModel } from "@/lib/confirm-session-model";
 import { useOptionalConfirm } from "@/lib/use-confirm";
@@ -112,6 +113,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
         mimeType: attachment.mimeType,
       })));
 
+    const userId = `live-user-${submittedAt}`;
     if (target.kind === "new") {
       // 乐观打开：先切到新会话、显示用户消息和「工作中」，模型确认（首次
       // config.set 要解析 provider 目录，实测冷启动约 2s，provider 多时更久）、
@@ -119,6 +121,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
       // 确认框照常弹出，确认前什么都不会发给模型；取消时这条消息标为未发送，
       // 可以「重新发送」。
       requireOriginalProfile();
+      markRecentlySentUserMessage(userId, { origin: "home", sessionId });
       beginPrompt(sessionId, optimisticDisplayText, submittedAt, optimisticDisplayImages);
       if (workspacePath) {
         rememberWorkspaceProject(workspacePath, undefined, { implicit: true });
@@ -126,7 +129,6 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
       }
       target.open();
     }
-    const userId = `live-user-${submittedAt}`;
     const noticeKey = promptNoticeKey(profile, target.sessionId, userId);
     let localCount = target.kind === "new" ? 1 : undefined;
     let boundary: number | null | undefined = target.kind === "new" ? null : undefined;
@@ -195,6 +197,9 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
             throw new Error("请等当前回复结束后重新发送");
           }
           const sameAttempt = optimisticSessionId === sessionId;
+          if (!retry) {
+            markRecentlySentUserMessage(userId, { origin: "detail", sessionId });
+          }
           beginPrompt(sessionId, optimisticDisplayText, submittedAt, optimisticDisplayImages, sameAttempt);
           if (!sameAttempt) localCount = store.get(chatRuntimeBySessionAtom)[sessionId]?.localPromptCount;
           optimisticSessionId = sessionId;

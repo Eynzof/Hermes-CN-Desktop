@@ -1342,6 +1342,7 @@ export function DetailRoute() {
             {stop?.waiting && <div role="status">正在停止…</div>}
             <GooseComposer
               key={routeDraftKey ?? taskId}
+              transitionSessionId={taskId}
               flushBottom
               sessionWorkspacePath={sessionWorkspace}
               sessionWorkspaceMissing={sessionWorkspaceMissing}

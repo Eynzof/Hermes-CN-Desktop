@@ -134,6 +134,7 @@ import { runtime } from "@/lib/runtime";
 import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
 import { ComposerModelButton } from "./goose-composer-reasoning";
 import { ComposerWorkspacePill } from "./composer-workspace-pill";
+import { useComposerSendLanding } from "./send-transition";
 import s from "./goose-composer.module.css";
 
 export interface ComposerHint {
@@ -204,6 +205,8 @@ interface GooseComposerProps {
   /** 对话的工作目录在磁盘上已经不存在（被移走或删掉）。 */
   sessionWorkspaceMissing?: boolean;
   voiceConfig?: Record<string, unknown> | null;
+  /** Session id for consuming a pending home->detail composer FLIP snapshot on mount. */
+  transitionSessionId?: string;
 }
 
 function messageFromError(error: unknown): string {
@@ -295,7 +298,10 @@ export function GooseComposer({
   onChangeSessionWorkspace,
   sessionWorkspaceMissing = false,
   voiceConfig = null,
+  transitionSessionId,
 }: GooseComposerProps) {
+  const composerBoxRef = useRef<HTMLDivElement>(null);
+  useComposerSendLanding(composerBoxRef, transitionSessionId);
   const navigate = useNavigate();
   const configuredSubmitShortcut = useAtomValue(composerSubmitShortcutAtom);
   const effectiveSubmitShortcut = submitShortcut ?? configuredSubmitShortcut;
@@ -1509,7 +1515,9 @@ export function GooseComposer({
         />
       ) : null}
       <div
+        ref={composerBoxRef}
         className={s.box}
+        data-part="composer-box"
         data-disabled={disabled}
         data-drag-active={dragActive}
         data-flush-bottom={flushBottom}
