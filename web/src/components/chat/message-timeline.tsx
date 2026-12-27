@@ -614,15 +614,22 @@ export function MessageTimeline({
 
           {(() => {
             let streamingAssistantIndex = -1;
+            let latestAssistantIndex = -1;
             for (let i = visibleMessages.length - 1; i >= mountedWindowStart; i -= 1) {
               const candidate = visibleMessages[i]!;
               if (
                 candidate.role === "assistant" &&
-                candidate.status === "streaming" &&
                 !isSkillInvocationText(candidate.text)
               ) {
-                streamingAssistantIndex = i;
-                break;
+                if (latestAssistantIndex === -1) {
+                  latestAssistantIndex = i;
+                }
+                if (streamingAssistantIndex === -1 && candidate.status === "streaming") {
+                  streamingAssistantIndex = i;
+                }
+                if (latestAssistantIndex !== -1 && streamingAssistantIndex !== -1) {
+                  break;
+                }
               }
             }
             const hasStreamingAssistant = streamingAssistantIndex >= mountedWindowStart;
@@ -638,6 +645,7 @@ export function MessageTimeline({
                   const showDate = !previous || formatDay(previous.createdAt) !== formatDay(message.createdAt);
                   const isLast = index === visibleMessages.length - 1;
                   const isStreamingTarget = index === streamingAssistantIndex;
+                  const isLatestAssistant = index === latestAssistantIndex;
                   // 只有最后一条错误给「重试」：更早的错误之后已经有新的回合了。
                   const retry = isLast && message.role === "system" && message.error ? onRetryError : undefined;
                   const isUserTurn = message.role === "user" && !isSkillInvocationText(message.text);
@@ -657,6 +665,7 @@ export function MessageTimeline({
                       <MessageBubble
                         message={message}
                         messageIndex={index}
+                        isLatestAssistant={isLatestAssistant}
                         turnStartedAt={isLast || isStreamingTarget ? turnStartedAt : undefined}
                         sessionUsage={isLast || isStreamingTarget ? sessionUsage : undefined}
                         progressModel={isLast || isStreamingTarget ? progressModel : undefined}

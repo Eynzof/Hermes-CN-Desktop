@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import { CtrlPlusIcon, NavAgentIcon } from "@hermes/icons";
@@ -29,9 +29,16 @@ function AgentItem({
   onRemove: () => void;
 }) {
   const [confirming, setConfirming] = useState(false);
+  const rowRef = useRef<HTMLLIElement | null>(null);
   return (
-    <li className={s.item} data-hidden={agent.hidden ? "true" : undefined}>
-      <AgentAvatar agent={agent} size={32} />
+    <li ref={rowRef} className={s.item} data-hidden={agent.hidden ? "true" : undefined}>
+      <AgentAvatar
+        agent={agent}
+        size={32}
+        tier="interactive"
+        state={agent.hidden ? "sleep" : "idle"}
+        trackRef={rowRef}
+      />
       <div className={s.itemText}>
         <div className={s.itemName}>
           <span>{agent.label}</span>
@@ -87,9 +94,15 @@ function ProfileItem({
   onAdd: () => void;
 }) {
   const label = agentLabel(profile, null);
+  const rowRef = useRef<HTMLLIElement | null>(null);
   return (
-    <li className={s.item}>
-      <AgentAvatar agent={{ name: profile.name, label, hasAvatar: profile.hasAvatar }} size={32} />
+    <li ref={rowRef} className={s.item}>
+      <AgentAvatar
+        agent={{ name: profile.name, label, hasAvatar: profile.hasAvatar }}
+        size={32}
+        tier="interactive"
+        trackRef={rowRef}
+      />
       <div className={s.itemText}>
         <div className={s.itemName}>
           <span>{label}</span>

@@ -2,7 +2,19 @@
 
 .sortableItem {
   position: relative;
+  margin-bottom: 0;
   touch-action: none;
+  transition: margin-bottom var(--h-duration-slow) var(--h-ease-standard);
+}
+
+.sortableItem:has(> [data-archive-phase="collapsing"]) {
+  margin-bottom: -4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sortableItem {
+    transition: none;
+  }
 }
 
 .sortableItem[data-dragging="true"] {

@@ -103,12 +103,86 @@
 
 .faces {
   display: inline-flex;
+  align-items: center;
   flex: 0 0 auto;
+  padding: 0 4px;
 }
 
-.faces > * + * {
-  margin-left: -8px;
+.faceCell {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  border-radius: var(--h-radius-sm);
   box-shadow: 0 0 0 2px var(--h-bg-pane);
+  transition: transform 240ms cubic-bezier(0.34, 1.4, 0.64, 1);
+  will-change: transform;
+}
+
+.faceCell + .faceCell {
+  margin-left: -8px;
+}
+
+.row:hover .faceCell:nth-child(1) {
+  transform: translateX(-16%) translateY(-4%) rotate(-3.5deg);
+  transition-delay: 0ms;
+}
+
+.row:hover .faceCell:nth-child(2) {
+  transform: translateX(-4%) translateY(-8%) rotate(-1deg);
+  transition-delay: 40ms;
+}
+
+.row:hover .faceCell:nth-child(3) {
+  transform: translateX(8%) translateY(-8%) rotate(1.5deg);
+  transition-delay: 80ms;
+}
+
+.row:hover .faceCell:nth-child(4) {
+  transform: translateX(20%) translateY(-4%) rotate(3.5deg);
+  transition-delay: 120ms;
+}
+
+.row:hover .faceCell:nth-child(1):nth-last-child(3) {
+  transform: translateX(-14%) translateY(-4%) rotate(-3.5deg);
+  transition-delay: 0ms;
+}
+
+.row:hover .faceCell:nth-child(2):nth-last-child(2) {
+  transform: translateX(0) translateY(-8%) rotate(0deg);
+  transition-delay: 40ms;
+}
+
+.row:hover .faceCell:nth-child(3):nth-last-child(1) {
+  transform: translateX(14%) translateY(-4%) rotate(3.5deg);
+  transition-delay: 80ms;
+}
+
+.row:hover .faceCell:nth-child(1):nth-last-child(2) {
+  transform: translateX(-10%) translateY(-4%) rotate(-3deg);
+  transition-delay: 0ms;
+}
+
+.row:hover .faceCell:nth-child(2):nth-last-child(1) {
+  transform: translateX(10%) translateY(-4%) rotate(3deg);
+  transition-delay: 40ms;
+}
+
+.row:hover .faceCell:only-child {
+  transform: translateY(-4%);
+  transition-delay: 0ms;
+}
+
+:global([data-blob-motion="off"]) .row:hover .faceCell {
+  transform: none !important;
+  transition-delay: 0ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .faceCell,
+  .row:hover .faceCell {
+    transform: none !important;
+    transition: none !important;
+  }
 }
 
 .rowText {

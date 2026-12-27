@@ -1,3 +1,4 @@
+import type { AvatarMotionOptions } from "@/components/bots/agent-avatar";
 import { BlobAvatar } from "@/components/bots/blob-avatar";
 import { blobIdOf } from "@/lib/bots/blob-avatars";
 
@@ -10,11 +11,24 @@ export function MemberAvatar({
   seed,
   size = 28,
   blob,
+  state,
+  tier,
+  trackRef,
+  enterDelayMs,
 }: {
   name: string;
   seed?: string;
   size?: number;
   blob?: string;
-}) {
-  return <BlobAvatar id={blob ?? blobIdOf(seed ?? name)} size={size} />;
+} & AvatarMotionOptions) {
+  return (
+    <BlobAvatar
+      id={blob ?? blobIdOf(seed ?? name)}
+      size={size}
+      state={state}
+      tier={tier}
+      trackRef={trackRef}
+      enterDelayMs={enterDelayMs}
+    />
+  );
 }

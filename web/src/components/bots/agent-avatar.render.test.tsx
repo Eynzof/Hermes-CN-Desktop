@@ -12,14 +12,22 @@ import { AgentAvatar, agentBlobAvatarUrl } from "./agent-avatar";
 afterEach(cleanup);
 
 describe("智能体头像", () => {
-  it("上传的图片显示不出来（坏图）时退回团子", () => {
-    const { container } = render(<AgentAvatar agent={{ name: "bob", label: "审稿人", hasAvatar: true }} />);
+  it("上传的图片保持静态；图片显示不出来（坏图）时退回具备活球能力的团子", () => {
+    const { container } = render(
+      <AgentAvatar agent={{ name: "bob", label: "审稿人", hasAvatar: true }} tier="hero" state="thinking" />,
+    );
     const img = container.querySelector("img");
     expect(img?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+    expect(container.querySelector("[data-blob]")).toBeNull();
 
     fireEvent.error(img!);
 
-    expect(container.querySelector("[data-blob]")?.getAttribute("data-blob")).toBe(blobIdOf("bob"));
+    const slot = container.querySelector("[data-blob]");
+    expect(slot?.getAttribute("data-blob")).toBe(blobIdOf("bob"));
+    expect(slot?.getAttribute("data-tier")).toBe("hero");
+    expect(slot?.getAttribute("data-state")).toBe("thinking");
+    expect(slot?.querySelector('svg [data-part="body"]')).toBeTruthy();
+    expect(slot?.querySelector('svg [data-part="eye-left"]')).toBeTruthy();
     expect(container.textContent).toBe("");
   });
 

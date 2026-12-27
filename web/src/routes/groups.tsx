@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import type { GroupRoom } from "@hermes/protocol";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import { CtrlPlusIcon, NavGroupsIcon } from "@hermes/icons";
 import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
@@ -34,6 +35,36 @@ const GATEWAY_HINT: Partial<Record<GroupGatewayPhase, string>> = {
   paused: "群聊服务没能启动，已有的群暂时看不到，成员也不会回复。",
   stopped: "群聊服务已停止，已有的群暂时看不到，成员也不会回复。",
 };
+
+function GroupListRow({ room, onOpen }: { room: GroupRoom; onOpen: () => void }) {
+  const rowRef = useRef<HTMLButtonElement | null>(null);
+  return (
+    <li>
+      <button ref={rowRef} type="button" className={s.row} onClick={onOpen}>
+        <span className={s.faces} aria-hidden="true">
+          {room.members.slice(0, 4).map((member, index) => (
+            <span key={member.member_id} className={s.faceCell}>
+              <ProfileAvatar
+                profile={member.profile || member.member_id}
+                size={24}
+                tier="subtle"
+                trackRef={rowRef}
+                enterDelayMs={index * 40}
+              />
+            </span>
+          ))}
+        </span>
+        <span className={s.rowText}>
+          <span className={s.rowName}>{room.name}</span>
+          <span className={s.rowMeta}>
+            {room.members.map(memberLabel).join("、")}
+          </span>
+        </span>
+        <time className={s.rowTime}>{updatedText(room.updated_at)}</time>
+      </button>
+    </li>
+  );
+}
 
 export function GroupsRoute() {
   useGroupsLiveSync();
@@ -168,22 +199,11 @@ export function GroupsRoute() {
         ) : list.length === 0 ? null : (
           <ul className={s.list}>
             {list.map((room) => (
-              <li key={room.room_id}>
-                <button type="button" className={s.row} onClick={() => navigate(`/groups/${encodeURIComponent(room.room_id)}`)}>
-                  <span className={s.faces} aria-hidden="true">
-                    {room.members.slice(0, 4).map((member) => (
-                      <ProfileAvatar key={member.member_id} profile={member.profile || member.member_id} size={24} />
-                    ))}
-                  </span>
-                  <span className={s.rowText}>
-                    <span className={s.rowName}>{room.name}</span>
-                    <span className={s.rowMeta}>
-                      {room.members.map(memberLabel).join("、")}
-                    </span>
-                  </span>
-                  <time className={s.rowTime}>{updatedText(room.updated_at)}</time>
-                </button>
-              </li>
+              <GroupListRow
+                key={room.room_id}
+                room={room}
+                onOpen={() => navigate(`/groups/${encodeURIComponent(room.room_id)}`)}
+              />
             ))}
           </ul>
         )}
