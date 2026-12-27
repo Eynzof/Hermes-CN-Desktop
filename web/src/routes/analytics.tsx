@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { ImRefreshIcon, SysAnalyticsIcon } from "@hermes/icons";
-import { Button, LoadingState } from "@hermes/shared-ui";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { ImRefreshIcon, SysAnalyticsIcon, SysGaugeIcon } from "@hermes/icons";
+import { Button, LoadingState, PageTabs, type PageTabItem } from "@hermes/shared-ui";
 import { SectionShell } from "./section-shell";
 import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
 import { useAnalytics } from "@/hooks/use-analytics";
@@ -195,13 +195,13 @@ function PaginationControls({
   );
 }
 
-function AnalyticsTabs({ active, onChange }: { active: AnalyticsTab; onChange: (tab: AnalyticsTab) => void }) {
-  return (
-    <div className={s.tabs} role="tablist" aria-label="数据分析视图">
-      <button type="button" role="tab" aria-selected={active === "overview"} data-active={active === "overview" ? "true" : undefined} onClick={() => onChange("overview")}>用量概览</button>
-      <button type="button" role="tab" aria-selected={active === "performance"} data-active={active === "performance" ? "true" : undefined} onClick={() => onChange("performance")}>性能指标</button>
-    </div>
-  );
+const ANALYTICS_TAB_ITEMS: readonly PageTabItem<AnalyticsTab>[] = [
+  { value: "overview", label: "用量概览", icon: <SysAnalyticsIcon size={16} /> },
+  { value: "performance", label: "性能指标", icon: <SysGaugeIcon size={16} /> },
+];
+
+function parseAnalyticsTab(raw: string | null): AnalyticsTab {
+  return raw === "performance" ? "performance" : "overview";
 }
 
 function TopSessionsTable({ sessions, onOpen }: { sessions: AnalyticsTopSessionView[]; onOpen: (id: string) => void }) {
@@ -463,7 +463,14 @@ function AnalyticsLoading() {
 
 export function AnalyticsRoute() {
   const [days, setDays] = useState(30);
-  const [activeTab, setActiveTab] = useState<AnalyticsTab>("overview");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = parseAnalyticsTab(searchParams.get("tab"));
+  const setActiveTab = (next: AnalyticsTab) => {
+    const params = new URLSearchParams(searchParams);
+    if (next === "overview") params.delete("tab");
+    else params.set("tab", next);
+    setSearchParams(params, { replace: true });
+  };
   const [turnStats, setTurnStats] = useState<UiTurnStats[]>([]);
   const [statsLoading, setStatsLoading] = useState(false);
   const [statsReloadKey, setStatsReloadKey] = useState(0);
@@ -510,7 +517,18 @@ export function AnalyticsRoute() {
   };
 
   return (
-    <SectionShell title="数据分析" sub={subtitle}>
+    <SectionShell
+      title="数据分析"
+      sub={subtitle}
+      tabs={(
+        <PageTabs
+          aria-label="数据分析视图"
+          items={ANALYTICS_TAB_ITEMS}
+          value={activeTab}
+          onValueChange={setActiveTab}
+        />
+      )}
+    >
       <div className={s.page}>
         <ContentActionStrip
           className={s.actionStrip}
@@ -573,37 +591,31 @@ export function AnalyticsRoute() {
           </div>
         ) : vm ? (
           vm.isEmpty ? (
-            <>
-              <AnalyticsTabs active={activeTab} onChange={setActiveTab} />
-              <div className={s.stateCard}>
-                <SysAnalyticsIcon size={24} />
-                <div>
-                  <strong>这段时间还没有用量</strong>
-                  <p>开始对话后，这里会显示 Token 用量、API 调用、缓存和模型性能。</p>
-                </div>
+            <div className={s.stateCard}>
+              <SysAnalyticsIcon size={24} />
+              <div>
+                <strong>这段时间还没有用量</strong>
+                <p>开始对话后，这里会显示 Token 用量、API 调用、缓存和模型性能。</p>
               </div>
-            </>
+            </div>
           ) : (
-            <>
-              <AnalyticsTabs active={activeTab} onChange={setActiveTab} />
-              {activeTab === "overview" ? (
-                <>
-                  <div className={s.kpiGrid}>
-                    {vm.kpis.map((kpi) => <KpiCard key={kpi.key} kpi={kpi} />)}
-                  </div>
+            activeTab === "overview" ? (
+              <>
+                <div className={s.kpiGrid}>
+                  {vm.kpis.map((kpi) => <KpiCard key={kpi.key} kpi={kpi} />)}
+                </div>
 
-                  <div className={s.mainGrid}>
-                    <TokenTrendChart daily={vm.daily} />
-                    <ModelTokenChart models={vm.models} />
-                  </div>
+                <div className={s.mainGrid}>
+                  <TokenTrendChart daily={vm.daily} />
+                  <ModelTokenChart models={vm.models} />
+                </div>
 
-                  <TopSessionsTable sessions={vm.topSessions} onOpen={(id) => navigate(`/tasks/${encodeURIComponent(id)}`)} />
-                  <DailyTable daily={vm.daily} />
-                </>
-              ) : perf ? (
-                <PerformancePanel perf={perf} statsLoading={statsLoading} onOpen={(id) => navigate(`/tasks/${encodeURIComponent(id)}`)} />
-              ) : null}
-            </>
+                <TopSessionsTable sessions={vm.topSessions} onOpen={(id) => navigate(`/tasks/${encodeURIComponent(id)}`)} />
+                <DailyTable daily={vm.daily} />
+              </>
+            ) : perf ? (
+              <PerformancePanel perf={perf} statsLoading={statsLoading} onOpen={(id) => navigate(`/tasks/${encodeURIComponent(id)}`)} />
+            ) : null
           )
         ) : null}
       </div>

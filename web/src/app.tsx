@@ -150,6 +150,7 @@ function BackendApp() {
             <Route path="/theme" element={bound(<ThemeRoute />)} />
             <Route path="/common" element={bound(<AdvancedRoute />)} />
             <Route path="/notifications" element={bound(<AdvancedRoute />)} />
+            <Route path="/security" element={bound(<AdvancedRoute />)} />
             <Route path="/config" element={bound(<AdvancedRoute />)} />
             <Route path="/connection" element={bound(<AdvancedRoute />)} />
             <Route path="/kernel" element={bound(<AdvancedRoute />)} />

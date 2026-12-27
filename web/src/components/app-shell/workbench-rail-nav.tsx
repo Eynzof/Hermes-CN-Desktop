@@ -83,7 +83,7 @@ const RAIL_PRIMARY_DEFS: Record<RailNavItemId, RailPrimaryDef> = {
   kanban: { id: "kanban", label: "看板", icon: NavKanbanIcon, path: "/kanban" },
   artifacts: { id: "artifacts", label: "产物库", icon: NavArtifactsIcon, path: "/artifacts" },
   config: { id: "config", label: "配置", icon: UiSlidersIcon, path: "/models", topTab: "skills" },
-  advanced: { id: "advanced", label: "高级", icon: UiSettingsIcon, path: "/health", topTab: "advanced" },
+  advanced: { id: "advanced", label: "高级", icon: UiSettingsIcon, path: "/common", topTab: "advanced" },
 };
 
 const CONFIG_TAB_DEF = TOP_TABS.find((t) => t.id === "skills")!;

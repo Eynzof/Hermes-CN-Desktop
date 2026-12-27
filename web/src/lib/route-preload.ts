@@ -130,6 +130,7 @@ export function routeKeyForPath(rawPath: string): RouteLoaderKey | null {
     path === "/theme" ||
     path === "/common" ||
     path === "/notifications" ||
+    path === "/security" ||
     path === "/config" ||
     path === "/connection" ||
     path === "/kernel" ||

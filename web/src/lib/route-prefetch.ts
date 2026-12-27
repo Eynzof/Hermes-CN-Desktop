@@ -68,7 +68,7 @@ export function tier1ResourcesForPath(rawPath: string): readonly Tier1Resource[]
   if (path === "/memory") return ["memory"];
   if (path === "/health") return ["config", "env", "model-info", "skills"];
   if (path === "/analytics") return ["analytics"];
-  if (path === "/common" || path === "/config") return ["config"];
+  if (path === "/common" || path === "/security" || path === "/config") return ["config"];
   return [];
 }
 

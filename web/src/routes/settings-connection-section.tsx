@@ -22,7 +22,8 @@ import { Alert, Button, Input, LoadingIndicator } from "@hermes/shared-ui";
 import { notifyConnectionAuthRestored } from "@/lib/connection-auth-events";
 import { runtime } from "@/lib/runtime";
 import { SettingsHero } from "./settings-hero";
-import { ManagedRuntimePanel } from "./managed-runtime-panel";
+import { ManagedKernelStrip } from "./managed-kernel-strip";
+import ks from "./managed-kernel-strip.module.css";
 import s from "./settings.module.css";
 
 interface SettingsSectionProps {
@@ -428,32 +429,6 @@ export function ConnectionSection({
         />
       )}
 
-      {!externalOnly && desktop?.openBrowserCompanion && !runtime.isNativeGateway() && (
-        <div className={s.connBrowserCompanion}>
-          <div className={s.connBrowserCompanionCopy}>
-            <div className={s.connBrowserCompanionTitle}>在浏览器中使用社区桌面版</div>
-            <div className={s.rowSub}>
-              由桌面端安全转发请求，不需要在浏览器里填写令牌。
-            </div>
-          </div>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => void handleOpenBrowser()}
-            loading={openingBrowser}
-            leadingIcon={<NavExternalIcon size={12} />}
-          >
-            在浏览器中打开社区桌面版
-          </Button>
-        </div>
-      )}
-
-      {browserMessage && (
-        <Alert className={s.connResult} tone={browserMessage.tone} size="sm">
-          {browserMessage.text}
-        </Alert>
-      )}
-
       {loadError && <div className={s.connResult} data-tone="error">{loadError}</div>}
 
       {envOverride && (
@@ -515,7 +490,7 @@ export function ConnectionSection({
         </div>
       )}
 
-      {!externalOnly && mode === "managed" && <ManagedRuntimePanel compact />}
+      {!externalOnly && mode === "managed" && <ManagedKernelStrip />}
 
       {mode === "local" && (
         <div className={s.row}>
@@ -741,6 +716,40 @@ export function ConnectionSection({
               改用远程服务器连接
             </Button>
           )}
+        </Alert>
+      )}
+
+      {!externalOnly && desktop?.openBrowserCompanion && !runtime.isNativeGateway() && (
+        <section className={ks.webAccessCard} aria-label="网页访问">
+          <div className={ks.webAccessHeader}>
+            <div>
+              <h3>网页访问</h3>
+              <p>通过浏览器安全访问当前 Hermes，平滑承接本机浏览器伴侣与后续远程网页访问能力。</p>
+            </div>
+          </div>
+          <div className={ks.webAccessRow}>
+            <div className={ks.webAccessRowCopy}>
+              <div className={ks.webAccessRowTitle}>在浏览器中使用社区桌面版</div>
+              <div className={ks.webAccessRowSub}>
+                由桌面端在本机安全转发请求，不需要在浏览器里手动填写令牌。
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void handleOpenBrowser()}
+              loading={openingBrowser}
+              leadingIcon={<NavExternalIcon size={12} />}
+            >
+              在浏览器中打开社区桌面版
+            </Button>
+          </div>
+        </section>
+      )}
+
+      {browserMessage && (
+        <Alert className={s.connResult} tone={browserMessage.tone} size="sm">
+          {browserMessage.text}
         </Alert>
       )}
     </div>

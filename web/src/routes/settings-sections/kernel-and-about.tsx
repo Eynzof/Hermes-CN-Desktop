@@ -123,7 +123,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
         title={isAttachedConnection ? `已连接${attachedConnectionLabel}` : isolationOk ? (process?.ownsProcess ? "内置内核正在运行" : "已连接到本机内核") : "正在读取内核状态…"}
         description={
           isAttachedConnection
-            ? `桌面端正连接着${isRemote ? "远程 Hermes" : "本机上另一个 Hermes"}（${rendererRuntime?.dashboardApiBaseUrl ?? rendererRuntime?.apiBaseUrl ?? "目标地址"}），对话和配置都来自那里，内置内核暂未使用。可以在“设置 → 连接”中切回内置内核。`
+            ? `桌面端正连接着${isRemote ? "远程 Hermes" : "本机上另一个 Hermes"}（${rendererRuntime?.dashboardApiBaseUrl ?? rendererRuntime?.apiBaseUrl ?? "目标地址"}），对话和配置都来自那里，内置内核暂未使用。可以在“连接与访问”中切回内置内核。`
             : isolationOk && process?.ownsProcess
               ? "正在使用桌面端自带的内核，由桌面端自动管理，数据都保存在桌面端自己的目录里。"
               : isolationOk

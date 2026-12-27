@@ -19,6 +19,7 @@ import {
 } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
 import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
+import { EngineTabs } from "@/components/app-shell/advanced-hub-tabs";
 import { SectionShell } from "./section-shell";
 import { useStatus } from "@/hooks/use-status";
 import { useCronJobs } from "@/hooks/use-cron";
@@ -236,7 +237,11 @@ export function BackgroundRoute() {
       : "未就绪";
 
   return (
-    <SectionShell title="后台服务" sub={overallLabel}>
+    <SectionShell
+      title="引擎与连接"
+      sub={overallLabel}
+      tabs={<EngineTabs active="background" />}
+    >
       <div className={s.stack}>
         <ContentActionStrip
           className={s.actionStrip}

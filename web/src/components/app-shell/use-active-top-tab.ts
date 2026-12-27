@@ -59,8 +59,10 @@ export function isMemorySystemRoute(path: string): boolean {
 const ADVANCED_ROUTES = [
   "/common",
   "/notifications",
+  "/security",
   "/config",
   "/connection",
+  "/background",
   "/kernel",
   "/env",
   "/about",
@@ -107,14 +109,13 @@ export const TOP_TABS: readonly TopTabDef[] = [
       path.startsWith("/console") ||
       path.startsWith("/coding-agents") ||
       isImRoute(path) ||
-      isRoute(path, "/background") ||
       isMemorySystemRoute(path),
   },
   {
     id: "advanced",
     num: "03",
     label: "高级",
-    href: "/health",
+    href: "/common",
     icon: UiSettingsIcon,
     matches: (path) =>
       path.startsWith("/health") ||

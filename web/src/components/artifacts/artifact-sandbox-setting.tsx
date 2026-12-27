@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useInRouterContext, useLocation } from "react-router-dom";
 import { SysShieldIcon } from "@hermes/icons";
 import {
   hasArtifactSandboxBridge,
@@ -6,6 +7,11 @@ import {
   useSetArtifactSandboxOffline,
 } from "@/hooks/use-artifacts";
 import s from "./artifacts.module.css";
+
+function useRouterHash(): string {
+  const inRouter = useInRouterContext();
+  return inRouter ? useLocation().hash : "";
+}
 
 /**
  * Settings control for the Rust loopback HTML preview sandbox pure-offline CSP
@@ -16,12 +22,18 @@ export function ArtifactSandboxOfflineSetting() {
   const supported = hasArtifactSandboxBridge();
   const sandboxQuery = useArtifactSandboxInfo(supported);
   const setOffline = useSetArtifactSandboxOffline();
+  const routerHash = useRouterHash();
   const [error, setError] = useState("");
   const sectionRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     const focusFromHash = () => {
-      if (typeof window === "undefined" || window.location.hash !== "#artifact-sandbox") return;
+      const matched =
+        routerHash === "#artifact-sandbox" ||
+        (typeof window !== "undefined" &&
+          (window.location.hash === "#artifact-sandbox" ||
+            window.location.hash.endsWith("#artifact-sandbox")));
+      if (!matched) return;
       window.requestAnimationFrame(() => {
         const el = sectionRef.current;
         if (!el) return;
@@ -32,7 +44,7 @@ export function ArtifactSandboxOfflineSetting() {
     focusFromHash();
     window.addEventListener("hashchange", focusFromHash);
     return () => window.removeEventListener("hashchange", focusFromHash);
-  }, []);
+  }, [routerHash]);
 
   const pureOffline = sandboxQuery.data?.pureOffline ?? false;
   const busy = setOffline.isPending || sandboxQuery.isLoading;

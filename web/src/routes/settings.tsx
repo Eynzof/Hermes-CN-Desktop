@@ -1,4 +1,4 @@
-export { GeneralSection, NotificationSection } from "./settings-sections/general-and-approval";
+export { GeneralSection, NotificationSection, SecuritySection } from "./settings-sections/general-and-approval";
 export { ThemeSection } from "./settings-sections/theme-section";
 export {
   ConfigSection,

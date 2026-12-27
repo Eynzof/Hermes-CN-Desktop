@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useAtom, useAtomValue } from "jotai";
-import { useNavigate } from "react-router-dom";
+import { useInRouterContext, useLocation, useNavigate } from "react-router-dom";
 import {
-  CtrlCloseIcon,
-  DocUploadIcon,
   SysShieldOkIcon,
   SysWarnIcon,
 } from "@hermes/icons";
@@ -13,13 +11,8 @@ import { useConfig, useConfigDefaults, useConfigSchema, useSaveConfig } from "@/
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { isYoloModeSupported, useSetYoloMode, useYoloMode } from "@/hooks/use-yolo-mode";
 import {
-  DEFAULT_ASSISTANT_BLOB_ID,
-  DEFAULT_ASSISTANT_DISPLAY_NAME,
-  assistantAvatarDataUrlAtom,
-  assistantDisplayNameAtom,
   composerSubmitShortcutAtom,
   discreteWheelSmoothAtom,
-  normalizeAssistantDisplayName,
   notifyOnApprovalAtom,
   notifyOnCompleteAtom,
   notifyOnCronAtom,
@@ -44,57 +37,47 @@ import { buildNestedConfigUpdate, mergeConfigUpdate } from "@/lib/config-update"
 import { composerModifiedEnterLabel, type ComposerSubmitShortcut } from "@/lib/composer-submit-shortcut";
 import { TELEMETRY_PRIVACY_URL, TELEMETRY_SETTINGS_SUMMARY } from "@/lib/telemetry";
 import { detectHostOS } from "@/lib/runtime";
-import { BlobAvatar } from "@/components/bots/blob-avatar";
 import { ArtifactSandboxOfflineSetting } from "@/components/artifacts/artifact-sandbox-setting";
 import s from "../settings.module.css";
 import { RadioGroup, Row, getNestedValue, type SettingsSectionProps } from "./shared";
 
+function RouteLinkButton({ to, children }: { to: string; children: string }) {
+  const inRouter = useInRouterContext();
+  if (!inRouter) {
+    return (
+      <Button
+        type="button"
+        variant="outline"
+        onClick={() => {
+          window.location.hash = `#${to}`;
+        }}
+      >
+        {children}
+      </Button>
+    );
+  }
+  return <RouterNavButton to={to}>{children}</RouterNavButton>;
+}
+
+function RouterNavButton({ to, children }: { to: string; children: string }) {
+  const navigate = useNavigate();
+  return (
+    <Button type="button" variant="outline" onClick={() => navigate(to)}>
+      {children}
+    </Button>
+  );
+}
+
 export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
   const [showReasoning, setShowReasoning] = useAtom(showReasoningAtom);
   const [discreteWheelSmooth, setDiscreteWheelSmooth] = useAtom(discreteWheelSmoothAtom);
-  const [telemetryEnabled, setTelemetryEnabled] = useAtom(telemetryEnabledAtom);
   const isMac = detectHostOS() === "macos";
   const [composerSubmitShortcut, setComposerSubmitShortcut] = useAtom(composerSubmitShortcutAtom);
-  const [assistantDisplayName, setAssistantDisplayName] = useAtom(assistantDisplayNameAtom);
-  const [assistantAvatarDataUrl, setAssistantAvatarDataUrl] = useAtom(assistantAvatarDataUrlAtom);
   const autostart = useAutostart();
-  const avatarInputRef = useRef<HTMLInputElement | null>(null);
-  const [assistantProfileError, setAssistantProfileError] = useState("");
 
-  const handleAssistantNameChange = (value: string) => {
-    setAssistantProfileError("");
-    setAssistantDisplayName(value);
-  };
-
-  const handleAvatarFile = async (file: File | undefined) => {
-    if (!file) return;
-    setAssistantProfileError("");
-    if (!file.type.startsWith("image/")) {
-      setAssistantProfileError("请选择 PNG、JPG、WebP、GIF 或 SVG 格式的图片。");
-      return;
-    }
-    if (file.size > 2 * 1024 * 1024) {
-      setAssistantProfileError("头像图片不能超过 2 MB。");
-      return;
-    }
-    try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result ?? ""));
-        reader.onerror = () => reject(reader.error ?? new Error("读取头像失败"));
-        reader.readAsDataURL(file);
-      });
-      if (!dataUrl.startsWith("data:image/")) {
-        setAssistantProfileError("不支持这种图片格式，请换一张试试。");
-        return;
-      }
-      setAssistantAvatarDataUrl(dataUrl);
-    } catch (error) {
-      setAssistantProfileError(error instanceof Error ? error.message : "读取头像失败");
-    } finally {
-      if (avatarInputRef.current) avatarInputRef.current.value = "";
-    }
-  };
+  const backgroundSummary = autostart.supported
+    ? `开机自启当前${autostart.enabled ? "已开启" : "未开启"}${autostart.note ? `（${autostart.note}）` : ""}；后台常驻、唤醒重连与电源保活统一在「引擎与连接 → 后台服务」中管理。`
+    : "开机自启、后台常驻与电源保活统一在「引擎与连接 → 后台服务」中管理。";
 
   return (
     <div className={s.commonStack}>
@@ -109,11 +92,6 @@ export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
           <Row label="发送快捷键" sub="控制对话输入框的提交方式；未触发发送的 Enter 会保留为换行。" right={
             <RadioGroup value={composerSubmitShortcut} options={[{ value: "enter", label: "Enter 发送" }, { value: "ctrl-enter", label: `${composerModifiedEnterLabel()} 发送` }]} onChange={(v) => setComposerSubmitShortcut(v as ComposerSubmitShortcut)} />
           } />
-          {autostart.supported && (
-            <Row label="开机自启" sub={autostart.note || "登录系统后自动启动，不弹出窗口，从托盘图标打开"} right={
-              <RadioGroup value={autostart.enabled ? "on" : "off"} options={[{ value: "off", label: "关闭" }, { value: "on", label: "开启" }]} onChange={(v) => void autostart.setEnabled(v === "on")} />
-            } />
-          )}
           {isMac && (
             <Row
               label="鼠标滚轮无级平滑"
@@ -131,70 +109,60 @@ export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
       </section>
 
       <section className={s.commonGroup}>
-        <h3 className={s.commonGroupTitle}>助手外观</h3>
+        <h3 className={s.commonGroupTitle}>开机自启与后台保活</h3>
         <div className={s.rowGroup}>
-          <Row label="Hermes 名称" sub="显示在 Hermes 回复上方的名字，留空则用“Hermes”。" right={
-            <div className={s.assistantProfileControl}>
-              <input
-                className={s.assistantNameInput}
-                value={assistantDisplayName === DEFAULT_ASSISTANT_DISPLAY_NAME ? "" : assistantDisplayName}
-                placeholder={DEFAULT_ASSISTANT_DISPLAY_NAME}
-                maxLength={40}
-                onChange={(event) => handleAssistantNameChange(event.target.value)}
-                onBlur={(event) => setAssistantDisplayName(normalizeAssistantDisplayName(event.target.value))}
-              />
-              {assistantDisplayName !== DEFAULT_ASSISTANT_DISPLAY_NAME ? (
-                <button
-                  type="button"
-                  className={s.iconPlainButton}
-                  onClick={() => handleAssistantNameChange("")}
-                  title="恢复默认名称"
-                >
-                  <CtrlCloseIcon size={12} />
-                </button>
-              ) : null}
-            </div>
-          } />
-          <Row label="Hermes 头像" sub="显示在 Hermes 的回复旁边，未自定义时使用默认头像。" right={
-            <div className={s.assistantAvatarControl}>
-              <input
-                ref={avatarInputRef}
-                className={s.hiddenFileInput}
-                type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
-                onChange={(event) => void handleAvatarFile(event.target.files?.[0])}
-              />
-              {assistantAvatarDataUrl ? (
-                <img className={s.assistantAvatarPreview} src={assistantAvatarDataUrl} alt="Hermes 头像预览" />
-              ) : (
-                <span className={s.assistantAvatarPlaceholder} title="当前使用默认小团子头像">
-                  <BlobAvatar id={DEFAULT_ASSISTANT_BLOB_ID} size={36} tier="hero" />
-                </span>
-              )}
-              <button type="button" className={s.btn} onClick={() => avatarInputRef.current?.click()}>
-                <DocUploadIcon size={12} /> 上传
-              </button>
-              {assistantAvatarDataUrl ? (
-                <button type="button" className={s.btn} onClick={() => { setAssistantProfileError(""); setAssistantAvatarDataUrl(""); }}>
-                  移除
-                </button>
-              ) : null}
-            </div>
-          } />
+          <Row
+            label="后台服务与开机自启"
+            sub={backgroundSummary}
+            right={<RouteLinkButton to="/background">前往后台服务</RouteLinkButton>}
+          />
         </div>
-        {assistantProfileError ? <p className={s.assistantProfileError}>{assistantProfileError}</p> : null}
-        <p className={s.assistantProfileStorageHint}>名称和头像只影响桌面端的显示，不会改变模型本身。清空名称、移除头像即可恢复默认。</p>
+      </section>
+    </div>
+  );
+}
+
+/* ── Security & Privacy ──────────────────────────────────────────────── */
+
+export function SecuritySection({ showHeading = true }: SettingsSectionProps) {
+  const [telemetryEnabled, setTelemetryEnabled] = useAtom(telemetryEnabledAtom);
+
+  return (
+    <div className={s.commonStack}>
+      {showHeading && <h2 className={s.heading}>安全与隐私</h2>}
+
+      <section className={s.commonGroup}>
+        <h3 className={s.commonGroupTitle}>执行审批与沙箱边界</h3>
+        <ApprovalModeSection />
+        <ArtifactSandboxOfflineSetting />
       </section>
 
       <section className={s.commonGroup}>
-        <h3 className={s.commonGroupTitle}>安全与隐私</h3>
+        <h3 className={s.commonGroupTitle}>隐私与统计</h3>
         <div className={s.rowGroup}>
-          <Row label="使用统计" sub={<>{TELEMETRY_SETTINGS_SUMMARY}<button type="button" className={s.inlineLinkButton} onClick={() => void openExternalUrl(TELEMETRY_PRIVACY_URL)}>隐私说明</button></>} right={
-            <RadioGroup value={telemetryEnabled ? "on" : "off"} options={[{ value: "off", label: "关闭" }, { value: "on", label: "开启" }]} onChange={(v) => setTelemetryEnabled(v === "on")} />
-          } />
+          <Row
+            label="使用统计"
+            sub={
+              <>
+                {TELEMETRY_SETTINGS_SUMMARY}
+                <button
+                  type="button"
+                  className={s.inlineLinkButton}
+                  onClick={() => void openExternalUrl(TELEMETRY_PRIVACY_URL)}
+                >
+                  隐私说明
+                </button>
+              </>
+            }
+            right={
+              <RadioGroup
+                value={telemetryEnabled ? "on" : "off"}
+                options={[{ value: "off", label: "关闭" }, { value: "on", label: "开启" }]}
+                onChange={(v) => setTelemetryEnabled(v === "on")}
+              />
+            }
+          />
         </div>
-        <ArtifactSandboxOfflineSetting />
-        <ApprovalModeSection />
       </section>
     </div>
   );
@@ -321,6 +289,7 @@ const APPROVAL_MODE_DESC: Record<ApprovalMode, string> = {
 function ApprovalModeSection() {
   const activeProfile = useActiveProfileName();
   const navigate = useNavigate();
+  const location = useLocation();
   const { data: config } = useConfig();
   const { data: schema } = useConfigSchema();
   const { data: configDefaults } = useConfigDefaults();
@@ -349,18 +318,23 @@ function ApprovalModeSection() {
 
   useEffect(() => {
     const focusFromHash = () => {
-      if (window.location.hash !== "#approval-mode") return;
+      const matched =
+        location.hash === "#approval-mode" ||
+        (typeof window !== "undefined" &&
+          (window.location.hash === "#approval-mode" ||
+            window.location.hash.endsWith("#approval-mode")));
+      if (!matched) return;
       window.requestAnimationFrame(() => {
         const el = sectionRef.current;
         if (!el) return;
-        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.scrollIntoView?.({ behavior: "smooth", block: "center" });
         el.focus({ preventScroll: true });
       });
     };
     focusFromHash();
     window.addEventListener("hashchange", focusFromHash);
     return () => window.removeEventListener("hashchange", focusFromHash);
-  }, []);
+  }, [location.hash]);
 
   const saveApprovalMode = async (mode: ApprovalMode) => {
     if (!config) throw new Error("配置还没加载完，请稍后再试");

@@ -48,12 +48,41 @@ describe("command palette item building and filtering", () => {
       .toEqual({ type: "navigate", to: "/guide?replay=1" });
   });
 
-  it("opens the theme page from interface zoom and font size searches", () => {
-    for (const query of ["字体大小", "字号", "缩放", "放大", "缩小", "font size", "zoom", "scale", "bigger", "smaller"]) {
-      expect(groupLabels(query)).toContain("界面缩放与字号");
+  it("opens the theme page from interface zoom, font size, appearance, and blob motion searches", () => {
+    for (const query of ["字体大小", "字号", "缩放", "放大", "缩小", "小团子动效", "外观", "font size", "zoom", "scale", "bigger", "smaller", "motion"]) {
+      expect(groupLabels(query)).toContain("偏好设置 · 外观与主题");
     }
     expect(COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-interface-scale")?.action)
       .toEqual({ type: "navigate", to: "/theme" });
+  });
+
+  it("exposes direct commands for every advanced hub sub-tab with Chinese and English aliases", () => {
+    const expectedEntries: Array<[string, string, string[]]> = [
+      ["command-settings", "/common", ["常规", "preferences"]],
+      ["command-interface-scale", "/theme", ["外观", "appearance"]],
+      ["command-notifications", "/notifications", ["通知", "notifications"]],
+      ["command-security", "/security", ["安全与隐私", "approval", "yolo"]],
+      ["command-artifact-sandbox-offline", "/security#artifact-sandbox", ["纯离线", "sandbox"]],
+      ["command-connection", "/connection", ["连接与访问", "远程网页访问", "connection"]],
+      ["command-background", "/background", ["后台服务", "autostart"]],
+      ["command-kernel", "/kernel", ["内核管理", "kernel"]],
+      ["command-config-yaml", "/config", ["高级参数", "config.yaml"]],
+      ["command-analytics", "/analytics", ["数据分析", "analytics"]],
+      ["command-health", "/health", ["健康检查", "health"]],
+      ["command-env", "/env", ["本机环境", "environment"]],
+      ["command-logs", "/logs", ["运行日志", "logs"]],
+      ["command-debug", "/debug", ["调试与排障", "debug", "诊断包"]],
+      ["command-updates", "/updates", ["软件更新", "updates"]],
+      ["command-about", "/about", ["关于", "about"]],
+    ];
+
+    for (const [id, expectedTo, queries] of expectedEntries) {
+      const cmd = COMMAND_PALETTE_COMMANDS.find((item) => item.id === id);
+      expect(cmd?.action).toEqual({ type: "navigate", to: expectedTo });
+      for (const query of queries) {
+        expect(groupLabels(query)).toContain(cmd!.label);
+      }
+    }
   });
 
   it("includes a Kanban command that navigates to the desktop guide route", () => {
