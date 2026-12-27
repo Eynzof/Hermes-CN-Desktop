@@ -9,7 +9,7 @@ import { DemoWanderMemoryClient } from './demo';
 
 describe('DemoWanderMemoryClient chat keyword simulation', () => {
   it('generates keywords when no lexical match exists and grounds on re-scored memories', async () => {
-    const client = new DemoWanderMemoryClient();
+    const client = new DemoWanderMemoryClient({ delayScale: 0 });
     const res = await client.chat('quantum entanglement');
     expect(res.reply).toContain('search keywords');
     expect(res.dreamed_keywords).toBeDefined();
@@ -18,7 +18,7 @@ describe('DemoWanderMemoryClient chat keyword simulation', () => {
   });
 
   it('returns empty trace fields when a lexical match exists', async () => {
-    const client = new DemoWanderMemoryClient();
+    const client = new DemoWanderMemoryClient({ delayScale: 0 });
     const res = await client.chat('peanuts');
     expect(res.reply).toContain('Based on what I remember');
     expect(res.dreamed_keywords).toEqual([]);
@@ -26,7 +26,7 @@ describe('DemoWanderMemoryClient chat keyword simulation', () => {
   });
 
   it('keeps the nothing-relevant message when the store is empty', async () => {
-    const client = new DemoWanderMemoryClient();
+    const client = new DemoWanderMemoryClient({ delayScale: 0 });
     for (const m of (await client.list()).results) await client.delete(m.id);
     const res = await client.chat('anything');
     expect(res.reply).toContain('nothing relevant');
@@ -35,7 +35,7 @@ describe('DemoWanderMemoryClient chat keyword simulation', () => {
   });
 
   it('chatStream returns the same contract object while streaming deltas', async () => {
-    const client = new DemoWanderMemoryClient();
+    const client = new DemoWanderMemoryClient({ delayScale: 0 });
     const deltas: string[] = [];
     const res = await client.chatStream('quantum entanglement', (d) => deltas.push(d));
     expect(deltas.length).toBeGreaterThan(0);
@@ -48,7 +48,7 @@ describe('DemoWanderMemoryClient chat keyword simulation', () => {
 
 describe('DemoWanderMemoryClient CRUD contract', () => {
   it('addMemory stores a new memory and search finds it', async () => {
-    const client = new DemoWanderMemoryClient();
+    const client = new DemoWanderMemoryClient({ delayScale: 0 });
     const before = (await client.list()).results.length;
     const { memory, collision } = await client.addMemory('海盐咖啡是用户的独特偏好', { type: 'preference' });
     expect(collision.stored_new).toBe(true);
@@ -66,7 +66,7 @@ describe('DemoWanderMemoryClient CRUD contract', () => {
   });
 
   it('addMemory rejects an empty text with bad_request', async () => {
-    const client = new DemoWanderMemoryClient();
+    const client = new DemoWanderMemoryClient({ delayScale: 0 });
     const err = await client.addMemory('   ').catch((e) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect(err.code).toBe('bad_request');
@@ -74,14 +74,14 @@ describe('DemoWanderMemoryClient CRUD contract', () => {
   });
 
   it('simulates a collision: a near-duplicate supersedes the existing memory', async () => {
-    const client = new DemoWanderMemoryClient();
+    const client = new DemoWanderMemoryClient({ delayScale: 0 });
     const { collision } = await client.addMemory('The user is allergic to peanuts — always check ingredients.');
     expect(collision.deleted).toBeGreaterThan(0);
     expect(collision.stored_new).toBe(false);
   });
 
   it('delete removes the memory; deleting it again raises not_found', async () => {
-    const client = new DemoWanderMemoryClient();
+    const client = new DemoWanderMemoryClient({ delayScale: 0 });
     const { memory } = await client.addMemory('临时记忆，稍后删除');
     await client.delete(memory.id);
     const err = await client.get(memory.id).catch((e) => e);
@@ -92,7 +92,7 @@ describe('DemoWanderMemoryClient CRUD contract', () => {
   });
 
   it('chat validates the query and maintenance reports the store size', async () => {
-    const client = new DemoWanderMemoryClient();
+    const client = new DemoWanderMemoryClient({ delayScale: 0 });
     const err = await client.chat('').catch((e) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect(err.code).toBe('bad_request');
@@ -101,7 +101,7 @@ describe('DemoWanderMemoryClient CRUD contract', () => {
   });
 
   it('reports the demo mode and streaming availability', () => {
-    const client = new DemoWanderMemoryClient();
+    const client = new DemoWanderMemoryClient({ delayScale: 0 });
     expect(client.mode).toBe('demo');
     expect(client.streamingAvailable()).toBe(true);
     const unsub = client.onWsStateChange!(() => {});

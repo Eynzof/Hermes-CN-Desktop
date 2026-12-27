@@ -73,7 +73,7 @@ function wrapperFor(queryClient: QueryClient) {
 
 /** Wire a fresh DemoWanderMemoryClient as the singleton and return it. */
 function setDemoClient(): DemoWanderMemoryClient {
-  const client = new DemoWanderMemoryClient();
+  const client = new DemoWanderMemoryClient({ delayScale: 0 });
   clientState.__setClient(client);
   return client;
 }
@@ -306,22 +306,36 @@ describe('useWanderMemoryChatStream', () => {
   });
 
   it('cancel() marks the last message [cancelled] and later deltas are dropped', async () => {
-    setDemoClient();
+    let emitDelta!: (delta: string) => void;
+    let finishStream!: (res: ChatResponse) => void;
+    clientState.__setClient({
+      mode: 'demo',
+      streamingAvailable: () => true,
+      chatStream: (_query: string, onDelta?: (delta: string) => void) =>
+        new Promise<ChatResponse>((resolve) => {
+          emitDelta = (delta) => onDelta?.(delta);
+          finishStream = resolve;
+        }),
+      chat: () => Promise.reject(new Error('chat must not be used when streaming is available')),
+    } as unknown as WanderMemoryClient);
     const { result } = renderHook(() => useWanderMemoryChatStream(), {
       wrapper: wrapperFor(createTestQueryClient()),
     });
 
     act(() => result.current.send('peanuts'));
 
-    // Wait until at least a few deltas arrived (demo emits words every 24 ms).
-    await waitFor(
-      () => {
-        const messages = chatStore.get(wanderMemoryChatMessagesAtom);
-        expect(messages.length).toBe(2);
-        expect(messages[1]?.text.length).toBeGreaterThan(5);
-      },
-      { timeout: 8000 },
-    );
+    // Emit initial chunks before cancelling.
+    await waitFor(() => expect(emitDelta).toBeDefined());
+    act(() => {
+      emitDelta('Based ');
+      emitDelta('on what ');
+    });
+
+    await waitFor(() => {
+      const messages = chatStore.get(wanderMemoryChatMessagesAtom);
+      expect(messages.length).toBe(2);
+      expect(messages[1]?.text.length).toBeGreaterThan(5);
+    });
 
     act(() => result.current.cancel());
 
@@ -331,9 +345,17 @@ describe('useWanderMemoryChatStream', () => {
     expect(result.current.isStreaming).toBe(false);
     const textAfterCancel = messages[1]?.text;
 
-    // The server generation keeps running (not cancellable), but its deltas /
+    // The server generation keeps running (not cancellable), but its late deltas /
     // finalize must never touch the transcript again.
-    await new Promise((resolve) => setTimeout(resolve, 1600));
+    await act(async () => {
+      emitDelta('I remember about peanuts');
+      finishStream({
+        reply: 'Based on what I remember about peanuts',
+        dreamed_keywords: [],
+        grounded_memories: [],
+      });
+      await Promise.resolve();
+    });
     messages = chatStore.get(wanderMemoryChatMessagesAtom);
     expect(messages[1]?.text).toBe(textAfterCancel);
     expect(messages[1]?.streaming).toBe(false);

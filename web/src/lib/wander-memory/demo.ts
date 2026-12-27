@@ -49,15 +49,27 @@ function tokenize(text: string): string[] {
     .filter((t) => t.length > 1 || /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(t));
 }
 
+export interface DemoWanderMemoryClientOptions {
+  /** Scale factor for simulated latency (default 1; pass 0 in tests). */
+  delayScale?: number;
+}
+
 export class DemoWanderMemoryClient implements WanderMemoryClient {
   readonly mode = 'demo' as const;
   private store = new Map<string, MemoryItem>();
+  private readonly delayScale: number;
 
-  constructor() {
+  constructor(options: DemoWanderMemoryClientOptions = {}) {
+    this.delayScale = options.delayScale ?? 1;
     for (const s of SEED) {
       const id = shortId();
       this.store.set(id, { id, memory: s.memory, metadata: s.metadata });
     }
+  }
+
+  private wait(ms: number): Promise<void> {
+    const scaled = Math.round(ms * this.delayScale);
+    return scaled > 0 ? delay(scaled) : Promise.resolve();
   }
 
   streamingAvailable(): boolean {
@@ -70,12 +82,12 @@ export class DemoWanderMemoryClient implements WanderMemoryClient {
   }
 
   async health(): Promise<HealthResponse> {
-    await delay(120);
+    await this.wait(120);
     return { status: 'ok', backends: { cuda: true, vulkan: true }, model: 'demo-llm-9B (simulated)' };
   }
 
   async backends(): Promise<BackendsResponse> {
-    await delay(80);
+    await this.wait(80);
     return {
       devices: [
         { backend: 'cuda', index: 0, name: 'Simulated GPU 0', total_mib: 24576 },
@@ -85,7 +97,7 @@ export class DemoWanderMemoryClient implements WanderMemoryClient {
   }
 
   async models(): Promise<ModelsResponse> {
-    await delay(80);
+    await this.wait(80);
     return { model: 'demo-llm-9B (simulated)', reasoning: 'off' };
   }
 
@@ -119,7 +131,7 @@ export class DemoWanderMemoryClient implements WanderMemoryClient {
 
   async addMemory(text: string, metadata?: Record<string, unknown>): Promise<AddMemoryResponse> {
     if (!text.trim()) throw new ApiError('bad_request', "field 'text' must be a non-empty string", 400);
-    await delay(500); // 0–1 LLM calls on the real path
+    await this.wait(500); // 0–1 LLM calls on the real path
     const collision = this.simulateCollision(text);
     const id = shortId();
     const memory: MemoryItem = {
@@ -133,7 +145,7 @@ export class DemoWanderMemoryClient implements WanderMemoryClient {
 
   async addDialogue(dialogue: string): Promise<AddDialogueResponse> {
     if (!dialogue.trim()) throw new ApiError('bad_request', "field 'dialogue' must be a non-empty string", 400);
-    await delay(1400); // longest path: extraction + N collision calls
+    await this.wait(1400); // longest path: extraction + N collision calls
     // demo extraction: split into utterances, keep the "memorable" ones
     let lines: string[];
     try {
@@ -161,7 +173,7 @@ export class DemoWanderMemoryClient implements WanderMemoryClient {
   }
 
   async search(query: string, topK?: number): Promise<SearchResponse> {
-    await delay(150);
+    await this.wait(150);
     const k = topK ?? 5;
     const scored = [...this.store.values()]
       .map((item) => ({ item, s: this.score(query, item) }))
@@ -172,19 +184,19 @@ export class DemoWanderMemoryClient implements WanderMemoryClient {
   }
 
   async list(): Promise<SearchResponse> {
-    await delay(120);
+    await this.wait(120);
     return { results: [...this.store.values()].reverse() };
   }
 
   async get(id: string): Promise<GetMemoryResponse> {
-    await delay(80);
+    await this.wait(80);
     const memory = this.store.get(id);
     if (!memory) throw new ApiError('not_found', `no memory with id '${id}'`, 404);
     return { memory };
   }
 
   async delete(id: string): Promise<void> {
-    await delay(100);
+    await this.wait(100);
     if (!this.store.delete(id)) throw new ApiError('not_found', `no memory with id '${id}'`, 404);
   }
 
@@ -255,25 +267,25 @@ export class DemoWanderMemoryClient implements WanderMemoryClient {
 
   async chat(query: string): Promise<ChatResponse> {
     if (!query.trim()) throw new ApiError('bad_request', "field 'query' must be a non-empty string", 400);
-    await delay(900);
+    await this.wait(900);
     return this.composeReply(query);
   }
 
   /** Simulated delta/done streaming — the done reply is authoritative (§5.3). */
   async chatStream(query: string, onDelta: (delta: string) => void): Promise<ChatResponse> {
     if (!query.trim()) throw new ApiError('bad_request', "field 'query' must be a non-empty string", 400);
-    await delay(400);
+    await this.wait(400);
     const result = this.composeReply(query);
     const words = result.reply.split(/(?<=\s)/); // keep whitespace attached
     for (const w of words) {
-      await delay(24);
+      await this.wait(24);
       onDelta(w);
     }
     return result;
   }
 
   async maintenance(): Promise<MaintenanceResponse> {
-    await delay(600);
+    await this.wait(600);
     return { total: this.store.size, errors: [] };
   }
 }

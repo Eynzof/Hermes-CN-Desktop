@@ -39,14 +39,26 @@ function connect() {
       }
     };
 
+    const clearPendingTimers = () => {
+      for (const p of pending.values()) clearTimeout(p.timer);
+      pending.clear();
+    };
+
     ws.onopen = () => resolveConn(api);
-    ws.onerror = () => reject(new Error("WebSocket error"));
-    ws.onclose = () => reject(new Error("WebSocket closed early"));
+    ws.onerror = () => {
+      clearPendingTimers();
+      reject(new Error("WebSocket error"));
+    };
+    ws.onclose = () => {
+      clearPendingTimers();
+      reject(new Error("WebSocket closed early"));
+    };
     ws.onmessage = (msg) => {
       const frame = JSON.parse(msg.data);
       if (frame.id != null && pending.has(String(frame.id))) {
         const p = pending.get(String(frame.id));
         pending.delete(String(frame.id));
+        clearTimeout(p.timer);
         frame.error ? p.reject(new Error(frame.error.message)) : p.resolve(frame.result);
         return;
       }
@@ -76,11 +88,11 @@ function connect() {
       request(method, params = {}) {
         const id = `s${nextId++}`;
         return new Promise((res, rej) => {
-          pending.set(id, { resolve: res, reject: rej });
-          ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
-          setTimeout(() => {
+          const timer = setTimeout(() => {
             if (pending.delete(id)) rej(new Error(`RPC timeout: ${method}`));
           }, 30_000);
+          pending.set(id, { resolve: res, reject: rej, timer });
+          ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
         });
       },
       eventCursor: () => events.length,
@@ -129,7 +141,10 @@ function connect() {
           tick();
         });
       },
-      close: () => ws.close(),
+      close: () => {
+        clearPendingTimers();
+        ws.close();
+      },
     };
   });
 }
