@@ -1,20 +1,20 @@
 import { useMemo, useState, type ReactNode } from "react";
 import {
-  Activity,
-  AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  FolderOpen,
-  RefreshCw,
-  ServerCog,
-  ShieldCheck,
-  SlidersHorizontal,
-  Sparkles,
-  Wrench,
-  XCircle,
-} from "lucide-react";
+  AiSkillsIcon,
+  AiToolsIcon,
+  CtrlArrowRightIcon,
+  CtrlChevronDownIcon,
+  CtrlChevronUpIcon,
+  DocFolderOpenIcon,
+  ImGatewayIcon,
+  ImRefreshIcon,
+  SysActivityIcon,
+  SysFailIcon,
+  SysShieldOkIcon,
+  SysSuccessIcon,
+  SysWarnIcon,
+  UiSlidersIcon,
+} from "@hermes/icons";
 import { useNavigate } from "react-router-dom";
 import { Button } from "@hermes/shared-ui";
 import { useStatus } from "@/hooks/use-status";
@@ -95,9 +95,9 @@ function toneLabel(tone: Tone): string {
 }
 
 function toneIcon(tone: Tone, size = 16): ReactNode {
-  if (tone === "ok") return <CheckCircle2 size={size} />;
-  if (tone === "warn") return <AlertTriangle size={size} />;
-  return <XCircle size={size} />;
+  if (tone === "ok") return <SysSuccessIcon size={size} />;
+  if (tone === "warn") return <SysWarnIcon size={size} />;
+  return <SysFailIcon size={size} />;
 }
 
 function groupTitle(group: HealthGroup): string {
@@ -113,9 +113,9 @@ function groupSub(group: HealthGroup): string {
 }
 
 function groupIcon(group: HealthGroup): ReactNode {
-  if (group === "runtime") return <ServerCog size={16} />;
-  if (group === "model") return <SlidersHorizontal size={16} />;
-  return <Sparkles size={16} />;
+  if (group === "runtime") return <ImGatewayIcon size={16} />;
+  if (group === "model") return <UiSlidersIcon size={16} />;
+  return <AiSkillsIcon size={16} />;
 }
 
 function groupTone(items: HealthItem[]): Tone {
@@ -248,7 +248,7 @@ function HealthItemCard({ item, onNavigate }: { item: HealthItem; onNavigate: (t
       {item.actionTo && (
         <span className={s.itemAction}>
           {item.actionLabel ?? "去处理"}
-          <ArrowRight size={12} aria-hidden="true" />
+          <CtrlArrowRightIcon size={12} aria-hidden="true" />
         </span>
       )}
     </>
@@ -549,7 +549,7 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
               type="button"
               onClick={refreshAll}
               loading={isRefreshing}
-              leadingIcon={<RefreshCw size={12} aria-hidden="true" />}
+              leadingIcon={<ImRefreshIcon size={12} aria-hidden="true" />}
             >
               刷新检查
             </Button>
@@ -571,7 +571,7 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
               type="button"
               onClick={openHermesHome}
               disabled={!status?.hermes_home || !window.hermesDesktop?.openWorkspacePath}
-              leadingIcon={<FolderOpen size={12} aria-hidden="true" />}
+              leadingIcon={<DocFolderOpenIcon size={12} aria-hidden="true" />}
             >
               打开 HERMES_HOME
             </Button>
@@ -608,7 +608,7 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
           <aside className={s.aside} aria-label="健康检查建议">
             <div className={s.asideCard}>
               <div className={s.asideHead}>
-                <Wrench size={16} aria-hidden="true" />
+                <AiToolsIcon size={16} aria-hidden="true" />
                 <span>建议处理顺序</span>
               </div>
               {attentionItems.length > 0 ? (
@@ -627,13 +627,13 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
                         <strong>{item.label}</strong>
                         <span>{item.sub ?? item.value}</span>
                       </span>
-                      {item.actionTo && <ArrowRight size={12} aria-hidden="true" />}
+                      {item.actionTo && <CtrlArrowRightIcon size={12} aria-hidden="true" />}
                     </button>
                   ))}
                 </div>
               ) : (
                 <div className={s.emptyState}>
-                  <ShieldCheck size={20} aria-hidden="true" />
+                  <SysShieldOkIcon size={20} aria-hidden="true" />
                   <span>没有需要处理的问题，可以直接开始对话。</span>
                 </div>
               )}
@@ -641,7 +641,7 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
 
             <div className={s.asideCard}>
               <div className={s.asideHead}>
-                <Activity size={16} aria-hidden="true" />
+                <SysActivityIcon size={16} aria-hidden="true" />
                 <span>刷新节奏</span>
               </div>
               <p className={s.asideText}>
@@ -673,7 +673,7 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
         </div>
         <span className={s.compactMeta}>
           <span>{expandedAll ? "收起详情" : "展开全部"}</span>
-          {expandedAll ? <ChevronUp size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
+          {expandedAll ? <CtrlChevronUpIcon size={12} aria-hidden="true" /> : <CtrlChevronDownIcon size={12} aria-hidden="true" />}
         </span>
       </button>
       {visibleCompactItems.length > 0 ? (

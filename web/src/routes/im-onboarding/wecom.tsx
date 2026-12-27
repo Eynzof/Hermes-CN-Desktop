@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { RefreshCw, Save, ScanLine } from "lucide-react";
+import { ChatSaveIcon, ImQrScanIcon, ImRefreshIcon } from "@hermes/icons";
 import type {
   ImOnboardingApplyResult,
   MessagingPlatformInfo,
@@ -254,10 +254,10 @@ export function WecomRoute() {
           </div>
           <div className={s.sectionActions}>
             <button className={s.btn} type="button" onClick={start} disabled={busy}>
-              <ScanLine size={16} />{showQr ? (flow ? "刷新二维码" : "生成二维码") : "重新扫码"}
+              <ImQrScanIcon size={16} />{showQr ? (flow ? "刷新二维码" : "生成二维码") : "重新扫码"}
             </button>
             <button className={s.btn} type="button" onClick={onboarding.pollOnce} disabled={!onboarding.polling || busy}>
-              <RefreshCw size={16} />立即检查
+              <ImRefreshIcon size={16} />立即检查
             </button>
             <small className={s.scopeNote}>保存前会通过企业微信长连接预检一次凭据；若凭据未变且网关已在线则跳过预检，避免互踢。</small>
           </div>
@@ -310,7 +310,7 @@ export function WecomRoute() {
                 </div>
                 <div className={s.sectionActions}>
                   <button className={`${s.btn} ${s.primary}`} type="button" onClick={saveManual} disabled={busy || !botId.trim() || !botSecret.trim()}>
-                    <Save size={16} />验证并保存
+                    <ChatSaveIcon size={16} />验证并保存
                   </button>
                 </div>
                 <QrSaveFeedback

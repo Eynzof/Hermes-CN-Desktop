@@ -5,31 +5,30 @@ import { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback, typ
 import { useAtom, useAtomValue } from "jotai";
 import { useNavigate } from "react-router-dom";
 import {
-  Activity,
-  AlertTriangle,
-  ArrowUpRight,
-  Bug,
-  Building2,
-  Cable,
-  CheckCircle2,
-  Copy,
-  ExternalLink as ExternalLinkIcon,
-  FolderOpen,
-  GitCommit,
-  GitFork,
-  Globe2,
-  Heart,
-  Info,
-  MessageCircle,
-  RefreshCw,
-  Download,
-  RotateCcw,
-  Server,
-  ShieldCheck,
-  Terminal,
-  Upload,
-  X,
-} from "lucide-react";
+  AiGitBranchIcon,
+  AiTerminalIcon,
+  ChatCopyIcon,
+  ChatForkIcon,
+  CtrlCloseIcon,
+  DocDownloadIcon,
+  DocFolderOpenIcon,
+  DocUploadIcon,
+  ImChatBubbleIcon,
+  ImConnectIcon,
+  ImGatewayIcon,
+  ImNetworkIcon,
+  ImRefreshIcon,
+  ImResetIcon,
+  NavExternalIcon,
+  SysActivityIcon,
+  SysDebugIcon,
+  SysInfoIcon,
+  SysShieldOkIcon,
+  SysSuccessIcon,
+  SysWarnIcon,
+  UiCommunityIcon,
+  UiOrgIcon,
+} from "@hermes/icons";
 import { Alert, Button, Dialog, Field, Input, LoadingState, Select, StatusDot, useTheme, type ThemeConfig } from "@hermes/shared-ui";
 import { useConfig, useConfigDefaults, useConfigSchema, useSaveConfig } from "@/hooks/use-config";
 import { useSkills, useToggleSkill } from "@/hooks/use-skills";
@@ -185,7 +184,7 @@ export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
                   onClick={() => handleAssistantNameChange("")}
                   title="恢复默认名称"
                 >
-                  <X size={12} />
+                  <CtrlCloseIcon size={12} />
                 </button>
               ) : null}
             </div>
@@ -207,7 +206,7 @@ export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
                 </span>
               )}
               <button type="button" className={s.btn} onClick={() => avatarInputRef.current?.click()}>
-                <Upload size={12} /> 上传
+                <DocUploadIcon size={12} /> 上传
               </button>
               {assistantAvatarDataUrl ? (
                 <button type="button" className={s.btn} onClick={() => { setAssistantProfileError(""); setAssistantAvatarDataUrl(""); }}>
@@ -696,7 +695,7 @@ function ApprovalModeSection() {
       aria-labelledby="approval-mode-title"
     >
       <div className={s.approvalModeHead}>
-        <ShieldCheck size={16} aria-hidden="true" />
+        <SysShieldOkIcon size={16} aria-hidden="true" />
         <div>
           <h3 id="approval-mode-title">危险命令审批模式</h3>
           <p>决定有风险的命令要不要先问你。修改只对之后的命令生效，已经弹出的确认请自行处理。</p>
@@ -756,7 +755,7 @@ function ApprovalModeSection() {
           <Dialog.Overlay />
           <Dialog.Content className={s.dangerDialog} aria-describedby="yolo-confirm-desc">
             <Dialog.Title className={s.dangerDialogTitle}>
-              <AlertTriangle size={16} aria-hidden="true" />
+              <SysWarnIcon size={16} aria-hidden="true" />
               确认开启 YOLO 模式？
             </Dialog.Title>
             <Dialog.Description id="yolo-confirm-desc" className={s.dangerDialogBody}>
@@ -931,7 +930,7 @@ export function SkillsSection() {
   const toggleSkill = useToggleSkill();
   const [filter, setFilter] = useState("");
   const refreshButton = (
-    <Button variant="outline" type="button" onClick={() => void refetch()} loading={isFetching} leadingIcon={<RefreshCw size={12} />}>
+    <Button variant="outline" type="button" onClick={() => void refetch()} loading={isFetching} leadingIcon={<ImRefreshIcon size={12} />}>
       刷新
     </Button>
   );
@@ -1340,7 +1339,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
       {showHeading && <h2 className={s.heading}>内核</h2>}
       <SettingsHero
         ok={isAttachedConnection || isolationOk}
-        icon={isRemote ? <Globe2 size={24} /> : isLocalConnection ? <Cable size={24} /> : isolationOk ? <ShieldCheck size={24} /> : <Bug size={24} />}
+        icon={isRemote ? <ImNetworkIcon size={24} /> : isLocalConnection ? <ImConnectIcon size={24} /> : isolationOk ? <SysShieldOkIcon size={24} /> : <SysDebugIcon size={24} />}
         eyebrow="Hermes Agent 中文社区桌面版内核"
         title={isAttachedConnection ? `已连接${attachedConnectionLabel}` : isolationOk ? (process?.ownsProcess ? "内置内核正在运行" : "已连接到本机内核") : "正在读取内核状态…"}
         description={
@@ -1368,7 +1367,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
       <ManagedRuntimePanel />
 
       <div className={s.debugActionBar}>
-        <Button variant="outline" type="button" onClick={handleRefreshAll} loading={refreshing} leadingIcon={<RefreshCw size={12} />}>
+        <Button variant="outline" type="button" onClick={handleRefreshAll} loading={refreshing} leadingIcon={<ImRefreshIcon size={12} />}>
           刷新状态
         </Button>
         <DiagnosticCopyButton text={() => JSON.stringify(diagnostics, null, 2)} />
@@ -1379,7 +1378,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
           disabled={isRemote || !hermesHomePath || !window.hermesDesktop?.openWorkspacePath}
           title={isRemote ? "远程 Hermes 的主目录不在这台电脑上" : undefined}
         >
-          <FolderOpen size={12} />
+          <DocFolderOpenIcon size={12} />
           打开 HERMES_HOME
         </Button>
         <Button
@@ -1388,7 +1387,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
           onClick={() => handleOpenPath(runtimeRootPath, "内核目录")}
           disabled={!runtimeRootPath || !window.hermesDesktop?.openWorkspacePath}
         >
-          <FolderOpen size={12} />
+          <DocFolderOpenIcon size={12} />
           打开内核目录
         </Button>
         <Button
@@ -1399,7 +1398,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
           title={isAttachedConnection ? "外部 Hermes 的网关由它自己管理" : gatewayRestartTitle(gatewayRestart.phase, gatewayRestart.message)}
           aria-busy={gatewayRestart.busy}
         >
-          <RotateCcw size={12} />
+          <ImResetIcon size={12} />
           {gatewayRestart.phase === "idle" ? "重启网关" : gatewayRestartButtonLabel(gatewayRestart.phase)}
         </Button>
       </div>
@@ -1411,7 +1410,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
       )}
 
       <div className={s.aboutDebugGrid}>
-        <DebugCard icon={<Server size={16} />} title="内核进程" sub="内核子进程与连接状态" wide>
+        <DebugCard icon={<ImGatewayIcon size={16} />} title="内核进程" sub="内核子进程与连接状态" wide>
           <div className={s.runtimeGrid}>
             <RuntimeField label="托管方式" value={process ? (process.ownsProcess ? "由桌面端启动" : info?.mode === "managed" ? "连接到已在运行的内置内核" : "复用外部进程") : "—"} />
             <RuntimeField label="PID" value={process?.pid ? String(process.pid) : "—"} mono />
@@ -1435,7 +1434,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
           {process?.commandLine && (
             <div className={s.commandBlock}>
               <div className={s.commandBlockHeader}>
-                <span><Terminal size={12} /> 启动命令</span>
+                <span><AiTerminalIcon size={12} /> 启动命令</span>
                 <CopyButton className={s.inlineCopyButton} text={process.commandLine}>复制</CopyButton>
               </div>
               <code>{process.commandLine}</code>
@@ -1443,7 +1442,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
           )}
         </DebugCard>
 
-        <DebugCard icon={<ShieldCheck size={16} />} title="内置内核" sub="当前内置的 hermes-agent-cn 版本" wide>
+        <DebugCard icon={<SysShieldOkIcon size={16} />} title="内置内核" sub="当前内置的 hermes-agent-cn 版本" wide>
           {hasRuntimeBridge ? (
             <>
               <div className={s.runtimeGrid}>
@@ -1480,7 +1479,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
           )}
         </DebugCard>
 
-        <DebugCard icon={<Activity size={16} />} title="内核与网关" sub="内核服务与消息网关的运行状态" wide>
+        <DebugCard icon={<SysActivityIcon size={16} />} title="内核与网关" sub="内核服务与消息网关的运行状态" wide>
           <div className={s.runtimeGrid}>
             <RuntimeField label="Hermes Agent" value={status ? `${status.version} (${status.release_date})` : "…"} />
             <RuntimeField label="活跃对话" value={String(status?.active_sessions ?? 0)} />
@@ -1505,7 +1504,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
           )}
         </DebugCard>
 
-        <DebugCard icon={<GitCommit size={16} />} title="最近提交" sub="内核源码仓库最近的 5 次提交" wide>
+        <DebugCard icon={<AiGitBranchIcon size={16} />} title="最近提交" sub="内核源码仓库最近的 5 次提交" wide>
           {source?.recentCommits.length ? (
             <div className={s.commitList}>
               {source.recentCommits.map((commit) => {
@@ -1514,7 +1513,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
                   <div key={commit.hash} className={s.commitItem} data-active={active}>
                     <div className={s.commitHash}>
                       <code>{commit.shortHash}</code>
-                      {active && <span><CheckCircle2 size={12} /> 已安装</span>}
+                      {active && <span><SysSuccessIcon size={12} /> 已安装</span>}
                     </div>
                     <div className={s.commitSubject}>{commit.subject}</div>
                     <div className={s.commitMeta}>{commit.author} · {formatDateTime(commit.date)}</div>
@@ -1527,7 +1526,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
           )}
         </DebugCard>
 
-        <DebugCard icon={<Terminal size={16} />} title="路径与隔离" sub="确认内置内核没有用到系统里装的 hermes-agent" wide>
+        <DebugCard icon={<AiTerminalIcon size={16} />} title="路径与隔离" sub="确认内置内核没有用到系统里装的 hermes-agent" wide>
           <div className={s.runtimeGrid}>
             <RuntimeField label="runtimeRoot" value={info?.runtimeRoot ?? "—"} mono wide />
             <RuntimeField label="current.json" value={info?.currentRecordPath ?? "—"} mono wide />
@@ -1593,10 +1592,10 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
         </div>
         <div className={s.aboutBrandActions}>
           <Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/updates"; }}>
-            <RefreshCw size={12} />查看软件更新
+            <ImRefreshIcon size={12} />查看软件更新
           </Button>
           <Button variant="outline" onClick={() => void openExternalUrl(aboutConfig.brand.downloadUrl)}>
-            <ExternalLinkIcon size={12} />{aboutConfig.brand.downloadButtonLabel}
+            <NavExternalIcon size={12} />{aboutConfig.brand.downloadButtonLabel}
           </Button>
         </div>
       </div>
@@ -1617,7 +1616,7 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
 
       <div className={s.aboutDebugGrid}>
         <DebugCard
-          icon={<Building2 size={16} />}
+          icon={<UiOrgIcon size={16} />}
           title={aboutConfig.business.title}
           sub={aboutConfig.business.subtitle}
           wide
@@ -1646,7 +1645,7 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
         </DebugCard>
 
         <DebugCard
-          icon={<MessageCircle size={16} />}
+          icon={<ImChatBubbleIcon size={16} />}
           title={aboutConfig.community.title}
           sub={aboutConfig.community.subtitle}
           wide
@@ -1688,7 +1687,7 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
           </div>
         </DebugCard>
 
-        <DebugCard icon={<Heart size={16} />} title="致谢与许可" sub="贡献者、支持方与字体署名">
+        <DebugCard icon={<UiCommunityIcon size={16} />} title="致谢与许可" sub="贡献者、支持方与字体署名">
           <div className={s.thanksText}>
             <p>
               感谢 Hermes Agent 官方
@@ -1710,7 +1709,7 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
           </div>
         </DebugCard>
 
-        <DebugCard icon={<Bug size={16} />} title="开发者工具" sub="可用快捷键打开浏览器开发者工具">
+        <DebugCard icon={<SysDebugIcon size={16} />} title="开发者工具" sub="可用快捷键打开浏览器开发者工具">
           <div className={s.runtimeGrid}>
             <RuntimeField label="开发者模式" value="默认开启" />
             <RuntimeField label="打开快捷键" value={devtoolsShortcut} mono />
@@ -1740,7 +1739,7 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
               }}
             >
               <span className={s.legalRowLabel}>{item.label}</span>
-              <ArrowUpRight className={s.legalRowIcon} size={16} aria-hidden="true" />
+              <NavExternalIcon className={s.legalRowIcon} size={16} aria-hidden="true" />
             </a>
           ))}
         </div>
@@ -1858,7 +1857,7 @@ function ExternalTextLink({ href, children }: { href: string; children: React.Re
       }}
     >
       {children}
-      <ExternalLinkIcon size={12} aria-hidden="true" />
+      <NavExternalIcon size={12} aria-hidden="true" />
     </a>
   );
 }

@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useSoftwareUpdate } from "@/hooks/use-software-update";
-import { Download, PackageX, Play, RefreshCw, RotateCcw, Settings2, Square, Trash2 } from "lucide-react";
+import {
+  ChatDeleteIcon,
+  ChatPlayIcon,
+  ChatStopIcon,
+  DocDownloadIcon,
+  ImRefreshIcon,
+  ImResetIcon,
+  SysOfflineIcon,
+  UiSlidersIcon,
+} from "@hermes/icons";
 import type { RuntimeControlResult, UpdateConfig, UpdateCredentialStatus } from "@hermes/protocol";
 import { Alert, Button, LoadingIndicator, Select } from "@hermes/shared-ui";
 import { resolveManagedRuntimePresentation } from "@/lib/managed-runtime-presentation";
@@ -270,7 +279,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
       {presentation.unavailable && (
         <div className={s.uninstalledState} role="status">
           <span className={s.uninstalledIcon} aria-hidden="true">
-            <PackageX size={24} />
+            <SysOfflineIcon size={24} />
           </span>
           <div>
             <strong>{presentation.explicitlyUninstalled ? "内置内核已卸载" : "内置内核尚未安装"}</strong>
@@ -297,7 +306,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
             onClick={() => void run("install", desktop?.installManagedRuntime?.bind(desktop), "内置内核已安装，暂未启动。")}
             disabled={anyBusy}
           >
-            {busy === "install" ? <LoadingIndicator size="xs" /> : <Download size={12} />}
+            {busy === "install" ? <LoadingIndicator size="xs" /> : <DocDownloadIcon size={12} />}
             {presentation.installLabel}
           </Button>
         )}
@@ -308,7 +317,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
             onClick={() => void run("start", desktop?.startManagedRuntime?.bind(desktop), "内置内核已启动。")}
             disabled={anyBusy}
           >
-            {busy === "start" ? <LoadingIndicator size="xs" /> : <Play size={12} />}
+            {busy === "start" ? <LoadingIndicator size="xs" /> : <ChatPlayIcon size={12} />}
             启动内核
           </Button>
         )}
@@ -318,13 +327,13 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
             onClick={() => void run("stop", desktop?.stopManagedRuntime?.bind(desktop), "内置内核已停止。")}
             disabled={anyBusy}
           >
-            {busy === "stop" ? <LoadingIndicator size="xs" /> : <Square size={12} />}
+            {busy === "stop" ? <LoadingIndicator size="xs" /> : <ChatStopIcon size={12} />}
             停止内核
           </Button>
         )}
         {presentation.showSwitch && (
           <Button variant="solid" tone="accent" onClick={() => void switchToManaged()} disabled={anyBusy}>
-            {busy === "switch" ? <LoadingIndicator size="xs" /> : <Play size={12} />}
+            {busy === "switch" ? <LoadingIndicator size="xs" /> : <ChatPlayIcon size={12} />}
             启动并切换到内置内核
           </Button>
         )}
@@ -334,7 +343,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
             onClick={() => void run("reinstall", desktop?.reinstallManagedRuntime?.bind(desktop), attached ? "内核文件已重装，未启动。" : "内置内核已重装。")}
             disabled={anyBusy}
           >
-            {busy === "reinstall" ? <LoadingIndicator size="xs" /> : <RotateCcw size={12} />}
+            {busy === "reinstall" ? <LoadingIndicator size="xs" /> : <ImResetIcon size={12} />}
             重装内核
           </Button>
         )}
@@ -356,12 +365,12 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
             }}
             disabled={anyBusy}
           >
-            {busy === "uninstall" ? <LoadingIndicator size="xs" /> : <Trash2 size={12} />}
+            {busy === "uninstall" ? <LoadingIndicator size="xs" /> : <ChatDeleteIcon size={12} />}
             卸载内核
           </Button>
         )}
         <Button variant="ghost" onClick={() => void refresh()} disabled={anyBusy}>
-          {busy === "refresh" ? <LoadingIndicator size="xs" /> : <RefreshCw size={12} />}
+          {busy === "refresh" ? <LoadingIndicator size="xs" /> : <ImRefreshIcon size={12} />}
           刷新
         </Button>
       </div>
@@ -377,7 +386,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
               onClick={() => void handleHotUpdateBackend()}
               disabled={anyBusy || hotUpdate.isPending}
             >
-              {hotUpdate.isPending ? <LoadingIndicator size="xs" /> : <RefreshCw size={12} />}
+              {hotUpdate.isPending ? <LoadingIndicator size="xs" /> : <ImRefreshIcon size={12} />}
               热更新内核（开发用）
             </Button>
           )}
@@ -388,7 +397,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
                 onClick={() => void handleCheckUpdate()}
                 disabled={anyBusy || updates.busy}
               >
-                {updates.busy ? <LoadingIndicator size="xs" /> : <RefreshCw size={12} />}
+                {updates.busy ? <LoadingIndicator size="xs" /> : <ImRefreshIcon size={12} />}
                 检查桌面应用更新
               </Button>
               <Button
@@ -399,7 +408,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
                   anyBusy || updates.busy || !updates.state.targets.some((target) => target.kind === "app")
                 }
               >
-                {updates.busy ? <LoadingIndicator size="xs" /> : <Download size={12} />}
+                {updates.busy ? <LoadingIndicator size="xs" /> : <DocDownloadIcon size={12} />}
                 下载桌面应用更新
               </Button>
               <Button
@@ -410,7 +419,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
                 }}
                 disabled={anyBusy}
               >
-                <Settings2 size={12} />
+                <UiSlidersIcon size={12} />
                 更新源设置
               </Button>
             </>
@@ -425,7 +434,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
             onClick={() => void handleUiCheckUpdate()}
             disabled={anyBusy || updates.busy}
           >
-            {updates.busy ? <LoadingIndicator size="xs" /> : <RefreshCw size={12} />}
+            {updates.busy ? <LoadingIndicator size="xs" /> : <ImRefreshIcon size={12} />}
             检查界面更新
           </Button>
           <Button
@@ -434,7 +443,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
             onClick={() => void handleUiInstallUpdate()}
             disabled={anyBusy || updates.busy || !updates.state.targets.some((target) => target.kind === "ui")}
           >
-            {updates.busy ? <LoadingIndicator size="xs" /> : <Download size={12} />}
+            {updates.busy ? <LoadingIndicator size="xs" /> : <DocDownloadIcon size={12} />}
             下载界面更新
           </Button>
           <Button
@@ -442,7 +451,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
             onClick={() => void handleUiRollback()}
             disabled={anyBusy || updates.busy}
           >
-            {updates.busy ? <LoadingIndicator size="xs" /> : <RotateCcw size={12} />}
+            {updates.busy ? <LoadingIndicator size="xs" /> : <ImResetIcon size={12} />}
             回退界面
           </Button>
         </div>

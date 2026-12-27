@@ -1,4 +1,9 @@
-import { AlertTriangle, Shield, ShieldAlert, Zap } from "lucide-react";
+import {
+  AiTurboIcon,
+  SysShieldAlertIcon,
+  SysShieldIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
 import { GatewayRpcError } from "@/lib/gateway-client";
 import s from "./session-yolo-toggle.module.css";
 
@@ -43,7 +48,7 @@ export function SessionYoloToggle({
         title="全局审批模式已开启 YOLO（全部会话均免确认）。点击前往设置调整全局模式。"
         aria-label="全局 YOLO 已开启，前往审批模式设置"
       >
-        <ShieldAlert size={12} aria-hidden="true" />
+        <SysShieldAlertIcon size={12} aria-hidden="true" />
         <span>全局 YOLO</span>
       </button>
     );
@@ -69,9 +74,9 @@ export function SessionYoloToggle({
       onClick={() => onToggle(!active)}
     >
       {active ? (
-        <Zap size={12} aria-hidden="true" />
+        <AiTurboIcon size={12} aria-hidden="true" />
       ) : (
-        <Shield size={12} aria-hidden="true" />
+        <SysShieldIcon size={12} aria-hidden="true" />
       )}
       <span>{active ? "本会话 YOLO 已开" : "本会话自动放行"}</span>
     </button>
@@ -104,7 +109,7 @@ export function SessionYoloBanner({
         data-testid="session-yolo-notice"
       >
         <div className={s.bannerText}>
-          <AlertTriangle size={12} aria-hidden="true" />
+          <SysWarnIcon size={12} aria-hidden="true" />
           <span>{notice}</span>
         </div>
         {onDismissNotice ? (
@@ -125,7 +130,7 @@ export function SessionYoloBanner({
       data-testid="session-yolo-banner"
     >
       <div className={s.bannerText}>
-        <Zap size={12} aria-hidden="true" />
+        <AiTurboIcon size={12} aria-hidden="true" />
         <span>
           <strong>当前会话免确认 (YOLO) 已开启</strong> · 仅作用于本会话（免重启生效，切回其他会话不受影响），高风险操作将自动放行。
         </span>

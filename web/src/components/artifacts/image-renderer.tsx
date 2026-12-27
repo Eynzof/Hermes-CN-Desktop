@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
 import {
-  ChevronLeft,
-  ChevronRight,
-  Download,
-  Maximize2,
-  Minus,
-  Plus,
-  RotateCcw,
-  X,
-} from "lucide-react";
+  ChatExpandIcon,
+  CtrlChevronLeftIcon,
+  CtrlChevronRightIcon,
+  CtrlCloseIcon,
+  CtrlMinusIcon,
+  CtrlPlusIcon,
+  DocDownloadIcon,
+  ImResetIcon,
+} from "@hermes/icons";
 import s from "./artifacts.module.css";
 
 const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3] as const;
@@ -73,7 +73,7 @@ export function ImageLightbox({ items, index, onIndexChange, onClose }: ImageLig
             disabled={zoomIdx <= 0}
             aria-label="缩小图片"
           >
-            <Minus size={12} aria-hidden="true" />
+            <CtrlMinusIcon size={12} aria-hidden="true" />
           </button>
           <span className={s.zoomLabel}>{Math.round(zoom * 100)}%</span>
           <button
@@ -83,14 +83,14 @@ export function ImageLightbox({ items, index, onIndexChange, onClose }: ImageLig
             disabled={zoomIdx >= ZOOM_STEPS.length - 1}
             aria-label="放大图片"
           >
-            <Plus size={12} aria-hidden="true" />
+            <CtrlPlusIcon size={12} aria-hidden="true" />
           </button>
           <button type="button" className={s.actionBtn} onClick={() => setZoomIdx(2)}>
-            <RotateCcw size={12} aria-hidden="true" />
+            <ImResetIcon size={12} aria-hidden="true" />
             重置
           </button>
           <button type="button" className={s.actionBtn} onClick={onClose} aria-label="关闭全屏预览">
-            <X size={16} aria-hidden="true" />
+            <CtrlCloseIcon size={16} aria-hidden="true" />
             关闭
           </button>
         </div>
@@ -104,7 +104,7 @@ export function ImageLightbox({ items, index, onIndexChange, onClose }: ImageLig
             aria-label="上一张图片"
             onClick={() => onIndexChange?.((clamped - 1 + items.length) % items.length)}
           >
-            <ChevronLeft size={20} aria-hidden="true" />
+            <CtrlChevronLeftIcon size={20} aria-hidden="true" />
           </button>
         ) : null}
 
@@ -121,7 +121,7 @@ export function ImageLightbox({ items, index, onIndexChange, onClose }: ImageLig
             aria-label="下一张图片"
             onClick={() => onIndexChange?.((clamped + 1) % items.length)}
           >
-            <ChevronRight size={20} aria-hidden="true" />
+            <CtrlChevronRightIcon size={20} aria-hidden="true" />
           </button>
         ) : null}
       </div>
@@ -151,7 +151,7 @@ export function ImageRenderer({ title, src, onSaveAs }: ImageRendererProps) {
             disabled={zoomIdx <= 0}
             aria-label="缩小"
           >
-            <Minus size={12} aria-hidden="true" />
+            <CtrlMinusIcon size={12} aria-hidden="true" />
           </button>
           <span className={s.zoomLabel}>{Math.round(zoom * 100)}%</span>
           <button
@@ -161,10 +161,10 @@ export function ImageRenderer({ title, src, onSaveAs }: ImageRendererProps) {
             disabled={zoomIdx >= ZOOM_STEPS.length - 1}
             aria-label="放大"
           >
-            <Plus size={12} aria-hidden="true" />
+            <CtrlPlusIcon size={12} aria-hidden="true" />
           </button>
           <button type="button" className={s.actionBtn} onClick={() => setZoomIdx(2)}>
-            <RotateCcw size={12} aria-hidden="true" />
+            <ImResetIcon size={12} aria-hidden="true" />
             100%
           </button>
         </div>
@@ -175,12 +175,12 @@ export function ImageRenderer({ title, src, onSaveAs }: ImageRendererProps) {
             className={s.actionBtn}
             onClick={() => setLightboxOpen(true)}
           >
-            <Maximize2 size={12} aria-hidden="true" />
+            <ChatExpandIcon size={12} aria-hidden="true" />
             全屏查看
           </button>
           {onSaveAs ? (
             <button type="button" className={s.actionBtn} onClick={onSaveAs}>
-              <Download size={12} aria-hidden="true" />
+              <DocDownloadIcon size={12} aria-hidden="true" />
               另存为
             </button>
           ) : null}

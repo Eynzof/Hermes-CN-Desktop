@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Brain, Check } from "lucide-react";
+import { AiReasoningIcon, CtrlCheckIcon } from "@hermes/icons";
 import { Popover } from "@hermes/shared-ui";
 import {
   DEFAULT_REASONING_EFFORT,
@@ -55,7 +55,7 @@ export function ReasoningEffortMenu({ value, onSelect, disabled }: ReasoningEffo
           aria-haspopup="menu"
           aria-expanded={open}
         >
-          <Brain className={s.triggerIcon} aria-hidden="true" />
+          <AiReasoningIcon className={s.triggerIcon} aria-hidden="true" />
           <span>思考</span>
           <small>{triggerHint}</small>
         </button>
@@ -77,7 +77,7 @@ export function ReasoningEffortMenu({ value, onSelect, disabled }: ReasoningEffo
                   onClick={() => handleSelect(effort)}
                 >
                   <span className={s.menuItemLabel}>{REASONING_EFFORT_LABELS[effort]}</span>
-                  {isActive && <Check className={s.menuCheck} aria-hidden="true" />}
+                  {isActive && <CtrlCheckIcon className={s.menuCheck} aria-hidden="true" />}
                 </button>
               );
             })}

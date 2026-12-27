@@ -15,24 +15,24 @@ import {
 import { createPortal } from "react-dom";
 import { LoadingState } from "@hermes/shared-ui";
 import {
-  ArrowRight,
-  Brain,
-  Check,
-  CircleAlert,
-  FileText,
-  Headphones,
-  Image as ImageIcon,
-  LockOpen,
-  RotateCcw,
-  Search,
-  SlidersHorizontal,
-  Sparkles,
-  Star,
-  Video,
-  Wrench,
-  X,
-  Zap,
-} from "lucide-react";
+  AiAudioIcon,
+  AiReasoningIcon,
+  AiSkillsIcon,
+  AiToolsIcon,
+  AiTurboIcon,
+  AiVideoIcon,
+  ChatSearchIcon,
+  ChatStarIcon,
+  CtrlArrowRightIcon,
+  CtrlCheckIcon,
+  CtrlCloseIcon,
+  DocImageIcon,
+  DocPdfIcon,
+  ImResetIcon,
+  SysUnlockIcon,
+  SysWarnIcon,
+  UiSlidersIcon,
+} from "@hermes/icons";
 import type { GatewayModelProvider, ModelOptionsResult } from "@hermes/protocol";
 import {
   getProviderEntry,
@@ -142,34 +142,34 @@ interface Candidate {
 interface CapDescriptor {
   key: CapabilityKey;
   label: string;
-  Icon: typeof ImageIcon;
+  Icon: typeof DocImageIcon;
   match: (caps: ProviderCatalogModel | null) => boolean;
 }
 
 const CAPABILITIES: CapDescriptor[] = [
-  { key: "vision", label: "视觉", Icon: ImageIcon, match: (c) => Boolean(c?.supportsVision) },
-  { key: "audio", label: "音频理解", Icon: Headphones, match: (c) => Boolean(c?.supportsAudio) },
-  { key: "video", label: "视频理解", Icon: Video, match: (c) => Boolean(c?.supportsVideo) },
-  { key: "pdf", label: "可读取 PDF", Icon: FileText, match: (c) => Boolean(c?.supportsPdf) },
-  { key: "tools", label: "工具调用", Icon: Wrench, match: (c) => Boolean(c?.supportsTools) },
-  { key: "reasoning", label: "深度推理", Icon: Brain, match: (c) => Boolean(c?.supportsReasoning) },
+  { key: "vision", label: "视觉", Icon: DocImageIcon, match: (c) => Boolean(c?.supportsVision) },
+  { key: "audio", label: "音频理解", Icon: AiAudioIcon, match: (c) => Boolean(c?.supportsAudio) },
+  { key: "video", label: "视频理解", Icon: AiVideoIcon, match: (c) => Boolean(c?.supportsVideo) },
+  { key: "pdf", label: "可读取 PDF", Icon: DocPdfIcon, match: (c) => Boolean(c?.supportsPdf) },
+  { key: "tools", label: "工具调用", Icon: AiToolsIcon, match: (c) => Boolean(c?.supportsTools) },
+  { key: "reasoning", label: "深度推理", Icon: AiReasoningIcon, match: (c) => Boolean(c?.supportsReasoning) },
   {
     key: "reasoningControl",
     label: "可调推理",
-    Icon: SlidersHorizontal,
+    Icon: UiSlidersIcon,
     match: (c) => Boolean(c?.supportsReasoningControl),
   },
-  { key: "openWeights", label: "开源", Icon: LockOpen, match: (c) => Boolean(c?.openWeights) },
+  { key: "openWeights", label: "开源", Icon: SysUnlockIcon, match: (c) => Boolean(c?.openWeights) },
   {
     key: "context128k",
     label: "≥ 128K 上下文",
-    Icon: Zap,
+    Icon: AiTurboIcon,
     match: (c) => (c?.contextWindow ?? 0) >= 128_000,
   },
   {
     key: "context1m",
     label: "≥ 1M 上下文",
-    Icon: Zap,
+    Icon: AiTurboIcon,
     match: (c) => (c?.contextWindow ?? 0) >= 1_000_000,
   },
 ];
@@ -464,28 +464,28 @@ function candidateMatchesCaps(c: Candidate, activeCaps: Set<CapabilityKey>): boo
   return true;
 }
 
-function capabilityChips(caps: ProviderCatalogModel | null): { key: string; label: string; Icon: typeof ImageIcon }[] {
+function capabilityChips(caps: ProviderCatalogModel | null): { key: string; label: string; Icon: typeof DocImageIcon }[] {
   if (!caps) return [];
-  const chips: { key: string; label: string; Icon: typeof ImageIcon }[] = [];
+  const chips: { key: string; label: string; Icon: typeof DocImageIcon }[] = [];
   if (caps.contextWindow) {
     chips.push({
       key: "ctx",
       label: caps.contextWindow >= 1_000_000
         ? `${Math.round(caps.contextWindow / 1_000_000)}M`
         : `${Math.round(caps.contextWindow / 1_000)}K`,
-      Icon: Zap,
+      Icon: AiTurboIcon,
     });
   }
-  if (caps.supportsTools) chips.push({ key: "tools", label: "工具", Icon: Wrench });
-  if (caps.supportsReasoning) chips.push({ key: "reasoning", label: "推理", Icon: Brain });
-  if (caps.supportsVision) chips.push({ key: "vision", label: "视觉", Icon: ImageIcon });
-  if (caps.supportsAudio) chips.push({ key: "audio", label: "音频", Icon: Headphones });
-  if (caps.supportsVideo) chips.push({ key: "video", label: "视频", Icon: Video });
-  if (caps.supportsPdf) chips.push({ key: "pdf", label: "可读取 PDF", Icon: FileText });
+  if (caps.supportsTools) chips.push({ key: "tools", label: "工具", Icon: AiToolsIcon });
+  if (caps.supportsReasoning) chips.push({ key: "reasoning", label: "推理", Icon: AiReasoningIcon });
+  if (caps.supportsVision) chips.push({ key: "vision", label: "视觉", Icon: DocImageIcon });
+  if (caps.supportsAudio) chips.push({ key: "audio", label: "音频", Icon: AiAudioIcon });
+  if (caps.supportsVideo) chips.push({ key: "video", label: "视频", Icon: AiVideoIcon });
+  if (caps.supportsPdf) chips.push({ key: "pdf", label: "可读取 PDF", Icon: DocPdfIcon });
   if (caps.supportsReasoningControl) {
-    chips.push({ key: "reasoning-control", label: "可调推理", Icon: SlidersHorizontal });
+    chips.push({ key: "reasoning-control", label: "可调推理", Icon: UiSlidersIcon });
   }
-  if (caps.openWeights) chips.push({ key: "open-weights", label: "开源", Icon: LockOpen });
+  if (caps.openWeights) chips.push({ key: "open-weights", label: "开源", Icon: SysUnlockIcon });
   return chips;
 }
 
@@ -790,7 +790,7 @@ function ModelPickerBody({
         <div className={s.mpRowIdentity}>
           <div className={s.mpRowTitle}>
             <span>{candidate.model}</span>
-            {isCurrent && <span className={s.mpCurrentBadge}><Check aria-hidden="true" />{missing ? "当前（服务商未列出）" : "当前"}</span>}
+            {isCurrent && <span className={s.mpCurrentBadge}><CtrlCheckIcon aria-hidden="true" />{missing ? "当前（服务商未列出）" : "当前"}</span>}
             {!isCurrent && missing && <span className={s.mpCurrentBadge}>已配置（服务商未列出）</span>}
           </div>
           <div className={s.mpRowMeta}>
@@ -799,7 +799,7 @@ function ModelPickerBody({
             <span className={s.mpMetaDot}>·</span>
             <span>{candidate.providerSlug}</span>
             {baseUrlHost && <><span className={s.mpMetaDot}>·</span><span>{baseUrlHost}</span></>}
-            {usage && <><span className={s.mpMetaDot}>·</span><RotateCcw aria-hidden="true" />{formatUsageMeta(usage)}</>}
+            {usage && <><span className={s.mpMetaDot}>·</span><ImResetIcon aria-hidden="true" />{formatUsageMeta(usage)}</>}
           </div>
         </div>
         {caps.length > 0 && (
@@ -814,7 +814,7 @@ function ModelPickerBody({
         )}
         <span className={s.mpRowAction}>
           {candidate.routeConflict ? "配置冲突" : isCurrent ? "使用中" : "切换"}
-          {!isCurrent && <ArrowRight aria-hidden="true" />}
+          {!isCurrent && <CtrlArrowRightIcon aria-hidden="true" />}
         </span>
       </button>
       {!candidate.routeConflict && (
@@ -826,7 +826,7 @@ function ModelPickerBody({
           title={isFavorite ? "取消收藏" : "收藏"}
           onClick={() => toggleFavoriteModel(candidate.providerSlug, candidate.model)}
         >
-          <Star aria-hidden="true" />
+          <ChatStarIcon aria-hidden="true" />
         </button>
       )}
       </div>
@@ -877,7 +877,7 @@ function ModelPickerBody({
     <>
       <div className={s.modelPanelHeader}>
         <div className={s.mpSearchBox}>
-          <Search aria-hidden="true" />
+          <ChatSearchIcon aria-hidden="true" />
           <input
             ref={searchInputRef}
             value={modelSearch}
@@ -920,7 +920,7 @@ function ModelPickerBody({
           <div className={s.mpCandidates}>
             {legacy && (activeGroup === "moa" || (activeGroup === "all" && visible.moa.length > 0)) && (
               <div className={s.mpWarnings}>
-                <div><CircleAlert aria-hidden="true" />旧版 MoA 配置与实际使用的组合不一致。<Link to="/models#moa">打开 MoA 设置</Link></div>
+                <div><SysWarnIcon aria-hidden="true" />旧版 MoA 配置与实际使用的组合不一致。<Link to="/models#moa">打开 MoA 设置</Link></div>
               </div>
             )}
             {error && (
@@ -935,7 +935,7 @@ function ModelPickerBody({
               <div className={s.mpWarnings}>
                 {Array.from(buckets.conflicting, slug => (
                   <div key={slug}>
-                    <CircleAlert aria-hidden="true" />
+                    <SysWarnIcon aria-hidden="true" />
                     {slug} 配置冲突：有重名的服务商，请给它们设置不同的名称或 provider_key。
                     {onConfigureProvider && <button type="button" onClick={() => onConfigureProvider(slug)}>模型设置</button>}
                   </div>
@@ -946,7 +946,7 @@ function ModelPickerBody({
               <div className={s.mpWarnings}>
                 {buckets.unavailable.map(p => (
                   <div key={p.slug}>
-                    <CircleAlert aria-hidden="true" />
+                    <SysWarnIcon aria-hidden="true" />
                     {providerLabel(p)} · {findCatalog(p.slug)?.models.length ? "使用内置列表，可能不是最新" : "没能获取模型列表"}
                     {onConfigureProvider && <button type="button" onClick={() => onConfigureProvider(p.slug)}>模型设置</button>}
                   </div>
@@ -955,7 +955,7 @@ function ModelPickerBody({
             )}
             {warnings.length > 0 && (
               <div className={s.mpWarnings}>
-                {warnings.map((warning) => <div key={warning}><CircleAlert aria-hidden="true" />{warning}</div>)}
+                {warnings.map((warning) => <div key={warning}><SysWarnIcon aria-hidden="true" />{warning}</div>)}
               </div>
             )}
             <div
@@ -971,7 +971,7 @@ function ModelPickerBody({
             >
               {activeVisibleCount === 0 ? (
                 <div className={s.mpEmptyState}>
-                  <Search aria-hidden="true" />
+                  <ChatSearchIcon aria-hidden="true" />
                   <strong>{hasAvailableModels ? "没有匹配的模型" : "还没有可用模型"}</strong>
                   <span>{hasAvailableModels
                     ? "换个关键词，或清除能力筛选再试试。"
@@ -991,7 +991,7 @@ function ModelPickerBody({
           <div className={s.mpFilterBar}>
             <div className={s.mpGroupTabs} aria-label="模型分组">
               <button type="button" data-active={activeGroup === "all"} aria-pressed={activeGroup === "all"} onClick={() => setActiveGroup("all")}>
-                <Sparkles aria-hidden="true" />全部 <span>{totalVisible}</span>
+                <AiSkillsIcon aria-hidden="true" />全部 <span>{totalVisible}</span>
               </button>
               {(["favorite", "configured", "recent", "moa"] as const).map((group) => (
                 <button
@@ -1120,7 +1120,7 @@ export function ModelPickerModal({ onClose, returnFocusRef, onKeyDownCapture, ..
             onClick={onClose}
             aria-label="关闭模型选择"
           >
-            <X aria-hidden="true" />
+            <CtrlCloseIcon aria-hidden="true" />
           </button>
         </div>
         <ModelPickerBody {...props} searchInputRef={searchInputRef} />

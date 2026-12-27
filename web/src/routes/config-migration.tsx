@@ -2,7 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { useSetAtom } from "jotai";
-import { AlertTriangle, CheckCircle2, Copy, FolderOpen, RefreshCw, ShieldCheck, Sparkles } from "lucide-react";
+import {
+  AiMigrationIcon,
+  ChatCopyIcon,
+  DocFolderOpenIcon,
+  ImRefreshIcon,
+  SysShieldOkIcon,
+  SysSuccessIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
 import type {
   ConfigMigrationCandidate,
   ConfigMigrationImportResult,
@@ -70,7 +78,7 @@ function CandidateCard({
     >
       <div className={s.candidateHead}>
         <span className={s.candidateTitle}>{candidate.label}</span>
-        {active && <CheckCircle2 size={16} />}
+        {active && <SysSuccessIcon size={16} />}
       </div>
       <div className={s.pathText}>{candidate.path}</div>
       <div className={s.badgeRow}>
@@ -100,7 +108,7 @@ function MigrationPreview({
         会把 <code>{candidate.path}</code> 里的配置复制到桌面端自己的目录，不会覆盖桌面端现有的配置。如果当前档案已经配置过，会导入到一个新档案。
       </p>
       {hasSecrets && (
-        <Alert tone="warning" size="sm" icon={<AlertTriangle size={16} aria-hidden="true" />}>
+        <Alert tone="warning" size="sm" icon={<SysWarnIcon size={16} aria-hidden="true" />}>
           这里包含 <code>.env</code> 或 <code>auth.json</code>，导入后这些密钥只保存在桌面端自己的目录。
         </Alert>
       )}
@@ -118,7 +126,7 @@ function MigrationPreview({
         </ul>
       )}
       <div className={s.actions}>
-        <Button type="button" variant="solid" tone="accent" onClick={onImport} loading={importing} leadingIcon={<ShieldCheck size={12} />}>
+        <Button type="button" variant="solid" tone="accent" onClick={onImport} loading={importing} leadingIcon={<SysShieldOkIcon size={12} />}>
           开始迁移并切换
         </Button>
       </div>
@@ -237,7 +245,7 @@ function LegacyConfigMigrationRoute() {
     <SectionShell title="配置迁移" sub={sub}>
       <SettingsHero
         ok={!loading && !importing}
-        icon={<ShieldCheck size={24} />}
+        icon={<SysShieldOkIcon size={24} />}
         eyebrow="Hermes Agent 配置迁移"
         title="把已有的 Hermes 配置复制到桌面端"
         description="桌面端使用自己的内核，不会直接读取系统里的 ~/.hermes。你确认后，这里会复制配置、密钥、技能和记忆，省得重新填 API Key。"
@@ -245,11 +253,11 @@ function LegacyConfigMigrationRoute() {
       />
 
       <div className={s.actions}>
-        <Button type="button" variant="outline" onClick={() => scan()} disabled={importing} loading={loading} leadingIcon={<RefreshCw size={12} />}>
+        <Button type="button" variant="outline" onClick={() => scan()} disabled={importing} loading={loading} leadingIcon={<ImRefreshIcon size={12} />}>
           重新扫描
         </Button>
         <Button type="button" variant="outline" onClick={chooseManualDirectory} disabled={loading || importing}>
-          <FolderOpen size={12} />
+          <DocFolderOpenIcon size={12} />
           手动选择目录
         </Button>
       </div>
@@ -339,7 +347,7 @@ function ConfigMigrationAssistantRoute() {
     <SectionShell title="配置迁移" sub="把已有的 Hermes 配置迁移到桌面端">
       <SettingsHero
         ok={!preparing}
-        icon={<Sparkles size={24} />}
+        icon={<AiMigrationIcon size={24} />}
         eyebrow="Hermes Agent 配置迁移"
         title="让 Hermes 帮你迁移已有配置"
         description="如果你之前在命令行版、其他档案或其他目录里配置过模型、密钥、MCP、技能或记忆，可以从这里迁移过来。点击后会把一段迁移说明填进新对话的输入框，你确认后再发给 Hermes。"
@@ -348,11 +356,11 @@ function ConfigMigrationAssistantRoute() {
 
       <div className={s.actions}>
         <Button type="button" variant="solid" tone="accent" onClick={startMigrationGuide} disabled={preparing}>
-          <Sparkles size={12} />
+          <AiMigrationIcon size={12} />
           {preparing ? "正在准备…" : "开始迁移向导"}
         </Button>
         <Button type="button" variant="outline" onClick={copyPrompt} disabled={preparing || copying}>
-          <Copy size={12} />
+          <ChatCopyIcon size={12} />
           {copying ? "正在复制…" : "复制迁移说明"}
         </Button>
       </div>

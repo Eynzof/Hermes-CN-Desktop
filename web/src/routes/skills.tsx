@@ -1,20 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
-  Copy,
-  ExternalLink,
-  BarChart3,
-  Folder,
-  Info,
-  Languages,
-  Lock,
-  Package,
-  Plus,
-  RefreshCw,
-  Search,
-  Store,
-  User,
-} from "lucide-react";
+  ChatCopyIcon,
+  ChatSearchIcon,
+  CtrlPlusIcon,
+  DocFolderIcon,
+  ImRefreshIcon,
+  NavArtifactsIcon,
+  NavExternalIcon,
+  NavMarketplaceIcon,
+  NavUserIcon,
+  SysAnalyticsIcon,
+  SysInfoIcon,
+  SysLockIcon,
+  UiLanguageIcon,
+} from "@hermes/icons";
 import type { SkillInfo } from "@hermes/protocol";
 import {
   Button,
@@ -359,7 +359,7 @@ export function SkillsRoute() {
 
   const tabHint = (
     <span className={s.tabHint}>
-      <Info size={12} />
+      <SysInfoIcon size={12} />
       {tab === "builtin"
         ? "内置技能由 Hermes 团队维护，只能启用或停用"
         : tab === "market"
@@ -387,7 +387,7 @@ export function SkillsRoute() {
                 type="button"
                 onClick={openCopyDialog}
                 disabled={builtin.length === 0}
-                leadingIcon={<Plus size={12} />}
+                leadingIcon={<CtrlPlusIcon size={12} />}
               >
                 复制内置技能
               </TopBarActionButton>
@@ -397,7 +397,7 @@ export function SkillsRoute() {
               onClick={() => void refetch()}
               disabled={isFetching}
               loading={isFetching}
-              leadingIcon={<RefreshCw size={12} />}
+              leadingIcon={<ImRefreshIcon size={12} />}
             >
               同步内置技能
             </TopBarActionButton>
@@ -408,10 +408,10 @@ export function SkillsRoute() {
       <PageTabs
         aria-label="技能页面"
         items={[
-          { value: "builtin", label: "内置技能", icon: <Package />, count: builtin.length },
-          { value: "market", label: "技能市场", icon: <Store /> },
-          { value: "stats", label: "统计", icon: <BarChart3 /> },
-          { value: "user", label: "我的技能", icon: <User />, count: user.length },
+          { value: "builtin", label: "内置技能", icon: <NavArtifactsIcon />, count: builtin.length },
+          { value: "market", label: "技能市场", icon: <NavMarketplaceIcon /> },
+          { value: "stats", label: "统计", icon: <SysAnalyticsIcon /> },
+          { value: "user", label: "我的技能", icon: <NavUserIcon />, count: user.length },
         ] satisfies readonly PageTabItem<Tab>[]}
         value={tab}
         onValueChange={(nextTab) => {
@@ -468,7 +468,7 @@ export function SkillsRoute() {
                 />
               )}
               <div className={s.searchInput}>
-                <Search size={16} className={s.searchIcon} aria-hidden="true" />
+                <ChatSearchIcon size={16} className={s.searchIcon} aria-hidden="true" />
                 <input
                   placeholder={
                     tab === "builtin" ? "搜索技能名称或描述…" : "搜索我的技能…"
@@ -797,7 +797,7 @@ function SkillDetail({
 
         {tab === "builtin" && (
           <div className={s.readonlyNotice}>
-            <Lock size={12} className={s.readonlyLock} aria-hidden="true" />
+            <SysLockIcon size={12} className={s.readonlyLock} aria-hidden="true" />
             <span>
               内置只读技能，仅支持启停；如需修改请复制一份到“我的技能”。
             </span>
@@ -841,7 +841,7 @@ function SkillDetail({
             )}
             {isTranslated ? (
               <div className={s.descriptionCardFooter}>
-                <Languages size={12} />
+                <UiLanguageIcon size={12} />
                 中文说明译自 SKILL.md 的 description 字段，完整内容请到来源目录查看。
               </div>
             ) : null}
@@ -854,7 +854,7 @@ function SkillDetail({
             <div className={s.secHeadRight}>
               {markdown?.content ? (
                 <CopyButton text={markdown.content} className={s.btn}>
-                  <Copy size={12} />
+                  <ChatCopyIcon size={12} />
                   复制 Markdown
                 </CopyButton>
               ) : null}
@@ -883,27 +883,27 @@ function SkillDetail({
           </div>
           <div className={`${s.descriptionCard} ${s.sourceCard}`}>
             <div className={s.sourceRow}>
-              <Folder size={16} className={s.sourceIcon} />
+              <DocFolderIcon size={16} className={s.sourceIcon} />
               <div className={s.sourceText}>
                 <span className={s.sourceLabel}>实际安装目录</span>
                 <code>{sourcePath}</code>
               </div>
               {resolvedSourcePath && (
                 <CopyButton text={resolvedSourcePath} className={s.btn}>
-                  <Copy size={12} />
+                  <ChatCopyIcon size={12} />
                   复制
                 </CopyButton>
               )}
             </div>
             {skillFile && (
               <div className={s.sourceRow}>
-                <Folder size={16} className={s.sourceIcon} />
+                <DocFolderIcon size={16} className={s.sourceIcon} />
                 <div className={s.sourceText}>
                   <span className={s.sourceLabel}>SKILL.md</span>
                   <code>{skillFile}</code>
                 </div>
                 <CopyButton text={skillFile} className={s.btn}>
-                  <Copy size={12} />
+                  <ChatCopyIcon size={12} />
                   复制
                 </CopyButton>
               </div>
@@ -937,7 +937,7 @@ function UserEmptyState({
   return (
     <div className={s.emptyState}>
       <div className={s.emptyStateIcon}>
-        <User size={28} />
+        <NavUserIcon size={28} />
       </div>
       <h2 className={s.emptyStateTitle}>还没有自建技能</h2>
       <p className={s.emptyStateBody}>
@@ -949,11 +949,11 @@ function UserEmptyState({
       </p>
       <div className={s.emptyStateActions}>
         <button type="button" className={s.btn} onClick={onOpen} disabled={!canOpen}>
-          <Folder size={12} />
+          <DocFolderIcon size={12} />
           打开 ~/.hermes/skills/
         </button>
         <button type="button" className={s.btnPrimary} onClick={onCopy} disabled={!canCopy}>
-          <Plus size={12} />
+          <CtrlPlusIcon size={12} />
           复制内置技能
         </button>
       </div>
@@ -991,7 +991,7 @@ function SkillMarket() {
             <p className={s.marketWhy}>{item.why}</p>
             <span className={s.marketCta}>
               {item.cta}
-              <ExternalLink size={12} />
+              <NavExternalIcon size={12} />
             </span>
           </a>
         ))}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { RefreshCw, Save, ScanLine } from "lucide-react";
+import { ChatSaveIcon, ImQrScanIcon, ImRefreshIcon } from "@hermes/icons";
 import type {
   ImOnboardingApplyResult,
   MessagingPlatformInfo,
@@ -261,10 +261,10 @@ export function QqRoute() {
           </div>
           <div className={s.sectionActions}>
             <button className={s.btn} type="button" onClick={start} disabled={busy}>
-              <ScanLine size={16} />{showQr ? (flow ? "刷新二维码" : "生成二维码") : "重新扫码"}
+              <ImQrScanIcon size={16} />{showQr ? (flow ? "刷新二维码" : "生成二维码") : "重新扫码"}
             </button>
             <button className={s.btn} type="button" onClick={onboarding.pollOnce} disabled={!onboarding.polling || busy}>
-              <RefreshCw size={16} />立即检查
+              <ImRefreshIcon size={16} />立即检查
             </button>
             <small className={s.scopeNote}>保存前会通过 QQ 开放平台两步无状态接口预检凭据与 IP 白名单；仅切换群聊开关时不触发外网预检。</small>
           </div>
@@ -330,7 +330,7 @@ export function QqRoute() {
                 </div>
                 <div className={s.sectionActions}>
                   <button className={`${s.btn} ${s.primary}`} type="button" onClick={saveManual} disabled={busy || !appId.trim() || !appSecret.trim()}>
-                    <Save size={16} />验证并保存
+                    <ChatSaveIcon size={16} />验证并保存
                   </button>
                 </div>
                 <QrSaveFeedback

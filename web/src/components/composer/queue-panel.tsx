@@ -1,5 +1,12 @@
 import { useState } from "react";
-import { ChevronDown, Clock, Paperclip, Pencil, SendHorizontal, Trash2 } from "lucide-react";
+import {
+  ChatAttachIcon,
+  ChatDeleteIcon,
+  ChatEditIcon,
+  ChatSendIcon,
+  CtrlChevronDownIcon,
+  SysClockIcon,
+} from "@hermes/icons";
 import { canSteerQueuedEntry, type QueuedPromptEntry } from "@/stores/composer-queue";
 import s from "./queue-panel.module.css";
 
@@ -43,9 +50,9 @@ export function QueuePanel({ entries, busy, editingId, sendingId = null, notice,
         onClick={() => setCollapsed((value) => !value)}
         aria-expanded={!collapsed}
       >
-        <Clock aria-hidden="true" />
+        <SysClockIcon aria-hidden="true" />
         <span className={s.headLabel}>已排队 {entries.length} 条</span>
-        <ChevronDown className={s.chevron} data-collapsed={collapsed || undefined} aria-hidden="true" />
+        <CtrlChevronDownIcon className={s.chevron} data-collapsed={collapsed || undefined} aria-hidden="true" />
       </button>
       {!collapsed ? (
         <ul className={s.list}>
@@ -56,7 +63,7 @@ export function QueuePanel({ entries, busy, editingId, sendingId = null, notice,
               </span>
               {entry.attachments.length > 0 ? (
                 <span className={s.badge}>
-                  <Paperclip aria-hidden="true" />
+                  <ChatAttachIcon aria-hidden="true" />
                   {entry.attachments.length}
                 </span>
               ) : null}
@@ -68,7 +75,7 @@ export function QueuePanel({ entries, busy, editingId, sendingId = null, notice,
                   title="编辑"
                   aria-label="编辑这条排队消息"
                 >
-                  <Pencil aria-hidden="true" />
+                  <ChatEditIcon aria-hidden="true" />
                 </button>
                 <button
                   type="button"
@@ -78,7 +85,7 @@ export function QueuePanel({ entries, busy, editingId, sendingId = null, notice,
                   title={sendNowTitle(entry, busy)}
                   aria-label="立即发送这条排队消息"
                 >
-                  <SendHorizontal aria-hidden="true" />
+                  <ChatSendIcon aria-hidden="true" />
                   <span>{entry.id === sendingId ? "发送中…" : "立即发送"}</span>
                 </button>
                 <button
@@ -89,7 +96,7 @@ export function QueuePanel({ entries, busy, editingId, sendingId = null, notice,
                   title="删除"
                   aria-label="删除这条排队消息"
                 >
-                  <Trash2 aria-hidden="true" />
+                  <ChatDeleteIcon aria-hidden="true" />
                 </button>
               </span>
             </li>

@@ -1,5 +1,11 @@
 import { Link, useLocation } from "react-router-dom";
-import { Brain, BrainCircuit, Database, SlidersHorizontal, type LucideIcon } from "lucide-react";
+import {
+  AiDatabaseIcon,
+  AiMemoryExtIcon,
+  AiMemoryIcon,
+  UiSlidersIcon,
+  type HermesIconComponent,
+} from "@hermes/icons";
 import { useSupportedMemoryProviders } from "@/hooks/use-memory-provider-support";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import s from "./debug-sidebar.module.css";
@@ -7,7 +13,7 @@ import s from "./debug-sidebar.module.css";
 interface ExternalMemoryItem {
   label: string;
   path: string;
-  icon: LucideIcon;
+  icon: HermesIconComponent;
   exact?: boolean;
   title: string;
   /** Set on an external backend's entry; hidden when the kernel cannot run it (D-0061). */
@@ -18,14 +24,14 @@ export const EXTERNAL_MEMORY_ITEMS: readonly ExternalMemoryItem[] = [
   {
     label: "内置记忆",
     path: "/memory",
-    icon: Brain,
+    icon: AiMemoryIcon,
     exact: true,
     title: "MEMORY.md / USER.md：Hermes 内置记忆与用户画像",
   },
   {
     label: "配置",
     path: "/memconfig",
-    icon: SlidersHorizontal,
+    icon: UiSlidersIcon,
     exact: true,
     title: "查看当前启用后端与外置记忆总体状态",
   },
@@ -33,14 +39,14 @@ export const EXTERNAL_MEMORY_ITEMS: readonly ExternalMemoryItem[] = [
     label: "OpenViking",
     path: "/openviking",
     provider: "openviking",
-    icon: Database,
+    icon: AiDatabaseIcon,
     title: "配置并监控 OpenViking",
   },
   {
     label: "Hindsight",
     path: "/hindsight",
     provider: "hindsight",
-    icon: BrainCircuit,
+    icon: AiMemoryExtIcon,
     title: "配置并监控 Hindsight",
   },
 ];

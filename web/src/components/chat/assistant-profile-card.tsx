@@ -5,7 +5,7 @@ import { useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { useAtomValue } from "jotai";
-import { MessageCircle, Ghost, ImageUp } from "lucide-react";
+import { AiSoulIcon, ChatImageAddIcon, ImChatBubbleIcon } from "@hermes/icons";
 import { Popover } from "@hermes/shared-ui";
 import { assistantAvatarEffectiveAtom, assistantDisplayNameAtom } from "@/stores/ui";
 import s from "./assistant-profile-card.module.css";
@@ -87,15 +87,15 @@ export function AssistantProfileCard({ trigger, model }: AssistantProfileCardPro
           <div className={s.divider} />
           <div className={s.actions}>
             <button type="button" className={s.action} onClick={() => navigate("/")}>
-              <MessageCircle size={20} aria-hidden />
+              <ImChatBubbleIcon size={20} aria-hidden />
               <span>发消息</span>
             </button>
             <button type="button" className={s.action} onClick={() => navigate("/soul")}>
-              <Ghost size={20} aria-hidden />
+              <AiSoulIcon size={20} aria-hidden />
               <span>编辑人格</span>
             </button>
             <button type="button" className={s.action} onClick={() => navigate("/common")}>
-              <ImageUp size={20} aria-hidden />
+              <ChatImageAddIcon size={20} aria-hidden />
               <span>更换头像</span>
             </button>
           </div>

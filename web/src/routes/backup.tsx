@@ -1,7 +1,14 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useSetAtom } from "jotai";
-import { AlertTriangle, Archive, CheckCircle2, Download, FolderOpen, Upload } from "lucide-react";
+import {
+  AiBackupIcon,
+  DocDownloadIcon,
+  DocFolderOpenIcon,
+  DocUploadIcon,
+  SysSuccessIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
 import type { BackupExportResult, BackupImportResult } from "@hermes/protocol";
 import { Alert, Button } from "@hermes/shared-ui";
 import { runtime } from "@/lib/runtime";
@@ -152,22 +159,22 @@ export function BackupRoute() {
     <SectionShell title="备份与恢复" sub="把当前档案完整导出为压缩包，或从压缩包恢复">
       <SettingsHero
         ok={!busy}
-        icon={<Archive size={24} />}
+        icon={<AiBackupIcon size={24} />}
         eyebrow="Hermes Agent 档案备份"
         title="备份与恢复档案"
         description="备份会包含当前档案的配置、密钥、技能、记忆、人格和对话记录。导入时不会覆盖现有档案，而是恢复成一个新档案，并自动切换过去。"
         badge={<span className={settings.statusBadge} data-on={!busy}>{busy ? "处理中" : "就绪"}</span>}
       />
 
-      <Alert tone="warning" size="sm" icon={<AlertTriangle size={16} aria-hidden="true" />}>
+      <Alert tone="warning" size="sm" icon={<SysWarnIcon size={16} aria-hidden="true" />}>
         备份文件里可能有 <code>.env</code>、OAuth 令牌、API Key 和对话记录，请妥善保管，不要随便发给别人。
       </Alert>
 
       <div className={s.actions}>
-        <Button type="button" variant="solid" tone="accent" onClick={exportBackup} loading={exporting} disabled={importing} leadingIcon={<Download size={12} />}>
+        <Button type="button" variant="solid" tone="accent" onClick={exportBackup} loading={exporting} disabled={importing} leadingIcon={<DocDownloadIcon size={12} />}>
           导出当前档案备份
         </Button>
-        <Button type="button" variant="outline" onClick={importBackup} loading={importing} disabled={exporting} leadingIcon={<Upload size={12} />}>
+        <Button type="button" variant="outline" onClick={importBackup} loading={importing} disabled={exporting} leadingIcon={<DocUploadIcon size={12} />}>
           导入备份
         </Button>
       </div>
@@ -179,7 +186,7 @@ export function BackupRoute() {
 
       <section className={s.previewPanel}>
         <h3 className={s.previewTitle}>
-          <Archive size={16} /> 备份说明
+          <AiBackupIcon size={16} /> 备份说明
         </h3>
         <div className={s.entryList}>
           <div className={s.entryItem}>
@@ -200,7 +207,7 @@ export function BackupRoute() {
       {lastExport?.ok && (
         <section className={s.previewPanel}>
           <h3 className={s.previewTitle}>
-            <CheckCircle2 size={16} /> 导出结果
+            <SysSuccessIcon size={16} /> 导出结果
           </h3>
           <div className={s.entryList}>
             <div className={s.entryItem}>
@@ -228,7 +235,7 @@ export function BackupRoute() {
               onClick={() => void openBackupDirectory(lastExport.backupPath)}
               disabled={!lastExport.backupPath || !window.hermesDesktop?.openWorkspacePath}
             >
-              <FolderOpen size={12} />
+              <DocFolderOpenIcon size={12} />
               打开所在文件夹
             </Button>
           </div>
@@ -238,7 +245,7 @@ export function BackupRoute() {
       {lastImport && (lastImport.ok || lastImport.recoveredPreviousProfile) && (
         <section className={s.previewPanel}>
           <h3 className={s.previewTitle}>
-            <CheckCircle2 size={16} /> 导入结果
+            <SysSuccessIcon size={16} /> 导入结果
           </h3>
           <div className={s.entryList}>
             <div className={s.entryItem}>

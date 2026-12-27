@@ -2,14 +2,14 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { LoadingState, Popover } from "@hermes/shared-ui";
 import {
-  ChevronLeft,
-  Edit3,
-  ExternalLink,
-  Folder,
-  MoreHorizontal,
-  Plus,
-  Trash2,
-} from "lucide-react";
+  ChatDeleteIcon,
+  ChatEditIcon,
+  ChatMoreIcon,
+  CtrlChevronLeftIcon,
+  NavExternalIcon,
+  NavNewChatIcon,
+  NavProjectIcon,
+} from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
 import { useSessions } from "@/hooks/use-sessions";
 import { sessionDisplayTitle } from "@/lib/session-title";
@@ -71,19 +71,19 @@ function ProjectMenu({ desktopAvailable, onRename, onOpenInFinder, onDelete }: M
       >
         <Popover.Close asChild>
           <button type="button" onClick={onRename} role="menuitem">
-            <Edit3 size={12} /> 重命名
+            <ChatEditIcon size={12} /> 重命名
           </button>
         </Popover.Close>
         {desktopAvailable ? (
           <Popover.Close asChild>
             <button type="button" onClick={onOpenInFinder} role="menuitem">
-              <ExternalLink size={12} /> 打开文件夹
+              <NavExternalIcon size={12} /> 打开文件夹
             </button>
           </Popover.Close>
         ) : null}
         <Popover.Close asChild>
           <button type="button" onClick={onDelete} role="menuitem" data-tone="danger">
-            <Trash2 size={12} /> 删除项目
+            <ChatDeleteIcon size={12} /> 删除项目
           </button>
         </Popover.Close>
       </Popover.Content>
@@ -217,7 +217,7 @@ export function ProjectDetailRoute() {
           sub={shortenPath(projectKey)}
           right={
             <TopBarActionButton onClick={() => navigate("/projects")}>
-              <ChevronLeft size={12} />
+              <CtrlChevronLeftIcon size={12} />
               返回项目
             </TopBarActionButton>
           }
@@ -256,13 +256,13 @@ export function ProjectDetailRoute() {
               disabled={!project.path}
               title={project.path ? undefined : "先给项目添加一个文件夹"}
             >
-              <Plus size={12} />
+              <NavNewChatIcon size={12} />
               新对话
             </TopBarActionButton>
             <Popover.Root open={menuOpen} onOpenChange={setMenuOpen}>
               <Popover.Trigger asChild>
                 <TopBarActionButton aria-label="项目操作">
-                  <MoreHorizontal size={16} />
+                  <ChatMoreIcon size={16} />
                 </TopBarActionButton>
               </Popover.Trigger>
               <ProjectMenu
@@ -280,7 +280,7 @@ export function ProjectDetailRoute() {
         <section className={s.hero}>
           <div className={s.heroLeft}>
             <span className={s.iconBox} aria-hidden>
-              <Folder size={24} />
+              <NavProjectIcon size={24} />
             </span>
             <div className={s.heroMeta}>
               <h2>{project.name}</h2>

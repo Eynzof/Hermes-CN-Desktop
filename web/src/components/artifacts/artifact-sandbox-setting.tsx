@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Shield } from "lucide-react";
+import { SysShieldIcon } from "@hermes/icons";
 import {
   hasArtifactSandboxBridge,
   useArtifactSandboxInfo,
@@ -58,7 +58,7 @@ export function ArtifactSandboxOfflineSetting() {
     >
       <div className={s.sandboxSettingRow}>
         <div className={s.sandboxSettingHead}>
-          <Shield size={16} aria-hidden="true" />
+          <SysShieldIcon size={16} aria-hidden="true" />
           <div>
             <h3 id="artifact-sandbox-title" className={s.sandboxSettingTitle}>
               <span>HTML 产物沙箱纯离线模式</span>

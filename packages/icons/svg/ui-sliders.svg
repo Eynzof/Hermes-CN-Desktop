@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" data-hermes-icon="ui-sliders">
+  <g class="h-icon-tone" fill="currentColor" fill-opacity="0.11" style="fill-opacity: var(--h-icon-duotone-opacity, 0.11)" stroke="none">
+    <circle cx="9.2" cy="7" r="2"/><circle cx="15.2" cy="12" r="2"/><circle cx="10.2" cy="17" r="2"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3.8 7h3.4M11.2 7h9M3.8 12h9.4M17.2 12h3M3.8 17h4.4M12.2 17h8" stroke-width="1.4"/><circle cx="9.2" cy="7" r="2"/><circle cx="15.2" cy="12" r="2"/><circle cx="10.2" cy="17" r="2"/>
+  </g>
+</svg>

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ExternalLink, Save } from "lucide-react";
+import { ChatSaveIcon, NavExternalIcon } from "@hermes/icons";
 import { Button, LoadingState, Select } from "@hermes/shared-ui";
 import type { MemoryProviderConfigResponse } from "@hermes/protocol";
 import type { VisibleMemoryProvider } from "@/hooks/use-memory";
@@ -115,7 +115,7 @@ export function MemoryProviderConfig({
           {field.description}
           {field.url && (
             <button type="button" onClick={() => void openExternalUrl(field.url)}>
-              获取凭据 <ExternalLink size={12} />
+              获取凭据 <NavExternalIcon size={12} />
             </button>
           )}
         </small>
@@ -160,7 +160,7 @@ export function MemoryProviderConfig({
           size="sm"
           loading={saving}
           disabled={!dependenciesInstalled}
-          leadingIcon={<Save size={12} />}
+          leadingIcon={<ChatSaveIcon size={12} />}
           onClick={() => {
             setSaved(false);
             void onSave(values).then(() => setSaved(true)).catch(() => setSaved(false));

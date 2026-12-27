@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
-import { Plus, Users } from "lucide-react";
+import { CtrlPlusIcon, NavGroupsIcon } from "@hermes/icons";
 import { TopBarActionButton } from "@/components/top-bar/top-bar";
 import { CreateGroupDialog } from "@/components/group-chat/create-group-dialog";
 import { ProfileAvatar } from "@/components/bots/profile-avatar";
@@ -64,7 +64,7 @@ export function GroupsRoute() {
       sub="把几个身份拉进一个群，让它们一起讨论、互相补充"
       right={
         <TopBarActionButton
-          leadingIcon={<Plus size={12} />}
+          leadingIcon={<CtrlPlusIcon size={12} />}
           disabled={!!unsupported || !!createBlocked}
           title={createBlocked || undefined}
           onClick={() => setCreating(true)}
@@ -124,7 +124,7 @@ export function GroupsRoute() {
           </div>
         ) : list.length === 0 && !gatewayHint ? (
           <div className={s.empty}>
-            <Users size={28} />
+            <NavGroupsIcon size={28} />
             <h2>还没有群聊</h2>
             <p>
               给不同的身份配上不同的模型和人设，再把它们拉进一个群：比如一个负责查资料、一个负责挑毛病、一个负责总结。

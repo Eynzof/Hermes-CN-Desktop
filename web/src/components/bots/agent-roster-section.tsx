@@ -1,7 +1,14 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Popover } from "@hermes/shared-ui";
-import { Cpu, EyeOff, Ghost, MoreHorizontal, Pencil, Plus } from "lucide-react";
+import {
+  AiModelIcon,
+  AiSoulIcon,
+  ChatEditIcon,
+  ChatMoreIcon,
+  CtrlPlusIcon,
+  UiEyeOffIcon,
+} from "@hermes/icons";
 import { useAgents, useOpenAgentChat, useUpdateAgent } from "@/hooks/use-agents";
 import { sessionIdMatches } from "@/lib/session-activity";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
@@ -86,7 +93,7 @@ function AgentRow({
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => event.stopPropagation()}
           >
-            <MoreHorizontal size={16} />
+            <ChatMoreIcon size={16} />
           </button>
         </Popover.Trigger>
         <Popover.Portal>
@@ -100,22 +107,22 @@ function AgentRow({
           >
             <Popover.Close asChild>
               <button type="button" role="menuitem" onClick={onHide}>
-                <EyeOff size={12} /> 从侧栏隐藏
+                <UiEyeOffIcon size={12} /> 从侧栏隐藏
               </button>
             </Popover.Close>
             <Popover.Close asChild>
               <button type="button" role="menuitem" onClick={onEdit}>
-                <Pencil size={12} /> 编辑智能体
+                <ChatEditIcon size={12} /> 编辑智能体
               </button>
             </Popover.Close>
             <Popover.Close asChild>
               <button type="button" role="menuitem" onClick={() => onDialog("soul")}>
-                <Ghost size={12} /> 编辑人格
+                <AiSoulIcon size={12} /> 编辑人格
               </button>
             </Popover.Close>
             <Popover.Close asChild>
               <button type="button" role="menuitem" onClick={() => onDialog("model")}>
-                <Cpu size={12} /> 模型设置
+                <AiModelIcon size={12} /> 模型设置
               </button>
             </Popover.Close>
           </Popover.Content>
@@ -149,7 +156,7 @@ export function AgentRosterSection({ activeSessionId }: { activeSessionId: strin
           title="新建智能体"
           aria-label="新建智能体"
         >
-          <Plus size={12} />
+          <CtrlPlusIcon size={12} />
         </button>
       </div>
       {visible.map((agent) => (
@@ -167,7 +174,7 @@ export function AgentRosterSection({ activeSessionId }: { activeSessionId: strin
       {hidden.length > 0 ? (
         <button type="button" className={sidebar.sideItem} onClick={() => navigate("/agents")}>
           <span className={sidebar.sideItemIcon}>
-            <EyeOff size={12} />
+            <UiEyeOffIcon size={12} />
           </span>
           <span className={sidebar.sideItemLabel}>已隐藏 {hidden.length} 个</span>
         </button>

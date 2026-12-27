@@ -1,5 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
-import { BookmarkPlus, Check, ChevronRight, ExternalLink, Search, Sparkles, TriangleAlert, X } from "lucide-react";
+import {
+  AiSoulIcon,
+  ChatBookmarkIcon,
+  ChatSearchIcon,
+  CtrlCheckIcon,
+  CtrlChevronRightIcon,
+  CtrlCloseIcon,
+  NavExternalIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
 import { Button, Dialog, Select } from "@hermes/shared-ui";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import {
@@ -142,7 +151,7 @@ export function PersonaMarketPanel({
 
       <div className={s.filters}>
         <label className={s.searchBox}>
-          <Search size={16} aria-hidden="true" />
+          <ChatSearchIcon size={16} aria-hidden="true" />
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -151,7 +160,7 @@ export function PersonaMarketPanel({
           />
           {query && (
             <button type="button" onClick={() => setQuery("")} aria-label="清空搜索">
-              <X size={16} />
+              <CtrlCloseIcon size={16} />
             </button>
           )}
         </label>
@@ -190,7 +199,7 @@ export function PersonaMarketPanel({
                 <strong>{persona.name}</strong>
                 <span className={s.description}>{persona.description}</span>
               </span>
-              <span className={s.cardArrow} aria-hidden="true"><ChevronRight size={16} /></span>
+              <span className={s.cardArrow} aria-hidden="true"><CtrlChevronRightIcon size={16} /></span>
             </button>
           ))}
         </div>
@@ -209,10 +218,10 @@ export function PersonaMarketPanel({
       <div className={s.attribution}>
         <span>提示词源自 MIT 许可的 Agency Agents，并采用社区中文译本。</span>
         <a href={personaMarketSource.upstreamRepository} target="_blank" rel="noreferrer">
-          官方项目 <ExternalLink size={12} />
+          官方项目 <NavExternalIcon size={12} />
         </a>
         <a href={personaMarketSource.translationRepository} target="_blank" rel="noreferrer">
-          中文译本 <ExternalLink size={12} />
+          中文译本 <NavExternalIcon size={12} />
         </a>
       </div>
 
@@ -240,12 +249,12 @@ export function PersonaMarketPanel({
                     </Dialog.Description>
                   </div>
                   <Dialog.Close asChild>
-                    <button type="button" className={s.closeButton} aria-label="关闭人格详情"><X size={16} /></button>
+                    <button type="button" className={s.closeButton} aria-label="关闭人格详情"><CtrlCloseIcon size={16} /></button>
                   </Dialog.Close>
                 </header>
 
                 <div className={s.promptMeta}>
-                  <span><Sparkles size={12} /> 完整中文提示词</span>
+                  <span><AiSoulIcon size={12} /> 完整中文提示词</span>
                   <span>{selected.characterCount.toLocaleString()} 字符</span>
                 </div>
                 <div className={s.promptPreview}>
@@ -260,10 +269,10 @@ export function PersonaMarketPanel({
 
                 {dialogError && <div className={s.dialogError}>{dialogError}</div>}
                 {appliedId === selected.id && (
-                  <div className={s.applied}><Check size={16} /> 已应用到档案 {profile}</div>
+                  <div className={s.applied}><CtrlCheckIcon size={16} /> 已应用到档案 {profile}</div>
                 )}
                 {presetSavedId === selected.id && appliedId !== selected.id && (
-                  <div className={s.applied}><Check size={16} /> 已存为预设，可以在「Hermes 人格」里切换</div>
+                  <div className={s.applied}><CtrlCheckIcon size={16} /> 已存为预设，可以在「Hermes 人格」里切换</div>
                 )}
 
                 <footer className={s.dialogFooter}>
@@ -277,7 +286,7 @@ export function PersonaMarketPanel({
                       loading={savingPreset}
                       onClick={() => void savePreset()}
                     >
-                      <BookmarkPlus size={16} />
+                      <ChatBookmarkIcon size={16} />
                       {presetSavedId === selected.id ? "已存为预设" : "存为预设"}
                     </Button>
                   )}
@@ -288,7 +297,7 @@ export function PersonaMarketPanel({
                     disabled={!prompt || loadingPrompt || applying}
                     onClick={handleApply}
                   >
-                    <Sparkles size={16} />
+                    <AiSoulIcon size={16} />
                     {applying ? "应用中…" : appliedId === selected.id ? "再次应用" : "立即应用"}
                   </Button>
                 </footer>
@@ -306,7 +315,7 @@ export function PersonaMarketPanel({
             aria-describedby="persona-overwrite-description"
             data-testid="persona-overwrite-dialog"
           >
-            <div className={s.confirmIcon}><TriangleAlert size={24} /></div>
+            <div className={s.confirmIcon}><SysWarnIcon size={24} /></div>
             <Dialog.Title>{PERSONA_OVERWRITE_DIALOG_TITLE}</Dialog.Title>
             <Dialog.Description id="persona-overwrite-description">
               {PERSONA_OVERWRITE_DIALOG_DESCRIPTION}

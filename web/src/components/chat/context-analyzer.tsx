@@ -1,6 +1,11 @@
 import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowUpRight, ChevronDown, ChevronRight, Eye } from "lucide-react";
+import {
+  CtrlChevronDownIcon,
+  CtrlChevronRightIcon,
+  NavExternalIcon,
+  UiEyeIcon,
+} from "@hermes/icons";
 import type { ContextInventoryItem, ContextInventoryResult } from "@hermes/protocol";
 import { Button, Select } from "@hermes/shared-ui";
 import { useConfig } from "@/hooks/use-config";
@@ -194,7 +199,7 @@ function GroupRow({ id, label, hint, count, tokens, percent, open, onClick }: {
       <span className={s.number}>{formatTokens(tokens)}</span>
       <span className={s.percent}>{percent}</span>
       {open === undefined ? <span className={s.chevron} /> : (
-        <span className={s.chevron} aria-hidden="true">{open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}</span>
+        <span className={s.chevron} aria-hidden="true">{open ? <CtrlChevronDownIcon size={12} /> : <CtrlChevronRightIcon size={12} />}</span>
       )}
     </>
   );
@@ -247,12 +252,12 @@ function ItemRow({ item, inspector, onView, toggleFor }: { item: ContextInventor
         <span className={s.actions}>
           {item.has_text ? (
             <button type="button" className={s.icon} title="看原文" aria-label={`看「${title}」的原文`} onClick={() => onView(item)}>
-              <Eye size={16} />
+              <UiEyeIcon size={16} />
             </button>
           ) : null}
           {route ? (
             <button type="button" className={s.icon} title="打开对应页面" aria-label={`打开「${title}」所在的页面`} onClick={() => navigate(route)}>
-              <ArrowUpRight size={16} />
+              <NavExternalIcon size={16} />
             </button>
           ) : null}
           {toggle ? <Switch toggle={toggle} label={title} /> : null}
@@ -272,7 +277,7 @@ function ItemRow({ item, inspector, onView, toggleFor }: { item: ContextInventor
                   aria-label={`看「${tool.name}」的原文`}
                   onClick={() => onView({ ...tool, kind: "tool", has_text: true })}
                 >
-                  <Eye size={16} />
+                  <UiEyeIcon size={16} />
                 </button>
               </span>
             </li>

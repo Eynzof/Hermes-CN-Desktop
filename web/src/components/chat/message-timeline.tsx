@@ -2,17 +2,17 @@ import { memo, useCallback, useContext, useEffect, useImperativeHandle, useLayou
 import type { KeyboardEvent, ReactNode, Ref } from "react";
 import { useAtomValue } from "jotai";
 import {
-  AlertTriangle,
-  ArrowDown,
-  GitFork,
-  Info,
-  Pencil,
-  RefreshCw,
-  RotateCcw,
-  Undo2,
-  Volume2,
-  VolumeX,
-} from "lucide-react";
+  ChatEditIcon,
+  ChatForkIcon,
+  ChatMuteIcon,
+  ChatSpeakerIcon,
+  ChatUndoIcon,
+  CtrlArrowDownIcon,
+  ImRefreshIcon,
+  ImResetIcon,
+  SysInfoIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
 import { LoadingIndicator } from "@hermes/shared-ui";
 import { assistantAvatarEffectiveAtom, assistantDisplayNameAtom, showReasoningAtom } from "@/stores/ui";
 import type { AssistantMessageStats, ChatMessage } from "./chat-types";
@@ -561,7 +561,7 @@ function MessageStatsFooter({ stats }: { stats: AssistantMessageStats }) {
         aria-label="查看详细统计"
         title="详细统计"
       >
-        <Info size={12} strokeWidth={2} aria-hidden="true" />
+        <SysInfoIcon size={12} strokeWidth={2} aria-hidden="true" />
       </button>
       {open ? (
         <div className={s.messageStatsPopover} role="dialog">
@@ -661,7 +661,7 @@ function ErrorNotice({ text, onRetry }: { text: string; onRetry?: () => void }) 
       {onRetry && shown.retryable ? (
         <div className={s.errorActions}>
           <button type="button" onClick={onRetry}>
-            <RotateCcw size={16} strokeWidth={1.75} aria-hidden="true" />
+            <ImResetIcon size={16} strokeWidth={1.75} aria-hidden="true" />
             重试
           </button>
         </div>
@@ -822,7 +822,7 @@ const MessageBubble = memo(function MessageBubble({
           data-kind="skill-invocation"
           role="status"
         >
-          <Info
+          <SysInfoIcon
             className={s.systemNoticeIcon}
             size={16}
             strokeWidth={1.75}
@@ -858,7 +858,7 @@ const MessageBubble = memo(function MessageBubble({
           data-error={message.error ? "true" : undefined}
           role={message.error ? "alert" : "status"}
         >
-          <AlertTriangle
+          <SysWarnIcon
             className={s.systemNoticeIcon}
             size={16}
             strokeWidth={1.75}
@@ -978,9 +978,9 @@ const MessageBubble = memo(function MessageBubble({
                 {speechStatus === "preparing" ? (
                   <LoadingIndicator size="xs" />
                 ) : speechStatus === "speaking" ? (
-                  <VolumeX aria-hidden="true" />
+                  <ChatMuteIcon aria-hidden="true" />
                 ) : (
-                  <Volume2 aria-hidden="true" />
+                  <ChatSpeakerIcon aria-hidden="true" />
                 )}
                 <span>{speechBusy ? "停止" : "朗读"}</span>
               </button>
@@ -998,7 +998,7 @@ const MessageBubble = memo(function MessageBubble({
                     disabled={Boolean(actions.busyMessageId)}
                     title="编辑并重新发送"
                   >
-                    <Pencil size={12} aria-hidden="true" />
+                    <ChatEditIcon size={12} aria-hidden="true" />
                     <span>编辑重发</span>
                   </button>
                 ) : null}
@@ -1010,7 +1010,7 @@ const MessageBubble = memo(function MessageBubble({
                     disabled={Boolean(actions.busyMessageId)}
                     title="重新生成回复"
                   >
-                    <RefreshCw size={12} aria-hidden="true" />
+                    <ImRefreshIcon size={12} aria-hidden="true" />
                     <span>重新生成</span>
                   </button>
                 ) : null}
@@ -1022,7 +1022,7 @@ const MessageBubble = memo(function MessageBubble({
                     disabled={Boolean(actions.busyMessageId)}
                     title="从此处创建新分叉对话"
                   >
-                    <GitFork size={12} aria-hidden="true" />
+                    <ChatForkIcon size={12} aria-hidden="true" />
                     <span>从此分叉</span>
                   </button>
                 ) : null}
@@ -1034,7 +1034,7 @@ const MessageBubble = memo(function MessageBubble({
                     disabled={Boolean(actions.busyMessageId)}
                     title={actionPlan.rewindKeepsCurrentTurn ? "回溯到此条回复并移除后续轮次" : "撤回最近一轮对话"}
                   >
-                    <Undo2 size={12} aria-hidden="true" />
+                    <ChatUndoIcon size={12} aria-hidden="true" />
                     <span>{actionPlan.rewindLabel}</span>
                   </button>
                 ) : null}
@@ -1395,7 +1395,7 @@ export function MessageTimeline({
       ) : null}
       {mode !== "following" && (
         <button type="button" className={s.jumpToLatest} onClick={() => { showLatestTurn(); containerRef.current?.focus({ preventScroll: true }); }}>
-          <ArrowDown size={16} aria-hidden="true" />
+          <CtrlArrowDownIcon size={16} aria-hidden="true" />
           {mode === "unread" ? "有新消息 · 回到底部" : "回到底部"}
         </button>
       )}

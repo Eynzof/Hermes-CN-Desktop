@@ -1,33 +1,40 @@
 import { Link, useLocation } from "react-router-dom";
-import { BellRing, Bot, Building2, MessageCircle, MessageSquareText, type LucideIcon } from "lucide-react";
+import {
+  ImChatBubbleIcon,
+  ImChatTextIcon,
+  NavAgentIcon,
+  UiBellRingIcon,
+  UiOrgIcon,
+  type HermesIconComponent,
+} from "@hermes/icons";
 import { useImPlatformCapabilities } from "@/hooks/use-im-onboarding";
 import s from "./debug-sidebar.module.css";
 
 interface GatewayItem {
   label: string;
   path: string;
-  icon: LucideIcon;
+  icon: HermesIconComponent;
   title?: string;
 }
 
 export const IM_ITEMS: readonly GatewayItem[] = [
-  { label: "飞书接入", path: "/im/feishu", icon: MessageCircle, title: "接入飞书，在飞书里和 Hermes 对话" },
-  { label: "微信接入", path: "/im/weixin", icon: MessageSquareText, title: "接入微信，在微信里和 Hermes 对话" },
+  { label: "飞书接入", path: "/im/feishu", icon: ImChatBubbleIcon, title: "接入飞书，在飞书里和 Hermes 对话" },
+  { label: "微信接入", path: "/im/weixin", icon: ImChatTextIcon, title: "接入微信，在微信里和 Hermes 对话" },
 ];
 
 /** 要等随附内核支持才显示，见 useImPlatformCapabilities。 */
 export const DINGTALK_ITEM: GatewayItem = {
-  label: "钉钉接入", path: "/im/dingtalk", icon: BellRing, title: "接入钉钉，在钉钉里和 Hermes 对话",
+  label: "钉钉接入", path: "/im/dingtalk", icon: UiBellRingIcon, title: "接入钉钉，在钉钉里和 Hermes 对话",
 };
 
 /** 要等随附内核支持才显示（需 WECOM_SECRET.required === true），见 useImPlatformCapabilities。 */
 export const WECOM_ITEM: GatewayItem = {
-  label: "企业微信接入", path: "/im/wecom", icon: Building2, title: "接入企业微信，在企业微信里和 Hermes 对话",
+  label: "企业微信接入", path: "/im/wecom", icon: UiOrgIcon, title: "接入企业微信，在企业微信里和 Hermes 对话",
 };
 
 /** 要等随附内核支持才显示（需 qqbot 暴露 QQ_DM_POLICY），见 useImPlatformCapabilities。 */
 export const QQ_ITEM: GatewayItem = {
-  label: "QQ 接入", path: "/im/qq", icon: Bot, title: "接入 QQ，在 QQ 里和 Hermes 对话",
+  label: "QQ 接入", path: "/im/qq", icon: NavAgentIcon, title: "接入 QQ，在 QQ 里和 Hermes 对话",
 };
 
 export const GATEWAY_SECTIONS: readonly {

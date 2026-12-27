@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
-import { Bot, Plus } from "lucide-react";
+import { CtrlPlusIcon, NavAgentIcon } from "@hermes/icons";
 import { TopBarActionButton } from "@/components/top-bar/top-bar";
 import { AgentAvatar } from "@/components/bots/agent-avatar";
 import { AgentCreateDialog } from "@/components/bots/agent-create-dialog";
@@ -135,7 +135,7 @@ export function AgentsRoute() {
       title="智能体"
       sub="每个智能体是一个档案，有自己的模型、人设和记忆，还有一个一直在的对话"
       right={
-        <TopBarActionButton leadingIcon={<Plus size={12} />} onClick={() => setCreating(true)}>
+        <TopBarActionButton leadingIcon={<CtrlPlusIcon size={12} />} onClick={() => setCreating(true)}>
           新建智能体
         </TopBarActionButton>
       }
@@ -172,7 +172,7 @@ export function AgentsRoute() {
           <>
             {agents.length === 0 ? (
               <div className={s.empty}>
-                <Bot size={28} />
+                <NavAgentIcon size={28} />
                 <h2>还没有智能体</h2>
                 <p>
                   比如建一个「资料研究员」专门查资料、一个「审稿人」专门挑毛病。你跟其中一个说「让审稿人看看」，

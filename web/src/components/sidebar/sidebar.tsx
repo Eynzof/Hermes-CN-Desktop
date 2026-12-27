@@ -1,21 +1,21 @@
 import { useEffect, useMemo, useState, type ComponentType } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import {
-  Boxes,
-  Clock,
-  Cpu,
-  Edit3,
-  ExternalLink,
-  FileText,
-  Folder,
-  HeartPulse,
-  LayoutDashboard,
-  MessageSquare,
-  Puzzle,
-  Search,
-  Settings,
-  Sparkles,
-} from "lucide-react";
+  AiCronIcon,
+  AiMcpIcon,
+  AiModelIcon,
+  AiProfilesIcon,
+  AiSkillsIcon,
+  ChatSearchIcon,
+  NavExternalIcon,
+  NavHistoryIcon,
+  NavNewChatIcon,
+  NavProjectIcon,
+  NavWorkbenchIcon,
+  SysHealthIcon,
+  SysLogsIcon,
+  UiSettingsIcon,
+} from "@hermes/icons";
 import { StatusDot, usePlatform } from "@hermes/shared-ui";
 import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
 import { detectHostOS } from "@/lib/runtime";
@@ -132,7 +132,7 @@ export function Sidebar() {
       title="管理项目"
       aria-label="管理项目"
     >
-      <ExternalLink size={12} />
+      <NavExternalIcon size={12} />
     </button>
   );
 
@@ -162,10 +162,10 @@ export function Sidebar() {
           data-active={matchPath("/") ? "true" : undefined}
           onClick={goNew}
         >
-          <Edit3 size={16} className={s.navIcon} /> 新对话
+          <NavNewChatIcon size={16} className={s.navIcon} /> 新对话
         </button>
         <button type="button" className={s.topBtn} onClick={goSearch}>
-          <Search size={16} className={s.navIcon} /> 搜索
+          <ChatSearchIcon size={16} className={s.navIcon} /> 搜索
           <span className={s.kbd}>{detectHostOS() === "macos" ? "⌘ K" : "Ctrl K"}</span>
         </button>
       </div>
@@ -173,19 +173,19 @@ export function Sidebar() {
       <nav className={s.taskList} aria-label="主导航">
         <NavGroup label="工作">
           <NavItem
-            icon={LayoutDashboard}
+            icon={NavWorkbenchIcon}
             label="任务面板"
             active={matchPath("/")}
             onClick={() => navigate("/")}
           />
           <NavItem
-            icon={MessageSquare}
+            icon={NavHistoryIcon}
             label="对话历史"
             active={matchPath("/history")}
             onClick={() => navigate("/history")}
           />
           <NavItem
-            icon={Clock}
+            icon={AiCronIcon}
             label="定时任务"
             active={matchPath("/cron")}
             onClick={() => navigate("/cron")}
@@ -194,26 +194,26 @@ export function Sidebar() {
 
         <NavGroup label="能力">
           <NavItem
-            icon={Cpu}
+            icon={AiModelIcon}
             label="模型"
             active={matchPath("/models")}
             onClick={() => navigate("/models")}
           />
           <NavItem
-            icon={Boxes}
+            icon={AiProfilesIcon}
             label="档案"
             active={matchPath("/profiles")}
             onClick={() => navigate("/profiles")}
             title="档案：每个档案有各自的配置、密钥、对话和技能"
           />
           <NavItem
-            icon={Sparkles}
+            icon={AiSkillsIcon}
             label="技能"
             active={matchPath("/skills")}
             onClick={() => navigate("/skills")}
           />
           <NavItem
-            icon={Puzzle}
+            icon={AiMcpIcon}
             label="MCP"
             active={matchPath("/mcp")}
             onClick={() => navigate("/mcp")}
@@ -222,13 +222,13 @@ export function Sidebar() {
 
         <NavGroup label="监控">
           <NavItem
-            icon={HeartPulse}
+            icon={SysHealthIcon}
             label="健康检查"
             active={matchPath("/health")}
             onClick={() => navigate("/health")}
           />
           <NavItem
-            icon={FileText}
+            icon={SysLogsIcon}
             label="日志"
             active={matchPath("/logs")}
             onClick={() => navigate("/logs")}
@@ -243,7 +243,7 @@ export function Sidebar() {
               data-empty="true"
               onClick={() => navigate("/projects")}
             >
-              <Folder size={16} className={s.navIcon} />
+              <NavProjectIcon size={16} className={s.navIcon} />
               <span className={s.navLabel}>暂无项目</span>
             </button>
           ) : (
@@ -252,7 +252,7 @@ export function Sidebar() {
               return (
                 <NavItem
                   key={project.id}
-                  icon={Folder}
+                  icon={NavProjectIcon}
                   label={project.name}
                   active={path === target}
                   onClick={() => navigate(target)}
@@ -292,7 +292,7 @@ export function Sidebar() {
         data-active={matchPath("/settings") ? "true" : undefined}
         onClick={() => navigate("/settings")}
       >
-        <Settings size={16} /> 设置
+        <UiSettingsIcon size={16} /> 设置
       </button>
     </aside>
   );

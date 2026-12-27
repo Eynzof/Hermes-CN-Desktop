@@ -1,15 +1,15 @@
 import { useMemo, useState } from "react";
 import {
-  Download,
-  Eye,
-  FileText,
-  FolderOpen,
-  Image as ImageIcon,
-  Layers,
-  Package,
-  Presentation,
-  Sparkles,
-} from "lucide-react";
+  AiSkillsIcon,
+  DocBundleIcon,
+  DocDownloadIcon,
+  DocFolderOpenIcon,
+  DocImageIcon,
+  DocMarkdownIcon,
+  DocSlidesIcon,
+  NavArtifactsIcon,
+  UiEyeIcon,
+} from "@hermes/icons";
 import type { ArtifactFileEntry } from "@hermes/protocol";
 import {
   encodeUtf8ToBase64,
@@ -31,12 +31,12 @@ interface ParsedAssetManifest {
 
 const ASSET_CATEGORY_META: Record<
   string,
-  { label: string; icon: typeof Package }
+  { label: string; icon: typeof NavArtifactsIcon }
 > = {
-  brand: { label: "品牌资产", icon: Sparkles },
-  image: { label: "图片素材", icon: ImageIcon },
-  deck: { label: "演示套件", icon: Presentation },
-  document: { label: "文档资料", icon: FileText },
+  brand: { label: "品牌资产", icon: AiSkillsIcon },
+  image: { label: "图片素材", icon: DocImageIcon },
+  deck: { label: "演示套件", icon: DocSlidesIcon },
+  document: { label: "文档资料", icon: DocMarkdownIcon },
 };
 
 export function parseAssetManifest(rawJson: string | null | undefined, fallbackIcon?: string | null): ParsedAssetManifest {
@@ -127,7 +127,7 @@ export function FilesRenderer({
   );
   const catMeta = ASSET_CATEGORY_META[manifest.category] ?? {
     label: "多规格资产包",
-    icon: Layers,
+    icon: DocBundleIcon,
   };
   const CatIcon = catMeta.icon;
   const specByPath = useMemo(() => {
@@ -177,7 +177,7 @@ export function FilesRenderer({
               className={s.actionBtn}
               onClick={() => void handleReveal()}
             >
-              <FolderOpen size={12} aria-hidden="true" />
+              <DocFolderOpenIcon size={12} aria-hidden="true" />
               在访达/资源管理器显示
             </button>
           ) : null}
@@ -227,7 +227,7 @@ export function FilesRenderer({
                           className={s.actionBtn}
                           onClick={() => onInspectFile(file.path)}
                         >
-                          <Eye size={12} aria-hidden="true" />
+                          <UiEyeIcon size={12} aria-hidden="true" />
                           查看
                         </button>
                       ) : null}
@@ -237,7 +237,7 @@ export function FilesRenderer({
                         disabled={downloadingPath === file.path}
                         onClick={() => void handleDownload(file)}
                       >
-                        <Download size={12} aria-hidden="true" />
+                        <DocDownloadIcon size={12} aria-hidden="true" />
                         {downloadingPath === file.path ? "下载中…" : "下载"}
                       </button>
                     </div>

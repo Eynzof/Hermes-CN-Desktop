@@ -6,17 +6,17 @@
 // 多账号与中转切换请使用 cc-switch。
 import { useMemo, type ReactNode } from "react";
 import {
-  AlertTriangle,
-  Bot,
-  CheckCircle2,
-  CircleHelp,
-  Copy,
-  FolderOpen,
-  KeyRound,
-  RefreshCw,
-  SquareTerminal,
-  XCircle,
-} from "lucide-react";
+  AiTerminalIcon,
+  ChatCopyIcon,
+  DocFolderOpenIcon,
+  ImRefreshIcon,
+  NavAgentIcon,
+  SysFailIcon,
+  SysHelpIcon,
+  SysKeyIcon,
+  SysSuccessIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
 import type { CodingAgentStatus, SkillInfo } from "@hermes/protocol";
 import { Button, LoadingState } from "@hermes/shared-ui";
 import { CopyButton } from "@/components/ui/copy-button";
@@ -58,10 +58,10 @@ function agentStatusLine(agent: CodingAgentStatus): string {
 }
 
 function StatusIcon({ status }: { status: CardStatus }) {
-  if (status === "ok") return <CheckCircle2 size={12} />;
-  if (status === "error") return <XCircle size={12} />;
-  if (status === "warning") return <AlertTriangle size={12} />;
-  return <CircleHelp size={12} />;
+  if (status === "ok") return <SysSuccessIcon size={12} />;
+  if (status === "error") return <SysFailIcon size={12} />;
+  if (status === "warning") return <SysWarnIcon size={12} />;
+  return <SysHelpIcon size={12} />;
 }
 
 function RuntimeField({ label, value, mono, wide }: {
@@ -93,7 +93,7 @@ export function DelegationSkillControl({ agent, skill, onToggle, pending }: {
         role="status"
       >
         <span className={s.delegationSkillIcon} aria-hidden>
-          <AlertTriangle size={16} />
+          <SysWarnIcon size={16} />
         </span>
         <div className={s.delegationSkillBody}>
           <div className={s.delegationSkillMeta}>
@@ -119,7 +119,7 @@ export function DelegationSkillControl({ agent, skill, onToggle, pending }: {
       aria-label={`${agent.label} 委派技能`}
     >
       <span className={s.delegationSkillIcon} aria-hidden>
-        <Bot size={16} />
+        <NavAgentIcon size={16} />
       </span>
       <div className={s.delegationSkillBody}>
         <div className={s.delegationSkillMeta}>
@@ -164,7 +164,7 @@ export function CodingAgentToolbar({ isFetching, hasBridge, onRefresh, diagnosti
         onClick={onRefresh}
         disabled={!hasBridge}
         loading={isFetching}
-        leadingIcon={<RefreshCw size={12} />}
+        leadingIcon={<ImRefreshIcon size={12} />}
       >
         刷新检测
       </Button>
@@ -190,7 +190,7 @@ function AgentCard({ agent, skill, onToggle, togglePending, onOpenPath }: {
       <header className={s.codingAgentCardHeader}>
         <div className={s.codingAgentIdentity}>
           <div className={s.debugCardIcon}>
-            <SquareTerminal size={16} />
+            <AiTerminalIcon size={16} />
           </div>
           <div className={s.codingAgentIdentityText}>
             <h3>{agent.label}</h3>
@@ -204,7 +204,7 @@ function AgentCard({ agent, skill, onToggle, togglePending, onOpenPath }: {
           </span>
           {agent.installed ? (
             <span className={s.envStatusTag} data-status={agent.loginState === "logged_in" ? "ok" : status}>
-              <KeyRound size={12} aria-hidden />
+              <SysKeyIcon size={12} aria-hidden />
               {LOGIN_LABELS[agent.loginState]}
             </span>
           ) : null}
@@ -226,7 +226,7 @@ function AgentCard({ agent, skill, onToggle, togglePending, onOpenPath }: {
                 <span>
                   <code>{agent.installHint}</code>{" "}
                   <CopyButton className={s.btn} text={agent.installHint}>
-                    <Copy size={12} /> 复制命令
+                    <ChatCopyIcon size={12} /> 复制命令
                   </CopyButton>
                 </span>
               }
@@ -244,7 +244,7 @@ function AgentCard({ agent, skill, onToggle, togglePending, onOpenPath }: {
             type="button"
             onClick={() => void onOpenPath(agent.path)}
           >
-            <FolderOpen size={12} />
+            <DocFolderOpenIcon size={12} />
             打开路径
           </button>
         ) : null}
@@ -295,7 +295,7 @@ export function CodingAgentsSection({ showHeading = true }: { showHeading?: bool
         data-ok={allReady && data ? "true" : undefined}
       >
         <div className={s.aboutHeroMark}>
-          <SquareTerminal size={24} />
+          <AiTerminalIcon size={24} />
         </div>
         <div className={s.aboutHeroBody}>
           <div className={s.aboutEyebrow}>多 Agent 协作 · 命令行委派</div>

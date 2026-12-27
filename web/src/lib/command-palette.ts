@@ -23,11 +23,14 @@ export type CommandPaletteIconKey =
   | "console"
   | "cron"
   | "debug"
+  | "externalMemory"
   | "file"
   | "folder"
   | "group"
   | "health"
   | "history"
+  | "kanban"
+  | "logs"
   | "mcp"
   | "memory"
   | "models"
@@ -133,7 +136,7 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
     label: "看板",
     subtitle: "/kanban · 看哪些任务交给了哪个智能体、进行到哪一步",
     keywords: ["kanban", "board", "tasks", "agents", "看板", "任务板", "调度"],
-    icon: "project",
+    icon: "kanban",
     action: { type: "navigate", to: "/kanban" },
     defaultVisible: true,
     priority: 3,
@@ -165,7 +168,7 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
     label: "看板：新建任务",
     subtitle: "/kanban · 在分诊列新建一张卡片",
     keywords: ["kanban", "task", "new", "create", "triage", "看板", "新建任务"],
-    icon: "project",
+    icon: "kanban",
     action: { type: "navigate", to: "/kanban?new=triage" },
     priority: 3,
   },
@@ -261,7 +264,7 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
     label: "日志",
     subtitle: "/logs · 查看运行日志",
     keywords: ["logs", "log", "debug", "journal", "日志"],
-    icon: "file",
+    icon: "logs",
     action: { type: "navigate", to: "/logs" },
     priority: 11,
   },
@@ -321,7 +324,7 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
     label: "外置记忆",
     subtitle: "/memconfig · 配置和监控 OpenViking",
     keywords: ["external memory", "memory backend", "provider", "外置记忆", "记忆后端", "OpenViking"],
-    icon: "memory",
+    icon: "externalMemory",
     action: { type: "navigate", to: "/memconfig" },
     priority: 16,
   },

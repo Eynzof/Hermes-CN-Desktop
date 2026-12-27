@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" data-hermes-icon="sys-logs">
+  <g class="h-icon-tone" fill="currentColor" fill-opacity="0.11" style="fill-opacity: var(--h-icon-duotone-opacity, 0.11)" stroke="none">
+    <path d="M8.5 4h8.3a2 2 0 0 1 2 2v11.8a2 2 0 0 1-2 2H6.5V6a2 2 0 0 1 2-2Z"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M6.5 16.6V6a2 2 0 0 1 2-2h8.3a2 2 0 0 1 2 2v11.8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-1.2h11.8v1.2a2 2 0 0 0 2 2"/><path d="M9.8 8.4h5.6M9.8 11.8h4.2" stroke-width="1.35"/>
+  </g>
+</svg>

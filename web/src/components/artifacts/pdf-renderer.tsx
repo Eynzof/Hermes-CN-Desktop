@@ -1,4 +1,4 @@
-import { Download, ExternalLink, FolderOpen } from "lucide-react";
+import { DocDownloadIcon, DocFolderOpenIcon, NavExternalIcon } from "@hermes/icons";
 import {
   hasRevealInFileManagerBridge,
   openArtifactUrlInBrowser,
@@ -50,7 +50,7 @@ export function PdfRenderer({
         <div className={s.actionGroup}>
           {onSaveAs ? (
             <button type="button" className={s.actionBtn} onClick={onSaveAs}>
-              <Download size={12} aria-hidden="true" />
+              <DocDownloadIcon size={12} aria-hidden="true" />
               另存为
             </button>
           ) : null}
@@ -60,7 +60,7 @@ export function PdfRenderer({
               className={s.actionBtn}
               onClick={() => void handleOpenSystem()}
             >
-              <ExternalLink size={12} aria-hidden="true" />
+              <NavExternalIcon size={12} aria-hidden="true" />
               系统打开
             </button>
           ) : null}
@@ -70,7 +70,7 @@ export function PdfRenderer({
               className={s.actionBtn}
               onClick={() => void handleReveal()}
             >
-              <FolderOpen size={12} aria-hidden="true" />
+              <DocFolderOpenIcon size={12} aria-hidden="true" />
               在访达显示
             </button>
           ) : null}

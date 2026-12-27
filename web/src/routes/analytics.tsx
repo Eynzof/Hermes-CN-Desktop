@@ -14,7 +14,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { BarChart3, RefreshCw } from "lucide-react";
+import { ImRefreshIcon, SysAnalyticsIcon } from "@hermes/icons";
 import { Button, LoadingState } from "@hermes/shared-ui";
 import { SectionShell } from "./section-shell";
 import { TopBarActionButton } from "@/components/top-bar/top-bar";
@@ -744,7 +744,7 @@ export function AnalyticsRoute() {
           <TopBarActionButton
             onClick={refreshAll}
             loading={query.isFetching || statsLoading}
-            leadingIcon={<RefreshCw size={12} />}
+            leadingIcon={<ImRefreshIcon size={12} />}
           >
             刷新
           </TopBarActionButton>
@@ -756,7 +756,7 @@ export function AnalyticsRoute() {
           <AnalyticsLoading />
         ) : errorView ? (
           <div className={s.stateCard} data-tone="error" data-error-kind={errorView.kind} role="alert">
-            <BarChart3 size={24} className={s.stateCardIcon} />
+            <SysAnalyticsIcon size={24} className={s.stateCardIcon} />
             <div className={s.stateCardBody}>
               <strong>{errorView.title}</strong>
               <p>{errorView.message}</p>
@@ -794,7 +794,7 @@ export function AnalyticsRoute() {
             <>
               <AnalyticsTabs active={activeTab} onChange={setActiveTab} />
               <div className={s.stateCard}>
-                <BarChart3 size={24} />
+                <SysAnalyticsIcon size={24} />
                 <div>
                   <strong>这段时间还没有用量</strong>
                   <p>开始对话后，这里会显示 Token 用量、API 调用、缓存和模型性能。</p>

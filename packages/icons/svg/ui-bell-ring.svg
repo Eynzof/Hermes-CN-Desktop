@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" data-hermes-icon="ui-bell-ring">
+  <g class="h-icon-tone" fill="currentColor" fill-opacity="0.11" style="fill-opacity: var(--h-icon-duotone-opacity, 0.11)" stroke="none">
+    <path d="M6.8 10.6a5.2 5.2 0 0 1 10.4 0c0 3.3 1.1 4.6 1.6 5.4H5.2c.5-.8 1.6-2.1 1.6-5.4Z"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M6.8 10.6a5.2 5.2 0 0 1 10.4 0c0 3.3 1.1 4.6 1.6 5.4H5.2c.5-.8 1.6-2.1 1.6-5.4Z"/><path d="M10 18.8a2.2 2.2 0 0 0 4 0"/><path d="M4.2 6.8A8.6 8.6 0 0 1 6.8 4.2M19.8 6.8a8.6 8.6 0 0 0-2.6-2.6" stroke-width="1.35"/>
+  </g>
+</svg>

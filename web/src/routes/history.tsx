@@ -4,16 +4,16 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { Button, EmptyState, LoadingState, Popover, StatusDot } from "@hermes/shared-ui";
 import {
-  Archive,
-  ArchiveRestore,
-  ChevronDown,
-  MessageSquare,
-  MoreHorizontal,
-  Pin,
-  PinOff,
-  Search,
-  Trash2,
-} from "lucide-react";
+  ChatArchiveIcon,
+  ChatDeleteIcon,
+  ChatMoreIcon,
+  ChatPinIcon,
+  ChatPinOffIcon,
+  ChatSearchIcon,
+  ChatUnarchiveIcon,
+  CtrlChevronDownIcon,
+  NavHistoryIcon,
+} from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
@@ -161,7 +161,7 @@ function SourcePopover({
         aria-label="来源筛选"
       >
         <div className={s.popHead}>
-          <Search size={12} />
+          <ChatSearchIcon size={12} />
           <input
             className={s.popSearch}
             placeholder="搜索来源…"
@@ -206,7 +206,7 @@ function SourcePopover({
                         aria-label={pinnedHere ? "取消置顶" : "置顶"}
                         title={pinnedHere ? "取消置顶" : "置顶"}
                       >
-                        {pinnedHere ? <Pin size={12} /> : <PinOff size={12} />}
+                        {pinnedHere ? <ChatPinIcon size={12} /> : <ChatPinOffIcon size={12} />}
                       </button>
                       <span className={s.popCount}>{counts.get(item.key) ?? 0}</span>
                     </div>
@@ -653,7 +653,7 @@ export function HistoryRoute() {
                 onClick={startBulkDeleteMode}
                 disabled={bulkDeleteMode || deleteSessions.isPending || filtered.length === 0}
               >
-                <Trash2 size={12} />
+                <ChatDeleteIcon size={12} />
                 批量删除
               </TopBarActionButton>
             </>
@@ -722,7 +722,7 @@ export function HistoryRoute() {
                       >
                         更多
                         <span className={s.segBadge}>+{overflowCount}</span>
-                        <ChevronDown size={12} className={popoverOpen ? s.chevOpen : undefined} />
+                        <CtrlChevronDownIcon size={12} className={popoverOpen ? s.chevOpen : undefined} />
                       </button>
                     </Popover.Trigger>
                     <SourcePopover
@@ -740,7 +740,7 @@ export function HistoryRoute() {
           ) : null}
 
           <div className={s.searchBox}>
-            <Search size={12} />
+            <ChatSearchIcon size={12} />
             <input
               type="search"
               placeholder="搜索标题或会话 ID…"
@@ -772,7 +772,7 @@ export function HistoryRoute() {
               data-active={archiveScope === "archived" ? "true" : undefined}
               onClick={() => setArchiveScope("archived")}
             >
-              <Archive size={12} />
+              <ChatArchiveIcon size={12} />
               已归档
               <span className={s.segCount}>{archivedCount}</span>
             </button>
@@ -821,7 +821,7 @@ export function HistoryRoute() {
             onClick={() => openDeleteDialog(selectedSessions)}
             disabled={selectedSessions.length === 0 || deleteSessions.isPending}
           >
-            <Trash2 size={12} />
+            <ChatDeleteIcon size={12} />
             删除所选
           </button>
           <button type="button" onClick={stopBulkDeleteMode} disabled={deleteSessions.isPending}>
@@ -838,7 +838,7 @@ export function HistoryRoute() {
         ) : showEmptyZeroState ? (
           <div className={s.zeroEmptyWrap}>
             <EmptyState
-              icon={<MessageSquare size={24} />}
+              icon={<NavHistoryIcon size={24} />}
               title="还没有对话"
               description="开始一次新对话后，历史记录会按时间归档在这里，支持按状态、来源和关键词快速检索。"
               actions={
@@ -933,7 +933,7 @@ export function HistoryRoute() {
                         ) : status.kind === "failed" ? (
                           <StatusDot tone="danger" aria-hidden />
                         ) : null}
-                        {pinned ? <Pin size={12} className={s.titlePin} aria-hidden /> : null}
+                        {pinned ? <ChatPinIcon size={12} className={s.titlePin} aria-hidden /> : null}
                         <span className={s.titleText}>{sessionDisplayTitle(session)}</span>
                       </span>
                       <SourceBadge meta={meta} />
@@ -957,7 +957,7 @@ export function HistoryRoute() {
                             disabled={menuDisabled}
                             onClick={(event) => event.stopPropagation()}
                           >
-                            <MoreHorizontal size={16} />
+                            <ChatMoreIcon size={16} />
                           </button>
                         </Popover.Trigger>
                         <SessionRowMenu

@@ -1,16 +1,16 @@
 import { useMemo, useState } from "react";
 import {
-  ChevronDown,
-  ChevronRight,
-  GitPullRequest,
-  List,
-  ListTree,
-  Minus,
-  Plus,
-  RefreshCw,
-  Undo2,
-  X,
-} from "lucide-react";
+  AiGitReviewIcon,
+  ChatUndoIcon,
+  CtrlChevronDownIcon,
+  CtrlChevronRightIcon,
+  CtrlCloseIcon,
+  CtrlMinusIcon,
+  CtrlPlusIcon,
+  DocListIcon,
+  DocTreeIcon,
+  ImRefreshIcon,
+} from "@hermes/icons";
 import type { ReviewFile } from "@/lib/runtime";
 import { LoadingIndicator, LoadingState, Select } from "@hermes/shared-ui";
 import { buildReviewFlatList, buildReviewTree, type ReviewTreeNode } from "@/lib/review-tree";
@@ -71,7 +71,7 @@ export function ReviewTab({ workspaceRoot, active }: ReviewTabProps) {
   if (!workspaceRoot) {
     return (
       <div className={s.empty}>
-        <GitPullRequest size={24} aria-hidden />
+        <AiGitReviewIcon size={24} aria-hidden />
         <p>这个对话还没有设置工作区，没有可审查的改动。</p>
       </div>
     );
@@ -82,7 +82,7 @@ export function ReviewTab({ workspaceRoot, active }: ReviewTabProps) {
   if (!hasBridge) {
     return (
       <div className={s.empty}>
-        <GitPullRequest size={24} aria-hidden />
+        <AiGitReviewIcon size={24} aria-hidden />
         <p>审查改动需要在桌面端使用。</p>
       </div>
     );
@@ -91,7 +91,7 @@ export function ReviewTab({ workspaceRoot, active }: ReviewTabProps) {
   if (!isRepo && !loading) {
     return (
       <div className={s.empty}>
-        <GitPullRequest size={24} aria-hidden />
+        <AiGitReviewIcon size={24} aria-hidden />
         <p>当前工作区不是 Git 仓库，没有可审查的改动。</p>
       </div>
     );
@@ -109,7 +109,7 @@ export function ReviewTab({ workspaceRoot, active }: ReviewTabProps) {
           title={treeMode === "tree" ? "切换为列表视图" : "切换为树状视图"}
           aria-label={treeMode === "tree" ? "切换为列表视图" : "切换为树状视图"}
         >
-          {treeMode === "tree" ? <List size={12} aria-hidden /> : <ListTree size={12} aria-hidden />}
+          {treeMode === "tree" ? <DocListIcon size={12} aria-hidden /> : <DocTreeIcon size={12} aria-hidden />}
         </button>
         <button
           type="button"
@@ -119,7 +119,7 @@ export function ReviewTab({ workspaceRoot, active }: ReviewTabProps) {
           title="暂存全部"
           aria-label="暂存全部"
         >
-          <Plus size={12} aria-hidden />
+          <CtrlPlusIcon size={12} aria-hidden />
         </button>
         <button
           type="button"
@@ -129,7 +129,7 @@ export function ReviewTab({ workspaceRoot, active }: ReviewTabProps) {
           title="还原全部改动"
           aria-label="还原全部改动"
         >
-          <Undo2 size={12} aria-hidden />
+          <ChatUndoIcon size={12} aria-hidden />
         </button>
         <button
           type="button"
@@ -138,7 +138,7 @@ export function ReviewTab({ workspaceRoot, active }: ReviewTabProps) {
           title="刷新改动列表"
           aria-label="刷新改动列表"
         >
-          {loading ? <LoadingIndicator size="xs" /> : <RefreshCw size={12} aria-hidden />}
+          {loading ? <LoadingIndicator size="xs" /> : <ImRefreshIcon size={12} aria-hidden />}
         </button>
       </div>
 
@@ -146,7 +146,7 @@ export function ReviewTab({ workspaceRoot, active }: ReviewTabProps) {
         <div className={s.reviewError} role="alert">
           <span>{actionError}</span>
           <button type="button" className={s.reviewErrorClose} onClick={review.dismissError} aria-label="关闭">
-            <X size={12} aria-hidden />
+            <CtrlCloseIcon size={12} aria-hidden />
           </button>
         </div>
       ) : null}
@@ -187,7 +187,7 @@ export function ReviewTab({ workspaceRoot, active }: ReviewTabProps) {
               title={selectedFile.staged ? "取消暂存" : "暂存"}
               aria-label={selectedFile.staged ? "取消暂存" : "暂存"}
             >
-              {selectedFile.staged ? <Minus size={12} aria-hidden /> : <Plus size={12} aria-hidden />}
+              {selectedFile.staged ? <CtrlMinusIcon size={12} aria-hidden /> : <CtrlPlusIcon size={12} aria-hidden />}
             </button>
             <button
               type="button"
@@ -196,7 +196,7 @@ export function ReviewTab({ workspaceRoot, active }: ReviewTabProps) {
               title="关闭"
               aria-label="关闭差异"
             >
-              <X size={12} aria-hidden />
+              <CtrlCloseIcon size={12} aria-hidden />
             </button>
           </div>
           <div className={s.reviewDiffBody}>
@@ -323,7 +323,7 @@ function ReviewDirRow({
         onClick={() => setOpen((value) => !value)}
         title={node.name}
       >
-        {open ? <ChevronDown size={12} aria-hidden /> : <ChevronRight size={12} aria-hidden />}
+        {open ? <CtrlChevronDownIcon size={12} aria-hidden /> : <CtrlChevronRightIcon size={12} aria-hidden />}
         <span className={s.reviewRowName}>{node.name}</span>
         <DiffCount added={node.added} removed={node.removed} />
       </button>
@@ -394,7 +394,7 @@ function ReviewFileRow({
           title={file.staged ? "取消暂存" : "暂存"}
           aria-label={file.staged ? "取消暂存" : "暂存"}
         >
-          {file.staged ? <Minus size={12} aria-hidden /> : <Plus size={12} aria-hidden />}
+          {file.staged ? <CtrlMinusIcon size={12} aria-hidden /> : <CtrlPlusIcon size={12} aria-hidden />}
         </button>
         <button
           type="button"
@@ -406,7 +406,7 @@ function ReviewFileRow({
           title="还原"
           aria-label="还原"
         >
-          <Undo2 size={12} aria-hidden />
+          <ChatUndoIcon size={12} aria-hidden />
         </button>
       </span>
       <DiffCount added={node.added} removed={node.removed} className={s.reviewRowCount} />
@@ -536,7 +536,7 @@ function ReviewShipBar({
           title={ghReady ? prLabel : "需要安装并登录 GitHub CLI（gh）"}
           aria-label={prLabel}
         >
-          <GitPullRequest size={16} aria-hidden />
+          <AiGitReviewIcon size={16} aria-hidden />
         </button>
       </div>
     </div>

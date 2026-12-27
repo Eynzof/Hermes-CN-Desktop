@@ -6,7 +6,7 @@
 
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, X } from "lucide-react";
+import { CtrlChevronDownIcon, CtrlCloseIcon } from "@hermes/icons";
 import { Popover, Select } from "@hermes/shared-ui";
 import { fetchModelOptions, modelOptionsKey, useKanbanScope } from "@/lib/kanban/api";
 import { K } from "@/lib/kanban/text";
@@ -97,7 +97,7 @@ export function ModelOverrideField({
         <Popover.Trigger asChild>
           <button type="button" className={cx(s.selectButton, inherited && s.mutedText)} aria-label={`${K.model}：${overrideLabel(value, K.modelInherit)}`}>
             <span className={s.truncate}>{overrideLabel(value, K.modelInherit)}</span>
-            <ChevronDown size={12} aria-hidden="true" />
+            <CtrlChevronDownIcon size={12} aria-hidden="true" />
           </button>
         </Popover.Trigger>
         <Popover.Portal>
@@ -167,7 +167,7 @@ export function ModelOverrideField({
       </Select>
       {!inherited ? (
         <button type="button" className={s.iconButton} aria-label={K.modelClear} title={K.modelClear} onClick={() => onChange(EMPTY_OVERRIDE)}>
-          <X size={12} />
+          <CtrlCloseIcon size={12} />
         </button>
       ) : null}
     </div>

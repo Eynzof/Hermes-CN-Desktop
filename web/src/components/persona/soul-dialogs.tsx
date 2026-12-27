@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { TriangleAlert, X } from "lucide-react";
+import { CtrlCloseIcon, SysWarnIcon } from "@hermes/icons";
 import { Button, Dialog, Input } from "@hermes/shared-ui";
 import { SOUL_PRESET_NAME_MAX } from "@/lib/soul-store";
 import { SoulDiffView } from "./soul-diff-view";
@@ -47,7 +47,7 @@ export function SoulConfirmDialog({
         <Dialog.Overlay />
         <Dialog.Content className={s.confirmDialog} aria-describedby="soul-confirm-description">
           <div className={s.confirmIcon} data-tone={request?.tone ?? "accent"}>
-            <TriangleAlert size={20} />
+            <SysWarnIcon size={20} />
           </div>
           <Dialog.Title>{request?.title}</Dialog.Title>
           <Dialog.Description id="soul-confirm-description" asChild>
@@ -219,7 +219,7 @@ export function SoulContentDialog({
             </div>
             <Dialog.Close asChild>
               <button type="button" className={s.iconButton} aria-label="关闭">
-                <X size={16} />
+                <CtrlCloseIcon size={16} />
               </button>
             </Dialog.Close>
           </header>

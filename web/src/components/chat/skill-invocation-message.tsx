@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { CtrlChevronDownIcon, CtrlChevronUpIcon } from "@hermes/icons";
 
 import { skillInvocationPreview } from "@/lib/skill-invocation";
 import { MessageText } from "./message-text";
@@ -23,7 +23,7 @@ export function SkillInvocationMessage({ text }: { text: string }) {
         aria-expanded={expanded}
         onClick={() => setExpanded((current) => !current)}
       >
-        {expanded ? <ChevronUp size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />}
+        {expanded ? <CtrlChevronUpIcon size={16} aria-hidden="true" /> : <CtrlChevronDownIcon size={16} aria-hidden="true" />}
         {expanded ? "收起技能内容" : "展开技能内容"}
       </button>
     </div>

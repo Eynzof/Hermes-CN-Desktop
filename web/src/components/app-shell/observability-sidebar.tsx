@@ -1,24 +1,24 @@
 import { useLocation, useNavigate } from "react-router-dom";
 import {
-  BarChart3,
-  Bug,
-  FileText,
-  HeartPulse,
-  type LucideIcon,
-} from "lucide-react";
+  SysAnalyticsIcon,
+  SysDebugIcon,
+  SysHealthIcon,
+  SysLogsIcon,
+  type HermesIconComponent,
+} from "@hermes/icons";
 import s from "./debug-sidebar.module.css";
 
 interface ObservabilityItem {
   label: string;
   path: string;
-  icon: LucideIcon;
+  icon: HermesIconComponent;
 }
 
 const ITEMS: readonly ObservabilityItem[] = [
-  { label: "健康检查", path: "/health", icon: HeartPulse },
-  { label: "数据分析", path: "/analytics", icon: BarChart3 },
-  { label: "日志", path: "/logs", icon: FileText },
-  { label: "Debug", path: "/debug", icon: Bug },
+  { label: "健康检查", path: "/health", icon: SysHealthIcon },
+  { label: "数据分析", path: "/analytics", icon: SysAnalyticsIcon },
+  { label: "日志", path: "/logs", icon: SysLogsIcon },
+  { label: "Debug", path: "/debug", icon: SysDebugIcon },
 ];
 
 export function ObservabilitySidebar() {

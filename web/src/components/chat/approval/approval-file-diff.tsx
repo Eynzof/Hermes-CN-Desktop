@@ -1,5 +1,10 @@
 import { useMemo, useState } from "react";
-import { AlertTriangle, ChevronDown, ChevronUp, FileCode } from "lucide-react";
+import {
+  CtrlChevronDownIcon,
+  CtrlChevronUpIcon,
+  DocCodeIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
 import type { ApprovalFileDiff } from "@hermes/protocol";
 import s from "./approval-card.module.css";
 
@@ -65,7 +70,7 @@ export function ApprovalFileDiffView({
     <div className={s.diffWrap} data-testid="approval-file-diff">
       <div className={s.diffHead}>
         <span className={s.diffPath} title={fileDiff.path}>
-          <FileCode size={12} aria-hidden="true" />
+          <DocCodeIcon size={12} aria-hidden="true" />
           <span>{fileDiff.path}</span>
         </span>
         <span className={s.diffStats} aria-label={`新增 ${stats.added} 行，删除 ${stats.removed} 行`}>
@@ -80,7 +85,7 @@ export function ApprovalFileDiffView({
           role="status"
           data-testid="approval-file-diff-partial"
         >
-          <AlertTriangle size={12} aria-hidden="true" />
+          <SysWarnIcon size={12} aria-hidden="true" />
           <span>文件较大，仅展示改动片段（中间部分已省略）</span>
         </div>
       ) : null}
@@ -106,12 +111,12 @@ export function ApprovalFileDiffView({
         >
           {expanded ? (
             <>
-              <ChevronUp size={12} aria-hidden="true" />
+              <CtrlChevronUpIcon size={12} aria-hidden="true" />
               <span>收起 Diff</span>
             </>
           ) : (
             <>
-              <ChevronDown size={12} aria-hidden="true" />
+              <CtrlChevronDownIcon size={12} aria-hidden="true" />
               <span>展开完整 Diff（共 {lines.length} 行）</span>
             </>
           )}

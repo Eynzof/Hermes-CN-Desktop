@@ -5,29 +5,34 @@ import { useNavigate } from "react-router-dom";
 import { Command } from "cmdk";
 import { Dialog } from "@hermes/shared-ui";
 import {
-  Archive,
-  BarChart3,
-  Boxes,
-  Brain,
-  Bug,
-  Clock,
-  Cpu,
-  Database,
-  FileText,
-  Folder,
-  HeartPulse,
-  History,
-  MonitorCog,
-  Package,
-  Plus,
-  Puzzle,
-  Search,
-  Settings,
-  Sparkles,
-  TerminalSquare,
-  Users,
-  type LucideIcon,
-} from "lucide-react";
+  AiBackupIcon,
+  AiCronIcon,
+  AiDatabaseIcon,
+  AiMcpIcon,
+  AiMemoryExtIcon,
+  AiMemoryIcon,
+  AiModelIcon,
+  AiProfilesIcon,
+  AiSkillsIcon,
+  AiSoulIcon,
+  AiTerminalIcon,
+  ChatSearchIcon,
+  DocFolderIcon,
+  DocMarkdownIcon,
+  NavArtifactsIcon,
+  NavGroupsIcon,
+  NavHistoryIcon,
+  NavKanbanIcon,
+  NavNewChatIcon,
+  NavProjectIcon,
+  SysAnalyticsIcon,
+  SysDebugIcon,
+  SysEnvIcon,
+  SysHealthIcon,
+  SysLogsIcon,
+  UiSettingsIcon,
+  type HermesIconComponent,
+} from "@hermes/icons";
 import { FsListResponse } from "@hermes/protocol";
 import { useSessions } from "@/hooks/use-sessions";
 import { useSkills } from "@/hooks/use-skills";
@@ -55,29 +60,32 @@ const FILE_PROJECT_LIMIT = 5;
 const FILE_ENTRY_LIMIT = 60;
 const GROUP_ITEM_LIMIT = 8;
 
-const ICONS: Record<CommandPaletteIconKey, LucideIcon> = {
-  analytics: BarChart3,
-  artifact: Package,
-  backup: Archive,
-  config: MonitorCog,
-  console: TerminalSquare,
-  cron: Clock,
-  debug: Bug,
-  file: FileText,
-  folder: Folder,
-  group: Users,
-  health: HeartPulse,
-  history: History,
-  mcp: Puzzle,
-  memory: Brain,
-  models: Cpu,
-  new: Plus,
-  profiles: Boxes,
-  project: Folder,
-  settings: Settings,
-  skill: Sparkles,
-  soul: Sparkles,
-  wanderMemory: Database,
+const ICONS: Record<CommandPaletteIconKey, HermesIconComponent> = {
+  analytics: SysAnalyticsIcon,
+  artifact: NavArtifactsIcon,
+  backup: AiBackupIcon,
+  config: SysEnvIcon,
+  console: AiTerminalIcon,
+  cron: AiCronIcon,
+  debug: SysDebugIcon,
+  externalMemory: AiMemoryExtIcon,
+  file: DocMarkdownIcon,
+  folder: DocFolderIcon,
+  group: NavGroupsIcon,
+  health: SysHealthIcon,
+  history: NavHistoryIcon,
+  kanban: NavKanbanIcon,
+  logs: SysLogsIcon,
+  mcp: AiMcpIcon,
+  memory: AiMemoryIcon,
+  models: AiModelIcon,
+  new: NavNewChatIcon,
+  profiles: AiProfilesIcon,
+  project: NavProjectIcon,
+  settings: UiSettingsIcon,
+  skill: AiSkillsIcon,
+  soul: AiSoulIcon,
+  wanderMemory: AiDatabaseIcon,
 };
 
 function sortProjectsForFileSearch(projects: readonly WorkspaceProject[]): WorkspaceProject[] {
@@ -265,7 +273,7 @@ function CommandPaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) =>
             }}
           >
             <div className={s.searchRow}>
-              <Search size={16} />
+              <ChatSearchIcon size={16} />
               <Command.Input
                 ref={inputRef}
                 className={s.input}

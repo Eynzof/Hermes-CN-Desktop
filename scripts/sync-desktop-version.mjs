@@ -106,6 +106,7 @@ export async function syncDesktopVersion({ version, write = true } = {}) {
 
   for (const relativePath of [
     "web/package.json",
+    "packages/icons/package.json",
     "packages/protocol/package.json",
     "packages/shared-ui/package.json",
   ]) {

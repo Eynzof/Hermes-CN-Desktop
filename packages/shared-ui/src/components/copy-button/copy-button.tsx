@@ -5,6 +5,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { CtrlCheckIcon } from "@hermes/icons";
 import { Button, type ButtonProps } from "../button";
 
 type CopyButtonState = "idle" | "copied" | "error";
@@ -20,24 +21,6 @@ export interface CopyButtonProps extends Omit<ButtonProps, "children" | "onClick
   statusIconSize?: number;
   onCopied?: () => void;
   onCopyError?: (error: unknown) => void;
-}
-
-function CheckIcon({ size }: { size: number }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M13.3 4.4 6.4 11.3 2.7 7.6" />
-    </svg>
-  );
 }
 
 export function CopyButton({
@@ -108,7 +91,7 @@ export function CopyButton({
     >
       {state === "copied" ? (
         <>
-          {showStatusIcon ? <CheckIcon size={statusIconSize} /> : null}
+          {showStatusIcon ? <CtrlCheckIcon size={statusIconSize} /> : null}
           {copiedLabel}
         </>
       ) : state === "error" ? (

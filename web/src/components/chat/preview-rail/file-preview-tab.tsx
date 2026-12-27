@@ -11,23 +11,23 @@ import {
 } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import {
-  Check,
-  ChevronUp,
-  Copy,
-  ExternalLink,
-  Eye,
-  File as FileIcon,
-  FileCode2,
-  FileWarning,
-  Folder,
-  FolderOpen,
-  Minus,
-  Pencil,
-  Plus,
-  RefreshCw,
-  ShieldAlert,
-  WrapText,
-} from "lucide-react";
+  ChatCopyIcon,
+  ChatEditIcon,
+  ChatWrapIcon,
+  CtrlCheckIcon,
+  CtrlChevronUpIcon,
+  CtrlMinusIcon,
+  CtrlPlusIcon,
+  DocCodeIcon,
+  DocFileIcon,
+  DocFolderIcon,
+  DocFolderOpenIcon,
+  ImRefreshIcon,
+  NavExternalIcon,
+  SysShieldAlertIcon,
+  SysWarnIcon,
+  UiEyeIcon,
+} from "@hermes/icons";
 import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
 import { useFsList } from "@/hooks/use-fs-list";
 import type { FilePreview } from "@/lib/runtime";
@@ -230,7 +230,7 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
   if (!workspaceRoot) {
     return (
       <div className={s.empty}>
-        <Folder size={24} aria-hidden />
+        <DocFolderIcon size={24} aria-hidden />
         <p>本会话还没有关联工作区，无法浏览文件。</p>
       </div>
     );
@@ -268,7 +268,7 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
             className={s.fileEntry}
             onClick={() => parent && setDir(parent)}
           >
-            <ChevronUp size={16} className={s.fileEntryIcon} aria-hidden />
+            <CtrlChevronUpIcon size={16} className={s.fileEntryIcon} aria-hidden />
             ..
           </button>
         ) : null}
@@ -296,9 +296,9 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
             title={entry.path}
           >
             {entry.is_dir ? (
-              <Folder size={16} className={s.fileEntryIcon} aria-hidden />
+              <DocFolderIcon size={16} className={s.fileEntryIcon} aria-hidden />
             ) : (
-              <FileIcon size={16} className={s.fileEntryIcon} aria-hidden />
+              <DocFileIcon size={16} className={s.fileEntryIcon} aria-hidden />
             )}
             {entry.name}
           </button>
@@ -332,7 +332,7 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
           />
         ) : (
           <div className={s.empty}>
-            <FileIcon size={24} aria-hidden />
+            <DocFileIcon size={24} aria-hidden />
             <p>从上方选择一个文件预览。修改磁盘上的文件后，这里会自动刷新。</p>
           </div>
         )}
@@ -388,9 +388,9 @@ function ProtectedFileCard({
   return (
     <div className={s.protectedCard} role="status" data-protected-kind={kind}>
       {isBinary ? (
-        <FileWarning size={24} className={s.protectedIcon} aria-hidden />
+        <SysWarnIcon size={24} className={s.protectedIcon} aria-hidden />
       ) : (
-        <ShieldAlert size={24} className={s.protectedIcon} aria-hidden />
+        <SysShieldAlertIcon size={24} className={s.protectedIcon} aria-hidden />
       )}
       <div className={s.protectedTitle}>
         {isBinary ? "二进制文件（只读保护）" : "非 UTF-8 编码文件（只读保护）"}
@@ -411,7 +411,7 @@ function ProtectedFileCard({
             data-variant="primary"
             onClick={() => void handleOpenExternal(path)}
           >
-            <ExternalLink size={12} aria-hidden />
+            <NavExternalIcon size={12} aria-hidden />
             使用外部程序打开
           </button>
         ) : null}
@@ -421,7 +421,7 @@ function ProtectedFileCard({
             className={s.protectedBtn}
             onClick={() => void handleOpenExternal(folderPath)}
           >
-            <FolderOpen size={12} aria-hidden />
+            <DocFolderOpenIcon size={12} aria-hidden />
             打开所在目录
           </button>
         ) : null}
@@ -430,7 +430,7 @@ function ProtectedFileCard({
           className={s.protectedBtn}
           onClick={() => void handleCopyPath()}
         >
-          {copiedPath ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
+          {copiedPath ? <CtrlCheckIcon size={12} aria-hidden /> : <ChatCopyIcon size={12} aria-hidden />}
           {copiedPath ? "已复制路径" : "复制文件路径"}
         </button>
         {!isBinary && onAllowLossyView ? (
@@ -881,7 +881,7 @@ function FileViewer({
         ) : null}
         {preview ? <span className={s.fileMetaSize}>{formatBytes(preview.byteSize)}</span> : null}
         {editing && dirty ? <span className={s.dirtyBadge}>● 未保存</span> : null}
-        {loading && !editing ? <RefreshCw size={12} aria-hidden /> : null}
+        {loading && !editing ? <ImRefreshIcon size={12} aria-hidden /> : null}
 
         <span className={s.fileMetaActions}>
           {classification?.kind === "image" ? (
@@ -893,7 +893,7 @@ function FileViewer({
                 title="缩小图片"
                 aria-label="缩小图片"
               >
-                <Minus size={12} aria-hidden />
+                <CtrlMinusIcon size={12} aria-hidden />
               </button>
               <button
                 type="button"
@@ -910,7 +910,7 @@ function FileViewer({
                 title="放大图片"
                 aria-label="放大图片"
               >
-                <Plus size={12} aria-hidden />
+                <CtrlPlusIcon size={12} aria-hidden />
               </button>
             </span>
           ) : null}
@@ -924,7 +924,7 @@ function FileViewer({
                 aria-pressed={markdownMode === "preview"}
                 onClick={() => setMarkdownMode("preview")}
               >
-                <Eye size={12} aria-hidden />
+                <UiEyeIcon size={12} aria-hidden />
                 预览
               </button>
               <button
@@ -934,7 +934,7 @@ function FileViewer({
                 aria-pressed={markdownMode === "source"}
                 onClick={() => setMarkdownMode("source")}
               >
-                <FileCode2 size={12} aria-hidden />
+                <DocCodeIcon size={12} aria-hidden />
                 源码
               </button>
             </span>
@@ -949,7 +949,7 @@ function FileViewer({
               onClick={handleToggleWrap}
               title={wrap ? "当前：自动换行（点击切换为横向滚动）" : "当前：横向滚动（点击切换为自动换行）"}
             >
-              <WrapText size={12} aria-hidden />
+              <ChatWrapIcon size={12} aria-hidden />
               {wrap ? "自动换行" : "横向滚动"}
             </button>
           ) : null}
@@ -979,7 +979,7 @@ function FileViewer({
             </span>
           ) : canEdit ? (
             <button type="button" className={s.editButton} onClick={beginEdit} title="编辑 (e)">
-              <Pencil size={12} aria-hidden />
+              <ChatEditIcon size={12} aria-hidden />
               编辑
             </button>
           ) : null}

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Bug, FileArchive, FolderOpen } from "lucide-react";
+import { DocBundleIcon, DocFolderOpenIcon, SysDebugIcon } from "@hermes/icons";
 import { LoadingIndicator } from "@hermes/shared-ui";
 import { debugBus } from "@/lib/debug-bus";
 import { BUILD_COMMIT, BUILD_DATE, DESKTOP_VERSION } from "@/lib/build-info";
@@ -90,7 +90,7 @@ export function DebugRoute() {
   return (
     <SectionShell title="调试" sub="前端事件、REST 和网关请求失败、控制台错误与未捕获异常。">
       <div className={s.aboutHero}>
-        <div className={s.aboutHeroMark}><Bug size={24} /></div>
+        <div className={s.aboutHeroMark}><SysDebugIcon size={24} /></div>
         <div className={s.aboutHeroBody}>
           <div className={s.aboutEyebrow}>Hermes Agent 中文社区桌面版排障包</div>
           <h3>一键导出诊断包</h3>
@@ -103,10 +103,10 @@ export function DebugRoute() {
         </div>
         <div className={s.debugHeroActions}>
           <button className={s.btnPrimary} type="button" onClick={handleExport} disabled={!canExport || exporting}>
-            {exporting ? <LoadingIndicator size="xs" /> : <FileArchive size={12} />}
+            {exporting ? <LoadingIndicator size="xs" /> : <DocBundleIcon size={12} />}
             导出诊断包
           </button>
-          <span><FolderOpen size={12} /> 导出后自动打开所在文件夹</span>
+          <span><DocFolderOpenIcon size={12} /> 导出后自动打开所在文件夹</span>
         </div>
       </div>
       <DebugSection showHeading={false} />

@@ -1,5 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Cable, Globe2, RefreshCw } from "lucide-react";
+import {
+  ImConnectIcon,
+  ImNetworkIcon,
+  ImRefreshIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
 import { useNavigate } from "react-router-dom";
 import { LoadingIndicator } from "@hermes/shared-ui";
 import {
@@ -52,10 +57,10 @@ export function ConnectionTargetNotice() {
   return (
     <div className={s.notice} data-tone={failed ? "error" : "normal"} role={failed ? "alert" : "status"}>
       {failed
-        ? <AlertTriangle size={16} aria-hidden="true" />
+        ? <SysWarnIcon size={16} aria-hidden="true" />
         : remote
-          ? <Globe2 size={12} aria-hidden="true" />
-          : <Cable size={12} aria-hidden="true" />}
+          ? <ImNetworkIcon size={12} aria-hidden="true" />
+          : <ImConnectIcon size={12} aria-hidden="true" />}
       <div className={s.copy}>
         <div className={s.heading}>
           <strong>
@@ -79,7 +84,7 @@ export function ConnectionTargetNotice() {
           >
             {health.isFetching
               ? <LoadingIndicator size="xs" />
-              : <RefreshCw size={12} aria-hidden="true" />}
+              : <ImRefreshIcon size={12} aria-hidden="true" />}
           </button>
         )}
       </div>

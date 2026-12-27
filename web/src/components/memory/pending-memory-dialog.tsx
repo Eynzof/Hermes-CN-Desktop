@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
-import { AlertTriangle, Brain, Check, RefreshCw, Trash2, X } from "lucide-react";
+import {
+  AiMemoryIcon,
+  ChatDeleteIcon,
+  CtrlCheckIcon,
+  CtrlCloseIcon,
+  ImRefreshIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
 import { Badge, Button, Dialog, LoadingState } from "@hermes/shared-ui";
 import type {
   MemoryPendingActionResponse,
@@ -435,7 +442,7 @@ function PendingMemoryItemCard({
           loading={busyAction === "discard"}
           onClick={onDiscard}
         >
-          <Trash2 size={12} aria-hidden="true" />
+          <ChatDeleteIcon size={12} aria-hidden="true" />
           丢弃
         </Button>
         <Button
@@ -447,7 +454,7 @@ function PendingMemoryItemCard({
           loading={busyAction === "approve"}
           onClick={onApprove}
         >
-          <Check size={12} aria-hidden="true" />
+          <CtrlCheckIcon size={12} aria-hidden="true" />
           批准写入
         </Button>
       </div>
@@ -519,7 +526,7 @@ export function PendingMemoryDialog({
           <div className={s.header}>
             <div className={s.headerMain}>
               <div className={s.titleRow}>
-                <Brain size={16} aria-hidden="true" />
+                <AiMemoryIcon size={16} aria-hidden="true" />
                 <Dialog.Title className={s.title}>待审记忆变更</Dialog.Title>
                 {supported && items.length > 0 ? (
                   <Badge tone="warning">{items.length} 条待审</Badge>
@@ -531,7 +538,7 @@ export function PendingMemoryDialog({
             </div>
             <Dialog.Close asChild>
               <button type="button" className={s.closeBtn} aria-label="关闭待审记忆弹窗">
-                <X size={16} aria-hidden="true" />
+                <CtrlCloseIcon size={16} aria-hidden="true" />
               </button>
             </Dialog.Close>
           </div>
@@ -603,12 +610,12 @@ export function PendingMemoryDialog({
               </div>
             ) : !supported ? (
               <div className={s.emptyState} data-testid="pending-memory-unsupported">
-                <Brain size={20} aria-hidden="true" />
+                <AiMemoryIcon size={20} aria-hidden="true" />
                 <span>当前内核版本暂不支持记忆写入审批（/memory pending），已自动隐藏审批队列。</span>
               </div>
             ) : items.length === 0 ? (
               <div className={s.emptyState} data-testid="pending-memory-empty">
-                <Brain size={20} aria-hidden="true" />
+                <AiMemoryIcon size={20} aria-hidden="true" />
                 <span>当前没有待审批的记忆变更。</span>
               </div>
             ) : (
@@ -633,7 +640,7 @@ export function PendingMemoryDialog({
               disabled={pendingQuery.isFetching || anyBusy}
               onClick={() => void pendingQuery.refetch()}
             >
-              <RefreshCw size={12} aria-hidden="true" />
+              <ImRefreshIcon size={12} aria-hidden="true" />
               刷新列表
             </Button>
             <Dialog.Close asChild>
@@ -677,7 +684,7 @@ export function PendingMemoryBanner({
   return (
     <div className={s.banner} role="status" data-testid="pending-memory-banner">
       <div className={s.bannerText}>
-        <AlertTriangle size={16} className={s.bannerIcon} aria-hidden="true" />
+        <SysWarnIcon size={16} className={s.bannerIcon} aria-hidden="true" />
         <div className={s.bannerCopy}>
           <strong>有 {pendingCount} 条记忆变更等待审批</strong>
           <span>先查看逐条 Diff 差异，再决定批准写入 MEMORY.md / USER.md 或丢弃。</span>

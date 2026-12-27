@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { FileText, Globe, Layers, Link2 } from "lucide-react";
+import {
+  DocBundleIcon,
+  DocHtmlIcon,
+  DocLinkIcon,
+  DocPdfIcon,
+} from "@hermes/icons";
 import { useTheme } from "@hermes/shared-ui";
 import {
   buildArtifactSandboxUrl,
@@ -206,7 +211,7 @@ function PageThumbnail({
   if (!sandboxUrl && !fallbackSrcDoc) {
     return (
       <div className={s.thumbFallback} data-testid="artifact-thumb-page-fallback">
-        <Globe size={24} aria-hidden="true" />
+        <DocHtmlIcon size={24} aria-hidden="true" />
         <span className={s.thumbFallbackTitle}>{item.title}</span>
         <span className={s.thumbFallbackSub}>{item.entry_file}</span>
       </div>
@@ -585,7 +590,7 @@ function FilesThumbnail({
     <div className={s.thumbFilesStage} data-testid="artifact-thumb-files">
       <div className={s.thumbFilesSheet}>
         <div className={s.thumbFilesHead}>
-          <Layers size={12} aria-hidden="true" />
+          <DocBundleIcon size={12} aria-hidden="true" />
           <span>文件清单</span>
         </div>
         {visibleFiles.length > 0 ? (
@@ -623,7 +628,7 @@ function PdfThumbnail({ item }: { item: ArtifactSummary }) {
           <span className={s.thumbPdfSize}>{formatBytes(item.size_bytes)}</span>
         </div>
         <div className={s.thumbPdfBody}>
-          <FileText size={20} className={s.thumbPdfIcon} aria-hidden="true" />
+          <DocPdfIcon size={20} className={s.thumbPdfIcon} aria-hidden="true" />
           <div className={s.thumbPdfTitle}>{item.title}</div>
           <div className={s.thumbPdfFile}>{item.entry_file}</div>
         </div>
@@ -650,7 +655,7 @@ function LinkThumbnail({ item }: { item: ArtifactSummary }) {
             {meta.initial}
           </span>
           <span className={s.thumbLinkHost}>{meta.host}</span>
-          <Link2 size={12} className={s.thumbLinkIcon} aria-hidden="true" />
+          <DocLinkIcon size={12} className={s.thumbLinkIcon} aria-hidden="true" />
         </div>
         <div className={s.thumbLinkPath}>{meta.path}</div>
         {item.summary ? (

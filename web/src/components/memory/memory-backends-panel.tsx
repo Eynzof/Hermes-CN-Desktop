@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Check, Database, RefreshCw } from "lucide-react";
+import { AiDatabaseIcon, CtrlCheckIcon, ImRefreshIcon } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
 import {
   VISIBLE_MEMORY_PROVIDERS,
@@ -121,7 +121,7 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
     return (
       <section className={s.backendPanel}>
         <header className={s.backendSummary}>
-          <div className={s.summaryIcon}><Database size={20} /></div>
+          <div className={s.summaryIcon}><AiDatabaseIcon size={20} /></div>
           <div>
             <small>当前使用的后端</small>
             <strong>{activeMeta?.label ?? "未使用外置后端"}</strong>
@@ -141,7 +141,7 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
             disabled={openVikingStatus.isFetching || hindsightStatus.isFetching}
             onClick={refreshAll}
           >
-            <RefreshCw size={12} /> 刷新全部
+            <ImRefreshIcon size={12} /> 刷新全部
           </Button>
         </header>
 
@@ -187,7 +187,7 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
                 <span>{meta.description}</span>
                 <small>
                   {status?.version ? `v${status.version}` : statusQueries[provider].isFetching ? "检测中…" : "版本未知"}
-                  {status?.active && <b><Check size={12} /> 当前</b>}
+                  {status?.active && <b><CtrlCheckIcon size={12} /> 当前</b>}
                 </small>
               </Link>
             );
@@ -214,7 +214,7 @@ export function MemoryBackendsPanel({ view }: MemoryBackendsPanelProps) {
             disabled={Boolean(selectedStatus?.active) || !selectedStatus?.healthy || setProvider.isPending}
             onClick={() => void handleActivate()}
           >
-            {selectedStatus?.active ? <><Check size={12} /> 当前启用</> : "设为当前"}
+            {selectedStatus?.active ? <><CtrlCheckIcon size={12} /> 当前启用</> : "设为当前"}
           </Button>
         </div>
 

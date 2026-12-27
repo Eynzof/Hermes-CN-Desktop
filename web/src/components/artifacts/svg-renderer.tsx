@@ -1,6 +1,12 @@
 import { useMemo, useState } from "react";
 import DOMPurify from "dompurify";
-import { Download, Image as ImageIcon, Minus, Plus, RotateCcw } from "lucide-react";
+import {
+  CtrlMinusIcon,
+  CtrlPlusIcon,
+  DocDownloadIcon,
+  DocImageIcon,
+  ImResetIcon,
+} from "@hermes/icons";
 import {
   saveArtifactExportFile,
   saveArtifactTextExport,
@@ -115,7 +121,7 @@ export function SvgRenderer({ title, svgContent, onNotice }: SvgRendererProps) {
             disabled={zoomIdx <= 0}
             aria-label="缩小 SVG"
           >
-            <Minus size={12} aria-hidden="true" />
+            <CtrlMinusIcon size={12} aria-hidden="true" />
           </button>
           <span className={s.zoomLabel}>{Math.round(zoom * 100)}%</span>
           <button
@@ -125,7 +131,7 @@ export function SvgRenderer({ title, svgContent, onNotice }: SvgRendererProps) {
             disabled={zoomIdx >= ZOOM_STEPS.length - 1}
             aria-label="放大 SVG"
           >
-            <Plus size={12} aria-hidden="true" />
+            <CtrlPlusIcon size={12} aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -133,14 +139,14 @@ export function SvgRenderer({ title, svgContent, onNotice }: SvgRendererProps) {
             onClick={() => setZoomIdx(2)}
             aria-label="重置缩放"
           >
-            <RotateCcw size={12} aria-hidden="true" />
+            <ImResetIcon size={12} aria-hidden="true" />
             重置
           </button>
         </div>
 
         <div className={s.actionGroup}>
           <button type="button" className={s.actionBtn} onClick={() => void handleExportSvg()}>
-            <Download size={12} aria-hidden="true" />
+            <DocDownloadIcon size={12} aria-hidden="true" />
             导出 .svg
           </button>
           <button
@@ -149,7 +155,7 @@ export function SvgRenderer({ title, svgContent, onNotice }: SvgRendererProps) {
             disabled={converting}
             onClick={() => void handleExportPng()}
           >
-            <ImageIcon size={12} aria-hidden="true" />
+            <DocImageIcon size={12} aria-hidden="true" />
             {converting ? "转换中…" : "导出 .png"}
           </button>
         </div>

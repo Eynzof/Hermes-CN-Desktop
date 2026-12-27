@@ -1,4 +1,9 @@
-import { Box, Cloud, Laptop, Monitor, Server } from "lucide-react";
+import {
+  DocBundleIcon,
+  ImCloudIcon,
+  ImDesktopIcon,
+  ImGatewayIcon,
+} from "@hermes/icons";
 import type { ApprovalBoundary } from "@hermes/protocol";
 import s from "./approval-card.module.css";
 
@@ -146,16 +151,16 @@ export function describeBoundaryFacts(boundary: ApprovalBoundary): BoundaryFactD
 function RunsOnIcon({ kind }: { kind: RunsOnDisplay["kind"] }) {
   switch (kind) {
     case "local":
-      return <Laptop size={12} aria-hidden="true" />;
+      return <ImDesktopIcon size={12} aria-hidden="true" />;
     case "device":
-      return <Monitor size={12} aria-hidden="true" />;
+      return <ImDesktopIcon size={12} aria-hidden="true" />;
     case "docker":
-      return <Box size={12} aria-hidden="true" />;
+      return <DocBundleIcon size={12} aria-hidden="true" />;
     case "ssh":
-      return <Server size={12} aria-hidden="true" />;
+      return <ImGatewayIcon size={12} aria-hidden="true" />;
     case "sandbox":
     default:
-      return <Cloud size={12} aria-hidden="true" />;
+      return <ImCloudIcon size={12} aria-hidden="true" />;
   }
 }
 

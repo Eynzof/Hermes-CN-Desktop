@@ -3,7 +3,16 @@ import { useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useLocation } from "react-router-dom";
 import { Popover, StatusDot, type StatusDotTone } from "@hermes/shared-ui";
-import { Bot, Folder, MessageSquare, MoreHorizontal, Package, Plus, Users } from "lucide-react";
+import {
+  ChatMoreIcon,
+  NavAgentIcon,
+  NavArtifactsIcon,
+  NavGroupsIcon,
+  NavHistoryIcon,
+  NavKanbanIcon,
+  NavNewChatIcon,
+  NavProjectIcon,
+} from "@hermes/icons";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import {
@@ -80,18 +89,6 @@ function elapsed(unixSec: number, now: Date) {
 function modelShort(model: string | null | undefined) {
   if (!model) return "—";
   return model.replace(/^claude-/, "").replace(/-\d{8}$/, "");
-}
-
-function KanbanQuickIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <rect x="2.2" y="2.4" width="11.6" height="11.2" rx="1.5" stroke="currentColor" strokeWidth="1.3" />
-      <path d="M6 4.8v6.4M10 4.8v6.4" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
-      <rect x="3.8" y="4.5" width="2.2" height="3" rx="0.5" fill="currentColor" opacity="0.8" />
-      <rect x="6.9" y="4.5" width="2.2" height="4.8" rx="0.5" fill="currentColor" opacity="0.58" />
-      <rect x="10" y="4.5" width="2.2" height="2.6" rx="0.5" fill="currentColor" opacity="0.72" />
-    </svg>
-  );
 }
 
 interface SessionRowProps {
@@ -195,7 +192,7 @@ function SessionRow({
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => event.stopPropagation()}
           >
-            <MoreHorizontal size={16} />
+            <ChatMoreIcon size={16} />
           </button>
         </Popover.Trigger>
         <SessionRowMenu
@@ -403,7 +400,7 @@ export function WorkbenchSidebar() {
       <button type="button" className={s.newTask} onClick={() => navigate("/")}>
         <span className={s.newTaskLead}>
           <span className={s.entryIcon}>
-            <Plus size={16} strokeWidth={2.2} />
+            <NavNewChatIcon size={16} />
           </span>
           <span className={s.entryLabel}>新建对话</span>
         </span>
@@ -417,7 +414,7 @@ export function WorkbenchSidebar() {
           onClick={() => navigate("/history")}
         >
           <span className={s.entryIcon}>
-            <MessageSquare size={16} />
+            <NavHistoryIcon size={16} />
           </span>
           <span className={s.entryLabel}>对话历史</span>
         </button>
@@ -428,7 +425,7 @@ export function WorkbenchSidebar() {
           onClick={() => navigate("/projects")}
         >
           <span className={s.entryIcon}>
-            <Folder size={16} />
+            <NavProjectIcon size={16} />
           </span>
           <span className={s.entryLabel}>项目</span>
         </button>
@@ -439,7 +436,7 @@ export function WorkbenchSidebar() {
           onClick={() => navigate("/groups")}
         >
           <span className={s.entryIcon}>
-            <Users size={16} />
+            <NavGroupsIcon size={16} />
           </span>
           <span className={s.entryLabel}>群聊</span>
         </button>
@@ -450,7 +447,7 @@ export function WorkbenchSidebar() {
           onClick={() => navigate("/agents")}
         >
           <span className={s.entryIcon}>
-            <Bot size={16} />
+            <NavAgentIcon size={16} />
           </span>
           <span className={s.entryLabel}>智能体</span>
         </button>
@@ -461,7 +458,7 @@ export function WorkbenchSidebar() {
           onClick={() => navigate("/kanban")}
         >
           <span className={s.entryIcon}>
-            <KanbanQuickIcon />
+            <NavKanbanIcon size={16} />
           </span>
           <span className={s.entryLabel}>看板</span>
         </button>
@@ -472,7 +469,7 @@ export function WorkbenchSidebar() {
           onClick={() => navigate("/artifacts")}
         >
           <span className={s.entryIcon}>
-            <Package size={16} />
+            <NavArtifactsIcon size={16} />
           </span>
           <span className={s.entryLabel}>产物库</span>
         </button>
@@ -555,7 +552,7 @@ export function WorkbenchSidebar() {
                   title={proj.path || proj.name}
                 >
                   <span className={s.sideItemIcon}>
-                    <Folder size={16} />
+                    <NavProjectIcon size={16} />
                   </span>
                   <span className={s.sideItemLabel}>{proj.name}</span>
                 </button>

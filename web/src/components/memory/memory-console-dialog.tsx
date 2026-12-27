@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ExternalLink } from "lucide-react";
+import { NavExternalIcon } from "@hermes/icons";
 import { Button, Dialog, Input } from "@hermes/shared-ui";
 import type { VisibleMemoryProvider } from "@/hooks/use-memory";
 import { normalizeExternalUrl, openExternalUrl } from "@/lib/external-links";
@@ -57,7 +57,7 @@ export function MemoryConsoleDialog({ provider, consoleUrl }: Props) {
     <Dialog.Root open={open} onOpenChange={handleOpenChange}>
       <Dialog.Trigger asChild>
         <Button type="button" variant="plain" size="sm">
-          {meta.label} 控制台 <ExternalLink size={12} />
+          {meta.label} 控制台 <NavExternalIcon size={12} />
         </Button>
       </Dialog.Trigger>
       <Dialog.Portal>
@@ -86,7 +86,7 @@ export function MemoryConsoleDialog({ provider, consoleUrl }: Props) {
               <Button type="button" variant="outline">取消</Button>
             </Dialog.Close>
             <Button type="button" variant="solid" tone="accent" onClick={handleSubmit}>
-              打开控制台 <ExternalLink size={12} />
+              打开控制台 <NavExternalIcon size={12} />
             </Button>
           </div>
         </Dialog.Content>

@@ -1,4 +1,4 @@
-import { RotateCcw } from "lucide-react";
+import { ImResetIcon } from "@hermes/icons";
 import { LoadingIndicator, StatusDot } from "@hermes/shared-ui";
 import { useStatus } from "@/hooks/use-status";
 import { useModelInfo } from "@/hooks/use-config";
@@ -83,7 +83,7 @@ export function AppStatusBar() {
           aria-label={runtime.isAttached() ? "外部 Hermes 的网关由它自己管理" : restartTitle}
           aria-busy={gatewayRestart.busy}
         >
-          {gatewayRestart.busy ? <LoadingIndicator size="xs" /> : <RotateCcw size={12} aria-hidden="true" />}
+          {gatewayRestart.busy ? <LoadingIndicator size="xs" /> : <ImResetIcon size={12} aria-hidden="true" />}
           <span>{gatewayRestartButtonLabel(gatewayRestart.phase)}</span>
         </button>
         <span className={s.srOnly} aria-live="polite">
@@ -103,7 +103,7 @@ export function AppStatusBar() {
               className={s.gatewayRetry}
               onClick={() => void gatewayRestart.restart()}
             >
-              <RotateCcw size={12} aria-hidden="true" />
+              <ImResetIcon size={12} aria-hidden="true" />
               <span>重试</span>
             </button>
           </span>

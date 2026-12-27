@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState } from "react";
-import { Check, Copy, WrapText } from "lucide-react";
+import { ChatCopyIcon, ChatWrapIcon, CtrlCheckIcon } from "@hermes/icons";
 import { LoadingState } from "@hermes/shared-ui";
 import { editorLanguageLabel } from "@/components/chat/code-editor/language-meta";
 import s from "./artifacts.module.css";
@@ -55,11 +55,11 @@ export function CodeRenderer({ value, filePath, language, ariaLabel }: CodeRende
             aria-pressed={wrap}
             onClick={() => setWrap((v) => !v)}
           >
-            <WrapText size={12} aria-hidden="true" />
+            <ChatWrapIcon size={12} aria-hidden="true" />
             {wrap ? "已自动换行" : "自动换行"}
           </button>
           <button type="button" className={s.actionBtn} onClick={() => void handleCopy()}>
-            {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+            {copied ? <CtrlCheckIcon size={12} aria-hidden="true" /> : <ChatCopyIcon size={12} aria-hidden="true" />}
             {copied ? "已复制" : "复制代码"}
           </button>
         </div>

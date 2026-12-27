@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ImageOff } from "lucide-react";
+import { DocImageBrokenIcon } from "@hermes/icons";
 import { isLikelyLocalFilePath, normalizeLocalFilePath, safeImageSrc } from "@/lib/message-images";
 import { fetchMediaDataUrl } from "@/lib/transport";
 import type { ChatImageItem } from "./chat-types";
@@ -31,7 +31,7 @@ function ImagePlaceholder({
 
   return (
     <div className={s.imageFallback} role={reason === "failed" ? "alert" : "status"}>
-      <ImageOff size={20} strokeWidth={1.8} aria-hidden="true" />
+      <DocImageBrokenIcon size={20} strokeWidth={1.8} aria-hidden="true" />
       <span className={s.imageFallbackBody}>
         <span className={s.imageFallbackTitle}>
           {reason === "loading"

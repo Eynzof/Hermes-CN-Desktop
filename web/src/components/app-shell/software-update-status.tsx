@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { ArrowUpCircle, Download, LoaderCircle } from "lucide-react";
+import { CtrlSpinnerIcon, DocDownloadIcon, UiUpdateIcon } from "@hermes/icons";
 import type { SoftwareUpdateState } from "@hermes/protocol";
 import { useSoftwareUpdate } from "@/hooks/use-software-update";
 import { showsUpdateIndicator, updateStatusLabel } from "@/lib/software-update";
@@ -20,9 +20,9 @@ function VersionCell({ line }: { line: SidebarVersionLine }) {
 }
 
 function UpdateIcon({ phase }: { phase: SoftwareUpdateState["phase"] }) {
-  if (phase === "downloading") return <Download size={12} aria-hidden="true" />;
-  if (phase === "checking" || phase === "applying") return <LoaderCircle size={12} aria-hidden="true" />;
-  return <ArrowUpCircle size={12} aria-hidden="true" />;
+  if (phase === "downloading") return <DocDownloadIcon size={12} aria-hidden="true" />;
+  if (phase === "checking" || phase === "applying") return <CtrlSpinnerIcon size={12} aria-hidden="true" />;
+  return <UiUpdateIcon size={12} aria-hidden="true" />;
 }
 
 /**

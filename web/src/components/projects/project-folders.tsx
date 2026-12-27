@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { AlertTriangle, Folder, FolderPlus } from "lucide-react";
+import { DocFolderAddIcon, DocFolderIcon, SysWarnIcon } from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
 import { useFolderStatuses } from "@/hooks/use-folder-status";
 import { usePickFolder } from "@/hooks/use-pick-folder";
@@ -118,7 +118,7 @@ export function ProjectFolders({ project, sessions = [] }: ProjectFoldersProps) 
           disabled={workingPath !== null}
           onClick={() => void addFolder()}
         >
-          <FolderPlus size={12} /> 添加文件夹
+          <DocFolderAddIcon size={12} /> 添加文件夹
         </button>
       </div>
 
@@ -126,7 +126,7 @@ export function ProjectFolders({ project, sessions = [] }: ProjectFoldersProps) 
         <div className={s.empty}>
           <p>这个项目还没有文件夹。添加一个文件夹后，就能在这个项目里新建对话。</p>
           <button type="button" className={s.primaryButton} onClick={() => void addFolder()}>
-            <FolderPlus size={12} /> 添加文件夹
+            <DocFolderAddIcon size={12} /> 添加文件夹
           </button>
         </div>
       ) : (
@@ -147,7 +147,7 @@ export function ProjectFolders({ project, sessions = [] }: ProjectFoldersProps) 
                 data-status={statuses[folder] ?? "unknown"}
               >
                 <span className={s.icon} aria-hidden>
-                  {missing ? <AlertTriangle size={16} /> : <Folder size={16} />}
+                  {missing ? <SysWarnIcon size={16} /> : <DocFolderIcon size={16} />}
                 </span>
                 <span className={s.pathBlock}>
                   <span className={s.path} title={folder}>{folder}</span>

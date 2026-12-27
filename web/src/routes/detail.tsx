@@ -12,7 +12,13 @@ import { useAtom, useAtomValue, useSetAtom, useStore } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import type { SessionsResponse } from "@hermes/protocol";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { Bot, Check, Copy, PanelRight, Search } from "lucide-react";
+import {
+  ChatCopyIcon,
+  ChatPreviewRailIcon,
+  ChatSearchIcon,
+  CtrlCheckIcon,
+  NavAgentIcon,
+} from "@hermes/icons";
 import {
   activeSessionIdAtom,
   assistantDisplayNameAtom,
@@ -1182,7 +1188,7 @@ export function DetailRoute() {
               aria-label="查找对话内容"
               aria-pressed={findOpen}
             >
-              <Search size={12} aria-hidden="true" />
+              <ChatSearchIcon size={12} aria-hidden="true" />
             </TopBarActionButton>
             {copyableSessionId ? (
               <TopBarActionButton
@@ -1191,9 +1197,9 @@ export function DetailRoute() {
                 aria-label={`复制会话 ID ${copyableSessionId}`}
               >
                 {sessionIdCopyState === "copied" ? (
-                  <Check size={12} aria-hidden="true" />
+                  <CtrlCheckIcon size={12} aria-hidden="true" />
                 ) : (
-                  <Copy size={12} aria-hidden="true" />
+                  <ChatCopyIcon size={12} aria-hidden="true" />
                 )}
                 {/* P2-2：会话 ID 是排障信息，平时只留图标（悬停可见），复制后才出字。 */}
                 {sessionIdCopyState === "copied" || sessionIdCopyState === "error" ? (
@@ -1208,7 +1214,7 @@ export function DetailRoute() {
               aria-label="子 Agent"
               aria-pressed={subagentPanelOpen}
             >
-              <Bot size={12} aria-hidden="true" />
+              <NavAgentIcon size={12} aria-hidden="true" />
               <span>子 Agent</span>
               {subagentTotal > 0 ? (
                 <span className={s.subagentBadge} data-active={subagentActive > 0 ? "true" : undefined}>
@@ -1223,7 +1229,7 @@ export function DetailRoute() {
               aria-label="预览面板"
               aria-pressed={Boolean(preview.panel)}
             >
-              <PanelRight size={12} aria-hidden="true" />
+              <ChatPreviewRailIcon size={12} aria-hidden="true" />
               <span>预览</span>
             </TopBarActionButton>
             <TopBarActions />

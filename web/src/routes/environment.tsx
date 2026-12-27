@@ -1,16 +1,16 @@
 import { useMemo, type ReactNode } from "react";
 import {
-  AlertTriangle,
-  CheckCircle2,
-  CircleHelp,
-  FolderOpen,
-  MonitorCog,
-  RefreshCw,
-  ShieldCheck,
-  Terminal,
-  Wrench,
-  XCircle,
-} from "lucide-react";
+  AiTerminalIcon,
+  AiToolsIcon,
+  DocFolderOpenIcon,
+  ImRefreshIcon,
+  SysEnvIcon,
+  SysFailIcon,
+  SysHelpIcon,
+  SysShieldOkIcon,
+  SysSuccessIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
 import type { EnvironmentCheckCategory, EnvironmentCheckItem, EnvironmentCheckResult, EnvironmentCheckStatus } from "@hermes/protocol";
 import { Button, LoadingState } from "@hermes/shared-ui";
 import { DiagnosticCopyButton } from "@/components/ui/diagnostic-copy-button";
@@ -84,7 +84,7 @@ export function EnvironmentSection({ showHeading = true }: { showHeading?: boole
     <div>
       {showHeading && <h2 className={s.heading}>环境</h2>}
       <div className={s.aboutHero} data-ok={healthy && data ? "true" : undefined}>
-        <div className={s.aboutHeroMark}>{healthy ? <ShieldCheck size={24} /> : <MonitorCog size={24} />}</div>
+        <div className={s.aboutHeroMark}>{healthy ? <SysShieldOkIcon size={24} /> : <SysEnvIcon size={24} />}</div>
         <div className={s.aboutHeroBody}>
           <div className={s.aboutEyebrow}>本机环境与依赖检查</div>
           <h3>{data ? (healthy ? "核心环境正常" : "有些环境项需要留意") : "正在读取环境状态…"}</h3>
@@ -106,7 +106,7 @@ export function EnvironmentSection({ showHeading = true }: { showHeading?: boole
           onClick={() => void query.refetch()}
           disabled={!hasBridge}
           loading={query.isFetching}
-          leadingIcon={<RefreshCw size={12} />}
+          leadingIcon={<ImRefreshIcon size={12} />}
         >
           刷新检查
         </Button>
@@ -117,7 +117,7 @@ export function EnvironmentSection({ showHeading = true }: { showHeading?: boole
           type="button"
           onClick={() => void openPath(data?.runtimeRoot)}
           disabled={!data?.runtimeRoot || !window.hermesDesktop?.openWorkspacePath}
-          leadingIcon={<FolderOpen size={12} />}
+          leadingIcon={<DocFolderOpenIcon size={12} />}
         >
           打开内核目录
         </Button>
@@ -127,7 +127,7 @@ export function EnvironmentSection({ showHeading = true }: { showHeading?: boole
           type="button"
           onClick={() => void openPath(data?.hermesHome)}
           disabled={!data?.hermesHome || !window.hermesDesktop?.openWorkspacePath}
-          leadingIcon={<FolderOpen size={12} />}
+          leadingIcon={<DocFolderOpenIcon size={12} />}
         >
           打开 HERMES_HOME
         </Button>
@@ -138,7 +138,7 @@ export function EnvironmentSection({ showHeading = true }: { showHeading?: boole
 
       {data && (
         <div className={s.aboutDebugGrid}>
-          <DebugCard icon={<MonitorCog size={16} />} title="环境摘要" sub="核心项出错会影响启动；可选项只影响对应的工具" wide>
+          <DebugCard icon={<SysEnvIcon size={16} />} title="环境摘要" sub="核心项出错会影响启动；可选项只影响对应的工具" wide>
             <div className={s.runtimeGrid}>
               <RuntimeField label="平台" value={`${data.platform}-${data.arch}`} />
               <RuntimeField label="档案" value={data.currentProfile} />
@@ -192,7 +192,7 @@ function EnvironmentItemRow({ item, onOpenPath }: { item: EnvironmentCheckItem; 
       )}
       {item.path && window.hermesDesktop?.openWorkspacePath && (
         <button className={[s.btn, s.envOpenPathButton].join(" ")} type="button" onClick={() => void onOpenPath(item.path)}>
-          <FolderOpen size={12} />
+          <DocFolderOpenIcon size={12} />
           打开路径
         </button>
       )}
@@ -201,17 +201,17 @@ function EnvironmentItemRow({ item, onOpenPath }: { item: EnvironmentCheckItem; 
 }
 
 function StatusIcon({ status }: { status: EnvironmentCheckStatus }) {
-  if (status === "ok") return <CheckCircle2 size={12} />;
-  if (status === "error") return <XCircle size={12} />;
-  if (status === "warning") return <AlertTriangle size={12} />;
-  return <CircleHelp size={12} />;
+  if (status === "ok") return <SysSuccessIcon size={12} />;
+  if (status === "error") return <SysFailIcon size={12} />;
+  if (status === "warning") return <SysWarnIcon size={12} />;
+  return <SysHelpIcon size={12} />;
 }
 
 function categoryIcon(category: EnvironmentCheckCategory): ReactNode {
-  if (category === "core" || category === "runtime") return <ShieldCheck size={16} />;
-  if (category === "tools") return <Terminal size={16} />;
-  if (category === "browser") return <Wrench size={16} />;
-  return <MonitorCog size={16} />;
+  if (category === "core" || category === "runtime") return <SysShieldOkIcon size={16} />;
+  if (category === "tools") return <AiTerminalIcon size={16} />;
+  if (category === "browser") return <AiToolsIcon size={16} />;
+  return <SysEnvIcon size={16} />;
 }
 
 function DebugCard({ icon, title, sub, children, wide }: {

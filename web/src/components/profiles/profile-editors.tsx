@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button, Field, LoadingState, Textarea } from "@hermes/shared-ui";
-import { Sparkles } from "lucide-react";
+import { AiSkillsIcon } from "@hermes/icons";
 import type { ProfileSummary } from "@hermes/protocol";
 import {
   useDescribeProfileAuto,
@@ -140,7 +140,7 @@ export function ProfileDescriptionDialog({
         <>
           <Button
             variant="soft"
-            leadingIcon={<Sparkles size={12} />}
+            leadingIcon={<AiSkillsIcon size={12} />}
             onClick={autoGen}
             loading={describe.isPending}
             disabled={busy}

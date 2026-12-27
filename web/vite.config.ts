@@ -475,7 +475,6 @@ export default defineConfig({
           if (id.includes("cmdk") || id.includes("@radix-ui") || id.includes("@floating-ui")) return "vendor-ui";
           if (id.includes("qrcode")) return "vendor-qrcode";
           if (id.includes("@dnd-kit")) return "vendor-dnd";
-          if (id.includes("lucide-react")) return "vendor-icons";
           if (id.includes("katex") || id.includes("streamdown") || id.includes("rehype") || id.includes("remark") || id.includes("unified")) return "vendor-markdown";
           return undefined;
         },

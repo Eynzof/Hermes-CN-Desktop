@@ -5,7 +5,7 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "react-router-dom";
-import { FolderKanban } from "lucide-react";
+import { NavKanbanIcon } from "@hermes/icons";
 import { $boardSlug, bindKanban, boardKey, boardsKey, fetchBoard, fetchBoards, useKanbanScope } from "@/lib/kanban/api";
 import { useAtomValue } from "@/lib/kanban/store";
 import { K } from "@/lib/kanban/text";
@@ -60,7 +60,7 @@ export function KanbanStatusCount() {
   if (running + ready === 0) return null;
   return (
     <Link to="/kanban" className={statusStyles.updateLink} title={K.countTip(running, ready)} aria-label={K.countTip(running, ready)}>
-      <FolderKanban size={12} aria-hidden="true" />
+      <NavKanbanIcon size={12} aria-hidden="true" />
       <span>
         看板 {running + ready}
       </span>

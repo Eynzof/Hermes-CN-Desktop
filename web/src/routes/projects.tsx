@@ -2,17 +2,17 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { LoadingState, Popover } from "@hermes/shared-ui";
 import {
-  AlertTriangle,
-  Edit3,
-  ExternalLink,
-  FolderPlus,
-  MoreHorizontal,
-  Pin,
-  PinOff,
-  Plus,
-  Search,
-  Trash2,
-} from "lucide-react";
+  ChatDeleteIcon,
+  ChatEditIcon,
+  ChatMoreIcon,
+  ChatPinIcon,
+  ChatPinOffIcon,
+  ChatSearchIcon,
+  CtrlPlusIcon,
+  DocFolderAddIcon,
+  NavExternalIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
 import { useSessions } from "@/hooks/use-sessions";
 import { formatTokens, relativeTime } from "@/lib/format";
@@ -96,25 +96,25 @@ function RowMenu({ pinned, desktopAvailable, onTogglePin, onRename, onOpenInFind
       >
         <Popover.Close asChild>
           <button type="button" onClick={onTogglePin} role="menuitem">
-            {pinned ? <PinOff size={12} /> : <Pin size={12} />}
+            {pinned ? <ChatPinOffIcon size={12} /> : <ChatPinIcon size={12} />}
             {pinned ? "取消置顶" : "置顶项目"}
           </button>
         </Popover.Close>
         <Popover.Close asChild>
           <button type="button" onClick={onRename} role="menuitem">
-            <Edit3 size={12} /> 重命名
+            <ChatEditIcon size={12} /> 重命名
           </button>
         </Popover.Close>
         {desktopAvailable ? (
           <Popover.Close asChild>
             <button type="button" onClick={onOpenInFinder} role="menuitem">
-              <ExternalLink size={12} /> 打开文件夹
+              <NavExternalIcon size={12} /> 打开文件夹
             </button>
           </Popover.Close>
         ) : null}
         <Popover.Close asChild>
           <button type="button" onClick={onDelete} role="menuitem" data-tone="danger">
-            <Trash2 size={12} /> 删除项目
+            <ChatDeleteIcon size={12} /> 删除项目
           </button>
         </Popover.Close>
       </Popover.Content>
@@ -295,11 +295,11 @@ export function ProjectsRoute() {
         right={
           <>
             <TopBarActionButton onClick={() => void handleCreateProject()}>
-              <Plus size={12} />
+              <CtrlPlusIcon size={12} />
               新建项目
             </TopBarActionButton>
             <TopBarActionButton onClick={handleAddProject}>
-              <FolderPlus size={12} />
+              <DocFolderAddIcon size={12} />
               添加项目
             </TopBarActionButton>
           </>
@@ -308,7 +308,7 @@ export function ProjectsRoute() {
 
       <div className={s.filters}>
         <div className={s.searchBox}>
-          <Search size={12} />
+          <ChatSearchIcon size={12} />
           <input
             type="search"
             placeholder="按名称或路径搜索…"
@@ -324,7 +324,7 @@ export function ProjectsRoute() {
           <LoadingState variant="page" label="正在加载项目…" />
         ) : projects.length === 0 ? (
           <div className={s.emptyState}>
-            <FolderPlus size={28} />
+            <DocFolderAddIcon size={28} />
             <p>还没有项目</p>
             <p className={s.emptySub}>
               在<a onClick={() => navigate("/")}>新建对话</a>时选择工作区，或者点上方
@@ -375,7 +375,7 @@ export function ProjectsRoute() {
                       <td className={s.projectCell} title={`${project.name}\n${project.folders.join("\n")}`}>
                         <span className={s.nameLine}>
                           <span className={s.nameCell}>{project.name}</span>
-                          {pinned ? <Pin size={12} className={s.titlePin} aria-hidden /> : null}
+                          {pinned ? <ChatPinIcon size={12} className={s.titlePin} aria-hidden /> : null}
                         </span>
                         <span className={s.pathCell}>
                           {project.path ? shortenPath(project.path) : "还没有文件夹"}
@@ -383,7 +383,7 @@ export function ProjectsRoute() {
                         </span>
                         {missing ? (
                           <span className={s.missingChip}>
-                            <AlertTriangle size={12} aria-hidden /> 文件夹不存在
+                            <SysWarnIcon size={12} aria-hidden /> 文件夹不存在
                           </span>
                         ) : null}
                       </td>
@@ -408,7 +408,7 @@ export function ProjectsRoute() {
                               className={s.menuTrigger}
                               aria-label="项目操作"
                             >
-                              <MoreHorizontal size={16} />
+                              <ChatMoreIcon size={16} />
                             </button>
                           </Popover.Trigger>
                           <RowMenu
@@ -436,7 +436,7 @@ export function ProjectsRoute() {
           {formatTokens(aggregates.reduce((sum, item) => sum + item.totalTokens, 0))} tokens
         </span>
         <button type="button" className={s.footAction} onClick={handleAddProject}>
-          <Plus size={12} /> 添加项目
+          <CtrlPlusIcon size={12} /> 添加项目
         </button>
       </div>
     </main>

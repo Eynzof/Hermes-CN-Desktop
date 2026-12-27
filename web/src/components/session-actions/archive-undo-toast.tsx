@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useAtomValue } from "jotai";
-import { RotateCcw, X } from "lucide-react";
+import { CtrlCloseIcon, ImResetIcon } from "@hermes/icons";
 import { useUnarchiveSession } from "@/hooks/use-sessions";
 import { pinSession } from "@/lib/session-ui-state";
 import {
@@ -92,7 +92,7 @@ export function ArchiveUndoToast() {
           onClick={handleUndo}
           disabled={isRestoring}
         >
-          <RotateCcw size={12} aria-hidden="true" />
+          <ImResetIcon size={12} aria-hidden="true" />
           <span>{isRestoring ? "正在撤销…" : `撤销 (${shortcut})`}</span>
         </button>
         <button
@@ -103,7 +103,7 @@ export function ArchiveUndoToast() {
           aria-label="关闭归档提示"
           title="关闭"
         >
-          <X size={12} aria-hidden="true" />
+          <CtrlCloseIcon size={12} aria-hidden="true" />
         </button>
       </div>
     </div>

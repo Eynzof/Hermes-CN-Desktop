@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Dialog } from "@hermes/shared-ui";
-import { Globe, ImagePlus, Link2, X } from "lucide-react";
+import {
+  ChatImageAddIcon,
+  CtrlCloseIcon,
+  DocHtmlIcon,
+  DocLinkIcon,
+} from "@hermes/icons";
 import {
   fetchLinkMetadata,
   isLikelyImageUrl,
@@ -140,13 +145,13 @@ export function UrlDialog({
           <div className={s.titleBar}>
             <Dialog.Title asChild>
               <h2>
-                <Globe aria-hidden="true" />
+                <DocHtmlIcon aria-hidden="true" />
                 添加链接引用
               </h2>
             </Dialog.Title>
             <Dialog.Close asChild>
               <button type="button" className={s.close} aria-label="关闭">
-                <X aria-hidden="true" />
+                <CtrlCloseIcon aria-hidden="true" />
               </button>
             </Dialog.Close>
           </div>
@@ -159,7 +164,7 @@ export function UrlDialog({
                 </div>
               ) : (
                 <div className={s.previewIcon} aria-hidden="true">
-                  <Globe />
+                  <DocHtmlIcon />
                 </div>
               )}
               <div className={s.previewMeta}>
@@ -188,12 +193,12 @@ export function UrlDialog({
                 onClick={() => void attachImage()}
                 disabled={attachingImage}
               >
-                <ImagePlus aria-hidden="true" />
+                <ChatImageAddIcon aria-hidden="true" />
                 {attachingImage ? "添加中…" : isLikelyImageUrl(url) ? "添加图片" : "添加预览图"}
               </button>
             ) : null}
             <button ref={insertRef} type="button" className={s.primary} onClick={onInsertReference}>
-              <Link2 aria-hidden="true" />
+              <DocLinkIcon aria-hidden="true" />
               插入引用
             </button>
           </div>

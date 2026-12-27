@@ -1,5 +1,5 @@
 import { useLocation, useNavigate } from "react-router-dom";
-import { Clock } from "lucide-react";
+import { AiCronIcon } from "@hermes/icons";
 import s from "./debug-sidebar.module.css";
 
 export function AutomationSidebar() {
@@ -22,7 +22,7 @@ export function AutomationSidebar() {
             title="定时任务"
           >
             <span className={s.itemIcon}>
-              <Clock size={16} />
+              <AiCronIcon size={16} />
             </span>
             <span className={s.itemLabel}>定时任务</span>
           </button>

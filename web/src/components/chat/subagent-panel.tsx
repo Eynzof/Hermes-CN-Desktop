@@ -1,6 +1,14 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useAtomValue } from "jotai";
-import { AlertCircle, Bot, CheckCircle2, ChevronRight, Copy, SquareTerminal, X } from "lucide-react";
+import {
+  AiTerminalIcon,
+  ChatCopyIcon,
+  CtrlChevronRightIcon,
+  CtrlCloseIcon,
+  NavAgentIcon,
+  SysSuccessIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
 import { LoadingIndicator } from "@hermes/shared-ui";
 import { CopyButton } from "@/components/ui/copy-button";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
@@ -76,15 +84,15 @@ function StatusIcon({ status }: { status: SubagentStatus }) {
     return <span className={s.statusIcon} data-tone="run" aria-label="运行中"><LoadingIndicator size="sm" /></span>;
   }
   if (status === "failed" || status === "interrupted") {
-    return <AlertCircle className={s.statusIcon} data-tone="err" size={16} aria-label="失败" />;
+    return <SysWarnIcon className={s.statusIcon} data-tone="err" size={16} aria-label="失败" />;
   }
-  return <CheckCircle2 className={s.statusIcon} data-tone="ok" size={16} aria-label="已完成" />;
+  return <SysSuccessIcon className={s.statusIcon} data-tone="ok" size={16} aria-label="已完成" />;
 }
 
 function streamGlyph(entry: SubagentStreamEntry): ReactNode {
-  if (entry.isError) return <AlertCircle className={s.streamGlyph} data-tone="err" size={12} aria-hidden />;
+  if (entry.isError) return <SysWarnIcon className={s.streamGlyph} data-tone="err" size={12} aria-hidden />;
   if (entry.kind === "summary") {
-    return <CheckCircle2 className={s.streamGlyph} data-tone="ok" size={12} aria-hidden />;
+    return <SysSuccessIcon className={s.streamGlyph} data-tone="ok" size={12} aria-hidden />;
   }
   return <span className={s.streamDot} data-kind={entry.kind} aria-hidden />;
 }
@@ -179,7 +187,7 @@ function SubagentRow({ node, depth, now }: { node: SubagentNode; depth: number; 
   return (
     <div className={s.row} style={depth > 0 ? { paddingLeft: 16 } : undefined} data-subagent-id={node.id} data-running={running ? "true" : undefined}>
       <button className={s.rowHead} type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        <ChevronRight className={s.chevron} data-open={open ? "true" : undefined} size={12} aria-hidden />
+        <CtrlChevronRightIcon className={s.chevron} data-open={open ? "true" : undefined} size={12} aria-hidden />
         <StatusIcon status={node.status} />
         <span className={s.rowMain}>
           <span className={s.goal} data-running={running ? "true" : undefined}>
@@ -329,14 +337,14 @@ function CliDetailRow({
         <>
           <span className={s.cliDetailLabel}>{label}</span>
           <span className={s.cliDetailValue}>已复制</span>
-          <CheckCircle2 className={s.cliDetailAction} size={12} aria-hidden />
+          <SysSuccessIcon className={s.cliDetailAction} size={12} aria-hidden />
         </>
       )}
       errorLabel={(
         <>
           <span className={s.cliDetailLabel}>{label}</span>
           <span className={s.cliDetailValue}>复制失败</span>
-          <AlertCircle className={s.cliDetailAction} size={12} aria-hidden />
+          <SysWarnIcon className={s.cliDetailAction} size={12} aria-hidden />
         </>
       )}
       title={`点击复制${label}：${value}`}
@@ -345,7 +353,7 @@ function CliDetailRow({
       data-copyable="true"
     >
       {content}
-      <Copy className={s.cliDetailAction} size={12} aria-hidden />
+      <ChatCopyIcon className={s.cliDetailAction} size={12} aria-hidden />
     </CopyButton>
   );
 }
@@ -377,12 +385,12 @@ function CliStatusIcon({ status }: { status: CliDelegationEntry["status"] }) {
     return <span className={s.statusIcon} data-tone="run" aria-label="执行中"><LoadingIndicator size="sm" /></span>;
   }
   if (status === "failed" || status === "killed" || status === "lost") {
-    return <AlertCircle className={s.statusIcon} data-tone="err" size={16} aria-label="失败" />;
+    return <SysWarnIcon className={s.statusIcon} data-tone="err" size={16} aria-label="失败" />;
   }
   if (status === "detached") {
-    return <SquareTerminal className={s.statusIcon} size={16} aria-label="后台运行" />;
+    return <AiTerminalIcon className={s.statusIcon} size={16} aria-label="后台运行" />;
   }
-  return <CheckCircle2 className={s.statusIcon} data-tone="ok" size={16} aria-label="已完成" />;
+  return <SysSuccessIcon className={s.statusIcon} data-tone="ok" size={16} aria-label="已完成" />;
 }
 
 function cliStreamEntries(entry: CliDelegationEntry): SubagentStreamEntry[] {
@@ -468,7 +476,7 @@ function CliDelegationRow({ entry, now }: { entry: CliDelegationEntry; now: numb
   return (
     <div className={s.row} data-running={running ? "true" : undefined}>
       <button className={s.rowHead} type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        <ChevronRight className={s.chevron} data-open={open ? "true" : undefined} size={12} aria-hidden />
+        <CtrlChevronRightIcon className={s.chevron} data-open={open ? "true" : undefined} size={12} aria-hidden />
         <CliStatusIcon status={entry.status} />
         <span className={s.rowMain}>
           <span className={s.goal} data-running={running ? "true" : undefined}>
@@ -583,7 +591,7 @@ export function SubagentPanel({
       <PanelResizeHandle ariaLabel="调整子 Agent 面板宽度" onPointerDown={onResizeStart} />
       <header className={s.header}>
         <span className={s.headerTitle}>
-          <Bot size={16} aria-hidden />
+          <NavAgentIcon size={16} aria-hidden />
           子 Agent
         </span>
         {onClearFinished && finishedCount > 0 ? (
@@ -597,13 +605,13 @@ export function SubagentPanel({
           </button>
         ) : null}
         <button className={s.close} type="button" onClick={onClose} aria-label="关闭子 Agent 面板">
-          <X size={16} aria-hidden />
+          <CtrlCloseIcon size={16} aria-hidden />
         </button>
       </header>
 
       {flat.length === 0 && cliDelegations.length === 0 ? (
         <div className={s.empty}>
-          <Bot size={28} className={s.emptyIcon} aria-hidden />
+          <NavAgentIcon size={28} className={s.emptyIcon} aria-hidden />
           <p className={s.emptyTitle}>还没有子 Agent</p>
           <p className={s.emptyDesc}>
             当这个对话派出子 Agent（委派或并行任务），或调用 Claude Code、Codex 等外部编程 Agent 时，

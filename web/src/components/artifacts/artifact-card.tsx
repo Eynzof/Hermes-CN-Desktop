@@ -1,16 +1,16 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import {
-  ChevronDown,
-  ChevronUp,
-  Code2,
-  ExternalLink,
-  FileText,
-  Globe,
-  Image as ImageIcon,
-  Layers,
-  Presentation,
-  Sparkles,
-} from "lucide-react";
+  CtrlChevronDownIcon,
+  CtrlChevronUpIcon,
+  DocBundleIcon,
+  DocCodeIcon,
+  DocHtmlIcon,
+  DocImageIcon,
+  DocMarkdownIcon,
+  DocSlidesIcon,
+  DocSvgIcon,
+  NavExternalIcon,
+} from "@hermes/icons";
 import type { ArtifactKind } from "@hermes/protocol";
 import {
   createArtifact,
@@ -48,19 +48,19 @@ export function resetArtifactCardPersistenceCacheForTests(): void {
 function IconForKind({ kind }: { kind: ArtifactKind }) {
   switch (kind) {
     case "page":
-      return <Globe size={16} aria-hidden="true" />;
+      return <DocHtmlIcon size={16} aria-hidden="true" />;
     case "slides":
-      return <Presentation size={16} aria-hidden="true" />;
+      return <DocSlidesIcon size={16} aria-hidden="true" />;
     case "svg":
-      return <Sparkles size={16} aria-hidden="true" />;
+      return <DocSvgIcon size={16} aria-hidden="true" />;
     case "markdown":
-      return <FileText size={16} aria-hidden="true" />;
+      return <DocMarkdownIcon size={16} aria-hidden="true" />;
     case "image":
-      return <ImageIcon size={16} aria-hidden="true" />;
+      return <DocImageIcon size={16} aria-hidden="true" />;
     case "files":
-      return <Layers size={16} aria-hidden="true" />;
+      return <DocBundleIcon size={16} aria-hidden="true" />;
     default:
-      return <Code2 size={16} aria-hidden="true" />;
+      return <DocCodeIcon size={16} aria-hidden="true" />;
   }
 }
 
@@ -215,7 +215,7 @@ export function ArtifactCard({ artifact, streaming = false }: ArtifactCardProps)
               className={s.actionBtn}
               onClick={handleOpenPreview}
             >
-              <ExternalLink size={12} aria-hidden="true" />
+              <NavExternalIcon size={12} aria-hidden="true" />
               右栏预览
             </button>
           ) : null}
@@ -227,12 +227,12 @@ export function ArtifactCard({ artifact, streaming = false }: ArtifactCardProps)
           >
             {expanded ? (
               <>
-                <ChevronUp size={12} aria-hidden="true" />
+                <CtrlChevronUpIcon size={12} aria-hidden="true" />
                 收起源码
               </>
             ) : (
               <>
-                <ChevronDown size={12} aria-hidden="true" />
+                <CtrlChevronDownIcon size={12} aria-hidden="true" />
                 展开源码
               </>
             )}

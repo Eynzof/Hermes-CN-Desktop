@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
-  Database,
-  Package,
-  RefreshCw,
-  Search,
-  X,
-} from "lucide-react";
+  AiDatabaseIcon,
+  ChatSearchIcon,
+  CtrlCloseIcon,
+  ImRefreshIcon,
+  NavArtifactsIcon,
+} from "@hermes/icons";
 import { LoadingState } from "@hermes/shared-ui";
 import type { ArtifactDetail, ArtifactSource, ArtifactSummary } from "@hermes/protocol";
 import { TopBar } from "@/components/top-bar/top-bar";
@@ -196,7 +196,7 @@ export function ArtifactsLibrary() {
         <LoadingState variant="block" label="正在检测内核产物库能力…" />
       ) : capabilities.needsKernelUpgrade ? (
         <div className={s.emptyPane} data-testid="artifacts-kernel-upgrade-notice">
-          <Package size={32} aria-hidden="true" />
+          <NavArtifactsIcon size={32} aria-hidden="true" />
           <div className={s.emptyTitle}>当前内核暂不支持产物库</div>
           <div className={s.emptyDesc}>
             连接的 Hermes 内核尚未启用 <code>/api/artifacts</code> 资料库接口（例如旧版 cn.13 内核）。
@@ -250,7 +250,7 @@ export function ArtifactsLibrary() {
 
             <div className={s.filterEnd}>
               <label className={s.searchBox}>
-                <Search size={16} aria-hidden="true" />
+                <ChatSearchIcon size={16} aria-hidden="true" />
                 <input
                   className={s.searchInput}
                   type="search"
@@ -282,7 +282,7 @@ export function ArtifactsLibrary() {
                 onClick={() => void listQuery.refetch()}
                 disabled={listQuery.isFetching}
               >
-                <RefreshCw size={16} aria-hidden="true" />
+                <ImRefreshIcon size={16} aria-hidden="true" />
               </button>
 
               <button
@@ -293,7 +293,7 @@ export function ArtifactsLibrary() {
                 onClick={() => void handleReindex()}
                 disabled={reindexMutation.isPending}
               >
-                <Database size={16} aria-hidden="true" />
+                <AiDatabaseIcon size={16} aria-hidden="true" />
               </button>
             </div>
           </section>
@@ -307,7 +307,7 @@ export function ArtifactsLibrary() {
                 aria-label="关闭提示"
                 onClick={() => setStatusNotice(null)}
               >
-                <X size={12} aria-hidden="true" />
+                <CtrlCloseIcon size={12} aria-hidden="true" />
               </button>
             </div>
           ) : null}
@@ -332,7 +332,7 @@ export function ArtifactsLibrary() {
                 </div>
               ) : items.length === 0 ? (
                 <div className={s.emptyPane}>
-                  <Package size={32} aria-hidden="true" />
+                  <NavArtifactsIcon size={32} aria-hidden="true" />
                   <div className={s.emptyTitle}>暂无匹配的产物</div>
                   <div className={s.emptyDesc}>
                     在对话中生成 HTML 页面、幻灯片、SVG 图表、长代码或发布产物后，它们会自动汇集到这里。
@@ -445,7 +445,7 @@ export function ArtifactsLibrary() {
                     aria-label="关闭预览抽屉"
                     onClick={() => selectArtifact(null)}
                   >
-                    <X size={16} aria-hidden="true" />
+                    <CtrlCloseIcon size={16} aria-hidden="true" />
                   </button>
                 </div>
 

@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button, Field, Input, Textarea } from "@hermes/shared-ui";
-import { ImageUp } from "lucide-react";
+import { ChatImageAddIcon } from "@hermes/icons";
 import { ProfileDialogShell } from "@/components/profiles/profile-dialog-shell";
 import { useEditAgent, type EditAgentInput } from "@/hooks/use-agents";
 import { AVATAR_ACCEPT, AvatarImageError, prepareAvatarImage } from "@/lib/bots/avatar-image";
@@ -161,7 +161,7 @@ export function AgentEditDialog({
               <Button
                 size="sm"
                 variant="outline"
-                leadingIcon={<ImageUp size={12} />}
+                leadingIcon={<ChatImageAddIcon size={12} />}
                 loading={reading}
                 disabled={busy}
                 onClick={() => fileRef.current?.click()}

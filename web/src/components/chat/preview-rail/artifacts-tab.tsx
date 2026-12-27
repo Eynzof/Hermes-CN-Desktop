@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAtom } from "jotai";
 import { useNavigate } from "react-router-dom";
-import { ExternalLink, Package } from "lucide-react";
+import { NavArtifactsIcon, NavExternalIcon } from "@hermes/icons";
 import { LoadingState } from "@hermes/shared-ui";
 import {
   activeArtifactSelectionAtom,
@@ -191,7 +191,7 @@ export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
             className={s.actionBtn}
             onClick={() => navigate(openLibraryUrl)}
           >
-            <ExternalLink size={12} aria-hidden="true" />
+            <NavExternalIcon size={12} aria-hidden="true" />
             在产物库中查看
           </button>
         </div>
@@ -223,7 +223,7 @@ export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
 
       {capabilities.needsKernelUpgrade && !activeInlineDraft ? (
         <div className={s.emptyState} data-testid="rail-artifacts-upgrade-notice">
-          <Package size={24} aria-hidden="true" />
+          <NavArtifactsIcon size={24} aria-hidden="true" />
           <div>当前内核版本暂不支持产物资料库，请升级至最新 Hermes CN 内核。</div>
         </div>
       ) : activeInlineDraft ? (
@@ -252,13 +252,13 @@ export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
       ) : !activeSlug ? (
         scope === "all" ? (
           <div className={s.emptyState} data-testid="rail-artifacts-empty-all">
-            <Package size={24} aria-hidden="true" />
+            <NavArtifactsIcon size={24} aria-hidden="true" />
             <div>产物库里还没有已收纳或已发布的产物。</div>
             <div>在对话中生成 HTML 页面、幻灯片、SVG 或长代码后会自动汇集到这里。</div>
           </div>
         ) : (
           <div className={s.emptyState} data-testid="rail-artifacts-empty-session">
-            <Package size={24} aria-hidden="true" />
+            <NavArtifactsIcon size={24} aria-hidden="true" />
             <div>这个对话里还没有已收纳或已发布的产物。</div>
             <div>点击对话中的 HTML / 幻灯片 / SVG / 代码产物卡片即可在此预览。</div>
             <button

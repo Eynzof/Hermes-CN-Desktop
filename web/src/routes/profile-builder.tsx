@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Badge, Button, Field, Input, LoadingState, Textarea } from "@hermes/shared-ui";
-import { ArrowLeft, ArrowRight, Plus, Search, X } from "lucide-react";
+import {
+  ChatSearchIcon,
+  CtrlArrowLeftIcon,
+  CtrlArrowRightIcon,
+  CtrlCloseIcon,
+  CtrlPlusIcon,
+} from "@hermes/icons";
 import type { McpServerCreate, SkillHubResult } from "@hermes/protocol";
 import { useCreateProfile, useProfiles } from "@/hooks/use-profiles";
 import { useSkills, useSkillsHubSearch } from "@/hooks/use-skills";
@@ -176,7 +182,7 @@ export function ProfileBuilderRoute() {
       title="新建档案"
       sub="按步骤创建"
       right={
-        <Button variant="outline" size="sm" leadingIcon={<ArrowLeft size={16} />} onClick={() => navigate("/profiles")}>
+        <Button variant="outline" size="sm" leadingIcon={<CtrlArrowLeftIcon size={16} />} onClick={() => navigate("/profiles")}>
           返回档案
         </Button>
       }
@@ -305,7 +311,7 @@ export function ProfileBuilderRoute() {
                 <Button
                   variant="outline"
                   size="sm"
-                  leadingIcon={<Search size={12} />}
+                  leadingIcon={<ChatSearchIcon size={12} />}
                   onClick={runHubSearch}
                   loading={hubSearch.isPending}
                 >
@@ -344,7 +350,7 @@ export function ProfileBuilderRoute() {
                       onClick={() => removeHubSkill(h.identifier)}
                       aria-label={`移除 ${h.name}`}
                     >
-                      <X size={12} />
+                      <CtrlCloseIcon size={12} />
                     </button>
                   </span>
                 ))}
@@ -390,7 +396,7 @@ export function ProfileBuilderRoute() {
               </Field>
             </div>
             <div>
-              <Button variant="outline" size="sm" leadingIcon={<Plus size={12} />} onClick={addMcpDraft}>
+              <Button variant="outline" size="sm" leadingIcon={<CtrlPlusIcon size={12} />} onClick={addMcpDraft}>
                 添加服务
               </Button>
             </div>
@@ -410,7 +416,7 @@ export function ProfileBuilderRoute() {
                       onClick={() => setMcpServers((prev) => prev.filter((p) => p.name !== srv.name))}
                       aria-label={`移除 ${srv.name}`}
                     >
-                      <X size={12} />
+                      <CtrlCloseIcon size={12} />
                     </button>
                   </div>
                 ))}
@@ -447,7 +453,7 @@ export function ProfileBuilderRoute() {
         <div className={s.nav}>
           <Button
             variant="outline"
-            leadingIcon={<ArrowLeft size={16} />}
+            leadingIcon={<CtrlArrowLeftIcon size={16} />}
             onClick={goBack}
             disabled={stepIndex === 0 || create.isPending}
           >
@@ -468,7 +474,7 @@ export function ProfileBuilderRoute() {
               <Button
                 variant="solid"
                 tone="accent"
-                trailingIcon={<ArrowRight size={16} />}
+                trailingIcon={<CtrlArrowRightIcon size={16} />}
                 onClick={goNext}
               >
                 下一步

@@ -1,5 +1,10 @@
 import { useEffect, useRef, type KeyboardEvent } from "react";
-import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
+import {
+  ChatSearchIcon,
+  CtrlChevronDownIcon,
+  CtrlChevronUpIcon,
+  CtrlCloseIcon,
+} from "@hermes/icons";
 import { findBarKeyAction, formatFindCounter } from "@/lib/chat-find";
 import s from "./find-bar.module.css";
 
@@ -87,7 +92,7 @@ export function FindBar({
       aria-label="在对话中查找"
       data-testid="chat-find-bar"
     >
-      <Search className={s.icon} size={16} aria-hidden="true" />
+      <ChatSearchIcon className={s.icon} size={16} aria-hidden="true" />
       <input
         ref={inputRef}
         type="text"
@@ -129,7 +134,7 @@ export function FindBar({
         aria-label="上一处匹配"
         title="上一处（Shift+Enter）"
       >
-        <ChevronUp size={16} aria-hidden="true" />
+        <CtrlChevronUpIcon size={16} aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -139,7 +144,7 @@ export function FindBar({
         aria-label="下一处匹配"
         title="下一处（Enter）"
       >
-        <ChevronDown size={16} aria-hidden="true" />
+        <CtrlChevronDownIcon size={16} aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -148,7 +153,7 @@ export function FindBar({
         aria-label="关闭查找栏"
         title="关闭（Esc）"
       >
-        <X size={16} aria-hidden="true" />
+        <CtrlCloseIcon size={16} aria-hidden="true" />
       </button>
     </div>
   );

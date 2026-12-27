@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { RefreshCw, Save, ScanLine } from "lucide-react";
+import { ChatSaveIcon, ImQrScanIcon, ImRefreshIcon } from "@hermes/icons";
 import type {
   ImOnboardingApplyResult,
   MessagingPlatformInfo,
@@ -237,8 +237,8 @@ export function DingtalkRoute() {
             ) : <QrProgress status={status} message={progressMessage} />}
           </div>
           <div className={s.sectionActions}>
-            <button className={s.btn} type="button" onClick={start} disabled={busy}><ScanLine size={16} />{showQr ? "生成二维码" : "重新扫码"}</button>
-            <button className={s.btn} type="button" onClick={onboarding.pollOnce} disabled={!onboarding.polling || busy}><RefreshCw size={16} />立即检查</button>
+            <button className={s.btn} type="button" onClick={start} disabled={busy}><ImQrScanIcon size={16} />{showQr ? "生成二维码" : "重新扫码"}</button>
+            <button className={s.btn} type="button" onClick={onboarding.pollOnce} disabled={!onboarding.polling || busy}><ImRefreshIcon size={16} />立即检查</button>
             {showQr ? <small className={s.scopeNote}>扫码页可能显示 OpenClaw 字样，那是钉钉的默认页面，不影响使用。</small> : null}
           </div>
 
@@ -267,7 +267,7 @@ export function DingtalkRoute() {
                 <Field label="Client ID" desc="在应用的“凭证与基础信息”里，旧版叫 AppKey。" meta="DINGTALK_CLIENT_ID"><input value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder={last(configured.DINGTALK_CLIENT_ID)} autoComplete="off" spellCheck={false} /></Field>
                 <Field label="Client Secret" desc="敏感信息，只保存在当前档案。旧版叫 AppSecret。" meta="DINGTALK_CLIENT_SECRET"><input type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} placeholder={last(configured.DINGTALK_CLIENT_SECRET)} autoComplete="off" /></Field>
                 <div className={s.advancedHint}><b>手动填写时，你自己也要被允许一次</b><span>保存后先私聊机器人，再回到这里，在下面点“允许”。换成另一个机器人时，配置里的用户名单会清空；以前在下面点过“允许”的人仍然有效。</span></div>
-                <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} type="button" onClick={saveManual} disabled={busy || !clientId.trim() || !clientSecret.trim()}><Save size={16} />验证并保存</button></div>
+                <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} type="button" onClick={saveManual} disabled={busy || !clientId.trim() || !clientSecret.trim()}><ChatSaveIcon size={16} />验证并保存</button></div>
                 <QrSaveFeedback save={current(onboarding.manualSave)} />
               </div>
             ) : null}

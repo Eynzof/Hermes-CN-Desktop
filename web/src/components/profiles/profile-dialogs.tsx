@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Button, Field, Input, Select, Textarea } from "@hermes/shared-ui";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { CtrlChevronDownIcon, CtrlChevronRightIcon } from "@hermes/icons";
 import type { ProfileSummary } from "@hermes/protocol";
 import {
   useCreateProfile,
@@ -147,7 +147,7 @@ export function ProfileCreateDialog({
         className={s.advancedToggle}
         onClick={() => setShowAdvanced((v) => !v)}
       >
-        {showAdvanced ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        {showAdvanced ? <CtrlChevronDownIcon size={12} /> : <CtrlChevronRightIcon size={12} />}
         高级选项
       </button>
       {showAdvanced && (

@@ -1,6 +1,12 @@
 import { memo } from "react";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
-import { Clock, CornerUpLeft, Volume2, VolumeX, Wrench } from "lucide-react";
+import {
+  AiToolsIcon,
+  ChatMuteIcon,
+  ChatReplyIcon,
+  ChatSpeakerIcon,
+  SysClockIcon,
+} from "@hermes/icons";
 import type { GroupRoomMember } from "@hermes/protocol";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { CopyButton } from "@/components/ui/copy-button";
@@ -101,9 +107,9 @@ function SpeakButton({ id, text, speech }: { id: string; text: string; speech: S
       {status === "preparing" ? (
         <LoadingIndicator size="xs" />
       ) : status === "speaking" ? (
-        <VolumeX aria-hidden="true" />
+        <ChatMuteIcon aria-hidden="true" />
       ) : (
-        <Volume2 aria-hidden="true" />
+        <ChatSpeakerIcon aria-hidden="true" />
       )}
       <span>{busy ? "停止" : "朗读"}</span>
     </button>
@@ -145,7 +151,7 @@ function MemberMessage({
           <div className={s.tools}>
             {item.tools.map((tool, index) => (
               <span key={index} className={s.tool} data-status={tool.status}>
-                <Wrench size={12} />
+                <AiToolsIcon size={12} />
                 {tool.name}
               </span>
             ))}
@@ -167,7 +173,7 @@ function MemberMessage({
                   onReply({ name, handle: item.handle, quote: replyQuote(item.text), threadId: item.threadId })
                 }
               >
-                <CornerUpLeft aria-hidden="true" />
+                <ChatReplyIcon aria-hidden="true" />
                 <span>回复</span>
               </button>
             ) : null}
@@ -278,7 +284,7 @@ export const GroupTimeline = memo(function GroupTimeline({
                 <GroupMessageAttachments roomId={roomId} eventId={item.eventId} attachments={item.attachments} />
                 {item.status === "queued" ? (
                   <div className={s.userStatus} data-status="queued" data-testid="group-queued">
-                    <Clock aria-hidden="true" />
+                    <SysClockIcon aria-hidden="true" />
                     <span>排队中 · 前面的讨论结束后接着回答</span>
                   </div>
                 ) : item.status === "unanswered" || item.status === "unreadable" ? (
@@ -320,7 +326,7 @@ export const GroupTimeline = memo(function GroupTimeline({
                           threadId: item.threadId,
                         })}
                     >
-                      <CornerUpLeft aria-hidden="true" />
+                      <ChatReplyIcon aria-hidden="true" />
                       <span>回复</span>
                     </button>
                   </div>
