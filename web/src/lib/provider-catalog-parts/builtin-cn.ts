@@ -14,6 +14,25 @@ function xiaomiMimoModels(): Pick<ProviderPreset, "defaultModel" | "models"> {
   };
 }
 
+/** 智谱 / Z.AI 按量付费入口的型号相同；每次返回新对象，互不共享引用。 */
+function glmPaygModels(): Pick<ProviderPreset, "defaultModel" | "models"> {
+  return {
+    defaultModel: "glm-5.4",
+    models: [
+      { id: "glm-5.4", contextWindow: 1_048_576, supportsVision: true, supportsTools: true, supportsReasoning: true },
+      { id: "glm-5.3", contextWindow: 1_310_720, supportsTools: true, supportsReasoning: true },
+      { id: "glm-5.3-flash", contextWindow: 1_310_720, supportsVision: true, supportsTools: true, supportsReasoning: true },
+      { id: "glm-5.3-flashx", contextWindow: 1_048_576, supportsTools: true, supportsReasoning: true },
+      { id: "glm-5.2", contextWindow: 1_048_576, supportsTools: true, supportsReasoning: true },
+      { id: "glm-5.1", supportsTools: true, supportsReasoning: true },
+      { id: "glm-4.7", supportsTools: true, supportsReasoning: true },
+      { id: "glm-4.6", supportsTools: true, supportsReasoning: true },
+      { id: "glm-4.5", supportsTools: true },
+      { id: "glm-4.5v", supportsVision: true },
+    ],
+  };
+}
+
 export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
   {
     id: "cp.compshare.cn",
@@ -62,11 +81,13 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     icon: "bailian",
     websiteUrl: "https://bailian.console.aliyun.com",
     docsUrl: "https://help.aliyun.com/zh/model-studio/",
-    defaultModel: "qwen3-coder-plus",
+    defaultModel: "qwen3.8-max",
     models: [
-      { id: "qwen3-coder-plus", supportsTools: true, supportsReasoning: true },
+      { id: "qwen3.8-max", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "qwen3.8-flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "qwen3.7-max", supportsTools: true, supportsReasoning: true },
-      { id: "qwen3.7-plus", supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "qwen3.7-plus", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "qwen3-coder-plus", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true },
       { id: "qwen3-max", supportsTools: true, supportsReasoning: true },
       { id: "qwen-plus", supportsTools: true },
       { id: "qwen-max", supportsTools: true },
@@ -85,12 +106,17 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     icon: "bailian",
     websiteUrl: "https://bailian.console.aliyun.com",
     docsUrl: "https://qwenlm.github.io/qwen-code-docs/zh/users/configuration/auth/",
-    defaultModel: "qwen3-coder-plus",
+    defaultModel: "qwen3.8-max",
     models: [
-      { id: "qwen3-coder-plus", supportsTools: true },
+      { id: "qwen3.8-max", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "qwen3.8-flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "qwen3.7-max", supportsTools: true, supportsReasoning: true },
+      { id: "qwen3.7-plus", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "qwen3-coder-plus", contextWindow: 1_000_000, supportsTools: true },
       { id: "qwen3-coder-next", supportsTools: true },
       { id: "qwen3.5-plus", supportsTools: true, supportsReasoning: true },
       { id: "qwen3-max", supportsTools: true, supportsReasoning: true },
+      { id: "glm-5", supportsTools: true, supportsReasoning: true },
       { id: "glm-4.7", supportsTools: true, supportsReasoning: true },
       { id: "kimi-k2.5", supportsTools: true },
     ],
@@ -110,8 +136,10 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     docsUrl: "https://api-docs.deepseek.com/",
     defaultModel: "deepseek-v4-flash",
     models: [
-      { id: "deepseek-v4-flash", supportsTools: true },
-      { id: "deepseek-v4-pro", supportsTools: true, supportsReasoning: true },
+      { id: "deepseek-v4-flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "deepseek-v4.1-flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "deepseek-flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "deepseek-v4-pro", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true },
     ],
   },
   {
@@ -126,14 +154,7 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     icon: "zhipu",
     websiteUrl: "https://open.bigmodel.cn",
     docsUrl: "https://docs.bigmodel.cn/",
-    defaultModel: "glm-5.1",
-    models: [
-      { id: "glm-5.2", supportsTools: true, supportsReasoning: true },
-      { id: "glm-5.1", supportsTools: true, supportsReasoning: true },
-      { id: "glm-4.6", supportsTools: true, supportsReasoning: true },
-      { id: "glm-4.5", supportsTools: true },
-      { id: "glm-4.5v", supportsVision: true },
-    ],
+    ...glmPaygModels(),
   },
   {
     // 上游 v0.18.0 起 canonical `zai` 指 Global 端点（api.z.ai），本地
@@ -151,14 +172,7 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     icon: "zhipu",
     websiteUrl: "https://z.ai",
     docsUrl: "https://docs.z.ai/",
-    defaultModel: "glm-5.1",
-    models: [
-      { id: "glm-5.2", supportsTools: true, supportsReasoning: true },
-      { id: "glm-5.1", supportsTools: true, supportsReasoning: true },
-      { id: "glm-4.6", supportsTools: true, supportsReasoning: true },
-      { id: "glm-4.5", supportsTools: true },
-      { id: "glm-4.5v", supportsVision: true },
-    ],
+    ...glmPaygModels(),
   },
   {
     id: "zai-coding-cn",
@@ -190,7 +204,7 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
   },
   {
     // Z.AI 国际版 GLM Coding Plan（api.z.ai）。与国内版是两套账号和 Key，
-    // 也不能用按量付费端点（/api/paas/v4）代替：那里没有 GLM-5.4，且按余额计费。
+    // 计费也独立于按量付费端点（/api/paas/v4）。
     id: "zai-coding-global",
     name: "Z.AI GLM · Coding Plan 国际版",
     vendor: "Zhipu AI",
@@ -228,6 +242,8 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     docsUrl: "https://platform.moonshot.cn/docs",
     defaultModel: "kimi-k3",
     models: [
+      { id: "kimi-k3.1-pro", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true, supportsVision: true },
+      { id: "kimi-k3.1-pro-highspeed", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true, supportsVision: true },
       { id: "kimi-k3", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true, supportsVision: true },
       { id: "kimi-k2.7-code-highspeed", contextWindow: 262_144, supportsTools: true, supportsReasoning: true, supportsVision: true },
       { id: "kimi-k2.7-code", contextWindow: 262_144, supportsTools: true, supportsReasoning: true, supportsVision: true },
@@ -253,6 +269,7 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     defaultModel: "step-3.7-flash",
     models: [
       { id: "step-3.7-flash", supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "step-5", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "step-3.5-flash", supportsTools: true, supportsReasoning: true },
     ],
   },
@@ -271,6 +288,7 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     defaultModel: "step-3.7-flash",
     models: [
       { id: "step-3.7-flash", supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "step-5", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "step-3.5-flash", supportsTools: true, supportsReasoning: true },
     ],
     supportsModelListing: false,
@@ -318,6 +336,12 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     defaultModel: "ark-code-latest",
     models: [
       { id: "ark-code-latest", supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "doubao-seed-2.1-pro", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "doubao-seed-2.1-lite", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "deepseek-v4.1-flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "kimi-k3.1-pro", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "glm-5.4", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "glm-5.3-flash", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "doubao-seed-2.0-code", supportsTools: true },
       { id: "doubao-seed-2.0-pro", supportsTools: true },
       { id: "doubao-seed-2.0-lite", supportsTools: true },
@@ -344,6 +368,8 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     defaultModel: "MiniMax-M3",
     models: [
       { id: "MiniMax-M3", contextWindow: 1_000_000, supportsTools: true, supportsReasoning: true },
+      { id: "MiniMax-M4", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "MiniMax-M3.1-Flash", contextWindow: 1_000_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "MiniMax-M2.7", contextWindow: 204_800, supportsTools: true, supportsReasoning: true },
       { id: "MiniMax-M2.7-highspeed", contextWindow: 204_800, supportsTools: true, supportsReasoning: true },
       { id: "MiniMax-M2.5", contextWindow: 204_800, supportsTools: true },
@@ -437,8 +463,10 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     defaultModel: "Qwen/Qwen3-Coder-480B-A35B-Instruct",
     models: [
       { id: "Qwen/Qwen3-Coder-480B-A35B-Instruct", supportsTools: true },
+      { id: "zai-org/GLM-5.3", contextWindow: 1_048_576, supportsTools: true, supportsReasoning: true },
       { id: "zai-org/GLM-5.2", supportsTools: true, supportsReasoning: true },
       { id: "deepseek-ai/DeepSeek-V4-Pro", contextWindow: 1_049_000, supportsTools: true, supportsReasoning: true },
+      { id: "deepseek-ai/DeepSeek-V4.1-Flash", contextWindow: 1_049_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "deepseek-ai/DeepSeek-V4-Flash", contextWindow: 1_049_000, supportsTools: true, supportsReasoning: true },
       { id: "deepseek-ai/DeepSeek-V3.2", supportsTools: true },
       { id: "deepseek-ai/DeepSeek-R1", supportsReasoning: true },

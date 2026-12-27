@@ -36,7 +36,7 @@ export function mergeProviderCatalog(base: ProviderCatalog, remote: ProviderCata
       : provider);
   }
   return {
-    version: remote.version || base.version,
+    version: olderModels ? base.version : (remote.version || base.version),
     providers: Array.from(byId.values()),
   };
 }

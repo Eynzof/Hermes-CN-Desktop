@@ -46,19 +46,23 @@ beforeEach(() => {
 });
 
 describe("builtin provider catalog", () => {
-  it("keeps current direct API presets when a client receives an older catalog", () => {
+  it("keeps current direct API presets and version when a client receives an older catalog", () => {
     for (const [id, models] of [
-      ["gemini", ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]],
-      ["anthropic", ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"]],
+      ["gemini", ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash"]],
+      ["anthropic", ["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"]],
     ] as const) {
       const preset = BUILTIN_PROVIDER_CATALOG.providers.find(p => p.id === id)!;
-      const remote = { ...preset, name: "远程名称", models: [{ id: preset.defaultModel }] };
-      const merged = mergeProviderCatalog(BUILTIN_PROVIDER_CATALOG, { version: "2026.07.26.1", providers: [remote] });
+      const remote = { ...preset, name: "远程名称", defaultModel: "legacy-model", models: [{ id: "legacy-model" }] };
+      const merged = mergeProviderCatalog(BUILTIN_PROVIDER_CATALOG, { version: "2026.12.03.1", providers: [remote] });
       const result = merged.providers.find(p => p.id === id)!;
+      expect(merged.version).toBe(BUILTIN_PROVIDER_CATALOG_VERSION);
       expect(result.name).toBe(remote.name);
+      expect(result.defaultModel).toBe(preset.defaultModel);
       expect(result.models.map(m => m.id)).toEqual(expect.arrayContaining([...models]));
-      expect(mergeProviderCatalog(BUILTIN_PROVIDER_CATALOG, { version: "2026.12.31.1", providers: [remote] })
-        .providers.find(p => p.id === id)?.models).toEqual(remote.models);
+      const newer = mergeProviderCatalog(BUILTIN_PROVIDER_CATALOG, { version: "2026.12.31.1", providers: [remote] });
+      expect(newer.version).toBe("2026.12.31.1");
+      expect(newer.providers.find(p => p.id === id)?.models).toEqual(remote.models);
+      expect(newer.providers.find(p => p.id === id)?.defaultModel).toBe("legacy-model");
     }
   });
 
@@ -99,13 +103,30 @@ describe("builtin provider catalog", () => {
     tokenPlan.models.forEach((model, index) => expect(model).not.toBe(payg.models[index]));
   });
 
-  it("ships the current Kimi and SiliconFlow coding models", () => {
-    expect(BUILTIN_PROVIDER_CATALOG_VERSION).toBe("2026.12.04.1");
+  it("ships the current Kimi, SiliconFlow, DeepSeek, Alibaba, GLM, Claude, and OpenAI models", () => {
+    expect(BUILTIN_PROVIDER_CATALOG_VERSION).toBe("2026.12.27.1");
 
-    const kimi = BUILTIN_PROVIDER_CATALOG.providers.find((provider) => provider.id === "kimi-for-coding");
+    for (const provider of BUILTIN_PROVIDER_CATALOG.providers) {
+      expect(provider.defaultModel, `${provider.id} must define defaultModel`).toBeTruthy();
+      expect(
+        provider.models.some((model) => model.id === provider.defaultModel),
+        `${provider.id}.defaultModel "${provider.defaultModel}" must exist in models[]`,
+      ).toBe(true);
+    }
+
+    const byId = new Map(BUILTIN_PROVIDER_CATALOG.providers.map((provider) => [provider.id, provider]));
+
+    const kimi = byId.get("kimi-for-coding");
     expect(kimi).toMatchObject({
       defaultModel: "kimi-k3",
       models: expect.arrayContaining([
+        expect.objectContaining({
+          id: "kimi-k3.1-pro",
+          contextWindow: 1_000_000,
+          supportsTools: true,
+          supportsReasoning: true,
+          supportsVision: true,
+        }),
         expect.objectContaining({
           id: "kimi-k3",
           contextWindow: 1_000_000,
@@ -123,9 +144,22 @@ describe("builtin provider catalog", () => {
       ]),
     });
 
-    const siliconflow = BUILTIN_PROVIDER_CATALOG.providers.find((provider) => provider.id === "siliconflow");
+    const siliconflow = byId.get("siliconflow");
     expect(siliconflow?.models).toEqual(
       expect.arrayContaining([
+        expect.objectContaining({
+          id: "zai-org/GLM-5.3",
+          contextWindow: 1_048_576,
+          supportsTools: true,
+          supportsReasoning: true,
+        }),
+        expect.objectContaining({
+          id: "deepseek-ai/DeepSeek-V4.1-Flash",
+          contextWindow: 1_049_000,
+          supportsTools: true,
+          supportsVision: true,
+          supportsReasoning: true,
+        }),
         expect.objectContaining({
           id: "deepseek-ai/DeepSeek-V4-Flash",
           contextWindow: 1_049_000,
@@ -134,6 +168,69 @@ describe("builtin provider catalog", () => {
         }),
       ]),
     );
+
+    const deepseek = byId.get("deepseek");
+    expect(deepseek).toMatchObject({
+      defaultModel: "deepseek-v4-flash",
+      models: expect.arrayContaining([
+        expect.objectContaining({ id: "deepseek-v4-flash", contextWindow: 1_000_000, supportsVision: true }),
+        expect.objectContaining({ id: "deepseek-v4.1-flash", contextWindow: 1_000_000, supportsVision: true }),
+        expect.objectContaining({ id: "deepseek-flash", contextWindow: 1_000_000, supportsVision: true }),
+        expect.objectContaining({ id: "deepseek-v4-pro", contextWindow: 1_000_000 }),
+      ]),
+    });
+
+    for (const id of ["alibaba", "alibaba-coding-cn"]) {
+      const preset = byId.get(id)!;
+      expect(preset.defaultModel).toBe("qwen3.8-max");
+      expect(preset.models.map((m) => m.id)).toEqual(
+        expect.arrayContaining(["qwen3.8-max", "qwen3.8-flash", "qwen3.7-max", "qwen3.7-plus"]),
+      );
+    }
+
+    for (const id of ["zai", "zai-global"]) {
+      const preset = byId.get(id)!;
+      expect(preset.defaultModel).toBe("glm-5.4");
+      expect(preset.models.map((m) => m.id)).toEqual(
+        expect.arrayContaining(["glm-5.4", "glm-5.3", "glm-5.3-flash"]),
+      );
+    }
+
+    const claudeIds = [
+      "anthropic", "packycode", "apikeyfun", "aigocode",
+      "rightcode", "aicodemirror", "sssaicode", "micu", "cubence",
+    ] as const;
+    for (const id of claudeIds) {
+      const preset = byId.get(id)!;
+      expect(preset.defaultModel).toBe("claude-opus-5-6");
+      expect(preset.models).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: "claude-opus-5-6",
+            contextWindow: 1_000_000,
+            supportsTools: true,
+            supportsVision: true,
+            supportsPdf: true,
+            supportsReasoning: true,
+          }),
+          expect.objectContaining({ id: "claude-sonnet-5-6" }),
+          expect.objectContaining({ id: "claude-opus-5-5" }),
+          expect.objectContaining({ id: "claude-sonnet-5-5" }),
+          expect.objectContaining({ id: "claude-haiku-5-5" }),
+          expect.objectContaining({ id: "claude-fable-5-2" }),
+        ]),
+      );
+    }
+    expect(byId.get("packycode")!.models).not.toBe(byId.get("micu")!.models);
+
+    for (const id of ["openai-api", "ccsub", "nekocode"]) {
+      const preset = byId.get(id)!;
+      expect(preset.defaultModel).toBe("gpt-6.2-sol");
+      expect(preset.models.map((m) => m.id)).toEqual(
+        expect.arrayContaining(["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"]),
+      );
+    }
+    expect(byId.get("ccsub")!.models).not.toBe(byId.get("nekocode")!.models);
   });
 });
 
@@ -471,11 +568,11 @@ describe("provider catalog config updates", () => {
   });
 
   it.each([
-    ["gemini", "https://generativelanguage.googleapis.com/v1beta", "chat_completions", "openai_chat", "GEMINI_API_KEY", "gemini-3.5-flash", "gemini"],
-    ["openai-api", "https://api.openai.com/v1", "codex_responses", "codex_responses", "OPENAI_API_KEY", "gpt-5.6-sol", "openai"],
-    ["anthropic", "https://api.anthropic.com", "anthropic_messages", "anthropic_messages", "ANTHROPIC_API_KEY", "claude-opus-4-8", "anthropic"],
+    ["gemini", "https://generativelanguage.googleapis.com/v1beta", "chat_completions", "openai_chat", "GEMINI_API_KEY", "gemini-4-neon", "gemini"],
+    ["openai-api", "https://api.openai.com/v1", "codex_responses", "codex_responses", "OPENAI_API_KEY", "gpt-6.2-sol", "openai"],
+    ["anthropic", "https://api.anthropic.com", "anthropic_messages", "anthropic_messages", "ANTHROPIC_API_KEY", "claude-opus-5-6", "anthropic"],
     ["agnes", "https://apihub.agnes-ai.com/v1", "chat_completions", "openai_chat", "AGNES_API_KEY", "agnes-2.0-flash", "agnes"],
-    ["xai", "https://api.x.ai/v1", "codex_responses", "codex_responses", "XAI_API_KEY", "grok-build-0.1", "xai"],
+    ["xai", "https://api.x.ai/v1", "codex_responses", "codex_responses", "XAI_API_KEY", "grok-4.6", "xai"],
   ])("ships global first-party provider %s with Core-compatible wire settings", (
     id,
     baseUrl,
@@ -552,7 +649,7 @@ describe("provider catalog config updates", () => {
     expect(byId.get("alibaba-coding-cn")).toMatchObject({
       name: "阿里云百炼 · Coding Plan",
       baseUrl: "https://coding.dashscope.aliyuncs.com/v1",
-      defaultModel: "qwen3-coder-plus",
+      defaultModel: "qwen3.8-max",
       supportsModelListing: false,
     });
 
