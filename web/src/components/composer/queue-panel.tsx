@@ -43,7 +43,7 @@ export function QueuePanel({ entries, busy, editingId, sendingId = null, notice,
   if (entries.length === 0) return null;
 
   return (
-    <div className={s.panel}>
+    <div className={s.panel} data-part="queue-panel">
       <button
         type="button"
         className={s.head}

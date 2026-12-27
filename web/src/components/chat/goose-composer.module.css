@@ -1,11 +1,13 @@
 .wrapper {
   width: 100%;
+  pointer-events: none;
 }
 
 .box {
   position: relative;
   container: hermes-composer / inline-size;
   width: 100%;
+  pointer-events: auto;
   border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-xl);
   background: var(--h-bg-input);

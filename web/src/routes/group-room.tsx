@@ -36,6 +36,7 @@ import {
 import { groupErrorText, isGroupNotFound, isNothingToRetry, ROUTING_LABELS } from "@/lib/group-chat/labels";
 import { memberLabel } from "@/lib/group-chat/roster";
 import { useSpeechPlayback } from "@/hooks/use-speech-playback";
+import { useComposerBottomInset } from "@/hooks/use-composer-bottom-inset";
 import { sendAttemptFor, type PendingSend } from "@/lib/group-chat/sync";
 import {
   forgetGroupUploads,
@@ -126,8 +127,17 @@ function GroupRoom() {
   const send = useSendGroupMessage(roomId);
   const actions = useGroupRoomActions(roomId);
   const composer = useRef<GroupComposerHandle>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const composerDockRef = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const handleComposerInsetChange = useCallback(() => {
+    const el = scroller.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, []);
+  useComposerBottomInset(bodyRef, composerDockRef, {
+    onInsetChange: handleComposerInsetChange,
+  });
   const pendingSend = useRef<PendingSend | null>(null);
   // 草稿按群存，离开再回来还在（和普通对话一样）。
   const [draft, setDraftState] = useState(() => readComposerDraft({ kind: "group", roomId }));
@@ -423,119 +433,124 @@ function GroupRoom() {
         </Button>
       </div>
 
-      <div
-        ref={scroller}
-        className={s.scroll}
-        onScroll={(event) => {
-          const el = event.currentTarget;
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_THRESHOLD_PX;
-        }}
-      >
-        <div className={s.column}>
-          {log.isError && logMissing ? (
-            <div className={s.intro} role="alert">
-              <p>聊天记录没有加载出来：{groupErrorText(log.error)}</p>
-              <Button size="sm" variant="outline" disabled={log.isFetching} onClick={() => void log.refetch()}>
-                重试
-              </Button>
-            </div>
-          ) : !logMissing && !items.some((item) => item.type === "user" || item.type === "member") && !working ? (
-            <div className={s.intro}>
-              <p>群已建好。说一句话，{routing === "everyone" ? "每个成员都会" : "合适的成员会"}依次回答；输入 @ 可以点名。</p>
-              {state.data?.context?.purpose ? <p className={s.purpose}>群目标：{state.data.context.purpose}</p> : null}
-            </div>
-          ) : null}
-          <GroupTimeline
-            items={items}
-            members={members}
-            live={live}
-            routing={routingPending}
-            pauseBusy={pauseBusy}
-            onContinue={(discussionEventId) => runOnce("resume", () => actions.resume.mutateAsync(discussionEventId))}
-            onStop={() => runOnce("stop", () => actions.stop.mutateAsync())}
-            onReply={startReply}
-            onMention={mention}
-            speech={speech}
-            onError={setActionError}
-            roomId={roomId}
-            onRestore={restore}
-          />
+      <div ref={bodyRef} className={s.body} data-part="group-chat-body">
+        <div
+          ref={scroller}
+          className={s.scroll}
+          onScroll={(event) => {
+            const el = event.currentTarget;
+            stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_THRESHOLD_PX;
+          }}
+        >
+          <div className={s.column}>
+            {log.isError && logMissing ? (
+              <div className={s.intro} role="alert">
+                <p>聊天记录没有加载出来：{groupErrorText(log.error)}</p>
+                <Button size="sm" variant="outline" disabled={log.isFetching} onClick={() => void log.refetch()}>
+                  重试
+                </Button>
+              </div>
+            ) : !logMissing && !items.some((item) => item.type === "user" || item.type === "member") && !working ? (
+              <div className={s.intro}>
+                <p>群已建好。说一句话，{routing === "everyone" ? "每个成员都会" : "合适的成员会"}依次回答；输入 @ 可以点名。</p>
+                {state.data?.context?.purpose ? <p className={s.purpose}>群目标：{state.data.context.purpose}</p> : null}
+              </div>
+            ) : null}
+            <GroupTimeline
+              items={items}
+              members={members}
+              live={live}
+              routing={routingPending}
+              pauseBusy={pauseBusy}
+              onContinue={(discussionEventId) => runOnce("resume", () => actions.resume.mutateAsync(discussionEventId))}
+              onStop={() => runOnce("stop", () => actions.stop.mutateAsync())}
+              onReply={startReply}
+              onMention={mention}
+              speech={speech}
+              onError={setActionError}
+              roomId={roomId}
+              onRestore={restore}
+            />
+          </div>
         </div>
-      </div>
 
-      <div className={s.composerArea}>
-        {state.isError ? (
-          <div className={s.warn}>暂时连不上群聊服务：{groupErrorText(state.error)}。会自动重试。</div>
-        ) : null}
-        {log.isError && !logMissing ? (
-          <div className={s.warn}>
-            最新消息没有拉下来：{groupErrorText(log.error)}
-            <Button size="xs" variant="ghost" disabled={log.isFetching} onClick={() => void log.refetch()}>
-              重试
-            </Button>
-          </div>
-        ) : null}
-        {driverDown ? (
-          <div className={s.warn}>群聊服务没有运行，成员暂时不会回复。重启 Hermes 后再试。</div>
-        ) : null}
-        {driver?.last_error ? <div className={s.warn}>有成员没能加入讨论：{driver.last_error}</div> : null}
-        <GroupPendingActions
-          actions={driver?.pending_actions ?? []}
-          members={members}
-          busy={
-            actions.approve.isPending || actions.retry.isPending || actions.discard.isPending || actions.stop.isPending
-          }
-          onApprove={(input) => runOnce("pending-action", () => actions.approve.mutateAsync(input))}
-          onRetry={(input) => runOnce("pending-action", () => actions.retry.mutateAsync(input))}
-          onDiscard={(input) => runOnce("pending-action", () => actions.discard.mutateAsync(input))}
-          stallError={stallError}
-          onClearStall={(attempt) =>
-            runOnce("pending-action", async () => {
-              // 停止后卡住的讨论不再挑出来；再准备一次，群就不再算「卡住」。重试要原样带上卡片的成员和执行代次，
-              // 少了内核回 invalid_params。停止失败就不再准备（错误显示出来）；准备时说「已经不卡了」不算错。
-              await actions.stop.mutateAsync();
-              try {
-                await actions.retry.mutateAsync(attempt);
-              } catch (error) {
-                if (!isNothingToRetry(error)) throw error;
+        <div ref={composerDockRef} className={s.composerDock} data-part="composer-dock">
+          <div className={s.composerBackdrop} data-part="composer-backdrop" aria-hidden="true" />
+          <div className={s.composerArea} data-part="composer-area">
+            {state.isError ? (
+              <div className={s.warn}>暂时连不上群聊服务：{groupErrorText(state.error)}。会自动重试。</div>
+            ) : null}
+            {log.isError && !logMissing ? (
+              <div className={s.warn}>
+                最新消息没有拉下来：{groupErrorText(log.error)}
+                <Button size="xs" variant="ghost" disabled={log.isFetching} onClick={() => void log.refetch()}>
+                  重试
+                </Button>
+              </div>
+            ) : null}
+            {driverDown ? (
+              <div className={s.warn}>群聊服务没有运行，成员暂时不会回复。重启 Hermes 后再试。</div>
+            ) : null}
+            {driver?.last_error ? <div className={s.warn}>有成员没能加入讨论：{driver.last_error}</div> : null}
+            <GroupPendingActions
+              actions={driver?.pending_actions ?? []}
+              members={members}
+              busy={
+                actions.approve.isPending || actions.retry.isPending || actions.discard.isPending || actions.stop.isPending
               }
-            })}
-        />
-        {restoreNote ? (
-          <div className={s.warn} role="status" data-testid="group-restore-note">
-            {restoreNote}
+              onApprove={(input) => runOnce("pending-action", () => actions.approve.mutateAsync(input))}
+              onRetry={(input) => runOnce("pending-action", () => actions.retry.mutateAsync(input))}
+              onDiscard={(input) => runOnce("pending-action", () => actions.discard.mutateAsync(input))}
+              stallError={stallError}
+              onClearStall={(attempt) =>
+                runOnce("pending-action", async () => {
+                  // 停止后卡住的讨论不再挑出来；再准备一次，群就不再算「卡住」。重试要原样带上卡片的成员和执行代次，
+                  // 少了内核回 invalid_params。停止失败就不再准备（错误显示出来）；准备时说「已经不卡了」不算错。
+                  await actions.stop.mutateAsync();
+                  try {
+                    await actions.retry.mutateAsync(attempt);
+                  } catch (error) {
+                    if (!isNothingToRetry(error)) throw error;
+                  }
+                })}
+            />
+            {restoreNote ? (
+              <div className={s.warn} role="status" data-testid="group-restore-note">
+                {restoreNote}
+              </div>
+            ) : null}
+            {actionError ? (
+              <div className={s.error} role="alert">
+                {actionError}
+              </div>
+            ) : null}
+            {reply ? (
+              <div className={s.replyChip} data-testid="group-reply-chip">
+                <ChatReplyIcon size={12} aria-hidden="true" />
+                <span className={s.replyLabel}>{reply.name ? `回复 ${reply.name}` : "接着这条说"}</span>
+                {reply.quote ? <span className={s.replyQuote}>{reply.quote}</span> : null}
+                <button type="button" className={s.replyCancel} aria-label="取消回复" title="取消回复" onClick={cancelReply}>
+                  <CtrlCloseIcon size={12} />
+                </button>
+              </div>
+            ) : null}
+            <GroupComposer
+              ref={composer}
+              value={draft}
+              onChange={setDraft}
+              targets={targets}
+              sending={send.isPending || uploading}
+              working={queueHeld}
+              stopping={actions.stop.isPending}
+              disabled={!!composerBlocked}
+              disabledReason={composerBlocked}
+              onSend={() => void submit()}
+              attachments={attachmentsSupported ? attachments : undefined}
+              onAttachmentsChange={attachmentsSupported ? setAttachments : undefined}
+              onStop={() => runOnce("stop", () => actions.stop.mutateAsync())}
+            />
           </div>
-        ) : null}
-        {actionError ? (
-          <div className={s.error} role="alert">
-            {actionError}
-          </div>
-        ) : null}
-        {reply ? (
-          <div className={s.replyChip} data-testid="group-reply-chip">
-            <ChatReplyIcon size={12} aria-hidden="true" />
-            <span className={s.replyLabel}>{reply.name ? `回复 ${reply.name}` : "接着这条说"}</span>
-            {reply.quote ? <span className={s.replyQuote}>{reply.quote}</span> : null}
-            <button type="button" className={s.replyCancel} aria-label="取消回复" title="取消回复" onClick={cancelReply}>
-              <CtrlCloseIcon size={12} />
-            </button>
-          </div>
-        ) : null}
-        <GroupComposer
-          ref={composer}
-          value={draft}
-          onChange={setDraft}
-          targets={targets}
-          sending={send.isPending || uploading}
-          working={queueHeld}
-          stopping={actions.stop.isPending}
-          disabled={!!composerBlocked}
-          disabledReason={composerBlocked}
-          onSend={() => void submit()}
-          attachments={attachmentsSupported ? attachments : undefined}
-          onAttachmentsChange={attachmentsSupported ? setAttachments : undefined}
-          onStop={() => runOnce("stop", () => actions.stop.mutateAsync())}
-        />
+        </div>
       </div>
 
       <GroupSettingsDialog
