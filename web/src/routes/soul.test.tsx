@@ -13,7 +13,8 @@ import {
   resetSoulStoresForTests,
   setSoulStoreBackendForTests,
 } from "@/lib/soul-store";
-import { soulHeroBadge } from "./soul";
+import { MemoryRouter } from "react-router-dom";
+import { SoulRoute, soulHeroBadge } from "./soul";
 
 vi.mock("@/lib/transport", () => ({
   fetchJSON: vi.fn(),
@@ -171,6 +172,49 @@ describe("SOUL editor", () => {
     expect(index.versions[0]).toMatchObject({ source: "preset", note: "写作搭档" });
     expect(index.versions[1].source).toBe("initial");
     await screen.findByText("使用中");
+  });
+
+  it("renders warm revisit with zero loading frames and preserves dirty draft on background refetch", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    qc.setQueryData(["soul", "default"], { content: disk.content, exists: true });
+
+    let sawLoadingFrame = false;
+    const observer = new MutationObserver(() => {
+      if (document.body.textContent?.includes("正在加载人格…")) {
+        sawLoadingFrame = true;
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/soul?tab=custom"]}>
+            <SoulRoute />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+
+      // Frame 0 renders editor immediately with zero LoadingState flash.
+      expect(sawLoadingFrame).toBe(false);
+      expect(screen.queryByText("正在加载人格…")).toBeNull();
+      expect(textarea().value).toBe(disk.content);
+
+      // User makes local edits.
+      fireEvent.change(textarea(), { target: { value: "# 我的未保存草稿" } });
+      expect(textarea().value).toBe("# 我的未保存草稿");
+
+      // Background refetch brings external content -> preserves dirty draft and flags conflict.
+      disk = { content: "# 外部更新", exists: true };
+      await act(async () => {
+        await qc.refetchQueries({ queryKey: ["soul", "default"] });
+      });
+
+      expect(textarea().value).toBe("# 我的未保存草稿");
+      await screen.findByText(/SOUL.md 在你编辑的时候被别处改了/);
+    } finally {
+      observer.disconnect();
+    }
   });
 });
 

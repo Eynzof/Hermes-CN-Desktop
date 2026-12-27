@@ -54,7 +54,6 @@ export function useApplyImOnboarding(platform: ImPlatform) {
     mutationFn: (input) => requireDesktop().imOnboardingApply!(input),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["im-onboarding", platform] });
-      qc.invalidateQueries({ queryKey: ["messaging-platform", platform] });
       qc.invalidateQueries({ queryKey: ["messaging-platforms"] });
       qc.invalidateQueries({ queryKey: ["env"] });
       qc.invalidateQueries({ queryKey: ["status"] });
@@ -66,23 +65,30 @@ function messageFromError(error: unknown): string {
   return error instanceof Error ? error.message : String(error || "未知错误");
 }
 
+export function messagingPlatformsQueryKey(profile: string) {
+  return ["messaging-platforms", profile] as const;
+}
+
+async function fetchMessagingPlatforms(signal?: AbortSignal): Promise<MessagingPlatformInfo[]> {
+  const result = await fetchJSON("/api/messaging/platforms", { signal }, MessagingPlatformsResponse);
+  return result.platforms;
+}
+
 export function useMessagingPlatform(platform: ImPlatform) {
   const profile = useActiveProfileName();
-  return useQuery<MessagingPlatformInfo | null>({
-    queryKey: ["messaging-platform", platform, profile],
-    queryFn: async ({ signal }) => {
-      try {
-        const result = await fetchJSON("/api/messaging/platforms", { signal }, MessagingPlatformsResponse);
-        return result.platforms.find((item) => item.id === platform) ?? null;
-      } catch {
-        // 旧版 runtime 可能还没有官方消息平台接口。接入向导仍然可以用
-        // /api/status 和桌面端扫码命令完成主流程，所以这里降级为 null。
-        return null;
-      }
-    },
+  const query = useQuery<MessagingPlatformInfo[], Error, MessagingPlatformInfo | null>({
+    queryKey: messagingPlatformsQueryKey(profile),
+    queryFn: ({ signal }) => fetchMessagingPlatforms(signal),
+    select: (platforms) => platforms.find((item) => item.id === platform) ?? null,
     staleTime: 10_000,
     refetchInterval: 15_000,
   });
+  return {
+    ...query,
+    // 旧版 runtime 可能还没有官方消息平台接口。接入向导仍然可以用
+    // /api/status 和桌面端扫码命令完成主流程，所以错误时降级为 null。
+    data: query.isError ? null : query.data,
+  };
 }
 
 /** cn.5 起的内核才认扫码人的员工号、才能如实报告连接状态；它的钉钉插件多了这个配置项。 */
@@ -140,12 +146,10 @@ export function detectImPlatformCapabilities(
  */
 export function useImPlatformCapabilities(): ImPlatformCapabilities | undefined {
   const profile = useActiveProfileName();
-  const query = useQuery<ImPlatformCapabilities>({
-    queryKey: ["messaging-platforms", "capabilities", profile],
-    queryFn: async ({ signal }) =>
-      detectImPlatformCapabilities(
-        (await fetchJSON("/api/messaging/platforms", { signal }, MessagingPlatformsResponse)).platforms,
-      ),
+  const query = useQuery<MessagingPlatformInfo[], Error, ImPlatformCapabilities>({
+    queryKey: messagingPlatformsQueryKey(profile),
+    queryFn: ({ signal }) => fetchMessagingPlatforms(signal),
+    select: detectImPlatformCapabilities,
     staleTime: 60_000,
   });
   return query.data ?? (query.isError ? UNSUPPORTED_CAPABILITIES : undefined);
@@ -185,7 +189,7 @@ export function useTestMessagingPlatform(platform: ImPlatform) {
       }
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["messaging-platform", platform] });
+      qc.invalidateQueries({ queryKey: ["messaging-platforms"] });
       qc.invalidateQueries({ queryKey: ["status"] });
     },
   });

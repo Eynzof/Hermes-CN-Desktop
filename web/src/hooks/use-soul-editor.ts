@@ -36,6 +36,12 @@ function serverText(data: ProfileSoulResponse): string {
   return data.exists ? data.content : "";
 }
 
+function baselineFromData(data: ProfileSoulResponse | undefined): Baseline | null {
+  if (!data) return null;
+  const content = serverText(data);
+  return { content, hash: hashSoul(content) };
+}
+
 export function soulStoreQueryKey(profile: string) {
   return ["soul-store", profile] as const;
 }
@@ -59,17 +65,19 @@ export function useSoulEditor(profile: string, options: { saveSource?: SoulVersi
   const indexQuery = useSoulStoreIndex(profile);
   const store = useMemo(() => soulStoreFor(profile), [profile]);
 
-  const [baseline, setBaselineState] = useState<Baseline | null>(null);
-  const [text, setTextState] = useState("");
+  const initialBaseline = baselineFromData(soulQuery.data);
+  const [baseline, setBaselineState] = useState<Baseline | null>(() => initialBaseline);
+  const [text, setTextState] = useState<string>(() => initialBaseline?.content ?? "");
   const [pendingDraft, setPendingDraft] = useState<SoulDraft | null>(null);
   const [conflict, setConflict] = useState<ProfileSoulResponse | null>(null);
   const [notice, setNotice] = useState<SoulNotice | null>(null);
   const [busy, setBusy] = useState<null | "save" | "apply">(null);
 
-  const baselineRef = useRef<Baseline | null>(null);
-  const textRef = useRef("");
+  const baselineRef = useRef<Baseline | null>(baseline);
+  const textRef = useRef<string>(text);
   const pendingDraftRef = useRef<SoulDraft | null>(null);
-  const loadedFor = useRef<string | null>(null);
+  const loadedFor = useRef<string | null>(initialBaseline ? profile : null);
+  const hydratedStoreFor = useRef<string | null>(null);
   const draftWritten = useRef(false);
 
   const setBaseline = useCallback((next: Baseline | null) => {
@@ -109,6 +117,7 @@ export function useSoulEditor(profile: string, options: { saveSource?: SoulVersi
     return () => {
       flushDraft(store);
       loadedFor.current = null;
+      hydratedStoreFor.current = null;
       draftWritten.current = false;
       baselineRef.current = null;
       textRef.current = "";
@@ -127,11 +136,21 @@ export function useSoulEditor(profile: string, options: { saveSource?: SoulVersi
     const content = serverText(data);
     const hash = hashSoul(content);
 
-    // 首次载入（或切换档案后）：建立基线，检查外部修改和遗留草稿。
-    if (loadedFor.current !== profile) {
-      loadedFor.current = profile;
-      setBaseline({ content, hash });
-      setText(content);
+    // 首次载入（或切换档案后）：确保基线已建立，并检查外部修改和遗留草稿。
+    if (hydratedStoreFor.current !== profile) {
+      hydratedStoreFor.current = profile;
+      if (loadedFor.current !== profile) {
+        loadedFor.current = profile;
+        setBaseline({ content, hash });
+        setText(content);
+      } else if (baselineRef.current && baselineRef.current.hash !== hash) {
+        if (textRef.current === baselineRef.current.content) {
+          setBaseline({ content, hash });
+          setText(content);
+        } else {
+          setConflict(data);
+        }
+      }
       void (async () => {
         try {
           if (await store.noteServerContent(content, data.exists)) {

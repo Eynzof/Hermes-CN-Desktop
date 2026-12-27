@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { fetchJSON, putJSON } from "@/lib/transport";
 import { refreshModelOptions } from "@/lib/model-options-cache";
+import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { inspectMoaYaml } from "@/lib/moa-config-source";
 import { isLoopbackHttpOrigin } from "@/lib/browser-companion";
@@ -46,6 +47,7 @@ export function useMoaConfig(enabled = true) {
     queryFn: ({ signal }) => fetchJSON("/api/model/moa", { signal }, MoaConfigResponse),
     // 只有保存会改变配置（保存后主动失效），避免窗口聚焦风暴。
     staleTime: 60_000,
+    gcTime: CONFIG_GC_TIME_MS,
     refetchOnWindowFocus: false,
     // 老后端没有该端点：静默失败，由调用方决定隐藏还是提示。
     retry: 1,
@@ -66,7 +68,7 @@ export function useSaveMoaConfig() {
       // 预设增删会改变模型选择器里 moa 虚拟 provider 的模型列表：
       // 既要清 gateway RPC 的 5 分钟模块缓存，也要触发 React Query 重取。
       void refreshModelOptions(qc);
-      qc.setQueriesData({ queryKey: ["moa-config"] }, saved);
+      qc.setQueryData(["moa-config", profile], saved);
       void qc.invalidateQueries({ queryKey: ["moa-source"] });
     },
   });

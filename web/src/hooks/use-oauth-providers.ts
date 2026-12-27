@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { invalidateModelOptionsCache, refreshModelOptions } from "@/lib/model-options-cache";
+import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { fetchJSON, postJSON, deleteJSON } from "@/lib/transport";
 import {
   OAuthProvidersResponse,
@@ -55,18 +56,20 @@ export function useOAuthProviders(enabled = true) {
     // time the window regains focus, and keep it fresh longer; connect/disconnect
     // mutations already invalidate this query explicitly.
     staleTime: 60_000,
+    gcTime: CONFIG_GC_TIME_MS,
     refetchOnWindowFocus: false,
   });
 }
 
-async function refreshAfterOAuthChange(
+export async function refreshAfterOAuthChange(
   client: QueryClient,
+  profile: string,
   options?: { bypassServerCache?: boolean },
 ) {
   if (options?.bypassServerCache) {
     try {
       const res = await fetchJSON("/api/providers/oauth?refresh=true", undefined, OAuthProvidersResponse);
-      client.setQueriesData({ queryKey: ["oauth-providers"] }, res.providers);
+      client.setQueryData<OAuthProvider[]>(["oauth-providers", profile], res.providers);
     } catch {
       // Fall back to regular query invalidation below.
     }
@@ -75,7 +78,7 @@ async function refreshAfterOAuthChange(
   await Promise.all([
     refreshModelOptions(client),
     client.resetQueries({ queryKey: ["nous-portal-models"] }),
-    client.invalidateQueries({ queryKey: ["oauth-providers"] }),
+    client.invalidateQueries({ queryKey: ["oauth-providers", profile] }),
     client.invalidateQueries({ queryKey: ["config"] }),
     client.invalidateQueries({ queryKey: ["model-info"] }),
     client.invalidateQueries({ queryKey: ["model-options"] }),
@@ -84,6 +87,7 @@ async function refreshAfterOAuthChange(
 
 export function useDisconnectOAuth() {
   const qc = useQueryClient();
+  const profile = useActiveProfileName();
   return useMutation({
     mutationFn: (providerId: string) =>
       deleteJSON(
@@ -91,7 +95,7 @@ export function useDisconnectOAuth() {
         undefined,
         OAuthDisconnectResponse,
       ),
-    onSuccess: () => refreshAfterOAuthChange(qc),
+    onSuccess: () => refreshAfterOAuthChange(qc, profile),
   });
 }
 
@@ -108,6 +112,7 @@ export function useStartOAuthLogin() {
 
 export function useSubmitOAuthCode() {
   const qc = useQueryClient();
+  const profile = useActiveProfileName();
   return useMutation({
     mutationFn: (vars: { providerId: string; sessionId: string; code: string }) =>
       postJSON(
@@ -117,7 +122,7 @@ export function useSubmitOAuthCode() {
       ),
     onSuccess: (result) => {
       if (result.status === "approved") {
-        return refreshAfterOAuthChange(qc, { bypassServerCache: true });
+        return refreshAfterOAuthChange(qc, profile, { bypassServerCache: true });
       }
     },
   });
@@ -130,6 +135,7 @@ export function usePollOAuthSession(
   pollIntervalSeconds?: number,
 ) {
   const qc = useQueryClient();
+  const profile = useActiveProfileName();
   const intervalMs = resolveOAuthPollIntervalMs(pollIntervalSeconds);
   return useQuery({
     queryKey: ["oauth-poll", providerId, sessionId],
@@ -141,7 +147,7 @@ export function usePollOAuthSession(
       );
       if (result.status === "approved") {
         try {
-          await refreshAfterOAuthChange(qc);
+          await refreshAfterOAuthChange(qc, profile);
         } catch {
           // Never turn an approved sign-in into a poll error if cache refresh fails.
         }

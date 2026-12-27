@@ -110,7 +110,6 @@ import s from "./settings.module.css";
 // blocking models.dev fetch off the critical path), so the old floor just
 // added dead wait to every action.
 const PROVIDER_ACTION_LOADING_MIN_MS = 150;
-const PROVIDER_SWITCH_LOADING_MIN_MS = 280;
 const PROVIDER_ORDER_SAVE_DEBOUNCE_MS = 320;
 const EMPTY_ENV_VARS: Record<string, EnvVarInfo> = {};
 
@@ -433,7 +432,7 @@ export function ModelsSection() {
     error: configError,
     refetch: refetchConfig,
   } = useConfig();
-  const { data: modelInfo } = useModelInfo();
+  const { data: modelInfo, isLoading: modelInfoLoading } = useModelInfo();
   const { data: oauthProviders, isLoading: oauthProvidersLoading } = useOAuthProviders();
   // MoA tab 徽标用。老后端没有 /api/model/moa 时保持 undefined，徽标隐藏。
   const { data: moaConfig } = useMoaConfig();
@@ -462,7 +461,6 @@ export function ModelsSection() {
   // Empty means "follow the runtime's current provider". A concrete id is
   // stored only after the user explicitly opens a different card.
   const [selectedProviderId, setSelectedProviderId] = useState("");
-  const [providerPanelLoading, setProviderPanelLoading] = useState(false);
   const selectedProviderIdRef = useRef(selectedProviderId);
   const [providerForm, setProviderForm] = useState({
     apiKey: "",
@@ -480,6 +478,10 @@ export function ModelsSection() {
     contextWindow: string;
     providerId: string;
   } | null>(null);
+  const providerFormRef = useRef(providerForm);
+  providerFormRef.current = providerForm;
+  const savedSnapshotRef = useRef(savedSnapshot);
+  savedSnapshotRef.current = savedSnapshot;
   const [savedFlashFor, setSavedFlashFor] = useState<string | null>(null);
   const [providerSavePending, setProviderSavePending] = useState(false);
   const [providerSetCurrentPending, setProviderSetCurrentPending] = useState(false);
@@ -509,22 +511,12 @@ export function ModelsSection() {
   const selectProvider = useCallback((providerId: string) => {
     if (!providerId || selectedProviderIdRef.current === providerId) return;
     selectedProviderIdRef.current = providerId;
-    setProviderPanelLoading(true);
     setSelectedProviderId(providerId);
   }, []);
 
   useEffect(() => {
     selectedProviderIdRef.current = selectedProviderId;
   }, [selectedProviderId]);
-
-  useEffect(() => {
-    if (!providerPanelLoading) return;
-    const handle = window.setTimeout(
-      () => setProviderPanelLoading(false),
-      PROVIDER_SWITCH_LOADING_MIN_MS,
-    );
-    return () => window.clearTimeout(handle);
-  }, [providerPanelLoading, selectedProviderId]);
 
   const closeCustomForm = useCallback(() => {
     setShowCustomForm(false);
@@ -820,8 +812,20 @@ export function ModelsSection() {
       isCurrentModel && typeof overrideRaw === "number" && overrideRaw > 0
         ? String(overrideRaw)
         : "";
-    setProviderForm({ apiKey: "", baseUrl, model, contextWindow });
+    const prevSnapshot = savedSnapshotRef.current;
+    const prevForm = providerFormRef.current;
+    const sameProviderDirty = Boolean(
+      prevSnapshot &&
+      prevSnapshot.providerId === selectedProvider.id &&
+      (prevForm.apiKey.trim() !== "" ||
+        prevForm.baseUrl !== prevSnapshot.baseUrl ||
+        prevForm.model !== prevSnapshot.model ||
+        prevForm.contextWindow !== prevSnapshot.contextWindow),
+    );
     setSavedSnapshot({ baseUrl, model, contextWindow, providerId: selectedProvider.id });
+    if (!sameProviderDirty) {
+      setProviderForm({ apiKey: "", baseUrl, model, contextWindow });
+    }
   }, [
     selectedProvider,
     selectedProviderEntry.base_url,
@@ -974,7 +978,7 @@ export function ModelsSection() {
       if (rafHandle != null) window.cancelAnimationFrame(rafHandle);
       window.removeEventListener("hashchange", onHashChange);
     };
-  }, [configLoading, envLoading]);
+  }, [configLoading]);
 
   const handleReveal = async (key: string) => {
     if (revealedValues[key]) {
@@ -1413,7 +1417,7 @@ export function ModelsSection() {
     onDelete: () => deleteEnv.mutate(key),
   });
 
-  if (configLoading || (envLoading && !envVars)) return <LoadingState variant="block" label="正在加载模型配置…" />;
+  if (configLoading && !config) return <LoadingState variant="block" label="正在加载模型配置…" />;
   if (configIsError || !config) {
     const message = configError instanceof Error ? configError.message : "配置没能加载";
     return (
@@ -1428,11 +1432,16 @@ export function ModelsSection() {
     );
   }
 
+  const envPending = envLoading && !envVars;
   const envLoadWarning = envIsError ? (envError instanceof Error ? envError.message : "环境变量加载失败") : "";
   const needsInitialModelSetup =
-    !modelInfo?.model?.trim() ||
-    !modelInfo?.provider?.trim() ||
-    (!currentProviderOAuthLoggedIn && configuredCount === 0 && !oauthProvidersLoading);
+    !envPending &&
+    !modelInfoLoading &&
+    (
+      !modelInfo?.model?.trim() ||
+      !modelInfo?.provider?.trim() ||
+      (!currentProviderOAuthLoggedIn && configuredCount === 0 && !oauthProvidersLoading)
+    );
   const customProviderIsLocal = customProviderMode === "local";
   const customProviderIsAnthropic = !customProviderIsLocal && customForm.apiMode === "anthropic_messages";
   const customProviderTitle = customProviderIsLocal ? "添加本地部署服务商" : "添加自定义服务商";
@@ -1552,7 +1561,9 @@ export function ModelsSection() {
                 {modelInfo && (
                   <> 当前模型：<span className={s.inlineModelBadge}><ModelBrandIcon model={modelInfo.model} provider={modelInfo.provider} size={12} aria-hidden="true" /><b>{modelInfo.model}</b></span>（{modelInfo.provider}）</>
                 )}
-                {" · "}已配置 {configuredCount} 个，自定义 {customProviders.length} 个
+                {" · "}
+                {envPending ? "正在读取密钥状态…" : `已配置 ${configuredCount} 个`}
+                ，自定义 {customProviders.length} 个
               </p>
             </div>
             {catalogMessage ? (
@@ -1634,6 +1645,7 @@ export function ModelsSection() {
                               provider={provider}
                               active={Boolean(selectedProviderId || currentProviderId) && selectedProvider?.id === provider.id}
                               configured={provider.id === "nous" ? Boolean(portalAccount?.status.logged_in) : providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)}
+                              envPending={envPending}
                               current={currentProviderId === provider.id}
                               canReorder={canReorderProviders}
                               onSelect={selectProvider}
@@ -1691,10 +1703,8 @@ export function ModelsSection() {
             </div>
 
             {selectedProvider && (
-              <div className={s.providerPresetPanel} data-loading={providerPanelLoading}>
-                {providerPanelLoading ? (
-                  <ProviderPanelLoading providerName={selectedProvider.name} />
-                ) : selectedProvider.id === "nous" && portalAccount ? (
+              <div className={s.providerPresetPanel}>
+                {selectedProvider.id === "nous" && portalAccount ? (
                   <NousPortalPanel account={portalAccount} currentModel={currentProviderId === "nous" ? modelInfo?.model : undefined} />
                 ) : (
                   <>
@@ -1709,8 +1719,12 @@ export function ModelsSection() {
                         </div>
                       </div>
                       <div className={s.providerHeaderActions}>
-                        <span className={s.statusBadge} data-on={selectedHasCredentials}>
-                          {selectedHasCredentials ? "已保存密钥" : "未设置"}
+                        <span
+                          className={s.statusBadge}
+                          data-on={selectedHasCredentials}
+                          data-loading={envPending && !selectedHasCredentials ? "true" : undefined}
+                        >
+                          {selectedHasCredentials ? "已保存密钥" : envPending ? "读取密钥中…" : "未设置"}
                         </span>
                         {(selectedProvider.promotion?.url || selectedProvider.websiteUrl) && (
                           <Button
@@ -1772,9 +1786,11 @@ export function ModelsSection() {
                           placeholder={
                             selectedHasCredentials
                               ? selectedProviderCredentialPreview ?? "已保存"
-                              : selectedProviderCanOmitApiKey
-                                ? "本地服务一般留空"
-                                : "粘贴 API Key"
+                              : envPending
+                                ? "正在读取密钥状态…"
+                                : selectedProviderCanOmitApiKey
+                                  ? "本地服务一般留空"
+                                  : "粘贴 API Key"
                           }
                           onChange={(event) => {
                             setProviderForm((prev) => ({ ...prev, apiKey: event.target.value }));
@@ -1965,13 +1981,19 @@ export function ModelsSection() {
                 <span className={s.providerCardArrow}>{showEnvAdvanced ? "▾" : "▸"}</span>
                 高级环境变量
               </span>
-              <span className={s.providerCardCount}>{providerEnvEntries.length} 项</span>
+              <span className={s.providerCardCount}>
+                {envPending ? "读取中…" : `${providerEnvEntries.length} 项`}
+              </span>
             </button>
             {showEnvAdvanced && (
               <div className={s.providerCardBody}>
-                {providerEnvEntries.map(([key, info]) => (
-                  <EnvRow key={key} {...envRowProps(key, info)} />
-                ))}
+                {envPending ? (
+                  <LoadingState variant="inline" label="正在读取环境变量…" />
+                ) : (
+                  providerEnvEntries.map(([key, info]) => (
+                    <EnvRow key={key} {...envRowProps(key, info)} />
+                  ))
+                )}
               </div>
             )}
           </div>
@@ -2258,6 +2280,7 @@ function SortableProviderPresetCard({
   provider,
   active,
   configured,
+  envPending = false,
   current,
   canReorder,
   onSelect,
@@ -2266,6 +2289,7 @@ function SortableProviderPresetCard({
   provider: ProviderPreset;
   active: boolean;
   configured: boolean;
+  envPending?: boolean;
   current: boolean;
   canReorder: boolean;
   onSelect: (providerId: string) => void;
@@ -2292,7 +2316,9 @@ function SortableProviderPresetCard({
     `${provider.name} · ${provider.vendor}`,
     provider.isCustom ? provider.vendor : "",
     apiModeDisplayName(provider.apiMode),
-    provider.id === "nous" ? (configured ? "已登录" : "未登录") : (configured ? "已保存密钥" : "未设置密钥"),
+    provider.id === "nous"
+      ? (configured ? "已登录" : "未登录")
+      : (configured ? "已保存密钥" : envPending ? "读取密钥状态中…" : "未设置密钥"),
     canReorder ? "可拖动排序" : "清空搜索后可拖动排序",
   ].filter(Boolean).join(" · ");
 
@@ -2801,12 +2827,6 @@ function EnvRow({ envKey, info, revealedValue, isEditing, editVal, onEdit, onEdi
         )}
       </div>
     </div>
-  );
-}
-
-function ProviderPanelLoading({ providerName }: { providerName: string }) {
-  return (
-    <LoadingState variant="block" label={`正在加载 ${providerName}…`} />
   );
 }
 

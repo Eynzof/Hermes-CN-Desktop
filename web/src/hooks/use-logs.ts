@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { fetchJSON } from "@/lib/transport";
 import { LogsResponse } from "@hermes/protocol";
 
@@ -22,5 +22,6 @@ export function useLogs(
     },
     staleTime: 5_000,
     refetchInterval: live ? LIVE_LOGS_INTERVAL_MS : false,
+    placeholderData: keepPreviousData,
   });
 }
