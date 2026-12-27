@@ -14,9 +14,7 @@ const RAW_FETCH_ALLOWLIST = new Set([
   "web/src/lib/wander-memory/test-helpers.ts",
 ]);
 
-const ROUTE_GATEWAY_CLIENT_ALLOWLIST = new Set([
-  "web/src/routes/detail.tsx",
-]);
+const ROUTE_GATEWAY_CLIENT_ALLOWLIST = new Set([]);
 
 function toPosix(relPath) {
   return relPath.split(path.sep).join("/");

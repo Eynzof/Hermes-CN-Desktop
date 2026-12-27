@@ -14,18 +14,14 @@
     "web/src/components/kanban/task-drawer.tsx": 960,
     "web/src/components/persona/soul-workbench.module.css": 900,
     "web/src/hooks/use-gateway.ts": 880,
-    "web/src/lib/provider-catalog.ts": 1860,
     "web/src/lib/runtime.ts": 920,
     "web/src/lib/tauri-bridge.ts": 1220,
-    "web/src/routes/analytics.tsx": 880,
-    "web/src/routes/detail.tsx": 1620,
+    "web/src/routes/detail.tsx": 1500,
     "web/src/routes/history.tsx": 1090,
     "web/src/routes/im-onboarding/shared.tsx": 1060,
     "web/src/routes/settings-models-section.tsx": 3020,
     "web/src/routes/settings.module.css": 4090,
-    "web/src/routes/settings.tsx": 2100,
     "web/src/routes/skills.module.css": 1080,
-    "web/src/routes/skills.tsx": 1050,
     "web/src/stores/chat.ts": 1100
   }
 }
