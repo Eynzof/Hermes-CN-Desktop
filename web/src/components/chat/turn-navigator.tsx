@@ -104,13 +104,67 @@ function extractMessageText(message: ChatMessage): string {
   return message.text ?? "";
 }
 
-function extractUserTurnSummary(message: ChatMessage): string {
-  const cleaned = normalizeSummaryText(extractMessageText(message), MAX_SUMMARY_LENGTH);
-  if (cleaned) return cleaned;
-  if (message.images?.length) {
-    return message.images.some((img) => img.mimeType && !img.mimeType.startsWith("image/")) ? "（文件）" : "（图片）";
+interface CachedMessageNavFields {
+  rawLength: number;
+  userSummary?: string;
+  replyExcerpt?: string;
+}
+
+const messageNavCache = new WeakMap<ChatMessage, CachedMessageNavFields>();
+
+function getCachedMessageNavFields(message: ChatMessage): CachedMessageNavFields {
+  let entry = messageNavCache.get(message);
+  if (!entry) {
+    const fullText = extractMessageText(message);
+    entry = { rawLength: fullText.length };
+    if (message.role === "user") {
+      const cleaned = normalizeSummaryText(fullText, MAX_SUMMARY_LENGTH);
+      if (cleaned) {
+        entry.userSummary = cleaned;
+      } else if (message.images?.length) {
+        entry.userSummary = message.images.some((img) => img.mimeType && !img.mimeType.startsWith("image/"))
+          ? "（文件）"
+          : "（图片）";
+      } else {
+        entry.userSummary = "（文件）";
+      }
+    } else if (message.role === "assistant") {
+      entry.replyExcerpt = normalizeSummaryText(fullText, MAX_REPLY_EXCERPT_LENGTH);
+    }
+    messageNavCache.set(message, entry);
   }
-  return "（文件）";
+  return entry;
+}
+
+// `computeTickBasePx` saturates at `log2(1 + lengthHint / 32) / 4 >= 1`, i.e. 32 * (2^4 - 1) = 480.
+const TICK_LENGTH_SATURATION = 480;
+
+function sameTurnNavigatorItem(a: TurnNavigatorItem, b: TurnNavigatorItem): boolean {
+  return (
+    a.id === b.id &&
+    a.index === b.index &&
+    a.createdAt === b.createdAt &&
+    a.summary === b.summary &&
+    a.searchText === b.searchText &&
+    Math.min(a.turnLength ?? 0, TICK_LENGTH_SATURATION) === Math.min(b.turnLength ?? 0, TICK_LENGTH_SATURATION)
+  );
+}
+
+export function stabilizeTurnNavigatorItems(
+  prev: TurnNavigatorItem[],
+  next: TurnNavigatorItem[],
+): TurnNavigatorItem[] {
+  if (prev.length === 0) return next;
+  let allSame = prev.length === next.length;
+  const stabilized = next.map((item, index) => {
+    const previous = prev[index];
+    if (previous && sameTurnNavigatorItem(previous, item)) {
+      return previous;
+    }
+    allSame = false;
+    return item;
+  });
+  return allSame ? prev : stabilized;
 }
 
 export function buildTurnNavigatorItems(
@@ -125,8 +179,9 @@ export function buildTurnNavigatorItems(
   for (const message of messages) {
     if (message.role === "user") {
       if (isExcludedUserMessage?.(message)) continue;
-      const summary = extractUserTurnSummary(message);
-      const rawLen = extractMessageText(message).length;
+      const fields = getCachedMessageNavFields(message);
+      const summary = fields.userSummary ?? "（文件）";
+      const rawLen = fields.rawLength;
       const item: TurnNavigatorItem = {
         id: message.id, index: turns.length, createdAt: message.createdAt, summary, searchText: summary, turnLength: rawLen,
       };
@@ -137,12 +192,11 @@ export function buildTurnNavigatorItems(
       continue;
     }
     if (currentTurn && message.role === "assistant") {
-      const fullText = extractMessageText(message);
-      const replyText = normalizeSummaryText(fullText, MAX_REPLY_EXCERPT_LENGTH);
-      if (replyText) replyChunksByTurn.get(currentTurn.id)?.push(replyText);
+      const fields = getCachedMessageNavFields(message);
+      if (fields.replyExcerpt) replyChunksByTurn.get(currentTurn.id)?.push(fields.replyExcerpt);
       rawLengthByTurn.set(
         currentTurn.id,
-        (rawLengthByTurn.get(currentTurn.id) ?? 0) + fullText.length + (message.tools?.length ?? 0) * 60,
+        (rawLengthByTurn.get(currentTurn.id) ?? 0) + fields.rawLength + (message.tools?.length ?? 0) * 60,
       );
     }
   }
