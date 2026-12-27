@@ -172,6 +172,11 @@ export function SortableSessionItem({
     transition,
   };
 
+  // Omit dnd-kit's default `role="button"` and `tabIndex` from the outer
+  // wrapper so the inner `WorkbenchSessionRow` stays the single semantic
+  // row button (avoiding nested `role="button"` strict-mode collisions).
+  const { role: _dndRole, tabIndex: _dndTabIndex, ...dragAria } = attributes;
+
   return (
     <div
       ref={setNodeRef}
@@ -179,7 +184,7 @@ export function SortableSessionItem({
       className={d.sortableItem}
       data-dragging={isDragging ? "true" : undefined}
       data-drop-position={dropIndicator ?? undefined}
-      {...attributes}
+      {...dragAria}
       {...listeners}
     >
       {children}

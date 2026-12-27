@@ -343,7 +343,19 @@ describe("侧栏里的多档案对话与工作台双竖栏", () => {
     expect(screen.queryByTestId("archive-undo-toast")).toBeNull();
 
     // Open `...` menu on a session row and click "复制会话 ID"
-    const moreBtn = doneRow.querySelector('button[aria-label="对话操作"]') as HTMLButtonElement;
+    // Regression guard (PRJ-06): outer sortable wrapper must not add a nested
+    // role="button", and the row's own accessible name must not match "对话操作".
+    const matchingRowButtons = screen
+      .getAllByRole("button")
+      .filter((el) => el.textContent?.includes("整理本周社区纪要"));
+    expect(matchingRowButtons).toHaveLength(1);
+    expect(matchingRowButtons[0]).toBe(doneRow);
+    const nestedActionButtons = Array.from(doneRow.querySelectorAll('[role="button"], button')).filter(
+      (el) => el.getAttribute("aria-label") === "对话操作",
+    );
+    expect(nestedActionButtons).toHaveLength(1);
+
+    const moreBtn = nestedActionButtons[0] as HTMLButtonElement;
     fireEvent.click(moreBtn);
     const copyMenuItem = screen.getByRole("menuitem", { name: /复制会话 ID/ });
     fireEvent.click(copyMenuItem);

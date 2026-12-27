@@ -105,6 +105,7 @@ export function WorkbenchSessionRow({
       data-session-id={session.id}
       role="button"
       tabIndex={0}
+      aria-label={title}
       onClick={onClick}
       onKeyDown={(event) => {
         if (event.key === "Enter" || event.key === " ") {
