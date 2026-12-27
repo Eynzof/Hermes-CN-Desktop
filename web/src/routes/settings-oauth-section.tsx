@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { OAuthProvider, OAuthStartResponse } from "@hermes/protocol";
+import { invalidateModelOptionsCache } from "@/lib/model-options-cache";
 import {
   formatOAuthPollFailure,
   isFatalOAuthPollError,
@@ -204,9 +206,17 @@ export function OAuthProvidersSection({ onlyProvider, excludeProvider, reauthent
 type LoginPhase = "starting" | "awaiting_user" | "submitting" | "polling" | "approved" | "error";
 
 function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClose: () => void }) {
+  const queryClient = useQueryClient();
   const startLogin = useStartOAuthLogin();
   const submitCode = useSubmitOAuthCode();
   const cancelSession = useCancelOAuthSession();
+
+  const invalidateAfterApproval = useCallback(() => {
+    invalidateModelOptionsCache();
+    void queryClient.invalidateQueries({ queryKey: ["oauth-providers"] });
+    void queryClient.invalidateQueries({ queryKey: ["model-info"] });
+    void queryClient.invalidateQueries({ queryKey: ["model-options"] });
+  }, [queryClient]);
 
   const [phase, setPhase] = useState<LoginPhase>("starting");
   const [startResult, setStartResult] = useState<OAuthStartResponse | null>(null);
@@ -330,12 +340,13 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
       approvedRef.current = true;
       setAccountEmail(polling.data.account_email ?? null);
       setPhase("approved");
+      invalidateAfterApproval();
       scheduleAutoClose();
     } else if (polling.data.status !== "pending") {
       setPhase("error");
       setErrorMsg(formatOAuthPollFailure(polling.data.status, polling.data.error_message));
     }
-  }, [phase, polling.data, scheduleAutoClose, startResult]);
+  }, [invalidateAfterApproval, phase, polling.data, scheduleAutoClose, startResult]);
 
   useEffect(() => {
     if (!polling.isError || !polling.error) return;
@@ -368,6 +379,7 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
         approvedRef.current = true;
         setAccountEmail(res.account_email ?? null);
         setPhase("approved");
+        invalidateAfterApproval();
         scheduleAutoClose();
       } else {
         setPhase("error");
@@ -380,7 +392,7 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
     } finally {
       submittingRef.current = false;
     }
-  }, [code, phase, provider.id, scheduleAutoClose, startResult, submitCode]);
+  }, [code, invalidateAfterApproval, phase, provider.id, scheduleAutoClose, startResult, submitCode]);
 
   const handleRetry = useCallback(() => {
     clearAutoClose();

@@ -58,8 +58,8 @@ export function SessionYoloToggle({
   const title = unsupported
     ? "当前内核暂不支持单会话免重启 YOLO，请升级内核或在设置中调整全局审批模式"
     : active
-      ? "当前会话已开启免确认自动放行 (YOLO) · 仅作用于本会话、免重启生效，点击立即关闭"
-      : "开启本会话自动放行 (YOLO) · 仅作用于当前会话，免重启生效，不影响其他会话";
+      ? "当前为本会话 YOLO 自动放行模式 · 高风险操作将自动放行，仅作用于本会话且免重启生效，点击关闭"
+      : "点击进入本会话自动批准 / YOLO 模式 · 仅作用于当前会话，免重启生效，不影响其他会话";
 
   return (
     <button
@@ -78,7 +78,7 @@ export function SessionYoloToggle({
       ) : (
         <SysShieldIcon size={12} aria-hidden="true" />
       )}
-      <span>{active ? "本会话 YOLO 已开" : "本会话自动放行"}</span>
+      <span>{active ? "YOLO" : "自动批准"}</span>
     </button>
   );
 }

@@ -7,9 +7,11 @@ import { FindBar } from "./find-bar";
 import {
   applyFindMarks,
   clearFindMarks,
+  extractFindMatchItems,
   scrollFindMarkToCenter,
   setActiveFindMark,
   stepFindIndex,
+  type FindMatchItem,
 } from "@/lib/chat-find";
 import { planTimelineMessageActions } from "@/lib/message-actions";
 import { MessageSkeleton } from "./message-skeleton";
@@ -49,6 +51,14 @@ function PromptActions({ notice }: { notice: SessionPromptNotice }) {
   );
 }
 
+export interface ExternalTimelineFind {
+  active: boolean;
+  query: string;
+  activeIndex: number;
+  onMatchesChange: (matches: FindMatchItem[]) => void;
+  onActiveIndexClamp?: (nextIndex: number) => void;
+}
+
 export interface MessageTimelineProps {
   jumpRef?: Ref<() => void>;
   deliveryNotices?: SessionPromptNotice[];
@@ -62,10 +72,12 @@ export interface MessageTimelineProps {
   autoTts?: boolean;
   /** 最近一条错误下方的「重试」：重新发送这一轮的提问。 */
   onRetryError?: () => void;
-  /** 会话内查找栏（⌘F / Ctrl+F）状态。 */
+  /** 会话内查找栏（⌘F / Ctrl+F）状态（独立浮条模式）。 */
   findOpen?: boolean;
   findFocusNonce?: number;
   onCloseFind?: () => void;
+  /** 右侧面板「查找」标签托管查找状态（提供时不渲染时间线内浮条）。 */
+  findExternal?: ExternalTimelineFind;
   /** 单条消息操作（编辑重发 / 重新生成 / 从此分叉 / 回溯）。 */
   messageActions?: TimelineMessageActionsProps;
   /** 长对话初始挂载尾部消息数（默认 80）。 */
@@ -108,6 +120,7 @@ export function MessageTimeline({
   findOpen = false,
   findFocusNonce = 0,
   onCloseFind,
+  findExternal,
   messageActions,
   windowInitialSize = TIMELINE_WINDOW_INITIAL_SIZE,
   windowStep = TIMELINE_WINDOW_EXPAND_STEP,
@@ -125,6 +138,17 @@ export function MessageTimeline({
   const [findActiveIndex, setFindActiveIndex] = useState(0);
   const [findMatchCount, setFindMatchCount] = useState(0);
   const findMarksRef = useRef<HTMLElement[]>([]);
+  const externalFindCallbacksRef = useRef({
+    onMatchesChange: findExternal?.onMatchesChange,
+    onActiveIndexClamp: findExternal?.onActiveIndexClamp,
+  });
+  externalFindCallbacksRef.current = {
+    onMatchesChange: findExternal?.onMatchesChange,
+    onActiveIndexClamp: findExternal?.onActiveIndexClamp,
+  };
+  const effectiveFindOpen = findExternal ? findExternal.active : findOpen;
+  const effectiveFindQuery = findExternal ? findExternal.query : findQuery;
+  const effectiveFindActiveIndex = findExternal ? findExternal.activeIndex : findActiveIndex;
   const { controls: speechControls, play: playSpeech } = useSpeechPlayback();
   const visibleMessages = useMemo(
     () =>
@@ -153,10 +177,10 @@ export function MessageTimeline({
   // 会话内查找（⌘F）命中隐藏历史消息时，同步扩窗到最早命中项，确保零漏检。
   const hiddenFindMatchIndex = useMemo(
     () =>
-      findOpen && findQuery.trim() && clampedWindowStart > 0
-        ? findEarliestHiddenMatchIndex(visibleMessages, clampedWindowStart, findQuery)
+      effectiveFindOpen && effectiveFindQuery.trim() && clampedWindowStart > 0
+        ? findEarliestHiddenMatchIndex(visibleMessages, clampedWindowStart, effectiveFindQuery)
         : -1,
-    [clampedWindowStart, findOpen, findQuery, visibleMessages],
+    [clampedWindowStart, effectiveFindOpen, effectiveFindQuery, visibleMessages],
   );
   const mountedWindowStart = hiddenFindMatchIndex >= 0
     ? Math.min(clampedWindowStart, hiddenFindMatchIndex)
@@ -231,7 +255,7 @@ export function MessageTimeline({
       shouldRetrimOnReturnToLatest(
         visibleMessages.length,
         mountedWindowStart,
-        findOpen,
+        effectiveFindOpen,
         windowInitialSize,
         TIMELINE_WINDOW_RETRIM_THRESHOLD,
       )
@@ -243,7 +267,7 @@ export function MessageTimeline({
     }
     jumpToLatest();
     setActiveTurnId(lastTurnId);
-  }, [findOpen, jumpToLatest, lastTurnId, mountedWindowStart, sessionWindowKey, visibleMessages.length, windowInitialSize]);
+  }, [effectiveFindOpen, jumpToLatest, lastTurnId, mountedWindowStart, sessionWindowKey, visibleMessages.length, windowInitialSize]);
 
   useImperativeHandle(jumpRef, () => showLatestTurn, [showLatestTurn]);
 
@@ -380,50 +404,61 @@ export function MessageTimeline({
     setActiveTurnId((previous) => previous === lastId ? previous : lastId);
   }, [activeTurnId, scrollMode, turnAnchors]);
 
-  // 会话内查找：仅在查找栏打开时计算签名与高亮，关闭时跳过 DOM 扫描。
+  // 会话内查找：仅在查找打开时计算签名与高亮，关闭时跳过 DOM 扫描。
   const searchableSignature = useMemo(
     () =>
-      findOpen && findQuery.trim()
+      effectiveFindOpen && effectiveFindQuery.trim()
         ? `${mountedWindowStart}|` +
           mountedMessages
             .map((message) => `${message.id}:${message.status ?? ""}:${message.text?.length ?? 0}:${message.blocks?.length ?? 0}`)
             .join("|")
         : "",
-    [findOpen, findQuery, mountedMessages, mountedWindowStart],
+    [effectiveFindOpen, effectiveFindQuery, mountedMessages, mountedWindowStart],
   );
 
   useIsomorphicLayoutEffect(() => {
     const root = messagesRef.current;
-    if (!findOpen || !findQuery.trim()) {
+    if (!effectiveFindOpen || !effectiveFindQuery.trim()) {
       if (findMarksRef.current.length > 0) {
         clearFindMarks(root);
         findMarksRef.current = [];
       }
       setFindMatchCount((prev) => (prev === 0 ? prev : 0));
-      setFindActiveIndex((prev) => (prev === 0 ? prev : 0));
+      if (!findExternal) {
+        setFindActiveIndex((prev) => (prev === 0 ? prev : 0));
+      } else {
+        externalFindCallbacksRef.current.onMatchesChange?.([]);
+      }
       return;
     }
 
-    const marks = applyFindMarks(root, findQuery, s.findMatch);
+    const marks = applyFindMarks(root, effectiveFindQuery, s.findMatch);
     findMarksRef.current = marks;
     setFindMatchCount(marks.length);
-    setFindActiveIndex((previous) => {
-      if (marks.length === 0) return 0;
-      return previous >= marks.length ? 0 : previous;
-    });
+    if (findExternal) {
+      externalFindCallbacksRef.current.onMatchesChange?.(extractFindMatchItems(marks));
+      if (marks.length === 0 || effectiveFindActiveIndex >= marks.length) {
+        externalFindCallbacksRef.current.onActiveIndexClamp?.(0);
+      }
+    } else {
+      setFindActiveIndex((previous) => {
+        if (marks.length === 0) return 0;
+        return previous >= marks.length ? 0 : previous;
+      });
+    }
 
     return () => {
       clearFindMarks(root);
       findMarksRef.current = [];
     };
-  }, [findOpen, findQuery, searchableSignature]);
+  }, [effectiveFindOpen, effectiveFindQuery, searchableSignature, Boolean(findExternal)]);
 
   useEffect(() => {
-    if (!findOpen || findMatchCount === 0) return;
-    const clamped = Math.min(Math.max(findActiveIndex, 0), findMatchCount - 1);
+    if (!effectiveFindOpen || findMatchCount === 0) return;
+    const clamped = Math.min(Math.max(effectiveFindActiveIndex, 0), findMatchCount - 1);
     const activeMark = setActiveFindMark(findMarksRef.current, clamped);
     scrollFindMarkToCenter(activeMark, containerRef.current, scrollToPosition);
-  }, [findActiveIndex, findMatchCount, findOpen, findQuery, scrollToPosition]);
+  }, [effectiveFindActiveIndex, effectiveFindOpen, effectiveFindQuery, findMatchCount, scrollToPosition]);
 
   const handleFindQueryChange = useCallback((next: string) => {
     setFindQuery(next);
@@ -469,17 +504,19 @@ export function MessageTimeline({
 
   return (
     <div className={s.timelineFrame} data-part="timeline-frame">
-      <FindBar
-        open={findOpen}
-        query={findQuery}
-        activeIndex={findActiveIndex}
-        totalMatches={findMatchCount}
-        focusNonce={findFocusNonce}
-        onQueryChange={handleFindQueryChange}
-        onNext={handleFindNext}
-        onPrevious={handleFindPrevious}
-        onClose={handleCloseFind}
-      />
+      {!findExternal ? (
+        <FindBar
+          open={findOpen}
+          query={findQuery}
+          activeIndex={findActiveIndex}
+          totalMatches={findMatchCount}
+          focusNonce={findFocusNonce}
+          onQueryChange={handleFindQueryChange}
+          onNext={handleFindNext}
+          onPrevious={handleFindPrevious}
+          onClose={handleCloseFind}
+        />
+      ) : null}
       <div
         ref={containerRef}
         className={s.scroll}

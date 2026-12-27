@@ -331,7 +331,12 @@ export const MessageBubble = memo(function MessageBubble({
   }
 
   return (
-    <div className={s.messageRow} data-part="message-row" data-role={isUser ? "user" : "assistant"}>
+    <div
+      className={s.messageRow}
+      data-part="message-row"
+      data-role={isUser ? "user" : "assistant"}
+      data-message-id={message.id}
+    >
       {/* IM 式布局：Hermes 头像独立于气泡左侧一列（点击弹资料卡）；用户侧
           不显示头像与昵称，气泡右贴。 */}
       {!isUser ? (
@@ -410,6 +415,49 @@ export const MessageBubble = memo(function MessageBubble({
         </div>
         <div className={s.messageActions} data-find-ignore="true">
           <span className={s.messageActionsControls}>
+            {isUser && actionPlan && actions && !editing ? (
+              <span
+                className={s.messageHoverActions}
+                data-busy={actions.busyMessageId === message.id ? "true" : undefined}
+              >
+                {actionPlan.canEdit && actions.onEditResend ? (
+                  <button
+                    type="button"
+                    className={s.messageActionButton}
+                    onClick={() => onStartEdit?.(message.id)}
+                    disabled={Boolean(actions.busyMessageId)}
+                    title="编辑并重新发送"
+                  >
+                    <ChatEditIcon size={12} aria-hidden="true" />
+                    <span>编辑重发</span>
+                  </button>
+                ) : null}
+                {actionPlan.canFork && actions.onFork ? (
+                  <button
+                    type="button"
+                    className={s.messageActionButton}
+                    onClick={() => void actions.onFork!(message, messageIndex)}
+                    disabled={Boolean(actions.busyMessageId)}
+                    title="从此处创建新分叉对话"
+                  >
+                    <ChatForkIcon size={12} aria-hidden="true" />
+                    <span>从此分叉</span>
+                  </button>
+                ) : null}
+                {actionPlan.canRewind && actions.onRewind ? (
+                  <button
+                    type="button"
+                    className={s.messageActionButton}
+                    onClick={() => void actions.onRewind!(message, actionPlan)}
+                    disabled={Boolean(actions.busyMessageId)}
+                    title="撤回该轮及之后对话，并将原提问填回输入框"
+                  >
+                    <ChatUndoIcon size={12} aria-hidden="true" />
+                    <span>{actionPlan.rewindLabel}</span>
+                  </button>
+                ) : null}
+              </span>
+            ) : null}
             <span>{formatTime(message.createdAt)}</span>
             {copyable ? (
               <CopyButton text={copyable} showStatusIcon={false}>
@@ -440,23 +488,12 @@ export const MessageBubble = memo(function MessageBubble({
                 <span>{speechBusy ? "停止" : "朗读"}</span>
               </button>
             ) : null}
-            {actionPlan && actions && !editing ? (
+            {messageStats ? <MessageStatsFooter stats={messageStats} /> : null}
+            {!isUser && actionPlan && actions && !editing ? (
               <span
                 className={s.messageHoverActions}
                 data-busy={actions.busyMessageId === message.id ? "true" : undefined}
               >
-                {actionPlan.canEdit && actions.onEditResend ? (
-                  <button
-                    type="button"
-                    className={s.messageActionButton}
-                    onClick={() => onStartEdit?.(message.id)}
-                    disabled={Boolean(actions.busyMessageId)}
-                    title="编辑并重新发送"
-                  >
-                    <ChatEditIcon size={12} aria-hidden="true" />
-                    <span>编辑重发</span>
-                  </button>
-                ) : null}
                 {actionPlan.canRegenerate && actions.onRegenerate ? (
                   <button
                     type="button"
@@ -488,11 +525,9 @@ export const MessageBubble = memo(function MessageBubble({
                     onClick={() => void actions.onRewind!(message, actionPlan)}
                     disabled={Boolean(actions.busyMessageId)}
                     title={
-                      actionPlan.rewindRole === "user"
-                        ? "撤回该轮及之后对话，并将原提问填回输入框"
-                        : actionPlan.rewindKeepsCurrentTurn
-                          ? "回溯到此条回复并移除后续轮次"
-                          : "撤回最近一轮对话"
+                      actionPlan.rewindKeepsCurrentTurn
+                        ? "回溯到此条回复并移除后续轮次"
+                        : "撤回最近一轮对话"
                     }
                   >
                     <ChatUndoIcon size={12} aria-hidden="true" />
@@ -505,7 +540,6 @@ export const MessageBubble = memo(function MessageBubble({
               <span className={s.messageSpeechError}>{speech.error.message}</span>
             ) : null}
           </span>
-          {messageStats ? <MessageStatsFooter stats={messageStats} /> : null}
         </div>
       </div>
     </div>

@@ -56,6 +56,7 @@
 }
 
 .timelineItem {
+  display: flow-root;
   content-visibility: auto;
   contain-intrinsic-size: auto 120px;
 }
@@ -850,11 +851,10 @@
 }
 
 .messageStatsPopover {
-  position: absolute;
-  z-index: 30;
-  bottom: calc(100% + 8px);
-  left: 0;
-  min-width: 200px;
+  position: fixed;
+  z-index: var(--h-z-popover);
+  min-width: 224px;
+  max-width: min(320px, calc(100vw - 16px));
   border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-lg);
   background: var(--h-bg-elevated);
@@ -867,7 +867,7 @@
 
 .messageStatsPopover dl {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: auto minmax(0, 1fr);
   gap: 4px 12px;
   margin: 0;
 }
@@ -875,6 +875,7 @@
 .messageStatsPopover dt {
   color: var(--h-text-3);
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .messageStatsPopover dd {
@@ -882,6 +883,7 @@
   color: var(--h-text);
   font-variant-numeric: tabular-nums;
   text-align: right;
+  overflow-wrap: anywhere;
 }
 
 .messageStatsPopover dd[data-risk="warn"] {

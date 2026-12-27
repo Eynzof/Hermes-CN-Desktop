@@ -195,6 +195,78 @@ export function applyFindMarks(
   return createdMarks;
 }
 
+export interface FindMatchItem {
+  index: number;
+  messageId: string;
+  role: "user" | "assistant" | "system" | "teammate";
+  before: string;
+  match: string;
+  after: string;
+}
+
+const SNIPPET_BEFORE_CHARS = 24;
+const SNIPPET_AFTER_CHARS = 48;
+const SNIPPET_BLOCK_SELECTOR =
+  'p, li, td, th, pre, blockquote, h1, h2, h3, h4, h5, h6, [data-part="message-bubble"]';
+
+function normalizeSnippetSpaces(text: string): string {
+  return text.replace(/\s+/g, " ");
+}
+
+function extractContextAroundMark(mark: HTMLElement): { before: string; match: string; after: string } {
+  const match = mark.textContent ?? "";
+  const block = mark.closest<HTMLElement>(SNIPPET_BLOCK_SELECTOR) ?? mark.parentElement;
+  if (!block) return { before: "", match, after: "" };
+
+  const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+  let beforeRaw = "";
+  let afterRaw = "";
+  let passedMark = false;
+  let node = walker.nextNode();
+  while (node) {
+    if (mark.contains(node)) {
+      passedMark = true;
+    } else {
+      const value = node.nodeValue ?? "";
+      if (!passedMark) {
+        beforeRaw += value;
+      } else {
+        afterRaw += value;
+        if (afterRaw.length > SNIPPET_AFTER_CHARS + 24) break;
+      }
+    }
+    node = walker.nextNode();
+  }
+
+  const normalizedBefore = normalizeSnippetSpaces(beforeRaw);
+  const normalizedAfter = normalizeSnippetSpaces(afterRaw);
+  const before =
+    normalizedBefore.length > SNIPPET_BEFORE_CHARS
+      ? `…${normalizedBefore.slice(-SNIPPET_BEFORE_CHARS).trimStart()}`
+      : normalizedBefore.trimStart();
+  const after =
+    normalizedAfter.length > SNIPPET_AFTER_CHARS
+      ? `${normalizedAfter.slice(0, SNIPPET_AFTER_CHARS).trimEnd()}…`
+      : normalizedAfter.trimEnd();
+
+  return { before, match, after };
+}
+
+/** Build preview snippets for every DOM `<mark>` produced by `applyFindMarks`. */
+export function extractFindMatchItems(marks: readonly HTMLElement[]): FindMatchItem[] {
+  return marks.map((mark, index) => {
+    const row = mark.closest<HTMLElement>('[data-part="message-row"]');
+    const rawRole = row?.getAttribute("data-role");
+    const role: FindMatchItem["role"] =
+      rawRole === "user" || rawRole === "assistant" || rawRole === "system" || rawRole === "teammate"
+        ? rawRole
+        : "assistant";
+    const messageId = row?.getAttribute("data-message-id") ?? "";
+    const { before, match, after } = extractContextAroundMark(mark);
+    return { index, messageId, role, before, match, after };
+  });
+}
+
 export function setActiveFindMark(marks: readonly HTMLElement[], activeIndex: number): HTMLElement | null {
   let activeMark: HTMLElement | null = null;
   marks.forEach((mark, index) => {

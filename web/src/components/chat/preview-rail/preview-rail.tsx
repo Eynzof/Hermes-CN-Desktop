@@ -1,11 +1,13 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useRef, type WheelEvent } from "react";
 import { useAtom, useAtomValue } from "jotai";
 import {
   AiGitReviewIcon,
   AiTerminalIcon,
+  ChatSearchIcon,
   CtrlCloseIcon,
   DocHtmlIcon,
   DocMarkdownIcon,
+  NavAgentIcon,
   NavArtifactsIcon,
   SysLogsIcon,
 } from "@hermes/icons";
@@ -20,11 +22,15 @@ import {
   type PreviewRailSelection,
 } from "@/stores/preview-rail";
 import { useConfirm } from "@/lib/use-confirm";
+import type { CliDelegationEntry } from "@/stores/cli-delegations";
+import type { SubagentProgress } from "@/stores/subagents";
 import { WebPreviewTab } from "./web-preview-tab";
 import { FilePreviewTab } from "./file-preview-tab";
 import { ReviewTab } from "./review-tab";
 import { LogsTab } from "./logs-tab";
 import { ArtifactsTab } from "./artifacts-tab";
+import { FindTab, type FindTabProps } from "./find-tab";
+import { SubagentPanelContent } from "../subagent-panel";
 
 const TerminalTab = lazy(() =>
   import("./terminal-tab").then((m) => ({ default: m.TerminalTab })),
@@ -32,6 +38,14 @@ const TerminalTab = lazy(() =>
 import { PanelResizeHandle, usePanelWidth } from "../panel-resize";
 import { runtime } from "@/lib/runtime";
 import s from "./preview-rail.module.css";
+
+export interface PreviewRailSubagentTabProps {
+  gatewaySessionId?: string;
+  subagents: SubagentProgress[];
+  cliDelegations: CliDelegationEntry[];
+  activeCount: number;
+  onClearFinished?: () => void;
+}
 
 interface PreviewRailProps {
   /** Resolved session id; scopes the per-session selection. */
@@ -41,6 +55,10 @@ interface PreviewRailProps {
   active: PreviewPanel;
   onSelect: (panel: PreviewPanel) => void;
   onClose: () => void;
+  /** Embedded 子 Agent tab data & handlers. */
+  subagentTab?: PreviewRailSubagentTabProps;
+  /** Embedded 查找 tab state & handlers. */
+  findTab?: FindTabProps;
 }
 
 const TABS: Array<{ key: PreviewPanel; label: string; icon: typeof DocHtmlIcon; hidden?: boolean }> = [
@@ -51,13 +69,24 @@ const TABS: Array<{ key: PreviewPanel; label: string; icon: typeof DocHtmlIcon; 
   { key: "terminal", label: "终端", icon: AiTerminalIcon },
   { key: "logs", label: "日志", icon: SysLogsIcon },
   { key: "artifacts", label: "产物", icon: NavArtifactsIcon },
+  { key: "subagents", label: "子 Agent", icon: NavAgentIcon },
+  { key: "find", label: "查找", icon: ChatSearchIcon },
 ];
 
-export function PreviewRail({ sessionId, workspaceRoot, active, onSelect, onClose }: PreviewRailProps) {
+export function PreviewRail({
+  sessionId,
+  workspaceRoot,
+  active,
+  onSelect,
+  onClose,
+  subagentTab,
+  findTab,
+}: PreviewRailProps) {
   const editorDirty = useAtomValue(previewEditorDirtyAtom);
   const remote = runtime.isRemote();
   const localOnlyPanel = active === "files" || active === "review" || active === "terminal";
   const { confirm } = useConfirm();
+  const tabsRef = useRef<HTMLDivElement>(null);
 
   const setActive = async (panel: PreviewPanel) => {
     if (panel === active) return;
@@ -83,32 +112,70 @@ export function PreviewRail({ sessionId, workspaceRoot, active, onSelect, onClos
     }));
   };
 
-  const { width, onResizeStart } = usePanelWidth(460, 360, 840);
+  useEffect(() => {
+    const activeTab = tabsRef.current?.querySelector<HTMLElement>('[data-active="true"]');
+    if (activeTab && typeof activeTab.scrollIntoView === "function") {
+      activeTab.scrollIntoView({ inline: "nearest", block: "nearest" });
+    }
+  }, [active]);
+
+  const handleTabsWheel = (event: WheelEvent<HTMLDivElement>) => {
+    const el = tabsRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth) return;
+    if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && event.deltaY !== 0) {
+      el.scrollLeft += event.deltaY;
+    }
+  };
+
+  const { width, onResizeStart } = usePanelWidth(480, 360, 840);
+  const subagentActive = subagentTab?.activeCount ?? 0;
 
   return (
     <aside className={s.panel} aria-label="预览面板" style={{ width, flexBasis: width }}>
       <PanelResizeHandle ariaLabel="调整预览面板宽度" onPointerDown={onResizeStart} />
       <header className={s.header}>
-        <div className={s.tabs} role="tablist">
-          {TABS.filter((tab) => !tab.hidden).map(({ key, label, icon: Icon }) => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              aria-selected={active === key}
-              className={s.tab}
-              data-active={active === key ? "true" : undefined}
-              disabled={remote && (key === "files" || key === "review" || key === "terminal")}
-              title={remote && (key === "files" || key === "review" || key === "terminal") ? "连接远程 Hermes 时无法使用本机文件和终端" : undefined}
-              onClick={() => void setActive(key)}
-            >
-              <Icon size={12} aria-hidden />
-              {label}
-              {key === "files" && editorDirty ? (
-                <span className={s.tabDirtyDot} aria-label="有未保存的修改" title="有未保存的修改" />
-              ) : null}
-            </button>
-          ))}
+        <div
+          ref={tabsRef}
+          className={s.tabs}
+          role="tablist"
+          onWheel={handleTabsWheel}
+        >
+          {TABS.filter((tab) => !tab.hidden).map(({ key, label, icon: Icon }) => {
+            const isLocalDisabled = remote && (key === "files" || key === "review" || key === "terminal");
+            const tabTitle = isLocalDisabled
+              ? "连接远程 Hermes 时无法使用本机文件和终端"
+              : key === "subagents" && subagentActive > 0
+                ? `子 Agent（${subagentActive} 个运行中）`
+                : undefined;
+            return (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={active === key}
+                className={s.tab}
+                data-active={active === key ? "true" : undefined}
+                disabled={isLocalDisabled}
+                title={tabTitle}
+                onClick={() => void setActive(key)}
+              >
+                <Icon size={12} aria-hidden />
+                {label}
+                {key === "files" && editorDirty ? (
+                  <span className={s.tabDirtyDot} aria-label="有未保存的修改" title="有未保存的修改" />
+                ) : null}
+                {key === "subagents" && subagentActive > 0 ? (
+                  <span
+                    className={s.tabCountBadge}
+                    aria-hidden="true"
+                    data-testid="preview-rail-subagent-badge"
+                  >
+                    {subagentActive}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
         </div>
         <button className={s.close} type="button" onClick={onClose} aria-label="关闭预览面板">
           <CtrlCloseIcon size={16} aria-hidden />
@@ -137,6 +204,15 @@ export function PreviewRail({ sessionId, workspaceRoot, active, onSelect, onClos
         ) : null}
         {active === "logs" ? <LogsTab /> : null}
         {active === "artifacts" ? <ArtifactsTab sessionId={sessionId} /> : null}
+        {active === "subagents" ? (
+          <SubagentPanelContent
+            sessionId={subagentTab?.gatewaySessionId}
+            subagents={subagentTab?.subagents ?? []}
+            cliDelegations={subagentTab?.cliDelegations ?? []}
+            onClearFinished={subagentTab?.onClearFinished}
+          />
+        ) : null}
+        {active === "find" && findTab ? <FindTab {...findTab} /> : null}
       </div>
     </aside>
   );

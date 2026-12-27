@@ -19,7 +19,7 @@
   -webkit-app-region: no-drag;
 }
 
-.toggleBtn:hover:not(:disabled) {
+.toggleBtn:hover:not(:disabled):not([data-active="true"]):not([data-global="true"]) {
   color: var(--h-text);
   background: var(--h-bg-chip);
 }
@@ -36,11 +36,23 @@
   font-weight: 650;
 }
 
+.toggleBtn[data-active="true"]:hover:not(:disabled) {
+  border-color: var(--h-color-danger-fg);
+  background: color-mix(in srgb, var(--h-color-danger-bg) 82%, var(--h-color-danger-fg) 18%);
+  color: var(--h-color-danger-fg);
+}
+
 .toggleBtn[data-global="true"] {
   border-color: var(--h-color-warning-border);
   background: var(--h-color-warning-bg);
   color: var(--h-color-warning-fg);
   font-weight: 650;
+}
+
+.toggleBtn[data-global="true"]:hover:not(:disabled) {
+  border-color: var(--h-color-warning-fg);
+  background: color-mix(in srgb, var(--h-color-warning-bg) 82%, var(--h-color-warning-fg) 18%);
+  color: var(--h-color-warning-fg);
 }
 
 .banner {

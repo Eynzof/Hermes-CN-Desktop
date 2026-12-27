@@ -32,6 +32,7 @@ import {
 import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
 import type { ModelOptionsResult } from "@hermes/protocol";
 import { fileNameFromPath } from "@/lib/composer-prompt";
+import { subscribeModelOptionsInvalidation } from "@/lib/model-options-cache";
 import { truncateMiddle } from "@/lib/truncate-middle";
 import {
   buildSkillCommandText,
@@ -1341,14 +1342,15 @@ export function GooseComposer({
     }
   };
 
-  const loadModelOptions = useCallback(async () => {
-    if (!modelPicker?.loadOptions) return modelOptions;
-    if (modelOptions) return modelOptions;
-    if (modelLoadPromiseRef.current) return modelLoadPromiseRef.current.catch(() => null);
+  const fetchModelOptions = useCallback(async (force = false) => {
+    const loader = modelPicker?.loadOptions;
+    if (!loader) return modelOptions;
+    if (!force && modelOptions) return modelOptions;
+    if (!force && modelLoadPromiseRef.current) return modelLoadPromiseRef.current.catch(() => null);
 
     setModelLoading(true);
     setModelError("");
-    const promise = modelPicker.loadOptions()
+    const promise = loader()
       .then((options) => {
         if (modelLoadPromiseRef.current === promise) setModelOptions(options);
         return options;
@@ -1368,7 +1370,22 @@ export function GooseComposer({
     } catch {
       return null;
     }
-  }, [modelOptions, modelPicker]);
+  }, [modelOptions, modelPicker?.loadOptions]);
+
+  const loadModelOptions = useCallback(() => fetchModelOptions(false), [fetchModelOptions]);
+  const modelOpenRef = useRef(modelOpen);
+  modelOpenRef.current = modelOpen;
+  const fetchModelOptionsRef = useRef(fetchModelOptions);
+  fetchModelOptionsRef.current = fetchModelOptions;
+
+  useEffect(() => {
+    return subscribeModelOptionsInvalidation(() => {
+      modelLoadPromiseRef.current = null;
+      setModelOptions(null);
+      setModelLoading(false);
+      if (modelOpenRef.current) void fetchModelOptionsRef.current(true);
+    });
+  }, []);
 
   const modelSwitchPending = useRef(false);
   const sendAfterModelSwitch = useRef<(() => Promise<void>) | null>(null);
@@ -1445,11 +1462,19 @@ export function GooseComposer({
   }, [loadModelOptions, modelOptions, modelPicker?.loadOptions, modelPickerDisabled]);
 
   const queryOptions = modelPicker?.initialOptions ?? null;
+  const prevQueryOptionsRef = useRef(queryOptions);
   useLayoutEffect(() => {
-    // A refreshed catalog supersedes any load started against the previous config.
-    modelLoadPromiseRef.current = null;
-    setModelLoading(false);
-    setModelOptions(queryOptions);
+    const prev = prevQueryOptionsRef.current;
+    prevQueryOptionsRef.current = queryOptions;
+    if (queryOptions === prev) return;
+    if (queryOptions !== null) {
+      // A refreshed catalog supersedes any load started against the previous config.
+      modelLoadPromiseRef.current = null;
+      setModelLoading(false);
+      setModelOptions(queryOptions);
+    } else if (!modelLoadPromiseRef.current) {
+      setModelOptions(null);
+    }
   }, [queryOptions]);
 
   const modelText = modelButtonText(modelPicker, visibleModelOptions);

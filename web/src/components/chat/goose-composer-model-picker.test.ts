@@ -262,6 +262,43 @@ describe("buildCandidates", () => {
     expect(regularKeys.filter((key) => key.startsWith("moa:"))).toHaveLength(0);
   });
 
+  it("preserves exact advertised google-ai-ultra OAuth models without API-key preset pollution while inheriting Gemini capabilities", () => {
+    const options = {
+      providers: [
+        {
+          slug: "google-ai-ultra",
+          name: "Google AI Ultra",
+          authenticated: true,
+          models: [
+            "gemini-4-hydrogen",
+            "gemini-4-neon",
+            "gemini-4-carbon",
+            "gemini-3.5-flash-lite",
+            "gemini-flash-lite-latest",
+          ],
+        },
+      ],
+    } as ModelOptionsResult;
+
+    const buckets = buildCandidates(options, []);
+    expect(buckets.configured.map((c) => c.model)).toEqual([
+      "gemini-4-hydrogen",
+      "gemini-4-neon",
+      "gemini-4-carbon",
+      "gemini-3.5-flash-lite",
+      "gemini-flash-lite-latest",
+    ]);
+    const neon = buckets.configured.find((c) => c.model === "gemini-4-neon");
+    expect(neon?.providerSlug).toBe("google-ai-ultra");
+    expect(neon?.caps).toMatchObject({
+      supportsTools: true,
+      supportsVision: true,
+      supportsPdf: true,
+      supportsReasoning: true,
+      contextWindow: 1_048_576,
+    });
+  });
+
   it("keeps the moa bucket out of recent even when usage log has a moa entry", () => {
     const options = {
       providers: [

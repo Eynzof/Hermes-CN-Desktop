@@ -3,8 +3,9 @@
 // 结构化结果（session_id / 轮数 / 成本），并提供复制 session_id（--resume 用）
 // 与复制完整命令的动作。数据来源见 stores/cli-delegations.ts。
 import { useEffect, useState } from "react";
-
+import { NavAgentIcon } from "@hermes/icons";
 import { CopyButton } from "@/components/ui/copy-button";
+import { useSubagentChat } from "./subagent-panel";
 import type { ChatToolItem } from "./chat-types";
 import {
   entryFromHistoryToolPart,
@@ -151,6 +152,7 @@ function TimelineRow({ event }: { event: CliDelegationSubEvent }) {
 }
 
 export function CliDelegationCard({ entry }: { entry: CliDelegationEntry }) {
+  const subagentChat = useSubagentChat();
   const [open, setOpen] = useState(entry.status === "running");
   const [showRaw, setShowRaw] = useState(false);
   const elapsedLabel = useElapsedLabel(entry);
@@ -176,23 +178,37 @@ export function CliDelegationCard({ entry }: { entry: CliDelegationEntry }) {
 
   return (
     <div className={s.card} data-agent={entry.agent} data-status={entry.status}>
-      <button
-        type="button"
-        className={s.header}
-        onClick={() => setOpen((value) => !value)}
-        disabled={!hasBody}
-        data-open={open}
-      >
-        <span className={s.brandDot} data-agent={entry.agent} data-dot={STATUS_DOT[entry.status]} />
-        <span className={s.brandName}>{AGENT_LABELS[entry.agent]}</span>
-        {modeLabel ? <span className={s.badge}>{modeLabel}</span> : null}
-        {entry.execution === "background" ? <span className={s.badge}>后台</span> : null}
-        <span className={s.statusText} data-status={entry.status}>
-          {STATUS_LABELS[entry.status]}
-          {entry.status === "detached" ? " · 已脱离跟踪" : ""}
-        </span>
-        {elapsedLabel ? <span className={s.elapsed}>{elapsedLabel}</span> : null}
-      </button>
+      <div className={s.headerRow}>
+        <button
+          type="button"
+          className={s.header}
+          onClick={() => setOpen((value) => !value)}
+          disabled={!hasBody}
+          data-open={open}
+        >
+          <span className={s.brandDot} data-agent={entry.agent} data-dot={STATUS_DOT[entry.status]} />
+          <span className={s.brandName}>{AGENT_LABELS[entry.agent]}</span>
+          {modeLabel ? <span className={s.badge}>{modeLabel}</span> : null}
+          {entry.execution === "background" ? <span className={s.badge}>后台</span> : null}
+          <span className={s.statusText} data-status={entry.status}>
+            {STATUS_LABELS[entry.status]}
+            {entry.status === "detached" ? " · 已脱离跟踪" : ""}
+          </span>
+          {elapsedLabel ? <span className={s.elapsed}>{elapsedLabel}</span> : null}
+        </button>
+        {subagentChat ? (
+          <button
+            type="button"
+            className={s.openPanelButton}
+            onClick={subagentChat.openSubagentPanel}
+            title="在右侧子 Agent 标签中查看"
+            aria-label="在子 Agent 面板查看"
+          >
+            <NavAgentIcon size={12} aria-hidden="true" />
+            <span>子 Agent</span>
+          </button>
+        ) : null}
+      </div>
 
       {entry.promptExcerpt ? (
         <div className={s.prompt} title={entry.promptExcerpt}>

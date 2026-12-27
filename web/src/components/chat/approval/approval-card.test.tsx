@@ -427,6 +427,7 @@ describe("Per-session restart-free YOLO (config.set/get, session.info sync, isol
 
     const toggle = screen.getByTestId("session-yolo-toggle");
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.textContent).toBe("自动批准");
     fireEvent.click(toggle);
 
     // -32601 degrades gracefully into Chinese notice & disables toggle instead of crashing.
@@ -434,13 +435,15 @@ describe("Per-session restart-free YOLO (config.set/get, session.info sync, isol
     expect(screen.getByTestId("session-yolo-notice").textContent).toContain("暂不支持单会话免重启 YOLO");
     expect((screen.getByTestId("session-yolo-toggle") as HTMLButtonElement).disabled).toBe(true);
 
-    // When active on a modern kernel, risk capsule appears with one-click turn-off.
+    // When active on a modern kernel, toggle shows "YOLO" and risk capsule appears with one-click turn-off.
     rerender(
       <Wrapper>
         <Harness runtimeSessionYolo={true} />
       </Wrapper>,
     );
     fireEvent.click(screen.getByRole("button", { name: "知道了" }));
+    expect(screen.getByTestId("session-yolo-toggle").textContent).toBe("YOLO");
+    expect(screen.getByTestId("session-yolo-toggle").getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByTestId("session-yolo-banner").textContent).toContain("当前会话免确认 (YOLO) 已开启");
     expect(screen.getByTestId("session-yolo-turn-off")).toBeTruthy();
 

@@ -107,8 +107,43 @@
   font-size: 12px;
 }
 
+.activityHeader,
+.toolRowLine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.subagentJumpBtn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+  font-family: var(--h-font-cn);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.subagentJumpBtn:hover {
+  border-color: var(--h-accent-border);
+  background: var(--h-bg-chip);
+  color: var(--h-text);
+}
+
 .activitySummary {
   display: inline-flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   align-items: center;
   gap: 8px;
   max-width: 100%;
@@ -223,6 +258,8 @@
 
 .toolRow {
   display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
   align-items: center;
   gap: 8px;
   width: 100%;

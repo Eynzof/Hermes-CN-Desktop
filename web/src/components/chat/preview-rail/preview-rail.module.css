@@ -1,7 +1,7 @@
 .panel {
-  /* 宽度由 usePanelWidth 的 inline style 驱动（默认 460，可拖 360–840）。 */
-  width: 460px;
-  flex: 0 0 460px;
+  /* 宽度由 usePanelWidth 的 inline style 驱动（默认 480，可拖 360–840）。 */
+  width: 480px;
+  flex: 0 0 480px;
   min-height: 0;
   position: relative;
   display: flex;
@@ -23,31 +23,58 @@
 }
 
 .tabs {
-  display: inline-flex;
+  display: flex;
+  flex: 0 1 auto;
   align-items: center;
-  gap: 4px;
+  gap: 0;
   padding: 4px;
   border-radius: var(--h-radius-md);
   background: var(--h-fill-subtle);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .tab {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 4px;
   height: 24px;
-  padding: 0 12px;
+  padding: 0 8px;
   border: 0;
   border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-2);
   font-family: var(--h-font-ui);
-  font-size: 12px;
+  font-size: 11.5px;
   cursor: pointer;
   white-space: nowrap;
   transition: color 0.12s, background-color 0.12s, box-shadow 0.12s;
+}
+
+.tabCountBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-accent);
+  color: var(--h-accent-contrast);
+  font-family: var(--h-font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
 
 .tab:hover:not(:disabled) {

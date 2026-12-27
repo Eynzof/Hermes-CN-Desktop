@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { SysInfoIcon } from "@hermes/icons";
 import type { SessionUsageResult } from "@hermes/protocol";
 import {
@@ -8,6 +9,42 @@ import {
 } from "@/lib/format";
 import type { AssistantMessageStats, ChatMessage } from "../chat-types";
 import s from "../message-timeline.module.css";
+
+const POPOVER_GAP_PX = 8;
+const VIEWPORT_MARGIN_PX = 8;
+
+const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
+
+export interface PopoverPlacement {
+  top: number;
+  left: number;
+  side: "top" | "bottom";
+}
+
+export function computeStatsPopoverPlacement(
+  anchor: Pick<DOMRect, "top" | "bottom" | "left" | "right">,
+  popover: { width: number; height: number },
+  viewport: { width: number; height: number; minTop?: number },
+): PopoverPlacement {
+  const minTop = Math.max(VIEWPORT_MARGIN_PX, viewport.minTop ?? VIEWPORT_MARGIN_PX);
+  const spaceAbove = anchor.top - minTop;
+  const spaceBelow = viewport.height - anchor.bottom - VIEWPORT_MARGIN_PX;
+  const fitsAbove = spaceAbove >= popover.height + POPOVER_GAP_PX;
+  const side: "top" | "bottom" =
+    fitsAbove || spaceAbove >= spaceBelow ? "top" : "bottom";
+
+  const rawTop =
+    side === "top"
+      ? anchor.top - popover.height - POPOVER_GAP_PX
+      : anchor.bottom + POPOVER_GAP_PX;
+  const maxTop = Math.max(VIEWPORT_MARGIN_PX, viewport.height - popover.height - VIEWPORT_MARGIN_PX);
+  const top = Math.min(Math.max(VIEWPORT_MARGIN_PX, rawTop), maxTop);
+
+  const maxLeft = Math.max(VIEWPORT_MARGIN_PX, viewport.width - popover.width - VIEWPORT_MARGIN_PX);
+  const left = Math.min(Math.max(VIEWPORT_MARGIN_PX, anchor.left), maxLeft);
+
+  return { top, left, side };
+}
 
 const FINISH_REASON_LABEL: Record<string, string> = {
   stop: "正常",
@@ -68,18 +105,91 @@ export function sessionUsageFallbackStats(
 
 export function MessageStatsFooter({ stats }: { stats: AssistantMessageStats }) {
   const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLSpanElement>(null);
+  const [placement, setPlacement] = useState<PopoverPlacement | null>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+
+  const updatePosition = useCallback((closeIfHidden = false) => {
+    const button = buttonRef.current;
+    const popover = popoverRef.current;
+    if (!button || !popover || typeof window === "undefined") return;
+
+    const anchor = button.getBoundingClientRect();
+    const scrollHost = button.closest<HTMLElement>('[data-part="timeline-scroll"]');
+    const hostRect = scrollHost?.getBoundingClientRect();
+    if (closeIfHidden) {
+      if (hostRect && (anchor.bottom < hostRect.top || anchor.top > hostRect.bottom)) {
+        setOpen(false);
+        return;
+      }
+      if (
+        anchor.bottom < 0 ||
+        anchor.top > window.innerHeight ||
+        anchor.right < 0 ||
+        anchor.left > window.innerWidth
+      ) {
+        setOpen(false);
+        return;
+      }
+    }
+
+    const popRect = popover.getBoundingClientRect();
+    setPlacement(
+      computeStatsPopoverPlacement(
+        anchor,
+        {
+          width: popRect.width || popover.offsetWidth || 224,
+          height: popRect.height || popover.offsetHeight || 160,
+        },
+        {
+          width: window.innerWidth,
+          height: window.innerHeight,
+          minTop: hostRect ? Math.max(VIEWPORT_MARGIN_PX, hostRect.top + 4) : VIEWPORT_MARGIN_PX,
+        },
+      ),
+    );
+  }, []);
+
+  useIsomorphicLayoutEffect(() => {
+    if (!open) {
+      setPlacement(null);
+      return;
+    }
+    updatePosition(false);
+  }, [open, stats, updatePosition]);
 
   useEffect(() => {
     if (!open) return;
-    const handler = (event: MouseEvent) => {
-      if (!wrapRef.current) return;
-      if (wrapRef.current.contains(event.target as Node)) return;
+
+    const onMouseDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (buttonRef.current?.contains(target) || popoverRef.current?.contains(target)) return;
       setOpen(false);
     };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [open]);
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setOpen(false);
+      buttonRef.current?.focus();
+    };
+
+    const onScrollOrResize = () => {
+      updatePosition(true);
+    };
+
+    document.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onScrollOrResize);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onScrollOrResize);
+    };
+  }, [open, updatePosition]);
 
   const inlineParts: string[] = [];
   if (stats.ttftMs !== undefined) inlineParts.push(`TTFT ${formatDurationMs(stats.ttftMs)}`);
@@ -94,8 +204,88 @@ export function MessageStatsFooter({ stats }: { stats: AssistantMessageStats }) 
   // 弹层；只有回复被截断等需要注意的情况才直接露出来。
   const inline = risk !== undefined;
 
+  const popoverNode =
+    open && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            ref={popoverRef}
+            className={s.messageStatsPopover}
+            role="dialog"
+            aria-label="回复详细统计"
+            data-side={placement?.side ?? "top"}
+            style={
+              placement
+                ? { top: `${Math.round(placement.top)}px`, left: `${Math.round(placement.left)}px` }
+                : { top: 0, left: 0, visibility: "hidden" }
+            }
+          >
+            <dl>
+              {stats.ttftMs !== undefined ? (
+                <>
+                  <dt>首字</dt>
+                  <dd>{formatDurationMs(stats.ttftMs)}</dd>
+                </>
+              ) : null}
+              {stats.durationMs !== undefined ? (
+                <>
+                  <dt>耗时</dt>
+                  <dd>{formatDurationMs(stats.durationMs)}</dd>
+                </>
+              ) : null}
+              {stats.tokPerSec !== undefined ? (
+                <>
+                  <dt>速度</dt>
+                  <dd>{formatTokPerSec(stats.tokPerSec)} tok/s</dd>
+                </>
+              ) : null}
+              {stats.model ? (
+                <>
+                  <dt>模型</dt>
+                  <dd className={s.messageStatsModel}>{stats.model}</dd>
+                </>
+              ) : null}
+              {stats.tokensInput !== undefined ? (
+                <>
+                  <dt>输入</dt>
+                  <dd>{formatTokens(stats.tokensInput)}</dd>
+                </>
+              ) : null}
+              {stats.tokensOutput !== undefined ? (
+                <>
+                  <dt>输出</dt>
+                  <dd>{formatTokens(stats.tokensOutput)}</dd>
+                </>
+              ) : null}
+              {stats.cacheRead !== undefined || stats.cacheWrite !== undefined ? (
+                <>
+                  <dt>缓存</dt>
+                  <dd>
+                    读 {formatTokens(stats.cacheRead)} / 写 {formatTokens(stats.cacheWrite)}
+                  </dd>
+                </>
+              ) : null}
+              {stats.apiCalls !== undefined ? (
+                <>
+                  <dt>API</dt>
+                  <dd>{stats.apiCalls} 次调用</dd>
+                </>
+              ) : null}
+              {stats.finishReason ? (
+                <>
+                  <dt>结束</dt>
+                  <dd data-risk={risk}>
+                    {FINISH_REASON_LABEL[stats.finishReason] ?? stats.finishReason}
+                  </dd>
+                </>
+              ) : null}
+            </dl>
+          </div>,
+          document.body,
+        )
+      : null;
+
   return (
-    <span ref={wrapRef} className={s.messageStats} data-risk={risk}>
+    <span className={s.messageStats} data-risk={risk}>
       {inline ? (
         <span className={s.messageStatsInline}>
           {inlineParts.map((part, idx) => (
@@ -104,6 +294,7 @@ export function MessageStatsFooter({ stats }: { stats: AssistantMessageStats }) 
         </span>
       ) : null}
       <button
+        ref={buttonRef}
         type="button"
         className={s.messageStatsToggle}
         onClick={() => setOpen((value) => !value)}
@@ -113,70 +304,7 @@ export function MessageStatsFooter({ stats }: { stats: AssistantMessageStats }) 
       >
         <SysInfoIcon size={12} strokeWidth={2} aria-hidden="true" />
       </button>
-      {open ? (
-        <div className={s.messageStatsPopover} role="dialog">
-          <dl>
-            {stats.ttftMs !== undefined ? (
-              <>
-                <dt>首字</dt>
-                <dd>{formatDurationMs(stats.ttftMs)}</dd>
-              </>
-            ) : null}
-            {stats.durationMs !== undefined ? (
-              <>
-                <dt>耗时</dt>
-                <dd>{formatDurationMs(stats.durationMs)}</dd>
-              </>
-            ) : null}
-            {stats.tokPerSec !== undefined ? (
-              <>
-                <dt>速度</dt>
-                <dd>{formatTokPerSec(stats.tokPerSec)} tok/s</dd>
-              </>
-            ) : null}
-            {stats.model ? (
-              <>
-                <dt>模型</dt>
-                <dd className={s.messageStatsModel}>{stats.model}</dd>
-              </>
-            ) : null}
-            {stats.tokensInput !== undefined ? (
-              <>
-                <dt>输入</dt>
-                <dd>{formatTokens(stats.tokensInput)}</dd>
-              </>
-            ) : null}
-            {stats.tokensOutput !== undefined ? (
-              <>
-                <dt>输出</dt>
-                <dd>{formatTokens(stats.tokensOutput)}</dd>
-              </>
-            ) : null}
-            {stats.cacheRead !== undefined || stats.cacheWrite !== undefined ? (
-              <>
-                <dt>缓存</dt>
-                <dd>
-                  读 {formatTokens(stats.cacheRead)} / 写 {formatTokens(stats.cacheWrite)}
-                </dd>
-              </>
-            ) : null}
-            {stats.apiCalls !== undefined ? (
-              <>
-                <dt>API</dt>
-                <dd>{stats.apiCalls} 次调用</dd>
-              </>
-            ) : null}
-            {stats.finishReason ? (
-              <>
-                <dt>结束</dt>
-                <dd data-risk={risk}>
-                  {FINISH_REASON_LABEL[stats.finishReason] ?? stats.finishReason}
-                </dd>
-              </>
-            ) : null}
-          </dl>
-        </div>
-      ) : null}
+      {popoverNode}
     </span>
   );
 }
