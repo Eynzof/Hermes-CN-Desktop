@@ -594,52 +594,79 @@ export function MessageTimeline({
             </div>
           ) : null}
 
-          {mountedMessages.map((message, localIndex) => {
-            const index = mountedWindowStart + localIndex;
-            const previous = visibleMessages[index - 1];
-            const showDate = !previous || formatDay(previous.createdAt) !== formatDay(message.createdAt);
-            const isLast = index === visibleMessages.length - 1;
-            // 只有最后一条错误给「重试」：更早的错误之后已经有新的回合了。
-            const retry = isLast && message.role === "system" && message.error ? onRetryError : undefined;
-            const isUserTurn = message.role === "user" && !isSkillInvocationText(message.text);
-            const isStreaming = message.status === "streaming";
-            const isEditing = editingMessageId === message.id;
-            return (
-              <div
-                key={message.id}
-                className={s.timelineItem}
-                data-part="timeline-item"
-                data-turn-anchor={isUserTurn ? "true" : undefined}
-                data-turn-id={isUserTurn ? message.id : undefined}
-                data-streaming={isStreaming ? "true" : undefined}
-                data-editing={isEditing ? "true" : undefined}
-              >
-                {showDate ? <div className={s.dateSeparator}>{formatDay(message.createdAt)}</div> : null}
-                <MessageBubble
-                  message={message}
-                  messageIndex={index}
-                  turnStartedAt={isLast ? turnStartedAt : undefined}
-                  sessionUsage={isLast ? sessionUsage : undefined}
-                  progressModel={isLast ? progressModel : undefined}
-                  speech={speechControls}
-                  onRetry={retry}
-                  actionPlan={actionPlans?.get(message.id)}
-                  actions={messageActions}
-                  editing={isEditing}
-                  onStartEdit={handleStartEdit}
-                  onCancelEdit={handleCancelEdit}
-                />
-                {deliveryNotices?.filter((notice) => notice.messageId === message.id).map((notice) => (
-                  <PromptActions key={notice.messageId} notice={notice} />
-                ))}
-              </div>
-            );
-          })}
+          {(() => {
+            let streamingAssistantIndex = -1;
+            for (let i = visibleMessages.length - 1; i >= mountedWindowStart; i -= 1) {
+              const candidate = visibleMessages[i]!;
+              if (
+                candidate.role === "assistant" &&
+                candidate.status === "streaming" &&
+                !isSkillInvocationText(candidate.text)
+              ) {
+                streamingAssistantIndex = i;
+                break;
+              }
+            }
+            const hasStreamingAssistant = streamingAssistantIndex >= mountedWindowStart;
+            const liveStatusMessage = hasStreamingAssistant
+              ? statusMessage?.trim() || undefined
+              : undefined;
 
-          {deliveryNotices?.filter((notice) => !visibleMessages.some((message) => message.id === notice.messageId)).map((notice) => (
-            <div key={notice.messageId}><span>{notice.text}</span><PromptActions notice={notice} /></div>
-          ))}
-          {statusMessage ? <div className={s.statusMessage}>{statusMessage}</div> : null}
+            return (
+              <>
+                {mountedMessages.map((message, localIndex) => {
+                  const index = mountedWindowStart + localIndex;
+                  const previous = visibleMessages[index - 1];
+                  const showDate = !previous || formatDay(previous.createdAt) !== formatDay(message.createdAt);
+                  const isLast = index === visibleMessages.length - 1;
+                  const isStreamingTarget = index === streamingAssistantIndex;
+                  // 只有最后一条错误给「重试」：更早的错误之后已经有新的回合了。
+                  const retry = isLast && message.role === "system" && message.error ? onRetryError : undefined;
+                  const isUserTurn = message.role === "user" && !isSkillInvocationText(message.text);
+                  const isStreaming = message.status === "streaming";
+                  const isEditing = editingMessageId === message.id;
+                  return (
+                    <div
+                      key={message.id}
+                      className={s.timelineItem}
+                      data-part="timeline-item"
+                      data-turn-anchor={isUserTurn ? "true" : undefined}
+                      data-turn-id={isUserTurn ? message.id : undefined}
+                      data-streaming={isStreaming ? "true" : undefined}
+                      data-editing={isEditing ? "true" : undefined}
+                    >
+                      {showDate ? <div className={s.dateSeparator}>{formatDay(message.createdAt)}</div> : null}
+                      <MessageBubble
+                        message={message}
+                        messageIndex={index}
+                        turnStartedAt={isLast || isStreamingTarget ? turnStartedAt : undefined}
+                        sessionUsage={isLast || isStreamingTarget ? sessionUsage : undefined}
+                        progressModel={isLast || isStreamingTarget ? progressModel : undefined}
+                        liveStatusMessage={isStreamingTarget ? liveStatusMessage : undefined}
+                        speech={speechControls}
+                        onRetry={retry}
+                        actionPlan={actionPlans?.get(message.id)}
+                        actions={messageActions}
+                        editing={isEditing}
+                        onStartEdit={handleStartEdit}
+                        onCancelEdit={handleCancelEdit}
+                      />
+                      {deliveryNotices?.filter((notice) => notice.messageId === message.id).map((notice) => (
+                        <PromptActions key={notice.messageId} notice={notice} />
+                      ))}
+                    </div>
+                  );
+                })}
+
+                {deliveryNotices?.filter((notice) => !visibleMessages.some((message) => message.id === notice.messageId)).map((notice) => (
+                  <div key={notice.messageId}><span>{notice.text}</span><PromptActions notice={notice} /></div>
+                ))}
+                {!hasStreamingAssistant && statusMessage ? (
+                  <div className={s.statusMessage}>{statusMessage}</div>
+                ) : null}
+              </>
+            );
+          })()}
           {pendingApproval}
         </div>
       </div>

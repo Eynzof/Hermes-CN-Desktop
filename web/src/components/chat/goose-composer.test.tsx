@@ -294,4 +294,18 @@ describe("GooseComposer model picker button", () => {
     expect(html).not.toContain(">高</span>");
     expect(html).not.toContain(">·</span>");
   });
+
+  it("shows a concise loading placeholder without duplicating the elapsed timer suffix", () => {
+    const html = renderComposer(
+      <GooseComposer
+        loading
+        loadingPlaceholderPrefix="Claudia 思考中"
+        loadingTurnStartedAt={Date.now() - 447_000}
+      />,
+    );
+
+    expect(html).toContain('placeholder="Claudia 思考中…"');
+    expect(html).not.toContain("Claudia 思考中 ·");
+    expect(html).not.toContain("7:27");
+  });
 });

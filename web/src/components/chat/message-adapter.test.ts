@@ -1404,6 +1404,78 @@ describe("没有新提问时由后台开始的回复", () => {
     expect(messages[1]?.parts).toEqual([{ type: "notice", level: "system", text: content }]);
   });
 
+  it("classifies batched background process completions as collapsible system notices instead of blue user bubbles", () => {
+    const batchContent = [
+      "[IMPORTANT: 2 background processes completed. Treat these results as one batch and give one consolidated response; preserve failures and actionable results.]",
+      "",
+      "[IMPORTANT: Background process proc_9d92c85296b0 completed normally (exit code 0).",
+      "Command: cargo check --quiet 2>&1 | tail -5",
+      "Output:",
+      "\x1b[32mok\x1b[0m",
+      "]",
+      "",
+      "[IMPORTANT: Background process proc_ec6598c07414 completed normally (exit code 0).",
+      "Command: pnpm typecheck 2>&1 | tail -15",
+      "Output:",
+      "4px grid & soft-radius check passed",
+      "]",
+    ].join("\n");
+
+    const stored = legacySessionMessagesToHermesUIMessages([
+      sessionMessage({ id: 501, role: "user", content: batchContent }),
+    ]);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]?.role).toBe("system");
+    expect(stored[0]?.parts[0]).toMatchObject({ type: "notice", level: "system" });
+
+    const chat = hermesUIMessagesToChatMessages(stored);
+    expect(chat).toHaveLength(1);
+    expect(chat[0]?.role).toBe("system");
+    expect(chat[0]?.text?.split("\n")[0]).toBe("后台进程通知：2 个后台进程已完成");
+    expect(chat[0]?.text).toContain("proc_9d92c85296b0");
+    expect(chat[0]?.text).toContain("proc_ec6598c07414");
+    expect(chat[0]?.text).not.toContain("\x1b[32m");
+
+    // Also covers ui_messages / live path where a raw user UIMessage arrives directly.
+    const liveChat = hermesUIMessageToChatMessage(
+      uiMessage({
+        id: "live-batch-notice",
+        role: "user",
+        parts: [{ type: "text", text: batchContent }],
+      }),
+    );
+    expect(liveChat?.role).toBe("system");
+    expect(liveChat?.text?.split("\n")[0]).toBe("后台进程通知：2 个后台进程已完成");
+  });
+
+  it("classifies untagged Core async delegation complete/failed notices as system rows without affecting skill invocations", () => {
+    const delegComplete = [
+      "[ASYNC DELEGATION COMPLETE — deleg_999]",
+      "A background subagent you dispatched earlier has finished. You may have moved on since dispatching it.",
+      "Status: completed",
+    ].join("\n");
+    const delegFailed = [
+      "[ASYNC DELEGATION TASK FAILED — deleg_999, task 2/4]",
+      "One subagent in a background fan-out you dispatched has failed while its siblings are still running.",
+      "Error: timeout",
+    ].join("\n");
+    const skillPrompt = '[IMPORTANT: The user has invoked the "codex" skill, indicating they want you to follow its instructions.]';
+
+    const messages = legacySessionMessagesToHermesUIMessages([
+      sessionMessage({ id: 601, role: "user", content: delegComplete }),
+      sessionMessage({ id: 602, role: "user", content: delegFailed }),
+      sessionMessage({ id: 603, role: "user", content: skillPrompt }),
+    ]);
+    expect(messages.map((m) => m.role)).toEqual(["system", "system", "user"]);
+
+    const chat = hermesUIMessagesToChatMessages(messages);
+    expect(chat.map((m) => m.role)).toEqual(["system", "system", "system"]);
+    expect(chat[0]?.text?.split("\n")[0]).toBe("异步委派通知：子任务已完成（deleg_999）");
+    expect(chat[1]?.text?.split("\n")[0]).toBe("异步委派通知：子任务执行失败（deleg_999, task 2/4）");
+    // Skill invocation text must remain untouched for SkillInvocationMessage rendering.
+    expect(chat[2]?.text).toBe(skillPrompt);
+  });
+
   it("keeps normal streamed text and multiple tools in one assistant message", () => {
     const session = liveSession();
     const { apply } = session;

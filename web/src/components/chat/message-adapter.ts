@@ -22,6 +22,7 @@ import {
 } from "@/lib/message-images";
 import { stableTextHash, type UiTurnStats } from "@/lib/ui-store";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
+import { normalizeProcessNotificationText } from "./system-notifications";
 import type { AssistantTurnBlock } from "@/stores/chat";
 import { foldTurns, IDENTITY_KEYS, turnIdOf } from "./turn-merge";
 import type { AssistantMessageStats, ChatImageItem, ChatMessage, ChatToolItem } from "./chat-types";
@@ -327,16 +328,6 @@ function legacyMetadata(msg: SessionMessage): HermesMessageMetadata | undefined 
   return metadata;
 }
 
-const PROCESS_NOTIFICATION_RE = /^\[IMPORTANT: Background process\s+([\s\S]*?)\]$/;
-const ANSI_RE = /\x1b\[[0-9;]*m/g;
-
-function normalizeProcessNotificationText(text: string): string | null {
-  const clean = text.replace(ANSI_RE, "").trim();
-  const match = clean.match(PROCESS_NOTIFICATION_RE);
-  if (!match) return null;
-  return `后台进程通知：${match[1]}`;
-}
-
 // Roles we know how to render. Hermes integrations (Feishu bridge etc.)
 // emit extra marker roles like "session_meta" into the persisted log —
 // the response schema accepts arbitrary strings so the row doesn't
@@ -404,8 +395,11 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
 
   const content = textAndImagesFromStructuredContent(msg.content);
   const text = normalizeContent(content.text);
-  const delegationNotice = msg.role === "user" && msg.display_kind === "async_delegation_complete";
-  const notificationText = delegationNotice ? text : msg.role === "user" ? normalizeProcessNotificationText(text ?? "") : null;
+  const taggedNotice =
+    msg.role === "user" &&
+    (msg.display_kind === "async_delegation_complete" || msg.display_kind === "process_complete");
+  const normalizedProcessNotice = msg.role === "user" ? normalizeProcessNotificationText(text ?? "") : null;
+  const notificationText = normalizedProcessNotice ?? (taggedNotice ? text : null);
   const reasoning = normalizeContent(
     normalizeReasoningText(msg.reasoning_content ?? msg.reasoning ?? undefined),
   );
@@ -818,14 +812,20 @@ export function hermesUIMessageToChatMessage(msg: HermesUIMessage): ChatMessage 
     return settledChatMessageCache.get(msg) ?? null;
   }
   const includeProgress = msg.status === "streaming";
-  const text = msg.role === "system"
+  const rawText = msg.role === "system"
     ? noticeTextFromParts(msg.parts) ?? textFromParts(msg.parts)
     : textFromParts(msg.parts);
-  // Core 把 Skill 指令作为 user 上下文注入模型，但它不是用户在聊天框发送的
+  const systemNotificationText =
+    msg.role === "user" && rawText && !isSkillInvocationText(rawText)
+      ? normalizeProcessNotificationText(rawText)
+      : null;
+  const text = systemNotificationText ?? rawText;
+  // Core 把 Skill 指令和后台进程/异步委派回执作为 user 上下文注入模型，但它不是用户在聊天框发送的
   // 内容。进入展示模型时归一为 system，避免污染用户气泡、轮次导航和动作栏。
-  const displayRole = msg.role === "user" && isSkillInvocationText(text)
-    ? "system"
-    : msg.role;
+  const displayRole =
+    msg.role === "user" && (isSkillInvocationText(rawText) || systemNotificationText !== null)
+      ? "system"
+      : msg.role;
   const reasoning = reasoningFromParts(msg.parts);
   const images = imagesFromParts(msg.parts);
   const blocks = msg.role === "assistant"

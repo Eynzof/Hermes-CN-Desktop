@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
+import { Profiler } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getDefaultStore } from "jotai";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DragEndEvent, DragStartEvent } from "@dnd-kit/core";
-import type { SessionSummary } from "@hermes/protocol";
+import type { MessagesResponse, SessionSummary } from "@hermes/protocol";
 import { chatRuntimeBySessionAtom, createEmptyChatRuntime } from "@/stores/chat";
 import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import { subagentsBySessionAtom } from "@/stores/subagents";
@@ -503,5 +504,136 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
     fireEvent.click(screen.getByRole("button", { name: "新建群聊" }));
     expect(screen.getByTestId("location").textContent).toBe("/groups");
     expect(screen.getByTestId("location-state-open-create-group").textContent).toBe("1");
+  });
+
+  it("鼠标划过多个会话行触发 prefetchSessionMessages 写入缓存后，第二行摘要 0 跳变且零全栏重渲染", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const prefetchedReplies: Record<string, string> = {
+      "s-a": "看你想听哪个版本：生理学版是苯基乙胺。",
+      "s-b": "已检索群内发言，最近一条是误触输入。",
+      "s-c": "预取到的最新助手回复，不应改写侧栏摘要。",
+    };
+
+    state.sessions = [
+      row("s-a", "爱为何物? 9d558e", "default", { preview: "爱为何物?", message_count: 2 }),
+      row("s-b", "检索最近一次发布检查记录", "default", {
+        preview: "检索最近一次发布检查记录",
+        message_count: 19,
+      }),
+      row("s-c", "发布前架构评审", "default", {
+        preview: "已完成双竖栏与摘要核对",
+        message_count: 6,
+      }),
+    ];
+
+    state.prefetch.mockImplementation((client: QueryClient, owner: string, id: string) => {
+      const payload: MessagesResponse = {
+        session_id: id,
+        messages: [
+          { id: 1, session_id: id, role: "user", content: "测试问题", timestamp: 1_700_000_001 },
+          {
+            id: 2,
+            session_id: id,
+            role: "assistant",
+            content: prefetchedReplies[id] ?? "默认回复",
+            timestamp: 1_700_000_002,
+          },
+        ],
+      };
+      client.setQueryData(["session-messages", owner, id], payload);
+    });
+
+    const onSidebarRender = vi.fn();
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/"]}>
+          <Profiler id="workbench-sidebar" onRender={onSidebarRender}>
+            <WorkbenchSidebar />
+          </Profiler>
+          <Routes>
+            <Route path="*" element={<Location />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const readRowSummaries = () =>
+      Object.fromEntries(
+        state.sessions.map((sess) => {
+          const el = container.querySelector(
+            `[data-session-id="${sess.id}"] [data-row-summary="true"]`,
+          );
+          return [sess.id, el?.textContent ?? ""];
+        }),
+      );
+
+    const before = readRowSummaries();
+    expect(before).toEqual({
+      "s-a": "爱为何物?",
+      "s-b": "共 19 条消息",
+      "s-c": "已完成双竖栏与摘要核对",
+    });
+
+    onSidebarRender.mockClear();
+
+    // Sweep mouse across all rows so prefetchSessionMessages populates TanStack Query cache.
+    for (const sess of state.sessions) {
+      const rowEl = container.querySelector(`[data-session-id="${sess.id}"]`) as HTMLElement;
+      act(() => {
+        fireEvent.mouseEnter(rowEl);
+      });
+    }
+
+    // Prefetch did populate queryClient cache for fast click-to-open.
+    for (const sess of state.sessions) {
+      expect(qc.getQueryData(["session-messages", "default", sess.id])).toBeTruthy();
+    }
+
+    // Zero sidebar re-renders caused by session-messages cache writes, and 0 summary jumps.
+    expect(onSidebarRender).toHaveBeenCalledTimes(0);
+    expect(readRowSummaries()).toEqual(before);
+
+    // Even after clicking another row (triggering a genuine sidebar re-render),
+    // none of the hovered rows adopt the prefetched session-messages cache.
+    act(() => {
+      fireEvent.click(container.querySelector('[data-session-id="s-c"]') as HTMLElement);
+    });
+    expect(screen.getByTestId("location").textContent).toBe("/tasks/s-c");
+    expect(readRowSummaries()).toEqual(before);
+
+    // Live runtime state transitions (actual turn running / completing) still update row 2.
+    const store = getDefaultStore();
+    act(() => {
+      store.set(chatRuntimeBySessionAtom, {
+        "s-c": {
+          ...createEmptyChatRuntime(1),
+          streamStatus: "complete",
+          messages: [
+            {
+              id: "m-u",
+              sessionId: "s-c",
+              role: "user",
+              status: "complete",
+              createdAt: 1,
+              parts: [{ type: "text", text: "继续复核" }],
+            },
+            {
+              id: "m-a",
+              sessionId: "s-c",
+              role: "assistant",
+              status: "complete",
+              createdAt: 2,
+              parts: [{ type: "text", text: "实时回复已完成，检查全部通过。" }],
+            },
+          ],
+        },
+      });
+    });
+
+    expect(readRowSummaries()).toEqual({
+      "s-a": "爱为何物?",
+      "s-b": "共 19 条消息",
+      "s-c": "实时回复已完成，检查全部通过。",
+    });
   });
 });

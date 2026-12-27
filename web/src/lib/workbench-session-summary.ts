@@ -1,4 +1,4 @@
-import type { HermesMessagePart, MessagesResponse, SessionSummary } from "@hermes/protocol";
+import type { SessionSummary } from "@hermes/protocol";
 import type { ChatSessionSummary, SessionVisualState } from "@/lib/session-activity";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
@@ -117,60 +117,6 @@ function cleanSummaryCandidate(raw: string | null | undefined): string {
   return stripMarkdownPreview(trimmed, SUMMARY_MAX_LENGTH);
 }
 
-function textFromUiParts(parts: readonly HermesMessagePart[]): string {
-  const chunks: string[] = [];
-  for (const part of parts) {
-    if (part.type === "text" && part.text.trim()) {
-      chunks.push(part.text);
-    } else if (part.type === "notice" && part.text.trim()) {
-      chunks.push(part.text);
-    }
-  }
-  return chunks.join(" ").trim();
-}
-
-/**
- * Extract a clean single-line summary from a cached `MessagesResponse`,
- * preferring the latest assistant reply and falling back to the latest message.
- */
-export function extractLatestMessagePreviewFromResponse(
-  response: MessagesResponse | undefined,
-): string {
-  if (!response) return "";
-
-  if (response.ui_messages && response.ui_messages.length > 0) {
-    for (let i = response.ui_messages.length - 1; i >= 0; i -= 1) {
-      const msg = response.ui_messages[i];
-      if (msg.role !== "assistant") continue;
-      const cleaned = cleanSummaryCandidate(textFromUiParts(msg.parts));
-      if (cleaned) return cleaned;
-    }
-    for (let i = response.ui_messages.length - 1; i >= 0; i -= 1) {
-      const msg = response.ui_messages[i];
-      if (msg.role !== "user") continue;
-      const cleaned = cleanSummaryCandidate(textFromUiParts(msg.parts));
-      if (cleaned) return cleaned;
-    }
-  }
-
-  if (response.messages && response.messages.length > 0) {
-    for (let i = response.messages.length - 1; i >= 0; i -= 1) {
-      const msg = response.messages[i];
-      if (msg.role !== "assistant") continue;
-      const cleaned = cleanSummaryCandidate(msg.content);
-      if (cleaned) return cleaned;
-    }
-    for (let i = response.messages.length - 1; i >= 0; i -= 1) {
-      const msg = response.messages[i];
-      if (msg.role !== "user") continue;
-      const cleaned = cleanSummaryCandidate(msg.content);
-      if (cleaned) return cleaned;
-    }
-  }
-
-  return "";
-}
-
 function normalizeComparable(value: string): string {
   return value.replace(/\s+/g, " ").replace(/[.…]+$/g, "").trim().toLowerCase();
 }
@@ -190,7 +136,6 @@ function isDistinctFromTitle(candidate: string, title: string): boolean {
 
 export interface ResolveWorkbenchRowSummaryOptions {
   title?: string;
-  cachedMessages?: MessagesResponse;
   runtimeSummary?: ChatSessionSummary;
 }
 
@@ -200,8 +145,8 @@ type SessionWithOptionalActivityDescription = SessionSummary & {
 
 /**
  * Resolve the second-line summary text for a workbench session row.
- * Never returns a timestamp — always returns either a live semantic status
- * phrase or a cleaned single-line message/fallback summary.
+ * Never returns a timestamp and never reads hover-prefetched `session-messages`
+ * query cache, so initial render and post-hover display stay strictly identical.
  */
 export function resolveWorkbenchRowSummary(
   session: SessionWithOptionalActivityDescription,
@@ -234,12 +179,10 @@ export function resolveWorkbenchRowSummary(
     case "completed": {
       const title = opts.title ?? sessionDisplayTitle(session);
 
-      // 1. Loaded latest message in runtime store or TanStack Query cache
+      // 1. Live settled message in the in-memory runtime store (only populated
+      //    for sessions that actually ran in this app session).
       const fromRuntime = cleanSummaryCandidate(opts.runtimeSummary?.latestMessagePreview);
       if (fromRuntime) return fromRuntime;
-
-      const fromQueryCache = extractLatestMessagePreviewFromResponse(opts.cachedMessages);
-      if (fromQueryCache) return fromQueryCache;
 
       // 2. Backend last_activity_description if available
       const fromActivityDesc = cleanSummaryCandidate(session.last_activity_description);

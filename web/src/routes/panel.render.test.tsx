@@ -72,7 +72,7 @@ describe("PanelRoute 首页精简画布", () => {
     expect(screen.queryByRole("heading", { name: "正在执行" })).toBeNull();
   });
 
-  it("存在活跃运行中的对话时轻量展示正在执行卡片", () => {
+  it("存在活跃运行中的对话时首页不再重复渲染正在执行卡片，保持 Hero 与输入框居中", () => {
     state.sessions = [
       makeSession("s-running", "正在执行的分析任务", { ended_at: null }),
     ];
@@ -86,8 +86,11 @@ describe("PanelRoute 首页精简画布", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByRole("heading", { name: "正在执行" })).toBeTruthy();
-    expect(screen.getByText("正在执行的分析任务")).toBeTruthy();
+    expect(screen.getByTestId("home-origami-wing-art")).toBeTruthy();
+    expect(screen.getByTestId("panel-composer")).toBeTruthy();
+    expect(screen.getByText(/1 个对话进行中/)).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "正在执行" })).toBeNull();
+    expect(screen.queryByText("正在执行的分析任务")).toBeNull();
     expect(screen.queryByRole("heading", { name: "最近对话" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "当前状态" })).toBeNull();
   });

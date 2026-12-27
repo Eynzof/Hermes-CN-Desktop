@@ -970,30 +970,24 @@
   color: var(--h-text-2);
   font-size: 12px;
   line-height: 16px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .thinkingMeta {
   display: inline-flex;
   align-items: baseline;
+  flex: 0 0 auto;
   gap: 8px;
   font-family: var(--h-font-mono);
   font-size: 12px;
   line-height: 16px;
   font-variant-numeric: tabular-nums;
   color: var(--h-text-3);
-  animation: fadeIn 0.3s ease;
-}
-
-.thinkingModel {
-  max-width: 160px;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.thinkingSep {
-  opacity: 0.6;
+  animation: fadeIn 0.3s ease;
 }
 
 .thinkingTimer {

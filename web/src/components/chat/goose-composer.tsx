@@ -31,8 +31,6 @@ import {
 import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
 import type { ModelOptionsResult } from "@hermes/protocol";
 import { fileNameFromPath } from "@/lib/composer-prompt";
-import { formatElapsedTimer } from "@/lib/format";
-import { useLiveLoadingPlaceholder } from "@/hooks/use-composer-timer";
 import { subscribeModelOptionsInvalidation } from "@/lib/model-options-cache";
 import { truncateMiddle } from "@/lib/truncate-middle";
 import {
@@ -185,7 +183,7 @@ interface GooseComposerProps {
   /** Keyboard shortcut for submitting; defaults to the global composer setting. */
   submitShortcut?: ComposerSubmitShortcut;
   loadingPlaceholder?: string;
-  /** Live 1Hz placeholder prefix updated directly via DOM ref (0 React re-renders). */
+  /** Static placeholder prefix shown while loading (elapsed time lives in the telemetry ribbon). */
   loadingPlaceholderPrefix?: string;
   loadingTurnStartedAt?: number;
   modelPicker?: ComposerModelPickerProps;
@@ -287,7 +285,6 @@ export function GooseComposer({
   headerExtra,
   loadingPlaceholder,
   loadingPlaceholderPrefix,
-  loadingTurnStartedAt,
   hints,
   submitShortcut,
   modelPicker,
@@ -1512,16 +1509,10 @@ export function GooseComposer({
   const voiceButtonDisabled = controlsDisabled || voiceStatus === "transcribing" || !sttEnabled;
   const telemetryRibbon = useTelemetryRibbonState(isBig ? null : telemetry);
   const showExpandedRibbon = Boolean(!isBig && telemetry && telemetryRibbon.visible && !telemetryRibbon.collapsed);
-  useLiveLoadingPlaceholder(
-    textareaRef,
-    Boolean(loading && !loadingPlaceholder && loadingPlaceholderPrefix && loadingTurnStartedAt),
-    loadingPlaceholderPrefix,
-    loadingTurnStartedAt,
-  );
   const resolvedLoadingPlaceholder =
     loadingPlaceholder ||
-    (loadingPlaceholderPrefix && loadingTurnStartedAt
-      ? `${loadingPlaceholderPrefix} · ${formatElapsedTimer(Math.max(0, Date.now() - loadingTurnStartedAt))}`
+    (loadingPlaceholderPrefix
+      ? `${loadingPlaceholderPrefix.replace(/[…]+$/u, "")}…`
       : "Hermes 正在回复…");
 
   return (

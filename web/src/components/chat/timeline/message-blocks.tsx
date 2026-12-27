@@ -5,7 +5,6 @@ import { CtrlChevronRightIcon } from "@hermes/icons";
 import type { SessionUsageResult } from "@hermes/protocol";
 import { showReasoningAtom } from "@/stores/ui";
 import { cliDelegationsByToolIdAtom } from "@/stores/cli-delegations";
-import { truncateMiddle } from "@/lib/truncate-middle";
 import { formatElapsedTimer, formatTokens } from "@/lib/format";
 import type { ChatMessage } from "../chat-types";
 import { CliDelegationCard, entryFromChatTool } from "../cli-delegation-card";
@@ -59,6 +58,8 @@ export interface ProgressBlockProps {
   sessionUsage?: SessionUsageResult | null;
   progressModel?: string;
   progressText?: string;
+  /** Transient runtime status phrase (e.g. `正在准备调用 delegate_task...`) folded into the status line. */
+  statusText?: string;
   /** 正文已经开始输出（最后一块是正文）：显示「回复中」而不是「思考中」。 */
   replying?: boolean;
 }
@@ -66,8 +67,8 @@ export interface ProgressBlockProps {
 export function ProgressBlock({
   turnStartedAt,
   sessionUsage,
-  progressModel,
   progressText,
+  statusText,
   replying,
 }: ProgressBlockProps) {
   const [elapsed, setElapsed] = useState(0);
@@ -80,7 +81,12 @@ export function ProgressBlock({
     return () => window.clearInterval(timer);
   }, [turnStartedAt]);
 
-  const label = replying ? "回复中" : localizeProgressLabel(progressText);
+  const trimmedStatus = statusText?.replace(/\s+/g, " ").trim();
+  const label = trimmedStatus
+    ? localizeProgressLabel(trimmedStatus)
+    : replying
+      ? "回复中"
+      : localizeProgressLabel(progressText);
   const elapsedSeconds = Math.floor(elapsed / 1000);
   const showLongHint = elapsedSeconds >= LONG_THINKING_THRESHOLD_S;
 
@@ -90,7 +96,6 @@ export function ProgressBlock({
     sessionUsage.context_used > 0
       ? sessionUsage.context_used
       : undefined;
-  const model = progressModel || sessionUsage?.model;
 
   return (
     <div className={s.progressBlock} role="status" aria-live="polite">
@@ -98,11 +103,9 @@ export function ProgressBlock({
       <span className={s.thinkingLabel}>
         {label}{showLongHint ? "（耗时较长）" : ""}
       </span>
-      {(tokenValue || model) ? (
+      {tokenValue ? (
         <span className={s.thinkingMeta}>
-          {tokenValue ? <span>{formatTokens(tokenValue)} tokens</span> : null}
-          {tokenValue && model ? <span className={s.thinkingSep}>·</span> : null}
-          {model ? <span className={s.thinkingModel}>{truncateMiddle(model, 24)}</span> : null}
+          <span>{formatTokens(tokenValue)} tokens</span>
         </span>
       ) : null}
       <span className={s.thinkingTimer}>{formatElapsedTimer(elapsed)}</span>
@@ -211,6 +214,7 @@ export interface MessageBlocksProps {
   turnStartedAt?: number;
   sessionUsage?: SessionUsageResult | null;
   progressModel?: string;
+  liveStatusMessage?: string;
 }
 
 export function MessageBlocks({
@@ -219,6 +223,7 @@ export function MessageBlocks({
   turnStartedAt,
   sessionUsage,
   progressModel,
+  liveStatusMessage,
 }: MessageBlocksProps) {
   const showReasoning = useAtomValue(showReasoningAtom);
   const cliDelegations = useAtomValue(cliDelegationsByToolIdAtom);
@@ -336,6 +341,7 @@ export function MessageBlocks({
         sessionUsage={sessionUsage}
         progressModel={progressModel}
         progressText={progressPart?.type === "progress" ? progressPart.text : undefined}
+        statusText={liveStatusMessage}
         replying={lastContent?.type === "text" && Boolean(lastContent.text.trim())}
       />,
     );
