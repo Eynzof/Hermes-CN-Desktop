@@ -26,6 +26,8 @@ import {
   managementProfileAtom,
   profileSwitchingAtom,
 } from "@/stores/ui";
+import { agentRosterKey, updateAgentMeta } from "@/hooks/use-agents";
+import { botMetaOf, fetchRoster, type RosterProfile } from "@/lib/bots/roster";
 import {
   ActiveProfileResponse,
   MutationOkResponse,
@@ -381,14 +383,39 @@ export interface SetProfileModelInput {
 export function useSetProfileModel() {
   const qc = useQueryClient();
   return useMutation<ProfileModelUpdateResponse, Error, SetProfileModelInput>({
-    mutationFn: ({ name, provider, model }) =>
-      putJSON(
+    mutationFn: async ({ name, provider, model }) => {
+      const response = await putJSON(
         profilePath(name, "/model"),
         { provider, model },
         ProfileModelUpdateResponse,
-      ),
+      );
+      // 若该档案带有 ui_meta['hermes-bots'].followDefaultModel === true，
+      // 手动指定模型时同步置为 false，避免后续仍跟随默认档案覆盖。
+      let roster = qc.getQueryData<RosterProfile[]>(agentRosterKey);
+      if (!roster) {
+        try {
+          roster = await qc.fetchQuery({
+            queryKey: agentRosterKey,
+            queryFn: fetchRoster,
+            staleTime: 5_000,
+          });
+        } catch {
+          roster = undefined;
+        }
+      }
+      const matched = roster?.find((row) => row.name === name);
+      if (matched && botMetaOf(matched)?.followDefaultModel === true) {
+        try {
+          await updateAgentMeta(qc, name, { followDefaultModel: false });
+        } catch {
+          // 网关不可用或元数据冲突时不回滚已落盘的模型配置。
+        }
+      }
+      return response;
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["profiles"] });
+      qc.invalidateQueries({ queryKey: agentRosterKey });
       // 改的若是当前档案，model 概览页也要刷新。
       qc.invalidateQueries({ queryKey: ["model-info"] });
     },

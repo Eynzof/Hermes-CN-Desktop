@@ -45,6 +45,8 @@ export interface BotMeta {
   color?: string;
   hidden?: boolean;
   created?: number;
+  /** 是否跟随默认档案的模型；用户手动修改此档案模型时需同步置为 false。 */
+  followDefaultModel?: boolean;
   [key: string]: unknown;
 }
 

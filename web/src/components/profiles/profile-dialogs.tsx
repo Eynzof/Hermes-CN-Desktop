@@ -32,9 +32,11 @@ function errText(err: unknown): string {
 export function ProfileCreateDialog({
   profiles,
   onClose,
+  onCreated,
 }: {
   profiles: ProfileSummary[];
   onClose: () => void;
+  onCreated?: (slug: string) => void;
 }) {
   const create = useCreateProfile();
   const profileDisplay = useProfileDisplayResolver();
@@ -90,6 +92,7 @@ export function ProfileCreateDialog({
           if (trimmedName !== resolvedSlug) {
             setProfileCustomLabel(resolvedSlug, trimmedName);
           }
+          onCreated?.(resolvedSlug);
           onClose();
         },
         onError: (err) => setError(errText(err)),
@@ -241,10 +244,12 @@ export function ProfileRenameDialog({
   profile: p,
   existingNames,
   onClose,
+  onRenamed,
 }: {
   profile: ProfileSummary;
   existingNames: string[];
   onClose: () => void;
+  onRenamed?: (newSlug: string) => void;
 }) {
   const rename = useRenameProfile();
   const profileDisplay = useProfileDisplayResolver();
@@ -296,6 +301,7 @@ export function ProfileRenameDialog({
       {
         onSuccess: () => {
           renameProfileCustomLabel(p.name, trimmed, "");
+          onRenamed?.(trimmed);
           onClose();
         },
         onError: (err) => setError(errText(err)),
@@ -354,9 +360,11 @@ export function ProfileRenameDialog({
 export function ProfileDeleteDialog({
   profile: p,
   onClose,
+  onDeleted,
 }: {
   profile: ProfileSummary;
   onClose: () => void;
+  onDeleted?: (deletedSlug: string) => void;
 }) {
   const del = useDeleteProfile();
   const profileDisplay = useProfileDisplayResolver();
@@ -368,6 +376,7 @@ export function ProfileDeleteDialog({
     del.mutate(p.name, {
       onSuccess: () => {
         removeProfileCustomLabel(p.name);
+        onDeleted?.(p.name);
         onClose();
       },
       onError: (err) => setError(errText(err)),

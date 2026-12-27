@@ -1,0 +1,251 @@
+/* 左侧档案列表栏（Master）样式。全部使用 shared-ui token，严格遵守 4px 栅格。 */
+
+.masterPane {
+  width: 304px;
+  flex-shrink: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--h-line-soft);
+  background: var(--h-bg-canvas);
+  overflow: hidden;
+}
+
+.masterHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 16px 12px;
+  border-bottom: 1px solid var(--h-line-soft);
+  flex-shrink: 0;
+}
+
+.masterTopRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.masterCount {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--h-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.masterActions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.searchShell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--h-control-height-md);
+  padding: 0 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-input);
+  color: var(--h-text);
+  transition: border-color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.searchShell:focus-within {
+  border-color: var(--h-accent-border);
+}
+
+.searchIcon {
+  flex-shrink: 0;
+  color: var(--h-text-3);
+}
+
+.searchInput {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+}
+
+.searchInput::placeholder {
+  color: var(--h-text-3);
+}
+
+.searchClear {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+}
+
+.searchClear:hover {
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
+
+.masterList {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.listEmpty {
+  padding: 24px 16px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--h-text-3);
+  line-height: 1.6;
+}
+
+.listItem {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px;
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-md);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.listItem:hover {
+  background: var(--h-fill-subtle);
+}
+
+.listItem[data-selected="true"] {
+  background: var(--h-fill-selected);
+  border-color: var(--h-line);
+}
+
+.listItemAvatar {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--h-radius-sm);
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.listItemAvatarFallback {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--h-radius-sm);
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.listItemBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.listItemHead {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.listItemTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--h-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.listItemSlug {
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  color: var(--h-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.listItemBadges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.listItemMeta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--h-text-3);
+}
+
+.listItemModel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+}
+
+.listItemSkills {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.dirtyDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--h-warn);
+  flex-shrink: 0;
+}
+
+@media (max-width: 900px) {
+  .masterPane {
+    width: 100%;
+    border-right: none;
+  }
+}

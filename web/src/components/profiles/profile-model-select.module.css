@@ -18,6 +18,6 @@
   z-index: 1;
 }
 
-.selectWithBrand {
+.selectShell .selectWithBrand[data-size] {
   padding-left: 32px;
 }

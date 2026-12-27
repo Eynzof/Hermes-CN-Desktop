@@ -92,7 +92,7 @@ export function ProfileActionsMenu({
           </Popover.Close>
           <Popover.Close asChild>
             <button type="button" role="menuitem" onClick={onEditSoul}>
-              <SysLogsIcon size={12} /> 编辑 SOUL.md
+              <SysLogsIcon size={12} /> 编辑人格（SOUL.md）
             </button>
           </Popover.Close>
           <Popover.Close asChild>
