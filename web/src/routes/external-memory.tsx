@@ -1,5 +1,5 @@
 import { Navigate } from "react-router-dom";
-import { BrainCircuit, Database, SlidersHorizontal } from "lucide-react";
+import { AiDatabaseIcon, AiMemoryExtIcon, UiSlidersIcon } from "@hermes/icons";
 import { useSupportedMemoryProviders } from "@/hooks/use-memory-provider-support";
 import { MemoryBackendsPanel } from "@/components/memory/memory-backends-panel";
 import { MEMORY_BACKEND_META } from "@/components/memory/memory-backend-utils";
@@ -19,7 +19,7 @@ const PAGE_COPY = {
     eyebrow: "Hermes Agent 外置记忆",
     heading: "外置记忆配置",
     description: "查看当前档案启用的记忆后端及总体状态，并进入外置记忆后端完成接入配置。",
-    icon: SlidersHorizontal,
+    icon: UiSlidersIcon,
   },
   openviking: {
     title: "OpenViking",
@@ -27,7 +27,7 @@ const PAGE_COPY = {
     eyebrow: "Hermes Agent 外置记忆",
     heading: "OpenViking 连接与监控",
     description: MEMORY_BACKEND_META.openviking.description,
-    icon: Database,
+    icon: AiDatabaseIcon,
   },
   hindsight: {
     title: "Hindsight",
@@ -35,7 +35,7 @@ const PAGE_COPY = {
     eyebrow: "Hermes Agent 外置记忆",
     heading: "Hindsight 连接与监控",
     description: MEMORY_BACKEND_META.hindsight.description,
-    icon: BrainCircuit,
+    icon: AiMemoryExtIcon,
   },
 } as const;
 

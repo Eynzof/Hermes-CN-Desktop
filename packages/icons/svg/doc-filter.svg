@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" data-hermes-icon="doc-filter">
+  <g class="h-icon-tone" fill="currentColor" fill-opacity="0.11" style="fill-opacity: var(--h-icon-duotone-opacity, 0.11)" stroke="none">
+    <path d="M4 5.2h16l-6.2 7.2v6.2l-3.6-1.8v-4.4L4 5.2Z"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 5.2h16l-6.2 7.2v6.2l-3.6-1.8v-4.4L4 5.2Z"/>
+  </g>
+</svg>

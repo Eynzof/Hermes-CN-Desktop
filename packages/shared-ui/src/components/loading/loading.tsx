@@ -1,4 +1,5 @@
 import { type ReactNode } from "react";
+import { CtrlSpinnerIcon } from "@hermes/icons";
 import { cn } from "../../utils/cn";
 import s from "./loading.module.css";
 
@@ -12,26 +13,11 @@ export interface LoadingIndicatorProps {
 
 export function LoadingIndicator({ size = "sm", className }: LoadingIndicatorProps) {
   return (
-    <svg
+    <CtrlSpinnerIcon
       className={cn(s.indicator, className)}
       data-size={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      aria-hidden="true"
       focusable="false"
-    >
-      <path d="M12 6V3" />
-      <path d="m16.25 7.75 2.15-2.15" />
-      <path d="M18 12h3" />
-      <path d="m16.25 16.25 2.15 2.15" />
-      <path d="M12 18v3" />
-      <path d="m7.75 16.25-2.15 2.15" />
-      <path d="M6 12H3" />
-      <path d="m7.75 7.75-2.15-2.15" />
-    </svg>
+    />
   );
 }
 

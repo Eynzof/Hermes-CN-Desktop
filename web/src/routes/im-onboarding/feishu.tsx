@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ExternalLink, RefreshCw, Save, ScanLine, XCircle } from "lucide-react";
+import {
+  ChatSaveIcon,
+  ImQrScanIcon,
+  ImRefreshIcon,
+  NavExternalIcon,
+  SysFailIcon,
+} from "@hermes/icons";
 import type {
   ImOnboardingApplyResult,
   ImOnboardingBeginResult,
@@ -79,7 +85,7 @@ function FeishuBackendChecklist({ groupEnabled }: { groupEnabled: boolean }) {
             : "扫码只是把应用信息带回来。还要在飞书后台打开机器人、订阅消息事件、开启发送权限，最后发布一次版本，私聊才能用。"}</p>
         </div>
         <button className={`${s.btn} ${s.externalBtn}`} type="button" onClick={() => openExternal(FEISHU_DEVELOPER_URL)}>
-          <ExternalLink size={16} />打开飞书开发者后台
+          <NavExternalIcon size={16} />打开飞书开发者后台
         </button>
       </div>
 
@@ -135,7 +141,7 @@ export function FeishuScanSaveAction({ ready, busy, onSave }: {
         disabled={busy || !ready}
         aria-describedby={ready ? undefined : "feishu-scan-save-hint"}
       >
-        <Save size={16} />保存并启动网关
+        <ChatSaveIcon size={16} />保存并启动网关
       </button>
       {!ready && <small id="feishu-scan-save-hint" className={s.scopeNote}>请先完成扫码确认并设置访问策略，再保存新连接。</small>}
     </div>
@@ -337,7 +343,7 @@ export function FeishuRoute() {
               startBusy={begin.isPending}
             />
           </div>
-          <div className={s.sectionActions}><button className={s.btn} onClick={start} disabled={busy}><ScanLine size={16} />生成二维码</button><button className={s.btn} onClick={pollOnce} disabled={!flow || busy}><RefreshCw size={16} />立即检查</button></div>
+          <div className={s.sectionActions}><button className={s.btn} onClick={start} disabled={busy}><ImQrScanIcon size={16} />生成二维码</button><button className={s.btn} onClick={pollOnce} disabled={!flow || busy}><ImRefreshIcon size={16} />立即检查</button></div>
 
           <SectionTitle num="[ STEP 02 ]" title="保存设置并启动网关" meta="只更新当前档案；之后还要到飞书后台按提示操作" />
           <section className={s.section}>
@@ -414,7 +420,7 @@ export function FeishuRoute() {
             asking={diagnosticPending}
             askError={diagnosticError}
           />
-          {(begin.error || poll.error || apply.error || stateQuery.error) && <div className={s.errorBox}><XCircle size={16} />{textFromError(begin.error || poll.error || apply.error || stateQuery.error)}</div>}
+          {(begin.error || poll.error || apply.error || stateQuery.error) && <div className={s.errorBox}><SysFailIcon size={16} />{textFromError(begin.error || poll.error || apply.error || stateQuery.error)}</div>}
         </main>
       </div>
     </SectionShell>

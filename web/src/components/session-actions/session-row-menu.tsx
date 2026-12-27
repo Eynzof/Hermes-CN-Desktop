@@ -1,18 +1,18 @@
 import { useState } from "react";
 import { Popover } from "@hermes/shared-ui";
 import {
-  Archive,
-  ArchiveRestore,
-  ChevronLeft,
-  ChevronRight,
-  Download,
-  Edit3,
-  FolderInput,
-  GitFork,
-  Pin,
-  PinOff,
-  Trash2,
-} from "lucide-react";
+  ChatArchiveIcon,
+  ChatDeleteIcon,
+  ChatEditIcon,
+  ChatForkIcon,
+  ChatPinIcon,
+  ChatPinOffIcon,
+  ChatUnarchiveIcon,
+  CtrlChevronLeftIcon,
+  CtrlChevronRightIcon,
+  DocDownloadIcon,
+  DocFolderMoveIcon,
+} from "@hermes/icons";
 import s from "./session-actions.module.css";
 
 export interface SessionMoveTarget {
@@ -45,15 +45,15 @@ function MoveToProject({ targets, currentProjectId, disabled, onMove }: MoveToPr
         disabled={disabled}
         onClick={() => setOpen(true)}
       >
-        <FolderInput size={12} /> 移到项目
-        <ChevronRight size={12} className={s.menuTrailing} aria-hidden />
+        <DocFolderMoveIcon size={12} /> 移到项目
+        <CtrlChevronRightIcon size={12} className={s.menuTrailing} aria-hidden />
       </button>
     );
   }
   return (
     <div role="group" aria-label="移到项目" className={s.menuGroup}>
       <button type="button" role="menuitem" onClick={() => setOpen(false)}>
-        <ChevronLeft size={12} /> 移到项目
+        <CtrlChevronLeftIcon size={12} /> 移到项目
       </button>
       {candidates.length === 0 ? (
         <button type="button" role="menuitem" disabled>没有其他项目</button>
@@ -130,18 +130,18 @@ export function SessionRowMenu({
       >
         <Popover.Close asChild>
           <button type="button" onClick={onTogglePin} role="menuitem" disabled={disabled}>
-            {pinned ? <PinOff size={12} /> : <Pin size={12} />}
+            {pinned ? <ChatPinOffIcon size={12} /> : <ChatPinIcon size={12} />}
             {pinned ? "取消置顶" : "置顶"}
           </button>
         </Popover.Close>
         <Popover.Close asChild>
           <button type="button" onClick={onRename} role="menuitem" disabled={disabled}>
-            <Edit3 size={12} /> 重命名
+            <ChatEditIcon size={12} /> 重命名
           </button>
         </Popover.Close>
         <Popover.Close asChild>
           <button type="button" onClick={onBranch} role="menuitem" disabled={disabled}>
-            <GitFork size={12} /> 分叉
+            <ChatForkIcon size={12} /> 分叉
           </button>
         </Popover.Close>
         {moveTargets && onMoveToProject ? (
@@ -154,17 +154,17 @@ export function SessionRowMenu({
         ) : null}
         <Popover.Close asChild>
           <button type="button" onClick={onExport} role="menuitem" disabled={disabled}>
-            <Download size={12} /> 导出 JSON
+            <DocDownloadIcon size={12} /> 导出 JSON
           </button>
         </Popover.Close>
         <Popover.Close asChild>
           {archived ? (
             <button type="button" onClick={onUnarchive} role="menuitem" disabled={disabled}>
-              <ArchiveRestore size={12} /> 取消归档
+              <ChatUnarchiveIcon size={12} /> 取消归档
             </button>
           ) : (
             <button type="button" onClick={onArchive} role="menuitem" disabled={disabled}>
-              <Archive size={12} /> 归档
+              <ChatArchiveIcon size={12} /> 归档
             </button>
           )}
         </Popover.Close>
@@ -176,7 +176,7 @@ export function SessionRowMenu({
             data-tone="danger"
             disabled={disabled}
           >
-            <Trash2 size={12} /> 删除
+            <ChatDeleteIcon size={12} /> 删除
           </button>
         </Popover.Close>
       </Popover.Content>

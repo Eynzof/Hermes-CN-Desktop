@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Dialog } from "@hermes/shared-ui";
-import { X } from "lucide-react";
+import { CtrlCloseIcon } from "@hermes/icons";
 import s from "./mcp.module.css";
 
 export interface McpDialogShellProps {
@@ -54,7 +54,7 @@ export function McpDialogShell({
               disabled={busy}
               aria-label="关闭"
             >
-              <X size={16} />
+              <CtrlCloseIcon size={16} />
             </button>
           </div>
           <div className={s.dialogBody}>{children}</div>

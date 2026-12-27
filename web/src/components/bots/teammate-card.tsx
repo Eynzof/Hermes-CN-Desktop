@@ -1,4 +1,4 @@
-import { Bot } from "lucide-react";
+import { NavAgentIcon } from "@hermes/icons";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { useAgents } from "@/hooks/use-agents";
 import type { TeammateIncoming, TeammateReplies, TeammateReply } from "@/lib/bots/teammate-messages";
@@ -26,7 +26,7 @@ export function TeammateCard({ message }: { message: TeammateIncoming | Teammate
     return (
       <div className={s.teammateCard} data-kind="incoming">
         <div className={s.teammateHead}>
-          <Bot size={12} aria-hidden="true" />
+          <NavAgentIcon size={12} aria-hidden="true" />
           <span>
             <span className={s.teammateName}>{message.name}</span> 发来消息
           </span>
@@ -50,7 +50,7 @@ function TeammateReplyCard({ message }: { message: TeammateReply }) {
   return (
     <div className={s.teammateCard} data-kind="reply" data-failed={failed ? "true" : undefined}>
       <div className={s.teammateHead}>
-        <Bot size={12} aria-hidden="true" />
+        <NavAgentIcon size={12} aria-hidden="true" />
         <span>
           <span className={s.teammateName}>{name}</span> {failed ? "没有回复" : "回复了"}
         </span>

@@ -65,6 +65,7 @@ LF_REQUIRED_FILES = [
     "Cargo.toml",
     "tauri.conf.json",
     "web/package.json",
+    "packages/icons/package.json",
     "packages/protocol/package.json",
     "packages/shared-ui/package.json",
     "legal/EULA.zh-CN.rtf",

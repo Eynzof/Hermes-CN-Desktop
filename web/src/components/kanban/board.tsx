@@ -15,24 +15,24 @@ import {
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Bug,
-  ChevronLeft,
-  Filter,
-  FolderKanban,
-  Gauge,
-  Link2,
-  ListChecks,
-  MessageSquare,
-  Network,
-  Plus,
-  Search,
-  Trash2,
-  TriangleAlert,
-  Unplug,
-  X,
-  ExternalLink,
-  CheckSquare,
-} from "lucide-react";
+  ChatDeleteIcon,
+  ChatSearchIcon,
+  CtrlCheckboxIcon,
+  CtrlChevronLeftIcon,
+  CtrlCloseIcon,
+  CtrlPlusIcon,
+  DocChecklistIcon,
+  DocFilterIcon,
+  DocLinkIcon,
+  ImChatBubbleIcon,
+  ImDisconnectIcon,
+  ImNetworkIcon,
+  NavExternalIcon,
+  NavKanbanIcon,
+  SysDebugIcon,
+  SysGaugeIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
 import { Button, Input, LoadingState, Select, Textarea } from "@hermes/shared-ui";
 import { TopBar } from "@/components/top-bar/top-bar";
 import {
@@ -202,28 +202,28 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
       ) : null}
       {task.status === "blocked" && task.block_kind ? (
         <span className={cx(s.meta, s.dangerText)} title={K.blockKindTip(task.block_kind)}>
-          <Bug size={12} aria-hidden="true" />
+          <SysDebugIcon size={12} aria-hidden="true" />
           {task.block_kind}
         </span>
       ) : null}
       {unassignedReady && !fallback ? (
         <span className={cx(s.meta, s.warnText)} title={K.wontRunTip}>
-          <Unplug size={12} aria-hidden="true" />
+          <ImDisconnectIcon size={12} aria-hidden="true" />
           {K.wontRun}
         </span>
       ) : null}
       <div className={s.cardFooterRight}>
         {typeof task.priority === "number" && task.priority > 0 ? <PriorityGlyph priority={task.priority} /> : null}
         {task.progress && task.progress.total > 0 ? (
-          <Meta icon={<ListChecks size={12} aria-hidden="true" />}>
+          <Meta icon={<DocChecklistIcon size={12} aria-hidden="true" />}>
             {task.progress.done}/{task.progress.total}
           </Meta>
         ) : null}
-        {task.comment_count ? <Meta icon={<MessageSquare size={12} aria-hidden="true" />}>{task.comment_count}</Meta> : null}
-        {links > 0 ? <Meta icon={<Link2 size={12} aria-hidden="true" />}>{links}</Meta> : null}
+        {task.comment_count ? <Meta icon={<ImChatBubbleIcon size={12} aria-hidden="true" />}>{task.comment_count}</Meta> : null}
+        {links > 0 ? <Meta icon={<DocLinkIcon size={12} aria-hidden="true" />}>{links}</Meta> : null}
         {task.warnings && task.warnings.count > 0 ? (
           <span className={cx(s.meta, s.dangerText)}>
-            <TriangleAlert size={12} aria-hidden="true" />
+            <SysWarnIcon size={12} aria-hidden="true" />
             {task.warnings.count}
           </span>
         ) : null}
@@ -293,11 +293,11 @@ function Card({
       menu={
         <>
           <MenuItem onSelect={() => onOpen(task.id)}>
-            <ExternalLink size={12} aria-hidden="true" />
+            <NavExternalIcon size={12} aria-hidden="true" />
             {K.open}
           </MenuItem>
           <MenuItem onSelect={() => onToggleSelect(task.id)}>
-            {selected ? <X size={12} aria-hidden="true" /> : <CheckSquare size={12} aria-hidden="true" />}
+            {selected ? <CtrlCloseIcon size={12} aria-hidden="true" /> : <CtrlCheckboxIcon size={12} aria-hidden="true" />}
             {selected ? K.deselect : K.select(MOD_LABEL)}
           </MenuItem>
           <MenuSeparator />
@@ -311,7 +311,7 @@ function Card({
             ))}
           <MenuSeparator />
           <MenuItem danger onSelect={() => onDelete(task.id)}>
-            <Trash2 size={12} aria-hidden="true" />
+            <ChatDeleteIcon size={12} aria-hidden="true" />
             {K.delete}
           </MenuItem>
         </>
@@ -454,7 +454,7 @@ function Column({
         </span>
         <span className={s.count}>{column.tasks.length}</span>
         <button type="button" className={cx(s.iconButton, s.columnCollapse)} aria-label={K.collapse(label)} title={K.collapse(label)} onClick={onToggle}>
-          <ChevronLeft size={12} />
+          <CtrlChevronLeftIcon size={12} />
         </button>
       </header>
       <div className={s.columnBody}>
@@ -473,7 +473,7 @@ function Column({
         {/* 系统占用的列没有“+”：不能直接建到系统状态里。 */}
         {!locked ? (
           <button type="button" aria-label={K.newTaskIn(label)} className={s.laneAdd} onClick={() => onAdd(column.name)}>
-            <Plus size={12} />
+            <CtrlPlusIcon size={12} />
           </button>
         ) : null}
         {column.tasks.length === 0 ? <div className={s.columnEmpty}>{K.empty}</div> : null}
@@ -610,7 +610,7 @@ function NewTaskDialog({
                 size="xs"
                 variant="ghost"
                 title={K.estimateTip}
-                leadingIcon={<Gauge size={12} />}
+                leadingIcon={<SysGaugeIcon size={12} />}
                 loading={estMut.isPending}
                 disabled={!title.trim() || estMut.isPending}
                 onClick={() => estMut.mutate()}
@@ -819,7 +819,7 @@ function FilterMenu({
       label={K.filters}
       trigger={
         <button type="button" className={s.iconButton} data-active={active ? "true" : undefined} aria-label={K.filters} title={K.filters}>
-          <Filter size={16} />
+          <DocFilterIcon size={16} />
         </button>
       }
     >
@@ -993,7 +993,7 @@ function SelectionBar({
           {K.delete}
         </Button>
         <button type="button" className={s.iconButton} aria-label={K.clearSelection} title={K.clearSelection} onClick={onClear}>
-          <X size={12} />
+          <CtrlCloseIcon size={12} />
         </button>
       </div>
     </div>
@@ -1199,9 +1199,9 @@ export function KanbanBoardPage() {
               title={K.orchestrationSettings}
               onClick={() => setSettingsOpen(!settingsOpen)}
             >
-              <Network size={16} />
+              <ImNetworkIcon size={16} />
             </button>
-            <Button variant="solid" tone="accent" size="sm" leadingIcon={<Plus size={16} />} onClick={() => setAddStatus("triage")}>
+            <Button variant="solid" tone="accent" size="sm" leadingIcon={<CtrlPlusIcon size={16} />} onClick={() => setAddStatus("triage")}>
               {K.newTask}
             </Button>
           </div>
@@ -1221,11 +1221,11 @@ export function KanbanBoardPage() {
           />
         ) : null}
         <label className={s.search}>
-          <Search size={12} aria-hidden="true" />
+          <ChatSearchIcon size={12} aria-hidden="true" />
           <input aria-label={K.filterCards} placeholder={K.filterCards} value={search} onChange={(event) => setSearch(event.target.value)} />
           {search ? (
             <button type="button" className={s.iconButton} aria-label="清除筛选" onClick={() => setSearch("")}>
-              <X size={12} />
+              <CtrlCloseIcon size={12} />
             </button>
           ) : null}
         </label>
@@ -1248,9 +1248,9 @@ export function KanbanBoardPage() {
       ) : total === 0 ? (
         <div className={s.center}>
           <div className={s.empty}>
-            <FolderKanban size={20} aria-hidden="true" />
+            <NavKanbanIcon size={20} aria-hidden="true" />
             <p>{search || tenant || assignee ? K.noMatch : K.noTasks}</p>
-            <Button size="sm" variant="outline" leadingIcon={<Plus size={12} />} onClick={() => setAddStatus("triage")}>
+            <Button size="sm" variant="outline" leadingIcon={<CtrlPlusIcon size={12} />} onClick={() => setAddStatus("triage")}>
               {K.newTask}
             </Button>
           </div>

@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
-  ArrowUpCircle,
-  ArrowUpRight,
-  Check,
-  Download,
-  RefreshCw,
-  Settings2,
-  ShieldCheck,
-} from "lucide-react";
+  CtrlCheckIcon,
+  DocDownloadIcon,
+  ImRefreshIcon,
+  NavExternalIcon,
+  SysShieldOkIcon,
+  UiSlidersIcon,
+  UiUpdateIcon,
+} from "@hermes/icons";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { useSoftwareUpdate } from "@/hooks/use-software-update";
@@ -170,7 +170,7 @@ export function UpdatesRoute() {
           <p>获取最新的功能和修复，什么时候安装由你决定。</p>
         </div>
         <Button variant="outline" disabled={busy || !updates.supported} onClick={() => void updates.check()}>
-          {state.phase === "checking" ? <LoadingIndicator size="xs" /> : <RefreshCw size={16} />}
+          {state.phase === "checking" ? <LoadingIndicator size="xs" /> : <ImRefreshIcon size={16} />}
           检查更新
         </Button>
       </header>
@@ -179,7 +179,7 @@ export function UpdatesRoute() {
         <div className={s.statusRow}>
           <div className={s.summary}>
             <span className={s.icon} data-state={available ? "available" : isUpToDate ? "ok" : "idle"}>
-              {isUpToDate ? <Check size={20} /> : <ArrowUpCircle size={20} />}
+              {isUpToDate ? <CtrlCheckIcon size={20} /> : <UiUpdateIcon size={20} />}
             </span>
             <div className={s.summaryCopy}>
               <div className={s.titleLine}>
@@ -293,7 +293,7 @@ export function UpdatesRoute() {
 
         {available && state.phase !== "completed" && (
           <p className={s.impact}>
-            <ShieldCheck size={16} />
+            <SysShieldOkIcon size={16} />
             {updateImpact(state)}
           </p>
         )}
@@ -309,12 +309,12 @@ export function UpdatesRoute() {
                 disabled={busy || (state.development && state.targets.some((t) => t.kind === "app" || t.kind === "ui"))}
                 onClick={() => void updates.apply()}
               >
-                <RefreshCw size={16} />
+                <ImRefreshIcon size={16} />
                 {applyUpdateLabel(state)}
               </Button>
             ) : available && !["waiting", "applying", "completed"].includes(state.phase) ? (
               <Button variant="solid" tone="accent" disabled={busy || !updates.supported} onClick={() => void updates.download()}>
-                <Download size={16} />
+                <DocDownloadIcon size={16} />
                 {state.phase === "error" ? "重新下载" : "下载更新"}
               </Button>
             ) : null}
@@ -364,7 +364,7 @@ export function UpdatesRoute() {
               }}
             >
               全部版本
-              <ArrowUpRight size={12} aria-hidden="true" />
+              <NavExternalIcon size={12} aria-hidden="true" />
             </a>
           </div>
         </div>
@@ -400,7 +400,7 @@ export function UpdatesRoute() {
                       }}
                     >
                       <span>{versionLabel(release.version)}</span>
-                      <ArrowUpRight size={12} aria-hidden="true" />
+                      <NavExternalIcon size={12} aria-hidden="true" />
                     </a>
                   ) : (
                     <span className={s.releaseVersion}>{versionLabel(release.version)}</span>
@@ -438,7 +438,7 @@ export function UpdatesRoute() {
         onToggle={(event) => setAdvanced(event.currentTarget.open)}
       >
         <summary>
-          <Settings2 size={16} />
+          <UiSlidersIcon size={16} />
           <span>高级更新选项</span>
           <small>更新渠道、下载源和组件管理</small>
         </summary>

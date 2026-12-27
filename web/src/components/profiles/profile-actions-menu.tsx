@@ -1,15 +1,15 @@
 import { useRef, useState } from "react";
 import { Popover } from "@hermes/shared-ui";
 import {
-  AlignLeft,
-  Cpu,
-  MoreVertical,
-  Package,
-  Pencil,
-  ScrollText,
-  Terminal,
-  Trash2,
-} from "lucide-react";
+  AiModelIcon,
+  AiTerminalIcon,
+  ChatDeleteIcon,
+  ChatDescIcon,
+  ChatEditIcon,
+  ChatMoreIcon,
+  NavArtifactsIcon,
+  SysLogsIcon,
+} from "@hermes/icons";
 import type { ProfileSummary } from "@hermes/protocol";
 import s from "./profiles.module.css";
 
@@ -69,7 +69,7 @@ export function ProfileActionsMenu({
           className={s.menuTrigger}
           aria-label={`${profile.name} 的操作`}
         >
-          <MoreVertical size={16} />
+          <ChatMoreIcon size={16} />
         </button>
       </Popover.Trigger>
       <Popover.Portal>
@@ -82,22 +82,22 @@ export function ProfileActionsMenu({
         >
           <Popover.Close asChild>
             <button type="button" role="menuitem" onClick={onEditModel}>
-              <Cpu size={12} /> 改模型
+              <AiModelIcon size={12} /> 改模型
             </button>
           </Popover.Close>
           <Popover.Close asChild>
             <button type="button" role="menuitem" onClick={onEditDescription}>
-              <AlignLeft size={12} /> 改描述
+              <ChatDescIcon size={12} /> 改描述
             </button>
           </Popover.Close>
           <Popover.Close asChild>
             <button type="button" role="menuitem" onClick={onEditSoul}>
-              <ScrollText size={12} /> 编辑 SOUL.md
+              <SysLogsIcon size={12} /> 编辑 SOUL.md
             </button>
           </Popover.Close>
           <Popover.Close asChild>
             <button type="button" role="menuitem" onClick={onManageSkills}>
-              <Package size={12} /> 管理技能
+              <NavArtifactsIcon size={12} /> 管理技能
             </button>
           </Popover.Close>
           {/* 不包 Popover.Close：保持菜单打开以便就地显示「已复制」反馈。 */}
@@ -107,7 +107,7 @@ export function ProfileActionsMenu({
             onClick={handleCopyCommand}
             className={copyState === "copied" ? s.menuItemCopied : undefined}
           >
-            <Terminal size={12} />
+            <AiTerminalIcon size={12} />
             {copyState === "copied"
               ? "已复制"
               : copyState === "error"
@@ -120,7 +120,7 @@ export function ProfileActionsMenu({
               <div className={s.menuSep} />
               <Popover.Close asChild>
                 <button type="button" role="menuitem" onClick={onRename}>
-                  <Pencil size={12} /> 重命名
+                  <ChatEditIcon size={12} /> 重命名
                 </button>
               </Popover.Close>
               <Popover.Close asChild>
@@ -132,7 +132,7 @@ export function ProfileActionsMenu({
                   disabled={isActive}
                   title={isActive ? "正在使用的档案不能删除，请先切换到其他档案" : undefined}
                 >
-                  <Trash2 size={12} /> 删除
+                  <ChatDeleteIcon size={12} /> 删除
                 </button>
               </Popover.Close>
             </>

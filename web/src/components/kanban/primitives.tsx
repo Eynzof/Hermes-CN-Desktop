@@ -15,7 +15,12 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import { Check, ChevronDown, TriangleAlert, X } from "lucide-react";
+import {
+  CtrlCheckIcon,
+  CtrlChevronDownIcon,
+  CtrlCloseIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
 import { useNavigate } from "react-router-dom";
 import { Dialog, Popover } from "@hermes/shared-ui";
 import { columnLabel, K } from "@/lib/kanban/text";
@@ -126,7 +131,7 @@ export function MenuItem({
       }}
     >
       {children}
-      {checked ? <Check size={12} className={s.menuCheck} aria-label="已选" /> : null}
+      {checked ? <CtrlCheckIcon size={12} className={s.menuCheck} aria-label="已选" /> : null}
     </button>
   );
 }
@@ -255,7 +260,7 @@ export function Callout({ children, title, tone }: { children?: ReactNode; title
   return (
     <div className={s.callout} style={{ "--kanban-tone": tone } as CSSProperties} role="note">
       <div className={s.calloutTitle}>
-        <TriangleAlert size={12} aria-hidden="true" />
+        <SysWarnIcon size={12} aria-hidden="true" />
         <span>{title}</span>
       </div>
       {children}
@@ -366,7 +371,7 @@ export function StatusMenu({
         >
           <Dot tone={tone} />
           {columnLabel(status)}
-          <ChevronDown size={12} aria-hidden="true" />
+          <CtrlChevronDownIcon size={12} aria-hidden="true" />
         </button>
       }
     >
@@ -442,7 +447,7 @@ export function KanbanToasts() {
               aria-label="关闭提醒"
               onClick={() => dismissKanbanToast(toast.id)}
             >
-              <X size={12} />
+              <CtrlCloseIcon size={12} />
             </button>
           </div>
         </div>

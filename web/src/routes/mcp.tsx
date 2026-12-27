@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Button, LoadingState } from "@hermes/shared-ui";
-import { Plus, RefreshCw, Server } from "lucide-react";
+import { CtrlPlusIcon, ImGatewayIcon, ImRefreshIcon } from "@hermes/icons";
 import type { McpServer, McpTestResult } from "@hermes/protocol";
 import {
   reloadMcp,
@@ -116,7 +116,7 @@ export function McpRoute() {
             <Button
               variant="outline"
               size="sm"
-              leadingIcon={<RefreshCw size={16} />}
+              leadingIcon={<ImRefreshIcon size={16} />}
               loading={reloading}
               onClick={() => runReload("已重新载入 MCP")}
             >
@@ -126,7 +126,7 @@ export function McpRoute() {
               variant="solid"
               tone="accent"
               size="sm"
-              leadingIcon={<Plus size={16} />}
+              leadingIcon={<CtrlPlusIcon size={16} />}
               onClick={() => setEditor({ kind: "add" })}
             >
               添加服务
@@ -150,7 +150,7 @@ export function McpRoute() {
 
       {/* ── 我的 MCP 服务 ── */}
       <div className={s.sectionHead}>
-        <Server size={16} />
+        <ImGatewayIcon size={16} />
         <span className={s.sectionTitle}>我的 MCP 服务</span>
         {!isError && serversQuery.data && (
           <span className={s.sectionCount}>{servers.length}</span>

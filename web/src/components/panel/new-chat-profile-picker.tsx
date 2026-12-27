@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, ChevronDown } from "lucide-react";
+import { CtrlCheckIcon, CtrlChevronDownIcon } from "@hermes/icons";
 import { Popover } from "@hermes/shared-ui";
 import menu from "@/components/sidebar/profile-selector.module.css";
 import s from "./new-chat-profile-picker.module.css";
@@ -37,7 +37,7 @@ export function NewChatProfilePicker({ profiles, launchProfile, value, onChange,
         >
           <span className={s.label}>档案</span>
           <span className={s.name}>{value}</span>
-          <ChevronDown size={12} aria-hidden="true" />
+          <CtrlChevronDownIcon size={12} aria-hidden="true" />
         </button>
       </Popover.Trigger>
       <Popover.Portal>
@@ -56,7 +56,7 @@ export function NewChatProfilePicker({ profiles, launchProfile, value, onChange,
             >
               <span className={menu.menuItemName}>{name}</span>
               {name === launchProfile && <span className={menu.menuItemBadge}>当前</span>}
-              {name === value && <Check size={12} className={menu.menuCheck} />}
+              {name === value && <CtrlCheckIcon size={12} className={menu.menuCheck} />}
             </button>
           ))}
         </Popover.Content>

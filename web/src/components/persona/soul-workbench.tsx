@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { BookmarkPlus, History, Layers, Undo2, X } from "lucide-react";
+import {
+  ChatBookmarkIcon,
+  ChatUndoIcon,
+  CtrlCloseIcon,
+  DocBundleIcon,
+  NavHistoryIcon,
+} from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
 import type { SoulEditor } from "@/hooks/use-soul-editor";
 import { SOUL_CHAR_LIMIT } from "@/hooks/use-soul";
@@ -212,7 +218,7 @@ export function SoulWorkbench({
               type="button"
               variant="outline"
               disabled={content === null}
-              leadingIcon={<BookmarkPlus size={16} />}
+              leadingIcon={<ChatBookmarkIcon size={16} />}
               onClick={() => content !== null && openCreatePreset(content, `保存这个版本的内容（${formatChars(content.length)}）。`)}
             >
               存为预设
@@ -286,7 +292,7 @@ export function SoulWorkbench({
                 type="button"
                 variant="ghost"
                 size="sm"
-                leadingIcon={<Undo2 size={16} />}
+                leadingIcon={<ChatUndoIcon size={16} />}
                 onClick={() =>
                   setConfirm({
                     title: "撤销所有改动？",
@@ -304,7 +310,7 @@ export function SoulWorkbench({
               type="button"
               variant="outline"
               size="sm"
-              leadingIcon={<BookmarkPlus size={16} />}
+              leadingIcon={<ChatBookmarkIcon size={16} />}
               disabled={!text.trim() || Boolean(pendingDraft)}
               onClick={() =>
                 openCreatePreset(
@@ -368,7 +374,7 @@ export function SoulWorkbench({
           <div className={s.banner} data-tone={notice.tone} data-compact="true" role="status">
             <span>{notice.text}</span>
             <button type="button" className={s.iconButton} aria-label="关闭提示" onClick={() => setNotice(null)}>
-              <X size={16} />
+              <CtrlCloseIcon size={16} />
             </button>
           </div>
         )}
@@ -431,7 +437,7 @@ export function SoulWorkbench({
             data-active={sideTab === "presets" ? "true" : undefined}
             onClick={() => setSideTab("presets")}
           >
-            <Layers size={16} /> 预设 <span className={s.tabCount}>{presets.length}</span>
+            <DocBundleIcon size={16} /> 预设 <span className={s.tabCount}>{presets.length}</span>
           </button>
           <button
             type="button"
@@ -440,7 +446,7 @@ export function SoulWorkbench({
             data-active={sideTab === "history" ? "true" : undefined}
             onClick={() => setSideTab("history")}
           >
-            <History size={16} /> 历史版本 <span className={s.tabCount}>{versions.length}</span>
+            <NavHistoryIcon size={16} /> 历史版本 <span className={s.tabCount}>{versions.length}</span>
           </button>
         </div>
 

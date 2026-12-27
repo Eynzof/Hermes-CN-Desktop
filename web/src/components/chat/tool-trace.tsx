@@ -1,18 +1,18 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
-  Atom,
-  Bot,
-  Brain,
-  ChevronRight,
-  FilePenLine,
-  FileText,
-  Globe,
-  ListTodo,
-  Search,
-  Sparkles,
-  Terminal,
-  Wrench,
-} from "lucide-react";
+  AiMemoryIcon,
+  AiReasoningIcon,
+  AiSkillsIcon,
+  AiTerminalIcon,
+  AiToolsIcon,
+  ChatEditIcon,
+  ChatSearchIcon,
+  CtrlChevronRightIcon,
+  DocChecklistIcon,
+  DocHtmlIcon,
+  DocMarkdownIcon,
+  NavAgentIcon,
+} from "@hermes/icons";
 import { CopyButton } from "@/components/ui/copy-button";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { truncateMiddle } from "@/lib/truncate-middle";
@@ -53,26 +53,26 @@ export function formatToolElapsed(ms: number | undefined): string | null {
 function ToolCategoryIcon({ kind }: { kind: ToolSemanticKind }) {
   switch (kind) {
     case "terminal":
-      return <Terminal size={12} strokeWidth={1.75} aria-hidden="true" />;
+      return <AiTerminalIcon size={12} aria-hidden="true" />;
     case "read":
-      return <FileText size={12} strokeWidth={1.75} aria-hidden="true" />;
+      return <DocMarkdownIcon size={12} aria-hidden="true" />;
     case "edit":
-      return <FilePenLine size={12} strokeWidth={1.75} aria-hidden="true" />;
+      return <ChatEditIcon size={12} aria-hidden="true" />;
     case "search":
-      return <Search size={12} strokeWidth={1.75} aria-hidden="true" />;
+      return <ChatSearchIcon size={12} aria-hidden="true" />;
     case "memory":
-      return <Brain size={12} strokeWidth={1.75} aria-hidden="true" />;
+      return <AiMemoryIcon size={12} aria-hidden="true" />;
     case "web":
     case "browser":
-      return <Globe size={12} strokeWidth={1.75} aria-hidden="true" />;
+      return <DocHtmlIcon size={12} aria-hidden="true" />;
     case "skill":
-      return <Sparkles size={12} strokeWidth={1.75} aria-hidden="true" />;
+      return <AiSkillsIcon size={12} aria-hidden="true" />;
     case "todo":
-      return <ListTodo size={12} strokeWidth={1.75} aria-hidden="true" />;
+      return <DocChecklistIcon size={12} aria-hidden="true" />;
     case "agent":
-      return <Bot size={12} strokeWidth={1.75} aria-hidden="true" />;
+      return <NavAgentIcon size={12} aria-hidden="true" />;
     default:
-      return <Wrench size={12} strokeWidth={1.75} aria-hidden="true" />;
+      return <AiToolsIcon size={12} aria-hidden="true" />;
   }
 }
 
@@ -98,7 +98,7 @@ export function ReasoningBlock({
         aria-expanded={open}
         data-open={open}
       >
-        <Atom className={s.reasoningIcon} size={12} strokeWidth={1.75} aria-hidden="true" />
+        <AiReasoningIcon className={s.reasoningIcon} size={12} aria-hidden="true" />
         <span className={s.reasoningTitle}>{streaming ? "正在思考" : "思考"}</span>
         {preview ? (
           <>
@@ -106,7 +106,7 @@ export function ReasoningBlock({
             <span className={s.reasoningPreview}>{preview}</span>
           </>
         ) : null}
-        <ChevronRight className={s.chevron} size={12} strokeWidth={1.75} aria-hidden="true" />
+        <CtrlChevronRightIcon className={s.chevron} size={12} aria-hidden="true" />
       </button>
       {open ? <div className={s.reasoningBody}>{text}</div> : null}
     </div>
@@ -224,7 +224,7 @@ function ToolRow({ tool }: { tool: ChatToolItem }) {
       >
         <span className={s.toolIconWrap} data-status={tool.status}>
           {open && detail.hasDetail ? (
-            <ChevronRight className={s.chevron} size={12} strokeWidth={1.75} aria-hidden="true" />
+            <CtrlChevronRightIcon className={s.chevron} size={12} aria-hidden="true" />
           ) : statusDot ? (
             <span className={s.statusMicroDot} data-status={statusDot} />
           ) : (
@@ -302,7 +302,7 @@ function ToolGroupRow({ tools }: { tools: ChatToolItem[] }) {
       >
         <span className={s.toolIconWrap} data-status="done">
           {open ? (
-            <ChevronRight className={s.chevron} size={12} strokeWidth={1.75} aria-hidden="true" />
+            <CtrlChevronRightIcon className={s.chevron} size={12} aria-hidden="true" />
           ) : (
             <ToolCategoryIcon kind={semantic.kind} />
           )}
@@ -401,10 +401,9 @@ export function ToolActivity({ entries }: { entries: ActivityEntry[] }) {
         aria-expanded={open}
         data-open={open}
       >
-        <ChevronRight
+        <CtrlChevronRightIcon
           className={s.chevron}
           size={12}
-          strokeWidth={1.75}
           aria-hidden="true"
         />
         {showDot ? <span className={s.statusMicroDot} data-status={summary.status} /> : null}

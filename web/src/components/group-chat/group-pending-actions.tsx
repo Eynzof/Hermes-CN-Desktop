@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Button } from "@hermes/shared-ui";
-import { CircleHelp, ShieldAlert, RotateCcw } from "lucide-react";
+import { ImResetIcon, SysHelpIcon, SysShieldAlertIcon } from "@hermes/icons";
 import type { GroupPendingAction, GroupRoomMember } from "@hermes/protocol";
 import { isHandoffMismatch } from "@/lib/group-chat/labels";
 import { memberLabel } from "@/lib/group-chat/roster";
@@ -95,7 +95,7 @@ export function GroupPendingActions({
           return (
             <div key={key} className={s.card} data-kind="approval" data-pending-action="approval" tabIndex={-1}>
               <div className={s.head}>
-                <ShieldAlert size={16} />
+                <SysShieldAlertIcon size={16} />
                 <strong>{nameOf(action.member_id)} 想执行一个需要你确认的操作</strong>
               </div>
               {preview.description ? <div className={s.desc}>{preview.description}</div> : null}
@@ -124,7 +124,7 @@ export function GroupPendingActions({
           return (
             <div key={key} className={s.card} data-kind="retry">
               <div className={s.head}>
-                <RotateCcw size={16} />
+                <ImResetIcon size={16} />
                 <strong>
                   {action.task_id.startsWith("prepare:")
                     ? `${nameOf(action.member_id)} 没能加入讨论`
@@ -183,7 +183,7 @@ export function GroupPendingActions({
           return (
             <div key={key} className={s.card} data-kind="discard">
               <div className={s.head}>
-                <CircleHelp size={16} />
+                <SysHelpIcon size={16} />
                 <strong>{nameOf(action.member_id)} 的回复被打断了</strong>
               </div>
               <div className={s.desc}>

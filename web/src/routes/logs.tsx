@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { Copy, Download, FileJson, RefreshCw, RotateCcw, Search, ShieldCheck } from "lucide-react";
+import {
+  ChatCopyIcon,
+  ChatSearchIcon,
+  DocCodeIcon,
+  DocDownloadIcon,
+  ImRefreshIcon,
+  ImResetIcon,
+  SysShieldOkIcon,
+} from "@hermes/icons";
 import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
 import { CopyButton } from "@/components/ui/copy-button";
 import { useLogs } from "@/hooks/use-logs";
@@ -279,7 +287,7 @@ export function LogsRoute() {
           </FilterGroup>
 
           <label className={s.searchBox}>
-            <Search size={16} aria-hidden="true" />
+            <ChatSearchIcon size={16} aria-hidden="true" />
             <input
               value={searchText}
               onChange={(event) => setSearchText(event.target.value)}
@@ -306,15 +314,15 @@ export function LogsRoute() {
             onClick={() => patchQuery({ redact: !query.redact }, true)}
             title="作用于“复制可见日志”和导出；手动选中复制的内容不受影响。"
           >
-            <ShieldCheck size={12} />
+            <SysShieldOkIcon size={12} />
             {query.redact ? "复制和导出时隐藏敏感信息" : "复制和导出时保留原文"}
           </button>
           <button type="button" className={s.actionButton} onClick={() => void logs.refetch()} disabled={logs.isFetching}>
-            {logs.isFetching ? <LoadingIndicator size="xs" /> : <RefreshCw size={12} />}
+            {logs.isFetching ? <LoadingIndicator size="xs" /> : <ImRefreshIcon size={12} />}
             刷新
           </button>
           <CopyButton className={s.actionButton} text={copyVisibleLogs} disabled={visibleLines.length === 0}>
-            <Copy size={12} />
+            <ChatCopyIcon size={12} />
             复制可见日志
           </CopyButton>
           <button
@@ -323,7 +331,7 @@ export function LogsRoute() {
             onClick={() => void handleExport("log")}
             disabled={visibleLines.length === 0 || exportingFormat !== null}
           >
-            <Download size={12} />
+            <DocDownloadIcon size={12} />
             {exportingFormat === "log" ? "导出中…" : "导出 .log"}
           </button>
           <button
@@ -332,11 +340,11 @@ export function LogsRoute() {
             onClick={() => void handleExport("jsonl")}
             disabled={visibleLines.length === 0 || exportingFormat !== null}
           >
-            <FileJson size={12} />
+            <DocCodeIcon size={12} />
             {exportingFormat === "jsonl" ? "导出中…" : "导出 JSONL"}
           </button>
           <button type="button" className={s.actionButton} onClick={clearFilters}>
-            <RotateCcw size={12} />
+            <ImResetIcon size={12} />
             清空筛选
           </button>
         </section>

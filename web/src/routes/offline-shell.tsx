@@ -1,7 +1,14 @@
 import { useState } from "react";
 import { DebugRoute } from "./debug";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
-import { CircleOff, Compass, ExternalLink, Globe2, HardDrive, Palette } from "lucide-react";
+import {
+  ImDriveIcon,
+  ImNetworkIcon,
+  NavExternalIcon,
+  NavGuideIcon,
+  SysOfflineIcon,
+  UiPaletteIcon,
+} from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
 import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
 import { openExternalUrl } from "@/lib/external-links";
@@ -39,7 +46,7 @@ function ManagedStartupRecovery() {
   return (
     <OfflinePage title="无法连接内置内核" sub="可以重新启动内核，或查看诊断日志找找原因。">
       <div className={s.empty}>
-        <HardDrive size={32} />
+        <ImDriveIcon size={32} />
         <div>
           <Button variant="solid" tone="accent" disabled={restarting} onClick={() => void restart()}>
             {restarting ? "正在启动内核…" : "重新启动内核"}
@@ -65,10 +72,10 @@ function OfflineHome() {
     return (
       <OfflinePage title="外部 Hermes 需要重新登录" sub={`${externalTarget} 可以连通，但登录信息无效。`}>
         <div className={s.empty}>
-          <Globe2 size={32} />
+          <ImNetworkIcon size={32} />
           <h2>地址没问题，需要重新登录</h2>
           <p>请重新登录或更新访问令牌。完成后，桌面端会检查对方的版本，然后进入工作台。</p>
-          <div><Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/connection"; }}><Globe2 size={12} />重新登录</Button></div>
+          <div><Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/connection"; }}><ImNetworkIcon size={12} />重新登录</Button></div>
         </div>
       </OfflinePage>
     );
@@ -78,10 +85,10 @@ function OfflineHome() {
     return (
       <OfflinePage title="外部 Hermes 暂时无法连接" sub={`连不上 ${externalTarget}。`}>
         <div className={s.empty}>
-          <CircleOff size={32} />
+          <SysOfflineIcon size={32} />
           <h2>对方没有响应</h2>
           <p>请检查那台 Hermes 是否在运行、网络是否通畅、地址是否正确。修好后到“连接”页重新测试。</p>
-          <div><Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/connection"; }}><Globe2 size={12} />检查连接</Button></div>
+          <div><Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/connection"; }}><ImNetworkIcon size={12} />检查连接</Button></div>
         </div>
       </OfflinePage>
     );
@@ -92,7 +99,7 @@ function OfflineHome() {
     return (
       <OfflinePage title={incompatible ? "外部 Hermes 的版本不兼容" : "无法确认外部 Hermes 的版本"} sub={externalTarget}>
         <div className={s.empty}>
-          <Globe2 size={32} />
+          <ImNetworkIcon size={32} />
           <h2>{incompatible ? "请检查双方的版本" : "对方返回的版本信息无法识别"}</h2>
           <p>{runtimeConfig?.backendRecoveryDetail}</p>
           <p>可以检查连接、改用内置内核，或者更新桌面端后再试。</p>
@@ -108,10 +115,10 @@ function OfflineHome() {
   return (
     <OfflinePage title="还没有可用的 Hermes" sub="内置内核已停止或已卸载。你可以连接外部 Hermes，或重新启用内置内核。">
       <div className={s.empty}>
-        <CircleOff size={32} />
+        <SysOfflineIcon size={32} />
         <h2>工作台暂时离线</h2>
         <p>对话、模型、技能、MCP 等页面都需要连上 Hermes 才能使用，连上后会自动恢复。</p>
-        <div><Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/guide"; }}><Compass size={12} />打开新手引导</Button></div>
+        <div><Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/guide"; }}><NavGuideIcon size={12} />打开新手引导</Button></div>
       </div>
     </OfflinePage>
   );
@@ -121,8 +128,8 @@ function OfflineAbout() {
   return (
     <OfflinePage title="关于与帮助" sub="离线时也可以访问社区和使用文档。">
       <div className={s.cards}>
-        <article><Globe2 size={20} /><h2>中文社区官网</h2><p>查看最新文档、安装说明和社区联系方式。</p><Button variant="outline" onClick={() => void openExternalUrl("https://hermesagent.org.cn")}><ExternalLink size={12} />打开官网</Button></article>
-        <article><Compass size={20} /><h2>重新选择开始方式</h2><p>选择开箱即用，或者连接你已经部署好的 Hermes。</p><Button variant="outline" onClick={() => { window.location.hash = "#/guide"; }}>打开引导</Button></article>
+        <article><ImNetworkIcon size={20} /><h2>中文社区官网</h2><p>查看最新文档、安装说明和社区联系方式。</p><Button variant="outline" onClick={() => void openExternalUrl("https://hermesagent.org.cn")}><NavExternalIcon size={12} />打开官网</Button></article>
+        <article><NavGuideIcon size={20} /><h2>重新选择开始方式</h2><p>选择开箱即用，或者连接你已经部署好的 Hermes。</p><Button variant="outline" onClick={() => { window.location.hash = "#/guide"; }}>打开引导</Button></article>
       </div>
     </OfflinePage>
   );
@@ -135,12 +142,12 @@ export function OfflineShell() {
       <aside>
         <div className={s.brand}><HermesLogoMark className={s.brandMark} size={32} /><div><strong>Hermes Agent</strong><small>离线控制台</small></div></div>
         <nav>
-          <Link data-active={pathname === "/" ? "true" : undefined} to="/"><CircleOff size={16} />离线状态</Link>
-          <Link data-active={pathname === "/connection" ? "true" : undefined} to="/connection"><Globe2 size={16} />连接</Link>
-          <Link data-active={pathname === "/kernel" ? "true" : undefined} to="/kernel"><HardDrive size={16} />内核</Link>
-          <Link data-active={pathname === "/theme" ? "true" : undefined} to="/theme"><Palette size={16} />主题</Link>
-          <Link data-active={pathname === "/updates" ? "true" : undefined} to="/updates"><HardDrive size={16} />软件更新</Link>
-          <Link data-active={pathname === "/about" ? "true" : undefined} to="/about"><Compass size={16} />关于</Link>
+          <Link data-active={pathname === "/" ? "true" : undefined} to="/"><SysOfflineIcon size={16} />离线状态</Link>
+          <Link data-active={pathname === "/connection" ? "true" : undefined} to="/connection"><ImNetworkIcon size={16} />连接</Link>
+          <Link data-active={pathname === "/kernel" ? "true" : undefined} to="/kernel"><ImDriveIcon size={16} />内核</Link>
+          <Link data-active={pathname === "/theme" ? "true" : undefined} to="/theme"><UiPaletteIcon size={16} />主题</Link>
+          <Link data-active={pathname === "/updates" ? "true" : undefined} to="/updates"><ImDriveIcon size={16} />软件更新</Link>
+          <Link data-active={pathname === "/about" ? "true" : undefined} to="/about"><NavGuideIcon size={16} />关于</Link>
         </nav>
       </aside>
       <main>

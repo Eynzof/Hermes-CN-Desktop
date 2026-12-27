@@ -1,6 +1,12 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Cable, Check, ChevronsUpDown, Globe2, X } from "lucide-react";
+import {
+  CtrlCheckIcon,
+  CtrlChevronsYIcon,
+  CtrlCloseIcon,
+  ImConnectIcon,
+  ImNetworkIcon,
+} from "@hermes/icons";
 import { LoadingState, Popover } from "@hermes/shared-ui";
 import {
   useActiveProfileName,
@@ -56,7 +62,7 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
   // desktop cannot restart it here.
   if (!runtime.isManaged()) {
     const isRemote = runtime.isRemote();
-    const Icon = isRemote ? Globe2 : Cable;
+    const Icon = isRemote ? ImNetworkIcon : ImConnectIcon;
     return (
       <button
         type="button"
@@ -95,7 +101,7 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
             <span className={s.triggerName}>
               {isError ? "不可用" : active}
             </span>
-            <ChevronsUpDown size={12} className={s.triggerChevron} />
+            <CtrlChevronsYIcon size={12} className={s.triggerChevron} />
           </button>
         </Popover.Trigger>
         <Popover.Portal>
@@ -126,7 +132,7 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
                     {p.is_default && (
                       <span className={s.menuItemBadge}>default</span>
                     )}
-                    {isActive && <Check size={12} className={s.menuCheck} />}
+                    {isActive && <CtrlCheckIcon size={12} className={s.menuCheck} />}
                   </button>
                 );
               })
@@ -155,7 +161,7 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
             onClick={() => setRestartHint(null)}
             aria-label="关闭提示"
           >
-            <X size={12} />
+            <CtrlCloseIcon size={12} />
           </button>
         </div>
       )}

@@ -1,21 +1,21 @@
 import { Link, useLocation } from "react-router-dom";
 import {
-  Activity,
-  BookOpen,
-  Brain,
-  Database,
-  FileText,
-  MessageSquare,
-  MessagesSquare,
-  type LucideIcon,
-} from "lucide-react";
+  AiContextIcon,
+  AiDatabaseIcon,
+  AiMemoryIcon,
+  ImChatBubbleIcon,
+  ImChatMultiIcon,
+  NavDocsIcon,
+  SysActivityIcon,
+  type HermesIconComponent,
+} from "@hermes/icons";
 import { WANDER_MEMORY_PATHS } from "@/lib/wander-memory/paths";
 import s from "./debug-sidebar.module.css";
 
 interface WanderMemoryItem {
   label: string;
   path: string;
-  icon: LucideIcon;
+  icon: HermesIconComponent;
   title: string;
 }
 
@@ -23,43 +23,43 @@ export const WANDER_MEMORY_ITEMS: readonly WanderMemoryItem[] = [
   {
     label: "记忆",
     path: WANDER_MEMORY_PATHS.memories,
-    icon: Brain,
+    icon: AiMemoryIcon,
     title: "浏览、搜索、添加与删除 MemOS 记忆条目",
   },
   {
     label: "文件",
     path: WANDER_MEMORY_PATHS.files,
-    icon: Database,
+    icon: AiDatabaseIcon,
     title: "从本地文件目录导入记忆",
   },
   {
     label: "对话导入",
     path: WANDER_MEMORY_PATHS.dialogue,
-    icon: MessageSquare,
+    icon: ImChatBubbleIcon,
     title: "导入历史对话作为记忆",
   },
   {
     label: "聊天",
     path: WANDER_MEMORY_PATHS.chat,
-    icon: MessagesSquare,
+    icon: ImChatMultiIcon,
     title: "带上记忆，和 MemOS 聊天",
   },
   {
     label: "上下文",
     path: WANDER_MEMORY_PATHS.context,
-    icon: FileText,
+    icon: AiContextIcon,
     title: "预览会发给模型的上下文",
   },
   {
     label: "状态",
     path: WANDER_MEMORY_PATHS.status,
-    icon: Activity,
+    icon: SysActivityIcon,
     title: "服务状态、端点与维护操作",
   },
   {
     label: "API 文档",
     path: WANDER_MEMORY_PATHS.api,
-    icon: BookOpen,
+    icon: NavDocsIcon,
     title: "MemOS REST / WS 接口参考",
   },
 ];

@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  ArrowLeft,
-  ArrowRight,
-  CheckCircle2,
-  ExternalLink,
-  Globe2,
-  HeartHandshake,
-  Sparkles,
-} from "lucide-react";
+  AiSkillsIcon,
+  CtrlArrowLeftIcon,
+  CtrlArrowRightIcon,
+  ImNetworkIcon,
+  NavExternalIcon,
+  SysSuccessIcon,
+  UiCommunityIcon,
+} from "@hermes/icons";
 import { Alert, Button, LoadingIndicator } from "@hermes/shared-ui";
 import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
 import { useCommunityFeed } from "@/hooks/use-community-feed";
@@ -114,19 +114,19 @@ export function GuideRoute() {
               disabled={preparing}
             >
               <span className={s.choiceTopline}>
-                <span className={s.choiceIcon}><Sparkles size={24} /></span>
+                <span className={s.choiceIcon}><AiSkillsIcon size={24} /></span>
                 <span className={s.recommendedBadge}>推荐</span>
               </span>
               <strong>开箱即用</strong>
               <span className={s.choiceLead}>第一次用、不熟悉技术配置，或者只想快点开始，就选这个。</span>
               <span className={s.choiceDetail}>
-                <CheckCircle2 size={16} /> 桌面端自动准备好一切，不用操心后台服务
+                <SysSuccessIcon size={16} /> 桌面端自动准备好一切，不用操心后台服务
               </span>
               <span className={s.choiceDetail}>
-                <CheckCircle2 size={16} /> 接下来直接进入模型页，填好 API Key 就能用
+                <SysSuccessIcon size={16} /> 接下来直接进入模型页，填好 API Key 就能用
               </span>
               <span className={s.choiceAction}>
-                {preparing ? <LoadingIndicator size="sm" /> : <ArrowRight size={16} />}
+                {preparing ? <LoadingIndicator size="sm" /> : <CtrlArrowRightIcon size={16} />}
                 {preparing ? "正在为你准备 Hermes…" : "选择开箱即用"}
               </span>
             </button>
@@ -142,19 +142,19 @@ export function GuideRoute() {
               disabled={preparing}
             >
               <span className={s.choiceTopline}>
-                <span className={s.choiceIcon}><Globe2 size={24} /></span>
+                <span className={s.choiceIcon}><ImNetworkIcon size={24} /></span>
                 <span className={s.advancedBadge}>已有用户</span>
               </span>
               <strong>连接已有 Hermes</strong>
               <span className={s.choiceLead}>只有当你已经在本机或服务器上运行着 Hermes 时才选这个。</span>
               <span className={s.choiceDetail}>
-                <CheckCircle2 size={16} /> 你知道现有 Hermes 的访问地址
+                <SysSuccessIcon size={16} /> 你知道现有 Hermes 的访问地址
               </span>
               <span className={s.choiceDetail}>
-                <CheckCircle2 size={16} /> 你有连接用的 Token，或者知道怎么登录
+                <SysSuccessIcon size={16} /> 你有连接用的 Token，或者知道怎么登录
               </span>
               <span className={s.choiceAction}>
-                <ArrowRight size={16} /> 填写已有 Hermes 的连接信息
+                <CtrlArrowRightIcon size={16} /> 填写已有 Hermes 的连接信息
               </span>
             </button>
           </div>
@@ -175,7 +175,7 @@ export function GuideRoute() {
                 <p>它是在这台电脑上运行，还是在另一台电脑或服务器上？</p>
               </div>
               <Button variant="ghost" onClick={() => setChoice(null)}>
-                <ArrowLeft size={16} /> 返回重新选择
+                <CtrlArrowLeftIcon size={16} /> 返回重新选择
               </Button>
             </div>
             <ConnectionSection
@@ -190,7 +190,7 @@ export function GuideRoute() {
           {supportChannel?.image
             ? <img src={supportChannel.image} alt={`Hermes Agent 中文社区${supportChannel.label}二维码`} />
             : <span aria-hidden="true" />}
-          <HeartHandshake size={24} />
+          <UiCommunityIcon size={24} />
           <div>
             <strong>不确定怎么选，也可以来中文社区问我们</strong>
             <span>
@@ -199,7 +199,7 @@ export function GuideRoute() {
             </span>
           </div>
           <button type="button" onClick={() => void openExternalUrl(community.groupsPageUrl)}>
-            <ExternalLink size={12} /> 全部社群入口
+            <NavExternalIcon size={12} /> 全部社群入口
           </button>
         </aside>
       </div>

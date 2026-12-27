@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ChevronLeft,
-  ChevronRight,
-  Download,
-  Maximize2,
-  Minimize2,
-  Printer,
-  StickyNote,
-} from "lucide-react";
+  ChatCollapseIcon,
+  ChatDescIcon,
+  ChatExpandIcon,
+  ChatPrintIcon,
+  CtrlChevronLeftIcon,
+  CtrlChevronRightIcon,
+  DocDownloadIcon,
+} from "@hermes/icons";
 import { useTheme } from "@hermes/shared-ui";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { saveArtifactTextExport } from "@/hooks/use-artifacts";
@@ -150,7 +150,7 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
             disabled={clampedIndex <= 0}
             aria-label="上一页"
           >
-            <ChevronLeft size={12} aria-hidden="true" />
+            <CtrlChevronLeftIcon size={12} aria-hidden="true" />
             上一页
           </button>
           <span className={s.slidesCounter} data-testid="slides-page-counter">
@@ -164,7 +164,7 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
             aria-label="下一页"
           >
             下一页
-            <ChevronRight size={12} aria-hidden="true" />
+            <CtrlChevronRightIcon size={12} aria-hidden="true" />
           </button>
           <span className={s.assetBadge}>{deck.aspect}</span>
         </div>
@@ -177,7 +177,7 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
             aria-pressed={showNotes}
             onClick={() => setShowNotes((v) => !v)}
           >
-            <StickyNote size={12} aria-hidden="true" />
+            <ChatDescIcon size={12} aria-hidden="true" />
             演讲备注
           </button>
           <button
@@ -185,7 +185,7 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
             className={s.slidesToolbarBtn}
             onClick={() => void handleExportHtmlDeck()}
           >
-            <Download size={12} aria-hidden="true" />
+            <DocDownloadIcon size={12} aria-hidden="true" />
             导出 HTML
           </button>
           <button
@@ -193,7 +193,7 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
             className={s.slidesToolbarBtn}
             onClick={handlePrintPdf}
           >
-            <Printer size={12} aria-hidden="true" />
+            <ChatPrintIcon size={12} aria-hidden="true" />
             打印 PDF
           </button>
           <button
@@ -204,12 +204,12 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
           >
             {fullscreen ? (
               <>
-                <Minimize2 size={12} aria-hidden="true" />
+                <ChatCollapseIcon size={12} aria-hidden="true" />
                 退出放映
               </>
             ) : (
               <>
-                <Maximize2 size={12} aria-hidden="true" />
+                <ChatExpandIcon size={12} aria-hidden="true" />
                 全屏放映
               </>
             )}

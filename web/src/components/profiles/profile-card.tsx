@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Badge, Button, StatusDot } from "@hermes/shared-ui";
-import { ArrowRightLeft, Package } from "lucide-react";
+import { CtrlSwapIcon, NavArtifactsIcon } from "@hermes/icons";
 import type { ProfileSummary } from "@hermes/protocol";
 import { ProfileActionsMenu } from "./profile-actions-menu";
 import s from "./profiles.module.css";
@@ -87,7 +87,7 @@ export function ProfileCard({
           )}
           {distribution && (
             <Badge variant="outline" size="sm" title={p.distribution_source ?? undefined}>
-              <Package size={12} /> {distribution}
+              <NavArtifactsIcon size={12} /> {distribution}
             </Badge>
           )}
         </div>
@@ -97,7 +97,7 @@ export function ProfileCard({
               variant="soft"
               tone="accent"
               size="sm"
-              leadingIcon={<ArrowRightLeft size={16} />}
+              leadingIcon={<CtrlSwapIcon size={16} />}
               loading={isSwitching}
               disabled={switchDisabled}
               aria-label={`切换到 ${p.name} 档案`}

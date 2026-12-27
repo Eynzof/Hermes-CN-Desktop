@@ -9,7 +9,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { LoadingState } from "@hermes/shared-ui";
-import { ArrowUp, Folder, X } from "lucide-react";
+import { CtrlArrowUpIcon, CtrlCloseIcon, DocFolderIcon } from "@hermes/icons";
 import type { FsEntry } from "@hermes/protocol";
 import { useFsList } from "@/hooks/use-fs-list";
 import { parentDir } from "@/lib/preview-rail";
@@ -263,7 +263,7 @@ export function WorkspacePickerModal({
             onClick={onCancel}
             aria-label="关闭目录选择"
           >
-            <X aria-hidden="true" />
+            <CtrlCloseIcon aria-hidden="true" />
           </button>
         </div>
 
@@ -298,7 +298,7 @@ export function WorkspacePickerModal({
             aria-label="上一级"
             title="上一级"
           >
-            <ArrowUp aria-hidden="true" />
+            <CtrlArrowUpIcon aria-hidden="true" />
           </button>
           <div className={s.wpBreadcrumb}>
             {breadcrumb.map((crumb, idx) => (
@@ -335,7 +335,7 @@ export function WorkspacePickerModal({
                 onClick={() => setSelectedName(entry.name)}
                 onDoubleClick={() => navigateTo(entry.path)}
               >
-                <Folder className={s.wpEntryIcon} aria-hidden="true" />
+                <DocFolderIcon className={s.wpEntryIcon} aria-hidden="true" />
                 <span className={s.wpEntryName}>{entry.name}</span>
               </button>
             ))

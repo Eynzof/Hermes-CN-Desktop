@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { CheckCircle2, KeyRound, Mic, Play, Save, Volume2 } from "lucide-react";
+import {
+  AiVoiceIcon,
+  ChatPlayIcon,
+  ChatSaveIcon,
+  ChatSpeakerIcon,
+  SysKeyIcon,
+  SysSuccessIcon,
+} from "@hermes/icons";
 import { LoadingIndicator, LoadingState, Select } from "@hermes/shared-ui";
 import type { ConfigSchemaResponse, ElevenLabsVoicesResponse, EnvVarInfo } from "@hermes/protocol";
 import { useConfig, useConfigSchema, useSaveConfig } from "@/hooks/use-config";
@@ -247,7 +254,7 @@ export function VoiceSettingsView({
         </div>
         <div className={s.heroActions}>
           <button type="button" className={s.primaryButton} onClick={onSave} disabled={saving}>
-            {saving ? <LoadingIndicator size="sm" /> : <Save size={16} />}
+            {saving ? <LoadingIndicator size="sm" /> : <ChatSaveIcon size={16} />}
             保存配置
           </button>
         </div>
@@ -258,7 +265,7 @@ export function VoiceSettingsView({
           <div className={s.cardHead}>
             <div>
               <div className={s.cardTitle}>
-                <Mic size={16} />
+                <AiVoiceIcon size={16} />
                 <h3>语音识别（STT）</h3>
               </div>
               <p className={s.cardDesc}>选择把语音转成文字的服务商，输入框的麦克风按钮会用这里的设置。</p>
@@ -285,7 +292,7 @@ export function VoiceSettingsView({
                 placeholder={envConfigured(envVars, sttEnvKey) ? `已配置 ${sttEnvKey}，留空则不变` : `填写 ${sttEnvKey}`}
                 onChange={(event) => onDraftChange?.({ ...draft, sttApiKey: event.target.value })}
               />
-              <span className={s.fieldHint}><KeyRound size={12} /> {sttEnvKey}</span>
+              <span className={s.fieldHint}><SysKeyIcon size={12} /> {sttEnvKey}</span>
             </div>
           ) : null}
 
@@ -298,7 +305,7 @@ export function VoiceSettingsView({
 
           <div className={s.cardActions}>
             <button type="button" className={s.button} onClick={onTestStt} disabled={sttTesting || !draft.sttEnabled}>
-              {sttTesting ? <LoadingIndicator size="sm" /> : <Mic size={16} />}
+              {sttTesting ? <LoadingIndicator size="sm" /> : <AiVoiceIcon size={16} />}
               {sttTesting ? "正在录音…" : "测试识别"}
             </button>
             <MicrophonePermissionRecovery className={s.button} refreshOnDenial={feedback?.message === SAVED_MICROPHONE_BLOCK} onCleared={onPermissionCleared} />
@@ -309,7 +316,7 @@ export function VoiceSettingsView({
           <div className={s.cardHead}>
             <div>
               <div className={s.cardTitle}>
-                <Volume2 size={16} />
+                <ChatSpeakerIcon size={16} />
                 <h3>回复朗读（TTS）</h3>
               </div>
               <p className={s.cardDesc}>选择朗读回复的服务商，消息下方的“朗读”按钮会用这里的设置。</p>
@@ -336,7 +343,7 @@ export function VoiceSettingsView({
                 placeholder={envConfigured(envVars, ttsEnvKey) ? `已配置 ${ttsEnvKey}，留空则不变` : `填写 ${ttsEnvKey}`}
                 onChange={(event) => onDraftChange?.({ ...draft, ttsApiKey: event.target.value })}
               />
-              <span className={s.fieldHint}><KeyRound size={12} /> {ttsEnvKey}</span>
+              <span className={s.fieldHint}><SysKeyIcon size={12} /> {ttsEnvKey}</span>
             </div>
           ) : null}
 
@@ -363,7 +370,7 @@ export function VoiceSettingsView({
           </div>
           <div className={s.cardActions}>
             <button type="button" className={s.button} onClick={onTestTts} disabled={ttsTesting}>
-              {ttsTesting ? <LoadingIndicator size="sm" /> : <Play size={16} />}
+              {ttsTesting ? <LoadingIndicator size="sm" /> : <ChatPlayIcon size={16} />}
               {ttsTesting ? "正在朗读…" : "试听"}
             </button>
           </div>
@@ -373,7 +380,7 @@ export function VoiceSettingsView({
           <div className={s.cardHead}>
             <div>
               <div className={s.cardTitle}>
-                <CheckCircle2 size={16} />
+                <SysSuccessIcon size={16} />
                 <h3>体验设置</h3>
               </div>
               <p className={s.cardDesc}>调整录音方式，以及是否自动朗读新回复。</p>

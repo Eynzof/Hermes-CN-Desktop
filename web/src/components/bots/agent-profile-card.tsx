@@ -4,7 +4,13 @@
 import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { useSetAtom } from "jotai";
-import { AtSign, Cpu, Ghost, MessageCircle, Pencil } from "lucide-react";
+import {
+  AiModelIcon,
+  AiSoulIcon,
+  ChatEditIcon,
+  ChatMentionIcon,
+  ImChatBubbleIcon,
+} from "@hermes/icons";
 import { Popover } from "@hermes/shared-ui";
 import { ProfileModelDialog, ProfileSoulDialog } from "@/components/profiles/profile-editors";
 import { useAgents, useOpenAgentChat } from "@/hooks/use-agents";
@@ -123,15 +129,15 @@ const LINK_LABEL: Record<AgentCardLink, string> = {
 function ActionIcon({ action }: { action: AgentCardAction }) {
   switch (action) {
     case "mention":
-      return <AtSign size={20} aria-hidden />;
+      return <ChatMentionIcon size={20} aria-hidden />;
     case "chat":
-      return <MessageCircle size={20} aria-hidden />;
+      return <ImChatBubbleIcon size={20} aria-hidden />;
     case "edit":
-      return <Pencil size={20} aria-hidden />;
+      return <ChatEditIcon size={20} aria-hidden />;
     case "soul":
-      return <Ghost size={20} aria-hidden />;
+      return <AiSoulIcon size={20} aria-hidden />;
     case "model":
-      return <Cpu size={20} aria-hidden />;
+      return <AiModelIcon size={20} aria-hidden />;
   }
 }
 

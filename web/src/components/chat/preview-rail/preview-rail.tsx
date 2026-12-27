@@ -1,14 +1,14 @@
 import { lazy, Suspense } from "react";
 import { useAtom, useAtomValue } from "jotai";
 import {
-  FileText,
-  GitPullRequest,
-  Globe,
-  Package,
-  ScrollText,
-  TerminalSquare,
-  X,
-} from "lucide-react";
+  AiGitReviewIcon,
+  AiTerminalIcon,
+  CtrlCloseIcon,
+  DocHtmlIcon,
+  DocMarkdownIcon,
+  NavArtifactsIcon,
+  SysLogsIcon,
+} from "@hermes/icons";
 import {
   UNSAVED_DISCARD_CONFIRM,
   type PreviewPanel,
@@ -43,14 +43,14 @@ interface PreviewRailProps {
   onClose: () => void;
 }
 
-const TABS: Array<{ key: PreviewPanel; label: string; icon: typeof Globe; hidden?: boolean }> = [
+const TABS: Array<{ key: PreviewPanel; label: string; icon: typeof DocHtmlIcon; hidden?: boolean }> = [
   // 网页预览暂时隐藏（用处不大）。保留代码与 WebPreviewTab，方便后续按需重启用。
-  { key: "web", label: "网页", icon: Globe, hidden: true },
-  { key: "files", label: "文件", icon: FileText },
-  { key: "review", label: "改动", icon: GitPullRequest },
-  { key: "terminal", label: "终端", icon: TerminalSquare },
-  { key: "logs", label: "日志", icon: ScrollText },
-  { key: "artifacts", label: "产物", icon: Package },
+  { key: "web", label: "网页", icon: DocHtmlIcon, hidden: true },
+  { key: "files", label: "文件", icon: DocMarkdownIcon },
+  { key: "review", label: "改动", icon: AiGitReviewIcon },
+  { key: "terminal", label: "终端", icon: AiTerminalIcon },
+  { key: "logs", label: "日志", icon: SysLogsIcon },
+  { key: "artifacts", label: "产物", icon: NavArtifactsIcon },
 ];
 
 export function PreviewRail({ sessionId, workspaceRoot, active, onSelect, onClose }: PreviewRailProps) {
@@ -111,7 +111,7 @@ export function PreviewRail({ sessionId, workspaceRoot, active, onSelect, onClos
           ))}
         </div>
         <button className={s.close} type="button" onClick={onClose} aria-label="关闭预览面板">
-          <X size={16} aria-hidden />
+          <CtrlCloseIcon size={16} aria-hidden />
         </button>
       </header>
 

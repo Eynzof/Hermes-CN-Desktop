@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { Clock } from "lucide-react";
+import { AiCronIcon } from "@hermes/icons";
 import { useUnseenCronJobs } from "@/hooks/use-cron-results";
 import { cronJobKey } from "@/lib/cron-results";
 import s from "./app-status-bar.module.css";
@@ -16,7 +16,7 @@ export function CronResultsStatus() {
       data-attention="true"
       title="查看最新的结果"
     >
-      <Clock size={12} aria-hidden="true" />
+      <AiCronIcon size={12} aria-hidden="true" />
       <span>{label}</span>
     </Link>
   );

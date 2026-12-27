@@ -1,7 +1,7 @@
 import { useMcpOAuth } from "@/hooks/use-mcp-oauth";
 import { useConfirm } from "@/lib/use-confirm";
 import { Badge, Button } from "@hermes/shared-ui";
-import { Power, Trash2, Zap } from "lucide-react";
+import { AiTurboIcon, ChatDeleteIcon, SysPowerIcon } from "@hermes/icons";
 import type { McpServer, McpTestResult } from "@hermes/protocol";
 import { transportTone } from "./parse";
 import s from "./mcp.module.css";
@@ -99,7 +99,7 @@ export function McpServerCard({
           size="sm"
           tone={server.enabled ? "success" : "neutral"}
           loading={toggling}
-          leadingIcon={toggling ? undefined : <Power size={16} />}
+          leadingIcon={toggling ? undefined : <SysPowerIcon size={16} />}
           onClick={onToggle}
         >
           {server.enabled ? "停用" : "启用"}
@@ -114,7 +114,7 @@ export function McpServerCard({
           disabled={reloading}
           onClick={onTest}
         >
-          {testing ? null : <Zap size={16} />}
+          {testing ? null : <AiTurboIcon size={16} />}
         </Button>
         <Button
           iconOnly
@@ -125,7 +125,7 @@ export function McpServerCard({
           title="删除"
           onClick={onDelete}
         >
-          <Trash2 size={16} />
+          <ChatDeleteIcon size={16} />
         </Button>
       </div>
     </div>

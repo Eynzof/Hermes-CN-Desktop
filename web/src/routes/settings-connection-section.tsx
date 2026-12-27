@@ -3,14 +3,14 @@
 // dashboard HTML 读取 session token；远程连接继续使用手动 session token。
 import { useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle,
-  Cable,
-  CheckCircle2,
-  ExternalLink,
-  Globe2,
-  HardDrive,
-  XCircle,
-} from "lucide-react";
+  ImConnectIcon,
+  ImDriveIcon,
+  ImNetworkIcon,
+  NavExternalIcon,
+  SysFailIcon,
+  SysSuccessIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
 import type {
   AuthIdentity,
   AuthProviderInfo,
@@ -61,7 +61,7 @@ function ModeCard({
 }: {
   active: boolean;
   current: boolean;
-  icon: typeof Globe2;
+  icon: typeof ImNetworkIcon;
   title: string;
   description: string;
   disabled?: boolean;
@@ -81,7 +81,7 @@ function ModeCard({
         <Icon size={16} aria-hidden="true" />
         {title}
         {current && <span className={s.approvalModeBadge}>当前目标</span>}
-        {active && <CheckCircle2 size={16} style={{ marginLeft: "auto" }} aria-hidden="true" />}
+        {active && <SysSuccessIcon size={16} style={{ marginLeft: "auto" }} aria-hidden="true" />}
       </span>
       <span className={s.approvalModeOptionDesc}>{description}</span>
     </button>
@@ -378,7 +378,7 @@ export function ConnectionSection({
           {showHeading && <h2 className={s.heading}>连接</h2>}
           <SettingsHero
             ok
-            icon={<Globe2 size={24} />}
+            icon={<ImNetworkIcon size={24} />}
             eyebrow="浏览器模式"
             title="已通过社区桌面版连接"
             description="浏览器里的所有请求都经由桌面端安全转发，连接哪个 Hermes 也由桌面端决定。如需切换，请回到桌面端的“连接”页面操作。"
@@ -420,7 +420,7 @@ export function ConnectionSection({
       {!externalOnly && (
         <SettingsHero
           ok={connectionLoaded}
-          icon={effectiveMode === "remote" || envOverride ? <Globe2 size={24} /> : effectiveMode === "local" ? <Cable size={24} /> : <HardDrive size={24} />}
+          icon={effectiveMode === "remote" || envOverride ? <ImNetworkIcon size={24} /> : effectiveMode === "local" ? <ImConnectIcon size={24} /> : <ImDriveIcon size={24} />}
           eyebrow="Hermes Agent 连接"
           title={connectionTitle}
           description={connectionDescription}
@@ -441,7 +441,7 @@ export function ConnectionSection({
             variant="outline"
             onClick={() => void handleOpenBrowser()}
             loading={openingBrowser}
-            leadingIcon={<ExternalLink size={12} />}
+            leadingIcon={<NavExternalIcon size={12} />}
           >
             在浏览器中打开社区桌面版
           </Button>
@@ -458,7 +458,7 @@ export function ConnectionSection({
 
       {envOverride && (
         <div className={s.connEnvWarn}>
-          <AlertTriangle size={16} aria-hidden="true" />
+          <SysWarnIcon size={16} aria-hidden="true" />
           <div>
             <div style={{ fontWeight: 600 }}>环境变量指定了连接远程 Hermes（{config?.remoteUrl}）。</div>
             <div style={{ marginTop: 4 }}>
@@ -474,7 +474,7 @@ export function ConnectionSection({
           <ModeCard
             active={mode === "managed"}
             current={effectiveMode === "managed"}
-            icon={HardDrive}
+            icon={ImDriveIcon}
             title="内置内核"
             description="由桌面端自动安装、启动和更新，数据与系统里的其他 Hermes 互不影响。"
             disabled={disabled}
@@ -483,7 +483,7 @@ export function ConnectionSection({
           <ModeCard
             active={mode !== "managed"}
             current={effectiveMode !== "managed"}
-            icon={Globe2}
+            icon={ImNetworkIcon}
             title="外部 Hermes"
             description="连接本机上的另一个 Hermes，或远程服务器上的 Hermes。"
             disabled={disabled}
@@ -497,7 +497,7 @@ export function ConnectionSection({
           <ModeCard
             active={mode === "local"}
             current={effectiveMode === "local"}
-            icon={Cable}
+            icon={ImConnectIcon}
             title="本机其他 Hermes"
             description="连接本机已经在运行的 Hermes，默认地址 127.0.0.1:9119。"
             disabled={disabled}
@@ -506,7 +506,7 @@ export function ConnectionSection({
           <ModeCard
             active={mode === "remote"}
             current={effectiveMode === "remote"}
-            icon={Globe2}
+            icon={ImNetworkIcon}
             title="远程服务器上的 Hermes"
             description="用地址加令牌或 OAuth 登录，连接另一台机器上的 Hermes。"
             disabled={disabled}
@@ -555,8 +555,8 @@ export function ConnectionSection({
                   aria-live="polite"
                 >
                   {probeStatus === "probing" && <LoadingIndicator size="xs" />}
-                  {probeStatus === "reachable" && <CheckCircle2 size={12} />}
-                  {(probeStatus === "unreachable" || probeStatus === "authRequired") && <XCircle size={12} />}
+                  {probeStatus === "reachable" && <SysSuccessIcon size={12} />}
+                  {(probeStatus === "unreachable" || probeStatus === "authRequired") && <SysFailIcon size={12} />}
                   {probeStatus === "probing" && "正在检测连接方式…"}
                   {probeStatus === "reachable" && "可以连通"}
                   {probeStatus === "unreachable" && "暂时连不上，请检查地址和网络，稍后会自动重试"}
@@ -687,7 +687,7 @@ export function ConnectionSection({
             onClick={() => void handleTest()}
             disabled={disabled || (mode === "local" ? !trimmedLocalUrl : !trimmedRemoteUrl)}
             loading={testing}
-            leadingIcon={<Cable size={12} />}
+            leadingIcon={<ImConnectIcon size={12} />}
           >
             测试连接
           </Button>

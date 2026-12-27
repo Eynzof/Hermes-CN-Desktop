@@ -1,5 +1,11 @@
 import { useMemo, useState } from "react";
-import { BarChart3, Clock3, RefreshCw, Sparkles, Wrench } from "lucide-react";
+import {
+  AiSkillsIcon,
+  AiToolsIcon,
+  ImRefreshIcon,
+  SysAnalyticsIcon,
+  SysClockIcon,
+} from "@hermes/icons";
 import type { AnalyticsResponse } from "@hermes/protocol";
 import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
 import { useAnalytics } from "@/hooks/use-analytics";
@@ -88,7 +94,7 @@ export function SkillUsageStats({ profileOverride }: { profileOverride?: string 
             onClick={() => void query.refetch()}
             disabled={query.isFetching}
           >
-            {query.isFetching ? <LoadingIndicator size="xs" /> : <RefreshCw size={12} />}
+            {query.isFetching ? <LoadingIndicator size="xs" /> : <ImRefreshIcon size={12} />}
             刷新
           </button>
         </div>
@@ -98,7 +104,7 @@ export function SkillUsageStats({ profileOverride }: { profileOverride?: string 
         <LoadingState variant="block" label="正在读取调用统计…" />
       ) : query.isError ? (
         <div className={s.stateCard} data-tone="error" role="alert">
-          <BarChart3 size={24} />
+          <SysAnalyticsIcon size={24} />
           <div>
             <strong>技能统计加载失败</strong>
             <p>{query.error instanceof Error ? query.error.message : "请求失败，请稍后重试。"}</p>
@@ -108,7 +114,7 @@ export function SkillUsageStats({ profileOverride }: { profileOverride?: string 
         <>
           <div className={s.kpiGrid} data-testid="skill-usage-summary">
             <article className={s.kpiCard} data-accent="true">
-              <div className={s.kpiIcon}><BarChart3 size={16} /></div>
+              <div className={s.kpiIcon}><SysAnalyticsIcon size={16} /></div>
               <div>
                 <span>调用总数</span>
                 <strong>{integer(skills.summary.total_skill_loads)}</strong>
@@ -116,7 +122,7 @@ export function SkillUsageStats({ profileOverride }: { profileOverride?: string 
               </div>
             </article>
             <article className={s.kpiCard}>
-              <div className={s.kpiIcon}><Sparkles size={16} /></div>
+              <div className={s.kpiIcon}><AiSkillsIcon size={16} /></div>
               <div>
                 <span>用过的技能</span>
                 <strong>{integer(invokedSkills)}</strong>
@@ -124,7 +130,7 @@ export function SkillUsageStats({ profileOverride }: { profileOverride?: string 
               </div>
             </article>
             <article className={s.kpiCard}>
-              <div className={s.kpiIcon}><Clock3 size={16} /></div>
+              <div className={s.kpiIcon}><SysClockIcon size={16} /></div>
               <div className={s.leaderMetric}>
                 <span>最常调用</span>
                 <strong title={leader?.skill}>{leader?.displayName ?? "—"}</strong>
@@ -132,7 +138,7 @@ export function SkillUsageStats({ profileOverride }: { profileOverride?: string 
               </div>
             </article>
             <article className={s.kpiCard}>
-              <div className={s.kpiIcon}><Wrench size={16} /></div>
+              <div className={s.kpiIcon}><AiToolsIcon size={16} /></div>
               <div>
                 <span>编辑操作</span>
                 <strong>{integer(skills.summary.total_skill_edits)}</strong>
@@ -152,7 +158,7 @@ export function SkillUsageStats({ profileOverride }: { profileOverride?: string 
 
             {rows.length === 0 ? (
               <div className={s.emptyState}>
-                <BarChart3 size={24} />
+                <SysAnalyticsIcon size={24} />
                 <strong>这段时间还没有用过技能</strong>
                 <p>Hermes 在对话中用到技能后，统计会显示在这里。</p>
               </div>

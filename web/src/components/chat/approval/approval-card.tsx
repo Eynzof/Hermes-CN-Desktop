@@ -1,7 +1,13 @@
 import { useState } from "react";
 import { useSetAtom } from "jotai";
 import { useNavigate } from "react-router-dom";
-import { AlertTriangle, BookmarkPlus, Clock, FileEdit, X } from "lucide-react";
+import {
+  ChatBookmarkIcon,
+  ChatEditIcon,
+  CtrlCloseIcon,
+  SysClockIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
 import {
   ApprovalRespondParams,
   type ApprovalSaveRuleResult,
@@ -215,11 +221,11 @@ export function ApprovalCard({
           E2E/QA locators (`getByText("需要你确认").locator("..")`) resolve to the root card. */}
       <div className={s.header}>
         {isExpired ? (
-          <Clock size={16} aria-hidden="true" />
+          <SysClockIcon size={16} aria-hidden="true" />
         ) : hasFileDiff ? (
-          <FileEdit size={16} aria-hidden="true" />
+          <ChatEditIcon size={16} aria-hidden="true" />
         ) : (
-          <AlertTriangle size={16} aria-hidden="true" />
+          <SysWarnIcon size={16} aria-hidden="true" />
         )}
         {headerTitle}
         {isExpired ? (
@@ -229,7 +235,7 @@ export function ApprovalCard({
             aria-label="关闭超时审批卡片"
             onClick={dismiss}
           >
-            <X size={12} aria-hidden="true" />
+            <CtrlCloseIcon size={12} aria-hidden="true" />
           </button>
         ) : null}
       </div>
@@ -284,7 +290,7 @@ export function ApprovalCard({
                 disabled={savingRule || Boolean(ruleFeedback?.settled)}
                 data-testid="approval-save-rule-btn"
               >
-                <BookmarkPlus size={12} aria-hidden="true" />
+                <ChatBookmarkIcon size={12} aria-hidden="true" />
                 <span>
                   {savingRule
                     ? "保存中…"

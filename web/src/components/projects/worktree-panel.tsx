@@ -1,13 +1,13 @@
 import { useState } from "react";
 import {
-  ExternalLink,
-  GitBranch as GitBranchIcon,
-  Lock,
-  Plus,
-  RefreshCw,
-  Trash2,
-  X,
-} from "lucide-react";
+  AiGitBranchIcon,
+  ChatDeleteIcon,
+  CtrlCloseIcon,
+  CtrlPlusIcon,
+  ImRefreshIcon,
+  NavExternalIcon,
+  SysLockIcon,
+} from "@hermes/icons";
 import type { GitBranch, Worktree } from "@/lib/runtime";
 import { LoadingIndicator } from "@hermes/shared-ui";
 import { useWorktrees } from "@/hooks/use-worktrees";
@@ -67,7 +67,7 @@ export function WorktreePanel({ repoPath }: WorktreePanelProps) {
     <section className={s.panel}>
       <div className={s.head}>
         <h2 className={s.title}>
-          <GitBranchIcon size={16} aria-hidden /> Git 工作树
+          <AiGitBranchIcon size={16} aria-hidden /> Git 工作树
         </h2>
         {wt.status?.branch ? (
           <span className={s.branchChip} title="当前分支">
@@ -86,7 +86,7 @@ export function WorktreePanel({ repoPath }: WorktreePanelProps) {
           title="刷新"
           aria-label="刷新工作树"
         >
-          {wt.loading ? <LoadingIndicator size="xs" /> : <RefreshCw size={12} aria-hidden />}
+          {wt.loading ? <LoadingIndicator size="xs" /> : <ImRefreshIcon size={12} aria-hidden />}
         </button>
       </div>
 
@@ -94,7 +94,7 @@ export function WorktreePanel({ repoPath }: WorktreePanelProps) {
         <div className={s.error} role="alert">
           <span>{wt.error}</span>
           <button type="button" className={s.errorClose} onClick={wt.dismissError} aria-label="关闭">
-            <X size={12} aria-hidden />
+            <CtrlCloseIcon size={12} aria-hidden />
           </button>
         </div>
       ) : null}
@@ -115,7 +115,7 @@ export function WorktreePanel({ repoPath }: WorktreePanelProps) {
                   {tree.isMain ? <span className={s.badge}>主</span> : null}
                   {tree.locked ? (
                     <span className={s.badge} data-tone="muted" title="已锁定">
-                      <Lock size={12} aria-hidden />
+                      <SysLockIcon size={12} aria-hidden />
                     </span>
                   ) : null}
                 </span>
@@ -131,7 +131,7 @@ export function WorktreePanel({ repoPath }: WorktreePanelProps) {
                   title="在文件管理器打开"
                   aria-label="在文件管理器打开"
                 >
-                  <ExternalLink size={12} aria-hidden />
+                  <NavExternalIcon size={12} aria-hidden />
                 </button>
                 <button
                   type="button"
@@ -142,7 +142,7 @@ export function WorktreePanel({ repoPath }: WorktreePanelProps) {
                   aria-label="删除工作树"
                   data-tone="danger"
                 >
-                  <Trash2 size={12} aria-hidden />
+                  <ChatDeleteIcon size={12} aria-hidden />
                 </button>
               </span>
             </li>
@@ -170,7 +170,7 @@ export function WorktreePanel({ repoPath }: WorktreePanelProps) {
           onClick={submitCreate}
           disabled={!newName.trim() || wt.busy}
         >
-          <Plus size={12} aria-hidden /> 新建
+          <CtrlPlusIcon size={12} aria-hidden /> 新建
         </button>
       </div>
 

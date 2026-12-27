@@ -1,6 +1,6 @@
 import { useEffect, type MouseEvent } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
-import { Moon, Search, Sun } from "lucide-react";
+import { ChatSearchIcon, UiMoonIcon, UiSunIcon } from "@hermes/icons";
 import { useTheme } from "@hermes/shared-ui";
 import { useCommandPalette } from "@/components/command-palette";
 import { ProfileSelector } from "@/components/sidebar/profile-selector";
@@ -30,7 +30,7 @@ export function AppTopBar() {
   const isDarkTheme = ["dark", "dark-modern", "dracula", "catppuccin-mocha"].includes(themeConfig.theme);
   const nextTheme = isDarkTheme ? "light-modern" : "dark-modern";
   const ThemeIcon =
-    isDarkTheme ? Sun : Moon;
+    isDarkTheme ? UiSunIcon : UiMoonIcon;
   const themeToggleLabel = `切换到${isDarkTheme ? "浅色" : "深色"}模式`;
   const searchShortcutLabel = detectHostOS() === "macos" ? "⌘ K" : "Ctrl K";
   const openBrandSite = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -126,7 +126,7 @@ export function AppTopBar() {
         title="搜索命令、对话或文件"
         data-no-drag
       >
-        <Search size={12} />
+        <ChatSearchIcon size={12} />
         <span>搜索命令、对话或文件…</span>
         <span className={s.searchKbd}>{searchShortcutLabel}</span>
       </button>

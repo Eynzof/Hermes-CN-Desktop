@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ExternalLink, Monitor, Smartphone } from "lucide-react";
+import { ImDesktopIcon, ImMobileIcon, NavExternalIcon } from "@hermes/icons";
 import { useTheme } from "@hermes/shared-ui";
 import { buildArtifactSandboxUrl, type ArtifactSandboxInfo } from "@hermes/protocol";
 import { openArtifactUrlInBrowser } from "@/hooks/use-artifacts";
@@ -103,7 +103,7 @@ export function PageRenderer({
               data-active={viewport === "desktop" ? "true" : undefined}
               onClick={() => setViewport("desktop")}
             >
-              <Monitor size={12} aria-hidden="true" />
+              <ImDesktopIcon size={12} aria-hidden="true" />
               桌面
             </button>
             <button
@@ -112,7 +112,7 @@ export function PageRenderer({
               data-active={viewport === "mobile" ? "true" : undefined}
               onClick={() => setViewport("mobile")}
             >
-              <Smartphone size={12} aria-hidden="true" />
+              <ImMobileIcon size={12} aria-hidden="true" />
               移动端 390px
             </button>
           </div>
@@ -126,7 +126,7 @@ export function PageRenderer({
             className={s.actionBtn}
             onClick={() => void handleOpenInBrowser()}
           >
-            <ExternalLink size={12} aria-hidden="true" />
+            <NavExternalIcon size={12} aria-hidden="true" />
             在浏览器中打开
           </button>
         ) : null}

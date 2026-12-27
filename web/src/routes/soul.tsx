@@ -1,6 +1,11 @@
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { RefreshCw, Sparkles, Store, UserRound } from "lucide-react";
+import {
+  AiSoulIcon,
+  ImRefreshIcon,
+  NavMarketplaceIcon,
+  NavUserIcon,
+} from "@hermes/icons";
 import { Button, LoadingState } from "@hermes/shared-ui";
 import { PersonaMarketPanel } from "@/components/persona/persona-market-panel";
 import { SoulWorkbench } from "@/components/persona/soul-workbench";
@@ -42,7 +47,7 @@ export function SoulRoute() {
         type="button"
         variant="outline"
         loading={soulQuery.isFetching}
-        leadingIcon={<RefreshCw size={16} />}
+        leadingIcon={<ImRefreshIcon size={16} />}
         onClick={() => void soulQuery.refetch()}
       >
         刷新
@@ -56,7 +61,7 @@ export function SoulRoute() {
     <SectionShell title="人格" sub="从人格市场挑选，或自己编辑 SOUL.md" right={right}>
       <SettingsHero
         ok={!errorMessage}
-        icon={<Sparkles size={24} />}
+        icon={<AiSoulIcon size={24} />}
         eyebrow="Hermes Agent 人格中心"
         title="选一个专家人格，或者自己写一个"
         description={(
@@ -85,7 +90,7 @@ export function SoulRoute() {
               data-active={page === "market" ? "true" : undefined}
               onClick={() => setPage("market")}
             >
-              <Store size={16} /> 人格市场
+              <NavMarketplaceIcon size={16} /> 人格市场
             </button>
             <button
               type="button"
@@ -94,7 +99,7 @@ export function SoulRoute() {
               data-active={page === "custom" ? "true" : undefined}
               onClick={() => setPage("custom")}
             >
-              <UserRound size={16} /> {HERMES_PERSONA_TAB_LABEL}
+              <NavUserIcon size={16} /> {HERMES_PERSONA_TAB_LABEL}
               {(editor.dirty || editor.pendingDraft) && <span className={s.tabDot} aria-label="有未保存的改动" />}
             </button>
           </div>

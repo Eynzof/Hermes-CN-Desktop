@@ -6,7 +6,18 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, Download, FolderKanban, Package, Pencil, Pin, PinOff, Plus, Settings, Trash2 } from "lucide-react";
+import {
+  ChatDeleteIcon,
+  ChatEditIcon,
+  ChatPinIcon,
+  ChatPinOffIcon,
+  CtrlChevronDownIcon,
+  CtrlPlusIcon,
+  DocDownloadIcon,
+  NavArtifactsIcon,
+  NavKanbanIcon,
+  UiSettingsIcon,
+} from "@hermes/icons";
 import { Button, Input, Select } from "@hermes/shared-ui";
 import { useConfirm } from "@/lib/use-confirm";
 import {
@@ -514,10 +525,10 @@ export function BoardSwitcher() {
         label={K.switchBoard}
         trigger={
           <button type="button" className={s.switcherButton} title={K.switchBoard} aria-label={`${K.board}：${label}`}>
-            <FolderKanban size={16} aria-hidden="true" />
+            <NavKanbanIcon size={16} aria-hidden="true" />
             <span className={s.switcherLabel}>{label}</span>
             {typeof current?.total === "number" ? <span className={s.count}>{current.total}</span> : null}
-            <ChevronDown size={12} aria-hidden="true" />
+            <CtrlChevronDownIcon size={12} aria-hidden="true" />
           </button>
         }
       >
@@ -535,39 +546,39 @@ export function BoardSwitcher() {
         {current ? (
           <>
             <MenuItem onSelect={() => setRenameFor(current)}>
-              <Pencil size={12} aria-hidden="true" />
+              <ChatEditIcon size={12} aria-hidden="true" />
               {K.renameDots}
             </MenuItem>
             <MenuItem onSelect={() => setSettingsFor(current)}>
-              <Settings size={12} aria-hidden="true" />
+              <UiSettingsIcon size={12} aria-hidden="true" />
               {K.settingsDots}
             </MenuItem>
             <MenuItem onSelect={() => setBoardPinned(current.slug, !isPinned)}>
-              {isPinned ? <PinOff size={12} aria-hidden="true" /> : <Pin size={12} aria-hidden="true" />}
+              {isPinned ? <ChatPinOffIcon size={12} aria-hidden="true" /> : <ChatPinIcon size={12} aria-hidden="true" />}
               {isPinned ? K.unpinBoard : K.pinBoard}
             </MenuItem>
           </>
         ) : null}
         <MenuItem onSelect={() => setAdding(true)}>
-          <Plus size={12} aria-hidden="true" />
+          <CtrlPlusIcon size={12} aria-hidden="true" />
           {K.newBoardDots}
         </MenuItem>
         <MenuSeparator />
         {current ? (
           <MenuItem onSelect={() => void runExport(current.slug)}>
-            <Package size={12} aria-hidden="true" />
+            <NavArtifactsIcon size={12} aria-hidden="true" />
             {K.exportDots}
           </MenuItem>
         ) : null}
         <MenuItem onSelect={() => void runImport()}>
-          <Download size={12} aria-hidden="true" />
+          <DocDownloadIcon size={12} aria-hidden="true" />
           {K.importDots}
         </MenuItem>
         {current && current.slug !== DEFAULT_BOARD ? (
           <>
             <MenuSeparator />
             <MenuItem danger onSelect={() => void archive(current)}>
-              <Trash2 size={12} aria-hidden="true" />
+              <ChatDeleteIcon size={12} aria-hidden="true" />
               {K.delete}
             </MenuItem>
           </>

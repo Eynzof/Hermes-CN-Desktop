@@ -15,7 +15,13 @@ import {
 } from "react";
 import { useAtomValue } from "jotai";
 import { Button } from "@hermes/shared-ui";
-import { ArrowUp, AtSign, Plus, Square, Users } from "lucide-react";
+import {
+  ChatMentionIcon,
+  ChatStopIcon,
+  CtrlArrowUpIcon,
+  CtrlPlusIcon,
+  NavGroupsIcon,
+} from "@hermes/icons";
 import { composerSubmitShortcutAtom } from "@/stores/ui";
 import { composerSubmitShortcutHint, shouldSubmitComposerKey } from "@/lib/composer-submit-shortcut";
 import {
@@ -354,7 +360,7 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
                 <ProfileAvatar profile={target.profile} size={20} />
               ) : (
                 <span className={s.mentionEveryone} aria-hidden="true">
-                  <Users size={12} />
+                  <NavGroupsIcon size={12} />
                 </span>
               )}
               <span className={s.mentionLabel}>{target.label}</span>
@@ -404,7 +410,7 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
             aria-label="添加附件"
             onClick={() => void pickFiles()}
           >
-            <Plus size={16} />
+            <CtrlPlusIcon size={16} />
           </button>
         ) : null}
         <button
@@ -421,7 +427,7 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
             setText(value.slice(0, at) + insert + value.slice(at), at + insert.length);
           }}
         >
-          <AtSign size={16} />
+          <ChatMentionIcon size={16} />
         </button>
         <span className={s.hint}>
           {working ? "成员正在回答，现在发的消息会排在后面 · " : ""}
@@ -432,7 +438,7 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
             size="sm"
             variant="outline"
             tone="danger"
-            leadingIcon={<Square size={12} />}
+            leadingIcon={<ChatStopIcon size={12} />}
             loading={stopping}
             disabled={stopping}
             onClick={onStop}
@@ -451,7 +457,7 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
           disabled={!canSend}
           onClick={onSend}
         >
-          <ArrowUp size={16} />
+          <CtrlArrowUpIcon size={16} />
         </Button>
       </div>
     </div>

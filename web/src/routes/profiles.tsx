@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Button, LoadingState } from "@hermes/shared-ui";
-import { Plus, Wand2 } from "lucide-react";
+import { AiMigrationIcon, CtrlPlusIcon } from "@hermes/icons";
 import type { ProfileSummary } from "@hermes/protocol";
 import {
   useActiveProfile,
@@ -86,7 +86,7 @@ export function ProfilesRoute() {
             <Button
               variant="outline"
               size="sm"
-              leadingIcon={<Wand2 size={16} />}
+              leadingIcon={<AiMigrationIcon size={16} />}
               onClick={() => navigate("/profiles/new")}
             >
               创建向导
@@ -95,7 +95,7 @@ export function ProfilesRoute() {
               variant="solid"
               tone="accent"
               size="sm"
-              leadingIcon={<Plus size={16} />}
+              leadingIcon={<CtrlPlusIcon size={16} />}
               onClick={open("create")}
             >
               新建档案

@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
-import { ChevronLeft, CornerUpLeft, Settings2, X } from "lucide-react";
+import {
+  ChatReplyIcon,
+  CtrlChevronLeftIcon,
+  CtrlCloseIcon,
+  UiSlidersIcon,
+} from "@hermes/icons";
 import type { GroupRoomMember } from "@hermes/protocol";
 import { TopBar, TopBarActionButton } from "@/components/top-bar/top-bar";
 import { AgentDialogsProvider } from "@/components/bots/agent-profile-card";
@@ -384,7 +389,7 @@ function GroupRoom() {
         title={
           <span className={s.title}>
             <button type="button" className={s.back} aria-label="返回群聊列表" onClick={() => navigate("/groups")}>
-              <ChevronLeft size={16} />
+              <CtrlChevronLeftIcon size={16} />
             </button>
             <span className={s.titleText} title={room.name}>
               {room.name}
@@ -394,7 +399,7 @@ function GroupRoom() {
         sub={`${members.length} 位成员 · ${ROUTING_LABELS[routing].title}`}
         right={
           <TopBarActionButton
-            leadingIcon={<Settings2 size={12} />}
+            leadingIcon={<UiSlidersIcon size={12} />}
             onClick={() => setSettingsOpen(true)}
           >
             群设置
@@ -505,11 +510,11 @@ function GroupRoom() {
         ) : null}
         {reply ? (
           <div className={s.replyChip} data-testid="group-reply-chip">
-            <CornerUpLeft size={12} aria-hidden="true" />
+            <ChatReplyIcon size={12} aria-hidden="true" />
             <span className={s.replyLabel}>{reply.name ? `回复 ${reply.name}` : "接着这条说"}</span>
             {reply.quote ? <span className={s.replyQuote}>{reply.quote}</span> : null}
             <button type="button" className={s.replyCancel} aria-label="取消回复" title="取消回复" onClick={cancelReply}>
-              <X size={12} />
+              <CtrlCloseIcon size={12} />
             </button>
           </div>
         ) : null}

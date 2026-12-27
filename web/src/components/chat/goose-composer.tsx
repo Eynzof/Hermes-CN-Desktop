@@ -14,21 +14,21 @@ import {
 import { useAtomValue } from "jotai";
 import { useNavigate } from "react-router-dom";
 import {
-  AlertTriangle,
-  AtSign,
-  Bot,
-  Cpu,
-  FileText,
-  GitBranch,
-  Globe,
-  Folder,
-  MessageSquare,
-  Mic,
-  Plus,
-  Sparkles,
-  Square,
-  X,
-} from "lucide-react";
+  AiGitBranchIcon,
+  AiModelIcon,
+  AiSkillsIcon,
+  AiVoiceIcon,
+  ChatMentionIcon,
+  ChatStopIcon,
+  CtrlCloseIcon,
+  CtrlPlusIcon,
+  DocFolderIcon,
+  DocHtmlIcon,
+  DocMarkdownIcon,
+  ImChatBubbleIcon,
+  NavAgentIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
 import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
 import type { ModelOptionsResult } from "@hermes/protocol";
 import { fileNameFromPath } from "@/lib/composer-prompt";
@@ -204,19 +204,19 @@ function messageFromError(error: unknown): string {
 function MentionIcon({ kind }: { kind: MentionKind }) {
   switch (kind) {
     case "folder":
-      return <Folder aria-hidden="true" />;
+      return <DocFolderIcon aria-hidden="true" />;
     case "url":
-      return <Globe aria-hidden="true" />;
+      return <DocHtmlIcon aria-hidden="true" />;
     case "git":
-      return <GitBranch aria-hidden="true" />;
+      return <AiGitBranchIcon aria-hidden="true" />;
     case "session":
-      return <MessageSquare aria-hidden="true" />;
+      return <ImChatBubbleIcon aria-hidden="true" />;
     case "file":
-      return <FileText aria-hidden="true" />;
+      return <DocMarkdownIcon aria-hidden="true" />;
     case "agent":
-      return <Bot aria-hidden="true" />;
+      return <NavAgentIcon aria-hidden="true" />;
     default:
-      return <AtSign aria-hidden="true" />;
+      return <ChatMentionIcon aria-hidden="true" />;
   }
 }
 
@@ -1514,7 +1514,7 @@ export function GooseComposer({
               className={s.selectedSkillChip}
               title={`${selectedSkill.displayName} · ${selectedSkill.command}`}
             >
-              <Sparkles aria-hidden="true" />
+              <AiSkillsIcon aria-hidden="true" />
               <span className={s.selectedSkillKicker}>Skill</span>
               <span className={s.selectedSkillName}>{selectedSkill.displayName}</span>
               <span className={s.selectedSkillCommand}>{selectedSkill.command}</span>
@@ -1527,7 +1527,7 @@ export function GooseComposer({
                 aria-label={`移除技能 ${selectedSkill.displayName}`}
                 title="移除技能"
               >
-                <X aria-hidden="true" />
+                <CtrlCloseIcon aria-hidden="true" />
               </button>
             </div>
             <span className={s.selectedSkillHint}>接着输入要做的事，按 Backspace 可移除技能</span>
@@ -1538,7 +1538,7 @@ export function GooseComposer({
           <div className={s.voiceActivity} role="status" aria-live="polite">
             <span className={s.voiceActivityIcon} data-status={voiceStatus}>
               {voiceStatus === "recording" ? (
-                <Mic aria-hidden="true" />
+                <AiVoiceIcon aria-hidden="true" />
               ) : (
                 <LoadingIndicator size="xs" />
               )}
@@ -1590,7 +1590,7 @@ export function GooseComposer({
           <div className={s.skillPanel} role="listbox" aria-label={skillToken ? "选择技能" : "斜杠命令"}>
             <div className={s.skillPanelHead}>
               <span>
-                <Sparkles aria-hidden="true" />
+                <AiSkillsIcon aria-hidden="true" />
                 {skillToken ? "选择技能" : "斜杠命令"}
               </span>
               <small>Enter / Tab 选择，Esc 关闭</small>
@@ -1669,7 +1669,7 @@ export function GooseComposer({
           <div className={s.skillPanel} role="listbox" aria-label="插入引用">
             <div className={s.skillPanelHead}>
               <span>
-                <AtSign aria-hidden="true" />
+                <ChatMentionIcon aria-hidden="true" />
                 插入引用
               </span>
               <small>Enter / Tab 选择，Esc 关闭</small>
@@ -1772,7 +1772,7 @@ export function GooseComposer({
               title="添加附件"
               aria-label="添加附件"
             >
-              <Plus className={s.toolIcon} aria-hidden="true" />
+              <CtrlPlusIcon className={s.toolIcon} aria-hidden="true" />
             </button>
             <button
               className={s.iconButton}
@@ -1786,11 +1786,11 @@ export function GooseComposer({
               aria-pressed={voiceStatus === "recording"}
             >
               {voiceStatus === "recording" ? (
-                <Square className={s.toolIcon} aria-hidden="true" />
+                <ChatStopIcon className={s.toolIcon} aria-hidden="true" />
               ) : voiceStatus === "transcribing" ? (
                 <LoadingIndicator className={s.toolIcon} size="sm" />
               ) : (
-                <Mic className={s.toolIcon} aria-hidden="true" />
+                <AiVoiceIcon className={s.toolIcon} aria-hidden="true" />
               )}
             </button>
             {sessionWorkspacePath !== undefined && onChangeSessionWorkspace ? (
@@ -1809,8 +1809,8 @@ export function GooseComposer({
                   : "这个对话没有设置工作区，点击选择"}
               >
                 {sessionWorkspaceMissing
-                  ? <AlertTriangle className={s.toolIcon} aria-hidden="true" />
-                  : <Folder className={s.toolIcon} aria-hidden="true" />}
+                  ? <SysWarnIcon className={s.toolIcon} aria-hidden="true" />
+                  : <DocFolderIcon className={s.toolIcon} aria-hidden="true" />}
                 {workspaceChanging ? <span>正在更改…</span> : workspacePath ? (
                   <>
                     <span className={s.workspaceFullName}>{workspaceName}</span>
@@ -1820,7 +1820,7 @@ export function GooseComposer({
               </button>
             ) : sessionWorkspacePath !== undefined ? (
               <span className={s.sessionWorkspace} title={workspacePath ? `${workspacePath} · 这个对话的工作区` : "这个对话没有设置工作区"}>
-                <Folder className={s.toolIcon} aria-hidden="true" />
+                <DocFolderIcon className={s.toolIcon} aria-hidden="true" />
                 {workspacePath ? (
                   <>
                     <span className={s.workspaceFullName}>{workspaceName}</span>
@@ -1838,7 +1838,7 @@ export function GooseComposer({
                 data-selected-workspace={workspacePath ? true : undefined}
                 title={workspacePath || "选择工作区"}
               >
-                <Folder className={s.toolIcon} aria-hidden="true" />
+                <DocFolderIcon className={s.toolIcon} aria-hidden="true" />
                 <span>工作区</span>
                 {workspacePath ? (
                   <>
@@ -1860,7 +1860,7 @@ export function GooseComposer({
                 title="不使用默认工作区"
                 aria-label={`不使用默认工作区：${workspacePath}`}
               >
-                <X aria-hidden="true" />
+                <CtrlCloseIcon aria-hidden="true" />
               </button>
             ) : null}
             {modelPicker ? (
@@ -1876,7 +1876,7 @@ export function GooseComposer({
                 aria-haspopup="dialog"
                 aria-expanded={modelOpen}
               >
-                <Cpu className={s.toolIcon} aria-hidden="true" />
+                <AiModelIcon className={s.toolIcon} aria-hidden="true" />
                 <span className={s.modelName}>{modelText}</span>
               </button>
             ) : null}

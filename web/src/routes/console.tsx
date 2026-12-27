@@ -1,6 +1,12 @@
 import { useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
-import { ExternalLink, Play, Power, RotateCcw, TerminalSquare } from "lucide-react";
+import {
+  AiTerminalIcon,
+  ChatPlayIcon,
+  ImResetIcon,
+  NavExternalIcon,
+  SysPowerIcon,
+} from "@hermes/icons";
 import { StatusDot } from "@hermes/shared-ui";
 import type { TerminalStartResult } from "@/lib/runtime";
 import {
@@ -116,15 +122,15 @@ export function ConsoleRoute() {
             onClick={openExternalTerminal}
             disabled={!isExternalTerminalAvailable || externalOpening}
           >
-            <ExternalLink size={12} />
+            <NavExternalIcon size={12} />
             {externalOpening ? "正在打开…" : "在外部终端打开"}
           </button>
           <button type="button" className={s.secondaryButton} onClick={restartTerminal}>
-            <RotateCcw size={12} />
+            <ImResetIcon size={12} />
             重新打开
           </button>
           <button type="button" className={s.dangerButton} onClick={closeTerminal} disabled={status !== "ready"}>
-            <Power size={12} />
+            <SysPowerIcon size={12} />
             关闭终端
           </button>
         </div>
@@ -155,7 +161,7 @@ export function ConsoleRoute() {
           <div className={s.terminalCard} data-status={status}>
             <div className={s.terminalHeader}>
               <div className={s.terminalTitle}>
-                <TerminalSquare size={16} />
+                <AiTerminalIcon size={16} />
                 <span>终端</span>
               </div>
               <div className={s.terminalMeta}>
@@ -193,7 +199,7 @@ export function ConsoleRoute() {
                   data-active={lastCommand === item.command ? "true" : undefined}
                 >
                   <span className={s.commandCardHead}>
-                    <Play size={12} />
+                    <ChatPlayIcon size={12} />
                     {item.label}
                   </span>
                   <code>{item.command}</code>

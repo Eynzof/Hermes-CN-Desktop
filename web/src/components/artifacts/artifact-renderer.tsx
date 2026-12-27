@@ -1,17 +1,16 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  Check,
-  Code2,
-  Copy,
-  Download,
-  ExternalLink,
-  Eye,
-  FileCode2,
-  FolderOpen,
-  MessageSquare,
-  Trash2,
-} from "lucide-react";
+  ChatCopyIcon,
+  ChatDeleteIcon,
+  CtrlCheckIcon,
+  DocCodeIcon,
+  DocDownloadIcon,
+  DocFolderOpenIcon,
+  ImChatBubbleIcon,
+  NavExternalIcon,
+  UiEyeIcon,
+} from "@hermes/icons";
 import { LoadingState, useTheme } from "@hermes/shared-ui";
 import type { ArtifactDetail, ArtifactKind, ArtifactVersionSummary } from "@hermes/protocol";
 import {
@@ -318,7 +317,7 @@ export function ArtifactRenderer({
                 data-active={effectiveView === "preview" ? "true" : undefined}
                 onClick={() => setView("preview")}
               >
-                <Eye size={12} aria-hidden="true" />
+                <UiEyeIcon size={12} aria-hidden="true" />
                 预览
               </button>
               <button
@@ -329,7 +328,7 @@ export function ArtifactRenderer({
                 data-active={effectiveView === "source" ? "true" : undefined}
                 onClick={() => setView("source")}
               >
-                <Code2 size={12} aria-hidden="true" />
+                <DocCodeIcon size={12} aria-hidden="true" />
                 源码
               </button>
             </div>
@@ -362,14 +361,14 @@ export function ArtifactRenderer({
         <div className={s.actionGroup}>
           {textContent !== null || (kind === "link" && artifact?.url) ? (
             <button type="button" className={s.actionBtn} onClick={() => void handleCopy()}>
-              {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+              {copied ? <CtrlCheckIcon size={12} aria-hidden="true" /> : <ChatCopyIcon size={12} aria-hidden="true" />}
               {copied ? "已复制" : "复制"}
             </button>
           ) : null}
 
           {kind !== "link" ? (
             <button type="button" className={s.actionBtn} onClick={() => void handleSaveAs()}>
-              <Download size={12} aria-hidden="true" />
+              <DocDownloadIcon size={12} aria-hidden="true" />
               另存为
             </button>
           ) : null}
@@ -381,7 +380,7 @@ export function ArtifactRenderer({
               onClick={() => void handleReveal()}
               title={artifact?.file_path ?? undefined}
             >
-              <FolderOpen size={12} aria-hidden="true" />
+              <DocFolderOpenIcon size={12} aria-hidden="true" />
               在访达显示
             </button>
           ) : null}
@@ -392,7 +391,7 @@ export function ArtifactRenderer({
               className={s.actionBtn}
               onClick={() => void handleOpenBrowser()}
             >
-              <ExternalLink size={12} aria-hidden="true" />
+              <NavExternalIcon size={12} aria-hidden="true" />
               在浏览器打开
             </button>
           ) : null}
@@ -404,7 +403,7 @@ export function ArtifactRenderer({
               onClick={handleBackToSession}
               title={artifact.session_title ?? artifact.session_id}
             >
-              <MessageSquare size={12} aria-hidden="true" />
+              <ImChatBubbleIcon size={12} aria-hidden="true" />
               回到原会话
             </button>
           ) : null}
@@ -416,7 +415,7 @@ export function ArtifactRenderer({
               onClick={() => onDelete(artifact)}
               aria-label="删除产物"
             >
-              <Trash2 size={12} aria-hidden="true" />
+              <ChatDeleteIcon size={12} aria-hidden="true" />
               删除
             </button>
           ) : null}
@@ -442,7 +441,7 @@ export function ArtifactRenderer({
                 }
               }}
             >
-              <FileCode2 size={12} aria-hidden="true" />
+              <DocCodeIcon size={12} aria-hidden="true" />
               {file.path}
             </button>
           ))}

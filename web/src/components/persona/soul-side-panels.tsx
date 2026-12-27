@@ -1,4 +1,12 @@
-import { Copy, Eye, MoreHorizontal, Pencil, Plus, RefreshCcw, Trash2 } from "lucide-react";
+import {
+  ChatCopyIcon,
+  ChatDeleteIcon,
+  ChatEditIcon,
+  ChatMoreIcon,
+  CtrlPlusIcon,
+  ImRefreshIcon,
+  UiEyeIcon,
+} from "@hermes/icons";
 import { Button, Popover } from "@hermes/shared-ui";
 import { formatChars, formatSoulTime } from "@/lib/soul-format";
 import {
@@ -40,7 +48,7 @@ export function SoulPresetsPanel({
     <div className={s.sideBody}>
       <div className={s.sideIntro}>
         <p>把调好的人格存成预设，需要时一键切换。</p>
-        <Button type="button" variant="outline" size="sm" leadingIcon={<Plus size={16} />} onClick={onCreate}>
+        <Button type="button" variant="outline" size="sm" leadingIcon={<CtrlPlusIcon size={16} />} onClick={onCreate}>
           新建
         </Button>
       </div>
@@ -76,35 +84,35 @@ export function SoulPresetsPanel({
                   <Popover.Root>
                     <Popover.Trigger asChild>
                       <button type="button" className={s.iconButton} aria-label={`${preset.name} 的更多操作`}>
-                        <MoreHorizontal size={16} />
+                        <ChatMoreIcon size={16} />
                       </button>
                     </Popover.Trigger>
                     <Popover.Portal>
                       <Popover.Content className={s.menu} align="end" side="bottom" sideOffset={4} role="menu">
                         <Popover.Close asChild>
                           <button type="button" role="menuitem" onClick={() => onView(preset)}>
-                            <Eye size={12} /> 查看内容
+                            <UiEyeIcon size={12} /> 查看内容
                           </button>
                         </Popover.Close>
                         <Popover.Close asChild>
                           <button type="button" role="menuitem" onClick={() => onOverwrite(preset)}>
-                            <RefreshCcw size={12} /> 用编辑器内容更新
+                            <ImRefreshIcon size={12} /> 用编辑器内容更新
                           </button>
                         </Popover.Close>
                         <Popover.Close asChild>
                           <button type="button" role="menuitem" onClick={() => onRename(preset)}>
-                            <Pencil size={12} /> 重命名
+                            <ChatEditIcon size={12} /> 重命名
                           </button>
                         </Popover.Close>
                         <Popover.Close asChild>
                           <button type="button" role="menuitem" onClick={() => onDuplicate(preset)}>
-                            <Copy size={12} /> 复制一份
+                            <ChatCopyIcon size={12} /> 复制一份
                           </button>
                         </Popover.Close>
                         <div className={s.menuSep} />
                         <Popover.Close asChild>
                           <button type="button" role="menuitem" data-tone="danger" onClick={() => onDelete(preset)}>
-                            <Trash2 size={12} /> 删除
+                            <ChatDeleteIcon size={12} /> 删除
                           </button>
                         </Popover.Close>
                       </Popover.Content>

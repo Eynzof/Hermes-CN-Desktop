@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Globe, RotateCw } from "lucide-react";
+import { DocHtmlIcon, ImRefreshIcon } from "@hermes/icons";
 import { isPreviewableUrl } from "@/lib/preview-rail";
 import s from "./preview-rail.module.css";
 
@@ -42,7 +42,7 @@ export function WebPreviewTab({ url, onUrlChange }: WebPreviewTabProps) {
           spellCheck={false}
         />
         <button type="button" className={s.iconBtn} onClick={load} disabled={!valid}>
-          <Globe size={12} aria-hidden />
+          <DocHtmlIcon size={12} aria-hidden />
           打开
         </button>
         <button
@@ -53,7 +53,7 @@ export function WebPreviewTab({ url, onUrlChange }: WebPreviewTabProps) {
           title="刷新"
           aria-label="刷新预览"
         >
-          <RotateCw size={12} aria-hidden />
+          <ImRefreshIcon size={12} aria-hidden />
         </button>
       </div>
       {url ? (
@@ -67,7 +67,7 @@ export function WebPreviewTab({ url, onUrlChange }: WebPreviewTabProps) {
         />
       ) : (
         <div className={s.empty}>
-          <Globe size={24} aria-hidden />
+          <DocHtmlIcon size={24} aria-hidden />
           <p>输入一个本地网址（比如开发服务器 http://127.0.0.1:5173），就能在这里预览。</p>
         </div>
       )}

@@ -1,4 +1,4 @@
-import { AlertTriangle } from "lucide-react";
+import { SysWarnIcon } from "@hermes/icons";
 import { formatElapsedTimer } from "@/lib/format";
 import s from "./stall-notice.module.css";
 
@@ -20,7 +20,7 @@ interface StallNoticeProps {
 export function StallNotice({ silenceMs, onInterrupt, interrupting = false }: StallNoticeProps) {
   return (
     <div className={s.notice} role="alert" aria-live="polite">
-      <AlertTriangle className={s.icon} size={16} aria-hidden />
+      <SysWarnIcon className={s.icon} size={16} aria-hidden />
       <span className={s.text}>
         模型已经 {formatElapsedTimer(silenceMs)} 没有响应，可能卡住了。Hermes 会尝试自动重连；如果一直没有进展，可以停止后重试。
       </span>

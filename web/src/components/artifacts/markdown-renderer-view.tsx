@@ -1,5 +1,10 @@
 import { useState } from "react";
-import { Download, FileText, FolderOpen, Printer } from "lucide-react";
+import {
+  ChatPrintIcon,
+  DocDownloadIcon,
+  DocFolderOpenIcon,
+  DocMarkdownIcon,
+} from "@hermes/icons";
 import { Popover } from "@hermes/shared-ui";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import {
@@ -124,7 +129,7 @@ export function MarkdownRendererView({
                 disabled={exportMutation.isPending}
                 data-testid="markdown-report-export-trigger"
               >
-                <Download size={12} aria-hidden="true" />
+                <DocDownloadIcon size={12} aria-hidden="true" />
                 {exportMutation.isPending ? "正在导出…" : "导出报告 (MD / DOCX / PDF)"}
               </button>
             </Popover.Trigger>
@@ -136,7 +141,7 @@ export function MarkdownRendererView({
                   onClick={() => void handleExportMd()}
                 >
                   <span className={s.exportMenuTitle}>
-                    <FileText size={12} aria-hidden="true" />
+                    <DocMarkdownIcon size={12} aria-hidden="true" />
                     导出 Markdown (.md)
                   </span>
                   <span className={s.exportMenuSub}>始终可用，保留完整 Markdown 与公式源码</span>
@@ -149,7 +154,7 @@ export function MarkdownRendererView({
                   onClick={() => void handleServerExport("docx")}
                 >
                   <span className={s.exportMenuTitle}>
-                    <Download size={12} aria-hidden="true" />
+                    <DocDownloadIcon size={12} aria-hidden="true" />
                     导出 Word (.docx)
                   </span>
                   <span className={s.exportMenuSub}>{docxReason}</span>
@@ -164,7 +169,7 @@ export function MarkdownRendererView({
                   }
                 >
                   <span className={s.exportMenuTitle}>
-                    <Printer size={12} aria-hidden="true" />
+                    <ChatPrintIcon size={12} aria-hidden="true" />
                     {pdfServerAvailable ? "导出 PDF (.pdf)" : "打印 / 另存为 PDF"}
                   </span>
                   <span className={s.exportMenuSub}>{pdfReason}</span>
@@ -179,7 +184,7 @@ export function MarkdownRendererView({
               className={s.actionBtn}
               onClick={() => void revealArtifactInFileManager(lastOutDir)}
             >
-              <FolderOpen size={12} aria-hidden="true" />
+              <DocFolderOpenIcon size={12} aria-hidden="true" />
               显示导出目录
             </button>
           ) : null}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Sparkles } from "lucide-react";
+import { AiSkillsIcon } from "@hermes/icons";
 import { Dialog } from "@hermes/shared-ui";
 import { useSoftwareUpdate } from "@/hooks/use-software-update";
 import {
@@ -110,7 +110,7 @@ export function DesktopUpdateNotifier() {
           onEscapeKeyDown={(event) => { if (applying) event.preventDefault(); }}
           onPointerDownOutside={(event) => { if (applying) event.preventDefault(); }}>
           <Dialog.Title className={s.title}>
-            <span className={s.titleIcon}><Sparkles size={16} /></span>
+            <span className={s.titleIcon}><AiSkillsIcon size={16} /></span>
             {applying ? "正在安装更新" : ready ? "更新已准备好" : "Hermes 有新版本"}
           </Dialog.Title>
           <Dialog.Description id="software-update-description" className={s.body}>

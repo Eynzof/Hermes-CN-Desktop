@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
-  ArrowRight,
-  CheckCircle2,
-  KeyRound,
-  ServerCog,
-  Settings2,
-  Sparkles,
-} from "lucide-react";
+  AiSkillsIcon,
+  CtrlArrowRightIcon,
+  ImGatewayIcon,
+  SysKeyIcon,
+  SysSuccessIcon,
+  UiSlidersIcon,
+} from "@hermes/icons";
 import { Button, Dialog } from "@hermes/shared-ui";
 import { useModelInfo } from "@/hooks/use-config";
 import s from "./model-onboarding-dialog.module.css";
@@ -91,7 +91,7 @@ export function ModelOnboardingDialog() {
         <Dialog.Content className={s.dialog}>
           <header className={s.header}>
             <span className={s.heroIcon} aria-hidden="true">
-              <Sparkles size={28} />
+              <AiSkillsIcon size={28} />
             </span>
             <div>
               <p className={s.kicker}>首次使用</p>
@@ -106,7 +106,7 @@ export function ModelOnboardingDialog() {
           <section className={s.modelPath} aria-labelledby="model-path-title">
             <div className={s.modelPathHeader}>
               <span className={s.pathIcon} aria-hidden="true">
-                <KeyRound size={20} />
+                <SysKeyIcon size={20} />
               </span>
               <div>
                 <h3 id="model-path-title">先配置模型</h3>
@@ -116,9 +116,9 @@ export function ModelOnboardingDialog() {
             </div>
 
             <div className={s.steps} aria-label="模型配置步骤">
-              <span><KeyRound size={16} /> 选择服务商</span>
-              <span><Settings2 size={16} /> 填写 API Key</span>
-              <span><CheckCircle2 size={16} /> 验证并启用</span>
+              <span><SysKeyIcon size={16} /> 选择服务商</span>
+              <span><UiSlidersIcon size={16} /> 填写 API Key</span>
+              <span><SysSuccessIcon size={16} /> 验证并启用</span>
             </div>
 
             <Button
@@ -126,7 +126,7 @@ export function ModelOnboardingDialog() {
               variant="solid"
               tone="accent"
               size="lg"
-              trailingIcon={<ArrowRight size={16} />}
+              trailingIcon={<CtrlArrowRightIcon size={16} />}
               onClick={goModels}
               autoFocus
             >
@@ -136,7 +136,7 @@ export function ModelOnboardingDialog() {
 
           <aside className={s.ownKernel}>
             <span className={s.kernelIcon} aria-hidden="true">
-              <ServerCog size={20} />
+              <ImGatewayIcon size={20} />
             </span>
             <div>
               <span className={s.advancedLabel}>高级选项</span>
@@ -146,7 +146,7 @@ export function ModelOnboardingDialog() {
             <Button
               variant="outline"
               size="sm"
-              trailingIcon={<ArrowRight size={12} />}
+              trailingIcon={<CtrlArrowRightIcon size={12} />}
               onClick={goConnection}
             >
               连接已有的 Hermes

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Copy } from "lucide-react";
+import { ChatCopyIcon } from "@hermes/icons";
 import { CopyButton, type CopyButtonProps } from "./copy-button";
 
 export interface DiagnosticCopyButtonProps
@@ -18,7 +18,7 @@ export function DiagnosticCopyButton({
       size="md"
       data-diagnostic-copy="true"
     >
-      <Copy size={12} aria-hidden="true" />
+      <ChatCopyIcon size={12} aria-hidden="true" />
       {label}
     </CopyButton>
   );

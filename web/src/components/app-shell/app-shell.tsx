@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { useAtom } from "jotai";
-import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { ChatSidebarCloseIcon, ChatSidebarOpenIcon } from "@hermes/icons";
 import { IconButton } from "@hermes/shared-ui";
 import { appSidebarVisibleAtom } from "@/stores/ui";
 import { AppTopBar } from "./app-top-bar";
@@ -42,7 +42,7 @@ export function AppShell({ children }: AppShellProps) {
               title={toggleLabel}
               onClick={() => setSidebarVisible(false)}
             >
-              <PanelLeftClose size={12} />
+              <ChatSidebarCloseIcon size={12} />
             </IconButton>
         ) : null}
       </div>
@@ -69,7 +69,7 @@ export function AppShell({ children }: AppShellProps) {
         title="显示左侧边栏"
         onClick={() => setSidebarVisible(true)}
       >
-        <PanelLeftOpen size={12} />
+        <ChatSidebarOpenIcon size={12} />
       </IconButton>
     </div>
   );

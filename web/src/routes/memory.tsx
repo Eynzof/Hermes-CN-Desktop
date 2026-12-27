@@ -1,7 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useSetAtom } from "jotai";
 import { useSearchParams } from "react-router-dom";
-import { Brain, Plus, RefreshCw, SlidersHorizontal, Trash2 } from "lucide-react";
+import {
+  AiMemoryIcon,
+  ChatDeleteIcon,
+  CtrlPlusIcon,
+  ImRefreshIcon,
+  UiSlidersIcon,
+} from "@hermes/icons";
 import {
   useAddMemoryEntry,
   useMemory,
@@ -79,7 +85,7 @@ function RemoteMemoryRoute() {
         </Button>
       ) : null}
       <Button type="button" variant="outline" size="sm" disabled={summary.isFetching} onClick={() => void summary.refetch()}>
-        <RefreshCw size={12} />{summary.isError ? "重试" : "刷新"}
+        <ImRefreshIcon size={12} />{summary.isError ? "重试" : "刷新"}
       </Button>
     </div>
   );
@@ -88,7 +94,7 @@ function RemoteMemoryRoute() {
     <SectionShell title="远程记忆" sub="MEMORY.md / USER.md" right={refresh}>
       <SettingsHero
         ok={summary.isSuccess && !!data}
-        icon={<Brain size={24} />}
+        icon={<AiMemoryIcon size={24} />}
         eyebrow="远程连接"
         title="记忆摘要"
         description="这里可以查看远程 Hermes 的记忆后端和文件大小。要编辑内容，请到那台机器上打开对应文件。"
@@ -207,7 +213,7 @@ function LocalMemoryRoute() {
         type="button"
         variant="outline"
         loading={memoryQuery.isFetching}
-        leadingIcon={<RefreshCw size={16} />}
+        leadingIcon={<ImRefreshIcon size={16} />}
         onClick={() => {
           void memoryQuery.refetch();
           void pendingSummary.refetch();
@@ -247,7 +253,7 @@ function LocalMemoryRoute() {
                   aria-expanded={limitEditorOpen}
                   onClick={() => setLimitEditorOpen((prev) => !prev)}
                 >
-                  <SlidersHorizontal size={12} aria-hidden="true" />
+                  <UiSlidersIcon size={12} aria-hidden="true" />
                   <span>{limitEditorOpen ? "收起上限" : "上限"}</span>
                 </button>
               )}
@@ -292,7 +298,7 @@ function LocalMemoryRoute() {
                   <span>保存在当前档案的 memories/MEMORY.md</span>
                 </div>
                 <Button type="button" variant="solid" tone="accent" size="sm" onClick={() => setShowAdd((v) => !v)}>
-                  <Plus size={16} /> 添加记忆
+                  <CtrlPlusIcon size={16} /> 添加记忆
                 </Button>
               </div>
 
@@ -315,7 +321,7 @@ function LocalMemoryRoute() {
 
               {data.memory.entries.length === 0 ? (
                 <div className={s.emptyState}>
-                  <Brain size={20} />
+                  <AiMemoryIcon size={20} />
                   还没有记忆。Hermes 会在对话中自动记下重要的事，你也可以手动添加。
                 </div>
               ) : (
@@ -348,7 +354,7 @@ function LocalMemoryRoute() {
                                 <Button type="button" variant="plain" size="xs" onClick={() => setConfirmDelete(null)}>否</Button>
                               </span>
                             ) : (
-                              <Button type="button" variant="plain" size="xs" aria-label="删除记忆" onClick={() => setConfirmDelete(entry.index)}><Trash2 size={12} /></Button>
+                              <Button type="button" variant="plain" size="xs" aria-label="删除记忆" onClick={() => setConfirmDelete(entry.index)}><ChatDeleteIcon size={12} /></Button>
                             )}
                           </div>
                         </>

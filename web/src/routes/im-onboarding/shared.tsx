@@ -2,22 +2,21 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import QRCode from "qrcode";
 import {
-  BadgeInfo,
-  CheckCircle2,
-  ClipboardList,
-  Clock3,
-  ExternalLink,
-  KeyRound,
-  ListChecks,
-  MessageSquareText,
-  RotateCw,
-  ScanLine,
-  Stethoscope,
-  X,
-  XCircle,
-  Zap,
-  type LucideIcon,
-} from "lucide-react";
+  AiTurboIcon,
+  CtrlCloseIcon,
+  DocChecklistIcon,
+  ImChatTextIcon,
+  ImQrScanIcon,
+  ImRefreshIcon,
+  NavExternalIcon,
+  SysClockIcon,
+  SysFailIcon,
+  SysHealthIcon,
+  SysInfoIcon,
+  SysKeyIcon,
+  SysSuccessIcon,
+  type HermesIconComponent,
+} from "@hermes/icons";
 import type {
   ImOnboardingApplyResult,
   ImOnboardingBeginResult,
@@ -204,7 +203,7 @@ export function QrPanel({ data, url, status, message, onStart, startLabel, start
             <span>QR</span>
             {onStart ? (
               <button className={`${s.btn} ${s.primary} ${s.qrStartBtn}`} type="button" onClick={onStart} disabled={startBusy}>
-                <ScanLine size={16} />{startBusy ? "生成中…" : startLabel ?? "开始扫码"}
+                <ImQrScanIcon size={16} />{startBusy ? "生成中…" : startLabel ?? "开始扫码"}
               </button>
             ) : null}
           </div>
@@ -216,39 +215,39 @@ export function QrPanel({ data, url, status, message, onStart, startLabel, start
         <div className={s.traceRow}><span>状态</span><b>{statusText(status)}</b><em>{data ? "二维码只在本页临时使用" : "还没有生成二维码"}</em></div>
         {url && <code className={s.urlPreview}>{url}</code>}
         <div className={s.buttonRow}>
-          <button className={s.btn} type="button" onClick={copy} disabled={!data}><ClipboardList size={16} />复制二维码内容</button>
-          {url && <button className={s.btn} type="button" onClick={() => openExternal(url)}><ExternalLink size={16} />打开备用链接</button>}
+          <button className={s.btn} type="button" onClick={copy} disabled={!data}><DocChecklistIcon size={16} />复制二维码内容</button>
+          {url && <button className={s.btn} type="button" onClick={() => openExternal(url)}><NavExternalIcon size={16} />打开备用链接</button>}
         </div>
       </div>
     </section>
   );
 }
 
-const HERO_COPY: Record<ImPlatform, { kicker: string; sub: string; icon: LucideIcon }> = {
+const HERO_COPY: Record<ImPlatform, { kicker: string; sub: string; icon: HermesIconComponent }> = {
   feishu: {
     kicker: "飞书 · Lark",
     sub: "跟着向导扫码，保存后再按提示到飞书后台勾选权限并发布即可。",
-    icon: ScanLine,
+    icon: ImQrScanIcon,
   },
   weixin: {
     kicker: "微信 · Weixin",
     sub: "跟着向导用微信扫码确认，桌面端会保存接入账号并自动接收新消息。",
-    icon: MessageSquareText,
+    icon: ImChatTextIcon,
   },
   dingtalk: {
     kicker: "钉钉 · DingTalk",
     sub: "用手机钉钉扫一次码，就会创建一个属于你的机器人，并自动保存、启动。",
-    icon: ScanLine,
+    icon: ImQrScanIcon,
   },
   wecom: {
     kicker: "企业微信 · WeCom",
     sub: "用手机企业微信扫一次码创建智能机器人，校验通过后自动保存并启动长连接。",
-    icon: ScanLine,
+    icon: ImQrScanIcon,
   },
   qqbot: {
     kicker: "QQ · QQ Bot",
     sub: "用手机 QQ 扫一次码绑定官方机器人，通过无状态预检后自动保存并建立纯出站长连接。",
-    icon: ScanLine,
+    icon: ImQrScanIcon,
   },
 };
 
@@ -346,7 +345,7 @@ export function MetaStrip({ platform, profile, statusData, configured, platformI
         <div className={s.gatewayStart} role="group" aria-label="启动网关">
           <span>网关没有运行，消息收不到。用已保存的设置启动即可，不用重新扫码。</span>
           <button type="button" className={`${s.btn} ${s.primary}`} onClick={gatewayStart.onStart} disabled={gatewayStart.busy} aria-busy={gatewayStart.busy}>
-            <RotateCw size={16} aria-hidden="true" />{gatewayStart.busy ? "正在启动网关…" : "启动网关"}
+            <ImRefreshIcon size={16} aria-hidden="true" />{gatewayStart.busy ? "正在启动网关…" : "启动网关"}
           </button>
           {gatewayStart.message ? <small role="status">{gatewayStart.message}</small> : null}
         </div>
@@ -407,7 +406,7 @@ export function ChoiceCard({ active, icon, badge, title, desc, foot, onClick }: 
 }) {
   return (
     <button type="button" className={s.choiceCard} data-active={active ? "true" : undefined} onClick={onClick}>
-      <div className={s.choiceTop}><span className={s.choiceIcon}>{icon === "scan" ? <ScanLine size={20} /> : <KeyRound size={20} />}</span><span className={s.pill}>{badge}</span></div>
+      <div className={s.choiceTop}><span className={s.choiceIcon}>{icon === "scan" ? <ImQrScanIcon size={20} /> : <SysKeyIcon size={20} />}</span><span className={s.pill}>{badge}</span></div>
       <h3>{title}</h3>
       <p>{desc}</p>
       <small>{foot}</small>
@@ -457,13 +456,13 @@ export function DiagnosticAssistant({
         </div>
         <div className={s.diagnosticActions}>
           <CopyButton className={s.btn} text={() => JSON.stringify(bundle, null, 2)}>
-            <ClipboardList size={16} />复制诊断包
+            <DocChecklistIcon size={16} />复制诊断包
           </CopyButton>
           <CopyButton className={s.btn} text={() => buildImDiagnosticPrompt(bundle)}>
-            <ClipboardList size={16} />复制排查提示
+            <DocChecklistIcon size={16} />复制排查提示
           </CopyButton>
           <button className={`${s.btn} ${s.primary}`} type="button" onClick={onAskHermes} disabled={asking}>
-            <MessageSquareText size={16} />{asking ? "正在打开…" : "让 Hermes 排查"}
+            <ImChatTextIcon size={16} />{asking ? "正在打开…" : "让 Hermes 排查"}
           </button>
         </div>
       </div>
@@ -476,7 +475,7 @@ export function DiagnosticAssistant({
           </div>
         ))}
       </div>
-      {askError ? <div className={s.inlineError}><XCircle size={16} />{askError}</div> : null}
+      {askError ? <div className={s.inlineError}><SysFailIcon size={16} />{askError}</div> : null}
     </div>
   );
 }
@@ -525,8 +524,8 @@ export function MessagingTestGuide({
 
       <div className={s.testPanel}>
         <div className={s.testCards}>
-          <div><MessageSquareText size={16} /><b>私聊测试</b><span>给机器人发送 <code>hi</code>，应收到回复或配对提示。</span></div>
-          <div><Stethoscope size={16} /><b>平台检测</b><span title={rawStateHint ?? undefined}>{platformLoading
+          <div><ImChatTextIcon size={16} /><b>私聊测试</b><span>给机器人发送 <code>hi</code>，应收到回复或配对提示。</span></div>
+          <div><SysHealthIcon size={16} /><b>平台检测</b><span title={rawStateHint ?? undefined}>{platformLoading
             ? "正在读取平台连接状态…"
             : officialAvailable
               ? `当前状态：${platformStateLabel(platform?.state)}${platform?.error_message ? `，${platform.error_message}` : ""}`
@@ -541,7 +540,7 @@ export function MessagingTestGuide({
 
         <div className={s.testActions}>
           <button className={s.btn} type="button" onClick={onTest} disabled={platformLoading || testPending}>
-            <RotateCw size={16} />{testPending ? "检测中…" : `检测${platformLabel}连接`}
+            <ImRefreshIcon size={16} />{testPending ? "检测中…" : `检测${platformLabel}连接`}
           </button>
         </div>
       </div>
@@ -561,7 +560,7 @@ interface RailPanelSection {
 
 interface RailPanelConfig {
   id: RailPanelId;
-  icon: LucideIcon;
+  icon: HermesIconComponent;
   label: string;
   tone: "ok" | "accent" | "warn";
   title: string;
@@ -574,7 +573,7 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
     return [
       {
         id: "check",
-        icon: ListChecks,
+        icon: DocChecklistIcon,
         label: "检查",
         tone: "ok",
         title: "飞书后台检查清单",
@@ -597,7 +596,7 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
       },
       {
         id: "why",
-        icon: Zap,
+        icon: AiTurboIcon,
         label: "推荐",
         tone: "accent",
         title: "为什么默认用长连接",
@@ -616,7 +615,7 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
       },
       {
         id: "diagnosis",
-        icon: Stethoscope,
+        icon: SysHealthIcon,
         label: "诊断",
         tone: "warn",
         title: "常见失败诊断",
@@ -639,7 +638,7 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
     return [
       {
         id: "check",
-        icon: ListChecks,
+        icon: DocChecklistIcon,
         label: "检查",
         tone: "ok",
         title: "钉钉接入检查清单",
@@ -657,7 +656,7 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
       },
       {
         id: "diagnosis",
-        icon: Stethoscope,
+        icon: SysHealthIcon,
         label: "诊断",
         tone: "warn",
         title: "常见问题",
@@ -682,7 +681,7 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
     return [
       {
         id: "check",
-        icon: ListChecks,
+        icon: DocChecklistIcon,
         label: "检查",
         tone: "ok",
         title: "企业微信接入检查清单",
@@ -709,7 +708,7 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
       },
       {
         id: "diagnosis",
-        icon: Stethoscope,
+        icon: SysHealthIcon,
         label: "诊断",
         tone: "warn",
         title: "企业微信常见错误排查",
@@ -738,7 +737,7 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
     return [
       {
         id: "check",
-        icon: ListChecks,
+        icon: DocChecklistIcon,
         label: "检查",
         tone: "ok",
         title: "QQ 接入检查清单",
@@ -765,7 +764,7 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
       },
       {
         id: "diagnosis",
-        icon: Stethoscope,
+        icon: SysHealthIcon,
         label: "诊断",
         tone: "warn",
         title: "QQ 常见错误与 IP 白名单排查",
@@ -799,7 +798,7 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
   return [
     {
       id: "check",
-      icon: BadgeInfo,
+      icon: SysInfoIcon,
       label: "接入",
       tone: "accent",
       title: "这里接入的是微信",
@@ -818,7 +817,7 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
     },
     {
       id: "diagnosis",
-      icon: Stethoscope,
+      icon: SysHealthIcon,
       label: "诊断",
       tone: "warn",
       title: "常见失败诊断",
@@ -870,7 +869,7 @@ export function Rail({ platform }: { platform: ImPlatform }) {
       {activePanel ? (
         <div className={s.contextPopover} role="dialog" aria-label={activePanel.title}>
           <button className={s.railClose} type="button" onClick={() => setActive(null)}>
-            <X size={16} aria-hidden="true" />
+            <CtrlCloseIcon size={16} aria-hidden="true" />
             收起
           </button>
           <section id={`${platform}-${activePanel.id}-panel`} className={s.railPanel}>
@@ -912,7 +911,7 @@ export function ReviewTable({ rows }: { rows: Array<[string, string, string]> })
 
 export function ApplyResult({ result }: { result: ImOnboardingApplyResult | null }) {
   if (!result) return null;
-  const Icon = result.restart.ok ? CheckCircle2 : XCircle;
+  const Icon = result.restart.ok ? SysSuccessIcon : SysFailIcon;
   return (
     <div className={s.resultBox} data-ok={result.restart.ok ? "true" : undefined}>
       <Icon size={16} />
@@ -939,7 +938,7 @@ export function useGatewayStartControl(): GatewayStartControl {
 export function QrProgress({ status, message }: { status: string; message?: string | null }) {
   const failed = status === "expired" || status === "denied" || status === "failed";
   const done = status === "confirmed";
-  const Icon = failed ? XCircle : done ? CheckCircle2 : Clock3;
+  const Icon = failed ? SysFailIcon : done ? SysSuccessIcon : SysClockIcon;
   return (
     <div className={s.actionFeedback} data-tone={failed ? "error" : done ? "ok" : "info"} role="status">
       <div>
@@ -965,7 +964,7 @@ export function QrSaveFeedback({
       {save.state === "saving" ? <div className={s.summaryLine} role="status">{savingLabel}</div> : null}
       {save.error ? (
         <div className={s.errorBox} role="alert">
-          <XCircle size={16} />
+          <SysFailIcon size={16} />
           <span>{save.error}</span>
           {onRetry ? <button className={s.inlineBtn} type="button" onClick={onRetry}>再试一次</button> : null}
         </div>
@@ -987,7 +986,7 @@ export function PlatformOpenNotice({
 }) {
   return (
     <div className={s.errorBox} role="alert">
-      <XCircle size={16} />
+      <SysFailIcon size={16} />
       <span>
         {unsure
           ? "这里读不准谁能用，以内核设置为准：可能找得到机器人的人都能用。想确保逐个允许："

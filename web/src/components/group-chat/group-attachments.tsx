@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Download, FileText } from "lucide-react";
+import { DocDownloadIcon, DocMarkdownIcon } from "@hermes/icons";
 import { downloadGroupAttachment } from "@/lib/group-chat/client";
 import { base64ToBytes, saveGroupAttachment, type GroupMessageAttachment } from "@/lib/group-chat/attachments";
 import { groupErrorText } from "@/lib/group-chat/labels";
@@ -51,7 +51,7 @@ function GroupImageAttachment({ roomId, eventId, attachment }: { roomId: string;
   }
   return (
     <span className={s.attachmentFile} data-kind="image" title={attachment.name}>
-      <FileText aria-hidden="true" />
+      <DocMarkdownIcon aria-hidden="true" />
       <span className={s.attachmentName}>{attachment.name}</span>
       <span className={s.attachmentSize}>{image.isError ? "图片没能加载" : "加载中…"}</span>
     </span>
@@ -78,7 +78,7 @@ function GroupFileAttachment({ roomId, eventId, attachment }: { roomId: string; 
   };
   return (
     <span className={s.attachmentFile} data-kind={attachment.kind} title={error || attachment.name}>
-      <FileText aria-hidden="true" />
+      <DocMarkdownIcon aria-hidden="true" />
       <span className={s.attachmentName}>{attachment.name}</span>
       <span className={s.attachmentSize}>{error ? "没能下载" : formatSize(attachment.size)}</span>
       <button
@@ -89,7 +89,7 @@ function GroupFileAttachment({ roomId, eventId, attachment }: { roomId: string; 
         disabled={saving}
         onClick={() => void save()}
       >
-        <Download aria-hidden="true" />
+        <DocDownloadIcon aria-hidden="true" />
       </button>
     </span>
   );
@@ -111,7 +111,7 @@ export function GroupMessageAttachments({
       {attachments.map((attachment) =>
         !roomId ? (
           <span key={attachment.attachmentId} className={s.attachmentFile} data-kind={attachment.kind}>
-            <FileText aria-hidden="true" />
+            <DocMarkdownIcon aria-hidden="true" />
             <span className={s.attachmentName}>{attachment.name}</span>
           </span>
         ) : attachment.kind === "image" ? (

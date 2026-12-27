@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, FocusEvent as ReactFocusEvent, MouseEvent as ReactMouseEvent } from "react";
-import { List, X } from "lucide-react";
+import { CtrlCloseIcon, DocListIcon } from "@hermes/icons";
 import type { ChatMessage } from "./chat-types";
 import s from "./turn-navigator.module.css";
 
@@ -301,7 +301,7 @@ export function TurnNavigator({
           });
         }}
       >
-        <List size={16} strokeWidth={1.75} aria-hidden="true" />
+        <DocListIcon size={16} aria-hidden="true" />
       </button>
 
       <nav
@@ -397,7 +397,7 @@ export function TurnNavigator({
                   searchInputRef.current?.focus();
                 }}
               >
-                <X size={12} aria-hidden="true" />
+                <CtrlCloseIcon size={12} aria-hidden="true" />
               </button>
             ) : null}
           </div>

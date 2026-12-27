@@ -4,6 +4,7 @@ import {
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
 } from "react";
+import { CtrlChevronDownIcon } from "@hermes/icons";
 import { cn } from "../../utils/cn";
 import s from "./input.module.css";
 
@@ -78,7 +79,7 @@ export interface SelectProps extends SelectHTMLAttributes<HTMLSelectElement>, Co
 /**
  * 下拉单选框：仍是原生 <select>（键盘、读屏、选项弹层都交给系统），
  * 只去掉系统外观，盒子与 Input 共用 .control（同高、同边框、同内边距、直角），
- * 右侧画一个和界面其他图标同款的 chevron（lucide chevron-down 的路径）。
+ * 右侧画一个和界面其他图标同款的 chevron（@hermes/icons ctrl-chevron-down）。
  * className 仍落在 <select> 上；外层 span 只负责叠放箭头。
  */
 export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select(
@@ -112,19 +113,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select
       >
         {children}
       </select>
-      <svg
-        className={s.selectIcon}
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-        focusable="false"
-      >
-        <path d="m6 9 6 6 6-6" />
-      </svg>
+      <CtrlChevronDownIcon className={s.selectIcon} focusable="false" />
     </span>
   );
 });

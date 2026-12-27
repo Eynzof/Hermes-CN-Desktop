@@ -1,5 +1,10 @@
 import { useState } from "react";
-import { Check, Copy, ExternalLink, Link2 } from "lucide-react";
+import {
+  ChatCopyIcon,
+  CtrlCheckIcon,
+  DocLinkIcon,
+  NavExternalIcon,
+} from "@hermes/icons";
 import { openArtifactUrlInBrowser } from "@/hooks/use-artifacts";
 import s from "./artifacts.module.css";
 
@@ -37,7 +42,7 @@ export function LinkRenderer({ title, url, summary, onNotice }: LinkRendererProp
     <div className={s.linkWrap} data-testid="artifact-link-renderer">
       <div className={s.linkCard}>
         <div className={s.linkTitle}>
-          <Link2 size={16} aria-hidden="true" />
+          <DocLinkIcon size={16} aria-hidden="true" />
           <span>{title}</span>
         </div>
         {summary ? <div className={s.linkSummary}>{summary}</div> : null}
@@ -52,7 +57,7 @@ export function LinkRenderer({ title, url, summary, onNotice }: LinkRendererProp
             disabled={!isHttps}
             onClick={() => void handleOpen()}
           >
-            <ExternalLink size={12} aria-hidden="true" />
+            <NavExternalIcon size={12} aria-hidden="true" />
             在浏览器中打开
           </button>
           <button
@@ -61,7 +66,7 @@ export function LinkRenderer({ title, url, summary, onNotice }: LinkRendererProp
             disabled={!safeUrl}
             onClick={() => void handleCopy()}
           >
-            {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+            {copied ? <CtrlCheckIcon size={12} aria-hidden="true" /> : <ChatCopyIcon size={12} aria-hidden="true" />}
             {copied ? "已复制链接" : "复制链接"}
           </button>
         </div>

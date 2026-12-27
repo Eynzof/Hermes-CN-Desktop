@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { KeyRound, RotateCw, Save, ScanLine, ShieldCheck, XCircle } from "lucide-react";
+import {
+  ChatSaveIcon,
+  ImQrScanIcon,
+  ImRefreshIcon,
+  SysFailIcon,
+  SysKeyIcon,
+  SysShieldOkIcon,
+} from "@hermes/icons";
 import type {
   ImOnboardingApplyResult,
   ImOnboardingBeginResult,
@@ -250,8 +257,8 @@ export function WeixinRoute() {
           <FlowSteps platform="weixin" status={status} saved={Boolean(result?.ok)} />
           <SectionTitle num="[ STEP 01 ]" title="先检查能不能接收消息" meta="桌面端会检查所需组件和网关" />
           <section className={s.section}><div className={s.verifyGrid}>
-            <div className={s.verifyRow}><ShieldCheck size={16} /><div><b>网关状态</b><small>{statusQuery.data?.gateway_running ? "网关正在运行。" : "网关还没启动，保存后会自动启动。"}</small></div></div>
-            <div className={s.verifyRow}><KeyRound size={16} /><div><b>微信绑定</b><small>{configured.WEIXIN_ACCOUNT_ID?.isSet ? `已保存 ${last(configured.WEIXIN_ACCOUNT_ID)}` : "还没有扫码绑定微信。"}</small></div></div>
+            <div className={s.verifyRow}><SysShieldOkIcon size={16} /><div><b>网关状态</b><small>{statusQuery.data?.gateway_running ? "网关正在运行。" : "网关还没启动，保存后会自动启动。"}</small></div></div>
+            <div className={s.verifyRow}><SysKeyIcon size={16} /><div><b>微信绑定</b><small>{configured.WEIXIN_ACCOUNT_ID?.isSet ? `已保存 ${last(configured.WEIXIN_ACCOUNT_ID)}` : "还没有扫码绑定微信。"}</small></div></div>
           </div></section>
           <div ref={qrAnchorRef} className={s.anchorBlock}>
             <SectionTitle num="[ STEP 02 ]" title="用微信扫码确认" meta="默认 8 分钟有效，过期后会自动刷新几次" />
@@ -265,7 +272,7 @@ export function WeixinRoute() {
               startBusy={begin.isPending}
             />
           </div>
-          <div className={s.sectionActions}><button className={s.btn} onClick={start} disabled={busy}><ScanLine size={16} />生成二维码</button><button className={s.btn} onClick={pollOnce} disabled={!flow || busy}><RotateCw size={16} />立即检查</button></div>
+          <div className={s.sectionActions}><button className={s.btn} onClick={start} disabled={busy}><ImQrScanIcon size={16} />生成二维码</button><button className={s.btn} onClick={pollOnce} disabled={!flow || busy}><ImRefreshIcon size={16} />立即检查</button></div>
           <SectionTitle num="[ STEP 03 ]" title="确认扫码结果" meta="无需手填账号、口令或接口地址" />
           <section className={s.section}>
             {credential ? (
@@ -319,7 +326,7 @@ export function WeixinRoute() {
           </section>
           <SectionTitle title="保存前看一眼" meta="口令会自动隐藏" />
           <ReviewTable rows={rows} />
-          <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} onClick={save} disabled={busy || !(canApplyQr || canApplyManual || canApplySaved) || !allowPolicyReady}><Save size={16} />{canApplyQr || canApplyManual ? "保存并启动网关" : "重新启动网关"}</button></div>
+          <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} onClick={save} disabled={busy || !(canApplyQr || canApplyManual || canApplySaved) || !allowPolicyReady}><ChatSaveIcon size={16} />{canApplyQr || canApplyManual ? "保存并启动网关" : "重新启动网关"}</button></div>
           <ApplyResult result={result} />
           <SectionTitle num="[ STEP 05 ]" title="发一条消息试试" meta="私聊微信机器人，确认真的能回复" />
           <MessagingTestGuide
@@ -340,7 +347,7 @@ export function WeixinRoute() {
             asking={diagnosticPending}
             askError={diagnosticError}
           />
-          {(begin.error || poll.error || apply.error || stateQuery.error) && <div className={s.errorBox}><XCircle size={16} />{textFromError(begin.error || poll.error || apply.error || stateQuery.error)}</div>}
+          {(begin.error || poll.error || apply.error || stateQuery.error) && <div className={s.errorBox}><SysFailIcon size={16} />{textFromError(begin.error || poll.error || apply.error || stateQuery.error)}</div>}
         </main>
       </div>
     </SectionShell>

@@ -53,7 +53,11 @@ describe("command palette item building and filtering", () => {
 
   it("includes a Kanban command that navigates to the desktop guide route", () => {
     const command = COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-kanban");
+    const projects = COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-projects");
     expect(command?.label).toBe("看板");
+    expect(command?.icon).toBe("kanban");
+    expect(projects?.icon).toBe("project");
+    expect(command?.icon).not.toBe(projects?.icon);
     expect(command?.action).toEqual({ type: "navigate", to: "/kanban" });
     expect(groupLabels("kanban")).toContain("看板");
     expect(groupLabels("看板")).toContain("看板");

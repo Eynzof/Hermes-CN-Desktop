@@ -2,19 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  AlertCircle,
-  CalendarClock,
-  CheckCircle2,
-  Clock,
-  FileText,
-  Pause,
-  Play,
-  Plus,
-  RefreshCw,
-  Search,
-  Trash2,
-  Zap,
-} from "lucide-react";
+  AiCronIcon,
+  AiTurboIcon,
+  ChatDeleteIcon,
+  ChatPauseIcon,
+  ChatPlayIcon,
+  ChatSearchIcon,
+  CtrlPlusIcon,
+  DocMarkdownIcon,
+  ImRefreshIcon,
+  SysClockIcon,
+  SysSuccessIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
 import type { CronJob, CronRun } from "@hermes/protocol";
 import { LoadingState, Select, StatusDot } from "@hermes/shared-ui";
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
@@ -440,10 +440,10 @@ export function CronRoute() {
   const headerRight = (
     <div className={s.headerActions}>
       <button type="button" className={s.headerButton} onClick={refetchCronData} disabled={jobsQuery.isFetching || runsQuery.isFetching}>
-        <RefreshCw size={12} /> 刷新
+        <ImRefreshIcon size={12} /> 刷新
       </button>
       <button type="button" className={s.headerPrimary} onClick={openCreate}>
-        <Plus size={12} /> 新建任务
+        <CtrlPlusIcon size={12} /> 新建任务
       </button>
     </div>
   );
@@ -456,7 +456,7 @@ export function CronRoute() {
       <div className={s.pageGrid}>
         <aside className={s.listPane} aria-label="定时任务列表">
           <div className={s.searchBox}>
-            <Search size={16} />
+            <ChatSearchIcon size={16} />
             <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索任务名称、内容或档案…" />
           </div>
           <div className={s.filters}>
@@ -541,7 +541,7 @@ export function CronRoute() {
             />
           ) : (
             <div className={s.detailEmpty}>
-              <CalendarClock size={28} />
+              <AiCronIcon size={28} />
               <h2>选择或创建一个定时任务</h2>
               <p>这里会显示任务的设置、内容和最近的运行情况。</p>
               <button type="button" className={s.primaryButton} onClick={openCreate}>新建任务</button>
@@ -555,7 +555,7 @@ export function CronRoute() {
               <div className={s.panelTitle}>运行历史记录</div>
               <div className={s.panelSub}>{selectedJob ? `${titleOf(selectedJob).slice(0, 28)} · 最近 30 次` : "选中任务后可查看"}</div>
             </div>
-            <Clock size={16} />
+            <SysClockIcon size={16} />
           </div>
 
           {!selectedJob ? <div className={s.empty}>还没有选中任务。</div> : null}
@@ -589,7 +589,7 @@ export function CronRoute() {
           {selectedRun ? (
             <div className={s.runDetailBox}>
               <div className={s.runDetailHeader}>
-                <span><FileText size={12} /> 输出详情</span>
+                <span><DocMarkdownIcon size={12} /> 输出详情</span>
                 <span>{runStatusLabel(selectedRun.status)}</span>
               </div>
               {runDetailQuery.isLoading ? <LoadingState variant="block" label="正在读取输出…" /> : null}
@@ -733,10 +733,10 @@ function JobDetail({ job, busy, onPauseResume, onTrigger, onDelete, onEdit }: Jo
             <span className={s.statusBadge} data-tone={statusTone(job)}>{statusLabel(job)}</span>
             <button type="button" className={s.secondaryButton} onClick={onEdit} disabled={busy}>编辑</button>
             <button type="button" className={s.secondaryButton} onClick={onPauseResume} disabled={busy}>
-              {paused ? <Play size={16} /> : <Pause size={16} />}{paused ? "恢复" : "暂停"}
+              {paused ? <ChatPlayIcon size={16} /> : <ChatPauseIcon size={16} />}{paused ? "恢复" : "暂停"}
             </button>
-            <button type="button" className={s.primaryButton} onClick={onTrigger} disabled={busy}><Zap size={16} /> 立即运行</button>
-            <button type="button" className={s.dangerButton} onClick={onDelete} disabled={busy}><Trash2 size={16} /> 删除</button>
+            <button type="button" className={s.primaryButton} onClick={onTrigger} disabled={busy}><AiTurboIcon size={16} /> 立即运行</button>
+            <button type="button" className={s.dangerButton} onClick={onDelete} disabled={busy}><ChatDeleteIcon size={16} /> 删除</button>
           </div>
         </div>
         <div className={s.titleBlock}>
@@ -746,10 +746,10 @@ function JobDetail({ job, busy, onPauseResume, onTrigger, onDelete, onEdit }: Jo
       </div>
 
       <div className={s.statsGrid}>
-        <InfoTile icon={<CalendarClock size={16} />} label="运行计划" value={scheduleDisplay(job)} />
-        <InfoTile icon={<Clock size={16} />} label="下次运行" value={formatTime(job.next_run_at ?? job.next_run)} />
-        <InfoTile icon={<CheckCircle2 size={16} />} label="上次运行" value={formatTime(job.last_run_at ?? job.last_run)} />
-        <InfoTile icon={<AlertCircle size={16} />} label="上次结果" value={resultLine(job)} tone={text(job.last_status) === "error" ? "err" : "neutral"} />
+        <InfoTile icon={<AiCronIcon size={16} />} label="运行计划" value={scheduleDisplay(job)} />
+        <InfoTile icon={<SysClockIcon size={16} />} label="下次运行" value={formatTime(job.next_run_at ?? job.next_run)} />
+        <InfoTile icon={<SysSuccessIcon size={16} />} label="上次运行" value={formatTime(job.last_run_at ?? job.last_run)} />
+        <InfoTile icon={<SysWarnIcon size={16} />} label="上次结果" value={resultLine(job)} tone={text(job.last_status) === "error" ? "err" : "neutral"} />
       </div>
 
       <div className={s.detailGrid}>

@@ -6,18 +6,18 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ArrowUp,
-  Copy,
-  FileUp,
-  Archive,
-  CircleHelp,
-  MoreHorizontal,
-  Paperclip,
-  Pencil,
-  RotateCcw,
-  Trash2,
-  X,
-} from "lucide-react";
+  ChatArchiveIcon,
+  ChatAttachIcon,
+  ChatCopyIcon,
+  ChatDeleteIcon,
+  ChatEditIcon,
+  ChatMoreIcon,
+  CtrlArrowUpIcon,
+  CtrlCloseIcon,
+  DocUploadIcon,
+  ImResetIcon,
+  SysHelpIcon,
+} from "@hermes/icons";
 import { Button, CopyButton, LoadingState, Textarea } from "@hermes/shared-ui";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { isRemoteConnection } from "@/lib/transport";
@@ -209,7 +209,7 @@ function Diagnostics({ items, onReclaim, onUnblock }: { items: Diagnostic[]; onR
                     size="xs"
                     variant={action.suggested ? "soft" : "outline"}
                     onClick={() => act(action)}
-                    leadingIcon={action.kind === "cli_hint" ? <Copy size={12} /> : undefined}
+                    leadingIcon={action.kind === "cli_hint" ? <ChatCopyIcon size={12} /> : undefined}
                   >
                     {action.label}
                   </Button>
@@ -302,13 +302,13 @@ function CommentComposer({
           }}
         />
         <button type="button" className={s.composerSend} aria-label={sendLabel} title={sendLabel} disabled={empty} onClick={submit}>
-          <ArrowUp size={16} />
+          <CtrlArrowUpIcon size={16} />
         </button>
       </div>
       {running && onRequeue ? (
         <div className={s.rowBetween}>
           <span className={s.hint}>{K.deliveredLive}</span>
-          <Button size="xs" variant="outline" disabled={empty} onClick={requeue} leadingIcon={<RotateCcw size={12} />}>
+          <Button size="xs" variant="outline" disabled={empty} onClick={requeue} leadingIcon={<ImResetIcon size={12} />}>
             {K.requeueWithNote}
           </Button>
         </div>
@@ -334,7 +334,7 @@ function DescriptionSection({ body, onSave }: { body: null | string | undefined;
             setEditing(!editing);
           }}
         >
-          {editing ? <X size={12} /> : <Pencil size={12} />}
+          {editing ? <CtrlCloseIcon size={12} /> : <ChatEditIcon size={12} />}
         </button>
       }
     >
@@ -411,7 +411,7 @@ function AttachmentsSection({
             disabled={pending}
             onClick={() => fileRef.current?.click()}
           >
-            <FileUp size={12} />
+            <DocUploadIcon size={12} />
           </button>
         </>
       }
@@ -435,7 +435,7 @@ function AttachmentsSection({
                     }
                   }}
                 >
-                  <Paperclip size={12} aria-hidden="true" />
+                  <ChatAttachIcon size={12} aria-hidden="true" />
                   <span className={s.truncate}>{attachment.filename}</span>
                 </button>
               </li>
@@ -538,7 +538,7 @@ function FeedTabs({
   );
   const help = (
     <span className={s.helpIcon} title={running ? K.commentsHelpRunning : K.commentsHelp} aria-label={running ? K.commentsHelpRunning : K.commentsHelp}>
-      <CircleHelp size={12} />
+      <SysHelpIcon size={12} />
     </span>
   );
 
@@ -749,7 +749,7 @@ export function TaskDrawer({
             label={K.taskActions}
             trigger={
               <button type="button" className={s.iconButton} aria-label={K.taskActions} title={K.taskActions}>
-                <MoreHorizontal size={16} />
+                <ChatMoreIcon size={16} />
               </button>
             }
           >
@@ -759,7 +759,7 @@ export function TaskDrawer({
                 kanbanNotify({ kind: "info", message: K.copiedId(task.id) });
               }}
             >
-              <Copy size={12} aria-hidden="true" />
+              <ChatCopyIcon size={12} aria-hidden="true" />
               {K.copyTaskId}
             </MenuItem>
             <MenuItem
@@ -768,22 +768,22 @@ export function TaskDrawer({
                 kanbanNotify({ kind: "info", message: K.copiedTitle });
               }}
             >
-              <Copy size={12} aria-hidden="true" />
+              <ChatCopyIcon size={12} aria-hidden="true" />
               {K.copyTitle}
             </MenuItem>
             <MenuSeparator />
             <MenuItem onSelect={mutate(() => patchTask(task.id, { status: "archived" }), onClose)}>
-              <Archive size={12} aria-hidden="true" />
+              <ChatArchiveIcon size={12} aria-hidden="true" />
               {K.archive}
             </MenuItem>
             <MenuItem danger onSelect={mutate(() => deleteTask(task.id), onClose)}>
-              <Trash2 size={12} aria-hidden="true" />
+              <ChatDeleteIcon size={12} aria-hidden="true" />
               {K.delete}
             </MenuItem>
           </Menu>
         ) : null}
         <button type="button" className={s.iconButton} aria-label={K.close} title={K.close} onClick={onClose}>
-          <X size={16} />
+          <CtrlCloseIcon size={16} />
         </button>
       </div>
     </div>

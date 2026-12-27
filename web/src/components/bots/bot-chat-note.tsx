@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Info } from "lucide-react";
+import { SysInfoIcon } from "@hermes/icons";
 import { readUiValue, writeUiValue } from "@/lib/ui-store";
 import s from "./bots.module.css";
 
@@ -16,7 +16,7 @@ export function BotChatNote({ label }: { label: string }) {
   if (dismissed) return null;
   return (
     <div className={s.chatNote} role="note">
-      <Info size={12} aria-hidden="true" />
+      <SysInfoIcon size={12} aria-hidden="true" />
       <div className={s.chatNoteText}>
         这是和 {label} 的常驻对话，一直用这一个；输入 /new 会压缩上下文，不会另开新对话。
         在这里说「问问 @某某……」，它会去找别的智能体，对方回完再告诉你。

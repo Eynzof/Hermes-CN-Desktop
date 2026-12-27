@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Search } from "lucide-react";
+import { ChatSearchIcon } from "@hermes/icons";
 import { LoadingState } from "@hermes/shared-ui";
 import { useLogs } from "@/hooks/use-logs";
 import {
@@ -60,7 +60,7 @@ export function LogsTab() {
           ))}
         </div>
         <label className={s.input} style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <Search size={12} aria-hidden />
+          <ChatSearchIcon size={12} aria-hidden />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}

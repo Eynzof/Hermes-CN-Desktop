@@ -1,45 +1,45 @@
 import { useLocation, useNavigate } from "react-router-dom";
 import {
-  BarChart3,
-  ArrowUpCircle,
-  Bell,
-  Bug,
-  Cable,
-  Cpu,
-  FileCog,
-  FileText,
-  HeartPulse,
-  Info,
-  MonitorCog,
-  Palette,
-  SlidersHorizontal,
-  type LucideIcon,
-} from "lucide-react";
+  AiModelIcon,
+  DocFileConfigIcon,
+  ImConnectIcon,
+  SysAnalyticsIcon,
+  SysDebugIcon,
+  SysEnvIcon,
+  SysHealthIcon,
+  SysInfoIcon,
+  SysLogsIcon,
+  UiBellIcon,
+  UiPaletteIcon,
+  UiSlidersIcon,
+  UiUpdateIcon,
+  type HermesIconComponent,
+} from "@hermes/icons";
 import s from "./debug-sidebar.module.css";
 
 interface AdvancedItem {
   label: string;
   path: string;
-  icon: LucideIcon;
+  icon: HermesIconComponent;
 }
 
 export const OBSERVABILITY_ITEMS: readonly AdvancedItem[] = [
-  { label: "健康检查", path: "/health", icon: HeartPulse },
-  { label: "数据分析", path: "/analytics", icon: BarChart3 },
-  { label: "日志", path: "/logs", icon: FileText },
-  { label: "Debug", path: "/debug", icon: Bug },
+  { label: "健康检查", path: "/health", icon: SysHealthIcon },
+  { label: "数据分析", path: "/analytics", icon: SysAnalyticsIcon },
+  { label: "日志", path: "/logs", icon: SysLogsIcon },
+  { label: "Debug", path: "/debug", icon: SysDebugIcon },
 ];
 
 export const ADVANCED_ITEMS: readonly AdvancedItem[] = [
-  { label: "常规", path: "/common", icon: SlidersHorizontal },
-  { label: "通知", path: "/notifications", icon: Bell },
-  { label: "主题", path: "/theme", icon: Palette },
-  { label: "配置", path: "/config", icon: FileCog },
-  { label: "连接", path: "/connection", icon: Cable },
-  { label: "内核", path: "/kernel", icon: Cpu },
-  { label: "环境", path: "/env", icon: MonitorCog },
-  { label: "软件更新", path: "/updates", icon: ArrowUpCircle },
-  { label: "关于", path: "/about", icon: Info },
+  { label: "常规", path: "/common", icon: UiSlidersIcon },
+  { label: "通知", path: "/notifications", icon: UiBellIcon },
+  { label: "主题", path: "/theme", icon: UiPaletteIcon },
+  { label: "配置", path: "/config", icon: DocFileConfigIcon },
+  { label: "连接", path: "/connection", icon: ImConnectIcon },
+  { label: "内核", path: "/kernel", icon: AiModelIcon },
+  { label: "环境", path: "/env", icon: SysEnvIcon },
+  { label: "软件更新", path: "/updates", icon: UiUpdateIcon },
+  { label: "关于", path: "/about", icon: SysInfoIcon },
 ];
 
 const SECTIONS: readonly {

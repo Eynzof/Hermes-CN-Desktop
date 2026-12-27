@@ -143,15 +143,25 @@
   align-items: center;
   justify-content: center;
   border-radius: var(--h-radius-sm);
-  background: var(--h-bg-soft);
-  color: var(--h-text-3);
-  border: 1px solid var(--h-line-soft);
+  background: var(--h-fill-subtle);
+  color: var(--h-text-2);
+  border: none;
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    color var(--h-duration-fast) var(--h-ease-standard),
+    box-shadow var(--h-duration-fast) var(--h-ease-standard);
 }
 
 .iconBox[data-kind="commands"] {
-  color: var(--h-accent);
-  background: var(--h-accent-soft);
-  border-color: var(--h-accent-border);
+  color: var(--h-text-2);
+  background: var(--h-fill-subtle);
+}
+
+.item:hover .iconBox,
+.item[data-selected="true"] .iconBox {
+  background: var(--h-bg-thumb);
+  color: var(--h-text);
+  box-shadow: var(--h-shadow-rest), inset 0 0 0 1px var(--h-line-soft);
 }
 
 .iconBox[data-kind="sessions"] {

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { UserCheck } from "lucide-react";
+import { ImPairingIcon } from "@hermes/icons";
 import type { PairingUser } from "@hermes/protocol";
 import { ReloadRefusedError, useApprovePairing, usePairing } from "@/hooks/use-pairing";
 import s from "./pairing-requests.module.css";
@@ -57,7 +57,7 @@ export function PairingRequests({ platform, platformLabel }: { platform: string;
                   disabled={approve.isPending}
                   aria-label={`允许 ${name}`}
                 >
-                  <UserCheck size={16} aria-hidden="true" />{busy ? "正在允许…" : "允许"}
+                  <ImPairingIcon size={16} aria-hidden="true" />{busy ? "正在允许…" : "允许"}
                 </button>
               </li>
             );

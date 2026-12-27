@@ -1,5 +1,5 @@
 import { Select } from "@hermes/shared-ui";
-import { Users, X } from "lucide-react";
+import { CtrlCloseIcon, NavGroupsIcon } from "@hermes/icons";
 import s from "./profiles.module.css";
 
 export interface ProfileScopeBannerProps {
@@ -18,7 +18,7 @@ export interface ProfileScopeBannerProps {
 export function ProfileScopeBanner({ scope, profileNames, onSelect }: ProfileScopeBannerProps) {
   return (
     <div className={s.scopeBanner} role="status">
-      <Users size={16} className={s.scopeIcon} />
+      <NavGroupsIcon size={16} className={s.scopeIcon} />
       <span className={s.scopeText}>
         正在管理档案 <strong>{scope}</strong> ：在这里查看和启停技能只影响该档案，不影响正在运行的内核。
       </span>
@@ -37,7 +37,7 @@ export function ProfileScopeBanner({ scope, profileNames, onSelect }: ProfileSco
         ))}
       </Select>
       <button type="button" className={s.scopeExit} onClick={() => onSelect(null)}>
-        <X size={12} /> 退出管理
+        <CtrlCloseIcon size={12} /> 退出管理
       </button>
     </div>
   );
