@@ -107,6 +107,7 @@
   border-bottom: 1px solid var(--h-line-soft);
   overflow-x: auto;
   scrollbar-width: none;
+  --h-floating-scrollbar: none;
 }
 
 .tabs::-webkit-scrollbar {

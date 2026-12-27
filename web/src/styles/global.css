@@ -81,28 +81,44 @@
     user-select: text;
   }
 
-  * {
-    scrollbar-width: thin;
-    scrollbar-color: var(--h-scrollbar-thumb) transparent;
+  /* Fallback for non-fine-pointer (touch) or pre-hydration environments.
+     Never pair `scrollbar-width: thin` with `::-webkit-scrollbar` on Safari 18+ /
+     macOS WKWebView, because `scrollbar-width: thin` disables `::-webkit-scrollbar`
+     and forces permanent ~15px native gray scrollbars. */
+  @supports not selector(::-webkit-scrollbar) {
+    :root:not([data-floating-scrollbars]) * {
+      scrollbar-width: thin;
+      scrollbar-color: var(--h-scrollbar-thumb) transparent;
+    }
   }
 
-  ::-webkit-scrollbar {
+  :root:not([data-floating-scrollbars]) ::-webkit-scrollbar {
     width: 4px;
     height: 4px;
   }
-  ::-webkit-scrollbar-track {
+  :root:not([data-floating-scrollbars]) ::-webkit-scrollbar-track {
     background: transparent;
   }
-  ::-webkit-scrollbar-thumb {
+  :root:not([data-floating-scrollbars]) ::-webkit-scrollbar-thumb {
     background: var(--h-scrollbar-thumb);
     border-radius: var(--h-radius-pill);
   }
-  ::-webkit-scrollbar-thumb:hover {
+  :root:not([data-floating-scrollbars]) ::-webkit-scrollbar-thumb:hover {
     background: var(--h-scrollbar-thumb-hover);
   }
-  ::-webkit-scrollbar-corner {
+  :root:not([data-floating-scrollbars]) ::-webkit-scrollbar-corner {
     background: transparent;
   }
+}
+
+/* Floating overlay scrollbars (0px layout footprint, drawn by floating-scrollbars.ts).
+   Unlayered so it consistently overrides component-level rules across every pane. */
+[data-floating-scrollbars] * {
+  scrollbar-width: none;
+}
+
+[data-floating-scrollbars] ::-webkit-scrollbar {
+  display: none;
 }
 
 /* High-priority accessibility and host-platform overrides stay unlayered so they

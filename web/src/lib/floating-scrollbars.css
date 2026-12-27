@@ -1,0 +1,52 @@
+/* Floating overlay scrollbar thumbs (1:1 port of Monoid's scrollbars.css.ts).
+   No z-index: layered by DOM placement (beside its pane), over the pane, under
+   subsequent siblings (menus, popovers, dialogs). */
+.hermes-floating-scrollbar-thumb {
+  position: fixed;
+  left: 0;
+  top: 0;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-scrollbar-thumb);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 200ms var(--h-ease-standard, cubic-bezier(0.2, 0, 0, 1)),
+    background-color 120ms var(--h-ease-standard, cubic-bezier(0.2, 0, 0, 1)),
+    width 120ms var(--h-ease-standard, cubic-bezier(0.2, 0, 0, 1)),
+    height 120ms var(--h-ease-standard, cubic-bezier(0.2, 0, 0, 1));
+  will-change: transform, opacity;
+}
+
+.hermes-floating-scrollbar-thumb[data-on] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Easier to catch than it looks: an invisible hit target around the 3px thumb. */
+.hermes-floating-scrollbar-thumb::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+
+.hermes-floating-scrollbar-thumb:hover,
+.hermes-floating-scrollbar-thumb[data-drag] {
+  background: var(--h-scrollbar-thumb-hover);
+}
+
+/* Slight cross-axis expansion on hover/drag (3px -> 4px). */
+.hermes-floating-scrollbar-thumb[data-axis="y"]:hover,
+.hermes-floating-scrollbar-thumb[data-axis="y"][data-drag] {
+  width: 4px !important;
+}
+
+.hermes-floating-scrollbar-thumb[data-axis="x"]:hover,
+.hermes-floating-scrollbar-thumb[data-axis="x"][data-drag] {
+  height: 4px !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hermes-floating-scrollbar-thumb {
+    transition: none;
+  }
+}

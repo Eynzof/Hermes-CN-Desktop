@@ -423,7 +423,7 @@ export function WorkbenchRailNav({
         onDragCancel={handleDragCancel}
       >
         <SortableContext items={order} strategy={verticalListSortingStrategy}>
-          <nav className={s.railPrimary} aria-label="主导航">
+          <nav className={s.railPrimary} aria-label="主导航" data-no-floating-scrollbar="">
             {order.map((itemId, index) => {
               const item = RAIL_PRIMARY_DEFS[itemId];
               const active = isPrimaryActive(item);

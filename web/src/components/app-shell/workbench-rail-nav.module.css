@@ -33,6 +33,7 @@
   width: 100%;
   overflow-y: auto;
   scrollbar-width: none;
+  --h-floating-scrollbar: none;
 }
 
 .railPrimary::-webkit-scrollbar {

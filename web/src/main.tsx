@@ -10,6 +10,7 @@ import { installAppVisibility } from "./lib/app-visibility";
 import { installDebugCapture } from "./lib/debug-install";
 import { installDiscreteWheelSmoother } from "./lib/discrete-wheel-smoother";
 import { installExternalLinkHandling } from "./lib/external-links";
+import { startFloatingScrollbars } from "./lib/floating-scrollbars";
 import { initUiStore, readUiValue } from "./lib/ui-store";
 import { ErrorBoundary } from "./components/error-boundary";
 import { ConfirmProvider } from "./lib/use-confirm";
@@ -17,6 +18,7 @@ import "./styles/global.css";
 
 applyPlatformToDOM(runtime.platform);
 applyHostOSToDOM();
+startFloatingScrollbars();
 
 async function fetchDevToken() {
   // Desktop runtime injects sessionToken directly and never rotates it within

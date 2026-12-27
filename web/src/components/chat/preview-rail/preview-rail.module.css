@@ -42,6 +42,7 @@
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
+  --h-floating-scrollbar: none;
 }
 
 .tabs::-webkit-scrollbar {
