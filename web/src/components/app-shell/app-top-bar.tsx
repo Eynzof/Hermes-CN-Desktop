@@ -7,6 +7,7 @@ import { ProfileSelector } from "@/components/sidebar/profile-selector";
 import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
 import { DESKTOP_VERSION, versionLabel } from "@/lib/build-info";
 import { openExternalUrl } from "@/lib/external-links";
+import { preloadRoute } from "@/lib/route-preload";
 import { detectHostOS, runtime } from "@/lib/runtime";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
@@ -93,6 +94,8 @@ export function AppTopBar() {
             href={tab.href}
             className={s.navLink}
             data-active={tab.matches(location.pathname) ? "true" : undefined}
+            onMouseEnter={() => preloadRoute(topTabDestination(activeProfile, tab, location.pathname))}
+            onFocus={() => preloadRoute(topTabDestination(activeProfile, tab, location.pathname))}
             onClick={(e) => {
               e.preventDefault();
               navigate(topTabDestination(activeProfile, tab, location.pathname));

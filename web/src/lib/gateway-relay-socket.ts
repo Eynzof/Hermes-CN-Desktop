@@ -11,6 +11,7 @@
 // Wire contract (must match ws_proxy.rs):
 //   invoke gateway_ws_open  { connectionId }  → resolves on WS handshake success
 //   event  gateway-ws-message { connectionId, data }   → one inbound text frame
+//   event  gateway-ws-batch   { connectionId, frames } → micro-batched streaming burst
 //   event  gateway-ws-closed  { connectionId, message } → close/error/EOF
 //   invoke gateway_ws_send  { connectionId, data }
 //   invoke gateway_ws_close { connectionId }
@@ -20,6 +21,11 @@
 interface RelayMessagePayload {
   connectionId: string;
   data: string;
+}
+
+interface RelayBatchPayload {
+  connectionId: string;
+  frames: string[];
 }
 
 interface RelayClosedPayload {
@@ -83,6 +89,7 @@ export class GatewayRelaySocket {
 
   private readonly connectionId = nextConnectionId();
   private unlistenMessage: UnlistenFn | null = null;
+  private unlistenBatch: UnlistenFn | null = null;
   private unlistenClosed: UnlistenFn | null = null;
   private closedByUs = false;
 
@@ -107,6 +114,13 @@ export class GatewayRelaySocket {
         if (event.payload.connectionId !== this.connectionId) return;
         if (this.readyState !== GatewayRelaySocket.OPEN) return;
         this.onmessage?.({ data: event.payload.data });
+      });
+      this.unlistenBatch = await listen<RelayBatchPayload>("gateway-ws-batch", (event) => {
+        if (event.payload.connectionId !== this.connectionId) return;
+        for (const data of event.payload.frames) {
+          if (this.readyState !== GatewayRelaySocket.OPEN) return;
+          this.onmessage?.({ data });
+        }
       });
       this.unlistenClosed = await listen<RelayClosedPayload>("gateway-ws-closed", (event) => {
         if (event.payload.connectionId !== this.connectionId) return;
@@ -180,8 +194,10 @@ export class GatewayRelaySocket {
 
   private detachListeners(): void {
     this.unlistenMessage?.();
+    this.unlistenBatch?.();
     this.unlistenClosed?.();
     this.unlistenMessage = null;
+    this.unlistenBatch = null;
     this.unlistenClosed = null;
   }
 }

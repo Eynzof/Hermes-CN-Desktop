@@ -14,7 +14,8 @@
 //!
 //! Wire contract with the JS shim (`web/src/lib/gateway-relay-socket.ts`):
 //!   - `gateway_ws_open { connectionId }`  → resolves once the WS handshake succeeds
-//!   - emits `gateway-ws-message { connectionId, data }` per inbound text frame
+//!   - emits `gateway-ws-message { connectionId, data }` for single inbound text frames
+//!   - emits `gateway-ws-batch   { connectionId, frames }` for micro-batched streaming delta bursts
 //!   - emits `gateway-ws-closed  { connectionId, message }` on close/error/EOF
 //!   - `gateway_ws_send  { connectionId, data }` → write one text frame
 //!   - `gateway_ws_close { connectionId }`        → tear the connection down
@@ -24,7 +25,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -64,6 +65,132 @@ pub struct GatewayWsCloseInput {
 struct WsMessagePayload {
     connection_id: String,
     data: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WsBatchPayload {
+    connection_id: String,
+    frames: Vec<String>,
+}
+
+/// Micro-batching window for high-frequency streaming deltas (~120 Hz max IPC rate).
+const RELAY_BATCH_WINDOW: Duration = Duration::from_millis(8);
+const RELAY_MAX_BATCH_FRAMES: usize = 24;
+const RELAY_MAX_BATCH_BYTES: usize = 64 * 1024;
+
+/// Fast parse-free check for high-frequency streaming delta notifications that
+/// are safe to micro-batch within [`RELAY_BATCH_WINDOW`]. RPC responses and
+/// interactive/lifecycle events always flush immediately with 0 ms added latency.
+fn is_batchable_stream_delta(frame: &str) -> bool {
+    if frame.len() > 8 * 1024 {
+        return false;
+    }
+    if frame.contains("\"result\"") || frame.contains("\"error\"") {
+        return false;
+    }
+    const DELTA_TYPES: [&str; 6] = [
+        "\"type\":\"message.delta\"",
+        "\"type\": \"message.delta\"",
+        "\"type\":\"thinking.delta\"",
+        "\"type\": \"thinking.delta\"",
+        "\"type\":\"reasoning.delta\"",
+        "\"type\": \"reasoning.delta\"",
+    ];
+    DELTA_TYPES.iter().any(|needle| frame.contains(needle))
+}
+
+#[derive(Debug)]
+struct RelayFrameBatcher {
+    frames: Vec<String>,
+    bytes: usize,
+    last_emit: Option<Instant>,
+}
+
+impl RelayFrameBatcher {
+    fn new() -> Self {
+        Self {
+            frames: Vec::new(),
+            bytes: 0,
+            last_emit: None,
+        }
+    }
+
+    /// Enqueue an inbound text frame. Returns `Some(batch)` whenever frames must
+    /// cross the IPC boundary immediately (non-delta frame, first delta after
+    /// an idle gap >= 8 ms, or batch capacity reached) while preserving strict
+    /// FIFO order.
+    fn push(&mut self, frame: String, now: Instant) -> Option<Vec<String>> {
+        let batchable = is_batchable_stream_delta(&frame);
+        let frame_len = frame.len();
+
+        if !batchable {
+            self.frames.push(frame);
+            self.bytes += frame_len;
+            return self.flush(now);
+        }
+
+        if self.frames.is_empty() {
+            let idle_enough = self
+                .last_emit
+                .is_none_or(|prev| now.saturating_duration_since(prev) >= RELAY_BATCH_WINDOW);
+            if idle_enough {
+                self.last_emit = Some(now);
+                return Some(vec![frame]);
+            }
+        }
+
+        self.frames.push(frame);
+        self.bytes += frame_len;
+        if self.frames.len() >= RELAY_MAX_BATCH_FRAMES || self.bytes >= RELAY_MAX_BATCH_BYTES {
+            return self.flush(now);
+        }
+        None
+    }
+
+    fn flush(&mut self, now: Instant) -> Option<Vec<String>> {
+        if self.frames.is_empty() {
+            return None;
+        }
+        self.bytes = 0;
+        self.last_emit = Some(now);
+        Some(std::mem::take(&mut self.frames))
+    }
+
+    fn next_flush_deadline(&self) -> Option<tokio::time::Instant> {
+        if self.frames.is_empty() {
+            return None;
+        }
+        let anchor = self.last_emit.unwrap_or_else(Instant::now);
+        let remaining = RELAY_BATCH_WINDOW.saturating_sub(anchor.elapsed());
+        Some(tokio::time::Instant::now() + remaining)
+    }
+}
+
+fn emit_relay_frames(app: &tauri::AppHandle, connection_id: &str, mut frames: Vec<String>) {
+    match frames.len() {
+        0 => {}
+        1 => {
+            if let Some(data) = frames.pop() {
+                let _ = app.emit(
+                    "gateway-ws-message",
+                    WsMessagePayload {
+                        connection_id: connection_id.to_string(),
+                        data,
+                    },
+                );
+            }
+        }
+        _ => {
+            let _ = app.emit(
+                "gateway-ws-batch",
+                WsBatchPayload {
+                    connection_id: connection_id.to_string(),
+                    frames,
+                },
+            );
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -347,19 +474,33 @@ pub async fn gateway_ws_open(
         tauri::async_runtime::spawn(async move {
             let mut reason = String::from("closed");
             let mut close_code: Option<u16> = None;
+            let mut batcher = RelayFrameBatcher::new();
             loop {
                 if abort_r.load(Ordering::Relaxed) {
                     break;
                 }
+                let flush_deadline = batcher.next_flush_deadline();
+                let flush_sleep = async move {
+                    match flush_deadline {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                };
+                tokio::pin!(flush_sleep);
                 tokio::select! {
                     _ = notify_r.notified() => break,
+                    _ = &mut flush_sleep => {
+                        if let Some(frames) = batcher.flush(Instant::now()) {
+                            emit_relay_frames(&app_r, &cid, frames);
+                        }
+                    }
                     item = read.next() => match item {
                         Some(Ok(Message::Text(t))) => {
-                            let _ = app_r.emit(
-                                "gateway-ws-message",
-                                WsMessagePayload { connection_id: cid.clone(), data: t.to_string() },
-                            );
-                            fallback_turn_notification(&app_r, t.as_str());
+                            let text = t.to_string();
+                            fallback_turn_notification(&app_r, text.as_str());
+                            if let Some(frames) = batcher.push(text, Instant::now()) {
+                                emit_relay_frames(&app_r, &cid, frames);
+                            }
                         }
                         // The JSON-RPC gateway speaks text frames only; ping/pong are
                         // handled inside tungstenite, binary is unexpected — ignore both.
@@ -385,6 +526,9 @@ pub async fn gateway_ws_open(
                         }
                     }
                 }
+            }
+            if let Some(frames) = batcher.flush(Instant::now()) {
+                emit_relay_frames(&app_r, &cid, frames);
             }
             // Wake the writer so it closes the socket too.
             abort_r.store(true, Ordering::Relaxed);
@@ -518,4 +662,78 @@ pub async fn gateway_ws_close(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn delta_frame(seq: usize, token: &str) -> String {
+        format!(
+            r#"{{"jsonrpc":"2.0","method":"event","params":{{"type":"message.delta","session_seq":{seq},"payload":{{"delta":"{token}"}}}}}}"#
+        )
+    }
+
+    #[test]
+    fn first_delta_emits_immediately_and_burst_batches_in_fifo_order() {
+        let mut batcher = RelayFrameBatcher::new();
+        let t0 = Instant::now();
+
+        let first = batcher.push(delta_frame(1, "A"), t0);
+        assert_eq!(first, Some(vec![delta_frame(1, "A")]));
+
+        // Rapid deltas within the 8ms window queue up without crossing IPC.
+        let t1 = t0 + Duration::from_millis(2);
+        assert_eq!(batcher.push(delta_frame(2, "B"), t1), None);
+        assert_eq!(batcher.push(delta_frame(3, "C"), t1), None);
+
+        // Flush emits queued deltas in exact FIFO order.
+        let flushed = batcher.flush(t0 + Duration::from_millis(9));
+        assert_eq!(
+            flushed,
+            Some(vec![delta_frame(2, "B"), delta_frame(3, "C")])
+        );
+    }
+
+    #[test]
+    fn non_delta_frame_flushes_pending_deltas_and_itself_in_order() {
+        let mut batcher = RelayFrameBatcher::new();
+        let t0 = Instant::now();
+        let _ = batcher.push(delta_frame(1, "A"), t0);
+
+        let t1 = t0 + Duration::from_millis(1);
+        assert_eq!(batcher.push(delta_frame(2, "B"), t1), None);
+
+        let complete = r#"{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete"}}"#
+            .to_string();
+        let flushed = batcher.push(complete.clone(), t1);
+        assert_eq!(flushed, Some(vec![delta_frame(2, "B"), complete]));
+    }
+
+    #[test]
+    fn rpc_response_mentioning_delta_is_never_delayed() {
+        let rpc_response =
+            r#"{"jsonrpc":"2.0","id":7,"result":{"sample":"\"type\":\"message.delta\""}}"#;
+        assert!(!is_batchable_stream_delta(rpc_response));
+
+        let mut batcher = RelayFrameBatcher::new();
+        let t0 = Instant::now();
+        let _ = batcher.push(delta_frame(1, "A"), t0);
+        let out = batcher.push(rpc_response.to_string(), t0 + Duration::from_millis(1));
+        assert_eq!(out, Some(vec![rpc_response.to_string()]));
+    }
+
+    #[test]
+    fn batch_flushes_at_frame_cap() {
+        let mut batcher = RelayFrameBatcher::new();
+        let t0 = Instant::now();
+        let _ = batcher.push(delta_frame(0, "seed"), t0);
+
+        let t1 = t0 + Duration::from_millis(1);
+        for i in 1..RELAY_MAX_BATCH_FRAMES {
+            assert_eq!(batcher.push(delta_frame(i, "x"), t1), None);
+        }
+        let full = batcher.push(delta_frame(RELAY_MAX_BATCH_FRAMES, "last"), t1);
+        assert_eq!(full.map(|v| v.len()), Some(RELAY_MAX_BATCH_FRAMES));
+    }
 }

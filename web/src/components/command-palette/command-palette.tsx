@@ -41,6 +41,7 @@ import {
   type CommandPaletteItem,
 } from "@/lib/command-palette";
 import { isCommandPaletteShortcut } from "@/lib/command-palette-shortcut";
+import { registerGlobalShortcut } from "@/lib/shortcut-registry";
 import { fetchJSON } from "@/lib/transport";
 import {
   readWorkspaceProjects,
@@ -142,19 +143,22 @@ export function CommandPalette() {
   const [open, setOpen] = useAtom(commandPaletteOpenAtom);
 
   useEffect(() => {
-    const handler = (event: KeyboardEvent) => {
-      if (isCommandPaletteShortcut(event)) {
-        event.preventDefault();
-        setOpen((current) => !current);
-        return;
-      }
-      if (open && event.key === "Escape" && !event.isComposing) {
-        event.preventDefault();
-        setOpen(false);
-      }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
+    return registerGlobalShortcut({
+      id: "command-palette.toggle",
+      priority: 100,
+      handler: (event) => {
+        if (isCommandPaletteShortcut(event)) {
+          event.preventDefault();
+          setOpen((current) => !current);
+          return true;
+        }
+        if (open && event.key === "Escape") {
+          event.preventDefault();
+          setOpen(false);
+          return true;
+        }
+      },
+    });
   }, [open, setOpen]);
 
   // Keep the query-bearing palette body unmounted while closed so cold start

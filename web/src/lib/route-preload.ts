@@ -1,0 +1,126 @@
+/**
+ * Single source of truth for lazy route module loaders + intent-based hover/focus
+ * chunk preloading.
+ *
+ * Sharing these loader functions between `React.lazy()` in `app.tsx` and
+ * `preloadRoute()` guarantees Vite resolves the exact same chunk and each chunk
+ * is fetched at most once before the user clicks.
+ */
+
+export const routeLoaders = {
+  updates: () => import("@/routes/updates"),
+  panel: () => import("@/routes/panel"),
+  detail: () => import("@/routes/detail"),
+  history: () => import("@/routes/history"),
+  projects: () => import("@/routes/projects"),
+  projectDetail: () => import("@/routes/project-detail"),
+  kanban: () => import("@/routes/kanban"),
+  artifacts: () => import("@/routes/artifacts"),
+  groups: () => import("@/routes/groups"),
+  groupRoom: () => import("@/routes/group-room"),
+  agents: () => import("@/routes/agents"),
+  skills: () => import("@/routes/skills"),
+  models: () => import("@/routes/models"),
+  voice: () => import("@/routes/voice"),
+  backup: () => import("@/routes/backup"),
+  configMigration: () => import("@/routes/config-migration"),
+  mcp: () => import("@/routes/mcp"),
+  profiles: () => import("@/routes/profiles"),
+  profileBuilder: () => import("@/routes/profile-builder"),
+  memory: () => import("@/routes/memory"),
+  externalMemory: () => import("@/routes/external-memory"),
+  soul: () => import("@/routes/soul"),
+  cron: () => import("@/routes/cron"),
+  imOnboarding: () => import("@/routes/im-onboarding"),
+  console: () => import("@/routes/console"),
+  health: () => import("@/routes/health"),
+  analytics: () => import("@/routes/analytics"),
+  logs: () => import("@/routes/logs"),
+  debug: () => import("@/routes/debug"),
+  advanced: () => import("@/routes/advanced"),
+  codingAgents: () => import("@/routes/coding-agents"),
+  guide: () => import("@/routes/guide"),
+  offlineShell: () => import("@/routes/offline-shell"),
+} as const;
+
+export type RouteLoaderKey = keyof typeof routeLoaders;
+
+const preloadedKeys = new Set<string>();
+
+function runPreload(key: string, loader: () => Promise<unknown>): void {
+  if (preloadedKeys.has(key)) return;
+  preloadedKeys.add(key);
+  void loader().catch(() => {
+    // Allow retry if a transient network/dev-server error occurred.
+    preloadedKeys.delete(key);
+  });
+}
+
+export function routeKeyForPath(rawPath: string): RouteLoaderKey | null {
+  const path = rawPath.split(/[?#]/, 1)[0] || "/";
+  if (path === "/" || path === "/new") return "panel";
+  if (path.startsWith("/tasks/")) return "detail";
+  if (path === "/history") return "history";
+  if (path === "/projects") return "projects";
+  if (path.startsWith("/projects/")) return "projectDetail";
+  if (path === "/kanban") return "kanban";
+  if (path === "/artifacts" || path.startsWith("/artifacts/")) return "artifacts";
+  if (path === "/groups") return "groups";
+  if (path.startsWith("/groups/")) return "groupRoom";
+  if (path === "/agents") return "agents";
+  if (path === "/skills") return "skills";
+  if (path === "/models") return "models";
+  if (path === "/voice") return "voice";
+  if (path === "/backup") return "backup";
+  if (path === "/config-migration") return "configMigration";
+  if (path === "/mcp") return "mcp";
+  if (path === "/profiles/new") return "profileBuilder";
+  if (path === "/profiles") return "profiles";
+  if (path === "/memory") return "memory";
+  if (path === "/memconfig" || path === "/openviking" || path === "/hindsight") return "externalMemory";
+  if (path === "/soul") return "soul";
+  if (path === "/cron") return "cron";
+  if (path.startsWith("/im")) return "imOnboarding";
+  if (path === "/console") return "console";
+  if (path === "/health") return "health";
+  if (path === "/analytics") return "analytics";
+  if (path === "/logs") return "logs";
+  if (path === "/debug") return "debug";
+  if (path === "/coding-agents") return "codingAgents";
+  if (path === "/updates") return "updates";
+  if (path === "/guide") return "guide";
+  if (
+    path === "/theme" ||
+    path === "/common" ||
+    path === "/notifications" ||
+    path === "/config" ||
+    path === "/connection" ||
+    path === "/kernel" ||
+    path === "/env" ||
+    path === "/about" ||
+    path === "/settings" ||
+    path.startsWith("/advanced")
+  ) {
+    return "advanced";
+  }
+  return null;
+}
+
+/**
+ * Warm the lazy JS chunk(s) for a target route path on hover/focus intent.
+ * Safe to call repeatedly; deduplicated per loader key.
+ */
+export function preloadRoute(rawPath: string): void {
+  const key = routeKeyForPath(rawPath);
+  if (!key) return;
+  runPreload(key, routeLoaders[key]);
+  // Hovering a chat session warms the markdown renderer alongside DetailRoute
+  // so clicking into a conversation skips both route and markdown Suspense frames.
+  if (key === "detail") {
+    runPreload("markdown-renderer", () => import("@/components/chat/markdown-renderer"));
+  }
+}
+
+export function __resetRoutePreloadForTests(): void {
+  preloadedKeys.clear();
+}
