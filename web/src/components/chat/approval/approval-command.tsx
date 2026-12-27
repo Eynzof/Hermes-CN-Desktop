@@ -153,7 +153,7 @@ export function ApprovalCommandView({
         {useLineSlice ? (
           <>
             {renderHighlightedLines(headLines, 0, expanded && tailLines.length > 0)}
-            <Collapsible open={expanded}>
+            <Collapsible open={expanded} speed="fast">
               {renderHighlightedLines(tailLines, COMMAND_COLLAPSED_PREVIEW_LINES, false)}
             </Collapsible>
           </>
@@ -170,7 +170,7 @@ export function ApprovalCommandView({
         data-testid="approval-command-toggle"
         onClick={() => setExpanded((prev) => !prev)}
       >
-        <CollapsibleChevron open={expanded} size={12} />
+        <CollapsibleChevron open={expanded} size={12} speed="fast" />
         <span>{expanded ? "收起命令" : expandLabel}</span>
       </button>
     </div>

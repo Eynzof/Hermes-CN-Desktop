@@ -1,13 +1,22 @@
 /* Unified smooth disclosure & chevron rotation primitives.
-   Arrow rotates 0 -> 90deg in 90ms; panel reveals via grid-template-rows + opacity in 100ms. */
+   Normal (panels/popovers/inspectors): chevron 180ms, panel reveal + slide 200ms.
+   Fast (chat tool/subagent/approval cards): chevron 90ms, panel reveal + slide 100ms. */
 
 .collapsible {
+  --collapsible-duration: 200ms;
+  --collapsible-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
+  overflow: hidden;
   transition:
-    grid-template-rows 100ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 100ms cubic-bezier(0.22, 1, 0.36, 1);
+    grid-template-rows var(--collapsible-duration) var(--collapsible-ease),
+    opacity var(--collapsible-duration) var(--collapsible-ease);
+}
+
+.collapsible[data-speed="fast"] {
+  --collapsible-duration: 100ms;
 }
 
 .collapsible[data-open="true"] {
@@ -15,17 +24,33 @@
   opacity: 1;
 }
 
+/* Keep overflow clipping on .collapsible rather than .collapsibleInner:
+   WebKit's grid-template-rows 0fr <-> 1fr interpolation sizes the child track
+   shorter than the outer grid height mid-transition, which causes inner clipping
+   to leave a blank gap below the revealing rows. */
 .collapsibleInner {
-  overflow: hidden;
   min-height: 0;
   min-width: 0;
+  transform: translateY(-8px);
+  transition: transform var(--collapsible-duration) var(--collapsible-ease);
+}
+
+.collapsible[data-open="true"] > .collapsibleInner {
+  transform: translateY(0);
 }
 
 .chevron {
+  --collapsible-chevron-duration: 180ms;
+
   flex: 0 0 auto;
   display: inline-block;
   transform: rotate(0deg);
-  transition: transform 90ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: center;
+  transition: transform var(--collapsible-chevron-duration) cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.chevron[data-speed="fast"] {
+  --collapsible-chevron-duration: 90ms;
 }
 
 .chevron[data-open="true"] {
@@ -34,6 +59,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .collapsible,
+  .collapsibleInner,
   .chevron {
     transition: none;
   }

@@ -217,7 +217,7 @@ function SubagentRow({ node, depth, now }: { node: SubagentNode; depth: number; 
 
       {lastSummary ? <SubagentSummaryBlock entry={lastSummary} /> : null}
 
-      <Collapsible open={open && hasFiles}>
+      <Collapsible open={open && hasFiles} speed="fast">
         <div className={s.files}>
           <span className={s.filesLabel}>涉及文件</span>
           {fileLines.slice(0, 6).map((line) => (
@@ -421,7 +421,7 @@ function CliDelegationRow({ entry, now }: { entry: CliDelegationEntry; now: numb
 
       {lastSummary ? <SubagentSummaryBlock entry={lastSummary} /> : null}
 
-      <Collapsible open={open}>
+      <Collapsible open={open} speed="fast">
         <div className={s.files}>
           <span className={s.filesLabel}>
             详情{metaParts.length > 0 ? ` · ${metaParts.join(" · ")}` : ""}

@@ -13,7 +13,7 @@ export function SkillInvocationMessage({ text }: { text: string }) {
       {!expanded ? (
         <div className={s.skillInvocationPreview}>{skillInvocationPreview(text)}</div>
       ) : null}
-      <Collapsible open={expanded}>
+      <Collapsible open={expanded} speed="fast">
         <div className={s.skillInvocationBody}>
           <MessageText text={text} />
         </div>
@@ -24,7 +24,7 @@ export function SkillInvocationMessage({ text }: { text: string }) {
         aria-expanded={expanded}
         onClick={() => setExpanded((current) => !current)}
       >
-        <CollapsibleChevron open={expanded} size={12} />
+        <CollapsibleChevron open={expanded} size={12} speed="fast" />
         {expanded ? "收起技能内容" : "展开技能内容"}
       </button>
     </div>

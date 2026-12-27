@@ -101,7 +101,7 @@ export function ApprovalFileDiffView({
           </code>
         ))}
         {collapsible ? (
-          <Collapsible open={expanded}>
+          <Collapsible open={expanded} speed="fast">
             {tailLines.map((line, index) => (
               <code
                 key={DEFAULT_COLLAPSED_LINES + index}
@@ -123,7 +123,7 @@ export function ApprovalFileDiffView({
           data-testid="approval-file-diff-toggle"
           onClick={() => setExpanded((prev) => !prev)}
         >
-          <CollapsibleChevron open={expanded} size={12} />
+          <CollapsibleChevron open={expanded} size={12} speed="fast" />
           <span>{expanded ? "收起 Diff" : `展开完整 Diff（共 ${lines.length} 行）`}</span>
         </button>
       ) : null}

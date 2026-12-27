@@ -221,7 +221,7 @@ export function SubagentCardHeader({
                   setGoalExpanded((value) => !value);
                 }}
               >
-                <CollapsibleChevron open={goalExpanded} size={12} />
+                <CollapsibleChevron open={goalExpanded} size={12} speed="fast" />
                 <span>{goalExpanded ? "收起" : "展开目标"}</span>
               </button>
             ) : null}
@@ -242,7 +242,7 @@ export function SubagentCardHeader({
               aria-label={collapseLabel}
               onClick={onToggleOpen}
             >
-              <CollapsibleChevron open={open} size={12} />
+              <CollapsibleChevron open={open} size={12} speed="fast" />
             </button>
           ) : null}
         </div>
@@ -301,7 +301,7 @@ export function SubagentTraceToggle({
       data-testid="subagent-trace-toggle"
       onClick={onToggle}
     >
-      <CollapsibleChevron open={open} size={12} />
+      <CollapsibleChevron open={open} size={12} speed="fast" />
       <span className={s.traceToggleLabel}>{label}</span>
     </button>
   );
@@ -317,7 +317,7 @@ export function SubagentTraceList({
   if (items.length === 0) return null;
 
   return (
-    <Collapsible open={expanded}>
+    <Collapsible open={expanded} speed="fast">
       <div className={s.traceRail} data-testid="subagent-trace-list">
         {items.map((item) => (
           <div
