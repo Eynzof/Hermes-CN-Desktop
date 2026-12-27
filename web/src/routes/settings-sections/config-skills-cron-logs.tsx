@@ -9,6 +9,8 @@ import { useLogs } from "@/hooks/use-logs";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { buildNestedConfigUpdate, mergeConfigUpdate } from "@/lib/config-update";
 import { translateConfigField } from "@/lib/config-translations";
+import { isRequiredCoreSkill, requiredSkillLockReason } from "@/lib/required-skills";
+import { resolveSkillCategory, translateCategory, translateSkill } from "@/lib/skill-translations";
 import s from "../settings.module.css";
 import {
   CATEGORY_CN,
@@ -172,7 +174,7 @@ export function SkillsSection() {
     ? skills.filter((sk) => sk.name.includes(filter) || sk.description.includes(filter) || (sk.category ?? "").includes(filter))
     : skills;
 
-  const grouped = groupBy(filtered, (sk) => sk.category ?? "other");
+  const grouped = groupBy(filtered, (sk) => resolveSkillCategory(sk.name, sk.category));
 
   return (
     <div>
@@ -185,20 +187,36 @@ export function SkillsSection() {
       {skills.length > 0 && filtered.length === 0 && <div className={s.desc}>没有匹配的技能。</div>}
       {Object.entries(grouped).map(([category, items]) => (
         <div key={category} style={{ marginBottom: 16 }}>
-          <div className={s.modelsLabel}>{category} ({items.length})</div>
-          {items.map((sk) => (
-            <div key={sk.name} className={s.row}>
-              <div className={s.rowLeft}>
-                <div className={s.rowLabel}>{sk.name}</div>
-                <div className={s.rowSub}>{sk.description}</div>
+          <div className={s.modelsLabel}>{translateCategory(category)} ({items.length})</div>
+          {items.map((sk) => {
+            const required = isRequiredCoreSkill(sk);
+            const tr = translateSkill(sk.name, sk.description);
+            const lockReason = required ? requiredSkillLockReason(sk.name) : undefined;
+            return (
+              <div key={sk.name} className={s.row}>
+                <div className={s.rowLeft}>
+                  <div className={s.rowLabel}>{tr.displayName}</div>
+                  <div className={s.rowSub}>{tr.description}</div>
+                </div>
+                <div className={s.rowRight}>
+                  <button
+                    type="button"
+                    className={s.toggle}
+                    data-on={required || sk.enabled}
+                    disabled={required}
+                    title={lockReason}
+                    aria-label={required ? `${tr.displayName}（系统必选，不可停用）` : sk.enabled ? "停用" : "启用"}
+                    onClick={() => {
+                      if (required) return;
+                      toggleSkill.mutate({ name: sk.name, enabled: !sk.enabled });
+                    }}
+                  >
+                    <span className={s.toggleThumb} />
+                  </button>
+                </div>
               </div>
-              <div className={s.rowRight}>
-                <button className={s.toggle} data-on={sk.enabled} onClick={() => toggleSkill.mutate({ name: sk.name, enabled: !sk.enabled })}>
-                  <span className={s.toggleThumb} />
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       ))}
     </div>

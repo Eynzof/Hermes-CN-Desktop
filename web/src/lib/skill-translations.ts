@@ -356,6 +356,10 @@ export const skillTranslations: Record<string, SkillTranslation> = {
     displayName: "Airtable",
     description: "通过 curl 调 Airtable REST API：记录 CRUD、过滤、upsert。",
   },
+  artifacts: {
+    displayName: "产物库发布规范",
+    description: "发布、版本管理与增量编辑 HTML 页面、Markdown 报告、幻灯片、SVG 与文件包到产物库。",
+  },
   "google-workspace": {
     displayName: "Google Workspace",
     description: "通过 gws CLI 或 Python 调用 Gmail、Calendar、Drive、Docs、Sheets。",
@@ -495,6 +499,18 @@ export const skillTranslations: Record<string, SkillTranslation> = {
     description: "元宝群组：@提及成员，查询信息 / 成员列表。",
   },
 };
+
+/** 部分顶层内置技能在内核未按目录归类（category 为空）；按其语义归入对应分组，避免落入「其他」。 */
+export const SKILL_CATEGORY_FALLBACK: Readonly<Record<string, string>> = {
+  artifacts: "productivity",
+};
+
+/** 计算技能的有效分组键：后端已有明确非 other 分类时优先保留，否则回退内置映射或 other。 */
+export function resolveSkillCategory(name: string, category: string | null | undefined): string {
+  const trimmed = category?.trim();
+  if (trimmed && trimmed !== "other") return trimmed;
+  return SKILL_CATEGORY_FALLBACK[name] ?? "other";
+}
 
 /** 取一个 skill 的中文展示信息，未命中翻译表时回退到上游英文。 */
 export function translateSkill(name: string, fallbackDescription: string): SkillTranslation {

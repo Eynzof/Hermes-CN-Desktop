@@ -160,9 +160,21 @@
   cursor: default;
   opacity: 0.6;
 }
-.essentialTag {
-  color: var(--h-text-3);
+.requiredBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-chip);
+  color: var(--h-text-2);
   font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .skillRow {
@@ -199,10 +211,16 @@
   font-weight: 600;
   line-height: inherit;
   color: var(--h-text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .skillToggleSlot {
   display: inline-flex;
   align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
   margin-left: auto;
 }
 .skillRowNameEn {
@@ -805,6 +823,11 @@
 .toggle[data-on="true"]::after {
   left: 16px;
   background: var(--h-accent-contrast);
+}
+.toggle[data-locked="true"],
+.toggle:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
 }
 
 /* === 「我的 Skills」空状态 === */

@@ -9,7 +9,13 @@ import { BundledSkillsBar } from "./bundled-skills-bar";
 let root: Root | null = null;
 afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; });
 
-const base: BundledSkillsStatus = { off: false, total: 43, enabled: 43, restore_disabled: [], essential: ["hermes-agent"] };
+const base: BundledSkillsStatus = {
+  off: false,
+  total: 43,
+  enabled: 43,
+  restore_disabled: [],
+  essential: ["artifacts", "hermes-agent", "hermes-agent-skill-authoring"],
+};
 
 function render(status: BundledSkillsStatus, error: Error | null = null) {
   const onAction = vi.fn();
@@ -20,23 +26,32 @@ function render(status: BundledSkillsStatus, error: Error | null = null) {
 }
 
 describe("BundledSkillsBar", () => {
-  it("offers only 全部关闭 while everything is on", () => {
+  it("offers only 全部关闭 while everything is on and notes skipped required skills", () => {
     const { host, onAction, buttons } = render(base);
     expect(buttons).toEqual(["全部关闭"]);
+    expect(host.textContent).toContain("自动跳过 3 个系统必选");
     act(() => host.querySelector("button")!.click());
     expect(onAction.mock.calls).toEqual([["off"]]);
   });
 
-  it("offers restore, not another 全部关闭, once switched off", () => {
-    const { host, buttons } = render({ ...base, off: true, enabled: 1 });
+  it("offers restore, not another 全部关闭, once switched off with 3 required skills kept", () => {
+    const { host, buttons } = render({ ...base, off: true, enabled: 3 });
     expect(buttons).toEqual(["恢复之前的选择", "全部开启"]);
+    expect(host.textContent).toContain("仅保留 3 个系统必选");
+    expect(host.textContent).toContain("已自动跳过 3 个系统必选技能");
     expect(host.textContent).toContain("新内置技能也保持关闭");
   });
 
-  it("says how many were turned back on by hand since", () => {
-    const { host, buttons } = render({ ...base, off: true, enabled: 3 });
+  it("says how many optional skills were turned back on by hand since", () => {
+    const { host, buttons } = render({ ...base, off: true, enabled: 5 });
     expect(host.textContent).toContain("单独打开了 2 个");
+    expect(host.textContent).toContain("另含 3 个系统必选");
     expect(buttons).toContain("全部关闭");
+  });
+
+  it("disables 全部关闭 when every visible built-in skill is required", () => {
+    const { host } = render({ ...base, total: 3, enabled: 3 });
+    expect(host.querySelector("button")!.disabled).toBe(true);
   });
 
   it("shows a failed save", () => {

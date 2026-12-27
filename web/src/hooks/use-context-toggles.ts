@@ -10,6 +10,7 @@ import {
 import { reloadMcp, useMcpServersFull, useSetMcpEnabled } from "@/hooks/use-mcp";
 import { useBundledSkills, useSkills, useToggleSkill } from "@/hooks/use-skills";
 import { configurableToolset } from "@/lib/context-inventory";
+import { isRequiredCoreSkill } from "@/lib/required-skills";
 
 export interface ItemToggle {
   on: boolean;
@@ -56,7 +57,7 @@ export function useContextToggles(inspector: ContextInspector, enabled: boolean)
     if (!enabled) return null;
     if (item.kind === "skill") {
       const skill = skills.data?.find((row) => row.name === item.name);
-      if (!skill || bundled.data?.essential.includes(skill.name)) return null;
+      if (!skill || isRequiredCoreSkill(skill, bundled.data?.essential)) return null;
       return make(item.id, skill.enabled, () =>
         toggleSkill.mutateAsync({ name: skill.name, enabled: !skill.enabled }));
     }

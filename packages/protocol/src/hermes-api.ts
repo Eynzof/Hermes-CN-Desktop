@@ -830,6 +830,7 @@ export const SkillInfo = z.object({
   description: z.string(),
   category: z.string().nullable(),
   enabled: z.boolean(),
+  required: z.boolean().optional(),
   provenance: z.enum(["bundled", "hub", "agent"]).optional(),
   usage: z.number().int().nonnegative().optional(),
   // Legacy CN Desktop fields. Current Core reports provenance and exposes

@@ -1,19 +1,31 @@
 import ReactDOMServer from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
+import type { BundledSkillsStatus, SkillInfo } from "@hermes/protocol";
+
+const mockSkillsState: {
+  skills: SkillInfo[];
+  bundled: BundledSkillsStatus | null;
+} = {
+  skills: [],
+  bundled: null,
+};
+
+const mockToggleMutate = vi.fn();
+const mockSwitchBundledMutate = vi.fn();
 
 vi.mock("@/hooks/use-skills", () => ({
   useSkills: () => ({
-    data: [],
+    data: mockSkillsState.skills,
     error: null,
     isError: false,
     isFetching: false,
     isLoading: false,
     refetch: vi.fn(),
   }),
-  useToggleSkill: () => ({ mutate: vi.fn(), isPending: false }),
-  useBundledSkills: () => ({ data: null }),
-  useSwitchBundledSkills: () => ({ mutate: vi.fn(), isPending: false, error: null }),
+  useToggleSkill: () => ({ mutate: mockToggleMutate, isPending: false }),
+  useBundledSkills: () => ({ data: mockSkillsState.bundled }),
+  useSwitchBundledSkills: () => ({ mutate: mockSwitchBundledMutate, isPending: false, error: null }),
   useCopyBuiltinSkill: () => ({
     error: null,
     isError: false,
@@ -32,6 +44,7 @@ vi.mock("@/hooks/use-profiles", () => ({
 }));
 
 import {
+  CategorySwitch,
   childPath,
   resolveSkillsManagementScope,
   SkillsRoute,
@@ -40,6 +53,8 @@ import {
 
 describe("SkillsRoute tabs", () => {
   it("places statistics between Skill market and My Skills", () => {
+    mockSkillsState.skills = [];
+    mockSkillsState.bundled = null;
     const html = ReactDOMServer.renderToStaticMarkup(
       <MemoryRouter><SkillsRoute /></MemoryRouter>,
     );
@@ -53,6 +68,70 @@ describe("SkillsRoute tabs", () => {
     expect(html).toContain('role="tablist" aria-label="技能页面"');
     expect(html.match(/role="tab"/g)).toHaveLength(4);
     expect(html.match(/aria-selected="true"/g)).toHaveLength(1);
+  });
+
+  it("locks the 3 required core skills, translates artifacts into productivity, and skips them on bulk disable", () => {
+    // Simulate an older Core: no `required` field, `essential` only has `hermes-agent`,
+    // `artifacts` has `category: null` and even stale `enabled: false`.
+    mockSkillsState.skills = [
+      { name: "artifacts", description: "Publish artifacts", category: null, enabled: false, provenance: "bundled" },
+      { name: "maps", description: "Maps", category: "productivity", enabled: true, provenance: "bundled" },
+      { name: "hermes-agent", description: "Self guide", category: "autonomous-ai-agents", enabled: true, provenance: "bundled" },
+      { name: "codex", description: "Codex", category: "autonomous-ai-agents", enabled: true, provenance: "bundled" },
+      { name: "hermes-agent-skill-authoring", description: "Skill authoring", category: "software-development", enabled: true, provenance: "bundled" },
+    ];
+    mockSkillsState.bundled = {
+      off: false,
+      total: 5,
+      enabled: 5,
+      restore_disabled: [],
+      essential: ["hermes-agent"],
+    };
+
+    const html = ReactDOMServer.renderToStaticMarkup(
+      <MemoryRouter><SkillsRoute /></MemoryRouter>,
+    );
+
+    expect(html).toContain("产物库发布规范");
+    expect(html).toContain("效率工具");
+    expect(html).not.toContain(">其他<");
+    expect(html).toContain("系统必选");
+    expect(html).toContain("影响产物库发布与版本管理");
+    expect(html).toContain("影响 Agent 自身配置与问题诊断");
+    expect(html).toContain("影响编写与维护新技能");
+    expect(html).toContain('data-on="true" data-locked="true" disabled=""');
+    expect(html).toContain("自动跳过 3 个系统必选");
+    expect(html).toContain("关闭「效率工具」组内 1 个可停用技能（自动跳过 1 个系统必选）");
+  });
+});
+
+describe("CategorySwitch", () => {
+  it("renders skip notice in title/aria-label when category has locked required skills", () => {
+    const onSwitch = vi.fn();
+    const html = ReactDOMServer.renderToStaticMarkup(
+      <CategorySwitch
+        label="效率工具"
+        skills={[{ name: "maps", description: "Maps", category: "productivity", enabled: true }]}
+        lockedCount={1}
+        pending={false}
+        onSwitch={onSwitch}
+      />,
+    );
+    expect(html).toContain("整组关闭");
+    expect(html).toContain("自动跳过 1 个系统必选");
+  });
+
+  it("renders nothing when all skills in the category are required", () => {
+    const html = ReactDOMServer.renderToStaticMarkup(
+      <CategorySwitch
+        label="软件开发"
+        skills={[]}
+        lockedCount={1}
+        pending={false}
+        onSwitch={vi.fn()}
+      />,
+    );
+    expect(html).toBe("");
   });
 });
 

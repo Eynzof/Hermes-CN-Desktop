@@ -12,10 +12,12 @@ import { LoadingState } from "@hermes/shared-ui";
 import { useSkillMarkdown } from "@/hooks/use-skills";
 import { Pill, Dot } from "@/components/ui/pill";
 import {
+  resolveSkillCategory,
   skillTranslations,
   translateCategory,
   translateSkill,
 } from "@/lib/skill-translations";
+import { requiredSkillLockReason } from "@/lib/required-skills";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { CopyButton } from "@/components/ui/copy-button";
 import {
@@ -97,6 +99,8 @@ export interface SkillRowProps {
 export function SkillRow({ skill, active, onSelect, onToggle, essential }: SkillRowProps) {
   const tr = translateSkill(skill.name, skill.description);
   const isTranslated = skill.name in skillTranslations;
+  const effectiveEnabled = essential || skill.enabled;
+  const lockReason = essential ? requiredSkillLockReason(skill.name) : undefined;
 
   return (
     <div
@@ -104,7 +108,7 @@ export function SkillRow({ skill, active, onSelect, onToggle, essential }: Skill
       tabIndex={0}
       className={s.skillRow}
       data-active={active}
-      data-disabled={!skill.enabled}
+      data-disabled={!effectiveEnabled}
       onClick={onSelect}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget) return;
@@ -117,16 +121,34 @@ export function SkillRow({ skill, active, onSelect, onToggle, essential }: Skill
       <div className={s.skillRowHead}>
         <span className={s.skillRowName}>{tr.displayName}</span>
         <span className={s.skillToggleSlot} onClick={(e) => e.stopPropagation()}>
-          {essential ? <span className={s.essentialTag} title="Hermes 运行需要它，不能关闭">必需</span> : <button
-            type="button"
-            className={s.toggle}
-            data-on={skill.enabled}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggle();
-            }}
-            aria-label={skill.enabled ? "停用" : "启用"}
-          />}
+          {essential ? (
+            <>
+              <span className={s.requiredBadge} title={lockReason}>
+                <SysLockIcon size={12} aria-hidden="true" />
+                系统必选
+              </span>
+              <button
+                type="button"
+                className={s.toggle}
+                data-on="true"
+                data-locked="true"
+                disabled
+                aria-label={`${tr.displayName}（系统必选，不可停用）`}
+                title={lockReason}
+              />
+            </>
+          ) : (
+            <button
+              type="button"
+              className={s.toggle}
+              data-on={skill.enabled}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggle();
+              }}
+              aria-label={skill.enabled ? "停用" : "启用"}
+            />
+          )}
         </span>
       </div>
       {isTranslated && <div className={s.skillRowNameEn}>{skill.name}</div>}
@@ -156,7 +178,10 @@ export function SkillDetail({
 }: SkillDetailProps) {
   const tr = translateSkill(skill.name, skill.description);
   const isTranslated = skill.name in skillTranslations;
-  const cnCategory = translateCategory(skill.category);
+  const effectiveCategory = resolveSkillCategory(skill.name, skill.category);
+  const cnCategory = translateCategory(effectiveCategory);
+  const effectiveEnabled = essential || skill.enabled;
+  const lockReason = essential ? requiredSkillLockReason(skill.name) : undefined;
   const origin = resolveSkillOrigin(skill);
   const markdownQuery = useSkillMarkdown(skill.name, profileOverride);
   const markdown = markdownQuery.data;
@@ -177,9 +202,9 @@ export function SkillDetail({
             {tab === "builtin" ? "内置" : sourceLabel(origin)}
           </span>
           <div className={s.detailPills}>
-            <Pill tone={skill.enabled ? "ok" : "neutral"}>
-              <Dot tone={skill.enabled ? "ok" : "neutral"} />
-              {skill.enabled ? "已启用" : "已停用"}
+            <Pill tone={effectiveEnabled ? "ok" : "neutral"}>
+              <Dot tone={effectiveEnabled ? "ok" : "neutral"} />
+              {effectiveEnabled ? "已启用" : "已停用"}
             </Pill>
             <Pill>分类 · {cnCategory}</Pill>
             {!isTranslated && tab === "builtin" && (
@@ -187,14 +212,26 @@ export function SkillDetail({
             )}
           </div>
           <div className={s.detailHeadActions}>
-            {!essential && <button
-              type="button"
-              className={s.btn}
-              onClick={onToggle}
-              title={skill.enabled ? "停用" : "启用"}
-            >
-              {skill.enabled ? "停用" : "启用"}
-            </button>}
+            {essential ? (
+              <button
+                type="button"
+                className={s.btn}
+                disabled
+                title={lockReason}
+              >
+                <SysLockIcon size={12} aria-hidden="true" />
+                系统必选
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={s.btn}
+                onClick={onToggle}
+                title={skill.enabled ? "停用" : "启用"}
+              >
+                {skill.enabled ? "停用" : "启用"}
+              </button>
+            )}
           </div>
         </div>
         {isTranslated && (
@@ -213,7 +250,9 @@ export function SkillDetail({
           <div className={s.readonlyNotice}>
             <SysLockIcon size={12} className={s.readonlyLock} aria-hidden="true" />
             <span>
-              内置只读技能，仅支持启停；如需修改请复制一份到“我的技能”。
+              {essential
+                ? `${lockReason} 如需参考或改写，可复制一份到“我的技能”。`
+                : "内置只读技能，仅支持启停；如需修改请复制一份到“我的技能”。"}
             </span>
           </div>
         )}
