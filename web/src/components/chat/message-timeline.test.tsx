@@ -38,7 +38,7 @@ describe("MessageTimeline", () => {
     expect(modeAfterScroll("reading", 8, 12)).toBe("following");
   });
 
-  it("uses the optimistic progress model instead of stale session usage", () => {
+  it("omits redundant model name from the streaming progress status row while keeping status and tokens", () => {
     const messages: ChatMessage[] = [
       {
         id: "assistant-1",
@@ -53,12 +53,14 @@ describe("MessageTimeline", () => {
       <MessageTimeline
         messages={messages}
         turnStartedAt={1}
-        sessionUsage={{ model: "deepseek-v4-flash" } as any}
+        sessionUsage={{ model: "deepseek-v4-flash", context_used: 15_400 } as any}
         progressModel="qwen3.6-plus"
       />,
     );
 
-    expect(html).toContain("qwen3.6-plus");
+    expect(html).toContain("正在唤醒Hermes...");
+    expect(html).toContain("15.4k tokens");
+    expect(html).not.toContain("qwen3.6-plus");
     expect(html).not.toContain("deepseek-v4-flash");
   });
 
@@ -89,6 +91,89 @@ describe("MessageTimeline", () => {
 
     expect(html).toContain("87.4k tokens");
     expect(html).not.toContain("1.0M tokens");
+  });
+
+  it("folds transient runtime statusMessage into streaming ProgressBlock without rendering a duplicate floating status line", () => {
+    const messages: ChatMessage[] = [
+      {
+        id: "assistant-1",
+        role: "assistant",
+        createdAt: 1,
+        status: "streaming",
+        blocks: [{ type: "text", text: "现在按层派出 4 个并行评审子代理：" }],
+      },
+    ];
+
+    const html = renderTimeline(
+      <MessageTimeline
+        messages={messages}
+        turnStartedAt={1}
+        statusMessage="正在准备调用 delegate_task..."
+        sessionUsage={{ model: "huihui-qwen4-ud-q6", context_used: 32_900 } as any}
+        progressModel="huihui-qwen4-ud-q6"
+      />,
+    );
+
+    const statusPhrase = "正在准备调用 delegate_task...";
+    expect(html.split(statusPhrase).length - 1).toBe(1);
+    expect(html).toContain(`role="status"`);
+    expect(html).toContain("32.9k tokens");
+    expect(html).not.toContain("回复中");
+    expect(html).not.toContain("huihui-qwen4");
+  });
+
+  it("folds transient statusMessage into non-block streaming assistant ProgressBlock without bottom duplication", () => {
+    const messages: ChatMessage[] = [
+      {
+        id: "assistant-plain",
+        role: "assistant",
+        createdAt: 1,
+        status: "streaming",
+        text: "正在整理上下文",
+      },
+    ];
+
+    const html = renderTimeline(
+      <MessageTimeline
+        messages={messages}
+        turnStartedAt={1}
+        statusMessage="正在准备调用 terminal..."
+        sessionUsage={{ model: "claude-opus-5-6", context_used: 12_300 } as any}
+      />,
+    );
+
+    const statusPhrase = "正在准备调用 terminal...";
+    expect(html.split(statusPhrase).length - 1).toBe(1);
+    expect(html).toContain("12.3k tokens");
+    expect(html).not.toContain("回复中");
+    expect(html).not.toContain("claude-opus-5-6");
+  });
+
+  it("still renders bottom fallback statusMessage when no streaming assistant message is present", () => {
+    const emptyHtml = renderTimeline(
+      <MessageTimeline
+        messages={[]}
+        statusMessage="历史消息加载失败。对话记录没有被删除，请稍后重新打开这个对话。"
+      />,
+    );
+    expect(emptyHtml).toContain("历史消息加载失败");
+    expect(emptyHtml).not.toContain("还没有消息");
+
+    const completedHtml = renderTimeline(
+      <MessageTimeline
+        messages={[
+          {
+            id: "user-1",
+            role: "user",
+            createdAt: 1,
+            status: "complete",
+            text: "你好",
+          },
+        ]}
+        statusMessage="正在连接服务…"
+      />,
+    );
+    expect(completedHtml).toContain("正在连接服务…");
   });
 
 

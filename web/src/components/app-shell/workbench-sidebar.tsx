@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import { CtrlPlusIcon, NavAgentIcon } from "@hermes/icons";
-import type { MessagesResponse, SessionSummary } from "@hermes/protocol";
+import type { SessionSummary } from "@hermes/protocol";
 import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import { subagentsBySessionAtom } from "@/stores/subagents";
 import { activeSessionIdAtom } from "@/stores/ui";
@@ -121,7 +121,6 @@ export function WorkbenchSidebar({
   const [grouping, setGrouping] = useState<SessionGroupingStateV1>(readSessionGroupingState);
   const [feedbackToast, setFeedbackToast] = useState<WorkbenchFeedbackToast | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const [msgCacheTick, setMsgCacheTick] = useState(0);
 
   const [sessionContextMenu, setSessionContextMenu] =
     useState<SessionContextMenuState | null>(null);
@@ -157,20 +156,6 @@ export function WorkbenchSidebar({
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
-
-  useEffect(() => {
-    const cache = queryClient.getQueryCache();
-    return cache.subscribe((event) => {
-      if (
-        event.type === "updated" &&
-        event.action.type === "success" &&
-        Array.isArray(event.query.queryKey) &&
-        event.query.queryKey[0] === "session-messages"
-      ) {
-        setMsgCacheTick((n) => n + 1);
-      }
-    });
-  }, [queryClient]);
 
   const includeArchived = statusFilter === "archived";
   const { data, complete: allProfilesLoaded } = useAllProfilesSessions(
@@ -252,20 +237,12 @@ export function WorkbenchSidebar({
 
   const summaryOf = useCallback(
     (sess: SessionSummary): string => {
-      void msgCacheTick;
-      const owner = ownerOf(sess);
-      const cachedMessages = queryClient.getQueryData<MessagesResponse>([
-        "session-messages",
-        owner,
-        sess.id,
-      ]);
       const runtimeSummary = findSummaryForSession(sess.id, summaryBySession);
       return resolveWorkbenchRowSummary(sess, visualStateOf(sess), {
-        cachedMessages,
         runtimeSummary,
       });
     },
-    [msgCacheTick, ownerOf, queryClient, summaryBySession, visualStateOf],
+    [summaryBySession, visualStateOf],
   );
 
   const folderById = useMemo(
@@ -369,7 +346,8 @@ export function WorkbenchSidebar({
     [folderIdOf, grouping, ownerOf, rawNonPinned, rawPinned, sortMode],
   );
 
-  const now = new Date();
+  const nowMinute = Math.floor(Date.now() / 60_000);
+  const now = useMemo(() => new Date(Math.max(Date.now(), nowMinute * 60_000)), [nowMinute]);
 
   const folderTargets = useMemo<SessionFolderMoveTarget[]>(
     () =>
@@ -513,6 +491,39 @@ export function WorkbenchSidebar({
     ).length;
   }, [deletingFolder, folderIdOf, sessions]);
 
+  const handleSelectSession = useCallback(
+    (sess: SessionSummary) => {
+      setActiveId(sess.id);
+      navigate(sessionRoute(sess.id, ownerOf(sess)));
+    },
+    [navigate, ownerOf, setActiveId],
+  );
+
+  const handleHoverSession = useCallback(
+    (sess: SessionSummary) => {
+      prefetchSessionMessages(queryClient, ownerOf(sess), sess.id);
+      preloadRoute("/tasks/detail");
+    },
+    [ownerOf, queryClient],
+  );
+
+  const handleContextMenuSession = useCallback(
+    (sess: SessionSummary, event: MouseEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      event.stopPropagation();
+      setFolderMenuAnchor(null);
+      setSessionContextMenu({ session: sess, x: event.clientX, y: event.clientY });
+    },
+    [],
+  );
+
+  const handleUnarchiveSession = useCallback(
+    (sess: SessionSummary) => {
+      void unarchiveSession.mutateAsync(sess.id);
+    },
+    [unarchiveSession.mutateAsync],
+  );
+
   const renderRow = (sess: SessionSummary, opts: RenderRowOptions = {}) => {
     const visualState = visualStateOf(sess);
     const owner = ownerOf(sess);
@@ -538,24 +549,11 @@ export function WorkbenchSidebar({
           isActive || rowActions.isDeleting || sessionBranch.branchingSessionId === sess.id
         }
         contextMenuOpen={sessionContextMenu?.session.id === sess.id}
-        onClick={() => {
-          setActiveId(sess.id);
-          navigate(sessionRoute(sess.id, owner));
-        }}
-        onHover={() => {
-          prefetchSessionMessages(queryClient, owner, sess.id);
-          preloadRoute("/tasks/detail");
-        }}
-        onContextMenu={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          setFolderMenuAnchor(null);
-          setSessionContextMenu({ session: sess, x: event.clientX, y: event.clientY });
-        }}
-        onQuickArchive={() => rowActions.handleArchive(sess)}
-        onUnarchive={
-          sess.archived ? () => void unarchiveSession.mutateAsync(sess.id) : undefined
-        }
+        onClick={handleSelectSession}
+        onHover={handleHoverSession}
+        onContextMenu={handleContextMenuSession}
+        onQuickArchive={rowActions.handleArchive}
+        onUnarchive={sess.archived ? handleUnarchiveSession : undefined}
       />
     );
   };

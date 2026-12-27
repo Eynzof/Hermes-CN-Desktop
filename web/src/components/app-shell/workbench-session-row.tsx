@@ -1,4 +1,4 @@
-import type { MouseEvent } from "react";
+import { memo, type MouseEvent } from "react";
 import {
   ChatArchiveIcon,
   ChatUnarchiveIcon,
@@ -40,14 +40,14 @@ export interface WorkbenchSessionRowProps {
   actionsDisabled?: boolean;
   /** True while this row's right-click context menu is open. */
   contextMenuOpen?: boolean;
-  onClick: () => void;
-  onHover?: () => void;
-  onContextMenu?: (event: MouseEvent<HTMLDivElement>) => void;
-  onQuickArchive?: () => void;
-  onUnarchive?: () => void;
+  onClick: (session: SessionSummary) => void;
+  onHover?: (session: SessionSummary) => void;
+  onContextMenu?: (session: SessionSummary, event: MouseEvent<HTMLDivElement>) => void;
+  onQuickArchive?: (session: SessionSummary) => void;
+  onUnarchive?: (session: SessionSummary) => void;
 }
 
-export function WorkbenchSessionRow({
+function WorkbenchSessionRowInner({
   session,
   visualState,
   active,
@@ -90,6 +90,14 @@ export function WorkbenchSessionRow({
       : `档案 ${profileSlug}`
     : undefined;
 
+  const handleClick = () => {
+    onClick(session);
+  };
+  const handleHover = onHover ? () => onHover(session) : undefined;
+  const handleContextMenu = onContextMenu
+    ? (event: MouseEvent<HTMLDivElement>) => onContextMenu(session, event)
+    : undefined;
+
   const renderQuickArchiveButton = () => (
     <div
       className={r.topActions}
@@ -107,7 +115,7 @@ export function WorkbenchSessionRow({
           disabled={actionsDisabled}
           onClick={(event) => {
             event.stopPropagation();
-            onUnarchive?.();
+            onUnarchive?.(session);
           }}
         >
           <ChatUnarchiveIcon size={12} aria-hidden="true" />
@@ -122,7 +130,7 @@ export function WorkbenchSessionRow({
           disabled={actionsDisabled}
           onClick={(event) => {
             event.stopPropagation();
-            onQuickArchive?.();
+            onQuickArchive?.(session);
           }}
         >
           <ChatArchiveIcon size={12} aria-hidden="true" />
@@ -161,16 +169,16 @@ export function WorkbenchSessionRow({
         role="button"
         tabIndex={0}
         aria-label={title}
-        onClick={onClick}
-        onContextMenu={onContextMenu}
+        onClick={handleClick}
+        onContextMenu={handleContextMenu}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            onClick();
+            handleClick();
           }
         }}
-        onMouseEnter={onHover}
-        onFocus={onHover}
+        onMouseEnter={handleHover}
+        onFocus={handleHover}
         title={title}
       >
         <div className={r.compactLine}>
@@ -212,16 +220,16 @@ export function WorkbenchSessionRow({
       role="button"
       tabIndex={0}
       aria-label={title}
-      onClick={onClick}
-      onContextMenu={onContextMenu}
+      onClick={handleClick}
+      onContextMenu={handleContextMenu}
       onKeyDown={(event) => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
-          onClick();
+          handleClick();
         }
       }}
-      onMouseEnter={onHover}
-      onFocus={onHover}
+      onMouseEnter={handleHover}
+      onFocus={handleHover}
       title={title}
     >
       {/* Row 1: Left-aligned title + restrained badges (rest) / 1-click archive button (hover) */}
@@ -263,6 +271,7 @@ export function WorkbenchSessionRow({
           <span
             className={r.summaryText}
             data-status-tone={visualState.status}
+            data-row-summary="true"
           >
             {summary}
           </span>
@@ -280,3 +289,48 @@ export function WorkbenchSessionRow({
     </div>
   );
 }
+
+function areVisualStatesEqual(a: SessionVisualState, b: SessionVisualState): boolean {
+  return (
+    a === b ||
+    (a.status === b.status &&
+      a.pendingHumanCount === b.pendingHumanCount &&
+      a.pendingApprovalCount === b.pendingApprovalCount &&
+      a.waitingTaskCount === b.waitingTaskCount &&
+      a.waitingKind === b.waitingKind &&
+      a.interrupted === b.interrupted)
+  );
+}
+
+function areWorkbenchSessionRowPropsEqual(
+  prev: WorkbenchSessionRowProps,
+  next: WorkbenchSessionRowProps,
+): boolean {
+  return (
+    prev.session === next.session &&
+    areVisualStatesEqual(prev.visualState, next.visualState) &&
+    prev.active === next.active &&
+    prev.summary === next.summary &&
+    prev.displayMode === next.displayMode &&
+    prev.now.getTime() === next.now.getTime() &&
+    prev.folderName === next.folderName &&
+    prev.groupedUnderFolder === next.groupedUnderFolder &&
+    prev.profileLabel === next.profileLabel &&
+    prev.profileSlug === next.profileSlug &&
+    prev.pinned === next.pinned &&
+    prev.allowQuickArchive === next.allowQuickArchive &&
+    prev.actionsDisabled === next.actionsDisabled &&
+    prev.contextMenuOpen === next.contextMenuOpen &&
+    prev.onClick === next.onClick &&
+    prev.onHover === next.onHover &&
+    prev.onContextMenu === next.onContextMenu &&
+    prev.onQuickArchive === next.onQuickArchive &&
+    prev.onUnarchive === next.onUnarchive
+  );
+}
+
+export const WorkbenchSessionRow = memo(
+  WorkbenchSessionRowInner,
+  areWorkbenchSessionRowPropsEqual,
+);
+WorkbenchSessionRow.displayName = "WorkbenchSessionRow";

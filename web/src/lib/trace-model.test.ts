@@ -266,6 +266,51 @@ describe("buildTraceSessionView", () => {
     expect(view.kpi.substepCount).toBeGreaterThanOrEqual(4);
   });
 
+  it("filters out decorative CLI kaomoji and spinner thinking lines from subagent generation spans while keeping real tools and substantive progress", () => {
+    const subagents: SubagentProgress[] = [
+      {
+        id: "sub-spinner-noise",
+        parentId: null,
+        goal: "扫描 server/routes/ 查询与索引",
+        status: "completed",
+        taskCount: 1,
+        taskIndex: 0,
+        startedAt: (BASE_SEC + 7) * 1000,
+        updatedAt: (BASE_SEC + 12) * 1000,
+        durationSeconds: 5.0,
+        filesRead: [],
+        filesWritten: [],
+        stream: [
+          { at: (BASE_SEC + 7) * 1000, kind: "progress", text: "ಠ_ಠ brainstorming..." },
+          { at: (BASE_SEC + 8) * 1000, kind: "progress", text: "🔀 [set 1 · 3/4] read_file, search_files" },
+          { at: (BASE_SEC + 9) * 1000, kind: "tool", text: 'Read File("use-agents.ts")' },
+          { at: (BASE_SEC + 9) * 1000, kind: "thinking", text: "°□°) contemplating..." },
+          { at: (BASE_SEC + 10) * 1000, kind: "progress", text: "deliberating..." },
+          { at: (BASE_SEC + 10) * 1000, kind: "progress", text: "(｡◕‿◕｡) pondering..." },
+          { at: (BASE_SEC + 11) * 1000, kind: "tool", text: 'Search Files("export function notifyFromGatewayEvent")' },
+          { at: (BASE_SEC + 12) * 1000, kind: "summary", text: "已定位 2 处热路径瓶颈" },
+        ],
+      },
+    ];
+
+    const view = buildTraceSessionView({
+      sessionId: "sess-trace-1",
+      rawMessages: makeRawConversation(),
+      subagents,
+    });
+
+    const subSpan = view.spans.find((sp) => sp.spanId === "span-subagent-sub-spinner-noise");
+    const children = view.spans.filter((sp) => sp.parentSpanId === subSpan?.spanId);
+
+    expect(subSpan?.subagentChildSpanCount).toBe(4);
+    expect(children.map((sp) => sp.summary)).toEqual([
+      "🔀 [set 1 · 3/4] read_file, search_files",
+      'Read File("use-agents.ts")',
+      'Search Files("export function notifyFromGatewayEvent")',
+      "已定位 2 处热路径瓶颈",
+    ]);
+  });
+
   it("anchors clock-skewed replayed subagents inside parent delegate_task window and preserves exact tool duration_s", () => {
     const skewedSubagents: SubagentProgress[] = [
       {

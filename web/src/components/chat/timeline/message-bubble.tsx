@@ -77,6 +77,7 @@ export interface MessageBubbleProps {
   turnStartedAt?: number;
   sessionUsage?: SessionUsageResult | null;
   progressModel?: string;
+  liveStatusMessage?: string;
   speech?: SpeechPlaybackControls;
   onRetry?: () => void;
   actionPlan?: MessageActionPlan;
@@ -202,6 +203,7 @@ export const MessageBubble = memo(function MessageBubble({
   turnStartedAt,
   sessionUsage,
   progressModel,
+  liveStatusMessage,
   speech,
   onRetry,
   actionPlan,
@@ -421,6 +423,7 @@ export const MessageBubble = memo(function MessageBubble({
               turnStartedAt={turnStartedAt}
               sessionUsage={sessionUsage}
               progressModel={progressModel}
+              liveStatusMessage={liveStatusMessage}
             />
           ) : (
             <>
@@ -443,7 +446,15 @@ export const MessageBubble = memo(function MessageBubble({
                 />
               ) : null}
               {message.tools?.length ? <ToolChain className={s.toolChain} tools={message.tools} /> : null}
-              {streaming ? <ProgressBlock progressModel={progressModel} /> : null}
+              {streaming ? (
+                <ProgressBlock
+                  turnStartedAt={turnStartedAt}
+                  sessionUsage={sessionUsage}
+                  progressModel={progressModel}
+                  statusText={liveStatusMessage}
+                  replying={Boolean(message.text?.trim())}
+                />
+              ) : null}
             </>
           )}
         </div>

@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { MessagesResponse, SessionSummary } from "@hermes/protocol";
+import type { SessionSummary } from "@hermes/protocol";
 import type { SessionVisualState } from "@/lib/session-activity";
 import {
-  extractLatestMessagePreviewFromResponse,
   formatHoverRelativeTime,
   isSessionRecommendedArchive,
   resolveWorkbenchRowSummary,
@@ -129,7 +128,7 @@ describe("workbench-session-summary", () => {
     expect(formatHoverRelativeTime(Math.floor(earlier.getTime() / 1000), now)).toBe("12/25");
   });
 
-  it("resolves row 2 summary prioritizing live states, cached messages, activity desc, distinct preview, and fallback", () => {
+  it("resolves row 2 summary prioritizing live states, runtime summary, activity desc, distinct preview, and fallback", () => {
     const sess = makeSession({
       title: "修复登录竞态",
       preview: "**修复登录竞态**",
@@ -148,7 +147,7 @@ describe("workbench-session-summary", () => {
       resolveWorkbenchRowSummary(sess, makeVisual("error", { interrupted: true })),
     ).toBe("已中断");
 
-    // Static completed: runtime summary > cachedMessages > last_activity_description > distinct preview > message count
+    // Static completed: runtime summary > last_activity_description > distinct preview > message count
     const completed = makeVisual("completed");
     expect(
       resolveWorkbenchRowSummary(sess, completed, {
@@ -164,19 +163,13 @@ describe("workbench-session-summary", () => {
       }),
     ).toBe("已完成 PR #870 的单测验证");
 
-    const cachedMessages: MessagesResponse = {
-      session_id: sess.id,
-      messages: [
-        { id: 1, session_id: sess.id, role: "user", content: "帮我查一下原因", timestamp: 1_700_000_010 },
-        { id: 2, session_id: sess.id, role: "assistant", content: "### 根因\n已定位到 `token` 刷新并发冲突。", timestamp: 1_700_000_020 },
-      ],
-    };
-    expect(extractLatestMessagePreviewFromResponse(cachedMessages)).toBe(
-      "根因 已定位到 token 刷新并发冲突。",
-    );
-    expect(resolveWorkbenchRowSummary(sess, completed, { cachedMessages })).toBe(
-      "根因 已定位到 token 刷新并发冲突。",
-    );
+    // Backend last_activity_description beats distinct preview and fallback
+    expect(
+      resolveWorkbenchRowSummary(
+        { ...sess, last_activity_description: "已同步 **v1.0.7** 发布清单" },
+        completed,
+      ),
+    ).toBe("已同步 v1.0.7 发布清单");
 
     // Distinct preview beats fallback
     const distinctPreviewSess = makeSession({

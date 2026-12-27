@@ -1,6 +1,99 @@
 import type { CliDelegationEntry } from "@/stores/cli-delegations";
-import { buildSubagentTree, type SubagentNode, type SubagentProgress } from "@/stores/subagents";
+import {
+  buildSubagentTree,
+  type SubagentNode,
+  type SubagentProgress,
+  type SubagentStreamEntry,
+} from "@/stores/subagents";
 import { compactLine, findLastItem, normalizeEpochMs, type TraceSpan, type TraceSpanStatus } from "./trace-types";
+
+const SPINNER_WAIT_VERBS = new Set([
+  "pondering",
+  "contemplating",
+  "musing",
+  "cogitating",
+  "ruminating",
+  "deliberating",
+  "mulling",
+  "reflecting",
+  "processing",
+  "reasoning",
+  "analyzing",
+  "computing",
+  "synthesizing",
+  "formulating",
+  "brainstorming",
+  "thinking",
+  "waiting",
+  "working",
+  "forging",
+  "marching",
+  "sizing the field",
+  "holding the line",
+  "hammering plans",
+  "tempering steel",
+  "plotting impact",
+  "raising the shield",
+  "decrypting",
+  "jacking in",
+  "plotting",
+  "finding traction",
+  "measuring the grade",
+  "resetting the boulder",
+  "counting the ascent",
+  "testing leverage",
+  "setting the shoulder",
+  "pushing uphill",
+  "enduring the loop",
+  "思考中",
+  "分析中",
+  "推理中",
+  "沉思中",
+  "计算中",
+  "处理中",
+  "构思中",
+  "琢磨中",
+  "头脑风暴中",
+  "深思中",
+  "反思中",
+  "斟酌中",
+  "综合分析中",
+]);
+
+/**
+ * Filter decorative CLI spinner / kaomoji waiting lines (e.g. `ಠ_ಠ brainstorming...`,
+ * `°□°) contemplating...`, `deliberating...`) out of subagent trace generation spans
+ * while keeping real tool calls, summaries, errors, and substantive prose progress.
+ */
+export function isSubagentSpinnerNoise(
+  entry: Pick<SubagentStreamEntry, "kind" | "text" | "isError">,
+): boolean {
+  if (entry.kind === "tool" || entry.kind === "summary" || entry.isError) return false;
+  const trimmed = entry.text.replace(/\s+/g, " ").trim();
+  if (!trimmed) return true;
+  const withoutEllipsis = trimmed.replace(/(?:\.{2,}|…)+\s*$/u, "").trim();
+  if (!withoutEllipsis) return true;
+
+  const lower = withoutEllipsis.toLowerCase();
+  if (SPINNER_WAIT_VERBS.has(lower)) return true;
+
+  for (const verb of SPINNER_WAIT_VERBS) {
+    if (!lower.endsWith(verb)) continue;
+    const prefix = withoutEllipsis.slice(0, withoutEllipsis.length - verb.length);
+    if (prefix.length === 0) return true;
+    if (!/\s$/u.test(prefix)) continue;
+    const trimmedPrefix = prefix.trim();
+    if (
+      trimmedPrefix.length <= 24 &&
+      !/[A-Za-z]{2,}/.test(trimmedPrefix) &&
+      !/[\u4E00-\u9FFF]{2,}/.test(trimmedPrefix)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 function mapSubagentStatus(status: SubagentProgress["status"]): TraceSpanStatus {
   if (status === "completed") return "ok";
@@ -83,7 +176,8 @@ export function mountSubagents(
     const startedAtMs = parentSkewed ? parentSpan!.startedAtMs : rawStartedAtMs;
     const endedAtMs = startedAtMs + durationMs;
     const spanId = `span-subagent-${node.id}`;
-    const childStepsCount = node.stream.length + node.children.length;
+    const visibleStream = node.stream.filter((entry) => !isSubagentSpinnerNoise(entry));
+    const childStepsCount = visibleStream.length + node.children.length;
 
     out.push({
       spanId,
@@ -118,12 +212,12 @@ export function mountSubagents(
       subagentFilesWritten: node.filesWritten,
       subagentSummary: node.summary,
       subagentChildSpanCount: childStepsCount,
-      subagentStream: node.stream,
+      subagentStream: visibleStream,
     });
 
-    const streamCount = node.stream.length;
+    const streamCount = visibleStream.length;
     const stepSliceMs = streamCount > 0 ? Math.max(80, Math.round(durationMs / streamCount)) : 0;
-    node.stream.forEach((entry, sIdx) => {
+    visibleStream.forEach((entry, sIdx) => {
       const entryStart =
         streamCount > 1 && entry.at >= startedAtMs && entry.at <= endedAtMs
           ? entry.at
