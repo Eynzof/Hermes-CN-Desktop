@@ -456,4 +456,19 @@ describe("MessageTimeline", () => {
     expect(html).not.toContain('title="朗读回复"');
   });
 
+  it("exposes additive data-part semantic DOM contracts alongside CSS module classes", () => {
+    const messages: ChatMessage[] = [
+      { id: "u1", role: "user", text: "你好 Hermes", createdAt: 1_700_000_000_000, status: "complete" },
+      { id: "a1", role: "assistant", text: "你好，有什么我可以帮你？", createdAt: 1_700_000_001_000, status: "complete" },
+    ];
+
+    const html = renderTimeline(<MessageTimeline messages={messages} />);
+
+    expect(html).toContain('data-part="timeline-frame"');
+    expect(html).toContain('data-part="timeline-scroll"');
+    expect(html.match(/data-part="message-row"/g)).toHaveLength(2);
+    expect(html.match(/data-part="message-bubble"/g)).toHaveLength(2);
+    expect(html.match(/messageRow/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+  });
+
 });

@@ -10,6 +10,7 @@ import {
   AudioSpeakResponse,
   AudioTranscriptionResponse,
   CommandsCatalogResult,
+  ConfigUpdateRequest,
   CronJob,
   CronJobsResponse,
   CronRunDetail,
@@ -1386,5 +1387,17 @@ describe("SessionUsageResult live telemetry fields", () => {
     expect(msgUsage.avg_tps).toBe(182.5);
     expect(msgUsage.avg_latency_s).toBe(0.9);
     expect(msgUsage.cache_hit_pct).toBe(72);
+  });
+});
+
+describe("ConfigUpdateRequest schema", () => {
+  it("wraps config payload under { config } for PUT /api/config", () => {
+    expect(
+      ConfigUpdateRequest.parse({
+        config: { model: "qwen", approval: { mode: "manual" } },
+      }),
+    ).toEqual({
+      config: { model: "qwen", approval: { mode: "manual" } },
+    });
   });
 });

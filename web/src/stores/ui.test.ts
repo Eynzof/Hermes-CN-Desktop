@@ -432,6 +432,8 @@ describe("persisted atoms follow late ui-store hydration (#480)", () => {
       assistantAvatarDataUrlAtom,
       assistantDisplayNameAtom,
       composerSubmitShortcutAtom,
+      conversationFontSizeAtom,
+      conversationWidthModeAtom,
       showReasoningAtom,
       uiStore,
     } = await loadUi();
@@ -441,6 +443,8 @@ describe("persisted atoms follow late ui-store hydration (#480)", () => {
       composerSubmitShortcutAtom,
       assistantDisplayNameAtom,
       assistantAvatarDataUrlAtom,
+      conversationWidthModeAtom,
+      conversationFontSizeAtom,
     ] as const;
     const unsubscribes = atoms.map((targetAtom) => store.sub(targetAtom, () => {}));
 
@@ -448,6 +452,8 @@ describe("persisted atoms follow late ui-store hydration (#480)", () => {
     expect(store.get(composerSubmitShortcutAtom)).toBe("enter");
     expect(store.get(assistantDisplayNameAtom)).toBe("Hermes");
     expect(store.get(assistantAvatarDataUrlAtom)).toBe("");
+    expect(store.get(conversationWidthModeAtom)).toBe("large");
+    expect(store.get(conversationFontSizeAtom)).toBe("standard");
 
     const avatar = "data:image/png;base64,AAAA";
     uiStore.__resetUiStoreForTests({
@@ -455,12 +461,16 @@ describe("persisted atoms follow late ui-store hydration (#480)", () => {
       "hermes.composer-submit-shortcut": "ctrl-enter",
       "hermes.assistant-display-name": "Claudia",
       "hermes.assistant-avatar-data-url": avatar,
+      "hermes.conversation-width": "small",
+      "hermes.conversation-font-size": "large",
     });
 
     expect(store.get(showReasoningAtom)).toBe(true);
     expect(store.get(composerSubmitShortcutAtom)).toBe("ctrl-enter");
     expect(store.get(assistantDisplayNameAtom)).toBe("Claudia");
     expect(store.get(assistantAvatarDataUrlAtom)).toBe(avatar);
+    expect(store.get(conversationWidthModeAtom)).toBe("small");
+    expect(store.get(conversationFontSizeAtom)).toBe("large");
     unsubscribes.forEach((unsubscribe) => unsubscribe());
   });
 
