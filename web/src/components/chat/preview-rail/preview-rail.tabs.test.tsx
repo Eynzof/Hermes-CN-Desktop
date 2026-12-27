@@ -145,7 +145,11 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
     render(<IntegratedFindHarness initialTab="subagents" />);
     expect((screen.getByRole("tab", { name: "文件" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("tab", { name: "子 Agent" }) as HTMLButtonElement).disabled).toBe(false);
-    expect((screen.getByRole("tab", { name: "查找" }) as HTMLButtonElement).disabled).toBe(false);
+    const findTab = screen.getByRole("tab", { name: "查找" }) as HTMLButtonElement;
+    expect(findTab.disabled).toBe(false);
+    expect(findTab.getAttribute("data-icon-only")).toBe("true");
+    // Redundant internal × close button removed (panel opens/closes via top-bar toggle).
+    expect(screen.queryByRole("button", { name: "关闭预览面板" })).toBeNull();
   });
 
   it("opens right panel 子 Agent tab when clicking message-stream subagent entries", () => {

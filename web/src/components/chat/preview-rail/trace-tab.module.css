@@ -1,0 +1,750 @@
+/* Trace (轨迹) observability tab — KPI, waterfall, filter bar, dual-state list.
+   Strict 4px grid, soft-radius scale, token-only colors, zero raw hex. */
+
+.root {
+  --t-sys-fg: var(--h-text-2);
+  --t-sys-bg: var(--h-bg-chip);
+  --t-sys-border: var(--h-line);
+  --t-user-fg: var(--h-info);
+  --t-user-bg: var(--h-info-soft);
+  --t-user-border: var(--h-info-border);
+  --t-input-fg: var(--h-ok);
+  --t-input-bg: var(--h-ok-soft);
+  --t-input-border: var(--h-ok-border);
+  --t-model-fg: var(--h-folder-color-violet);
+  --t-model-bg: color-mix(in srgb, var(--h-folder-color-violet) 12%, transparent);
+  --t-model-border: color-mix(in srgb, var(--h-folder-color-violet) 34%, transparent);
+  --t-tool-fg: var(--h-warn);
+  --t-tool-bg: var(--h-warn-soft);
+  --t-tool-border: var(--h-warn-border);
+  --t-sub-fg: var(--h-color-blue-500);
+  --t-sub-bg: color-mix(in srgb, var(--h-color-blue-500) 12%, transparent);
+  --t-sub-border: color-mix(in srgb, var(--h-color-blue-500) 34%, transparent);
+  --t-err-fg: var(--h-err);
+  --t-err-bg: var(--h-err-soft);
+  --t-err-border: var(--h-err-border);
+
+  container-type: inline-size;
+  container-name: trace-rail;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+}
+
+:global([data-theme="dark"]) .root,
+:global([data-theme="dark-modern"]) .root,
+:global([data-theme="dracula"]) .root,
+:global([data-theme="catppuccin-mocha"]) .root {
+  --t-sub-fg: var(--h-color-blue-400);
+  --t-sub-bg: color-mix(in srgb, var(--h-color-blue-400) 14%, transparent);
+  --t-sub-border: color-mix(in srgb, var(--h-color-blue-400) 38%, transparent);
+}
+
+.mono {
+  font-family: var(--h-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Top KPI & Sub-view Bar ──────────────────────────────────────────────── */
+
+.topBar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--h-line-soft);
+  background: var(--h-bg-pane);
+  flex-wrap: wrap;
+}
+
+.kpiCluster {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--h-text-2);
+}
+
+.kpiStrong {
+  color: var(--h-text);
+  font-weight: 600;
+}
+
+.kpiDot {
+  color: var(--h-text-4);
+}
+
+.kpiCachePill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--h-radius-xs);
+  background: var(--t-input-bg);
+  color: var(--t-input-fg);
+  font-family: var(--h-font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.kpiEstPill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-chip);
+  color: var(--h-text-3);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.topActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.subSwitch {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px;
+  border-radius: var(--h-radius-sm);
+  background: var(--h-fill-subtle);
+  border: 1px solid var(--h-line-soft);
+}
+
+.subSwitchBtn {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  font-family: var(--h-font-ui);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.subSwitchBtn:hover {
+  color: var(--h-text);
+}
+
+.subSwitchBtn[data-active="true"] {
+  background: var(--h-bg-thumb);
+  color: var(--h-text);
+  font-weight: 600;
+  box-shadow: var(--h-shadow-thumb);
+}
+
+.exportBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.exportBtn:hover:not(:disabled) {
+  color: var(--h-text);
+  border-color: var(--h-accent-border);
+}
+
+.exportBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.exportLabel {
+  display: none;
+}
+
+/* ── Waterfall Card & Filter Bar ─────────────────────────────────────────── */
+
+.waterfallSection {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--h-line-soft);
+  background: var(--h-bg-pane);
+}
+
+.waterfallCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-soft);
+}
+
+.waterfallHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.modeTabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.modeBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  font-family: var(--h-font-ui);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.modeBtn:hover {
+  color: var(--h-text);
+  background: var(--h-fill-subtle);
+}
+
+.modeBtn[data-active="true"] {
+  background: var(--h-bg-thumb);
+  border-color: var(--h-line);
+  color: var(--h-text);
+  font-weight: 600;
+}
+
+.axisRow {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  font-family: var(--h-font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--h-text-4);
+}
+
+.axisTrack {
+  position: relative;
+  height: 16px;
+}
+
+.axisTick {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.axisTick[data-edge="start"] {
+  transform: none;
+}
+
+.axisTick[data-edge="end"] {
+  transform: translateX(-100%);
+}
+
+.lanesWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.laneRow {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  height: 16px;
+}
+
+.laneLabel {
+  font-size: 10.5px;
+  color: var(--h-text-3);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.laneTrack {
+  position: relative;
+  height: 12px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-fill-subtle);
+  overflow: hidden;
+}
+
+.barBtn {
+  position: absolute;
+  top: 0;
+  height: 12px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-xs);
+  cursor: pointer;
+  overflow: hidden;
+  transition: opacity 0.12s, box-shadow 0.12s, border-color 0.12s;
+}
+
+.barBtn:hover {
+  opacity: 0.92;
+  z-index: 2;
+}
+
+.barBtn[data-lane="input"] { background: var(--t-input-fg); }
+.barBtn[data-lane="model"] { background: var(--t-model-fg); }
+.barBtn[data-lane="tool"] { background: var(--t-tool-fg); }
+.barBtn[data-lane="subagent"] { background: var(--t-sub-fg); }
+.barBtn[data-status="error"] { background: var(--t-err-fg); }
+
+.barBtn[data-selected="true"] {
+  z-index: 3;
+  border-color: var(--h-text);
+  box-shadow: 0 0 0 1px var(--h-text);
+}
+
+.barTtftSegment {
+  display: block;
+  height: 100%;
+  background: var(--h-bg-pane);
+  opacity: 0.42;
+}
+
+.filterBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pillGroup {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.filterPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-pill);
+  background: transparent;
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.filterPill:hover {
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+}
+
+.filterPill[data-active="true"] {
+  background: var(--h-accent);
+  border-color: var(--h-accent);
+  color: var(--h-accent-contrast);
+  font-weight: 600;
+}
+
+.pillCount {
+  font-family: var(--h-font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
+}
+
+.searchWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 120px;
+  min-width: 120px;
+  max-width: 240px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-input);
+  color: var(--h-text-3);
+}
+
+.searchWrap:focus-within {
+  border-color: var(--h-accent-border);
+  color: var(--h-text);
+}
+
+.searchInput {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: 11px;
+  outline: none;
+}
+
+.searchClear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+}
+
+/* ── Main Dual-State Workspace & Execution Tree ─────────────────────────── */
+
+.main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.listPane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.listPane[data-compact="true"] {
+  flex: 0 0 auto;
+  max-height: 36%;
+  border-bottom: 1px solid var(--h-line);
+}
+
+.listScroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 8px 8px;
+}
+
+.listFooter {
+  display: none;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--h-line-soft);
+  font-size: 11px;
+  color: var(--h-text-4);
+}
+
+.consoleLinkBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--t-sub-fg);
+  font-family: var(--h-font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.consoleLinkBtn:hover {
+  text-decoration: underline;
+}
+
+.turnHeader {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  margin-top: 4px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-pane);
+  font-size: 11px;
+  color: var(--h-text-3);
+}
+
+.turnTitle {
+  font-weight: 600;
+  color: var(--h-text-2);
+}
+
+.turnMeta {
+  font-family: var(--h-font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--h-text-4);
+  white-space: nowrap;
+}
+
+.spanRow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.spanRow:hover {
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+}
+
+.spanRow[data-selected="true"] {
+  background: var(--h-fill-selected);
+  border-color: var(--h-line-strong);
+  color: var(--h-text);
+}
+
+.spanRow[data-selected="true"][data-kind="tool"] {
+  background: var(--t-tool-bg);
+  border-color: var(--t-tool-border);
+}
+
+.spanRow[data-selected="true"][data-kind="generation"] {
+  background: var(--t-model-bg);
+  border-color: var(--t-model-border);
+}
+
+.spanRow[data-selected="true"][data-kind="subagent"] {
+  background: var(--t-sub-bg);
+  border-color: var(--t-sub-border);
+}
+
+.treeBranch {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 16px;
+  border-left: 1px solid var(--h-line-strong);
+  border-bottom: 1px solid var(--h-line-strong);
+  border-bottom-left-radius: var(--h-radius-xs);
+  margin-top: -8px;
+}
+
+.statusDot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.statusDot[data-tone="sys"] { background: var(--t-sys-fg); }
+.statusDot[data-tone="user"] { background: var(--t-user-fg); }
+.statusDot[data-tone="input"] { background: var(--t-input-fg); }
+.statusDot[data-tone="model"] { background: var(--t-model-fg); }
+.statusDot[data-tone="tool"] { background: var(--t-tool-fg); }
+.statusDot[data-tone="sub"] { background: var(--t-sub-fg); }
+.statusDot[data-tone="err"] { background: var(--t-err-fg); }
+
+.rolePill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--h-radius-xs);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.rolePill[data-tone="sys"] { background: var(--t-sys-bg); color: var(--t-sys-fg); }
+.rolePill[data-tone="user"] { background: var(--t-user-bg); color: var(--t-user-fg); }
+.rolePill[data-tone="input"] { background: var(--t-input-bg); color: var(--t-input-fg); }
+.rolePill[data-tone="model"] { background: var(--t-model-bg); color: var(--t-model-fg); }
+.rolePill[data-tone="tool"] { background: var(--t-tool-bg); color: var(--t-tool-fg); }
+.rolePill[data-tone="sub"] { background: var(--t-sub-bg); color: var(--t-sub-fg); }
+.rolePill[data-tone="err"] { background: var(--t-err-bg); color: var(--t-err-fg); }
+
+.rowSummary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+}
+
+.rowSummaryStrong {
+  font-family: var(--h-font-mono);
+  font-weight: 600;
+  color: var(--h-text);
+  margin-right: 4px;
+}
+
+.rowSpark {
+  display: none;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 4px;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-fill-subtle);
+  overflow: hidden;
+}
+
+.rowSparkFill {
+  display: block;
+  height: 100%;
+  border-radius: var(--h-radius-pill);
+}
+
+.rowSparkFill[data-tone="model"] { background: var(--t-model-fg); }
+.rowSparkFill[data-tone="tool"] { background: var(--t-tool-fg); }
+.rowSparkFill[data-tone="sub"] { background: var(--t-sub-fg); }
+.rowSparkFill[data-tone="input"] { background: var(--t-input-fg); }
+.rowSparkFill[data-tone="user"] { background: var(--t-user-fg); }
+.rowSparkFill[data-tone="sys"] { background: var(--t-sys-fg); }
+.rowSparkFill[data-tone="err"] { background: var(--t-err-fg); }
+
+.rowMetric {
+  flex: 0 0 auto;
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--h-text-3);
+  white-space: nowrap;
+}
+
+.emptyPane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 16px;
+  text-align: center;
+  color: var(--h-text-3);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.logsWrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+@container trace-rail (min-width: 700px) {
+  .exportLabel { display: inline; }
+
+  .main {
+    display: grid;
+    grid-template-columns: minmax(280px, 46%) minmax(320px, 54%);
+  }
+
+  .listPane,
+  .listPane[data-compact="true"] {
+    flex: initial;
+    max-height: none;
+    border-bottom: 0;
+    border-right: 1px solid var(--h-line-soft);
+  }
+
+  .listFooter { display: flex; }
+  .rowSpark { display: block; }
+}
+
+/* ── MessageStatsFooter "查看本轮轨迹 →" Link ────────────────────────────── */
+
+.statsTraceFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--h-line-soft);
+}
+
+.statsTraceLabel {
+  color: var(--h-text-3);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.statsTraceBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.statsTraceBtn:hover {
+  background: var(--h-bg-chip);
+  border-color: var(--h-accent-border);
+}
