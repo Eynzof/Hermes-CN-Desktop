@@ -1,3 +1,4 @@
+import type { MessageCheckpoint } from "@hermes/protocol";
 import type { ChatMessage } from "@/components/chat/chat-types";
 import type { ConfirmDialogSpec } from "@/components/ui/confirm-dialog";
 import { GatewayRpcError } from "@/lib/gateway-client";
@@ -18,6 +19,16 @@ export const DEFAULT_MESSAGE_ACTION_CAPABILITIES: MessageActionCapabilities = {
   rewind: true,
 };
 
+export interface RemovedTurnPreview {
+  /** 1-based user turn ordinal in the visible conversation. */
+  ordinal: number;
+  messageId: string;
+  rowId?: number;
+  text: string;
+  createdAt: number;
+  checkpoint?: MessageCheckpoint;
+}
+
 export interface MessageActionPlan {
   /** User message: edit & resend via `session.edit`. */
   canEdit: boolean;
@@ -33,13 +44,23 @@ export interface MessageActionPlan {
   regenerateDiscardsTurns: number;
   /** User or assistant message: fork new branch session up through this message. */
   canFork: boolean;
-  /** Assistant message: rewind via `session.undo({ turns })`. */
+  /** User or assistant message: rewind via `session.undo({ turns })` or canonical rewind. */
   canRewind: boolean;
+  /** Which bubble kind triggered rewind (`user` removes this turn + later and refills prompt). */
+  rewindRole?: "user" | "assistant";
   /** Turns count to pass to `session.undo`. */
   rewindTurns: number;
-  /** True when rewinding keeps up through this assistant and drops later turns; false when undoing the last turn. */
+  /** True when rewinding keeps up through this assistant and drops later turns; false when undoing current turn. */
   rewindKeepsCurrentTurn: boolean;
+  /** Earliest active user message that will be removed by rewinding here. */
+  rewindTargetUser?: ChatMessage;
   rewindLabel: string;
+  /** True when this message resides in a compacted archive segment (mutations blocked). */
+  compacted?: boolean;
+  /** 0-based active ordinal among non-compacted user turns (for stale rowId retry). */
+  userOrdinal?: number;
+  /** 0-based active ordinal among non-compacted messages of the same role. */
+  sameRoleOrdinal?: number;
 }
 
 /** True when `message` is an actual user-authored turn (not injected skill/teammate record). */
@@ -67,11 +88,21 @@ export function isUnsupportedBranchParamError(error: unknown): boolean {
   return /unknown (?:field|param)|extra_forbidden|unexpected keyword|before_row_id|through_row_id/i.test(raw);
 }
 
+/** Find the index of the latest compacted/archived row or compression summary boundary. */
+export function findCompactionBoundaryIndex(messages: readonly ChatMessage[]): number {
+  let boundary = -1;
+  messages.forEach((message, index) => {
+    if (message.compacted || message.compressedSummary) {
+      boundary = index;
+    }
+  });
+  return boundary;
+}
+
 /**
  * Plan which single-message actions are genuinely supported and safe for each
- * visible message in the timeline. Never advertises an action whose backend RPC
- * capability is disabled or whose prerequisite message data (e.g. durable rowId
- * for `session.edit`) is missing.
+ * visible message in the timeline. Respects compacted archive boundaries so
+ * `session.undo` / `session.edit` never blindly crosses into summarized history.
  */
 export function planTimelineMessageActions(
   messages: readonly ChatMessage[],
@@ -81,29 +112,46 @@ export function planTimelineMessageActions(
   const plans = new Map<string, MessageActionPlan>();
   const busy = Boolean(options.busy);
   const isBotChat = Boolean(options.isBotChat);
+  const compactionBoundary = findCompactionBoundaryIndex(messages);
 
-  // Assign 1-based user turn ordinals and track preceding user message for each assistant message.
-  const turnOrdinalByIndex = new Map<number, number>();
+  // Track active (post-compaction) user turns and preceding active user per assistant.
+  const activeUserTurns: Array<{ index: number; ordinal: number; message: ChatMessage }> = [];
+  const activeTurnOrdinalByIndex = new Map<number, number>();
+  const activeUserZeroIndexByIndex = new Map<number, number>();
+  const sameRoleOrdinalByIndex = new Map<number, number>();
   const precedingUserByIndex = new Map<number, ChatMessage>();
-  let totalUserTurns = 0;
-  let lastUser: ChatMessage | undefined;
-  let lastCompletedAssistantIndex = -1;
+
+  let activeUserCount = 0;
+  let activeAssistantCount = 0;
+  let lastActiveUser: ChatMessage | undefined;
+  let lastCompletedActiveAssistantIndex = -1;
 
   messages.forEach((message, index) => {
+    const isCompacted = Boolean(message.compacted) || index <= compactionBoundary;
+    if (isCompacted) return;
+
     if (isEditableUserMessage(message)) {
-      totalUserTurns += 1;
-      lastUser = message;
-      turnOrdinalByIndex.set(index, totalUserTurns);
+      const zeroIdx = activeUserCount;
+      activeUserCount += 1;
+      lastActiveUser = message;
+      activeUserTurns.push({ index, ordinal: activeUserCount, message });
+      activeTurnOrdinalByIndex.set(index, activeUserCount);
+      activeUserZeroIndexByIndex.set(index, zeroIdx);
+      sameRoleOrdinalByIndex.set(index, zeroIdx);
     } else if (message.role === "assistant") {
-      turnOrdinalByIndex.set(index, totalUserTurns);
-      if (lastUser) precedingUserByIndex.set(index, lastUser);
+      const zeroIdx = activeAssistantCount;
+      activeAssistantCount += 1;
+      activeTurnOrdinalByIndex.set(index, activeUserCount);
+      sameRoleOrdinalByIndex.set(index, zeroIdx);
+      if (lastActiveUser) precedingUserByIndex.set(index, lastActiveUser);
       if (message.status !== "streaming" && message.status !== "error") {
-        lastCompletedAssistantIndex = index;
+        lastCompletedActiveAssistantIndex = index;
       }
     }
   });
 
   messages.forEach((message, index) => {
+    const isCompacted = Boolean(message.compacted) || index <= compactionBoundary;
     const empty: MessageActionPlan = {
       canEdit: false,
       editTruncatesMessages: 0,
@@ -115,9 +163,21 @@ export function planTimelineMessageActions(
       rewindTurns: 0,
       rewindKeepsCurrentTurn: false,
       rewindLabel: "回溯",
+      ...(isCompacted ? { compacted: true } : {}),
     };
 
-    if (busy || message.status === "streaming" || message.role === "system" || message.role === "tool") {
+    if (
+      busy ||
+      message.status === "streaming" ||
+      message.role === "system" ||
+      message.role === "tool"
+    ) {
+      plans.set(message.id, empty);
+      return;
+    }
+
+    if (isCompacted) {
+      // Never allow edit/regenerate/rewind across the compaction archive boundary (prevents 4018).
       plans.set(message.id, empty);
       return;
     }
@@ -125,26 +185,38 @@ export function planTimelineMessageActions(
     if (isEditableUserMessage(message)) {
       const hasPlainText = Boolean(message.text?.trim());
       const hasImages = Boolean(message.images?.length);
+      const userZeroIdx = activeUserZeroIndexByIndex.get(index) ?? 0;
+      const rewindTurns = Math.max(0, activeUserCount - userZeroIdx);
       const canEdit =
         capabilities.edit &&
         hasPlainText &&
         !hasImages &&
         message.rowId !== undefined;
       const canFork = capabilities.fork && !isBotChat;
+      const canRewind = capabilities.rewind && rewindTurns > 0;
+
       plans.set(message.id, {
         ...empty,
         canEdit,
         editTruncatesMessages: Math.max(0, messages.length - index - 1),
         canFork,
+        canRewind,
+        rewindRole: "user",
+        rewindTurns,
+        rewindKeepsCurrentTurn: false,
+        rewindTargetUser: message,
+        rewindLabel: "回溯到此",
+        userOrdinal: userZeroIdx,
+        sameRoleOrdinal: userZeroIdx,
       });
       return;
     }
 
     if (message.role === "assistant") {
-      const turnOrdinal = turnOrdinalByIndex.get(index) ?? 0;
+      const turnOrdinal = activeTurnOrdinalByIndex.get(index) ?? 0;
       const precedingUser = precedingUserByIndex.get(index);
-      const followingUserTurns = Math.max(0, totalUserTurns - turnOrdinal);
-      const isLastAssistant = index === lastCompletedAssistantIndex && followingUserTurns === 0;
+      const followingUserTurns = Math.max(0, activeUserCount - turnOrdinal);
+      const isLastAssistant = index === lastCompletedActiveAssistantIndex && followingUserTurns === 0;
       const userHasPlainText = Boolean(precedingUser?.text?.trim());
       const userHasImages = Boolean(precedingUser?.images?.length);
 
@@ -162,9 +234,12 @@ export function planTimelineMessageActions(
       const canRegenerate = canRegenerateLast || canRegenerateEarlier;
 
       const canFork = capabilities.fork && !isBotChat;
-      const canRewind = capabilities.rewind && totalUserTurns > 0 && turnOrdinal > 0;
+      const canRewind = capabilities.rewind && activeUserCount > 0 && turnOrdinal > 0;
       const rewindKeepsCurrentTurn = followingUserTurns > 0;
       const rewindTurns = rewindKeepsCurrentTurn ? followingUserTurns : 1;
+      const rewindTargetUser = rewindKeepsCurrentTurn
+        ? activeUserTurns[turnOrdinal]?.message
+        : precedingUser;
 
       plans.set(message.id, {
         ...empty,
@@ -174,9 +249,13 @@ export function planTimelineMessageActions(
         regenerateDiscardsTurns: canRegenerateEarlier ? followingUserTurns : 0,
         canFork,
         canRewind,
+        rewindRole: "assistant",
         rewindTurns,
         rewindKeepsCurrentTurn,
+        rewindTargetUser,
         rewindLabel: rewindKeepsCurrentTurn ? "回溯到此" : "撤回本轮",
+        userOrdinal: turnOrdinal > 0 ? turnOrdinal - 1 : undefined,
+        sameRoleOrdinal: sameRoleOrdinalByIndex.get(index),
       });
       return;
     }
@@ -185,6 +264,110 @@ export function planTimelineMessageActions(
   });
 
   return plans;
+}
+
+export interface RewindImpactSummary {
+  /** Chronological preview of user turns that will be removed (or replaced). */
+  removedTurns: RemovedTurnPreview[];
+  /** Earliest user turn in the impacted span (for `rollback.list({ undo_message_id })`). */
+  firstImpactedUser?: ChatMessage;
+  /** Earliest bound P-190 checkpoint across the impacted turns (restoring it undoes all impacted edits). */
+  boundCheckpoint: MessageCheckpoint | null;
+}
+
+function summarizePromptLine(message: ChatMessage): string {
+  const clean = (message.text ?? "").replace(/\s+/g, " ").trim();
+  if (clean) return clean;
+  if (message.images?.length) return "（含图片/附件的提问）";
+  return "（空提问）";
+}
+
+/**
+ * Compute the affected active user turns and earliest bound disk checkpoint for a
+ * rewind, edit-and-resend, or regenerate confirmation dialog.
+ */
+export function collectRewindImpact(
+  messages: readonly ChatMessage[],
+  targetMessage: ChatMessage,
+  kind: "rewind" | "edit" | "regenerate",
+  plan: MessageActionPlan,
+): RewindImpactSummary {
+  const compactionBoundary = findCompactionBoundaryIndex(messages);
+  const allUserTurns: Array<{
+    index: number;
+    ordinal: number;
+    active: boolean;
+    message: ChatMessage;
+  }> = [];
+  let ordinal = 0;
+  messages.forEach((msg, index) => {
+    if (!isEditableUserMessage(msg)) return;
+    ordinal += 1;
+    allUserTurns.push({
+      index,
+      ordinal,
+      active: !msg.compacted && index > compactionBoundary,
+      message: msg,
+    });
+  });
+
+  const activeTurns = allUserTurns.filter((t) => t.active);
+  if (activeTurns.length === 0) {
+    return { removedTurns: [], boundCheckpoint: null };
+  }
+
+  let anchorUser: ChatMessage | undefined;
+  let includeAnchorInPreview = true;
+
+  if (kind === "rewind") {
+    anchorUser = plan.rewindTargetUser;
+    includeAnchorInPreview = true;
+  } else if (kind === "edit") {
+    anchorUser = targetMessage;
+    // Preview focuses on turns after the edited prompt if any; if editing the last turn, show itself.
+    includeAnchorInPreview = false;
+  } else {
+    anchorUser = plan.regenerateSourceUser;
+    includeAnchorInPreview = false;
+  }
+
+  const anchorIdx = anchorUser
+    ? activeTurns.findIndex(
+        (t) =>
+          t.message.id === anchorUser!.id ||
+          (anchorUser!.rowId !== undefined && t.message.rowId === anchorUser!.rowId),
+      )
+    : -1;
+
+  const fallbackStart =
+    kind === "rewind" && plan.rewindTurns > 0
+      ? Math.max(0, activeTurns.length - plan.rewindTurns)
+      : activeTurns.length - 1;
+  const startIdx = anchorIdx >= 0 ? anchorIdx : fallbackStart;
+  const impactedSpan = activeTurns.slice(startIdx);
+
+  const previewSpan =
+    includeAnchorInPreview || impactedSpan.length <= 1
+      ? impactedSpan
+      : impactedSpan.slice(1);
+
+  const removedTurns: RemovedTurnPreview[] = previewSpan.map((item) => ({
+    ordinal: item.ordinal,
+    messageId: item.message.id,
+    rowId: item.message.rowId,
+    text: summarizePromptLine(item.message),
+    createdAt: item.message.createdAt,
+    checkpoint: item.message.checkpoint,
+  }));
+
+  const boundCheckpoint =
+    impactedSpan.find((item) => Boolean(item.message.checkpoint?.hash))?.message.checkpoint ?? null;
+
+  return {
+    removedTurns,
+    firstImpactedUser: impactedSpan[0]?.message,
+    boundCheckpoint,
+  };
 }
 
 export function buildEditConfirmSpec(
@@ -230,6 +413,15 @@ export function buildRegenerateConfirmSpec(plan: MessageActionPlan): ConfirmDial
 }
 
 export function buildRewindConfirmSpec(plan: MessageActionPlan): ConfirmDialogSpec {
+  if (plan.rewindRole === "user") {
+    return {
+      title: "回溯到此提问",
+      body: `将撤回本轮及之后的共 ${plan.rewindTurns} 轮对话，并把你的原提问填回输入框方便修改重问。此操作不可撤销，是否继续？`,
+      confirmLabel: "确认回溯",
+      cancelLabel: "取消",
+      danger: true,
+    };
+  }
   if (plan.rewindKeepsCurrentTurn) {
     return {
       title: "回溯到此条回复",

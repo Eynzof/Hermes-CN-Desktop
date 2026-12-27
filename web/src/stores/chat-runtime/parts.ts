@@ -3,6 +3,7 @@ import type {
   GatewayMessageUsageT,
   HermesMessageMetadata,
   HermesMessagePart,
+  HermesNoticeAction,
   HermesUIMessage,
 } from "@hermes/protocol";
 import { dedupeImageParts, imagePartFromSource } from "@/lib/message-images";
@@ -380,6 +381,7 @@ export function appendNoticeMessage(
   now: number,
   text: string,
   level: "info" | "warning" | "error" | "system",
+  action?: HermesNoticeAction,
 ): ChatSessionRuntime {
   const trimmed = text.trim();
   if (!trimmed) return runtime;
@@ -393,7 +395,7 @@ export function appendNoticeMessage(
         role: "system",
         createdAt: now,
         status: level === "error" ? "error" : "complete",
-        parts: [{ type: "notice", level, text: trimmed }],
+        parts: [{ type: "notice", level, text: trimmed, ...(action ? { action } : {}) }],
       },
     ],
   };

@@ -1,0 +1,310 @@
+.overlay[data-state] {
+  z-index: 110;
+}
+
+.dialog {
+  width: 520px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+}
+
+.dialog[role="dialog"] {
+  z-index: 111;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--h-line-soft);
+}
+
+.title {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--h-text);
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px 20px;
+  overflow-y: auto;
+}
+
+.desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--h-text-2);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--h-text-3);
+}
+
+.probeLoading {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 400;
+  color: var(--h-text-3);
+}
+
+/* ── Removed turns preview ──────────────────────────────────────────────── */
+
+.turnList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.turnRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-soft);
+  min-width: 0;
+}
+
+.turnIndex {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--h-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.turnText {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--h-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.turnCheckpointBadge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-pane);
+  color: var(--h-text-3);
+  font-family: var(--h-font-mono);
+  font-size: 10.5px;
+}
+
+.expandBtn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  padding: 4px 8px;
+  background: transparent;
+  color: var(--h-text-3);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.expandBtn:hover {
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+}
+
+/* ── Disk file mode radio group ─────────────────────────────────────────── */
+
+.radioGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.radioOption {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.radioOption:hover {
+  border-color: var(--h-line-strong);
+  background: var(--h-bg-soft);
+}
+
+.radioOption[data-selected="true"] {
+  border-color: var(--h-accent-border);
+  background: var(--h-fill-selected);
+}
+
+.radioOption input[type="radio"] {
+  margin: 4px 0 0;
+  accent-color: var(--h-accent);
+  cursor: pointer;
+}
+
+.radioContent {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.radioTitle {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--h-text);
+}
+
+.safeTag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-color-success-bg);
+  color: var(--h-color-success-fg);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.hashChip {
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  padding: 0 4px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-code);
+  color: var(--h-text-2);
+}
+
+.radioDesc {
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--h-text-3);
+}
+
+.filePreviewWrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.fileChip,
+.fileMoreChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-code);
+  color: var(--h-text-2);
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+}
+
+.fileChipText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fileMoreChip {
+  color: var(--h-text-3);
+  font-family: var(--h-font-cn);
+}
+
+/* ── Fallback info box ──────────────────────────────────────────────────── */
+
+.fallbackBox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-soft);
+}
+
+.fallbackHeader {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--h-text-2);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.openDrawerLink {
+  align-self: flex-start;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  padding: 4px 0;
+  background: transparent;
+  color: var(--h-color-info-fg);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.openDrawerLink:hover {
+  text-decoration: underline;
+}
+
+/* ── Footer ─────────────────────────────────────────────────────────────── */
+
+.foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--h-line-soft);
+}

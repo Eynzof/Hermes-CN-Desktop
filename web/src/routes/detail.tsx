@@ -18,6 +18,7 @@ import {
   ChatSearchIcon,
   CtrlCheckIcon,
   NavAgentIcon,
+  SysClockIcon,
 } from "@hermes/icons";
 import {
   activeSessionIdAtom,
@@ -50,6 +51,7 @@ import { useSession, useSessionMessages, useSessions } from "@/hooks/use-session
 import { useSkills } from "@/hooks/use-skills";
 import { useCommandsCatalog } from "@/hooks/use-commands-catalog";
 import { useMessageActions } from "@/hooks/use-message-actions";
+import { useCheckpointDrawerState } from "@/hooks/use-checkpoint-drawer-state";
 import { listWorkspaceFsEntries, useWorkspaceGitStatus } from "@/hooks/use-workspace-git-status";
 import { isOpenFindShortcut } from "@/lib/chat-find";
 import { registerGlobalShortcut } from "@/lib/shortcut-registry";
@@ -120,6 +122,8 @@ import { promptNoticesAtom } from "@/stores/prompt-recovery";
 import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
 import { StallNotice } from "@/components/chat/stall-notice";
 import { SubagentPanel, useSessionCliDelegations, useSessionSubagents } from "@/components/chat/subagent-panel";
+import { CheckpointDrawer } from "@/components/chat/checkpoint-drawer";
+import { RewindConfirmDialog, useRewindConfirmDialog } from "@/components/chat/rewind-confirm-dialog";
 import { PreviewRail } from "@/components/chat/preview-rail/preview-rail";
 import { ArtifactChatContext, type ArtifactChatContextValue } from "@/components/artifacts/artifact-card";
 import { activeArtifactSelectionAtom, type ActiveArtifactSelection } from "@/hooks/use-artifacts";
@@ -631,6 +635,12 @@ export function DetailRoute() {
     },
     [taskId],
   );
+  const rewindDialog = useRewindConfirmDialog();
+  const checkpoints = useCheckpointDrawerState({
+    taskId,
+    ownerProfile,
+    ensureGatewaySession,
+  });
   const messageActions = useMessageActions({
     taskId,
     restSessionId,
@@ -642,6 +652,7 @@ export function DetailRoute() {
     ensureGatewaySession,
     onPrefillComposer: prefillComposerText,
     onBeforeMutate: () => setFindOpen(false),
+    confirmRewind: rewindDialog.ask,
   });
   const onStopRef = useRef<() => Promise<void>>(async () => {});
 
@@ -752,19 +763,17 @@ export function DetailRoute() {
           }
           return;
         }
+        if (slashExec.action === "rollback") {
+          await checkpoints.runSlash(slashExec.arg);
+          return;
+        }
         if (slashExec.action === "undo") {
           const turns = /^\d+$/.test(slashExec.arg) ? Math.max(1, Number(slashExec.arg)) : 1;
           const sessionId = await ensureGatewaySession();
           try {
             const result = await undoSessionTurns(sessionId, { turns, intent: "undo" });
             if (result.text?.trim()) prefillComposerText(result.text.trim());
-            appendNotice({
-              sessionId,
-              text: result.removed > 0
-                ? `已撤回最近 ${result.turns ?? turns} 轮对话。`
-                : "当前没有可撤回的对话轮次。",
-              level: "system",
-            });
+            checkpoints.reportUndoResult(sessionId, result, turns);
           } catch (error) {
             appendNotice({
               sessionId,
@@ -844,6 +853,7 @@ export function DetailRoute() {
     appendNotice,
     chatAgent,
     chatMessages,
+    checkpoints,
     commandsCatalog.commands,
     ensureGatewaySession,
     execSlashCommand,
@@ -990,9 +1000,11 @@ export function DetailRoute() {
       onRegenerate: messageActions.regenerate,
       onFork: messageActions.forkFromMessage,
       onRewind: messageActions.rewindToMessage,
+      onOpenCheckpoints: checkpoints.open,
     }),
     [
       chatAgent,
+      checkpoints.open,
       messageActions.busyMessageId,
       messageActions.capabilities,
       messageActions.editAndResend,
@@ -1190,6 +1202,16 @@ export function DetailRoute() {
             >
               <ChatSearchIcon size={12} aria-hidden="true" />
             </TopBarActionButton>
+            <TopBarActionButton
+              onClick={checkpoints.toggle}
+              data-active={checkpoints.isOpen ? "true" : undefined}
+              title="文件检查点"
+              aria-label="文件检查点"
+              aria-pressed={checkpoints.isOpen}
+              data-testid="topbar-checkpoints-btn"
+            >
+              <SysClockIcon size={12} aria-hidden="true" />
+            </TopBarActionButton>
             {copyableSessionId ? (
               <TopBarActionButton
                 onClick={copySessionId}
@@ -1383,6 +1405,23 @@ export function DetailRoute() {
           />
         ) : null}
 
+        <CheckpointDrawer
+          open={checkpoints.isOpen}
+          ensureGatewaySession={ensureGatewaySession}
+          ownerProfile={ownerProfile}
+          messages={chatMessages}
+          busy={runtimeIsBusy}
+          initialTargetHash={checkpoints.targetHash}
+          highlightFiles={checkpoints.highlightFiles}
+          onClose={checkpoints.close}
+          onHistoryRewound={checkpoints.handleHistoryRewound}
+        />
+        <RewindConfirmDialog
+          {...rewindDialog.dialogProps}
+          ensureGatewaySession={ensureGatewaySession}
+          ownerProfile={ownerProfile}
+          onOpenCheckpoints={checkpoints.open}
+        />
       </div>
     </div>
   );

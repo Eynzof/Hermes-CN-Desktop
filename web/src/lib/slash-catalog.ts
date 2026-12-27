@@ -27,6 +27,7 @@ export type ClientSlashActionName =
   | "branch"
   | "undo"
   | "retry"
+  | "rollback"
   | "history"
   | "stop"
   | "memory_pending";
@@ -244,13 +245,13 @@ export const CORE_SLASH_COMMANDS_ZH: Readonly<Record<string, CoreCommandMetaZh>>
     priority: 26,
   },
   rollback: {
-    displayName: "检查点回滚",
-    description: "查看或回滚自动保存的工作区文件检查点",
+    displayName: "文件检查点",
+    description: "打开文件检查点抽屉，或查看 Diff / 恢复指定工作区快照",
     category: "对话",
-    kind: "backend",
-    argsHint: "[list|diff|编号]",
+    kind: "builtin",
+    argsHint: "[list|diff|编号|hash] [文件] [--all]",
     requiresSession: true,
-    priority: 27,
+    priority: 7,
   },
   config: {
     displayName: "查看配置",
@@ -291,6 +292,7 @@ const CLIENT_NATIVE_TOKENS = new Set<string>([
   "branch",
   "undo",
   "retry",
+  "rollback",
   "history",
   "stop",
 ]);
@@ -382,8 +384,8 @@ export function buildSlashCatalog(
     register(toEntry(SKILL_NAMESPACE, "", "命令组", [], "namespace"));
   }
 
-  // Always seed client-native commands first so /compress, /new, /branch, /undo, /retry, /memory pending stay predictable.
-  for (const token of ["compress", "new", "branch", "undo", "retry", "history", "stop", "memory pending"] as const) {
+  // Always seed client-native commands first so /compress, /new, /branch, /undo, /retry, /rollback, /memory pending stay predictable.
+  for (const token of ["compress", "new", "branch", "undo", "retry", "rollback", "history", "stop", "memory pending"] as const) {
     register(toEntry(token, "", "对话"));
   }
 
@@ -491,6 +493,7 @@ const CLIENT_ACTION_ALIASES: Readonly<Record<string, ClientSlashActionName>> = {
   branch: "branch",
   undo: "undo",
   retry: "retry",
+  rollback: "rollback",
   history: "history",
   stop: "stop",
 };

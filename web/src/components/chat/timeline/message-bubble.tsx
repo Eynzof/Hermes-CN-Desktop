@@ -32,6 +32,7 @@ import { MessageText } from "../message-text";
 import { SkillInvocationMessage } from "../skill-invocation-message";
 import { ReasoningBlock, ToolChain } from "../tool-trace";
 import s from "../message-timeline.module.css";
+import checkpointStyles from "../checkpoint-drawer.module.css";
 import {
   MessageBlocks,
   ProgressBlock,
@@ -55,6 +56,7 @@ export interface TimelineMessageActionsProps {
   onRegenerate?: (message: ChatMessage, plan: MessageActionPlan) => Promise<boolean>;
   onFork?: (message: ChatMessage, messageIndex: number) => Promise<string | null>;
   onRewind?: (message: ChatMessage, plan: MessageActionPlan) => Promise<boolean>;
+  onOpenCheckpoints?: (opts?: { focusHash?: string; highlightFiles?: string[] }) => void;
 }
 
 const TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
@@ -303,7 +305,24 @@ export const MessageBubble = memo(function MessageBubble({
             {message.error ? (
               <ErrorNotice text={text} onRetry={onRetry} />
             ) : (
-              <SystemNoticeText text={text} />
+              <>
+                <SystemNoticeText text={text} />
+                {message.noticeAction?.kind === "open_checkpoints" && actions?.onOpenCheckpoints ? (
+                  <button
+                    type="button"
+                    className={checkpointStyles.systemNoticeAction}
+                    data-testid="notice-open-checkpoints-btn"
+                    onClick={() =>
+                      actions.onOpenCheckpoints!({
+                        focusHash: message.noticeAction!.focusHash,
+                        highlightFiles: message.noticeAction!.files,
+                      })
+                    }
+                  >
+                    {message.noticeAction.label}
+                  </button>
+                ) : null}
+              </>
             )}
           </div>
         </div>
@@ -468,7 +487,13 @@ export const MessageBubble = memo(function MessageBubble({
                     className={s.messageActionButton}
                     onClick={() => void actions.onRewind!(message, actionPlan)}
                     disabled={Boolean(actions.busyMessageId)}
-                    title={actionPlan.rewindKeepsCurrentTurn ? "回溯到此条回复并移除后续轮次" : "撤回最近一轮对话"}
+                    title={
+                      actionPlan.rewindRole === "user"
+                        ? "撤回该轮及之后对话，并将原提问填回输入框"
+                        : actionPlan.rewindKeepsCurrentTurn
+                          ? "回溯到此条回复并移除后续轮次"
+                          : "撤回最近一轮对话"
+                    }
                   >
                     <ChatUndoIcon size={12} aria-hidden="true" />
                     <span>{actionPlan.rewindLabel}</span>

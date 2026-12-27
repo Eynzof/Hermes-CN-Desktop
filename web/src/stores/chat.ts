@@ -9,6 +9,7 @@ import {
   type GatewayMessageUsageT,
   type HermesMessageMetadata,
   type HermesMessagePart,
+  type HermesNoticeAction,
   type HermesUIMessage,
 } from "@hermes/protocol";
 import type { ConnectionState } from "@/lib/gateway-client";
@@ -586,13 +587,14 @@ export const appendNoticeAtom = atom(
       sessionId: string;
       text: string;
       level?: "info" | "warning" | "error" | "system";
+      action?: HermesNoticeAction;
       now?: number;
     },
   ) => {
     const now = params.now ?? Date.now();
     set(chatRuntimeBySessionAtom, (state) =>
       updateSessionRuntime(state, params.sessionId, (runtime) =>
-        appendNoticeMessage(runtime, params.sessionId, now, params.text, params.level ?? "system"),
+        appendNoticeMessage(runtime, params.sessionId, now, params.text, params.level ?? "system", params.action),
       ),
     );
   },
