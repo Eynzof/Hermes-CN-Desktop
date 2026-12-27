@@ -23,7 +23,7 @@ import {
 import { stableTextHash, type UiTurnStats } from "@/lib/ui-store";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
 import type { AssistantTurnBlock } from "@/stores/chat";
-import { foldTurns, IDENTITY_KEYS, turnIdOf } from "./turn-merge";
+import { foldTurns, IDENTITY_KEYS, sanitizeSteerMessages, turnIdOf } from "./turn-merge";
 import type { AssistantMessageStats, ChatImageItem, ChatMessage, ChatToolItem } from "./chat-types";
 import {
   imagePartToEntry,
@@ -437,7 +437,15 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
 }
 
 function steerParts(steers: string[]): HermesMessagePart[] {
-  return steers.map((text) => ({ type: "steer", text }));
+  const parts: HermesMessagePart[] = [];
+  for (const raw of steers) {
+    const text = normalizeContent(raw);
+    if (!text) continue;
+    const prev = parts.at(-1);
+    if (prev?.type === "steer" && prev.text === text) continue;
+    parts.push({ type: "steer", text });
+  }
+  return parts;
 }
 
 function mergeToolResult(messages: HermesUIMessage[], msg: SessionMessage, steers: string[] = []): boolean {
@@ -531,7 +539,7 @@ export function sessionRowsToHermesUIMessages(messages: SessionMessage[]): Herme
 
 export function messagesResponseToHermesUIMessages(response: MessagesResponse | undefined): HermesUIMessage[] {
   if (!response) return [];
-  if (response.ui_messages) return response.ui_messages;
+  if (response.ui_messages) return sanitizeSteerMessages(response.ui_messages);
   return legacySessionMessagesToHermesUIMessages(response.messages);
 }
 
@@ -596,7 +604,14 @@ function partsToBlocks(
     }
     if (part.type === "steer") {
       const text = normalizeContent(part.text);
-      if (text) blocks.push({ type: "steer", text });
+      const hasPriorOutput = blocks.some(
+        (block) =>
+          block.type === "text" ||
+          block.type === "tool" ||
+          block.type === "image" ||
+          block.type === "moa_reference",
+      );
+      if (text && hasPriorOutput) blocks.push({ type: "steer", text });
     }
   }
 
@@ -877,7 +892,7 @@ export function hermesUIMessageToChatMessage(msg: HermesUIMessage): ChatMessage 
 }
 
 export function hermesUIMessagesToChatMessages(messages: HermesUIMessage[]): ChatMessage[] {
-  return messages
+  return sanitizeSteerMessages(messages)
     .map(hermesUIMessageToChatMessage)
     .filter((message): message is ChatMessage => message !== null);
 }

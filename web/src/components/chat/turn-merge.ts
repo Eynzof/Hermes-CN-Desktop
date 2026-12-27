@@ -51,6 +51,94 @@ const comparable = (text: string) => text.replace(/\s+/g, "");
 const textOf = (message: HermesUIMessage) =>
   message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
 
+const isVisibleAssistantPart = (part: HermesMessagePart): boolean =>
+  part.type === "tool" ||
+  part.type === "image" ||
+  part.type === "moa_reference" ||
+  (part.type === "text" && Boolean(part.text.trim()));
+
+const hasAssistantContent = (parts: readonly HermesMessagePart[]): boolean =>
+  parts.some(isVisibleAssistantPart);
+
+const isSystemTriggerUser = (message: HermesUIMessage): boolean => {
+  const kind = message.metadata?.displayKind;
+  return kind === "process_complete" || kind === "async_delegation_complete";
+};
+
+const isSameUserText = (message: HermesUIMessage | undefined, text: string): boolean => {
+  if (!message || message.role !== "user") return false;
+  const left = comparable(textOf(message));
+  const right = comparable(text);
+  return Boolean(left && right && left === right);
+};
+
+const sameUserPrompt = (prev: HermesUIMessage | undefined, next: HermesUIMessage): boolean => {
+  if (!prev || prev.role !== "user" || next.role !== "user") return false;
+  const prevImages = prev.parts.filter((part) => part.type === "image").length;
+  const nextImages = next.parts.filter((part) => part.type === "image").length;
+  if (prevImages !== nextImages) return false;
+  return isSameUserText(prev, textOf(next));
+};
+
+/**
+ * 清理助手消息开头的前置 steer 块：
+ * 1. 前面没有任何助手正文/工具调用时，steer 本质是回复前的普通用户提问，归位为独立 user 气泡；
+ * 2. 若与紧邻的前一条独立 user 气泡同文本，直接去重，严禁重复渲染。
+ */
+export function sanitizeSteerMessages(
+  messages: HermesUIMessage[],
+  options: { preserveMidway?: boolean } = {},
+): HermesUIMessage[] {
+  if (!messages.some((message) => message.role === "assistant" && message.parts.some((part) => part.type === "steer"))) {
+    return messages;
+  }
+  const out: HermesUIMessage[] = [];
+  let changed = false;
+  for (const message of messages) {
+    if (
+      message.role !== "assistant" ||
+      !message.parts.some((part) => part.type === "steer") ||
+      (options.preserveMidway && message.metadata?.joinedMidway === true)
+    ) {
+      out.push(message);
+      continue;
+    }
+    const firstContentAt = message.parts.findIndex(isVisibleAssistantPart);
+    const hasLeadingSteer = message.parts.some(
+      (part, index) => part.type === "steer" && (firstContentAt === -1 || index < firstContentAt),
+    );
+    if (!hasLeadingSteer) {
+      out.push(message);
+      continue;
+    }
+    changed = true;
+    const remaining: HermesMessagePart[] = [];
+    message.parts.forEach((part, index) => {
+      if (part.type === "steer" && (firstContentAt === -1 || index < firstContentAt)) {
+        const text = part.text.trim();
+        if (text && !isSameUserText(out.at(-1), text)) {
+          const turnId = turnIdOf(message);
+          out.push({
+            id: `${message.id}-leading-steer-${index}`,
+            sessionId: message.sessionId,
+            role: "user",
+            createdAt: message.createdAt,
+            status: "complete",
+            parts: [{ type: "text", text }],
+            ...(turnId ? { metadata: { gatewayTurnId: turnId } } : {}),
+          });
+        }
+        return;
+      }
+      remaining.push(part);
+    });
+    if (remaining.length > 0 || message.status === "streaming") {
+      out.push({ ...message, parts: remaining });
+    }
+  }
+  return changed ? out : messages;
+}
+
 /** 内核给同一回合里第二句及以后的用户消息编号 `<turn>:user:<n>`。 */
 function isCorrection(message: HermesUIMessage): boolean {
   if (message.role !== "user") return false;
@@ -72,7 +160,7 @@ function correctionParts(message: HermesUIMessage): HermesMessagePart[] {
 
 /** 把同一回合的多条助手行收成一条，中途补充的话放进它原来的位置。没有编号的消息原样保留。 */
 export function foldTurns(messages: HermesUIMessage[], deps: Pick<TurnMergeDeps, "mergeAssistant">): HermesUIMessage[] {
-  if (!messages.some(turnIdOf)) return messages;
+  if (!messages.some(turnIdOf)) return sanitizeSteerMessages(messages, { preserveMidway: true });
   const out: HermesUIMessage[] = [];
   const replyAt = new Map<string, number>();
   const opened = new Set<string>();
@@ -91,18 +179,30 @@ export function foldTurns(messages: HermesUIMessage[], deps: Pick<TurnMergeDeps,
       continue;
     }
     if (correction) {
-      const parts = correctionParts(message);
-      if (at !== undefined) {
-        out[at] = { ...out[at]!, parts: [...out[at]!.parts, ...parts] };
+      const existingReply = at !== undefined ? out[at] : undefined;
+      if (existingReply && (hasAssistantContent(existingReply.parts) || existingReply.metadata?.joinedMidway === true)) {
+        const parts = correctionParts(message);
+        if (parts.length > 0) {
+          out[at!] = { ...existingReply, parts: [...existingReply.parts, ...parts] };
+        }
         continue;
       }
-      replyAt.set(turn, out.length);
-      out.push({
-        ...message,
-        role: "assistant",
-        parts,
-        metadata: { ...message.metadata, messageId: `${turn}:assistant` },
-      });
+      // 助手尚无任何可见正文或工具调用（如后台进程通知回合被用户抢先打断，空 hidden 助手行已丢弃）：
+      // 保持独立用户气泡（或与前一条相同用户消息去重），避免在助手头像下出现前置「回复途中补充」。
+      const userMessage: HermesUIMessage = message.metadata?.displayKind === "steer"
+        ? { ...message, metadata: { ...message.metadata, displayKind: undefined } }
+        : message;
+      if (at !== undefined) {
+        if (!sameUserPrompt(out[at - 1], userMessage)) {
+          out.splice(at, 0, userMessage);
+          for (const [key, idx] of replyAt.entries()) {
+            if (idx >= at) replyAt.set(key, idx + 1);
+          }
+        }
+      } else if (!sameUserPrompt(out.at(-1), userMessage)) {
+        out.push(userMessage);
+      }
+      opened.add(turn);
       continue;
     }
     if (at === undefined) {
@@ -112,7 +212,7 @@ export function foldTurns(messages: HermesUIMessage[], deps: Pick<TurnMergeDeps,
       out[at] = deps.mergeAssistant(out[at]!, message);
     }
   }
-  return out;
+  return sanitizeSteerMessages(out, { preserveMidway: true });
 }
 
 interface Block {
@@ -265,11 +365,17 @@ function mergeReply(
 /** 同一回合的历史消息和实时消息。 */
 function mergeTurn(saved: HermesUIMessage[], live: HermesUIMessage[], deps: TurnMergeDeps): HermesUIMessage[] {
   const open = saved.some((message) => message.metadata?.turnOpen === true);
-  const savedPrompt = saved.find((message) => message.role === "user");
+  const isPrompt = (message: HermesUIMessage) => message.role === "user" && !isSystemTriggerUser(message);
+  const livePrompt = live.find(isPrompt);
+  const savedPrompt =
+    (livePrompt ? saved.find((message) => isPrompt(message) && deps.samePrompt(message, livePrompt)) : undefined) ??
+    saved.find(isPrompt);
   const savedReply = saved.find((message) => message.role === "assistant");
-  const livePrompt = live.find((message) => message.role === "user");
   const liveReply = live.find((message) => message.role === "assistant");
-  const context = { open, savedHasOpening: Boolean(savedPrompt) || saved.some(isNotice) };
+  const context = {
+    open,
+    savedHasOpening: Boolean(savedPrompt) || saved.some(isNotice) || saved.some(isSystemTriggerUser),
+  };
 
   const out = saved.map((message) => {
     if (message === savedPrompt && livePrompt) {
@@ -278,11 +384,25 @@ function mergeTurn(saved: HermesUIMessage[], live: HermesUIMessage[], deps: Turn
     if (message === savedReply && liveReply) return mergeReply(message, liveReply, context, deps);
     return message;
   });
-  if (livePrompt && !savedPrompt) out.unshift(livePrompt);
+  if (livePrompt && !savedPrompt) {
+    const replyIndex = savedReply ? out.findIndex((message) => message.role === "assistant") : -1;
+    if (replyIndex > 0) out.splice(replyIndex, 0, livePrompt);
+    else out.unshift(livePrompt);
+  }
   const savedIds = new Set(out.map((message) => message.id));
-  const rest = live.filter((message) =>
-    message !== livePrompt && (message !== liveReply || !savedReply) && !savedIds.has(message.id));
-  return [...out, ...rest];
+  const existingSteers = new Set(
+    out.flatMap((message) =>
+      message.role === "assistant"
+        ? message.parts.flatMap((part) => (part.type === "steer" ? [comparable(part.text)] : []))
+        : [],
+    ),
+  );
+  const rest = live.filter((message) => {
+    if (message === livePrompt || (message === liveReply && savedReply) || savedIds.has(message.id)) return false;
+    if (message.role === "user" && existingSteers.has(comparable(textOf(message)))) return false;
+    return true;
+  });
+  return sanitizeSteerMessages([...out, ...rest]);
 }
 
 const isOpening = (message: HermesUIMessage) => message.role === "user" || isNotice(message);
@@ -408,5 +528,5 @@ export function mergeByTurn(rawStored: HermesUIMessage[], rawLive: HermesUIMessa
     const mine = matched.get(index);
     out.push(...(mine ? mergeTurn(block.messages, mine.messages, deps) : block.messages));
   }
-  return out;
+  return sanitizeSteerMessages(out);
 }

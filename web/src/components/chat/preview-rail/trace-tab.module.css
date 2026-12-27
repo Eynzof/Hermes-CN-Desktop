@@ -470,7 +470,11 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 4px 8px 8px;
+  padding: 0 8px 8px;
+}
+
+.listScroll > .spanRow:first-child {
+  margin-top: 4px;
 }
 
 .listFooter {
@@ -504,9 +508,9 @@
 }
 
 .turnHeaderRow {
-  position: sticky; top: 0; z-index: 2;
+  position: sticky; top: 0; z-index: 4;
   display: flex; align-items: center; gap: 4px;
-  margin-top: 4px; border-radius: var(--h-radius-xs); background: var(--h-bg-pane);
+  margin: 0 -8px; padding: 4px 8px; border-radius: 0; background: var(--h-bg-pane);
 }
 .turnHeaderRow[data-focused="true"] { background: var(--h-bg-soft); }
 .turnHeader {

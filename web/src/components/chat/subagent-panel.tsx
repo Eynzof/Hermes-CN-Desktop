@@ -81,7 +81,7 @@ export function useSubagentChat(): SubagentChatContextValue | null {
   return useContext(SubagentChatContext);
 }
 
-const SubagentControlContext = createContext<ReturnType<typeof useSubagentControl> | null>(null);
+const SubagentControlContext = createContext<Pick<ReturnType<typeof useSubagentControl>, "stop"> | null>(null);
 
 function SubagentFooter({
   id,
@@ -93,31 +93,19 @@ function SubagentFooter({
   leading?: ReactNode;
 }) {
   const controls = useContext(SubagentControlContext);
-  const [editing, setEditing] = useState(false);
-  const [text, setText] = useState("");
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState("");
   const [stopping, setStopping] = useState(false);
   const canControl = showControls && Boolean(controls);
   if (!leading && !canControl) return null;
 
-  const send = async (action: "steer" | "stop") => {
+  const stop = async () => {
     if (!controls) return;
     setPending(true);
     try {
-      if (action === "steer") {
-        const result = await controls.steer(id, text.trim());
-        if (result.status !== "queued") {
-          throw new Error("子任务已经结束，或不属于当前对话，没能追加指令。");
-        }
-        setNotice("指令已送达，子任务会在下一步读取。");
-        setText("");
-        setEditing(false);
-      } else {
-        const result = await controls.stop(id);
-        setNotice(result.found ? "正在停止，等子任务退出…" : "子任务已经结束或离线。");
-        setStopping(result.found);
-      }
+      const result = await controls.stop(id);
+      setNotice(result.found ? "正在停止，等子任务退出…" : "子任务已经结束或离线。");
+      setStopping(result.found);
     } catch (error) {
       setNotice(humanizeGatewayError(error));
     } finally {
@@ -134,64 +122,16 @@ function SubagentFooter({
             <Button
               size="xs"
               variant="outline"
-              tone="neutral"
-              disabled={pending || stopping}
-              onClick={() => setEditing((value) => !value)}
-            >
-              追加指令
-            </Button>
-            <Button
-              size="xs"
-              variant="outline"
               tone="danger"
               disabled={pending || stopping}
               aria-label={stopping ? "正在停止…" : "停止子任务"}
-              onClick={() => void send("stop")}
+              onClick={() => void stop()}
             >
               {stopping ? "正在停止…" : "停止"}
             </Button>
           </div>
         ) : null}
       </div>
-      <Collapsible open={canControl && editing}>
-        <form
-          className={s.steerForm}
-          onSubmit={(event) => {
-            event.preventDefault();
-            void send("steer");
-          }}
-        >
-          <textarea
-            className={s.steerInput}
-            aria-label="子任务追加指令"
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-            placeholder="补充要求或调整方向…"
-            disabled={pending}
-          />
-          <div className={s.steerActions}>
-            <Button
-              size="xs"
-              variant="ghost"
-              tone="neutral"
-              disabled={pending}
-              onClick={() => setEditing(false)}
-            >
-              取消
-            </Button>
-            <Button
-              size="xs"
-              variant="solid"
-              tone="accent"
-              type="submit"
-              disabled={pending || !text.trim()}
-              loading={pending}
-            >
-              发送指令
-            </Button>
-          </div>
-        </form>
-      </Collapsible>
       {canControl && notice ? (
         <p className={s.controlNotice} role="status">
           {notice}
@@ -540,8 +480,8 @@ export function SubagentPanelContent({
   onClearFinished,
   showToolbarClear = true,
 }: SubagentPanelContentProps) {
-  const { steer, stop } = useSubagentControl(sessionId);
-  const controls = useMemo(() => (sessionId ? { steer, stop } : null), [sessionId, steer, stop]);
+  const { stop } = useSubagentControl(sessionId);
+  const controls = useMemo(() => (sessionId ? { stop } : null), [sessionId, stop]);
   const tree = useMemo(() => buildSubagentTree(subagents), [subagents]);
   const flat = useMemo(() => flattenSubagents(tree), [tree]);
   const groups = useMemo(() => groupDelegations(tree), [tree]);
@@ -654,15 +594,16 @@ export function SubagentPanel({
     flat.filter((nd) => nd.status !== "running" && nd.status !== "queued").length +
     cliDelegations.filter((entry) => entry.status !== "running").length;
 
-  const { width, onResizeStart } = usePanelWidth(360, 280, 640);
+  const { width, resizing, onResizeStart } = usePanelWidth(360, 280, 640);
 
   return (
     <aside
       className={s.panel}
       aria-label="子 Agent 面板"
+      data-resizing={resizing ? "true" : undefined}
       style={{ width, flexBasis: width }}
     >
-      <PanelResizeHandle ariaLabel="调整子 Agent 面板宽度" onPointerDown={onResizeStart} />
+      <PanelResizeHandle ariaLabel="调整子 Agent 面板宽度" resizing={resizing} onPointerDown={onResizeStart} />
       <header className={s.header}>
         <span className={s.headerTitle}>
           <NavAgentIcon size={16} aria-hidden />

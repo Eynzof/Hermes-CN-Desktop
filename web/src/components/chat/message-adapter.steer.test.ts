@@ -148,3 +148,127 @@ describe("新内核独立落库的 steer 行（display_kind = steer）", () => {
     expect(steerRowText(row({ display_kind: undefined }))).toBeUndefined();
   });
 });
+
+describe("前置 steer 归位与同文本去重", () => {
+  it("后台通知回合被用户抢先打断且空助手行丢弃后，历史回放与实时合并都不会把提问变成重复的回复途中补充", () => {
+    const turnId = "turn-bg-interrupt";
+    const storedRows: SessionMessage[] = [
+      row({
+        id: 101,
+        role: "user",
+        content: "[IMPORTANT: 2 background processes completed. Treat these results as one batch.]",
+        display_kind: "process_complete",
+        turn_id: turnId,
+        message_id: `${turnId}:user:101`,
+        timestamp: 200,
+      } as Partial<SessionMessage>),
+      row({
+        id: 102,
+        role: "assistant",
+        content: "",
+        display_kind: "hidden",
+        turn_id: turnId,
+        message_id: `${turnId}:assistant`,
+        timestamp: 205,
+      } as Partial<SessionMessage>),
+      row({
+        id: 103,
+        role: "user",
+        content: "检查这一项",
+        turn_id: turnId,
+        message_id: `${turnId}:user`,
+        timestamp: 206,
+      } as Partial<SessionMessage>),
+      row({
+        id: 104,
+        role: "assistant",
+        content: "已经检查完成。",
+        reasoning_content: "先核对目标条目。",
+        finish_reason: "stop",
+        turn_id: turnId,
+        message_id: `${turnId}:assistant`,
+        timestamp: 210,
+      } as Partial<SessionMessage>),
+    ];
+
+    const stored = legacySessionMessagesToHermesUIMessages(storedRows);
+    const storedChat = hermesUIMessagesToChatMessages(stored);
+    const userTexts = storedChat.filter((m) => m.role === "user").map((m) => m.text);
+    expect(userTexts.filter((text) => text === "检查这一项")).toHaveLength(1);
+    const storedAssistant = storedChat.find((m) => m.role === "assistant");
+    expect(storedAssistant?.blocks?.some((b) => b.type === "steer")).toBe(false);
+    expect(storedAssistant?.text).toBe("已经检查完成。");
+
+    const live: HermesUIMessage[] = [
+      ui({
+        id: "live-user-206",
+        role: "user",
+        createdAt: 206_000,
+        parts: [{ type: "text", text: "检查这一项" }],
+        metadata: { gatewayTurnId: turnId },
+      }),
+      ui({
+        id: "live-assistant-206",
+        role: "assistant",
+        createdAt: 206_000,
+        status: "complete",
+        parts: [{ type: "text", text: "已经检查完成。" }],
+        metadata: { gatewayTurnId: turnId, messageId: `${turnId}:assistant` },
+      }),
+    ];
+
+    const mergedChat = hermesUIMessagesToChatMessages(mergeHermesUIMessages(stored, live));
+    expect(mergedChat.filter((m) => m.role === "user" && m.text === "检查这一项")).toHaveLength(1);
+    const mergedAssistant = mergedChat.find((m) => m.role === "assistant");
+    expect(mergedAssistant?.blocks?.some((b) => b.type === "steer")).toBe(false);
+    expect(mergedAssistant?.text).toBe("已经检查完成。");
+  });
+
+  it("助手气泡最开头的 steer 与前一条独立用户气泡同文本时直接去重，不同文本时归位为独立用户气泡", () => {
+    const duplicated = hermesUIMessagesToChatMessages([
+      ui({ id: "u1", role: "user", createdAt: 1_000, parts: [{ type: "text", text: "检查这一项" }] }),
+      ui({
+        id: "a1",
+        role: "assistant",
+        createdAt: 2_000,
+        parts: [
+          { type: "reasoning", text: "先分析范围。" },
+          { type: "steer", text: "检查这一项" },
+          { type: "text", text: "已完成检查。" },
+        ],
+      }),
+    ]);
+    expect(duplicated.map((m) => [m.role, m.text, m.blocks?.map((b) => b.type)])).toEqual([
+      ["user", "检查这一项", undefined],
+      ["assistant", "已完成检查。", ["reasoning", "text"]],
+    ]);
+
+    const hoisted = hermesUIMessagesToChatMessages([
+      ui({
+        id: "a2",
+        role: "assistant",
+        createdAt: 3_000,
+        parts: [
+          { type: "steer", text: "检查这一项" },
+          { type: "text", text: "已完成检查。" },
+        ],
+      }),
+    ]);
+    expect(hoisted.map((m) => [m.role, m.text, m.blocks?.map((b) => b.type)])).toEqual([
+      ["user", "检查这一项", undefined],
+      ["assistant", "已完成检查。", ["text"]],
+    ]);
+  });
+
+  it("历史行中位于任何助手输出之前的 display_kind=steer 行保持为独立用户气泡且不重复", () => {
+    const messages = legacySessionMessagesToHermesUIMessages([
+      row({ id: 1, role: "user", content: "检查这一项", turn_id: "t1", message_id: "t1:user", timestamp: 10 } as Partial<SessionMessage>),
+      row({ id: 2, role: "user", content: "检查这一项", display_kind: "steer", turn_id: "t1", message_id: "t1:user:2", timestamp: 11 } as Partial<SessionMessage>),
+      row({ id: 3, role: "assistant", content: "已确认。", turn_id: "t1", message_id: "t1:assistant", timestamp: 12 } as Partial<SessionMessage>),
+    ]);
+    expect(shape(messages)).toEqual([
+      ["user", "text:检查这一项"],
+      ["assistant", "text:已确认。"],
+    ]);
+  });
+});

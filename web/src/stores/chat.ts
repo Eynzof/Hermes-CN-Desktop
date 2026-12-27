@@ -2,21 +2,12 @@ import { stoppingTurnsAtom } from "./stopping-turn";
 import { atom, type Atom } from "jotai";
 import { sessionStorageKey } from "@/lib/connection-scope";
 import {
-  ApprovalBoundary,
-  ApprovalFileDiff,
-  ApprovalRuleProposal,
   type GatewayEvent,
-  type GatewayMessageUsageT,
-  type HermesMessageMetadata,
   type HermesMessagePart,
   type HermesNoticeAction,
   type HermesUIMessage,
 } from "@hermes/protocol";
 import type { ConnectionState } from "@/lib/gateway-client";
-import {
-  normalizeCliThinkingProgress,
-  normalizeReasoningText,
-} from "@/lib/reasoning-filter";
 import { imagePartFromSource } from "@/lib/message-images";
 import { notifyFromGatewayEvent } from "@/lib/notifications";
 import { resolvePersistentSessionId } from "@/lib/session-map";
@@ -42,7 +33,6 @@ import {
   type ChatRuntimeBySession,
   type ChatSessionRuntime,
   type ClarificationQuestion,
-  type HermesToolPart,
   type ImageEntry,
   type PendingApproval,
   type PendingClarification,
@@ -57,36 +47,16 @@ import {
   touchLru,
 } from "./chat-runtime/lru";
 import {
-  activeAssistantId,
-  appendImageParts,
   appendNoticeMessage,
-  appendReasoningPart,
-  appendTextPart,
-  appendToolPart,
   assistantClientId,
-  clearProviderStatus,
-  completeToolPart,
-  completionMetadata,
-  ensureAssistantMessage,
-  finalizeAssistantParts,
-  GENERIC_TURN_FAILURE_TEXT,
-  imagePartsFromPayload,
   isStreamingStatus,
-  localizeStatusUpdate,
   looseComparableText,
   OPTIMISTIC_ASSISTANT_PROGRESS,
-  payloadOf,
-  pickErrorText,
   reasoningFromParts,
   resetStream,
-  sessionIdFor,
-  systemClientId,
   terminateRunningTools,
   textFromParts,
-  updateActiveAssistant,
   updateMessage,
-  updateToolParts,
-  upsertProgressPart,
   userClientId,
   withoutProgressParts,
 } from "./chat-runtime/parts";
@@ -519,6 +489,39 @@ export const bindPromptReceiptAtom = atom(
   },
 );
 
+const hasVisibleAssistantOutput = (parts: readonly HermesMessagePart[]) =>
+  parts.some((p) => p.type === "tool" || p.type === "image" || p.type === "moa_reference" || (p.type === "text" && Boolean(p.text.trim())));
+
+function attachSteerToAssistant(
+  runtime: ChatSessionRuntime,
+  targetId: string,
+  userMessage: HermesUIMessage,
+  drop: readonly (HermesUIMessage | undefined)[],
+  now: number,
+): ChatSessionRuntime {
+  const cleaned = runtime.messages.filter((message) => !drop.includes(message));
+  const at = cleaned.findIndex((message) => message.id === targetId);
+  const target = at >= 0 ? cleaned[at] : undefined;
+  if (!target) return runtime;
+  const prev = at > 0 ? cleaned[at - 1] : undefined;
+  const text = looseComparableText(textFromParts(userMessage.parts));
+  const hasImages = userMessage.parts.some((p) => p.type === "image");
+  const dup = !hasImages && prev?.role === "user" && Boolean(text) && looseComparableText(textFromParts(prev.parts)) === text;
+  if (!hasVisibleAssistantOutput(target.parts) && target.metadata?.joinedMidway !== true) {
+    if (dup) return { ...runtime, messages: cleaned, activeAssistantId: target.id, updatedAt: now };
+    if (prev?.role !== "user") {
+      const turnId = target.metadata?.gatewayTurnId;
+      cleaned.splice(at, 0, turnId ? { ...userMessage, metadata: { ...userMessage.metadata, gatewayTurnId: turnId } } : userMessage);
+      return { ...runtime, messages: cleaned, activeAssistantId: target.id, updatedAt: now };
+    }
+  }
+  const parts: HermesMessagePart[] = userMessage.parts.flatMap((part) =>
+    part.type === "text" ? (part.text.trim() ? [{ type: "steer" as const, text: part.text.trim() }] : []) : [part]);
+  return updateMessage({ ...runtime, messages: cleaned, activeAssistantId: target.id, updatedAt: now }, target.id, (m) => ({
+    ...m, parts: [...withoutProgressParts(m.parts), ...parts],
+  }));
+}
+
 function applyPromptReceipt(runtime: ChatSessionRuntime, reply: HermesUIMessage, receipt: PromptReceipt): ChatSessionRuntime {
   const at = runtime.messages.indexOf(reply);
   const other = runtime.messages.slice(0, at).reverse().find((message) =>
@@ -534,18 +537,11 @@ function applyPromptReceipt(runtime: ChatSessionRuntime, reply: HermesUIMessage,
     }));
   }
   if ((receipt.status === "steered" || receipt.status === "redirected") && other) {
-    // Core 把它当成对正在跑的那个回合的补充：放进那条回复里，不另开气泡。
     const prompt = runtime.messages[at - 1];
-    const parts: HermesMessagePart[] = (prompt?.role === "user" ? prompt.parts : []).flatMap((part) =>
-      part.type === "text" ? [{ type: "steer" as const, text: part.text }] : [part]);
-    const joined = updateMessage(runtime, other.id, (message) => ({
-      ...message, parts: [...withoutProgressParts(message.parts), ...parts],
-    }));
-    return {
-      ...joined,
-      messages: joined.messages.filter((message) => message !== reply && message !== prompt),
-      activeAssistantId: other.id,
-    };
+    if (prompt?.role !== "user") {
+      return { ...runtime, messages: runtime.messages.filter((m) => m !== reply), activeAssistantId: other.id };
+    }
+    return attachSteerToAssistant(runtime, other.id, prompt, [reply, prompt], runtime.updatedAt);
   }
   // 没有回执编号（子进程跑的回合）：事件里也不会有，按老办法认当前这条。
   const adoptable = {
@@ -577,11 +573,7 @@ export const markReplyIncompleteAtom = atom(null, (_get, set, sessionId: string)
   );
 });
 
-/**
- * 把一条已被 Core 接受的中途转向消息（session.redirect）挂到当前回复上：
- * 作为 steer part 追加在此刻已输出内容之后，之后的流式输出自然落在它下面。
- * 没有进行中的回复时返回 false，调用方应回落到排队。
- */
+/** 中途转向（session.redirect）：已有输出时追加 steer part；尚无输出时归位为前置用户气泡或与上一条去重。 */
 export const appendSteerAtom = atom(
   null,
   (get, set, params: { sessionId: string; text: string }): boolean => {
@@ -592,12 +584,16 @@ export const appendSteerAtom = atom(
     if (!runtime || !activeId || !isStreamingStatus(runtime.streamStatus)) return false;
     if (!runtime.messages.some((message) => message.id === activeId)) return false;
     set(chatRuntimeBySessionAtom, (state) =>
-      updateSessionRuntime(state, params.sessionId, (current) =>
-        updateMessage({ ...current, updatedAt: Date.now() }, activeId, (message) => ({
-          ...message,
-          parts: [...withoutProgressParts(message.parts), { type: "steer", text }],
-        })),
-      ),
+      updateSessionRuntime(state, params.sessionId, (current) => {
+        const now = Date.now();
+        const active = current.messages.find((message) => message.id === activeId);
+        if (!active) return current;
+        return attachSteerToAssistant(current, activeId, {
+          id: `${activeId}-prompt-${now}-${current.messages.length}`,
+          sessionId: params.sessionId, role: "user", createdAt: Math.min(active.createdAt, now),
+          status: "complete", parts: [{ type: "text", text }],
+        }, [], now);
+      }),
     );
     return true;
   },
