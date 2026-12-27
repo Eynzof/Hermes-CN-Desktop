@@ -32,8 +32,9 @@
 
 .statCard {
   border: 1px solid var(--h-line);
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
   border-radius: var(--h-radius-md);
+  box-shadow: var(--h-shadow-rest);
   padding: 12px 16px;
   display: flex;
   flex-direction: column;
@@ -252,7 +253,7 @@
 .formCard textarea:focus,
 .profileTextarea:focus {
   border-color: var(--h-accent-border);
-  box-shadow: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--h-accent) 14%, transparent);
 }
 
 .formActions {

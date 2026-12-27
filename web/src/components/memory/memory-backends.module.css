@@ -100,9 +100,8 @@
 }
 
 .backendLink[data-active="true"] {
-  border-color: var(--h-accent-border);
-  box-shadow: none;
-  background: var(--h-color-bg-secondary-surface);
+  border-color: var(--h-line-strong);
+  background: var(--h-fill-selected);
 }
 
 .backendCardHead,
@@ -579,7 +578,7 @@
 .configField input:focus,
 .configField select:focus {
   border-color: var(--h-accent-border);
-  box-shadow: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--h-accent) 14%, transparent);
 }
 
 .configField > small,

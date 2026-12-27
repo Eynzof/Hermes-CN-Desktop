@@ -1,9 +1,9 @@
 .card {
   margin: 16px 0 0;
-  border: 1px solid var(--h-status-warning);
+  border: 1px solid var(--h-color-warning-border);
   border-radius: var(--h-radius-md);
-  background: var(--h-bg-input);
-  box-shadow: none;
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
   padding: 16px;
   display: flex;
   flex-direction: column;
@@ -12,7 +12,7 @@
 
 .card[data-expired="true"] {
   border-color: var(--h-line);
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
 }
 
 .header {
@@ -54,9 +54,9 @@
   flex-direction: column;
   gap: 8px;
   padding: 8px 12px;
-  border: 1px solid var(--h-line);
+  border: 1px solid var(--h-line-soft);
   border-radius: var(--h-radius-md);
-  background: var(--h-bg-pane);
+  background: var(--h-fill-subtle);
 }
 
 .runsOnSection[data-risk="high"] {

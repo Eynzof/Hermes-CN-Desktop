@@ -166,8 +166,7 @@
 
 .jobRow[data-selected="true"] {
   color: var(--h-text);
-  background: var(--h-bg-chip);
-  box-shadow: none;
+  background: var(--h-fill-selected);
 }
 
 .jobRowTop {
@@ -238,7 +237,7 @@
   border-radius: var(--h-radius-md);
   padding: 24px;
   background: var(--h-bg-pane);
-  box-shadow: none;
+  box-shadow: var(--h-shadow-rest);
 }
 
 .cardHeader {

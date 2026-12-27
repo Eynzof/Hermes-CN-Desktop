@@ -1,4 +1,4 @@
-.panel { display: grid; gap: 12px; border: 1px solid var(--h-line); border-radius: var(--h-radius-md); background: var(--h-bg-pane); padding: 16px; }
+.panel { display: grid; gap: 12px; border: 1px solid var(--h-line); border-radius: var(--h-radius-md); background: var(--h-bg-pane); box-shadow: var(--h-shadow-rest); padding: 16px; }
 .head { display: grid; gap: 4px; }
 .head b { color: var(--h-text); font-size: 13px; }
 .head span { color: var(--h-text-2); font-size: 12px; line-height: 1.6; }

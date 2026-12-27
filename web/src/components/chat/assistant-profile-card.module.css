@@ -3,10 +3,10 @@
 .card {
   width: 280px;
   padding: 20px 20px 12px;
-  border-radius: var(--h-radius-md);
-  border: 1px solid var(--h-line);
-  background: var(--h-bg-pane);
-  box-shadow: none;
+  border-radius: var(--h-radius-lg);
+  border: 1px solid var(--h-line-strong);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-float);
   z-index: 60;
 }
 
@@ -48,7 +48,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(10, 9, 8, 0.62);
+  background: color-mix(in srgb, var(--h-color-ink-000) 60%, transparent);
+  backdrop-filter: blur(4px);
   cursor: zoom-out;
 }
 
@@ -58,7 +59,7 @@
   object-fit: contain;
   border-radius: var(--h-radius-lg);
   background: var(--h-color-bg-avatar);
-  box-shadow: none;
+  box-shadow: var(--h-shadow-modal);
 }
 
 .headText {

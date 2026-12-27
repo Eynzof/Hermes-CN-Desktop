@@ -1,7 +1,8 @@
 .overlay {
   position: fixed;
   inset: 0;
-  background: color-mix(in srgb, var(--h-color-ink-000) 36%, transparent);
+  background: color-mix(in srgb, var(--h-color-ink-000) 40%, transparent);
+  backdrop-filter: blur(2px);
   animation: hermesDialogFadeIn 120ms ease-out;
   z-index: var(--h-z-dialog-overlay);
 }

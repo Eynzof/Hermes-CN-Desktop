@@ -1227,7 +1227,8 @@
   display: flex;
   flex-direction: column;
   border-left: 1px solid var(--h-line);
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-raised);
   overflow: hidden;
 }
 

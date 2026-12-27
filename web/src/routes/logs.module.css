@@ -210,11 +210,11 @@
   transform: translateX(-50%);
   height: var(--h-button-height-md);
   padding: 0 12px;
-  border: 1px solid var(--h-accent-border);
+  border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-sm);
-  background: var(--h-bg-pane);
+  background: var(--h-bg-elevated);
   color: var(--h-text);
-  box-shadow: none;
+  box-shadow: var(--h-shadow-float);
   cursor: pointer;
 }
 

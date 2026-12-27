@@ -41,7 +41,10 @@
 .menu {
   min-width: 160px;
   padding: 4px;
+  border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-lg);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-float);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -63,7 +66,7 @@
 }
 
 .menu button:hover {
-  background: var(--h-bg-soft);
+  background: var(--h-fill-subtle);
 }
 
 .menu button[data-tone="danger"] {

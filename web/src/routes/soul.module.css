@@ -21,9 +21,9 @@
   display: inline-flex;
   gap: 4px;
   padding: 4px;
-  border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-md);
-  background: var(--h-bg-soft);
+  border: none;
+  border-radius: var(--h-radius-sm);
+  background: var(--h-fill-subtle);
 }
 
 .pageTabs button {
@@ -32,13 +32,13 @@
   gap: 8px;
   padding: 8px 16px;
   border: 0;
-  border-radius: var(--h-radius-sm);
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-2);
   cursor: pointer;
   font: inherit;
   font-size: 12px;
-  font-weight: 650;
+  font-weight: 500;
 }
 
 .pageTabs button:hover {
@@ -46,9 +46,10 @@
 }
 
 .pageTabs button[data-active="true"] {
-  background: var(--h-bg-pane);
+  background: var(--h-bg-thumb);
   color: var(--h-text);
-  box-shadow: none;
+  font-weight: 600;
+  box-shadow: var(--h-shadow-thumb);
 }
 
 /* ── header right slot ─────────────────────────────────────── */
@@ -78,6 +79,7 @@
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
   box-shadow: var(--h-shadow-rest);
   overflow: hidden;
 }
@@ -158,7 +160,7 @@
 
 .textarea:focus {
   border-color: var(--h-accent-border);
-  box-shadow: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--h-accent) 14%, transparent);
 }
 
 /* ── footer ────────────────────────────────────────────────── */

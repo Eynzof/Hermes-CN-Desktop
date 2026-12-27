@@ -8,6 +8,7 @@
   background: var(--h-bg-pane);
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
+  box-shadow: var(--h-shadow-rest);
   transition: border-color var(--h-duration-fast) var(--h-ease-standard);
 }
 

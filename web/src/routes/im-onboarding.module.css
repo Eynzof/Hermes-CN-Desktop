@@ -17,9 +17,9 @@
 .btn:active:not(:disabled) { transform: scale(0.98); }
 .btn:focus-visible { outline: 2px solid color-mix(in srgb, var(--h-accent) 45%, transparent); outline-offset: 2px; }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
-.primary { color: var(--h-accent-contrast); background: var(--h-accent); border-color: var(--h-accent); font-weight: 700; box-shadow: none; }
-.primary:hover:not(:disabled) { color: var(--h-accent-contrast); background: color-mix(in srgb, var(--h-accent) 86%, var(--h-bg-pane)); border-color: color-mix(in srgb, var(--h-accent) 92%, var(--h-bg-pane)); box-shadow: none; }
-.primary:active:not(:disabled) { color: var(--h-accent-contrast); background: color-mix(in srgb, var(--h-accent) 82%, var(--h-bg-app)); border-color: var(--h-accent); box-shadow: none; }
+.primary { color: var(--h-accent-contrast); background: var(--h-accent); border-color: var(--h-accent); font-weight: 700; }
+.primary:hover:not(:disabled) { color: var(--h-accent-contrast); background: color-mix(in srgb, var(--h-accent) 86%, var(--h-bg-pane)); border-color: color-mix(in srgb, var(--h-accent) 92%, var(--h-bg-pane)); }
+.primary:active:not(:disabled) { color: var(--h-accent-contrast); background: color-mix(in srgb, var(--h-accent) 82%, var(--h-bg-app)); border-color: var(--h-accent); }
 .primary:disabled { color: color-mix(in srgb, #ffffff 78%, transparent); background: color-mix(in srgb, var(--h-accent) 58%, var(--h-bg-soft)); border-color: color-mix(in srgb, var(--h-accent) 46%, var(--h-line)); opacity: .72; }
 .actionFeedback { display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 1px solid var(--h-line); border-radius: var(--h-radius-md); background: var(--h-bg-pane); padding: 12px 12px; color: var(--h-text-2); }
 .actionFeedback b { display: block; color: var(--h-text); font-size: 13px; }
@@ -60,7 +60,7 @@
 .choiceGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .policyGrid { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
 .choiceCard, .policyCard { text-align: left; border: 1px solid var(--h-line); background: var(--h-bg-soft); border-radius: var(--h-radius-md); padding: 16px; color: var(--h-text); cursor: pointer; }
-.choiceCard[data-active="true"], .policyCard[data-active="true"] { border-color: color-mix(in srgb, var(--h-accent) 55%, var(--h-line)); box-shadow: none; }
+.choiceCard[data-active="true"], .policyCard[data-active="true"] { border-color: color-mix(in srgb, var(--h-accent) 55%, var(--h-line)); box-shadow: var(--h-shadow-rest); }
 .choiceTop { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
 .choiceIcon { color: var(--h-accent); }
 .pill { display: inline-flex; align-items: center; border: 1px solid var(--h-line); border-radius: var(--h-radius-xs); padding: 4px 8px; color: var(--h-text-2); font-size: 10px; background: var(--h-bg-pane); }

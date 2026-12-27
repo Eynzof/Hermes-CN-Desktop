@@ -8,7 +8,7 @@
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
   color: var(--h-text);
-  background: var(--h-bg-app);
+  background: var(--h-bg-canvas);
   font-family: var(--h-font-ui);
 }
 
@@ -18,7 +18,7 @@
   gap: 16px;
   padding: calc(24px + var(--h-window-control-safe-top, 0px)) max(28px, calc((100vw - 1080px) / 2)) 24px;
   border-bottom: 1px solid var(--h-line-soft);
-  background: color-mix(in srgb, var(--h-bg-app) 94%, transparent);
+  background: color-mix(in srgb, var(--h-bg-canvas) 94%, transparent);
 }
 
 .brandMark {
@@ -66,8 +66,8 @@
   padding: 28px;
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
-  background: color-mix(in srgb, var(--h-bg-pane) 97%, transparent);
-  box-shadow: none;
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
 }
 
 .introCopy {
@@ -155,10 +155,10 @@
   width: 44px;
   height: 44px;
   place-items: center;
+  border: 1px solid var(--h-line-soft);
   border-radius: var(--h-radius-sm);
   color: var(--h-accent);
   background: var(--h-bg-pane);
-  box-shadow: none;
 }
 
 .recommendedBadge,
@@ -176,8 +176,7 @@
 
 .advancedBadge {
   color: var(--h-text-2);
-  background: var(--h-bg-pane);
-  box-shadow: none;
+  background: var(--h-fill-subtle);
 }
 
 .choiceCard > strong {
@@ -219,7 +218,6 @@
   border-radius: var(--h-radius-sm);
   color: var(--h-text);
   background: var(--h-bg-pane);
-  box-shadow: none;
   font-size: 12px;
   font-weight: 700;
 }
@@ -227,7 +225,6 @@
 .choiceCard[data-recommended="true"] .choiceAction {
   color: var(--h-accent-contrast);
   background: var(--h-accent);
-  box-shadow: none;
 }
 
 .intro > [role="alert"] {

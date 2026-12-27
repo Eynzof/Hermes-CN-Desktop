@@ -12,16 +12,17 @@
   background: var(--h-bg-pane);
   border: 1px solid color-mix(in srgb, var(--h-ok) 32%, var(--h-line));
   border-radius: var(--h-radius-md);
+  box-shadow: var(--h-shadow-rest);
   padding: 16px 20px;
   cursor: pointer;
-  transition: border-color 0.12s, background-color 0.12s;
+  transition: border-color 0.12s, background-color 0.12s, box-shadow 0.12s;
   font: inherit;
   color: inherit;
 }
 
 .card:hover {
-  border-color: var(--h-accent-border);
-  box-shadow: none;
+  border-color: var(--h-line-strong);
+  box-shadow: var(--h-shadow-raised);
 }
 
 .head {

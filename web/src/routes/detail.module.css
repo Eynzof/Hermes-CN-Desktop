@@ -70,10 +70,10 @@
 
 .approvalCard {
   margin: 16px 0 0;
-  border: 1px solid var(--h-warn);
+  border: 1px solid var(--h-color-warning-border);
   border-radius: var(--h-radius-md);
-  background: var(--h-bg-input);
-  box-shadow: none;
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
   padding: 16px;
 }
 

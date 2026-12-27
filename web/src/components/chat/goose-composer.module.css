@@ -348,7 +348,6 @@
   border-radius: var(--h-radius-sm);
   background: var(--h-bg-chip);
   color: var(--h-text);
-  box-shadow: none;
   font-size: 12px;
   line-height: 1;
   padding: 4px 4px 4px 8px;
@@ -505,10 +504,10 @@
 
 .skillPanel {
   margin: 8px 4px 0;
-  border: 1px solid var(--h-line);
+  border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-lg);
-  background: var(--h-bg-pane);
-  box-shadow: none;
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-float);
   color: var(--h-text);
   overflow: hidden;
 }
@@ -748,7 +747,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.68);
+  background: color-mix(in srgb, var(--h-color-ink-000) 42%, transparent);
+  backdrop-filter: blur(2px);
   padding: 24px;
 }
 
@@ -757,10 +757,10 @@
   flex-direction: column;
   width: min(920px, calc(100vw - 32px));
   height: min(700px, calc(100vh - 48px));
-  border: 1px solid var(--h-line);
+  border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-lg);
-  background: var(--h-bg-app);
-  box-shadow: none;
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-modal);
   color: var(--h-text);
   overflow: hidden;
 }
@@ -946,7 +946,7 @@
 
 .mpSearchBox:focus-within {
   border-color: color-mix(in srgb, var(--h-accent) 60%, var(--h-line));
-  box-shadow: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--h-accent) 16%, transparent);
 }
 
 .mpSearchBox > svg {
@@ -1276,8 +1276,7 @@
 }
 
 .mpRow[data-current="true"] {
-  background: color-mix(in srgb, var(--h-accent) 7%, var(--h-bg-pane));
-  box-shadow: none;
+  background: var(--h-fill-selected);
 }
 
 .mpRow[data-unconfigured="true"] {
@@ -1741,7 +1740,6 @@ button.toolButton:hover:not(:disabled),
   height: 8px;
   border-radius: 50%;
   background: var(--h-ok);
-  box-shadow: none;
   pointer-events: none;
   transform: translate(-50%, -50%);
   animation: contextPulse 1.2s ease-in-out infinite;
@@ -1754,7 +1752,7 @@ button.toolButton:hover:not(:disabled),
   max-height: min(640px, var(--radix-popover-content-available-height));
   gap: 8px;
   overflow-y: auto;
-  background: var(--h-bg-input);
+  background: var(--h-bg-elevated);
   padding: 12px;
   text-align: left;
 }
@@ -1838,7 +1836,6 @@ button.toolButton:hover:not(:disabled),
   border-radius: var(--h-radius-sm);
   background: var(--composer-send-accent);
   color: var(--h-accent-contrast, #fff);
-  box-shadow: none;
   font-size: 13px;
   font-weight: 600;
   line-height: 1;

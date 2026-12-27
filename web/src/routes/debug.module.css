@@ -2,7 +2,7 @@
   flex: 1;
   overflow-y: auto;
   min-height: 0;
-  background: var(--h-bg-app);
+  background: var(--h-bg-canvas);
 }
 
 .pageContent {
@@ -89,9 +89,10 @@
   column-gap: 16px;
   font-family: var(--h-font-mono);
   font-size: 12px;
-  background: var(--ink-100);
+  background: var(--h-bg-pane);
   border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-sm);
+  border-radius: var(--h-radius-md);
+  box-shadow: var(--h-shadow-rest);
   padding: 16px 16px;
 }
 

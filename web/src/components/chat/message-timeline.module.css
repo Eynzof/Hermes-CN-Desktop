@@ -876,10 +876,10 @@
   bottom: calc(100% + 8px);
   left: 0;
   min-width: 200px;
-  border: 1px solid var(--h-line);
+  border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-lg);
-  background: var(--h-bg-input);
-  box-shadow: none;
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-float);
   color: var(--h-text);
   padding: 12px 12px;
   font-size: 11px;

@@ -35,9 +35,10 @@
 }
 
 .stepBtn[data-active="true"] {
-  border-color: var(--h-text);
-  background: var(--h-text);
-  color: var(--h-bg-pane);
+  border-color: var(--h-line-strong);
+  background: var(--h-fill-selected);
+  color: var(--h-text);
+  font-weight: 600;
 }
 
 .stepNum {
@@ -64,9 +65,10 @@
   flex-direction: column;
   gap: 16px;
   padding: 16px;
-  border: 1px solid var(--h-line-soft);
+  border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
 }
 
 .panelHint {

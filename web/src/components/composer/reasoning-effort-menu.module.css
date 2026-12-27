@@ -61,10 +61,10 @@
 .menu {
   width: 188px;
   padding: 4px;
-  background: var(--h-bg-pane);
-  border: 1px solid var(--h-line);
+  background: var(--h-bg-elevated);
+  border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-lg);
-  box-shadow: none;
+  box-shadow: var(--h-shadow-float);
   font-family: var(--h-font-cn);
 }
 
@@ -99,11 +99,11 @@
 }
 
 .menuItem:hover {
-  background: var(--h-line-soft);
+  background: var(--h-fill-subtle);
 }
 
 .menuItem[data-active="true"] {
-  background: var(--h-bg-chip);
+  background: var(--h-fill-selected);
 }
 
 .menuItemLabel {

@@ -11,8 +11,9 @@
   gap: 24px;
   padding: 24px 24px;
   border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-sm);
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
 }
 
 .eyebrow {
@@ -78,7 +79,7 @@
 
 .searchBox:focus-within {
   border-color: var(--h-accent-border);
-  box-shadow: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--h-accent) 14%, transparent);
 }
 
 .searchBox input {

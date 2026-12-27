@@ -50,7 +50,7 @@
 
 .inputWrap:focus-within {
   border-color: var(--h-accent-border);
-  box-shadow: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--h-accent) 14%, transparent);
 }
 
 .inputWrap input {

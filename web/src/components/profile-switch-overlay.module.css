@@ -1,8 +1,8 @@
 .backdrop {
   position: fixed;
   inset: 0;
-  background: color-mix(in srgb, var(--h-bg-app) 85%, transparent);
-  backdrop-filter: blur(2px);
+  background: color-mix(in srgb, var(--h-color-ink-000) 40%, transparent);
+  backdrop-filter: blur(4px);
   z-index: 1000;
   display: flex;
   align-items: center;
@@ -17,8 +17,8 @@
 }
 
 .card {
-  background: var(--h-bg-pane);
-  border: 1px solid var(--h-line);
+  background: var(--h-bg-elevated);
+  border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-lg);
   padding: 24px 28px;
   min-width: 320px;
@@ -26,7 +26,7 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  box-shadow: none;
+  box-shadow: var(--h-shadow-modal);
   font-family: var(--h-font-cn);
 }
 

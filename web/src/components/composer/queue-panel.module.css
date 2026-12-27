@@ -1,7 +1,8 @@
 .panel {
-  border: 1px solid var(--h-line-soft);
+  border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
-  background: var(--h-bg-soft);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
   margin-bottom: 8px;
   overflow: hidden;
 }

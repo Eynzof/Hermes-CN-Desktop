@@ -59,7 +59,7 @@
   border: 1px solid var(--h-line);
   background: var(--h-bg-pane);
   border-radius: var(--h-radius-md);
-  box-shadow: none;
+  box-shadow: var(--h-shadow-rest);
 }
 
 .summaryCard {

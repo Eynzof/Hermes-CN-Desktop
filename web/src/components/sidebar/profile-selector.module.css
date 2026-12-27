@@ -152,11 +152,11 @@
 }
 
 .menuItem:hover {
-  background: var(--h-line-soft);
+  background: var(--h-fill-subtle);
 }
 
 .menuItem[data-active="true"] {
-  background: var(--h-bg-chip);
+  background: var(--h-fill-selected);
 }
 
 .menuItemName {
@@ -230,7 +230,9 @@
   z-index: 55;
   width: 280px;
   margin: 0;
-  box-shadow: none;
+  background: var(--h-bg-elevated);
+  border-color: var(--h-line-strong);
+  box-shadow: var(--h-shadow-float);
 }
 
 .restartHintBody {

@@ -3,7 +3,7 @@
   min-height: 0;
   overflow-y: auto;
   padding: 28px 32px 44px;
-  background: var(--h-bg-app);
+  background: var(--h-bg-canvas);
 }
 
 .hero {
@@ -62,9 +62,9 @@
 .periods {
   gap: 4px;
   padding: 4px;
-  border: 1px solid var(--h-line);
+  border: none;
   border-radius: var(--h-radius-sm);
-  background: var(--h-bg-soft);
+  background: var(--h-fill-subtle);
 }
 
 .periods button,
@@ -90,10 +90,9 @@
 
 .periods button[data-active="true"] {
   color: var(--h-text);
-  background: var(--h-bg-pane);
-  box-shadow: none;
-  /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
-  -webkit-text-stroke: var(--h-active-text-stroke);
+  background: var(--h-bg-thumb);
+  box-shadow: var(--h-shadow-thumb);
+  font-weight: 600;
 }
 
 .refreshButton {
@@ -134,7 +133,7 @@
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
-  box-shadow: none;
+  box-shadow: var(--h-shadow-rest);
 }
 
 .kpiCard {

@@ -28,7 +28,7 @@
 }
 
 .rowMenu button:hover {
-  background: var(--h-bg-soft);
+  background: var(--h-fill-subtle);
 }
 
 .rowMenu button:disabled {
@@ -70,16 +70,17 @@
 }
 
 .modalBackdrop {
-  background: rgb(0 0 0 / 18%);
+  background: color-mix(in srgb, var(--h-color-ink-000) 40%, transparent);
+  backdrop-filter: blur(2px);
 }
 
 .renameModal {
   width: min(360px, calc(100vw - 48px));
   padding: 20px;
-  border: 1px solid var(--h-line);
+  border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-lg);
-  background: var(--h-bg-input);
-  box-shadow: none;
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-modal);
   font-family: var(--h-font-cn);
 }
 
@@ -96,7 +97,7 @@
   padding: 8px 12px;
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-sm);
-  background: var(--h-bg-app);
+  background: var(--h-bg-input);
   color: var(--h-text);
   outline: none;
   font-family: var(--h-font-cn);
@@ -159,10 +160,10 @@
 .confirmModal {
   width: min(420px, calc(100vw - 48px));
   padding: 20px;
-  border: 1px solid var(--h-line);
+  border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-lg);
-  background: var(--h-bg-input);
-  box-shadow: none;
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-modal);
   font-family: var(--h-font-cn);
 }
 
@@ -184,7 +185,7 @@
   margin-top: 12px;
   border: 1px solid var(--h-line-soft);
   border-radius: var(--h-radius-md);
-  background: var(--h-bg-app);
+  background: var(--h-fill-subtle);
   overflow: hidden;
 }
 

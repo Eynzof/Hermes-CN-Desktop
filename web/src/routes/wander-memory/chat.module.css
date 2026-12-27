@@ -48,6 +48,7 @@
   background: var(--h-bg-pane);
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
+  box-shadow: var(--h-shadow-rest);
 }
 
 .empty {
@@ -76,7 +77,7 @@
   background: var(--h-accent-soft);
   border: 1px solid var(--h-accent-border);
   border-radius: var(--h-radius-md);
-  color: var(--h-accent-contrast);
+  color: var(--h-text);
 }
 
 .assistantBubble {

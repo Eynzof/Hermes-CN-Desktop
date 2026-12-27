@@ -2,6 +2,7 @@
   background: var(--h-bg-pane);
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
+  box-shadow: var(--h-shadow-rest);
   overflow: hidden;
 }
 

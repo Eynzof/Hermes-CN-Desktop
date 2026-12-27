@@ -5,9 +5,10 @@
   flex-direction: column;
   gap: 16px;
   padding: 20px;
-  background: var(--h-bg-pane);
-  border: 1px solid var(--h-line);
+  background: var(--h-bg-elevated);
+  border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-lg);
+  box-shadow: var(--h-shadow-modal);
   color: var(--h-text);
   overflow: hidden;
 }
@@ -51,7 +52,7 @@
 
 .closeBtn {
   appearance: none;
-  border: 1px solid var(--h-line);
+  border: 1px solid transparent;
   background: transparent;
   color: var(--h-text-2);
   width: 28px;
@@ -66,7 +67,7 @@
 
 .closeBtn:hover {
   color: var(--h-text);
-  background: var(--h-bg-soft);
+  background: var(--h-fill-subtle);
 }
 
 .batchBar {
@@ -76,8 +77,8 @@
   flex-wrap: wrap;
   gap: 12px;
   padding: 12px;
-  background: var(--h-bg-app);
-  border: 1px solid var(--h-line);
+  background: var(--h-fill-subtle);
+  border: 1px solid var(--h-line-soft);
   border-radius: var(--h-radius-md);
 }
 
@@ -163,9 +164,10 @@
   flex-direction: column;
   gap: 12px;
   padding: 16px;
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
+  box-shadow: var(--h-shadow-rest);
   overflow: hidden;
 }
 

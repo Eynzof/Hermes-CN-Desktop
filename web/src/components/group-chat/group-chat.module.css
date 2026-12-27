@@ -105,6 +105,7 @@
   max-height: 240px;
   overflow-y: auto;
   border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-md);
   padding: 4px;
 }
 
@@ -113,6 +114,7 @@
   align-items: center;
   gap: 12px;
   padding: 8px 8px;
+  border-radius: var(--h-radius-xs);
   cursor: pointer;
   color: var(--h-text);
   font-size: 13px;
@@ -161,6 +163,7 @@
   gap: 8px;
   padding: 8px 8px;
   border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-sm);
   cursor: pointer;
   font-size: 13px;
   color: var(--h-text);

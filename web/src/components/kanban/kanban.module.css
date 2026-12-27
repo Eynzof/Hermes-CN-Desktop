@@ -308,9 +308,11 @@
   max-width: 240px;
   overflow: hidden;
   padding: 4px 8px;
-  border: 1px solid var(--h-line);
+  border: 1px solid var(--h-line-strong);
   border-left: 2px solid var(--kanban-tone, var(--h-accent));
-  background: var(--h-bg-pane);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-float);
   color: var(--h-text);
   font-size: 12px;
   text-overflow: ellipsis;

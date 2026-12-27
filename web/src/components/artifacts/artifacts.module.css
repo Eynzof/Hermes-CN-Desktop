@@ -455,9 +455,10 @@
 .exportPopover {
   width: 280px;
   padding: 8px;
-  border: 1px solid var(--h-line);
+  border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-lg);
-  background: var(--h-bg-pane);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-float);
   color: var(--h-text);
   display: flex;
   flex-direction: column;

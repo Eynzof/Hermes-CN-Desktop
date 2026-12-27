@@ -194,7 +194,10 @@
 .popover {
   width: 320px;
   max-height: 460px;
+  border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-lg);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-float);
   overflow: hidden;
   display: flex;
   flex-direction: column;

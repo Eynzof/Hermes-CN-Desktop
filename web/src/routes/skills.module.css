@@ -785,7 +785,7 @@
   height: var(--h-switch-thumb-size);
   border-radius: 50%;
   background: #fff;
-  box-shadow: none;
+  box-shadow: var(--h-shadow-thumb);
   transform: translateY(-50%);
   transition: left 100ms ease, background-color 100ms ease;
 }
