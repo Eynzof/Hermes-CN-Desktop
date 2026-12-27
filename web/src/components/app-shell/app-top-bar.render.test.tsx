@@ -75,4 +75,14 @@ describe("AppTopBar", () => {
 
     expect(screen.getByText(expectedLabel)).toBeTruthy();
   });
+
+  it("在顶栏右侧主题切换按钮旁展示克制的帮助菜单按钮", () => {
+    render(
+      <MemoryRouter>
+        <AppTopBar />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByRole("button", { name: "帮助与新手指南" })).toBeTruthy();
+  });
 });

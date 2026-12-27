@@ -64,10 +64,9 @@ impl DesktopControlState {
     fn fresh_install() -> Self {
         Self {
             schema_version: CONTROL_SCHEMA_VERSION,
-            // The standard desktop opens its managed workspace immediately.
-            // Model onboarding now happens inside AppShell after the backend is
-            // ready, so a clean install must not be diverted into /guide.
-            guide_state: GuideState::Completed,
+            // Clean installs open the 3-step /guide while the managed runtime
+            // warms up silently in the background (zero blank wait).
+            guide_state: GuideState::Pending,
             managed_runtime_desired_state: ManagedRuntimeDesiredState::Running,
         }
     }
@@ -109,16 +108,17 @@ fn write_to(path: &Path, state: &DesktopControlState) -> AppResult<()> {
     Ok(())
 }
 
-/// Initialize the v1 control file without interrupting existing users. Both
-/// clean and established standard installs open the managed workspace; an
-/// existing explicit stop/uninstall/deferred choice is preserved below.
+/// Initialize the v1 control file without interrupting existing users. Clean
+/// installs enter the 3-step `/guide` while prewarming the managed runtime in
+/// the background; established installs keep `completed` without interruption,
+/// and any explicit stop/uninstall/deferred choice is preserved.
 pub fn initialize() -> AppResult<DesktopControlState> {
     let path = control_path();
     if let Some(state) = read_from(&path) {
-        // v1 originally parked a clean install in pending/stopped so the
-        // standalone /guide page could choose a backend. Restore those users
-        // to the managed first-run flow without overriding an explicit
-        // deferred/completed guide or a deliberate stopped/uninstalled state.
+        // Legacy v1 parked a clean install in pending/stopped, which could trap
+        // users in the offline shell. Auto-migrate pending/stopped to
+        // pending/running so the managed engine prewarms while /guide renders,
+        // without overriding deferred/completed or deliberate stop/uninstall.
         if state.guide_state == GuideState::Pending
             && state.managed_runtime_desired_state == ManagedRuntimeDesiredState::Stopped
         {
@@ -207,11 +207,11 @@ mod tests {
 
     #[test]
     #[serial]
-    fn clean_install_starts_managed_runtime_for_in_app_model_onboarding() {
+    fn clean_install_opens_guide_while_prewarming_managed_runtime() {
         let root = TempDir::new().expect("tempdir");
         std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", root.path());
         let state = initialize().expect("initialize");
-        assert_eq!(state.guide_state, GuideState::Completed);
+        assert_eq!(state.guide_state, GuideState::Pending);
         assert_eq!(
             state.managed_runtime_desired_state,
             ManagedRuntimeDesiredState::Running
@@ -224,7 +224,7 @@ mod tests {
 
     #[test]
     #[serial]
-    fn pending_stopped_first_run_migrates_to_managed_workspace() {
+    fn pending_stopped_first_run_migrates_to_pending_running() {
         let root = TempDir::new().expect("tempdir");
         std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", root.path());
         write(&DesktopControlState {
@@ -236,7 +236,7 @@ mod tests {
 
         let state = initialize().expect("migrate legacy first-run state");
 
-        assert_eq!(state.guide_state, GuideState::Completed);
+        assert_eq!(state.guide_state, GuideState::Pending);
         assert_eq!(
             state.managed_runtime_desired_state,
             ManagedRuntimeDesiredState::Running
@@ -259,6 +259,42 @@ mod tests {
             ManagedRuntimeDesiredState::Running
         );
         assert!(should_start_managed_runtime(&state, false));
+        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+    }
+
+    #[test]
+    #[serial]
+    fn existing_completed_and_explicit_stop_states_are_preserved() {
+        let root = TempDir::new().expect("tempdir");
+        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", root.path());
+        write(&DesktopControlState {
+            schema_version: CONTROL_SCHEMA_VERSION,
+            guide_state: GuideState::Completed,
+            managed_runtime_desired_state: ManagedRuntimeDesiredState::Stopped,
+        })
+        .expect("write completed stopped state");
+
+        let state = initialize().expect("preserve existing completed state");
+        assert_eq!(state.guide_state, GuideState::Completed);
+        assert_eq!(
+            state.managed_runtime_desired_state,
+            ManagedRuntimeDesiredState::Stopped
+        );
+        assert!(!should_start_managed_runtime(&state, false));
+
+        write(&DesktopControlState {
+            schema_version: CONTROL_SCHEMA_VERSION,
+            guide_state: GuideState::Deferred,
+            managed_runtime_desired_state: ManagedRuntimeDesiredState::Running,
+        })
+        .expect("write deferred state");
+
+        let deferred = initialize().expect("preserve deferred state");
+        assert_eq!(deferred.guide_state, GuideState::Deferred);
+        assert_eq!(
+            deferred.managed_runtime_desired_state,
+            ManagedRuntimeDesiredState::Running
+        );
         std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
     }
 

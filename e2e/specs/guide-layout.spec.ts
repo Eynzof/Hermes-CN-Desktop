@@ -1,62 +1,9 @@
 import { expect, test } from "@playwright/test";
 
-test.describe("新手使用引导", () => {
-  test.use({ viewport: { width: 1280, height: 720 } });
+test.describe("新版 3 步新手引导", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
 
-  test("用小白能理解的场景说明两种开始方式", async ({ page }) => {
-    await page.goto("/guide");
-
-    await expect(page.getByRole("img", { name: "Hermes Agent 品牌 Logo" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "你想怎么开始使用 Hermes？" })).toBeVisible();
-    await expect(page.getByText("拿不准的话，选“开箱即用”就好，适合绝大多数人。")).toBeVisible();
-    await expect(page.getByRole("button", { name: /开箱即用/ })).toContainText("第一次用");
-    await expect(page.getByRole("button", { name: /连接已有 Hermes/ })).toContainText("已经在本机或服务器上运行着 Hermes");
-
-    for (const lifecycleAction of ["停止内核", "重装内核", "卸载内核", "快速配置模型", "健康检查"]) {
-      await expect(page.getByText(lifecycleAction, { exact: false })).toHaveCount(0);
-    }
-  });
-
-  test("选择开箱即用后自动准备桌面服务并直达模型页", async ({ page }) => {
-    await page.addInitScript(() => {
-      const calls: Array<{ name: string; payload?: unknown }> = [];
-      Object.assign(window as unknown as Record<string, unknown>, {
-        __guideCalls: calls,
-        hermesDesktop: {
-          applyConnectionConfig: async (payload: unknown) => {
-            calls.push({ name: "applyConnectionConfig", payload });
-            return { ok: true, mode: "managed" };
-          },
-          setGuideState: async (payload: unknown) => {
-            calls.push({ name: "setGuideState", payload });
-            return {
-              ok: true,
-              guideState: "completed",
-              desiredState: "running",
-              lifecycleState: "running",
-              installed: true,
-              running: true,
-              backendReady: true,
-            };
-          },
-        },
-      });
-    });
-
-    await page.goto("/guide");
-    await page.getByRole("button", { name: /选择开箱即用/ }).click();
-
-    await expect(page).toHaveURL(/\/models$/);
-    await expect(page.getByRole("main").getByText("模型", { exact: true }).first()).toBeVisible();
-    await expect.poll(() => page.evaluate(() => (
-      window as unknown as { __guideCalls: Array<{ name: string; payload?: unknown }> }
-    ).__guideCalls)).toEqual([
-      { name: "applyConnectionConfig", payload: { mode: "managed" } },
-      { name: "setGuideState", payload: "completed" },
-    ]);
-  });
-
-  test("只有主动选择已有 Hermes 时才展开连接配置", async ({ page }) => {
+  test("Step 1 零黑话展示四大价值支柱，并支持原地抽屉连接外部内核", async ({ page }) => {
     await page.addInitScript(() => {
       Object.assign(window as unknown as Record<string, unknown>, {
         hermesDesktop: {
@@ -74,15 +21,102 @@ test.describe("新手使用引导", () => {
       });
     });
 
-    await page.goto("/guide");
-    await expect(page.getByRole("heading", { name: "连接你已有的 Hermes" })).toHaveCount(0);
+    await page.goto("/guide?replay=1");
 
-    await page.getByRole("button", { name: /填写已有 Hermes 的连接信息/ }).click();
+    await expect(page.getByRole("img", { name: "Hermes Agent 品牌 Logo" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "不止是聊天框，而是装在电脑里的全能 AI 搭档" })).toBeVisible();
+    await expect(page.getByText("真能动手干活")).toBeVisible();
+    await expect(page.getByText("越用越懂你")).toBeVisible();
+    await expect(page.getByText("多角色协作")).toBeVisible();
+    await expect(page.getByText("手机随时遥控电脑")).toBeVisible();
+    await expect(page.getByText("核心亮点")).toBeVisible();
 
-    await expect(page.getByRole("heading", { name: "连接你已有的 Hermes" })).toBeVisible();
+    for (const jargon of ["停止内核", "重装内核", "卸载内核", "Daemon", "SQLite"]) {
+      await expect(page.getByText(jargon, { exact: false })).toHaveCount(0);
+    }
+
+    await expect(page.getByRole("heading", { name: "连接外部内核" })).toHaveCount(0);
+    await page.getByRole("button", { name: /连接外部内核/ }).click();
+    await expect(page.getByRole("heading", { name: "连接外部内核" })).toBeVisible();
     await expect(page.getByRole("radio", { name: /本机其他 Hermes/ })).toBeVisible();
     await expect(page.getByRole("radio", { name: /远程服务器上的 Hermes/ })).toBeVisible();
-    await expect(page.getByRole("button", { name: "连接并进入桌面端" })).toBeVisible();
-    await expect(page.getByText("卸载内核", { exact: false })).toHaveCount(0);
+  });
+
+  test("完整走完 3 步引导并无白屏进入工作台，持久化 guideState=completed", async ({ page }) => {
+    await page.addInitScript(() => {
+      const calls: Array<{ name: string; payload?: unknown }> = [];
+      Object.assign(window as unknown as Record<string, unknown>, {
+        __guideCalls: calls,
+        hermesDesktop: {
+          setGuideState: async (payload: unknown) => {
+            calls.push({ name: "setGuideState", payload });
+            return {
+              ok: true,
+              guideState: payload,
+              desiredState: "running",
+              lifecycleState: "running",
+              installed: true,
+              running: true,
+              backendReady: true,
+            };
+          },
+        },
+      });
+    });
+
+    await page.goto("/guide");
+    await page.getByRole("button", { name: /开始 2 分钟上手设置/ }).click();
+
+    await expect(page.getByRole("heading", { name: "给 Hermes 接通一个 AI 大脑" })).toBeVisible();
+    await expect(page.getByRole("tab", { name: /国内主流直连/ })).toBeVisible();
+    await expect(page.getByRole("tab", { name: /订阅账号登录/ })).toBeVisible();
+    await expect(page.getByRole("tab", { name: /已有 Key \/ 中转/ })).toBeVisible();
+    await expect(page.getByRole("tab", { name: /本机私有模型/ })).toBeVisible();
+
+    await page.getByRole("button", { name: /保存并下一步/ }).click();
+    await expect(page.getByRole("heading", { name: "5 个最顺手的动作，30 秒上手" })).toBeVisible();
+    await expect(page.getByText("出门在外，用微信 / 飞书给电脑派活")).toBeVisible();
+
+    await page.getByRole("button", { name: /进入工作台，开始第一件事/ }).click();
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByRole("textbox", { name: "输入消息" })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => (
+      window as unknown as { __guideCalls: Array<{ name: string; payload?: unknown }> }
+    ).__guideCalls)).toEqual([
+      { name: "setGuideState", payload: "completed" },
+    ]);
+  });
+
+  test("跳过引导写 deferred 且不再弹窗阻断", async ({ page }) => {
+    await page.addInitScript(() => {
+      const calls: Array<{ name: string; payload?: unknown }> = [];
+      Object.assign(window as unknown as Record<string, unknown>, {
+        __guideCalls: calls,
+        hermesDesktop: {
+          setGuideState: async (payload: unknown) => {
+            calls.push({ name: "setGuideState", payload });
+            return {
+              ok: true,
+              guideState: payload,
+              desiredState: "running",
+              lifecycleState: "running",
+              installed: true,
+              running: true,
+              backendReady: true,
+            };
+          },
+        },
+      });
+    });
+
+    await page.goto("/guide");
+    await page.getByRole("button", { name: /跳过，先逛逛/ }).click();
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByRole("dialog", { name: "开始使用 Hermes" })).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => (
+      window as unknown as { __guideCalls: Array<{ name: string; payload?: unknown }> }
+    ).__guideCalls)).toEqual([
+      { name: "setGuideState", payload: "deferred" },
+    ]);
   });
 });

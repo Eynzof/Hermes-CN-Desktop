@@ -1,0 +1,74 @@
+.menuContent {
+  width: 248px;
+  padding: 8px;
+  border-radius: var(--h-popover-radius);
+  outline: none;
+}
+
+.menuContent:focus,
+.menuContent:focus-visible {
+  outline: none;
+}
+
+.menuHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 8px;
+}
+
+.menuHeadLabel {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--h-text-3);
+}
+
+.menuHeadPill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-fill-subtle);
+  color: var(--h-text-3);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.menuItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  color: var(--h-text);
+}
+
+.menuItemLabel {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.menuShortcut {
+  font-family: var(--h-font-mono);
+  font-size: 10.5px;
+  color: var(--h-text-3);
+}
+
+.externalIcon {
+  color: var(--h-text-3);
+  flex: 0 0 auto;
+}
+
+.menuFooter {
+  margin: 4px 0 0;
+  padding: 8px 8px 4px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--h-text-3);
+}

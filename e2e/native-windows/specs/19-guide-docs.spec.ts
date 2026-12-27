@@ -17,16 +17,16 @@ test('WANDER-007 API 三个章节、表格和全部代码示例复制', async ({
   }
 });
 
-test('SHELL-002 重新打开引导、已有连接分支返回与开箱即用完成', async ({ app }) => {
-  await route(app, '/connection');
-  await app.getByRole('button', { name: '重新打开新手引导', exact: true }).click();
-  await expect(app.getByRole('heading', { name: '你想怎么开始使用 Hermes？', exact: true })).toBeVisible();
-  await app.getByRole('button', { name: /连接已有 Hermes 仅当/ }).click();
-  await expect(app.getByRole('heading', { name: '连接你已有的 Hermes', exact: true })).toBeVisible();
-  await app.getByRole('button', { name: '返回重新选择', exact: true }).click();
-  await expect(app.getByRole('heading', { name: '连接你已有的 Hermes', exact: true })).toBeHidden();
-  await app.getByRole('button', { name: /推荐 开箱即用/ }).click();
-  await expect(app).toHaveURL(/#\/models$/);
+test('SHELL-002 重温新版 3 步引导、外连抽屉返回与完成引导', async ({ app }) => {
+  await route(app, '/about');
+  await app.getByRole('button', { name: '重温新手指南', exact: true }).click();
+  await expect(app.getByRole('heading', { name: '不止是聊天框，而是装在电脑里的全能 AI 搭档', exact: true })).toBeVisible();
+  await app.getByRole('button', { name: /连接外部内核/ }).click();
+  await expect(app.getByRole('heading', { name: '连接外部内核', exact: true })).toBeVisible();
+  await app.getByRole('button', { name: '关闭连接抽屉', exact: true }).click();
+  await expect(app.getByRole('heading', { name: '连接外部内核', exact: true })).toBeHidden();
+  await app.getByRole('button', { name: /返回工作台/ }).click();
+  await expect(app).toHaveURL(/#\/$/);
   await app.waitForFunction(() => Boolean((window as any).hermesDesktop?.getRuntimeInfo) && (window as any).__HERMES_RUNTIME__?.backendReady);
   await expect.poll(async () => (await bridge<any>(app, 'getRuntimeInfo')).guideState).toBe('completed');
   await chat(app, '这是完成引导后的连通测试，请只回复 GUIDE-READY。', 'GUIDE-READY');

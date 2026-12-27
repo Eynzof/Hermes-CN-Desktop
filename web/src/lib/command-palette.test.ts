@@ -41,6 +41,11 @@ describe("command palette item building and filtering", () => {
   it("matches fixed commands by Chinese and English keywords", () => {
     expect(groupLabels("健康")).toContain("健康检查");
     expect(groupLabels("provider")).toContain("模型配置");
+    for (const query of ["新手", "引导", "怎么用", "guide", "onboarding"]) {
+      expect(groupLabels(query)).toContain("新手指南");
+    }
+    expect(COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-guide")?.action)
+      .toEqual({ type: "navigate", to: "/guide?replay=1" });
   });
 
   it("opens the theme page from interface zoom and font size searches", () => {

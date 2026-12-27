@@ -693,25 +693,16 @@ export function ConnectionSection({
           </Button>
         )}
         {!externalOnly && (
-          <>
-            <Button
-              type="button"
-              className={mode === "managed" ? s.connFooterSpacer : undefined}
-              variant="ghost"
-              onClick={() => { window.location.hash = "#/guide"; }}
-            >
-              重新打开新手引导
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => void submit(false)}
-              disabled={disabled || !canSubmit}
-              aria-busy={saving}
-            >
-              只保存（下次启动生效）
-            </Button>
-          </>
+          <Button
+            type="button"
+            className={mode === "managed" ? s.connFooterSpacer : undefined}
+            variant="outline"
+            onClick={() => void submit(false)}
+            disabled={disabled || !canSubmit}
+            aria-busy={saving}
+          >
+            只保存（下次启动生效）
+          </Button>
         )}
         <Button
           type="button"

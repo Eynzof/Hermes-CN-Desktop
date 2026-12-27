@@ -13,6 +13,7 @@ import {
   readSessionTitleOverrides,
   subscribeSessionUiStateChanges,
 } from "@/lib/session-ui-state";
+import { FirstRunChecklist } from "@/components/panel/first-run-checklist";
 import { HealthGrid } from "@/components/panel/health-grid";
 import { PanelComposer } from "@/components/panel/panel-composer";
 import { PanelHero } from "@/components/panel/panel-hero";
@@ -109,10 +110,12 @@ export function PanelRoute() {
           activeCount={active.length}
           completedToday={todayStats.completed}
           needsAttention={todayStats.needsAttention}
+          hasAnySession={sessions.length > 0}
         />
 
         <Section title="新对话" hideHeading>
           <PanelComposer />
+          <FirstRunChecklist sessionsCount={sessions.length} sessionsLoading={isLoading} />
         </Section>
 
         {isLoading && <LoadingState variant="block" label="正在加载对话…" />}

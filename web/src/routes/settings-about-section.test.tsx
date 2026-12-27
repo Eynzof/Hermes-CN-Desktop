@@ -85,6 +85,9 @@ describe("AboutSection (/about) enterprise services, legal policies, footer & cl
     expect(privacyLink.getAttribute("target")).toBe("_blank");
     expect(privacyLink.getAttribute("rel")).toBe("noopener noreferrer");
 
+    // Revisit onboarding guide entry on About page
+    expect(screen.getByRole("button", { name: /重温新手指南/ })).toBeTruthy();
+
     // Footer attribution & copyright
     const creditLink = screen.getByTitle("Wanderminds · wanderminds.cn") as HTMLAnchorElement;
     expect(creditLink.getAttribute("href")).toBe("https://wanderminds.cn");

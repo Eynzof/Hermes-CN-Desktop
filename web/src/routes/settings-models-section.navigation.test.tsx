@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { OAuthProvider } from "@hermes/protocol";
 import { HashRouter, Route, Routes, useNavigate } from "react-router-dom";
-import { ModelOnboardingDialog } from "@/components/app-shell/model-onboarding-dialog";
 import { BUILTIN_PROVIDER_CATALOG } from "@/lib/provider-catalog";
 import { ConfirmProvider } from "@/lib/use-confirm";
 import { ModelsSection } from "./settings-models-section";
@@ -45,9 +44,14 @@ vi.mock("@/hooks/use-moa-config", () => ({ useMoaConfig: () => ({}) }));
 function ProviderSettingsLink() {
   const navigate = useNavigate();
   return (
-    <button onClick={() => navigate("/models#provider-kimi-for-coding")}>
-      去设置 Kimi
-    </button>
+    <>
+      <button onClick={() => navigate("/models#provider-deepseek")}>
+        去设置 DeepSeek
+      </button>
+      <button onClick={() => navigate("/models#provider-kimi-for-coding")}>
+        去设置 Kimi
+      </button>
+    </>
   );
 }
 
@@ -56,7 +60,6 @@ function desktopRoutes(client: QueryClient) {
     <QueryClientProvider client={client}>
       <HashRouter>
         <ConfirmProvider>
-          <ModelOnboardingDialog />
           <ProviderSettingsLink />
           <Routes>
             <Route path="/" element={<div>工作台</div>} />
@@ -117,7 +120,7 @@ afterEach(() => {
 describe("桌面模型页的 HashRouter 深链", () => {
   it("首次配置模型选中 DeepSeek，并显示其密钥字段和官方地址", async () => {
     renderDesktopRoutes();
-    fireEvent.click(screen.getByRole("button", { name: "配置模型" }));
+    fireEvent.click(screen.getByRole("button", { name: "去设置 DeepSeek" }));
     await expectSelectedProvider("deepseek");
     expect(screen.queryByLabelText("COMPSHARE_API_KEY")).toBeNull();
   });
@@ -133,7 +136,7 @@ describe("桌面模型页的 HashRouter 深链", () => {
 
   it("从引导添加服务商后保留最新编辑选择，重新打开相同深链仍可定位", async () => {
     const refresh = renderDesktopRoutes();
-    fireEvent.click(screen.getByRole("button", { name: "配置模型" }));
+    fireEvent.click(screen.getByRole("button", { name: "去设置 DeepSeek" }));
     await expectSelectedProvider("deepseek");
 
     for (const name of ["alpha", "beta"]) {
