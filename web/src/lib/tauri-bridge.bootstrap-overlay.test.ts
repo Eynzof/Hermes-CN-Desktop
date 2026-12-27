@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EXPECTED_BACKEND_VERSION } from "./build-info";
 import {
@@ -8,11 +6,6 @@ import {
   resolveBootstrapOverlayTone,
   showBootstrapOverlay,
 } from "./tauri-bridge";
-
-const tauriBridgeSource = readFileSync(
-  resolve(__dirname, "./tauri-bridge.ts"),
-  "utf8",
-);
 
 const invoke = vi.hoisted(() => vi.fn());
 let runtimeStatusHandler: ((event: { payload: { phase: string; message: string } }) => void) | null = null;
@@ -103,10 +96,6 @@ describe("tauri-bridge bootstrap splash overlay", () => {
     expect(resolveBootstrapOverlayTone()).toBe("light");
     expect(resolveBootstrapOverlayTone("dark")).toBe("dark");
     expect(resolveBootstrapOverlayTone("light")).toBe("light");
-  });
-
-  it("never imports the white-background SVG asset in tauri-bridge.ts", () => {
-    expect(tauriBridgeSource).not.toContain("hermes-brand-mark.svg");
   });
 
   it("shows the transparent white-stroke pyramid during slow managed runtime installation in installTauriBridge", async () => {

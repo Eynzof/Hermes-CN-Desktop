@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComposerAttachment } from "@/components/chat/composer-types";
 import {
   canSteerQueuedEntry,
@@ -177,5 +177,62 @@ describe("canSteerQueuedEntry", () => {
     expect(
       canSteerQueuedEntry(entry({ text: "看图", attachments: [{ id: "a" } as ComposerAttachment] })),
     ).toBe(false);
+  });
+});
+
+describe("beforeunload warning", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it("installs a beforeunload listener that warns only when browser-sourced attachments are queued", async () => {
+    const handlers = new Map<string, EventListener>();
+    const storage = new Map<string, string>();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, v: string) => storage.set(k, v),
+        removeItem: (k: string) => storage.delete(k),
+      },
+      addEventListener: vi.fn((type: string, handler: EventListener) => {
+        handlers.set(type, handler);
+      }),
+    });
+
+    vi.resetModules();
+    const mod = await import("./composer-queue");
+    const handler = handlers.get("beforeunload");
+    expect(handler).toBeTypeOf("function");
+
+    // Serializable path attachment -> should not block unload.
+    const pathEntry = mod.enqueueQueuedPrompt(
+      "s1",
+      {
+        text: "with path",
+        attachments: [{ id: "p1", source: "path", path: "/a.txt", name: "a.txt", kind: "file", status: "ready" } as ComposerAttachment],
+      },
+      1,
+    )!;
+    const okEvent = { preventDefault: vi.fn(), returnValue: "" } as unknown as BeforeUnloadEvent;
+    handler!(okEvent);
+    expect(okEvent.preventDefault).not.toHaveBeenCalled();
+
+    // Non-serializable browser attachment -> must prevent unload with warning.
+    const browserEntry = mod.enqueueQueuedPrompt(
+      "s1",
+      {
+        text: "with browser file",
+        attachments: [{ id: "b1", source: "browser", name: "img.png", kind: "image", status: "ready", file: {} as File } as ComposerAttachment],
+      },
+      2,
+    )!;
+    const warnEvent = { preventDefault: vi.fn(), returnValue: "" } as unknown as BeforeUnloadEvent;
+    handler!(warnEvent);
+    expect(warnEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(warnEvent.returnValue).toBeTruthy();
+
+    mod.removeQueuedPrompt("s1", pathEntry.id);
+    mod.removeQueuedPrompt("s1", browserEntry.id);
   });
 });
