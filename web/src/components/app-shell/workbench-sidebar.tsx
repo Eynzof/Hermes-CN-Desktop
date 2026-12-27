@@ -409,7 +409,6 @@ export function WorkbenchSidebar() {
             <MessageSquare size={16} />
           </span>
           <span className={s.entryLabel}>对话历史</span>
-          <span className={s.entryCommand}>/history</span>
         </button>
         <button
           type="button"
@@ -421,7 +420,6 @@ export function WorkbenchSidebar() {
             <Folder size={16} />
           </span>
           <span className={s.entryLabel}>项目</span>
-          <span className={s.entryCommand}>/projects</span>
         </button>
         <button
           type="button"
@@ -433,7 +431,6 @@ export function WorkbenchSidebar() {
             <Users size={16} />
           </span>
           <span className={s.entryLabel}>群聊</span>
-          <span className={s.entryCommand}>/groups</span>
         </button>
         <button
           type="button"
@@ -445,7 +442,6 @@ export function WorkbenchSidebar() {
             <Bot size={16} />
           </span>
           <span className={s.entryLabel}>智能体</span>
-          <span className={s.entryCommand}>/agents</span>
         </button>
         <button
           type="button"
@@ -457,7 +453,6 @@ export function WorkbenchSidebar() {
             <KanbanQuickIcon />
           </span>
           <span className={s.entryLabel}>看板</span>
-          <span className={s.entryCommand}>/kanban</span>
         </button>
         <button
           type="button"
@@ -469,17 +464,14 @@ export function WorkbenchSidebar() {
             <Package size={16} />
           </span>
           <span className={s.entryLabel}>产物库</span>
-          <span className={s.entryCommand}>/artifacts</span>
         </button>
       </div>
 
       <div className={s.scrollY}>
-        <section className={s.section}>
-          <h2 className={s.workbenchHeading}>进行中</h2>
-          {active.length === 0 ? (
-            <div className={s.empty}>没有进行中的对话</div>
-          ) : (
-            active.map((sess) => (
+        {active.length > 0 ? (
+          <section className={s.section}>
+            <h2 className={s.workbenchHeading}>进行中</h2>
+            {active.map((sess) => (
               <SessionRow
                 key={sess.id}
                 session={sess}
@@ -496,9 +488,9 @@ export function WorkbenchSidebar() {
                 onBranch={() => void sessionBranch.branchSession(sess)}
                 branching={sessionBranch.branchingSessionId === sess.id}
               />
-            ))
-          )}
-        </section>
+            ))}
+          </section>
+        ) : null}
 
         <AgentRosterSection activeSessionId={activeSessionId} />
 
@@ -537,21 +529,10 @@ export function WorkbenchSidebar() {
           </section>
         ) : null}
 
-        <section className={s.section}>
-          <h2 className={s.workbenchHeading}>置顶项目</h2>
-          {pinnedProjects.length === 0 ? (
-            <button
-              type="button"
-              className={s.sideItem}
-              onClick={() => navigate("/projects")}
-            >
-              <span className={s.sideItemIcon}>
-                <Folder size={16} />
-              </span>
-              <span className={s.sideItemLabel}>还没有置顶的项目</span>
-            </button>
-          ) : (
-            pinnedProjects.map((proj) => {
+        {pinnedProjects.length > 0 ? (
+          <section className={s.section}>
+            <h2 className={s.workbenchHeading}>置顶项目</h2>
+            {pinnedProjects.map((proj) => {
               const target = workspaceProjectRoute(proj);
               return (
                 <button
@@ -568,9 +549,9 @@ export function WorkbenchSidebar() {
                   <span className={s.sideItemLabel}>{proj.name}</span>
                 </button>
               );
-            })
-          )}
-        </section>
+            })}
+          </section>
+        ) : null}
 
         <section className={s.section}>
           <h2 className={s.workbenchHeading}>最近对话</h2>

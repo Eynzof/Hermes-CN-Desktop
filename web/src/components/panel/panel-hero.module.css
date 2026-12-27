@@ -1,25 +1,15 @@
 .hero {
-  padding: 32px 0 24px;
-  border-bottom: 1px solid var(--h-line-soft);
-}
-
-.pageLabel {
-  margin-bottom: 8px;
-  font-family: var(--h-font-ui);
-  font-size: 12px;
-  color: var(--h-text-2);
-  line-height: 1.6;
+  padding: 40px 0 16px;
+  border-bottom: 0;
 }
 
 .title {
   margin: 0;
   font-family: var(--h-font-ui);
-  /* CN locale: never italic — west italic on CJK glyphs looks broken.
-     Prototype uses persimmon-bold em as the "accent" instead. */
   font-style: normal;
-  font-weight: 400;
-  font-size: 56px;
-  line-height: 1.05;
+  font-weight: 600;
+  font-size: 28px;
+  line-height: 36px;
   letter-spacing: -0.015em;
   color: var(--h-text);
 }
@@ -27,17 +17,18 @@
 .title em {
   font-style: normal;
   color: var(--h-accent);
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .greet {
-  margin-top: 12px;
+  margin-top: 8px;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 16px;
-  font-family: var(--h-font-mono);
-  font-size: 11px;
+  gap: 12px;
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: var(--h-text-3);
 }
 
@@ -51,6 +42,7 @@
 
 @media (max-width: 900px) {
   .title {
-    font-size: 40px;
+    font-size: 24px;
+    line-height: 32px;
   }
 }

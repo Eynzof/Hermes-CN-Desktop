@@ -3,7 +3,7 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  background: var(--h-bg-pane);
+  background: var(--h-bg-canvas);
   overflow: hidden;
 }
 
@@ -15,7 +15,7 @@
   align-items: center;
   gap: 12px;
   padding: 12px 24px;
-  background: var(--h-bg-pane);
+  background: transparent;
   border-bottom: 1px solid var(--h-line-soft);
   flex-wrap: wrap;
 }

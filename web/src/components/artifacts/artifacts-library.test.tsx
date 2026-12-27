@@ -194,8 +194,8 @@ describe("ArtifactsLibrary (/artifacts)", () => {
       expect(requestedPaths.some((p) => p.includes("project=beta"))).toBe(true);
     });
 
-    // FTS5 search
-    fireEvent.change(screen.getByPlaceholderText(/FTS5/), { target: { value: "路线图" } });
+    // Search filter
+    fireEvent.change(screen.getByPlaceholderText(/搜索产物标题/), { target: { value: "路线图" } });
     await waitFor(() => {
       expect(requestedPaths.some((p) => p.includes("q=%E8%B7%AF%E7%BA%BF%E5%9B%BE"))).toBe(true);
     });

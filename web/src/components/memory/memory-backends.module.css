@@ -273,7 +273,7 @@
   padding: 8px 12px;
   border: 1px solid var(--h-line-soft);
   border-radius: var(--h-radius-md);
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
   display: grid;
   grid-template-columns: minmax(180px, 2fr) repeat(2, minmax(92px, 1fr));
   gap: 12px;
@@ -314,7 +314,7 @@
   padding: 12px;
   border: 1px solid var(--h-line-soft);
   border-radius: var(--h-radius-sm);
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -341,7 +341,8 @@
   padding: 12px;
   border: 1px solid var(--h-line-soft);
   border-radius: var(--h-radius-md);
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
 }
 
 .monitorCard h4 {

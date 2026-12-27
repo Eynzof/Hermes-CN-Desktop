@@ -73,7 +73,8 @@
 .historyPane {
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
   overflow: hidden;
 }
 
@@ -211,7 +212,7 @@
   font-size: 12px;
   line-height: 1.55;
   color: var(--h-text-2);
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
 }
 
 .feedback[data-tone="ok"] {
@@ -349,7 +350,7 @@
   padding: 12px;
   border: 1px solid var(--h-line-soft);
   border-radius: var(--h-radius-sm);
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
 }
 
 .infoTile[data-tone="err"] {
@@ -417,7 +418,7 @@
   border: 1px solid var(--h-line-soft);
   border-radius: var(--h-radius-md);
   overflow: hidden;
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
 }
 
 .promptHeader,
@@ -493,7 +494,7 @@
   gap: 12px;
   border: 1px dashed var(--h-line);
   border-radius: var(--h-radius-md);
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
   text-align: center;
 }
 

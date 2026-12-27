@@ -4,6 +4,7 @@
   border-radius: var(--h-card-radius);
   background: var(--h-color-bg-surface);
   color: var(--h-color-fg-default);
+  box-shadow: var(--h-shadow-rest);
   overflow: hidden;
 }
 
@@ -14,12 +15,12 @@
 .card[data-interactive="true"] {
   transition:
     border-color var(--h-duration-fast) var(--h-ease-standard),
-    background-color var(--h-duration-fast) var(--h-ease-standard);
+    box-shadow var(--h-duration-fast) var(--h-ease-standard);
 }
 
 .card[data-interactive="true"]:hover {
-  border-color: var(--h-color-border-strong);
-  background: var(--h-color-bg-subtle);
+  border-color: var(--h-line-strong);
+  box-shadow: var(--h-shadow-raised);
 }
 
 .header,

@@ -138,22 +138,18 @@
 
 .banner[data-tone="info"] {
   background: var(--h-accent-soft);
-  box-shadow: inset 3px 0 0 var(--h-accent);
 }
 
 .banner[data-tone="warn"] {
   background: var(--h-warn-soft);
-  box-shadow: inset 3px 0 0 var(--h-warn);
 }
 
 .banner[data-tone="ok"] {
   background: var(--h-ok-soft);
-  box-shadow: inset 3px 0 0 var(--h-ok);
 }
 
 .banner[data-tone="error"] {
   background: var(--h-err-soft);
-  box-shadow: inset 3px 0 0 var(--h-err);
   color: var(--h-err);
 }
 

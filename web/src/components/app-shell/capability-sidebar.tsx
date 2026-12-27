@@ -86,8 +86,7 @@ export function CapabilitySidebar() {
         {CAPABILITY_SECTIONS.map((section) => (
           <section key={section.label} className={s.section}>
             <div className={s.label}>
-              <span>{section.label}</span>
-              <span className={s.labelNum}>✕✕</span>
+              <span>{section.label.replace(/^§\d+ · /, "")}</span>
             </div>
             {section.items.map((item) => {
               const Icon = item.icon;
@@ -100,7 +99,7 @@ export function CapabilitySidebar() {
                   to={item.path}
                   className={s.item}
                   data-active={isActive(item.path) ? "true" : undefined}
-                  title={item.title ?? item.path}
+                  title={item.title ?? item.label}
                   onMouseEnter={onPrefetch}
                   onFocus={onPrefetch}
                 >
@@ -108,7 +107,6 @@ export function CapabilitySidebar() {
                     <Icon size={16} />
                   </span>
                   <span className={s.itemLabel}>{item.label}</span>
-                  <span className={s.itemPath}>{item.shortcut ?? item.path}</span>
                 </Link>
               );
             })}

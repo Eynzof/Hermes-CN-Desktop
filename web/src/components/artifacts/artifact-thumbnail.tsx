@@ -213,7 +213,7 @@ function PageThumbnail({
     );
   }
 
-  const scale = Math.max(0.18, stageWidth / PAGE_VIRTUAL_WIDTH);
+  const scale = Math.max(0.18, (stageWidth + 2) / PAGE_VIRTUAL_WIDTH);
 
   return (
     <div className={s.thumbPageViewport} data-testid="artifact-thumb-page">

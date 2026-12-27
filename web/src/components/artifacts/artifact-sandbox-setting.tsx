@@ -78,9 +78,7 @@ export function ArtifactSandboxOfflineSetting() {
               )}
             </h3>
             <p className={s.sandboxSettingSub}>
-              默认关闭：放行国内外白名单静态开源库 CDN（jsDelivr、cdnjs、unpkg、BootCDN、npmmirror 等），
-              同时始终严格封死数据外发（<code>connect-src &apos;self&apos;</code>）。
-              开启后禁止一切外链脚本与样式，纯离线运行；切换后即时生效，无需重启。
+              关闭时可加载白名单静态开源库 CDN，页面数据始终发不出去；开启后完全不联网，纯离线运行，切换后即时生效。
             </p>
           </div>
         </div>

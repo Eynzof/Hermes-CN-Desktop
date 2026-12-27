@@ -48,10 +48,11 @@ export function GatewaySidebar() {
       <div className={s.scrollY}>
         {GATEWAY_SECTIONS.map((section) => (
           <section key={section.label} className={s.section}>
-            <div className={s.label}>
-              <span>{section.label}</span>
-              <span className={s.labelNum}>✕✕</span>
-            </div>
+            {GATEWAY_SECTIONS.length > 1 ? (
+              <div className={s.label}>
+                <span>{section.label.replace(/^§\d+ · /, "")}</span>
+              </div>
+            ) : null}
             {[
               ...section.items,
               ...(section.items === IM_ITEMS && capabilities?.dingtalk ? [DINGTALK_ITEM] : []),
@@ -65,13 +66,12 @@ export function GatewaySidebar() {
                   to={item.path}
                   className={s.item}
                   data-active={isActive(item.path) ? "true" : undefined}
-                  title={item.title ?? item.path}
+                  title={item.title ?? item.label}
                 >
                   <span className={s.itemIcon}>
                     <Icon size={16} />
                   </span>
                   <span className={s.itemLabel}>{item.label}</span>
-                  <span className={s.itemPath}>{item.path}</span>
                 </Link>
               );
             })}

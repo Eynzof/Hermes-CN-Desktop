@@ -5,7 +5,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--h-bg-pane);
+  background: var(--h-bg-canvas);
 }
 
 /* Horizontal work area: chat column (timeline + composer) and the optional

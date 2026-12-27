@@ -92,7 +92,8 @@
 .previewPanel {
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
   padding: 16px;
   margin-top: 16px;
 }
@@ -171,7 +172,8 @@
 .promptPanel {
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
   padding: 16px;
   margin-top: 16px;
 }

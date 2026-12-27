@@ -32,6 +32,20 @@
   --rust-deep: var(--h-color-red-600);
   --sky: var(--h-color-sky-500);
   --plum: var(--h-color-plum-500);
+
+  /* Layered surface, subtle fill, border, and shadow defaults (keep non-modern themes intact). */
+  --h-bg-chrome: var(--h-bg-pane);
+  --h-bg-canvas: var(--h-bg-pane);
+  --h-bg-elevated: var(--h-bg-pane);
+  --h-bg-thumb: var(--h-bg-pane);
+  --h-fill-subtle: var(--h-bg-soft);
+  --h-fill-selected: var(--h-bg-chip);
+  --h-line-strong: var(--h-line);
+  --h-shadow-rest: none;
+  --h-shadow-raised: none;
+  --h-shadow-float: none;
+  --h-shadow-modal: none;
+  --h-shadow-thumb: none;
 }
 
 :root,
@@ -65,15 +79,27 @@
 }
 
 [data-theme="light-modern"] {
-  /* Neutral light: paper-white surfaces and graphite controls. */
+  /* Neutral light: layered chrome / canvas / card surfaces and restrained shadows. */
   --h-bg-app: #f4f4f3;
+  --h-bg-chrome: #f4f4f3;
+  --h-bg-canvas: #fafaf9;
   --h-bg-pane: #ffffff;
+  --h-bg-elevated: #ffffff;
+  --h-bg-thumb: #ffffff;
   --h-bg-soft: #f7f7f6;
   --h-bg-input: #ffffff;
   --h-bg-chip: #ececeb;
   --h-bg-code: #f3f3f2;
-  --h-line: #d5d5d2;
-  --h-line-soft: #e8e8e5;
+  --h-fill-subtle: rgba(23, 23, 22, 0.04);
+  --h-fill-selected: rgba(23, 23, 22, 0.07);
+  --h-line: rgba(23, 23, 22, 0.1);
+  --h-line-soft: rgba(23, 23, 22, 0.06);
+  --h-line-strong: rgba(23, 23, 22, 0.18);
+  --h-shadow-rest: 0 1px 2px rgba(23, 23, 22, 0.04);
+  --h-shadow-raised: 0 1px 2px rgba(23, 23, 22, 0.05), 0 4px 12px rgba(23, 23, 22, 0.05);
+  --h-shadow-float: 0 2px 4px rgba(23, 23, 22, 0.05), 0 12px 28px rgba(23, 23, 22, 0.1);
+  --h-shadow-modal: 0 4px 12px rgba(23, 23, 22, 0.08), 0 24px 56px rgba(23, 23, 22, 0.16);
+  --h-shadow-thumb: 0 1px 2px rgba(23, 23, 22, 0.12);
   --h-text: #171716;
   --h-text-2: #3f3f3d;
   --h-text-3: #656562;
@@ -131,15 +157,27 @@
 }
 
 [data-theme="dark-modern"] {
-  /* Neutral dark: carbon surfaces, white primary action, no blue cast. */
+  /* Neutral dark: layered carbon surfaces, white primary action, no blue cast. */
   --h-bg-app: #111111;
+  --h-bg-chrome: #0a0a0a;
+  --h-bg-canvas: #111111;
   --h-bg-pane: #181818;
+  --h-bg-elevated: #222222;
+  --h-bg-thumb: #2e2e2e;
   --h-bg-soft: #202020;
   --h-bg-input: #242424;
   --h-bg-chip: #2a2a2a;
   --h-bg-code: #151515;
-  --h-line: #3a3a3a;
-  --h-line-soft: #292929;
+  --h-fill-subtle: rgba(255, 255, 255, 0.05);
+  --h-fill-selected: rgba(255, 255, 255, 0.09);
+  --h-line: rgba(255, 255, 255, 0.09);
+  --h-line-soft: rgba(255, 255, 255, 0.055);
+  --h-line-strong: rgba(255, 255, 255, 0.16);
+  --h-shadow-rest: none;
+  --h-shadow-raised: 0 4px 12px rgba(0, 0, 0, 0.3);
+  --h-shadow-float: 0 12px 28px rgba(0, 0, 0, 0.5);
+  --h-shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.6);
+  --h-shadow-thumb: 0 1px 2px rgba(0, 0, 0, 0.4);
   --h-text: #f1f1ef;
   --h-text-2: #cececa;
   --h-text-3: #a1a19d;

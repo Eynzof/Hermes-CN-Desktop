@@ -62,7 +62,8 @@
   padding: 20px;
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
 }
 
 .card[data-wide="true"] {
@@ -316,6 +317,7 @@
 
 .toggle[data-on="true"]::after {
   left: 16px;
+  background: var(--h-accent-contrast);
 }
 
 .button,

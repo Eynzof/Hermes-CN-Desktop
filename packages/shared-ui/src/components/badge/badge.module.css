@@ -50,13 +50,13 @@
 .badge[data-tone="accent"] {
   --h-badge-fg: var(--h-color-accent-fg);
   --h-badge-bg: var(--h-color-accent-soft);
-  --h-badge-border: var(--h-color-accent-border);
+  --h-badge-border: transparent;
 }
 
 .badge[data-tone="info"] {
   --h-badge-fg: var(--h-color-info-fg);
   --h-badge-bg: var(--h-color-info-bg);
-  --h-badge-border: var(--h-color-info-border);
+  --h-badge-border: transparent;
 }
 
 .badge[data-tone="success"],
@@ -64,25 +64,26 @@
 .badge[data-tone="live"] {
   --h-badge-fg: var(--h-color-success-fg);
   --h-badge-bg: var(--h-color-success-bg);
-  --h-badge-border: var(--h-color-success-border);
+  --h-badge-border: transparent;
 }
 
 .badge[data-tone="warning"],
 .badge[data-tone="warn"] {
   --h-badge-fg: var(--h-color-warning-fg);
   --h-badge-bg: var(--h-color-warning-bg);
-  --h-badge-border: var(--h-color-warning-border);
+  --h-badge-border: transparent;
 }
 
 .badge[data-tone="danger"],
 .badge[data-tone="err"] {
   --h-badge-fg: var(--h-color-danger-fg);
   --h-badge-bg: var(--h-color-danger-bg);
-  --h-badge-border: var(--h-color-danger-border);
+  --h-badge-border: transparent;
 }
 
 .badge[data-variant="outline"] {
   background: transparent;
+  --h-badge-border: var(--h-color-border-default);
 }
 
 .badge[data-variant="solid"] {

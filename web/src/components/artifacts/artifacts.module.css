@@ -36,42 +36,41 @@
 .segmented {
   display: inline-flex;
   align-items: center;
-  border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-sm);
-  background: var(--h-bg-input);
-  overflow: hidden;
+  gap: 4px;
+  padding: 4px;
+  border: 0;
+  border-radius: var(--h-radius-md);
+  background: var(--h-fill-subtle);
+  overflow: visible;
 }
 
 .segBtn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 28px;
-  padding: 0 8px;
+  height: 24px;
+  padding: 0 12px;
   border: 0;
-  border-right: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-2);
-  font-family: var(--h-font-cn);
+  font-family: var(--h-font-ui);
   font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
-}
-
-.segBtn:last-child {
-  border-right: 0;
+  transition: color 0.12s, background-color 0.12s, box-shadow 0.12s;
 }
 
 .segBtn:hover:not(:disabled) {
-  background: var(--h-bg-soft);
+  background: transparent;
   color: var(--h-text);
 }
 
 .segBtn[data-active="true"] {
-  background: var(--h-bg-chip);
+  background: var(--h-bg-thumb);
   color: var(--h-text);
-  -webkit-text-stroke: var(--h-active-text-stroke);
+  box-shadow: var(--h-shadow-thumb);
+  font-weight: 500;
 }
 
 .actionBtn {
@@ -926,11 +925,12 @@
 /* ── Settings Sandbox Offline Panel ─────────────────────────────────── */
 
 .sandboxSetting {
-  margin-top: 16px;
+  margin-top: 0;
   padding: 16px;
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -966,8 +966,8 @@
 
 .sandboxSettingTitle {
   margin: 0;
-  font-size: 14px;
-  font-weight: 650;
+  font-size: 13.5px;
+  font-weight: 600;
   line-height: 1.45;
   color: var(--h-text);
   display: flex;
@@ -988,16 +988,17 @@
   align-items: center;
   height: 20px;
   padding: 0 8px;
-  border: 1px solid var(--h-line);
+  border: 0;
   border-radius: var(--h-radius-xs);
-  background: var(--h-bg-chip);
-  font-family: var(--h-font-mono);
+  background: var(--h-fill-subtle);
+  font-family: var(--h-font-ui);
   font-size: 11px;
+  font-weight: 500;
   color: var(--h-text-2);
 }
 
 .sandboxStatusBadge[data-offline="true"] {
-  border-color: var(--h-warn);
+  border: 0;
   background: var(--h-warn-soft);
   color: var(--h-warn);
 }

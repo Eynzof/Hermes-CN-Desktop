@@ -211,7 +211,6 @@ export function QrPanel({ data, url, status, message, onStart, startLabel, start
         )}
       </div>
       <div className={s.qrCopy}>
-        <div className={s.miniEyebrow}>QR ONBOARDING</div>
         <h3>用手机扫一下</h3>
         <p>{message || "二维码生成后，打开对应 App 扫码确认，桌面端会自动继续下一步。"}</p>
         <div className={s.traceRow}><span>状态</span><b>{statusText(status)}</b><em>{data ? "二维码只在本页临时使用" : "还没有生成二维码"}</em></div>
@@ -253,26 +252,21 @@ const HERO_COPY: Record<ImPlatform, { kicker: string; sub: string; icon: LucideI
   },
 };
 
-export function Hero({ platform, stateSub, onPrimary, primaryBusy }: {
+export function Hero({ platform, stateSub }: {
   platform: ImPlatform;
   stateSub: string;
-  onPrimary: () => void;
+  onPrimary?: () => void;
   primaryBusy?: boolean;
 }) {
-  const { kicker, sub, icon: Icon } = HERO_COPY[platform];
+  const { sub } = HERO_COPY[platform];
   return (
     <div className={s.headBand}>
       <div className={s.heroCopy}>
-        <div className={s.heroKicker}><span>IM ONBOARDING</span><em>消息接入 / 消息平台接入 / {kicker}</em></div>
-        <h1>将<em>{IM_PLATFORM_LABELS[platform]}</em>接入<br />中文社区桌面版</h1>
+        <h1>将<em>{IM_PLATFORM_LABELS[platform]}</em>接入中文社区桌面版</h1>
         <p className={s.sub}>{sub}</p>
       </div>
       <div className={s.heroActions}>
         <span className={s.heroState}>{stateSub}</span>
-        <button className={`${s.btn} ${s.primary}`} type="button" onClick={onPrimary} disabled={primaryBusy}>
-          <Icon size={16} />
-          {primaryBusy ? "处理中…" : "开始扫码"}
-        </button>
       </div>
     </div>
   );
@@ -344,7 +338,6 @@ export function MetaStrip({ platform, profile, statusData, configured, platformI
       {statusData?.gateway_channel_notice && <p role="status">{statusData.gateway_channel_notice}</p>}
       <div className={s.metaStrip}>
         <div><span>连接方式</span><b>{connectionLabel}</b></div>
-        <div><span>档案</span><b>{profile || "default"}</b></div>
         <div><span>网关</span><b data-tone={statusData?.gateway_running ? "ok" : "warn"}>{statusData?.gateway_running ? "已运行" : "未运行"}</b></div>
         <div><span>密钥</span><b data-tone={credentialSet === undefined ? undefined : credentialSet ? "ok" : "warn"}>{credentialLabel}</b></div>
         <div><span>平台连接</span><b data-tone={runtime?.state === "connected" ? "ok" : undefined}>{runtime?.state === "connected" ? "已连接" : pendingLabel}</b></div>
@@ -378,10 +371,12 @@ export function FlowSteps({ platform, status, saved, connected = false }: {
     wecom: [["扫码创建", "用手机企业微信", confirmed || saved || connected], ["验证保存", "预检并启动", saved || connected], ["连上企微", "长连接就绪", connected], ["私聊配对", "发“你好”并允许", false]],
     qqbot: [["扫码绑定", "用手机 QQ", confirmed || saved || connected], ["两步预检", "校验并启动", saved || connected], ["连上 QQ", "长连接就绪", connected], ["试发消息", "私聊发你好", false]],
   };
+  const items = steps[platform];
+  const current = items.findIndex(([, , done]) => !done);
   return (
     <div className={s.flowSteps} aria-label="消息平台接入步骤">
-      {steps[platform].map(([label, sub, done], index) => (
-        <div key={label} className={s.step} data-done={done ? "true" : undefined} data-active={!done ? "true" : undefined}>
+      {items.map(([label, sub, done], index) => (
+        <div key={label} className={s.step} data-done={done ? "true" : undefined} data-active={index === current ? "true" : undefined}>
           <span>{done ? "✓" : index + 1}</span><b>{label}</b><em>{sub}</em>
         </div>
       ))}
@@ -390,7 +385,9 @@ export function FlowSteps({ platform, status, saved, connected = false }: {
 }
 
 export function SectionTitle({ num, title, meta }: { num: string; title: string; meta: string }) {
-  return <div className={s.sectionTitle}><span>{num}</span><h2>{title}</h2><em>{meta}</em></div>;
+  const digits = num.replace(/\D/g, "");
+  const displayNum = digits ? String(Number(digits)) : num;
+  return <div className={s.sectionTitle}><span>{displayNum}</span><h2>{title}</h2><em>{meta}</em></div>;
 }
 
 export function ChoiceCard({ active, icon, badge, title, desc, foot, onClick }: {
@@ -698,7 +695,7 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
             title: "完成配对",
             items: [
               "企业微信扫码不返回个人账号，保存后必须在企业微信私聊机器人发一句“你好”",
-              "回到本页 STEP 02 点击“允许”后，私聊才能正常回复",
+              "回到本页第 2 步点击“允许”后，私聊才能正常回复",
               "需要群聊时，请显式开启“允许在群聊中 @机器人”（群聊仅支持被动回复）",
             ],
           },

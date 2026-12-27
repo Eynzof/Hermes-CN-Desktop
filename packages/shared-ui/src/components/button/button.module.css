@@ -182,7 +182,7 @@
 }
 
 .button:active:not(:disabled):not([data-variant="plain"]) {
-  transform: translateY(4px);
+  transform: scale(0.98);
 }
 
 .button:disabled,

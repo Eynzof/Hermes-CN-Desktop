@@ -222,7 +222,7 @@ export function WecomRoute() {
   };
 
   return (
-    <SectionShell title="消息平台接入 · 企业微信" sub="03 消息接入 / 031 消息平台接入" rail={<Rail platform="wecom" />} railLabel="企业微信接入诊断边栏">
+    <SectionShell title="消息平台接入 · 企业微信" rail={<Rail platform="wecom" />} railLabel="企业微信接入诊断边栏">
       <div className={s.wrap}>
         <main className={s.mainCol}>
           <Hero platform="wecom" stateSub={`当前档案：${profile}`} onPrimary={start} primaryBusy={busy} />
@@ -253,7 +253,7 @@ export function WecomRoute() {
             ) : <QrProgress status={status} message={progressMessage} />}
           </div>
           <div className={s.sectionActions}>
-            <button className={showQr ? `${s.btn} ${s.primary}` : s.btn} type="button" onClick={start} disabled={busy}>
+            <button className={s.btn} type="button" onClick={start} disabled={busy}>
               <ScanLine size={16} />{showQr ? (flow ? "刷新二维码" : "生成二维码") : "重新扫码"}
             </button>
             <button className={s.btn} type="button" onClick={onboarding.pollOnce} disabled={!onboarding.polling || busy}>

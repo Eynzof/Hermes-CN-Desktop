@@ -81,7 +81,7 @@
 .triggerName {
   flex: 1;
   font-weight: 500;
-  font-family: var(--h-font-mono);
+  font-family: var(--h-font-ui);
   font-size: 12px;
   color: var(--h-text);
   overflow: hidden;
@@ -94,10 +94,6 @@
   font-size: 11px;
   letter-spacing: 0;
   text-transform: none;
-}
-
-.trigger[data-variant="topbar"] .triggerLabel svg {
-  transform: translateY(4px);
 }
 
 .trigger[data-variant="topbar"] .triggerName {
@@ -119,11 +115,11 @@
 .menu {
   width: 232px;
   padding: 4px;
-  background: var(--h-bg-pane);
+  background: var(--h-bg-elevated);
   border-radius: var(--h-radius-lg);
-  border: 1px solid var(--h-line);
-  box-shadow: none;
-  font-family: var(--h-font-cn);
+  border: 1px solid var(--h-line-strong);
+  box-shadow: var(--h-shadow-float);
+  font-family: var(--h-font-ui);
 }
 
 .menu[data-variant="topbar"] {

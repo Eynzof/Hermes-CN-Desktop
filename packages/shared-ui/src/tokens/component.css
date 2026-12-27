@@ -40,8 +40,8 @@
   --h-switch-thumb-size: 12px;
   --h-status-dot-size: 8px;
 
-  /* Selected tabs / segments look bolder without changing their width. */
-  --h-active-text-stroke: 0.35px currentColor;
+  /* Disable synthetic text-stroke thickening; active controls rely on fill & weight. */
+  --h-active-text-stroke: 0 currentColor;
 }
 
 :root,

@@ -28,16 +28,21 @@ const TODAY_START_SEC = () => {
 interface SectionProps {
   title: string;
   meta?: React.ReactNode;
+  hideHeading?: boolean;
   children: React.ReactNode;
 }
 
-function Section({ title, meta, children }: SectionProps) {
+function Section({ title, meta, hideHeading, children }: SectionProps) {
   return (
-    <section className={s.section}>
-      <div className={s.sectionHead}>
-        <h2 className={s.sectionTitle}>{title}</h2>
-        {meta && <div className={s.sectionMeta}>{meta}</div>}
-      </div>
+    <section className={s.section} data-hide-heading={hideHeading ? "true" : undefined}>
+      {hideHeading ? (
+        <h2 className={s.srOnly}>{title}</h2>
+      ) : (
+        <div className={s.sectionHead}>
+          <h2 className={s.sectionTitle}>{title}</h2>
+          {meta && <div className={s.sectionMeta}>{meta}</div>}
+        </div>
+      )}
       {children}
     </section>
   );
@@ -96,7 +101,7 @@ export function PanelRoute() {
   };
 
   return (
-    <main className={s.pageWrap} data-page-texture="pinhole">
+    <main className={s.pageWrap}>
       <div className={s.pageContent}>
         <PanelHero
           activeCount={active.length}
@@ -104,15 +109,8 @@ export function PanelRoute() {
           needsAttention={todayStats.needsAttention}
         />
 
-        <Section title="新对话">
+        <Section title="新对话" hideHeading>
           <PanelComposer />
-        </Section>
-
-        <Section
-          title="当前状态"
-          meta={<>实时刷新</>}
-        >
-          <HealthGrid />
         </Section>
 
         {isLoading && <LoadingState variant="block" label="正在加载对话…" />}
@@ -120,7 +118,7 @@ export function PanelRoute() {
         {active.length > 0 && (
           <Section
             title="正在执行"
-            meta={`${active.length} 个对话 · 自动刷新`}
+            meta={`${active.length} 个对话`}
           >
             <div className={s.taskGrid}>
               {active.map((sess) => (
@@ -131,17 +129,23 @@ export function PanelRoute() {
         )}
 
         <Section
-          title="最近对话"
-          meta={`共 ${recent.length} 个`}
-        >
-          <RecentTable sessions={recent} onOpen={goSession} />
-        </Section>
-
-        <Section
           title="快速起手"
           meta="点击填入输入框"
         >
           <QuickStart />
+        </Section>
+
+        {recent.length > 0 && (
+          <Section
+            title="最近对话"
+            meta={`共 ${recent.length} 个`}
+          >
+            <RecentTable sessions={recent} onOpen={goSession} />
+          </Section>
+        )}
+
+        <Section title="当前状态">
+          <HealthGrid />
         </Section>
       </div>
     </main>

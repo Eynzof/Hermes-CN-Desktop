@@ -6,14 +6,15 @@
   position: relative;
   container: hermes-composer / inline-size;
   width: 100%;
-  border: 1px solid var(--h-line);
+  border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-lg);
   background: var(--h-bg-input);
-  box-shadow: none;
+  box-shadow: var(--h-shadow-raised);
   padding: 16px 16px 12px;
   transition:
     border-color 0.15s,
-    background 0.15s;
+    background 0.15s,
+    box-shadow 0.15s;
 }
 
 .box[data-flush-bottom="true"] {
@@ -169,7 +170,9 @@
 
 .box:focus-within {
   border-color: var(--h-accent-border);
-  box-shadow: none;
+  box-shadow:
+    var(--h-shadow-raised),
+    0 0 0 2px color-mix(in srgb, var(--h-accent) 14%, transparent);
 }
 
 .box[data-disabled="true"] {
@@ -178,7 +181,9 @@
 
 .box[data-drag-active="true"] {
   border-color: var(--h-accent-border);
-  box-shadow: none;
+  box-shadow:
+    var(--h-shadow-raised),
+    0 0 0 2px color-mix(in srgb, var(--h-accent) 18%, transparent);
 }
 
 .hiddenFileInput {
@@ -225,10 +230,10 @@
 }
 
 .box[data-variant="big"] .textarea {
-  min-height: 140px;
+  min-height: 96px;
   max-height: 360px;
   font-size: 15px;
-  padding: 20px 20px 8px;
+  padding: 16px 20px 8px;
 }
 
 .box[data-variant="big"] .selectedSkillRow + .textarea {
@@ -244,11 +249,11 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 16px 8px 16px;
-  border-bottom: 1px solid var(--h-line-soft);
+  padding: 12px 16px 0;
+  border-bottom: 0;
   border-top-left-radius: var(--h-radius-lg);
   border-top-right-radius: var(--h-radius-lg);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--h-text-3);
   user-select: none;
 }
@@ -262,11 +267,7 @@
 }
 
 .bigHeaderDot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--h-accent);
-  flex: 0 0 auto;
+  display: none;
 }
 
 .bigHeaderRight {
@@ -661,8 +662,8 @@
 
 .box[data-variant="big"] .toolbar {
   padding: 12px 16px 12px;
-  border-top: 1px solid var(--h-line-soft);
-  background: var(--h-bg-soft);
+  border-top: 0;
+  background: transparent;
   border-bottom-left-radius: var(--h-radius-lg);
   border-bottom-right-radius: var(--h-radius-lg);
 }
@@ -1075,7 +1076,7 @@
 .mpGroupTabs button[data-active="true"],
 .mpCapabilityFilters button[data-active="true"] {
   border-color: color-mix(in srgb, var(--h-accent) 42%, var(--h-line));
-  background: color-mix(in srgb, var(--h-accent) 11%, var(--h-bg));
+  background: color-mix(in srgb, var(--h-accent) 11%, var(--h-bg-pane));
   color: var(--h-accent);
   /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
   -webkit-text-stroke: var(--h-active-text-stroke);
@@ -1130,7 +1131,7 @@
   gap: 8px;
   border: 1px solid color-mix(in srgb, var(--h-warn) 34%, var(--h-line));
   border-radius: var(--h-radius-md);
-  background: color-mix(in srgb, var(--h-warn-soft) 55%, var(--h-bg));
+  background: color-mix(in srgb, var(--h-warn-soft) 55%, var(--h-bg-pane));
   color: var(--h-text-2);
   font-size: 11px;
   line-height: 1.45;
@@ -1184,7 +1185,7 @@
   overflow: hidden;
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
-  background: var(--h-bg);
+  background: var(--h-bg-pane);
 }
 
 .mpExpand {
@@ -1275,7 +1276,7 @@
 }
 
 .mpRow[data-current="true"] {
-  background: color-mix(in srgb, var(--h-accent) 7%, var(--h-bg));
+  background: color-mix(in srgb, var(--h-accent) 7%, var(--h-bg-pane));
   box-shadow: none;
 }
 
@@ -1516,18 +1517,19 @@
 .iconButton {
   width: var(--composer-tool-height);
   height: var(--composer-tool-height);
-  background: var(--h-bg-soft);
+  background: transparent;
   color: var(--h-text-2);
   padding: 0;
 }
 
 .iconButton:hover:not(:disabled),
 .iconButton[data-active="true"] {
-  background: var(--h-bg-chip);
+  background: var(--h-fill-subtle);
   color: var(--h-text);
 }
 
 .iconButton[data-active="true"] {
+  background: var(--h-fill-selected);
   color: var(--h-accent);
 }
 
@@ -1542,7 +1544,7 @@
   height: var(--composer-tool-height);
   gap: 8px;
   border-radius: var(--h-radius-sm);
-  background: var(--h-bg-soft);
+  background: transparent;
   color: var(--h-text-2);
   font-size: 12px;
   padding: 0 12px;
@@ -1551,7 +1553,7 @@
 
 button.toolButton:hover:not(:disabled),
 .toolButton[data-active="true"] {
-  background: var(--h-bg-chip);
+  background: var(--h-fill-subtle);
   color: var(--h-text);
 }
 
@@ -1855,8 +1857,8 @@ button.toolButton:hover:not(:disabled),
 .sendButton:disabled,
 .sendButton[data-ready="false"] {
   cursor: not-allowed;
-  border-color: var(--h-line);
-  background: var(--h-bg-chip);
+  border-color: transparent;
+  background: var(--h-fill-selected);
   color: var(--h-text-3);
   opacity: 1;
 }

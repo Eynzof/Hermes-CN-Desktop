@@ -62,42 +62,80 @@
 
 .capacity {
   border: 1px solid var(--h-line);
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
   border-radius: var(--h-radius-md);
+  box-shadow: var(--h-shadow-rest);
   padding: 12px 16px;
 }
 
 .capacityHead {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   color: var(--h-text-2);
   font-size: 12px;
 }
 
-.capacityHead span:first-child {
+.capacityHead > span:first-child {
   color: var(--h-text);
-  font-weight: 650;
+  font-weight: 600;
 }
 
-.capacityHead span:last-child {
-  font-family: var(--h-font-mono);
+.capacityMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.capacityMeta > span {
+  font-family: var(--h-font-ui);
+  font-variant-numeric: tabular-nums;
   color: var(--h-text-3);
-  font-size: 10.5px;
+  font-size: 11.5px;
+}
+
+.limitToggleBtn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-fill-subtle);
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: 11px;
+  cursor: pointer;
+  transition: color 0.12s, background-color 0.12s;
+}
+
+.limitToggleBtn:hover {
+  color: var(--h-text);
+  background: var(--h-fill-selected);
+}
+
+.limitDrawer {
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
+  overflow: hidden;
 }
 
 .capacityTrack {
   margin-top: 12px;
-  height: 8px;
-  border-radius: var(--h-radius-xs);
-  background: var(--h-bg-soft);
+  height: 4px;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-line);
   overflow: hidden;
 }
 
 .capacityFill {
   height: 100%;
-  border-radius: var(--h-radius-xs);
+  border-radius: var(--h-radius-pill);
   background: var(--h-ok);
 }
 
@@ -110,47 +148,56 @@
 }
 
 .tabs {
-  display: flex;
-  gap: 8px;
-  border-bottom: 1px solid var(--h-line);
-  padding: 4px 0 8px;
+  display: inline-flex;
+  align-self: flex-start;
+  gap: 4px;
+  padding: 4px;
+  border: 0;
+  border-radius: var(--h-radius-md);
+  background: var(--h-fill-subtle);
 }
 
 .tabs button {
-  border: 1px solid transparent;
+  border: 0;
   background: transparent;
   color: var(--h-text-2);
-  padding: 8px 12px;
-  border-radius: var(--h-radius-sm);
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--h-radius-xs);
   cursor: pointer;
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
-  font-weight: 650;
+  font-family: var(--h-font-ui);
+  font-size: 12.5px;
+  font-weight: 400;
+  transition: color 0.12s, background-color 0.12s, box-shadow 0.12s;
 }
 
 .tabs button:hover {
-  background: var(--h-bg-soft);
   color: var(--h-text);
 }
 
 .tabs button[data-active="true"] {
-  background: color-mix(in srgb, var(--h-accent) 10%, var(--h-bg-pane));
-  border-color: var(--h-accent-border);
+  background: var(--h-bg-thumb);
   color: var(--h-text);
+  box-shadow: var(--h-shadow-thumb);
+  font-weight: 500;
 }
 
 .tabs span {
-  font-family: var(--h-font-mono);
+  font-family: var(--h-font-ui);
+  font-variant-numeric: tabular-nums;
   color: var(--h-text-3);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 400;
 }
 
 .panel {
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
   overflow: hidden;
 }
 
@@ -229,8 +276,17 @@
 }
 
 .entryCard {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
   padding: 16px 16px;
   border-top: 1px solid var(--h-line-soft);
+}
+
+.entryCard[data-editing="true"] {
+  display: block;
+  padding: 0;
 }
 
 .entryCard:first-child {
@@ -238,6 +294,8 @@
 }
 
 .entryCard p {
+  flex: 1 1 auto;
+  min-width: 0;
   margin: 0;
   white-space: pre-wrap;
   color: var(--h-text);
@@ -246,11 +304,20 @@
 }
 
 .entryActions {
-  margin-top: 12px;
+  flex: 0 0 auto;
+  margin-top: 0;
   display: flex;
   align-items: center;
   gap: 12px;
   color: var(--h-text-3);
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.entryCard:hover .entryActions,
+.entryCard:focus-within .entryActions,
+.entryCard[data-confirming="true"] .entryActions {
+  opacity: 1;
 }
 
 .entryActions button {

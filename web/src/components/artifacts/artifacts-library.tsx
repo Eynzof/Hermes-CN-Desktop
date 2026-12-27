@@ -187,7 +187,7 @@ export function ArtifactsLibrary() {
         title="产物库"
         sub={
           capabilities.artifactsSupported
-            ? `集中浏览、检索和预览所有页面、幻灯片、文档、代码与媒体产物（共 ${totalCount} 项）`
+            ? `共 ${totalCount} 项`
             : "产物库需要最新版 Hermes CN 内核支持"
         }
       />
@@ -206,7 +206,7 @@ export function ArtifactsLibrary() {
       ) : (
         <>
           <section className={s.filters} aria-label="产物筛选与检索">
-            <div className={s.filterRow}>
+            <div className={s.filterPrimary}>
               <div className={s.seg} role="tablist" aria-label="产物类型分类">
                 {ARTIFACT_CATEGORY_TABS.map((tab) => {
                   const count = countForCategory(tab, countsByKind, totalCount);
@@ -221,14 +221,12 @@ export function ArtifactsLibrary() {
                       onClick={() => setCategory(tab.id)}
                     >
                       <span>{tab.label}</span>
-                      {countsByKind ? <span className={s.segCount}>{count}</span> : null}
+                      {countsByKind && count > 0 ? <span className={s.segCount}>{count}</span> : null}
                     </button>
                   );
                 })}
               </div>
-            </div>
 
-            <div className={s.filterRow}>
               <div className={s.seg} role="group" aria-label="来源筛选">
                 {(
                   [
@@ -248,6 +246,19 @@ export function ArtifactsLibrary() {
                   </button>
                 ))}
               </div>
+            </div>
+
+            <div className={s.filterEnd}>
+              <label className={s.searchBox}>
+                <Search size={16} aria-hidden="true" />
+                <input
+                  className={s.searchInput}
+                  type="search"
+                  placeholder="搜索产物标题、摘要或代码…"
+                  value={searchInput}
+                  onChange={(event) => setSearchInput(event.target.value)}
+                />
+              </label>
 
               <select
                 className={s.select}
@@ -263,35 +274,26 @@ export function ArtifactsLibrary() {
                 ))}
               </select>
 
-              <label className={s.searchBox}>
-                <Search size={16} aria-hidden="true" />
-                <input
-                  className={s.searchInput}
-                  type="search"
-                  placeholder="FTS5 全文检索标题、摘要、代码…"
-                  value={searchInput}
-                  onChange={(event) => setSearchInput(event.target.value)}
-                />
-              </label>
-
               <button
                 type="button"
-                className={s.toolbarBtn}
+                className={s.toolbarIconBtn}
+                aria-label="刷新"
+                title="刷新产物列表"
                 onClick={() => void listQuery.refetch()}
                 disabled={listQuery.isFetching}
               >
-                <RefreshCw size={12} aria-hidden="true" />
-                刷新
+                <RefreshCw size={16} aria-hidden="true" />
               </button>
 
               <button
                 type="button"
-                className={s.toolbarBtn}
+                className={s.toolbarIconBtn}
+                aria-label={reindexMutation.isPending ? "重建索引中…" : "重建索引"}
+                title={reindexMutation.isPending ? "重建索引中…" : "重建索引"}
                 onClick={() => void handleReindex()}
                 disabled={reindexMutation.isPending}
               >
-                <Database size={12} aria-hidden="true" />
-                {reindexMutation.isPending ? "重建中…" : "重建索引"}
+                <Database size={16} aria-hidden="true" />
               </button>
             </div>
           </section>

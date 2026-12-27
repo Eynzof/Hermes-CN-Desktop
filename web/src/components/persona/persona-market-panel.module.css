@@ -171,16 +171,16 @@
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
   color: var(--h-text);
   cursor: pointer;
   font: inherit;
-  transition: border-color 120ms ease, transform 120ms ease, background 120ms ease;
+  transition: border-color 120ms ease, box-shadow 120ms ease, background 120ms ease;
 }
 
 .card:hover {
-  border-color: var(--h-accent-border);
-  background: color-mix(in srgb, var(--h-accent) 5%, var(--h-bg-pane));
-  transform: translateY(-4px);
+  border-color: var(--h-line-strong);
+  box-shadow: var(--h-shadow-raised);
 }
 
 .emoji,

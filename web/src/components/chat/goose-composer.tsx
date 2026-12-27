@@ -1488,7 +1488,9 @@ export function GooseComposer({
               {headerExtra}
             </span>
             <span className={s.bigHeaderRight}>
-              <span className={s.bigHeaderChars}>{displayedTextLength} 字</span>
+              {displayedTextLength > 0 ? (
+                <span className={s.bigHeaderChars}>{displayedTextLength} 字</span>
+              ) : null}
               {contextUsage ? (
                 <ContextIndicator
                   usage={contextUsage}

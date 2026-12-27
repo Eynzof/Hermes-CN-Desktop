@@ -120,17 +120,17 @@
   color: var(--h-text);
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
-  background: var(--h-bg-soft);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
   cursor: pointer;
-  transition: border-color .16s ease, background-color .16s ease, transform .16s ease;
+  transition: border-color .16s ease, background-color .16s ease, box-shadow .16s ease;
 }
 
 .choiceCard:hover:not(:disabled),
 .choiceCard:focus-visible,
 .choiceCard[data-active="true"] {
-  border-color: var(--h-accent-border);
-  box-shadow: none;
-  transform: translateY(-4px);
+  border-color: var(--h-line-strong);
+  box-shadow: var(--h-shadow-raised);
   outline: none;
 }
 

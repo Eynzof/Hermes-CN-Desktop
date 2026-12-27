@@ -73,7 +73,6 @@ function FeishuBackendChecklist({ groupEnabled }: { groupEnabled: boolean }) {
     <section className={`${s.section} ${s.backendChecklist}`}>
       <div className={s.checkIntro}>
         <div>
-          <div className={s.miniEyebrow}>FEISHU CONSOLE</div>
           <h3>飞书后台还要点几下</h3>
           <p>{groupEnabled
             ? "扫码只是把应用信息带回来。你已打开群聊高级选项，所以除了私聊权限，还要补上群聊 @ 消息权限，最后发布一次版本。"
@@ -319,7 +318,7 @@ export function FeishuRoute() {
   };
 
   return (
-    <SectionShell title="消息平台接入 · 飞书" sub="03 消息接入 / 031 消息平台接入" rail={<Rail platform="feishu" />} railLabel="飞书接入诊断边栏">
+    <SectionShell title="消息平台接入 · 飞书" rail={<Rail platform="feishu" />} railLabel="飞书接入诊断边栏">
       <div className={s.wrap}>
         <main className={s.mainCol}>
           <Hero platform="feishu" stateSub={`当前档案：${stateQuery.data?.currentProfile ?? "default"}`} onPrimary={start} primaryBusy={busy} />
@@ -338,7 +337,7 @@ export function FeishuRoute() {
               startBusy={begin.isPending}
             />
           </div>
-          <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} onClick={start} disabled={busy}><ScanLine size={16} />生成二维码</button><button className={s.btn} onClick={pollOnce} disabled={!flow || busy}><RefreshCw size={16} />立即检查</button></div>
+          <div className={s.sectionActions}><button className={s.btn} onClick={start} disabled={busy}><ScanLine size={16} />生成二维码</button><button className={s.btn} onClick={pollOnce} disabled={!flow || busy}><RefreshCw size={16} />立即检查</button></div>
 
           <SectionTitle num="[ STEP 02 ]" title="保存设置并启动网关" meta="只更新当前档案；之后还要到飞书后台按提示操作" />
           <section className={s.section}>

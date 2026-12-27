@@ -1,8 +1,8 @@
 .root {
   width: 100%;
   flex-shrink: 0;
-  border-bottom: 1px solid var(--h-line);
-  background: var(--h-bg-pane);
+  border-bottom: 1px solid var(--h-line-soft);
+  background: transparent;
   font-family: var(--h-font-ui);
 }
 

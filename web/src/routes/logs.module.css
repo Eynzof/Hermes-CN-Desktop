@@ -29,13 +29,14 @@
 }
 
 .segmented {
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
   gap: 4px;
   padding: 4px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: var(--h-radius-sm);
-  background: var(--h-bg-chip);
+  border: 0;
+  border-radius: var(--h-radius-md);
+  background: var(--h-fill-subtle);
+  overflow: visible;
 }
 
 .segmentButton,
@@ -57,32 +58,36 @@
   white-space: nowrap;
   text-decoration: none;
   cursor: pointer;
-  transition: color 0.12s, background-color 0.12s, border-color 0.12s, opacity 0.12s;
+  transition: color 0.12s, background-color 0.12s, border-color 0.12s, box-shadow 0.12s, opacity 0.12s;
 }
 
 .segmentButton {
-  height: var(--h-segment-height);
-  min-height: var(--h-segment-height);
-  padding: 0 8px;
-  font-family: var(--h-font-mono);
-  font-size: 10.5px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 12px;
+  border: 0;
+  font-family: var(--h-font-ui);
+  font-size: 12px;
 }
 
-.segmentButton:hover,
+.segmentButton:hover {
+  color: var(--h-text);
+  background: transparent;
+}
+
 .actionButton:hover,
 .toggleButton:hover,
 .actionLink:hover {
   color: var(--h-text);
   border-color: var(--h-line);
-  background: var(--h-bg-soft);
+  background: var(--h-fill-subtle);
 }
 
 .segmentButton[data-active="true"] {
   color: var(--h-text);
-  background: var(--h-bg-pane);
-  border-color: var(--h-line);
-  /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
-  -webkit-text-stroke: var(--h-active-text-stroke);
+  background: var(--h-bg-thumb);
+  box-shadow: var(--h-shadow-thumb);
+  font-weight: 500;
 }
 
 .searchBox {

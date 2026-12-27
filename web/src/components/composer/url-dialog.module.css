@@ -107,7 +107,7 @@
   height: 72px;
   border-radius: var(--h-radius-sm);
   overflow: hidden;
-  background: var(--h-bg);
+  background: var(--h-bg-pane);
   border: 1px solid var(--h-line-soft);
 }
 

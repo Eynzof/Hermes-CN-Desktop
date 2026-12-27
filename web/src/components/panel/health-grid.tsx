@@ -1,9 +1,11 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import {
   Activity,
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   FolderOpen,
   RefreshCw,
   ServerCog,
@@ -288,6 +290,7 @@ function MetricCard({ metric }: { metric: HealthMetric }) {
 
 export function HealthGrid({ variant = "compact" }: HealthGridProps) {
   const navigate = useNavigate();
+  const [expandedAll, setExpandedAll] = useState(false);
   const statusQuery = useStatus();
   const modelInfoQuery = useModelInfo();
   const configQuery = useConfig();
@@ -442,7 +445,7 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
         id: "skills",
         group: "extensions",
         label: "Skills",
-        tone: skillsQuery.isError ? "err" : skills ? (skillsEnabled > 0 ? "ok" : "warn") : "warn",
+        tone: skillsQuery.isError ? "err" : skills ? "ok" : "warn",
         value: skillsQuery.isError ? "读取失败" : skills ? `${skillsEnabled} 个已启用` : "检测中",
         sub: skills ? `共 ${skillsTotal} 个` : "正在读取技能列表…",
         detail: skillsEnabled > 0
@@ -453,7 +456,7 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
         id: "mcp",
         group: "extensions",
         label: "MCP 服务",
-        tone: mcpQuery.isError ? "err" : mcp ? (mcpTotal === 0 ? "warn" : "ok") : "warn",
+        tone: mcpQuery.isError ? "err" : mcp ? "ok" : "warn",
         value: mcpQuery.isError ? "读取失败" : mcp ? `${mcpEnabled} / ${mcpTotal}` : "检测中",
         sub: mcpQuery.isError ? "请重启内核" : mcp ? (mcpTotal === 0 ? "未配置" : `共 ${mcpTotal} 个`) : "正在读取 MCP 列表…",
         detail: mcpQuery.isError
@@ -651,19 +654,35 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
     );
   }
 
+  const visibleCompactItems = expandedAll ? health.items : attentionItems;
+
   return (
     <section className={s.root} data-variant="compact">
-      <div className={s.compactHead} data-tone={health.overallTone}>
+      <button
+        type="button"
+        className={s.compactHead}
+        data-tone={health.overallTone}
+        data-expanded={expandedAll ? "true" : undefined}
+        aria-expanded={expandedAll}
+        onClick={() => setExpandedAll((prev) => !prev)}
+      >
         <div className={s.compactMain}>
           <Dot tone={health.overallTone} />
           <span className={s.compactTitle}>{health.summaryLabel}</span>
           <span className={s.compactSub}>{health.summarySub}</span>
         </div>
-        <span className={s.compactMeta}>实时状态</span>
-      </div>
-      <div className={s.itemGrid}>
-        {health.items.map((item) => <HealthItemCard key={item.id} item={item} onNavigate={navigate} />)}
-      </div>
+        <span className={s.compactMeta}>
+          <span>{expandedAll ? "收起详情" : "展开全部"}</span>
+          {expandedAll ? <ChevronUp size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
+        </span>
+      </button>
+      {visibleCompactItems.length > 0 ? (
+        <div className={s.itemGrid}>
+          {visibleCompactItems.map((item) => (
+            <HealthItemCard key={item.id} item={item} onNavigate={navigate} />
+          ))}
+        </div>
+      ) : null}
     </section>
   );
 }
