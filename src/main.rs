@@ -878,6 +878,7 @@ fn main() {
             {
                 configure_macos_titlebar(&main_window);
                 configure_macos_high_refresh_rate(&main_window);
+                hermes_agent_cn::macos_wheel::install(&main_window);
             }
             #[cfg(not(target_os = "macos"))]
             let _ = &main_window;
@@ -1450,6 +1451,8 @@ fn main() {
                 tray::note_main_window_shown(tauri::Manager::app_handle(window));
             }
             tauri::WindowEvent::Destroyed if window.label() == tray::MAIN_WINDOW_LABEL => {
+                #[cfg(target_os = "macos")]
+                hermes_agent_cn::macos_wheel::uninstall();
                 log::info!("Main window destroyed");
             }
             _ => {}

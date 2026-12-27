@@ -2059,6 +2059,7 @@ dependencies = [
  "aes-gcm",
  "arboard",
  "base64 0.22.1",
+ "block2",
  "bytes",
  "cookie",
  "dirs",
