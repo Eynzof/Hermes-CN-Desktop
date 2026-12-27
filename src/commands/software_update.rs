@@ -190,6 +190,16 @@ fn change(persist: bool, update: impl FnOnce(&mut UpdateRecord)) -> SoftwareUpda
     state
 }
 
+/// Refresh the on-disk `HERMES_WEBAPP_DIST` (`webapp-dist/active/`) tree after
+/// unified Track-B UI apply, restore, or rollback so browser Webapp clients see
+/// the updated or rolled-back UI immediately without a Gateway restart (#20).
+fn sync_webapp_dist_after_ui_change(app: Option<&AppHandle>) {
+    let resource_dir = app.and_then(|handle| handle.path().resource_dir().ok());
+    if let Err(err) = crate::process::webapp_dist::sync_webapp_dist(resource_dir.as_deref()) {
+        log::warn!("Failed to refresh webapp-dist after unified UI update/rollback: {err}");
+    }
+}
+
 // Call before creating the WebView: an unacknowledged UI must never prevent
 // the recovery screen from loading after a process interruption.
 pub fn initialize(app: AppHandle) {
@@ -197,6 +207,9 @@ pub fn initialize(app: AppHandle) {
     let record = read_record();
     if record.awaiting_ui {
         let result = ui_update::restore_ui_record(record.previous_ui.as_ref());
+        if result.is_ok() {
+            sync_webapp_dist_after_ui_change(APP.get());
+        }
         change(true, |r| {
             r.awaiting_ui = false;
             r.state.reload_required = false;
@@ -706,6 +719,7 @@ pub async fn software_update_apply(
             change(true, |r| r.awaiting_ui = false);
             return Ok(fail(result.error.unwrap_or_default()));
         }
+        sync_webapp_dist_after_ui_change(Some(&app));
         let snapshot = change(true, |r| r.state.reload_required = true);
         tokio::spawn(async move {
             // Keep the shared operation lock until the rendered build has
@@ -718,6 +732,9 @@ pub async fn software_update_apply(
             let record = read_record();
             if record.awaiting_ui {
                 let restored = ui_update::restore_ui_record(record.previous_ui.as_ref());
+                if restored.is_ok() {
+                    sync_webapp_dist_after_ui_change(Some(&app));
+                }
                 change(true, |r| {
                     r.awaiting_ui = false;
                     r.state.reload_required = false;
@@ -798,6 +815,7 @@ pub async fn software_update_rollback(
         if !result.ok {
             return Ok(fail(result.error.unwrap_or_default()));
         }
+        sync_webapp_dist_after_ui_change(Some(&app));
     }
     let _ = APP.set(app);
     Ok(change(true, |r| {
@@ -817,5 +835,51 @@ mod tests {
         assert_eq!(issue.code, "verification_failed");
         assert!(!issue.message.contains("SHA"));
         assert!(issue.detail.contains("expected a"));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn sync_webapp_dist_after_ui_change_materializes_active_ui_bundle() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+        std::env::remove_var("HERMES_DESKTOP_WEBAPP_DIST_DIR");
+
+        let version_dir = tmp.path().join("ui").join("versions").join("9.9.9-ui.1");
+        std::fs::create_dir_all(version_dir.join("assets")).unwrap();
+        std::fs::write(
+            version_dir.join("index.html"),
+            "<html data-ui='9.9.9'></html>",
+        )
+        .unwrap();
+        std::fs::write(version_dir.join("assets/main-999.js"), "console.log(999);").unwrap();
+
+        let rec = ui_update::UiInstallRecord {
+            schema_version: 1,
+            ui_version: "9.9.9-ui.1".to_string(),
+            app_version_floor: env!("CARGO_PKG_VERSION").to_string(),
+            channel: "stable".to_string(),
+            path: version_dir.to_string_lossy().to_string(),
+            sha256: "0".repeat(64),
+            source: "update-channel".to_string(),
+            installed_at: "2026-12-27T00:00:00Z".to_string(),
+            previous_ui_version: None,
+        };
+        std::fs::create_dir_all(tmp.path().join("ui")).unwrap();
+        std::fs::write(
+            tmp.path().join("ui").join("current.json"),
+            serde_json::to_string(&rec).unwrap(),
+        )
+        .unwrap();
+
+        sync_webapp_dist_after_ui_change(None);
+
+        let active = crate::process::webapp_dist::active_webapp_dist_dir();
+        assert_eq!(
+            std::fs::read_to_string(active.join("index.html")).unwrap(),
+            "<html data-ui='9.9.9'></html>"
+        );
+        assert!(active.join("assets/main-999.js").is_file());
+
+        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
     }
 }

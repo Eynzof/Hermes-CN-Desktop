@@ -7,6 +7,11 @@
 // 查询参数，从最后一帧续上。
 
 import { runtime } from "@/lib/runtime";
+import {
+  buildPluginWebappSubprotocols,
+  buildWebappWsTarget,
+  mintWebappSocketTicket,
+} from "@/lib/webapp-auth";
 
 export interface KanbanEventsQuery {
   /** 看板 slug；'' = 内核当前看板。 */
@@ -58,6 +63,43 @@ function parse(raw: unknown): unknown {
 }
 
 function nativeChannel(query: KanbanEventsQuery, handlers: ChannelHandlers): Channel {
+  if (runtime.isGatewayWebapp()) {
+    let ws: WebSocket | null = null;
+    let done = false;
+    void (async () => {
+      try {
+        const { ticket } = await mintWebappSocketTicket("plugin", {
+          plugin: "kanban",
+          profile: runtime.getCurrentProfile(),
+        });
+        if (done) return;
+        const target = new URL(buildWebappWsTarget(KANBAN_EVENTS_PATH));
+        if (query.board) target.searchParams.set("board", query.board);
+        if (query.since !== undefined) target.searchParams.set("since", String(query.since));
+        ws = new WebSocket(target.toString(), buildPluginWebappSubprotocols(ticket));
+        ws.onopen = () => handlers.onOpen();
+        ws.onmessage = (event) => handlers.onMessage(parse(event.data));
+        ws.onclose = (event) => {
+          if (done) return;
+          done = true;
+          handlers.onClose(event.code);
+        };
+      } catch (err) {
+        if (done) return;
+        done = true;
+        const status = (err as { status?: number } | null)?.status;
+        handlers.onClose(status === 401 ? 4401 : status === 403 ? 4403 : undefined);
+      }
+    })();
+    return {
+      close() {
+        done = true;
+        try {
+          ws?.close();
+        } catch {}
+      },
+    };
+  }
   let ws: WebSocket;
   try {
     ws = new WebSocket(kanbanEventsUrl(runtime.getGatewayUrl(), query));

@@ -25,6 +25,8 @@ static/bundled-runtime/*
 !static/bundled-runtime/.gitkeep
 static/dashboard/*
 !static/dashboard/.gitkeep
+static/webapp-dist/*
+!static/webapp-dist/.gitkeep
 static/bundled-skills/*
 !static/bundled-skills/.gitkeep
 static/bundled-plugins/*

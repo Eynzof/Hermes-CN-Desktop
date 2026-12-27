@@ -1,6 +1,7 @@
 import { getDefaultStore } from "jotai";
 import { runtime } from "./runtime";
 import { debugBus } from "./debug-bus";
+import { handleWebappUnauthenticatedResponse } from "./webapp-auth";
 import { activeProfileAtom } from "@/stores/ui";
 import { AttachmentUploadResult } from "@hermes/protocol";
 import { ensureBackendCompatible } from "./version-check";
@@ -145,11 +146,13 @@ export async function fetchJSON<T>(
   }
 
   const res = await fetch(runtime.getApiUrl(path), {
+    credentials: "same-origin",
     ...init,
     headers: authHeaders(init?.headers as Record<string, string>),
   });
   if (!res.ok) {
     const body = await res.text();
+    handleWebappUnauthenticatedResponse(res.status, body);
     reportRestFailure(init?.method ?? "GET", path, res.status, body);
     throw new Error(`HTTP ${res.status}: ${body}`);
   }
@@ -390,10 +393,14 @@ export async function uploadAttachmentFile(
     form.append("file", file, file.name);
 
     const xhr = new XMLHttpRequest();
+    const baseUploadRoute = runtime.isGatewayWebapp() ? "/api/chat/file-upload" : "/api/upload";
     const uploadPath = explicitTargetProfile
-      ? `/api/upload?profile=${encodeURIComponent(explicitTargetProfile)}`
-      : "/api/upload";
+      ? `${baseUploadRoute}?profile=${encodeURIComponent(explicitTargetProfile)}`
+      : baseUploadRoute;
     xhr.open("POST", runtime.getApiUrl(uploadPath));
+    if (runtime.isGatewayWebapp()) {
+      xhr.withCredentials = true;
+    }
     const headers = authOnlyHeaders();
     Object.entries(headers).forEach(([key, value]) => xhr.setRequestHeader(key, value));
 
@@ -404,6 +411,7 @@ export async function uploadAttachmentFile(
     xhr.onerror = () => reject(new Error("附件上传失败"));
     xhr.onload = () => {
       if (xhr.status < 200 || xhr.status >= 300) {
+        handleWebappUnauthenticatedResponse(xhr.status, xhr.responseText);
         reject(new Error(`HTTP ${xhr.status}: ${xhr.responseText}`));
         return;
       }
@@ -444,9 +452,15 @@ export async function uploadKanbanAttachment(
   form.append("file", file, file.name);
   const query = board ? `?board=${encodeURIComponent(board)}` : "";
   const path = `/api/plugins/kanban/tasks/${encodeURIComponent(taskId)}/attachments${query}`;
-  const res = await fetch(runtime.getApiUrl(path), { method: "POST", headers: authOnlyHeaders(), body: form });
+  const res = await fetch(runtime.getApiUrl(path), {
+    method: "POST",
+    credentials: runtime.isGatewayWebapp() ? "same-origin" : undefined,
+    headers: authOnlyHeaders(),
+    body: form,
+  });
   if (!res.ok) {
     const body = await res.text();
+    handleWebappUnauthenticatedResponse(res.status, body);
     reportRestFailure("POST", path, res.status, body);
     throw new Error(`HTTP ${res.status}: ${body}`);
   }

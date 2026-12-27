@@ -169,6 +169,9 @@ pub async fn acquire_managed_backend(
     if let Err(err) = runtime::sync_runtime_resources_if_available(resource_dir.as_deref()) {
         log::warn!("Failed to sync bundled runtime resources: {}", err);
     }
+    if let Err(err) = crate::process::webapp_dist::sync_webapp_dist(resource_dir.as_deref()) {
+        log::warn!("Failed to sync CN Webapp dist: {}", err);
+    }
 
     emit_runtime_status(app, "starting-dashboard", "正在启动内核服务...");
     crate::process::managed_gateway::ensure_managed_backend(options)

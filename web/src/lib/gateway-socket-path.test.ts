@@ -34,7 +34,7 @@ class MockNativeSocket {
   static throwOnConstruct = false;
   readyState = 0;
   private listeners = new Map<string, Array<() => void>>();
-  constructor(public url: string) {
+  constructor(public url: string, public protocols?: string | string[]) {
     if (MockNativeSocket.throwOnConstruct) {
       throw new Error("SecurityError: blocked");
     }
@@ -68,7 +68,10 @@ class MockNativeSocket {
 interface FakeWindow {
   location: { search: string; href: string };
   __TAURI_INTERNALS__?: unknown;
-  __HERMES_RUNTIME__?: { connectionMode?: "managed" | "local" | "remote" };
+  __HERMES_RUNTIME__?: {
+    connectionMode?: "managed" | "local" | "remote";
+    nativeGateway?: boolean;
+  };
 }
 
 let fakeWindow: FakeWindow;
@@ -209,6 +212,22 @@ describe("createGatewaySocket path selection", () => {
     const { mod } = await loadModule({ HERMES_WS_PATH_LEARNED: "native" });
     const socket = mod.createGatewaySocket(URL);
     expect(socket).toBeInstanceOf(MockNativeSocket);
+  });
+
+  it("forwards WebSocket subprotocols off Tauri for CN Webapp ticket auth (F-01)", async () => {
+    delete fakeWindow.__TAURI_INTERNALS__;
+    const { mod } = await loadModule();
+    const protocols = ["hermes-gateway-v1", "hermes-gateway-ticket.abc123"];
+    const socket = mod.createGatewaySocket("ws://192.168.1.10:9121/api/ws", protocols) as unknown as MockNativeSocket;
+    expect(socket).toBeInstanceOf(MockNativeSocket);
+    expect(socket.protocols).toEqual(protocols);
+  });
+
+  it("forces the Rust relay on Tauri when connected to a native local Gateway (F-01)", async () => {
+    fakeWindow.__HERMES_RUNTIME__ = { connectionMode: "managed", nativeGateway: true };
+    const { mod } = await loadModule({ HERMES_WS_PATH_LEARNED: "native" });
+    const socket = mod.createGatewaySocket("ws://127.0.0.1:9121/api/ws");
+    expect(socket).toBeInstanceOf(FakeRelaySocket);
   });
 
   it("clears the learned value and reverts to native when the relay keeps failing", async () => {

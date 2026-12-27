@@ -5,6 +5,10 @@ import { setExplicitProfileRouting } from "./session-profile";
 import { CanonicalSessionTracker } from "./gateway-canonical";
 import { executeCanonicalRequest } from "./gateway-canonical-rpc";
 import { installGatewayWakeListeners } from "./gateway-wake";
+import {
+  connectWebappWithTicket,
+  handleWebappUnauthenticatedResponse,
+} from "./webapp-auth";
 import { assertCompatible, ensureBackendCompatible, getVersionCheckState, resetVersionCheck } from "./version-check";
 import {
   METHOD_NOT_FOUND,
@@ -66,7 +70,7 @@ export interface GatewayConnectOptions {
 // 与原生 WebSocket 构造签名一致的工厂。默认直接 new WebSocket;打包态 webview
 // 开不了 ws://127.0.0.1 时换成 Rust 中继 socket(gateway-relay-socket.ts),
 // 两条路径线协议完全相同,客户端其余逻辑无感。
-export type GatewaySocketFactory = (url: string) => WebSocket;
+export type GatewaySocketFactory = (url: string, protocols?: string | string[]) => WebSocket;
 
 const EVENT_IDENTITY_KEYS = ["turn_id", "message_id", "client_message_id", "session_seq"] as const;
 
@@ -90,7 +94,7 @@ export class GatewayClient {
   private readonly socketFactory: GatewaySocketFactory;
 
   constructor(socketFactory?: GatewaySocketFactory) {
-    this.socketFactory = socketFactory ?? ((url) => new WebSocket(url));
+    this.socketFactory = socketFactory ?? ((url, protocols) => (protocols ? new WebSocket(url, protocols) : new WebSocket(url)));
   }
 
   private ws: WebSocket | null = null;
@@ -150,8 +154,22 @@ export class GatewayClient {
   }
 
   private compatibilityConnectPromise: Promise<void> | null = null;
+  private webappConnectPromise: Promise<void> | null = null;
 
   connect(options?: GatewayConnectOptions | number): Promise<void> {
+    if (runtime.isGatewayWebapp()) {
+      if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve();
+      if (this.connectPromise) return this.connectPromise;
+      if (this.webappConnectPromise) return this.webappConnectPromise;
+      this.intentionalClose = false;
+      const p = connectWebappWithTicket(runtime.getCurrentProfile(), {
+        isClosed: () => this.intentionalClose,
+        dial: (protocols) => this.connectVerified(options, protocols),
+        onAuthDenied: () => { this.authSuspended = true; this.cancelReconnect(); },
+        onRetryableError: () => { this.setState("error"); this.scheduleReconnect(); },
+      }).finally(() => { if (this.webappConnectPromise === p) this.webappConnectPromise = null; });
+      return (this.webappConnectPromise = p);
+    }
     const version = getVersionCheckState();
     if (runtime.platform === "web" || version.kind === "ok" || version.kind === "deferred") {
       return this.connectVerified(options);
@@ -168,7 +186,7 @@ export class GatewayClient {
     return this.compatibilityConnectPromise;
   }
 
-  private connectVerified(options?: GatewayConnectOptions | number): Promise<void> {
+  private connectVerified(options?: GatewayConnectOptions | number, protocols?: string[]): Promise<void> {
     if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve();
     if (this.connectPromise) return this.connectPromise;
 
@@ -239,7 +257,7 @@ export class GatewayClient {
       // runtime reconnect / profile-switch helpers in runtime.ts.
       try {
         assertCompatible();
-        ws = this.socketFactory(runtime.getGatewayUrl());
+        ws = this.socketFactory(runtime.getGatewayUrl(), protocols);
       } catch (e) {
         syncConnectFailed = true;
         this.connectPromise = null;
@@ -281,6 +299,9 @@ export class GatewayClient {
         if (code === 4401 || code === 4403) {
           this.authSuspended = true;
           this.cancelReconnect();
+          if (code === 4401 && runtime.isGatewayWebapp() && runtime.isAuthRequired()) {
+            handleWebappUnauthenticatedResponse(401, '{"error":"session_expired"}');
+          }
           this.emit({
             type: "gateway.auth_required",
             payload: { code, reason: ev?.reason ?? null },

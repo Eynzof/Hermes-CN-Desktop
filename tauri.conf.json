@@ -5,7 +5,7 @@
   "identifier": "cn.org.hermesagent.desktop",
   "build": {
     "beforeDevCommand": "pnpm --filter @hermes/web dev",
-    "beforeBuildCommand": "pnpm --filter @hermes/web build:desktop",
+    "beforeBuildCommand": "pnpm --filter @hermes/web build:desktop && node scripts/stage-webapp-dist.mjs --skip-build",
     "devUrl": "http://localhost:9545",
     "frontendDist": "./web/dist"
   },
@@ -49,6 +49,7 @@
     "licenseFile": "legal/EULA.zh-CN.rtf",
     "resources": {
       "static/bundled-runtime/": "bundled-runtime/",
+      "static/webapp-dist/": "webapp-dist/",
       "static/dashboard/": "dashboard/",
       "static/bundled-skills/": "bundled-skills/",
       "static/bundled-plugins/": "bundled-plugins/",

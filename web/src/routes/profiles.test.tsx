@@ -26,11 +26,14 @@ const mocks = vi.hoisted(() => ({
   setupCmdMutateAsync: vi.fn(),
   profiles: [] as ProfileSummary[],
   active: "default",
+  serverActive: null as { active: string; current: string } | null,
+  nativeGateway: false,
+  gatewayWebapp: false,
 }));
 
 vi.mock("@/hooks/use-profiles", () => ({
   useActiveProfile: () => ({
-    data: { active: mocks.active, current: mocks.active },
+    data: mocks.serverActive ?? { active: mocks.active, current: mocks.active },
     error: null,
     isError: false,
     isLoading: false,
@@ -110,6 +113,8 @@ vi.mock("@/components/profiles/profile-model-select", async (importOriginal) => 
 vi.mock("@/lib/runtime", () => ({
   runtime: {
     isAttached: () => false,
+    isNativeGateway: () => mocks.nativeGateway,
+    isGatewayWebapp: () => mocks.gatewayWebapp,
     platform: "darwin",
   },
 }));
@@ -179,6 +184,9 @@ beforeEach(() => {
   resetSoulStoresForTests();
   setSoulStoreBackendForTests(createMemoryBackend());
   mocks.active = "default";
+  mocks.serverActive = null;
+  mocks.nativeGateway = false;
+  mocks.gatewayWebapp = false;
   mocks.profiles = [defaultProfile, archivistProfile];
   mocks.setActiveMutate.mockReset();
   mocks.updateDescMutateAsync.mockReset().mockResolvedValue({ ok: true, description: "" });
@@ -369,5 +377,22 @@ describe("ProfilesRoute Master-Detail workbench", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "archivist 的操作" }));
     expect(await screen.findByRole("menuitem", { name: /编辑人格（SOUL\.md）/ })).toBeTruthy();
+  });
+
+  it("derives active/current from activeProfileName in canonical/Webapp mode so switching back to default works (#19)", async () => {
+    mocks.nativeGateway = true;
+    mocks.gatewayWebapp = true;
+    // Simulate soft-switched to `archivist` while server `/api/profiles/active` still reports `default`.
+    mocks.active = "archivist";
+    mocks.serverActive = { active: "default", current: "default" };
+
+    renderRoute("/profiles?profile=default");
+    await screen.findByLabelText("人格（SOUL.md）");
+
+    // Must allow switching back to `default` (not treat `default` as already active).
+    fireEvent.click(screen.getByRole("button", { name: "切换为当前档案" }));
+    const switchDialog = await screen.findByRole("dialog");
+    fireEvent.click(within(switchDialog).getByRole("button", { name: "确认切换" }));
+    expect(mocks.setActiveMutate).toHaveBeenCalledWith("default", expect.any(Object));
   });
 });

@@ -32,6 +32,7 @@ export const PREFERENCES_ROUTES = [
 
 export const ENGINE_ROUTES = [
   "/connection",
+  "/webapp-access",
   "/background",
   "/kernel",
   "/config",

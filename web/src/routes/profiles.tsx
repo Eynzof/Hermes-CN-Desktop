@@ -4,6 +4,7 @@ import { Button, LoadingState } from "@hermes/shared-ui";
 import type { ProfileSummary } from "@hermes/protocol";
 import {
   useActiveProfile,
+  useActiveProfileName,
   useProfiles,
   useProfileSetupCommand,
   useSetActiveProfile,
@@ -12,6 +13,7 @@ import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { botMetaOf, type RosterProfile } from "@/lib/bots/roster";
 import { runtime } from "@/lib/runtime";
 import { ProfilesPersonaHubTabs } from "@/components/app-shell/config-hub-tabs";
+import { isExplicitProfileRouting } from "@/lib/session-profile";
 import { TopBar } from "@/components/top-bar/top-bar";
 import {
   ActiveCurrentBanner,
@@ -39,6 +41,7 @@ export function ProfilesRoute() {
 
   const profilesQuery = useProfiles();
   const activeQuery = useActiveProfile();
+  const activeProfileName = useActiveProfileName();
   const setActive = useSetActiveProfile();
   const setupCmd = useProfileSetupCommand();
   const profileDisplay = useProfileDisplayResolver();
@@ -59,11 +62,24 @@ export function ProfilesRoute() {
   const [switchError, setSwitchError] = useState<string | null>(null);
 
   const profiles = useMemo(() => profilesQuery.data ?? [], [profilesQuery.data]);
-  const active = activeQuery.data?.active ?? "default";
-  const current = activeQuery.data?.current ?? active;
-  const isLoading = profilesQuery.isLoading || activeQuery.isLoading;
-  const isError = profilesQuery.isError || activeQuery.isError;
-  const errorObj = profilesQuery.error || activeQuery.error;
+  // Under canonical/Webapp multiplexed gateways, soft-switches update
+  // `activeProfileAtom` locally while `/api/profiles/active` remains the
+  // process boot default. Derive both `active` and `current` from
+  // `activeProfileName` so switching back to `default` works and
+  // ActiveCurrentBanner does not drift (#19).
+  const isCanonicalSoftSwitch =
+    isExplicitProfileRouting() ||
+    Boolean(runtime.isNativeGateway?.()) ||
+    Boolean(runtime.isGatewayWebapp?.());
+  const active = isCanonicalSoftSwitch
+    ? activeProfileName
+    : (activeQuery.data?.active ?? "default");
+  const current = isCanonicalSoftSwitch
+    ? activeProfileName
+    : (activeQuery.data?.current ?? active);
+  const isLoading = profilesQuery.isLoading || (!isCanonicalSoftSwitch && activeQuery.isLoading);
+  const isError = profilesQuery.isError || (!isCanonicalSoftSwitch && activeQuery.isError);
+  const errorObj = profilesQuery.error || (!isCanonicalSoftSwitch ? activeQuery.error : null);
 
   // 路由带 ?profile= 进来时聚焦目标档案。
   useEffect(() => {
@@ -150,9 +166,11 @@ export function ProfilesRoute() {
     commitSelectProfile(pendingSwitchTarget);
   };
 
+  const switchBlockedByAttached = runtime.isAttached() && !isCanonicalSoftSwitch;
+
   const handleSetActive = (name: string) => {
     if (name === active) return;
-    if (runtime.isAttached()) {
+    if (switchBlockedByAttached) {
       setSwitchError("当前正在使用外部 Hermes，桌面端无法替它切换档案。");
       setDialog(null);
       return;
@@ -278,7 +296,7 @@ export function ProfilesRoute() {
                   setActive.isPending && setActive.variables === selectedProfile.name
                 }
                 switchDisabled={setActive.isPending}
-                isAttached={runtime.isAttached()}
+                isAttached={switchBlockedByAttached}
                 followDefaultModel={selectedFollowDefaultModel}
                 onRequestSwitchActive={() =>
                   setDialog({ kind: "switch", profile: selectedProfile })

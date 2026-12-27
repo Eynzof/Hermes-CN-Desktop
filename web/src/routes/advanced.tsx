@@ -17,6 +17,7 @@ import {
   ThemeSection,
 } from "./settings";
 import { ConnectionSection } from "./settings-connection-section";
+import { WebappAccessSection } from "./settings-webapp-access-section";
 import { EnvironmentSection } from "./environment";
 import { EnvVarsSection } from "./env-vars";
 
@@ -26,6 +27,7 @@ type AdvancedSection =
   | "security"
   | "config"
   | "connection"
+  | "webapp-access"
   | "kernel"
   | "env"
   | "env-vars"
@@ -37,6 +39,7 @@ const SECTION_PATHS: Record<AdvancedSection, string> = {
   security: "/security",
   config: "/config",
   connection: "/connection",
+  "webapp-access": "/webapp-access",
   kernel: "/kernel",
   env: "/env",
   "env-vars": "/env-vars",
@@ -49,6 +52,7 @@ const LEGACY_SECTION_PATHS: Record<string, AdvancedSection> = {
   "/advanced/security": "security",
   "/advanced/config": "config",
   "/advanced/connection": "connection",
+  "/advanced/webapp-access": "webapp-access",
   "/advanced/kernel": "kernel",
   "/advanced/env": "env",
   "/advanced/env-vars": "env-vars",
@@ -82,6 +86,7 @@ const SECTION_META: Record<AdvancedSection, { title: string; sub: string; tabs: 
   notifications: { ...PREFERENCES_SHELL, tabs: <PreferencesTabs active="notifications" /> },
   security: { ...PREFERENCES_SHELL, tabs: <PreferencesTabs active="security" /> },
   connection: { ...ENGINE_SHELL, tabs: <EngineTabs active="connection" /> },
+  "webapp-access": { ...ENGINE_SHELL, tabs: <EngineTabs active="connection" /> },
   kernel: { ...ENGINE_SHELL, tabs: <EngineTabs active="kernel" /> },
   config: { ...ENGINE_SHELL, tabs: <EngineTabs active="config" /> },
   "env-vars": { ...ENGINE_SHELL, tabs: <EngineTabs active="env-vars" /> },
@@ -135,6 +140,7 @@ export function AdvancedRoute() {
       {section === "security" && <SecuritySection showHeading={false} />}
       {section === "config" && <ConfigSection showHeading={false} />}
       {section === "connection" && <ConnectionSection showHeading={false} />}
+      {section === "webapp-access" && <WebappAccessSection />}
       {section === "kernel" && <KernelSection showHeading={false} />}
       {section === "env" && <EnvironmentSection showHeading={false} />}
       {section === "env-vars" && <EnvVarsSection />}

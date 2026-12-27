@@ -3,6 +3,7 @@ import { ImDesktopIcon, ImMobileIcon, NavExternalIcon } from "@hermes/icons";
 import { useTheme } from "@hermes/shared-ui";
 import { buildArtifactSandboxUrl, type ArtifactSandboxInfo } from "@hermes/protocol";
 import { openArtifactUrlInBrowser } from "@/hooks/use-artifacts";
+import { runtime } from "@/lib/runtime";
 import {
   injectInlineHtmlTheme,
   postArtifactThemeToIframe,
@@ -71,9 +72,40 @@ export function PageRenderer({
     return injectInlineHtmlTheme(htmlContent, initialThemeRef.current.theme);
   }, [htmlContent, sandboxUrl]);
 
+  const iframeLoadedRef = useRef(false);
+  const useWebappPreviewShell = !sandboxUrl && runtime.isGatewayWebapp() && Boolean(fallbackSrcDoc);
+  const webappPreviewUrl = useWebappPreviewShell
+    ? `${runtime.getBasePath()}/assets/webapp-preview.html`
+    : null;
+
+  useEffect(() => {
+    iframeLoadedRef.current = false;
+  }, [webappPreviewUrl]);
+
   const syncTheme = useCallback(() => {
     postArtifactThemeToIframe(iframeRef.current, activeTheme);
   }, [activeTheme]);
+
+  const postPreviewDocument = useCallback(() => {
+    if (useWebappPreviewShell && fallbackSrcDoc && iframeRef.current?.contentWindow) {
+      iframeRef.current.contentWindow.postMessage(
+        { type: "hermes-preview-document", html: fallbackSrcDoc, scripts: true },
+        "*",
+      );
+    }
+  }, [fallbackSrcDoc, useWebappPreviewShell]);
+
+  const handleIframeLoad = useCallback(() => {
+    iframeLoadedRef.current = true;
+    postPreviewDocument();
+    syncTheme();
+  }, [postPreviewDocument, syncTheme]);
+
+  useEffect(() => {
+    if (iframeLoadedRef.current) {
+      postPreviewDocument();
+    }
+  }, [postPreviewDocument]);
 
   useEffect(() => {
     syncTheme();
@@ -139,11 +171,11 @@ export function PageRenderer({
           data-testid="artifact-page-iframe"
           data-viewport={viewport}
           title={title}
-          src={sandboxUrl ?? undefined}
-          srcDoc={sandboxUrl ? undefined : (fallbackSrcDoc ?? undefined)}
+          src={sandboxUrl ?? webappPreviewUrl ?? undefined}
+          srcDoc={sandboxUrl || webappPreviewUrl ? undefined : (fallbackSrcDoc ?? undefined)}
           sandbox={ARTIFACT_IFRAME_SANDBOX}
           referrerPolicy="no-referrer"
-          onLoad={syncTheme}
+          onLoad={handleIframeLoad}
         />
       </div>
     </>
