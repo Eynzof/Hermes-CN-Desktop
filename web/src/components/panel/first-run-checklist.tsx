@@ -8,8 +8,14 @@ import {
   CtrlCloseIcon,
 } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
+import { AgentBlobAvatar } from "@/components/bots/agent-avatar";
+import { useAgents, useProvisionChiefOfStaff } from "@/hooks/use-agents";
 import { useModelInfo } from "@/hooks/use-config";
 import { useStatus } from "@/hooks/use-status";
+import {
+  CHIEF_OF_STAFF_DEFAULT_BLOB,
+  CHIEF_OF_STAFF_PROFILE,
+} from "@/lib/bots/default-chief-of-staff";
 import {
   dismissOnboardingChecklist,
   resolveChecklistProgress,
@@ -51,6 +57,8 @@ export function FirstRunChecklist({
   const setPrefill = useSetAtom(composerPrefillAtom);
   const { data: modelInfo, isLoading: modelLoading } = useModelInfo();
   const { data: status } = useStatus();
+  const { profiles, isLoading: agentsLoading } = useAgents();
+  const provisionChief = useProvisionChiefOfStaff();
   const onboardingState = useOnboardingState();
   const [projects, setProjects] = useState<WorkspaceProject[]>(readWorkspaceProjects);
   const [bookmarkedWorkspaces, setBookmarkedWorkspaces] = useState<string[]>(
@@ -95,6 +103,10 @@ export function FirstRunChecklist({
 
   const modelName = modelInfo?.model ? formatFriendlyModelLabel(modelInfo.model) : "";
   const activeStep = !progress.hasModel ? 1 : !progress.hasSession ? 2 : 3;
+  const showChiefOfStaffPromo =
+    progress.hasModel &&
+    !agentsLoading &&
+    !profiles.some((profile) => profile.name === CHIEF_OF_STAFF_PROFILE);
 
   const handlePrefillPrompt = (prompt: string) => {
     setPrefill({ text: prompt, nonce: Date.now() });
@@ -275,6 +287,40 @@ export function FirstRunChecklist({
             </div>
           )}
         </div>
+
+        {showChiefOfStaffPromo && (
+          <div className={s.cosPromoRow} data-testid="checklist-chief-of-staff-promo">
+            <AgentBlobAvatar
+              agent={{ name: CHIEF_OF_STAFF_PROFILE, blob: CHIEF_OF_STAFF_DEFAULT_BLOB }}
+              size={28}
+            />
+            <div className={s.stepMain}>
+              <div className={s.stepTitleRow}>
+                <strong className={s.stepTitle}>启用默认「幕僚长」长期助理</strong>
+                <span className={s.optionalTag}>可选</span>
+              </div>
+              <p className={s.stepSub}>
+                独立长期记忆与常驻对话，自动沿用当前主模型，适合日常事项跟进与正式交付。
+              </p>
+              {provisionChief.error && (
+                <p className={s.cosPromoError} role="alert">
+                  启用失败：{provisionChief.error.message}
+                </p>
+              )}
+            </div>
+            <div className={s.stepActions}>
+              <Button
+                variant="outline"
+                size="sm"
+                loading={provisionChief.isPending}
+                data-testid="checklist-enable-chief-of-staff-btn"
+                onClick={() => provisionChief.mutate()}
+              >
+                一键启用默认幕僚长
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
       {pickerOpen ? (
         <WorkspacePickerModal

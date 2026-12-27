@@ -63,7 +63,9 @@ import {
 import { parseBuiltinComposerCommand } from "@/lib/builtin-commands";
 import { useAgents } from "@/hooks/use-agents";
 import { chatAgentOf, isFreshStartCommand } from "@/lib/bots/bot-chat";
+import { isChiefOfStaffAgent } from "@/lib/bots/default-chief-of-staff";
 import { BotChatNote } from "@/components/bots/bot-chat-note";
+import { ChiefOfStaffWelcome } from "@/components/bots/chief-of-staff-welcome";
 import { agentBlobOf, useAgentAvatarUrl } from "@/components/bots/agent-avatar";
 import { useChatBlobMotionState } from "@/components/bots/use-blob-motion-state";
 import { AssistantIdentityContext, type AssistantIdentity } from "@/components/chat/assistant-identity";
@@ -1189,6 +1191,11 @@ export function DetailRoute() {
                   onRetryError={runtimeIsBusy ? undefined : retryLastPrompt}
                   findExternal={find.timelineFindExternal}
                   messageActions={timelineMessageActions}
+                  emptyState={
+                    chatAgent && isChiefOfStaffAgent(chatAgent) ? (
+                      <ChiefOfStaffWelcome agent={chatAgent} onSelectPrompt={prefillComposerText} />
+                    ) : undefined
+                  }
                 />
                 </TraceChatContext.Provider>
               </ArtifactChatContext.Provider>

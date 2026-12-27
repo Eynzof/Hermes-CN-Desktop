@@ -32,6 +32,8 @@ vi.mock("@/components/profiles/profile-editors", () => ({
 import { AgentRosterSection } from "./agent-roster-section";
 import { TeammateCard } from "./teammate-card";
 import { BotChatNote } from "./bot-chat-note";
+import { ChiefOfStaffWelcome } from "./chief-of-staff-welcome";
+import { CHIEF_OF_STAFF_ICEBREAKERS } from "@/lib/bots/default-chief-of-staff";
 
 const agents = toAgents(parseRoster({
   profiles: [
@@ -301,5 +303,39 @@ describe("侧栏智能体行的菜单", () => {
     fireEvent.click(screen.getByRole("button", { name: "研究员 的操作" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /模型设置/ }));
     expect(screen.getByRole("dialog", { name: "改模型" }).textContent).toBe("alice");
+  });
+});
+
+describe("默认幕僚长 0-Token 空态破冰卡片", () => {
+  it("展示自定义称呼、开场白与 4 条破冰建议词，点击预填到输入框", () => {
+    const onSelectPrompt = vi.fn();
+    const [chief] = toAgents(parseRoster({
+      profiles: [
+        {
+          name: "chief-of-staff",
+          ui_meta: {
+            "hermes-bots": {
+              title: "大总管",
+              blob: "blob-20",
+              builtinTemplate: "chief-of-staff",
+              followDefaultModel: true,
+            },
+          },
+        },
+      ],
+    }));
+
+    render(<ChiefOfStaffWelcome agent={chief!} onSelectPrompt={onSelectPrompt} />);
+    expect(screen.getByTestId("chief-of-staff-welcome")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "大总管" })).toBeTruthy();
+    expect(screen.getByText("长期个人幕僚 · 记住你的工作背景与偏好")).toBeTruthy();
+
+    for (const item of CHIEF_OF_STAFF_ICEBREAKERS) {
+      const btn = screen.getByTestId(`chief-of-staff-icebreaker-${item.id}`);
+      expect(btn.textContent).toContain(item.label);
+      fireEvent.click(btn);
+      expect(onSelectPrompt).toHaveBeenCalledWith(item.prompt);
+    }
+    expect(onSelectPrompt).toHaveBeenCalledTimes(4);
   });
 });

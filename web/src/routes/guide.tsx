@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useSetAtom } from "jotai";
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Alert } from "@hermes/shared-ui";
 import { useCommunityFeed } from "@/hooks/use-community-feed";
 import { useModelInfo } from "@/hooks/use-config";
+import { useGateway } from "@/hooks/use-gateway";
+import {
+  CHIEF_OF_STAFF_DEFAULT_TITLE,
+  provisionDefaultChiefOfStaff,
+} from "@/lib/bots/default-chief-of-staff";
 import { openExternalUrl } from "@/lib/external-links";
 import {
   hasConfiguredModel,
@@ -10,10 +17,12 @@ import {
   markOnboardingSkipped,
   readOnboardingState,
   resolveInitialGuideStep,
+  setDefaultAgentSeed,
   setOnboardingLastStep,
   type OnboardingStep,
 } from "@/lib/onboarding-state";
 import { runtime } from "@/lib/runtime";
+import { activeSessionIdAtom } from "@/stores/ui";
 import { ExternalConnectionDrawer } from "@/components/onboarding/external-connection-drawer";
 import { OnboardingHeader } from "@/components/onboarding/onboarding-header";
 import { StepModelSetup } from "@/components/onboarding/step-model-setup";
@@ -28,6 +37,9 @@ function subscribeRuntime(listener: () => void) {
 
 export function GuideRoute() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const setActiveSessionId = useSetAtom(activeSessionIdAtom);
+  const { createSession, setSessionTitle } = useGateway();
   const [searchParams] = useSearchParams();
   const community = useCommunityFeed();
   const backendReady = useSyncExternalStore(subscribeRuntime, () => runtime.isBackendReady());
@@ -36,6 +48,10 @@ export function GuideRoute() {
 
   const replay = searchParams.get("replay") === "1";
   const explicitStep = searchParams.get("step");
+  const showChiefOfStaffCard = !replay && readOnboardingState().defaultAgentSeed === "unseeded";
+  const modelSavedInGuideRef = useRef(false);
+  const [createChiefOfStaff, setCreateChiefOfStaff] = useState(true);
+  const [chiefOfStaffTitle, setChiefOfStaffTitle] = useState(CHIEF_OF_STAFF_DEFAULT_TITLE);
 
   const [step, setStep] = useState<OnboardingStep>(() =>
     resolveInitialGuideStep({
@@ -130,18 +146,65 @@ export function GuideRoute() {
       setError("");
       try {
         await persistGuideState(outcome);
+        let destination = targetPath;
         if (!replay) {
-          if (outcome === "completed") markOnboardingCompleted();
-          else markOnboardingSkipped();
+          if (outcome === "completed") {
+            markOnboardingCompleted();
+            if (showChiefOfStaffCard) {
+              if (!createChiefOfStaff) {
+                setDefaultAgentSeed("skipped");
+              } else {
+                try {
+                  const seeded = await provisionDefaultChiefOfStaff({
+                    title: chiefOfStaffTitle,
+                    source: "onboarding",
+                    replay,
+                    sessionCreator: { createSession, setSessionTitle },
+                    queryClient,
+                  });
+                  const modelReady = hasModel || modelSavedInGuideRef.current;
+                  if (
+                    targetPath === "/" &&
+                    modelReady &&
+                    seeded.status === "created" &&
+                    seeded.route
+                  ) {
+                    if (seeded.sessionId) setActiveSessionId(seeded.sessionId);
+                    destination = seeded.route;
+                  }
+                } catch (provisionError) {
+                  // Never block entering the workbench; seed remains unseeded for manual retry.
+                  console.warn("引导结束时创建默认幕僚长失败，已跳过", provisionError);
+                }
+              }
+            }
+          } else {
+            markOnboardingSkipped();
+            if (readOnboardingState().defaultAgentSeed === "unseeded") {
+              setDefaultAgentSeed("skipped");
+            }
+          }
         }
-        navigate(targetPath, { replace: true });
+        navigate(destination, { replace: true });
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause));
       } finally {
         setBusy(false);
       }
     },
-    [navigate, persistGuideState, replay],
+    [
+      chiefOfStaffTitle,
+      createChiefOfStaff,
+      createSession,
+      hasModel,
+      navigate,
+      persistGuideState,
+      queryClient,
+      replay,
+      setActiveSessionId,
+      setSessionTitle,
+      showChiefOfStaffCard,
+    ],
   );
 
   const handleExternalApplied = useCallback(async () => {
@@ -205,7 +268,10 @@ export function GuideRoute() {
                 void leaveGuide("deferred", "/");
               }
             }}
-            onSaved={() => goStep(3)}
+            onSaved={() => {
+              modelSavedInGuideRef.current = true;
+              goStep(3);
+            }}
           />
         )}
 
@@ -213,6 +279,11 @@ export function GuideRoute() {
           <StepQuickTour
             replay={replay}
             busy={busy}
+            showChiefOfStaffCard={showChiefOfStaffCard}
+            createChiefOfStaff={createChiefOfStaff}
+            chiefOfStaffTitle={chiefOfStaffTitle}
+            onToggleChiefOfStaff={setCreateChiefOfStaff}
+            onChiefOfStaffTitleChange={setChiefOfStaffTitle}
             onBack={() => goStep(2)}
             onBindImNow={() => void leaveGuide("completed", "/im/feishu")}
             onFinish={() => void leaveGuide("completed", "/")}

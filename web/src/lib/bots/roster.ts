@@ -45,7 +45,9 @@ export interface BotMeta {
   color?: string;
   hidden?: boolean;
   created?: number;
-  /** 是否跟随默认档案的模型；用户手动修改此档案模型时需同步置为 false。 */
+  /** 内置模板标识（例如 `"chief-of-staff"`），供专属空态卡片等能力识别。 */
+  builtinTemplate?: string;
+  /** 是否在 `default` 保存主模型/非 IM 服务商密钥时自动跟随同步；用户手动改该智能体模型后置为 `false`。 */
   followDefaultModel?: boolean;
   [key: string]: unknown;
 }

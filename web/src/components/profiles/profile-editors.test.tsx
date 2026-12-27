@@ -13,6 +13,11 @@ import {
   setSoulStoreBackendForTests,
 } from "@/lib/soul-store";
 
+const profileMocks = vi.hoisted(() => ({
+  setModelMutate: vi.fn(),
+  detachFollowDefaultModel: vi.fn().mockResolvedValue(true),
+}));
+
 vi.mock("@/hooks/use-profiles", () => ({
   useActiveProfileName: () => "default",
   useDescribeProfileAuto: () => ({
@@ -21,13 +26,40 @@ vi.mock("@/hooks/use-profiles", () => ({
     isPending: false,
     mutate: vi.fn(),
   }),
-  useSetProfileModel: () => ({ isPending: false, mutate: vi.fn() }),
+  useSetProfileModel: () => ({
+    isPending: false,
+    isError: false,
+    error: null,
+    mutate: profileMocks.setModelMutate,
+  }),
   useUpdateProfileDescription: () => ({
     error: null,
     isError: false,
     isPending: false,
     mutate: vi.fn(),
   }),
+}));
+
+vi.mock("@/lib/bots/default-chief-of-staff", () => ({
+  detachFollowDefaultModel: (...args: unknown[]) => profileMocks.detachFollowDefaultModel(...args),
+}));
+
+vi.mock("./profile-model-select", () => ({
+  modelChoiceKey: (provider: string, model: string) => `${provider}::${model}`,
+  parseModelChoiceKey: (key: string) => {
+    const [provider, model] = key.split("::");
+    return provider && model ? { provider, model } : null;
+  },
+  useModelChoices: () => ({
+    loading: false,
+    choices: [{ key: "deepseek::deepseek-v4-flash", provider: "deepseek", model: "deepseek-v4-flash", label: "DeepSeek V4 Flash" }],
+  }),
+  ProfileModelSelect: ({ value, onChange }: { value: string; onChange: (next: string) => void }) => (
+    <select aria-label="模型选择" value={value} onChange={(e) => onChange(e.target.value)}>
+      <option value="">请选择</option>
+      <option value="deepseek::deepseek-v4-flash">DeepSeek V4 Flash</option>
+    </select>
+  ),
 }));
 
 vi.mock("@/lib/transport", () => ({
@@ -39,7 +71,7 @@ vi.mock("@/lib/transport", () => ({
   raceAbort: vi.fn(),
 }));
 
-import { ProfileSoulDialog } from "./profile-editors";
+import { ProfileModelDialog, ProfileSoulDialog } from "./profile-editors";
 
 const profile: ProfileSummary = {
   name: "reviewer",
@@ -117,5 +149,41 @@ describe("ProfileSoulDialog", () => {
     await screen.findByText(/有一份没保存的草稿/);
     fireEvent.click(screen.getByRole("button", { name: "恢复草稿" }));
     expect(textbox().value).toBe("# 上次没保存");
+  });
+});
+
+describe("ProfileModelDialog", () => {
+  it("detaches followDefaultModel when user manually saves an agent model", () => {
+    profileMocks.setModelMutate.mockReset();
+    profileMocks.detachFollowDefaultModel.mockClear();
+    profileMocks.setModelMutate.mockImplementation((_input, opts?: { onSuccess?: () => void }) => {
+      opts?.onSuccess?.();
+    });
+
+    const onClose = vi.fn();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ProfileModelDialog
+          profile={{ ...profile, name: "chief-of-staff" }}
+          onClose={onClose}
+        />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.change(screen.getByLabelText("模型选择"), {
+      target: { value: "deepseek::deepseek-v4-flash" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    expect(profileMocks.setModelMutate).toHaveBeenCalledWith(
+      { name: "chief-of-staff", provider: "deepseek", model: "deepseek-v4-flash" },
+      expect.any(Object),
+    );
+    expect(profileMocks.detachFollowDefaultModel).toHaveBeenCalledWith(
+      "chief-of-staff",
+      expect.objectContaining({ queryClient: qc }),
+    );
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

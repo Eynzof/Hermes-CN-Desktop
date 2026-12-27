@@ -10,6 +10,21 @@
   margin-bottom: 0;
 }
 
+.headerActions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.emptyActions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .banner {
   display: flex;
   align-items: center;

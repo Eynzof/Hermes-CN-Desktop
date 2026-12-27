@@ -640,7 +640,127 @@
   color: var(--h-text-3);
 }
 
+/* Onboarding Step 3 — Default Chief of Staff opt-in card */
+.cosCard {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px;
+  border-radius: var(--h-radius-md);
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
+  transition: border-color 0.14s ease, opacity 0.14s ease;
+}
+
+.cosCard[data-enabled="true"] {
+  border-color: var(--h-line-strong);
+}
+
+.cosCard[data-enabled="false"] {
+  background: var(--h-bg-soft);
+  opacity: 0.84;
+}
+
+.cosCardTop {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.cosCardBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cosCardHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cosToggleLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.cosCheckbox {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--h-accent);
+  cursor: pointer;
+}
+
+.cosTitle {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--h-text);
+}
+
+.cosBadge {
+  padding: 4px 8px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-fill-subtle);
+  color: var(--h-text-2);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.cosDesc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--h-text-2);
+}
+
+.cosRenameRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-left: 52px;
+}
+
+.cosRenameLabel {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--h-text-2);
+}
+
+.cosRenameInput {
+  width: 160px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--h-radius-sm);
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-input);
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: 12.5px;
+}
+
+.cosRenameInput:focus {
+  outline: none;
+  border-color: var(--h-accent);
+}
+
+.cosRenameHint {
+  font-size: 11.5px;
+  color: var(--h-text-3);
+}
+
 @media (max-width: 840px) {
+  .cosRenameRow {
+    padding-left: 0;
+  }
   .tourGrid,
   .twoColFields,
   .codingPlanGrid {

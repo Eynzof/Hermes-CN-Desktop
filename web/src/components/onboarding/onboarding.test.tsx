@@ -23,6 +23,10 @@ const mocks = vi.hoisted(() => ({
   setEnv: vi.fn().mockResolvedValue({ ok: true }),
   probeProvider: vi.fn(),
   setRuntimeModel: vi.fn().mockResolvedValue({ ok: true }),
+  createSession: vi.fn().mockResolvedValue("sess-cos-new"),
+  setSessionTitle: vi.fn().mockResolvedValue(undefined),
+  provisionChiefOfStaff: vi.fn(),
+  syncDefaultModel: vi.fn().mockResolvedValue({ syncedProfiles: [], skippedEnvKeys: [] }),
   probeChatCompletions: vi.fn(),
   probeAnthropic: vi.fn(),
   useOAuthProviders: vi.fn((_enabled?: boolean) => ({ data: [], isLoading: false })),
@@ -63,8 +67,19 @@ vi.mock("@/hooks/use-gateway", () => ({
   useGateway: () => ({
     probeProvider: mocks.probeProvider,
     setRuntimeModel: mocks.setRuntimeModel,
+    createSession: mocks.createSession,
+    setSessionTitle: mocks.setSessionTitle,
   }),
 }));
+
+vi.mock("@/lib/bots/default-chief-of-staff", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/bots/default-chief-of-staff")>();
+  return {
+    ...actual,
+    provisionDefaultChiefOfStaff: (...args: unknown[]) => mocks.provisionChiefOfStaff(...args),
+    syncDefaultModelToFollowingAgents: (...args: unknown[]) => mocks.syncDefaultModel(...args),
+  };
+});
 
 vi.mock("@/hooks/use-provider-catalog", () => ({
   useProviderCatalog: () => ({ catalog: BUILTIN_PROVIDER_CATALOG, message: "" }),
@@ -106,6 +121,7 @@ function wrap(node: React.ReactNode, initialEntry = "/guide") {
         <Routes>
           <Route path="/guide" element={node} />
           <Route path="/" element={<div data-testid="workbench-home">工作台主页</div>} />
+          <Route path="/tasks/:taskId" element={<div data-testid="chief-of-staff-chat">幕僚长常驻对话</div>} />
           <Route path="/im/feishu" element={<div data-testid="im-feishu">飞书接入</div>} />
         </Routes>
       </MemoryRouter>
@@ -124,6 +140,18 @@ beforeEach(() => {
   mocks.probeChatCompletions.mockReset();
   mocks.probeAnthropic.mockReset();
   mocks.setRuntimeModel.mockClear();
+  mocks.createSession.mockClear();
+  mocks.setSessionTitle.mockClear();
+  mocks.provisionChiefOfStaff.mockReset();
+  mocks.provisionChiefOfStaff.mockResolvedValue({
+    status: "created",
+    profile: "chief-of-staff",
+    title: "幕僚长",
+    sessionId: "sess-cos-new",
+    route: "/tasks/sess-cos-new?profile=chief-of-staff",
+    soulFallbackWritten: false,
+  });
+  mocks.syncDefaultModel.mockClear();
   mocks.useOAuthProviders.mockClear();
   mocks.oauthExcludeProviders = undefined;
   mocks.localDiscovery = {
@@ -252,12 +280,55 @@ describe("Onboarding v2 Step 1 / Step 2 / Step 3", () => {
 
     expect(screen.getByText(/截完图直接按 Ctrl\+V 粘贴/)).toBeTruthy();
     expect(screen.getByText(/任何页面按 Ctrl\+K（macOS 按 ⌘K）/)).toBeTruthy();
+    expect(screen.getByTestId("onboarding-chief-of-staff-card")).toBeTruthy();
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: /现在扫码绑定/ }));
     expect(onBind).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: /进入工作台，开始第一件事/ }));
     expect(onFinish).toHaveBeenCalledTimes(1);
+  });
+
+  it("GuideRoute Step 3 provisions default Chief of Staff with custom title and opens its chat when model is ready", async () => {
+    mocks.modelInfo = { model: "deepseek-v4-flash", provider: "deepseek", effective_context_length: 128000 };
+    wrap(<GuideRoute />, "/guide?step=3");
+
+    const titleInput = screen.getByLabelText("称呼") as HTMLInputElement;
+    expect(titleInput.value).toBe("幕僚长");
+    fireEvent.change(titleInput, { target: { value: "大总管" } });
+    fireEvent.click(screen.getByRole("button", { name: /进入工作台，开始第一件事/ }));
+
+    expect(await screen.findByTestId("chief-of-staff-chat")).toBeTruthy();
+    expect(mocks.provisionChiefOfStaff).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "大总管",
+        source: "onboarding",
+        replay: false,
+      }),
+    );
+  });
+
+  it("GuideRoute Step 3 unchecking Chief of Staff records skipped and navigates home without provisioning", async () => {
+    mocks.modelInfo = { model: "deepseek-v4-flash", provider: "deepseek", effective_context_length: 128000 };
+    wrap(<GuideRoute />, "/guide?step=3");
+
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(screen.queryByLabelText("称呼")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /进入工作台，开始第一件事/ }));
+
+    expect(await screen.findByTestId("workbench-home")).toBeTruthy();
+    expect(mocks.provisionChiefOfStaff).not.toHaveBeenCalled();
+    expect(readOnboardingState().defaultAgentSeed).toBe("skipped");
+  });
+
+  it("GuideRoute replay mode hides Chief of Staff opt-in card and never provisions", async () => {
+    wrap(<GuideRoute />, "/guide?replay=1&step=3");
+    expect(screen.queryByTestId("onboarding-chief-of-staff-card")).toBeNull();
+    const backButtons = screen.getAllByRole("button", { name: /返回工作台/ });
+    fireEvent.click(backButtons[backButtons.length - 1]!);
+    expect(await screen.findByTestId("workbench-home")).toBeTruthy();
+    expect(mocks.provisionChiefOfStaff).not.toHaveBeenCalled();
   });
 
   it("GuideRoute handles skip (deferred) and replay mode without overwriting completed state", async () => {

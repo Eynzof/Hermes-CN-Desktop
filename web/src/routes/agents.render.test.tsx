@@ -3,7 +3,10 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ update: { mutate: vi.fn(), isPending: false, variables: undefined, error: null } }));
+const h = vi.hoisted(() => ({
+  update: { mutate: vi.fn(), isPending: false, variables: undefined, error: null },
+  provisionChief: { mutate: vi.fn(), isPending: false, error: null as Error | null },
+}));
 vi.mock("@/hooks/use-agents", async () => {
   const roster = await import("@/lib/bots/roster");
   const profiles = roster.parseRoster({
@@ -27,6 +30,7 @@ vi.mock("@/hooks/use-agents", async () => {
     }),
     useOpenAgentChat: () => ({ mutate: vi.fn(), error: null }),
     useUpdateAgent: () => h.update,
+    useProvisionChiefOfStaff: () => h.provisionChief,
     useEditAgent: () => ({ mutate: vi.fn(), isPending: false }),
     useAgentAvatar: () => ({ data: undefined }),
   };
@@ -68,6 +72,13 @@ describe("智能体页的编辑入口", () => {
     cleanup();
     renderAt("/agents?edit=default");
     expect(screen.queryByText("编辑智能体")).toBeNull();
+  });
+
+  it("未启用幕僚长时展示「一键启用默认幕僚长」入口并触发创建", () => {
+    renderAt("/agents");
+    const btn = screen.getByTestId("agents-enable-chief-of-staff-btn");
+    fireEvent.click(btn);
+    expect(h.provisionChief.mutate).toHaveBeenCalledTimes(1);
   });
 });
 
