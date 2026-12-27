@@ -443,7 +443,7 @@ mod tests {
     fn average_visible_luminance(icon: &tauri::image::Image<'_>) -> f64 {
         let mut weighted_sum = 0.0f64;
         let mut alpha_sum = 0.0f64;
-        for px in icon.rgba().chunks_exact(4) {
+        for px in icon.rgba().as_chunks::<4>().0 {
             if px[3] > 0 {
                 let a = f64::from(px[3]);
                 let lum = 0.2126 * f64::from(px[0])
@@ -538,7 +538,7 @@ mod tests {
 
         // 模板图标有效像素必须为纯黑单色（仅靠 alpha 表达轮廓，交给 macOS 自动反色）。
         let mut opaque_pixels = 0usize;
-        for px in rgba.chunks_exact(4) {
+        for px in rgba.as_chunks::<4>().0 {
             if px[3] > 0 {
                 assert_eq!(px[0], 0, "template red channel must be 0");
                 assert_eq!(px[1], 0, "template green channel must be 0");
@@ -590,8 +590,20 @@ mod tests {
         );
 
         // 两套 Windows 图标必须源自同一份几何轮廓（alpha 通道逐像素一致）。
-        let light_alphas: Vec<u8> = light_taskbar.rgba().chunks_exact(4).map(|p| p[3]).collect();
-        let dark_alphas: Vec<u8> = dark_taskbar.rgba().chunks_exact(4).map(|p| p[3]).collect();
+        let light_alphas: Vec<u8> = light_taskbar
+            .rgba()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[3])
+            .collect();
+        let dark_alphas: Vec<u8> = dark_taskbar
+            .rgba()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[3])
+            .collect();
         assert_eq!(light_alphas, dark_alphas);
     }
 
