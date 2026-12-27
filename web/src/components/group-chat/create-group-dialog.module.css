@@ -1,0 +1,549 @@
+/* 新建群聊弹窗：宽屏双栏布局，左栏多选成员，右栏配置群属性，窄屏自动降级单栏。 */
+
+.dialog {
+  width: min(92vw, 840px);
+  max-width: min(92vw, 840px);
+  max-height: 88vh;
+  font-family: var(--h-font-cn);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.dialogHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 24px 12px;
+  border-bottom: 1px solid var(--h-line-soft);
+  flex-shrink: 0;
+}
+
+.dialogHeadText {
+  min-width: 0;
+}
+
+.dialogHead h2 {
+  margin: 0;
+  color: var(--h-text);
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.dialogHead p {
+  margin: 4px 0 0;
+  color: var(--h-text-3);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.closeBtn {
+  appearance: none;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.closeBtn:hover:not(:disabled) {
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
+
+.closeBtn:focus-visible {
+  outline: var(--h-focus-outline);
+  outline-offset: 2px;
+}
+
+.closeBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ── 主体双栏 ─────────────────────────────────────────── */
+
+.dialogBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: minmax(0, 46fr) minmax(0, 54fr);
+}
+
+/* ── 左栏：成员选择 ───────────────────────────────────── */
+
+.memberPane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 16px 20px 16px 24px;
+  gap: 12px;
+  border-right: 1px solid var(--h-line-soft);
+}
+
+.memberHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.paneTitle {
+  color: var(--h-text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.countBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-pill);
+  background: var(--h-bg-soft);
+  color: var(--h-text-3);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.countBadge[data-ready="true"] {
+  border-color: var(--h-line-strong);
+  background: var(--h-accent-soft);
+  color: var(--h-text);
+}
+
+.countBadge[data-full="true"] {
+  border-color: var(--h-accent-border);
+  background: var(--h-fill-selected);
+  color: var(--h-text);
+}
+
+.selectedStrip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  flex-shrink: 0;
+}
+
+.selectedEmpty {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px dashed var(--h-line);
+  border-radius: var(--h-radius-sm);
+  color: var(--h-text-3);
+  font-size: 11.5px;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+
+.selectedChip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 160px;
+  height: 24px;
+  padding: 0 8px 0 4px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-pill);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+  font-family: var(--h-font-cn);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.selectedChip:hover {
+  background: var(--h-bg-chip);
+  border-color: var(--h-line-strong);
+}
+
+.selectedChip:focus-visible {
+  outline: var(--h-focus-outline);
+  outline-offset: 2px;
+}
+
+.selectedChipName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.selectedChipRemove {
+  flex-shrink: 0;
+  color: var(--h-text-3);
+}
+
+.searchBox {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.searchIcon {
+  position: absolute;
+  left: 12px;
+  color: var(--h-text-4);
+  pointer-events: none;
+}
+
+.searchInput {
+  width: 100%;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 28px 0 28px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-input);
+  color: var(--h-text);
+  font-family: var(--h-font-cn);
+  font-size: 12px;
+  outline: none;
+}
+
+.searchInput:focus {
+  border-color: var(--h-accent-border, var(--h-accent));
+}
+
+.searchClear {
+  appearance: none;
+  position: absolute;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+}
+
+.searchClear:hover {
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
+
+.memberList {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 380px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-elevated);
+}
+
+.memberOption {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-sm);
+  cursor: pointer;
+  color: var(--h-text);
+  font-size: 13px;
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.memberOption:hover:not([data-disabled="true"]) {
+  background: var(--h-fill-subtle);
+}
+
+.memberOption[data-checked="true"] {
+  border-color: color-mix(in srgb, var(--h-accent-border) 62%, var(--h-line));
+  background: color-mix(in srgb, var(--h-accent-soft) 72%, transparent);
+}
+
+.memberOption[data-checked="true"]:hover {
+  background: var(--h-accent-soft);
+}
+
+.memberOption[data-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+
+.memberCheck {
+  appearance: none;
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid var(--h-line-strong);
+  border-radius: 4px;
+  background: var(--h-bg-input);
+  cursor: inherit;
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.memberCheck:checked {
+  border-color: var(--h-accent);
+  background: var(--h-accent);
+}
+
+.memberCheck:checked::after {
+  content: "";
+  width: 8px;
+  height: 4px;
+  border-left: 2px solid var(--h-accent-contrast);
+  border-bottom: 2px solid var(--h-accent-contrast);
+  transform: rotate(-45deg);
+}
+
+.memberCheck:focus-visible {
+  outline: var(--h-focus-outline);
+  outline-offset: 2px;
+}
+
+.memberAvatar {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.memberOptionText {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.memberOptionTop {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.memberOptionName {
+  color: var(--h-text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.memberOptionSlug {
+  flex-shrink: 0;
+  max-width: 120px;
+  color: var(--h-text-4);
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.memberOptionMeta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--h-text-3);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.memberOptionModel {
+  flex: 0 0 auto;
+  max-width: 44%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--h-text-3);
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+}
+
+.memberOptionDot {
+  flex-shrink: 0;
+  color: var(--h-text-4);
+}
+
+.memberOptionSummary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.memberEmptyState {
+  padding: 20px 12px;
+  text-align: center;
+  color: var(--h-text-3);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.loadingBox {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 0;
+}
+
+/* ── 右栏：群聊设置 ───────────────────────────────────── */
+
+.settingsPane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 24px 16px 20px;
+  gap: 16px;
+}
+
+.purposeArea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 76px;
+  padding: 8px 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-input);
+  color: var(--h-text);
+  font-family: var(--h-font-cn);
+  font-size: 13px;
+  line-height: 1.55;
+  resize: vertical;
+  outline: none;
+}
+
+.purposeArea:focus {
+  border-color: var(--h-accent-border, var(--h-accent));
+}
+
+/* ── 底部统一动作条 ───────────────────────────────────── */
+
+.dialogFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 24px 16px;
+  border-top: 1px solid var(--h-line-soft);
+  flex-shrink: 0;
+}
+
+.footStatus {
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--h-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.footStatusReady {
+  color: var(--h-text-2);
+  font-weight: 500;
+}
+
+.footHold {
+  color: var(--h-warn);
+  font-weight: 500;
+}
+
+.footActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* ── 窄屏自动降级单栏 ─────────────────────────────────── */
+
+@media (max-width: 760px) {
+  .dialog {
+    width: min(92vw, 560px);
+    max-width: min(92vw, 560px);
+  }
+
+  .dialogHead {
+    padding: 16px 20px 12px;
+  }
+
+  .dialogBody {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .memberPane {
+    padding: 16px 20px;
+    border-right: 0;
+    border-bottom: 1px solid var(--h-line-soft);
+    flex-shrink: 0;
+  }
+
+  .memberList {
+    flex: none;
+    max-height: 240px;
+  }
+
+  .settingsPane {
+    padding: 16px 20px;
+    overflow-y: visible;
+    flex-shrink: 0;
+  }
+
+  .dialogFoot {
+    padding: 12px 20px 16px;
+  }
+}

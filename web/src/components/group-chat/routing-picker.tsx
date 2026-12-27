@@ -32,16 +32,16 @@ export function RoutingPicker({ value, onChange, leadOptions, lead, onLeadChange
               disabled={disabled}
               onChange={() => onChange(mode)}
             />
-            <span>
-              {ROUTING_LABELS[mode].title}
+            <span className={s.radioOptionBody}>
+              <span className={s.radioOptionTitle}>{ROUTING_LABELS[mode].title}</span>
               <small>{ROUTING_LABELS[mode].hint}</small>
             </span>
           </label>
         ))}
       </div>
       {value === "lead" ? (
-        <label className={s.field}>
-          <span className={s.fieldHint}>组长</span>
+        <label className={s.leadRow}>
+          <span className={s.leadLabel}>组长</span>
           <Select
             className={s.select}
             value={lead}

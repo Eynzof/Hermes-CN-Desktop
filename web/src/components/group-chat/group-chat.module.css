@@ -161,12 +161,19 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 8px 8px;
+  padding: 8px 12px;
   border: 1px solid var(--h-line-soft);
   border-radius: var(--h-radius-sm);
   cursor: pointer;
   font-size: 13px;
   color: var(--h-text);
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.radioOption:hover {
+  background: var(--h-fill-subtle);
 }
 
 .radioOption[data-checked="true"] {
@@ -175,15 +182,73 @@
 }
 
 .radioOption input {
-  margin: 4px 0 0;
-  accent-color: var(--h-accent);
+  appearance: none;
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  border: 1.5px solid var(--h-line-strong);
+  border-radius: 50%;
+  background: var(--h-bg-input);
+  cursor: inherit;
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard),
+    box-shadow var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.radioOption input:checked {
+  border-color: var(--h-accent);
+  background: var(--h-accent-contrast);
+  box-shadow: inset 0 0 0 4px var(--h-accent);
+}
+
+.radioOption input:focus-visible {
+  outline: var(--h-focus-outline);
+  outline-offset: 2px;
+}
+
+.radioOptionBody {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.radioOptionTitle {
+  font-weight: 550;
+  line-height: 1.3;
 }
 
 .radioOption small {
   display: block;
-  margin-top: 4px;
   color: var(--h-text-3);
-  font-size: 11px;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.leadRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-soft);
+}
+
+.leadLabel {
+  flex-shrink: 0;
+  color: var(--h-text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.leadRow .select[data-size] {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-block: 4px;
+  font-size: 12.5px;
 }
 
 .error {
