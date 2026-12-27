@@ -362,7 +362,17 @@
   .iconWell { width: var(--h-space-6); height: var(--h-space-6); }
 }
 
-@container section-body (max-width: 560px) {
+@container section-body (width >= 520px) and (width < 584px) {
+  .zoneHeaders, .schematic {
+    grid-template-columns: minmax(144px, 32%) 1fr minmax(112px, 25%) 1fr minmax(144px, 32%);
+  }
+  .node { padding-inline: var(--h-space-2); }
+  .nodeHead { gap: var(--h-space-1); }
+  .modelName { padding-inline: var(--h-space-1); }
+  .iconWell { width: var(--h-space-6); height: var(--h-space-6); }
+}
+
+@container section-body (width < 520px) {
   .header, .summary { flex-wrap: wrap; }
   .progress { flex: 1; }
   .graph { height: auto; }
