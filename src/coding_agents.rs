@@ -156,17 +156,17 @@ pub(crate) fn parse_codex_auth(raw: &str) -> (CodingAgentLoginState, Option<Stri
 }
 
 /// macOS 钥匙串条目存在性检查（不带 -w：不读密文、不触发 ACL 弹窗）。
-/// 非 macOS 或执行失败返回 None（调用方归 Unknown/NotLoggedIn）。
+/// 强制 500ms 超时并回收超时子进程；非 macOS、超时或执行失败返回 None（调用方归 Unknown）。
 fn keychain_entry_exists(service: &str) -> Option<bool> {
     #[cfg(target_os = "macos")]
     {
-        let output = std::process::Command::new("security")
-            .args(["find-generic-password", "-s", service])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-        match output {
-            Ok(status) => Some(status.success()),
+        let mut cmd = std::process::Command::new("security");
+        cmd.args(["find-generic-password", "-s", service]);
+        match crate::probe_cache::run_command_with_timeout(
+            &mut cmd,
+            crate::probe_cache::KEYCHAIN_PROBE_TIMEOUT,
+        ) {
+            Ok(output) => Some(output.status.success()),
             Err(_) => None,
         }
     }
@@ -349,100 +349,120 @@ pub fn collect_coding_agents_check() -> CodingAgentsCheckResult {
     let gemini_dir = gemini_config_dir(std::env::var("GEMINI_CLI_HOME").ok().as_deref(), &home);
 
     let claude_candidates = claude_binary_candidates(&home);
-    let claude_refs: Vec<&str> = claude_candidates.iter().map(String::as_str).collect();
-    let claude_probe = probe_commands(&claude_refs, &["--version"]);
-    let (claude_login, claude_detail) = if claude_probe.found {
-        detect_claude_login(&claude_dir)
-    } else {
-        (CodingAgentLoginState::Unknown, None)
-    };
-
     let codex_candidates = codex_binary_candidates(&home);
-    let codex_refs: Vec<&str> = codex_candidates.iter().map(String::as_str).collect();
-    let codex_probe = probe_commands(&codex_refs, &["--version"]);
-    let (codex_login, codex_detail) = if codex_probe.found {
-        detect_codex_login(&codex_dir)
-    } else {
-        (CodingAgentLoginState::Unknown, None)
-    };
-
     let dsh_candidates = dsh_binary_candidates(&home);
-    let dsh_refs: Vec<&str> = dsh_candidates.iter().map(String::as_str).collect();
-    let dsh_probe = probe_commands(&dsh_refs, &["--version"]);
-    let (dsh_login, dsh_detail) = if dsh_probe.found {
-        detect_dsh_login(&dsh_dir)
-    } else {
-        (CodingAgentLoginState::Unknown, None)
-    };
-
     let gemini_candidates = gemini_binary_candidates(&home);
-    let gemini_refs: Vec<&str> = gemini_candidates.iter().map(String::as_str).collect();
-    let gemini_probe = probe_commands(&gemini_refs, &["--version"]);
-    let (gemini_login, gemini_detail) = if gemini_probe.found {
-        detect_gemini_login(&gemini_dir)
-    } else {
-        (CodingAgentLoginState::Unknown, None)
-    };
 
-    CodingAgentsCheckResult {
-        generated_at_ms: now_ms(),
-        platform: std::env::consts::OS.to_string(),
-        agents: vec![
+    // Run all 4 CLI `--version` probes and conditional Keychain / credential
+    // metadata checks in parallel so aggregate latency is bounded by the
+    // slowest single agent rather than the sum of all 4.
+    let (claude_status, codex_status, dsh_status, gemini_status) = std::thread::scope(|scope| {
+        let claude_handle = scope.spawn(|| {
+            let refs: Vec<&str> = claude_candidates.iter().map(String::as_str).collect();
+            let probe = probe_commands(&refs, &["--version"]);
+            let (login_state, login_detail) = if probe.found {
+                detect_claude_login(&claude_dir)
+            } else {
+                (CodingAgentLoginState::Unknown, None)
+            };
             CodingAgentStatus {
                 id: "claude-code".into(),
                 label: "Claude Code".into(),
-                installed: claude_probe.found,
-                version: claude_probe.version.or(claude_probe.error),
-                path: claude_probe.path.map(|p| p.to_string_lossy().into_owned()),
-                login_state: claude_login,
-                login_detail: claude_detail,
+                installed: probe.found,
+                version: probe.version.or(probe.error),
+                path: probe.path.map(|p| p.to_string_lossy().into_owned()),
+                login_state,
+                login_detail,
                 config_dir: claude_dir.to_string_lossy().into_owned(),
                 skill_name: "claude-code".into(),
                 install_hint: "npm install -g @anthropic-ai/claude-code".into(),
                 login_hint: "运行 claude 按提示完成 OAuth 登录（或配置 ANTHROPIC_API_KEY）".into(),
-            },
+            }
+        });
+
+        let codex_handle = scope.spawn(|| {
+            let refs: Vec<&str> = codex_candidates.iter().map(String::as_str).collect();
+            let probe = probe_commands(&refs, &["--version"]);
+            let (login_state, login_detail) = if probe.found {
+                detect_codex_login(&codex_dir)
+            } else {
+                (CodingAgentLoginState::Unknown, None)
+            };
             CodingAgentStatus {
                 id: "codex".into(),
                 label: "Codex".into(),
-                installed: codex_probe.found,
-                version: codex_probe.version.or(codex_probe.error),
-                path: codex_probe.path.map(|p| p.to_string_lossy().into_owned()),
-                login_state: codex_login,
-                login_detail: codex_detail,
+                installed: probe.found,
+                version: probe.version.or(probe.error),
+                path: probe.path.map(|p| p.to_string_lossy().into_owned()),
+                login_state,
+                login_detail,
                 config_dir: codex_dir.to_string_lossy().into_owned(),
                 skill_name: "codex".into(),
                 install_hint: "npm install -g @openai/codex".into(),
                 login_hint: "运行 codex login 完成登录（或在 ~/.codex/auth.json 配置 API Key）"
                     .into(),
-            },
+            }
+        });
+
+        let dsh_handle = scope.spawn(|| {
+            let refs: Vec<&str> = dsh_candidates.iter().map(String::as_str).collect();
+            let probe = probe_commands(&refs, &["--version"]);
+            let (login_state, login_detail) = if probe.found {
+                detect_dsh_login(&dsh_dir)
+            } else {
+                (CodingAgentLoginState::Unknown, None)
+            };
             CodingAgentStatus {
                 id: "dsh".into(),
                 label: "DeepSeek Harness (DSH)".into(),
-                installed: dsh_probe.found,
-                version: dsh_probe.version.or(dsh_probe.error),
-                path: dsh_probe.path.map(|p| p.to_string_lossy().into_owned()),
-                login_state: dsh_login,
-                login_detail: dsh_detail,
+                installed: probe.found,
+                version: probe.version.or(probe.error),
+                path: probe.path.map(|p| p.to_string_lossy().into_owned()),
+                login_state,
+                login_detail,
                 config_dir: dsh_dir.to_string_lossy().into_owned(),
                 skill_name: "dsh".into(),
                 install_hint: "npm install -g @deepseek-ai/dsh".into(),
                 login_hint: "运行 dsh 按提示完成模型密钥配置（保存在 $DSH_HOME/.credentials.yaml）"
                     .into(),
-            },
+            }
+        });
+
+        let gemini_handle = scope.spawn(|| {
+            let refs: Vec<&str> = gemini_candidates.iter().map(String::as_str).collect();
+            let probe = probe_commands(&refs, &["--version"]);
+            let (login_state, login_detail) = if probe.found {
+                detect_gemini_login(&gemini_dir)
+            } else {
+                (CodingAgentLoginState::Unknown, None)
+            };
             CodingAgentStatus {
                 id: "gemini".into(),
                 label: "Gemini CLI".into(),
-                installed: gemini_probe.found,
-                version: gemini_probe.version.or(gemini_probe.error),
-                path: gemini_probe.path.map(|p| p.to_string_lossy().into_owned()),
-                login_state: gemini_login,
-                login_detail: gemini_detail,
+                installed: probe.found,
+                version: probe.version.or(probe.error),
+                path: probe.path.map(|p| p.to_string_lossy().into_owned()),
+                login_state,
+                login_detail,
                 config_dir: gemini_dir.to_string_lossy().into_owned(),
                 skill_name: "gemini-cli".into(),
                 install_hint: "npm install -g @google/gemini-cli".into(),
                 login_hint: "运行 gemini 完成登录，或配置 GEMINI_API_KEY 环境变量".into(),
-            },
-        ],
+            }
+        });
+
+        (
+            claude_handle.join().expect("claude agent probe panicked"),
+            codex_handle.join().expect("codex agent probe panicked"),
+            dsh_handle.join().expect("dsh agent probe panicked"),
+            gemini_handle.join().expect("gemini agent probe panicked"),
+        )
+    });
+
+    CodingAgentsCheckResult {
+        generated_at_ms: now_ms(),
+        platform: std::env::consts::OS.to_string(),
+        agents: vec![claude_status, codex_status, dsh_status, gemini_status],
     }
 }
 

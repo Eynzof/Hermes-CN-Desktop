@@ -3,15 +3,28 @@ use crate::win_console::HideConsoleWindow;
 use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::commands::runtime_manager;
 use crate::error::{AppError, AppResult};
+use crate::probe_cache::ProbeCache;
 use crate::profile_name::is_valid_profile_name;
 use crate::state::AppState;
+
+const CONFIG_MIGRATION_SCAN_TTL: Duration = Duration::from_secs(20);
+
+fn config_migration_cache() -> &'static ProbeCache<ConfigMigrationScanResult> {
+    static CACHE: OnceLock<ProbeCache<ConfigMigrationScanResult>> = OnceLock::new();
+    CACHE.get_or_init(|| ProbeCache::new(CONFIG_MIGRATION_SCAN_TTL))
+}
+
+pub fn invalidate_config_migration_cache() {
+    config_migration_cache().invalidate_all();
+}
 
 const PROFILE_DIRS: &[&str] = &[
     "memories",
@@ -55,6 +68,8 @@ pub enum CopyEntryKind {
 pub struct ConfigMigrationScanInput {
     #[serde(default)]
     pub manual_path: Option<String>,
+    #[serde(default)]
+    pub force_refresh: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -476,11 +491,12 @@ fn collect_native_hints(
 fn collect_wsl_hints() -> (Vec<SourceHint>, Vec<String>) {
     let mut hints = Vec::new();
     let mut warnings = Vec::new();
-    let output = match std::process::Command::new("wsl.exe")
-        .hide_console_window()
-        .args(["-l", "-q"])
-        .output()
-    {
+    let mut list_cmd = std::process::Command::new("wsl.exe");
+    list_cmd.hide_console_window().args(["-l", "-q"]);
+    let output = match crate::probe_cache::run_command_with_timeout(
+        &mut list_cmd,
+        crate::probe_cache::WSL_PROBE_TIMEOUT,
+    ) {
         Ok(output) => output,
         Err(_) => return (hints, warnings),
     };
@@ -490,10 +506,14 @@ fn collect_wsl_hints() -> (Vec<SourceHint>, Vec<String>) {
     }
     let stdout = decode_command_output(&output.stdout);
     for distro in parse_wsl_distros(&stdout) {
-        let home_output = std::process::Command::new("wsl.exe")
+        let mut home_cmd = std::process::Command::new("wsl.exe");
+        home_cmd
             .hide_console_window()
-            .args(["-d", &distro, "sh", "-lc", "printf '%s' \"$HOME\""])
-            .output();
+            .args(["-d", &distro, "sh", "-lc", "printf '%s' \"$HOME\""]);
+        let home_output = crate::probe_cache::run_command_with_timeout(
+            &mut home_cmd,
+            crate::probe_cache::WSL_PROBE_TIMEOUT,
+        );
         let Ok(home_output) = home_output else {
             warnings.push(format!("WSL {} 的 HOME 读取失败，已跳过。", distro));
             continue;
@@ -542,21 +562,12 @@ fn filter_hints(
     filtered
 }
 
-#[tauri::command]
-pub async fn config_migration_scan(
+fn run_config_migration_scan_blocking(
     input: Option<ConfigMigrationScanInput>,
-    state: State<'_, AppState>,
-) -> Result<ConfigMigrationScanResult, AppError> {
-    let (desktop_hermes_home, current_profile, current_home) = {
-        let inner = state.inner.lock()?;
-        crate::connection::require_managed_mode(inner.connection_mode, "本机配置迁移")?;
-        (
-            inner.hermes_home_base.clone(),
-            inner.current_profile.clone(),
-            inner.hermes_home.clone(),
-        )
-    };
-
+    desktop_hermes_home: String,
+    current_profile: String,
+    current_home: String,
+) -> ConfigMigrationScanResult {
     let desktop_base = PathBuf::from(&desktop_hermes_home);
     let current_home = PathBuf::from(&current_home);
     let (mut hints, mut warnings) = collect_native_hints(input.as_ref());
@@ -569,12 +580,58 @@ pub async fn config_migration_scan(
         .filter_map(build_candidate)
         .collect();
 
-    Ok(ConfigMigrationScanResult {
+    ConfigMigrationScanResult {
         desktop_hermes_home,
         current_profile,
         candidates,
         warnings,
-    })
+    }
+}
+
+#[tauri::command]
+pub async fn config_migration_scan(
+    input: Option<ConfigMigrationScanInput>,
+    force_refresh: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<ConfigMigrationScanResult, AppError> {
+    let (desktop_hermes_home, current_profile, current_home) = {
+        let inner = state.inner.lock()?;
+        crate::connection::require_managed_mode(inner.connection_mode, "本机配置迁移")?;
+        (
+            inner.hermes_home_base.clone(),
+            inner.current_profile.clone(),
+            inner.hermes_home.clone(),
+        )
+    };
+
+    let force = force_refresh.unwrap_or(false)
+        || input
+            .as_ref()
+            .and_then(|i| i.force_refresh)
+            .unwrap_or(false);
+    let manual_key = input
+        .as_ref()
+        .and_then(|i| i.manual_path.as_deref())
+        .map(str::trim)
+        .unwrap_or("");
+    let scope_key =
+        format!("{desktop_hermes_home}\0{current_profile}\0{current_home}\0{manual_key}");
+
+    config_migration_cache()
+        .get_or_try_probe(&scope_key, force, move || async move {
+            tokio::task::spawn_blocking(move || {
+                run_config_migration_scan_blocking(
+                    input,
+                    desktop_hermes_home,
+                    current_profile,
+                    current_home,
+                )
+            })
+            .await
+            .map_err(|err| format!("config migration scan join error: {err}"))
+        })
+        .await
+        .map_err(AppError::Internal)
 }
 
 fn ensure_profile_dirs(profile_dir: &Path) -> AppResult<()> {
@@ -889,6 +946,9 @@ pub async fn config_migration_import(
     }
     let _ = fs::remove_dir_all(&staging);
     harden_secret_permissions(&target_home);
+    invalidate_config_migration_cache();
+    crate::commands::environment::invalidate_environment_check_cache();
+    crate::commands::local_gateways::invalidate_local_gateways_cache();
 
     if let Err(err) = write_active_profile_sticky(&base, &target_profile) {
         return Ok(ConfigMigrationImportResult {

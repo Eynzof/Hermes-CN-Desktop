@@ -2161,7 +2161,7 @@ async fn restart_gateway(state: &State<'_, AppState>, requested: bool) -> ImRest
 }
 
 #[tauri::command]
-pub fn im_onboarding_state(
+pub async fn im_onboarding_state(
     input: ImOnboardingStateInput,
     state: State<'_, AppState>,
 ) -> Result<ImOnboardingStateResult, AppError> {
@@ -2169,7 +2169,11 @@ pub fn im_onboarding_state(
         let inner = state.inner.lock()?;
         (inner.hermes_home.clone(), inner.current_profile.clone())
     };
-    state_snapshot(input.platform, &hermes_home, &current_profile)
+    tokio::task::spawn_blocking(move || {
+        state_snapshot(input.platform, &hermes_home, &current_profile)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("im onboarding state join error: {err}")))?
 }
 
 #[tauri::command]
