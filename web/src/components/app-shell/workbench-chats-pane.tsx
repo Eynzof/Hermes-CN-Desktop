@@ -607,7 +607,11 @@ export function WorkbenchChatsPane({
             onClick={handleLivePillClick}
             title="点击筛选进行中的对话"
           >
-            <span className={s.livePillDot} aria-hidden="true" />
+            <span
+              className={s.livePillDot}
+              data-tone={liveCounts.running > 0 ? "running" : "warning"}
+              aria-hidden="true"
+            />
             <span>{livePillText}</span>
           </button>
         ) : (

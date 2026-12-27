@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { onShellTopStripDragMouseDown } from "@/lib/window-drag";
 import { ArchiveUndoToast } from "@/components/session-actions/archive-undo-toast";
 import { AppSidebar } from "./app-sidebar";
 import { ConnectionTargetNotice } from "./connection-target-notice";
@@ -36,6 +37,7 @@ function AppShellLayout({ children }: AppShellProps) {
       data-testid="app-shell"
       data-sidebar-layout="dual-rail"
       data-sidebar-visible="true"
+      onMouseDown={onShellTopStripDragMouseDown}
     >
       <div id="app-sidebar" className={s.sidebarSlot}>
         <AppSidebar />

@@ -33,6 +33,7 @@ import { SkillInvocationMessage } from "../skill-invocation-message";
 import { ReasoningBlock, ToolChain } from "../tool-trace";
 import s from "../message-timeline.module.css";
 import checkpointStyles from "../checkpoint-drawer.module.css";
+import b from "./message-bubble.module.css";
 import {
   MessageBlocks,
   ProgressBlock,
@@ -259,12 +260,17 @@ export const MessageBubble = memo(function MessageBubble({
           data-kind="skill-invocation"
           role="status"
         >
-          <SysInfoIcon
-            className={s.systemNoticeIcon}
-            size={16}
-            strokeWidth={1.75}
+          <span
+            className={`${b.systemNoticeIconWrap} ${b.systemNoticeIconWrapTitle}`}
             aria-hidden="true"
-          />
+          >
+            <SysInfoIcon
+              className={s.systemNoticeIcon}
+              size={16}
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+          </span>
           <div className={s.systemNoticeBody}>
             <div className={s.systemNoticeTitle}>已加载技能</div>
             <SkillInvocationMessage text={message.text ?? ""} />
@@ -295,12 +301,21 @@ export const MessageBubble = memo(function MessageBubble({
           data-error={message.error ? "true" : undefined}
           role={message.error ? "alert" : "status"}
         >
-          <SysWarnIcon
-            className={s.systemNoticeIcon}
-            size={16}
-            strokeWidth={1.75}
+          <span
+            className={
+              message.error
+                ? `${b.systemNoticeIconWrap} ${b.systemNoticeIconWrapTitle}`
+                : b.systemNoticeIconWrap
+            }
             aria-hidden="true"
-          />
+          >
+            <SysWarnIcon
+              className={s.systemNoticeIcon}
+              size={16}
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+          </span>
           <div className={s.systemNoticeBody}>
             {message.error ? (
               <ErrorNotice text={text} onRetry={onRetry} />
@@ -364,9 +379,10 @@ export const MessageBubble = memo(function MessageBubble({
           </div>
         ) : null}
         <div
-          className={s.bubble}
+          className={isUser && !editing ? `${s.bubble} ${b.userBubble}` : s.bubble}
           data-part="message-bubble"
           data-role={isUser ? "user" : "assistant"}
+          data-editing={editing ? "true" : undefined}
           data-find-searchable={editing ? undefined : "true"}
           data-streaming={streaming ? "true" : undefined}
         >

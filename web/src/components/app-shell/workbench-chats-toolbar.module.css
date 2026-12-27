@@ -19,7 +19,7 @@
   border: 0;
   border-radius: var(--h-radius-sm);
   background: transparent;
-  color: var(--h-text);
+  color: var(--h-sidebar-fg-active);
   font-family: var(--h-font-ui);
   font-size: 13px;
   font-weight: 500;
@@ -50,7 +50,7 @@
   border: 1px solid transparent;
   border-radius: var(--h-radius-sm);
   background: transparent;
-  color: var(--h-text-3);
+  color: var(--h-sidebar-fg-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -103,7 +103,7 @@
   border: 0;
   padding: 0;
   background: transparent;
-  color: var(--h-text);
+  color: var(--h-sidebar-fg-active);
   font-family: var(--h-font-ui);
   font-size: 12px;
   outline: none;
@@ -124,7 +124,7 @@
   border: 0;
   border-radius: var(--h-radius-xs);
   background: transparent;
-  color: var(--h-text-3);
+  color: var(--h-sidebar-fg-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;

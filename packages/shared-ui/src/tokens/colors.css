@@ -111,12 +111,12 @@
   --h-text-2: #3f3f46;
   --h-text-3: #64646c;
   --h-text-4: #8b8b95;
-  --h-ok: #16825d;
-  --h-ok-soft: rgba(22, 130, 93, 0.1);
-  --h-warn: #9d6b00;
-  --h-warn-soft: rgba(157, 107, 0, 0.1);
-  --h-err: #d13438;
-  --h-danger: #d13438;
+  --h-ok: #16a34a;
+  --h-ok-soft: rgba(34, 197, 94, 0.1);
+  --h-warn: #d97706;
+  --h-warn-soft: rgba(245, 158, 11, 0.1);
+  --h-err: #dc2626;
+  --h-danger: #dc2626;
   --h-shadow: none;
   --h-shadow-l: none;
   --h-shadow-soft: none;
@@ -127,9 +127,9 @@
   --h-accent-border: #71717a;
   --sky: #52525b;
   --plum: #8e44ad;
-  --amber: #9d6b00;
-  --moss: #16825d;
-  --rust: #d13438;
+  --amber: #d97706;
+  --moss: #16a34a;
+  --rust: #dc2626;
 }
 
 [data-theme="dark"] {
@@ -191,12 +191,12 @@
   --h-text-2: #cececa;
   --h-text-3: #a1a19d;
   --h-text-4: #858581;
-  --h-ok: #89d185;
-  --h-ok-soft: rgba(137, 209, 133, 0.1);
-  --h-warn: #cca700;
-  --h-warn-soft: rgba(204, 167, 0, 0.12);
-  --h-err: #f48771;
-  --h-danger: #f48771;
+  --h-ok: #34d399;
+  --h-ok-soft: rgba(52, 211, 153, 0.14);
+  --h-warn: #fbbf24;
+  --h-warn-soft: rgba(251, 191, 36, 0.14);
+  --h-err: #f87171;
+  --h-danger: #f87171;
   --h-shadow: none;
   --h-shadow-l: none;
   --h-shadow-soft: none;
@@ -207,9 +207,9 @@
   --h-accent-border: #858581;
   --sky: #b8b8b4;
   --plum: #c586c0;
-  --amber: #dcdcaa;
-  --moss: #89d185;
-  --rust: #f48771;
+  --amber: #fbbf24;
+  --moss: #34d399;
+  --rust: #f87171;
 }
 
 [data-theme="dracula"] {
@@ -289,12 +289,15 @@
 [data-theme="light"],
 [data-theme="light-modern"] {
   --h-ok: var(--h-palette-success-light-fg);
+  --h-ok-dot: var(--h-palette-success-light-dot);
   --h-ok-soft: var(--h-palette-success-light-surface);
   --h-ok-border: var(--h-palette-success-light-border);
   --h-warn: var(--h-palette-warning-light-fg);
+  --h-warn-dot: var(--h-palette-warning-light-dot);
   --h-warn-soft: var(--h-palette-warning-light-surface);
   --h-warn-border: var(--h-palette-warning-light-border);
   --h-err: var(--h-palette-danger-light-fg);
+  --h-err-dot: var(--h-palette-danger-light-dot);
   --h-err-soft: var(--h-palette-danger-light-surface);
   --h-err-border: var(--h-palette-danger-light-border);
   --h-info: var(--h-palette-info-light-fg);
@@ -312,12 +315,15 @@
 [data-theme="dracula"],
 [data-theme="catppuccin-mocha"] {
   --h-ok: var(--h-palette-success-dark-fg);
+  --h-ok-dot: var(--h-palette-success-dark-dot);
   --h-ok-soft: var(--h-palette-success-dark-surface);
   --h-ok-border: var(--h-palette-success-dark-border);
   --h-warn: var(--h-palette-warning-dark-fg);
+  --h-warn-dot: var(--h-palette-warning-dark-dot);
   --h-warn-soft: var(--h-palette-warning-dark-surface);
   --h-warn-border: var(--h-palette-warning-dark-border);
   --h-err: var(--h-palette-danger-dark-fg);
+  --h-err-dot: var(--h-palette-danger-dark-dot);
   --h-err-soft: var(--h-palette-danger-dark-surface);
   --h-err-border: var(--h-palette-danger-dark-border);
   --h-info: var(--h-palette-info-dark-fg);

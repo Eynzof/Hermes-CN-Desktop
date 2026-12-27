@@ -772,7 +772,10 @@ export const MoaPresetConfig = z
     aggregator: MoaModelSlot,
     reference_temperature: z.number().nullable().optional(),
     aggregator_temperature: z.number().nullable().optional(),
-    max_tokens: z.number(),
+    max_tokens: z.number().nullable().optional(),
+    reference_timeout: z.number().nullable().optional(),
+    degraded_reference_policy: z.string().optional(),
+    fanout: z.string().optional(),
   })
   .passthrough();
 export type MoaPresetConfig = z.infer<typeof MoaPresetConfig>;

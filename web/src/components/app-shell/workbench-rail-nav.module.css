@@ -1,4 +1,4 @@
-/* Global Permanent Rail 1 — 64px narrow icon + Chinese label rail with DnD sorting. */
+/* Global Permanent Rail 1 — 72px icon + Chinese label rail with DnD sorting. */
 
 .rail {
   width: var(--h-workbench-rail-w);
@@ -76,13 +76,13 @@
 
 .railBtn {
   position: relative;
-  width: 52px;
-  height: 44px;
+  width: 60px;
+  height: 48px;
   padding: 4px 0;
   border: 1px solid transparent;
   border-radius: var(--h-radius-sm);
   background: transparent;
-  color: var(--h-text-3);
+  color: var(--h-sidebar-fg);
   display: inline-flex;
   flex-direction: column;
   align-items: center;
@@ -94,8 +94,8 @@
 }
 
 .railBtnIcon {
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -104,7 +104,7 @@
 
 .railBtnLabel {
   font-family: var(--h-font-ui);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1.2;
   letter-spacing: 0;
@@ -115,7 +115,7 @@
 }
 
 .railBtn:hover:not(:disabled) {
-  color: var(--h-text);
+  color: var(--h-sidebar-fg-active);
   background: var(--h-fill-subtle);
 }
 
@@ -125,7 +125,7 @@
 }
 
 .railBtn[data-active="true"] {
-  color: var(--h-text);
+  color: var(--h-sidebar-fg-active);
   background: var(--h-fill-selected);
 }
 
@@ -139,10 +139,10 @@
   position: absolute;
   top: 4px;
   right: 12px;
-  width: 8px;
-  height: 8px;
+  width: var(--h-status-dot-size);
+  height: var(--h-status-dot-size);
   border-radius: 50%;
-  border: 1px solid var(--h-bg-rail-pane);
+  box-shadow: 0 0 0 1px var(--h-bg-rail-pane);
   box-sizing: border-box;
 }
 
@@ -151,15 +151,15 @@
 }
 
 .kernelStatusDot[data-tone="online"] {
-  background: var(--h-status-success);
+  background: var(--h-status-success-dot);
 }
 
 .kernelStatusDot[data-tone="busy"] {
-  background: var(--h-status-warning);
+  background: var(--h-status-warning-dot);
 }
 
 .kernelStatusDot[data-tone="offline"] {
-  background: var(--h-status-danger);
+  background: var(--h-status-danger-dot);
 }
 
 .railBadge {

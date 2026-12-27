@@ -100,10 +100,10 @@ describe("SessionStatusIcon", () => {
 
   it("defines light/dark semantic tokens and honors prefers-reduced-motion for the running spinner", () => {
     // Light theme tokens
-    expect(semanticCss).toContain("--h-session-status-needs-human: #d97706;");
+    expect(semanticCss).toContain("--h-session-status-needs-human: #f59e0b;");
     expect(semanticCss).toContain("--h-session-status-running: #2563eb;");
     expect(semanticCss).toContain("--h-session-status-waiting: #71717a;");
-    expect(semanticCss).toContain("--h-session-status-error: #dc2626;");
+    expect(semanticCss).toContain("--h-session-status-error: #ef4444;");
     expect(semanticCss).toContain("--h-session-status-completed: #9ca3af;");
 
     // Dark theme tokens

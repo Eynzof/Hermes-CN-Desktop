@@ -5,8 +5,6 @@ import {
 } from "@dnd-kit/sortable";
 import {
   ChatMoreIcon,
-  CtrlChevronDownIcon,
-  CtrlChevronRightIcon,
   CtrlPlusIcon,
 } from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
@@ -70,8 +68,8 @@ export function WorkbenchFolderRow({
   const orderKey = folderGroupOrderKey(folder.id);
   const cwdLabel = abbreviateFolderCwd(folder.defaultCwd);
   const colorVar = folderColorVar(folder.color);
-  const CustomIcon =
-    folder.icon !== "folder" ? resolveFolderIconComponent(folder.icon, !collapsed) : null;
+  const FolderIcon = resolveFolderIconComponent(folder.icon, !collapsed);
+  const hasCustomColor = folder.color !== "neutral";
 
   const handleRowContextMenu = (event: MouseEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -110,27 +108,14 @@ export function WorkbenchFolderRow({
                     onClick={() => onToggleCollapsed(folder.id)}
                     title={folder.defaultCwd ? `${folder.name} (${folder.defaultCwd})` : folder.name}
                   >
-                    <span className={s.projectGroupChevron} aria-hidden="true">
-                      {collapsed ? (
-                        <CtrlChevronRightIcon size={12} />
-                      ) : (
-                        <CtrlChevronDownIcon size={12} />
-                      )}
-                    </span>
                     <span
-                      className={s.folderColorDot}
-                      style={{ background: colorVar }}
+                      className={s.folderIconWrap}
+                      style={hasCustomColor ? { color: colorVar } : undefined}
+                      data-expanded={!collapsed ? "true" : "false"}
                       aria-hidden="true"
-                    />
-                    {CustomIcon ? (
-                      <span
-                        className={s.folderCustomIcon}
-                        style={{ color: colorVar }}
-                        aria-hidden="true"
-                      >
-                        <CustomIcon size={12} />
-                      </span>
-                    ) : null}
+                    >
+                      <FolderIcon size={16} />
+                    </span>
                     <span className={s.projectGroupName}>{folder.name}</span>
                   </button>
 
@@ -191,37 +176,45 @@ export function WorkbenchFolderRow({
                   )}
                 </div>
 
-                {!collapsed ? (
-                  <div className={s.projectGroupRows}>
-                    {sessions.length === 0 ? (
-                      <div className={s.folderEmptyHint} data-testid={`folder-empty-${folder.id}`}>
-                        拖入对话，或点 + 新建
-                      </div>
-                    ) : (
-                      <SortableContext
-                        items={sessions.map((sess) => sessionDragId(sess.id))}
-                        strategy={verticalListSortingStrategy}
-                      >
-                        {sessions.map((sess, index) => (
-                          <SortableSessionItem
-                            key={`sort-fld:${folder.id}:${sess.id}`}
-                            session={sess}
-                            groupKey={orderKey}
-                            currentFolderId={folder.id}
-                            dropIndicator={sessionDropIndicatorFor(
-                              orderKey,
-                              sess.id,
-                              index,
-                              sessions,
-                            )}
-                          >
-                            {renderSessionRow(sess)}
-                          </SortableSessionItem>
-                        ))}
-                      </SortableContext>
-                    )}
+                <div
+                  className={s.folderRowsCollapse}
+                  data-expanded={!collapsed ? "true" : "false"}
+                  aria-hidden={collapsed || undefined}
+                  inert={collapsed ? true : undefined}
+                >
+                  <div className={s.folderRowsInner}>
+                    <div className={s.projectGroupRows}>
+                      {sessions.length === 0 ? (
+                        <div className={s.folderEmptyHint} data-testid={`folder-empty-${folder.id}`}>
+                          拖入对话，或点 + 新建
+                        </div>
+                      ) : (
+                        <SortableContext
+                          items={sessions.map((sess) => sessionDragId(sess.id))}
+                          strategy={verticalListSortingStrategy}
+                        >
+                          {sessions.map((sess, index) => (
+                            <SortableSessionItem
+                              key={`sort-fld:${folder.id}:${sess.id}`}
+                              session={sess}
+                              groupKey={orderKey}
+                              currentFolderId={folder.id}
+                              disabled={collapsed}
+                              dropIndicator={sessionDropIndicatorFor(
+                                orderKey,
+                                sess.id,
+                                index,
+                                sessions,
+                              )}
+                            >
+                              {renderSessionRow(sess)}
+                            </SortableSessionItem>
+                          ))}
+                        </SortableContext>
+                      )}
+                    </div>
                   </div>
-                ) : null}
+                </div>
               </>
             )}
           </DroppableSessionFolder>

@@ -53,10 +53,13 @@
   background: var(--h-accent-soft);
 }
 
-.folderOverlayDot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
+.folderOverlayIcon {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--h-sidebar-fg-muted);
   flex-shrink: 0;
 }
 

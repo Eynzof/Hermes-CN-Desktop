@@ -16,7 +16,7 @@ import {
 import type { WorkbenchSemanticStatusInfo } from "@/lib/workbench-session-summary";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { WorkbenchSessionStatusIcon } from "./workbench-session-status-icon";
-import { folderColorVar } from "./folder-visuals";
+import { folderColorVar, resolveFolderIconComponent } from "./folder-visuals";
 import d from "./workbench-dnd.module.css";
 
 export const SESSION_DRAG_PREFIX = "session:";
@@ -485,14 +485,17 @@ export function SessionDragOverlayCard({
 }
 
 export function FolderDragOverlayCard({ folder }: { folder: SessionFolder }) {
+  const FolderIcon = resolveFolderIconComponent(folder.icon, false);
   return (
     <div className={d.dragOverlayCard} data-testid="workbench-folder-drag-overlay">
       <div className={d.dragOverlayTop}>
         <span
-          className={d.folderOverlayDot}
-          style={{ background: folderColorVar(folder.color) }}
+          className={d.folderOverlayIcon}
+          style={folder.color !== "neutral" ? { color: folderColorVar(folder.color) } : undefined}
           aria-hidden="true"
-        />
+        >
+          <FolderIcon size={16} />
+        </span>
         <span className={d.dragOverlayTitle}>{folder.name}</span>
       </div>
     </div>

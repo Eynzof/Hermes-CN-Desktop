@@ -77,6 +77,53 @@ function ToolCategoryIcon({ kind }: { kind: ToolSemanticKind }) {
   }
 }
 
+/** Smooth CSS grid-template-rows (0fr <-> 1fr) + opacity collapse container.
+ *  Lazy-mounts closed content on first open so initial timeline render stays
+ *  lightweight while preserving real expand & collapse transitions. */
+export function SmoothCollapse({
+  open,
+  children,
+}: {
+  open: boolean;
+  children: ReactNode;
+}) {
+  const [rendered, setRendered] = useState(open);
+  const [expanded, setExpanded] = useState(open);
+
+  useEffect(() => {
+    if (!open) {
+      setExpanded(false);
+      return;
+    }
+    if (!rendered) {
+      setRendered(true);
+      return;
+    }
+    if (expanded) return;
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => setExpanded(true));
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+    };
+  }, [open, rendered, expanded]);
+
+  if (!rendered) return null;
+
+  return (
+    <div
+      className={s.collapseGrid}
+      data-open={expanded ? "true" : "false"}
+      aria-hidden={!open || undefined}
+      inert={!open ? true : undefined}
+    >
+      <div className={s.collapseInner}>{children}</div>
+    </div>
+  );
+}
+
 /** 轻量思考过程：默认收起为 1 行 `--h-text-3`，展开为克制低对比缩进正文。 */
 export function ReasoningBlock({
   text,
@@ -99,6 +146,7 @@ export function ReasoningBlock({
         aria-expanded={open}
         data-open={open}
       >
+        <CtrlChevronRightIcon className={s.chevron} size={12} aria-hidden="true" />
         <AiReasoningIcon className={s.reasoningIcon} size={12} aria-hidden="true" />
         <span className={s.reasoningTitle}>{streaming ? "正在思考" : "思考"}</span>
         {preview ? (
@@ -107,9 +155,10 @@ export function ReasoningBlock({
             <span className={s.reasoningPreview}>{preview}</span>
           </>
         ) : null}
-        <CtrlChevronRightIcon className={s.chevron} size={12} aria-hidden="true" />
       </button>
-      {open ? <div className={s.reasoningBody}>{text}</div> : null}
+      <SmoothCollapse open={open}>
+        <div className={s.reasoningBody}>{text}</div>
+      </SmoothCollapse>
     </div>
   );
 }
@@ -226,10 +275,13 @@ function ToolRow({ tool }: { tool: ChatToolItem }) {
           aria-expanded={detail.hasDetail ? open : undefined}
           data-open={open}
         >
+          {detail.hasDetail ? (
+            <CtrlChevronRightIcon className={s.chevron} size={12} aria-hidden="true" />
+          ) : (
+            <span className={s.chevronSpacer} aria-hidden="true" />
+          )}
           <span className={s.toolIconWrap} data-status={tool.status}>
-            {open && detail.hasDetail ? (
-              <CtrlChevronRightIcon className={s.chevron} size={12} aria-hidden="true" />
-            ) : statusDot ? (
+            {statusDot ? (
               <span className={s.statusMicroDot} data-status={statusDot} />
             ) : (
               <ToolCategoryIcon kind={semantic.kind} />
@@ -259,42 +311,44 @@ function ToolRow({ tool }: { tool: ChatToolItem }) {
         ) : null}
       </div>
 
-      {open && detail.hasDetail ? (
-        <div className={s.detailCard} data-error={tool.status === "error" || Boolean(detail.errorMessage) ? "true" : undefined}>
-          {detail.meta.length > 0 ? (
-            <div className={s.detailMeta}>
-              {detail.meta.map((item, idx) => (
-                <span key={`${item.label}-${idx}`} className={s.detailMetaItem}>
-                  <span className={s.detailMetaLabel}>{item.label}</span>
-                  <span className={s.detailMetaValue}>{item.value}</span>
-                </span>
-              ))}
-            </div>
-          ) : null}
-          {hasImages ? (
-            <div className={s.detailImages}>
-              {tool.images!.map((image, index) => (
-                <MessageImage
-                  key={`${image.url ?? image.name ?? image.alt ?? "image"}-${index}`}
-                  image={image}
-                />
-              ))}
-            </div>
-          ) : null}
-          {detail.input ? (
-            <DetailCodeSection
-              block={detail.input}
-              contextLabel={detail.contextLabel}
-              statusDot={statusDot}
-            />
-          ) : null}
-          {detail.output ? <DetailCodeSection block={detail.output} /> : null}
-          {detail.errorMessage ? (
-            <div className={s.detailErrorBar} role="alert">
-              {detail.errorMessage}
-            </div>
-          ) : null}
-        </div>
+      {detail.hasDetail ? (
+        <SmoothCollapse open={open}>
+          <div className={s.detailCard} data-error={tool.status === "error" || Boolean(detail.errorMessage) ? "true" : undefined}>
+            {detail.meta.length > 0 ? (
+              <div className={s.detailMeta}>
+                {detail.meta.map((item, idx) => (
+                  <span key={`${item.label}-${idx}`} className={s.detailMetaItem}>
+                    <span className={s.detailMetaLabel}>{item.label}</span>
+                    <span className={s.detailMetaValue}>{item.value}</span>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            {hasImages ? (
+              <div className={s.detailImages}>
+                {tool.images!.map((image, index) => (
+                  <MessageImage
+                    key={`${image.url ?? image.name ?? image.alt ?? "image"}-${index}`}
+                    image={image}
+                  />
+                ))}
+              </div>
+            ) : null}
+            {detail.input ? (
+              <DetailCodeSection
+                block={detail.input}
+                contextLabel={detail.contextLabel}
+                statusDot={statusDot}
+              />
+            ) : null}
+            {detail.output ? <DetailCodeSection block={detail.output} /> : null}
+            {detail.errorMessage ? (
+              <div className={s.detailErrorBar} role="alert">
+                {detail.errorMessage}
+              </div>
+            ) : null}
+          </div>
+        </SmoothCollapse>
       ) : null}
     </div>
   );
@@ -316,12 +370,9 @@ function ToolGroupRow({ tools }: { tools: ChatToolItem[] }) {
         aria-expanded={open}
         data-open={open}
       >
+        <CtrlChevronRightIcon className={s.chevron} size={12} aria-hidden="true" />
         <span className={s.toolIconWrap} data-status="done">
-          {open ? (
-            <CtrlChevronRightIcon className={s.chevron} size={12} aria-hidden="true" />
-          ) : (
-            <ToolCategoryIcon kind={semantic.kind} />
-          )}
+          <ToolCategoryIcon kind={semantic.kind} />
         </span>
         <span className={s.toolAction}>{semantic.label}</span>
         {rowSummary ? (
@@ -335,13 +386,13 @@ function ToolGroupRow({ tools }: { tools: ChatToolItem[] }) {
         <span className={s.toolCount}>×{tools.length}</span>
         {elapsedLabel ? <span className={s.elapsed}>{elapsedLabel}</span> : null}
       </button>
-      {open ? (
+      <SmoothCollapse open={open}>
         <div className={s.toolGroupBody}>
           {tools.map((tool, index) => (
             <ToolRow key={`${tool.tool_id}-${index}`} tool={tool} />
           ))}
         </div>
-      ) : null}
+      </SmoothCollapse>
     </div>
   );
 }
@@ -468,7 +519,9 @@ export function ToolActivity({ entries }: { entries: ActivityEntry[] }) {
           ) : null}
         </div>
       ) : null}
-      {open ? <ActivityDetails entries={entries} /> : null}
+      <SmoothCollapse open={open}>
+        <ActivityDetails entries={entries} />
+      </SmoothCollapse>
     </div>
   );
 }

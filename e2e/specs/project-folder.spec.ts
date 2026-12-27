@@ -376,7 +376,7 @@ test("PRJ-11：迁移时有对话正在回复：它不动，旧文件夹先留�
   await startChat(page, dir("busy-old"), `${mark("e2e-busy-idle")} 空闲的对话`);
   // 第二个对话慢慢回复，回复进行中去项目页换文件夹（不整页刷新）。
   await page.goto(`/?workspace=${encodeURIComponent(dir("busy-old"))}`);
-  await composer(page).fill(`slow-reply-e2e ${mark("e2e-busy-run")} 正在回复的对话`);
+  await composer(page).fill(`${mark("e2e-busy-run")} slow-reply-e2e 正在回复的对话`);
   await page.getByRole("button", { name: "发送消息" }).click();
   await expect(page).toHaveURL(/\/tasks\//);
   await expect(page.getByRole("button", { name: "停止回复" })).toBeVisible();

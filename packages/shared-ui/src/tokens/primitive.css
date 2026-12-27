@@ -26,15 +26,18 @@
   --h-color-persimmon-600: #c95722;
   --h-color-blue-500: #0078d4;
   --h-color-blue-400: #4fc1ff;
-  /* PrimeAPP tri-state palette — the only chromatic status hues. */
+  /* PrimeAPP tri-state palette — clean bright operational status hues. */
+  --h-color-amber-400: #fbbf24;
   --h-color-amber-500: #f59e0b;
+  --h-color-amber-600: #d97706;
   --h-color-amber-800: #92400e;
-  --h-color-green-500: #10b981;
-  --h-color-green-600: #10b981;
+  --h-color-green-400: #34d399;
+  --h-color-green-500: #22c55e;
+  --h-color-green-600: #16a34a;
   --h-color-green-800: #065f46;
   --h-color-red-400: #f87171;
   --h-color-red-500: #ef4444;
-  --h-color-red-600: #ef4444;
+  --h-color-red-600: #dc2626;
   --h-color-red-700: #b91c1c;
   --h-color-blue-600: #3b82f6;
   --h-color-blue-700: #1d4ed8;
@@ -42,30 +45,36 @@
   --h-color-sky-500: #6e9bd1;
   --h-color-plum-500: #b58dc4;
 
-  /* Foreground/surface pairs calibrated for >= 4.5:1 WCAG AA contrast across
+  /* Foreground/dot/surface pairs calibrated for clean readability across
      flagship light-modern & dark-modern surfaces (as well as legacy themes). */
-  --h-palette-success-light-fg: var(--h-color-green-800);
-  --h-palette-success-light-surface: rgb(16 185 129 / 10%);
-  --h-palette-success-light-border: rgb(16 185 129 / 30%);
-  --h-palette-warning-light-fg: var(--h-color-amber-800);
+  --h-palette-success-light-fg: var(--h-color-green-600);
+  --h-palette-success-light-dot: var(--h-color-green-500);
+  --h-palette-success-light-surface: rgb(34 197 94 / 10%);
+  --h-palette-success-light-border: rgb(34 197 94 / 30%);
+  --h-palette-warning-light-fg: var(--h-color-amber-600);
+  --h-palette-warning-light-dot: var(--h-color-amber-500);
   --h-palette-warning-light-surface: rgb(245 158 11 / 10%);
   --h-palette-warning-light-border: rgb(245 158 11 / 30%);
-  --h-palette-danger-light-fg: var(--h-color-red-700);
+  --h-palette-danger-light-fg: var(--h-color-red-600);
+  --h-palette-danger-light-dot: var(--h-color-red-500);
   --h-palette-danger-light-surface: rgb(239 68 68 / 10%);
   --h-palette-danger-light-border: rgb(239 68 68 / 30%);
   --h-palette-info-light-fg: var(--h-color-blue-700);
   --h-palette-info-light-surface: rgb(59 130 246 / 10%);
   --h-palette-info-light-border: rgb(59 130 246 / 28%);
 
-  --h-palette-success-dark-fg: #10b981;
-  --h-palette-success-dark-surface: rgb(16 185 129 / 14%);
-  --h-palette-success-dark-border: rgb(16 185 129 / 42%);
-  --h-palette-warning-dark-fg: #f59e0b;
-  --h-palette-warning-dark-surface: rgb(245 158 11 / 14%);
-  --h-palette-warning-dark-border: rgb(245 158 11 / 42%);
+  --h-palette-success-dark-fg: var(--h-color-green-400);
+  --h-palette-success-dark-dot: var(--h-color-green-400);
+  --h-palette-success-dark-surface: rgb(52 211 153 / 14%);
+  --h-palette-success-dark-border: rgb(52 211 153 / 42%);
+  --h-palette-warning-dark-fg: var(--h-color-amber-400);
+  --h-palette-warning-dark-dot: var(--h-color-amber-400);
+  --h-palette-warning-dark-surface: rgb(251 191 36 / 14%);
+  --h-palette-warning-dark-border: rgb(251 191 36 / 42%);
   --h-palette-danger-dark-fg: var(--h-color-red-400);
-  --h-palette-danger-dark-surface: rgb(239 68 68 / 14%);
-  --h-palette-danger-dark-border: rgb(239 68 68 / 42%);
+  --h-palette-danger-dark-dot: var(--h-color-red-400);
+  --h-palette-danger-dark-surface: rgb(248 113 113 / 14%);
+  --h-palette-danger-dark-border: rgb(248 113 113 / 42%);
   --h-palette-info-dark-fg: var(--h-color-blue-300);
   --h-palette-info-dark-surface: rgb(59 130 246 / 14%);
   --h-palette-info-dark-border: rgb(59 130 246 / 40%);
@@ -89,6 +98,7 @@
   --h-radius-md: 8px;
   --h-radius-lg: 10px;
   --h-radius-xl: 12px;
+  --h-radius-bubble: 20px;
   --h-radius-pill: 9999px;
 
   --h-font-size-2xs: 10px;

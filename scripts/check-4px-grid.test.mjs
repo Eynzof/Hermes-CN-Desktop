@@ -66,6 +66,7 @@ test("checkCssSource enforces 4px spatial grid alongside soft-radius contract", 
       --h-radius-md: 8px;
       --h-radius-lg: 10px;
       --h-radius-xl: 12px;
+      --h-radius-bubble: 20px;
       --h-radius-pill: 9999px;
       --h-card-radius: var(--h-radius-md);
     }
@@ -73,6 +74,9 @@ test("checkCssSource enforces 4px spatial grid alongside soft-radius contract", 
       padding: 12px 16px;
       gap: 8px;
       border-radius: var(--h-radius-md);
+    }
+    .bubble {
+      border-radius: var(--h-radius-bubble) var(--h-radius-bubble) var(--h-radius-sm) var(--h-radius-bubble);
     }
     .switch {
       height: 20px;

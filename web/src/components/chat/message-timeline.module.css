@@ -170,7 +170,6 @@
 .systemNoticeIcon {
   flex-shrink: 0;
   display: block;
-  margin-top: 4px;
   color: var(--h-text-3);
 }
 
@@ -957,10 +956,10 @@
 }
 
 .thinkingDot {
-  width: 8px;
-  height: 8px;
+  width: var(--h-status-dot-size);
+  height: var(--h-status-dot-size);
   border-radius: 50%;
-  background: var(--h-ok);
+  background: var(--h-status-success-dot);
   flex: 0 0 auto;
   animation: pulse 1.6s ease-in-out infinite;
 }
@@ -1187,16 +1186,16 @@
 }
 
 .toolStatusDot[data-status="running"] {
-  background: var(--h-ok);
+  background: var(--h-status-success-dot);
   animation: pulse 1.6s ease-in-out infinite;
 }
 
 .toolStatusDot[data-status="done"] {
-  background: var(--h-ok);
+  background: var(--h-status-success-dot);
 }
 
 .toolStatusDot[data-status="error"] {
-  background: var(--h-err);
+  background: var(--h-status-danger-dot);
 }
 
 .toolName {

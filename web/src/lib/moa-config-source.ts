@@ -64,7 +64,12 @@ export async function inspectMoaYaml(yaml: string): Promise<MoaConfigSource | nu
     aggregator: slot(raw.aggregator),
   };
   if (record(raw.fanout)) {
-    preset.fanout = raw.fanout.mode === "every_n" ? `every_n:${raw.fanout.n}` : raw.fanout.mode;
+    preset.fanout =
+      raw.fanout.mode === "every_n"
+        ? `every_n:${raw.fanout.n}`
+        : typeof raw.fanout.mode === "string"
+          ? raw.fanout.mode
+          : undefined;
   }
   const privacy = ["true", "yes", "on", "1", "display", "full"].includes(String(raw.privacy_filter).trim().toLowerCase());
   return { kind: "legacy", preset, fields, privacy };
