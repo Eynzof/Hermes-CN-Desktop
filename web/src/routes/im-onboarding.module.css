@@ -102,7 +102,6 @@
 .qrCopy { min-width: 0; display: grid; align-content: center; gap: 12px; }
 .qrCopy h3 { margin: 0; font-size: 18px; color: var(--h-text); }
 .qrCopy p { margin: 0; color: var(--h-text-2); line-height: 1.7; }
-.miniEyebrow { color: var(--h-accent); font-family: var(--h-font-mono); font-size: 10px; letter-spacing: .12em; }
 .traceRow { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; align-items: center; padding: 12px; border: 1px solid var(--h-line-soft); border-radius: var(--h-radius-sm); background: var(--h-bg-soft); }
 .traceRow span { color: var(--h-text-3); font-size: 11px; }
 .traceRow b { justify-self: start; min-height: 24px; display: inline-flex; align-items: center; border-radius: var(--h-radius-xs); padding: 0 8px; color: var(--h-text); background: var(--h-bg-pane); font-size: 12px; }
@@ -286,13 +285,6 @@
 .railPanel {
   display: grid;
   gap: 12px;
-}
-
-.railPanelEyebrow {
-  color: var(--h-accent);
-  font-family: var(--h-font-mono);
-  font-size: 10px;
-  letter-spacing: .14em;
 }
 
 .railPanel h3 {

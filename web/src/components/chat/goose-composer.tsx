@@ -22,7 +22,6 @@ import {
   GitBranch,
   Globe,
   Folder,
-  ImagePlus,
   MessageSquare,
   Mic,
   Plus,
@@ -840,21 +839,6 @@ export function GooseComposer({
       addBrowserFiles(event.target.files);
     }
     event.target.value = "";
-  };
-
-  const attachClipboardImage = async () => {
-    if (controlsDisabled) return;
-    setSubmitError("");
-    try {
-      const file = await readClipboardImageAsFile();
-      if (!file) {
-        setSubmitError("剪贴板里没有图片。");
-        return;
-      }
-      addBrowserFiles([file]);
-    } catch (error) {
-      setSubmitError(messageFromError(error));
-    }
   };
 
   const attachImageFromUrl = async (imageUrl: string) => {
@@ -1793,16 +1777,6 @@ export function GooseComposer({
             <button
               className={s.iconButton}
               type="button"
-              onClick={() => void attachClipboardImage()}
-              disabled={controlsDisabled}
-              title="添加剪贴板图片"
-              aria-label="添加剪贴板图片"
-            >
-              <ImagePlus className={s.toolIcon} aria-hidden="true" />
-            </button>
-            <button
-              className={s.iconButton}
-              type="button"
               onClick={toggleVoiceRecording}
               disabled={voiceButtonDisabled}
               data-active={voiceStatus !== "idle"}
@@ -1891,18 +1865,19 @@ export function GooseComposer({
             ) : null}
             {modelPicker ? (
               <button
-                className={s.toolButton}
+                className={`${s.toolButton} ${s.modelButton}`}
                 type="button"
+                data-role="model-picker"
                 onClick={toggleModelPicker}
                 disabled={modelPickerDisabled}
                 data-active={modelOpen || Boolean(modelPicker.selected)}
                 title={modelText}
+                aria-label={`模型：${modelText}`}
                 aria-haspopup="dialog"
                 aria-expanded={modelOpen}
               >
                 <Cpu className={s.toolIcon} aria-hidden="true" />
-                <span>模型</span>
-                <small>{modelText}</small>
+                <span className={s.modelName}>{modelText}</span>
               </button>
             ) : null}
             {reasoningPicker ? (

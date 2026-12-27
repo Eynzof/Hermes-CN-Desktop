@@ -42,10 +42,10 @@ import { MessageSkeleton } from "./message-skeleton";
 import { MessageText } from "./message-text";
 import { SkillInvocationMessage } from "./skill-invocation-message";
 import { CopyButton } from "@/components/ui/copy-button";
+import { TurnNavigator, buildTurnNavigatorItems, type TurnNavigatorItem } from "./turn-navigator";
 import s from "./message-timeline.module.css";
 import { useTimelineScroll } from "./use-timeline-scroll";
 import { ReasoningBlock, ToolActivity, ToolChain, type ActivityEntry } from "./tool-trace";
-import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { truncateMiddle } from "@/lib/truncate-middle";
 import type { SessionPromptNotice } from "@/stores/prompt-recovery";
 import { useSpeechPlayback, type SpeechPlaybackControls } from "@/hooks/use-speech-playback";
@@ -110,12 +110,6 @@ interface MessageTimelineProps {
   messageActions?: TimelineMessageActionsProps;
 }
 
-interface TurnAnchor {
-  id: string;
-  index: number;
-  title: string;
-}
-
 const DAY_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
   month: "long",
   day: "numeric",
@@ -140,13 +134,6 @@ function formatDay(timestamp: number): string {
 
 function formatTime(timestamp: number): string {
   return TIME_FORMATTER.format(new Date(timestamp));
-}
-
-function turnAnchorTitle(message: ChatMessage, index: number): string {
-  const preview = stripMarkdownPreview(getCopyableText(message));
-  return preview
-    ? `第 ${index + 1} 轮：${truncateMiddle(preview, 34)}`
-    : `第 ${index + 1} 轮`;
 }
 
 const PROGRESS_TRANSLATIONS: Record<string, string> = {
@@ -1105,19 +1092,10 @@ export function MessageTimeline({
       ),
     [messages],
   );
-  const turnAnchors = useMemo<TurnAnchor[]>(() => {
-    const anchors: TurnAnchor[] = [];
-    for (const message of visibleMessages) {
-      if (message.role !== "user" || isSkillInvocationText(message.text)) continue;
-      const index = anchors.length;
-      anchors.push({
-        id: message.id,
-        index,
-        title: turnAnchorTitle(message, index),
-      });
-    }
-    return anchors;
-  }, [visibleMessages]);
+  const turnAnchors = useMemo<TurnNavigatorItem[]>(
+    () => buildTurnNavigatorItems(visibleMessages, (message) => isSkillInvocationText(message.text)),
+    [visibleMessages],
+  );
   const showTurnRail = turnAnchors.length > 1;
   const actionPlans = useMemo(
     () =>
@@ -1357,27 +1335,6 @@ export function MessageTimeline({
         role="log"
         aria-live="polite"
       >
-        {showTurnRail ? (
-          <div className={s.turnRailWrap}>
-            <nav className={s.turnRail} aria-label="对话轮次定位">
-              {turnAnchors.map((turn) => {
-                const active = turn.id === activeTurnId;
-                return (
-                  <button
-                    key={turn.id}
-                    type="button"
-                    className={s.turnDot}
-                    data-active={active ? "true" : undefined}
-                    aria-current={active ? "step" : undefined}
-                    aria-label={`定位到第 ${turn.index + 1} 轮对话`}
-                    title={turn.title}
-                    onClick={() => scrollToTurn(turn.id)}
-                  />
-                );
-              })}
-            </nav>
-          </div>
-        ) : null}
         <div ref={messagesRef} className={s.messages}>
           {loading ? <MessageSkeleton /> : null}
           {!loading && visibleMessages.length === 0 && !statusMessage && !pendingApproval ? (
@@ -1429,6 +1386,13 @@ export function MessageTimeline({
           {pendingApproval}
         </div>
       </div>
+      {showTurnRail ? (
+        <TurnNavigator
+          turns={turnAnchors}
+          activeTurnId={activeTurnId}
+          onSelectTurn={scrollToTurn}
+        />
+      ) : null}
       {mode !== "following" && (
         <button type="button" className={s.jumpToLatest} onClick={() => { showLatestTurn(); containerRef.current?.focus({ preventScroll: true }); }}>
           <ArrowDown size={16} aria-hidden="true" />

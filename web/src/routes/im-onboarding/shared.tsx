@@ -384,10 +384,16 @@ export function FlowSteps({ platform, status, saved, connected = false }: {
   );
 }
 
-export function SectionTitle({ num, title, meta }: { num: string; title: string; meta: string }) {
-  const digits = num.replace(/\D/g, "");
-  const displayNum = digits ? String(Number(digits)) : num;
-  return <div className={s.sectionTitle}><span>{displayNum}</span><h2>{title}</h2><em>{meta}</em></div>;
+export function SectionTitle({ num, title, meta }: { num?: string; title: string; meta: string }) {
+  const digits = num ? num.replace(/\D/g, "") : "";
+  const displayNum = digits ? String(Number(digits)) : null;
+  return (
+    <div className={s.sectionTitle}>
+      {displayNum ? <span>{displayNum}</span> : null}
+      <h2>{title}</h2>
+      <em>{meta}</em>
+    </div>
+  );
 }
 
 export function ChoiceCard({ active, icon, badge, title, desc, foot, onClick }: {
@@ -446,7 +452,6 @@ export function DiagnosticAssistant({
     <div className={s.diagnosticAssistant}>
       <div className={s.diagnosticHead}>
         <div>
-          <div className={s.miniEyebrow}>HERMES CHECK</div>
           <h4>{hasIssue ? "接入失败时，让 Hermes 帮你排查" : "接入已就绪"}</h4>
           <p>{hasIssue ? "会汇总当前配置、网关状态、检测结果和最近一次扫码、保存的情况，不包含密钥。" : "目前没发现问题。之后如果收不到回复，可以复制诊断信息来排查。"}</p>
         </div>
@@ -512,7 +517,6 @@ export function MessagingTestGuide({
   return (
     <section className={`${s.section} ${s.testGuide}`} data-ready={restartOk || connected ? "true" : undefined}>
       <div className={s.testIntro}>
-        <div className={s.miniEyebrow}>LIVE TEST</div>
         <h3>最后发消息试一下</h3>
         <p>{restartOk
           ? readyCopy ?? `网关已经按当前档案重启。先点一次检测确认连接，再去${platformLabel}里私聊机器人发送 hi。`
@@ -560,7 +564,6 @@ interface RailPanelConfig {
   icon: LucideIcon;
   label: string;
   tone: "ok" | "accent" | "warn";
-  eyebrow: string;
   title: string;
   summary: string;
   sections: RailPanelSection[];
@@ -574,7 +577,6 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
         icon: ListChecks,
         label: "检查",
         tone: "ok",
-        eyebrow: "CHECKLIST",
         title: "飞书后台检查清单",
         summary: "扫码只完成第一步。要能聊天，还要保存设置、打开飞书后台的消息权限，并发布应用。",
         sections: [
@@ -598,7 +600,6 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
         icon: Zap,
         label: "推荐",
         tone: "accent",
-        eyebrow: "WHY WS",
         title: "为什么默认用长连接",
         summary: "无需准备公网地址或内网穿透，桌面端会自动和飞书保持连接。",
         sections: [
@@ -618,7 +619,6 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
         icon: Stethoscope,
         label: "诊断",
         tone: "warn",
-        eyebrow: "DIAGNOSIS",
         title: "常见失败诊断",
         summary: "这里只列出缺少的配置和常见原因，不会显示密钥或 Token。",
         sections: [
@@ -642,7 +642,6 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
         icon: ListChecks,
         label: "检查",
         tone: "ok",
-        eyebrow: "CHECKLIST",
         title: "钉钉接入检查清单",
         summary: "扫码后会自动创建、保存和启动，一般不用去钉钉后台操作。",
         sections: [
@@ -661,7 +660,6 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
         icon: Stethoscope,
         label: "诊断",
         tone: "warn",
-        eyebrow: "DIAGNOSIS",
         title: "常见问题",
         summary: "这里只列出常见原因，不会显示密钥。",
         sections: [
@@ -687,7 +685,6 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
         icon: ListChecks,
         label: "检查",
         tone: "ok",
-        eyebrow: "CHECKLIST",
         title: "企业微信接入检查清单",
         summary: "扫码创建智能机器人后会通过长连接自动收发消息，不需要公网域名或回调地址。",
         sections: [
@@ -715,7 +712,6 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
         icon: Stethoscope,
         label: "诊断",
         tone: "warn",
-        eyebrow: "DIAGNOSIS",
         title: "企业微信常见错误排查",
         summary: "按内核错误码给出人话排查路径，不会显示任何明文密钥。",
         sections: [
@@ -745,7 +741,6 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
         icon: ListChecks,
         label: "检查",
         tone: "ok",
-        eyebrow: "CHECKLIST",
         title: "QQ 接入检查清单",
         summary: "桌面端与 QQ 开放平台建立纯出站 WebSocket 长连接，无需公网 IP 或域名回调。",
         sections: [
@@ -773,7 +768,6 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
         icon: Stethoscope,
         label: "诊断",
         tone: "warn",
-        eyebrow: "DIAGNOSIS",
         title: "QQ 常见错误与 IP 白名单排查",
         summary: "按 Core cn.14 精确错误码给出中文排查路径，绝不显示明文 AppSecret。",
         sections: [
@@ -808,7 +802,6 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
       icon: BadgeInfo,
       label: "接入",
       tone: "accent",
-      eyebrow: "WEIXIN",
       title: "这里接入的是微信",
       summary: "接入的是微信，不是企业微信，也不是公众号。",
       sections: [
@@ -828,7 +821,6 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
       icon: Stethoscope,
       label: "诊断",
       tone: "warn",
-      eyebrow: "DIAGNOSIS",
       title: "常见失败诊断",
       summary: "这里只显示组件、接收状态和缺少的配置，不会显示口令。",
       sections: [
@@ -882,7 +874,6 @@ export function Rail({ platform }: { platform: ImPlatform }) {
             收起
           </button>
           <section id={`${platform}-${activePanel.id}-panel`} className={s.railPanel}>
-            <div className={s.railPanelEyebrow}>{activePanel.eyebrow}</div>
             <h3>{activePanel.title}</h3>
             <p>{activePanel.summary}</p>
             {activePanel.sections.map((section) => (

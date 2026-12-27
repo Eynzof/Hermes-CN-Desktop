@@ -386,7 +386,7 @@ export function FeishuRoute() {
             </div>
           </section>
 
-          <SectionTitle num="[ REVIEW ]" title="保存前看一眼" meta="密钥会自动隐藏；保存后继续去飞书后台确认" />
+          <SectionTitle title="保存前看一眼" meta="密钥会自动隐藏；保存后继续去飞书后台确认" />
           {credential && <div className={s.summaryLine}>扫码结果：应用 ID {last(credential.appId)} · 应用密钥 {last(credential.appSecret)} · 扫码用户 open_id {last(credential.openId)} · 机器人 {credential.botName ?? "未知"}</div>}
           <ReviewTable rows={rows} />
           <FeishuScanSaveAction ready={canApplyQr && allowPolicyReady} busy={busy} onSave={save} />

@@ -181,3 +181,49 @@ describe("GooseComposer busy submissions", () => {
     expect(html).toContain("/skill example");
   });
 });
+
+describe("GooseComposer model picker button", () => {
+  it("displays the active model name directly without a duplicate 模型 prefix while preserving accessible name", () => {
+    const html = renderComposer(
+      <GooseComposer
+        modelPicker={{
+          selected: { model: "qwen4-35b-a3b-ultra", provider: "dashscope" },
+          loadOptions: async () => ({
+            model: "qwen4-35b-a3b-ultra",
+            provider: "dashscope",
+            providers: [],
+          }),
+          onSelect: async () => {},
+        }}
+      />,
+    );
+
+    expect(html).toContain('data-role="model-picker"');
+    expect(html).toContain('aria-label="模型：qwen4-35b-a3b-ultra"');
+    expect(html).toContain('title="qwen4-35b-a3b-ultra"');
+    expect(html).toContain(">qwen4-35b-a3b-ultra</span>");
+    expect(html).not.toContain(">模型</span>");
+  });
+
+  it("falls back to 选择模型 when no model is configured yet", () => {
+    const html = renderComposer(
+      <GooseComposer
+        modelPicker={{
+          selected: null,
+          loadOptions: async () => ({ model: "", provider: "", providers: [] }),
+          onSelect: async () => {},
+        }}
+      />,
+    );
+
+    expect(html).toContain('data-role="model-picker"');
+    expect(html).toContain('aria-label="模型：选择模型"');
+    expect(html).toContain(">选择模型</span>");
+  });
+
+  it("keeps the + attachment button and removes the redundant clipboard-image toolbar button", () => {
+    const html = renderComposer(<GooseComposer />);
+    expect(html).toContain('aria-label="添加附件"');
+    expect(html).not.toContain("添加剪贴板图片");
+  });
+});

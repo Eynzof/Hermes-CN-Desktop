@@ -12,9 +12,10 @@ test('CHAT-007 原生图片附件、剪贴板图片、移除及纯文本模型�
   await app.getByRole('button', { name: `移除 ${path.basename(picture.path)}`, exact: true }).click();
   await expect(app.locator('[data-kind="image"][data-status="ready"]')).toHaveCount(0);
   // The native filename entry itself uses the text clipboard. Restore actual
-  // image bytes before testing the separate clipboard-image entry point.
+  // image bytes before testing clipboard-image paste into the composer.
   await native({ action: 'clipboardImage' });
-  await app.getByRole('button', { name: '添加剪贴板图片', exact: true }).click();
+  await app.getByRole('textbox', { name: '输入消息' }).click();
+  await app.keyboard.press('Control+v');
   const pasted = app.locator('[data-kind="image"][data-status="ready"]');
   await expect(pasted).toHaveCount(1);
   await expect(pasted.locator('img')).toBeVisible();

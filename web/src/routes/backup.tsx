@@ -159,8 +159,8 @@ export function BackupRoute() {
         badge={<span className={settings.statusBadge} data-on={!busy}>{busy ? "处理中" : "就绪"}</span>}
       />
 
-      <Alert tone="warning" size="sm">
-        <AlertTriangle size={16} /> 备份文件里可能有 <code>.env</code>、OAuth 令牌、API Key 和对话记录，请妥善保管，不要随便发给别人。
+      <Alert tone="warning" size="sm" icon={<AlertTriangle size={16} aria-hidden="true" />}>
+        备份文件里可能有 <code>.env</code>、OAuth 令牌、API Key 和对话记录，请妥善保管，不要随便发给别人。
       </Alert>
 
       <div className={s.actions}>

@@ -33,6 +33,14 @@
 
 :global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"]) .brand {
   width: calc(var(--h-sidebar-w) - 96px);
+  gap: 8px;
+}
+
+/* Under macOS overlay traffic lights the brand slot is 152px wide; drop the
+   prefix word so hermesagent.org.cn stays fully visible without shifting nav. */
+:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"]) .edition,
+:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"]) .metaDot {
+  display: none;
 }
 
 .topbar > *:not([data-no-drag]) {
@@ -93,9 +101,31 @@
   flex-shrink: 0;
   color: var(--h-text-3);
   font-family: var(--h-font-ui);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 500;
   letter-spacing: 0.01em;
+}
+
+.metaDot {
+  flex-shrink: 0;
+  color: var(--h-text-4);
+  font-size: 10px;
+}
+
+.site {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--h-text-3);
+  font-family: var(--h-font-ui);
+  font-size: 10px;
+  font-weight: 400;
+  letter-spacing: 0.01em;
+  transition: color 0.12s;
+}
+
+.brand:hover .site {
+  color: var(--h-text-2);
 }
 
 .nav {

@@ -317,7 +317,7 @@ export function WeixinRoute() {
             )}
             <Field label="默认通知对象" desc={scannedUserId ? "留空会自动使用本次扫码用户；也可以手动指定 filehelper 或微信 user_id。" : "用于定时任务和通知；扫码成功后可自动填，也可以手动填。"} meta="WEIXIN_HOME_CHANNEL"><input value={homeChannel} onChange={(e) => setHomeChannel(e.target.value)} placeholder={scannedUserId ? "留空自动使用扫码用户" : "wxid_xxx / filehelper / user_id"} /></Field>
           </section>
-          <SectionTitle num="[ REVIEW ]" title="保存前看一眼" meta="口令会自动隐藏" />
+          <SectionTitle title="保存前看一眼" meta="口令会自动隐藏" />
           <ReviewTable rows={rows} />
           <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} onClick={save} disabled={busy || !(canApplyQr || canApplyManual || canApplySaved) || !allowPolicyReady}><Save size={16} />{canApplyQr || canApplyManual ? "保存并启动网关" : "重新启动网关"}</button></div>
           <ApplyResult result={result} />

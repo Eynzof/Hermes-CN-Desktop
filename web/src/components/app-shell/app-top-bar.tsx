@@ -82,7 +82,9 @@ export function AppTopBar() {
         <span className={s.brandText}>
           <span className={s.wordmark}>Hermes Agent</span>
           <span className={s.brandMeta}>
-            <span className={s.edition}>中文社区桌面版</span>
+            <span className={s.edition}>中文社区版</span>
+            <span className={s.metaDot} aria-hidden="true">·</span>
+            <span className={s.site}>hermesagent.org.cn</span>
           </span>
         </span>
       </a>

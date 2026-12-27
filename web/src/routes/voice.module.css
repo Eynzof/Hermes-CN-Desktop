@@ -10,7 +10,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 20px;
-  align-items: start;
+  align-items: center;
   padding: 20px 20px;
   border: 1px solid color-mix(in srgb, var(--h-accent) 24%, var(--h-line));
   border-radius: var(--h-radius-md);

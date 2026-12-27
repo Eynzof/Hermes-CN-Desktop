@@ -47,6 +47,7 @@ import { useMessageActions } from "@/hooks/use-message-actions";
 import { listWorkspaceFsEntries, useWorkspaceGitStatus } from "@/hooks/use-workspace-git-status";
 import { isOpenFindShortcut } from "@/lib/chat-find";
 import { registerGlobalShortcut } from "@/lib/shortcut-registry";
+import { detectHostOS } from "@/lib/runtime";
 import { parseSlashExecution } from "@/lib/slash-catalog";
 import { isMethodUnsupportedError } from "@/lib/message-actions";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -1150,6 +1151,8 @@ export function DetailRoute() {
     [openChatArtifact, restSessionId, taskId, title],
   );
 
+  const isMac = detectHostOS() === "macos";
+
   return (
     <div className={s.page} data-conversation-width={conversationWidthMode} style={pageStyle}>
       <TopBar
@@ -1175,7 +1178,7 @@ export function DetailRoute() {
             <TopBarActionButton
               onClick={openFindBar}
               data-active={findOpen ? "true" : undefined}
-              title="查找对话内容（⌘F）"
+              title={isMac ? "查找对话内容（⌘F）" : "查找对话内容（Ctrl+F）"}
               aria-label="查找对话内容"
               aria-pressed={findOpen}
             >
@@ -1216,7 +1219,7 @@ export function DetailRoute() {
             <TopBarActionButton
               onClick={preview.toggle}
               data-active={preview.panel ? "true" : undefined}
-              title="预览面板（⌘B）"
+              title={isMac ? "预览面板（⌘B）" : "预览面板（Ctrl+B）"}
               aria-label="预览面板"
               aria-pressed={Boolean(preview.panel)}
             >

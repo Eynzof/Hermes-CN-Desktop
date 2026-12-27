@@ -19,67 +19,6 @@
   scrollbar-gutter: stable both-edges;
 }
 
-.turnRailWrap {
-  position: sticky;
-  top: 50%;
-  z-index: 5;
-  width: 100%;
-  height: 0;
-  pointer-events: none;
-}
-
-.turnRail {
-  position: absolute;
-  /* 会话列宽被 detail 注入的 min(档位, 100% - 64px) 约束，列外两侧至少各余
-     32px；rail 自身约 20px 宽，right 下限 6px 让它落在这条出血带内、不再
-     悬浮压住右对齐的用户气泡。余量更大时仍跟随列右缘外 30px。 */
-  right: max(8px, calc((100% - var(--conversation-max-width, 780px)) / 2 - 32px));
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  transform: translateY(-50%);
-  border: 1px solid transparent;
-  border-radius: var(--h-radius-md);
-  background: color-mix(in srgb, var(--h-bg-pane) 72%, transparent);
-  padding: 8px 4px;
-  opacity: 0.72;
-  pointer-events: auto;
-  transition: opacity 0.14s ease, background-color 0.14s ease, border-color 0.14s ease;
-}
-
-.turnRail:hover {
-  border-color: var(--h-line-soft);
-  background: color-mix(in srgb, var(--h-bg-pane) 92%, transparent);
-  opacity: 1;
-}
-
-.turnDot {
-  width: 8px;
-  height: 8px;
-  flex: 0 0 8px;
-  aspect-ratio: 1;
-  border: 1px solid color-mix(in srgb, var(--h-text-3) 55%, transparent);
-  border-radius: 50%;
-  background: var(--h-text-3);
-  padding: 0;
-  cursor: pointer;
-  opacity: 0.46;
-  transition: opacity 0.14s ease, background-color 0.14s ease, transform 0.14s ease;
-}
-
-.turnDot:hover {
-  background: var(--h-text-2);
-  opacity: 0.86;
-  transform: scale(1.16);
-}
-
-.turnDot[data-active="true"] {
-  border-color: var(--h-accent);
-  background: var(--h-accent);
-  opacity: 1;
-}
-
 .messages {
   width: 100%;
   max-width: var(--conversation-max-width, 780px);
