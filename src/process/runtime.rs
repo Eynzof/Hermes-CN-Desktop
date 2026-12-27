@@ -568,6 +568,15 @@ pub fn gateway_runtime_dir() -> PathBuf {
     runtime_root().join("gateway-runtime")
 }
 
+/// Managed host-ownership records and locks (`host-*.json`, `host-*.lock`,
+/// `host-*.token`), isolated under `gateway_runtime_dir()` so Desktop managed
+/// mode and Portable Mode do not collide with a source CLI's host lock while
+/// IM bot-credential locks stay shared in `gateway_lock_dir()`.
+/// Mirrors Core `[CN-fork] P-192` (`gateway/host_rendezvous.py::host_state_dir`).
+pub fn managed_host_state_dir() -> PathBuf {
+    gateway_runtime_dir().join("host-state")
+}
+
 /// Token locks must be visible to both the managed runtime and a source CLI.
 /// Match Core gateway.status._get_lock_dir; process ownership files remain
 /// under the Desktop runtime directory.
@@ -3764,6 +3773,11 @@ mod tests {
         assert_eq!(runtime_root(), tmp.path());
         assert_eq!(hermes_home_dir(), tmp.path().join("hermes-home"));
         assert_eq!(gateway_runtime_dir(), tmp.path().join("gateway-runtime"));
+        assert_eq!(
+            managed_host_state_dir(),
+            tmp.path().join("gateway-runtime").join("host-state")
+        );
+        assert_ne!(managed_host_state_dir(), gateway_lock_dir());
 
         std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
     }
