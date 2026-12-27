@@ -272,6 +272,9 @@
 }
 
 .actionButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   border: none;
   background: transparent;
   padding: 0;
@@ -282,6 +285,12 @@
 
 .actionButton:hover {
   color: var(--h-text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .brandDot[data-dot="running"] {
+    animation: none;
+  }
 }
 
 @keyframes cliDelegationPulse {

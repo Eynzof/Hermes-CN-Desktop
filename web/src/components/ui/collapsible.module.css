@@ -1,0 +1,40 @@
+/* Unified smooth disclosure & chevron rotation primitives.
+   Arrow rotates 0 -> 90deg in 180ms; panel reveals via grid-template-rows + opacity in 200ms. */
+
+.collapsible {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.collapsible[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.collapsibleInner {
+  overflow: hidden;
+  min-height: 0;
+  min-width: 0;
+}
+
+.chevron {
+  flex: 0 0 auto;
+  display: inline-block;
+  transform: rotate(0deg);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.chevron[data-open="true"] {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .collapsible,
+  .chevron {
+    transition: none;
+  }
+}

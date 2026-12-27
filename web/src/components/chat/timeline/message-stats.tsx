@@ -10,7 +10,7 @@ import {
 import type { AssistantMessageStats, ChatMessage } from "../chat-types";
 import { TraceChatContext } from "../preview-rail/trace-context";
 import traceStyles from "../preview-rail/trace-tab.module.css";
-import s from "../message-timeline.module.css";
+import s from "./message-stats.module.css";
 
 const POPOVER_GAP_PX = 8;
 const VIEWPORT_MARGIN_PX = 8;
@@ -161,7 +161,7 @@ export function MessageStatsFooter({
       computeStatsPopoverPlacement(
         anchor,
         {
-          width: popRect.width || popover.offsetWidth || 224,
+          width: popRect.width || popover.offsetWidth || 240,
           height: popRect.height || popover.offsetHeight || 160,
         },
         {
@@ -198,18 +198,24 @@ export function MessageStatsFooter({
       buttonRef.current?.focus();
     };
 
+    let rafId: number | null = null;
     const onScrollOrResize = () => {
-      updatePosition(true);
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        updatePosition(true);
+      });
     };
 
     document.addEventListener("mousedown", onMouseDown);
     window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("scroll", onScrollOrResize, true);
-    window.addEventListener("resize", onScrollOrResize);
+    window.addEventListener("scroll", onScrollOrResize, { passive: true, capture: true });
+    window.addEventListener("resize", onScrollOrResize, { passive: true });
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       document.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("scroll", onScrollOrResize, { capture: true });
       window.removeEventListener("resize", onScrollOrResize);
     };
   }, [open, updatePosition]);
@@ -264,7 +270,7 @@ export function MessageStatsFooter({
               {stats.model ? (
                 <>
                   <dt>模型</dt>
-                  <dd className={s.messageStatsModel}>{stats.model}</dd>
+                  <dd className={s.messageStatsModel} title={stats.model}>{stats.model}</dd>
                 </>
               ) : null}
               {stats.tokensInput !== undefined ? (

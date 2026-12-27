@@ -21,6 +21,12 @@ interface Rule {
 
 const RULES: Rule[] = [
   {
+    test: /repetition loop|response stopped\s*[—-]\s*repetition detected|repetition detected/i,
+    title: "模型输出陷入重复循环，已自动停止",
+    hint: "可以重新发送消息，或切换模型后重试。",
+    retryable: true,
+  },
+  {
     test: /declared by multiple configured providers/i,
     title: "这个模型在多个服务商下都有配置",
     hint: "内核无法确定该用哪一个。请在输入框的模型选择里明确选一个服务商，再重新发送。",

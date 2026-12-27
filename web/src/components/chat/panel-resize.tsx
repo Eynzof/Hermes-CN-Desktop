@@ -10,6 +10,7 @@ import s from "./panel-resize.module.css";
 /** 右侧面板拖宽：向左拖增宽（dx 取 startX - clientX），夹在 [min, max]，按 rAF 合帧避免 120Hz+ 指针事件触发全树回流。 */
 export function usePanelWidth(defaultWidth: number, min: number, max: number) {
   const [width, setWidth] = useState(defaultWidth);
+  const [resizing, setResizing] = useState(false);
   const cleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => () => {
@@ -24,6 +25,7 @@ export function usePanelWidth(defaultWidth: number, min: number, max: number) {
       const startWidth = width;
       let pendingWidth = startWidth;
       let rafId = 0;
+      setResizing(true);
 
       const commit = () => {
         rafId = 0;
@@ -41,7 +43,7 @@ export function usePanelWidth(defaultWidth: number, min: number, max: number) {
         }
       };
 
-      const finish = (flush: boolean) => {
+      const finish = (flush: boolean, resetState = true) => {
         if (rafId) {
           window.cancelAnimationFrame(rafId);
           rafId = 0;
@@ -50,7 +52,9 @@ export function usePanelWidth(defaultWidth: number, min: number, max: number) {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("blur", onCancel);
         cleanupRef.current = null;
+        if (resetState) setResizing(false);
       };
       const onUp = () => finish(true);
       const onCancel = () => finish(false);
@@ -58,11 +62,12 @@ export function usePanelWidth(defaultWidth: number, min: number, max: number) {
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onCancel);
-      cleanupRef.current = () => finish(false);
+      window.addEventListener("blur", onCancel);
+      cleanupRef.current = () => finish(false, false);
     },
     [max, min, width],
   );
-  return { width, onResizeStart };
+  return { width, resizing, onResizeStart };
 }
 
 /** 面板左缘的把手；宿主需 position: relative，把手绝对定位吸附左缘。 */

@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AiMemoryIcon,
   AiSkillsIcon,
@@ -7,7 +7,6 @@ import {
   ChatCopyIcon,
   ChatEditIcon,
   ChatSearchIcon,
-  CtrlChevronRightIcon,
   CtrlSwapIcon,
   DocChecklistIcon,
   DocHtmlIcon,
@@ -20,6 +19,7 @@ import {
   SysWarnIcon,
 } from "@hermes/icons";
 import { LoadingIndicator } from "@hermes/shared-ui";
+import { Collapsible, CollapsibleChevron, prefersReducedMotion } from "@/components/ui/collapsible";
 import { CopyButton } from "@/components/ui/copy-button";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { formatTokens } from "@/lib/format";
@@ -141,10 +141,48 @@ export function SubagentCardHeader({
   onToggleOpen: () => void;
 }) {
   const [goalExpanded, setGoalExpanded] = useState(false);
+  const goalWrapRef = useRef<HTMLDivElement>(null);
+  const goalPrevHeightRef = useRef<number | null>(null);
   const longGoal = useMemo(() => isLongSubagentGoal(goal), [goal]);
   const shortModel = formatSubagentModelName(model);
   const leadLabel = shortModel || fallbackModelLabel || "";
   const iconModel = model || brandHint;
+
+  const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
+  useIsoLayoutEffect(() => {
+    const el = goalWrapRef.current;
+    const fromHeight = goalPrevHeightRef.current;
+    goalPrevHeightRef.current = null;
+    if (!el || fromHeight === null || prefersReducedMotion()) return;
+    const toHeight = el.scrollHeight;
+    if (toHeight <= 0 || Math.abs(toHeight - fromHeight) < 1) return;
+
+    el.style.height = `${fromHeight}px`;
+    void el.offsetHeight;
+    let done = false;
+    const clear = () => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      el.removeEventListener("transitionend", onEnd);
+      el.style.height = "";
+    };
+    const onEnd = (event: TransitionEvent) => {
+      if (event.target === el && event.propertyName === "height") clear();
+    };
+    el.addEventListener("transitionend", onEnd);
+    const rafId = window.requestAnimationFrame(() => {
+      el.style.height = `${toHeight}px`;
+    });
+    const timer = window.setTimeout(clear, 240);
+    return () => {
+      done = true;
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timer);
+      el.removeEventListener("transitionend", onEnd);
+      el.style.height = "";
+    };
+  }, [goalExpanded]);
 
   const handleGoalClick = () => {
     if (!expandable) return;
@@ -159,15 +197,17 @@ export function SubagentCardHeader({
 
         <div className={s.headMain}>
           <div className={s.goalBlock}>
-            <span
-              className={s.goal}
-              data-clamped={longGoal && !goalExpanded ? "true" : undefined}
-              data-interactive={expandable ? "true" : undefined}
-              title={longGoal && !goalExpanded ? goal : undefined}
-              onClick={handleGoalClick}
-            >
-              {goal}
-            </span>
+            <div ref={goalWrapRef} className={s.goalViewport}>
+              <span
+                className={s.goal}
+                data-clamped={longGoal && !goalExpanded ? "true" : undefined}
+                data-interactive={expandable ? "true" : undefined}
+                title={longGoal && !goalExpanded ? goal : undefined}
+                onClick={handleGoalClick}
+              >
+                {goal}
+              </span>
+            </div>
             {longGoal ? (
               <button
                 type="button"
@@ -175,10 +215,13 @@ export function SubagentCardHeader({
                 aria-expanded={goalExpanded}
                 onClick={(event) => {
                   event.stopPropagation();
+                  const height = goalWrapRef.current?.getBoundingClientRect().height;
+                  goalPrevHeightRef.current = height && height > 0 ? height : null;
                   setGoalExpanded((value) => !value);
                 }}
               >
-                {goalExpanded ? "收起" : "展开目标"}
+                <CollapsibleChevron open={goalExpanded} size={12} />
+                <span>{goalExpanded ? "收起" : "展开目标"}</span>
               </button>
             ) : null}
           </div>
@@ -198,12 +241,7 @@ export function SubagentCardHeader({
               aria-label={collapseLabel}
               onClick={onToggleOpen}
             >
-              <CtrlChevronRightIcon
-                className={s.chevron}
-                data-open={open ? "true" : undefined}
-                size={12}
-                aria-hidden
-              />
+              <CollapsibleChevron open={open} size={12} />
             </button>
           ) : null}
         </div>
@@ -262,12 +300,7 @@ export function SubagentTraceToggle({
       data-testid="subagent-trace-toggle"
       onClick={onToggle}
     >
-      <CtrlChevronRightIcon
-        className={s.chevron}
-        data-open={open ? "true" : undefined}
-        size={12}
-        aria-hidden
-      />
+      <CollapsibleChevron open={open} size={12} />
       <span className={s.traceToggleLabel}>{label}</span>
     </button>
   );
@@ -280,39 +313,41 @@ export function SubagentTraceList({
   items: readonly SubagentTraceItem[];
   expanded: boolean;
 }) {
-  if (!expanded || items.length === 0) return null;
+  if (items.length === 0) return null;
 
   return (
-    <div className={s.traceRail} data-testid="subagent-trace-list">
-      {items.map((item) => (
-        <div
-          key={item.id}
-          className={s.traceRow}
-          data-category={item.category}
-          data-error={item.isError ? "true" : undefined}
-        >
-          <span className={s.traceIcon}>
-            <TraceCategoryIcon category={item.category} isError={item.isError} />
-          </span>
-          <span className={s.traceVerb}>{item.verb}</span>
-          {item.category === "batch" && item.detail ? (
-            <span className={s.metaSep} aria-hidden>
-              ·
+    <Collapsible open={expanded}>
+      <div className={s.traceRail} data-testid="subagent-trace-list">
+        {items.map((item) => (
+          <div
+            key={item.id}
+            className={s.traceRow}
+            data-category={item.category}
+            data-error={item.isError ? "true" : undefined}
+          >
+            <span className={s.traceIcon}>
+              <TraceCategoryIcon category={item.category} isError={item.isError} />
             </span>
-          ) : null}
-          {item.detail ? (
-            <span
-              className={s.traceDetail}
-              data-prose={item.category === "progress" ? "true" : undefined}
-              title={item.detail}
-            >
-              {item.detail}
-            </span>
-          ) : null}
-          {item.repeatCount > 1 ? <span className={s.traceRepeat}>×{item.repeatCount}</span> : null}
-        </div>
-      ))}
-    </div>
+            <span className={s.traceVerb}>{item.verb}</span>
+            {item.category === "batch" && item.detail ? (
+              <span className={s.metaSep} aria-hidden>
+                ·
+              </span>
+            ) : null}
+            {item.detail ? (
+              <span
+                className={s.traceDetail}
+                data-prose={item.category === "progress" ? "true" : undefined}
+                title={item.detail}
+              >
+                {item.detail}
+              </span>
+            ) : null}
+            {item.repeatCount > 1 ? <span className={s.traceRepeat}>×{item.repeatCount}</span> : null}
+          </div>
+        ))}
+      </div>
+    </Collapsible>
   );
 }
 

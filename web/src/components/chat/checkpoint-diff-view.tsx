@@ -1,11 +1,10 @@
 import { useState } from "react";
 import {
   ChatUndoIcon,
-  CtrlChevronDownIcon,
-  CtrlChevronRightIcon,
   DocCodeIcon,
   SysInfoIcon,
 } from "@hermes/icons";
+import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import type { ParsedDiffFileSection } from "@/lib/checkpoint-diff";
 import s from "./checkpoint-drawer.module.css";
 
@@ -73,11 +72,7 @@ export function CheckpointDiffView({
                 aria-expanded={!isCollapsed}
                 title={section.path}
               >
-                {isCollapsed ? (
-                  <CtrlChevronRightIcon size={12} aria-hidden="true" />
-                ) : (
-                  <CtrlChevronDownIcon size={12} aria-hidden="true" />
-                )}
+                <CollapsibleChevron open={!isCollapsed} size={12} />
                 <DocCodeIcon size={12} aria-hidden="true" />
                 <span className={s.diffFilePath}>{section.path}</span>
               </button>
@@ -108,8 +103,8 @@ export function CheckpointDiffView({
               </div>
             </div>
 
-            {!isCollapsed ? (
-              section.truncatedOnly ? (
+            <Collapsible open={!isCollapsed}>
+              {section.truncatedOnly ? (
                 <div className={s.diffTruncatedHint}>
                   完整 Diff 较长已由内核截断预览；仍可直接点击右上角「仅恢复此文件」或恢复整个工作区。
                 </div>
@@ -121,8 +116,8 @@ export function CheckpointDiffView({
                     </code>
                   ))}
                 </div>
-              )
-            ) : null}
+              )}
+            </Collapsible>
           </div>
         );
       })}

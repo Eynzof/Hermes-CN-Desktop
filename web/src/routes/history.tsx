@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -8,7 +8,6 @@ import {
   ChatDeleteIcon,
   ChatMoreIcon,
   ChatPinIcon,
-  ChatPinOffIcon,
   ChatSearchIcon,
   CtrlChevronDownIcon,
   NavHistoryIcon,
@@ -36,6 +35,7 @@ import {
   isSessionActiveStatus,
   sessionIdMatches,
   type SessionVisualState,
+  type SessionVisualStatus,
 } from "@/lib/session-activity";
 import { SessionStatusIcon } from "@/components/session-status-icon";
 import { sessionDisplayTitle } from "@/lib/session-title";
@@ -61,7 +61,7 @@ import {
   subscribeWorkspaceChanges,
   workspaceNameFromPath,
 } from "@/lib/workspaces";
-import { getSourceMeta, groupSourcesByCategory } from "@/lib/source-meta";
+import { getSourceMeta } from "@/lib/source-meta";
 import {
   readPinnedSources,
   subscribePinnedSourcesChange,
@@ -79,6 +79,7 @@ import {
 } from "@/components/session-actions";
 import { TopBar } from "@/components/top-bar/top-bar";
 import { HistoryModelCell, HistorySourceBadge } from "./history-badges";
+import { SourcePopover } from "./history-source-popover";
 import s from "./history.module.css";
 
 const PAGE_SIZE = 200;
@@ -93,14 +94,16 @@ const STATUS_LABELS: Record<StatusFilter, string> = {
   failed: "失败",
 };
 
+const STATUS_FILTER_ICON: Partial<Record<StatusFilter, SessionVisualStatus>> = {
+  running: "running",
+  done: "completed",
+  failed: "error",
+};
+
 // Archive scope partitions the list orthogonally to status: "active" is the
 // default (archived sessions hidden, matching the rest of the app); "archived"
 // shows only the sessions the user has tucked away, with restore actions.
 type ArchiveScope = "active" | "archived";
-
-function shortId(id: string): string {
-  return id.slice(-6);
-}
 
 interface SessionStatus {
   kind: "running" | "done" | "failed";
@@ -121,129 +124,6 @@ function classifyVisualState(visualState: SessionVisualState): SessionStatus {
     return { kind: "failed", label: visualState.interrupted ? "已中断" : "执行失败" };
   }
   return { kind: "done", label: "已完成" };
-}
-
-interface SourcePopoverProps {
-  selected: string | null;
-  pinned: Set<string>;
-  counts: Map<string, number>;
-  onSelect: (key: string | null) => void;
-  onTogglePin: (key: string) => void;
-  onClose: () => void;
-}
-
-function SourcePopover({
-  selected,
-  pinned,
-  counts,
-  onSelect,
-  onTogglePin,
-  onClose,
-}: SourcePopoverProps) {
-  const [query, setQuery] = useState("");
-
-  const groups = useMemo(() => {
-    const sources = Array.from(counts.entries()).map(([key, count]) => ({ key, count }));
-    return groupSourcesByCategory(sources);
-  }, [counts]);
-
-  const filteredGroups = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return groups;
-    return groups
-      .map((g) => ({
-        ...g,
-        items: g.items.filter(
-          (item) =>
-            item.label.toLowerCase().includes(q) || item.key.toLowerCase().includes(q),
-        ),
-      }))
-      .filter((g) => g.items.length > 0);
-  }, [groups, query]);
-
-  return (
-    <Popover.Portal>
-      <Popover.Content
-        className={s.popover}
-        align="start"
-        side="bottom"
-        role="dialog"
-        aria-label="来源筛选"
-      >
-        <div className={s.popHead}>
-          <ChatSearchIcon size={12} />
-          <input
-            className={s.popSearch}
-            placeholder="搜索来源…"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            autoFocus
-          />
-        </div>
-        <div className={s.popBody}>
-          {filteredGroups.length === 0 ? (
-            <div className={s.popEmpty}>未找到来源</div>
-          ) : (
-            filteredGroups.map((group) => (
-              <div key={group.group} className={s.popGroup}>
-                <div className={s.popGroupLabel}>
-                  {group.label} · {group.items.length}
-                </div>
-                {group.items.map((item) => {
-                  const isSelected = selected === item.key;
-                  const pinnedHere = pinned.has(item.key);
-                  return (
-                    <div
-                      key={item.key}
-                      className={s.popRow}
-                      data-checked={isSelected ? "true" : undefined}
-                      role="option"
-                      aria-selected={isSelected}
-                      onClick={() => {
-                        onSelect(item.key);
-                        onClose();
-                      }}
-                    >
-                      <span className={s.popName}>{item.label}</span>
-                      <button
-                        type="button"
-                        className={s.popPin}
-                        data-pinned={pinnedHere ? "true" : undefined}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onTogglePin(item.key);
-                        }}
-                        aria-label={pinnedHere ? "取消置顶" : "置顶"}
-                        title={pinnedHere ? "取消置顶" : "置顶"}
-                      >
-                        {pinnedHere ? <ChatPinIcon size={12} /> : <ChatPinOffIcon size={12} />}
-                      </button>
-                      <span className={s.popCount}>{counts.get(item.key) ?? 0}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            ))
-          )}
-        </div>
-        <div className={s.popFoot}>
-          <button
-            type="button"
-            className={s.popLink}
-            onClick={() => {
-              onSelect(null);
-              onClose();
-            }}
-          >
-            全部来源
-          </button>
-          <span className={s.popFootMeta}>
-            {selected ? getSourceMeta(selected).label : "未选择"}
-          </span>
-        </div>
-      </Popover.Content>
-    </Popover.Portal>
-  );
 }
 
 export function HistoryRoute() {
@@ -496,11 +376,27 @@ export function HistoryRoute() {
   const activeSessionId = useAtomValue(activeSessionIdAtom);
   const setActiveSessionId = useSetAtom(activeSessionIdAtom);
   const queryClient = useQueryClient();
+  const hoverTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+  }, []);
+  const cancelHoverSession = useCallback(() => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  }, []);
   const hoverSession = useCallback(
     (session: SessionSummary) => {
-      prefetchSessionMessages(queryClient, session.profile ?? listProfile, session.id);
+      cancelHoverSession();
+      const profile = session.profile ?? listProfile;
+      const id = session.id;
+      hoverTimerRef.current = window.setTimeout(() => {
+        hoverTimerRef.current = null;
+        prefetchSessionMessages(queryClient, profile, id);
+      }, 120);
     },
-    [listProfile, queryClient],
+    [cancelHoverSession, listProfile, queryClient],
   );
   const goSession = useCallback(
     (session: SessionSummary) => {
@@ -664,29 +560,38 @@ export function HistoryRoute() {
           isLoading
             ? "加载中…"
             : showEmptyZeroState
-              ? undefined
+              ? "0 个对话"
               : `${filtered.length} / ${scopedSessions.length} 个对话`
         }
       />
 
-      {!showEmptyZeroState ? (
-        <div className={s.filters}>
-          <div className={s.filtersRow}>
+      <div className={s.filters}>
+        <div className={s.filtersRow}>
           <div className={s.seg} role="tablist" aria-label="状态筛选">
-            {(Object.keys(STATUS_LABELS) as StatusFilter[]).map((key) => (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={statusFilter === key}
-                className={s.segItem}
-                data-active={statusFilter === key ? "true" : undefined}
-                onClick={() => setStatusFilter(key)}
-              >
-                {STATUS_LABELS[key]}
-                <span className={s.segCount}>{statusCounts[key]}</span>
-              </button>
-            ))}
+            {(Object.keys(STATUS_LABELS) as StatusFilter[]).map((key) => {
+              const statusIcon = STATUS_FILTER_ICON[key];
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={statusFilter === key}
+                  className={s.segItem}
+                  data-active={statusFilter === key ? "true" : undefined}
+                  onClick={() => setStatusFilter(key)}
+                >
+                  {statusIcon ? (
+                    <SessionStatusIcon
+                      status={statusIcon}
+                      decorative
+                      className={s.segStatusIcon}
+                    />
+                  ) : null}
+                  {STATUS_LABELS[key]}
+                  <span className={s.segCount}>{statusCounts[key]}</span>
+                </button>
+              );
+            })}
           </div>
 
           {sourceCounts.size > 1 ? (
@@ -812,6 +717,7 @@ export function HistoryRoute() {
                   title={name === activeProfile ? `当前档案 ${name}` : `档案 ${name} 的对话`}
                   onClick={() => {
                     setPickedListProfile(name === activeProfile ? null : name);
+                    setOpenMenuId(null);
                     setSelectedSessionIds(new Set());
                   }}
                 >
@@ -820,9 +726,8 @@ export function HistoryRoute() {
               ))}
             </div>
           ) : null}
-          </div>
         </div>
-      ) : null}
+      </div>
 
       {bulkDeleteMode ? (
         <div className={s.bulkBar} data-active={selectedSessionIds.size > 0 ? "true" : undefined}>
@@ -861,12 +766,27 @@ export function HistoryRoute() {
           <div className={s.zeroEmptyWrap}>
             <EmptyState
               icon={<NavHistoryIcon size={24} />}
-              title="还没有对话"
-              description="开始一次新对话后，历史记录会按时间归档在这里，支持按状态、来源和关键词快速检索。"
+              title={
+                canPickProfile && listProfile !== activeProfile
+                  ? `档案「${listProfile}」还没有对话`
+                  : "还没有对话"
+              }
+              description={
+                canPickProfile && listProfile !== activeProfile
+                  ? `可在上方继续切换其他档案，或返回当前档案「${activeProfile}」查看对话历史。`
+                  : "开始一次新对话后，历史记录会按时间归档在这里，支持按状态、来源和关键词快速检索。"
+              }
               actions={
-                <Button variant="solid" tone="accent" onClick={() => navigate("/")}>
-                  新建对话
-                </Button>
+                <>
+                  {canPickProfile && listProfile !== activeProfile ? (
+                    <Button variant="outline" onClick={() => setPickedListProfile(null)}>
+                      返回「{activeProfile}」
+                    </Button>
+                  ) : null}
+                  <Button variant="solid" tone="accent" onClick={() => navigate("/")}>
+                    新建对话
+                  </Button>
+                </>
               }
             />
           </div>
@@ -879,26 +799,16 @@ export function HistoryRoute() {
               : "没有符合筛选条件的对话"}
           </div>
         ) : (
-          dayGroups.map((group, groupIdx) => {
-            const dayTokens = group.sessions.reduce(
-              (sum, session) =>
-                sum + (session.input_tokens ?? 0) + (session.output_tokens ?? 0),
-              0,
-            );
-            return (
+          dayGroups.map((group, groupIdx) => (
               <section key={group.label + group.sortKey} className={s.dayGroup}>
                 <div className={s.dayHead}>
                   <span className={s.dayLabel}>{group.label}</span>
                   <span className={s.dayCount}>{group.sessions.length} 个对话</span>
-                  <span className={s.dayTotals}>
-                    {formatTokens(dayTokens)} tokens
-                  </span>
                 </div>
 
                 {groupIdx === 0 ? (
                   <div className={s.colHead} data-bulk={bulkDeleteMode ? "true" : undefined} aria-hidden="true">
                     {bulkDeleteMode ? <span /> : null}
-                    <span>ID</span>
                     <span>标题</span>
                     <span>来源</span>
                     <span>模型</span>
@@ -918,6 +828,7 @@ export function HistoryRoute() {
                   const selected = selectedSessionIds.has(session.id);
                   const pinned = pinnedSessionIds.has(session.id);
                   const menuDisabled = live || deleteSessions.isPending;
+                  const menuOpen = !menuDisabled && openMenuId === session.id;
                   const workspacePath = normalizeWorkspacePath(workspaceMap[session.id]);
                   const workspaceName = workspacePath
                     ? workspaceNameFromPath(workspacePath)
@@ -939,6 +850,7 @@ export function HistoryRoute() {
                       data-bulk={bulkDeleteMode ? "true" : undefined}
                       onClick={() => goSession(session)}
                       onMouseEnter={() => hoverSession(session)}
+                      onMouseLeave={cancelHoverSession}
                     >
                       {bulkDeleteMode ? (
                         <span className={s.cellSelect}>
@@ -952,7 +864,6 @@ export function HistoryRoute() {
                           />
                         </span>
                       ) : null}
-                      <span className={s.cellId}>{shortId(session.id)}</span>
                       <span className={s.cellTitle}>
                         <SessionStatusIcon
                           status={visualState.status}
@@ -982,43 +893,59 @@ export function HistoryRoute() {
                         {workspaceName || "—"}
                       </span>
                       <span className={s.cellTimestamp}>{updatedDisplay}</span>
-                      <Popover.Root
-                        open={!menuDisabled && openMenuId === session.id}
-                        onOpenChange={(open) => {
-                          setOpenMenuId(open && !menuDisabled ? session.id : null);
-                        }}
-                      >
-                        <Popover.Trigger asChild>
-                          <button
-                            type="button"
-                            className={s.cellMore}
-                            aria-label="对话操作"
-                            title={live ? "对话进行中，暂时无法操作" : "对话操作"}
-                            disabled={menuDisabled}
-                            onClick={(event) => event.stopPropagation()}
-                          >
-                            <ChatMoreIcon size={16} />
-                          </button>
-                        </Popover.Trigger>
-                        <SessionRowMenu
-                          pinned={pinned}
-                          disabled={menuDisabled || sessionBranch.branchingSessionId === session.id}
-                          archived={archiveScope === "archived"}
-                          onTogglePin={() => onTogglePinSession(session.id)}
-                          onRename={() => startRename(session)}
-                          onBranch={() => void sessionBranch.branchSession(session)}
-                          onExport={() => void handleExport(session)}
-                          onArchive={() => handleArchive(session)}
-                          onUnarchive={() => handleUnarchive(session)}
-                          onDelete={() => openDeleteDialog([session])}
-                        />
-                      </Popover.Root>
+                      {menuOpen ? (
+                        <Popover.Root
+                          open
+                          onOpenChange={(open) => {
+                            if (!open) setOpenMenuId(null);
+                          }}
+                        >
+                          <Popover.Trigger asChild>
+                            <button
+                              type="button"
+                              className={s.cellMore}
+                              aria-label="对话操作"
+                              title="对话操作"
+                              onClick={(event) => event.stopPropagation()}
+                            >
+                              <ChatMoreIcon size={16} />
+                            </button>
+                          </Popover.Trigger>
+                          <SessionRowMenu
+                            pinned={pinned}
+                            disabled={sessionBranch.branchingSessionId === session.id}
+                            archived={archiveScope === "archived"}
+                            onTogglePin={() => onTogglePinSession(session.id)}
+                            onRename={() => startRename(session)}
+                            onBranch={() => void sessionBranch.branchSession(session)}
+                            onExport={() => void handleExport(session)}
+                            onArchive={() => handleArchive(session)}
+                            onUnarchive={() => handleUnarchive(session)}
+                            onDelete={() => openDeleteDialog([session])}
+                          />
+                        </Popover.Root>
+                      ) : (
+                        <button
+                          type="button"
+                          className={s.cellMore}
+                          aria-label="对话操作"
+                          aria-haspopup="menu"
+                          aria-expanded="false"
+                          title={live ? "对话进行中，暂时无法操作" : "对话操作"}
+                          disabled={menuDisabled}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            if (!menuDisabled) setOpenMenuId(session.id);
+                          }}
+                        >
+                          <ChatMoreIcon size={16} />
+                        </button>
+                      )}
                     </div>
                   );
                 })}
               </section>
-            );
-          })
+          ))
         )}
       </div>
 

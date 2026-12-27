@@ -12,16 +12,21 @@ import { pinSession, unpinSessions } from "@/lib/session-ui-state";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 
 const state = vi.hoisted(() => ({
-  sessions: [] as SessionSummary[],
+  sessionsByProfile: { default: [] as SessionSummary[] } as Record<string, SessionSummary[]>,
+  profiles: [{ name: "default" }] as Array<{ name: string }>,
+  prefetchSpy: vi.fn(),
 }));
 
 vi.mock("@/hooks/use-sessions", () => ({
-  useSessions: () => ({
-    data: { sessions: state.sessions, total: state.sessions.length, limit: 200, offset: 0 },
-    isLoading: false,
-    isError: false,
-  }),
-  prefetchSessionMessages: vi.fn(),
+  useSessions: (_limit?: number, _offset?: number, opts?: { profile?: string }) => {
+    const list = state.sessionsByProfile[opts?.profile ?? "default"] ?? [];
+    return {
+      data: { sessions: list, total: list.length, limit: 200, offset: 0 },
+      isLoading: false,
+      isError: false,
+    };
+  },
+  prefetchSessionMessages: (...args: unknown[]) => state.prefetchSpy(...args),
   useArchiveSession: () => ({ mutate: vi.fn() }),
   useUnarchiveSession: () => ({ mutate: vi.fn() }),
   useDeleteSessions: () => ({ mutateAsync: vi.fn(), isPending: false }),
@@ -34,9 +39,10 @@ vi.mock("@/hooks/use-session-branch", () => ({
 }));
 vi.mock("@/hooks/use-profiles", () => ({
   useActiveProfileName: () => "default",
-  useProfiles: () => ({ data: [{ name: "default" }] }),
+  useProfiles: () => ({ data: state.profiles }),
 }));
 
+import { runtime as desktopRuntime } from "@/lib/runtime";
 import { HistoryRoute } from "./history";
 
 function session(id: string, title: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
@@ -71,25 +77,31 @@ function renderHistory() {
 describe("HistoryRoute 5-state semantic icons", () => {
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
     const store = getDefaultStore();
     store.set(chatRuntimeBySessionAtom, {});
     store.set(subagentsBySessionAtom, {});
     store.set(cliDelegationsBySessionAtom, {});
-    state.sessions = [];
+    state.sessionsByProfile = { default: [] };
+    state.profiles = [{ name: "default" }];
+    state.prefetchSpy.mockReset();
     __resetUiStoreForTests();
   });
 
-  it("renders unified 5-state icons and preserves exact [data-status] row count for E2E", () => {
+  it("renders unified 5-state icons, legend pills, no ID/daily-token clutter, and preserves exact [data-status] row count", () => {
     const store = getDefaultStore();
     pinSession("h-pinned");
-    state.sessions = [
-      session("h-human", "命令待人工审批"),
-      session("h-run", "正在生成分析报告"),
-      session("h-wait", "后台巡检任务"),
-      session("h-err", "超时失败任务", { end_reason: "error" }),
-      session("h-done", "常规已完成任务"),
-      session("h-pinned", "置顶总控任务"),
-    ];
+    state.sessionsByProfile = {
+      default: [
+        session("h-human", "命令待人工审批"),
+        session("h-run", "正在生成分析报告"),
+        session("h-wait", "后台巡检任务"),
+        session("h-err", "超时失败任务", { end_reason: "error" }),
+        session("h-done", "常规已完成任务"),
+        session("h-pinned", "置顶总控任务"),
+      ],
+    };
     store.set(chatRuntimeBySessionAtom, {
       "h-human": {
         ...createEmptyChatRuntime(1),
@@ -113,7 +125,20 @@ describe("HistoryRoute 5-state semantic icons", () => {
     // Critical E2E invariant: [data-status] matches ONLY the 6 session rows (never nested icons)
     expect(main.querySelectorAll("[data-status]")).toHaveLength(6);
 
-    // Unified 5-state + pinnedCompleted glyphs rendered inside /history
+    // ID column and daily token counter removed
+    expect(main.textContent).not.toContain("tokens");
+    const colHeaders = Array.from(main.querySelectorAll('[aria-hidden="true"] > span')).map((el) => el.textContent);
+    expect(colHeaders).not.toContain("ID");
+
+    // Inline legend icons rendered inside 运行中 / 已完成 / 失败 filter pills
+    const runningTab = screen.getByRole("tab", { name: /^运行中/ });
+    const doneTab = screen.getByRole("tab", { name: /^已完成/ });
+    const failedTab = screen.getByRole("tab", { name: /^失败/ });
+    expect(runningTab.querySelector('[data-session-status="running"]')).not.toBeNull();
+    expect(doneTab.querySelector('[data-session-status="completed"]')).not.toBeNull();
+    expect(failedTab.querySelector('[data-session-status="error"]')).not.toBeNull();
+
+    // Unified 5-state + pinnedCompleted glyphs rendered inside /history rows
     expect(main.querySelector('[data-session-status="needs_human"]')).not.toBeNull();
     expect(main.querySelector('[data-session-status="running"]')).not.toBeNull();
     expect(main.querySelector('[data-session-status="waiting"]')).not.toBeNull();
@@ -122,15 +147,67 @@ describe("HistoryRoute 5-state semantic icons", () => {
     expect(main.querySelector('[data-session-status="pinned_completed"]')).not.toBeNull();
 
     // Filter tabs group active states into 运行中 (3), completed into 已完成 (2), error into 失败 (1)
-    fireEvent.click(screen.getByRole("tab", { name: /^运行中/ }));
+    fireEvent.click(runningTab);
     expect(main.querySelectorAll("[data-status]")).toHaveLength(3);
 
-    fireEvent.click(screen.getByRole("tab", { name: /^已完成/ }));
+    fireEvent.click(doneTab);
     expect(main.querySelectorAll("[data-status]")).toHaveLength(2);
 
-    fireEvent.click(screen.getByRole("tab", { name: /^失败/ }));
+    fireEvent.click(failedTab);
     expect(main.querySelectorAll("[data-status]")).toHaveLength(1);
 
     unpinSessions(["h-pinned"]);
+  });
+
+  it("keeps top filter bar and profile tabs visible when selecting an empty profile and lets user switch back", () => {
+    vi.spyOn(desktopRuntime, "isManaged").mockReturnValue(true);
+    state.profiles = [{ name: "default" }, { name: "sandbox" }];
+    state.sessionsByProfile = {
+      default: [session("s-1", "默认档案会话")],
+      sandbox: [],
+    };
+
+    renderHistory();
+
+    expect(screen.getByText("默认档案会话")).toBeTruthy();
+    const sandboxTab = screen.getByRole("tab", { name: "sandbox" });
+    fireEvent.click(sandboxTab);
+
+    // Filter bar & profile switcher stay visible; empty state renders only in list area
+    expect(screen.getByRole("tablist", { name: "档案筛选" })).toBeTruthy();
+    expect(screen.getByRole("tablist", { name: "状态筛选" })).toBeTruthy();
+    expect(screen.getByText("档案「sandbox」还没有对话")).toBeTruthy();
+
+    // Switching back via top profile tab restores default sessions
+    fireEvent.click(screen.getByRole("tab", { name: "default" }));
+    expect(screen.getByText("默认档案会话")).toBeTruthy();
+  });
+
+  it("mounts row action Popover on demand and debounces hover prefetch by 120ms", () => {
+    vi.useFakeTimers();
+    state.sessionsByProfile = {
+      default: [session("s-a", "对话 A"), session("s-b", "对话 B")],
+    };
+
+    renderHistory();
+
+    // No menu mounted until trigger is clicked
+    expect(screen.queryByRole("menu")).toBeNull();
+    const moreButtons = screen.getAllByRole("button", { name: "对话操作" });
+    fireEvent.click(moreButtons[0]!);
+    expect(screen.getByRole("menu")).toBeTruthy();
+
+    // Rapid hover across rows cancels previous timer; only settled hover >=120ms prefetches
+    const rowA = screen.getByText("对话 A").closest("[data-status]")!;
+    const rowB = screen.getByText("对话 B").closest("[data-status]")!;
+    fireEvent.mouseEnter(rowA);
+    vi.advanceTimersByTime(60);
+    fireEvent.mouseLeave(rowA);
+    fireEvent.mouseEnter(rowB);
+    vi.advanceTimersByTime(119);
+    expect(state.prefetchSpy).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(state.prefetchSpy).toHaveBeenCalledTimes(1);
+    expect(state.prefetchSpy).toHaveBeenCalledWith(expect.anything(), "default", "s-b");
   });
 });

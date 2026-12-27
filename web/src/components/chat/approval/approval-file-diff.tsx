@@ -1,11 +1,10 @@
 import { useMemo, useState } from "react";
 import {
-  CtrlChevronDownIcon,
-  CtrlChevronUpIcon,
   DocCodeIcon,
   SysWarnIcon,
 } from "@hermes/icons";
 import type { ApprovalFileDiff } from "@hermes/protocol";
+import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import s from "./approval-card.module.css";
 
 export type UnifiedDiffLineKind = "add" | "remove" | "hunk" | "meta" | "context";
@@ -64,7 +63,8 @@ export function ApprovalFileDiffView({
   }, [lines]);
 
   const collapsible = lines.length > collapseThreshold;
-  const visibleLines = collapsible && !expanded ? lines.slice(0, DEFAULT_COLLAPSED_LINES) : lines;
+  const headLines = collapsible ? lines.slice(0, DEFAULT_COLLAPSED_LINES) : lines;
+  const tailLines = collapsible ? lines.slice(DEFAULT_COLLAPSED_LINES) : [];
 
   return (
     <div className={s.diffWrap} data-testid="approval-file-diff">
@@ -91,7 +91,7 @@ export function ApprovalFileDiffView({
       ) : null}
 
       <div className={s.diffBody} role="region" aria-label={`文件 ${fileDiff.path} 的改动预览`}>
-        {visibleLines.map((line, index) => (
+        {headLines.map((line, index) => (
           <code
             key={index}
             className={s.diffLine}
@@ -100,26 +100,31 @@ export function ApprovalFileDiffView({
             {line.text || " "}
           </code>
         ))}
+        {collapsible ? (
+          <Collapsible open={expanded}>
+            {tailLines.map((line, index) => (
+              <code
+                key={DEFAULT_COLLAPSED_LINES + index}
+                className={s.diffLine}
+                data-kind={line.kind}
+              >
+                {line.text || " "}
+              </code>
+            ))}
+          </Collapsible>
+        ) : null}
       </div>
 
       {collapsible ? (
         <button
           type="button"
           className={s.diffToggleBtn}
+          aria-expanded={expanded}
           data-testid="approval-file-diff-toggle"
           onClick={() => setExpanded((prev) => !prev)}
         >
-          {expanded ? (
-            <>
-              <CtrlChevronUpIcon size={12} aria-hidden="true" />
-              <span>收起 Diff</span>
-            </>
-          ) : (
-            <>
-              <CtrlChevronDownIcon size={12} aria-hidden="true" />
-              <span>展开完整 Diff（共 {lines.length} 行）</span>
-            </>
-          )}
+          <CollapsibleChevron open={expanded} size={12} />
+          <span>{expanded ? "收起 Diff" : `展开完整 Diff（共 ${lines.length} 行）`}</span>
         </button>
       ) : null}
     </div>

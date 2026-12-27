@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import { useAtomValue } from "jotai";
 import { CtrlCloseIcon, NavAgentIcon } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
+import { Collapsible } from "@/components/ui/collapsible";
 import { useSubagentControl } from "@/hooks/use-gateway";
 import { humanizeGatewayError } from "@/lib/gateway-result";
 import { formatTokens } from "@/lib/format";
@@ -152,7 +153,7 @@ function SubagentFooter({
           </div>
         ) : null}
       </div>
-      {canControl && editing ? (
+      <Collapsible open={canControl && editing}>
         <form
           className={s.steerForm}
           onSubmit={(event) => {
@@ -190,7 +191,7 @@ function SubagentFooter({
             </Button>
           </div>
         </form>
-      ) : null}
+      </Collapsible>
       {canControl && notice ? (
         <p className={s.controlNotice} role="status">
           {notice}
@@ -276,7 +277,7 @@ function SubagentRow({ node, depth, now }: { node: SubagentNode; depth: number; 
 
       {lastSummary ? <SubagentSummaryBlock entry={lastSummary} /> : null}
 
-      {open && hasFiles ? (
+      <Collapsible open={open && hasFiles}>
         <div className={s.files}>
           <span className={s.filesLabel}>涉及文件</span>
           {fileLines.slice(0, 6).map((line) => (
@@ -288,7 +289,7 @@ function SubagentRow({ node, depth, now }: { node: SubagentNode; depth: number; 
             <span className={s.fileMore}>另有 {fileLines.length - 6} 个文件</span>
           ) : null}
         </div>
-      ) : null}
+      </Collapsible>
 
       <SubagentFooter
         id={node.id}
@@ -480,14 +481,14 @@ function CliDelegationRow({ entry, now }: { entry: CliDelegationEntry; now: numb
 
       {lastSummary ? <SubagentSummaryBlock entry={lastSummary} /> : null}
 
-      {open ? (
+      <Collapsible open={open}>
         <div className={s.files}>
           <span className={s.filesLabel}>
             详情{metaParts.length > 0 ? ` · ${metaParts.join(" · ")}` : ""}
           </span>
           <CliDelegationDetails entry={entry} running={running} />
         </div>
-      ) : null}
+      </Collapsible>
 
       <div className={s.controls}>
         <div className={s.controlRow}>

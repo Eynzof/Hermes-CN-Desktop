@@ -144,13 +144,18 @@ describe("SubagentPanelContent modern redesign", () => {
     const headerToggle = screen.getByRole("button", { name: "展开工具调用明细" });
     expect(headerToggle.getAttribute("aria-expanded")).toBe("false");
 
-    // Expand via inline trigger: full trace appears and header toggle stays in sync.
+    // Expand via inline trigger: full trace appears inside unified Collapsible and chevrons rotate to data-open="true".
+    expect(toggleBtn.querySelector("[data-collapsible-chevron]")?.getAttribute("data-open")).toBe("false");
     fireEvent.click(toggleBtn);
-    expect(screen.getByTestId("subagent-trace-list")).toBeTruthy();
+    const traceList = screen.getByTestId("subagent-trace-list");
+    expect(traceList).toBeTruthy();
+    expect(traceList.closest("[data-collapsible]")?.getAttribute("data-open")).toBe("true");
     expect(screen.getByText("并行调用 3 项")).toBeTruthy();
     expect(screen.getByText("read_file ×3")).toBeTruthy();
     expect(screen.getByText("llm-settings-storage.ts")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "收起工具调用" }).getAttribute("aria-expanded")).toBe("true");
+    const expandedToggle = screen.getByRole("button", { name: "收起工具调用" });
+    expect(expandedToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(expandedToggle.querySelector("[data-collapsible-chevron]")?.getAttribute("data-open")).toBe("true");
     expect(screen.getByRole("button", { name: "收起工具调用明细" }).getAttribute("aria-expanded")).toBe("true");
 
     // Collapse via top-right header chevron: single shared state collapses cleanly.

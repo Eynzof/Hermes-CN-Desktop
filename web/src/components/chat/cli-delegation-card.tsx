@@ -4,6 +4,7 @@
 // 与复制完整命令的动作。数据来源见 stores/cli-delegations.ts。
 import { useEffect, useState } from "react";
 import { NavAgentIcon } from "@hermes/icons";
+import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import { CopyButton } from "@/components/ui/copy-button";
 import { useSubagentChat } from "./subagent-panel";
 import type { ChatToolItem } from "./chat-types";
@@ -195,6 +196,7 @@ export function CliDelegationCard({ entry }: { entry: CliDelegationEntry }) {
             {entry.status === "detached" ? " · 已脱离跟踪" : ""}
           </span>
           {elapsedLabel ? <span className={s.elapsed}>{elapsedLabel}</span> : null}
+          {hasBody ? <CollapsibleChevron open={open} size={12} /> : null}
         </button>
         {subagentChat ? (
           <button
@@ -216,7 +218,7 @@ export function CliDelegationCard({ entry }: { entry: CliDelegationEntry }) {
         </div>
       ) : null}
 
-      {open ? (
+      <Collapsible open={open && hasBody}>
         <div className={s.body}>
           {entry.timeline.length ? (
             <ol className={s.timeline}>
@@ -251,16 +253,20 @@ export function CliDelegationCard({ entry }: { entry: CliDelegationEntry }) {
               <button
                 type="button"
                 className={s.actionButton}
+                aria-expanded={showRaw}
                 onClick={() => setShowRaw((value) => !value)}
               >
-                {showRaw ? "收起原始输出" : "查看原始输出"}
+                <CollapsibleChevron open={showRaw} size={12} />
+                <span>{showRaw ? "收起原始输出" : "查看原始输出"}</span>
               </button>
             ) : null}
           </div>
 
-          {showRaw && entry.outputTail ? <pre className={s.tail}>{entry.outputTail}</pre> : null}
+          <Collapsible open={showRaw && Boolean(entry.outputTail)}>
+            <pre className={s.tail}>{entry.outputTail}</pre>
+          </Collapsible>
         </div>
-      ) : null}
+      </Collapsible>
     </div>
   );
 }

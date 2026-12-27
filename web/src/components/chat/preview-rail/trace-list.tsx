@@ -1,5 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { NavExternalIcon } from "@hermes/icons";
+import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import { formatDurationMs, formatTokens } from "@/lib/format";
 import type { TraceSessionView, TraceSpan, TraceTurnView } from "@/lib/trace-model";
 import s from "./trace-tab.module.css";
@@ -103,6 +104,16 @@ export function TraceList({
   onOpenSubagents,
 }: TraceListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [collapsedTurns, setCollapsedTurns] = useState<Set<number>>(() => new Set());
+
+  const toggleTurn = (turnIndex: number) => {
+    setCollapsedTurns((prev) => {
+      const next = new Set(prev);
+      if (next.has(turnIndex)) next.delete(turnIndex);
+      else next.add(turnIndex);
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!selectedSpanId || !scrollRef.current) return;
@@ -150,23 +161,34 @@ export function TraceList({
               .sort(([a], [b]) => a - b)
               .map(([tIdx, rows]) => {
                 const turnInfo = turnByIndex.get(tIdx);
+                const turnOpen = !collapsedTurns.has(tIdx);
                 return (
                   <div key={`turn-${tIdx}`} data-testid={`trace-turn-group-${tIdx}`}>
-                    <div className={s.turnHeader}>
-                      <span className={s.turnTitle}>第 {tIdx} 轮</span>
+                    <button
+                      type="button"
+                      className={s.turnHeader}
+                      aria-expanded={turnOpen}
+                      onClick={() => toggleTurn(tIdx)}
+                    >
+                      <span className={s.turnTitleGroup}>
+                        <CollapsibleChevron open={turnOpen} size={12} />
+                        <span className={s.turnTitle}>第 {tIdx} 轮</span>
+                      </span>
                       <span className={s.turnMeta}>
                         {turnInfo ? formatTurnHeaderMeta(turnInfo) : `${rows.length} 步`}
                       </span>
-                    </div>
-                    {rows.map((span) => (
-                      <SpanRowButton
-                        key={span.spanId}
-                        span={span}
-                        selected={span.spanId === selectedSpanId}
-                        maxDurationMs={maxDurationMs}
-                        onSelect={onSelectSpan}
-                      />
-                    ))}
+                    </button>
+                    <Collapsible open={turnOpen}>
+                      {rows.map((span) => (
+                        <SpanRowButton
+                          key={span.spanId}
+                          span={span}
+                          selected={span.spanId === selectedSpanId}
+                          maxDurationMs={maxDurationMs}
+                          onSelect={onSelectSpan}
+                        />
+                      ))}
+                    </Collapsible>
                   </div>
                 );
               })}

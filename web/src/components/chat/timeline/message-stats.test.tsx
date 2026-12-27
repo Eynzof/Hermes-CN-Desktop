@@ -118,4 +118,43 @@ describe("MessageStatsFooter Portal & footer layout order", () => {
     expect(readBtn.compareDocumentPosition(infoBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(infoBtn.compareDocumentPosition(regenBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
+
+  it("registers passive capture scroll listener with rAF throttling and exposes full long model name title", () => {
+    const addSpy = vi.spyOn(window, "addEventListener");
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    const cancelSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+
+    const longModel = "custom-proxy/qwen4-35b-a3b-instruct-ud-q6-k-xl-long-variant";
+    render(
+      <MessageStatsFooter
+        stats={{
+          model: longModel,
+          durationMs: 1200,
+          tokensTotal: 2048,
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "查看详细统计" }));
+    const dialog = screen.getByRole("dialog", { name: "回复详细统计" });
+    const modelCell = dialog.querySelector(`[title="${longModel}"]`);
+    expect(modelCell?.textContent).toBe(longModel);
+
+    const scrollCall = addSpy.mock.calls.find(([type]) => type === "scroll");
+    expect(scrollCall?.[2]).toEqual({ passive: true, capture: true });
+
+    // Multiple burst scroll events coalesce into a single rAF callback
+    fireEvent.scroll(window);
+    fireEvent.scroll(window);
+    fireEvent.scroll(window);
+    expect(rafSpy).toHaveBeenCalledTimes(1);
+
+    // Closing the dialog cancels any pending rAF
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(cancelSpy).toHaveBeenCalledWith(1);
+  });
 });
