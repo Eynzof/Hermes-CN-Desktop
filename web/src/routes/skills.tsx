@@ -37,10 +37,12 @@ import {
 import { ProfileScopeBanner } from "@/components/profiles";
 import {
   categoryTranslations,
+  resolveSkillCategory,
   skillTranslations,
   translateCategory,
   translateSkill,
 } from "@/lib/skill-translations";
+import { REQUIRED_CORE_SKILLS, isRequiredCoreSkill } from "@/lib/required-skills";
 import { TopBar } from "@/components/top-bar/top-bar";
 import { BundledSkillsBar } from "@/components/skills/bundled-skills-bar";
 import { SkillUsageStats } from "@/components/skills/skill-usage-stats";
@@ -141,7 +143,14 @@ export function SkillsRoute() {
   const bundledQuery = useBundledSkills(scope);
   const switchBundled = useSwitchBundledSkills(scope);
   const bundledStatus = bundledQuery.data ?? null;
-  const essential = useMemo(() => new Set(bundledStatus?.essential ?? []), [bundledStatus]);
+  const essential = useMemo(() => {
+    const set = new Set<string>(REQUIRED_CORE_SKILLS);
+    for (const name of bundledStatus?.essential ?? []) set.add(name);
+    for (const sk of skills ?? []) {
+      if (sk.required) set.add(sk.name);
+    }
+    return set;
+  }, [bundledStatus, skills]);
   const copyBuiltinSkill = useCopyBuiltinSkill(scope);
   const [tab, setTab] = useState<Tab>("builtin");
   const [filter, setFilter] = useState<Filter>("all");
@@ -155,16 +164,28 @@ export function SkillsRoute() {
   const [userActionMessage, setUserActionMessage] = useState("");
   const selectedFromQuery = searchParams.get("skill");
 
+  const effectiveSkills = useMemo(
+    () =>
+      (skills ?? []).map((sk) =>
+        isRequiredCoreSkill(sk, essential) ? { ...sk, enabled: true, required: true } : sk,
+      ),
+    [skills, essential],
+  );
+
   const { builtin, user } = useMemo(() => {
-    const all = skills ?? [];
     return {
-      builtin: all.filter((sk) => !isUserSkill(sk)),
-      user: all.filter((sk) => isUserSkill(sk)),
+      builtin: effectiveSkills.filter((sk) => !isUserSkill(sk)),
+      user: effectiveSkills.filter((sk) => isUserSkill(sk)),
     };
-  }, [skills]);
+  }, [effectiveSkills]);
+
+  const visibleEssential = useMemo(
+    () => builtin.filter((sk) => isRequiredCoreSkill(sk, essential)).map((sk) => sk.name),
+    [builtin, essential],
+  );
 
   const currentList = tab === "builtin" ? builtin : tab === "user" ? user : [];
-  const enabledCount = (skills ?? []).filter((sk) => sk.enabled).length;
+  const enabledCount = effectiveSkills.filter((sk) => sk.enabled).length;
   const managedProfileName = scope || active;
   const managedProfilePath = profilesQuery.data?.find(
     (profile) => profile.name === managedProfileName,
@@ -257,12 +278,14 @@ export function SkillsRoute() {
       if (filter === "disabled" && sk.enabled) return false;
       if (!q) return true;
       const tr = skillTranslations[sk.name];
+      const effectiveCategory = resolveSkillCategory(sk.name, sk.category);
       const haystack = [
         sk.name,
         sk.description,
         tr?.displayName ?? "",
         tr?.description ?? "",
-        translateCategory(sk.category),
+        effectiveCategory,
+        translateCategory(effectiveCategory),
       ]
         .join(" ")
         .toLowerCase();
@@ -274,7 +297,7 @@ export function SkillsRoute() {
   const grouped = useMemo(() => {
     const map = new Map<string, SkillInfo[]>();
     for (const sk of filtered) {
-      const cat = sk.category ?? "other";
+      const cat = resolveSkillCategory(sk.name, sk.category);
       const arr = map.get(cat) ?? [];
       arr.push(sk);
       map.set(cat, arr);
@@ -385,11 +408,12 @@ export function SkillsRoute() {
             <div className={s.listTools}>
               {tab === "builtin" && bundledStatus && (
                 <BundledSkillsBar
-                  // 个别内置技能在这台电脑上用不了，列表不显示；数字按列表里看得到的算。
+                  // 个别内置技能在这台电脑上用不了，列表不显示；数字与必选集合按列表里看得到的算。
                   status={{
                     ...bundledStatus,
                     total: builtin.length,
                     enabled: builtin.filter((sk) => sk.enabled).length,
+                    essential: visibleEssential,
                   }}
                   pending={switchBundled.isPending}
                   error={switchBundled.error}
@@ -441,29 +465,43 @@ export function SkillsRoute() {
                       <span className={s.groupHeadCn}>{translateCategory(category)}</span>
                       <span className={s.groupHeadEn}>{category}</span>
                       <span className={s.groupHeadNum}>{items.length}</span>
-                      {tab === "builtin" && bundledStatus && (
-                        <CategorySwitch
-                          label={translateCategory(category)}
-                          // 整组开关管这个分类的全部内置技能，和当前的搜索、筛选无关。
-                          skills={builtin.filter((sk) => (sk.category ?? "other") === category && !essential.has(sk.name))}
-                          pending={switchBundled.isPending}
-                          onSwitch={(action, names) => switchBundled.mutate({ action, names })}
-                        />
-                      )}
+                      {tab === "builtin" && bundledStatus && (() => {
+                        const categoryBuiltin = builtin.filter(
+                          (sk) => resolveSkillCategory(sk.name, sk.category) === category,
+                        );
+                        const switchableInCategory = categoryBuiltin.filter(
+                          (sk) => !isRequiredCoreSkill(sk, essential),
+                        );
+                        const lockedInCategory = categoryBuiltin.length - switchableInCategory.length;
+                        return (
+                          <CategorySwitch
+                            label={translateCategory(category)}
+                            // 整组开关管这个分类的全部可停用内置技能，和当前的搜索、筛选无关，自动跳过系统必选。
+                            skills={switchableInCategory}
+                            lockedCount={lockedInCategory}
+                            pending={switchBundled.isPending}
+                            onSwitch={(action, names) => switchBundled.mutate({ action, names })}
+                          />
+                        );
+                      })()}
                     </div>
-                    {items.map((sk) => (
-                      <SkillRow
-                        key={sk.name}
-                        skill={sk}
-                        active={selected?.name === sk.name}
-                        onSelect={() => setSelectedName(sk.name)}
-                        onToggle={() =>
-                          toggleSkill.mutate({ name: sk.name, enabled: !sk.enabled })
-                        }
-                        showBuiltinTag={tab === "builtin" && selected?.name === sk.name}
-                        essential={essential.has(sk.name)}
-                      />
-                    ))}
+                    {items.map((sk) => {
+                      const required = isRequiredCoreSkill(sk, essential);
+                      return (
+                        <SkillRow
+                          key={sk.name}
+                          skill={sk}
+                          active={selected?.name === sk.name}
+                          onSelect={() => setSelectedName(sk.name)}
+                          onToggle={() => {
+                            if (required) return;
+                            toggleSkill.mutate({ name: sk.name, enabled: !sk.enabled });
+                          }}
+                          showBuiltinTag={tab === "builtin" && selected?.name === sk.name}
+                          essential={required}
+                        />
+                      );
+                    })}
                   </div>
                 ))
               )}
@@ -490,10 +528,11 @@ export function SkillsRoute() {
               lang={lang}
               setLang={setLang}
               profileOverride={scope}
-              essential={essential.has(selected.name)}
-              onToggle={() =>
-                toggleSkill.mutate({ name: selected.name, enabled: !selected.enabled })
-              }
+              essential={isRequiredCoreSkill(selected, essential)}
+              onToggle={() => {
+                if (isRequiredCoreSkill(selected, essential)) return;
+                toggleSkill.mutate({ name: selected.name, enabled: !selected.enabled });
+              }}
             />
           ) : (
             <section className={s.detail}>
@@ -582,20 +621,27 @@ export function SkillsRoute() {
 
 /* ── 分类整组开关 ─────────────────────────────────────────── */
 
-export function CategorySwitch({ label, skills, pending, onSwitch }: {
+export function CategorySwitch({ label, skills, lockedCount = 0, pending, onSwitch }: {
   label: string;
   skills: SkillInfo[];
+  lockedCount?: number;
   pending: boolean;
   onSwitch: (action: "enable" | "disable", names: string[]) => void;
 }) {
-  if (skills.length === 0) return null; // 只有必需技能的分类没有可关的
+  if (skills.length === 0) return null; // 只有系统必选技能的分类没有可关的
   const anyOn = skills.some((sk) => sk.enabled);
+  const title = anyOn
+    ? lockedCount > 0
+      ? `关闭「${label}」组内 ${skills.length} 个可停用技能（自动跳过 ${lockedCount} 个系统必选）`
+      : `关闭「${label}」组内全部 ${skills.length} 个技能`
+    : `开启「${label}」组内 ${skills.length} 个可停用技能`;
   return (
     <button
       type="button"
       className={s.groupSwitch}
       disabled={pending}
-      aria-label={`${anyOn ? "关闭" : "开启"}「${label}」整组`}
+      title={title}
+      aria-label={`${anyOn ? "关闭" : "开启"}「${label}」整组${anyOn && lockedCount > 0 ? `（跳过 ${lockedCount} 个系统必选）` : ""}`}
       onClick={() => onSwitch(anyOn ? "disable" : "enable", skills.map((sk) => sk.name))}
     >
       {anyOn ? "整组关闭" : "整组开启"}
