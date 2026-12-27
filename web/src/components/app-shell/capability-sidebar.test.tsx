@@ -34,11 +34,14 @@ describe("configuration navigation", () => {
     ]);
   });
 
-  it("folds IM and memory routes into the 02 configuration top tab", () => {
+  it("folds IM, background service, and memory routes into the 02 configuration top tab", () => {
     const configTab = TOP_TABS.find((tab) => tab.num === "02");
+    const advancedTab = TOP_TABS.find((tab) => tab.num === "03");
     expect(configTab?.label).toBe("配置");
     expect(configTab?.matches("/im/feishu")).toBe(true);
     expect(configTab?.matches("/im/weixin")).toBe(true);
+    expect(configTab?.matches("/background")).toBe(true);
+    expect(advancedTab?.matches("/background")).toBe(false);
     expect(configTab?.matches("/memory")).toBe(true);
     expect(configTab?.matches("/memconfig")).toBe(true);
     expect(configTab?.matches("/openviking")).toBe(true);
@@ -53,12 +56,16 @@ describe("configuration navigation", () => {
     ]);
   });
 
-  it("adds 消息接入 and 记忆系统 as compact entries inside configuration without expanding sub-pages", () => {
+  it("adds 消息接入, 后台服务 (directly below 消息接入), and 记忆系统 inside configuration without expanding sub-pages", () => {
     const config = CAPABILITY_SECTIONS.find((section) => section.label === "§021 · 配置");
-    expect(config?.items.some((item) => item.label === "消息接入" && item.path === "/im/feishu")).toBe(true);
-    expect(config?.items.some((item) => item.label === "记忆系统" && item.path === "/memory")).toBe(true);
-    expect(config?.items.some((item) => item.path === "/im/weixin")).toBe(false);
-    expect(config?.items.some((item) => item.path === "/memconfig")).toBe(false);
+    const items = config?.items ?? [];
+    const imIdx = items.findIndex((item) => item.label === "消息接入" && item.path === "/im/feishu");
+    const bgIdx = items.findIndex((item) => item.label === "后台服务" && item.path === "/background");
+    expect(imIdx).toBeGreaterThan(-1);
+    expect(bgIdx).toBe(imIdx + 1);
+    expect(items.some((item) => item.label === "记忆系统" && item.path === "/memory")).toBe(true);
+    expect(items.some((item) => item.path === "/im/weixin")).toBe(false);
+    expect(items.some((item) => item.path === "/memconfig")).toBe(false);
   });
 
   it("places built-in memory first in the memory system horizontal tabs", () => {
@@ -93,5 +100,23 @@ describe("configuration navigation", () => {
     );
     expect(screen.getByRole("link", { name: /记忆系统/ }).getAttribute("data-active")).toBe("true");
     expect(screen.getByTestId("sidebar-memory-pending-badge").textContent).toBe("5");
+
+    cleanup();
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={["/background"]}>
+          <CapabilitySidebar />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const links = screen.getAllByRole("link").map((link) => link.textContent?.trim());
+    const imLinkIdx = links.indexOf("消息接入");
+    const bgLinkIdx = links.indexOf("后台服务");
+    expect(imLinkIdx).toBeGreaterThan(-1);
+    expect(bgLinkIdx).toBe(imLinkIdx + 1);
+    const bgLink = screen.getByRole("link", { name: "后台服务" });
+    expect(bgLink.getAttribute("data-active")).toBe("true");
+    expect(bgLink.querySelector('[data-hermes-icon="im-gateway"]')).not.toBeNull();
+    expect(screen.getByRole("link", { name: "消息接入" }).getAttribute("data-active")).toBeNull();
   });
 });

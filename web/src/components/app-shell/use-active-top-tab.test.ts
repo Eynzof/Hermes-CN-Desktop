@@ -21,6 +21,17 @@ describe("TOP_TABS", () => {
     expect(CONFIG_ITEMS.some((item) => item.label === "消息接入" && item.path === "/im/feishu")).toBe(true);
   });
 
+  it("keeps background service under the 02 config tab right below 消息接入", () => {
+    expect(tabFor("/background")).toBe("skills");
+    expect(tabFor("/background/status")).toBe("skills");
+    expect(tabFor("/backgroundx")).toBeUndefined();
+
+    const imIdx = CONFIG_ITEMS.findIndex((item) => item.label === "消息接入" && item.path === "/im/feishu");
+    const bgIdx = CONFIG_ITEMS.findIndex((item) => item.label === "后台服务" && item.path === "/background");
+    expect(imIdx).toBeGreaterThan(-1);
+    expect(bgIdx).toBe(imIdx + 1);
+  });
+
   it("keeps kanban under the 01 workbench tab", () => {
     expect(tabFor("/kanban")).toBe("workbench");
   });
@@ -45,7 +56,6 @@ describe("TOP_TABS", () => {
     expect(tabFor("/config")).toBe("advanced");
     expect(tabFor("/connection")).toBe("advanced");
     expect(tabFor("/kernel")).toBe("advanced");
-    expect(tabFor("/background")).toBe("advanced");
     expect(tabFor("/env")).toBe("advanced");
     expect(tabFor("/about")).toBe("advanced");
     expect(tabFor("/updates")).toBe("advanced");
@@ -113,6 +123,13 @@ describe("top tab return path (#162)", () => {
     resetTopTabMemoryForTests();
     rememberTopTabPath("work", "/tasks/abc");
     expect(topTabDestination("default", tab("workbench"), "/models")).toBe("/");
+  });
+
+  it("remembers /background under the 02 config tab rather than advanced", () => {
+    resetTopTabMemoryForTests();
+    rememberTopTabPath("default", "/background");
+    expect(topTabDestination("default", tab("skills"), "/")).toBe("/background");
+    expect(topTabDestination("default", tab("advanced"), "/")).toBe("/health");
   });
 });
 
