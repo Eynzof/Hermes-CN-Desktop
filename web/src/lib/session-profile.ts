@@ -27,6 +27,7 @@ const MAX_ENTRIES = 2000;
 
 let memory: Record<string, string[]> | null = null;
 let memoryStoreGeneration = -1;
+let explicitProfileRoutingOverride: boolean | null = null;
 const versionAtom = atom(0);
 
 function cleanName(value: unknown): string {
@@ -180,9 +181,32 @@ export function launchProfile(): string {
   return getDefaultStore().get(activeProfileAtom) || "default";
 }
 
-/** 发请求时要不要带 `profile`：只有和当前档案不同才带。 */
+/**
+ * 是否处于多档案规范网关显式路由模式：
+ * - 规范多档案 Gateway 下，不省略与 activeProfile 相同的 `profile`，确保每次请求都携带
+ *   不可变档案归属（软切档案时不会误落回网关启动档案）。
+ * - 旧版单档案 `hermes dashboard` 下保持历史省略行为。
+ */
+export function isExplicitProfileRouting(): boolean {
+  if (explicitProfileRoutingOverride !== null) return explicitProfileRoutingOverride;
+  return typeof window !== "undefined" && window.__HERMES_RUNTIME__?.nativeGateway === true;
+}
+
+export function setExplicitProfileRouting(enabled: boolean | null): void {
+  explicitProfileRoutingOverride = enabled;
+}
+
+/** 始终返回非空的显式档案名（用于上传、Cron、规范网关请求）。 */
+export function explicitProfile(profile?: string | null): string {
+  return cleanName(profile) || launchProfile();
+}
+
+/** 发请求时要不要带 `profile`：规范多档案网关下始终显式携带；旧单档案模式仅在异于当前档案时携带。 */
 export function wireProfile(profile: string | null | undefined): string | undefined {
   const name = cleanName(profile);
+  if (isExplicitProfileRouting()) {
+    return name || launchProfile();
+  }
   return name && name !== launchProfile() ? name : undefined;
 }
 
@@ -216,6 +240,7 @@ export const newChatProfileAtom = atom<string | null>(null);
 export function __resetSessionProfilesForTests(): void {
   memory = null;
   memoryStoreGeneration = -1;
+  explicitProfileRoutingOverride = null;
   getDefaultStore().set(versionAtom, 0);
   getDefaultStore().set(newChatProfileAtom, null);
 }

@@ -15,8 +15,9 @@ import {
   failRuntimeTransition,
 } from "@/lib/runtime-transition";
 import { resetRememberedChatPaths } from "@/lib/chat-route-memory";
-import { forceExistingGatewayReconnect } from "@/lib/gateway-client";
+import { forceExistingGatewayReconnect, getGatewayClient } from "@/lib/gateway-client";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
+import { isExplicitProfileRouting } from "@/lib/session-profile";
 import { reloadUiStore } from "@/lib/ui-store";
 import { resetGatewaySessionsAtom } from "@/stores/chat";
 import { assertCompatible, verifyBackendVersion } from "@/lib/version-check";
@@ -196,7 +197,7 @@ export const PROFILE_AWARE_QUERY_KEYS = [
 // - web-sticky: web mode (or desktop dev mode where dashboard is external),
 //   only sticky was written. Caller should prompt user to restart hermes
 //   manually.
-export type SwitchProfileMode = "electron-restart" | "web-sticky";
+export type SwitchProfileMode = "electron-restart" | "gateway-soft" | "web-sticky";
 export interface SwitchProfileMutationResult {
   mode: SwitchProfileMode;
   profileName: string;
@@ -291,6 +292,11 @@ export function useSetActiveProfile() {
             endRuntimeTransition(transitionToken);
           }
         }
+      }
+      // Canonical multiplexed gateway serves all profiles without restarting;
+      // native_http.py refuses POST /api/profiles/active (403), so switch locally.
+      if (isExplicitProfileRouting() || getGatewayClient().isCanonicalGateway) {
+        return { mode: "gateway-soft", profileName: name };
       }
       // Web / dev fallback: write sticky default and let the user restart.
       // 上游路由是 POST /api/profiles/active（旧代码误用 PUT 会 405）。

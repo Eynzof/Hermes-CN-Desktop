@@ -1,6 +1,10 @@
 import { invalidateAttachedSessions } from "./session-map";
 import { parseGatewayEvent, type GatewayEvent } from "@hermes/protocol";
 import { runtime } from "./runtime";
+import { setExplicitProfileRouting } from "./session-profile";
+import { CanonicalSessionTracker } from "./gateway-canonical";
+import { executeCanonicalRequest } from "./gateway-canonical-rpc";
+import { installGatewayWakeListeners } from "./gateway-wake";
 import { assertCompatible, ensureBackendCompatible, getVersionCheckState, resetVersionCheck } from "./version-check";
 import {
   METHOD_NOT_FOUND,
@@ -26,11 +30,6 @@ const RECONNECT_MAX_DELAY_MS = 15_000;
 const RECONNECT_EXP_CAP = 4;
 const RECONNECT_MAX_ATTEMPTS = Infinity;
 
-const WAKE_WATCHDOG_INTERVAL_MS = 2_000;
-// 比 watchdog 间隔大得多——正常 tick 间隔约 2s，超过这个值基本只有
-// 进程被冻结过（macOS 睡眠 / OS 节流 / 标签页 background）才会出现。
-const WAKE_GAP_THRESHOLD_MS = 5_000;
-
 interface PendingRequest {
   resolve: (v: unknown) => void;
   reject: (e: Error) => void;
@@ -45,7 +44,11 @@ export interface GatewayDispatchObserver {
 }
 
 export class GatewayRpcError extends Error {
-  constructor(readonly code: number, message: string) {
+  constructor(
+    readonly code: number,
+    message: string,
+    readonly data?: Record<string, unknown>,
+  ) {
     super(message);
   }
 }
@@ -102,6 +105,8 @@ export class GatewayClient {
   private abortConnect: ((reason?: string, state?: ConnectionState) => void) | null = null;
   /** 服务端请求（新内核）：按 id 记着还没答完的，撤回和断线回放都按它对。 */
   private openServerRequests = new Map<string, OpenServerRequest>();
+  /** 规范 `hermes-gateway-v1` Session Authority 协议状态与代次跟踪。 */
+  private readonly canonical = new CanonicalSessionTracker();
   /**
    * 当前连接的网关是否接受 `client.capabilities {server_requests: true}`。
    * null = 还没答复；false = 旧内核（cn.27 没有这个方法）。只用于诊断，
@@ -110,6 +115,9 @@ export class GatewayClient {
   private _serverRequests: boolean | null = null;
 
   get serverRequestsSupported(): boolean | null { return this._serverRequests; }
+  get isCanonicalGateway(): boolean {
+    return this.canonical.isCanonicalGateway || runtime.isNativeGateway();
+  }
 
   private autoReconnect = false;
   private reconnectAttempts = 0;
@@ -120,12 +128,7 @@ export class GatewayClient {
    * forceReconnect (issued after the user re-logs in). */
   private authSuspended = false;
 
-  private wakeWatchdogTimer: ReturnType<typeof setInterval> | null = null;
-  private lastWakeTickAt = 0;
-  private boundOnlineHandler: (() => void) | null = null;
-  private boundVisibilityHandler: (() => void) | null = null;
-  private unsubscribeSystemResume: (() => void) | null = null;
-  private wakeListenersInstalled = false;
+  private cleanupWakeListeners: (() => void) | null = null;
 
   get state() { return this._state; }
 
@@ -204,6 +207,10 @@ export class GatewayClient {
         // 本连接的第一帧：声明会应答服务端请求。必须在任何 session.resume /
         // prompt.submit 之前写出，否则新内核会把这条连接当成老客户端。
         this.advertiseCapabilities(ws);
+        // 规范原生网关下同步调用 runtime.describe 声明显式附件协议与能力清单。
+        if (runtime.isNativeGateway()) {
+          this.probeCanonicalRuntime(ws);
+        }
         this.setState("open");
         resolve();
       };
@@ -324,6 +331,7 @@ export class GatewayClient {
   }
 
   private emitDisconnect() {
+    this.canonical.resetSubscriptions();
     invalidateAttachedSessions();
     this.emit({
       type: "gateway.disconnected",
@@ -379,6 +387,37 @@ export class GatewayClient {
         id,
         method: "client.capabilities",
         params: { server_requests: true },
+      }));
+    } catch {
+      clearTimeout(timer);
+      this.pending.delete(id);
+    }
+  }
+
+  private probeCanonicalRuntime(ws: WebSocket) {
+    const id = `w${this.nextId++}`;
+    const timer = setTimeout(() => this.pending.delete(id), DEFAULT_CONNECT_TIMEOUT_MS);
+    this.pending.set(id, {
+      resolve: (result) => {
+        if (this.ws !== ws) return;
+        this.canonical.noteDescribe(result);
+        if (this.canonical.isCanonicalGateway) {
+          setExplicitProfileRouting(true);
+        }
+      },
+      // 旧版独立 dashboard 不提供 runtime.describe（-32601），保持 legacy 协议不变。
+      reject: () => {
+        if (this.ws !== ws) return;
+        this.canonical.noteNotCanonical();
+      },
+      timer,
+    });
+    try {
+      ws.send(JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method: "runtime.describe",
+        params: {},
       }));
     } catch {
       clearTimeout(timer);
@@ -457,7 +496,11 @@ export class GatewayClient {
       this.pending.delete(String(frame.id));
       clearTimeout(p.timer);
       if (frame.error) {
-        p.reject(new GatewayRpcError(frame.error.code, frame.error.message ?? `RPC error ${frame.error.code}`));
+        const data =
+          frame.error.data && typeof frame.error.data === "object" && !Array.isArray(frame.error.data)
+            ? (frame.error.data as Record<string, unknown>)
+            : undefined;
+        p.reject(new GatewayRpcError(frame.error.code, frame.error.message ?? `RPC error ${frame.error.code}`, data));
       } else {
         p.resolve(frame.result);
       }
@@ -473,6 +516,7 @@ export class GatewayClient {
       if (frame.params.type === "request.cancel") {
         this.handleRequestCancel(frame.params.payload, frame.params.session_id);
       }
+      this.canonical.noteEvent(frame.params as Record<string, unknown>);
       const ev = parseGatewayFrameParams(frame.params);
       if (ev.type === "gateway.ready") this.noteReady(ev.payload);
       this.emit(ev);
@@ -500,9 +544,10 @@ export class GatewayClient {
     params?: Record<string, unknown>,
     options?: GatewayRequestOptions | number,
   ): Promise<T> {
+    const rawParams = params ?? {};
     // 界面按旧协议应答（clarify/sudo/secret 的 *.respond）；request_id 是服务端
     // 请求的 id 时改走新协议。
-    const answer = translateLegacyAnswer(method, params ?? {});
+    const answer = translateLegacyAnswer(method, rawParams);
     if (answer?.kind === "respond") {
       await this.connect();
       this.respondServerRequest(answer.id, answer.result);
@@ -513,7 +558,22 @@ export class GatewayClient {
       // expired：这次提问已结束（超时 / 被撤回），卡片直接收起。
       return (locked?.status === "expired" ? { ...locked, remaining: [] } : locked) as T;
     }
+
+    if (this.isCanonicalGateway) {
+      return executeCanonicalRequest<T>(method, rawParams, this.canonical, {
+        send: (rpcMethod, rpcParams) => this.send(rpcMethod, rpcParams, options),
+        replayOpenRequests: (res) => this.replayOpenRequests(res),
+        isRpcError: (err): err is GatewayRpcError => err instanceof GatewayRpcError,
+      });
+    }
+
     const result = await this.send<T>(method, params, options);
+    const sid = typeof rawParams.session_id === "string" ? rawParams.session_id : undefined;
+    const profile = typeof rawParams.profile === "string" ? rawParams.profile : undefined;
+    this.canonical.noteSessionResult(method, sid, result, profile);
+    if (this.canonical.isCanonicalGateway) {
+      setExplicitProfileRouting(true);
+    }
     if (method === "session.resume") this.replayOpenRequests(result);
     return result;
   }
@@ -590,73 +650,15 @@ export class GatewayClient {
   }
 
   private installWakeListeners(): void {
-    if (this.wakeListenersInstalled) return;
-    this.wakeListenersInstalled = true;
-
-    // 桌面端有 Electron powerMonitor.on('resume') 走 IPC（preload 注入的
-    // onSystemResume），它是 OS 真实唤醒信号，不会被主线程长任务误触发。
-    // JS 侧 setInterval watchdog 在桌面端只会成为噪声源——长 markdown / shiki
-    // 渲染 block 主线程几秒就会被当作"睡过觉"，把健康连接 tear down。
-    const hasNativeResumeSignal =
-      typeof window !== "undefined" && typeof window.hermesDesktop?.onSystemResume === "function";
-
-    if (!hasNativeResumeSignal) {
-      this.lastWakeTickAt = Date.now();
-      this.wakeWatchdogTimer = setInterval(() => {
-        const now = Date.now();
-        const gap = now - this.lastWakeTickAt;
-        this.lastWakeTickAt = now;
-        // 进程被 OS 冻结超过阈值——大概率睡过觉，已有 socket 多半是半开。
-        if (gap > WAKE_GAP_THRESHOLD_MS) {
-          this.handleWake(`clock-skew ${gap}ms`, true);
-        }
-      }, WAKE_WATCHDOG_INTERVAL_MS);
-    }
-
-    // visibility / online 是"提示"级信号——用户 alt-tab 切回前台或网络恢复
-    // 时触发，**OS 没睡过觉**，已有 socket 通常仍然健康。强行 tear down 会
-    // 在每次窗口切换都向 UI 砸一发 "连接已断开"。这两条只在 ws 当前不是 OPEN
-    // 时才走重连路径（forceful=false）。
-    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-      this.boundOnlineHandler = () => this.handleWake("online", false);
-      window.addEventListener("online", this.boundOnlineHandler);
-    }
-    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-      this.boundVisibilityHandler = () => {
-        if (document.visibilityState === "visible") this.handleWake("visible", false);
-      };
-      document.addEventListener("visibilitychange", this.boundVisibilityHandler);
-    }
-
-    // powerMonitor.resume 是 OS 真正从睡眠里醒来——TCP 半开是常态，必须
-    // 强行 tear down。
-    const desktop = typeof window !== "undefined" ? window.hermesDesktop : undefined;
-    if (desktop?.onSystemResume) {
-      this.unsubscribeSystemResume = desktop.onSystemResume(() =>
-        this.handleWake("powerMonitor", true),
-      );
-    }
+    if (this.cleanupWakeListeners) return;
+    this.cleanupWakeListeners = installGatewayWakeListeners((reason, forceful) => {
+      this.handleWake(reason, forceful);
+    });
   }
 
   private removeWakeListeners(): void {
-    if (!this.wakeListenersInstalled) return;
-    this.wakeListenersInstalled = false;
-    if (this.wakeWatchdogTimer) {
-      clearInterval(this.wakeWatchdogTimer);
-      this.wakeWatchdogTimer = null;
-    }
-    if (this.boundOnlineHandler && typeof window !== "undefined") {
-      window.removeEventListener("online", this.boundOnlineHandler);
-      this.boundOnlineHandler = null;
-    }
-    if (this.boundVisibilityHandler && typeof document !== "undefined") {
-      document.removeEventListener("visibilitychange", this.boundVisibilityHandler);
-      this.boundVisibilityHandler = null;
-    }
-    if (this.unsubscribeSystemResume) {
-      this.unsubscribeSystemResume();
-      this.unsubscribeSystemResume = null;
-    }
+    this.cleanupWakeListeners?.();
+    this.cleanupWakeListeners = null;
   }
 
   private handleWake(_reason: string, forceful: boolean): void {
@@ -706,6 +708,7 @@ export class GatewayClient {
 
   close() {
     this.intentionalClose = true;
+    this.canonical.resetAll();
     this.cancelReconnect();
     this.removeWakeListeners();
     this.abortConnect?.();
@@ -733,6 +736,8 @@ export interface GatewayClientLike {
   state: ConnectionState;
   /** 事件序号属于哪个内核进程。 */
   replayEpoch?: string;
+  /** 当前连接是否为规范 `hermes-gateway-v1` Session Authority。 */
+  readonly isCanonicalGateway?: boolean;
   connect(options?: GatewayConnectOptions | number): Promise<void>;
   request<T = unknown>(method: string, params?: Record<string, unknown>, options?: GatewayRequestOptions | number): Promise<T>;
   on(type: string, cb: (ev: GatewayEvent) => void): () => void;

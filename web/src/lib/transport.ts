@@ -360,8 +360,10 @@ export async function uploadAttachmentFile(
   sessionId: string,
   file: File,
   onProgress?: (percent: number) => void,
+  profile?: string | null,
 ): Promise<AttachmentUploadResult> {
   await ensureBackendCompatible();
+  const explicitTargetProfile = profile?.trim() || undefined;
   const uploadFile = window.hermesDesktop?.uploadFile;
   if (uploadFile) {
     return file.arrayBuffer().then(async (data) => {
@@ -371,6 +373,7 @@ export async function uploadAttachmentFile(
         name: file.name,
         type: file.type || undefined,
         data,
+        ...(explicitTargetProfile ? { profile: explicitTargetProfile } : {}),
       });
       if (!result.ok) {
         throw new Error(`HTTP ${result.status}: ${result.body}`);
@@ -383,10 +386,14 @@ export async function uploadAttachmentFile(
   return new Promise((resolve, reject) => {
     const form = new FormData();
     form.append("session_id", sessionId);
+    if (explicitTargetProfile) form.append("profile", explicitTargetProfile);
     form.append("file", file, file.name);
 
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", runtime.getApiUrl("/api/upload"));
+    const uploadPath = explicitTargetProfile
+      ? `/api/upload?profile=${encodeURIComponent(explicitTargetProfile)}`
+      : "/api/upload";
+    xhr.open("POST", runtime.getApiUrl(uploadPath));
     const headers = authOnlyHeaders();
     Object.entries(headers).forEach(([key, value]) => xhr.setRequestHeader(key, value));
 

@@ -384,9 +384,10 @@ export async function requestResilientEdit(
       deps,
     );
 
+    const nextId = deps?.newRequestId ?? randomRequestId;
     const submitReceipt = (await request(
       "prompt.submit",
-      { session_id: sessionId, text: params.text },
+      { session_id: sessionId, text: params.text, submission_id: nextId() },
       { timeoutMs: 120_000 },
     )) as Record<string, unknown> | null;
 

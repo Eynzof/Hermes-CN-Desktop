@@ -411,6 +411,70 @@ async fn fetch_auth_providers(base_url: &str) -> Vec<AuthProviderInfo> {
         .unwrap_or_default()
 }
 
+async fn fetch_status_native_gateway(
+    native: &crate::process::gateway_control::NativeGatewayClient,
+) -> Result<(u16, Option<serde_json::Value>), AppError> {
+    let ticket = native
+        .mint_ticket(
+            crate::process::gateway_control::GatewayTicketPurpose::NativeHttp,
+            None,
+            Duration::from_secs(5),
+        )
+        .await
+        .map_err(|err| AppError::Internal(format!("本地 Gateway 票据签发失败: {err}")))?;
+    let response = CONNECTION_HTTP_CLIENT
+        .get(format!("{}/api/status", native.endpoint().api_origin))
+        .header("Accept", "application/json")
+        .header("X-Hermes-Gateway-Ticket", ticket)
+        .send()
+        .await?;
+    let status = response.status().as_u16();
+    let body = response.json::<serde_json::Value>().await.ok();
+    Ok((status, body))
+}
+
+async fn test_native_local_gateway_connection(
+    native: &crate::process::gateway_control::NativeGatewayClient,
+) -> Result<TestConnectionResult, AppError> {
+    let base_url = native.endpoint().api_origin.clone();
+    let mut result = TestConnectionResult {
+        base_url: base_url.clone(),
+        ..Default::default()
+    };
+    match fetch_status_native_gateway(native).await {
+        Ok((status, body)) => {
+            result.http_status = Some(status);
+            result.http_ok = (200..300).contains(&status);
+            result.version = status_field(&body, "version")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            if !result.http_ok {
+                result.error = Some(format!("本地 Gateway 返回 HTTP {}", status));
+                return Ok(result);
+            }
+        }
+        Err(err) => {
+            result.error = Some(format!("本地 Gateway 状态探测失败: {}", err));
+            return Ok(result);
+        }
+    }
+
+    match crate::commands::ws_proxy::connect_native_gateway_socket(native, None).await {
+        Ok(mut ws) => {
+            let _ = ws.close(None).await;
+            result.ws_ok = true;
+        }
+        Err(failure) => {
+            result.error = Some(format!(
+                "本地 Gateway HTTP 可达但 WebSocket（/api/ws）握手失败: {}",
+                failure.error
+            ));
+        }
+    }
+    result.ok = result.http_ok && result.ws_ok;
+    Ok(result)
+}
+
 /// Authenticated two-step connection test: HTTP `/api/status` with the token
 /// headers, then a real WebSocket handshake against `/api/ws?token=` — the
 /// same transport the app uses, so a passing test means the app can connect.
@@ -430,6 +494,21 @@ pub async fn test_connection_config(
     let target = test_target(&input)?;
     let (base_url, token, is_local) = match target {
         TestTarget::Local { base_url } => {
+            let legacy_reachable = dashboard::probe_attached_dashboard(&base_url).await;
+            if let Some(native) = crate::process::gateway_control::discover_external_local_gateway(
+                Some(&base_url),
+                Duration::from_secs(5),
+            )
+            .await
+            {
+                let exact_match = native.endpoint().api_origin.trim_end_matches('/')
+                    == base_url.trim_end_matches('/');
+                if exact_match
+                    || (base_url == connection::DEFAULT_LOCAL_DASHBOARD_URL && !legacy_reachable)
+                {
+                    return test_native_local_gateway_connection(&native).await;
+                }
+            }
             let token = dashboard::fetch_session_token(&base_url).await;
             (base_url, token, true)
         }
@@ -637,6 +716,8 @@ async fn apply_remote(
         inner.api_base_url = base_url.clone();
         inner.gateway_url = gateway_url.clone();
         inner.session_token = Some(token.clone());
+        inner.oauth_session = None;
+        inner.native_gateway = None;
         inner.connection_mode = ConnectionMode::Remote;
         inner.yolo_mode = false;
         inner.last_runtime_error = None;
@@ -707,6 +788,7 @@ async fn apply_remote_oauth(
         inner.gateway_url = gateway_url.clone();
         inner.session_token = None;
         inner.oauth_session = Some(session);
+        inner.native_gateway = None;
         inner.connection_mode = ConnectionMode::Remote;
         inner.yolo_mode = false;
         inner.last_runtime_error = None;
@@ -730,8 +812,10 @@ async fn apply_remote_oauth(
     })
 }
 
-/// Switch the running desktop onto a loopback Hermes Agent CLI dashboard. The
-/// session token is fetched from the dashboard HTML and never stored.
+/// Switch the running desktop onto a loopback Hermes Agent CLI backend.
+/// Prefers strictly read-only canonical `hermes gateway` discovery when its
+/// origin matches `local_url` (or when `local_url` is default `9119` and no
+/// legacy dashboard answers), falling back to legacy `hermes dashboard`.
 async fn apply_local_connection(
     state: &State<'_, AppState>,
     config: &ConnectionConfig,
@@ -741,7 +825,101 @@ async fn apply_local_connection(
         .clone()
         .unwrap_or_else(|| connection::DEFAULT_LOCAL_DASHBOARD_URL.to_string());
 
-    if !dashboard::probe_attached_dashboard(&base_url).await {
+    let legacy_reachable = dashboard::probe_attached_dashboard(&base_url).await;
+    if let Some(native) = crate::process::gateway_control::discover_external_local_gateway(
+        Some(&base_url),
+        Duration::from_secs(5),
+    )
+    .await
+    {
+        let origin = native.endpoint().api_origin.clone();
+        let exact_match = origin.trim_end_matches('/') == base_url.trim_end_matches('/');
+        if exact_match || (base_url == connection::DEFAULT_LOCAL_DASHBOARD_URL && !legacy_reachable)
+        {
+            match fetch_status_native_gateway(&native).await {
+                Ok((status, _)) if (200..300).contains(&status) => {}
+                Ok((status, _)) => {
+                    return Ok(ApplyConnectionResult {
+                        ok: false,
+                        mode: "local".to_string(),
+                        error: Some(format!(
+                            "本地 Gateway 不可用（{}/api/status 返回 HTTP {}），已保存配置但未切换",
+                            origin, status
+                        )),
+                        ..Default::default()
+                    });
+                }
+                Err(err) => {
+                    return Ok(ApplyConnectionResult {
+                        ok: false,
+                        mode: "local".to_string(),
+                        error: Some(format!(
+                            "本地 Gateway 探测失败（{}），已保存配置但未切换",
+                            err
+                        )),
+                        ..Default::default()
+                    });
+                }
+            }
+            match crate::commands::ws_proxy::connect_native_gateway_socket(&native, None).await {
+                Ok(mut ws) => {
+                    let _ = ws.close(None).await;
+                }
+                Err(failure) => {
+                    return Ok(ApplyConnectionResult {
+                        ok: false,
+                        mode: "local".to_string(),
+                        error: Some(format!(
+                            "本地 Gateway WebSocket（/api/ws）握手失败：{}，已保存配置但未切换",
+                            failure.error
+                        )),
+                        ..Default::default()
+                    });
+                }
+            }
+
+            let gateway_url = crate::process::gateway_control::build_native_gateway_ws_url(
+                &origin,
+                "/api/ws",
+                &[],
+            )
+            .unwrap_or_else(|_| dashboard::build_gateway_url(&origin, None));
+            let hermes_home = native.endpoint().profile_id.clone();
+
+            detach_current_backend(state).await?;
+
+            {
+                let mut inner = state.inner.lock()?;
+                inner.api_base_url = origin.clone();
+                inner.gateway_url = gateway_url.clone();
+                inner.session_token = None;
+                inner.oauth_session = None;
+                inner.native_gateway = Some(std::sync::Arc::new(native));
+                inner.hermes_home = hermes_home.clone();
+                inner.hermes_home_base = hermes_home;
+                inner.current_profile = "default".to_string();
+                inner.connection_mode = ConnectionMode::Local;
+                inner.yolo_mode = false;
+                inner.last_runtime_error = None;
+                inner.dashboard_handle = Some(DashboardHandle::local_gateway(origin.clone()));
+            }
+
+            log::info!(
+                "Connection switched read-only to canonical local Gateway at {}",
+                origin
+            );
+            return Ok(ApplyConnectionResult {
+                ok: true,
+                mode: "local".to_string(),
+                api_base_url: Some(origin),
+                gateway_url: Some(gateway_url),
+                session_token: None,
+                error: None,
+            });
+        }
+    }
+
+    if !legacy_reachable {
         return Ok(ApplyConnectionResult {
             ok: false,
             mode: "local".to_string(),
@@ -805,6 +983,8 @@ async fn apply_local_connection(
         inner.api_base_url = base_url.clone();
         inner.gateway_url = gateway_url.clone();
         inner.session_token = Some(token.clone());
+        inner.oauth_session = None;
+        inner.native_gateway = None;
         inner.hermes_home = hermes_home.clone();
         inner.hermes_home_base = hermes_home;
         inner.current_profile = "default".to_string();
@@ -931,6 +1111,8 @@ pub(crate) async fn apply_managed(
         inner.api_base_url = api_base_url.clone();
         inner.gateway_url = gateway_url.clone();
         inner.session_token = token.clone();
+        inner.oauth_session = None;
+        inner.native_gateway = None;
         inner.hermes_home = hermes_home.clone();
         inner.hermes_home_base = hermes_home_base;
         inner.current_profile = current_profile;

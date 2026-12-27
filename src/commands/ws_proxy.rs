@@ -290,6 +290,110 @@ pub fn ws_http_status(err: &tokio_tungstenite::tungstenite::Error) -> Option<u16
     }
 }
 
+/// Dial a canonical local Gateway WebSocket using a freshly minted single-use
+/// control-socket ticket (originless):
+/// - Main `/api/ws` (`socket == None`): `interactive` (`scope: "host"`) via
+///   `Sec-WebSocket-Protocol: hermes-gateway-v1, hermes-gateway-ticket.<ticket>`.
+/// - Plugin sockets (`socket == Some(...)`): `native-http` via header
+///   `X-Hermes-Gateway-Ticket: <ticket>` (matching Core `native_http.py::redeem_native_ws`).
+pub async fn connect_native_gateway_socket(
+    native: &crate::process::gateway_control::NativeGatewayClient,
+    socket: Option<&CoreSocket>,
+) -> Result<GatewayWebSocket, CoreConnectError> {
+    use crate::process::gateway_control::{
+        build_native_gateway_ws_url, gateway_ws_subprotocol_header, GatewayTicketPurpose,
+        GATEWAY_WS_PROTOCOL,
+    };
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::header::{HeaderName, HeaderValue};
+
+    let origin = &native.endpoint().api_origin;
+    match socket {
+        None => {
+            let ticket = native
+                .mint_ticket(
+                    GatewayTicketPurpose::Interactive,
+                    None,
+                    Duration::from_secs(5),
+                )
+                .await
+                .map_err(|err| {
+                    CoreConnectError::from(AppError::GatewayWs(format!(
+                        "本地 Gateway WS 票据签发失败: {err}"
+                    )))
+                })?;
+            let ws_url = build_native_gateway_ws_url(origin, "/api/ws", &[])
+                .map_err(|err| CoreConnectError::from(AppError::GatewayWs(err.to_string())))?;
+            let mut req = ws_url
+                .into_client_request()
+                .map_err(|err| CoreConnectError::from(AppError::GatewayWs(err.to_string())))?;
+            let subprotocol = gateway_ws_subprotocol_header(&ticket);
+            req.headers_mut().insert(
+                HeaderName::from_static("sec-websocket-protocol"),
+                HeaderValue::from_str(&subprotocol)
+                    .map_err(|err| CoreConnectError::from(AppError::GatewayWs(err.to_string())))?,
+            );
+            let (ws, resp) =
+                tokio_tungstenite::connect_async(req)
+                    .await
+                    .map_err(|err| CoreConnectError {
+                        http_status: ws_http_status(&err),
+                        // Local native Gateway HTTP 401/403 (e.g. draining 1013
+                        // rejected before accept, or restarting ticket store) is
+                        // retryable — never surface OAuth AuthSessionExpired / 4401.
+                        error: AppError::GatewayWs(err.to_string()),
+                    })?;
+            let echoed = resp
+                .headers()
+                .get("sec-websocket-protocol")
+                .and_then(|v| v.to_str().ok());
+            if echoed != Some(GATEWAY_WS_PROTOCOL) {
+                return Err(CoreConnectError::from(AppError::GatewayWs(format!(
+                    "本地 Gateway 未协商 {GATEWAY_WS_PROTOCOL} 子协议 (got {echoed:?})"
+                ))));
+            }
+            Ok(ws)
+        }
+        Some(plugin_socket) => {
+            let profile = plugin_socket
+                .query
+                .iter()
+                .find(|(k, _)| k == "profile")
+                .map(|(_, v)| v.as_str());
+            let ticket = native
+                .mint_ticket(
+                    GatewayTicketPurpose::NativeHttp,
+                    profile,
+                    Duration::from_secs(5),
+                )
+                .await
+                .map_err(|err| {
+                    CoreConnectError::from(AppError::GatewayWs(format!(
+                        "本地 Gateway 插件 WS 票据签发失败: {err}"
+                    )))
+                })?;
+            let ws_url =
+                build_native_gateway_ws_url(origin, plugin_socket.path, &plugin_socket.query)
+                    .map_err(|err| CoreConnectError::from(AppError::GatewayWs(err.to_string())))?;
+            let mut req = ws_url
+                .into_client_request()
+                .map_err(|err| CoreConnectError::from(AppError::GatewayWs(err.to_string())))?;
+            req.headers_mut().insert(
+                HeaderName::from_static("x-hermes-gateway-ticket"),
+                HeaderValue::from_str(&ticket)
+                    .map_err(|err| CoreConnectError::from(AppError::GatewayWs(err.to_string())))?,
+            );
+            tokio_tungstenite::connect_async(req)
+                .await
+                .map(|(ws, _)| ws)
+                .map_err(|err| CoreConnectError {
+                    http_status: ws_http_status(&err),
+                    error: AppError::GatewayWs(err.to_string()),
+                })
+        }
+    }
+}
+
 /// [`connect_core_stream`] that keeps the handshake's HTTP status.
 pub async fn connect_core_stream_checked(
     app: &tauri::AppHandle,
@@ -310,6 +414,9 @@ pub async fn connect_core_stream_checked(
     };
 
     match &auth {
+        crate::state::DashboardAuth::NativeGateway(native) => {
+            connect_native_gateway_socket(native, socket).await
+        }
         // Gated remote: mint a single-use 30s ticket per connect. A 401 mint
         // means the session is dead → surface an auth error (frontend prompts
         // re-login); one retry covers a TTL race between mint and connect.
@@ -833,5 +940,202 @@ mod tests {
         .unwrap();
         assert!(interrupt_hook_ran);
         assert_eq!(rx.try_recv().unwrap(), interrupt_frame);
+    }
+
+    #[cfg(unix)]
+    #[allow(clippy::result_large_err)]
+    #[tokio::test]
+    async fn connect_native_gateway_socket_verifies_main_subprotocol_and_plugin_ticket_headers() {
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::{TcpListener, UnixListener};
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+        use tokio_tungstenite::tungstenite::http::header::{HeaderName, HeaderValue};
+
+        use crate::process::gateway_control::{
+            GatewayEndpoint, NativeGatewayClient, GATEWAY_WS_PROTOCOL,
+        };
+
+        // 1. Bind mock local WebSocket server that serves 4 upgrades:
+        //    (a) main /api/ws echoing `hermes-gateway-v1`,
+        //    (b) main /api/ws omitting `Sec-WebSocket-Protocol` (must fail),
+        //    (c) plugin /api/plugins/kanban/ws?profile=work with `X-Hermes-Gateway-Ticket`,
+        //    (d) main /api/ws rejecting with HTTP 403 (draining — must map to retryable GatewayWs, not AuthSessionExpired).
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws_addr = tcp.local_addr().unwrap();
+        let ws_server = tokio::spawn(async move {
+            for round in 0..4 {
+                let (mut stream, _) = tcp.accept().await.unwrap();
+                if round == 3 {
+                    // Simulate Core draining returning HTTP 403 before WS upgrade accept.
+                    let mut buf = [0u8; 1024];
+                    let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await;
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 8\r\n\r\ndraining")
+                        .await;
+                    let _ = stream.shutdown().await;
+                    continue;
+                }
+                let mut ws = tokio_tungstenite::accept_hdr_async(
+                    stream,
+                    move |req: &Request, mut resp: Response| {
+                        assert!(
+                            req.headers().get("origin").is_none(),
+                            "native WS dial must be originless"
+                        );
+                        match round {
+                            0 => {
+                                assert_eq!(req.uri().path(), "/api/ws");
+                                assert_eq!(
+                                    req.headers()
+                                        .get("sec-websocket-protocol")
+                                        .and_then(|v| v.to_str().ok()),
+                                    Some("hermes-gateway-v1, hermes-gateway-ticket.ws-main-1")
+                                );
+                                resp.headers_mut().insert(
+                                    HeaderName::from_static("sec-websocket-protocol"),
+                                    HeaderValue::from_static(GATEWAY_WS_PROTOCOL),
+                                );
+                            }
+                            1 => {
+                                assert_eq!(req.uri().path(), "/api/ws");
+                                // Intentionally omit Sec-WebSocket-Protocol echo.
+                            }
+                            _ => {
+                                assert_eq!(req.uri().path(), "/api/plugins/kanban/ws");
+                                assert_eq!(req.uri().query(), Some("board=team&profile=work"));
+                                assert_eq!(
+                                    req.headers()
+                                        .get("x-hermes-gateway-ticket")
+                                        .and_then(|v| v.to_str().ok()),
+                                    Some("ws-plugin-1")
+                                );
+                            }
+                        }
+                        Ok(resp)
+                    },
+                )
+                .await
+                .unwrap();
+                let _ = ws.close(None).await;
+            }
+        });
+
+        // 2. Bind mock Unix control socket serving 4 tickets (3 interactive, 1 native-http for `work`).
+        let dir = tempfile::Builder::new()
+            .prefix("hgw-ws-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let work_home = home.join("profiles").join("work");
+        std::fs::create_dir_all(&work_home).unwrap();
+        std::fs::set_permissions(&work_home, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let sock_path = home.join("gateway.sock");
+        let uds = UnixListener::bind(&sock_path).unwrap();
+        std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let expected_home = home.to_string_lossy().to_string();
+        let expected_work = work_home.to_string_lossy().to_string();
+        let uds_server = tokio::spawn(async move {
+            for round in 0..4 {
+                let (stream, _) = uds.accept().await.unwrap();
+                let (r, mut w) = stream.into_split();
+                let mut reader = BufReader::new(r);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let (profile_id, ticket) = match round {
+                    0 => {
+                        assert_eq!(req["params"]["purpose"], "interactive");
+                        assert_eq!(req["params"]["scope"], "host");
+                        (&expected_home, "ws-main-1")
+                    }
+                    1 => {
+                        assert_eq!(req["params"]["purpose"], "interactive");
+                        (&expected_home, "ws-main-2")
+                    }
+                    2 => {
+                        assert_eq!(req["params"]["purpose"], "native-http");
+                        assert_eq!(req["params"]["profile_id"], expected_work);
+                        (&expected_work, "ws-plugin-1")
+                    }
+                    _ => {
+                        assert_eq!(req["params"]["purpose"], "interactive");
+                        (&expected_home, "ws-main-3")
+                    }
+                };
+                let reply = serde_json::json!({
+                    "ok": true,
+                    "protocol": 1,
+                    "id": 1,
+                    "result": {
+                        "instance_id": "gw-ws-1",
+                        "profile_id": profile_id,
+                        "ticket": ticket
+                    }
+                })
+                .to_string();
+                w.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+            }
+        });
+
+        let endpoint = GatewayEndpoint {
+            profile_id: home.to_string_lossy().to_string(),
+            instance_id: "gw-ws-1".to_string(),
+            authority_epoch: 1,
+            runtime_protocol: 1,
+            api_origin: format!("http://127.0.0.1:{}", ws_addr.port()),
+            capabilities: vec!["session-authority-v1".to_string()],
+            supervisor: "desktop".to_string(),
+            control_home: None,
+            code_sha: None,
+            transport: None,
+        };
+        let native = NativeGatewayClient::new(endpoint, None, Vec::new(), Vec::new());
+
+        // (a) Main /api/ws with echoed subprotocol succeeds.
+        let mut main_ws = connect_native_gateway_socket(&native, None)
+            .await
+            .expect("main /api/ws handshake ok");
+        let _ = main_ws.close(None).await;
+
+        // (b) Main /api/ws without echoed `hermes-gateway-v1` is rejected.
+        let err = connect_native_gateway_socket(&native, None)
+            .await
+            .expect_err("missing echoed subprotocol must fail");
+        let err_msg = err.error.to_string();
+        assert!(
+            err_msg.contains(GATEWAY_WS_PROTOCOL) || err_msg.contains("SubProtocol"),
+            "unexpected error: {err_msg}"
+        );
+
+        // (c) Plugin socket uses `X-Hermes-Gateway-Ticket` for `profile=work`.
+        let plugin_socket = CoreSocket {
+            path: "/api/plugins/kanban/ws",
+            query: vec![
+                ("board".to_string(), "team".to_string()),
+                ("profile".to_string(), "work".to_string()),
+            ],
+        };
+        let mut plugin_ws = connect_native_gateway_socket(&native, Some(&plugin_socket))
+            .await
+            .expect("plugin WS handshake ok");
+        let _ = plugin_ws.close(None).await;
+
+        // (d) Draining HTTP 403 maps to retryable GatewayWs (never AuthSessionExpired).
+        let drain_err = connect_native_gateway_socket(&native, None)
+            .await
+            .expect_err("draining 403 must fail connect");
+        assert_eq!(drain_err.http_status, Some(403));
+        assert!(
+            matches!(drain_err.error, AppError::GatewayWs(_)),
+            "draining local Gateway must not surface AuthSessionExpired, got {:?}",
+            drain_err.error
+        );
+
+        uds_server.await.unwrap();
+        ws_server.await.unwrap();
     }
 }

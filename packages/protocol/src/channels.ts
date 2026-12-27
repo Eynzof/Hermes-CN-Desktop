@@ -45,6 +45,8 @@ export interface FileUploadInput {
   name: string;
   type?: string;
   data: ArrayBuffer;
+  /** 可选目标档案名（托管/多档案网关下用于落盘到对应档案的 uploads 目录）。 */
+  profile?: string;
   /** 看板任务附件：传到内核看板插件，不走会话的 /api/upload。 */
   kanbanTask?: string;
   /** 附件所在看板（空 = 内核当前看板）。 */

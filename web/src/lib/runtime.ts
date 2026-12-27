@@ -519,6 +519,8 @@ declare global {
       portable?: boolean;
       /** UI is running in a system browser through the desktop loopback relay. */
       browserCompanion?: boolean;
+      /** Connected to a canonical session-authority Gateway (`hermes-gateway-v1`) using native tickets. */
+      nativeGateway?: boolean;
     };
     hermesDesktop?: HermesDesktopBackgroundBridge & {
       windowType: "electron" | "tauri";
@@ -728,6 +730,11 @@ export const runtime = {
   /** True for either attached backend where process/profile lifecycle is external. */
   isAttached(): boolean {
     return this.getConnectionMode() !== "managed";
+  },
+
+  /** True when the desktop is attached to a canonical `hermes-gateway-v1` Gateway via native tickets. */
+  isNativeGateway(): boolean {
+    return window.__HERMES_RUNTIME__?.nativeGateway === true;
   },
 
   isBackendReady(): boolean {

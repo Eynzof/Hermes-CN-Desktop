@@ -90,8 +90,14 @@ pub async fn open_browser_companion(
 ) -> Result<OpenBrowserCompanionResult, AppError> {
     let existing = {
         let state = app.state::<AppState>();
-        let existing = state.inner.lock()?.browser_companion.clone();
-        existing
+        let inner = state.inner.lock()?;
+        if !companion_allows_auth(&inner.dashboard_auth()) {
+            return Err(AppError::InvalidRequest(
+                "当前已连接统一本地网关，浏览器伴生已停用；请前往「设置 → 远程网页访问」启用内置网页版。"
+                    .to_string(),
+            ));
+        }
+        inner.browser_companion.clone()
     };
 
     let handle = match existing {
@@ -269,6 +275,12 @@ async fn handle_request(
                 cors_origin.as_ref(),
             ));
         }
+        if !companion_allows_app(&app) {
+            return Ok(with_cors(
+                owner_only_forbidden_response(),
+                cors_origin.as_ref(),
+            ));
+        }
         return Ok(websocket_upgrade(&mut request, app, None));
     }
 
@@ -277,6 +289,12 @@ async fn handle_request(
         if !has_companion_token(&request, &token) {
             return Ok(with_cors(
                 text_response(StatusCode::UNAUTHORIZED, "Unauthorized"),
+                cors_origin.as_ref(),
+            ));
+        }
+        if !companion_allows_app(&app) {
+            return Ok(with_cors(
+                owner_only_forbidden_response(),
                 cors_origin.as_ref(),
             ));
         }
@@ -410,6 +428,19 @@ async fn proxy_desktop_api(
         response.headers_mut().append(name, value);
     }
     response
+}
+
+fn companion_allows_auth(auth: &DashboardAuth) -> bool {
+    !matches!(auth, DashboardAuth::NativeGateway(_))
+}
+
+fn companion_allows_app(app: &tauri::AppHandle) -> bool {
+    let state = app.state::<AppState>();
+    state
+        .inner
+        .lock()
+        .map(|inner| companion_allows_auth(&inner.dashboard_auth()))
+        .unwrap_or(false)
 }
 
 fn is_owner_only_companion_path(path: &str) -> bool {
@@ -577,6 +608,8 @@ async fn proxy_http(request: Request<Incoming>, app: &tauri::AppHandle) -> Respo
     let mut upstream = match &auth {
         DashboardAuth::Token(_) => PROXY_HTTP_CLIENT.request(method, &target),
         DashboardAuth::Oauth(session) => session.client().request(method, &target),
+        // Browser Companion must never mint native local-gateway owner tickets (Astra P0-03).
+        DashboardAuth::NativeGateway(_) => return owner_only_forbidden_response(),
     };
     if let DashboardAuth::Token(Some(real_token)) = &auth {
         upstream = upstream
@@ -1008,5 +1041,36 @@ mod tests {
                 "companion must allow {allowed}"
             );
         }
+    }
+
+    #[test]
+    fn companion_refuses_native_gateway_auth_for_ws_and_launch() {
+        use crate::process::gateway_control::{GatewayEndpoint, NativeGatewayClient};
+        use std::sync::Arc;
+
+        assert!(companion_allows_auth(&DashboardAuth::Token(None)));
+        assert!(companion_allows_auth(&DashboardAuth::Token(Some(
+            "legacy".to_string()
+        ))));
+        let native = Arc::new(NativeGatewayClient::new(
+            GatewayEndpoint {
+                profile_id: "/tmp/hermes".to_string(),
+                instance_id: "gw-1".to_string(),
+                authority_epoch: 1,
+                runtime_protocol: 1,
+                api_origin: "http://127.0.0.1:9120".to_string(),
+                capabilities: vec!["session-authority-v1".to_string()],
+                supervisor: "desktop".to_string(),
+                control_home: None,
+                code_sha: None,
+                transport: None,
+            },
+            None,
+            Vec::new(),
+            Vec::new(),
+        ));
+        assert!(!companion_allows_auth(&DashboardAuth::NativeGateway(
+            native
+        )));
     }
 }

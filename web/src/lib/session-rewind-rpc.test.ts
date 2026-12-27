@@ -121,7 +121,7 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
     expect(result.original?.stored_session_id).toBe("orig-branch");
     expect(request).toHaveBeenLastCalledWith(
       "prompt.submit",
-      { session_id: "gw-1", text: "重发内容" },
+      { session_id: "gw-1", text: "重发内容", submission_id: "req-1" },
       { timeoutMs: 120_000 },
     );
   });

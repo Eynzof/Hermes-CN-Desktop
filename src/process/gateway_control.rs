@@ -1334,6 +1334,243 @@ pub async fn mint_local_gateway_ticket_unix(
     unix_socket::mint_local_gateway_ticket(endpoint, purpose, timeout).await
 }
 
+/// Canonical WebSocket subprotocol name echoed by Core's `/api/ws`.
+pub const GATEWAY_WS_PROTOCOL: &str = "hermes-gateway-v1";
+const GATEWAY_WS_TICKET_PREFIX: &str = "hermes-gateway-ticket.";
+
+/// Build the `Sec-WebSocket-Protocol` header value expected by Core's
+/// `web_server_boundary.py::_gateway_ws_ticket_from_subprotocol`.
+pub fn gateway_ws_subprotocol_header(ticket: &str) -> String {
+    format!("{GATEWAY_WS_PROTOCOL}, {GATEWAY_WS_TICKET_PREFIX}{ticket}")
+}
+
+/// Build a `ws://` / `wss://` URL from a gateway `api_origin`, path, and query.
+pub fn build_native_gateway_ws_url(
+    api_origin: &str,
+    path: &str,
+    query: &[(String, String)],
+) -> Result<String, GatewayControlError> {
+    let mut parsed = url::Url::parse(api_origin).map_err(|error| {
+        GatewayControlError::InvalidEndpoint(format!("invalid api_origin URL: {error}"))
+    })?;
+    let ws_scheme = match parsed.scheme() {
+        "https" => "wss",
+        "http" => "ws",
+        other => {
+            return Err(GatewayControlError::InvalidEndpoint(format!(
+                "unsupported api_origin scheme: {other}"
+            )))
+        }
+    };
+    parsed.set_scheme(ws_scheme).map_err(|()| {
+        GatewayControlError::InvalidEndpoint("failed to set WebSocket scheme".to_string())
+    })?;
+    parsed.set_path(path);
+    parsed.set_query(None);
+    if !query.is_empty() {
+        let mut pairs = parsed.query_pairs_mut();
+        for (key, value) in query {
+            pairs.append_pair(key, value);
+        }
+    }
+    Ok(parsed.to_string())
+}
+
+/// Thread-safe native local Gateway ticket minter.
+///
+/// On POSIX, mints tickets directly over the control Unix domain socket and
+/// transparently falls back to a warm `hermes gateway tickets --serve` bridge
+/// when a profile home is group-writable. On Windows, uses the persistent
+/// `hermes gateway tickets --serve` bridge.
+pub struct NativeGatewayClient {
+    endpoint: GatewayEndpoint,
+    cli_program: Option<PathBuf>,
+    cli_base_args: Vec<String>,
+    cli_env: Vec<(String, String)>,
+    bridge: tokio::sync::Mutex<Option<GatewayTicketsBridge>>,
+}
+
+impl std::fmt::Debug for NativeGatewayClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeGatewayClient")
+            .field("api_origin", &self.endpoint.api_origin)
+            .field("instance_id", &self.endpoint.instance_id)
+            .field("profile_id", &self.endpoint.profile_id)
+            .field("has_cli_bridge", &self.cli_program.is_some())
+            .finish()
+    }
+}
+
+impl NativeGatewayClient {
+    pub fn new(
+        endpoint: GatewayEndpoint,
+        cli_program: Option<PathBuf>,
+        cli_base_args: Vec<String>,
+        cli_env: Vec<(String, String)>,
+    ) -> Self {
+        Self {
+            endpoint,
+            cli_program,
+            cli_base_args,
+            cli_env,
+            bridge: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    pub fn endpoint(&self) -> &GatewayEndpoint {
+        &self.endpoint
+    }
+
+    /// Mint one single-use ticket for `(purpose, profile)`.
+    pub async fn mint_ticket(
+        &self,
+        purpose: GatewayTicketPurpose,
+        profile: Option<&str>,
+        timeout: Duration,
+    ) -> Result<String, GatewayControlError> {
+        let effective_profile = if purpose == GatewayTicketPurpose::Interactive {
+            None
+        } else {
+            profile
+                .map(str::trim)
+                .filter(|p| !p.is_empty() && *p != "current")
+        };
+
+        #[cfg(unix)]
+        {
+            let routed = routed_gateway_endpoint(&self.endpoint, effective_profile)?;
+            match mint_local_gateway_ticket_unix(&routed, purpose, timeout).await {
+                Ok(ticket) => return Ok(ticket),
+                Err(GatewayControlError::GroupWritableHome(dirs)) => {
+                    if self.cli_program.is_none() {
+                        return Err(GatewayControlError::GroupWritableHome(dirs));
+                    }
+                    // Fall through to the persistent CLI bridge below.
+                }
+                Err(error) => return Err(error),
+            }
+        }
+
+        self.mint_via_bridge(purpose, effective_profile, timeout)
+            .await
+    }
+
+    async fn mint_via_bridge(
+        &self,
+        purpose: GatewayTicketPurpose,
+        profile: Option<&str>,
+        timeout: Duration,
+    ) -> Result<String, GatewayControlError> {
+        let Some(program) = self.cli_program.as_deref() else {
+            return Err(GatewayControlError::ProcessFailed(
+                "gateway tickets bridge CLI is not configured".to_string(),
+            ));
+        };
+
+        let mut guard = self.bridge.lock().await;
+        for attempt in 0..2 {
+            if guard.is_none() {
+                let spawned = GatewayTicketsBridge::spawn(
+                    program,
+                    &self.cli_base_args,
+                    &self.cli_env,
+                    timeout,
+                )
+                .await?;
+                if spawned.endpoint().instance_id != self.endpoint.instance_id {
+                    spawned.shutdown().await;
+                    return Err(GatewayControlError::StaleOwner(
+                        "gateway instance changed during ticket bridge reconnect".to_string(),
+                    ));
+                }
+                *guard = Some(spawned);
+            }
+            let bridge = guard.as_mut().expect("bridge initialized above");
+            match bridge.mint(purpose, profile, timeout).await {
+                Ok(ticket) => return Ok(ticket),
+                Err(error) if attempt == 0 && error.is_stale_error() => {
+                    if let Some(old) = guard.take() {
+                        old.shutdown().await;
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(GatewayControlError::StaleOwner(
+            "gateway ticket bridge failed after reconnect".to_string(),
+        ))
+    }
+}
+
+/// Locate an external `hermes` CLI binary on `PATH` without spawning anything.
+pub fn find_external_hermes_cli() -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    #[cfg(windows)]
+    let names = ["hermes.exe", "hermes.cmd", "hermes.bat", "hermes"];
+    #[cfg(not(windows))]
+    let names = ["hermes"];
+
+    for dir in std::env::split_paths(&path_var) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        for name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Strictly read-only discovery of an external local Gateway using a specific
+/// `hermes` CLI binary (never passes `--start` or `--recover`).
+///
+/// When `target_base_url` is provided and differs from the default legacy
+/// dashboard URL (`http://127.0.0.1:9119`), only adopts the discovered gateway
+/// if its `api_origin` matches `target_base_url`.
+pub async fn discover_external_local_gateway_with_cli(
+    program: &Path,
+    base_args: &[String],
+    env: &[(String, String)],
+    target_base_url: Option<&str>,
+    timeout: Duration,
+) -> Option<NativeGatewayClient> {
+    let verdict = discover_local_gateway_readonly(program, base_args, env, timeout)
+        .await
+        .ok()?;
+    if !verdict.is_attachable() {
+        return None;
+    }
+    let endpoint = verdict.endpoint?;
+    if let Some(target) = target_base_url
+        .map(str::trim)
+        .map(|s| s.trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+    {
+        let origin = endpoint.api_origin.trim_end_matches('/');
+        if target != crate::connection::DEFAULT_LOCAL_DASHBOARD_URL && origin != target {
+            return None;
+        }
+    }
+    Some(NativeGatewayClient::new(
+        endpoint,
+        Some(program.to_path_buf()),
+        base_args.to_vec(),
+        env.to_vec(),
+    ))
+}
+
+/// Strictly read-only discovery of an external local Gateway via `hermes` on `PATH`.
+pub async fn discover_external_local_gateway(
+    target_base_url: Option<&str>,
+    timeout: Duration,
+) -> Option<NativeGatewayClient> {
+    let cli = find_external_hermes_cli()?;
+    discover_external_local_gateway_with_cli(&cli, &[], &[], target_base_url, timeout).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1760,5 +1997,149 @@ exit 2
         ));
 
         bridge.shutdown().await;
+    }
+
+    #[test]
+    fn ws_subprotocol_and_url_helpers_match_core_wire_contract() {
+        assert_eq!(
+            gateway_ws_subprotocol_header("tok-abc"),
+            "hermes-gateway-v1, hermes-gateway-ticket.tok-abc"
+        );
+        assert_eq!(
+            build_native_gateway_ws_url("http://127.0.0.1:49152", "/api/ws", &[]).unwrap(),
+            "ws://127.0.0.1:49152/api/ws"
+        );
+        assert_eq!(
+            build_native_gateway_ws_url(
+                "http://127.0.0.1:49152",
+                "/api/plugins/kanban/ws",
+                &[
+                    ("board".to_string(), "team".to_string()),
+                    ("profile".to_string(), "work".to_string())
+                ]
+            )
+            .unwrap(),
+            "ws://127.0.0.1:49152/api/plugins/kanban/ws?board=team&profile=work"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn native_gateway_client_uses_unix_socket_and_falls_back_to_bridge_on_group_writable() {
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::net::UnixListener;
+
+        let dir = tempfile::Builder::new()
+            .prefix("hgw-cli-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let home = unix_socket::posix_realpath(dir.path()).await.unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let sock_path = home.join("gateway.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let ep = sample_endpoint(&home.to_string_lossy());
+        let ep_json = serde_json::to_string(&ep).unwrap();
+
+        let script = home.join("fake-hermes-fallback.sh");
+        let body = format!(
+            r#"#!/bin/sh
+if [ "$1" = "gateway" ] && [ "$2" = "tickets" ] && [ "$3" = "--serve" ]; then
+  printf '%s\n' '{{"type":"hello","protocol":1,"endpoint":{ep_json}}}'
+  while IFS= read -r line; do
+    printf '%s\n' '{{"id":1,"ok":true,"ticket":"bridge-fallback-tok","expires_in":30}}'
+  done
+  exit 0
+fi
+if [ "$1" = "gateway" ] && [ "$2" = "attach" ]; then
+  printf '%s\n' '{{"state":"ready","reason_code":null,"detail":null,"endpoint":{ep_json},"client_code_sha":"abcdef1234","start_context":{{"windows_service_session":false}}}}'
+  exit 0
+fi
+exit 2
+"#
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let expected_home = ep.profile_id.clone();
+        let expected_instance = ep.instance_id.clone();
+        let uds_server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (r, mut w) = stream.into_split();
+            let mut reader = BufReader::new(r);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let reply = serde_json::json!({
+                "ok": true,
+                "protocol": 1,
+                "id": 1,
+                "result": {
+                    "instance_id": expected_instance,
+                    "profile_id": expected_home,
+                    "ticket": "uds-direct-tok"
+                }
+            })
+            .to_string();
+            w.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+        });
+
+        // Read-only discovery accepts default legacy URL and matching explicit URL, rejects mismatched URL.
+        let discovered_default = discover_external_local_gateway_with_cli(
+            &script,
+            &[],
+            &[],
+            Some(crate::connection::DEFAULT_LOCAL_DASHBOARD_URL),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("should adopt discovered gateway for default URL");
+        assert_eq!(discovered_default.endpoint().api_origin, ep.api_origin);
+
+        assert!(discover_external_local_gateway_with_cli(
+            &script,
+            &[],
+            &[],
+            Some("http://127.0.0.1:49152"),
+            Duration::from_secs(5),
+        )
+        .await
+        .is_some());
+        assert!(discover_external_local_gateway_with_cli(
+            &script,
+            &[],
+            &[],
+            Some("http://127.0.0.1:9999"),
+            Duration::from_secs(5),
+        )
+        .await
+        .is_none());
+
+        // 1. Direct Unix control socket on private 0o700 home.
+        let direct_tok = discovered_default
+            .mint_ticket(
+                GatewayTicketPurpose::NativeHttp,
+                None,
+                Duration::from_secs(3),
+            )
+            .await
+            .unwrap();
+        assert_eq!(direct_tok, "uds-direct-tok");
+        uds_server.await.unwrap();
+
+        // 2. Group-writable home transparently falls back to warm CLI tickets bridge.
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o770)).unwrap();
+        let fallback_tok = discovered_default
+            .mint_ticket(
+                GatewayTicketPurpose::NativeHttp,
+                None,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fallback_tok, "bridge-fallback-tok");
+
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 }

@@ -30,6 +30,8 @@ pub struct RuntimeConfig {
     /// Running as the portable (unzip-and-run) distribution — the desktop
     /// update dialog switches to "download the zip and re-extract" guidance.
     pub portable: bool,
+    /// True when attached to a canonical `hermes-gateway-v1` local Gateway via native tickets.
+    pub native_gateway: bool,
 }
 
 /// What the gateway watchdog is doing, for the group list's "群聊服务启动中".
@@ -161,6 +163,7 @@ pub fn get_runtime_config(state: State<'_, AppState>) -> Result<RuntimeConfig, A
         managed_runtime_desired_state: control.managed_runtime_desired_state.as_str().to_string(),
         managed_runtime_lifecycle_state: lifecycle.to_string(),
         portable: crate::process::runtime::portable_mode_active(),
+        native_gateway: inner.native_gateway.is_some(),
     })
 }
 

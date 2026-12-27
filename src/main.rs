@@ -1078,15 +1078,16 @@ fn main() {
                 let profile_for_task = current_profile.clone();
 
                 tauri::async_runtime::spawn(async move {
-                    let (handle, mode) = match backend {
+                    let (handle, native_gateway, mode) = match backend {
                         ConnectionBackend::Remote(remote) => (
                             connect_remote_backend(&app_handle, &remote).await,
+                            None,
                             ConnectionMode::Remote,
                         ),
-                        ConnectionBackend::Local(local) => (
-                            connect_local_backend(&app_handle, &local).await,
-                            ConnectionMode::Local,
-                        ),
+                        ConnectionBackend::Local(local) => {
+                            let (handle, native) = connect_local_backend(&app_handle, &local).await;
+                            (handle, native, ConnectionMode::Local)
+                        }
                         ConnectionBackend::Managed if external_dev_dashboard => {
                             let api_base_url = dashboard::dashboard_base_url(&host_for_task, port);
                             if !dashboard::probe_dashboard(&api_base_url).await {
@@ -1095,7 +1096,11 @@ fn main() {
                                     api_base_url
                                 );
                             }
-                            (external_dev_handle(api_base_url), ConnectionMode::Managed)
+                            (
+                                external_dev_handle(api_base_url),
+                                None,
+                                ConnectionMode::Managed,
+                            )
                         }
                         ConnectionBackend::Managed => {
                             match acquire_managed_dashboard(
@@ -1106,16 +1111,17 @@ fn main() {
                             )
                             .await
                             {
-                                Ok(h) => (h, ConnectionMode::Managed),
+                                Ok(h) => (h, None, ConnectionMode::Managed),
                                 // Error already surfaced to the UI via runtime-status.
                                 Err(_) => return,
                             }
                         }
                     };
 
-                    finalize_bootstrap(
+                    hermes_agent_cn::bootstrap::finalize_bootstrap_with_native_gateway(
                         &app_handle,
                         handle,
+                        native_gateway,
                         boot_home_for_task,
                         base_for_task,
                         profile_for_task,
@@ -1152,16 +1158,20 @@ fn main() {
                     return Ok(());
                 }
                 ConnectionBackend::Local(local) => {
-                    let handle =
-                        tauri::async_runtime::block_on(connect_local_backend(app.handle(), &local));
-                    tauri::async_runtime::block_on(finalize_bootstrap(
-                        app.handle(),
-                        handle,
-                        boot_home_str,
-                        base_str,
-                        current_profile,
-                        ConnectionMode::Local,
-                    ));
+                    let (handle, native_gateway) = tauri::async_runtime::block_on(
+                        connect_local_backend(app.handle(), &local),
+                    );
+                    tauri::async_runtime::block_on(
+                        hermes_agent_cn::bootstrap::finalize_bootstrap_with_native_gateway(
+                            app.handle(),
+                            handle,
+                            native_gateway,
+                            boot_home_str,
+                            base_str,
+                            current_profile,
+                            ConnectionMode::Local,
+                        ),
+                    );
                     return Ok(());
                 }
                 ConnectionBackend::Managed => {}

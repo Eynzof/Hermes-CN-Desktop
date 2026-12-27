@@ -272,32 +272,43 @@ export function useGateway() {
       ensureSubscribed();
       const parentProfile = sessionProfileOf(parentSessionId);
       const profile = wireProfile(parentProfile);
-      const result = parseGatewayResult(
-        SessionCreateResult,
-        await getGatewayClient().request("session.create", {
-          ...sessionBranchCreateParams(parentSessionId, options.cwd, options.messages),
-          ...(profile ? { profile } : {}),
-        }),
-        "session.create",
-      );
-      const storedSessionId = result.stored_session_id?.trim() || result.session_id;
+      let runtimeSessionId: string;
+      let storedSessionId: string;
+      if (getGatewayClient().isCanonicalGateway) {
+        const branched = await requestResilientBranch(parentSessionId, {
+          profile: parentProfile,
+        });
+        runtimeSessionId = branched.session_id;
+        storedSessionId = branched.stored_session_id?.trim() || branched.session_id;
+      } else {
+        const result = parseGatewayResult(
+          SessionCreateResult,
+          await getGatewayClient().request("session.create", {
+            ...sessionBranchCreateParams(parentSessionId, options.cwd, options.messages),
+            ...(profile ? { profile } : {}),
+          }),
+          "session.create",
+        );
+        runtimeSessionId = result.session_id;
+        storedSessionId = result.stored_session_id?.trim() || result.session_id;
+      }
       rememberSessionProfiles([
-        [result.session_id, parentProfile],
+        [runtimeSessionId, parentProfile],
         [storedSessionId, parentProfile],
       ]);
 
-      rememberSessionMapping(result.session_id, storedSessionId);
-      setGwSessionId(result.session_id);
+      rememberSessionMapping(runtimeSessionId, storedSessionId);
+      setGwSessionId(runtimeSessionId);
       setRuntimeBySession((state) => ({
         ...state,
-        [result.session_id]: {
+        [runtimeSessionId]: {
           ...createEmptyChatRuntime(),
-          messages: branchRuntimeMessages(options.messages, result.session_id),
+          messages: branchRuntimeMessages(options.messages, runtimeSessionId),
         },
       }));
 
       return {
-        runtimeSessionId: result.session_id,
+        runtimeSessionId,
         storedSessionId,
       };
     },
@@ -619,18 +630,20 @@ export function useGateway() {
       sessionId: string,
       opts?: { profile?: string | null },
     ): Promise<SessionYoloConfigResult> => {
+      const sid = sessionId.trim();
+      if (!sid) throw new Error("缺少有效会话 ID，无法读取单会话 YOLO 状态");
       ensureSubscribed();
       const profile = wireProfile(opts?.profile);
       const result = parseGatewayResult(
         SessionYoloConfigResult,
         await getGatewayClient().request("config.get", {
-          session_id: sessionId,
+          session_id: sid,
           key: "yolo",
           ...(profile ? { profile } : {}),
         }),
         "config.get",
       );
-      setSessionYoloInStore({ sessionId, enabled: result.value === "1" });
+      setSessionYoloInStore({ sessionId: sid, enabled: result.value === "1" });
       return result;
     },
     [ensureSubscribed, setSessionYoloInStore],
@@ -642,19 +655,21 @@ export function useGateway() {
       enabled?: boolean,
       opts?: { profile?: string | null },
     ): Promise<SessionYoloConfigResult> => {
+      const sid = sessionId.trim();
+      if (!sid) throw new Error("缺少有效会话 ID，无法切换单会话 YOLO 状态");
       ensureSubscribed();
       const profile = wireProfile(opts?.profile);
       const result = parseGatewayResult(
         SessionYoloConfigResult,
         await getGatewayClient().request("config.set", {
-          session_id: sessionId,
+          session_id: sid,
           key: "yolo",
           ...(enabled !== undefined ? { value: enabled ? "1" : "0" } : {}),
           ...(profile ? { profile } : {}),
         }),
         "config.set",
       );
-      setSessionYoloInStore({ sessionId, enabled: result.value === "1" });
+      setSessionYoloInStore({ sessionId: sid, enabled: result.value === "1" });
       return result;
     },
     [ensureSubscribed, setSessionYoloInStore],
