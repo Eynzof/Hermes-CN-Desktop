@@ -3,8 +3,12 @@ const CORE_REPOSITORY = "Eynzof/Hermes-CN-Core";
 export const MAX_ASSET_BYTES = 480 * 1024 * 1024;
 const VERSION_TTL = 30 * 24 * 60 * 60;
 const LATEST_TTL = 5 * 60;
+const REDIRECT_TTL = 5 * 60;
+const CNB_PROBE_TIMEOUT_MS = 3000;
 const ASSET_NAME = /^[0-9A-Za-z][0-9A-Za-z._-]{0,254}$/;
 const VERSION_TAG = /^(?:runtime-|ui-)?v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const SAFE_CNB_REPO = /^[0-9A-Za-z][0-9A-Za-z._-]*(?:\/[0-9A-Za-z][0-9A-Za-z._-]*)+$/;
+const BINARY_ASSET_RE = /\.(?:zip|dmg|exe|msi|appimage|deb|rpm|tar\.gz|tgz|pkg|7z|nupkg)$/i;
 const STAGING_FAULT_STATUSES = new Set([404, 429, 503]);
 
 function json(body, status = 200) {
@@ -35,10 +39,35 @@ export function parseMirrorRoute(pathname) {
   return { tag, asset, immutable: tag !== "latest" };
 }
 
+export function isBinaryAsset(asset) {
+  return typeof asset === "string" && BINARY_ASSET_RE.test(asset);
+}
+
 export function githubAssetUrl(route) {
   const tag = route.tag === "latest" ? "latest/download" : `download/${route.tag}`;
   const repository = route.tag.startsWith("runtime-") ? CORE_REPOSITORY : DESKTOP_REPOSITORY;
   return `https://github.com/${repository}/releases/${tag}/${encodeURIComponent(route.asset)}`;
+}
+
+export function cnbAssetUrl(route, env) {
+  if (env?.CNB_MIRROR_ENABLED !== "true") return null;
+  if (!route?.immutable) return null;
+  const repo = (
+    route.tag.startsWith("runtime-") ? env.CNB_CORE_REPO : env.CNB_DESKTOP_REPO
+  )?.trim();
+  if (!repo || !SAFE_CNB_REPO.test(repo)) return null;
+  const rawOrigin = (env.CNB_RELEASE_ORIGIN || "https://cnb.cool").trim().replace(/\/+$/, "");
+  let origin;
+  try {
+    const parsed = new URL(rawOrigin);
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.pathname !== "/") {
+      return null;
+    }
+    origin = parsed.origin;
+  } catch {
+    return null;
+  }
+  return `${origin}/${repo}/-/releases/download/${encodeURIComponent(route.tag)}/${encodeURIComponent(route.asset)}`;
 }
 
 function upstreamHeaders() {
@@ -66,6 +95,47 @@ export function stagingFaultResponse(env, route) {
   const response = json({ error: "staging mirror fault injection", status }, status);
   response.headers.set("x-hermes-staging-fault", String(status));
   return response;
+}
+
+export async function probeCnbRedirect(route, env) {
+  if (!isBinaryAsset(route.asset)) return null;
+  const targetUrl = cnbAssetUrl(route, env);
+  if (!targetUrl) return null;
+  try {
+    // Public CNB Release HEAD returns 200 + Content-Length when present and 404
+    // when absent (GET returns 302 even for missing assets, so always probe with HEAD).
+    const probe = await fetch(targetUrl, {
+      method: "HEAD",
+      headers: upstreamHeaders(),
+      redirect: "manual",
+      signal: AbortSignal.timeout(CNB_PROBE_TIMEOUT_MS),
+      cf: {
+        cacheEverything: true,
+        cacheTtl: VERSION_TTL,
+        cacheTtlByStatus: {
+          "200-299": VERSION_TTL,
+          "404": 60,
+          "500-599": 0,
+        },
+      },
+    });
+    if (probe.status !== 200) return null;
+    const size = responseSize(probe.headers);
+    if (!Number.isFinite(size) || size <= 0 || size > MAX_ASSET_BYTES) return null;
+    return new Response(null, {
+      status: 302,
+      headers: {
+        location: targetUrl,
+        "cache-control": `public, max-age=${REDIRECT_TTL}, s-maxage=${REDIRECT_TTL}`,
+        "access-control-allow-origin": "*",
+        "access-control-expose-headers": "Location, Content-Length, X-Mirror-Upstream",
+        "x-content-type-options": "nosniff",
+        "x-mirror-upstream": "cnb",
+      },
+    });
+  } catch {
+    return null;
+  }
 }
 
 function mirroredResponse(upstream, route) {
@@ -163,6 +233,7 @@ export default {
         environment: env.ENVIRONMENT,
         service: "hermes-desktop-release-mirror",
         upstream: "github-release",
+        cnbMirrorEnabled: env?.CNB_MIRROR_ENABLED === "true",
         storage: "none",
       });
     }
@@ -185,6 +256,10 @@ export default {
     }
     const fault = stagingFaultResponse(env, route);
     if (fault) return fault;
+    if (url.searchParams.get("upstream") !== "github") {
+      const cnbRedirect = await probeCnbRedirect(route, env);
+      if (cnbRedirect) return cnbRedirect;
+    }
     return proxyAsset(request, route);
   },
 };

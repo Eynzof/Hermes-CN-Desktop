@@ -1,0 +1,131 @@
+# Mirror a published GitHub Release (Desktop v*, UI ui-v*, or Core runtime-v*)
+# into an isolated public CNB Release repository so domestic downloads take the
+# Tencent Cloud COS fast path via 302 from dl-desktop / hot-update-download.
+#
+# Security boundary:
+#   - Target CNB repositories MUST live under a dedicated public distribution
+#     root org (e.g. hermesagent-cn-releases) with NO self-hosted orange-runner
+#     attached and CI disabled.
+#   - Only already-signed release assets are mirrored; desktop clients still
+#     verify Ed25519 / Tauri minisign signatures and SHA-256 locally.
+#
+# Required repository secret:
+#   CNB_RELEASE_TOKEN  (CNB personal/org token scoped strictly to repo-release:rw
+#                       on the isolated public distribution org)
+# Required repository variables:
+#   CNB_DESKTOP_REPO   e.g. hermesagent-cn-releases/desktop
+#   CNB_CORE_REPO      e.g. hermesagent-cn-releases/core
+
+name: sync-release-to-cnb
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_repo:
+        description: "Source GitHub repository holding the published Release"
+        required: true
+        default: Eynzof/Hermes-CN-Desktop
+        type: choice
+        options:
+          - Eynzof/Hermes-CN-Desktop
+          - Eynzof/Hermes-CN-Core
+      tag:
+        description: "Release tag to mirror (e.g. v1.0.7, ui-v1.0.7-qa.1, runtime-v1.0.3-cn.15)"
+        required: true
+        type: string
+      ttl_days:
+        description: "CNB asset retention in days (0 = permanent for GA; 30 recommended for QA/UI prereleases)"
+        required: false
+        default: "0"
+        type: string
+      prerelease:
+        description: "Mark the mirrored CNB Release as prerelease"
+        required: false
+        default: false
+        type: boolean
+      overwrite:
+        description: "Overwrite existing CNB assets of the same filename"
+        required: false
+        default: false
+        type: boolean
+  workflow_call:
+    inputs:
+      source_repo:
+        required: true
+        type: string
+      tag:
+        required: true
+        type: string
+      ttl_days:
+        required: false
+        default: "0"
+        type: string
+      prerelease:
+        required: false
+        default: false
+        type: boolean
+      overwrite:
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-cnb-${{ inputs.source_repo }}-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Mirror ${{ inputs.tag }} to CNB public Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Mirror GitHub Release assets to CNB
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CNB_RELEASE_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN }}
+          CNB_DESKTOP_REPO: ${{ vars.CNB_DESKTOP_REPO }}
+          CNB_CORE_REPO: ${{ vars.CNB_CORE_REPO }}
+          SOURCE_REPO: ${{ inputs.source_repo }}
+          TAG: ${{ inputs.tag }}
+          TTL_DAYS: ${{ inputs.ttl_days || '0' }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          OVERWRITE: ${{ inputs.overwrite }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$CNB_RELEASE_TOKEN" ]]; then
+            echo "::error::CNB_RELEASE_TOKEN secret is not configured on this repository"
+            exit 1
+          fi
+          if [[ "$SOURCE_REPO" == "Eynzof/Hermes-CN-Core" || "$TAG" == runtime-* ]]; then
+            TARGET_CNB_REPO="$CNB_CORE_REPO"
+          else
+            TARGET_CNB_REPO="$CNB_DESKTOP_REPO"
+          fi
+          if [[ -z "$TARGET_CNB_REPO" ]]; then
+            echo "::error::Target CNB repo variable (CNB_DESKTOP_REPO / CNB_CORE_REPO) is not configured"
+            exit 1
+          fi
+          extra_args=()
+          if [[ "$PRERELEASE" == "true" ]]; then
+            extra_args+=(--prerelease)
+          fi
+          if [[ "$OVERWRITE" == "true" ]]; then
+            extra_args+=(--overwrite)
+          fi
+          node scripts/sync-release-to-cnb.mjs \
+            --cnb-repo "$TARGET_CNB_REPO" \
+            --github-repo "$SOURCE_REPO" \
+            --tag "$TAG" \
+            --ttl "$TTL_DAYS" \
+            "${extra_args[@]}"
