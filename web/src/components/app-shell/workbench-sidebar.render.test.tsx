@@ -23,6 +23,10 @@ import { __resetWorkbenchSessionOrderForTests } from "@/lib/workbench-session-or
 import { __resetWorkbenchViewPrefsForTests } from "@/lib/workbench-view-prefs";
 import { ArchiveUndoToast } from "@/components/session-actions/archive-undo-toast";
 import {
+  ARCHIVE_COLLAPSE_MS,
+  ARCHIVE_COUNTDOWN_MS,
+} from "./use-pending-archive-queue";
+import {
   RECENT_DROP_ID,
   folderDropId,
   sessionDragId,
@@ -288,18 +292,26 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
     expect(doneArchiveBtn).toBeTruthy();
     expect(doneRow.querySelectorAll("button")).toHaveLength(1);
 
+    // Quick archive enters in-place countdown undo without calling backend archive immediately
     act(() => {
       fireEvent.click(doneArchiveBtn);
     });
-    expect(state.archiveMutate).toHaveBeenCalledWith("s-done");
+    expect(state.archiveMutate).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("archive-undo-toast")).toBeNull();
 
-    const toast = screen.getByTestId("archive-undo-toast");
-    const undoBtn = toast.querySelector("button") as HTMLButtonElement;
-    await act(async () => {
+    const undoTray = container.querySelector(
+      '[data-archive-undo-tray="true"][data-archive-session-id="s-done"]',
+    ) as HTMLElement;
+    expect(undoTray).toBeTruthy();
+    expect(undoTray.textContent).toContain("即将归档");
+
+    const undoBtn = undoTray.querySelector('button[data-archive-undo-btn="true"]') as HTMLButtonElement;
+    act(() => {
       fireEvent.click(undoBtn);
-      await Promise.resolve();
     });
-    expect(state.unarchiveMutateAsync).toHaveBeenCalledWith("s-done");
+    expect(container.querySelector('[data-archive-undo-tray="true"]')).toBeNull();
+    expect(state.archiveMutate).not.toHaveBeenCalled();
+    expect(state.unarchiveMutateAsync).not.toHaveBeenCalled();
 
     // Right-click opens cursor-anchored context menu with Copy ID and Move to Folder
     fireEvent.contextMenu(doneRow, { clientX: 180, clientY: 240 });
@@ -635,5 +647,144 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
       "s-b": "共 19 条消息",
       "s-c": "实时回复已完成，检查全部通过。",
     });
+  });
+
+  it("归档交互支持行内右键与一键归档原地倒计时撤销、延迟提交、激活态仅提交时跳离及多条并行互不干扰", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 27, 18, 0, 0));
+    try {
+      const nowSec = Math.floor(Date.now() / 1000);
+      state.sessions = [
+        row("s-active", "当前正在阅读的对话", "default", { last_active: nowSec - 60 }),
+        row("s-peer-1", "待归档会话甲", "default", { last_active: nowSec - 120 }),
+        row("s-peer-2", "待归档会话乙", "default", { last_active: nowSec - 180 }),
+      ];
+
+      const { container, unmount } = renderSidebar({
+        initialPath: "/tasks/s-active",
+        withUndoToast: true,
+      });
+
+      // 1. Archive active session via hover quick-archive button -> stays on /tasks/s-active & zero backend calls
+      const activeRow = container.querySelector('[data-session-id="s-active"]') as HTMLElement;
+      fireEvent.click(activeRow.querySelector('button[data-archive-action="true"]') as HTMLButtonElement);
+      expect(state.archiveMutate).not.toHaveBeenCalled();
+      expect(screen.getByTestId("location").textContent).toBe("/tasks/s-active");
+      const activeUndoTray = container.querySelector(
+        '[data-archive-undo-tray="true"][data-archive-session-id="s-active"]',
+      ) as HTMLElement;
+      expect(activeUndoTray).not.toBeNull();
+      // Sortable wrapper disables drag while pending without leaking aria-disabled onto the undo button tree
+      expect(activeUndoTray.closest('[aria-disabled="true"]')).toBeNull();
+
+      // Undo active session -> restores row cleanly, never interrupts reading, zero backend calls
+      fireEvent.click(
+        container.querySelector(
+          '[data-archive-session-id="s-active"] button[data-archive-undo-btn="true"]',
+        ) as HTMLButtonElement,
+      );
+      expect(container.querySelector('[data-archive-session-id="s-active"]')).toBeNull();
+      expect(screen.getByTestId("location").textContent).toBe("/tasks/s-active");
+      expect(state.archiveMutate).not.toHaveBeenCalled();
+
+      // 2. Archive s-peer-1 via right-click context menu, and s-peer-2 via quick-archive 2s later
+      const peer1Row = container.querySelector('[data-session-id="s-peer-1"]') as HTMLElement;
+      fireEvent.contextMenu(peer1Row, { clientX: 120, clientY: 180 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "归档" }));
+      expect(state.archiveMutate).not.toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(2_000);
+      });
+
+      const peer2Row = container.querySelector('[data-session-id="s-peer-2"]') as HTMLElement;
+      fireEvent.click(peer2Row.querySelector('button[data-archive-action="true"]') as HTMLButtonElement);
+      expect(container.querySelectorAll('[data-archive-undo-tray="true"]')).toHaveLength(2);
+
+      // Cancel s-peer-2 -> s-peer-1 keeps counting down unaffected
+      fireEvent.click(
+        container.querySelector(
+          '[data-archive-session-id="s-peer-2"] button[data-archive-undo-btn="true"]',
+        ) as HTMLButtonElement,
+      );
+      expect(container.querySelectorAll('[data-archive-undo-tray="true"]')).toHaveLength(1);
+
+      // Advance remaining 3s -> s-peer-1 enters collapsing phase, still not committed yet
+      act(() => {
+        vi.advanceTimersByTime(3_000);
+      });
+      const collapsingTray = container.querySelector(
+        '[data-archive-undo-tray="true"][data-archive-session-id="s-peer-1"]',
+      );
+      expect(collapsingTray?.getAttribute("data-archive-phase")).toBe("collapsing");
+      expect(state.archiveMutate).not.toHaveBeenCalled();
+
+      // Finish collapse -> s-peer-1 commits, s-peer-2 never commits, active session stays on /tasks/s-active
+      act(() => {
+        vi.advanceTimersByTime(ARCHIVE_COLLAPSE_MS);
+      });
+      expect(state.archiveMutate).toHaveBeenCalledTimes(1);
+      expect(state.archiveMutate).toHaveBeenCalledWith("s-peer-1");
+      expect(screen.getByTestId("location").textContent).toBe("/tasks/s-active");
+
+      // 3. Archive active session and let full countdown + collapse expire -> commits & navigates away to /
+      fireEvent.click(activeRow.querySelector('button[data-archive-action="true"]') as HTMLButtonElement);
+      act(() => {
+        vi.advanceTimersByTime(ARCHIVE_COUNTDOWN_MS + ARCHIVE_COLLAPSE_MS);
+      });
+      expect(state.archiveMutate).toHaveBeenCalledTimes(2);
+      expect(state.archiveMutate).toHaveBeenLastCalledWith("s-active");
+      expect(screen.getByTestId("location").textContent).toBe("/");
+
+      // 4. Unmounting with an un-cancelled pending archive flushes once
+      fireEvent.click(peer2Row.querySelector('button[data-archive-action="true"]') as HTMLButtonElement);
+      expect(state.archiveMutate).toHaveBeenCalledTimes(2);
+      unmount();
+      expect(state.archiveMutate).toHaveBeenCalledTimes(3);
+      expect(state.archiveMutate).toHaveBeenLastCalledWith("s-peer-2");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("最近对话按 Monoid 时间桶轻量分组（今天不打标、昨天/星期/月日分段），文件夹内不插日期标，且行上不显示相对时间", () => {
+    vi.useFakeTimers();
+    // Sunday 2026-12-27 18:00 local
+    vi.setSystemTime(new Date(2026, 11, 27, 18, 0, 0));
+    try {
+      const ts = (y: number, m: number, d: number, h: number) =>
+        Math.floor(new Date(y, m, d, h, 0, 0).getTime() / 1000);
+
+      const folder = createSessionFolder({ name: "专项研究", color: "blue" })!;
+      assignSessionToFolder("s-folder-old", folder.id, "default");
+
+      state.sessions = [
+        row("s-today", "今天的调研对话", "default", { last_active: ts(2026, 11, 27, 17) }),
+        row("s-yest-1", "昨天的排查对话一", "default", { last_active: ts(2026, 11, 26, 21) }),
+        row("s-yest-2", "昨天的排查对话二", "default", { last_active: ts(2026, 11, 26, 10) }),
+        row("s-fri", "本周五的需求讨论", "default", { last_active: ts(2026, 11, 25, 15) }),
+        row("s-old", "十二月中旬归档候选", "default", { last_active: ts(2026, 11, 18, 12) }),
+        row("s-folder-old", "文件夹里的旧会话", "default", { last_active: ts(2026, 11, 10, 12) }),
+      ];
+
+      const { container } = renderSidebar();
+
+      // Zero row-level hover relative time elements anywhere
+      expect(container.querySelector("[data-hover-time]")).toBeNull();
+      expect(container.textContent).not.toMatch(/分钟前|小时前|刚刚/);
+
+      // Recent section renders Monoid time-bucket headings: omits 今天, renders 昨天 / 星期五 / 12月18日
+      const recentSection = container.querySelector('[data-group-key="recent"]') as HTMLElement;
+      const headings = Array.from(recentSection.querySelectorAll('[data-recent-day-heading="true"]')).map(
+        (el) => el.textContent,
+      );
+      expect(headings).toEqual(["昨天", "星期五", "12月18日"]);
+
+      // Folder section never renders day sub-headings
+      const folderEl = container.querySelector(`[data-folder-id="${folder.id}"]`) as HTMLElement;
+      expect(folderEl.querySelector('[data-recent-day-heading="true"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

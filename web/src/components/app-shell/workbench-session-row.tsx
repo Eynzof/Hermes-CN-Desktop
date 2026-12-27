@@ -1,19 +1,17 @@
-import { memo, type MouseEvent } from "react";
+import { memo, type CSSProperties, type MouseEvent } from "react";
 import {
   ChatArchiveIcon,
   ChatUnarchiveIcon,
   ModelBrandIcon,
+  SysSuccessIcon,
   resolveModelBrand,
 } from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
 import type { SessionVisualState } from "@/lib/session-activity";
 import { sessionDisplayTitle } from "@/lib/session-title";
-import { lastActivitySec } from "@/lib/sidebar-session-lists";
-import {
-  formatHoverRelativeTime,
-  resolveWorkbenchSemanticStatus,
-} from "@/lib/workbench-session-summary";
+import { resolveWorkbenchSemanticStatus } from "@/lib/workbench-session-summary";
 import type { WorkbenchDisplayMode } from "@/lib/workbench-view-prefs";
+import type { PendingArchiveEntry } from "./use-pending-archive-queue";
 import { compactModelBadge } from "./workbench-chat-helpers";
 import { WorkbenchSessionStatusIcon } from "./workbench-session-status-icon";
 import r from "./workbench-session-row.module.css";
@@ -26,7 +24,6 @@ export interface WorkbenchSessionRowProps {
   summary: string;
   /** Standard (2-row) vs Compact (1-row dense) display mode. */
   displayMode?: WorkbenchDisplayMode;
-  now: Date;
   /** Optional virtual folder label shown on ungrouped/active rows (sr-only when nested inside folder). */
   folderName?: string;
   /** When true, the row sits under a collapsible folder header so folderName stays sr-only. */
@@ -40,10 +37,13 @@ export interface WorkbenchSessionRowProps {
   actionsDisabled?: boolean;
   /** True while this row's right-click context menu is open. */
   contextMenuOpen?: boolean;
+  /** Non-null while this row is in the in-place delayed archive countdown / collapse state. */
+  pendingArchive?: PendingArchiveEntry | null;
   onClick: (session: SessionSummary) => void;
   onHover?: (session: SessionSummary) => void;
   onContextMenu?: (session: SessionSummary, event: MouseEvent<HTMLDivElement>) => void;
   onQuickArchive?: (session: SessionSummary) => void;
+  onCancelArchive?: (session: SessionSummary) => void;
   onUnarchive?: (session: SessionSummary) => void;
 }
 
@@ -53,7 +53,6 @@ function WorkbenchSessionRowInner({
   active,
   summary,
   displayMode = "standard",
-  now,
   folderName,
   groupedUnderFolder = false,
   profileLabel,
@@ -62,15 +61,17 @@ function WorkbenchSessionRowInner({
   allowQuickArchive = false,
   actionsDisabled = false,
   contextMenuOpen = false,
+  pendingArchive = null,
   onClick,
   onHover,
   onContextMenu,
   onQuickArchive,
+  onCancelArchive,
   onUnarchive,
 }: WorkbenchSessionRowProps) {
   const title = sessionDisplayTitle(session);
   const semanticStatus = resolveWorkbenchSemanticStatus(session, visualState, pinned);
-  const hoverTime = formatHoverRelativeTime(lastActivitySec(session), now);
+  const isArchiving = pendingArchive !== null;
 
   const hasVisibleFolder = Boolean(folderName && !groupedUnderFolder);
   const hasRestTopMeta = Boolean(hasVisibleFolder || profileLabel);
@@ -91,11 +92,22 @@ function WorkbenchSessionRowInner({
     : undefined;
 
   const handleClick = () => {
+    if (isArchiving) return;
     onClick(session);
   };
-  const handleHover = onHover ? () => onHover(session) : undefined;
+  const handleHover = onHover
+    ? () => {
+        if (!isArchiving) onHover(session);
+      }
+    : undefined;
   const handleContextMenu = onContextMenu
-    ? (event: MouseEvent<HTMLDivElement>) => onContextMenu(session, event)
+    ? (event: MouseEvent<HTMLDivElement>) => {
+        if (isArchiving) {
+          event.preventDefault();
+          return;
+        }
+        onContextMenu(session, event);
+      }
     : undefined;
 
   const renderQuickArchiveButton = () => (
@@ -145,7 +157,6 @@ function WorkbenchSessionRowInner({
         className={r.brandSlot}
         data-model-badge="true"
         data-hide-on-hover={hideOnHover ? "true" : undefined}
-        data-has-hover-time={!hideOnHover && hoverTime ? "true" : undefined}
         title={session.model}
       >
         {modelBrand !== "unknown" ? (
@@ -156,8 +167,94 @@ function WorkbenchSessionRowInner({
       </span>
     ) : null;
 
-  if (displayMode === "compact") {
+  const renderUndoTray = () => {
+    if (!pendingArchive) return null;
+    const isCollapsing = pendingArchive.phase === "collapsing";
+    const trayStyle = {
+      "--archive-countdown-ms": `${pendingArchive.durationMs}ms`,
+    } as CSSProperties;
+
     return (
+      <div
+        className={r.undoTray}
+        style={trayStyle}
+        data-archive-undo-tray="true"
+        data-archive-session-id={session.id}
+        data-archive-phase={pendingArchive.phase}
+        data-display-mode={displayMode}
+        role="status"
+        aria-live="polite"
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <span
+          className={r.undoProgressFill}
+          data-paused={isCollapsing ? "true" : undefined}
+          aria-hidden="true"
+        />
+        <span
+          className={r.undoProgressBar}
+          data-paused={isCollapsing ? "true" : undefined}
+          aria-hidden="true"
+        />
+        <div className={r.undoContent}>
+          <div className={r.undoLeft}>
+            <SysSuccessIcon size={12} className={r.undoIcon} aria-hidden="true" />
+            {displayMode === "compact" ? (
+              <div className={r.undoStatusLine}>
+                <span className={r.undoLabel}>即将归档</span>
+                {!isCollapsing ? (
+                  <>
+                    <span className={r.undoSep} aria-hidden="true">
+                      ·
+                    </span>
+                    <span className={r.undoCountdown} data-archive-countdown="true">
+                      {pendingArchive.remainingSec}s
+                    </span>
+                  </>
+                ) : null}
+              </div>
+            ) : (
+              <div className={r.undoTextStack}>
+                <div className={r.undoStatusLine}>
+                  <span className={r.undoLabel}>即将归档</span>
+                  {!isCollapsing ? (
+                    <>
+                      <span className={r.undoSep} aria-hidden="true">
+                        ·
+                      </span>
+                      <span className={r.undoCountdown} data-archive-countdown="true">
+                        {pendingArchive.remainingSec}s
+                      </span>
+                    </>
+                  ) : null}
+                </div>
+                <span className={r.undoTitle} title={title}>
+                  {title}
+                </span>
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            className={r.undoBtn}
+            data-archive-undo-btn="true"
+            aria-label={`撤销归档「${title}」`}
+            disabled={isCollapsing}
+            onClick={(event) => {
+              event.stopPropagation();
+              onCancelArchive?.(session);
+            }}
+          >
+            <span className={r.undoBtnText}>撤销</span>
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const rowNode =
+    displayMode === "compact" ? (
       <div
         className={r.row}
         data-display-mode="compact"
@@ -167,7 +264,7 @@ function WorkbenchSessionRowInner({
         data-menu-open={contextMenuOpen ? "true" : undefined}
         data-session-id={session.id}
         role="button"
-        tabIndex={0}
+        tabIndex={isArchiving ? -1 : 0}
         aria-label={title}
         onClick={handleClick}
         onContextMenu={handleContextMenu}
@@ -205,85 +302,96 @@ function WorkbenchSessionRowInner({
           </div>
         </div>
       </div>
+    ) : (
+      <div
+        className={r.row}
+        data-display-mode="standard"
+        data-active={active ? "true" : undefined}
+        data-visual-status={visualState.status}
+        data-semantic-status={semanticStatus.kind}
+        data-menu-open={contextMenuOpen ? "true" : undefined}
+        data-session-id={session.id}
+        role="button"
+        tabIndex={isArchiving ? -1 : 0}
+        aria-label={title}
+        onClick={handleClick}
+        onContextMenu={handleContextMenu}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            handleClick();
+          }
+        }}
+        onMouseEnter={handleHover}
+        onFocus={handleHover}
+        title={title}
+      >
+        {/* Row 1: Left-aligned title + restrained badges (rest) / 1-click archive button (hover) */}
+        <div className={r.topLine}>
+          <span className={r.title}>{title}</span>
+
+          {hasRestTopMeta ? (
+            <span
+              className={r.topRestMeta}
+              data-hide-on-hover={hasTopActions ? "true" : undefined}
+            >
+              {hasVisibleFolder ? (
+                <span className={r.projectTag} title={folderName}>
+                  {folderName}
+                </span>
+              ) : null}
+              {profileLabel ? (
+                <span className={r.profileTag} title={profileTitle}>
+                  {profileLabel}
+                </span>
+              ) : null}
+            </span>
+          ) : null}
+
+          {folderName && groupedUnderFolder ? (
+            <span className={r.srOnly}>{folderName}</span>
+          ) : null}
+
+          {hasTopActions ? renderQuickArchiveButton() : null}
+        </div>
+
+        {/* Row 2: Non-clickable semantic status icon + summary + clean model brand icon */}
+        <div className={r.bottomLine}>
+          <div className={r.bottomLeft}>
+            <WorkbenchSessionStatusIcon
+              kind={semanticStatus.kind}
+              tooltip={semanticStatus.tooltip}
+            />
+            <span
+              className={r.summaryText}
+              data-status-tone={visualState.status}
+              data-row-summary="true"
+            >
+              {summary}
+            </span>
+          </div>
+
+          <div className={r.bottomRight}>{renderBrandSlot(false)}</div>
+        </div>
+      </div>
     );
-  }
 
   return (
     <div
-      className={r.row}
-      data-display-mode="standard"
-      data-active={active ? "true" : undefined}
-      data-visual-status={visualState.status}
-      data-semantic-status={semanticStatus.kind}
-      data-menu-open={contextMenuOpen ? "true" : undefined}
-      data-session-id={session.id}
-      role="button"
-      tabIndex={0}
-      aria-label={title}
-      onClick={handleClick}
-      onContextMenu={handleContextMenu}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          handleClick();
-        }
-      }}
-      onMouseEnter={handleHover}
-      onFocus={handleHover}
-      title={title}
+      className={r.rowCollapseWrap}
+      data-archive-phase={pendingArchive?.phase ?? undefined}
     >
-      {/* Row 1: Left-aligned title + restrained badges (rest) / 1-click archive button (hover) */}
-      <div className={r.topLine}>
-        <span className={r.title}>{title}</span>
-
-        {hasRestTopMeta ? (
-          <span
-            className={r.topRestMeta}
-            data-hide-on-hover={hasTopActions ? "true" : undefined}
+      <div className={r.rowCollapseInner}>
+        <div className={r.rowSlot}>
+          <div
+            className={r.rowSlide}
+            data-archived-slide={isArchiving ? "true" : undefined}
+            aria-hidden={isArchiving || undefined}
+            inert={isArchiving ? true : undefined}
           >
-            {hasVisibleFolder ? (
-              <span className={r.projectTag} title={folderName}>
-                {folderName}
-              </span>
-            ) : null}
-            {profileLabel ? (
-              <span className={r.profileTag} title={profileTitle}>
-                {profileLabel}
-              </span>
-            ) : null}
-          </span>
-        ) : null}
-
-        {folderName && groupedUnderFolder ? (
-          <span className={r.srOnly}>{folderName}</span>
-        ) : null}
-
-        {hasTopActions ? renderQuickArchiveButton() : null}
-      </div>
-
-      {/* Row 2: Non-clickable semantic status icon + summary + brand icon (rest) / relative time (hover) */}
-      <div className={r.bottomLine}>
-        <div className={r.bottomLeft}>
-          <WorkbenchSessionStatusIcon
-            kind={semanticStatus.kind}
-            tooltip={semanticStatus.tooltip}
-          />
-          <span
-            className={r.summaryText}
-            data-status-tone={visualState.status}
-            data-row-summary="true"
-          >
-            {summary}
-          </span>
-        </div>
-
-        <div className={r.bottomRight}>
-          {renderBrandSlot(false)}
-          {hoverTime ? (
-            <span className={r.hoverTime} data-hover-time="true">
-              {hoverTime}
-            </span>
-          ) : null}
+            {rowNode}
+          </div>
+          {renderUndoTray()}
         </div>
       </div>
     </div>
@@ -302,6 +410,21 @@ function areVisualStatesEqual(a: SessionVisualState, b: SessionVisualState): boo
   );
 }
 
+function arePendingArchivesEqual(
+  a: PendingArchiveEntry | null | undefined,
+  b: PendingArchiveEntry | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.sessionId === b.sessionId &&
+    a.startedAt === b.startedAt &&
+    a.durationMs === b.durationMs &&
+    a.phase === b.phase &&
+    a.remainingSec === b.remainingSec
+  );
+}
+
 function areWorkbenchSessionRowPropsEqual(
   prev: WorkbenchSessionRowProps,
   next: WorkbenchSessionRowProps,
@@ -312,7 +435,6 @@ function areWorkbenchSessionRowPropsEqual(
     prev.active === next.active &&
     prev.summary === next.summary &&
     prev.displayMode === next.displayMode &&
-    prev.now.getTime() === next.now.getTime() &&
     prev.folderName === next.folderName &&
     prev.groupedUnderFolder === next.groupedUnderFolder &&
     prev.profileLabel === next.profileLabel &&
@@ -321,10 +443,12 @@ function areWorkbenchSessionRowPropsEqual(
     prev.allowQuickArchive === next.allowQuickArchive &&
     prev.actionsDisabled === next.actionsDisabled &&
     prev.contextMenuOpen === next.contextMenuOpen &&
+    arePendingArchivesEqual(prev.pendingArchive, next.pendingArchive) &&
     prev.onClick === next.onClick &&
     prev.onHover === next.onHover &&
     prev.onContextMenu === next.onContextMenu &&
     prev.onQuickArchive === next.onQuickArchive &&
+    prev.onCancelArchive === next.onCancelArchive &&
     prev.onUnarchive === next.onUnarchive
   );
 }

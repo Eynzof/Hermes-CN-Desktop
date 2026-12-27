@@ -34,6 +34,7 @@ export interface WorkbenchFolderRowProps {
   menuOpen: boolean;
   hasCustomOrder: boolean;
   activeDrag: WorkbenchActiveDragData | null;
+  pendingArchiveIds?: ReadonlySet<string>;
   topDropIndicator: "before" | "after" | null;
   onToggleCollapsed: (folderId: string) => void;
   onAutoExpand: (folderId: string) => void;
@@ -56,6 +57,7 @@ export function WorkbenchFolderRow({
   menuOpen,
   hasCustomOrder,
   activeDrag,
+  pendingArchiveIds,
   topDropIndicator,
   onToggleCollapsed,
   onAutoExpand,
@@ -199,7 +201,7 @@ export function WorkbenchFolderRow({
                               session={sess}
                               groupKey={orderKey}
                               currentFolderId={folder.id}
-                              disabled={collapsed}
+                              disabled={collapsed || Boolean(pendingArchiveIds?.has(sess.id))}
                               dropIndicator={sessionDropIndicatorFor(
                                 orderKey,
                                 sess.id,
