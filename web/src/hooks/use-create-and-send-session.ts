@@ -12,6 +12,7 @@ import { rememberSessionModelOverride } from "@/lib/session-model-override";
 import { titleFromPrompt, titleWithSessionSuffix } from "@/lib/session-title";
 import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
 import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
+import { awaitRoutePreload } from "@/lib/route-preload";
 import { sessionRoute } from "@/lib/session-profile";
 
 interface CreateAndSendOptions {
@@ -20,7 +21,7 @@ interface CreateAndSendOptions {
   /** 在哪个档案里新建对话；不传是当前档案。 */
   profile?: string | null;
   /** Invoked synchronously right before switching route into the newly created session. */
-  onBeforeOpen?: (sessionId: string) => void;
+  onBeforeOpen?: (sessionId: string, meta?: { title?: string }) => void;
 }
 
 
@@ -42,13 +43,19 @@ export function useCreateAndSendSession() {
     // builds the first-turn agent with the user's effort instead of its
     // medium default (lib/session-create.ts). The later config.set below
     // remains as a hot-update for adopted draft sessions and live agents.
-    const sessionId = await (options?.createSession ?? createSession)({
-      cwd: workspacePath,
-      ...(payload.reasoningEffort
-        ? { reasoningEffort: payload.reasoningEffort }
-        : {}),
-      ...(options?.profile ? { profile: options.profile } : {}),
-    });
+    // Wait in parallel for in-flight DetailRoute/markdown preloads (capped at
+    // 250ms) so switching routes never flashes a Suspense loading blank.
+    const [sessionId] = await Promise.all([
+      (options?.createSession ?? createSession)({
+        cwd: workspacePath,
+        ...(payload.reasoningEffort
+          ? { reasoningEffort: payload.reasoningEffort }
+          : {}),
+        ...(options?.profile ? { profile: options.profile } : {}),
+      }),
+      awaitRoutePreload("detail", 250),
+      awaitRoutePreload("markdown-renderer", 250),
+    ]);
     const createdMs = Math.round(performance.now() - startedAt);
     const title = titleFromPrompt(payload.text || payload.attachments[0]?.name || "");
     if (payload.modelSelection?.model) {
@@ -58,7 +65,7 @@ export function useCreateAndSendSession() {
       await submitPrompt({
         kind: "new", sessionId, defaultModel: options?.defaultModel,
         open() {
-          options?.onBeforeOpen?.(sessionId);
+          options?.onBeforeOpen?.(sessionId, { title });
           setActiveSessionId(sessionId);
           navigate(sessionRoute(sessionId, options?.profile));
           console.debug(`[new-session] opened after ${Math.round(performance.now() - startedAt)}ms (create ${createdMs}ms)`);

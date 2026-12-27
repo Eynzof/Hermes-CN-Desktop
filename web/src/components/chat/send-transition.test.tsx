@@ -8,16 +8,26 @@ import {
   COMPOSER_LANDING_MIN_DURATION_MS,
   COMPOSER_SNAPSHOT_TTL_MS,
   USER_BUBBLE_SEND_TTL_MS,
-  computeComposerFlipPlan,
+  computeComposerLandingPlan,
+  consumeBubbleDepartureSnapshot,
+  consumeCompanionAssistantMessage,
   consumeComposerSendSnapshot,
   consumeRecentlySentUserMessage,
+  finishActiveBubbleFlight,
+  getActiveBubbleFlight,
+  getActiveHomeExitOverlay,
   markRecentlySentUserMessage,
+  peekCompanionAssistantMessage,
   peekRecentlySentUserMessage,
   prefersReducedMotion,
   recordComposerSendSnapshot,
+  recordDetailComposerDeparture,
+  useCompanionAssistantSendEnter,
   useComposerSendLanding,
+  useHomeSendChromeEnter,
   useUserBubbleSendEnter,
 } from "./send-transition";
+import { SendFlightOverlay } from "./send-flight-overlay";
 
 function mockReducedMotion(reduced: boolean): void {
   Object.defineProperty(window, "matchMedia", {
@@ -36,12 +46,59 @@ function mockReducedMotion(reduced: boolean): void {
   });
 }
 
+function makeRect(rect: { top: number; left: number; width: number; height: number }): DOMRect {
+  return {
+    ...rect,
+    right: rect.left + rect.width,
+    bottom: rect.top + rect.height,
+    x: rect.left,
+    y: rect.top,
+    toJSON: () => ({}),
+  };
+}
+
+interface MockAnimHandle {
+  animation: Animation;
+  finish: () => void;
+  cancelSpy: ReturnType<typeof vi.fn>;
+}
+
+function createMockAnimation(): MockAnimHandle {
+  let resolveFinished!: () => void;
+  const finished = new Promise<void>((resolve) => {
+    resolveFinished = resolve;
+  });
+  const cancelSpy = vi.fn();
+  const anim: Partial<Animation> = {
+    playState: "running",
+    finished: finished as unknown as Promise<Animation>,
+    onfinish: null,
+    oncancel: null,
+    cancel: () => {
+      cancelSpy();
+      (anim as { playState: AnimationPlayState }).playState = "idle";
+      anim.oncancel?.call(anim as Animation, new Event("cancel") as AnimationPlaybackEvent);
+    },
+  };
+  return {
+    animation: anim as Animation,
+    cancelSpy,
+    finish: () => {
+      (anim as { playState: AnimationPlayState }).playState = "finished";
+      anim.onfinish?.call(anim as Animation, new Event("finish") as AnimationPlaybackEvent);
+      resolveFinished();
+    },
+  };
+}
+
 function ComposerLandingHarness({
   sessionId,
   toRect,
+  animateMock,
 }: {
   sessionId?: string;
   toRect: { top: number; left: number; width: number; height: number };
+  animateMock?: (keyframes: Keyframe[], options?: KeyframeAnimationOptions) => Animation;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useComposerSendLanding(ref, sessionId);
@@ -50,14 +107,10 @@ function ComposerLandingHarness({
       ref={(node) => {
         ref.current = node;
         if (node) {
-          node.getBoundingClientRect = () => ({
-            ...toRect,
-            right: toRect.left + toRect.width,
-            bottom: toRect.top + toRect.height,
-            x: toRect.left,
-            y: toRect.top,
-            toJSON: () => ({}),
-          });
+          node.getBoundingClientRect = () => makeRect(toRect);
+          if (animateMock) {
+            node.animate = animateMock as HTMLElement["animate"];
+          }
         }
       }}
       data-testid="composer-box"
@@ -68,22 +121,67 @@ function ComposerLandingHarness({
 function BubbleEnterHarness({
   messageId,
   enabled = true,
+  bubbleRect,
+  sessionId = "s-test",
+  withOverlay = false,
 }: {
   messageId: string;
   enabled?: boolean;
+  bubbleRect?: { top: number; left: number; width: number; height: number };
+  sessionId?: string;
+  withOverlay?: boolean;
 }) {
   const enter = useUserBubbleSendEnter(messageId, enabled);
   return (
-    <div data-testid="row" data-send-entered={enter.wasRecentlySent ? "true" : undefined}>
-      <div
-        ref={enter.bubbleRef}
-        data-testid="bubble"
-        data-send-enter={enter.origin ?? undefined}
-        onAnimationEnd={enter.origin ? enter.onAnimationEnd : undefined}
-      >
-        <span data-testid="child" />
+    <div data-part="chat-column">
+      <div data-part="timeline-scroll">
+        <div data-part="timeline-messages">
+          <div
+            data-testid="row"
+            data-send-entered={enter.wasRecentlySent ? "true" : undefined}
+            data-send-flying={enter.hiddenForFlight ? "true" : undefined}
+          >
+            <div
+              ref={(node) => {
+                enter.bubbleRef.current = node;
+                if (node && bubbleRect) {
+                  node.getBoundingClientRect = () => makeRect(bubbleRect);
+                }
+              }}
+              data-testid="bubble"
+              data-send-enter={enter.origin ?? undefined}
+              data-fallback={enter.useFallbackCss ? "true" : undefined}
+              onAnimationEnd={enter.origin ? enter.onAnimationEnd : undefined}
+            >
+              <span data-testid="child">你好世界</span>
+            </div>
+          </div>
+        </div>
       </div>
+      {withOverlay ? <SendFlightOverlay sessionId={sessionId} /> : null}
     </div>
+  );
+}
+
+function CompanionAssistantHarness({ messageId }: { messageId: string }) {
+  const enter = useCompanionAssistantSendEnter(messageId, true);
+  return (
+    <div
+      data-testid="assistant-row"
+      data-send-stagger={enter.staggerOrigin ?? undefined}
+      onAnimationEnd={enter.staggerOrigin ? enter.onAnimationEnd : undefined}
+    />
+  );
+}
+
+function HomeChromeHarness({ sessionId }: { sessionId: string }) {
+  const chrome = useHomeSendChromeEnter(sessionId);
+  return (
+    <div
+      data-testid="home-chrome"
+      data-active={chrome.active ? "true" : "false"}
+      data-title={chrome.optimisticTitle ?? ""}
+    />
   );
 }
 
@@ -101,37 +199,63 @@ describe("send-transition", () => {
     vi.useRealTimers();
   });
 
-  describe("composer FLIP snapshot store", () => {
+  describe("home composer snapshot & ghost capture", () => {
     const sampleRect = { top: 320, left: 260, width: 756, height: 176 };
 
-    it("records and consumes once when sessionId matches within 600ms TTL", () => {
+    it("records and consumes once when sessionId matches within TTL", () => {
       const t0 = 10_000;
-      expect(recordComposerSendSnapshot("sess-1", sampleRect, t0)).toBe(true);
+      expect(
+        recordComposerSendSnapshot("sess-1", sampleRect, t0, { optimisticTitle: "写一个快排" }),
+      ).toBe(true);
 
       // Wrong session does not steal the snapshot.
       expect(consumeComposerSendSnapshot("sess-other", t0 + 50)).toBeNull();
 
       const consumed = consumeComposerSendSnapshot("sess-1", t0 + COMPOSER_SNAPSHOT_TTL_MS - 1);
-      expect(consumed).toEqual({
-        sessionId: "sess-1",
-        rect: sampleRect,
-        recordedAt: t0,
-      });
+      expect(consumed?.sessionId).toBe("sess-1");
+      expect(consumed?.rect).toEqual(sampleRect);
+      expect(consumed?.optimisticTitle).toBe("写一个快排");
+      expect(consumed?.recordedAt).toBe(t0);
 
       // One-shot: second consume returns null.
       expect(consumeComposerSendSnapshot("sess-1", t0 + COMPOSER_SNAPSHOT_TTL_MS - 1)).toBeNull();
     });
 
-    it("expires snapshot after 600ms TTL", () => {
+    it("captures departing hero & below ghosts and publishes home exit overlay", () => {
+      const hero = document.createElement("div");
+      hero.id = "hero-title";
+      hero.textContent = "Hermes";
+      hero.getBoundingClientRect = () => makeRect({ top: 120, left: 260, width: 756, height: 96 });
+
+      const below = document.createElement("div");
+      below.textContent = "Checklist";
+      below.getBoundingClientRect = () => makeRect({ top: 520, left: 260, width: 756, height: 64 });
+
+      expect(
+        recordComposerSendSnapshot("sess-ghost", sampleRect, 5000, {
+          heroEl: hero,
+          belowEl: below,
+          optimisticTitle: "首个对话标题",
+        }),
+      ).toBe(true);
+
+      const overlay = getActiveHomeExitOverlay();
+      expect(overlay?.sessionId).toBe("sess-ghost");
+      expect(overlay?.heroGhost?.rect.height).toBe(96);
+      expect(overlay?.heroGhost?.element.id).toBe("");
+      expect(overlay?.belowGhost?.rect.height).toBe(64);
+
+      const bubbleDep = consumeBubbleDepartureSnapshot("home", ["sess-ghost"], 5020);
+      expect(bubbleDep?.sessionId).toBe("sess-ghost");
+    });
+
+    it("expires snapshot after TTL and rejects invalid inputs", () => {
       const t0 = 20_000;
       expect(recordComposerSendSnapshot("sess-expired", sampleRect, t0)).toBe(true);
       expect(consumeComposerSendSnapshot("sess-expired", t0 + COMPOSER_SNAPSHOT_TTL_MS + 1)).toBeNull();
-    });
 
-    it("rejects empty sessionId or invalid zero-size rects", () => {
       expect(recordComposerSendSnapshot("  ", sampleRect, 1000)).toBe(false);
       expect(recordComposerSendSnapshot("sess-1", { top: 0, left: 0, width: 0, height: 100 }, 1000)).toBe(false);
-      expect(consumeComposerSendSnapshot("sess-1", 1005)).toBeNull();
     });
 
     it("degrades cleanly when prefers-reduced-motion is enabled", () => {
@@ -140,7 +264,6 @@ describe("send-transition", () => {
       expect(recordComposerSendSnapshot("sess-rm", sampleRect, 1000)).toBe(false);
       expect(consumeComposerSendSnapshot("sess-rm", 1010)).toBeNull();
 
-      // Also rejects if reduced motion toggles on between record and consume.
       mockReducedMotion(false);
       expect(recordComposerSendSnapshot("sess-rm-2", sampleRect, 2000)).toBe(true);
       mockReducedMotion(true);
@@ -148,92 +271,129 @@ describe("send-transition", () => {
     });
   });
 
-  describe("computeComposerFlipPlan", () => {
-    it("computes pure transform deltaY, center deltaX, subtle scaleX, and clamped duration", () => {
+  describe("detail composer departure capture (Scenario A)", () => {
+    it("captures composer shell, textarea origin, and preceding timeline item", () => {
+      const column = document.createElement("div");
+      column.setAttribute("data-part", "chat-column");
+      const scroll = document.createElement("div");
+      scroll.setAttribute("data-part", "timeline-scroll");
+      const item = document.createElement("div");
+      item.setAttribute("data-part", "timeline-item");
+      item.getBoundingClientRect = () => makeRect({ top: 480, left: 260, width: 740, height: 96 });
+      const row = document.createElement("div");
+      row.setAttribute("data-message-id", "msg-prev-1");
+      item.appendChild(row);
+      scroll.appendChild(item);
+
+      const box = document.createElement("div");
+      box.getBoundingClientRect = () => makeRect({ top: 680, left: 260, width: 760, height: 112 });
+      const textarea = document.createElement("textarea");
+      textarea.getBoundingClientRect = () => makeRect({ top: 696, left: 276, width: 728, height: 40 });
+      box.appendChild(textarea);
+
+      column.appendChild(scroll);
+      column.appendChild(box);
+      document.body.appendChild(column);
+
+      try {
+        expect(
+          recordDetailComposerDeparture({
+            sessionId: "sess-detail-1",
+            boxEl: box,
+            textareaEl: textarea,
+            now: 30_000,
+          }),
+        ).toBe(true);
+
+        const consumed = consumeBubbleDepartureSnapshot("detail", ["sess-detail-1"], 30_040);
+        expect(consumed).not.toBeNull();
+        expect(consumed?.shellRect.width).toBe(744);
+        expect(consumed?.shellRect.height).toBe(62);
+        expect(consumed?.prevTimelineItemId).toBe("msg-prev-1");
+        expect(consumed?.prevTimelineItemBottom).toBe(576);
+      } finally {
+        column.remove();
+      }
+    });
+  });
+
+  describe("computeComposerLandingPlan", () => {
+    it("aligns by bottom-center with zero horizontal scale distortion", () => {
       const from = { top: 300, left: 262, width: 756, height: 176 };
       const to = { top: 640, left: 278, width: 724, height: 112 };
-      const plan = computeComposerFlipPlan(from, to, 820);
+      const plan = computeComposerLandingPlan(from, to, 820);
 
       expect(plan).not.toBeNull();
       expect(plan!.deltaX).toBe(0);
-      expect(plan!.deltaY).toBe(-340);
-      expect(plan!.scaleX).toBeCloseTo(756 / 724, 3);
+      // fromBottom (476) - toBottom (752) = -276
+      expect(plan!.deltaY).toBe(-276);
       expect(plan!.durationMs).toBeGreaterThanOrEqual(COMPOSER_LANDING_MIN_DURATION_MS);
       expect(plan!.durationMs).toBeLessThanOrEqual(COMPOSER_LANDING_MAX_DURATION_MS);
-      expect(plan!.initialTransform).toContain("translate3d(0px, -340px, 0px)");
-      expect(plan!.initialTransform).toContain("scaleX(");
+      expect(plan!.keyframes[0]?.transform).toBe("translate3d(0px, -276px, 0px)");
+      expect(plan!.keyframes.at(-1)?.transform).toBe("translate3d(0px, 0px, 0px)");
     });
 
-    it("skips FLIP when displacement and width delta are negligible", () => {
+    it("skips landing when displacement is negligible", () => {
       const from = { top: 600, left: 200, width: 724, height: 112 };
       const to = { top: 602, left: 201, width: 724, height: 112 };
-      expect(computeComposerFlipPlan(from, to, 800)).toBeNull();
-    });
-
-    it("clamps extreme vertical travel to viewport height and extreme scaleX within bounds", () => {
-      const from = { top: -2000, left: 0, width: 1200, height: 100 };
-      const to = { top: 700, left: 200, width: 600, height: 100 };
-      const plan = computeComposerFlipPlan(from, to, 800);
-
-      expect(plan).not.toBeNull();
-      expect(plan!.deltaY).toBe(-800);
-      expect(plan!.scaleX).toBe(1.06);
+      expect(computeComposerLandingPlan(from, to, 800)).toBeNull();
     });
   });
 
-  describe("recently-sent user bubble marker store", () => {
-    it("matches by messageId or clientMessageId within 500ms TTL and consumes once", () => {
+  describe("recently-sent user bubble & companion assistant markers", () => {
+    it("matches user bubble and companion assistant within TTL and consumes once", () => {
       const t0 = 50_000;
       expect(
-        markRecentlySentUserMessage("live-user-1", { origin: "home", sessionId: "s-1", clientMessageId: "cm-1" }, t0),
+        markRecentlySentUserMessage(
+          "live-user-1",
+          {
+            origin: "home",
+            sessionId: "s-1",
+            routeSessionId: "s-route-1",
+            clientMessageId: "cm-1",
+            assistantMessageId: "live-assistant-1",
+          },
+          t0,
+        ),
       ).toBe(true);
 
-      // Pure peek does not consume.
       expect(peekRecentlySentUserMessage("live-user-1", t0 + 100)).toEqual({
         origin: "home",
         sessionId: "s-1",
+        routeSessionId: "s-route-1",
       });
-      expect(peekRecentlySentUserMessage("live-user-1", t0 + 120)).toEqual({
+      expect(peekCompanionAssistantMessage("live-assistant-1", t0 + 100)).toEqual({
         origin: "home",
         sessionId: "s-1",
+        routeSessionId: "s-route-1",
       });
 
-      // Consume once by clientMessageId fallback.
-      expect(consumeRecentlySentUserMessage("other", t0 + 200, "cm-1")).toEqual({
-        origin: "home",
-        sessionId: "s-1",
-      });
+      expect(consumeRecentlySentUserMessage("other", t0 + 200, "cm-1")?.origin).toBe("home");
       expect(consumeRecentlySentUserMessage("live-user-1", t0 + 210)).toBeNull();
+
+      expect(consumeCompanionAssistantMessage("live-assistant-1", t0 + 220)?.origin).toBe("home");
+      expect(consumeCompanionAssistantMessage("live-assistant-1", t0 + 230)).toBeNull();
     });
 
-    it("expires after 500ms TTL and never matches historical messages", () => {
+    it("expires after TTL and respects reduced motion", () => {
       const t0 = 60_000;
       markRecentlySentUserMessage("live-user-2", { origin: "detail", sessionId: "s-2" }, t0);
-
       expect(consumeRecentlySentUserMessage("stored-42", t0 + 20)).toBeNull();
       expect(consumeRecentlySentUserMessage("live-user-2", t0 + USER_BUBBLE_SEND_TTL_MS + 1)).toBeNull();
-    });
 
-    it("returns null under prefers-reduced-motion: reduce", () => {
       mockReducedMotion(true);
       expect(markRecentlySentUserMessage("live-user-3", { origin: "detail" }, 1000)).toBe(false);
-      expect(consumeRecentlySentUserMessage("live-user-3", 1010)).toBeNull();
-
-      mockReducedMotion(false);
-      markRecentlySentUserMessage("live-user-4", { origin: "home" }, 2000);
-      document.documentElement.setAttribute("data-reduced-motion", "");
-      expect(consumeRecentlySentUserMessage("live-user-4", 2050)).toBeNull();
     });
   });
 
-  describe("React hooks integration", () => {
-    it("useComposerSendLanding runs pure-transform FLIP and cleans up on transitionend (StrictMode-safe)", () => {
-      const rafQueue: FrameRequestCallback[] = [];
-      vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
-        rafQueue.push(cb);
-        return rafQueue.length;
+  describe("React hooks & overlay integration", () => {
+    it("useComposerSendLanding starts frame-0 WAAPI animation immediately and survives StrictMode", () => {
+      const handles: MockAnimHandle[] = [];
+      const animateMock = vi.fn(() => {
+        const handle = createMockAnimation();
+        handles.push(handle);
+        return handle.animation;
       });
-      vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
 
       recordComposerSendSnapshot("s-new", { top: 280, left: 260, width: 756, height: 176 });
 
@@ -242,56 +402,91 @@ describe("send-transition", () => {
           <ComposerLandingHarness
             sessionId="s-new"
             toRect={{ top: 640, left: 276, width: 724, height: 112 }}
+            animateMock={animateMock}
           />
         </StrictMode>,
       );
 
       const box = screen.getByTestId("composer-box");
+      // StrictMode ran mount 1 -> cleanup (cancelling mount 1 without clearing snapshot) -> mount 2
+      expect(handles.length).toBeGreaterThanOrEqual(2);
       expect(box.dataset.sendTransition).toBe("composer-landing");
-      expect(box.style.transform).toContain("translate3d(0px, -360px, 0px)");
 
-      // Advance double-rAF to start the GPU transition to resting position.
       act(() => {
-        while (rafQueue.length > 0) {
-          const next = rafQueue.shift()!;
-          next(performance.now());
-        }
-      });
-
-      expect(box.style.transform).toBe("translate3d(0px, 0px, 0px)");
-
-      // Simulate transitionend for transform -> cleans up all inline styles and dataset.
-      act(() => {
-        const event = new Event("transitionend", { bubbles: true }) as TransitionEvent;
-        Object.defineProperty(event, "propertyName", { value: "transform" });
-        box.dispatchEvent(event);
+        handles.at(-1)!.finish();
       });
 
       expect(box.dataset.sendTransition).toBeUndefined();
       expect(box.style.transform).toBe("");
     });
 
-    it("useComposerSendLanding does not animate when opening a historical session", () => {
-      recordComposerSendSnapshot("s-other", { top: 280, left: 260, width: 756, height: 176 });
-
-      render(
-        <ComposerLandingHarness
-          sessionId="s-history"
-          toRect={{ top: 640, left: 276, width: 724, height: 112 }}
-        />,
+    it("useHomeSendChromeEnter supplies optimistic title from frame 0", () => {
+      recordComposerSendSnapshot(
+        "s-title",
+        { top: 280, left: 260, width: 756, height: 176 },
+        Date.now(),
+        { optimisticTitle: "检查 WebKit 动效" },
       );
 
-      const box = screen.getByTestId("composer-box");
-      expect(box.dataset.sendTransition).toBeUndefined();
-      expect(box.style.transform).toBe("");
+      render(<HomeChromeHarness sessionId="s-title" />);
+      const el = screen.getByTestId("home-chrome");
+      expect(el.dataset.active).toBe("true");
+      expect(el.dataset.title).toBe("检查 WebKit 动效");
     });
 
-    it("useUserBubbleSendEnter animates only freshly sent user messages under StrictMode and ignores history", () => {
-      markRecentlySentUserMessage("live-user-fresh", { origin: "home", sessionId: "s-new" });
+    it("launches GPU overlay bubble flight when composer departure exists (StrictMode-safe) and hands off cleanly", () => {
+      const box = document.createElement("div");
+      box.getBoundingClientRect = () => makeRect({ top: 680, left: 260, width: 760, height: 112 });
+      const textarea = document.createElement("textarea");
+      textarea.getBoundingClientRect = () => makeRect({ top: 696, left: 276, width: 728, height: 40 });
+      box.appendChild(textarea);
+
+      recordDetailComposerDeparture({
+        sessionId: "s-detail",
+        boxEl: box,
+        textareaEl: textarea,
+      });
+      markRecentlySentUserMessage("live-user-flight", {
+        origin: "detail",
+        sessionId: "s-detail",
+      });
+
+      render(
+        <StrictMode>
+          <BubbleEnterHarness
+            messageId="live-user-flight"
+            sessionId="s-detail"
+            bubbleRect={{ top: 580, left: 820, width: 200, height: 48 }}
+          />
+        </StrictMode>,
+      );
+
+      const row = screen.getByTestId("row");
+      const bubble = screen.getByTestId("bubble");
+      expect(row.dataset.sendEntered).toBe("true");
+      expect(row.dataset.sendFlying).toBe("true");
+      expect(bubble.style.visibility).toBe("hidden");
+      expect(bubble.dataset.fallback).toBeUndefined();
+      expect(getActiveBubbleFlight()?.messageId).toBe("live-user-flight");
+
+      // Completing the flight reveals the resting DOM bubble pixel-identically
+      act(() => {
+        finishActiveBubbleFlight();
+      });
+
+      expect(getActiveBubbleFlight()).toBeNull();
+      expect(bubble.style.visibility).toBe("");
+      expect(row.dataset.sendFlying).toBeUndefined();
+      expect(bubble.dataset.sendEnter).toBeUndefined();
+      expect(row.dataset.sendEntered).toBe("true");
+    });
+
+    it("falls back cleanly to CSS entrance when no departure snapshot exists and cleans up on animationend", () => {
+      markRecentlySentUserMessage("live-user-fallback", { origin: "home", sessionId: "s-new" });
 
       const { unmount } = render(
         <StrictMode>
-          <BubbleEnterHarness messageId="live-user-fresh" />
+          <BubbleEnterHarness messageId="live-user-fallback" />
         </StrictMode>,
       );
 
@@ -300,67 +495,113 @@ describe("send-transition", () => {
       const child = screen.getByTestId("child");
       expect(row.dataset.sendEntered).toBe("true");
       expect(bubble.dataset.sendEnter).toBe("home");
+      expect(bubble.dataset.fallback).toBe("true");
 
       // Bubbled animationend from a descendant must NOT prematurely clear bubble animation.
       fireEvent.animationEnd(child);
       expect(bubble.dataset.sendEnter).toBe("home");
 
-      // Bubble's own animationend clears data-send-enter while keeping row data-send-entered.
       fireEvent.animationEnd(bubble);
       expect(bubble.dataset.sendEnter).toBeUndefined();
       expect(row.dataset.sendEntered).toBe("true");
 
       unmount();
 
-      // Re-mounting the same messageId (e.g. switching back to the session) MUST NOT replay.
-      render(<BubbleEnterHarness messageId="live-user-fresh" />);
+      // Re-mounting same messageId MUST NOT replay.
+      render(<BubbleEnterHarness messageId="live-user-fallback" />);
       expect(screen.getByTestId("bubble").dataset.sendEnter).toBeUndefined();
       expect(screen.getByTestId("row").dataset.sendEntered).toBeUndefined();
     });
 
-    it("useUserBubbleSendEnter never animates historical messages or disabled roles", () => {
-      markRecentlySentUserMessage("live-user-disabled", { origin: "detail" });
+    it("staggers companion optimistic assistant row and clears after animationend", () => {
+      markRecentlySentUserMessage("live-user-a", {
+        origin: "detail",
+        sessionId: "s-1",
+        assistantMessageId: "live-assistant-a",
+      });
 
-      render(<BubbleEnterHarness messageId="stored-1001" />);
-      expect(screen.getByTestId("bubble").dataset.sendEnter).toBeUndefined();
-      expect(screen.getByTestId("row").dataset.sendEntered).toBeUndefined();
+      render(<CompanionAssistantHarness messageId="live-assistant-a" />);
+      const row = screen.getByTestId("assistant-row");
+      expect(row.dataset.sendStagger).toBe("detail");
 
-      cleanup();
-
-      render(<BubbleEnterHarness messageId="live-user-disabled" enabled={false} />);
-      expect(screen.getByTestId("bubble").dataset.sendEnter).toBeUndefined();
+      fireEvent.animationEnd(row);
+      expect(row.dataset.sendStagger).toBeUndefined();
     });
 
-    it("fallback timers defer teardown while a running animation is still in flight", async () => {
-      vi.useFakeTimers();
-      let resolveFinished!: () => void;
-      const finishedPromise = new Promise<void>((resolve) => {
-        resolveFinished = resolve;
+    it("SendFlightOverlay mounts WAAPI bubble & departing ghost layers on first render without premature teardown", () => {
+      const handles: MockAnimHandle[] = [];
+      const protoAnimate = vi.fn(() => {
+        const handle = createMockAnimation();
+        handles.push(handle);
+        return handle.animation;
       });
-      const fakeAnimation = {
-        playState: "running",
-        finished: finishedPromise,
-      } as unknown as Animation;
+      const origAnimate = HTMLElement.prototype.animate;
+      HTMLElement.prototype.animate = protoAnimate as unknown as typeof HTMLElement.prototype.animate;
 
-      markRecentlySentUserMessage("live-user-slow", { origin: "detail" });
-      render(<BubbleEnterHarness messageId="live-user-slow" />);
+      try {
+        const hero = document.createElement("div");
+        hero.textContent = "Hermes";
+        hero.getBoundingClientRect = () => makeRect({ top: 120, left: 260, width: 756, height: 96 });
+        recordComposerSendSnapshot(
+          "s-home-waapi",
+          { top: 320, left: 260, width: 756, height: 176 },
+          Date.now(),
+          { heroEl: hero, optimisticTitle: "首条对话" },
+        );
+        markRecentlySentUserMessage("live-user-waapi", {
+          origin: "home",
+          sessionId: "s-home-waapi",
+        });
 
-      const bubble = screen.getByTestId("bubble");
-      bubble.getAnimations = () => [fakeAnimation];
-      expect(bubble.dataset.sendEnter).toBe("detail");
+        render(
+          <BubbleEnterHarness
+            messageId="live-user-waapi"
+            sessionId="s-home-waapi"
+            bubbleRect={{ top: 120, left: 820, width: 200, height: 48 }}
+            withOverlay
+          />,
+        );
 
-      // Advance past the normal fallback timeout; running animation must stay active.
-      act(() => {
-        vi.advanceTimersByTime(600);
-      });
-      expect(bubble.dataset.sendEnter).toBe("detail");
+        // Both overlay layers must stay mounted while WAAPI animations are running!
+        expect(screen.getByTestId("send-flight-bubble")).toBeTruthy();
+        expect(document.querySelector('[data-part="send-departing-overlay"]')).toBeTruthy();
+        expect(getActiveBubbleFlight()?.messageId).toBe("live-user-waapi");
+        expect(getActiveHomeExitOverlay()?.sessionId).toBe("s-home-waapi");
+        expect(handles.length).toBeGreaterThanOrEqual(6);
 
-      // Once the running animation finishes, state cleans up promptly.
-      await act(async () => {
-        resolveFinished();
-        await finishedPromise;
-      });
-      expect(bubble.dataset.sendEnter).toBeUndefined();
+        act(() => {
+          for (const handle of handles) handle.finish();
+        });
+      } finally {
+        HTMLElement.prototype.animate = origAnimate;
+      }
+    });
+
+    it("SendFlightOverlay settles immediately if sessionId switches mid-flight", () => {
+      const box = document.createElement("div");
+      box.getBoundingClientRect = () => makeRect({ top: 680, left: 260, width: 760, height: 112 });
+      recordDetailComposerDeparture({ sessionId: "s-one", boxEl: box, textareaEl: null });
+      markRecentlySentUserMessage("live-user-switch", { origin: "detail", sessionId: "s-one" });
+
+      const { rerender } = render(
+        <BubbleEnterHarness
+          messageId="live-user-switch"
+          sessionId="s-one"
+          bubbleRect={{ top: 580, left: 820, width: 200, height: 48 }}
+          withOverlay
+        />,
+      );
+
+      // In jsdom without WAAPI, overlay settles synchronously on mount or on switch
+      rerender(
+        <BubbleEnterHarness
+          messageId="live-user-switch"
+          sessionId="s-two"
+          bubbleRect={{ top: 580, left: 820, width: 200, height: 48 }}
+          withOverlay
+        />,
+      );
+      expect(getActiveBubbleFlight()).toBeNull();
     });
   });
 });

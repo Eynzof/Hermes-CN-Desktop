@@ -580,7 +580,7 @@ export function MessageTimeline({
         role="log"
         aria-live="polite"
       >
-        <div ref={messagesRef} className={s.messages}>
+        <div ref={messagesRef} className={s.messages} data-part="timeline-messages">
           {loading ? <MessageSkeleton /> : null}
           {!loading && visibleMessages.length === 0 && !statusMessage && !pendingApproval ? (
             <div className={s.empty}>
@@ -642,7 +642,7 @@ export function MessageTimeline({
                       data-streaming={isStreaming ? "true" : undefined}
                       data-editing={isEditing ? "true" : undefined}
                     >
-                      {showDate ? <div className={s.dateSeparator}>{formatDay(message.createdAt)}</div> : null}
+                      {showDate ? <div className={s.dateSeparator} data-part="date-separator">{formatDay(message.createdAt)}</div> : null}
                       <MessageBubble
                         message={message}
                         messageIndex={index}

@@ -83,6 +83,8 @@ import {
 import { voiceAutoTtsFromConfig } from "@/lib/voice";
 import { ChatFrostedHeader } from "@/components/chat/chat-frosted-header";
 import { GooseComposer } from "@/components/chat/goose-composer";
+import { SendFlightOverlay } from "@/components/chat/send-flight-overlay";
+import { useHomeSendChromeEnter } from "@/components/chat/send-transition";
 import {
   buildDetailComposerTelemetry,
   isProviderWaitStatusKind,
@@ -1100,6 +1102,7 @@ export function DetailRoute() {
   }, [interruptSession, runtimeIsBusy, runtimeSessionId, taskId]);
   onStopRef.current = onStop;
 
+  const homeSendEnter = useHomeSendChromeEnter(taskId);
   const title = chatAgent
     ? chatAgent.label
     : sessionData || sessionSummary
@@ -1113,7 +1116,7 @@ export function DetailRoute() {
           sessionSummary?.title,
         preview: sessionData?.preview ?? sessionSummary?.preview,
       })
-    : "对话详情";
+    : homeSendEnter.optimisticTitle || "对话详情";
   const selectedContextMax = useMemo(
     () => resolveModelContextWindow(config, contextSelection),
     [config, contextSelection],
@@ -1256,7 +1259,7 @@ export function DetailRoute() {
   return (
     <div className={s.page} data-conversation-width={conversationWidthMode} style={pageStyle}>
       <div className={s.workArea}>
-        <div className={s.chatColumn}>
+        <div className={s.chatColumn} data-part="chat-column" data-home-send-enter={homeSendEnter.active ? "true" : undefined}>
           <ChatFrostedHeader
             title={title}
             sub={topBarSub}
@@ -1407,6 +1410,7 @@ export function DetailRoute() {
               telemetry={composerTelemetry}
             />
           </div>
+          <SendFlightOverlay sessionId={taskId} />
         </div>
         {taskId ? (
           <PreviewRail

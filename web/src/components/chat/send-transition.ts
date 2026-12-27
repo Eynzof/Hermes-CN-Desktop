@@ -1,388 +1,131 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type AnimationEvent, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type AnimationEvent,
+  type RefObject,
+} from "react";
+import type { Point2D, RectBox } from "./send-motion-model";
+import {
+  cancelActiveBubbleFlight,
+  computeComposerLandingPlan,
+  consumeBubbleDepartureSnapshot,
+  consumeCompanionAssistantMessage,
+  consumeComposerSendSnapshot,
+  consumeRecentlySentUserMessage,
+  copyRect,
+  isValidRect,
+  matchPendingHomeChrome,
+  peekCompanionAssistantMessage,
+  peekRecentlySentUserMessage,
+  prefersReducedMotion,
+  startActiveBubbleFlight,
+  type ComposerSendSnapshot,
+  type DetailDepartureSnapshot,
+  type RecentSentMatch,
+  type SendOrigin,
+} from "./send-transition-store";
 import styles from "./send-transition.module.css";
 
-/**
- * Cause-driven send transition coordinator.
- *
- * Implements two cause-driven, one-shot, GPU-only transitions:
- *   A. New-chat home -> chat detail Composer FLIP landing (TTL 600ms, pure transform).
- *   B. Outgoing local user bubble entrance for newly submitted prompts (TTL 500ms,
- *      pure transform + opacity; never fires on history replay, session switch,
- *      or timeline pagination).
- */
+export {
+  COMPOSER_LANDING_MAX_DURATION_MS,
+  COMPOSER_LANDING_MIN_DURATION_MS,
+  SEND_FLIGHT_DURATION_MS,
+} from "./send-motion-model";
 
-export const COMPOSER_SNAPSHOT_TTL_MS = 600;
-export const USER_BUBBLE_SEND_TTL_MS = 500;
-export const COMPOSER_LANDING_MIN_DURATION_MS = 220;
-export const COMPOSER_LANDING_MAX_DURATION_MS = 300;
-export const COMPOSER_LANDING_DEFAULT_DURATION_MS = 260;
-export const COMPOSER_LANDING_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
-export const USER_BUBBLE_DETAIL_DURATION_MS = 220;
-export const USER_BUBBLE_HOME_DURATION_MS = 280;
-
-const MIN_FLIP_DISTANCE_PX = 4;
-const MIN_SCALE_X_DELTA = 0.006;
-const MIN_SCALE_X = 0.94;
-const MAX_SCALE_X = 1.06;
-const MAX_RECENT_SENT_ENTRIES = 16;
-
-export type SendOrigin = "home" | "detail";
-
-export interface ComposerRect {
-  top: number;
-  left: number;
-  width: number;
-  height: number;
-}
-
-export interface ComposerSendSnapshot {
-  sessionId: string;
-  rect: ComposerRect;
-  recordedAt: number;
-}
-
-export interface ComposerFlipPlan {
-  deltaX: number;
-  deltaY: number;
-  scaleX: number;
-  durationMs: number;
-  initialTransform: string;
-}
-
-interface RecentSentEntry {
-  messageId: string;
-  clientMessageId?: string;
-  sessionId?: string;
-  origin: SendOrigin;
-  recordedAt: number;
-}
-
-export interface RecentSentMatch {
-  origin: SendOrigin;
-  sessionId?: string;
-}
-
-function hasRunningAnimation(el: HTMLElement | null): boolean {
-  if (!el || typeof el.getAnimations !== "function") return false;
-  try {
-    return el.getAnimations().some((animation) => animation.playState === "running");
-  } catch {
-    return false;
-  }
-}
-
-function waitForRunningAnimations(el: HTMLElement, onSettled: () => void): boolean {
-  if (typeof el.getAnimations !== "function") return false;
-  try {
-    const running = el.getAnimations().filter((animation) => animation.playState === "running");
-    if (running.length === 0) return false;
-    void Promise.allSettled(running.map((animation) => animation.finished)).then(onSettled);
-    return true;
-  } catch {
-    return false;
-  }
-}
+export {
+  __resetSendTransitionForTests,
+  COMPOSER_LANDING_DEFAULT_DURATION_MS,
+  COMPOSER_SNAPSHOT_TTL_MS,
+  USER_BUBBLE_DETAIL_DURATION_MS,
+  USER_BUBBLE_HOME_DURATION_MS,
+  USER_BUBBLE_SEND_TTL_MS,
+  cancelActiveBubbleFlight,
+  clearActiveHomeExitOverlay,
+  clearComposerSendSnapshot,
+  computeComposerLandingPlan,
+  consumeBubbleDepartureSnapshot,
+  consumeCompanionAssistantMessage,
+  consumeComposerSendSnapshot,
+  consumeRecentlySentUserMessage,
+  finishActiveBubbleFlight,
+  getActiveBubbleFlight,
+  getActiveHomeExitOverlay,
+  markRecentlySentUserMessage,
+  peekCompanionAssistantMessage,
+  peekRecentlySentUserMessage,
+  prefersReducedMotion,
+  recordComposerSendSnapshot,
+  recordDetailComposerDeparture,
+  subscribeSendOverlay,
+  useActiveBubbleFlight,
+  useActiveHomeExitOverlay,
+  type ActiveBubbleFlight,
+  type ActiveHomeExitOverlay,
+  type ComposerLandingPlan,
+  type ComposerRect,
+  type ComposerSendSnapshot,
+  type DepartingGhostSnapshot,
+  type DetailDepartureSnapshot,
+  type RecentSentMatch,
+  type SendOrigin,
+} from "./send-transition-store";
 
 const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
-let pendingComposerSnapshot: ComposerSendSnapshot | null = null;
-const recentSentByMessageId = new Map<string, RecentSentEntry>();
-const recentSentByClientId = new Map<string, string>();
-
-function defaultNow(): number {
-  return Date.now();
-}
-
-export function prefersReducedMotion(): boolean {
-  if (typeof window === "undefined") return false;
-  if (
-    typeof document !== "undefined" &&
-    document.documentElement?.hasAttribute("data-reduced-motion")
-  ) {
-    return true;
-  }
-  if (typeof window.matchMedia !== "function") return false;
-  try {
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  } catch {
-    return false;
-  }
-}
-
-function isValidRect(rect: ComposerRect | null | undefined): rect is ComposerRect {
-  if (!rect) return false;
-  return (
-    Number.isFinite(rect.top) &&
-    Number.isFinite(rect.left) &&
-    Number.isFinite(rect.width) &&
-    Number.isFinite(rect.height) &&
-    rect.width > 0 &&
-    rect.height > 0
-  );
-}
-
 /**
- * Capture the home composer's viewport rect right before navigating into a
- * newly created chat session. Expires after COMPOSER_SNAPSHOT_TTL_MS (600ms)
- * and is consumed at most once.
+ * Provides the optimistic session title (to prevent "对话详情" -> title flash)
+ * and active home-arrival flag (for subtle header & date-separator stagger).
  */
-export function recordComposerSendSnapshot(
-  sessionId: string,
-  rect: ComposerRect | null | undefined,
-  now: number = defaultNow(),
-): boolean {
-  const normalizedSessionId = sessionId.trim();
-  if (!normalizedSessionId || !isValidRect(rect) || prefersReducedMotion()) {
-    pendingComposerSnapshot = null;
-    return false;
-  }
-  pendingComposerSnapshot = {
-    sessionId: normalizedSessionId,
-    rect: {
-      top: rect.top,
-      left: rect.left,
-      width: rect.width,
-      height: rect.height,
-    },
-    recordedAt: now,
-  };
-  return true;
-}
+export function useHomeSendChromeEnter(sessionId: string | null | undefined): {
+  active: boolean;
+  optimisticTitle?: string;
+} {
+  const [state, setState] = useState<{
+    sessionId: string | undefined;
+    active: boolean;
+    optimisticTitle?: string;
+  }>(() => {
+    const id = sessionId?.trim();
+    const match = matchPendingHomeChrome(id);
+    if (!match.matched) return { sessionId: id, active: false };
+    return {
+      sessionId: id,
+      active: !prefersReducedMotion(),
+      optimisticTitle: match.optimisticTitle,
+    };
+  });
 
-/**
- * Consume the pending home->detail composer snapshot if it matches `sessionId`
- * and is still within the 600ms TTL. Always one-shot.
- */
-export function consumeComposerSendSnapshot(
-  sessionId: string | null | undefined,
-  now: number = defaultNow(),
-): ComposerSendSnapshot | null {
-  const snapshot = pendingComposerSnapshot;
-  if (!snapshot) return null;
-
-  const age = now - snapshot.recordedAt;
-  if (age < 0 || age > COMPOSER_SNAPSHOT_TTL_MS) {
-    pendingComposerSnapshot = null;
-    return null;
+  const normalizedId = sessionId?.trim();
+  if (state.sessionId !== normalizedId) {
+    const match = matchPendingHomeChrome(normalizedId);
+    setState({
+      sessionId: normalizedId,
+      active: Boolean(match.matched && !prefersReducedMotion()),
+      optimisticTitle: match.matched ? match.optimisticTitle : undefined,
+    });
   }
 
-  if (prefersReducedMotion()) {
-    pendingComposerSnapshot = null;
-    return null;
-  }
-
-  const normalizedSessionId = sessionId?.trim();
-  if (!normalizedSessionId || snapshot.sessionId !== normalizedSessionId) {
-    return null;
-  }
-
-  pendingComposerSnapshot = null;
-  return snapshot;
-}
-
-export function clearComposerSendSnapshot(): void {
-  pendingComposerSnapshot = null;
-}
-
-/**
- * Compute a pure-GPU FLIP transform plan from the departing home composer rect
- * to the arriving detail composer rect.
- *
- * Uses center-X alignment + top-Y alignment + gently clamped scaleX (never
- * scaleY, so textarea typography is never vertically distorted) and a
- * distance-scaled duration clamped to [220ms, 300ms].
- */
-export function computeComposerFlipPlan(
-  fromRect: ComposerRect,
-  toRect: ComposerRect,
-  viewportHeight?: number,
-): ComposerFlipPlan | null {
-  if (!isValidRect(fromRect) || !isValidRect(toRect)) return null;
-
-  const fromCenterX = fromRect.left + fromRect.width / 2;
-  const toCenterX = toRect.left + toRect.width / 2;
-  let deltaX = fromCenterX - toCenterX;
-  let deltaY = fromRect.top - toRect.top;
-
-  if (viewportHeight && Number.isFinite(viewportHeight) && viewportHeight > 0) {
-    const maxVerticalTravel = Math.max(viewportHeight, 480);
-    deltaY = Math.max(-maxVerticalTravel, Math.min(maxVerticalTravel, deltaY));
-  }
-
-  const rawScaleX = fromRect.width / toRect.width;
-  const clampedScaleX = Math.max(MIN_SCALE_X, Math.min(MAX_SCALE_X, rawScaleX));
-  const useScaleX = Math.abs(clampedScaleX - 1) >= MIN_SCALE_X_DELTA;
-  const scaleX = useScaleX ? Number(clampedScaleX.toFixed(4)) : 1;
-
-  const travel = Math.hypot(deltaX, deltaY);
-  if (travel < MIN_FLIP_DISTANCE_PX && !useScaleX) {
-    return null;
-  }
-
-  deltaX = Math.round(deltaX * 100) / 100;
-  deltaY = Math.round(deltaY * 100) / 100;
-
-  // Distance-adaptive duration anchored around 260ms for typical desktop
-  // center->bottom travel (~260px).
-  const normalizedTravel = Math.max(0, Math.min(1, (travel - 80) / 420));
-  const durationMs = Math.round(
-    COMPOSER_LANDING_MIN_DURATION_MS +
-      normalizedTravel * (COMPOSER_LANDING_MAX_DURATION_MS - COMPOSER_LANDING_MIN_DURATION_MS),
-  );
-
-  const translate = `translate3d(${deltaX}px, ${deltaY}px, 0px)`;
-  const initialTransform = useScaleX ? `${translate} scaleX(${scaleX})` : translate;
+  useEffect(() => {
+    if (!state.active) return;
+    const timer = window.setTimeout(() => {
+      setState((current) => (current.active ? { ...current, active: false } : current));
+    }, 520);
+    return () => window.clearTimeout(timer);
+  }, [state.active]);
 
   return {
-    deltaX,
-    deltaY,
-    scaleX,
-    durationMs,
-    initialTransform,
-  };
-}
-
-function pruneExpiredRecentSent(now: number): void {
-  for (const [key, entry] of recentSentByMessageId.entries()) {
-    const age = now - entry.recordedAt;
-    if (age < 0 || age > USER_BUBBLE_SEND_TTL_MS) {
-      recentSentByMessageId.delete(key);
-      if (entry.clientMessageId) {
-        recentSentByClientId.delete(entry.clientMessageId);
-      }
-    }
-  }
-}
-
-/**
- * Mark a newly submitted local user message so ONLY its first render plays the
- * outgoing bubble entrance animation. Auto-expires after 500ms and is consumed
- * once, guaranteeing zero false triggers on history loads or session switches.
- */
-export function markRecentlySentUserMessage(
-  messageId: string,
-  options?: {
-    origin?: SendOrigin;
-    sessionId?: string;
-    clientMessageId?: string;
-  },
-  now: number = defaultNow(),
-): boolean {
-  const normalizedId = messageId.trim();
-  if (!normalizedId || prefersReducedMotion()) return false;
-
-  pruneExpiredRecentSent(now);
-
-  const clientMessageId = options?.clientMessageId?.trim() || undefined;
-  const entry: RecentSentEntry = {
-    messageId: normalizedId,
-    clientMessageId,
-    sessionId: options?.sessionId?.trim() || undefined,
-    origin: options?.origin ?? "detail",
-    recordedAt: now,
-  };
-
-  recentSentByMessageId.set(normalizedId, entry);
-  if (clientMessageId) {
-    recentSentByClientId.set(clientMessageId, normalizedId);
-  }
-
-  while (recentSentByMessageId.size > MAX_RECENT_SENT_ENTRIES) {
-    const oldestKey = recentSentByMessageId.keys().next().value;
-    if (oldestKey === undefined) break;
-    const oldest = recentSentByMessageId.get(oldestKey);
-    recentSentByMessageId.delete(oldestKey);
-    if (oldest?.clientMessageId) {
-      recentSentByClientId.delete(oldest.clientMessageId);
-    }
-  }
-
-  return true;
-}
-
-function findRecentSentEntry(
-  messageId: string | null | undefined,
-  now: number,
-  clientMessageId?: string | null,
-): { key: string; entry: RecentSentEntry } | null {
-  pruneExpiredRecentSent(now);
-  if (prefersReducedMotion()) {
-    recentSentByMessageId.clear();
-    recentSentByClientId.clear();
-    return null;
-  }
-
-  const normalizedId = messageId?.trim() || "";
-  let key: string | undefined = normalizedId && recentSentByMessageId.has(normalizedId)
-    ? normalizedId
-    : undefined;
-
-  if (!key && clientMessageId) {
-    const mapped = recentSentByClientId.get(clientMessageId.trim());
-    if (mapped && recentSentByMessageId.has(mapped)) {
-      key = mapped;
-    }
-  }
-
-  if (!key) return null;
-  const entry = recentSentByMessageId.get(key);
-  if (!entry) return null;
-
-  const age = now - entry.recordedAt;
-  if (age < 0 || age > USER_BUBBLE_SEND_TTL_MS) {
-    recentSentByMessageId.delete(key);
-    if (entry.clientMessageId) recentSentByClientId.delete(entry.clientMessageId);
-    return null;
-  }
-
-  return { key, entry };
-}
-
-/**
- * Pure read for React render phase (StrictMode-safe): checks whether `messageId`
- * has an unexpired recently-sent marker without deleting it yet.
- */
-export function peekRecentlySentUserMessage(
-  messageId: string | null | undefined,
-  now: number = defaultNow(),
-  clientMessageId?: string | null,
-): RecentSentMatch | null {
-  const found = findRecentSentEntry(messageId, now, clientMessageId);
-  if (!found) return null;
-  return {
-    origin: found.entry.origin,
-    sessionId: found.entry.sessionId,
+    active: state.active,
+    optimisticTitle: state.optimisticTitle,
   };
 }
 
 /**
- * Consume a recently-sent marker for `messageId` (or optional `clientMessageId`).
- * Returns null if unmarked, expired (>500ms), already consumed, or under
- * `prefers-reduced-motion: reduce`.
- */
-export function consumeRecentlySentUserMessage(
-  messageId: string | null | undefined,
-  now: number = defaultNow(),
-  clientMessageId?: string | null,
-): RecentSentMatch | null {
-  const found = findRecentSentEntry(messageId, now, clientMessageId);
-  if (!found) return null;
-
-  recentSentByMessageId.delete(found.key);
-  if (found.entry.clientMessageId) {
-    recentSentByClientId.delete(found.entry.clientMessageId);
-  }
-
-  return {
-    origin: found.entry.origin,
-    sessionId: found.entry.sessionId,
-  };
-}
-
-/**
- * Attach to the arriving detail composer box element to run a pure-GPU FLIP
- * landing transition when entering a freshly submitted session from the home
- * canvas. StrictMode-safe and cleans up all inline styles once settled.
+ * Attach to the arriving detail composer box element to run an immediate
+ * frame-0 WAAPI critically-damped spring landing (1:1 non-scaled, zero
+ * double-rAF stall, telemetry ribbon softly revealed on dock).
  */
 export function useComposerSendLanding(
   elementRef: RefObject<HTMLElement | null>,
@@ -411,7 +154,7 @@ export function useComposerSendLanding(
     if (latch.completed || !latch.snapshot || prefersReducedMotion()) return;
 
     const toRect = el.getBoundingClientRect();
-    const plan = computeComposerFlipPlan(
+    const plan = computeComposerLandingPlan(
       latch.snapshot.rect,
       {
         top: toRect.top,
@@ -427,8 +170,7 @@ export function useComposerSendLanding(
     }
 
     let cleaned = false;
-    let raf1: number | null = null;
-    let raf2: number | null = null;
+    let animation: Animation | null = null;
     let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
     const teardown = (markCompleted: boolean) => {
@@ -438,169 +180,359 @@ export function useComposerSendLanding(
         latch.completed = true;
         latch.snapshot = null;
       }
-      if (raf1 !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
-        window.cancelAnimationFrame(raf1);
+      if (fallbackTimer !== null) clearTimeout(fallbackTimer);
+      if (animation) {
+        animation.onfinish = null;
+        animation.oncancel = null;
+        try {
+          animation.cancel();
+        } catch {
+          // Ignore already-settled animations.
+        }
+        animation = null;
       }
-      if (raf2 !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
-        window.cancelAnimationFrame(raf2);
-      }
-      if (fallbackTimer !== null) {
-        clearTimeout(fallbackTimer);
-      }
-      el.removeEventListener("transitionend", onTransitionEnd);
-      el.classList.remove(
-        styles.composerLanding,
-        styles.composerLandingInit,
-        styles.composerLandingActive,
-      );
+      el.classList.remove(styles.composerLanding);
       delete el.dataset.sendTransition;
       el.style.removeProperty("--h-send-composer-duration");
       el.style.transform = "";
     };
 
-    const onTransitionEnd = (event: TransitionEvent) => {
-      if (event.target !== el || event.propertyName !== "transform") return;
-      teardown(true);
-    };
-
-    // Frame 0 (before first paint): place composer at the home snapshot's rect.
     el.dataset.sendTransition = "composer-landing";
     el.style.setProperty("--h-send-composer-duration", `${plan.durationMs}ms`);
-    el.classList.add(styles.composerLanding, styles.composerLandingInit);
-    el.style.transform = plan.initialTransform;
-    // Flush layout so the inverted starting frame is committed before animating.
-    void el.getBoundingClientRect();
+    el.classList.add(styles.composerLanding);
 
-    const startTransition = () => {
-      if (cleaned) return;
-      el.addEventListener("transitionend", onTransitionEnd);
-      el.classList.remove(styles.composerLandingInit);
-      el.classList.add(styles.composerLandingActive);
-      el.style.transform = "translate3d(0px, 0px, 0px)";
-      fallbackTimer = setTimeout(() => {
-        if (cleaned) return;
-        // Never abort a live transition mid-flight (e.g. DevTools slow-motion or
-        // heavy main-thread delay); await its real finish instead.
-        if (waitForRunningAnimations(el, () => teardown(true))) return;
-        teardown(true);
-      }, plan.durationMs + 160);
-    };
-
-    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
-      // Double-rAF guarantees frame 0 paints at the inverted origin before the
-      // GPU compositor transition to translate3d(0, 0, 0) begins.
-      raf1 = window.requestAnimationFrame(() => {
-        raf1 = null;
-        raf2 = window.requestAnimationFrame(() => {
-          raf2 = null;
-          startTransition();
-        });
+    if (typeof el.animate === "function") {
+      animation = el.animate(plan.keyframes, {
+        duration: plan.durationMs,
+        easing: "linear",
+        fill: "none",
       });
+      animation.onfinish = () => teardown(true);
+      animation.oncancel = () => teardown(false);
     } else {
-      startTransition();
+      el.style.transform = `translate3d(${plan.deltaX}px, ${plan.deltaY}px, 0px)`;
+      fallbackTimer = setTimeout(() => teardown(true), plan.durationMs);
     }
 
+    fallbackTimer = setTimeout(() => teardown(true), plan.durationMs + 240);
+
     return () => {
-      // Keep snapshot intact if StrictMode unmounts before completion; mark
-      // completed once the transition has actually started running.
-      teardown(fallbackTimer !== null);
+      // Keep snapshot latched if React StrictMode tears down mount #1 before
+      // running mount #2; real completion happens in onfinish / fallbackTimer.
+      teardown(false);
     };
   }, [elementRef, sessionId]);
 }
 
+function cloneBubbleContent(bubbleEl: HTMLElement): HTMLElement {
+  const clone = document.createElement("div");
+  clone.className = bubbleEl.className;
+  clone.setAttribute("data-role", "user");
+  clone.setAttribute("aria-hidden", "true");
+  clone.style.animation = "none";
+  clone.style.boxSizing = "border-box";
+  for (const child of Array.from(bubbleEl.childNodes)) {
+    clone.appendChild(child.cloneNode(true));
+  }
+  clone.querySelectorAll("[id]").forEach((node) => node.removeAttribute("id"));
+  clone.querySelectorAll("[data-testid]").forEach((node) => node.removeAttribute("data-testid"));
+  return clone;
+}
+
+function measureBubbleTextOrigin(bubbleEl: HTMLElement, targetRect: RectBox): Point2D {
+  const textEl = bubbleEl.querySelector<HTMLElement>("p, span, code, pre");
+  if (textEl) {
+    const rect = textEl.getBoundingClientRect();
+    if (isValidRect(rect)) {
+      return { x: rect.left, y: rect.top };
+    }
+  }
+  let padLeft = 16;
+  let padTop = 12;
+  if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+    const cs = window.getComputedStyle(bubbleEl);
+    const pl = parseFloat(cs.paddingLeft);
+    const pt = parseFloat(cs.paddingTop);
+    if (Number.isFinite(pl)) padLeft = pl;
+    if (Number.isFinite(pt)) padTop = pt;
+  }
+  return { x: targetRect.left + padLeft, y: targetRect.top + padTop };
+}
+
 export interface UserBubbleSendEnterState {
-  /** Active entrance origin while the animation is playing; null once settled or for historical messages. */
+  /** Active entrance origin while flying or fallback-animating; null once settled. */
   origin: SendOrigin | null;
-  /** True for the lifetime of a newly sent user bubble row so row-level fadeIn never replays after settle. */
+  /** True only when falling back to subtle CSS rise+fade (no composer departure snapshot). */
+  useFallbackCss: boolean;
+  /** True while the overlay holds the flying clone (real DOM bubble stays hidden in place). */
+  hiddenForFlight: boolean;
+  /** True for the lifetime of a newly sent user bubble row so row-level fadeIn never replays. */
   wasRecentlySent: boolean;
-  /** Attach to the animated bubble element so the fallback timer never cancels an active slow-motion animation. */
+  /** Attach to the animated bubble element. */
   bubbleRef: RefObject<HTMLDivElement | null>;
-  /** Attach to the animated bubble element to release will-change/classes right on completion. */
+  /** Attach to the animated bubble element for CSS fallback cleanup. */
   onAnimationEnd: (event?: AnimationEvent<HTMLElement>) => void;
 }
 
 /**
- * Determine whether a mounted user MessageBubble should play the one-shot
- * outgoing entrance animation. Strictly matches recently-sent markers within
- * 500ms; pure during render (StrictMode-safe) and returns inert state for all
- * historical / switched-session bubbles.
+ * Orchestrate the outgoing cobalt blue user bubble entrance.
  */
 export function useUserBubbleSendEnter(
   messageId: string,
   enabled: boolean,
 ): UserBubbleSendEnterState {
   const bubbleRef = useRef<HTMLDivElement>(null);
+  const flightLatchRef = useRef<{
+    messageId: string;
+    departure: DetailDepartureSnapshot | null;
+    settled: boolean;
+  } | null>(null);
   const [state, setState] = useState<{
     messageId: string;
+    match: RecentSentMatch | null;
     origin: SendOrigin | null;
+    useFallbackCss: boolean;
+    hiddenForFlight: boolean;
     wasRecentlySent: boolean;
   }>(() => {
     const match = enabled ? peekRecentlySentUserMessage(messageId) : null;
     const origin = match?.origin ?? null;
     return {
       messageId,
+      match,
       origin,
+      useFallbackCss: false,
+      hiddenForFlight: false,
       wasRecentlySent: origin !== null,
     };
   });
 
-  // If a mounted instance is ever reused for a different messageId, re-evaluate cleanly.
   if (state.messageId !== messageId) {
     const match = enabled ? peekRecentlySentUserMessage(messageId) : null;
     const origin = match?.origin ?? null;
     setState({
       messageId,
+      match,
       origin,
+      useFallbackCss: false,
+      hiddenForFlight: false,
       wasRecentlySent: origin !== null,
     });
   }
 
-  // Consume the one-shot marker on commit so remounts/history switches never replay.
-  useEffect(() => {
-    if (!state.wasRecentlySent) return;
-    consumeRecentlySentUserMessage(state.messageId);
-  }, [state.messageId, state.wasRecentlySent]);
+  useIsomorphicLayoutEffect(() => {
+    if (!enabled || !state.wasRecentlySent || !state.origin) return;
+    const bubbleEl = bubbleRef.current;
+    if (!bubbleEl) return;
 
-  // Safety fallback in case animationend is skipped (e.g. background tab or reduced motion).
-  // Respects live running animations (e.g. DevTools slow-motion playback) before clearing.
-  useEffect(() => {
-    if (!state.origin) return;
-    let cancelled = false;
-    const clear = () => {
-      if (cancelled) return;
-      setState((current) => (current.origin ? { ...current, origin: null } : current));
+    const origin = state.origin;
+    const match = state.match;
+
+    if (!flightLatchRef.current || flightLatchRef.current.messageId !== messageId) {
+      consumeRecentlySentUserMessage(messageId);
+      const departure = consumeBubbleDepartureSnapshot(origin, [
+        match?.sessionId,
+        match?.routeSessionId,
+      ]);
+      flightLatchRef.current = {
+        messageId,
+        departure,
+        settled: false,
+      };
+    }
+
+    const latch = flightLatchRef.current;
+    if (latch.settled) return;
+
+    const scrollEl = bubbleEl.closest<HTMLElement>('[data-part="timeline-scroll"]');
+    if (scrollEl) {
+      scrollEl.scrollTop = scrollEl.scrollHeight;
+    }
+
+    const departure = latch.departure;
+    const targetRect = bubbleEl.getBoundingClientRect();
+
+    if (!departure || !isValidRect(targetRect) || prefersReducedMotion()) {
+      setState((current) =>
+        current.useFallbackCss ? current : { ...current, useFallbackCss: true },
+      );
+      return;
+    }
+
+    let listLiftDelta = 0;
+    const liftItems: HTMLElement[] = [];
+    if (
+      origin === "detail" &&
+      scrollEl &&
+      departure.prevTimelineItemId &&
+      departure.prevTimelineItemBottom !== undefined
+    ) {
+      const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(departure.prevTimelineItemId)
+        : departure.prevTimelineItemId.replace(/"/g, '\\"');
+      const prevRow = scrollEl.querySelector<HTMLElement>(`[data-message-id="${escaped}"]`);
+      const prevItem = prevRow?.closest<HTMLElement>('[data-part="timeline-item"]');
+      const nextRect = prevItem?.getBoundingClientRect();
+      if (nextRect && isValidRect(nextRect)) {
+        const rawDelta = departure.prevTimelineItemBottom - nextRect.bottom;
+        const maxLift = Math.min(260, scrollEl.clientHeight * 0.45);
+        if (rawDelta > 1) {
+          listLiftDelta = Math.min(rawDelta, maxLift);
+          // Animate only preceding timeline items (never the messages wrapper)
+          // so positive translateY moves into the newly reserved turn space
+          // without expanding scrollHeight or re-triggering pinToBottom.
+          const currentItem = bubbleEl.closest<HTMLElement>('[data-part="timeline-item"]');
+          const allItems = Array.from(scrollEl.querySelectorAll<HTMLElement>('[data-part="timeline-item"]'));
+          const cutoff = currentItem ? allItems.indexOf(currentItem) : allItems.length;
+          const preceding = cutoff > 0 ? allItems.slice(Math.max(0, cutoff - 12), cutoff) : [];
+          liftItems.push(...preceding);
+        }
+      }
+    }
+
+    const toText = measureBubbleTextOrigin(bubbleEl, targetRect);
+    const clonedContent = cloneBubbleContent(bubbleEl);
+
+    bubbleEl.style.visibility = "hidden";
+    setState((current) =>
+      current.hiddenForFlight ? current : { ...current, hiddenForFlight: true },
+    );
+
+    const flightId = startActiveBubbleFlight({
+      sessionId: match?.routeSessionId || match?.sessionId || departure.sessionId,
+      messageId,
+      origin,
+      shellRect: departure.shellRect,
+      shellRadius: departure.shellRadius,
+      fromText: departure.textOrigin,
+      targetRect: copyRect(targetRect),
+      toText,
+      clonedContent,
+      listLiftDelta,
+      liftItems,
+      onComplete: () => {
+        latch.settled = true;
+        if (bubbleRef.current) {
+          bubbleRef.current.style.visibility = "";
+        }
+        setState((current) => ({
+          ...current,
+          origin: null,
+          useFallbackCss: false,
+          hiddenForFlight: false,
+        }));
+      },
+    });
+
+    return () => {
+      cancelActiveBubbleFlight(flightId);
+      if (bubbleEl) {
+        bubbleEl.style.visibility = "";
+      }
     };
-    const duration = state.origin === "home"
-      ? USER_BUBBLE_HOME_DURATION_MS
-      : USER_BUBBLE_DETAIL_DURATION_MS;
+  }, [enabled, messageId, state.match, state.origin, state.wasRecentlySent]);
+
+  useEffect(() => {
+    if (!state.origin || !state.useFallbackCss) return;
+    let cancelled = false;
+    const settle = () => {
+      if (cancelled) return;
+      if (flightLatchRef.current) flightLatchRef.current.settled = true;
+      setState((current) =>
+        current.origin ? { ...current, origin: null, useFallbackCss: false } : current,
+      );
+    };
     const timer = setTimeout(() => {
-      const node = bubbleRef.current;
-      if (node && hasRunningAnimation(node) && waitForRunningAnimations(node, clear)) {
+      const running = bubbleRef.current?.getAnimations?.().filter((anim) => anim.playState === "running") ?? [];
+      if (running.length > 0) {
+        void Promise.allSettled(running.map((anim) => anim.finished)).then(settle);
         return;
       }
-      clear();
-    }, duration + 160);
+      settle();
+    }, 420);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [state.origin]);
+  }, [state.origin, state.useFallbackCss]);
 
   const onAnimationEnd = useCallback((event?: AnimationEvent<HTMLElement>) => {
     if (event && event.target !== event.currentTarget) return;
-    setState((current) => (current.origin ? { ...current, origin: null } : current));
-  }, []);
+    if (!state.useFallbackCss) return;
+    if (flightLatchRef.current) flightLatchRef.current.settled = true;
+    setState((current) =>
+      current.origin ? { ...current, origin: null, useFallbackCss: false } : current,
+    );
+  }, [state.useFallbackCss]);
 
   return {
     origin: enabled ? state.origin : null,
+    useFallbackCss: enabled ? state.useFallbackCss : false,
+    hiddenForFlight: state.hiddenForFlight,
     wasRecentlySent: state.wasRecentlySent,
     bubbleRef,
     onAnimationEnd,
   };
 }
 
-export function __resetSendTransitionForTests(): void {
-  pendingComposerSnapshot = null;
-  recentSentByMessageId.clear();
-  recentSentByClientId.clear();
+/**
+ * Stagger the companion optimistic assistant row (`live-assistant-*`) so it
+ * fades in smoothly right beneath the newly landed blue user bubble instead of
+ * racing ahead of it on frame 0.
+ */
+export function useCompanionAssistantSendEnter(
+  messageId: string,
+  enabled: boolean,
+): {
+  staggerOrigin: SendOrigin | null;
+  wasStaggered: boolean;
+  onAnimationEnd: (event?: AnimationEvent<HTMLElement>) => void;
+} {
+  const [state, setState] = useState<{
+    messageId: string;
+    staggerOrigin: SendOrigin | null;
+    wasStaggered: boolean;
+  }>(() => {
+    const match = enabled ? peekCompanionAssistantMessage(messageId) : null;
+    const origin = match?.origin ?? null;
+    return {
+      messageId,
+      staggerOrigin: origin,
+      wasStaggered: origin !== null,
+    };
+  });
+
+  if (state.messageId !== messageId) {
+    const match = enabled ? peekCompanionAssistantMessage(messageId) : null;
+    const origin = match?.origin ?? null;
+    setState({
+      messageId,
+      staggerOrigin: origin,
+      wasStaggered: origin !== null,
+    });
+  }
+
+  useEffect(() => {
+    if (!state.wasStaggered) return;
+    consumeCompanionAssistantMessage(state.messageId);
+  }, [state.messageId, state.wasStaggered]);
+
+  useEffect(() => {
+    if (!state.staggerOrigin) return;
+    const timer = setTimeout(() => {
+      setState((current) => (current.staggerOrigin ? { ...current, staggerOrigin: null } : current));
+    }, 620);
+    return () => clearTimeout(timer);
+  }, [state.staggerOrigin]);
+
+  const onAnimationEnd = useCallback((event?: AnimationEvent<HTMLElement>) => {
+    if (event && event.target !== event.currentTarget) return;
+    setState((current) => (current.staggerOrigin ? { ...current, staggerOrigin: null } : current));
+  }, []);
+
+  return {
+    staggerOrigin: enabled ? state.staggerOrigin : null,
+    wasStaggered: state.wasStaggered,
+    onAnimationEnd,
+  };
 }
