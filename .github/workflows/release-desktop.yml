@@ -330,6 +330,7 @@ jobs:
         shell: bash
         env:
           HERMES_RELEASE_RUNTIME_ZIP: ${{ github.workspace }}/static/bundled-runtime/hermes-agent-cn-runtime-${{ matrix.runtime_platform }}-${{ matrix.runtime_arch }}.zip
+          RUSTFLAGS: ${{ matrix.runtime_platform == 'win32' && format('-C link-arg=/MANIFEST:EMBED -C link-arg=/MANIFESTINPUT:{0}\installer\windows-test.manifest', github.workspace) || '' }}
         run: cargo test --locked --all-features --lib release_runtime_zip_extracts_with_installer -- --ignored --nocapture
 
       - name: Prepare Windows Authenticode identity
