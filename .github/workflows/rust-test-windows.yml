@@ -3,6 +3,29 @@ name: rust-test-windows
 # rust-test.yml 只在 Linux 上跑，读注册表 PATH、在 Windows 上停网关的代码在那里不参与编译或不执行。
 # 这里只在相关文件改动时，用 Windows 跑这几个模块的测试。
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - "src/path_resolver.rs"
+      - "src/env_file.rs"
+      - "src/spawn_error.rs"
+      - "src/gateway_watchdog.rs"
+      - "src/process/gateway.rs"
+      - "src/process/gateway_stop.rs"
+      - "src/kanban_exit.rs"
+      - "src/state.rs"
+      - "src/commands/app_update.rs"
+      - "src/commands/restart.rs"
+      - "src/commands/runtime_manager.rs"
+      - "src/commands/connection.rs"
+      - "src/process/dashboard.rs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "build.rs"
+      - "rust-toolchain.toml"
+      - "installer/windows-test.manifest"
+      - ".github/workflows/rust-test-windows.yml"
   pull_request:
     branches:
       - main

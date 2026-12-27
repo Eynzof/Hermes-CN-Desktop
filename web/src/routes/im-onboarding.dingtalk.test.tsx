@@ -157,13 +157,14 @@ describe("扫码", () => {
 
   it.each([["expired", "二维码已过期"], ["denied", "你取消了授权"], ["failed", "钉钉没有创建成功"]])(
     "%s 时停止轮询、不保存，并能重新生成", async (status, message) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
       open();
       const check = await scan();
       desktop.imOnboardingPoll.mockResolvedValue(polled(status, message));
       await check();
       expect((await screen.findAllByText(message)).length).toBeGreaterThan(0);
       const calls = desktop.imOnboardingPoll.mock.calls.length;
-      await act(() => new Promise((done) => setTimeout(done, 2_300)));
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_300); });
       expect(desktop.imOnboardingPoll.mock.calls.length).toBe(calls);
       expect(desktop.imOnboardingApply).not.toHaveBeenCalled();
       expect(screen.getByRole("button", { name: "重新扫码" })).toBeTruthy();
@@ -171,13 +172,15 @@ describe("扫码", () => {
   );
 
   it("断网时说明会自动继续，恢复后接着走", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     open();
     const check = await scan();
     desktop.imOnboardingPoll.mockRejectedValue(new Error("连不上钉钉，请检查网络。"));
     await check();
     expect((await screen.findAllByText(/不用重新扫码/)).length).toBeGreaterThan(0);
     desktop.imOnboardingPoll.mockResolvedValue(confirmed);
-    await waitFor(() => expect(desktop.imOnboardingApply).toHaveBeenCalledTimes(1), { timeout: 4_000 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
+    await waitFor(() => expect(desktop.imOnboardingApply).toHaveBeenCalledTimes(1));
   });
 
   it("配置还没读完就点扫码，读完后照样继续；读不到就说明", async () => {
@@ -231,6 +234,7 @@ describe("扫码", () => {
   });
 
   it("保存后很快显示已连接，不等平时的刷新间隔", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     platforms = async () => ({ platforms: [platform(cn5, { state: "pending_restart" })] });
     open();
     const check = await scan();
@@ -241,11 +245,12 @@ describe("扫码", () => {
     // /api/status 不列刚接入的平台，两处状态仍要一致。
     platforms = async () => ({ platforms: [platform(cn5, { state: "connected" })] });
     status = gateway(true);
-    await screen.findByText("当前状态：已连接", { exact: false }, { timeout: 4_500 });
-    await waitFor(() => expect(screen.getByText("平台连接").parentElement?.textContent).toContain("已连接"), { timeout: 4_500 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
+    await screen.findByText("当前状态：已连接", { exact: false });
+    await waitFor(() => expect(screen.getByText("平台连接").parentElement?.textContent).toContain("已连接"));
     // 二维码用完后，上方不再提示去扫码。
     expect(screen.queryByText("二维码准备好了")).toBeNull();
-  }, 10_000);
+  });
 
   it("手动填写要两项都填，去掉首尾空格后保存", async () => {
     open();
@@ -292,6 +297,7 @@ describe("手填和扫码先后保存", () => {
   });
 
   it("手填正在保存时扫码成功：不同时保存；手填存成后由用户决定换不换", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const manual = deferred<ImOnboardingApplyResult>();
     open();
     const check = await scan();
@@ -300,7 +306,8 @@ describe("手填和扫码先后保存", () => {
     desktop.imOnboardingApply.mockReturnValueOnce(manual.promise);
     await saveManually();
     desktop.imOnboardingPoll.mockResolvedValue(confirmed);
-    await screen.findByText(/机器人：Hermes/, {}, { timeout: 4_000 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
+    await screen.findByText(/机器人：Hermes/);
     expect(calls()).toEqual(["manual"]);
 
     await act(async () => { manual.resolve(applied); });
@@ -315,22 +322,25 @@ describe("手填和扫码先后保存", () => {
     fireEvent.click(await screen.findByRole("button", { name: "改用扫码的机器人" }));
     await waitFor(() => expect(calls()).toEqual(["manual", "manual", "scan"]));
     await waitFor(() => expect(screen.queryByRole("button", { name: "改用扫码的机器人" })).toBeNull());
-  }, 10_000);
+  });
 
   it("手填正在保存时扫码成功：手填没存成就自动保存扫码的", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const manual = deferred<ImOnboardingApplyResult>();
     open();
     await scan();
     desktop.imOnboardingApply.mockReturnValueOnce(manual.promise);
     await saveManually();
     desktop.imOnboardingPoll.mockResolvedValue(confirmed);
-    await screen.findByText(/机器人：Hermes/, {}, { timeout: 4_000 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
+    await screen.findByText(/机器人：Hermes/);
     expect(calls()).toEqual(["manual"]);
     await act(async () => { manual.reject(new Error("钉钉不认")); });
     await waitFor(() => expect(calls()).toEqual(["manual", "scan"]));
-  }, 10_000);
+  });
 
   it("扫码中途重新生成：旧码的结果不保存，只认新码", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     open();
     const check = await scan();
     desktop.imOnboardingPoll.mockResolvedValue(polled("scanned", "已扫码，请继续"));
@@ -347,9 +357,10 @@ describe("手填和扫码先后保存", () => {
 
     desktop.imOnboardingPoll.mockResolvedValue({ ...confirmed, flowId: "flow-2" });
     await act(async () => { next.resolve({ ...flow, flowId: "flow-2" }); });
-    await waitFor(() => expect(desktop.imOnboardingApply).toHaveBeenCalledTimes(1), { timeout: 4_000 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
+    await waitFor(() => expect(desktop.imOnboardingApply).toHaveBeenCalledTimes(1));
     expect(desktop.imOnboardingApply.mock.calls[0]?.[0].flowId).toBe("flow-2");
-  }, 10_000);
+  });
 });
 
 describe("保存结果如实显示", () => {
@@ -376,6 +387,7 @@ describe("保存结果如实显示", () => {
     ["旧网关还在，后来换了新进程", gateway(true, 100), gateway(true, 200)],
     ["保存前没在运行，后来启动了", gateway(false), gateway(true, 200)],
   ])("重启失败后网关从别处恢复：%s", async (_name, before, after) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     platforms = async () => ({ platforms: [platform(cn5, { state: "connected" })] });
     status = before;
     desktop.imOnboardingApply.mockResolvedValue({ ...applied, restart: { requested: true, ok: false, message: "网关没有起来" } });
@@ -385,14 +397,16 @@ describe("保存结果如实显示", () => {
     await check();
     await screen.findByText("网关没有起来");
     status = after;
-    await screen.findAllByText("网关后来已经启动，正在使用新配置。", {}, { timeout: 4_500 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
+    await screen.findAllByText("网关后来已经启动，正在使用新配置。");
     expect(screen.queryByText("网关没有起来")).toBeNull();
     expect(screen.queryByText(/没有启动成功/)).toBeNull();
     expect(step("自动保存")).toBe("true");
     expect(step("连上钉钉")).toBe("true");
-  }, 10_000);
+  });
 
   it("重启失败后旧网关一直没换：不当成恢复", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     platforms = async () => ({ platforms: [platform(cn5, { state: "connected" })] });
     status = gateway(true);
     desktop.imOnboardingApply.mockResolvedValue({ ...applied, restart: { requested: true, ok: false, message: "网关没有起来" } });
@@ -403,10 +417,11 @@ describe("保存结果如实显示", () => {
     await screen.findByText("网关没有起来");
     const asked = () => vi.mocked(fetchJSON).mock.calls.filter(([path]) => path === "/api/status").length;
     const seen = asked();
-    await waitFor(() => expect(asked()).toBeGreaterThan(seen), { timeout: 4_500 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
+    await waitFor(() => expect(asked()).toBeGreaterThan(seen));
     expect(screen.getByText("网关没有起来")).toBeTruthy();
     expect(step("连上钉钉")).toBeNull();
-  }, 10_000);
+  });
 
   it("读不准谁能用时只说以内核设置为准，不给安心的说法", async () => {
     desktop.imOnboardingState.mockResolvedValue({
