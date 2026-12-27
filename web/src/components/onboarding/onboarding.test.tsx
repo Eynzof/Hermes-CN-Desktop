@@ -3,10 +3,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { LocalDiscoveryResult } from "@hermes/protocol";
 import type { HostOS } from "@/lib/runtime";
 import { BUILTIN_PROVIDER_CATALOG } from "@/lib/provider-catalog";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 import { __resetOnboardingStateCacheForTests, readOnboardingState } from "@/lib/onboarding-state";
+import { LocalDiscoveryCard } from "./local-discovery-card";
 import { StepWelcome } from "./step-welcome";
 import { StepModelSetup } from "./step-model-setup";
 import { StepQuickTour } from "./step-quick-tour";
@@ -23,6 +25,14 @@ const mocks = vi.hoisted(() => ({
   setRuntimeModel: vi.fn().mockResolvedValue({ ok: true }),
   probeChatCompletions: vi.fn(),
   probeAnthropic: vi.fn(),
+  useOAuthProviders: vi.fn((_enabled?: boolean) => ({ data: [], isLoading: false })),
+  oauthExcludeProviders: undefined as readonly string[] | undefined,
+  localDiscovery: {
+    hasBridge: false,
+    data: undefined as LocalDiscoveryResult | undefined,
+    isFetching: false,
+    refetch: vi.fn().mockResolvedValue({}),
+  },
 }));
 
 vi.mock("@/lib/runtime", async (importOriginal) => {
@@ -61,11 +71,18 @@ vi.mock("@/hooks/use-provider-catalog", () => ({
 }));
 
 vi.mock("@/hooks/use-oauth-providers", () => ({
-  useOAuthProviders: () => ({ data: [], isLoading: false }),
+  useOAuthProviders: (enabled?: boolean) => mocks.useOAuthProviders(enabled),
+}));
+
+vi.mock("@/hooks/use-local-gateways", () => ({
+  useLocalGatewaysDiscovery: () => mocks.localDiscovery,
 }));
 
 vi.mock("@/routes/settings-oauth-section", () => ({
-  OAuthProvidersSection: () => <div data-testid="oauth-providers-mock">OAuth Providers</div>,
+  OAuthProvidersSection: (props: { excludeProviders?: readonly string[] }) => {
+    mocks.oauthExcludeProviders = props.excludeProviders;
+    return <div data-testid="oauth-providers-mock">OAuth Providers</div>;
+  },
 }));
 
 vi.mock("@/routes/settings-connection-section", () => ({
@@ -106,6 +123,15 @@ beforeEach(() => {
   mocks.probeProvider.mockReset();
   mocks.probeChatCompletions.mockReset();
   mocks.probeAnthropic.mockReset();
+  mocks.setRuntimeModel.mockClear();
+  mocks.useOAuthProviders.mockClear();
+  mocks.oauthExcludeProviders = undefined;
+  mocks.localDiscovery = {
+    hasBridge: false,
+    data: undefined,
+    isFetching: false,
+    refetch: vi.fn().mockResolvedValue({}),
+  };
   window.localStorage.clear();
   __resetUiStoreForTests();
   __resetOnboardingStateCacheForTests();
@@ -269,5 +295,153 @@ describe("Onboarding v2 Step 1 / Step 2 / Step 3", () => {
     wrap(<GuideRoute />, "/guide");
     fireEvent.click(screen.getByRole("button", { name: /开始 2 分钟上手设置/ }));
     expect(await screen.findByTestId("onboarding-step-model")).toBeTruthy();
+  });
+
+  it("Step 2 lazy-loads OAuth providers only on subscription tab and excludes Claude subscription OAuth", () => {
+    wrap(
+      <StepModelSetup
+        backendReady={true}
+        replay={false}
+        onBack={vi.fn()}
+        onSkip={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    // On initial "direct" tab, OAuth status endpoint must NOT be queried (prevents Keychain prompt).
+    expect(mocks.useOAuthProviders).toHaveBeenCalledWith(false);
+    expect(mocks.useOAuthProviders).not.toHaveBeenCalledWith(true);
+
+    // Switching to subscription tab enables OAuth query and explicitly excludes Claude OAuth.
+    fireEvent.click(screen.getByRole("tab", { name: /订阅账号登录/ }));
+    expect(mocks.useOAuthProviders).toHaveBeenCalledWith(true);
+    expect(mocks.oauthExcludeProviders).toEqual(["claude-code", "anthropic"]);
+  });
+
+  it("LocalDiscoveryCard supports Magpie one-click multi-wire connect, rejects Ollama <64K, and imports env keys only on click", async () => {
+    const importAllowlistedEnvKey = vi.fn().mockResolvedValue("sk-deepseek-imported-demo");
+    (window as unknown as {
+      hermesDesktop: { importAllowlistedEnvKey: typeof importAllowlistedEnvKey };
+    }).hermesDesktop = { importAllowlistedEnvKey };
+
+    mocks.localDiscovery = {
+      hasBridge: true,
+      isFetching: false,
+      refetch: vi.fn().mockResolvedValue({}),
+      data: {
+        generatedAtMs: 1700000000000,
+        desktopHermesHome: "/Users/demo/Library/Application Support/hermes-desktop/hermes-home",
+        gateways: [
+          {
+            id: "magpie",
+            kind: "magpie",
+            label: "Magpie 本机网关",
+            version: "0.1.7576",
+            baseUrl: "http://127.0.0.1:3425",
+            status: "ready",
+            detail: "发现 2 个模型，将按协议拆分为 Anthropic / Responses 路由",
+            oneClickSupported: true,
+            routes: [
+              {
+                providerId: "custom:magpie-anthropic",
+                label: "Magpie (Anthropic)",
+                baseUrl: "http://127.0.0.1:3425",
+                apiMode: "anthropic_messages",
+                models: [{ id: "claude/claude-sonnet-5", contextLength: 200_000 }],
+              },
+              {
+                providerId: "custom:magpie-responses",
+                label: "Magpie (Responses)",
+                baseUrl: "http://127.0.0.1:3425/v1",
+                apiMode: "codex_responses",
+                models: [{ id: "codex/gpt-5.4", contextLength: 272_000 }],
+              },
+            ],
+          },
+          {
+            id: "ollama",
+            kind: "ollama",
+            label: "Ollama 本机服务",
+            baseUrl: "http://127.0.0.1:11434/v1",
+            status: "context_too_small",
+            detail: "检测到 1 个模型，但上下文窗口均低于 Hermes 最低要求 64,000 tokens",
+            oneClickSupported: false,
+            routes: [],
+          },
+          {
+            id: "cc-switch",
+            kind: "cc_switch",
+            label: "CC Switch 本地代理",
+            baseUrl: "http://127.0.0.1:15721/v1",
+            status: "ready",
+            detail: "检测到运行中的 CC Switch 代理（未返回模型列表）",
+            oneClickSupported: false,
+            routes: [],
+            detectedProviderCards: [
+              { id: "c1", appType: "hermes", name: "主力中转", isCurrent: true },
+            ],
+          },
+        ],
+        envKeys: [
+          { envVar: "DEEPSEEK_API_KEY", providerId: "deepseek", providerLabel: "DeepSeek" },
+        ],
+        cliTools: [
+          { id: "codex", label: "Codex CLI", installed: true, path: "/usr/local/bin/codex" },
+          { id: "dsh", label: "DSH (DeepSeek Harness)", installed: true, path: "/usr/local/bin/dsh" },
+          { id: "claude-code", label: "Claude Code", installed: true, path: "/usr/local/bin/claude" },
+        ],
+      },
+    };
+
+    const onConnected = vi.fn();
+    const onPrefill = vi.fn();
+    wrap(
+      <LocalDiscoveryCard
+        variant="onboarding"
+        backendReady={true}
+        onConnected={onConnected}
+        onPrefillCustomEndpoint={onPrefill}
+      />,
+    );
+
+    expect(screen.getByTestId("local-discovery-card")).toBeTruthy();
+    expect(screen.getByText(/复制桌面端 hermes-home 路径/)).toBeTruthy();
+    expect(screen.getByText(/不直连 Claude 订阅账号/)).toBeTruthy();
+
+    // Passive discovery must NEVER call importAllowlistedEnvKey on mount.
+    expect(importAllowlistedEnvKey).not.toHaveBeenCalled();
+
+    // Ollama <64K row must NOT have a one-click connect button.
+    const ollamaRow = screen.getByTestId("local-gateway-ollama");
+    expect(ollamaRow.querySelector("button")).toBeNull();
+
+    // CC Switch without models offers "填入接口地址".
+    const ccRow = screen.getByTestId("local-gateway-cc-switch");
+    fireEvent.click(ccRow.querySelector("button")!);
+    expect(onPrefill).toHaveBeenCalledWith({
+      baseUrl: "http://127.0.0.1:15721/v1",
+      label: "CC Switch 本地代理",
+    });
+
+    // Magpie one-click writes both routes and calls onConnected.
+    const magpieRow = screen.getByTestId("local-gateway-magpie");
+    fireEvent.click(magpieRow.querySelector("button")!);
+    await waitFor(() => expect(onConnected).toHaveBeenCalledTimes(1));
+    expect(mocks.saveConfig).toHaveBeenCalledTimes(1);
+    expect(mocks.setRuntimeModel).toHaveBeenCalledWith(
+      "claude/claude-sonnet-5",
+      "custom:magpie-anthropic",
+    );
+
+    // Explicit click on env key imports and saves credential.
+    const envRow = screen.getByTestId("local-env-DEEPSEEK_API_KEY");
+    fireEvent.click(envRow.querySelector("button")!);
+    await waitFor(() => expect(importAllowlistedEnvKey).toHaveBeenCalledWith("DEEPSEEK_API_KEY"));
+    await waitFor(() =>
+      expect(mocks.setEnv).toHaveBeenCalledWith({
+        key: "DEEPSEEK_API_KEY",
+        value: "sk-deepseek-imported-demo",
+      }),
+    );
   });
 });

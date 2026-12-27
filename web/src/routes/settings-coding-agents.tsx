@@ -177,6 +177,17 @@ export function CodingAgentToolbar({ isFetching, hasBridge, onRefresh, diagnosti
   );
 }
 
+const AGENT_DESCRIPTIONS: Record<string, string> = {
+  "claude-code": "Anthropic 出品的命令行编程 Agent",
+  codex: "OpenAI 出品的命令行编程 Agent",
+  dsh: "DeepSeek Harness 命令行编程 Agent",
+  gemini: "Google Gemini 命令行编程 Agent",
+};
+
+function agentDescription(id: string): string {
+  return AGENT_DESCRIPTIONS[id] ?? "命令行编程 Agent";
+}
+
 function AgentCard({ agent, skill, onToggle, togglePending, onOpenPath }: {
   agent: CodingAgentStatus;
   skill: SkillInfo | undefined;
@@ -194,7 +205,7 @@ function AgentCard({ agent, skill, onToggle, togglePending, onOpenPath }: {
           </div>
           <div className={s.codingAgentIdentityText}>
             <h3>{agent.label}</h3>
-            <p>{agent.id === "claude-code" ? "Anthropic 出品的命令行编程 Agent" : "OpenAI 出品的命令行编程 Agent"}</p>
+            <p>{agentDescription(agent.id)}</p>
           </div>
         </div>
         <div className={s.codingAgentStatusGroup} aria-label={`${agent.label} 当前状态`}>
@@ -276,7 +287,7 @@ export function CodingAgentsSection({ showHeading = true }: { showHeading?: bool
   const readyCount = (data?.agents ?? []).filter(
     (agent) => agent.installed && agent.loginState !== "expired" && agent.loginState !== "not_logged_in",
   ).length;
-  const total = data?.agents.length ?? 2;
+  const total = data?.agents.length ?? 4;
   const allReady = data ? readyCount === total : false;
 
   const openPath = async (path: string | undefined) => {
@@ -307,9 +318,9 @@ export function CodingAgentsSection({ showHeading = true }: { showHeading?: bool
               : "正在检测编程 Agent…"}
           </h3>
           <p>
-            Hermes 可以通过内置技能，把编程任务交给本机的 Claude Code 和 Codex CLI 去做，
+            Hermes 可以通过内置技能，把编程任务交给本机的 Claude Code、Codex CLI、DSH 或 Gemini CLI 去做，
             对话里会用“委派卡片”实时显示它们的进展，“子 Agent”面板可以查看全部委派。
-            这个页面只做检测和指引，不会改动它们自己的配置文件（切换多个账号或中转站请用 cc-switch）。
+            这个页面只做检测和指引，不会改动它们自己的配置文件（切换多个账号或中转站请用 cc-switch 或 Magpie）。
           </p>
         </div>
         <span

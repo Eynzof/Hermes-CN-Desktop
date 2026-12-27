@@ -13,6 +13,7 @@ pub mod error;
 pub mod gateway_watchdog;
 pub mod kanban_exit;
 pub mod kanban_notify;
+pub mod local_gateways;
 pub mod oauth_session;
 pub mod path_resolver;
 pub mod prevent_sleep;

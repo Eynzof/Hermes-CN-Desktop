@@ -170,6 +170,61 @@ impl EnvironmentCheckItem {
     }
 }
 
+/// Default `config.yaml` seeded into a brand-new, empty Desktop `hermes-home`.
+/// Disables passive borrowing of sibling CLI OAuth logins (Claude Code / Codex)
+/// on clean installs without touching existing user homes.
+pub const FRESH_HOME_DEFAULT_CONFIG: &str = "auth:\n  adopt_external_logins: false\n";
+
+const EXISTING_HOME_MARKERS: &[&str] = &[
+    "config.yaml",
+    ".env",
+    "auth.json",
+    ".anthropic_oauth.json",
+    "state.db",
+    "profiles",
+];
+
+/// Returns `true` when `config_path` contains only the untouched default config
+/// seeded by Desktop on a brand-new home (so config migration still treats the
+/// profile as unconfigured).
+pub fn is_desktop_seeded_default_config(config_path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(config_path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() > 256 {
+        return false;
+    }
+    let Ok(raw) = fs::read_to_string(config_path) else {
+        return false;
+    };
+    raw.trim() == FRESH_HOME_DEFAULT_CONFIG.trim()
+}
+
+/// Seed `auth.adopt_external_logins: false` into a completely fresh `hermes-home`
+/// before the backend starts. Never modifies or overwrites any existing home.
+pub fn ensure_fresh_home_defaults(hermes_home: &Path) -> Result<bool, String> {
+    if EXISTING_HOME_MARKERS
+        .iter()
+        .any(|marker| hermes_home.join(marker).exists())
+    {
+        return Ok(false);
+    }
+    fs::create_dir_all(hermes_home).map_err(|e| format!("无法创建目录: {e}"))?;
+    let target = hermes_home.join("config.yaml");
+    let tmp = hermes_home.join(format!(".config.yaml.seed-{}.tmp", std::process::id()));
+    fs::write(&tmp, FRESH_HOME_DEFAULT_CONFIG).map_err(|e| format!("无法写入默认配置: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&tmp, &target).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("无法保存默认配置: {e}")
+    })?;
+    Ok(true)
+}
+
 /// Fast startup preflight used by `main.rs` before downloading/spawning the
 /// managed runtime. This checks only directories that the boot path must write
 /// to and intentionally skips optional tools.
@@ -191,6 +246,14 @@ pub fn check_bootstrap_environment(hermes_home: &str) -> Result<(), String> {
             e
         )
     })?;
+
+    if let Err(err) = ensure_fresh_home_defaults(&hermes_home) {
+        log::warn!(
+            "Bootstrap: failed to seed fresh home defaults at {}: {}",
+            hermes_home.display(),
+            err
+        );
+    }
 
     let gateway_dir = runtime::gateway_runtime_dir();
     check_writable_dir(&gateway_dir).map_err(|e| {
@@ -868,7 +931,7 @@ fn run_version_command(command: &Path, args: &[&str]) -> CommandProbe {
     }
 }
 
-fn find_on_path(command: &str) -> Option<PathBuf> {
+pub(crate) fn find_on_path(command: &str) -> Option<PathBuf> {
     let command_path = Path::new(command);
     if command_path.is_absolute() || command.contains(std::path::MAIN_SEPARATOR) {
         return command_path.is_file().then(|| command_path.to_path_buf());
@@ -1139,5 +1202,38 @@ mod tests {
         assert!(text.starts_with("安装 ripgrep；"));
         assert!(text.contains("刷新检查"));
         assert!(text.contains("重启内核"));
+    }
+
+    #[test]
+    fn ensure_fresh_home_defaults_seeds_empty_home_and_preserves_existing() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("fresh-home");
+        fs::create_dir_all(&home).unwrap();
+
+        assert_eq!(ensure_fresh_home_defaults(&home).unwrap(), true);
+        let cfg_path = home.join("config.yaml");
+        assert!(cfg_path.is_file());
+        assert_eq!(
+            fs::read_to_string(&cfg_path).unwrap(),
+            FRESH_HOME_DEFAULT_CONFIG
+        );
+        assert!(is_desktop_seeded_default_config(&cfg_path));
+
+        // Second run must be a no-op.
+        assert_eq!(ensure_fresh_home_defaults(&home).unwrap(), false);
+
+        // Existing user config must never be overwritten or treated as seeded.
+        let custom = "model:\n  default: deepseek-v4-flash\n";
+        fs::write(&cfg_path, custom).unwrap();
+        assert!(!is_desktop_seeded_default_config(&cfg_path));
+        assert_eq!(ensure_fresh_home_defaults(&home).unwrap(), false);
+        assert_eq!(fs::read_to_string(&cfg_path).unwrap(), custom);
+
+        // Existing home with only .env (no config.yaml) must not be touched.
+        let env_only = dir.path().join("env-only-home");
+        fs::create_dir_all(&env_only).unwrap();
+        fs::write(env_only.join(".env"), "DEEPSEEK_API_KEY=sk-test\n").unwrap();
+        assert_eq!(ensure_fresh_home_defaults(&env_only).unwrap(), false);
+        assert!(!env_only.join("config.yaml").exists());
     }
 }

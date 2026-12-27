@@ -20,6 +20,7 @@ import type {
   DesktopUpdateManifestFetchResult,
   CodingAgentsCheckResult,
   EnvironmentCheckResult,
+  LocalDiscoveryResult,
   ExportLogSnapshotInput,
   ExportLogSnapshotResult,
   ExportSessionJsonInput,
@@ -554,6 +555,8 @@ declare global {
       exportDebugBundle?(input?: ExportDebugBundleInput): Promise<ExportDebugBundleResult>;
       environmentCheck?(): Promise<EnvironmentCheckResult>;
       codingAgentsCheck?(): Promise<CodingAgentsCheckResult>;
+      localGatewaysDiscover?(): Promise<LocalDiscoveryResult>;
+      importAllowlistedEnvKey?(envVar: string): Promise<string | null>;
       checkDesktopUpdate?(): Promise<DesktopUpdateManifestFetchResult>;
       getUpdateConfig?(): Promise<import("@hermes/protocol").UpdateConfigSnapshot>;
       setUpdateConfig?(config: import("@hermes/protocol").UpdateConfig): Promise<import("@hermes/protocol").UpdateConfigSnapshot>;

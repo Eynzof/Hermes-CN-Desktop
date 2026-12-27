@@ -1330,6 +1330,8 @@ fn main() {
             commands::devtools::toggle_devtools,
             commands::environment::environment_check,
             commands::coding_agents::coding_agents_check,
+            commands::local_gateways::local_gateways_discover,
+            commands::local_gateways::import_allowlisted_env_key,
             commands::api_proxy::api_request,
             commands::api_proxy::external_request,
             commands::api_proxy::upload_file,

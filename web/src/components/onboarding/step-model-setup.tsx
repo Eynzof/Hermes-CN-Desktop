@@ -56,6 +56,7 @@ import {
   ModelProbeRow,
   type ProbeFeedback,
 } from "./step-model-extra-paths";
+import { LocalDiscoveryCard } from "./local-discovery-card";
 import s from "./onboarding-steps.module.css";
 
 export type ModelSetupPath = "direct" | "subscription" | "custom" | "local";
@@ -88,12 +89,12 @@ export function StepModelSetup({
   const { data: config } = useConfig(backendReady);
   const { data: modelInfo } = useModelInfo();
   const { data: envVars } = useEnvVars();
-  const { data: oauthProviders } = useOAuthProviders();
+  const [path, setPath] = useState<ModelSetupPath>("direct");
+  const { data: oauthProviders } = useOAuthProviders(backendReady && path === "subscription");
   const saveConfig = useSaveConfig();
   const setEnv = useSetEnv();
   const { probeProvider, setRuntimeModel } = useGateway();
 
-  const [path, setPath] = useState<ModelSetupPath>("direct");
   const [directProviderId, setDirectProviderId] = useState<string>("deepseek");
   const [codingPlanId, setCodingPlanId] = useState<string>("alibaba-coding-cn");
   const [localPresetId, setLocalPresetId] = useState<string>("ollama");
@@ -418,6 +419,18 @@ export function StepModelSetup({
         <p>只需选择最顺手的一种方式，随时可在「配置 → 模型」新增或切换其他模型。</p>
       </div>
 
+      <LocalDiscoveryCard
+        variant="onboarding"
+        backendReady={backendReady}
+        onConnected={() => onSaved()}
+        onPrefillCustomEndpoint={({ baseUrl }) => {
+          setPath("custom");
+          setCustomBaseUrl(baseUrl);
+          setProbe({ status: "idle" });
+          setSaveError("");
+        }}
+      />
+
       <div className={s.pathGrid} role="tablist" aria-label="模型接入方式">
         <button
           type="button"
@@ -678,7 +691,7 @@ export function StepModelSetup({
 
             {backendReady ? (
               <div className={s.oauthWrap}>
-                <OAuthProvidersSection />
+                <OAuthProvidersSection excludeProviders={["claude-code", "anthropic"]} />
               </div>
             ) : (
               <p className={s.fieldHint}>本地引擎就绪后即可显示浏览器一键授权登录入口。</p>

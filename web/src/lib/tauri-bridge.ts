@@ -25,6 +25,7 @@ import type {
   DesktopUpdateManifestFetchResult,
   CodingAgentsCheckResult,
   EnvironmentCheckResult,
+  LocalDiscoveryResult,
   ExportLogSnapshotInput,
   ExportLogSnapshotResult,
   ExportSessionJsonInput,
@@ -280,6 +281,14 @@ const tauriBridge = {
 
   async codingAgentsCheck(): Promise<CodingAgentsCheckResult> {
     return invokeCommand("coding_agents_check");
+  },
+
+  async localGatewaysDiscover(): Promise<LocalDiscoveryResult> {
+    return invokeCommand("local_gateways_discover");
+  },
+
+  async importAllowlistedEnvKey(envVar: string): Promise<string | null> {
+    return invokeCommand("import_allowlisted_env_key", { envVar });
   },
 
   async checkDesktopUpdate(): Promise<DesktopUpdateManifestFetchResult> {

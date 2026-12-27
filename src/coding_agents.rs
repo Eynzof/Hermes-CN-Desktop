@@ -1,18 +1,18 @@
-//! 编程Agent CLI（Claude Code / Codex）的深度检测：安装状态、版本、登录态。
+//! 编程Agent CLI（Claude Code / Codex / DSH / Gemini CLI）的深度检测：安装状态、版本、登录态。
 //!
 //! 与 environment.rs 的声明式工具体检互补：那边只做 PATH 快检行，这里为
 //! 「编程Agent」设置页提供更完整的状态——覆盖 PATH 之外的常见安装点
-//! （~/.claude/local/claude、~/.local/bin），并探测登录态（凭据文件优先，
+//! （~/.claude/local/claude、~/.local/bin），并探测登录态（凭据文件存在性/元数据优先，
 //! macOS 兜底查钥匙串条目的存在性）。
 //!
 //! 隐私边界：登录态探测**绝不读取 token 密文**——凭据文件只解析
-//! `claudeAiOauth.expiresAt` 等元数据字段；macOS `security` 查询不带 `-w`
-//! （只确认条目存在，不导出密码，也不会触发钥匙串 ACL 授权弹窗）。
+//! `claudeAiOauth.expiresAt` 等元数据字段或只检查文件存在性与大小；
+//! macOS `security` 查询不带 `-w`（只确认条目存在，不导出密码，也不会触发钥匙串 ACL 授权弹窗）。
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-use crate::environment::{now_ms, probe_commands};
+use crate::environment::{find_on_path, now_ms, probe_commands};
 
 pub const CLAUDE_KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
 pub const CODEX_KEYCHAIN_SERVICE: &str = "Codex Auth";
@@ -67,6 +67,22 @@ pub(crate) fn codex_config_dir(env_override: Option<&str>, home: &Path) -> PathB
     match env_override.map(str::trim) {
         Some(value) if !value.is_empty() => PathBuf::from(value),
         _ => home.join(".codex"),
+    }
+}
+
+/// DSH (DeepSeek Harness) 配置目录：DSH_HOME 显式优先，否则 ~/.dsh。
+pub(crate) fn dsh_config_dir(env_override: Option<&str>, home: &Path) -> PathBuf {
+    match env_override.map(str::trim) {
+        Some(value) if !value.is_empty() => PathBuf::from(value),
+        _ => home.join(".dsh"),
+    }
+}
+
+/// Gemini CLI 配置目录：GEMINI_CLI_HOME 显式优先，否则 ~/.gemini。
+pub(crate) fn gemini_config_dir(env_override: Option<&str>, home: &Path) -> PathBuf {
+    match env_override.map(str::trim) {
+        Some(value) if !value.is_empty() => PathBuf::from(value),
+        _ => home.join(".gemini"),
     }
 }
 
@@ -197,8 +213,53 @@ fn detect_codex_login(config_dir: &Path) -> (CodingAgentLoginState, Option<Strin
     }
 }
 
+fn detect_dsh_login(config_dir: &Path) -> (CodingAgentLoginState, Option<String>) {
+    // 严格只检查文件存在性与非空大小，绝不读取 .credentials.yaml 密文。
+    let creds = config_dir.join(".credentials.yaml");
+    if std::fs::metadata(&creds).is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
+        return (
+            CodingAgentLoginState::LoggedIn,
+            Some("已检测到 $DSH_HOME/.credentials.yaml 凭据文件".into()),
+        );
+    }
+    if std::env::var_os("DEEPSEEK_API_KEY").is_some_and(|v| !v.is_empty()) {
+        return (
+            CodingAgentLoginState::LoggedIn,
+            Some("已检测到 DEEPSEEK_API_KEY 环境变量".into()),
+        );
+    }
+    (
+        CodingAgentLoginState::NotLoggedIn,
+        Some("未发现 DSH 凭据，运行 dsh 按提示完成配置".into()),
+    )
+}
+
+fn detect_gemini_login(config_dir: &Path) -> (CodingAgentLoginState, Option<String>) {
+    // 只检查文件存在性，不读取 OAuth token 内容。
+    let oauth_file = config_dir.join("oauth_creds.json");
+    let accounts_file = config_dir.join("google_accounts.json");
+    if oauth_file.is_file() || accounts_file.is_file() {
+        return (
+            CodingAgentLoginState::LoggedIn,
+            Some("已检测到 ~/.gemini 登录凭据文件".into()),
+        );
+    }
+    if std::env::var_os("GEMINI_API_KEY").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("GOOGLE_API_KEY").is_some_and(|v| !v.is_empty())
+    {
+        return (
+            CodingAgentLoginState::LoggedIn,
+            Some("已检测到 GEMINI_API_KEY / GOOGLE_API_KEY 环境变量".into()),
+        );
+    }
+    (
+        CodingAgentLoginState::NotLoggedIn,
+        Some("未发现登录凭据，运行 gemini 完成登录或配置 GEMINI_API_KEY".into()),
+    )
+}
+
 /// PATH 之外的常见安装点（find_on_path 对含分隔符的路径直接短路判存在）。
-fn claude_binary_candidates(home: &Path) -> Vec<String> {
+pub(crate) fn claude_binary_candidates(home: &Path) -> Vec<String> {
     vec![
         "claude".to_string(),
         home.join(".claude/local/claude")
@@ -210,11 +271,73 @@ fn claude_binary_candidates(home: &Path) -> Vec<String> {
     ]
 }
 
-fn codex_binary_candidates(home: &Path) -> Vec<String> {
+pub(crate) fn codex_binary_candidates(home: &Path) -> Vec<String> {
     vec![
         "codex".to_string(),
         home.join(".local/bin/codex").to_string_lossy().into_owned(),
     ]
+}
+
+pub(crate) fn dsh_binary_candidates(home: &Path) -> Vec<String> {
+    vec![
+        "dsh".to_string(),
+        home.join(".local/bin/dsh").to_string_lossy().into_owned(),
+    ]
+}
+
+pub(crate) fn gemini_binary_candidates(home: &Path) -> Vec<String> {
+    vec![
+        "gemini".to_string(),
+        home.join(".local/bin/gemini")
+            .to_string_lossy()
+            .into_owned(),
+    ]
+}
+
+/// 纯路径存在性探测：仅查 PATH 与常见安装点，绝不执行 `--version`。
+/// 供 `/guide` 首次引导页安全探测本机已装 CLI 使用。
+pub(crate) fn find_first_binary_path_only(candidates: &[String]) -> Option<PathBuf> {
+    candidates.iter().find_map(|cand| find_on_path(cand))
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalCliPresence {
+    pub id: String,
+    pub label: String,
+    pub installed: bool,
+    pub path: Option<String>,
+}
+
+/// 仅供 `/guide` 引导页的纯存在性 CLI 探测（不执行外部二进制、不读密文）。
+pub fn collect_cli_presence_only() -> Vec<LocalCliPresence> {
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let specs: [(&str, &str, Vec<String>); 4] = [
+        ("codex", "Codex CLI", codex_binary_candidates(&home)),
+        (
+            "dsh",
+            "DSH (DeepSeek Harness)",
+            dsh_binary_candidates(&home),
+        ),
+        ("gemini", "Gemini CLI", gemini_binary_candidates(&home)),
+        (
+            "claude-code",
+            "Claude Code",
+            claude_binary_candidates(&home),
+        ),
+    ];
+    specs
+        .into_iter()
+        .map(|(id, label, candidates)| {
+            let found = find_first_binary_path_only(&candidates);
+            LocalCliPresence {
+                id: id.into(),
+                label: label.into(),
+                installed: found.is_some(),
+                path: found.map(|p| p.to_string_lossy().into_owned()),
+            }
+        })
+        .collect()
 }
 
 pub fn collect_coding_agents_check() -> CodingAgentsCheckResult {
@@ -222,6 +345,8 @@ pub fn collect_coding_agents_check() -> CodingAgentsCheckResult {
 
     let claude_dir = claude_config_dir(std::env::var("CLAUDE_CONFIG_DIR").ok().as_deref(), &home);
     let codex_dir = codex_config_dir(std::env::var("CODEX_HOME").ok().as_deref(), &home);
+    let dsh_dir = dsh_config_dir(std::env::var("DSH_HOME").ok().as_deref(), &home);
+    let gemini_dir = gemini_config_dir(std::env::var("GEMINI_CLI_HOME").ok().as_deref(), &home);
 
     let claude_candidates = claude_binary_candidates(&home);
     let claude_refs: Vec<&str> = claude_candidates.iter().map(String::as_str).collect();
@@ -237,6 +362,24 @@ pub fn collect_coding_agents_check() -> CodingAgentsCheckResult {
     let codex_probe = probe_commands(&codex_refs, &["--version"]);
     let (codex_login, codex_detail) = if codex_probe.found {
         detect_codex_login(&codex_dir)
+    } else {
+        (CodingAgentLoginState::Unknown, None)
+    };
+
+    let dsh_candidates = dsh_binary_candidates(&home);
+    let dsh_refs: Vec<&str> = dsh_candidates.iter().map(String::as_str).collect();
+    let dsh_probe = probe_commands(&dsh_refs, &["--version"]);
+    let (dsh_login, dsh_detail) = if dsh_probe.found {
+        detect_dsh_login(&dsh_dir)
+    } else {
+        (CodingAgentLoginState::Unknown, None)
+    };
+
+    let gemini_candidates = gemini_binary_candidates(&home);
+    let gemini_refs: Vec<&str> = gemini_candidates.iter().map(String::as_str).collect();
+    let gemini_probe = probe_commands(&gemini_refs, &["--version"]);
+    let (gemini_login, gemini_detail) = if gemini_probe.found {
+        detect_gemini_login(&gemini_dir)
     } else {
         (CodingAgentLoginState::Unknown, None)
     };
@@ -271,6 +414,33 @@ pub fn collect_coding_agents_check() -> CodingAgentsCheckResult {
                 install_hint: "npm install -g @openai/codex".into(),
                 login_hint: "运行 codex login 完成登录（或在 ~/.codex/auth.json 配置 API Key）"
                     .into(),
+            },
+            CodingAgentStatus {
+                id: "dsh".into(),
+                label: "DeepSeek Harness (DSH)".into(),
+                installed: dsh_probe.found,
+                version: dsh_probe.version.or(dsh_probe.error),
+                path: dsh_probe.path.map(|p| p.to_string_lossy().into_owned()),
+                login_state: dsh_login,
+                login_detail: dsh_detail,
+                config_dir: dsh_dir.to_string_lossy().into_owned(),
+                skill_name: "dsh".into(),
+                install_hint: "npm install -g @deepseek-ai/dsh".into(),
+                login_hint: "运行 dsh 按提示完成模型密钥配置（保存在 $DSH_HOME/.credentials.yaml）"
+                    .into(),
+            },
+            CodingAgentStatus {
+                id: "gemini".into(),
+                label: "Gemini CLI".into(),
+                installed: gemini_probe.found,
+                version: gemini_probe.version.or(gemini_probe.error),
+                path: gemini_probe.path.map(|p| p.to_string_lossy().into_owned()),
+                login_state: gemini_login,
+                login_detail: gemini_detail,
+                config_dir: gemini_dir.to_string_lossy().into_owned(),
+                skill_name: "gemini-cli".into(),
+                install_hint: "npm install -g @google/gemini-cli".into(),
+                login_hint: "运行 gemini 完成登录，或配置 GEMINI_API_KEY 环境变量".into(),
             },
         ],
     }
@@ -376,5 +546,47 @@ mod tests {
         assert!(claude.iter().any(|c| c.ends_with(".claude/local/claude")));
         let codex = codex_binary_candidates(home);
         assert_eq!(codex[0], "codex");
+        let dsh = dsh_binary_candidates(home);
+        assert_eq!(dsh[0], "dsh");
+        let gemini = gemini_binary_candidates(home);
+        assert_eq!(gemini[0], "gemini");
+    }
+
+    #[test]
+    fn dsh_and_gemini_config_dirs_and_zero_secret_login_detection() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+
+        assert_eq!(
+            dsh_config_dir(Some("/custom/dsh"), home),
+            PathBuf::from("/custom/dsh")
+        );
+        assert_eq!(dsh_config_dir(None, home), home.join(".dsh"));
+
+        assert_eq!(
+            gemini_config_dir(Some("/custom/gemini"), home),
+            PathBuf::from("/custom/gemini")
+        );
+        assert_eq!(gemini_config_dir(None, home), home.join(".gemini"));
+
+        let dsh_dir = home.join("dsh-cfg");
+        std::fs::create_dir_all(&dsh_dir).unwrap();
+        std::fs::write(dsh_dir.join(".credentials.yaml"), "deepseek: sk-dummy\n").unwrap();
+        let (state, detail) = detect_dsh_login(&dsh_dir);
+        assert_eq!(state, CodingAgentLoginState::LoggedIn);
+        assert!(detail.unwrap().contains(".credentials.yaml"));
+
+        let gemini_dir = home.join("gemini-cfg");
+        std::fs::create_dir_all(&gemini_dir).unwrap();
+        std::fs::write(gemini_dir.join("oauth_creds.json"), "{}").unwrap();
+        let (state, detail) = detect_gemini_login(&gemini_dir);
+        assert_eq!(state, CodingAgentLoginState::LoggedIn);
+        assert!(detail.unwrap().contains("~/.gemini"));
+
+        // Path-only probe finds an existing file without executing it.
+        let fake_bin = home.join("fake-dsh");
+        std::fs::write(&fake_bin, "not-an-executable").unwrap();
+        let found = find_first_binary_path_only(&[fake_bin.to_string_lossy().into_owned()]);
+        assert_eq!(found, Some(fake_bin));
     }
 }
