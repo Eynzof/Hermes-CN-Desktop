@@ -1,36 +1,77 @@
-.overlay {
-  position: fixed;
-  inset: 0;
-  background: color-mix(in srgb, var(--h-color-ink-000) 40%, transparent);
-  backdrop-filter: blur(2px);
-  animation: hermesDialogFadeIn 120ms ease-out;
-  z-index: var(--h-z-dialog-overlay);
-}
-.overlay[data-state="closed"] {
-  animation: hermesDialogFadeOut 100ms ease-in;
-}
+@layer composites {
+  .overlay {
+    position: fixed;
+    inset: 0;
+    background: color-mix(in srgb, var(--h-color-ink-000) 40%, transparent);
+    backdrop-filter: blur(2px);
+    animation: hermesDialogFadeIn var(--h-duration-fast, 120ms) ease-out;
+    z-index: var(--h-z-dialog-overlay);
+  }
+  .overlay[data-state="closed"] {
+    animation: hermesDialogFadeOut var(--h-duration-fast, 100ms) ease-in;
+  }
 
-.content {
-  position: fixed;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  z-index: var(--h-z-dialog);
-  background: var(--h-bg-elevated);
-  color: var(--h-text);
-  border: 1px solid var(--h-line-strong);
-  border-radius: var(--h-dialog-radius);
-  box-shadow: var(--h-shadow-modal);
-  outline: none;
-  max-width: min(560px, calc(100vw - 32px));
-  max-height: 85vh;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  animation: hermesDialogContentIn 150ms ease-out;
-}
-.content[data-state="closed"] {
-  animation: hermesDialogContentOut 100ms ease-in;
+  .content {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    z-index: var(--h-z-dialog);
+    background: var(--h-bg-elevated);
+    color: var(--h-text);
+    border: 1px solid var(--h-line-strong);
+    border-radius: var(--h-dialog-radius);
+    box-shadow: var(--h-shadow-modal);
+    outline: none;
+    max-width: min(560px, calc(100vw - 32px));
+    max-height: 85vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    animation: hermesDialogContentIn var(--h-duration-normal, 150ms) ease-out;
+  }
+  .content[data-size="sm"] {
+    width: min(440px, calc(100vw - 32px));
+    max-width: min(440px, calc(100vw - 32px));
+  }
+  .content[data-size="md"] {
+    width: min(560px, calc(100vw - 32px));
+    max-width: min(560px, calc(100vw - 32px));
+  }
+  .content[data-size="lg"] {
+    width: min(720px, calc(100vw - 32px));
+    max-width: min(720px, calc(100vw - 32px));
+  }
+  .content[data-state="closed"] {
+    animation: hermesDialogContentOut var(--h-duration-fast, 100ms) ease-in;
+  }
+
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 16px 20px 12px;
+    border-bottom: 1px solid var(--h-line-soft);
+    flex-shrink: 0;
+  }
+
+  .body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 16px 20px;
+  }
+
+  .footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 12px 20px 16px;
+    border-top: 1px solid var(--h-line-soft);
+    flex-shrink: 0;
+  }
 }
 
 @keyframes hermesDialogFadeIn {

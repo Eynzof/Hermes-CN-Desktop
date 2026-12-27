@@ -1,61 +1,107 @@
 @import "@hermes/shared-ui/src/tokens/index.css";
 
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
+@layer reset {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
 }
 
-/* Focus-visible outline covers both #root and body-portaled Radix dialogs/popovers. */
+@layer base {
+  html,
+  body,
+  #root,
+  #root * {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  html {
+    font-family: var(--h-font-ui);
+    text-size-adjust: 100%;
+  }
+
+  body {
+    --h-text-autospace: ideograph-alpha ideograph-numeric;
+    font-size: var(--h-fs);
+    font-weight: 400;
+    line-height: var(--h-lh);
+    background: var(--h-bg-chrome, var(--h-bg-app));
+    color: var(--h-text);
+    text-spacing-trim: trim-start;
+    text-autospace: var(--h-text-autospace);
+    line-break: strict;
+    hanging-punctuation: first allow-end last;
+    font-kerning: normal;
+    /* Keep Chinese punctuation in its native full-width form. `proportional-width`
+       makes `，。；：` render like narrow Latin punctuation in WebView fonts. */
+    font-variant-east-asian: normal;
+  }
+
+  /* WebKitGTK overlaps consecutive digits after Han text with numeric autospacing. */
+  body[data-hermes-host-os="linux"][data-hermes-window-type="tauri"] {
+    --h-text-autospace: ideograph-alpha;
+  }
+
+  /* Grayscale antialiasing is a macOS preference; on Windows it disables ClearType
+     (subpixel) and makes small CJK text look thinner/softer, so scope it to mac. */
+  body[data-hermes-host-os="macos"] {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  :where(p, li, blockquote, dd, dt) {
+    text-spacing-trim: trim-start;
+    text-autospace: var(--h-text-autospace);
+    line-break: strict;
+    hanging-punctuation: first allow-end last;
+  }
+
+  :where(input, textarea, button, select) {
+    font: inherit;
+  }
+
+  :where(code, pre, kbd, samp) {
+    font-family: var(--h-font-mono);
+  }
+
+  body :where(input, textarea, select, [contenteditable="true"], [contenteditable="true"] *) {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--h-line-strong);
+    border-radius: var(--h-radius-xs);
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--h-text-3);
+  }
+}
+
+/* High-priority accessibility and host-platform overrides stay unlayered so they
+   apply consistently across both #root and body-portaled Radix dialogs/popovers. */
 body :focus-visible:not(input):not(textarea):not(select):not([contenteditable="true"]) {
   outline: var(--h-focus-outline) !important;
   outline-offset: 2px;
-}
-
-html,
-body,
-#root {
-  margin: 0;
-  padding: 0;
-  height: 100%;
-  overflow: hidden;
-  overscroll-behavior: none;
-}
-
-html,
-body,
-#root,
-#root * {
-  -webkit-user-select: none;
-  user-select: none;
-}
-
-html {
-  font-family: var(--h-font-ui);
-  text-size-adjust: 100%;
-}
-
-body {
-  --h-text-autospace: ideograph-alpha ideograph-numeric;
-  font-size: var(--h-fs);
-  font-weight: 400;
-  line-height: var(--h-lh);
-  background: var(--h-bg-chrome, var(--h-bg-app));
-  color: var(--h-text);
-  text-spacing-trim: trim-start;
-  text-autospace: var(--h-text-autospace);
-  line-break: strict;
-  hanging-punctuation: first allow-end last;
-  font-kerning: normal;
-  /* Keep Chinese punctuation in its native full-width form. `proportional-width`
-     makes `，。；：` render like narrow Latin punctuation in WebView fonts. */
-  font-variant-east-asian: normal;
-}
-
-/* WebKitGTK overlaps consecutive digits after Han text with numeric autospacing,
-   and software-composited backdrop-filter blurs stutter during modal/scroll motion. */
-body[data-hermes-host-os="linux"][data-hermes-window-type="tauri"] {
-  --h-text-autospace: ideograph-alpha;
 }
 
 body[data-hermes-host-os="linux"][data-hermes-window-type="tauri"] * {
@@ -70,52 +116,10 @@ body[data-hermes-host-os="linux"][data-hermes-window-type="tauri"] * {
   }
 }
 
-/* Grayscale antialiasing is a macOS preference; on Windows it disables ClearType
-   (subpixel) and makes small CJK text look thinner/softer, so scope it to mac. */
-body[data-hermes-host-os="macos"] {
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-}
-
-:where(p, li, blockquote, dd, dt) {
-  text-spacing-trim: trim-start;
-  text-autospace: var(--h-text-autospace);
-  line-break: strict;
-  hanging-punctuation: first allow-end last;
-}
-
-:where(input, textarea, button, select) {
-  font: inherit;
-}
-
-:where(code, pre, kbd, samp) {
-  font-family: var(--h-font-mono);
-}
-
-body :where(input, textarea, select, [contenteditable="true"], [contenteditable="true"] *) {
-  -webkit-user-select: text;
-  user-select: text;
-}
-
 body[data-hermes-window-type="electron"] [data-window-drag] {
   -webkit-app-region: drag;
 }
 
 body[data-hermes-window-type="electron"] :where(button, input, textarea, select, a, [role="button"]) {
   -webkit-app-region: no-drag;
-}
-
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: var(--h-line-strong);
-  border-radius: var(--h-radius-xs);
-}
-::-webkit-scrollbar-thumb:hover {
-  background: var(--h-text-3);
 }

@@ -1,0 +1,54 @@
+@layer primitives {
+  .anchor {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .bubble {
+    position: absolute;
+    z-index: var(--h-z-popover);
+    max-width: 280px;
+    padding: 4px 8px;
+    border-radius: var(--h-radius-sm);
+    background: var(--h-bg-elevated);
+    color: var(--h-text);
+    border: 1px solid var(--h-line-strong);
+    box-shadow: var(--h-shadow-popover, var(--h-shadow-modal));
+    font-family: var(--h-font-ui);
+    font-size: 11.5px;
+    line-height: 1.4;
+    white-space: nowrap;
+    pointer-events: none;
+    animation: hermesTooltipFade var(--h-duration-fast, 100ms) ease-out;
+  }
+
+  .bubble[data-side="top"] {
+    bottom: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+  }
+
+  .bubble[data-side="bottom"] {
+    top: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+  }
+
+  .bubble[data-side="left"] {
+    right: calc(100% + 8px);
+    top: 50%;
+    transform: translateY(-50%);
+  }
+
+  .bubble[data-side="right"] {
+    left: calc(100% + 8px);
+    top: 50%;
+    transform: translateY(-50%);
+  }
+}
+
+@keyframes hermesTooltipFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}

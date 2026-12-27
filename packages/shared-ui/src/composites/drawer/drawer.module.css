@@ -1,0 +1,91 @@
+@layer composites {
+  .overlay {
+    position: fixed;
+    inset: 0;
+    background: color-mix(in srgb, var(--h-color-ink-000) 36%, transparent);
+    backdrop-filter: blur(2px);
+    z-index: var(--h-z-dialog-overlay);
+    animation: hermesDrawerFadeIn var(--h-duration-fast, 120ms) ease-out;
+  }
+
+  .content {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    z-index: var(--h-z-dialog);
+    display: flex;
+    flex-direction: column;
+    max-width: calc(100vw - 32px);
+    background: var(--h-bg-elevated);
+    color: var(--h-text);
+    box-shadow: var(--h-shadow-modal);
+    outline: none;
+    overflow: hidden;
+  }
+
+  .content[data-side="right"] {
+    right: 0;
+    border-left: 1px solid var(--h-line-strong);
+    animation: hermesDrawerSlideRight var(--h-duration-normal, 180ms) ease-out;
+  }
+
+  .content[data-side="left"] {
+    left: 0;
+    border-right: 1px solid var(--h-line-strong);
+    animation: hermesDrawerSlideLeft var(--h-duration-normal, 180ms) ease-out;
+  }
+
+  .content[data-size="sm"] {
+    width: 360px;
+  }
+
+  .content[data-size="md"] {
+    width: 480px;
+  }
+
+  .content[data-size="lg"] {
+    width: 640px;
+  }
+
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--h-line-soft);
+    flex-shrink: 0;
+  }
+
+  .body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 16px 20px;
+  }
+
+  .footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 12px 20px 16px;
+    border-top: 1px solid var(--h-line-soft);
+    flex-shrink: 0;
+  }
+}
+
+@keyframes hermesDrawerFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes hermesDrawerSlideRight {
+  from { transform: translateX(24px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+
+@keyframes hermesDrawerSlideLeft {
+  from { transform: translateX(-24px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}

@@ -1,0 +1,113 @@
+@layer primitives {
+  .viewport {
+    position: fixed;
+    z-index: var(--h-z-toast, 80);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-width: min(400px, calc(100vw - 32px));
+    pointer-events: none;
+  }
+
+  .viewport[data-position="bottom-right"] {
+    right: 20px;
+    bottom: 20px;
+  }
+
+  .viewport[data-position="bottom-center"] {
+    left: 50%;
+    bottom: 20px;
+    transform: translateX(-50%);
+  }
+
+  .item {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 16px;
+    border-radius: var(--h-radius-md);
+    background: var(--h-bg-elevated);
+    color: var(--h-text);
+    border: 1px solid var(--h-line-strong);
+    box-shadow: var(--h-shadow-modal);
+    font-family: var(--h-font-ui);
+    animation: hermesToastIn var(--h-duration-fast, 140ms) ease-out;
+  }
+
+  .item[data-tone="info"] {
+    border-color: var(--h-color-info-border);
+  }
+
+  .item[data-tone="success"] {
+    border-color: var(--h-color-success-border);
+  }
+
+  .item[data-tone="warning"] {
+    border-color: var(--h-color-warning-border);
+  }
+
+  .item[data-tone="danger"] {
+    border-color: var(--h-color-danger-border);
+  }
+
+  .body {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .title {
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--h-text);
+  }
+
+  .description {
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--h-text-2);
+  }
+
+  .action {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .dismiss {
+    flex-shrink: 0;
+    width: 24px;
+    height: 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: var(--h-radius-xs);
+    background: transparent;
+    color: var(--h-text-3);
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .dismiss:hover {
+    background: var(--h-fill-subtle);
+    color: var(--h-text);
+  }
+}
+
+@keyframes hermesToastIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

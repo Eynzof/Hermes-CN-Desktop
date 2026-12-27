@@ -1,8 +1,13 @@
-@import "./primitive.css";
-@import "./colors.css";
-@import "./semantic.css";
-@import "./typography.css";
-@import "./spacing.css";
-@import "./component.css";
-@import "./motion.css";
-@import "./z-index.css";
+/* Canonical CSS Cascade Layer order: view CSS Modules (unlayered or @layer views)
+   always take precedence over @hermes/shared-ui primitives/composites and base resets,
+   independent of Vite chunk import order. */
+@layer reset, tokens, base, primitives, composites, views;
+
+@import "./primitive.css" layer(tokens);
+@import "./colors.css" layer(tokens);
+@import "./semantic.css" layer(tokens);
+@import "./typography.css" layer(tokens);
+@import "./spacing.css" layer(tokens);
+@import "./component.css" layer(tokens);
+@import "./motion.css" layer(tokens);
+@import "./z-index.css" layer(tokens);
