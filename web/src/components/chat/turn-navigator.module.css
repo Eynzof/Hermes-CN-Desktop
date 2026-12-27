@@ -32,6 +32,7 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
+  --h-floating-scrollbar: none;
   padding: 8px 8px 8px 0;
   background: transparent;
   border: 0;

@@ -404,7 +404,6 @@
   border-top: 1px solid var(--h-line-soft);
   background: var(--h-bg-pane);
   overflow-x: auto;
-  scrollbar-width: thin;
 }
 
 .slideThumb {

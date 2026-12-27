@@ -97,9 +97,9 @@
   --h-sidebar-fg-muted: #3f3f46;
   --h-sidebar-fg-active: #09090b;
 
-  /* Global 4px ultra-thin scrollbar tokens (light themes). */
-  --h-scrollbar-thumb: rgba(0, 0, 0, 0.18);
-  --h-scrollbar-thumb-hover: rgba(0, 0, 0, 0.32);
+  /* Global 3px floating overlay scrollbar tokens (light themes). */
+  --h-scrollbar-thumb: rgba(0, 0, 0, 0.24);
+  --h-scrollbar-thumb-hover: rgba(0, 0, 0, 0.42);
 
   /* User chat message bubble tokens (vibrant cobalt blue, light themes). */
   --h-user-bubble-bg: #1d67f2;
@@ -157,9 +157,9 @@
   --h-sidebar-fg-muted: #d4d4d8;
   --h-sidebar-fg-active: #ffffff;
 
-  /* Global 4px ultra-thin scrollbar tokens (dark themes). */
-  --h-scrollbar-thumb: rgba(255, 255, 255, 0.18);
-  --h-scrollbar-thumb-hover: rgba(255, 255, 255, 0.34);
+  /* Global 3px floating overlay scrollbar tokens (dark themes). */
+  --h-scrollbar-thumb: rgba(255, 255, 255, 0.24);
+  --h-scrollbar-thumb-hover: rgba(255, 255, 255, 0.44);
 
   /* User chat message bubble tokens (vibrant cobalt blue, dark themes). */
   --h-user-bubble-bg: #2563eb;

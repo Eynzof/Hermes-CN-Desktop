@@ -29,6 +29,11 @@
   padding: 20px var(--h-page-content-gutter-x) 48px;
 }
 
+:global([data-floating-scrollbars]) .scroll {
+  overflow-y: auto;
+  scrollbar-gutter: auto;
+}
+
 .content {
   width: 100%;
   max-width: var(--h-page-content-max-width);
@@ -85,6 +90,10 @@
     overflow-y: scroll;
     padding-right: var(--h-page-content-gutter-x);
     padding-bottom: 88px;
+  }
+
+  :global([data-floating-scrollbars]) .body[data-with-rail="true"] .scroll {
+    overflow-y: auto;
   }
 
   .rail {

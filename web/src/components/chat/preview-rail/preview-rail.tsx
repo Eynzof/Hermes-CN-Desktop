@@ -333,6 +333,7 @@ export function PreviewRail({
               ref={tabsRef}
               className={s.tabs}
               role="tablist"
+              data-no-floating-scrollbar=""
               onWheel={handleTabsWheel}
             >
               {TABS.filter((tab) => !tab.hidden).map(({ key, label, icon: Icon, iconOnly }) => {

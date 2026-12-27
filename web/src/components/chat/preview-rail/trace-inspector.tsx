@@ -202,7 +202,7 @@ export function TraceInspector({
         </div>
       </header>
 
-      <div className={s.tabs} role="tablist" aria-label="检查器标签页">
+      <div className={s.tabs} role="tablist" aria-label="检查器标签页" data-no-floating-scrollbar="">
         {tabs.map((tab) => (
           <button
             key={tab.id}

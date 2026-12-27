@@ -190,6 +190,10 @@
   scrollbar-gutter: stable both-edges;
 }
 
+:global([data-floating-scrollbars]) .scroll {
+  scrollbar-gutter: auto;
+}
+
 .column {
   width: 100%;
   max-width: var(--conversation-max-width);

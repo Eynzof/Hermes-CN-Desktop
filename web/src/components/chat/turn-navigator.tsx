@@ -577,6 +577,7 @@ export const TurnNavigator = memo(function TurnNavigator({
           className={s.tickTrack}
           aria-label="对话轮次定位"
           data-density={density}
+          data-no-floating-scrollbar=""
           onMouseEnter={() => { ix.current.hoveringTrack = true; scheduleHoverOpen(null); }}
           onPointerMove={handleTrackPointerMove}
           onMouseLeave={() => { ix.current.hoveringTrack = false; resetWave(); scheduleHoverClose(); }}

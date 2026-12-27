@@ -12,10 +12,12 @@
   overflow-y: auto;
   overflow-anchor: auto;
   position: relative;
+  scroll-padding-top: var(--h-timeline-top-inset, 0px);
   scrollbar-gutter: stable both-edges;
 }
 
-:global([data-hermes-host-os="macos"]) .scroll {
+:global([data-hermes-host-os="macos"]) .scroll,
+:global([data-floating-scrollbars]) .scroll {
   scrollbar-gutter: auto;
 }
 

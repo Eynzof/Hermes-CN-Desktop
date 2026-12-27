@@ -55,7 +55,7 @@ export function PageTabs<Value extends string>({
   return (
     <div className={cn(s.root, className)}>
       <div className={s.inner}>
-        <div className={s.list} role="tablist" aria-label={ariaLabel}>
+        <div className={s.list} role="tablist" aria-label={ariaLabel} data-no-floating-scrollbar="">
           {items.map((item, index) => {
             const active = item.value === value;
             return (

@@ -23,6 +23,7 @@
   align-items: center;
   overflow-x: auto;
   scrollbar-width: none;
+  --h-floating-scrollbar: none;
 }
 
 .list::-webkit-scrollbar {

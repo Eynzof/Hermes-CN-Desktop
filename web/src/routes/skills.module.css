@@ -284,6 +284,10 @@
   scrollbar-gutter: stable;
   background: var(--h-bg-canvas);
 }
+
+:global([data-floating-scrollbars]) .detail {
+  scrollbar-gutter: auto;
+}
 .detailEmpty {
   padding: 80px 36px;
   text-align: center;
