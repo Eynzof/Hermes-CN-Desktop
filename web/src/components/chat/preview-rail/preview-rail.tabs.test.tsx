@@ -190,4 +190,16 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
     fireEvent.click(screen.getByRole("button", { name: "在子 Agent 面板查看" }));
     expect(openSubagentPanel).toHaveBeenCalledTimes(2);
   });
+
+  it("disables panel width transition via data-resizing while dragging the resize handle", () => {
+    render(<IntegratedFindHarness initialTab="subagents" />);
+    const panel = screen.getByRole("complementary", { name: "预览面板" });
+    const handle = screen.getByRole("separator", { name: "调整预览面板宽度" });
+
+    expect(panel.getAttribute("data-resizing")).toBeNull();
+    fireEvent.pointerDown(handle, { clientX: 600 });
+    expect(panel.getAttribute("data-resizing")).toBe("true");
+    fireEvent.pointerUp(window);
+    expect(panel.getAttribute("data-resizing")).toBeNull();
+  });
 });

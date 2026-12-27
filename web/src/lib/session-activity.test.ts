@@ -528,6 +528,37 @@ describe("deriveSessionVisualState / deriveSessionVisualStatus (5-state machine)
     ).toBe("completed");
   });
 
+  it("transitions completed parent with active subagent through waiting -> needs_human -> waiting on subagent approval without sticking in running", () => {
+    const s1 = session({ id: "s1", message_count: 4 });
+    const subagentsBySession = { s1: [subagent({ id: "sub-bg", status: "running" })] };
+
+    const before = deriveSessionVisualState(s1, {
+      runtimeBySession: { s1: { ...createEmptyChatRuntime(1), streamStatus: "complete" } },
+      subagentsBySession,
+    });
+    expect(before.status).toBe("waiting");
+
+    const duringApproval = deriveSessionVisualState(s1, {
+      runtimeBySession: {
+        s1: {
+          ...createEmptyChatRuntime(1),
+          streamStatus: "complete",
+          pendingApprovals: [{ requestId: "sub-ap-1", sessionId: "s1", command: "cargo test" }],
+        },
+      },
+      subagentsBySession,
+    });
+    expect(duringApproval.status).toBe("needs_human");
+
+    const afterApproval = deriveSessionVisualState(s1, {
+      runtimeBySession: {
+        s1: { ...createEmptyChatRuntime(2), streamStatus: "complete", pendingApprovals: [] },
+      },
+      subagentsBySession,
+    });
+    expect(afterApproval.status).toBe("waiting");
+  });
+
   it("classifies P4 error for runtime error, runtime interrupted, and persisted error/interrupted end_reason", () => {
     const base = session({ id: "s1", message_count: 2 });
 

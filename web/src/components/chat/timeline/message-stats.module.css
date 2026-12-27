@@ -1,0 +1,107 @@
+.messageStats {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--h-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.messageStatsInline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.messageStatsInline > span {
+  white-space: nowrap;
+}
+
+.messageStatsInline > span + span::before {
+  content: "·";
+  margin-right: 8px;
+  color: var(--h-text-3);
+  opacity: 0.6;
+}
+
+.messageStats[data-risk="warn"] {
+  color: var(--h-warn);
+}
+
+.messageStats[data-risk="err"] {
+  color: var(--h-err);
+}
+
+.messageStatsToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--h-button-height-xs);
+  height: var(--h-button-height-xs);
+  padding: 0;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+}
+
+.messageStatsToggle:hover,
+.messageStatsToggle[aria-expanded="true"] {
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+}
+
+.messageStatsPopover {
+  position: fixed;
+  z-index: var(--h-z-popover);
+  width: max-content;
+  min-width: 240px;
+  max-width: min(440px, calc(100vw - 32px));
+  box-sizing: border-box;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-lg);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-float);
+  color: var(--h-text);
+  padding: 12px 12px;
+  font-size: 11px;
+  text-align: left;
+}
+
+.messageStatsPopover dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 16px;
+  margin: 0;
+}
+
+.messageStatsPopover dt {
+  color: var(--h-text-3);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.messageStatsPopover dd {
+  margin: 0;
+  color: var(--h-text);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.messageStatsPopover dd[data-risk="warn"] {
+  color: var(--h-warn);
+}
+
+.messageStatsPopover dd[data-risk="err"] {
+  color: var(--h-err);
+}
+
+.messageStatsModel {
+  font-family: var(--h-font-mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

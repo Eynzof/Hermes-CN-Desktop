@@ -19,15 +19,15 @@
 }
 
 .filters {
-  width: calc(100% - var(--h-page-content-gutter-x) - var(--h-page-content-gutter-x));
-  max-width: var(--h-page-content-max-width);
-  margin-inline: auto;
+  width: 100%;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 0;
+  padding: 12px var(--h-page-content-gutter-x);
   background: transparent;
   border-bottom: 1px solid var(--h-line-soft);
+  flex-shrink: 0;
 }
 
 .filtersRow {
@@ -75,6 +75,11 @@
   font-weight: 500;
 }
 
+.segStatusIcon {
+  width: 16px;
+  height: 16px;
+}
+
 .segCount {
   font-family: var(--h-font-ui);
   font-variant-numeric: tabular-nums;
@@ -107,9 +112,9 @@
 
 .searchBox {
   height: 32px;
-  flex: 1 1 200px;
-  max-width: 280px;
-  min-width: 180px;
+  flex: 1 1 160px;
+  max-width: 240px;
+  min-width: 140px;
   padding: 0 12px;
   display: flex;
   align-items: center;
@@ -145,19 +150,19 @@
 }
 
 .bulkBar {
-  width: calc(100% - var(--h-page-content-gutter-x) - var(--h-page-content-gutter-x));
-  max-width: var(--h-page-content-max-width);
-  margin-inline: auto;
+  width: 100%;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 8px;
   min-height: 40px;
-  padding: 8px 0;
+  padding: 8px var(--h-page-content-gutter-x);
   border-bottom: 1px solid var(--h-line-soft);
   background: transparent;
   color: var(--h-text-3);
   font-size: 12px;
   font-family: var(--h-font-ui);
+  flex-shrink: 0;
 }
 
 .bulkBar[data-active="true"] {
@@ -366,12 +371,12 @@
 
 /* scroll body */
 .scroll {
-  width: calc(100% - var(--h-page-content-gutter-x) - var(--h-page-content-gutter-x));
-  max-width: var(--h-page-content-max-width);
-  margin-inline: auto;
+  width: 100%;
+  box-sizing: border-box;
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 8px 0 32px;
+  padding: 8px var(--h-page-content-gutter-x) 32px;
 }
 
 .zeroEmptyWrap {
@@ -420,26 +425,17 @@
   font-variant-numeric: tabular-nums;
 }
 
-.dayTotals {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--h-text-3);
-  font-family: var(--h-font-ui);
-  font-variant-numeric: tabular-nums;
-}
-
 /* col grid template — keep in sync between colHead and convRow */
 .colHead,
 .convRow {
   display: grid;
   grid-template-columns:
-    64px       /* id */
-    minmax(0, 1fr) /* title */
-    96px       /* source chip */
-    168px      /* model */
-    minmax(0, 160px) /* workspace */
-    100px      /* updated */
-    32px;      /* more */
+    minmax(0, 1fr)   /* title */
+    96px             /* source chip */
+    200px            /* model */
+    minmax(0, 180px) /* workspace */
+    100px            /* updated */
+    32px;            /* more */
   gap: 12px;
   align-items: center;
 }
@@ -447,14 +443,13 @@
 .colHead[data-bulk="true"],
 .convRow[data-bulk="true"] {
   grid-template-columns:
-    28px       /* select */
-    64px       /* id */
-    minmax(0, 1fr) /* title */
-    96px       /* source chip */
-    168px      /* model */
-    minmax(0, 160px) /* workspace */
-    100px      /* updated */
-    32px;      /* more */
+    28px             /* select */
+    minmax(0, 1fr)   /* title */
+    96px             /* source chip */
+    200px            /* model */
+    minmax(0, 180px) /* workspace */
+    100px            /* updated */
+    32px;            /* more */
 }
 
 .colHead {
@@ -475,6 +470,7 @@
   border-radius: var(--h-radius-sm);
   cursor: pointer;
   border: 1px solid transparent;
+  contain: layout style paint;
   transition: background 0.1s, border-color 0.1s;
 }
 
@@ -503,20 +499,6 @@
   height: 16px;
   accent-color: var(--h-accent);
   cursor: pointer;
-}
-
-.cellId {
-  font-family: var(--h-font-mono);
-  font-size: 11px;
-  color: var(--h-text-3);
-  opacity: 0;
-  transition: opacity 0.12s;
-}
-
-.convRow:hover .cellId,
-.convRow:focus-within .cellId,
-.convRow[data-selected="true"] .cellId {
-  opacity: 1;
 }
 
 .cellTitle {
@@ -720,13 +702,12 @@
 
 /* footer */
 .foot {
-  width: calc(100% - var(--h-page-content-gutter-x) - var(--h-page-content-gutter-x));
-  max-width: var(--h-page-content-max-width);
-  margin-inline: auto;
+  width: 100%;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 0;
+  padding: 12px var(--h-page-content-gutter-x);
   border-top: 1px solid var(--h-line-soft);
   font-size: 12px;
   color: var(--h-text-3);

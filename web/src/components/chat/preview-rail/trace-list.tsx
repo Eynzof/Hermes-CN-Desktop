@@ -1,5 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { NavExternalIcon } from "@hermes/icons";
+import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import { formatDurationMs, formatTokens } from "@/lib/format";
 import type { TraceSessionView, TraceSpan, TraceTurnView } from "@/lib/trace-model";
 import s from "./trace-tab.module.css";
@@ -8,6 +9,8 @@ export interface TraceListProps {
   view: TraceSessionView;
   filteredSpans: readonly TraceSpan[];
   selectedSpanId: string | null;
+  focusedTurn?: number | null;
+  onFocusTurn?: (turnIndex: number | null) => void;
   compact: boolean;
   onSelectSpan: (spanId: string) => void;
   onOpenSubagents?: () => void;
@@ -98,11 +101,23 @@ export function TraceList({
   view,
   filteredSpans,
   selectedSpanId,
+  focusedTurn = null,
+  onFocusTurn,
   compact,
   onSelectSpan,
   onOpenSubagents,
 }: TraceListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [collapsedTurns, setCollapsedTurns] = useState<Set<number>>(() => new Set());
+
+  const toggleTurn = (turnIndex: number) => {
+    setCollapsedTurns((prev) => {
+      const next = new Set(prev);
+      if (next.has(turnIndex)) next.delete(turnIndex);
+      else next.add(turnIndex);
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!selectedSpanId || !scrollRef.current) return;
@@ -150,23 +165,50 @@ export function TraceList({
               .sort(([a], [b]) => a - b)
               .map(([tIdx, rows]) => {
                 const turnInfo = turnByIndex.get(tIdx);
+                const turnOpen = !collapsedTurns.has(tIdx);
+                const isFocused = focusedTurn === tIdx;
                 return (
                   <div key={`turn-${tIdx}`} data-testid={`trace-turn-group-${tIdx}`}>
-                    <div className={s.turnHeader}>
-                      <span className={s.turnTitle}>第 {tIdx} 轮</span>
-                      <span className={s.turnMeta}>
-                        {turnInfo ? formatTurnHeaderMeta(turnInfo) : `${rows.length} 步`}
-                      </span>
+                    <div className={s.turnHeaderRow} data-focused={isFocused ? "true" : undefined}>
+                      <button
+                        type="button"
+                        className={s.turnHeader}
+                        aria-expanded={turnOpen}
+                        onClick={() => toggleTurn(tIdx)}
+                      >
+                        <span className={s.turnTitleGroup}>
+                          <CollapsibleChevron open={turnOpen} size={12} />
+                          <span className={s.turnTitle}>第 {tIdx} 轮</span>
+                        </span>
+                        <span className={s.turnMeta}>
+                          {turnInfo ? formatTurnHeaderMeta(turnInfo) : `${rows.length} 步`}
+                        </span>
+                      </button>
+                      {view.turns.length > 1 && onFocusTurn ? (
+                        <button
+                          type="button"
+                          className={s.turnFocusBtn}
+                          data-active={isFocused ? "true" : undefined}
+                          aria-pressed={isFocused}
+                          data-testid={`trace-focus-turn-${tIdx}`}
+                          title={isFocused ? "恢复查看全部轮次" : `在瀑布图中聚焦第 ${tIdx} 轮`}
+                          onClick={() => onFocusTurn(isFocused ? null : tIdx)}
+                        >
+                          {isFocused ? "已聚焦" : "聚焦"}
+                        </button>
+                      ) : null}
                     </div>
-                    {rows.map((span) => (
-                      <SpanRowButton
-                        key={span.spanId}
-                        span={span}
-                        selected={span.spanId === selectedSpanId}
-                        maxDurationMs={maxDurationMs}
-                        onSelect={onSelectSpan}
-                      />
-                    ))}
+                    <Collapsible open={turnOpen}>
+                      {rows.map((span) => (
+                        <SpanRowButton
+                          key={span.spanId}
+                          span={span}
+                          selected={span.spanId === selectedSpanId}
+                          maxDurationMs={maxDurationMs}
+                          onSelect={onSelectSpan}
+                        />
+                      ))}
+                    </Collapsible>
                   </div>
                 );
               })}

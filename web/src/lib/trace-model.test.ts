@@ -432,4 +432,89 @@ describe("buildTraceSessionView", () => {
     );
     expect(full.content).toContain("FULL UNTRUNCATED LOG LINE 2");
   });
+
+  it("folds >5s idle gaps in multi-hour high-density sessions and supports local single-turn focus", () => {
+    const rawMessages: SessionMessage[] = [];
+    // Construct a 5-turn, >1 hour (4,200s wall-clock) session with 155+ spans:
+    // Turn gaps: 45m (2700s), 10m (600s), 8m (480s), 7m (420s).
+    const turnStarts = [0, 2740, 3380, 3900, 4360];
+    let msgId = 1000;
+    for (let t = 0; t < turnStarts.length; t += 1) {
+      let cur = BASE_SEC + turnStarts[t]!;
+      rawMessages.push({
+        id: msgId++,
+        session_id: "sess-long-1",
+        role: "user",
+        content: `第 ${t + 1} 轮任务：核查模块与性能指标`,
+        timestamp: cur,
+      });
+      // 15 assistant->tool pairs per turn => 5 * (1 user + 30 gen/tool + 1 final) = 160 spans
+      for (let step = 0; step < 15; step += 1) {
+        const callId = `call_t${t + 1}_s${step + 1}`;
+        cur += 1;
+        rawMessages.push({
+          id: msgId++,
+          session_id: "sess-long-1",
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: callId,
+              type: "function",
+              function: { name: "read_file", arguments: JSON.stringify({ path: `src/mod_${t}_${step}.ts` }) },
+            },
+          ],
+          finish_reason: "tool_calls",
+          timestamp: cur,
+        });
+        cur += 1;
+        rawMessages.push({
+          id: msgId++,
+          session_id: "sess-long-1",
+          role: "tool",
+          tool_name: "read_file",
+          tool_call_id: callId,
+          content: JSON.stringify({ duration_s: 0.45, output: `ok ${step}` }),
+          timestamp: cur,
+        });
+      }
+      cur += 1;
+      rawMessages.push({
+        id: msgId++,
+        session_id: "sess-long-1",
+        role: "assistant",
+        content: `第 ${t + 1} 轮分析完成。`,
+        finish_reason: "stop",
+        timestamp: cur,
+      });
+    }
+
+    const view = buildTraceSessionView({
+      sessionId: "sess-long-1",
+      rawMessages,
+    });
+    expect(view.turns).toHaveLength(5);
+    expect(view.spans.length).toBeGreaterThanOrEqual(155);
+
+    const layout = computeWaterfallLayout(view, "duration", true);
+    expect(layout.breaks?.length).toBeGreaterThanOrEqual(4);
+    expect(layout.foldedIdleMs).toBeGreaterThanOrEqual(3_600_000);
+    // Compressed active duration stays in minutes, never raw 4300+s wall clock
+    expect(layout.totalMs).toBeLessThan(300_000);
+    // High-density bars use compact width rather than 2.4% overlapping blobs
+    const toolBars = layout.bars.filter((b) => b.visualLane === "tool");
+    expect(toolBars.length).toBe(75);
+    const avgToolWidth = toolBars.reduce((acc, b) => acc + b.widthPct, 0) / toolBars.length;
+    expect(avgToolWidth).toBeLessThan(1.5);
+    // Bars spread across the track (not squashed into the rightmost 10%)
+    expect(Math.min(...toolBars.map((b) => b.leftPct))).toBeLessThan(15);
+    expect(Math.max(...toolBars.map((b) => b.leftPct + b.widthPct))).toBeGreaterThan(85);
+
+    // Local single-turn focus isolates only Turn 3 with zero folded breaks
+    const turn3Layout = computeWaterfallLayout(view, "duration", true, undefined, 3);
+    expect(turn3Layout.focusedTurn).toBe(3);
+    expect(turn3Layout.breaks).toHaveLength(0);
+    expect(turn3Layout.bars.length).toBe(view.turns[2]!.stepCount);
+    expect(turn3Layout.bars.every((b) => view.spanById[b.spanId]?.turnIndex === 3)).toBe(true);
+  });
 });

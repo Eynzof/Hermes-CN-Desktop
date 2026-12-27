@@ -62,6 +62,30 @@ import {
   settledTurnIdFor,
 } from "./turn-routing";
 
+function hasActiveBlockers(runtime: ChatSessionRuntime): boolean {
+  return (
+    runtime.pendingApprovals.some((item) => !item.expired) ||
+    (runtime.pendingClarifications?.length ?? 0) > 0 ||
+    (runtime.pendingSecrets?.length ?? 0) > 0
+  );
+}
+
+function hasActiveAssistantStream(runtime: ChatSessionRuntime): boolean {
+  return Boolean(
+    runtime.activeAssistantId ||
+      runtime.messages.some(
+        (message) =>
+          (message.role === "assistant" && message.status === "streaming") ||
+          message.parts.some((part) => part.type === "tool" && part.state === "running"),
+      ),
+  );
+}
+
+function isCoreRepetitionStopNotice(text: unknown): boolean {
+  if (typeof text !== "string") return false;
+  return /response stopped\s*[—-]\s*repetition detected|fell into a repetition loop/i.test(text);
+}
+
 export function reduceGatewayEvent(
   runtime: ChatSessionRuntime,
   event: GatewayEvent,
@@ -119,6 +143,19 @@ function reduceGatewayEventInner(
         nextYolo !== undefined && nextYolo !== runtime.sessionYolo
           ? { ...runtime, sessionYolo: nextYolo, updatedAt: now }
           : runtime;
+      if (payload.running === false) {
+        if (
+          isStreamingStatus(withYolo.streamStatus) &&
+          !hasActiveBlockers(withYolo) &&
+          !hasActiveAssistantStream(withYolo)
+        ) {
+          return {
+            ...resetStream(withYolo, now),
+            streamStatus: "idle",
+          };
+        }
+        return withYolo;
+      }
       // P0-9：重连 / resume 后 live 运行时被清空。Core 在 session.info 里带上
       // 回合真正的开始时间：计时器接着走，而不是从 0 重新开始；这一回合的
       // 首 token 已经错过，TTFT 不再记录成 0ms。
@@ -353,6 +390,8 @@ function reduceGatewayEventInner(
       const id = activeAssistantId(runtime, now);
       const metadata = completionMetadata(payload, runtime, now);
       const isErrorCompletion = payload.status === "error";
+      const repetitionStopText = isErrorCompletion && isCoreRepetitionStopNotice(payload.text);
+      const assistantPayload = repetitionStopText ? { ...payload, text: "" } : payload;
       let next = updateActiveAssistant(
         {
           ...runtime,
@@ -362,7 +401,7 @@ function reduceGatewayEventInner(
         sessionId,
         now,
         (message) => {
-          const finalizedParts = finalizeAssistantParts(message, payload);
+          const finalizedParts = finalizeAssistantParts(message, assistantPayload);
           const parts = isErrorCompletion ? terminateRunningTools(finalizedParts) : finalizedParts;
           if (parts.length === 0) return null;
           return {
@@ -382,7 +421,11 @@ function reduceGatewayEventInner(
         next = appendNoticeMessage(next, sessionId, now + 1, warningText, "warning");
       }
       if (isErrorCompletion) {
-        next = appendNoticeMessage(next, sessionId, now + 2, pickErrorText(payload), "error");
+        const fallbackError =
+          repetitionStopText && typeof payload.text === "string" && payload.text.trim()
+            ? payload.text.trim()
+            : GENERIC_TURN_FAILURE_TEXT;
+        next = appendNoticeMessage(next, sessionId, now + 2, pickErrorText(payload, fallbackError), "error");
       }
 
       const waitingPrompt = next.messages.find((message) =>
@@ -574,7 +617,6 @@ function reduceGatewayEventInner(
       };
       return {
         ...runtime,
-        streamStatus: "streaming",
         pendingApprovals: [
           ...runtime.pendingApprovals.filter((item) => item.requestId !== requestId),
           approval,

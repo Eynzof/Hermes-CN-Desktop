@@ -22,6 +22,8 @@ export interface TraceWaterfallProps {
   onSubViewChange: (next: TraceSubView) => void;
   viewMode: TraceViewMode;
   onViewModeChange: (next: TraceViewMode) => void;
+  focusedTurn: number | null;
+  onFocusedTurnChange: (turn: number | null) => void;
   roleFilter: TraceRoleFilter;
   onRoleFilterChange: (next: TraceRoleFilter) => void;
   searchQuery: string;
@@ -134,6 +136,8 @@ export function TraceWaterfall({
   view,
   viewMode,
   onViewModeChange,
+  focusedTurn,
+  onFocusedTurnChange,
   roleFilter,
   onRoleFilterChange,
   searchQuery,
@@ -143,7 +147,14 @@ export function TraceWaterfall({
   isWide,
   onSelectSpan,
 }: Omit<TraceWaterfallProps, "subView" | "onSubViewChange">) {
-  const layout = computeWaterfallLayout(view, viewMode, isWide, visibleSpanIds);
+  const layout = computeWaterfallLayout(view, viewMode, isWide, visibleSpanIds, focusedTurn);
+  const selectedSpan = selectedSpanId ? view.spanById[selectedSpanId] : undefined;
+  const lastTurn = view.turns.length > 0 ? view.turns[view.turns.length - 1]!.turnIndex : 1;
+  const activeTurn =
+    focusedTurn ?? (selectedSpan && selectedSpan.turnIndex > 0 ? selectedSpan.turnIndex : lastTurn);
+  const showTurnScope = view.turns.length > 1 || focusedTurn !== null;
+  const gapCount = layout.breaks?.length ?? 0;
+  const foldedIdleMs = layout.foldedIdleMs ?? 0;
   const rolePills: Array<{ id: TraceRoleFilter; label: string; count: number }> = [
     { id: "all", label: "全部", count: view.roleCounts.all },
     { id: "context", label: isWide ? "系统/上下文" : "上下文", count: view.roleCounts.context },
@@ -173,6 +184,45 @@ export function TraceWaterfall({
               </button>
             ))}
           </div>
+
+          {gapCount > 0 || showTurnScope ? (
+            <div className={s.waterfallControls}>
+              {gapCount > 0 ? (
+                <span
+                  className={s.gapBadge}
+                  data-testid="trace-folded-gaps-badge"
+                  title={`已折叠 ${gapCount} 处长空闲间隔（共 ${formatDurationMs(foldedIdleMs)}），横轴展示活跃执行时间`}
+                >
+                  已折叠 {gapCount} 处空闲{isWide && foldedIdleMs > 0 ? ` · ${formatDurationMs(foldedIdleMs)}` : ""}
+                </span>
+              ) : null}
+
+              {showTurnScope ? (
+                <div className={s.scopeToggle} role="group" aria-label="瀑布图轮次范围" data-testid="trace-turn-scope">
+                  <button
+                    type="button"
+                    className={s.scopeBtn}
+                    data-active={focusedTurn === null ? "true" : undefined}
+                    aria-pressed={focusedTurn === null}
+                    data-testid="trace-scope-all"
+                    onClick={() => onFocusedTurnChange(null)}
+                  >
+                    全部轮次
+                  </button>
+                  <button
+                    type="button"
+                    className={s.scopeBtn}
+                    data-active={focusedTurn !== null ? "true" : undefined}
+                    aria-pressed={focusedTurn !== null}
+                    data-testid="trace-scope-current"
+                    onClick={() => onFocusedTurnChange(activeTurn)}
+                  >
+                    当前第 {activeTurn} 轮
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
         <div className={s.axisRow} aria-hidden="true">
@@ -198,6 +248,15 @@ export function TraceWaterfall({
               <div key={lane.id} className={s.laneRow} data-testid={`trace-lane-${lane.id}`}>
                 <span className={s.laneLabel}>{lane.label}</span>
                 <div className={s.laneTrack}>
+                  {layout.breaks?.map((brk, idx) => (
+                    <span
+                      key={`brk-${idx}`}
+                      className={s.gapBreak}
+                      style={{ left: `${brk.pct}%` }}
+                      title={`已折叠空闲间隔 ${formatDurationMs(brk.gapMs)}`}
+                      aria-hidden="true"
+                    />
+                  ))}
                   {laneBars.map((bar) => {
                     const selected = bar.spanId === selectedSpanId;
                     const durText = bar.durationMs > 0 ? formatDurationMs(bar.durationMs) : "0ms";
@@ -215,7 +274,7 @@ export function TraceWaterfall({
                         style={{ left: `${bar.leftPct}%`, width: `${bar.widthPct}%` }}
                         onClick={() => onSelectSpan(bar.spanId)}
                       >
-                        {bar.ttftPct > 0 ? (
+                        {bar.ttftPct > 0 && bar.widthPct >= 3 ? (
                           <span className={s.barTtftSegment} style={{ width: `${bar.ttftPct}%` }} />
                         ) : null}
                       </button>

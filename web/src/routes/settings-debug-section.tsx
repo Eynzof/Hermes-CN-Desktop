@@ -3,6 +3,7 @@ import { debugBus, type DebugEntry, type DebugEntryLevel, type DebugEntryType } 
 import { retainBackendLogTail } from "@/lib/debug-install";
 import { Button, Input } from "@hermes/shared-ui";
 import { CopyButton } from "@/components/ui/copy-button";
+import ds from "./debug.module.css";
 import s from "./settings.module.css";
 
 const TYPE_OPTIONS: { id: DebugEntryType | "all"; label: string }[] = [
@@ -45,9 +46,10 @@ function useDebugEntries(): DebugEntry[] {
 
 interface DebugSectionProps {
   showHeading?: boolean;
+  fillHeight?: boolean;
 }
 
-export function DebugSection({ showHeading = true }: DebugSectionProps) {
+export function DebugSection({ showHeading = true, fillHeight = false }: DebugSectionProps) {
   const entries = useDebugEntries();
   const [typeFilter, setTypeFilter] = useState<DebugEntryType | "all">("all");
   const [levelFilter, setLevelFilter] = useState<DebugEntryLevel | "all">("all");
@@ -92,72 +94,75 @@ export function DebugSection({ showHeading = true }: DebugSectionProps) {
   };
 
   return (
-    <div>
-      {showHeading && <h2 className={s.heading}>Debug</h2>}
-      <p className={s.desc}>
-        实时记录前端的网关事件、REST 请求失败、控制台错误和未捕获异常。
-        最近 {entries.length} 条 · 错误 {counts.errors} · REST 失败 {counts.restFailures}。
-        只保存在内存里，刷新页面后清空。
-      </p>
+    <div className={fillHeight ? ds.debugSection : undefined}>
+      <div className={fillHeight ? ds.debugChrome : undefined}>
+        {showHeading && <h2 className={s.heading}>Debug</h2>}
+        <p className={s.desc}>
+          实时记录前端的网关事件、REST 请求失败、控制台错误和未捕获异常。
+          最近 {entries.length} 条 · 错误 {counts.errors} · REST 失败 {counts.restFailures}。
+          只保存在内存里，刷新页面后清空。
+        </p>
 
-      <div className={s.filterBar}>
-        <div className={s.filterGroup}>
-          <span className={s.filterLabel}>类型</span>
-          <div className={s.segmented}>
-            {TYPE_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                className={s.segmentBtn}
-                data-active={opt.id === typeFilter}
-                onClick={() => setTypeFilter(opt.id)}
-              >
-                {opt.label}
-              </button>
-            ))}
+        <div className={s.filterBar}>
+          <div className={s.filterGroup}>
+            <span className={s.filterLabel}>类型</span>
+            <div className={s.segmented}>
+              {TYPE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  className={s.segmentBtn}
+                  data-active={opt.id === typeFilter}
+                  onClick={() => setTypeFilter(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className={s.filterGroup}>
+            <span className={s.filterLabel}>级别</span>
+            <div className={s.segmented}>
+              {LEVEL_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  className={s.segmentBtn}
+                  data-active={opt.id === levelFilter}
+                  onClick={() => setLevelFilter(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
-        <div className={s.filterGroup}>
-          <span className={s.filterLabel}>级别</span>
-          <div className={s.segmented}>
-            {LEVEL_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                className={s.segmentBtn}
-                data-active={opt.id === levelFilter}
-                onClick={() => setLevelFilter(opt.id)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
 
-      <div className={s.logToolbar}>
-        <Input
-          placeholder="搜索摘要…"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          style={{ flex: 1, minWidth: 160 }}
-        />
-        <label className={s.autoRefreshLabel}>
-          <button
-            className={s.toggle}
-            data-on={paused}
-            onClick={() => setPaused(!paused)}
-            title="暂停后新事件不会被记录"
-          >
-            <span className={s.toggleThumb} />
-          </button>
-          <span>暂停采集</span>
-        </label>
-        <Button variant="outline" onClick={() => debugBus.clear()}>清空</Button>
-        <CopyButton variant="outline" size="md" text={() => safeStringify(debugBus.snapshot())}>复制 JSON</CopyButton>
+        <div className={s.logToolbar}>
+          <Input
+            placeholder="搜索摘要…"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            style={{ flex: 1, minWidth: 160 }}
+          />
+          <label className={s.autoRefreshLabel}>
+            <button
+              className={s.toggle}
+              data-on={paused}
+              onClick={() => setPaused(!paused)}
+              title="暂停后新事件不会被记录"
+            >
+              <span className={s.toggleThumb} />
+            </button>
+            <span>暂停采集</span>
+          </label>
+          <Button variant="outline" onClick={() => debugBus.clear()}>清空</Button>
+          <CopyButton variant="outline" size="md" text={() => safeStringify(debugBus.snapshot())}>复制 JSON</CopyButton>
+        </div>
       </div>
 
       <div
-        className={s.logBlock}
-        style={{ maxHeight: "calc(100vh - 340px)", minHeight: 300 }}
+        className={fillHeight ? `${s.logBlock} ${ds.logScroll}` : s.logBlock}
+        data-testid="debug-log-scroll"
+        style={fillHeight ? undefined : { maxHeight: "calc(100vh - 340px)", minHeight: 300 }}
       >
         {filtered.length === 0 ? (
           <div className={s.logLine}>没有匹配的记录</div>

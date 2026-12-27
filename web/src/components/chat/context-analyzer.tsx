@@ -1,13 +1,12 @@
 import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  CtrlChevronDownIcon,
-  CtrlChevronRightIcon,
   NavExternalIcon,
   UiEyeIcon,
 } from "@hermes/icons";
 import type { ContextInventoryItem, ContextInventoryResult } from "@hermes/protocol";
 import { Button, Select } from "@hermes/shared-ui";
+import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import { useConfig } from "@/hooks/use-config";
 import {
   useContextInventory,
@@ -137,13 +136,13 @@ function Overview({ data, detailed, inspector, busy, openGroup, setOpenGroup, on
                 open={expandable ? open : undefined}
                 onClick={() => toggleGroup(group.id)}
               />
-              {open && expandable ? (
+              <Collapsible open={open && expandable}>
                 <div className={s.detail}>
                   <p className={s.note}>{GROUP_NOTES[group.id]}</p>
                   <ItemList items={items} {...itemProps} />
                   {group.id === "tools" ? <ClosedToolsets toggles={toggles} /> : null}
                 </div>
-              ) : null}
+              </Collapsible>
             </li>
           );
         })}
@@ -161,12 +160,12 @@ function Overview({ data, detailed, inspector, busy, openGroup, setOpenGroup, on
               open={openGroup === "deferred"}
               onClick={() => toggleGroup("deferred")}
             />
-            {openGroup === "deferred" ? (
+            <Collapsible open={openGroup === "deferred"}>
               <div className={s.detail}>
                 <p className={s.note}>这些工具只留了名字，用到时才把说明加载进来，所以没有算在已用里。</p>
                 <ItemList items={[...data.deferred].sort((a, b) => b.tokens - a.tokens)} {...itemProps} />
               </div>
-            ) : null}
+            </Collapsible>
           </li>
         ) : null}
       </ul>
@@ -199,7 +198,7 @@ function GroupRow({ id, label, hint, count, tokens, percent, open, onClick }: {
       <span className={s.number}>{formatTokens(tokens)}</span>
       <span className={s.percent}>{percent}</span>
       {open === undefined ? <span className={s.chevron} /> : (
-        <span className={s.chevron} aria-hidden="true">{open ? <CtrlChevronDownIcon size={12} /> : <CtrlChevronRightIcon size={12} />}</span>
+        <span className={s.chevron} aria-hidden="true"><CollapsibleChevron open={open} size={12} /></span>
       )}
     </>
   );
@@ -263,7 +262,7 @@ function ItemRow({ item, inspector, onView, toggleFor }: { item: ContextInventor
           {toggle ? <Switch toggle={toggle} label={title} /> : null}
         </span>
       </div>
-      {open ? (
+      <Collapsible open={open}>
         <ul className={s.tools}>
           {tools.map((tool) => (
             <li key={tool.id} className={s.item}>
@@ -283,7 +282,7 @@ function ItemRow({ item, inspector, onView, toggleFor }: { item: ContextInventor
             </li>
           ))}
         </ul>
-      ) : null}
+      </Collapsible>
     </li>
   );
 }
@@ -313,7 +312,7 @@ function ClosedToolsets({ toggles }: { toggles: ReturnType<typeof useContextTogg
       <button type="button" className={s.more} aria-expanded={open} onClick={() => setOpen(!open)}>
         没有开启的工具集 {closedToolsets.length} 个
       </button>
-      {open ? (
+      <Collapsible open={open}>
         <ul className={s.items}>
           {closedToolsets.map(({ row, toggle }) => (
             <li key={row.name} className={s.item} data-off="true">
@@ -327,7 +326,7 @@ function ClosedToolsets({ toggles }: { toggles: ReturnType<typeof useContextTogg
             </li>
           ))}
         </ul>
-      ) : null}
+      </Collapsible>
     </>
   );
 }

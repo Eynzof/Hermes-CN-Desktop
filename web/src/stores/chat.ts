@@ -399,7 +399,34 @@ export const recoverCompletedTurnFromStoredMessagesAtom = atom(
 
       const assistantId = strandedAssistantId(runtime) ??
         (params.storedMessages.length > 0 ? recoverableAssistantId(runtime, params.storedMessages) : undefined);
-      if (!assistantId) return state;
+      if (!assistantId) {
+        const hasActiveBlockers =
+          runtime.pendingApprovals.some((item) => !item.expired) ||
+          (runtime.pendingClarifications?.length ?? 0) > 0 ||
+          (runtime.pendingSecrets?.length ?? 0) > 0;
+        const hasStreamingAssistant = runtime.messages.some(
+          (message) => message.role === "assistant" && message.status === "streaming",
+        );
+        const hasRunningTool = runtime.messages.some((message) =>
+          message.parts.some((part) => part.type === "tool" && part.state === "running"),
+        );
+        const isPhantomStreaming =
+          !runtime.activeAssistantId &&
+          runtime.turnStartedAt === undefined &&
+          !hasActiveBlockers &&
+          !hasStreamingAssistant &&
+          !hasRunningTool;
+        if (!isPhantomStreaming) return state;
+        return {
+          ...state,
+          [params.sessionId]: {
+            ...resetStream(runtime, now),
+            streamStatus: runtime.messages.length > 0 ? "complete" : "idle",
+            pendingApprovals: runtime.pendingApprovals.filter((item) => item.expired && item.ruleProposal),
+            updatedAt: now,
+          },
+        };
+      }
       const recovered = runtime.messages.find((message) => message.id === assistantId);
       const messages = runtime.messages.filter((message) => message.id !== assistantId);
       const reply = [...messages].reverse().find((message) => message.role === "assistant" && message.status === "complete");

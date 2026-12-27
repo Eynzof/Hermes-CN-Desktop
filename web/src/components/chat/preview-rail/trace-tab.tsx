@@ -48,6 +48,7 @@ export function TraceTab({
 }: TraceTabComponentProps) {
   const [subView, setSubView] = useState<TraceSubView>("trace");
   const [viewMode, setViewMode] = useState<TraceViewMode>("duration");
+  const [focusedTurn, setFocusedTurn] = useState<number | null>(null);
   const [roleFilter, setRoleFilter] = useState<TraceRoleFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
@@ -110,6 +111,7 @@ export function TraceTab({
   useEffect(() => {
     setRoleFilter("all");
     setSearchQuery("");
+    setFocusedTurn(null);
     setSelectedSpanId(null);
     userSelectedRef.current = false;
   }, [sessionId]);
@@ -173,7 +175,30 @@ export function TraceTab({
     userSelectedRef.current = true;
     setSelectedSpanId(spanId);
     setNarrowInspectorOpen(true);
-  }, []);
+    const target = view.spanById[spanId];
+    if (focusedTurn !== null && target && target.turnIndex > 0 && target.turnIndex !== focusedTurn) {
+      setFocusedTurn(target.turnIndex);
+    }
+  }, [focusedTurn, view.spanById]);
+
+  const handleToggleFocusTurn = useCallback(
+    (turnIndex: number | null) => {
+      setFocusedTurn(turnIndex);
+      if (turnIndex !== null) {
+        const current = selectedSpanId ? view.spanById[selectedSpanId] : undefined;
+        if (!current || current.turnIndex !== turnIndex) {
+          const firstInTurn =
+            view.spans.find((sp) => sp.turnIndex === turnIndex && sp.kind === "tool") ??
+            view.spans.find((sp) => sp.turnIndex === turnIndex);
+          if (firstInTurn) {
+            userSelectedRef.current = true;
+            setSelectedSpanId(firstInTurn.spanId);
+          }
+        }
+      }
+    },
+    [selectedSpanId, view.spanById, view.spans],
+  );
 
   const selectedSpan = selectedSpanId ? view.spanById[selectedSpanId] ?? null : null;
   const selectedIndex = selectedSpan
@@ -238,6 +263,8 @@ export function TraceTab({
             view={view}
             viewMode={viewMode}
             onViewModeChange={setViewMode}
+            focusedTurn={focusedTurn}
+            onFocusedTurnChange={handleToggleFocusTurn}
             roleFilter={roleFilter}
             onRoleFilterChange={setRoleFilter}
             searchQuery={searchQuery}
@@ -253,6 +280,8 @@ export function TraceTab({
               view={view}
               filteredSpans={filteredSpans}
               selectedSpanId={selectedSpan?.spanId ?? null}
+              focusedTurn={focusedTurn}
+              onFocusTurn={handleToggleFocusTurn}
               compact={!isWide && showInspector}
               onSelectSpan={handleSelectSpan}
               onOpenSubagents={onOpenSubagents}

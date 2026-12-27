@@ -4,8 +4,9 @@ import { LoadingIndicator } from "@hermes/shared-ui";
 import { debugBus } from "@/lib/debug-bus";
 import { BUILD_COMMIT, BUILD_DATE, DESKTOP_VERSION } from "@/lib/build-info";
 import { runtime } from "@/lib/runtime";
+import { TopBar } from "@/components/top-bar/top-bar";
 import { DebugSection } from "./settings-debug-section";
-import { SectionShell } from "./section-shell";
+import ds from "./debug.module.css";
 import s from "./settings.module.css";
 
 type ExportState =
@@ -88,28 +89,36 @@ export function DebugRoute() {
   };
 
   return (
-    <SectionShell title="调试" sub="前端事件、REST 和网关请求失败、控制台错误与未捕获异常。">
-      <div className={s.aboutHero}>
-        <div className={s.aboutHeroMark}><SysDebugIcon size={24} /></div>
-        <div className={s.aboutHeroBody}>
-          <div className={s.aboutEyebrow}>Hermes Agent 中文社区桌面版排障包</div>
-          <h3>一键导出诊断包</h3>
-          <p>{exportSubText}</p>
-          {exportState && (
-            <div className={s.runtimeMessage} data-tone={exportState.tone === "error" ? "error" : undefined}>
-              {exportState.message}
+    <main className={ds.page} data-testid="debug-route">
+      <TopBar
+        title="调试"
+        sub="前端事件、REST 和网关请求失败、控制台错误与未捕获异常。"
+      />
+      <div className={ds.body}>
+        <div className={ds.content}>
+          <div className={`${s.aboutHero} ${ds.heroCard}`}>
+            <div className={s.aboutHeroMark}><SysDebugIcon size={24} /></div>
+            <div className={s.aboutHeroBody}>
+              <div className={s.aboutEyebrow}>Hermes Agent 中文社区桌面版排障包</div>
+              <h3>一键导出诊断包</h3>
+              <p>{exportSubText}</p>
+              {exportState && (
+                <div className={s.runtimeMessage} data-tone={exportState.tone === "error" ? "error" : undefined}>
+                  {exportState.message}
+                </div>
+              )}
             </div>
-          )}
-        </div>
-        <div className={s.debugHeroActions}>
-          <button className={s.btnPrimary} type="button" onClick={handleExport} disabled={!canExport || exporting}>
-            {exporting ? <LoadingIndicator size="xs" /> : <DocBundleIcon size={12} />}
-            导出诊断包
-          </button>
-          <span><DocFolderOpenIcon size={12} /> 导出后自动打开所在文件夹</span>
+            <div className={s.debugHeroActions}>
+              <button className={s.btnPrimary} type="button" onClick={handleExport} disabled={!canExport || exporting}>
+                {exporting ? <LoadingIndicator size="xs" /> : <DocBundleIcon size={12} />}
+                导出诊断包
+              </button>
+              <span><DocFolderOpenIcon size={12} /> 导出后自动打开所在文件夹</span>
+            </div>
+          </div>
+          <DebugSection showHeading={false} fillHeight />
         </div>
       </div>
-      <DebugSection showHeading={false} />
-    </SectionShell>
+    </main>
   );
 }

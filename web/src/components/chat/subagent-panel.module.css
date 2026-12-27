@@ -272,6 +272,12 @@
   min-width: 0;
 }
 
+.goalViewport {
+  width: 100%;
+  overflow: hidden;
+  transition: height 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 .goal {
   display: block;
   width: 100%;
@@ -294,6 +300,9 @@
 }
 
 .goalToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -410,13 +419,8 @@
   color: var(--h-text-2);
 }
 
-.chevron {
-  flex: 0 0 auto;
-  transition: transform 0.14s ease;
-}
-
-.chevron[data-open="true"] {
-  transform: rotate(90deg);
+@media (prefers-reduced-motion: reduce) {
+  .goalViewport { transition: none; }
 }
 
 /* ── DSH Harness lightweight trace rail ──────────────────────────────────── */

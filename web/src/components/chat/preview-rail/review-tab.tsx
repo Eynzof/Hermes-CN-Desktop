@@ -2,8 +2,6 @@ import { useMemo, useState } from "react";
 import {
   AiGitReviewIcon,
   ChatUndoIcon,
-  CtrlChevronDownIcon,
-  CtrlChevronRightIcon,
   CtrlCloseIcon,
   CtrlMinusIcon,
   CtrlPlusIcon,
@@ -13,6 +11,7 @@ import {
 } from "@hermes/icons";
 import type { ReviewFile } from "@/lib/runtime";
 import { Dialog, LoadingIndicator, LoadingState, Select } from "@hermes/shared-ui";
+import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import { buildReviewFlatList, buildReviewTree, type ReviewTreeNode } from "@/lib/review-tree";
 import { useReview, type CommitAction } from "@/hooks/use-review";
 import s from "./preview-rail.module.css";
@@ -320,24 +319,27 @@ function ReviewDirRow({
         type="button"
         className={s.reviewRow}
         style={{ paddingLeft: depth * 12 + 8 }}
+        aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
         title={node.name}
       >
-        {open ? <CtrlChevronDownIcon size={12} aria-hidden /> : <CtrlChevronRightIcon size={12} aria-hidden />}
+        <CollapsibleChevron open={open} size={12} />
         <span className={s.reviewRowName}>{node.name}</span>
         <DiffCount added={node.added} removed={node.removed} />
       </button>
-      {open && node.children ? (
-        <ReviewNodeList
-          nodes={node.children}
-          depth={depth + 1}
-          selectedPath={selectedPath}
-          onSelect={onSelect}
-          onStage={onStage}
-          onUnstage={onUnstage}
-          onRevert={onRevert}
-        />
-      ) : null}
+      <Collapsible open={open && Boolean(node.children?.length)}>
+        {node.children ? (
+          <ReviewNodeList
+            nodes={node.children}
+            depth={depth + 1}
+            selectedPath={selectedPath}
+            onSelect={onSelect}
+            onStage={onStage}
+            onUnstage={onUnstage}
+            onRevert={onRevert}
+          />
+        ) : null}
+      </Collapsible>
     </>
   );
 }

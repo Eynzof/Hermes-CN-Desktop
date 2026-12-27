@@ -154,7 +154,7 @@ export function PreviewRail({
   };
 
   const panelRef = useRef<HTMLElement>(null);
-  const { width: draggedWidth, onResizeStart } = usePanelWidth(DEFAULT_RAIL_WIDTH, 360, 840);
+  const { width: draggedWidth, resizing, onResizeStart } = usePanelWidth(DEFAULT_RAIL_WIDTH, 360, 840);
   const [isWide, setIsWide] = useState(false);
   const [wideWidth, setWideWidth] = useState(() => safeWideRailWidth());
 
@@ -193,6 +193,7 @@ export function PreviewRail({
       className={s.panel}
       aria-label="预览面板"
       data-wide={width >= 700 ? "true" : undefined}
+      data-resizing={resizing ? "true" : undefined}
       style={{ width, flexBasis: width }}
     >
       <PanelResizeHandle ariaLabel="调整预览面板宽度" onPointerDown={handleResizePointerDown} />

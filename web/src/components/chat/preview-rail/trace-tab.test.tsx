@@ -404,4 +404,144 @@ describe("TraceTab & PreviewRail Phase 1 integration", () => {
     fireEvent.click(screen.getByTestId("trace-goto-subagent-console"));
     expect(screen.getByTestId("preview-rail-subagents-tab")).toBeTruthy();
   });
+
+  it("shows folded-gap indicator, toggles single-turn focus, and exposes full title tooltip on long subagent crumb", async () => {
+    vi.mocked(fetchContextInventory).mockResolvedValue({ status: "empty" });
+    const LONG_SUBAGENT_GOAL =
+      "对应用后端核心层的状态同步、并发锁与连接生命周期做全量只读代码审查并汇总高风险问题与验证建议清单";
+
+    const multiTurnRaw: SessionMessage[] = [
+      { id: 201, session_id: "sess-multi", role: "user", content: "第一轮启动审查", timestamp: BASE_SEC },
+      {
+        id: 202,
+        session_id: "sess-multi",
+        role: "assistant",
+        content: "委派子代理执行代码审查。",
+        tool_calls: [
+          {
+            id: "call_del_long",
+            type: "function",
+            function: { name: "delegate_task", arguments: JSON.stringify({ goal: LONG_SUBAGENT_GOAL }) },
+          },
+        ],
+        finish_reason: "tool_calls",
+        timestamp: BASE_SEC + 2,
+      },
+      {
+        id: 203,
+        session_id: "sess-multi",
+        role: "tool",
+        tool_name: "delegate_task",
+        tool_call_id: "call_del_long",
+        content: JSON.stringify({ duration_s: 6.2, summary: "审查完成" }),
+        timestamp: BASE_SEC + 9,
+      },
+      {
+        id: 204,
+        session_id: "sess-multi",
+        role: "assistant",
+        content: "第一轮结论已汇总。",
+        finish_reason: "stop",
+        timestamp: BASE_SEC + 11,
+      },
+      // 45-minute human idle gap before Turn 2
+      { id: 205, session_id: "sess-multi", role: "user", content: "第二轮复核修复补丁", timestamp: BASE_SEC + 2711 },
+      {
+        id: 206,
+        session_id: "sess-multi",
+        role: "assistant",
+        content: "检查补丁 diff。",
+        tool_calls: [
+          { id: "call_diff_2", type: "function", function: { name: "bash", arguments: '{"command":"git diff"}' } },
+        ],
+        finish_reason: "tool_calls",
+        timestamp: BASE_SEC + 2713,
+      },
+      {
+        id: 207,
+        session_id: "sess-multi",
+        role: "tool",
+        tool_name: "bash",
+        tool_call_id: "call_diff_2",
+        content: JSON.stringify({ duration_s: 1.1, output: "diff clean" }),
+        timestamp: BASE_SEC + 2715,
+      },
+      {
+        id: 208,
+        session_id: "sess-multi",
+        role: "assistant",
+        content: "第二轮复核通过。",
+        finish_reason: "stop",
+        timestamp: BASE_SEC + 2718,
+      },
+    ];
+
+    const longSubagents: SubagentProgress[] = [
+      {
+        id: "sub-long-review",
+        parentId: null,
+        goal: LONG_SUBAGENT_GOAL,
+        model: "claude-sonnet",
+        status: "completed",
+        taskCount: 1,
+        taskIndex: 0,
+        startedAt: (BASE_SEC + 3) * 1000,
+        updatedAt: (BASE_SEC + 9) * 1000,
+        durationSeconds: 6.2,
+        toolCount: 1,
+        filesRead: ["src/core/state.rs"],
+        filesWritten: [],
+        summary: "已检查 12 个核心模块",
+        stream: [{ at: (BASE_SEC + 5) * 1000, kind: "tool", text: 'search_files("Arc<Mutex in src/")' }],
+      },
+    ];
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ConfirmProvider>
+            <PreviewRail
+              sessionId="sess-multi"
+              workspaceRoot=""
+              active="logs"
+              onSelect={() => {}}
+              onClose={() => {}}
+              traceTab={{
+                sessionId: "sess-multi",
+                rawMessages: multiTurnRaw,
+                subagents: longSubagents,
+              }}
+            />
+          </ConfirmProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    // Folded idle gap badge + multi-turn scope switch visible
+    expect(screen.getByTestId("trace-folded-gaps-badge").textContent).toContain("已折叠 1 处空闲");
+    expect(screen.getByTestId("trace-scope-all").getAttribute("aria-pressed")).toBe("true");
+
+    // Focus Turn 2 from turn header button -> waterfall scopes to Turn 2 and hides folded inter-turn gap
+    fireEvent.click(screen.getByTestId("trace-focus-turn-2"));
+    expect(screen.getByTestId("trace-scope-current").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByTestId("trace-folded-gaps-badge")).toBeNull();
+    const scopedBars = screen.getByTestId("trace-waterfall").querySelectorAll("button[data-span-id]");
+    expect(scopedBars.length).toBe(4);
+
+    // Restore all turns
+    fireEvent.click(screen.getByTestId("trace-scope-all"));
+    expect(screen.getByTestId("trace-folded-gaps-badge")).toBeTruthy();
+
+    // Select child tool span under the long Chinese subagent and check breadcrumb tooltip & metadata grid
+    const subToolRow = screen
+      .getByTestId("trace-list-pane")
+      .querySelector<HTMLButtonElement>('button[data-span-id="span-subagent-sub-long-review-step-0"]');
+    expect(subToolRow).toBeTruthy();
+    fireEvent.click(subToolRow!);
+
+    const crumb = screen.getByTestId("trace-parent-crumb");
+    expect(crumb.getAttribute("title")).toContain("对应用后端核心层的状态同步");
+    expect(screen.getByTestId("trace-inspector-meta")).toBeTruthy();
+  });
 });
