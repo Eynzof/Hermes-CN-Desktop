@@ -284,7 +284,7 @@ export function buildCustomProviderDeleteUpdate(
   return nextConfig;
 }
 
-export const BUILTIN_PROVIDER_CATALOG_VERSION = "2026.12.04.1";
+export const BUILTIN_PROVIDER_CATALOG_VERSION = "2026.12.27.1";
 
 /**
  * 官方文档写明「所有套餐均支持」的型号（2026-12-03：docs.bigmodel.cn/cn/coding-plan/overview、

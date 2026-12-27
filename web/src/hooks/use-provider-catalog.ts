@@ -45,8 +45,9 @@ export function useProviderCatalog(): UseProviderCatalogResult {
     setRefreshing(true);
     try {
       const remote = await fetchRemoteProviderCatalog(resolveCatalogUrl());
-      setCatalog(mergeProviderCatalog(BUILTIN_PROVIDER_CATALOG, remote));
-      setMessage(`服务商预设已更新到 ${remote.version}`);
+      const merged = mergeProviderCatalog(BUILTIN_PROVIDER_CATALOG, remote);
+      setCatalog(merged);
+      setMessage(`服务商预设已更新到 ${merged.version}`);
     } catch (error) {
       setCatalog(BUILTIN_PROVIDER_CATALOG);
       setMessage(error instanceof Error ? error.message : "刷新失败，已改用内置预设");
