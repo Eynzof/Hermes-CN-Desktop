@@ -26,7 +26,6 @@ import { formatTokens } from "@/lib/format";
 import type { CliDelegationEntry } from "@/stores/cli-delegations";
 import type { SubagentStatus, SubagentStreamEntry } from "@/stores/subagents";
 import {
-  DEFAULT_VISIBLE_TRACE_COUNT,
   formatSubagentModelName,
   isLongSubagentGoal,
   type SubagentLiveActivity,
@@ -124,6 +123,7 @@ export function SubagentCardHeader({
   durationLabel,
   running,
   open,
+  expandable = true,
   collapseLabel,
   onToggleOpen,
 }: {
@@ -136,6 +136,7 @@ export function SubagentCardHeader({
   durationLabel: string;
   running: boolean;
   open: boolean;
+  expandable?: boolean;
   collapseLabel: string;
   onToggleOpen: () => void;
 }) {
@@ -146,6 +147,7 @@ export function SubagentCardHeader({
   const iconModel = model || brandHint;
 
   const handleGoalClick = () => {
+    if (!expandable) return;
     if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
     onToggleOpen();
   };
@@ -160,6 +162,7 @@ export function SubagentCardHeader({
             <span
               className={s.goal}
               data-clamped={longGoal && !goalExpanded ? "true" : undefined}
+              data-interactive={expandable ? "true" : undefined}
               title={longGoal && !goalExpanded ? goal : undefined}
               onClick={handleGoalClick}
             >
@@ -187,20 +190,22 @@ export function SubagentCardHeader({
               {durationLabel}
             </span>
           ) : null}
-          <button
-            type="button"
-            className={s.collapseBtn}
-            aria-expanded={open}
-            aria-label={collapseLabel}
-            onClick={onToggleOpen}
-          >
-            <CtrlChevronRightIcon
-              className={s.chevron}
-              data-open={open ? "true" : undefined}
-              size={12}
-              aria-hidden
-            />
-          </button>
+          {expandable ? (
+            <button
+              type="button"
+              className={s.collapseBtn}
+              aria-expanded={open}
+              aria-label={collapseLabel}
+              onClick={onToggleOpen}
+            >
+              <CtrlChevronRightIcon
+                className={s.chevron}
+                data-open={open ? "true" : undefined}
+                size={12}
+                aria-hidden
+              />
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -227,41 +232,59 @@ export function SubagentCardHeader({
   );
 }
 
+export function SubagentLiveStatus({ live }: { live: SubagentLiveActivity }) {
+  return (
+    <div className={s.liveRow} data-testid="subagent-live-status">
+      <span className={s.liveSpin} aria-hidden>
+        <LoadingIndicator size="xs" />
+      </span>
+      <span className={s.liveText} title={live.text}>
+        {live.text}
+      </span>
+    </div>
+  );
+}
+
+export function SubagentTraceToggle({
+  open,
+  label,
+  onToggle,
+}: {
+  open: boolean;
+  label: string;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={s.traceToggleBtn}
+      aria-expanded={open}
+      data-testid="subagent-trace-toggle"
+      onClick={onToggle}
+    >
+      <CtrlChevronRightIcon
+        className={s.chevron}
+        data-open={open ? "true" : undefined}
+        size={12}
+        aria-hidden
+      />
+      <span className={s.traceToggleLabel}>{label}</span>
+    </button>
+  );
+}
+
 export function SubagentTraceList({
   items,
-  live,
   expanded,
 }: {
   items: readonly SubagentTraceItem[];
-  live: SubagentLiveActivity | null;
   expanded: boolean;
 }) {
-  const [showAll, setShowAll] = useState(false);
-
-  const hasOverflow = expanded && items.length > DEFAULT_VISIBLE_TRACE_COUNT;
-  const visibleItems = expanded
-    ? showAll || !hasOverflow
-      ? items
-      : items.slice(-DEFAULT_VISIBLE_TRACE_COUNT)
-    : items.slice(-1);
-  const hiddenCount = hasOverflow && !showAll ? items.length - DEFAULT_VISIBLE_TRACE_COUNT : 0;
-
-  if (visibleItems.length === 0 && !live) return null;
+  if (!expanded || items.length === 0) return null;
 
   return (
     <div className={s.traceRail} data-testid="subagent-trace-list">
-      {hasOverflow ? (
-        <button
-          type="button"
-          className={s.traceMoreBtn}
-          aria-expanded={showAll}
-          onClick={() => setShowAll((value) => !value)}
-        >
-          {showAll ? "收起更早记录" : `查看更早 ${hiddenCount} 条记录`}
-        </button>
-      ) : null}
-
-      {visibleItems.map((item) => (
+      {items.map((item) => (
         <div
           key={item.id}
           className={s.traceRow}
@@ -289,17 +312,6 @@ export function SubagentTraceList({
           {item.repeatCount > 1 ? <span className={s.traceRepeat}>×{item.repeatCount}</span> : null}
         </div>
       ))}
-
-      {live ? (
-        <div className={s.liveRow} data-testid="subagent-live-status">
-          <span className={s.liveSpin} aria-hidden>
-            <LoadingIndicator size="xs" />
-          </span>
-          <span className={s.liveText} title={live.text}>
-            {live.text}
-          </span>
-        </div>
-      ) : null}
     </div>
   );
 }

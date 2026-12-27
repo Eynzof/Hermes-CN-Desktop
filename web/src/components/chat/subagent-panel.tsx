@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useAtomValue } from "jotai";
 import { CtrlCloseIcon, NavAgentIcon } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
@@ -26,9 +26,11 @@ import {
   CliStatusIcon,
   cliTokenTotal,
   SubagentCardHeader,
+  SubagentLiveStatus,
   SubagentStatusIcon,
   SubagentSummaryBlock,
   SubagentTraceList,
+  SubagentTraceToggle,
 } from "./subagent-card-parts";
 import {
   formatSubagentAge,
@@ -80,16 +82,26 @@ export function useSubagentChat(): SubagentChatContextValue | null {
 
 const SubagentControlContext = createContext<ReturnType<typeof useSubagentControl> | null>(null);
 
-function SubagentActions({ id }: { id: string }) {
+function SubagentFooter({
+  id,
+  showControls,
+  leading,
+}: {
+  id: string;
+  showControls: boolean;
+  leading?: ReactNode;
+}) {
   const controls = useContext(SubagentControlContext);
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState("");
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState("");
   const [stopping, setStopping] = useState(false);
-  if (!controls) return null;
+  const canControl = showControls && Boolean(controls);
+  if (!leading && !canControl) return null;
 
   const send = async (action: "steer" | "stop") => {
+    if (!controls) return;
     setPending(true);
     try {
       if (action === "steer") {
@@ -114,28 +126,33 @@ function SubagentActions({ id }: { id: string }) {
 
   return (
     <div className={s.controls}>
-      <div className={s.controlButtons}>
-        <Button
-          size="xs"
-          variant="outline"
-          tone="neutral"
-          disabled={pending || stopping}
-          onClick={() => setEditing((value) => !value)}
-        >
-          追加指令
-        </Button>
-        <Button
-          size="xs"
-          variant="outline"
-          tone="danger"
-          disabled={pending || stopping}
-          aria-label={stopping ? "正在停止…" : "停止子任务"}
-          onClick={() => void send("stop")}
-        >
-          {stopping ? "正在停止…" : "停止"}
-        </Button>
+      <div className={s.controlRow}>
+        {leading ? <div className={s.controlLeading}>{leading}</div> : null}
+        {canControl ? (
+          <div className={s.controlButtons}>
+            <Button
+              size="xs"
+              variant="outline"
+              tone="neutral"
+              disabled={pending || stopping}
+              onClick={() => setEditing((value) => !value)}
+            >
+              追加指令
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              tone="danger"
+              disabled={pending || stopping}
+              aria-label={stopping ? "正在停止…" : "停止子任务"}
+              onClick={() => void send("stop")}
+            >
+              {stopping ? "正在停止…" : "停止"}
+            </Button>
+          </div>
+        ) : null}
       </div>
-      {editing ? (
+      {canControl && editing ? (
         <form
           className={s.steerForm}
           onSubmit={(event) => {
@@ -174,7 +191,7 @@ function SubagentActions({ id }: { id: string }) {
           </div>
         </form>
       ) : null}
-      {notice ? (
+      {canControl && notice ? (
         <p className={s.controlNotice} role="status">
           {notice}
         </p>
@@ -185,11 +202,7 @@ function SubagentActions({ id }: { id: string }) {
 
 function SubagentRow({ node, depth, now }: { node: SubagentNode; depth: number; now: number }) {
   const running = node.status === "running" || node.status === "queued";
-  const [open, setOpen] = useState(() => running || depth < 2);
-
-  useEffect(() => {
-    if (running) setOpen(true);
-  }, [running]);
+  const [open, setOpen] = useState(false);
 
   const durationSeconds =
     typeof node.durationSeconds === "number"
@@ -207,11 +220,35 @@ function SubagentRow({ node, depth, now }: { node: SubagentNode; depth: number; 
     () => prepareSubagentTrace(node.stream, node.status, node.currentTool),
     [node.stream, node.status, node.currentTool],
   );
-  const lastSummary = trace.summaries.at(-1);
+  const lastSummary =
+    trace.summaries.at(-1) ??
+    (!running && node.summary
+      ? {
+          at: node.updatedAt,
+          kind: "summary" as const,
+          text: node.summary,
+          isError: node.status === "failed",
+        }
+      : undefined);
   const fileLines = [
     ...node.filesWritten.map((p) => `+ ${p}`),
     ...node.filesRead.map((p) => `· ${p}`),
   ];
+
+  const hasTraceItems = trace.items.length > 0;
+  const hasFiles = fileLines.length > 0;
+  const expandable = hasTraceItems || hasFiles;
+  const displayToolCount =
+    node.toolCount && node.toolCount > 0 ? node.toolCount : trace.items.length;
+  const toggleLabel = hasTraceItems
+    ? open
+      ? "收起工具调用"
+      : `查看 ${displayToolCount} 次工具调用`
+    : open
+      ? "收起涉及文件"
+      : `查看涉及文件（${fileLines.length}）`;
+  const toggleOpen = () => setOpen((value) => !value);
+  const showControls = node.status === "running" && !node.id.startsWith("delegate-tool:");
 
   return (
     <article
@@ -228,15 +265,18 @@ function SubagentRow({ node, depth, now }: { node: SubagentNode; depth: number; 
         durationLabel={durationLabel}
         running={running}
         open={open}
-        collapseLabel={open ? "收起子 Agent 详情" : "展开子 Agent 详情"}
-        onToggleOpen={() => setOpen((value) => !value)}
+        expandable={expandable}
+        collapseLabel={open ? "收起工具调用明细" : "展开工具调用明细"}
+        onToggleOpen={toggleOpen}
       />
 
-      <SubagentTraceList items={trace.items} live={trace.live} expanded={open} />
+      <SubagentTraceList items={trace.items} expanded={open} />
 
-      {open && lastSummary ? <SubagentSummaryBlock entry={lastSummary} /> : null}
+      {trace.live ? <SubagentLiveStatus live={trace.live} /> : null}
 
-      {open && fileLines.length > 0 ? (
+      {lastSummary ? <SubagentSummaryBlock entry={lastSummary} /> : null}
+
+      {open && hasFiles ? (
         <div className={s.files}>
           <span className={s.filesLabel}>涉及文件</span>
           {fileLines.slice(0, 6).map((line) => (
@@ -250,9 +290,15 @@ function SubagentRow({ node, depth, now }: { node: SubagentNode; depth: number; 
         </div>
       ) : null}
 
-      {open && node.status === "running" && !node.id.startsWith("delegate-tool:") ? (
-        <SubagentActions id={node.id} />
-      ) : null}
+      <SubagentFooter
+        id={node.id}
+        showControls={showControls}
+        leading={
+          expandable ? (
+            <SubagentTraceToggle open={open} label={toggleLabel} onToggle={toggleOpen} />
+          ) : null
+        }
+      />
 
       {node.children.length > 0 ? (
         <div className={s.children}>
@@ -356,11 +402,7 @@ function cliStreamEntries(entry: CliDelegationEntry): SubagentStreamEntry[] {
 
 function CliDelegationRow({ entry, now }: { entry: CliDelegationEntry; now: number }) {
   const running = entry.status === "running";
-  const [open, setOpen] = useState(running);
-
-  useEffect(() => {
-    if (running) setOpen(true);
-  }, [running]);
+  const [open, setOpen] = useState(false);
 
   const durationSeconds =
     typeof entry.durationS === "number"
@@ -405,6 +447,16 @@ function CliDelegationRow({ entry, now }: { entry: CliDelegationEntry; now: numb
       ].filter(Boolean)
     : [];
 
+  const hasTraceItems = trace.items.length > 0;
+  const toggleLabel = hasTraceItems
+    ? open
+      ? "收起工具调用"
+      : `查看 ${trace.items.length} 次工具调用`
+    : open
+      ? "收起委派详情"
+      : "查看委派详情";
+  const toggleOpen = () => setOpen((value) => !value);
+
   return (
     <article className={s.card} data-status={mappedStatus} data-running={running ? "true" : undefined}>
       <SubagentCardHeader
@@ -417,13 +469,16 @@ function CliDelegationRow({ entry, now }: { entry: CliDelegationEntry; now: numb
         durationLabel={durationLabel}
         running={running}
         open={open}
+        expandable
         collapseLabel={open ? "收起外部 Agent 详情" : "展开外部 Agent 详情"}
-        onToggleOpen={() => setOpen((value) => !value)}
+        onToggleOpen={toggleOpen}
       />
 
-      <SubagentTraceList items={trace.items} live={trace.live} expanded={open} />
+      <SubagentTraceList items={trace.items} expanded={open} />
 
-      {open && lastSummary ? <SubagentSummaryBlock entry={lastSummary} /> : null}
+      {trace.live ? <SubagentLiveStatus live={trace.live} /> : null}
+
+      {lastSummary ? <SubagentSummaryBlock entry={lastSummary} /> : null}
 
       {open ? (
         <div className={s.files}>
@@ -433,6 +488,14 @@ function CliDelegationRow({ entry, now }: { entry: CliDelegationEntry; now: numb
           <CliDelegationDetails entry={entry} running={running} />
         </div>
       ) : null}
+
+      <div className={s.controls}>
+        <div className={s.controlRow}>
+          <div className={s.controlLeading}>
+            <SubagentTraceToggle open={open} label={toggleLabel} onToggle={toggleOpen} />
+          </div>
+        </div>
+      </div>
     </article>
   );
 }

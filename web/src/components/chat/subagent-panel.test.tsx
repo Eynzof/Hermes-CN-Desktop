@@ -100,7 +100,7 @@ describe("CliDelegationDetails", () => {
 });
 
 describe("SubagentPanelContent modern redesign", () => {
-  it("filters kaomoji/thinking noise, formats batch calls, compacts model name, and shows a single live status row", () => {
+  it("collapses tool trace by default, keeps model/live status/actions visible, and expands filtered trace on click", () => {
     const { container } = render(
       <SubagentPanelContent
         sessionId="sess-1"
@@ -127,12 +127,36 @@ describe("SubagentPanelContent modern redesign", () => {
     expect(panelText).not.toContain("🔀");
 
     expect(screen.getByText("Qwen4-35B")).toBeTruthy();
-    expect(container.querySelector('[data-model-brand="qwen"]')).toBeTruthy();
+    const brandIcon = container.querySelector('[data-model-brand="qwen"]');
+    expect(brandIcon?.getAttribute("width")).toBe("12");
+    expect(brandIcon?.getAttribute("height")).toBe("12");
     expect(screen.getByText("1分12秒")).toBeTruthy();
+    expect(screen.getByTestId("subagent-live-status").textContent).toContain("正在思考下一步…");
+
+    // Collapsed by default: trace rows hidden, footer controls stay accessible.
+    expect(screen.queryByTestId("subagent-trace-list")).toBeNull();
+    expect(screen.queryByText("llm-settings-storage.ts")).toBeNull();
+    expect(screen.getByRole("button", { name: "追加指令" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "停止子任务" })).toBeTruthy();
+
+    const toggleBtn = screen.getByRole("button", { name: "查看 43 次工具调用" });
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+    const headerToggle = screen.getByRole("button", { name: "展开工具调用明细" });
+    expect(headerToggle.getAttribute("aria-expanded")).toBe("false");
+
+    // Expand via inline trigger: full trace appears and header toggle stays in sync.
+    fireEvent.click(toggleBtn);
+    expect(screen.getByTestId("subagent-trace-list")).toBeTruthy();
     expect(screen.getByText("并行调用 3 项")).toBeTruthy();
     expect(screen.getByText("read_file ×3")).toBeTruthy();
     expect(screen.getByText("llm-settings-storage.ts")).toBeTruthy();
-    expect(screen.getByTestId("subagent-live-status").textContent).toContain("正在思考下一步…");
+    expect(screen.getByRole("button", { name: "收起工具调用" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: "收起工具调用明细" }).getAttribute("aria-expanded")).toBe("true");
+
+    // Collapse via top-right header chevron: single shared state collapses cleanly.
+    fireEvent.click(screen.getByRole("button", { name: "收起工具调用明细" }));
+    expect(screen.queryByTestId("subagent-trace-list")).toBeNull();
+    expect(screen.getByRole("button", { name: "查看 43 次工具调用" }).getAttribute("aria-expanded")).toBe("false");
   });
 
   it("clamps long goals to 2 lines with an inline expand/collapse toggle", () => {
@@ -155,28 +179,35 @@ describe("SubagentPanelContent modern redesign", () => {
     expect(screen.getByRole("button", { name: "收起" })).toBeTruthy();
   });
 
-  it("folds trace history beyond 5 items and lets users reveal earlier steps", () => {
-    const stream = Array.from({ length: 8 }, (_, idx) => ({
-      at: idx + 1,
-      kind: "tool" as const,
-      text: `Read File("file-${idx + 1}.ts")`,
-    }));
+  it("keeps completed summary visible while collapsed and reveals full tool trace on demand", () => {
+    const stream = [
+      ...Array.from({ length: 8 }, (_, idx) => ({
+        at: idx + 1,
+        kind: "tool" as const,
+        text: `Read File("file-${idx + 1}.ts")`,
+      })),
+      { at: 9, kind: "summary" as const, text: "已完成 8 处关键文件审查" },
+    ];
 
     render(
       <SubagentPanelContent
         sessionId="sess-1"
-        subagents={[subagent({ status: "completed", stream })]}
+        subagents={[subagent({ status: "completed", toolCount: undefined, stream })]}
       />,
     );
 
+    // Summary is visible even when tool calls are collapsed by default.
+    expect(screen.getByText("已完成 8 处关键文件审查")).toBeTruthy();
     expect(screen.queryByText("file-1.ts")).toBeNull();
-    expect(screen.getByText("file-8.ts")).toBeTruthy();
+    expect(screen.queryByText("file-8.ts")).toBeNull();
 
-    const moreBtn = screen.getByRole("button", { name: "查看更早 3 条记录" });
-    fireEvent.click(moreBtn);
+    const toggle = screen.getByRole("button", { name: "查看 8 次工具调用" });
+    fireEvent.click(toggle);
 
+    // Expanding shows the complete trace directly without a second nested fold button.
     expect(screen.getByText("file-1.ts")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "收起更早记录" })).toBeTruthy();
+    expect(screen.getByText("file-8.ts")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "收起工具调用" })).toBeTruthy();
   });
 
   it("supports steering and stopping a running subagent with accessible footer controls", async () => {

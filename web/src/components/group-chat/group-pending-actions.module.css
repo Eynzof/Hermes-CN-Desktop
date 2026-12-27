@@ -16,8 +16,17 @@
 }
 
 .card[data-kind="approval"] {
-  border-color: var(--h-warn-border, var(--h-warn));
-  background: var(--h-warn-soft, var(--h-bg-soft));
+  border-color: var(--h-color-warning-border);
+  background: var(--h-color-warning-bg);
+}
+
+.card[data-kind="approval"] .head {
+  color: var(--h-color-warning-fg);
+}
+
+.card[data-kind="approval"] .command {
+  border-color: var(--h-line);
+  background: var(--h-bg-pane);
 }
 
 .card:focus-visible {

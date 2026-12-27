@@ -10,6 +10,7 @@ import { getGatewayClient } from "@/lib/gateway-client";
 import { applyGatewayEventAtom, chatRuntimeBySessionAtom } from "@/stores/chat";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { DetailRoute } from "./detail";
+import { SecretPromptDialog } from "./detail-prompts";
 
 vi.mock("@/components/chat/goose-composer", () => ({ GooseComposer: () => null }));
 vi.mock("@/components/chat/message-timeline", () => ({
@@ -81,4 +82,40 @@ it("单题不带题号和 question_id，提交后直接收起", async () => {
   submit();
   await waitFor(() => expect(cards()).toEqual([]));
   expect(request).toHaveBeenCalledWith("clarify.respond", { session_id: id, request_id: "one", answer: "继续" });
+});
+
+it("Sudo 与密钥弹窗使用 @hermes/icons 图标而非 emoji", () => {
+  const store = createStore();
+  const { container, rerender } = render(
+    <Provider store={store}>
+      <SecretPromptDialog
+        request={{
+          kind: "sudo",
+          requestId: "sudo-1",
+          sessionId: id,
+          command: "sudo launchctl list",
+        }}
+      />
+    </Provider>,
+  );
+  expect(container.textContent).toContain("需要 sudo 密码");
+  expect(container.textContent).not.toContain("🔒");
+  expect(container.querySelector("svg")).toBeTruthy();
+
+  rerender(
+    <Provider store={store}>
+      <SecretPromptDialog
+        request={{
+          kind: "secret",
+          requestId: "sec-1",
+          sessionId: id,
+          envVar: "OPENAI_API_KEY",
+          prompt: "填写模型 API Key",
+        }}
+      />
+    </Provider>,
+  );
+  expect(container.textContent).toContain("需要填写 OPENAI_API_KEY");
+  expect(container.textContent).not.toContain("🔒");
+  expect(container.querySelector("svg")).toBeTruthy();
 });

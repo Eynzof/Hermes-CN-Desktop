@@ -184,12 +184,12 @@
 .card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
   min-width: 0;
-  padding: 12px;
+  padding: 8px 12px;
   border: 1px solid var(--h-line-soft);
   border-radius: var(--h-radius-md);
-  background: var(--h-bg-soft);
+  background: var(--h-bg-rail-pane);
   transition: border-color 0.14s ease;
 }
 
@@ -280,6 +280,9 @@
   font-weight: 500;
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.goal[data-interactive="true"] {
   cursor: pointer;
 }
 
@@ -329,6 +332,7 @@
 }
 
 .modelBrandIcon {
+  display: block;
   flex: 0 0 auto;
 }
 
@@ -422,32 +426,46 @@
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  max-height: 280px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-top: 4px;
   margin-left: 8px;
   padding-left: 12px;
   border-left: 1px solid var(--h-line);
 }
 
-.traceMoreBtn {
-  align-self: flex-start;
+.traceToggleBtn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  height: 24px;
   padding: 0 4px;
-  height: 20px;
   border: 0;
   border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-3);
   font-family: var(--h-font-ui);
-  font-size: 11px;
-  line-height: 1.4;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
   transition: color 0.14s ease, background-color 0.14s ease;
 }
 
-.traceMoreBtn:hover {
+.traceToggleBtn:hover {
   background: var(--h-fill-subtle);
   color: var(--h-text);
+}
+
+.traceToggleLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .traceRow {
@@ -514,7 +532,7 @@
   gap: 8px;
   min-width: 0;
   min-height: 20px;
-  padding-top: 4px;
+  padding-left: 24px;
 }
 
 .liveSpin {
@@ -697,11 +715,29 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  margin-top: 4px;
   padding-top: 8px;
   border-top: 1px solid var(--h-line-soft);
 }
 
+.controlRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.controlLeading {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+}
+
 .controlButtons {
+  flex: 0 0 auto;
+  margin-left: auto;
   display: flex;
   align-items: center;
   justify-content: flex-end;
