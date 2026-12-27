@@ -116,31 +116,42 @@
   filter: brightness(0.95);
 }
 
-.iconBtn {
-  height: 28px;
-  min-width: 28px;
-  padding: 0 4px;
-  border: 1px solid transparent;
-  border-radius: var(--h-radius-sm);
-  background: transparent;
+.trailingActionBtn {
+  height: 36px;
+  min-width: 36px;
+  padding: 0;
+  border: 1px solid var(--h-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--h-bg-pane) 78%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--h-shadow-rest);
   color: var(--h-text-2);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
   cursor: pointer;
-  transition: color 0.12s, background-color 0.12s;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
+  transition: color 0.12s, background-color 0.12s, border-color 0.12s;
 }
 
-.iconBtn:hover {
+.trailingActionBtn[data-has-badge="true"] {
+  padding: 0 8px;
+}
+
+.trailingActionBtn:hover {
   color: var(--h-text);
-  background: var(--h-fill-subtle);
+  background: var(--h-bg-elevated);
+  border-color: var(--h-line-strong);
 }
 
-.iconBtn[data-active="true"],
-.iconBtn[data-state="open"] {
+.trailingActionBtn[data-active="true"],
+.trailingActionBtn[data-state="open"] {
   color: var(--h-text);
   background: var(--h-fill-selected);
+  border-color: var(--h-line-strong);
 }
 
 .subagentBadge {

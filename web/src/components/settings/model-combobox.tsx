@@ -105,7 +105,7 @@ export function ModelCombobox({
               model={open ? query || value : value}
               provider={provider}
               baseUrl={baseUrl}
-              size={16}
+              size={12}
               className={s.inputIcon}
               aria-hidden="true"
             />
@@ -157,7 +157,7 @@ export function ModelCombobox({
                   model={query}
                   provider={provider}
                   baseUrl={baseUrl}
-                  size={16}
+                  size={12}
                   className={s.optionIcon}
                   aria-hidden="true"
                 />
@@ -181,7 +181,7 @@ export function ModelCombobox({
                     model={id}
                     provider={provider}
                     baseUrl={baseUrl}
-                    size={16}
+                    size={12}
                     className={s.optionIcon}
                     aria-hidden="true"
                   />

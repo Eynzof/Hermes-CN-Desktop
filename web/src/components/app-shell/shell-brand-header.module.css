@@ -1,33 +1,31 @@
-/* Compact brand lockup + UI version pill + dynamic upgrade widget at top of Rail 2. */
+/* Single-row brand lockup + UI version pill + inline upgrade widget in the 44px top strip above Rail 2. */
 
 .header {
-  flex: 0 0 auto;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 12px 8px;
-  border-bottom: 1px solid var(--h-line-soft);
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 4px;
+  padding: 0 8px 0 4px;
+  overflow: hidden;
   user-select: none;
   -webkit-app-region: drag;
-}
-
-.topRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
+  box-sizing: border-box;
 }
 
 .brand {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   color: var(--h-text);
   text-decoration: none;
   border-radius: var(--h-radius-sm);
+  overflow: hidden;
   -webkit-app-region: no-drag;
 }
 
@@ -36,32 +34,20 @@
   display: block;
 }
 
-.brandText {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-}
-
-.brandTitleRow {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
 .wordmark {
+  flex: 0 0 auto;
   font-family: var(--h-font-ui);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: -0.015em;
-  line-height: 1.25;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
   white-space: nowrap;
   color: var(--h-text);
 }
 
 .edition {
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   height: 16px;
@@ -71,61 +57,17 @@
   background: var(--h-bg-pane);
   color: var(--h-text-3);
   font-family: var(--h-font-ui);
-  font-size: 9.5px;
+  font-size: 9px;
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
-}
-
-.site {
-  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--h-text-3);
-  font-family: var(--h-font-ui);
-  font-size: 10px;
-  line-height: 1.25;
-  transition: color 0.12s;
 }
 
-.brand:hover .site {
+.brand:hover .edition {
   color: var(--h-text-2);
-}
-
-.pinBtn {
-  flex: 0 0 auto;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: var(--h-radius-sm);
-  background: transparent;
-  color: var(--h-text-3);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  -webkit-app-region: no-drag;
-  transition: color 0.12s, background-color 0.12s, border-color 0.12s;
-}
-
-.pinBtn:hover {
-  color: var(--h-text);
-  background: var(--h-fill-subtle);
-}
-
-.pinBtn[data-pinned="false"] {
-  color: var(--h-text);
-  background: var(--h-fill-selected);
-}
-
-.versionRow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  -webkit-app-region: no-drag;
+  border-color: var(--h-line-strong);
 }
 
 .versionPill {
@@ -133,17 +75,19 @@
   display: inline-flex;
   align-items: center;
   height: 20px;
-  padding: 0 8px;
+  padding: 0 4px;
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-pill);
   background: var(--h-bg-pane);
   color: var(--h-text-2);
   font-family: var(--h-font-mono);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   line-height: 1;
+  white-space: nowrap;
   text-decoration: none;
+  -webkit-app-region: no-drag;
   transition: color 0.12s, background-color 0.12s, border-color 0.12s;
 }
 
@@ -154,23 +98,25 @@
 }
 
 .updateWidget {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   height: 20px;
-  padding: 0 8px;
+  padding: 0 4px;
   border: 1px solid var(--h-color-info-border);
   border-radius: var(--h-radius-pill);
   background: var(--h-color-info-bg);
   color: var(--h-color-info-fg);
   font-family: var(--h-font-ui);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1;
+  white-space: nowrap;
   text-decoration: none;
+  -webkit-app-region: no-drag;
   transition: filter 0.12s, border-color 0.12s, background-color 0.12s;
 }
 

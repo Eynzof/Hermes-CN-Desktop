@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AiTurboIcon,
   ChatMoreIcon,
@@ -8,6 +9,7 @@ import {
 } from "@hermes/icons";
 import { Popover } from "@hermes/shared-ui";
 import type { ConversationWidthMode } from "@/stores/ui";
+import { useShellToolbarSlot } from "@/components/app-shell/shell-toolbar-slot-context";
 import { SessionYoloToggle } from "@/components/chat/approval";
 import { ConversationWidthControl } from "@/components/chat/conversation-width-control";
 import { onWindowDragMouseDown } from "@/lib/window-drag";
@@ -49,8 +51,99 @@ export function ChatFrostedHeader({
   onToggleCheckpoints,
 }: ChatFrostedHeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const toolbarSlot = useShellToolbarSlot();
 
   const showYoloPill = sessionYolo.globalYolo || sessionYolo.sessionYolo;
+
+  const trailingActions = (
+    <>
+      <Popover.Root open={menuOpen} onOpenChange={setMenuOpen}>
+        <Popover.Trigger asChild>
+          <button
+            type="button"
+            className={s.trailingActionBtn}
+            data-testid="chat-options-menu-trigger"
+            data-active={menuOpen || checkpointsOpen ? "true" : undefined}
+            aria-label="会话选项"
+            title="会话选项（审批模式 / 阅读宽度 / 文件检查点）"
+            data-no-drag
+          >
+            <ChatMoreIcon size={20} aria-hidden="true" />
+          </button>
+        </Popover.Trigger>
+
+        <Popover.Portal>
+          <Popover.Content
+            className={s.optionsPopover}
+            data-testid="chat-options-popover"
+            side="bottom"
+            align="end"
+            sideOffset={8}
+          >
+            <div className={s.optionRow}>
+              <span className={s.optionLabel}>审批模式</span>
+              <SessionYoloToggle
+                sessionYolo={sessionYolo.sessionYolo}
+                globalYolo={sessionYolo.globalYolo}
+                busy={sessionYolo.busy}
+                unsupported={sessionYolo.unsupported}
+                onToggle={sessionYolo.onToggle}
+                onOpenGlobalSettings={() => {
+                  setMenuOpen(false);
+                  sessionYolo.onOpenGlobalSettings();
+                }}
+              />
+            </div>
+
+            <div className={s.optionRow}>
+              <span className={s.optionLabel}>阅读宽度</span>
+              <ConversationWidthControl
+                value={conversationWidthMode}
+                onChange={onConversationWidthChange}
+              />
+            </div>
+
+            <div className={s.divider} role="separator" />
+
+            <button
+              type="button"
+              className={s.menuActionBtn}
+              data-testid="topbar-checkpoints-btn"
+              data-active={checkpointsOpen ? "true" : undefined}
+              aria-pressed={checkpointsOpen}
+              onClick={() => {
+                setMenuOpen(false);
+                onToggleCheckpoints();
+              }}
+            >
+              <SysClockIcon size={16} aria-hidden="true" />
+              <span>文件检查点</span>
+            </button>
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
+
+      <button
+        type="button"
+        className={s.trailingActionBtn}
+        data-testid="topbar-preview-rail-btn"
+        data-active={previewOpen ? "true" : undefined}
+        data-has-badge={subagentActive > 0 ? "true" : undefined}
+        aria-label="预览面板"
+        aria-pressed={previewOpen}
+        title={previewToggleTitle}
+        onClick={onTogglePreview}
+        data-no-drag
+      >
+        <ChatPreviewRailIcon size={20} aria-hidden="true" />
+        {subagentActive > 0 ? (
+          <span className={s.subagentBadge} data-active="true" aria-hidden="true">
+            {subagentActive}
+          </span>
+        ) : null}
+      </button>
+    </>
+  );
 
   return (
     <header
@@ -112,89 +205,9 @@ export function ChatFrostedHeader({
             </button>
           ) : null}
 
-          <Popover.Root open={menuOpen} onOpenChange={setMenuOpen}>
-            <Popover.Trigger asChild>
-              <button
-                type="button"
-                className={s.iconBtn}
-                data-testid="chat-options-menu-trigger"
-                data-active={menuOpen || checkpointsOpen ? "true" : undefined}
-                aria-label="会话选项"
-                title="会话选项（审批模式 / 阅读宽度 / 文件检查点）"
-              >
-                <ChatMoreIcon size={16} aria-hidden="true" />
-              </button>
-            </Popover.Trigger>
-
-            <Popover.Portal>
-              <Popover.Content
-                className={s.optionsPopover}
-                data-testid="chat-options-popover"
-                side="bottom"
-                align="end"
-                sideOffset={8}
-              >
-                <div className={s.optionRow}>
-                  <span className={s.optionLabel}>审批模式</span>
-                  <SessionYoloToggle
-                    sessionYolo={sessionYolo.sessionYolo}
-                    globalYolo={sessionYolo.globalYolo}
-                    busy={sessionYolo.busy}
-                    unsupported={sessionYolo.unsupported}
-                    onToggle={sessionYolo.onToggle}
-                    onOpenGlobalSettings={() => {
-                      setMenuOpen(false);
-                      sessionYolo.onOpenGlobalSettings();
-                    }}
-                  />
-                </div>
-
-                <div className={s.optionRow}>
-                  <span className={s.optionLabel}>阅读宽度</span>
-                  <ConversationWidthControl
-                    value={conversationWidthMode}
-                    onChange={onConversationWidthChange}
-                  />
-                </div>
-
-                <div className={s.divider} role="separator" />
-
-                <button
-                  type="button"
-                  className={s.menuActionBtn}
-                  data-testid="topbar-checkpoints-btn"
-                  data-active={checkpointsOpen ? "true" : undefined}
-                  aria-pressed={checkpointsOpen}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onToggleCheckpoints();
-                  }}
-                >
-                  <SysClockIcon size={16} aria-hidden="true" />
-                  <span>文件检查点</span>
-                </button>
-              </Popover.Content>
-            </Popover.Portal>
-          </Popover.Root>
-
-          <button
-            type="button"
-            className={s.iconBtn}
-            data-testid="topbar-preview-rail-btn"
-            data-active={previewOpen ? "true" : undefined}
-            data-has-badge={subagentActive > 0 ? "true" : undefined}
-            aria-label="预览面板"
-            aria-pressed={previewOpen}
-            title={previewToggleTitle}
-            onClick={onTogglePreview}
-          >
-            <ChatPreviewRailIcon size={16} aria-hidden="true" />
-            {subagentActive > 0 ? (
-              <span className={s.subagentBadge} data-active="true" aria-hidden="true">
-                {subagentActive}
-              </span>
-            ) : null}
-          </button>
+          {toolbarSlot?.trailingSlot
+            ? createPortal(trailingActions, toolbarSlot.trailingSlot)
+            : trailingActions}
         </div>
       </div>
     </header>

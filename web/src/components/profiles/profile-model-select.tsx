@@ -96,7 +96,7 @@ export function ProfileModelSelect({
         <ModelBrandIcon
           model={selected?.model}
           provider={selected?.provider}
-          size={16}
+          size={12}
         />
       </span>
       <Select

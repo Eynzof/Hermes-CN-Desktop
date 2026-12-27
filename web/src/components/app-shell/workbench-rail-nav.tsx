@@ -26,16 +26,13 @@ import {
   NavArtifactsIcon,
   NavGroupsIcon,
   NavKanbanIcon,
-  SysGaugeIcon,
   UiSettingsIcon,
   UiSlidersIcon,
   type HermesIconComponent,
 } from "@hermes/icons";
-import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
 import { useGatewayRestartAction } from "@/hooks/use-gateway-restart";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import { useActiveProfileName } from "@/hooks/use-profiles";
-import { useSoftwareUpdate } from "@/hooks/use-software-update";
 import { useStatus } from "@/hooks/use-status";
 import { gatewayRestartTitle } from "@/lib/gateway-restart";
 import {
@@ -50,12 +47,6 @@ import {
 import { preloadRoute } from "@/lib/route-preload";
 import { runtime } from "@/lib/runtime";
 import { chatSessionSummaryMapAtom } from "@/lib/session-activity";
-import { showsUpdateIndicator } from "@/lib/software-update";
-import { onWindowDragMouseDown } from "@/lib/window-drag";
-import {
-  useFloatingSidebar,
-  useFloatingSidebarLock,
-} from "./floating-sidebar-context";
 import { TOP_TABS, topTabDestination, useActiveTopTab } from "./use-active-top-tab";
 import type { WorkbenchRailView } from "./workbench-chat-helpers";
 import s from "./workbench-rail-nav.module.css";
@@ -76,7 +67,7 @@ const RAIL_PRIMARY_DEFS: Record<RailNavItemId, RailPrimaryDef> = {
   kanban: { id: "kanban", label: "看板", icon: NavKanbanIcon, path: "/kanban" },
   artifacts: { id: "artifacts", label: "产物库", icon: NavArtifactsIcon, path: "/artifacts" },
   config: { id: "config", label: "配置", icon: UiSlidersIcon, path: "/models", topTab: "skills" },
-  advanced: { id: "advanced", label: "高级", icon: SysGaugeIcon, path: "/health", topTab: "advanced" },
+  advanced: { id: "advanced", label: "高级", icon: UiSettingsIcon, path: "/health", topTab: "advanced" },
 };
 
 const CONFIG_TAB_DEF = TOP_TABS.find((t) => t.id === "skills")!;
@@ -140,7 +131,7 @@ function SortableRailButton({
         data-active={active ? "true" : undefined}
         aria-label={item.label}
         aria-current={active ? "page" : undefined}
-        title={active ? `${item.label}（再次点击切换悬浮/固定）` : item.label}
+        title={item.label}
         onClick={onClick}
         onContextMenu={onContextMenu}
         onMouseEnter={onPreload}
@@ -184,18 +175,12 @@ export function WorkbenchRailNav({
   const activeProfile = useActiveProfileName();
   const gatewayRestart = useGatewayRestartAction();
   const { data: status, isError: statusError } = useStatus();
-  const { state: updateState, supported: updateSupported } = useSoftwareUpdate();
   const pendingMemorySummary = useMemoryPendingSummary();
   const pendingMemoryCount = pendingMemorySummary.data?.pendingCount ?? 0;
   const summaryBySession = useAtomValue(chatSessionSummaryMapAtom);
-  const { pinned, floatingOpen, togglePinned, openFloating } = useFloatingSidebar();
 
   const [order, setOrder] = useState<RailNavItemId[]>(readRailNavOrder);
-  const [draggingId, setDraggingId] = useState<RailNavItemId | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
-
-  useFloatingSidebarLock("rail-nav-dnd", draggingId !== null);
-  useFloatingSidebarLock("rail-nav-context-menu", contextMenu !== null);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -246,8 +231,6 @@ export function WorkbenchRailNav({
     ? `${kernelStatusText} · 外部 Hermes 的网关由它自己管理`
     : `${kernelStatusText} · ${gatewayRestartTitle(gatewayRestart.phase, gatewayRestart.message)}`;
 
-  const hasUpdateBadge = updateSupported && showsUpdateIndicator(updateState);
-
   const isPrimaryActive = useCallback(
     (item: RailPrimaryDef): boolean => {
       const p = location.pathname;
@@ -283,17 +266,6 @@ export function WorkbenchRailNav({
   );
 
   const handlePrimaryClick = (item: RailPrimaryDef) => {
-    const active = isPrimaryActive(item);
-    if (active) {
-      // Re-clicking the currently active Rail 1 icon toggles Fixed Docked <-> Floating Card.
-      togglePinned({ keepOpenOnUnpin: true });
-      return;
-    }
-
-    if (!pinned) {
-      openFloating();
-    }
-
     if (item.id === "chats") {
       onSelectRailView("chats");
       if (location.pathname !== "/" && !location.pathname.startsWith("/tasks/")) {
@@ -305,16 +277,16 @@ export function WorkbenchRailNav({
     if (item.railView) {
       onSelectRailView(item.railView);
     }
-    navigate(destinationFor(item));
+    if (!isPrimaryActive(item)) {
+      navigate(destinationFor(item));
+    }
   };
 
-  const handleDragStart = (event: DragStartEvent) => {
+  const handleDragStart = (_event: DragStartEvent) => {
     setContextMenu(null);
-    setDraggingId(event.active.id as RailNavItemId);
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
-    setDraggingId(null);
     const { active, over } = event;
     if (!over || active.id === over.id) return;
     setOrder((prev) => {
@@ -328,9 +300,7 @@ export function WorkbenchRailNav({
     });
   };
 
-  const handleDragCancel = (_event: DragCancelEvent) => {
-    setDraggingId(null);
-  };
+  const handleDragCancel = (_event: DragCancelEvent) => {};
 
   const handleOpenContextMenu = (event: MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
@@ -342,30 +312,11 @@ export function WorkbenchRailNav({
     setContextMenu(null);
   };
 
-  const showCollapsedBrand = !pinned && !floatingOpen;
-
   return (
     <div
       className={s.rail}
       data-testid="workbench-rail-nav"
-      data-window-drag
-      onMouseDown={onWindowDragMouseDown}
     >
-      {showCollapsedBrand ? (
-        <button
-          type="button"
-          className={s.collapsedLogoBtn}
-          data-testid="rail-collapsed-logo"
-          aria-label="Hermes Agent"
-          title={hasUpdateBadge ? "Hermes Agent · 有可用更新" : "Hermes Agent"}
-          onClick={() => openFloating()}
-          data-no-drag
-        >
-          <HermesLogoMark size={24} />
-          {hasUpdateBadge ? <span className={s.railUpdateDot} aria-hidden="true" /> : null}
-        </button>
-      ) : null}
-
       <DndContext
         sensors={sensors}
         collisionDetection={closestCenter}
@@ -432,25 +383,6 @@ export function WorkbenchRailNav({
             data-tone={kernelTone}
             aria-hidden="true"
           />
-        </button>
-
-        <button
-          type="button"
-          className={s.railBtn}
-          data-rail-action="settings"
-          data-active={
-            location.pathname.startsWith("/common") || location.pathname.startsWith("/settings")
-              ? "true"
-              : undefined
-          }
-          aria-label="设置"
-          title="偏好设置"
-          onClick={() => navigate("/settings")}
-        >
-          <UiSettingsIcon size={16} aria-hidden="true" />
-          <span className={s.railBtnLabel} aria-hidden="true">
-            设置
-          </span>
         </button>
       </div>
 

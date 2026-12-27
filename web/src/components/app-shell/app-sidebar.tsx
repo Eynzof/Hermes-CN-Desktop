@@ -8,7 +8,6 @@ import { WorkbenchSidebar } from "./workbench-sidebar";
 import { CapabilitySidebar } from "./capability-sidebar";
 import { AdvancedSidebar } from "./advanced-sidebar";
 import { ShellBrandHeader } from "./shell-brand-header";
-import { useFloatingSidebar } from "./floating-sidebar-context";
 import type { WorkbenchRailView } from "./workbench-chat-helpers";
 import s from "./app-shell.module.css";
 
@@ -16,13 +15,6 @@ export function AppSidebar() {
   const location = useLocation();
   const activeTab = useActiveTopTab();
   const { agents } = useAgents();
-  const {
-    pinned,
-    floatingOpen,
-    paneVisible,
-    handleZoneMouseEnter,
-    handleZoneMouseLeave,
-  } = useFloatingSidebar();
 
   const [manualRailView, setManualRailView] = useState<WorkbenchRailView | null>(null);
 
@@ -58,24 +50,35 @@ export function AppSidebar() {
 
   return (
     <>
-      <WorkbenchRailNav
-        activeRailView={activeRailView}
-        onSelectRailView={setManualRailView}
-      />
-
-      {paneVisible ? (
+      <div
+        className={s.sidebarTopStrip}
+        data-testid="shell-sidebar-top-strip"
+        data-tauri-drag-region
+        data-window-drag
+      >
         <div
-          className={pinned ? s.dockedPane : s.floatingCard}
-          data-testid={pinned ? "shell-docked-pane" : "shell-floating-card"}
-          data-sidebar-mode={pinned ? "docked" : "floating"}
-          data-open={pinned || floatingOpen ? "true" : "false"}
-          onMouseEnter={!pinned ? handleZoneMouseEnter : undefined}
-          onMouseLeave={!pinned ? handleZoneMouseLeave : undefined}
+          className={s.trafficLightZone}
+          data-testid="shell-traffic-light-zone"
+          data-tauri-drag-region
+          aria-hidden="true"
+        />
+        <ShellBrandHeader />
+      </div>
+
+      <div className={s.sidebarBody} data-testid="shell-sidebar-body">
+        <WorkbenchRailNav
+          activeRailView={activeRailView}
+          onSelectRailView={setManualRailView}
+        />
+
+        <div
+          className={s.dockedPane}
+          data-testid="shell-docked-pane"
+          data-sidebar-mode="docked"
         >
-          <ShellBrandHeader />
           <div className={s.paneContent}>{renderPaneBody()}</div>
         </div>
-      ) : null}
+      </div>
     </>
   );
 }

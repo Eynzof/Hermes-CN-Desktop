@@ -27,7 +27,7 @@
   width: 100%;
   min-width: 0;
   height: 36px;
-  padding: 8px 12px 8px 36px;
+  padding: 8px 12px 8px 32px;
   background: var(--h-bg-input);
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-sm);

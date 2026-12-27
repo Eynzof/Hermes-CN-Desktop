@@ -8,7 +8,6 @@ import {
   UiSettingsIcon,
 } from "@hermes/icons";
 import type { SessionFolder } from "@/lib/session-folders";
-import { useFloatingSidebarLock } from "./floating-sidebar-context";
 import s from "./folder-row-menu.module.css";
 
 export interface FolderRowMenuAnchor {
@@ -40,8 +39,6 @@ export function FolderRowMenu({
 }: FolderRowMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
-
-  useFloatingSidebarLock("workbench-folder-row-menu", anchor !== null);
 
   useLayoutEffect(() => {
     if (!anchor) {

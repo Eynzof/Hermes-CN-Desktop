@@ -39,8 +39,8 @@
   /* Layered surface, subtle fill, border, and shadow defaults (keep non-modern themes intact). */
   --h-bg-chrome: var(--h-bg-pane);
   --h-bg-canvas: var(--h-bg-pane);
-  --h-bg-rail: var(--h-sidebar-stripe);
   --h-bg-rail-pane: var(--h-bg-chrome);
+  --h-bg-rail: var(--h-bg-rail-pane);
   --h-bg-elevated: var(--h-bg-pane);
   --h-bg-thumb: var(--h-bg-pane);
   --h-fill-subtle: var(--h-bg-soft);
@@ -87,7 +87,7 @@
   /* Neutral light: cool neutral chrome (#f5f5f6) + pure white canvas (#ffffff). */
   --h-bg-app: #f5f5f6;
   --h-bg-chrome: #f5f5f6;
-  --h-bg-rail: #efeff1;
+  --h-bg-rail: #f5f5f6;
   --h-bg-rail-pane: #f5f5f6;
   --h-bg-canvas: #ffffff;
   --h-bg-pane: #ffffff;
@@ -167,7 +167,7 @@
   /* Neutral dark: layered carbon surfaces, white primary action, no blue cast. */
   --h-bg-app: #111111;
   --h-bg-chrome: #0a0a0a;
-  --h-bg-rail: #101012;
+  --h-bg-rail: #141416;
   --h-bg-rail-pane: #141416;
   --h-bg-canvas: #111111;
   --h-bg-pane: #181818;

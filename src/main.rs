@@ -153,6 +153,45 @@ const MACOS_MENU_BACKGROUND: &str = "hermes-app-background";
 #[cfg(target_os = "macos")]
 const MACOS_MENU_PREFERENCES: &str = "hermes-app-preferences";
 
+/// Configure macOS unified-compact toolbar chrome on the main window so the
+/// native traffic-light controls keep their standard circular Liquid Glass form
+/// and sit vertically centered inside the 44px left top strip.
+#[cfg(target_os = "macos")]
+fn configure_macos_titlebar(window: &tauri::WebviewWindow) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSTitlebarSeparatorStyle, NSToolbar, NSWindow, NSWindowToolbarStyle};
+    use objc2_foundation::ns_string;
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        log::warn!("Skipping macOS titlebar configuration off main thread");
+        return;
+    };
+    let ns_window_ptr = match window.ns_window() {
+        Ok(ptr) if !ptr.is_null() => ptr,
+        Ok(_) => {
+            log::warn!("Main window returned null NSWindow pointer");
+            return;
+        }
+        Err(err) => {
+            log::warn!("Failed to access NSWindow for titlebar styling: {err}");
+            return;
+        }
+    };
+
+    // SAFETY: `ns_window_ptr` is a valid `NSWindow` pointer owned by the live
+    // Tauri window and we verified we are executing on the AppKit main thread.
+    unsafe {
+        let ns_window = &*(ns_window_ptr as *const NSWindow);
+        let toolbar = NSToolbar::initWithIdentifier(
+            mtm.alloc(),
+            ns_string!("cn.org.hermesagent.desktop.titlebar"),
+        );
+        ns_window.setToolbar(Some(&toolbar));
+        ns_window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
+        ns_window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+    }
+}
+
 /// Install a custom macOS application menu that preserves standard Edit/Window
 /// shortcuts while routing `⌘Q` through Hermes's always-on background policy.
 #[cfg(target_os = "macos")]
@@ -699,10 +738,15 @@ fn main() {
             #[cfg(target_os = "macos")]
             let window_builder = window_builder
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
-                .hidden_title(true);
+                .hidden_title(true)
+                .traffic_light_position(tauri::LogicalPosition::new(14.0, 28.0));
             // 开机自启时不弹主窗口，从托盘或 Dock 打开。Linux 的托盘不一定可见，照常显示。
             let start_hidden = launched_at_login && !cfg!(target_os = "linux");
-            window_builder.visible(!start_hidden).build()?;
+            let main_window = window_builder.visible(!start_hidden).build()?;
+            #[cfg(target_os = "macos")]
+            configure_macos_titlebar(&main_window);
+            #[cfg(not(target_os = "macos"))]
+            let _ = &main_window;
             if start_hidden {
                 tray::mark_hidden_to_tray();
             }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { formatHeroTimestamp } from "@/lib/format";
+import { HomeOrigamiWingArt } from "./home-origami-wing-art";
 import s from "./panel-hero.module.css";
 
 interface PanelHeroProps {
@@ -34,6 +35,7 @@ export function PanelHero({
 
   return (
     <div className={s.hero}>
+      <HomeOrigamiWingArt className={s.artwork} />
       <h1 className={s.title}>
         {lead}
         <em>{body}</em>

@@ -5,6 +5,7 @@ import { useCommandPalette } from "@/components/command-palette";
 import { ProfileSelector } from "@/components/sidebar/profile-selector";
 import { detectHostOS } from "@/lib/runtime";
 import { HelpMenu } from "./help-menu";
+import { useShellToolbarSlot } from "./shell-toolbar-slot-context";
 import s from "./shell-floating-toolbar.module.css";
 
 export interface ShellFloatingToolbarProps {
@@ -13,6 +14,7 @@ export interface ShellFloatingToolbarProps {
 
 export function ShellFloatingToolbar({ onWidthChange }: ShellFloatingToolbarProps) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const slot = useShellToolbarSlot();
   const { config: themeConfig, update: updateTheme } = useTheme();
   const { openCommandPalette } = useCommandPalette();
 
@@ -41,44 +43,57 @@ export function ShellFloatingToolbar({ onWidthChange }: ShellFloatingToolbarProp
   return (
     <div
       ref={rootRef}
-      className={s.toolbar}
-      data-testid="shell-floating-toolbar"
-      role="toolbar"
-      aria-label="全局快捷工具"
+      className={s.toolbarCluster}
+      data-testid="shell-top-right-cluster"
       data-no-drag
     >
-      <button
-        type="button"
-        className={s.iconBtn}
-        data-testid="floating-command-palette-trigger"
-        onClick={openCommandPalette}
-        title={`搜索命令、对话或文件 (${searchShortcut})`}
-        aria-label={`搜索命令、对话或文件 (${searchShortcut})`}
+      <div
+        className={s.toolbar}
+        data-testid="shell-floating-toolbar"
+        role="toolbar"
+        aria-label="全局快捷工具"
         data-no-drag
       >
-        <ChatSearchIcon size={16} aria-hidden="true" />
-      </button>
+        <button
+          type="button"
+          className={s.iconBtn}
+          data-testid="floating-command-palette-trigger"
+          onClick={openCommandPalette}
+          title={`搜索命令、对话或文件 (${searchShortcut})`}
+          aria-label={`搜索命令、对话或文件 (${searchShortcut})`}
+          data-no-drag
+        >
+          <ChatSearchIcon size={16} aria-hidden="true" />
+        </button>
 
-      <span className={s.sep} aria-hidden="true" />
+        <span className={s.sep} aria-hidden="true" />
 
-      <ProfileSelector variant="compact" />
+        <ProfileSelector variant="compact" />
 
-      <span className={s.sep} aria-hidden="true" />
+        <span className={s.sep} aria-hidden="true" />
 
-      <HelpMenu triggerClassName={s.iconBtn} />
+        <HelpMenu triggerClassName={s.iconBtn} />
 
-      <button
-        type="button"
-        className={s.iconBtn}
-        data-testid="floating-theme-toggle"
-        onClick={() => updateTheme({ theme: nextTheme })}
-        title={themeToggleLabel}
-        aria-label={themeToggleLabel}
-        data-theme-mode={themeConfig.theme}
+        <button
+          type="button"
+          className={s.iconBtn}
+          data-testid="floating-theme-toggle"
+          onClick={() => updateTheme({ theme: nextTheme })}
+          title={themeToggleLabel}
+          aria-label={themeToggleLabel}
+          data-theme-mode={themeConfig.theme}
+          data-no-drag
+        >
+          <ThemeIcon size={16} aria-hidden="true" />
+        </button>
+      </div>
+
+      <div
+        ref={slot?.setTrailingSlot}
+        className={s.trailingSlot}
+        data-testid="shell-floating-trailing-slot"
         data-no-drag
-      >
-        <ThemeIcon size={16} aria-hidden="true" />
-      </button>
+      />
     </div>
   );
 }

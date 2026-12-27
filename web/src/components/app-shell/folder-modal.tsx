@@ -11,7 +11,6 @@ import type {
   SessionFolderIcon,
 } from "@/lib/session-folders";
 import { WorkspacePickerModal } from "@/components/composer/workspace-picker";
-import { useFloatingSidebarLock } from "./floating-sidebar-context";
 import {
   FOLDER_COLOR_OPTIONS,
   FOLDER_ICON_OPTIONS,
@@ -54,8 +53,6 @@ export function FolderModal({
   );
   const [pickerOpen, setPickerOpen] = useState(false);
   const [error, setError] = useState("");
-
-  useFloatingSidebarLock("workbench-folder-modal", open || pickerOpen);
 
   useEffect(() => {
     if (!open) return;
@@ -318,7 +315,6 @@ export function FolderDeleteModal({
   onClose,
   onConfirm,
 }: FolderDeleteModalProps) {
-  useFloatingSidebarLock("workbench-folder-delete-modal", folder !== null);
   if (!folder) return null;
 
   return (

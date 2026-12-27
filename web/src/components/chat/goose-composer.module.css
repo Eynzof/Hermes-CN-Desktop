@@ -1321,8 +1321,8 @@
 }
 
 .mpProviderMark img {
-  width: 24px;
-  height: 24px;
+  width: 16px;
+  height: 16px;
   object-fit: contain;
 }
 
@@ -1586,37 +1586,6 @@ button.toolButton:hover:not(:disabled),
 .sessionWorkspace {
   composes: toolButton;
   cursor: default;
-}
-
-.workspaceClearButton {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: var(--h-button-height-xs);
-  height: var(--h-button-height-xs);
-  flex: 0 0 auto;
-  border: 0;
-  border-radius: var(--h-radius-xs);
-  background: var(--h-bg-soft);
-  color: var(--h-text-3);
-  cursor: pointer;
-  padding: 0;
-}
-
-.workspaceClearButton:hover:not(:disabled) {
-  background: var(--h-bg-chip);
-  color: var(--h-text);
-}
-
-.workspaceClearButton:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-.workspaceClearButton svg {
-  width: 12px;
-  height: 12px;
-  stroke-width: 2.2;
 }
 
 .toolButton span,
@@ -1995,19 +1964,10 @@ button.toolButton:hover:not(:disabled),
 }
 
 @container hermes-composer (max-width: 760px) {
-  .leftTools > button[data-selected-workspace] {
-    width: auto;
-    flex: 0 0 auto;
-    padding-inline: 4px;
-  }
-
-  .leftTools > button[data-selected-workspace] > span,
-  .leftTools > button[data-selected-workspace] > .workspaceFullName,
   .sessionWorkspace > .workspaceFullName {
     display: none;
   }
 
-  .leftTools > button[data-selected-workspace] > .workspaceCompactName,
   .sessionWorkspace > .workspaceCompactName {
     display: inline;
   }

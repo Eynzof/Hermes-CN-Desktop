@@ -1,6 +1,14 @@
 .hero {
-  padding: 40px 0 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 0 0 20px;
   border-bottom: 0;
+}
+
+.artwork {
+  margin-bottom: 16px;
 }
 
 .title {
@@ -24,6 +32,7 @@
   margin-top: 8px;
   display: flex;
   align-items: center;
+  justify-content: center;
   flex-wrap: wrap;
   gap: 12px;
   font-family: var(--h-font-ui);

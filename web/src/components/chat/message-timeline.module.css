@@ -19,6 +19,8 @@
   scrollbar-gutter: stable both-edges;
 }
 
+.scroll:focus, .scroll:focus-visible { outline: none; }
+
 .messages {
   width: 100%;
   max-width: var(--conversation-max-width, 780px);

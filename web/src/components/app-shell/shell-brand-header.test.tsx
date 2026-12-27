@@ -4,7 +4,6 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SoftwareUpdateState } from "@hermes/protocol";
 import { INITIAL_UPDATE_STATE } from "@/lib/software-update";
-import { FloatingSidebarProvider } from "./floating-sidebar-context";
 import { ShellBrandHeader } from "./shell-brand-header";
 
 const updateMock = vi.hoisted(() => ({
@@ -36,9 +35,7 @@ function renderHeader(
   };
   return render(
     <MemoryRouter initialEntries={["/"]}>
-      <FloatingSidebarProvider>
-        <ShellBrandHeader />
-      </FloatingSidebarProvider>
+      <ShellBrandHeader />
       <Routes>
         <Route path="*" element={<LocationEcho />} />
       </Routes>
@@ -53,13 +50,15 @@ describe("ShellBrandHeader", () => {
     updateMock.state = null;
   });
 
-  it("renders brand lockup and UI-only version pill linking to /updates without kernel version", () => {
+  it("renders single-line brand lockup with site URL in tooltip, UI-only version pill linking to /updates, and no pin button", () => {
     renderHeader("idle");
 
     const brand = screen.getByRole("link", { name: "打开 Hermes Agent 中文社区官网" });
     expect(brand.textContent).toContain("Hermes Agent");
     expect(brand.textContent).toContain("中文社区桌面版");
-    expect(brand.textContent).toContain("hermesagent.org.cn");
+    expect(brand.textContent).not.toContain("hermesagent.org.cn");
+    expect(brand.getAttribute("title")).toContain("hermesagent.org.cn");
+    expect(screen.queryByTestId("sidebar-pin-toggle")).toBeNull();
 
     const versionPill = screen.getByTestId("shell-version-pill");
     expect(versionPill.textContent).toBe("v1.0.6");

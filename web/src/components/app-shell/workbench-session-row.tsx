@@ -141,7 +141,7 @@ export function WorkbenchSessionRow({
         title={session.model}
       >
         {modelBrand !== "unknown" ? (
-          <ModelBrandIcon model={session.model} size={16} aria-hidden="true" />
+          <ModelBrandIcon model={session.model} size={12} aria-hidden="true" />
         ) : (
           <span className={r.brandFallbackBadge}>{modelFallbackLabel}</span>
         )}

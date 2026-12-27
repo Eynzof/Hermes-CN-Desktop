@@ -1,0 +1,84 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ShellToolbarSlotProvider } from "@/components/app-shell/shell-toolbar-slot-context";
+import { ShellFloatingToolbar } from "@/components/app-shell/shell-floating-toolbar";
+import { ChatFrostedHeader } from "./chat-frosted-header";
+
+vi.mock("@hermes/shared-ui", async () => {
+  const actual = await vi.importActual<typeof import("@hermes/shared-ui")>("@hermes/shared-ui");
+  return {
+    ...actual,
+    useTheme: () => ({
+      config: { theme: "light-modern" },
+      update: vi.fn(),
+    }),
+  };
+});
+
+vi.mock("@/components/command-palette", () => ({
+  useCommandPalette: () => ({ openCommandPalette: vi.fn() }),
+}));
+
+vi.mock("@/components/sidebar/profile-selector", () => ({
+  ProfileSelector: () => <button type="button">默认档案</button>,
+}));
+
+vi.mock("@/components/app-shell/help-menu", () => ({
+  HelpMenu: ({ triggerClassName }: { triggerClassName?: string }) => (
+    <button type="button" className={triggerClassName} aria-label="帮助">
+      ?
+    </button>
+  ),
+}));
+
+afterEach(cleanup);
+
+describe("ChatFrostedHeader + ShellFloatingToolbar top-right order", () => {
+  it("renders [global capsule] on the left, then [⋯] options trigger, then [◫] preview rail button on the far right", () => {
+    render(
+      <MemoryRouter initialEntries={["/tasks/s1"]}>
+        <ShellToolbarSlotProvider>
+          <ShellFloatingToolbar />
+          <ChatFrostedHeader
+            title="测试会话"
+            previewOpen={false}
+            previewToggleTitle="预览面板"
+            subagentActive={0}
+            onTogglePreview={vi.fn()}
+            sessionYolo={{
+              sessionYolo: false,
+              globalYolo: false,
+              busy: false,
+              unsupported: false,
+              onToggle: vi.fn(),
+              onOpenGlobalSettings: vi.fn(),
+            }}
+            conversationWidthMode="large"
+            onConversationWidthChange={vi.fn()}
+            checkpointsOpen={false}
+            onToggleCheckpoints={vi.fn()}
+          />
+        </ShellToolbarSlotProvider>
+      </MemoryRouter>,
+    );
+
+    const cluster = screen.getByTestId("shell-top-right-cluster");
+    const globalCapsule = screen.getByTestId("shell-floating-toolbar");
+    const moreBtn = screen.getByTestId("chat-options-menu-trigger");
+    const previewBtn = screen.getByTestId("topbar-preview-rail-btn");
+
+    expect(cluster.contains(globalCapsule)).toBe(true);
+    expect(cluster.contains(moreBtn)).toBe(true);
+    expect(cluster.contains(previewBtn)).toBe(true);
+
+    // Verify exact DOM order left-to-right: globalCapsule -> moreBtn -> previewBtn
+    expect(
+      Boolean(globalCapsule.compareDocumentPosition(moreBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    expect(
+      Boolean(moreBtn.compareDocumentPosition(previewBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+  });
+});

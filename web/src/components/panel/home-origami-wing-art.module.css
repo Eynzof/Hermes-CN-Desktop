@@ -1,0 +1,29 @@
+.svg {
+  display: block;
+  width: 256px;
+  max-width: 100%;
+  height: auto;
+  flex-shrink: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
+.ink {
+  stroke: var(--hermes-art-ink, #23272f);
+}
+
+.inkFill {
+  fill: var(--hermes-art-ink, #23272f);
+}
+
+.surface {
+  fill: var(--hermes-art-surface, #ffffff);
+}
+
+.tint {
+  fill: var(--hermes-art-tint, #eef0f4);
+}
+
+.accent {
+  stroke: var(--hermes-art-accent, #e06d44);
+}

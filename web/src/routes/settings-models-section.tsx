@@ -1735,7 +1735,7 @@ export function ModelsSection() {
               <p className={s.desc}>
                 管理模型服务商和 API Key。
                 {modelInfo && (
-                  <> 当前模型：<span className={s.inlineModelBadge}><ModelBrandIcon model={modelInfo.model} provider={modelInfo.provider} size={16} aria-hidden="true" /><b>{modelInfo.model}</b></span>（{modelInfo.provider}）</>
+                  <> 当前模型：<span className={s.inlineModelBadge}><ModelBrandIcon model={modelInfo.model} provider={modelInfo.provider} size={12} aria-hidden="true" /><b>{modelInfo.model}</b></span>（{modelInfo.provider}）</>
                 )}
                 {" · "}已配置 {configuredCount} 个，自定义 {customProviders.length} 个
               </p>

@@ -732,11 +732,11 @@ function ModelPickerBody({
     return (
       <span className={s.mpProviderMark} aria-hidden="true">
         {brand ? (
-          <ModelBrandIcon brand={brand} size={20} />
+          <ModelBrandIcon brand={brand} size={16} />
         ) : candidate.iconUrl ? (
           <img src={candidate.iconUrl} alt="" />
         ) : (
-          <ModelBrandIcon brand="unknown" size={20} />
+          <ModelBrandIcon brand="unknown" size={16} />
         )}
       </span>
     );
@@ -956,7 +956,7 @@ function ModelPickerBody({
             <ModelBrandIcon
               model={currentSelection.model}
               provider={currentSelection.provider}
-              size={16}
+              size={12}
               className={s.mpCurrentBrandIcon}
               aria-hidden="true"
             />
