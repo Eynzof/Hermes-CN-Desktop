@@ -210,6 +210,153 @@ describe("ApprovalCard — file_diff, runs_on + boundary, why, and graceful degr
   });
 });
 
+describe("ApprovalCard — long command collapse & syntax preview", () => {
+  it("renders short commands (<= 12 lines) in full with no collapse button", () => {
+    const shortCmd = [
+      "set -euo pipefail",
+      "echo 'starting check'",
+      "pnpm run typecheck",
+      "pnpm run test:unit",
+      "echo 'done'",
+    ].join("\n");
+
+    const approval: PendingApproval = {
+      requestId: "req-short-cmd",
+      sessionId: "sess-1",
+      command: shortCmd,
+      reason: "Run local verification checks",
+    };
+
+    render(
+      <Wrapper>
+        <ApprovalCard approval={approval} />
+      </Wrapper>,
+    );
+
+    const cmdBox = screen.getByTestId("approval-command");
+    expect(cmdBox.getAttribute("data-collapsed")).toBeNull();
+    expect(cmdBox.textContent).toBe(shortCmd);
+    expect(screen.queryByTestId("approval-command-toggle")).toBeNull();
+  });
+
+  it("collapses a 40-line command by default to 8 preview lines and toggles expand/collapse", () => {
+    const lines = Array.from({ length: 40 }, (_, i) => `echo "step_${i + 1}"`);
+    const longCmd = lines.join("\n");
+
+    const approval: PendingApproval = {
+      requestId: "req-long-40",
+      sessionId: "sess-1",
+      command: longCmd,
+      reason: "Multi-step deployment script",
+    };
+
+    render(
+      <Wrapper>
+        <ApprovalCard approval={approval} />
+      </Wrapper>,
+    );
+
+    const cmdBox = screen.getByTestId("approval-command");
+    const toggle = screen.getByTestId("approval-command-toggle");
+
+    // Collapsed by default at 8 lines.
+    expect(cmdBox.getAttribute("data-collapsed")).toBe("true");
+    expect(cmdBox.textContent).toContain('echo "step_1"');
+    expect(cmdBox.textContent).toContain('echo "step_8"');
+    expect(cmdBox.textContent).not.toContain('echo "step_9"');
+    expect(cmdBox.textContent).not.toContain('echo "step_40"');
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toContain("展开完整命令（共 40 行）");
+
+    // Approve / Reject buttons stay rendered right below.
+    expect(screen.getByRole("button", { name: "允许执行" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "拒绝" })).toBeTruthy();
+
+    // Expand shows all 40 lines.
+    fireEvent.click(toggle);
+    expect(cmdBox.getAttribute("data-collapsed")).toBeNull();
+    expect(cmdBox.getAttribute("data-expanded")).toBe("true");
+    expect(cmdBox.textContent).toContain('echo "step_9"');
+    expect(cmdBox.textContent).toContain('echo "step_40"');
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.textContent).toContain("收起命令");
+
+    // Collapse hides tail lines again.
+    fireEvent.click(toggle);
+    expect(cmdBox.getAttribute("data-collapsed")).toBe("true");
+    expect(cmdBox.textContent).not.toContain('echo "step_40"');
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toContain("展开完整命令（共 40 行）");
+  });
+
+  it("collapses a >700 character single-line command and expands on click", () => {
+    const tailMarker = "FINAL_TAIL_TOKEN_999";
+    const longSingleLine = `python3 -c "${"x=1;".repeat(200)}${tailMarker}"`;
+    expect(longSingleLine.length).toBeGreaterThan(700);
+
+    const approval: PendingApproval = {
+      requestId: "req-long-single",
+      sessionId: "sess-1",
+      command: longSingleLine,
+    };
+
+    render(
+      <Wrapper>
+        <ApprovalCard approval={approval} />
+      </Wrapper>,
+    );
+
+    const cmdBox = screen.getByTestId("approval-command");
+    const toggle = screen.getByTestId("approval-command-toggle");
+    expect(cmdBox.getAttribute("data-collapsed")).toBe("true");
+    expect(cmdBox.textContent).not.toContain(tailMarker);
+    expect(toggle.textContent).toContain("展开完整命令");
+
+    fireEvent.click(toggle);
+    expect(cmdBox.textContent).toContain(tailMarker);
+    expect(toggle.textContent).toContain("收起命令");
+  });
+
+  it("highlights a 50-line Python heredoc command while keeping it collapsed by default", async () => {
+    const heredocLines = [
+      "python3 - <<'EOF'",
+      "import json",
+      "from pathlib import Path",
+      "",
+      "def inspect_logs(root: str) -> dict:",
+      "    # scan log summaries",
+      '    summary = {"ok": 0, "err": 0}',
+      "    for idx in range(40):",
+      ...Array.from({ length: 41 }, (_, idx) => `        summary["ok"] += ${idx + 1}`),
+      "EOF",
+    ];
+    expect(heredocLines).toHaveLength(50);
+
+    const approval: PendingApproval = {
+      requestId: "req-heredoc-50",
+      sessionId: "sess-1",
+      command: heredocLines.join("\n"),
+      reason: "Analyze recent session logs",
+    };
+
+    render(
+      <Wrapper>
+        <ApprovalCard approval={approval} />
+      </Wrapper>,
+    );
+
+    const cmdBox = screen.getByTestId("approval-command");
+    const toggle = screen.getByTestId("approval-command-toggle");
+    expect(toggle.textContent).toContain("展开完整命令（共 50 行）");
+    expect(cmdBox.getAttribute("data-collapsed")).toBe("true");
+
+    await waitFor(() => {
+      expect(cmdBox.querySelectorAll("span[data-syn]").length).toBeGreaterThan(0);
+    });
+    expect(cmdBox.querySelector('span[data-syn="keyword"]')?.textContent).toBe("import");
+  });
+});
+
 describe("ApprovalCard — expired approval save-as-rule (all 8 statuses)", () => {
   const ALL_STATUSES: ApprovalSaveRuleStatus[] = [
     "saved",

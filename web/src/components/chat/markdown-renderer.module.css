@@ -135,7 +135,7 @@
   border: 1px solid var(--h-line-soft);
   border-radius: var(--h-radius-xs);
   background: var(--h-bg-code);
-  color: var(--h-text-2);
+  color: var(--h-text);
 }
 
 .markdownRoot :where([data-streamdown="code-block-header"]) {
@@ -173,6 +173,30 @@
 
 .markdownRoot :where(pre code > span) {
   display: block;
+}
+
+/* Lezer / CodeMirror token syntax highlighting (reuses shared --cm-syn-* palette
+   from packages/shared-ui/src/tokens/semantic.css across light & dark themes). */
+.markdownRoot :where([data-streamdown="code-block-body"] span[data-syn]) {
+  color: var(--sdm-c, inherit);
+}
+
+.markdownRoot :where([data-streamdown="code-block-body"] span[data-syn="comment"]),
+.markdownRoot :where([data-streamdown="code-block-body"] span[data-syn="emphasis"]) {
+  font-style: italic;
+}
+
+.markdownRoot :where([data-streamdown="code-block-body"] span[data-syn="heading"]),
+.markdownRoot :where([data-streamdown="code-block-body"] span[data-syn="strong"]) {
+  font-weight: 600;
+}
+
+.markdownRoot :where([data-streamdown="code-block-body"] span[data-syn="link"]) {
+  text-decoration: underline;
+}
+
+.markdownRoot :where([data-streamdown="code-block-body"] span[data-syn="strikethrough"]) {
+  text-decoration: line-through;
 }
 
 :global(#root) .markdownRoot,

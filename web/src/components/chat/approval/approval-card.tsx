@@ -16,6 +16,7 @@ import {
 import { getGatewayClient } from "@/lib/gateway-client";
 import { useGateway } from "@/hooks/use-gateway";
 import { removeApprovalAtom, type PendingApproval } from "@/stores/chat";
+import { ApprovalCommandView } from "./approval-command";
 import { ApprovalFileDiffView } from "./approval-file-diff";
 import { ApprovalRunsOn } from "./approval-runs-on";
 import s from "./approval-card.module.css";
@@ -244,11 +245,7 @@ export function ApprovalCard({
 
       {approval.fileDiff ? <ApprovalFileDiffView fileDiff={approval.fileDiff} /> : null}
 
-      {showCommandBox ? (
-        <div className={s.commandBox} data-testid="approval-command">
-          {approval.command}
-        </div>
-      ) : null}
+      {showCommandBox ? <ApprovalCommandView command={approval.command} /> : null}
 
       {showReason ? <p className={s.reason}>{approval.reason}</p> : null}
 
