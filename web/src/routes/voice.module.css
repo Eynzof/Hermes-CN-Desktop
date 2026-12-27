@@ -306,8 +306,8 @@
   height: var(--h-switch-thumb-size);
   border-radius: 50%;
   background: #fff;
-  transform: translateY(-50%);
-  transition: left 0.14s;
+  transform: translate3d(0, -50%, 0);
+  transition: transform 0.14s ease, background-color 0.14s ease;
 }
 
 .toggle[data-on="true"] {
@@ -316,7 +316,7 @@
 }
 
 .toggle[data-on="true"]::after {
-  left: 16px;
+  transform: translate3d(12px, -50%, 0);
   background: var(--h-accent-contrast);
 }
 

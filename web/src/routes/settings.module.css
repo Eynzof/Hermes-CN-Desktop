@@ -872,11 +872,11 @@
   border-radius: 50%;
   background: #fff;
   box-shadow: var(--h-shadow-thumb);
-  transform: translateY(-50%);
-  transition: left 0.15s, background-color 0.15s;
+  transform: translate3d(0, -50%, 0);
+  transition: transform 0.15s ease, background-color 0.15s ease;
 }
 .toggle[data-on="true"] .toggleThumb {
-  left: 16px;
+  transform: translate3d(12px, -50%, 0);
   background: var(--h-accent-contrast);
 }
 
@@ -2784,7 +2784,7 @@
   font-size: 12px;
 }
 
-/* 配置面板右上角的「前往官网」按钮：主要行动点，流动渐变高亮。
+/* 配置面板右上角的「前往官网」按钮：主要行动点。
    用 button.类名 提升特异性，压过 shared-ui Button 的底色。 */
 button.providerWebsiteButton {
   padding: 8px 20px;
@@ -2793,30 +2793,9 @@ button.providerWebsiteButton {
   border: none;
   color: var(--h-accent-contrast);
   background: var(--h-accent);
-  background-size: 220% 100%;
-  background-position: 0% 50%;
-  animation: providerWebsiteFlow 3.6s ease-in-out infinite;
 }
 button.providerWebsiteButton:hover {
   filter: brightness(1.06);
-}
-
-@keyframes providerWebsiteFlow {
-  0% {
-    background-position: 0% 50%;
-  }
-  50% {
-    background-position: 100% 50%;
-  }
-  100% {
-    background-position: 0% 50%;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  button.providerWebsiteButton {
-    animation: none;
-  }
 }
 
 .providerPresetPanel {

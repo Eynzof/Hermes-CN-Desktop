@@ -18,6 +18,7 @@ import {
   assistantAvatarDataUrlAtom,
   assistantDisplayNameAtom,
   composerSubmitShortcutAtom,
+  discreteWheelSmoothAtom,
   normalizeAssistantDisplayName,
   notifyOnApprovalAtom,
   notifyOnCompleteAtom,
@@ -42,6 +43,7 @@ import {
 import { buildNestedConfigUpdate, mergeConfigUpdate } from "@/lib/config-update";
 import { composerModifiedEnterLabel, type ComposerSubmitShortcut } from "@/lib/composer-submit-shortcut";
 import { TELEMETRY_PRIVACY_URL, TELEMETRY_SETTINGS_SUMMARY } from "@/lib/telemetry";
+import { detectHostOS } from "@/lib/runtime";
 import { BlobAvatar } from "@/components/bots/blob-avatar";
 import { ArtifactSandboxOfflineSetting } from "@/components/artifacts/artifact-sandbox-setting";
 import s from "../settings.module.css";
@@ -49,7 +51,9 @@ import { RadioGroup, Row, getNestedValue, type SettingsSectionProps } from "./sh
 
 export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
   const [showReasoning, setShowReasoning] = useAtom(showReasoningAtom);
+  const [discreteWheelSmooth, setDiscreteWheelSmooth] = useAtom(discreteWheelSmoothAtom);
   const [telemetryEnabled, setTelemetryEnabled] = useAtom(telemetryEnabledAtom);
+  const isMac = detectHostOS() === "macos";
   const [composerSubmitShortcut, setComposerSubmitShortcut] = useAtom(composerSubmitShortcutAtom);
   const [assistantDisplayName, setAssistantDisplayName] = useAtom(assistantDisplayNameAtom);
   const [assistantAvatarDataUrl, setAssistantAvatarDataUrl] = useAtom(assistantAvatarDataUrlAtom);
@@ -109,6 +113,19 @@ export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
             <Row label="开机自启" sub={autostart.note || "登录系统后自动启动，不弹出窗口，从托盘图标打开"} right={
               <RadioGroup value={autostart.enabled ? "on" : "off"} options={[{ value: "off", label: "关闭" }, { value: "on", label: "开启" }]} onChange={(v) => void autostart.setEnabled(v === "on")} />
             } />
+          )}
+          {isMac && (
+            <Row
+              label="鼠标滚轮无级平滑"
+              sub="仅在 macOS 对普通刻度滚轮鼠标生效；触控板、妙控鼠标及 Mos / LinearMouse 自动透传原生滚动，跟随系统“减弱动态效果”自动关闭。"
+              right={
+                <RadioGroup
+                  value={discreteWheelSmooth ? "on" : "off"}
+                  options={[{ value: "off", label: "关闭" }, { value: "on", label: "开启" }]}
+                  onChange={(v) => setDiscreteWheelSmooth(v === "on")}
+                />
+              }
+            />
           )}
         </div>
       </section>

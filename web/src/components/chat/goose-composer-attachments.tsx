@@ -137,7 +137,7 @@ export function AttachmentTray({
             <span className={s.attachmentDetail}>{attachmentDetail(attachment)}</span>
             {attachment.status === "uploading" ? (
               <span className={s.attachmentProgress} aria-hidden="true">
-                <span style={{ width: `${attachment.progress ?? 0}%` }} />
+                <span style={{ transform: `scaleX(${Math.max(0, Math.min(100, attachment.progress ?? 0)) / 100})` }} />
               </span>
             ) : null}
           </span>

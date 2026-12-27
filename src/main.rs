@@ -192,6 +192,133 @@ fn configure_macos_titlebar(window: &tauri::WebviewWindow) {
     }
 }
 
+#[cfg(target_os = "macos")]
+const WK_PREFER_NEAR_60FPS_FEATURE_KEY: &str = "PreferPageRenderingUpdatesNear60FPSEnabled";
+
+#[cfg(target_os = "macos")]
+unsafe fn disable_wk_feature_in_array(
+    preferences: &objc2::runtime::AnyObject,
+    features: *const objc2_foundation::NSArray<objc2::runtime::AnyObject>,
+    target_key: &str,
+    use_experimental_setter: bool,
+) -> bool {
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{msg_send, sel};
+    use objc2_foundation::NSString;
+
+    if features.is_null() {
+        return false;
+    }
+    let array = &*features;
+    let count = array.count();
+    for idx in 0..count {
+        let feature: *const AnyObject = msg_send![array, objectAtIndex: idx];
+        if feature.is_null() {
+            continue;
+        }
+        let has_key: Bool = msg_send![feature, respondsToSelector: sel!(key)];
+        if !has_key.as_bool() {
+            continue;
+        }
+        let key_ptr: *const NSString = msg_send![feature, key];
+        if key_ptr.is_null() {
+            continue;
+        }
+        if (&*key_ptr).to_string() == target_key {
+            if use_experimental_setter {
+                let _: () =
+                    msg_send![preferences, _setEnabled: Bool::NO, forExperimentalFeature: feature];
+            } else {
+                let _: () = msg_send![preferences, _setEnabled: Bool::NO, forFeature: feature];
+            }
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn disable_prefer_60fps_on_wk_preferences(
+    preferences: *const objc2::runtime::AnyObject,
+) -> bool {
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{msg_send, sel};
+    use objc2_foundation::NSArray;
+
+    if preferences.is_null() {
+        return false;
+    }
+    let prefs = &*preferences;
+    let prefs_cls = prefs.class();
+
+    let has_features: Bool = msg_send![prefs_cls, respondsToSelector: sel!(_features)];
+    let has_set_feature: Bool = msg_send![prefs, respondsToSelector: sel!(_setEnabled:forFeature:)];
+    if has_features.as_bool() && has_set_feature.as_bool() {
+        let features: *const NSArray<AnyObject> = msg_send![prefs_cls, _features];
+        if disable_wk_feature_in_array(prefs, features, WK_PREFER_NEAR_60FPS_FEATURE_KEY, false) {
+            return true;
+        }
+    }
+
+    let has_exp: Bool = msg_send![prefs_cls, respondsToSelector: sel!(_experimentalFeatures)];
+    let has_set_exp: Bool =
+        msg_send![prefs, respondsToSelector: sel!(_setEnabled:forExperimentalFeature:)];
+    if has_exp.as_bool() && has_set_exp.as_bool() {
+        let features: *const NSArray<AnyObject> = msg_send![prefs_cls, _experimentalFeatures];
+        if disable_wk_feature_in_array(prefs, features, WK_PREFER_NEAR_60FPS_FEATURE_KEY, true) {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// Unlock 120Hz ProMotion rendering in macOS 13–15 `WKWebView` by disabling
+/// WebKit's private `PreferPageRenderingUpdatesNear60FPSEnabled` flag.
+/// On macOS 26+ (or whenever the flag is absent), skips safely without panic.
+#[cfg(target_os = "macos")]
+fn configure_macos_high_refresh_rate(window: &tauri::WebviewWindow) {
+    use objc2::rc::autoreleasepool;
+    use objc2::runtime::AnyObject;
+    use objc2::{msg_send, MainThreadMarker};
+
+    if MainThreadMarker::new().is_none() {
+        log::warn!("Skipping macOS 120Hz unlock off main thread");
+        return;
+    }
+
+    if let Err(err) = window.with_webview(|webview| {
+        autoreleasepool(|_| {
+            let wk_webview = webview.inner().cast::<AnyObject>();
+            if wk_webview.is_null() {
+                log::debug!("Skipping macOS 120Hz unlock: null WKWebView pointer");
+                return;
+            }
+            // SAFETY: `wk_webview` is a live `WKWebView` owned by Tauri on the
+            // AppKit main thread inside `with_webview`, and every private
+            // selector is checked via `respondsToSelector:` before invocation.
+            unsafe {
+                let config: *const AnyObject = msg_send![wk_webview, configuration];
+                if config.is_null() {
+                    return;
+                }
+                let preferences: *const AnyObject = msg_send![config, preferences];
+                if disable_prefer_60fps_on_wk_preferences(preferences) {
+                    log::debug!(
+                        "Disabled WKWebView {WK_PREFER_NEAR_60FPS_FEATURE_KEY} for 120Hz ProMotion"
+                    );
+                } else {
+                    log::debug!(
+                        "WKWebView {WK_PREFER_NEAR_60FPS_FEATURE_KEY} not present; keeping default refresh rate"
+                    );
+                }
+            }
+        });
+    }) {
+        log::warn!("Failed to access WKWebView for macOS high-refresh-rate unlock: {err}");
+    }
+}
+
 /// Install a custom macOS application menu that preserves standard Edit/Window
 /// shortcuts while routing `⌘Q` through Hermes's always-on background policy.
 #[cfg(target_os = "macos")]
@@ -744,7 +871,10 @@ fn main() {
             let start_hidden = launched_at_login && !cfg!(target_os = "linux");
             let main_window = window_builder.visible(!start_hidden).build()?;
             #[cfg(target_os = "macos")]
-            configure_macos_titlebar(&main_window);
+            {
+                configure_macos_titlebar(&main_window);
+                configure_macos_high_refresh_rate(&main_window);
+            }
             #[cfg(not(target_os = "macos"))]
             let _ = &main_window;
             if start_hidden {
@@ -1346,4 +1476,51 @@ fn main() {
         _ => {}
     });
     std::process::exit(commands::fatal_error::process_exit_code(code));
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_high_refresh_tests {
+    use super::*;
+    use objc2::rc::autoreleasepool;
+    use objc2::runtime::{AnyClass, AnyObject, Bool};
+    use objc2::{msg_send, sel};
+
+    #[test]
+    fn null_preferences_pointer_is_safely_ignored() {
+        // SAFETY: Passing null is explicitly guarded inside the helper.
+        assert!(!unsafe { disable_prefer_60fps_on_wk_preferences(std::ptr::null()) });
+    }
+
+    #[test]
+    fn object_without_wk_private_selectors_is_safely_skipped() {
+        autoreleasepool(|_| {
+            let ns_object_cls = AnyClass::get(c"NSObject").expect("NSObject class exists");
+            // SAFETY: Standard ObjC alloc/init on `NSObject`, released below.
+            // Verifies `respondsToSelector:` guards never invoke missing private
+            // selectors (e.g. if a future macOS removes `_features`).
+            unsafe {
+                let obj: *mut AnyObject = msg_send![ns_object_cls, new];
+                assert!(!obj.is_null());
+                assert!(!disable_prefer_60fps_on_wk_preferences(obj.cast_const()));
+                let _: () = msg_send![obj, release];
+            }
+        });
+    }
+
+    #[test]
+    fn wk_preferences_class_responds_to_feature_selectors() {
+        autoreleasepool(|_| {
+            let Some(cls) = AnyClass::get(c"WKPreferences") else {
+                return;
+            };
+            // SAFETY: Querying class selector metadata is thread-safe and does
+            // not initialize WebKit2's main-thread runtime.
+            unsafe {
+                let has_features: Bool = msg_send![cls, respondsToSelector: sel!(_features)];
+                let has_experimental: Bool =
+                    msg_send![cls, respondsToSelector: sel!(_experimentalFeatures)];
+                assert!(has_features.as_bool() || has_experimental.as_bool());
+            }
+        });
+    }
 }

@@ -140,10 +140,12 @@
 
 .attachmentProgress span {
   display: block;
+  width: 100%;
   height: 100%;
   border-radius: var(--h-radius-pill);
   background: var(--h-accent);
-  transition: width 0.15s ease;
+  transform-origin: left center;
+  transition: transform 0.15s ease;
 }
 
 .attachmentChip button,
@@ -489,11 +491,12 @@
 
 .voiceBars span {
   width: 4px;
-  min-height: 4px;
+  height: 100%;
   border-radius: var(--h-radius-pill);
   background: currentColor;
   opacity: 0.72;
-  transition: height 0.1s ease-out;
+  transform-origin: center bottom;
+  transition: transform 0.1s ease-out;
 }
 
 .skillPanel {
@@ -1799,10 +1802,12 @@ button.toolButton:hover:not(:disabled),
 
 .contextPopoverMeter span {
   display: block;
+  width: 100%;
   height: 100%;
   border-radius: var(--h-radius-xs);
   background: var(--h-text);
-  transition: width 0.2s ease;
+  transform-origin: left center;
+  transition: transform 0.2s ease;
 }
 
 .contextPopoverStats {

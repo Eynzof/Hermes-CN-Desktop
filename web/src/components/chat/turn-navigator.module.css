@@ -81,37 +81,40 @@
   height: 4px;
 }
 
-/* 2px rounded pill stroke via 1px border on a zero-height box (strict 4px-grid compliant). */
+/* 2px rounded pill stroke via 1px border on a zero-height box (strict 4px-grid compliant).
+   Scale horizontally via GPU transform instead of animating width (0 layout reflow). */
 .tickLine {
   display: block;
   box-sizing: border-box;
-  width: 8px;
+  width: 24px;
   height: 0;
   border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-pill);
+  transform-origin: right center;
+  transform: scaleX(0.3333);
   transition:
-    width var(--h-duration-fast) var(--h-ease-standard),
+    transform var(--h-duration-fast) var(--h-ease-standard),
     border-color var(--h-duration-fast) var(--h-ease-standard);
 }
 
 .tickButton[data-proximity="mid"] .tickLine {
-  width: 12px;
+  transform: scaleX(0.5);
 }
 
 .tickButton[data-proximity="near"] .tickLine {
-  width: 16px;
+  transform: scaleX(0.6667);
   border-color: color-mix(in srgb, var(--h-text-3) 56%, transparent);
 }
 
 .tickButton[data-hovered="true"] .tickLine,
 .tickButton:hover .tickLine,
 .tickButton:focus-visible .tickLine {
-  width: 20px;
+  transform: scaleX(0.8333);
   border-color: var(--h-text-2);
 }
 
 .tickButton[data-active="true"] .tickLine {
-  width: 24px;
+  transform: scaleX(1);
   border-color: var(--h-text);
 }
 

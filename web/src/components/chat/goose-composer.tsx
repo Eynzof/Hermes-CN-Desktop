@@ -31,6 +31,8 @@ import {
 import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
 import type { ModelOptionsResult } from "@hermes/protocol";
 import { fileNameFromPath } from "@/lib/composer-prompt";
+import { formatElapsedTimer } from "@/lib/format";
+import { useLiveLoadingPlaceholder } from "@/hooks/use-composer-timer";
 import { subscribeModelOptionsInvalidation } from "@/lib/model-options-cache";
 import { truncateMiddle } from "@/lib/truncate-middle";
 import {
@@ -182,6 +184,9 @@ interface GooseComposerProps {
   /** Keyboard shortcut for submitting; defaults to the global composer setting. */
   submitShortcut?: ComposerSubmitShortcut;
   loadingPlaceholder?: string;
+  /** Live 1Hz placeholder prefix updated directly via DOM ref (0 React re-renders). */
+  loadingPlaceholderPrefix?: string;
+  loadingTurnStartedAt?: number;
   modelPicker?: ComposerModelPickerProps;
   reasoningPicker?: ComposerReasoningPickerProps;
   skillPicker?: ComposerSkillPickerProps;
@@ -278,6 +283,8 @@ export function GooseComposer({
   headerLabel = "新对话",
   headerExtra,
   loadingPlaceholder,
+  loadingPlaceholderPrefix,
+  loadingTurnStartedAt,
   hints,
   submitShortcut,
   modelPicker,
@@ -1499,6 +1506,17 @@ export function GooseComposer({
   const voiceButtonDisabled = controlsDisabled || voiceStatus === "transcribing" || !sttEnabled;
   const telemetryRibbon = useTelemetryRibbonState(isBig ? null : telemetry);
   const showExpandedRibbon = Boolean(!isBig && telemetry && telemetryRibbon.visible && !telemetryRibbon.collapsed);
+  useLiveLoadingPlaceholder(
+    textareaRef,
+    Boolean(loading && !loadingPlaceholder && loadingPlaceholderPrefix && loadingTurnStartedAt),
+    loadingPlaceholderPrefix,
+    loadingTurnStartedAt,
+  );
+  const resolvedLoadingPlaceholder =
+    loadingPlaceholder ||
+    (loadingPlaceholderPrefix && loadingTurnStartedAt
+      ? `${loadingPlaceholderPrefix} · ${formatElapsedTimer(Math.max(0, Date.now() - loadingTurnStartedAt))}`
+      : "Hermes 正在回复…");
 
   return (
     <div className={s.wrapper} data-compact={compact} data-variant={variant} data-update-blocked={voiceStatus !== "idle" ? "true" : undefined}>
@@ -1608,7 +1626,7 @@ export function GooseComposer({
                 <span
                   key={index}
                   style={{
-                    height: `${Math.round((0.24 + Math.min(0.7, voiceLevel * weight)) * 100)}%`,
+                    transform: `scaleY(${(0.24 + Math.min(0.7, voiceLevel * weight)).toFixed(3)})`,
                   }}
                 />
               ))}
@@ -1633,7 +1651,7 @@ export function GooseComposer({
           onClick={syncTextareaSelection}
           onSelect={syncTextareaSelection}
           onPaste={handlePaste}
-          placeholder={loading ? (loadingPlaceholder || "Hermes 正在回复…") : resolvedPlaceholder}
+          placeholder={loading ? resolvedLoadingPlaceholder : resolvedPlaceholder}
           rows={1}
           className={s.textarea}
           disabled={disabled}

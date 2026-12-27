@@ -89,7 +89,15 @@ import {
   RunClock,
   Switch,
 } from "./primitives";
-import { edgeAutoScroll, targetAt, usePointerDrag, type DragPoint } from "./pointer-drag";
+import {
+  edgeAutoScroll,
+  hitCachedTarget,
+  snapshotTargetRects,
+  targetAt,
+  usePointerDrag,
+  type CachedTargetRect,
+  type DragPoint,
+} from "./pointer-drag";
 import { TaskDrawer } from "./task-drawer";
 import s from "./kanban.module.css";
 
@@ -251,32 +259,50 @@ function Card({
   selected: boolean;
   task: KanbanTask;
 }) {
-  const [drag, setDrag] = useState<DragPoint | null>(null);
-  const dragging = drag !== null;
+  const [dragging, setDragging] = useState(false);
+  const dragStartRef = useRef<DragPoint | null>(null);
+  const ghostRef = useRef<HTMLDivElement | null>(null);
+  const columnRectsRef = useRef<CachedTargetRect[]>([]);
   const tone = columnTone(task.status);
   const scroll = useRef<ReturnType<typeof edgeAutoScroll> | null>(null);
+  const resolveColumn = (point: DragPoint): null | string =>
+    columnRectsRef.current.length > 0
+      ? hitCachedTarget(columnRectsRef.current, point)
+      : columnAt(point);
+  const setOverColumn = (next: null | string) => {
+    if ($dragOverColumn.get() !== next) $dragOverColumn.set(next);
+  };
   const endDrag = () => {
     scroll.current?.stop();
     scroll.current = null;
-    setDrag(null);
-    $dragOverColumn.set(null);
+    columnRectsRef.current = [];
+    dragStartRef.current = null;
+    setDragging(false);
+    setOverColumn(null);
   };
   const { onClickCapture, onPointerDown } = usePointerDrag({
     onStart: (point) => {
+      columnRectsRef.current = snapshotTargetRects("data-column");
+      dragStartRef.current = point;
       scroll.current = edgeAutoScroll(
         () => document.querySelector<HTMLElement>("[data-kanban-lanes]"),
-        (at) => $dragOverColumn.set(columnAt(at)),
+        (at) => {
+          columnRectsRef.current = snapshotTargetRects("data-column");
+          setOverColumn(resolveColumn(at));
+        },
       );
-      setDrag(point);
-      $dragOverColumn.set(columnAt(point));
+      setDragging(true);
+      setOverColumn(resolveColumn(point));
     },
     onMove: (point) => {
       scroll.current?.update(point);
-      setDrag(point);
-      $dragOverColumn.set(columnAt(point));
+      if (ghostRef.current) {
+        ghostRef.current.style.transform = `translate3d(${point.x + 12}px, ${point.y + 12}px, 0)`;
+      }
+      setOverColumn(resolveColumn(point));
     },
     onDrop: (point) => {
-      const target = columnAt(point);
+      const target = resolveColumn(point);
       endDrag();
       // 放到锁定列（运行中 / 审查 / 已排期）也交给 onMove：它会提示原因。
       if (target && target !== task.status) onMove(task.id, target);
@@ -344,12 +370,18 @@ function Card({
         <span className={s.cardTitle}>{task.title || task.id}</span>
         {summary ? <span className={s.cardSummary}>{summary}</span> : null}
         <CardFooter arc={arc} task={task} />
-        {drag && typeof document !== "undefined"
+        {dragging && typeof document !== "undefined"
           ? createPortal(
               <div
+                ref={ghostRef}
                 aria-hidden="true"
                 className={s.dragGhost}
-                style={{ "--kanban-tone": tone, transform: `translate(${drag.x + 12}px, ${drag.y + 12}px)` } as CSSProperties}
+                style={{
+                  "--kanban-tone": tone,
+                  transform: dragStartRef.current
+                    ? `translate3d(${dragStartRef.current.x + 12}px, ${dragStartRef.current.y + 12}px, 0)`
+                    : undefined,
+                } as CSSProperties}
               >
                 {task.title || task.id}
               </div>,

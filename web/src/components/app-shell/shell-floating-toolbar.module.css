@@ -1,4 +1,4 @@
-/* Top-right compact floating frosted-glass tool capsule + trailing chat actions cluster. */
+/* Top-right compact floating tool capsule + trailing chat actions cluster. */
 
 .toolbarCluster {
   position: absolute;
@@ -20,9 +20,7 @@
   padding: 0 4px;
   border: 1px solid var(--h-line);
   border-radius: 10px;
-  background: color-mix(in srgb, var(--h-bg-pane) 78%, transparent);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  background: color-mix(in srgb, var(--h-bg-elevated) 95%, transparent);
   box-shadow: var(--h-shadow-rest);
   -webkit-app-region: no-drag;
 }

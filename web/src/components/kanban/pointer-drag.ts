@@ -30,11 +30,43 @@ export interface PointerDragHandlers {
 /** 移动多少像素才算拖动：再小就和点击分不开。 */
 export const DRAG_THRESHOLD_PX = 4;
 
+export interface CachedTargetRect {
+  value: string;
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
 /** 坐标处带 `attr` 属性的最近元素（拖动时的影子元素要设 pointer-events: none）。 */
 export function targetAt(point: DragPoint, attr: string): HTMLElement | null {
   if (typeof document === "undefined" || typeof document.elementFromPoint !== "function") return null;
   const hit = document.elementFromPoint(point.x, point.y);
   return hit instanceof Element ? hit.closest<HTMLElement>(`[${attr}]`) : null;
+}
+
+/** 一次快照所有 `[attr]` 元素的矩形范围，拖动期间用纯坐标比较替代每帧 `elementFromPoint` 命中测试。 */
+export function snapshotTargetRects(attr: string): CachedTargetRect[] {
+  if (typeof document === "undefined") return [];
+  const rects: CachedTargetRect[] = [];
+  const nodes = document.querySelectorAll<HTMLElement>(`[${attr}]`);
+  nodes.forEach((node) => {
+    const value = node.getAttribute(attr);
+    if (!value) return;
+    const rect = node.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    rects.push({ value, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
+  });
+  return rects;
+}
+
+export function hitCachedTarget(rects: readonly CachedTargetRect[], point: DragPoint): string | null {
+  for (const rect of rects) {
+    if (point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom) {
+      return rect.value;
+    }
+  }
+  return null;
 }
 
 export function usePointerDrag(handlers: PointerDragHandlers) {
@@ -57,8 +89,23 @@ export function usePointerDrag(handlers: PointerDragHandlers) {
     const start = { x: event.clientX, y: event.clientY };
     const pointerId = event.pointerId;
     let dragging = false;
+    let moveRaf = 0;
+    let pendingPoint: DragPoint | null = null;
+
+    const flushMove = () => {
+      moveRaf = 0;
+      if (!dragging || !pendingPoint) return;
+      const p = pendingPoint;
+      pendingPoint = null;
+      latest.current.onMove(p);
+    };
 
     const finish = () => {
+      if (moveRaf && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(moveRaf);
+      }
+      moveRaf = 0;
+      pendingPoint = null;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", cancel);
@@ -79,7 +126,14 @@ export function usePointerDrag(handlers: PointerDragHandlers) {
         latest.current.onStart(p);
       }
       e.preventDefault();
-      latest.current.onMove(p);
+      if (typeof requestAnimationFrame !== "function") {
+        latest.current.onMove(p);
+        return;
+      }
+      pendingPoint = p;
+      if (!moveRaf) {
+        moveRaf = requestAnimationFrame(flushMove);
+      }
     };
     const up = (e: PointerEvent) => {
       if (e.pointerId !== pointerId) return;

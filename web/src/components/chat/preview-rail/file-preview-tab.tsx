@@ -122,30 +122,49 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
 
   // Draggable split between the directory browser (top) and the content (below).
   const layoutRef = useRef<HTMLDivElement>(null);
+  const splitterCleanupRef = useRef<(() => void) | null>(null);
   const [browserHeight, setBrowserHeight] = useState(BROWSER_DEFAULT_HEIGHT);
+  useEffect(() => () => { splitterCleanupRef.current?.(); }, []);
   const onSplitterDown = useCallback(
     (event: ReactPointerEvent) => {
       event.preventDefault();
+      splitterCleanupRef.current?.();
       const layout = layoutRef.current;
       if (!layout) return;
-      const layoutHeight = layout.getBoundingClientRect().height;
+      const maxTop = layout.getBoundingClientRect().height - BROWSER_MIN_BOTTOM - SPLITTER_HEIGHT;
       const startY = event.clientY;
       const startHeight = browserHeight;
-
-      const onMove = (move: PointerEvent) => {
-        const maxTop = layoutHeight - BROWSER_MIN_BOTTOM - SPLITTER_HEIGHT;
-        const next = Math.max(
-          BROWSER_MIN_HEIGHT,
-          Math.min(startHeight + (move.clientY - startY), maxTop),
-        );
-        setBrowserHeight(next);
+      let pending = startHeight;
+      let rafId = 0;
+      const commit = () => {
+        rafId = 0;
+        setBrowserHeight((prev) => (prev === pending ? prev : pending));
       };
-      const onUp = () => {
+      const onMove = (move: PointerEvent) => {
+        pending = Math.max(BROWSER_MIN_HEIGHT, Math.min(startHeight + (move.clientY - startY), maxTop));
+        if (typeof window.requestAnimationFrame !== "function") {
+          commit();
+          return;
+        }
+        if (!rafId) rafId = window.requestAnimationFrame(commit);
+      };
+      const finish = (flush: boolean) => {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        if (flush) commit();
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        splitterCleanupRef.current = null;
       };
+      const onUp = () => finish(true);
+      const onCancel = () => finish(false);
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      splitterCleanupRef.current = () => finish(false);
     },
     [browserHeight],
   );

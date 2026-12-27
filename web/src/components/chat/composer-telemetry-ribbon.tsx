@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CtrlChevronDownIcon, CtrlChevronUpIcon } from "@hermes/icons";
 import type { SessionSummary, SessionUsageResult } from "@hermes/protocol";
 import { Popover } from "@hermes/shared-ui";
@@ -205,33 +205,49 @@ export function useTelemetryRibbonState(telemetry?: ComposerTelemetryProps | nul
   };
 }
 
-function useLiveElapsedMs(
-  running: boolean,
-  turnStartedAt: number | undefined,
-  overrideMs: number | undefined,
-): number {
-  const [elapsedMs, setElapsedMs] = useState<number>(() => {
-    if (overrideMs !== undefined) return overrideMs;
-    if (!running || !turnStartedAt) return 0;
-    return Math.max(0, Date.now() - turnStartedAt);
-  });
+function LiveStopwatch({
+  running,
+  turnStartedAt,
+  overrideMs,
+}: {
+  running: boolean;
+  turnStartedAt: number | undefined;
+  overrideMs: number | undefined;
+}) {
+  const spanRef = useRef<HTMLSpanElement>(null);
+  const initialMs =
+    overrideMs !== undefined
+      ? overrideMs
+      : running && turnStartedAt
+        ? Math.max(0, Date.now() - turnStartedAt)
+        : 0;
 
   useEffect(() => {
+    const el = spanRef.current;
+    if (!el) return;
     if (overrideMs !== undefined) {
-      setElapsedMs(overrideMs);
+      el.textContent = formatStopwatch(overrideMs);
       return;
     }
     if (!running || !turnStartedAt) {
-      setElapsedMs(0);
+      el.textContent = formatStopwatch(0);
       return;
     }
-    const tick = () => setElapsedMs(Math.max(0, Date.now() - turnStartedAt));
+    // Update the DOM text node directly at 10Hz — 0 React re-renders of the
+    // telemetry ribbon or context popover while streaming.
+    const tick = () => {
+      el.textContent = formatStopwatch(Math.max(0, Date.now() - turnStartedAt));
+    };
     tick();
     const timer = window.setInterval(tick, 100);
     return () => window.clearInterval(timer);
   }, [overrideMs, running, turnStartedAt]);
 
-  return overrideMs ?? elapsedMs;
+  return (
+    <span ref={spanRef} className={s.elapsed} data-testid="telemetry-stopwatch">
+      {formatStopwatch(initialMs)}
+    </span>
+  );
 }
 
 function MiniContextRing({ percent }: { percent: number }) {
@@ -359,7 +375,7 @@ function ContextCapsulePopover({
       </div>
       {usage.model ? <div className={s.popoverModel}>{usage.model}</div> : null}
       <div className={s.popoverMeter} aria-hidden="true">
-        <span data-tier={tier} style={{ width: `${percent}%` }} />
+        <span data-tier={tier} style={{ transform: `scaleX(${percent / 100})` }} />
       </div>
       <PopoverTelemetryGrid
         usage={telemetry.sessionUsage}
@@ -492,13 +508,7 @@ export function ComposerTelemetryRibbon({
 }) {
   const internalState = useTelemetryRibbonState(standalone ? telemetry : null);
   const visible = isTelemetryVisible(telemetry);
-  const expanded = visible && !(standalone && internalState.collapsed);
   const { running, turns, steps, turnStartedAt, elapsedMsOverride } = telemetry;
-  const elapsedMs = useLiveElapsedMs(
-    expanded && running,
-    turnStartedAt,
-    elapsedMsOverride,
-  );
 
   if (!visible) return null;
 
@@ -540,9 +550,11 @@ export function ComposerTelemetryRibbon({
         {running ? (
           <>
             <span className={s.sep} aria-hidden="true">·</span>
-            <span className={s.elapsed} data-testid="telemetry-stopwatch">
-              {formatStopwatch(elapsedMs)}
-            </span>
+            <LiveStopwatch
+              running={running}
+              turnStartedAt={turnStartedAt}
+              overrideMs={elapsedMsOverride}
+            />
           </>
         ) : null}
         {avgTps !== undefined ? (

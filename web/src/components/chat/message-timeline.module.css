@@ -10,13 +10,13 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  overflow-anchor: none;
+  overflow-anchor: auto;
   position: relative;
-  /* Reserve gutter on BOTH sides so the messages column stays centered to
-     the same axis as the composer below — otherwise the right-side
-     scrollbar shifts the centered child left by half its width and
-     visually misaligns from the (scrollbar-less) composer container. */
   scrollbar-gutter: stable both-edges;
+}
+
+:global([data-hermes-host-os="macos"]) .scroll {
+  scrollbar-gutter: auto;
 }
 
 .scroll:focus, .scroll:focus-visible { outline: none; }
@@ -59,14 +59,14 @@
 
 .timelineItem {
   display: flow-root;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 120px;
+  contain: layout style paint;
 }
 
-.timelineItem[data-streaming="true"],
-.timelineItem[data-editing="true"],
-.timelineItem:focus-within {
-  content-visibility: visible;
+.timelineItem[data-streaming="true"] .messageText {
+  line-break: auto;
+  text-spacing-trim: normal;
+  text-autospace: no-autospace;
+  hanging-punctuation: none;
 }
 
 .dateSeparator {
@@ -575,6 +575,8 @@
   border-radius: var(--h-radius-xs);
   background: var(--h-bg-code);
   color: var(--h-text-2);
+  content-visibility: visible !important;
+  contain-intrinsic-size: none !important;
 }
 
 .messageText :global([data-streamdown="code-block-header"]) {
