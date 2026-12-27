@@ -18,6 +18,7 @@ import {
   TurnNavigator,
   buildTurnNavigatorItems,
   createActiveTurnStore,
+  stabilizeTurnNavigatorItems,
   type ActiveTurnStore,
   type TurnNavigatorItem,
 } from "./turn-navigator";
@@ -206,11 +207,13 @@ export function MessageTimeline({
     setWindowState({ key: sessionWindowKey, start: mountedWindowStart });
   }, [mountedWindowStart, sessionWindowKey, windowState.key, windowState.start]);
 
-  const turnAnchors = useMemo<TurnNavigatorItem[]>(
-    () => buildTurnNavigatorItems(visibleMessages, (message) => isSkillInvocationText(message.text)),
-    [visibleMessages],
-  );
-  const turnAnchorsRef = useRef(turnAnchors);
+  const visibleMessagesRef = useRef(visibleMessages);
+  visibleMessagesRef.current = visibleMessages;
+  const turnAnchorsRef = useRef<TurnNavigatorItem[]>([]);
+  const turnAnchors = useMemo<TurnNavigatorItem[]>(() => {
+    const next = buildTurnNavigatorItems(visibleMessages, (message) => isSkillInvocationText(message.text));
+    return stabilizeTurnNavigatorItems(turnAnchorsRef.current, next);
+  }, [visibleMessages]);
   turnAnchorsRef.current = turnAnchors;
   const mountedTurnIdsKey = useMemo(() => {
     const ids: string[] = [];
@@ -415,7 +418,7 @@ export function MessageTimeline({
       pendingTurnJumpRef.current = null;
       return;
     }
-    const targetIndex = visibleMessages.findIndex((message) => message.id === id);
+    const targetIndex = visibleMessagesRef.current.findIndex((message) => message.id === id);
     if (targetIndex < 0 || targetIndex >= mountedWindowStart) return;
     pendingTurnJumpRef.current = { id, behavior };
     pendingScrollRestoreRef.current = null;
@@ -423,7 +426,7 @@ export function MessageTimeline({
       key: sessionWindowKey,
       start: expandWindowToIncludeIndex(mountedWindowStart, targetIndex),
     });
-  }, [mountedWindowStart, scrollToMountedTurn, sessionWindowKey, visibleMessages]);
+  }, [mountedWindowStart, scrollToMountedTurn, sessionWindowKey]);
 
   useIsomorphicLayoutEffect(() => {
     const pending = pendingTurnJumpRef.current;
@@ -445,7 +448,7 @@ export function MessageTimeline({
 
     const lastId = turnAnchors[turnAnchors.length - 1]?.id ?? null;
     activeTurnStore.set(lastId);
-  }, [activeTurnStore, scrollMode, turnAnchors]);
+  }, [activeTurnStore, mode, scrollMode, turnAnchors]);
 
   // 会话内查找：仅在查找打开时计算签名与高亮，关闭时跳过 DOM 扫描。
   const searchableSignature = useMemo(

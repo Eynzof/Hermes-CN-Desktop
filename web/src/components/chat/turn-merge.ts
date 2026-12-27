@@ -405,6 +405,26 @@ function mergeTurn(saved: HermesUIMessage[], live: HermesUIMessage[], deps: Turn
   return sanitizeSteerMessages([...out, ...rest]);
 }
 
+interface TurnMergeCacheEntry {
+  saved: HermesUIMessage[];
+  live: HermesUIMessage[];
+  deps: TurnMergeDeps;
+  out: HermesUIMessage[];
+}
+
+const turnMergeCache = new WeakMap<HermesUIMessage, TurnMergeCacheEntry>();
+const sameRefs = (a: HermesUIMessage[], b: HermesUIMessage[]) =>
+  a.length === b.length && a.every((message, index) => message === b[index]);
+
+function mergeTurnCached(saved: HermesUIMessage[], live: HermesUIMessage[], deps: TurnMergeDeps): HermesUIMessage[] {
+  const key = saved[0]!;
+  const hit = turnMergeCache.get(key);
+  if (hit && hit.deps === deps && sameRefs(hit.saved, saved) && sameRefs(hit.live, live)) return hit.out;
+  const out = mergeTurn(saved, live, deps);
+  turnMergeCache.set(key, { saved, live, deps, out });
+  return out;
+}
+
 const isOpening = (message: HermesUIMessage) => message.role === "user" || isNotice(message);
 
 /**
@@ -526,7 +546,7 @@ export function mergeByTurn(rawStored: HermesUIMessage[], rawLive: HermesUIMessa
     else out.push(...extra.flatMap((waitingBlock) => waitingBlock.messages));
     if (!block?.turn) continue;
     const mine = matched.get(index);
-    out.push(...(mine ? mergeTurn(block.messages, mine.messages, deps) : block.messages));
+    out.push(...(mine ? mergeTurnCached(block.messages, mine.messages, deps) : block.messages));
   }
   return sanitizeSteerMessages(out);
 }

@@ -321,49 +321,53 @@ pub fn app_progress(_percent: u8, source: Option<&str>) {
 }
 
 #[tauri::command]
-pub fn software_update_snapshot(app: AppHandle, state: State<'_, AppState>) -> SoftwareUpdateState {
-    let _ = APP.set(app);
-    let fingerprint = source_fingerprint();
-    let config = crate::update_config::load().config;
-    let activity = if managed_running(&state).unwrap_or(false) {
-        crate::update_activity::snapshot()
-    } else {
-        Ok(vec![])
-    };
-    change(false, |r| {
-        if !crate::update_operation::busy()
-            && !r.fingerprint.is_empty()
-            && r.fingerprint != fingerprint
-        {
-            *r = UpdateRecord::default();
-        }
-        r.state.channel = config.channel.clone();
-        r.state.custom_source = (!config.shell_updater_endpoint.is_empty()
-            && config.shell_updater_endpoint
-                != crate::update_config::DEFAULT_SHELL_UPDATE_ENDPOINT)
-            || config.runtime_base_url != crate::update_config::DEFAULT_RUNTIME_BASE_URL
-            || !config.runtime_manifest_url.is_empty();
-        match activity {
-            Ok(activities) => {
-                r.state.activities = activities;
-                r.state.activity_error = None;
+pub async fn software_update_snapshot(app: AppHandle) -> Result<SoftwareUpdateState, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = APP.set(app.clone());
+        let activity = if managed_running(&app.state::<AppState>()).unwrap_or(false) {
+            crate::update_activity::snapshot()
+        } else {
+            Ok(vec![])
+        };
+        let fingerprint = source_fingerprint();
+        let config = crate::update_config::load().config;
+        change(false, |r| {
+            if !crate::update_operation::busy()
+                && !r.fingerprint.is_empty()
+                && r.fingerprint != fingerprint
+            {
+                *r = UpdateRecord::default();
             }
-            Err(error) => {
-                r.state.activities.clear();
-                r.state.activity_error = Some(error);
+            r.state.channel = config.channel.clone();
+            r.state.custom_source = (!config.shell_updater_endpoint.is_empty()
+                && config.shell_updater_endpoint
+                    != crate::update_config::DEFAULT_SHELL_UPDATE_ENDPOINT)
+                || config.runtime_base_url != crate::update_config::DEFAULT_RUNTIME_BASE_URL
+                || !config.runtime_manifest_url.is_empty();
+            match activity {
+                Ok(activities) => {
+                    r.state.activities = activities;
+                    r.state.activity_error = None;
+                }
+                Err(error) => {
+                    r.state.activities.clear();
+                    r.state.activity_error = Some(error);
+                }
             }
-        }
-        if r.state.phase == "waiting"
-            && r.state.activities.is_empty()
-            && r.state.activity_error.is_none()
-        {
-            r.state.phase = "ready".into();
-        } else if r.state.phase == "ready"
-            && (!r.state.activities.is_empty() || r.state.activity_error.is_some())
-        {
-            r.state.phase = "waiting".into();
-        }
+            if r.state.phase == "waiting"
+                && r.state.activities.is_empty()
+                && r.state.activity_error.is_none()
+            {
+                r.state.phase = "ready".into();
+            } else if r.state.phase == "ready"
+                && (!r.state.activities.is_empty() || r.state.activity_error.is_some())
+            {
+                r.state.phase = "waiting".into();
+            }
+        })
     })
+    .await
+    .map_err(|e| format!("无法获取更新状态：{e}"))
 }
 
 #[tauri::command]
