@@ -1,5 +1,9 @@
 import type { SessionSummary } from "@hermes/protocol";
 import type { SessionFolder } from "@/lib/session-folders";
+import type {
+  EffectiveOrganizeSelection,
+  OrganizePlan,
+} from "@/lib/session-organize";
 import {
   SessionBranchErrorModal,
   SessionContextMenu,
@@ -11,6 +15,7 @@ import {
 } from "@/components/session-actions";
 import { FolderDeleteModal, FolderModal, type FolderModalResult } from "./folder-modal";
 import { FolderRowMenu, type FolderRowMenuAnchor } from "./folder-row-menu";
+import { OrganizeSessionsModal } from "./organize-sessions-modal";
 import r from "./workbench-session-row.module.css";
 
 export interface SessionContextMenuState {
@@ -28,6 +33,9 @@ export interface WorkbenchFeedbackToast {
   id: number;
   text: string;
   tone: "ok" | "error";
+  loading?: boolean;
+  actionLabel?: string;
+  onAction?: () => void;
 }
 
 export interface WorkbenchSidebarOverlaysProps {
@@ -56,6 +64,10 @@ export interface WorkbenchSidebarOverlaysProps {
   deletingFolderSessionCount: number;
   onSetDeletingFolder: (folder: SessionFolder | null) => void;
   onConfirmDeleteFolder: () => void;
+  organizePlan: OrganizePlan | null;
+  allFolders: readonly SessionFolder[];
+  onCloseOrganizeModal: () => void;
+  onApplyOrganizePlan: (selection: EffectiveOrganizeSelection) => void;
   feedbackToast: WorkbenchFeedbackToast | null;
 }
 
@@ -85,6 +97,10 @@ export function WorkbenchSidebarOverlays({
   deletingFolderSessionCount,
   onSetDeletingFolder,
   onConfirmDeleteFolder,
+  organizePlan,
+  allFolders,
+  onCloseOrganizeModal,
+  onApplyOrganizePlan,
   feedbackToast,
 }: WorkbenchSidebarOverlaysProps) {
   const ctxSession = sessionContextMenu?.session ?? null;
@@ -187,16 +203,35 @@ export function WorkbenchSidebarOverlays({
         <SessionBranchErrorModal error={branchError} onClose={onClearBranchError} />
       ) : null}
 
+      <OrganizeSessionsModal
+        open={Boolean(organizePlan)}
+        plan={organizePlan}
+        existingFolders={allFolders}
+        onClose={onCloseOrganizeModal}
+        onApply={onApplyOrganizePlan}
+      />
+
       {feedbackToast ? (
         <div
           key={feedbackToast.id}
           className={r.feedbackToast}
           data-tone={feedbackToast.tone}
+          data-loading={feedbackToast.loading ? "true" : undefined}
           data-testid="workbench-feedback-toast"
           role={feedbackToast.tone === "error" ? "alert" : "status"}
           aria-live="polite"
         >
-          {feedbackToast.text}
+          <span>{feedbackToast.text}</span>
+          {feedbackToast.actionLabel && feedbackToast.onAction ? (
+            <button
+              type="button"
+              className={r.feedbackToastAction}
+              data-testid="workbench-feedback-toast-action"
+              onClick={feedbackToast.onAction}
+            >
+              {feedbackToast.actionLabel}
+            </button>
+          ) : null}
         </div>
       ) : null}
     </>
