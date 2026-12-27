@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, Ref } from "react";
-import { CtrlArrowDownIcon } from "@hermes/icons";
 import type { SessionUsageResult } from "@hermes/protocol";
 import type { ChatMessage } from "./chat-types";
 import { FindBar } from "./find-bar";
@@ -294,6 +293,11 @@ export function MessageTimeline({
   }, [activeTurnStore, effectiveFindOpen, jumpToLatest, lastTurnId, mountedWindowStart, sessionWindowKey, visibleMessages.length, windowInitialSize]);
 
   useImperativeHandle(jumpRef, () => showLatestTurn, [showLatestTurn]);
+
+  const handleJumpToLatest = useCallback(() => {
+    showLatestTurn();
+    containerRef.current?.focus({ preventScroll: true });
+  }, [showLatestTurn]);
 
   useEffect(() => {
     const completed = messages.filter((message) =>
@@ -643,19 +647,13 @@ export function MessageTimeline({
           {pendingApproval}
         </div>
       </div>
-      {showTurnRail ? (
-        <TurnNavigator
-          turns={turnAnchors}
-          activeTurnStore={activeTurnStore}
-          onSelectTurn={scrollToTurn}
-        />
-      ) : null}
-      {mode !== "following" && (
-        <button type="button" className={s.jumpToLatest} onClick={() => { showLatestTurn(); containerRef.current?.focus({ preventScroll: true }); }}>
-          <CtrlArrowDownIcon size={16} aria-hidden="true" />
-          {mode === "unread" ? "有新消息 · 回到底部" : "回到底部"}
-        </button>
-      )}
+      <TurnNavigator
+        turns={turnAnchors}
+        activeTurnStore={activeTurnStore}
+        onSelectTurn={scrollToTurn}
+        onJumpToLatest={handleJumpToLatest}
+        scrollMode={mode}
+      />
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { CSSProperties, FocusEvent as ReactFocusEvent, MouseEvent as ReactMouseEvent } from "react";
-import { CtrlCloseIcon, DocListIcon } from "@hermes/icons";
+import type { CSSProperties, FocusEvent as ReactFocusEvent, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
+import { CtrlArrowDownIcon, CtrlCloseIcon, DocListIcon } from "@hermes/icons";
 import type { ChatMessage } from "./chat-types";
 import s from "./turn-navigator.module.css";
 
@@ -10,7 +10,10 @@ export interface TurnNavigatorItem {
   createdAt: number;
   summary: string;
   searchText: string;
+  turnLength?: number;
 }
+
+export type TurnNavigatorScrollMode = "following" | "reading" | "unread";
 
 export interface ActiveTurnStore {
   getSnapshot: () => string | null;
@@ -25,9 +28,7 @@ export function createActiveTurnStore(initial: string | null = null): ActiveTurn
     getSnapshot: () => value,
     subscribe(listener) {
       listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
+      return () => { listeners.delete(listener); };
     },
     set(next) {
       if (next === value) return;
@@ -45,24 +46,59 @@ interface TurnNavigatorProps {
   activeTurnId?: string | null;
   activeTurnStore?: ActiveTurnStore;
   onSelectTurn: (turnId: string) => void;
+  onJumpToLatest?: () => void;
+  scrollMode?: TurnNavigatorScrollMode;
 }
 
 const MAX_SUMMARY_LENGTH = 240;
 const MAX_REPLY_EXCERPT_LENGTH = 300;
+export const TICK_MIN_PX = 6;
+export const TICK_MAX_PX = 12;
+export const TICK_ACTIVE_PX = 20;
+export const TICK_PEAK_PX = 24;
+export const WAVE_RADIUS = 3.5;
+export const HOVER_OPEN_DELAY_MS = 100;
+export const HOVER_CLOSE_DELAY_MS = 160;
+
+// 7-tick Dock magnification profile (center +/- 3 ticks) with smoothstep interpolation.
+const WAVE_KNOTS = [1.0, 0.62, 0.26, 0.08, 0.0] as const;
+
+export function computeTickWaveWeight(distance: number): number {
+  const abs = Math.abs(distance);
+  if (!Number.isFinite(abs) || abs >= WAVE_RADIUS) return 0;
+  if (abs <= 0) return 1;
+  if (abs >= 3) {
+    const t = (abs - 3) / (WAVE_RADIUS - 3);
+    return WAVE_KNOTS[3] * (1 - t * t * (3 - 2 * t));
+  }
+  const low = Math.floor(abs);
+  const high = Math.min(low + 1, 3);
+  const frac = abs - low;
+  const smooth = frac * frac * (3 - 2 * frac);
+  return WAVE_KNOTS[low]! + (WAVE_KNOTS[high]! - WAVE_KNOTS[low]!) * smooth;
+}
+
+export function computeTickBasePx(turn: TurnNavigatorItem, isActive: boolean): number {
+  if (isActive) return TICK_ACTIVE_PX;
+  const lengthHint = Math.max(1, turn.turnLength ?? turn.searchText.length);
+  const ratio = Math.min(1, Math.log2(1 + lengthHint / 32) / 4);
+  return TICK_MIN_PX + (TICK_MAX_PX - TICK_MIN_PX) * ratio;
+}
+
+export function computeTickWidthPx(turn: TurnNavigatorItem, isActive: boolean, waveWeight: number): number {
+  const base = computeTickBasePx(turn, isActive);
+  return base + (TICK_PEAK_PX - base) * Math.min(1, Math.max(0, waveWeight));
+}
 
 function normalizeSummaryText(raw: string | undefined, maxLength: number): string {
   if (!raw) return "";
   const compact = raw.replace(/\s+/g, " ").trim();
-  if (!compact) return "";
-  return compact.length > maxLength ? `${compact.slice(0, maxLength)}…` : compact;
+  return !compact ? "" : compact.length > maxLength ? `${compact.slice(0, maxLength)}…` : compact;
 }
 
 function extractMessageText(message: ChatMessage): string {
   if (message.blocks?.length) {
-    const joined = message.blocks
-      .filter((block) => block.type === "text")
-      .map((block) => block.text)
-      .join(" ");
+    const joined = message.blocks.filter((b) => b.type === "text").map((b) => b.text).join(" ");
     if (joined.trim()) return joined;
   }
   return message.text ?? "";
@@ -72,10 +108,7 @@ function extractUserTurnSummary(message: ChatMessage): string {
   const cleaned = normalizeSummaryText(extractMessageText(message), MAX_SUMMARY_LENGTH);
   if (cleaned) return cleaned;
   if (message.images?.length) {
-    const hasNonImageFile = message.images.some(
-      (image) => image.mimeType && !image.mimeType.startsWith("image/"),
-    );
-    return hasNonImageFile ? "（文件）" : "（图片）";
+    return message.images.some((img) => img.mimeType && !img.mimeType.startsWith("image/")) ? "（文件）" : "（图片）";
   }
   return "（文件）";
 }
@@ -87,96 +120,87 @@ export function buildTurnNavigatorItems(
   const turns: TurnNavigatorItem[] = [];
   let currentTurn: TurnNavigatorItem | null = null;
   const replyChunksByTurn = new Map<string, string[]>();
+  const rawLengthByTurn = new Map<string, number>();
 
   for (const message of messages) {
     if (message.role === "user") {
       if (isExcludedUserMessage?.(message)) continue;
       const summary = extractUserTurnSummary(message);
+      const rawLen = extractMessageText(message).length;
       const item: TurnNavigatorItem = {
-        id: message.id,
-        index: turns.length,
-        createdAt: message.createdAt,
-        summary,
-        searchText: summary,
+        id: message.id, index: turns.length, createdAt: message.createdAt, summary, searchText: summary, turnLength: rawLen,
       };
       turns.push(item);
       currentTurn = item;
       replyChunksByTurn.set(item.id, []);
+      rawLengthByTurn.set(item.id, rawLen);
       continue;
     }
-
     if (currentTurn && message.role === "assistant") {
-      const replyText = normalizeSummaryText(extractMessageText(message), MAX_REPLY_EXCERPT_LENGTH);
-      if (replyText) {
-        replyChunksByTurn.get(currentTurn.id)?.push(replyText);
-      }
+      const fullText = extractMessageText(message);
+      const replyText = normalizeSummaryText(fullText, MAX_REPLY_EXCERPT_LENGTH);
+      if (replyText) replyChunksByTurn.get(currentTurn.id)?.push(replyText);
+      rawLengthByTurn.set(
+        currentTurn.id,
+        (rawLengthByTurn.get(currentTurn.id) ?? 0) + fullText.length + (message.tools?.length ?? 0) * 60,
+      );
     }
   }
 
   for (const turn of turns) {
     const replies = replyChunksByTurn.get(turn.id);
-    if (replies?.length) {
-      turn.searchText = `${turn.summary}\n${replies.join(" ")}`;
-    }
+    if (replies?.length) turn.searchText = `${turn.summary}\n${replies.join(" ")}`;
+    turn.turnLength = rawLengthByTurn.get(turn.id) ?? turn.summary.length;
   }
-
   return turns;
 }
 
-const TURN_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-});
+const TURN_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
 
 export function formatTurnTime(timestamp: number): string {
-  if (!Number.isFinite(timestamp)) return "";
-  return TURN_TIME_FORMATTER.format(new Date(timestamp));
+  return Number.isFinite(timestamp) ? TURN_TIME_FORMATTER.format(new Date(timestamp)) : "";
 }
 
-export function filterTurnNavigatorItems(
-  turns: TurnNavigatorItem[],
-  query: string,
-): TurnNavigatorItem[] {
-  const trimmed = query
-    .trim()
-    .toLowerCase()
-    .replace(/第\s*(\d+)\s*轮/g, "第$1轮");
+export function filterTurnNavigatorItems(turns: TurnNavigatorItem[], query: string): TurnNavigatorItem[] {
+  const trimmed = query.trim().toLowerCase().replace(/第\s*(\d+)\s*轮/g, "第$1轮");
   if (!trimmed) return turns;
   const tokens = trimmed.split(/\s+/).filter(Boolean);
   return turns.filter((turn) => {
-    const timeLabel = formatTurnTime(turn.createdAt);
-    const haystack = `${turn.searchText}\n第${turn.index + 1}轮 ${timeLabel}`.toLowerCase();
+    const haystack = `${turn.searchText}\n第${turn.index + 1}轮 ${formatTurnTime(turn.createdAt)}`.toLowerCase();
     return tokens.every((token) => haystack.includes(token));
   });
 }
 
 function rulerDensity(count: number): "comfortable" | "compact" | "dense" {
-  if (count > 48) return "dense";
-  if (count > 20) return "compact";
-  return "comfortable";
+  return count > 48 ? "dense" : count > 20 ? "compact" : "comfortable";
 }
 
-function tickProximity(
-  index: number,
-  activeIndex: number,
-  hoveredIndex: number,
-  total: number,
-): "near" | "mid" | undefined {
-  const anchor = hoveredIndex >= 0 ? hoveredIndex : activeIndex;
-  const distToAnchor = anchor >= 0 ? Math.abs(index - anchor) : Infinity;
-  const distToActive = activeIndex >= 0 ? Math.abs(index - activeIndex) : Infinity;
-  const distance = Math.min(distToAnchor, distToActive);
-  if (distance === 1) return "near";
-  if (distance === 2 || total <= 3) return "mid";
-  return undefined;
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+type PopoverMode = "closed" | "hover" | "pinned";
+type HighlightSource = "init" | "ruler" | "list" | "keyboard";
+
+interface InteractionState {
+  popoverMode: PopoverMode;
+  searchQuery: string;
+  searchFocused: boolean;
+  highlightSource: HighlightSource;
+  hoveredIndex: number;
+  cursorIndex: number | null;
+  pointerClientY: number | null;
+  waveRaf: number | null;
+  waveActiveIndices: Set<number>;
+  hoveringTrack: boolean;
+  hoveringPopover: boolean;
+  openTimer: ReturnType<typeof setTimeout> | null;
+  closeTimer: ReturnType<typeof setTimeout> | null;
 }
 
 export const TurnNavigator = memo(function TurnNavigator({
-  turns,
-  activeTurnId = null,
-  activeTurnStore,
-  onSelectTurn,
+  turns, activeTurnId = null, activeTurnStore, onSelectTurn, onJumpToLatest, scrollMode,
 }: TurnNavigatorProps) {
   const subscribedTurnId = useSyncExternalStore(
     activeTurnStore ? activeTurnStore.subscribe : noopSubscribe,
@@ -191,208 +215,382 @@ export const TurnNavigator = memo(function TurnNavigator({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const tickRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const tickLineRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
   const directoryItemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const turnsRef = useRef(turns);
+  turnsRef.current = turns;
+  const activeTurnIdRef = useRef(resolvedActiveTurnId);
+  activeTurnIdRef.current = resolvedActiveTurnId;
 
-  const [hoveredTurnId, setHoveredTurnId] = useState<string | null>(null);
-  const [previewY, setPreviewY] = useState<string>("50%");
-  const [directoryOpen, setDirectoryOpen] = useState(false);
+  const [popoverMode, setPopoverMode] = useState<PopoverMode>("closed");
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [highlightedTurnId, setHighlightedTurnId] = useState<string | null>(null);
 
-  const activeIndex = useMemo(
-    () => turns.findIndex((turn) => turn.id === resolvedActiveTurnId),
-    [resolvedActiveTurnId, turns],
-  );
-  const hoveredIndex = useMemo(
-    () => (hoveredTurnId ? turns.findIndex((turn) => turn.id === hoveredTurnId) : -1),
-    [hoveredTurnId, turns],
-  );
-  const hoveredTurn = hoveredIndex >= 0 ? turns[hoveredIndex] ?? null : null;
-  const filteredTurns = useMemo(
-    () => filterTurnNavigatorItems(turns, searchQuery),
-    [searchQuery, turns],
-  );
+  const ix = useRef<InteractionState>({
+    popoverMode: "closed", searchQuery: "", searchFocused: false, highlightSource: "init",
+    hoveredIndex: -1, cursorIndex: null, pointerClientY: null, waveRaf: null,
+    waveActiveIndices: new Set(), hoveringTrack: false, hoveringPopover: false, openTimer: null, closeTimer: null,
+  });
+  ix.current.popoverMode = popoverMode;
+  ix.current.searchQuery = searchQuery;
+  ix.current.searchFocused = searchFocused;
 
-  const closeDirectory = useCallback((restoreFocus: boolean) => {
-    setDirectoryOpen(false);
-    setSearchQuery("");
-    if (restoreFocus) {
-      triggerRef.current?.focus();
-    }
+  const directoryOpen = popoverMode !== "closed";
+  const hasMultipleTurns = turns.length >= 2;
+  const isAtBottom = scrollMode === "following";
+  const hasUnread = scrollMode === "unread";
+  const showStandaloneJump = !hasMultipleTurns && Boolean(onJumpToLatest) && scrollMode !== undefined && !isAtBottom;
+  const filteredTurns = useMemo(() => filterTurnNavigatorItems(turns, searchQuery), [searchQuery, turns]);
+
+  const clearHoverTimers = useCallback(() => {
+    const state = ix.current;
+    if (state.openTimer !== null) { clearTimeout(state.openTimer); state.openTimer = null; }
+    if (state.closeTimer !== null) { clearTimeout(state.closeTimer); state.closeTimer = null; }
   }, []);
 
-  // Keep hoveredTurnId valid when turns change (e.g., session switch or rewind).
-  useEffect(() => {
-    if (hoveredTurnId && !turns.some((turn) => turn.id === hoveredTurnId)) {
-      setHoveredTurnId(null);
-    }
-  }, [hoveredTurnId, turns]);
+  const applyWaveToDom = useCallback((cursorIndex: number | null) => {
+    const state = ix.current;
+    state.cursorIndex = cursorIndex;
+    const currentTurns = turnsRef.current;
+    const currentActiveId = activeTurnIdRef.current;
+    const nextIndices = new Set<number>();
 
-  // Keep active tick centered inside the ruler track when the conversation is very long.
+    if (cursorIndex !== null && currentTurns.length > 0) {
+      const start = Math.max(0, Math.floor(cursorIndex - WAVE_RADIUS));
+      const end = Math.min(currentTurns.length - 1, Math.ceil(cursorIndex + WAVE_RADIUS));
+      for (let i = start; i <= end; i += 1) nextIndices.add(i);
+    }
+
+    const dirtyIndices = new Set<number>([...state.waveActiveIndices, ...nextIndices]);
+    const nearestIndex = cursorIndex !== null && currentTurns.length > 0
+      ? Math.min(currentTurns.length - 1, Math.max(0, Math.round(cursorIndex)))
+      : -1;
+
+    for (const index of dirtyIndices) {
+      const turn = currentTurns[index];
+      if (!turn) continue;
+      const lineEl = tickLineRefs.current.get(turn.id);
+      const buttonEl = tickRefs.current.get(turn.id);
+      const weight = cursorIndex !== null && nextIndices.has(index) ? computeTickWaveWeight(index - cursorIndex) : 0;
+      const scaleX = computeTickWidthPx(turn, turn.id === currentActiveId, weight) / TICK_PEAK_PX;
+
+      if (lineEl) {
+        if (weight > 0.001) {
+          lineEl.style.setProperty("--tick-wave-scale", scaleX.toFixed(4));
+          lineEl.style.setProperty("--tick-wave", weight.toFixed(3));
+        } else {
+          lineEl.style.removeProperty("--tick-wave-scale");
+          lineEl.style.removeProperty("--tick-wave");
+        }
+      }
+      if (buttonEl) {
+        if (weight > 0.001) buttonEl.dataset.wave = weight.toFixed(2);
+        else delete buttonEl.dataset.wave;
+        if (index === nearestIndex) buttonEl.dataset.hovered = "true";
+        else delete buttonEl.dataset.hovered;
+      }
+    }
+    state.waveActiveIndices = nextIndices;
+  }, []);
+
+  const resetWave = useCallback(() => {
+    const state = ix.current;
+    if (state.waveRaf !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(state.waveRaf);
+      state.waveRaf = null;
+    }
+    state.pointerClientY = null;
+    state.hoveredIndex = -1;
+    applyWaveToDom(null);
+  }, [applyWaveToDom]);
+
+  const closeDirectory = useCallback((restoreFocus: boolean) => {
+    clearHoverTimers();
+    ix.current.hoveringPopover = false;
+    setPopoverMode("closed");
+    setSearchQuery("");
+    setSearchFocused(false);
+    setHighlightedTurnId(null);
+    if (restoreFocus) triggerRef.current?.focus();
+  }, [clearHoverTimers]);
+
+  const scheduleHoverClose = useCallback(() => {
+    const state = ix.current;
+    if (state.openTimer !== null) { clearTimeout(state.openTimer); state.openTimer = null; }
+    if (state.closeTimer !== null) clearTimeout(state.closeTimer);
+    state.closeTimer = setTimeout(() => {
+      state.closeTimer = null;
+      if (state.hoveringTrack || state.hoveringPopover) return;
+      if (state.popoverMode !== "hover" || state.searchFocused || state.searchQuery.trim()) return;
+      setPopoverMode("closed");
+      setHighlightedTurnId(null);
+    }, HOVER_CLOSE_DELAY_MS);
+  }, []);
+
+  const scheduleHoverOpen = useCallback((initialTurnId: string | null) => {
+    const state = ix.current;
+    if (state.closeTimer !== null) { clearTimeout(state.closeTimer); state.closeTimer = null; }
+    if (state.popoverMode !== "closed" || state.openTimer !== null) return;
+    state.openTimer = setTimeout(() => {
+      state.openTimer = null;
+      if (!state.hoveringTrack || state.popoverMode !== "closed") return;
+      const targetId = initialTurnId ?? turnsRef.current[state.hoveredIndex]?.id ?? activeTurnIdRef.current ?? turnsRef.current[0]?.id ?? null;
+      state.highlightSource = "init";
+      setHighlightedTurnId(targetId);
+      setPopoverMode("hover");
+    }, HOVER_OPEN_DELAY_MS);
+  }, []);
+
+  useEffect(() => () => {
+    clearHoverTimers();
+    if (ix.current.waveRaf !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(ix.current.waveRaf);
+  }, [clearHoverTimers]);
+
+  useEffect(() => { applyWaveToDom(ix.current.cursorIndex); }, [applyWaveToDom, resolvedActiveTurnId, turns]);
+
   useEffect(() => {
     if (!resolvedActiveTurnId) return;
     const track = trackRef.current;
     const activeButton = tickRefs.current.get(resolvedActiveTurnId);
-    if (!track || !activeButton) return;
-    if (track.scrollHeight <= track.clientHeight) return;
-
+    if (!track || !activeButton || track.scrollHeight <= track.clientHeight) return;
     const buttonTop = activeButton.offsetTop;
     const buttonBottom = buttonTop + activeButton.offsetHeight;
-    if (buttonTop < track.scrollTop) {
-      track.scrollTop = Math.max(0, buttonTop - 16);
-    } else if (buttonBottom > track.scrollTop + track.clientHeight) {
-      track.scrollTop = buttonBottom - track.clientHeight + 16;
-    }
+    if (buttonTop < track.scrollTop) track.scrollTop = Math.max(0, buttonTop - 16);
+    else if (buttonBottom > track.scrollTop + track.clientHeight) track.scrollTop = buttonBottom - track.clientHeight + 16;
   }, [resolvedActiveTurnId, turns.length]);
 
-  // Focus search input, reveal the active turn row, and bind outside-click / Escape dismissal.
   useEffect(() => {
     if (!directoryOpen) return;
-    searchInputRef.current?.focus();
+    if (filteredTurns.length === 0) { setHighlightedTurnId(null); return; }
+    if (highlightedTurnId && filteredTurns.some((turn) => turn.id === highlightedTurnId)) return;
+    ix.current.highlightSource = "init";
+    const fallback = (resolvedActiveTurnId && filteredTurns.some((t) => t.id === resolvedActiveTurnId)
+      ? resolvedActiveTurnId : filteredTurns[0]?.id) ?? null;
+    setHighlightedTurnId(fallback);
+  }, [directoryOpen, filteredTurns, highlightedTurnId, resolvedActiveTurnId]);
 
-    const list = directoryListRef.current;
-    const activeRow = resolvedActiveTurnId ? directoryItemRefs.current.get(resolvedActiveTurnId) : undefined;
-    if (list && activeRow && list.scrollHeight > list.clientHeight) {
-      const targetTop = activeRow.offsetTop - Math.max(0, (list.clientHeight - activeRow.offsetHeight) / 2);
-      list.scrollTop = Math.max(0, targetTop);
-    }
-
+  useEffect(() => {
+    if (!directoryOpen) return;
+    if (popoverMode === "pinned") searchInputRef.current?.focus();
     const handlePointerDown = (event: MouseEvent) => {
-      const root = rootRef.current;
-      if (!root) return;
-      if (root.contains(event.target as Node)) return;
-      closeDirectory(false);
+      if (!rootRef.current?.contains(event.target as Node)) closeDirectory(false);
     };
-
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing) return;
       event.preventDefault();
-      closeDirectory(true);
+      closeDirectory(ix.current.popoverMode === "pinned");
     };
-
     document.addEventListener("mousedown", handlePointerDown);
     document.addEventListener("keydown", handleKeyDown);
     return () => {
       document.removeEventListener("mousedown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [resolvedActiveTurnId, closeDirectory, directoryOpen]);
+  }, [closeDirectory, directoryOpen, popoverMode]);
 
-  const updatePreviewAnchor = useCallback((button: HTMLButtonElement | null) => {
-    const root = rootRef.current;
-    if (!root || !button) {
-      setPreviewY("50%");
-      return;
+  useEffect(() => {
+    if (!directoryOpen || !highlightedTurnId || ix.current.highlightSource === "list") return;
+    const list = directoryListRef.current;
+    const row = directoryItemRefs.current.get(highlightedTurnId);
+    if (!list || !row || list.scrollHeight <= list.clientHeight) return;
+    const source = ix.current.highlightSource;
+    const maxScroll = Math.max(0, list.scrollHeight - list.clientHeight);
+    let targetTop: number | null = null;
+    if (source === "init" || source === "ruler") {
+      targetTop = row.offsetTop - Math.max(0, (list.clientHeight - row.offsetHeight) / 2);
+    } else if (source === "keyboard") {
+      const rowTop = row.offsetTop;
+      const rowBottom = rowTop + row.offsetHeight;
+      if (rowTop < list.scrollTop + 36) targetTop = rowTop - 36;
+      else if (rowBottom > list.scrollTop + list.clientHeight - 36) targetTop = rowBottom - list.clientHeight + 36;
     }
-    const rootRect = root.getBoundingClientRect();
-    const buttonRect = button.getBoundingClientRect();
-    if (rootRect.height <= 0 || buttonRect.height <= 0) {
-      setPreviewY("50%");
-      return;
-    }
-    const center = buttonRect.top + buttonRect.height / 2 - rootRect.top;
-    const clamped = Math.min(Math.max(center, 24), Math.max(24, rootRect.height - 24));
-    setPreviewY(`${Math.round(clamped)}px`);
+    if (targetTop === null) return;
+    const clamped = Math.min(maxScroll, Math.max(0, targetTop));
+    const useSmooth = source === "ruler" && !prefersReducedMotion();
+    if (typeof list.scrollTo === "function") list.scrollTo({ top: clamped, behavior: useSmooth ? "smooth" : "instant" });
+    else list.scrollTop = clamped;
+  }, [directoryOpen, highlightedTurnId]);
+
+  const computeContinuousCursorIndex = useCallback((clientY: number): number | null => {
+    const currentTurns = turnsRef.current;
+    if (currentTurns.length < 2) return null;
+    const firstBtn = tickRefs.current.get(currentTurns[0]!.id);
+    const lastBtn = tickRefs.current.get(currentTurns[currentTurns.length - 1]!.id);
+    if (!firstBtn || !lastBtn) return null;
+    const firstRect = firstBtn.getBoundingClientRect();
+    const lastRect = lastBtn.getBoundingClientRect();
+    const firstCenter = firstRect.top + firstRect.height / 2;
+    const span = lastRect.top + lastRect.height / 2 - firstCenter;
+    if (span <= 0) return null;
+    return Math.min(currentTurns.length - 1, Math.max(0, ((clientY - firstCenter) / span) * (currentTurns.length - 1)));
   }, []);
 
-  const handleTickEnter = useCallback(
-    (turnId: string, event: ReactMouseEvent<HTMLButtonElement> | ReactFocusEvent<HTMLButtonElement>) => {
-      if (directoryOpen) return;
-      setHoveredTurnId(turnId);
-      updatePreviewAnchor(event.currentTarget);
-    },
-    [directoryOpen, updatePreviewAnchor],
-  );
-
-  const handleRulerBlur = useCallback((event: ReactFocusEvent<HTMLElement>) => {
-    const nextFocused = event.relatedTarget as Node | null;
-    if (nextFocused && trackRef.current?.contains(nextFocused)) return;
-    setHoveredTurnId(null);
+  const syncHoveredTick = useCallback((index: number) => {
+    if (index < 0 || index >= turnsRef.current.length || ix.current.hoveredIndex === index) return;
+    ix.current.hoveredIndex = index;
+    const turn = turnsRef.current[index];
+    if (turn && !ix.current.searchQuery.trim()) {
+      ix.current.highlightSource = "ruler";
+      setHighlightedTurnId(turn.id);
+    }
   }, []);
 
-  if (turns.length < 2) return null;
+  const handleTrackPointerMove = useCallback((event: ReactPointerEvent<HTMLElement>) => {
+    if (event.pointerType === "touch") return;
+    const state = ix.current;
+    state.hoveringTrack = true;
+    state.pointerClientY = event.clientY;
+    scheduleHoverOpen(null);
+    if (state.waveRaf !== null) return;
+    const flush = () => {
+      state.waveRaf = null;
+      if (state.pointerClientY === null) return;
+      const continuousIdx = computeContinuousCursorIndex(state.pointerClientY);
+      if (continuousIdx === null) return;
+      applyWaveToDom(continuousIdx);
+      syncHoveredTick(Math.round(continuousIdx));
+    };
+    if (typeof requestAnimationFrame === "function") state.waveRaf = requestAnimationFrame(flush);
+    else flush();
+  }, [applyWaveToDom, computeContinuousCursorIndex, scheduleHoverOpen, syncHoveredTick]);
+
+  const handleToggleDirectory = useCallback(() => {
+    clearHoverTimers();
+    if (ix.current.popoverMode === "pinned") { closeDirectory(false); return; }
+    ix.current.highlightSource = "init";
+    setSearchQuery("");
+    setHighlightedTurnId(resolvedActiveTurnId ?? turns[0]?.id ?? null);
+    setPopoverMode("pinned");
+  }, [clearHoverTimers, closeDirectory, resolvedActiveTurnId, turns]);
+
+  const handleJumpBottom = useCallback(() => {
+    closeDirectory(false);
+    if (onJumpToLatest) { onJumpToLatest(); return; }
+    const lastTurn = turns[turns.length - 1];
+    if (lastTurn) onSelectTurn(lastTurn.id);
+  }, [closeDirectory, onJumpToLatest, onSelectTurn, turns]);
+
+  const handleDirectoryKeyDown = useCallback((event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeDirectory(true); return; }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (filteredTurns.length === 0) return;
+      event.preventDefault();
+      const cur = highlightedTurnId ? filteredTurns.findIndex((t) => t.id === highlightedTurnId) : -1;
+      const delta = event.key === "ArrowDown" ? 1 : -1;
+      const nextIdx = cur < 0 ? (delta > 0 ? 0 : filteredTurns.length - 1) : Math.min(filteredTurns.length - 1, Math.max(0, cur + delta));
+      const nextTurn = filteredTurns[nextIdx];
+      if (nextTurn) { ix.current.highlightSource = "keyboard"; setHighlightedTurnId(nextTurn.id); }
+      return;
+    }
+    if (event.key === "Enter") {
+      const target = (highlightedTurnId ? filteredTurns.find((t) => t.id === highlightedTurnId) : undefined) ?? filteredTurns[0];
+      if (!target) return;
+      event.preventDefault();
+      onSelectTurn(target.id);
+      closeDirectory(false);
+    }
+  }, [closeDirectory, filteredTurns, highlightedTurnId, onSelectTurn]);
+
+  if (!hasMultipleTurns && !showStandaloneJump) return null;
+
+  if (!hasMultipleTurns) {
+    return (
+      <div ref={rootRef} className={s.navigator} data-standalone-jump="true">
+        <div className={s.capsule} data-single="true" data-turn-capsule="true">
+          <button
+            type="button" className={s.capsuleButton} aria-label="回到底部"
+            title={hasUnread ? "有新消息 · 回到底部" : "回到底部"} data-unread={hasUnread ? "true" : undefined}
+            onClick={handleJumpBottom}
+          >
+            <CtrlArrowDownIcon size={16} aria-hidden="true" />
+            {hasUnread ? <span className={s.unreadDot} aria-hidden="true" /> : null}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const density = rulerDensity(turns.length);
-  const showPreview = Boolean(hoveredTurn && !directoryOpen);
-  const hoveredTime = hoveredTurn ? formatTurnTime(hoveredTurn.createdAt) : "";
   const hasQuery = searchQuery.trim().length > 0;
 
   return (
     <div ref={rootRef} className={s.navigator}>
-      <button
-        ref={triggerRef}
-        type="button"
-        className={s.directoryTrigger}
-        aria-label="打开对话目录"
-        title="对话目录"
-        aria-expanded={directoryOpen}
-        aria-haspopup="dialog"
-        data-open={directoryOpen ? "true" : undefined}
-        onClick={() => {
-          setDirectoryOpen((open) => {
-            const next = !open;
-            if (next) {
-              setHoveredTurnId(null);
-              setSearchQuery("");
-            }
-            return next;
-          });
-        }}
-      >
-        <DocListIcon size={16} aria-hidden="true" />
-      </button>
-
-      <nav
-        ref={trackRef}
-        className={s.tickTrack}
-        aria-label="对话轮次定位"
-        data-density={density}
-        onMouseLeave={() => setHoveredTurnId(null)}
-        onBlur={handleRulerBlur}
-      >
-        {turns.map((turn, index) => {
-          const active = turn.id === resolvedActiveTurnId;
-          const hovered = !directoryOpen && turn.id === hoveredTurnId;
-          const proximity = active || hovered
-            ? undefined
-            : tickProximity(index, activeIndex, hoveredIndex, turns.length);
-          return (
-            <button
-              key={turn.id}
-              ref={(node) => {
-                if (node) tickRefs.current.set(turn.id, node);
-                else tickRefs.current.delete(turn.id);
-              }}
-              type="button"
-              className={s.tickButton}
-              data-active={active ? "true" : undefined}
-              data-hovered={hovered ? "true" : undefined}
-              data-proximity={proximity}
-              aria-current={active ? "step" : undefined}
-              aria-label={`定位到第 ${turn.index + 1} 轮对话`}
-              onMouseEnter={(event) => handleTickEnter(turn.id, event)}
-              onFocus={(event) => handleTickEnter(turn.id, event)}
-              onClick={() => onSelectTurn(turn.id)}
-            >
-              <span className={s.tickLine} aria-hidden="true" />
-            </button>
-          );
-        })}
-      </nav>
-
-      {showPreview && hoveredTurn ? (
-        <div
-          className={s.previewCard}
-          role="tooltip"
-          data-turn-preview="true"
-          style={{ "--turn-preview-y": previewY } as CSSProperties}
+      <div className={s.rulerArea}>
+        <nav
+          ref={trackRef}
+          className={s.tickTrack}
+          aria-label="对话轮次定位"
+          data-density={density}
+          onMouseEnter={() => { ix.current.hoveringTrack = true; scheduleHoverOpen(null); }}
+          onPointerMove={handleTrackPointerMove}
+          onMouseLeave={() => { ix.current.hoveringTrack = false; resetWave(); scheduleHoverClose(); }}
+          onBlur={(event: ReactFocusEvent<HTMLElement>) => {
+            if (!trackRef.current?.contains(event.relatedTarget as Node | null) && !ix.current.hoveringTrack) resetWave();
+          }}
         >
-          <div className={s.previewHeader}>
-            <span className={s.previewTitle}>{`第 ${hoveredTurn.index + 1} 轮`}</span>
-            {hoveredTime ? <span className={s.previewTime}>{hoveredTime}</span> : null}
-          </div>
-          <div className={s.previewBody}>{hoveredTurn.summary}</div>
-        </div>
-      ) : null}
+          {turns.map((turn, index) => {
+            const active = turn.id === resolvedActiveTurnId;
+            const baseScale = computeTickBasePx(turn, active) / TICK_PEAK_PX;
+            return (
+              <button
+                key={turn.id}
+                ref={(node) => { if (node) tickRefs.current.set(turn.id, node); else tickRefs.current.delete(turn.id); }}
+                type="button"
+                className={s.tickButton}
+                data-active={active ? "true" : undefined}
+                aria-current={active ? "step" : undefined}
+                aria-label={`定位到第 ${turn.index + 1} 轮对话`}
+                onMouseEnter={() => {
+                  ix.current.hoveringTrack = true;
+                  if (ix.current.pointerClientY === null) applyWaveToDom(index);
+                  syncHoveredTick(index);
+                  scheduleHoverOpen(turn.id);
+                }}
+                onFocus={() => { applyWaveToDom(index); syncHoveredTick(index); }}
+                onClick={() => { onSelectTurn(turn.id); closeDirectory(false); }}
+              >
+                <span
+                  ref={(node) => { if (node) tickLineRefs.current.set(turn.id, node); else tickLineRefs.current.delete(turn.id); }}
+                  className={s.tickLine}
+                  style={{ "--tick-base-scale": baseScale.toFixed(4) } as CSSProperties}
+                  aria-hidden="true"
+                />
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      <div className={s.capsule} data-turn-capsule="true">
+        <button
+          ref={triggerRef}
+          type="button"
+          className={s.capsuleButton}
+          aria-label="打开对话目录"
+          title="对话目录"
+          aria-expanded={directoryOpen}
+          aria-haspopup="dialog"
+          data-open={popoverMode === "pinned" ? "true" : undefined}
+          onClick={handleToggleDirectory}
+        >
+          <DocListIcon size={16} aria-hidden="true" />
+        </button>
+        <span className={s.capsuleDivider} aria-hidden="true" />
+        <button
+          type="button"
+          className={s.capsuleButton}
+          aria-label="回到底部"
+          title={hasUnread ? "有新消息 · 回到底部" : "回到底部"}
+          data-at-bottom={isAtBottom ? "true" : undefined}
+          data-unread={hasUnread ? "true" : undefined}
+          onClick={handleJumpBottom}
+        >
+          <CtrlArrowDownIcon size={16} aria-hidden="true" />
+          {hasUnread ? <span className={s.unreadDot} aria-hidden="true" /> : null}
+        </button>
+      </div>
 
       {directoryOpen ? (
         <div
@@ -400,12 +598,17 @@ export const TurnNavigator = memo(function TurnNavigator({
           role="dialog"
           aria-label="对话目录"
           data-turn-directory="true"
+          data-mode={popoverMode}
+          onMouseEnter={() => {
+            ix.current.hoveringPopover = true;
+            if (ix.current.closeTimer !== null) { clearTimeout(ix.current.closeTimer); ix.current.closeTimer = null; }
+          }}
+          onMouseLeave={() => { ix.current.hoveringPopover = false; scheduleHoverClose(); }}
+          onKeyDown={handleDirectoryKeyDown}
         >
           <div className={s.directoryHeader}>
             <span className={s.directoryTitle}>对话目录</span>
-            <span className={s.directoryCount}>
-              {hasQuery ? `${filteredTurns.length} / ${turns.length} 轮` : `${turns.length} 轮`}
-            </span>
+            {hasQuery ? <span className={s.directoryCount}>{`${filteredTurns.length} / ${turns.length}`}</span> : null}
           </div>
           <div className={s.directorySearchWrap}>
             <input
@@ -415,24 +618,21 @@ export const TurnNavigator = memo(function TurnNavigator({
               placeholder="查找消息"
               aria-label="查找消息"
               value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape" && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  closeDirectory(true);
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => {
+                setSearchFocused(false);
+                if (!ix.current.hoveringTrack && !ix.current.hoveringPopover && !ix.current.searchQuery.trim()) {
+                  scheduleHoverClose();
                 }
               }}
+              onChange={(event) => { setSearchQuery(event.target.value); ix.current.highlightSource = "init"; }}
             />
             {searchQuery ? (
               <button
                 type="button"
                 className={s.directorySearchClear}
                 aria-label="清空搜索"
-                onClick={() => {
-                  setSearchQuery("");
-                  searchInputRef.current?.focus();
-                }}
+                onClick={() => { setSearchQuery(""); ix.current.highlightSource = "init"; searchInputRef.current?.focus(); }}
               >
                 <CtrlCloseIcon size={12} aria-hidden="true" />
               </button>
@@ -444,22 +644,19 @@ export const TurnNavigator = memo(function TurnNavigator({
             ) : (
               filteredTurns.map((turn) => {
                 const active = turn.id === resolvedActiveTurnId;
+                const highlighted = turn.id === highlightedTurnId;
                 const timeLabel = formatTurnTime(turn.createdAt);
                 return (
                   <button
                     key={turn.id}
-                    ref={(node) => {
-                      if (node) directoryItemRefs.current.set(turn.id, node);
-                      else directoryItemRefs.current.delete(turn.id);
-                    }}
+                    ref={(node) => { if (node) directoryItemRefs.current.set(turn.id, node); else directoryItemRefs.current.delete(turn.id); }}
                     type="button"
                     className={s.directoryItem}
                     data-active={active ? "true" : undefined}
+                    data-highlighted={highlighted ? "true" : undefined}
                     aria-current={active ? "true" : undefined}
-                    onClick={() => {
-                      onSelectTurn(turn.id);
-                      closeDirectory(false);
-                    }}
+                    onMouseEnter={() => { ix.current.highlightSource = "list"; setHighlightedTurnId(turn.id); }}
+                    onClick={() => { onSelectTurn(turn.id); closeDirectory(false); }}
                   >
                     <span className={s.directoryItemText}>{turn.summary}</span>
                     {timeLabel ? <span className={s.directoryItemTime}>{timeLabel}</span> : null}

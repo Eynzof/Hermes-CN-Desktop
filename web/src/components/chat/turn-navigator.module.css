@@ -1,44 +1,26 @@
 .navigator {
   position: absolute;
-  top: 50%;
+  top: 16px;
   right: 12px;
+  bottom: 16px;
   z-index: var(--h-z-sticky);
   display: flex;
   flex-direction: column;
   align-items: flex-end;
+  justify-content: flex-end;
   gap: 8px;
-  transform: translateY(-50%);
+  width: 32px;
   pointer-events: none;
 }
 
-.directoryTrigger {
-  display: inline-flex;
+.rulerArea {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
   align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: var(--h-radius-sm);
-  background: transparent;
-  color: var(--h-text-4);
-  cursor: pointer;
-  pointer-events: auto;
-  transition:
-    color var(--h-duration-fast) var(--h-ease-standard),
-    background-color var(--h-duration-fast) var(--h-ease-standard),
-    border-color var(--h-duration-fast) var(--h-ease-standard);
-}
-
-.directoryTrigger:hover {
-  color: var(--h-text);
-  background: var(--h-fill-subtle);
-}
-
-.directoryTrigger[data-open="true"] {
-  color: var(--h-text);
-  background: var(--h-fill-selected);
-  border-color: var(--h-line);
+  justify-content: flex-end;
+  pointer-events: none;
 }
 
 .tickTrack {
@@ -46,11 +28,11 @@
   flex-direction: column;
   align-items: flex-end;
   gap: 0;
-  max-height: min(60vh, 360px);
+  max-height: 100%;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
-  padding: 4px 0;
+  padding: 8px 8px 8px 0;
   background: transparent;
   border: 0;
   pointer-events: auto;
@@ -66,108 +48,141 @@
   justify-content: flex-end;
   flex: 0 0 auto;
   width: 28px;
-  height: 12px;
+  height: 8px;
   padding: 0;
   border: 0;
   background: transparent;
   cursor: pointer;
 }
 
-.tickTrack[data-density="compact"] .tickButton {
-  height: 8px;
-}
-
 .tickTrack[data-density="dense"] .tickButton {
   height: 4px;
 }
 
+.tickButton:focus-visible {
+  outline: none;
+}
+
 /* 2px rounded pill stroke via 1px border on a zero-height box (strict 4px-grid compliant).
-   Scale horizontally via GPU transform instead of animating width (0 layout reflow). */
+   Magnification scales via GPU transform: scaleX(...) scaleY(...) with transform-origin: right center
+   for 60/120fps zero-reflow magnetic wave motion. */
 .tickLine {
   display: block;
   box-sizing: border-box;
   width: 24px;
   height: 0;
-  border: 1px solid var(--h-line-strong);
+  border: 1px solid color-mix(in srgb, var(--h-text) calc(16% + var(--tick-wave, 0) * 84%), transparent);
   border-radius: var(--h-radius-pill);
   transform-origin: right center;
-  transform: scaleX(0.3333);
+  transform: scaleX(var(--tick-wave-scale, var(--tick-base-scale, 0.3333)))
+    scaleY(calc(0.85 + var(--tick-wave, 0) * 0.3));
+  will-change: transform;
   transition:
-    transform var(--h-duration-fast) var(--h-ease-standard),
-    border-color var(--h-duration-fast) var(--h-ease-standard);
-}
-
-.tickButton[data-proximity="mid"] .tickLine {
-  transform: scaleX(0.5);
-}
-
-.tickButton[data-proximity="near"] .tickLine {
-  transform: scaleX(0.6667);
-  border-color: color-mix(in srgb, var(--h-text-3) 56%, transparent);
-}
-
-.tickButton[data-hovered="true"] .tickLine,
-.tickButton:hover .tickLine,
-.tickButton:focus-visible .tickLine {
-  transform: scaleX(0.8333);
-  border-color: var(--h-text-2);
+    transform var(--h-duration-instant) var(--h-ease-standard),
+    border-color var(--h-duration-instant) var(--h-ease-standard);
 }
 
 .tickButton[data-active="true"] .tickLine {
-  transform: scaleX(1);
   border-color: var(--h-text);
+  transform: scaleX(var(--tick-wave-scale, var(--tick-base-scale, 0.8333))) scaleY(1.15);
 }
 
-/* Floating hover preview card */
-.previewCard {
-  position: absolute;
-  top: var(--turn-preview-y, 50%);
-  right: calc(100% + 12px);
-  z-index: var(--h-z-popover);
-  width: 280px;
-  padding: 12px 16px;
-  border: 1px solid var(--h-line-strong);
-  border-radius: var(--h-radius-lg);
-  background: var(--h-bg-elevated);
-  box-shadow: var(--h-shadow-float);
-  transform: translateY(-50%);
-  pointer-events: none;
-  font-family: var(--h-font-ui);
+.tickButton:focus-visible .tickLine {
+  border-color: var(--h-session-status-running-text, var(--h-color-info-fg));
 }
 
-.previewHeader {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.previewTitle {
-  color: var(--h-text);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.35;
-}
-
-.previewTime {
+/* Bottom-right compact vertical dual-button capsule [≡ / ↓] */
+.capsule {
+  position: relative;
   flex-shrink: 0;
-  color: var(--h-text-3);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.35;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-evenly;
+  width: 32px;
+  height: 64px;
+  padding: 0;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-pill);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-raised);
+  pointer-events: auto;
 }
 
-.previewBody {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
+.capsule[data-single="true"] {
+  height: 32px;
+}
+
+.capsuleDivider {
+  display: block;
+  width: 16px;
+  height: 1px;
+  background: var(--h-line-soft);
+  pointer-events: none;
+  transition: opacity var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.capsule:has(.capsuleButton:hover) .capsuleDivider {
+  opacity: 0;
+}
+
+.capsuleButton {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--h-radius-pill);
+  background: transparent;
   color: var(--h-text-2);
-  font-size: 12.5px;
-  line-height: 1.55;
-  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition:
+    color var(--h-duration-fast) var(--h-ease-standard),
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    opacity var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.capsuleButton:hover {
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
+
+.capsuleButton:focus-visible {
+  outline: var(--h-focus-outline);
+  outline-offset: -1px;
+}
+
+.capsuleButton[data-open="true"] {
+  background: var(--h-fill-selected);
+  color: var(--h-text);
+}
+
+.capsuleButton[data-at-bottom="true"] {
+  color: var(--h-text-4);
+  opacity: 0.45;
+}
+
+.capsuleButton[data-at-bottom="true"]:hover {
+  opacity: 0.85;
+  color: var(--h-text-2);
+}
+
+.capsuleButton[data-unread="true"] {
+  color: var(--h-text);
+}
+
+.unreadDot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 4px;
+  height: 4px;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-session-status-running, var(--h-color-info-fg));
+  pointer-events: none;
 }
 
 /* Searchable turn directory popover */
@@ -178,16 +193,41 @@
   z-index: var(--h-z-popover);
   display: flex;
   flex-direction: column;
-  width: 340px;
-  max-height: min(460px, 64vh);
-  overflow: hidden;
-  border: 1px solid var(--h-line-strong);
-  border-radius: var(--h-radius-lg);
+  width: 352px;
+  max-height: min(528px, calc(100% - 16px));
+  padding-bottom: 4px;
+  overflow: visible;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-xl);
   background: var(--h-bg-elevated);
-  box-shadow: var(--h-shadow-modal);
+  box-shadow: var(--h-shadow-modal), 0 0 0 1px var(--h-line-soft);
   transform: translateY(-50%);
   pointer-events: auto;
   font-family: var(--h-font-ui);
+  animation: directoryFadeIn var(--h-duration-normal) var(--h-ease-standard);
+}
+
+/* Invisible hover bridge spanning the 12px gap between ruler and popover
+   so moving the pointer leftward from the ticks into the list never closes it. */
+.directoryPopover::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: -16px;
+  bottom: 0;
+  width: 16px;
+  pointer-events: auto;
+}
+
+@keyframes directoryFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(-50%) translateX(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(-50%) translateX(0);
+  }
 }
 
 .directoryHeader {
@@ -276,7 +316,8 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 4px 8px 8px;
+  padding: 4px 8px;
+  border-radius: 0 0 var(--h-radius-xl) var(--h-radius-xl);
 }
 
 .directoryItem {
@@ -300,13 +341,17 @@
   transition: background-color var(--h-duration-fast) var(--h-ease-standard);
 }
 
-.directoryItem:hover {
-  background: var(--h-fill-subtle);
+.directoryItem:hover,
+.directoryItem[data-highlighted="true"] {
+  background: color-mix(in srgb, var(--h-text) 5.5%, transparent);
 }
 
 .directoryItem[data-active="true"] {
-  background: var(--h-fill-selected);
   font-weight: 500;
+}
+
+.directoryItem[data-active="true"] .directoryItemText {
+  color: var(--h-session-status-running-text, var(--h-color-info-fg));
 }
 
 .directoryItemText {
@@ -332,20 +377,21 @@
 }
 
 @media (max-width: 720px) {
-  .previewCard {
-    width: 240px;
-  }
-
   .directoryPopover {
     width: 280px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .directoryTrigger,
   .tickLine,
+  .capsuleDivider,
+  .capsuleButton,
   .directorySearch,
   .directoryItem {
     transition: none;
+  }
+
+  .directoryPopover {
+    animation: none;
   }
 }
