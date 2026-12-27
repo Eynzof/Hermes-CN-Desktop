@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useMemo, useState, type ReactNode } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -55,6 +55,8 @@ import {
   WorkbenchArchivedBanner,
   WorkbenchChatsToolbar,
 } from "./workbench-chats-toolbar";
+import { computeRecentDayBreaks } from "./workbench-recent-time-buckets";
+import r from "./workbench-session-row.module.css";
 import s from "./workbench-sidebar.module.css";
 import d from "./workbench-dnd.module.css";
 
@@ -92,6 +94,8 @@ export interface WorkbenchChatsPaneProps {
   onNewChatInFolder: (folder: SessionFolder) => void;
   onOpenFolderMenu: (folder: SessionFolder, x: number, y: number) => void;
   pinnedSessionIds: ReadonlySet<string>;
+  pendingArchiveIds?: ReadonlySet<string>;
+  now: Date;
   visualStateOf: (sess: SessionSummary) => SessionVisualState;
   summaryOf: (sess: SessionSummary) => string;
   folderIdOf: (sess: SessionSummary) => string | null;
@@ -130,6 +134,8 @@ export function WorkbenchChatsPane({
   onNewChatInFolder,
   onOpenFolderMenu,
   pinnedSessionIds,
+  pendingArchiveIds,
+  now,
   visualStateOf,
   summaryOf,
   folderIdOf,
@@ -325,6 +331,11 @@ export function WorkbenchChatsPane({
   const recentHasCustomOrder =
     showManualSortReset && hasCustomGroupOrder(groupOrderMap, RECENT_GROUP_KEY, recent);
 
+  const recentDayBreaks = useMemo(
+    () => (recentHasCustomOrder ? new Map() : computeRecentDayBreaks(recent, now)),
+    [now, recent, recentHasCustomOrder],
+  );
+
   const pinnedTopSortableIds = useMemo(
     () =>
       pinnedTopItems.map((item) =>
@@ -424,7 +435,7 @@ export function WorkbenchChatsPane({
                       session={sess}
                       groupKey={ACTIVE_GROUP_KEY}
                       currentFolderId={folderIdOf(sess)}
-                      disabled={false}
+                      disabled={Boolean(pendingArchiveIds?.has(sess.id))}
                     >
                       {renderRow(sess, { allowQuickArchive: false })}
                     </SortableSessionItem>
@@ -471,6 +482,7 @@ export function WorkbenchChatsPane({
                           groupKey={PINNED_TOP_GROUP_KEY}
                           currentFolderId={null}
                           topItemId={item.topId}
+                          disabled={Boolean(pendingArchiveIds?.has(sess.id))}
                           dropIndicator={pinnedTopDropIndicatorFor(item.topId, index)}
                         >
                           {renderRow(sess, {
@@ -494,6 +506,7 @@ export function WorkbenchChatsPane({
                         menuOpen={openFolderMenuId === item.folder.id}
                         hasCustomOrder={folderHasCustomOrder}
                         activeDrag={activeDrag}
+                        pendingArchiveIds={pendingArchiveIds}
                         topDropIndicator={pinnedTopDropIndicatorFor(item.topId, index)}
                         onToggleCollapsed={onToggleFolderCollapsed}
                         onAutoExpand={onExpandFolder}
@@ -551,22 +564,37 @@ export function WorkbenchChatsPane({
                       items={recent.map((sess) => sessionDragId(sess.id))}
                       strategy={verticalListSortingStrategy}
                     >
-                      {recent.map((sess, index) => (
-                        <SortableSessionItem
-                          key={`sort-rec:${sess.id}`}
-                          session={sess}
-                          groupKey={RECENT_GROUP_KEY}
-                          currentFolderId={null}
-                          dropIndicator={sessionDropIndicatorFor(
-                            RECENT_GROUP_KEY,
-                            sess.id,
-                            index,
-                            recent,
-                          )}
-                        >
-                          {renderRow(sess, { allowQuickArchive: true })}
-                        </SortableSessionItem>
-                      ))}
+                      {recent.map((sess, index) => {
+                        const dayBreak = recentDayBreaks.get(index);
+                        return (
+                          <Fragment key={`sort-rec:${sess.id}`}>
+                            {dayBreak ? (
+                              <div
+                                className={r.recentDayHeading}
+                                data-recent-day-heading="true"
+                                data-day-label={dayBreak.label}
+                                data-first-heading={index === 0 ? "true" : undefined}
+                              >
+                                <span className={r.recentDayHeadingText}>{dayBreak.label}</span>
+                              </div>
+                            ) : null}
+                            <SortableSessionItem
+                              session={sess}
+                              groupKey={RECENT_GROUP_KEY}
+                              currentFolderId={null}
+                              disabled={Boolean(pendingArchiveIds?.has(sess.id))}
+                              dropIndicator={sessionDropIndicatorFor(
+                                RECENT_GROUP_KEY,
+                                sess.id,
+                                index,
+                                recent,
+                              )}
+                            >
+                              {renderRow(sess, { allowQuickArchive: true })}
+                            </SortableSessionItem>
+                          </Fragment>
+                        );
+                      })}
                     </SortableContext>
                   )}
                 </section>

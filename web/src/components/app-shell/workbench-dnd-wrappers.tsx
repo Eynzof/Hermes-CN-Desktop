@@ -293,7 +293,12 @@ export function SortableSessionItem({
     transition,
   };
 
-  const { role: _dndRole, tabIndex: _dndTabIndex, ...dragAria } = attributes;
+  const {
+    role: _dndRole,
+    tabIndex: _dndTabIndex,
+    "aria-disabled": _dndAriaDisabled,
+    ...dragAria
+  } = attributes;
 
   return (
     <div

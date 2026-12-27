@@ -1,0 +1,150 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SessionSummary } from "@hermes/protocol";
+import type { SessionVisualState } from "@/lib/session-activity";
+import { ARCHIVE_COUNTDOWN_MS } from "./use-pending-archive-queue";
+import { WorkbenchSessionRow } from "./workbench-session-row";
+
+function makeSession(overrides: Partial<SessionSummary> = {}): SessionSummary {
+  const nowSec = Math.floor(Date.now() / 1000);
+  return {
+    id: "sess-row-1",
+    title: "排查会话归档交互",
+    model: "claude-opus-5-6",
+    started_at: nowSec - 3600,
+    ended_at: nowSec - 2580,
+    last_active: nowSec - 2580, // 43 minutes ago
+    message_count: 6,
+    input_tokens: 0,
+    output_tokens: 0,
+    estimated_cost_usd: null,
+    ...overrides,
+  };
+}
+
+const completedVisual: SessionVisualState = {
+  status: "completed",
+  pendingHumanCount: 0,
+  pendingApprovalCount: 0,
+  waitingTaskCount: 0,
+  interrupted: false,
+};
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("WorkbenchSessionRow", () => {
+  it("never renders relative time text in standard or compact modes and keeps model icon clean", () => {
+    const sess = makeSession();
+
+    const { container, rerender } = render(
+      <WorkbenchSessionRow
+        session={sess}
+        visualState={completedVisual}
+        active={false}
+        summary="已汇总 12 项高优反馈"
+        displayMode="standard"
+        pinned={false}
+        allowQuickArchive
+        onClick={vi.fn()}
+        onQuickArchive={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector("[data-hover-time]")).toBeNull();
+    expect(container.textContent).not.toMatch(/分钟前|小时前|刚刚/);
+    expect(container.querySelector('[data-model-badge="true"]')).not.toBeNull();
+
+    rerender(
+      <WorkbenchSessionRow
+        session={sess}
+        visualState={completedVisual}
+        active={false}
+        summary="已汇总 12 项高优反馈"
+        displayMode="compact"
+        pinned={false}
+        allowQuickArchive
+        onClick={vi.fn()}
+        onQuickArchive={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector("[data-hover-time]")).toBeNull();
+    expect(container.textContent).not.toMatch(/分钟前|小时前|刚刚/);
+    expect(container.querySelector('[data-model-badge="true"]')).not.toBeNull();
+  });
+
+  it("renders in-place archive countdown tray in standard and compact modes and invokes onCancelArchive", () => {
+    const sess = makeSession();
+    const onClick = vi.fn();
+    const onCancelArchive = vi.fn();
+
+    const { container, rerender } = render(
+      <WorkbenchSessionRow
+        session={sess}
+        visualState={completedVisual}
+        active={false}
+        summary="已汇总 12 项高优反馈"
+        displayMode="standard"
+        pinned={false}
+        allowQuickArchive
+        pendingArchive={{
+          sessionId: sess.id,
+          startedAt: Date.now(),
+          durationMs: ARCHIVE_COUNTDOWN_MS,
+          phase: "countdown",
+          remainingSec: 4,
+        }}
+        onClick={onClick}
+        onCancelArchive={onCancelArchive}
+      />,
+    );
+
+    const tray = container.querySelector('[data-archive-undo-tray="true"]') as HTMLElement;
+    expect(tray).not.toBeNull();
+    expect(tray.getAttribute("data-archive-phase")).toBe("countdown");
+    expect(tray.textContent).toContain("即将归档");
+    expect(tray.textContent).toContain("4s");
+    expect(tray.textContent).toContain("排查会话归档交互");
+
+    const slide = container.querySelector('[data-archived-slide="true"]');
+    expect(slide).not.toBeNull();
+
+    const undoBtn = screen.getByRole("button", { name: "撤销归档「排查会话归档交互」" });
+    fireEvent.click(undoBtn);
+    expect(onCancelArchive).toHaveBeenCalledWith(sess);
+    expect(onClick).not.toHaveBeenCalled();
+
+    // Compact mode renders compact tray and collapsing phase disables undo button
+    rerender(
+      <WorkbenchSessionRow
+        session={sess}
+        visualState={completedVisual}
+        active={false}
+        summary="已汇总 12 项高优反馈"
+        displayMode="compact"
+        pinned={false}
+        allowQuickArchive
+        pendingArchive={{
+          sessionId: sess.id,
+          startedAt: Date.now(),
+          durationMs: ARCHIVE_COUNTDOWN_MS,
+          phase: "collapsing",
+          remainingSec: 0,
+        }}
+        onClick={onClick}
+        onCancelArchive={onCancelArchive}
+      />,
+    );
+
+    const compactTray = container.querySelector('[data-archive-undo-tray="true"]') as HTMLElement;
+    expect(compactTray.getAttribute("data-display-mode")).toBe("compact");
+    expect(compactTray.getAttribute("data-archive-phase")).toBe("collapsing");
+    const disabledUndoBtn = container.querySelector(
+      'button[data-archive-undo-btn="true"]',
+    ) as HTMLButtonElement;
+    expect(disabledUndoBtn.disabled).toBe(true);
+  });
+});

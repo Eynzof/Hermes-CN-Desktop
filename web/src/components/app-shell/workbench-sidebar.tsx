@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import { CtrlPlusIcon, NavAgentIcon } from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
+import { shouldTriggerArchiveUndoShortcut } from "@/stores/archive-undo";
 import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import { subagentsBySessionAtom } from "@/stores/subagents";
 import { activeSessionIdAtom } from "@/stores/ui";
@@ -73,6 +74,10 @@ import { useAgents } from "@/hooks/use-agents";
 import { BOT_CHAT_TITLE } from "@/lib/bots/roster";
 import type { FolderModalResult } from "./folder-modal";
 import type { FolderRowMenuAnchor } from "./folder-row-menu";
+import {
+  usePendingArchiveQueue,
+  type PendingArchiveCommitMeta,
+} from "./use-pending-archive-queue";
 import { buildWorkbenchGroupingLists } from "./workbench-grouping-helpers";
 import { WorkbenchSessionRow } from "./workbench-session-row";
 import { WorkbenchGroupsPane } from "./workbench-groups-pane";
@@ -162,7 +167,7 @@ export function WorkbenchSidebar({
     WORKBENCH_RECENT_LIMIT,
     includeArchived ? { includeArchived: true } : undefined,
   );
-  const archiveSession = useArchiveSession();
+  const archiveSession = useArchiveSession({ recordUndoToast: false });
   const unarchiveSession = useUnarchiveSession();
   const deleteSessions = useDeleteSessions();
   const { setSessionTitle, resumeSession } = useGateway();
@@ -272,6 +277,8 @@ export function WorkbenchSidebar({
   const activeSessionId = location.pathname.startsWith("/tasks/")
     ? decodeURIComponent(location.pathname.slice("/tasks/".length))
     : null;
+  const activeSessionIdRef = useRef<string | null>(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
 
   const routeRailView = useMemo<WorkbenchRailView>(() => {
     if (location.pathname.startsWith("/agents")) return "agents";
@@ -405,6 +412,58 @@ export function WorkbenchSidebar({
     [showFeedbackToast],
   );
 
+  const liveUnarchivedSessionIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const sess of sessions) {
+      if (!sess.archived) ids.add(sess.id);
+    }
+    return ids;
+  }, [sessions]);
+
+  const handleCommitPendingArchive = useCallback(
+    (sessionId: string, meta: PendingArchiveCommitMeta) => {
+      archiveSession.mutate(sessionId);
+      if (!meta.fromFlush && sessionIdMatches(activeSessionIdRef.current, sessionId)) {
+        setActiveId(null);
+        navigate("/");
+      }
+    },
+    [archiveSession, navigate, setActiveId],
+  );
+
+  const {
+    pendingById: pendingArchiveById,
+    pendingIds: pendingArchiveIds,
+    scheduleArchive,
+    cancelArchive,
+    cancelLatestArchive,
+  } = usePendingArchiveQueue({
+    onCommit: handleCommitPendingArchive,
+    liveSessionIds: liveUnarchivedSessionIds,
+  });
+
+  // Allow ⌘Z / Ctrl+Z to cancel the most recent in-place pending archive while outside editable inputs.
+  const hasPendingArchive = pendingArchiveIds.size > 0;
+  useEffect(() => {
+    if (!hasPendingArchive) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!shouldTriggerArchiveUndoShortcut(event)) return;
+      if (cancelLatestArchive()) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [cancelLatestArchive, hasPendingArchive]);
+
+  const handleCancelPendingArchive = useCallback(
+    (sess: SessionSummary) => {
+      cancelArchive(sess.id);
+    },
+    [cancelArchive],
+  );
+
   const onSessionsDeleted = useCallback(
     (succeededIds: string[]) => {
       if (succeededIds.some((id) => sessionIdMatches(activeSessionId, id))) {
@@ -420,7 +479,7 @@ export function WorkbenchSidebar({
     isDeleting: deleteSessions.isPending,
     setSessionTitle,
     resumeSession,
-    archive: archiveSession.mutate,
+    archive: scheduleArchive,
     profile,
     onDeleted: onSessionsDeleted,
   });
@@ -538,7 +597,6 @@ export function WorkbenchSidebar({
         active={sessionIdMatches(sess.id, activeSessionId)}
         summary={summaryOf(sess)}
         displayMode={displayMode}
-        now={now}
         folderName={folderNameOf(sess)}
         groupedUnderFolder={opts.groupedUnderFolder}
         profileLabel={ownerDisplay?.label}
@@ -549,10 +607,12 @@ export function WorkbenchSidebar({
           isActive || rowActions.isDeleting || sessionBranch.branchingSessionId === sess.id
         }
         contextMenuOpen={sessionContextMenu?.session.id === sess.id}
+        pendingArchive={pendingArchiveById.get(sess.id) ?? null}
         onClick={handleSelectSession}
         onHover={handleHoverSession}
         onContextMenu={handleContextMenuSession}
         onQuickArchive={rowActions.handleArchive}
+        onCancelArchive={handleCancelPendingArchive}
         onUnarchive={sess.archived ? handleUnarchiveSession : undefined}
       />
     );
@@ -626,6 +686,8 @@ export function WorkbenchSidebar({
             onNewChatInFolder={handleNewChatInFolder}
             onOpenFolderMenu={handleOpenFolderMenu}
             pinnedSessionIds={pinnedSessionIds}
+            pendingArchiveIds={pendingArchiveIds}
+            now={now}
             visualStateOf={visualStateOf}
             summaryOf={summaryOf}
             folderIdOf={folderIdOf}

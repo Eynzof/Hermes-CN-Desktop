@@ -514,8 +514,18 @@ export function useDeleteSessions() {
   });
 }
 
-export function useArchiveSession() {
+export interface UseArchiveSessionOptions {
+  /**
+   * When true (default), records the archived session in the global undo toast store
+   * (`ArchiveUndoToast` + ⌘Z). Sidebar in-place countdown undo sets this to `false`
+   * so committing after the 5s in-place countdown does not spawn a redundant toast.
+   */
+  recordUndoToast?: boolean;
+}
+
+export function useArchiveSession(options?: UseArchiveSessionOptions) {
   const qc = useQueryClient();
+  const recordUndoToast = options?.recordUndoToast !== false;
   return useMutation({
     mutationFn: (id: string) =>
       postJSON(`/api/sessions/${encodeURIComponent(id)}/archive`, {}, MutationOkResponse),
@@ -561,13 +571,15 @@ export function useArchiveSession() {
     onSuccess: (_result, id, context) => {
       unpinSessions([id]);
       const { previousFolderId: removedFolderId } = removeSessionFromGrouping(id, context?.profile);
-      rememberArchivedSession({
-        sessionId: id,
-        title: context?.title ?? `对话 ${id.slice(0, 8)}`,
-        profile: context?.profile,
-        wasPinned: context?.wasPinned,
-        previousFolderId: context?.previousFolderId ?? removedFolderId,
-      });
+      if (recordUndoToast) {
+        rememberArchivedSession({
+          sessionId: id,
+          title: context?.title ?? `对话 ${id.slice(0, 8)}`,
+          profile: context?.profile,
+          wasPinned: context?.wasPinned,
+          previousFolderId: context?.previousFolderId ?? removedFolderId,
+        });
+      }
     },
     onError: (_error, _id, context) => {
       for (const [queryKey, data] of context?.sessionSnapshots ?? []) {
