@@ -3,7 +3,7 @@ import { CtrlChevronRightIcon } from "@hermes/icons";
 import s from "./collapsible.module.css";
 
 const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
-const CLOSE_FALLBACK_MS = 240;
+const CLOSE_FALLBACK_MS = 120;
 
 export function prefersReducedMotion(): boolean {
   return (
@@ -121,7 +121,7 @@ export interface CollapsibleChevronProps {
   className?: string;
 }
 
-/** Single right-pointing chevron rotating 0deg -> 90deg in 180ms. */
+/** Single right-pointing chevron rotating 0deg -> 90deg in 90ms. */
 export function CollapsibleChevron({ open, size = 12, className }: CollapsibleChevronProps) {
   return (
     <CtrlChevronRightIcon

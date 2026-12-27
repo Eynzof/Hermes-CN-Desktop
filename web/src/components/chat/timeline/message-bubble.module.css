@@ -83,7 +83,7 @@
   color: var(--h-text-4);
   transform-box: fill-box;
   transform-origin: center;
-  transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1), color 140ms ease;
+  transition: transform 80ms cubic-bezier(0.2, 0.8, 0.2, 1), color 140ms ease;
 }
 
 .moaTrigger[data-open="true"] .moaChevron {

@@ -175,7 +175,7 @@ export function SubagentCardHeader({
     const rafId = window.requestAnimationFrame(() => {
       el.style.height = `${toHeight}px`;
     });
-    const timer = window.setTimeout(clear, 240);
+    const timer = window.setTimeout(clear, 120);
     return () => {
       done = true;
       window.cancelAnimationFrame(rafId);

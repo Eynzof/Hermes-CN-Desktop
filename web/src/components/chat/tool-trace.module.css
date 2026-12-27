@@ -68,7 +68,7 @@
   color: var(--h-text-4);
   transform-box: fill-box;
   transform-origin: center;
-  transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1), color 140ms ease;
+  transition: transform 80ms cubic-bezier(0.2, 0.8, 0.2, 1), color 140ms ease;
 }
 
 .chevronSpacer {
@@ -89,9 +89,9 @@
   opacity: 0;
   visibility: hidden;
   transition:
-    grid-template-rows 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    opacity 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    visibility 0ms linear 180ms;
+    grid-template-rows 90ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 90ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    visibility 0ms linear 90ms;
 }
 
 .collapseGrid[data-open="true"] {
@@ -99,8 +99,8 @@
   opacity: 1;
   visibility: visible;
   transition:
-    grid-template-rows 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    opacity 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    grid-template-rows 90ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 90ms cubic-bezier(0.2, 0.8, 0.2, 1),
     visibility 0ms linear 0ms;
 }
 
