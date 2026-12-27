@@ -1,5 +1,8 @@
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import type { SubagentStatus, SubagentStreamEntry } from "@/stores/subagents";
+import { formatSubagentSummary } from "./subagent-summary-format";
+
+export { formatSubagentSummary };
 
 export type SubagentTraceCategory =
   | "batch"
@@ -389,7 +392,7 @@ export function prepareSubagentTrace(
 
   stream.forEach((entry, index) => {
     if (entry.kind === "summary") {
-      const cleaned = stripDecorativeNoise(entry.text);
+      const cleaned = formatSubagentSummary(entry.text);
       if (cleaned) summaries.push({ ...entry, text: cleaned });
       return;
     }

@@ -27,6 +27,7 @@ import type { CliDelegationEntry } from "@/stores/cli-delegations";
 import type { SubagentStatus, SubagentStreamEntry } from "@/stores/subagents";
 import {
   formatSubagentModelName,
+  formatSubagentSummary,
   isLongSubagentGoal,
   type SubagentLiveActivity,
   type SubagentTraceCategory,
@@ -352,6 +353,9 @@ export function SubagentTraceList({
 }
 
 export function SubagentSummaryBlock({ entry }: { entry: SubagentStreamEntry }) {
+  const formattedText = useMemo(() => formatSubagentSummary(entry.text), [entry.text]);
+  if (!formattedText) return null;
+
   return (
     <div className={s.summaryBlock} data-error={entry.isError ? "true" : undefined}>
       {entry.isError ? (
@@ -360,7 +364,7 @@ export function SubagentSummaryBlock({ entry }: { entry: SubagentStreamEntry }) 
         <SysSuccessIcon className={s.summaryBlockIcon} size={12} aria-hidden />
       )}
       <div className={s.summaryBlockBody}>
-        <MarkdownText text={entry.text} />
+        <MarkdownText text={formattedText} />
       </div>
     </div>
   );

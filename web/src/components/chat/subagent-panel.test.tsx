@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CliDelegationEntry } from "@/stores/cli-delegations";
-import type { SubagentProgress } from "@/stores/subagents";
+import { reduceSubagentList, type SubagentProgress } from "@/stores/subagents";
 
 const steerMock = vi.fn();
 const stopMock = vi.fn();
@@ -233,5 +233,97 @@ describe("SubagentPanelContent modern redesign", () => {
       expect(stopMock).toHaveBeenCalledWith("sub-live");
     });
     expect(screen.getByRole("status").textContent).toBe("正在停止，等子任务退出…");
+  });
+
+  it("renders non-empty fenced JSON code block content from subagent.complete payload", () => {
+    const rawSummary = [
+      "```json",
+      "{",
+      '  "summary": "后端核心路径整体清晰，主要瓶颈位于主线程同步调用与锁内文件读写。",',
+      '  "findings": [',
+      "    {",
+      '      "severity": "critical",',
+      '      "file": "src/service/worker.rs",',
+      '      "title": "同步子进程调用阻塞主事件循环"',
+      "    }",
+      "  ]",
+      "}",
+    ].join("\n");
+
+    const now = Date.now();
+    const started = reduceSubagentList(
+      [],
+      {
+        subagent_id: "sa-perf-1",
+        goal: "对后端服务做性能专项评审，产出结构化 findings。",
+        model: "qwen4-35b-instruct",
+        task_count: 4,
+        task_index: 0,
+      },
+      true,
+      "subagent.start",
+      now - 60_000,
+    );
+    const completed = reduceSubagentList(
+      started,
+      {
+        subagent_id: "sa-perf-1",
+        status: "completed",
+        duration_seconds: 1633,
+        tool_count: 83,
+        summary: rawSummary,
+      },
+      false,
+      "subagent.complete",
+      now - 5_000,
+    );
+
+    const { container } = render(
+      <SubagentPanelContent sessionId="sess-1" subagents={completed} />,
+    );
+
+    const codeBlock = container.querySelector('[data-streamdown="code-block"]');
+    expect(codeBlock).toBeTruthy();
+    expect(codeBlock?.getAttribute("data-language")).toBe("json");
+
+    const codeBody = container.querySelector('[data-streamdown="code-block-body"]');
+    expect(codeBody).toBeTruthy();
+    const bodyText = codeBody?.textContent?.trim() ?? "";
+    expect(bodyText.length).toBeGreaterThan(0);
+    expect(bodyText).toContain('"summary"');
+    expect(bodyText).toContain("后端核心路径整体清晰");
+    expect(bodyText).toContain("src/service/worker.rs");
+  });
+
+  it("recovers legacy flattened single-line fenced JSON and omits empty trailing fences", () => {
+    const { container } = render(
+      <SubagentPanelContent
+        sessionId="sess-1"
+        subagents={[
+          subagent({
+            id: "sub-flattened",
+            status: "completed",
+            stream: [
+              {
+                at: 1,
+                kind: "summary",
+                text: '```json { "summary": "单行折叠样本也能正常渲染", "findings": [] }…',
+              },
+            ],
+          }),
+          subagent({
+            id: "sub-empty-fence",
+            status: "completed",
+            stream: [],
+            summary: "已完成静态检查。\n\n```json\n",
+          }),
+        ]}
+      />,
+    );
+
+    const codeBodies = Array.from(container.querySelectorAll('[data-streamdown="code-block-body"]'));
+    expect(codeBodies).toHaveLength(1);
+    expect(codeBodies[0]?.textContent).toContain("单行折叠样本也能正常渲染");
+    expect(screen.getByText("已完成静态检查。")).toBeTruthy();
   });
 });

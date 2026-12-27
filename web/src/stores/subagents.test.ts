@@ -82,6 +82,58 @@ describe("reduceSubagentList", () => {
     expect(done[0]!.startedAt).toBe(NOW); // preserved across updates
   });
 
+  it("preserves newlines and indentation for multiline fenced JSON summaries on subagent.complete", () => {
+    const fencedJson = [
+      "```json",
+      "{",
+      '  "summary": "后端性能排查完成，核心瓶颈在于主线程同步阻塞与锁内磁盘读写。",',
+      '  "findings": [',
+      "    {",
+      '      "severity": "critical",',
+      '      "file": "src/worker.rs",',
+      '      "line": "128,142",',
+      '      "title": "同步子进程阻塞事件循环"',
+      "    }",
+      "  ]",
+      "}",
+      "```",
+    ].join("\n");
+
+    const start = reduceSubagentList([], { subagent_id: "sa-json", goal: "性能专项评审" }, true, "subagent.start", NOW);
+    const done = reduceSubagentList(
+      start,
+      { subagent_id: "sa-json", status: "completed", summary: fencedJson, duration_seconds: 120 },
+      false,
+      "subagent.complete",
+      NOW + 5,
+    );
+
+    const summaryEntry = done[0]!.stream.find((entry) => entry.kind === "summary");
+    expect(summaryEntry).toBeDefined();
+    expect(summaryEntry!.text).toContain("```json\n{");
+    expect(summaryEntry!.text).toContain('  "summary":');
+    expect(summaryEntry!.text).toContain('"severity": "critical"');
+    expect(summaryEntry!.text).not.toMatch(/^```json[ \t]+\{/);
+  });
+
+  it("caps oversized multiline summaries while preserving line breaks", () => {
+    const oversized = ["```json", "{", `  "summary": "${"测".repeat(700)}"`, "}", "```"].join("\n");
+    const start = reduceSubagentList([], { subagent_id: "sa-long", goal: "长摘要测试" }, true, "subagent.start", NOW);
+    const done = reduceSubagentList(
+      start,
+      { subagent_id: "sa-long", status: "completed", summary: oversized },
+      false,
+      "subagent.complete",
+      NOW + 5,
+    );
+
+    const summaryEntry = done[0]!.stream.find((entry) => entry.kind === "summary");
+    expect(summaryEntry).toBeDefined();
+    expect(summaryEntry!.text.startsWith("```json\n{\n")).toBe(true);
+    expect(summaryEntry!.text.endsWith("…")).toBe(true);
+    expect(Array.from(summaryEntry!.text).length).toBeLessThanOrEqual(600);
+  });
+
   it("freezes terminal subagents against late events", () => {
     const done = reduceSubagentList([], { subagent_id: "a", goal: "x", status: "completed" }, true, "subagent.complete", NOW);
     const late = reduceSubagentList(done, { subagent_id: "a", status: "running" }, false, "subagent.progress", NOW + 9);

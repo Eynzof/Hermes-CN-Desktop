@@ -53,6 +53,7 @@ export type SubagentPayload = Record<string, unknown>;
 const TERMINAL: ReadonlySet<SubagentStatus> = new Set(["completed", "failed", "interrupted"]);
 const MAX_STREAM = 24;
 const PREVIEW_MAX = 220;
+const SUMMARY_PREVIEW_MAX = 600;
 const TOOL_PREVIEW_MAX = 96;
 
 export const SUBAGENT_EVENT_TYPES: ReadonlySet<string> = new Set([
@@ -76,6 +77,19 @@ const compact = (text: string, max = PREVIEW_MAX) => {
   const line = text.replace(/\s+/g, " ").trim();
   if (!line) return "";
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+};
+
+// Preserve line breaks and indentation for terminal summaries so Markdown blocks
+// (especially fenced code/JSON blocks, lists, and headings) remain valid.
+const compactSummary = (text: string, max = SUMMARY_PREVIEW_MAX) => {
+  const normalized = text
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (!normalized) return "";
+  const chars = Array.from(normalized);
+  if (chars.length <= max) return normalized;
+  return `${chars.slice(0, Math.max(1, max - 1)).join("").trimEnd()}…`;
 };
 
 const toolLabel = (name: string) =>
@@ -148,7 +162,7 @@ function streamFromPayload(
     out.push({ at, kind: "thinking", text });
   }
 
-  const summary = compact(str(payload.summary) || str(payload.text));
+  const summary = compactSummary(str(payload.summary) || str(payload.text));
   if (TERMINAL.has(status) && summary) {
     out.push({ at, isError: status === "failed", kind: "summary", text: summary });
   }

@@ -178,6 +178,99 @@ describe("prepareSubagentTrace", () => {
     expect(prepared.summaries).toHaveLength(1);
     expect(prepared.summaries[0]?.text).toBe("全部 12 项单元测试通过");
   });
+
+  it("preserves multiline fenced JSON summaries and closes truncated fences cleanly", () => {
+    const truncatedFencedJson = [
+      "```json",
+      "{",
+      '  "summary": "排查完成，发现 2 处热点瓶颈。",',
+      '  "findings": [',
+      "    {",
+      '      "severity": "major",',
+      '      "file": "src/service.rs"',
+    ].join("\n");
+
+    const prepared = prepareSubagentTrace(
+      [{ at: 1, kind: "summary", text: truncatedFencedJson }],
+      "completed",
+    );
+
+    expect(prepared.summaries).toHaveLength(1);
+    const out = prepared.summaries[0]!.text;
+    expect(out.startsWith("```json\n{\n")).toBe(true);
+    expect(out).toContain('  "summary": "排查完成，发现 2 处热点瓶颈。",');
+    expect(out.endsWith("\n```")).toBe(true);
+  });
+
+  it("recovers already-flattened single-line fenced code blocks so body text is never swallowed as info string", () => {
+    const flattenedUnclosed =
+      '```json { "summary": "核心路径发现 1 处阻塞", "findings": [ { "severity": "critical"…';
+    const flattenedClosed = '```json {"summary":"全部检查通过","count":3}```';
+    const bareFlattened = '``` { "status": "ok" }';
+
+    const unclosedOut = prepareSubagentTrace(
+      [{ at: 1, kind: "summary", text: flattenedUnclosed }],
+      "completed",
+    ).summaries[0]!.text;
+    expect(unclosedOut).toBe(
+      '```json\n{ "summary": "核心路径发现 1 处阻塞", "findings": [ { "severity": "critical"…\n```',
+    );
+
+    const closedOut = prepareSubagentTrace(
+      [{ at: 2, kind: "summary", text: flattenedClosed }],
+      "completed",
+    ).summaries[0]!.text;
+    expect(closedOut.startsWith("```json\n")).toBe(true);
+    expect(closedOut).toContain('"summary": "全部检查通过"');
+    expect(closedOut.endsWith("\n```")).toBe(true);
+
+    const bareOut = prepareSubagentTrace(
+      [{ at: 3, kind: "summary", text: bareFlattened }],
+      "completed",
+    ).summaries[0]!.text;
+    expect(bareOut).toBe('```\n{ "status": "ok" }\n```');
+  });
+
+  it("drops empty trailing code fences left by truncation while preserving preceding prose and multiline lists", () => {
+    const proseWithEmptyFence = "✅ 审查完成：\n- 核对锁粒度\n- 排查异步通道\n\n```json\n   ";
+    const prepared = prepareSubagentTrace(
+      [{ at: 1, kind: "summary", text: proseWithEmptyFence }],
+      "completed",
+    );
+    expect(prepared.summaries[0]?.text).toBe("审查完成：\n- 核对锁粒度\n- 排查异步通道");
+
+    const emptyFenceOnly = prepareSubagentTrace(
+      [{ at: 2, kind: "summary", text: "```json\n   \n```" }],
+      "completed",
+    );
+    expect(emptyFenceOnly.summaries).toHaveLength(0);
+
+    const inlineBackticksProse = prepareSubagentTrace(
+      [{ at: 3, kind: "summary", text: "```token``` 校验通过" }],
+      "completed",
+    );
+    expect(inlineBackticksProse.summaries[0]?.text).toBe("```token``` 校验通过");
+
+    const partialClose = prepareSubagentTrace(
+      [{ at: 4, kind: "summary", text: '```json\n{\n  "ok": true\n}\n``…' }],
+      "completed",
+    );
+    expect(partialClose.summaries[0]?.text).toBe('```json\n{\n  "ok": true\n}\n```');
+
+    const tildeSingleLine = prepareSubagentTrace(
+      [{ at: 5, kind: "summary", text: '~~~json {"ok":true}~~~' }],
+      "completed",
+    );
+    expect(tildeSingleLine.summaries[0]?.text).toBe('~~~json\n{\n  "ok": true\n}\n~~~');
+
+    const metadataMultiline = prepareSubagentTrace(
+      [{ at: 6, kind: "summary", text: '```ts title="worker.ts"\nexport const ready = true;\n```' }],
+      "completed",
+    );
+    expect(metadataMultiline.summaries[0]?.text).toBe(
+      '```ts title="worker.ts"\nexport const ready = true;\n```',
+    );
+  });
 });
 
 describe("formatSubagentModelName, isLongSubagentGoal, duration & age", () => {
