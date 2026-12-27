@@ -1,7 +1,9 @@
 import { useMemo } from "react";
+import { ModelBrandIcon } from "@hermes/icons";
 import { Select } from "@hermes/shared-ui";
 import { useModelOptions } from "@/hooks/use-model-options";
 import { modelChoiceKey, parseModelChoiceKey } from "./profile-model-key";
+import s from "./profile-model-select.module.css";
 
 // 纯函数放在 ./profile-model-key（无 React/app 依赖，便于单测）；这里转出，
 // 让消费方继续从本模块统一引用。
@@ -81,21 +83,38 @@ export function ProfileModelSelect({
   noneLabel,
   disabled,
 }: ProfileModelSelectProps) {
+  const selected = useMemo(() => {
+    const parsed = parseModelChoiceKey(value);
+    if (parsed) return parsed;
+    const match = choices.find((c) => c.key === value);
+    return match ? { provider: match.provider, model: match.model } : null;
+  }, [choices, value]);
+
   return (
-    <Select
-      aria-label="模型"
-      id={id}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      disabled={disabled}
-      mono
-    >
-      {noneLabel !== undefined ? <option value="">{noneLabel}</option> : null}
-      {choices.map((c) => (
-        <option key={c.key} value={c.key}>
-          {c.label}
-        </option>
-      ))}
-    </Select>
+    <span className={s.selectShell}>
+      <span className={s.brandIcon} aria-hidden="true">
+        <ModelBrandIcon
+          model={selected?.model}
+          provider={selected?.provider}
+          size={16}
+        />
+      </span>
+      <Select
+        aria-label="模型"
+        id={id}
+        className={s.selectWithBrand}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        disabled={disabled}
+        mono
+      >
+        {noneLabel !== undefined ? <option value="">{noneLabel}</option> : null}
+        {choices.map((c) => (
+          <option key={c.key} value={c.key}>
+            {c.label}
+          </option>
+        ))}
+      </Select>
+    </span>
   );
 }

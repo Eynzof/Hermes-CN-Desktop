@@ -43,8 +43,15 @@ describe("@hermes/icons", () => {
     expect(svgFiles).toHaveLength(155);
     expect(svgFiles).toEqual([...ICON_NAMES].sort());
 
+    const nonCanonicalExports = new Set([
+      "HermesIcon",
+      "createHermesIcon",
+      "ImPlatformIcon",
+      "ModelBrandIcon",
+      "ModelFamilyIcon",
+    ]);
     const iconExports = Object.keys(Icons).filter(
-      (key) => key.endsWith("Icon") && key !== "HermesIcon" && key !== "createHermesIcon",
+      (key) => key.endsWith("Icon") && !nonCanonicalExports.has(key),
     );
     expect(iconExports).toHaveLength(155);
 

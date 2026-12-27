@@ -427,8 +427,8 @@
   grid-template-columns:
     64px       /* id */
     minmax(0, 1fr) /* title */
-    80px       /* source chip */
-    140px      /* model */
+    96px       /* source chip */
+    168px      /* model */
     minmax(0, 160px) /* workspace */
     100px      /* updated */
     32px;      /* more */
@@ -442,8 +442,8 @@
     28px       /* select */
     64px       /* id */
     minmax(0, 1fr) /* title */
-    80px       /* source chip */
-    140px      /* model */
+    96px       /* source chip */
+    168px      /* model */
     minmax(0, 160px) /* workspace */
     100px      /* updated */
     32px;      /* more */
@@ -554,6 +554,27 @@
   color: var(--h-text-2);
 }
 
+.cellModel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--h-text-2);
+}
+
+.cellModelIcon {
+  flex: 0 0 auto;
+}
+
+.cellModelText {
+  min-width: 0;
+  font-family: var(--h-font-mono);
+  font-size: 11.5px;
+  color: var(--h-text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .cellMono {
   font-family: var(--h-font-mono);
   font-size: 11.5px;
@@ -594,6 +615,9 @@
 
 /* source chip tones */
 .sourceChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 10.5px;
   color: var(--h-text-2);
   padding: 4px 8px;
@@ -604,6 +628,10 @@
   letter-spacing: 0.02em;
   justify-self: start;
   font-family: var(--h-font-cn);
+}
+
+.sourceChipIcon {
+  flex: 0 0 auto;
 }
 
 .sourceChip[data-tone="cli"] {
@@ -659,6 +687,16 @@
 .sourceChip[data-tone="dingtalk"] {
   color: color-mix(in srgb, #1d6cd0 45%, var(--h-text));
   background: color-mix(in srgb, #1d6cd0 14%, transparent);
+}
+
+.sourceChip[data-tone="wecom"] {
+  color: color-mix(in srgb, #267ef0 45%, var(--h-text));
+  background: color-mix(in srgb, #267ef0 14%, transparent);
+}
+
+.sourceChip[data-tone="qq"] {
+  color: color-mix(in srgb, #eb1923 45%, var(--h-text));
+  background: color-mix(in srgb, #eb1923 12%, transparent);
 }
 
 .sourceChip[data-tone="custom"] {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Command } from "cmdk";
+import { ModelBrandIcon } from "@hermes/icons";
 import { Popover } from "@hermes/shared-ui";
 import s from "./model-combobox.module.css";
 
@@ -11,6 +12,8 @@ export interface ModelComboboxProps {
   onChange: (value: string) => void;
   onOpen?: () => void;
   options: string[];
+  provider?: string;
+  baseUrl?: string;
   missingFromServer?: (id: string) => boolean;
   placeholder?: string;
   disabled?: boolean;
@@ -28,6 +31,8 @@ export function ModelCombobox({
   onChange,
   onOpen,
   options,
+  provider,
+  baseUrl,
   missingFromServer,
   placeholder,
   disabled,
@@ -95,31 +100,41 @@ export function ModelCombobox({
     >
       <Popover.Root open={open} onOpenChange={handleOpenChange}>
         <Popover.Anchor asChild>
-          <Command.Input
-            ref={inputRef}
-            className={s.input}
-            value={query}
-            onValueChange={(next) => {
-              setQuery(next);
-              if (!open) {
-                onOpen?.();
-                setOpen(true);
-              }
-            }}
-            onClick={() => {
-              if (!open) handleOpenChange(true);
-            }}
-            onCompositionStart={() => {
-              composingRef.current = true;
-            }}
-            onCompositionEnd={() => {
-              composingRef.current = false;
-            }}
-            placeholder={placeholder ?? "搜索或输入模型 ID"}
-            disabled={disabled}
-            spellCheck={false}
-            autoComplete="off"
-          />
+          <div className={s.inputWrap}>
+            <ModelBrandIcon
+              model={open ? query || value : value}
+              provider={provider}
+              baseUrl={baseUrl}
+              size={16}
+              className={s.inputIcon}
+              aria-hidden="true"
+            />
+            <Command.Input
+              ref={inputRef}
+              className={s.input}
+              value={query}
+              onValueChange={(next) => {
+                setQuery(next);
+                if (!open) {
+                  onOpen?.();
+                  setOpen(true);
+                }
+              }}
+              onClick={() => {
+                if (!open) handleOpenChange(true);
+              }}
+              onCompositionStart={() => {
+                composingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false;
+              }}
+              placeholder={placeholder ?? "搜索或输入模型 ID"}
+              disabled={disabled}
+              spellCheck={false}
+              autoComplete="off"
+            />
+          </div>
         </Popover.Anchor>
         <Popover.Portal forceMount>
           <Popover.Content
@@ -138,7 +153,17 @@ export function ModelCombobox({
                 className={s.freeFormHint}
                 onSelect={() => commit(query)}
               >
-                按 Enter 使用自定义 ID：<b>{query}</b>
+                <ModelBrandIcon
+                  model={query}
+                  provider={provider}
+                  baseUrl={baseUrl}
+                  size={16}
+                  className={s.optionIcon}
+                  aria-hidden="true"
+                />
+                <span>
+                  按 Enter 使用自定义 ID：<b>{query}</b>
+                </span>
               </Command.Item>
             )}
             <Command.List className={s.list}>
@@ -152,7 +177,15 @@ export function ModelCombobox({
                   className={s.option}
                   onSelect={() => commit(id)}
                 >
-                  {id}
+                  <ModelBrandIcon
+                    model={id}
+                    provider={provider}
+                    baseUrl={baseUrl}
+                    size={16}
+                    className={s.optionIcon}
+                    aria-hidden="true"
+                  />
+                  <span className={s.optionText}>{id}</span>
                   {missingFromServer?.(id) && <span className={s.listingNote}>已配置（服务商未列出）</span>}
                 </Command.Item>
               ))}

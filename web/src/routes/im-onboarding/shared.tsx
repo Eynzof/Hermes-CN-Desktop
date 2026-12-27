@@ -6,6 +6,7 @@ import {
   CtrlCloseIcon,
   DocChecklistIcon,
   ImChatTextIcon,
+  ImPlatformIcon,
   ImQrScanIcon,
   ImRefreshIcon,
   NavExternalIcon,
@@ -223,31 +224,26 @@ export function QrPanel({ data, url, status, message, onStart, startLabel, start
   );
 }
 
-const HERO_COPY: Record<ImPlatform, { kicker: string; sub: string; icon: HermesIconComponent }> = {
+const HERO_COPY: Record<ImPlatform, { kicker: string; sub: string }> = {
   feishu: {
     kicker: "飞书 · Lark",
     sub: "跟着向导扫码，保存后再按提示到飞书后台勾选权限并发布即可。",
-    icon: ImQrScanIcon,
   },
   weixin: {
     kicker: "微信 · Weixin",
     sub: "跟着向导用微信扫码确认，桌面端会保存接入账号并自动接收新消息。",
-    icon: ImChatTextIcon,
   },
   dingtalk: {
     kicker: "钉钉 · DingTalk",
     sub: "用手机钉钉扫一次码，就会创建一个属于你的机器人，并自动保存、启动。",
-    icon: ImQrScanIcon,
   },
   wecom: {
     kicker: "企业微信 · WeCom",
     sub: "用手机企业微信扫一次码创建智能机器人，校验通过后自动保存并启动长连接。",
-    icon: ImQrScanIcon,
   },
   qqbot: {
     kicker: "QQ · QQ Bot",
     sub: "用手机 QQ 扫一次码绑定官方机器人，通过无状态预检后自动保存并建立纯出站长连接。",
-    icon: ImQrScanIcon,
   },
 };
 
@@ -260,9 +256,14 @@ export function Hero({ platform, stateSub }: {
   const { sub } = HERO_COPY[platform];
   return (
     <div className={s.headBand}>
-      <div className={s.heroCopy}>
-        <h1>将<em>{IM_PLATFORM_LABELS[platform]}</em>接入中文社区桌面版</h1>
-        <p className={s.sub}>{sub}</p>
+      <div className={s.heroLead}>
+        <span className={s.heroBrandBadge} aria-hidden="true">
+          <ImPlatformIcon platform={platform} size={24} />
+        </span>
+        <div className={s.heroCopy}>
+          <h1>将<em>{IM_PLATFORM_LABELS[platform]}</em>接入中文社区桌面版</h1>
+          <p className={s.sub}>{sub}</p>
+        </div>
       </div>
       <div className={s.heroActions}>
         <span className={s.heroState}>{stateSub}</span>

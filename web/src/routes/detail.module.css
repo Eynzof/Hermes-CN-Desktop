@@ -33,6 +33,41 @@
   padding: 12px 28px 0;
 }
 
+.topBarSub {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.topBarModelBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 8px;
+  height: 24px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-fill-subtle);
+  color: var(--h-text-2);
+  font-family: var(--h-font-mono);
+  font-size: 11.5px;
+  line-height: 1;
+}
+
+.topBarModelIcon {
+  flex: 0 0 auto;
+}
+
+.topBarModelName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Live subagent count badge on the top-bar toggle chip. */
 .subagentBadge {
   display: inline-flex;

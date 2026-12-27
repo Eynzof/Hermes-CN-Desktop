@@ -17,6 +17,7 @@ import {
   ChatPreviewRailIcon,
   ChatSearchIcon,
   CtrlCheckIcon,
+  ModelBrandIcon,
   NavAgentIcon,
 } from "@hermes/icons";
 import {
@@ -1159,14 +1160,35 @@ export function DetailRoute() {
 
   const isMac = detectHostOS() === "macos";
 
+  const topBarPrefix = chatAgent
+    ? `常驻对话 · @${chatAgent.handle}`
+    : isOtherProfile
+      ? `档案 ${ownerProfile}`
+      : "";
+  const topBarSub = topBarPrefix || model ? (
+    <span className={s.topBarSub}>
+      {topBarPrefix ? <span>{topBarPrefix}</span> : null}
+      {topBarPrefix && model ? <span aria-hidden="true">·</span> : null}
+      {model ? (
+        <span className={s.topBarModelBadge} title={`当前模型 ${model}`}>
+          <ModelBrandIcon
+            model={model}
+            provider={contextSelection?.provider}
+            size={16}
+            className={s.topBarModelIcon}
+            aria-hidden="true"
+          />
+          <span className={s.topBarModelName}>{model}</span>
+        </span>
+      ) : null}
+    </span>
+  ) : undefined;
+
   return (
     <div className={s.page} data-conversation-width={conversationWidthMode} style={pageStyle}>
       <TopBar
         title={title}
-        sub={[
-          chatAgent ? `常驻对话 · @${chatAgent.handle}` : isOtherProfile ? `档案 ${ownerProfile}` : "",
-          model ? `当前模型 ${model}` : "",
-        ].filter(Boolean).join(" · ") || undefined}
+        sub={topBarSub}
         right={
           <>
             <SessionYoloToggle

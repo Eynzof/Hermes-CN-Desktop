@@ -1,0 +1,23 @@
+.selectShell {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+
+.brandIcon {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--h-text-2);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.selectWithBrand {
+  padding-left: 36px;
+}

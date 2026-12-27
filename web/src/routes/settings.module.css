@@ -213,6 +213,9 @@
 }
 
 .providerDetailName {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-size: 14px;
   font-weight: 600;
   color: var(--h-text);
@@ -2248,6 +2251,21 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.modelTopTabValue {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 220px;
+}
+.modelTopTabValue svg {
+  flex: 0 0 auto;
+}
+.inlineModelBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: middle;
 }
 
 .modelsSectionHeader {
