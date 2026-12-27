@@ -1,6 +1,6 @@
 [package]
 name = "hermes-agent-cn-desktop"
-version = "1.0.6"
+version = "1.0.7"
 edition = "2021"
 description = "Hermes Agent CN Desktop (Tauri)"
 authors = ["Hermes Agent CN Contributors"]
@@ -137,3 +137,6 @@ tauri-build = { version = "2", features = [] }
 strip = true
 lto = true
 codegen-units = 1
+
+[profile.release.build-override]
+strip = false
