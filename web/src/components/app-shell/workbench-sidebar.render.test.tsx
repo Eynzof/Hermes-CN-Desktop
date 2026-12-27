@@ -94,7 +94,15 @@ function row(
 
 function Location() {
   const location = useLocation();
-  return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
+  const openCreateGroup = (location.state as { openCreateGroup?: number } | null)?.openCreateGroup;
+  return (
+    <>
+      <div data-testid="location">{`${location.pathname}${location.search}`}</div>
+      <div data-testid="location-state-open-create-group">
+        {typeof openCreateGroup === "number" ? "1" : ""}
+      </div>
+    </>
+  );
 }
 
 function renderSidebar(opts: { withUndoToast?: boolean; initialPath?: string; paneCollapsed?: boolean } = {}) {
@@ -366,10 +374,15 @@ describe("侧栏里的多档案对话与工作台双竖栏", () => {
     fireEvent.click(screen.getByRole("button", { name: "智能体" }));
     expect(screen.getByTestId("workbench-agents-pane")).toBeTruthy();
     expect(screen.getByTestId("workbench-rail-nav")).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: "新建智能体" })[0]);
+    expect(screen.getByTestId("location").textContent).toBe("/agents?new=1");
 
     fireEvent.click(screen.getByRole("button", { name: "群聊" }));
     expect(screen.getByTestId("workbench-groups-pane")).toBeTruthy();
     expect(screen.getByTestId("workbench-rail-nav")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "新建群聊" }));
+    expect(screen.getByTestId("location").textContent).toBe("/groups");
+    expect(screen.getByTestId("location-state-open-create-group").textContent).toBe("1");
 
     // Collapsed mode folds Rail 2 while preserving Rail 1
     cleanup();

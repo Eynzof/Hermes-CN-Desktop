@@ -1,6 +1,12 @@
 import { useLocation, useNavigate } from "react-router-dom";
 import { CtrlPlusIcon, NavGroupsIcon } from "@hermes/icons";
-import { useGroupRooms } from "@/hooks/use-group-chat";
+import {
+  groupCreateHoldText,
+  useGroupCapabilities,
+  useGroupGatewayState,
+  useGroupRooms,
+} from "@/hooks/use-group-chat";
+import { isGroupsUnsupported } from "@/lib/group-chat/labels";
 import { ProfileAvatar } from "@/components/bots/profile-avatar";
 import { relTime } from "./workbench-chat-helpers";
 import s from "./workbench-sidebar.module.css";
@@ -8,9 +14,21 @@ import s from "./workbench-sidebar.module.css";
 export function WorkbenchGroupsPane() {
   const navigate = useNavigate();
   const location = useLocation();
+  const capabilities = useGroupCapabilities();
+  const gatewayState = useGroupGatewayState();
   const rooms = useGroupRooms();
   const list = (rooms.data ?? []).filter((room) => !room.disbanded_at);
   const now = new Date();
+
+  const unsupported =
+    isGroupsUnsupported(capabilities.error) ||
+    (capabilities.data && !capabilities.data.methods.includes("groups.create"));
+  const createBlocked = groupCreateHoldText(gatewayState);
+  const createDisabled = Boolean(unsupported || createBlocked);
+
+  const openCreateGroup = () => {
+    navigate("/groups", { state: { openCreateGroup: Date.now() } });
+  };
 
   const activeRoomId = location.pathname.startsWith("/groups/")
     ? decodeURIComponent(location.pathname.slice("/groups/".length))
@@ -25,7 +43,9 @@ export function WorkbenchGroupsPane() {
             type="button"
             className={s.headerPrimaryBtn}
             aria-label="新建群聊"
-            onClick={() => navigate("/groups")}
+            disabled={createDisabled}
+            title={createBlocked || undefined}
+            onClick={openCreateGroup}
           >
             <CtrlPlusIcon size={12} aria-hidden="true" />
             <span>新建群聊</span>
@@ -43,7 +63,9 @@ export function WorkbenchGroupsPane() {
             <button
               type="button"
               className={s.emptyActionBtn}
-              onClick={() => navigate("/groups")}
+              disabled={createDisabled}
+              title={createBlocked || undefined}
+              onClick={openCreateGroup}
             >
               前往创建群聊
             </button>

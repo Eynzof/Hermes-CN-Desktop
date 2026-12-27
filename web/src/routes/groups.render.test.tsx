@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GatewayRpcError } from "@/lib/gateway-client";
+import { WorkbenchGroupsPane } from "@/components/app-shell/workbench-groups-pane";
 import { GroupsRoute } from "./groups";
 
 const h = vi.hoisted(() => ({
@@ -33,7 +34,10 @@ vi.mock("@/hooks/use-agents", () => ({
   useAgents: () => ({ profiles: [], agents: [] }),
   useAgentAvatar: () => ({ data: null }),
 }));
-vi.mock("@/components/group-chat/create-group-dialog", () => ({ CreateGroupDialog: () => null }));
+vi.mock("@/components/group-chat/create-group-dialog", () => ({
+  CreateGroupDialog: ({ open }: { open: boolean }) =>
+    open ? <div role="dialog" aria-label="新建群聊">新建群聊弹窗</div> : null,
+}));
 
 const renderList = () =>
   render(
@@ -187,5 +191,23 @@ describe("群聊列表：网关没在跑时", () => {
       expect(screen.getByText("还没有群聊")).toBeTruthy();
       cleanup();
     }
+  });
+
+  it("已在 /groups 页时点侧栏 Rail 2 的「新建群聊」能直接弹出新建群聊弹窗", async () => {
+    ready();
+    h.gatewayPhase = "running";
+    render(
+      <MemoryRouter initialEntries={["/groups"]}>
+        <WorkbenchGroupsPane />
+        <Routes>
+          <Route path="/groups" element={<GroupsRoute />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole("dialog", { name: "新建群聊" })).toBeNull();
+    fireEvent.click(screen.getAllByRole("button", { name: "新建群聊" })[0]);
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: "新建群聊" })).toBeTruthy();
+    });
   });
 });
