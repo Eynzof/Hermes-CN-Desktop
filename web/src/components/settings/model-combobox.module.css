@@ -4,12 +4,30 @@
   min-width: 0;
 }
 
+.inputWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.inputIcon {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--h-text-2);
+  pointer-events: none;
+  flex-shrink: 0;
+}
+
 .input {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
   height: 36px;
-  padding: 8px 12px;
+  padding: 8px 12px 8px 36px;
   background: var(--h-bg-input);
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-sm);
@@ -45,7 +63,9 @@
 }
 
 .option {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   width: 100%;
   padding: 8px 12px;
   border: none;
@@ -57,6 +77,18 @@
   cursor: pointer;
   border-bottom: 1px solid var(--h-line-soft);
   user-select: none;
+}
+
+.optionIcon {
+  flex: 0 0 auto;
+  color: var(--h-text-2);
+}
+
+.optionText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .listingNote {
   margin-inline-start: 8px;
@@ -88,7 +120,9 @@
 }
 
 .freeFormHint {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 8px 12px;
   font-size: 11px;
   color: var(--h-text-3);

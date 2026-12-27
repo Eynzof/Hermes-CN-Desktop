@@ -982,9 +982,14 @@
 
 .mpCurrentBar > div {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   min-width: 0;
   gap: 8px;
+}
+
+.mpCurrentBrandIcon {
+  flex: 0 0 auto;
+  color: var(--h-text-2);
 }
 
 .mpCurrentBar strong {
@@ -1316,7 +1321,7 @@
   min-width: 0;
 }
 
-.mpRowTitle > span:first-child {
+.mpRowModelName {
   overflow: hidden;
   color: var(--h-text);
   font-family: var(--h-font-mono);

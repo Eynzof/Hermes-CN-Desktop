@@ -3,6 +3,8 @@
 }
 .mainCol { min-width: 0; display: grid; gap: 16px; align-content: start; }
 .headBand { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; padding: 20px 24px; border: 1px solid var(--h-line); background: var(--h-bg-pane); border-radius: var(--h-radius-md); box-shadow: var(--h-shadow-rest); }
+.heroLead { display: flex; align-items: flex-start; gap: 16px; min-width: 0; }
+.heroBrandBadge { flex: 0 0 auto; width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--h-radius-md); border: 1px solid var(--h-line-soft); background: var(--h-bg-soft); }
 .heroCopy { min-width: 0; }
 .heroKicker { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--h-text-3); font-family: var(--h-font-ui); font-size: 11px; }
 .heroKicker span { color: var(--h-accent); border: 1px solid color-mix(in srgb, var(--h-accent) 30%, transparent); padding: 4px 8px; border-radius: var(--h-radius-xs); background: color-mix(in srgb, var(--h-accent) 8%, transparent); }

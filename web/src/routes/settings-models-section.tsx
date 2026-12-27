@@ -27,6 +27,7 @@ import { useDeleteEnv, useEnvVars, useRevealEnv, useSetEnv } from "@/hooks/use-e
 import { useGateway } from "@/hooks/use-gateway";
 import { codingPlanModelOptions, providerModelsErrorText, useProviderModels } from "@/hooks/use-provider-models";
 import { localNetworkPermissionHint } from "@/lib/local-network-hint";
+import { ModelBrandIcon, resolveModelBrand } from "@hermes/icons";
 import type { ModelInfo, ProviderProbeResult } from "@hermes/protocol";
 import {
   apiModeBadgeLabel,
@@ -64,6 +65,7 @@ import {
   probeGeminiProvider,
 } from "@/lib/provider-probe";
 import { getProviderIconUrl } from "@/lib/provider-icons";
+import { providerIconBrand } from "@/components/brand/brand-icons";
 import { useProviderCatalog } from "@/hooks/use-provider-catalog";
 import { useOAuthProviders } from "@/hooks/use-oauth-providers";
 import { ModelCombobox } from "@/components/settings/model-combobox";
@@ -1686,7 +1688,12 @@ export function ModelsSection() {
           onClick={() => setActiveModelTab("main")}
         >
           主模型
-          {modelInfo?.model && <span>{modelInfo.model}</span>}
+          {modelInfo?.model && (
+            <span className={s.modelTopTabValue}>
+              <ModelBrandIcon model={modelInfo.model} provider={modelInfo.provider} size={12} aria-hidden="true" />
+              <span>{modelInfo.model}</span>
+            </span>
+          )}
         </button>
         <button
           type="button"
@@ -1729,7 +1736,9 @@ export function ModelsSection() {
             <div>
               <p className={s.desc}>
                 管理模型服务商和 API Key。
-                {modelInfo && <> 当前模型：<b>{modelInfo.model}</b>（{modelInfo.provider}）</>}
+                {modelInfo && (
+                  <> 当前模型：<span className={s.inlineModelBadge}><ModelBrandIcon model={modelInfo.model} provider={modelInfo.provider} size={16} aria-hidden="true" /><b>{modelInfo.model}</b></span>（{modelInfo.provider}）</>
+                )}
                 {" · "}已配置 {configuredCount} 个，自定义 {customProviders.length} 个
               </p>
             </div>
@@ -1785,7 +1794,7 @@ export function ModelsSection() {
                                 onClick={() => openCustomProviderForm("local")}
                                 title="添加本地部署的 OpenAI 兼容服务"
                               >
-                                <span className={s.presetCardAddIcon} aria-hidden>＋</span>
+                                <span className={s.presetCardAddIcon} aria-hidden><ModelBrandIcon brand="local" size={16} /></span>
                                 <span className={s.presetCardName}>本地部署</span>
                               </button>
                             </>
@@ -1824,7 +1833,7 @@ export function ModelsSection() {
                     onClick={() => openCustomProviderForm("local")}
                     title="添加本地部署的 OpenAI 兼容服务"
                   >
-                    <span className={s.presetCardAddIcon} aria-hidden>＋</span>
+                    <span className={s.presetCardAddIcon} aria-hidden><ModelBrandIcon brand="local" size={16} /></span>
                     <span className={s.presetCardName}>本地部署</span>
                   </button>
                   <div className={s.providerPresetEmpty}>没有找到匹配的服务商</div>
@@ -1862,7 +1871,10 @@ export function ModelsSection() {
                   <>
                     <div className={s.providerPresetHeader}>
                       <div>
-                        <div className={s.providerDetailName}>{selectedProvider.name}</div>
+                        <div className={s.providerDetailName}>
+                          <ProviderCardIcon provider={selectedProvider} />
+                          <span>{selectedProvider.name}</span>
+                        </div>
                         <div className={s.providerDetailVendor}>
                           {selectedProvider.id} · {selectedProvider.vendor} · {apiModeDisplayName(selectedProvider.apiMode)}
                         </div>
@@ -1962,6 +1974,8 @@ export function ModelsSection() {
                             value={providerForm.model}
                             onChange={(next) => setProviderForm((prev) => ({ ...prev, model: next }))}
                             options={mergedModelOptions}
+                            provider={selectedProvider.id}
+                            baseUrl={providerForm.baseUrl || selectedProvider.baseUrl}
                             missingFromServer={missingFromServer}
                             onOpen={codingPlan && canListCodingModels && !(savedRoute && listings[savedRoute])
                               ? () => { void modelsQuery.refetch(); } : undefined}
@@ -2337,6 +2351,8 @@ export function ModelsSection() {
                     label="默认模型"
                     value={customForm.model}
                     options={customModelOptions}
+                    provider={customForm.name}
+                    baseUrl={customForm.baseUrl}
                     placeholder={customProviderPlaceholders.model}
                     onChange={(model) => setCustomForm((p) => ({ ...p, model }))}
                   />
@@ -2552,6 +2568,14 @@ function providerInitial(provider: ProviderPreset): string {
 }
 
 function ProviderCardIcon({ provider }: { provider: ProviderPreset }) {
+  const officialBrand = providerIconBrand(provider.icon);
+  if (officialBrand) {
+    return (
+      <span className={s.presetCardIcon} aria-hidden>
+        <ModelBrandIcon brand={officialBrand} size={16} />
+      </span>
+    );
+  }
   const iconUrl = getProviderIconUrl(provider.icon);
   if (iconUrl) {
     return (
@@ -2562,6 +2586,18 @@ function ProviderCardIcon({ provider }: { provider: ProviderPreset }) {
         aria-hidden
         draggable={false}
       />
+    );
+  }
+  const brand = resolveModelBrand({
+    model: provider.models?.[0]?.id,
+    provider: provider.id || provider.name,
+    baseUrl: provider.baseUrl,
+  });
+  if (brand !== "unknown") {
+    return (
+      <span className={s.presetCardIcon} aria-hidden>
+        <ModelBrandIcon brand={brand} size={16} />
+      </span>
     );
   }
   return (
@@ -2732,6 +2768,7 @@ function AuxiliaryModelsPanel({
                 value={form.model}
                 onChange={(next) => updateForm({ model: next })}
                 options={modelOptions}
+                provider={form.provider}
                 placeholder={isAutoProvider ? "自动模式下不用填" : "搜索或输入模型 ID"}
                 disabled={isAutoProvider}
               />

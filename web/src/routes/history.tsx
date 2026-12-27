@@ -61,7 +61,7 @@ import {
   subscribeWorkspaceChanges,
   workspaceNameFromPath,
 } from "@/lib/workspaces";
-import { getSourceMeta, groupSourcesByCategory, type SourceMeta } from "@/lib/source-meta";
+import { getSourceMeta, groupSourcesByCategory } from "@/lib/source-meta";
 import {
   readPinnedSources,
   subscribePinnedSourcesChange,
@@ -78,6 +78,7 @@ import {
   SessionRowMenu,
 } from "@/components/session-actions";
 import { TopBar, TopBarActionButton } from "@/components/top-bar/top-bar";
+import { HistoryModelCell, HistorySourceBadge } from "./history-badges";
 import s from "./history.module.css";
 
 const PAGE_SIZE = 200;
@@ -977,8 +978,8 @@ export function HistoryRoute() {
                           </span>
                         ) : null}
                       </span>
-                      <SourceBadge meta={meta} />
-                      <span className={s.cellMono}>{session.model || "—"}</span>
+                      <HistorySourceBadge meta={meta} />
+                      <HistoryModelCell model={session.model} />
                       <span className={s.cellMono} title={workspacePath || undefined}>
                         {workspaceName || "—"}
                       </span>
@@ -1069,13 +1070,5 @@ export function HistoryRoute() {
         />
       ) : null}
     </main>
-  );
-}
-
-function SourceBadge({ meta }: { meta: SourceMeta }) {
-  return (
-    <span className={s.sourceChip} data-tone={meta.tone}>
-      {meta.label}
-    </span>
   );
 }

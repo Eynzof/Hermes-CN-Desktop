@@ -15,7 +15,6 @@ import { useAtomValue } from "jotai";
 import { useNavigate } from "react-router-dom";
 import {
   AiGitBranchIcon,
-  AiModelIcon,
   AiSkillsIcon,
   AiVoiceIcon,
   ChatMentionIcon,
@@ -26,6 +25,7 @@ import {
   DocHtmlIcon,
   DocMarkdownIcon,
   ImChatBubbleIcon,
+  ModelBrandIcon,
   NavAgentIcon,
   SysWarnIcon,
 } from "@hermes/icons";
@@ -1876,7 +1876,13 @@ export function GooseComposer({
                 aria-haspopup="dialog"
                 aria-expanded={modelOpen}
               >
-                <AiModelIcon className={s.toolIcon} aria-hidden="true" />
+                <ModelBrandIcon
+                  model={sessionModelStatus ? undefined : (modelPicker.selected?.model ?? visibleModelOptions?.model)}
+                  provider={sessionModelStatus ? undefined : (modelPicker.selected?.provider ?? visibleModelOptions?.provider)}
+                  size={16}
+                  className={s.toolIcon}
+                  aria-hidden="true"
+                />
                 <span className={s.modelName}>{modelText}</span>
               </button>
             ) : null}

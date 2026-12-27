@@ -29,6 +29,8 @@ import {
   DocImageIcon,
   DocPdfIcon,
   ImResetIcon,
+  ModelBrandIcon,
+  resolveModelBrand,
   SysUnlockIcon,
   SysWarnIcon,
   UiSlidersIcon,
@@ -54,6 +56,7 @@ import { toggleFavoriteModel, useFavoriteModels } from "@/lib/favorite-models";
 import { detectHostOS } from "@/lib/runtime";
 import { expandSearchQuery } from "@/lib/model-search-aliases";
 import { getProviderIconUrl } from "@/lib/provider-icons";
+import { providerIconBrand } from "@/components/brand/brand-icons";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useConfig } from "@/hooks/use-config";
 import { backendScopeKey } from "@/lib/model-options-cache";
@@ -129,6 +132,7 @@ interface Candidate {
   model: string;
   baseUrl?: string;
   apiKeyLabel?: string;
+  iconKey?: string;
   iconUrl?: string;
   configured: boolean;
   caps: ProviderCatalogModel | null;
@@ -378,6 +382,7 @@ export function buildCandidates(
         model: modelId,
         baseUrl: typeof provider.api_url === "string" ? provider.api_url : preset?.baseUrl,
         apiKeyLabel: cliStepPlan ? "STEPFUN_API_KEY" : preset?.apiKeyLabel ?? keyEnv,
+        iconKey: preset?.icon,
         iconUrl: getProviderIconUrl(preset?.icon),
         configured: true,
         unlistedCurrent: modelId === activeModel && advertised.size > 0 && !advertised.has(modelId),
@@ -689,12 +694,23 @@ function ModelPickerBody({
   }
 
   function renderProviderMark(candidate: Candidate) {
+    const resolvedModelBrand = resolveModelBrand({
+      model: candidate.model,
+      provider: candidate.providerSlug,
+      baseUrl: candidate.baseUrl,
+    });
+    const brand =
+      resolvedModelBrand !== "unknown"
+        ? resolvedModelBrand
+        : providerIconBrand(candidate.iconKey);
     return (
       <span className={s.mpProviderMark} aria-hidden="true">
-        {candidate.iconUrl ? (
+        {brand ? (
+          <ModelBrandIcon brand={brand} size={20} />
+        ) : candidate.iconUrl ? (
           <img src={candidate.iconUrl} alt="" />
         ) : (
-          <span>{(candidate.providerName || candidate.providerSlug).slice(0, 1).toUpperCase()}</span>
+          <ModelBrandIcon brand="unknown" size={20} />
         )}
       </span>
     );
@@ -789,7 +805,7 @@ function ModelPickerBody({
         {renderProviderMark(candidate)}
         <div className={s.mpRowIdentity}>
           <div className={s.mpRowTitle}>
-            <span>{candidate.model}</span>
+            <span className={s.mpRowModelName}>{candidate.model}</span>
             {isCurrent && <span className={s.mpCurrentBadge}><CtrlCheckIcon aria-hidden="true" />{missing ? "当前（服务商未列出）" : "当前"}</span>}
             {!isCurrent && missing && <span className={s.mpCurrentBadge}>已配置（服务商未列出）</span>}
           </div>
@@ -905,6 +921,15 @@ function ModelPickerBody({
       <div className={s.mpCurrentBar}>
         <div>
           <span className={s.mpCurrentLabel}>{freeProblem ? "当前模型不可用" : portalSignedOut ? "当前 · 未登录 Nous Portal" : "当前对话"}</span>
+          {!sessionModelStatus && currentSelection?.model ? (
+            <ModelBrandIcon
+              model={currentSelection.model}
+              provider={currentSelection.provider}
+              size={16}
+              className={s.mpCurrentBrandIcon}
+              aria-hidden="true"
+            />
+          ) : null}
           <strong>{sessionModelStatus ? sessionModelLabels[sessionModelStatus] : currentSelection?.model || "还没选模型"}</strong>
           {(sessionModelStatus === "failed" || sessionModelStatus === "unknown") && <button type="button" onClick={onRetrySessionModel}>重新读取对话模型</button>}
           {currentSelection?.provider && <span>{currentSelection.provider}</span>}

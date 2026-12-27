@@ -9,6 +9,25 @@ export type {
   IconNodeElement,
   IconNodeTag,
 } from "./types";
+export {
+  IM_BRAND_LABELS,
+  IM_PLATFORM_IDS,
+  ImPlatformIcon,
+  MODEL_BRAND_IDS,
+  MODEL_BRAND_LABELS,
+  ModelBrandIcon,
+  ModelFamilyIcon,
+  resolveImPlatform,
+  resolveModelBrand,
+  type BrandIconVariant,
+  type ImPlatformBrandId,
+  type ImPlatformIconProps,
+  type ImPlatformInput,
+  type KnownModelBrandId,
+  type ModelBrandIconProps,
+  type ModelBrandId,
+  type ModelBrandResolveInput,
+} from "./brands";
 
 export { NavNewChatIcon } from "./icons/nav-new-chat";
 export { NavHistoryIcon } from "./icons/nav-history";
