@@ -14,17 +14,15 @@ import {
 import {
   extractImagePartsFromUnknown,
 } from "@/lib/message-images";
-import { stableTextHash, type UiTurnStats } from "@/lib/ui-store";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
 import { normalizeProcessNotificationText } from "./system-notifications";
 import type { AssistantTurnBlock } from "@/stores/chat";
-import { foldTurns, IDENTITY_KEYS, sanitizeSteerMessages, turnIdOf } from "./turn-merge";
+import { foldTurns, sanitizeSteerMessages, turnIdOf } from "./turn-merge";
 import type { AssistantMessageStats, ChatImageItem, ChatMessage, ChatToolItem } from "./chat-types";
 import {
   imagePartToEntry,
   imagesFromParts,
   mergeAssistantMessages,
-  mergeMessageMetadata,
   mergeParts,
   moaReferencePartToBlock,
   normalizeContent,
@@ -47,8 +45,9 @@ import {
   localizeReplyInlineSuffix,
   resolveSystemBoundaryNotice,
 } from "./adapter/system-boundary";
+import { attachTurnStatsMetadata } from "./adapter/turn-stats";
 
-export { expandPersistedSteers, mergeHermesUIMessages, splitSteerInjections };
+export { attachTurnStatsMetadata, expandPersistedSteers, mergeHermesUIMessages, splitSteerInjections };
 export { ACTIVE_ASSISTANT_FALLBACK_PROGRESS, chatMessageProjectionOptionsFromRuntime, type ChatMessageProjectionOptions, type RuntimeProjectionContext } from "./adapter/active-progress";
 
 
@@ -358,13 +357,31 @@ function steerParts(steers: string[]): HermesMessagePart[] {
   return parts;
 }
 
-function mergeToolResult(messages: HermesUIMessage[], msg: SessionMessage, steers: string[] = []): boolean {
+function indexAssistantToolCalls(
+  toolCallIndex: Map<string, number>,
+  messageIndex: number,
+  message: HermesUIMessage,
+): void {
+  if (message.role !== "assistant") return;
+  for (const part of message.parts) {
+    if (part.type === "tool" && part.toolCallId) {
+      toolCallIndex.set(part.toolCallId, messageIndex);
+    }
+  }
+}
+
+function mergeToolResult(
+  messages: HermesUIMessage[],
+  msg: SessionMessage,
+  steers: string[] = [],
+  toolCallIndex?: Map<string, number>,
+): boolean {
   const completedAt = msg.timestamp ? msg.timestamp * 1000 : Date.now();
   const output = normalizeContent(msg.content);
 
-  for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
+  const tryMergeAt = (messageIndex: number): boolean => {
     const message = messages[messageIndex];
-    if (message.role !== "assistant" || !message.parts.length) continue;
+    if (!message || message.role !== "assistant" || !message.parts.length) return false;
 
     const toolIndex = message.parts.findIndex((part) => {
       if (part.type !== "tool") return false;
@@ -372,7 +389,7 @@ function mergeToolResult(messages: HermesUIMessage[], msg: SessionMessage, steer
       if (msg.tool_name) return part.state === "running" && part.name === msg.tool_name;
       return part.state === "running";
     });
-    if (toolIndex === -1) continue;
+    if (toolIndex === -1) return false;
 
     const parts = [...message.parts];
     const part = parts[toolIndex];
@@ -400,6 +417,15 @@ function mergeToolResult(messages: HermesUIMessage[], msg: SessionMessage, steer
       status: msg.finish_reason === "error" ? "error" : message.status,
     };
     return true;
+  };
+
+  if (msg.tool_call_id && toolCallIndex) {
+    const indexed = toolCallIndex.get(msg.tool_call_id);
+    if (indexed !== undefined && tryMergeAt(indexed)) return true;
+  }
+
+  for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
+    if (tryMergeAt(messageIndex)) return true;
   }
 
   return false;
@@ -413,6 +439,7 @@ export function legacySessionMessagesToHermesUIMessages(messages: SessionMessage
 /** 只合并相邻的助手行，中途补充的话仍是单独的用户消息。分叉对话要逐条复制时用。 */
 export function sessionRowsToHermesUIMessages(messages: SessionMessage[]): HermesUIMessage[] {
   const result: HermesUIMessage[] = [];
+  const toolCallIndex = new Map<string, number>();
 
   for (const rawMsg of messages) {
     let msg = rawMsg;
@@ -425,10 +452,12 @@ export function sessionRowsToHermesUIMessages(messages: SessionMessage[]): Herme
       }
     }
     if (msg.role === "tool") {
-      if (mergeToolResult(result, msg, steers)) continue;
+      if (mergeToolResult(result, msg, steers, toolCallIndex)) continue;
       const fallback = legacySessionMessageToHermesUIMessage(msg);
       if (fallback) {
+        const nextIdx = result.length;
         result.push(steers.length ? { ...fallback, parts: [...fallback.parts, ...steerParts(steers)] } : fallback);
+        indexAssistantToolCalls(toolCallIndex, nextIdx, result[nextIdx]!);
       }
       continue;
     }
@@ -438,19 +467,30 @@ export function sessionRowsToHermesUIMessages(messages: SessionMessage[]): Herme
 
     const last = result[result.length - 1];
     if (next.role === "assistant" && last?.role === "assistant" && turnIdOf(next) === turnIdOf(last)) {
-      result[result.length - 1] = mergeAssistantMessages(last, next);
+      const mergedIdx = result.length - 1;
+      result[mergedIdx] = mergeAssistantMessages(last, next);
+      indexAssistantToolCalls(toolCallIndex, mergedIdx, next);
     } else {
+      const nextIdx = result.length;
       result.push(next);
+      indexAssistantToolCalls(toolCallIndex, nextIdx, next);
     }
   }
 
   return result;
 }
 
+const adaptedResponseCache = new WeakMap<MessagesResponse, HermesUIMessage[]>();
+
 export function messagesResponseToHermesUIMessages(response: MessagesResponse | undefined): HermesUIMessage[] {
   if (!response) return [];
-  if (response.ui_messages) return sanitizeSteerMessages(response.ui_messages);
-  return legacySessionMessagesToHermesUIMessages(response.messages);
+  const cached = adaptedResponseCache.get(response);
+  if (cached) return cached;
+  const adapted = response.ui_messages
+    ? sanitizeSteerMessages(response.ui_messages)
+    : legacySessionMessagesToHermesUIMessages(response.messages);
+  adaptedResponseCache.set(response, adapted);
+  return adapted;
 }
 
 function toolPartToToolEntry(part: HermesToolPart, message: HermesUIMessage): ChatToolItem {
@@ -524,132 +564,6 @@ function partsToBlocks(
 
 function messageHasErrorNotice(message: HermesUIMessage): boolean {
   return message.parts.some((part) => part.type === "notice" && part.level === "error");
-}
-
-function statsHashFromMessage(message: HermesUIMessage): string | undefined {
-  const toolText = message.parts
-    .filter((part): part is HermesToolPart => part.type === "tool")
-    .map((tool) => `${tool.name}\n${displayUnknown(tool.output) ?? ""}`)
-    .join("\n");
-  return stableTextHash([
-    textFromParts(message.parts),
-    reasoningFromParts(message.parts),
-    imagesFromParts(message.parts)
-      ?.map((image) => [image.url, image.name, image.alt].filter(Boolean).join(" "))
-      .join("\n"),
-    toolText,
-  ].filter(Boolean).join("\n"));
-}
-
-function metadataFromTurnStats(stat: UiTurnStats): HermesMessageMetadata | undefined {
-  const metadata: HermesMessageMetadata = { ...(stat.metadata ?? {}) };
-  // 统计只补用量和耗时，不能改写这条消息属于哪个回合。
-  for (const key of IDENTITY_KEYS) delete metadata[key];
-  const usage: NonNullable<HermesMessageMetadata["usage"]> = {};
-  const timing: NonNullable<HermesMessageMetadata["timing"]> = {};
-
-  if (typeof stat.tokensInput === "number") usage.tokensInput = stat.tokensInput;
-  if (typeof stat.tokensOutput === "number") usage.tokensOutput = stat.tokensOutput;
-  if (typeof stat.tokensTotal === "number") usage.tokensTotal = stat.tokensTotal;
-  if (typeof stat.cacheRead === "number") usage.cacheRead = stat.cacheRead;
-  if (typeof stat.cacheWrite === "number") usage.cacheWrite = stat.cacheWrite;
-  const reasoning = stat.reasoningTokens ?? (stat.metadata as { turnUsage?: { reasoning?: unknown } } | undefined)?.turnUsage?.reasoning;
-  if (typeof reasoning === "number") usage.reasoningTokens = reasoning;
-  if (typeof stat.apiCalls === "number") usage.apiCalls = stat.apiCalls;
-  if (typeof stat.contextUsed === "number") usage.contextUsed = stat.contextUsed;
-  if (typeof stat.contextMax === "number") usage.contextMax = stat.contextMax;
-
-  if (typeof stat.startedAt === "number") timing.startedAt = stat.startedAt;
-  if (typeof stat.firstTokenAt === "number") timing.firstTokenAt = stat.firstTokenAt;
-  if (typeof stat.completedAt === "number") timing.completedAt = stat.completedAt;
-  if (typeof stat.ttftMs === "number") timing.ttftMs = stat.ttftMs;
-  if (typeof stat.durationMs === "number") timing.durationMs = stat.durationMs;
-
-  if (Object.keys(usage).length > 0) {
-    metadata.usage = { ...metadata.usage, ...usage };
-  }
-  if (Object.keys(timing).length > 0) {
-    metadata.timing = { ...metadata.timing, ...timing };
-  }
-  if (!metadata.model && stat.model) metadata.model = stat.model;
-  if (!metadata.finishReason && stat.finishReason) metadata.finishReason = stat.finishReason;
-  if (metadata.costUsd === undefined && typeof stat.costUsd === "number") metadata.costUsd = stat.costUsd;
-  if (!metadata.costStatus && stat.costStatus) metadata.costStatus = stat.costStatus;
-
-  return Object.keys(metadata).length > 0 ? metadata : undefined;
-}
-
-export function attachTurnStatsMetadata(
-  messages: HermesUIMessage[],
-  stats: UiTurnStats[],
-): HermesUIMessage[] {
-  if (stats.length === 0) return messages;
-
-  // 两遍匹配：第一遍让所有 contentHash 精确命中先占住统计，第二遍才用
-  // turnIndex 给未命中的消息兜底。单遍"逐条 hash→index 回退"会让靠前消息
-  // 的 index 兜底抢走本属于靠后消息的 hash 精确命中——历史合并重排后统计
-  // 就贴错了消息（用户看到的"TTFT 时有时无"成因之一）。
-  const used = new Set<number>();
-  const statByMessage = new Map<number, number>();
-  const statTurn = (stat: UiTurnStats) => stat.metadata?.gatewayTurnId;
-
-  // 有回合编号就只按编号对。序号和哈希只留给没有编号的旧数据：对话里插过一次话，
-  // 历史和实时的序号就会错开，后面每一条都会贴到别的回合上。
-  messages.forEach((message, messageIndex) => {
-    const turn = turnIdOf(message);
-    if (message.role !== "assistant" || !turn) return;
-    const statIndex = stats.findIndex((stat, index) => !used.has(index) && statTurn(stat) === turn);
-    if (statIndex === -1) return;
-    used.add(statIndex);
-    statByMessage.set(messageIndex, statIndex);
-  });
-
-  messages.forEach((message, messageIndex) => {
-    if (message.role !== "assistant" || statByMessage.has(messageIndex)) return;
-    const hash = statsHashFromMessage(message);
-    if (!hash) return;
-    const statIndex = stats.findIndex(
-      (stat, index) => !used.has(index) && stat.contentHash === hash &&
-        !(turnIdOf(message) && statTurn(stat)),
-    );
-    if (statIndex !== -1) {
-      used.add(statIndex);
-      statByMessage.set(messageIndex, statIndex);
-    }
-  });
-
-  // turnIndex 兜底按"回合"计数：一个回合 = 一段连续的 assistant 消息（回合之间
-  // 隔着 user 消息）。写入侧 turnIndex 是在 live 空间打的——那里整回合被合并成
-  // 一条 assistant 消息——所以当后端把一个回合拆成多条 stored 行（ui_messages
-  // 路径不做合并）时，该回合的 TTFT/tokens/成本要落到这段的**最后一条**（最终
-  // 答复）行，而不是开场白行；逐条 assistant 序号兜底会把统计贴到开场白上。
-  // contentHash 精确命中仍优先（上一遍已占住）。
-  let turnOrdinal = 0;
-  messages.forEach((message, messageIndex) => {
-    if (message.role !== "assistant") return;
-    if (messages[messageIndex - 1]?.role !== "assistant") turnOrdinal += 1;
-    const endsTurn = messages[messageIndex + 1]?.role !== "assistant";
-    if (!endsTurn || statByMessage.has(messageIndex) || turnIdOf(message)) return;
-    const ordinal = turnOrdinal;
-    const statIndex = stats.findIndex(
-      (stat, index) => !used.has(index) && stat.turnIndex === ordinal && !statTurn(stat),
-    );
-    if (statIndex !== -1) {
-      used.add(statIndex);
-      statByMessage.set(messageIndex, statIndex);
-    }
-  });
-
-  return messages.map((message, messageIndex) => {
-    const statIndex = statByMessage.get(messageIndex);
-    if (statIndex === undefined) return message;
-    const metadata = metadataFromTurnStats(stats[statIndex]!);
-    if (!metadata) return message;
-    return {
-      ...message,
-      metadata: mergeMessageMetadata(message.metadata, metadata),
-    };
-  });
 }
 
 export function deriveAssistantStats(msg: HermesUIMessage): AssistantMessageStats | undefined {

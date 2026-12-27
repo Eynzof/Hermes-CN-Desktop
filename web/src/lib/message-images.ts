@@ -4,7 +4,9 @@ import { fileNameFromPath, isImagePath } from "@/lib/composer-prompt";
 export type HermesImagePart = Extract<HermesMessagePart, { type: "image" }>;
 
 const MARKDOWN_IMAGE_RE = /!\[([^\]\n]*)\]\(\s*(?:<([^>\n]+)>|([^\n)]+))\s*\)/g;
-const BARE_IMAGE_RE = /(?:data:image\/[a-z0-9.+-]+;[^\s<>"')]+|https?:\/\/[^\s<>"')]+\.(?:apng|avif|bmp|gif|heic|heif|jpe?g|png|tiff?|webp)(?:[?#][^\s<>"')]*)?|(?:\.{0,2}\/|\/|[A-Za-z]:[\\/]|\\\\|~[\\/])?[^\s<>"')]+\.(?:apng|avif|bmp|gif|heic|heif|jpe?g|png|tiff?|webp)(?:[?#][^\s<>"')]*)?)/gi;
+const IMAGE_EXT_HINT_RE = /\.(?:apng|avif|bmp|gif|heic|heif|jpe?g|png|tiff?|webp)(?:[?#\s<>"')]|$)/i;
+const BARE_TOKEN_RE = /[^\s<>"')]+/g;
+const BARE_IMAGE_TOKEN_RE = /^(?:data:image\/[a-z0-9.+-]+;.+|https?:\/\/.+\.(?:apng|avif|bmp|gif|heic|heif|jpe?g|png|tiff?|webp)(?:[?#].*)?|.+\.(?:apng|avif|bmp|gif|heic|heif|jpe?g|png|tiff?|webp)(?:[?#].*)?)$/i;
 const LOCAL_IMAGE_WITH_SPACES_RE = /(?:file:\/\/)?(?:\/(?:Applications|Library|System|Users|Volumes|private|tmp|var)|~\/)[^\n<>"')]+?\.(?:apng|avif|bmp|gif|heic|heif|jpe?g|png|tiff?|webp)(?:[?#][^\s<>"')]*)?/gi;
 
 const IMAGE_TYPE_VALUES = new Set([
@@ -210,17 +212,20 @@ export function extractMarkdownImageParts(text: string): HermesImagePart[] {
 }
 
 function extractBareImageParts(text: string): HermesImagePart[] {
+  // Fast linear pre-check: skip regex scanning on long text/tool outputs that
+  // contain neither an inline data:image URI nor a supported image extension.
+  if (!text.includes("data:image/") && !IMAGE_EXT_HINT_RE.test(text)) {
+    return [];
+  }
+
   const parts: HermesImagePart[] = [];
   const localMatches = [...text.matchAll(LOCAL_IMAGE_WITH_SPACES_RE)];
   const localRanges = localMatches.map((match) => ({
     start: match.index ?? -1,
     end: (match.index ?? -1) + (match[0]?.length ?? 0),
   }));
-  const coveredByLocalMatch = (match: RegExpMatchArray) => {
-    const start = match.index ?? -1;
-    const end = start + (match[0]?.length ?? 0);
-    return localRanges.some((range) => start >= range.start && end <= range.end);
-  };
+  const coveredByLocalMatch = (start: number, end: number) =>
+    localRanges.some((range) => start >= range.start && end <= range.end);
 
   for (const match of localMatches) {
     const raw = match[0]?.trim();
@@ -229,10 +234,15 @@ function extractBareImageParts(text: string): HermesImagePart[] {
     if (part) parts.push(part);
   }
 
-  for (const match of text.matchAll(BARE_IMAGE_RE)) {
-    if (coveredByLocalMatch(match)) continue;
-    const raw = match[0]?.trim();
-    if (!raw || !isImageReference(raw)) continue;
+  // Linear-time token scan avoids O(L^2) regex backtracking on long unbroken strings
+  // (base64, minified code, hashes) that previously froze WKWebView during switch.
+  for (const match of text.matchAll(BARE_TOKEN_RE)) {
+    const raw = match[0];
+    if (!raw || !BARE_IMAGE_TOKEN_RE.test(raw)) continue;
+    const start = match.index ?? -1;
+    const end = start + raw.length;
+    if (coveredByLocalMatch(start, end)) continue;
+    if (!isImageReference(raw)) continue;
     const part = imagePartFromTrustedString(raw);
     if (part) parts.push(part);
   }

@@ -83,6 +83,24 @@ export interface BuildComposerContextUsageParams {
   estimatedUsed?: number;
 }
 
+const messageTokenCharsCache = new WeakMap<ContextEstimateMessage, number>();
+
+function estimateMessageChars(message: ContextEstimateMessage): number {
+  const cached = messageTokenCharsCache.get(message);
+  if (cached !== undefined) return cached;
+  let chars = stringSize(message.text);
+  for (const tool of message.tools ?? []) {
+    chars += stringSize(tool.name);
+    chars += stringSize(tool.context);
+    chars += stringSize(tool.preview);
+    chars += stringSize(tool.summary);
+    chars += stringSize(tool.error);
+    chars += stringSize(tool.arguments);
+  }
+  messageTokenCharsCache.set(message, chars);
+  return chars;
+}
+
 export function estimateRenderedContextTokens(
   messages: readonly ContextEstimateMessage[],
 ): number | undefined {
@@ -90,15 +108,7 @@ export function estimateRenderedContextTokens(
 
   let total = 0;
   for (const message of messages) {
-    let chars = stringSize(message.text);
-    for (const tool of message.tools ?? []) {
-      chars += stringSize(tool.name);
-      chars += stringSize(tool.context);
-      chars += stringSize(tool.preview);
-      chars += stringSize(tool.summary);
-      chars += stringSize(tool.error);
-      chars += stringSize(tool.arguments);
-    }
+    const chars = estimateMessageChars(message);
     if (chars > 0) {
       total += Math.ceil(chars / ESTIMATE_CHARS_PER_TOKEN) + ESTIMATE_MESSAGE_OVERHEAD_TOKENS;
     }

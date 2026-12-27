@@ -21,6 +21,7 @@ export function useTimelineScroll(
   content: RefObject<HTMLDivElement | null>,
   latest: ChatMessage | undefined,
   readingHistory = false,
+  suspended = false,
 ) {
   const [mode, setMode] = useState<ScrollMode>("following");
   const current = useRef<ScrollMode>("following");
@@ -105,14 +106,15 @@ export function useTimelineScroll(
   const blockDetail = lastBlock?.type === "tool" ? lastBlock.tool.status
     : lastBlock && "text" in lastBlock ? lastBlock.text : undefined;
   useLayout(() => {
+    if (suspended) return;
     if (current.current === "reading" && !readingHistory) changeMode("unread");
   }, [changeMode, latest?.id, latest?.text, latest?.reasoning, latest?.images?.length,
-    latest?.blocks?.length, blockDetail, latest?.status, readingHistory]);
+    latest?.blocks?.length, blockDetail, latest?.status, readingHistory, suspended]);
 
   useLayout(() => {
     const el = viewport.current;
     const list = content.current;
-    if (!el || !list || readingHistory) return;
+    if (!el || !list || readingHistory || suspended) return;
     pinToBottom();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(pinToBottom);
@@ -123,7 +125,7 @@ export function useTimelineScroll(
     }
     observer.observe(el);
     return () => observer.disconnect();
-  }, [content, viewport, pinToBottom, readingHistory]);
+  }, [content, viewport, pinToBottom, readingHistory, suspended]);
 
   return { mode, current, navigationTarget, pinToBottom, jumpToLatest, scrollToPosition, syncScrollTop, onScroll, onWheel };
 }

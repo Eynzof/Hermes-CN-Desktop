@@ -86,7 +86,6 @@
   width: 100%;
   margin: 12px 0;
   gap: 12px;
-  animation: fadeIn 0.18s ease-out;
 }
 
 /* IM 式头像列：头像独立在气泡左侧；无头像的行（工具行）用同宽占位

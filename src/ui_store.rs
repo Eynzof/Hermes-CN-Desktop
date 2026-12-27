@@ -191,25 +191,69 @@ fn mark_db_initialized(path: &Path) {
     }
 }
 
-fn connect(hermes_home: &str) -> AppResult<Connection> {
-    let path = db_path(hermes_home);
-    if is_db_initialized(&path) {
-        let conn = Connection::open(&path).map_err(sqlite_err)?;
-        conn.pragma_update(None, "busy_timeout", 5000)
-            .map_err(sqlite_err)?;
-        return Ok(conn);
+struct PooledConn {
+    identity: FileIdentity,
+    conn: Connection,
+}
+
+fn conn_pool() -> &'static Mutex<HashMap<PathBuf, PooledConn>> {
+    static POOL: OnceLock<Mutex<HashMap<PathBuf, PooledConn>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn open_connection(path: &Path) -> AppResult<Connection> {
+    let already_init = is_db_initialized(path);
+    if !already_init {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let conn = Connection::open(&path).map_err(sqlite_err)?;
-    conn.pragma_update(None, "journal_mode", "WAL")
-        .map_err(sqlite_err)?;
+    let conn = Connection::open(path).map_err(sqlite_err)?;
     conn.pragma_update(None, "busy_timeout", 5000)
         .map_err(sqlite_err)?;
-    init_schema(&conn)?;
-    mark_db_initialized(&path);
+    if !already_init {
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(sqlite_err)?;
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(sqlite_err)?;
+        init_schema(&conn)?;
+        mark_db_initialized(path);
+    } else {
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(sqlite_err)?;
+    }
     Ok(conn)
+}
+
+fn with_conn<T, F>(hermes_home: &str, f: F) -> AppResult<T>
+where
+    F: FnOnce(&Connection) -> AppResult<T>,
+{
+    let path = db_path(hermes_home);
+    let mut pool = conn_pool()
+        .lock()
+        .map_err(|_| AppError::StateLockPoisoned)?;
+    let current_id = file_identity(&path);
+    let reusable = match (pool.get(&path), current_id) {
+        (Some(entry), Some(id)) => entry.identity == id,
+        _ => false,
+    };
+    if !reusable {
+        pool.remove(&path);
+        if pool.len() >= 16 {
+            pool.clear();
+        }
+        let conn = open_connection(&path)?;
+        if let Some(id) = file_identity(&path) {
+            pool.insert(path.clone(), PooledConn { identity: id, conn });
+        } else {
+            return f(&conn);
+        }
+    }
+    let entry = pool
+        .get(&path)
+        .ok_or_else(|| AppError::Internal("ui_store pooled connection missing".into()))?;
+    f(&entry.conn)
 }
 
 fn init_schema(conn: &Connection) -> AppResult<()> {
@@ -268,6 +312,7 @@ fn init_schema(conn: &Connection) -> AppResult<()> {
             created_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_turn_stats_session ON turn_stats(session_id, completed_at, created_at);
+        CREATE INDEX IF NOT EXISTS idx_turn_stats_gw_session ON turn_stats(gateway_session_id, completed_at, created_at);
         CREATE INDEX IF NOT EXISTS idx_turn_stats_hash ON turn_stats(session_id, content_hash);
 
         CREATE TABLE IF NOT EXISTS ui_events (
@@ -312,48 +357,51 @@ fn now_ms() -> i64 {
 }
 
 pub fn snapshot(hermes_home: &str) -> AppResult<UiStoreSnapshot> {
-    let conn = connect(hermes_home)?;
-    let mut stmt = conn
-        .prepare("SELECT key, value_json FROM ui_kv ORDER BY key")
-        .map_err(sqlite_err)?;
-    let rows = stmt
-        .query_map([], |row| {
-            let key: String = row.get(0)?;
-            let raw: String = row.get(1)?;
-            Ok((key, raw))
-        })
-        .map_err(sqlite_err)?;
+    with_conn(hermes_home, |conn| {
+        let mut stmt = conn
+            .prepare("SELECT key, value_json FROM ui_kv ORDER BY key")
+            .map_err(sqlite_err)?;
+        let rows = stmt
+            .query_map([], |row| {
+                let key: String = row.get(0)?;
+                let raw: String = row.get(1)?;
+                Ok((key, raw))
+            })
+            .map_err(sqlite_err)?;
 
-    let mut kv = HashMap::new();
-    for row in rows {
-        let (key, raw) = row.map_err(sqlite_err)?;
-        if let Ok(value) = serde_json::from_str::<Value>(&raw) {
-            kv.insert(key, value);
+        let mut kv = HashMap::new();
+        for row in rows {
+            let (key, raw) = row.map_err(sqlite_err)?;
+            if let Ok(value) = serde_json::from_str::<Value>(&raw) {
+                kv.insert(key, value);
+            }
         }
-    }
-    Ok(UiStoreSnapshot { kv })
+        Ok(UiStoreSnapshot { kv })
+    })
 }
 
 pub fn set_kv(hermes_home: &str, input: UiStoreSetKvInput) -> AppResult<()> {
     let key = clean_key(&input.key)?;
     let raw = serde_json::to_string(&input.value).map_err(json_err)?;
-    let conn = connect(hermes_home)?;
-    conn.execute(
-        "INSERT INTO ui_kv(key, value_json, updated_at)
-         VALUES(?, ?, ?)
-         ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
-        params![key, raw, now_ms()],
-    )
-    .map_err(sqlite_err)?;
-    Ok(())
+    with_conn(hermes_home, |conn| {
+        conn.execute(
+            "INSERT INTO ui_kv(key, value_json, updated_at)
+             VALUES(?, ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
+            params![key, raw, now_ms()],
+        )
+        .map_err(sqlite_err)?;
+        Ok(())
+    })
 }
 
 pub fn remove_kv(hermes_home: &str, input: UiStoreRemoveKvInput) -> AppResult<()> {
     let key = clean_key(&input.key)?;
-    let conn = connect(hermes_home)?;
-    conn.execute("DELETE FROM ui_kv WHERE key = ?", params![key])
-        .map_err(sqlite_err)?;
-    Ok(())
+    with_conn(hermes_home, |conn| {
+        conn.execute("DELETE FROM ui_kv WHERE key = ?", params![key])
+            .map_err(sqlite_err)?;
+        Ok(())
+    })
 }
 
 pub fn set_session_archived(hermes_home: &str, session_id: &str, archived: bool) -> AppResult<()> {
@@ -361,29 +409,29 @@ pub fn set_session_archived(hermes_home: &str, session_id: &str, archived: bool)
     if session_id.is_empty() {
         return Err(AppError::InvalidRequest("session id is empty".into()));
     }
-    let conn = connect(hermes_home)?;
-    conn.execute(
-        "INSERT INTO session_ui_state(session_id, archived, updated_at)
-         VALUES(?, ?, ?)
-         ON CONFLICT(session_id) DO UPDATE SET archived=excluded.archived, updated_at=excluded.updated_at",
-        params![session_id, if archived { 1 } else { 0 }, now_ms()],
-    )
-    .map_err(sqlite_err)?;
-    Ok(())
+    with_conn(hermes_home, |conn| {
+        conn.execute(
+            "INSERT INTO session_ui_state(session_id, archived, updated_at)
+             VALUES(?, ?, ?)
+             ON CONFLICT(session_id) DO UPDATE SET archived=excluded.archived, updated_at=excluded.updated_at",
+            params![session_id, if archived { 1 } else { 0 }, now_ms()],
+        )
+        .map_err(sqlite_err)?;
+        Ok(())
+    })
 }
 
 pub fn read_archived_session_ids(hermes_home: &str) -> HashSet<String> {
-    let Ok(conn) = connect(hermes_home) else {
-        return HashSet::new();
-    };
-    let Ok(mut stmt) = conn.prepare("SELECT session_id FROM session_ui_state WHERE archived = 1")
-    else {
-        return HashSet::new();
-    };
-    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
-        return HashSet::new();
-    };
-    rows.filter_map(Result::ok).collect()
+    with_conn(hermes_home, |conn| {
+        let mut stmt = conn
+            .prepare("SELECT session_id FROM session_ui_state WHERE archived = 1")
+            .map_err(sqlite_err)?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(sqlite_err)?;
+        Ok(rows.filter_map(Result::ok).collect())
+    })
+    .unwrap_or_default()
 }
 
 pub fn record_turn_stats(hermes_home: &str, mut stat: UiTurnStats) -> AppResult<()> {
@@ -400,9 +448,9 @@ pub fn record_turn_stats(hermes_home: &str, mut stat: UiTurnStats) -> AppResult<
         Some(value) => Some(serde_json::to_string(value).map_err(json_err)?),
         None => None,
     };
-    let conn = connect(hermes_home)?;
-    conn.execute(
-        "INSERT INTO turn_stats(
+    with_conn(hermes_home, |conn| {
+        conn.execute(
+            "INSERT INTO turn_stats(
             id, session_id, gateway_session_id, client_message_id, backend_message_id,
             turn_index, content_hash, metadata_json, model, provider, started_at,
             first_token_at, completed_at, ttft_ms, duration_ms, tokens_input,
@@ -441,40 +489,41 @@ pub fn record_turn_stats(hermes_home: &str, mut stat: UiTurnStats) -> AppResult<
             finish_reason=excluded.finish_reason,
             status=excluded.status,
             created_at=excluded.created_at",
-        params![
-            stat.id,
-            stat.session_id,
-            stat.gateway_session_id,
-            stat.client_message_id,
-            stat.backend_message_id,
-            stat.turn_index,
-            stat.content_hash,
-            metadata_json,
-            stat.model,
-            stat.provider,
-            stat.started_at,
-            stat.first_token_at,
-            stat.completed_at,
-            stat.ttft_ms,
-            stat.duration_ms,
-            stat.tokens_input,
-            stat.tokens_output,
-            stat.tokens_total,
-            stat.cache_read,
-            stat.cache_write,
-            stat.reasoning_tokens,
-            stat.context_used,
-            stat.context_max,
-            stat.api_calls,
-            stat.cost_usd,
-            stat.cost_status,
-            stat.finish_reason,
-            stat.status,
-            stat.created_at,
-        ],
-    )
-    .map_err(sqlite_err)?;
-    Ok(())
+            params![
+                stat.id,
+                stat.session_id,
+                stat.gateway_session_id,
+                stat.client_message_id,
+                stat.backend_message_id,
+                stat.turn_index,
+                stat.content_hash,
+                metadata_json,
+                stat.model,
+                stat.provider,
+                stat.started_at,
+                stat.first_token_at,
+                stat.completed_at,
+                stat.ttft_ms,
+                stat.duration_ms,
+                stat.tokens_input,
+                stat.tokens_output,
+                stat.tokens_total,
+                stat.cache_read,
+                stat.cache_write,
+                stat.reasoning_tokens,
+                stat.context_used,
+                stat.context_max,
+                stat.api_calls,
+                stat.cost_usd,
+                stat.cost_status,
+                stat.finish_reason,
+                stat.status,
+                stat.created_at,
+            ],
+        )
+        .map_err(sqlite_err)?;
+        Ok(())
+    })
 }
 
 fn row_to_turn_stats(row: &rusqlite::Row<'_>) -> rusqlite::Result<UiTurnStats> {
@@ -516,22 +565,23 @@ fn row_to_turn_stats(row: &rusqlite::Row<'_>) -> rusqlite::Result<UiTurnStats> {
 }
 
 pub fn get_turn_stats(hermes_home: &str, session_id: &str) -> AppResult<Vec<UiTurnStats>> {
-    let conn = connect(hermes_home)?;
-    let mut stmt = conn
-        .prepare(
-            "SELECT * FROM turn_stats
-             WHERE session_id = ? OR gateway_session_id = ?
-             ORDER BY COALESCE(completed_at, created_at), created_at, id",
-        )
-        .map_err(sqlite_err)?;
-    let rows = stmt
-        .query_map(params![session_id, session_id], row_to_turn_stats)
-        .map_err(sqlite_err)?;
-    let mut out = Vec::new();
-    for row in rows {
-        out.push(row.map_err(sqlite_err)?);
-    }
-    Ok(out)
+    with_conn(hermes_home, |conn| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT * FROM turn_stats
+                 WHERE session_id = ? OR gateway_session_id = ?
+                 ORDER BY COALESCE(completed_at, created_at), created_at, id",
+            )
+            .map_err(sqlite_err)?;
+        let rows = stmt
+            .query_map(params![session_id, session_id], row_to_turn_stats)
+            .map_err(sqlite_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(sqlite_err)?);
+        }
+        Ok(out)
+    })
 }
 
 pub fn get_turn_stats_window(
@@ -539,42 +589,43 @@ pub fn get_turn_stats_window(
     since_ms: Option<i64>,
     limit: Option<i64>,
 ) -> AppResult<Vec<UiTurnStats>> {
-    let conn = connect(hermes_home)?;
-    let limit = limit.unwrap_or(5_000).clamp(1, 20_000);
-    let mut out = Vec::new();
+    with_conn(hermes_home, |conn| {
+        let limit = limit.unwrap_or(5_000).clamp(1, 20_000);
+        let mut out = Vec::new();
 
-    if let Some(since_ms) = since_ms {
-        let mut stmt = conn
-            .prepare(
-                "SELECT * FROM turn_stats
-                 WHERE COALESCE(completed_at, created_at) >= ?
-                 ORDER BY COALESCE(completed_at, created_at) DESC, created_at DESC, id DESC
-                 LIMIT ?",
-            )
-            .map_err(sqlite_err)?;
-        let rows = stmt
-            .query_map(params![since_ms, limit], row_to_turn_stats)
-            .map_err(sqlite_err)?;
-        for row in rows {
-            out.push(row.map_err(sqlite_err)?);
+        if let Some(since_ms) = since_ms {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT * FROM turn_stats
+                     WHERE COALESCE(completed_at, created_at) >= ?
+                     ORDER BY COALESCE(completed_at, created_at) DESC, created_at DESC, id DESC
+                     LIMIT ?",
+                )
+                .map_err(sqlite_err)?;
+            let rows = stmt
+                .query_map(params![since_ms, limit], row_to_turn_stats)
+                .map_err(sqlite_err)?;
+            for row in rows {
+                out.push(row.map_err(sqlite_err)?);
+            }
+        } else {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT * FROM turn_stats
+                     ORDER BY COALESCE(completed_at, created_at) DESC, created_at DESC, id DESC
+                     LIMIT ?",
+                )
+                .map_err(sqlite_err)?;
+            let rows = stmt
+                .query_map(params![limit], row_to_turn_stats)
+                .map_err(sqlite_err)?;
+            for row in rows {
+                out.push(row.map_err(sqlite_err)?);
+            }
         }
-    } else {
-        let mut stmt = conn
-            .prepare(
-                "SELECT * FROM turn_stats
-                 ORDER BY COALESCE(completed_at, created_at) DESC, created_at DESC, id DESC
-                 LIMIT ?",
-            )
-            .map_err(sqlite_err)?;
-        let rows = stmt
-            .query_map(params![limit], row_to_turn_stats)
-            .map_err(sqlite_err)?;
-        for row in rows {
-            out.push(row.map_err(sqlite_err)?);
-        }
-    }
 
-    Ok(out)
+        Ok(out)
+    })
 }
 
 pub fn record_event(hermes_home: &str, input: UiEventInput) -> AppResult<()> {
@@ -585,36 +636,39 @@ pub fn record_event(hermes_home: &str, input: UiEventInput) -> AppResult<()> {
         Some(value) => Some(serde_json::to_string(value).map_err(json_err)?),
         None => None,
     };
-    let conn = connect(hermes_home)?;
-    conn.execute(
-        "INSERT OR REPLACE INTO ui_events(id, ts, session_id, event_name, source, props_json, app_version)
-         VALUES(?, ?, ?, ?, ?, ?, ?)",
-        params![
-            input.id,
-            input.ts,
-            input.session_id,
-            input.event_name,
-            input.source,
-            props_json,
-            input.app_version,
-        ],
-    )
-    .map_err(sqlite_err)?;
-    Ok(())
+    with_conn(hermes_home, |conn| {
+        conn.execute(
+            "INSERT OR REPLACE INTO ui_events(id, ts, session_id, event_name, source, props_json, app_version)
+             VALUES(?, ?, ?, ?, ?, ?, ?)",
+            params![
+                input.id,
+                input.ts,
+                input.session_id,
+                input.event_name,
+                input.source,
+                props_json,
+                input.app_version,
+            ],
+        )
+        .map_err(sqlite_err)?;
+        Ok(())
+    })
 }
 
 pub fn kv_value(hermes_home: &str, key: &str) -> AppResult<Option<Value>> {
-    let conn = connect(hermes_home)?;
-    let raw: Option<String> = conn
-        .query_row(
-            "SELECT value_json FROM ui_kv WHERE key = ?",
-            params![clean_key(key)?],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(sqlite_err)?;
-    raw.map(|value| serde_json::from_str::<Value>(&value).map_err(json_err))
-        .transpose()
+    let key = clean_key(key)?;
+    with_conn(hermes_home, |conn| {
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM ui_kv WHERE key = ?",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sqlite_err)?;
+        raw.map(|value| serde_json::from_str::<Value>(&value).map_err(json_err))
+            .transpose()
+    })
 }
 
 /// UI-store KV key holding the desktop "YOLO mode" preference, scoped to the
@@ -705,6 +759,9 @@ pub fn checkpoint_wal(hermes_home: &str) {
         return;
     }
     let path = db_path(hermes_home);
+    if let Ok(mut pool) = conn_pool().lock() {
+        pool.remove(&path);
+    }
     if !path.is_file() {
         return;
     }
@@ -763,6 +820,63 @@ mod tests {
         assert!(yolo_mode_enabled(home));
         set_yolo_mode(home, false).unwrap();
         assert!(!yolo_mode_enabled(home));
+    }
+
+    #[test]
+    fn turn_stats_gateway_session_index_and_pooled_queries() {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().to_str().unwrap();
+        record_turn_stats(
+            home,
+            UiTurnStats {
+                id: "ts-1".into(),
+                session_id: "rest-1".into(),
+                gateway_session_id: Some("gw-1".into()),
+                client_message_id: None,
+                backend_message_id: None,
+                turn_index: Some(1),
+                content_hash: Some("abc".into()),
+                metadata: None,
+                model: Some("test-model".into()),
+                provider: Some("test".into()),
+                started_at: Some(100),
+                first_token_at: Some(120),
+                completed_at: Some(200),
+                ttft_ms: Some(20),
+                duration_ms: Some(100),
+                tokens_input: Some(10),
+                tokens_output: Some(20),
+                tokens_total: Some(30),
+                cache_read: None,
+                cache_write: None,
+                reasoning_tokens: None,
+                context_used: None,
+                context_max: None,
+                api_calls: Some(1),
+                cost_usd: None,
+                cost_status: None,
+                finish_reason: Some("stop".into()),
+                status: Some("complete".into()),
+                created_at: Some(100),
+            },
+        )
+        .unwrap();
+
+        let by_gw = get_turn_stats(home, "gw-1").unwrap();
+        assert_eq!(by_gw.len(), 1);
+        assert_eq!(by_gw[0].id, "ts-1");
+
+        // Verify the gateway_session_id index exists so lookups avoid full table scans.
+        let index_exists: i64 = with_conn(home, |conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_turn_stats_gw_session'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(sqlite_err)
+        })
+        .unwrap();
+        assert_eq!(index_exists, 1);
     }
 
     #[test]

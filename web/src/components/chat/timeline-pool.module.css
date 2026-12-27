@@ -1,0 +1,30 @@
+.poolHost {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.poolSlot {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.poolSlot[data-pool-active="true"] {
+  position: relative;
+  flex: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.poolSlot[data-pool-active="false"] {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: -1;
+  contain: layout style;
+}

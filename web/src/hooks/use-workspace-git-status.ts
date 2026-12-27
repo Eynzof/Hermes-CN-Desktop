@@ -47,21 +47,33 @@ export function useWorkspaceGitStatus(workspacePath?: string | null): boolean | 
     }
     const controller = new AbortController();
     let cancelled = false;
-    void fetchJSON<{ sha?: string; ok?: boolean }>(
-      `/api/git/review/rev-parse?path=${encodeURIComponent(clean)}`,
-      { signal: controller.signal },
-    )
-      .then((res) => {
-        if (cancelled) return;
-        const next = Boolean(res && (res.sha || res.ok !== false));
-        gitStatusCache.set(clean, { value: next, fetchedAt: Date.now() });
-        setIsGitRepo(next);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        gitStatusCache.set(clean, { value: false, fetchedAt: Date.now() });
-        setIsGitRepo(false);
-      });
+    const runProbe = () => {
+      if (cancelled) return;
+      void fetchJSON<{ sha?: string; ok?: boolean }>(
+        `/api/git/review/rev-parse?path=${encodeURIComponent(clean)}`,
+        { signal: controller.signal },
+      )
+        .then((res) => {
+          if (cancelled) return;
+          const next = Boolean(res && (res.sha || res.ok !== false));
+          gitStatusCache.set(clean, { value: next, fetchedAt: Date.now() });
+          setIsGitRepo(next);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          gitStatusCache.set(clean, { value: false, fetchedAt: Date.now() });
+          setIsGitRepo(false);
+        });
+    };
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      const rafId = window.requestAnimationFrame(runProbe);
+      return () => {
+        cancelled = true;
+        window.cancelAnimationFrame(rafId);
+        controller.abort();
+      };
+    }
+    runProbe();
     return () => {
       cancelled = true;
       controller.abort();

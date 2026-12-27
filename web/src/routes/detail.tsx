@@ -111,7 +111,7 @@ import type {
   ComposerSubmitControls,
   ComposerSubmitPayload,
 } from "@/components/chat/composer-types";
-import { MessageTimeline } from "@/components/chat/message-timeline";
+import { TimelinePool, evictTimelinePoolEntry } from "@/components/chat/timeline-pool";
 import { promptNoticesAtom } from "@/stores/prompt-recovery";
 import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
 import {
@@ -534,6 +534,8 @@ export function DetailRoute() {
     if (urlTaskId !== taskId) return;
     const tip = pickTipRedirect(tipRedirects, { taskId, restSessionId, activeSessionId });
     if (!tip) return;
+    // Compression tip redirect supersedes the old pre-compression timeline pane.
+    if (taskId) evictTimelinePoolEntry(`${ownerProfile}:${taskId}`);
     // The URL effect selects the tip after navigation. Selecting it early lets
     // the previous URL restore the old session while the navigation is pending.
     navigate(sessionRoute(tip, ownerProfile), { replace: true });
@@ -1138,39 +1140,43 @@ export function DetailRoute() {
             <SubagentChatContext.Provider value={subagentChatContextValue}>
               <ArtifactChatContext.Provider value={artifactChatContextValue}>
                 <TraceChatContext.Provider value={traceChatContextValue}>
-                  <MessageTimeline
-                  jumpRef={timelineRef}
-                  pinRef={timelinePinRef}
-                  key={`${ownerProfile}:${taskId ?? ""}`}
-                  messages={chatMessages}
-                  deliveryNotices={deliveryNotices}
-                  loading={isLoading && runtime.messages.length === 0}
-                  statusMessage={timelineStatus}
-                  retryWait={runtimeIsBusy ? runtime.retryWait : undefined}
-                  onRetryNow={runtimeIsBusy ? onRetryNow : undefined}
-                  pendingApproval={
-                    pendingApproval || pendingClarification || pendingSecret ? (
-                      <DetailPendingOverlays
-                        pendingApproval={pendingApproval}
-                        pendingSecret={pendingSecret}
-                        pendingClarification={pendingClarification}
-                        ownerProfile={ownerProfile}
-                      />
-                    ) : undefined
-                  }
-                  turnStartedAt={runtimeIsBusy ? runtime.turnStartedAt : undefined}
-                  sessionUsage={runtimeIsBusy ? sessionUsage : undefined}
-                  progressModel={runtimeIsBusy ? model || undefined : undefined}
-                  autoTts={autoTts}
-                  onRetryError={runtimeIsBusy ? undefined : retryLastPrompt}
-                  findExternal={find.timelineFindExternal}
-                  messageActions={timelineMessageActions}
-                  emptyState={
-                    chatAgent && isChiefOfStaffAgent(chatAgent) ? (
-                      <ChiefOfStaffWelcome agent={chatAgent} onSelectPrompt={prefillComposerText} />
-                    ) : undefined
-                  }
-                />
+                  <TimelinePool
+                    activeKey={taskId ? `${ownerProfile}:${taskId}` : ""}
+                    layoutKey={conversationWidthMode}
+                    activeProps={{
+                      jumpRef: timelineRef,
+                      pinRef: timelinePinRef,
+                      messages: chatMessages,
+                      deliveryNotices,
+                      loading: isLoading && chatMessages.length === 0 && runtime.messages.length === 0,
+                      statusMessage: timelineStatus,
+                      retryWait: runtimeIsBusy ? runtime.retryWait : undefined,
+                      onRetryNow: runtimeIsBusy ? onRetryNow : undefined,
+                      pendingApproval:
+                        pendingApproval || pendingClarification || pendingSecret ? (
+                          <DetailPendingOverlays
+                            pendingApproval={pendingApproval}
+                            pendingSecret={pendingSecret}
+                            pendingClarification={pendingClarification}
+                            ownerProfile={ownerProfile}
+                          />
+                        ) : undefined,
+                      turnStartedAt: runtimeIsBusy ? runtime.turnStartedAt : undefined,
+                      sessionUsage: runtimeIsBusy ? sessionUsage : undefined,
+                      progressModel: runtimeIsBusy ? model || undefined : undefined,
+                      autoTts,
+                      onRetryError: runtimeIsBusy ? undefined : retryLastPrompt,
+                      findExternal: find.timelineFindExternal,
+                      messageActions: timelineMessageActions,
+                      emptyState:
+                        chatAgent && isChiefOfStaffAgent(chatAgent) ? (
+                          <ChiefOfStaffWelcome agent={chatAgent} onSelectPrompt={prefillComposerText} />
+                        ) : undefined,
+                      hasMoreOlderFromServer: messagesQuery.hasMoreOlder,
+                      isLoadingOlderFromServer: messagesQuery.isLoadingOlder,
+                      onLoadOlderFromServer: messagesQuery.loadOlderMessages,
+                    }}
+                  />
                 </TraceChatContext.Provider>
               </ArtifactChatContext.Provider>
             </SubagentChatContext.Provider>
@@ -1190,7 +1196,7 @@ export function DetailRoute() {
               />
               {stop?.waiting && <div className={s.stopStatus} role="status">正在停止…</div>}
               <GooseComposer
-              key={routeDraftKey ?? taskId}
+                draftScopeKey={routeDraftKey ?? taskId ?? ""}
               transitionSessionId={taskId}
               flushBottom
               sessionWorkspacePath={sessionWorkspace}

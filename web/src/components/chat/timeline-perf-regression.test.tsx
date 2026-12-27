@@ -70,7 +70,7 @@ describe("P0/P1 timeline & streaming render performance", () => {
 
     const { rerender } = render(
       <MemoryRouter>
-        <MessageTimeline messages={initial} messageActions={actions} />
+        <MessageTimeline messages={initial} messageActions={actions} windowInitialSize={80} />
       </MemoryRouter>,
     );
 
@@ -90,7 +90,7 @@ describe("P0/P1 timeline & streaming render performance", () => {
       ];
       rerender(
         <MemoryRouter>
-          <MessageTimeline messages={current} messageActions={actions} />
+          <MessageTimeline messages={current} messageActions={actions} windowInitialSize={80} />
         </MemoryRouter>,
       );
     }

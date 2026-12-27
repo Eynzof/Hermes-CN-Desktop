@@ -197,6 +197,12 @@ interface GooseComposerProps {
   voiceConfig?: Record<string, unknown> | null;
   /** Session id for consuming a pending home->detail composer FLIP snapshot on mount. */
   transitionSessionId?: string;
+  /**
+   * Stable draft scope key (e.g. route draft key or session id). Changing it resets
+   * per-session draft/attachments/overlays in place without tearing down and remounting
+   * the entire composer tree on every session switch.
+   */
+  draftScopeKey?: string;
 }
 
 function messageFromError(error: unknown): string {
@@ -290,6 +296,7 @@ export function GooseComposer({
   sessionWorkspaceMissing = false,
   voiceConfig = null,
   transitionSessionId,
+  draftScopeKey,
 }: GooseComposerProps) {
   const composerBoxRef = useRef<HTMLDivElement>(null);
   useComposerSendLanding(composerBoxRef, transitionSessionId);
@@ -299,6 +306,7 @@ export function GooseComposer({
   const submitHint = composerSubmitShortcutHint(effectiveSubmitShortcut);
   const altLabel = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "⌥" : "Alt";
   const isBig = variant === "big";
+  const [activeDraftScope, setActiveDraftScope] = useState(draftScopeKey);
   const [value, setDraftValue] = useState(initial);
   const draftRevision = useRef(0);
   const setValue = useCallback((text: string) => {
@@ -354,6 +362,27 @@ export function GooseComposer({
   const voiceTimeoutRef = useRef<number | null>(null);
   const pendingSubmissions = useRef(new Map<number, ReadonlySet<string>>());
   const [pendingDrafts, setPendingDrafts] = useState(pendingSubmissions.current);
+  // 切换会话时原地同步草稿状态，避免卸载重挂整棵 2,000 行 Composer 组件树。
+  if (draftScopeKey !== undefined && draftScopeKey !== activeDraftScope) {
+    setActiveDraftScope(draftScopeKey);
+    setDraftValue(initial);
+    setSelectionStart(initial.length);
+    setSelectionEnd(initial.length);
+    setAttachments([]);
+    setSubmitError("");
+    setWorkspaceError("");
+    setWorkspacePickerOpen(false);
+    setModelOpen(false);
+    setSelectedSkill(null);
+    setDismissedSlashToken("");
+    setDismissedMentionToken("");
+    setUrlDialog(null);
+    setMentionCandidates([]);
+    if (pendingSubmissions.current.size > 0) {
+      pendingSubmissions.current = new Map();
+      setPendingDrafts(pendingSubmissions.current);
+    }
+  }
   const availableAttachments = pendingDrafts.size
     ? attachments.filter((item) => !Array.from(pendingDrafts.values()).some((ids) => ids.has(item.id)))
     : attachments;

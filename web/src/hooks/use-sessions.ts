@@ -1,7 +1,47 @@
-import { useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueries, useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { fetchJSON, deleteJSON, postJSON } from "@/lib/transport";
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
+import { evictTimelinePoolEntry } from "@/components/chat/timeline-pool";
+import {
+  SESSION_MESSAGES_GC_TIME_MS,
+  SESSION_MESSAGES_LRU_LIMIT,
+  SESSION_MESSAGES_OLDER_PAGE_LIMIT,
+  SESSION_MESSAGES_STALE_TIME_MS,
+  SESSION_MESSAGES_TAIL_LIMIT,
+  SESSION_MESSAGES_TAIL_MAX_BYTES,
+  SESSION_MESSAGES_TAIL_MIN_TURNS,
+  canLoadOlderSessionMessages,
+  fetchOlderSessionMessagesPage,
+  fetchSessionMessagesTail,
+  mergeOlderMessagesPage,
+  prefetchSessionMessages,
+  reconcileRefetchedTail,
+  resetSessionMessagesPrefetchStateForTests,
+  touchSessionMessagesLru,
+  type FetchSessionMessagesTailOptions,
+  type PrefetchSessionOptions,
+} from "@/lib/session-messages-tail";
+
+export {
+  SESSION_MESSAGES_GC_TIME_MS,
+  SESSION_MESSAGES_LRU_LIMIT,
+  SESSION_MESSAGES_OLDER_PAGE_LIMIT,
+  SESSION_MESSAGES_STALE_TIME_MS,
+  SESSION_MESSAGES_TAIL_LIMIT,
+  SESSION_MESSAGES_TAIL_MAX_BYTES,
+  SESSION_MESSAGES_TAIL_MIN_TURNS,
+  canLoadOlderSessionMessages,
+  fetchOlderSessionMessagesPage,
+  fetchSessionMessagesTail,
+  mergeOlderMessagesPage,
+  prefetchSessionMessages,
+  reconcileRefetchedTail,
+  resetSessionMessagesPrefetchStateForTests,
+  touchSessionMessagesLru,
+  type FetchSessionMessagesTailOptions,
+  type PrefetchSessionOptions,
+};
 import { runtime } from "@/lib/runtime";
 import {
   launchProfile,
@@ -81,7 +121,7 @@ async function fetchSessionLogMessages(
 
 /**
  * 一个对话的全部消息。`profile` 不传时按记录查这个对话属于哪个档案（见 lib/session-profile.ts），
- * 别的档案的对话会带上 `?profile=`。
+ * 别的档案的对话会带上 `?profile=`。供分叉、回溯、重发等需要完整历史的动作使用。
  */
 export async function fetchSessionMessages(
   id: string,
@@ -305,36 +345,66 @@ export function useSession(id: string | undefined, ownerProfile?: string | null)
   });
 }
 
-// 消息列表是切会话时详情页首屏的关键路径：30s 内重访直接渲染缓存（后台仍
-// refetch 校准），不再每次切换都回退到「加载对话中…」占位。运行中会话的实时
-// 内容走 Jotai runtime bucket，不依赖这里的新鲜度。
-export const SESSION_MESSAGES_STALE_TIME_MS = 30_000;
-
 export function useSessionMessages(id: string | undefined, ownerProfile?: string | null) {
+  const qc = useQueryClient();
   const recorded = useSessionProfile(id);
   const profile = ownerProfile?.trim() || recorded;
-  return useQuery<MessagesResponse>({
+  const [isLoadingOlder, setIsLoadingOlder] = useState(false);
+  const loadingOlderRef = useRef<string | null>(null);
+  const scopeKey = `${profile}\0${id ?? ""}`;
+
+  useEffect(() => {
+    loadingOlderRef.current = null;
+    setIsLoadingOlder(false);
+    if (id) touchSessionMessagesLru(qc, profile, id);
+  }, [id, profile, qc]);
+
+  const query = useQuery<MessagesResponse>({
     queryKey: ["session-messages", profile, id],
-    queryFn: ({ signal }) => fetchSessionMessages(id!, signal, profile),
+    queryFn: async ({ signal }) => {
+      const fresh = await fetchSessionMessagesTail(id!, { signal, profile });
+      const existing = qc.getQueryData<MessagesResponse>(["session-messages", profile, id]);
+      return reconcileRefetchedTail(existing, fresh);
+    },
     enabled: !!id,
     staleTime: SESSION_MESSAGES_STALE_TIME_MS,
+    gcTime: SESSION_MESSAGES_GC_TIME_MS,
   });
-}
 
-// 侧边栏 / 历史列表 hover 时预取，点击进入详情页时数据已在缓存或在途。
-// prefetchQuery 对未过期数据是 no-op，hover 抖动不会放大后端压力。
-// `profile` 是这个对话所属的档案（列表行上的 profile），不一定是当前档案。
-export function prefetchSessionMessages(
-  qc: QueryClient,
-  profile: string,
-  id: string | undefined,
-): void {
-  if (!id) return;
-  void qc.prefetchQuery({
-    queryKey: ["session-messages", profile, id],
-    queryFn: ({ signal }) => fetchSessionMessages(id, signal, profile),
-    staleTime: SESSION_MESSAGES_STALE_TIME_MS,
-  });
+  const hasMoreOlder = canLoadOlderSessionMessages(query.data);
+
+  const loadOlderMessages = useCallback(async (): Promise<boolean> => {
+    if (!id) return false;
+    const current = qc.getQueryData<MessagesResponse>(["session-messages", profile, id]);
+    if (!current || !canLoadOlderSessionMessages(current)) return false;
+    if (loadingOlderRef.current === scopeKey) return false;
+
+    loadingOlderRef.current = scopeKey;
+    setIsLoadingOlder(true);
+    try {
+      const merged = await fetchOlderSessionMessagesPage(id, current, { profile });
+      if (merged.messages.length === current.messages.length && merged.pagination?.has_more === current.pagination?.has_more) {
+        return false;
+      }
+      qc.setQueryData<MessagesResponse>(["session-messages", profile, id], (latest) => {
+        if (!latest || latest === current) return merged;
+        return mergeOlderMessagesPage(latest, merged);
+      });
+      return true;
+    } finally {
+      if (loadingOlderRef.current === scopeKey) {
+        loadingOlderRef.current = null;
+        setIsLoadingOlder(false);
+      }
+    }
+  }, [id, profile, qc, scopeKey]);
+
+  return {
+    ...query,
+    hasMoreOlder,
+    isLoadingOlder,
+    loadOlderMessages,
+  };
 }
 
 export function useSessionSearch(q: string) {
@@ -458,6 +528,9 @@ function removeDeletedSessionsFromCache(qc: QueryClient, ids: Iterable<SessionTa
   for (const target of targets) {
     const key = target.profile ?? "";
     byProfile.set(key, [...(byProfile.get(key) ?? []), target.id]);
+    if (target.profile) {
+      evictTimelinePoolEntry(`${target.profile}:${target.id}`);
+    }
   }
   for (const [profile, profileIds] of byProfile) {
     qc.setQueriesData<SessionsResponse>({ queryKey: profile ? ["sessions", profile] : ["sessions"] }, (data) =>
