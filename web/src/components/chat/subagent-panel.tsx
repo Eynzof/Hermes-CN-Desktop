@@ -1,21 +1,10 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { useAtomValue } from "jotai";
-import {
-  AiTerminalIcon,
-  ChatCopyIcon,
-  CtrlChevronRightIcon,
-  CtrlCloseIcon,
-  NavAgentIcon,
-  SysSuccessIcon,
-  SysWarnIcon,
-} from "@hermes/icons";
-import { LoadingIndicator } from "@hermes/shared-ui";
-import { CopyButton } from "@/components/ui/copy-button";
-import { MarkdownText } from "@/components/chat/markdown-renderer";
+import { CtrlCloseIcon, NavAgentIcon } from "@hermes/icons";
+import { Button } from "@hermes/shared-ui";
 import { useSubagentControl } from "@/hooks/use-gateway";
 import { humanizeGatewayError } from "@/lib/gateway-result";
 import { formatTokens } from "@/lib/format";
-import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import {
   activeCliDelegationCount,
   cliDelegationsBySessionAtom,
@@ -32,7 +21,23 @@ import {
   type SubagentStreamEntry,
 } from "@/stores/subagents";
 import { PanelResizeHandle, usePanelWidth } from "./panel-resize";
+import {
+  CliDelegationDetails,
+  CliStatusIcon,
+  cliTokenTotal,
+  SubagentCardHeader,
+  SubagentStatusIcon,
+  SubagentSummaryBlock,
+  SubagentTraceList,
+} from "./subagent-card-parts";
+import {
+  formatSubagentAge,
+  formatSubagentDuration,
+  prepareSubagentTrace,
+} from "./subagent-trace-format";
 import s from "./subagent-panel.module.css";
+
+export { CliDelegationDetails };
 
 // One persistent session id can surface under several gateway-session ids across
 // resume/reconnect. The subagent store is keyed by the live event session_id, so
@@ -62,59 +67,6 @@ export function useSessionCliDelegations(candidates: (string | undefined)[]): Cl
   }, [bySession, key]);
 }
 
-function fmtDuration(seconds: number | undefined): string {
-  if (!seconds || seconds <= 0) return "";
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
-  const m = Math.floor(seconds / 60);
-  const sec = Math.round(seconds % 60);
-  return `${m} 分 ${sec.toString().padStart(2, "0")} 秒`;
-}
-
-function fmtAge(updatedAt: number, now: number): string {
-  const sec = Math.max(0, Math.round((now - updatedAt) / 1000));
-  if (sec < 2) return "刚刚";
-  if (sec < 60) return `${sec} 秒前`;
-  const m = Math.floor(sec / 60);
-  if (m < 60) return `${m} 分钟前`;
-  return `${Math.floor(m / 60)} 小时前`;
-}
-
-function StatusIcon({ status }: { status: SubagentStatus }) {
-  if (status === "running" || status === "queued") {
-    return <span className={s.statusIcon} data-tone="run" aria-label="运行中"><LoadingIndicator size="sm" /></span>;
-  }
-  if (status === "failed" || status === "interrupted") {
-    return <SysWarnIcon className={s.statusIcon} data-tone="err" size={16} aria-label="失败" />;
-  }
-  return <SysSuccessIcon className={s.statusIcon} data-tone="ok" size={16} aria-label="已完成" />;
-}
-
-function streamGlyph(entry: SubagentStreamEntry): ReactNode {
-  if (entry.isError) return <SysWarnIcon className={s.streamGlyph} data-tone="err" size={12} aria-hidden />;
-  if (entry.kind === "summary") {
-    return <SysSuccessIcon className={s.streamGlyph} data-tone="ok" size={12} aria-hidden />;
-  }
-  return <span className={s.streamDot} data-kind={entry.kind} aria-hidden />;
-}
-
-function StreamLine({ entry, active }: { entry: SubagentStreamEntry; active: boolean }) {
-  return (
-    <div className={s.streamLine} data-error={entry.isError ? "true" : undefined}>
-      <span className={s.streamGlyphWrap}>{streamGlyph(entry)}</span>
-      <span className={s.streamText} data-kind={entry.kind}>
-        {entry.kind === "summary" ? (
-          <MarkdownText text={entry.text} />
-        ) : entry.kind === "thinking" || entry.kind === "progress" ? (
-          stripMarkdownPreview(entry.text) || entry.text
-        ) : (
-          entry.text
-        )}
-        {active ? <LoadingIndicator className={s.inlineSpin} size="xs" /> : null}
-      </span>
-    </div>
-  );
-}
-
 export interface SubagentChatContextValue {
   /** Opens the right panel and switches directly to the 子 Agent tab. */
   openSubagentPanel: () => void;
@@ -142,7 +94,9 @@ function SubagentActions({ id }: { id: string }) {
     try {
       if (action === "steer") {
         const result = await controls.steer(id, text.trim());
-        if (result.status !== "queued") throw new Error("子任务已经结束，或不属于当前对话，没能追加指令。");
+        if (result.status !== "queued") {
+          throw new Error("子任务已经结束，或不属于当前对话，没能追加指令。");
+        }
         setNotice("指令已送达，子任务会在下一步读取。");
         setText("");
         setEditing(false);
@@ -157,17 +111,76 @@ function SubagentActions({ id }: { id: string }) {
       setPending(false);
     }
   };
-  return <div className={s.controls}>
-    <div className={s.controlButtons}>
-      <button type="button" disabled={pending || stopping} onClick={() => setEditing((value) => !value)}>追加指令</button>
-      <button type="button" disabled={pending || stopping} onClick={() => void send("stop")}>{stopping ? "正在停止…" : "停止子任务"}</button>
+
+  return (
+    <div className={s.controls}>
+      <div className={s.controlButtons}>
+        <Button
+          size="xs"
+          variant="outline"
+          tone="neutral"
+          disabled={pending || stopping}
+          onClick={() => setEditing((value) => !value)}
+        >
+          追加指令
+        </Button>
+        <Button
+          size="xs"
+          variant="outline"
+          tone="danger"
+          disabled={pending || stopping}
+          aria-label={stopping ? "正在停止…" : "停止子任务"}
+          onClick={() => void send("stop")}
+        >
+          {stopping ? "正在停止…" : "停止"}
+        </Button>
+      </div>
+      {editing ? (
+        <form
+          className={s.steerForm}
+          onSubmit={(event) => {
+            event.preventDefault();
+            void send("steer");
+          }}
+        >
+          <textarea
+            className={s.steerInput}
+            aria-label="子任务追加指令"
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            placeholder="补充要求或调整方向…"
+            disabled={pending}
+          />
+          <div className={s.steerActions}>
+            <Button
+              size="xs"
+              variant="ghost"
+              tone="neutral"
+              disabled={pending}
+              onClick={() => setEditing(false)}
+            >
+              取消
+            </Button>
+            <Button
+              size="xs"
+              variant="solid"
+              tone="accent"
+              type="submit"
+              disabled={pending || !text.trim()}
+              loading={pending}
+            >
+              发送指令
+            </Button>
+          </div>
+        </form>
+      ) : null}
+      {notice ? (
+        <p className={s.controlNotice} role="status">
+          {notice}
+        </p>
+      ) : null}
     </div>
-    {editing ? <form onSubmit={(event) => { event.preventDefault(); void send("steer"); }}>
-      <textarea aria-label="子任务追加指令" value={text} onChange={(event) => setText(event.target.value)} placeholder="补充要求或调整方向…" disabled={pending} />
-      <button type="submit" disabled={pending || !text.trim()}>发送指令</button>
-    </form> : null}
-    {notice ? <p role="status">{notice}</p> : null}
-  </div>;
+  );
 }
 
 function SubagentRow({ node, depth, now }: { node: SubagentNode; depth: number; now: number }) {
@@ -182,58 +195,64 @@ function SubagentRow({ node, depth, now }: { node: SubagentNode; depth: number; 
     typeof node.durationSeconds === "number"
       ? Math.max(0, Math.round(node.durationSeconds))
       : Math.max(0, Math.round((now - node.startedAt) / 1000));
+  const durationLabel = formatSubagentDuration(durationSeconds) || (running ? "0s" : "");
 
   const tokens = (node.inputTokens ?? 0) + (node.outputTokens ?? 0);
-  const subtitle = [
-    node.model,
-    fmtDuration(durationSeconds),
-    node.toolCount ? `${node.toolCount} 次工具调用` : "",
-    tokens ? `${formatTokens(tokens)} tok` : "",
-    `更新于 ${fmtAge(node.updatedAt, now)}`,
+  const metaItems = [
+    node.toolCount ? `${node.toolCount} 次调用` : tokens ? `${formatTokens(tokens)} tok` : "",
+    formatSubagentAge(node.updatedAt, now),
   ].filter(Boolean);
 
-  const visibleRows = open ? node.stream.slice(-10) : node.stream.slice(-2);
-  const fileLines = [...node.filesWritten.map((p) => `+ ${p}`), ...node.filesRead.map((p) => `· ${p}`)];
+  const trace = useMemo(
+    () => prepareSubagentTrace(node.stream, node.status, node.currentTool),
+    [node.stream, node.status, node.currentTool],
+  );
+  const lastSummary = trace.summaries.at(-1);
+  const fileLines = [
+    ...node.filesWritten.map((p) => `+ ${p}`),
+    ...node.filesRead.map((p) => `· ${p}`),
+  ];
 
   return (
-    <div className={s.row} style={depth > 0 ? { paddingLeft: 16 } : undefined} data-subagent-id={node.id} data-running={running ? "true" : undefined}>
-      <button className={s.rowHead} type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        <CtrlChevronRightIcon className={s.chevron} data-open={open ? "true" : undefined} size={12} aria-hidden />
-        <StatusIcon status={node.status} />
-        <span className={s.rowMain}>
-          <span className={s.goal} data-running={running ? "true" : undefined}>
-            {node.goal}
-          </span>
-          {subtitle.length > 0 ? <span className={s.subtitle}>{subtitle.join(" · ")}</span> : null}
-        </span>
-        {running ? <span className={s.timer}>{fmtDuration(durationSeconds) || "0s"}</span> : null}
-      </button>
+    <article
+      className={depth > 0 ? `${s.card} ${s.cardNested}` : s.card}
+      data-subagent-id={node.id}
+      data-status={node.status}
+      data-running={running ? "true" : undefined}
+    >
+      <SubagentCardHeader
+        statusIcon={<SubagentStatusIcon status={node.status} />}
+        goal={node.goal}
+        model={node.model}
+        metaItems={metaItems}
+        durationLabel={durationLabel}
+        running={running}
+        open={open}
+        collapseLabel={open ? "收起子 Agent 详情" : "展开子 Agent 详情"}
+        onToggleOpen={() => setOpen((value) => !value)}
+      />
 
-      {visibleRows.length > 0 ? (
-        <div className={s.stream}>
-          {visibleRows.map((entry, i) => (
-            <StreamLine
-              key={`${entry.kind}:${entry.at}:${i}`}
-              entry={entry}
-              active={running && i === visibleRows.length - 1}
-            />
-          ))}
-        </div>
-      ) : null}
+      <SubagentTraceList items={trace.items} live={trace.live} expanded={open} />
+
+      {open && lastSummary ? <SubagentSummaryBlock entry={lastSummary} /> : null}
 
       {open && fileLines.length > 0 ? (
         <div className={s.files}>
-          <span className={s.filesLabel}>文件</span>
-          {fileLines.slice(0, 8).map((line) => (
-            <span className={s.fileLine} key={line}>
+          <span className={s.filesLabel}>涉及文件</span>
+          {fileLines.slice(0, 6).map((line) => (
+            <span className={s.fileLine} key={line} title={line}>
               {line}
             </span>
           ))}
-          {fileLines.length > 8 ? <span className={s.fileMore}>还有 {fileLines.length - 8} 个文件</span> : null}
+          {fileLines.length > 6 ? (
+            <span className={s.fileMore}>另有 {fileLines.length - 6} 个文件</span>
+          ) : null}
         </div>
       ) : null}
 
-      {open && node.status === "running" && !node.id.startsWith("delegate-tool:") ? <SubagentActions id={node.id} /> : null}
+      {open && node.status === "running" && !node.id.startsWith("delegate-tool:") ? (
+        <SubagentActions id={node.id} />
+      ) : null}
 
       {node.children.length > 0 ? (
         <div className={s.children}>
@@ -242,7 +261,7 @@ function SubagentRow({ node, depth, now }: { node: SubagentNode; depth: number; 
           ))}
         </div>
       ) : null}
-    </div>
+    </article>
   );
 }
 
@@ -253,8 +272,6 @@ interface RootGroup {
   taskCount: number;
 }
 
-// Groups parallel workers (same taskCount, started close in time, distinct
-// taskIndex) under one delegation header. Ported from upstream agents view.
 function groupDelegations(roots: readonly SubagentNode[]): RootGroup[] {
   const groups: RootGroup[] = [];
   let n = 0;
@@ -294,115 +311,12 @@ const CLI_MODE_LABELS: Record<string, string> = {
   interactive: "交互对话",
 };
 
-// 只给异常/特殊态配文字——completed/running 由状态图标表达，副标题不再
-// 重复「已完成」字样（用户反馈：信息堆叠混乱）。
 const CLI_ABNORMAL_STATUS_LABELS: Partial<Record<CliDelegationEntry["status"], string>> = {
   failed: "失败",
   killed: "已终止",
   lost: "状态丢失",
   detached: "已脱离跟踪",
 };
-
-function cliTokenTotal(entry: Pick<CliDelegationEntry, "result">): number {
-  const result = entry.result;
-  if (!result) return 0;
-  if (result.totalTokens !== undefined) return result.totalTokens;
-  return (
-    (result.inputTokens ?? 0) +
-    (result.outputTokens ?? 0) +
-    (result.cacheCreationInputTokens ?? 0) +
-    (result.cacheReadInputTokens ?? 0)
-  );
-}
-
-function CliDetailRow({
-  label,
-  value,
-  placeholder,
-}: {
-  label: string;
-  value?: string;
-  placeholder: string;
-}) {
-  const content = (
-    <>
-      <span className={s.cliDetailLabel}>{label}</span>
-      <span className={s.cliDetailValue}>{value ?? placeholder}</span>
-    </>
-  );
-
-  if (!value) {
-    return (
-      <span className={s.cliDetailRow} data-cli-detail-row={label} data-copyable="false">
-        {content}
-      </span>
-    );
-  }
-
-  return (
-    <CopyButton
-      className={s.cliDetailRow}
-      text={value}
-      showStatusIcon={false}
-      copiedLabel={(
-        <>
-          <span className={s.cliDetailLabel}>{label}</span>
-          <span className={s.cliDetailValue}>已复制</span>
-          <SysSuccessIcon className={s.cliDetailAction} size={12} aria-hidden />
-        </>
-      )}
-      errorLabel={(
-        <>
-          <span className={s.cliDetailLabel}>{label}</span>
-          <span className={s.cliDetailValue}>复制失败</span>
-          <SysWarnIcon className={s.cliDetailAction} size={12} aria-hidden />
-        </>
-      )}
-      title={`点击复制${label}：${value}`}
-      aria-label={`复制${label}：${value}`}
-      data-cli-detail-row={label}
-      data-copyable="true"
-    >
-      {content}
-      <ChatCopyIcon className={s.cliDetailAction} size={12} aria-hidden />
-    </CopyButton>
-  );
-}
-
-/** Codex / Claude Code 委派详情：固定三行，长值单行省略，可用整行复制。 */
-export function CliDelegationDetails({
-  entry,
-  running,
-}: {
-  entry: CliDelegationEntry;
-  running: boolean;
-}) {
-  const tokens = cliTokenTotal(entry);
-  const sessionId = entry.result?.sessionId;
-  const workdir = entry.result?.workdir ?? entry.workdir ?? undefined;
-  const tokenLabel = tokens > 0 ? formatTokens(tokens) : undefined;
-
-  return (
-    <div className={s.cliDetailList}>
-      <CliDetailRow label="会话 ID" value={sessionId} placeholder={running ? "获取中" : "未提供"} />
-      <CliDetailRow label="目录" value={workdir} placeholder={running ? "获取中" : "未提供"} />
-      <CliDetailRow label="Token" value={tokenLabel} placeholder={running ? "统计中" : "未提供"} />
-    </div>
-  );
-}
-
-function CliStatusIcon({ status }: { status: CliDelegationEntry["status"] }) {
-  if (status === "running") {
-    return <span className={s.statusIcon} data-tone="run" aria-label="执行中"><LoadingIndicator size="sm" /></span>;
-  }
-  if (status === "failed" || status === "killed" || status === "lost") {
-    return <SysWarnIcon className={s.statusIcon} data-tone="err" size={16} aria-label="失败" />;
-  }
-  if (status === "detached") {
-    return <AiTerminalIcon className={s.statusIcon} size={16} aria-label="后台运行" />;
-  }
-  return <SysSuccessIcon className={s.statusIcon} data-tone="ok" size={16} aria-label="已完成" />;
-}
 
 function cliStreamEntries(entry: CliDelegationEntry): SubagentStreamEntry[] {
   const out: SubagentStreamEntry[] = [];
@@ -429,11 +343,9 @@ function cliStreamEntries(entry: CliDelegationEntry): SubagentStreamEntry[] {
         .filter(Boolean)
         .join(" · ");
     } else if (event.kind === "init") {
-      text = [
-        "已连接",
-        event.model ?? "",
-        event.workdir ? `目录 ${event.workdir}` : "",
-      ].filter(Boolean).join(" · ");
+      text = ["已连接", event.model ?? "", event.workdir ? `目录 ${event.workdir}` : ""]
+        .filter(Boolean)
+        .join(" · ");
     } else {
       text = event.text ?? "";
     }
@@ -456,24 +368,33 @@ function CliDelegationRow({ entry, now }: { entry: CliDelegationEntry; now: numb
       : entry.startedAt > 0
         ? Math.max(0, Math.round((now - entry.startedAt) / 1000))
         : 0;
+  const durationLabel = formatSubagentDuration(durationSeconds) || (running ? "0s" : "");
 
-  // 一行只说必要的话：代理名 ·（后台）·（异常态说明）。completed/running
-  // 由左侧图标表达；时长右置常显；会话 id 等细节收进展开态。
   const abnormal = CLI_ABNORMAL_STATUS_LABELS[entry.status];
   const tokens = cliTokenTotal(entry);
   const model =
     entry.result?.model ??
     (typeof entry.flags?.model === "string" ? entry.flags.model : "");
-  const subtitle = [
-    CLI_AGENT_LABELS[entry.agent],
-    model,
+  const brandHint = entry.agent === "claude-code" ? "claude" : "openai";
+  const metaItems = [
+    model ? CLI_AGENT_LABELS[entry.agent] : "",
     entry.execution === "background" ? "后台" : "",
     tokens > 0 ? `${formatTokens(tokens)} tok` : "",
     abnormal ?? "",
   ].filter(Boolean);
 
-  const stream = cliStreamEntries(entry);
-  const visibleRows = open ? stream.slice(-10) : stream.slice(-2);
+  const goalText = entry.promptExcerpt || CLI_AGENT_LABELS[entry.agent];
+  const mappedStatus: SubagentStatus = running
+    ? "running"
+    : entry.status === "failed" || entry.status === "killed" || entry.status === "lost"
+      ? "failed"
+      : "completed";
+  const trace = useMemo(
+    () => prepareSubagentTrace(cliStreamEntries(entry), mappedStatus),
+    [entry, mappedStatus],
+  );
+  const lastSummary = trace.summaries.at(-1);
+
   const metaParts = open
     ? [
         entry.mode ? (CLI_MODE_LABELS[entry.mode] ?? "") : "",
@@ -485,26 +406,24 @@ function CliDelegationRow({ entry, now }: { entry: CliDelegationEntry; now: numb
     : [];
 
   return (
-    <div className={s.row} data-running={running ? "true" : undefined}>
-      <button className={s.rowHead} type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        <CtrlChevronRightIcon className={s.chevron} data-open={open ? "true" : undefined} size={12} aria-hidden />
-        <CliStatusIcon status={entry.status} />
-        <span className={s.rowMain}>
-          <span className={s.goal} data-running={running ? "true" : undefined}>
-            {entry.promptExcerpt || CLI_AGENT_LABELS[entry.agent]}
-          </span>
-          {subtitle.length > 0 ? <span className={s.subtitle}>{subtitle.join(" · ")}</span> : null}
-        </span>
-        <span className={s.timer}>{fmtDuration(durationSeconds) || (running ? "0s" : "")}</span>
-      </button>
+    <article className={s.card} data-status={mappedStatus} data-running={running ? "true" : undefined}>
+      <SubagentCardHeader
+        statusIcon={<CliStatusIcon status={entry.status} />}
+        goal={goalText}
+        model={model || undefined}
+        brandHint={brandHint}
+        fallbackModelLabel={CLI_AGENT_LABELS[entry.agent]}
+        metaItems={metaItems}
+        durationLabel={durationLabel}
+        running={running}
+        open={open}
+        collapseLabel={open ? "收起外部 Agent 详情" : "展开外部 Agent 详情"}
+        onToggleOpen={() => setOpen((value) => !value)}
+      />
 
-      {visibleRows.length > 0 ? (
-        <div className={s.stream}>
-          {visibleRows.map((line, i) => (
-            <StreamLine key={`${line.kind}:${line.at}:${i}`} entry={line} active={running && i === visibleRows.length - 1} />
-          ))}
-        </div>
-      ) : null}
+      <SubagentTraceList items={trace.items} live={trace.live} expanded={open} />
+
+      {open && lastSummary ? <SubagentSummaryBlock entry={lastSummary} /> : null}
 
       {open ? (
         <div className={s.files}>
@@ -514,7 +433,7 @@ function CliDelegationRow({ entry, now }: { entry: CliDelegationEntry; now: numb
           <CliDelegationDetails entry={entry} running={running} />
         </div>
       ) : null}
-    </div>
+    </article>
   );
 }
 
@@ -522,13 +441,15 @@ function DelegationGroup({ group, now }: { group: RootGroup; now: number }) {
   if (group.nodes.length === 1 && group.taskCount <= 1) {
     return <SubagentRow node={group.nodes[0]!} depth={0} now={now} />;
   }
-  const activeWorkers = group.nodes.filter((nd) => nd.status === "running" || nd.status === "queued").length;
+  const activeWorkers = group.nodes.filter(
+    (nd) => nd.status === "running" || nd.status === "queued",
+  ).length;
   return (
     <section className={s.group}>
       <p className={s.groupLabel}>
-        {group.delegationIndex > 0 ? `委派 #${group.delegationIndex} · ` : ""}
-        {group.nodes.length} 个并行子 Agent
-        {activeWorkers > 0 ? <span className={s.groupActive}> · {activeWorkers} 个运行中</span> : null}
+        {group.delegationIndex > 0 ? `并行委派 #${group.delegationIndex} · ` : ""}
+        {group.nodes.length} 个子 Agent
+        {activeWorkers > 0 ? <span className={s.groupActive}> · {activeWorkers} 运行中</span> : null}
       </p>
       <div className={s.groupBody}>
         {group.nodes.map((node) => (
@@ -561,7 +482,6 @@ export function SubagentPanelContent({
   const flat = useMemo(() => flattenSubagents(tree), [tree]);
   const groups = useMemo(() => groupDelegations(tree), [tree]);
   const active = activeSubagentCount(flat) + activeCliDelegationCount(cliDelegations);
-  // 已结束的行（内部终态 + 外部非 running）保留在面板里供 debug，可手动清空。
   const finishedCount =
     flat.filter((nd) => nd.status !== "running" && nd.status !== "queued").length +
     cliDelegations.filter((entry) => entry.status !== "running").length;
@@ -575,21 +495,19 @@ export function SubagentPanelContent({
 
   const failed =
     flat.filter((nd) => nd.status === "failed" || nd.status === "interrupted").length +
-    cliDelegations.filter((entry) =>
-      entry.status === "failed" || entry.status === "killed" || entry.status === "lost"
+    cliDelegations.filter(
+      (entry) => entry.status === "failed" || entry.status === "killed" || entry.status === "lost",
     ).length;
   const tools = flat.reduce((sum, nd) => sum + (nd.toolCount ?? 0), 0);
-  const files = flat.reduce((sum, nd) => sum + nd.filesRead.length + nd.filesWritten.length, 0);
   const tokens =
     flat.reduce((sum, nd) => sum + (nd.inputTokens ?? 0) + (nd.outputTokens ?? 0), 0) +
     cliDelegations.reduce((sum, entry) => sum + cliTokenTotal(entry), 0);
 
   const summary = [
     `${flat.length + cliDelegations.length} 个子 Agent`,
-    active > 0 ? `${active} 个运行中` : "",
-    failed > 0 ? `${failed} 个失败` : "",
-    tools > 0 ? `${tools} 次工具调用` : "",
-    files > 0 ? `${files} 个文件` : "",
+    active > 0 ? `${active} 运行中` : "",
+    failed > 0 ? `${failed} 失败` : "",
+    tools > 0 ? `${tools} 次调用` : "",
     tokens > 0 ? `${formatTokens(tokens)} tok` : "",
   ].filter(Boolean);
 
@@ -630,7 +548,10 @@ export function SubagentPanelContent({
                 <p className={s.groupLabel}>
                   外部编程 Agent · {cliDelegations.length} 个
                   {activeCliDelegationCount(cliDelegations) > 0 ? (
-                    <span className={s.groupActive}> · {activeCliDelegationCount(cliDelegations)} 个运行中</span>
+                    <span className={s.groupActive}>
+                      {" "}
+                      · {activeCliDelegationCount(cliDelegations)} 运行中
+                    </span>
                   ) : null}
                 </p>
                 <div className={s.groupBody}>
@@ -683,19 +604,21 @@ export function SubagentPanel({
           <NavAgentIcon size={16} aria-hidden />
           子 Agent
         </span>
-        {onClearFinished && finishedCount > 0 ? (
-          <button
-            className={s.clearFinished}
-            type="button"
-            onClick={onClearFinished}
-            title="移除已结束的子 Agent 和委派记录"
-          >
-            清空已结束
+        <div className={s.headerActions}>
+          {onClearFinished && finishedCount > 0 ? (
+            <button
+              className={s.clearFinished}
+              type="button"
+              onClick={onClearFinished}
+              title="移除已结束的子 Agent 和委派记录"
+            >
+              清空已结束
+            </button>
+          ) : null}
+          <button className={s.close} type="button" onClick={onClose} aria-label="关闭子 Agent 面板">
+            <CtrlCloseIcon size={16} aria-hidden />
           </button>
-        ) : null}
-        <button className={s.close} type="button" onClick={onClose} aria-label="关闭子 Agent 面板">
-          <CtrlCloseIcon size={16} aria-hidden />
-        </button>
+        </div>
       </header>
       <SubagentPanelContent
         sessionId={sessionId}
