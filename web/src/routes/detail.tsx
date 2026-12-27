@@ -51,7 +51,6 @@ import { useGateway } from "@/hooks/use-gateway";
 import { useConfig, useModelInfo } from "@/hooks/use-config";
 import { useModelOptions } from "@/hooks/use-model-options";
 import { useThrottledContextEstimate } from "@/hooks/use-throttled-context-estimate";
-import { useStallWatchdog } from "@/hooks/use-stall-watchdog";
 import { useSessionResolution } from "@/hooks/use-session-resolution";
 import { useSessionModelConfirmation } from "@/hooks/use-session-model-confirmation";
 import { useSessionUsagePolling } from "@/hooks/use-session-usage-polling";
@@ -109,7 +108,6 @@ import type {
 import { MessageTimeline } from "@/components/chat/message-timeline";
 import { promptNoticesAtom } from "@/stores/prompt-recovery";
 import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
-import { StallNotice } from "@/components/chat/stall-notice";
 import {
   SubagentChatContext,
   useSessionCliDelegations,
@@ -1124,10 +1122,6 @@ export function DetailRoute() {
   const pendingApproval = runtime.pendingApprovals[0] ?? null;
   const pendingSecret = runtime.pendingSecrets?.[0] ?? null;
 
-  // Task-level stall watchdog: detects a turn wedged on a dead provider call
-  // (the connection heartbeat can't — the gateway keeps answering pings).
-  const stall = useStallWatchdog(runtime);
-
   const composerLoadingPlaceholderPrefix = `${assistantIdentity?.name ?? assistantDisplayName} 思考中`;
 
   // 错误已由时间线错误卡展示；provider_wait/retry/stalled 在流式回复时已写入 ProgressBlock，不重复展示。
@@ -1192,7 +1186,7 @@ export function DetailRoute() {
       const font = conversationFontSizeVars(conversationFontSizeMode);
       return {
         // min(档位, 100% - 64px)：窗口不够宽（或"满"档）时整条会话列（时间线 +
-        // composer + stall-notice 共用此变量）两侧各让出 32px，给右侧轮次定位条
+        // composer 共用此变量）两侧各让出 32px，给右侧轮次定位条
         // (turnRail) 一条不压内容的专属出血带；余量充足时与档位宽完全一致。
         "--conversation-max-width": `min(${conversationWidthMaxWidth(conversationWidthMode)}, 100% - 64px)`,
         "--conversation-font-size": font.fontSize,
@@ -1329,9 +1323,6 @@ export function DetailRoute() {
               onTurnOff={() => void sessionYolo.toggle(false)}
               onDismissNotice={sessionYolo.dismissNotice}
             />
-            {runtimeIsBusy && stall.isStalled ? (
-              <StallNotice silenceMs={stall.silenceMs} onInterrupt={onStop} />
-            ) : null}
             <QueuePanel
               entries={queuedPrompts}
               busy={runtimeIsBusy}

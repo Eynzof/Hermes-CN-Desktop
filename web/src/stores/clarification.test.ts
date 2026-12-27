@@ -1,7 +1,7 @@
 import { createStore } from "jotai/vanilla";
 import { describe, expect, it } from "vitest";
 import { parseGatewayEvent } from "@hermes/protocol";
-import { isRuntimeRunning, streamSilenceMs } from "@/lib/session-activity";
+import { isRuntimeRunning } from "@/lib/session-activity";
 import {
   answerClarificationQuestionAtom, applyGatewayEventAtom, chatRuntimeBySessionAtom, markSessionInterruptedAtom,
   removeClarificationAtom, restorePendingClarificationAtom,
@@ -166,7 +166,6 @@ describe("resuming a waiting clarification", () => {
     }));
     const cards = store.get(chatRuntimeBySessionAtom)[session].pendingClarifications!;
     expect(isRuntimeRunning(store.get(chatRuntimeBySessionAtom)[session])).toBe(true);
-    expect(streamSilenceMs(store.get(chatRuntimeBySessionAtom)[session])).toBeNull();
     expect(cards).toHaveLength(1);
     expect(cards[0].answers).toEqual({ q0: "绿" });
     expect(cards[0].questions!.find(q => !(q.qid in cards[0].answers!))?.qid).toBe("q1");

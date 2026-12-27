@@ -7,7 +7,6 @@ import type { SubagentProgress } from "@/stores/subagents";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 import { rememberSessionMapping } from "@/lib/session-map";
 import {
-  STALL_WATCHDOG_THRESHOLD_MS,
   chatSessionSummaryMapAtom,
   deriveSessionVisualState,
   deriveSessionVisualStatus,
@@ -17,7 +16,6 @@ import {
   isSessionRunning,
   mergeLiveRuntimeSessions,
   sessionIdMatches,
-  streamSilenceMs,
 } from "./session-activity";
 import type { ChatSessionRuntime } from "@/stores/chat";
 
@@ -184,7 +182,7 @@ describe("session activity", () => {
   });
 });
 
-describe("streamSilenceMs (stall watchdog input)", () => {
+describe("hasRunningTool", () => {
   function runningRuntime(overrides: Partial<ChatSessionRuntime> = {}): ChatSessionRuntime {
     return {
       ...createEmptyChatRuntime(0),
@@ -193,40 +191,8 @@ describe("streamSilenceMs (stall watchdog input)", () => {
     };
   }
 
-  it("returns null when the turn is not running", () => {
-    const idle = createEmptyChatRuntime(0); // streamStatus "idle"
-    expect(streamSilenceMs(idle, 10_000)).toBeNull();
-    expect(streamSilenceMs(undefined, 10_000)).toBeNull();
-  });
-
-  it("measures elapsed since the last backend activity while running", () => {
-    const runtime = runningRuntime({ lastActivityAt: 1_000, turnStartedAt: 500 });
-    expect(streamSilenceMs(runtime, 4_000)).toBe(3_000);
-  });
-
-  it("pauses while waiting on a pending approval (not a stall)", () => {
+  it("returns true while a tool part is still running", () => {
     const runtime = runningRuntime({
-      lastActivityAt: 1_000,
-      pendingApprovals: [
-        { requestId: "r1", sessionId: "s1", command: "ls" },
-      ],
-    });
-    expect(streamSilenceMs(runtime, 999_000)).toBeNull();
-  });
-
-  it("falls back to turnStartedAt when no activity has been recorded yet", () => {
-    const runtime = runningRuntime({ lastActivityAt: undefined, turnStartedAt: 2_000 });
-    expect(streamSilenceMs(runtime, 5_000)).toBe(3_000);
-  });
-
-  it("never reports negative silence for clock skew", () => {
-    const runtime = runningRuntime({ lastActivityAt: 10_000 });
-    expect(streamSilenceMs(runtime, 1_000)).toBe(0);
-  });
-
-  it("pauses while a tool is still running (long terminal task is not a stall)", () => {
-    const runtime = runningRuntime({
-      lastActivityAt: 1_000,
       messages: [
         {
           id: "a1",
@@ -245,39 +211,10 @@ describe("streamSilenceMs (stall watchdog input)", () => {
         },
       ],
     });
-    // Even far past the stall threshold the clock stays paused: the tool is
-    // legitimately doing work while the backend is silent.
     expect(hasRunningTool(runtime)).toBe(true);
-    expect(streamSilenceMs(runtime, 999_000)).toBeNull();
   });
 
-  it("resumes measuring silence once the running tool completes", () => {
-    const runtime = runningRuntime({
-      lastActivityAt: 1_000,
-      messages: [
-        {
-          id: "a1",
-          sessionId: "s1",
-          role: "assistant" as const,
-          createdAt: 0,
-          status: "streaming" as const,
-          parts: [
-            {
-              type: "tool" as const,
-              toolCallId: "tool-1",
-              name: "terminal",
-              state: "done" as const,
-              completedAt: 1_000,
-            },
-          ],
-        },
-      ],
-    });
-    expect(hasRunningTool(runtime)).toBe(false);
-    expect(streamSilenceMs(runtime, 4_000)).toBe(3_000);
-  });
-
-  it("hasRunningTool ignores finished and non-tool parts", () => {
+  it("returns false once tools complete and ignores non-tool parts", () => {
     const runtime = runningRuntime({
       messages: [
         {
@@ -295,14 +232,6 @@ describe("streamSilenceMs (stall watchdog input)", () => {
       ],
     });
     expect(hasRunningTool(runtime)).toBe(false);
-    expect(streamSilenceMs(runtime, 5_000)).toBe(5_000);
-  });
-
-  it("exposes a generous default threshold", () => {
-    // A sanity bound: long enough to outlast normal pre-first-token thinking,
-    // short enough to be useful. Keep it in the tens-of-seconds range.
-    expect(STALL_WATCHDOG_THRESHOLD_MS).toBeGreaterThanOrEqual(30_000);
-    expect(STALL_WATCHDOG_THRESHOLD_MS).toBeLessThanOrEqual(180_000);
   });
 });
 
