@@ -56,7 +56,14 @@ import {
 import { preloadRoute } from "@/lib/route-preload";
 import { runtime } from "@/lib/runtime";
 import { chatSessionSummaryMapAtom } from "@/lib/session-activity";
-import { TOP_TABS, topTabDestination, useActiveTopTab } from "./use-active-top-tab";
+import {
+  TOP_TABS,
+  chatRailDestination,
+  isChatRoutePath,
+  topTabDestination,
+  useActiveTopTab,
+  useRememberChatRoute,
+} from "./use-active-top-tab";
 import type { WorkbenchRailView } from "./workbench-chat-helpers";
 import s from "./workbench-rail-nav.module.css";
 
@@ -259,6 +266,7 @@ export function WorkbenchRailNav({
   const location = useLocation();
   const activeTab = useActiveTopTab();
   const activeProfile = useActiveProfileName();
+  useRememberChatRoute(activeProfile);
   const gatewayRestart = useGatewayRestartAction();
   const { data: status, isError: statusError } = useStatus();
   const pendingMemorySummary = useMemoryPendingSummary();
@@ -347,6 +355,9 @@ export function WorkbenchRailNav({
 
   const destinationFor = useCallback(
     (item: RailPrimaryDef): string => {
+      if (item.id === "chats") {
+        return chatRailDestination(activeProfile, `${location.pathname}${location.search}`);
+      }
       if (item.id === "config") {
         return topTabDestination(activeProfile, CONFIG_TAB_DEF, location.pathname);
       }
@@ -355,14 +366,14 @@ export function WorkbenchRailNav({
       }
       return item.path;
     },
-    [activeProfile, location.pathname],
+    [activeProfile, location.pathname, location.search],
   );
 
   const handlePrimaryClick = (item: RailPrimaryDef) => {
     if (item.id === "chats") {
       onSelectRailView("chats");
-      if (location.pathname !== "/" && !location.pathname.startsWith("/tasks/")) {
-        navigate("/");
+      if (!isChatRoutePath(location.pathname)) {
+        navigate(destinationFor(item));
       }
       return;
     }

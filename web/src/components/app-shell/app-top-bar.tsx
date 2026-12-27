@@ -1,4 +1,4 @@
-import { useEffect, type MouseEvent } from "react";
+import { type MouseEvent } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { ChatSearchIcon, UiMoonIcon, UiSunIcon } from "@hermes/icons";
 import { useTheme } from "@hermes/shared-ui";
@@ -11,7 +11,7 @@ import { preloadRoute } from "@/lib/route-preload";
 import { detectHostOS, runtime } from "@/lib/runtime";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
-import { TOP_TABS, rememberTopTabPath, topTabDestination } from "./use-active-top-tab";
+import { TOP_TABS, topTabDestination, useRememberTopTabPath } from "./use-active-top-tab";
 import { HelpMenu } from "./help-menu";
 import s from "./app-top-bar.module.css";
 
@@ -23,9 +23,7 @@ export function AppTopBar() {
   const activeProfile = useActiveProfileName();
   const pendingMemorySummary = useMemoryPendingSummary();
   const pendingMemoryCount = pendingMemorySummary.data?.pendingCount ?? 0;
-  useEffect(() => {
-    rememberTopTabPath(activeProfile, `${location.pathname}${location.search}`);
-  }, [activeProfile, location.pathname, location.search]);
+  useRememberTopTabPath(activeProfile);
   const { config: themeConfig, update: updateTheme } = useTheme();
   const { openCommandPalette } = useCommandPalette();
   const isDarkTheme = themeConfig.theme === "dark-modern";

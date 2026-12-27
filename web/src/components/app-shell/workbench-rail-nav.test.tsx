@@ -2,14 +2,19 @@
 import fs from "node:fs";
 import path from "node:path";
 import { act, cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DragCancelEvent, DragEndEvent, DragStartEvent } from "@dnd-kit/core";
 import { __resetRailNavOrderForTests } from "@/lib/rail-nav-order";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
-import { resetTopTabMemoryForTests } from "./use-active-top-tab";
+import {
+  forgetRememberedChatSessions,
+  resetTopTabMemoryForTests,
+} from "./use-active-top-tab";
 
 const railState = vi.hoisted(() => ({
+  activeProfile: "default",
+  preloadRoute: vi.fn(),
   restartGateway: vi.fn(),
   restartPhase: "idle" as "idle" | "restarting" | "success" | "error",
   restartBusy: false,
@@ -57,14 +62,23 @@ vi.mock("@/hooks/use-memory-pending", () => ({
 }));
 
 vi.mock("@/hooks/use-profiles", () => ({
-  useActiveProfileName: () => "default",
+  useActiveProfileName: () => railState.activeProfile,
+}));
+
+vi.mock("@/lib/route-preload", () => ({
+  preloadRoute: (path: string) => railState.preloadRoute(path),
 }));
 
 import { WorkbenchRailNav } from "./workbench-rail-nav";
 
 function StateProbe() {
   const location = useLocation();
-  return <div data-testid="location">{location.pathname}</div>;
+  return (
+    <>
+      <div data-testid="location">{location.pathname}</div>
+      <div data-testid="location-full">{`${location.pathname}${location.search}`}</div>
+    </>
+  );
 }
 
 function renderRail(initialPath = "/") {
@@ -85,6 +99,9 @@ describe("WorkbenchRailNav (Global Rail 1)", () => {
     __resetRailNavOrderForTests();
     __resetUiStoreForTests();
     resetTopTabMemoryForTests();
+    delete window.__HERMES_RUNTIME__;
+    railState.activeProfile = "default";
+    railState.preloadRoute.mockReset();
     railState.restartGateway.mockReset();
     railState.restartPhase = "idle";
     railState.restartBusy = false;
@@ -99,6 +116,7 @@ describe("WorkbenchRailNav (Global Rail 1)", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     cleanup();
+    delete window.__HERMES_RUNTIME__;
     __resetRailNavOrderForTests();
     __resetUiStoreForTests();
   });
@@ -351,5 +369,146 @@ describe("WorkbenchRailNav (Global Rail 1)", () => {
     // No hardcoded hex/rgb color literals inside the component module stylesheet
     expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(css).not.toMatch(/\brgba?\s*\(/);
+  });
+
+  it("returns to the last visited chat detail route (with query params) and preloads it on hover when coming back from another rail tab", () => {
+    renderRail("/tasks/sess-1?profile=work");
+
+    // Switch away to 配置 (/models)
+    fireEvent.click(screen.getByRole("button", { name: "配置" }));
+    expect(screen.getByTestId("location-full").textContent).toBe("/models");
+
+    // Hovering 对话 preloads the remembered chat detail chunk
+    railState.preloadRoute.mockReset();
+    const chatsBtn = screen.getByRole("button", { name: "对话" });
+    fireEvent.mouseEnter(chatsBtn);
+    expect(railState.preloadRoute).toHaveBeenCalledWith("/tasks/sess-1?profile=work");
+
+    // Clicking 对话 navigates straight back to the remembered chat detail route
+    fireEvent.click(chatsBtn);
+    expect(screen.getByTestId("location-full").textContent).toBe("/tasks/sess-1?profile=work");
+
+    // Switching to another workbench rail tab (看板) and returning also restores the chat detail
+    fireEvent.click(screen.getByRole("button", { name: "看板" }));
+    expect(screen.getByTestId("location-full").textContent).toBe("/kanban");
+    fireEvent.click(chatsBtn);
+    expect(screen.getByTestId("location-full").textContent).toBe("/tasks/sess-1?profile=work");
+  });
+
+  it("stays on /tasks/:id when clicking 对话 while already viewing a conversation", () => {
+    const { onSelectRailView } = renderRail("/tasks/sess-1");
+    const chatsBtn = screen.getByRole("button", { name: "对话" });
+
+    fireEvent.click(chatsBtn);
+    expect(onSelectRailView).toHaveBeenCalledWith("chats");
+    expect(screen.getByTestId("location-full").textContent).toBe("/tasks/sess-1");
+  });
+
+  it("clears the remembered chat path and falls back to / when that session is archived or deleted", () => {
+    renderRail("/tasks/sess-1");
+
+    fireEvent.click(screen.getByRole("button", { name: "配置" }));
+    expect(screen.getByTestId("location-full").textContent).toBe("/models");
+
+    forgetRememberedChatSessions(["sess-1"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "对话" }));
+    expect(screen.getByTestId("location-full").textContent).toBe("/");
+  });
+
+  it("resets the remembered chat path when switching profiles or backend connections", () => {
+    const onSelectRailView = vi.fn();
+    const { rerender } = render(
+      <MemoryRouter initialEntries={["/tasks/sess-1"]}>
+        <WorkbenchRailNav activeRailView="chats" onSelectRailView={onSelectRailView} />
+        <Routes>
+          <Route path="*" element={<StateProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    // Switching profile while standing on /tasks/sess-1 must NOT re-remember sess-1 under the new profile
+    railState.activeProfile = "work";
+    rerender(
+      <MemoryRouter initialEntries={["/tasks/sess-1"]}>
+        <WorkbenchRailNav activeRailView="chats" onSelectRailView={onSelectRailView} />
+        <Routes>
+          <Route path="*" element={<StateProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "配置" }));
+    expect(screen.getByTestId("location-full").textContent).toBe("/models");
+    fireEvent.click(screen.getByRole("button", { name: "对话" }));
+    expect(screen.getByTestId("location-full").textContent).toBe("/");
+
+    // Even switching back to the previous profile must stay reset
+    railState.activeProfile = "default";
+    rerender(
+      <MemoryRouter initialEntries={["/models"]}>
+        <WorkbenchRailNav activeRailView="chats" onSelectRailView={onSelectRailView} />
+        <Routes>
+          <Route path="*" element={<StateProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "配置" }));
+    fireEvent.click(screen.getByRole("button", { name: "对话" }));
+    expect(screen.getByTestId("location-full").textContent).toBe("/");
+  });
+
+  it("remembers / when the user intentionally moves from a chat to new chat before leaving", () => {
+    function NavControls() {
+      const navigate = useNavigate();
+      return (
+        <button type="button" onClick={() => navigate("/")}>
+          新建对话
+        </button>
+      );
+    }
+
+    render(
+      <MemoryRouter initialEntries={["/tasks/sess-1"]}>
+        <WorkbenchRailNav activeRailView="chats" onSelectRailView={vi.fn()} />
+        <NavControls />
+        <Routes>
+          <Route path="*" element={<StateProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    // Explicitly move to new chat (/)
+    fireEvent.click(screen.getByRole("button", { name: "新建对话" }));
+    expect(screen.getByTestId("location-full").textContent).toBe("/");
+
+    // Switch to 配置 and back to 对话 -> stays on /
+    fireEvent.click(screen.getByRole("button", { name: "配置" }));
+    expect(screen.getByTestId("location-full").textContent).toBe("/models");
+    fireEvent.click(screen.getByRole("button", { name: "对话" }));
+    expect(screen.getByTestId("location-full").textContent).toBe("/");
+  });
+
+  it("resets remembered chat path on backend connection change", () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      connectionMode: "managed",
+      apiBaseUrl: "http://127.0.0.1:9120",
+    };
+    renderRail("/tasks/sess-1");
+
+    fireEvent.click(screen.getByRole("button", { name: "配置" }));
+    expect(screen.getByTestId("location-full").textContent).toBe("/models");
+
+    act(() => {
+      window.__HERMES_RUNTIME__ = {
+        platform: "tauri",
+        connectionMode: "remote",
+        dashboardApiBaseUrl: "https://remote.example",
+      };
+      window.dispatchEvent(new Event("hermes-runtime-changed"));
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "对话" }));
+    expect(screen.getByTestId("location-full").textContent).toBe("/");
   });
 });
