@@ -1,130 +1,112 @@
-/* App shell — CSS Grid: topbar / [sidebar + main] / statusbar
-   Mirrors prototypes' `.app .app--two` layout. */
+/* Full-bleed 3-column desktop shell: permanent Rail 1 (64px) + Docked/Floating Rail 2 (300px) + Full-height Main Canvas. */
 
 .shell {
+  --h-shell-drag-top: 0px;
   width: 100vw;
   height: 100vh;
   position: relative;
   display: grid;
-  grid-template-rows: calc(var(--h-topbar-h) + var(--h-window-control-safe-top, 0px)) 1fr var(--h-statusbar-h);
-  grid-template-columns: var(--h-sidebar-w) 1fr;
+  grid-template-rows: 1fr;
+  grid-template-columns: var(--h-workbench-sidebar-w) 1fr;
   overflow: hidden;
   background: var(--h-bg-chrome);
   color: var(--h-text);
   font-family: var(--h-font-ui);
 }
 
-.shell[data-sidebar-layout="dual-rail"] {
-  grid-template-columns: var(--h-workbench-sidebar-w) 1fr;
+/* macOS Tauri unified overlay titlebar: reserve 40px top-left for native traffic lights. */
+:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"]) .shell {
+  --h-shell-drag-top: 40px;
 }
 
-.shell[data-sidebar-visible="false"] {
-  grid-template-columns: 0 1fr;
-}
-
-.shell[data-sidebar-layout="dual-rail"][data-sidebar-visible="false"] {
+.shell[data-sidebar-pinned="false"] {
   grid-template-columns: var(--h-workbench-rail-w) 1fr;
-}
-
-.topbarSlot {
-  grid-column: 1 / -1;
-  grid-row: 1;
 }
 
 .sidebarSlot {
   grid-column: 1;
-  grid-row: 2;
-  width: var(--h-sidebar-w);
+  grid-row: 1;
+  display: flex;
+  flex-direction: row;
   min-height: 0;
-  overflow: hidden;
+  min-width: 0;
+  height: 100%;
   position: relative;
-  opacity: 1;
-  visibility: visible;
-  transform: translateX(0);
-  transition:
-    transform var(--h-duration-normal) var(--h-ease-standard),
-    opacity var(--h-duration-fast) var(--h-ease-standard),
-    visibility 0s linear 0s;
+  z-index: 40;
+  background: var(--h-bg-rail-pane);
 }
 
-.shell[data-sidebar-layout="dual-rail"] .sidebarSlot {
-  width: var(--h-workbench-sidebar-w);
+.dockedPane {
+  flex: 1 1 auto;
+  width: var(--h-workbench-pane-w);
+  min-width: 0;
+  height: 100%;
+  padding-top: var(--h-shell-drag-top, 0px);
+  display: flex;
+  flex-direction: column;
+  background: var(--h-bg-rail-pane);
+  overflow: hidden;
+  box-sizing: border-box;
 }
 
-.shell[data-sidebar-visible="false"] .sidebarSlot {
-  opacity: 0;
-  visibility: hidden;
-  transform: translateX(-100%);
-  pointer-events: none;
-  transition:
-    transform var(--h-duration-normal) var(--h-ease-standard),
-    opacity var(--h-duration-fast) var(--h-ease-standard),
-    visibility 0s linear var(--h-duration-normal);
-}
-
-/* Workbench dual-rail keeps Rail 1 (64px) docked & interactive while folding Rail 2. */
-.shell[data-sidebar-layout="dual-rail"][data-sidebar-visible="false"] .sidebarSlot {
-  width: var(--h-workbench-rail-w);
-  opacity: 1;
-  visibility: visible;
-  transform: translateX(0);
-  pointer-events: auto;
-  transition: none;
-}
-
-.sidebarSlot > aside {
-  padding-bottom: 32px;
-}
-
-.shell[data-sidebar-layout="dual-rail"] .sidebarSlot > aside {
-  padding-bottom: 0;
-}
-
-.sidebarToggle,
-.sidebarRestoreButton {
-  position: absolute;
-  z-index: 20;
-  background: var(--h-bg-pane);
-}
-
-.sidebarToggle {
-  right: 4px;
-  bottom: 4px;
-}
-
-.shell[data-sidebar-layout="dual-rail"] .sidebarToggle {
-  right: 8px;
+/* Floating overlay card when sidebar is unpinned. */
+.floatingCard {
+  position: fixed;
+  top: calc(var(--h-shell-drag-top, 0px) + 8px);
   bottom: 8px;
-}
-
-.sidebarRestoreButton {
-  left: 4px;
-  bottom: calc(var(--h-statusbar-h) + 4px);
-  opacity: 0;
-  visibility: hidden;
-  translate: -8px 0;
-  pointer-events: none;
-  transition:
-    opacity var(--h-duration-fast) var(--h-ease-standard),
-    translate var(--h-duration-normal) var(--h-ease-standard),
-    transform var(--h-duration-fast) var(--h-ease-standard),
-    visibility 0s linear var(--h-duration-normal);
-}
-
-.shell[data-sidebar-layout="dual-rail"] .sidebarRestoreButton {
   left: calc(var(--h-workbench-rail-w) + 4px);
+  width: var(--h-workbench-pane-w);
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--h-line);
+  border-radius: 12px;
+  background: var(--h-bg-rail-pane);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12);
+  overflow: hidden;
+  box-sizing: border-box;
+  animation: shellFloatingCardIn 140ms var(--h-ease-standard);
 }
 
-.sidebarRestoreButton[data-visible="true"] {
-  opacity: 1;
-  visibility: visible;
-  translate: 0 0;
-  pointer-events: auto;
-  transition-delay: var(--h-duration-fast), var(--h-duration-fast), 0s, 0s;
+:global([data-theme="dark"]) .floatingCard,
+:global([data-theme="dark-modern"]) .floatingCard,
+:global([data-theme="dracula"]) .floatingCard,
+:global([data-theme="catppuccin-mocha"]) .floatingCard {
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
 }
 
-.sidebarRestoreButton[data-visible="true"]:active:not(:disabled) {
-  transform: scale(0.98);
+@keyframes shellFloatingCardIn {
+  from {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.paneContent {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mainSlot {
+  grid-column: 2;
+  grid-row: 1;
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+  border-left: 1px solid var(--h-line);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--h-bg-canvas);
 }
 
 .sidebarInfoPanel {
@@ -178,49 +160,8 @@
   color: var(--h-text-2);
 }
 
-.sidebarInfoNote {
-  max-width: 100%;
-  color: var(--h-text-4);
-  font-family: var(--h-font-cn);
-  font-size: 10px;
-  font-weight: 500;
-  letter-spacing: 0.03em;
-  line-height: 1.35;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.mainSlot {
-  grid-column: 2;
-  grid-row: 2;
-  position: relative;
-  min-height: 0;
-  min-width: 0;
-  margin-right: 8px;
-  border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-lg);
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  background: var(--h-bg-canvas);
-  box-shadow: var(--h-shadow-rest);
-}
-
-.shell[data-sidebar-visible="false"] .mainSlot {
-  margin-left: 8px;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .shell,
-  .sidebarSlot,
-  .sidebarRestoreButton {
-    transition-duration: 0.01ms;
-    transition-delay: 0s;
+  .floatingCard {
+    animation: none;
   }
-}
-
-.statusbarSlot {
-  grid-column: 1 / -1;
-  grid-row: 3;
 }

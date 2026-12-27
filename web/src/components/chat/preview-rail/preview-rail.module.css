@@ -6,10 +6,12 @@
   position: relative;
   display: flex;
   flex-direction: column;
+  padding-top: var(--h-preview-rail-top-inset, 0px);
   border-left: 1px solid var(--h-line);
   background: var(--h-bg-pane);
   box-shadow: var(--h-shadow-raised);
   overflow: hidden;
+  box-sizing: border-box;
 }
 
 .header {

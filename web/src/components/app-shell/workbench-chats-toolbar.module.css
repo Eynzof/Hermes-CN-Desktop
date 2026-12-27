@@ -1,0 +1,178 @@
+/* Single-row conversation toolbar, collapsible search box, and archived banner. */
+
+.chatToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 40px;
+  padding: 0 8px;
+  flex-shrink: 0;
+}
+
+.newChatBtn {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: 13px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.12s;
+}
+
+.newChatBtn:hover {
+  background: var(--h-fill-subtle);
+}
+
+.toolbarActions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.toolbarIconBtn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: var(--h-text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.12s, background-color 0.12s;
+}
+
+.toolbarIconBtn:hover {
+  color: var(--h-text);
+  background: var(--h-fill-subtle);
+}
+
+.toolbarIconBtn[data-active="true"] {
+  color: var(--h-text);
+  background: var(--h-fill-selected);
+}
+
+.inlineSearchWrap {
+  padding: 0 8px 8px;
+  flex-shrink: 0;
+}
+
+.searchBox {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: var(--h-control-height-sm);
+  padding: 0 8px;
+  gap: 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-pane);
+  transition: border-color 0.12s;
+}
+
+.searchBox:focus-within {
+  border-color: var(--h-line-strong);
+}
+
+.searchIcon {
+  color: var(--h-text-3);
+  flex-shrink: 0;
+}
+
+.searchInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  outline: none;
+}
+
+.searchInput::placeholder {
+  color: var(--h-text-4);
+}
+
+.searchInput::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+
+.searchClear {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.searchClear:hover {
+  color: var(--h-text);
+  background: var(--h-fill-subtle);
+}
+
+.archivedBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+}
+
+.archivedBannerTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--h-text-2);
+}
+
+.archivedCount {
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+
+.archivedBackBtn {
+  border: 0;
+  padding: 4px 8px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.archivedBackBtn:hover {
+  background: var(--h-fill-selected);
+}

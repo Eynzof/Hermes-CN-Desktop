@@ -1,82 +1,80 @@
-import type { ReactNode } from "react";
-import { useAtom } from "jotai";
-import { ChatSidebarCloseIcon, ChatSidebarOpenIcon } from "@hermes/icons";
-import { IconButton } from "@hermes/shared-ui";
-import { appSidebarVisibleAtom } from "@/stores/ui";
-import { AppTopBar } from "./app-top-bar";
-import { AppSidebar } from "./app-sidebar";
-import { AppStatusBar } from "./app-status-bar";
-import { ConnectionTargetNotice } from "./connection-target-notice";
-import { useActiveTopTab } from "./use-active-top-tab";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useLocation } from "react-router-dom";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { ArchiveUndoToast } from "@/components/session-actions/archive-undo-toast";
+import { AppSidebar } from "./app-sidebar";
+import { ConnectionTargetNotice } from "./connection-target-notice";
+import {
+  FloatingSidebarProvider,
+  useFloatingSidebar,
+} from "./floating-sidebar-context";
+import { ShellFloatingToolbar } from "./shell-floating-toolbar";
+import { rememberTopTabPath } from "./use-active-top-tab";
 import s from "./app-shell.module.css";
 
 interface AppShellProps {
   children: ReactNode;
 }
 
-export function AppShell({ children }: AppShellProps) {
-  const [sidebarVisible, setSidebarVisible] = useAtom(appSidebarVisibleAtom);
-  const activeTab = useActiveTopTab();
-  const isDualRail = activeTab === "workbench";
-  const hideEntireSlot = !sidebarVisible && !isDualRail;
-  const toggleLabel = sidebarVisible ? "隐藏左侧边栏" : "显示左侧边栏";
+function AppShellLayout({
+  children,
+  sidebarZoneRef,
+}: {
+  children: ReactNode;
+  sidebarZoneRef: React.RefObject<HTMLDivElement | null>;
+}) {
+  const location = useLocation();
+  const activeProfile = useActiveProfileName();
+  const { pinned, floatingOpen, handleZoneMouseEnter, handleZoneMouseLeave } =
+    useFloatingSidebar();
+  const [toolbarWidth, setToolbarWidth] = useState<number>(220);
+
+  useEffect(() => {
+    rememberTopTabPath(activeProfile, `${location.pathname}${location.search}`);
+  }, [activeProfile, location.pathname, location.search]);
+
+  const handleToolbarWidth = useCallback((width: number) => {
+    setToolbarWidth((prev) => (Math.abs(prev - width) >= 2 ? width : prev));
+  }, []);
+
+  const mainStyle = {
+    "--h-floating-toolbar-w": `${toolbarWidth}px`,
+  } as CSSProperties;
 
   return (
     <div
       className={s.shell}
-      data-sidebar-layout={isDualRail ? "dual-rail" : "single"}
-      data-sidebar-visible={sidebarVisible ? "true" : "false"}
+      data-testid="app-shell"
+      data-sidebar-layout="dual-rail"
+      data-sidebar-visible={pinned ? "true" : "false"}
+      data-sidebar-pinned={pinned ? "true" : "false"}
+      data-sidebar-floating-open={floatingOpen ? "true" : "false"}
     >
-      <div className={s.topbarSlot}>
-        <AppTopBar />
-      </div>
       <div
         id="app-sidebar"
+        ref={sidebarZoneRef}
         className={s.sidebarSlot}
-        aria-hidden={hideEntireSlot ? true : undefined}
-        inert={hideEntireSlot ? true : undefined}
+        onMouseEnter={handleZoneMouseEnter}
+        onMouseLeave={handleZoneMouseLeave}
       >
-        <AppSidebar paneCollapsed={!sidebarVisible} />
-        {sidebarVisible ? (
-          <IconButton
-            className={s.sidebarToggle}
-            variant="outline"
-            size="xs"
-            aria-label={toggleLabel}
-            aria-controls="app-sidebar"
-            aria-expanded="true"
-            title={toggleLabel}
-            onClick={() => setSidebarVisible(false)}
-          >
-            <ChatSidebarCloseIcon size={12} />
-          </IconButton>
-        ) : null}
+        <AppSidebar />
       </div>
-      <div className={s.mainSlot}>
+
+      <div className={s.mainSlot} style={mainStyle}>
+        <ShellFloatingToolbar onWidthChange={handleToolbarWidth} />
         <ConnectionTargetNotice />
         {children}
         <ArchiveUndoToast />
       </div>
-      <div className={s.statusbarSlot}>
-        <AppStatusBar />
-      </div>
-      <IconButton
-        className={s.sidebarRestoreButton}
-        data-visible={sidebarVisible ? "false" : "true"}
-        variant="outline"
-        size="xs"
-        aria-label="显示左侧边栏"
-        aria-controls="app-sidebar"
-        aria-expanded={sidebarVisible ? "true" : "false"}
-        aria-hidden={sidebarVisible ? true : undefined}
-        disabled={sidebarVisible}
-        tabIndex={sidebarVisible ? -1 : 0}
-        title="显示左侧边栏"
-        onClick={() => setSidebarVisible(true)}
-      >
-        <ChatSidebarOpenIcon size={12} />
-      </IconButton>
     </div>
+  );
+}
+
+export function AppShell({ children }: AppShellProps) {
+  const sidebarZoneRef = useRef<HTMLDivElement | null>(null);
+  return (
+    <FloatingSidebarProvider zoneRef={sidebarZoneRef}>
+      <AppShellLayout sidebarZoneRef={sidebarZoneRef}>{children}</AppShellLayout>
+    </FloatingSidebarProvider>
   );
 }

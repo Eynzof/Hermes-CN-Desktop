@@ -34,6 +34,38 @@
   outline-offset: -1px;
 }
 
+/* ── Compact Single-Row Display Mode (简洁模式: ~28–32px) ─────────── */
+
+.row[data-display-mode="compact"] {
+  padding: 4px 8px;
+  gap: 0;
+  min-height: 28px;
+  justify-content: center;
+}
+
+.compactLine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 20px;
+}
+
+.compactRight {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 20px;
+}
+
+.row[data-display-mode="compact"]:hover [data-hide-on-hover="true"],
+.row[data-display-mode="compact"]:focus-within [data-hide-on-hover="true"],
+.row[data-display-mode="compact"][data-menu-open="true"] [data-hide-on-hover="true"] {
+  display: none;
+}
+
 /* ── Row 1: Title + Rest Badges / Hover Quick Actions ─────────────────────── */
 
 .topLine {

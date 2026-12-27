@@ -1,5 +1,8 @@
 .page {
   --conversation-max-width: 780px;
+  --h-timeline-top-inset: 60px;
+  --h-preview-rail-top-inset: 48px;
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -9,7 +12,7 @@
 }
 
 /* Horizontal work area: chat column (timeline + composer) and the optional
-   subagent monitor side panel sit side by side below the top bar. */
+   subagent monitor side panel sit side by side edge-to-edge. */
 .workArea {
   flex: 1;
   min-height: 0;
@@ -18,6 +21,7 @@
 }
 
 .chatColumn {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;

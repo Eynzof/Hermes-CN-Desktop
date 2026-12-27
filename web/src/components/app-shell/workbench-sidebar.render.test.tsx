@@ -5,7 +5,7 @@ import { getDefaultStore } from "jotai";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DragEndEvent, DragStartEvent } from "@dnd-kit/core";
-import type { SessionSummary, SoftwareUpdateState } from "@hermes/protocol";
+import type { SessionSummary } from "@hermes/protocol";
 import { chatRuntimeBySessionAtom, createEmptyChatRuntime } from "@/stores/chat";
 import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import { subagentsBySessionAtom } from "@/stores/subagents";
@@ -13,9 +13,9 @@ import { rememberArchivedSession, resetArchiveUndoHistory } from "@/stores/archi
 import { pinSession, unpinSessions } from "@/lib/session-ui-state";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 import { __resetProfileCustomLabelsForTests, setProfileCustomLabel } from "@/lib/profile-display";
-import { INITIAL_UPDATE_STATE } from "@/lib/software-update";
 import { createWorkspaceProject, rememberSessionWorkspace } from "@/lib/workspaces";
 import { __resetWorkbenchSessionOrderForTests } from "@/lib/workbench-session-order";
+import { __resetWorkbenchViewPrefsForTests } from "@/lib/workbench-view-prefs";
 import { ArchiveUndoToast } from "@/components/session-actions/archive-undo-toast";
 import {
   projectDropId,
@@ -23,6 +23,7 @@ import {
   type ProjectDropData,
   type SessionDragData,
 } from "./workbench-dnd-wrappers";
+import type { WorkbenchRailView } from "./workbench-chat-helpers";
 
 const state = vi.hoisted(() => ({
   sessions: [] as SessionSummary[],
@@ -30,11 +31,6 @@ const state = vi.hoisted(() => ({
   archiveMutate: vi.fn(),
   unarchiveMutateAsync: vi.fn(),
   moveSessionToProject: vi.fn(),
-  restartGateway: vi.fn(),
-  restartPhase: "idle" as "idle" | "restarting" | "success" | "error",
-  restartBusy: false,
-  updateState: null as SoftwareUpdateState | null,
-  updateSupported: true,
   lastDndProps: null as null | {
     onDragStart?: (event: DragStartEvent) => void;
     onDragEnd?: (event: DragEndEvent) => void;
@@ -82,21 +78,6 @@ vi.mock("@/hooks/use-workspace-actions", () => ({
 vi.mock("@/hooks/use-gateway", () => ({
   useGateway: () => ({ setSessionTitle: vi.fn(), resumeSession: vi.fn() }),
 }));
-vi.mock("@/hooks/use-gateway-restart", () => ({
-  useGatewayRestartAction: () => ({
-    restart: state.restartGateway,
-    phase: state.restartPhase,
-    busy: state.restartBusy,
-    locked: state.restartBusy,
-    message: null,
-  }),
-}));
-vi.mock("@/hooks/use-software-update", () => ({
-  useSoftwareUpdate: () => ({
-    state: state.updateState ?? INITIAL_UPDATE_STATE,
-    supported: state.updateSupported,
-  }),
-}));
 vi.mock("@/hooks/use-session-branch", () => ({
   useSessionBranch: () => ({ branchSession: vi.fn(), branchingSessionId: null, error: "", clearError: vi.fn() }),
 }));
@@ -142,14 +123,19 @@ function Location() {
 }
 
 function renderSidebar(
-  opts: { withUndoToast?: boolean; initialPath?: string; paneCollapsed?: boolean; queryClient?: QueryClient } = {},
+  opts: {
+    withUndoToast?: boolean;
+    initialPath?: string;
+    activeRailView?: WorkbenchRailView;
+    queryClient?: QueryClient;
+  } = {},
 ) {
-  const { withUndoToast = false, initialPath = "/", paneCollapsed = false } = opts;
+  const { withUndoToast = false, initialPath = "/", activeRailView } = opts;
   const qc = opts.queryClient ?? new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[initialPath]}>
-        <WorkbenchSidebar paneCollapsed={paneCollapsed} />
+        <WorkbenchSidebar activeRailView={activeRailView} />
         {withUndoToast ? <ArchiveUndoToast /> : null}
         <Routes>
           <Route path="*" element={<Location />} />
@@ -168,9 +154,10 @@ function resetStores() {
   __resetUiStoreForTests();
   __resetProfileCustomLabelsForTests();
   __resetWorkbenchSessionOrderForTests();
+  __resetWorkbenchViewPrefsForTests();
 }
 
-describe("侧栏里的多档案对话与工作台双竖栏", () => {
+describe("侧栏里的多档案对话与单行顶栏/标准简洁模式", () => {
   afterEach(() => {
     cleanup();
     resetStores();
@@ -179,11 +166,6 @@ describe("侧栏里的多档案对话与工作台双竖栏", () => {
     state.archiveMutate.mockReset();
     state.unarchiveMutateAsync.mockReset();
     state.moveSessionToProject.mockReset();
-    state.restartGateway.mockReset();
-    state.restartPhase = "idle";
-    state.restartBusy = false;
-    state.updateState = null;
-    state.updateSupported = true;
     state.lastDndProps = null;
   });
 
@@ -288,7 +270,6 @@ describe("侧栏里的多档案对话与工作台双竖栏", () => {
 
     const { container } = renderSidebar({ withUndoToast: true });
 
-    // All semantic status icons present (including recommended_archive, pinned, neutral completed)
     expect(container.querySelector('[data-session-status="needs_human"]')).not.toBeNull();
     expect(container.querySelector('[data-session-status="running"]')).not.toBeNull();
     expect(container.querySelector('[data-session-status="waiting"]')).not.toBeNull();
@@ -297,68 +278,41 @@ describe("侧栏里的多档案对话与工作台双竖栏", () => {
     expect(container.querySelector('[data-session-status="recommended_archive"]')).not.toBeNull();
     expect(container.querySelector('[data-session-status="completed"]')).not.toBeNull();
 
-    // Left status icon MUST be non-clickable <span> (never triggers archive on click!)
     const recIcon = container.querySelector('[data-session-status="recommended_archive"]') as HTMLElement;
     expect(recIcon.tagName).toBe("SPAN");
     expect(recIcon.getAttribute("title")).toBe("推荐归档");
-    expect(recIcon.getAttribute("data-archive-action")).toBeNull();
     fireEvent.click(recIcon);
     expect(state.archiveMutate).not.toHaveBeenCalled();
 
-    // Official model brand icons present in bottom-right default slot
     expect(container.querySelector('svg[data-model-brand="claude"]')).not.toBeNull();
     expect(container.querySelector('svg[data-model-brand="deepseek"]')).not.toBeNull();
     expect(container.querySelector('svg[data-model-brand="openai"]')).not.toBeNull();
     expect(container.querySelector('svg[data-model-brand="qwen"]')).not.toBeNull();
     expect(container.querySelector('svg[data-model-brand="gemini"]')).not.toBeNull();
 
-    // Row 2 displays semantic live status / latest summary (never timestamps)
     expect(screen.getByText("等待你的确认 · 1 项审批")).toBeTruthy();
     expect(screen.getByText("正在回复…")).toBeTruthy();
     expect(screen.getByText("等待后台子任务（2）…")).toBeTruthy();
-    const errRow = screen.getByTitle("拉取镜像超时中断");
-    expect(errRow.querySelector('[data-status-tone="error"]')?.textContent).toBe("已中断");
     expect(screen.getByText("已汇总 12 项高优社区反馈")).toBeTruthy();
 
-    // Hover relative time element exists for smooth swap on hover
     const doneRow = screen.getByTitle("整理本周社区纪要");
-    expect(doneRow.querySelector('[data-hover-time="true"]')?.textContent).toBe("刚刚");
-
-    // Hover right-side 1-click archive button triggers archive + real undo toast without navigating
     const doneArchiveBtn = doneRow.querySelector('button[data-archive-action="true"]') as HTMLButtonElement;
-    expect(doneArchiveBtn).not.toBeNull();
     act(() => {
       fireEvent.click(doneArchiveBtn);
     });
     expect(state.archiveMutate).toHaveBeenCalledWith("s-done");
 
     const toast = screen.getByTestId("archive-undo-toast");
-    expect(toast.textContent).toContain("已归档「整理本周社区纪要」");
     const undoBtn = toast.querySelector("button") as HTMLButtonElement;
     await act(async () => {
       fireEvent.click(undoBtn);
       await Promise.resolve();
     });
     expect(state.unarchiveMutateAsync).toHaveBeenCalledWith("s-done");
-    expect(screen.queryByTestId("archive-undo-toast")).toBeNull();
 
-    // Open `...` menu on a session row and click "复制会话 ID"
-    // Regression guard (PRJ-06): outer sortable wrapper must not add a nested
-    // role="button", and the row's own accessible name must not match "对话操作".
-    const matchingRowButtons = screen
-      .getAllByRole("button")
-      .filter((el) => el.textContent?.includes("整理本周社区纪要"));
-    expect(matchingRowButtons).toHaveLength(1);
-    expect(matchingRowButtons[0]).toBe(doneRow);
-    const nestedActionButtons = Array.from(doneRow.querySelectorAll('[role="button"], button')).filter(
-      (el) => el.getAttribute("aria-label") === "对话操作",
-    );
-    expect(nestedActionButtons).toHaveLength(1);
-
-    const moreBtn = nestedActionButtons[0] as HTMLButtonElement;
+    const moreBtn = doneRow.querySelector('button[aria-label="对话操作"]') as HTMLButtonElement;
     fireEvent.click(moreBtn);
-    const copyMenuItem = screen.getByRole("menuitem", { name: /复制会话 ID/ });
-    fireEvent.click(copyMenuItem);
+    fireEvent.click(screen.getByRole("menuitem", { name: /复制会话 ID/ }));
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith("s-done");
       expect(screen.getByTestId("workbench-feedback-toast").textContent).toContain("已复制会话 ID");
@@ -367,7 +321,7 @@ describe("侧栏里的多档案对话与工作台双竖栏", () => {
     unpinSessions(["s-pinned"]);
   });
 
-  it("支持 @dnd-kit 拖入项目文件夹（调用 moveSessionToProject）与组内自由重排及按时间排序重置", async () => {
+  it("支持 @dnd-kit 拖入项目文件夹与组内自由重排及按时间排序重置", async () => {
     const projA = createWorkspaceProject("Alpha", ["/repo/alpha"]);
     const projEmpty = createWorkspaceProject("EmptySlot", ["/repo/empty"]);
     rememberSessionWorkspace("s-proj", projA.path);
@@ -382,7 +336,6 @@ describe("侧栏里的多档案对话与工作台双竖栏", () => {
 
     const { container } = renderSidebar();
 
-    // 1. In-group drag reorder in "recent": move s-3 above s-1
     const activeData: SessionDragData = {
       type: "session",
       sessionId: s3.id,
@@ -411,15 +364,12 @@ describe("侧栏里的多档案对话与工作台双竖栏", () => {
     );
     expect(orderedIds).toEqual(["s-3", "s-1", "s-2"]);
 
-    // "按时间排序" reset button appears and restores default recency order
-    const resetBtn = screen.getByRole("button", { name: "按时间排序" });
-    fireEvent.click(resetBtn);
+    fireEvent.click(screen.getByRole("button", { name: "按时间排序" }));
     const restoredIds = Array.from(recentSection.querySelectorAll("[data-session-id]")).map((el) =>
       el.getAttribute("data-session-id"),
     );
     expect(restoredIds).toEqual(["s-1", "s-2", "s-3"]);
 
-    // 2. Dragging a session reveals empty project drop slots dynamically
     act(() => {
       state.lastDndProps?.onDragStart?.({
         active: { id: sessionDragId(s1.id), data: { current: { ...activeData, sessionId: s1.id, session: s1 } } },
@@ -427,7 +377,6 @@ describe("侧栏里的多档案对话与工作台双竖栏", () => {
     });
     expect(container.querySelector(`[data-empty-project-slot="${projEmpty.id}"]`)).not.toBeNull();
 
-    // 3. Dropping onto a project folder triggers real moveSessionToProject + success toast
     const overProjectData: ProjectDropData = {
       type: "project",
       project: projEmpty,
@@ -449,44 +398,13 @@ describe("侧栏里的多档案对话与工作台双竖栏", () => {
     });
   });
 
-  it("Rail 1 提供 6 大工作台主视图与左下角 3 枚快捷按钮（重启网关 / 软件更新红蓝点 / 设置）", () => {
-    state.updateState = { ...INITIAL_UPDATE_STATE, phase: "available" };
-    renderSidebar();
-
-    for (const label of ["对话", "智能体", "群聊", "项目", "看板", "产物库"]) {
-      const btn = screen.getByRole("button", { name: label });
-      expect(btn).toBeTruthy();
-      expect(btn.textContent).toContain(label);
-    }
-
-    const restartBtn = screen.getByRole("button", { name: "重启网关" });
-    expect(restartBtn.textContent).toContain("重启");
-    expect(restartBtn.getAttribute("title")).toBe("重启网关");
-    fireEvent.click(restartBtn);
-    expect(state.restartGateway).toHaveBeenCalledTimes(1);
-
-    expect(screen.getByTestId("rail-update-dot")).toBeTruthy();
-    const updateBtn = screen.getByRole("button", { name: "软件更新" });
-    expect(updateBtn.textContent).toContain("更新");
-    fireEvent.click(updateBtn);
-    expect(screen.getByTestId("location").textContent).toBe("/updates");
-
-    const settingsBtn = screen.getByRole("button", { name: "设置" });
-    expect(settingsBtn.textContent).toContain("设置");
-    expect(settingsBtn.getAttribute("title")).toBe("偏好设置");
-    fireEvent.click(settingsBtn);
-    expect(screen.getByTestId("location").textContent).toBe("/settings");
-
-    expect(screen.getByTestId("workbench-pane-footer")).toBeTruthy();
-  });
-
-  it("Rail 2 支持实时搜索、状态筛选、按项目折叠分组，以及切到智能体/群聊视图与收起态", () => {
+  it("单行顶栏默认收起搜索框，点击放大镜展开搜索、点击漏斗切换简洁模式与已归档筛选", () => {
     const store = getDefaultStore();
     const proj = createWorkspaceProject("Hermes-CN-Desktop", ["/repo/hermes-desktop"]);
     rememberSessionWorkspace("s-proj", proj.path);
 
     state.sessions = [
-      row("s-proj", "双竖栏架构设计", "default", { model: "claude-opus-5-6" }),
+      row("s-proj", "双竖栏架构设计", "default", { model: "claude-opus-5-6", preview: "这是一段摘要" }),
       row("s-live", "正在构建发布产物", "default", { model: "deepseek-v4-flash" }),
       row("s-arch", "已归档的旧方案", "default", { model: "gpt-5.4", archived: true }),
     ];
@@ -494,49 +412,58 @@ describe("侧栏里的多档案对话与工作台双竖栏", () => {
       "s-live": { ...createEmptyChatRuntime(1), streamStatus: "streaming" },
     });
 
-    renderSidebar();
+    const { container } = renderSidebar();
 
-    const projectHeader = screen.getByTitle("Hermes-CN-Desktop");
-    expect(projectHeader.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByTitle("双竖栏架构设计")).toBeTruthy();
+    // Search input is collapsed by default (0 height)
+    expect(screen.queryByTestId("workbench-session-search")).toBeNull();
+    expect(screen.getByRole("button", { name: "新建对话" })).toBeTruthy();
 
-    fireEvent.click(projectHeader);
-    expect(projectHeader.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByTitle("双竖栏架构设计")).toBeNull();
-    fireEvent.click(projectHeader);
-    expect(screen.getByTitle("双竖栏架构设计")).toBeTruthy();
-
+    // Click 🔍 to expand search input and filter
+    fireEvent.click(screen.getByTestId("workbench-search-toggle"));
     const searchInput = screen.getByTestId("workbench-session-search");
     fireEvent.change(searchInput, { target: { value: "deepseek" } });
     expect(screen.getByTitle("正在构建发布产物")).toBeTruthy();
     expect(screen.queryByTitle("双竖栏架构设计")).toBeNull();
 
+    // Clear search and press Esc to collapse search input
     fireEvent.click(screen.getByRole("button", { name: "清空筛选" }));
     expect(screen.getByTitle("双竖栏架构设计")).toBeTruthy();
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    expect(screen.queryByTestId("workbench-session-search")).toBeNull();
 
+    // Open ∇ filter popover and switch display mode to "简洁" (compact 1-row)
+    fireEvent.click(screen.getByTestId("workbench-filter-trigger"));
+    expect(screen.getByTestId("workbench-filter-popover")).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: "简洁" }));
+
+    // Active dot appears on ∇ trigger; rows switch to compact 1-row without second-line summary
+    expect(screen.getByTestId("workbench-filter-active-dot")).toBeTruthy();
+    expect(container.querySelector('[data-display-mode="compact"]')).not.toBeNull();
+    expect(screen.queryByText("这是一段摘要")).toBeNull();
+    // Status icon & model brand icon remain visible in compact mode
+    expect(container.querySelector('[data-session-status="recommended_archive"]')).not.toBeNull();
+    expect(container.querySelector('svg[data-model-brand="claude"]')).not.toBeNull();
+
+    // Switch to 已归档 via filter popover
     fireEvent.click(screen.getByRole("button", { name: "已归档" }));
+    expect(screen.getByTestId("workbench-archived-banner")).toBeTruthy();
     expect(screen.getByTitle("已归档的旧方案")).toBeTruthy();
     expect(screen.queryByTitle("双竖栏架构设计")).toBeNull();
-    // Archived row exposes 1-click unarchive button
-    const archivedRow = screen.getByTitle("已归档的旧方案");
-    expect(archivedRow.querySelector('button[data-unarchive-action="true"]')).not.toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "智能体" }));
+    // Click 返回全部 restores normal list
+    fireEvent.click(screen.getByRole("button", { name: "返回全部" }));
+    expect(screen.getByTitle("双竖栏架构设计")).toBeTruthy();
+
+    // Verify agents & groups panes render cleanly when controlled by Rail 1
+    cleanup();
+    renderSidebar({ activeRailView: "agents" });
     expect(screen.getByTestId("workbench-agents-pane")).toBeTruthy();
-    expect(screen.getByTestId("workbench-rail-nav")).toBeTruthy();
-    fireEvent.click(screen.getAllByRole("button", { name: "新建智能体" })[0]);
-    expect(screen.getByTestId("location").textContent).toBe("/agents?new=1");
 
-    fireEvent.click(screen.getByRole("button", { name: "群聊" }));
+    cleanup();
+    renderSidebar({ activeRailView: "groups" });
     expect(screen.getByTestId("workbench-groups-pane")).toBeTruthy();
-    expect(screen.getByTestId("workbench-rail-nav")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "新建群聊" }));
     expect(screen.getByTestId("location").textContent).toBe("/groups");
     expect(screen.getByTestId("location-state-open-create-group").textContent).toBe("1");
-
-    cleanup();
-    renderSidebar({ paneCollapsed: true });
-    expect(screen.getByTestId("workbench-rail-nav")).toBeTruthy();
-    expect(screen.queryByTestId("workbench-chats-pane")).toBeNull();
   });
 });

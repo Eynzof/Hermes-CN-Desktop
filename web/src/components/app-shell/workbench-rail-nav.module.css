@@ -1,4 +1,4 @@
-/* Workbench Rail 1 — 64px narrow icon + label rail (upper 6 views + lower 3 quick actions). */
+/* Global Permanent Rail 1 — 64px narrow icon + Chinese label rail with DnD sorting. */
 
 .rail {
   width: var(--h-workbench-rail-w);
@@ -7,10 +7,35 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 8px 0;
+  padding: calc(var(--h-shell-drag-top, 0px) + 8px) 0 8px;
   background: var(--h-bg-rail);
   border-right: 1px solid var(--h-line);
   box-sizing: border-box;
+  position: relative;
+  z-index: 42;
+  -webkit-app-region: drag;
+}
+
+.collapsedLogoBtn {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 8px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--h-radius-md);
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
+  transition: background-color 0.12s;
+}
+
+.collapsedLogoBtn:hover {
+  background: var(--h-fill-subtle);
 }
 
 .railPrimary {
@@ -19,6 +44,39 @@
   align-items: center;
   gap: 4px;
   width: 100%;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.railPrimary::-webkit-scrollbar {
+  display: none;
+}
+
+.railSlot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+}
+
+.railItemWrap {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  touch-action: none;
+}
+
+.railItemWrap[data-dragging="true"] {
+  opacity: 0.55;
+  z-index: 5;
+}
+
+.railGroupDivider {
+  width: 28px;
+  height: 1px;
+  margin: 4px 0 8px;
+  background: var(--h-line);
+  flex-shrink: 0;
 }
 
 .railDivider {
@@ -27,6 +85,7 @@
   margin-top: auto;
   margin-bottom: 8px;
   background: var(--h-line);
+  flex-shrink: 0;
 }
 
 .railUtilities {
@@ -35,6 +94,8 @@
   align-items: center;
   gap: 4px;
   width: 100%;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
 }
 
 .railBtn {
@@ -52,6 +113,7 @@
   justify-content: center;
   gap: 4px;
   cursor: pointer;
+  -webkit-app-region: no-drag;
   transition: color 0.12s, background-color 0.12s, border-color 0.12s;
 }
 
@@ -98,7 +160,7 @@
 
 .railLiveDot,
 .railUpdateDot,
-.railErrorDot {
+.kernelStatusDot {
   position: absolute;
   top: 4px;
   right: 12px;
@@ -109,6 +171,11 @@
   box-sizing: border-box;
 }
 
+.collapsedLogoBtn .railUpdateDot {
+  top: 4px;
+  right: 4px;
+}
+
 .railLiveDot {
   background: var(--h-session-status-running);
 }
@@ -117,8 +184,72 @@
   background: var(--h-status-info);
 }
 
-.railErrorDot {
+.kernelStatusDot[data-tone="online"] {
+  background: var(--h-status-success);
+}
+
+.kernelStatusDot[data-tone="busy"] {
+  background: var(--h-status-warning);
+}
+
+.kernelStatusDot[data-tone="offline"] {
   background: var(--h-status-danger);
+}
+
+.railBadge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-status-warning);
+  color: var(--h-accent-contrast);
+  font-family: var(--h-font-ui);
+  font-size: 9.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.contextMenu {
+  position: fixed;
+  z-index: var(--h-z-popover);
+  min-width: 140px;
+  padding: 4px;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-float);
+}
+
+.contextMenuItem {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+}
+
+.contextMenuItem:hover:not(:disabled) {
+  background: var(--h-fill-subtle);
+}
+
+.contextMenuItem:disabled {
+  color: var(--h-text-4);
+  cursor: not-allowed;
 }
 
 .spinIcon {

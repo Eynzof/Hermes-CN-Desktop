@@ -1,0 +1,216 @@
+/* Filter & display preferences popover for the conversation list. */
+
+.trigger {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: var(--h-text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.12s, background-color 0.12s;
+}
+
+.trigger:hover {
+  color: var(--h-text);
+  background: var(--h-fill-subtle);
+}
+
+.trigger[data-active="true"],
+.trigger[data-state="open"] {
+  color: var(--h-text);
+  background: var(--h-fill-selected);
+}
+
+.activeDot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--h-status-info);
+  border: 1px solid var(--h-bg-rail-pane);
+  box-sizing: border-box;
+}
+
+.popover {
+  width: 268px;
+  padding: 12px;
+  border: 1px solid var(--h-line-strong);
+  border-radius: 12px;
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-float);
+  font-family: var(--h-font-ui);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  z-index: var(--h-z-popover);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rowLabel {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--h-text);
+  white-space: nowrap;
+}
+
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px;
+  gap: 4px;
+  border-radius: var(--h-radius-md);
+  background: var(--h-fill-subtle);
+}
+
+.segBtn {
+  height: 24px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.12s, background-color 0.12s, box-shadow 0.12s;
+}
+
+.segBtn:hover {
+  color: var(--h-text);
+}
+
+.segBtn[data-active="true"] {
+  background: var(--h-bg-thumb);
+  color: var(--h-text);
+  box-shadow: var(--h-shadow-thumb);
+}
+
+.statusSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.statusPills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.statusPill {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-pane);
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.12s, background-color 0.12s, border-color 0.12s;
+}
+
+.statusPill:hover {
+  color: var(--h-text);
+  border-color: var(--h-line-strong);
+}
+
+.statusPill[data-active="true"] {
+  color: var(--h-text);
+  background: var(--h-fill-selected);
+  border-color: var(--h-line-strong);
+  font-weight: 600;
+}
+
+.statusBadge,
+.statusBadgeWarn {
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.statusBadge {
+  color: var(--h-session-status-running-text);
+}
+
+.statusBadgeWarn {
+  color: var(--h-session-status-needs-human-text);
+}
+
+.divider {
+  height: 1px;
+  background: var(--h-line-soft);
+  margin: 0;
+}
+
+.actionRow {
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: 12.5px;
+  font-weight: 400;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.12s;
+}
+
+.actionRow:hover {
+  background: var(--h-fill-subtle);
+}
+
+.actionRow[data-active="true"] {
+  background: var(--h-fill-selected);
+  font-weight: 500;
+}
+
+.actionLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.actionIcon,
+.actionChevron {
+  color: var(--h-text-3);
+  flex-shrink: 0;
+}
+
+.actionCheck {
+  color: var(--h-text);
+  flex-shrink: 0;
+}

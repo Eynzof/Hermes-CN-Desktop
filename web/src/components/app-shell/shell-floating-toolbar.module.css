@@ -1,0 +1,53 @@
+/* Top-right compact floating frosted-glass tool capsule inside the main canvas. */
+
+.toolbar {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 4px;
+  border: 1px solid var(--h-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--h-bg-pane) 78%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--h-shadow-rest);
+  -webkit-app-region: no-drag;
+}
+
+.iconBtn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: var(--h-text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.12s, background-color 0.12s;
+}
+
+.iconBtn:hover {
+  color: var(--h-text);
+  background: var(--h-fill-subtle);
+}
+
+.iconBtn[data-state="open"] {
+  color: var(--h-text);
+  background: var(--h-fill-selected);
+}
+
+.sep {
+  width: 1px;
+  height: 16px;
+  background: var(--h-line-soft);
+  flex-shrink: 0;
+}

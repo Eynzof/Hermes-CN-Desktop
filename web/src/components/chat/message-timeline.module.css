@@ -23,7 +23,7 @@
   width: 100%;
   max-width: var(--conversation-max-width, 780px);
   margin: 0 auto;
-  padding: 20px 28px 24px;
+  padding: var(--h-timeline-top-inset, 20px) 28px 24px;
 }
 
 .loadEarlierBar {

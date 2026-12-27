@@ -1,0 +1,229 @@
+/* Compact brand lockup + UI version pill + dynamic upgrade widget at top of Rail 2. */
+
+.header {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 12px 8px;
+  border-bottom: 1px solid var(--h-line-soft);
+  user-select: none;
+  -webkit-app-region: drag;
+}
+
+.topRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.brand {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--h-text);
+  text-decoration: none;
+  border-radius: var(--h-radius-sm);
+  -webkit-app-region: no-drag;
+}
+
+.brandMark {
+  flex: 0 0 auto;
+  display: block;
+}
+
+.brandText {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.brandTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.wordmark {
+  font-family: var(--h-font-ui);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+  white-space: nowrap;
+  color: var(--h-text);
+}
+
+.edition {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 4px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-pane);
+  color: var(--h-text-3);
+  font-family: var(--h-font-ui);
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.site {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--h-text-3);
+  font-family: var(--h-font-ui);
+  font-size: 10px;
+  line-height: 1.25;
+  transition: color 0.12s;
+}
+
+.brand:hover .site {
+  color: var(--h-text-2);
+}
+
+.pinBtn {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: var(--h-text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: color 0.12s, background-color 0.12s, border-color 0.12s;
+}
+
+.pinBtn:hover {
+  color: var(--h-text);
+  background: var(--h-fill-subtle);
+}
+
+.pinBtn[data-pinned="false"] {
+  color: var(--h-text);
+  background: var(--h-fill-selected);
+}
+
+.versionRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  -webkit-app-region: no-drag;
+}
+
+.versionPill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-pill);
+  background: var(--h-bg-pane);
+  color: var(--h-text-2);
+  font-family: var(--h-font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  text-decoration: none;
+  transition: color 0.12s, background-color 0.12s, border-color 0.12s;
+}
+
+.versionPill:hover {
+  color: var(--h-text);
+  background: var(--h-bg-elevated);
+  border-color: var(--h-line-strong);
+}
+
+.updateWidget {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--h-color-info-border);
+  border-radius: var(--h-radius-pill);
+  background: var(--h-color-info-bg);
+  color: var(--h-color-info-fg);
+  font-family: var(--h-font-ui);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  text-decoration: none;
+  transition: filter 0.12s, border-color 0.12s, background-color 0.12s;
+}
+
+.updateWidget:hover {
+  filter: brightness(0.96);
+}
+
+.updateWidget[data-phase="checking"] {
+  border-color: var(--h-line);
+  background: var(--h-fill-subtle);
+  color: var(--h-text-3);
+  font-weight: 500;
+}
+
+.updateWidget[data-phase="ready"] {
+  border-color: var(--h-color-success-border);
+  background: var(--h-color-success-bg);
+  color: var(--h-color-success-fg);
+}
+
+.updateWidget[data-phase="error"] {
+  border-color: var(--h-color-danger-border);
+  background: var(--h-color-danger-bg);
+  color: var(--h-color-danger-fg);
+}
+
+.updateWidget[data-phase="waiting"] {
+  border-color: var(--h-color-warning-border);
+  background: var(--h-color-warning-bg);
+  color: var(--h-color-warning-fg);
+}
+
+.updateWidgetText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.spinIcon {
+  animation: shellBrandSpin 1s linear infinite;
+}
+
+@keyframes shellBrandSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinIcon {
+    animation: none;
+  }
+}

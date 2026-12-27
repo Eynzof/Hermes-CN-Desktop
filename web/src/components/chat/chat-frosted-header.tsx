@@ -1,0 +1,202 @@
+import { useState } from "react";
+import {
+  AiTurboIcon,
+  ChatMoreIcon,
+  ChatPreviewRailIcon,
+  SysClockIcon,
+  SysShieldAlertIcon,
+} from "@hermes/icons";
+import { Popover } from "@hermes/shared-ui";
+import type { ConversationWidthMode } from "@/stores/ui";
+import { SessionYoloToggle } from "@/components/chat/approval";
+import { ConversationWidthControl } from "@/components/chat/conversation-width-control";
+import { onWindowDragMouseDown } from "@/lib/window-drag";
+import s from "./chat-frosted-header.module.css";
+
+export interface ChatFrostedHeaderProps {
+  title: string;
+  sub?: string;
+  /** When true, PreviewRail occupies the right edge so the floating global toolbar sits above it. */
+  previewOpen: boolean;
+  previewToggleTitle: string;
+  subagentActive: number;
+  onTogglePreview: () => void;
+  sessionYolo: {
+    sessionYolo: boolean;
+    globalYolo: boolean;
+    busy: boolean;
+    unsupported: boolean;
+    onToggle: (next: boolean) => void;
+    onOpenGlobalSettings: () => void;
+  };
+  conversationWidthMode: ConversationWidthMode;
+  onConversationWidthChange: (mode: ConversationWidthMode) => void;
+  checkpointsOpen: boolean;
+  onToggleCheckpoints: () => void;
+}
+
+export function ChatFrostedHeader({
+  title,
+  sub,
+  previewOpen,
+  previewToggleTitle,
+  subagentActive,
+  onTogglePreview,
+  sessionYolo,
+  conversationWidthMode,
+  onConversationWidthChange,
+  checkpointsOpen,
+  onToggleCheckpoints,
+}: ChatFrostedHeaderProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  const showYoloPill = sessionYolo.globalYolo || sessionYolo.sessionYolo;
+
+  return (
+    <header
+      className={s.header}
+      data-preview-open={previewOpen ? "true" : "false"}
+      data-testid="chat-frosted-header"
+      data-window-drag
+      onMouseDown={onWindowDragMouseDown}
+    >
+      <div className={s.backdrop} aria-hidden="true" />
+      <div className={s.inner}>
+        <div className={s.titleGroup}>
+          <h1 className={s.title} title={title}>
+            {title}
+          </h1>
+          {sub ? (
+            <span className={s.sub} title={sub}>
+              {sub}
+            </span>
+          ) : null}
+        </div>
+
+        <div className={s.actions} data-no-drag>
+          {showYoloPill ? (
+            <button
+              type="button"
+              className={s.yoloPill}
+              data-global={sessionYolo.globalYolo ? "true" : undefined}
+              data-testid={
+                sessionYolo.globalYolo
+                  ? "session-yolo-global-badge"
+                  : "session-yolo-active-pill"
+              }
+              disabled={sessionYolo.busy}
+              title={
+                sessionYolo.globalYolo
+                  ? "全局审批模式已开启 YOLO · 点击前往设置调整"
+                  : "当前会话已开启 YOLO 免确认模式 · 点击关闭"
+              }
+              aria-label={
+                sessionYolo.globalYolo
+                  ? "全局 YOLO 已开启，前往审批模式设置"
+                  : "当前会话 YOLO 已开启，点击关闭"
+              }
+              onClick={() => {
+                if (sessionYolo.globalYolo) {
+                  sessionYolo.onOpenGlobalSettings();
+                } else {
+                  sessionYolo.onToggle(false);
+                }
+              }}
+            >
+              {sessionYolo.globalYolo ? (
+                <SysShieldAlertIcon size={12} aria-hidden="true" />
+              ) : (
+                <AiTurboIcon size={12} aria-hidden="true" />
+              )}
+              <span>{sessionYolo.globalYolo ? "全局 YOLO" : "YOLO"}</span>
+            </button>
+          ) : null}
+
+          <Popover.Root open={menuOpen} onOpenChange={setMenuOpen}>
+            <Popover.Trigger asChild>
+              <button
+                type="button"
+                className={s.iconBtn}
+                data-testid="chat-options-menu-trigger"
+                data-active={menuOpen || checkpointsOpen ? "true" : undefined}
+                aria-label="会话选项"
+                title="会话选项（审批模式 / 阅读宽度 / 文件检查点）"
+              >
+                <ChatMoreIcon size={16} aria-hidden="true" />
+              </button>
+            </Popover.Trigger>
+
+            <Popover.Portal>
+              <Popover.Content
+                className={s.optionsPopover}
+                data-testid="chat-options-popover"
+                side="bottom"
+                align="end"
+                sideOffset={8}
+              >
+                <div className={s.optionRow}>
+                  <span className={s.optionLabel}>审批模式</span>
+                  <SessionYoloToggle
+                    sessionYolo={sessionYolo.sessionYolo}
+                    globalYolo={sessionYolo.globalYolo}
+                    busy={sessionYolo.busy}
+                    unsupported={sessionYolo.unsupported}
+                    onToggle={sessionYolo.onToggle}
+                    onOpenGlobalSettings={() => {
+                      setMenuOpen(false);
+                      sessionYolo.onOpenGlobalSettings();
+                    }}
+                  />
+                </div>
+
+                <div className={s.optionRow}>
+                  <span className={s.optionLabel}>阅读宽度</span>
+                  <ConversationWidthControl
+                    value={conversationWidthMode}
+                    onChange={onConversationWidthChange}
+                  />
+                </div>
+
+                <div className={s.divider} role="separator" />
+
+                <button
+                  type="button"
+                  className={s.menuActionBtn}
+                  data-testid="topbar-checkpoints-btn"
+                  data-active={checkpointsOpen ? "true" : undefined}
+                  aria-pressed={checkpointsOpen}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onToggleCheckpoints();
+                  }}
+                >
+                  <SysClockIcon size={16} aria-hidden="true" />
+                  <span>文件检查点</span>
+                </button>
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
+
+          <button
+            type="button"
+            className={s.iconBtn}
+            data-testid="topbar-preview-rail-btn"
+            data-active={previewOpen ? "true" : undefined}
+            data-has-badge={subagentActive > 0 ? "true" : undefined}
+            aria-label="预览面板"
+            aria-pressed={previewOpen}
+            title={previewToggleTitle}
+            onClick={onTogglePreview}
+          >
+            <ChatPreviewRailIcon size={16} aria-hidden="true" />
+            {subagentActive > 0 ? (
+              <span className={s.subagentBadge} data-active="true" aria-hidden="true">
+                {subagentActive}
+              </span>
+            ) : null}
+          </button>
+        </div>
+      </div>
+    </header>
+  );
+}
