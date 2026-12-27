@@ -1,6 +1,19 @@
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import type { Parser } from "@lezer/common";
 import type { BundledLanguage, CodeHighlighterPlugin } from "streamdown";
+import {
+  COMMON_HIGHLIGHT_LANGUAGES,
+  PARSER_LOADERS,
+  SUPPORTED_LANGUAGE_LIST,
+  resolveHighlightLanguage,
+  type CanonicalHighlightLanguage,
+} from "./code-highlight-languages";
+
+export {
+  COMMON_HIGHLIGHT_LANGUAGES,
+  resolveHighlightLanguage,
+  type CanonicalHighlightLanguage,
+};
 
 /**
  * Maximum code block size (characters) eligible for syntax highlighting.
@@ -35,34 +48,6 @@ export interface HighlightedSegment {
 
 export type HighlightedLine = HighlightedSegment[];
 
-export type CanonicalHighlightLanguage =
-  | "javascript"
-  | "jsx"
-  | "typescript"
-  | "tsx"
-  | "python"
-  | "rust"
-  | "json"
-  | "css"
-  | "html"
-  | "xml"
-  | "markdown"
-  | "sql"
-  | "yaml"
-  | "shell"
-  | "go"
-  | "c"
-  | "cpp"
-  | "java"
-  | "kotlin"
-  | "csharp"
-  | "ruby"
-  | "swift"
-  | "toml"
-  | "diff"
-  | "dockerfile"
-  | "properties";
-
 const SYNTAX_COLOR_VAR: Record<SyntaxRole, string | undefined> = {
   keyword: "var(--cm-syn-keyword)",
   string: "var(--cm-syn-string)",
@@ -82,89 +67,6 @@ const SYNTAX_COLOR_VAR: Record<SyntaxRole, string | undefined> = {
   strikethrough: undefined,
   invalid: "var(--cm-syn-invalid)",
 };
-
-const LANGUAGE_ALIASES: Record<string, CanonicalHighlightLanguage> = {
-  js: "javascript",
-  javascript: "javascript",
-  mjs: "javascript",
-  cjs: "javascript",
-  jsx: "jsx",
-  ts: "typescript",
-  typescript: "typescript",
-  mts: "typescript",
-  cts: "typescript",
-  tsx: "tsx",
-  py: "python",
-  python: "python",
-  python3: "python",
-  py3: "python",
-  pyi: "python",
-  rs: "rust",
-  rust: "rust",
-  json: "json",
-  jsonc: "json",
-  json5: "json",
-  css: "css",
-  scss: "css",
-  less: "css",
-  html: "html",
-  htm: "html",
-  xhtml: "html",
-  xml: "xml",
-  svg: "xml",
-  plist: "xml",
-  md: "markdown",
-  markdown: "markdown",
-  mdx: "markdown",
-  sql: "sql",
-  sqlite: "sql",
-  postgres: "sql",
-  postgresql: "sql",
-  psql: "sql",
-  mysql: "sql",
-  yaml: "yaml",
-  yml: "yaml",
-  bash: "shell",
-  sh: "shell",
-  shell: "shell",
-  shellscript: "shell",
-  zsh: "shell",
-  fish: "shell",
-  ksh: "shell",
-  console: "shell",
-  env: "shell",
-  dotenv: "shell",
-  go: "go",
-  golang: "go",
-  c: "c",
-  h: "c",
-  cpp: "cpp",
-  "c++": "cpp",
-  cc: "cpp",
-  cxx: "cpp",
-  hpp: "cpp",
-  hh: "cpp",
-  java: "java",
-  kt: "kotlin",
-  kotlin: "kotlin",
-  cs: "csharp",
-  csharp: "csharp",
-  "c#": "csharp",
-  rb: "ruby",
-  ruby: "ruby",
-  swift: "swift",
-  toml: "toml",
-  diff: "diff",
-  patch: "diff",
-  dockerfile: "dockerfile",
-  docker: "dockerfile",
-  ini: "properties",
-  cfg: "properties",
-  conf: "properties",
-  properties: "properties",
-};
-
-const SUPPORTED_LANGUAGE_LIST = Object.keys(LANGUAGE_ALIASES) as BundledLanguage[];
 
 /**
  * Matches `code-editor/theme.ts` (`TOKEN_HIGHLIGHT_STYLE`) so chat code blocks,
@@ -267,154 +169,11 @@ const LEZER_TAG_HIGHLIGHTER = tagHighlighter([
   },
 ]);
 
-const PARSER_LOADERS: Record<CanonicalHighlightLanguage, () => Promise<Parser>> = {
-  javascript: async () => {
-    const { javascriptLanguage } = await import("@codemirror/lang-javascript");
-    return javascriptLanguage.parser;
-  },
-  jsx: async () => {
-    const { jsxLanguage } = await import("@codemirror/lang-javascript");
-    return jsxLanguage.parser;
-  },
-  typescript: async () => {
-    const { typescriptLanguage } = await import("@codemirror/lang-javascript");
-    return typescriptLanguage.parser;
-  },
-  tsx: async () => {
-    const { tsxLanguage } = await import("@codemirror/lang-javascript");
-    return tsxLanguage.parser;
-  },
-  python: async () => {
-    const { pythonLanguage } = await import("@codemirror/lang-python");
-    return pythonLanguage.parser;
-  },
-  rust: async () => {
-    const { rustLanguage } = await import("@codemirror/lang-rust");
-    return rustLanguage.parser;
-  },
-  json: async () => {
-    const { jsonLanguage } = await import("@codemirror/lang-json");
-    return jsonLanguage.parser;
-  },
-  css: async () => {
-    const { cssLanguage } = await import("@codemirror/lang-css");
-    return cssLanguage.parser;
-  },
-  html: async () => {
-    const { htmlLanguage } = await import("@codemirror/lang-html");
-    return htmlLanguage.parser;
-  },
-  xml: async () => {
-    const { xmlLanguage } = await import("@codemirror/lang-xml");
-    return xmlLanguage.parser;
-  },
-  markdown: async () => {
-    const { markdownLanguage } = await import("@codemirror/lang-markdown");
-    return markdownLanguage.parser;
-  },
-  sql: async () => {
-    const { sql } = await import("@codemirror/lang-sql");
-    return sql().language.parser;
-  },
-  yaml: async () => {
-    const { yamlLanguage } = await import("@codemirror/lang-yaml");
-    return yamlLanguage.parser;
-  },
-  shell: async () => {
-    const [{ StreamLanguage }, { shell }] = await Promise.all([
-      import("@codemirror/language"),
-      import("@codemirror/legacy-modes/mode/shell"),
-    ]);
-    return StreamLanguage.define(shell).parser;
-  },
-  go: async () => {
-    const [{ StreamLanguage }, { go }] = await Promise.all([
-      import("@codemirror/language"),
-      import("@codemirror/legacy-modes/mode/go"),
-    ]);
-    return StreamLanguage.define(go).parser;
-  },
-  c: async () => {
-    const [{ StreamLanguage }, { c }] = await Promise.all([
-      import("@codemirror/language"),
-      import("@codemirror/legacy-modes/mode/clike"),
-    ]);
-    return StreamLanguage.define(c).parser;
-  },
-  cpp: async () => {
-    const [{ StreamLanguage }, { cpp }] = await Promise.all([
-      import("@codemirror/language"),
-      import("@codemirror/legacy-modes/mode/clike"),
-    ]);
-    return StreamLanguage.define(cpp).parser;
-  },
-  java: async () => {
-    const [{ StreamLanguage }, { java }] = await Promise.all([
-      import("@codemirror/language"),
-      import("@codemirror/legacy-modes/mode/clike"),
-    ]);
-    return StreamLanguage.define(java).parser;
-  },
-  kotlin: async () => {
-    const [{ StreamLanguage }, { kotlin }] = await Promise.all([
-      import("@codemirror/language"),
-      import("@codemirror/legacy-modes/mode/clike"),
-    ]);
-    return StreamLanguage.define(kotlin).parser;
-  },
-  csharp: async () => {
-    const [{ StreamLanguage }, { csharp }] = await Promise.all([
-      import("@codemirror/language"),
-      import("@codemirror/legacy-modes/mode/clike"),
-    ]);
-    return StreamLanguage.define(csharp).parser;
-  },
-  ruby: async () => {
-    const [{ StreamLanguage }, { ruby }] = await Promise.all([
-      import("@codemirror/language"),
-      import("@codemirror/legacy-modes/mode/ruby"),
-    ]);
-    return StreamLanguage.define(ruby).parser;
-  },
-  swift: async () => {
-    const [{ StreamLanguage }, { swift }] = await Promise.all([
-      import("@codemirror/language"),
-      import("@codemirror/legacy-modes/mode/swift"),
-    ]);
-    return StreamLanguage.define(swift).parser;
-  },
-  toml: async () => {
-    const [{ StreamLanguage }, { toml }] = await Promise.all([
-      import("@codemirror/language"),
-      import("@codemirror/legacy-modes/mode/toml"),
-    ]);
-    return StreamLanguage.define(toml).parser;
-  },
-  diff: async () => {
-    const [{ StreamLanguage }, { diff }] = await Promise.all([
-      import("@codemirror/language"),
-      import("@codemirror/legacy-modes/mode/diff"),
-    ]);
-    return StreamLanguage.define(diff).parser;
-  },
-  dockerfile: async () => {
-    const [{ StreamLanguage }, { dockerFile }] = await Promise.all([
-      import("@codemirror/language"),
-      import("@codemirror/legacy-modes/mode/dockerfile"),
-    ]);
-    return StreamLanguage.define(dockerFile).parser;
-  },
-  properties: async () => {
-    const [{ StreamLanguage }, { properties }] = await Promise.all([
-      import("@codemirror/language"),
-      import("@codemirror/legacy-modes/mode/properties"),
-    ]);
-    return StreamLanguage.define(properties).parser;
-  },
-};
-
 const parserCache = new Map<CanonicalHighlightLanguage, Parser>();
 const inFlightParsers = new Map<CanonicalHighlightLanguage, Promise<Parser | null>>();
+
+let prewarmPromise: Promise<void> | null = null;
+let prewarmScheduled = false;
 
 const MAX_RESULT_CACHE = 96;
 const streamdownResultCache = new Map<string, StreamdownHighlightResult>();
@@ -433,13 +192,6 @@ interface StreamdownHighlightResult {
   fg?: string;
   rootStyle?: string | false;
   tokens: StreamdownHighlightToken[][];
-}
-
-export function resolveHighlightLanguage(language?: string | null): CanonicalHighlightLanguage | null {
-  if (!language) return null;
-  const cleaned = language.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
-  if (!cleaned) return null;
-  return LANGUAGE_ALIASES[cleaned] ?? null;
 }
 
 export function loadHighlightParser(language: CanonicalHighlightLanguage): Promise<Parser | null> {
@@ -461,6 +213,46 @@ export function loadHighlightParser(language: CanonicalHighlightLanguage): Promi
     inFlightParsers.set(language, pending);
   }
   return pending;
+}
+
+/**
+ * Eagerly warm the most common Lezer/CodeMirror language parsers into the
+ * in-memory `parserCache` so first-seen fenced blocks during streaming render
+ * with synchronous syntax highlighting from frame 1.
+ */
+export function prewarmCommonHighlightParsers(
+  languages: readonly CanonicalHighlightLanguage[] = COMMON_HIGHLIGHT_LANGUAGES,
+): Promise<void> {
+  if (languages === COMMON_HIGHLIGHT_LANGUAGES && prewarmPromise) {
+    return prewarmPromise;
+  }
+  const job = Promise.allSettled(languages.map((lang) => loadHighlightParser(lang))).then(
+    () => undefined,
+  );
+  if (languages === COMMON_HIGHLIGHT_LANGUAGES) {
+    prewarmPromise = job;
+  }
+  return job;
+}
+
+/**
+ * Schedule `prewarmCommonHighlightParsers()` once during browser idle time
+ * (falling back to a short `setTimeout` when `requestIdleCallback` is absent).
+ */
+export function scheduleCommonHighlightPrewarm(): void {
+  if (prewarmScheduled || typeof window === "undefined") return;
+  prewarmScheduled = true;
+  const run = () => {
+    void prewarmCommonHighlightParsers();
+  };
+  const win = window as Window & {
+    requestIdleCallback?: (cb: () => void, options?: { timeout?: number }) => number;
+  };
+  if (typeof win.requestIdleCallback === "function") {
+    win.requestIdleCallback(run, { timeout: 1000 });
+  } else {
+    window.setTimeout(run, 120);
+  }
 }
 
 export function plainCodeToLines(code: string): HighlightedLine[] {
@@ -761,4 +553,6 @@ export function __resetCodeHighlightCacheForTests(): void {
   parserCache.clear();
   inFlightParsers.clear();
   streamdownResultCache.clear();
+  prewarmPromise = null;
+  prewarmScheduled = false;
 }

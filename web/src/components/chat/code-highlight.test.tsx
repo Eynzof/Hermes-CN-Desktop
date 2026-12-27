@@ -3,6 +3,7 @@ import { cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   __resetCodeHighlightCacheForTests,
+  COMMON_HIGHLIGHT_LANGUAGES,
   detectEmbeddedHeredoc,
   highlightCodeLinesAsync,
   highlightCodeLinesSync,
@@ -10,6 +11,7 @@ import {
   lezerCodeHighlighterPlugin,
   loadShellCommandParsers,
   MAX_HIGHLIGHT_CHARS,
+  prewarmCommonHighlightParsers,
   resolveHighlightLanguage,
 } from "./code-highlight";
 import { MarkdownText } from "./markdown-renderer";
@@ -199,5 +201,49 @@ describe("code-highlight — Lezer/CodeMirror syntax highlighter", () => {
     expect(lines![1].some((seg) => seg.role === "keyword" && seg.content === "import")).toBe(true);
     expect(lines![2].some((seg) => seg.role === "keyword" && seg.content === "def")).toBe(true);
     expect(lines![3].some((seg) => seg.role === "comment")).toBe(true);
+  });
+
+  it("prewarms common language parsers for synchronous frame-1 highlighting", async () => {
+    __resetCodeHighlightCacheForTests();
+    expect(highlightCodeLinesSync("const x = 1;", "tsx")).toBeNull();
+    expect(highlightCodeLinesSync("def f(): pass", "python")).toBeNull();
+    expect(highlightCodeLinesSync("fn main() {}", "rust")).toBeNull();
+
+    await prewarmCommonHighlightParsers();
+
+    const samples: Record<string, string> = {
+      typescript: "export const n: number = 1;",
+      tsx: "export const App = () => <div>ok</div>;",
+      javascript: "const x = 42;",
+      jsx: "const el = <span>hi</span>;",
+      python: "def f(x):\n    return x + 1",
+      rust: 'pub fn main() { let s = "hi"; }',
+      shell: 'set -e\necho "ok"',
+      json: '{"ok": true, "n": 1}',
+      css: ".card { color: red; }",
+      html: "<!DOCTYPE html><html><body><p>hi</p></body></html>",
+      yaml: "host: 127.0.0.1\nport: 9120",
+      sql: "SELECT id FROM items WHERE active = 1;",
+      go: 'package main\nfunc main() { println("ok") }',
+      diff: "@@ -1 +1 @@\n-old\n+new",
+    };
+
+    for (const lang of COMMON_HIGHLIGHT_LANGUAGES) {
+      const sample = samples[lang];
+      expect(sample, `missing sample for ${lang}`).toBeTruthy();
+      const lines = highlightCodeLinesSync(sample, lang);
+      expect(lines, `sync highlight for ${lang}`).not.toBeNull();
+      expect(
+        lines!.some((line) => line.some((seg) => seg.role !== null)),
+        `highlighted tokens for ${lang}`,
+      ).toBe(true);
+
+      const pluginResult = lezerCodeHighlighterPlugin.highlight({
+        code: sample,
+        language: lang as never,
+        themes: ["github-light", "github-dark"],
+      });
+      expect(pluginResult, `sync plugin highlight for ${lang}`).not.toBeNull();
+    }
   });
 });
