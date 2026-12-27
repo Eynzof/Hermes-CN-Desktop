@@ -748,39 +748,6 @@
   gap: 8px;
 }
 
-.steerForm {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.steerInput {
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 64px;
-  resize: vertical;
-  padding: 8px;
-  border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-sm);
-  background: var(--h-bg-input);
-  color: var(--h-text);
-  font-family: var(--h-font-ui);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.steerInput:focus {
-  outline: none;
-  border-color: var(--h-line-strong);
-}
-
-.steerActions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
 .controlNotice {
   margin: 0;
   color: var(--h-text-3);

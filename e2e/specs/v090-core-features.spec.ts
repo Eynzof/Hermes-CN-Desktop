@@ -4,7 +4,7 @@ import { DASHBOARD_ORIGIN, DASHBOARD_TOKEN, E2E_DIR, VENV_PY } from "../harness/
 
 const headers = { "X-Hermes-Session-Token": DASHBOARD_TOKEN };
 
-test("运行中的真实子任务可追加指令并停止", async ({ page }) => {
+test("运行中的真实子任务可停止且不展示追加指令", async ({ page }) => {
   const events: string[] = [];
   page.on("websocket", (ws) => ws.on("framereceived", ({ payload }) => events.push(String(payload))));
   await page.goto("/");
@@ -16,17 +16,14 @@ test("运行中的真实子任务可追加指令并停止", async ({ page }) => 
     await page.getByRole("button", { name: "预览面板", exact: true }).click();
   }
   await rail.getByRole("tab", { name: "子 Agent", exact: true }).click();
-  await expect(rail.getByRole("button", { name: "追加指令", exact: true })).toBeVisible();
+  await expect(rail.getByRole("button", { name: "停止子任务", exact: true })).toBeVisible();
+  await expect(rail.getByRole("button", { name: "追加指令", exact: true })).toHaveCount(0);
   await page.getByRole("textbox", { name: "输入消息" }).fill("v090-parent-follow-up");
   await page.getByRole("button", { name: "发送消息" }).click();
   await expect(page.getByRole("log").locator('[data-role="assistant"]').last()).toContainText("v090-parent-follow-up");
-  await page.getByRole("button", { name: "追加指令", exact: true }).click();
-  await page.getByRole("textbox", { name: "子任务追加指令" }).fill("补充：只处理当前测试数据。");
-  await page.getByRole("button", { name: "发送指令", exact: true }).click();
-  await expect(page.getByText("指令已送达，子任务会在下一步读取。", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "停止子任务", exact: true }).click();
   await expect.poll(() => events.some((frame) => frame.includes('"subagent.complete"') && frame.includes('"interrupted"')), { timeout: 30_000 }).toBe(true);
-  await expect(page.getByRole("button", { name: "追加指令", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "停止子任务", exact: true })).toHaveCount(0);
 });
 
 test("定时任务编辑保留运行记忆并可清除网页监控", async ({ page, request }) => {

@@ -133,10 +133,10 @@ describe("SubagentPanelContent modern redesign", () => {
     expect(screen.getByText("1分12秒")).toBeTruthy();
     expect(screen.getByTestId("subagent-live-status").textContent).toContain("正在思考下一步…");
 
-    // Collapsed by default: trace rows hidden, footer controls stay accessible.
+    // Collapsed by default: trace rows hidden, footer stop action stays accessible without steer input.
     expect(screen.queryByTestId("subagent-trace-list")).toBeNull();
     expect(screen.queryByText("llm-settings-storage.ts")).toBeNull();
-    expect(screen.getByRole("button", { name: "追加指令" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "追加指令" })).toBeNull();
     expect(screen.getByRole("button", { name: "停止子任务" })).toBeTruthy();
 
     const toggleBtn = screen.getByRole("button", { name: "查看 43 次工具调用" });
@@ -215,8 +215,7 @@ describe("SubagentPanelContent modern redesign", () => {
     expect(screen.getByRole("button", { name: "收起工具调用" })).toBeTruthy();
   });
 
-  it("supports steering and stopping a running subagent with accessible footer controls", async () => {
-    steerMock.mockResolvedValue({ status: "queued" });
+  it("supports stopping a running subagent without exposing a steer button or input", async () => {
     stopMock.mockResolvedValue({ found: true });
 
     render(
@@ -226,15 +225,8 @@ describe("SubagentPanelContent modern redesign", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
-    const textarea = screen.getByRole("textbox", { name: "子任务追加指令" });
-    fireEvent.change(textarea, { target: { value: "只检查配置存储边界" } });
-    fireEvent.click(screen.getByRole("button", { name: "发送指令" }));
-
-    await waitFor(() => {
-      expect(steerMock).toHaveBeenCalledWith("sub-live", "只检查配置存储边界");
-    });
-    expect(screen.getByRole("status").textContent).toBe("指令已送达，子任务会在下一步读取。");
+    expect(screen.queryByRole("button", { name: "追加指令" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "子任务追加指令" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "停止子任务" }));
     await waitFor(() => {

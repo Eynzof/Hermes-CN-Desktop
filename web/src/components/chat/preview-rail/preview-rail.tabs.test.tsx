@@ -196,10 +196,14 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
     const panel = screen.getByRole("complementary", { name: "预览面板" });
     const handle = screen.getByRole("separator", { name: "调整预览面板宽度" });
 
+    expect(handle.children).toHaveLength(0);
     expect(panel.getAttribute("data-resizing")).toBeNull();
+    expect(handle.getAttribute("data-resizing")).toBeNull();
     fireEvent.pointerDown(handle, { clientX: 600 });
     expect(panel.getAttribute("data-resizing")).toBe("true");
+    expect(handle.getAttribute("data-resizing")).toBe("true");
     fireEvent.pointerUp(window);
     expect(panel.getAttribute("data-resizing")).toBeNull();
+    expect(handle.getAttribute("data-resizing")).toBeNull();
   });
 });

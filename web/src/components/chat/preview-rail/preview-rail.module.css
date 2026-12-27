@@ -10,7 +10,7 @@
   border-left: 1px solid var(--h-line);
   background: var(--h-bg-pane);
   box-shadow: var(--h-shadow-raised);
-  overflow: hidden;
+  overflow: visible;
   box-sizing: border-box;
   animation: previewRailEnter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
   transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1), flex-basis 220ms cubic-bezier(0.22, 1, 0.36, 1);

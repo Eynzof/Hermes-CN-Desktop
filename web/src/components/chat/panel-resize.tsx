@@ -70,12 +70,14 @@ export function usePanelWidth(defaultWidth: number, min: number, max: number) {
   return { width, resizing, onResizeStart };
 }
 
-/** 面板左缘的把手；宿主需 position: relative，把手绝对定位吸附左缘。 */
+/** 面板左缘的隐形拖宽热区；宿主需 position: relative，热区居中跨左缘分隔线，仅在悬停或拖拽时轻柔高亮。 */
 export function PanelResizeHandle({
   ariaLabel,
+  resizing = false,
   onPointerDown,
 }: {
   ariaLabel: string;
+  resizing?: boolean;
   onPointerDown: (event: ReactPointerEvent) => void;
 }) {
   return (
@@ -84,9 +86,8 @@ export function PanelResizeHandle({
       role="separator"
       aria-orientation="vertical"
       aria-label={ariaLabel}
+      data-resizing={resizing ? "true" : undefined}
       onPointerDown={onPointerDown}
-    >
-      <div className={s.grip} />
-    </div>
+    />
   );
 }

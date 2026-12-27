@@ -196,7 +196,7 @@ export function PreviewRail({
       data-resizing={resizing ? "true" : undefined}
       style={{ width, flexBasis: width }}
     >
-      <PanelResizeHandle ariaLabel="调整预览面板宽度" onPointerDown={handleResizePointerDown} />
+      <PanelResizeHandle ariaLabel="调整预览面板宽度" resizing={resizing} onPointerDown={handleResizePointerDown} />
       <header className={s.header}>
         <div
           ref={tabsRef}
