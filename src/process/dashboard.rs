@@ -39,8 +39,42 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(900);
 const SESSION_TOKEN_TIMEOUT: Duration = Duration::from_secs(3);
 const ATTACHED_DASHBOARD_TIMEOUT: Duration = Duration::from_secs(5);
 const SHUTDOWN_HTTP_TIMEOUT: Duration = Duration::from_millis(800);
-const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1800);
+const FAST_SHUTDOWN_HTTP_TIMEOUT: Duration = Duration::from_millis(400);
+const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(2500);
+const FAST_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1200);
 const FORCE_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1200);
+const FAST_FORCE_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Exit shutdown time budget: `Normal` for interactive quit/update, `Fast` for
+/// OS session termination (`WM_ENDSESSION`, Windows 5s grace window).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShutdownBudget {
+    Normal,
+    Fast,
+}
+
+impl ShutdownBudget {
+    pub fn shutdown_http_timeout(self) -> Duration {
+        match self {
+            ShutdownBudget::Normal => SHUTDOWN_HTTP_TIMEOUT,
+            ShutdownBudget::Fast => FAST_SHUTDOWN_HTTP_TIMEOUT,
+        }
+    }
+
+    pub fn graceful_shutdown_timeout(self) -> Duration {
+        match self {
+            ShutdownBudget::Normal => GRACEFUL_SHUTDOWN_TIMEOUT,
+            ShutdownBudget::Fast => FAST_GRACEFUL_SHUTDOWN_TIMEOUT,
+        }
+    }
+
+    pub fn force_shutdown_timeout(self) -> Duration {
+        match self {
+            ShutdownBudget::Normal => FORCE_SHUTDOWN_TIMEOUT,
+            ShutdownBudget::Fast => FAST_FORCE_SHUTDOWN_TIMEOUT,
+        }
+    }
+}
 const OWNERSHIP_MARKER_SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_DESKTOP_DASHBOARD_PORT: u16 = 9120;
 const DASHBOARD_PORT_FALLBACK_LIMIT: u16 = 20;
@@ -383,7 +417,11 @@ fn pid_is_zombie(_pid: u32) -> bool {
     false
 }
 
-fn request_dashboard_shutdown(api_base_url: &str, session_token: Option<&str>) -> bool {
+fn request_dashboard_shutdown(
+    api_base_url: &str,
+    session_token: Option<&str>,
+    timeout: Duration,
+) -> bool {
     let shutdown_url = format!("{}/api/shutdown", api_base_url.trim_end_matches('/'));
     let parsed = match url::Url::parse(&shutdown_url) {
         Ok(url) => url,
@@ -414,7 +452,7 @@ fn request_dashboard_shutdown(api_base_url: &str, session_token: Option<&str>) -
             .ok()
             .and_then(|mut addrs| addrs.next())
             .unwrap_or_else(|| std::net::SocketAddr::from(([127, 0, 0, 1], 0))),
-        SHUTDOWN_HTTP_TIMEOUT,
+        timeout,
     ) {
         Ok(stream) => stream,
         Err(err) => {
@@ -422,8 +460,8 @@ fn request_dashboard_shutdown(api_base_url: &str, session_token: Option<&str>) -
             return false;
         }
     };
-    let _ = stream.set_read_timeout(Some(SHUTDOWN_HTTP_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(SHUTDOWN_HTTP_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
 
     let mut request = format!(
         "POST {} HTTP/1.1\r\nHost: {}:{}\r\nAccept: application/json\r\nContent-Length: 0\r\nConnection: close\r\n",
@@ -756,31 +794,72 @@ pub fn terminate_owned_dashboard_tree(
     fallback_pid: Option<u32>,
     session_token: Option<&str>,
 ) -> bool {
-    let _ = request_dashboard_shutdown(api_base_url, session_token);
+    terminate_owned_dashboard_tree_with_budget(
+        api_base_url,
+        child,
+        fallback_pid,
+        session_token,
+        ShutdownBudget::Normal,
+    )
+}
+
+pub fn terminate_owned_dashboard_tree_with_budget(
+    api_base_url: &str,
+    child: Option<&mut Child>,
+    fallback_pid: Option<u32>,
+    session_token: Option<&str>,
+    budget: ShutdownBudget,
+) -> bool {
+    let shutdown_accepted =
+        request_dashboard_shutdown(api_base_url, session_token, budget.shutdown_http_timeout());
+    let graceful_wait = budget.graceful_shutdown_timeout();
+    let force_wait = budget.force_shutdown_timeout();
 
     if let Some(child) = child {
-        if wait_for_child_exit(child, GRACEFUL_SHUTDOWN_TIMEOUT) {
+        // When Core acknowledged POST /api/shutdown (HTTP 2xx), give it the
+        // full graceful budget (2.5s normal / 1.2s fast) to flush SQLite and
+        // exit cleanly. When the endpoint returned 404/unreachable (older Core),
+        // skip the idle wait on Windows so we never waste 3.0s doing nothing.
+        if shutdown_accepted && wait_for_child_exit(child, graceful_wait) {
             return true;
         }
         let pid = child.id();
         #[cfg(unix)]
-        signal_process_group(pid, libc::SIGTERM);
-        if wait_for_child_exit(child, FORCE_SHUTDOWN_TIMEOUT) {
-            return true;
+        {
+            signal_process_group(pid, libc::SIGTERM);
+            let term_wait = if shutdown_accepted {
+                force_wait
+            } else {
+                graceful_wait
+            };
+            if wait_for_child_exit(child, term_wait) {
+                return true;
+            }
+            signal_process_group(pid, libc::SIGKILL);
         }
-        #[cfg(unix)]
-        signal_process_group(pid, libc::SIGKILL);
         #[cfg(windows)]
-        force_kill_process_tree(pid);
+        {
+            force_kill_process_tree(pid);
+        }
         let _ = child.kill();
-        return child.wait().is_ok() || wait_for_pid_exit(pid, FORCE_SHUTDOWN_TIMEOUT);
+        return child.wait().is_ok() || wait_for_pid_exit(pid, force_wait);
     }
 
     if let Some(pid) = fallback_pid {
+        if shutdown_accepted && wait_for_pid_exit(pid, graceful_wait) {
+            return true;
+        }
         #[cfg(unix)]
         {
             signal_process_group(pid, libc::SIGTERM);
-            thread::sleep(GRACEFUL_SHUTDOWN_TIMEOUT);
+            let term_wait = if shutdown_accepted {
+                force_wait
+            } else {
+                graceful_wait
+            };
+            if wait_for_pid_exit(pid, term_wait) {
+                return true;
+            }
             if pid_is_running(pid) {
                 signal_process_group(pid, libc::SIGKILL);
             }
@@ -789,7 +868,7 @@ pub fn terminate_owned_dashboard_tree(
         {
             force_kill_process_tree(pid);
         }
-        return wait_for_pid_exit(pid, FORCE_SHUTDOWN_TIMEOUT);
+        return wait_for_pid_exit(pid, force_wait);
     }
 
     true
@@ -3411,5 +3490,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn shutdown_budgets_keep_fast_mode_under_windows_end_session_cap() {
+        assert_eq!(
+            ShutdownBudget::Normal.graceful_shutdown_timeout(),
+            Duration::from_millis(2500)
+        );
+        assert!(
+            ShutdownBudget::Fast.shutdown_http_timeout()
+                + ShutdownBudget::Fast.graceful_shutdown_timeout()
+                + ShutdownBudget::Fast.force_shutdown_timeout()
+                <= Duration::from_millis(2200)
+        );
+    }
+
+    #[test]
+    fn request_dashboard_shutdown_distinguishes_200_and_404() {
+        let (ok_base, _seen_ok) =
+            crate::kanban_exit::tests::fake_dashboard(|_| (200, r#"{"ok":true}"#.to_string()));
+        assert!(request_dashboard_shutdown(
+            &ok_base,
+            Some("tok"),
+            Duration::from_millis(500)
+        ));
+
+        let (missing_base, _seen_404) = crate::kanban_exit::tests::fake_dashboard(|_| {
+            (404, r#"{"detail":"not found"}"#.to_string())
+        });
+        assert!(!request_dashboard_shutdown(
+            &missing_base,
+            Some("tok"),
+            Duration::from_millis(500)
+        ));
     }
 }

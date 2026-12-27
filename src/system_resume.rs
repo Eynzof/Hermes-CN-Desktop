@@ -1,4 +1,5 @@
-//! Native OS sleep/wake detector that emits `"system-resume"` to the WebView.
+//! Native OS sleep/wake detector that emits `"system-resume"` to the WebView
+//! and wakes backend supervisors / IM gateway self-healing immediately.
 //!
 //! WebView JS timers (`setInterval`) are aggressively throttled when the window
 //! is minimized to the tray on macOS/Windows, so JS-side clock-skew watchdogs
@@ -8,7 +9,7 @@
 //! time jumps far ahead of the 2-second sleep interval upon wake.
 
 use std::time::{Duration, SystemTime};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 const TICK_INTERVAL: Duration = Duration::from_secs(2);
 /// Wall-clock jump on a 2s native sleep that indicates OS suspend/resume.
@@ -18,7 +19,34 @@ pub fn is_resume_gap(wall_gap: Option<Duration>) -> bool {
     wall_gap.is_some_and(|gap| gap >= RESUME_GAP_THRESHOLD)
 }
 
-/// Spawn a lightweight daemon thread that emits `"system-resume"` after OS sleep.
+/// Trigger immediate backend self-healing on OS resume, network online, or
+/// manual user request from the `/background` page.
+pub fn trigger_backend_wake(app: &AppHandle, reason: &'static str, respect_setting: bool) {
+    if respect_setting {
+        let hermes_home = app
+            .state::<crate::state::AppState>()
+            .inner
+            .lock()
+            .map(|inner| inner.hermes_home.clone())
+            .unwrap_or_default();
+        if !crate::background::read_settings(&hermes_home).wake_reconnect_enabled {
+            log::info!("Skipping automatic wake reconnect ({reason}): disabled by user setting");
+            return;
+        }
+    }
+
+    crate::background::note_wake_event(reason);
+    crate::supervisor::trigger_wake();
+    crate::gateway_watchdog::trigger_wake(reason);
+
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = crate::background::call_core_gateway_wake(&app_handle).await;
+    });
+}
+
+/// Spawn a lightweight daemon thread that emits `"system-resume"` after OS sleep
+/// and triggers immediate supervisor / gateway watchdog recovery.
 pub fn spawn(app: AppHandle) {
     let result = std::thread::Builder::new()
         .name("system-resume-watch".into())
@@ -32,11 +60,12 @@ pub fn spawn(app: AppHandle) {
                 if is_resume_gap(gap) {
                     if let Some(d) = gap {
                         log::info!(
-                            "system resume detected (wall gap {}ms), emitting system-resume",
+                            "system resume detected (wall gap {}ms), emitting system-resume and waking supervisors",
                             d.as_millis()
                         );
                     }
                     let _ = app.emit("system-resume", ());
+                    trigger_backend_wake(&app, "system_resume", true);
                 }
             }
         });

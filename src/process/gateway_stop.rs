@@ -48,6 +48,17 @@ pub struct Stopped {
 /// `after_request` runs once they have been asked, inside that wait. A target
 /// that is not running is left out of the result. Blocking.
 pub fn stop_gateways(targets: &[Target], wait: Duration, after_request: &dyn Fn()) -> Vec<Stopped> {
+    stop_gateways_with_leftover_grace(targets, wait, LEFTOVER_GRACE, after_request)
+}
+
+/// Like [`stop_gateways`], with a caller-specified `leftover_grace` (used by
+/// fast OS-shutdown budgets so Windows `WM_ENDSESSION` stays within 3.5s).
+pub fn stop_gateways_with_leftover_grace(
+    targets: &[Target],
+    wait: Duration,
+    leftover_grace: Duration,
+    after_request: &dyn Fn(),
+) -> Vec<Stopped> {
     let begun = Instant::now();
     let mut processes = Processes::new();
     // Start times, so that a pid another process got since is never touched.
@@ -95,7 +106,7 @@ pub fn stop_gateways(targets: &[Target], wait: Duration, after_request: &dyn Fn(
             took: begun.elapsed(),
         });
     }
-    end_leftovers(&mut processes, &family);
+    end_leftovers(&mut processes, &family, leftover_grace);
     for (target, _) in &running {
         remove_marker(target);
     }
@@ -103,8 +114,8 @@ pub fn stop_gateways(targets: &[Target], wait: Duration, after_request: &dyn Fn(
 }
 
 /// End what is left of `family` (pid, start time) after a short grace.
-fn end_leftovers(processes: &mut Processes, family: &HashMap<u32, u64>) {
-    let deadline = Instant::now() + LEFTOVER_GRACE;
+fn end_leftovers(processes: &mut Processes, family: &HashMap<u32, u64>, grace: Duration) {
+    let deadline = Instant::now() + grace;
     loop {
         processes.refresh();
         let left: Vec<u32> = family

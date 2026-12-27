@@ -24,6 +24,7 @@ const ADVANCED_ROUTES = [
   "/config",
   "/connection",
   "/kernel",
+  "/background",
   "/env",
   "/about",
   "/updates",

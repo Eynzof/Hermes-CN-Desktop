@@ -62,9 +62,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 use tauri::Manager;
+use tokio::sync::Notify;
 
 use crate::connection::ConnectionMode;
-use crate::process::gateway_stop::{stop_gateways, Stopped, Target};
+use crate::process::gateway_stop::{
+    stop_gateways, stop_gateways_with_leftover_grace, Stopped, Target,
+};
 use crate::state::AppState;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(10);
@@ -85,6 +88,20 @@ const RESTART_ACTION: &str = "gateway-restart";
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 /// How often the app itself stopped the gateway while it keeps running.
 static STOPS_BY_APP: AtomicU64 = AtomicU64::new(0);
+static WAKE_NOTIFY: LazyLock<Notify> = LazyLock::new(Notify::new);
+static WAKE_RESET_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Wake the gateway watchdog immediately (e.g. OS resume, network online, or
+/// manual reconnect click) and clear any active backoff or `Paused` lockout so
+/// the messaging gateway recovers immediately instead of waiting up to 300s.
+pub fn trigger_wake(reason: &str) {
+    record(
+        log::Level::Info,
+        &format!("wake requested ({reason}); clearing backoff and probing immediately"),
+    );
+    WAKE_RESET_REQUESTED.store(true, Ordering::SeqCst);
+    WAKE_NOTIFY.notify_one();
+}
 
 /// The app stops the gateway but keeps running: before a dashboard restart, or
 /// when the dashboard then did not stop and an update was cancelled. Without
@@ -293,6 +310,20 @@ impl Watchdog {
     /// Whether a gateway is wanted now.
     pub fn wants(&self) -> bool {
         self.want
+    }
+
+    /// System wake or network recovery: clear long backoff (up to 300s) and
+    /// recover from `Paused` so the gateway is retried immediately. Honors an
+    /// explicit manual `stopped_on_request`.
+    pub fn on_system_wake(&mut self) {
+        if self.stopped_on_request {
+            return;
+        }
+        self.next_allowed = None;
+        if self.paused_reported || self.attempts >= MAX_ATTEMPTS {
+            self.attempts = 0;
+            self.paused_reported = false;
+        }
     }
 
     pub fn phase(&self) -> Phase {
@@ -651,6 +682,9 @@ pub fn exit_cleanup_homes(hermes_home: &str, root: &str) -> Vec<String> {
 /// last sweep of kanban workers (a gateway drains its adapters first). On
 /// Windows one still running then is ended outright.
 const GATEWAY_EXIT_WAIT: Duration = Duration::from_secs(5);
+/// Fast OS-shutdown (`WM_ENDSESSION`) wait cap so total shutdown stays <= 3.5s.
+const GATEWAY_FAST_EXIT_WAIT: Duration = Duration::from_millis(1200);
+const GATEWAY_FAST_LEFTOVER_GRACE: Duration = Duration::from_millis(200);
 /// Windows: how long an outdated gateway, or one in the way of a new kernel,
 /// gets to shut down. Nobody is waiting for the app to close here.
 pub(crate) const GATEWAY_REPLACE_WAIT: Duration = Duration::from_secs(10);
@@ -669,6 +703,33 @@ pub(crate) fn record_gateway_stop(what: &str, stopped: &Stopped) {
             stopped.took.as_millis()
         ),
     );
+}
+
+/// Fast OS-shutdown (`WM_ENDSESSION`) gateway teardown with a <= 1.5s budget.
+pub fn stop_app_gateways_for_fast_exit(hermes_home: &str) {
+    let root = gateway_home();
+    let homes = exit_cleanup_homes(hermes_home, &root);
+    if cfg!(windows) {
+        let targets = detached_gateway_targets(&homes);
+        for one in stop_gateways_with_leftover_grace(
+            &targets,
+            GATEWAY_FAST_EXIT_WAIT,
+            GATEWAY_FAST_LEFTOVER_GRACE,
+            &|| stop_kanban_workers(&root),
+        ) {
+            record_gateway_stop("fast app exit", &one);
+        }
+    } else {
+        stop_kanban_workers(&root);
+        let mut signalled = Vec::new();
+        for home in &homes {
+            signalled.extend(stop_detached_gateway(home));
+        }
+        wait_for_exit(&signalled, GATEWAY_FAST_EXIT_WAIT);
+    }
+    for home in &homes {
+        remove_launchd_jobs(home);
+    }
 }
 
 /// App exit: stop the gateways this app started (see `stop_detached_gateway`)
@@ -1526,9 +1587,15 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
     let mut was_parked = false;
 
     loop {
-        ticker.tick().await;
+        tokio::select! {
+            _ = ticker.tick() => {}
+            _ = WAKE_NOTIFY.notified() => {}
+        }
         if SHUTTING_DOWN.load(Ordering::SeqCst) {
             return;
+        }
+        if WAKE_RESET_REQUESTED.swap(false, Ordering::SeqCst) {
+            watchdog.on_system_wake();
         }
         let Some(snap) = snapshot(&app.state::<AppState>()) else {
             continue;
@@ -1552,6 +1619,7 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
         let Ok(status) = get_json(&snap.api_base, "/api/status", token).await else {
             continue;
         };
+        crate::background::update_from_status(&app, &status);
 
         if !startup_checked {
             match get_json(&snap.api_base, "/api/messaging/platforms", token).await {
@@ -1680,6 +1748,7 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
         } else {
             watchdog.phase()
         });
+        crate::tray::sync_menu_from_runtime(&app);
         match decision {
             Decision::Start {
                 reason,
@@ -1706,10 +1775,19 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
                     .await
                     {
                         Ok(Ok((pid, _log))) => {
-                            record(log::Level::Info, &format!("gateway run --replace started (pid {pid})"));
+                            record(
+                                log::Level::Info,
+                                &format!("gateway run --replace started (pid {pid})"),
+                            );
                         }
-                        Ok(Err(e)) => record(log::Level::Warn, &format!("gateway run --replace failed: {e}")),
-                        Err(e) => record(log::Level::Warn, &format!("gateway run --replace failed: {e}")),
+                        Ok(Err(e)) => record(
+                            log::Level::Warn,
+                            &format!("gateway run --replace failed: {e}"),
+                        ),
+                        Err(e) => record(
+                            log::Level::Warn,
+                            &format!("gateway run --replace failed: {e}"),
+                        ),
                     }
                     continue;
                 }
@@ -1717,10 +1795,15 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
                     log::Level::Warn,
                     &format!("{reason}; starting gateway (attempt {attempt}/{MAX_ATTEMPTS})"),
                 );
-                match request(reqwest::Method::POST, &snap.api_base, "/api/gateway/restart", token)
-                    .json(&serde_json::json!({}))
-                    .send()
-                    .await
+                match request(
+                    reqwest::Method::POST,
+                    &snap.api_base,
+                    "/api/gateway/restart",
+                    token,
+                )
+                .json(&serde_json::json!({}))
+                .send()
+                .await
                 {
                     Ok(resp) if resp.status().is_success() => {
                         record(log::Level::Info, "start requested");
@@ -1732,10 +1815,18 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
                     Err(e) => record(log::Level::Warn, &format!("start request failed: {e}")),
                 }
             }
-            Decision::Paused => record(
-                log::Level::Error,
-                &format!("gateway failed to stay up after {MAX_ATTEMPTS} attempts; pausing automatic restarts until the gateway is started by hand"),
-            ),
+            Decision::Paused => {
+                record(
+                    log::Level::Error,
+                    &format!("gateway failed to stay up after {MAX_ATTEMPTS} attempts; pausing automatic restarts until the gateway is started by hand"),
+                );
+                crate::commands::notify::notify_background_system(
+                    &app,
+                    "消息网关自动重连已暂停",
+                    "消息网关连续多次重连失败，已暂停自动重试。请打开「后台服务」查看状态或手动重启网关。",
+                    true,
+                );
+            }
             Decision::PlannedStop => record(
                 log::Level::Info,
                 "gateway was stopped on request; not restarting it",
@@ -3049,5 +3140,39 @@ mod tests {
         wd.stand_down();
         assert_eq!(wd.phase(), Phase::Off);
         assert!(!wd.wants());
+    }
+
+    #[test]
+    fn system_wake_clears_long_backoff_and_paused_but_respects_planned_stop() {
+        let mut wd = Watchdog::default();
+        wd.want_for_startup("platforms [feishu]".into());
+        let mut at = Instant::now();
+        // Exhaust attempts to reach Paused (300s backoff cap).
+        loop {
+            match wd.observe(&down(Some("running")), at) {
+                Decision::Paused => break,
+                Decision::Start { .. } | Decision::Wait => at += Duration::from_secs(301),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(wd.phase(), Phase::Paused);
+
+        // System wake clears backoff and Paused lockout immediately.
+        wd.on_system_wake();
+        assert_eq!(wd.phase(), Phase::Starting);
+        assert!(matches!(
+            wd.observe(&down(Some("running")), at),
+            Decision::Start { attempt: 1, .. }
+        ));
+
+        // Planned stop must still be honored after wake.
+        assert_eq!(wd.observe(&Observation::Running, at), Decision::Idle);
+        assert_eq!(
+            wd.observe(&down(Some("stopped")), at),
+            Decision::PlannedStop
+        );
+        wd.on_system_wake();
+        assert_eq!(wd.phase(), Phase::Stopped);
+        assert_eq!(wd.observe(&down(Some("stopped")), at), Decision::Idle);
     }
 }

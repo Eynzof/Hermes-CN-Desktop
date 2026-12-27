@@ -3,6 +3,8 @@ import {
   resetVersionCheck,
   type BackendRecoveryReason,
 } from "./version-check";
+import type { HermesDesktopBackgroundBridge } from "./runtime-background";
+export * from "./runtime-background";
 import type {
   ApplyConnectionResult,
   ArtifactSandboxInfo,
@@ -205,7 +207,7 @@ export interface ExportDebugBundleResult {
 }
 
 export interface DesktopNotifyInput {
-  kind: "approval" | "complete" | "error" | "cron" | "kanban" | "test";
+  kind: "approval" | "complete" | "error" | "cron" | "kanban" | "background" | "test";
   title: string;
   body: string;
   /** 设置「系统通知」开关；false 时仅做焦点判定与注意力请求。 */
@@ -229,12 +231,6 @@ export interface DesktopNotifyInput {
    * 这条（src/kanban_notify.rs），据此去重。
    */
   kanbanEvent?: string;
-}
-
-/** 开机自启（src/autostart.rs）。unavailable 是当前运行方式不能设置的原因。 */
-export interface AutostartStatus {
-  enabled: boolean;
-  unavailable?: string;
 }
 
 /** 点击系统通知后 Rust 发来的 `desktop-notification-activated` 载荷。 */
@@ -521,7 +517,7 @@ declare global {
       /** UI is running in a system browser through the desktop loopback relay. */
       browserCompanion?: boolean;
     };
-    hermesDesktop?: {
+    hermesDesktop?: HermesDesktopBackgroundBridge & {
       windowType: "electron" | "tauri";
       /** Fatal compatibility/error dialog + force-quit the app. */
       fatalErrorAndExit?(input: { title: string; message: string }): Promise<never>;
@@ -646,8 +642,6 @@ declare global {
       uiStoreGetTurnStats?(input: { sessionId: string }): Promise<UiTurnStats[]>;
       uiStoreGetTurnStatsWindow?(input: { sinceMs?: number; limit?: number }): Promise<UiTurnStats[]>;
       uiStoreRecordEvent?(input: UiEventInput): Promise<boolean>;
-      autostartStatus?(): Promise<AutostartStatus>;
-      setAutostart?(enabled: boolean): Promise<AutostartStatus>;
       desktopNotify?(input: DesktopNotifyInput): Promise<DesktopNotifyResult>;
       terminalStart?(input: TerminalStartInput): Promise<TerminalStartResult>;
       terminalOpenExternal?(input: TerminalOpenExternalInput): Promise<ExternalTerminalResult>;

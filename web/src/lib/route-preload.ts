@@ -37,6 +37,7 @@ export const routeLoaders = {
   analytics: () => import("@/routes/analytics"),
   logs: () => import("@/routes/logs"),
   debug: () => import("@/routes/debug"),
+  background: () => import("@/routes/background"),
   advanced: () => import("@/routes/advanced"),
   codingAgents: () => import("@/routes/coding-agents"),
   guide: () => import("@/routes/guide"),
@@ -86,6 +87,7 @@ export function routeKeyForPath(rawPath: string): RouteLoaderKey | null {
   if (path === "/analytics") return "analytics";
   if (path === "/logs") return "logs";
   if (path === "/debug") return "debug";
+  if (path === "/background") return "background";
   if (path === "/coding-agents") return "codingAgents";
   if (path === "/updates") return "updates";
   if (path === "/guide") return "guide";

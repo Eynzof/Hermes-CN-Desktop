@@ -300,6 +300,13 @@ impl TurnWatch {
             .retain(|_, at| now.saturating_duration_since(*at) < NATIVE_MARK_TTL);
     }
 
+    pub fn active_turn_count(&self) -> usize {
+        self.turns
+            .values()
+            .map(|turns| turns.iter().filter(|turn| !turn.interrupted).count())
+            .sum()
+    }
+
     #[cfg(test)]
     fn pending_turns(&self, session_id: &str) -> usize {
         self.turns.get(session_id).map_or(0, VecDeque::len)
@@ -310,6 +317,14 @@ impl TurnWatch {
 pub fn watch() -> &'static Mutex<TurnWatch> {
     static WATCH: OnceLock<Mutex<TurnWatch>> = OnceLock::new();
     WATCH.get_or_init(|| Mutex::new(TurnWatch::default()))
+}
+
+/// Number of currently active (non-interrupted) turns observed on the WS relay.
+pub fn active_turn_count() -> usize {
+    watch()
+        .lock()
+        .map(|watch| watch.active_turn_count())
+        .unwrap_or(0)
 }
 
 /// 中继收到一帧时调用；返回需要（可能）由 Rust 兜底通知的回合。
