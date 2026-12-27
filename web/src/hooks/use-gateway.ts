@@ -72,6 +72,7 @@ import {
 } from "@/lib/session-branch";
 import { sessionCreateParams } from "@/lib/session-create";
 import {
+  detachGatewaySession,
   rememberSessionMapping,
   resolveGatewaySessionId,
   resolvePersistentSessionId,
@@ -308,6 +309,7 @@ export function useGateway() {
       if (!sessionId) return;
       ensureSubscribed();
       await getGatewayClient().request("session.close", { session_id: sessionId });
+      detachGatewaySession(sessionId);
       if (gwSessionId === sessionId) setGwSessionId(null);
       void invalidateSessionListQueries(queryClient);
     },

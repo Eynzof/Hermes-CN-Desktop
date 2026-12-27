@@ -182,6 +182,7 @@ export function DetailRoute() {
   const gateway = useGateway();
   const submitRecoverable = useSubmitRecoverablePrompt(gateway);
   const {
+    closeSession,
     resumeSession,
     interruptSession,
     redirectSession,
@@ -620,8 +621,12 @@ export function DetailRoute() {
   const rewindDialog = useRewindConfirmDialog();
   const checkpoints = useCheckpointDrawerState({
     taskId,
+    restSessionId,
     ownerProfile,
+    busy: runtimeIsBusy,
     ensureGatewaySession,
+    closeSession,
+    resumeSession,
   });
   const messageActions = useMessageActions({
     taskId,
@@ -1456,6 +1461,7 @@ export function DetailRoute() {
         <CheckpointDrawer
           open={checkpoints.isOpen}
           ensureGatewaySession={ensureGatewaySession}
+          recycleGatewaySession={checkpoints.recycleGatewaySession}
           ownerProfile={ownerProfile}
           messages={chatMessages}
           busy={runtimeIsBusy}

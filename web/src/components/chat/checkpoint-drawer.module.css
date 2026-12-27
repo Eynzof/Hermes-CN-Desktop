@@ -5,6 +5,8 @@
   position: relative;
   display: flex;
   flex-direction: column;
+  padding-top: var(--h-preview-rail-top-inset, 0px);
+  box-sizing: border-box;
   border-left: 1px solid var(--h-line);
   background: var(--h-bg-pane);
   box-shadow: var(--h-shadow-raised);
@@ -13,12 +15,15 @@
 
 .header {
   flex: 0 0 auto;
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 12px 16px;
   border-bottom: 1px solid var(--h-line-soft);
+  background: var(--h-bg-pane);
 }
 
 .headerTitle {
@@ -565,6 +570,16 @@
 .feedbackSublist {
   font-family: var(--h-font-mono);
   font-size: 11px;
+}
+
+.inlineNotice {
+  padding: 8px 12px;
+  border: 1px solid var(--h-color-info-border);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-color-info-bg);
+  color: var(--h-color-info-fg);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .inlineError {

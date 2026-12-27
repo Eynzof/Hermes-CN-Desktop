@@ -3,14 +3,24 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MutationOkResponse } from "@hermes/protocol";
 import type { ChatMessage } from "./chat-types";
 import { CheckpointDrawer } from "./checkpoint-drawer";
 
 const confirmMock = vi.fn();
+const putJSONMock = vi.fn();
 
 vi.mock("@/lib/use-confirm", () => ({
   useOptionalConfirm: () => ({ confirm: confirmMock }),
 }));
+
+vi.mock("@/lib/transport", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/transport")>("@/lib/transport");
+  return {
+    ...actual,
+    putJSON: (...args: unknown[]) => putJSONMock(...args),
+  };
+});
 
 function renderWithQuery(ui: ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -20,6 +30,7 @@ function renderWithQuery(ui: ReactNode) {
 afterEach(() => {
   cleanup();
   confirmMock.mockReset();
+  putJSONMock.mockReset();
 });
 
 const sampleMessages: ChatMessage[] = [
@@ -185,5 +196,123 @@ describe("CheckpointDrawer", () => {
     expect((screen.getByTestId("checkpoint-restore-safe-btn") as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByTestId("checkpoint-restore-force-btn") as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByTestId("restore-single-file-src/auth.ts") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("sends normalized PUT /api/config payload and recycles stale idle session when Core still reports enabled=false", async () => {
+    putJSONMock.mockResolvedValue({ ok: true });
+    // Reproduces real Core behavior: existing live session gw-1 froze _checkpoint_mgr.enabled=false
+    // at agent creation time, so rollback.list("gw-1") keeps returning enabled=false after PUT /api/config
+    // until the idle session is recycled into gw-2.
+    const list = vi.fn().mockImplementation(async (sid: string) => ({
+      enabled: sid === "gw-2",
+      checkpoints: [],
+    }));
+    const recycleGatewaySession = vi.fn().mockResolvedValue("gw-2");
+
+    renderWithQuery(
+      <CheckpointDrawer
+        open
+        ownerProfile="default"
+        ensureGatewaySession={vi.fn().mockResolvedValue("gw-1")}
+        recycleGatewaySession={recycleGatewaySession}
+        messages={sampleMessages}
+        onClose={vi.fn()}
+        rpc={{ list, diff: vi.fn(), restore: vi.fn() }}
+      />,
+    );
+
+    expect(await screen.findByTestId("checkpoint-enable-card")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("checkpoint-enable-btn"));
+
+    await waitFor(() => {
+      expect(putJSONMock).toHaveBeenCalledWith(
+        "/api/config",
+        { config: { checkpoints: { enabled: true } } },
+        MutationOkResponse,
+      );
+    });
+    expect(recycleGatewaySession).toHaveBeenCalledWith("gw-1");
+    expect(list).toHaveBeenCalledWith("gw-2", { profile: "default" });
+    expect(await screen.findByTestId("checkpoint-empty-state")).toBeTruthy();
+  });
+
+  it("includes foreign ownerProfile in PUT /api/config payload when enabling for another profile", async () => {
+    putJSONMock.mockResolvedValue({ ok: true });
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({ enabled: false, checkpoints: [] })
+      .mockResolvedValueOnce({ enabled: true, checkpoints: [] });
+
+    renderWithQuery(
+      <CheckpointDrawer
+        open
+        ownerProfile="work"
+        ensureGatewaySession={vi.fn().mockResolvedValue("gw-work")}
+        messages={sampleMessages}
+        onClose={vi.fn()}
+        rpc={{ list, diff: vi.fn(), restore: vi.fn() }}
+      />,
+    );
+
+    expect(await screen.findByTestId("checkpoint-enable-card")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("checkpoint-enable-btn"));
+
+    await waitFor(() => {
+      expect(putJSONMock).toHaveBeenCalledWith(
+        "/api/config",
+        { config: { checkpoints: { enabled: true } }, profile: "work" },
+        MutationOkResponse,
+      );
+    });
+    expect(await screen.findByTestId("checkpoint-empty-state")).toBeTruthy();
+  });
+
+  it("does not recycle a busy session and surfaces clear pending notice when enabled remains false", async () => {
+    putJSONMock.mockResolvedValue({ ok: true });
+    const list = vi.fn().mockResolvedValue({ enabled: false, checkpoints: [] });
+    const recycleGatewaySession = vi.fn().mockResolvedValue("gw-2");
+
+    renderWithQuery(
+      <CheckpointDrawer
+        open
+        busy
+        ownerProfile="default"
+        ensureGatewaySession={vi.fn().mockResolvedValue("gw-1")}
+        recycleGatewaySession={recycleGatewaySession}
+        messages={sampleMessages}
+        onClose={vi.fn()}
+        rpc={{ list, diff: vi.fn(), restore: vi.fn() }}
+      />,
+    );
+
+    expect(await screen.findByTestId("checkpoint-enable-card")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("checkpoint-enable-btn"));
+
+    expect(await screen.findByTestId("checkpoint-enable-notice")).toBeTruthy();
+    expect(recycleGatewaySession).not.toHaveBeenCalled();
+  });
+
+  it("surfaces explicit alert instead of silent no-op when session remains disabled after enable", async () => {
+    putJSONMock.mockResolvedValue({ ok: true });
+    const list = vi.fn().mockResolvedValue({ enabled: false, checkpoints: [] });
+    const recycleGatewaySession = vi.fn().mockResolvedValue(null);
+
+    renderWithQuery(
+      <CheckpointDrawer
+        open
+        ownerProfile="default"
+        ensureGatewaySession={vi.fn().mockResolvedValue("gw-1")}
+        recycleGatewaySession={recycleGatewaySession}
+        messages={sampleMessages}
+        onClose={vi.fn()}
+        rpc={{ list, diff: vi.fn(), restore: vi.fn() }}
+      />,
+    );
+
+    expect(await screen.findByTestId("checkpoint-enable-card")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("checkpoint-enable-btn"));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/配置.*未开启|新建对话/);
   });
 });

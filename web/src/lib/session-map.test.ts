@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __resetUiStoreForTests, readUiValue, writeUiValue } from "./ui-store";
 import {
+  detachGatewaySession,
   invalidateAttachedSessions,
   isGatewaySessionAttached,
   rememberSessionMapping,
@@ -28,6 +29,9 @@ describe("session-map", () => {
     expect(resolvePersistentSessionId("gw-before-restart")).toBe("history-id");
     rememberSessionMapping("gw-after-restart", "history-id");
     expect(isGatewaySessionAttached("gw-after-restart")).toBe(true);
+    detachGatewaySession("gw-after-restart");
+    expect(isGatewaySessionAttached("gw-after-restart")).toBe(false);
+    expect(resolvePersistentSessionId("gw-after-restart")).toBe("history-id");
   });
 
   it("maps gateway session ids to persistent session ids", () => {

@@ -149,6 +149,7 @@ export function ChatFrostedHeader({
     <header
       className={s.header}
       data-preview-open={previewOpen ? "true" : "false"}
+      data-right-pane-open={previewOpen || checkpointsOpen ? "true" : "false"}
       data-testid="chat-frosted-header"
       data-window-drag
       onMouseDown={onWindowDragMouseDown}
