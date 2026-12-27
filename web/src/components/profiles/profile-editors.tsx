@@ -178,7 +178,7 @@ export function ProfileDescriptionDialog({
   );
 }
 
-// ── 编辑 SOUL.md ─────────────────────────────────────────────
+// ── 编辑人格（SOUL.md）─────────────────────────────────────────
 // 与「配置 → 人格」共用同一个编辑器：草稿、版本历史、预设、外部修改检测都一致。
 // 关闭弹窗不会丢改动——未保存的内容会存成该档案的草稿，下次打开时提示恢复。
 export function ProfileSoulDialog({
@@ -195,7 +195,7 @@ export function ProfileSoulDialog({
     <ProfileDialogShell
       open
       size="wide"
-      title="编辑 SOUL.md"
+      title="编辑人格（SOUL.md）"
       titleSub={p.name}
       busy={editor.busy !== null}
       onClose={onClose}
@@ -213,7 +213,7 @@ export function ProfileSoulDialog({
       footerSpread
     >
       {loadError ? (
-        <div className={s.formError}>无法读取 SOUL.md：{errText(loadError)}</div>
+        <div className={s.formError}>无法读取人格（SOUL.md）：{errText(loadError)}</div>
       ) : editor.ready ? (
         <SoulWorkbench editor={editor} layout="dialog" />
       ) : (

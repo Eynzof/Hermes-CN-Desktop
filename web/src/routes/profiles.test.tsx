@@ -1,93 +1,373 @@
 // @vitest-environment jsdom
 
 import type { ProfileSummary } from "@hermes/protocol";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  __resetProfileCustomLabelsForTests,
+  readProfileCustomLabels,
+} from "@/lib/profile-display";
+import {
+  createMemoryBackend,
+  resetSoulStoresForTests,
+  setSoulStoreBackendForTests,
+} from "@/lib/soul-store";
+import { __resetUiStoreForTests } from "@/lib/ui-store";
+import { fetchJSON, putJSON } from "@/lib/transport";
 
 const mocks = vi.hoisted(() => ({
-  mutate: vi.fn(),
-  profile: {
-    name: "reviewer",
-    path: "/profiles/reviewer",
-    is_default: false,
-    model: null,
-    provider: null,
-    has_env: false,
-    skill_count: 0,
-    gateway_running: false,
-    description: "",
-    description_auto: false,
-    distribution_name: null,
-    distribution_version: null,
-    distribution_source: null,
-    has_alias: false,
-  },
+  setActiveMutate: vi.fn(),
+  updateDescMutateAsync: vi.fn(),
+  describeAutoMutate: vi.fn(),
+  setModelMutateAsync: vi.fn(),
+  deleteMutate: vi.fn(),
+  setupCmdMutateAsync: vi.fn(),
+  profiles: [] as ProfileSummary[],
+  active: "default",
 }));
 
 vi.mock("@/hooks/use-profiles", () => ({
   useActiveProfile: () => ({
-    data: { active: "default", current: "default" },
+    data: { active: mocks.active, current: mocks.active },
     error: null,
     isError: false,
     isLoading: false,
   }),
+  useActiveProfileName: () => mocks.active,
   useProfiles: () => ({
-    data: [mocks.profile],
+    data: mocks.profiles,
     error: null,
     isError: false,
     isLoading: false,
   }),
-  useProfileSetupCommand: () => ({ mutateAsync: vi.fn() }),
+  useProfileSetupCommand: () => ({
+    mutateAsync: mocks.setupCmdMutateAsync,
+  }),
   useSetActiveProfile: () => ({
     isPending: false,
-    mutate: mocks.mutate,
+    mutate: mocks.setActiveMutate,
     variables: undefined,
   }),
+  useUpdateProfileDescription: () => ({
+    isPending: false,
+    isError: false,
+    error: null,
+    mutateAsync: mocks.updateDescMutateAsync,
+  }),
+  useDescribeProfileAuto: () => ({
+    isPending: false,
+    isError: false,
+    error: null,
+    mutate: mocks.describeAutoMutate,
+  }),
+  useSetProfileModel: () => ({
+    isPending: false,
+    isError: false,
+    error: null,
+    mutateAsync: mocks.setModelMutateAsync,
+  }),
+  useCreateProfile: () => ({
+    isPending: false,
+    mutate: vi.fn(),
+  }),
+  useRenameProfile: () => ({
+    isPending: false,
+    mutate: vi.fn(),
+  }),
+  useDeleteProfile: () => ({
+    isPending: false,
+    mutate: mocks.deleteMutate,
+  }),
 }));
+
+vi.mock("@/components/profiles/profile-model-select", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/profiles/profile-model-select")>();
+  return {
+    ...actual,
+    useModelChoices: () => ({
+      loading: false,
+      error: false,
+      choices: [
+        {
+          provider: "deepseek",
+          model: "deepseek-v4-pro",
+          label: "DeepSeek · deepseek-v4-pro",
+          key: actual.modelChoiceKey("deepseek", "deepseek-v4-pro"),
+        },
+        {
+          provider: "custom:strata",
+          model: "qwen3.8-flash",
+          label: "custom:strata · qwen3.8-flash",
+          key: actual.modelChoiceKey("custom:strata", "qwen3.8-flash"),
+        },
+      ],
+    }),
+  };
+});
 
 vi.mock("@/lib/runtime", () => ({
   runtime: {
     isAttached: () => false,
-    platform: "win32",
+    platform: "darwin",
   },
 }));
 
-vi.mock("@/components/profiles", () => ({
-  ActiveCurrentBanner: () => null,
-  ProfileCard: ({ profile: item, onSetActive }: {
-    profile: ProfileSummary;
-    onSetActive: () => void;
-  }) => <button onClick={onSetActive}>切换到 {item.name}</button>,
-  ProfileCreateDialog: () => null,
-  ProfileDeleteDialog: () => null,
-  ProfileDescriptionDialog: () => null,
-  ProfileModelDialog: () => null,
-  ProfileRenameDialog: () => null,
-  ProfileSoulDialog: () => null,
+vi.mock("@/lib/transport", () => ({
+  fetchJSON: vi.fn(),
+  putJSON: vi.fn(),
+  postJSON: vi.fn(),
+  patchJSON: vi.fn(),
+  deleteJSON: vi.fn(),
 }));
 
+import { ProfileActionsMenu } from "@/components/profiles/profile-actions-menu";
+import { ProfileSoulDialog } from "@/components/profiles/profile-editors";
 import { ProfilesRoute } from "./profiles";
 
+const defaultProfile: ProfileSummary = {
+  name: "default",
+  path: "/Users/demo/Library/Application Support/cn.org.hermesagent.desktop/default",
+  is_default: true,
+  model: "qwen3.8-flash",
+  provider: "custom:strata",
+  has_env: true,
+  skill_count: 66,
+  gateway_running: true,
+  description: "日常通用协作与系统配置档案。",
+  description_auto: false,
+  distribution_name: null,
+  distribution_version: null,
+  distribution_source: null,
+  has_alias: false,
+};
+
+const archivistProfile: ProfileSummary = {
+  name: "archivist",
+  path: "/Users/demo/Library/Application Support/cn.org.hermesagent.desktop/profiles/archivist",
+  is_default: false,
+  model: "deepseek-v4-pro",
+  provider: "deepseek",
+  has_env: true,
+  skill_count: 4,
+  gateway_running: true,
+  description: "档案沉淀与复盘官：汇总专员产出，沉淀立项纪要与行动清单。",
+  description_auto: false,
+  distribution_name: null,
+  distribution_version: null,
+  distribution_source: null,
+  has_alias: false,
+};
+
+let soulDisk: Record<string, { content: string; exists: boolean }>;
+
+function renderRoute(initialPath = "/profiles") {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={[initialPath]}>
+        <ProfilesRoute />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
 beforeEach(() => {
-  mocks.mutate.mockReset();
+  resetSoulStoresForTests();
+  setSoulStoreBackendForTests(createMemoryBackend());
+  mocks.active = "default";
+  mocks.profiles = [defaultProfile, archivistProfile];
+  mocks.setActiveMutate.mockReset();
+  mocks.updateDescMutateAsync.mockReset().mockResolvedValue({ ok: true, description: "" });
+  mocks.describeAutoMutate.mockReset();
+  mocks.setModelMutateAsync.mockReset().mockResolvedValue({ ok: true });
+  mocks.deleteMutate.mockReset();
+  mocks.setupCmdMutateAsync.mockReset().mockResolvedValue("hermes --profile archivist");
+
+  soulDisk = {
+    default: { content: "# 默认档案人格\n直接、务实、少废话。", exists: true },
+    archivist: { content: "# 档案官人格\n负责结构化沉淀纪要与结论。", exists: true },
+  };
+
+  vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+    const match = /^\/api\/profiles\/([^/]+)\/soul$/.exec(String(path));
+    if (match) {
+      const name = decodeURIComponent(match[1]!);
+      return { ...(soulDisk[name] ?? { content: "", exists: false }) } as never;
+    }
+    throw new Error(`unexpected fetchJSON: ${path}`);
+  });
+
+  vi.mocked(putJSON).mockImplementation(async (path: string, body: unknown) => {
+    const match = /^\/api\/profiles\/([^/]+)\/soul$/.exec(String(path));
+    if (match) {
+      const name = decodeURIComponent(match[1]!);
+      soulDisk[name] = {
+        content: (body as { content: string }).content,
+        exists: true,
+      };
+      return { ok: true } as never;
+    }
+    throw new Error(`unexpected putJSON: ${path}`);
+  });
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setSoulStoreBackendForTests(null);
+  __resetUiStoreForTests();
+  __resetProfileCustomLabelsForTests();
+});
 
-describe("ProfilesRoute switching feedback", () => {
-  it("surfaces a native switch rejection to the user", () => {
-    mocks.mutate.mockImplementation((_name, options) => {
+describe("ProfilesRoute Master-Detail workbench", () => {
+  it("links master list selection to detail editor and hides raw path on list cards", async () => {
+    renderRoute();
+
+    const listbox = screen.getByRole("listbox", { name: "所有档案" });
+    expect(within(listbox).queryByText(/Application Support/)).toBeNull();
+
+    // 默认选中当前激活档案 default
+    await waitFor(() => {
+      expect(
+        (screen.getByLabelText("人格（SOUL.md）") as HTMLTextAreaElement).value,
+      ).toContain("默认档案人格");
+    });
+
+    // 点击左侧 archivist，右侧联动加载 archivist 详情与 SOUL.md
+    fireEvent.click(within(listbox).getByRole("option", { name: /archivist/ }));
+
+    await waitFor(() => {
+      expect(
+        (screen.getByLabelText("人格（SOUL.md）") as HTMLTextAreaElement).value,
+      ).toContain("档案官人格");
+    });
+    expect(
+      (screen.getByLabelText("职责描述") as HTMLTextAreaElement).value,
+    ).toContain("档案沉淀与复盘官");
+  });
+
+  it("renders tiered form controls and saves display name, description, and persona together", async () => {
+    renderRoute();
+
+    const nameInput = screen.getByLabelText("显示名称") as HTMLInputElement;
+    const descTextarea = screen.getByLabelText("职责描述") as HTMLTextAreaElement;
+    const soulTextarea = (await screen.findByLabelText("人格（SOUL.md）")) as HTMLTextAreaElement;
+
+    // 控件分层：显示名是单行 input、描述是多行 textarea (>=3 行)、人格是宽敞多行 textarea (>=12 行)
+    expect(nameInput.tagName).toBe("INPUT");
+    expect(descTextarea.tagName).toBe("TEXTAREA");
+    expect(descTextarea.rows).toBeGreaterThanOrEqual(3);
+    expect(soulTextarea.tagName).toBe("TEXTAREA");
+    expect(soulTextarea.rows).toBeGreaterThanOrEqual(12);
+
+    fireEvent.change(nameInput, { target: { value: "主工作台" } });
+    fireEvent.change(descTextarea, { target: { value: "更新后的多行职责简介。" } });
+    fireEvent.change(soulTextarea, { target: { value: "# 新人格\n保持清晰与准确。" } });
+
+    expect(screen.getByText("有未保存的更改")).toBeTruthy();
+    expect(screen.getByText("已修改：显示名称、职责描述、人格")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /保存更改/ }));
+
+    await waitFor(() => {
+      expect(readProfileCustomLabels().default).toBe("主工作台");
+      expect(mocks.updateDescMutateAsync).toHaveBeenCalledWith({
+        name: "default",
+        description: "更新后的多行职责简介。",
+      });
+      expect(soulDisk.default?.content).toBe("# 新人格\n保持清晰与准确。");
+    });
+    await screen.findByText(/已保存更改/);
+  });
+
+  it("prompts before switching profiles when unsaved edits exist", async () => {
+    renderRoute();
+    const descTextarea = screen.getByLabelText("职责描述") as HTMLTextAreaElement;
+    await screen.findByLabelText("人格（SOUL.md）");
+
+    fireEvent.change(descTextarea, { target: { value: "尚未保存的草稿描述" } });
+
+    const listbox = screen.getByRole("listbox", { name: "所有档案" });
+    fireEvent.click(within(listbox).getByRole("option", { name: /archivist/ }));
+
+    // 弹出温和提醒，选择「留在此档案」不丢稿
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("有未保存的更改")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "留在此档案" }));
+
+    expect(descTextarea.value).toBe("尚未保存的草稿描述");
+
+    // 再次切换并选择「放弃更改并切换」
+    fireEvent.click(within(listbox).getByRole("option", { name: /archivist/ }));
+    const dialog2 = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog2).getByRole("button", { name: "放弃更改并切换" }));
+
+    await waitFor(() => {
+      expect(
+        (screen.getByLabelText("人格（SOUL.md）") as HTMLTextAreaElement).value,
+      ).toContain("档案官人格");
+    });
+  });
+
+  it("handles active profile switch confirmation, error surfacing, and delete confirmation", async () => {
+    mocks.setActiveMutate.mockImplementation((_name, options) => {
       options.onError(new Error("native switch rejected"));
     });
-    render(
-      <MemoryRouter>
-        <ProfilesRoute />
-      </MemoryRouter>,
+
+    renderRoute("/profiles?profile=archivist");
+    await screen.findByLabelText("人格（SOUL.md）");
+
+    // 页面顶部不再霸占巨大的黄色重启横幅，改在切换确认弹窗中简洁提示
+    expect(screen.queryByText("切换档案会重启内核。")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "切换为当前档案" }));
+    const switchDialog = await screen.findByRole("dialog");
+    expect(within(switchDialog).getByText(/内核会自动重启/)).toBeTruthy();
+
+    fireEvent.click(within(switchDialog).getByRole("button", { name: "确认切换" }));
+    expect(mocks.setActiveMutate).toHaveBeenCalledWith("archivist", expect.any(Object));
+    expect(await screen.findByText("native switch rejected")).toBeTruthy();
+
+    // 删除档案二次确认
+    fireEvent.click(screen.getByRole("button", { name: "删除档案" }));
+    const deleteDialog = await screen.findByRole("dialog");
+    expect(within(deleteDialog).getByText(/永久删除/)).toBeTruthy();
+    fireEvent.click(within(deleteDialog).getByRole("button", { name: "确认删除" }));
+    expect(mocks.deleteMutate).toHaveBeenCalledWith("archivist", expect.any(Object));
+  });
+
+  it("eliminates standalone '编辑 SOUL.md' copy across the profiles workbench and dialogs", async () => {
+    const { container } = renderRoute();
+    await screen.findByLabelText("人格（SOUL.md）");
+    expect(container.textContent).not.toContain("编辑 SOUL.md");
+
+    // 校验 ProfileSoulDialog 标题已对齐为「编辑人格（SOUL.md）」
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const soulRender = render(
+      <QueryClientProvider client={qc}>
+        <ProfileSoulDialog profile={archivistProfile} onClose={vi.fn()} />
+      </QueryClientProvider>,
     );
+    expect(soulRender.getByText("编辑人格（SOUL.md）")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "切换到 reviewer" }));
-
-    expect(screen.getByText("native switch rejected")).toBeTruthy();
+    // 校验遗留 ProfileActionsMenu 文案也已对齐
+    render(
+      <ProfileActionsMenu
+        profile={archivistProfile}
+        isActive={false}
+        onEditModel={vi.fn()}
+        onEditDescription={vi.fn()}
+        onEditSoul={vi.fn()}
+        onManageSkills={vi.fn()}
+        onRename={vi.fn()}
+        onDelete={vi.fn()}
+        fetchSetupCommand={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "archivist 的操作" }));
+    expect(await screen.findByRole("menuitem", { name: /编辑人格（SOUL\.md）/ })).toBeTruthy();
   });
 });
