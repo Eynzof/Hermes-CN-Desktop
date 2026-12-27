@@ -92,6 +92,8 @@ import {
 import { voiceAutoTtsFromConfig } from "@/lib/voice";
 import { TopBar, TopBarActionButton, TopBarActions } from "@/components/top-bar/top-bar";
 import { GooseComposer } from "@/components/chat/goose-composer";
+import { summarizeConversationTelemetry } from "@/components/chat/composer-telemetry-ribbon";
+import type { ComposerTelemetryProps } from "@/components/chat/composer-types";
 import { QueuePanel } from "@/components/composer/queue-panel";
 import {
   canSteerQueuedEntry,
@@ -1144,6 +1146,39 @@ export function DetailRoute() {
     selectedContextMax,
     estimatedUsed: estimatedContextUsed,
   });
+  const conversationTelemetry = useMemo(
+    () => summarizeConversationTelemetry(chatMessages, sessionData),
+    [chatMessages, sessionData],
+  );
+  const composerTelemetry = useMemo<ComposerTelemetryProps>(() => ({
+    running: runtimeIsBusy && !stop,
+    turns: conversationTelemetry.turns,
+    steps: conversationTelemetry.steps,
+    turnStartedAt: runtime.turnStartedAt,
+    sessionUsage,
+    sessionTotals: sessionData
+      ? {
+          inputTokens: sessionData.input_tokens,
+          outputTokens: sessionData.output_tokens,
+          cacheReadTokens: sessionData.cache_read_tokens,
+        }
+      : null,
+    fallbackAvgTps: conversationTelemetry.fallbackAvgTps,
+    contextUsage,
+    contextInspector,
+    showCompressCommand: true,
+  }), [
+    contextInspector,
+    contextUsage,
+    conversationTelemetry.fallbackAvgTps,
+    conversationTelemetry.steps,
+    conversationTelemetry.turns,
+    runtime.turnStartedAt,
+    runtimeIsBusy,
+    sessionData,
+    sessionUsage,
+    stop,
+  ]);
   const autoTts = voiceAutoTtsFromConfig(config);
   const hasActiveComposerPrefill = composerPrefill.sessionId === taskId && composerPrefill.nonce > 0;
   const composerInitial = hasActiveComposerPrefill ? composerPrefill.text : storedComposerDraft;
@@ -1370,6 +1405,7 @@ export function DetailRoute() {
               }}
               contextUsage={contextUsage}
               contextInspector={contextInspector}
+              telemetry={composerTelemetry}
             />
           </div>
         </div>

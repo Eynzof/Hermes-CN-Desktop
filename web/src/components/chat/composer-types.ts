@@ -1,9 +1,11 @@
 import type {
   ModelOptionsResult,
   SessionSummary,
+  SessionUsageResult,
   SkillInfo,
   SlashCompletionResult,
 } from "@hermes/protocol";
+import type { ContextInspector } from "@/hooks/use-context-inventory";
 import type { ReasoningEffort } from "@/lib/reasoning-effort";
 import type { MentionAgent } from "@/lib/composer-mentions";
 import type { SlashCommandEntry } from "@/lib/slash-catalog";
@@ -43,6 +45,41 @@ export interface ComposerContextUsage {
   model?: string;
   compressions?: number;
   estimated?: boolean;
+}
+
+export interface ComposerSessionTotals {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+}
+
+export interface ComposerTelemetryProps {
+  /** Whether the agent is actively streaming or executing tools. */
+  running: boolean;
+  /** Number of conversation turns (0 hides the ribbon when idle). */
+  turns: number;
+  /** Cumulative tool-call steps executed in this conversation. */
+  steps: number;
+  /** Turn start timestamp (ms) used for the live running stopwatch. */
+  turnStartedAt?: number;
+  /** Live session usage snapshot pushed by Core (`session.usage`). */
+  sessionUsage?: SessionUsageResult | null;
+  /** Fallback persisted session totals before live gateway usage arrives. */
+  sessionTotals?: ComposerSessionTotals | null;
+  /** Fallback tok/s from the latest assistant turn stats when idle. */
+  fallbackAvgTps?: number;
+  /** Context window usage rendered in the right-side context ring capsule. */
+  contextUsage?: ComposerContextUsage | null;
+  /** Context breakdown & `/compress` inspector wired to the capsule popover. */
+  contextInspector?: ContextInspector;
+  /** Allow `/compress` guidance in fallback summary when inspector is absent. */
+  showCompressCommand?: boolean;
+  /** Optional controlled collapse state (defaults to persisted UI preference). */
+  collapsed?: boolean;
+  /** Optional controlled collapse change callback. */
+  onCollapsedChange?: (collapsed: boolean) => void;
+  /** Optional deterministic elapsed override (ms) for tests and previews. */
+  elapsedMsOverride?: number;
 }
 
 export interface ComposerSubmitPayload {
