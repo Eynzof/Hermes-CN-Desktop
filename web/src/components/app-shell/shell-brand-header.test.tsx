@@ -190,6 +190,7 @@ describe("ShellBrandHeader", () => {
     const editionRule = css.match(/\.edition\s*\{[^}]*\}/)?.[0] ?? "";
     const wordmarkRule = css.match(/\.wordmark\s*\{[^}]*\}/)?.[0] ?? "";
     const versionTagRule = css.match(/\.versionTag\s*\{[^}]*\}/)?.[0] ?? "";
+    const versionTextRule = css.match(/\.versionText\s*\{[^}]*\}/)?.[0] ?? "";
     const readyRule = css.match(/\.versionTag\[data-tone="ready"\]\s*\{[^}]*\}/)?.[0] ?? "";
 
     expect(editionRule).toContain("font-family: inherit");
@@ -202,6 +203,9 @@ describe("ShellBrandHeader", () => {
     expect(versionTagRule).toContain("font-family: var(--h-font-ui)");
     expect(versionTagRule).toContain("font-variant-numeric: tabular-nums");
     expect(versionTagRule).toContain("border-radius: var(--h-radius-sm)");
+    expect(versionTextRule).toContain("text-box-trim: trim-both");
+    expect(versionTextRule).toContain("text-box-edge: cap alphabetic");
+    expect(versionTextRule).toContain("text-box: trim-both cap alphabetic");
     expect(css).not.toContain("--h-font-mono");
     expect(css).not.toContain("--h-radius-pill");
     expect(css).not.toContain("--h-color-success");
