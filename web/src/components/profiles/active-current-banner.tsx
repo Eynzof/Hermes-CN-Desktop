@@ -1,4 +1,5 @@
 import { Alert } from "@hermes/shared-ui";
+import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 
 export interface ActiveCurrentBannerProps {
   /** sticky 默认（active_profile 文件里写的）。 */
@@ -13,11 +14,14 @@ export interface ActiveCurrentBannerProps {
  * 模式（已写 sticky 但进程还绑着旧档案，需手动重启才生效）。
  */
 export function ActiveCurrentBanner({ active, current }: ActiveCurrentBannerProps) {
+  const profileDisplay = useProfileDisplayResolver();
   if (active === current) return null;
+  const activeLabel = profileDisplay.format(active);
+  const currentLabel = profileDisplay.format(current);
   return (
     <Alert tone="warning" size="sm" title="默认档案和正在运行的档案不一致">
-      默认档案已是 <code>{active}</code>，但当前内核仍在运行 <code>{current}</code>。
-      重启内核后才会加载 <code>{active}</code> 的配置和对话。
+      默认档案已是 <code>{activeLabel}</code>，但当前内核仍在运行 <code>{currentLabel}</code>。
+      重启内核后才会加载 <code>{activeLabel}</code> 的配置和对话。
     </Alert>
   );
 }

@@ -17,6 +17,7 @@ import {
   explainMessagingFailure,
   explainQqFailure,
 } from "@/lib/im-onboarding-diagnostics";
+import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { SectionShell } from "../section-shell";
 import s from "../im-onboarding.module.css";
 import {
@@ -109,6 +110,8 @@ export function QqRoute() {
   const openToAll = stateQuery.data?.openToAll ?? null;
   const configured = stateQuery.data?.configured ?? {};
   const profile = stateQuery.data?.currentProfile ?? "default";
+  const profileDisplay = useProfileDisplayResolver();
+  const displayProfile = profileDisplay.format(profile);
   const credentialsSaved = Boolean(configured.QQ_APP_ID?.isSet && configured.QQ_CLIENT_SECRET?.isSet);
   const savedGroupPolicy = (
     stateQuery.data?.qqGroupPolicy
@@ -232,7 +235,7 @@ export function QqRoute() {
     <SectionShell title="消息平台接入 · QQ" rail={<Rail platform="qqbot" />} railLabel="QQ 接入诊断边栏">
       <div className={s.wrap}>
         <main className={s.mainCol}>
-          <Hero platform="qqbot" stateSub={`当前档案：${profile}`} onPrimary={start} primaryBusy={busy} />
+          <Hero platform="qqbot" stateSub={`当前档案：${displayProfile}`} onPrimary={start} primaryBusy={busy} />
           <ActionFeedback busy={onboarding.beginning} error={onboarding.beginError ?? stateQuery.error} flow={showQr ? flow : null} status={status} onJump={jumpToQr} />
           <MetaStrip platform="qqbot" profile={profile} statusData={statusQuery.data} configured={configured} platformInfo={platformInfo} gatewayStart={gatewayStart} />
           {problem ? (

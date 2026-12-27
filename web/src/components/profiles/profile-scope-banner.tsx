@@ -1,5 +1,6 @@
 import { Select } from "@hermes/shared-ui";
 import { CtrlCloseIcon, NavGroupsIcon } from "@hermes/icons";
+import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import s from "./profiles.module.css";
 
 export interface ProfileScopeBannerProps {
@@ -16,11 +17,12 @@ export interface ProfileScopeBannerProps {
  * 提醒用户当前查看/修改作用于哪个档案，并提供切换/退出。我们只 scope 技能页，故文案聚焦技能。
  */
 export function ProfileScopeBanner({ scope, profileNames, onSelect }: ProfileScopeBannerProps) {
+  const profileDisplay = useProfileDisplayResolver();
   return (
     <div className={s.scopeBanner} role="status">
       <NavGroupsIcon size={16} className={s.scopeIcon} />
       <span className={s.scopeText}>
-        正在管理档案 <strong>{scope}</strong> ：在这里查看和启停技能只影响该档案，不影响正在运行的内核。
+        正在管理档案 <strong>{profileDisplay.format(scope)}</strong> ：在这里查看和启停技能只影响该档案，不影响正在运行的内核。
       </span>
       <Select
         controlSize="sm"
@@ -32,7 +34,7 @@ export function ProfileScopeBanner({ scope, profileNames, onSelect }: ProfileSco
       >
         {profileNames.map((name) => (
           <option key={name} value={name}>
-            {name}
+            {profileDisplay.format(name)}
           </option>
         ))}
       </Select>

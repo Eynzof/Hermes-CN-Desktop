@@ -13,6 +13,8 @@ import {
   useProfiles,
   useSetActiveProfile,
 } from "@/hooks/use-profiles";
+import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
+import { AgentAvatar } from "@/components/bots/agent-avatar";
 import { runtime } from "@/lib/runtime";
 import s from "./profile-selector.module.css";
 
@@ -27,12 +29,15 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
   const profilesQuery = useProfiles();
   const active = useActiveProfileName();
   const setActive = useSetActiveProfile();
+  const profileDisplay = useProfileDisplayResolver();
   const [open, setOpen] = useState(false);
   const [restartHint, setRestartHint] = useState<string | null>(null);
 
   const profiles = profilesQuery.data ?? [];
   const isLoading = profilesQuery.isLoading;
   const isError = profilesQuery.isError;
+  const activeInfo = profileDisplay.resolve(active);
+  const restartHintDisplay = restartHint ? profileDisplay.format(restartHint) : null;
 
   const handlePick = (name: string) => {
     if (name === active) {
@@ -88,18 +93,25 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
             type="button"
             className={s.trigger}
             data-variant={variant}
+            data-testid="profile-selector-trigger"
             disabled={isError}
             data-state={open ? "open" : undefined}
             data-no-drag={variant === "topbar" ? true : undefined}
             title={
               isError
                 ? "无法读取档案：内核没有运行，或当前 Hermes 不支持档案"
-                : "当前档案 · 点击切换"
+                : `当前档案：${profileDisplay.format(active)} · 点击切换`
             }
           >
-            <span className={s.triggerLabel}>档案</span>
+            {activeInfo.avatarAgent ? (
+              <span className={s.triggerAvatar} aria-hidden="true">
+                <AgentAvatar agent={activeInfo.avatarAgent} size={16} />
+              </span>
+            ) : (
+              <span className={s.triggerLabel}>档案</span>
+            )}
             <span className={s.triggerName}>
-              {isError ? "不可用" : active}
+              {isError ? "不可用" : activeInfo.label}
             </span>
             <CtrlChevronsYIcon size={12} className={s.triggerChevron} />
           </button>
@@ -110,6 +122,7 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
             side="bottom"
             align={variant === "topbar" ? "end" : "start"}
             data-variant={variant}
+            data-testid="profile-selector-menu"
           >
             <div className={s.menuTitle}>切换档案</div>
             {isLoading ? (
@@ -119,19 +132,28 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
             ) : (
               profiles.map((p) => {
                 const isActive = p.name === active;
+                const info = profileDisplay.resolve(p.name);
                 return (
                   <button
                     key={p.name}
                     type="button"
                     className={s.menuItem}
                     data-active={isActive ? "true" : undefined}
+                    data-profile-slug={p.name}
                     onClick={() => handlePick(p.name)}
                     disabled={setActive.isPending}
                   >
-                    <span className={s.menuItemName}>{p.name}</span>
-                    {p.is_default && (
-                      <span className={s.menuItemBadge}>default</span>
-                    )}
+                    {info.avatarAgent ? (
+                      <span className={s.menuItemAvatar} aria-hidden="true">
+                        <AgentAvatar agent={info.avatarAgent} size={20} />
+                      </span>
+                    ) : null}
+                    <span className={s.menuItemCopy}>
+                      <span className={s.menuItemName}>{info.label}</span>
+                      {info.secondarySlug ? (
+                        <span className={s.menuItemSlug}>{info.secondarySlug}</span>
+                      ) : null}
+                    </span>
                     {isActive && <CtrlCheckIcon size={12} className={s.menuCheck} />}
                   </button>
                 );
@@ -149,10 +171,10 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>
-      {restartHint && (
+      {restartHintDisplay && (
         <div className={s.restartHint} data-variant={variant}>
           <div className={s.restartHintBody}>
-            已切换到 <strong>{restartHint}</strong>。
+            已切换到 <strong>{restartHintDisplay}</strong>。
             重启内核后才会载入这个档案的配置和对话。
           </div>
           <button

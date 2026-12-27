@@ -78,6 +78,17 @@
   flex: 0 0 auto;
 }
 
+.triggerAvatar {
+  width: 16px;
+  height: 16px;
+  border-radius: var(--h-radius-xs);
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
 .triggerName {
   flex: 1;
   font-weight: 500;
@@ -113,7 +124,7 @@
 }
 
 .menu {
-  width: 232px;
+  width: 248px;
   padding: 4px;
   background: var(--h-bg-elevated);
   border-radius: var(--h-radius-lg);
@@ -123,12 +134,12 @@
 }
 
 .menu[data-variant="topbar"] {
-  width: 220px;
+  width: 248px;
 }
 
 .menuTitle {
   padding: 8px 12px 4px;
-  font-size: 9.5px;
+  font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--h-text-3);
@@ -145,7 +156,7 @@
   background: transparent;
   border-radius: var(--h-radius-xs);
   text-align: left;
-  font-family: var(--h-font-mono);
+  font-family: var(--h-font-ui);
   font-size: 12px;
   color: var(--h-text);
   cursor: pointer;
@@ -159,8 +170,40 @@
   background: var(--h-fill-selected);
 }
 
-.menuItemName {
+.menuItemAvatar {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--h-radius-xs);
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.menuItemCopy {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.menuItemName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.menuItemSlug {
+  flex-shrink: 0;
+  font-family: var(--h-font-mono);
+  font-size: 10.5px;
+  color: var(--h-text-3);
+  max-width: 96px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

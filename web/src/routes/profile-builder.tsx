@@ -12,14 +12,18 @@ import type { McpServerCreate, SkillHubResult } from "@hermes/protocol";
 import { useCreateProfile, useProfiles } from "@/hooks/use-profiles";
 import { useSkills, useSkillsHubSearch } from "@/hooks/use-skills";
 import {
+  hasNonAsciiChars,
+  isValidProfileSlug,
+  setProfileCustomLabel,
+  slugifyProfileName,
+} from "@/lib/profile-display";
+import {
   parseModelChoiceKey,
   ProfileModelSelect,
   useModelChoices,
 } from "@/components/profiles/profile-model-select";
 import { SectionShell } from "./section-shell";
 import s from "@/components/profiles/profile-builder.module.css";
-
-const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 const STEPS = [
   { id: "identity", label: "身份" },
@@ -40,6 +44,7 @@ export function ProfileBuilderRoute() {
 
   const [step, setStep] = useState<StepId>("identity");
   const [name, setName] = useState("");
+  const [customSlug, setCustomSlug] = useState("");
   const [description, setDescription] = useState("");
   const [modelKey, setModelKey] = useState("");
 
@@ -57,9 +62,19 @@ export function ProfileBuilderRoute() {
   const [error, setError] = useState<string | null>(null);
 
   const skills = skillsQuery.data ?? [];
+  const existingSlugs = useMemo(
+    () => (profilesQuery.data ?? []).map((p) => p.name),
+    [profilesQuery.data],
+  );
   const nameTrimmed = name.trim();
-  const nameValid = NAME_RE.test(nameTrimmed);
-  const duplicate = (profilesQuery.data ?? []).some((p) => p.name === nameTrimmed);
+  const usesChineseDisplay = hasNonAsciiChars(nameTrimmed);
+  const autoSlug = useMemo(
+    () => (usesChineseDisplay ? slugifyProfileName(nameTrimmed, existingSlugs) : nameTrimmed),
+    [existingSlugs, nameTrimmed, usesChineseDisplay],
+  );
+  const resolvedSlug = usesChineseDisplay && customSlug.trim() ? customSlug.trim() : autoSlug;
+  const nameValid = nameTrimmed.length > 0 && isValidProfileSlug(resolvedSlug);
+  const duplicate = existingSlugs.some((slug) => slug === resolvedSlug);
   const picked = parseModelChoiceKey(modelKey);
 
   // 技能列表到达后，默认勾选当前所有启用的技能（REPLACE 语义的初值）。
@@ -139,7 +154,7 @@ export function ProfileBuilderRoute() {
     }
     create.mutate(
       {
-        name: nameTrimmed,
+        name: resolvedSlug,
         description: description.trim() || undefined,
         provider: picked?.provider,
         model: picked?.model,
@@ -148,7 +163,12 @@ export function ProfileBuilderRoute() {
         hub_skills: hubSkills.length ? hubSkills.map((h) => h.identifier) : undefined,
       },
       {
-        onSuccess: () => navigate("/profiles"),
+        onSuccess: () => {
+          if (nameTrimmed !== resolvedSlug) {
+            setProfileCustomLabel(resolvedSlug, nameTrimmed);
+          }
+          navigate("/profiles");
+        },
         onError: (err) => setError(err instanceof Error ? err.message : "创建失败"),
       },
     );
@@ -208,16 +228,26 @@ export function ProfileBuilderRoute() {
 
         {step === "identity" && (
           <div className={s.panel}>
-            <Field label="名称" required hint="小写字母 / 数字 / - / _">
+            <Field label="名称" required hint="支持中文显示名（自动生成底层目录标识）或小写字母 / 数字 / - / _">
               <Input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="例如 work / sandbox"
-                mono
+                placeholder="例如 我的工作助手（或例如 work / sandbox）"
                 autoFocus
                 invalid={Boolean(name) && (!nameValid || duplicate)}
               />
             </Field>
+            {usesChineseDisplay && (
+              <Field label="底层目录标识（可选微调）" hint={`将保存为目录 ${resolvedSlug}，界面始终显示「${nameTrimmed}」。`}>
+                <Input
+                  value={customSlug}
+                  onChange={(e) => setCustomSlug(e.target.value)}
+                  placeholder={autoSlug}
+                  mono
+                  controlSize="sm"
+                />
+              </Field>
+            )}
             <Field label="描述（可选）">
               <Textarea
                 value={description}
@@ -427,7 +457,14 @@ export function ProfileBuilderRoute() {
 
         {step === "review" && (
           <div className={s.panel}>
-            <ReviewRow label="名称" value={nameTrimmed || "—"} />
+            <ReviewRow
+              label="名称"
+              value={
+                nameTrimmed && nameTrimmed !== resolvedSlug
+                  ? `${nameTrimmed} (${resolvedSlug})`
+                  : resolvedSlug || "—"
+              }
+            />
             <ReviewRow label="描述" value={description.trim() || "—"} />
             <ReviewRow label="模型" value={modelLabel} />
             <ReviewRow

@@ -4,13 +4,16 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getDefaultStore } from "jotai";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SessionSummary } from "@hermes/protocol";
+import type { SessionSummary, SoftwareUpdateState } from "@hermes/protocol";
 import { chatRuntimeBySessionAtom, createEmptyChatRuntime } from "@/stores/chat";
 import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import { subagentsBySessionAtom } from "@/stores/subagents";
 import { rememberArchivedSession, resetArchiveUndoHistory } from "@/stores/archive-undo";
 import { pinSession, unpinSessions } from "@/lib/session-ui-state";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
+import { __resetProfileCustomLabelsForTests, setProfileCustomLabel } from "@/lib/profile-display";
+import { INITIAL_UPDATE_STATE } from "@/lib/software-update";
+import { createWorkspaceProject, rememberSessionWorkspace } from "@/lib/workspaces";
 import { ArchiveUndoToast } from "@/components/session-actions/archive-undo-toast";
 
 const state = vi.hoisted(() => ({
@@ -18,13 +21,23 @@ const state = vi.hoisted(() => ({
   prefetch: vi.fn(),
   archiveMutate: vi.fn(),
   unarchiveMutateAsync: vi.fn(),
+  restartGateway: vi.fn(),
+  restartPhase: "idle" as "idle" | "restarting" | "success" | "error",
+  restartBusy: false,
+  updateState: null as SoftwareUpdateState | null,
+  updateSupported: true,
 }));
 
 vi.mock("@/hooks/use-sessions", () => ({
-  useAllProfilesSessions: () => ({
-    data: { sessions: state.sessions, total: state.sessions.length, limit: 50, offset: 0 },
-    complete: true,
-  }),
+  useAllProfilesSessions: (_limit?: number, opts?: { includeArchived?: boolean }) => {
+    const filtered = opts?.includeArchived
+      ? state.sessions
+      : state.sessions.filter((item) => !item.archived);
+    return {
+      data: { sessions: filtered, total: filtered.length, limit: 50, offset: 0 },
+      complete: true,
+    };
+  },
   prefetchSessionMessages: state.prefetch,
   useArchiveSession: () => ({ mutate: state.archiveMutate }),
   useUnarchiveSession: () => ({ mutateAsync: state.unarchiveMutateAsync }),
@@ -32,6 +45,21 @@ vi.mock("@/hooks/use-sessions", () => ({
 }));
 vi.mock("@/hooks/use-gateway", () => ({
   useGateway: () => ({ setSessionTitle: vi.fn(), resumeSession: vi.fn() }),
+}));
+vi.mock("@/hooks/use-gateway-restart", () => ({
+  useGatewayRestartAction: () => ({
+    restart: state.restartGateway,
+    phase: state.restartPhase,
+    busy: state.restartBusy,
+    locked: state.restartBusy,
+    message: null,
+  }),
+}));
+vi.mock("@/hooks/use-software-update", () => ({
+  useSoftwareUpdate: () => ({
+    state: state.updateState ?? INITIAL_UPDATE_STATE,
+    supported: state.updateSupported,
+  }),
 }));
 vi.mock("@/hooks/use-session-branch", () => ({
   useSessionBranch: () => ({ branchSession: vi.fn(), branchingSessionId: null, error: "", clearError: vi.fn() }),
@@ -66,14 +94,23 @@ function row(
 
 function Location() {
   const location = useLocation();
-  return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
+  const openCreateGroup = (location.state as { openCreateGroup?: number } | null)?.openCreateGroup;
+  return (
+    <>
+      <div data-testid="location">{`${location.pathname}${location.search}`}</div>
+      <div data-testid="location-state-open-create-group">
+        {typeof openCreateGroup === "number" ? "1" : ""}
+      </div>
+    </>
+  );
 }
 
-function renderSidebar(withUndoToast = false) {
+function renderSidebar(opts: { withUndoToast?: boolean; initialPath?: string; paneCollapsed?: boolean } = {}) {
+  const { withUndoToast = false, initialPath = "/", paneCollapsed = false } = opts;
   return render(
-    <QueryClientProvider client={new QueryClient()}>
-      <MemoryRouter initialEntries={["/"]}>
-        <WorkbenchSidebar />
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={[initialPath]}>
+        <WorkbenchSidebar paneCollapsed={paneCollapsed} />
         {withUndoToast ? <ArchiveUndoToast /> : null}
         <Routes>
           <Route path="*" element={<Location />} />
@@ -90,9 +127,10 @@ function resetStores() {
   store.set(cliDelegationsBySessionAtom, {});
   resetArchiveUndoHistory();
   __resetUiStoreForTests();
+  __resetProfileCustomLabelsForTests();
 }
 
-describe("侧栏里的多档案对话", () => {
+describe("侧栏里的多档案对话与工作台双竖栏", () => {
   afterEach(() => {
     cleanup();
     resetStores();
@@ -100,6 +138,11 @@ describe("侧栏里的多档案对话", () => {
     state.prefetch.mockReset();
     state.archiveMutate.mockReset();
     state.unarchiveMutateAsync.mockReset();
+    state.restartGateway.mockReset();
+    state.restartPhase = "idle";
+    state.restartBusy = false;
+    state.updateState = null;
+    state.updateSupported = true;
   });
 
   it("别的档案的对话标上档案名，点开时带上 ?profile=，不切换当前档案", () => {
@@ -119,7 +162,16 @@ describe("侧栏里的多档案对话", () => {
     expect(screen.getByTestId("location").textContent).toBe("/tasks/d1");
   });
 
-  it("按 5 态语义图标渲染进行中、置顶与最近对话，并支持最近对话一键归档及撤销", async () => {
+  it("别的档案存在中文档案名时，行尾展示中文档案名", () => {
+    setProfileCustomLabel("cfo", "财务官");
+    state.sessions = [row("c1", "季度预算复盘", "cfo")];
+    renderSidebar();
+
+    const badge = screen.getByTitle("档案 财务官 (cfo)");
+    expect(badge.textContent).toBe("财务官");
+  });
+
+  it("按 5 态语义图标渲染进行中、置顶与最近对话，渲染官方模型品牌图标，并支持一键归档及撤销", async () => {
     const store = getDefaultStore();
     state.unarchiveMutateAsync.mockResolvedValue({ ok: true });
     state.archiveMutate.mockImplementation((sessionId: string) => {
@@ -132,12 +184,12 @@ describe("侧栏里的多档案对话", () => {
 
     pinSession("s-pinned");
     state.sessions = [
-      row("s-human", "待审批命令任务"),
-      row("s-run", "正在分析性能瓶颈"),
-      row("s-wait", "后台巡检测试状态"),
-      row("s-pinned", "置顶发布总控"),
-      row("s-err", "拉取镜像超时中断", "default", { end_reason: "interrupted" }),
-      row("s-done", "整理本周社区纪要"),
+      row("s-human", "待审批命令任务", "default", { model: "claude-opus-4-6" }),
+      row("s-run", "正在分析性能瓶颈", "default", { model: "claude-opus-4-6" }),
+      row("s-wait", "后台巡检测试状态", "default", { model: "deepseek-v4-flash" }),
+      row("s-pinned", "置顶发布总控", "default", { model: "claude-opus-5-6" }),
+      row("s-err", "拉取镜像超时中断", "default", { end_reason: "interrupted", model: "gpt-5.4" }),
+      row("s-done", "整理本周社区纪要", "default", { model: "qwen3-32b" }),
     ];
     store.set(chatRuntimeBySessionAtom, {
       "s-human": {
@@ -185,7 +237,7 @@ describe("侧栏里的多档案对话", () => {
       ],
     });
 
-    const { container } = renderSidebar(true);
+    const { container } = renderSidebar({ withUndoToast: true });
 
     // 5 states + pinnedCompleted icons present
     expect(container.querySelector('[data-session-status="needs_human"]')).not.toBeNull();
@@ -195,11 +247,25 @@ describe("侧栏里的多档案对话", () => {
     expect(container.querySelector('[data-session-status="error"]')).not.toBeNull();
     expect(container.querySelector('[data-session-status="completed"]')).not.toBeNull();
 
+    // Official model brand icons + compact short badges present
+    expect(container.querySelector('svg[data-model-brand="claude"]')).not.toBeNull();
+    expect(container.querySelector('svg[data-model-brand="deepseek"]')).not.toBeNull();
+    expect(container.querySelector('svg[data-model-brand="openai"]')).not.toBeNull();
+    expect(container.querySelector('svg[data-model-brand="qwen"]')).not.toBeNull();
+    expect(screen.getByText("Opus 5.6")).toBeTruthy();
+    expect(screen.getByText("DS-Flash")).toBeTruthy();
+    expect(screen.getByText("GPT-5.4")).toBeTruthy();
+    expect(screen.getByText("Qwen3-32B")).toBeTruthy();
+
     // Secondary metadata lines match each status
     expect(screen.getByText("待人工确认 · 1 项审批")).toBeTruthy();
     expect(screen.getByText(/^进行中 · opus-4-6 · /)).toBeTruthy();
     expect(screen.getByText("后台等待中 · 2 个子任务")).toBeTruthy();
     expect(screen.getByText(/^已中断 · /)).toBeTruthy();
+
+    // Bottom live status capsule displays active + pending counts and filters on click
+    const livePill = screen.getByTestId("workbench-live-pill");
+    expect(livePill.textContent).toContain("运行中 2 · 待确认 1");
 
     // Only recent completed & error rows expose 1-click archive buttons (NOT active or pinned)
     const archiveButtons = screen.getAllByRole("button", { name: "归档对话" });
@@ -238,5 +304,90 @@ describe("侧栏里的多档案对话", () => {
     expect(screen.getByTestId("location").textContent).toBe("/");
 
     unpinSessions(["s-pinned"]);
+  });
+
+  it("Rail 1 提供 6 大工作台主视图与左下角 3 枚快捷按钮（重启网关 / 软件更新红蓝点 / 设置）", () => {
+    state.updateState = { ...INITIAL_UPDATE_STATE, phase: "available" };
+    renderSidebar();
+
+    // Upper 6 workbench view buttons
+    for (const label of ["对话", "智能体", "群聊", "项目", "看板", "产物库"]) {
+      expect(screen.getByRole("button", { name: label })).toBeTruthy();
+    }
+
+    // Lower 3 quick action buttons
+    const restartBtn = screen.getByRole("button", { name: "重启网关" });
+    fireEvent.click(restartBtn);
+    expect(state.restartGateway).toHaveBeenCalledTimes(1);
+
+    // Update badge dot appears when update is available
+    expect(screen.getByTestId("rail-update-dot")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "软件更新" }));
+    expect(screen.getByTestId("location").textContent).toBe("/updates");
+
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    expect(screen.getByTestId("location").textContent).toBe("/settings");
+  });
+
+  it("Rail 2 支持实时搜索、状态筛选、按项目折叠分组，以及切到智能体/群聊视图与收起态", () => {
+    const store = getDefaultStore();
+    const proj = createWorkspaceProject("Hermes-CN-Desktop", ["/repo/hermes-desktop"]);
+    rememberSessionWorkspace("s-proj", proj.path);
+
+    state.sessions = [
+      row("s-proj", "双竖栏架构设计", "default", { model: "claude-opus-5-6" }),
+      row("s-live", "正在构建发布产物", "default", { model: "deepseek-v4-flash" }),
+      row("s-arch", "已归档的旧方案", "default", { model: "gpt-5.4", archived: true }),
+    ];
+    store.set(chatRuntimeBySessionAtom, {
+      "s-live": { ...createEmptyChatRuntime(1), streamStatus: "streaming" },
+    });
+
+    renderSidebar();
+
+    // Project collapsible group renders and folds/expands cleanly
+    const projectHeader = screen.getByTitle("Hermes-CN-Desktop");
+    expect(projectHeader.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTitle("双竖栏架构设计")).toBeTruthy();
+
+    fireEvent.click(projectHeader);
+    expect(projectHeader.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTitle("双竖栏架构设计")).toBeNull();
+    fireEvent.click(projectHeader);
+    expect(screen.getByTitle("双竖栏架构设计")).toBeTruthy();
+
+    // Inline search matches model name & title
+    const searchInput = screen.getByTestId("workbench-session-search");
+    fireEvent.change(searchInput, { target: { value: "deepseek" } });
+    expect(screen.getByTitle("正在构建发布产物")).toBeTruthy();
+    expect(screen.queryByTitle("双竖栏架构设计")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "清空筛选" }));
+    expect(screen.getByTitle("双竖栏架构设计")).toBeTruthy();
+
+    // Archived filter tab displays archived sessions
+    fireEvent.click(screen.getByRole("button", { name: "已归档" }));
+    expect(screen.getByTitle("已归档的旧方案")).toBeTruthy();
+    expect(screen.queryByTitle("双竖栏架构设计")).toBeNull();
+
+    // Switch Rail 2 to Agents & Groups while Rail 1 remains docked
+    fireEvent.click(screen.getByRole("button", { name: "智能体" }));
+    expect(screen.getByTestId("workbench-agents-pane")).toBeTruthy();
+    expect(screen.getByTestId("workbench-rail-nav")).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: "新建智能体" })[0]);
+    expect(screen.getByTestId("location").textContent).toBe("/agents?new=1");
+
+    fireEvent.click(screen.getByRole("button", { name: "群聊" }));
+    expect(screen.getByTestId("workbench-groups-pane")).toBeTruthy();
+    expect(screen.getByTestId("workbench-rail-nav")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "新建群聊" }));
+    expect(screen.getByTestId("location").textContent).toBe("/groups");
+    expect(screen.getByTestId("location-state-open-create-group").textContent).toBe("1");
+
+    // Collapsed mode folds Rail 2 while preserving Rail 1
+    cleanup();
+    renderSidebar({ paneCollapsed: true });
+    expect(screen.getByTestId("workbench-rail-nav")).toBeTruthy();
+    expect(screen.queryByTestId("workbench-chats-pane")).toBeNull();
   });
 });

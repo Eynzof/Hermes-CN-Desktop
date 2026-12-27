@@ -7,6 +7,7 @@ import { AppTopBar } from "./app-top-bar";
 import { AppSidebar } from "./app-sidebar";
 import { AppStatusBar } from "./app-status-bar";
 import { ConnectionTargetNotice } from "./connection-target-notice";
+import { useActiveTopTab } from "./use-active-top-tab";
 import { ArchiveUndoToast } from "@/components/session-actions/archive-undo-toast";
 import s from "./app-shell.module.css";
 
@@ -16,33 +17,40 @@ interface AppShellProps {
 
 export function AppShell({ children }: AppShellProps) {
   const [sidebarVisible, setSidebarVisible] = useAtom(appSidebarVisibleAtom);
+  const activeTab = useActiveTopTab();
+  const isDualRail = activeTab === "workbench";
+  const hideEntireSlot = !sidebarVisible && !isDualRail;
   const toggleLabel = sidebarVisible ? "隐藏左侧边栏" : "显示左侧边栏";
 
   return (
-    <div className={s.shell} data-sidebar-visible={sidebarVisible ? "true" : "false"}>
+    <div
+      className={s.shell}
+      data-sidebar-layout={isDualRail ? "dual-rail" : "single"}
+      data-sidebar-visible={sidebarVisible ? "true" : "false"}
+    >
       <div className={s.topbarSlot}>
         <AppTopBar />
       </div>
       <div
         id="app-sidebar"
         className={s.sidebarSlot}
-        aria-hidden={sidebarVisible ? undefined : true}
-        inert={sidebarVisible ? undefined : true}
+        aria-hidden={hideEntireSlot ? true : undefined}
+        inert={hideEntireSlot ? true : undefined}
       >
-        <AppSidebar />
+        <AppSidebar paneCollapsed={!sidebarVisible} />
         {sidebarVisible ? (
-            <IconButton
-              className={s.sidebarToggle}
-              variant="outline"
-              size="xs"
-              aria-label={toggleLabel}
-              aria-controls="app-sidebar"
-              aria-expanded="true"
-              title={toggleLabel}
-              onClick={() => setSidebarVisible(false)}
-            >
-              <ChatSidebarCloseIcon size={12} />
-            </IconButton>
+          <IconButton
+            className={s.sidebarToggle}
+            variant="outline"
+            size="xs"
+            aria-label={toggleLabel}
+            aria-controls="app-sidebar"
+            aria-expanded="true"
+            title={toggleLabel}
+            onClick={() => setSidebarVisible(false)}
+          >
+            <ChatSidebarCloseIcon size={12} />
+          </IconButton>
         ) : null}
       </div>
       <div className={s.mainSlot}>

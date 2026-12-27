@@ -28,6 +28,7 @@ import type {
 } from "@hermes/protocol";
 import { useStatus } from "@/hooks/use-status";
 import { useGatewayRestartAction } from "@/hooks/use-gateway-restart";
+import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import type { QrImSave } from "@/hooks/use-qr-im-onboarding";
 import { CopyButton } from "@/components/ui/copy-button";
 import { openExternalUrl } from "@/lib/external-links";
@@ -911,13 +912,14 @@ export function ReviewTable({ rows }: { rows: Array<[string, string, string]> })
 }
 
 export function ApplyResult({ result }: { result: ImOnboardingApplyResult | null }) {
+  const profileDisplay = useProfileDisplayResolver();
   if (!result) return null;
   const Icon = result.restart.ok ? SysSuccessIcon : SysFailIcon;
   return (
     <div className={s.resultBox} data-ok={result.restart.ok ? "true" : undefined}>
       <Icon size={16} />
       <div>
-        <b>配置已保存到当前档案：{result.currentProfile}</b>
+        <b>配置已保存到当前档案：{profileDisplay.format(result.currentProfile)}</b>
         <span>配置文件：<code>{result.envPath}</code>{result.backupPath ? <> · 备份：<code>{result.backupPath}</code></> : null}</span>
         <span>{result.restart.message}</span>
       </div>

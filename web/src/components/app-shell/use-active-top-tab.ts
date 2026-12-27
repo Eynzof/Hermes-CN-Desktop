@@ -1,4 +1,12 @@
 import { useLocation } from "react-router-dom";
+import {
+  AiMemoryIcon,
+  ImChatMultiIcon,
+  NavWorkbenchIcon,
+  UiSettingsIcon,
+  UiSlidersIcon,
+  type HermesIconComponent,
+} from "@hermes/icons";
 
 export type TopTab =
   | "workbench"
@@ -13,6 +21,7 @@ export interface TopTabDef {
   num: string;
   label: string;
   href: string;
+  icon: HermesIconComponent;
   matches: (path: string) => boolean;
 }
 
@@ -38,6 +47,7 @@ export const TOP_TABS: readonly TopTabDef[] = [
     num: "01",
     label: "工作台",
     href: "/",
+    icon: NavWorkbenchIcon,
     matches: (path) =>
       path === "/" ||
       path.startsWith("/new") ||
@@ -54,6 +64,7 @@ export const TOP_TABS: readonly TopTabDef[] = [
     num: "02",
     label: "配置",
     href: "/models",
+    icon: UiSlidersIcon,
     matches: (path) =>
       path.startsWith("/skills") ||
       path.startsWith("/backup") ||
@@ -72,6 +83,7 @@ export const TOP_TABS: readonly TopTabDef[] = [
     num: "03",
     label: "消息接入",
     href: "/im/feishu",
+    icon: ImChatMultiIcon,
     matches: (path) => path.startsWith("/im"),
   },
   {
@@ -79,6 +91,7 @@ export const TOP_TABS: readonly TopTabDef[] = [
     num: "04",
     label: "记忆系统",
     href: "/memory",
+    icon: AiMemoryIcon,
     matches: (path) => ["/memory", "/memconfig", "/openviking", "/hindsight"].some((route) => isRoute(path, route)),
   },
   {
@@ -86,6 +99,7 @@ export const TOP_TABS: readonly TopTabDef[] = [
     num: "05",
     label: "高级",
     href: "/health",
+    icon: UiSettingsIcon,
     matches: (path) =>
       path.startsWith("/health") ||
       path.startsWith("/analytics") ||

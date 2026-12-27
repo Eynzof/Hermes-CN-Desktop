@@ -9,6 +9,7 @@ import {
   useProfileSetupCommand,
   useSetActiveProfile,
 } from "@/hooks/use-profiles";
+import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { runtime } from "@/lib/runtime";
 import {
   ActiveCurrentBanner,
@@ -35,6 +36,7 @@ export function ProfilesRoute() {
   const activeQuery = useActiveProfile();
   const setActive = useSetActiveProfile();
   const setupCmd = useProfileSetupCommand();
+  const profileDisplay = useProfileDisplayResolver();
 
   const [editor, setEditor] = useState<Editor | null>(null);
   const [restartHint, setRestartHint] = useState<string | null>(null);
@@ -50,7 +52,7 @@ export function ProfilesRoute() {
   const sub = isError
     ? "读取失败"
     : profilesQuery.data
-      ? `${profiles.length} 个档案 · 当前 ${active}`
+      ? `${profiles.length} 个档案 · 当前 ${profileDisplay.resolve(active).label}`
       : isLoading
         ? "加载中…"
         : "—";
@@ -138,7 +140,7 @@ export function ProfilesRoute() {
       {restartHint && (
         <div className={s.restartHint}>
           <strong>
-            已将档案 <code>{restartHint}</code> 设为默认。
+            已将档案 <code>{profileDisplay.format(restartHint)}</code> 设为默认。
           </strong>
           <span>下次启动时会使用它。重启 Hermes 后刷新本页，就能看到新档案的数据。</span>
           <button
@@ -171,6 +173,7 @@ export function ProfilesRoute() {
             <ProfileCard
               key={p.name}
               profile={p}
+              display={profileDisplay.resolve(p.name)}
               isActive={p.name === active}
               isSwitching={setActive.isPending && setActive.variables === p.name}
               switchDisabled={setActive.isPending}

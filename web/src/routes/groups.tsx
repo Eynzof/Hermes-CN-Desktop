@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import { CtrlPlusIcon, NavGroupsIcon } from "@hermes/icons";
 import { TopBarActionButton } from "@/components/top-bar/top-bar";
@@ -38,6 +38,7 @@ const GATEWAY_HINT: Partial<Record<GroupGatewayPhase, string>> = {
 export function GroupsRoute() {
   useGroupsLiveSync();
   const navigate = useNavigate();
+  const location = useLocation();
   const capabilities = useGroupCapabilities();
   const rooms = useGroupRooms();
   const gatewayState = useGroupGatewayState();
@@ -55,6 +56,19 @@ export function GroupsRoute() {
   // 冷启动后第一次状态回来之前也先拦着（那时可能正要起网关）。
   // 最多拦 GATEWAY_START_HOLD_MS；已暂停、已停止、状态查询出错都不拦。
   const createBlocked = groupCreateHoldText(gatewayState);
+
+  const openCreateGroupNonce =
+    typeof (location.state as { openCreateGroup?: unknown } | null)?.openCreateGroup === "number"
+      ? (location.state as { openCreateGroup: number }).openCreateGroup
+      : null;
+
+  useEffect(() => {
+    if (openCreateGroupNonce === null) return;
+    if (!unsupported && !createBlocked) {
+      setCreating(true);
+    }
+    navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
+  }, [createBlocked, location.pathname, location.search, navigate, openCreateGroupNonce, unsupported]);
 
   const list = (rooms.data ?? []).filter((room) => !room.disbanded_at);
 

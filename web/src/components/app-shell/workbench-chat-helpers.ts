@@ -1,0 +1,213 @@
+import { MODEL_BRAND_LABELS, resolveModelBrand } from "@hermes/icons";
+import type { SessionSummary } from "@hermes/protocol";
+import type { SessionVisualState } from "@/lib/session-activity";
+import { sessionDisplayTitle } from "@/lib/session-title";
+import { lastActivitySec } from "@/lib/sidebar-session-lists";
+import { readUiValue, writeUiValue } from "@/lib/ui-store";
+
+export type WorkbenchRailView = "chats" | "agents" | "groups";
+export type WorkbenchStatusFilter = "all" | "active" | "needs_human" | "archived";
+
+export const WORKBENCH_RECENT_LIMIT = 50;
+const COLLAPSED_PROJECTS_KEY = "hermes.workbench-collapsed-projects";
+
+export function relTime(unixSec: number, now: Date): string {
+  const diffMs = Math.max(0, now.getTime() - unixSec * 1000);
+  if (diffMs < 60_000) return "刚刚";
+  const d = new Date(unixSec * 1000);
+  if (d.toDateString() === now.toDateString()) {
+    return `${d.getHours().toString().padStart(2, "0")}:${d.getMinutes().toString().padStart(2, "0")}`;
+  }
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+export function elapsed(unixSec: number, now: Date): string {
+  const ms = Math.max(0, now.getTime() - unixSec * 1000);
+  if (ms < 60_000) return `${Math.floor(ms / 1000)}s`;
+  if (ms < 3_600_000) {
+    const m = Math.floor(ms / 60_000);
+    const s = Math.floor((ms % 60_000) / 1000);
+    return `${m}m ${s.toString().padStart(2, "0")}s`;
+  }
+  return `${Math.floor(ms / 3_600_000)}h`;
+}
+
+export function modelShort(model: string | null | undefined): string {
+  if (!model) return "—";
+  return model.replace(/^claude-/, "").replace(/-\d{8}$/, "");
+}
+
+/** Concise badge text paired with `<ModelBrandIcon />` inside a Rail 2 session row. */
+export function compactModelBadge(model: string | null | undefined): string {
+  if (!model) return "";
+  const cleaned = model
+    .trim()
+    .replace(/^[^/]+\//, "")
+    .replace(/-\d{8}$/, "")
+    .replace(/-preview$/i, "")
+    .replace(/-latest$/i, "");
+  if (!cleaned) return "";
+
+  const lower = cleaned.toLowerCase();
+  const claude = lower.match(/^claude-(opus|sonnet|haiku)-(\d+)(?:[.-](\d+))?/);
+  if (claude) {
+    const tier = claude[1][0].toUpperCase() + claude[1].slice(1);
+    return claude[3] ? `${tier} ${claude[2]}.${claude[3]}` : `${tier} ${claude[2]}`;
+  }
+  if (lower.includes("deepseek")) {
+    if (lower.includes("flash")) return "DS-Flash";
+    if (lower.includes("pro")) return "DS-Pro";
+    if (lower.includes("reasoner") || /\br1\b/.test(lower)) return "DS-R1";
+    if (lower.includes("v3")) return "DS-V3";
+    return "DeepSeek";
+  }
+  const gpt = lower.match(/^(gpt-\d+(?:\.\d+)?)/);
+  if (gpt) return gpt[1].toUpperCase();
+  const gemini = lower.match(/^gemini-(\d+(?:\.\d+)?)(?:-(pro|flash|neon))?/);
+  if (gemini) {
+    const tag = gemini[2] ? ` ${gemini[2][0].toUpperCase()}${gemini[2].slice(1)}` : "";
+    return `Gemini ${gemini[1]}${tag}`;
+  }
+  const qwen = lower.match(/qwen(\d+(?:\.\d+)?)(?:[-_](\d+b))?/);
+  if (qwen) return `Qwen${qwen[1]}${qwen[2] ? `-${qwen[2].toUpperCase()}` : ""}`;
+  const glm = lower.match(/^(glm-\d+(?:\.\d+)?)/);
+  if (glm) return glm[1].toUpperCase();
+  const kimi = lower.match(/^(kimi[-_]?k\d+(?:\.\d+)?)/);
+  if (kimi) return kimi[1].replace("_", "-").replace(/^kimi/i, "Kimi").replace(/k/i, "K");
+  const minimax = lower.match(/^(minimax[-_]?m\d+(?:\.\d+)?)/);
+  if (minimax) return minimax[1].replace("_", "-").replace(/^minimax/i, "MiniMax");
+
+  return cleaned.length > 14 ? `${cleaned.slice(0, 13)}…` : cleaned;
+}
+
+export function sidebarSessionMeta(
+  session: SessionSummary,
+  visualState: SessionVisualState,
+  now: Date,
+): string {
+  switch (visualState.status) {
+    case "needs_human":
+      return visualState.pendingApprovalCount > 0
+        ? `待人工确认 · ${visualState.pendingApprovalCount} 项审批`
+        : "待人工确认 · 待确认";
+    case "running":
+      return `进行中 · ${modelShort(session.model)} · ${elapsed(session.started_at, now)}`;
+    case "waiting":
+      if (visualState.waitingTaskCount > 0) {
+        return `后台等待中 · ${visualState.waitingTaskCount} 个子任务`;
+      }
+      if (visualState.waitingKind === "provider_retry") {
+        return "后台等待中 · 重试中";
+      }
+      if (visualState.waitingKind === "moa_aggregating") {
+        return "后台等待中 · 汇总中";
+      }
+      return "后台等待中";
+    case "error":
+      return `${visualState.interrupted ? "已中断" : "执行失败"} · ${relTime(lastActivitySec(session), now)}`;
+    case "completed":
+      return session.archived ? `已归档 · ${relTime(lastActivitySec(session), now)}` : relTime(lastActivitySec(session), now);
+  }
+}
+
+export interface SessionFilterContext {
+  projectName?: string;
+  profileLabel?: string;
+  profileSlug?: string;
+}
+
+export function matchesSessionQuery(
+  session: SessionSummary,
+  query: string,
+  context: SessionFilterContext = {},
+): boolean {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return true;
+  const brand = resolveModelBrand({ model: session.model });
+  const brandLabel = brand !== "unknown" ? MODEL_BRAND_LABELS[brand] : "";
+  const haystack = [
+    sessionDisplayTitle(session),
+    session.title ?? "",
+    session.id,
+    session.model ?? "",
+    compactModelBadge(session.model),
+    brandLabel,
+    context.projectName ?? "",
+    context.profileLabel ?? "",
+    context.profileSlug ?? "",
+  ]
+    .join("\n")
+    .toLowerCase();
+  return haystack.includes(needle);
+}
+
+export function matchesStatusFilter(
+  session: SessionSummary,
+  visualState: SessionVisualState,
+  filter: WorkbenchStatusFilter,
+): boolean {
+  switch (filter) {
+    case "archived":
+      return Boolean(session.archived);
+    case "needs_human":
+      return !session.archived && visualState.status === "needs_human";
+    case "active":
+      return !session.archived && (visualState.status === "running" || visualState.status === "waiting");
+    case "all":
+      return !session.archived;
+  }
+}
+
+export interface ProjectSessionGroup {
+  key: string;
+  projectId: string | null;
+  name: string;
+  sessions: SessionSummary[];
+  latestActivity: number;
+}
+
+export function groupSessionsByProject(
+  sessions: readonly SessionSummary[],
+  projectBySessionId: ReadonlyMap<string, { id: string | null; name: string }>,
+): { projectGroups: ProjectSessionGroup[]; ungrouped: SessionSummary[] } {
+  const groups = new Map<string, ProjectSessionGroup>();
+  const ungrouped: SessionSummary[] = [];
+
+  for (const session of sessions) {
+    const project = projectBySessionId.get(session.id);
+    if (!project || !project.name) {
+      ungrouped.push(session);
+      continue;
+    }
+    const key = project.id ?? `name:${project.name}`;
+    const activity = lastActivitySec(session);
+    const existing = groups.get(key);
+    if (existing) {
+      existing.sessions.push(session);
+      if (activity > existing.latestActivity) existing.latestActivity = activity;
+    } else {
+      groups.set(key, {
+        key,
+        projectId: project.id,
+        name: project.name,
+        sessions: [session],
+        latestActivity: activity,
+      });
+    }
+  }
+
+  const projectGroups = Array.from(groups.values()).sort(
+    (a, b) => b.latestActivity - a.latestActivity || a.name.localeCompare(b.name),
+  );
+  return { projectGroups, ungrouped };
+}
+
+export function readCollapsedProjectKeys(): Set<string> {
+  const raw = readUiValue<unknown>(COLLAPSED_PROJECTS_KEY, []);
+  if (!Array.isArray(raw)) return new Set();
+  return new Set(raw.filter((item): item is string => typeof item === "string" && item.length > 0));
+}
+
+export function writeCollapsedProjectKeys(keys: ReadonlySet<string>): void {
+  writeUiValue(COLLAPSED_PROJECTS_KEY, Array.from(keys));
+}

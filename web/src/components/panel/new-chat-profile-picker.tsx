@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { CtrlCheckIcon, CtrlChevronDownIcon } from "@hermes/icons";
 import { Popover } from "@hermes/shared-ui";
+import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import menu from "@/components/sidebar/profile-selector.module.css";
 import s from "./new-chat-profile-picker.module.css";
 
@@ -21,8 +22,10 @@ interface NewChatProfilePickerProps {
  */
 export function NewChatProfilePicker({ profiles, launchProfile, value, onChange, disabled }: NewChatProfilePickerProps) {
   const [open, setOpen] = useState(false);
+  const profileDisplay = useProfileDisplayResolver();
   if (profiles.length < 2) return null;
   const isOther = value !== launchProfile;
+  const currentInfo = profileDisplay.resolve(value);
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
@@ -33,32 +36,40 @@ export function NewChatProfilePicker({ profiles, launchProfile, value, onChange,
           data-state={open ? "open" : undefined}
           disabled={disabled}
           aria-label={`新对话发给档案 ${value}，点击更换`}
-          title="新对话发给哪个档案。不会切换当前档案，也不会重启内核。"
+          title={`新对话发给档案 ${profileDisplay.format(value)}。不会切换当前档案，也不会重启内核。`}
         >
           <span className={s.label}>档案</span>
-          <span className={s.name}>{value}</span>
+          <span className={s.name}>{currentInfo.label}</span>
           <CtrlChevronDownIcon size={12} aria-hidden="true" />
         </button>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content className={menu.menu} side="bottom" align="start">
           <div className={menu.menuTitle}>新对话发给</div>
-          {profiles.map((name) => (
-            <button
-              key={name}
-              type="button"
-              className={menu.menuItem}
-              data-active={name === value ? "true" : undefined}
-              onClick={() => {
-                onChange(name);
-                setOpen(false);
-              }}
-            >
-              <span className={menu.menuItemName}>{name}</span>
-              {name === launchProfile && <span className={menu.menuItemBadge}>当前</span>}
-              {name === value && <CtrlCheckIcon size={12} className={menu.menuCheck} />}
-            </button>
-          ))}
+          {profiles.map((name) => {
+            const info = profileDisplay.resolve(name);
+            return (
+              <button
+                key={name}
+                type="button"
+                className={menu.menuItem}
+                data-active={name === value ? "true" : undefined}
+                onClick={() => {
+                  onChange(name);
+                  setOpen(false);
+                }}
+              >
+                <span className={menu.menuItemCopy}>
+                  <span className={menu.menuItemName}>{info.label}</span>
+                  {info.secondarySlug ? (
+                    <span className={menu.menuItemSlug}>{info.secondarySlug}</span>
+                  ) : null}
+                </span>
+                {name === launchProfile && <span className={menu.menuItemBadge}>当前</span>}
+                {name === value && <CtrlCheckIcon size={12} className={menu.menuCheck} />}
+              </button>
+            );
+          })}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
