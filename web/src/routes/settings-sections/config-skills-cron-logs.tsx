@@ -83,10 +83,10 @@ export function ConfigSection({ showHeading = true }: SettingsSectionProps) {
 
   return (
     <div>
-      {showHeading && <h2 className={s.heading}>配置</h2>}
+      {showHeading && <h2 className={s.heading}>高级参数</h2>}
       <p className={s.desc}>
-        Hermes Agent 共有 {Object.keys(schema.fields).length} 个配置项，
-        分为 {categories.length} 类。修改后点击旁边的“保存”即可生效。
+        编辑当前档案 <code>config.yaml</code> 中的高级参数（大多数常用项可在左侧“配置”中直接修改）。
+        共有 {Object.keys(schema.fields).length} 个配置项，分为 {categories.length} 类，修改后点击旁边的“保存”即可生效。
       </p>
 
       <div style={{ marginBottom: 12 }}>

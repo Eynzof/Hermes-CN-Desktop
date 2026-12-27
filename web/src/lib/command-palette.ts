@@ -19,14 +19,17 @@ export type CommandPaletteGroupId =
   | "files";
 
 export type CommandPaletteIconKey =
+  | "about"
   | "analytics"
   | "artifact"
   | "background"
   | "backup"
   | "config"
+  | "connection"
   | "console"
   | "cron"
   | "debug"
+  | "env"
   | "externalMemory"
   | "file"
   | "folder"
@@ -35,17 +38,22 @@ export type CommandPaletteIconKey =
   | "health"
   | "history"
   | "kanban"
+  | "kernel"
   | "logs"
   | "mcp"
   | "memory"
   | "models"
   | "new"
+  | "notifications"
+  | "palette"
   | "profiles"
   | "project"
+  | "security"
   | "settings"
   | "skill"
   | "soul"
   | "subscriptions"
+  | "updates"
   | "wanderMemory";
 
 export type CommandPaletteAction =
@@ -175,10 +183,10 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
     id: "command-artifact-sandbox-offline",
     group: "commands",
     label: "HTML 产物沙箱纯离线模式",
-    subtitle: "/common#artifact-sandbox · 切换 HTML 产物沙箱是否禁止外链 CDN",
-    keywords: ["artifact", "sandbox", "offline", "csp", "沙箱", "纯离线", "离线模式", "产物安全"],
-    icon: "settings",
-    action: { type: "navigate", to: "/common#artifact-sandbox" },
+    subtitle: "/security#artifact-sandbox · 切换 HTML 产物沙箱是否禁止外链 CDN",
+    keywords: ["artifact", "sandbox", "offline", "csp", "security", "沙箱", "纯离线", "离线模式", "产物安全", "安全与隐私"],
+    icon: "security",
+    action: { type: "navigate", to: "/security#artifact-sandbox" },
     priority: 13,
   },
   {
@@ -271,8 +279,8 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
     id: "command-health",
     group: "commands",
     label: "健康检查",
-    subtitle: "/health · 内核、模型、环境和扩展的运行状态",
-    keywords: ["health", "status", "dashboard", "diagnostics", "检查", "状态"],
+    subtitle: "/health · 诊断与日志 · 内核、模型、环境和扩展的运行状态",
+    keywords: ["health", "status", "dashboard", "diagnostics", "检查", "状态", "诊断与日志"],
     icon: "health",
     action: { type: "navigate", to: "/health" },
     defaultVisible: true,
@@ -282,25 +290,8 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
     id: "command-background",
     group: "commands",
     label: "后台服务",
-    subtitle: "/background · 后台任务、IM 网关保活、开机自启与防休眠设置",
-    keywords: [
-      "background",
-      "daemon",
-      "tray",
-      "gateway",
-      "cron",
-      "autostart",
-      "sleep",
-      "wake",
-      "后台",
-      "后台服务",
-      "托盘",
-      "常驻",
-      "保活",
-      "防休眠",
-      "开机自启",
-      "唤醒",
-    ],
+    subtitle: "/background · 引擎与连接 · 后台任务、IM 网关保活、开机自启与防休眠设置",
+    keywords: ["background", "daemon", "tray", "gateway", "cron", "autostart", "sleep", "wake", "后台", "后台服务", "托盘", "常驻", "保活", "防休眠", "开机自启", "唤醒", "引擎与连接"],
     icon: "background",
     action: { type: "navigate", to: "/background" },
     defaultVisible: true,
@@ -311,7 +302,7 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
     group: "commands",
     label: "数据分析",
     subtitle: "/analytics · Token 用量、模型和对话统计",
-    keywords: ["analytics", "usage", "tokens", "cost", "statistics", "统计", "用量"],
+    keywords: ["analytics", "usage", "tokens", "cost", "statistics", "performance", "统计", "用量", "性能指标"],
     icon: "analytics",
     action: { type: "navigate", to: "/analytics" },
     priority: 10,
@@ -319,9 +310,9 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
   {
     id: "command-logs",
     group: "commands",
-    label: "日志",
-    subtitle: "/logs · 查看运行日志",
-    keywords: ["logs", "log", "debug", "journal", "日志"],
+    label: "运行日志",
+    subtitle: "/logs · 诊断与日志 · 查看运行日志并复制导出",
+    keywords: ["logs", "log", "journal", "日志", "运行日志", "诊断与日志"],
     icon: "logs",
     action: { type: "navigate", to: "/logs" },
     priority: 11,
@@ -329,19 +320,29 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
   {
     id: "command-debug",
     group: "commands",
-    label: "调试",
+    label: "诊断与日志 · 调试与排障",
     subtitle: "/debug · 导出诊断包，排查问题",
-    keywords: ["debug", "diagnostics", "bundle", "troubleshoot", "调试", "排障"],
+    keywords: ["debug", "diagnostics", "bundle", "troubleshoot", "调试", "调试与排障", "排障", "诊断包"],
     icon: "debug",
     action: { type: "navigate", to: "/debug" },
     priority: 12,
   },
   {
+    id: "command-env",
+    group: "commands",
+    label: "本机环境检查",
+    subtitle: "/env · 诊断与日志 · 检查核心依赖与可选工具能力",
+    keywords: ["env", "environment", "dependencies", "环境", "本机环境", "依赖检查", "诊断与日志"],
+    icon: "env",
+    action: { type: "navigate", to: "/env" },
+    priority: 12,
+  },
+  {
     id: "command-settings",
     group: "commands",
-    label: "常规设置",
-    subtitle: "/common · 通知、主题、配置和连接入口",
-    keywords: ["settings", "config", "preferences", "common", "设置", "配置"],
+    label: "偏好设置 · 常规",
+    subtitle: "/common · 对话显示、发送快捷键与输入偏好",
+    keywords: ["settings", "preferences", "common", "常规", "常规设置", "偏好设置", "设置"],
     icon: "settings",
     action: { type: "navigate", to: "/common" },
     priority: 13,
@@ -349,11 +350,81 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
   {
     id: "command-interface-scale",
     group: "commands",
-    label: "界面缩放与字号",
-    subtitle: "打开主题设置，调整整个界面或对话正文的大小",
-    keywords: ["字体大小", "字号", "缩放", "放大", "缩小", "主题", "font size", "zoom", "scale", "bigger", "smaller"],
-    icon: "settings",
+    label: "偏好设置 · 外观与主题",
+    subtitle: "/theme · 主题皮肤、界面缩放、字号、助手形象与小团子动效",
+    keywords: ["字体大小", "字号", "缩放", "放大", "缩小", "主题", "外观", "助手头像", "小团子动效", "appearance", "theme", "motion", "font size", "zoom", "scale", "bigger", "smaller"],
+    icon: "palette",
     action: { type: "navigate", to: "/theme" },
+    priority: 13,
+  },
+  {
+    id: "command-notifications",
+    group: "commands",
+    label: "通知设置",
+    subtitle: "/notifications · 偏好设置 · 系统通知、提示音与后台提醒",
+    keywords: ["notifications", "notify", "sound", "bell", "通知", "提示音", "系统通知", "偏好设置"],
+    icon: "notifications",
+    action: { type: "navigate", to: "/notifications" },
+    priority: 13,
+  },
+  {
+    id: "command-security",
+    group: "commands",
+    label: "安全与隐私",
+    subtitle: "/security · 偏好设置 · 危险命令审批模式、产物沙箱与使用统计",
+    keywords: ["security", "privacy", "approval", "yolo", "sandbox", "telemetry", "安全", "隐私", "安全与隐私", "审批模式", "危险命令", "产物沙箱"],
+    icon: "security",
+    action: { type: "navigate", to: "/security" },
+    priority: 13,
+  },
+  {
+    id: "command-connection",
+    group: "commands",
+    label: "连接与访问",
+    subtitle: "/connection · 引擎与连接 · 内核目标、外部连接与网页访问",
+    keywords: ["connection", "remote", "browser", "web access", "remote web", "连接", "连接与访问", "网页访问", "远程网页访问", "浏览器伴侣", "引擎与连接"],
+    icon: "connection",
+    action: { type: "navigate", to: "/connection" },
+    priority: 13,
+  },
+  {
+    id: "command-kernel",
+    group: "commands",
+    label: "内核管理",
+    subtitle: "/kernel · 引擎与连接 · 内置内核启停、版本与路径诊断",
+    keywords: ["kernel", "runtime", "managed", "内核", "内核管理", "内置内核", "引擎与连接"],
+    icon: "kernel",
+    action: { type: "navigate", to: "/kernel" },
+    priority: 13,
+  },
+  {
+    id: "command-config-yaml",
+    group: "commands",
+    label: "高级参数（config.yaml）",
+    subtitle: "/config · 引擎与连接 · 编辑当前档案底层 config.yaml 参数",
+    keywords: ["config", "config.yaml", "yaml", "advanced config", "高级参数", "高级配置", "底层参数", "引擎与连接"],
+    icon: "config",
+    action: { type: "navigate", to: "/config" },
+    priority: 13,
+  },
+  {
+    id: "command-updates",
+    group: "commands",
+    label: "软件更新",
+    subtitle: "/updates · 更新与关于 · 检查更新与近期更新日志",
+    keywords: ["updates", "update", "upgrade", "version", "changelog", "更新", "软件更新", "检查更新", "更新日志"],
+    icon: "updates",
+    action: { type: "navigate", to: "/updates" },
+    priority: 13,
+  },
+  {
+    id: "command-about",
+    group: "commands",
+    label: "关于 Hermes",
+    subtitle: "/about · 更新与关于 · 社区入口、致谢、开发者工具与条款",
+    keywords: ["about", "community", "license", "version", "关于", "社群", "许可", "更新与关于"],
+    icon: "about",
+    action: { type: "navigate", to: "/about" },
     priority: 13,
   },
   {

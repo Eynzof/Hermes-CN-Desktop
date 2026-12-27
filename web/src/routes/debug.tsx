@@ -4,6 +4,7 @@ import { LoadingIndicator } from "@hermes/shared-ui";
 import { debugBus } from "@/lib/debug-bus";
 import { BUILD_COMMIT, BUILD_DATE, DESKTOP_VERSION } from "@/lib/build-info";
 import { runtime } from "@/lib/runtime";
+import { DiagnosticsTabs } from "@/components/app-shell/advanced-hub-tabs";
 import { TopBar } from "@/components/top-bar/top-bar";
 import { DebugSection } from "./settings-debug-section";
 import ds from "./debug.module.css";
@@ -52,7 +53,7 @@ function buildRendererDiagnostics(): Record<string, unknown> {
   };
 }
 
-export function DebugRoute() {
+export function DebugRoute({ showHubTabs = true }: { showHubTabs?: boolean } = {}) {
   const [exporting, setExporting] = useState(false);
   const [exportState, setExportState] = useState<ExportState>(null);
   const canExport = typeof window !== "undefined" && Boolean(window.hermesDesktop?.exportDebugBundle);
@@ -91,9 +92,10 @@ export function DebugRoute() {
   return (
     <main className={ds.page} data-testid="debug-route">
       <TopBar
-        title="调试"
+        title={showHubTabs ? "诊断与日志" : "调试与排障"}
         sub="前端事件、REST 和网关请求失败、控制台错误与未捕获异常。"
       />
+      {showHubTabs ? <DiagnosticsTabs active="debug" /> : null}
       <div className={ds.body}>
         <div className={ds.content}>
           <div className={`${s.aboutHero} ${ds.heroCard}`}>

@@ -1,14 +1,38 @@
+import type { ReactNode } from "react";
 import { Navigate, useLocation } from "react-router-dom";
+import {
+  DiagnosticsTabs,
+  EngineTabs,
+  PreferencesTabs,
+  UpdatesAboutTabs,
+} from "@/components/app-shell/advanced-hub-tabs";
 import { SectionShell } from "./section-shell";
-import { AboutSection, ConfigSection, GeneralSection, KernelSection, NotificationSection, ThemeSection } from "./settings";
+import {
+  AboutSection,
+  ConfigSection,
+  GeneralSection,
+  KernelSection,
+  NotificationSection,
+  SecuritySection,
+  ThemeSection,
+} from "./settings";
 import { ConnectionSection } from "./settings-connection-section";
 import { EnvironmentSection } from "./environment";
 
-type AdvancedSection = "general" | "notifications" | "config" | "connection" | "kernel" | "env" | "about";
+type AdvancedSection =
+  | "general"
+  | "notifications"
+  | "security"
+  | "config"
+  | "connection"
+  | "kernel"
+  | "env"
+  | "about";
 
 const SECTION_PATHS: Record<AdvancedSection, string> = {
   general: "/common",
   notifications: "/notifications",
+  security: "/security",
   config: "/config",
   connection: "/connection",
   kernel: "/kernel",
@@ -19,6 +43,7 @@ const SECTION_PATHS: Record<AdvancedSection, string> = {
 const LEGACY_SECTION_PATHS: Record<string, AdvancedSection> = {
   "/advanced": "general",
   "/advanced/notifications": "notifications",
+  "/advanced/security": "security",
   "/advanced/config": "config",
   "/advanced/connection": "connection",
   "/advanced/kernel": "kernel",
@@ -26,19 +51,46 @@ const LEGACY_SECTION_PATHS: Record<string, AdvancedSection> = {
   "/advanced/about": "about",
 };
 
-const SECTION_META: Record<AdvancedSection, { title: string; sub: string }> = {
-  general: { title: "常规", sub: "调整对话显示和输入偏好。" },
-  notifications: { title: "通知", sub: "设置回复完成、需要确认权限、定时任务有结果时的系统通知和提示音。" },
-  config: { title: "配置", sub: "编辑 Hermes config.yaml 中的高级配置项。" },
-  connection: { title: "连接", sub: "选择本机内核或连接远程 Hermes Agent 实例。" },
-  kernel: { title: "内核", sub: "查看内核、版本和本地路径信息。" },
-  env: { title: "环境", sub: "检查本机内核与可选工具能力。" },
-  about: { title: "关于", sub: "联系方式、社区入口和致谢信息。" },
+const SECURITY_MIGRATED_HASHES = new Set(["#approval-mode", "#artifact-sandbox"]);
+
+const PREFERENCES_SHELL = {
+  title: "偏好设置",
+  sub: "调整对话交互、界面外观、系统通知与安全边界。",
+} as const;
+
+const ENGINE_SHELL = {
+  title: "引擎与连接",
+  sub: "管理内核连接目标、网页访问、后台常驻守护与底层参数。",
+} as const;
+
+const DIAGNOSTICS_SHELL = {
+  title: "诊断与日志",
+  sub: "检查运行健康、本机依赖环境、实时日志与排障诊断包。",
+} as const;
+
+const UPDATES_ABOUT_SHELL = {
+  title: "更新与关于",
+  sub: "Hermes Agent 中文社区桌面版",
+} as const;
+
+const SECTION_META: Record<AdvancedSection, { title: string; sub: string; tabs: ReactNode }> = {
+  general: { ...PREFERENCES_SHELL, tabs: <PreferencesTabs active="common" /> },
+  notifications: { ...PREFERENCES_SHELL, tabs: <PreferencesTabs active="notifications" /> },
+  security: { ...PREFERENCES_SHELL, tabs: <PreferencesTabs active="security" /> },
+  connection: { ...ENGINE_SHELL, tabs: <EngineTabs active="connection" /> },
+  kernel: { ...ENGINE_SHELL, tabs: <EngineTabs active="kernel" /> },
+  config: { ...ENGINE_SHELL, tabs: <EngineTabs active="config" /> },
+  env: { ...DIAGNOSTICS_SHELL, tabs: <DiagnosticsTabs active="env" /> },
+  about: { ...UPDATES_ABOUT_SHELL, tabs: <UpdatesAboutTabs active="about" /> },
 };
 
 export function ThemeRoute() {
   return (
-    <SectionShell title="主题" sub="调整整个界面的缩放、对话正文的字号和主题。">
+    <SectionShell
+      title={PREFERENCES_SHELL.title}
+      sub={PREFERENCES_SHELL.sub}
+      tabs={<PreferencesTabs active="theme" />}
+    >
       <ThemeSection showHeading={false} />
     </SectionShell>
   );
@@ -56,15 +108,20 @@ export function AdvancedRoute() {
 
   if (!section) return <Navigate to="/common" replace />;
 
+  if (section === "general" && SECURITY_MIGRATED_HASHES.has(hash)) {
+    return <Navigate to={`/security${hash}`} replace />;
+  }
+
   const canonicalPath = SECTION_PATHS[section];
   const normalizedPathname = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
   if (normalizedPathname !== canonicalPath) return <Navigate to={`${canonicalPath}${hash}`} replace />;
 
   const meta = SECTION_META[section];
   return (
-    <SectionShell title={meta.title} sub={meta.sub}>
+    <SectionShell title={meta.title} sub={meta.sub} tabs={meta.tabs}>
       {section === "general" && <GeneralSection showHeading={false} />}
       {section === "notifications" && <NotificationSection showHeading={false} />}
+      {section === "security" && <SecuritySection showHeading={false} />}
       {section === "config" && <ConfigSection showHeading={false} />}
       {section === "connection" && <ConnectionSection showHeading={false} />}
       {section === "kernel" && <KernelSection showHeading={false} />}

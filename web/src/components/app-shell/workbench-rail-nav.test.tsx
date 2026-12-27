@@ -149,7 +149,7 @@ describe("WorkbenchRailNav (Global Rail 1)", () => {
     expect(screen.getByTestId("location").textContent).toBe("/models");
 
     fireEvent.click(screen.getByRole("button", { name: "高级" }));
-    expect(screen.getByTestId("location").textContent).toBe("/health");
+    expect(screen.getByTestId("location").textContent).toBe("/common");
   });
 
   it("supports vertical DnD sorting with localStorage persistence and right-click reset", () => {
@@ -197,15 +197,20 @@ describe("WorkbenchRailNav (Global Rail 1)", () => {
     expect(screen.getByTestId("location").textContent).toBe("/");
   });
 
-  it("highlights 配置 (not 高级) when visiting /background", () => {
+  it("highlights 高级 (not 配置) when visiting /background or /security", () => {
     renderRail("/background");
 
     const configBtn = screen.getByRole("button", { name: "配置" });
     const advancedBtn = screen.getByRole("button", { name: "高级" });
-    expect(configBtn.getAttribute("data-active")).toBe("true");
-    expect(configBtn.getAttribute("aria-current")).toBe("page");
-    expect(advancedBtn.getAttribute("data-active")).toBeNull();
-    expect(advancedBtn.getAttribute("aria-current")).toBeNull();
+    expect(advancedBtn.getAttribute("data-active")).toBe("true");
+    expect(advancedBtn.getAttribute("aria-current")).toBe("page");
+    expect(configBtn.getAttribute("data-active")).toBeNull();
+    expect(configBtn.getAttribute("aria-current")).toBeNull();
+
+    cleanup();
+    renderRail("/security");
+    expect(screen.getByRole("button", { name: "高级" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("button", { name: "配置" }).getAttribute("data-active")).toBeNull();
   });
 
   it("triggers one-shot icon hover animation on inactive primary, config/advanced, and restart buttons, but stays still on the active button", () => {

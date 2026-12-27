@@ -11,6 +11,7 @@ import {
 } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
 import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
+import { UpdatesAboutTabs } from "@/components/app-shell/advanced-hub-tabs";
 import { SectionShell } from "./section-shell";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { useSoftwareUpdate } from "@/hooks/use-software-update";
@@ -66,7 +67,7 @@ function InlineCodeText({ text }: { text: string }) {
   );
 }
 
-export function UpdatesRoute() {
+export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } = {}) {
   const updates = useSoftwareUpdate();
   const { state, busy } = updates;
   const { data: runtimeInfo } = useRuntimeInfo();
@@ -252,7 +253,11 @@ export function UpdatesRoute() {
   const shellSub = `${versionLabel(state.currentVersion)} · ${channelLabel}`;
 
   return (
-    <SectionShell title="软件更新" sub={shellSub}>
+    <SectionShell
+      title={showHubTabs ? "更新与关于" : "软件更新"}
+      sub={shellSub}
+      tabs={showHubTabs ? <UpdatesAboutTabs active="updates" /> : undefined}
+    >
       <section className={s.page}>
         <ContentActionStrip
           lead="获取最新的功能和修复，什么时候安装由你决定。"

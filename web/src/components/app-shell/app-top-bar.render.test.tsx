@@ -114,7 +114,7 @@ describe("AppTopBar", () => {
     }
   });
 
-  it.each(["/im/feishu", "/im/weixin", "/background", "/memory", "/memconfig", "/openviking"])(
+  it.each(["/im/feishu", "/im/weixin", "/memory", "/memconfig", "/openviking"])(
     "访问 %s 时顶栏激活 配置 并在存在待审记忆时显示提醒角标",
     (path) => {
       pendingMemoryState.pendingCount = 3;
@@ -129,6 +129,22 @@ describe("AppTopBar", () => {
       expect(configLink?.getAttribute("data-active")).toBe("true");
       expect(advancedLink?.getAttribute("data-active")).toBeNull();
       expect(screen.getByTestId("nav-memory-pending-badge").textContent).toBe("3");
+    },
+  );
+
+  it.each(["/common", "/security", "/background", "/connection", "/debug"])(
+    "访问 %s 时顶栏激活 高级",
+    (path) => {
+      const { container } = render(
+        <MemoryRouter initialEntries={[path]}>
+          <AppTopBar />
+        </MemoryRouter>,
+      );
+
+      const configLink = container.querySelector('a[data-top-tab="skills"]');
+      const advancedLink = container.querySelector('a[data-top-tab="advanced"]');
+      expect(advancedLink?.getAttribute("data-active")).toBe("true");
+      expect(configLink?.getAttribute("data-active")).toBeNull();
     },
   );
 });

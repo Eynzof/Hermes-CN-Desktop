@@ -29,15 +29,12 @@ describe("TOP_TABS", () => {
     expect(CONFIG_ITEMS.some((item) => item.label === "消息接入" && item.path === "/im/feishu")).toBe(true);
   });
 
-  it("keeps background service under the 02 config tab right below 消息接入", () => {
-    expect(tabFor("/background")).toBe("skills");
-    expect(tabFor("/background/status")).toBe("skills");
+  it("routes background service and security under the 03 advanced tab", () => {
+    expect(tabFor("/background")).toBe("advanced");
+    expect(tabFor("/background/status")).toBe("advanced");
     expect(tabFor("/backgroundx")).toBeUndefined();
-
-    const imIdx = CONFIG_ITEMS.findIndex((item) => item.label === "消息接入" && item.path === "/im/feishu");
-    const bgIdx = CONFIG_ITEMS.findIndex((item) => item.label === "后台服务" && item.path === "/background");
-    expect(imIdx).toBeGreaterThan(-1);
-    expect(bgIdx).toBe(imIdx + 1);
+    expect(tabFor("/security")).toBe("advanced");
+    expect(CONFIG_ITEMS.some((item) => item.path === "/background")).toBe(false);
   });
 
   it("keeps kanban under the 01 workbench tab", () => {
@@ -58,11 +55,15 @@ describe("TOP_TABS", () => {
     expect(tabFor("/agentsx")).toBeUndefined();
   });
 
-  it("keeps canonical advanced pages and updates under the advanced tab", () => {
+  it("keeps canonical advanced pages and updates under the advanced tab with /common as default home", () => {
+    expect(TOP_TABS.find((t) => t.id === "advanced")?.href).toBe("/common");
     expect(tabFor("/common")).toBe("advanced");
+    expect(tabFor("/theme")).toBe("advanced");
     expect(tabFor("/notifications")).toBe("advanced");
+    expect(tabFor("/security")).toBe("advanced");
     expect(tabFor("/config")).toBe("advanced");
     expect(tabFor("/connection")).toBe("advanced");
+    expect(tabFor("/background")).toBe("advanced");
     expect(tabFor("/kernel")).toBe("advanced");
     expect(tabFor("/env")).toBe("advanced");
     expect(tabFor("/about")).toBe("advanced");
@@ -133,11 +134,12 @@ describe("top tab return path (#162)", () => {
     expect(topTabDestination("default", tab("workbench"), "/models")).toBe("/");
   });
 
-  it("remembers /background under the 02 config tab rather than advanced", () => {
+  it("remembers /background under the 03 advanced tab and defaults advanced to /common", () => {
     resetTopTabMemoryForTests();
+    expect(topTabDestination("default", tab("advanced"), "/")).toBe("/common");
     rememberTopTabPath("default", "/background");
-    expect(topTabDestination("default", tab("skills"), "/")).toBe("/background");
-    expect(topTabDestination("default", tab("advanced"), "/")).toBe("/health");
+    expect(topTabDestination("default", tab("advanced"), "/")).toBe("/background");
+    expect(topTabDestination("default", tab("skills"), "/")).toBe("/models");
   });
 
   it("keeps the last chat route intact when visiting other workbench rail pages (agents/groups/kanban/artifacts)", () => {

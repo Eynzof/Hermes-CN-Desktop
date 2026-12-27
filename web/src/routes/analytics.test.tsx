@@ -272,4 +272,57 @@ describe("AnalyticsRoute", () => {
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(analyticsQuery.refetch).toHaveBeenCalledTimes(1);
   });
+
+  it("supports standard PageTabs with ?tab=performance URL sync", () => {
+    analyticsQuery.data = AnalyticsResponse.parse({
+      daily: [
+        {
+          day: "2026-12-24",
+          input_tokens: 400,
+          output_tokens: 100,
+          cache_read_tokens: 20,
+          reasoning_tokens: 0,
+          sessions: 1,
+          api_calls: 2,
+        },
+      ],
+      by_model: [
+        {
+          model: "deepseek-v4-flash",
+          input_tokens: 400,
+          output_tokens: 100,
+          sessions: 1,
+          api_calls: 2,
+        },
+      ],
+      totals: {
+        total_input: 400,
+        total_output: 100,
+        total_cache_read: 20,
+        total_reasoning: 0,
+        total_sessions: 1,
+        total_api_calls: 2,
+      },
+      comparison: { previous_totals: {} },
+      period_days: 30,
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/analytics?tab=performance"]}>
+        <Routes>
+          <Route path="/analytics" element={<AnalyticsRoute />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const overviewTab = screen.getByRole("tab", { name: "用量概览" });
+    const perfTab = screen.getByRole("tab", { name: "性能指标" });
+    expect(perfTab.getAttribute("aria-selected")).toBe("true");
+    expect(overviewTab.getAttribute("aria-selected")).toBe("false");
+    expect(screen.getByText("缓存命中率")).toBeTruthy();
+
+    fireEvent.click(overviewTab);
+    expect(overviewTab.getAttribute("aria-selected")).toBe("true");
+    expect(perfTab.getAttribute("aria-selected")).toBe("false");
+  });
 });
