@@ -14,6 +14,10 @@
     }
   ],
   "vars": {
-    "ENVIRONMENT": "staging"
+    "ENVIRONMENT": "staging",
+    "CNB_MIRROR_ENABLED": "false",
+    "CNB_RELEASE_ORIGIN": "https://cnb.cool",
+    "CNB_DESKTOP_REPO": "",
+    "CNB_CORE_REPO": ""
   }
 }

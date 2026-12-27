@@ -40,6 +40,11 @@ on:
         type: boolean
         default: true
         required: true
+      sync_cnb:
+        description: "Also mirror signed UI artifacts to the isolated public CNB Release repo (requires CNB_RELEASE_TOKEN + CNB_DESKTOP_REPO; 30-day TTL)"
+        type: boolean
+        default: false
+        required: false
 
 permissions:
   contents: read
@@ -168,6 +173,25 @@ jobs:
             --title "Hermes Desktop UI ${{ inputs.ui_version }} (${{ inputs.channel }})" \
             --notes "Track B signed UI-only bundle from $SOURCE_SHA (appVersionFloor=${{ steps.floor.outputs.app_version_floor }}, channel=${{ inputs.channel }}). Never updates latest or Landing."
           gh release upload "$RELEASE_TAG" ui-release-assets/* --repo "$GITHUB_REPOSITORY"
+
+      - name: Mirror signed UI release to CNB public Release
+        if: inputs.sync_cnb == true
+        shell: bash
+        env:
+          CNB_RELEASE_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN }}
+          CNB_DESKTOP_REPO: ${{ vars.CNB_DESKTOP_REPO }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          test -n "$CNB_RELEASE_TOKEN" || { echo "::error::CNB_RELEASE_TOKEN is required when sync_cnb=true" >&2; exit 1; }
+          test -n "$CNB_DESKTOP_REPO" || { echo "::error::CNB_DESKTOP_REPO variable is required when sync_cnb=true" >&2; exit 1; }
+          node scripts/sync-release-to-cnb.mjs \
+            --cnb-repo "$CNB_DESKTOP_REPO" \
+            --tag "$RELEASE_TAG" \
+            --ttl 30 \
+            --prerelease \
+            --overwrite \
+            --assets-dir ui-release-assets
 
       - name: Write UI preview instructions
         shell: bash

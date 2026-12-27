@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { releasePolicy, parseChecksums, verifyCandidate, verifyStage } from "./desktop-release-policy.mjs";
+import { fetchHash, releasePolicy, parseChecksums, verifyCandidate, verifyStage } from "./desktop-release-policy.mjs";
 
 const env = {
   RELEASE_ENVIRONMENT: "production", INPUT_CHANNEL: "stable", WINDOWS_SIGNING: "none",
@@ -68,4 +68,55 @@ test("publishing accepts pinned drafts and promotion requires a public release",
   assert.throws(() => verifyStage(record, draft, { RELEASE_ACTION: "promote" }), /publish/);
   assert.throws(() => verifyStage(record, { ...draft, targetCommitish: "main" }, { RELEASE_ACTION: "publish" }), /源码 SHA/);
   verifyStage(record, { ...draft, isDraft: false }, { RELEASE_ACTION: "promote" });
+});
+
+test("fetchHash accepts github 200 and cnb 302 redirects to cnb.cool while rejecting untrusted redirects", async () => {
+  const bytes = Buffer.from("signed-desktop-bytes");
+  const expected = hash(bytes);
+
+  // GitHub direct proxy
+  await fetchHash("https://mirror.example/v1.0.7/app.dmg", expected, {
+    mirror: true,
+    fetchImpl: async () => new Response(bytes, { status: 200, headers: { "x-mirror-upstream": "github" } }),
+  });
+
+  // CNB 302 acceleration -> follows to cnb.cool -> 200 with exact SHA256
+  await fetchHash("https://mirror.example/v1.0.7/app.dmg", expected, {
+    mirror: true,
+    fetchImpl: async (url, init) => {
+      if (init?.redirect === "manual") {
+        return new Response(null, {
+          status: 302,
+          headers: {
+            "x-mirror-upstream": "cnb",
+            location: "https://cnb.cool/hermesagent-cn-releases/desktop/-/releases/download/v1.0.7/app.dmg",
+          },
+        });
+      }
+      assert.equal(url, "https://cnb.cool/hermesagent-cn-releases/desktop/-/releases/download/v1.0.7/app.dmg");
+      return new Response(bytes, { status: 200 });
+    },
+  });
+
+  // Rejects CNB 302 pointing at an untrusted host
+  await assert.rejects(
+    fetchHash("https://mirror.example/v1.0.7/app.dmg", expected, {
+      mirror: true,
+      fetchImpl: async () =>
+        new Response(null, {
+          status: 302,
+          headers: { "x-mirror-upstream": "cnb", location: "https://evil.example/app.dmg" },
+        }),
+    }),
+    /cnb\.cool/,
+  );
+
+  // Rejects missing upstream header
+  await assert.rejects(
+    fetchHash("https://mirror.example/v1.0.7/app.dmg", expected, {
+      mirror: true,
+      fetchImpl: async () => new Response(bytes, { status: 200 }),
+    }),
+    /来源标识/,
+  );
 });

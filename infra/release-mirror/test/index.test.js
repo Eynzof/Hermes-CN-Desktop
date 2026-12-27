@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker, {
+  cnbAssetUrl,
   githubAssetUrl,
+  isBinaryAsset,
   MAX_ASSET_BYTES,
   parseMirrorRoute,
   responseSize,
@@ -166,6 +168,98 @@ test("rejects credentials at the public download boundary", async () => {
       assert.equal(response.status, 400);
       assert.equal(response.headers.get("cache-control"), "no-store");
     }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("cnbAssetUrl maps desktop, ui, and runtime tags to configured public CNB repos", () => {
+  const env = {
+    CNB_MIRROR_ENABLED: "true",
+    CNB_DESKTOP_REPO: "hermesagent-cn-releases/desktop",
+    CNB_CORE_REPO: "hermesagent-cn-releases/core",
+  };
+  assert.equal(
+    cnbAssetUrl({ tag: "v1.0.7", asset: "Hermes.dmg", immutable: true }, env),
+    "https://cnb.cool/hermesagent-cn-releases/desktop/-/releases/download/v1.0.7/Hermes.dmg",
+  );
+  assert.equal(
+    cnbAssetUrl({ tag: "ui-v1.0.7-qa.1", asset: "ui.zip", immutable: true }, env),
+    "https://cnb.cool/hermesagent-cn-releases/desktop/-/releases/download/ui-v1.0.7-qa.1/ui.zip",
+  );
+  assert.equal(
+    cnbAssetUrl({ tag: "runtime-v1.0.3-cn.15", asset: "rt.zip", immutable: true }, env),
+    "https://cnb.cool/hermesagent-cn-releases/core/-/releases/download/runtime-v1.0.3-cn.15/rt.zip",
+  );
+  assert.equal(cnbAssetUrl({ tag: "latest", asset: "Hermes.dmg", immutable: false }, env), null);
+  assert.equal(cnbAssetUrl({ tag: "v1.0.7", asset: "Hermes.dmg", immutable: true }, { ...env, CNB_MIRROR_ENABLED: "false" }), null);
+  assert.equal(cnbAssetUrl({ tag: "v1.0.7", asset: "Hermes.dmg", immutable: true }, { ...env, CNB_DESKTOP_REPO: "../evil" }), null);
+  assert.equal(cnbAssetUrl({ tag: "v1.0.7", asset: "Hermes.dmg", immutable: true }, { ...env, CNB_RELEASE_ORIGIN: "http://cnb.cool" }), null);
+  assert.equal(isBinaryAsset("Hermes.dmg"), true);
+  assert.equal(isBinaryAsset("stable-darwin-arm64.json"), false);
+});
+
+test("redirects 302 to CNB when synced and falls back to GitHub on 404, oversize, metadata, or ?upstream=github", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    const target = String(url);
+    calls.push({ url: target, method: init?.method || "GET" });
+    if (target.startsWith("https://cnb.cool/") && init?.method === "HEAD") {
+      if (target.includes("synced.zip")) {
+        return new Response(null, { status: 200, headers: { "content-length": "2048" } });
+      }
+      if (target.includes("huge.zip")) {
+        return new Response(null, { status: 200, headers: { "content-length": String(MAX_ASSET_BYTES + 1) } });
+      }
+      return new Response(null, { status: 404 });
+    }
+    return init?.method === "HEAD"
+      ? new Response(null, { status: 200, headers: { "content-length": "15" } })
+      : new Response("github-fallback", { status: 200, headers: { "content-length": "15" } });
+  };
+  const env = {
+    ENVIRONMENT: "production",
+    CNB_MIRROR_ENABLED: "true",
+    CNB_DESKTOP_REPO: "hermesagent-cn-releases/desktop",
+    CNB_CORE_REPO: "hermesagent-cn-releases/core",
+  };
+  try {
+    const hit = await worker.fetch(new Request("https://mirror.example/ui-v1.0.7-qa.1/synced.zip"), env);
+    assert.equal(hit.status, 302);
+    assert.equal(hit.headers.get("x-mirror-upstream"), "cnb");
+    assert.equal(
+      hit.headers.get("location"),
+      "https://cnb.cool/hermesagent-cn-releases/desktop/-/releases/download/ui-v1.0.7-qa.1/synced.zip",
+    );
+
+    const miss = await worker.fetch(new Request("https://mirror.example/runtime-v1.0.3-cn.15/missing.zip"), env);
+    assert.equal(miss.status, 200);
+    assert.equal(miss.headers.get("x-mirror-upstream"), "github");
+
+    const huge = await worker.fetch(new Request("https://mirror.example/v1.0.7/huge.zip"), env);
+    assert.equal(huge.status, 200);
+    assert.equal(huge.headers.get("x-mirror-upstream"), "github");
+
+    // JSON manifests bypass CNB probe
+    calls.length = 0;
+    const jsonRes = await worker.fetch(new Request("https://mirror.example/ui-v1.0.7-qa.1/prototype-darwin-arm64.json"), env);
+    assert.equal(jsonRes.status, 200);
+    assert.equal(calls.some((c) => c.url.startsWith("https://cnb.cool/")), false);
+
+    // Explicit ?upstream=github bypasses CNB probe
+    calls.length = 0;
+    const forced = await worker.fetch(new Request("https://mirror.example/ui-v1.0.7-qa.1/synced.zip?upstream=github"), env);
+    assert.equal(forced.status, 200);
+    assert.equal(forced.headers.get("x-mirror-upstream"), "github");
+    assert.equal(calls.some((c) => c.url.startsWith("https://cnb.cool/")), false);
+
+    // Staging fault injection takes precedence over CNB redirect
+    const faulted = await worker.fetch(
+      new Request("https://mirror.example/ui-v1.0.7-qa.1/synced.zip"),
+      { ...env, ENVIRONMENT: "staging", STAGING_FAULT_TAG: "ui-v1.0.7-qa.1", STAGING_FAULT_STATUS: "503" },
+    );
+    assert.equal(faulted.status, 503);
   } finally {
     globalThis.fetch = originalFetch;
   }

@@ -118,10 +118,32 @@ async function finalize(root, env) {
   writeFileSync(path.join(root, "checksums.txt"), `${checksums.join("\n")}\n`);
 }
 
-async function fetchHash(url, expected, { mirror = false } = {}) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(10 * 60 * 1000) });
+export async function fetchHash(url, expected, { mirror = false, fetchImpl = fetch } = {}) {
+  let response;
+  if (mirror) {
+    const firstHop = await fetchImpl(url, { redirect: "manual", signal: AbortSignal.timeout(10 * 60 * 1000) });
+    const upstream = firstHop.headers.get("x-mirror-upstream");
+    if (upstream === "cnb") {
+      assert.equal(firstHop.status, 302, `${url} CNB 镜像必须返回 302`);
+      const location = firstHop.headers.get("location") || "";
+      let parsed;
+      try {
+        parsed = new URL(location);
+      } catch {
+        assert.fail(`${url} CNB 镜像 Location 无效: ${location}`);
+      }
+      assert.equal(parsed.protocol, "https:", `${url} CNB 镜像 Location 必须为 HTTPS`);
+      assert.equal(parsed.hostname, "cnb.cool", `${url} CNB 镜像 Location 必须指向 cnb.cool`);
+      response = await fetchImpl(location, { redirect: "follow", signal: AbortSignal.timeout(10 * 60 * 1000) });
+    } else {
+      assert.equal(firstHop.status, 200, `${url} HTTP ${firstHop.status}`);
+      assert.equal(upstream, "github", "镜像未返回受信任来源标识（github/cnb）");
+      response = firstHop;
+    }
+  } else {
+    response = await fetchImpl(url, { signal: AbortSignal.timeout(10 * 60 * 1000) });
+  }
   assert.equal(response.status, 200, `${url} HTTP ${response.status}`);
-  if (mirror) assert.equal(response.headers.get("x-mirror-upstream"), "github", "镜像未返回 GitHub 来源标识");
   const hash = createHash("sha256");
   for await (const chunk of response.body) hash.update(chunk);
   assert.equal(hash.digest("hex"), expected, `${url} 下载 SHA256 不一致`);
