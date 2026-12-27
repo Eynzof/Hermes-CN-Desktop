@@ -268,157 +268,45 @@ pub fn check_bootstrap_environment(hermes_home: &str) -> Result<(), String> {
 }
 
 pub async fn collect_environment_check(input: EnvironmentCheckInput) -> EnvironmentCheckResult {
-    let runtime_root = runtime::runtime_root();
-    let hermes_home = if input.hermes_home.trim().is_empty() {
-        runtime::hermes_home_dir().to_string_lossy().to_string()
-    } else {
-        input.hermes_home.clone()
-    };
-    let current = runtime::read_current_record();
-    let mut items = Vec::new();
+    let hermes_home_hint = input.hermes_home.clone();
+    let api_base_url = input.api_base_url.clone();
+    let session_token = input.session_token.clone();
 
-    items.push(check_writable_item(WritableCheck {
-        id: "runtime-root",
-        category: EnvironmentCheckCategory::Core,
-        label: "Runtime 根目录",
-        required: true,
-        path: &runtime_root,
-        ok_summary: "runtime 根目录可写",
-        fail_summary: "runtime 根目录不可写，桌面端无法安装或更新 managed runtime",
-        recommendation: Some("检查目录权限，或设置 HERMES_DESKTOP_RUNTIME_ROOT 指向可写目录"),
-    }));
+    // Offload blocking filesystem checks and all 8 CLI `--version` probes to
+    // `spawn_blocking` (running the 8 CLI probes in parallel via `std::thread::scope`),
+    // concurrently with the async Dashboard HTTP + WS probes.
+    let blocking_task =
+        tokio::task::spawn_blocking(move || collect_blocking_environment_parts(hermes_home_hint));
 
-    items.push(check_writable_item(WritableCheck {
-        id: "hermes-home",
-        category: EnvironmentCheckCategory::Core,
-        label: "HERMES_HOME",
-        required: true,
-        path: Path::new(&hermes_home),
-        ok_summary: "HERMES_HOME 可写",
-        fail_summary: "HERMES_HOME 不可写，配置、会话与日志无法保存",
-        recommendation: Some("检查目录权限，或重新安装桌面端"),
-    }));
-
-    items.push(check_writable_item(WritableCheck {
-        id: "gateway-runtime-dir",
-        category: EnvironmentCheckCategory::Core,
-        label: "Gateway runtime 目录",
-        required: true,
-        path: &runtime::gateway_runtime_dir(),
-        ok_summary: "Gateway runtime 目录可写",
-        fail_summary: "Gateway runtime 目录不可写，消息网关锁文件和运行态无法写入",
-        recommendation: Some("检查 runtime 目录权限后重启桌面端"),
-    }));
-
-    match &current {
-        Some(record) => {
-            items.push(
+    let dashboard_task = async move {
+        if api_base_url.trim().is_empty() {
+            vec![
                 EnvironmentCheckItem::new(
-                    "current-runtime-record",
+                    "dashboard-api",
                     EnvironmentCheckCategory::Runtime,
-                    "current.json",
-                    EnvironmentCheckStatus::Ok,
-                    true,
-                    format!("已指向 runtime {}", record.runtime_version),
-                )
-                .path(Some(runtime::current_record_path_display())),
-            );
-
-            let executable = PathBuf::from(&record.executable_path);
-            if executable.is_file() {
-                items.push(
-                    EnvironmentCheckItem::new(
-                        "runtime-executable",
-                        EnvironmentCheckCategory::Runtime,
-                        "Runtime 可执行文件",
-                        EnvironmentCheckStatus::Ok,
-                        true,
-                        "runtime 可执行文件存在；版本信息来自 current.json",
-                    )
-                    .path(Some(&executable))
-                    .version(Some(format!(
-                        "{} / {}.{}",
-                        record.kernel_version, record.runtime_flavor, record.runtime_revision
-                    )))
-                    .recommendation(Some(
-                        "如果 dashboard 启动异常，请在高级/内核页重装或回滚 runtime",
-                    )),
-                );
-            } else {
-                items.push(
-                    EnvironmentCheckItem::new(
-                        "runtime-executable",
-                        EnvironmentCheckCategory::Runtime,
-                        "Runtime 可执行文件",
-                        EnvironmentCheckStatus::Error,
-                        true,
-                        "current.json 指向的 runtime 可执行文件不存在",
-                    )
-                    .path(Some(&executable))
-                    .recommendation(Some("在高级/内核页安装 runtime 更新，或重新安装桌面端")),
-                );
-            }
-        }
-        None => {
-            items.push(
-                EnvironmentCheckItem::new(
-                    "current-runtime-record",
-                    EnvironmentCheckCategory::Runtime,
-                    "current.json",
-                    EnvironmentCheckStatus::Error,
-                    true,
-                    "未找到 managed runtime 记录",
-                )
-                .path(Some(runtime::current_record_path_display()))
-                .recommendation(Some("重新启动桌面端，让内置 runtime 安装流程重新执行")),
-            );
-            items.push(
-                EnvironmentCheckItem::new(
-                    "runtime-executable",
-                    EnvironmentCheckCategory::Runtime,
-                    "Runtime 可执行文件",
+                    "Dashboard API",
                     EnvironmentCheckStatus::Unknown,
                     true,
-                    "runtime 尚未安装，无法检查可执行文件",
+                    "Dashboard 尚未写入 API 地址",
                 )
-                .recommendation(Some("等待首次启动安装完成，或重新安装桌面端")),
+                .recommendation(Some(
+                    "等待启动完成；如长时间不变，请复制诊断信息排查 runtime 启动失败原因",
+                )),
+                EnvironmentCheckItem::new(
+                    "dashboard-ws",
+                    EnvironmentCheckCategory::Runtime,
+                    "网关 WebSocket",
+                    EnvironmentCheckStatus::Unknown,
+                    true,
+                    "Dashboard 尚未启动，无法检查 /api/ws",
+                ),
+            ]
+        } else {
+            let (api_item, supports_ws) = tokio::join!(
+                check_dashboard_status(&api_base_url, session_token.as_deref()),
+                dashboard::dashboard_supports_ws(&api_base_url, session_token.as_deref()),
             );
-        }
-    }
-
-    if input.api_base_url.trim().is_empty() {
-        items.push(
-            EnvironmentCheckItem::new(
-                "dashboard-api",
-                EnvironmentCheckCategory::Runtime,
-                "Dashboard API",
-                EnvironmentCheckStatus::Unknown,
-                true,
-                "Dashboard 尚未写入 API 地址",
-            )
-            .recommendation(Some(
-                "等待启动完成；如长时间不变，请复制诊断信息排查 runtime 启动失败原因",
-            )),
-        );
-        items.push(EnvironmentCheckItem::new(
-            "dashboard-ws",
-            EnvironmentCheckCategory::Runtime,
-            "网关 WebSocket",
-            EnvironmentCheckStatus::Unknown,
-            true,
-            "Dashboard 尚未启动，无法检查 /api/ws",
-        ));
-    } else {
-        items.push(
-            check_dashboard_status(&input.api_base_url, input.session_token.as_deref()).await,
-        );
-        // Real WS handshake probe (the route is a WS upgrade and never shows
-        // up in openapi.json, so this is the only trustworthy signal).
-        let supports_ws =
-            dashboard::dashboard_supports_ws(&input.api_base_url, input.session_token.as_deref())
-                .await;
-        items.push(
-            EnvironmentCheckItem::new(
+            let ws_item = EnvironmentCheckItem::new(
                 "dashboard-ws",
                 EnvironmentCheckCategory::Runtime,
                 "网关 WebSocket",
@@ -436,100 +324,42 @@ pub async fn collect_environment_check(input: EnvironmentCheckInput) -> Environm
             )
             .path(Some(format!(
                 "{}/api/ws",
-                input.api_base_url.trim_end_matches('/')
+                api_base_url.trim_end_matches('/')
             )))
             .recommendation((!supports_ws).then_some(
                 "确认 managed runtime 已启动且 session token 有效；必要时在状态栏重启内核",
-            )),
-        );
-    }
+            ));
+            vec![api_item, ws_item]
+        }
+    };
 
-    items.push(tool_item(ToolCheck {
-        id: "git",
-        label: "Git",
-        commands: &["git"],
-        version_args: &["--version"],
-        required: false,
-        ok_summary: "Git 可用，用于源码更新、部分技能和仓库操作",
-        missing_summary: "Git 未找到；大多数基础功能可用，但源码/仓库相关能力会受限",
-        recommendation: Some(
-            "安装 Git：macOS 可运行 xcode-select --install，Windows 安装 Git for Windows",
-        ),
-    }));
-    items.push(tool_item(ToolCheck {
-        id: "bash",
-        label: "Bash / Git Bash",
-        commands: bash_candidates().as_slice(),
-        version_args: &["--version"],
-        required: false,
-        ok_summary: "Bash 可用，终端工具可执行 POSIX shell 命令",
-        missing_summary: "Bash 未找到；Windows 上终端工具通常需要 Git Bash",
-        recommendation: Some("Windows 请安装 Git for Windows；macOS/Linux 通常系统自带 bash"),
-    }));
-    items.push(check_node_item());
-    items.push(tool_item(ToolCheck {
-        id: "npm",
-        label: "npm",
-        commands: npm_candidates().as_slice(),
-        version_args: &["--version"],
-        required: false,
-        ok_summary: "npm 可用，可安装浏览器工具等 Node 依赖",
-        missing_summary: "npm 未找到；浏览器工具或部分扩展能力可能无法安装",
-        recommendation: Some("安装 Node.js LTS，或确认 npm 所在目录已加入 PATH"),
-    }));
-    items.push(tool_item(ToolCheck {
-        id: "ripgrep",
-        label: "ripgrep (rg)",
-        commands: &["rg"],
-        version_args: &["--version"],
-        required: false,
-        ok_summary: "ripgrep 可用，文件搜索会更快",
-        missing_summary: "ripgrep 未找到；文件搜索会退回较慢实现或部分能力不可用",
-        recommendation: Some(
-            "安装 ripgrep：brew install ripgrep / winget install BurntSushi.ripgrep.MSVC",
-        ),
-    }));
-    items.push(tool_item(ToolCheck {
-        id: "ffmpeg",
-        label: "ffmpeg",
-        commands: &["ffmpeg"],
-        version_args: &["-version"],
-        required: false,
-        ok_summary: "ffmpeg 可用，音视频处理能力可用",
-        missing_summary: "ffmpeg 未找到；音视频转码、部分语音/媒体能力会受限",
-        recommendation: Some("安装 ffmpeg：brew install ffmpeg / winget install Gyan.FFmpeg"),
-    }));
-    // 编程Agent CLI（P-047 委派可视化的检测基本盘）。这里只做 PATH 快检；
-    // 额外安装点与登录态的深度检测在 coding_agents.rs（「编程Agent」设置页）。
-    items.push(tool_item(ToolCheck {
-        id: "claude-code",
-        label: "Claude Code CLI",
-        commands: &["claude"],
-        version_args: &["--version"],
-        required: false,
-        ok_summary: "Claude Code 可用，hermes 可通过 claude-code 技能委派编码任务",
-        missing_summary: "Claude Code 未找到；hermes 无法把编码任务委派给 Claude Code",
-        recommendation: Some(
-            "安装 Claude Code：npm install -g @anthropic-ai/claude-code，安装后运行 claude 完成登录",
-        ),
-    }));
-    items.push(tool_item(ToolCheck {
-        id: "codex",
-        label: "Codex CLI",
-        commands: &["codex"],
-        version_args: &["--version"],
-        required: false,
-        ok_summary: "Codex CLI 可用，hermes 可通过 codex 技能委派编码任务",
-        missing_summary: "Codex CLI 未找到；hermes 无法把编码任务委派给 Codex",
-        recommendation: Some(
-            "安装 Codex CLI：npm install -g @openai/codex，安装后运行 codex login 完成登录",
-        ),
-    }));
-    items.push(managed_env_file_item(Path::new(&hermes_home)));
-    items.push(effective_path_item(
-        &crate::path_resolver::snapshot(),
-        crate::path_resolver::runtime_path_stale(),
-    ));
+    let (blocking_res, dashboard_items) = tokio::join!(blocking_task, dashboard_task);
+    let BlockingEnvironmentParts {
+        runtime_root,
+        hermes_home,
+        core_and_runtime_items,
+        tool_and_path_items,
+    } = blocking_res.unwrap_or_else(|_| {
+        let runtime_root = runtime::runtime_root();
+        let hermes_home = if input.hermes_home.trim().is_empty() {
+            runtime::hermes_home_dir().to_string_lossy().to_string()
+        } else {
+            input.hermes_home.clone()
+        };
+        BlockingEnvironmentParts {
+            runtime_root,
+            hermes_home,
+            core_and_runtime_items: Vec::new(),
+            tool_and_path_items: Vec::new(),
+        }
+    });
+
+    let mut items = Vec::with_capacity(
+        core_and_runtime_items.len() + dashboard_items.len() + tool_and_path_items.len(),
+    );
+    items.extend(core_and_runtime_items);
+    items.extend(dashboard_items);
+    items.extend(tool_and_path_items);
 
     EnvironmentCheckResult {
         generated_at_ms: now_ms(),
@@ -539,6 +369,285 @@ pub async fn collect_environment_check(input: EnvironmentCheckInput) -> Environm
         hermes_home,
         current_profile: input.current_profile.clone(),
         items,
+    }
+}
+
+struct BlockingEnvironmentParts {
+    runtime_root: PathBuf,
+    hermes_home: String,
+    core_and_runtime_items: Vec<EnvironmentCheckItem>,
+    tool_and_path_items: Vec<EnvironmentCheckItem>,
+}
+
+fn collect_blocking_environment_parts(hermes_home_hint: String) -> BlockingEnvironmentParts {
+    let runtime_root = runtime::runtime_root();
+    let hermes_home = if hermes_home_hint.trim().is_empty() {
+        runtime::hermes_home_dir().to_string_lossy().to_string()
+    } else {
+        hermes_home_hint
+    };
+
+    // Run filesystem/runtime checks and all 8 CLI version probes concurrently
+    // via `std::thread::scope` so worst-case latency is bounded by the slowest
+    // single tool instead of the sum of all 8 tools.
+    let (core_and_runtime_items, tool_items, tail_items) = std::thread::scope(|scope| {
+        let runtime_root_ref = &runtime_root;
+        let hermes_home_ref = hermes_home.as_str();
+
+        let core_handle = scope.spawn(move || {
+            let current = runtime::read_current_record();
+            let mut items = Vec::with_capacity(5);
+            items.push(check_writable_item(WritableCheck {
+                id: "runtime-root",
+                category: EnvironmentCheckCategory::Core,
+                label: "Runtime 根目录",
+                required: true,
+                path: runtime_root_ref,
+                ok_summary: "runtime 根目录可写",
+                fail_summary: "runtime 根目录不可写，桌面端无法安装或更新 managed runtime",
+                recommendation: Some(
+                    "检查目录权限，或设置 HERMES_DESKTOP_RUNTIME_ROOT 指向可写目录",
+                ),
+            }));
+            items.push(check_writable_item(WritableCheck {
+                id: "hermes-home",
+                category: EnvironmentCheckCategory::Core,
+                label: "HERMES_HOME",
+                required: true,
+                path: Path::new(hermes_home_ref),
+                ok_summary: "HERMES_HOME 可写",
+                fail_summary: "HERMES_HOME 不可写，配置、会话与日志无法保存",
+                recommendation: Some("检查目录权限，或重新安装桌面端"),
+            }));
+            items.push(check_writable_item(WritableCheck {
+                id: "gateway-runtime-dir",
+                category: EnvironmentCheckCategory::Core,
+                label: "Gateway runtime 目录",
+                required: true,
+                path: &runtime::gateway_runtime_dir(),
+                ok_summary: "Gateway runtime 目录可写",
+                fail_summary: "Gateway runtime 目录不可写，消息网关锁文件和运行态无法写入",
+                recommendation: Some("检查 runtime 目录权限后重启桌面端"),
+            }));
+
+            match &current {
+                Some(record) => {
+                    items.push(
+                        EnvironmentCheckItem::new(
+                            "current-runtime-record",
+                            EnvironmentCheckCategory::Runtime,
+                            "current.json",
+                            EnvironmentCheckStatus::Ok,
+                            true,
+                            format!("已指向 runtime {}", record.runtime_version),
+                        )
+                        .path(Some(runtime::current_record_path_display())),
+                    );
+
+                    let executable = PathBuf::from(&record.executable_path);
+                    if executable.is_file() {
+                        items.push(
+                            EnvironmentCheckItem::new(
+                                "runtime-executable",
+                                EnvironmentCheckCategory::Runtime,
+                                "Runtime 可执行文件",
+                                EnvironmentCheckStatus::Ok,
+                                true,
+                                "runtime 可执行文件存在；版本信息来自 current.json",
+                            )
+                            .path(Some(&executable))
+                            .version(Some(format!(
+                                "{} / {}.{}",
+                                record.kernel_version,
+                                record.runtime_flavor,
+                                record.runtime_revision
+                            )))
+                            .recommendation(Some(
+                                "如果 dashboard 启动异常，请在高级/内核页重装或回滚 runtime",
+                            )),
+                        );
+                    } else {
+                        items.push(
+                            EnvironmentCheckItem::new(
+                                "runtime-executable",
+                                EnvironmentCheckCategory::Runtime,
+                                "Runtime 可执行文件",
+                                EnvironmentCheckStatus::Error,
+                                true,
+                                "current.json 指向的 runtime 可执行文件不存在",
+                            )
+                            .path(Some(&executable))
+                            .recommendation(Some(
+                                "在高级/内核页安装 runtime 更新，或重新安装桌面端",
+                            )),
+                        );
+                    }
+                }
+                None => {
+                    items.push(
+                        EnvironmentCheckItem::new(
+                            "current-runtime-record",
+                            EnvironmentCheckCategory::Runtime,
+                            "current.json",
+                            EnvironmentCheckStatus::Error,
+                            true,
+                            "未找到 managed runtime 记录",
+                        )
+                        .path(Some(runtime::current_record_path_display()))
+                        .recommendation(Some("重新启动桌面端，让内置 runtime 安装流程重新执行")),
+                    );
+                    items.push(
+                        EnvironmentCheckItem::new(
+                            "runtime-executable",
+                            EnvironmentCheckCategory::Runtime,
+                            "Runtime 可执行文件",
+                            EnvironmentCheckStatus::Unknown,
+                            true,
+                            "runtime 尚未安装，无法检查可执行文件",
+                        )
+                        .recommendation(Some("等待首次启动安装完成，或重新安装桌面端")),
+                    );
+                }
+            }
+            items
+        });
+
+        let git_handle = scope.spawn(|| {
+            tool_item(ToolCheck {
+                id: "git",
+                label: "Git",
+                commands: &["git"],
+                version_args: &["--version"],
+                required: false,
+                ok_summary: "Git 可用，用于源码更新、部分技能和仓库操作",
+                missing_summary: "Git 未找到；大多数基础功能可用，但源码/仓库相关能力会受限",
+                recommendation: Some(
+                    "安装 Git：macOS 可运行 xcode-select --install，Windows 安装 Git for Windows",
+                ),
+            })
+        });
+        let bash_handle = scope.spawn(|| {
+            let candidates = bash_candidates();
+            tool_item(ToolCheck {
+                id: "bash",
+                label: "Bash / Git Bash",
+                commands: candidates.as_slice(),
+                version_args: &["--version"],
+                required: false,
+                ok_summary: "Bash 可用，终端工具可执行 POSIX shell 命令",
+                missing_summary: "Bash 未找到；Windows 上终端工具通常需要 Git Bash",
+                recommendation: Some(
+                    "Windows 请安装 Git for Windows；macOS/Linux 通常系统自带 bash",
+                ),
+            })
+        });
+        let node_handle = scope.spawn(check_node_item);
+        let npm_handle = scope.spawn(|| {
+            let candidates = npm_candidates();
+            tool_item(ToolCheck {
+                id: "npm",
+                label: "npm",
+                commands: candidates.as_slice(),
+                version_args: &["--version"],
+                required: false,
+                ok_summary: "npm 可用，可安装浏览器工具等 Node 依赖",
+                missing_summary: "npm 未找到；浏览器工具或部分扩展能力可能无法安装",
+                recommendation: Some("安装 Node.js LTS，或确认 npm 所在目录已加入 PATH"),
+            })
+        });
+        let rg_handle = scope.spawn(|| {
+            tool_item(ToolCheck {
+                id: "ripgrep",
+                label: "ripgrep (rg)",
+                commands: &["rg"],
+                version_args: &["--version"],
+                required: false,
+                ok_summary: "ripgrep 可用，文件搜索会更快",
+                missing_summary: "ripgrep 未找到；文件搜索会退回较慢实现或部分能力不可用",
+                recommendation: Some(
+                    "安装 ripgrep：brew install ripgrep / winget install BurntSushi.ripgrep.MSVC",
+                ),
+            })
+        });
+        let ffmpeg_handle = scope.spawn(|| {
+            tool_item(ToolCheck {
+                id: "ffmpeg",
+                label: "ffmpeg",
+                commands: &["ffmpeg"],
+                version_args: &["-version"],
+                required: false,
+                ok_summary: "ffmpeg 可用，音视频处理能力可用",
+                missing_summary: "ffmpeg 未找到；音视频转码、部分语音/媒体能力会受限",
+                recommendation: Some(
+                    "安装 ffmpeg：brew install ffmpeg / winget install Gyan.FFmpeg",
+                ),
+            })
+        });
+        // 编程Agent CLI（P-047 委派可视化的检测基本盘）。这里只做 PATH 快检；
+        // 额外安装点与登录态的深度检测在 coding_agents.rs（「编程Agent」设置页）。
+        let claude_handle = scope.spawn(|| {
+            tool_item(ToolCheck {
+                id: "claude-code",
+                label: "Claude Code CLI",
+                commands: &["claude"],
+                version_args: &["--version"],
+                required: false,
+                ok_summary: "Claude Code 可用，hermes 可通过 claude-code 技能委派编码任务",
+                missing_summary: "Claude Code 未找到；hermes 无法把编码任务委派给 Claude Code",
+                recommendation: Some(
+                    "安装 Claude Code：npm install -g @anthropic-ai/claude-code，安装后运行 claude 完成登录",
+                ),
+            })
+        });
+        let codex_handle = scope.spawn(|| {
+            tool_item(ToolCheck {
+                id: "codex",
+                label: "Codex CLI",
+                commands: &["codex"],
+                version_args: &["--version"],
+                required: false,
+                ok_summary: "Codex CLI 可用，hermes 可通过 codex 技能委派编码任务",
+                missing_summary: "Codex CLI 未找到；hermes 无法把编码任务委派给 Codex",
+                recommendation: Some(
+                    "安装 Codex CLI：npm install -g @openai/codex，安装后运行 codex login 完成登录",
+                ),
+            })
+        });
+
+        let tail_handle = scope.spawn(move || {
+            vec![
+                managed_env_file_item(Path::new(hermes_home_ref)),
+                effective_path_item(
+                    &crate::path_resolver::snapshot(),
+                    crate::path_resolver::runtime_path_stale(),
+                ),
+            ]
+        });
+
+        let core_items = core_handle.join().expect("core env check thread panicked");
+        let tools = vec![
+            git_handle.join().expect("git probe thread panicked"),
+            bash_handle.join().expect("bash probe thread panicked"),
+            node_handle.join().expect("node probe thread panicked"),
+            npm_handle.join().expect("npm probe thread panicked"),
+            rg_handle.join().expect("rg probe thread panicked"),
+            ffmpeg_handle.join().expect("ffmpeg probe thread panicked"),
+            claude_handle.join().expect("claude probe thread panicked"),
+            codex_handle.join().expect("codex probe thread panicked"),
+        ];
+        let tail = tail_handle.join().expect("tail env check thread panicked");
+        (core_items, tools, tail)
+    });
+
+    let mut tool_and_path_items = Vec::with_capacity(tool_items.len() + tail_items.len());
+    tool_and_path_items.extend(tool_items);
+    tool_and_path_items.extend(tail_items);
+
+    BlockingEnvironmentParts {
+        runtime_root,
+        hermes_home,
+        core_and_runtime_items,
+        tool_and_path_items,
     }
 }
 
@@ -891,12 +1000,14 @@ pub(crate) fn probe_commands(commands: &[&str], version_args: &[&str]) -> Comman
 }
 
 fn run_version_command(command: &Path, args: &[&str]) -> CommandProbe {
-    let output = Command::new(command)
-        .hide_console_window()
+    let mut cmd = Command::new(command);
+    cmd.hide_console_window()
         .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output();
-    match output {
+        .env("GIT_TERMINAL_PROMPT", "0");
+    match crate::probe_cache::run_command_with_timeout(
+        &mut cmd,
+        crate::probe_cache::CLI_VERSION_PROBE_TIMEOUT,
+    ) {
         Ok(output) => {
             let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();

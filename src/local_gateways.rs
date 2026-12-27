@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::Value;
@@ -475,9 +476,15 @@ async fn probe_cc_switch(
     snapshot: Option<CcSwitchDbSnapshot>,
 ) -> Option<DiscoveredLocalGateway> {
     let snap = snapshot?;
-    for port in &snap.proxy_ports {
+    let port_probes = join_all(snap.proxy_ports.iter().map(|&port| async move {
         let origin = format!("http://127.0.0.1:{port}");
-        if let Some(models) = probe_cc_switch_proxy_origin(client, &origin).await {
+        let models = probe_cc_switch_proxy_origin(client, &origin).await;
+        (port, origin, models)
+    }))
+    .await;
+
+    for (port, origin, models) in port_probes {
+        if let Some(models) = models {
             let base_url = format!("{origin}/v1");
             let route = DiscoveredGatewayRoute {
                 provider_id: format!("custom:cc-switch-{port}"),
@@ -633,22 +640,30 @@ pub async fn probe_ollama_at(
         });
     }
 
+    let show_url = format!("{root}/api/show");
+    let show_results = join_all(names.iter().map(|name| {
+        let url = show_url.clone();
+        async move {
+            let show_json = match client
+                .post(&url)
+                .json(&serde_json::json!({ "name": name }))
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    resp.json::<Value>().await.unwrap_or(Value::Null)
+                }
+                _ => Value::Null,
+            };
+            (name, parse_ollama_context_length(&show_json))
+        }
+    }))
+    .await;
+
     let mut qualifying = Vec::new();
     let mut max_seen_ctx: Option<u64> = None;
 
-    for name in &names {
-        let show_json = match client
-            .post(format!("{root}/api/show"))
-            .json(&serde_json::json!({ "name": name }))
-            .send()
-            .await
-        {
-            Ok(resp) if resp.status().is_success() => {
-                resp.json::<Value>().await.unwrap_or(Value::Null)
-            }
-            _ => Value::Null,
-        };
-        let ctx = parse_ollama_context_length(&show_json);
+    for (name, ctx) in show_results {
         if let Some(c) = ctx {
             max_seen_ctx = Some(max_seen_ctx.map_or(c, |prev| prev.max(c)));
             if c >= MIN_HERMES_CONTEXT_LENGTH {
@@ -754,11 +769,11 @@ pub async fn discover_local_ecosystem(desktop_hermes_home: Option<String>) -> Lo
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| runtime::hermes_home_dir().to_string_lossy().into_owned());
 
-    let magpie_port = resolve_magpie_port(&home);
     let cc_switch_db = home.join(".cc-switch").join("cc-switch.db");
+    let magpie_home = home.clone();
 
     // 阻塞型文件 / SQLite / 路径检查放进 spawn_blocking，与网络环回探活并发。
-    let fs_task = tauri::async_runtime::spawn_blocking(move || {
+    let fs_task = tokio::task::spawn_blocking(move || {
         let cc_snap = read_cc_switch_snapshot(&cc_switch_db);
         let env_keys = discover_present_env_keys();
         let cli_tools = collect_cli_presence_only();
@@ -779,13 +794,19 @@ pub async fn discover_local_ecosystem(desktop_hermes_home: Option<String>) -> Lo
         }
     };
 
-    let magpie_origin = format!("http://127.0.0.1:{magpie_port}");
+    let magpie_task = async {
+        let magpie_port = tokio::task::spawn_blocking(move || resolve_magpie_port(&magpie_home))
+            .await
+            .unwrap_or(DEFAULT_MAGPIE_PORT);
+        let magpie_origin = format!("http://127.0.0.1:{magpie_port}");
+        probe_magpie_at(&client, &magpie_origin).await
+    };
     let ollama_origin = format!("http://127.0.0.1:{DEFAULT_OLLAMA_PORT}");
     let lmstudio_origin = format!("http://127.0.0.1:{DEFAULT_LM_STUDIO_PORT}");
     let cpa_origin = format!("http://127.0.0.1:{DEFAULT_CLIPROXYAPI_PORT}");
 
     let (magpie_res, ollama_res, lmstudio_res, cpa_res, fs_res) = tokio::join!(
-        probe_magpie_at(&client, &magpie_origin),
+        magpie_task,
         probe_ollama_at(&client, &ollama_origin),
         probe_openai_local_gateway(
             &client,
@@ -1005,5 +1026,49 @@ mod tests {
         assert_eq!(gw.status, "context_too_small");
         assert!(!gw.one_click_supported);
         assert!(gw.routes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn probe_ollama_runs_show_requests_in_parallel() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/tags"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "models": [
+                    { "name": "model-1" },
+                    { "name": "model-2" },
+                    { "name": "model-3" },
+                    { "name": "model-4" }
+                ]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/show"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(150))
+                    .set_body_json(serde_json::json!({
+                        "model_info": { "llama.context_length": 131072 }
+                    })),
+            )
+            .mount(&server)
+            .await;
+
+        let client = build_loopback_http_client().unwrap();
+        let started = std::time::Instant::now();
+        let gw = probe_ollama_at(&client, &server.uri())
+            .await
+            .expect("ollama discovered");
+        let elapsed = started.elapsed();
+
+        assert_eq!(gw.status, "ready");
+        assert_eq!(gw.routes.len(), 1);
+        assert_eq!(gw.routes[0].models.len(), 4);
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "4 parallel /api/show calls (150ms each) took {:?}, expected < 500ms (serial would be >= 600ms)",
+            elapsed
+        );
     }
 }
