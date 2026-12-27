@@ -35,6 +35,8 @@ export const SETTLED_TURN_STREAM_EVENTS = new Set([
   "tool.start",
   "tool.generating",
   "tool.complete",
+  "moa.progress",
+  "moa.phase",
   "moa.reference",
   "moa.aggregating",
 ]);
@@ -229,6 +231,8 @@ function carriesTurnContent(runtime: ChatSessionRuntime, event: GatewayEvent, pa
     case "reasoning.delta":
       return normalizeReasoningText(payload.text).length > 0;
     case "tool.start":
+    case "moa.progress":
+    case "moa.phase":
     case "moa.reference":
       return true;
     default:

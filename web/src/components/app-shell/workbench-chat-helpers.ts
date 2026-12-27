@@ -1,5 +1,10 @@
 import { MODEL_BRAND_LABELS, resolveModelBrand } from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
+import {
+  formatMoaCompactBadge,
+  formatMoaPresetLabel,
+  isMoaSession,
+} from "@/lib/moa-display";
 import type { SessionVisualState } from "@/lib/session-activity";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { lastActivitySec } from "@/lib/sidebar-session-lists";
@@ -38,9 +43,32 @@ export function modelShort(model: string | null | undefined): string {
   return model.replace(/^claude-/, "").replace(/-\d{8}$/, "");
 }
 
+export interface CompactModelBadgeOptions {
+  provider?: string | null;
+  modelConfig?: unknown;
+  sessionId?: string | null;
+  moaPresetNames?: ReadonlySet<string>;
+}
+
 /** Concise badge text paired with `<ModelBrandIcon />` inside a Rail 2 session row. */
-export function compactModelBadge(model: string | null | undefined): string {
+export function compactModelBadge(
+  model: string | null | undefined,
+  options?: CompactModelBadgeOptions,
+): string {
   if (!model) return "";
+  if (
+    isMoaSession(
+      {
+        id: options?.sessionId,
+        model,
+        provider: options?.provider,
+        model_config: options?.modelConfig,
+      },
+      options?.moaPresetNames,
+    )
+  ) {
+    return formatMoaCompactBadge(model);
+  }
   const cleaned = model
     .trim()
     .replace(/^[^/]+\//, "")
@@ -91,8 +119,12 @@ export function sidebarSessionMeta(
       return visualState.pendingApprovalCount > 0
         ? `待人工确认 · ${visualState.pendingApprovalCount} 项审批`
         : "待人工确认 · 待确认";
-    case "running":
-      return `进行中 · ${modelShort(session.model)} · ${elapsed(session.started_at, now)}`;
+    case "running": {
+      const modelText = isMoaSession(session)
+        ? formatMoaCompactBadge(session.model)
+        : modelShort(session.model);
+      return `进行中 · ${modelText} · ${elapsed(session.started_at, now)}`;
+    }
     case "waiting":
       if (visualState.waitingTaskCount > 0) {
         return `后台等待中 · ${visualState.waitingTaskCount} 个子任务`;
@@ -118,6 +150,7 @@ export interface SessionFilterContext {
   profileSlug?: string;
   agentLabel?: string;
   agentHandle?: string;
+  moaPresetNames?: ReadonlySet<string>;
 }
 
 export function matchesSessionQuery(
@@ -127,14 +160,22 @@ export function matchesSessionQuery(
 ): boolean {
   const needle = query.trim().toLowerCase();
   if (!needle) return true;
-  const brand = resolveModelBrand({ model: session.model });
-  const brandLabel = brand !== "unknown" ? MODEL_BRAND_LABELS[brand] : "";
+  const moa = isMoaSession(session, context.moaPresetNames);
+  const brand = moa ? "unknown" : resolveModelBrand({ model: session.model });
+  const brandLabel = moa ? "MoA Mixture of Agents" : brand !== "unknown" ? MODEL_BRAND_LABELS[brand] : "";
+  const badge = compactModelBadge(session.model, {
+    sessionId: session.id,
+    provider: session.provider,
+    modelConfig: session.model_config,
+    moaPresetNames: context.moaPresetNames,
+  });
   const haystack = [
     sessionDisplayTitle(session),
     session.title ?? "",
     session.id,
     session.model ?? "",
-    compactModelBadge(session.model),
+    moa ? formatMoaPresetLabel(session.model) : "",
+    badge,
     brandLabel,
     context.folderName ?? "",
     context.projectName ?? "",

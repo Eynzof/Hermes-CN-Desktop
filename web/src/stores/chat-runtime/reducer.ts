@@ -12,6 +12,12 @@ import {
   normalizeReasoningText,
   providerWaitStatusKind,
 } from "@/lib/reasoning-filter";
+import {
+  reduceMoaAggregatingEvent,
+  reduceMoaPhaseEvent,
+  reduceMoaProgressEvent,
+  reduceMoaReferenceEvent,
+} from "./moa-events";
 import type {
   ChatSessionRuntime,
   HermesToolPart,
@@ -33,6 +39,7 @@ import {
   finalizeAssistantParts,
   GENERIC_TURN_FAILURE_TEXT,
   imagePartsFromPayload,
+  isMoaStatusKind,
   isProviderStatusKind,
   isStreamingStatus,
   localizeStatusUpdate,
@@ -261,72 +268,40 @@ function reduceGatewayEventInner(
       );
     }
 
-    case "moa.reference": {
-      // 一个 reference 模型的完整输出块（label + 全文），在聚合器回答之前
-      // 逐个到达。追加为独立的 moa_reference part；同时用 provider-status
-      // 通道提示进度（message.delta 到达时自动清除）。
-      const label = typeof payload.label === "string" ? payload.label : "";
-      const text = typeof payload.text === "string" ? payload.text : "";
-      const index = typeof payload.index === "number" ? payload.index : undefined;
-      const count = typeof payload.count === "number" ? payload.count : undefined;
-      if (!label && !text) return runtime;
-      const id = activeAssistantId(runtime, now);
-      const progressLabel =
-        index !== undefined && count !== undefined
-          ? `参考模型 ${label || "?"} 已完成（${index + 1}/${count}）…`
-          : `参考模型 ${label || "?"} 已完成…`;
-      return updateActiveAssistant(
-        {
-          ...runtime,
-          streamStatus: "streaming",
-          activeAssistantId: id,
-          turnStartedAt: runtime.turnStartedAt ?? now,
-          statusMessage: progressLabel,
-          statusKind: "moa_reference",
-          statusUpdatedAt: now,
-          updatedAt: now,
-        },
-        sessionId,
-        now,
-        (message) => ({
-          ...message,
-          status: "streaming",
-          parts: [
-            ...message.parts,
-            { type: "moa_reference", label: label || "reference", text, index, count },
-          ],
-        }),
-      );
-    }
+    case "moa.progress":
+      return reduceMoaProgressEvent(runtime, payload, sessionId, now);
 
-    case "moa.aggregating": {
-      // references 齐了，聚合器开始综合；它的回答走普通 message.delta 流，
-      // 到达时 clearProviderStatus 会清掉这条状态。
-      const aggregator = typeof payload.aggregator === "string" ? payload.aggregator : "";
-      return {
-        ...runtime,
-        statusMessage: aggregator
-          ? `汇总模型 ${aggregator} 正在整合各模型的意见…`
-          : "汇总模型正在整合各模型的意见…",
-        statusKind: "moa_aggregating",
-        statusUpdatedAt: now,
-        updatedAt: now,
-      };
-    }
+    case "moa.phase":
+      return reduceMoaPhaseEvent(runtime, payload, sessionId, now);
+
+    case "moa.reference":
+      return reduceMoaReferenceEvent(runtime, payload, sessionId, now);
+
+    case "moa.aggregating":
+      return reduceMoaAggregatingEvent(runtime, payload, now);
 
     case "thinking.delta":
     case "reasoning.delta": {
       const progress = normalizeCliThinkingProgress(payload.text);
       const id = activeAssistantId(runtime, now);
       if (progress) {
+        const nextRuntime = isMoaStatusKind(runtime.statusKind)
+          ? {
+              ...runtime,
+              streamStatus: "streaming" as const,
+              activeAssistantId: id,
+              turnStartedAt: runtime.turnStartedAt ?? now,
+              updatedAt: now,
+            }
+          : clearProviderStatus({
+              ...runtime,
+              streamStatus: "streaming" as const,
+              activeAssistantId: id,
+              turnStartedAt: runtime.turnStartedAt ?? now,
+              updatedAt: now,
+            });
         return updateActiveAssistant(
-          clearProviderStatus({
-            ...runtime,
-            streamStatus: "streaming",
-            activeAssistantId: id,
-            turnStartedAt: runtime.turnStartedAt ?? now,
-            updatedAt: now,
-          }),
+          nextRuntime,
           sessionId,
           now,
           (message) => ({

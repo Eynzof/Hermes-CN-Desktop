@@ -1,10 +1,14 @@
 import { useMemo, useRef, type KeyboardEvent } from "react";
+import { Link } from "react-router-dom";
 import {
   AiReasoningIcon,
+  CtrlArrowRightIcon,
   CtrlChevronDownIcon,
+  DocTreeIcon,
   ModelBrandIcon,
 } from "@hermes/icons";
-import type { ModelOptionsResult } from "@hermes/protocol";
+import type { MoaPresetConfig, ModelOptionsResult } from "@hermes/protocol";
+import { formatMoaPresetReasoningSummary, isMoaProvider } from "@/lib/moa-display";
 import {
   DEFAULT_REASONING_EFFORT,
   REASONING_EFFORTS,
@@ -22,6 +26,7 @@ import s from "./goose-composer-reasoning.module.css";
 export interface ReasoningSupportState {
   supported: boolean;
   reason?: string;
+  isMoa?: boolean;
 }
 
 export function reasoningEffortHint(value: ReasoningEffort | null): string {
@@ -49,6 +54,17 @@ export function resolveModelReasoningSupport(
   reasoningPicker?: ComposerReasoningPickerProps,
 ): ReasoningSupportState {
   if (!reasoningPicker) return { supported: false };
+  const activeModel = selected?.model ?? options?.model;
+  const activeProvider = selected ? selected.provider : options?.provider;
+  // MoA 参考模型禁止继承会话级 reasoning_effort，深度在各预设槽位独立配置。
+  if (!sessionModelStatus && isMoaProvider(activeProvider)) {
+    return {
+      supported: false,
+      isMoa: true,
+      reason: "MoA 参考模型不继承会话级思考深度，请在 MoA 预设中为各槽位独立配置",
+    };
+  }
+
   if (reasoningPicker.supported === false) {
     return {
       supported: false,
@@ -59,8 +75,6 @@ export function resolveModelReasoningSupport(
     return { supported: true };
   }
 
-  const activeModel = selected?.model ?? options?.model;
-  const activeProvider = selected ? selected.provider : options?.provider;
   if (!activeModel || !options?.providers?.length) {
     return { supported: true };
   }
@@ -136,7 +150,8 @@ export function ComposerModelButton({
     : (modelPicker.selected?.model ?? visibleModelOptions?.model);
   const activeProvider = sessionModelStatus
     ? undefined
-    : (modelPicker.selected?.provider ?? visibleModelOptions?.provider);
+    : (modelPicker.selected ? modelPicker.selected.provider : visibleModelOptions?.provider);
+  const isMoa = !sessionModelStatus && isMoaProvider(activeProvider);
 
   const support = useMemo(
     () => resolveModelReasoningSupport(modelPicker.selected, visibleModelOptions, sessionModelStatus, reasoningPicker),
@@ -157,18 +172,28 @@ export function ComposerModelButton({
       disabled={disabled}
       data-active={modelOpen ? "true" : undefined}
       data-has-model={activeModel ? "true" : undefined}
+      data-moa={isMoa ? "true" : undefined}
       title={accessible.title}
       aria-label={accessible.ariaLabel}
       aria-haspopup="dialog"
       aria-expanded={modelOpen}
     >
-      <ModelBrandIcon
-        model={activeModel}
-        provider={activeProvider}
-        size={12}
-        className={s.modelBrandIcon}
-        aria-hidden="true"
-      />
+      {isMoa ? (
+        <DocTreeIcon
+          size={12}
+          className={s.modelBrandIcon}
+          data-moa-icon="true"
+          aria-hidden="true"
+        />
+      ) : (
+        <ModelBrandIcon
+          model={activeModel}
+          provider={activeProvider}
+          size={12}
+          className={s.modelBrandIcon}
+          aria-hidden="true"
+        />
+      )}
       <span className={`${modelNameClassName} ${activeModel ? s.modelNameActive : ""}`}>{modelText}</span>
       {showReasoning ? (
         <>
@@ -191,15 +216,50 @@ interface ModelPickerReasoningBarProps {
   reasoningPicker: ComposerReasoningPickerProps;
   support: ReasoningSupportState;
   switchingModel?: boolean;
+  moaPreset?: MoaPresetConfig;
+  onOpenMoaSettings?: () => void;
 }
 
 export function ModelPickerReasoningBar({
   reasoningPicker,
   support,
   switchingModel = false,
+  moaPreset,
+  onOpenMoaSettings,
 }: ModelPickerReasoningBarProps) {
   const groupRef = useRef<HTMLDivElement>(null);
   const { value, onSelect, disabled, disabledReason } = reasoningPicker;
+
+  if (support.isMoa) {
+    const slotSummary = formatMoaPresetReasoningSummary(moaPreset);
+    const moaNote = slotSummary
+      ? `${slotSummary} · 各槽位思考深度在 MoA 预设中独立配置`
+      : (support.reason || "MoA 参考模型不继承会话级思考深度，请在 MoA 预设中独立配置");
+    return (
+      <div
+        className={s.reasoningBar}
+        data-moa="true"
+        data-testid="model-picker-reasoning-bar"
+      >
+        <div className={s.reasoningHeader}>
+          <span className={s.reasoningLabel}>
+            <DocTreeIcon className={s.reasoningIcon} aria-hidden="true" />
+            <span>MoA 思考深度</span>
+          </span>
+          <span className={s.reasoningHint}>{moaNote}</span>
+        </div>
+        <Link
+          to="/models#moa"
+          className={s.moaConfigLink}
+          onClick={onOpenMoaSettings}
+        >
+          <span>前往 MoA 预设配置</span>
+          <CtrlArrowRightIcon size={12} aria-hidden="true" />
+        </Link>
+      </div>
+    );
+  }
+
   const isDisabled = Boolean(disabled || switchingModel || !support.supported);
 
   const hintText = !support.supported

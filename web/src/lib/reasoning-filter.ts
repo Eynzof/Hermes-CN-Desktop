@@ -20,6 +20,38 @@ const CLI_THINKING_VERBS = [
   "ruminating",
   "synthesizing",
   "uploading",
+  "头脑风暴中",
+  "头脑风暴",
+  "思索中",
+  "思索",
+  "琢磨中",
+  "琢磨",
+  "沉思中",
+  "沉思",
+  "推敲中",
+  "推敲",
+  "斟酌中",
+  "斟酌",
+  "权衡中",
+  "权衡",
+  "盘算中",
+  "盘算",
+  "反思中",
+  "反思",
+  "处理中",
+  "处理",
+  "推理中",
+  "推理",
+  "分析中",
+  "分析",
+  "计算中",
+  "计算",
+  "归纳中",
+  "归纳",
+  "构思中",
+  "构思",
+  "思考中",
+  "思考",
 ].sort((a, b) => b.length - a.length);
 
 const ANSI_SGR_PATTERN = new RegExp("\\x1b\\[[0-9;]*m", "g");
@@ -115,7 +147,11 @@ function isSpinnerSegment(segment: string): boolean {
   for (const verb of CLI_THINKING_VERBS) {
     if (!normalized.endsWith(verb)) continue;
     const prefix = normalized.slice(0, -verb.length).trim();
-    return prefix.length > 0 && /[^a-z0-9_\s]/i.test(prefix);
+    if (!prefix) continue;
+    // Spinner prefixes are kaomoji/symbol clusters (e.g. `ಠ_ಠ`, `ヽ(>∀<☆)☆`),
+    // never real CJK prose or multi-letter words like "真正的推理" / "同一段推理".
+    if (/[\u4e00-\u9fff]/.test(prefix) || /[a-z]{2,}/i.test(prefix)) continue;
+    return /[^a-z0-9_\s]/i.test(prefix);
   }
 
   return false;

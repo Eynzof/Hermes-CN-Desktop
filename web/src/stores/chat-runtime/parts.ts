@@ -19,6 +19,13 @@ export const PROVIDER_STATUS_KINDS = new Set([
   "provider_retry",
   "provider_stalled",
   "tool_generating",
+  "moa_progress",
+  "moa_reference",
+  "moa_aggregating",
+]);
+
+export const MOA_STATUS_KINDS = new Set([
+  "moa_progress",
   "moa_reference",
   "moa_aggregating",
 ]);
@@ -73,6 +80,10 @@ export function resetStream(runtime: ChatSessionRuntime, now: number): ChatSessi
 
 export function isProviderStatusKind(kind: string | undefined): boolean {
   return kind !== undefined && PROVIDER_STATUS_KINDS.has(kind);
+}
+
+export function isMoaStatusKind(kind: string | undefined): boolean {
+  return kind !== undefined && MOA_STATUS_KINDS.has(kind);
 }
 
 export function clearProviderStatus(runtime: ChatSessionRuntime): ChatSessionRuntime {

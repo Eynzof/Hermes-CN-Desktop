@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
 import { ComposerErrorMessage, GooseComposer, isComposerComposing } from "./goose-composer";
+import { ModelPickerReasoningBar, resolveModelReasoningSupport } from "./goose-composer-reasoning";
 
 function renderComposer(element: ReactElement): string {
   return ReactDOMServer.renderToStaticMarkup(
@@ -293,6 +294,72 @@ describe("GooseComposer model picker button", () => {
     expect(html).toContain('aria-label="模型：plain-chat-model"');
     expect(html).not.toContain(">高</span>");
     expect(html).not.toContain(">·</span>");
+  });
+
+  it("displays MoA · <preset> with structured icon and omits misleading global reasoning suffix when provider is moa", () => {
+    const html = renderComposer(
+      <GooseComposer
+        modelPicker={{
+          selected: { model: "Neon x Astra", provider: "moa" },
+          initialOptions: {
+            model: "Neon x Astra",
+            provider: "moa",
+            providers: [
+              {
+                slug: "moa",
+                name: "Mixture of Agents",
+                authenticated: true,
+                models: ["default", "Neon x Astra"],
+              },
+            ],
+          },
+          onSelect: async () => {},
+        }}
+        reasoningPicker={{
+          value: null,
+          onSelect: async () => {},
+        }}
+      />,
+    );
+
+    expect(html).toContain('data-role="model-picker"');
+    expect(html).toContain('data-moa="true"');
+    expect(html).toContain('data-moa-icon="true"');
+    expect(html).toContain(">MoA · Neon x Astra</span>");
+    expect(html).toContain('aria-label="模型：MoA · Neon x Astra"');
+    expect(html).not.toContain("默认·中");
+  });
+
+  it("renders MoA slot reasoning guidance and settings link in ModelPickerReasoningBar instead of global radio controls", () => {
+    const support = resolveModelReasoningSupport(
+      { model: "Neon x Astra", provider: "moa" },
+      null,
+      undefined,
+      { value: null, onSelect: async () => {} },
+    );
+    expect(support.supported).toBe(false);
+    expect(support.isMoa).toBe(true);
+
+    const html = renderComposer(
+      <ModelPickerReasoningBar
+        reasoningPicker={{ value: null, onSelect: async () => {} }}
+        support={support}
+        moaPreset={{
+          enabled: true,
+          reference_models: [
+            { provider: "google-ai-ultra", model: "gemini-4-neon", reasoning_effort: "xhigh" },
+            { provider: "openai-codex", model: "gpt-6.3-astra", reasoning_effort: "xhigh" },
+          ],
+          aggregator: { provider: "google-ai-ultra", model: "gemini-4-neon", reasoning_effort: "xhigh" },
+        }}
+      />,
+    );
+
+    expect(html).toContain('data-moa="true"');
+    expect(html).toContain("参考席：gemini-4-neon(xhigh)、gpt-6.3-astra(xhigh)");
+    expect(html).toContain("前往 MoA 预设配置");
+    expect(html).toContain('href="/models#moa"');
+    expect(html).not.toContain('role="radiogroup"');
   });
 
   it("shows a concise loading placeholder without duplicating the elapsed timer suffix", () => {

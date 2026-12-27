@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import { CtrlPlusIcon, NavAgentIcon } from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
+import { useMoaPresetNames } from "@/hooks/use-moa-config";
 import { shouldTriggerArchiveUndoShortcut } from "@/stores/archive-undo";
 import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import { subagentsBySessionAtom } from "@/stores/subagents";
@@ -238,6 +239,8 @@ export function WorkbenchSidebar({
     ],
   );
 
+  const moaPresetNames = useMoaPresetNames(sessions);
+
   useEffect(() => {
     if (
       includeArchived ||
@@ -353,19 +356,10 @@ export function WorkbenchSidebar({
           profileSlug: owner,
           agentLabel: botAgent?.label,
           agentHandle: botAgent?.handle,
+          moaPresetNames,
         });
       }),
-    [
-      botAgentBySessionId,
-      folderNameOf,
-      ownerOf,
-      profileDisplay,
-      searchQuery,
-      sessionTypeFilter,
-      sessions,
-      statusFilter,
-      visualStateOf,
-    ],
+    [botAgentBySessionId, folderNameOf, moaPresetNames, ownerOf, profileDisplay, searchQuery, sessionTypeFilter, sessions, statusFilter, visualStateOf],
   );
 
   const isFilteredView =
@@ -654,6 +648,7 @@ export function WorkbenchSidebar({
         }
         contextMenuOpen={sessionContextMenu?.session.id === sess.id}
         pendingArchive={pendingArchiveById.get(sess.id) ?? null}
+        moaPresetNames={moaPresetNames}
         onClick={handleSelectSession}
         onHover={handleHoverSession}
         onContextMenu={handleContextMenuSession}

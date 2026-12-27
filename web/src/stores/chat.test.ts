@@ -1306,37 +1306,39 @@ describe("lastActivityAt (stall watchdog source)", () => {
     expect(next.lastActivityAt).toBe(1_000);
   });
 
-  it("appends moa.reference blocks and keeps them ordered before the aggregator text", () => {
+  it("appends 1-based moa.reference blocks and keeps them ordered before the aggregator text", () => {
     const ref1 = reduceGatewayEvent(
       createEmptyChatRuntime(1),
       {
         type: "moa.reference",
         session_id: "s1",
-        payload: { label: "gpt-5", text: "GPT 的分析", index: 0, count: 2 },
+        payload: { label: "gpt-6.3-astra", text: "Astra 的分析", index: 1, count: 2 },
       },
       10,
     );
     expect(ref1.statusKind).toBe("moa_reference");
-    expect(ref1.statusMessage).toContain("gpt-5");
-    expect(ref1.statusMessage).toContain("1/2");
+    expect(ref1.statusMessage).toContain("gpt-6.3-astra");
+    expect(ref1.statusMessage).toContain("（1/2）");
 
     const ref2 = reduceGatewayEvent(
       ref1,
       {
         type: "moa.reference",
         session_id: "s1",
-        payload: { label: "claude", text: "Claude 的分析", index: 1, count: 2 },
+        payload: { label: "gemini-4-neon", text: "Neon 的分析", index: 2, count: 2 },
       },
       20,
     );
+    expect(ref2.statusMessage).toContain("（2/2）");
 
     const aggregating = reduceGatewayEvent(
       ref2,
-      { type: "moa.aggregating", session_id: "s1", payload: { aggregator: "grok-4" } },
+      { type: "moa.aggregating", session_id: "s1", payload: { aggregator: "gemini-4-neon" } },
       30,
     );
     expect(aggregating.statusKind).toBe("moa_aggregating");
-    expect(aggregating.statusMessage).toContain("grok-4");
+    expect(aggregating.statusMessage).toContain("gemini-4-neon");
+    expect(aggregating.statusMessage).toContain("正在综合参考意见");
 
     const answered = reduceGatewayEvent(
       aggregating,
@@ -1346,10 +1348,85 @@ describe("lastActivityAt (stall watchdog source)", () => {
     // 聚合器开始输出后，MoA 状态提示被 provider-status 清除逻辑收走。
     expect(answered.statusKind).toBeUndefined();
     expect(assistantMessage(answered).parts).toEqual([
-      { type: "moa_reference", label: "gpt-5", text: "GPT 的分析", index: 0, count: 2 },
-      { type: "moa_reference", label: "claude", text: "Claude 的分析", index: 1, count: 2 },
+      { type: "moa_reference", label: "gpt-6.3-astra", text: "Astra 的分析", index: 1, count: 2 },
+      { type: "moa_reference", label: "gemini-4-neon", text: "Neon 的分析", index: 2, count: 2 },
       { type: "text", text: "综合结论" },
     ]);
+  });
+
+  it("formats 1-based single reference as (1/1) and guards legacy 0-based index against (0/N) or (2/1)", () => {
+    const single = reduceGatewayEvent(
+      createEmptyChatRuntime(1),
+      {
+        type: "moa.reference",
+        session_id: "s1",
+        payload: { label: "openai-codex:gpt-6.3-astra", text: "单参考输出", index: 1, count: 1 },
+      },
+      10,
+    );
+    expect(single.statusMessage).toContain("（1/1）");
+    expect(single.statusMessage).not.toContain("2/1");
+
+    const legacyZero = reduceGatewayEvent(
+      createEmptyChatRuntime(1),
+      {
+        type: "moa.reference",
+        session_id: "s1",
+        payload: { label: "legacy-ref", text: "旧索引", index: 0, count: 2 },
+      },
+      20,
+    );
+    expect(legacyZero.statusMessage).toContain("（1/2）");
+    expect(legacyZero.statusMessage).not.toContain("0/2");
+  });
+
+  it("tracks moa.progress and moa.phase transitions during parallel fan-out and preserves status across spinner ticks", () => {
+    let rt = reduceGatewayEvent(
+      createEmptyChatRuntime(1),
+      {
+        type: "moa.progress",
+        session_id: "s1",
+        payload: { refs_done: 1, refs_total: 2, label: "openai-codex:gpt-6.3-astra" },
+      },
+      10,
+    );
+    expect(rt.streamStatus).toBe("streaming");
+    expect(rt.statusKind).toBe("moa_progress");
+    expect(rt.statusMessage).toBe("并行参考中 (1/2) · openai-codex:gpt-6.3-astra");
+    expect(assistantMessage(rt).parts).toEqual([
+      { type: "progress", text: "并行参考中 (1/2) · openai-codex:gpt-6.3-astra" },
+    ]);
+
+    // A generic CLI spinner tick during MoA fan-out must not wipe out moa_progress status.
+    rt = reduceGatewayEvent(
+      rt,
+      { type: "thinking.delta", session_id: "s1", payload: { text: "ヽ(>∀<☆)☆ brainstorming..." } },
+      15,
+    );
+    expect(rt.statusKind).toBe("moa_progress");
+    expect(rt.statusMessage).toBe("并行参考中 (1/2) · openai-codex:gpt-6.3-astra");
+
+    // Fan-out completes and switches to aggregator phase.
+    rt = reduceGatewayEvent(
+      rt,
+      {
+        type: "moa.phase",
+        session_id: "s1",
+        payload: { phase: "aggregator", refs_done: 2, refs_total: 2, aggregator: "google-ai-ultra:gemini-4-neon" },
+      },
+      20,
+    );
+    expect(rt.statusKind).toBe("moa_aggregating");
+    expect(rt.statusMessage).toBe("汇总模型 google-ai-ultra:gemini-4-neon 正在综合参考意见…");
+
+    // Aggregator delta clears MoA status.
+    rt = reduceGatewayEvent(
+      rt,
+      { type: "message.delta", session_id: "s1", payload: { text: "最终答复" } },
+      30,
+    );
+    expect(rt.statusKind).toBeUndefined();
+    expect(rt.statusMessage).toBe("");
   });
 
   it("ignores empty moa.reference payloads and keeps thinking placeholders working", () => {

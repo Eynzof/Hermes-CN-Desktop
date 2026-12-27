@@ -22,6 +22,7 @@ import {
   CtrlChevronDownIcon,
   CtrlChevronUpIcon,
   CtrlCloseIcon,
+  DocTreeIcon,
   ImResetIcon,
   ModelBrandIcon,
   resolveModelBrand,
@@ -57,6 +58,7 @@ import { useOAuthProviders } from "@/hooks/use-oauth-providers";
 import { Link } from "react-router-dom";
 import { useMoaConfig, useMoaSource } from "@/hooks/use-moa-config";
 import { conflictsWithLegacy } from "@/lib/moa-config-source";
+import { formatMoaPresetLabel, isMoaProvider, MOA_PROVIDER_SLUG } from "@/lib/moa-display";
 import { useOptionalConfirm } from "@/lib/use-confirm";
 import type { ComposerModelPickerProps, ComposerModelSelection, ComposerReasoningPickerProps } from "./composer-types";
 import { ModelPickerReasoningBar, resolveModelReasoningSupport } from "./goose-composer-reasoning";
@@ -110,7 +112,12 @@ export function modelButtonText(
   options: ModelOptionsResult | null,
 ): string {
   if (picker?.sessionModelStatus) return sessionModelLabels[picker.sessionModelStatus];
-  return picker?.selected?.model || options?.model || picker?.label || "选择模型";
+  const model = picker?.selected?.model || options?.model;
+  const provider = picker?.selected ? picker.selected.provider : options?.provider;
+  if (isMoaProvider(provider) && model) {
+    return formatMoaPresetLabel(model);
+  }
+  return model || picker?.label || "选择模型";
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -151,7 +158,7 @@ const MAX_MODELS_PER_PROVIDER = 5;
 // 虚拟 provider：MoA 预设以 `moa` provider 的模型形式出现在 model.options
 // 里。对齐官方桌面端（model-menu-panel），它们不混入常规分桶，而是拆成
 // 独立的「MoA 预设」组；选中即持久切换（"<preset> --provider moa"）。
-export const MOA_PROVIDER_SLUG = "moa";
+export { MOA_PROVIDER_SLUG };
 
 // Map of catalog id → preset for fast lookup.
 const CATALOG_BY_ID = new Map<string, ProviderPreset>(
@@ -488,6 +495,7 @@ interface ModelPickerPanelProps extends ModelPickerViewProps {
 interface ModelPickerBodyProps extends ModelPickerViewProps {
   searchInputRef?: RefObject<HTMLInputElement | null>;
   closeControl?: ReactNode;
+  onClose?: () => void;
 }
 
 function ModelPickerBody({
@@ -509,10 +517,14 @@ function ModelPickerBody({
   reasoningPicker,
   searchInputRef,
   closeControl,
+  onClose,
 }: ModelPickerBodyProps) {
-  const hasMoa = Boolean(modelOptions?.providers.some(provider => provider.slug === "moa"));
+  const hasMoa = Boolean(
+    isMoaProvider(selected ? selected.provider : modelOptions?.provider) ||
+      modelOptions?.providers.some(provider => provider.slug === MOA_PROVIDER_SLUG),
+  );
   const source = useMoaSource(hasMoa);
-  const effective = useMoaConfig(hasMoa && Boolean(source.data));
+  const effective = useMoaConfig(hasMoa);
   const legacy = conflictsWithLegacy(source.data, effective.data);
   const confirmApi = useOptionalConfirm();
   const listings = useProviderListings();
@@ -674,6 +686,13 @@ function ModelPickerBody({
   }
 
   function renderProviderMark(candidate: Candidate) {
+    if (isMoaProvider(candidate.providerSlug)) {
+      return (
+        <span className={s.mpProviderMark} aria-hidden="true">
+          <DocTreeIcon size={16} />
+        </span>
+      );
+    }
     const resolvedModelBrand = resolveModelBrand({
       model: candidate.model,
       provider: candidate.providerSlug,
@@ -907,17 +926,33 @@ function ModelPickerBody({
         <div>
           <span className={s.mpCurrentLabel}>{freeProblem ? "当前模型不可用" : portalSignedOut ? "当前 · 未登录 Nous Portal" : "当前对话"}</span>
           {!sessionModelStatus && currentSelection?.model ? (
-            <ModelBrandIcon
-              model={currentSelection.model}
-              provider={currentSelection.provider}
-              size={12}
-              className={s.mpCurrentBrandIcon}
-              aria-hidden="true"
-            />
+            isMoaProvider(currentProviderSlug) ? (
+              <DocTreeIcon
+                size={12}
+                className={s.mpCurrentBrandIcon}
+                aria-hidden="true"
+              />
+            ) : (
+              <ModelBrandIcon
+                model={currentSelection.model}
+                provider={currentSelection.provider}
+                size={12}
+                className={s.mpCurrentBrandIcon}
+                aria-hidden="true"
+              />
+            )
           ) : null}
-          <strong>{sessionModelStatus ? sessionModelLabels[sessionModelStatus] : currentSelection?.model || "还没选模型"}</strong>
+          <strong>
+            {sessionModelStatus
+              ? sessionModelLabels[sessionModelStatus]
+              : currentSelection?.model
+                ? isMoaProvider(currentProviderSlug)
+                  ? formatMoaPresetLabel(currentSelection.model)
+                  : currentSelection.model
+                : "还没选模型"}
+          </strong>
           {(sessionModelStatus === "failed" || sessionModelStatus === "unknown") && <button type="button" onClick={onRetrySessionModel}>重新读取对话模型</button>}
-          {currentSelection?.provider && <span>{currentSelection.provider}</span>}
+          {currentSelection?.provider && <span>{isMoaProvider(currentProviderSlug) ? "Mixture of Agents" : currentSelection.provider}</span>}
           {freeProblem && <span>{freeProblem}</span>}
         </div>
         <span className={s.mpSwitchHint}>单击切换当前对话的模型 · {defaultModelModifier} 单击同时设为默认模型</span>
@@ -928,6 +963,12 @@ function ModelPickerBody({
           reasoningPicker={reasoningPicker}
           support={resolveModelReasoningSupport(selected, modelOptions, sessionModelStatus, reasoningPicker)}
           switchingModel={switchingModel}
+          moaPreset={
+            isMoaProvider(currentProviderSlug) && currentSelection?.model
+              ? effective.data?.presets[currentSelection.model]
+              : undefined
+          }
+          onOpenMoaSettings={onClose}
         />
       ) : null}
 
@@ -1058,6 +1099,7 @@ export function ModelPickerPanel({ onClose, ...props }: ModelPickerPanelProps) {
     <div className={s.modelPanel}>
       <ModelPickerBody
         {...props}
+        onClose={onClose}
         closeControl={(
           <button type="button" className={s.modelClose} onClick={onClose} aria-label="关闭模型选择">
             ×
@@ -1125,7 +1167,7 @@ export function ModelPickerModal({ onClose, returnFocusRef, onKeyDownCapture, ..
               <CtrlCloseIcon aria-hidden="true" />
             </button>
           </div>
-          <ModelPickerBody {...props} searchInputRef={searchInputRef} />
+          <ModelPickerBody {...props} onClose={onClose} searchInputRef={searchInputRef} />
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

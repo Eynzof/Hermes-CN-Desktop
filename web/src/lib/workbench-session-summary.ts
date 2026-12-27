@@ -170,7 +170,8 @@ export function resolveWorkbenchRowSummary(
         return "等待模型重试…";
       }
       if (visualState.waitingKind === "moa_aggregating") {
-        return "正在汇总多模型回复…";
+        const liveMsg = cleanSummaryCandidate(opts.runtimeSummary?.statusMessage);
+        return liveMsg || "正在综合参考意见…";
       }
       return "等待后台任务…";
     }
