@@ -1,0 +1,425 @@
+# Fast per-platform QA candidate builder (non-blocking, non-promotable).
+#
+# Decouples daily human acceptance (MacStudio darwin-arm64 + Enzo-Win win32-x64)
+# from the 4-platform GA join in release-desktop.yml:
+#   - Each selected platform runs completely independently and uploads its own
+#     verified installer/portable bundle + receipt immediately upon completion.
+#   - Uses fast QA Rust profile (LTO=off, codegen-units=16) via step env while
+#     preserving release paths and runtime verification.
+#   - Can consume either a published Core runtime tag OR a single-platform signed
+#     Core runtime artifact directly from an in-progress Core workflow run
+#     (`core_run_id`), eliminating the 4-platform Core fan-in wait.
+#   - Never creates a public GitHub Release, never modifies latest, and cannot
+#     be promoted to GA (use release-desktop.yml for full 4-platform GA).
+
+name: qa-desktop-candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: "Platforms to build independently (daily = win32-x64 + darwin-arm64)"
+        type: choice
+        options: [daily, darwin-arm64, win32-x64, linux-x64]
+        default: daily
+        required: true
+      bundled_runtime_tag:
+        description: "Pinned Hermes-CN-Core runtime tag (e.g. runtime-v1.0.3-cn.14)"
+        default: "runtime-v1.0.3-cn.13"
+        required: true
+      bundled_runtime_channel:
+        description: "Runtime manifest channel"
+        type: choice
+        options: [stable, canary, beta, prototype]
+        default: stable
+        required: true
+      core_run_id:
+        description: "Optional Core release-runtime run ID to pull a single-platform signed artifact directly before Core draft exists"
+        required: false
+        type: string
+      skip_macos_notarization:
+        description: "Skip Apple notarization for faster internal MacStudio QA (keeps Developer ID codesign)"
+        type: boolean
+        default: false
+        required: true
+      release_environment:
+        description: "Build environment (for baked update endpoint vars)"
+        type: choice
+        options: [staging, production]
+        default: staging
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-desktop-${{ github.ref_name }}-${{ inputs.platforms }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      source_sha: ${{ steps.meta.outputs.source_sha }}
+      matrix: ${{ steps.meta.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Resolve QA matrix and SHA
+        id: meta
+        shell: bash
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+          RUNTIME_TAG: ${{ inputs.bundled_runtime_tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNTIME_TAG" == "latest" || "$RUNTIME_TAG" == */latest ]]; then
+            echo "::error::bundled_runtime_tag must be an immutable tag, never latest" >&2
+            exit 1
+          fi
+          sha="$(git rev-parse HEAD)"
+          matrix="$(node -e '
+            const all = {
+              "win32-x64": {
+                runner: "windows-latest",
+                target: "x86_64-pc-windows-msvc",
+                runtime_platform: "win32",
+                runtime_arch: "x64",
+                bundles: "nsis",
+              },
+              "darwin-arm64": {
+                runner: "macos-15",
+                target: "aarch64-apple-darwin",
+                runtime_platform: "darwin",
+                runtime_arch: "arm64",
+                bundles: "app,dmg",
+              },
+              "linux-x64": {
+                runner: "ubuntu-22.04",
+                target: "x86_64-unknown-linux-gnu",
+                runtime_platform: "linux",
+                runtime_arch: "x64",
+                bundles: "deb,appimage",
+              },
+            };
+            const mode = process.env.PLATFORMS;
+            const keys = mode === "daily" ? ["win32-x64", "darwin-arm64"] : [mode];
+            process.stdout.write(JSON.stringify({ include: keys.map((k) => all[k]) }));
+          ')"
+          echo "source_sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    environment: hot-update-${{ inputs.release_environment }}-build
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.source_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set macOS deployment target
+        if: matrix.runtime_platform == 'darwin'
+        run: echo 'MACOSX_DEPLOYMENT_TARGET=14.0' >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.22.0"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux build dependencies
+        if: matrix.runtime_platform == 'linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential curl file \
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev \
+            libwebkit2gtk-4.1-dev libxdo-dev patchelf wget
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          prefix-key: "qa-desktop-fast-v1-${{ matrix.target }}"
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Fetch single-platform Core artifact from workflow run (optional fast hand-off)
+        if: inputs.core_run_id != ''
+        id: core_artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          CORE_RUN_ID: ${{ inputs.core_run_id }}
+          PLATFORM: ${{ matrix.runtime_platform }}
+          ARCH: ${{ matrix.runtime_arch }}
+          CHANNEL: ${{ inputs.bundled_runtime_channel }}
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/core-runtime-$PLATFORM-$ARCH"
+          mkdir -p "$dest"
+          gh run download "$CORE_RUN_ID" \
+            --repo Eynzof/Hermes-CN-Core \
+            --name "runtime-$PLATFORM-$ARCH" \
+            --dir "$dest"
+          manifest="$dest/$CHANNEL-$PLATFORM-$ARCH.json"
+          archive="$dest/hermes-agent-cn-runtime-$PLATFORM-$ARCH.zip"
+          test -f "$manifest" && test -f "$archive"
+          echo "manifest=$manifest" >> "$GITHUB_OUTPUT"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve pinned runtime manifest
+        id: runtime_manifest
+        shell: bash
+        env:
+          RUNTIME_TAG: ${{ inputs.bundled_runtime_tag }}
+          RUNTIME_CHANNEL: ${{ inputs.bundled_runtime_channel }}
+          RUNTIME_PLATFORM: ${{ matrix.runtime_platform }}
+          RUNTIME_ARCH: ${{ matrix.runtime_arch }}
+          LOCAL_MANIFEST: ${{ steps.core_artifact.outputs.manifest }}
+        run: |
+          node - <<'NODE'
+          const fs = require("node:fs");
+          (async () => {
+            let bytes;
+            if (process.env.LOCAL_MANIFEST) {
+              bytes = fs.readFileSync(process.env.LOCAL_MANIFEST);
+            } else {
+              const tag = process.env.RUNTIME_TAG;
+              const url = `https://github.com/Eynzof/Hermes-CN-Core/releases/download/${encodeURIComponent(tag)}/${process.env.RUNTIME_CHANNEL}-${process.env.RUNTIME_PLATFORM}-${process.env.RUNTIME_ARCH}.json`;
+              const response = await fetch(url, { headers: { "User-Agent": "hermes-desktop-qa" } });
+              if (!response.ok) throw new Error(`runtime manifest HTTP ${response.status}`);
+              bytes = Buffer.from(await response.arrayBuffer());
+            }
+            const manifest = JSON.parse(bytes);
+            if (manifest.schemaVersion !== 2) throw new Error(`runtime schema ${manifest.schemaVersion} is not 2`);
+            for (const field of ["sourceRepo", "sourceCommit", "runtimeVersion", "kernelVersion", "runtimeRevision"]) {
+              if (manifest[field] === undefined || manifest[field] === "") throw new Error(`runtime manifest missing ${field}`);
+            }
+            for (const [key, value] of Object.entries({
+              source_repo: manifest.sourceRepo,
+              source_commit: manifest.sourceCommit,
+              runtime_version: manifest.runtimeVersion,
+              kernel_version: manifest.kernelVersion,
+              runtime_revision: manifest.runtimeRevision,
+            })) fs.appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
+          })().catch((error) => { console.error(error); process.exit(1); });
+          NODE
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.runtime_manifest.outputs.source_repo }}
+          ref: ${{ steps.runtime_manifest.outputs.source_commit }}
+          path: hermes-agent-cn-source
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Stage pinned bundled content
+        shell: bash
+        env:
+          LOCAL_MANIFEST: ${{ steps.core_artifact.outputs.manifest }}
+          LOCAL_ARTIFACT: ${{ steps.core_artifact.outputs.archive }}
+        run: |
+          set -euo pipefail
+          node scripts/stage-bundled-skills.mjs --source hermes-agent-cn-source
+          node scripts/stage-bundled-plugins.mjs --source hermes-agent-cn-source
+          stage_args=(
+            --repo Eynzof/Hermes-CN-Core
+            --tag "${{ inputs.bundled_runtime_tag }}"
+            --channel "${{ inputs.bundled_runtime_channel }}"
+            --platform "${{ matrix.runtime_platform }}"
+            --arch "${{ matrix.runtime_arch }}"
+          )
+          if [[ -n "${LOCAL_MANIFEST:-}" && -n "${LOCAL_ARTIFACT:-}" ]]; then
+            # Reuse the baked public key from src/process/runtime.rs for local Ed25519 verification.
+            pub_pem="$(node -e '
+              const fs = require("node:fs");
+              const src = fs.readFileSync("src/process/runtime.rs", "utf8");
+              const m = src.match(/-----BEGIN PUBLIC KEY-----[\s\S]*?-----END PUBLIC KEY-----/);
+              if (!m) throw new Error("baked public key not found");
+              process.stdout.write(m[0] + "\n");
+            ')"
+            export HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM_DEFAULT="$pub_pem"
+            stage_args+=(--local-manifest "$LOCAL_MANIFEST" --local-artifact "$LOCAL_ARTIFACT")
+          fi
+          node scripts/stage-bundled-runtime.mjs "${stage_args[@]}"
+          node scripts/stage-dashboard-web-dist.mjs --source hermes-agent-cn-source \
+            --runtime-zip "static/bundled-runtime/hermes-agent-cn-runtime-${{ matrix.runtime_platform }}-${{ matrix.runtime_arch }}.zip"
+
+      - name: Verify bundled macOS Runtime signatures
+        if: matrix.runtime_platform == 'darwin'
+        shell: bash
+        run: scripts/verify-macos-runtime-payload.sh "static/bundled-runtime/hermes-agent-cn-runtime-${{ matrix.runtime_platform }}-${{ matrix.runtime_arch }}.zip"
+
+      - name: Prepare macOS signing identity
+        if: matrix.runtime_platform == 'darwin'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$APPLE_CERTIFICATE" && test -n "$APPLE_CERTIFICATE_PASSWORD" && test -n "$APPLE_SIGNING_IDENTITY"
+          if [[ "${{ inputs.skip_macos_notarization }}" != "true" ]]; then
+            test -n "$APPLE_API_KEY" && test -n "$APPLE_API_PRIVATE_KEY"
+            mkdir -p "$RUNNER_TEMP/appstoreconnect/private_keys"
+            printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$RUNNER_TEMP/appstoreconnect/private_keys/AuthKey_${APPLE_API_KEY}.p8"
+            chmod 600 "$RUNNER_TEMP/appstoreconnect/private_keys/AuthKey_${APPLE_API_KEY}.p8"
+          fi
+          keychain_password="$(uuidgen)"
+          keychain="$RUNNER_TEMP/hermes-qa-signing.keychain-db"
+          certificate="$RUNNER_TEMP/hermes-qa-apple-certificate.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$certificate"
+          security import "$certificate" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain"
+          existing_keychains=()
+          while IFS= read -r existing_keychain; do
+            existing_keychains+=("$existing_keychain")
+          done < <(security list-keychains -d user | sed -E 's/^[[:space:]]*"//; s/"[[:space:]]*$//')
+          security list-keychains -d user -s "$keychain" "${existing_keychains[@]}"
+          security find-identity -v -p codesigning "$keychain"
+
+      - name: Build fast QA Tauri bundles (macOS)
+        if: matrix.runtime_platform == 'darwin'
+        shell: bash
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          HERMES_BAKED_UPDATE_CHANNEL: prototype
+          HERMES_BAKED_SHELL_UPDATE_ENDPOINT: ${{ vars.HOT_UPDATE_CONTROL_ENDPOINT }}
+        run: |
+          set -euo pipefail
+          test -n "$TAURI_SIGNING_PRIVATE_KEY"
+          pnpm exec tauri build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}"
+
+      - name: Build fast QA Tauri bundles (Windows / Linux)
+        if: matrix.runtime_platform != 'darwin'
+        shell: bash
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          HERMES_BAKED_UPDATE_CHANNEL: prototype
+          HERMES_BAKED_SHELL_UPDATE_ENDPOINT: ${{ vars.HOT_UPDATE_CONTROL_ENDPOINT }}
+        run: |
+          set -euo pipefail
+          test -n "$TAURI_SIGNING_PRIVATE_KEY"
+          args=(--target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}")
+          if [[ "${{ matrix.runtime_platform }}" == "win32" ]]; then
+            printf '{"bundle":{"windows":{"certificateThumbprint":null,"signCommand":null}}}\n' > windows-signing-config.json
+            args+=(--config windows-signing-config.json)
+          fi
+          pnpm exec tauri build "${args[@]}"
+
+      - name: Verify bundled runtime extraction with compiled release binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-smoke
+          bin="target/${{ matrix.target }}/release/hermes-agent-cn-desktop"
+          if [[ "${{ matrix.runtime_platform }}" == "win32" ]]; then
+            bin="${bin}.exe"
+          fi
+          "$bin" --verify-runtime-zip \
+            "${{ github.workspace }}/static/bundled-runtime/hermes-agent-cn-runtime-${{ matrix.runtime_platform }}-${{ matrix.runtime_arch }}.zip" \
+            --report release-smoke/runtime-zip-verify.json
+          cat release-smoke/runtime-zip-verify.json
+
+      - name: Package Windows portable build
+        if: matrix.runtime_platform == 'win32'
+        shell: bash
+        run: node scripts/package-portable-windows.mjs --target "${{ matrix.target }}"
+
+      - name: Notarize/staple macOS (when enabled) and package portable
+        if: matrix.runtime_platform == 'darwin'
+        shell: bash
+        env:
+          SKIP_NOTARIZATION: ${{ inputs.skip_macos_notarization }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_PATH: ${{ runner.temp }}/appstoreconnect/private_keys/AuthKey_${{ secrets.APPLE_API_KEY }}.p8
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          dmgs=(target/${{ matrix.target }}/release/bundle/dmg/*.dmg)
+          updaters=(target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz)
+          test ${#dmgs[@]} -eq 1 && test ${#updaters[@]} -eq 1
+          dmg="${dmgs[0]}"
+          updater="${updaters[0]}"
+          if [[ "$SKIP_NOTARIZATION" != "true" ]]; then
+            submit="$RUNNER_TEMP/notary-submit.json"
+            xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" \
+              --issuer "$APPLE_API_ISSUER" --wait --output-format json | tee "$submit"
+            test "$(node -p "JSON.parse(require('fs').readFileSync('$submit','utf8')).status")" = Accepted
+            xcrun stapler staple "$dmg"
+            xcrun stapler validate "$dmg"
+            app="target/${{ matrix.target }}/release/bundle/macos/Hermes Agent CN Desktop.app"
+            mount="$(mktemp -d)"
+            hdiutil attach "$dmg" -mountpoint "$mount" -nobrowse -quiet
+            rm -rf "$app"
+            ditto "$mount/Hermes Agent CN Desktop.app" "$app"
+            hdiutil detach "$mount" -quiet
+            xcrun stapler staple "$app"
+            xcrun stapler validate "$app"
+            rm -f "$updater" "$updater.sig"
+            tar -czf "$updater" -C "$(dirname "$app")" "$(basename "$app")"
+            pnpm exec tauri signer sign "$updater"
+          fi
+          node scripts/package-portable-macos.mjs --target "${{ matrix.target }}"
+
+      - name: Smoke test the Core inside the final macOS app
+        if: matrix.runtime_platform == 'darwin'
+        shell: bash
+        run: |
+          python3 scripts/release-runtime-smoke.py \
+            --app-root "target/${{ matrix.target }}/release/bundle/macos/Hermes Agent CN Desktop.app" \
+            --platform darwin --arch "${{ matrix.runtime_arch }}" \
+            --output "release-smoke/${{ matrix.runtime_platform }}-${{ matrix.runtime_arch }}.json"
+
+      - name: Collect verified per-platform QA bundle and receipt
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/collect-release-artifacts.mjs \
+            --platform "${{ matrix.runtime_platform }}" \
+            --arch "${{ matrix.runtime_arch }}" \
+            --target "${{ matrix.target }}" \
+            --runtime-tag "${{ inputs.bundled_runtime_tag }}" \
+            --desktop-sha "${{ needs.plan.outputs.source_sha }}" \
+            --output release-assets
+          node scripts/prepare-single-platform-release.mjs --root release-assets
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qa-desktop-${{ matrix.runtime_platform }}-${{ matrix.runtime_arch }}
+          path: release-assets/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

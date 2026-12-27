@@ -41,6 +41,18 @@ test("runtime tags route signed manifests and archives to the fixed Core reposit
   assert.equal(parseMirrorRoute("/other-v0.21.0-cn.14/asset.zip"), null);
 });
 
+test("ui tags route signed UI manifests and bundles to the fixed Desktop repository", () => {
+  for (const asset of ["prototype-darwin-arm64.json", "hermes-desktop-ui-1.0.7-qa.1.zip"]) {
+    const route = parseMirrorRoute(`/ui-v1.0.7-qa.1/${asset}`);
+    assert.deepEqual(route, { tag: "ui-v1.0.7-qa.1", asset, immutable: true });
+    assert.equal(
+      githubAssetUrl(route),
+      `https://github.com/Eynzof/Hermes-CN-Desktop/releases/download/ui-v1.0.7-qa.1/${asset}`,
+    );
+  }
+  assert.equal(parseMirrorRoute("/ui-latest/prototype-darwin-arm64.json"), null);
+});
+
 test("reads full object size from a range response", () => {
   assert.equal(responseSize(new Headers({ "content-range": "bytes 0-99/12345" })), 12345);
   assert.equal(responseSize(new Headers({ "content-length": "99" })), 99);

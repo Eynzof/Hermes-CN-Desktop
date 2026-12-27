@@ -20,7 +20,10 @@ if [[ -f "$payload" ]]; then
   fi
   runtime_dir="$tmp_dir/$runtime_root_name"
   if [[ ! -d "$runtime_dir" ]]; then
-    mapfile -t runtime_dirs < <(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d -name 'hermes-agent-cn-runtime-darwin-*' -print)
+    runtime_dirs=()
+    while IFS= read -r dir; do
+      runtime_dirs+=("$dir")
+    done < <(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d -name 'hermes-agent-cn-runtime-darwin-*' -print)
     if [[ "${#runtime_dirs[@]}" -eq 1 ]]; then
       runtime_dir="${runtime_dirs[0]}"
     fi
@@ -42,13 +45,22 @@ if find "$runtime_dir" -type d -name '*__hermes_framework_payload' -print -quit 
   exit 1
 fi
 
-is_macho() {
-  file "$1" | grep -q 'Mach-O'
-}
-
 verify_signature() {
   local path="$1"
   codesign --verify --strict "$path"
+}
+
+detect_jobs() {
+  local ncpu=4
+  if command -v sysctl >/dev/null 2>&1; then
+    ncpu="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+  fi
+  if [[ "$ncpu" -gt 8 ]]; then
+    ncpu=8
+  elif [[ "$ncpu" -lt 1 ]]; then
+    ncpu=1
+  fi
+  printf '%s\n' "$ncpu"
 }
 
 echo "Verifying bundled macOS runtime payload signatures."
@@ -81,16 +93,81 @@ while IFS= read -r -d '' framework; do
   fi
 done < <(find "$runtime_dir" -type d -name '*.framework' -print0)
 
+# Single-pass Mach-O inventory by 4-byte magic (avoids forking `file` on
+# thousands of .py/.json/.js files; disambiguates 0xCAFEBABE Java class files
+# via nfat_arch <= 32 and confirms ambiguous hits via `file`).
+macho_list="$(mktemp)"
+trap 'rm -f "$macho_list"; cleanup' EXIT
+
+python3 - "$runtime_dir" "$macho_list" <<'PY'
+import os
+import struct
+import subprocess
+import sys
+
+root, out_path = sys.argv[1], sys.argv[2]
+MACHO_THIN = {
+    b"\xfe\xed\xfa\xce",  # MH_MAGIC
+    b"\xce\xfa\xed\xfe",  # MH_CIGAM
+    b"\xfe\xed\xfa\xcf",  # MH_MAGIC_64
+    b"\xcf\xfa\xed\xfe",  # MH_CIGAM_64
+}
+MACHO_FAT = {
+    b"\xca\xfe\xba\xbe",  # FAT_MAGIC (also Java .class magic)
+    b"\xbe\xba\xfe\xca",  # FAT_CIGAM
+    b"\xca\xfe\xba\xbf",  # FAT_MAGIC_64
+    b"\xbf\xba\xfe\xca",  # FAT_CIGAM_64
+}
+
+confirmed = []
+ambiguous_fat = []
+
+for dirpath, _dirnames, filenames in os.walk(root):
+    for name in filenames:
+        full = os.path.join(dirpath, name)
+        if os.path.islink(full):
+            continue
+        try:
+            with open(full, "rb") as fh:
+                head = fh.read(8)
+        except OSError:
+            continue
+        if len(head) < 4:
+            continue
+        magic = head[:4]
+        if magic in MACHO_THIN:
+            confirmed.append(full)
+        elif magic in MACHO_FAT and len(head) >= 8:
+            # Java class files have version >= 45 in bytes 6..8; Mach-O fat
+            # binaries carry a small big-endian architecture count in bytes 4..8.
+            nfat = struct.unpack(">I", head[4:8])[0]
+            if 1 <= nfat <= 32:
+                ambiguous_fat.append(full)
+
+if ambiguous_fat:
+    proc = subprocess.run(
+        ["file", "-b", "--", *ambiguous_fat],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    for path_item, desc in zip(ambiguous_fat, proc.stdout.splitlines()):
+        if "Mach-O" in desc:
+            confirmed.append(path_item)
+
+confirmed.sort()
+with open(out_path, "wb") as out:
+    for item in confirmed:
+        out.write(item.encode("utf-8") + b"\0")
+PY
+
 macho_count=0
 while IFS= read -r -d '' path; do
-  if is_macho "$path"; then
-    verify_signature "$path"
-    macho_count=$((macho_count + 1))
-    if [[ "${path%/*}" == "$runtime_dir/_internal" && "${path##*/}" == libpython3.*.dylib ]]; then
-      interpreter_count=$((interpreter_count + 1))
-    fi
+  macho_count=$((macho_count + 1))
+  if [[ "${path%/*}" == "$runtime_dir/_internal" && "${path##*/}" == libpython3.*.dylib ]]; then
+    interpreter_count=$((interpreter_count + 1))
   fi
-done < <(find "$runtime_dir" -type f -print0)
+done < "$macho_list"
 
 if [[ "$macho_count" -eq 0 ]]; then
   echo "No Mach-O file found in bundled macOS runtime payload." >&2
@@ -102,4 +179,7 @@ if [[ "$interpreter_count" -eq 0 ]]; then
   exit 1
 fi
 
-echo "Verified $framework_count framework bundle(s) and $macho_count Mach-O file(s)."
+verify_jobs="$(detect_jobs)"
+xargs -0 -P "$verify_jobs" -n 1 codesign --verify --strict < "$macho_list"
+
+echo "Verified $framework_count framework bundle(s) and $macho_count Mach-O file(s) (jobs=$verify_jobs)."

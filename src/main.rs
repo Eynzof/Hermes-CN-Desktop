@@ -751,6 +751,10 @@ fn write_panic_record(
 }
 
 fn main() {
+    if let Some(code) = runtime::verify_runtime_zip_cli_if_requested() {
+        std::process::exit(code);
+    }
+
     #[cfg(windows)]
     if commands::app_update::run_windows_updater_helper_if_requested() {
         return;

@@ -72,4 +72,20 @@ test("Linux is included by default and can be left out of the candidate", () => 
   assert.equal(download.with.pattern, "${{ inputs.include_linux && 'release-*' || 'release-{win32,darwin}-*' }}");
   const finalize = draft.steps.find(step => step.run?.includes("finalize-release-record.mjs"));
   assert.equal(finalize.env.INCLUDE_LINUX, "${{ inputs.include_linux }}");
+  assert.equal(build.strategy.matrix, "${{ fromJSON(needs.preflight.outputs.matrix) }}");
+});
+
+test("release build scopes Apple secrets to macOS and verifies runtime zip without redundant debug cargo test", () => {
+  for (const step of build.steps) {
+    assert.ok(
+      !/\bcargo test\b/.test(step.run ?? ""),
+      `release build step ${step.name} should not trigger redundant debug cargo test`,
+    );
+    const hasAppleSecret = Object.values(step.env ?? {}).some(v => /secrets\.APPLE_/.test(String(v)));
+    if (hasAppleSecret) {
+      assert.equal(step.if, "matrix.runtime_platform == 'darwin'", `Apple secret leaked to non-macOS step ${step.name}`);
+    }
+  }
+  const verifyStep = build.steps.find(step => step.run?.includes("--verify-runtime-zip"));
+  assert.ok(verifyStep, "release build must verify runtime zip with compiled release binary");
 });

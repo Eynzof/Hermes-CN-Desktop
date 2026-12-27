@@ -1,11 +1,9 @@
 # Rust backend test suite for hermes-agent-cn-desktop.
 #
-# Runs on every PR and push to main. Separate workflow from
-# release-desktop.yml so a flaky test does not block tagged releases.
-#
-# Linux-only matrix: the test suite is platform-independent except for
-# prevent_sleep.rs (macOS only, gated behind cfg). Running on ubuntu
-# is faster + cheaper than the cross-platform matrix.
+# Runs on every PR and push to main. On pull requests that only touch frontend
+# or documentation files (no Rust/Cargo/Tauri/installer/workflow edits), skips
+# the heavy Linux apt + cargo clippy/test steps while keeping the `test` check
+# green so pure-UI PRs merge faster.
 
 name: rust-test
 
@@ -18,13 +16,61 @@ on:
       - main
       - "release/**"
 
+concurrency:
+  group: rust-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
+      - name: Detect Rust-relevant changes
+        id: changes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" != "pull_request" || -z "$BASE_SHA" || -z "$HEAD_SHA" ]]; then
+            echo "run_rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=""
+          for attempt in 1 2 3; do
+            if changed="$(gh api --paginate "repos/${REPO}/compare/${BASE_SHA}...${HEAD_SHA}" \
+              --jq '.files[]? | [.filename, .previous_filename // empty] | .[]')"; then
+              break
+            fi
+            if [[ "$attempt" == "3" ]]; then
+              echo "::warning::compare API failed after 3 attempts; failing open (running Rust tests)"
+              echo "run_rust=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 5
+          done
+          line_count="$(printf '%s\n' "$changed" | sed '/^$/d' | wc -l | tr -d ' ')"
+          if [[ "$line_count" -eq 0 || "$line_count" -ge 300 ]]; then
+            echo "Empty or capped diff ($line_count paths); failing open (running Rust tests)"
+            echo "run_rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Changed files:"
+          printf '%s\n' "$changed"
+          if printf '%s\n' "$changed" | grep -qE '^(src/|tests/|capabilities/|installer/|icons/|Cargo\.toml$|Cargo\.lock$|build\.rs$|tauri\.conf\.json$|\.github/workflows/rust-test\.yml$)'; then
+            echo "run_rust=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_rust=false" >> "$GITHUB_OUTPUT"
+            echo "No Rust/Tauri-relevant files changed; skipping Rust build and tests." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Install Linux build deps
+        if: steps.changes.outputs.run_rust == 'true'
         # Required by tauri-build (build.rs) — even cargo test compiles the
         # crate, which links against webkit/gtk via tauri's deps.
         run: |
@@ -38,19 +84,24 @@ jobs:
             patchelf
 
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.changes.outputs.run_rust == 'true'
         with:
           components: rustfmt, clippy
 
       - name: Cargo cache
+        if: steps.changes.outputs.run_rust == 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
 
       - name: cargo fmt
+        if: steps.changes.outputs.run_rust == 'true'
         run: cargo fmt --all -- --check
 
       - name: cargo clippy
+        if: steps.changes.outputs.run_rust == 'true'
         run: cargo clippy --all-targets -- -D warnings
 
       - name: cargo test
+        if: steps.changes.outputs.run_rust == 'true'
         run: cargo test --all-features --no-fail-fast

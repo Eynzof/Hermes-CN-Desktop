@@ -58,7 +58,7 @@ on:
         required: false
         type: string
       include_linux:
-        description: "候选包是否带 Linux；不勾选时仍会构建、冒烟 Linux，但不放进草稿"
+        description: "候选包是否带 Linux；不勾选时跳过 Linux 构建与冒烟，也不放进草稿"
         type: boolean
         default: true
         required: true
@@ -85,6 +85,7 @@ jobs:
       runtime_tag: ${{ steps.meta.outputs.runtime_tag }}
       runtime_channel: ${{ steps.meta.outputs.runtime_channel }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
+      matrix: ${{ steps.meta.outputs.matrix }}
     steps:
       - name: Reject incompatible manual draft inputs
         if: inputs.draft_mode == 'manual' && (inputs.action != 'build' || inputs.recovery_source_sha != '')
@@ -116,6 +117,7 @@ jobs:
           WINDOWS_SIGNING: ${{ inputs.windows_signing }}
           HOT_UPDATE_CONTROL_ENDPOINT: ${{ vars.HOT_UPDATE_CONTROL_ENDPOINT }}
           HOT_UPDATE_MIRROR_ORIGIN: ${{ vars.HOT_UPDATE_MIRROR_ORIGIN }}
+          INCLUDE_LINUX: ${{ inputs.include_linux }}
         run: |
           set -euo pipefail
           tag="$INPUT_TAG"
@@ -162,6 +164,55 @@ jobs:
             echo "runtime_tag=$runtime_tag"
             echo "runtime_channel=$INPUT_RUNTIME_CHANNEL"
             if [ "$channel" = stable ]; then echo "prerelease=false"; else echo "prerelease=true"; fi
+            matrix="$(node -e '
+              const includeLinux = process.env.INCLUDE_LINUX !== "false";
+              const entries = [
+                {
+                  runner: "windows-latest",
+                  cn19_manifest_sha256: "8ba08d226db250a0c8fb37ce232474eb693ca2ae9b0a4749eb1eeb416d05e526",
+                  pinned_runtime_zip_sha256: "390d1daf14cd30342dd7b1434e9e11852ab53c4fdeb777f7c53884b56165346a",
+                  pinned_runtime_zip_size: 225603663,
+                  target: "x86_64-pc-windows-msvc",
+                  runtime_platform: "win32",
+                  runtime_arch: "x64",
+                  bundles: "nsis",
+                },
+                {
+                  runner: "macos-15",
+                  cn19_manifest_sha256: "d2e4f0f3c850dd3296c3af3b2908b0d360b89e7f87508937b7e88f643a7e91ab",
+                  pinned_runtime_zip_sha256: "df6958d395f772a750799447db30ee7af73bc21e81c8059f25147ec98f48dcaf",
+                  pinned_runtime_zip_size: 218543024,
+                  target: "aarch64-apple-darwin",
+                  runtime_platform: "darwin",
+                  runtime_arch: "arm64",
+                  bundles: "app,dmg",
+                },
+                {
+                  runner: "macos-15-intel",
+                  cn19_manifest_sha256: "fa892b7370f9e798945b6b1cc1788468a4e22fda16d5700fba521466df42e2ef",
+                  pinned_runtime_zip_sha256: "b4c8d80aa4b4cb5816a4145c4b43661f309c6cec45ec3af4f129f89cebe75404",
+                  pinned_runtime_zip_size: 213531827,
+                  target: "x86_64-apple-darwin",
+                  runtime_platform: "darwin",
+                  runtime_arch: "x64",
+                  bundles: "app,dmg",
+                },
+              ];
+              if (includeLinux) {
+                entries.push({
+                  runner: "ubuntu-22.04",
+                  cn19_manifest_sha256: "b555cf96b2ae67f5b984b0676245c3917b53eb78369216f902ab3d739f3028f9",
+                  pinned_runtime_zip_sha256: "64d26ba4df432052f75dbd3ecc95bcdb6dfdc2f29ab9a9422f6fc98b3b45376d",
+                  pinned_runtime_zip_size: 288422655,
+                  target: "x86_64-unknown-linux-gnu",
+                  runtime_platform: "linux",
+                  runtime_arch: "x64",
+                  bundles: "deb,appimage",
+                });
+              }
+              process.stdout.write(JSON.stringify({ include: entries }));
+            ')"
+            echo "matrix=$matrix"
           } >> "$GITHUB_OUTPUT"
       - name: Validate version, compatibility matrix and generated files
         run: |
@@ -176,46 +227,13 @@ jobs:
     environment: hot-update-${{ inputs.release_environment }}-build
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - runner: windows-latest
-            cn19_manifest_sha256: 8ba08d226db250a0c8fb37ce232474eb693ca2ae9b0a4749eb1eeb416d05e526
-            pinned_runtime_zip_sha256: 390d1daf14cd30342dd7b1434e9e11852ab53c4fdeb777f7c53884b56165346a
-            pinned_runtime_zip_size: 225603663
-            target: x86_64-pc-windows-msvc
-            runtime_platform: win32
-            runtime_arch: x64
-            bundles: nsis
-          - runner: macos-15
-            cn19_manifest_sha256: d2e4f0f3c850dd3296c3af3b2908b0d360b89e7f87508937b7e88f643a7e91ab
-            pinned_runtime_zip_sha256: df6958d395f772a750799447db30ee7af73bc21e81c8059f25147ec98f48dcaf
-            pinned_runtime_zip_size: 218543024
-            target: aarch64-apple-darwin
-            runtime_platform: darwin
-            runtime_arch: arm64
-            bundles: app,dmg
-          - runner: macos-15-intel
-            cn19_manifest_sha256: fa892b7370f9e798945b6b1cc1788468a4e22fda16d5700fba521466df42e2ef
-            pinned_runtime_zip_sha256: b4c8d80aa4b4cb5816a4145c4b43661f309c6cec45ec3af4f129f89cebe75404
-            pinned_runtime_zip_size: 213531827
-            target: x86_64-apple-darwin
-            runtime_platform: darwin
-            runtime_arch: x64
-            bundles: app,dmg
-          - runner: ubuntu-22.04
-            cn19_manifest_sha256: b555cf96b2ae67f5b984b0676245c3917b53eb78369216f902ab3d739f3028f9
-            pinned_runtime_zip_sha256: 64d26ba4df432052f75dbd3ecc95bcdb6dfdc2f29ab9a9422f6fc98b3b45376d
-            pinned_runtime_zip_size: 288422655
-            target: x86_64-unknown-linux-gnu
-            runtime_platform: linux
-            runtime_arch: x64
-            bundles: deb,appimage
+      matrix: ${{ fromJSON(needs.preflight.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.preflight.outputs.source_sha }}
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
       - name: Set macOS deployment target
         if: matrix.runtime_platform == 'darwin'
@@ -240,6 +258,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
+          prefix-key: "desktop-release-v2-${{ matrix.target }}"
       - run: pnpm install --frozen-lockfile
 
       - name: Resolve pinned runtime manifest
@@ -326,12 +345,6 @@ jobs:
         if: inputs.recovery_source_sha
         shell: bash
         run: cmp "$RUNNER_TEMP/accepted-runtime-manifest.json" "static/bundled-runtime/stable-${{ matrix.runtime_platform }}-${{ matrix.runtime_arch }}.json"
-      - name: Verify bundled runtime extraction and anti-downgrade contract
-        shell: bash
-        env:
-          HERMES_RELEASE_RUNTIME_ZIP: ${{ github.workspace }}/static/bundled-runtime/hermes-agent-cn-runtime-${{ matrix.runtime_platform }}-${{ matrix.runtime_arch }}.zip
-          RUSTFLAGS: ${{ matrix.runtime_platform == 'win32' && format('-C link-arg=/MANIFEST:EMBED -C link-arg=/MANIFESTINPUT:{0}\installer\windows-test.manifest', github.workspace) || '' }}
-        run: cargo test --locked --all-features --lib release_runtime_zip_extracts_with_installer -- --ignored --nocapture
 
       - name: Prepare Windows Authenticode identity
         if: matrix.runtime_platform == 'win32'
@@ -412,7 +425,8 @@ jobs:
           TOOLS_ROOT: ${{ inputs.recovery_source_sha && 'recovery-tools' || '.' }}
         run: '"$TOOLS_ROOT/scripts/verify-macos-runtime-payload.sh" "static/bundled-runtime/hermes-agent-cn-runtime-${{ matrix.runtime_platform }}-${{ matrix.runtime_arch }}.zip"'
 
-      - name: Build signed Tauri bundles
+      - name: Build signed Tauri bundles (macOS)
+        if: matrix.runtime_platform == 'darwin'
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -425,11 +439,38 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$TAURI_SIGNING_PRIVATE_KEY"
+          pnpm exec tauri build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}"
+
+      - name: Build signed Tauri bundles (Windows / Linux)
+        if: matrix.runtime_platform != 'darwin'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          HERMES_BAKED_UPDATE_CHANNEL: ${{ needs.preflight.outputs.channel }}
+          HERMES_BAKED_SHELL_UPDATE_ENDPOINT: ${{ vars.HOT_UPDATE_CONTROL_ENDPOINT }}
+        run: |
+          set -euo pipefail
+          test -n "$TAURI_SIGNING_PRIVATE_KEY"
           args=(--target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}")
           if [ -f windows-signing-config.json ]; then
             args+=(--config windows-signing-config.json)
           fi
           pnpm exec tauri build "${args[@]}"
+
+      - name: Verify bundled runtime extraction with compiled release binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-smoke
+          bin="target/${{ matrix.target }}/release/hermes-agent-cn-desktop"
+          if [[ "${{ matrix.runtime_platform }}" == "win32" ]]; then
+            bin="${bin}.exe"
+          fi
+          "$bin" --verify-runtime-zip \
+            "${{ github.workspace }}/static/bundled-runtime/hermes-agent-cn-runtime-${{ matrix.runtime_platform }}-${{ matrix.runtime_arch }}.zip" \
+            --report release-smoke/runtime-zip-verify.json
+          cat release-smoke/runtime-zip-verify.json
 
       - name: Check out the macOS deployment audit from Core cn.19
         if: matrix.runtime_platform == 'darwin'
@@ -567,6 +608,7 @@ jobs:
         with:
           name: release-${{ matrix.runtime_platform }}-${{ matrix.runtime_arch }}
           path: release-assets/*
+          compression-level: 0
           if-no-files-found: error
           retention-days: 14
 
@@ -609,6 +651,7 @@ jobs:
         with:
           name: desktop-release-candidate
           path: release-assets/*
+          compression-level: 0
           if-no-files-found: error
           retention-days: 30
       - uses: actions/upload-artifact@v4

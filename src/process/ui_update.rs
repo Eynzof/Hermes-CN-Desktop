@@ -2,12 +2,12 @@
 //
 // The webview React app (`web/dist`) is normally embedded in the desktop
 // binary. This module adds an independent "UI channel": a signed manifest +
-// zip are downloaded, verified (Ed25519 over a 10-field payload reusing the
-// kernel's baked public key), extracted into the writable app-data tree under
-// `runtime_root()/ui/versions/<v>/`, smoke-checked, and activated atomically
-// by rewriting `ui/current.json`. The custom `hermesui:` URI scheme handler
-// (src/main.rs) serves that tree to the window, guarded by the signed
-// `appVersionFloor` gate and falling back to the embedded bundle.
+// zip are downloaded, verified (Ed25519 over a 10-field payload using the
+// dedicated UI public key — decoupled from Core's runtime signing key),
+// extracted into the writable app-data tree under `runtime_root()/ui/versions/<v>/`,
+// smoke-checked, and activated atomically by rewriting `ui/current.json`. The custom
+// `hermesui:` URI scheme handler (src/main.rs) serves that tree to the window,
+// guarded by the signed `appVersionFloor` gate and falling back to the embedded bundle.
 //
 // The kernel track (runtime.rs) is untouched; ~90% of the primitives
 // (extract_zip guards, sha256, Ed25519 verification, safe version segments,
@@ -41,6 +41,16 @@ const UI_MANIFEST_FILE: &str = "manifest.json";
 const UI_FALLBACK_MANIFEST_BASE_URL: &str = "https://desktop.hermesagent.org.cn/ui";
 const UI_BAKED_MANIFEST_BASE_URL: Option<&str> = option_env!("HERMES_UI_UPDATE_BASE_URL_DEFAULT");
 const UI_BAKED_MANIFEST_CHANNEL: Option<&str> = option_env!("HERMES_UI_UPDATE_CHANNEL_DEFAULT");
+const UI_BAKED_PUBLIC_KEY_PEM: Option<&str> =
+    option_env!("HERMES_UI_UPDATE_PUBLIC_KEY_PEM_DEFAULT");
+/// Dedicated production Ed25519 public key for Track B UI manifests signed by
+/// `Eynzof/Hermes-CN-Desktop`'s `UI_SIGN_PRIVATE_KEY_PEM` secret (decoupled from
+/// Core's `RUNTIME_SIGN_PRIVATE_KEY_PEM` so UI and Core keys rotate independently).
+const UI_FALLBACK_PUBLIC_KEY_PEM: &str = concat!(
+    "-----BEGIN PUBLIC KEY-----\n",
+    "MCowBQYDK2VwAyEAEUkmxnTu6AjZ9KtuxGYwK28Pn+/O0d8CQoeEiTQdCaY=\n",
+    "-----END PUBLIC KEY-----\n"
+);
 const UI_MANIFEST_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const UI_ARTIFACT_HTTP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Extra staging marker so concurrent installs (guarded by the command layer)
@@ -302,10 +312,37 @@ pub(crate) fn ui_signature_payload(manifest: &UiUpdateManifest) -> Vec<u8> {
     .into_bytes()
 }
 
-/// Verify the UI manifest signature with the same configured public key the
-/// kernel track trusts (env > baked > fallback, see runtime.rs).
+/// Resolve the Ed25519 public key PEM used to verify Track B UI manifests.
+/// Cascade (highest first):
+///   1. `HERMES_UI_UPDATE_PUBLIC_KEY_PEM` (explicit UI runtime override)
+///   2. `HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM` (legacy/shared test & dev override)
+///   3. `HERMES_UI_UPDATE_PUBLIC_KEY_PEM_DEFAULT` (compile-time override)
+///   4. `UI_FALLBACK_PUBLIC_KEY_PEM` (dedicated Track B production UI public key)
+pub(crate) fn configured_ui_public_key() -> Option<String> {
+    if let Ok(direct) = std::env::var("HERMES_UI_UPDATE_PUBLIC_KEY_PEM") {
+        let trimmed = direct.trim().to_string();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
+    if let Ok(legacy) = std::env::var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM") {
+        let trimmed = legacy.trim().to_string();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
+    if let Some(baked) = UI_BAKED_PUBLIC_KEY_PEM {
+        let trimmed = baked.trim().to_string();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
+    Some(UI_FALLBACK_PUBLIC_KEY_PEM.to_string())
+}
+
+/// Verify the UI manifest signature with the configured UI public key.
 pub fn verify_ui_signature(manifest: &UiUpdateManifest) -> Result<(), String> {
-    let public_key_pem = runtime::configured_public_key()
+    let public_key_pem = configured_ui_public_key()
         .ok_or_else(|| "UI update public key is not configured".to_string())?;
     let payload = ui_signature_payload(manifest);
     runtime::verify_payload_signature(&payload, &manifest.signature, &public_key_pem)
@@ -1319,6 +1356,32 @@ mod tests {
         restore_env("HERMES_UI_UPDATE_MANIFEST_URL", &old_manifest);
         restore_env("HERMES_UI_UPDATE_BASE_URL", &old_base);
         restore_env("HERMES_UI_UPDATE_CHANNEL", &old_channel);
+    }
+
+    #[test]
+    #[serial]
+    fn configured_ui_public_key_uses_dedicated_default_and_respects_ui_env_override() {
+        let old_ui = std::env::var("HERMES_UI_UPDATE_PUBLIC_KEY_PEM").unwrap_or_default();
+        let old_rt = std::env::var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM").unwrap_or_default();
+        std::env::remove_var("HERMES_UI_UPDATE_PUBLIC_KEY_PEM");
+        std::env::remove_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM");
+
+        let default_key = configured_ui_public_key().expect("default UI public key");
+        assert!(
+            default_key.contains("MCowBQYDK2VwAyEAEUkmxnTu6AjZ9KtuxGYwK28Pn+/O0d8CQoeEiTQdCaY=")
+        );
+        assert_ne!(Some(default_key), runtime::configured_public_key());
+
+        let (_, rt_pem) = test_keypair();
+        std::env::set_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", &rt_pem);
+        assert_eq!(configured_ui_public_key().as_deref(), Some(rt_pem.trim()));
+
+        let (_, ui_pem) = test_keypair();
+        std::env::set_var("HERMES_UI_UPDATE_PUBLIC_KEY_PEM", &ui_pem);
+        assert_eq!(configured_ui_public_key().as_deref(), Some(ui_pem.trim()));
+
+        restore_env("HERMES_UI_UPDATE_PUBLIC_KEY_PEM", &old_ui);
+        restore_env("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", &old_rt);
     }
 
     fn restore_env(key: &str, prev: &str) {
