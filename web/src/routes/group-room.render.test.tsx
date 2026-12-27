@@ -791,10 +791,29 @@ describe("群聊服务接管之前的话题（内核 cn.4 接不上，接上去�
 
   it("群成员容器只包含成员胶囊按钮，「群设置」按钮作为同级兄弟位于其外部", () => {
     const { container } = renderRoom();
-    const memberButtons = container.querySelectorAll('[aria-label="群成员"] button');
+    const header = screen.getByTestId("group-frosted-header");
+    expect(header.textContent).toContain("测试群");
+    expect(header.textContent).toContain("2 位成员");
+    const memberButtons = header.querySelectorAll('[aria-label="群成员"] button');
     expect(memberButtons).toHaveLength(room.members.length);
     const settingsBtn = screen.getByRole("button", { name: "群设置" });
     expect(settingsBtn).toBeTruthy();
     expect(settingsBtn.closest('[aria-label="群成员"]')).toBeNull();
+    expect(settingsBtn.closest('[data-testid="group-frosted-header"]')).toBe(header);
+    // 根容器挂载动态顶栏高度变量，确保滚动留白与毛玻璃顶栏同步
+    const main = container.querySelector("main") as HTMLElement;
+    expect(main.style.getPropertyValue("--h-group-header-h")).toMatch(/^\d+px$/);
+  });
+
+  it("组长分配模式下在成员胶囊中显示「组长」徽标，且点击成员胶囊仍弹资料卡", () => {
+    h.state = {
+      ...okState(),
+      data: { room, context: { routing: "lead", lead_member_id: "alice" } },
+    };
+    renderRoom();
+    const leadBtn = screen.getByRole("button", { name: /研究员.*组长/ });
+    expect(leadBtn).toBeTruthy();
+    fireEvent.click(leadBtn);
+    expect(screen.getByRole("dialog", { name: "研究员 资料卡" })).toBeTruthy();
   });
 });

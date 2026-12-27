@@ -240,3 +240,106 @@ describe("群聊时间线里的附件和排队", () => {
     }
   });
 });
+
+describe("群聊时间线的工具调用卡片（对齐主对话 ToolActivity）", () => {
+  afterEach(cleanup);
+
+  it("精简历史工具记录（patch / Web Search）渲染为可折叠中文工具链，不再出现原始灰胶囊", () => {
+    renderTimeline({
+      items: [
+        {
+          type: "member",
+          key: "m-tools-compact",
+          seq: 10,
+          memberId: "alice",
+          name: "档案官",
+          handle: "archivist",
+          text: "已整理完评审纪要。",
+          at: 1_800_000_010,
+          threadId: "t-tools",
+          tools: [
+            { name: "patch", status: "ok" },
+            { name: "Web Search", status: "ok" },
+          ],
+        },
+      ],
+    });
+
+    // 不再渲染旧版原始 AiToolsIcon 灰胶囊
+    expect(document.querySelector('[data-hermes-icon="ai-tools"]')).toBeNull();
+
+    const summaryBtn = screen.getByRole("button", { name: /运行了 2 个工具/ });
+    expect(summaryBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(summaryBtn.textContent).toContain("1 次文件修改");
+    expect(summaryBtn.textContent).toContain("1 次搜索");
+
+    fireEvent.click(summaryBtn);
+    expect(summaryBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("修改文件")).toBeTruthy();
+    expect(screen.getByText("网页搜索")).toBeTruthy();
+
+    fireEvent.click(summaryBtn);
+    expect(summaryBtn.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("携带详细参数/结果/耗时的工具记录支持二级展开查看详情与错误提示", () => {
+    renderTimeline({
+      items: [
+        {
+          type: "member",
+          key: "m-tools-rich",
+          seq: 11,
+          memberId: "alice",
+          name: "档案官",
+          handle: "archivist",
+          text: "已归档文档，但检索步骤报错。",
+          at: 1_800_000_011,
+          threadId: "t-tools",
+          tools: [
+            {
+              id: "tool-1",
+              name: "patch",
+              status: "ok",
+              arguments: { path: "docs/review.md", old_string: "旧结论", new_string: "99 元/月定稿" },
+              summary: JSON.stringify({ success: true, bytes_written: 128 }),
+              durationMs: 620,
+            },
+            {
+              id: "tool-2",
+              name: "web_search",
+              status: "error",
+              arguments: { query: "竞品定价" },
+              error: "上游搜索超时",
+              durationMs: 1200,
+            },
+          ],
+        },
+      ],
+    });
+
+    // 折叠态即暴露失败摘要和总耗时
+    const summaryBtn = screen.getByRole("button", { name: /运行了 2 个工具，1 个失败/ });
+    expect(summaryBtn.textContent).toContain("1.8s");
+    expect(screen.getByRole("alert").textContent).toContain("上游搜索超时");
+
+    // 展开工具链并查看 patch 详情
+    fireEvent.click(summaryBtn);
+    const patchRow = screen.getByRole("button", { name: /修改文件/ });
+    expect(patchRow.textContent).toContain("docs/review.md");
+    expect(patchRow.textContent).toContain("0.6s");
+    fireEvent.click(patchRow);
+    expect(screen.getByText("路径")).toBeTruthy();
+    expect(screen.getAllByText("docs/review.md").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("128 字节")).toBeTruthy();
+    expect(screen.getByText(/- 旧结论/)).toBeTruthy();
+    expect(screen.getByText(/\+ 99 元\/月定稿/)).toBeTruthy();
+  });
+
+  it("成员正在执行工具时，实时状态行显示中文化语义动作", () => {
+    renderTimeline({
+      items: [],
+      live: new Map([["alice", { phase: "working", tool: "Web Search" }]]),
+    });
+    expect(screen.getByText("正在网页搜索…")).toBeTruthy();
+  });
+});

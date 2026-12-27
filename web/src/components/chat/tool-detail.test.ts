@@ -26,6 +26,8 @@ describe("toolSemanticMeta & formatToolRowSummary", () => {
     expect(toolSemanticMeta("memory")).toEqual({ kind: "memory", label: "记忆" });
     expect(toolSemanticMeta("search_files")).toEqual({ kind: "search", label: "搜索" });
     expect(toolSemanticMeta("web_search")).toEqual({ kind: "search", label: "网页搜索" });
+    expect(toolSemanticMeta("Web Search")).toEqual({ kind: "search", label: "网页搜索" });
+    expect(toolSemanticMeta("web")).toEqual({ kind: "web", label: "读取网页" });
     expect(toolSemanticMeta("custom_mcp_tool")).toEqual({ kind: "generic", label: "custom mcp tool" });
   });
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import {
@@ -10,6 +10,7 @@ import {
 import type { GroupRoomMember } from "@hermes/protocol";
 import { TopBar } from "@/components/top-bar/top-bar";
 import { AgentDialogsProvider } from "@/components/bots/agent-profile-card";
+import { onWindowDragMouseDown } from "@/lib/window-drag";
 import { GroupComposer, type GroupComposerHandle } from "@/components/group-chat/group-composer";
 import { GroupPendingActions } from "@/components/group-chat/group-pending-actions";
 import { GroupSettingsDialog } from "@/components/group-chat/group-settings-dialog";
@@ -109,16 +110,18 @@ function MemberChip({
           className={s.memberChip}
           data-phase={status?.phase ?? "idle"}
           data-handle={member.handle}
-          title={`查看 ${name} 的资料`}
+          title={`查看 ${name} 的资料（可 @ 成员或发消息）`}
         >
-          <GroupMemberAvatar
-            member={member}
-            size={20}
-            state={blobState}
-            tier={isWorking ? "hero" : "interactive"}
-            trackRef={chipRef}
-          />
-          <span>{name}</span>
+          <span className={s.memberAvatarWrap} aria-hidden="true">
+            <GroupMemberAvatar
+              member={member}
+              size={24}
+              state={blobState}
+              tier={isWorking ? "hero" : "interactive"}
+              trackRef={chipRef}
+            />
+          </span>
+          <span className={s.memberName}>{name}</span>
           {lead ? <span className={s.leadBadge}>组长</span> : null}
           {status ? <span className={s.dot} aria-label={status.phase === "working" ? "正在回复" : "排队中"} /> : null}
         </button>
@@ -140,6 +143,8 @@ function GroupRoom() {
   const bodyRef = useRef<HTMLDivElement>(null);
   const composerDockRef = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const [headerHeight, setHeaderHeight] = useState(100);
   const stick = useRef(true);
   const handleComposerInsetChange = useCallback(() => {
     const el = scroller.current;
@@ -238,6 +243,21 @@ function GroupRoom() {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [items.length, live]);
+
+  // 动态量测毛玻璃顶栏高度（多成员换行时自动同步 scroll-padding-top 与正文顶部留白，避免遮挡）。
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const next = Math.ceil(el.getBoundingClientRect().height);
+      if (next > 0) setHeaderHeight((prev) => (Math.abs(prev - next) >= 2 ? next : prev));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [members.length]);
 
   const run = useCallback(async (job: () => Promise<unknown>) => {
     setActionError("");
@@ -403,45 +423,66 @@ function GroupRoom() {
     setReply(null);
   };
 
+  const pageStyle = {
+    "--h-group-header-h": `${headerHeight}px`,
+  } as CSSProperties;
+
   return (
-    <main className={s.page}>
-      <TopBar
-        title={
-          <span className={s.title}>
-            <button type="button" className={s.back} aria-label="返回群聊列表" onClick={() => navigate("/groups")}>
+    <main className={s.page} style={pageStyle}>
+      <header
+        ref={headerRef}
+        className={s.frostedHeader}
+        data-testid="group-frosted-header"
+      >
+        <div className={s.frostedBackdrop} aria-hidden="true" />
+        <div
+          className={s.headerTop}
+          data-window-drag
+          onMouseDown={onWindowDragMouseDown}
+        >
+          <div className={s.titleGroup}>
+            <button
+              type="button"
+              className={s.back}
+              aria-label="返回群聊列表"
+              data-no-drag
+              onClick={() => navigate("/groups")}
+            >
               <CtrlChevronLeftIcon size={16} />
             </button>
-            <span className={s.titleText} title={room.name}>
+            <h1 className={s.titleText} title={room.name}>
               {room.name}
+            </h1>
+            <span className={s.sub} title={`${members.length} 位成员 · ${ROUTING_LABELS[routing].title}`}>
+              {`${members.length} 位成员 · ${ROUTING_LABELS[routing].title}`}
             </span>
-          </span>
-        }
-        sub={`${members.length} 位成员 · ${ROUTING_LABELS[routing].title}`}
-      />
-
-      <div className={s.memberBar}>
-        <div className={s.memberList} aria-label="群成员">
-          {members.map((member) => (
-            <MemberChip
-              key={member.member_id}
-              member={member}
-              status={live.get(member.member_id)}
-              lead={routing === "lead" && state.data?.context?.lead_member_id === member.member_id}
-              onMention={mention}
-              onError={setActionError}
-            />
-          ))}
+          </div>
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          className={s.memberSettings}
-          leadingIcon={<UiSlidersIcon size={12} />}
-          onClick={() => setSettingsOpen(true)}
-        >
-          群设置
-        </Button>
-      </div>
+
+        <div className={s.memberBar} data-no-drag>
+          <div className={s.memberList} aria-label="群成员">
+            {members.map((member) => (
+              <MemberChip
+                key={member.member_id}
+                member={member}
+                status={live.get(member.member_id)}
+                lead={routing === "lead" && state.data?.context?.lead_member_id === member.member_id}
+                onMention={mention}
+                onError={setActionError}
+              />
+            ))}
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            className={s.memberSettings}
+            leadingIcon={<UiSlidersIcon size={12} />}
+            onClick={() => setSettingsOpen(true)}
+          >
+            群设置
+          </Button>
+        </div>
+      </header>
 
       <div ref={bodyRef} className={s.body} data-part="group-chat-body">
         <div

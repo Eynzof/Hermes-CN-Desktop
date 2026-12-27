@@ -1,5 +1,7 @@
 .page {
   --conversation-max-width: 780px;
+  --h-group-header-h: 100px;
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -25,19 +27,78 @@
   gap: 8px;
 }
 
-/* 标题栏和普通对话页一样按基线排：群名和后面的灰色副标题落在同一条基线上。
-   返回按钮没有文字，不参与基线（居中放），整个标题的基线取自群名。 */
-.title {
+/* 对齐单聊 ChatFrostedHeader 的通栏毛玻璃顶栏：整合群标题行、柔和成员胶囊条与「群设置」。 */
+.frostedHeader {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  pointer-events: none;
+  user-select: none;
+}
+
+.frostedBackdrop {
+  position: absolute;
+  inset: 0 0 -20px 0;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    var(--h-bg-canvas) 0%,
+    var(--h-bg-canvas) 76%,
+    color-mix(in srgb, var(--h-bg-canvas) 82%, transparent) 86%,
+    color-mix(in srgb, var(--h-bg-canvas) 32%, transparent) 94%,
+    transparent 100%
+  );
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  -webkit-mask-image: linear-gradient(to bottom, var(--h-bg-canvas) 0%, var(--h-bg-canvas) 84%, transparent 100%);
+  mask-image: linear-gradient(to bottom, var(--h-bg-canvas) 0%, var(--h-bg-canvas) 84%, transparent 100%);
+}
+
+.headerTop {
+  position: relative;
+  z-index: 1;
+  height: 48px;
+  padding: 0 calc(var(--h-floating-toolbar-w, 220px) + 24px) 0 20px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  pointer-events: auto;
+  -webkit-app-region: drag;
+}
+
+.titleGroup {
+  flex: 1 1 auto;
+  min-width: 0;
   display: inline-flex;
   align-items: baseline;
-  gap: 4px;
-  min-width: 0;
-  max-width: 100%;
+  gap: 8px;
+  overflow: hidden;
 }
 
 .titleText {
+  flex: 0 1 auto;
   min-width: 0;
-  /* 截断要 overflow: hidden；行高留出余量，括号和字母的下伸部分不被裁掉。 */
+  margin: 0;
+  font-family: var(--h-font-ui);
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--h-text);
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sub {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 240px;
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  color: var(--h-text-3);
   line-height: 1.4;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -50,20 +111,31 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   padding: 0;
-  border: none;
+  border: 0;
+  border-radius: var(--h-radius-sm);
   background: transparent;
   color: var(--h-text-3);
   cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 .back:hover {
+  background: var(--h-fill-subtle);
   color: var(--h-text);
 }
 
+.back:focus-visible {
+  outline: var(--h-focus-outline);
+  outline-offset: -1px;
+}
+
 .memberBar {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -72,7 +144,9 @@
   max-width: var(--conversation-max-width);
   box-sizing: border-box;
   margin: 0 auto;
-  padding: 8px 28px 4px;
+  padding: 4px 28px 12px;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
 }
 
 .memberList {
@@ -87,6 +161,17 @@
 .memberSettings {
   margin-left: auto;
   flex-shrink: 0;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--h-radius-pill);
+  border-color: var(--h-line);
+  background: color-mix(in srgb, var(--h-bg-elevated) 96%, transparent);
+  box-shadow: var(--h-shadow-rest);
+}
+
+.memberSettings:hover {
+  border-color: var(--h-line-strong);
+  background: var(--h-bg-elevated);
 }
 
 .memberChip {
@@ -94,23 +179,55 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 8px 4px 4px;
-  border: 1px solid var(--h-line-soft);
-  background: transparent;
+  height: 32px;
+  padding: 0 12px 0 4px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-pill);
+  background: color-mix(in srgb, var(--h-bg-elevated) 96%, transparent);
+  box-shadow: var(--h-shadow-rest);
   color: var(--h-text-2);
   font-family: var(--h-font-cn);
   font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
   cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease;
 }
 
-.memberChip:hover {
-  border-color: var(--h-line);
+.memberChip:hover,
+.memberChip[data-state="open"] {
+  border-color: var(--h-line-strong);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-raised);
   color: var(--h-text);
+}
+
+.memberChip:focus-visible {
+  outline: var(--h-focus-outline);
+  outline-offset: 2px;
 }
 
 .memberChip[data-phase="working"] {
-  border-color: var(--h-accent-border, var(--h-accent));
+  border-color: var(--h-accent-border);
+  background: var(--h-bg-elevated);
   color: var(--h-text);
+}
+
+.memberAvatarWrap {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.memberName {
+  white-space: nowrap;
 }
 
 .replyChip {
@@ -118,8 +235,10 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  padding: 4px 8px;
+  margin-bottom: 8px;
+  padding: 8px 12px;
   border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-soft);
   color: var(--h-text-3);
   font-family: var(--h-font-cn);
@@ -141,35 +260,49 @@
 
 .replyCancel {
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
   margin-left: auto;
   padding: 0;
   border: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-3);
   cursor: pointer;
 }
 
 .replyCancel:hover {
+  background: var(--h-fill-subtle);
   color: var(--h-text);
 }
 
 .leadBadge {
-  padding: 0 4px;
-  border: 1px solid var(--h-line);
-  color: var(--h-text-3);
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-pill);
+  background: var(--h-bg-chip);
+  color: var(--h-text-2);
   font-size: 10px;
+  font-weight: 550;
+  line-height: 1;
 }
 
 .dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--h-text-3);
+  flex: 0 0 auto;
+  width: var(--h-status-dot-size);
+  height: var(--h-status-dot-size);
+  border-radius: var(--h-radius-pill);
+  background: var(--h-text-4);
 }
 
 .memberChip[data-phase="working"] .dot {
-  background: var(--h-accent);
-  animation: groupDotPulse 1.2s ease-in-out infinite;
+  background: var(--h-status-success-dot);
+  animation: groupDotPulse 1.4s ease-in-out infinite;
 }
 
 @keyframes groupDotPulse {
@@ -197,6 +330,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scroll-padding-top: calc(var(--h-group-header-h, 100px) + 16px);
   scroll-padding-bottom: var(--h-timeline-bottom-inset, 0px);
   scrollbar-gutter: stable both-edges;
 }
@@ -210,11 +344,11 @@
   max-width: var(--conversation-max-width);
   box-sizing: border-box;
   margin: 0 auto;
-  padding: 0 28px calc(var(--h-timeline-bottom-inset, 0px) + 28px);
+  padding: calc(var(--h-group-header-h, 100px) + 16px) 28px calc(var(--h-timeline-bottom-inset, 0px) + 28px);
 }
 
 .intro {
-  padding: 32px 0 0;
+  padding: 24px 0 0;
   color: var(--h-text-3);
   font-size: 13px;
   line-height: 1.7;
@@ -278,6 +412,7 @@
   margin-bottom: 8px;
   padding: 8px 12px;
   border: 1px solid var(--h-warn-border, var(--h-line));
+  border-radius: var(--h-radius-md);
   background: var(--h-warn-soft, var(--h-bg-soft));
   color: var(--h-text);
   font-size: 12px;
@@ -286,4 +421,13 @@
 .error {
   border-color: var(--h-err-border, var(--h-err));
   background: var(--h-err-soft, var(--h-bg-soft));
+}
+
+@media (max-width: 720px) {
+  .memberBar,
+  .column,
+  .composerArea {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
 }
