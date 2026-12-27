@@ -291,12 +291,16 @@ export function completeToolPart(
     typeof duration === "number" && Number.isFinite(duration) && duration >= 0 && tool.startedAt
       ? tool.startedAt + duration * 1000
       : now;
+  const effectiveName = typeof payload.name === "string" && payload.name ? payload.name : tool.name;
+  const isPublishArtifact = effectiveName.trim().toLowerCase() === "publish_artifact";
   const output =
-    typeof payload.inline_diff === "string"
-      ? payload.inline_diff
-      : typeof payload.summary === "string"
-        ? payload.summary
-        : tool.output;
+    isPublishArtifact && payload.result !== undefined
+      ? payload.result
+      : typeof payload.inline_diff === "string"
+        ? payload.inline_diff
+        : typeof payload.summary === "string"
+          ? payload.summary
+          : tool.output;
 
   const errorText =
     typeof payload.error === "string" && payload.error.trim()
@@ -305,6 +309,7 @@ export function completeToolPart(
 
   return {
     ...tool,
+    ...(tool.input === undefined && payload.args !== undefined ? { input: payload.args } : {}),
     state: errorText || payload.error === true ? "error" : "done",
     output,
     errorText,

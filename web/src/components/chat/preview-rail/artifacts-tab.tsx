@@ -43,8 +43,9 @@ export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
     if (prevSessionIdRef.current !== persistentSessionId) {
       prevSessionIdRef.current = persistentSessionId;
       setScope("session");
+      setSelection(null);
     }
-  }, [persistentSessionId]);
+  }, [persistentSessionId, setSelection]);
 
   // If the user clicks an inline ArtifactCard in chat while browsing "all",
   // bring focus back to "session" so the clicked card previews immediately.
@@ -78,27 +79,17 @@ export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
   const activeListQuery = scope === "all" ? allListQuery : sessionListQuery;
   const visibleItems = scope === "all" ? allItems : sessionItems;
 
-  // Resolve persisted slug within the active scope so switching between
-  // "session" and "all" (or switching chats) never leaves an orphaned slug.
+  // Always honor an explicit `selection.slug` (e.g. clicking an inline
+  // `PublishedArtifactCard` or `ArtifactCard`) even before the list query
+  // finishes refetching the newly published item. Session switches clear stale
+  // selections above, and switching scope back to "session" drops foreign slugs
+  // in `handleScopeChange`.
   const matchedPersistedSlug = useMemo(() => {
-    if (scope === "all") {
-      if (!selection?.slug) return null;
-      if (allListQuery.isLoading || allItems.some((item) => item.slug === selection.slug)) {
-        return selection.slug;
-      }
-      return null;
+    if (selection?.slug) {
+      return selection.slug;
     }
 
-    if (selection?.slug) {
-      if (
-        sessionListQuery.isLoading ||
-        Boolean(selection.inlineDraft) ||
-        sessionItems.some((item) => item.slug === selection.slug)
-      ) {
-        return selection.slug;
-      }
-      return null;
-    }
+    if (scope === "all") return null;
 
     const draft = selection?.inlineDraft;
     if (!draft) return null;
@@ -106,7 +97,7 @@ export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
       (item) => item.title === draft.title && item.kind === draft.kind,
     );
     return match?.slug ?? null;
-  }, [allItems, allListQuery.isLoading, scope, selection, sessionItems, sessionListQuery.isLoading]);
+  }, [scope, selection, sessionItems]);
 
   const activeInlineDraft =
     scope === "session" && !matchedPersistedSlug && selection?.inlineDraft
@@ -122,6 +113,26 @@ export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
   const detailQuery = useArtifactDetail(activeSlug, {
     enabled: capabilities.artifactsSupported && Boolean(activeSlug),
   });
+
+  // When a newly published artifact is clicked before the list query has
+  // refetched, trigger a one-shot background refresh so the picker catches up.
+  const refetchedSlugKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const slug = selection?.slug;
+    if (!slug || !capabilities.artifactsSupported) return;
+    if (visibleItems.some((item) => item.slug === slug)) return;
+    const key = `${scope}:${persistentSessionId}:${slug}`;
+    if (refetchedSlugKeyRef.current === key) return;
+    refetchedSlugKeyRef.current = key;
+    void activeListQuery.refetch();
+  }, [
+    activeListQuery,
+    capabilities.artifactsSupported,
+    persistentSessionId,
+    scope,
+    selection?.slug,
+    visibleItems,
+  ]);
 
   // Keep atom in sync when auto-selecting the first artifact in the active scope.
   useEffect(() => {
@@ -155,7 +166,16 @@ export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
     ? `/artifacts?slug=${encodeURIComponent(activeSlug)}`
     : "/artifacts";
 
-  const showPicker = visibleItems.length > 0 || Boolean(activeInlineDraft);
+  const focusedFallbackOption =
+    activeSlug &&
+    detailQuery.data &&
+    detailQuery.data.slug === activeSlug &&
+    !visibleItems.some((item) => item.slug === activeSlug)
+      ? detailQuery.data
+      : null;
+
+  const showPicker =
+    visibleItems.length > 0 || Boolean(activeInlineDraft) || Boolean(focusedFallbackOption);
 
   return (
     <div className={s.root} data-testid="preview-rail-artifacts-tab" data-scope={scope}>
@@ -210,6 +230,11 @@ export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
             >
               {activeInlineDraft ? (
                 <option value="__inline__">{`[临时] ${activeInlineDraft.title}`}</option>
+              ) : null}
+              {focusedFallbackOption ? (
+                <option value={focusedFallbackOption.slug}>
+                  {`[${ARTIFACT_KIND_LABELS[focusedFallbackOption.kind]}] ${focusedFallbackOption.title} (v${focusedFallbackOption.current_version})`}
+                </option>
               ) : null}
               {visibleItems.map((item) => (
                 <option key={item.slug} value={item.slug}>
