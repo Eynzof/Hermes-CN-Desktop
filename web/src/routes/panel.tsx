@@ -55,6 +55,7 @@ export function PanelRoute() {
   const { data, isLoading } = useSessions();
   const navigate = useNavigate();
   const [sessionTitleOverrides, setSessionTitleOverrides] = useState(readSessionTitleOverrides);
+  const [exiting, setExiting] = useState(false);
 
   useEffect(() => {
     return subscribeSessionUiStateChanges(() => {
@@ -102,32 +103,38 @@ export function PanelRoute() {
 
   return (
     <main className={s.pageWrap}>
-      <div className={s.pageContent}>
-        <PanelHero
-          activeCount={active.length}
-          completedToday={todayStats.completed}
-          needsAttention={todayStats.needsAttention}
-          hasAnySession={sessions.length > 0}
-        />
+      <div className={s.pageContent} data-exiting={exiting ? "true" : undefined}>
+        <div className={s.heroSlot}>
+          <PanelHero
+            activeCount={active.length}
+            completedToday={todayStats.completed}
+            needsAttention={todayStats.needsAttention}
+            hasAnySession={sessions.length > 0}
+          />
+        </div>
 
         <Section title="新对话" hideHeading>
-          <PanelComposer />
-          <FirstRunChecklist sessionsCount={sessions.length} sessionsLoading={isLoading} />
+          <PanelComposer onSendingChange={setExiting} />
+          <div className={s.belowComposer}>
+            <FirstRunChecklist sessionsCount={sessions.length} sessionsLoading={isLoading} />
+          </div>
         </Section>
 
         {isLoading && <LoadingState variant="block" label="正在加载对话…" />}
 
         {active.length > 0 && (
-          <Section
-            title="正在执行"
-            meta={`${active.length} 个对话`}
-          >
-            <div className={s.taskGrid}>
-              {active.map((sess) => (
-                <TaskCard key={sess.id} session={sess} onClick={() => goSession(sess)} />
-              ))}
-            </div>
-          </Section>
+          <div className={s.belowComposer}>
+            <Section
+              title="正在执行"
+              meta={`${active.length} 个对话`}
+            >
+              <div className={s.taskGrid}>
+                {active.map((sess) => (
+                  <TaskCard key={sess.id} session={sess} onClick={() => goSession(sess)} />
+                ))}
+              </div>
+            </Section>
+          </div>
         )}
       </div>
     </main>

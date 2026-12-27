@@ -19,6 +19,8 @@ interface CreateAndSendOptions {
   createSession?: (options?: { cwd?: string; reasoningEffort?: ReasoningEffort | null }) => Promise<string>;
   /** 在哪个档案里新建对话；不传是当前档案。 */
   profile?: string | null;
+  /** Invoked synchronously right before switching route into the newly created session. */
+  onBeforeOpen?: (sessionId: string) => void;
 }
 
 
@@ -56,6 +58,7 @@ export function useCreateAndSendSession() {
       await submitPrompt({
         kind: "new", sessionId, defaultModel: options?.defaultModel,
         open() {
+          options?.onBeforeOpen?.(sessionId);
           setActiveSessionId(sessionId);
           navigate(sessionRoute(sessionId, options?.profile));
           console.debug(`[new-session] opened after ${Math.round(performance.now() - startedAt)}ms (create ${createdMs}ms)`);

@@ -1,0 +1,76 @@
+/* GPU-composited send transitions.
+ * Only transform and opacity are animated/transitioned (zero layout reflow).
+ * All static pixel offsets strictly follow the 4px grid.
+ */
+
+.composerLanding[data-send-transition="composer-landing"] {
+  will-change: transform;
+  transform-origin: top center;
+}
+
+.composerLandingInit[data-send-transition="composer-landing"] {
+  transition: none;
+}
+
+.composerLandingActive[data-send-transition="composer-landing"] {
+  transition-property: transform;
+  transition-duration: var(--h-send-composer-duration, 260ms);
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Suppress row-level fadeIn while/after the user bubble runs its own entrance so
+   the newly sent bubble never double-fades or replays fadeIn when settling. */
+.userRowSent[data-send-entered="true"] {
+  animation: none;
+}
+
+.userBubbleEnter[data-send-enter="detail"] {
+  transform-origin: bottom right;
+  will-change: transform, opacity;
+  animation: hermesUserBubbleEnter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.userBubbleEnterFromHome[data-send-enter="home"] {
+  transform-origin: bottom right;
+  will-change: transform, opacity;
+  animation: hermesUserBubbleEnterFromHome 260ms cubic-bezier(0.22, 1, 0.36, 1) 20ms both;
+}
+
+@keyframes hermesUserBubbleEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes hermesUserBubbleEnterFromHome {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 20px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composerLanding[data-send-transition="composer-landing"],
+  .composerLandingInit[data-send-transition="composer-landing"],
+  .composerLandingActive[data-send-transition="composer-landing"] {
+    transition: none;
+    transform: none;
+    will-change: auto;
+  }
+
+  .userBubbleEnter[data-send-enter="detail"],
+  .userBubbleEnterFromHome[data-send-enter="home"] {
+    animation: none;
+    transform: none;
+    will-change: auto;
+  }
+}
