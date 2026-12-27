@@ -341,7 +341,7 @@ describe("PendingMemoryDialog", () => {
 
     await waitFor(() => {
       expect(mockPostJSON).toHaveBeenCalledWith(
-        "/api/memory/pending/a1b2c3d4/approve",
+        "/api/memory/pending/a1b2c3d4/approve?profile=default",
         {},
         expect.anything(),
       );
@@ -357,7 +357,7 @@ describe("PendingMemoryDialog", () => {
 
     await waitFor(() => {
       expect(mockPostJSON).toHaveBeenCalledWith(
-        "/api/memory/pending/deadbeef/discard",
+        "/api/memory/pending/deadbeef/discard?profile=default",
         {},
         expect.anything(),
       );
@@ -433,7 +433,7 @@ describe("PendingMemoryDialog", () => {
 
     await waitFor(() => {
       expect(mockPostJSON).toHaveBeenCalledWith(
-        "/api/memory/pending/all/discard",
+        "/api/memory/pending/all/discard?profile=default",
         { ids: ["a1b2c3d4", "deadbeef"] },
         expect.anything(),
       );
