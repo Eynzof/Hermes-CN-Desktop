@@ -10,10 +10,12 @@ import type { ArtifactKind } from "@hermes/protocol";
 // - Long code blocks: >= 48 lines OR >= 3000 chars, excluding `mermaid`, `diff`, `log`, `txt` -> kind `"code"`
 
 export const HTML_DOC_MIN_CHARS = 160;
+export const STREAMING_HTML_DOC_MIN_CHARS = 600;
 export const HTML_FRAGMENT_MIN_CHARS = 1200;
 export const SVG_MIN_CHARS = 1200;
 export const CODE_MIN_LINES = 48;
 export const CODE_MIN_CHARS = 3000;
+export const MULTI_LANGUAGE_SHOWCASE_MIN_LANGS = 3;
 
 const EXCLUDED_CODE_LANGS = new Set([
   "mermaid",
@@ -323,11 +325,35 @@ function isClosingFence(line: string, open: ParsedFenceOpen): boolean {
   return match[1][0] === open.marker && match[1].length >= open.length;
 }
 
+interface ParsedMarkdownPart {
+  type: "text" | "fence";
+  lines: string[];
+  open?: ParsedFenceOpen;
+  body?: string;
+  closed?: boolean;
+}
+
+function canonicalShowcaseLanguage(infoString: string): string {
+  const normalized = normalizeFenceLanguage(infoString);
+  if (!normalized) return "";
+  if (normalized === "htm" || normalized === "xhtml") return "html";
+  return EXT_BY_LANGUAGE[normalized] ?? normalized;
+}
+
 /**
  * Split Markdown text into alternating regular Markdown segments and
  * threshold-matching artifact cards. If no fenced block meets any threshold,
- * returns a single `{ type: "markdown", text }` segment so the caller can
- * render `<Streamdown>` directly with zero DOM wrapper divergence.
+ * returns a single `{ type: "markdown", text }` segment.
+ *
+ * Streaming & multi-language showcase guards:
+ * - Unclosed fences while `streaming === true` remain regular highlighted code
+ *   blocks so code never vanishes mid-stream into a collapsed card.
+ * - While `streaming === true`, short HTML docs (< 600 chars) and `code` blocks
+ *   defer extraction until streaming finishes to prevent premature hijacking.
+ * - Messages containing >= 3 distinct fenced code languages are treated as
+ *   multi-language code explanations/showcases, suppressing heuristic `page`
+ *   and `code` extraction while preserving explicit `slides` / `svg` and native
+ *   `publish_artifact` cards.
  */
 export function splitMarkdownWithArtifacts(
   text: string,
@@ -338,24 +364,19 @@ export function splitMarkdownWithArtifacts(
   }
 
   const lines = text.split("\n");
-  const segments: MarkdownArtifactSegment[] = [];
-  let markdownBuf: string[] = [];
-  let foundArtifact = false;
-
-  const flushMarkdown = () => {
-    if (markdownBuf.length === 0) return;
-    const chunk = markdownBuf.join("\n");
-    markdownBuf = [];
-    if (chunk.length > 0) {
-      segments.push({ type: "markdown", text: chunk });
-    }
-  };
+  const parsed: ParsedMarkdownPart[] = [];
+  const distinctLanguages = new Set<string>();
 
   let i = 0;
   while (i < lines.length) {
     const open = matchOpeningFence(lines[i] ?? "");
     if (!open) {
-      markdownBuf.push(lines[i] ?? "");
+      const prev = parsed[parsed.length - 1];
+      if (prev && prev.type === "text") {
+        prev.lines.push(lines[i] ?? "");
+      } else {
+        parsed.push({ type: "text", lines: [lines[i] ?? ""] });
+      }
       i += 1;
       continue;
     }
@@ -375,22 +396,74 @@ export function splitMarkdownWithArtifacts(
     }
 
     const rawLines = lines.slice(fenceStart, closedAt >= 0 ? closedAt + 1 : lines.length);
-    const body = bodyLines.join("\n");
-    const incomplete = closedAt < 0 && streaming;
-    const detected = classifyArtifactFence(open.info, body, { incomplete });
+    const canonicalLang = canonicalShowcaseLanguage(open.info);
+    if (canonicalLang) {
+      distinctLanguages.add(canonicalLang);
+    }
+    parsed.push({
+      type: "fence",
+      lines: rawLines,
+      open,
+      body: bodyLines.join("\n"),
+      closed: closedAt >= 0,
+    });
+  }
 
-    if (detected) {
+  const isMultiLanguageShowcase =
+    distinctLanguages.size >= MULTI_LANGUAGE_SHOWCASE_MIN_LANGS;
+
+  const segments: MarkdownArtifactSegment[] = [];
+  let markdownBuf: string[] = [];
+  let foundArtifact = false;
+
+  const flushMarkdown = () => {
+    if (markdownBuf.length === 0) return;
+    const chunk = markdownBuf.join("\n");
+    markdownBuf = [];
+    if (chunk.length > 0) {
+      segments.push({ type: "markdown", text: chunk });
+    }
+  };
+
+  for (const part of parsed) {
+    if (part.type === "text") {
+      markdownBuf.push(...part.lines);
+      continue;
+    }
+
+    const closed = Boolean(part.closed);
+    if (streaming && !closed) {
+      markdownBuf.push(...part.lines);
+      continue;
+    }
+
+    const detected = classifyArtifactFence(part.open?.info ?? "", part.body ?? "", {
+      incomplete: !closed && streaming,
+    });
+
+    const suppressedByShowcase =
+      isMultiLanguageShowcase &&
+      detected !== null &&
+      (detected.kind === "page" || detected.kind === "code");
+
+    const suppressedDuringStreaming =
+      streaming &&
+      detected !== null &&
+      (detected.kind === "code" ||
+        (detected.kind === "page" && detected.charCount < STREAMING_HTML_DOC_MIN_CHARS));
+
+    if (detected && !suppressedByShowcase && !suppressedDuringStreaming) {
       flushMarkdown();
       foundArtifact = true;
       segments.push({
         type: "artifact",
         artifact: {
           ...detected,
-          rawFence: rawLines.join("\n"),
+          rawFence: part.lines.join("\n"),
         },
       });
     } else {
-      markdownBuf.push(...rawLines);
+      markdownBuf.push(...part.lines);
     }
   }
 

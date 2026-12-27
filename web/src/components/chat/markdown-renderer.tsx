@@ -4,6 +4,7 @@ import {
   createContext,
   memo,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   type CSSProperties,
@@ -21,7 +22,10 @@ import { isImageReference } from "@/lib/message-images";
 import { remarkSoftBreaks } from "./remark-soft-breaks";
 import { ArtifactCard } from "@/components/artifacts/artifact-card";
 import { splitMarkdownWithArtifacts } from "@/components/artifacts/artifact-detection";
-import { lezerCodeHighlighterPlugin } from "./code-highlight";
+import {
+  lezerCodeHighlighterPlugin,
+  scheduleCommonHighlightPrewarm,
+} from "./code-highlight";
 import s from "./markdown-renderer.module.css";
 
 interface MarkdownTextProps {
@@ -662,20 +666,28 @@ export const MarkdownText = memo(function MarkdownText({
   text,
   streaming = false,
 }: MarkdownTextProps) {
+  useEffect(() => {
+    scheduleCommonHighlightPrewarm();
+  }, []);
+
   const segments = useMemo(
     () => splitMarkdownWithArtifacts(text, streaming),
     [streaming, text],
   );
-  const hasArtifacts =
-    segments.length > 1 || (segments.length === 1 && segments[0]?.type === "artifact");
 
-  const normalizedText = useMemo(
+  const renderedSegments = useMemo(
     () =>
-      hasArtifacts
-        ? ""
-        : normalizeTexMathDelimiters(normalizeMarkdownImageDestinations(text)),
-    [hasArtifacts, text],
+      segments.map((part) =>
+        part.type === "markdown"
+          ? {
+              type: "markdown" as const,
+              text: normalizeTexMathDelimiters(normalizeMarkdownImageDestinations(part.text)),
+            }
+          : part,
+      ),
+    [segments],
   );
+
   // Streamdown 用低优先级更新换正文，回复正在输出时会一直排不上，界面停在旧文字。
   // 接着往下写没关系；整段换成另一段（刷新后历史补到前面、各段顺移）时必须重建，
   // 否则后面那段话会留在前面那段的位置上，看起来就是重复加乱序。
@@ -685,31 +697,9 @@ export const MarkdownText = memo(function MarkdownText({
     segment.current = { text, generation: segment.current.generation + (continued ? 0 : 1) };
   }
 
-  if (!hasArtifacts) {
-    return (
-      <Streamdown
-        key={segment.current.generation}
-        className={s.markdownRoot}
-        components={streamdownComponents}
-        controls={streamdownControls}
-        dir="auto"
-        isAnimating={streaming}
-        lineNumbers={false}
-        linkSafety={streamdownLinkSafety}
-        mode={streaming ? "streaming" : "static"}
-        plugins={streamdownPlugins}
-        rehypePlugins={streamdownRehypePlugins}
-        remarkPlugins={streamdownRemarkPlugins}
-        translations={streamdownTranslations}
-      >
-        {normalizedText}
-      </Streamdown>
-    );
-  }
-
   return (
     <div key={segment.current.generation} className={s.markdownRoot}>
-      {segments.map((part, index) => {
+      {renderedSegments.map((part, index) => {
         if (part.type === "artifact") {
           return (
             <ArtifactCard
@@ -719,9 +709,6 @@ export const MarkdownText = memo(function MarkdownText({
             />
           );
         }
-        const normalizedPart = normalizeTexMathDelimiters(
-          normalizeMarkdownImageDestinations(part.text),
-        );
         return (
           <Streamdown
             key={`md-${index}`}
@@ -729,16 +716,16 @@ export const MarkdownText = memo(function MarkdownText({
             components={streamdownComponents}
             controls={streamdownControls}
             dir="auto"
-            isAnimating={streaming && index === segments.length - 1}
+            isAnimating={streaming && index === renderedSegments.length - 1}
             lineNumbers={false}
             linkSafety={streamdownLinkSafety}
-            mode={streaming && index === segments.length - 1 ? "streaming" : "static"}
+            mode={streaming && index === renderedSegments.length - 1 ? "streaming" : "static"}
             plugins={streamdownPlugins}
             rehypePlugins={streamdownRehypePlugins}
             remarkPlugins={streamdownRemarkPlugins}
             translations={streamdownTranslations}
           >
-            {normalizedPart}
+            {part.text}
           </Streamdown>
         );
       })}
