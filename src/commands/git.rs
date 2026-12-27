@@ -1590,58 +1590,83 @@ fn repo_status_impl(repo_path: &str) -> Option<RepoStatus> {
     })
 }
 
+async fn run_blocking_git<T, F>(work: F) -> AppResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> AppResult<T> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|err| AppError::Git(format!("Git task join error: {err}")))?
+}
+
 #[tauri::command]
-pub fn git_worktree_list(
+pub async fn git_worktree_list(
     input: RepoPathInput,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<Worktree>> {
     require_local_git(&state)?;
-    let Ok(cwd) = resolve_repo_dir(&input.repo_path) else {
-        return Ok(Vec::new());
-    };
-    Ok(list_worktrees_impl(&cwd))
+    run_blocking_git(move || {
+        let Ok(cwd) = resolve_repo_dir(&input.repo_path) else {
+            return Ok(Vec::new());
+        };
+        Ok(list_worktrees_impl(&cwd))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn git_worktree_add(
+pub async fn git_worktree_add(
     input: WorktreeAddInput,
     state: State<'_, AppState>,
 ) -> AppResult<WorktreeAddResult> {
     require_local_git(&state)?;
-    add_worktree_impl(
-        &input.repo_path,
-        input.name.as_deref(),
-        input.branch.as_deref(),
-        input.base.as_deref(),
-        input.existing_branch.as_deref(),
-    )
+    run_blocking_git(move || {
+        add_worktree_impl(
+            &input.repo_path,
+            input.name.as_deref(),
+            input.branch.as_deref(),
+            input.base.as_deref(),
+            input.existing_branch.as_deref(),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn git_worktree_remove(
+pub async fn git_worktree_remove(
     input: WorktreeRemoveInput,
     state: State<'_, AppState>,
 ) -> AppResult<WorktreeRemoveResult> {
     require_local_git(&state)?;
-    remove_worktree_impl(&input.repo_path, &input.worktree_path, input.force)
+    run_blocking_git(move || {
+        remove_worktree_impl(&input.repo_path, &input.worktree_path, input.force)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn git_branch_list(input: RepoPathInput, state: State<'_, AppState>) -> AppResult<Vec<Branch>> {
+pub async fn git_branch_list(
+    input: RepoPathInput,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<Branch>> {
     require_local_git(&state)?;
-    let Ok(cwd) = resolve_repo_dir(&input.repo_path) else {
-        return Ok(Vec::new());
-    };
-    Ok(list_branches_impl(&cwd))
+    run_blocking_git(move || {
+        let Ok(cwd) = resolve_repo_dir(&input.repo_path) else {
+            return Ok(Vec::new());
+        };
+        Ok(list_branches_impl(&cwd))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn git_branch_switch(
+pub async fn git_branch_switch(
     input: BranchSwitchInput,
     state: State<'_, AppState>,
 ) -> AppResult<BranchSwitchResult> {
     require_local_git(&state)?;
-    branch_switch_impl(input)
+    run_blocking_git(move || branch_switch_impl(input)).await
 }
 
 fn branch_switch_impl(input: BranchSwitchInput) -> AppResult<BranchSwitchResult> {
@@ -1658,12 +1683,12 @@ fn branch_switch_impl(input: BranchSwitchInput) -> AppResult<BranchSwitchResult>
 }
 
 #[tauri::command]
-pub fn git_repo_status(
+pub async fn git_repo_status(
     input: RepoPathInput,
     state: State<'_, AppState>,
 ) -> AppResult<Option<RepoStatus>> {
     require_local_git(&state)?;
-    Ok(repo_status_impl(&input.repo_path))
+    run_blocking_git(move || Ok(repo_status_impl(&input.repo_path))).await
 }
 
 #[cfg(test)]

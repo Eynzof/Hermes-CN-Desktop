@@ -1123,15 +1123,8 @@ fn main() {
                     .await;
                     tray::sync_menu_from_runtime(&app_handle);
                     if mode == ConnectionMode::Managed {
-                        tauri::async_runtime::spawn(
-                            hermes_agent_cn::supervisor::supervise_managed_dashboard(
-                                app_handle.clone(),
-                            ),
-                        );
-                        tauri::async_runtime::spawn(
-                            hermes_agent_cn::gateway_watchdog::watch_managed_gateway(
-                                app_handle.clone(),
-                            ),
+                        hermes_agent_cn::supervisor::ensure_managed_background_tasks_started(
+                            &app_handle,
                         );
                     }
                 });
@@ -1229,6 +1222,10 @@ fn main() {
                         ConnectionMode::Managed,
                     )
                     .await;
+                    tray::sync_menu_from_runtime(&app_handle);
+                    hermes_agent_cn::supervisor::ensure_managed_background_tasks_started(
+                        &app_handle,
+                    );
                 });
 
                 log::info!("Hermes Agent 中文社区桌面版 bootstrapping in background");
@@ -1259,16 +1256,10 @@ fn main() {
             ));
 
             // Keep the managed dashboard/gateway alive: auto-restart it if the
-            // owned process dies unexpectedly. Self-gates on Managed mode, so it
-            // no-ops for attached local/remote backends.
-            tauri::async_runtime::spawn(hermes_agent_cn::supervisor::supervise_managed_dashboard(
-                app.handle().clone(),
-            ));
-            // Keep the messaging gateway up too: start it when IM platforms are
-            // enabled and revive it after an unexpected exit.
-            tauri::async_runtime::spawn(
-                hermes_agent_cn::gateway_watchdog::watch_managed_gateway(app.handle().clone()),
-            );
+            // owned process dies unexpectedly, and start/revive the messaging
+            // gateway. Idempotent so switching into Managed mode later also
+            // shares this single spawn gate.
+            hermes_agent_cn::supervisor::ensure_managed_background_tasks_started(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
