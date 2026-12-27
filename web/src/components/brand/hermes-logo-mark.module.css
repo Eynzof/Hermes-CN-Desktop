@@ -5,10 +5,7 @@
   color: var(--h-color-brand-mark, #111111);
 }
 
-:global([data-theme="dark"]) .mark,
-:global([data-theme="dark-modern"]) .mark,
-:global([data-theme="dracula"]) .mark,
-:global([data-theme="catppuccin-mocha"]) .mark {
+:global([data-theme="dark-modern"]) .mark {
   color: var(--h-color-brand-mark, #ffffff);
 }
 

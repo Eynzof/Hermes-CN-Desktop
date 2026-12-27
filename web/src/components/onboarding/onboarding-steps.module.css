@@ -229,10 +229,7 @@
   border-radius: var(--h-radius-xs);
 }
 
-:global([data-theme="dark"]) .providerPillIcon,
-:global([data-theme="dark-modern"]) .providerPillIcon,
-:global([data-theme="dracula"]) .providerPillIcon,
-:global([data-theme="catppuccin-mocha"]) .providerPillIcon {
+:global([data-theme="dark-modern"]) .providerPillIcon {
   background: var(--h-color-bg-avatar);
 }
 

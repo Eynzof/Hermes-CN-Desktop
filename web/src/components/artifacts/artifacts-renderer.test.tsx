@@ -63,7 +63,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("PageRenderer security sandbox and 6-theme postMessage sync", () => {
+describe("PageRenderer security sandbox and 2-theme postMessage sync", () => {
   it("sets strict iframe sandbox without allow-same-origin/top-navigation/modals/popups", () => {
     renderWithProviders(
       <PageRenderer
@@ -94,7 +94,7 @@ describe("PageRenderer security sandbox and 6-theme postMessage sync", () => {
     expect(iframe.src).toContain("theme=dark-modern");
   });
 
-  it("pushes live hermes:theme postMessage for all 6 themes without recreating iframe", async () => {
+  it("pushes live hermes:theme postMessage for both community themes without recreating iframe", async () => {
     const { store } = renderWithProviders(
       <PageRenderer
         title="主题联调页面"
@@ -103,7 +103,7 @@ describe("PageRenderer security sandbox and 6-theme postMessage sync", () => {
         entryFile="index.html"
         sandboxInfo={SAMPLE_SANDBOX}
       />,
-      { theme: "light" },
+      { theme: "light-modern" },
     );
 
     const iframe = screen.getByTestId("artifact-page-iframe") as HTMLIFrameElement;
@@ -115,7 +115,7 @@ describe("PageRenderer security sandbox and 6-theme postMessage sync", () => {
 
     fireEvent.load(iframe);
     expect(postMessage).toHaveBeenLastCalledWith(
-      buildArtifactThemeMessage("light"),
+      buildArtifactThemeMessage("light-modern"),
       "*",
     );
 
@@ -126,7 +126,7 @@ describe("PageRenderer security sandbox and 6-theme postMessage sync", () => {
           expect.objectContaining({
             type: "hermes:theme",
             theme: nextTheme,
-            mode: nextTheme.startsWith("light") ? "light" : "dark",
+            mode: nextTheme === "light-modern" ? "light" : "dark",
             tokens: expect.objectContaining({
               bg: expect.any(String),
               fg: expect.any(String),

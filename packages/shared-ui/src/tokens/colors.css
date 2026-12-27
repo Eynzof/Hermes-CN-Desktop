@@ -1,7 +1,5 @@
 /* Hermes Community UI — Colors
-   Actively maintained flagship themes: `light-modern` and `dark-modern`.
-   Frozen compatibility themes (preserved for existing users, no new visual
-   evolution): `light`, `dark`, `dracula`, `catppuccin-mocha`.
+   Supported community themes: `light-modern` (社区浅色) and `dark-modern` (社区深色).
    Structural chrome remains achromatic; operational status hues carry
    independent success / warning / danger / info semantics at WCAG AA >= 4.5:1. */
 
@@ -36,7 +34,7 @@
   --sky: var(--h-color-sky-500);
   --plum: var(--h-color-plum-500);
 
-  /* Layered surface, subtle fill, border, and shadow defaults (keep non-modern themes intact). */
+  /* Layered surface, subtle fill, border, and shadow defaults. */
   --h-bg-chrome: var(--h-bg-pane);
   --h-bg-canvas: var(--h-bg-pane);
   --h-bg-rail-pane: var(--h-bg-chrome);
@@ -54,35 +52,6 @@
 }
 
 :root,
-[data-theme="light"] {
-  --h-bg-app: #fbfaf7;
-  --h-bg-pane: #ffffff;
-  --h-bg-soft: #f8f7f3;
-  --h-bg-input: #ffffff;
-  --h-bg-chip: #f5f2ec;
-  --h-bg-code: #f7f6f1;
-  --h-line: #e8e4dc;
-  --h-line-soft: #efebe4;
-  --h-text: var(--ink-300);
-  --h-text-2: var(--ink-700);
-  --h-text-3: var(--ink-800);
-  /* Was #cac4b6 (~1.7:1 on the cream bg — effectively invisible). */
-  --h-text-4: var(--bone-500);
-  --h-ok: #6b8e5a;
-  --h-ok-soft: #e3ecdc;
-  --h-warn: #c08828;
-  --h-warn-soft: #f5e6c5;
-  --h-err: #c4554d;
-  --h-shadow: none;
-  --h-shadow-l: none;
-  --h-shadow-soft: none;
-  --h-sidebar-stripe: #fbfaf7;
-  --h-accent: #ff7a3d;
-  --h-accent-contrast: #ffffff;
-  --h-accent-soft: #f4dfd0;
-  --h-accent-border: #e8b896;
-}
-
 [data-theme="light-modern"] {
   /* Neutral light: cool neutral chrome (#f5f5f6) + pure white canvas (#ffffff). */
   --h-bg-app: #f5f5f6;
@@ -130,37 +99,6 @@
   --amber: #d97706;
   --moss: #16a34a;
   --rust: #dc2626;
-}
-
-[data-theme="dark"] {
-  /* Dark theme remapped onto the ink/bone palette so existing components
-     adopt the prototype's deeper, cooler palette without per-component
-     rewrites. */
-  --h-bg-app: var(--ink-050);
-  --h-bg-pane: var(--ink-100);
-  --h-bg-soft: var(--ink-200);
-  --h-bg-input: var(--ink-200);
-  --h-bg-chip: var(--ink-300);
-  --h-bg-code: var(--ink-200);
-  --h-line: #2a2725;
-  --h-line-soft: #1d1b19;
-  --h-text: #faf7f0;
-  --h-text-2: var(--bone-200);
-  --h-text-3: var(--bone-300);
-  --h-text-4: var(--bone-500);
-  --h-ok: var(--moss);
-  --h-ok-soft: rgba(141, 181, 128, 0.08);
-  --h-warn: var(--amber);
-  --h-warn-soft: rgba(232, 184, 93, 0.08);
-  --h-err: var(--rust);
-  --h-shadow: none;
-  --h-shadow-l: none;
-  --h-shadow-soft: none;
-  --h-sidebar-stripe: var(--ink-100);
-  --h-accent: var(--persimmon);
-  --h-accent-contrast: #ffffff;
-  --h-accent-soft: rgba(255, 122, 61, 0.08);
-  --h-accent-border: rgba(255, 122, 61, 0.3);
 }
 
 [data-theme="dark-modern"] {
@@ -212,81 +150,10 @@
   --rust: #f87171;
 }
 
-[data-theme="dracula"] {
-  /* Dracula: deep violet surfaces with its familiar pink and purple accents. */
-  --h-bg-app: #282a36;
-  --h-bg-pane: #282a36;
-  --h-bg-soft: #44475a;
-  --h-bg-input: #44475a;
-  --h-bg-chip: #44475a;
-  --h-bg-code: #21222c;
-  --h-line: #6272a4;
-  --h-line-soft: #44475a;
-  --h-text: #f8f8f2;
-  --h-text-2: #e7e7df;
-  --h-text-3: #c2c4d2;
-  --h-text-4: #a2a5bb;
-  --h-ok: #50fa7b;
-  --h-ok-soft: rgba(80, 250, 123, 0.12);
-  --h-warn: #f1fa8c;
-  --h-warn-soft: rgba(241, 250, 140, 0.12);
-  --h-err: #ff5555;
-  --h-danger: #ff5555;
-  --h-shadow: none;
-  --h-shadow-l: none;
-  --h-shadow-soft: none;
-  --h-sidebar-stripe: #282a36;
-  --h-accent: #bd93f9;
-  --h-accent-contrast: #282a36;
-  --h-accent-soft: rgba(189, 147, 249, 0.16);
-  --h-accent-border: rgba(189, 147, 249, 0.44);
-  --sky: #8be9fd;
-  --plum: #ff79c6;
-  --amber: #ffb86c;
-  --moss: #50fa7b;
-  --rust: #ff5555;
-}
-
-[data-theme="catppuccin-mocha"] {
-  /* Catppuccin Mocha: layered blue-grey neutrals with muted pastel accents. */
-  --h-bg-app: #1e1e2e;
-  --h-bg-pane: #181825;
-  --h-bg-soft: #313244;
-  --h-bg-input: #313244;
-  --h-bg-chip: #45475a;
-  --h-bg-code: #11111b;
-  --h-line: #45475a;
-  --h-line-soft: #313244;
-  --h-text: #cdd6f4;
-  --h-text-2: #bac2de;
-  --h-text-3: #a6adc8;
-  --h-text-4: #9399b2;
-  --h-ok: #a6e3a1;
-  --h-ok-soft: rgba(166, 227, 161, 0.12);
-  --h-warn: #f9e2af;
-  --h-warn-soft: rgba(249, 226, 175, 0.12);
-  --h-err: #f38ba8;
-  --h-danger: #f38ba8;
-  --h-shadow: none;
-  --h-shadow-l: none;
-  --h-shadow-soft: none;
-  --h-sidebar-stripe: #181825;
-  --h-accent: #cba6f7;
-  --h-accent-contrast: #1e1e2e;
-  --h-accent-soft: rgba(203, 166, 247, 0.16);
-  --h-accent-border: rgba(203, 166, 247, 0.44);
-  --sky: #89dceb;
-  --plum: #f5c2e7;
-  --amber: #fab387;
-  --moss: #a6e3a1;
-  --rust: #f38ba8;
-}
-
 /* ── Operational status palette (WCAG AA >= 4.5:1 across light & dark)
    Black / white / grey remain the structural palette. Operational states use
    distinct green (success), amber (warning), red (danger), and blue (info). */
 :root,
-[data-theme="light"],
 [data-theme="light-modern"] {
   --h-ok: var(--h-palette-success-light-fg);
   --h-ok-dot: var(--h-palette-success-light-dot);
@@ -310,10 +177,7 @@
   --sky: var(--h-info);
 }
 
-[data-theme="dark"],
-[data-theme="dark-modern"],
-[data-theme="dracula"],
-[data-theme="catppuccin-mocha"] {
+[data-theme="dark-modern"] {
   --h-ok: var(--h-palette-success-dark-fg);
   --h-ok-dot: var(--h-palette-success-dark-dot);
   --h-ok-soft: var(--h-palette-success-dark-surface);

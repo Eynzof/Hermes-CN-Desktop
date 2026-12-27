@@ -8,24 +8,36 @@
     <script>
       (function () {
         try {
-          var t = localStorage.getItem("hermes-theme-paint");
-          if (!t) {
+          var raw = localStorage.getItem("hermes-theme-paint");
+          var t;
+          if (!raw) {
             t = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
               ? "dark-modern"
               : "light-modern";
+          } else {
+            var key = raw.trim().toLowerCase();
+            if (key === "light-modern" || key === "light") {
+              t = "light-modern";
+            } else if (
+              key === "dark-modern" ||
+              key === "dark" ||
+              key === "dracula" ||
+              key === "catppuccin-mocha" ||
+              key === "catppuccin"
+            ) {
+              t = "dark-modern";
+            } else {
+              t = "light-modern";
+            }
+            if (raw !== t) {
+              try {
+                localStorage.setItem("hermes-theme-paint", t);
+              } catch (_) {}
+            }
           }
-          var bg = {
-            "light-modern": "#f4f4f3",
-            light: "#fbfaf7",
-            "dark-modern": "#0a0a0a",
-            dark: "#0a0908",
-            dracula: "#282a36",
-            "catppuccin-mocha": "#181825",
-          }[t];
-          if (bg) {
-            document.documentElement.setAttribute("data-theme", t);
-            document.documentElement.style.backgroundColor = bg;
-          }
+          var bg = t === "dark-modern" ? "#0a0a0a" : "#f4f4f3";
+          document.documentElement.setAttribute("data-theme", t);
+          document.documentElement.style.backgroundColor = bg;
         } catch (_) {}
       })();
     </script>

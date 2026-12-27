@@ -18,9 +18,7 @@ export function ShellFloatingToolbar({ onWidthChange }: ShellFloatingToolbarProp
   const { config: themeConfig, update: updateTheme } = useTheme();
   const { openCommandPalette } = useCommandPalette();
 
-  const isDarkTheme = ["dark", "dark-modern", "dracula", "catppuccin-mocha"].includes(
-    themeConfig.theme,
-  );
+  const isDarkTheme = themeConfig.theme === "dark-modern";
   const nextTheme = isDarkTheme ? "light-modern" : "dark-modern";
   const ThemeIcon = isDarkTheme ? UiSunIcon : UiMoonIcon;
   const themeToggleLabel = `切换到${isDarkTheme ? "浅色" : "深色"}模式`;

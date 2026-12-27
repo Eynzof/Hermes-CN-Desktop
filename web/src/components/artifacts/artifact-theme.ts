@@ -1,13 +1,9 @@
 import type { ArtifactThemeMessage, ArtifactThemeMode, ArtifactThemeTokens } from "@hermes/protocol";
-import type { ThemeVariant } from "@hermes/shared-ui";
+import { normalizeThemeVariant, type ThemeVariant } from "@hermes/shared-ui";
 
 export const ALL_ARTIFACT_THEMES: readonly ThemeVariant[] = [
-  "light",
   "light-modern",
-  "dark",
   "dark-modern",
-  "dracula",
-  "catppuccin-mocha",
 ] as const;
 
 interface ThemePreset {
@@ -16,20 +12,10 @@ interface ThemePreset {
 }
 
 /**
- * Exact fallback token presets for all 6 host themes (2 light + 4 dark),
- * aligned with `src/preview_sandbox.rs::THEME_BRIDGE_SCRIPT`.
+ * Exact fallback token presets for the 2 community host themes (`light-modern`
+ * and `dark-modern`), aligned with `src/preview_sandbox.rs::THEME_BRIDGE_SCRIPT`.
  */
 export const ARTIFACT_THEME_PRESETS: Record<ThemeVariant, ThemePreset> = {
-  light: {
-    mode: "light",
-    tokens: {
-      bg: "#fbfaf7",
-      fg: "#232120",
-      surface: "#ffffff",
-      accent: "#ff7a3d",
-      border: "#e8e4dc",
-    },
-  },
   "light-modern": {
     mode: "light",
     tokens: {
@@ -38,16 +24,6 @@ export const ARTIFACT_THEME_PRESETS: Record<ThemeVariant, ThemePreset> = {
       surface: "#ffffff",
       accent: "#171716",
       border: "#d5d5d2",
-    },
-  },
-  dark: {
-    mode: "dark",
-    tokens: {
-      bg: "#0a0908",
-      fg: "#faf7f0",
-      surface: "#11100e",
-      accent: "#ff7a3d",
-      border: "#2a2725",
     },
   },
   "dark-modern": {
@@ -60,33 +36,10 @@ export const ARTIFACT_THEME_PRESETS: Record<ThemeVariant, ThemePreset> = {
       border: "#3a3a3a",
     },
   },
-  dracula: {
-    mode: "dark",
-    tokens: {
-      bg: "#282a36",
-      fg: "#f8f8f2",
-      surface: "#44475a",
-      accent: "#bd93f9",
-      border: "#6272a4",
-    },
-  },
-  "catppuccin-mocha": {
-    mode: "dark",
-    tokens: {
-      bg: "#1e1e2e",
-      fg: "#cdd6f4",
-      surface: "#181825",
-      accent: "#cba6f7",
-      border: "#45475a",
-    },
-  },
 };
 
 export function resolveArtifactThemeMode(theme: ThemeVariant | string): ArtifactThemeMode {
-  if (theme in ARTIFACT_THEME_PRESETS) {
-    return ARTIFACT_THEME_PRESETS[theme as ThemeVariant].mode;
-  }
-  return theme.startsWith("light") ? "light" : "dark";
+  return ARTIFACT_THEME_PRESETS[normalizeThemeVariant(theme)].mode;
 }
 
 function readHostCssToken(varName: string): string | null {
@@ -102,10 +55,8 @@ function readHostCssToken(varName: string): string | null {
 }
 
 export function resolveArtifactThemeTokens(theme: ThemeVariant | string): Required<ArtifactThemeTokens> {
-  const preset =
-    theme in ARTIFACT_THEME_PRESETS
-      ? ARTIFACT_THEME_PRESETS[theme as ThemeVariant]
-      : ARTIFACT_THEME_PRESETS["light-modern"];
+  const safeTheme = normalizeThemeVariant(theme);
+  const preset = ARTIFACT_THEME_PRESETS[safeTheme];
 
   // Prefer live host computed CSS tokens when DOM matches the active theme,
   // falling back to exact presets so tests and SSR stay deterministic.
@@ -113,7 +64,7 @@ export function resolveArtifactThemeTokens(theme: ThemeVariant | string): Requir
     typeof document !== "undefined"
       ? document.documentElement?.getAttribute("data-theme")
       : null;
-  if (domTheme && domTheme === theme) {
+  if (domTheme && domTheme === safeTheme) {
     return {
       bg: readHostCssToken("--h-bg-app") ?? preset.tokens.bg,
       fg: readHostCssToken("--h-text") ?? preset.tokens.fg,
@@ -126,7 +77,7 @@ export function resolveArtifactThemeTokens(theme: ThemeVariant | string): Requir
 }
 
 export function buildArtifactThemeMessage(theme: ThemeVariant | string): ArtifactThemeMessage {
-  const safeTheme = theme in ARTIFACT_THEME_PRESETS ? theme : "light-modern";
+  const safeTheme = normalizeThemeVariant(theme);
   return {
     type: "hermes:theme",
     mode: resolveArtifactThemeMode(safeTheme),

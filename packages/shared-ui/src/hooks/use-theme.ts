@@ -1,12 +1,6 @@
 import { atom, useAtom } from "jotai";
 
-export type ThemeVariant =
-  | "light"
-  | "light-modern"
-  | "dark"
-  | "dark-modern"
-  | "dracula"
-  | "catppuccin-mocha";
+export type ThemeVariant = "light-modern" | "dark-modern";
 export type DensityVariant = "comfortable" | "compact";
 /** Global interface scale steps. Maps to a single CSS `zoom` on the document
  *  root so text, spacing and icons enlarge together — see {@link SCALE_FACTORS}. */
@@ -39,22 +33,26 @@ export const SCALE_FACTORS: Record<ScaleVariant, number> = {
   "2xl": 1.5,
 };
 
-/** Actively maintained flagship themes. */
+/** Actively maintained community themes. */
 export const PRIMARY_THEMES: readonly ThemeVariant[] = ["light-modern", "dark-modern"] as const;
 
-/** Frozen compatibility themes (kept working for existing configs, no new visual work). */
-export const FROZEN_THEMES: readonly ThemeVariant[] = [
-  "light",
-  "dark",
-  "dracula",
-  "catppuccin-mocha",
-] as const;
+/** Maps canonical and legacy persisted theme IDs onto the two community themes. */
+const THEME_VARIANT_MAP: Readonly<Record<string, ThemeVariant>> = {
+  "light-modern": "light-modern",
+  light: "light-modern",
+  "dark-modern": "dark-modern",
+  dark: "dark-modern",
+  dracula: "dark-modern",
+  "catppuccin-mocha": "dark-modern",
+  catppuccin: "dark-modern",
+};
 
-const THEME_VARIANTS = new Set<ThemeVariant>([...PRIMARY_THEMES, ...FROZEN_THEMES]);
 const SCALE_VARIANTS = new Set<ScaleVariant>(["sm", "md", "lg", "xl", "2xl"]);
 
-function isThemeVariant(value: unknown): value is ThemeVariant {
-  return typeof value === "string" && THEME_VARIANTS.has(value as ThemeVariant);
+export function normalizeThemeVariant(value: unknown): ThemeVariant {
+  if (typeof value !== "string") return DEFAULT_THEME_CONFIG.theme;
+  const key = value.trim().toLowerCase();
+  return THEME_VARIANT_MAP[key] ?? DEFAULT_THEME_CONFIG.theme;
 }
 
 function isScaleVariant(value: unknown): value is ScaleVariant {
@@ -63,7 +61,7 @@ function isScaleVariant(value: unknown): value is ScaleVariant {
 
 export function normalizeThemeConfig(value: Partial<ThemeConfig> | null | undefined): ThemeConfig {
   return {
-    theme: isThemeVariant(value?.theme) ? value.theme : DEFAULT_THEME_CONFIG.theme,
+    theme: normalizeThemeVariant(value?.theme),
     density: value?.density === "compact" ? "compact" : DEFAULT_THEME_CONFIG.density,
     scale: isScaleVariant(value?.scale) ? value.scale : DEFAULT_THEME_CONFIG.scale,
   };
@@ -74,6 +72,11 @@ export const themeAtom = atom<ThemeConfig>(DEFAULT_THEME_CONFIG);
 export const hydrateThemeAtom = atom(null, (_get, set, config: Partial<ThemeConfig>) => {
   const next = normalizeThemeConfig(config);
   set(themeAtom, next);
+  if (typeof config?.theme === "string" && config.theme !== next.theme) {
+    try {
+      (globalThis as any).__HERMES_UI_STORE__?.set?.("hermes-theme", next);
+    } catch {}
+  }
   applyThemeToDOM(next);
 });
 

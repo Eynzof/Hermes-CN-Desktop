@@ -24,13 +24,13 @@ export function ThemeSection({ showHeading = true }: SettingsSectionProps) {
         <div className={s.appearanceHeader}>
           <div className={s.appearanceHeaderText}>
             <h3>界面外观</h3>
-            <p>默认的社区主题以黑白灰为主，其他主题也可以继续使用。</p>
+            <p>在社区浅色与社区深色之间切换界面外观。</p>
           </div>
         </div>
 
         <AppearanceRow
           label="主题"
-          sub="重点维护「社区浅色」与「社区深色」双主题；其余 4 套皮肤已冻结维护，仅作兼容保留。"
+          sub="提供「社区浅色」与「社区深色」两套主题，统一作用于主界面与预览区。"
           right={
             <ThemeSkinPicker
               value={config.theme}
@@ -91,17 +91,6 @@ const THEME_SKINS: Array<{
   accent: string;
 }> = [
   {
-    value: "light",
-    label: "浅色",
-    sub: "明亮柔和",
-    chrome: "#f5f2ec",
-    canvas: "#fbfaf7",
-    pane: "#ffffff",
-    soft: "#ede8df",
-    text: "#232120",
-    accent: "#ff7a3d",
-  },
-  {
     value: "light-modern",
     label: "社区浅色",
     sub: "左灰右白 · 清爽中性",
@@ -113,17 +102,6 @@ const THEME_SKINS: Array<{
     accent: "#18181b",
   },
   {
-    value: "dark",
-    label: "经典深色",
-    sub: "暖墨颗粒",
-    chrome: "#0a0908",
-    canvas: "#11100e",
-    pane: "#1c1a17",
-    soft: "#2a2724",
-    text: "#faf7f0",
-    accent: "#ff7a3d",
-  },
-  {
     value: "dark-modern",
     label: "社区深色",
     sub: "炭黑与暖白",
@@ -133,28 +111,6 @@ const THEME_SKINS: Array<{
     soft: "#262626",
     text: "#f1f1ef",
     accent: "#f1f1ef",
-  },
-  {
-    value: "dracula",
-    label: "Dracula",
-    sub: "紫粉高对比",
-    chrome: "#21222c",
-    canvas: "#282a36",
-    pane: "#343746",
-    soft: "#44475a",
-    text: "#f8f8f2",
-    accent: "#bd93f9",
-  },
-  {
-    value: "catppuccin-mocha",
-    label: "Catppuccin Mocha",
-    sub: "柔和蓝灰",
-    chrome: "#181825",
-    canvas: "#1e1e2e",
-    pane: "#262637",
-    soft: "#313244",
-    text: "#cdd6f4",
-    accent: "#cba6f7",
   },
 ];
 
@@ -209,7 +165,6 @@ function ThemeSkinPicker({
             role="radio"
             aria-checked={active}
             data-active={active ? "true" : undefined}
-            data-tier={skin.value === "light-modern" || skin.value === "dark-modern" ? "primary" : "frozen"}
             onClick={() => onChange(skin.value)}
           >
             <span className={s.skinPreview} aria-hidden="true">

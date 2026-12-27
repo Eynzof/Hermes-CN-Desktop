@@ -5,7 +5,6 @@ import {
   Dialog,
   Drawer,
   DropdownMenu,
-  FROZEN_THEMES,
   PRIMARY_THEMES,
   SegmentedControl,
   Select,
@@ -30,9 +29,8 @@ afterEach(() => {
 });
 
 describe("Phase 2.2 — @hermes/shared-ui primitives & composites", () => {
-  it("exports PRIMARY_THEMES and FROZEN_THEMES cleanly", () => {
+  it("exports PRIMARY_THEMES cleanly", () => {
     expect(PRIMARY_THEMES).toEqual(["light-modern", "dark-modern"]);
-    expect(FROZEN_THEMES).toEqual(["light", "dark", "dracula", "catppuccin-mocha"]);
   });
 
   it("renders accessible Switch (controlled & uncontrolled)", () => {

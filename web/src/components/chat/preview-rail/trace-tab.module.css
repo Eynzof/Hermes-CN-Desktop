@@ -36,10 +36,7 @@
   font-family: var(--h-font-ui);
 }
 
-:global([data-theme="dark"]) .root,
-:global([data-theme="dark-modern"]) .root,
-:global([data-theme="dracula"]) .root,
-:global([data-theme="catppuccin-mocha"]) .root {
+:global([data-theme="dark-modern"]) .root {
   --t-sub-fg: var(--h-color-blue-400);
   --t-sub-bg: color-mix(in srgb, var(--h-color-blue-400) 14%, transparent);
   --t-sub-border: color-mix(in srgb, var(--h-color-blue-400) 38%, transparent);

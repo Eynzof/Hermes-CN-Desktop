@@ -306,10 +306,10 @@ describe("ArtifactSandboxInfo, URL builder, and ArtifactWsEvent", () => {
       version: 3,
       path: "charts/月度 报告.html",
       mode: "dark",
-      theme: "catppuccin-mocha",
+      theme: "dark-modern",
     });
     expect(url).toBe(
-      "http://127.0.0.1:54321/p/0123456789abcdef0123456789abcdef/a/ab12cd34ef56/v/3/charts/%E6%9C%88%E5%BA%A6%20%E6%8A%A5%E5%91%8A.html?mode=dark&theme=catppuccin-mocha",
+      "http://127.0.0.1:54321/p/0123456789abcdef0123456789abcdef/a/ab12cd34ef56/v/3/charts/%E6%9C%88%E5%BA%A6%20%E6%8A%A5%E5%91%8A.html?mode=dark&theme=dark-modern",
     );
 
     expect(() =>

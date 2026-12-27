@@ -1,3 +1,5 @@
+import { normalizeThemeVariant, type ThemeVariant } from "@hermes/shared-ui";
+
 /**
  * 内置头像「小团子」：智能体、档案没上传图片时用。一共 20 个，SVG 放在 `assets/blob-avatars/`
  * （64×64、透明背景、扁平纯色，设计稿由 Gemini 出，见 PR 说明）。
@@ -56,25 +58,22 @@ export function blobAvatar(id: string): BlobAvatar {
   return BY_ID.get(id) ?? BLOB_AVATARS[0]!;
 }
 
-const THEME_CHIP_FALLBACK: Readonly<Record<string, string>> = {
-  light: "#f5f2ec",
+const THEME_CHIP_FALLBACK: Readonly<Record<ThemeVariant, string>> = {
   "light-modern": "#ececeb",
-  dark: "#232120",
   "dark-modern": "#2a2a2a",
-  dracula: "#44475a",
-  "catppuccin-mocha": "#45475a",
 };
 
 /** 方框容器的底色：跟着主题（`--h-bg-chip`）。取不到（测试/SSR 环境）时按主题名回退。 */
 export function blobBackground(theme?: string): string {
+  const normalized = theme ? normalizeThemeVariant(theme) : undefined;
   if (typeof document !== "undefined" && typeof getComputedStyle === "function") {
     const domTheme = document.documentElement.getAttribute("data-theme");
-    if (!theme || !domTheme || domTheme === theme) {
+    if (!normalized || !domTheme || domTheme === normalized) {
       const value = getComputedStyle(document.documentElement).getPropertyValue("--h-bg-chip").trim();
       if (value && !value.startsWith("var(")) return value;
     }
   }
-  return (theme && THEME_CHIP_FALLBACK[theme]) || "#f5f2ec";
+  return (normalized && THEME_CHIP_FALLBACK[normalized]) || THEME_CHIP_FALLBACK["light-modern"];
 }
 
 /**

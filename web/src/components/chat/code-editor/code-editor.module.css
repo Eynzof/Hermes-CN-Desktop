@@ -1,7 +1,6 @@
-/* CodeMirror 6 host wrapper & 6-theme token bridge.
+/* CodeMirror 6 host wrapper & 2-theme token bridge.
  * Every color resolves through packages/shared-ui/src/tokens/ CSS variables so
- * all 6 themes (light, light-modern, dark, dark-modern, dracula,
- * catppuccin-mocha) stay crisp without hardcoded hex values.
+ * both community themes (light-modern, dark-modern) stay crisp without hardcoded hex values.
  * All spatial dimensions adhere strictly to the 4px grid with zero border radius. */
 
 .host {
@@ -13,7 +12,7 @@
   overflow: hidden;
   background: var(--cm-surface);
 
-  /* Default (light / light-modern) tokens */
+  /* Default (light-modern) tokens */
   --cm-surface: var(--h-bg-app);
   --cm-gutter-bg: var(--h-bg-app);
   --cm-gutter-fg: var(--h-text-4);
@@ -50,11 +49,8 @@
   --cm-syn-invalid: var(--h-err);
 }
 
-/* Dark themes: dark + dark-modern */
-:global([data-theme="dark"]) .host,
-:global([data-theme="dark-modern"]) .host,
-:global([data-theme="dracula"]) .host,
-:global([data-theme="catppuccin-mocha"]) .host {
+/* Dark theme: dark-modern */
+:global([data-theme="dark-modern"]) .host {
   --cm-surface: var(--h-bg-app);
   --cm-gutter-bg: var(--h-bg-app);
   --cm-gutter-fg: var(--h-text-4);
@@ -84,17 +80,6 @@
   --cm-syn-heading: var(--h-color-blue-400);
   --cm-syn-link: var(--h-color-blue-400);
   --cm-syn-invalid: var(--h-err);
-}
-
-/* Dracula & Catppuccin Mocha: lean into their signature violet/pink accents */
-:global([data-theme="dracula"]) .host,
-:global([data-theme="catppuccin-mocha"]) .host {
-  --cm-selection: color-mix(in srgb, var(--h-accent) 28%, transparent);
-  --cm-selection-unfocused: color-mix(in srgb, var(--h-accent) 16%, transparent);
-  --cm-matching-bracket: color-mix(in srgb, var(--h-accent) 24%, transparent);
-  --cm-syn-keyword: var(--plum);
-  --cm-syn-function: var(--h-accent);
-  --cm-syn-heading: var(--h-accent);
 }
 
 /* Global reset disables selection via `#root *`. Re-enable text selection ONLY

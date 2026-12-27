@@ -46,7 +46,7 @@
   --h-color-plum-500: #b58dc4;
 
   /* Foreground/dot/surface pairs calibrated for clean readability across
-     flagship light-modern & dark-modern surfaces (as well as legacy themes). */
+     community light-modern & dark-modern surfaces. */
   --h-palette-success-light-fg: var(--h-color-green-600);
   --h-palette-success-light-dot: var(--h-color-green-500);
   --h-palette-success-light-surface: rgb(34 197 94 / 10%);
