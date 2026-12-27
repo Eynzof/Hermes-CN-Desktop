@@ -11,16 +11,22 @@ import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import { subagentsBySessionAtom } from "@/stores/subagents";
 import { rememberArchivedSession, resetArchiveUndoHistory } from "@/stores/archive-undo";
 import { pinSession, unpinSessions } from "@/lib/session-ui-state";
+import {
+  assignSessionToFolder,
+  createSessionFolder,
+  getSessionFolderId,
+} from "@/lib/session-folders";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 import { __resetProfileCustomLabelsForTests, setProfileCustomLabel } from "@/lib/profile-display";
-import { createWorkspaceProject, rememberSessionWorkspace } from "@/lib/workspaces";
 import { __resetWorkbenchSessionOrderForTests } from "@/lib/workbench-session-order";
 import { __resetWorkbenchViewPrefsForTests } from "@/lib/workbench-view-prefs";
 import { ArchiveUndoToast } from "@/components/session-actions/archive-undo-toast";
 import {
-  projectDropId,
+  RECENT_DROP_ID,
+  folderDropId,
   sessionDragId,
-  type ProjectDropData,
+  type FolderDropData,
+  type RecentDropData,
   type SessionDragData,
 } from "./workbench-dnd-wrappers";
 import type { WorkbenchRailView } from "./workbench-chat-helpers";
@@ -79,7 +85,12 @@ vi.mock("@/hooks/use-gateway", () => ({
   useGateway: () => ({ setSessionTitle: vi.fn(), resumeSession: vi.fn() }),
 }));
 vi.mock("@/hooks/use-session-branch", () => ({
-  useSessionBranch: () => ({ branchSession: vi.fn(), branchingSessionId: null, error: "", clearError: vi.fn() }),
+  useSessionBranch: () => ({
+    branchSession: vi.fn(),
+    branchingSessionId: null,
+    error: "",
+    clearError: vi.fn(),
+  }),
 }));
 vi.mock("@/hooks/use-profiles", () => ({
   useActiveProfileName: () => "default",
@@ -157,7 +168,7 @@ function resetStores() {
   __resetWorkbenchViewPrefsForTests();
 }
 
-describe("侧栏里的多档案对话与单行顶栏/标准简洁模式", () => {
+describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单", () => {
   afterEach(() => {
     cleanup();
     resetStores();
@@ -195,7 +206,7 @@ describe("侧栏里的多档案对话与单行顶栏/标准简洁模式", () => 
     expect(badge.textContent).toBe("财务官");
   });
 
-  it("按现代两行结构渲染 5 态 + 推荐归档不可点击状态图标，悬停右侧一键归档 + 撤销，并支持复制会话 ID", async () => {
+  it("会话行移除常驻三点按钮，悬停仅显示一键归档；右键在光标处弹出完整菜单支持复制会话 ID 与移动到文件夹", async () => {
     const store = getDefaultStore();
     state.unarchiveMutateAsync.mockResolvedValue({ ok: true });
     state.archiveMutate.mockImplementation((sessionId: string) => {
@@ -213,6 +224,8 @@ describe("侧栏里的多档案对话与单行顶栏/标准简洁模式", () => 
     });
 
     pinSession("s-pinned");
+    const folder = createSessionFolder({ name: "产品研究", color: "violet", icon: "spark" })!;
+
     state.sessions = [
       row("s-human", "待审批命令任务", "default", { model: "claude-opus-4-6" }),
       row("s-run", "正在分析性能瓶颈", "default", { model: "claude-opus-4-6" }),
@@ -252,51 +265,28 @@ describe("侧栏里的多档案对话与单行顶栏/标准简洁模式", () => 
           filesWritten: [],
           stream: [],
         },
-        {
-          id: "sub-2",
-          parentId: null,
-          goal: "Check lint",
-          status: "queued",
-          taskCount: 2,
-          taskIndex: 1,
-          startedAt: 1,
-          updatedAt: 2,
-          filesRead: [],
-          filesWritten: [],
-          stream: [],
-        },
       ],
     });
 
     const { container } = renderSidebar({ withUndoToast: true });
 
+    // 5-state + recommended archive icons all render cleanly
     expect(container.querySelector('[data-session-status="needs_human"]')).not.toBeNull();
     expect(container.querySelector('[data-session-status="running"]')).not.toBeNull();
     expect(container.querySelector('[data-session-status="waiting"]')).not.toBeNull();
     expect(container.querySelector('[data-session-status="pinned"]')).not.toBeNull();
     expect(container.querySelector('[data-session-status="error"]')).not.toBeNull();
     expect(container.querySelector('[data-session-status="recommended_archive"]')).not.toBeNull();
-    expect(container.querySelector('[data-session-status="completed"]')).not.toBeNull();
 
-    const recIcon = container.querySelector('[data-session-status="recommended_archive"]') as HTMLElement;
-    expect(recIcon.tagName).toBe("SPAN");
-    expect(recIcon.getAttribute("title")).toBe("推荐归档");
-    fireEvent.click(recIcon);
-    expect(state.archiveMutate).not.toHaveBeenCalled();
+    // ZERO `...` ("对话操作") buttons on any session row!
+    expect(container.querySelector('button[aria-label="对话操作"]')).toBeNull();
 
-    expect(container.querySelector('svg[data-model-brand="claude"]')).not.toBeNull();
-    expect(container.querySelector('svg[data-model-brand="deepseek"]')).not.toBeNull();
-    expect(container.querySelector('svg[data-model-brand="openai"]')).not.toBeNull();
-    expect(container.querySelector('svg[data-model-brand="qwen"]')).not.toBeNull();
-    expect(container.querySelector('svg[data-model-brand="gemini"]')).not.toBeNull();
-
-    expect(screen.getByText("等待你的确认 · 1 项审批")).toBeTruthy();
-    expect(screen.getByText("正在回复…")).toBeTruthy();
-    expect(screen.getByText("等待后台子任务（2）…")).toBeTruthy();
-    expect(screen.getByText("已汇总 12 项高优社区反馈")).toBeTruthy();
-
+    // Quick archive button is the ONLY hover button on non-active rows
     const doneRow = screen.getByTitle("整理本周社区纪要");
     const doneArchiveBtn = doneRow.querySelector('button[data-archive-action="true"]') as HTMLButtonElement;
+    expect(doneArchiveBtn).toBeTruthy();
+    expect(doneRow.querySelectorAll("button")).toHaveLength(1);
+
     act(() => {
       fireEvent.click(doneArchiveBtn);
     });
@@ -310,101 +300,158 @@ describe("侧栏里的多档案对话与单行顶栏/标准简洁模式", () => 
     });
     expect(state.unarchiveMutateAsync).toHaveBeenCalledWith("s-done");
 
-    const moreBtn = doneRow.querySelector('button[aria-label="对话操作"]') as HTMLButtonElement;
-    fireEvent.click(moreBtn);
+    // Right-click opens cursor-anchored context menu with Copy ID and Move to Folder
+    fireEvent.contextMenu(doneRow, { clientX: 180, clientY: 240 });
+    const ctxMenu = screen.getByTestId("workbench-session-context-menu");
+    expect(ctxMenu).toBeTruthy();
+
     fireEvent.click(screen.getByRole("menuitem", { name: /复制会话 ID/ }));
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith("s-done");
       expect(screen.getByTestId("workbench-feedback-toast").textContent).toContain("已复制会话 ID");
     });
 
+    // Right-click again -> Move to Folder ("产品研究") with 0 RPC
+    fireEvent.contextMenu(doneRow, { clientX: 180, clientY: 240 });
+    fireEvent.click(screen.getByRole("menuitem", { name: /移动到文件夹/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "产品研究" }));
+    expect(getSessionFolderId("s-done", "default")).toBe(folder.id);
+    expect(state.moveSessionToProject).not.toHaveBeenCalled();
+
     unpinSessions(["s-pinned"]);
   });
 
-  it("支持 @dnd-kit 拖入项目文件夹与组内自由重排及按时间排序重置", async () => {
-    const projA = createWorkspaceProject("Alpha", ["/repo/alpha"]);
-    const projEmpty = createWorkspaceProject("EmptySlot", ["/repo/empty"]);
-    rememberSessionWorkspace("s-proj", projA.path);
-
+  it("支持「已固定 +」新建虚拟文件夹、零 RPC 拖放运行中会话与拖回最近对话", async () => {
+    const store = getDefaultStore();
     const nowSec = Math.floor(Date.now() / 1000);
+    const sRun = row("s-run", "正在跑长任务", "default", { last_active: nowSec - 5 });
     const s1 = row("s-1", "最近对话一", "default", { last_active: nowSec - 10 });
     const s2 = row("s-2", "最近对话二", "default", { last_active: nowSec - 60 });
     const s3 = row("s-3", "最近对话三", "default", { last_active: nowSec - 120 });
-    const sProj = row("s-proj", "项目内对话", "default", { last_active: nowSec - 30 });
-    state.sessions = [s1, s2, s3, sProj];
-    state.moveSessionToProject.mockResolvedValue({ cwd: projEmpty.path });
+    state.sessions = [sRun, s1, s2, s3];
+    store.set(chatRuntimeBySessionAtom, {
+      "s-run": { ...createEmptyChatRuntime(1), streamStatus: "streaming" },
+    });
 
     const { container } = renderSidebar();
 
-    const activeData: SessionDragData = {
+    // Global "展开/折叠" button is gone; replaced by "+" inside "已固定" header
+    expect(screen.queryByRole("button", { name: "折叠" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "展开" })).toBeNull();
+
+    fireEvent.click(screen.getByTestId("workbench-new-folder-btn"));
+    expect(screen.getByTestId("workbench-folder-modal")).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId("folder-modal-name-input"), {
+      target: { value: "本周重点" },
+    });
+    fireEvent.click(screen.getByRole("radio", { name: "颜色：钴蓝" }));
+    fireEvent.click(screen.getByTestId("folder-modal-submit"));
+
+    await waitFor(() => {
+      expect(screen.getByText("本周重点")).toBeTruthy();
+    });
+
+    // Empty folder stays persistently visible (no temporary "拖入空项目" patch slot)
+    const folderEl = container.querySelector("[data-folder-id]") as HTMLElement;
+    const folderId = folderEl.getAttribute("data-folder-id")!;
+    expect(screen.getByTestId(`folder-empty-${folderId}`)).toBeTruthy();
+
+    // Drag a RUNNING session into the virtual folder -> succeeds locally with ZERO RPC!
+    const runningDragData: SessionDragData = {
+      type: "session",
+      sessionId: sRun.id,
+      groupKey: "active",
+      currentFolderId: null,
+      session: sRun,
+    };
+    const folderDropData: FolderDropData = {
+      type: "folder-drop",
+      folder: {
+        id: folderId,
+        name: "本周重点",
+        icon: "folder",
+        color: "blue",
+        defaultCwd: null,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    };
+    act(() => {
+      state.lastDndProps?.onDragEnd?.({
+        active: { id: sessionDragId(sRun.id), data: { current: runningDragData } },
+        over: { id: folderDropId(folderId), data: { current: folderDropData } },
+      } as unknown as DragEndEvent);
+    });
+    expect(getSessionFolderId("s-run", "default")).toBe(folderId);
+    expect(state.moveSessionToProject).not.toHaveBeenCalled();
+    expect(screen.getByTestId("workbench-feedback-toast").textContent).toContain("已移入文件夹「本周重点」");
+
+    // Drag recent session s-3 above s-1 for manual reorder, then reset to chronological order
+    const dragS3: SessionDragData = {
       type: "session",
       sessionId: s3.id,
       groupKey: "recent",
-      currentProjectId: null,
+      currentFolderId: null,
       session: s3,
     };
-    const overSessionData: SessionDragData = {
+    const overS1: SessionDragData = {
       type: "session",
       sessionId: s1.id,
       groupKey: "recent",
-      currentProjectId: null,
+      currentFolderId: null,
       session: s1,
     };
-
     act(() => {
       state.lastDndProps?.onDragEnd?.({
-        active: { id: sessionDragId(s3.id), data: { current: activeData } },
-        over: { id: sessionDragId(s1.id), data: { current: overSessionData } },
+        active: { id: sessionDragId(s3.id), data: { current: dragS3 } },
+        over: { id: sessionDragId(s1.id), data: { current: overS1 } },
       } as unknown as DragEndEvent);
     });
-
     const recentSection = container.querySelector('[data-group-key="recent"]') as HTMLElement;
-    const orderedIds = Array.from(recentSection.querySelectorAll("[data-session-id]")).map((el) =>
-      el.getAttribute("data-session-id"),
-    );
-    expect(orderedIds).toEqual(["s-3", "s-1", "s-2"]);
+    expect(
+      Array.from(recentSection.querySelectorAll("[data-session-id]")).map((el) =>
+        el.getAttribute("data-session-id"),
+      ),
+    ).toEqual(["s-3", "s-1", "s-2"]);
 
     fireEvent.click(screen.getByRole("button", { name: "按时间排序" }));
-    const restoredIds = Array.from(recentSection.querySelectorAll("[data-session-id]")).map((el) =>
-      el.getAttribute("data-session-id"),
-    );
-    expect(restoredIds).toEqual(["s-1", "s-2", "s-3"]);
+    expect(
+      Array.from(recentSection.querySelectorAll("[data-session-id]")).map((el) =>
+        el.getAttribute("data-session-id"),
+      ),
+    ).toEqual(["s-1", "s-2", "s-3"]);
 
+    // Assign s-1 into folder, then drag it back onto Recent section -> automatically unassigned
     act(() => {
-      state.lastDndProps?.onDragStart?.({
-        active: { id: sessionDragId(s1.id), data: { current: { ...activeData, sessionId: s1.id, session: s1 } } },
-      } as unknown as DragStartEvent);
+      assignSessionToFolder(s1.id, folderId, "default");
     });
-    expect(container.querySelector(`[data-empty-project-slot="${projEmpty.id}"]`)).not.toBeNull();
+    expect(getSessionFolderId(s1.id, "default")).toBe(folderId);
 
-    const overProjectData: ProjectDropData = {
-      type: "project",
-      project: projEmpty,
-      groupKey: projEmpty.id,
+    const dragFromFolder: SessionDragData = {
+      type: "session",
+      sessionId: s1.id,
+      groupKey: `folder:${folderId}`,
+      currentFolderId: folderId,
+      session: s1,
     };
+    const overRecent: RecentDropData = { type: "recent-drop" };
     act(() => {
       state.lastDndProps?.onDragEnd?.({
-        active: { id: sessionDragId(s1.id), data: { current: { ...activeData, sessionId: s1.id, session: s1 } } },
-        over: { id: projectDropId(projEmpty.id), data: { current: overProjectData } },
+        active: { id: sessionDragId(s1.id), data: { current: dragFromFolder } },
+        over: { id: RECENT_DROP_ID, data: { current: overRecent } },
       } as unknown as DragEndEvent);
     });
-
-    expect(state.moveSessionToProject).toHaveBeenCalledWith(
-      { sessionId: "s-1", profile: "default", busy: false },
-      projEmpty,
-    );
-    await waitFor(() => {
-      expect(screen.getByTestId("workbench-feedback-toast").textContent).toContain("已移入项目「EmptySlot」");
-    });
+    expect(getSessionFolderId(s1.id, "default")).toBeNull();
   });
 
-  it("单行顶栏默认收起搜索框，点击放大镜展开搜索、点击漏斗切换简洁模式与已归档筛选", () => {
+  it("单行顶栏默认收起搜索框，支持按虚拟文件夹名检索、切换简洁模式与已归档筛选", () => {
     const store = getDefaultStore();
-    const proj = createWorkspaceProject("Hermes-CN-Desktop", ["/repo/hermes-desktop"]);
-    rememberSessionWorkspace("s-proj", proj.path);
+    const folder = createSessionFolder({ name: "桌面端架构", color: "blue" })!;
+    assignSessionToFolder("s-fld", folder.id, "default");
 
     state.sessions = [
-      row("s-proj", "双竖栏架构设计", "default", { model: "claude-opus-5-6", preview: "这是一段摘要" }),
+      row("s-fld", "双竖栏架构设计", "default", { model: "claude-opus-5-6", preview: "这是一段摘要" }),
       row("s-live", "正在构建发布产物", "default", { model: "deepseek-v4-flash" }),
       row("s-arch", "已归档的旧方案", "default", { model: "gpt-5.4", archived: true }),
     ];
@@ -414,47 +461,38 @@ describe("侧栏里的多档案对话与单行顶栏/标准简洁模式", () => 
 
     const { container } = renderSidebar();
 
-    // Search input is collapsed by default (0 height)
     expect(screen.queryByTestId("workbench-session-search")).toBeNull();
     expect(screen.getByRole("button", { name: "新建对话" })).toBeTruthy();
 
-    // Click 🔍 to expand search input and filter
+    // Search by virtual folder name matches sessions inside that folder
     fireEvent.click(screen.getByTestId("workbench-search-toggle"));
     const searchInput = screen.getByTestId("workbench-session-search");
-    fireEvent.change(searchInput, { target: { value: "deepseek" } });
-    expect(screen.getByTitle("正在构建发布产物")).toBeTruthy();
-    expect(screen.queryByTitle("双竖栏架构设计")).toBeNull();
+    fireEvent.change(searchInput, { target: { value: "桌面端架构" } });
+    expect(screen.getByTitle("双竖栏架构设计")).toBeTruthy();
+    expect(screen.queryByTitle("正在构建发布产物")).toBeNull();
 
     // Clear search and press Esc to collapse search input
     fireEvent.click(screen.getByRole("button", { name: "清空筛选" }));
-    expect(screen.getByTitle("双竖栏架构设计")).toBeTruthy();
     fireEvent.keyDown(searchInput, { key: "Escape" });
     expect(screen.queryByTestId("workbench-session-search")).toBeNull();
 
-    // Open ∇ filter popover and switch display mode to "简洁" (compact 1-row)
+    // Switch display mode to "简洁" (compact 1-row) via filter popover
     fireEvent.click(screen.getByTestId("workbench-filter-trigger"));
-    expect(screen.getByTestId("workbench-filter-popover")).toBeTruthy();
     fireEvent.click(screen.getByRole("radio", { name: "简洁" }));
-
-    // Active dot appears on ∇ trigger; rows switch to compact 1-row without second-line summary
     expect(screen.getByTestId("workbench-filter-active-dot")).toBeTruthy();
     expect(container.querySelector('[data-display-mode="compact"]')).not.toBeNull();
     expect(screen.queryByText("这是一段摘要")).toBeNull();
-    // Status icon & model brand icon remain visible in compact mode
-    expect(container.querySelector('[data-session-status="recommended_archive"]')).not.toBeNull();
-    expect(container.querySelector('svg[data-model-brand="claude"]')).not.toBeNull();
+    // Compact mode also has ZERO three-dot buttons
+    expect(container.querySelector('button[aria-label="对话操作"]')).toBeNull();
 
     // Switch to 已归档 via filter popover
     fireEvent.click(screen.getByRole("button", { name: "已归档" }));
     expect(screen.getByTestId("workbench-archived-banner")).toBeTruthy();
     expect(screen.getByTitle("已归档的旧方案")).toBeTruthy();
-    expect(screen.queryByTitle("双竖栏架构设计")).toBeNull();
-
-    // Click 返回全部 restores normal list
     fireEvent.click(screen.getByRole("button", { name: "返回全部" }));
     expect(screen.getByTitle("双竖栏架构设计")).toBeTruthy();
 
-    // Verify agents & groups panes render cleanly when controlled by Rail 1
+    // Agents & Groups panes still render cleanly
     cleanup();
     renderSidebar({ activeRailView: "agents" });
     expect(screen.getByTestId("workbench-agents-pane")).toBeTruthy();

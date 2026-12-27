@@ -182,11 +182,13 @@ export function resolveChecklistProgress(input: {
   sessionCount: number;
   status?: StatusResponse | null;
   projects?: readonly WorkspaceProject[] | null;
+  bookmarkedWorkspaces?: readonly string[] | null;
 }): FirstRunChecklistProgress {
   const hasModel = hasConfiguredModel(input.modelInfo);
   const hasSession = input.sessionCount > 0;
   const hasImConnected = hasConnectedImPlatform(input.status);
-  const hasWorkspaceProject = (input.projects?.length ?? 0) > 0;
+  const hasWorkspaceProject =
+    (input.projects?.length ?? 0) > 0 || (input.bookmarkedWorkspaces?.length ?? 0) > 0;
   const hasRemoteOrWorkspace = hasImConnected || hasWorkspaceProject;
   const completedCount = Number(hasModel) + Number(hasSession) + Number(hasRemoteOrWorkspace);
   return {

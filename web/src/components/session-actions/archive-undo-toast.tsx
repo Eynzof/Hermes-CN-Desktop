@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useAtomValue } from "jotai";
 import { CtrlCloseIcon, ImResetIcon } from "@hermes/icons";
 import { useUnarchiveSession } from "@/hooks/use-sessions";
+import { assignSessionToFolder } from "@/lib/session-folders";
 import { pinSession } from "@/lib/session-ui-state";
 import {
   ARCHIVE_UNDO_TTL_MS,
@@ -33,6 +34,9 @@ export function ArchiveUndoToast() {
       await unarchiveSession.mutateAsync(target.sessionId);
       if (target.wasPinned) {
         pinSession(target.sessionId);
+      }
+      if (target.previousFolderId) {
+        assignSessionToFolder(target.sessionId, target.previousFolderId, target.profile);
       }
       return true;
     },

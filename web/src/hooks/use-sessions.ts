@@ -12,6 +12,11 @@ import {
   withProfileQuery,
 } from "@/lib/session-profile";
 import { isSessionPinned, readSessionTitleOverrides, unpinSessions } from "@/lib/session-ui-state";
+import {
+  getSessionFolderId,
+  pruneDeletedSessionsFromFolders,
+  removeSessionFromGrouping,
+} from "@/lib/session-folders";
 import { forgetArchivedSession, rememberArchivedSession } from "@/stores/archive-undo";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { deleteSessionFenced, describeSessionMutationError, type SessionRef } from "@/lib/session-mutations";
@@ -479,6 +484,7 @@ export function useDeleteSession() {
     },
     onSuccess: (ref) => {
       unpinSessions([ref.id]);
+      pruneDeletedSessionsFromFolders([ref.id]);
       removeDeletedSessionsFromCache(qc, [ref]);
     },
     onSettled: () => {
@@ -495,6 +501,7 @@ export function useDeleteSessions() {
       if (result.succeededIds.length > 0) {
         const succeeded = new Set(result.succeededIds);
         unpinSessions(result.succeededIds);
+        pruneDeletedSessionsFromFolders(result.succeededIds);
         removeDeletedSessionsFromCache(
           qc,
           normalizeSessionTargets(ids).filter((target) => succeeded.has(target.id)),
@@ -540,6 +547,7 @@ export function useArchiveSession() {
         : titleOverrides[id] ?? `对话 ${id.slice(0, 8)}`;
       const wasPinned = isSessionPinned(id);
       const profile = archivedRow?.profile ?? sessionProfileOf(id);
+      const previousFolderId = getSessionFolderId(id, profile);
 
       qc.setQueriesData<SessionsResponse>({ queryKey: ["sessions"] }, (data) =>
         withoutSessions(data, [id]),
@@ -548,15 +556,17 @@ export function useArchiveSession() {
         withoutSearchResults(data, [id]),
       );
 
-      return { sessionSnapshots, searchSnapshots, title, wasPinned, profile };
+      return { sessionSnapshots, searchSnapshots, title, wasPinned, previousFolderId, profile };
     },
     onSuccess: (_result, id, context) => {
       unpinSessions([id]);
+      const { previousFolderId: removedFolderId } = removeSessionFromGrouping(id, context?.profile);
       rememberArchivedSession({
         sessionId: id,
         title: context?.title ?? `对话 ${id.slice(0, 8)}`,
         profile: context?.profile,
         wasPinned: context?.wasPinned,
+        previousFolderId: context?.previousFolderId ?? removedFolderId,
       });
     },
     onError: (_error, _id, context) => {

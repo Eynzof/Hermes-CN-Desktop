@@ -17,12 +17,17 @@ import {
   useOnboardingState,
 } from "@/lib/onboarding-state";
 import {
+  addBookmarkedWorkspace,
+  readBookmarkedWorkspaces,
+  subscribeSessionFoldersChanges,
+} from "@/lib/session-folders";
+import {
   readWorkspaceProjects,
-  rememberWorkspaceProject,
   subscribeWorkspaceChanges,
   writeWorkspacePath,
   type WorkspaceProject,
 } from "@/lib/workspaces";
+import { WorkspacePickerModal } from "@/components/composer/workspace-picker";
 import { composerPrefillAtom } from "@/stores/panel";
 import { formatFriendlyModelLabel } from "@/components/onboarding/onboarding-presets";
 import s from "./first-run-checklist.module.css";
@@ -48,9 +53,20 @@ export function FirstRunChecklist({
   const { data: status } = useStatus();
   const onboardingState = useOnboardingState();
   const [projects, setProjects] = useState<WorkspaceProject[]>(readWorkspaceProjects);
+  const [bookmarkedWorkspaces, setBookmarkedWorkspaces] = useState<string[]>(
+    readBookmarkedWorkspaces,
+  );
+  const [pickerOpen, setPickerOpen] = useState(false);
 
   useEffect(
     () => subscribeWorkspaceChanges(() => setProjects(readWorkspaceProjects())),
+    [],
+  );
+  useEffect(
+    () =>
+      subscribeSessionFoldersChanges(() =>
+        setBookmarkedWorkspaces(readBookmarkedWorkspaces()),
+      ),
     [],
   );
 
@@ -59,6 +75,7 @@ export function FirstRunChecklist({
     sessionCount: sessionsCount,
     status,
     projects,
+    bookmarkedWorkspaces,
   });
 
   // Once all 3 items are complete, permanently hide the checklist across restarts.
@@ -90,15 +107,15 @@ export function FirstRunChecklist({
         const result = await picker();
         if (!result.canceled && result.paths[0]) {
           writeWorkspacePath(result.paths[0]);
-          rememberWorkspaceProject(result.paths[0]);
+          addBookmarkedWorkspace(result.paths[0]);
           return;
         }
         return;
       } catch {
-        // Fall through to projects page if native dialog fails.
+        // Fall through to in-app directory picker modal if native dialog fails.
       }
     }
-    navigate("/projects");
+    setPickerOpen(true);
   };
 
   return (
@@ -259,6 +276,17 @@ export function FirstRunChecklist({
           )}
         </div>
       </div>
+      {pickerOpen ? (
+        <WorkspacePickerModal
+          open={pickerOpen}
+          onConfirm={(absPath) => {
+            writeWorkspacePath(absPath);
+            addBookmarkedWorkspace(absPath);
+            setPickerOpen(false);
+          }}
+          onCancel={() => setPickerOpen(false)}
+        />
+      ) : null}
     </section>
   );
 }

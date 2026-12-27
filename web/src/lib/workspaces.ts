@@ -28,6 +28,8 @@ const SESSION_WORKSPACE_STORAGE_KEY = "hermes-cn-ui.sessionWorkspaces";
 const ANNOUNCED_WORKSPACE_STORAGE_KEY = "hermes-cn-ui.announcedSessionWorkspaces";
 const ANNOUNCED_WORKSPACE_LIMIT = 500;
 const PINNED_WORKSPACE_PROJECTS_STORAGE_KEY = "hermes-cn-ui.pinnedWorkspaceProjects";
+const RECENT_WORKSPACES_STORAGE_KEY = "hermes-cn-ui.recentWorkspaces";
+const RECENT_WORKSPACES_LIMIT = 20;
 const WORKSPACE_CHANGED_EVENT = "hermes-cn-ui.workspaces.changed";
 // 用户从项目里移除（或删掉项目）的文件夹：之后打开其中的对话，不再自动给它建项目。
 const DETACHED_WORKSPACE_FOLDERS_STORAGE_KEY = "hermes-cn-ui.detachedWorkspaceFolders";
@@ -501,6 +503,24 @@ export function removeWorkspaceProject(key: string): void {
   unpinWorkspaceProjects([project.id, ...project.folders]);
 }
 
+export function readRecentWorkspacePaths(): string[] {
+  return normalizeWorkspacePathList(readJSON<unknown>(RECENT_WORKSPACES_STORAGE_KEY, [])).slice(
+    0,
+    RECENT_WORKSPACES_LIMIT,
+  );
+}
+
+export function rememberRecentWorkspacePath(path: string): string[] {
+  const normalized = normalizeWorkspacePath(path);
+  if (!normalized) return readRecentWorkspacePaths();
+  const next = normalizeWorkspacePathList([normalized, ...readRecentWorkspacePaths()]).slice(
+    0,
+    RECENT_WORKSPACES_LIMIT,
+  );
+  writeJSON(RECENT_WORKSPACES_STORAGE_KEY, next);
+  return next;
+}
+
 export function readSessionWorkspaceMap(): Record<string, string> {
   return withSessionIdAliases(readRawSessionWorkspaceMap());
 }
@@ -516,7 +536,7 @@ export function rememberSessionWorkspace(sessionId: string | null | undefined, p
     map[alias] = normalizedPath;
   }
   writeJSON(SESSION_WORKSPACE_STORAGE_KEY, map);
-  rememberWorkspaceProject(normalizedPath, undefined, { implicit: true });
+  rememberRecentWorkspacePath(normalizedPath);
 }
 
 /**
@@ -600,7 +620,7 @@ export function mirrorSessionWorkspaceMapping(
   map[gatewayId] = workspacePath;
   map[persistentId] = workspacePath;
   writeJSON(SESSION_WORKSPACE_STORAGE_KEY, map);
-  rememberWorkspaceProject(workspacePath, undefined, { implicit: true });
+  rememberRecentWorkspacePath(workspacePath);
 }
 
 export function subscribeWorkspaceChanges(listener: () => void): () => void {

@@ -114,13 +114,14 @@ describe("WorkbenchRailNav (Global Rail 1)", () => {
     __resetUiStoreForTests();
   });
 
-  it("renders all 8 global nav items plus only 2 bottom utility buttons (重启 with kernel dot + 设置)", () => {
+  it("renders all 7 (5+2) global nav items without projects plus only 2 bottom utility buttons (重启 with kernel dot + 设置)", () => {
     railState.pendingMemoryCount = 4;
     renderRail("/");
 
-    for (const label of ["对话", "智能体", "群聊", "项目", "看板", "产物库", "配置", "高级"]) {
+    for (const label of ["对话", "智能体", "群聊", "看板", "产物库", "配置", "高级"]) {
       expect(screen.getByRole("button", { name: label })).toBeTruthy();
     }
+    expect(screen.queryByRole("button", { name: "项目" })).toBeNull();
     expect(screen.getByTestId("nav-memory-pending-badge").textContent).toBe("4");
 
     // Bottom utility section has ONLY 重启 + 设置 (no duplicate 更新)
@@ -167,7 +168,6 @@ describe("WorkbenchRailNav (Global Rail 1)", () => {
       "chats",
       "agents",
       "groups",
-      "projects",
       "kanban",
       "artifacts",
       "config",

@@ -88,6 +88,14 @@
   --h-session-status-action-bg: #ffffff;
   --h-session-status-action-border: #d4d4d8;
   --h-session-status-action-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+
+  /* Virtual session folder dot & icon palette (light themes). */
+  --h-folder-color-neutral: #71717a;
+  --h-folder-color-blue: #2563eb;
+  --h-folder-color-green: #16a34a;
+  --h-folder-color-amber: #d97706;
+  --h-folder-color-violet: #7c3aed;
+  --h-folder-color-rose: #e11d48;
 }
 
 [data-theme="dark"],
@@ -119,4 +127,12 @@
   --h-session-status-action-bg: #2c2c33;
   --h-session-status-action-border: #3f3f46;
   --h-session-status-action-shadow: none;
+
+  /* Virtual session folder dot & icon palette (dark themes). */
+  --h-folder-color-neutral: #a1a1aa;
+  --h-folder-color-blue: #60a5fa;
+  --h-folder-color-green: #34d399;
+  --h-folder-color-amber: #fbbf24;
+  --h-folder-color-violet: #a78bfa;
+  --h-folder-color-rose: #fb7185;
 }

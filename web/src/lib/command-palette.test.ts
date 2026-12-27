@@ -146,6 +146,29 @@ describe("command palette item building and filtering", () => {
     expect(groupLabels("/Users/enzo/work", items)).toContain("Hermes Desktop");
   });
 
+  it("matches virtual folders by name and optional defaultCwd", () => {
+    const items = buildCommandPaletteItems({
+      folders: [
+        {
+          id: "fld_research1",
+          name: "产品研究与竞品",
+          icon: "spark",
+          color: "violet",
+          defaultCwd: "/Users/demo/research",
+          createdAt: 1,
+          updatedAt: 2,
+        },
+      ],
+    });
+
+    expect(groupLabels("竞品", items)).toContain("产品研究与竞品");
+    const matched = filterCommandPaletteGroups(items, "产品研究").flatMap((g) => g.items);
+    expect(matched[0]?.action).toEqual({
+      type: "navigate",
+      to: `/?folder=fld_research1&workspace=${encodeURIComponent("/Users/demo/research")}`,
+    });
+  });
+
   it("matches Skills by raw name and translated Chinese label", () => {
     const items = buildCommandPaletteItems({
       skills: [skill("codex", "Use Codex CLI to implement features")],

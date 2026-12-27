@@ -111,6 +111,7 @@ export function sidebarSessionMeta(
 }
 
 export interface SessionFilterContext {
+  folderName?: string;
   projectName?: string;
   profileLabel?: string;
   profileSlug?: string;
@@ -132,6 +133,7 @@ export function matchesSessionQuery(
     session.model ?? "",
     compactModelBadge(session.model),
     brandLabel,
+    context.folderName ?? "",
     context.projectName ?? "",
     context.profileLabel ?? "",
     context.profileSlug ?? "",

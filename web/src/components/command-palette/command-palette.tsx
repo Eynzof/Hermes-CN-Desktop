@@ -51,6 +51,11 @@ import { isCommandPaletteShortcut } from "@/lib/command-palette-shortcut";
 import { registerGlobalShortcut } from "@/lib/shortcut-registry";
 import { fetchJSON } from "@/lib/transport";
 import {
+  readSessionGroupingState,
+  subscribeSessionFoldersChanges,
+  type SessionFolder,
+} from "@/lib/session-folders";
+import {
   readWorkspaceProjects,
   subscribeWorkspaceChanges,
   type WorkspaceProject,
@@ -108,6 +113,22 @@ function useWorkspaceProjects(): WorkspaceProject[] {
   );
 
   return projects;
+}
+
+function useSessionFolders(): SessionFolder[] {
+  const [folders, setFolders] = useState<SessionFolder[]>(
+    () => readSessionGroupingState().folders,
+  );
+
+  useEffect(
+    () =>
+      subscribeSessionFoldersChanges(() => {
+        setFolders(readSessionGroupingState().folders);
+      }),
+    [],
+  );
+
+  return folders;
 }
 
 function useCommandPaletteFileCandidates(
@@ -190,6 +211,7 @@ function CommandPaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) =>
     { q: search.trim() || undefined, limit: 24 },
     { enabled: artifactCapabilities.artifactsSupported },
   );
+  const folders = useSessionFolders();
   const projects = useWorkspaceProjects();
   const { files, fetching: filesFetching } = useCommandPaletteFileCandidates(true, search, projects);
 
@@ -201,6 +223,7 @@ function CommandPaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) =>
   const items = useMemo(
     () => buildCommandPaletteItems({
       sessions: sessionsQuery.data?.sessions,
+      folders,
       projects,
       skills: skillsQuery.data,
       files,
@@ -210,6 +233,7 @@ function CommandPaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) =>
       artifactCapabilities.artifactsSupported,
       artifactsQuery.data?.items,
       files,
+      folders,
       projects,
       sessionsQuery.data?.sessions,
       skillsQuery.data,
@@ -288,7 +312,7 @@ function CommandPaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) =>
                   event.preventDefault();
                   close();
                 }}
-                placeholder="搜索命令、产物、对话、项目、文件或技能…"
+                placeholder="搜索命令、产物、对话、文件夹、项目、文件或技能…"
                 autoComplete="off"
                 spellCheck={false}
               />

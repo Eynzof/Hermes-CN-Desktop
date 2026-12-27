@@ -9,6 +9,7 @@ export interface ArchiveUndoEntry {
   title: string;
   profile?: string;
   wasPinned?: boolean;
+  previousFolderId?: string | null;
   archivedAt: number;
 }
 
@@ -54,6 +55,7 @@ export function rememberArchivedSession(
     title: entry.title.trim() || `对话 ${cleanId.slice(0, 8)}`,
     profile: entry.profile?.trim() || undefined,
     wasPinned: Boolean(entry.wasPinned),
+    previousFolderId: entry.previousFolderId?.trim() || null,
     archivedAt: entry.archivedAt ?? Date.now(),
   };
   entries = [record, ...entries].slice(0, MAX_TRACKED_ARCHIVES);

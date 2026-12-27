@@ -26,7 +26,6 @@ import {
   NavArtifactsIcon,
   NavGroupsIcon,
   NavKanbanIcon,
-  NavProjectIcon,
   SysGaugeIcon,
   UiSettingsIcon,
   UiSlidersIcon,
@@ -74,7 +73,6 @@ const RAIL_PRIMARY_DEFS: Record<RailNavItemId, RailPrimaryDef> = {
   chats: { id: "chats", label: "对话", icon: ImChatBubbleIcon, path: "/", railView: "chats" },
   agents: { id: "agents", label: "智能体", icon: NavAgentIcon, path: "/agents", railView: "agents" },
   groups: { id: "groups", label: "群聊", icon: NavGroupsIcon, path: "/groups", railView: "groups" },
-  projects: { id: "projects", label: "项目", icon: NavProjectIcon, path: "/projects" },
   kanban: { id: "kanban", label: "看板", icon: NavKanbanIcon, path: "/kanban" },
   artifacts: { id: "artifacts", label: "产物库", icon: NavArtifactsIcon, path: "/artifacts" },
   config: { id: "config", label: "配置", icon: UiSlidersIcon, path: "/models", topTab: "skills" },
@@ -256,14 +254,12 @@ export function WorkbenchRailNav({
       if (item.id === "config") return activeTab === "skills";
       if (item.id === "advanced") return activeTab === "advanced";
       if (activeTab !== "workbench" && activeTab !== null) return false;
-      if (item.id === "projects") return p.startsWith("/projects");
       if (item.id === "kanban") return p.startsWith("/kanban");
       if (item.id === "artifacts") return p === "/artifacts" || p.startsWith("/artifacts/");
       if (item.id === "agents") return activeRailView === "agents" || p.startsWith("/agents");
       if (item.id === "groups") return activeRailView === "groups" || p.startsWith("/groups");
       return (
         activeRailView === "chats" &&
-        !p.startsWith("/projects") &&
         !p.startsWith("/kanban") &&
         !p.startsWith("/artifacts") &&
         !p.startsWith("/agents") &&

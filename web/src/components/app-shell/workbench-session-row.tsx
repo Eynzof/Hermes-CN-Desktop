@@ -1,7 +1,6 @@
-import { Popover } from "@hermes/shared-ui";
+import type { MouseEvent } from "react";
 import {
   ChatArchiveIcon,
-  ChatMoreIcon,
   ChatUnarchiveIcon,
   ModelBrandIcon,
   resolveModelBrand,
@@ -15,8 +14,6 @@ import {
   resolveWorkbenchSemanticStatus,
 } from "@/lib/workbench-session-summary";
 import type { WorkbenchDisplayMode } from "@/lib/workbench-view-prefs";
-import { SessionRowMenu, type UseSessionRowActions } from "@/components/session-actions";
-import type { SessionMoveTarget } from "@/components/session-actions/session-row-menu";
 import { compactModelBadge } from "./workbench-chat-helpers";
 import { WorkbenchSessionStatusIcon } from "./workbench-session-status-icon";
 import r from "./workbench-session-row.module.css";
@@ -30,25 +27,23 @@ export interface WorkbenchSessionRowProps {
   /** Standard (2-row) vs Compact (1-row dense) display mode. */
   displayMode?: WorkbenchDisplayMode;
   now: Date;
-  projectName?: string;
-  /** When true, the row sits under a collapsible project group header so projectName stays sr-only. */
-  groupedUnderProject?: boolean;
+  /** Optional virtual folder label shown on ungrouped/active rows (sr-only when nested inside folder). */
+  folderName?: string;
+  /** When true, the row sits under a collapsible folder header so folderName stays sr-only. */
+  groupedUnderFolder?: boolean;
   /** Cross-profile tag: localized display label & underlying slug. */
   profileLabel?: string;
   profileSlug?: string;
   pinned: boolean;
   /** Enables the hover-revealed 1-click archive button on Row 1 right. */
   allowQuickArchive?: boolean;
-  menuDisabled?: boolean;
-  actions: UseSessionRowActions;
+  actionsDisabled?: boolean;
+  /** True while this row's right-click context menu is open. */
+  contextMenuOpen?: boolean;
   onClick: () => void;
   onHover?: () => void;
-  onBranch: () => void;
-  onCopySessionId?: () => void;
-  branching?: boolean;
-  moveTargets?: SessionMoveTarget[];
-  currentProjectId?: string | null;
-  onMoveToProject?: (projectId: string) => void;
+  onContextMenu?: (event: MouseEvent<HTMLDivElement>) => void;
+  onQuickArchive?: () => void;
   onUnarchive?: () => void;
 }
 
@@ -59,35 +54,31 @@ export function WorkbenchSessionRow({
   summary,
   displayMode = "standard",
   now,
-  projectName,
-  groupedUnderProject = false,
+  folderName,
+  groupedUnderFolder = false,
   profileLabel,
   profileSlug,
   pinned,
   allowQuickArchive = false,
-  menuDisabled = false,
-  actions,
+  actionsDisabled = false,
+  contextMenuOpen = false,
   onClick,
   onHover,
-  onBranch,
-  onCopySessionId,
-  branching = false,
-  moveTargets,
-  currentProjectId,
-  onMoveToProject,
+  onContextMenu,
+  onQuickArchive,
   onUnarchive,
 }: WorkbenchSessionRowProps) {
   const title = sessionDisplayTitle(session);
-  const actionMenuDisabled = menuDisabled || actions.isDeleting || branching;
-  const menuOpen = !actionMenuDisabled && actions.openMenuId === session.id;
   const semanticStatus = resolveWorkbenchSemanticStatus(session, visualState, pinned);
   const hoverTime = formatHoverRelativeTime(lastActivitySec(session), now);
 
-  const hasVisibleProject = Boolean(projectName && !groupedUnderProject);
-  const hasRestTopMeta = Boolean(hasVisibleProject || profileLabel);
-  const showQuickUnarchive = Boolean(session.archived && onUnarchive && !actionMenuDisabled);
-  const showQuickArchive = Boolean(!session.archived && allowQuickArchive && !actionMenuDisabled);
-  const hasTopActions = !actionMenuDisabled;
+  const hasVisibleFolder = Boolean(folderName && !groupedUnderFolder);
+  const hasRestTopMeta = Boolean(hasVisibleFolder || profileLabel);
+  const showQuickUnarchive = Boolean(session.archived && onUnarchive && !actionsDisabled);
+  const showQuickArchive = Boolean(
+    !session.archived && allowQuickArchive && onQuickArchive && !actionsDisabled,
+  );
+  const hasTopActions = showQuickUnarchive || showQuickArchive;
 
   const modelBrand = session.model ? resolveModelBrand({ model: session.model }) : "unknown";
   const modelFallbackLabel =
@@ -99,7 +90,7 @@ export function WorkbenchSessionRow({
       : `档案 ${profileSlug}`
     : undefined;
 
-  const renderActionButtons = () => (
+  const renderQuickArchiveButton = () => (
     <div
       className={r.topActions}
       onPointerDown={(event) => event.stopPropagation()}
@@ -113,7 +104,7 @@ export function WorkbenchSessionRow({
           data-unarchive-action="true"
           aria-label="取消归档"
           title="取消归档"
-          disabled={actionMenuDisabled}
+          disabled={actionsDisabled}
           onClick={(event) => {
             event.stopPropagation();
             onUnarchive?.();
@@ -128,52 +119,15 @@ export function WorkbenchSessionRow({
           data-archive-action="true"
           aria-label="归档对话"
           title="归档"
-          disabled={actionMenuDisabled}
+          disabled={actionsDisabled}
           onClick={(event) => {
             event.stopPropagation();
-            actions.handleArchive(session);
+            onQuickArchive?.();
           }}
         >
           <ChatArchiveIcon size={12} aria-hidden="true" />
         </button>
       ) : null}
-
-      <Popover.Root
-        open={menuOpen}
-        onOpenChange={(open) => {
-          actions.setOpenMenuId(open && !actionMenuDisabled ? session.id : null);
-        }}
-      >
-        <Popover.Trigger asChild>
-          <button
-            type="button"
-            className={r.actionBtn}
-            aria-label="对话操作"
-            title="更多操作"
-            disabled={actionMenuDisabled}
-            onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => event.stopPropagation()}
-          >
-            <ChatMoreIcon size={16} aria-hidden="true" />
-          </button>
-        </Popover.Trigger>
-        <SessionRowMenu
-          pinned={pinned}
-          archived={Boolean(session.archived)}
-          disabled={actionMenuDisabled}
-          onTogglePin={() => actions.togglePin(session.id)}
-          onRename={() => actions.startRename(session)}
-          onBranch={onBranch}
-          onCopySessionId={onCopySessionId}
-          onExport={() => void actions.handleExport(session)}
-          onArchive={() => actions.handleArchive(session)}
-          onUnarchive={session.archived ? onUnarchive : undefined}
-          onDelete={() => actions.openDeleteDialog([session])}
-          moveTargets={moveTargets}
-          currentProjectId={currentProjectId}
-          onMoveToProject={onMoveToProject}
-        />
-      </Popover.Root>
     </div>
   );
 
@@ -202,12 +156,13 @@ export function WorkbenchSessionRow({
         data-active={active ? "true" : undefined}
         data-visual-status={visualState.status}
         data-semantic-status={semanticStatus.kind}
-        data-menu-open={menuOpen ? "true" : undefined}
+        data-menu-open={contextMenuOpen ? "true" : undefined}
         data-session-id={session.id}
         role="button"
         tabIndex={0}
         aria-label={title}
         onClick={onClick}
+        onContextMenu={onContextMenu}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
@@ -224,8 +179,8 @@ export function WorkbenchSessionRow({
             tooltip={semanticStatus.tooltip}
           />
           <span className={r.title}>{title}</span>
-          {projectName && groupedUnderProject ? (
-            <span className={r.srOnly}>{projectName}</span>
+          {folderName && groupedUnderFolder ? (
+            <span className={r.srOnly}>{folderName}</span>
           ) : null}
           <div className={r.compactRight}>
             {profileLabel ? (
@@ -238,7 +193,7 @@ export function WorkbenchSessionRow({
               </span>
             ) : null}
             {renderBrandSlot(hasTopActions)}
-            {hasTopActions ? renderActionButtons() : null}
+            {hasTopActions ? renderQuickArchiveButton() : null}
           </div>
         </div>
       </div>
@@ -252,12 +207,13 @@ export function WorkbenchSessionRow({
       data-active={active ? "true" : undefined}
       data-visual-status={visualState.status}
       data-semantic-status={semanticStatus.kind}
-      data-menu-open={menuOpen ? "true" : undefined}
+      data-menu-open={contextMenuOpen ? "true" : undefined}
       data-session-id={session.id}
       role="button"
       tabIndex={0}
       aria-label={title}
       onClick={onClick}
+      onContextMenu={onContextMenu}
       onKeyDown={(event) => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
@@ -268,7 +224,7 @@ export function WorkbenchSessionRow({
       onFocus={onHover}
       title={title}
     >
-      {/* Row 1: Left-aligned title + restrained badges (rest) / quick archive & more menu (hover) */}
+      {/* Row 1: Left-aligned title + restrained badges (rest) / 1-click archive button (hover) */}
       <div className={r.topLine}>
         <span className={r.title}>{title}</span>
 
@@ -277,9 +233,9 @@ export function WorkbenchSessionRow({
             className={r.topRestMeta}
             data-hide-on-hover={hasTopActions ? "true" : undefined}
           >
-            {hasVisibleProject ? (
-              <span className={r.projectTag} title={projectName}>
-                {projectName}
+            {hasVisibleFolder ? (
+              <span className={r.projectTag} title={folderName}>
+                {folderName}
               </span>
             ) : null}
             {profileLabel ? (
@@ -290,11 +246,11 @@ export function WorkbenchSessionRow({
           </span>
         ) : null}
 
-        {projectName && groupedUnderProject ? (
-          <span className={r.srOnly}>{projectName}</span>
+        {folderName && groupedUnderFolder ? (
+          <span className={r.srOnly}>{folderName}</span>
         ) : null}
 
-        {hasTopActions ? renderActionButtons() : null}
+        {hasTopActions ? renderQuickArchiveButton() : null}
       </div>
 
       {/* Row 2: Non-clickable semantic status icon + summary + brand icon (rest) / relative time (hover) */}

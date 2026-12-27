@@ -9,6 +9,7 @@ import {
 
 const unarchiveMutateAsync = vi.fn();
 const pinSessionMock = vi.fn();
+const assignSessionToFolderMock = vi.fn();
 
 vi.mock("@/hooks/use-sessions", () => ({
   useUnarchiveSession: () => ({
@@ -20,12 +21,17 @@ vi.mock("@/lib/session-ui-state", () => ({
   pinSession: (...args: unknown[]) => pinSessionMock(...args),
 }));
 
+vi.mock("@/lib/session-folders", () => ({
+  assignSessionToFolder: (...args: unknown[]) => assignSessionToFolderMock(...args),
+}));
+
 import { ArchiveUndoToast } from "./archive-undo-toast";
 
 beforeEach(() => {
   vi.useFakeTimers();
   unarchiveMutateAsync.mockReset().mockResolvedValue({ ok: true });
   pinSessionMock.mockReset();
+  assignSessionToFolderMock.mockReset();
   resetArchiveUndoHistory();
 });
 
@@ -45,7 +51,13 @@ describe("ArchiveUndoToast", () => {
     );
 
     act(() => {
-      rememberArchivedSession({ sessionId: "sess-1", title: "架构评审", wasPinned: true });
+      rememberArchivedSession({
+        sessionId: "sess-1",
+        title: "架构评审",
+        profile: "default",
+        wasPinned: true,
+        previousFolderId: "fld_research01",
+      });
     });
 
     expect(screen.getByTestId("archive-undo-toast").textContent).toContain("已归档「架构评审」");
@@ -56,7 +68,7 @@ describe("ArchiveUndoToast", () => {
     fireEvent.keyDown(textarea, { key: "z", metaKey: true });
     expect(unarchiveMutateAsync).not.toHaveBeenCalled();
 
-    // Blur input: Cmd+Z immediately unarchives and restores pin state.
+    // Blur input: Cmd+Z immediately unarchives and restores pin & virtual folder assignment.
     textarea.blur();
     await act(async () => {
       fireEvent.keyDown(window, { key: "z", metaKey: true });
@@ -65,6 +77,7 @@ describe("ArchiveUndoToast", () => {
 
     expect(unarchiveMutateAsync).toHaveBeenCalledWith("sess-1");
     expect(pinSessionMock).toHaveBeenCalledWith("sess-1");
+    expect(assignSessionToFolderMock).toHaveBeenCalledWith("sess-1", "fld_research01", "default");
     expect(screen.queryByTestId("archive-undo-toast")).toBeNull();
   });
 

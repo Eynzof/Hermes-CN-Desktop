@@ -45,6 +45,10 @@ import {
   subscribeWorkspaceChanges,
   writeWorkspacePath,
 } from "@/lib/workspaces";
+import {
+  assignSessionToFolder,
+  readSessionGroupingState,
+} from "@/lib/session-folders";
 import { composerPrefillAtom } from "@/stores/panel";
 import { composerSubmitShortcutAtom } from "@/stores/ui";
 import { GooseComposer } from "@/components/chat/goose-composer";
@@ -126,7 +130,14 @@ export function PanelComposer() {
   const draftReadyRef = useRef<Promise<void>>(Promise.resolve());
   // 在占用分析里关掉技能、工具后加一，换一个按新设置准备的会话。
   const [draftRevision, setDraftRevision] = useState(0);
-  const initialWorkspacePath = normalizeWorkspacePath(searchParams.get("workspace"));
+  const targetFolderId = searchParams.get("folder")?.trim() || null;
+  const targetFolder = useMemo(() => {
+    if (!targetFolderId) return null;
+    return readSessionGroupingState().folders.find((item) => item.id === targetFolderId) ?? null;
+  }, [targetFolderId]);
+  const explicitWorkspaceParam = normalizeWorkspacePath(searchParams.get("workspace"));
+  const initialWorkspacePath =
+    explicitWorkspaceParam || normalizeWorkspacePath(targetFolder?.defaultCwd);
   const [activeWorkspace, setActiveWorkspace] = useState(
     () => initialWorkspacePath || readWorkspacePath(),
   );
@@ -160,10 +171,10 @@ export function PanelComposer() {
   );
 
   useEffect(() => {
-    if (!initialWorkspacePath) return;
-    writeWorkspacePath(initialWorkspacePath);
-    rememberWorkspaceProject(initialWorkspacePath);
-  }, [initialWorkspacePath]);
+    if (!explicitWorkspaceParam) return;
+    writeWorkspacePath(explicitWorkspaceParam);
+    rememberWorkspaceProject(explicitWorkspaceParam);
+  }, [explicitWorkspaceParam]);
 
   useEffect(() => {
     if (!prefill) return;
@@ -317,11 +328,14 @@ export function PanelComposer() {
         draftRef.current = null;
         void closeSession(draft.id).catch(() => {});
       }
-      await createAndSendSession(payload, controls, {
+      const createdSessionId = await createAndSendSession(payload, controls, {
         ...options,
         defaultModel: contextSelection,
         profile: profileOverride,
       });
+      if (targetFolder && createdSessionId) {
+        assignSessionToFolder(createdSessionId, targetFolder.id, chatProfile);
+      }
       forgetComposerDraftByKey(newTaskDraftKey);
     } catch (err) {
       if (!(err instanceof ModelSelectionCancelled) && !(err instanceof UnconfiguredModelBlocked)) {
@@ -342,6 +356,8 @@ export function PanelComposer() {
     newTaskDraftKey,
     openPendingMemoryDialog,
     profileOverride,
+    targetFolder,
+    chatProfile,
   ]);
 
   const onBeforeSend = useCallback(() => {

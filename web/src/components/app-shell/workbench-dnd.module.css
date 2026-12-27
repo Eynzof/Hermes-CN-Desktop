@@ -42,15 +42,22 @@
   background: var(--h-accent-soft);
 }
 
-.projectDropZone[data-empty-slot="true"] {
-  border-style: dashed;
-  border-color: var(--h-line);
+.recentDropZone {
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-md);
+  transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 
-.projectDropZone[data-empty-slot="true"][data-drop-over="true"] {
-  border-style: solid;
+.recentDropZone[data-drop-over="true"] {
   border-color: var(--h-accent);
   background: var(--h-accent-soft);
+}
+
+.folderOverlayDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
 }
 
 .projectMoveBadge {
@@ -66,7 +73,7 @@
   font-size: 10.5px;
   font-weight: 500;
   line-height: 1;
-  max-width: 112px;
+  max-width: 132px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -125,6 +132,7 @@
 
 .dragOverlayCard {
   width: 240px;
+  margin-top: 20px;
   padding: 8px 12px;
   border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-md);
