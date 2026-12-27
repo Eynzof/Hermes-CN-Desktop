@@ -287,7 +287,8 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
     expect(container.querySelector('button[aria-label="对话操作"]')).toBeNull();
 
     // Quick archive button is the ONLY hover button on non-active rows
-    const doneRow = screen.getByTitle("整理本周社区纪要");
+    const doneRow = container.querySelector('[data-session-id="s-done"]') as HTMLElement;
+    expect(doneRow).toBeTruthy();
     const doneArchiveBtn = doneRow.querySelector('button[data-archive-action="true"]') as HTMLButtonElement;
     expect(doneArchiveBtn).toBeTruthy();
     expect(doneRow.querySelectorAll("button")).toHaveLength(1);

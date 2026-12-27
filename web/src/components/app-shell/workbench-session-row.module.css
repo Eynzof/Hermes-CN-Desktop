@@ -587,10 +587,7 @@
 }
 
 .statusTooltip {
-  position: absolute;
-  left: 0;
-  top: 100%;
-  margin-top: 4px;
+  position: fixed;
   z-index: var(--h-z-popover);
   padding: 4px 8px;
   border: 1px solid var(--h-line);
@@ -604,14 +601,22 @@
   line-height: 16px;
   white-space: nowrap;
   pointer-events: none;
-  opacity: 0;
-  visibility: hidden;
-  transition: opacity 0.12s ease, visibility 0.12s ease;
+  animation: workbenchStatusTooltipFade var(--h-duration-fast, 100ms) ease-out;
 }
 
-.statusIcon:hover .statusTooltip {
-  opacity: 1;
-  visibility: visible;
+@keyframes workbenchStatusTooltipFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .statusTooltip {
+    animation: none;
+  }
 }
 
 .summaryText {
