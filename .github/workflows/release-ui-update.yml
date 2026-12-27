@@ -1,0 +1,183 @@
+# Track B: Signed UI-only hot update (`web/dist` zip + Ed25519 schema-1 manifests).
+#
+# Allows rapid frontend-only QA and canary/stable UI releases (~1-2 min on one
+# Ubuntu runner) without recompiling Rust/Tauri, re-packing the 220 MB Python
+# runtime, waiting on macOS runners, or running Apple notarization.
+#
+# Client verifier: `src/process/ui_update.rs` (`hermesui:` protocol + 45s
+# render-ack automatic rollback in `src/commands/software_update.rs`).
+#
+# Signing secret: configure `UI_SIGN_PRIVATE_KEY_PEM` (preferred for QA/isolated
+# keys) or `RUNTIME_SIGN_PRIVATE_KEY_PEM` in the target environment/repository.
+
+name: release-ui-update
+
+on:
+  workflow_dispatch:
+    inputs:
+      ui_version:
+        description: "UI semver (must be > current shell & active UI version, e.g. 1.0.7-qa.1)"
+        required: true
+        type: string
+      app_version_floor:
+        description: "Minimum desktop shell semver required (defaults to package.json version)"
+        required: false
+        type: string
+      channel:
+        description: "UI update channel"
+        type: choice
+        options: [prototype, canary, beta, stable]
+        default: prototype
+        required: true
+      release_environment:
+        description: "staging or production (stable requires production)"
+        type: choice
+        options: [staging, production]
+        default: staging
+        required: true
+      publish_release:
+        description: "Create a prerelease GitHub Release ui-v<ui_version> (never marks latest)"
+        type: boolean
+        default: true
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ui-update-${{ inputs.channel }}-${{ inputs.ui_version }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-sign:
+    runs-on: ubuntu-latest
+    environment: hot-update-${{ inputs.release_environment }}
+    permissions:
+      contents: write
+    steps:
+      - name: Validate UI release inputs
+        id: meta
+        shell: bash
+        env:
+          INPUT_UI_VERSION: ${{ inputs.ui_version }}
+          INPUT_APP_FLOOR: ${{ inputs.app_version_floor }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          RELEASE_ENVIRONMENT: ${{ inputs.release_environment }}
+          MIRROR_ORIGIN: ${{ vars.HOT_UPDATE_MIRROR_ORIGIN || vars.HOT_UPDATE_STAGING_MIRROR_ORIGIN }}
+        run: |
+          set -euo pipefail
+          if [[ "$INPUT_CHANNEL" == "stable" && "$RELEASE_ENVIRONMENT" != "production" ]]; then
+            echo "::error::stable UI updates require release_environment=production" >&2
+            exit 1
+          fi
+          if [[ ! "$INPUT_UI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid ui_version semver: $INPUT_UI_VERSION" >&2
+            exit 1
+          fi
+          tag="ui-v$INPUT_UI_VERSION"
+          if [[ -z "$MIRROR_ORIGIN" ]]; then
+            echo "::error::HOT_UPDATE_MIRROR_ORIGIN is not configured for environment hot-update-$RELEASE_ENVIRONMENT" >&2
+            exit 1
+          fi
+          mirror="${MIRROR_ORIGIN%/}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "mirror=$mirror" >> "$GITHUB_OUTPUT"
+          echo "artifact_base_url=$mirror/$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.22.0"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Resolve floor version and source SHA
+        id: floor
+        shell: bash
+        env:
+          INPUT_APP_FLOOR: ${{ inputs.app_version_floor }}
+        run: |
+          set -euo pipefail
+          floor="${INPUT_APP_FLOOR:-$(node -p "require('./package.json').version")}"
+          sha="$(git rev-parse HEAD)"
+          echo "app_version_floor=$floor" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Typecheck and unit-test UI packager
+        run: |
+          pnpm typecheck
+          node --test scripts/package-ui-update.test.mjs
+
+      - name: Build desktop web bundle
+        run: pnpm run web:build:desktop
+
+      - name: Package and sign Track B UI bundle
+        env:
+          UI_SIGN_PRIVATE_KEY_PEM: ${{ secrets.UI_SIGN_PRIVATE_KEY_PEM || secrets.RUNTIME_SIGN_PRIVATE_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${UI_SIGN_PRIVATE_KEY_PEM:-}" ]]; then
+            echo "::error::Configure UI_SIGN_PRIVATE_KEY_PEM (or RUNTIME_SIGN_PRIVATE_KEY_PEM) in environment hot-update-${{ inputs.release_environment }} before running release-ui-update." >&2
+            exit 1
+          fi
+          node scripts/package-ui-update.mjs \
+            --dist web/dist \
+            --output ui-release-assets \
+            --ui-version "${{ inputs.ui_version }}" \
+            --app-version-floor "${{ steps.floor.outputs.app_version_floor }}" \
+            --channel "${{ inputs.channel }}" \
+            --artifact-base-url "${{ steps.meta.outputs.artifact_base_url }}" \
+            --source-repo "$GITHUB_REPOSITORY" \
+            --source-commit "${{ steps.floor.outputs.source_sha }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-update-${{ inputs.channel }}-${{ inputs.ui_version }}
+          path: ui-release-assets/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish UI prerelease assets (never marks latest)
+        if: inputs.publish_release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          SOURCE_SHA: ${{ steps.floor.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release $RELEASE_TAG already exists; bump ui_version instead of overwriting signed bytes." >&2
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$SOURCE_SHA" \
+            --prerelease \
+            --latest=false \
+            --title "Hermes Desktop UI ${{ inputs.ui_version }} (${{ inputs.channel }})" \
+            --notes "Track B signed UI-only bundle from $SOURCE_SHA (appVersionFloor=${{ steps.floor.outputs.app_version_floor }}, channel=${{ inputs.channel }}). Never updates latest or Landing."
+          gh release upload "$RELEASE_TAG" ui-release-assets/* --repo "$GITHUB_REPOSITORY"
+
+      - name: Write UI preview instructions
+        shell: bash
+        run: |
+          {
+            echo "### Track B Signed UI Bundle Ready"
+            echo "- **uiVersion**: \`${{ inputs.ui_version }}\`"
+            echo "- **appVersionFloor**: \`${{ steps.floor.outputs.app_version_floor }}\`"
+            echo "- **channel**: \`${{ inputs.channel }}\`"
+            echo "- **tag**: \`${{ steps.meta.outputs.tag }}\`"
+            echo "- **commit**: \`${{ steps.floor.outputs.source_sha }}\`"
+            echo "- **QA override env**: \`HERMES_UI_UPDATE_BASE_URL=${{ steps.meta.outputs.artifact_base_url }}\` + \`HERMES_UI_UPDATE_CHANNEL=${{ inputs.channel }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

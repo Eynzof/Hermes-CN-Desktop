@@ -1,8 +1,7 @@
 # Frontend test suite for hermes-agent-cn-desktop.
 #
-# Runs typecheck + vitest across the pnpm workspace (web + packages/*).
-# Separate from rust-test.yml so a Rust failure doesn't mask a frontend
-# regression and vice versa.
+# Runs typecheck + @hermes/protocol unit tests in parallel with 2 balanced
+# @hermes/web Vitest shards so wall time stays ~2 min instead of ~3.5-5 min.
 
 name: web-test
 
@@ -15,8 +14,13 @@ on:
       - main
       - "release/**"
 
+concurrency:
+  group: web-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  test:
+  typecheck-and-protocol:
+    name: typecheck + protocol unit
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,5 +40,33 @@ jobs:
       - name: typecheck
         run: pnpm typecheck
 
-      - name: vitest
-        run: pnpm test:unit
+      - name: protocol & script unit tests
+        run: |
+          pnpm --filter @hermes/protocol run test:unit
+          pnpm run hot-update:control:test
+          node --test scripts/desktop-release-policy.test.mjs scripts/package-ui-update.test.mjs tests/release-draft-mode.test.mjs
+
+  web-unit:
+    name: web unit (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/2", "2/2"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: vitest (${{ matrix.shard }})
+        run: pnpm --filter @hermes/web exec vitest run --shard=${{ matrix.shard }}

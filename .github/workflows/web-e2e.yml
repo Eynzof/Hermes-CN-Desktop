@@ -1,8 +1,9 @@
 # End-to-end suite: real web UI -> real Core backend -> local fake model.
 #
-# Validates the chat closed loops (new chat -> streamed reply -> continue, and
-# paste-image -> model reads it) deterministically, with no paid LLM. See
-# e2e/README.md. Kept separate from web-test.yml (vitest) and rust-test.yml.
+# Validates the chat closed loops deterministically with no paid LLM.
+# Runs protocol smoke separately from 2 parallel Playwright E2E shards, each
+# with its own isolated Core backend, Vite dev server, and session store, and
+# caches the Playwright Chromium binary across runs.
 name: web-e2e
 
 on:
@@ -12,15 +13,15 @@ on:
     branches: [main, "release/**"]
   workflow_dispatch:
 
+concurrency:
+  group: web-e2e-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  e2e:
+  protocol-smoke:
+    name: protocol smoke
     runs-on: ubuntu-latest
     env:
-      # The backend repository is private. Fork PRs and Dependabot do not
-      # receive repository secrets, so they run the rest of the E2E suite and
-      # skip only the Wander-Memory server/spec. Pushes, manual runs and
-      # trusted same-repository PRs exercise the full integration.
-      # Wander-Memory is hidden in the 0.9.x release line, so its spec is off.
       WANDER_MEMORY_E2E: "false"
     defaults:
       run:
@@ -31,13 +32,72 @@ jobs:
         with:
           path: Hermes-CN-Desktop
 
-      # The backend the desktop talks to. Sibling checkout so the default
-      # HERMES_CORE_DIR (../Hermes-CN-Core) resolves.
       - name: Checkout Core backend
         uses: actions/checkout@v4
         with:
           repository: Eynzof/Hermes-CN-Core
-          # Pin the runtime this desktop release ships with (1.0 → v1.0.3-cn.13);
+          ref: runtime-v1.0.3-cn.13
+          path: Hermes-CN-Core
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: Hermes-CN-Desktop/pnpm-lock.yaml
+
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
+        with:
+          version: "0.13.5"
+          cache-dependency-glob: Hermes-CN-Core/uv.lock
+
+      - name: Install Core from its lockfile
+        working-directory: Hermes-CN-Core
+        run: uv sync --locked --extra all
+
+      - name: Install desktop deps
+        run: pnpm install --frozen-lockfile
+
+      - name: Protocol smoke
+        run: |
+          nohup node e2e/harness/start-backend.mjs > /tmp/e2e-backend.log 2>&1 &
+          for _ in $(seq 1 120); do
+            grep -q BACKEND_READY /tmp/e2e-backend.log && break
+            grep -qiE "failed to start|exited unexpectedly" /tmp/e2e-backend.log && { cat /tmp/e2e-backend.log; exit 1; }
+            sleep 1
+          done
+          node e2e/harness/protocol-smoke.mjs
+
+  e2e:
+    name: e2e (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/2", "2/2"]
+    env:
+      # The backend repository is private. Fork PRs and Dependabot do not
+      # receive repository secrets, so they run the rest of the E2E suite and
+      # skip only the Wander-Memory server/spec.
+      # Wander-Memory is hidden in the 0.9.x/1.0.x release line, so its spec is off.
+      WANDER_MEMORY_E2E: "false"
+    defaults:
+      run:
+        working-directory: Hermes-CN-Desktop
+    steps:
+      - name: Checkout desktop
+        uses: actions/checkout@v4
+        with:
+          path: Hermes-CN-Desktop
+
+      - name: Checkout Core backend
+        uses: actions/checkout@v4
+        with:
+          repository: Eynzof/Hermes-CN-Core
+          # Pin the runtime this desktop release ships with (1.0 -> v1.0.3-cn.13);
           # Core main is not the backend the release line talks to.
           ref: runtime-v1.0.3-cn.13
           path: Hermes-CN-Core
@@ -52,8 +112,6 @@ jobs:
             exit 1
           fi
 
-      # Canonical private MemOS backend. Keep the full SHA paired with the
-      # Desktop integration instead of following a moving branch head.
       - name: Checkout Wander-Memory backend
         if: env.WANDER_MEMORY_E2E == 'true'
         uses: actions/checkout@v4
@@ -94,10 +152,6 @@ jobs:
       - name: Install Wander-Memory (Python) into .venv
         if: env.WANDER_MEMORY_E2E == 'true'
         working-directory: Wander-Memory
-        # wandermemory (hatchling). The backend runs `python -m src.memory`,
-        # which needs the package deps (orjson/websockets/numpy/msgspec/apsw/…).
-        # MemoryOS resolves from PyPI under plain pip — the `tool.uv.sources`
-        # path override in pyproject.toml is a uv dev-time shortcut only.
         run: |
           python -m venv .venv
           .venv/bin/pip install -U pip
@@ -106,33 +160,28 @@ jobs:
       - name: Install desktop deps
         run: pnpm install --frozen-lockfile
 
+      - name: Cache Playwright Chromium browser
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('Hermes-CN-Desktop/e2e/package.json', 'Hermes-CN-Desktop/pnpm-lock.yaml') }}
+
       - name: Install Playwright Chromium
-        run: pnpm --filter @hermes/e2e exec playwright install --with-deps chromium
-
-      # Fast browserless gate first — fails in seconds if the backend loop broke.
-      - name: Protocol smoke
         run: |
-          nohup node e2e/harness/start-backend.mjs > /tmp/e2e-backend.log 2>&1 &
-          for _ in $(seq 1 120); do
-            grep -q BACKEND_READY /tmp/e2e-backend.log && break
-            grep -qiE "failed to start|exited unexpectedly" /tmp/e2e-backend.log && { cat /tmp/e2e-backend.log; exit 1; }
-            sleep 1
-          done
-          node e2e/harness/protocol-smoke.mjs
-          # Free the ports so Playwright can start its own backend.
-          for port in 8099 9120; do
-            pid=$(ss -ltnp 2>/dev/null | grep ":$port " | grep -oP 'pid=\K[0-9]+' | head -1)
-            [ -n "$pid" ] && kill "$pid" || true
-          done
-          sleep 2
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" = "true" ]; then
+            pnpm --filter @hermes/e2e exec playwright install-deps chromium
+          else
+            pnpm --filter @hermes/e2e exec playwright install --with-deps chromium
+          fi
 
-      - name: Playwright E2E
-        run: pnpm --filter @hermes/e2e test
+      - name: Playwright E2E (${{ matrix.shard }})
+        run: pnpm --filter @hermes/e2e test -- --shard=${{ matrix.shard }}
 
       - name: Upload report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-report
+          name: playwright-report-${{ strategy.job-index }}
           path: Hermes-CN-Desktop/e2e/playwright-report/
           retention-days: 14

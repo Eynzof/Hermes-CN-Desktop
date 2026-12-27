@@ -2969,6 +2969,88 @@ pub(crate) fn extract_zip(zip_path: &Path, dest: &Path) -> Result<(), String> {
     extract_zip_with_limit(zip_path, dest, MAX_ZIP_TOTAL_BYTES)
 }
 
+/// Extract a staged runtime zip into an isolated temporary directory using the
+/// production size/entry/zip-slip guards and verify the platform executable is
+/// present. Used both by `release_runtime_zip_extracts_with_installer` and by
+/// the `--verify-runtime-zip` release CLI self-check (avoiding a redundant
+/// debug `cargo test` compilation during release builds).
+pub fn verify_runtime_zip_archive(zip_path: &Path) -> Result<PathBuf, String> {
+    let dest = tempfile::TempDir::new().map_err(|e| format!("failed to create tempdir: {e}"))?;
+    extract_zip_with_limit(zip_path, dest.path(), MAX_RUNTIME_ZIP_TOTAL_BYTES)?;
+    let executable = find_executable_in(dest.path(), 2)
+        .ok_or_else(|| "runtime executable missing after extraction".to_string())?;
+    let relative = executable
+        .strip_prefix(dest.path())
+        .map(Path::to_path_buf)
+        .unwrap_or(executable);
+    Ok(relative)
+}
+
+/// Headless CLI self-check invoked at the start of `main()` when
+/// `--verify-runtime-zip <path> [--report <json-path>]` is passed.
+/// Returns `Some(exit_code)` when handled, or `None` for normal GUI launch.
+pub fn verify_runtime_zip_cli_if_requested() -> Option<i32> {
+    verify_runtime_zip_cli_from_args(std::env::args_os().skip(1))
+}
+
+fn verify_runtime_zip_cli_from_args<I, S>(args: I) -> Option<i32>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<std::ffi::OsString>,
+{
+    let items: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+    let flag_index = items.iter().position(|arg| arg == "--verify-runtime-zip")?;
+    let zip_path = match items.get(flag_index + 1) {
+        Some(value) if !value.is_empty() => PathBuf::from(value),
+        _ => {
+            eprintln!("--verify-runtime-zip requires a zip path argument");
+            return Some(2);
+        }
+    };
+    let report_path = items
+        .iter()
+        .position(|arg| arg == "--report")
+        .and_then(|idx| items.get(idx + 1))
+        .map(PathBuf::from);
+
+    let result = verify_runtime_zip_archive(&zip_path);
+    let (ok, payload) = match &result {
+        Ok(executable) => (
+            true,
+            serde_json::json!({
+                "ok": true,
+                "zip": zip_path.display().to_string(),
+                "executable": executable.display().to_string(),
+            }),
+        ),
+        Err(error) => (
+            false,
+            serde_json::json!({
+                "ok": false,
+                "zip": zip_path.display().to_string(),
+                "error": error,
+            }),
+        ),
+    };
+
+    if let Some(report) = report_path {
+        if let Some(parent) = report.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(serialized) = serde_json::to_string_pretty(&payload) {
+            let _ = fs::write(&report, format!("{serialized}\n"));
+        }
+    }
+
+    if ok {
+        println!("{}", payload);
+        Some(0)
+    } else {
+        eprintln!("{}", payload);
+        Some(1)
+    }
+}
+
 fn extract_zip_with_limit(zip_path: &Path, dest: &Path, max_bytes: u64) -> Result<(), String> {
     let file = fs::File::open(zip_path).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
@@ -4574,13 +4656,59 @@ mod tests {
         let zip_path = std::env::var_os("HERMES_RELEASE_RUNTIME_ZIP")
             .map(PathBuf::from)
             .expect("HERMES_RELEASE_RUNTIME_ZIP must point to the staged runtime archive");
-        let dest = TempDir::new().unwrap();
+        verify_runtime_zip_archive(&zip_path).expect("runtime zip should extract with executable");
+    }
 
-        extract_zip_with_limit(&zip_path, dest.path(), MAX_RUNTIME_ZIP_TOTAL_BYTES).unwrap();
-        assert!(
-            find_executable_in(dest.path(), 2).is_some(),
-            "runtime executable missing after extraction"
+    #[test]
+    fn verify_runtime_zip_cli_accepts_valid_archive_and_rejects_missing_executable() {
+        let dir = TempDir::new().unwrap();
+        let valid_zip = dir.path().join("valid-runtime.zip");
+        let report_ok = dir.path().join("ok.json");
+        {
+            let file = fs::File::create(&valid_zip).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+            let exe_name = format!("hermes-runtime/{}", runtime_binary_names()[0]);
+            writer.start_file(exe_name, opts).unwrap();
+            writer.write_all(b"#!/bin/sh\necho ok\n").unwrap();
+            writer.finish().unwrap();
+        }
+        assert_eq!(
+            verify_runtime_zip_cli_from_args([
+                "--verify-runtime-zip",
+                valid_zip.to_str().unwrap(),
+                "--report",
+                report_ok.to_str().unwrap(),
+            ]),
+            Some(0)
         );
+        let parsed: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&report_ok).unwrap()).unwrap();
+        assert_eq!(parsed["ok"], true);
+
+        let empty_zip = dir.path().join("empty-runtime.zip");
+        let report_err = dir.path().join("err.json");
+        {
+            let file = fs::File::create(&empty_zip).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default().unix_permissions(0o644);
+            writer.start_file("readme.txt", opts).unwrap();
+            writer.write_all(b"no executable here").unwrap();
+            writer.finish().unwrap();
+        }
+        assert_eq!(
+            verify_runtime_zip_cli_from_args([
+                "--verify-runtime-zip",
+                empty_zip.to_str().unwrap(),
+                "--report",
+                report_err.to_str().unwrap(),
+            ]),
+            Some(1)
+        );
+        let parsed_err: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&report_err).unwrap()).unwrap();
+        assert_eq!(parsed_err["ok"], false);
+        assert_eq!(verify_runtime_zip_cli_from_args(["--other-flag"]), None);
     }
 
     #[cfg(unix)]

@@ -4,7 +4,7 @@ export const MAX_ASSET_BYTES = 480 * 1024 * 1024;
 const VERSION_TTL = 30 * 24 * 60 * 60;
 const LATEST_TTL = 5 * 60;
 const ASSET_NAME = /^[0-9A-Za-z][0-9A-Za-z._-]{0,254}$/;
-const VERSION_TAG = /^(?:runtime-)?v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const VERSION_TAG = /^(?:runtime-|ui-)?v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const STAGING_FAULT_STATUSES = new Set([404, 429, 503]);
 
 function json(body, status = 200) {
