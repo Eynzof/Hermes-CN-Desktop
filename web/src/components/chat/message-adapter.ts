@@ -40,16 +40,11 @@ import {
   type HermesImagePart,
   type HermesToolPart,
 } from "./adapter/part-helpers";
-import {
-  expandPersistedSteers,
-  mergeHermesUIMessages,
-} from "./adapter/merge-messages";
+import { expandPersistedSteers, mergeHermesUIMessages } from "./adapter/merge-messages";
+import { isInterruptedActiveAssistant, resolveActiveAssistantFallbackBlocks, type ChatMessageProjectionOptions } from "./adapter/active-progress";
 
-export {
-  expandPersistedSteers,
-  mergeHermesUIMessages,
-  splitSteerInjections,
-};
+export { expandPersistedSteers, mergeHermesUIMessages, splitSteerInjections };
+export { ACTIVE_ASSISTANT_FALLBACK_PROGRESS, chatMessageProjectionOptionsFromRuntime, type ChatMessageProjectionOptions, type RuntimeProjectionContext } from "./adapter/active-progress";
 
 
 export interface HermesUIMessageUpdate {
@@ -822,11 +817,14 @@ export function deriveAssistantStats(msg: HermesUIMessage): AssistantMessageStat
 
 const settledChatMessageCache = new WeakMap<HermesUIMessage, ChatMessage | null>();
 
-export function hermesUIMessageToChatMessage(msg: HermesUIMessage): ChatMessage | null {
+export function hermesUIMessageToChatMessage(
+  msg: HermesUIMessage,
+  options?: ChatMessageProjectionOptions,
+): ChatMessage | null {
   if (msg.status !== "streaming" && settledChatMessageCache.has(msg)) {
     return settledChatMessageCache.get(msg) ?? null;
   }
-  const includeProgress = msg.status === "streaming";
+  const includeProgress = msg.status === "streaming" && !isInterruptedActiveAssistant(msg, options);
   const rawText = msg.role === "system"
     ? noticeTextFromParts(msg.parts) ?? textFromParts(msg.parts)
     : textFromParts(msg.parts);
@@ -843,12 +841,13 @@ export function hermesUIMessageToChatMessage(msg: HermesUIMessage): ChatMessage 
       : msg.role;
   const reasoning = reasoningFromParts(msg.parts);
   const images = imagesFromParts(msg.parts);
-  const blocks = msg.role === "assistant"
+  const rawBlocks = msg.role === "assistant"
     ? partsToBlocks(msg, { includeProgress })
     : undefined;
-  const tools = blocks
+  const tools = rawBlocks
     ?.filter((block): block is Extract<AssistantTurnBlock, { type: "tool" }> => block.type === "tool")
     .map((block) => block.tool);
+  const blocks = resolveActiveAssistantFallbackBlocks(msg, rawBlocks, Boolean(text || reasoning || images?.length || tools?.length), options);
 
   if (!text && !reasoning && !images?.length && !tools?.length && !blocks?.length) {
     if (msg.status !== "streaming") settledChatMessageCache.set(msg, null);
@@ -891,9 +890,9 @@ export function hermesUIMessageToChatMessage(msg: HermesUIMessage): ChatMessage 
   return result;
 }
 
-export function hermesUIMessagesToChatMessages(messages: HermesUIMessage[]): ChatMessage[] {
+export function hermesUIMessagesToChatMessages(messages: HermesUIMessage[], options?: ChatMessageProjectionOptions): ChatMessage[] {
   return sanitizeSteerMessages(messages)
-    .map(hermesUIMessageToChatMessage)
+    .map((message) => hermesUIMessageToChatMessage(message, options))
     .filter((message): message is ChatMessage => message !== null);
 }
 

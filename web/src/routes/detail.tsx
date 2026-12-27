@@ -85,10 +85,8 @@ import { BotChatIdentityBar } from "@/components/bots/bot-chat-identity-bar";
 import { GooseComposer } from "@/components/chat/goose-composer";
 import { SendFlightOverlay } from "@/components/chat/send-flight-overlay";
 import { useHomeSendChromeEnter } from "@/components/chat/send-transition";
-import {
-  buildDetailComposerTelemetry,
-  isProviderWaitStatusKind,
-} from "@/components/chat/composer-telemetry-ribbon";
+import { buildDetailComposerTelemetry } from "@/components/chat/composer-telemetry-ribbon";
+import { historyLoadFailureStatus, resolveDetailTimelineStatus } from "./detail-status";
 import type { ComposerTelemetryProps } from "@/components/chat/composer-types";
 import { QueuePanel } from "@/components/composer/queue-panel";
 import {
@@ -146,6 +144,7 @@ import { useComposerBottomInset } from "@/hooks/use-composer-bottom-inset";
 import { activeCliDelegationCount, clearFinishedCliDelegationsAtom } from "@/stores/cli-delegations";
 import { activeSubagentCount, clearFinishedSubagentsAtom } from "@/stores/subagents";
 import {
+  chatMessageProjectionOptionsFromRuntime,
   hermesUIMessagesToChatMessages,
   attachTurnStatsMetadata,
   mergeHermesUIMessages,
@@ -598,17 +597,25 @@ export function DetailRoute() {
     taskId,
   ]);
 
+  const hasActiveBlocker =
+    runtime.pendingApprovals.some((item) => !item.expired) ||
+    (runtime.pendingClarifications?.length ?? 0) > 0 ||
+    (runtime.pendingSecrets?.length ?? 0) > 0;
+  const activeProjectionOptions = useMemo(
+    () => (isLiveSession ? chatMessageProjectionOptionsFromRuntime({
+      streamStatus: runtime.streamStatus,
+      activeAssistantId: runtime.activeAssistantId,
+      interrupted: runtime.interrupted,
+      hasActiveBlocker,
+      statusMessage: runtime.statusMessage,
+      statusKind: runtime.statusKind,
+    }) : undefined),
+    [hasActiveBlocker, isLiveSession, runtime.activeAssistantId, runtime.interrupted, runtime.statusKind, runtime.statusMessage, runtime.streamStatus],
+  );
   const chatMessages = useMemo(() => {
-    const canonical = mergeHermesUIMessages(
-      storedMessages,
-      isLiveSession ? runtime.messages : [],
-    );
-    return hermesUIMessagesToChatMessages(canonical);
-  }, [
-    isLiveSession,
-    runtime.messages,
-    storedMessages,
-  ]);
+    const canonical = mergeHermesUIMessages(storedMessages, isLiveSession ? runtime.messages : []);
+    return hermesUIMessagesToChatMessages(canonical, activeProjectionOptions);
+  }, [activeProjectionOptions, isLiveSession, runtime.messages, storedMessages]);
 
   const commandsCatalog = useCommandsCatalog({
     sessionId: runtimeSessionId ?? undefined,
@@ -1135,15 +1142,20 @@ export function DetailRoute() {
 
   const composerLoadingPlaceholderPrefix = `${assistantIdentity?.name ?? assistantDisplayName} 思考中`;
 
-  // 错误已由时间线错误卡展示；provider_wait/retry/stalled 在流式回复时已写入 ProgressBlock，不重复展示。
-  const hideTimelineStatus =
-    runtime.statusKind === "error" ||
-    (isProviderWaitStatusKind(runtime.statusKind) &&
-      chatMessages.some((m) => m.role === "assistant" && m.status === "streaming"));
-  const timelineStatus =
-    (hideTimelineStatus ? undefined : runtime.statusMessage) ||
-    (runtimeIsBusy && chatMessages.length === 0 ? "正在处理，请稍候…" : undefined) ||
-    historyLoadFailureStatus(messagesQuery.isError && !messagesData, messagesQuery.error, chatMessages.length);
+  const hasStreamingAssistant = chatMessages.some(
+    (m) => m.role === "assistant" && m.status === "streaming",
+  );
+  const timelineStatus = resolveDetailTimelineStatus({
+    runtimeIsBusy,
+    interrupted: runtime.interrupted,
+    hasActiveBlocker,
+    hasStreamingAssistant,
+    statusKind: runtime.statusKind,
+    statusMessage: runtime.statusMessage,
+    historyLoadFailed: messagesQuery.isError && !messagesData,
+    historyLoadError: messagesQuery.error,
+    renderedCount: chatMessages.length,
+  });
   // `session.usage.context_used` 是运行时回报的当前上下文窗口用量，最准确。
   // 已有 >0 实时值时跳过全量 JSON.stringify 估算；回退场景在流式期间按 1s 节流。
   const hasLiveContextUsed =
@@ -1484,14 +1496,4 @@ export function DetailRoute() {
   );
 }
 
-// #739：历史消息接口失败（如后端 500）时，之前会退化成「还没有消息」空态，
-// 用户以为对话被清空。这里给出明确提示；记录本身仍在后端，修好或重试后可再打开。
-export function historyLoadFailureStatus(
-  failed: boolean,
-  error: unknown,
-  renderedCount: number,
-): string | undefined {
-  if (!failed || renderedCount > 0) return undefined;
-  const reason = error instanceof Error && error.message ? `（${error.message}）` : "";
-  return `历史消息加载失败${reason}。对话记录没有被删除，请稍后重新打开这个对话，或到「高级 → 日志」查看原因。`;
-}
+export { historyLoadFailureStatus, resolveDetailTimelineStatus };
