@@ -1,6 +1,17 @@
-/* Global Permanent Rail 1 — 72px icon + Chinese label rail with DnD sorting. */
+/* Global Permanent Rail 1 — 72px icon + Chinese label rail with DnD sorting.
+   Hover/press choreography matches 140ms cubic-bezier(0.2, 0.7, 0.2, 1) surface
+   crossfade, tactile press sink, and one-shot GPU-composited icon gestures. */
 
 .rail {
+  --rail-hover-duration: 140ms;
+  --rail-hover-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --rail-press-in-duration: 80ms;
+  --rail-press-out-duration: 180ms;
+  --rail-press-out-ease: var(--h-ease-emphasized);
+  --rail-bg-hover: color-mix(in srgb, var(--h-sidebar-fg-active) 7%, transparent);
+  --rail-bg-active: color-mix(in srgb, var(--h-sidebar-fg-active) 10%, transparent);
+  --rail-bg-pressed: color-mix(in srgb, var(--h-sidebar-fg-active) 13%, transparent);
+
   width: var(--h-workbench-rail-w);
   flex: 0 0 var(--h-workbench-rail-w);
   height: 100%;
@@ -76,13 +87,14 @@
 
 .railBtn {
   position: relative;
+  isolation: isolate;
   width: 60px;
   height: 48px;
   padding: 4px 0;
   border: 1px solid transparent;
-  border-radius: var(--h-radius-sm);
+  border-radius: var(--h-radius-md);
   background: transparent;
-  color: var(--h-sidebar-fg);
+  color: var(--h-sidebar-fg-muted);
   display: inline-flex;
   flex-direction: column;
   align-items: center;
@@ -90,19 +102,43 @@
   gap: 4px;
   cursor: pointer;
   -webkit-app-region: no-drag;
-  transition: color 0.12s, background-color 0.12s, border-color 0.12s;
+  transform: scale(1);
+  transition:
+    color var(--rail-hover-duration) var(--rail-hover-ease),
+    transform var(--rail-press-out-duration) var(--rail-press-out-ease);
+}
+
+.railBtn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--h-radius-md);
+  background-color: var(--rail-bg-hover);
+  opacity: 0;
+  transform: scale(0.94);
+  pointer-events: none;
+  z-index: 0;
+  transition:
+    opacity var(--rail-hover-duration) var(--rail-hover-ease),
+    transform var(--rail-hover-duration) var(--rail-hover-ease),
+    background-color var(--rail-hover-duration) var(--rail-hover-ease);
 }
 
 .railBtnIcon {
+  position: relative;
+  z-index: 1;
   width: 20px;
   height: 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  transform-origin: center;
 }
 
 .railBtnLabel {
+  position: relative;
+  z-index: 1;
   font-family: var(--h-font-ui);
   font-size: 12px;
   font-weight: 500;
@@ -114,9 +150,15 @@
   text-overflow: ellipsis;
 }
 
-.railBtn:hover:not(:disabled) {
+.rail:not([data-dragging="true"]) .railBtn:hover:not(:disabled),
+.railBtn:focus-visible:not(:disabled) {
   color: var(--h-sidebar-fg-active);
-  background: var(--h-fill-subtle);
+}
+
+.rail:not([data-dragging="true"]) .railBtn:hover:not(:disabled)::before,
+.railBtn:focus-visible:not(:disabled)::before {
+  opacity: 1;
+  transform: scale(1);
 }
 
 .railBtn:focus-visible {
@@ -126,7 +168,30 @@
 
 .railBtn[data-active="true"] {
   color: var(--h-sidebar-fg-active);
-  background: var(--h-fill-selected);
+}
+
+.railBtn[data-active="true"]::before {
+  background-color: var(--rail-bg-active);
+  opacity: 1;
+  transform: scale(1);
+}
+
+.rail:not([data-dragging="true"]) .railBtn:active:not(:disabled) {
+  color: var(--h-sidebar-fg-active);
+  transform: scale(0.955);
+  transition:
+    color var(--rail-press-in-duration) var(--rail-hover-ease),
+    transform var(--rail-press-in-duration) var(--rail-hover-ease);
+}
+
+.rail:not([data-dragging="true"]) .railBtn:active:not(:disabled)::before {
+  background-color: var(--rail-bg-pressed);
+  opacity: 1;
+  transform: scale(1);
+  transition:
+    opacity var(--rail-press-in-duration) var(--rail-hover-ease),
+    transform var(--rail-press-in-duration) var(--rail-hover-ease),
+    background-color var(--rail-press-in-duration) var(--rail-hover-ease);
 }
 
 .railBtn:disabled {
@@ -134,9 +199,139 @@
   cursor: not-allowed;
 }
 
+.railBtn:disabled::before {
+  opacity: 0;
+}
+
+/* ── One-shot GPU-composited icon hover gestures (play once to completion) ── */
+
+.railBtnIcon[data-icon-animating="true"] {
+  will-change: transform;
+}
+
+/* 1. 对话 — soft speech bubble dip & tilt over its tail */
+.railBtnIcon[data-icon-anim="chats"][data-icon-animating="true"] {
+  transform-origin: 25% 84%;
+  animation: railIconTalk 420ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+/* 2. 智能体 — attentive bot head perk + eye blink + antenna nod */
+.railBtnIcon[data-icon-anim="agents"][data-icon-animating="true"] {
+  transform-origin: center 64%;
+  animation: railIconAgentPerk 460ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+.railBtnIcon[data-icon-anim="agents"][data-icon-animating="true"] svg g:last-child > :nth-child(2) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railIconAntennaNod 400ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+.railBtnIcon[data-icon-anim="agents"][data-icon-animating="true"] svg g:last-child > :nth-child(5),
+.railBtnIcon[data-icon-anim="agents"][data-icon-animating="true"] svg g:last-child > :nth-child(6) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railIconEyeBlink 380ms ease-in-out 1;
+}
+
+/* 3. 群聊 — lead & secondary silhouettes lift in staggered wave */
+.railBtnIcon[data-icon-anim="groups"][data-icon-animating="true"] {
+  transform-origin: center bottom;
+  animation: railIconSubtleLift 440ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+.railBtnIcon[data-icon-anim="groups"][data-icon-animating="true"] svg g:first-child > :nth-child(1),
+.railBtnIcon[data-icon-anim="groups"][data-icon-animating="true"] svg g:first-child > :nth-child(2),
+.railBtnIcon[data-icon-anim="groups"][data-icon-animating="true"] svg g:last-child > :nth-child(1),
+.railBtnIcon[data-icon-anim="groups"][data-icon-animating="true"] svg g:last-child > :nth-child(2) {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: railIconPersonLead 360ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+.railBtnIcon[data-icon-anim="groups"][data-icon-animating="true"] svg g:last-child > :nth-child(3),
+.railBtnIcon[data-icon-anim="groups"][data-icon-animating="true"] svg g:last-child > :nth-child(4) {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: railIconPersonFollow 360ms cubic-bezier(0.22, 1, 0.36, 1) 60ms 1;
+}
+
+/* 4. 看板 — outer board stays anchored while 3 columns wave top-down */
+.railBtnIcon[data-icon-anim="kanban"][data-icon-animating="true"] {
+  transform-origin: center;
+  animation: railIconSubtleLift 480ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+.railBtnIcon[data-icon-anim="kanban"][data-icon-animating="true"] svg g:first-child > :nth-child(1),
+.railBtnIcon[data-icon-anim="kanban"][data-icon-animating="true"] svg g:last-child > :nth-child(2) {
+  transform-box: fill-box;
+  transform-origin: center top;
+  animation: railIconKanbanCol 350ms cubic-bezier(0.22, 1, 0.36, 1) 0ms 1;
+}
+
+.railBtnIcon[data-icon-anim="kanban"][data-icon-animating="true"] svg g:first-child > :nth-child(2),
+.railBtnIcon[data-icon-anim="kanban"][data-icon-animating="true"] svg g:last-child > :nth-child(3) {
+  transform-box: fill-box;
+  transform-origin: center top;
+  animation: railIconKanbanCol 350ms cubic-bezier(0.22, 1, 0.36, 1) 55ms 1;
+}
+
+.railBtnIcon[data-icon-anim="kanban"][data-icon-animating="true"] svg g:first-child > :nth-child(3),
+.railBtnIcon[data-icon-anim="kanban"][data-icon-animating="true"] svg g:last-child > :nth-child(4) {
+  transform-box: fill-box;
+  transform-origin: center top;
+  animation: railIconKanbanCol 350ms cubic-bezier(0.22, 1, 0.36, 1) 110ms 1;
+}
+
+/* 5. 产物库 — buoyant isometric cube lift & tilt */
+.railBtnIcon[data-icon-anim="artifacts"][data-icon-animating="true"] {
+  transform-origin: center 62%;
+  animation: railIconCubeLift 440ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+/* 6. 配置 — 3 slider knobs glide opposite ways along anchored tracks */
+.railBtnIcon[data-icon-anim="config"][data-icon-animating="true"] {
+  transform-origin: center;
+  animation: railIconSubtleLift 460ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+.railBtnIcon[data-icon-anim="config"][data-icon-animating="true"] svg g:first-child > :nth-child(1),
+.railBtnIcon[data-icon-anim="config"][data-icon-animating="true"] svg g:last-child > :nth-child(2) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railIconKnobRight 340ms cubic-bezier(0.22, 1, 0.36, 1) 0ms 1;
+}
+
+.railBtnIcon[data-icon-anim="config"][data-icon-animating="true"] svg g:first-child > :nth-child(2),
+.railBtnIcon[data-icon-anim="config"][data-icon-animating="true"] svg g:last-child > :nth-child(3) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railIconKnobLeft 340ms cubic-bezier(0.22, 1, 0.36, 1) 50ms 1;
+}
+
+.railBtnIcon[data-icon-anim="config"][data-icon-animating="true"] svg g:first-child > :nth-child(3),
+.railBtnIcon[data-icon-anim="config"][data-icon-animating="true"] svg g:last-child > :nth-child(4) {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railIconKnobRight 340ms cubic-bezier(0.22, 1, 0.36, 1) 100ms 1;
+}
+
+/* 7. 高级 — symmetric 6-tooth gear advances one 60deg tooth pitch */
+.railBtnIcon[data-icon-anim="advanced"][data-icon-animating="true"] {
+  transform-origin: center;
+  animation: railIconGearSpin 440ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+/* 8. 重启 — counter-clockwise reset arrow completes a crisp turn */
+.railBtnIcon[data-icon-anim="restart-gateway"][data-icon-animating="true"]:not(.spinIcon) {
+  transform-origin: center;
+  animation: railIconResetTurn 480ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
 .railLiveDot,
 .kernelStatusDot {
   position: absolute;
+  z-index: 2;
   top: 4px;
   right: 12px;
   width: var(--h-status-dot-size);
@@ -164,6 +359,7 @@
 
 .railBadge {
   position: absolute;
+  z-index: 2;
   top: 4px;
   right: 4px;
   min-width: 16px;
@@ -234,7 +430,210 @@
   }
 }
 
+@keyframes railIconTalk {
+  0% {
+    transform: scale(1, 1) rotate(0deg);
+  }
+  24% {
+    transform: scale(1.07, 0.92) rotate(-6deg);
+  }
+  56% {
+    transform: scale(0.96, 1.06) rotate(4.5deg);
+  }
+  80% {
+    transform: scale(1.01, 0.99) rotate(-1.5deg);
+  }
+  100% {
+    transform: scale(1, 1) rotate(0deg);
+  }
+}
+
+@keyframes railIconAgentPerk {
+  0% {
+    transform: translateY(0) rotate(0deg) scale(1);
+  }
+  28% {
+    transform: translateY(-6%) rotate(-4deg) scale(1.05);
+  }
+  64% {
+    transform: translateY(1%) rotate(2.5deg) scale(0.99);
+  }
+  100% {
+    transform: translateY(0) rotate(0deg) scale(1);
+  }
+}
+
+@keyframes railIconAntennaNod {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  32% {
+    transform: translateY(-20%);
+  }
+  65% {
+    transform: translateY(6%);
+  }
+}
+
+@keyframes railIconEyeBlink {
+  0%,
+  34%,
+  72%,
+  100% {
+    transform: scaleY(1);
+  }
+  52% {
+    transform: scaleY(0.12);
+  }
+}
+
+@keyframes railIconSubtleLift {
+  0% {
+    transform: scale(1);
+  }
+  38% {
+    transform: scale(1.03);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes railIconPersonLead {
+  0% {
+    transform: translateY(0);
+  }
+  36% {
+    transform: translateY(-7%);
+  }
+  72% {
+    transform: translateY(2%);
+  }
+  100% {
+    transform: translateY(0);
+  }
+}
+
+@keyframes railIconPersonFollow {
+  0% {
+    transform: translate(0, 0);
+  }
+  38% {
+    transform: translate(6%, -6%);
+  }
+  74% {
+    transform: translate(-1%, 1%);
+  }
+  100% {
+    transform: translate(0, 0);
+  }
+}
+
+@keyframes railIconKanbanCol {
+  0% {
+    transform: scaleY(1);
+  }
+  34% {
+    transform: scaleY(0.56);
+  }
+  72% {
+    transform: scaleY(1.1);
+  }
+  100% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes railIconCubeLift {
+  0% {
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
+  32% {
+    transform: translateY(-9%) scale(1.07) rotate(-5deg);
+  }
+  66% {
+    transform: translateY(2%) scale(0.98) rotate(3deg);
+  }
+  86% {
+    transform: translateY(-2%) scale(1.01) rotate(-1deg);
+  }
+  100% {
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
+}
+
+@keyframes railIconKnobRight {
+  0% {
+    transform: translateX(0);
+  }
+  42% {
+    transform: translateX(34%);
+  }
+  76% {
+    transform: translateX(-8%);
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+
+@keyframes railIconKnobLeft {
+  0% {
+    transform: translateX(0);
+  }
+  42% {
+    transform: translateX(-34%);
+  }
+  76% {
+    transform: translateX(8%);
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+
+@keyframes railIconGearSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  82% {
+    transform: rotate(63deg);
+  }
+  100% {
+    transform: rotate(60deg);
+  }
+}
+
+@keyframes railIconResetTurn {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(-360deg);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .railBtn,
+  .railBtn::before {
+    transition: none;
+  }
+
+  .rail:not([data-dragging="true"]) .railBtn:active:not(:disabled) {
+    transform: none;
+  }
+
+  .railBtn::before {
+    transform: none;
+  }
+
+  .railBtnIcon[data-icon-animating="true"],
+  .railBtnIcon[data-icon-animating="true"] svg g > * {
+    animation: none;
+    will-change: auto;
+  }
+
   .spinIcon {
     animation: none;
   }
