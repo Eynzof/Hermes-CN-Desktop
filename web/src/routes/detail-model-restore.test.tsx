@@ -59,7 +59,7 @@ it("读取历史会话时，按钮和已打开的选择器一起从加载切换�
 
   sessionQuery.mockReturnValue({ data: { model: "original", model_config: '{"model":"original","provider":"service-a"}' } });
   refresh();
-  expect(screen.getByRole("button", { name: /模型.*original/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /模型.*original/, hidden: true })).toBeTruthy();
   const selection = await within(dialog).findByText("当前", { exact: true });
   expect(selection.closest("button")?.getAttribute("aria-label")).toBe("切换到 Service A 的 original");
 });
@@ -137,7 +137,7 @@ it("无法确认模型时保留重试入口，详情恢复后显示原模型", a
   expect(refetch).toHaveBeenCalledTimes(1);
   sessionQuery.mockReturnValue({ data: { model: "original" }, isError: false, refetch });
   rerender();
-  expect(screen.getByRole("button", { name: /模型.*original/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /模型.*original/, hidden: true })).toBeTruthy();
 });
 
 it("思考强度显示这个对话自己的档位，不显示全局配置的", async () => {

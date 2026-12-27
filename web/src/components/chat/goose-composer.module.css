@@ -743,20 +743,18 @@
 .modelModalBackdrop {
   position: fixed;
   inset: 0;
-  z-index: 100;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  z-index: var(--h-z-dialog-overlay);
   background: color-mix(in srgb, var(--h-color-ink-000) 42%, transparent);
   backdrop-filter: blur(2px);
-  padding: 24px;
 }
 
 .modelModal {
   display: flex;
   flex-direction: column;
   width: min(920px, calc(100vw - 32px));
+  max-width: min(920px, calc(100vw - 32px));
   height: min(700px, calc(100vh - 48px));
+  max-height: min(700px, calc(100vh - 48px));
   border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-lg);
   background: var(--h-bg-elevated);
@@ -2096,13 +2094,14 @@ button.toolButton:hover:not(:disabled),
   }
 
   .modelModalBackdrop {
-    align-items: flex-end;
-    padding: 12px;
+    z-index: var(--h-z-dialog-overlay);
   }
 
   .modelModal {
-    width: 100%;
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
     height: calc(100vh - 24px);
+    max-height: calc(100vh - 24px);
     border-radius: var(--h-radius-lg);
   }
 

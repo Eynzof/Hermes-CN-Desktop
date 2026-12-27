@@ -1,19 +1,16 @@
 .wpBackdrop {
   position: fixed;
   inset: 0;
-  z-index: 100;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  z-index: var(--h-z-dialog-overlay);
   background: color-mix(in srgb, var(--h-color-ink-000) 40%, transparent);
   backdrop-filter: blur(2px);
-  padding: 24px;
 }
 
 .wpModal {
   display: flex;
   flex-direction: column;
   width: min(640px, calc(100vw - 32px));
+  max-width: min(640px, calc(100vw - 32px));
   max-height: min(680px, calc(100vh - 48px));
   border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-lg);

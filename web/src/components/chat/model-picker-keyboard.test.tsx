@@ -18,13 +18,14 @@ async function openPicker(select = vi.fn()) {
     <GooseComposer initial="保留草稿" submitShortcut="ctrl-enter" onSend={send}
       modelPicker={{ label: "初始模型", initialOptions: options, loadOptions: async () => options, onSelect: select }} />
   </MemoryRouter></QueryClientProvider>);
+  const composer = screen.getByRole("textbox", { name: "输入消息" });
   const trigger = screen.getByRole("button", { name: /模型.*初始模型/ });
   trigger.focus();
   fireEvent.click(trigger);
   const dialog = await screen.findByRole("dialog");
   const search = within(dialog).getByLabelText("搜索模型、服务商或能力");
   await waitFor(() => expect(document.activeElement).toBe(search));
-  return { dialog, search, select, send, composer: screen.getByRole("textbox", { name: "输入消息" }) };
+  return { dialog, search, select, send, composer };
 }
 
 it("从搜索框用方向键选模型，回车确认后可直接发送草稿", async () => {

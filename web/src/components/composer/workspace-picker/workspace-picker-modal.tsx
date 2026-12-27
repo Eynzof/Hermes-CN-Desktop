@@ -1,14 +1,12 @@
 import {
   useCallback,
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { createPortal } from "react-dom";
-import { LoadingState } from "@hermes/shared-ui";
+import { Dialog, LoadingState } from "@hermes/shared-ui";
 import { CtrlArrowUpIcon, CtrlCloseIcon, DocFolderIcon } from "@hermes/icons";
 import type { FsEntry } from "@hermes/protocol";
 import { useFsList } from "@/hooks/use-fs-list";
@@ -69,7 +67,6 @@ export function WorkspacePickerModal({
   onConfirm,
   onCancel,
 }: WorkspacePickerModalProps) {
-  const titleId = useId();
   const modalRef = useRef<HTMLDivElement>(null);
   const manualInputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -155,25 +152,10 @@ export function WorkspacePickerModal({
     });
   }, [directoryEntries]);
 
-  // Modal lifecycle: focus trap, body lock, keyboard.
+  // Directory keyboard navigation (Dialog handles focus trap, scroll lock, and Escape).
   useEffect(() => {
     if (!open) return undefined;
-    const previousActiveElement = document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-
-    const focusTimer = window.requestAnimationFrame(() => {
-      manualInputRef.current?.focus();
-    });
-
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onCancel();
-        return;
-      }
       const focusInsideManualInput = document.activeElement === manualInputRef.current;
       if (event.key === "ArrowDown" && !focusInsideManualInput) {
         event.preventDefault();
@@ -196,38 +178,15 @@ export function WorkspacePickerModal({
         }
         event.preventDefault();
         handleConfirm();
-        return;
-      }
-      if (event.key !== "Tab") return;
-
-      const focusable = Array.from(
-        modalRef.current?.querySelectorAll<HTMLElement>(
-          'button:not(:disabled), input:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
-        ) ?? [],
-      ).filter((element) => element.offsetParent !== null);
-      if (!focusable.length) return;
-
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => {
-      window.cancelAnimationFrame(focusTimer);
       window.removeEventListener("keydown", handleKeyDown);
-      document.body.style.overflow = previousOverflow;
-      previousActiveElement?.focus();
     };
   }, [
     open,
-    onCancel,
     moveSelection,
     selectedName,
     directoryEntries,
@@ -240,32 +199,35 @@ export function WorkspacePickerModal({
   const errorText = query.isError ? prettyFsError(query.error) : null;
   const isInitialLoad = query.isPending;
 
-  return createPortal(
-    <div
-      className={s.wpBackdrop}
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onCancel();
-      }}
-    >
-      <div
-        ref={modalRef}
-        className={s.wpModal}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <div className={s.wpTitleBar}>
-          <h2 id={titleId}>选择工作区</h2>
-          <button
-            type="button"
-            className={s.wpClose}
-            onClick={onCancel}
-            aria-label="关闭目录选择"
-          >
-            <CtrlCloseIcon aria-hidden="true" />
-          </button>
-        </div>
+  return (
+    <Dialog.Root open={open} onOpenChange={(next) => { if (!next) onCancel(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className={s.wpBackdrop} />
+        <Dialog.Content
+          ref={modalRef}
+          className={s.wpModal}
+          aria-describedby={undefined}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            manualInputRef.current?.focus();
+          }}
+          onEscapeKeyDown={(event) => {
+            if (event.isComposing || event.keyCode === 229) event.preventDefault();
+          }}
+        >
+          <div className={s.wpTitleBar}>
+            <Dialog.Title asChild>
+              <h2>选择工作区</h2>
+            </Dialog.Title>
+            <button
+              type="button"
+              className={s.wpClose}
+              onClick={onCancel}
+              aria-label="关闭目录选择"
+            >
+              <CtrlCloseIcon aria-hidden="true" />
+            </button>
+          </div>
 
         <div className={s.wpManualRow}>
           <input
@@ -360,8 +322,8 @@ export function WorkspacePickerModal({
             </button>
           </div>
         </div>
-      </div>
-    </div>,
-    document.body,
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

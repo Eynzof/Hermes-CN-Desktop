@@ -12,8 +12,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { createPortal } from "react-dom";
-import { LoadingState } from "@hermes/shared-ui";
+import { Dialog, LoadingState } from "@hermes/shared-ui";
 import {
   AiAudioIcon,
   AiReasoningIcon,
@@ -1074,7 +1073,6 @@ type ModelPickerModalProps = ModelPickerPanelProps & {
 };
 
 export function ModelPickerModal({ onClose, returnFocusRef, onKeyDownCapture, ...props }: ModelPickerModalProps) {
-  const titleId = useId();
   const modalRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -1082,75 +1080,53 @@ export function ModelPickerModal({ onClose, returnFocusRef, onKeyDownCapture, ..
     const previousActiveElement = document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null;
-    const previousOverflow = document.body.style.overflow;
     searchInputRef.current?.focus();
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
-        event.preventDefault();
-        onClose();
-        return;
-      }
-      if (event.key !== "Tab") return;
-
-      const focusable = Array.from(
-        modalRef.current?.querySelectorAll<HTMLElement>(
-          'button:not(:disabled), input:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
-        ) ?? [],
-      ).filter((element) => element.tabIndex >= 0 && element.offsetParent !== null);
-      if (!focusable.length) return;
-
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-
-    document.body.style.overflow = "hidden";
-    window.addEventListener("keydown", handleKeyDown);
     return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-      document.body.style.overflow = previousOverflow;
       (returnFocusRef.current ?? previousActiveElement)?.focus();
     };
-  }, [onClose, returnFocusRef]);
+  }, [returnFocusRef]);
 
   if (typeof document === "undefined") return null;
 
-  return createPortal(
-    <div
-      className={s.modelModalBackdrop}
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <div
-        ref={modalRef}
-        onKeyDownCapture={onKeyDownCapture}
-        className={s.modelModal}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <div className={s.modelModalTitleBar}>
-          <h2 id={titleId}>切换模型</h2>
-          <button
-            type="button"
-            className={s.modelModalClose}
-            onClick={onClose}
-            aria-label="关闭模型选择"
-          >
-            <CtrlCloseIcon aria-hidden="true" />
-          </button>
-        </div>
-        <ModelPickerBody {...props} searchInputRef={searchInputRef} />
-      </div>
-    </div>,
-    document.body,
+  return (
+    <Dialog.Root open onOpenChange={(next) => { if (!next) onClose(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className={s.modelModalBackdrop} />
+        <Dialog.Content
+          ref={modalRef}
+          onKeyDownCapture={onKeyDownCapture}
+          className={s.modelModal}
+          aria-describedby={undefined}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            searchInputRef.current?.focus();
+          }}
+          onCloseAutoFocus={(event) => {
+            if (returnFocusRef.current) {
+              event.preventDefault();
+              returnFocusRef.current.focus();
+            }
+          }}
+          onEscapeKeyDown={(event) => {
+            if (event.isComposing || event.keyCode === 229) event.preventDefault();
+          }}
+        >
+          <div className={s.modelModalTitleBar}>
+            <Dialog.Title asChild>
+              <h2>切换模型</h2>
+            </Dialog.Title>
+            <button
+              type="button"
+              className={s.modelModalClose}
+              onClick={onClose}
+              aria-label="关闭模型选择"
+            >
+              <CtrlCloseIcon aria-hidden="true" />
+            </button>
+          </div>
+          <ModelPickerBody {...props} searchInputRef={searchInputRef} />
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
