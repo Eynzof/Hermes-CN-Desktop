@@ -278,6 +278,16 @@ export async function requestDetectDroppedPath(
   );
 }
 
+/**
+ * Makes sure a session's agent build has started, without waiting for it. Every supported Core starts
+ * it on `image.detach`, and detaching a path that was never attached changes nothing else.
+ */
+export async function requestAgentBuildStart(sessionId: string): Promise<void> {
+  ensureGatewayRuntime();
+  // Not this caller's failure to report: the `config.set` that follows says so if the session is gone.
+  await getGatewayClient().request("image.detach", { session_id: sessionId, path: "-" }).catch(() => undefined);
+}
+
 export async function requestConfigSet(params: {
   session_id?: string;
   key: string;

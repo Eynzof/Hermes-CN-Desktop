@@ -219,7 +219,8 @@ export function PanelComposer({ onSendingChange }: PanelComposerProps = {}) {
   // draftRef null and send falls back to a normal cold create.
   useEffect(() => {
     if (!shouldPrewarmDraftSession(window.__HERMES_RUNTIME__?.connectionMode)) return;
-    const cwd = initialWorkspacePath || "";
+    // The composer sends `activeWorkspace`; a draft built for another folder is thrown away on send.
+    const cwd = activeWorkspace || "";
     let cancelled = false;
     draftReadyRef.current = (async () => {
       try {
@@ -241,10 +242,10 @@ export function PanelComposer({ onSendingChange }: PanelComposerProps = {}) {
       draftRef.current = null;
       if (draft) void closeSession(draft.id).catch(() => {});
     };
-  }, [connect, createSession, closeSession, draftRevision, initialWorkspacePath, profileOverride]);
+  }, [activeWorkspace, connect, createSession, closeSession, draftRevision, profileOverride]);
 
   const contextInspector = useMemo<ContextInspector>(() => ({
-    key: `new:${chatProfile}:${initialWorkspacePath}`,
+    key: `new:${chatProfile}:${activeWorkspace}`,
     revision: draftRevision,
     resolveSession: async () => {
       // 弹层的 effect 比这里先跑：让一步，等上面的 effect 换好新会话再读。
@@ -254,7 +255,7 @@ export function PanelComposer({ onSendingChange }: PanelComposerProps = {}) {
     },
     profile: profileOverride,
     onSettingsChanged: () => setDraftRevision((revision) => revision + 1),
-  }), [chatProfile, draftRevision, initialWorkspacePath, profileOverride]);
+  }), [activeWorkspace, chatProfile, draftRevision, profileOverride]);
 
   const contextSelection = useMemo(() => {
     const model = selectedModel?.model ?? modelInfo?.model;

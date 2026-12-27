@@ -26,6 +26,7 @@ import {
   requestCommandsCatalog,
   requestCompletePath,
   requestCompleteSlash,
+  requestAgentBuildStart,
   requestConfigSet,
   requestDetectDroppedPath,
   requestDispatchCommand,
@@ -547,12 +548,27 @@ export function useGateway() {
       confirmed = false,
     ): Promise<ConfigSetResult> => {
       const value = buildGatewayModelConfigValue(model, provider);
-      const result = await requestConfigSet({
-        session_id: sessionId,
-        key: "model",
-        value,
-        ...(confirmed ? { confirm_expensive_model: true } : {}),
-      });
+      const pick = { session_id: sessionId, key: "model", value, ...(confirmed ? { confirm_expensive_model: true } : {}) };
+      const first = await requestConfigSet(pick);
+      let result = first;
+      // Core can acknowledge a pick the session never runs on: a new chat's agent build may already have
+      // read the old model, and a reopened chat always builds from its stored one. So make sure the build
+      // has started and set the pick again: Core then waits for it and switches the agent it made.
+      // `deferred: false`: the pick is queued behind the build and applied when the turn starts, which
+      // resets the thinking effort sent in between. Asked once more, Core waits for the build; if that
+      // outlasts its 30 s wait (5032), the queued pick still decides the model.
+      if (!first.confirm_required && !first.deferred) {
+        await requestAgentBuildStart(sessionId);
+        result = await requestConfigSet(pick);
+        if (result.deferred === false) {
+          const queued = result;
+          result = await requestConfigSet(pick).catch((error: { code?: unknown } | undefined) => {
+            if (error?.code !== 5032) throw error;
+            return queued;
+          });
+        }
+        result = { ...result, warning: result.warning || first.warning };
+      }
       if (result.confirm_required) return result;
       invalidateModelOptionsCache(sessionId);
       void Promise.all([
