@@ -34,7 +34,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 12px 12px 8px;
+  padding: 8px 12px;
   flex-shrink: 0;
 }
 
@@ -99,132 +99,6 @@
 .headerIconBtn[data-active="true"] {
   color: var(--h-text);
   background: var(--h-fill-selected);
-}
-
-.controls {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 0 12px 8px;
-  flex-shrink: 0;
-}
-
-.searchBox {
-  position: relative;
-  display: flex;
-  align-items: center;
-  height: var(--h-control-height-sm);
-  padding: 0 8px;
-  gap: 8px;
-  border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-sm);
-  background: var(--h-bg-pane);
-  transition: border-color 0.12s;
-}
-
-.searchBox:focus-within {
-  border-color: var(--h-line-strong);
-}
-
-.searchIcon {
-  color: var(--h-text-3);
-  flex-shrink: 0;
-}
-
-.searchInput {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 100%;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: var(--h-text);
-  font-family: var(--h-font-ui);
-  font-size: 12px;
-  outline: none;
-}
-
-.searchInput::placeholder {
-  color: var(--h-text-4);
-}
-
-.searchInput::-webkit-search-cancel-button {
-  -webkit-appearance: none;
-}
-
-.searchClear {
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--h-radius-xs);
-  background: transparent;
-  color: var(--h-text-3);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.searchClear:hover {
-  color: var(--h-text);
-  background: var(--h-fill-subtle);
-}
-
-.filterBar {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: nowrap;
-}
-
-.filterPill {
-  flex: 1 1 0;
-  min-width: 0;
-  height: 24px;
-  padding: 0 4px;
-  border: 1px solid transparent;
-  border-radius: var(--h-radius-sm);
-  background: transparent;
-  color: var(--h-text-3);
-  font-family: var(--h-font-ui);
-  font-size: 11px;
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: color 0.12s, background-color 0.12s, border-color 0.12s;
-}
-
-.filterPill:hover {
-  color: var(--h-text);
-  background: var(--h-fill-subtle);
-}
-
-.filterPill[data-active="true"] {
-  color: var(--h-text);
-  background: var(--h-bg-pane);
-  border-color: var(--h-line);
-  box-shadow: var(--h-shadow-rest);
-}
-
-.filterCount,
-.filterCountWarn {
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-}
-
-.filterCount {
-  color: var(--h-session-status-running-text);
-}
-
-.filterCountWarn {
-  color: var(--h-session-status-needs-human-text);
 }
 
 .scrollY {
@@ -561,7 +435,7 @@
 .paneFooter {
   flex-shrink: 0;
   height: 40px;
-  padding: 0 40px 0 12px;
+  padding: 0 12px;
   border-top: 1px solid var(--h-line-soft);
   background: var(--h-bg-rail-pane);
   display: flex;

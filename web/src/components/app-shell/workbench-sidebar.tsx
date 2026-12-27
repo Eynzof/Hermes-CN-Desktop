@@ -48,6 +48,14 @@ import {
 } from "@/lib/workbench-session-order";
 import { resolveWorkbenchRowSummary } from "@/lib/workbench-session-summary";
 import {
+  readWorkbenchDisplayMode,
+  readWorkbenchSortMode,
+  writeWorkbenchDisplayMode,
+  writeWorkbenchSortMode,
+  type WorkbenchDisplayMode,
+  type WorkbenchSortMode,
+} from "@/lib/workbench-view-prefs";
+import {
   SessionBranchErrorModal,
   SessionDeleteModal,
   SessionExportErrorModal,
@@ -69,7 +77,7 @@ import { useWorkspaceActions } from "@/hooks/use-workspace-actions";
 import { AgentRosterSection, isAgentChatActive } from "@/components/bots/agent-roster-section";
 import { useAgents } from "@/hooks/use-agents";
 import { BOT_CHAT_TITLE } from "@/lib/bots/roster";
-import { WorkbenchRailNav } from "./workbench-rail-nav";
+import { useFloatingSidebarLock } from "./floating-sidebar-context";
 import { WorkbenchSessionRow } from "./workbench-session-row";
 import { WorkbenchGroupsPane } from "./workbench-groups-pane";
 import {
@@ -93,8 +101,9 @@ import s from "./workbench-sidebar.module.css";
 import r from "./workbench-session-row.module.css";
 
 export interface WorkbenchSidebarProps {
-  /** Collapses Rail 2 while keeping Rail 1 docked and interactive. */
-  paneCollapsed?: boolean;
+  /** Controlled Rail 2 workbench view (driven by global Rail 1 in AppSidebar). */
+  activeRailView?: WorkbenchRailView;
+  onSelectRailView?: (view: WorkbenchRailView) => void;
 }
 
 interface WorkbenchFeedbackToast {
@@ -103,7 +112,9 @@ interface WorkbenchFeedbackToast {
   tone: "ok" | "error";
 }
 
-export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProps) {
+export function WorkbenchSidebar({
+  activeRailView: controlledRailView,
+}: WorkbenchSidebarProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const setActiveId = useSetAtom(activeSessionIdAtom);
@@ -116,12 +127,21 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
 
   const [statusFilter, setStatusFilter] = useState<WorkbenchStatusFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
-  const [manualRailView, setManualRailView] = useState<WorkbenchRailView | null>(null);
+  const [displayMode, setDisplayMode] = useState<WorkbenchDisplayMode>(readWorkbenchDisplayMode);
+  const [sortMode, setSortMode] = useState<WorkbenchSortMode>(readWorkbenchSortMode);
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(readCollapsedProjectKeys);
   const [orderMap, setOrderMap] = useState<WorkbenchSessionOrderMap>(readWorkbenchSessionOrderMap);
   const [feedbackToast, setFeedbackToast] = useState<WorkbenchFeedbackToast | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const [msgCacheTick, setMsgCacheTick] = useState(0);
+
+  const handleDisplayModeChange = useCallback((next: WorkbenchDisplayMode) => {
+    setDisplayMode(writeWorkbenchDisplayMode(next));
+  }, []);
+
+  const handleSortModeChange = useCallback((next: WorkbenchSortMode) => {
+    setSortMode(writeWorkbenchSortMode(next));
+  }, []);
 
   const showFeedbackToast = useCallback((text: string, tone: "ok" | "error" = "ok") => {
     if (toastTimerRef.current !== null) {
@@ -179,10 +199,6 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
   const [sessionWorkspaceMap, setSessionWorkspaceMap] = useState(readSessionWorkspaceMap);
   const { agents, visible: visibleAgents, hidden: hiddenAgents } = useAgents();
 
-  useEffect(() => {
-    setManualRailView(null);
-  }, [location.pathname, location.search]);
-
   useEffect(
     () =>
       subscribeSessionUiStateChanges(() => {
@@ -204,7 +220,8 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
   const sessions = useMemo(() => {
     const agentNames = new Set(agents.map((agent) => agent.name));
     const isAgentChat = (sess: SessionSummary) =>
-      sess.title === BOT_CHAT_TITLE && agentNames.has(sess.profile ?? sessionProfileOf(sess.id) ?? profile);
+      sess.title === BOT_CHAT_TITLE &&
+      agentNames.has(sess.profile ?? sessionProfileOf(sess.id) ?? profile);
     return mergeLiveRuntimeSummaries(
       (data?.sessions ?? []).map((sess) => {
         const override = titleOverrides[sess.id];
@@ -321,7 +338,7 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
     return "chats";
   }, [activeSessionId, agents, location.pathname, location.search, sessions]);
 
-  const activeRailView = manualRailView ?? routeRailView;
+  const activeRailView = controlledRailView ?? routeRailView;
 
   const liveCounts = useMemo(() => {
     let running = 0;
@@ -369,23 +386,27 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
     [projectBySessionId, recent],
   );
 
+  const useManualOrder = sortMode === "manual";
+
   const pinned = useMemo(
-    () => applyGroupSessionOrder(rawPinned, orderMap[PINNED_GROUP_KEY]),
-    [orderMap, rawPinned],
+    () => (useManualOrder ? applyGroupSessionOrder(rawPinned, orderMap[PINNED_GROUP_KEY]) : rawPinned),
+    [orderMap, rawPinned, useManualOrder],
   );
 
   const projectGroups = useMemo(
     () =>
       rawProjectGroups.map((group) => ({
         ...group,
-        sessions: applyGroupSessionOrder(group.sessions, orderMap[projectGroupOrderKey(group.key)]),
+        sessions: useManualOrder
+          ? applyGroupSessionOrder(group.sessions, orderMap[projectGroupOrderKey(group.key)])
+          : group.sessions,
       })),
-    [orderMap, rawProjectGroups],
+    [orderMap, rawProjectGroups, useManualOrder],
   );
 
   const ungrouped = useMemo(
-    () => applyGroupSessionOrder(rawUngrouped, orderMap[RECENT_GROUP_KEY]),
-    [orderMap, rawUngrouped],
+    () => (useManualOrder ? applyGroupSessionOrder(rawUngrouped, orderMap[RECENT_GROUP_KEY]) : rawUngrouped),
+    [orderMap, rawUngrouped, useManualOrder],
   );
 
   const now = new Date();
@@ -444,8 +465,11 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
     (groupKey: string, nextIds: string[]) => {
       const liveIds = new Set(sessions.map((item) => item.id));
       setOrderMap((prev) => saveGroupSessionOrder(prev, groupKey, nextIds, liveIds));
+      if (sortMode !== "manual") {
+        setSortMode(writeWorkbenchSortMode("manual"));
+      }
     },
-    [sessions],
+    [sessions, sortMode],
   );
 
   const handleResetGroupOrder = useCallback((groupKey: string) => {
@@ -480,6 +504,9 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
     profile,
     onDeleted: onSessionsDeleted,
   });
+
+  // Lock floating sidebar card open while any session row's `...` menu is open.
+  useFloatingSidebarLock("workbench-row-menu", rowActions.openMenuId !== null);
 
   const handleDragStartSession = useCallback(() => {
     rowActions.setOpenMenuId(null);
@@ -527,6 +554,7 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
         visualState={visualState}
         active={sessionIdMatches(sess.id, activeSessionId)}
         summary={summaryOf(sess)}
+        displayMode={displayMode}
         now={now}
         projectName={projectBySessionId.get(sess.id)?.name}
         groupedUnderProject={opts.groupedUnderProject}
@@ -556,89 +584,81 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
   };
 
   return (
-    <aside
-      className={s.sidebar}
-      data-dual-rail="true"
-      data-pane-collapsed={paneCollapsed ? "true" : undefined}
-    >
-      <WorkbenchRailNav
-        activeRailView={activeRailView}
-        liveCount={liveCounts.total}
-        onSelectRailView={(view) => setManualRailView(view)}
-      />
-
-      {!paneCollapsed ? (
-        <div className={s.pane} data-rail-view={activeRailView}>
-          {activeRailView === "agents" ? (
-            <div className={s.paneBody} data-testid="workbench-agents-pane">
-              <div className={s.paneHeader}>
-                <h2 className={s.paneTitle}>智能体</h2>
-                <div className={s.paneHeaderActions}>
+    <aside className={s.sidebar} data-rail-view={activeRailView}>
+      <div className={s.pane} data-rail-view={activeRailView}>
+        {activeRailView === "agents" ? (
+          <div className={s.paneBody} data-testid="workbench-agents-pane">
+            <div className={s.paneHeader}>
+              <h2 className={s.paneTitle}>智能体</h2>
+              <div className={s.paneHeaderActions}>
+                <button
+                  type="button"
+                  className={s.headerPrimaryBtn}
+                  aria-label="新建智能体"
+                  onClick={() => navigate("/agents?new=1")}
+                >
+                  <CtrlPlusIcon size={12} aria-hidden="true" />
+                  <span>新建</span>
+                </button>
+              </div>
+            </div>
+            <div className={s.scrollY}>
+              <AgentRosterSection activeSessionId={activeSessionId} showHeader={false} />
+              {visibleAgents.length === 0 && hiddenAgents.length === 0 ? (
+                <div className={s.emptyPane}>
+                  <NavAgentIcon size={20} aria-hidden="true" />
+                  <span>还没有智能体</span>
                   <button
                     type="button"
-                    className={s.headerPrimaryBtn}
-                    aria-label="新建智能体"
+                    className={s.emptyActionBtn}
                     onClick={() => navigate("/agents?new=1")}
                   >
-                    <CtrlPlusIcon size={12} aria-hidden="true" />
-                    <span>新建</span>
+                    新建智能体
                   </button>
                 </div>
-              </div>
-              <div className={s.scrollY}>
-                <AgentRosterSection activeSessionId={activeSessionId} showHeader={false} />
-                {visibleAgents.length === 0 && hiddenAgents.length === 0 ? (
-                  <div className={s.emptyPane}>
-                    <NavAgentIcon size={20} aria-hidden="true" />
-                    <span>还没有智能体</span>
-                    <button
-                      type="button"
-                      className={s.emptyActionBtn}
-                      onClick={() => navigate("/agents?new=1")}
-                    >
-                      新建智能体
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-              <div className={s.paneFooter} aria-hidden="true" />
+              ) : null}
             </div>
-          ) : activeRailView === "groups" ? (
-            <WorkbenchGroupsPane />
-          ) : (
-            <WorkbenchChatsPane
-              searchQuery={searchQuery}
-              onSearchQueryChange={setSearchQuery}
-              statusFilter={statusFilter}
-              onStatusFilterChange={setStatusFilter}
-              isFilteredView={isFilteredView}
-              filteredSessions={filteredSessions}
-              active={active}
-              pinned={pinned}
-              projectGroups={projectGroups}
-              ungrouped={ungrouped}
-              allProjects={projects}
-              pinnedProjects={pinnedProjects}
-              collapsedProjects={collapsedProjects}
-              onToggleProjectCollapsed={toggleProjectCollapsed}
-              onExpandProject={expandProject}
-              onToggleAllProjects={toggleAllProjects}
-              pinnedSessionIds={pinnedSessionIds}
-              visualStateOf={visualStateOf}
-              summaryOf={summaryOf}
-              projectIdOf={projectIdOf}
-              orderMap={orderMap}
-              onReorderGroup={handleReorderGroup}
-              onResetGroupOrder={handleResetGroupOrder}
-              onDragStartSession={handleDragStartSession}
-              onDropSessionToProject={handleDropSessionToProject}
-              liveCounts={liveCounts}
-              totalSessionCount={sessions.length}
-              renderRow={renderRow}
-            />
-          )}
-        </div>
-      ) : null}
+            <div className={s.paneFooter} aria-hidden="true" />
+          </div>
+        ) : activeRailView === "groups" ? (
+          <WorkbenchGroupsPane />
+        ) : (
+          <WorkbenchChatsPane
+            searchQuery={searchQuery}
+            onSearchQueryChange={setSearchQuery}
+            statusFilter={statusFilter}
+            onStatusFilterChange={setStatusFilter}
+            displayMode={displayMode}
+            onDisplayModeChange={handleDisplayModeChange}
+            sortMode={sortMode}
+            onSortModeChange={handleSortModeChange}
+            isFilteredView={isFilteredView}
+            filteredSessions={filteredSessions}
+            active={active}
+            pinned={pinned}
+            projectGroups={projectGroups}
+            ungrouped={ungrouped}
+            allProjects={projects}
+            pinnedProjects={pinnedProjects}
+            collapsedProjects={collapsedProjects}
+            onToggleProjectCollapsed={toggleProjectCollapsed}
+            onExpandProject={expandProject}
+            onToggleAllProjects={toggleAllProjects}
+            pinnedSessionIds={pinnedSessionIds}
+            visualStateOf={visualStateOf}
+            summaryOf={summaryOf}
+            projectIdOf={projectIdOf}
+            orderMap={orderMap}
+            onReorderGroup={handleReorderGroup}
+            onResetGroupOrder={handleResetGroupOrder}
+            onDragStartSession={handleDragStartSession}
+            onDropSessionToProject={handleDropSessionToProject}
+            liveCounts={liveCounts}
+            totalSessionCount={sessions.length}
+            renderRow={renderRow}
+          />
+        )}
+      </div>
 
       {rowActions.renamingSession ? (
         <SessionRenameModal

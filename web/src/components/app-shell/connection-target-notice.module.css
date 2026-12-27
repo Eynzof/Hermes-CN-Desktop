@@ -1,4 +1,4 @@
-.notice { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 16px; border-bottom: 1px solid var(--h-accent-border); color: var(--h-accent); background: var(--h-accent-soft); font-size: 10px; }
+.notice { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 8px calc(var(--h-floating-toolbar-w, 220px) + 24px) 8px 16px; border-bottom: 1px solid var(--h-accent-border); color: var(--h-accent); background: var(--h-accent-soft); font-size: 10px; }
 .notice[data-tone="error"] { min-height: 48px; border-color: color-mix(in srgb, var(--h-danger) 40%, transparent); color: var(--h-danger); background: color-mix(in srgb, var(--h-danger) 9%, var(--h-bg-pane)); }
 .copy { flex: 1; min-width: 0; }
 .heading { display: flex; align-items: center; gap: 8px; min-width: 0; }

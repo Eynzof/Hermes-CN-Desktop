@@ -13,10 +13,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { SessionsResponse } from "@hermes/protocol";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
-  ChatPreviewRailIcon,
-  SysClockIcon,
-} from "@hermes/icons";
-import {
   activeSessionIdAtom,
   assistantDisplayNameAtom,
   conversationFontSizeAtom,
@@ -35,7 +31,6 @@ import { openPendingMemoryDialogAtom } from "@/stores/pending-memory";
 import {
   ApprovalCard,
   SessionYoloBanner,
-  SessionYoloToggle,
   useSessionYolo,
 } from "@/components/chat/approval";
 import { useSession, useSessionMessages, useSessions } from "@/hooks/use-sessions";
@@ -90,7 +85,7 @@ import {
   subscribeSessionUiStateChanges,
 } from "@/lib/session-ui-state";
 import { voiceAutoTtsFromConfig } from "@/lib/voice";
-import { TopBar, TopBarActionButton, TopBarActions } from "@/components/top-bar/top-bar";
+import { ChatFrostedHeader } from "@/components/chat/chat-frosted-header";
 import { GooseComposer } from "@/components/chat/goose-composer";
 import { QueuePanel } from "@/components/composer/queue-panel";
 import {
@@ -142,7 +137,6 @@ import { readSessionTurnState } from "@/stores/session-turn-state";
 import { useSessionPreviewPanel } from "@/hooks/use-session-preview-panel";
 import { activeCliDelegationCount, clearFinishedCliDelegationsAtom } from "@/stores/cli-delegations";
 import { activeSubagentCount, clearFinishedSubagentsAtom } from "@/stores/subagents";
-import { ConversationWidthControl } from "@/components/chat/conversation-width-control";
 import {
   hermesUIMessagesToChatMessages,
   attachTurnStatsMetadata,
@@ -1197,56 +1191,28 @@ export function DetailRoute() {
 
   return (
     <div className={s.page} data-conversation-width={conversationWidthMode} style={pageStyle}>
-      <TopBar
-        title={title}
-        sub={topBarSub}
-        right={
-          <>
-            <SessionYoloToggle
-              sessionYolo={sessionYolo.sessionYolo}
-              globalYolo={sessionYolo.globalYolo}
-              busy={sessionYolo.busy}
-              unsupported={sessionYolo.unsupported}
-              onToggle={(next) => void sessionYolo.toggle(next)}
-              onOpenGlobalSettings={() => navigate("/common#approval-mode")}
-            />
-            <ConversationWidthControl
-              value={conversationWidthMode}
-              onChange={setConversationWidthMode}
-            />
-            <TopBarActionButton
-              data-icon-only="true"
-              onClick={checkpoints.toggle}
-              data-active={checkpoints.isOpen ? "true" : undefined}
-              title="文件检查点"
-              aria-label="文件检查点"
-              aria-pressed={checkpoints.isOpen}
-              data-testid="topbar-checkpoints-btn"
-            >
-              <SysClockIcon size={16} aria-hidden="true" />
-            </TopBarActionButton>
-            <TopBarActionButton
-              data-icon-only={subagentActive > 0 ? undefined : "true"}
-              onClick={preview.toggle}
-              data-active={preview.panel ? "true" : undefined}
-              title={previewToggleTitle}
-              aria-label="预览面板"
-              aria-pressed={Boolean(preview.panel)}
-              data-testid="topbar-preview-rail-btn"
-            >
-              <ChatPreviewRailIcon size={16} aria-hidden="true" />
-              {subagentActive > 0 ? (
-                <span className={s.subagentBadge} data-active="true" aria-hidden="true">
-                  {subagentActive}
-                </span>
-              ) : null}
-            </TopBarActionButton>
-            <TopBarActions />
-          </>
-        }
-      />
       <div className={s.workArea}>
         <div className={s.chatColumn}>
+          <ChatFrostedHeader
+            title={title}
+            sub={topBarSub}
+            previewOpen={Boolean(preview.panel)}
+            previewToggleTitle={previewToggleTitle}
+            subagentActive={subagentActive}
+            onTogglePreview={preview.toggle}
+            sessionYolo={{
+              sessionYolo: sessionYolo.sessionYolo,
+              globalYolo: sessionYolo.globalYolo,
+              busy: sessionYolo.busy,
+              unsupported: sessionYolo.unsupported,
+              onToggle: (next) => void sessionYolo.toggle(next),
+              onOpenGlobalSettings: () => navigate("/common#approval-mode"),
+            }}
+            conversationWidthMode={conversationWidthMode}
+            onConversationWidthChange={setConversationWidthMode}
+            checkpointsOpen={checkpoints.isOpen}
+            onToggleCheckpoints={checkpoints.toggle}
+          />
           {chatAgent ? <BotChatNote label={chatAgent.label} /> : null}
           {/* 常驻对话里助手的名字和头像换成这个智能体的。
               key={taskId}：切会话强制重挂载时间线。layout effect 在首帧绘制前就

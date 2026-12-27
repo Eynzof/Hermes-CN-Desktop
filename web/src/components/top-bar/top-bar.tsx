@@ -1,5 +1,6 @@
 import { forwardRef, type ReactNode } from "react";
 import { Button, cn, type ButtonProps } from "@hermes/shared-ui";
+import { onWindowDragMouseDown } from "@/lib/window-drag";
 import s from "./top-bar.module.css";
 
 interface TopBarProps {
@@ -14,7 +15,7 @@ export function TopBar({ title, sub, right }: TopBarProps) {
   const titleTooltip = typeof title === "string" ? title : undefined;
   const subTooltip = typeof sub === "string" ? sub : undefined;
   return (
-    <div className={s.topBar} data-window-drag data-tauri-drag-region="deep">
+    <div className={s.topBar} data-window-drag onMouseDown={onWindowDragMouseDown}>
       <div className={s.inner}>
         <div className={s.titleGroup}>
           {title && (

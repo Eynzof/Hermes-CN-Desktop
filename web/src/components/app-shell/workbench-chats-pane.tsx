@@ -18,14 +18,10 @@ import {
 } from "@dnd-kit/sortable";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
-  ChatSearchIcon,
   CtrlChevronDownIcon,
   CtrlChevronRightIcon,
-  CtrlCloseIcon,
-  CtrlPlusIcon,
   DocFolderIcon,
   DocFolderOpenIcon,
-  NavHistoryIcon,
   NavProjectIcon,
 } from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
@@ -36,7 +32,12 @@ import {
   type WorkbenchSessionOrderMap,
 } from "@/lib/workbench-session-order";
 import { resolveWorkbenchSemanticStatus } from "@/lib/workbench-session-summary";
+import type {
+  WorkbenchDisplayMode,
+  WorkbenchSortMode,
+} from "@/lib/workbench-view-prefs";
 import { workspaceProjectRoute, type WorkspaceProject } from "@/lib/workspaces";
+import { useFloatingSidebarLock } from "./floating-sidebar-context";
 import type {
   ProjectSessionGroup,
   WorkbenchStatusFilter,
@@ -51,15 +52,12 @@ import {
   type SessionDragData,
   type WorkbenchDragData,
 } from "./workbench-dnd-wrappers";
+import {
+  WorkbenchArchivedBanner,
+  WorkbenchChatsToolbar,
+} from "./workbench-chats-toolbar";
 import s from "./workbench-sidebar.module.css";
 import d from "./workbench-dnd.module.css";
-
-const STATUS_FILTERS: ReadonlyArray<{ id: WorkbenchStatusFilter; label: string }> = [
-  { id: "all", label: "全部" },
-  { id: "active", label: "进行中" },
-  { id: "needs_human", label: "需确认" },
-  { id: "archived", label: "已归档" },
-];
 
 export const PINNED_GROUP_KEY = "pinned";
 export const RECENT_GROUP_KEY = "recent";
@@ -79,6 +77,10 @@ export interface WorkbenchChatsPaneProps {
   onSearchQueryChange: (value: string) => void;
   statusFilter: WorkbenchStatusFilter;
   onStatusFilterChange: (next: WorkbenchStatusFilter) => void;
+  displayMode: WorkbenchDisplayMode;
+  onDisplayModeChange: (mode: WorkbenchDisplayMode) => void;
+  sortMode: WorkbenchSortMode;
+  onSortModeChange: (mode: WorkbenchSortMode) => void;
   isFilteredView: boolean;
   filteredSessions: SessionSummary[];
   active: SessionSummary[];
@@ -110,6 +112,10 @@ export function WorkbenchChatsPane({
   onSearchQueryChange,
   statusFilter,
   onStatusFilterChange,
+  displayMode,
+  onDisplayModeChange,
+  sortMode,
+  onSortModeChange,
   isFilteredView,
   filteredSessions,
   active,
@@ -140,6 +146,8 @@ export function WorkbenchChatsPane({
 
   const [activeDrag, setActiveDrag] = useState<SessionDragData | null>(null);
   const [overData, setOverData] = useState<WorkbenchDragData | null>(null);
+
+  useFloatingSidebarLock("workbench-chats-dnd", activeDrag !== null);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -270,105 +278,67 @@ export function WorkbenchChatsPane({
     liveCounts.running > 0 && liveCounts.needsHuman > 0
       ? `运行中 ${liveCounts.running} · 待确认 ${liveCounts.needsHuman}`
       : liveCounts.running > 0
-        ? `${liveCounts.running} 个进行中`
-        : `${liveCounts.needsHuman} 个待确认`;
+        ? `运行中 ${liveCounts.running}`
+        : `待确认 ${liveCounts.needsHuman}`;
 
-  const pinnedHasCustomOrder = hasCustomGroupOrder(orderMap, PINNED_GROUP_KEY, pinned);
-  const recentHasCustomOrder = hasCustomGroupOrder(orderMap, RECENT_GROUP_KEY, ungrouped);
+  const showManualSortReset = sortMode === "manual";
+  const pinnedHasCustomOrder =
+    showManualSortReset && hasCustomGroupOrder(orderMap, PINNED_GROUP_KEY, pinned);
+  const recentHasCustomOrder =
+    showManualSortReset && hasCustomGroupOrder(orderMap, RECENT_GROUP_KEY, ungrouped);
 
   return (
-    <div className={s.paneBody} data-testid="workbench-chats-pane">
-      <div className={s.paneHeader}>
-        <h2 className={s.paneTitle}>对话</h2>
-        <div className={s.paneHeaderActions}>
-          <button
-            type="button"
-            className={s.headerPrimaryBtn}
-            aria-label="新建对话"
-            onClick={() => navigate("/")}
-          >
-            <CtrlPlusIcon size={12} aria-hidden="true" />
-            <span>新建对话</span>
-          </button>
-          <button
-            type="button"
-            className={s.headerIconBtn}
-            data-active={location.pathname.startsWith("/history") ? "true" : undefined}
-            aria-label="对话历史"
-            title="全部历史"
-            onClick={() => navigate("/history")}
-          >
-            <NavHistoryIcon size={16} aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-
-      <div className={s.controls}>
-        <div className={s.searchBox}>
-          <ChatSearchIcon size={12} className={s.searchIcon} aria-hidden="true" />
-          <input
-            type="search"
-            className={s.searchInput}
-            value={searchQuery}
-            onChange={(event) => onSearchQueryChange(event.target.value)}
-            placeholder="搜索对话、模型或 ID…"
-            aria-label="筛选对话"
-            data-testid="workbench-session-search"
-          />
-          {searchQuery ? (
-            <button
-              type="button"
-              className={s.searchClear}
-              aria-label="清空筛选"
-              onClick={() => onSearchQueryChange("")}
-            >
-              <CtrlCloseIcon size={12} aria-hidden="true" />
-            </button>
-          ) : null}
-        </div>
-
-        <div className={s.filterBar} role="group" aria-label="按状态筛选对话">
-          {STATUS_FILTERS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={s.filterPill}
-              data-filter={item.id}
-              data-active={statusFilter === item.id ? "true" : undefined}
-              aria-pressed={statusFilter === item.id}
-              onClick={() => onStatusFilterChange(item.id)}
-            >
-              <span>{item.label}</span>
-              {item.id === "active" && liveCounts.running > 0 ? (
-                <span className={s.filterCount}>{liveCounts.running}</span>
-              ) : null}
-              {item.id === "needs_human" && liveCounts.needsHuman > 0 ? (
-                <span className={s.filterCountWarn}>{liveCounts.needsHuman}</span>
-              ) : null}
-            </button>
-          ))}
-        </div>
-      </div>
+    <div
+      className={s.paneBody}
+      data-testid="workbench-chats-pane"
+      data-display-mode={displayMode}
+    >
+      <WorkbenchChatsToolbar
+        searchQuery={searchQuery}
+        onSearchQueryChange={onSearchQueryChange}
+        statusFilter={statusFilter}
+        onStatusFilterChange={onStatusFilterChange}
+        displayMode={displayMode}
+        onDisplayModeChange={onDisplayModeChange}
+        sortMode={sortMode}
+        onSortModeChange={onSortModeChange}
+        liveCounts={liveCounts}
+      />
 
       <div className={s.scrollY}>
+        {statusFilter === "archived" ? (
+          <WorkbenchArchivedBanner
+            count={filteredSessions.length}
+            onBack={() => onStatusFilterChange("all")}
+          />
+        ) : null}
+
         {isFilteredView ? (
           <section className={s.section}>
-            <div className={s.sectionHeaderRow}>
-              <h2 className={s.workbenchHeading}>
-                <span>筛选结果</span>
-                <span className={s.labelNum}>{filteredSessions.length}</span>
-              </h2>
-              <button
-                type="button"
-                className={s.sectionAction}
-                onClick={() => {
-                  onSearchQueryChange("");
-                  onStatusFilterChange("all");
-                }}
-              >
-                重置
-              </button>
-            </div>
+            {statusFilter !== "archived" ? (
+              <div className={s.sectionHeaderRow}>
+                <h2 className={s.workbenchHeading}>
+                  <span>
+                    {statusFilter === "active"
+                      ? "进行中"
+                      : statusFilter === "needs_human"
+                        ? "需确认"
+                        : "筛选结果"}
+                  </span>
+                  <span className={s.labelNum}>{filteredSessions.length}</span>
+                </h2>
+                <button
+                  type="button"
+                  className={s.sectionAction}
+                  onClick={() => {
+                    onSearchQueryChange("");
+                    onStatusFilterChange("all");
+                  }}
+                >
+                  重置
+                </button>
+              </div>
+            ) : null}
             {filteredSessions.length === 0 ? (
               <div className={s.empty}>
                 {statusFilter === "archived" ? "还没有已归档对话" : "没有匹配的对话"}
@@ -466,11 +436,9 @@ export function WorkbenchChatsPane({
                 {projectGroups.map((group) => {
                   const collapsed = collapsedProjects.has(group.key);
                   const orderKey = projectGroupOrderKey(group.key);
-                  const groupHasCustomOrder = hasCustomGroupOrder(
-                    orderMap,
-                    orderKey,
-                    group.sessions,
-                  );
+                  const groupHasCustomOrder =
+                    showManualSortReset &&
+                    hasCustomGroupOrder(orderMap, orderKey, group.sessions);
                   const project = group.projectId ? (projectById.get(group.projectId) ?? null) : null;
                   return (
                     <div key={group.key} className={s.projectGroup}>

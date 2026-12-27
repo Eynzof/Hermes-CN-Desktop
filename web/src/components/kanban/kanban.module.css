@@ -702,7 +702,7 @@
 .toasts {
   position: fixed;
   right: 16px;
-  bottom: calc(var(--h-statusbar-h, 24px) + 12px);
+  bottom: 16px;
   z-index: var(--h-z-toast, 60);
   /* 抽屉（模态对话框）开着时 body 是 pointer-events: none，提醒照样能点。 */
   pointer-events: auto;

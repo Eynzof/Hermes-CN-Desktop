@@ -25,7 +25,7 @@
   --h-r-pill: var(--h-radius-pill);
 }
 
-/* App-shell layout sizing — aligned with prototypes' --topbar-h / --sidebar-w / --statusbar-h. */
+/* App-shell layout sizing — full-bleed 3-column shell (Rail 1 + Rail 2 + Main Canvas). */
 :root {
   --h-topbar-h: 48px;
   --h-statusbar-h: 28px;
@@ -33,6 +33,7 @@
   --h-workbench-rail-w: 64px;
   --h-workbench-pane-w: 300px;
   --h-workbench-sidebar-w: 364px;
+  --h-floating-toolbar-w: 220px;
   --h-tab-h: 36px;
   --h-page-content-max-width: 1120px;
   --h-page-content-gutter-x: 24px;

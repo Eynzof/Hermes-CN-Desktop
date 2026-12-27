@@ -18,7 +18,7 @@ import { AgentAvatar } from "@/components/bots/agent-avatar";
 import { runtime } from "@/lib/runtime";
 import s from "./profile-selector.module.css";
 
-type ProfileSelectorVariant = "sidebar" | "topbar";
+type ProfileSelectorVariant = "sidebar" | "topbar" | "compact";
 
 interface ProfileSelectorProps {
   variant?: ProfileSelectorVariant;
@@ -73,14 +73,20 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
         type="button"
         className={s.trigger}
         data-variant={variant}
-        data-no-drag={variant === "topbar" ? true : undefined}
+        data-no-drag={variant === "topbar" || variant === "compact" ? true : undefined}
         disabled
         title={`已连接${isRemote ? "远程 Hermes Agent" : "本机 Hermes Agent CLI"}，此时无法在桌面端切换档案。如需切换，请在“设置 → 连接”中改回内置内核。`}
       >
-        <span className={s.triggerLabel}>
-          <Icon size={12} aria-hidden="true" /> {isRemote ? "远程" : "本地"}
+        {variant === "compact" ? (
+          <Icon size={12} aria-hidden="true" />
+        ) : (
+          <span className={s.triggerLabel}>
+            <Icon size={12} aria-hidden="true" /> {isRemote ? "远程" : "本地"}
+          </span>
+        )}
+        <span className={s.triggerName}>
+          {variant === "compact" ? (isRemote ? "远程" : "本地") : "Hermes Agent"}
         </span>
-        <span className={s.triggerName}>Hermes Agent</span>
       </button>
     );
   }
@@ -96,7 +102,7 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
             data-testid="profile-selector-trigger"
             disabled={isError}
             data-state={open ? "open" : undefined}
-            data-no-drag={variant === "topbar" ? true : undefined}
+            data-no-drag={variant === "topbar" || variant === "compact" ? true : undefined}
             title={
               isError
                 ? "无法读取档案：内核没有运行，或当前 Hermes 不支持档案"
@@ -107,9 +113,9 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
               <span className={s.triggerAvatar} aria-hidden="true">
                 <AgentAvatar agent={activeInfo.avatarAgent} size={16} />
               </span>
-            ) : (
+            ) : variant !== "compact" ? (
               <span className={s.triggerLabel}>档案</span>
-            )}
+            ) : null}
             <span className={s.triggerName}>
               {isError ? "不可用" : activeInfo.label}
             </span>
@@ -120,7 +126,8 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
           <Popover.Content
             className={s.menu}
             side="bottom"
-            align={variant === "topbar" ? "end" : "start"}
+            align={variant === "topbar" || variant === "compact" ? "end" : "start"}
+            sideOffset={variant === "compact" ? 8 : undefined}
             data-variant={variant}
             data-testid="profile-selector-menu"
           >
