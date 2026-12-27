@@ -224,6 +224,76 @@ export interface CodingAgentsCheckResult {
   agents: CodingAgentStatus[];
 }
 
+// 本机 AI 网关、环境变量 Key 与 CLI 存在性自动发现（Rust local_gateways.rs）。
+export interface DiscoveredGatewayModel {
+  id: string;
+  contextLength?: number;
+}
+
+export type DiscoveredGatewayApiMode =
+  | "anthropic_messages"
+  | "codex_responses"
+  | "chat_completions";
+
+export interface DiscoveredGatewayRoute {
+  providerId: string;
+  label: string;
+  baseUrl: string;
+  apiMode: DiscoveredGatewayApiMode;
+  models: DiscoveredGatewayModel[];
+}
+
+export interface CcSwitchCardSummary {
+  id: string;
+  appType: string;
+  name: string;
+  category?: string;
+  isCurrent: boolean;
+}
+
+export type DiscoveredGatewayKind =
+  | "magpie"
+  | "cc_switch"
+  | "ollama"
+  | "lm_studio"
+  | "cliproxyapi";
+
+export type DiscoveredGatewayStatus = "ready" | "stopped" | "context_too_small";
+
+export interface DiscoveredLocalGateway {
+  id: string;
+  kind: DiscoveredGatewayKind;
+  label: string;
+  version?: string;
+  baseUrl: string;
+  status: DiscoveredGatewayStatus;
+  detail: string;
+  oneClickSupported: boolean;
+  routes: DiscoveredGatewayRoute[];
+  detectedProviderCards?: CcSwitchCardSummary[];
+}
+
+export interface DiscoveredEnvKey {
+  envVar: string;
+  providerId: string;
+  providerLabel: string;
+}
+
+export interface LocalCliPresence {
+  id: string;
+  label: string;
+  installed: boolean;
+  path?: string | null;
+}
+
+export interface LocalDiscoveryResult {
+  generatedAtMs: number;
+  desktopHermesHome: string;
+  gateways: DiscoveredLocalGateway[];
+  envKeys: DiscoveredEnvKey[];
+  cliTools: LocalCliPresence[];
+}
+
 
 export interface DesktopUpdateAsset {
   label?: string;
