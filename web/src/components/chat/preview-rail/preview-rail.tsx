@@ -1,4 +1,15 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+  type TransitionEvent as ReactTransitionEvent,
+  type WheelEvent,
+} from "react";
 import { useAtom, useAtomValue } from "jotai";
 import {
   AiGitReviewIcon,
@@ -33,12 +44,21 @@ import type { PreviewRailTraceTabProps } from "./trace-context";
 import { ArtifactsTab } from "./artifacts-tab";
 import { FindTab, type FindTabProps } from "./find-tab";
 import { SubagentPanelContent } from "../subagent-panel";
+import {
+  createInitialRailMotionState,
+  prefersReducedMotion,
+  RAIL_MOVE_FALLBACK_BUFFER_MS,
+  railMoveDurationMs,
+  reduceRailMotionState,
+  settleRailMotionState,
+} from "./preview-rail-motion";
 
 const TerminalTab = lazy(() =>
   import("./terminal-tab").then((m) => ({ default: m.TerminalTab })),
 );
 import { PanelResizeHandle, usePanelWidth } from "../panel-resize";
 import { runtime } from "@/lib/runtime";
+import shellStyles from "./preview-rail-shell.module.css";
 import s from "./preview-rail.module.css";
 
 export interface PreviewRailSubagentTabProps {
@@ -54,7 +74,9 @@ interface PreviewRailProps {
   sessionId: string;
   /** Session workspace root for file reads (may be empty). */
   workspaceRoot: string;
-  active: PreviewPanel;
+  /** Whether the right rail is logically open. Defaults to `Boolean(active)`. */
+  open?: boolean;
+  active: PreviewPanel | null;
   onSelect: (panel: PreviewPanel) => void;
   /** @deprecated Panel closing is handled by the chat header toggle button. */
   onClose?: () => void;
@@ -102,23 +124,59 @@ const TABS: Array<{
 export function PreviewRail({
   sessionId,
   workspaceRoot,
+  open,
   active,
   onSelect,
   traceTab,
   subagentTab,
   findTab,
 }: PreviewRailProps) {
+  const isOpen = open ?? Boolean(active);
   const editorDirty = useAtomValue(previewEditorDirtyAtom);
   const remote = runtime.isRemote();
-  const localOnlyPanel = active === "files" || active === "review" || active === "terminal";
   const { confirm } = useConfirm();
   const tabsRef = useRef<HTMLDivElement>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
+
+  const { width: draggedWidth, resizing, onResizeStart } = usePanelWidth(DEFAULT_RAIL_WIDTH, 360, 840);
+  const [isWide, setIsWide] = useState(false);
+  const [wideWidth, setWideWidth] = useState(() => safeWideRailWidth());
+  const targetWidth = isWide ? wideWidth : draggedWidth;
+
+  const [motionState, setMotionState] = useState(() =>
+    createInitialRailMotionState({
+      sessionId,
+      open: isOpen,
+      active,
+      targetWidth,
+    }),
+  );
+
+  const nextMotionState = reduceRailMotionState(motionState, {
+    sessionId,
+    open: isOpen,
+    active,
+    targetWidth,
+    reducedMotion: prefersReducedMotion(),
+  });
+  if (nextMotionState !== motionState) {
+    setMotionState(nextMotionState);
+    if (motionState.sessionId !== sessionId && !isOpen && isWide) {
+      setIsWide(false);
+    }
+  }
+  const activeMotion = nextMotionState;
+  const displayPanel = activeMotion.displayedPanel;
+  const isMounted = activeMotion.phase !== "closed" && displayPanel !== null;
+  const localOnlyPanel =
+    displayPanel === "files" || displayPanel === "review" || displayPanel === "terminal";
 
   const setActive = async (panel: PreviewPanel) => {
-    if (panel === active) return;
+    if (!activeMotion.open || !displayPanel || panel === displayPanel) return;
     // Leaving 文件 unmounts FilePreviewTab and drops any unsaved draft —
     // confirm first instead of losing it silently.
-    if (active === "files" && editorDirty) {
+    if (displayPanel === "files" && editorDirty) {
       const confirmed = await confirm({
         title: "放弃未保存的修改",
         body: UNSAVED_DISCARD_CONFIRM,
@@ -139,11 +197,12 @@ export function PreviewRail({
   };
 
   useEffect(() => {
+    if (!isMounted) return;
     const activeTab = tabsRef.current?.querySelector<HTMLElement>('[data-active="true"]');
     if (activeTab && typeof activeTab.scrollIntoView === "function") {
       activeTab.scrollIntoView({ inline: "nearest", block: "nearest" });
     }
-  }, [active]);
+  }, [displayPanel, isMounted]);
 
   const handleTabsWheel = (event: WheelEvent<HTMLDivElement>) => {
     const el = tabsRef.current;
@@ -153,20 +212,15 @@ export function PreviewRail({
     }
   };
 
-  const panelRef = useRef<HTMLElement>(null);
-  const { width: draggedWidth, resizing, onResizeStart } = usePanelWidth(DEFAULT_RAIL_WIDTH, 360, 840);
-  const [isWide, setIsWide] = useState(false);
-  const [wideWidth, setWideWidth] = useState(() => safeWideRailWidth());
-
   useEffect(() => {
     if (!isWide || typeof window === "undefined") return;
     const sync = () => {
-      const parentWidth = panelRef.current?.parentElement?.clientWidth;
+      const parentWidth = shellRef.current?.parentElement?.clientWidth;
       setWideWidth(safeWideRailWidth(parentWidth));
     };
     sync();
     window.addEventListener("resize", sync);
-    const parent = panelRef.current?.parentElement;
+    const parent = shellRef.current?.parentElement;
     const ro =
       parent && typeof ResizeObserver !== "undefined" ? new ResizeObserver(sync) : null;
     if (parent && ro) ro.observe(parent);
@@ -176,136 +230,230 @@ export function PreviewRail({
     };
   }, [isWide]);
 
-  const handleResizePointerDown = useCallback(
-    (event: ReactPointerEvent) => {
-      if (isWide) setIsWide(false);
-      onResizeStart(event);
+  // Safety fallback when transitionend is suppressed (background tab, jsdom, or zero-delta).
+  useEffect(() => {
+    if (activeMotion.phase !== "opening" && activeMotion.phase !== "closing") return;
+    const timer = window.setTimeout(() => {
+      setMotionState((current) => settleRailMotionState(current));
+    }, activeMotion.durationMs + RAIL_MOVE_FALLBACK_BUFFER_MS);
+    return () => window.clearTimeout(timer);
+  }, [activeMotion.phase, activeMotion.durationMs, activeMotion.sessionId]);
+
+  // Re-enable transitions after a cross-session snap has committed and painted.
+  useEffect(() => {
+    if (!activeMotion.snap) return;
+    if (typeof window.requestAnimationFrame !== "function") {
+      setMotionState((current) => (current.snap ? { ...current, snap: false } : current));
+      return;
+    }
+    let innerRaf = 0;
+    const outerRaf = window.requestAnimationFrame(() => {
+      innerRaf = window.requestAnimationFrame(() => {
+        setMotionState((current) => (current.snap ? { ...current, snap: false } : current));
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(outerRaf);
+      if (innerRaf) window.cancelAnimationFrame(innerRaf);
+    };
+  }, [activeMotion.snap]);
+
+  const handleShellTransitionEnd = useCallback(
+    (event: ReactTransitionEvent<HTMLDivElement>) => {
+      if (event.target !== shellRef.current || event.propertyName !== "width") return;
+      setMotionState((current) => settleRailMotionState(current));
     },
-    [isWide, onResizeStart],
+    [],
   );
 
-  const width = isWide ? wideWidth : draggedWidth;
+  const handleWideToggle = useCallback(() => {
+    const nextWide = !isWide;
+    const nextWideWidth = nextWide
+      ? safeWideRailWidth(shellRef.current?.parentElement?.clientWidth)
+      : wideWidth;
+    const nextWidth = nextWide ? nextWideWidth : draggedWidth;
+    const durationMs = railMoveDurationMs(Math.abs(nextWidth - targetWidth));
+    if (nextWide) setWideWidth(nextWideWidth);
+    setIsWide(nextWide);
+    setMotionState((current) => ({ ...current, durationMs }));
+  }, [draggedWidth, isWide, targetWidth, wideWidth]);
+
+  const handleResizePointerDown = useCallback(
+    (event: ReactPointerEvent) => {
+      const startOverride = isWide ? wideWidth : undefined;
+      if (isWide) setIsWide(false);
+      setMotionState((current) =>
+        current.phase === "opening" ? settleRailMotionState(current) : current,
+      );
+      onResizeStart(event, startOverride);
+    },
+    [isWide, onResizeStart, wideWidth],
+  );
+
+  const innerWidth = activeMotion.lockedWidth ?? targetWidth;
+  const shellWidth = activeMotion.open ? targetWidth : 0;
+  const shellStyle = {
+    width: shellWidth,
+    flexBasis: shellWidth,
+    "--h-rail-move-duration": `${activeMotion.durationMs}ms`,
+  } as CSSProperties;
   const subagentActive = subagentTab?.activeCount ?? 0;
 
   return (
-    <aside
-      ref={panelRef}
-      className={s.panel}
-      aria-label="预览面板"
-      data-wide={width >= 700 ? "true" : undefined}
+    <div
+      ref={shellRef}
+      className={shellStyles.shell}
+      data-testid="preview-rail-shell"
+      data-state={activeMotion.phase}
       data-resizing={resizing ? "true" : undefined}
-      style={{ width, flexBasis: width }}
+      data-snap={activeMotion.snap ? "true" : undefined}
+      aria-hidden={!activeMotion.open ? "true" : undefined}
+      inert={!activeMotion.open || undefined}
+      style={shellStyle}
+      onTransitionEnd={handleShellTransitionEnd}
     >
-      <PanelResizeHandle ariaLabel="调整预览面板宽度" resizing={resizing} onPointerDown={handleResizePointerDown} />
-      <header className={s.header}>
-        <div
-          ref={tabsRef}
-          className={s.tabs}
-          role="tablist"
-          onWheel={handleTabsWheel}
+      {isMounted && displayPanel ? (
+        <aside
+          ref={panelRef}
+          className={`${s.panel} ${shellStyles.inner}`}
+          aria-label="预览面板"
+          data-wide={innerWidth >= 700 ? "true" : undefined}
+          data-resizing={resizing ? "true" : undefined}
+          style={{ width: innerWidth }}
         >
-          {TABS.filter((tab) => !tab.hidden).map(({ key, label, icon: Icon, iconOnly }) => {
-            const isLocalDisabled = remote && (key === "files" || key === "review" || key === "terminal");
-            const tabTitle = isLocalDisabled
-              ? "连接远程 Hermes 时无法使用本机文件和终端"
-              : key === "find"
-                ? "查找当前会话（⌘F）"
-                : key === "subagents" && subagentActive > 0
-                  ? `子 Agent（${subagentActive} 个运行中）`
-                  : undefined;
-            return (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={active === key}
-                aria-label={iconOnly ? label : undefined}
-                className={iconOnly ? s.tabIconOnly : s.tab}
-                data-active={active === key ? "true" : undefined}
-                data-icon-only={iconOnly ? "true" : undefined}
-                disabled={isLocalDisabled}
-                title={tabTitle}
-                onClick={() => void setActive(key)}
-              >
-                <Icon size={12} aria-hidden />
-                {iconOnly ? null : label}
-                {key === "files" && editorDirty ? (
-                  <span className={s.tabDirtyDot} aria-label="有未保存的修改" title="有未保存的修改" />
-                ) : null}
-                {key === "subagents" && subagentActive > 0 ? (
-                  <span
-                    className={s.tabCountBadge}
-                    aria-hidden="true"
-                    data-testid="preview-rail-subagent-badge"
+          {activeMotion.open ? (
+            <PanelResizeHandle
+              ariaLabel="调整预览面板宽度"
+              resizing={resizing}
+              onPointerDown={handleResizePointerDown}
+            />
+          ) : null}
+          <header className={s.header}>
+            <div
+              ref={tabsRef}
+              className={s.tabs}
+              role="tablist"
+              onWheel={handleTabsWheel}
+            >
+              {TABS.filter((tab) => !tab.hidden).map(({ key, label, icon: Icon, iconOnly }) => {
+                const isLocalDisabled =
+                  remote && (key === "files" || key === "review" || key === "terminal");
+                const tabTitle = isLocalDisabled
+                  ? "连接远程 Hermes 时无法使用本机文件和终端"
+                  : key === "find"
+                    ? "查找当前会话（⌘F）"
+                    : key === "subagents" && subagentActive > 0
+                      ? `子 Agent（${subagentActive} 个运行中）`
+                      : undefined;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={displayPanel === key}
+                    aria-label={iconOnly ? label : undefined}
+                    className={iconOnly ? s.tabIconOnly : s.tab}
+                    data-active={displayPanel === key ? "true" : undefined}
+                    data-icon-only={iconOnly ? "true" : undefined}
+                    disabled={isLocalDisabled}
+                    title={tabTitle}
+                    onClick={() => void setActive(key)}
                   >
-                    {subagentActive}
-                  </span>
-                ) : null}
+                    <Icon size={12} aria-hidden />
+                    {iconOnly ? null : label}
+                    {key === "files" && editorDirty ? (
+                      <span
+                        className={s.tabDirtyDot}
+                        aria-label="有未保存的修改"
+                        title="有未保存的修改"
+                      />
+                    ) : null}
+                    {key === "subagents" && subagentActive > 0 ? (
+                      <span
+                        className={s.tabCountBadge}
+                        aria-hidden="true"
+                        data-testid="preview-rail-subagent-badge"
+                      >
+                        {subagentActive}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+            <div className={s.headerActions}>
+              <button
+                className={isWide ? s.wideToggle : s.wideIconBtn}
+                type="button"
+                aria-label={isWide ? "收起宽屏" : "宽屏展开"}
+                aria-pressed={isWide}
+                title={isWide ? "收起宽屏" : "宽屏展开"}
+                data-testid="preview-rail-wide-toggle"
+                onClick={handleWideToggle}
+              >
+                {isWide ? (
+                  <>
+                    <ChatCollapseIcon size={12} aria-hidden />
+                    <span>收起宽屏</span>
+                  </>
+                ) : (
+                  <ChatExpandIcon size={16} aria-hidden />
+                )}
               </button>
-            );
-          })}
-        </div>
-        <div className={s.headerActions}>
-          <button
-            className={isWide ? s.wideToggle : s.wideIconBtn}
-            type="button"
-            aria-label={isWide ? "收起宽屏" : "宽屏展开"}
-            aria-pressed={isWide}
-            title={isWide ? "收起宽屏" : "宽屏展开"}
-            data-testid="preview-rail-wide-toggle"
-            onClick={() => setIsWide((current) => !current)}
-          >
-            {isWide ? (
-              <>
-                <ChatCollapseIcon size={12} aria-hidden />
-                <span>收起宽屏</span>
-              </>
-            ) : (
-              <ChatExpandIcon size={16} aria-hidden />
-            )}
-          </button>
-        </div>
-      </header>
+            </div>
+          </header>
 
-      <div className={s.body}>
-        {remote && localOnlyPanel ? <div className={s.notice}>连接远程 Hermes 时，不会读取或操作这台电脑上的文件、Git 仓库和终端。</div> : null}
-        {!localOnlyPanel && active === "web" ? (
-          <WebPreviewTab url={selection.webUrl} onUrlChange={(url) => patchSelection({ webUrl: url })} />
-        ) : null}
-        {!remote && active === "files" ? (
-          <FilePreviewTab
-            workspaceRoot={workspaceRoot}
-            filePath={selection.filePath}
-            onSelectFile={(path) => patchSelection({ filePath: path })}
-          />
-        ) : null}
-        {!remote && active === "review" ? (
-          <ReviewTab workspaceRoot={workspaceRoot} active={active === "review"} />
-        ) : null}
-        {!remote && active === "terminal" ? (
-          <Suspense fallback={<div className={s.empty}>正在加载终端…</div>}>
-            <TerminalTab />
-          </Suspense>
-        ) : null}
-        {active === "logs" ? (
-          <TraceTab
-            sessionId={sessionId}
-            {...traceTab}
-            isWide={width >= 700}
-            onOpenSubagents={() => void setActive("subagents")}
-          />
-        ) : null}
-        {active === "artifacts" ? <ArtifactsTab sessionId={sessionId} /> : null}
-        {active === "subagents" ? (
-          <SubagentPanelContent
-            sessionId={subagentTab?.gatewaySessionId}
-            subagents={subagentTab?.subagents ?? []}
-            cliDelegations={subagentTab?.cliDelegations ?? []}
-            onClearFinished={subagentTab?.onClearFinished}
-          />
-        ) : null}
-        {active === "find" && findTab ? <FindTab {...findTab} /> : null}
-      </div>
-    </aside>
+          <div className={s.body}>
+            {remote && localOnlyPanel ? (
+              <div className={s.notice}>
+                连接远程 Hermes 时，不会读取或操作这台电脑上的文件、Git 仓库和终端。
+              </div>
+            ) : null}
+            {!localOnlyPanel && displayPanel === "web" ? (
+              <WebPreviewTab
+                url={selection.webUrl}
+                onUrlChange={(url) => patchSelection({ webUrl: url })}
+              />
+            ) : null}
+            {!remote && displayPanel === "files" ? (
+              <FilePreviewTab
+                workspaceRoot={workspaceRoot}
+                filePath={selection.filePath}
+                onSelectFile={(path) => patchSelection({ filePath: path })}
+              />
+            ) : null}
+            {!remote && displayPanel === "review" ? (
+              <ReviewTab
+                workspaceRoot={workspaceRoot}
+                active={activeMotion.open && displayPanel === "review"}
+              />
+            ) : null}
+            {!remote && displayPanel === "terminal" ? (
+              <Suspense fallback={<div className={s.empty}>正在加载终端…</div>}>
+                <TerminalTab />
+              </Suspense>
+            ) : null}
+            {displayPanel === "logs" ? (
+              <TraceTab
+                sessionId={sessionId}
+                {...traceTab}
+                isWide={innerWidth >= 700}
+                onOpenSubagents={() => void setActive("subagents")}
+              />
+            ) : null}
+            {displayPanel === "artifacts" ? <ArtifactsTab sessionId={sessionId} /> : null}
+            {displayPanel === "subagents" ? (
+              <SubagentPanelContent
+                sessionId={subagentTab?.gatewaySessionId}
+                subagents={subagentTab?.subagents ?? []}
+                cliDelegations={subagentTab?.cliDelegations ?? []}
+                onClearFinished={subagentTab?.onClearFinished}
+              />
+            ) : null}
+            {displayPanel === "find" && findTab ? <FindTab {...findTab} /> : null}
+          </div>
+        </aside>
+      ) : null}
+    </div>
   );
 }

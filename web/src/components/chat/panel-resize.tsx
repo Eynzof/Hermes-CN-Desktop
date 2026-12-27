@@ -18,14 +18,20 @@ export function usePanelWidth(defaultWidth: number, min: number, max: number) {
   }, []);
 
   const onResizeStart = useCallback(
-    (event: ReactPointerEvent) => {
+    (event: ReactPointerEvent, startWidthOverride?: number) => {
       event.preventDefault();
       cleanupRef.current?.();
       const startX = event.clientX;
-      const startWidth = width;
+      const startWidth =
+        typeof startWidthOverride === "number" && Number.isFinite(startWidthOverride)
+          ? Math.max(min, Math.min(startWidthOverride, max))
+          : width;
       let pendingWidth = startWidth;
       let rafId = 0;
       setResizing(true);
+      if (startWidth !== width) {
+        setWidth(startWidth);
+      }
 
       const commit = () => {
         rafId = 0;

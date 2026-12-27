@@ -1,26 +1,18 @@
 .panel {
-  /* 宽度由 usePanelWidth 的 inline style 驱动（默认 480，可拖 360–840）。 */
+  /* 宽度由外层 shell 与 usePanelWidth 的 inline style 驱动（默认 480，可拖 360–840）。 */
   width: 480px;
-  flex: 0 0 480px;
+  flex: 0 0 auto;
   min-height: 0;
+  height: 100%;
   position: relative;
   display: flex;
   flex-direction: column;
   padding-top: var(--h-preview-rail-top-inset, 0px);
   border-left: 1px solid var(--h-line);
   background: var(--h-bg-pane);
-  box-shadow: var(--h-shadow-raised);
   overflow: visible;
   box-sizing: border-box;
-  animation: previewRailEnter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1), flex-basis 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.panel[data-resizing="true"] { transition: none; }
-@keyframes previewRailEnter {
-  from { opacity: 0; transform: translate3d(24px, 0, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
-}
-@media (prefers-reduced-motion: reduce) { .panel { animation: none; transition: none; } }
 
 .header {
   flex: 0 0 auto;
