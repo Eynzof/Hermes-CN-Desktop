@@ -3,6 +3,17 @@ import type { ModelOptionsResult } from "@hermes/protocol";
 import { clearProviderListings } from "./provider-listings";
 
 export const MODEL_OPTIONS_CACHE_TTL_MS = 5 * 60_000;
+export const MODEL_OPTIONS_FALLBACK_TTL_MS = 2_500;
+
+export function hasModelOptionsFallbackWarning(
+  result: ModelOptionsResult | null | undefined,
+): boolean {
+  if (!result?.providers?.length) return false;
+  return result.providers.some((provider) => {
+    const warning = (provider as Record<string, unknown>).warning;
+    return typeof warning === "string" && warning.trim().length > 0;
+  });
+}
 
 interface ModelOptionsCacheEntry {
   value?: ModelOptionsResult;
@@ -52,6 +63,31 @@ export function invalidateModelOptionsCache(sessionId?: string): void {
   }
 }
 
+/**
+ * Evicts cached snapshot values without firing invalidation listeners so
+ * in-place refreshes can bypass the cache without blanking the visible list.
+ */
+export function clearCachedModelOptionsValues(sessionId?: string): void {
+  if (sessionId === undefined) {
+    for (const [key, entry] of cache.entries()) {
+      if (entry.promise) {
+        cache.set(key, { promise: entry.promise });
+      } else {
+        cache.delete(key);
+      }
+    }
+    return;
+  }
+  const key = cacheKey(sessionId);
+  const entry = cache.get(key);
+  if (!entry) return;
+  if (entry.promise) {
+    cache.set(key, { promise: entry.promise });
+  } else {
+    cache.delete(key);
+  }
+}
+
 // Reset also cancels a first fetch that has not populated the query yet.
 export function refreshModelOptions(client: QueryClient): Promise<void> {
   clearProviderListings(client);
@@ -67,11 +103,14 @@ export function getCachedModelOptions(
   const key = cacheKey(sessionId);
   const cached = cache.get(key);
   const currentTime = now();
+  const ttlMs = cached?.value && hasModelOptionsFallbackWarning(cached.value)
+    ? MODEL_OPTIONS_FALLBACK_TTL_MS
+    : MODEL_OPTIONS_CACHE_TTL_MS;
 
   if (
     cached?.value &&
     cached.fetchedAt !== undefined &&
-    currentTime - cached.fetchedAt < MODEL_OPTIONS_CACHE_TTL_MS
+    currentTime - cached.fetchedAt < ttlMs
   ) {
     return Promise.resolve(cached.value);
   }

@@ -24,6 +24,9 @@ export const CN_BACKEND_PROVIDER_SLUGS = [
   "anthropic",   // ANTHROPIC_API_KEY widely used even in CN edition
   "nous",
   "openai-codex",
+  // 设置页「OAuth 登录」提供 Google AI Ultra 登录，Core 会将其自动注册进
+  // CANONICAL_PROVIDERS；必须在白名单里放行，否则全部 Gemini Ultra 模型会被过滤。
+  "google-ai-ultra",
   // 设置页「OAuth 登录」提供 xAI Grok（SuperGrok / Premium+）设备码登录；
   // 漏掉它会让已登录用户在模型选择器里一个 Grok 模型都看不到。
   "xai-oauth",

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { ModelOptionsResult } from "@hermes/protocol";
 import { buildCandidates, modelPickerHost, groupPickerRows } from "./goose-composer-model-picker";
+import {
+  buildProviderFilterOptions,
+  LIVE_DISCOVERY_FALLBACK_WARNING,
+  localizeModelPickerWarning,
+} from "./model-picker-helpers";
 
 describe("buildCandidates", () => {
   it("uses the advertised catalog and order even when an older desktop catalog is available", () => {
@@ -353,5 +358,38 @@ describe("modelPickerHost", () => {
   it("omits the host until settings are known and on conflicting routes", () => {
     expect(modelPickerHost(direct)).toBe("");
     expect(modelPickerHost({ ...direct, routeConflict: true }, config)).toBe("");
+  });
+});
+
+describe("model picker warning localization and provider filter options", () => {
+  it("localizes Core's English fallback discovery warning and preserves unknown warnings", () => {
+    expect(localizeModelPickerWarning(LIVE_DISCOVERY_FALLBACK_WARNING)).toBe(
+      "正在同步在线模型列表，当前暂展示内置列表（部分账号专属模型将在同步完成后显示）",
+    );
+    expect(
+      localizeModelPickerWarning(`  ${LIVE_DISCOVERY_FALLBACK_WARNING.toUpperCase()}  `, {
+        autoRefreshExhausted: true,
+      }),
+    ).toBe("在线模型列表暂未同步，当前展示内置列表，可点击刷新重试");
+    expect(localizeModelPickerWarning("Custom gateway notice")).toBe("Custom gateway notice");
+  });
+
+  it("builds provider quick-filter options with counts and current provider first", () => {
+    const options = {
+      provider: "openai-codex",
+      model: "gpt-6.3-astra",
+      providers: [
+        { slug: "google-ai-ultra", name: "Google AI Ultra", authenticated: true, models: ["gemini-4-neon", "gemini-4-hydrogen"] },
+        { slug: "openai-codex", name: "ChatGPT or Codex", authenticated: true, models: ["gpt-6.3-astra", "gpt-5.4", "gpt-5.3-codex"] },
+        { slug: "custom:strata", name: "Strata 本地", authenticated: true, models: ["qwen3-coder"] },
+      ],
+    } as ModelOptionsResult;
+    const buckets = buildCandidates(options, []);
+    const filters = buildProviderFilterOptions(buckets.all, "openai-codex");
+    expect(filters).toEqual([
+      { slug: "openai-codex", label: "ChatGPT or Codex", count: 3, isCurrent: true },
+      { slug: "google-ai-ultra", label: "Google AI Ultra", count: 2, isCurrent: false },
+      { slug: "custom:strata", label: "Strata 本地", count: 1, isCurrent: false },
+    ]);
   });
 });
