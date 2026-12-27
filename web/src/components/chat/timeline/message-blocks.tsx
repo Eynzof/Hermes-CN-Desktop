@@ -1,0 +1,349 @@
+import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
+import { useAtomValue } from "jotai";
+import type { SessionUsageResult } from "@hermes/protocol";
+import { showReasoningAtom } from "@/stores/ui";
+import { cliDelegationsByToolIdAtom } from "@/stores/cli-delegations";
+import { truncateMiddle } from "@/lib/truncate-middle";
+import { formatElapsedTimer, formatTokens } from "@/lib/format";
+import type { ChatMessage } from "../chat-types";
+import { CliDelegationCard, entryFromChatTool } from "../cli-delegation-card";
+import { MessageImage } from "../message-image";
+import { MessageText } from "../message-text";
+import { ReasoningBlock, ToolActivity, type ActivityEntry } from "../tool-trace";
+import s from "../message-timeline.module.css";
+
+const PROGRESS_TRANSLATIONS: Record<string, string> = {
+  analyzing: "分析中",
+  brainstorming: "头脑风暴中",
+  cogitating: "沉思中",
+  computing: "计算中",
+  contemplating: "推理中",
+  deliberating: "思考中",
+  decrypting: "解密中",
+  forging: "锻造中",
+  formulating: "构思中",
+  "hammering plans": "敲定方案中",
+  "jacking in": "接入中",
+  mulling: "琢磨中",
+  musing: "遐想中",
+  plotting: "谋划中",
+  pondering: "斟酌中",
+  processing: "处理中",
+  reasoning: "推理中",
+  reflecting: "反思中",
+  ruminating: "深思中",
+  synthesizing: "综合分析中",
+  uploading: "上传中",
+};
+
+function localizeProgressLabel(text?: string): string {
+  if (!text) return "思考中";
+  const normalized = text.replace(/\s+/g, " ").trim();
+  const base = normalized.replace(/\.{2,}|…/g, "").trim();
+  if (!base) return "思考中";
+  for (const [en, zh] of Object.entries(PROGRESS_TRANSLATIONS)) {
+    if (base.toLowerCase().endsWith(en)) {
+      return base.slice(0, base.length - en.length) + zh;
+    }
+  }
+  return normalized;
+}
+
+const LONG_THINKING_THRESHOLD_S = 120;
+
+export interface ProgressBlockProps {
+  turnStartedAt?: number;
+  sessionUsage?: SessionUsageResult | null;
+  progressModel?: string;
+  progressText?: string;
+  /** 正文已经开始输出（最后一块是正文）：显示「回复中」而不是「思考中」。 */
+  replying?: boolean;
+}
+
+export function ProgressBlock({
+  turnStartedAt,
+  sessionUsage,
+  progressModel,
+  progressText,
+  replying,
+}: ProgressBlockProps) {
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    if (!turnStartedAt) return;
+    setElapsed(Date.now() - turnStartedAt);
+    const timer = window.setInterval(() => {
+      setElapsed(Date.now() - turnStartedAt);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [turnStartedAt]);
+
+  const label = replying ? "回复中" : localizeProgressLabel(progressText);
+  const elapsedSeconds = Math.floor(elapsed / 1000);
+  const showLongHint = elapsedSeconds >= LONG_THINKING_THRESHOLD_S;
+
+  const tokenValue =
+    typeof sessionUsage?.context_used === "number" &&
+    Number.isFinite(sessionUsage.context_used) &&
+    sessionUsage.context_used > 0
+      ? sessionUsage.context_used
+      : undefined;
+  const model = progressModel || sessionUsage?.model;
+
+  return (
+    <div className={s.progressBlock} role="status" aria-live="polite">
+      <span className={s.thinkingDot} />
+      <span className={s.thinkingLabel}>
+        {label}{showLongHint ? "（耗时较长）" : ""}
+      </span>
+      {(tokenValue || model) ? (
+        <span className={s.thinkingMeta}>
+          {tokenValue ? <span>{formatTokens(tokenValue)} tokens</span> : null}
+          {tokenValue && model ? <span className={s.thinkingSep}>·</span> : null}
+          {model ? <span className={s.thinkingModel}>{truncateMiddle(model, 24)}</span> : null}
+        </span>
+      ) : null}
+      <span className={s.thinkingTimer}>{formatElapsedTimer(elapsed)}</span>
+    </div>
+  );
+}
+
+function MoaReferenceBlock({
+  label,
+  text,
+  index,
+  count,
+}: {
+  label: string;
+  text: string;
+  index?: number;
+  count?: number;
+}) {
+  const [open, setOpen] = useState(false);
+  const position = index !== undefined && count !== undefined ? `（${index + 1}/${count}）` : "";
+
+  return (
+    <div className={s.reasoning}>
+      <button
+        type="button"
+        className={s.disclosure}
+        onClick={() => setOpen((value) => !value)}
+        data-open={open}
+      >
+        <span className={s.chevron}>›</span>
+        <span>{`参考模型 ${label}${position}`}</span>
+      </button>
+      {open ? (
+        <div className={s.moaReferenceBody}>
+          <MessageText text={text} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+// 系统通知超过此长度默认折叠——后台进程通知（notify_on_complete）会携带
+// 完整命令与输出尾部（stream-json 委派动辄数 KB），对 agent 是必要输入，
+// 对人只需首行摘要（"后台进程通知：proc_x completed normally (exit 0)"）。
+const SYSTEM_NOTICE_COLLAPSE_THRESHOLD = 280;
+const SYSTEM_NOTICE_SUMMARY_MAX = 160;
+
+function formatNoticeLength(length: number): string {
+  return length > 1000 ? `${(length / 1000).toFixed(1)}k 字符` : `${length} 字符`;
+}
+
+export function SystemNoticeText({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  if (text.length <= SYSTEM_NOTICE_COLLAPSE_THRESHOLD) {
+    return <div className={s.systemNoticeText}>{text}</div>;
+  }
+  const firstLine = text.split("\n")[0] ?? text;
+  const summary =
+    firstLine.length > SYSTEM_NOTICE_SUMMARY_MAX
+      ? `${firstLine.slice(0, SYSTEM_NOTICE_SUMMARY_MAX)}…`
+      : firstLine;
+  return (
+    <>
+      <div className={s.systemNoticeText}>{open ? text : summary}</div>
+      <button
+        type="button"
+        className={s.systemNoticeToggle}
+        onClick={() => setOpen((value) => !value)}
+      >
+        {open ? "收起" : `展开全文（${formatNoticeLength(text.length)}）`}
+      </button>
+    </>
+  );
+}
+
+function SteerBubble({ text }: { text: string }) {
+  return (
+    <div className={s.steerBubble} data-role="user">
+      <div className={s.steerLabel}>回复途中补充</div>
+      <MessageText text={text} />
+    </div>
+  );
+}
+
+export interface MessageBlocksProps {
+  message: ChatMessage;
+  streaming: boolean;
+  turnStartedAt?: number;
+  sessionUsage?: SessionUsageResult | null;
+  progressModel?: string;
+}
+
+export function MessageBlocks({
+  message,
+  streaming,
+  turnStartedAt,
+  sessionUsage,
+  progressModel,
+}: MessageBlocksProps) {
+  const showReasoning = useAtomValue(showReasoningAtom);
+  const cliDelegations = useAtomValue(cliDelegationsByToolIdAtom);
+  const blocks = message.blocks ?? [];
+  const items: ReactNode[] = [];
+  // 一段连续的工具调用 + 中间推理。正文、图片、委派卡、中途补充都会切断它。
+  let pending: ActivityEntry[] = [];
+
+  const flushActivity = (key: string) => {
+    if (pending.length === 0) return;
+    const segment = pending;
+    pending = [];
+    if (segment.some((entry) => entry.kind === "tool")) {
+      items.push(
+        <div key={key} className={s.toolChain}>
+          <ToolActivity entries={segment} />
+        </div>,
+      );
+      return;
+    }
+    // 只有推理、没有工具：渲染轻量思考过程折叠行。
+    segment.forEach((entry, offset) => {
+      if (entry.kind !== "reasoning") return;
+      items.push(
+        <ReasoningBlock
+          key={`${key}-reasoning-${offset}`}
+          className={s.reasoning}
+          text={entry.text}
+          streaming={entry.streaming}
+        />,
+      );
+    });
+  };
+
+  blocks.forEach((block, index) => {
+    if (block.type === "tool") {
+      // CLI 委派（Claude Code / Codex）升级为品牌化卡片：live store 命中
+      // 优先（P-047 事件或旧内核回退），历史重载走渲染时按需重建。委派卡
+      // 不进折叠摘要——它是多 Agent 协作的一等公民，不该被折叠进
+      // "运行了 N 个工具"。
+      const delegation = cliDelegations.get(block.tool.tool_id) ?? entryFromChatTool(block.tool);
+      if (delegation) {
+        flushActivity(`tools-${index}`);
+        items.push(<CliDelegationCard key={`cli-delegation-${index}`} entry={delegation} />);
+        return;
+      }
+      pending.push({ kind: "tool", tool: block.tool });
+      return;
+    }
+
+    if (block.type === "progress") {
+      return;
+    }
+
+    if (block.type === "reasoning") {
+      if (showReasoning) {
+        pending.push({
+          kind: "reasoning",
+          text: block.text,
+          streaming: streaming && index === blocks.length - 1,
+        });
+      }
+      return;
+    }
+
+    flushActivity(`tools-${index}`);
+
+    if (block.type === "text") {
+      items.push(
+        <div key={`text-${index}`} className={s.turnText}>
+          <MessageText text={block.text} streaming={streaming && index === blocks.length - 1} />
+        </div>,
+      );
+      return;
+    }
+
+    if (block.type === "steer") {
+      items.push(<SteerBubble key={`steer-${index}`} text={block.text} />);
+      return;
+    }
+
+    if (block.type === "image") {
+      items.push(
+        <div key={`image-${index}`} className={s.imageBlock}>
+          <MessageImage image={block.image} />
+        </div>,
+      );
+      return;
+    }
+
+    if (block.type === "moa_reference") {
+      // MoA 参考模型输出块——不受 showReasoning 门控：它是委员会成员的
+      // 实际回答（MoA 的核心卖点），不是模型的内心独白；默认折叠不扰。
+      items.push(
+        <MoaReferenceBlock
+          key={`moa-ref-${index}`}
+          label={block.label}
+          text={block.text}
+          index={block.index}
+          count={block.count}
+        />,
+      );
+    }
+  });
+
+  flushActivity("tools-last");
+
+  if (streaming) {
+    const progressPart = blocks?.find((b) => b.type === "progress");
+    const lastContent = blocks?.filter((b) => b.type !== "progress").at(-1);
+    items.push(
+      <ProgressBlock
+        key="tail-progress"
+        turnStartedAt={turnStartedAt}
+        sessionUsage={sessionUsage}
+        progressModel={progressModel}
+        progressText={progressPart?.type === "progress" ? progressPart.text : undefined}
+        replying={lastContent?.type === "text" && Boolean(lastContent.text.trim())}
+      />,
+    );
+  }
+
+  return <>{items}</>;
+}
+
+export function getCopyableText(message: ChatMessage): string | undefined {
+  if (message.blocks?.length) {
+    const text = message.blocks
+      .filter((block) => block.type === "text" || block.type === "reasoning")
+      .map((block) => block.text)
+      .join("\n\n")
+      .trim();
+    return text || undefined;
+  }
+  return message.text || message.reasoning;
+}
+
+export function getReadableText(message: ChatMessage): string | undefined {
+  if (message.blocks?.length) {
+    const text = message.blocks
+      .filter((block) => block.type === "text")
+      .map((block) => block.text)
+      .join("\n\n")
+      .trim();
+    return text || undefined;
+  }
+  return message.text?.trim() || undefined;
+}
