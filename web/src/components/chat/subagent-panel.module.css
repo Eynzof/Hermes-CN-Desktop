@@ -595,6 +595,44 @@
 .summaryBlockBody {
   flex: 1 1 auto;
   min-width: 0;
+  max-height: 280px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+
+.summaryBlockBody :global([data-streamdown="code-block"]) {
+  margin: 4px 0;
+  content-visibility: visible !important;
+}
+
+.summaryBlockBody :global([data-streamdown="code-block"]:first-child) {
+  margin-top: 0;
+}
+
+.summaryBlockBody :global([data-streamdown="code-block"]:last-child) {
+  margin-bottom: 0;
+}
+
+.summaryBlockBody :global([data-streamdown="code-block-header"]) {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  box-sizing: border-box;
+  padding: 4px 36px 4px 12px;
+}
+
+.summaryBlockBody :global([data-streamdown="code-block-body"]) {
+  max-height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 12px;
+}
+
+.summaryBlockBody :global([data-streamdown="code-block-body"] pre) {
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
