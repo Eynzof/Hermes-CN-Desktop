@@ -1,20 +1,31 @@
 import { Popover } from "@hermes/shared-ui";
-import { ChatMoreIcon, ModelBrandIcon } from "@hermes/icons";
+import {
+  ChatArchiveIcon,
+  ChatMoreIcon,
+  ChatUnarchiveIcon,
+  ModelBrandIcon,
+  resolveModelBrand,
+} from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
 import type { SessionVisualState } from "@/lib/session-activity";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { lastActivitySec } from "@/lib/sidebar-session-lists";
-import { SessionStatusIcon } from "@/components/session-status-icon";
+import {
+  formatHoverRelativeTime,
+  resolveWorkbenchSemanticStatus,
+} from "@/lib/workbench-session-summary";
 import { SessionRowMenu, type UseSessionRowActions } from "@/components/session-actions";
 import type { SessionMoveTarget } from "@/components/session-actions/session-row-menu";
-import { compactModelBadge, relTime } from "./workbench-chat-helpers";
-import s from "./workbench-sidebar.module.css";
+import { compactModelBadge } from "./workbench-chat-helpers";
+import { WorkbenchSessionStatusIcon } from "./workbench-session-status-icon";
+import r from "./workbench-session-row.module.css";
 
 export interface WorkbenchSessionRowProps {
   session: SessionSummary;
   visualState: SessionVisualState;
   active: boolean;
-  meta: string;
+  /** Second-line cleaned summary / live status text (never a timestamp). */
+  summary: string;
   now: Date;
   projectName?: string;
   /** When true, the row sits under a collapsible project group header so projectName stays sr-only. */
@@ -23,15 +34,14 @@ export interface WorkbenchSessionRowProps {
   profileLabel?: string;
   profileSlug?: string;
   pinned: boolean;
-  /** True only in the Pinned section when completed, to render the subtle pin and block 1-click archive. */
-  pinnedCompleted?: boolean;
-  /** True only in non-pinned completed/error rows so they expose the 1-click archive icon button. */
+  /** Enables the hover-revealed 1-click archive button on Row 1 right. */
   allowQuickArchive?: boolean;
   menuDisabled?: boolean;
   actions: UseSessionRowActions;
   onClick: () => void;
   onHover?: () => void;
   onBranch: () => void;
+  onCopySessionId?: () => void;
   branching?: boolean;
   moveTargets?: SessionMoveTarget[];
   currentProjectId?: string | null;
@@ -43,20 +53,20 @@ export function WorkbenchSessionRow({
   session,
   visualState,
   active,
-  meta,
+  summary,
   now,
   projectName,
   groupedUnderProject = false,
   profileLabel,
   profileSlug,
   pinned,
-  pinnedCompleted = false,
   allowQuickArchive = false,
   menuDisabled = false,
   actions,
   onClick,
   onHover,
   onBranch,
+  onCopySessionId,
   branching = false,
   moveTargets,
   currentProjectId,
@@ -65,12 +75,20 @@ export function WorkbenchSessionRow({
 }: WorkbenchSessionRowProps) {
   const title = sessionDisplayTitle(session);
   const actionMenuDisabled = menuDisabled || actions.isDeleting || branching;
-  const modelLabel = compactModelBadge(session.model);
-  const timeText = relTime(lastActivitySec(session), now);
-  const showInlineTime = visualState.status !== "running";
+  const menuOpen = !actionMenuDisabled && actions.openMenuId === session.id;
+  const semanticStatus = resolveWorkbenchSemanticStatus(session, visualState, pinned);
+  const hoverTime = formatHoverRelativeTime(lastActivitySec(session), now);
+
   const hasVisibleProject = Boolean(projectName && !groupedUnderProject);
-  const hasLeftMeta = Boolean(meta || hasVisibleProject || profileLabel);
-  const showMetaRow = hasLeftMeta || Boolean(modelLabel) || Boolean(projectName);
+  const hasRestTopMeta = Boolean(hasVisibleProject || profileLabel);
+  const showQuickUnarchive = Boolean(session.archived && onUnarchive && !actionMenuDisabled);
+  const showQuickArchive = Boolean(!session.archived && allowQuickArchive && !actionMenuDisabled);
+  const hasTopActions = !actionMenuDisabled;
+
+  const modelBrand = session.model ? resolveModelBrand({ model: session.model }) : "unknown";
+  const modelFallbackLabel =
+    session.model && modelBrand === "unknown" ? compactModelBadge(session.model) : "";
+
   const profileTitle = profileSlug
     ? profileLabel && profileLabel !== profileSlug
       ? `档案 ${profileLabel} (${profileSlug})`
@@ -79,9 +97,12 @@ export function WorkbenchSessionRow({
 
   return (
     <div
-      className={s.sessionRow}
+      className={r.row}
       data-active={active ? "true" : undefined}
       data-visual-status={visualState.status}
+      data-semantic-status={semanticStatus.kind}
+      data-menu-open={menuOpen ? "true" : undefined}
+      data-session-id={session.id}
       role="button"
       tabIndex={0}
       onClick={onClick}
@@ -95,91 +116,148 @@ export function WorkbenchSessionRow({
       onFocus={onHover}
       title={title}
     >
-      <SessionStatusIcon
-        status={visualState.status}
-        pinnedCompleted={pinnedCompleted}
-        onArchive={
-          allowQuickArchive && !session.archived
-            ? () => actions.handleArchive(session)
-            : undefined
-        }
-        disabled={actionMenuDisabled}
-      />
-      <div className={s.rowMain}>
-        <div className={s.ttl}>
-          <span className={s.ttlText}>{title}</span>
-          {showInlineTime ? <span className={s.rowTime}>{timeText}</span> : null}
-        </div>
-        {showMetaRow ? (
-          <div className={s.meta}>
-            {meta ? (
-              <span className={s.metaText} data-status-tone={visualState.status}>
-                {meta}
+      {/* Row 1: Left-aligned title + restrained badges (rest) / quick archive & more menu (hover) */}
+      <div className={r.topLine}>
+        <span className={r.title}>{title}</span>
+
+        {hasRestTopMeta ? (
+          <span
+            className={r.topRestMeta}
+            data-hide-on-hover={hasTopActions ? "true" : undefined}
+          >
+            {hasVisibleProject ? (
+              <span className={r.projectTag} title={projectName}>
+                {projectName}
               </span>
             ) : null}
-            {projectName ? (
-              groupedUnderProject ? (
-                <span className={s.srOnly}>{projectName}</span>
-              ) : (
-                <span className={s.metaProject} title={projectName}>
-                  {projectName}
-                </span>
-              )
-            ) : null}
             {profileLabel ? (
-              <span className={s.metaProfile} title={profileTitle}>
+              <span className={r.profileTag} title={profileTitle}>
                 {profileLabel}
               </span>
             ) : null}
-            {modelLabel ? (
-              <span
-                className={s.metaModel}
-                data-model-badge="true"
-                data-align={hasLeftMeta ? "end" : "start"}
-                title={session.model ?? undefined}
-              >
-                <ModelBrandIcon model={session.model} size={12} aria-hidden="true" />
-                <span className={s.metaModelText}>{modelLabel}</span>
-              </span>
-            ) : null}
-          </div>
+          </span>
         ) : null}
-      </div>
-      <Popover.Root
-        open={!actionMenuDisabled && actions.openMenuId === session.id}
-        onOpenChange={(open) => {
-          actions.setOpenMenuId(open && !actionMenuDisabled ? session.id : null);
-        }}
-      >
-        <Popover.Trigger asChild>
-          <button
-            type="button"
-            className={s.rowMore}
-            aria-label="对话操作"
-            title={menuDisabled ? "对话进行中，暂时无法操作" : "对话操作"}
-            disabled={actionMenuDisabled}
+
+        {projectName && groupedUnderProject ? (
+          <span className={r.srOnly}>{projectName}</span>
+        ) : null}
+
+        {hasTopActions ? (
+          <div
+            className={r.topActions}
+            onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => event.stopPropagation()}
           >
-            <ChatMoreIcon size={16} />
-          </button>
-        </Popover.Trigger>
-        <SessionRowMenu
-          pinned={pinned}
-          archived={Boolean(session.archived)}
-          disabled={actionMenuDisabled}
-          onTogglePin={() => actions.togglePin(session.id)}
-          onRename={() => actions.startRename(session)}
-          onBranch={onBranch}
-          onExport={() => void actions.handleExport(session)}
-          onArchive={() => actions.handleArchive(session)}
-          onUnarchive={session.archived ? onUnarchive : undefined}
-          onDelete={() => actions.openDeleteDialog([session])}
-          moveTargets={moveTargets}
-          currentProjectId={currentProjectId}
-          onMoveToProject={onMoveToProject}
-        />
-      </Popover.Root>
+            {showQuickUnarchive ? (
+              <button
+                type="button"
+                className={r.actionBtn}
+                data-unarchive-action="true"
+                aria-label="取消归档"
+                title="取消归档"
+                disabled={actionMenuDisabled}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onUnarchive?.();
+                }}
+              >
+                <ChatUnarchiveIcon size={12} aria-hidden="true" />
+              </button>
+            ) : showQuickArchive ? (
+              <button
+                type="button"
+                className={r.actionBtn}
+                data-archive-action="true"
+                aria-label="归档对话"
+                title="归档"
+                disabled={actionMenuDisabled}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  actions.handleArchive(session);
+                }}
+              >
+                <ChatArchiveIcon size={12} aria-hidden="true" />
+              </button>
+            ) : null}
+
+            <Popover.Root
+              open={menuOpen}
+              onOpenChange={(open) => {
+                actions.setOpenMenuId(open && !actionMenuDisabled ? session.id : null);
+              }}
+            >
+              <Popover.Trigger asChild>
+                <button
+                  type="button"
+                  className={r.actionBtn}
+                  aria-label="对话操作"
+                  title="更多操作"
+                  disabled={actionMenuDisabled}
+                  onClick={(event) => event.stopPropagation()}
+                  onKeyDown={(event) => event.stopPropagation()}
+                >
+                  <ChatMoreIcon size={16} aria-hidden="true" />
+                </button>
+              </Popover.Trigger>
+              <SessionRowMenu
+                pinned={pinned}
+                archived={Boolean(session.archived)}
+                disabled={actionMenuDisabled}
+                onTogglePin={() => actions.togglePin(session.id)}
+                onRename={() => actions.startRename(session)}
+                onBranch={onBranch}
+                onCopySessionId={onCopySessionId}
+                onExport={() => void actions.handleExport(session)}
+                onArchive={() => actions.handleArchive(session)}
+                onUnarchive={session.archived ? onUnarchive : undefined}
+                onDelete={() => actions.openDeleteDialog([session])}
+                moveTargets={moveTargets}
+                currentProjectId={currentProjectId}
+                onMoveToProject={onMoveToProject}
+              />
+            </Popover.Root>
+          </div>
+        ) : null}
+      </div>
+
+      {/* Row 2: Non-clickable semantic status icon + summary + brand icon (rest) / relative time (hover) */}
+      <div className={r.bottomLine}>
+        <div className={r.bottomLeft}>
+          <WorkbenchSessionStatusIcon
+            kind={semanticStatus.kind}
+            tooltip={semanticStatus.tooltip}
+          />
+          <span
+            className={r.summaryText}
+            data-status-tone={visualState.status}
+          >
+            {summary}
+          </span>
+        </div>
+
+        <div className={r.bottomRight}>
+          {session.model ? (
+            <span
+              className={r.brandSlot}
+              data-model-badge="true"
+              data-has-hover-time={hoverTime ? "true" : undefined}
+              title={session.model}
+            >
+              {modelBrand !== "unknown" ? (
+                <ModelBrandIcon model={session.model} size={16} aria-hidden="true" />
+              ) : (
+                <span className={r.brandFallbackBadge}>{modelFallbackLabel}</span>
+              )}
+            </span>
+          ) : null}
+          {hoverTime ? (
+            <span className={r.hoverTime} data-hover-time="true">
+              {hoverTime}
+            </span>
+          ) : null}
+        </div>
+      </div>
     </div>
   );
 }

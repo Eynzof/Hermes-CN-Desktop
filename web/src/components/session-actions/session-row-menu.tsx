@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Popover } from "@hermes/shared-ui";
 import {
   ChatArchiveIcon,
+  ChatCopyIcon,
   ChatDeleteIcon,
   ChatEditIcon,
   ChatForkIcon,
@@ -86,6 +87,8 @@ export interface SessionRowMenuProps {
   onTogglePin: () => void;
   onRename: () => void;
   onBranch: () => void;
+  /** Copy the session ID to clipboard; shown when provided. */
+  onCopySessionId?: () => void;
   onExport: () => void;
   onArchive: () => void;
   /** Restore an archived session. Required when `archived` is true. */
@@ -110,6 +113,7 @@ export function SessionRowMenu({
   onTogglePin,
   onRename,
   onBranch,
+  onCopySessionId,
   onExport,
   onArchive,
   onUnarchive,
@@ -144,6 +148,13 @@ export function SessionRowMenu({
             <ChatForkIcon size={12} /> 分叉
           </button>
         </Popover.Close>
+        {onCopySessionId ? (
+          <Popover.Close asChild>
+            <button type="button" onClick={onCopySessionId} role="menuitem" disabled={disabled}>
+              <ChatCopyIcon size={12} /> 复制会话 ID
+            </button>
+          </Popover.Close>
+        ) : null}
         {moveTargets && onMoveToProject ? (
           <MoveToProject
             targets={moveTargets}
