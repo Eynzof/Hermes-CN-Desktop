@@ -1,0 +1,1764 @@
+//! Local Gateway control-socket ticket client, persistent CLI ticket bridge,
+//! and strictly read-only Gateway discovery.
+//!
+//! Mirrors Core's native gateway control/ticket protocol (`hermes_cli/gateway_runtime_tickets.py`,
+//! `hermes_cli/gateway_runtime_cli.py`, and `hermes_cli/dashboard_auth/native_http.py`):
+//! - On POSIX, mints single-use tickets directly over `<control_home>/gateway.sock`
+//!   (or validated `<control_home>/gateway.sock.path` fallback) with strict lstat,
+//!   UID, mode, and 64 KiB NDJSON bounds.
+//! - Cross-platform (Windows Named Pipe / POSIX group-writable home fallback),
+//!   maintains a persistent `hermes gateway tickets --serve` child bridge with
+//!   bounded line I/O and clean teardown on drop.
+//! - Provides strictly read-only discovery via `hermes gateway attach --json`
+//!   (never passing `--start` or `--recover`).
+
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+
+/// Protocol version spoken by Core's control socket and `gateway tickets`.
+pub const GATEWAY_RUNTIME_PROTOCOL: u32 = 1;
+/// Required capability advertised by canonical session-authority gateways.
+pub const SESSION_AUTHORITY_CAPABILITY: &str = "session-authority-v1";
+/// Maximum NDJSON line size accepted from control sockets and CLI bridges (64 KiB).
+pub const MAX_CONTROL_LINE_BYTES: usize = 64 * 1024;
+/// Maximum stderr diagnostic bytes captured from discovery/probe children.
+const MAX_STDERR_BYTES: usize = 4 * 1024;
+/// Drain reason for a graceful restart's after-turn wait that remains attachable.
+const RESTART_WAIT_REASON: &str = "restart_wait";
+
+/// Every ticket purpose required from a canonical gateway (`gateway/runtime_bootstrap.py`).
+pub const REQUIRED_TICKET_PURPOSES: &[&str] = &[
+    "interactive",
+    "native-http",
+    "native-profile-create",
+    "native-profile-registry",
+];
+
+/// `/api/profiles/<suffix>` collection routes by HTTP method.
+/// Mirror of Core's `hermes_cli/dashboard_auth/native_http.py::PROFILE_COLLECTION_ROUTES`.
+const PROFILE_COLLECTION_ROUTES: &[(&str, &[&str])] = &[
+    ("active", &["GET", "POST"]),
+    ("import", &["POST"]),
+    ("projects/tree", &["GET"]),
+    ("sessions", &["GET"]),
+    ("sessions/pull-requests", &["POST"]),
+    ("sessions/sidebar", &["GET"]),
+];
+
+/// Wire-compatible endpoint descriptor emitted by Core's gateway runtime.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatewayEndpoint {
+    pub profile_id: String,
+    pub instance_id: String,
+    #[serde(default)]
+    pub authority_epoch: u64,
+    pub runtime_protocol: u32,
+    pub api_origin: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub supervisor: String,
+    #[serde(default)]
+    pub control_home: Option<String>,
+    #[serde(default)]
+    pub code_sha: Option<String>,
+    #[serde(default)]
+    pub transport: Option<String>,
+}
+
+impl GatewayEndpoint {
+    /// True when this endpoint describes a gateway on this local machine.
+    pub fn is_local(&self) -> bool {
+        self.transport.is_none()
+    }
+
+    /// Control home whose socket answers for this endpoint (multiplexer root for
+    /// served secondaries, or `profile_id` when self-hosted).
+    pub fn effective_control_home(&self) -> &str {
+        self.control_home
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .unwrap_or(&self.profile_id)
+    }
+
+    /// Validate that this endpoint is a local, bare-origin loopback gateway
+    /// speaking runtime protocol v1 with `session-authority-v1`.
+    pub fn validate_local(&self) -> Result<(), GatewayControlError> {
+        if !self.is_local() {
+            return Err(GatewayControlError::InvalidEndpoint(
+                "gateway endpoint is not local".to_string(),
+            ));
+        }
+        if self.runtime_protocol != GATEWAY_RUNTIME_PROTOCOL {
+            return Err(GatewayControlError::InvalidEndpoint(format!(
+                "unsupported gateway runtime_protocol: {}",
+                self.runtime_protocol
+            )));
+        }
+        if self.instance_id.trim().is_empty() || self.profile_id.trim().is_empty() {
+            return Err(GatewayControlError::InvalidEndpoint(
+                "gateway endpoint missing instance_id or profile_id".to_string(),
+            ));
+        }
+        if !self
+            .capabilities
+            .iter()
+            .any(|cap| cap == SESSION_AUTHORITY_CAPABILITY)
+        {
+            return Err(GatewayControlError::InvalidEndpoint(format!(
+                "gateway endpoint missing required capability {SESSION_AUTHORITY_CAPABILITY}"
+            )));
+        }
+        validate_loopback_bare_origin(&self.api_origin)
+    }
+}
+
+/// Ticket purposes minted for local or bridged gateway requests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GatewayTicketPurpose {
+    Interactive,
+    NativeHttp,
+    NativeProfileCreate,
+    NativeProfileRegistry,
+}
+
+impl GatewayTicketPurpose {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Interactive => "interactive",
+            Self::NativeHttp => "native-http",
+            Self::NativeProfileCreate => "native-profile-create",
+            Self::NativeProfileRegistry => "native-profile-registry",
+        }
+    }
+
+    /// Interactive desktop WebSockets request `scope: "host"` so one connection
+    /// can select every profile the gateway serves.
+    pub const fn scope(self) -> Option<&'static str> {
+        match self {
+            Self::Interactive => Some("host"),
+            Self::NativeHttp | Self::NativeProfileCreate | Self::NativeProfileRegistry => None,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum GatewayControlError {
+    #[error("invalid local gateway endpoint: {0}")]
+    InvalidEndpoint(String),
+    #[error("invalid profile route: {0}")]
+    InvalidRoute(String),
+    #[error("unsafe gateway control path: {0}")]
+    UnsafeControlPath(String),
+    #[error("group-writable profile home requires runtime ticket bridge: {0:?}")]
+    GroupWritableHome(Vec<PathBuf>),
+    #[error("gateway control socket missing: {0}")]
+    ControlSocketMissing(String),
+    #[error("stale gateway owner: {0}")]
+    StaleOwner(String),
+    #[error("gateway control protocol error: {0}")]
+    Protocol(String),
+    #[error("gateway control timed out: {0}")]
+    Timeout(String),
+    #[error("gateway control I/O error: {0}")]
+    Io(String),
+    #[error("gateway CLI process failed: {0}")]
+    ProcessFailed(String),
+    #[error("gateway refused ticket ({code}): {message}")]
+    TicketRefused { code: String, message: String },
+}
+
+impl GatewayControlError {
+    /// True when the cached gateway owner is gone or out-of-sync and a single
+    /// re-discovery may recover. Unsafe filesystem permissions are never stale.
+    pub fn is_stale_error(&self) -> bool {
+        matches!(
+            self,
+            Self::ControlSocketMissing(_) | Self::StaleOwner(_) | Self::Timeout(_)
+        )
+    }
+}
+
+/// Validate `origin` is a bare `http` or `https` loopback origin (`127.0.0.1` or
+/// `[::1]`) with an explicit port and no credentials, path, query, or fragment.
+pub fn validate_loopback_bare_origin(origin: &str) -> Result<(), GatewayControlError> {
+    let parsed = url::Url::parse(origin).map_err(|error| {
+        GatewayControlError::InvalidEndpoint(format!("invalid api_origin URL: {error}"))
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(GatewayControlError::InvalidEndpoint(format!(
+            "unsupported api_origin scheme: {}",
+            parsed.scheme()
+        )));
+    }
+    let host_ok = match parsed.host() {
+        Some(url::Host::Ipv4(v4)) => {
+            IpAddr::V4(v4).is_loopback() && v4 == std::net::Ipv4Addr::LOCALHOST
+        }
+        Some(url::Host::Ipv6(v6)) => v6 == std::net::Ipv6Addr::LOCALHOST,
+        _ => false,
+    };
+    if !host_ok {
+        return Err(GatewayControlError::InvalidEndpoint(format!(
+            "api_origin must be 127.0.0.1 or [::1]: {origin}"
+        )));
+    }
+    if parsed.port().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.path() != "/"
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(GatewayControlError::InvalidEndpoint(format!(
+            "api_origin must be a bare loopback origin with explicit port: {origin}"
+        )));
+    }
+    Ok(())
+}
+
+/// Parse a relative `/api/...` path or full URL into a `url::Url` for uniform
+/// path/query inspection.
+fn parse_route_url(path_or_url: &str) -> Option<url::Url> {
+    if path_or_url.starts_with("http://") || path_or_url.starts_with("https://") {
+        url::Url::parse(path_or_url).ok()
+    } else if path_or_url.starts_with('/') {
+        url::Url::parse(&format!("http://127.0.0.1{path_or_url}")).ok()
+    } else {
+        url::Url::parse(&format!("http://127.0.0.1/{path_or_url}")).ok()
+    }
+}
+
+/// The `/api/profiles/` suffix of `pathname` (trailing slashes dropped), or `""`.
+pub fn profile_route_suffix(pathname: &str) -> &str {
+    let trimmed = pathname.trim_end_matches('/');
+    trimmed.strip_prefix("/api/profiles/").unwrap_or("")
+}
+
+/// The `/api/profiles/<suffix>` collection route served by `(method, pathname)`,
+/// or `None` when the path addresses a named profile (including profiles literally
+/// named `active`, `import`, or `sessions` under non-collection methods).
+pub fn profile_collection_route<'a>(pathname: &'a str, method: Option<&str>) -> Option<&'a str> {
+    let suffix = profile_route_suffix(pathname);
+    if suffix.is_empty() {
+        return None;
+    }
+    let methods = PROFILE_COLLECTION_ROUTES
+        .iter()
+        .find_map(|(name, methods)| (*name == suffix).then_some(*methods))?;
+    match method {
+        None => Some(suffix),
+        Some(verb) => {
+            let upper = verb.to_ascii_uppercase();
+            methods
+                .iter()
+                .any(|allowed| *allowed == upper)
+                .then_some(suffix)
+        }
+    }
+}
+
+/// Classify the native HTTP ticket purpose needed for `(path_or_url, method)`.
+pub fn native_grant_purpose(path_or_url: &str, method: &str) -> GatewayTicketPurpose {
+    let verb = method.to_ascii_uppercase();
+    let pathname = parse_route_url(path_or_url)
+        .map(|u| u.path().trim_end_matches('/').to_string())
+        .unwrap_or_else(|| {
+            path_or_url
+                .split(['?', '#'])
+                .next()
+                .unwrap_or(path_or_url)
+                .trim_end_matches('/')
+                .to_string()
+        });
+
+    if verb == "POST" && pathname == "/api/profiles" {
+        return GatewayTicketPurpose::NativeProfileCreate;
+    }
+    let suffix = profile_route_suffix(&pathname);
+    if matches!(verb.as_str(), "PATCH" | "DELETE")
+        && !suffix.is_empty()
+        && !suffix.contains('/')
+        && profile_collection_route(&pathname, Some(&verb)).is_none()
+    {
+        return GatewayTicketPurpose::NativeProfileRegistry;
+    }
+    GatewayTicketPurpose::NativeHttp
+}
+
+/// Extract the profile selector carried by `path_or_url` (method-aware).
+pub fn scoped_profile_of(path_or_url: &str, method: Option<&str>) -> Option<String> {
+    let parsed = parse_route_url(path_or_url)?;
+    let pathname = parsed.path().to_string();
+    let collection = profile_collection_route(&pathname, method);
+
+    if collection == Some("sessions/sidebar") {
+        return parsed
+            .query_pairs()
+            .find(|(key, _)| key == "recents_profile")
+            .map(|(_, value)| value.into_owned());
+    }
+
+    let suffix = profile_route_suffix(&pathname);
+    let first_segment = suffix.split('/').next().unwrap_or("");
+    if !first_segment.is_empty() && collection.is_none() {
+        return urlencoding::decode(first_segment)
+            .ok()
+            .map(|s| s.into_owned());
+    }
+
+    parsed
+        .query_pairs()
+        .find(|(key, _)| key == "profile")
+        .map(|(_, value)| value.into_owned())
+}
+
+/// True when `name` matches Core's valid profile identifier syntax (`^[A-Za-z0-9][A-Za-z0-9._-]*$`).
+pub fn is_valid_profile_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphanumeric() {
+        return false;
+    }
+    bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Resolve the target profile name for a native REST grant from the URL or JSON
+/// body's `profile` field. Returns `Ok(None)` when no explicit sibling profile
+/// is selected (meaning the gateway's own profile).
+pub fn native_grant_profile(
+    path_or_url: &str,
+    body: Option<&serde_json::Value>,
+    method: Option<&str>,
+) -> Result<Option<String>, GatewayControlError> {
+    let raw = scoped_profile_of(path_or_url, method)
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            body.and_then(|value| value.as_object())
+                .and_then(|obj| obj.get("profile"))
+                .and_then(|value| value.as_str())
+                .map(str::to_string)
+        });
+    let Some(profile) = raw else {
+        return Ok(None);
+    };
+    let trimmed = profile.trim();
+    if trimmed.is_empty() || trimmed == "current" {
+        return Ok(None);
+    }
+    if !is_valid_profile_name(trimmed) {
+        return Err(GatewayControlError::InvalidRoute(format!(
+            "invalid profile selector: {trimmed}"
+        )));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+/// Compute the routed `GatewayEndpoint` for a sibling profile served by the
+/// same local multiplexed gateway.
+pub fn routed_gateway_endpoint(
+    endpoint: &GatewayEndpoint,
+    profile: Option<&str>,
+) -> Result<GatewayEndpoint, GatewayControlError> {
+    if !endpoint.is_local() {
+        return Err(GatewayControlError::InvalidEndpoint(
+            "cannot route profile on non-local gateway endpoint".to_string(),
+        ));
+    }
+    let Some(profile) = profile
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && *p != "current")
+    else {
+        return Ok(endpoint.clone());
+    };
+    if !is_valid_profile_name(profile) {
+        return Err(GatewayControlError::InvalidRoute(format!(
+            "invalid profile name: {profile}"
+        )));
+    }
+
+    let profile_path = Path::new(&endpoint.profile_id);
+    let in_profiles_dir = profile_path
+        .parent()
+        .and_then(|p| p.file_name())
+        .is_some_and(|name| name == "profiles");
+    let own_name = if in_profiles_dir {
+        profile_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("default")
+    } else {
+        "default"
+    };
+    if profile == own_name {
+        return Ok(endpoint.clone());
+    }
+
+    let root = if in_profiles_dir {
+        profile_path
+            .parent()
+            .and_then(|p| p.parent())
+            .unwrap_or(profile_path)
+    } else {
+        profile_path
+    };
+    let target_home = if profile == "default" {
+        root.to_path_buf()
+    } else {
+        root.join("profiles").join(profile)
+    };
+
+    let mut routed = endpoint.clone();
+    routed.control_home = Some(endpoint.effective_control_home().to_string());
+    routed.profile_id = target_home.to_string_lossy().into_owned();
+    Ok(routed)
+}
+
+/// Read a single LF-terminated line bounded to `max_bytes` (excluding CRLF).
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, GatewayControlError> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader
+            .fill_buf()
+            .await
+            .map_err(|error| GatewayControlError::Io(error.to_string()))?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            if buf.len() > max_bytes {
+                return Err(GatewayControlError::Protocol(format!(
+                    "control line exceeded {max_bytes} bytes"
+                )));
+            }
+            let line = String::from_utf8(buf).map_err(|error| {
+                GatewayControlError::Protocol(format!("invalid UTF-8: {error}"))
+            })?;
+            return Ok(Some(line));
+        }
+
+        if let Some(newline_pos) = available.iter().position(|&b| b == b'\n') {
+            let chunk = &available[..newline_pos];
+            if buf.len() + chunk.len() > max_bytes + 1 {
+                reader.consume(newline_pos + 1);
+                return Err(GatewayControlError::Protocol(format!(
+                    "control line exceeded {max_bytes} bytes"
+                )));
+            }
+            buf.extend_from_slice(chunk);
+            reader.consume(newline_pos + 1);
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            if buf.len() > max_bytes {
+                return Err(GatewayControlError::Protocol(format!(
+                    "control line exceeded {max_bytes} bytes"
+                )));
+            }
+            let line = String::from_utf8(buf).map_err(|error| {
+                GatewayControlError::Protocol(format!("invalid UTF-8: {error}"))
+            })?;
+            return Ok(Some(line));
+        }
+
+        let len = available.len();
+        if buf.len() + len > max_bytes + 1 {
+            return Err(GatewayControlError::Protocol(format!(
+                "control line exceeded {max_bytes} bytes"
+            )));
+        }
+        buf.extend_from_slice(available);
+        reader.consume(len);
+    }
+}
+
+fn configure_hidden_command(program: &Path, args: &[String], env: &[(String, String)]) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    #[cfg(windows)]
+    {
+        // CREATE_NO_WINDOW prevents flashing console windows for background probes.
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
+/// Output of `hermes gateway tickets --probe`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct TicketsProbeResult {
+    pub protocol: u32,
+    pub purposes: Vec<String>,
+    #[serde(default)]
+    pub windows_service_session: bool,
+}
+
+/// Probe what ticket protocol and purposes the local runtime supports.
+/// Touches no running gateway and starts nothing.
+pub async fn probe_gateway_tickets(
+    program: &Path,
+    base_args: &[String],
+    env: &[(String, String)],
+    timeout: Duration,
+) -> Result<TicketsProbeResult, GatewayControlError> {
+    let mut args = base_args.to_vec();
+    args.extend(["gateway", "tickets", "--probe"].map(str::to_string));
+
+    let (code, stdout, stderr) =
+        run_bounded_cli(program, &args, env, timeout, "gateway tickets --probe").await?;
+    if code != 0 {
+        return Err(GatewayControlError::ProcessFailed(format!(
+            "gateway tickets --probe exited {code}: {}",
+            last_non_empty_line(&stderr)
+        )));
+    }
+    let parsed: TicketsProbeResult = serde_json::from_str(stdout.trim()).map_err(|error| {
+        GatewayControlError::Protocol(format!("invalid tickets --probe JSON: {error}"))
+    })?;
+    if parsed.protocol != GATEWAY_RUNTIME_PROTOCOL {
+        return Err(GatewayControlError::Protocol(format!(
+            "unsupported tickets protocol: {}",
+            parsed.protocol
+        )));
+    }
+    for required in REQUIRED_TICKET_PURPOSES {
+        if !parsed.purposes.iter().any(|p| p == required) {
+            return Err(GatewayControlError::Protocol(format!(
+                "tickets --probe missing required purpose: {required}"
+            )));
+        }
+    }
+    Ok(parsed)
+}
+
+/// Persistent `hermes gateway tickets --serve` child bridge.
+///
+/// Works on both Windows (Named Pipe + SID ACL handled by Core) and POSIX
+/// (including group-writable homes where only Core checks NSS private groups).
+/// `kill_on_drop(true)` ensures no orphan child survives if the bridge is dropped.
+pub struct GatewayTicketsBridge {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    endpoint: GatewayEndpoint,
+    next_id: u64,
+}
+
+impl GatewayTicketsBridge {
+    /// Spawn `<program> [base_args...] gateway tickets --serve` and complete
+    /// the initial `hello` handshake.
+    pub async fn spawn(
+        program: &Path,
+        base_args: &[String],
+        env: &[(String, String)],
+        handshake_timeout: Duration,
+    ) -> Result<Self, GatewayControlError> {
+        let mut args = base_args.to_vec();
+        args.extend(["gateway", "tickets", "--serve"].map(str::to_string));
+
+        let mut cmd = configure_hidden_command(program, &args, env);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+
+        let mut child = cmd.spawn().map_err(|error| {
+            GatewayControlError::ProcessFailed(format!("failed to spawn tickets bridge: {error}"))
+        })?;
+        let stdin = child.stdin.take().ok_or_else(|| {
+            GatewayControlError::ProcessFailed("tickets bridge stdin unavailable".to_string())
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            GatewayControlError::ProcessFailed("tickets bridge stdout unavailable".to_string())
+        })?;
+        let mut reader = BufReader::new(stdout);
+
+        let hello_line = match tokio::time::timeout(
+            handshake_timeout,
+            read_bounded_line(&mut reader, MAX_CONTROL_LINE_BYTES),
+        )
+        .await
+        {
+            Ok(Ok(Some(line))) => line,
+            Ok(Ok(None)) => {
+                let _ = child.kill().await;
+                return Err(GatewayControlError::StaleOwner(
+                    "tickets bridge exited before hello".to_string(),
+                ));
+            }
+            Ok(Err(error)) => {
+                let _ = child.kill().await;
+                return Err(error);
+            }
+            Err(_) => {
+                let _ = child.kill().await;
+                return Err(GatewayControlError::Timeout(
+                    "tickets bridge hello timed out".to_string(),
+                ));
+            }
+        };
+
+        let payload: serde_json::Value = serde_json::from_str(&hello_line).map_err(|error| {
+            GatewayControlError::Protocol(format!("invalid tickets bridge hello JSON: {error}"))
+        })?;
+        match payload.get("type").and_then(|v| v.as_str()) {
+            Some("error") => {
+                let _ = child.kill().await;
+                let err_obj = payload.get("error");
+                let code = err_obj
+                    .and_then(|e| e.get("code"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unavailable")
+                    .to_string();
+                let message = err_obj
+                    .and_then(|e| e.get("message"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("gateway unavailable")
+                    .to_string();
+                return Err(GatewayControlError::TicketRefused { code, message });
+            }
+            Some("hello") => {}
+            other => {
+                let _ = child.kill().await;
+                return Err(GatewayControlError::Protocol(format!(
+                    "unexpected tickets bridge handshake type: {other:?}"
+                )));
+            }
+        }
+
+        let protocol = payload
+            .get("protocol")
+            .and_then(|v| v.as_u64())
+            .unwrap_or_default();
+        if protocol != u64::from(GATEWAY_RUNTIME_PROTOCOL) {
+            let _ = child.kill().await;
+            return Err(GatewayControlError::Protocol(format!(
+                "unsupported tickets bridge protocol: {protocol}"
+            )));
+        }
+        let endpoint_val = payload.get("endpoint").cloned().ok_or_else(|| {
+            GatewayControlError::Protocol("tickets bridge hello missing endpoint".to_string())
+        })?;
+        let endpoint: GatewayEndpoint = serde_json::from_value(endpoint_val).map_err(|error| {
+            GatewayControlError::Protocol(format!("invalid tickets bridge endpoint: {error}"))
+        })?;
+        if let Err(error) = endpoint.validate_local() {
+            let _ = child.kill().await;
+            return Err(error);
+        }
+
+        Ok(Self {
+            child,
+            stdin,
+            stdout: reader,
+            endpoint,
+            next_id: 1,
+        })
+    }
+
+    pub fn endpoint(&self) -> &GatewayEndpoint {
+        &self.endpoint
+    }
+
+    /// Mint one single-use ticket over the live bridge channel.
+    pub async fn mint(
+        &mut self,
+        purpose: GatewayTicketPurpose,
+        profile: Option<&str>,
+        timeout: Duration,
+    ) -> Result<String, GatewayControlError> {
+        let profile = profile
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && *p != "current");
+        if purpose == GatewayTicketPurpose::Interactive && profile.is_some() {
+            return Err(GatewayControlError::InvalidRoute(
+                "interactive tickets take no profile".to_string(),
+            ));
+        }
+        if let Some(name) = profile {
+            if !is_valid_profile_name(name) {
+                return Err(GatewayControlError::InvalidRoute(format!(
+                    "invalid profile name: {name}"
+                )));
+            }
+        }
+
+        let request_id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+
+        let mut req_obj = serde_json::Map::new();
+        req_obj.insert("id".to_string(), serde_json::json!(request_id));
+        req_obj.insert("purpose".to_string(), serde_json::json!(purpose.as_str()));
+        if let Some(name) = profile {
+            req_obj.insert("profile".to_string(), serde_json::json!(name));
+        }
+        let mut line = serde_json::to_string(&serde_json::Value::Object(req_obj))
+            .map_err(|error| GatewayControlError::Protocol(error.to_string()))?;
+        if line.len() > MAX_CONTROL_LINE_BYTES {
+            return Err(GatewayControlError::Protocol(
+                "ticket request exceeded 64 KiB limit".to_string(),
+            ));
+        }
+        line.push('\n');
+
+        tokio::time::timeout(timeout, async {
+            self.stdin
+                .write_all(line.as_bytes())
+                .await
+                .map_err(|error| {
+                    GatewayControlError::StaleOwner(format!("bridge write failed: {error}"))
+                })?;
+            self.stdin.flush().await.map_err(|error| {
+                GatewayControlError::StaleOwner(format!("bridge flush failed: {error}"))
+            })?;
+            let reply_line = read_bounded_line(&mut self.stdout, MAX_CONTROL_LINE_BYTES)
+                .await?
+                .ok_or_else(|| {
+                    GatewayControlError::StaleOwner(
+                        "tickets bridge closed unexpectedly".to_string(),
+                    )
+                })?;
+            parse_bridge_ticket_reply(&reply_line, request_id)
+        })
+        .await
+        .map_err(|_| GatewayControlError::Timeout("ticket mint timed out".to_string()))?
+    }
+
+    /// Gracefully close stdin and reap the bridge process.
+    pub async fn shutdown(mut self) {
+        drop(self.stdin);
+        if tokio::time::timeout(Duration::from_millis(500), self.child.wait())
+            .await
+            .is_err()
+        {
+            let _ = self.child.kill().await;
+            let _ = self.child.wait().await;
+        }
+    }
+}
+
+fn parse_bridge_ticket_reply(line: &str, expected_id: u64) -> Result<String, GatewayControlError> {
+    let payload: serde_json::Value = serde_json::from_str(line).map_err(|error| {
+        GatewayControlError::Protocol(format!("invalid ticket reply JSON: {error}"))
+    })?;
+    let reply_id = payload.get("id").and_then(|v| v.as_u64());
+    if reply_id != Some(expected_id) {
+        return Err(GatewayControlError::Protocol(format!(
+            "ticket reply id mismatch: expected {expected_id}, got {reply_id:?}"
+        )));
+    }
+    if payload.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        let ticket = payload
+            .get("ticket")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                GatewayControlError::Protocol("ticket reply missing non-empty ticket".to_string())
+            })?;
+        return Ok(ticket.to_string());
+    }
+    let err_obj = payload.get("error");
+    let code = err_obj
+        .and_then(|e| e.get("code"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("ticket_unavailable")
+        .to_string();
+    let message = err_obj
+        .and_then(|e| e.get("message"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("gateway refused ticket")
+        .to_string();
+    Err(GatewayControlError::TicketRefused { code, message })
+}
+
+/// Read-only discovery verdict parsed from `hermes gateway attach --json`
+/// (executed strictly without `--start` or `--recover`).
+/// Intentionally omits any returned single-use ticket credential.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GatewayDiscoveryVerdict {
+    pub state: String,
+    pub reason_code: Option<String>,
+    pub detail: Option<String>,
+    pub endpoint: Option<GatewayEndpoint>,
+    pub client_code_sha: Option<String>,
+    pub windows_service_session: bool,
+    pub exit_code: i32,
+}
+
+impl GatewayDiscoveryVerdict {
+    /// True when the gateway is ready or in a graceful restart after-turn wait
+    /// with a validated local endpoint.
+    pub fn is_attachable(&self) -> bool {
+        self.endpoint.is_some()
+            && (self.state == "ready"
+                || (self.state == "draining"
+                    && self.reason_code.as_deref() == Some(RESTART_WAIT_REASON)))
+    }
+
+    /// Returns `Some((gateway_sha, client_sha))` when both are known and differ.
+    pub fn stale_code(&self) -> Option<(&str, &str)> {
+        let gateway = self
+            .endpoint
+            .as_ref()
+            .and_then(|ep| ep.code_sha.as_deref())
+            .filter(|s| !s.is_empty())?;
+        let client = self.client_code_sha.as_deref().filter(|s| !s.is_empty())?;
+        (!gateway.eq_ignore_ascii_case(client)).then_some((gateway, client))
+    }
+
+    /// Parse raw `(exit_code, stdout, stderr)` emitted by `hermes gateway attach --json`.
+    pub fn parse_output(
+        exit_code: i32,
+        stdout: &str,
+        stderr: &str,
+    ) -> Result<Self, GatewayControlError> {
+        let trimmed = stdout.trim();
+        let payload: serde_json::Value = serde_json::from_str(trimmed).map_err(|_| {
+            let reason = last_non_empty_line(stderr);
+            let suffix = if reason.is_empty() {
+                String::new()
+            } else {
+                format!(": {reason}")
+            };
+            GatewayControlError::Protocol(format!(
+                "hermes gateway attach produced no JSON verdict (exit {exit_code}){suffix}"
+            ))
+        })?;
+        let Some(obj) = payload.as_object() else {
+            return Err(GatewayControlError::Protocol(
+                "gateway attach verdict must be a JSON object".to_string(),
+            ));
+        };
+        let state = obj
+            .get("state")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                GatewayControlError::Protocol("gateway attach verdict missing state".to_string())
+            })?
+            .to_string();
+        let reason_code = obj
+            .get("reason_code")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let detail = obj
+            .get("detail")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let client_code_sha = obj
+            .get("client_code_sha")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let windows_service_session = obj
+            .get("start_context")
+            .and_then(|v| v.get("windows_service_session"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let endpoint = match obj.get("endpoint") {
+            Some(value) if !value.is_null() => {
+                let parsed: GatewayEndpoint =
+                    serde_json::from_value(value.clone()).map_err(|error| {
+                        GatewayControlError::InvalidEndpoint(format!(
+                            "invalid endpoint in discovery verdict: {error}"
+                        ))
+                    })?;
+                Some(parsed)
+            }
+            _ => None,
+        };
+
+        let verdict = Self {
+            state,
+            reason_code,
+            detail,
+            endpoint,
+            client_code_sha,
+            windows_service_session,
+            exit_code,
+        };
+        if verdict.is_attachable() {
+            if let Some(ep) = verdict.endpoint.as_ref() {
+                ep.validate_local()?;
+            }
+        }
+        Ok(verdict)
+    }
+}
+
+/// Strictly read-only local gateway discovery.
+///
+/// Invokes `<program> [base_args...] gateway attach --json --timeout <secs>`
+/// without `--start` or `--recover`, so it never spawns or replaces a daemon.
+pub async fn discover_local_gateway_readonly(
+    program: &Path,
+    base_args: &[String],
+    env: &[(String, String)],
+    timeout: Duration,
+) -> Result<GatewayDiscoveryVerdict, GatewayControlError> {
+    let timeout_secs = timeout.as_secs().clamp(1, 30).to_string();
+    let mut args = base_args.to_vec();
+    args.extend(["gateway", "attach", "--json", "--timeout", &timeout_secs].map(str::to_string));
+    // Give the CLI slightly longer than its own `--timeout` to flush its verdict line.
+    let hard_timeout = timeout + Duration::from_secs(5);
+    let (code, stdout, stderr) =
+        run_bounded_cli(program, &args, env, hard_timeout, "gateway attach").await?;
+    GatewayDiscoveryVerdict::parse_output(code, &stdout, &stderr)
+}
+
+async fn run_bounded_cli(
+    program: &Path,
+    args: &[String],
+    env: &[(String, String)],
+    timeout: Duration,
+    label: &str,
+) -> Result<(i32, String, String), GatewayControlError> {
+    let mut child = configure_hidden_command(program, args, env)
+        .spawn()
+        .map_err(|error| {
+            GatewayControlError::ProcessFailed(format!("could not run {label}: {error}"))
+        })?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| GatewayControlError::ProcessFailed(format!("{label} stdout unavailable")))?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| GatewayControlError::ProcessFailed(format!("{label} stderr unavailable")))?;
+
+    let read_fut = async {
+        let stdout_task = async {
+            let mut out = Vec::new();
+            let mut limited = (&mut stdout).take((MAX_CONTROL_LINE_BYTES + 1) as u64);
+            limited
+                .read_to_end(&mut out)
+                .await
+                .map_err(|error| GatewayControlError::Io(error.to_string()))?;
+            if out.len() > MAX_CONTROL_LINE_BYTES {
+                return Err(GatewayControlError::Protocol(format!(
+                    "{label} stdout exceeded {MAX_CONTROL_LINE_BYTES} bytes"
+                )));
+            }
+            Ok(String::from_utf8_lossy(&out).into_owned())
+        };
+        let stderr_task = async {
+            let mut err = Vec::new();
+            let mut limited = (&mut stderr).take((MAX_STDERR_BYTES * 4) as u64);
+            let _ = limited.read_to_end(&mut err).await;
+            let text = String::from_utf8_lossy(&err);
+            let tail = if text.len() > MAX_STDERR_BYTES {
+                &text[text.len() - MAX_STDERR_BYTES..]
+            } else {
+                &text
+            };
+            tail.to_string()
+        };
+        let (out_res, err_text) = tokio::join!(stdout_task, stderr_task);
+        let status = child
+            .wait()
+            .await
+            .map_err(|error| GatewayControlError::Io(error.to_string()))?;
+        let out_text = out_res?;
+        Ok((status.code().unwrap_or(7), out_text, err_text))
+    };
+
+    match tokio::time::timeout(timeout, read_fut).await {
+        Ok(result) => result,
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            Err(GatewayControlError::Timeout(format!("{label} timed out")))
+        }
+    }
+}
+
+fn last_non_empty_line(text: &str) -> &str {
+    text.lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .unwrap_or("")
+}
+
+#[cfg(unix)]
+mod unix_socket {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::collections::HashSet;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    use tokio::net::UnixStream;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum NodeKind {
+        Home,
+        Directory,
+        File,
+        Socket,
+    }
+
+    impl NodeKind {
+        const fn label(self) -> &'static str {
+            match self {
+                Self::Home | Self::Directory => "directory",
+                Self::File => "file",
+                Self::Socket => "socket",
+            }
+        }
+    }
+
+    /// Resolve symlinks following Python's `posixpath.realpath` semantics
+    /// (preserving ordinary component letter case on case-insensitive volumes).
+    pub(super) async fn posix_realpath(dir: &Path) -> Result<PathBuf, GatewayControlError> {
+        let raw = dir.to_string_lossy();
+        let mut rest: Vec<String> = raw.split('/').rev().map(str::to_string).collect();
+        let mut resolved = if raw.starts_with('/') {
+            PathBuf::from("/")
+        } else {
+            std::env::current_dir().map_err(|error| GatewayControlError::Io(error.to_string()))?
+        };
+        let mut links = 0usize;
+
+        while let Some(name) = rest.pop() {
+            if name.is_empty() || name == "." {
+                continue;
+            }
+            if name == ".." {
+                if let Some(parent) = resolved.parent() {
+                    resolved = parent.to_path_buf();
+                }
+                continue;
+            }
+            let next = resolved.join(&name);
+            let meta = tokio::fs::symlink_metadata(&next).await.map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    GatewayControlError::StaleOwner(format!(
+                        "profile home does not exist: {}",
+                        next.display()
+                    ))
+                } else {
+                    GatewayControlError::Io(error.to_string())
+                }
+            })?;
+            if !meta.file_type().is_symlink() {
+                resolved = next;
+                continue;
+            }
+            links += 1;
+            if links > 40 {
+                return Err(GatewayControlError::UnsafeControlPath(format!(
+                    "too many levels of symbolic links: {}",
+                    dir.display()
+                )));
+            }
+            let target = tokio::fs::read_link(&next)
+                .await
+                .map_err(|error| GatewayControlError::Io(error.to_string()))?;
+            let target_str = target.to_string_lossy();
+            if target_str.starts_with('/') {
+                resolved = PathBuf::from("/");
+            }
+            rest.extend(target_str.split('/').rev().map(str::to_string));
+        }
+        Ok(resolved)
+    }
+
+    /// Validate ownership, non-symlink file type, and permissions using `lstat`.
+    /// Returns `Ok(true)` only when `kind == NodeKind::Home` and the home has
+    /// group-write (`0o020`) set (caller should delegate to the Python bridge).
+    async fn private_node(path: &Path, kind: NodeKind) -> Result<bool, GatewayControlError> {
+        let meta = tokio::fs::symlink_metadata(path).await.map_err(|error| {
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) {
+                GatewayControlError::ControlSocketMissing(format!("{}: {error}", path.display()))
+            } else {
+                GatewayControlError::Io(error.to_string())
+            }
+        })?;
+
+        let ft = meta.file_type();
+        let valid = !ft.is_symlink()
+            && match kind {
+                NodeKind::Home | NodeKind::Directory => ft.is_dir(),
+                NodeKind::File => ft.is_file(),
+                NodeKind::Socket => ft.is_socket(),
+            };
+        if !valid {
+            return Err(GatewayControlError::UnsafeControlPath(format!(
+                "{} must be a {} (refusing symlink or unexpected file type)",
+                path.display(),
+                kind.label()
+            )));
+        }
+
+        let current_uid = unsafe { libc::geteuid() };
+        if meta.uid() != current_uid {
+            return Err(GatewayControlError::UnsafeControlPath(format!(
+                "{} is owned by uid {}, expected uid {current_uid}",
+                path.display(),
+                meta.uid()
+            )));
+        }
+
+        let mode = meta.mode() & 0o777;
+        if kind == NodeKind::Home {
+            if (mode & 0o002) != 0 {
+                return Err(GatewayControlError::UnsafeControlPath(format!(
+                    "profile home {} is world-writable (mode {:o})",
+                    path.display(),
+                    mode
+                )));
+            }
+            return Ok((mode & 0o020) != 0);
+        }
+
+        if (mode & 0o077) != 0 {
+            return Err(GatewayControlError::UnsafeControlPath(format!(
+                "{} is accessible to other users (mode {:o})",
+                path.display(),
+                mode
+            )));
+        }
+        Ok(false)
+    }
+
+    fn sha256_prefix_16(text: &str) -> String {
+        let digest = Sha256::digest(text.as_bytes());
+        let mut hex = String::with_capacity(16);
+        for byte in &digest[..8] {
+            use std::fmt::Write;
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        hex
+    }
+
+    pub(super) async fn resolve_control_socket(
+        control_home: &Path,
+    ) -> Result<PathBuf, GatewayControlError> {
+        let direct = control_home.join("gateway.sock");
+        match private_node(&direct, NodeKind::Socket).await {
+            Ok(_) => return Ok(direct),
+            Err(GatewayControlError::ControlSocketMissing(_)) => {}
+            Err(error) => return Err(error),
+        }
+
+        let pointer = control_home.join("gateway.sock.path");
+        private_node(&pointer, NodeKind::File).await?;
+        let raw_target = tokio::fs::read_to_string(&pointer)
+            .await
+            .map_err(|error| GatewayControlError::Io(error.to_string()))?;
+        let target = PathBuf::from(raw_target.trim());
+        let expected_parent = format!(
+            "hermes-gw-{}",
+            sha256_prefix_16(&control_home.to_string_lossy())
+        );
+
+        let valid_shape = target.is_absolute()
+            && target.file_name().and_then(|n| n.to_str()) == Some("control.sock")
+            && target
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                == Some(expected_parent.as_str());
+        if !valid_shape {
+            return Err(GatewayControlError::StaleOwner(
+                "invalid gateway control pointer".to_string(),
+            ));
+        }
+
+        let parent = target.parent().ok_or_else(|| {
+            GatewayControlError::StaleOwner("invalid gateway control pointer".to_string())
+        })?;
+        private_node(parent, NodeKind::Directory).await?;
+        private_node(&target, NodeKind::Socket).await?;
+        Ok(target)
+    }
+
+    pub(super) async fn mint_local_gateway_ticket(
+        endpoint: &GatewayEndpoint,
+        purpose: GatewayTicketPurpose,
+        timeout: Duration,
+    ) -> Result<String, GatewayControlError> {
+        endpoint.validate_local()?;
+
+        let home = PathBuf::from(&endpoint.profile_id);
+        let control_home = PathBuf::from(endpoint.effective_control_home());
+        let mut checked = HashSet::new();
+        let mut group_writable = Vec::new();
+        for dir in [&home, &control_home] {
+            if !checked.insert(dir.clone()) {
+                continue;
+            }
+            let resolved = posix_realpath(dir).await?;
+            if resolved != *dir {
+                return Err(GatewayControlError::StaleOwner(format!(
+                    "noncanonical gateway profile path: {}",
+                    dir.display()
+                )));
+            }
+            if private_node(dir, NodeKind::Home).await? {
+                group_writable.push(dir.clone());
+            }
+        }
+        if !group_writable.is_empty() {
+            return Err(GatewayControlError::GroupWritableHome(group_writable));
+        }
+
+        let socket_path = resolve_control_socket(&control_home).await?;
+
+        let mut params = serde_json::Map::new();
+        params.insert(
+            "profile_id".to_string(),
+            serde_json::json!(endpoint.profile_id),
+        );
+        params.insert(
+            "instance_id".to_string(),
+            serde_json::json!(endpoint.instance_id),
+        );
+        params.insert("purpose".to_string(), serde_json::json!(purpose.as_str()));
+        if let Some(scope) = purpose.scope() {
+            params.insert("scope".to_string(), serde_json::json!(scope));
+        }
+        let mut request = serde_json::to_string(&serde_json::json!({
+            "protocol": GATEWAY_RUNTIME_PROTOCOL,
+            "id": 1,
+            "verb": "session-ticket",
+            "params": params,
+        }))
+        .map_err(|error| GatewayControlError::Protocol(error.to_string()))?;
+        request.push('\n');
+
+        let exchange = async {
+            let stream = UnixStream::connect(&socket_path).await.map_err(|error| {
+                GatewayControlError::StaleOwner(format!(
+                    "gateway ticket control socket connect failed: {error}"
+                ))
+            })?;
+            let (read_half, mut write_half) = stream.into_split();
+            write_half
+                .write_all(request.as_bytes())
+                .await
+                .map_err(|error| {
+                    GatewayControlError::StaleOwner(format!(
+                        "gateway ticket request write failed: {error}"
+                    ))
+                })?;
+            let mut reader = BufReader::new(read_half);
+            let line = read_bounded_line(&mut reader, MAX_CONTROL_LINE_BYTES)
+                .await?
+                .ok_or_else(|| {
+                    GatewayControlError::StaleOwner(
+                        "gateway ticket connection closed without response".to_string(),
+                    )
+                })?;
+            parse_control_socket_reply(&line, endpoint)
+        };
+
+        tokio::time::timeout(timeout, exchange)
+            .await
+            .map_err(|_| GatewayControlError::Timeout("gateway ticket deadline".to_string()))?
+    }
+
+    fn parse_control_socket_reply(
+        line: &str,
+        endpoint: &GatewayEndpoint,
+    ) -> Result<String, GatewayControlError> {
+        let reply: serde_json::Value = serde_json::from_str(line).map_err(|error| {
+            GatewayControlError::StaleOwner(format!("invalid gateway ticket JSON: {error}"))
+        })?;
+        let ok = reply.get("ok").and_then(|v| v.as_bool()) == Some(true);
+        let protocol = reply.get("protocol").and_then(|v| v.as_u64());
+        let id = reply.get("id").and_then(|v| v.as_u64());
+        if !ok || protocol != Some(u64::from(GATEWAY_RUNTIME_PROTOCOL)) || id != Some(1) {
+            return Err(GatewayControlError::StaleOwner(
+                "invalid gateway ticket response".to_string(),
+            ));
+        }
+        let result = reply
+            .get("result")
+            .and_then(|v| v.as_object())
+            .ok_or_else(|| {
+                GatewayControlError::StaleOwner(
+                    "gateway ticket response missing result".to_string(),
+                )
+            })?;
+        let instance_id = result.get("instance_id").and_then(|v| v.as_str());
+        let profile_id = result.get("profile_id").and_then(|v| v.as_str());
+        let ticket = result
+            .get("ticket")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty());
+
+        if instance_id != Some(endpoint.instance_id.as_str())
+            || profile_id != Some(endpoint.profile_id.as_str())
+        {
+            return Err(GatewayControlError::StaleOwner(
+                "gateway ticket identity mismatch".to_string(),
+            ));
+        }
+        let Some(ticket) = ticket else {
+            return Err(GatewayControlError::StaleOwner(
+                "gateway ticket response missing ticket".to_string(),
+            ));
+        };
+        Ok(ticket.to_string())
+    }
+}
+
+/// Mint a single-use ticket directly over the local POSIX control socket.
+#[cfg(unix)]
+pub async fn mint_local_gateway_ticket_unix(
+    endpoint: &GatewayEndpoint,
+    purpose: GatewayTicketPurpose,
+    timeout: Duration,
+) -> Result<String, GatewayControlError> {
+    unix_socket::mint_local_gateway_ticket(endpoint, purpose, timeout).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    fn sample_endpoint(home: &str) -> GatewayEndpoint {
+        GatewayEndpoint {
+            profile_id: home.to_string(),
+            instance_id: "gw-instance-1".to_string(),
+            authority_epoch: 1,
+            runtime_protocol: 1,
+            api_origin: "http://127.0.0.1:49152".to_string(),
+            capabilities: vec!["session-authority-v1".to_string()],
+            supervisor: "desktop".to_string(),
+            control_home: None,
+            code_sha: Some("abcdef1234".to_string()),
+            transport: None,
+        }
+    }
+
+    #[test]
+    fn native_grant_purpose_handles_registry_and_literal_collection_names() {
+        assert_eq!(
+            native_grant_purpose("/api/profiles", "POST"),
+            GatewayTicketPurpose::NativeProfileCreate
+        );
+        assert_eq!(
+            native_grant_purpose("/api/profiles/", "POST"),
+            GatewayTicketPurpose::NativeProfileCreate
+        );
+        assert_eq!(
+            native_grant_purpose("/api/profiles", "GET"),
+            GatewayTicketPurpose::NativeHttp
+        );
+        assert_eq!(
+            native_grant_purpose("/api/profiles/work", "PATCH"),
+            GatewayTicketPurpose::NativeProfileRegistry
+        );
+        assert_eq!(
+            native_grant_purpose("/api/profiles/work/", "DELETE"),
+            GatewayTicketPurpose::NativeProfileRegistry
+        );
+        // Literal profile names matching collection suffixes under PATCH/DELETE:
+        assert_eq!(
+            native_grant_purpose("/api/profiles/active", "PATCH"),
+            GatewayTicketPurpose::NativeProfileRegistry
+        );
+        assert_eq!(
+            native_grant_purpose("/api/profiles/import", "DELETE"),
+            GatewayTicketPurpose::NativeProfileRegistry
+        );
+        assert_eq!(
+            native_grant_purpose("/api/profiles/sessions", "DELETE"),
+            GatewayTicketPurpose::NativeProfileRegistry
+        );
+        // Collection routes keep NativeHttp:
+        assert_eq!(
+            native_grant_purpose("/api/profiles/active", "POST"),
+            GatewayTicketPurpose::NativeHttp
+        );
+        assert_eq!(
+            native_grant_purpose("/api/profiles/import", "POST"),
+            GatewayTicketPurpose::NativeHttp
+        );
+        assert_eq!(
+            native_grant_purpose("/api/profiles/sessions/pull-requests", "POST"),
+            GatewayTicketPurpose::NativeHttp
+        );
+        // Nested subpath under profile is not a registry op:
+        assert_eq!(
+            native_grant_purpose("/api/profiles/work/config", "PATCH"),
+            GatewayTicketPurpose::NativeHttp
+        );
+    }
+
+    #[test]
+    fn native_grant_profile_resolves_path_query_sidebar_and_body() {
+        assert_eq!(
+            native_grant_profile("/api/profiles/work", None, Some("PATCH")).unwrap(),
+            Some("work".to_string())
+        );
+        assert_eq!(
+            native_grant_profile("/api/profiles/active", None, Some("PATCH")).unwrap(),
+            Some("active".to_string())
+        );
+        assert_eq!(
+            native_grant_profile("/api/profiles/active", None, Some("POST")).unwrap(),
+            None
+        );
+        assert_eq!(
+            native_grant_profile(
+                "/api/profiles/sessions/sidebar?recents_profile=team-a",
+                None,
+                Some("GET")
+            )
+            .unwrap(),
+            Some("team-a".to_string())
+        );
+        assert_eq!(
+            native_grant_profile("/api/sessions?profile=work", None, Some("GET")).unwrap(),
+            Some("work".to_string())
+        );
+        assert_eq!(
+            native_grant_profile(
+                "/api/sessions/s1",
+                Some(&serde_json::json!({ "profile": "lab" })),
+                Some("PATCH")
+            )
+            .unwrap(),
+            Some("lab".to_string())
+        );
+        assert_eq!(
+            native_grant_profile("/api/sessions?profile=current", None, Some("GET")).unwrap(),
+            None
+        );
+        assert!(
+            native_grant_profile("/api/sessions?profile=../escape", None, Some("GET")).is_err()
+        );
+    }
+
+    #[test]
+    fn routed_gateway_endpoint_maps_default_and_sibling_profiles() {
+        let root_ep = sample_endpoint("/tmp/hermes-root");
+        let work_ep = routed_gateway_endpoint(&root_ep, Some("work")).unwrap();
+        assert_eq!(work_ep.profile_id, "/tmp/hermes-root/profiles/work");
+        assert_eq!(work_ep.control_home.as_deref(), Some("/tmp/hermes-root"));
+
+        let back_to_default = routed_gateway_endpoint(&work_ep, Some("default")).unwrap();
+        assert_eq!(back_to_default.profile_id, "/tmp/hermes-root");
+        assert_eq!(
+            back_to_default.control_home.as_deref(),
+            Some("/tmp/hermes-root")
+        );
+
+        assert!(routed_gateway_endpoint(&root_ep, Some("../bad")).is_err());
+    }
+
+    #[test]
+    fn endpoint_validation_enforces_loopback_bare_origin_and_capabilities() {
+        let ep = sample_endpoint("/tmp/hermes-root");
+        assert!(ep.validate_local().is_ok());
+
+        let mut bad_host = ep.clone();
+        bad_host.api_origin = "http://192.168.1.5:9120".to_string();
+        assert!(bad_host.validate_local().is_err());
+
+        let mut bad_path = ep.clone();
+        bad_path.api_origin = "http://127.0.0.1:9120/api".to_string();
+        assert!(bad_path.validate_local().is_err());
+
+        let mut no_cap = ep.clone();
+        no_cap.capabilities.clear();
+        assert!(no_cap.validate_local().is_err());
+
+        let mut remote = ep.clone();
+        remote.transport = Some("ssh".to_string());
+        assert!(remote.validate_local().is_err());
+    }
+
+    #[test]
+    fn discovery_verdict_parser_handles_ready_restart_wait_absent_and_stale() {
+        let ready_json = serde_json::json!({
+            "state": "ready",
+            "reason_code": null,
+            "detail": null,
+            "endpoint": sample_endpoint("/tmp/hermes-home"),
+            "client_code_sha": "9999999999",
+            "start_context": { "windows_service_session": false },
+            "ticket": "should-not-be-stored"
+        })
+        .to_string();
+        let verdict = GatewayDiscoveryVerdict::parse_output(0, &ready_json, "").unwrap();
+        assert!(verdict.is_attachable());
+        assert_eq!(verdict.stale_code(), Some(("abcdef1234", "9999999999")));
+
+        let restart_wait_json = serde_json::json!({
+            "state": "draining",
+            "reason_code": "restart_wait",
+            "endpoint": sample_endpoint("/tmp/hermes-home"),
+            "client_code_sha": "abcdef1234",
+            "start_context": { "windows_service_session": true }
+        })
+        .to_string();
+        let wait_verdict =
+            GatewayDiscoveryVerdict::parse_output(0, &restart_wait_json, "").unwrap();
+        assert!(wait_verdict.is_attachable());
+        assert!(wait_verdict.windows_service_session);
+        assert_eq!(wait_verdict.stale_code(), None);
+
+        let absent_json = serde_json::json!({
+            "state": "absent",
+            "reason_code": "not_running",
+            "endpoint": null,
+            "start_context": { "windows_service_session": false }
+        })
+        .to_string();
+        let absent = GatewayDiscoveryVerdict::parse_output(5, &absent_json, "").unwrap();
+        assert!(!absent.is_attachable());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_control_socket_mints_ticket_and_enforces_security_bounds() {
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::net::UnixListener;
+
+        // Short temp path so macOS 104-byte sun_path limit is never exceeded.
+        let dir = tempfile::Builder::new()
+            .prefix("hgw-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let home = unix_socket::posix_realpath(dir.path()).await.unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let sock_path = home.join("gateway.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let ep = sample_endpoint(&home.to_string_lossy());
+        let expected_home = ep.profile_id.clone();
+        let expected_instance = ep.instance_id.clone();
+
+        let server = tokio::spawn(async move {
+            // Serve 3 connections: 1) valid interactive, 2) mismatched instance_id, 3) oversized response.
+            for round in 0..3 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (r, mut w) = stream.into_split();
+                let mut reader = BufReader::new(r);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(req["verb"], "session-ticket");
+                let reply = match round {
+                    0 => {
+                        assert_eq!(req["params"]["purpose"], "interactive");
+                        assert_eq!(req["params"]["scope"], "host");
+                        serde_json::json!({
+                            "ok": true,
+                            "protocol": 1,
+                            "id": 1,
+                            "result": {
+                                "instance_id": expected_instance,
+                                "profile_id": expected_home,
+                                "ticket": "tok-interactive-123"
+                            }
+                        })
+                        .to_string()
+                    }
+                    1 => serde_json::json!({
+                        "ok": true,
+                        "protocol": 1,
+                        "id": 1,
+                        "result": {
+                            "instance_id": "wrong-instance",
+                            "profile_id": expected_home,
+                            "ticket": "tok-wrong"
+                        }
+                    })
+                    .to_string(),
+                    _ => "x".repeat(MAX_CONTROL_LINE_BYTES + 128),
+                };
+                w.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+            }
+        });
+
+        // 1. Happy path interactive ticket
+        let ticket = mint_local_gateway_ticket_unix(
+            &ep,
+            GatewayTicketPurpose::Interactive,
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ticket, "tok-interactive-123");
+
+        // 2. Identity mismatch rejected as stale
+        let mismatch = mint_local_gateway_ticket_unix(
+            &ep,
+            GatewayTicketPurpose::NativeHttp,
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap_err();
+        assert!(mismatch.is_stale_error(), "unexpected error: {mismatch}");
+
+        // 3. Oversized (> 64 KiB) response rejected
+        let oversized = mint_local_gateway_ticket_unix(
+            &ep,
+            GatewayTicketPurpose::NativeHttp,
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(oversized, GatewayControlError::Protocol(_)),
+            "expected protocol error for oversized reply, got: {oversized}"
+        );
+
+        server.await.unwrap();
+
+        // 4. Group-writable home triggers GroupWritableHome fallback signal
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o770)).unwrap();
+        let gw_err = mint_local_gateway_ticket_unix(
+            &ep,
+            GatewayTicketPurpose::NativeHttp,
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(gw_err, GatewayControlError::GroupWritableHome(_)));
+
+        // 5. World-writable home is refused as unsafe (not stale)
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let ww_err = mint_local_gateway_ticket_unix(
+            &ep,
+            GatewayTicketPurpose::NativeHttp,
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(ww_err, GatewayControlError::UnsafeControlPath(_)));
+        assert!(!ww_err.is_stale_error());
+
+        // Restore mode so tempdir cleans up cleanly
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tickets_bridge_and_readonly_discovery_speak_core_ndjson_protocol() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let script = dir.path().join("fake-hermes.sh");
+        let ep_json =
+            serde_json::to_string(&sample_endpoint(&dir.path().to_string_lossy())).unwrap();
+        let body = format!(
+            r#"#!/bin/sh
+if [ "$1" = "gateway" ] && [ "$2" = "tickets" ] && [ "$3" = "--probe" ]; then
+  printf '%s\n' '{{"protocol":1,"purposes":["interactive","native-http","native-profile-create","native-profile-registry"],"windows_service_session":false}}'
+  exit 0
+fi
+if [ "$1" = "gateway" ] && [ "$2" = "tickets" ] && [ "$3" = "--serve" ]; then
+  printf '%s\n' '{{"type":"hello","protocol":1,"endpoint":{ep_json}}}'
+  while IFS= read -r line; do
+    case "$line" in
+      *'"profile":"missing"'*)
+        printf '%s\n' '{{"id":2,"ok":false,"error":{{"code":"unknown_profile","message":"no such profile"}}}}'
+        ;;
+      *)
+        printf '%s\n' '{{"id":1,"ok":true,"ticket":"bridge-tok-1","expires_in":30}}'
+        ;;
+    esac
+  done
+  exit 0
+fi
+if [ "$1" = "gateway" ] && [ "$2" = "attach" ]; then
+  for arg in "$@"; do
+    if [ "$arg" = "--start" ] || [ "$arg" = "--recover" ]; then
+      echo "forbidden mutating flag: $arg" >&2
+      exit 99
+    fi
+  done
+  printf '%s\n' '{{"state":"ready","reason_code":null,"detail":null,"endpoint":{ep_json},"client_code_sha":"abcdef1234","start_context":{{"windows_service_session":false}}}}'
+  exit 0
+fi
+exit 2
+"#
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let probe = probe_gateway_tickets(&script, &[], &[], Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(probe.protocol, 1);
+
+        let verdict = discover_local_gateway_readonly(&script, &[], &[], Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert!(verdict.is_attachable());
+        assert_eq!(verdict.stale_code(), None);
+
+        let mut bridge = GatewayTicketsBridge::spawn(&script, &[], &[], Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(bridge.endpoint().instance_id, "gw-instance-1");
+
+        // Interactive with explicit profile is rejected locally before hitting wire.
+        let bad_interactive = bridge
+            .mint(
+                GatewayTicketPurpose::Interactive,
+                Some("work"),
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            bad_interactive,
+            GatewayControlError::InvalidRoute(_)
+        ));
+
+        let tok = bridge
+            .mint(
+                GatewayTicketPurpose::NativeHttp,
+                Some("work"),
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tok, "bridge-tok-1");
+
+        let refused = bridge
+            .mint(
+                GatewayTicketPurpose::NativeHttp,
+                Some("missing"),
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            refused,
+            GatewayControlError::TicketRefused { ref code, .. } if code == "unknown_profile"
+        ));
+
+        bridge.shutdown().await;
+    }
+}

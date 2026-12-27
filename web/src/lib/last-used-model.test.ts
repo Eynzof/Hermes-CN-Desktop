@@ -101,4 +101,26 @@ describe("last-used-model", () => {
     forgetLastUsedModel();
     expect(readLastUsedModel()).toBeNull();
   });
+
+  it("keeps managed model selection stable across ephemeral port changes", () => {
+    setRuntime({ connectionMode: "managed", apiBaseUrl: "http://127.0.0.1:9120", currentProfile: "default" });
+    const scope9120 = modelSelectionScopeKey();
+    rememberLastUsedModel({ model: "deepseek-v4", provider: "deepseek" });
+
+    setRuntime({ connectionMode: "managed", apiBaseUrl: "http://127.0.0.1:54321", currentProfile: "default" });
+    expect(modelSelectionScopeKey()).toBe(scope9120);
+    expect(readLastUsedModel()).toEqual({ model: "deepseek-v4", provider: "deepseek" });
+  });
+
+  it("reads legacy port-scoped managed model selections transparently", () => {
+    setRuntime({ connectionMode: "managed", apiBaseUrl: "http://127.0.0.1:54321", currentProfile: "default" });
+    writeUiValue("hermes:last-used-model:managed:http%3A%2F%2F127.0.0.1%3A9120:default", {
+      ts: Date.now(),
+      selection: { model: "glm-5.3", provider: "zai" },
+    });
+    expect(readLastUsedModel()).toEqual({ model: "glm-5.3", provider: "zai" });
+
+    forgetLastUsedModel();
+    expect(readLastUsedModel()).toBeNull();
+  });
 });

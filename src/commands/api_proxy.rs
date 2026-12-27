@@ -65,6 +65,14 @@ static EXTERNAL_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .expect("valid external HTTP client")
 });
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApiCaller {
+    /// Native Tauri WebView IPC caller with owner-level local permissions.
+    NativeDesktop,
+    /// Loopback Browser Companion caller; must never access owner-only routes.
+    BrowserCompanion,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiRequestInput {
@@ -113,6 +121,133 @@ fn json_result(status: u16, status_text: &str, body: serde_json::Value) -> ApiRe
         headers,
         body: serde_json::to_string(&body).unwrap_or_default(),
     }
+}
+
+/// Owner-only API prefixes that the Browser Companion must never reach.
+const OWNER_ONLY_API_PREFIXES: &[&str] = &[
+    "/api/webapp-access",
+    "/api/webapp/window-ticket",
+    "/api/gateway-connections",
+    "/api/shutdown",
+    "/api/hermes/update",
+    "/api/plugins/kanban/dispatch/freeze",
+];
+
+fn decode_hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_once(input: &str, strict: bool) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                if strict {
+                    return None;
+                }
+                out.push(bytes[i]);
+                i += 1;
+                continue;
+            }
+            match (
+                decode_hex_nibble(bytes[i + 1]),
+                decode_hex_nibble(bytes[i + 2]),
+            ) {
+                (Some(hi), Some(lo)) => {
+                    let decoded = (hi << 4) | lo;
+                    if decoded == 0 {
+                        return None;
+                    }
+                    out.push(decoded);
+                    i += 3;
+                }
+                _ => {
+                    if strict {
+                        return None;
+                    }
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+        } else {
+            if bytes[i] == 0 {
+                return None;
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Normalize a request path (or full URL) for security boundary checks:
+/// strip query/fragment, decode up to 3 percent-encoding passes (strict on
+/// first pass, rejecting malformed `%` sequences, NUL bytes, or invalid UTF-8),
+/// unify backslashes, resolve `.` / `..` segments, collapse repeated slashes,
+/// lowercase ASCII, and trim trailing slashes. Returns `None` on malformed
+/// input so callers fail closed.
+pub(crate) fn normalize_api_path_for_guard(raw_path: &str) -> Option<String> {
+    let stripped = if raw_path.starts_with("http://") || raw_path.starts_with("https://") {
+        url::Url::parse(raw_path).ok()?.path().to_string()
+    } else {
+        raw_path
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(raw_path)
+            .to_string()
+    };
+
+    let mut decoded = percent_decode_once(&stripped, true)?;
+    for _ in 0..2 {
+        let next = percent_decode_once(&decoded, false)?;
+        if next == decoded {
+            break;
+        }
+        decoded = next;
+    }
+
+    if decoded.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return None;
+    }
+
+    let unified = decoded.replace('\\', "/");
+    let mut segments: Vec<String> = Vec::new();
+    for segment in unified.split('/') {
+        match segment {
+            "" | "." => continue,
+            ".." => {
+                segments.pop();
+            }
+            other => segments.push(other.to_ascii_lowercase()),
+        }
+    }
+
+    if segments.is_empty() {
+        Some("/".to_string())
+    } else {
+        Some(format!("/{}", segments.join("/")))
+    }
+}
+
+/// True if `raw_path` resolves to an owner-only route (or fails normalization,
+/// failing closed).
+pub(crate) fn is_owner_only_api_path(raw_path: &str) -> bool {
+    let Some(normalized) = normalize_api_path_for_guard(raw_path) else {
+        return true;
+    };
+    OWNER_ONLY_API_PREFIXES.iter().any(|prefix| {
+        normalized == *prefix
+            || normalized
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 
 /// Extract the URL path component (strip query string).
@@ -401,6 +536,59 @@ mod tests {
         assert_eq!(url.scheme(), "https");
         assert_eq!(url.host_str(), Some("api.example.com"));
     }
+
+    #[test]
+    fn owner_only_guard_blocks_direct_subpaths_and_bypass_attempts() {
+        for blocked in [
+            "/api/webapp-access",
+            "/api/webapp-access/",
+            "/api/webapp-access/lan",
+            "/api/WEBAPP-ACCESS/Status?foo=1",
+            "/api//webapp-access//lan",
+            "/api/./webapp-access",
+            "/api/sessions/../webapp-access",
+            "/api/webapp%2daccess",
+            "/api/webapp%252daccess/lan",
+            "/api/foo%2f..%2fwebapp-access",
+            "/api/webapp\\..\\webapp-access",
+            "/api/webapp/window-ticket",
+            "/api/webapp/window-ticket?profile=default",
+            "/api/gateway-connections",
+            "/api/gateway-connections/remote-1",
+            "/api/shutdown",
+            "/api/SHUTDOWN/",
+            "/api/upload/../shutdown",
+            "/api/hermes/update",
+            "/api/hermes/update?force=1",
+            "http://127.0.0.1:9120/api/shutdown",
+            "/api/bad%ZZencoding",
+            "/api/sessions%00/test",
+        ] {
+            assert!(
+                is_owner_only_api_path(blocked),
+                "expected owner-only guard to block {blocked}"
+            );
+        }
+    }
+
+    #[test]
+    fn owner_only_guard_allows_ordinary_api_routes() {
+        for allowed in [
+            "/api/sessions",
+            "/api/sessions/abc?profile=default",
+            "/api/upload",
+            "/api/status",
+            "/api/webapp-info",
+            "/api/gateway-connections-help",
+            "/api/fs/download/100%25_final.pdf",
+            "/api/plugins/kanban/tasks/t_1/attachments",
+        ] {
+            assert!(
+                !is_owner_only_api_path(allowed),
+                "expected owner-only guard to allow {allowed}"
+            );
+        }
+    }
 }
 
 /// Core implementation of `api_request` with no Tauri State dependency.
@@ -595,14 +783,36 @@ async fn api_request_impl_inner(
     })
 }
 
-/// Shared desktop proxy path used by both Tauri IPC and the loopback browser
-/// companion. Keeping it here preserves local archive/session-log intercepts,
-/// OAuth cookies and token-refresh behavior for both renderers.
+/// Shared desktop proxy path for native Tauri IPC.
 pub async fn api_request_from_state(
     app: &tauri::AppHandle,
     input: ApiRequestInput,
     state: &AppState,
 ) -> Result<ApiRequestResult, AppError> {
+    api_request_from_state_for_caller(app, input, state, ApiCaller::NativeDesktop).await
+}
+
+/// Shared desktop proxy path parameterized by caller trust boundary so the
+/// loopback Browser Companion can never reach owner-only desktop routes or
+/// future native-only ticket issuance.
+pub async fn api_request_from_state_for_caller(
+    app: &tauri::AppHandle,
+    input: ApiRequestInput,
+    state: &AppState,
+    caller: ApiCaller,
+) -> Result<ApiRequestResult, AppError> {
+    if caller == ApiCaller::BrowserCompanion && is_owner_only_api_path(&input.path) {
+        return Ok(json_result(
+            403,
+            "Forbidden",
+            serde_json::json!({
+                "ok": false,
+                "error": "owner_only_route",
+                "message": "该接口仅允许桌面主壳访问，浏览器伴生模式已禁止调用"
+            }),
+        ));
+    }
+
     let (api_base_url, auth, hermes_home, hermes_home_base, mode) = {
         let inner = state.inner.lock()?;
         (

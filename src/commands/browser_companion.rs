@@ -34,7 +34,10 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role};
 use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 use tokio_tungstenite::WebSocketStream;
 
-use crate::commands::api_proxy::{api_request_from_state, ApiRequestInput};
+use crate::commands::api_proxy::{
+    api_request_from_state_for_caller, is_owner_only_api_path, normalize_api_path_for_guard,
+    ApiCaller, ApiRequestInput,
+};
 use crate::commands::kanban_events::{
     events_query, final_rejection, rejection_close_code, KANBAN_EVENTS_PATH,
 };
@@ -241,6 +244,24 @@ async fn handle_request(
     }
 
     let path = request.uri().path().to_string();
+    let is_api_like = path.starts_with("/api/")
+        || path.starts_with("/__hermes_")
+        || normalize_api_path_for_guard(&path)
+            .is_some_and(|norm| norm.starts_with("/api/") || norm.starts_with("/__hermes_"));
+
+    if is_owner_only_companion_path(&path) {
+        if !has_companion_token(&request, &token) {
+            return Ok(with_cors(
+                text_response(StatusCode::UNAUTHORIZED, "Unauthorized"),
+                cors_origin.as_ref(),
+            ));
+        }
+        return Ok(with_cors(
+            owner_only_forbidden_response(),
+            cors_origin.as_ref(),
+        ));
+    }
+
     if path == "/api/ws" {
         if !has_companion_token(&request, &token) {
             return Ok(with_cors(
@@ -289,10 +310,17 @@ async fn handle_request(
         return Ok(with_cors(response, cors_origin.as_ref()));
     }
 
-    if path.starts_with("/api/") || path.starts_with("/__hermes_") {
+    if is_api_like {
         if !has_companion_token(&request, &token) {
             return Ok(with_cors(
                 text_response(StatusCode::UNAUTHORIZED, "Unauthorized"),
+                cors_origin.as_ref(),
+            ));
+        }
+        // 再次按规范化路径兜底拦截，防止任何绕过进入 binary proxy_http 或 proxy_desktop_api。
+        if is_owner_only_api_path(&path) {
+            return Ok(with_cors(
+                owner_only_forbidden_response(),
                 cors_origin.as_ref(),
             ));
         }
@@ -349,7 +377,7 @@ async fn proxy_desktop_api(
         }
     };
     let state = app.state::<AppState>();
-    let result = match api_request_from_state(
+    let result = match api_request_from_state_for_caller(
         app,
         ApiRequestInput {
             path,
@@ -358,6 +386,7 @@ async fn proxy_desktop_api(
             body,
         },
         &state,
+        ApiCaller::BrowserCompanion,
     )
     .await
     {
@@ -381,6 +410,25 @@ async fn proxy_desktop_api(
         response.headers_mut().append(name, value);
     }
     response
+}
+
+fn is_owner_only_companion_path(path: &str) -> bool {
+    // Only apply to API-shaped or malformed paths (never block normal SPA assets).
+    match normalize_api_path_for_guard(path) {
+        None => true,
+        Some(norm) if norm.starts_with("/api/") => is_owner_only_api_path(path),
+        Some(_) => false,
+    }
+}
+
+fn owner_only_forbidden_response() -> Response<CompanionBody> {
+    let payload = serde_json::json!({
+        "ok": false,
+        "error": "owner_only_route",
+        "message": "该接口仅允许桌面主壳访问，浏览器伴生模式已禁止调用"
+    });
+    json_response(StatusCode::FORBIDDEN, &payload)
+        .unwrap_or_else(|_| text_response(StatusCode::FORBIDDEN, "Forbidden"))
 }
 
 /// 看板附件的上传（multipart）和下载（文件内容）。
@@ -921,5 +969,44 @@ mod tests {
         assert!(valid_host(Some(&good), 9546));
         assert!(valid_host(Some(&localhost), 9546));
         assert!(!valid_host(Some(&wrong), 9546));
+    }
+
+    #[test]
+    fn companion_blocks_owner_only_routes_and_keeps_assets_accessible() {
+        for blocked in [
+            "/api/webapp-access",
+            "/api/webapp-access/lan",
+            "/api/webapp/window-ticket",
+            "/api/gateway-connections",
+            "/api/gateway-connections/prod",
+            "/api/shutdown",
+            "/api/hermes/update",
+            "/api/plugins/kanban/dispatch/freeze",
+            "/api/plugins/kanban/dispatch/freeze?board=default",
+            "/api/upload/../shutdown",
+            "/api/plugins/kanban/attachments/../../../shutdown",
+            "/%61pi/webapp-access",
+            "/foo/../api/shutdown",
+            "/api/bad%ZZpath",
+        ] {
+            assert!(
+                is_owner_only_companion_path(blocked),
+                "companion must block {blocked}"
+            );
+        }
+
+        for allowed in [
+            "/",
+            "/index.html",
+            "/assets/app.js",
+            "/api/sessions",
+            "/api/upload",
+            "/api/plugins/kanban/attachments/12",
+        ] {
+            assert!(
+                !is_owner_only_companion_path(allowed),
+                "companion must allow {allowed}"
+            );
+        }
     }
 }
