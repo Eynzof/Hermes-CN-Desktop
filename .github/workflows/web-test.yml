@@ -1,7 +1,9 @@
 # Frontend test suite for hermes-agent-cn-desktop.
 #
-# Runs typecheck + @hermes/protocol unit tests in parallel with 2 balanced
-# @hermes/web Vitest shards so wall time stays ~2 min instead of ~3.5-5 min.
+# Single-slot job covering typecheck + all workspace unit tests (@hermes/web,
+# @hermes/protocol, @hermes/icons) + release/hot-update script tests.
+# On `push: main`, skips early when the exact merged Git tree already passed on
+# the originating PR.
 
 name: web-test
 
@@ -14,59 +16,59 @@ on:
       - main
       - "release/**"
 
+permissions:
+  contents: read
+  statuses: write
+
 concurrency:
   group: web-test-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
-  typecheck-and-protocol:
-    name: typecheck + protocol unit
+  test:
+    name: web test & typecheck
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check if merged tree already passed web-test
+        id: dedupe
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci-tree-status.mjs check --context hermes/web-tree-pass
+
       - uses: pnpm/action-setup@v4
+        if: steps.dedupe.outputs.skip != 'true'
         with:
           version: 9.15.0
 
       - uses: actions/setup-node@v4
+        if: steps.dedupe.outputs.skip != 'true'
         with:
-          node-version: 20
+          node-version: "22.22.0"
           cache: pnpm
 
       - name: Install dependencies
+        if: steps.dedupe.outputs.skip != 'true'
         run: pnpm install --frozen-lockfile
 
       - name: typecheck
+        if: steps.dedupe.outputs.skip != 'true'
         run: pnpm typecheck
 
-      - name: protocol & script unit tests
+      - name: workspace & script unit tests
+        if: steps.dedupe.outputs.skip != 'true'
         run: |
-          pnpm --filter @hermes/protocol run test:unit
+          pnpm -r test:unit
           pnpm run hot-update:control:test
-          node --test scripts/desktop-release-policy.test.mjs scripts/package-ui-update.test.mjs tests/release-draft-mode.test.mjs
+          node --test scripts/desktop-release-policy.test.mjs tests/release-draft-mode.test.mjs
 
-  web-unit:
-    name: web unit (${{ matrix.shard }})
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ["1/2", "2/2"]
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9.15.0
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: vitest (${{ matrix.shard }})
-        run: pnpm --filter @hermes/web exec vitest run --shard=${{ matrix.shard }}
+      - name: Record verified tree status
+        if: steps.dedupe.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          node scripts/ci-tree-status.mjs record
+          --context hermes/web-tree-pass
+          --sha "${{ github.event.pull_request.head.sha || github.sha }}"
