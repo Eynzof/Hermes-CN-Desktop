@@ -1,11 +1,12 @@
-import { useEffect, useId, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useRef, useState } from "react";
+import { Dialog } from "@hermes/shared-ui";
 import { Globe, ImagePlus, Link2, X } from "lucide-react";
 import {
   fetchLinkMetadata,
   isLikelyImageUrl,
   type LinkMetadata,
 } from "@/lib/composer-url";
+import { isImeComposingEvent } from "@/lib/shortcut-registry";
 import { downloadExternalImageFile } from "@/lib/transport";
 import s from "./url-dialog.module.css";
 
@@ -34,7 +35,6 @@ export function UrlDialog({
   onAttachImage,
   onCancel,
 }: UrlDialogProps) {
-  const titleId = useId();
   const [metadata, setMetadata] = useState<LinkMetadata | null>(null);
   const [loadingMetadata, setLoadingMetadata] = useState(false);
   const [previewObjectUrl, setPreviewObjectUrl] = useState("");
@@ -86,23 +86,7 @@ export function UrlDialog({
     };
   }, [open, previewSource]);
 
-  useEffect(() => {
-    if (!open) return;
-    insertRef.current?.focus();
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onCancel();
-      } else if (event.key === "Enter") {
-        event.preventDefault();
-        onInsertReference();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onCancel, onInsertReference]);
-
-  if (!open || typeof document === "undefined") return null;
+  if (!open) return null;
 
   const imageCandidate = isLikelyImageUrl(url) ? url : metadata?.imageUrl;
   const displayTitle = metadata?.title || (loadingMetadata ? "正在读取链接信息…" : "没能读取页面标题");
@@ -127,78 +111,94 @@ export function UrlDialog({
     }
   };
 
-  return createPortal(
-    <div
-      className={s.backdrop}
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onCancel();
+  return (
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onCancel();
       }}
     >
-      <div
-        className={s.modal}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <div className={s.titleBar}>
-          <h2 id={titleId}>
-            <Globe aria-hidden="true" />
-            添加链接引用
-          </h2>
-          <button type="button" className={s.close} onClick={onCancel} aria-label="关闭">
-            <X aria-hidden="true" />
-          </button>
-        </div>
-        <div className={s.body}>
-          <div className={s.urlText}>{url}</div>
-          <div className={s.previewCard}>
-            {previewObjectUrl ? (
-              <div className={s.previewImage} aria-hidden="true">
-                <img src={previewObjectUrl} alt="" />
-              </div>
-            ) : (
-              <div className={s.previewIcon} aria-hidden="true">
-                <Globe />
-              </div>
-            )}
-            <div className={s.previewMeta}>
-              {displayHost ? <div className={s.previewSite}>{displayHost}</div> : null}
-              <div className={s.titlePreview} data-muted={!metadata?.title || undefined}>
-                {displayTitle}
-              </div>
-              {metadata?.description ? (
-                <div className={s.previewDescription}>{metadata.description}</div>
-              ) : null}
-            </div>
+      <Dialog.Portal>
+        <Dialog.Overlay />
+        <Dialog.Content
+          className={s.modal}
+          aria-describedby={undefined}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            insertRef.current?.focus();
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !isImeComposingEvent(event.nativeEvent)) {
+              const target = event.target as HTMLElement | null;
+              if (target?.tagName !== "BUTTON") {
+                event.preventDefault();
+                onInsertReference();
+              }
+            }
+          }}
+        >
+          <div className={s.titleBar}>
+            <Dialog.Title asChild>
+              <h2>
+                <Globe aria-hidden="true" />
+                添加链接引用
+              </h2>
+            </Dialog.Title>
+            <Dialog.Close asChild>
+              <button type="button" className={s.close} aria-label="关闭">
+                <X aria-hidden="true" />
+              </button>
+            </Dialog.Close>
           </div>
-          {attachError ? <div className={s.errorText}>{attachError}</div> : null}
-          <p className={s.hint}>
-            插入为 <code>@url:</code> 引用后，发送时会自动抓取网页内容给 Hermes 参考。
-          </p>
-        </div>
-        <div className={s.actions}>
-          <button type="button" className={s.secondary} onClick={onInsertPlain}>
-            作为纯文本
-          </button>
-          {imageCandidate && onAttachImage ? (
-            <button
-              type="button"
-              className={s.secondary}
-              onClick={() => void attachImage()}
-              disabled={attachingImage}
-            >
-              <ImagePlus aria-hidden="true" />
-              {attachingImage ? "添加中…" : isLikelyImageUrl(url) ? "添加图片" : "添加预览图"}
+          <div className={s.body}>
+            <div className={s.urlText}>{url}</div>
+            <div className={s.previewCard}>
+              {previewObjectUrl ? (
+                <div className={s.previewImage} aria-hidden="true">
+                  <img src={previewObjectUrl} alt="" />
+                </div>
+              ) : (
+                <div className={s.previewIcon} aria-hidden="true">
+                  <Globe />
+                </div>
+              )}
+              <div className={s.previewMeta}>
+                {displayHost ? <div className={s.previewSite}>{displayHost}</div> : null}
+                <div className={s.titlePreview} data-muted={!metadata?.title || undefined}>
+                  {displayTitle}
+                </div>
+                {metadata?.description ? (
+                  <div className={s.previewDescription}>{metadata.description}</div>
+                ) : null}
+              </div>
+            </div>
+            {attachError ? <div className={s.errorText}>{attachError}</div> : null}
+            <p className={s.hint}>
+              插入为 <code>@url:</code> 引用后，发送时会自动抓取网页内容给 Hermes 参考。
+            </p>
+          </div>
+          <div className={s.actions}>
+            <button type="button" className={s.secondary} onClick={onInsertPlain}>
+              作为纯文本
             </button>
-          ) : null}
-          <button ref={insertRef} type="button" className={s.primary} onClick={onInsertReference}>
-            <Link2 aria-hidden="true" />
-            插入引用
-          </button>
-        </div>
-      </div>
-    </div>,
-    document.body,
+            {imageCandidate && onAttachImage ? (
+              <button
+                type="button"
+                className={s.secondary}
+                onClick={() => void attachImage()}
+                disabled={attachingImage}
+              >
+                <ImagePlus aria-hidden="true" />
+                {attachingImage ? "添加中…" : isLikelyImageUrl(url) ? "添加图片" : "添加预览图"}
+              </button>
+            ) : null}
+            <button ref={insertRef} type="button" className={s.primary} onClick={onInsertReference}>
+              <Link2 aria-hidden="true" />
+              插入引用
+            </button>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

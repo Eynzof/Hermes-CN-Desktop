@@ -103,6 +103,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select
       <select
         {...props}
         ref={ref}
+        aria-invalid={invalid || undefined}
         className={cn(s.control, s.select, className)}
         data-size={controlSize}
         data-invalid={invalid ? "true" : undefined}

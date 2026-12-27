@@ -1,0 +1,64 @@
+@layer primitives {
+  .root {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px;
+    background: var(--h-bg-soft);
+    border: 1px solid var(--h-line);
+    border-radius: var(--h-radius-md);
+    font-family: var(--h-font-ui);
+  }
+
+  .root[data-full-width="true"] {
+    display: flex;
+    width: 100%;
+  }
+
+  .root[data-full-width="true"] .option {
+    flex: 1 1 0;
+  }
+
+  .option {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: var(--h-segment-height, 24px);
+    padding: 0 12px;
+    border: 0;
+    border-radius: var(--h-radius-sm);
+    background: transparent;
+    color: var(--h-text-2);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    transition:
+      background var(--h-duration-fast, 120ms) var(--h-ease-standard, ease),
+      color var(--h-duration-fast, 120ms) var(--h-ease-standard, ease);
+  }
+
+  .root[data-size="md"] .option {
+    height: 28px;
+    padding: 0 16px;
+  }
+
+  .option:hover:not(:disabled):not([data-active="true"]) {
+    color: var(--h-text);
+  }
+
+  .option[data-active="true"] {
+    background: var(--h-bg-elevated);
+    color: var(--h-text);
+    font-weight: 600;
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--h-color-ink-000) 10%, transparent);
+  }
+
+  .option:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+}

@@ -1,0 +1,76 @@
+@layer primitives {
+  .row {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 0;
+    font-family: var(--h-font-ui);
+  }
+
+  .row[data-divider="true"] + .row[data-divider="true"] {
+    border-top: 1px solid var(--h-line-soft);
+  }
+
+  .main {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-width: 0;
+  }
+
+  .row[data-stacked="true"] .main {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .copy {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .titleLine {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .title {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--h-text);
+    line-height: 1.4;
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+
+  .description {
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--h-text-2);
+  }
+
+  .control {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .row[data-stacked="true"] .control {
+    width: 100%;
+  }
+
+  .footer {
+    min-width: 0;
+  }
+}
