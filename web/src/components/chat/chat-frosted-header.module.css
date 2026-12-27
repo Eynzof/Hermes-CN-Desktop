@@ -107,26 +107,34 @@
   gap: 4px;
   height: 24px;
   padding: 0 8px;
-  border: 1px solid var(--h-color-warning-border);
+  border: 1px solid var(--h-line);
   border-radius: var(--h-radius-pill);
-  background: var(--h-color-warning-bg);
-  color: var(--h-color-warning-fg);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
   font-family: var(--h-font-ui);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
+  line-height: 1;
   cursor: pointer;
   white-space: nowrap;
-  transition: filter 0.12s;
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s;
 }
 
 .yoloPill[data-global="true"] {
-  border-color: var(--h-color-danger-border);
-  background: var(--h-color-danger-bg);
-  color: var(--h-color-danger-fg);
+  border-color: var(--h-line-strong);
+  background: var(--h-bg-chip);
+  color: var(--h-text-2);
 }
 
 .yoloPill:hover:not(:disabled) {
-  filter: brightness(0.95);
+  border-color: var(--h-line-strong);
+  background: var(--h-bg-chip);
+  color: var(--h-text);
+}
+
+.yoloPill:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 
 .trailingActionBtn {

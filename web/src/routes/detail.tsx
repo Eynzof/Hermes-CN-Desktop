@@ -30,7 +30,7 @@ import {
 import { openPendingMemoryDialogAtom } from "@/stores/pending-memory";
 import {
   ApprovalCard,
-  SessionYoloBanner,
+  SessionYoloNoticeToast,
   useSessionYolo,
 } from "@/components/chat/approval";
 import { useSession, useSessionMessages, useSessions } from "@/hooks/use-sessions";
@@ -1313,14 +1313,6 @@ export function DetailRoute() {
             </SubagentChatContext.Provider>
           </AssistantIdentityContext.Provider>
           <div className={s.composerArea}>
-            <SessionYoloBanner
-              sessionYolo={sessionYolo.sessionYolo}
-              globalYolo={sessionYolo.globalYolo}
-              busy={sessionYolo.busy}
-              notice={sessionYolo.notice}
-              onTurnOff={() => void sessionYolo.toggle(false)}
-              onDismissNotice={sessionYolo.dismissNotice}
-            />
             <QueuePanel
               entries={queuedPrompts}
               busy={runtimeIsBusy}
@@ -1470,6 +1462,10 @@ export function DetailRoute() {
           onOpenCheckpoints={checkpoints.open}
         />
       </div>
+      <SessionYoloNoticeToast
+        notice={sessionYolo.notice}
+        onDismiss={sessionYolo.dismissNotice}
+      />
     </div>
   );
 }

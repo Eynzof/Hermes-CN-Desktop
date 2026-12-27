@@ -16,7 +16,7 @@ import {
 } from "@/stores/chat";
 import {
   ApprovalCard,
-  SessionYoloBanner,
+  SessionYoloNoticeToast,
   SessionYoloToggle,
   saveRuleFeedback,
   useSessionYolo,
@@ -554,13 +554,9 @@ describe("Per-session restart-free YOLO (config.set/get, session.info sync, isol
             unsupported={ctrl.unsupported}
             onToggle={(next) => void ctrl.toggle(next)}
           />
-          <SessionYoloBanner
-            sessionYolo={ctrl.sessionYolo}
-            globalYolo={ctrl.globalYolo}
-            busy={ctrl.busy}
+          <SessionYoloNoticeToast
             notice={ctrl.notice}
-            onTurnOff={() => void ctrl.toggle(false)}
-            onDismissNotice={ctrl.dismissNotice}
+            onDismiss={ctrl.dismissNotice}
           />
         </div>
       );
@@ -574,33 +570,36 @@ describe("Per-session restart-free YOLO (config.set/get, session.info sync, isol
 
     const toggle = screen.getByTestId("session-yolo-toggle");
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
-    expect(toggle.textContent).toBe("自动批准");
+    expect(toggle.textContent).toBe("默认审批");
+    expect(screen.queryByTestId("session-yolo-banner")).toBeNull();
     fireEvent.click(toggle);
 
-    // -32601 degrades gracefully into Chinese notice & disables toggle instead of crashing.
+    // -32601 degrades gracefully into transient neutral toast & disables toggle instead of crashing.
     expect(await screen.findByTestId("session-yolo-notice")).toBeTruthy();
+    expect(screen.getByTestId("session-yolo-notice").getAttribute("data-tone")).toBe("neutral");
     expect(screen.getByTestId("session-yolo-notice").textContent).toContain("暂不支持单会话免重启 YOLO");
     expect((screen.getByTestId("session-yolo-toggle") as HTMLButtonElement).disabled).toBe(true);
 
-    // When active on a modern kernel, toggle shows "YOLO" and risk capsule appears with one-click turn-off.
+    // When active on a modern kernel, toggle shows neutral "完全权限" with no composer banner.
     rerender(
       <Wrapper>
         <Harness runtimeSessionYolo={true} />
       </Wrapper>,
     );
     fireEvent.click(screen.getByRole("button", { name: "知道了" }));
-    expect(screen.getByTestId("session-yolo-toggle").textContent).toBe("YOLO");
+    expect(screen.queryByTestId("session-yolo-notice")).toBeNull();
+    expect(screen.getByTestId("session-yolo-toggle").textContent).toBe("完全权限");
     expect(screen.getByTestId("session-yolo-toggle").getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByTestId("session-yolo-banner").textContent).toContain("当前会话免确认 (YOLO) 已开启");
-    expect(screen.getByTestId("session-yolo-turn-off")).toBeTruthy();
+    expect(screen.queryByTestId("session-yolo-banner")).toBeNull();
+    expect(screen.queryByTestId("session-yolo-turn-off")).toBeNull();
 
-    // Global YOLO renders distinct badge and hides per-session toggle/banner.
+    // Global YOLO renders distinct neutral badge and hides per-session toggle.
     rerender(
       <Wrapper>
         <Harness runtimeSessionYolo={true} globalMode="yolo" />
       </Wrapper>,
     );
-    expect(screen.getByTestId("session-yolo-global-badge").textContent).toContain("全局 YOLO");
+    expect(screen.getByTestId("session-yolo-global-badge").textContent).toContain("全局完全权限");
     expect(screen.queryByTestId("session-yolo-toggle")).toBeNull();
     expect(screen.queryByTestId("session-yolo-banner")).toBeNull();
   });
@@ -622,22 +621,13 @@ describe("Per-session restart-free YOLO (config.set/get, session.info sync, isol
         },
       });
       return (
-        <>
-          <SessionYoloToggle
-            sessionYolo={ctrl.sessionYolo}
-            globalYolo={ctrl.globalYolo}
-            busy={ctrl.busy}
-            unsupported={ctrl.unsupported}
-            onToggle={(next) => void ctrl.toggle(next)}
-          />
-          <SessionYoloBanner
-            sessionYolo={ctrl.sessionYolo}
-            globalYolo={ctrl.globalYolo}
-            busy={ctrl.busy}
-            notice={ctrl.notice}
-            onTurnOff={() => void ctrl.toggle(false)}
-          />
-        </>
+        <SessionYoloToggle
+          sessionYolo={ctrl.sessionYolo}
+          globalYolo={ctrl.globalYolo}
+          busy={ctrl.busy}
+          unsupported={ctrl.unsupported}
+          onToggle={(next) => void ctrl.toggle(next)}
+        />
       );
     }
 
@@ -654,7 +644,8 @@ describe("Per-session restart-free YOLO (config.set/get, session.info sync, isol
         <ToggleHarness yolo={true} />
       </Wrapper>,
     );
-    fireEvent.click(screen.getByTestId("session-yolo-turn-off"));
+    expect(screen.queryByTestId("session-yolo-banner")).toBeNull();
+    fireEvent.click(screen.getByTestId("session-yolo-toggle"));
     await waitFor(() => expect(setSessionYolo).toHaveBeenCalledWith("chat-live", false, { profile: undefined }));
   });
 });

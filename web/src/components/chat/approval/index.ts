@@ -26,10 +26,10 @@ export {
   type RunsOnRisk,
 } from "./approval-runs-on";
 export {
-  SessionYoloBanner,
+  SessionYoloNoticeToast,
   SessionYoloToggle,
   isSessionYoloUnsupportedError,
-  type SessionYoloBannerProps,
+  type SessionYoloNoticeToastProps,
   type SessionYoloToggleProps,
 } from "./session-yolo-toggle";
 export {

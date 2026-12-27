@@ -449,7 +449,6 @@ function ApprovalModeSection() {
               type="button"
               className={s.approvalModeOption}
               data-active={isCurrent ? "true" : undefined}
-              data-danger={mode === "yolo" ? "true" : undefined}
               role="radio"
               aria-checked={isCurrent}
               disabled={disabled}

@@ -935,7 +935,7 @@
 
 .progressBlock {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 8px;
   border: 0;
   background: transparent;
@@ -943,14 +943,16 @@
   cursor: default;
   font-family: var(--h-font-cn);
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 16px;
   padding: 0;
   text-autospace: no-autospace;
   text-spacing-trim: normal;
+  hanging-punctuation: none;
   width: 100%;
 }
 
 .thinkingDot {
+  align-self: center;
   width: var(--h-status-dot-size);
   height: var(--h-status-dot-size);
   border-radius: 50%;
