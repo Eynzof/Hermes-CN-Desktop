@@ -4,7 +4,6 @@ import { useAtomValue } from "jotai";
 import {
   AlertTriangle,
   ArrowDown,
-  ChevronRight,
   GitFork,
   Info,
   Pencil,
@@ -16,7 +15,7 @@ import {
 } from "lucide-react";
 import { LoadingIndicator } from "@hermes/shared-ui";
 import { assistantAvatarEffectiveAtom, assistantDisplayNameAtom, showReasoningAtom } from "@/stores/ui";
-import type { AssistantMessageStats, ChatMessage, ChatToolItem } from "./chat-types";
+import type { AssistantMessageStats, ChatMessage } from "./chat-types";
 import { FindBar } from "./find-bar";
 import {
   applyFindMarks,
@@ -45,8 +44,8 @@ import { SkillInvocationMessage } from "./skill-invocation-message";
 import { CopyButton } from "@/components/ui/copy-button";
 import s from "./message-timeline.module.css";
 import { useTimelineScroll } from "./use-timeline-scroll";
-import { summarizeToolActivity } from "./tool-activity";
-import { groupConsecutiveTools, groupElapsedMs } from "./group-tools";
+import { ReasoningBlock, ToolActivity, ToolChain, type ActivityEntry } from "./tool-trace";
+import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { truncateMiddle } from "@/lib/truncate-middle";
 import type { SessionPromptNotice } from "@/stores/prompt-recovery";
 import { useSpeechPlayback, type SpeechPlaybackControls } from "@/hooks/use-speech-playback";
@@ -144,7 +143,7 @@ function formatTime(timestamp: number): string {
 }
 
 function turnAnchorTitle(message: ChatMessage, index: number): string {
-  const preview = getCopyableText(message)?.replace(/\s+/g, " ").trim();
+  const preview = stripMarkdownPreview(getCopyableText(message));
   return preview
     ? `第 ${index + 1} 轮：${truncateMiddle(preview, 34)}`
     : `第 ${index + 1} 轮`;
@@ -239,25 +238,6 @@ function ProgressBlock({ turnStartedAt, sessionUsage, progressModel, progressTex
   );
 }
 
-function ReasoningBlock({ text, streaming }: { text: string; streaming?: boolean }) {
-  const [open, setOpen] = useState(false);
-
-  return (
-    <div className={s.reasoning}>
-      <button
-        type="button"
-        className={s.disclosure}
-        onClick={() => setOpen((value) => !value)}
-        data-open={open}
-      >
-        <span className={s.chevron}>›</span>
-        <span>{streaming ? "正在思考" : "推理过程"}</span>
-      </button>
-      {open ? <pre className={s.reasoningBody}>{text}</pre> : null}
-    </div>
-  );
-}
-
 function MoaReferenceBlock({
   label,
   text,
@@ -283,7 +263,11 @@ function MoaReferenceBlock({
         <span className={s.chevron}>›</span>
         <span>{`参考模型 ${label}${position}`}</span>
       </button>
-      {open ? <pre className={s.reasoningBody}>{text}</pre> : null}
+      {open ? (
+        <div className={s.moaReferenceBody}>
+          <MessageText text={text} />
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -319,240 +303,6 @@ function SystemNoticeText({ text }: { text: string }) {
         {open ? "收起" : `展开全文（${formatNoticeLength(text.length)}）`}
       </button>
     </>
-  );
-}
-
-function formatToolElapsed(ms: number | undefined): string | null {
-  if (ms === undefined || !Number.isFinite(ms) || ms <= 0) return null;
-  if (ms < 100) return "<0.1s";
-  if (ms < 10_000) return `${(ms / 1000).toFixed(1)}s`;
-  if (ms < 60_000) return `${Math.round(ms / 1000)}s`;
-
-  const minutes = Math.floor(ms / 60_000);
-  const seconds = Math.round((ms % 60_000) / 1000);
-  return seconds ? `${minutes}m ${seconds}s` : `${minutes}m`;
-}
-
-function ToolCard({ tool }: { tool: ChatToolItem }) {
-  const [open, setOpen] = useState(tool.status === "error");
-  const [elapsed, setElapsed] = useState(() =>
-    tool.status === "running" ? Math.max(0, Date.now() - tool.startedAt) : 0,
-  );
-
-  useEffect(() => {
-    if (tool.status === "error") setOpen(true);
-  }, [tool.status]);
-
-  useEffect(() => {
-    if (tool.status !== "running") return;
-    setElapsed(Math.max(0, Date.now() - tool.startedAt));
-    const timer = window.setInterval(() => {
-      setElapsed(Date.now() - tool.startedAt);
-    }, 500);
-    return () => window.clearInterval(timer);
-  }, [tool.startedAt, tool.status]);
-
-  const elapsedLabel = formatToolElapsed(
-    tool.status === "running"
-      ? elapsed
-      : tool.completedAt
-        ? Math.max(0, tool.completedAt - tool.startedAt)
-        : undefined,
-  );
-  const body = tool.error ?? tool.summary ?? tool.preview;
-  const hasImages = Boolean(tool.images?.length);
-  const hasBody = Boolean(body || tool.arguments || hasImages);
-
-  return (
-    <div className={s.toolCard} data-status={tool.status}>
-      <button
-        type="button"
-        className={s.toolHeader}
-        onClick={() => setOpen((value) => !value)}
-        disabled={!hasBody}
-        data-open={open}
-      >
-        <span className={s.toolStatusDot} data-status={tool.status} />
-        <span className={s.toolName}>{tool.name}</span>
-        {tool.context ? (
-          <span className={s.toolContext} title={tool.context}>
-            {truncateMiddle(tool.context)}
-          </span>
-        ) : null}
-        {elapsedLabel ? <span className={s.toolElapsed}>{elapsedLabel}</span> : null}
-      </button>
-      {open && hasBody ? (
-        <div className={s.toolBody}>
-          {hasImages ? (
-            <div className={s.toolImages}>
-              {tool.images!.map((image, index) => (
-                <MessageImage
-                  key={`${image.url ?? image.name ?? image.alt ?? "image"}-${index}`}
-                  image={image}
-                />
-              ))}
-            </div>
-          ) : null}
-          {tool.arguments ? (
-            <pre>{JSON.stringify(tool.arguments, null, 2)}</pre>
-          ) : null}
-          {body ? <pre data-error={tool.status === "error"}>{body}</pre> : null}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function ToolGroupCard({ tools }: { tools: ChatToolItem[] }) {
-  const [open, setOpen] = useState(false);
-  const head = tools[0];
-  const elapsedLabel = formatToolElapsed(groupElapsedMs(tools));
-
-  return (
-    <div className={s.toolCard} data-status="done">
-      <button
-        type="button"
-        className={s.toolHeader}
-        onClick={() => setOpen((value) => !value)}
-        data-open={open}
-      >
-        <span className={s.toolStatusDot} data-status="done" />
-        <span className={s.toolName}>{head.name}</span>
-        {head.context ? (
-          <span className={s.toolContext} title={head.context}>
-            {truncateMiddle(head.context)}
-          </span>
-        ) : null}
-        <span className={s.toolBadge}>×{tools.length}</span>
-        {elapsedLabel ? <span className={s.toolElapsed}>{elapsedLabel}</span> : null}
-      </button>
-      {open ? (
-        <div className={s.toolGroupBody}>
-          {tools.map((tool, index) => (
-            <ToolCard key={`${tool.tool_id}-${index}`} tool={tool} />
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-const MAX_COLLAPSED_ERRORS = 3;
-
-/** 折叠摘要里的一项：工具调用或中间推理，按出现顺序展开。 */
-type ActivityEntry =
-  | { kind: "tool"; tool: ChatToolItem }
-  | { kind: "reasoning"; text: string; streaming: boolean };
-
-function ActivityDetails({ entries }: { entries: ActivityEntry[] }) {
-  const nodes: ReactNode[] = [];
-  let run: ChatToolItem[] = [];
-  const flush = (key: string) => {
-    if (run.length === 0) return;
-    groupConsecutiveTools(run).forEach((entry, index) => {
-      nodes.push(
-        entry.kind === "group" ? (
-          <ToolGroupCard key={`${key}-${entry.key}`} tools={entry.tools} />
-        ) : (
-          <ToolCard key={`${key}-${entry.tool.tool_id}-${index}`} tool={entry.tool} />
-        ),
-      );
-    });
-    run = [];
-  };
-  entries.forEach((entry, index) => {
-    if (entry.kind === "tool") {
-      run.push(entry.tool);
-      return;
-    }
-    flush(`tools-${index}`);
-    nodes.push(
-      <div key={`reasoning-${index}`} className={s.activityReasoning}>
-        <pre className={s.reasoningBody}>{entry.text}</pre>
-      </div>,
-    );
-  });
-  flush("tools-last");
-  return <div className={s.toolActivityDetails}>{nodes}</div>;
-}
-
-/**
- * 一段连续的「技术细节」（工具调用 + 中间推理）折叠成一行摘要，点开才看
- * 明细（对照 Claude Desktop）。默认只露出摘要；失败的工具即使折叠也逐条
- * 显示错误，不会被藏起来。需要用户确认的审批 / 补充信息卡片不在这里，
- * 由时间线底部单独渲染，始终可见。
- */
-function ToolActivity({ entries }: { entries: ActivityEntry[] }) {
-  const tools = useMemo(
-    () => entries.flatMap((entry) => (entry.kind === "tool" ? [entry.tool] : [])),
-    [entries],
-  );
-  const hasRunning = tools.some((tool) => tool.status === "running");
-  const [open, setOpen] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    if (!hasRunning) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => {
-      setNow(Date.now());
-    }, 500);
-    return () => window.clearInterval(timer);
-  }, [hasRunning]);
-
-  const summary = useMemo(() => summarizeToolActivity(tools, now), [now, tools]);
-  const elapsedLabel = formatToolElapsed(summary.elapsedMs);
-  const shownErrors = summary.errors.slice(0, MAX_COLLAPSED_ERRORS);
-  const hiddenErrorCount = summary.errors.length - shownErrors.length;
-
-  return (
-    <div className={s.toolActivity} data-status={summary.status}>
-      <button
-        type="button"
-        className={s.toolActivitySummary}
-        onClick={() => setOpen((value) => !value)}
-        aria-expanded={open}
-        data-open={open}
-      >
-        <ChevronRight
-          className={s.toolActivityChevron}
-          size={16}
-          strokeWidth={2.25}
-          aria-hidden="true"
-        />
-        <span className={s.toolStatusDot} data-status={summary.status} />
-        <span className={s.toolActivityLabel}>{summary.label}</span>
-        {summary.meta ? <span className={s.toolActivityMeta}>{summary.meta}</span> : null}
-        {elapsedLabel ? <span className={s.toolElapsed}>{elapsedLabel}</span> : null}
-      </button>
-      {!open && shownErrors.length ? (
-        <div className={s.toolActivityErrors} role="alert">
-          {shownErrors.map((item, index) => (
-            <div key={index} className={s.toolActivityError}>
-              <span className={s.toolActivityErrorName}>{item.name}</span>
-              {item.error}
-            </div>
-          ))}
-          {hiddenErrorCount > 0 ? (
-            <div className={s.toolActivityError}>{`另有 ${hiddenErrorCount} 个失败，展开查看`}</div>
-          ) : null}
-        </div>
-      ) : null}
-      {open ? <ActivityDetails entries={entries} /> : null}
-    </div>
-  );
-}
-
-function ToolChain({ tools }: { tools: ChatToolItem[] }) {
-  const entries = useMemo<ActivityEntry[]>(
-    () => tools.map((tool) => ({ kind: "tool", tool })),
-    [tools],
-  );
-  if (tools.length === 0) return null;
-  return (
-    <div className={s.toolChain}>
-      <ToolActivity entries={entries} />
-    </div>
   );
 }
 
@@ -593,11 +343,16 @@ function MessageBlocks({ message, streaming, turnStartedAt, sessionUsage, progre
       );
       return;
     }
-    // 只有推理、没有工具：保持原来的「推理过程」折叠块。
+    // 只有推理、没有工具：渲染轻量思考过程折叠行。
     segment.forEach((entry, offset) => {
       if (entry.kind !== "reasoning") return;
       items.push(
-        <ReasoningBlock key={`${key}-reasoning-${offset}`} text={entry.text} streaming={entry.streaming} />,
+        <ReasoningBlock
+          key={`${key}-reasoning-${offset}`}
+          className={s.reasoning}
+          text={entry.text}
+          streaming={entry.streaming}
+        />,
       );
     });
   };
@@ -1200,9 +955,13 @@ const MessageBubble = memo(function MessageBubble({
                 </div>
               ) : null}
               {showReasoning && message.reasoning ? (
-                <ReasoningBlock text={message.reasoning} streaming={streaming && !message.text} />
+                <ReasoningBlock
+                  className={s.reasoning}
+                  text={message.reasoning}
+                  streaming={streaming && !message.text}
+                />
               ) : null}
-              {message.tools?.length ? <ToolChain tools={message.tools} /> : null}
+              {message.tools?.length ? <ToolChain className={s.toolChain} tools={message.tools} /> : null}
               {streaming ? <ProgressBlock progressModel={progressModel} /> : null}
             </>
           )}

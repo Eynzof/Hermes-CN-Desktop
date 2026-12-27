@@ -60,6 +60,7 @@ import { createPortal } from "react-dom";
 import { atom, useAtomValue } from "@/lib/kanban/store";
 import { columnHelp, columnLabel, K, lockedReason } from "@/lib/kanban/text";
 import { kanbanNotify } from "@/lib/kanban/toast";
+import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { columnTone, type KanbanBoard, type KanbanTask, type TaskEstimate } from "@/lib/kanban/types";
 import { BoardSwitcher } from "./board-switcher";
 import {
@@ -282,7 +283,7 @@ function Card({
     },
     onCancel: endDrag,
   });
-  const summary = task.latest_summary || task.body;
+  const summary = stripMarkdownPreview(task.latest_summary || task.body) || (task.latest_summary || task.body);
   const fallback = useDefaultAssignee();
   const arc = arcState(task, fallback);
 

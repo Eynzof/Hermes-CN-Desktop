@@ -627,6 +627,18 @@ function MarkdownMark({ children, className, node: _node, style, ...props }: Ric
   );
 }
 
+function MarkdownStrong({
+  children,
+  node: _node,
+  ...props
+}: ComponentProps<"strong"> & { node?: unknown }) {
+  return (
+    <strong {...props} data-streamdown="strong">
+      {children}
+    </strong>
+  );
+}
+
 const streamdownRemarkPlugins: ComponentProps<typeof Streamdown>["remarkPlugins"] = [
   ...Object.values(defaultRemarkPlugins),
   remarkSoftBreaks,
@@ -638,6 +650,7 @@ const streamdownComponents = {
   mark: MarkdownMark,
   small: MarkdownSmall,
   span: MarkdownSpan,
+  strong: MarkdownStrong,
   time: MarkdownTime,
 };
 

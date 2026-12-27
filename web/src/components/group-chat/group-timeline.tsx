@@ -6,6 +6,7 @@ import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { CopyButton } from "@/components/ui/copy-button";
 import type { SpeechPlaybackControls } from "@/hooks/use-speech-playback";
 import { splitMentions } from "@/lib/group-chat/mentions";
+import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import type { GroupMemberLive, GroupTimelineItem } from "@/lib/group-chat/timeline";
 import { GroupMemberAvatar, GroupMemberCard, useMemberIdentity, useMemberName } from "./member-card";
 import { GroupMessageAttachments } from "./group-attachments";
@@ -19,11 +20,16 @@ function clock(at: number): string {
   return d.toDateString() === now.toDateString() ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
 }
 
-/** 引用条里的一句：消息的第一行有字的，太长截断。 */
+/** 引用条里的一句：取第一条有实际文字的行，去掉 Markdown 符号，太长截断。 */
 export function replyQuote(text: string): string {
-  const line = text.split("\n").map((part) => part.trim()).find(Boolean) ?? "";
-  const chars = Array.from(line);
-  return chars.length > 60 ? `${chars.slice(0, 60).join("")}…` : line;
+  for (const part of text.split("\n")) {
+    const cleaned = stripMarkdownPreview(part);
+    if (cleaned) {
+      const chars = Array.from(cleaned);
+      return chars.length > 60 ? `${chars.slice(0, 60).join("")}…` : cleaned;
+    }
+  }
+  return "";
 }
 
 function MentionText({ text, handles }: { text: string; handles: readonly string[] }) {

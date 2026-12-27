@@ -1,6 +1,7 @@
 import type { ArtifactSummary, FsEntry, SessionSummary, SkillInfo } from "@hermes/protocol";
 import { resolveSkillOrigin } from "@/lib/skill-origin";
 import { sessionDisplayTitle } from "@/lib/session-title";
+import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { sessionRoute } from "@/lib/session-profile";
 import { translateCategory, translateSkill } from "@/lib/skill-translations";
 import type { WorkspaceProject } from "@/lib/workspaces";
@@ -409,7 +410,7 @@ function buildSessionItems(sessions: readonly SessionSummary[]): CommandPaletteI
     .map((session, index) => {
       const title = sessionDisplayTitle(session);
       const model = cleanText(session.model);
-      const preview = cleanText(session.preview);
+      const preview = stripMarkdownPreview(session.preview) || cleanText(session.preview);
       return makeNavigateItem({
         id: `session-${session.id}`,
         group: "sessions",
@@ -502,7 +503,7 @@ export function buildArtifactItems(artifacts: readonly ArtifactSummary[]): Comma
           artifact.kind,
           `v${artifact.current_version}`,
           artifact.project || artifact.entry_file,
-          artifact.summary ? artifact.summary.slice(0, 48) : "",
+          artifact.summary ? stripMarkdownPreview(artifact.summary, 48) : "",
         ]
           .filter(Boolean)
           .join(" · "),

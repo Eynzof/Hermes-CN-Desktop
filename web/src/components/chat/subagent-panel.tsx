@@ -3,9 +3,11 @@ import { useAtomValue } from "jotai";
 import { AlertCircle, Bot, CheckCircle2, ChevronRight, Copy, SquareTerminal, X } from "lucide-react";
 import { LoadingIndicator } from "@hermes/shared-ui";
 import { CopyButton } from "@/components/ui/copy-button";
+import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { useSubagentControl } from "@/hooks/use-gateway";
 import { humanizeGatewayError } from "@/lib/gateway-result";
 import { formatTokens } from "@/lib/format";
+import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import {
   activeCliDelegationCount,
   cliDelegationsBySessionAtom,
@@ -92,7 +94,13 @@ function StreamLine({ entry, active }: { entry: SubagentStreamEntry; active: boo
     <div className={s.streamLine} data-error={entry.isError ? "true" : undefined}>
       <span className={s.streamGlyphWrap}>{streamGlyph(entry)}</span>
       <span className={s.streamText} data-kind={entry.kind}>
-        {entry.text}
+        {entry.kind === "summary" ? (
+          <MarkdownText text={entry.text} />
+        ) : entry.kind === "thinking" || entry.kind === "progress" ? (
+          stripMarkdownPreview(entry.text) || entry.text
+        ) : (
+          entry.text
+        )}
         {active ? <LoadingIndicator className={s.inlineSpin} size="xs" /> : null}
       </span>
     </div>

@@ -97,6 +97,13 @@
   overflow-wrap: anywhere;
 }
 
+.bubbleMarkdown {
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
 .cursor {
   display: inline-block;
   width: 4px;

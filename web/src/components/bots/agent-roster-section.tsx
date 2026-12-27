@@ -4,6 +4,7 @@ import { Popover } from "@hermes/shared-ui";
 import { Cpu, EyeOff, Ghost, MoreHorizontal, Pencil, Plus } from "lucide-react";
 import { useAgents, useOpenAgentChat, useUpdateAgent } from "@/hooks/use-agents";
 import { sessionIdMatches } from "@/lib/session-activity";
+import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import type { Agent } from "@/lib/bots/roster";
 import sidebar from "@/components/app-shell/workbench-sidebar.module.css";
 import menu from "@/components/session-actions/session-actions.module.css";
@@ -45,7 +46,7 @@ function AgentRow({
   onDialog: (kind: AgentDialogKind) => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const preview = agent.canonical?.preview || "还没聊过";
+  const preview = stripMarkdownPreview(agent.canonical?.preview) || "还没聊过";
   const when = agentActivityText(agent.canonical?.lastActive ?? 0);
   return (
     <div

@@ -30,6 +30,18 @@ describe("session title helpers", () => {
     ).toBe("20260426_000000_abcd");
   });
 
+  it("strips Markdown syntax from titles and truncated previews", () => {
+    expect(
+      sessionDisplayTitle({
+        id: "20260426_000000_abcd",
+        title: null,
+        preview: "**核心判断：6 人试...",
+      }),
+    ).toBe("核心判断：6 人试...");
+
+    expect(titleFromPrompt("## 架构评审\n请看 **关键指标**")).toBe("架构评审 请看 关键指标");
+  });
+
   it("can add a session suffix after duplicate-title failures", () => {
     expect(titleWithSessionSuffix("重复标题", "20260426_000000_abcd12")).toBe(
       "重复标题 abcd12",

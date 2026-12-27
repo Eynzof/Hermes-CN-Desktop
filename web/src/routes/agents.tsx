@@ -9,6 +9,7 @@ import { AgentEditDialog } from "@/components/bots/agent-edit-dialog";
 import { useAgents, useOpenAgentChat, useUpdateAgent } from "@/hooks/use-agents";
 import { agentHandle, agentLabel, type Agent, type RosterProfile } from "@/lib/bots/roster";
 import { groupErrorText } from "@/lib/group-chat/labels";
+import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { SectionShell } from "./section-shell";
 import s from "./agents.module.css";
 
@@ -38,7 +39,7 @@ function AgentItem({
           {agent.hidden ? <span className={s.tag}>已隐藏</span> : null}
         </div>
         <div className={s.itemMeta}>
-          {agent.description || "还没有简介"}
+          {stripMarkdownPreview(agent.description) || "还没有简介"}
           {agent.model ? ` · ${agent.model}` : ""}
         </div>
       </div>
@@ -94,7 +95,7 @@ function ProfileItem({
           <span>{label}</span>
           <span className={s.handle}>@{handle}</span>
         </div>
-        <div className={s.itemMeta}>{profile.description || profile.model || "档案"}</div>
+        <div className={s.itemMeta}>{stripMarkdownPreview(profile.description) || profile.model || "档案"}</div>
       </div>
       <div className={s.itemActions}>
         <Button size="xs" variant="outline" disabled={busy} onClick={onAdd}>

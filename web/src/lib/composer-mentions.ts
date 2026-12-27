@@ -1,4 +1,5 @@
 import type { SessionSummary, SlashCompletionItem } from "@hermes/protocol";
+import { stripMarkdownPreview } from "./strip-markdown-preview";
 
 // `@` inline references. The composer inserts plain-text `@kind:value` (or `@diff` / `@staged`)
 // tokens; Core's `agent/context_references.py` expands them into attached context at submit time.
@@ -163,9 +164,11 @@ export function filterSessionMentions(
   const q = query.replace(/^session:?/i, "").trim().toLowerCase();
   const out: MentionCandidate[] = [];
   for (const session of sessions ?? []) {
-    const title = (session.title ?? "").trim();
-    const preview = (session.preview ?? "").trim();
-    if (q && !`${title} ${preview} ${session.id}`.toLowerCase().includes(q)) continue;
+    const rawTitle = (session.title ?? "").trim();
+    const rawPreview = (session.preview ?? "").trim();
+    if (q && !`${rawTitle} ${rawPreview} ${session.id}`.toLowerCase().includes(q)) continue;
+    const title = stripMarkdownPreview(rawTitle) || rawTitle;
+    const preview = stripMarkdownPreview(rawPreview) || rawPreview;
     const label = title || preview || `对话 ${session.id.slice(0, 8)}`;
     out.push({
       insertText: `@session:${profile}/${session.id}`,

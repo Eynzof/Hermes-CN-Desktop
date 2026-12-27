@@ -1,8 +1,14 @@
+import { stripMarkdownPreview } from "./strip-markdown-preview";
+
 const GENERATED_TITLE_MAX = 48;
 const DISPLAY_TITLE_MAX = 60;
 
 function compactText(value: string | null | undefined): string {
   return value?.replace(/\s+/g, " ").trim() ?? "";
+}
+
+function previewText(value: string | null | undefined): string {
+  return stripMarkdownPreview(value) || compactText(value);
 }
 
 function truncateText(value: string, maxLength: number): string {
@@ -12,7 +18,7 @@ function truncateText(value: string, maxLength: number): string {
 }
 
 export function titleFromPrompt(prompt: string): string {
-  return truncateText(compactText(prompt), GENERATED_TITLE_MAX);
+  return truncateText(previewText(prompt), GENERATED_TITLE_MAX);
 }
 
 export function titleWithSessionSuffix(title: string, sessionId: string): string {
@@ -31,7 +37,7 @@ export function sessionDisplayTitle(session: {
   preview?: string | null;
 }): string {
   return truncateText(
-    compactText(session.title) || compactText(session.preview) || session.id,
+    previewText(session.title) || previewText(session.preview) || session.id,
     DISPLAY_TITLE_MAX,
   );
 }

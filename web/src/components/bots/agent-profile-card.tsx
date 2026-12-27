@@ -11,6 +11,7 @@ import { useAgents, useOpenAgentChat } from "@/hooks/use-agents";
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
 import { agentHandle, agentLabel, type Agent, type RosterProfile } from "@/lib/bots/roster";
 import { newChatProfileAtom } from "@/lib/session-profile";
+import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { AgentEditDialog } from "./agent-edit-dialog";
 import card from "@/components/chat/assistant-profile-card.module.css";
 import s from "./bots.module.css";
@@ -177,7 +178,7 @@ export function AgentProfileCard({
   const openDialog = shared ?? local.open;
   const shownHandle = handle ?? agent?.handle ?? agentHandle(profileName, profiles.map((row) => row.name));
   const title = agent && typeof agent.meta.title === "string" ? agent.meta.title.trim() : "";
-  const description = (profile?.description ?? "").trim();
+  const description = stripMarkdownPreview(profile?.description) || (profile?.description ?? "").trim();
   // 名册还没拉到时不说「不在了」。
   const missing = !profile && profiles.length > 0;
 
