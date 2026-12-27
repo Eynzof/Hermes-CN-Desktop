@@ -514,9 +514,10 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
     cleanup();
     renderSidebar({ activeRailView: "groups" });
     expect(screen.getByTestId("workbench-groups-pane")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "新建群聊" }));
+    const newGroupBtn = screen.getByRole("button", { name: "新建群聊" });
+    fireEvent.click(newGroupBtn);
     expect(screen.getByTestId("location").textContent).toBe("/groups");
-    expect(screen.getByTestId("location-state-open-create-group").textContent).toBe("1");
+    expect(newGroupBtn.getAttribute("data-active")).toBe("true");
   });
 
   it("鼠标划过多个会话行触发 prefetchSessionMessages 写入缓存后，第二行摘要 0 跳变且零全栏重渲染", async () => {

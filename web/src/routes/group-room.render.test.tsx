@@ -53,6 +53,10 @@ vi.mock("@/hooks/use-group-chat", () => ({
       approve: mutation(),
       retry: mutation(),
       discard: mutation(),
+      rename: mutation(),
+      context: mutation(),
+      members: mutation(),
+      disband: mutation(),
     }),
 }));
 vi.mock("@/components/group-chat/group-timeline", () => ({
@@ -83,7 +87,10 @@ vi.mock("@/components/bots/agent-edit-dialog", () => ({
     </div>
   ),
 }));
-vi.mock("@/components/group-chat/group-settings-dialog", () => ({ GroupSettingsDialog: () => null }));
+vi.mock("@/components/group-chat/group-collab-rail", () => ({
+  GroupCollabRail: ({ open, activeTab }: { open: boolean; activeTab: string }) =>
+    open ? <aside data-testid="mock-collab-rail" data-tab={activeTab} /> : null,
+}));
 
 const room = {
   room_id: "room-1",
@@ -789,23 +796,49 @@ describe("群聊服务接管之前的话题（内核 cn.4 接不上，接上去�
     await waitFor(() => expect(h.actions!.stop!.mutateAsync).toHaveBeenCalledTimes(2));
   });
 
-  it("群成员容器只包含成员胶囊按钮，「群设置」按钮作为同级兄弟位于其外部", () => {
+  it("顶栏移除孤立返回键，提供调度模式快捷切换胶囊（局部更新不覆盖群目标与笔记）、快捷 @ 与右侧协作面板开关", async () => {
+    h.state = {
+      ...okState(),
+      data: {
+        room,
+        context: { routing: "everyone", purpose: "保留的群目标", notes: "保留的共享笔记" },
+      },
+    };
     const { container } = renderRoom();
     const header = screen.getByTestId("group-frosted-header");
     expect(header.textContent).toContain("测试群");
-    expect(header.textContent).toContain("2 位成员");
-    const memberButtons = header.querySelectorAll('[aria-label="群成员"] button');
-    expect(memberButtons).toHaveLength(room.members.length);
-    const settingsBtn = screen.getByRole("button", { name: "群设置" });
-    expect(settingsBtn).toBeTruthy();
-    expect(settingsBtn.closest('[aria-label="群成员"]')).toBeNull();
-    expect(settingsBtn.closest('[data-testid="group-frosted-header"]')).toBe(header);
+    expect(screen.queryByRole("button", { name: "返回群聊列表" })).toBeNull();
+
+    // 快捷 @ 按钮直接往输入框插入 @handle，不弹资料卡
+    const input = screen.getByLabelText("群聊消息") as HTMLTextAreaElement;
+    fireEvent.click(screen.getByTestId("quick-mention-alice"));
+    expect(input.value).toBe("@alice ");
+    expect(screen.queryByRole("dialog", { name: "研究员 资料卡" })).toBeNull();
+
+    // 顶栏调度模式胶囊点击可切换为智能分配，保留原群目标和共享笔记
+    fireEvent.click(screen.getByTestId("group-routing-pill"));
+    fireEvent.click(screen.getByRole("radio", { name: /智能分配/ }));
+    await waitFor(() =>
+      expect(h.actions!.context!.mutateAsync).toHaveBeenCalledWith({
+        purpose: "保留的群目标",
+        notes: "保留的共享笔记",
+        routing: "auto",
+        leadMemberId: undefined,
+      }),
+    );
+
+    // 协作面板开关按钮可展开右侧三 Tab 面板
+    const toggleBtn = screen.getByTestId("group-collab-toggle");
+    expect(toggleBtn.closest('[aria-label="群成员"]')).toBeNull();
+    fireEvent.click(toggleBtn);
+    expect(screen.getByTestId("mock-collab-rail")).toBeTruthy();
+
     // 根容器挂载动态顶栏高度变量，确保滚动留白与毛玻璃顶栏同步
     const main = container.querySelector("main") as HTMLElement;
     expect(main.style.getPropertyValue("--h-group-header-h")).toMatch(/^\d+px$/);
   });
 
-  it("组长分配模式下在成员胶囊中显示「组长」徽标，且点击成员胶囊仍弹资料卡", () => {
+  it("组长统筹模式下在成员胶囊中显示「组长」徽标，且点击成员胶囊仍弹资料卡", () => {
     h.state = {
       ...okState(),
       data: { room, context: { routing: "lead", lead_member_id: "alice" } },

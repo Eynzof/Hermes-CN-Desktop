@@ -57,12 +57,24 @@ import { preloadRoute } from "@/lib/route-preload";
 import { runtime } from "@/lib/runtime";
 import { chatSessionSummaryMapAtom } from "@/lib/session-activity";
 import {
+  readArchivedGroupIds,
+  readMutedGroupIds,
+  subscribeGroupUiStateChanges,
+} from "@/lib/group-ui-state";
+import {
+  groupRoomsSnapshotAtom,
+  groupRoomSummariesAtom,
+} from "@/stores/group-chat-ui";
+import {
   TOP_TABS,
   chatRailDestination,
+  groupRailDestination,
   isChatRoutePath,
+  isGroupRoutePath,
   topTabDestination,
   useActiveTopTab,
   useRememberChatRoute,
+  useRememberGroupRoute,
 } from "./use-active-top-tab";
 import type { WorkbenchRailView } from "./workbench-chat-helpers";
 import s from "./workbench-rail-nav.module.css";
@@ -152,6 +164,7 @@ interface SortableRailButtonProps {
   active: boolean;
   railDragging: boolean;
   liveCount: number;
+  groupDotTone: "working" | "pending" | null;
   pendingMemoryCount: number;
   onClick: () => void;
   onContextMenu: (event: MouseEvent<HTMLButtonElement>) => void;
@@ -163,6 +176,7 @@ function SortableRailButton({
   active,
   railDragging,
   liveCount,
+  groupDotTone,
   pendingMemoryCount,
   onClick,
   onContextMenu,
@@ -242,6 +256,14 @@ function SortableRailButton({
             aria-hidden="true"
           />
         ) : null}
+        {item.id === "groups" && groupDotTone ? (
+          <span
+            className={s.railLiveDot}
+            data-tone={groupDotTone}
+            data-testid="rail-groups-live-dot"
+            aria-hidden="true"
+          />
+        ) : null}
         {item.id === "config" && pendingMemoryCount > 0 ? (
           <span
             className={s.railBadge}
@@ -267,11 +289,35 @@ export function WorkbenchRailNav({
   const activeTab = useActiveTopTab();
   const activeProfile = useActiveProfileName();
   useRememberChatRoute(activeProfile);
+  useRememberGroupRoute(activeProfile);
   const gatewayRestart = useGatewayRestartAction();
   const { data: status, isError: statusError } = useStatus();
   const pendingMemorySummary = useMemoryPendingSummary();
   const pendingMemoryCount = pendingMemorySummary.data?.pendingCount ?? 0;
   const summaryBySession = useAtomValue(chatSessionSummaryMapAtom);
+  const knownGroupRooms = useAtomValue(groupRoomsSnapshotAtom);
+  const groupSummaries = useAtomValue(groupRoomSummariesAtom);
+  const [archivedGroupIds, setArchivedGroupIds] = useState(readArchivedGroupIds);
+  const [mutedGroupIds, setMutedGroupIds] = useState(readMutedGroupIds);
+
+  useEffect(
+    () =>
+      subscribeGroupUiStateChanges(() => {
+        setArchivedGroupIds(readArchivedGroupIds());
+        setMutedGroupIds(readMutedGroupIds());
+      }),
+    [],
+  );
+
+  const groupDotTone = useMemo<"working" | "pending" | null>(() => {
+    let hasWorking = false;
+    for (const summary of Object.values(groupSummaries)) {
+      if (archivedGroupIds.has(summary.roomId) || mutedGroupIds.has(summary.roomId)) continue;
+      if (summary.pendingCount > 0) return "pending";
+      if (summary.working) hasWorking = true;
+    }
+    return hasWorking ? "working" : null;
+  }, [archivedGroupIds, groupSummaries, mutedGroupIds]);
 
   const [order, setOrder] = useState<RailNavItemId[]>(readRailNavOrder);
   const [draggingId, setDraggingId] = useState<RailNavItemId | null>(null);
@@ -358,6 +404,14 @@ export function WorkbenchRailNav({
       if (item.id === "chats") {
         return chatRailDestination(activeProfile, `${location.pathname}${location.search}`);
       }
+      if (item.id === "groups") {
+        return groupRailDestination(
+          activeProfile,
+          `${location.pathname}${location.search}`,
+          knownGroupRooms,
+          archivedGroupIds,
+        );
+      }
       if (item.id === "config") {
         return topTabDestination(activeProfile, CONFIG_TAB_DEF, location.pathname);
       }
@@ -366,13 +420,20 @@ export function WorkbenchRailNav({
       }
       return item.path;
     },
-    [activeProfile, location.pathname, location.search],
+    [activeProfile, archivedGroupIds, knownGroupRooms, location.pathname, location.search],
   );
 
   const handlePrimaryClick = (item: RailPrimaryDef) => {
     if (item.id === "chats") {
       onSelectRailView("chats");
       if (!isChatRoutePath(location.pathname)) {
+        navigate(destinationFor(item));
+      }
+      return;
+    }
+    if (item.id === "groups") {
+      onSelectRailView("groups");
+      if (!isGroupRoutePath(location.pathname)) {
         navigate(destinationFor(item));
       }
       return;
@@ -449,6 +510,7 @@ export function WorkbenchRailNav({
                     active={active}
                     railDragging={isRailDragging}
                     liveCount={derivedLiveCount}
+                    groupDotTone={groupDotTone}
                     pendingMemoryCount={pendingMemoryCount}
                     onClick={() => handlePrimaryClick(item)}
                     onContextMenu={handleOpenContextMenu}

@@ -17,15 +17,30 @@ import {
   resetAllNavMemoryForTests,
   resetRememberedChatPaths,
 } from "@/lib/chat-route-memory";
+import {
+  forgetRememberedGroupRooms,
+  groupRailDestination,
+  isGroupRoutePath,
+  nextActiveGroupDestination,
+  rememberGroupPath,
+  resetAllGroupNavMemoryForTests,
+  resetRememberedGroupPaths,
+} from "@/lib/group-route-memory";
 import { sessionStorageKey } from "@/lib/connection-scope";
 
 export {
   chatRailDestination,
   forgetRememberedChatSessions,
+  forgetRememberedGroupRooms,
   getRememberedChatPath,
+  groupRailDestination,
   isChatRoutePath,
+  isGroupRoutePath,
+  nextActiveGroupDestination,
   rememberChatPath,
+  rememberGroupPath,
   resetRememberedChatPaths,
+  resetRememberedGroupPaths,
 };
 
 export type TopTab = "workbench" | "skills" | "advanced";
@@ -141,6 +156,7 @@ export function rememberTopTabPath(profile: string | null | undefined, path: str
   const tab = TOP_TABS.find((def) => def.matches(path.split(/[?#]/, 1)[0]));
   if (tab) rememberTabPath(profile, tab.id, path);
   rememberChatPath(profile, path);
+  rememberGroupPath(profile, path);
 }
 
 /** Where a click on ``tab`` should go: its home when already on it, else the last page seen there. */
@@ -155,6 +171,7 @@ export function topTabDestination(
 
 export function resetTopTabMemoryForTests(): void {
   resetAllNavMemoryForTests();
+  resetAllGroupNavMemoryForTests();
 }
 
 function subscribeRuntimeChanged(listener: () => void): () => void {
@@ -193,8 +210,9 @@ export function useRememberTopTabPath(activeProfile: string | null | undefined):
     if (scopeChanged) {
       prevScopeRef.current = { profile: normalizedProfile, connectionScope };
       resetRememberedChatPaths();
-      // Do not re-record a chat route that belonged to the previous profile/backend.
-      if (isChatRoutePath(location.pathname)) {
+      resetRememberedGroupPaths();
+      // Do not re-record a chat/group route that belonged to the previous profile/backend.
+      if (isChatRoutePath(location.pathname) || isGroupRoutePath(location.pathname)) {
         return;
       }
     }
@@ -222,5 +240,28 @@ export function useRememberChatRoute(activeProfile: string | null | undefined): 
       }
     }
     rememberChatPath(normalizedProfile, `${location.pathname}${location.search}`);
+  }, [connectionScope, location.pathname, location.search, normalizedProfile, prevScopeRef]);
+}
+
+/**
+ * Syncs only the `群聊` rail route memory (`/groups/:roomId`) so `WorkbenchRailNav`
+ * tracks the last visited group room cleanly even when mounted outside `AppShell`.
+ */
+export function useRememberGroupRoute(activeProfile: string | null | undefined): void {
+  const location = useLocation();
+  const { connectionScope, normalizedProfile, prevScopeRef } = useNavScopeGuard(activeProfile);
+
+  useEffect(() => {
+    const scopeChanged =
+      prevScopeRef.current.profile !== normalizedProfile ||
+      prevScopeRef.current.connectionScope !== connectionScope;
+    if (scopeChanged) {
+      prevScopeRef.current = { profile: normalizedProfile, connectionScope };
+      resetRememberedGroupPaths();
+      if (isGroupRoutePath(location.pathname)) {
+        return;
+      }
+    }
+    rememberGroupPath(normalizedProfile, `${location.pathname}${location.search}`);
   }, [connectionScope, location.pathname, location.search, normalizedProfile, prevScopeRef]);
 }

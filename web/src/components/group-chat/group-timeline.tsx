@@ -5,20 +5,27 @@ import {
   ChatMuteIcon,
   ChatReplyIcon,
   ChatSpeakerIcon,
+  NavArtifactsIcon,
   SysClockIcon,
 } from "@hermes/icons";
 import type { GroupRoomMember } from "@hermes/protocol";
 import type { ChatToolItem } from "@/components/chat/chat-types";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
-import { toolSemanticMeta } from "@/components/chat/tool-detail";
 import { ToolChain } from "@/components/chat/tool-trace";
 import { CopyButton } from "@/components/ui/copy-button";
 import type { SpeechPlaybackControls } from "@/hooks/use-speech-playback";
+import { extractDeliverablesFromText } from "@/lib/group-chat/artifacts-extract";
 import { splitMentions } from "@/lib/group-chat/mentions";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
-import type { GroupMemberLive, GroupTimelineItem, GroupToolRecord } from "@/lib/group-chat/timeline";
+import type {
+  GroupMemberLive,
+  GroupQuoteRef,
+  GroupTimelineItem,
+  GroupToolRecord,
+} from "@/lib/group-chat/timeline";
 import { GroupMemberAvatar, GroupMemberCard, useMemberIdentity, useMemberName } from "./member-card";
 import { GroupMessageAttachments } from "./group-attachments";
+import { GroupRelayCard } from "./group-relay-card";
 import { ProfileAvatar } from "@/components/bots/profile-avatar";
 import s from "./group-timeline.module.css";
 
@@ -57,6 +64,28 @@ function MentionText({ text, handles }: { text: string; handles: readonly string
   );
 }
 
+function QuoteRefHeader({
+  quoteRef,
+  onJump,
+}: {
+  quoteRef: GroupQuoteRef;
+  onJump?: (seq: number) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={s.quoteRef}
+      data-testid="group-quote-ref"
+      onClick={() => onJump?.(quoteRef.seq)}
+      title={`定位到 ${quoteRef.author} 的原消息`}
+    >
+      <ChatReplyIcon size={12} aria-hidden="true" />
+      <span className={s.quoteRefAuthor}>{quoteRef.author}</span>
+      {quoteRef.quote ? <span className={s.quoteRefText}>{quoteRef.quote}</span> : null}
+    </button>
+  );
+}
+
 /** 「回复」：在输入框上方挂一条引用，接着这条消息的话题说；回复成员时顺便 @ TA。 */
 export interface GroupReplyTarget {
   /** 引用条上的称呼：成员的名字；回复自己的话时是 null。 */
@@ -78,6 +107,9 @@ interface GroupTimelineProps {
   items: readonly GroupTimelineItem[];
   members: readonly GroupRoomMember[];
   live: ReadonlyMap<string, GroupMemberLive>;
+  leadMemberId?: string;
+  maxRounds?: number | null;
+  highlightedSeq?: number | null;
   /** 「自动挑人」的群正在挑谁来回答。 */
   routing?: boolean;
   /** 继续 / 停止按钮正在处理。 */
@@ -87,6 +119,10 @@ interface GroupTimelineProps {
   onReply: (target: GroupReplyTarget) => void;
   /** 资料卡上的「@ 此成员」。 */
   onMention: (handle: string) => void;
+  /** 点击引用头定位到原消息。 */
+  onJumpToMessage?: (seq: number) => void;
+  /** 点击成员产物卡在右侧「文件与产物」Tab 查看。 */
+  onOpenDeliverables?: () => void;
   /** 朗读成员的回复；不给就不显示朗读。 */
   speech?: SpeechPlaybackControls;
   onError?: (message: string) => void;
@@ -147,27 +183,27 @@ function groupToolsToChatTools(itemKey: string, tools: readonly GroupToolRecord[
   });
 }
 
-function liveToolStatusText(toolName: string): string {
-  const { kind, label } = toolSemanticMeta(toolName);
-  if (kind === "terminal" || kind === "read" || kind === "edit" || kind === "search" || kind === "web") {
-    return `正在${label}…`;
-  }
-  return `正在使用 ${label}…`;
-}
-
 function MemberMessage({
   item,
   member,
+  isLead,
+  highlighted,
   speech,
   onReply,
   onMention,
+  onJumpToMessage,
+  onOpenDeliverables,
   onError,
 }: {
   item: Extract<GroupTimelineItem, { type: "member" }>;
   member: GroupRoomMember | undefined;
+  isLead: boolean;
+  highlighted: boolean;
   speech?: SpeechPlaybackControls;
   onReply: GroupTimelineProps["onReply"];
   onMention: GroupTimelineProps["onMention"];
+  onJumpToMessage?: (seq: number) => void;
+  onOpenDeliverables?: () => void;
   onError?: GroupTimelineProps["onError"];
 }) {
   const name = useMemberName(member, item.name);
@@ -175,8 +211,27 @@ function MemberMessage({
     () => (item.tools.length ? groupToolsToChatTools(item.key, item.tools) : []),
     [item.key, item.tools],
   );
+  const deliverables = useMemo(
+    () =>
+      extractDeliverablesFromText({
+        text: item.text,
+        seq: item.seq,
+        eventId: item.eventId,
+        memberId: item.memberId,
+        authorName: name,
+        createdAt: item.at,
+        hasPublishArtifactTool: item.tools.some((t) => /publish_artifact|artifact/i.test(t.name)),
+      }),
+    [item.at, item.eventId, item.memberId, item.seq, item.text, item.tools, name],
+  );
+
   return (
-    <div className={s.memberRow} data-testid="group-member-message">
+    <div
+      className={s.memberRow}
+      data-testid="group-member-message"
+      data-seq={item.seq}
+      data-highlighted={highlighted ? "true" : undefined}
+    >
       {member ? (
         <KnownMemberHead member={member} onMention={onMention} onError={onError} />
       ) : (
@@ -188,12 +243,50 @@ function MemberMessage({
         <div className={s.memberMeta}>
           <span className={s.memberName}>{name}</span>
           {item.handle && item.handle !== name ? <span className={s.memberHandle}>@{item.handle}</span> : null}
+          {isLead ? <span className={s.badge}>组长</span> : null}
+          {item.roundIndex ? <span className={s.roundBadge}>R{item.roundIndex}</span> : null}
           <time>{clock(item.at)}</time>
         </div>
-        {chatTools.length ? <ToolChain className={s.toolChain} tools={chatTools} /> : null}
+        {item.replyTo ? <QuoteRefHeader quoteRef={item.replyTo} onJump={onJumpToMessage} /> : null}
+        {chatTools.length ? (
+          <div className={s.toolWrap}>
+            <ToolChain className={s.toolChain} tools={chatTools} />
+            {item.toolsOmitted && item.toolsOmitted > 0 ? (
+              <div className={s.toolsOmitted} data-testid="group-tools-omitted">
+                另有 {item.toolsOmitted} 项工具调用已省略
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         <div className={s.memberText}>
           <MarkdownText text={item.text} />
         </div>
+        {deliverables.length > 0 ? (
+          <div className={s.deliverableStack}>
+            {deliverables.map((deliv) => (
+              <div key={deliv.key} className={s.deliverableCard} data-testid="group-deliverable-card">
+                <NavArtifactsIcon size={16} className={s.deliverableIcon} aria-hidden="true" />
+                <div className={s.deliverableBody}>
+                  <span className={s.deliverableTitle}>
+                    {deliv.code ? `${deliv.title} · ${deliv.code}` : deliv.title}
+                  </span>
+                  <span className={s.deliverableSub}>
+                    {deliv.kindLabel} · 已同步至群文件与产物列表
+                  </span>
+                </div>
+                {onOpenDeliverables ? (
+                  <button
+                    type="button"
+                    className={s.deliverableBtn}
+                    onClick={onOpenDeliverables}
+                  >
+                    在右侧查看 ›
+                  </button>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : null}
         {item.text ? (
           <div className={s.actions}>
             <CopyButton text={item.text} showStatusIcon={false}>
@@ -251,54 +344,21 @@ function KnownMemberHead({
   );
 }
 
-function TypingRow({
-  member,
-  status,
-  onMention,
-  onError,
-}: {
-  member: GroupRoomMember;
-  status: GroupMemberLive;
-  onMention: GroupTimelineProps["onMention"];
-  onError?: GroupTimelineProps["onError"];
-}) {
-  const { name } = useMemberIdentity(member);
-  const text =
-    status.phase === "queued"
-      ? "排队中…"
-      : status.phase === "stopping"
-        ? "正在停止…"
-        : status.tool
-          ? liveToolStatusText(status.tool)
-          : "正在回复…";
-  const motionState: BlobMotionState =
-    status.phase === "working" ? (status.tool ? "tool" : "thinking") : "idle";
-  return (
-    <div className={s.typingRow}>
-      <KnownMemberHead
-        member={member}
-        size={20}
-        motionState={motionState}
-        motionTier={status.phase === "working" ? "hero" : "subtle"}
-        onMention={onMention}
-        onError={onError}
-      />
-      <span className={s.memberName}>{name}</span>
-      <span className={s.typingText}>{text}</span>
-    </div>
-  );
-}
-
 export const GroupTimeline = memo(function GroupTimeline({
   items,
   members,
   live,
+  leadMemberId,
+  maxRounds,
+  highlightedSeq,
   routing,
   pauseBusy,
   onContinue,
   onStop,
   onReply,
   onMention,
+  onJumpToMessage,
+  onOpenDeliverables,
   speech,
   onError,
   roomId,
@@ -306,10 +366,6 @@ export const GroupTimeline = memo(function GroupTimeline({
 }: GroupTimelineProps) {
   const handles = members.map((member) => member.handle);
   const byId = new Map(members.map((member) => [member.member_id, member]));
-  const working = members.filter((member) => {
-    const phase = live.get(member.member_id)?.phase;
-    return phase === "working" || phase === "queued" || phase === "stopping";
-  });
 
   return (
     <div className={s.timeline}>
@@ -317,12 +373,19 @@ export const GroupTimeline = memo(function GroupTimeline({
         switch (item.type) {
           case "user":
             return (
-              <div key={item.key} className={s.userRow} data-testid="group-user-message">
+              <div
+                key={item.key}
+                className={s.userRow}
+                data-testid="group-user-message"
+                data-seq={item.seq}
+                data-highlighted={highlightedSeq === item.seq ? "true" : undefined}
+              >
                 <div className={s.userMeta}>
                   {item.scheduled ? <span className={s.badge}>定时任务</span> : null}
                   <span>{item.scheduled ? "定时消息" : "你"}</span>
                   <time>{clock(item.at)}</time>
                 </div>
+                {item.replyTo ? <QuoteRefHeader quoteRef={item.replyTo} onJump={onJumpToMessage} /> : null}
                 {item.text ? (
                   <div className={s.userBubble}>
                     <MentionText text={item.text} handles={handles} />
@@ -386,11 +449,21 @@ export const GroupTimeline = memo(function GroupTimeline({
                 key={item.key}
                 item={item}
                 member={byId.get(item.memberId)}
+                isLead={Boolean(leadMemberId && leadMemberId === item.memberId)}
+                highlighted={highlightedSeq === item.seq}
                 speech={speech}
                 onReply={onReply}
                 onMention={onMention}
+                onJumpToMessage={onJumpToMessage}
+                onOpenDeliverables={onOpenDeliverables}
                 onError={onError}
               />
+            );
+          case "passed":
+            return (
+              <div key={item.key} className={s.passedRow} data-testid="group-passed-notice">
+                {item.text}
+              </div>
             );
           case "notice":
             return (
@@ -425,20 +498,16 @@ export const GroupTimeline = memo(function GroupTimeline({
             );
         }
       })}
-      {routing && working.length === 0 ? (
-        <div className={s.typingRow}>
-          <span className={s.typingText}>正在挑选合适的成员回答…</span>
-        </div>
-      ) : null}
-      {working.map((member) => (
-        <TypingRow
-          key={`typing-${member.member_id}`}
-          member={member}
-          status={live.get(member.member_id)!}
-          onMention={onMention}
-          onError={onError}
-        />
-      ))}
+      <GroupRelayCard
+        members={members}
+        live={live}
+        routing={routing}
+        maxRounds={maxRounds}
+        stopping={pauseBusy}
+        onStop={onStop}
+        onMention={onMention}
+        onError={onError}
+      />
     </div>
   );
 });

@@ -218,16 +218,16 @@ export function renameGroupRoom(roomId: string, name: string) {
 
 export function setGroupContext(input: {
   roomId: string;
-  purpose: string;
-  notes: string;
+  purpose?: string;
+  notes?: string;
   routing?: GroupRoutingMode;
   leadMemberId?: string;
 }) {
   return call(GroupsContextResult, "groups.context", {
     room_id: input.roomId,
     event_id: newEventId(),
-    purpose: input.purpose,
-    notes: input.notes,
+    ...(input.purpose !== undefined ? { purpose: input.purpose } : {}),
+    ...(input.notes !== undefined ? { notes: input.notes } : {}),
     ...(input.routing ? { routing: input.routing } : {}),
     ...(input.routing === "lead" ? { lead_member_id: input.leadMemberId ?? "" } : {}),
   });

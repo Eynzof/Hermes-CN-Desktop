@@ -25,6 +25,12 @@ export interface GroupToolRecord {
   durationMs?: number;
 }
 
+export interface GroupQuoteRef {
+  seq: number;
+  author: string;
+  quote: string;
+}
+
 export type GroupTimelineItem =
   | {
       type: "user";
@@ -34,6 +40,7 @@ export type GroupTimelineItem =
       text: string;
       at: number;
       threadId?: string;
+      replyTo?: GroupQuoteRef;
       /** 定时任务发到群里的消息。 */
       scheduled: boolean;
       attachments: GroupMessageAttachment[];
@@ -44,6 +51,7 @@ export type GroupTimelineItem =
       type: "member";
       key: string;
       seq: number;
+      eventId?: string;
       memberId: string;
       /** 发言时成员对应的档案名（成员离群后头像靠它查名册）。 */
       profile?: string;
@@ -52,7 +60,19 @@ export type GroupTimelineItem =
       text: string;
       at: number;
       threadId?: string;
+      roundIndex?: number;
+      replyTo?: GroupQuoteRef;
       tools: GroupToolRecord[];
+      toolsOmitted?: number;
+    }
+  | {
+      type: "passed";
+      key: string;
+      seq: number;
+      memberId: string;
+      name: string;
+      text: string;
+      at: number;
     }
   | {
       type: "notice";
@@ -289,24 +309,34 @@ function parseDurationMs(raw: Record<string, unknown>): number | undefined {
     const value = raw[key];
     if (typeof value === "number" && Number.isFinite(value) && value > 0) return Math.round(value);
   }
-  for (const key of ["elapsed_seconds", "duration_seconds"]) {
+  for (const key of ["duration_s", "elapsed_seconds", "duration_seconds"]) {
     const value = raw[key];
     if (typeof value === "number" && Number.isFinite(value) && value > 0) return Math.round(value * 1000);
   }
   return undefined;
 }
 
-/** 每条成员回复用了哪些工具（`turn.tools`，按 message_event_id 对应）。 */
-function toolsByMessage(events: readonly GroupRoomEvent[]): Map<string, GroupToolRecord[]> {
-  const byMessage = new Map<string, GroupToolRecord[]>();
+interface MessageToolsBundle {
+  tools: GroupToolRecord[];
+  omitted: number;
+}
+
+/** 每条成员回复用了哪些工具（`turn.tools`，按 message_event_id 对应），保留 `duration_s` 与 `omitted`。 */
+function toolsByMessage(events: readonly GroupRoomEvent[]): Map<string, MessageToolsBundle> {
+  const byMessage = new Map<string, MessageToolsBundle>();
   for (const event of events) {
     if (event.kind !== "turn.tools") continue;
     const messageId = str(event.payload.message_event_id);
     const tools = event.payload.tools;
     if (!messageId || !Array.isArray(tools)) continue;
-    byMessage.set(
-      messageId,
-      tools.flatMap((tool): GroupToolRecord[] => {
+    const omittedRaw = event.payload.omitted;
+    const omitted =
+      typeof omittedRaw === "number" && Number.isFinite(omittedRaw) && omittedRaw > 0
+        ? Math.floor(omittedRaw)
+        : 0;
+    byMessage.set(messageId, {
+      omitted,
+      tools: tools.flatMap((tool): GroupToolRecord[] => {
         if (!tool || typeof tool !== "object") return [];
         const raw = tool as Record<string, unknown>;
         const name = str(raw.name);
@@ -338,9 +368,23 @@ function toolsByMessage(events: readonly GroupRoomEvent[]): Map<string, GroupToo
           },
         ];
       }),
-    );
+    });
   }
   return byMessage;
+}
+
+function compactQuotePreview(text: string, fallback = ""): string {
+  for (const line of text.split("\n")) {
+    const cleaned = line
+      .replace(/^#{1,6}\s+/, "")
+      .replace(/[*_`~>]/g, "")
+      .trim();
+    if (cleaned) {
+      const chars = Array.from(cleaned);
+      return chars.length > 64 ? `${chars.slice(0, 64).join("")}…` : cleaned;
+    }
+  }
+  return fallback;
 }
 
 function namesOf(ids: unknown, roster: Map<string, GroupRoomMember>): string[] {
@@ -382,6 +426,7 @@ export function buildGroupTimeline(
   const states = userMessageStates(events);
   const tools = toolsByMessage(events);
   const items: GroupTimelineItem[] = [];
+  const lastInThread = new Map<string, { seq: number; author: string; quote: string; isUser: boolean }>();
   const notice = (event: GroupRoomEvent, tone: "info" | "warn" | "error", text: string) => {
     items.push({ type: "notice", key: `n${event.seq}`, seq: event.seq, tone, text, at: event.created_at });
   };
@@ -403,38 +448,101 @@ export function buildGroupTimeline(
         const state = states.get(event.seq);
         const status =
           state === "unanswered" || state === "unreadable" || (state === "queued" && options.working) ? state : undefined;
+        const text = str(payload.text);
+        const threadId = str(payload.thread_id) || undefined;
+        const scheduled = /^cron(-notice)?:/.test(event.actor.id);
+        const attachments = messageAttachments(payload.attachments);
+        const prev = threadId ? lastInThread.get(threadId) : undefined;
+        const replyTo = prev ? { seq: prev.seq, author: prev.author, quote: prev.quote } : undefined;
         items.push({
           type: "user",
           key: `u${event.seq}`,
           seq: event.seq,
           eventId: event.event_id,
-          text: str(payload.text),
+          text,
           at: event.created_at,
-          threadId: str(payload.thread_id) || undefined,
-          scheduled: /^cron(-notice)?:/.test(event.actor.id),
-          attachments: messageAttachments(payload.attachments),
+          threadId,
+          ...(replyTo ? { replyTo } : {}),
+          scheduled,
+          attachments,
           ...(status ? { status } : {}),
         });
+        if (threadId) {
+          lastInThread.set(threadId, {
+            seq: event.seq,
+            author: scheduled ? "定时消息" : "你",
+            quote: compactQuotePreview(text, attachments.map((a) => a.name).join("、")),
+            isUser: true,
+          });
+        }
         break;
       }
       case "message.member": {
         const id = event.actor.kind === "member" ? event.actor.id : memberId;
         const member = roster.get(id);
+        const name = nameOf(id, event.actor.display_name);
+        const text = str(payload.text);
+        const threadId = str(payload.thread_id) || undefined;
+        const roundRaw = payload.round_index;
+        const roundIndex =
+          typeof roundRaw === "number" && Number.isFinite(roundRaw) && roundRaw > 0
+            ? Math.floor(roundRaw)
+            : undefined;
+        const bundle = tools.get(event.event_id);
+        const prev = threadId ? lastInThread.get(threadId) : undefined;
+        const lastTimelineMsg = [...items]
+          .reverse()
+          .find((entry) => entry.type === "user" || entry.type === "member");
+        const shouldShowReply =
+          prev !== undefined &&
+          (!prev.isUser || (lastTimelineMsg !== undefined && lastTimelineMsg.seq !== prev.seq));
+        const replyTo = shouldShowReply
+          ? { seq: prev.seq, author: prev.author, quote: prev.quote }
+          : undefined;
         items.push({
           type: "member",
           key: `m${event.seq}`,
           seq: event.seq,
+          eventId: event.event_id,
           memberId: id,
           profile: str(event.actor.profile) || member?.profile || undefined,
-          name: nameOf(id, event.actor.display_name),
+          name,
           handle: member?.handle,
-          text: str(payload.text),
+          text,
           at: event.created_at,
-          threadId: str(payload.thread_id) || undefined,
-          tools: tools.get(event.event_id) ?? [],
+          threadId,
+          ...(roundIndex !== undefined ? { roundIndex } : {}),
+          ...(replyTo ? { replyTo } : {}),
+          tools: bundle?.tools ?? [],
+          ...(bundle && bundle.omitted > 0 ? { toolsOmitted: bundle.omitted } : {}),
         });
+        if (threadId) {
+          lastInThread.set(threadId, {
+            seq: event.seq,
+            author: name,
+            quote: compactQuotePreview(text),
+            isUser: false,
+          });
+        }
         break;
       }
+      case "turn.settled":
+        if (payload.passed === true) {
+          const passedId = memberId || (event.actor.kind === "member" ? event.actor.id : "");
+          if (passedId) {
+            const passedName = nameOf(passedId, event.actor.display_name);
+            items.push({
+              type: "passed",
+              key: `ps${event.seq}`,
+              seq: event.seq,
+              memberId: passedId,
+              name: passedName,
+              text: `${passedName} 本轮无新增补充`,
+              at: event.created_at,
+            });
+          }
+        }
+        break;
       case "turn.failed":
         notice(event, "error", `${nameOf(memberId)} 没能回复${reason ? `：${reason}` : ""}`);
         break;
@@ -558,6 +666,8 @@ export interface GroupMemberLive {
   /** 正在用的工具。 */
   tool?: string;
   startedAt?: number;
+  roundIndex?: number;
+  threadId?: string;
 }
 
 /** 每个成员此刻在干什么（来自 `groups.state.driver_status.member_activity`）。 */
@@ -575,6 +685,8 @@ export function memberLiveStatus(
       phase,
       ...(row.tool ? { tool: row.tool } : {}),
       ...(typeof row.started_at === "number" ? { startedAt: row.started_at } : {}),
+      ...(typeof row.round_index === "number" ? { roundIndex: row.round_index } : {}),
+      ...(typeof row.thread_id === "string" && row.thread_id ? { threadId: row.thread_id } : {}),
     });
   }
   return live;
