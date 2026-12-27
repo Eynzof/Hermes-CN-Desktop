@@ -115,6 +115,17 @@ function StreamLine({ entry, active }: { entry: SubagentStreamEntry; active: boo
   );
 }
 
+export interface SubagentChatContextValue {
+  /** Opens the right panel and switches directly to the 子 Agent tab. */
+  openSubagentPanel: () => void;
+}
+
+export const SubagentChatContext = createContext<SubagentChatContextValue | null>(null);
+
+export function useSubagentChat(): SubagentChatContextValue | null {
+  return useContext(SubagentChatContext);
+}
+
 const SubagentControlContext = createContext<ReturnType<typeof useSubagentControl> | null>(null);
 
 function SubagentActions({ id }: { id: string }) {
@@ -528,21 +539,24 @@ function DelegationGroup({ group, now }: { group: RootGroup; now: number }) {
   );
 }
 
-export function SubagentPanel({
-  sessionId,
-  subagents,
-  cliDelegations = [],
-  onClose,
-  onClearFinished,
-}: {
+export interface SubagentPanelContentProps {
   sessionId?: string;
   subagents: SubagentProgress[];
   cliDelegations?: CliDelegationEntry[];
-  onClose: () => void;
   onClearFinished?: () => void;
-}) {
+  /** Legacy standalone SubagentPanel renders its own header clear button. */
+  showToolbarClear?: boolean;
+}
+
+export function SubagentPanelContent({
+  sessionId,
+  subagents,
+  cliDelegations = [],
+  onClearFinished,
+  showToolbarClear = true,
+}: SubagentPanelContentProps) {
   const { steer, stop } = useSubagentControl(sessionId);
-  const controls = useMemo(() => sessionId ? { steer, stop } : null, [sessionId, steer, stop]);
+  const controls = useMemo(() => (sessionId ? { steer, stop } : null), [sessionId, steer, stop]);
   const tree = useMemo(() => buildSubagentTree(subagents), [subagents]);
   const flat = useMemo(() => flattenSubagents(tree), [tree]);
   const groups = useMemo(() => groupDelegations(tree), [tree]);
@@ -579,10 +593,85 @@ export function SubagentPanel({
     tokens > 0 ? `${formatTokens(tokens)} tok` : "",
   ].filter(Boolean);
 
-  const { width, onResizeStart } = usePanelWidth(360, 280, 640);
+  const canClear = showToolbarClear && Boolean(onClearFinished) && finishedCount > 0;
+  const hasItems = flat.length > 0 || cliDelegations.length > 0;
 
   return (
     <SubagentControlContext.Provider value={controls}>
+      {!hasItems ? (
+        <div className={s.empty} data-testid="preview-rail-subagents-empty">
+          <NavAgentIcon size={28} className={s.emptyIcon} aria-hidden />
+          <p className={s.emptyTitle}>还没有子 Agent</p>
+          <p className={s.emptyDesc}>
+            当这个对话派出子 Agent（委派或并行任务），或调用 Claude Code、Codex 等外部编程 Agent 时，
+            这里会实时显示它们的层级、状态和输出。
+          </p>
+        </div>
+      ) : (
+        <div className={s.embedded} data-testid="preview-rail-subagents-tab">
+          {flat.length > 0 || canClear ? (
+            <div className={s.summaryBar}>
+              <p className={s.summaryText}>{summary.join(" · ")}</p>
+              {canClear ? (
+                <button
+                  className={s.clearFinished}
+                  type="button"
+                  onClick={onClearFinished}
+                  title="移除已结束的子 Agent 和委派记录"
+                >
+                  清空已结束
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          <div className={s.scroll}>
+            {cliDelegations.length > 0 ? (
+              <section className={s.group}>
+                <p className={s.groupLabel}>
+                  外部编程 Agent · {cliDelegations.length} 个
+                  {activeCliDelegationCount(cliDelegations) > 0 ? (
+                    <span className={s.groupActive}> · {activeCliDelegationCount(cliDelegations)} 个运行中</span>
+                  ) : null}
+                </p>
+                <div className={s.groupBody}>
+                  {cliDelegations.map((entry) => (
+                    <CliDelegationRow key={entry.id} entry={entry} now={now} />
+                  ))}
+                </div>
+              </section>
+            ) : null}
+            {groups.map((group) => (
+              <DelegationGroup key={group.id} group={group} now={now} />
+            ))}
+          </div>
+        </div>
+      )}
+    </SubagentControlContext.Provider>
+  );
+}
+
+export function SubagentPanel({
+  sessionId,
+  subagents,
+  cliDelegations = [],
+  onClose,
+  onClearFinished,
+}: {
+  sessionId?: string;
+  subagents: SubagentProgress[];
+  cliDelegations?: CliDelegationEntry[];
+  onClose: () => void;
+  onClearFinished?: () => void;
+}) {
+  const tree = useMemo(() => buildSubagentTree(subagents), [subagents]);
+  const flat = useMemo(() => flattenSubagents(tree), [tree]);
+  const finishedCount =
+    flat.filter((nd) => nd.status !== "running" && nd.status !== "queued").length +
+    cliDelegations.filter((entry) => entry.status !== "running").length;
+
+  const { width, onResizeStart } = usePanelWidth(360, 280, 640);
+
+  return (
     <aside
       className={s.panel}
       aria-label="子 Agent 面板"
@@ -608,42 +697,13 @@ export function SubagentPanel({
           <CtrlCloseIcon size={16} aria-hidden />
         </button>
       </header>
-
-      {flat.length === 0 && cliDelegations.length === 0 ? (
-        <div className={s.empty}>
-          <NavAgentIcon size={28} className={s.emptyIcon} aria-hidden />
-          <p className={s.emptyTitle}>还没有子 Agent</p>
-          <p className={s.emptyDesc}>
-            当这个对话派出子 Agent（委派或并行任务），或调用 Claude Code、Codex 等外部编程 Agent 时，
-            这里会实时显示它们的层级、状态和输出。
-          </p>
-        </div>
-      ) : (
-        <>
-          {flat.length > 0 ? <p className={s.summary}>{summary.join(" · ")}</p> : null}
-          <div className={s.scroll}>
-            {cliDelegations.length > 0 ? (
-              <section className={s.group}>
-                <p className={s.groupLabel}>
-                  外部编程 Agent · {cliDelegations.length} 个
-                  {activeCliDelegationCount(cliDelegations) > 0 ? (
-                    <span className={s.groupActive}> · {activeCliDelegationCount(cliDelegations)} 个运行中</span>
-                  ) : null}
-                </p>
-                <div className={s.groupBody}>
-                  {cliDelegations.map((entry) => (
-                    <CliDelegationRow key={entry.id} entry={entry} now={now} />
-                  ))}
-                </div>
-              </section>
-            ) : null}
-            {groups.map((group) => (
-              <DelegationGroup key={group.id} group={group} now={now} />
-            ))}
-          </div>
-        </>
-      )}
+      <SubagentPanelContent
+        sessionId={sessionId}
+        subagents={subagents}
+        cliDelegations={cliDelegations}
+        onClearFinished={onClearFinished}
+        showToolbarClear={false}
+      />
     </aside>
-    </SubagentControlContext.Provider>
   );
 }

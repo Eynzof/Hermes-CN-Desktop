@@ -24,6 +24,8 @@ import {
   ChatStarIcon,
   CtrlArrowRightIcon,
   CtrlCheckIcon,
+  CtrlChevronDownIcon,
+  CtrlChevronUpIcon,
   CtrlCloseIcon,
   DocImageIcon,
   DocPdfIcon,
@@ -198,6 +200,19 @@ const CATALOG_BY_ID = new Map<string, ProviderPreset>(
   BUILTIN_PROVIDER_CATALOG.providers.map((p) => [p.id, p]),
 );
 
+// Fallback capability index by modelId across all built-in catalogs so OAuth /
+// custom providers (e.g. google-ai-ultra) show accurate capability badges
+// without aliasing their slug into an API-key preset's model list.
+const CATALOG_MODEL_BY_ID = new Map<string, ProviderCatalogModel>();
+for (const preset of BUILTIN_PROVIDER_CATALOG.providers) {
+  for (const model of preset.models) {
+    const normalized = model.id.trim().toLowerCase();
+    if (normalized && !CATALOG_MODEL_BY_ID.has(normalized)) {
+      CATALOG_MODEL_BY_ID.set(normalized, model);
+    }
+  }
+}
+
 // Backend slug doesn't always match catalog id (kimi-for-coding / kimi-coding,
 // volcengine-ark / ark, etc.). Best-effort alias map. Unknown slugs fall back
 // to the gateway-provided name and an empty capability set.
@@ -232,7 +247,16 @@ function mergeModelIds(...lists: Array<readonly string[] | undefined>): string[]
 }
 
 function findModelCaps(preset: ProviderPreset | undefined, modelId: string): ProviderCatalogModel | null {
-  return preset?.models.find((m) => m.id === modelId) ?? null;
+  const fromPreset = preset?.models.find((m) => m.id === modelId);
+  if (fromPreset) return fromPreset;
+  const normalized = modelId.trim().toLowerCase();
+  const direct = CATALOG_MODEL_BY_ID.get(normalized);
+  if (direct) return direct;
+  const slashIdx = normalized.lastIndexOf("/");
+  if (slashIdx >= 0) {
+    return CATALOG_MODEL_BY_ID.get(normalized.slice(slashIdx + 1)) ?? null;
+  }
+  return null;
 }
 
 function resolveModelCaps(
@@ -878,7 +902,12 @@ function ModelPickerBody({
                     return next;
                   })}
                 >
-                  {expandedProviders.has(slug) ? "收起" : `显示全部（${total}）`}
+                  <span>{expandedProviders.has(slug) ? "收起" : `显示全部（${total}）`}</span>
+                  {expandedProviders.has(slug) ? (
+                    <CtrlChevronUpIcon size={12} aria-hidden="true" />
+                  ) : (
+                    <CtrlChevronDownIcon size={12} aria-hidden="true" />
+                  )}
                 </button>
               )}
             </Fragment>

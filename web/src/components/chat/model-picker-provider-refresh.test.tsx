@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ModelOptionsResult } from "@hermes/protocol";
+import { invalidateModelOptionsCache } from "@/lib/model-options-cache";
 import { GooseComposer } from "./goose-composer";
 
 afterEach(cleanup);
@@ -67,4 +68,65 @@ it("更新目录时已开始的模型切换与后续发送保持同一路由", a
   await act(async () => { finish(); await pending; });
   expect(view.send).toHaveBeenCalledTimes(1);
   expect(view.send.mock.calls[0][0]).toMatchObject({ text: "保留草稿", modelSelection: { provider: "custom:a", model: "model-a" } });
+});
+
+it("invalidateModelOptionsCache() 触发后 GooseComposer 自动丢弃旧快照并重新加载含 google-ai-ultra 的新列表", async () => {
+  const withGoogleUltra: ModelOptionsResult = {
+    providers: [
+      providerA,
+      {
+        slug: "google-ai-ultra",
+        name: "Google AI Ultra",
+        authenticated: true,
+        models: [
+          "gemini-4-hydrogen",
+          "gemini-4-neon",
+          "gemini-4-carbon",
+          "gemini-3.5-flash-lite",
+          "gemini-flash-lite-latest",
+        ],
+      },
+    ],
+  };
+
+  let catalog: ModelOptionsResult = original;
+  const loadOptions = vi.fn(async () => catalog);
+  const client = new QueryClient();
+
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <GooseComposer
+          onSend={vi.fn()}
+          modelPicker={{
+            selected,
+            initialOptions: null,
+            loadOptions,
+            onSelect: vi.fn(),
+          }}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  const trigger = screen.getByRole("button", { name: /模型.*session-override/ });
+  fireEvent.click(trigger);
+  await screen.findByRole("option", { name: "切换到 服务 A 的 model-a" });
+  expect(screen.queryByRole("option", { name: "切换到 Google AI Ultra 的 gemini-4-neon" })).toBeNull();
+  const callsBeforeInvalidate = loadOptions.mock.calls.length;
+
+  // Close picker, authorize OAuth (which invalidates model-options cache), then re-open picker.
+  fireEvent.click(screen.getByRole("button", { name: "关闭模型选择" }));
+  catalog = withGoogleUltra;
+  act(() => {
+    invalidateModelOptionsCache();
+  });
+
+  fireEvent.click(trigger);
+  await screen.findByRole("option", { name: "切换到 Google AI Ultra 的 gemini-4-neon" });
+  expect(loadOptions.mock.calls.length).toBeGreaterThan(callsBeforeInvalidate);
+  expect(screen.getByRole("option", { name: "切换到 Google AI Ultra 的 gemini-4-hydrogen" })).toBeTruthy();
+  expect(screen.getByRole("option", { name: "切换到 Google AI Ultra 的 gemini-4-carbon" })).toBeTruthy();
+  expect(screen.getByRole("option", { name: "切换到 Google AI Ultra 的 gemini-3.5-flash-lite" })).toBeTruthy();
+  expect(screen.getByRole("option", { name: "切换到 Google AI Ultra 的 gemini-flash-lite-latest" })).toBeTruthy();
 });

@@ -11,6 +11,16 @@ interface ModelOptionsCacheEntry {
 }
 
 const cache = new Map<string, ModelOptionsCacheEntry>();
+const invalidationListeners = new Set<(sessionId?: string) => void>();
+
+export function subscribeModelOptionsInvalidation(
+  listener: (sessionId?: string) => void,
+): () => void {
+  invalidationListeners.add(listener);
+  return () => {
+    invalidationListeners.delete(listener);
+  };
+}
 
 function safeScopePart(value: string | undefined | null, fallback: string): string {
   const normalized = (value ?? "").trim();
@@ -34,9 +44,12 @@ function cacheKey(sessionId?: string): string {
 export function invalidateModelOptionsCache(sessionId?: string): void {
   if (sessionId === undefined) {
     cache.clear();
-    return;
+  } else {
+    cache.delete(cacheKey(sessionId));
   }
-  cache.delete(cacheKey(sessionId));
+  for (const listener of [...invalidationListeners]) {
+    listener(sessionId);
+  }
 }
 
 // Reset also cancels a first fetch that has not populated the query yet.

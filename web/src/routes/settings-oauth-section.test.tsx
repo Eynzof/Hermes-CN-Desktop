@@ -11,12 +11,14 @@ const {
   transportDelete,
   openExternalUrl,
   refreshModelOptions,
+  invalidateModelOptionsCache,
 } = vi.hoisted(() => ({
   transportFetch: vi.fn(),
   transportPost: vi.fn(),
   transportDelete: vi.fn(),
   openExternalUrl: vi.fn().mockResolvedValue(undefined),
   refreshModelOptions: vi.fn().mockResolvedValue(undefined),
+  invalidateModelOptionsCache: vi.fn(),
 }));
 
 vi.mock("@/lib/transport", () => ({
@@ -44,6 +46,7 @@ vi.mock("@/hooks/use-profiles", () => ({
 
 vi.mock("@/lib/model-options-cache", () => ({
   refreshModelOptions,
+  invalidateModelOptionsCache,
 }));
 
 function deferred<T>() {
@@ -109,6 +112,7 @@ beforeEach(() => {
   transportDelete.mockReset();
   openExternalUrl.mockClear();
   refreshModelOptions.mockClear();
+  invalidateModelOptionsCache.mockClear();
   transportDelete.mockResolvedValue({ ok: true });
 });
 
@@ -193,11 +197,13 @@ describe("OAuthProvidersSection PKCE loopback flow", () => {
     expect(screen.getByText(/浏览器授权\s*·\s*ultra@example\.com/)).toBeTruthy();
 
     // Cache invalidations ran upon approval.
+    expect(invalidateModelOptionsCache).toHaveBeenCalled();
     expect(refreshModelOptions).toHaveBeenCalledTimes(1);
     expect(resetSpy).toHaveBeenCalledWith({ queryKey: ["nous-portal-models"] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["oauth-providers"] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["config"] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["model-info"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["model-options"] });
 
     // Modal auto-closes after 1.5s, never cancels the approved session, and shows connected status.
     await flush(1500);
@@ -282,7 +288,10 @@ describe("OAuthProvidersSection PKCE loopback flow", () => {
 
     expect(screen.getByText(/登录成功/)).toBeTruthy();
     expect(transportFetch).toHaveBeenCalledWith("/api/providers/oauth?refresh=true");
+    expect(invalidateModelOptionsCache).toHaveBeenCalled();
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["oauth-providers"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["model-info"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["model-options"] });
     expect(refreshModelOptions).toHaveBeenCalledTimes(1);
 
     await flush(1500);

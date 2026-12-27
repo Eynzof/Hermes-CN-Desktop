@@ -13,12 +13,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { SessionsResponse } from "@hermes/protocol";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
-  ChatCopyIcon,
   ChatPreviewRailIcon,
-  ChatSearchIcon,
-  CtrlCheckIcon,
-  ModelBrandIcon,
-  NavAgentIcon,
   SysClockIcon,
 } from "@hermes/icons";
 import {
@@ -49,7 +44,7 @@ import { useCommandsCatalog } from "@/hooks/use-commands-catalog";
 import { useMessageActions } from "@/hooks/use-message-actions";
 import { useCheckpointDrawerState } from "@/hooks/use-checkpoint-drawer-state";
 import { listWorkspaceFsEntries, useWorkspaceGitStatus } from "@/hooks/use-workspace-git-status";
-import { isOpenFindShortcut } from "@/lib/chat-find";
+import { isOpenFindShortcut, stepFindIndex, type FindMatchItem } from "@/lib/chat-find";
 import { registerGlobalShortcut } from "@/lib/shortcut-registry";
 import { detectHostOS } from "@/lib/runtime";
 import { parseSlashExecution } from "@/lib/slash-catalog";
@@ -117,10 +112,16 @@ import { MessageTimeline } from "@/components/chat/message-timeline";
 import { promptNoticesAtom } from "@/stores/prompt-recovery";
 import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
 import { StallNotice } from "@/components/chat/stall-notice";
-import { SubagentPanel, useSessionCliDelegations, useSessionSubagents } from "@/components/chat/subagent-panel";
+import {
+  SubagentChatContext,
+  useSessionCliDelegations,
+  useSessionSubagents,
+  type SubagentChatContextValue,
+} from "@/components/chat/subagent-panel";
 import { CheckpointDrawer } from "@/components/chat/checkpoint-drawer";
 import { RewindConfirmDialog, useRewindConfirmDialog } from "@/components/chat/rewind-confirm-dialog";
 import { PreviewRail } from "@/components/chat/preview-rail/preview-rail";
+import type { PreviewPanel } from "@/lib/preview-rail";
 import { ArtifactChatContext, type ArtifactChatContextValue } from "@/components/artifacts/artifact-card";
 import { activeArtifactSelectionAtom, type ActiveArtifactSelection } from "@/hooks/use-artifacts";
 import {
@@ -205,11 +206,13 @@ export function DetailRoute() {
   // 思考强度是每个对话自己的：先看刚在这个对话里选的，再看会话详情里存的，
   // 没单独设过的看全局配置。
   const [pickedEfforts, setPickedEffort] = useAtom(pickedEffortsAtom);
-  const [sessionIdCopyState, setSessionIdCopyState] = useState<"idle" | "copied" | "error">("idle");
   const [sessionTitleOverrides, setSessionTitleOverrides] = useState(readSessionTitleOverrides);
-  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findActiveIndex, setFindActiveIndex] = useState(0);
+  const [findMatches, setFindMatches] = useState<FindMatchItem[]>([]);
   const [findFocusNonce, setFindFocusNonce] = useState(0);
-  const sessionIdCopyTimer = useRef<number | null>(null);
+  const panelBeforeFindRef = useRef<PreviewPanel | null>(null);
+  const findActive = preview.panel === "find";
   const recoverCompletedTurnFromStoredMessages = useSetAtom(recoverCompletedTurnFromStoredMessagesAtom);
   const appendNotice = useSetAtom(appendNoticeAtom);
   const openPendingMemoryDialog = useSetAtom(openPendingMemoryDialogAtom);
@@ -245,7 +248,6 @@ export function DetailRoute() {
   // 子代理监视（issue #238）：面板按会话 id 读取 subagent 树。store 按事件 session_id
   // (网关会话 id) keyed，故按 detail 解析出的多个候选 id 取首个命中（覆盖 resume 后
   // 持久 id / 网关 id 的形态差异）。
-  const [subagentPanelOpen, setSubagentPanelOpen] = useState(false);
   const subagents = useSessionSubagents([
     runtimeSessionId,
     activeMappedGatewaySessionId,
@@ -260,7 +262,6 @@ export function DetailRoute() {
     taskId,
   ]);
   const subagentActive = activeSubagentCount(subagents) + activeCliDelegationCount(cliDelegations);
-  const subagentTotal = subagents.length + cliDelegations.length;
   const clearFinishedSubagents = useSetAtom(clearFinishedSubagentsAtom);
   const clearFinishedCliDelegations = useSetAtom(clearFinishedCliDelegationsAtom);
   const clearFinishedDelegationRows = useCallback(() => {
@@ -352,7 +353,6 @@ export function DetailRoute() {
   const model = contextSelection?.model;
   const unresolvedModelStatus = status ?? (sessionQuery.isError ? "failed"
     : sessionData || !restSessionId ? "unrecorded" : "loading");
-  const copyableSessionId = sessionData?.id ?? sessionSummary?.id ?? restSessionId ?? taskId ?? "";
 
   // Only Core can establish the directory used by this conversation's tools.
   const storedSession = sessionData ?? sessionSummary;
@@ -472,13 +472,26 @@ export function DetailRoute() {
     }
   }, [urlTaskId, setActiveId, store]);
 
-  const openFindBar = useCallback(() => {
-    setFindOpen(true);
+  const openFindTab = useCallback(() => {
+    if (preview.panel !== "find") {
+      panelBeforeFindRef.current = preview.panel;
+      preview.select("find");
+    }
     setFindFocusNonce((nonce) => nonce + 1);
-  }, []);
+  }, [preview]);
+
+  const closeFindTab = useCallback(() => {
+    if (preview.panel !== "find") return;
+    const previous = panelBeforeFindRef.current;
+    panelBeforeFindRef.current = null;
+    preview.select(previous && previous !== "find" ? previous : null);
+  }, [preview]);
 
   useEffect(() => {
-    setFindOpen(false);
+    setFindQuery("");
+    setFindActiveIndex(0);
+    setFindMatches([]);
+    panelBeforeFindRef.current = null;
   }, [taskId]);
 
   useEffect(() => {
@@ -493,47 +506,18 @@ export function DetailRoute() {
         }
         if (isOpenFindShortcut(event)) {
           event.preventDefault();
-          openFindBar();
+          openFindTab();
           return true;
         }
       },
     });
-  }, [openFindBar, preview.toggle]);
+  }, [openFindTab, preview.toggle]);
 
   useEffect(() => {
     return subscribeSessionUiStateChanges(() => {
       setSessionTitleOverrides(readSessionTitleOverrides());
     });
   }, []);
-
-  useEffect(() => {
-    return () => {
-      if (sessionIdCopyTimer.current !== null) {
-        window.clearTimeout(sessionIdCopyTimer.current);
-      }
-    };
-  }, []);
-
-  const markSessionIdCopyState = useCallback((state: "copied" | "error") => {
-    setSessionIdCopyState(state);
-    if (sessionIdCopyTimer.current !== null) {
-      window.clearTimeout(sessionIdCopyTimer.current);
-    }
-    sessionIdCopyTimer.current = window.setTimeout(() => {
-      setSessionIdCopyState("idle");
-      sessionIdCopyTimer.current = null;
-    }, 2200);
-  }, []);
-
-  const copySessionId = useCallback(async () => {
-    if (!copyableSessionId) return;
-    try {
-      await navigator.clipboard.writeText(copyableSessionId);
-      markSessionIdCopyState("copied");
-    } catch {
-      markSessionIdCopyState("error");
-    }
-  }, [copyableSessionId, markSessionIdCopyState]);
 
   const ensureGatewaySession = useCallback(async (): Promise<string> => {
     if (!taskId) throw new Error("缺少会话 ID");
@@ -647,7 +631,7 @@ export function DetailRoute() {
     gateway,
     ensureGatewaySession,
     onPrefillComposer: prefillComposerText,
-    onBeforeMutate: () => setFindOpen(false),
+    onBeforeMutate: closeFindTab,
     confirmRewind: rewindDialog.ask,
   });
   const onStopRef = useRef<() => Promise<void>>(async () => {});
@@ -985,7 +969,35 @@ export function DetailRoute() {
     removeQueuedPrompt(queueKey, id);
   }, [queueKey]);
 
-  const handleCloseFind = useCallback(() => setFindOpen(false), []);
+  const handleFindQueryChange = useCallback((next: string) => {
+    setFindQuery(next);
+    setFindActiveIndex(0);
+  }, []);
+  const handleFindNext = useCallback(() => {
+    setFindActiveIndex((current) => stepFindIndex(current, findMatches.length, "next"));
+  }, [findMatches.length]);
+  const handleFindPrevious = useCallback(() => {
+    setFindActiveIndex((current) => stepFindIndex(current, findMatches.length, "previous"));
+  }, [findMatches.length]);
+  const handleFindSelectMatch = useCallback((index: number) => {
+    setFindActiveIndex(index);
+  }, []);
+  const handleFindMatchesChange = useCallback((matches: FindMatchItem[]) => {
+    setFindMatches(matches);
+  }, []);
+  const handleFindActiveIndexClamp = useCallback((nextIndex: number) => {
+    setFindActiveIndex(nextIndex);
+  }, []);
+  const timelineFindExternal = useMemo(
+    () => ({
+      active: findActive,
+      query: findQuery,
+      activeIndex: findActiveIndex,
+      onMatchesChange: handleFindMatchesChange,
+      onActiveIndexClamp: handleFindActiveIndexClamp,
+    }),
+    [findActive, findActiveIndex, findQuery, handleFindActiveIndexClamp, handleFindMatchesChange],
+  );
   const timelineMessageActions = useMemo(
     () => ({
       capabilities: messageActions.capabilities,
@@ -1156,6 +1168,13 @@ export function DetailRoute() {
     setActiveArtifact(selection);
     preview.select("artifacts");
   }, [preview, setActiveArtifact]);
+  const openSubagentPanel = useCallback(() => {
+    preview.select("subagents");
+  }, [preview]);
+  const subagentChatContextValue = useMemo<SubagentChatContextValue>(
+    () => ({ openSubagentPanel }),
+    [openSubagentPanel],
+  );
   const artifactChatContextValue = useMemo<ArtifactChatContextValue>(
     () => ({
       sessionId: restSessionId ?? taskId ?? undefined,
@@ -1167,29 +1186,14 @@ export function DetailRoute() {
 
   const isMac = detectHostOS() === "macos";
 
-  const topBarPrefix = chatAgent
+  const topBarSub = chatAgent
     ? `常驻对话 · @${chatAgent.handle}`
     : isOtherProfile
       ? `档案 ${ownerProfile}`
-      : "";
-  const topBarSub = topBarPrefix || model ? (
-    <span className={s.topBarSub}>
-      {topBarPrefix ? <span>{topBarPrefix}</span> : null}
-      {topBarPrefix && model ? <span aria-hidden="true">·</span> : null}
-      {model ? (
-        <span className={s.topBarModelBadge} title={`当前模型 ${model}`}>
-          <ModelBrandIcon
-            model={model}
-            provider={contextSelection?.provider}
-            size={16}
-            className={s.topBarModelIcon}
-            aria-hidden="true"
-          />
-          <span className={s.topBarModelName}>{model}</span>
-        </span>
-      ) : null}
-    </span>
-  ) : undefined;
+      : undefined;
+  const previewToggleTitle = subagentActive > 0
+    ? `${isMac ? "预览面板（⌘B）" : "预览面板（Ctrl+B）"} · ${subagentActive} 个子 Agent 运行中`
+    : (isMac ? "预览面板（⌘B）" : "预览面板（Ctrl+B）");
 
   return (
     <div className={s.page} data-conversation-width={conversationWidthMode} style={pageStyle}>
@@ -1211,15 +1215,7 @@ export function DetailRoute() {
               onChange={setConversationWidthMode}
             />
             <TopBarActionButton
-              onClick={openFindBar}
-              data-active={findOpen ? "true" : undefined}
-              title={isMac ? "查找对话内容（⌘F）" : "查找对话内容（Ctrl+F）"}
-              aria-label="查找对话内容"
-              aria-pressed={findOpen}
-            >
-              <ChatSearchIcon size={12} aria-hidden="true" />
-            </TopBarActionButton>
-            <TopBarActionButton
+              data-icon-only="true"
               onClick={checkpoints.toggle}
               data-active={checkpoints.isOpen ? "true" : undefined}
               title="文件检查点"
@@ -1227,49 +1223,23 @@ export function DetailRoute() {
               aria-pressed={checkpoints.isOpen}
               data-testid="topbar-checkpoints-btn"
             >
-              <SysClockIcon size={12} aria-hidden="true" />
-            </TopBarActionButton>
-            {copyableSessionId ? (
-              <TopBarActionButton
-                onClick={copySessionId}
-                title={`复制会话 ID：${copyableSessionId}`}
-                aria-label={`复制会话 ID ${copyableSessionId}`}
-              >
-                {sessionIdCopyState === "copied" ? (
-                  <CtrlCheckIcon size={12} aria-hidden="true" />
-                ) : (
-                  <ChatCopyIcon size={12} aria-hidden="true" />
-                )}
-                {/* P2-2：会话 ID 是排障信息，平时只留图标（悬停可见），复制后才出字。 */}
-                {sessionIdCopyState === "copied" || sessionIdCopyState === "error" ? (
-                  <span>{sessionIdCopyState === "copied" ? "已复制" : "复制失败"}</span>
-                ) : null}
-              </TopBarActionButton>
-            ) : null}
-            <TopBarActionButton
-              onClick={() => setSubagentPanelOpen((v) => !v)}
-              data-active={subagentPanelOpen ? "true" : undefined}
-              title="子 Agent"
-              aria-label="子 Agent"
-              aria-pressed={subagentPanelOpen}
-            >
-              <NavAgentIcon size={12} aria-hidden="true" />
-              <span>子 Agent</span>
-              {subagentTotal > 0 ? (
-                <span className={s.subagentBadge} data-active={subagentActive > 0 ? "true" : undefined}>
-                  {subagentActive > 0 ? subagentActive : subagentTotal}
-                </span>
-              ) : null}
+              <SysClockIcon size={16} aria-hidden="true" />
             </TopBarActionButton>
             <TopBarActionButton
+              data-icon-only={subagentActive > 0 ? undefined : "true"}
               onClick={preview.toggle}
               data-active={preview.panel ? "true" : undefined}
-              title={isMac ? "预览面板（⌘B）" : "预览面板（Ctrl+B）"}
+              title={previewToggleTitle}
               aria-label="预览面板"
               aria-pressed={Boolean(preview.panel)}
+              data-testid="topbar-preview-rail-btn"
             >
-              <ChatPreviewRailIcon size={12} aria-hidden="true" />
-              <span>预览</span>
+              <ChatPreviewRailIcon size={16} aria-hidden="true" />
+              {subagentActive > 0 ? (
+                <span className={s.subagentBadge} data-active="true" aria-hidden="true">
+                  {subagentActive}
+                </span>
+              ) : null}
             </TopBarActionButton>
             <TopBarActions />
           </>
@@ -1283,37 +1253,37 @@ export function DetailRoute() {
               把滚动定位到底部，避免新会话内容先以上一个会话的滚动位置绘制、再
               在 650ms 的滚动校正窗口里反复跳动（用户感知为"闪烁两下"）。 */}
           <AssistantIdentityContext.Provider value={assistantIdentity}>
-            <ArtifactChatContext.Provider value={artifactChatContextValue}>
-              <MessageTimeline
-              jumpRef={timelineRef}
-              key={`${ownerProfile}:${taskId ?? ""}`}
-              messages={chatMessages}
-              deliveryNotices={deliveryNotices}
-              loading={isLoading && runtime.messages.length === 0}
-              statusMessage={timelineStatus}
-              pendingApproval={
-                pendingApproval || pendingClarification || pendingSecret ? <>
-                  {pendingApproval && <ApprovalCard approval={pendingApproval} profile={ownerProfile} />}
-                  {pendingSecret && <SecretPromptDialog key={pendingSecret.requestId} request={pendingSecret} />}
-                  {pendingClarification && (
-                    <ClarificationDialog
-                      key={`${pendingClarification.requestId}:${Object.keys(pendingClarification.answers ?? {}).length}`}
-                      request={pendingClarification}
-                    />
-                  )}
-                </> : undefined
-              }
-              turnStartedAt={runtimeIsBusy ? runtime.turnStartedAt : undefined}
-              sessionUsage={runtimeIsBusy ? sessionUsage : undefined}
-              progressModel={runtimeIsBusy ? model || undefined : undefined}
-              autoTts={autoTts}
-              onRetryError={runtimeIsBusy ? undefined : retryLastPrompt}
-              findOpen={findOpen}
-              findFocusNonce={findFocusNonce}
-              onCloseFind={handleCloseFind}
-              messageActions={timelineMessageActions}
-            />
-            </ArtifactChatContext.Provider>
+            <SubagentChatContext.Provider value={subagentChatContextValue}>
+              <ArtifactChatContext.Provider value={artifactChatContextValue}>
+                <MessageTimeline
+                  jumpRef={timelineRef}
+                  key={`${ownerProfile}:${taskId ?? ""}`}
+                  messages={chatMessages}
+                  deliveryNotices={deliveryNotices}
+                  loading={isLoading && runtime.messages.length === 0}
+                  statusMessage={timelineStatus}
+                  pendingApproval={
+                    pendingApproval || pendingClarification || pendingSecret ? <>
+                      {pendingApproval && <ApprovalCard approval={pendingApproval} profile={ownerProfile} />}
+                      {pendingSecret && <SecretPromptDialog key={pendingSecret.requestId} request={pendingSecret} />}
+                      {pendingClarification && (
+                        <ClarificationDialog
+                          key={`${pendingClarification.requestId}:${Object.keys(pendingClarification.answers ?? {}).length}`}
+                          request={pendingClarification}
+                        />
+                      )}
+                    </> : undefined
+                  }
+                  turnStartedAt={runtimeIsBusy ? runtime.turnStartedAt : undefined}
+                  sessionUsage={runtimeIsBusy ? sessionUsage : undefined}
+                  progressModel={runtimeIsBusy ? model || undefined : undefined}
+                  autoTts={autoTts}
+                  onRetryError={runtimeIsBusy ? undefined : retryLastPrompt}
+                  findExternal={timelineFindExternal}
+                  messageActions={timelineMessageActions}
+                />
+              </ArtifactChatContext.Provider>
+            </SubagentChatContext.Provider>
           </AssistantIdentityContext.Provider>
           <div className={s.composerArea}>
             <SessionYoloBanner
@@ -1410,15 +1380,25 @@ export function DetailRoute() {
             active={preview.panel}
             onSelect={preview.select}
             onClose={() => preview.select(null)}
-          />
-        ) : null}
-        {subagentPanelOpen ? (
-          <SubagentPanel
-            sessionId={runtimeSessionId || activeMappedGatewaySessionId || usageGatewaySessionId || undefined}
-            subagents={subagents}
-            cliDelegations={cliDelegations}
-            onClose={() => setSubagentPanelOpen(false)}
-            onClearFinished={clearFinishedDelegationRows}
+            subagentTab={{
+              gatewaySessionId: runtimeSessionId || activeMappedGatewaySessionId || usageGatewaySessionId || undefined,
+              subagents,
+              cliDelegations,
+              activeCount: subagentActive,
+              onClearFinished: clearFinishedDelegationRows,
+            }}
+            findTab={{
+              query: findQuery,
+              activeIndex: findActiveIndex,
+              matches: findMatches,
+              assistantName: assistantIdentity?.name ?? assistantDisplayName,
+              focusNonce: findFocusNonce,
+              onQueryChange: handleFindQueryChange,
+              onSelectMatch: handleFindSelectMatch,
+              onNext: handleFindNext,
+              onPrevious: handleFindPrevious,
+              onEscape: closeFindTab,
+            }}
           />
         ) : null}
 

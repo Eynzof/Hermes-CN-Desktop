@@ -1,0 +1,121 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_MESSAGE_ACTION_CAPABILITIES } from "@/lib/message-actions";
+import { MessageTimeline } from "../message-timeline";
+import type { ChatMessage } from "../chat-types";
+import { MessageStatsFooter, computeStatsPopoverPlacement } from "./message-stats";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("computeStatsPopoverPlacement", () => {
+  it("opens above the trigger by default when viewport top space is sufficient", () => {
+    const placement = computeStatsPopoverPlacement(
+      { top: 400, bottom: 424, left: 160, right: 184 },
+      { width: 240, height: 160 },
+      { width: 1280, height: 800 },
+    );
+    expect(placement).toEqual({ top: 232, left: 160, side: "top" });
+  });
+
+  it("flips below the trigger when top space would clip the popover", () => {
+    const placement = computeStatsPopoverPlacement(
+      { top: 72, bottom: 96, left: 120, right: 144 },
+      { width: 240, height: 180 },
+      { width: 1280, height: 800 },
+    );
+    expect(placement).toEqual({ top: 104, left: 120, side: "bottom" });
+  });
+
+  it("clamps horizontal position inside narrow viewports", () => {
+    const placement = computeStatsPopoverPlacement(
+      { top: 320, bottom: 344, left: 360, right: 384 },
+      { width: 260, height: 120 },
+      { width: 420, height: 700 },
+    );
+    expect(placement.left).toBe(152);
+    expect(placement.side).toBe("top");
+  });
+});
+
+describe("MessageStatsFooter Portal & footer layout order", () => {
+  it("renders the stats dialog via document.body portal outside the message row and closes on Escape / outside click", () => {
+    const { container } = render(
+      <div data-testid="row-host">
+        <MessageStatsFooter
+          stats={{
+            model: "gemini-4-neon",
+            durationMs: 897,
+            tokensInput: 120,
+            tokensOutput: 45,
+            tokensTotal: 165,
+            apiCalls: 1,
+            finishReason: "stop",
+          }}
+        />
+      </div>,
+    );
+
+    const toggle = screen.getByRole("button", { name: "查看详细统计" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(toggle);
+    const dialog = screen.getByRole("dialog", { name: "回复详细统计" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(dialog.parentElement).toBe(document.body);
+    expect(container.contains(dialog)).toBe(false);
+    expect(dialog.textContent).toContain("gemini-4-neon");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+    // Re-open and close via outside mousedown
+    fireEvent.click(toggle);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("places ⓘ immediately after always-visible assistant footer controls and before hover actions", () => {
+    const messages: ChatMessage[] = [
+      { id: "u1", rowId: 1, role: "user", createdAt: 1_700_000_000_000, text: "问一个问题" },
+      {
+        id: "a1",
+        rowId: 2,
+        role: "assistant",
+        createdAt: 1_700_000_005_000,
+        status: "complete",
+        text: "这是回答正文",
+        stats: { model: "gemini-4-neon", durationMs: 520, tokensTotal: 420 },
+      },
+    ];
+
+    render(
+      <MemoryRouter>
+        <MessageTimeline
+          messages={messages}
+          messageActions={{
+            capabilities: DEFAULT_MESSAGE_ACTION_CAPABILITIES,
+            onEditResend: vi.fn().mockResolvedValue(true),
+            onRegenerate: vi.fn().mockResolvedValue(true),
+            onFork: vi.fn().mockResolvedValue("fork-1"),
+            onRewind: vi.fn().mockResolvedValue(true),
+          }}
+        />
+      </MemoryRouter>,
+    );
+
+    const infoBtn = screen.getByRole("button", { name: "查看详细统计" });
+    const regenBtn = screen.getByRole("button", { name: "重新生成" });
+    const readBtn = screen.getByRole("button", { name: "朗读" });
+
+    // DOM order: 朗读 -> ⓘ -> 重新生成 (hover actions come AFTER ⓘ so resting state has zero gap)
+    expect(readBtn.compareDocumentPosition(infoBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(infoBtn.compareDocumentPosition(regenBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});

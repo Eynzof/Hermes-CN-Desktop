@@ -1,6 +1,6 @@
 import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useActiveProfileName } from "@/hooks/use-profiles";
-import { refreshModelOptions } from "@/lib/model-options-cache";
+import { invalidateModelOptionsCache, refreshModelOptions } from "@/lib/model-options-cache";
 import { fetchJSON, postJSON, deleteJSON } from "@/lib/transport";
 import {
   OAuthProvidersResponse,
@@ -71,12 +71,14 @@ async function refreshAfterOAuthChange(
       // Fall back to regular query invalidation below.
     }
   }
+  invalidateModelOptionsCache();
   await Promise.all([
     refreshModelOptions(client),
     client.resetQueries({ queryKey: ["nous-portal-models"] }),
     client.invalidateQueries({ queryKey: ["oauth-providers"] }),
     client.invalidateQueries({ queryKey: ["config"] }),
     client.invalidateQueries({ queryKey: ["model-info"] }),
+    client.invalidateQueries({ queryKey: ["model-options"] }),
   ]);
 }
 

@@ -19,6 +19,7 @@ import { truncateMiddle } from "@/lib/truncate-middle";
 import type { ChatToolItem } from "./chat-types";
 import { groupConsecutiveTools, groupElapsedMs } from "./group-tools";
 import { MessageImage } from "./message-image";
+import { useSubagentChat } from "./subagent-panel";
 import { summarizeToolActivity } from "./tool-activity";
 import {
   formatToolCallDetail,
@@ -180,6 +181,7 @@ function DetailCodeSection({
 }
 
 function ToolRow({ tool }: { tool: ChatToolItem }) {
+  const subagentChat = useSubagentChat();
   const [open, setOpen] = useState(tool.status === "error");
   const [elapsed, setElapsed] = useState(() =>
     tool.status === "running" ? Math.max(0, Date.now() - tool.startedAt) : 0,
@@ -211,37 +213,51 @@ function ToolRow({ tool }: { tool: ChatToolItem }) {
   const hasImages = Boolean(tool.images?.length);
   const statusDot =
     tool.status === "running" || tool.status === "error" ? tool.status : undefined;
+  const showSubagentEntry = semantic.kind === "agent" && Boolean(subagentChat);
 
   return (
     <div className={s.toolItem} data-status={tool.status}>
-      <button
-        type="button"
-        className={s.toolRow}
-        onClick={() => setOpen((value) => !value)}
-        disabled={!detail.hasDetail}
-        aria-expanded={detail.hasDetail ? open : undefined}
-        data-open={open}
-      >
-        <span className={s.toolIconWrap} data-status={tool.status}>
-          {open && detail.hasDetail ? (
-            <CtrlChevronRightIcon className={s.chevron} size={12} aria-hidden="true" />
-          ) : statusDot ? (
-            <span className={s.statusMicroDot} data-status={statusDot} />
-          ) : (
-            <ToolCategoryIcon kind={semantic.kind} />
-          )}
-        </span>
-        <span className={s.toolAction}>{semantic.label}</span>
-        {rowSummary ? (
-          <>
-            <span className={s.sep} aria-hidden="true">·</span>
-            <span className={s.toolSummaryText} title={rowSummary}>
-              {truncateMiddle(rowSummary, 84)}
-            </span>
-          </>
+      <div className={s.toolRowLine}>
+        <button
+          type="button"
+          className={s.toolRow}
+          onClick={() => setOpen((value) => !value)}
+          disabled={!detail.hasDetail}
+          aria-expanded={detail.hasDetail ? open : undefined}
+          data-open={open}
+        >
+          <span className={s.toolIconWrap} data-status={tool.status}>
+            {open && detail.hasDetail ? (
+              <CtrlChevronRightIcon className={s.chevron} size={12} aria-hidden="true" />
+            ) : statusDot ? (
+              <span className={s.statusMicroDot} data-status={statusDot} />
+            ) : (
+              <ToolCategoryIcon kind={semantic.kind} />
+            )}
+          </span>
+          <span className={s.toolAction}>{semantic.label}</span>
+          {rowSummary ? (
+            <>
+              <span className={s.sep} aria-hidden="true">·</span>
+              <span className={s.toolSummaryText} title={rowSummary}>
+                {truncateMiddle(rowSummary, 84)}
+              </span>
+            </>
+          ) : null}
+          {elapsedLabel ? <span className={s.elapsed}>{elapsedLabel}</span> : null}
+        </button>
+        {showSubagentEntry ? (
+          <button
+            type="button"
+            className={s.subagentJumpBtn}
+            onClick={() => subagentChat?.openSubagentPanel()}
+            title="打开右侧子 Agent 标签查看实时进展"
+          >
+            <NavAgentIcon size={12} aria-hidden="true" />
+            <span>查看子 Agent</span>
+          </button>
         ) : null}
-        {elapsedLabel ? <span className={s.elapsed}>{elapsedLabel}</span> : null}
-      </button>
+      </div>
 
       {open && detail.hasDetail ? (
         <div className={s.detailCard} data-error={tool.status === "error" || Boolean(detail.errorMessage) ? "true" : undefined}>
@@ -369,9 +385,14 @@ function ActivityDetails({ entries }: { entries: ActivityEntry[] }) {
  * 明细。默认只露出摘要；失败的工具即使折叠也逐条显示错误，不会被藏起来。
  */
 export function ToolActivity({ entries }: { entries: ActivityEntry[] }) {
+  const subagentChat = useSubagentChat();
   const tools = useMemo(
     () => entries.flatMap((entry) => (entry.kind === "tool" ? [entry.tool] : [])),
     [entries],
+  );
+  const hasAgentTool = useMemo(
+    () => tools.some((tool) => toolSemanticMeta(tool.name).kind === "agent"),
+    [tools],
   );
   const hasRunning = tools.some((tool) => tool.status === "running");
   const [open, setOpen] = useState(false);
@@ -394,33 +415,46 @@ export function ToolActivity({ entries }: { entries: ActivityEntry[] }) {
 
   return (
     <div className={s.activity} data-status={summary.status}>
-      <button
-        type="button"
-        className={s.activitySummary}
-        onClick={() => setOpen((value) => !value)}
-        aria-expanded={open}
-        data-open={open}
-      >
-        <CtrlChevronRightIcon
-          className={s.chevron}
-          size={12}
-          aria-hidden="true"
-        />
-        {showDot ? <span className={s.statusMicroDot} data-status={summary.status} /> : null}
-        <span className={s.activityLabel}>{summary.label}</span>
-        {summary.meta ? (
-          <>
-            <span className={s.sep} aria-hidden="true">·</span>
-            <span className={s.activityMeta}>{summary.meta}</span>
-          </>
+      <div className={s.activityHeader}>
+        <button
+          type="button"
+          className={s.activitySummary}
+          onClick={() => setOpen((value) => !value)}
+          aria-expanded={open}
+          data-open={open}
+        >
+          <CtrlChevronRightIcon
+            className={s.chevron}
+            size={12}
+            aria-hidden="true"
+          />
+          {showDot ? <span className={s.statusMicroDot} data-status={summary.status} /> : null}
+          <span className={s.activityLabel}>{summary.label}</span>
+          {summary.meta ? (
+            <>
+              <span className={s.sep} aria-hidden="true">·</span>
+              <span className={s.activityMeta}>{summary.meta}</span>
+            </>
+          ) : null}
+          {elapsedLabel ? (
+            <>
+              <span className={s.sep} aria-hidden="true">·</span>
+              <span className={s.elapsed}>{elapsedLabel}</span>
+            </>
+          ) : null}
+        </button>
+        {hasAgentTool && subagentChat ? (
+          <button
+            type="button"
+            className={s.subagentJumpBtn}
+            onClick={subagentChat.openSubagentPanel}
+            title="打开右侧子 Agent 标签查看实时进展"
+          >
+            <NavAgentIcon size={12} aria-hidden="true" />
+            <span>查看子 Agent</span>
+          </button>
         ) : null}
-        {elapsedLabel ? (
-          <>
-            <span className={s.sep} aria-hidden="true">·</span>
-            <span className={s.elapsed}>{elapsedLabel}</span>
-          </>
-        ) : null}
-      </button>
+      </div>
       {!open && shownErrors.length ? (
         <div className={s.activityErrors} role="alert">
           {shownErrors.map((item, index) => (

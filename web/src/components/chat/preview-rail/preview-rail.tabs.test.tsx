@@ -1,0 +1,189 @@
+// @vitest-environment jsdom
+import { useState } from "react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ConfirmProvider } from "@/lib/use-confirm";
+import { stepFindIndex, type FindMatchItem } from "@/lib/chat-find";
+import type { ChatMessage } from "../chat-types";
+import { MessageTimeline } from "../message-timeline";
+import { SubagentChatContext } from "../subagent-panel";
+import { CliDelegationCard } from "../cli-delegation-card";
+import { ToolActivity } from "../tool-trace";
+import { PreviewRail } from "./preview-rail";
+
+afterEach(() => {
+  cleanup();
+  delete window.__HERMES_RUNTIME__;
+});
+
+const messages: ChatMessage[] = [
+  { id: "u1", role: "user", createdAt: 1, text: "帮我查一下 Hermes 认证配置" },
+  {
+    id: "a1",
+    role: "assistant",
+    createdAt: 2,
+    status: "complete",
+    text: "Hermes 使用 token 鉴权，hermes 网关会自动刷新。",
+  },
+];
+
+function IntegratedFindHarness({
+  initialTab = "find",
+}: {
+  initialTab?: "files" | "subagents" | "find";
+}) {
+  const [tab, setTab] = useState<"files" | "subagents" | "find" | null>(initialTab);
+  const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [matches, setMatches] = useState<FindMatchItem[]>([]);
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+  return (
+    <QueryClientProvider client={qc}>
+      <MemoryRouter>
+        <ConfirmProvider>
+          <MessageTimeline
+            messages={messages}
+            findExternal={{
+              active: tab === "find",
+              query,
+              activeIndex,
+              onMatchesChange: setMatches,
+              onActiveIndexClamp: setActiveIndex,
+            }}
+          />
+          {tab ? (
+            <PreviewRail
+              sessionId="sess-1"
+              workspaceRoot=""
+              active={tab}
+              onSelect={(next) => setTab(next as "files" | "subagents" | "find")}
+              onClose={() => setTab(null)}
+              subagentTab={{
+                gatewaySessionId: "gw-1",
+                subagents: [
+                  {
+                    id: "sub-1",
+                    parentId: null,
+                    goal: "分析缓存失效原因",
+                    status: "running",
+                    startedAt: 1,
+                    updatedAt: 2,
+                    taskCount: 1,
+                    taskIndex: 0,
+                    filesRead: [],
+                    filesWritten: [],
+                    stream: [],
+                  },
+                ],
+                cliDelegations: [],
+                activeCount: 1,
+                onClearFinished: vi.fn(),
+              }}
+              findTab={{
+                query,
+                activeIndex,
+                matches,
+                assistantName: "Hermes",
+                onQueryChange: (next) => {
+                  setQuery(next);
+                  setActiveIndex(0);
+                },
+                onSelectMatch: setActiveIndex,
+                onNext: () => setActiveIndex((i) => stepFindIndex(i, matches.length, "next")),
+                onPrevious: () => setActiveIndex((i) => stepFindIndex(i, matches.length, "previous")),
+                onEscape: () => setTab(null),
+              }}
+            />
+          ) : null}
+        </ConfirmProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+}
+
+describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
+  it("embeds Find inside PreviewRail without rendering a floating timeline FindBar and syncs marks & result jumps", () => {
+    const { container } = render(<IntegratedFindHarness initialTab="find" />);
+
+    expect(screen.queryByTestId("chat-find-bar")).toBeNull();
+    expect(screen.getByTestId("preview-rail-find-tab")).toBeTruthy();
+
+    const input = screen.getByRole("textbox", { name: "查找当前对话内容" });
+    fireEvent.change(input, { target: { value: "hermes" } });
+
+    expect(screen.getByRole("status").textContent).toBe("第 1 / 共 3 处");
+    const marks = container.querySelectorAll('mark[data-find-match="true"]');
+    expect(marks).toHaveLength(3);
+    expect(marks[0]?.getAttribute("data-find-active")).toBe("true");
+
+    const options = screen.getAllByRole("option");
+    expect(options).toHaveLength(3);
+    fireEvent.click(options[2]!);
+    expect(screen.getByRole("status").textContent).toBe("第 3 / 共 3 处");
+    expect(marks[2]?.getAttribute("data-find-active")).toBe("true");
+
+    // Switching to 子 Agent tab clears timeline highlights cleanly and renders active subagents + badge.
+    const subagentTab = screen.getByRole("tab", { name: "子 Agent" });
+    expect(screen.getByTestId("preview-rail-subagent-badge").textContent).toBe("1");
+    fireEvent.click(subagentTab);
+
+    expect(container.querySelectorAll('mark[data-find-match="true"]')).toHaveLength(0);
+    expect(screen.getByTestId("preview-rail-subagents-tab")).toBeTruthy();
+    expect(screen.getByText("分析缓存失效原因")).toBeTruthy();
+  });
+
+  it("keeps 子 Agent and 查找 tabs enabled in remote mode while local-only tabs remain disabled", () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "web",
+      connectionMode: "remote",
+      backendReady: true,
+    };
+
+    render(<IntegratedFindHarness initialTab="subagents" />);
+    expect((screen.getByRole("tab", { name: "文件" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("tab", { name: "子 Agent" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("tab", { name: "查找" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("opens right panel 子 Agent tab when clicking message-stream subagent entries", () => {
+    const openSubagentPanel = vi.fn();
+    render(
+      <SubagentChatContext.Provider value={{ openSubagentPanel }}>
+        <ToolActivity
+          entries={[
+            {
+              kind: "tool",
+              tool: {
+                tool_id: "delegate-1",
+                name: "delegate_task",
+                status: "running",
+                startedAt: 1,
+                arguments: { goal: "排查问题" },
+              },
+            },
+          ]}
+        />
+        <CliDelegationCard
+          entry={{
+            id: "cli-1",
+            agent: "codex",
+            origin: "events",
+            execution: "foreground",
+            status: "running",
+            promptExcerpt: "修复单测",
+            startedAt: 1,
+            outputTail: "",
+            timeline: [],
+          }}
+        />
+      </SubagentChatContext.Provider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "查看子 Agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "在子 Agent 面板查看" }));
+    expect(openSubagentPanel).toHaveBeenCalledTimes(2);
+  });
+});
