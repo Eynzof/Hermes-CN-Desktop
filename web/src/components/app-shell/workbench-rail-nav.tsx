@@ -138,7 +138,7 @@ function SortableRailButton({
         onFocus={onPreload}
         data-no-drag
       >
-        <Icon size={16} aria-hidden="true" />
+        <Icon size={20} aria-hidden="true" />
         <span className={s.railBtnLabel} aria-hidden="true">
           {item.label}
         </span>
@@ -372,7 +372,7 @@ export function WorkbenchRailNav({
             }
             aria-hidden="true"
           >
-            <ImResetIcon size={16} />
+            <ImResetIcon size={20} />
           </span>
           <span className={s.railBtnLabel} aria-hidden="true">
             重启

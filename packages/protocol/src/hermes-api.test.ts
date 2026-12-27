@@ -1036,6 +1036,52 @@ describe("MoaConfigResponse schema", () => {
     const parsed = MoaConfigResponse.parse({ ok: true, ...normalized });
     expect(parsed.presets.default.max_tokens).toBe(4096);
   });
+
+  it("parses real Core v1.0.3 /api/model/moa payloads omitting max_tokens", () => {
+    const coreV103 = {
+      default_preset: "default",
+      active_preset: "",
+      presets: {
+        default: {
+          enabled: true,
+          reference_models: [
+            { enabled: true, provider: "openrouter", model: "openai/gpt-5.4" },
+            { enabled: true, provider: "openrouter", model: "deepseek/deepseek-v4-pro" },
+          ],
+          aggregator: { provider: "openrouter", model: "anthropic/claude-opus-4.8" },
+          reference_temperature: null,
+          aggregator_temperature: null,
+          reference_timeout: null,
+          degraded_reference_policy: "loud",
+          fanout: "user_turn",
+        },
+        review: {
+          enabled: true,
+          reference_models: [{ enabled: true, provider: "openai-codex", model: "gpt-5.5" }],
+          aggregator: { provider: "openrouter", model: "anthropic/claude-opus-4.8" },
+          reference_temperature: 0.2,
+          aggregator_temperature: 0.1,
+          reference_timeout: 180,
+          degraded_reference_policy: "silent",
+          fanout: "every_n:3",
+        },
+      },
+      reference_models: [{ enabled: true, provider: "openrouter", model: "openai/gpt-5.4" }],
+      aggregator: { provider: "openrouter", model: "anthropic/claude-opus-4.8" },
+      reference_timeout: null,
+      degraded_reference_policy: "loud",
+      fanout: "user_turn",
+      enabled: true,
+    };
+
+    const parsed = MoaConfigResponse.parse(coreV103);
+    expect(parsed.presets.default.max_tokens).toBeUndefined();
+    expect(parsed.presets.default.reference_timeout).toBeNull();
+    expect(parsed.presets.default.degraded_reference_policy).toBe("loud");
+    expect(parsed.presets.default.fanout).toBe("user_turn");
+    expect(parsed.presets.review.reference_timeout).toBe(180);
+    expect(parsed.presets.review.degraded_reference_policy).toBe("silent");
+  });
 });
 
 describe("OAuth PKCE protocol schemas", () => {

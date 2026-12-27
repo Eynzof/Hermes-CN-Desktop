@@ -118,15 +118,15 @@
 }
 
 .dot[data-size="sm"] {
-  --h-status-dot-size: 8px;
+  --h-status-dot-size: 6px;
 }
 
 .dot[data-size="md"] {
-  --h-status-dot-size: 8px;
+  --h-status-dot-size: 6px;
 }
 
 .dot[data-size="lg"] {
-  --h-status-dot-size: 8px;
+  --h-status-dot-size: 6px;
 }
 
 .dot[data-tone="accent"] {
@@ -140,17 +140,17 @@
 .dot[data-tone="success"],
 .dot[data-tone="ok"],
 .dot[data-tone="live"] {
-  --h-status-dot-color: var(--h-color-success-fg);
+  --h-status-dot-color: var(--h-status-success-dot, var(--h-color-success-fg));
 }
 
 .dot[data-tone="warning"],
 .dot[data-tone="warn"] {
-  --h-status-dot-color: var(--h-color-warning-fg);
+  --h-status-dot-color: var(--h-status-warning-dot, var(--h-color-warning-fg));
 }
 
 .dot[data-tone="danger"],
 .dot[data-tone="err"] {
-  --h-status-dot-color: var(--h-color-danger-fg);
+  --h-status-dot-color: var(--h-status-danger-dot, var(--h-color-danger-fg));
 }
 
 .dot[data-tone="live"]::before {

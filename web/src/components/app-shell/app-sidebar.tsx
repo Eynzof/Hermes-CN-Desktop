@@ -53,13 +53,11 @@ export function AppSidebar() {
       <div
         className={s.sidebarTopStrip}
         data-testid="shell-sidebar-top-strip"
-        data-tauri-drag-region
         data-window-drag
       >
         <div
           className={s.trafficLightZone}
           data-testid="shell-traffic-light-zone"
-          data-tauri-drag-region
           aria-hidden="true"
         />
         <ShellBrandHeader />

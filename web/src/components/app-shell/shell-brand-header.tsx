@@ -72,7 +72,6 @@ export function ShellBrandHeader() {
     <div
       className={s.header}
       data-testid="shell-brand-header"
-      data-tauri-drag-region
       data-window-drag
     >
       <a

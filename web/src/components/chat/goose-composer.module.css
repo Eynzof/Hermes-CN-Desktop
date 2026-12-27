@@ -2012,10 +2012,10 @@ button.toolButton:hover:not(:disabled),
 }
 
 .liveDot {
-  width: 8px;
-  height: 8px;
+  width: var(--h-status-dot-size);
+  height: var(--h-status-dot-size);
   border-radius: 50%;
-  background: var(--h-ok);
+  background: var(--h-status-success-dot);
 }
 
 @keyframes pulse {

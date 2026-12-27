@@ -39,8 +39,11 @@
   /* Operational status contract: green = normal, amber = warning/attention,
      red = error/danger, blue = informational notice. Structural UI remains achromatic. */
   --h-status-success: var(--h-ok);
+  --h-status-success-dot: var(--h-ok-dot);
   --h-status-warning: var(--h-warn);
+  --h-status-warning-dot: var(--h-warn-dot);
   --h-status-danger: var(--h-err);
+  --h-status-danger-dot: var(--h-err-dot);
   --h-status-info: var(--h-info);
 
   --h-color-success-bg: var(--h-ok-soft);
@@ -69,15 +72,15 @@
   --h-focus-ring-danger: none;
 
   /* Session 5-state semantic status icon & metadata tokens (light themes). */
-  --h-session-status-needs-human: #d97706;
-  --h-session-status-needs-human-tint: rgba(217, 119, 6, 0.12);
-  --h-session-status-needs-human-text: #b45309;
+  --h-session-status-needs-human: #f59e0b;
+  --h-session-status-needs-human-tint: rgba(245, 158, 11, 0.12);
+  --h-session-status-needs-human-text: #d97706;
   --h-session-status-running: #2563eb;
   --h-session-status-running-text: #2563eb;
   --h-session-status-waiting: #71717a;
   --h-session-status-waiting-tint: rgba(113, 113, 122, 0.1);
-  --h-session-status-error: #dc2626;
-  --h-session-status-error-tint: rgba(220, 38, 38, 0.1);
+  --h-session-status-error: #ef4444;
+  --h-session-status-error-tint: rgba(239, 68, 68, 0.1);
   --h-session-status-error-text: #dc2626;
   --h-session-status-completed: #9ca3af;
   --h-session-status-completed-tint: rgba(156, 163, 175, 0.1);
@@ -89,8 +92,26 @@
   --h-session-status-action-border: #d4d4d8;
   --h-session-status-action-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 
-  /* Virtual session folder dot & icon palette (light themes). */
-  --h-folder-color-neutral: #71717a;
+  /* High-contrast dual-rail sidebar typography & icon palette (light themes). */
+  --h-sidebar-fg: #27272a;
+  --h-sidebar-fg-muted: #3f3f46;
+  --h-sidebar-fg-active: #09090b;
+
+  /* Global 4px ultra-thin scrollbar tokens (light themes). */
+  --h-scrollbar-thumb: rgba(0, 0, 0, 0.18);
+  --h-scrollbar-thumb-hover: rgba(0, 0, 0, 0.32);
+
+  /* User chat message bubble tokens (vibrant cobalt blue, light themes). */
+  --h-user-bubble-bg: #1d67f2;
+  --h-user-bubble-fg: #ffffff;
+  --h-user-bubble-code-bg: rgba(255, 255, 255, 0.18);
+  --h-user-bubble-code-border: rgba(255, 255, 255, 0.28);
+  --h-user-bubble-link: #ffffff;
+  --h-user-bubble-selection-bg: rgba(255, 255, 255, 0.32);
+  --h-user-bubble-selection-fg: #ffffff;
+
+  /* Virtual session folder icon palette (light themes). */
+  --h-folder-color-neutral: #52525b;
   --h-folder-color-blue: #2563eb;
   --h-folder-color-green: #16a34a;
   --h-folder-color-amber: #d97706;
@@ -134,7 +155,25 @@
   --h-session-status-action-border: #3f3f46;
   --h-session-status-action-shadow: none;
 
-  /* Virtual session folder dot & icon palette (dark themes). */
+  /* High-contrast dual-rail sidebar typography & icon palette (dark themes). */
+  --h-sidebar-fg: #e4e4e7;
+  --h-sidebar-fg-muted: #d4d4d8;
+  --h-sidebar-fg-active: #ffffff;
+
+  /* Global 4px ultra-thin scrollbar tokens (dark themes). */
+  --h-scrollbar-thumb: rgba(255, 255, 255, 0.18);
+  --h-scrollbar-thumb-hover: rgba(255, 255, 255, 0.34);
+
+  /* User chat message bubble tokens (vibrant cobalt blue, dark themes). */
+  --h-user-bubble-bg: #2563eb;
+  --h-user-bubble-fg: #ffffff;
+  --h-user-bubble-code-bg: rgba(255, 255, 255, 0.18);
+  --h-user-bubble-code-border: rgba(255, 255, 255, 0.28);
+  --h-user-bubble-link: #ffffff;
+  --h-user-bubble-selection-bg: rgba(255, 255, 255, 0.34);
+  --h-user-bubble-selection-fg: #ffffff;
+
+  /* Virtual session folder icon palette (dark themes). */
   --h-folder-color-neutral: #a1a1aa;
   --h-folder-color-blue: #60a5fa;
   --h-folder-color-green: #34d399;

@@ -22,6 +22,7 @@
   --h-r-md: var(--h-radius-md);
   --h-r-lg: var(--h-radius-lg);
   --h-r-xl: var(--h-radius-xl);
+  --h-r-bubble: var(--h-radius-bubble);
   --h-r-pill: var(--h-radius-pill);
 }
 
@@ -30,10 +31,10 @@
   --h-topbar-h: 48px;
   --h-shell-top-strip-h: 44px;
   --h-statusbar-h: 28px;
-  --h-sidebar-w: 248px;
-  --h-workbench-rail-w: 64px;
-  --h-workbench-pane-w: 320px;
-  --h-workbench-sidebar-w: 384px;
+  --h-sidebar-w: 288px;
+  --h-workbench-rail-w: 72px;
+  --h-workbench-pane-w: 288px;
+  --h-workbench-sidebar-w: 360px;
   --h-floating-toolbar-w: 220px;
   --h-tab-h: 36px;
   --h-page-content-max-width: 1120px;

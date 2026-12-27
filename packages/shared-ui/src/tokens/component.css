@@ -38,7 +38,7 @@
   --h-switch-width: 32px;
   --h-switch-height: 20px;
   --h-switch-thumb-size: 12px;
-  --h-status-dot-size: 8px;
+  --h-status-dot-size: 6px;
 
   /* Disable synthetic text-stroke thickening; active controls rely on fill & weight. */
   --h-active-text-stroke: 0 currentColor;

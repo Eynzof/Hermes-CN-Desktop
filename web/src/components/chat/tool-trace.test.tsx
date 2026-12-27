@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatToolItem } from "./chat-types";
+import { SystemNoticeText } from "./timeline/message-blocks";
 import { ReasoningBlock, ToolActivity } from "./tool-trace";
 
 afterEach(cleanup);
@@ -117,5 +118,62 @@ describe("ToolActivity (DSH Harness style)", () => {
     fireEvent.click(expandBtn);
     expect(screen.getByText(/line-30/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "收起输出" })).toBeTruthy();
+  });
+
+  it("keeps a single persistent chevron icon on L1 and L2 tool rows and smoothly toggles collapsible containers", () => {
+    const { container } = render(
+      <ToolActivity
+        entries={[
+          {
+            kind: "tool",
+            tool: makeTool({
+              tool_id: "t1",
+              name: "terminal",
+              arguments: { command: "echo hello" },
+              summary: JSON.stringify({ output: "hello\n", exit_code: 0 }),
+            }),
+          },
+        ]}
+      />,
+    );
+
+    const summaryBtn = screen.getByRole("button", { name: /运行了终端命令/ });
+    const l1ChevronBefore = summaryBtn.querySelector('[data-hermes-icon="ctrl-chevron-right"]');
+    expect(l1ChevronBefore).not.toBeNull();
+
+    fireEvent.click(summaryBtn);
+    expect(summaryBtn.getAttribute("data-open")).toBe("true");
+    // Same SVG node stays mounted for CSS rotation transition
+    expect(summaryBtn.querySelector('[data-hermes-icon="ctrl-chevron-right"]')).toBe(l1ChevronBefore);
+
+    const cmdRow = screen.getByRole("button", { name: /运行命令/ });
+    const l2ChevronBefore = cmdRow.querySelector('[data-hermes-icon="ctrl-chevron-right"]');
+    expect(l2ChevronBefore).not.toBeNull();
+
+    fireEvent.click(cmdRow);
+    expect(cmdRow.getAttribute("data-open")).toBe("true");
+    expect(cmdRow.querySelector('[data-hermes-icon="ctrl-chevron-right"]')).toBe(l2ChevronBefore);
+
+    // Collapsing keeps the collapse grid mounted and flips data-open="false" for smooth slide-up
+    fireEvent.click(cmdRow);
+    expect(cmdRow.getAttribute("data-open")).toBe("false");
+    expect(container.querySelector('[data-open="false"]')).not.toBeNull();
+  });
+});
+
+describe("SystemNoticeText smooth expand/collapse", () => {
+  it("anchors the first line and expands the rest inside a smooth collapsible container", () => {
+    const body = Array.from({ length: 12 }, (_, i) => `detail line ${i + 1} with extended diagnostic output`).join("\n");
+    const notice = `后台进程通知: proc_dc6cb6ac1768 completed normally (exit code 0).\n${body}`;
+
+    render(<SystemNoticeText text={notice} />);
+    expect(screen.getByText("后台进程通知: proc_dc6cb6ac1768 completed normally (exit code 0).")).toBeTruthy();
+    expect(screen.queryByText(/detail line 12/)).toBeNull();
+
+    const toggle = screen.getByRole("button", { name: /展开全文/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText(/detail line 12/)).toBeTruthy();
   });
 });

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { useAtomValue } from "jotai";
+import { CtrlChevronRightIcon } from "@hermes/icons";
 import type { SessionUsageResult } from "@hermes/protocol";
 import { showReasoningAtom } from "@/stores/ui";
 import { cliDelegationsByToolIdAtom } from "@/stores/cli-delegations";
@@ -10,8 +11,9 @@ import type { ChatMessage } from "../chat-types";
 import { CliDelegationCard, entryFromChatTool } from "../cli-delegation-card";
 import { MessageImage } from "../message-image";
 import { MessageText } from "../message-text";
-import { ReasoningBlock, ToolActivity, type ActivityEntry } from "../tool-trace";
+import { ReasoningBlock, SmoothCollapse, ToolActivity, type ActivityEntry } from "../tool-trace";
 import s from "../message-timeline.module.css";
+import b from "./message-bubble.module.css";
 
 const PROGRESS_TRANSLATIONS: Record<string, string> = {
   analyzing: "分析中",
@@ -126,18 +128,19 @@ function MoaReferenceBlock({
     <div className={s.reasoning}>
       <button
         type="button"
-        className={s.disclosure}
+        className={`${s.disclosure} ${b.moaTrigger}`}
         onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
         data-open={open}
       >
-        <span className={s.chevron}>›</span>
+        <CtrlChevronRightIcon className={b.moaChevron} size={12} aria-hidden="true" />
         <span>{`参考模型 ${label}${position}`}</span>
       </button>
-      {open ? (
+      <SmoothCollapse open={open}>
         <div className={s.moaReferenceBody}>
           <MessageText text={text} />
         </div>
-      ) : null}
+      </SmoothCollapse>
     </div>
   );
 }
@@ -157,17 +160,34 @@ export function SystemNoticeText({ text }: { text: string }) {
   if (text.length <= SYSTEM_NOTICE_COLLAPSE_THRESHOLD) {
     return <div className={s.systemNoticeText}>{text}</div>;
   }
-  const firstLine = text.split("\n")[0] ?? text;
-  const summary =
-    firstLine.length > SYSTEM_NOTICE_SUMMARY_MAX
-      ? `${firstLine.slice(0, SYSTEM_NOTICE_SUMMARY_MAX)}…`
-      : firstLine;
+  const newlineIndex = text.indexOf("\n");
+  const firstLine = newlineIndex >= 0 ? text.slice(0, newlineIndex) : text;
+  const firstLineFits = firstLine.length <= SYSTEM_NOTICE_SUMMARY_MAX;
+  const leadText = firstLineFits
+    ? firstLine
+    : open
+      ? text.slice(0, SYSTEM_NOTICE_SUMMARY_MAX)
+      : `${firstLine.slice(0, SYSTEM_NOTICE_SUMMARY_MAX)}…`;
+  const remainder = firstLineFits
+    ? newlineIndex >= 0
+      ? text.slice(newlineIndex + 1)
+      : ""
+    : text.slice(SYSTEM_NOTICE_SUMMARY_MAX);
+
   return (
     <>
-      <div className={s.systemNoticeText}>{open ? text : summary}</div>
+      <div className={s.systemNoticeText}>{leadText}</div>
+      {remainder ? (
+        <SmoothCollapse open={open}>
+          <div className={firstLineFits ? `${s.systemNoticeText} ${b.noticeExtraText}` : s.systemNoticeText}>
+            {remainder}
+          </div>
+        </SmoothCollapse>
+      ) : null}
       <button
         type="button"
         className={s.systemNoticeToggle}
+        aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >
         {open ? "收起" : `展开全文（${formatNoticeLength(text.length)}）`}

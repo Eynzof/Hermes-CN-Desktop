@@ -58,8 +58,8 @@
 }
 
 .pulseDot {
-  width: 8px;
-  height: 8px;
+  width: var(--h-status-dot-size);
+  height: var(--h-status-dot-size);
   border-radius: 50%;
   background: var(--h-session-status-running);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--h-session-status-running) 22%, transparent);

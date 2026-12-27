@@ -22,6 +22,7 @@ const layoutToken = /^--.*(?:space|gap|pad|width|height|radius|offset|inset|row|
 const ALLOWED_RADIUS_VAR = /^var\(--h-(?:radius-[\w-]+|r-[\w-]+|[\w-]+-radius)\)$/;
 const ALLOWED_RADIUS_CSS_LITERAL = /^(?:0|0px|4px|6px|8px|10px|12px|50%|9999px)$/;
 const ALLOWED_RADIUS_JS_NUMBER = /^(?:0|4|6|8|10|12|9999)$/;
+const ALLOWED_BUBBLE_RADIUS_TOKEN = /^--h-radius-bubble$/;
 
 export function isAllowedRadiusValue(value, { allowUnitlessNumber = false } = {}) {
   const cleaned = String(value)
@@ -46,6 +47,7 @@ export function checkCssSource(source, file = "<inline>") {
     const [whole, name, value] = match;
     if (!layoutToken.test(name) || /font-size|line-height|stroke/i.test(name)) continue;
     if (/radius/i.test(name)) {
+      if (ALLOWED_BUBBLE_RADIUS_TOKEN.test(name) && /^\s*20px\s*$/.test(value)) continue;
       checkRadius(file, source, match.index, name, value, whole, violations);
       continue;
     }
