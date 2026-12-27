@@ -1,0 +1,69 @@
+/* Outer clipping column & fixed-width inner panel coordination for PreviewRail.
+ * Mirrors Monoid's two-layer side panel (col clips at `0..whole` while inner pane stays at
+ * fixed `whole` width so content slides without squish/reflow; releases clip at rest so the
+ * left-edge resize seam straddles the chat column cleanly). */
+
+.shell {
+  flex: 0 0 0px;
+  width: 0;
+  min-height: 0;
+  height: 100%;
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  overflow: hidden;
+  box-sizing: border-box;
+  box-shadow: none;
+  transition-property: width, flex-basis, box-shadow;
+  transition-duration: var(--h-rail-move-duration, 350ms);
+  transition-timing-function: var(--h-ease-move, cubic-bezier(0.2, 0.7, 0.2, 1));
+}
+
+.shell[data-state="open"] {
+  overflow: visible;
+  box-shadow: var(--h-shadow-raised);
+}
+
+.shell[data-state="opening"] {
+  overflow: hidden;
+  box-shadow: var(--h-shadow-raised);
+}
+
+.shell[data-state="closing"],
+.shell[data-state="closed"] {
+  overflow: hidden;
+  box-shadow: none;
+  pointer-events: none;
+}
+
+.shell[data-resizing="true"],
+.shell[data-snap="true"] {
+  transition: none;
+}
+
+.inner {
+  height: 100%;
+  flex: 0 0 auto;
+  box-shadow: none;
+  animation: none;
+  transition: none;
+}
+
+/* Wide/narrow mode toggle while open at rest transitions inner width in lockstep with shell. */
+.shell[data-state="open"]:not([data-resizing="true"]):not([data-snap="true"]) > .inner {
+  transition-property: width;
+  transition-duration: var(--h-rail-move-duration, 350ms);
+  transition-timing-function: var(--h-ease-move, cubic-bezier(0.2, 0.7, 0.2, 1));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shell,
+  .shell > .inner {
+    transition: none;
+  }
+}
+
+:global([data-reduced-motion]) .shell,
+:global([data-reduced-motion]) .shell > .inner {
+  transition: none;
+}

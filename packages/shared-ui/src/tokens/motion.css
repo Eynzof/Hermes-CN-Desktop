@@ -7,6 +7,15 @@
   --h-duration-slow: 220ms;
   --h-ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --h-ease-emphasized: cubic-bezier(0.2, 0, 0, 1.08);
+  /* Critically damped Move spring (k = 7.4, zero overshoot, 200 + 7.5*sqrt(d) snapped to 50ms). */
+  --h-rail-move-duration: 350ms;
+  --h-ease-move: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --h-ease-move: linear(0.0000, 0.0260, 0.0886, 0.1707, 0.2607, 0.3512, 0.4377, 0.5176, 0.5898, 0.6536, 0.7094, 0.7576, 0.7989, 0.8339, 0.8635, 0.8884, 0.9091, 0.9264, 0.9407, 0.9525, 0.9622, 0.9702, 0.9768, 0.9821, 0.9865, 0.9900, 0.9929, 0.9953, 0.9972, 0.9988, 1.0000);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -15,5 +24,6 @@
     --h-duration-fast: 0.01ms;
     --h-duration-normal: 0.01ms;
     --h-duration-slow: 0.01ms;
+    --h-rail-move-duration: 0ms;
   }
 }

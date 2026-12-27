@@ -1403,10 +1403,11 @@ export function DetailRoute() {
             />
           </div>
         </div>
-        {preview.panel && taskId ? (
+        {taskId ? (
           <PreviewRail
             sessionId={taskId}
             workspaceRoot={effectiveWorkspace}
+            open={Boolean(preview.panel)}
             active={preview.panel}
             onSelect={preview.select}
             onClose={() => preview.select(null)}
