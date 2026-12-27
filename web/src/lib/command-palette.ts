@@ -18,6 +18,7 @@ export type CommandPaletteGroupId =
 export type CommandPaletteIconKey =
   | "analytics"
   | "artifact"
+  | "background"
   | "backup"
   | "config"
   | "console"
@@ -257,6 +258,34 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
     keywords: ["health", "status", "dashboard", "diagnostics", "检查", "状态"],
     icon: "health",
     action: { type: "navigate", to: "/health" },
+    defaultVisible: true,
+    priority: 9,
+  },
+  {
+    id: "command-background",
+    group: "commands",
+    label: "后台服务",
+    subtitle: "/background · 后台任务、IM 网关保活、开机自启与防休眠设置",
+    keywords: [
+      "background",
+      "daemon",
+      "tray",
+      "gateway",
+      "cron",
+      "autostart",
+      "sleep",
+      "wake",
+      "后台",
+      "后台服务",
+      "托盘",
+      "常驻",
+      "保活",
+      "防休眠",
+      "开机自启",
+      "唤醒",
+    ],
+    icon: "background",
+    action: { type: "navigate", to: "/background" },
     defaultVisible: true,
     priority: 9,
   },

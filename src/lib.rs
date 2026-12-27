@@ -1,4 +1,5 @@
 pub mod autostart;
+pub mod background;
 pub mod bootstrap;
 pub mod clipboard_media;
 pub mod coding_agents;

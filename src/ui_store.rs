@@ -697,6 +697,32 @@ pub fn set_artifact_sandbox_offline(hermes_home: &str, offline: bool) -> AppResu
     )
 }
 
+/// Flush and truncate the SQLite WAL journal of `desktop-ui.sqlite` on app exit
+/// so that unclean/fast Windows shutdowns never leave unmerged WAL frames behind.
+/// No-ops if `hermes_home` is empty or the database file does not exist yet.
+pub fn checkpoint_wal(hermes_home: &str) {
+    if hermes_home.trim().is_empty() {
+        return;
+    }
+    let path = db_path(hermes_home);
+    if !path.is_file() {
+        return;
+    }
+    let conn = match Connection::open(&path) {
+        Ok(conn) => conn,
+        Err(err) => {
+            log::debug!("Skipping desktop-ui.sqlite WAL checkpoint (open failed): {err}");
+            return;
+        }
+    };
+    let _ = conn.pragma_update(None, "busy_timeout", 800);
+    if let Err(err) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
+        log::debug!("desktop-ui.sqlite WAL checkpoint failed: {err}");
+    } else {
+        log::info!("desktop-ui.sqlite WAL checkpoint(TRUNCATE) completed");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -828,6 +854,26 @@ mod tests {
             stats[0].metadata.as_ref().unwrap()["usage"]["tokensTotal"],
             12
         );
+    }
+
+    #[test]
+    fn checkpoint_wal_noops_on_missing_db_and_truncates_existing_wal() {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().to_str().unwrap();
+        // Missing DB must not create a new file on exit.
+        checkpoint_wal(home);
+        assert!(!db_path(home).exists());
+
+        set_kv(
+            home,
+            UiStoreSetKvInput {
+                key: "k".into(),
+                value: serde_json::json!(1),
+            },
+        )
+        .unwrap();
+        checkpoint_wal(home);
+        assert_eq!(kv_value(home, "k").unwrap(), Some(serde_json::json!(1)));
     }
 
     #[test]

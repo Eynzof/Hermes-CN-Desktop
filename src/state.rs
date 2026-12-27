@@ -156,6 +156,17 @@ impl DashboardHandle {
     /// Stop the dashboard process tree if we own it, first trying the
     /// dashboard's protected shutdown endpoint when a session token is known.
     pub fn stop_with_token(&mut self, session_token: Option<&str>) -> bool {
+        self.stop_with_token_budget(
+            session_token,
+            crate::process::dashboard::ShutdownBudget::Normal,
+        )
+    }
+
+    pub fn stop_with_token_budget(
+        &mut self,
+        session_token: Option<&str>,
+        budget: crate::process::dashboard::ShutdownBudget,
+    ) -> bool {
         if !self.owns_process {
             self.child = None;
             return true;
@@ -165,11 +176,12 @@ impl DashboardHandle {
             .as_ref()
             .map(|child| child.id())
             .or(self.attached_pid);
-        let stopped = crate::process::dashboard::terminate_owned_dashboard_tree(
+        let stopped = crate::process::dashboard::terminate_owned_dashboard_tree_with_budget(
             &self.api_base_url,
             self.child.as_mut(),
             fallback_pid,
             session_token,
+            budget,
         );
         if !stopped {
             self.ownership_state = Some("stop-failed".to_string());
@@ -205,28 +217,64 @@ impl DashboardHandle {
     /// and once more after they have ended, for a task a dispatcher started in
     /// between. A task whose worker is just stopped counts as crashed instead.
     pub fn stop_for_app_exit(&mut self, session_token: Option<&str>, hermes_home: &str) -> bool {
+        self.stop_for_app_exit_with_budget(
+            session_token,
+            hermes_home,
+            crate::process::dashboard::ShutdownBudget::Normal,
+        )
+    }
+
+    pub fn stop_for_app_exit_with_budget(
+        &mut self,
+        session_token: Option<&str>,
+        hermes_home: &str,
+        budget: crate::process::dashboard::ShutdownBudget,
+    ) -> bool {
+        use crate::process::dashboard::ShutdownBudget;
         if self.owns_process {
             let api_base = self.api_base_url.clone();
-            let reached = crate::kanban_exit::requeue_running_tasks(
-                &api_base,
-                session_token,
-                crate::kanban_exit::FIRST_PASS_BUDGET,
-            )
-            .is_some();
-            // A dashboard on a named profile has the gateway run from the
-            // runtime's root (v1 kernels: one gateway serves every profile);
-            // this cleans up there too.
-            crate::gateway_watchdog::stop_app_gateways_for_exit_with(hermes_home, &|| {
-                if reached {
-                    crate::kanban_exit::requeue_running_tasks(
+            match budget {
+                ShutdownBudget::Normal => {
+                    let reached = crate::kanban_exit::requeue_running_tasks(
                         &api_base,
                         session_token,
-                        crate::kanban_exit::SECOND_PASS_BUDGET,
-                    );
+                        crate::kanban_exit::FIRST_PASS_BUDGET,
+                    )
+                    .is_some();
+                    // A dashboard on a named profile has the gateway run from the
+                    // runtime's root (v1 kernels: one gateway serves every profile);
+                    // this cleans up there too.
+                    crate::gateway_watchdog::stop_app_gateways_for_exit_with(hermes_home, &|| {
+                        if reached {
+                            crate::kanban_exit::requeue_running_tasks(
+                                &api_base,
+                                session_token,
+                                crate::kanban_exit::SECOND_PASS_BUDGET,
+                            );
+                        }
+                    });
                 }
-            });
+                ShutdownBudget::Fast => {
+                    // OS shutdown / WM_ENDSESSION (Windows 5s hard cap): run tight
+                    // single-pass kanban reclaim (<= 800ms) and gateway stop (<= 1.4s)
+                    // concurrently while the dashboard is still answering HTTP, then
+                    // stop the dashboard with the fast budget (<= 1.6s). Total <= 3.5s.
+                    std::thread::scope(|scope| {
+                        scope.spawn(|| {
+                            let _ = crate::kanban_exit::requeue_running_tasks(
+                                &api_base,
+                                session_token,
+                                std::time::Duration::from_millis(800),
+                            );
+                        });
+                        scope.spawn(|| {
+                            crate::gateway_watchdog::stop_app_gateways_for_fast_exit(hermes_home);
+                        });
+                    });
+                }
+            }
         }
-        let stopped = self.stop_with_token(session_token);
+        let stopped = self.stop_with_token_budget(session_token, budget);
         if !stopped {
             // The app goes on with this dashboard, without the gateway.
             crate::gateway_watchdog::note_gateway_stopped_by_app();

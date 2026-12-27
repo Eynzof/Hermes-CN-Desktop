@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use tauri::Manager;
+
+use hermes_agent_cn::background::{self, CloseWindowBehavior};
 use hermes_agent_cn::bootstrap::{
     acquire_managed_dashboard, connect_local_backend, connect_remote_backend, finalize_bootstrap,
     finalize_offline_bootstrap, install_bundled_runtime_for_bootstrap, record_bootstrap_error,
@@ -44,8 +47,15 @@ fn external_dev_handle(api_base_url: String) -> DashboardHandle {
     }
 }
 
-fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
+static RUNTIME_SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
+
+fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str, budget: dashboard::ShutdownBudget) {
     use tauri::Manager;
+
+    if RUNTIME_SHUTDOWN_STARTED.swap(true, Ordering::SeqCst) {
+        log::debug!("Skipping duplicate runtime shutdown ({reason})");
+        return;
+    }
 
     hermes_agent_cn::gateway_watchdog::mark_shutting_down();
     // From here on startup and restarts start no dashboard; one spawned before
@@ -66,6 +76,8 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
                 reason,
                 err
             );
+            hermes_agent_cn::prevent_sleep::release_all();
+            background::release_gateway_jobs();
             return;
         }
     };
@@ -89,13 +101,14 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
 
     if let Some(ref mut handle) = dashboard_handle {
         log::info!(
-            "Stopping desktop-owned dashboard during {} (api={}, owns_process={}, marker={:?})",
+            "Stopping desktop-owned dashboard during {} (budget={:?}, api={}, owns_process={}, marker={:?})",
             reason,
+            budget,
             handle.api_base_url,
             handle.owns_process,
             handle.ownership_marker_path
         );
-        handle.stop_for_app_exit(session_token.as_deref(), &hermes_home);
+        handle.stop_for_app_exit_with_budget(session_token.as_deref(), &hermes_home, budget);
     }
 
     // Quit while startup (or a restart) was still waiting for the dashboard it
@@ -114,7 +127,267 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
     if !unregistered.is_empty() {
         // Also the root's gateway when the app runs on a named profile, as
         // `DashboardHandle::stop_for_app_exit` does.
-        hermes_agent_cn::gateway_watchdog::stop_app_gateways_for_exit(&hermes_home);
+        match budget {
+            dashboard::ShutdownBudget::Normal => {
+                hermes_agent_cn::gateway_watchdog::stop_app_gateways_for_exit(&hermes_home);
+            }
+            dashboard::ShutdownBudget::Fast => {
+                hermes_agent_cn::gateway_watchdog::stop_app_gateways_for_fast_exit(&hermes_home);
+            }
+        }
+    }
+
+    // Drop any Windows gateway Job Objects only AFTER graceful gateway stop so
+    // clean exits never race JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
+    background::release_gateway_jobs();
+    hermes_agent_cn::prevent_sleep::release_all();
+    hermes_agent_cn::ui_store::checkpoint_wal(&hermes_home);
+}
+
+#[cfg(target_os = "macos")]
+const MACOS_MENU_CMD_Q: &str = "hermes-app-cmd-q";
+#[cfg(target_os = "macos")]
+const MACOS_MENU_FORCE_QUIT: &str = "hermes-app-force-quit";
+#[cfg(target_os = "macos")]
+const MACOS_MENU_BACKGROUND: &str = "hermes-app-background";
+#[cfg(target_os = "macos")]
+const MACOS_MENU_PREFERENCES: &str = "hermes-app-preferences";
+
+/// Install a custom macOS application menu that preserves standard Edit/Window
+/// shortcuts while routing `⌘Q` through Hermes's always-on background policy.
+#[cfg(target_os = "macos")]
+fn install_macos_app_menu(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder};
+
+    let open_background = MenuItem::with_id(
+        app,
+        MACOS_MENU_BACKGROUND,
+        "后台服务与任务…",
+        true,
+        Some("Cmd+Shift+B"),
+    )?;
+    let open_preferences = MenuItem::with_id(
+        app,
+        MACOS_MENU_PREFERENCES,
+        "偏好设置…",
+        true,
+        Some("Cmd+,"),
+    )?;
+    let cmd_q_item = MenuItem::with_id(
+        app,
+        MACOS_MENU_CMD_Q,
+        "退出主界面（保持后台运行）",
+        true,
+        Some("Cmd+Q"),
+    )?;
+    let force_quit_item = MenuItem::with_id(
+        app,
+        MACOS_MENU_FORCE_QUIT,
+        "停止后台服务并完全退出",
+        true,
+        Some("Cmd+Alt+Q"),
+    )?;
+
+    let app_submenu = SubmenuBuilder::new(app, "Hermes Agent CN Desktop")
+        .item(&PredefinedMenuItem::about(
+            app,
+            Some("关于 Hermes Agent CN Desktop"),
+            None,
+        )?)
+        .separator()
+        .item(&open_background)
+        .item(&open_preferences)
+        .separator()
+        .item(&PredefinedMenuItem::services(app, Some("服务"))?)
+        .separator()
+        .item(&PredefinedMenuItem::hide(app, Some("隐藏 Hermes"))?)
+        .item(&PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?)
+        .item(&PredefinedMenuItem::show_all(app, Some("全部显示"))?)
+        .separator()
+        .item(&cmd_q_item)
+        .item(&force_quit_item)
+        .build()?;
+
+    let edit_submenu = SubmenuBuilder::new(app, "编辑")
+        .item(&PredefinedMenuItem::undo(app, Some("撤销"))?)
+        .item(&PredefinedMenuItem::redo(app, Some("重做"))?)
+        .separator()
+        .item(&PredefinedMenuItem::cut(app, Some("剪切"))?)
+        .item(&PredefinedMenuItem::copy(app, Some("拷贝"))?)
+        .item(&PredefinedMenuItem::paste(app, Some("粘贴"))?)
+        .item(&PredefinedMenuItem::select_all(app, Some("全选"))?)
+        .build()?;
+
+    let window_submenu = SubmenuBuilder::new(app, "窗口")
+        .item(&PredefinedMenuItem::minimize(app, Some("最小化"))?)
+        .item(&PredefinedMenuItem::maximize(app, Some("缩放"))?)
+        .item(&PredefinedMenuItem::close_window(app, Some("关闭窗口"))?)
+        .separator()
+        .item(&PredefinedMenuItem::fullscreen(app, Some("切换全屏"))?)
+        .build()?;
+
+    let menu = MenuBuilder::new(app)
+        .item(&app_submenu)
+        .item(&edit_submenu)
+        .item(&window_submenu)
+        .build()?;
+
+    app.set_menu(menu)?;
+    app.on_menu_event(|app_handle, event| {
+        use tauri::Manager;
+        match event.id().as_ref() {
+            MACOS_MENU_CMD_Q => {
+                let hermes_home = app_handle
+                    .state::<AppState>()
+                    .inner
+                    .lock()
+                    .map(|inner| inner.hermes_home.clone())
+                    .unwrap_or_default();
+                let settings = background::read_settings(&hermes_home);
+                if settings.close_behavior == CloseWindowBehavior::KeepBackground
+                    && tray::is_installed()
+                {
+                    if let Some(window) = app_handle.get_webview_window(tray::MAIN_WINDOW_LABEL) {
+                        tray::hide_webview_window_to_tray(&window);
+                    }
+                    if background::claim_one_shot_hint(&hermes_home, background::KV_CMD_Q_HINT_SHOWN)
+                    {
+                        commands::notify::notify_background_system(
+                            app_handle,
+                            "Hermes 已转入菜单栏后台",
+                            "Hermes 已转入菜单栏后台继续守护定时任务与消息网关，如需彻底退出请点击状态栏图标 → 停止后台并完全退出。",
+                            false,
+                        );
+                    }
+                } else {
+                    background::request_explicit_quit(app_handle);
+                }
+            }
+            MACOS_MENU_FORCE_QUIT => {
+                background::request_explicit_quit(app_handle);
+            }
+            MACOS_MENU_BACKGROUND => {
+                tray::navigate_from_tray(app_handle, "/background");
+            }
+            MACOS_MENU_PREFERENCES => {
+                tray::navigate_from_tray(app_handle, "/common");
+            }
+            _ => {}
+        }
+    });
+    Ok(())
+}
+
+/// Windows OS shutdown / logoff handler: intercept `WM_QUERYENDSESSION` and
+/// `WM_ENDSESSION` on the main window so Hermes completes a fast (<= 3.5s)
+/// graceful shutdown inside Windows's 5-second grace window instead of being
+/// killed by CSRSS mid-write.
+///
+/// Uses `user32.dll`'s `SetWindowLongPtrW(GWLP_WNDPROC)` + `CallWindowProcW`
+/// instead of `comctl32.dll`'s `SetWindowSubclass` because `SetWindowSubclass`
+/// requires a ComCtl32 v6 side-by-side manifest that `cargo test` binaries do
+/// not embed (failing at loader time with `STATUS_ENTRYPOINT_NOT_FOUND`).
+#[cfg(target_os = "windows")]
+mod win_end_session {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::OnceLock;
+    use tauri::Manager;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CallWindowProcW, DefWindowProcW, SetWindowLongPtrW, GWLP_WNDPROC, WM_ENDSESSION,
+        WM_NCDESTROY, WM_QUERYENDSESSION, WNDPROC,
+    };
+
+    static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
+    static PREV_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+
+    unsafe fn call_prev(
+        prev: isize,
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if prev != 0 {
+            // SAFETY: `prev` was returned by `SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ...)`
+            // as the window's original `WNDPROC` function pointer.
+            let prev_fn: WNDPROC =
+                unsafe { std::mem::transmute::<*const (), WNDPROC>(prev as *const ()) };
+            unsafe { CallWindowProcW(prev_fn, hwnd, msg, wparam, lparam) }
+        } else {
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_QUERYENDSESSION => 1,
+            WM_ENDSESSION => {
+                if wparam != 0 {
+                    if let Some(app) = APP_HANDLE.get() {
+                        crate::background::mark_explicit_quit_requested();
+                        crate::shutdown_owned_runtime(
+                            app,
+                            "WM_ENDSESSION",
+                            crate::dashboard::ShutdownBudget::Fast,
+                        );
+                    }
+                    0
+                } else {
+                    let prev = PREV_WNDPROC.load(Ordering::Acquire);
+                    unsafe { call_prev(prev, hwnd, msg, wparam, lparam) }
+                }
+            }
+            WM_NCDESTROY => {
+                let prev = PREV_WNDPROC.swap(0, Ordering::AcqRel);
+                if prev != 0 {
+                    // SAFETY: restoring the original window procedure before teardown.
+                    unsafe {
+                        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, prev);
+                    }
+                }
+                unsafe { call_prev(prev, hwnd, msg, wparam, lparam) }
+            }
+            _ => {
+                let prev = PREV_WNDPROC.load(Ordering::Acquire);
+                unsafe { call_prev(prev, hwnd, msg, wparam, lparam) }
+            }
+        }
+    }
+
+    pub fn install(app: &tauri::App) {
+        let Some(window) = app.get_webview_window(crate::tray::MAIN_WINDOW_LABEL) else {
+            return;
+        };
+        let Ok(hwnd) = window.hwnd() else {
+            log::warn!("Failed to read main window HWND for WM_ENDSESSION hook");
+            return;
+        };
+        let _ = APP_HANDLE.set(app.handle().clone());
+        let new_proc = wnd_proc as *const () as isize;
+        // SAFETY: `hwnd.0` is a live top-level Win32 HWND created on the main
+        // thread in Tauri `setup`, and `wnd_proc` restores `PREV_WNDPROC` on `WM_NCDESTROY`.
+        let prev = unsafe { SetWindowLongPtrW(hwnd.0 as HWND, GWLP_WNDPROC, new_proc) };
+        if prev == 0 {
+            log::warn!("SetWindowLongPtrW(GWLP_WNDPROC) failed for WM_ENDSESSION handler");
+            return;
+        }
+        PREV_WNDPROC.store(prev, Ordering::Release);
+    }
+}
+
+fn close_to_tray_hint_body() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "Hermes 已转入后台继续守护定时任务与消息网关，可在右下角系统托盘或 ^ 折叠图标中找回；如需彻底停止请右键托盘选择「停止后台服务并完全退出」。"
+    } else if cfg!(target_os = "macos") {
+        "Hermes 已转入顶部菜单栏继续守护定时任务与消息网关，点击状态栏图标可随时找回；如需彻底停止请点击「停止后台服务并完全退出」。"
+    } else {
+        "Hermes 已转入系统托盘继续守护定时任务与消息网关，如需彻底停止请在托盘菜单选择「停止后台服务并完全退出」。"
     }
 }
 
@@ -368,12 +641,25 @@ fn main() {
     let setup_tray_available = Arc::clone(&tray_available);
     let close_tray_available = Arc::clone(&tray_available);
 
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(app_state)
+        .manage(app_state);
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(|webview| {
+        if webview.label() == tray::MAIN_WINDOW_LABEL {
+            log::warn!("Main WebView WebContent process terminated; arming reload self-heal");
+            if tray::main_window_hidden_to_tray() {
+                tray::mark_web_content_terminated();
+            } else if let Err(err) = webview.reload() {
+                log::warn!("Immediate reload after WebContent termination failed: {err}");
+                tray::mark_web_content_terminated();
+            }
+        }
+    });
+    let app = builder
         // Track B UI hot update: serve the webview from the writable
         // `ui/versions/<v>/` tree (signed `appVersionFloor` gate + path-traversal
         // guard, embedded frontendDist fallback, dev bypass) so the React UI can
@@ -417,13 +703,23 @@ fn main() {
             // 开机自启时不弹主窗口，从托盘或 Dock 打开。Linux 的托盘不一定可见，照常显示。
             let start_hidden = launched_at_login && !cfg!(target_os = "linux");
             window_builder.visible(!start_hidden).build()?;
+            if start_hidden {
+                tray::mark_hidden_to_tray();
+            }
             let bundled_resource_dir = app.path().resource_dir().ok();
 
-            // Focus channel for the single-instance guard: consume any stale
-            // request from a previous run, then watch for new ones. Armed
-            // before dashboard bootstrap so a second launch gets its focus
-            // handoff even while the kernel is still starting.
+            #[cfg(target_os = "macos")]
+            if let Err(err) = install_macos_app_menu(app) {
+                log::warn!("Failed to install custom macOS application menu: {err}");
+            }
+
+            #[cfg(target_os = "windows")]
+            win_end_session::install(app);
+
+            // Focus & quit channels for the single-instance guard & NSIS installer:
+            // consume any stale requests from a previous run, then watch for new ones.
             instance::clear_stale_focus_request();
+            instance::clear_stale_quit_request();
             instance::spawn_focus_watcher(app.handle().clone());
             system_resume::spawn(app.handle().clone());
 
@@ -523,6 +819,11 @@ fn main() {
                 inner.hermes_home_base = base_str.clone();
                 inner.current_profile = current_profile.clone();
             }
+
+            // Activate macOS App Nap guard (default ON) and persisted power policy
+            // immediately at startup so background timers are never throttled.
+            let initial_bg_settings = background::read_settings(&boot_home_str);
+            hermes_agent_cn::prevent_sleep::apply_policy(initial_bg_settings.sleep_policy());
 
             // Start the loopback-only Artifact preview sandbox immediately with
             // the persisted `artifact_sandbox_offline` preference (default false).
@@ -642,6 +943,7 @@ fn main() {
                         mode,
                     )
                     .await;
+                    tray::sync_menu_from_runtime(&app_handle);
                     if mode == ConnectionMode::Managed {
                         tauri::async_runtime::spawn(
                             hermes_agent_cn::supervisor::supervise_managed_dashboard(
@@ -869,6 +1171,15 @@ fn main() {
             commands::profiles::switch_profile,
             commands::autostart::autostart_status,
             commands::autostart::set_autostart,
+            commands::background::background_status,
+            commands::background::get_background_settings,
+            commands::background::save_background_settings,
+            commands::background::background_wake_reconnect,
+            commands::background::background_notify_network_online,
+            commands::background::background_request_quit,
+            commands::background::background_confirm_quit,
+            commands::background::background_cancel_quit,
+            commands::background::take_pending_tray_route,
             commands::yolo::get_yolo_mode,
             commands::yolo::set_yolo_mode,
             commands::memory::read_memory,
@@ -928,11 +1239,39 @@ fn main() {
         .on_window_event(move |window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. }
                 if window.label() == tray::MAIN_WINDOW_LABEL
-                    && close_tray_available.load(Ordering::Relaxed)
+                    && !background::is_explicit_quit_requested()
                     && !close_quit_requested.load(Ordering::Relaxed) =>
             {
-                api.prevent_close();
-                tray::hide_main_window_to_tray(window);
+                let app_handle = tauri::Manager::app_handle(window);
+                let hermes_home = app_handle
+                    .state::<AppState>()
+                    .inner
+                    .lock()
+                    .map(|inner| inner.hermes_home.clone())
+                    .unwrap_or_default();
+                let settings = background::read_settings(&hermes_home);
+                let tray_ok = close_tray_available.load(Ordering::Relaxed);
+                match (settings.close_behavior, tray_ok) {
+                    (CloseWindowBehavior::KeepBackground | CloseWindowBehavior::HideOnly, true) => {
+                        api.prevent_close();
+                        tray::hide_main_window_to_tray(window);
+                        if background::claim_one_shot_hint(
+                            &hermes_home,
+                            background::KV_CLOSE_TO_TRAY_HINT_SHOWN,
+                        ) {
+                            commands::notify::notify_background_system(
+                                app_handle,
+                                "Hermes 仍在后台运行",
+                                close_to_tray_hint_body(),
+                                false,
+                            );
+                        }
+                    }
+                    _ => {
+                        api.prevent_close();
+                        background::request_explicit_quit(app_handle);
+                    }
+                }
             }
             // 托盘以外的途径让收起的主窗口重新出现（拿到焦点）也算重新显示：
             // 通知页面核对收起期间的回合（F-19）。没收起过时什么都不做。
@@ -950,9 +1289,10 @@ fn main() {
     let code = app.run_return(move |app_handle, event| match event {
         tauri::RunEvent::ExitRequested { .. } => {
             quit_requested.store(true, Ordering::Relaxed);
+            background::mark_explicit_quit_requested();
         }
         tauri::RunEvent::Exit => {
-            shutdown_owned_runtime(app_handle, "app exit");
+            shutdown_owned_runtime(app_handle, "app exit", dashboard::ShutdownBudget::Normal);
             drop(instance_guard.take());
         }
         #[cfg(target_os = "macos")]

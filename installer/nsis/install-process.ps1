@@ -83,6 +83,35 @@ function Get-InstallProcess($target, [switch]$OtherDirectory) {
     }
 }
 
+function Send-GracefulQuitSignal($installRoot) {
+    $written = @()
+    $candidates = @(
+        (Join-Path $installRoot 'data')
+    )
+    if ($env:APPDATA) {
+        $candidates += (Join-Path $env:APPDATA 'cn.org.hermesagent.desktop\runtime')
+    }
+    $payload = "{`"reason`":`"nsis-installer`",`"pid`":$PID}`n"
+    foreach ($dir in ($candidates | Select-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+        # Only signal roots that belong to a live/initialized Hermes desktop runtime.
+        $hasMarker = (Test-Path -LiteralPath (Join-Path $dir 'desktop-instance.lock')) -or
+            (Test-Path -LiteralPath (Join-Path $dir 'desktop-owner.json')) -or
+            (Test-Path -LiteralPath (Join-Path $dir 'hermes-home'))
+        if (-not $hasMarker) { continue }
+        $signalPath = Join-Path $dir 'quit-request.json'
+        $tmpPath = Join-Path $dir ("quit-request.$PID.tmp")
+        try {
+            [IO.File]::WriteAllText($tmpPath, $payload, [Text.UTF8Encoding]::new($false))
+            Move-Item -LiteralPath $tmpPath -Destination $signalPath -Force
+            $written += $signalPath
+        } catch {
+            if (Test-Path -LiteralPath $tmpPath) { Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    return $written
+}
+
 try {
     if ($Action -eq 'CheckLegacy') {
         $uninstaller = Join-Path $root 'uninstall.exe'
@@ -118,16 +147,39 @@ try {
         if ($items.Count) { exit 10 }
         exit 0
     }
+    # Prefer the graceful quit-request.json channel (instance.rs) so tray-resident
+    # Hermes instances flush SQLite/gateway/dashboard cleanly instead of intercepting
+    # CloseMainWindow (WM_CLOSE) as hide-to-tray and forcing a hard Kill.
+    $quitSignals = @(Send-GracefulQuitSignal $root)
+    if ($quitSignals.Count -gt 0) {
+        $deadline = [DateTime]::UtcNow.AddMilliseconds(6000)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            $alive = $false
+            foreach ($process in $items) {
+                if (-not $process.HasExited) { $alive = $true; break }
+            }
+            if (-not $alive) { break }
+            Start-Sleep -Milliseconds 150
+        }
+    }
     foreach ($process in $items) {
         if (-not $process.HasExited) { $null = $process.CloseMainWindow() }
     }
-    foreach ($process in $items) {
-        try {
-            if (-not $process.WaitForExit(3500)) {
-                $process.Kill()
-                if (-not $process.WaitForExit(5000)) { throw 'Application is still running' }
+    try {
+        foreach ($process in $items) {
+            try {
+                if (-not $process.HasExited -and -not $process.WaitForExit(3500)) {
+                    $process.Kill()
+                    if (-not $process.WaitForExit(5000)) { throw 'Application is still running' }
+                }
+            } finally { $process.Dispose() }
+        }
+    } finally {
+        foreach ($signalPath in $quitSignals) {
+            if (Test-Path -LiteralPath $signalPath) {
+                Remove-Item -LiteralPath $signalPath -Force -ErrorAction SilentlyContinue
             }
-        } finally { $process.Dispose() }
+        }
     }
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)

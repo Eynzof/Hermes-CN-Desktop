@@ -41,6 +41,7 @@ describe("TOP_TABS", () => {
     expect(tabFor("/config")).toBe("advanced");
     expect(tabFor("/connection")).toBe("advanced");
     expect(tabFor("/kernel")).toBe("advanced");
+    expect(tabFor("/background")).toBe("advanced");
     expect(tabFor("/env")).toBe("advanced");
     expect(tabFor("/about")).toBe("advanced");
     expect(tabFor("/updates")).toBe("advanced");

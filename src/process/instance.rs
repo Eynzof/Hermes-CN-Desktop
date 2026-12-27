@@ -30,10 +30,11 @@ use crate::process::runtime;
 
 const INSTANCE_LOCK_FILENAME: &str = "desktop-instance.lock";
 const FOCUS_REQUEST_FILENAME: &str = "focus-request.json";
-/// Poll cadence for the focus watcher. A 1s stat of one small file is
-/// negligible, and polling (unlike `notify` watches) behaves identically on
-/// network volumes and every Windows filesystem.
-const FOCUS_WATCH_INTERVAL: Duration = Duration::from_secs(1);
+const QUIT_REQUEST_FILENAME: &str = "quit-request.json";
+/// Poll cadence for the focus/quit watcher. A 500ms stat of two tiny files is
+/// negligible, keeps NSIS graceful-exit handoff snappy, and behaves identically
+/// on network volumes and every Windows filesystem.
+const FOCUS_WATCH_INTERVAL: Duration = Duration::from_millis(500);
 /// Escape hatch for QA / development multi-open against one root.
 const SINGLE_INSTANCE_ENV: &str = "HERMES_DESKTOP_SINGLE_INSTANCE";
 
@@ -43,12 +44,38 @@ pub struct InstanceGuard {
     _file: std::fs::File,
 }
 
-// Windows named mutex handle kept alive for the process lifetime. Stored
-// here so the mutex object persists in the kernel namespace, preventing
-// rapid double-clicks from creating a second instance before the file
-// lock is set up.
+impl Drop for InstanceGuard {
+    fn drop(&mut self) {
+        #[cfg(target_os = "windows")]
+        release_named_mutex();
+    }
+}
+
+// Windows named mutex handle kept alive while `InstanceGuard` is held. Stored
+// here so the mutex object persists in the kernel namespace, preventing rapid
+// double-clicks from creating a second instance before the file lock is set up,
+// and closed in `InstanceGuard::drop` so `app.restart()` never hits a false
+// `AlreadyRunning` against the exiting parent.
 #[cfg(target_os = "windows")]
 static NAMED_MUTEX_HANDLE: Mutex<Option<isize>> = Mutex::new(None);
+
+#[cfg(target_os = "windows")]
+fn release_named_mutex() {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    let handle = NAMED_MUTEX_HANDLE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    if let Some(raw) = handle {
+        if raw != 0 {
+            // SAFETY: `raw` is a valid mutex handle created by `CreateMutexW`
+            // and uniquely owned by `NAMED_MUTEX_HANDLE`.
+            unsafe {
+                CloseHandle(raw as HANDLE);
+            }
+        }
+    }
+}
 
 pub enum SingleInstance {
     /// We own the runtime root; proceed with startup.
@@ -66,6 +93,10 @@ fn instance_lock_path() -> PathBuf {
 
 fn focus_request_path() -> PathBuf {
     runtime::runtime_root().join(FOCUS_REQUEST_FILENAME)
+}
+
+pub fn quit_request_path() -> PathBuf {
+    runtime::runtime_root().join(QUIT_REQUEST_FILENAME)
 }
 
 fn single_instance_disabled() -> bool {
@@ -105,6 +136,8 @@ pub fn try_acquire() -> SingleInstance {
     let lock_path = instance_lock_path();
     if let Some(parent) = lock_path.parent() {
         if let Err(err) = fs::create_dir_all(parent) {
+            #[cfg(target_os = "windows")]
+            release_named_mutex();
             return SingleInstance::Unavailable(format!(
                 "create runtime root {}: {err}",
                 parent.display()
@@ -121,14 +154,24 @@ pub fn try_acquire() -> SingleInstance {
     {
         Ok(file) => file,
         Err(err) => {
+            #[cfg(target_os = "windows")]
+            release_named_mutex();
             return SingleInstance::Unavailable(format!("open {}: {err}", lock_path.display()));
         }
     };
 
     match file.try_lock_exclusive() {
         Ok(()) => SingleInstance::Acquired(InstanceGuard { _file: file }),
-        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => SingleInstance::AlreadyRunning,
-        Err(err) => SingleInstance::Unavailable(format!("lock {}: {err}", lock_path.display())),
+        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+            #[cfg(target_os = "windows")]
+            release_named_mutex();
+            SingleInstance::AlreadyRunning
+        }
+        Err(err) => {
+            #[cfg(target_os = "windows")]
+            release_named_mutex();
+            SingleInstance::Unavailable(format!("lock {}: {err}", lock_path.display()))
+        }
     }
 }
 
@@ -222,13 +265,62 @@ pub fn clear_stale_focus_request() {
     }
 }
 
-/// Watch for focus requests from would-be second instances and raise the
-/// main window. Delete-then-show ordering: showing is idempotent, so a
-/// failed show never leaves the file behind to storm the loop.
+/// Remove a leftover quit request from a previous run or aborted installer.
+pub fn clear_stale_quit_request() {
+    let path = quit_request_path();
+    match fs::remove_file(&path) {
+        Ok(()) => log::debug!("cleared stale quit request {}", path.display()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => log::debug!("quit request cleanup {}: {err}", path.display()),
+    }
+}
+
+/// Write a `quit-request.json` signal atomically (used by tests and installer tooling).
+pub fn write_quit_request(reason: &str) -> std::io::Result<()> {
+    let path = quit_request_path();
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("missing runtime root parent"))?;
+    fs::create_dir_all(parent)?;
+    let payload = format!(
+        "{{\"reason\":\"{}\",\"pid\":{},\"at_ms\":{}}}\n",
+        reason.replace('"', ""),
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    );
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    use std::io::Write;
+    tmp.write_all(payload.as_bytes())?;
+    tmp.persist(&path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+/// Watch for focus requests from would-be second instances and graceful quit
+/// requests (`quit-request.json`, e.g., from NSIS installer/uninstaller).
+/// Delete-then-act ordering ensures a failed action never storms the loop.
 pub fn spawn_focus_watcher(app: tauri::AppHandle) {
     std::thread::Builder::new()
         .name("instance-focus-watcher".into())
         .spawn(move || loop {
+            let quit_path = quit_request_path();
+            if quit_path.exists() {
+                match fs::remove_file(&quit_path) {
+                    Ok(()) => {
+                        log::info!(
+                            "graceful quit requested via quit-request.json; exiting cleanly"
+                        );
+                        crate::background::request_unconditional_quit(&app);
+                        break;
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        log::debug!("quit request consume {}: {err}", quit_path.display());
+                    }
+                }
+            }
             let path = focus_request_path();
             if path.exists() {
                 match fs::remove_file(&path) {
@@ -289,24 +381,30 @@ mod tests {
                 SingleInstance::Acquired(guard) => drop(guard),
                 _ => panic!("first acquire should succeed"),
             }
-            // On Windows the named mutex handle is stored in a module-level
-            // static and persists until process exit, so a second acquisition
-            // within the SAME process sees it as AlreadyRunning (the same as
-            // a second process would). This is correct cross-process behavior.
-            // On non-Windows (or if the named mutex fails), the file lock
-            // alone is the guard and should be reacquirable after drop.
+            // Dropping `InstanceGuard` releases both the exclusive file lock and
+            // (on Windows) the named mutex handle so `app.restart()` can acquire
+            // immediately without falsely reporting `AlreadyRunning`.
             match try_acquire() {
                 SingleInstance::Acquired(_) => {}
-                #[cfg(not(target_os = "windows"))]
-                _ => panic!("lock must be reacquirable after drop"),
-                #[cfg(target_os = "windows")]
-                SingleInstance::AlreadyRunning => {}
-                #[cfg(target_os = "windows")]
-                SingleInstance::Unavailable(_) => {
-                    // Named mutex unavailable (fail-open) → file lock should
-                    // still be reacquirable after the guard drop.
+                SingleInstance::AlreadyRunning => {
+                    panic!("lock and named mutex must be reacquirable after drop")
                 }
+                SingleInstance::Unavailable(err) => panic!("unexpected: {err}"),
             }
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn quit_request_roundtrip() {
+        with_runtime_root(|root| {
+            write_quit_request("nsis-installer").expect("write quit request");
+            let path = root.join(QUIT_REQUEST_FILENAME);
+            let body = std::fs::read_to_string(&path).expect("quit request written");
+            assert!(body.contains("nsis-installer"), "payload: {body}");
+            clear_stale_quit_request();
+            assert!(!path.exists(), "cleared quit request must be gone");
+            clear_stale_quit_request();
         });
     }
 

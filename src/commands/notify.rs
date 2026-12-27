@@ -104,6 +104,8 @@ enum NotifyKind {
     Cron,
     /// 看板任务完成 / 受阻 / 失败（点击后打开看板）。
     Kanban,
+    /// 后台守护状态提醒（点击后打开「后台服务」页）。
+    Background,
     Test,
 }
 
@@ -114,6 +116,7 @@ fn parse_kind(kind: &str) -> Option<NotifyKind> {
         "error" => Some(NotifyKind::Error),
         "cron" => Some(NotifyKind::Cron),
         "kanban" => Some(NotifyKind::Kanban),
+        "background" => Some(NotifyKind::Background),
         "test" => Some(NotifyKind::Test),
         _ => None,
     }
@@ -126,6 +129,7 @@ fn kind_name(kind: NotifyKind) -> &'static str {
         NotifyKind::Error => "error",
         NotifyKind::Cron => "cron",
         NotifyKind::Kanban => "kanban",
+        NotifyKind::Background => "background",
         NotifyKind::Test => "test",
     }
 }
@@ -473,6 +477,24 @@ pub fn notify_kanban_event_from_relay(app: &AppHandle, title: &str, body: &str) 
         Ok(()) => log::info!("Kanban notification sent natively while the window is in the tray"),
         Err(err) => log::warn!("Native kanban notification failed: {}", err),
     }
+}
+
+/// Non-blocking high-signal background daemon notification (first close-to-tray
+/// hint, macOS `⌘Q` menu bar hint, watchdog paused alert, supervisor crash-loop
+/// alert). Runs on the blocking pool so it never stalls the UI/event loop.
+pub fn notify_background_system(app: &AppHandle, title: &str, body: &str, with_sound: bool) {
+    let app = app.clone();
+    let title = sanitize_text(title, MAX_TITLE_CHARS);
+    let body = sanitize_text(body, MAX_BODY_CHARS);
+    if title.is_empty() {
+        return;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let activation = activation_for(NotifyKind::Background, None, None);
+        if let Err(err) = show_system_notification(&app, &title, &body, with_sound, activation) {
+            log::debug!("Background system notification failed: {err}");
+        }
+    });
 }
 
 #[cfg(test)]

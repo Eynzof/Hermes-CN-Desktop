@@ -19,6 +19,7 @@ import {
   ChatSearchIcon,
   DocFolderIcon,
   DocMarkdownIcon,
+  ImGatewayIcon,
   NavArtifactsIcon,
   NavGroupsIcon,
   NavGuideIcon,
@@ -64,6 +65,7 @@ const GROUP_ITEM_LIMIT = 8;
 const ICONS: Record<CommandPaletteIconKey, HermesIconComponent> = {
   analytics: SysAnalyticsIcon,
   artifact: NavArtifactsIcon,
+  background: ImGatewayIcon,
   backup: AiBackupIcon,
   config: SysEnvIcon,
   console: AiTerminalIcon,

@@ -119,6 +119,7 @@ jobs:
         shell: bash
         env:
           HERMES_RELEASE_RUNTIME_ZIP: ${{ github.workspace }}/static/bundled-runtime/hermes-agent-cn-runtime-win32-x64.zip
+          RUSTFLAGS: "-C link-arg=/MANIFEST:EMBED -C link-arg=/MANIFESTINPUT:${{ github.workspace }}\\installer\\windows-test.manifest"
         run: |
           node scripts/check-desktop-core-compatibility.mjs \
             --runtime-schema 2 \

@@ -1989,9 +1989,28 @@ pub(crate) fn spawn_managed_gateway_process(hermes_home: &str) -> Result<(u32, P
     // $HERMES_HOME/.env, so inject them at spawn instead of relying solely
     // on the runtime's own dotenv load. See #197.
     crate::env_file::inject_env_file(&mut cmd, hermes_home, "IM gateway");
+    // Match the managed dashboard's PATH and desktop runtime environment so
+    // gateway-invoked tools (node/npx MCP servers, hermes CLI, frozen bundle
+    // lazy-install guard, update activity registry) behave identically whether
+    // the gateway was spawned by the dashboard or directly by the desktop.
+    let effective_path = crate::process::runtime::prepend_desktop_cli_to_path(
+        crate::process::runtime::prepend_bundled_node_to_path(
+            crate::path_resolver::effective_path_os(),
+        ),
+    );
     cmd.args(["gateway", "run", "--replace"])
         .current_dir(&record.path)
+        .env("PATH", &effective_path)
         .env("HERMES_HOME", hermes_home)
+        .env(
+            "HERMES_DESKTOP_CLI_DIR",
+            crate::process::runtime::desktop_cli_dir(),
+        )
+        .env("HERMES_DISABLE_LAZY_INSTALLS", "1")
+        .env(
+            "HERMES_DESKTOP_UPDATE_REGISTRY",
+            crate::update_activity::root(),
+        )
         .env("HERMES_GATEWAY_RUNTIME_DIR", &gateway_runtime_dir)
         .env("HERMES_GATEWAY_LOCK_DIR", &gateway_lock_dir)
         .env("HERMES_DESKTOP_MANAGED", "1")
@@ -2011,6 +2030,12 @@ pub(crate) fn spawn_managed_gateway_process(hermes_home: &str) -> Result<(u32, P
     if let Some(web_dist) = crate::process::runtime::current_dashboard_web_dist_dir() {
         cmd.env("HERMES_WEB_DIST", web_dist);
     }
+    if let Some(node) = crate::process::runtime::current_node_binary() {
+        cmd.env("HERMES_NODE", node);
+    }
+    if let Some(tui_dir) = crate::process::runtime::current_tui_dir() {
+        cmd.env("HERMES_TUI_DIR", tui_dir);
+    }
 
     #[cfg(unix)]
     {
@@ -2023,8 +2048,7 @@ pub(crate) fn spawn_managed_gateway_process(hermes_home: &str) -> Result<(u32, P
         use std::os::windows::process::CommandExt;
         // No DETACHED_PROCESS: it overrides CREATE_NO_WINDOW and leaves the
         // gateway without a console, so every tool command the gateway runs
-        // (terminal, git, npx MCP servers …) would flash a CMD window. A
-        // CREATE_NO_WINDOW child already outlives the desktop on its own.
+        // (terminal, git, npx MCP servers …) would flash a CMD window.
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
 
@@ -2032,6 +2056,18 @@ pub(crate) fn spawn_managed_gateway_process(hermes_home: &str) -> Result<(u32, P
         .spawn()
         .map_err(|err| format!("无法启动桌面端 managed Gateway：{err}"))?;
     let pid = child.id();
+    #[cfg(windows)]
+    {
+        // Bind the spawned managed gateway tree to a Windows Job Object with
+        // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE so an unclean desktop crash never
+        // leaves an orphaned IM gateway behind.
+        match crate::process::dashboard::create_dashboard_job(&child) {
+            Ok(job) => crate::background::register_gateway_job(job),
+            Err(err) => {
+                log::warn!("Failed to attach managed gateway to Windows Job Object: {err}");
+            }
+        }
+    }
     thread::sleep(Duration::from_millis(350));
     match child.try_wait() {
         Ok(Some(status)) => Err(format!(

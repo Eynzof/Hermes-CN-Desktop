@@ -14,13 +14,38 @@
 //!   (bad config, antivirus kill) is left down with a surfaced error instead of
 //!   being hammered forever.
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use tauri::{Emitter, Manager};
+use tokio::sync::Notify;
 
 use crate::commands::restart;
 use crate::connection::ConnectionMode;
 use crate::state::AppState;
+
+static SUPERVISOR_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
+static AUTO_RESTART_COUNT: AtomicU32 = AtomicU32::new(0);
+static SUPERVISOR_PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// Wake the dashboard supervisor immediately (e.g., on OS resume or network
+/// recovery) instead of waiting for the next 5s poll tick.
+pub fn trigger_wake() {
+    SUPERVISOR_WAKE.notify_one();
+}
+
+/// Total number of automatic dashboard restarts performed by the supervisor in
+/// this desktop session.
+pub fn auto_restart_count() -> u32 {
+    AUTO_RESTART_COUNT.load(Ordering::Relaxed)
+}
+
+/// Whether the supervisor has paused automatic restarts after hitting the
+/// consecutive crash-loop cap.
+pub fn is_paused() -> bool {
+    SUPERVISOR_PAUSED.load(Ordering::Relaxed)
+}
 
 fn release_dashboard_port_locks(state: &AppState) {
     if let Ok(mut inner) = state.inner.lock() {
@@ -48,9 +73,15 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
 
     let mut consecutive: u32 = 0;
     let mut last_restart: Option<Instant> = None;
+    SUPERVISOR_PAUSED.store(false, Ordering::Relaxed);
 
     loop {
-        ticker.tick().await;
+        tokio::select! {
+            _ = ticker.tick() => {}
+            _ = SUPERVISOR_WAKE.notified() => {
+                log::info!("Dashboard supervisor woken early for immediate liveness probe");
+            }
+        }
         let state = app.state::<AppState>();
 
         // Decide under the lock, then drop it before the async respawn. On a
@@ -127,6 +158,7 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
                 "Managed dashboard crashed {} times in a row; pausing auto-restart.",
                 consecutive - 1
             );
+            SUPERVISOR_PAUSED.store(true, Ordering::Relaxed);
             if let Ok(mut inner) = state.inner.lock() {
                 inner.dashboard_restart_in_flight = false;
                 inner.last_runtime_error = Some(
@@ -137,6 +169,13 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
             // Crash-loop abort: release port locks so a manual restart can
             // reclaim the ports without waiting for the desktop to exit.
             release_dashboard_port_locks(&state);
+            crate::commands::notify::notify_background_system(
+                &app,
+                "内置内核多次异常退出",
+                "已达到自动重启上限并暂停重启，请打开「后台服务」检查运行状态或手动重启。",
+                true,
+            );
+            crate::tray::sync_menu_from_runtime(&app);
             return;
         }
 
@@ -146,6 +185,7 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
             MAX_CONSECUTIVE_RESTARTS
         );
         last_restart = Some(now);
+        AUTO_RESTART_COUNT.fetch_add(1, Ordering::Relaxed);
 
         let result =
             restart::respawn_managed_dashboard(&state, &host, port, &target_home, &target_home)
@@ -155,6 +195,7 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
         // process was down. Notify it after adoption so it refreshes the new
         // readiness, gateway URL and session token without a manual reload.
         let _ = app.emit("managed-runtime-changed", ());
+        crate::tray::sync_menu_from_runtime(&app);
 
         match result {
             Ok(res) => match res.outcome {

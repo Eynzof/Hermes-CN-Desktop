@@ -177,6 +177,15 @@ fn change(persist: bool, update: impl FnOnce(&mut UpdateRecord)) -> SoftwareUpda
     drop(store);
     if let Some(app) = APP.get() {
         let _ = app.emit(EVENT, &state);
+        let available_version = if matches!(
+            state.phase.as_str(),
+            "available" | "ready" | "downloading" | "waiting"
+        ) {
+            state.targets.first().map(|target| target.version.clone())
+        } else {
+            None
+        };
+        crate::background::set_update_available_version(app, available_version);
     }
     state
 }
@@ -497,6 +506,7 @@ async fn revalidate(app: &AppHandle, record: &UpdateRecord) -> Result<(), String
 #[tauri::command]
 pub async fn software_update_download(app: AppHandle) -> Result<SoftwareUpdateState, String> {
     let _operation = UpdateOperation::begin()?;
+    let _sleep_guard = crate::prevent_sleep::Guard::new("下载软件更新");
     let record = read_record();
     if record.state.targets.is_empty() {
         return Err("请先检查更新".into());

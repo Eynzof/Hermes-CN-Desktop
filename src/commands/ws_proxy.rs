@@ -574,6 +574,12 @@ fn fallback_turn_notification(app: &tauri::AppHandle, frame: &str) {
     let Some(finished) = turn_notify::observe_inbound(frame, Instant::now()) else {
         return;
     };
+    let live = crate::background::live_telemetry();
+    crate::prevent_sleep::sync_runtime_activity(
+        crate::background::current_active_task_count(),
+        live.gateway_running,
+    );
+    crate::tray::sync_menu_from_runtime(app);
     if !tray::main_window_hidden_to_tray() {
         return;
     }
@@ -622,6 +628,7 @@ fn emit_ws_auth_expired(app: &tauri::AppHandle, base_url: &str) {
 
 #[tauri::command]
 pub async fn gateway_ws_send(
+    app: tauri::AppHandle,
     input: GatewayWsSendInput,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
@@ -639,6 +646,12 @@ pub async fn gateway_ws_send(
                 if let Ok(mut watch) = turn_notify::watch().lock() {
                     watch.on_outbound(outbound);
                 }
+                let live = crate::background::live_telemetry();
+                crate::prevent_sleep::sync_runtime_activity(
+                    crate::background::current_active_task_count(),
+                    live.gateway_running,
+                );
+                crate::tray::sync_menu_from_runtime(&app);
             }
             Ok(())
         }

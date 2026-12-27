@@ -20,6 +20,8 @@ import { CommandPalette } from "@/components/command-palette";
 import { CronResultNotifier } from "@/hooks/use-cron-results";
 import { KanbanRuntime } from "@/components/kanban/runtime";
 import { NotificationActivationListener } from "@/components/notification-activation-listener";
+import { TrayNavigationListener } from "@/components/tray-navigation-listener";
+import { QuitConfirmDialog } from "@/components/quit-confirm-dialog";
 import { PendingMemoryDialogHost } from "@/components/memory/pending-memory-dialog";
 import { runtime } from "@/lib/runtime";
 
@@ -66,6 +68,7 @@ const HealthRoute = lazy(() => routeLoaders.health().then((m) => ({ default: m.H
 const AnalyticsRoute = lazy(() => routeLoaders.analytics().then((m) => ({ default: m.AnalyticsRoute })));
 const LogsRoute = lazy(() => routeLoaders.logs().then((m) => ({ default: m.LogsRoute })));
 const DebugRoute = lazy(() => routeLoaders.debug().then((m) => ({ default: m.DebugRoute })));
+const BackgroundRoute = lazy(() => routeLoaders.background().then((m) => ({ default: m.BackgroundRoute })));
 const ThemeRoute = lazy(() => routeLoaders.advanced().then((m) => ({ default: m.ThemeRoute })));
 const AdvancedRoute = lazy(() => routeLoaders.advanced().then((m) => ({ default: m.AdvancedRoute })));
 const CodingAgentsRoute = lazy(() => routeLoaders.codingAgents().then((m) => ({ default: m.CodingAgentsRoute })));
@@ -142,6 +145,7 @@ function BackendApp() {
             <Route path="/config" element={bound(<AdvancedRoute />)} />
             <Route path="/connection" element={bound(<AdvancedRoute />)} />
             <Route path="/kernel" element={bound(<AdvancedRoute />)} />
+            <Route path="/background" element={bound(<BackgroundRoute />)} />
             <Route path="/env" element={bound(<AdvancedRoute />)} />
             <Route path="/coding-agents" element={bound(<CodingAgentsRoute />)} />
             <Route path="/updates" element={bound(<UpdatesRoute />)} />
@@ -157,6 +161,7 @@ function BackendApp() {
       <ConnectionAuthBanner />
       <CommandPalette />
       <NotificationActivationListener />
+      <TrayNavigationListener />
       <CronResultNotifier />
       <GatewayRuntime />
       <KanbanRuntime />
@@ -224,5 +229,5 @@ export function App() {
     content = <BackendApp />;
   }
 
-  return <div lang="zh-CN" data-hermes-platform={platform}>{content}<DesktopUpdateNotifier /></div>;
+  return <div lang="zh-CN" data-hermes-platform={platform}>{content}<DesktopUpdateNotifier /><QuitConfirmDialog /></div>;
 }

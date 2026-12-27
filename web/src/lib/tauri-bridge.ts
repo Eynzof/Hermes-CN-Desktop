@@ -122,6 +122,10 @@ import {
   showBootstrapOverlay,
   type BootstrapOverlayTone,
 } from "./tauri-bridge-parts/bootstrap-overlay";
+import {
+  registerEarlyTrayNavigateListener,
+  tauriBackgroundBridge,
+} from "./tauri-bridge-parts/background-bridge";
 
 export {
   arrayBufferToBase64,
@@ -718,6 +722,8 @@ const tauriBridge = {
     return invokeCommand("set_autostart", { enabled });
   },
 
+  ...tauriBackgroundBridge,
+
   async desktopNotify(input: DesktopNotifyInput): Promise<DesktopNotifyResult> {
     return invokeCommand("desktop_notify", { input });
   },
@@ -1053,6 +1059,7 @@ export async function installTauriBridge(): Promise<void> {
   // Install before any React component mounts a Tauri event listener, so the
   // StrictMode mount→unmount teardown race can't leak an unhandled rejection.
   installTauriRejectionGuard();
+  registerEarlyTrayNavigateListener();
 
   let config = await invokeCommand<{
     apiBaseUrl: string;

@@ -16,7 +16,16 @@ export function useAutostart() {
       (next) => { if (active) setStatus(next); },
       (cause) => { if (active) setError(String(cause)); },
     );
-    return () => { active = false; };
+    const unsubscribe = window.hermesDesktop?.onAutostartChanged?.((next) => {
+      if (active) {
+        setError("");
+        setStatus(next);
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
   }, [supported]);
 
   const setEnabled = async (enabled: boolean) => {
