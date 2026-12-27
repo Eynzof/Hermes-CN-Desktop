@@ -175,11 +175,21 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !insertmacro MULTIUSER_PAGE_INSTALLMODE
 !endif
 
-; 4. Custom page to ask user if he wants to reinstall/uninstall
+; 4. Custom page to ask user whether to preserve user data (default) or clean install
 ;    only if a previous installation was detected
+!define /ifndef SW_HIDE 0
+!define /ifndef SW_SHOW 5
 Var ReinstallPageCheck
+Var ReinstallKeepRadio
+Var ReinstallCleanRadio
+Var ReinstallKeepDescLabel
+Var ReinstallWipeWarnLabel
+Var WipeUserDataOnInstall
+Var ReinstallCompareResult
 Page custom PageReinstall PageLeaveReinstall
 Function PageReinstall
+  StrCpy $WipeUserDataOnInstall 0
+
   ; Uninstall previous WiX installation if exists.
   ;
   ; A WiX installer stores the installation info in registry
@@ -226,25 +236,27 @@ Function PageReinstall
 
   nsis_tauri_utils::SemverCompare "${VERSION}" $R0
   Pop $R0
+  StrCpy $ReinstallCompareResult $R0
   ; Reinstalling the same version
   ${If} $R0 = 0
     StrCpy $R1 "$(alreadyInstalledLong)"
-    StrCpy $R2 "$(addOrReinstall)"
-    StrCpy $R3 "$(uninstallApp)"
+    StrCpy $R2 "$(keepUserDataReinstall)"
+    StrCpy $R3 "$(cleanInstallWipeData)"
     !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(chooseMaintenanceOption)"
   ; Upgrading
   ${ElseIf} $R0 = 1
     StrCpy $R1 "$(olderOrUnknownVersionInstalled)"
-    StrCpy $R2 "$(uninstallBeforeInstalling)"
-    StrCpy $R3 "$(dontUninstall)"
+    StrCpy $R2 "$(keepUserDataUpgrade)"
+    StrCpy $R3 "$(cleanInstallWipeData)"
     !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(choowHowToInstall)"
   ; Downgrading
   ${ElseIf} $R0 = -1
     StrCpy $R1 "$(newerVersionInstalled)"
-    StrCpy $R2 "$(uninstallBeforeInstalling)"
     !if "${ALLOWDOWNGRADES}" == "true"
-      StrCpy $R3 "$(dontUninstall)"
+      StrCpy $R2 "$(keepUserDataUpgrade)"
+      StrCpy $R3 "$(cleanInstallWipeData)"
     !else
+      StrCpy $R2 "$(uninstallBeforeInstalling)"
       StrCpy $R3 "$(dontUninstallDowngrade)"
     !endif
     !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(choowHowToInstall)"
@@ -268,74 +280,113 @@ Function PageReinstall
     ${NSD_CreateLabel} 0 0 100% 24u $R1
     Pop $R1
 
-    ${NSD_CreateRadioButton} 30u 50u -30u 8u $R2
-    Pop $R2
-    ${NSD_OnClick} $R2 PageReinstallUpdateSelection
+    ${NSD_CreateRadioButton} 12u 30u -12u 12u $R2
+    Pop $ReinstallKeepRadio
+    ${NSD_OnClick} $ReinstallKeepRadio PageReinstallUpdateSelection
 
-    ${NSD_CreateRadioButton} 30u 70u -30u 8u $R3
-    Pop $R3
-    ; Disable this radio button if downgrading and downgrades are disabled
+    ${NSD_CreateLabel} 24u 44u -12u 20u "$(keepUserDataDetail)"
+    Pop $ReinstallKeepDescLabel
+
+    ${NSD_CreateRadioButton} 12u 70u -12u 12u $R3
+    Pop $ReinstallCleanRadio
+    ; Disable the second radio button if downgrading and downgrades are disabled
     !if "${ALLOWDOWNGRADES}" == "false"
-      ${IfThen} $R0 = -1 ${|} EnableWindow $R3 0 ${|}
+      ${IfThen} $ReinstallCompareResult = -1 ${|} EnableWindow $ReinstallCleanRadio 0 ${|}
     !endif
-    ${NSD_OnClick} $R3 PageReinstallUpdateSelection
+    ${NSD_OnClick} $ReinstallCleanRadio PageReinstallUpdateSelection
 
-    ; Check the first radio button if this the first time
-    ; we enter this page or if the second button wasn't
-    ; selected the last time we were on this page
+    ${NSD_CreateLabel} 24u 84u -12u 32u "$(wipeUserDataWarning)"
+    Pop $ReinstallWipeWarnLabel
+    SetCtlColors $ReinstallWipeWarnLabel 0xCC0000 transparent
+
+    ; Default to preserving existing user data (first radio button).
+    ; The destructive clean-install option is NEVER checked by default.
     ${If} $ReinstallPageCheck <> 2
-      SendMessage $R2 ${BM_SETCHECK} ${BST_CHECKED} 0
+      StrCpy $ReinstallPageCheck 1
+      StrCpy $WipeUserDataOnInstall 0
+      SendMessage $ReinstallKeepRadio ${BM_SETCHECK} ${BST_CHECKED} 0
+      SendMessage $ReinstallCleanRadio ${BM_SETCHECK} ${BST_UNCHECKED} 0
+      ShowWindow $ReinstallWipeWarnLabel ${SW_HIDE}
+      ${NSD_SetFocus} $ReinstallKeepRadio
     ${Else}
-      SendMessage $R3 ${BM_SETCHECK} ${BST_CHECKED} 0
+      SendMessage $ReinstallKeepRadio ${BM_SETCHECK} ${BST_UNCHECKED} 0
+      SendMessage $ReinstallCleanRadio ${BM_SETCHECK} ${BST_CHECKED} 0
+      ${If} $ReinstallCompareResult = 0
+      ${OrIf} $ReinstallCompareResult = 1
+        ShowWindow $ReinstallWipeWarnLabel ${SW_SHOW}
+      ${Else}
+        !if "${ALLOWDOWNGRADES}" == "true"
+          ShowWindow $ReinstallWipeWarnLabel ${SW_SHOW}
+        !else
+          ShowWindow $ReinstallWipeWarnLabel ${SW_HIDE}
+        !endif
+      ${EndIf}
+      ${NSD_SetFocus} $ReinstallCleanRadio
     ${EndIf}
 
-    ${NSD_SetFocus} $R2
     nsDialogs::Show
   ${EndIf}
 FunctionEnd
 Function PageReinstallUpdateSelection
-  ${NSD_GetState} $R2 $R1
+  ${NSD_GetState} $ReinstallCleanRadio $R1
   ${If} $R1 == ${BST_CHECKED}
-    StrCpy $ReinstallPageCheck 1
-  ${Else}
     StrCpy $ReinstallPageCheck 2
+    ${If} $ReinstallCompareResult = 0
+    ${OrIf} $ReinstallCompareResult = 1
+      ShowWindow $ReinstallWipeWarnLabel ${SW_SHOW}
+    ${Else}
+      !if "${ALLOWDOWNGRADES}" == "true"
+        ShowWindow $ReinstallWipeWarnLabel ${SW_SHOW}
+      !else
+        ShowWindow $ReinstallWipeWarnLabel ${SW_HIDE}
+      !endif
+    ${EndIf}
+  ${Else}
+    StrCpy $ReinstallPageCheck 1
+    StrCpy $WipeUserDataOnInstall 0
+    ShowWindow $ReinstallWipeWarnLabel ${SW_HIDE}
   ${EndIf}
 FunctionEnd
 Function PageLeaveReinstall
-  ${NSD_GetState} $R2 $R1
+  StrCpy $R0 $ReinstallCompareResult
+  StrCpy $WipeUserDataOnInstall 0
 
   ; If migrating from Wix, always uninstall
   ${If} $WixMode = 1
     Goto reinst_uninstall
   ${EndIf}
 
-  ; In update mode, always proceeds without uninstalling
+  ; In update or passive mode, always preserve user data and upgrade in place
   ${If} $UpdateMode = 1
+  ${OrIf} $PassiveMode = 1
     Goto reinst_done
   ${EndIf}
 
+  ${NSD_GetState} $ReinstallCleanRadio $R1
+
   ; $R0 holds whether same(0)/upgrading(1)/downgrading(-1) version
-  ; $R1 holds the radio buttons state:
-  ;   1 => first choice was selected
-  ;   0 => second choice was selected
-  ${If} $R0 = 0 ; Same version, proceed
-    ${If} $R1 = 1              ; User chose to add/reinstall
-      Goto reinst_done
-    ${Else}                    ; User chose to uninstall
-      Goto reinst_uninstall
+  ; $R1 holds whether the destructive clean-install radio button was checked:
+  ;   BST_CHECKED (1) => user explicitly opted to wipe existing user data
+  ;   BST_UNCHECKED (0) => default safe choice: keep user data and upgrade/reinstall in place
+  ${If} $R0 = 0
+  ${OrIf} $R0 = 1
+    ${If} $R1 == ${BST_CHECKED}
+      MessageBox MB_ICONEXCLAMATION|MB_YESNO|MB_DEFBUTTON2 "$(confirmWipeUserData)" IDYES +2
+        Abort
+      StrCpy $WipeUserDataOnInstall 1
     ${EndIf}
-  ${ElseIf} $R0 = 1 ; Upgrading
-    ${If} $R1 = 1              ; User chose to uninstall
-      Goto reinst_uninstall
-    ${Else}
-      Goto reinst_done         ; User chose NOT to uninstall
-    ${EndIf}
+    Goto reinst_done
   ${ElseIf} $R0 = -1 ; Downgrading
-    ${If} $R1 = 1              ; User chose to uninstall
+    !if "${ALLOWDOWNGRADES}" == "true"
+      ${If} $R1 == ${BST_CHECKED}
+        MessageBox MB_ICONEXCLAMATION|MB_YESNO|MB_DEFBUTTON2 "$(confirmWipeUserData)" IDYES +2
+          Abort
+        StrCpy $WipeUserDataOnInstall 1
+      ${EndIf}
+      Goto reinst_done
+    !else
       Goto reinst_uninstall
-    ${Else}
-      Goto reinst_done         ; User chose NOT to uninstall
-    ${EndIf}
+    !endif
   ${EndIf}
 
   reinst_uninstall:
@@ -419,9 +470,10 @@ FunctionEnd
 ; 1. Confirm uninstall page
 Var DeleteAppDataCheckbox
 Var DeleteAppDataCheckboxState
+Var DeleteAppDataWarnLabel
 !define /ifndef WS_EX_LAYOUTRTL         0x00400000
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
-Function un.ConfirmShow ; Add add a `Delete app data` check box
+Function un.ConfirmShow ; Add a `Delete app data` check box (unchecked by default) and red warning
   ; $1 inner dialog HWND
   ; $2 window DPI
   ; $3 style
@@ -438,21 +490,36 @@ Function un.ConfirmShow ; Add add a `Delete app data` check box
     StrCpy $3 "${__NSD_CheckBox_EXSTYLE}"
     IntOp $4 0 * $2
   ${EndIf}
-  IntOp $5 100 * $2
-  IntOp $6 400 * $2
-  IntOp $7 25 * $2
+  IntOp $5 92 * $2
+  IntOp $6 440 * $2
+  IntOp $7 24 * $2
   IntOp $4 $4 / 96
   IntOp $5 $5 / 96
   IntOp $6 $6 / 96
   IntOp $7 $7 / 96
   System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(deleteAppData)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
   Pop $DeleteAppDataCheckbox
+  SendMessage $DeleteAppDataCheckbox ${BM_SETCHECK} ${BST_UNCHECKED} 0
+
+  IntOp $5 120 * $2
+  IntOp $7 36 * $2
+  IntOp $5 $5 / 96
+  IntOp $7 $7 / 96
+  System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_Label_CLASS}", w "$(wipeUserDataWarning)", i ${__NSD_Label_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
+  Pop $DeleteAppDataWarnLabel
+  SetCtlColors $DeleteAppDataWarnLabel 0xCC0000 transparent
+
   SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $1
   SendMessage $DeleteAppDataCheckbox ${WM_SETFONT} $1 1
+  SendMessage $DeleteAppDataWarnLabel ${WM_SETFONT} $1 1
 FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
 Function un.ConfirmLeave
   SendMessage $DeleteAppDataCheckbox ${BM_GETCHECK} 0 0 $DeleteAppDataCheckboxState
+  ${If} $DeleteAppDataCheckboxState == ${BST_CHECKED}
+    MessageBox MB_ICONEXCLAMATION|MB_YESNO|MB_DEFBUTTON2 "$(confirmWipeUserDataUninstall)" IDYES +2
+      Abort
+  ${EndIf}
 FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -470,6 +537,8 @@ FunctionEnd
 {{/each}}
 
 Function .onInit
+  StrCpy $WipeUserDataOnInstall 0
+
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
     StrCpy $PassiveMode 1
@@ -750,6 +819,8 @@ Function .onInstSuccess
 FunctionEnd
 
 Function un.onInit
+  StrCpy $DeleteAppDataCheckboxState 0
+
   !insertmacro SetContext
 
   !if "${INSTALLMODE}" == "both"

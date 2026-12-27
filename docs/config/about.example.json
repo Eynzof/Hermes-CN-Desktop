@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-27",
+  "brand": {
+    "title": "Hermes Agent 中文社区桌面版",
+    "downloadButtonLabel": "去官网下载",
+    "downloadUrl": "https://desktop.hermesagent.org.cn/"
+  },
+  "announcement": null,
+  "business": {
+    "title": "商务合作、企业服务",
+    "subtitle": "商业授权、私有化分发与企业级定制支持",
+    "contact": {
+      "label": "微信号",
+      "value": "GuWang_17"
+    },
+    "services": [
+      {
+        "title": "企业商业授权",
+        "description": "青岛万德缦思出具正规商业许可协议与增值税专用发票，含 12 个月全平台版本升级与安全兼容保障。"
+      },
+      {
+        "title": "内网私有化分发",
+        "description": "本地运行内核与数据主权保障，支持企业内网分发与自建更新源。"
+      },
+      {
+        "title": "IM 集成与 FDE 定制落地",
+        "description": "按需打通飞书 / 企业微信 / 钉钉工作流与内部业务系统，提供前线工程师（FDE）定制交付与专属技术支持。"
+      }
+    ],
+    "linkLabel": "查看企业服务与商业授权详情（hermesagent.org.cn/enterprise）",
+    "linkHref": "https://hermesagent.org.cn/enterprise"
+  },
+  "community": {
+    "title": "联系方式与社区",
+    "subtitle": "社区入口、反馈渠道与开源仓库",
+    "links": [
+      {
+        "label": "官网",
+        "text": "hermesagent.org.cn",
+        "href": "https://hermesagent.org.cn"
+      },
+      {
+        "label": "桌面端仓库",
+        "text": "github.com/Eynzof/hermes-agent-cn-desktop",
+        "href": "https://github.com/Eynzof/hermes-agent-cn-desktop"
+      },
+      {
+        "label": "内核仓库",
+        "text": "github.com/Eynzof/hermes-agent-cn",
+        "href": "https://github.com/Eynzof/hermes-agent-cn"
+      }
+    ],
+    "feedbackLabel": "反馈",
+    "feedbackLinks": [
+      {
+        "text": "界面问题或建议，请到桌面端仓库提交 issue",
+        "href": "https://github.com/Eynzof/hermes-agent-cn-desktop/issues"
+      },
+      {
+        "text": "内核问题或建议，请到内核仓库提交 issue",
+        "href": "https://github.com/Eynzof/hermes-agent-cn/issues"
+      }
+    ]
+  },
+  "legal": {
+    "title": "条款与政策",
+    "items": [
+      {
+        "id": "terms",
+        "label": "服务条款",
+        "href": "https://hermesagent.org.cn/terms"
+      },
+      {
+        "id": "privacy",
+        "label": "隐私政策",
+        "href": "https://hermesagent.org.cn/privacy"
+      }
+    ]
+  },
+  "footer": {
+    "creditLabel": "Designed by",
+    "creditHref": "https://wanderminds.cn",
+    "creditTitle": "Wanderminds · wanderminds.cn",
+    "copyright": "© 2026 青岛万德缦思网络科技有限公司 · wanderminds.cn"
+  }
+}

@@ -23,14 +23,14 @@ interface AdvancedItem {
   icon: LucideIcon;
 }
 
-const OBSERVABILITY_ITEMS: readonly AdvancedItem[] = [
+export const OBSERVABILITY_ITEMS: readonly AdvancedItem[] = [
   { label: "健康检查", path: "/health", icon: HeartPulse },
   { label: "数据分析", path: "/analytics", icon: BarChart3 },
   { label: "日志", path: "/logs", icon: FileText },
   { label: "Debug", path: "/debug", icon: Bug },
 ];
 
-const ADVANCED_ITEMS: readonly AdvancedItem[] = [
+export const ADVANCED_ITEMS: readonly AdvancedItem[] = [
   { label: "常规", path: "/common", icon: SlidersHorizontal },
   { label: "通知", path: "/notifications", icon: Bell },
   { label: "主题", path: "/theme", icon: Palette },
@@ -38,8 +38,8 @@ const ADVANCED_ITEMS: readonly AdvancedItem[] = [
   { label: "连接", path: "/connection", icon: Cable },
   { label: "内核", path: "/kernel", icon: Cpu },
   { label: "环境", path: "/env", icon: MonitorCog },
-  { label: "关于", path: "/about", icon: Info },
   { label: "软件更新", path: "/updates", icon: ArrowUpCircle },
+  { label: "关于", path: "/about", icon: Info },
 ];
 
 const SECTIONS: readonly {
