@@ -1,0 +1,96 @@
+import { useLocation, useNavigate } from "react-router-dom";
+import { CtrlPlusIcon, NavGroupsIcon } from "@hermes/icons";
+import { useGroupRooms } from "@/hooks/use-group-chat";
+import { ProfileAvatar } from "@/components/bots/profile-avatar";
+import { relTime } from "./workbench-chat-helpers";
+import s from "./workbench-sidebar.module.css";
+
+export function WorkbenchGroupsPane() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const rooms = useGroupRooms();
+  const list = (rooms.data ?? []).filter((room) => !room.disbanded_at);
+  const now = new Date();
+
+  const activeRoomId = location.pathname.startsWith("/groups/")
+    ? decodeURIComponent(location.pathname.slice("/groups/".length))
+    : null;
+
+  return (
+    <div className={s.paneBody} data-testid="workbench-groups-pane">
+      <div className={s.paneHeader}>
+        <h2 className={s.paneTitle}>群聊</h2>
+        <div className={s.paneHeaderActions}>
+          <button
+            type="button"
+            className={s.headerPrimaryBtn}
+            aria-label="新建群聊"
+            onClick={() => navigate("/groups")}
+          >
+            <CtrlPlusIcon size={12} aria-hidden="true" />
+            <span>新建群聊</span>
+          </button>
+        </div>
+      </div>
+
+      <div className={s.scrollY}>
+        {rooms.isLoading ? (
+          <div className={s.empty}>正在加载群聊…</div>
+        ) : list.length === 0 ? (
+          <div className={s.emptyPane}>
+            <NavGroupsIcon size={20} aria-hidden="true" />
+            <span>还没有群聊</span>
+            <button
+              type="button"
+              className={s.emptyActionBtn}
+              onClick={() => navigate("/groups")}
+            >
+              前往创建群聊
+            </button>
+          </div>
+        ) : (
+          <section className={s.section} aria-label="群聊列表">
+            {list.map((room) => {
+              const active = activeRoomId === room.room_id;
+              const members = room.members ?? [];
+              const previewMembers = members.slice(0, 3);
+              return (
+                <button
+                  key={room.room_id}
+                  type="button"
+                  className={s.groupRow}
+                  data-active={active ? "true" : undefined}
+                  onClick={() => navigate(`/groups/${encodeURIComponent(room.room_id)}`)}
+                  title={room.name}
+                >
+                  <span className={s.groupAvatars} aria-hidden="true">
+                    {previewMembers.length > 0 ? (
+                      previewMembers.map((member) => (
+                        <span key={member.member_id} className={s.groupAvatarCell}>
+                          <ProfileAvatar profile={member.profile || member.member_id} size={16} />
+                        </span>
+                      ))
+                    ) : (
+                      <NavGroupsIcon size={16} />
+                    )}
+                  </span>
+                  <span className={s.rowMain}>
+                    <span className={s.ttl}>
+                      <span className={s.ttlText}>{room.name}</span>
+                      {room.updated_at ? (
+                        <span className={s.rowTime}>{relTime(room.updated_at, now)}</span>
+                      ) : null}
+                    </span>
+                    <span className={s.meta}>
+                      <span className={s.metaText}>{members.length} 位成员</span>
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </section>
+        )}
+      </div>
+    </div>
+  );
+}

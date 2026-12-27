@@ -2,11 +2,15 @@ import { useEffect, useRef } from "react";
 import { Badge, Button, StatusDot } from "@hermes/shared-ui";
 import { CtrlSwapIcon, NavArtifactsIcon } from "@hermes/icons";
 import type { ProfileSummary } from "@hermes/protocol";
+import { AgentAvatar } from "@/components/bots/agent-avatar";
+import { resolveProfileDisplay, type ProfileDisplayInfo } from "@/lib/profile-display";
 import { ProfileActionsMenu } from "./profile-actions-menu";
 import s from "./profiles.module.css";
 
 export interface ProfileCardProps {
   profile: ProfileSummary;
+  /** Optional pre-resolved localized display info (bots + custom labels). */
+  display?: ProfileDisplayInfo;
   isActive: boolean;
   isSwitching: boolean;
   switchDisabled: boolean;
@@ -25,10 +29,11 @@ export interface ProfileCardProps {
 /**
  * 单个档案卡片：名称 + 状态 badges（当前/默认/alias/.env/distribution）、gateway 运行
  * 状态点、描述（自动生成时带「待复核」标）、底部模型/技能/路径，以及切换/⋯ 操作。
- * 对齐官方桌面端 ProfilesPage 的卡片信息密度。
+ * 对齐官方桌面端 ProfilesPage 的卡片信息密度，同时优先展示中文档案名与智能体头像。
  */
 export function ProfileCard({
   profile: p,
+  display,
   isActive,
   isSwitching,
   switchDisabled,
@@ -46,6 +51,7 @@ export function ProfileCard({
   useEffect(() => {
     if (focused) root.current?.scrollIntoView?.({ block: "center" });
   }, [focused]);
+  const info = display ?? resolveProfileDisplay(p.name);
   const distribution = p.distribution_name
     ? p.distribution_version
       ? `${p.distribution_name}@${p.distribution_version}`
@@ -62,8 +68,20 @@ export function ProfileCard({
     >
       <div className={s.cardHead}>
         <div className={s.cardHeadMain}>
-          <span className={s.name} title={p.name}>
-            {p.name}
+          {info.avatarAgent ? (
+            <span className={s.cardAvatar} aria-hidden="true">
+              <AgentAvatar agent={info.avatarAgent} size={24} />
+            </span>
+          ) : null}
+          <span className={s.nameBlock}>
+            <span className={s.name} title={info.secondarySlug ? `${info.label} (${info.secondarySlug})` : info.label}>
+              {info.label}
+            </span>
+            {info.secondarySlug ? (
+              <span className={s.slugTag} title={`底层目录标识：${info.secondarySlug}`}>
+                {info.secondarySlug}
+              </span>
+            ) : null}
           </span>
           {isActive && (
             <Badge tone="success" size="sm">

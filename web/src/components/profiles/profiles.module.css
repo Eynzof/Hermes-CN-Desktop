@@ -51,15 +51,42 @@
   gap: 4px;
 }
 
+.cardAvatar {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--h-radius-xs);
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.nameBlock {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .name {
-  font-family: var(--h-font-mono);
-  font-size: 13px;
+  font-family: var(--h-font-ui);
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--h-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 100%;
+}
+
+.slugTag {
+  flex-shrink: 0;
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--h-text-3);
 }
 
 /* 卡片右上角 ⋯ 菜单触发按钮 */
@@ -360,6 +387,58 @@
 
 .checks input:disabled + span {
   opacity: 0.5;
+}
+
+.slugPreviewBox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--h-radius-sm);
+  border: 1px solid var(--h-line-soft);
+  background: var(--h-bg-soft);
+}
+
+.slugPreviewRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--h-text-2);
+}
+
+.slugPreviewLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.slugPreviewLabel code {
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  color: var(--h-text);
+  background: var(--h-bg-pane);
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  padding: 0 4px;
+}
+
+.slugEditToggle {
+  flex-shrink: 0;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--h-text-3);
+  font-family: var(--h-font-ui);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.slugEditToggle:hover {
+  color: var(--h-text);
+  text-decoration: underline;
 }
 
 .advancedToggle {

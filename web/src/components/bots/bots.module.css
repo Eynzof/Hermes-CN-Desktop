@@ -49,6 +49,13 @@
   text-overflow: ellipsis;
 }
 
+.rosterWhen {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--h-text-3);
+}
+
 .rosterError {
   padding: 4px 16px 4px 20px;
   color: var(--h-err);

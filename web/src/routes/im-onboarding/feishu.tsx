@@ -27,6 +27,7 @@ import {
   buildImDiagnosticPrompt,
   feishuCredentialsConfigured,
 } from "@/lib/im-onboarding-diagnostics";
+import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { SectionShell } from "../section-shell";
 import s from "../im-onboarding.module.css";
 import {
@@ -323,13 +324,17 @@ export function FeishuRoute() {
     }
   };
 
+  const profileDisplay = useProfileDisplayResolver();
+  const currentProfile = stateQuery.data?.currentProfile ?? "default";
+  const displayProfile = profileDisplay.format(currentProfile);
+
   return (
     <SectionShell title="消息平台接入 · 飞书" rail={<Rail platform="feishu" />} railLabel="飞书接入诊断边栏">
       <div className={s.wrap}>
         <main className={s.mainCol}>
-          <Hero platform="feishu" stateSub={`当前档案：${stateQuery.data?.currentProfile ?? "default"}`} onPrimary={start} primaryBusy={busy} />
+          <Hero platform="feishu" stateSub={`当前档案：${displayProfile}`} onPrimary={start} primaryBusy={busy} />
           <ActionFeedback busy={begin.isPending} error={begin.error} flow={flow} status={status} onJump={jumpToQr} />
-          <MetaStrip platform="feishu" profile={stateQuery.data?.currentProfile ?? "default"} statusData={statusQuery.data} configured={configured} platformInfo={messagingPlatformQuery.data} gatewayStart={gatewayStart} />
+          <MetaStrip platform="feishu" profile={currentProfile} statusData={statusQuery.data} configured={configured} platformInfo={messagingPlatformQuery.data} gatewayStart={gatewayStart} />
           <FlowSteps platform="feishu" status={status} saved={Boolean(result?.restart.ok)} />
           <div ref={qrAnchorRef} className={s.anchorBlock}>
             <SectionTitle num="[ STEP 01 ]" title="用飞书扫码确认" meta={flow ? `每 ${flow.intervalSeconds} 秒自动检查一次；成功后继续下一步` : "二维码只在当前页面临时使用"} />

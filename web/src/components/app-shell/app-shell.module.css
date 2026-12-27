@@ -14,8 +14,16 @@
   font-family: var(--h-font-ui);
 }
 
+.shell[data-sidebar-layout="dual-rail"] {
+  grid-template-columns: var(--h-workbench-sidebar-w) 1fr;
+}
+
 .shell[data-sidebar-visible="false"] {
   grid-template-columns: 0 1fr;
+}
+
+.shell[data-sidebar-layout="dual-rail"][data-sidebar-visible="false"] {
+  grid-template-columns: var(--h-workbench-rail-w) 1fr;
 }
 
 .topbarSlot {
@@ -39,6 +47,10 @@
     visibility 0s linear 0s;
 }
 
+.shell[data-sidebar-layout="dual-rail"] .sidebarSlot {
+  width: var(--h-workbench-sidebar-w);
+}
+
 .shell[data-sidebar-visible="false"] .sidebarSlot {
   opacity: 0;
   visibility: hidden;
@@ -50,8 +62,22 @@
     visibility 0s linear var(--h-duration-normal);
 }
 
+/* Workbench dual-rail keeps Rail 1 (52px) docked & interactive while folding Rail 2. */
+.shell[data-sidebar-layout="dual-rail"][data-sidebar-visible="false"] .sidebarSlot {
+  width: var(--h-workbench-rail-w);
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(0);
+  pointer-events: auto;
+  transition: none;
+}
+
 .sidebarSlot > aside {
   padding-bottom: 32px;
+}
+
+.shell[data-sidebar-layout="dual-rail"] .sidebarSlot > aside {
+  padding-bottom: 0;
 }
 
 .sidebarToggle,
@@ -66,6 +92,11 @@
   bottom: 4px;
 }
 
+.shell[data-sidebar-layout="dual-rail"] .sidebarToggle {
+  right: 8px;
+  bottom: 8px;
+}
+
 .sidebarRestoreButton {
   left: 4px;
   bottom: calc(var(--h-statusbar-h) + 4px);
@@ -78,6 +109,10 @@
     translate var(--h-duration-normal) var(--h-ease-standard),
     transform var(--h-duration-fast) var(--h-ease-standard),
     visibility 0s linear var(--h-duration-normal);
+}
+
+.shell[data-sidebar-layout="dual-rail"] .sidebarRestoreButton {
+  left: 56px;
 }
 
 .sidebarRestoreButton[data-visible="true"] {

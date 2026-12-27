@@ -17,6 +17,7 @@ import {
   explainDingtalkFailure,
   explainMessagingFailure,
 } from "@/lib/im-onboarding-diagnostics";
+import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { SectionShell } from "../section-shell";
 import s from "../im-onboarding.module.css";
 import {
@@ -132,6 +133,8 @@ export function DingtalkRoute() {
   const openToAll = stateQuery.data?.dingtalkOpenToAll ?? stateQuery.data?.openToAll ?? null;
   const configured = stateQuery.data?.configured ?? {};
   const profile = stateQuery.data?.currentProfile ?? "default";
+  const profileDisplay = useProfileDisplayResolver();
+  const displayProfile = profileDisplay.format(profile);
   const platformInfo = localizeDingtalkPlatform(messagingPlatformQuery.data);
   // 存好了但没启动成功：旧网关可能还连着，它的“已连接”不能算这次接好了。
   // 之后不管从哪里启动，只要换了进程，用的就是新配置。
@@ -209,7 +212,7 @@ export function DingtalkRoute() {
     <SectionShell title="消息平台接入 · 钉钉" rail={<Rail platform="dingtalk" />} railLabel="钉钉接入诊断边栏">
       <div className={s.wrap}>
         <main className={s.mainCol}>
-          <Hero platform="dingtalk" stateSub={`当前档案：${profile}`} onPrimary={start} primaryBusy={busy} />
+          <Hero platform="dingtalk" stateSub={`当前档案：${displayProfile}`} onPrimary={start} primaryBusy={busy} />
           <ActionFeedback busy={onboarding.beginning} error={onboarding.beginError ?? stateQuery.error} flow={showQr ? flow : null} status={status} onJump={jumpToQr} />
           <MetaStrip platform="dingtalk" profile={profile} statusData={statusQuery.data} configured={configured} platformInfo={platformInfo} gatewayStart={gatewayStart} />
           {problem ? (

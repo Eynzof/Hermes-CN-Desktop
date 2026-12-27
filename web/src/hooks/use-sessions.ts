@@ -267,7 +267,8 @@ function pickQueryData<T>(results: ReadonlyArray<{ data: T | undefined }>): Arra
  * 多个档案时每个档案各拉一页（`?profile=`），合并后按最近活动排序。
  * 只在内置内核下合并：外接的 Hermes 未必认 profile 参数，那时只列当前档案。
  */
-export function useAllProfilesSessions(limit = 50) {
+export function useAllProfilesSessions(limit = 50, opts: UseSessionsOptions = {}) {
+  const includeArchived = opts.includeArchived ?? false;
   const active = useActiveProfileName();
   const profilesQuery = useProfiles();
   const managed = runtime.isManaged();
@@ -277,9 +278,9 @@ export function useAllProfilesSessions(limit = 50) {
       : [],
     [active, managed, profilesQuery.data],
   );
-  const own = useSessions(limit);
+  const own = useSessions(limit, 0, { includeArchived });
   const otherData = useQueries({
-    queries: others.map((profile) => ({ ...sessionsQuery(profile, limit, 0, false), retry: 1 })),
+    queries: others.map((profile) => ({ ...sessionsQuery(profile, limit, 0, includeArchived), retry: 1 })),
     combine: pickQueryData,
   });
   const data = useMemo(() => mergeProfileSessionLists([own.data, ...otherData], limit), [own.data, otherData, limit]);

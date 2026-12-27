@@ -30,6 +30,9 @@
   --h-topbar-h: 48px;
   --h-statusbar-h: 28px;
   --h-sidebar-w: 248px;
+  --h-workbench-rail-w: 52px;
+  --h-workbench-pane-w: 300px;
+  --h-workbench-sidebar-w: 352px;
   --h-tab-h: 36px;
   --h-page-content-max-width: 1120px;
   --h-page-content-gutter-x: 24px;

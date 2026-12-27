@@ -1,0 +1,121 @@
+/* Workbench Rail 1 — 52px narrow icon rail (upper 6 views + lower 3 quick actions). */
+
+.rail {
+  width: var(--h-workbench-rail-w);
+  flex: 0 0 var(--h-workbench-rail-w);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 8px 0;
+  background: var(--h-bg-rail);
+  border-right: 1px solid var(--h-line);
+  box-sizing: border-box;
+}
+
+.railPrimary {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+}
+
+.railDivider {
+  width: 24px;
+  height: 1px;
+  margin-top: auto;
+  margin-bottom: 8px;
+  background: var(--h-line);
+}
+
+.railUtilities {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+}
+
+.railBtn {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: var(--h-text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.12s, background-color 0.12s, border-color 0.12s;
+}
+
+.railBtn:hover:not(:disabled) {
+  color: var(--h-text);
+  background: var(--h-fill-subtle);
+}
+
+.railBtn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--h-accent) 45%, transparent);
+  outline-offset: -2px;
+}
+
+.railBtn[data-active="true"] {
+  color: var(--h-text);
+  background: var(--h-fill-selected);
+}
+
+.railBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.railLiveDot,
+.railUpdateDot,
+.railErrorDot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid var(--h-bg-rail);
+  box-sizing: border-box;
+}
+
+.railLiveDot {
+  background: var(--h-session-status-running);
+}
+
+.railUpdateDot {
+  background: var(--h-status-info);
+}
+
+.railErrorDot {
+  background: var(--h-status-danger);
+}
+
+.spinIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: workbenchRailSpin 1s linear infinite;
+}
+
+@keyframes workbenchRailSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinIcon {
+    animation: none;
+  }
+}

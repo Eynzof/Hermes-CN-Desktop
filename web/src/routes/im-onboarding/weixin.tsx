@@ -23,6 +23,7 @@ import {
 } from "@/hooks/use-im-onboarding";
 import { useCreateAndSendSession } from "@/hooks/use-create-and-send-session";
 import { buildImDiagnosticBundle, buildImDiagnosticPrompt } from "@/lib/im-onboarding-diagnostics";
+import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { SectionShell } from "../section-shell";
 import s from "../im-onboarding.module.css";
 import {
@@ -247,13 +248,17 @@ export function WeixinRoute() {
     }
   };
 
+  const profileDisplay = useProfileDisplayResolver();
+  const currentProfile = stateQuery.data?.currentProfile ?? "default";
+  const displayProfile = profileDisplay.format(currentProfile);
+
   return (
     <SectionShell title="消息平台接入 · 微信" rail={<Rail platform="weixin" />} railLabel="微信接入诊断边栏">
       <div className={s.wrap}>
         <main className={s.mainCol}>
-          <Hero platform="weixin" stateSub={`当前档案：${stateQuery.data?.currentProfile ?? "default"}`} onPrimary={start} primaryBusy={busy} />
+          <Hero platform="weixin" stateSub={`当前档案：${displayProfile}`} onPrimary={start} primaryBusy={busy} />
           <ActionFeedback busy={begin.isPending} error={begin.error} flow={flow} status={status} onJump={jumpToQr} />
-          <MetaStrip platform="weixin" profile={stateQuery.data?.currentProfile ?? "default"} statusData={statusQuery.data} configured={configured} gatewayStart={gatewayStart} />
+          <MetaStrip platform="weixin" profile={currentProfile} statusData={statusQuery.data} configured={configured} gatewayStart={gatewayStart} />
           <FlowSteps platform="weixin" status={status} saved={Boolean(result?.ok)} />
           <SectionTitle num="[ STEP 01 ]" title="先检查能不能接收消息" meta="桌面端会检查所需组件和网关" />
           <section className={s.section}><div className={s.verifyGrid}>

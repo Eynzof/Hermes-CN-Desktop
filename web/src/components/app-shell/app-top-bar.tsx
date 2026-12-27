@@ -91,33 +91,41 @@ export function AppTopBar() {
       </a>
 
       <nav className={s.nav} aria-label="主导航">
-        {TOP_TABS.map((tab) => (
-          <a
-            key={tab.id}
-            href={tab.href}
-            className={s.navLink}
-            data-active={tab.matches(location.pathname) ? "true" : undefined}
-            onMouseEnter={() => preloadRoute(topTabDestination(activeProfile, tab, location.pathname))}
-            onFocus={() => preloadRoute(topTabDestination(activeProfile, tab, location.pathname))}
-            onClick={(e) => {
-              e.preventDefault();
-              navigate(topTabDestination(activeProfile, tab, location.pathname));
-            }}
-          >
-            <span className={s.navNum}>{tab.num}</span>
-            {tab.label}
-            {tab.id === "hermesMemory" && pendingMemoryCount > 0 ? (
-              <span
-                className={s.navBadge}
-                data-testid="nav-memory-pending-badge"
-                aria-label={`${pendingMemoryCount} 条待审记忆`}
-                title={`有 ${pendingMemoryCount} 条待审记忆变更`}
-              >
-                {pendingMemoryCount > 99 ? "99+" : pendingMemoryCount}
+        {TOP_TABS.map((tab) => {
+          const TabIcon = tab.icon;
+          const active = tab.matches(location.pathname);
+          return (
+            <a
+              key={tab.id}
+              href={tab.href}
+              className={s.navLink}
+              data-top-tab={tab.id}
+              data-active={active ? "true" : undefined}
+              onMouseEnter={() => preloadRoute(topTabDestination(activeProfile, tab, location.pathname))}
+              onFocus={() => preloadRoute(topTabDestination(activeProfile, tab, location.pathname))}
+              onClick={(e) => {
+                e.preventDefault();
+                navigate(topTabDestination(activeProfile, tab, location.pathname));
+              }}
+            >
+              <span className={s.navNum}>{tab.num}</span>
+              <span className={s.navIcon} aria-hidden="true">
+                <TabIcon size={16} />
               </span>
-            ) : null}
-          </a>
-        ))}
+              <span className={s.navLabel}>{tab.label}</span>
+              {tab.id === "hermesMemory" && pendingMemoryCount > 0 ? (
+                <span
+                  className={s.navBadge}
+                  data-testid="nav-memory-pending-badge"
+                  aria-label={`${pendingMemoryCount} 条待审记忆`}
+                  title={`有 ${pendingMemoryCount} 条待审记忆变更`}
+                >
+                  {pendingMemoryCount > 99 ? "99+" : pendingMemoryCount}
+                </span>
+              ) : null}
+            </a>
+          );
+        })}
       </nav>
 
       <button

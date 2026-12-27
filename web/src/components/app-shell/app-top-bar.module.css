@@ -146,6 +146,7 @@
   height: var(--h-button-height-sm);
   min-height: var(--h-button-height-sm);
   padding: 0 12px;
+  gap: 4px;
   font-size: 12.5px;
   font-weight: 400;
   line-height: 1;
@@ -163,9 +164,34 @@
   white-space: nowrap;
 }
 
+.navIcon {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--h-text-3);
+  transition: color 0.12s;
+}
+
+.navIcon svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.navLabel {
+  line-height: 1;
+}
+
 .navLink:hover {
   color: var(--h-text);
   background: var(--h-fill-subtle);
+}
+
+.navLink:hover .navIcon {
+  color: var(--h-text-2);
 }
 
 .navLink[data-active="true"] {
@@ -173,6 +199,10 @@
   background: var(--h-fill-selected);
   border-color: transparent;
   font-weight: 600;
+}
+
+.navLink[data-active="true"] .navIcon {
+  color: var(--h-text);
 }
 
 .navNum {

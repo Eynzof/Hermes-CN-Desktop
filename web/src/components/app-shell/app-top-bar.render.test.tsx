@@ -85,4 +85,27 @@ describe("AppTopBar", () => {
 
     expect(screen.getByRole("button", { name: "帮助与新手指南" })).toBeTruthy();
   });
+
+  it("为顶栏 5 大中文主菜单各自渲染专属 @hermes/icons 双色调图标", () => {
+    const { container } = render(
+      <MemoryRouter initialEntries={["/"]}>
+        <AppTopBar />
+      </MemoryRouter>,
+    );
+
+    const expected: Array<[string, string, string]> = [
+      ["workbench", "工作台", "nav-workbench"],
+      ["skills", "配置", "ui-sliders"],
+      ["gateway", "消息接入", "im-chat-multi"],
+      ["hermesMemory", "记忆系统", "ai-memory"],
+      ["advanced", "高级", "ui-settings"],
+    ];
+
+    for (const [tabId, label, iconId] of expected) {
+      const link = container.querySelector(`a[data-top-tab="${tabId}"]`);
+      expect(link).not.toBeNull();
+      expect(link?.textContent).toContain(label);
+      expect(link?.querySelector(`svg[data-hermes-icon="${iconId}"]`)).not.toBeNull();
+    }
+  });
 });

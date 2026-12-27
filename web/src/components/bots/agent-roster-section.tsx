@@ -80,7 +80,7 @@ function AgentRow({
         </div>
         <div className={sidebar.meta}>
           <span className={s.rosterPreview}>{preview}</span>
-          {when ? <span className={sidebar.metaText}>{when}</span> : null}
+          {when ? <span className={s.rosterWhen}>{when}</span> : null}
         </div>
       </div>
       <Popover.Root open={menuOpen} onOpenChange={setMenuOpen}>
@@ -136,7 +136,13 @@ function AgentRow({
  * 侧栏的「智能体」一段：每个智能体一行，点开就是它的常驻对话。
  * 还没有智能体时整段不显示，不用 Bot 模式的人侧栏和以前一样。
  */
-export function AgentRosterSection({ activeSessionId }: { activeSessionId: string | null }) {
+export function AgentRosterSection({
+  activeSessionId,
+  showHeader = true,
+}: {
+  activeSessionId: string | null;
+  showHeader?: boolean;
+}) {
   const navigate = useNavigate();
   const { visible, hidden } = useAgents();
   const open = useOpenAgentChat();
@@ -147,18 +153,20 @@ export function AgentRosterSection({ activeSessionId }: { activeSessionId: strin
 
   return (
     <section className={sidebar.section} aria-label="智能体">
-      <div className={s.rosterHeading}>
-        <h2 className={sidebar.workbenchHeading}>智能体</h2>
-        <button
-          type="button"
-          className={s.rosterAdd}
-          onClick={() => navigate("/agents?new=1")}
-          title="新建智能体"
-          aria-label="新建智能体"
-        >
-          <CtrlPlusIcon size={12} />
-        </button>
-      </div>
+      {showHeader ? (
+        <div className={s.rosterHeading}>
+          <h2 className={sidebar.workbenchHeading}>智能体</h2>
+          <button
+            type="button"
+            className={s.rosterAdd}
+            onClick={() => navigate("/agents?new=1")}
+            title="新建智能体"
+            aria-label="新建智能体"
+          >
+            <CtrlPlusIcon size={12} />
+          </button>
+        </div>
+      ) : null}
       {visible.map((agent) => (
         <AgentRow
           key={agent.name}

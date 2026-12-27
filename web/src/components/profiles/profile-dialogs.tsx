@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Button, Field, Input, Select, Textarea } from "@hermes/shared-ui";
 import { CtrlChevronDownIcon, CtrlChevronRightIcon } from "@hermes/icons";
 import type { ProfileSummary } from "@hermes/protocol";
@@ -7,6 +7,15 @@ import {
   useDeleteProfile,
   useRenameProfile,
 } from "@/hooks/use-profiles";
+import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
+import {
+  hasNonAsciiChars,
+  isValidProfileSlug,
+  removeProfileCustomLabel,
+  renameProfileCustomLabel,
+  setProfileCustomLabel,
+  slugifyProfileName,
+} from "@/lib/profile-display";
 import { ProfileDialogShell } from "./profile-dialog-shell";
 import {
   parseModelChoiceKey,
@@ -14,9 +23,6 @@ import {
   useModelChoices,
 } from "./profile-model-select";
 import s from "./profiles.module.css";
-
-// 对齐上游创建端点的归一化规则：小写字母/数字/-/_，字母或数字开头，最长 64。
-const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 function errText(err: unknown): string {
   return err instanceof Error ? err.message : "操作失败";
@@ -31,8 +37,11 @@ export function ProfileCreateDialog({
   onClose: () => void;
 }) {
   const create = useCreateProfile();
+  const profileDisplay = useProfileDisplayResolver();
   const { choices, loading: modelLoading } = useModelChoices();
   const [name, setName] = useState("");
+  const [customSlug, setCustomSlug] = useState("");
+  const [showSlugEditor, setShowSlugEditor] = useState(false);
   const [cloneFrom, setCloneFrom] = useState("");
   const [description, setDescription] = useState("");
   const [modelKey, setModelKey] = useState("");
@@ -42,22 +51,33 @@ export function ProfileCreateDialog({
   const [error, setError] = useState<string | null>(null);
 
   const cloning = cloneFrom.length > 0;
+  const existingSlugs = useMemo(() => profiles.map((p) => p.name), [profiles]);
+  const trimmedName = name.trim();
+  const usesChineseDisplay = hasNonAsciiChars(trimmedName);
+  const autoSlug = useMemo(
+    () => (usesChineseDisplay ? slugifyProfileName(trimmedName, existingSlugs) : trimmedName),
+    [existingSlugs, trimmedName, usesChineseDisplay],
+  );
+  const resolvedSlug = showSlugEditor && customSlug.trim() ? customSlug.trim() : autoSlug;
 
   const submit = () => {
     setError(null);
-    const trimmed = name.trim();
-    if (!NAME_RE.test(trimmed)) {
-      setError("名称只能用小写字母、数字、- 和 _，以字母或数字开头，最多 64 个字符");
+    if (!trimmedName) {
+      setError("请输入档案名称");
       return;
     }
-    if (profiles.some((p) => p.name === trimmed)) {
+    if (!isValidProfileSlug(resolvedSlug)) {
+      setError("名称只能用小写字母、数字、- 和 _，以字母或数字开头，最多 64 个字符（或输入中文名称自动生成标识）");
+      return;
+    }
+    if (profiles.some((p) => p.name === resolvedSlug)) {
       setError("已经有同名的档案了");
       return;
     }
     const picked = parseModelChoiceKey(modelKey);
     create.mutate(
       {
-        name: trimmed,
+        name: resolvedSlug,
         clone_from: cloning ? cloneFrom : undefined,
         clone_all: cloning && cloneAll ? true : undefined,
         no_skills: !cloning && noSkills ? true : undefined,
@@ -66,7 +86,12 @@ export function ProfileCreateDialog({
         model: picked?.model,
       },
       {
-        onSuccess: onClose,
+        onSuccess: () => {
+          if (trimmedName !== resolvedSlug) {
+            setProfileCustomLabel(resolvedSlug, trimmedName);
+          }
+          onClose();
+        },
         onError: (err) => setError(errText(err)),
       },
     );
@@ -88,23 +113,56 @@ export function ProfileCreateDialog({
             tone="accent"
             onClick={submit}
             loading={create.isPending}
-            disabled={name.trim().length === 0}
+            disabled={trimmedName.length === 0}
           >
             创建
           </Button>
         </>
       }
     >
-      <Field label="名称" required hint="小写字母 / 数字 / - / _">
+      <Field label="名称" required hint="支持直接输入中文名（自动生成底层目录标识）或小写英文标识">
         <Input
           value={name}
           onChange={(e) => setName(e.target.value)}
-          placeholder="例如 work / sandbox"
-          mono
+          placeholder="例如 我的工作助手（或例如 work / sandbox）"
           autoFocus
           disabled={create.isPending}
         />
       </Field>
+
+      {usesChineseDisplay && (
+        <div className={s.slugPreviewBox}>
+          <div className={s.slugPreviewRow}>
+            <span className={s.slugPreviewLabel}>
+              底层目录标识 <code>{resolvedSlug}</code>
+            </span>
+            <button
+              type="button"
+              className={s.slugEditToggle}
+              onClick={() => {
+                setShowSlugEditor((prev) => {
+                  const next = !prev;
+                  if (next && !customSlug) setCustomSlug(autoSlug);
+                  return next;
+                });
+              }}
+            >
+              {showSlugEditor ? "收起标识" : "微调标识"}
+            </button>
+          </div>
+          {showSlugEditor && (
+            <Input
+              aria-label="底层目录标识"
+              value={customSlug}
+              onChange={(e) => setCustomSlug(e.target.value)}
+              placeholder={autoSlug}
+              mono
+              controlSize="sm"
+              disabled={create.isPending}
+            />
+          )}
+        </div>
+      )}
 
       <Field label="复制自" hint="从已有档案复制配置、密钥、人格和技能；不选则新建一个空白档案。">
         <Select
@@ -116,7 +174,7 @@ export function ProfileCreateDialog({
           <option value="">空白（之后再配置）</option>
           {profiles.map((p) => (
             <option key={p.name} value={p.name}>
-              {p.name}
+              {profileDisplay.format(p.name)}
             </option>
           ))}
         </Select>
@@ -189,18 +247,44 @@ export function ProfileRenameDialog({
   onClose: () => void;
 }) {
   const rename = useRenameProfile();
-  const [newName, setNewName] = useState(p.name);
+  const profileDisplay = useProfileDisplayResolver();
+  const currentInfo = profileDisplay.resolve(p.name);
+  const [newName, setNewName] = useState(
+    currentInfo.source === "slug" ? p.name : currentInfo.label,
+  );
   const [error, setError] = useState<string | null>(null);
 
   const submit = () => {
     setError(null);
     const trimmed = newName.trim();
-    if (trimmed === p.name) {
+    if (!trimmed) {
+      setError("请输入新名称");
+      return;
+    }
+
+    // default 档案底层目录不可改，仅更新中文显示名称。
+    if (p.is_default) {
+      setProfileCustomLabel(p.name, trimmed);
       onClose();
       return;
     }
-    if (!NAME_RE.test(trimmed)) {
-      setError("名称只能用小写字母、数字、- 和 _，以字母或数字开头，最多 64 个字符");
+
+    // 输入中文或非 ASCII：直接更新界面中文显示名，不破坏 Core 底层目录名。
+    if (hasNonAsciiChars(trimmed)) {
+      setProfileCustomLabel(p.name, trimmed);
+      onClose();
+      return;
+    }
+
+    if (trimmed === p.name) {
+      // 用户改回底层 slug，清掉多余的自定义显示名。
+      removeProfileCustomLabel(p.name);
+      onClose();
+      return;
+    }
+
+    if (!isValidProfileSlug(trimmed)) {
+      setError("名称只能用小写字母、数字、- 和 _，以字母或数字开头，最多 64 个字符（或直接输入中文显示名）");
       return;
     }
     if (existingNames.some((n) => n === trimmed)) {
@@ -209,14 +293,20 @@ export function ProfileRenameDialog({
     }
     rename.mutate(
       { name: p.name, newName: trimmed },
-      { onSuccess: onClose, onError: (err) => setError(errText(err)) },
+      {
+        onSuccess: () => {
+          renameProfileCustomLabel(p.name, trimmed, "");
+          onClose();
+        },
+        onError: (err) => setError(errText(err)),
+      },
     );
   };
 
   return (
     <ProfileDialogShell
       open
-      title="重命名档案"
+      title={p.is_default ? "修改显示名" : "重命名档案"}
       titleSub={p.name}
       busy={rename.isPending}
       onClose={onClose}
@@ -237,11 +327,17 @@ export function ProfileRenameDialog({
         </>
       }
     >
-      <Field label="新名称" hint="引用这个档案的配置会自动同步更新。">
+      <Field
+        label="新名称"
+        hint={
+          p.is_default
+            ? "仅修改界面展示名称，底层目录标识仍保持 default。"
+            : "输入中文名将更新界面显示名称并保留底层目录；输入小写英文标识将同步重命名底层目录。"
+        }
+      >
         <Input
           value={newName}
           onChange={(e) => setNewName(e.target.value)}
-          mono
           autoFocus
           disabled={rename.isPending}
           onKeyDown={(e) => {
@@ -263,12 +359,17 @@ export function ProfileDeleteDialog({
   onClose: () => void;
 }) {
   const del = useDeleteProfile();
+  const profileDisplay = useProfileDisplayResolver();
+  const displayTitle = profileDisplay.format(p.name);
   const [error, setError] = useState<string | null>(null);
 
   const confirm = () => {
     setError(null);
     del.mutate(p.name, {
-      onSuccess: onClose,
+      onSuccess: () => {
+        removeProfileCustomLabel(p.name);
+        onClose();
+      },
       onError: (err) => setError(errText(err)),
     });
   };
@@ -277,7 +378,7 @@ export function ProfileDeleteDialog({
     <ProfileDialogShell
       open
       title="删除档案"
-      titleSub={p.name}
+      titleSub={displayTitle}
       busy={del.isPending}
       onClose={onClose}
       footer={
@@ -292,7 +393,7 @@ export function ProfileDeleteDialog({
       }
     >
       <p className={s.deleteWarn}>
-        将<span className={s.deleteWarnStrong}>永久删除</span>档案 <code>{p.name}</code> 的整个文件夹，
+        将<span className={s.deleteWarnStrong}>永久删除</span>档案 <strong>{displayTitle}</strong> 的整个文件夹，
         包括配置、密钥、人格、对话、技能、记忆等所有数据，<strong>删除后无法恢复</strong>。
       </p>
       {p.gateway_running && (

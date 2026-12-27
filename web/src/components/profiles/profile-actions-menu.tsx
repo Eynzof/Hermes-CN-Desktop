@@ -115,27 +115,25 @@ export function ProfileActionsMenu({
                 : "复制 CLI 命令"}
           </button>
 
+          <div className={s.menuSep} />
+          <Popover.Close asChild>
+            <button type="button" role="menuitem" onClick={onRename}>
+              <ChatEditIcon size={12} /> {profile.is_default ? "修改显示名" : "重命名"}
+            </button>
+          </Popover.Close>
           {!profile.is_default && (
-            <>
-              <div className={s.menuSep} />
-              <Popover.Close asChild>
-                <button type="button" role="menuitem" onClick={onRename}>
-                  <ChatEditIcon size={12} /> 重命名
-                </button>
-              </Popover.Close>
-              <Popover.Close asChild>
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-tone="danger"
-                  onClick={onDelete}
-                  disabled={isActive}
-                  title={isActive ? "正在使用的档案不能删除，请先切换到其他档案" : undefined}
-                >
-                  <ChatDeleteIcon size={12} /> 删除
-                </button>
-              </Popover.Close>
-            </>
+            <Popover.Close asChild>
+              <button
+                type="button"
+                role="menuitem"
+                data-tone="danger"
+                onClick={onDelete}
+                disabled={isActive}
+                title={isActive ? "正在使用的档案不能删除，请先切换到其他档案" : undefined}
+              >
+                <ChatDeleteIcon size={12} /> 删除
+              </button>
+            </Popover.Close>
           )}
         </Popover.Content>
       </Popover.Portal>
