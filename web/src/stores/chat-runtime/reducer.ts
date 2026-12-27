@@ -6,8 +6,11 @@ import {
   type HermesMessagePart,
 } from "@hermes/protocol";
 import {
+  localizeProviderWaitNotice,
   normalizeCliThinkingProgress,
+  normalizeProviderWaitNotice,
   normalizeReasoningText,
+  providerWaitStatusKind,
 } from "@/lib/reasoning-filter";
 import type {
   ChatSessionRuntime,
@@ -30,6 +33,7 @@ import {
   finalizeAssistantParts,
   GENERIC_TURN_FAILURE_TEXT,
   imagePartsFromPayload,
+  isProviderStatusKind,
   isStreamingStatus,
   localizeStatusUpdate,
   looseComparableText,
@@ -333,19 +337,59 @@ function reduceGatewayEventInner(
         );
       }
 
+      // 兼容旧版 Core：`_emit_wait_notice` 借道 `thinking_callback` 发出的等待/重连提示
+      // 属于等待阶段反馈，必须透出到状态与进度行，绝不写入 `turnFirstTokenAt` 或推理正文。
+      const waitNotice = normalizeProviderWaitNotice(payload.text);
+      if (waitNotice) {
+        const waitKind = providerWaitStatusKind(waitNotice);
+        const displayWait = localizeProviderWaitNotice(waitNotice) || waitNotice;
+        return updateActiveAssistant(
+          {
+            ...runtime,
+            streamStatus: "streaming",
+            activeAssistantId: id,
+            turnStartedAt: runtime.turnStartedAt ?? now,
+            statusMessage: displayWait,
+            statusKind: waitKind,
+            statusUpdatedAt: now,
+            updatedAt: now,
+          },
+          sessionId,
+          now,
+          (message) => ({
+            ...message,
+            status: "streaming",
+            parts: upsertProgressPart(message.parts, displayWait),
+          }),
+        );
+      }
+
       // 只用 normalize 判断「是不是占位/空」，追加时保留原文：逐块 trim 会把
       // 落在增量边界上的空格全吃掉（"The user is" → "Theuseris"）。整段的
       // 首尾空白在渲染前（message-adapter）统一处理。
       const raw = typeof payload.text === "string" ? payload.text : "";
+      if (!raw) {
+        if (isProviderStatusKind(runtime.statusKind)) {
+          const cleared = clearProviderStatus({ ...runtime, updatedAt: now });
+          return runtime.activeAssistantId
+            ? updateMessage(cleared, runtime.activeAssistantId, (message) => ({
+                ...message,
+                parts: withoutProgressParts(message.parts),
+              }))
+            : cleared;
+        }
+        return runtime;
+      }
       // 纯空白增量（模型把空格单独作为一个 token）同样要保留。
       const text = !raw.trim() || normalizeReasoningText(raw) ? raw : "";
+      if (!text) return runtime;
       return updateActiveAssistant(
         clearProviderStatus({
           ...runtime,
           streamStatus: "streaming",
           activeAssistantId: id,
           turnStartedAt: runtime.turnStartedAt ?? now,
-          turnFirstTokenAt: runtime.turnFirstTokenAt ?? (text ? now : runtime.turnFirstTokenAt),
+          turnFirstTokenAt: runtime.turnFirstTokenAt ?? (text.trim() ? now : runtime.turnFirstTokenAt),
           updatedAt: now,
         }),
         sessionId,
@@ -462,6 +506,7 @@ function reduceGatewayEventInner(
 
     case "tool.start": {
       const id = activeAssistantId(runtime, now);
+      const clearWaitProgress = isProviderStatusKind(runtime.statusKind);
       const tool: HermesToolPart = {
         type: "tool",
         toolCallId: String(payload.tool_id ?? `tool-${now}`),
@@ -483,7 +528,7 @@ function reduceGatewayEventInner(
         (message) => ({
           ...message,
           status: "streaming",
-          parts: appendToolPart(message.parts, tool),
+          parts: appendToolPart(clearWaitProgress ? withoutProgressParts(message.parts) : message.parts, tool),
         }),
       );
     }
@@ -628,14 +673,33 @@ function reduceGatewayEventInner(
     case "status.update": {
       const kind = typeof payload.kind === "string" ? payload.kind : "status";
       const text = typeof payload.text === "string" ? payload.text : "";
+      const isReadyClear = kind === "ready" || text === "ready";
       const localized = localizeStatusUpdate(kind, text);
-      return {
+      const nextStatusMessage = localized !== undefined ? localized : runtime.statusMessage;
+      const nextRuntime: ChatSessionRuntime = {
         ...runtime,
-        statusMessage: localized !== undefined ? localized : runtime.statusMessage,
-        statusKind: kind,
-        statusUpdatedAt: now,
+        statusMessage: nextStatusMessage,
+        statusKind: isReadyClear ? undefined : kind,
+        statusUpdatedAt: isReadyClear ? undefined : now,
         updatedAt: now,
       };
+      if (
+        runtime.activeAssistantId &&
+        (kind === "provider_wait" || kind === "provider_retry" || kind === "provider_stalled") &&
+        nextStatusMessage
+      ) {
+        return updateMessage(nextRuntime, runtime.activeAssistantId, (message) => ({
+          ...message,
+          parts: upsertProgressPart(message.parts, nextStatusMessage),
+        }));
+      }
+      if (runtime.activeAssistantId && isReadyClear && isProviderStatusKind(runtime.statusKind)) {
+        return updateMessage(nextRuntime, runtime.activeAssistantId, (message) => ({
+          ...message,
+          parts: withoutProgressParts(message.parts),
+        }));
+      }
+      return nextRuntime;
     }
 
     case "error": {

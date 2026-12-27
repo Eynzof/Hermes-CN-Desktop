@@ -83,7 +83,10 @@ import {
 import { voiceAutoTtsFromConfig } from "@/lib/voice";
 import { ChatFrostedHeader } from "@/components/chat/chat-frosted-header";
 import { GooseComposer } from "@/components/chat/goose-composer";
-import { summarizeConversationTelemetry } from "@/components/chat/composer-telemetry-ribbon";
+import {
+  buildDetailComposerTelemetry,
+  isProviderWaitStatusKind,
+} from "@/components/chat/composer-telemetry-ribbon";
 import type { ComposerTelemetryProps } from "@/components/chat/composer-types";
 import { QueuePanel } from "@/components/composer/queue-panel";
 import {
@@ -1119,9 +1122,13 @@ export function DetailRoute() {
 
   const composerLoadingPlaceholderPrefix = `${assistantIdentity?.name ?? assistantDisplayName} 思考中`;
 
-  // 错误已经作为时间线里的错误卡出现，底部状态行不再重复一遍（P0-3）。
+  // 错误已由时间线错误卡展示；provider_wait/retry/stalled 在流式回复时已写入 ProgressBlock，不重复展示。
+  const hideTimelineStatus =
+    runtime.statusKind === "error" ||
+    (isProviderWaitStatusKind(runtime.statusKind) &&
+      chatMessages.some((m) => m.role === "assistant" && m.status === "streaming"));
   const timelineStatus =
-    (runtime.statusKind === "error" ? undefined : runtime.statusMessage) ||
+    (hideTimelineStatus ? undefined : runtime.statusMessage) ||
     (runtimeIsBusy && chatMessages.length === 0 ? "正在处理，请稍候…" : undefined) ||
     historyLoadFailureStatus(messagesQuery.isError && !messagesData, messagesQuery.error, chatMessages.length);
   // `session.usage.context_used` 是运行时回报的当前上下文窗口用量，最准确。
@@ -1144,39 +1151,30 @@ export function DetailRoute() {
     selectedContextMax,
     estimatedUsed: estimatedContextUsed,
   });
-  const conversationTelemetry = useMemo(
-    () => summarizeConversationTelemetry(chatMessages, sessionData),
-    [chatMessages, sessionData],
+  const composerTelemetry = useMemo(
+    () =>
+      buildDetailComposerTelemetry({
+        running: runtimeIsBusy && !stop,
+        messages: chatMessages,
+        session: sessionData,
+        turnStartedAt: runtime.turnStartedAt,
+        statusKind: runtime.statusKind,
+        sessionUsage,
+        contextUsage,
+        contextInspector,
+      }),
+    [
+      chatMessages,
+      contextInspector,
+      contextUsage,
+      runtime.statusKind,
+      runtime.turnStartedAt,
+      runtimeIsBusy,
+      sessionData,
+      sessionUsage,
+      stop,
+    ],
   );
-  const composerTelemetry = useMemo<ComposerTelemetryProps>(() => ({
-    running: runtimeIsBusy && !stop,
-    turns: conversationTelemetry.turns,
-    steps: conversationTelemetry.steps,
-    turnStartedAt: runtime.turnStartedAt,
-    sessionUsage,
-    sessionTotals: sessionData
-      ? {
-          inputTokens: sessionData.input_tokens,
-          outputTokens: sessionData.output_tokens,
-          cacheReadTokens: sessionData.cache_read_tokens,
-        }
-      : null,
-    fallbackAvgTps: conversationTelemetry.fallbackAvgTps,
-    contextUsage,
-    contextInspector,
-    showCompressCommand: true,
-  }), [
-    contextInspector,
-    contextUsage,
-    conversationTelemetry.fallbackAvgTps,
-    conversationTelemetry.steps,
-    conversationTelemetry.turns,
-    runtime.turnStartedAt,
-    runtimeIsBusy,
-    sessionData,
-    sessionUsage,
-    stop,
-  ]);
   const autoTts = voiceAutoTtsFromConfig(config);
   const hasActiveComposerPrefill = composerPrefill.sessionId === taskId && composerPrefill.nonce > 0;
   const composerInitial = hasActiveComposerPrefill ? composerPrefill.text : storedComposerDraft;

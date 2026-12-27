@@ -6,6 +6,7 @@ import type { SessionUsageResult } from "@hermes/protocol";
 import { showReasoningAtom } from "@/stores/ui";
 import { cliDelegationsByToolIdAtom } from "@/stores/cli-delegations";
 import { formatElapsedTimer, formatTokens } from "@/lib/format";
+import { isProviderWaitNotice } from "@/lib/reasoning-filter";
 import type { ChatMessage } from "../chat-types";
 import { CliDelegationCard, entryFromChatTool } from "../cli-delegation-card";
 import { MessageImage } from "../message-image";
@@ -51,7 +52,16 @@ function localizeProgressLabel(text?: string): string {
   return normalized;
 }
 
-const LONG_THINKING_THRESHOLD_S = 120;
+export const LONG_THINKING_THRESHOLD_S = 25;
+
+const EXPLICIT_WAIT_PROGRESS_RE =
+  /^(?:(?:仍在|正在)?等待|模型.*(?:无响应|重连)|正在(?:加载模型|处理上下文)|请求触发限流|模型服务繁忙|模型推理卡住)|排队中/;
+
+function isExplicitWaitProgress(text?: string): boolean {
+  if (!text) return false;
+  const normalized = text.replace(/\s+/g, " ").trim();
+  return EXPLICIT_WAIT_PROGRESS_RE.test(normalized) || isProviderWaitNotice(normalized);
+}
 
 export interface ProgressBlockProps {
   turnStartedAt?: number;
@@ -62,6 +72,8 @@ export interface ProgressBlockProps {
   statusText?: string;
   /** 正文已经开始输出（最后一块是正文）：显示「回复中」而不是「思考中」。 */
   replying?: boolean;
+  /** 本轮尚未产生正文、推理或工具块：超过等待阈值后切换为明确的等待响应/排队提示。 */
+  awaitingFirstOutput?: boolean;
 }
 
 export function ProgressBlock({
@@ -70,6 +82,7 @@ export function ProgressBlock({
   progressText,
   statusText,
   replying,
+  awaitingFirstOutput,
 }: ProgressBlockProps) {
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
@@ -82,13 +95,29 @@ export function ProgressBlock({
   }, [turnStartedAt]);
 
   const trimmedStatus = statusText?.replace(/\s+/g, " ").trim();
+  const elapsedSeconds = Math.floor(elapsed / 1000);
+  const isAwaitingFirstOutput = awaitingFirstOutput ?? !replying;
+  const explicitWait = isExplicitWaitProgress(trimmedStatus) || isExplicitWaitProgress(progressText);
+  const showSlowWait =
+    !trimmedStatus &&
+    !replying &&
+    !explicitWait &&
+    isAwaitingFirstOutput &&
+    elapsedSeconds >= LONG_THINKING_THRESHOLD_S;
+  const showLongHint =
+    !replying &&
+    !explicitWait &&
+    !isAwaitingFirstOutput &&
+    elapsedSeconds >= LONG_THINKING_THRESHOLD_S;
   const label = trimmedStatus
     ? localizeProgressLabel(trimmedStatus)
-    : replying
-      ? "回复中"
-      : localizeProgressLabel(progressText);
-  const elapsedSeconds = Math.floor(elapsed / 1000);
-  const showLongHint = elapsedSeconds >= LONG_THINKING_THRESHOLD_S;
+    : explicitWait
+      ? localizeProgressLabel(progressText)
+      : showSlowWait
+        ? "等待模型响应中（可能正在排队）"
+        : replying
+          ? "回复中"
+          : localizeProgressLabel(progressText);
 
   const tokenValue =
     typeof sessionUsage?.context_used === "number" &&
@@ -333,7 +362,8 @@ export function MessageBlocks({
 
   if (streaming) {
     const progressPart = blocks?.find((b) => b.type === "progress");
-    const lastContent = blocks?.filter((b) => b.type !== "progress").at(-1);
+    const nonProgressBlocks = blocks?.filter((b) => b.type !== "progress") ?? [];
+    const lastContent = nonProgressBlocks.at(-1);
     items.push(
       <ProgressBlock
         key="tail-progress"
@@ -343,6 +373,7 @@ export function MessageBlocks({
         progressText={progressPart?.type === "progress" ? progressPart.text : undefined}
         statusText={liveStatusMessage}
         replying={lastContent?.type === "text" && Boolean(lastContent.text.trim())}
+        awaitingFirstOutput={nonProgressBlocks.length === 0}
       />,
     );
   }

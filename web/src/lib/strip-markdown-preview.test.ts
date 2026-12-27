@@ -54,4 +54,51 @@ describe("stripMarkdownPreview", () => {
     expect(stripMarkdownPreview("", 20)).toBe("");
     expect(stripMarkdownPreview(null, 20)).toBe("");
   });
+
+  it("strips complete [Hermes UI Workspace] context blocks while preserving real user text", () => {
+    const multiline = [
+      "[Hermes UI Workspace]",
+      "workspace=/workspace/demo-project",
+      "instruction=The user selected this folder as the workspace. Use it as the root for relative file paths and new shell commands.",
+      "[/Hermes UI Workspace]",
+      "",
+      "帮我检查一下配置文件",
+    ].join("\n");
+
+    expect(stripMarkdownPreview(multiline)).toBe("帮我检查一下配置文件");
+
+    const singleLine =
+      "[Hermes UI Workspace] workspace=/workspace/demo instruction=The user selected this folder. [/Hermes UI Workspace] 在吗在吗";
+    expect(stripMarkdownPreview(singleLine)).toBe("在吗在吗");
+
+    const headerOnly =
+      "[Hermes UI Workspace]\nworkspace=/workspace/demo\ninstruction=The user selected this folder.\n[/Hermes UI Workspace]";
+    expect(stripMarkdownPreview(headerOnly)).toBe("");
+  });
+
+  it("strips truncated unclosed [Hermes UI Workspace] remnants and missing-bracket prefixes safely", () => {
+    expect(
+      stripMarkdownPreview(
+        "[Hermes UI Workspace] workspace=/workspace/demo-project instruction=The user selec...",
+      ),
+    ).toBe("");
+    expect(stripMarkdownPreview("[Hermes UI Workspace] workspace...")).toBe("");
+    expect(stripMarkdownPreview("[Hermes UI Workspace]...")).toBe("");
+    expect(
+      stripMarkdownPreview(
+        "Hermes UI Workspace] workspace=/workspace/demo-project instruction=The user...",
+      ),
+    ).toBe("");
+    expect(stripMarkdownPreview("Hermes UI Workspace] workspace...")).toBe("");
+    expect(stripMarkdownPreview("Hermes UI Workspace]...")).toBe("");
+    expect(
+      stripMarkdownPreview(
+        "Hermes UI Workspace] workspace=/workspace/demo instruction=desc [/Hermes UI Workspace] 收到请回复",
+      ),
+    ).toBe("收到请回复");
+    // Normal prose mentioning the label without the injected header format stays intact.
+    expect(stripMarkdownPreview("请解释一下 Hermes UI Workspace 的作用")).toBe(
+      "请解释一下 Hermes UI Workspace 的作用",
+    );
+  });
 });

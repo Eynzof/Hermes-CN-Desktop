@@ -17,6 +17,24 @@ import { normalizeBlobId } from "./blob-avatars";
 export const BOT_META_KEY = "hermes-bots";
 export const BOT_CHAT_TITLE = "Bot Chat";
 
+/**
+ * 记住本机刚打开/新建的智能体常驻对话 id，在 15s 名册轮询返回 canonical_session 之前
+ * 也能立即把实时运行态挂到对应智能体行上。
+ */
+const rememberedCanonicalByAgent = new Map<string, string>();
+
+export function rememberAgentCanonicalSession(name: string, sessionId: string): void {
+  const cleanName = name.trim();
+  const cleanId = sessionId.trim();
+  if (cleanName && cleanId) {
+    rememberedCanonicalByAgent.set(cleanName, cleanId);
+  }
+}
+
+export function rememberedAgentCanonicalSession(name: string): string | undefined {
+  return rememberedCanonicalByAgent.get(name.trim());
+}
+
 /** `ui_meta['hermes-bots']` 里我们读写的字段。字段名和官方桌面端一致，两边可以混用。 */
 export interface BotMeta {
   title?: string;

@@ -7,7 +7,7 @@ import type {
   HermesUIMessage,
 } from "@hermes/protocol";
 import { dedupeImageParts, imagePartFromSource } from "@/lib/message-images";
-import { normalizeReasoningText } from "@/lib/reasoning-filter";
+import { localizeProviderWaitNotice, normalizeReasoningText } from "@/lib/reasoning-filter";
 import { toolResultError } from "@/lib/tool-result";
 import type { ChatSessionRuntime, HermesToolPart, StreamStatus } from "./types";
 
@@ -404,6 +404,8 @@ export function appendNoticeMessage(
 export function localizeStatusUpdate(kind: string, text: string): string | undefined {
   if (kind === "compressing") return "正在压缩上下文…";
   if (kind === "ready" || text === "ready") return "";
+  if (kind === "provider_wait") return localizeProviderWaitNotice(text) || "等待模型响应中…";
+  if (kind === "provider_retry" && text) return localizeProviderWaitNotice(text);
   return text || undefined;
 }
 
