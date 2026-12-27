@@ -29,6 +29,8 @@ import profileCard from "../assistant-profile-card.module.css";
 import { AssistantIdentityContext } from "../assistant-identity";
 import { MessageImage } from "../message-image";
 import { MessageText } from "../message-text";
+import { PublishedArtifactList } from "../published-artifact-card";
+import { extractPublishedArtifacts } from "../published-artifacts";
 import { SkillInvocationMessage } from "../skill-invocation-message";
 import { ReasoningBlock, ToolChain } from "../tool-trace";
 import { useCompanionAssistantSendEnter, useUserBubbleSendEnter } from "../send-transition";
@@ -235,6 +237,11 @@ export const MessageBubble = memo(function MessageBubble({
   const speechStatus = speech?.state.messageId === message.id ? speech.state.status : "idle";
   const speechBusy = speechStatus === "preparing" || speechStatus === "speaking";
   const hasBlocks = !isUser && Boolean(message.blocks?.length);
+  const publishedArtifacts = !isUser && !isSystem
+    ? extractPublishedArtifacts(message)
+    : { published: [], pending: [] };
+  const hasPublishedArtifacts =
+    publishedArtifacts.published.length > 0 || publishedArtifacts.pending.length > 0;
   const hasSkillInvocation = isSkillInvocationText(message.text);
   const sendEnter = useUserBubbleSendEnter(message.id, isUser && !editing && !teammate && !hasSkillInvocation);
   const assistantSendEnter = useCompanionAssistantSendEnter(
@@ -296,6 +303,12 @@ export const MessageBubble = memo(function MessageBubble({
         <div className={s.avatarCol} aria-hidden />
         <div className={s.messageContent}>
           <ToolChain tools={message.tools ?? []} />
+          {hasPublishedArtifacts ? (
+            <PublishedArtifactList
+              published={publishedArtifacts.published}
+              pending={publishedArtifacts.pending}
+            />
+          ) : null}
         </div>
       </div>
     );
@@ -432,14 +445,22 @@ export const MessageBubble = memo(function MessageBubble({
               }}
             />
           ) : hasBlocks ? (
-            <MessageBlocks
-              message={message}
-              streaming={streaming}
-              turnStartedAt={turnStartedAt}
-              sessionUsage={sessionUsage}
-              progressModel={progressModel}
-              liveStatusMessage={liveStatusMessage}
-            />
+            <>
+              <MessageBlocks
+                message={message}
+                streaming={streaming}
+                turnStartedAt={turnStartedAt}
+                sessionUsage={sessionUsage}
+                progressModel={progressModel}
+                liveStatusMessage={liveStatusMessage}
+              />
+              {hasPublishedArtifacts ? (
+                <PublishedArtifactList
+                  published={publishedArtifacts.published}
+                  pending={publishedArtifacts.pending}
+                />
+              ) : null}
+            </>
           ) : (
             <>
               {message.text ? <MessageText text={message.text} streaming={streaming} /> : null}
@@ -461,6 +482,12 @@ export const MessageBubble = memo(function MessageBubble({
                 />
               ) : null}
               {message.tools?.length ? <ToolChain className={s.toolChain} tools={message.tools} /> : null}
+              {hasPublishedArtifacts ? (
+                <PublishedArtifactList
+                  published={publishedArtifacts.published}
+                  pending={publishedArtifacts.pending}
+                />
+              ) : null}
               {streaming ? (
                 <ProgressBlock
                   turnStartedAt={turnStartedAt}

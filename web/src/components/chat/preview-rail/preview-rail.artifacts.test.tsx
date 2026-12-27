@@ -347,4 +347,342 @@ describe("PreviewRail artifacts tab", () => {
       expect(screen.getByTestId("rail-artifacts-empty-session")).toBeTruthy();
     });
   });
+
+  it("immediately loads and displays a newly published slug when clicked before the session list refetches", async () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "web",
+      connectionMode: "local",
+      backendReady: true,
+    };
+
+    let sessionListCalls = 0;
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.7",
+          release_date: "2026-12-28",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 1,
+          capabilities: { artifacts: true, report_export: false },
+        };
+      }
+      if (path.startsWith("/api/artifacts?") && path.includes("session_id=sess-live")) {
+        sessionListCalls += 1;
+        // First fetch happened before publish_artifact finished -> empty stale list.
+        if (sessionListCalls === 1) {
+          return {
+            items: [],
+            total: 0,
+            projects: [],
+            counts_by_kind: {},
+            indexed_at: null,
+          };
+        }
+        return {
+          items: [
+            {
+              slug: "fresh-report",
+              title: "刚刚发布的报告",
+              kind: "markdown",
+              source: "published",
+              icon: "doc",
+              summary: null,
+              project: null,
+              session_id: "sess-live",
+              session_title: "实时会话",
+              profile: "default",
+              entry_file: "report.md",
+              file_path: null,
+              url: null,
+              language: null,
+              current_version: 2,
+              version_count: 2,
+              size_bytes: 64,
+              file_count: 1,
+              created_at: "2026-12-28T03:00:00Z",
+              updated_at: "2026-12-28T03:05:00Z",
+            },
+          ],
+          total: 1,
+          projects: [],
+          counts_by_kind: { markdown: 1 },
+          indexed_at: null,
+        };
+      }
+      if (path === "/api/artifacts/fresh-report") {
+        return {
+          slug: "fresh-report",
+          title: "刚刚发布的报告",
+          kind: "markdown",
+          source: "published",
+          icon: "doc",
+          summary: null,
+          project: null,
+          session_id: "sess-live",
+          session_title: "实时会话",
+          profile: "default",
+          entry_file: "report.md",
+          file_path: null,
+          url: null,
+          language: null,
+          current_version: 2,
+          version_count: 2,
+          size_bytes: 64,
+          file_count: 1,
+          created_at: "2026-12-28T03:00:00Z",
+          updated_at: "2026-12-28T03:05:00Z",
+          versions: [
+            { version: 1, label: null, entry_file: "report.md", file_count: 1, size_bytes: 32, sha256: "v1", created_at: "2026-12-28T03:00:00Z" },
+            { version: 2, label: "v2", entry_file: "report.md", file_count: 1, size_bytes: 64, sha256: "v2", created_at: "2026-12-28T03:05:00Z" },
+          ],
+          current_files: [
+            { path: "report.md", mime_type: "text/markdown", size_bytes: 64, sha256: "v2" },
+          ],
+        };
+      }
+      if (path.includes("/api/artifacts/fresh-report/versions/2/content")) {
+        return {
+          slug: "fresh-report",
+          version: 2,
+          path: "report.md",
+          mime_type: "text/markdown",
+          size_bytes: 64,
+          encoding: "utf-8",
+          content: "# 新发布的 V2 报告正文",
+          sha256: "v2",
+        };
+      }
+      return {};
+    });
+
+    const store = createStore();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ConfirmProvider>
+              <PreviewRail
+                sessionId="sess-live"
+                workspaceRoot=""
+                active="artifacts"
+                onSelect={vi.fn()}
+                onClose={vi.fn()}
+              />
+            </ConfirmProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    // Wait until the initial empty session list has resolved.
+    await screen.findByTestId("rail-artifacts-empty-session");
+
+    // Simulate clicking a PublishedArtifactCard for a newly published slug.
+    store.set(activeArtifactSelectionAtom, {
+      slug: "fresh-report",
+      version: 2,
+      view: "preview",
+      selectedFile: "report.md",
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/新发布的 V2 报告正文/)).toBeTruthy();
+    });
+    const select = screen.getByLabelText("切换当前会话产物") as HTMLSelectElement;
+    expect(select.value).toBe("fresh-report");
+  });
+
+  it("focuses a newly clicked published slug even when scope is already 'all' with a stale list", async () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "web",
+      connectionMode: "local",
+      backendReady: true,
+    };
+
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.7",
+          release_date: "2026-12-28",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 1,
+          capabilities: { artifacts: true, report_export: false },
+        };
+      }
+      if (path.startsWith("/api/artifacts?") && path.includes("session_id=")) {
+        return {
+          items: [],
+          total: 0,
+          projects: [],
+          counts_by_kind: {},
+          indexed_at: null,
+        };
+      }
+      if (path.startsWith("/api/artifacts?")) {
+        return {
+          items: [
+            {
+              slug: "older-doc",
+              title: "旧产物",
+              kind: "markdown",
+              source: "published",
+              icon: "doc",
+              summary: null,
+              project: null,
+              session_id: "sess-other",
+              session_title: "其他对话",
+              profile: "default",
+              entry_file: "old.md",
+              file_path: null,
+              url: null,
+              language: null,
+              current_version: 1,
+              version_count: 1,
+              size_bytes: 16,
+              file_count: 1,
+              created_at: "2026-12-27T10:00:00Z",
+              updated_at: "2026-12-27T10:00:00Z",
+            },
+          ],
+          total: 1,
+          projects: [],
+          counts_by_kind: { markdown: 1 },
+          indexed_at: null,
+        };
+      }
+      if (path === "/api/artifacts/older-doc") {
+        return {
+          slug: "older-doc",
+          title: "旧产物",
+          kind: "markdown",
+          source: "published",
+          icon: "doc",
+          summary: null,
+          project: null,
+          session_id: "sess-other",
+          session_title: "其他对话",
+          profile: "default",
+          entry_file: "old.md",
+          file_path: null,
+          url: null,
+          language: null,
+          current_version: 1,
+          version_count: 1,
+          size_bytes: 16,
+          file_count: 1,
+          created_at: "2026-12-27T10:00:00Z",
+          updated_at: "2026-12-27T10:00:00Z",
+          versions: [
+            { version: 1, label: null, entry_file: "old.md", file_count: 1, size_bytes: 16, sha256: "old", created_at: "2026-12-27T10:00:00Z" },
+          ],
+          current_files: [
+            { path: "old.md", mime_type: "text/markdown", size_bytes: 16, sha256: "old" },
+          ],
+        };
+      }
+      if (path === "/api/artifacts/new-while-in-all") {
+        return {
+          slug: "new-while-in-all",
+          title: "跨视图新产物",
+          kind: "markdown",
+          source: "published",
+          icon: "doc",
+          summary: null,
+          project: null,
+          session_id: "sess-all-test",
+          session_title: "当前对话",
+          profile: "default",
+          entry_file: "new.md",
+          file_path: null,
+          url: null,
+          language: null,
+          current_version: 1,
+          version_count: 1,
+          size_bytes: 32,
+          file_count: 1,
+          created_at: "2026-12-28T03:10:00Z",
+          updated_at: "2026-12-28T03:10:00Z",
+          versions: [
+            { version: 1, label: null, entry_file: "new.md", file_count: 1, size_bytes: 32, sha256: "new", created_at: "2026-12-28T03:10:00Z" },
+          ],
+          current_files: [
+            { path: "new.md", mime_type: "text/markdown", size_bytes: 32, sha256: "new" },
+          ],
+        };
+      }
+      if (path.includes("/api/artifacts/older-doc/versions/1/content")) {
+        return {
+          slug: "older-doc",
+          version: 1,
+          path: "old.md",
+          mime_type: "text/markdown",
+          size_bytes: 16,
+          encoding: "utf-8",
+          content: "# 旧产物内容",
+          sha256: "old",
+        };
+      }
+      if (path.includes("/api/artifacts/new-while-in-all/versions/1/content")) {
+        return {
+          slug: "new-while-in-all",
+          version: 1,
+          path: "new.md",
+          mime_type: "text/markdown",
+          size_bytes: 32,
+          encoding: "utf-8",
+          content: "# 跨视图点击立即聚焦的新产物",
+          sha256: "new",
+        };
+      }
+      return {};
+    });
+
+    const store = createStore();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ConfirmProvider>
+              <PreviewRail
+                sessionId="sess-all-test"
+                workspaceRoot=""
+                active="artifacts"
+                onSelect={vi.fn()}
+                onClose={vi.fn()}
+              />
+            </ConfirmProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    await screen.findByTestId("rail-artifacts-empty-session");
+    fireEvent.click(screen.getByRole("tab", { name: "全部产物" }));
+    await waitFor(() => {
+      expect(screen.getByText(/旧产物内容/)).toBeTruthy();
+    });
+
+    store.set(activeArtifactSelectionAtom, {
+      slug: "new-while-in-all",
+      version: 1,
+      view: "preview",
+      selectedFile: "new.md",
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/跨视图点击立即聚焦的新产物/)).toBeTruthy();
+    });
+    const select = screen.getByLabelText("切换全部产物") as HTMLSelectElement;
+    expect(select.value).toBe("new-while-in-all");
+  });
 });
