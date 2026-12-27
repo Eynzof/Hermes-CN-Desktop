@@ -69,6 +69,133 @@
   padding: 12px 12px;
 }
 
+.wpBookmarksSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-bottom: 1px solid var(--h-line-soft);
+  padding: 8px 12px;
+  background: var(--h-bg-soft);
+}
+
+.wpBookmarksHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wpBookmarksLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--h-text-3);
+}
+
+.wpBookmarkToggleBtn {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-input);
+  color: var(--h-text-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.wpBookmarkToggleBtn:hover {
+  background: var(--h-bg-chip);
+  color: var(--h-text);
+}
+
+.wpBookmarkToggleBtn[data-bookmarked="true"] {
+  border-color: var(--h-accent-border);
+  color: var(--h-text);
+}
+
+.wpBookmarkChips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wpBookmarkChip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-input);
+  max-width: 200px;
+  overflow: hidden;
+}
+
+.wpBookmarkChipSelect,
+.wpRecentChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--h-text);
+  font-size: 12px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.wpBookmarkChipSelect span,
+.wpRecentChip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wpBookmarkChipSelect:hover {
+  background: var(--h-fill-subtle);
+}
+
+.wpBookmarkChipRemove {
+  width: 20px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid var(--h-line-soft);
+  background: transparent;
+  color: var(--h-text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.wpBookmarkChipRemove:hover {
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
+
+.wpRecentChip {
+  border: 1px dashed var(--h-line);
+  border-radius: var(--h-radius-sm);
+  color: var(--h-text-2);
+  max-width: 180px;
+}
+
+.wpRecentChip:hover {
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
+
+.wpBookmarkEmpty {
+  font-size: 11px;
+  color: var(--h-text-3);
+  line-height: 16px;
+}
+
 .wpManualInput {
   flex: 1;
   min-width: 0;

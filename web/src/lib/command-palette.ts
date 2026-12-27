@@ -4,6 +4,7 @@ import { sessionDisplayTitle } from "@/lib/session-title";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { sessionRoute } from "@/lib/session-profile";
 import { translateCategory, translateSkill } from "@/lib/skill-translations";
+import { folderNewChatRoute, type SessionFolder } from "@/lib/session-folders";
 import type { WorkspaceProject } from "@/lib/workspaces";
 
 export type CommandPaletteGroupId =
@@ -11,6 +12,7 @@ export type CommandPaletteGroupId =
   | "artifacts"
   | "wanderMemory"
   | "sessions"
+  | "folders"
   | "projects"
   | "skills"
   | "files";
@@ -76,6 +78,7 @@ export interface CommandPaletteFileCandidate {
 
 interface BuildCommandPaletteItemsInput {
   sessions?: readonly SessionSummary[] | null;
+  folders?: readonly SessionFolder[] | null;
   projects?: readonly WorkspaceProject[] | null;
   skills?: readonly SkillInfo[] | null;
   files?: readonly CommandPaletteFileCandidate[] | null;
@@ -86,13 +89,14 @@ interface FilterOptions {
   maxPerGroup?: number;
 }
 
-const GROUP_ORDER: CommandPaletteGroupId[] = ["commands", "artifacts", "wanderMemory", "sessions", "projects", "skills", "files"];
+const GROUP_ORDER: CommandPaletteGroupId[] = ["commands", "artifacts", "wanderMemory", "sessions", "folders", "projects", "skills", "files"];
 
 export const COMMAND_PALETTE_GROUP_LABELS: Record<CommandPaletteGroupId, string> = {
   commands: "命令",
   artifacts: "产物库",
   wanderMemory: "Wander 记忆",
   sessions: "对话",
+  folders: "文件夹",
   projects: "项目",
   skills: "Skills",
   files: "文件",
@@ -479,6 +483,34 @@ function buildSessionItems(sessions: readonly SessionSummary[]): CommandPaletteI
     });
 }
 
+function buildFolderItems(folders: readonly SessionFolder[]): CommandPaletteItem[] {
+  return [...folders]
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, 100)
+    .map((folder, index) =>
+      makeNavigateItem({
+        id: `folder-${folder.id}`,
+        group: "folders",
+        label: folder.name,
+        subtitle: folder.defaultCwd
+          ? `虚拟文件夹 · ${folder.defaultCwd}`
+          : "虚拟文件夹 · 在此新建对话",
+        keywords: [
+          folder.name,
+          folder.defaultCwd ?? "",
+          "folder",
+          "virtual folder",
+          "文件夹",
+          "虚拟文件夹",
+        ].filter(Boolean),
+        icon: "folder",
+        to: folderNewChatRoute(folder),
+        defaultVisible: index < 5,
+        priority: index,
+      }),
+    );
+}
+
 function buildProjectItems(projects: readonly WorkspaceProject[]): CommandPaletteItem[] {
   return [...projects]
     .sort((a, b) => b.updatedAt - a.updatedAt)
@@ -582,6 +614,7 @@ export function buildArtifactItems(artifacts: readonly ArtifactSummary[]): Comma
 
 export function buildCommandPaletteItems({
   sessions,
+  folders,
   projects,
   skills,
   files,
@@ -591,6 +624,7 @@ export function buildCommandPaletteItems({
     ...COMMAND_PALETTE_COMMANDS,
     ...buildArtifactItems(artifacts ?? []),
     ...buildSessionItems(sessions ?? []),
+    ...buildFolderItems(folders ?? []),
     ...buildProjectItems(projects ?? []),
     ...buildSkillItems(skills ?? []),
     ...buildFileItems(files ?? []),

@@ -1,0 +1,147 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  SessionRowMenuItems,
+  type SessionRowMenuProps,
+} from "./session-row-menu";
+import s from "./session-actions.module.css";
+
+export interface SessionContextMenuProps extends SessionRowMenuProps {
+  open: boolean;
+  x: number;
+  y: number;
+  onClose: () => void;
+}
+
+const VIEWPORT_MARGIN = 8;
+
+/**
+ * Cursor-anchored right-click context menu for workbench session rows.
+ * Automatically clamps to the viewport, closes on outside click or Escape.
+ */
+export function SessionContextMenu({
+  open,
+  x,
+  y,
+  onClose,
+  ...menuProps
+}: SessionContextMenuProps) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPos(null);
+      return;
+    }
+    const el = menuRef.current;
+    const width = el?.offsetWidth || 200;
+    const height = el?.offsetHeight || 280;
+    const maxLeft = Math.max(VIEWPORT_MARGIN, window.innerWidth - width - VIEWPORT_MARGIN);
+    const maxTop = Math.max(VIEWPORT_MARGIN, window.innerHeight - height - VIEWPORT_MARGIN);
+    setPos({
+      left: Math.min(Math.max(VIEWPORT_MARGIN, x), maxLeft),
+      top: Math.min(Math.max(VIEWPORT_MARGIN, y), maxTop),
+    });
+  }, [open, x, y]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (menuRef.current?.contains(event.target as Node)) return;
+      onClose();
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("pointerdown", handlePointerDown, true);
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", handlePointerDown, true);
+      window.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [onClose, open]);
+
+  if (!open || typeof document === "undefined") return null;
+
+  const left = pos?.left ?? x;
+  const top = pos?.top ?? y;
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      className={s.contextMenu}
+      data-testid="workbench-session-context-menu"
+      role="menu"
+      style={{ left: `${left}px`, top: `${top}px` }}
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={(event) => event.stopPropagation()}
+      onContextMenu={(event) => event.preventDefault()}
+    >
+      <SessionRowMenuItems
+        {...menuProps}
+        onTogglePin={() => {
+          onClose();
+          menuProps.onTogglePin();
+        }}
+        onRename={() => {
+          onClose();
+          menuProps.onRename();
+        }}
+        onBranch={() => {
+          onClose();
+          menuProps.onBranch();
+        }}
+        onCopySessionId={
+          menuProps.onCopySessionId
+            ? () => {
+                onClose();
+                menuProps.onCopySessionId?.();
+              }
+            : undefined
+        }
+        onExport={() => {
+          onClose();
+          menuProps.onExport();
+        }}
+        onArchive={() => {
+          onClose();
+          menuProps.onArchive();
+        }}
+        onUnarchive={
+          menuProps.onUnarchive
+            ? () => {
+                onClose();
+                menuProps.onUnarchive?.();
+              }
+            : undefined
+        }
+        onDelete={() => {
+          onClose();
+          menuProps.onDelete();
+        }}
+        onMoveToFolder={
+          menuProps.onMoveToFolder
+            ? (folderId) => {
+                onClose();
+                menuProps.onMoveToFolder?.(folderId);
+              }
+            : undefined
+        }
+        onCreateFolderAndMove={
+          menuProps.onCreateFolderAndMove
+            ? () => {
+                onClose();
+                menuProps.onCreateFolderAndMove?.();
+              }
+            : undefined
+        }
+        wrapClose={(node) => node}
+      />
+    </div>,
+    document.body,
+  );
+}

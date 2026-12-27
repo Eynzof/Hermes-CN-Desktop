@@ -125,7 +125,7 @@ export function WorkbenchChatsToolbar({
                   }
                 }
               }}
-              placeholder="搜索对话、模型或 ID…"
+              placeholder="搜索对话、文件夹或模型…"
               aria-label="筛选对话"
               data-testid="workbench-session-search"
             />

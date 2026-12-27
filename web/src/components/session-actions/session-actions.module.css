@@ -12,10 +12,26 @@
   gap: 4px;
 }
 
-.rowMenu button {
+.contextMenu {
+  position: fixed;
+  z-index: var(--h-z-popover);
+  min-width: 176px;
+  padding: 4px;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-lg);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rowMenu button,
+.contextMenu button {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
   padding: 8px 12px;
   border: none;
   background: transparent;
@@ -27,21 +43,40 @@
   font-family: var(--h-font-cn);
 }
 
-.rowMenu button:hover {
+.rowMenu button:hover,
+.contextMenu button:hover {
   background: var(--h-fill-subtle);
 }
 
-.rowMenu button:disabled {
+.rowMenu button:disabled,
+.contextMenu button:disabled {
   cursor: default;
   opacity: 0.5;
 }
 
-.rowMenu button[data-tone="danger"] {
+.rowMenu button[data-tone="danger"],
+.contextMenu button[data-tone="danger"] {
   color: var(--h-err);
 }
 
-.rowMenu button[data-tone="danger"]:hover {
+.rowMenu button[data-tone="danger"]:hover,
+.contextMenu button[data-tone="danger"]:hover {
   background: color-mix(in srgb, var(--h-err) 12%, transparent);
+}
+
+.menuFolderDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.menuFolderName {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .menuGroup {

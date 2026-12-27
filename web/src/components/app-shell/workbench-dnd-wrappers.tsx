@@ -9,117 +9,235 @@ import {
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { SessionSummary } from "@hermes/protocol";
+import {
+  folderTopItemId,
+  type SessionFolder,
+} from "@/lib/session-folders";
 import type { WorkbenchSemanticStatusInfo } from "@/lib/workbench-session-summary";
 import { sessionDisplayTitle } from "@/lib/session-title";
-import type { WorkspaceProject } from "@/lib/workspaces";
 import { WorkbenchSessionStatusIcon } from "./workbench-session-status-icon";
+import { folderColorVar } from "./folder-visuals";
 import d from "./workbench-dnd.module.css";
 
 export const SESSION_DRAG_PREFIX = "session:";
-export const PROJECT_DROP_PREFIX = "project-drop:";
-export const PROJECT_AUTO_EXPAND_MS = 500;
+export const FOLDER_TOP_DRAG_PREFIX = "folder-top:";
+export const FOLDER_DROP_PREFIX = "folder-drop:";
+export const RECENT_DROP_ID = "recent-drop";
+export const PINNED_TOP_GROUP_KEY = "pinned-top";
+export const ACTIVE_GROUP_KEY = "active";
+export const RECENT_GROUP_KEY = "recent";
+export const FOLDER_AUTO_EXPAND_MS = 500;
 
 export function sessionDragId(sessionId: string): string {
   return `${SESSION_DRAG_PREFIX}${sessionId}`;
 }
 
-export function projectDropId(projectId: string): string {
-  return `${PROJECT_DROP_PREFIX}${projectId}`;
+export function folderTopDragId(folderId: string): string {
+  return `${FOLDER_TOP_DRAG_PREFIX}${folderId}`;
+}
+
+export function folderDropId(folderId: string): string {
+  return `${FOLDER_DROP_PREFIX}${folderId}`;
 }
 
 export interface SessionDragData {
   type: "session";
   sessionId: string;
   groupKey: string;
-  currentProjectId: string | null;
+  currentFolderId: string | null;
+  topItemId?: string;
   session: SessionSummary;
 }
 
-export interface ProjectDropData {
-  type: "project";
-  project: WorkspaceProject;
-  groupKey: string;
+export interface FolderTopDragData {
+  type: "folder-top";
+  folderId: string;
+  topItemId: string;
+  folder: SessionFolder;
 }
 
-export type WorkbenchDragData = SessionDragData | ProjectDropData;
+export interface FolderDropData {
+  type: "folder-drop";
+  folder: SessionFolder;
+}
+
+export interface RecentDropData {
+  type: "recent-drop";
+}
+
+export type WorkbenchActiveDragData = SessionDragData | FolderTopDragData;
+export type WorkbenchDragData =
+  | SessionDragData
+  | FolderTopDragData
+  | FolderDropData
+  | RecentDropData;
 
 export type WorkbenchDropAction =
-  | { type: "move_to_project"; session: SessionSummary; targetProjectId: string }
-  | { type: "reorder"; groupKey: string; activeSessionId: string; overSessionId: string }
+  | { type: "move_to_folder"; session: SessionSummary; targetFolderId: string }
+  | { type: "remove_from_folder"; session: SessionSummary }
+  | { type: "reorder_pinned_top"; activeTopId: string; overTopId: string }
+  | { type: "reorder_group"; groupKey: string; activeSessionId: string; overSessionId: string }
   | { type: "noop" };
 
 /**
- * Prioritize cross-project folder drop zones under the pointer (so collapsed
- * and expanded project folders catch dragged sessions reliably), and fall back
- * to `closestCenter` over sortable session rows for smooth in-group reordering.
+ * Collision strategy for the unified "已固定 + 虚拟文件夹 + 最近对话" sidebar:
+ * 1. Dragging a folder header only collides with top-level "已固定" sortable items.
+ * 2. Dragging a session prioritizes cross-folder drop targets (so collapsed,
+ *    expanded, and empty folders catch dragged sessions immediately — including
+ *    active running sessions), then "最近对话" when dragging out of a folder,
+ *    and falls back to `closestCenter` over sortable rows for smooth reordering.
  */
 export const workbenchCollisionDetection: CollisionDetection = (args) => {
-  const activeData = args.active.data.current as SessionDragData | undefined;
-  const pointerHits = pointerWithin(args);
+  const activeData = args.active.data.current as WorkbenchActiveDragData | undefined;
 
-  const crossProjectHit = pointerHits.find((collision) => {
-    const data = collision.data?.droppableContainer?.data?.current as WorkbenchDragData | undefined;
-    return (
-      data?.type === "project" &&
-      data.project.id !== activeData?.currentProjectId
-    );
-  });
-  if (crossProjectHit) {
-    return [crossProjectHit];
+  if (activeData?.type === "folder-top") {
+    const pinnedTopContainers = args.droppableContainers.filter((container) => {
+      const data = container.data.current as WorkbenchDragData | undefined;
+      return (
+        data?.type === "folder-top" ||
+        (data?.type === "session" && data.groupKey === PINNED_TOP_GROUP_KEY)
+      );
+    });
+    return closestCenter({ ...args, droppableContainers: pinnedTopContainers });
   }
 
-  // Filter out project-drop containers when sorting inside the same group so
-  // vertical sortable displacement stays responsive.
+  const pointerHits = pointerWithin(args);
+
+  if (activeData?.type === "session") {
+    const crossFolderHit = pointerHits.find((collision) => {
+      const data = collision.data?.droppableContainer?.data?.current as
+        | WorkbenchDragData
+        | undefined;
+      return data?.type === "folder-drop" && data.folder.id !== activeData.currentFolderId;
+    });
+    if (crossFolderHit) return [crossFolderHit];
+
+    if (activeData.currentFolderId !== null) {
+      const recentHit = pointerHits.find((collision) => {
+        const data = collision.data?.droppableContainer?.data?.current as
+          | WorkbenchDragData
+          | undefined;
+        return data?.type === "recent-drop";
+      });
+      if (recentHit) return [recentHit];
+    }
+  }
+
   const sortableContainers = args.droppableContainers.filter((container) => {
     const data = container.data.current as WorkbenchDragData | undefined;
-    return data?.type !== "project";
+    return data?.type === "session";
   });
   if (sortableContainers.length === 0) return pointerHits;
   return closestCenter({ ...args, droppableContainers: sortableContainers });
 };
 
 /** Pure resolution of a `@dnd-kit` drag-end event into a semantic workbench action. */
-export function resolveWorkbenchDragEnd(event: Pick<DragEndEvent, "active" | "over">): WorkbenchDropAction {
+export function resolveWorkbenchDragEnd(
+  event: Pick<DragEndEvent, "active" | "over">,
+): WorkbenchDropAction {
   const { active, over } = event;
   if (!over) return { type: "noop" };
 
-  const activeData = active.data.current as SessionDragData | undefined;
+  const activeData = active.data.current as WorkbenchActiveDragData | undefined;
   const overData = over.data.current as WorkbenchDragData | undefined;
-  if (!activeData || activeData.type !== "session" || !overData) {
+  if (!activeData || !overData) return { type: "noop" };
+
+  if (activeData.type === "folder-top") {
+    if (overData.type === "folder-top" && overData.folderId !== activeData.folderId) {
+      return {
+        type: "reorder_pinned_top",
+        activeTopId: activeData.topItemId,
+        overTopId: overData.topItemId,
+      };
+    }
+    if (
+      overData.type === "session" &&
+      overData.groupKey === PINNED_TOP_GROUP_KEY &&
+      overData.topItemId
+    ) {
+      return {
+        type: "reorder_pinned_top",
+        activeTopId: activeData.topItemId,
+        overTopId: overData.topItemId,
+      };
+    }
     return { type: "noop" };
   }
 
-  if (overData.type === "project") {
-    if (overData.project.id === activeData.currentProjectId) {
+  if (overData.type === "folder-drop") {
+    if (overData.folder.id === activeData.currentFolderId) {
       return { type: "noop" };
     }
     return {
-      type: "move_to_project",
+      type: "move_to_folder",
       session: activeData.session,
-      targetProjectId: overData.project.id,
+      targetFolderId: overData.folder.id,
     };
   }
 
-  // Dropping onto a session inside a different project folder moves to that project.
+  if (overData.type === "recent-drop") {
+    if (activeData.currentFolderId === null) return { type: "noop" };
+    return {
+      type: "remove_from_folder",
+      session: activeData.session,
+    };
+  }
+
+  if (overData.type === "folder-top") {
+    if (overData.folderId !== activeData.currentFolderId) {
+      return {
+        type: "move_to_folder",
+        session: activeData.session,
+        targetFolderId: overData.folderId,
+      };
+    }
+    return { type: "noop" };
+  }
+
+  // Dropping onto a session in another folder moves into that folder.
   if (
     overData.type === "session" &&
-    overData.currentProjectId &&
-    overData.currentProjectId !== activeData.currentProjectId
+    overData.currentFolderId &&
+    overData.currentFolderId !== activeData.currentFolderId
   ) {
     return {
-      type: "move_to_project",
+      type: "move_to_folder",
       session: activeData.session,
-      targetProjectId: overData.currentProjectId,
+      targetFolderId: overData.currentFolderId,
     };
   }
 
+  // Dropping a folder session onto a session in "最近对话" removes it from its folder.
+  if (
+    overData.type === "session" &&
+    overData.groupKey === RECENT_GROUP_KEY &&
+    activeData.currentFolderId !== null
+  ) {
+    return {
+      type: "remove_from_folder",
+      session: activeData.session,
+    };
+  }
+
+  // Reordering within the same group.
   if (
     overData.type === "session" &&
     overData.groupKey === activeData.groupKey &&
     overData.sessionId !== activeData.sessionId
   ) {
+    if (
+      activeData.groupKey === PINNED_TOP_GROUP_KEY &&
+      activeData.topItemId &&
+      overData.topItemId
+    ) {
+      return {
+        type: "reorder_pinned_top",
+        activeTopId: activeData.topItemId,
+        overTopId: overData.topItemId,
+      };
+    }
     return {
-      type: "reorder",
+      type: "reorder_group",
       groupKey: activeData.groupKey,
       activeSessionId: activeData.sessionId,
       overSessionId: overData.sessionId,
@@ -132,7 +250,8 @@ export function resolveWorkbenchDragEnd(event: Pick<DragEndEvent, "active" | "ov
 export interface SortableSessionItemProps {
   session: SessionSummary;
   groupKey: string;
-  currentProjectId: string | null;
+  currentFolderId: string | null;
+  topItemId?: string;
   disabled?: boolean;
   dropIndicator?: "before" | "after" | null;
   children: ReactNode;
@@ -141,7 +260,8 @@ export interface SortableSessionItemProps {
 export function SortableSessionItem({
   session,
   groupKey,
-  currentProjectId,
+  currentFolderId,
+  topItemId,
   disabled = false,
   dropIndicator = null,
   children,
@@ -150,7 +270,8 @@ export function SortableSessionItem({
     type: "session",
     sessionId: session.id,
     groupKey,
-    currentProjectId,
+    currentFolderId,
+    topItemId,
     session,
   };
 
@@ -172,9 +293,6 @@ export function SortableSessionItem({
     transition,
   };
 
-  // Omit dnd-kit's default `role="button"` and `tabIndex` from the outer
-  // wrapper so the inner `WorkbenchSessionRow` stays the single semantic
-  // row button (avoiding nested `role="button"` strict-mode collisions).
   const { role: _dndRole, tabIndex: _dndTabIndex, ...dragAria } = attributes;
 
   return (
@@ -192,58 +310,141 @@ export function SortableSessionItem({
   );
 }
 
-export interface DroppableProjectFolderProps {
-  project: WorkspaceProject | null;
-  groupKey: string;
+export interface SortableFolderTopItemProps {
+  folder: SessionFolder;
+  dropIndicator?: "before" | "after" | null;
+  children: (handle: {
+    dragAttributes: Record<string, unknown>;
+    dragListeners: Record<string, unknown> | undefined;
+    isDragging: boolean;
+  }) => ReactNode;
+}
+
+export function SortableFolderTopItem({
+  folder,
+  dropIndicator = null,
+  children,
+}: SortableFolderTopItemProps) {
+  const dragData: FolderTopDragData = {
+    type: "folder-top",
+    folderId: folder.id,
+    topItemId: folderTopItemId(folder.id),
+    folder,
+  };
+
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({
+    id: folderTopDragId(folder.id),
+    data: dragData,
+  });
+
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+  };
+
+  const { role: _role, tabIndex: _tabIndex, ...dragAttributes } = attributes;
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={style}
+      className={d.sortableItem}
+      data-dragging={isDragging ? "true" : undefined}
+      data-drop-position={dropIndicator ?? undefined}
+    >
+      {children({
+        dragAttributes: dragAttributes as Record<string, unknown>,
+        dragListeners: listeners as Record<string, unknown> | undefined,
+        isDragging,
+      })}
+    </div>
+  );
+}
+
+export interface DroppableSessionFolderProps {
+  folder: SessionFolder;
   collapsed: boolean;
-  emptySlot?: boolean;
-  activeDrag: SessionDragData | null;
-  onAutoExpand?: (groupKey: string) => void;
+  activeDrag: WorkbenchActiveDragData | null;
+  onAutoExpand?: (folderId: string) => void;
   children: (state: { isDropTarget: boolean }) => ReactNode;
 }
 
-export function DroppableProjectFolder({
-  project,
-  groupKey,
+export function DroppableSessionFolder({
+  folder,
   collapsed,
-  emptySlot = false,
   activeDrag,
   onAutoExpand,
   children,
-}: DroppableProjectFolderProps) {
-  const dropData: ProjectDropData | undefined = project
-    ? { type: "project", project, groupKey }
-    : undefined;
+}: DroppableSessionFolderProps) {
+  const dropData: FolderDropData = { type: "folder-drop", folder };
 
   const { setNodeRef, isOver } = useDroppable({
-    id: project ? projectDropId(project.id) : `${PROJECT_DROP_PREFIX}unmapped:${groupKey}`,
+    id: folderDropId(folder.id),
     data: dropData,
-    disabled: !project,
+    disabled: activeDrag?.type === "folder-top",
   });
 
   const isDropTarget = Boolean(
     isOver &&
-      project &&
-      activeDrag &&
-      activeDrag.currentProjectId !== project.id,
+      activeDrag?.type === "session" &&
+      activeDrag.currentFolderId !== folder.id,
   );
 
-  // Auto-expand a collapsed project folder after hovering with a dragged session for 500ms.
+  // Auto-expand a collapsed virtual folder after hovering with a dragged session for 500ms.
   useEffect(() => {
-    if (!isDropTarget || !collapsed || emptySlot || !onAutoExpand) return;
+    if (!isDropTarget || !collapsed || !onAutoExpand) return;
     const timer = window.setTimeout(() => {
-      onAutoExpand(groupKey);
-    }, PROJECT_AUTO_EXPAND_MS);
+      onAutoExpand(folder.id);
+    }, FOLDER_AUTO_EXPAND_MS);
     return () => window.clearTimeout(timer);
-  }, [collapsed, emptySlot, groupKey, isDropTarget, onAutoExpand]);
+  }, [collapsed, folder.id, isDropTarget, onAutoExpand]);
 
   return (
     <div
       ref={setNodeRef}
       className={d.projectDropZone}
-      data-project-drop-id={project?.id ?? undefined}
+      data-folder-drop-id={folder.id}
       data-drop-over={isDropTarget ? "true" : undefined}
-      data-empty-slot={emptySlot ? "true" : undefined}
+    >
+      {children({ isDropTarget })}
+    </div>
+  );
+}
+
+export interface DroppableRecentSectionProps {
+  activeDrag: WorkbenchActiveDragData | null;
+  children: (state: { isDropTarget: boolean }) => ReactNode;
+}
+
+export function DroppableRecentSection({
+  activeDrag,
+  children,
+}: DroppableRecentSectionProps) {
+  const dropData: RecentDropData = { type: "recent-drop" };
+  const canDropToRecent =
+    activeDrag?.type === "session" && activeDrag.currentFolderId !== null;
+
+  const { setNodeRef, isOver } = useDroppable({
+    id: RECENT_DROP_ID,
+    data: dropData,
+    disabled: !canDropToRecent,
+  });
+
+  const isDropTarget = Boolean(isOver && canDropToRecent);
+
+  return (
+    <div
+      ref={setNodeRef}
+      className={d.recentDropZone}
+      data-recent-drop="true"
+      data-drop-over={isDropTarget ? "true" : undefined}
     >
       {children({ isDropTarget })}
     </div>
@@ -254,22 +455,22 @@ export interface SessionDragOverlayCardProps {
   session: SessionSummary;
   semanticStatus: WorkbenchSemanticStatusInfo;
   summary: string;
-  targetProjectName?: string | null;
+  targetBadgeText?: string | null;
 }
 
 export function SessionDragOverlayCard({
   session,
   semanticStatus,
   summary,
-  targetProjectName,
+  targetBadgeText,
 }: SessionDragOverlayCardProps) {
   const title = sessionDisplayTitle(session);
   return (
     <div className={d.dragOverlayCard} data-testid="workbench-drag-overlay">
       <div className={d.dragOverlayTop}>
         <span className={d.dragOverlayTitle}>{title}</span>
-        {targetProjectName ? (
-          <span className={d.projectMoveBadge}>移入 {targetProjectName}</span>
+        {targetBadgeText ? (
+          <span className={d.projectMoveBadge}>{targetBadgeText}</span>
         ) : null}
       </div>
       <div className={d.dragOverlaySub}>
@@ -278,6 +479,21 @@ export function SessionDragOverlayCard({
           tooltip={semanticStatus.tooltip}
         />
         <span className={d.dragOverlaySummary}>{summary}</span>
+      </div>
+    </div>
+  );
+}
+
+export function FolderDragOverlayCard({ folder }: { folder: SessionFolder }) {
+  return (
+    <div className={d.dragOverlayCard} data-testid="workbench-folder-drag-overlay">
+      <div className={d.dragOverlayTop}>
+        <span
+          className={d.folderOverlayDot}
+          style={{ background: folderColorVar(folder.color) }}
+          aria-hidden="true"
+        />
+        <span className={d.dragOverlayTitle}>{folder.name}</span>
       </div>
     </div>
   );

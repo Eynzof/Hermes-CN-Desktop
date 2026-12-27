@@ -16,6 +16,7 @@ import {
   writeWorkspacePath,
   normalizeWorkspacePath,
   readPinnedWorkspaceProjectPaths,
+  readRecentWorkspacePaths,
   mirrorSessionWorkspaceMapping,
   readSessionWorkspaceMap,
   readWorkspaceProjects,
@@ -181,16 +182,14 @@ describe("workspace persistence helpers", () => {
     ]);
   });
 
-  it("links sessions to workspaces and registers the project", () => {
+  it("links sessions to workspaces and records recent paths without implicitly creating a project", () => {
     rememberSessionWorkspace("session-1", "/Users/claw/Project");
 
     expect(readSessionWorkspaceMap()).toEqual({
       "session-1": "/Users/claw/Project",
     });
-    expect(readWorkspaceProjects()[0]).toMatchObject({
-      path: "/Users/claw/Project",
-      name: "Project",
-    });
+    expect(readWorkspaceProjects()).toEqual([]);
+    expect(readRecentWorkspacePaths()).toEqual(["/Users/claw/Project"]);
   });
 
   it("resolves workspace links across gateway and persistent session ids", () => {
@@ -229,6 +228,8 @@ describe("workspace persistence helpers", () => {
   });
 
   it("removes a workspace project and unlinks its sessions", () => {
+    rememberWorkspaceProject("/Users/claw/Project");
+    rememberWorkspaceProject("/Users/claw/Other");
     rememberSessionWorkspace("session-1", "/Users/claw/Project");
     rememberSessionWorkspace("session-2", "/Users/claw/Other");
     writePinnedWorkspaceProjectPaths(["/Users/claw/Project", "/Users/claw/Other"]);
@@ -347,6 +348,7 @@ describe("workspace persistence helpers", () => {
     });
 
     it("对话迁到新文件夹：别名一起改，项目里能按新路径找到", () => {
+      rememberWorkspaceProject("/old/proj");
       rememberSessionMapping("gw-7", "20261220_000000_abcdef");
       rememberSessionWorkspace("gw-7", "/old/proj");
       expect(sessionIdsInWorkspace("/old/proj").sort()).toEqual(["20261220_000000_abcdef", "gw-7"]);

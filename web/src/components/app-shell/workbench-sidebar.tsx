@@ -25,7 +25,6 @@ import {
   deriveSessionVisualState,
   findSummaryForSession,
   isSessionActiveStatus,
-  isSessionRunningFromSummary,
   mergeLiveRuntimeSummaries,
   sessionIdMatches,
   type SessionVisualState,
@@ -36,16 +35,26 @@ import {
   subscribeSessionUiStateChanges,
   unpinSessions,
 } from "@/lib/session-ui-state";
+import {
+  assignSessionToFolder,
+  createSessionFolder,
+  deleteSessionFolder,
+  expandSessionFolder,
+  folderNewChatRoute,
+  readSessionGroupingState,
+  resetFolderGroupSessionOrder,
+  resolveSessionFolderId,
+  saveFolderGroupSessionOrder,
+  savePinnedTopOrder,
+  subscribeSessionFoldersChanges,
+  toggleFolderCollapsed,
+  unassignSessionFromFolder,
+  updateSessionFolder,
+  type SessionFolder,
+  type SessionGroupingStateV1,
+} from "@/lib/session-folders";
 import { deriveSidebarSessionLists } from "@/lib/sidebar-session-lists";
 import { copyTextToClipboard } from "@/lib/workbench-clipboard";
-import {
-  applyGroupSessionOrder,
-  pruneWorkbenchSessionOrderMap,
-  readWorkbenchSessionOrderMap,
-  resetGroupSessionOrder,
-  saveGroupSessionOrder,
-  type WorkbenchSessionOrderMap,
-} from "@/lib/workbench-session-order";
 import { resolveWorkbenchRowSummary } from "@/lib/workbench-session-summary";
 import {
   readWorkbenchDisplayMode,
@@ -56,60 +65,41 @@ import {
   type WorkbenchSortMode,
 } from "@/lib/workbench-view-prefs";
 import {
-  SessionBranchErrorModal,
-  SessionDeleteModal,
-  SessionExportErrorModal,
-  SessionRenameModal,
   useSessionRowActions,
+  type SessionFolderMoveTarget,
 } from "@/components/session-actions";
-import type { SessionMoveTarget } from "@/components/session-actions/session-row-menu";
-import {
-  projectForWorkspace,
-  readPinnedWorkspaceProjectPaths,
-  readSessionWorkspaceMap,
-  readWorkspaceProjects,
-  subscribeWorkspaceChanges,
-  unpinWorkspaceProjects,
-  workspaceNameFromPath,
-  type WorkspaceProject,
-} from "@/lib/workspaces";
-import { useWorkspaceActions } from "@/hooks/use-workspace-actions";
 import { AgentRosterSection, isAgentChatActive } from "@/components/bots/agent-roster-section";
 import { useAgents } from "@/hooks/use-agents";
 import { BOT_CHAT_TITLE } from "@/lib/bots/roster";
 import { useFloatingSidebarLock } from "./floating-sidebar-context";
+import type { FolderModalResult } from "./folder-modal";
+import type { FolderRowMenuAnchor } from "./folder-row-menu";
+import { buildWorkbenchGroupingLists } from "./workbench-grouping-helpers";
 import { WorkbenchSessionRow } from "./workbench-session-row";
 import { WorkbenchGroupsPane } from "./workbench-groups-pane";
 import {
-  PINNED_GROUP_KEY,
-  RECENT_GROUP_KEY,
   WorkbenchChatsPane,
-  projectGroupOrderKey,
   type RenderRowOptions,
 } from "./workbench-chats-pane";
 import {
+  WorkbenchSidebarOverlays,
+  type FolderModalState,
+  type SessionContextMenuState,
+  type WorkbenchFeedbackToast,
+} from "./workbench-sidebar-overlays";
+import {
   WORKBENCH_RECENT_LIMIT,
-  groupSessionsByProject,
   matchesSessionQuery,
   matchesStatusFilter,
-  readCollapsedProjectKeys,
-  writeCollapsedProjectKeys,
   type WorkbenchRailView,
   type WorkbenchStatusFilter,
 } from "./workbench-chat-helpers";
 import s from "./workbench-sidebar.module.css";
-import r from "./workbench-session-row.module.css";
 
 export interface WorkbenchSidebarProps {
   /** Controlled Rail 2 workbench view (driven by global Rail 1 in AppSidebar). */
   activeRailView?: WorkbenchRailView;
   onSelectRailView?: (view: WorkbenchRailView) => void;
-}
-
-interface WorkbenchFeedbackToast {
-  id: number;
-  text: string;
-  tone: "ok" | "error";
 }
 
 export function WorkbenchSidebar({
@@ -129,11 +119,16 @@ export function WorkbenchSidebar({
   const [searchQuery, setSearchQuery] = useState("");
   const [displayMode, setDisplayMode] = useState<WorkbenchDisplayMode>(readWorkbenchDisplayMode);
   const [sortMode, setSortMode] = useState<WorkbenchSortMode>(readWorkbenchSortMode);
-  const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(readCollapsedProjectKeys);
-  const [orderMap, setOrderMap] = useState<WorkbenchSessionOrderMap>(readWorkbenchSessionOrderMap);
+  const [grouping, setGrouping] = useState<SessionGroupingStateV1>(readSessionGroupingState);
   const [feedbackToast, setFeedbackToast] = useState<WorkbenchFeedbackToast | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const [msgCacheTick, setMsgCacheTick] = useState(0);
+
+  const [sessionContextMenu, setSessionContextMenu] =
+    useState<SessionContextMenuState | null>(null);
+  const [folderMenuAnchor, setFolderMenuAnchor] = useState<FolderRowMenuAnchor | null>(null);
+  const [folderModalState, setFolderModalState] = useState<FolderModalState>(null);
+  const [deletingFolder, setDeletingFolder] = useState<SessionFolder | null>(null);
 
   const handleDisplayModeChange = useCallback((next: WorkbenchDisplayMode) => {
     setDisplayMode(writeWorkbenchDisplayMode(next));
@@ -160,13 +155,10 @@ export function WorkbenchSidebar({
 
   useEffect(() => {
     return () => {
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
 
-  // Recompute row 2 latest-message previews when cached session-messages queries finish loading.
   useEffect(() => {
     const cache = queryClient.getQueryCache();
     return cache.subscribe((event) => {
@@ -194,9 +186,6 @@ export function WorkbenchSidebar({
 
   const [titleOverrides, setTitleOverrides] = useState(readSessionTitleOverrides);
   const [pinnedSessionIds, setPinnedSessionIds] = useState(readPinnedSessionIds);
-  const [projects, setProjects] = useState<WorkspaceProject[]>(readWorkspaceProjects);
-  const [pinnedProjectPaths, setPinnedProjectPaths] = useState(readPinnedWorkspaceProjectPaths);
-  const [sessionWorkspaceMap, setSessionWorkspaceMap] = useState(readSessionWorkspaceMap);
   const { agents, visible: visibleAgents, hidden: hiddenAgents } = useAgents();
 
   useEffect(
@@ -209,10 +198,8 @@ export function WorkbenchSidebar({
   );
   useEffect(
     () =>
-      subscribeWorkspaceChanges(() => {
-        setProjects(readWorkspaceProjects());
-        setPinnedProjectPaths(readPinnedWorkspaceProjectPaths());
-        setSessionWorkspaceMap(readSessionWorkspaceMap());
+      subscribeSessionFoldersChanges(() => {
+        setGrouping(readSessionGroupingState());
       }),
     [],
   );
@@ -232,15 +219,12 @@ export function WorkbenchSidebar({
   }, [agents, data?.sessions, profile, summaryBySession, titleOverrides]);
 
   useEffect(() => {
-    if (includeArchived || !data || !allProfilesLoaded || data.total > sessions.length) {
-      return;
-    }
+    if (includeArchived || !data || !allProfilesLoaded || data.total > sessions.length) return;
     const liveIds = new Set(sessions.map((session) => session.id));
     if (pinnedSessionIds.size > 0) {
       const staleIds = Array.from(pinnedSessionIds).filter((id) => !liveIds.has(id));
       if (staleIds.length > 0) setPinnedSessionIds(unpinSessions(staleIds));
     }
-    setOrderMap((prev) => pruneWorkbenchSessionOrderMap(prev, liveIds));
   }, [allProfilesLoaded, data, includeArchived, pinnedSessionIds, sessions]);
 
   const visualInput = useMemo(
@@ -285,37 +269,29 @@ export function WorkbenchSidebar({
     [msgCacheTick, ownerOf, queryClient, summaryBySession, visualStateOf],
   );
 
-  const projectBySessionId = useMemo(
-    () =>
-      new Map(
-        Object.entries(sessionWorkspaceMap).flatMap(([sessionId, workspacePath]) => {
-          const project = projectForWorkspace(projects, workspacePath);
-          const name = project?.name ?? workspaceNameFromPath(workspacePath);
-          return name ? [[sessionId, { id: project?.id ?? null, name }] as const] : [];
-        }),
-      ),
-    [projects, sessionWorkspaceMap],
+  const folderById = useMemo(
+    () => new Map(grouping.folders.map((folder) => [folder.id, folder])),
+    [grouping.folders],
   );
 
-  const projectIdOf = useCallback(
-    (sess: SessionSummary) => projectBySessionId.get(sess.id)?.id ?? null,
-    [projectBySessionId],
+  const folderIdOf = useCallback(
+    (sess: SessionSummary): string | null =>
+      resolveSessionFolderId(grouping, sess.id, ownerOf(sess)),
+    [grouping, ownerOf],
   );
 
-  const pinnedProjects = useMemo(() => {
-    const projectById = new Map(projects.map((project) => [project.id, project]));
-    return Array.from(pinnedProjectPaths).flatMap((id) => {
-      const project = projectById.get(id);
-      return project ? [project] : [];
-    });
-  }, [pinnedProjectPaths, projects]);
+  const folderNameOf = useCallback(
+    (sess: SessionSummary): string | undefined => {
+      const fid = folderIdOf(sess);
+      return fid ? folderById.get(fid)?.name : undefined;
+    },
+    [folderById, folderIdOf],
+  );
 
-  useEffect(() => {
-    if (pinnedProjectPaths.size === 0) return;
-    const liveIds = new Set(projects.map((project) => project.id));
-    const staleIds = Array.from(pinnedProjectPaths).filter((id) => !liveIds.has(id));
-    if (staleIds.length > 0) setPinnedProjectPaths(unpinWorkspaceProjects(staleIds));
-  }, [pinnedProjectPaths, projects]);
+  const collapsedFolderSet = useMemo(
+    () => new Set(grouping.collapsedFolderIds),
+    [grouping.collapsedFolderIds],
+  );
 
   const activeSessionId = location.pathname.startsWith("/tasks/")
     ? decodeURIComponent(location.pathname.slice("/tasks/".length))
@@ -360,17 +336,17 @@ export function WorkbenchSidebar({
         const owner = ownerOf(sess);
         const display = profileDisplay.resolve(owner);
         return matchesSessionQuery(sess, searchQuery, {
-          projectName: projectBySessionId.get(sess.id)?.name,
+          folderName: folderNameOf(sess),
           profileLabel: display.label,
           profileSlug: owner,
         });
       }),
-    [ownerOf, profileDisplay, projectBySessionId, searchQuery, sessions, statusFilter, visualStateOf],
+    [folderNameOf, ownerOf, profileDisplay, searchQuery, sessions, statusFilter, visualStateOf],
   );
 
   const isFilteredView = statusFilter !== "all" || searchQuery.trim().length > 0;
 
-  const { active, pinned: rawPinned, recent } = useMemo(
+  const { active, pinned: rawPinned, recent: rawNonPinned } = useMemo(
     () =>
       deriveSidebarSessionLists(
         filteredSessions,
@@ -381,99 +357,66 @@ export function WorkbenchSidebar({
     [filteredSessions, pinnedSessionIds, visualStateOf],
   );
 
-  const { projectGroups: rawProjectGroups, ungrouped: rawUngrouped } = useMemo(
-    () => groupSessionsByProject(recent, projectBySessionId),
-    [projectBySessionId, recent],
-  );
-
-  const useManualOrder = sortMode === "manual";
-
-  const pinned = useMemo(
-    () => (useManualOrder ? applyGroupSessionOrder(rawPinned, orderMap[PINNED_GROUP_KEY]) : rawPinned),
-    [orderMap, rawPinned, useManualOrder],
-  );
-
-  const projectGroups = useMemo(
+  const { pinnedTopItems, recent } = useMemo(
     () =>
-      rawProjectGroups.map((group) => ({
-        ...group,
-        sessions: useManualOrder
-          ? applyGroupSessionOrder(group.sessions, orderMap[projectGroupOrderKey(group.key)])
-          : group.sessions,
-      })),
-    [orderMap, rawProjectGroups, useManualOrder],
-  );
-
-  const ungrouped = useMemo(
-    () => (useManualOrder ? applyGroupSessionOrder(rawUngrouped, orderMap[RECENT_GROUP_KEY]) : rawUngrouped),
-    [orderMap, rawUngrouped, useManualOrder],
+      buildWorkbenchGroupingLists({
+        grouping,
+        rawPinned,
+        rawNonPinned,
+        useManualOrder: sortMode === "manual",
+        ownerOf,
+        folderIdOf,
+      }),
+    [folderIdOf, grouping, ownerOf, rawNonPinned, rawPinned, sortMode],
   );
 
   const now = new Date();
-  const { moveSessionToProject } = useWorkspaceActions();
-  const [moveError, setMoveError] = useState("");
-  const moveTargets = useMemo<SessionMoveTarget[]>(
-    () => projects.map((project) => ({ id: project.id, name: project.name, path: project.path })),
-    [projects],
+
+  const folderTargets = useMemo<SessionFolderMoveTarget[]>(
+    () =>
+      grouping.folders.map((folder) => ({
+        id: folder.id,
+        name: folder.name,
+        color: folder.color,
+      })),
+    [grouping.folders],
   );
 
-  const moveSessionIntoProject = useCallback(
-    (sess: SessionSummary, projectId: string, source: "menu" | "dnd") => {
-      const project = projects.find((item) => item.id === projectId);
-      if (!project) return;
-      if (source === "menu") setMoveError("");
-      const busy =
-        isSessionRunningFromSummary(sess, summaryBySession) ||
-        isSessionActiveStatus(visualStateOf(sess).status);
-      moveSessionToProject(
-        {
-          sessionId: sess.id,
-          profile: ownerOf(sess),
-          busy,
-        },
-        project,
-      )
-        .then(() => {
-          showFeedbackToast(`已移入项目「${project.name}」`, "ok");
-        })
-        .catch((error: unknown) => {
-          const msg = error instanceof Error ? error.message : String(error);
-          if (source === "dnd") {
-            showFeedbackToast(msg, "error");
-          } else {
-            setMoveError(msg);
-          }
-        });
+  const handleMoveSessionToFolder = useCallback(
+    (sess: SessionSummary, targetFolderId: string | null) => {
+      const owner = ownerOf(sess);
+      if (targetFolderId === null) {
+        unassignSessionFromFolder(sess.id, owner);
+        showFeedbackToast("已移回「最近对话」", "ok");
+        return;
+      }
+      const target = folderById.get(targetFolderId);
+      if (!target) return;
+      if (pinnedSessionIds.has(sess.id)) {
+        setPinnedSessionIds(unpinSessions([sess.id]));
+      }
+      assignSessionToFolder(sess.id, targetFolderId, owner);
+      showFeedbackToast(`已移入文件夹「${target.name}」`, "ok");
     },
-    [moveSessionToProject, ownerOf, projects, showFeedbackToast, summaryBySession, visualStateOf],
+    [folderById, ownerOf, pinnedSessionIds, showFeedbackToast],
   );
 
-  const moveProps = (sess: SessionSummary) => ({
-    moveTargets,
-    currentProjectId: projectBySessionId.get(sess.id)?.id ?? null,
-    onMoveToProject: (projectId: string) => moveSessionIntoProject(sess, projectId, "menu"),
-  });
-
-  const handleDropSessionToProject = useCallback(
-    (sess: SessionSummary, projectId: string) => {
-      moveSessionIntoProject(sess, projectId, "dnd");
-    },
-    [moveSessionIntoProject],
-  );
+  const handleReorderPinnedTop = useCallback((nextTopIds: string[]) => {
+    savePinnedTopOrder(nextTopIds);
+  }, []);
 
   const handleReorderGroup = useCallback(
     (groupKey: string, nextIds: string[]) => {
-      const liveIds = new Set(sessions.map((item) => item.id));
-      setOrderMap((prev) => saveGroupSessionOrder(prev, groupKey, nextIds, liveIds));
+      saveFolderGroupSessionOrder(groupKey, nextIds);
       if (sortMode !== "manual") {
         setSortMode(writeWorkbenchSortMode("manual"));
       }
     },
-    [sessions, sortMode],
+    [sortMode],
   );
 
   const handleResetGroupOrder = useCallback((groupKey: string) => {
-    setOrderMap((prev) => resetGroupSessionOrder(prev, groupKey));
+    resetFolderGroupSessionOrder(groupKey);
   }, []);
 
   const handleCopySessionId = useCallback(
@@ -505,48 +448,80 @@ export function WorkbenchSidebar({
     onDeleted: onSessionsDeleted,
   });
 
-  // Lock floating sidebar card open while any session row's `...` menu is open.
-  useFloatingSidebarLock("workbench-row-menu", rowActions.openMenuId !== null);
+  useFloatingSidebarLock("workbench-row-menu", sessionContextMenu !== null);
 
-  const handleDragStartSession = useCallback(() => {
-    rowActions.setOpenMenuId(null);
-  }, [rowActions]);
-
-  const toggleProjectCollapsed = useCallback((key: string) => {
-    setCollapsedProjects((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      writeCollapsedProjectKeys(next);
-      return next;
-    });
+  const handleDragStartItem = useCallback(() => {
+    setSessionContextMenu(null);
+    setFolderMenuAnchor(null);
   }, []);
 
-  const expandProject = useCallback((key: string) => {
-    setCollapsedProjects((prev) => {
-      if (!prev.has(key)) return prev;
-      const next = new Set(prev);
-      next.delete(key);
-      writeCollapsedProjectKeys(next);
-      return next;
-    });
+  const handleToggleFolderCollapsed = useCallback((folderId: string) => {
+    toggleFolderCollapsed(folderId);
   }, []);
 
-  const toggleAllProjects = () => {
-    const allCollapsed =
-      projectGroups.length > 0 && projectGroups.every((group) => collapsedProjects.has(group.key));
-    const next = allCollapsed
-      ? new Set<string>()
-      : new Set(projectGroups.map((group) => group.key));
-    setCollapsedProjects(next);
-    writeCollapsedProjectKeys(next);
-  };
+  const handleExpandFolder = useCallback((folderId: string) => {
+    expandSessionFolder(folderId);
+  }, []);
+
+  const handleNewChatInFolder = useCallback(
+    (folder: SessionFolder) => {
+      navigate(folderNewChatRoute(folder));
+    },
+    [navigate],
+  );
+
+  const handleOpenFolderMenu = useCallback((folder: SessionFolder, x: number, y: number) => {
+    setSessionContextMenu(null);
+    setFolderMenuAnchor({ folder, x, y });
+  }, []);
+
+  const handleFolderModalSubmit = useCallback(
+    (result: FolderModalResult) => {
+      if (!folderModalState) return;
+      if (folderModalState.mode === "create") {
+        const created = createSessionFolder(result);
+        if (created) {
+          if (folderModalState.moveSessionAfterCreate) {
+            const targetSess = folderModalState.moveSessionAfterCreate;
+            if (pinnedSessionIds.has(targetSess.id)) {
+              setPinnedSessionIds(unpinSessions([targetSess.id]));
+            }
+            assignSessionToFolder(targetSess.id, created.id, ownerOf(targetSess));
+            showFeedbackToast(`已创建并移入「${created.name}」`, "ok");
+          } else {
+            showFeedbackToast(`已创建文件夹「${created.name}」`, "ok");
+          }
+        }
+      } else {
+        const updated = updateSessionFolder(folderModalState.folder.id, result);
+        if (updated) showFeedbackToast(`已更新文件夹「${updated.name}」`, "ok");
+      }
+      setFolderModalState(null);
+    },
+    [folderModalState, ownerOf, pinnedSessionIds, showFeedbackToast],
+  );
+
+  const handleConfirmDeleteFolder = useCallback(() => {
+    if (!deletingFolder) return;
+    const name = deletingFolder.name;
+    deleteSessionFolder(deletingFolder.id);
+    setDeletingFolder(null);
+    showFeedbackToast(`已移除文件夹「${name}」，对话已回到最近对话`, "ok");
+  }, [deletingFolder, showFeedbackToast]);
+
+  const deletingFolderSessionCount = useMemo(() => {
+    if (!deletingFolder) return 0;
+    return sessions.filter(
+      (sess) => !sess.archived && folderIdOf(sess) === deletingFolder.id,
+    ).length;
+  }, [deletingFolder, folderIdOf, sessions]);
 
   const renderRow = (sess: SessionSummary, opts: RenderRowOptions = {}) => {
     const visualState = visualStateOf(sess);
     const owner = ownerOf(sess);
     const crossProfile = owner !== profile;
     const ownerDisplay = crossProfile ? profileDisplay.resolve(owner) : null;
+    const isActive = isSessionActiveStatus(visualState.status);
     return (
       <WorkbenchSessionRow
         key={`${owner}:${sess.id}`}
@@ -556,14 +531,16 @@ export function WorkbenchSidebar({
         summary={summaryOf(sess)}
         displayMode={displayMode}
         now={now}
-        projectName={projectBySessionId.get(sess.id)?.name}
-        groupedUnderProject={opts.groupedUnderProject}
+        folderName={folderNameOf(sess)}
+        groupedUnderFolder={opts.groupedUnderFolder}
         profileLabel={ownerDisplay?.label}
         profileSlug={crossProfile ? owner : undefined}
         pinned={pinnedSessionIds.has(sess.id)}
         allowQuickArchive={opts.allowQuickArchive}
-        menuDisabled={opts.menuDisabled}
-        actions={rowActions}
+        actionsDisabled={
+          isActive || rowActions.isDeleting || sessionBranch.branchingSessionId === sess.id
+        }
+        contextMenuOpen={sessionContextMenu?.session.id === sess.id}
         onClick={() => {
           setActiveId(sess.id);
           navigate(sessionRoute(sess.id, owner));
@@ -572,16 +549,24 @@ export function WorkbenchSidebar({
           prefetchSessionMessages(queryClient, owner, sess.id);
           preloadRoute("/tasks/detail");
         }}
-        onBranch={() => void sessionBranch.branchSession(sess)}
-        onCopySessionId={() => handleCopySessionId(sess)}
-        branching={sessionBranch.branchingSessionId === sess.id}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          setFolderMenuAnchor(null);
+          setSessionContextMenu({ session: sess, x: event.clientX, y: event.clientY });
+        }}
+        onQuickArchive={() => rowActions.handleArchive(sess)}
         onUnarchive={
           sess.archived ? () => void unarchiveSession.mutateAsync(sess.id) : undefined
         }
-        {...(opts.allowMove ? moveProps(sess) : {})}
       />
     );
   };
+
+  const ctxSession = sessionContextMenu?.session ?? null;
+  const ctxSessionBusy = ctxSession
+    ? isSessionActiveStatus(visualStateOf(ctxSession).status)
+    : false;
 
   return (
     <aside className={s.sidebar} data-rail-view={activeRailView}>
@@ -635,24 +620,27 @@ export function WorkbenchSidebar({
             isFilteredView={isFilteredView}
             filteredSessions={filteredSessions}
             active={active}
-            pinned={pinned}
-            projectGroups={projectGroups}
-            ungrouped={ungrouped}
-            allProjects={projects}
-            pinnedProjects={pinnedProjects}
-            collapsedProjects={collapsedProjects}
-            onToggleProjectCollapsed={toggleProjectCollapsed}
-            onExpandProject={expandProject}
-            onToggleAllProjects={toggleAllProjects}
+            pinnedTopItems={pinnedTopItems}
+            recent={recent}
+            allFolders={grouping.folders}
+            collapsedFolderIds={collapsedFolderSet}
+            openFolderMenuId={folderMenuAnchor?.folder.id ?? null}
+            onOpenCreateFolder={() => setFolderModalState({ mode: "create" })}
+            onToggleFolderCollapsed={handleToggleFolderCollapsed}
+            onExpandFolder={handleExpandFolder}
+            onNewChatInFolder={handleNewChatInFolder}
+            onOpenFolderMenu={handleOpenFolderMenu}
             pinnedSessionIds={pinnedSessionIds}
             visualStateOf={visualStateOf}
             summaryOf={summaryOf}
-            projectIdOf={projectIdOf}
-            orderMap={orderMap}
+            folderIdOf={folderIdOf}
+            groupOrderMap={grouping.groupSessionOrder}
+            onReorderPinnedTop={handleReorderPinnedTop}
             onReorderGroup={handleReorderGroup}
             onResetGroupOrder={handleResetGroupOrder}
-            onDragStartSession={handleDragStartSession}
-            onDropSessionToProject={handleDropSessionToProject}
+            onDragStartItem={handleDragStartItem}
+            onDropSessionToFolder={(sess, folderId) => handleMoveSessionToFolder(sess, folderId)}
+            onDropSessionToRecent={(sess) => handleMoveSessionToFolder(sess, null)}
             liveCounts={liveCounts}
             totalSessionCount={sessions.length}
             renderRow={renderRow}
@@ -660,61 +648,33 @@ export function WorkbenchSidebar({
         )}
       </div>
 
-      {rowActions.renamingSession ? (
-        <SessionRenameModal
-          value={rowActions.renameValue}
-          saving={rowActions.renameSaving}
-          error={rowActions.renameError}
-          onChange={rowActions.setRenameValue}
-          onClose={rowActions.closeRename}
-          onSubmit={rowActions.submitRename}
-        />
-      ) : null}
-
-      {rowActions.deleteTargets ? (
-        <SessionDeleteModal
-          sessions={rowActions.deleteTargets}
-          deleting={rowActions.isDeleting}
-          error={rowActions.deleteError}
-          onClose={rowActions.closeDeleteDialog}
-          onConfirm={rowActions.confirmDelete}
-        />
-      ) : null}
-
-      {rowActions.exportError ? (
-        <SessionExportErrorModal
-          error={rowActions.exportError}
-          onClose={rowActions.clearExportError}
-        />
-      ) : null}
-
-      {moveError ? (
-        <SessionBranchErrorModal
-          title="无法移动对话"
-          error={moveError}
-          onClose={() => setMoveError("")}
-        />
-      ) : null}
-
-      {sessionBranch.error ? (
-        <SessionBranchErrorModal
-          error={sessionBranch.error}
-          onClose={sessionBranch.clearError}
-        />
-      ) : null}
-
-      {feedbackToast ? (
-        <div
-          key={feedbackToast.id}
-          className={r.feedbackToast}
-          data-tone={feedbackToast.tone}
-          data-testid="workbench-feedback-toast"
-          role={feedbackToast.tone === "error" ? "alert" : "status"}
-          aria-live="polite"
-        >
-          {feedbackToast.text}
-        </div>
-      ) : null}
+      <WorkbenchSidebarOverlays
+        sessionContextMenu={sessionContextMenu}
+        ctxSessionBusy={ctxSessionBusy}
+        pinnedSessionIds={pinnedSessionIds}
+        folderTargets={folderTargets}
+        folderIdOf={folderIdOf}
+        rowActions={rowActions}
+        branchingSessionId={sessionBranch.branchingSessionId}
+        branchError={sessionBranch.error}
+        onClearBranchError={sessionBranch.clearError}
+        onBranchSession={(sess) => void sessionBranch.branchSession(sess)}
+        onCopySessionId={handleCopySessionId}
+        onUnarchiveSession={(id) => void unarchiveSession.mutateAsync(id)}
+        onMoveSessionToFolder={handleMoveSessionToFolder}
+        onCloseSessionContextMenu={() => setSessionContextMenu(null)}
+        folderMenuAnchor={folderMenuAnchor}
+        onCloseFolderMenu={() => setFolderMenuAnchor(null)}
+        onNewChatInFolder={handleNewChatInFolder}
+        folderModalState={folderModalState}
+        onSetFolderModalState={setFolderModalState}
+        onSubmitFolderModal={handleFolderModalSubmit}
+        deletingFolder={deletingFolder}
+        deletingFolderSessionCount={deletingFolderSessionCount}
+        onSetDeletingFolder={setDeletingFolder}
+        onConfirmDeleteFolder={handleConfirmDeleteFolder}
+        feedbackToast={feedbackToast}
+      />
     </aside>
   );
 }

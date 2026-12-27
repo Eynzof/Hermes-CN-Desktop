@@ -139,6 +139,27 @@
   color: var(--h-text);
 }
 
+.sectionIconBtn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+
+.sectionIconBtn:hover {
+  color: var(--h-text);
+  background: var(--h-fill-subtle);
+}
+
 .label {
   display: flex;
   align-items: center;
@@ -176,9 +197,10 @@
 }
 
 .projectGroupHeader {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   height: 28px;
-  padding: 0 8px;
+  padding: 0 4px 0 8px;
   border: 0;
   border-radius: var(--h-radius-sm);
   background: transparent;
@@ -188,15 +210,110 @@
   font-weight: 500;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
   text-align: left;
   cursor: pointer;
-  transition: color 0.12s, background-color 0.12s;
+  transition: color 0.12s ease;
 }
 
-.projectGroupHeader:hover {
-  color: var(--h-text);
+.folderHeaderRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding-right: 4px;
+  border-radius: var(--h-radius-sm);
+  box-sizing: border-box;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.folderHeaderRow:hover,
+.folderHeaderRow[data-menu-open="true"] {
   background: var(--h-fill-subtle);
+}
+
+.folderHeaderRow:hover .projectGroupHeader,
+.folderHeaderRow[data-menu-open="true"] .projectGroupHeader {
+  color: var(--h-text);
+}
+
+.folderColorDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.folderCustomIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.folderRestMeta {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 4px;
+}
+
+.folderCwdTag {
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--h-font-mono);
+  font-size: 10px;
+  color: var(--h-text-4);
+}
+
+.folderHoverActions {
+  flex: 0 0 auto;
+  display: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.folderHeaderRow:hover .folderRestMeta,
+.folderHeaderRow:focus-within .folderRestMeta,
+.folderHeaderRow[data-menu-open="true"] .folderRestMeta {
+  display: none;
+}
+
+.folderHeaderRow:hover .folderHoverActions,
+.folderHeaderRow:focus-within .folderHoverActions,
+.folderHeaderRow[data-menu-open="true"] .folderHoverActions {
+  display: inline-flex;
+}
+
+.folderActionBtn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+
+.folderActionBtn:hover {
+  color: var(--h-text);
+  background: var(--h-bg-chip);
+}
+
+.folderEmptyHint {
+  padding: 8px 12px;
+  font-family: var(--h-font-cn);
+  font-size: 11px;
+  color: var(--h-text-4);
 }
 
 .projectGroupChevron,

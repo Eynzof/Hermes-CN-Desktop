@@ -4,7 +4,6 @@ export type RailNavItemId =
   | "chats"
   | "agents"
   | "groups"
-  | "projects"
   | "kanban"
   | "artifacts"
   | "config"
@@ -14,7 +13,6 @@ export const RAIL_NAV_WORKBENCH_IDS: readonly RailNavItemId[] = [
   "chats",
   "agents",
   "groups",
-  "projects",
   "kanban",
   "artifacts",
 ];

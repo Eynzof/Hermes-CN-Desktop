@@ -263,34 +263,45 @@ test("PRJ-05：点“停止回复”后马上改工作目录：等这一轮收�
   await expect.poll(() => storedCwdOf(request, mark("e2e-stop-cwd"))).toBe(target);
 });
 
-test("PRJ-06：把对话移到另一个项目", async ({ page, request }) => {
-  // 先有一个带文件夹的目标项目。
-  await page.goto("/projects");
-  await page.getByRole("button", { name: "新建项目" }).click();
-  await answerPrompt(page, "新建项目", "E2E 目标项目", "创建");
-  await page.getByRole("region", { name: "项目文件夹" }).getByRole("button", { name: "添加文件夹" }).first().click();
-  await answerPrompt(page, "添加文件夹", dir("target"), "添加");
-  // 加文件夹要先查一下文件夹在不在，等它真的加上再离开页面。
-  await expect(folderRow(page, dir("target"))).toContainText("主");
+test("PRJ-06：侧栏新建虚拟文件夹，右键菜单将对话移入/移出且不改动内核工作目录", async ({ page, request }) => {
+  await startChat(page, dir("chat-a"), `${mark("e2e-move-project")} 要归类的对话`);
 
-  await startChat(page, dir("chat-a"), `${mark("e2e-move-project")} 要移走的对话`);
-  const row = page.locator("aside").getByRole("button").filter({ hasText: mark("e2e-move-project") }).first();
+  // 点击「已固定」右侧 `+` 新建虚拟文件夹（零物理目录绑定）。
+  await page.getByTestId("workbench-new-folder-btn").click();
+  const folderModal = page.getByTestId("workbench-folder-modal");
+  await expect(folderModal).toBeVisible();
+  await folderModal.getByTestId("folder-modal-name-input").fill("E2E 虚拟文件夹");
+  await folderModal.getByTestId("folder-modal-submit").click();
+  await expect(folderModal).toHaveCount(0);
+
+  // 会话行不再显示常驻「对话操作」三点按钮；右键弹出完整上下文菜单。
+  const row = page.locator("aside").locator('[data-session-id]').filter({ hasText: mark("e2e-move-project") }).first();
   await expect(row).toBeVisible();
-  await row.hover();
-  await row.getByRole("button", { name: "对话操作" }).click();
-  await page.getByRole("menuitem", { name: /移到项目/ }).click();
-  await page.getByRole("menuitem", { name: "E2E 目标项目" }).click();
+  await expect(row.getByRole("button", { name: "对话操作" })).toHaveCount(0);
 
-  await expect(row).toContainText("E2E 目标项目");
-  await expect.poll(() => storedCwdOf(request, mark("e2e-move-project"))).toBe(dir("target"));
-  // 打开的对话也跟着换了目录，还能接着聊。
-  await expect(workspaceButton(page)).toHaveAttribute("aria-label", `更改工作目录，当前：${dir("target")}`);
-  await composer(page).fill("移过去以后继续");
+  await row.click({ button: "right" });
+  const ctxMenu = page.getByTestId("workbench-session-context-menu");
+  await expect(ctxMenu).toBeVisible();
+  await ctxMenu.getByRole("menuitem", { name: /移动到文件夹/ }).click();
+  await ctxMenu.getByRole("menuitem", { name: "E2E 虚拟文件夹" }).click();
+  await expect(ctxMenu).toHaveCount(0);
+
+  // 会话归入虚拟文件夹，但内核工作目录保持原样（零 cwd 副作用），可继续对话。
+  const folderGroup = page.locator("aside [data-folder-id]").filter({ hasText: "E2E 虚拟文件夹" }).first();
+  await expect(folderGroup.locator('[data-session-id]').filter({ hasText: mark("e2e-move-project") })).toBeVisible();
+  expect(await storedCwdOf(request, mark("e2e-move-project"))).toBe(dir("chat-a"));
+  await expect(workspaceButton(page)).toHaveAttribute("aria-label", `更改工作目录，当前：${dir("chat-a")}`);
+  await composer(page).fill("归入文件夹以后继续");
   await page.getByRole("button", { name: "发送消息" }).click();
-  await expect(assistantReplies(page).last()).toContainText("移过去以后继续", { timeout: 30_000 });
+  await expect(assistantReplies(page).last()).toContainText("归入文件夹以后继续", { timeout: 30_000 });
 
-  await openProject(page, "E2E 目标项目");
-  await expect(page.getByRole("main").getByRole("row").filter({ hasText: mark("e2e-move-project") })).toBeVisible();
+  // 右键移出文件夹后回到「最近对话」。
+  const movedRow = folderGroup.locator('[data-session-id]').filter({ hasText: mark("e2e-move-project") }).first();
+  await movedRow.click({ button: "right" });
+  await expect(ctxMenu).toBeVisible();
+  await ctxMenu.getByRole("menuitem", { name: /移动到文件夹/ }).click();
+  await ctxMenu.getByRole("menuitem", { name: "移出文件夹" }).click();
+  await expect(page.locator('aside [data-group-key="recent"] [data-session-id]').filter({ hasText: mark("e2e-move-project") })).toBeVisible();
 });
 
 test("PRJ-07：项目文件夹被挪走后，项目页提示并重新选择，旧对话跟着能用", async ({ page, request }) => {

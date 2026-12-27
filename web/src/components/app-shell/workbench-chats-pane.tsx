@@ -16,16 +16,14 @@ import {
   sortableKeyboardCoordinates,
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
-import { useLocation, useNavigate } from "react-router-dom";
-import {
-  CtrlChevronDownIcon,
-  CtrlChevronRightIcon,
-  DocFolderIcon,
-  DocFolderOpenIcon,
-  NavProjectIcon,
-} from "@hermes/icons";
+import { useNavigate } from "react-router-dom";
+import { CtrlPlusIcon } from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
 import { isSessionActiveStatus, type SessionVisualState } from "@/lib/session-activity";
+import {
+  folderGroupOrderKey,
+  type SessionFolder,
+} from "@/lib/session-folders";
 import {
   hasCustomGroupOrder,
   reorderGroupSessionIds,
@@ -36,22 +34,24 @@ import type {
   WorkbenchDisplayMode,
   WorkbenchSortMode,
 } from "@/lib/workbench-view-prefs";
-import { workspaceProjectRoute, type WorkspaceProject } from "@/lib/workspaces";
 import { useFloatingSidebarLock } from "./floating-sidebar-context";
-import type {
-  ProjectSessionGroup,
-  WorkbenchStatusFilter,
-} from "./workbench-chat-helpers";
+import type { WorkbenchStatusFilter } from "./workbench-chat-helpers";
 import {
-  DroppableProjectFolder,
+  ACTIVE_GROUP_KEY,
+  DroppableRecentSection,
+  FolderDragOverlayCard,
+  PINNED_TOP_GROUP_KEY,
+  RECENT_GROUP_KEY,
   SessionDragOverlayCard,
   SortableSessionItem,
+  folderTopDragId,
   resolveWorkbenchDragEnd,
   sessionDragId,
   workbenchCollisionDetection,
-  type SessionDragData,
+  type WorkbenchActiveDragData,
   type WorkbenchDragData,
 } from "./workbench-dnd-wrappers";
+import { WorkbenchFolderRow } from "./workbench-folder-row";
 import {
   WorkbenchArchivedBanner,
   WorkbenchChatsToolbar,
@@ -59,17 +59,15 @@ import {
 import s from "./workbench-sidebar.module.css";
 import d from "./workbench-dnd.module.css";
 
-export const PINNED_GROUP_KEY = "pinned";
-export const RECENT_GROUP_KEY = "recent";
-export function projectGroupOrderKey(projectKey: string): string {
-  return `project:${projectKey}`;
-}
+export { PINNED_TOP_GROUP_KEY, RECENT_GROUP_KEY };
+
+export type PinnedTopRenderItem =
+  | { type: "pin"; topId: string; session: SessionSummary }
+  | { type: "folder"; topId: string; folder: SessionFolder; sessions: SessionSummary[] };
 
 export interface RenderRowOptions {
   allowQuickArchive?: boolean;
-  menuDisabled?: boolean;
-  groupedUnderProject?: boolean;
-  allowMove?: boolean;
+  groupedUnderFolder?: boolean;
 }
 
 export interface WorkbenchChatsPaneProps {
@@ -84,24 +82,27 @@ export interface WorkbenchChatsPaneProps {
   isFilteredView: boolean;
   filteredSessions: SessionSummary[];
   active: SessionSummary[];
-  pinned: SessionSummary[];
-  projectGroups: ProjectSessionGroup[];
-  ungrouped: SessionSummary[];
-  allProjects: WorkspaceProject[];
-  pinnedProjects: WorkspaceProject[];
-  collapsedProjects: ReadonlySet<string>;
-  onToggleProjectCollapsed: (key: string) => void;
-  onExpandProject: (key: string) => void;
-  onToggleAllProjects: () => void;
+  pinnedTopItems: PinnedTopRenderItem[];
+  recent: SessionSummary[];
+  allFolders: SessionFolder[];
+  collapsedFolderIds: ReadonlySet<string>;
+  openFolderMenuId: string | null;
+  onOpenCreateFolder: () => void;
+  onToggleFolderCollapsed: (folderId: string) => void;
+  onExpandFolder: (folderId: string) => void;
+  onNewChatInFolder: (folder: SessionFolder) => void;
+  onOpenFolderMenu: (folder: SessionFolder, x: number, y: number) => void;
   pinnedSessionIds: ReadonlySet<string>;
   visualStateOf: (sess: SessionSummary) => SessionVisualState;
   summaryOf: (sess: SessionSummary) => string;
-  projectIdOf: (sess: SessionSummary) => string | null;
-  orderMap: WorkbenchSessionOrderMap;
+  folderIdOf: (sess: SessionSummary) => string | null;
+  groupOrderMap: WorkbenchSessionOrderMap;
+  onReorderPinnedTop: (nextTopIds: string[]) => void;
   onReorderGroup: (groupKey: string, nextIds: string[]) => void;
   onResetGroupOrder: (groupKey: string) => void;
-  onDragStartSession?: () => void;
-  onDropSessionToProject: (session: SessionSummary, projectId: string) => void;
+  onDragStartItem?: () => void;
+  onDropSessionToFolder: (session: SessionSummary, folderId: string) => void;
+  onDropSessionToRecent: (session: SessionSummary) => void;
   liveCounts: { running: number; needsHuman: number; total: number };
   totalSessionCount: number;
   renderRow: (sess: SessionSummary, opts?: RenderRowOptions) => ReactNode;
@@ -119,32 +120,34 @@ export function WorkbenchChatsPane({
   isFilteredView,
   filteredSessions,
   active,
-  pinned,
-  projectGroups,
-  ungrouped,
-  allProjects,
-  pinnedProjects,
-  collapsedProjects,
-  onToggleProjectCollapsed,
-  onExpandProject,
-  onToggleAllProjects,
+  pinnedTopItems,
+  recent,
+  allFolders,
+  collapsedFolderIds,
+  openFolderMenuId,
+  onOpenCreateFolder,
+  onToggleFolderCollapsed,
+  onExpandFolder,
+  onNewChatInFolder,
+  onOpenFolderMenu,
   pinnedSessionIds,
   visualStateOf,
   summaryOf,
-  projectIdOf,
-  orderMap,
+  folderIdOf,
+  groupOrderMap,
+  onReorderPinnedTop,
   onReorderGroup,
   onResetGroupOrder,
-  onDragStartSession,
-  onDropSessionToProject,
+  onDragStartItem,
+  onDropSessionToFolder,
+  onDropSessionToRecent,
   liveCounts,
   totalSessionCount,
   renderRow,
 }: WorkbenchChatsPaneProps) {
   const navigate = useNavigate();
-  const location = useLocation();
 
-  const [activeDrag, setActiveDrag] = useState<SessionDragData | null>(null);
+  const [activeDrag, setActiveDrag] = useState<WorkbenchActiveDragData | null>(null);
   const [overData, setOverData] = useState<WorkbenchDragData | null>(null);
 
   useFloatingSidebarLock("workbench-chats-dnd", activeDrag !== null);
@@ -154,43 +157,31 @@ export function WorkbenchChatsPane({
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
 
-  const projectById = useMemo(
-    () => new Map(allProjects.map((project) => [project.id, project])),
-    [allProjects],
+  const folderById = useMemo(
+    () => new Map(allFolders.map((folder) => [folder.id, folder])),
+    [allFolders],
   );
-
-  const emptyProjects = useMemo(() => {
-    const presentProjectIds = new Set(
-      projectGroups.map((group) => group.projectId).filter((id): id is string => Boolean(id)),
-    );
-    return allProjects.filter((project) => !presentProjectIds.has(project.id));
-  }, [allProjects, projectGroups]);
-
-  const showProjectSection =
-    projectGroups.length > 0 || (activeDrag !== null && emptyProjects.length > 0);
-
-  const allProjectsCollapsed =
-    projectGroups.length > 0 && projectGroups.every((group) => collapsedProjects.has(group.key));
 
   const groupSessionsByKey = useMemo(() => {
     const map = new Map<string, readonly SessionSummary[]>();
-    map.set(PINNED_GROUP_KEY, pinned);
-    map.set(RECENT_GROUP_KEY, ungrouped);
-    for (const group of projectGroups) {
-      map.set(projectGroupOrderKey(group.key), group.sessions);
+    map.set(RECENT_GROUP_KEY, recent);
+    for (const item of pinnedTopItems) {
+      if (item.type === "folder") {
+        map.set(folderGroupOrderKey(item.folder.id), item.sessions);
+      }
     }
     return map;
-  }, [pinned, projectGroups, ungrouped]);
+  }, [pinnedTopItems, recent]);
 
   const handleDragStart = useCallback(
     (event: DragStartEvent) => {
-      const data = event.active.data.current as SessionDragData | undefined;
-      if (data?.type !== "session") return;
-      onDragStartSession?.();
+      const data = event.active.data.current as WorkbenchActiveDragData | undefined;
+      if (!data || (data.type !== "session" && data.type !== "folder-top")) return;
+      onDragStartItem?.();
       setActiveDrag(data);
       setOverData(null);
     },
-    [onDragStartSession],
+    [onDragStartItem],
   );
 
   const handleDragOver = useCallback((event: DragOverEvent) => {
@@ -215,12 +206,30 @@ export function WorkbenchChatsPane({
       const action = resolveWorkbenchDragEnd(event);
       clearDragState();
 
-      if (action.type === "move_to_project") {
-        onDropSessionToProject(action.session, action.targetProjectId);
+      if (action.type === "move_to_folder") {
+        onDropSessionToFolder(action.session, action.targetFolderId);
         return;
       }
 
-      if (action.type === "reorder") {
+      if (action.type === "remove_from_folder") {
+        onDropSessionToRecent(action.session);
+        return;
+      }
+
+      if (action.type === "reorder_pinned_top") {
+        const visibleTopIds = pinnedTopItems.map((item) => item.topId);
+        const nextTopIds = reorderGroupSessionIds(
+          visibleTopIds,
+          action.activeTopId,
+          action.overTopId,
+        );
+        if (nextTopIds) {
+          onReorderPinnedTop(nextTopIds);
+        }
+        return;
+      }
+
+      if (action.type === "reorder_group") {
         const currentGroupSessions = groupSessionsByKey.get(action.groupKey);
         if (!currentGroupSessions) return;
         const visibleIds = currentGroupSessions.map((item) => item.id);
@@ -234,16 +243,24 @@ export function WorkbenchChatsPane({
         }
       }
     },
-    [clearDragState, groupSessionsByKey, onDropSessionToProject, onReorderGroup],
+    [
+      clearDragState,
+      groupSessionsByKey,
+      onDropSessionToFolder,
+      onDropSessionToRecent,
+      onReorderGroup,
+      onReorderPinnedTop,
+      pinnedTopItems,
+    ],
   );
 
-  const dropIndicatorFor = (
+  const sessionDropIndicatorFor = (
     groupKey: string,
     sessionId: string,
     index: number,
     list: readonly SessionSummary[],
   ): "before" | "after" | null => {
-    if (!activeDrag || overData?.type !== "session") return null;
+    if (activeDrag?.type !== "session" || overData?.type !== "session") return null;
     if (activeDrag.groupKey !== groupKey || overData.groupKey !== groupKey) return null;
     if (overData.sessionId !== sessionId || activeDrag.sessionId === sessionId) return null;
     const activeIndex = list.findIndex((item) => item.id === activeDrag.sessionId);
@@ -251,20 +268,46 @@ export function WorkbenchChatsPane({
     return activeIndex < index ? "after" : "before";
   };
 
-  const overlayTargetProjectName = useMemo(() => {
+  const pinnedTopDropIndicatorFor = (
+    topId: string,
+    index: number,
+  ): "before" | "after" | null => {
     if (!activeDrag || !overData) return null;
-    if (overData.type === "project" && overData.project.id !== activeDrag.currentProjectId) {
-      return overData.project.name;
+    const activeTopId =
+      activeDrag.type === "folder-top"
+        ? activeDrag.topItemId
+        : activeDrag.groupKey === PINNED_TOP_GROUP_KEY
+          ? activeDrag.topItemId
+          : null;
+    const overTopId =
+      overData.type === "folder-top"
+        ? overData.topItemId
+        : overData.type === "session" && overData.groupKey === PINNED_TOP_GROUP_KEY
+          ? overData.topItemId
+          : null;
+    if (!activeTopId || !overTopId || overTopId !== topId || activeTopId === topId) {
+      return null;
     }
+    const activeIndex = pinnedTopItems.findIndex((item) => item.topId === activeTopId);
+    if (activeIndex < 0) return null;
+    return activeIndex < index ? "after" : "before";
+  };
+
+  const overlayTargetBadgeText = useMemo(() => {
+    if (activeDrag?.type !== "session" || !overData) return null;
+    // Folder drop zones and the Recent drop zone already render their own inline
+    // "移入 …" / "移出文件夹" pill; only show the overlay pill when hovering a
+    // session row inside another folder where the folder header may be scrolled away.
     if (
       overData.type === "session" &&
-      overData.currentProjectId &&
-      overData.currentProjectId !== activeDrag.currentProjectId
+      overData.currentFolderId &&
+      overData.currentFolderId !== activeDrag.currentFolderId
     ) {
-      return projectById.get(overData.currentProjectId)?.name ?? null;
+      const target = folderById.get(overData.currentFolderId);
+      return target ? `移入 ${target.name}` : null;
     }
     return null;
-  }, [activeDrag, overData, projectById]);
+  }, [activeDrag, folderById, overData]);
 
   const handleLivePillClick = () => {
     if (statusFilter === "active" || statusFilter === "needs_human") {
@@ -282,10 +325,16 @@ export function WorkbenchChatsPane({
         : `待确认 ${liveCounts.needsHuman}`;
 
   const showManualSortReset = sortMode === "manual";
-  const pinnedHasCustomOrder =
-    showManualSortReset && hasCustomGroupOrder(orderMap, PINNED_GROUP_KEY, pinned);
   const recentHasCustomOrder =
-    showManualSortReset && hasCustomGroupOrder(orderMap, RECENT_GROUP_KEY, ungrouped);
+    showManualSortReset && hasCustomGroupOrder(groupOrderMap, RECENT_GROUP_KEY, recent);
+
+  const pinnedTopSortableIds = useMemo(
+    () =>
+      pinnedTopItems.map((item) =>
+        item.type === "folder" ? folderTopDragId(item.folder.id) : sessionDragId(item.session.id),
+      ),
+    [pinnedTopItems],
+  );
 
   return (
     <div
@@ -349,8 +398,6 @@ export function WorkbenchChatsPane({
                 const isActive = isSessionActiveStatus(vs.status);
                 return renderRow(sess, {
                   allowQuickArchive: !isActive && !sess.archived,
-                  menuDisabled: isActive,
-                  allowMove: !isActive,
                 });
               })
             )}
@@ -365,294 +412,172 @@ export function WorkbenchChatsPane({
             onDragCancel={handleDragCancel}
           >
             {active.length > 0 ? (
-              <section className={s.section}>
+              <section className={s.section} data-group-key={ACTIVE_GROUP_KEY}>
                 <h2 className={s.workbenchHeading}>
                   <span>进行中</span>
                   <span className={s.labelNum}>{active.length}</span>
                 </h2>
-                {active.map((sess) => renderRow(sess, { menuDisabled: true }))}
-              </section>
-            ) : null}
-
-            {pinned.length > 0 ? (
-              <section className={s.section} data-group-key={PINNED_GROUP_KEY}>
-                <div className={s.sectionHeaderRow}>
-                  <h2 className={s.workbenchHeading}>
-                    <span>已置顶</span>
-                    <span className={s.labelNum}>{pinned.length}</span>
-                  </h2>
-                  {pinnedHasCustomOrder ? (
-                    <button
-                      type="button"
-                      className={d.sortResetBtn}
-                      onClick={() => onResetGroupOrder(PINNED_GROUP_KEY)}
-                    >
-                      按时间排序
-                    </button>
-                  ) : null}
-                </div>
                 <SortableContext
-                  items={pinned.map((sess) => sessionDragId(sess.id))}
+                  items={active.map((sess) => sessionDragId(sess.id))}
                   strategy={verticalListSortingStrategy}
                 >
-                  {pinned.map((sess, index) => {
-                    const vs = visualStateOf(sess);
-                    const isActive = isSessionActiveStatus(vs.status);
-                    return (
-                      <SortableSessionItem
-                        key={`sort-pin:${sess.id}`}
-                        session={sess}
-                        groupKey={PINNED_GROUP_KEY}
-                        currentProjectId={projectIdOf(sess)}
-                        disabled={isActive}
-                        dropIndicator={dropIndicatorFor(PINNED_GROUP_KEY, sess.id, index, pinned)}
-                      >
-                        {renderRow(sess, {
-                          allowQuickArchive: !isActive && !sess.archived,
-                          menuDisabled: isActive,
-                          allowMove: !isActive,
-                        })}
-                      </SortableSessionItem>
-                    );
-                  })}
-                </SortableContext>
-              </section>
-            ) : null}
-
-            {showProjectSection ? (
-              <section className={s.section} aria-label="按项目分组">
-                <div className={s.sectionHeaderRow}>
-                  <h2 className={s.workbenchHeading}>按项目分组</h2>
-                  {projectGroups.length > 0 ? (
-                    <button
-                      type="button"
-                      className={s.sectionAction}
-                      onClick={onToggleAllProjects}
-                    >
-                      {allProjectsCollapsed ? "展开" : "折叠"}
-                    </button>
-                  ) : null}
-                </div>
-                {projectGroups.map((group) => {
-                  const collapsed = collapsedProjects.has(group.key);
-                  const orderKey = projectGroupOrderKey(group.key);
-                  const groupHasCustomOrder =
-                    showManualSortReset &&
-                    hasCustomGroupOrder(orderMap, orderKey, group.sessions);
-                  const project = group.projectId ? (projectById.get(group.projectId) ?? null) : null;
-                  return (
-                    <div key={group.key} className={s.projectGroup}>
-                      <DroppableProjectFolder
-                        project={project}
-                        groupKey={group.key}
-                        collapsed={collapsed}
-                        activeDrag={activeDrag}
-                        onAutoExpand={onExpandProject}
-                      >
-                        {({ isDropTarget }) => (
-                          <>
-                            <div className={d.projectHeaderWrap}>
-                              <button
-                                type="button"
-                                className={s.projectGroupHeader}
-                                aria-expanded={!collapsed}
-                                onClick={() => onToggleProjectCollapsed(group.key)}
-                                title={group.name}
-                              >
-                                <span className={s.projectGroupChevron} aria-hidden="true">
-                                  {collapsed ? (
-                                    <CtrlChevronRightIcon size={12} />
-                                  ) : (
-                                    <CtrlChevronDownIcon size={12} />
-                                  )}
-                                </span>
-                                <span className={s.projectGroupFolder} aria-hidden="true">
-                                  {collapsed ? (
-                                    <DocFolderIcon size={12} />
-                                  ) : (
-                                    <DocFolderOpenIcon size={12} />
-                                  )}
-                                </span>
-                                <span className={s.projectGroupName}>{group.name}</span>
-                                {isDropTarget ? (
-                                  <span
-                                    className={d.projectMoveBadge}
-                                    data-testid="project-drop-badge"
-                                  >
-                                    移入 {group.name}
-                                  </span>
-                                ) : (
-                                  <span className={s.projectGroupCount}>
-                                    {group.sessions.length}
-                                  </span>
-                                )}
-                              </button>
-                              {groupHasCustomOrder && !isDropTarget ? (
-                                <button
-                                  type="button"
-                                  className={d.sortResetBtn}
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    onResetGroupOrder(orderKey);
-                                  }}
-                                >
-                                  按时间排序
-                                </button>
-                              ) : null}
-                            </div>
-                            {!collapsed ? (
-                              <div className={s.projectGroupRows}>
-                                <SortableContext
-                                  items={group.sessions.map((sess) => sessionDragId(sess.id))}
-                                  strategy={verticalListSortingStrategy}
-                                >
-                                  {group.sessions.map((sess, index) => (
-                                    <SortableSessionItem
-                                      key={`sort-prj:${group.key}:${sess.id}`}
-                                      session={sess}
-                                      groupKey={orderKey}
-                                      currentProjectId={group.projectId}
-                                      dropIndicator={dropIndicatorFor(
-                                        orderKey,
-                                        sess.id,
-                                        index,
-                                        group.sessions,
-                                      )}
-                                    >
-                                      {renderRow(sess, {
-                                        allowQuickArchive: true,
-                                        groupedUnderProject: true,
-                                        allowMove: true,
-                                      })}
-                                    </SortableSessionItem>
-                                  ))}
-                                </SortableContext>
-                              </div>
-                            ) : null}
-                          </>
-                        )}
-                      </DroppableProjectFolder>
-                    </div>
-                  );
-                })}
-
-                {activeDrag && emptyProjects.length > 0 ? (
-                  <>
-                    <div className={d.emptyProjectsHint}>拖入空项目</div>
-                    {emptyProjects.map((project) => (
-                      <div key={`empty-proj:${project.id}`} className={s.projectGroup}>
-                        <DroppableProjectFolder
-                          project={project}
-                          groupKey={project.id}
-                          collapsed={true}
-                          emptySlot={true}
-                          activeDrag={activeDrag}
-                        >
-                          {({ isDropTarget }) => (
-                            <div
-                              className={s.projectGroupHeader}
-                              data-empty-project-slot={project.id}
-                              title={project.name}
-                            >
-                              <span className={s.projectGroupFolder} aria-hidden="true">
-                                <DocFolderIcon size={12} />
-                              </span>
-                              <span className={s.projectGroupName}>{project.name}</span>
-                              {isDropTarget ? (
-                                <span
-                                  className={d.projectMoveBadge}
-                                  data-testid="project-drop-badge"
-                                >
-                                  移入 {project.name}
-                                </span>
-                              ) : (
-                                <span className={s.projectGroupCount}>0</span>
-                              )}
-                            </div>
-                          )}
-                        </DroppableProjectFolder>
-                      </div>
-                    ))}
-                  </>
-                ) : null}
-              </section>
-            ) : null}
-
-            {pinnedProjects.length > 0 ? (
-              <section className={s.section}>
-                <h2 className={s.workbenchHeading}>置顶项目</h2>
-                {pinnedProjects.map((proj) => {
-                  const target = workspaceProjectRoute(proj);
-                  return (
-                    <button
-                      type="button"
-                      key={proj.id}
-                      className={s.sideItem}
-                      data-active={location.pathname === target ? "true" : undefined}
-                      onClick={() => navigate(target)}
-                      title={proj.path || proj.name}
-                    >
-                      <span className={s.sideItemIcon}>
-                        <NavProjectIcon size={16} />
-                      </span>
-                      <span className={s.sideItemLabel}>{proj.name}</span>
-                    </button>
-                  );
-                })}
-              </section>
-            ) : null}
-
-            <section className={s.section} data-group-key={RECENT_GROUP_KEY}>
-              <div className={s.sectionHeaderRow}>
-                <h2 className={s.workbenchHeading}>最近对话</h2>
-                <div className={d.groupHeaderActions}>
-                  {recentHasCustomOrder ? (
-                    <button
-                      type="button"
-                      className={d.sortResetBtn}
-                      onClick={() => onResetGroupOrder(RECENT_GROUP_KEY)}
-                    >
-                      按时间排序
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className={s.sectionAction}
-                    onClick={() => navigate("/history")}
-                  >
-                    全部历史 ›
-                  </button>
-                </div>
-              </div>
-              {ungrouped.length === 0 ? (
-                projectGroups.length === 0 && active.length === 0 && pinned.length === 0 ? (
-                  <div className={s.empty}>还没有对话</div>
-                ) : null
-              ) : (
-                <SortableContext
-                  items={ungrouped.map((sess) => sessionDragId(sess.id))}
-                  strategy={verticalListSortingStrategy}
-                >
-                  {ungrouped.map((sess, index) => (
+                  {active.map((sess) => (
                     <SortableSessionItem
-                      key={`sort-rec:${sess.id}`}
+                      key={`sort-active:${sess.id}`}
                       session={sess}
-                      groupKey={RECENT_GROUP_KEY}
-                      currentProjectId={null}
-                      dropIndicator={dropIndicatorFor(RECENT_GROUP_KEY, sess.id, index, ungrouped)}
+                      groupKey={ACTIVE_GROUP_KEY}
+                      currentFolderId={folderIdOf(sess)}
+                      disabled={false}
                     >
-                      {renderRow(sess, {
-                        allowQuickArchive: true,
-                        allowMove: true,
-                      })}
+                      {renderRow(sess, { allowQuickArchive: false })}
                     </SortableSessionItem>
                   ))}
                 </SortableContext>
-              )}
+              </section>
+            ) : null}
+
+            <section
+              className={s.section}
+              data-group-key={PINNED_TOP_GROUP_KEY}
+              aria-label="已固定"
+            >
+              <div className={s.sectionHeaderRow}>
+                <h2 className={s.workbenchHeading}>
+                  <span>已固定</span>
+                </h2>
+                <button
+                  type="button"
+                  className={s.sectionIconBtn}
+                  data-testid="workbench-new-folder-btn"
+                  aria-label="新建文件夹"
+                  title="新建文件夹"
+                  onClick={onOpenCreateFolder}
+                >
+                  <CtrlPlusIcon size={12} aria-hidden="true" />
+                </button>
+              </div>
+
+              {pinnedTopItems.length > 0 ? (
+                <SortableContext
+                  items={pinnedTopSortableIds}
+                  strategy={verticalListSortingStrategy}
+                >
+                  {pinnedTopItems.map((item, index) => {
+                    if (item.type === "pin") {
+                      const sess = item.session;
+                      const vs = visualStateOf(sess);
+                      const isActive = isSessionActiveStatus(vs.status);
+                      return (
+                        <SortableSessionItem
+                          key={`sort-pin:${sess.id}`}
+                          session={sess}
+                          groupKey={PINNED_TOP_GROUP_KEY}
+                          currentFolderId={null}
+                          topItemId={item.topId}
+                          dropIndicator={pinnedTopDropIndicatorFor(item.topId, index)}
+                        >
+                          {renderRow(sess, {
+                            allowQuickArchive: !isActive && !sess.archived,
+                          })}
+                        </SortableSessionItem>
+                      );
+                    }
+
+                    const orderKey = folderGroupOrderKey(item.folder.id);
+                    const folderHasCustomOrder =
+                      showManualSortReset &&
+                      hasCustomGroupOrder(groupOrderMap, orderKey, item.sessions);
+
+                    return (
+                      <WorkbenchFolderRow
+                        key={item.folder.id}
+                        folder={item.folder}
+                        sessions={item.sessions}
+                        collapsed={collapsedFolderIds.has(item.folder.id)}
+                        menuOpen={openFolderMenuId === item.folder.id}
+                        hasCustomOrder={folderHasCustomOrder}
+                        activeDrag={activeDrag}
+                        topDropIndicator={pinnedTopDropIndicatorFor(item.topId, index)}
+                        onToggleCollapsed={onToggleFolderCollapsed}
+                        onAutoExpand={onExpandFolder}
+                        onNewChatInFolder={onNewChatInFolder}
+                        onOpenFolderMenu={onOpenFolderMenu}
+                        onResetGroupOrder={onResetGroupOrder}
+                        sessionDropIndicatorFor={sessionDropIndicatorFor}
+                        renderSessionRow={(sess) =>
+                          renderRow(sess, {
+                            allowQuickArchive: true,
+                            groupedUnderFolder: true,
+                          })
+                        }
+                      />
+                    );
+                  })}
+                </SortableContext>
+              ) : null}
             </section>
 
+            <DroppableRecentSection activeDrag={activeDrag}>
+              {({ isDropTarget: isRecentDropTarget }) => (
+                <section className={s.section} data-group-key={RECENT_GROUP_KEY}>
+                  <div className={s.sectionHeaderRow}>
+                    <h2 className={s.workbenchHeading}>最近对话</h2>
+                    <div className={d.groupHeaderActions}>
+                      {isRecentDropTarget ? (
+                        <span className={d.projectMoveBadge} data-testid="recent-drop-badge">
+                          移出文件夹
+                        </span>
+                      ) : recentHasCustomOrder ? (
+                        <button
+                          type="button"
+                          className={d.sortResetBtn}
+                          onClick={() => onResetGroupOrder(RECENT_GROUP_KEY)}
+                        >
+                          按时间排序
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className={s.sectionAction}
+                        onClick={() => navigate("/history")}
+                      >
+                        全部历史 ›
+                      </button>
+                    </div>
+                  </div>
+                  {recent.length === 0 ? (
+                    pinnedTopItems.length === 0 && active.length === 0 ? (
+                      <div className={s.empty}>还没有对话</div>
+                    ) : null
+                  ) : (
+                    <SortableContext
+                      items={recent.map((sess) => sessionDragId(sess.id))}
+                      strategy={verticalListSortingStrategy}
+                    >
+                      {recent.map((sess, index) => (
+                        <SortableSessionItem
+                          key={`sort-rec:${sess.id}`}
+                          session={sess}
+                          groupKey={RECENT_GROUP_KEY}
+                          currentFolderId={null}
+                          dropIndicator={sessionDropIndicatorFor(
+                            RECENT_GROUP_KEY,
+                            sess.id,
+                            index,
+                            recent,
+                          )}
+                        >
+                          {renderRow(sess, { allowQuickArchive: true })}
+                        </SortableSessionItem>
+                      ))}
+                    </SortableContext>
+                  )}
+                </section>
+              )}
+            </DroppableRecentSection>
+
             <DragOverlay dropAnimation={null}>
-              {activeDrag ? (
+              {activeDrag?.type === "session" ? (
                 <SessionDragOverlayCard
                   session={activeDrag.session}
                   semanticStatus={resolveWorkbenchSemanticStatus(
@@ -661,8 +586,10 @@ export function WorkbenchChatsPane({
                     pinnedSessionIds.has(activeDrag.session.id),
                   )}
                   summary={summaryOf(activeDrag.session)}
-                  targetProjectName={overlayTargetProjectName}
+                  targetBadgeText={overlayTargetBadgeText}
                 />
+              ) : activeDrag?.type === "folder-top" ? (
+                <FolderDragOverlayCard folder={activeDrag.folder} />
               ) : null}
             </DragOverlay>
           </DndContext>

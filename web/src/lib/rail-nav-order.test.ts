@@ -18,12 +18,11 @@ describe("rail-nav-order", () => {
     __resetRailNavOrderForTests();
   });
 
-  it("returns default 8-item order when storage is empty", () => {
+  it("returns default 7-item (5+2) order when storage is empty", () => {
     expect(readRailNavOrder()).toEqual([
       "chats",
       "agents",
       "groups",
-      "projects",
       "kanban",
       "artifacts",
       "config",
@@ -39,7 +38,6 @@ describe("rail-nav-order", () => {
       "kanban",
       "agents",
       "groups",
-      "projects",
       "artifacts",
       "config",
       "advanced",
@@ -56,13 +54,12 @@ describe("rail-nav-order", () => {
     expect(readRailNavOrder()).toEqual(RAIL_NAV_DEFAULT_ORDER);
   });
 
-  it("normalizes corrupted, duplicate, or partial persisted orders", () => {
-    expect(normalizeRailNavOrder(["config", "chats", "config", "unknown"])).toEqual([
+  it("normalizes corrupted, duplicate, or legacy persisted orders by dropping stale projects item", () => {
+    expect(normalizeRailNavOrder(["config", "chats", "projects", "config", "unknown"])).toEqual([
       "config",
       "chats",
       "agents",
       "groups",
-      "projects",
       "kanban",
       "artifacts",
       "advanced",
@@ -71,9 +68,9 @@ describe("rail-nav-order", () => {
   });
 
   it("renders group divider before system section only when workbench and system groups remain partitioned", () => {
-    expect(shouldShowRailGroupDividerBefore(RAIL_NAV_DEFAULT_ORDER, 6)).toBe(true);
-    expect(shouldShowRailGroupDividerBefore(RAIL_NAV_DEFAULT_ORDER, 5)).toBe(false);
-    expect(shouldShowRailGroupDividerBefore(RAIL_NAV_DEFAULT_ORDER, 7)).toBe(false);
+    expect(shouldShowRailGroupDividerBefore(RAIL_NAV_DEFAULT_ORDER, 5)).toBe(true);
+    expect(shouldShowRailGroupDividerBefore(RAIL_NAV_DEFAULT_ORDER, 4)).toBe(false);
+    expect(shouldShowRailGroupDividerBefore(RAIL_NAV_DEFAULT_ORDER, 6)).toBe(false);
 
     // Mixed order disables the fixed section divider.
     const mixed = reorderRailNavIds(RAIL_NAV_DEFAULT_ORDER, "config", "chats")!;

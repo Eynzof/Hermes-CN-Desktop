@@ -7,10 +7,28 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { Dialog, LoadingState } from "@hermes/shared-ui";
-import { CtrlArrowUpIcon, CtrlCloseIcon, DocFolderIcon } from "@hermes/icons";
+import {
+  ChatBookmarkIcon,
+  CtrlArrowUpIcon,
+  CtrlCloseIcon,
+  DocFolderIcon,
+} from "@hermes/icons";
 import type { FsEntry } from "@hermes/protocol";
 import { useFsList } from "@/hooks/use-fs-list";
 import { parentDir } from "@/lib/preview-rail";
+import {
+  readBookmarkedWorkspaces,
+  removeBookmarkedWorkspace,
+  subscribeSessionFoldersChanges,
+  toggleBookmarkedWorkspace,
+} from "@/lib/session-folders";
+import {
+  normalizeWorkspacePath,
+  readRecentWorkspacePaths,
+  rememberRecentWorkspacePath,
+  subscribeWorkspaceChanges,
+  workspaceNameFromPath,
+} from "@/lib/workspaces";
 import s from "./workspace-picker-modal.module.css";
 
 interface WorkspacePickerModalProps {
@@ -74,6 +92,23 @@ export function WorkspacePickerModal({
   const [currentPath, setCurrentPath] = useState(initialPath?.trim() ?? "");
   const [manualInput, setManualInput] = useState("");
   const [selectedName, setSelectedName] = useState<string | null>(null);
+  const [bookmarks, setBookmarks] = useState<string[]>(readBookmarkedWorkspaces);
+  const [recentDirs, setRecentDirs] = useState<string[]>(readRecentWorkspacePaths);
+
+  useEffect(
+    () =>
+      subscribeSessionFoldersChanges(() => {
+        setBookmarks(readBookmarkedWorkspaces());
+      }),
+    [],
+  );
+  useEffect(
+    () =>
+      subscribeWorkspaceChanges(() => {
+        setRecentDirs(readRecentWorkspacePaths());
+      }),
+    [],
+  );
 
   const query = useFsList(currentPath, { enabled: open });
   const data = query.data;
@@ -115,8 +150,28 @@ export function WorkspacePickerModal({
 
   const handleConfirm = useCallback(() => {
     if (!resolvedPath) return;
+    rememberRecentWorkspacePath(resolvedPath);
     onConfirm(resolvedPath);
   }, [onConfirm, resolvedPath]);
+
+  const handleQuickSelect = useCallback(
+    (absPath: string) => {
+      const clean = normalizeWorkspacePath(absPath);
+      if (!clean) return;
+      rememberRecentWorkspacePath(clean);
+      onConfirm(clean);
+    },
+    [onConfirm],
+  );
+
+  const normalizedResolved = normalizeWorkspacePath(resolvedPath);
+  const isCurrentBookmarked = Boolean(
+    normalizedResolved && bookmarks.includes(normalizedResolved),
+  );
+  const recentOnly = useMemo(
+    () => recentDirs.filter((item) => !bookmarks.includes(item)).slice(0, 6),
+    [bookmarks, recentDirs],
+  );
 
   const handleManualSubmit = useCallback(() => {
     const next = manualInput.trim();
@@ -228,6 +283,68 @@ export function WorkspacePickerModal({
               <CtrlCloseIcon aria-hidden="true" />
             </button>
           </div>
+
+        <div className={s.wpBookmarksSection} data-testid="workspace-picker-bookmarks">
+          <div className={s.wpBookmarksHeader}>
+            <span className={s.wpBookmarksLabel}>
+              <ChatBookmarkIcon size={12} aria-hidden="true" />
+              <span>常用目录书签</span>
+            </span>
+            {normalizedResolved ? (
+              <button
+                type="button"
+                className={s.wpBookmarkToggleBtn}
+                data-bookmarked={isCurrentBookmarked ? "true" : undefined}
+                data-testid="workspace-picker-toggle-bookmark"
+                onClick={() => toggleBookmarkedWorkspace(normalizedResolved)}
+              >
+                {isCurrentBookmarked ? "取消收藏当前目录" : "+ 收藏当前目录"}
+              </button>
+            ) : null}
+          </div>
+          {bookmarks.length > 0 || recentOnly.length > 0 ? (
+            <div className={s.wpBookmarkChips}>
+              {bookmarks.map((path) => (
+                <span key={`bm:${path}`} className={s.wpBookmarkChip} data-kind="bookmark">
+                  <button
+                    type="button"
+                    className={s.wpBookmarkChipSelect}
+                    title={`一键选定：${path}`}
+                    onClick={() => handleQuickSelect(path)}
+                  >
+                    <DocFolderIcon size={12} aria-hidden="true" />
+                    <span>{workspaceNameFromPath(path)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={s.wpBookmarkChipRemove}
+                    aria-label={`移除书签 ${workspaceNameFromPath(path)}`}
+                    title="移除书签"
+                    onClick={() => removeBookmarkedWorkspace(path)}
+                  >
+                    <CtrlCloseIcon size={12} aria-hidden="true" />
+                  </button>
+                </span>
+              ))}
+              {recentOnly.map((path) => (
+                <button
+                  key={`rec:${path}`}
+                  type="button"
+                  className={s.wpRecentChip}
+                  title={`最近使用：${path}`}
+                  onClick={() => handleQuickSelect(path)}
+                >
+                  <DocFolderIcon size={12} aria-hidden="true" />
+                  <span>{workspaceNameFromPath(path)}</span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className={s.wpBookmarkEmpty}>
+              点击右上角「+ 收藏当前目录」，下次可一键选定常用工作目录
+            </div>
+          )}
+        </div>
 
         <div className={s.wpManualRow}>
           <input
