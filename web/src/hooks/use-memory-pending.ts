@@ -7,7 +7,7 @@ import {
   type MemoryPendingItem,
 } from "@hermes/protocol";
 import { fetchJSON, postJSON } from "@/lib/transport";
-import { withProfileQuery } from "@/lib/session-profile";
+import { launchProfile, withProfileQuery } from "@/lib/session-profile";
 import { activeProfileAtom } from "@/stores/ui";
 
 export interface MemoryPendingQueryData {
@@ -103,10 +103,21 @@ function pendingMemoryActionBody(input: PendingMemoryActionInput): Record<string
   return {};
 }
 
+/**
+ * Core's destructive pending-memory endpoints (`/approve`, `/discard`) reject
+ * requests without an explicit `?profile=` query parameter (HTTP 400) when 2+
+ * profiles exist on the machine. Always attach the effective profile name here
+ * instead of going through `withProfileQuery` (which omits the launch profile).
+ */
+function withExplicitProfileQuery(path: string, profile?: string | null): string {
+  const resolved = profile?.trim() || launchProfile().trim() || "default";
+  return `${path}${path.includes("?") ? "&" : "?"}profile=${encodeURIComponent(resolved)}`;
+}
+
 export async function approvePendingMemoryWrite(
   input: PendingMemoryActionInput,
 ): Promise<MemoryPendingActionResponse> {
-  const path = withProfileQuery(
+  const path = withExplicitProfileQuery(
     `/api/memory/pending/${encodeURIComponent(input.pendingId)}/approve`,
     input.profile,
   );
@@ -116,7 +127,7 @@ export async function approvePendingMemoryWrite(
 export async function discardPendingMemoryWrite(
   input: PendingMemoryActionInput,
 ): Promise<MemoryPendingActionResponse> {
-  const path = withProfileQuery(
+  const path = withExplicitProfileQuery(
     `/api/memory/pending/${encodeURIComponent(input.pendingId)}/discard`,
     input.profile,
   );
@@ -169,12 +180,12 @@ export function useMemoryPending(options: {
 export function useApprovePendingMemory(profileOverride?: string | null) {
   const qc = useQueryClient();
   const activeProfile = useAtomValue(activeProfileAtom);
-  const defaultProfile = profileOverride?.trim() || activeProfile;
+  const defaultProfile = profileOverride?.trim() || activeProfile.trim() || "default";
   return useMutation<MemoryPendingActionResponse, Error, PendingMemoryActionInput>({
     mutationFn: (input) =>
       approvePendingMemoryWrite({
         ...input,
-        profile: input.profile ?? defaultProfile,
+        profile: input.profile?.trim() || defaultProfile,
       }),
     onSuccess: () => invalidateMemoryPendingQueries(qc),
   });
@@ -183,12 +194,12 @@ export function useApprovePendingMemory(profileOverride?: string | null) {
 export function useDiscardPendingMemory(profileOverride?: string | null) {
   const qc = useQueryClient();
   const activeProfile = useAtomValue(activeProfileAtom);
-  const defaultProfile = profileOverride?.trim() || activeProfile;
+  const defaultProfile = profileOverride?.trim() || activeProfile.trim() || "default";
   return useMutation<MemoryPendingActionResponse, Error, PendingMemoryActionInput>({
     mutationFn: (input) =>
       discardPendingMemoryWrite({
         ...input,
-        profile: input.profile ?? defaultProfile,
+        profile: input.profile?.trim() || defaultProfile,
       }),
     onSuccess: () => invalidateMemoryPendingQueries(qc),
   });
