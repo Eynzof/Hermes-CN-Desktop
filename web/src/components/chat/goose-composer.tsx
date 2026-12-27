@@ -1,16 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ChangeEvent,
-  type ClipboardEvent,
-  type DragEvent,
-  type KeyboardEvent,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { useAtomValue } from "jotai";
 import { useNavigate } from "react-router-dom";
 import {
@@ -29,9 +17,7 @@ import {
   SysWarnIcon,
 } from "@hermes/icons";
 import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
-import type { ModelOptionsResult } from "@hermes/protocol";
 import { fileNameFromPath } from "@/lib/composer-prompt";
-import { subscribeModelOptionsInvalidation } from "@/lib/model-options-cache";
 import { truncateMiddle } from "@/lib/truncate-middle";
 import {
   buildSkillCommandText,
@@ -134,6 +120,7 @@ import { runtime } from "@/lib/runtime";
 import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
 import { ComposerModelButton } from "./goose-composer-reasoning";
 import { ComposerWorkspacePill } from "./composer-workspace-pill";
+import { useComposerModelOptions } from "./use-composer-model-options";
 import { recordDetailComposerDeparture, useComposerSendLanding } from "./send-transition";
 import s from "./goose-composer.module.css";
 
@@ -335,11 +322,6 @@ export function GooseComposer({
   }, [loading]);
   const [workspaceChanging, setWorkspaceChanging] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
-  const [modelOptions, setModelOptions] = useState<ModelOptionsResult | null>(
-    modelPicker?.initialOptions ?? null,
-  );
-  const [modelLoading, setModelLoading] = useState(false);
-  const [modelError, setModelError] = useState("");
   const [modelSearch, setModelSearch] = useState("");
   const [failedProvider, setFailedProvider] = useState<string>();
   const [switchingModel, setSwitchingModel] = useState(false);
@@ -365,7 +347,6 @@ export function GooseComposer({
   const voiceStatusRef = useRef(voiceStatus);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentsRef = useRef<ComposerAttachment[]>([]);
-  const modelLoadPromiseRef = useRef<Promise<ModelOptionsResult> | null>(null);
   const selectedModelRef = useRef<ComposerModelSelection | null>(modelPicker?.selected ?? null);
   const dragDepthRef = useRef(0);
   const voiceStartedAtRef = useRef(0);
@@ -383,6 +364,21 @@ export function GooseComposer({
   const contextWarning = contextRiskText(contextRisk, loading);
   const controlsDisabled = disabled || loading;
   const modelPickerDisabled = controlsDisabled || Boolean(modelPicker?.disabled);
+  const {
+    modelOptions,
+    modelLoading,
+    modelRefreshing,
+    modelError,
+    setModelError,
+    fetchModelOptions,
+    loadModelOptions,
+    refreshOnPickerOpen,
+  } = useComposerModelOptions({
+    initialOptions: modelPicker?.initialOptions ?? null,
+    loadOptions: modelPicker?.loadOptions,
+    disabled: modelPickerDisabled,
+    pickerOpen: modelOpen,
+  });
   const submitText = selectedSkill
     ? buildSkillCommandText(selectedSkill.skill.name, value)
     : value.trim();
@@ -1363,51 +1359,6 @@ export function GooseComposer({
     }
   };
 
-  const fetchModelOptions = useCallback(async (force = false) => {
-    const loader = modelPicker?.loadOptions;
-    if (!loader) return modelOptions;
-    if (!force && modelOptions) return modelOptions;
-    if (!force && modelLoadPromiseRef.current) return modelLoadPromiseRef.current.catch(() => null);
-
-    setModelLoading(true);
-    setModelError("");
-    const promise = loader()
-      .then((options) => {
-        if (modelLoadPromiseRef.current === promise) setModelOptions(options);
-        return options;
-      })
-      .catch((error) => {
-        if (modelLoadPromiseRef.current === promise) setModelError(messageFromError(error));
-        throw error;
-      })
-      .finally(() => {
-        if (modelLoadPromiseRef.current !== promise) return;
-        modelLoadPromiseRef.current = null;
-        setModelLoading(false);
-      });
-    modelLoadPromiseRef.current = promise;
-    try {
-      return await promise;
-    } catch {
-      return null;
-    }
-  }, [modelOptions, modelPicker?.loadOptions]);
-
-  const loadModelOptions = useCallback(() => fetchModelOptions(false), [fetchModelOptions]);
-  const modelOpenRef = useRef(modelOpen);
-  modelOpenRef.current = modelOpen;
-  const fetchModelOptionsRef = useRef(fetchModelOptions);
-  fetchModelOptionsRef.current = fetchModelOptions;
-
-  useEffect(() => {
-    return subscribeModelOptionsInvalidation(() => {
-      modelLoadPromiseRef.current = null;
-      setModelOptions(null);
-      setModelLoading(false);
-      if (modelOpenRef.current) void fetchModelOptionsRef.current(true);
-    });
-  }, []);
-
   const modelSwitchPending = useRef(false);
   const sendAfterModelSwitch = useRef<(() => Promise<void>) | null>(null);
   const closeModelPicker = useCallback(() => {
@@ -1425,7 +1376,7 @@ export function GooseComposer({
         setFailedProvider(undefined);
         setModelError("");
       }
-      void loadModelOptions();
+      void refreshOnPickerOpen();
     }
   };
 
@@ -1457,46 +1408,6 @@ export function GooseComposer({
       setSwitchingModel(false);
     }
   };
-
-  useEffect(() => {
-    if (!modelPicker?.loadOptions || modelPickerDisabled) return;
-    if (modelOptions || modelLoadPromiseRef.current) return;
-
-    let cancelled = false;
-    let timeoutId: ReturnType<typeof setTimeout> | undefined;
-    let idleId: number | undefined;
-    const run = () => {
-      if (!cancelled) void loadModelOptions();
-    };
-
-    if ("requestIdleCallback" in window) {
-      idleId = window.requestIdleCallback(run, { timeout: 1200 });
-    } else {
-      timeoutId = setTimeout(run, 250);
-    }
-
-    return () => {
-      cancelled = true;
-      if (idleId !== undefined) window.cancelIdleCallback(idleId);
-      if (timeoutId !== undefined) clearTimeout(timeoutId);
-    };
-  }, [loadModelOptions, modelOptions, modelPicker?.loadOptions, modelPickerDisabled]);
-
-  const queryOptions = modelPicker?.initialOptions ?? null;
-  const prevQueryOptionsRef = useRef(queryOptions);
-  useLayoutEffect(() => {
-    const prev = prevQueryOptionsRef.current;
-    prevQueryOptionsRef.current = queryOptions;
-    if (queryOptions === prev) return;
-    if (queryOptions !== null) {
-      // A refreshed catalog supersedes any load started against the previous config.
-      modelLoadPromiseRef.current = null;
-      setModelLoading(false);
-      setModelOptions(queryOptions);
-    } else if (!modelLoadPromiseRef.current) {
-      setModelOptions(null);
-    }
-  }, [queryOptions]);
 
   const modelText = modelButtonText(modelPicker, visibleModelOptions);
   const integratedReasoningPicker = useMemo(
@@ -1984,6 +1895,8 @@ export function GooseComposer({
             if (!event.repeat) sendAfterModelSwitch.current = send;
           }}
           loading={modelLoading}
+          refreshing={modelRefreshing}
+          onRefreshModels={modelPicker?.loadOptions ? (opts) => void fetchModelOptions(true, { silent: opts?.silent, bypassCache: true }) : undefined}
           error={modelError}
           failedProvider={failedProvider}
           modelOptions={visibleModelOptions}

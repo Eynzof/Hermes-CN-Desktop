@@ -1,0 +1,108 @@
+.mpWarnings {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.mpWarningRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid color-mix(in srgb, var(--h-warn) 34%, var(--h-line));
+  border-radius: var(--h-radius-md);
+  background: color-mix(in srgb, var(--h-warn-soft) 55%, var(--h-bg-pane));
+  color: var(--h-text-2);
+  font-size: 11px;
+  line-height: 1.45;
+  padding: 8px;
+}
+
+.mpWarningRow > svg {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  color: var(--h-warn);
+}
+
+.mpWarningText {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.mpWarningRefresh {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  border: 1px solid color-mix(in srgb, var(--h-warn) 38%, var(--h-line));
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  cursor: pointer;
+  font-family: var(--h-font-cn);
+  font-size: 11px;
+  line-height: 1.2;
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+
+.mpWarningRefresh:hover:not(:disabled) {
+  border-color: var(--h-text-3);
+  background: var(--h-bg-soft);
+}
+
+.mpWarningRefresh:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.mpWarningRefresh svg {
+  width: 12px;
+  height: 12px;
+  color: var(--h-text-2);
+}
+
+.mpProviderFilters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mpProviderFilters button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: color-mix(in srgb, var(--h-bg-soft) 55%, transparent);
+  color: var(--h-text-2);
+  cursor: pointer;
+  font-family: var(--h-font-cn);
+  font-size: 11px;
+  padding: 4px 8px;
+}
+
+.mpProviderFilters button:hover {
+  border-color: var(--h-text-3);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+}
+
+.mpProviderFilters button[data-active="true"] {
+  border-color: color-mix(in srgb, var(--h-accent) 42%, var(--h-line));
+  background: color-mix(in srgb, var(--h-accent) 11%, var(--h-bg-pane));
+  color: var(--h-accent);
+  /* 不改字重：加粗会让文字变宽、挤动相邻芯片。用描边做视觉加粗，宽度不变。 */
+  -webkit-text-stroke: var(--h-active-text-stroke);
+}
+
+.mpProviderFilters button span {
+  color: var(--h-text-3);
+  font-family: var(--h-font-mono);
+  font-size: 10px;
+}

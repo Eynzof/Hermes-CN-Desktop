@@ -14,12 +14,7 @@ import {
 } from "react";
 import { Dialog, LoadingState } from "@hermes/shared-ui";
 import {
-  AiAudioIcon,
-  AiReasoningIcon,
   AiSkillsIcon,
-  AiToolsIcon,
-  AiTurboIcon,
-  AiVideoIcon,
   ChatSearchIcon,
   ChatStarIcon,
   CtrlArrowRightIcon,
@@ -27,14 +22,10 @@ import {
   CtrlChevronDownIcon,
   CtrlChevronUpIcon,
   CtrlCloseIcon,
-  DocImageIcon,
-  DocPdfIcon,
   ImResetIcon,
   ModelBrandIcon,
   resolveModelBrand,
-  SysUnlockIcon,
   SysWarnIcon,
-  UiSlidersIcon,
 } from "@hermes/icons";
 import type { GatewayModelProvider, ModelOptionsResult } from "@hermes/protocol";
 import {
@@ -60,7 +51,7 @@ import { getProviderIconUrl } from "@/lib/provider-icons";
 import { providerIconBrand } from "@/components/brand/brand-icons";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useConfig } from "@/hooks/use-config";
-import { backendScopeKey } from "@/lib/model-options-cache";
+import { backendScopeKey, MODEL_OPTIONS_FALLBACK_TTL_MS } from "@/lib/model-options-cache";
 import { isMissingFromListing, providerListingRoute, useProviderListings } from "@/lib/provider-listings";
 import { useOAuthProviders } from "@/hooks/use-oauth-providers";
 import { Link } from "react-router-dom";
@@ -69,6 +60,19 @@ import { conflictsWithLegacy } from "@/lib/moa-config-source";
 import { useOptionalConfirm } from "@/lib/use-confirm";
 import type { ComposerModelPickerProps, ComposerModelSelection, ComposerReasoningPickerProps } from "./composer-types";
 import { ModelPickerReasoningBar, resolveModelReasoningSupport } from "./goose-composer-reasoning";
+import {
+  buildProviderFilterOptions,
+  CAPABILITIES,
+  candidateMatchesProvider,
+  capabilityChips,
+  formatUsageMeta,
+  MODEL_PICKER_MAX_AUTO_REFRESH,
+  type CapabilityKey,
+} from "./model-picker-helpers";
+import {
+  ModelPickerFallbackWarnings,
+  ModelPickerProviderFilters,
+} from "./model-picker-controls";
 import s from "./goose-composer.module.css";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -113,18 +117,6 @@ export function modelButtonText(
 // Candidate model
 // ─────────────────────────────────────────────────────────────────────────────
 
-type CapabilityKey =
-  | "vision"
-  | "audio"
-  | "video"
-  | "pdf"
-  | "tools"
-  | "reasoning"
-  | "reasoningControl"
-  | "openWeights"
-  | "context128k"
-  | "context1m";
-
 interface Candidate {
   key: string;
   catalogId: string;
@@ -144,41 +136,6 @@ interface Candidate {
   active?: boolean;
   warning?: string;
 }
-
-interface CapDescriptor {
-  key: CapabilityKey;
-  label: string;
-  Icon: typeof DocImageIcon;
-  match: (caps: ProviderCatalogModel | null) => boolean;
-}
-
-const CAPABILITIES: CapDescriptor[] = [
-  { key: "vision", label: "视觉", Icon: DocImageIcon, match: (c) => Boolean(c?.supportsVision) },
-  { key: "audio", label: "音频理解", Icon: AiAudioIcon, match: (c) => Boolean(c?.supportsAudio) },
-  { key: "video", label: "视频理解", Icon: AiVideoIcon, match: (c) => Boolean(c?.supportsVideo) },
-  { key: "pdf", label: "可读取 PDF", Icon: DocPdfIcon, match: (c) => Boolean(c?.supportsPdf) },
-  { key: "tools", label: "工具调用", Icon: AiToolsIcon, match: (c) => Boolean(c?.supportsTools) },
-  { key: "reasoning", label: "深度推理", Icon: AiReasoningIcon, match: (c) => Boolean(c?.supportsReasoning) },
-  {
-    key: "reasoningControl",
-    label: "可调推理",
-    Icon: UiSlidersIcon,
-    match: (c) => Boolean(c?.supportsReasoningControl),
-  },
-  { key: "openWeights", label: "开源", Icon: SysUnlockIcon, match: (c) => Boolean(c?.openWeights) },
-  {
-    key: "context128k",
-    label: "≥ 128K 上下文",
-    Icon: AiTurboIcon,
-    match: (c) => (c?.contextWindow ?? 0) >= 128_000,
-  },
-  {
-    key: "context1m",
-    label: "≥ 1M 上下文",
-    Icon: AiTurboIcon,
-    match: (c) => (c?.contextWindow ?? 0) >= 1_000_000,
-  },
-];
 
 type GroupKey = "favorite" | "recent" | "configured" | "moa";
 
@@ -493,46 +450,6 @@ function candidateMatchesCaps(c: Candidate, activeCaps: Set<CapabilityKey>): boo
   return true;
 }
 
-function capabilityChips(caps: ProviderCatalogModel | null): { key: string; label: string; Icon: typeof DocImageIcon }[] {
-  if (!caps) return [];
-  const chips: { key: string; label: string; Icon: typeof DocImageIcon }[] = [];
-  if (caps.contextWindow) {
-    chips.push({
-      key: "ctx",
-      label: caps.contextWindow >= 1_000_000
-        ? `${Math.round(caps.contextWindow / 1_000_000)}M`
-        : `${Math.round(caps.contextWindow / 1_000)}K`,
-      Icon: AiTurboIcon,
-    });
-  }
-  if (caps.supportsTools) chips.push({ key: "tools", label: "工具", Icon: AiToolsIcon });
-  if (caps.supportsReasoning) chips.push({ key: "reasoning", label: "推理", Icon: AiReasoningIcon });
-  if (caps.supportsVision) chips.push({ key: "vision", label: "视觉", Icon: DocImageIcon });
-  if (caps.supportsAudio) chips.push({ key: "audio", label: "音频", Icon: AiAudioIcon });
-  if (caps.supportsVideo) chips.push({ key: "video", label: "视频", Icon: AiVideoIcon });
-  if (caps.supportsPdf) chips.push({ key: "pdf", label: "可读取 PDF", Icon: DocPdfIcon });
-  if (caps.supportsReasoningControl) {
-    chips.push({ key: "reasoning-control", label: "可调推理", Icon: UiSlidersIcon });
-  }
-  if (caps.openWeights) chips.push({ key: "open-weights", label: "开源", Icon: SysUnlockIcon });
-  return chips;
-}
-
-function formatUsageMeta(entry: ModelUsageEntry | undefined, now = Date.now()): string {
-  if (!entry) return "";
-  const ageMs = Math.max(0, now - entry.lastUsedAt);
-  const minutes = Math.floor(ageMs / 60_000);
-  const hours = Math.floor(minutes / 60);
-  const days = Math.floor(hours / 24);
-  let when: string;
-  if (minutes < 1) when = "刚刚用过";
-  else if (minutes < 60) when = `${minutes} 分钟前用过`;
-  else if (hours < 24) when = `${hours} 小时前用过`;
-  else if (days < 7) when = `${days} 天前用过`;
-  else when = "7 天前用过";
-  return entry.count > 1 ? `${when} · 累计 ${entry.count} 次` : when;
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // View components
 // ─────────────────────────────────────────────────────────────────────────────
@@ -543,6 +460,8 @@ interface ModelPickerViewProps {
   modelSearch: string;
   onSearchChange: (value: string) => void;
   loading: boolean;
+  refreshing?: boolean;
+  onRefreshModels?: (options?: { silent?: boolean }) => void;
   error: string;
   failedProvider?: string;
   modelOptions: ModelOptionsResult | null;
@@ -577,6 +496,8 @@ function ModelPickerBody({
   modelSearch,
   onSearchChange,
   loading,
+  refreshing = false,
+  onRefreshModels,
   error,
   failedProvider,
   modelOptions,
@@ -608,7 +529,9 @@ function ModelPickerBody({
     return readModelUsageLog();
   });
   const [activeGroup, setActiveGroup] = useState<"all" | GroupKey>("all");
+  const [activeProvider, setActiveProvider] = useState<string | null>(null);
   const [activeCaps, setActiveCaps] = useState<Set<CapabilityKey>>(new Set());
+  const [autoRefreshAttempts, setAutoRefreshAttempts] = useState(0);
 
   const [expandedProviders, setExpandedProviders] = useState<Set<string>>(new Set());
 
@@ -666,10 +589,39 @@ function ModelPickerBody({
     return [...unique];
   }, [buckets.all]);
 
+  const currentProviderSlug = selected ? selected.provider : modelOptions?.provider;
+  const providerFilterOptions = useMemo(
+    () => buildProviderFilterOptions(buckets.all, currentProviderSlug),
+    [buckets.all, currentProviderSlug],
+  );
+  const effectiveActiveProvider = useMemo(() => {
+    if (!activeProvider || providerFilterOptions.length < 2) return null;
+    return providerFilterOptions.some((item) => item.slug === activeProvider) ? activeProvider : null;
+  }, [activeProvider, providerFilterOptions]);
+
+  const autoRefreshExhausted = autoRefreshAttempts >= MODEL_PICKER_MAX_AUTO_REFRESH;
+  useEffect(() => {
+    if (warnings.length === 0) {
+      if (autoRefreshAttempts !== 0) setAutoRefreshAttempts(0);
+      return;
+    }
+    if (!onRefreshModels || loading || refreshing || autoRefreshExhausted) return;
+    const timer = window.setTimeout(() => {
+      setAutoRefreshAttempts((count) => count + 1);
+      onRefreshModels({ silent: true });
+    }, MODEL_OPTIONS_FALLBACK_TTL_MS);
+    return () => window.clearTimeout(timer);
+  }, [autoRefreshAttempts, autoRefreshExhausted, loading, onRefreshModels, refreshing, warnings.length]);
+
   const filterGroup = useCallback(
     (group: Candidate[]) =>
-      group.filter((c) => candidateMatchesQuery(c, query) && candidateMatchesCaps(c, activeCaps)),
-    [query, activeCaps],
+      group.filter(
+        (c) =>
+          candidateMatchesQuery(c, query) &&
+          candidateMatchesCaps(c, activeCaps) &&
+          candidateMatchesProvider(c, effectiveActiveProvider),
+      ),
+    [query, activeCaps, effectiveActiveProvider],
   );
 
   const visible = useMemo(() => {
@@ -689,7 +641,8 @@ function ModelPickerBody({
     () => new Set([...visible.favorite, ...visible.recent].map((candidate) => candidate.key)),
     [visible.favorite, visible.recent],
   );
-  const filtering = Boolean(query || activeCaps.size);
+  const filtering = Boolean(query || activeCaps.size || effectiveActiveProvider);
+  const hasActiveFilters = activeCaps.size > 0 || Boolean(effectiveActiveProvider) || Boolean(modelSearch);
   const providerGroups = groupPickerRows(visible.configured, expandedProviders, filtering);
   const totalVisible = useMemo(() => new Set([
     ...visible.recent,
@@ -715,6 +668,7 @@ function ModelPickerBody({
 
   function clearFilters() {
     setActiveGroup("all");
+    setActiveProvider(null);
     setActiveCaps(new Set());
     onSearchChange("");
   }
@@ -1017,11 +971,12 @@ function ModelPickerBody({
                 ))}
               </div>
             )}
-            {warnings.length > 0 && (
-              <div className={s.mpWarnings}>
-                {warnings.map((warning) => <div key={warning}><SysWarnIcon aria-hidden="true" />{warning}</div>)}
-              </div>
-            )}
+            <ModelPickerFallbackWarnings
+              warnings={warnings}
+              refreshing={refreshing}
+              autoRefreshExhausted={autoRefreshExhausted}
+              onRefresh={onRefreshModels ? () => onRefreshModels({ silent: false }) : undefined}
+            />
             <div
               id={listId}
               ref={listRef}
@@ -1038,9 +993,9 @@ function ModelPickerBody({
                   <ChatSearchIcon aria-hidden="true" />
                   <strong>{hasAvailableModels ? "没有匹配的模型" : "还没有可用模型"}</strong>
                   <span>{hasAvailableModels
-                    ? "换个关键词，或清除能力筛选再试试。"
+                    ? "换个关键词，或清除筛选再试试。"
                     : "请先到“模型”页配置服务商，之后就能在这里切换。"}</span>
-                  {(activeCaps.size > 0 || modelSearch) && <button type="button" onClick={clearFilters}>清除筛选</button>}
+                  {hasActiveFilters && <button type="button" onClick={clearFilters}>清除筛选</button>}
                 </div>
               ) : (
                 <>
@@ -1069,6 +1024,12 @@ function ModelPickerBody({
                 </button>
               ))}
             </div>
+            <ModelPickerProviderFilters
+              options={providerFilterOptions}
+              totalCount={buckets.all.length}
+              activeProvider={effectiveActiveProvider}
+              onSelectProvider={setActiveProvider}
+            />
             <div className={s.mpCapabilityFilters} aria-label="模型能力">
               {CAPABILITIES.map((cap) => (
                 <button
@@ -1081,7 +1042,7 @@ function ModelPickerBody({
                   <cap.Icon aria-hidden="true" />{cap.label}
                 </button>
               ))}
-              {(activeCaps.size > 0 || modelSearch) && (
+              {hasActiveFilters && (
                 <button type="button" className={s.mpClearFilters} onClick={clearFilters}>重置</button>
               )}
             </div>

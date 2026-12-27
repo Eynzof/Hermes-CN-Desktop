@@ -19,8 +19,16 @@ describe("CN backend provider slug filter", () => {
 
   it("lists every subscription login the settings page offers", () => {
     // Desktop OAuth cards a CN user can sign in to; each must reach model.options.
-    for (const slug of ["nous", "openai-codex", "minimax-oauth", "xai-oauth", "anthropic"]) {
+    for (const slug of [
+      "google-ai-ultra",
+      "openai-codex",
+      "xai-oauth",
+      "minimax-oauth",
+      "nous",
+      "anthropic",
+    ]) {
       expect(CN_BACKEND_PROVIDER_SLUGS).toContain(slug);
+      expect(MODEL_OPTIONS_SLUG_FILTER).toContain(slug);
     }
   });
 
