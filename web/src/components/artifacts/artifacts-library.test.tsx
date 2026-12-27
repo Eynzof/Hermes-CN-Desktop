@@ -408,4 +408,184 @@ describe("ArtifactsLibrary (/artifacts)", () => {
     fireEvent.click(screen.getByRole("button", { name: "关闭预览抽屉" }));
     expect(grid.getAttribute("data-split")).toBeNull();
   });
+
+  it("closes right detail panel on Escape, respects inner export popover & delete dialog first, ignores IME composition, and lets search input clear/blur first", async () => {
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.7",
+          release_date: "2026-12-28",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 1,
+          capabilities: { artifacts: true, report_export: true },
+        };
+      }
+      if (path.startsWith("/api/artifacts?")) {
+        return {
+          items: [
+            {
+              slug: "report-md",
+              title: "季度研发复盘报告",
+              kind: "markdown",
+              source: "published",
+              icon: "doc",
+              summary: "包含导出报告菜单的 Markdown 产物",
+              project: "hermes-v107",
+              session_id: "s1",
+              session_title: "复盘会话",
+              profile: "default",
+              entry_file: "report.md",
+              file_path: "/tmp/report.md",
+              url: null,
+              language: null,
+              current_version: 1,
+              version_count: 1,
+              size_bytes: 512,
+              file_count: 1,
+              created_at: "2026-12-28T01:00:00Z",
+              updated_at: "2026-12-28T01:00:00Z",
+            },
+          ],
+          total: 1,
+          projects: ["hermes-v107"],
+          counts_by_kind: { markdown: 1 },
+          indexed_at: "2026-12-28T01:00:00Z",
+        };
+      }
+      if (path === "/api/artifacts/report-md") {
+        return {
+          slug: "report-md",
+          title: "季度研发复盘报告",
+          kind: "markdown",
+          source: "published",
+          icon: "doc",
+          summary: "包含导出报告菜单的 Markdown 产物",
+          project: "hermes-v107",
+          session_id: "s1",
+          session_title: "复盘会话",
+          profile: "default",
+          entry_file: "report.md",
+          file_path: "/tmp/report.md",
+          url: null,
+          language: null,
+          current_version: 1,
+          version_count: 1,
+          size_bytes: 512,
+          file_count: 1,
+          created_at: "2026-12-28T01:00:00Z",
+          updated_at: "2026-12-28T01:00:00Z",
+          versions: [
+            {
+              version: 1,
+              label: null,
+              entry_file: "report.md",
+              file_count: 1,
+              size_bytes: 512,
+              sha256: "r1",
+              created_at: "2026-12-28T01:00:00Z",
+            },
+          ],
+          current_files: [
+            { path: "report.md", mime_type: "text/markdown", size_bytes: 512, sha256: "r1" },
+          ],
+        };
+      }
+      if (path.includes("/report-md/versions/1/content")) {
+        return {
+          slug: "report-md",
+          version: 1,
+          path: "report.md",
+          mime_type: "text/markdown",
+          size_bytes: 512,
+          encoding: "utf-8",
+          content: "# 季度研发复盘\n\n核心结论。",
+          sha256: "r1",
+        };
+      }
+      if (path.startsWith("/api/fs/export-report/preflight")) {
+        return {
+          formats: {
+            md: { available: true },
+            docx: { available: false, reason: "documents_env_missing" },
+            pdf: { available: false, reason: "documents_env_missing" },
+          },
+        };
+      }
+      return {};
+    });
+
+    renderLibrary();
+
+    const card = await screen.findByTestId("artifact-gallery-card-report-md");
+    fireEvent.click(card);
+    expect(await screen.findByTestId("artifacts-preview-drawer")).toBeTruthy();
+
+    // 1. IME composition Escape (isComposing=true and keyCode=229) must NOT close the drawer.
+    const composingEvent = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+      isComposing: true,
+    });
+    document.body.dispatchEvent(composingEvent);
+    expect(screen.getByTestId("artifacts-preview-drawer")).toBeTruthy();
+
+    const ime229Event = new KeyboardEvent("keydown", {
+      key: "Escape",
+      keyCode: 229,
+      bubbles: true,
+      cancelable: true,
+    });
+    document.body.dispatchEvent(ime229Event);
+    expect(screen.getByTestId("artifacts-preview-drawer")).toBeTruthy();
+
+    // 2. Escape when focused in search input clears text first, blurs next, without closing drawer.
+    const searchInput = screen.getByPlaceholderText(/搜索产物标题/) as HTMLInputElement;
+    searchInput.focus();
+    fireEvent.change(searchInput, { target: { value: "复盘" } });
+    expect(searchInput.value).toBe("复盘");
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    expect(searchInput.value).toBe("");
+    expect(screen.getByTestId("artifacts-preview-drawer")).toBeTruthy();
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    expect(document.activeElement).not.toBe(searchInput);
+    expect(screen.getByTestId("artifacts-preview-drawer")).toBeTruthy();
+
+    // 3. Export dropdown open -> first Escape closes popover ONLY; second Escape closes drawer.
+    const exportTrigger = await screen.findByTestId("markdown-report-export-trigger");
+    fireEvent.click(exportTrigger);
+    expect(await screen.findByRole("button", { name: /导出 Markdown/ })).toBeTruthy();
+
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /导出 Markdown/ })).toBeNull();
+    });
+    expect(screen.getByTestId("artifacts-preview-drawer")).toBeTruthy();
+
+    // Second Escape closes the right detail drawer.
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("artifacts-preview-drawer")).toBeNull();
+    });
+
+    // 4. Re-open drawer, open delete confirmation dialog -> first Escape closes dialog ONLY; second closes drawer.
+    fireEvent.click(screen.getByTestId("artifact-gallery-card-report-md"));
+    expect(await screen.findByTestId("artifacts-preview-drawer")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "删除产物" }));
+    expect(await screen.findByRole("button", { name: "确认删除" })).toBeTruthy();
+
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "确认删除" })).toBeNull();
+    });
+    expect(screen.getByTestId("artifacts-preview-drawer")).toBeTruthy();
+
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("artifacts-preview-drawer")).toBeNull();
+    });
+  });
 });

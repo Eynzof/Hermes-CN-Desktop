@@ -163,17 +163,19 @@
   padding: 0 12px;
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-sm);
-  background: var(--h-bg-pane);
+  background: var(--h-bg-elevated);
   color: var(--h-text-2);
   font-family: var(--h-font-ui);
   font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
+  transition: color 0.12s, background-color 0.12s, border-color 0.12s;
 }
 
 .toolbarBtn:hover:not(:disabled) {
   color: var(--h-text);
   border-color: var(--h-line-strong);
+  background: var(--h-fill-subtle);
 }
 
 .toolbarBtn:disabled {
@@ -1284,14 +1286,17 @@
   justify-content: center;
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-sm);
-  background: var(--h-bg-chip);
+  background: var(--h-bg-elevated);
   color: var(--h-text-2);
   cursor: pointer;
   flex: 0 0 auto;
+  transition: color 0.12s, background-color 0.12s, border-color 0.12s;
 }
 
-.closeBtn:hover {
+.closeBtn:hover:not(:disabled) {
   color: var(--h-text);
+  border-color: var(--h-line-strong);
+  background: var(--h-fill-subtle);
 }
 
 .emptyPane {

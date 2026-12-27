@@ -82,18 +82,19 @@
   padding: 0 8px;
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-sm);
-  background: var(--h-bg-chip);
+  background: var(--h-bg-elevated);
   color: var(--h-text-2);
   font-family: var(--h-font-cn);
   font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
+  transition: color 0.12s, background-color 0.12s, border-color 0.12s;
 }
 
 .actionBtn:hover:not(:disabled) {
   color: var(--h-text);
-  border-color: var(--h-accent-border);
-  background: var(--h-bg-soft);
+  border-color: var(--h-line-strong);
+  background: var(--h-fill-subtle);
 }
 
 .actionBtn:disabled {
@@ -147,17 +148,24 @@
   padding: 0 8px;
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-xs);
-  background: var(--h-bg-pane);
+  background: var(--h-bg-elevated);
   color: var(--h-text-2);
   font-family: var(--h-font-mono);
   font-size: 11px;
   cursor: pointer;
   white-space: nowrap;
+  transition: color 0.12s, background-color 0.12s, border-color 0.12s;
+}
+
+.fileChip:hover:not(:disabled) {
+  color: var(--h-text);
+  border-color: var(--h-line-strong);
+  background: var(--h-fill-subtle);
 }
 
 .fileChip[data-active="true"] {
   border-color: var(--h-accent-border);
-  background: var(--h-bg-chip);
+  background: var(--h-accent-soft);
   color: var(--h-text);
 }
 
@@ -293,18 +301,19 @@
   padding: 0 8px;
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-sm);
-  background: var(--h-bg-chip);
+  background: var(--h-bg-elevated);
   color: var(--h-text-2);
   font-family: var(--h-font-cn);
   font-size: 11.5px;
   cursor: pointer;
   white-space: nowrap;
+  transition: color 0.12s, background-color 0.12s, border-color 0.12s;
 }
 
 .slidesToolbarBtn:hover:not(:disabled) {
   color: var(--h-text);
-  border-color: var(--h-accent-border);
-  background: var(--h-bg-soft);
+  border-color: var(--h-line-strong);
+  background: var(--h-fill-subtle);
 }
 
 .slidesToolbarBtn:disabled {
@@ -483,7 +492,7 @@
 }
 
 .exportMenuItem:hover:not(:disabled) {
-  background: var(--h-bg-soft);
+  background: var(--h-fill-subtle);
   border-color: var(--h-line-soft);
 }
 
@@ -617,9 +626,15 @@
   justify-content: center;
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-sm);
-  background: var(--h-bg-pane);
+  background: var(--h-bg-elevated);
   color: var(--h-text);
   cursor: pointer;
+  transition: color 0.12s, background-color 0.12s, border-color 0.12s;
+}
+
+.lightboxNavBtn:hover:not(:disabled) {
+  border-color: var(--h-line-strong);
+  background: var(--h-fill-subtle);
 }
 
 .lightboxNavPrev {
