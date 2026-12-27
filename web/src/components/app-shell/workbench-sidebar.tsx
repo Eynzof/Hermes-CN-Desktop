@@ -26,7 +26,6 @@ import {
   deriveSessionVisualState,
   findSummaryForSession,
   isSessionActiveStatus,
-  mergeLiveRuntimeSummaries,
   sessionIdMatches,
   type SessionVisualState,
 } from "@/lib/session-activity";
@@ -69,15 +68,15 @@ import {
   useSessionRowActions,
   type SessionFolderMoveTarget,
 } from "@/components/session-actions";
-import { AgentRosterSection, isAgentChatActive } from "@/components/bots/agent-roster-section";
-import { useAgents } from "@/hooks/use-agents";
-import { BOT_CHAT_TITLE } from "@/lib/bots/roster";
+import { AgentRosterSection } from "@/components/bots/agent-roster-section";
+import { useAgents, useUpdateAgent } from "@/hooks/use-agents";
 import type { FolderModalResult } from "./folder-modal";
 import type { FolderRowMenuAnchor } from "./folder-row-menu";
 import {
   usePendingArchiveQueue,
   type PendingArchiveCommitMeta,
 } from "./use-pending-archive-queue";
+import { mergeWorkbenchBotSessions } from "./workbench-bot-sessions";
 import { buildWorkbenchGroupingLists } from "./workbench-grouping-helpers";
 import { WorkbenchSessionRow } from "./workbench-session-row";
 import { WorkbenchGroupsPane } from "./workbench-groups-pane";
@@ -96,6 +95,7 @@ import {
   matchesSessionQuery,
   matchesStatusFilter,
   type WorkbenchRailView,
+  type WorkbenchSessionTypeFilter,
   type WorkbenchStatusFilter,
 } from "./workbench-chat-helpers";
 import s from "./workbench-sidebar.module.css";
@@ -120,6 +120,8 @@ export function WorkbenchSidebar({
   const profileDisplay = useProfileDisplayResolver();
 
   const [statusFilter, setStatusFilter] = useState<WorkbenchStatusFilter>("all");
+  const [sessionTypeFilter, setSessionTypeFilter] =
+    useState<WorkbenchSessionTypeFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [displayMode, setDisplayMode] = useState<WorkbenchDisplayMode>(readWorkbenchDisplayMode);
   const [sortMode, setSortMode] = useState<WorkbenchSortMode>(readWorkbenchSortMode);
@@ -175,7 +177,13 @@ export function WorkbenchSidebar({
 
   const [titleOverrides, setTitleOverrides] = useState(readSessionTitleOverrides);
   const [pinnedSessionIds, setPinnedSessionIds] = useState(readPinnedSessionIds);
-  const { agents, visible: visibleAgents, hidden: hiddenAgents } = useAgents();
+  const {
+    agents,
+    visible: visibleAgents,
+    hidden: hiddenAgents,
+    isLoading: agentsLoading,
+  } = useAgents();
+  const updateAgent = useUpdateAgent();
 
   useEffect(
     () =>
@@ -193,46 +201,78 @@ export function WorkbenchSidebar({
     [],
   );
 
-  const sessions = useMemo(() => {
-    const agentNames = new Set(agents.map((agent) => agent.name));
-    const isAgentChat = (sess: SessionSummary) =>
-      sess.title === BOT_CHAT_TITLE &&
-      agentNames.has(sess.profile ?? sessionProfileOf(sess.id) ?? profile);
-    return mergeLiveRuntimeSummaries(
-      (data?.sessions ?? []).map((sess) => {
-        const override = titleOverrides[sess.id];
-        return override ? { ...sess, title: override } : sess;
-      }),
-      summaryBySession,
-    ).filter((sess) => !isAgentChat(sess));
-  }, [agents, data?.sessions, profile, summaryBySession, titleOverrides]);
-
-  useEffect(() => {
-    if (includeArchived || !data || !allProfilesLoaded || data.total > sessions.length) return;
-    const liveIds = new Set(sessions.map((session) => session.id));
-    if (pinnedSessionIds.size > 0) {
-      const staleIds = Array.from(pinnedSessionIds).filter((id) => !liveIds.has(id));
-      if (staleIds.length > 0) setPinnedSessionIds(unpinSessions(staleIds));
-    }
-  }, [allProfilesLoaded, data, includeArchived, pinnedSessionIds, sessions]);
-
   const visualInput = useMemo(
     () => ({ summaryBySession, subagentsBySession, cliDelegationsBySession }),
     [cliDelegationsBySession, subagentsBySession, summaryBySession],
   );
 
+  const activeSessionId = location.pathname.startsWith("/tasks/")
+    ? decodeURIComponent(location.pathname.slice("/tasks/".length))
+    : null;
+  const activeSessionIdRef = useRef<string | null>(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
+
+  const { sessions, botAgentBySessionId, botVisualStateBySessionId } = useMemo(
+    () =>
+      mergeWorkbenchBotSessions({
+        rawSessions: data?.sessions ?? [],
+        titleOverrides,
+        agents,
+        activeProfile: profile,
+        activeSessionId,
+        pinnedSessionIds,
+        includeArchived,
+        summaryBySession,
+        visualInput,
+      }),
+    [
+      activeSessionId,
+      agents,
+      data?.sessions,
+      includeArchived,
+      pinnedSessionIds,
+      profile,
+      summaryBySession,
+      titleOverrides,
+      visualInput,
+    ],
+  );
+
+  useEffect(() => {
+    if (
+      includeArchived ||
+      !data ||
+      !allProfilesLoaded ||
+      agentsLoading ||
+      data.total > sessions.length
+    ) {
+      return;
+    }
+    const liveIds = new Set(sessions.map((session) => session.id));
+    if (pinnedSessionIds.size > 0) {
+      const staleIds = Array.from(pinnedSessionIds).filter((id) => !liveIds.has(id));
+      if (staleIds.length > 0) setPinnedSessionIds(unpinSessions(staleIds));
+    }
+  }, [agentsLoading, allProfilesLoaded, data, includeArchived, pinnedSessionIds, sessions]);
+
   const visualStateById = useMemo(() => {
     const map = new Map<string, SessionVisualState>();
     for (const sess of sessions) {
-      map.set(sess.id, deriveSessionVisualState(sess, visualInput));
+      map.set(
+        sess.id,
+        botVisualStateBySessionId.get(sess.id) ??
+          deriveSessionVisualState(sess, visualInput),
+      );
     }
     return map;
-  }, [sessions, visualInput]);
+  }, [botVisualStateBySessionId, sessions, visualInput]);
 
   const visualStateOf = useCallback(
     (sess: SessionSummary): SessionVisualState =>
-      visualStateById.get(sess.id) ?? deriveSessionVisualState(sess, visualInput),
-    [visualInput, visualStateById],
+      visualStateById.get(sess.id) ??
+      botVisualStateBySessionId.get(sess.id) ??
+      deriveSessionVisualState(sess, visualInput),
+    [botVisualStateBySessionId, visualInput, visualStateById],
   );
 
   const ownerOf = useCallback(
@@ -243,11 +283,14 @@ export function WorkbenchSidebar({
   const summaryOf = useCallback(
     (sess: SessionSummary): string => {
       const runtimeSummary = findSummaryForSession(sess.id, summaryBySession);
-      return resolveWorkbenchRowSummary(sess, visualStateOf(sess), {
+      const botAgent = botAgentBySessionId.get(sess.id);
+      const text = resolveWorkbenchRowSummary(sess, visualStateOf(sess), {
+        title: botAgent?.label,
         runtimeSummary,
       });
+      return botAgent && text === "新对话" ? "常驻对话" : text;
     },
-    [summaryBySession, visualStateOf],
+    [botAgentBySessionId, summaryBySession, visualStateOf],
   );
 
   const folderById = useMemo(
@@ -274,28 +317,11 @@ export function WorkbenchSidebar({
     [grouping.collapsedFolderIds],
   );
 
-  const activeSessionId = location.pathname.startsWith("/tasks/")
-    ? decodeURIComponent(location.pathname.slice("/tasks/".length))
-    : null;
-  const activeSessionIdRef = useRef<string | null>(activeSessionId);
-  activeSessionIdRef.current = activeSessionId;
-
   const routeRailView = useMemo<WorkbenchRailView>(() => {
     if (location.pathname.startsWith("/agents")) return "agents";
     if (location.pathname.startsWith("/groups")) return "groups";
-    if (activeSessionId) {
-      if (agents.some((agent) => isAgentChatActive(agent, activeSessionId))) return "agents";
-      const queryProfile = new URLSearchParams(location.search).get("profile");
-      if (
-        queryProfile &&
-        agents.some((agent) => agent.name === queryProfile) &&
-        !sessions.some((sess) => sessionIdMatches(sess.id, activeSessionId))
-      ) {
-        return "agents";
-      }
-    }
     return "chats";
-  }, [activeSessionId, agents, location.pathname, location.search, sessions]);
+  }, [location.pathname]);
 
   const activeRailView = controlledRailView ?? routeRailView;
 
@@ -316,18 +342,36 @@ export function WorkbenchSidebar({
       sessions.filter((sess) => {
         const vs = visualStateOf(sess);
         if (!matchesStatusFilter(sess, vs, statusFilter)) return false;
+        const botAgent = botAgentBySessionId.get(sess.id);
+        if (sessionTypeFilter === "bot" && !botAgent) return false;
+        if (sessionTypeFilter === "regular" && botAgent) return false;
         const owner = ownerOf(sess);
         const display = profileDisplay.resolve(owner);
         return matchesSessionQuery(sess, searchQuery, {
           folderName: folderNameOf(sess),
           profileLabel: display.label,
           profileSlug: owner,
+          agentLabel: botAgent?.label,
+          agentHandle: botAgent?.handle,
         });
       }),
-    [folderNameOf, ownerOf, profileDisplay, searchQuery, sessions, statusFilter, visualStateOf],
+    [
+      botAgentBySessionId,
+      folderNameOf,
+      ownerOf,
+      profileDisplay,
+      searchQuery,
+      sessionTypeFilter,
+      sessions,
+      statusFilter,
+      visualStateOf,
+    ],
   );
 
-  const isFilteredView = statusFilter !== "all" || searchQuery.trim().length > 0;
+  const isFilteredView =
+    statusFilter !== "all" ||
+    sessionTypeFilter !== "all" ||
+    searchQuery.trim().length > 0;
 
   const { active, pinned: rawPinned, recent: rawNonPinned } = useMemo(
     () =>
@@ -586,6 +630,7 @@ export function WorkbenchSidebar({
   const renderRow = (sess: SessionSummary, opts: RenderRowOptions = {}) => {
     const visualState = visualStateOf(sess);
     const owner = ownerOf(sess);
+    const botAgent = botAgentBySessionId.get(sess.id);
     const crossProfile = owner !== profile;
     const ownerDisplay = crossProfile ? profileDisplay.resolve(owner) : null;
     const isActive = isSessionActiveStatus(visualState.status);
@@ -601,8 +646,9 @@ export function WorkbenchSidebar({
         groupedUnderFolder={opts.groupedUnderFolder}
         profileLabel={ownerDisplay?.label}
         profileSlug={crossProfile ? owner : undefined}
+        botAgent={botAgent}
         pinned={pinnedSessionIds.has(sess.id)}
-        allowQuickArchive={opts.allowQuickArchive}
+        allowQuickArchive={botAgent ? false : opts.allowQuickArchive}
         actionsDisabled={
           isActive || rowActions.isDeleting || sessionBranch.branchingSessionId === sess.id
         }
@@ -622,6 +668,16 @@ export function WorkbenchSidebar({
   const ctxSessionBusy = ctxSession
     ? isSessionActiveStatus(visualStateOf(ctxSession).status)
     : false;
+  const ctxBotAgent = ctxSession ? botAgentBySessionId.get(ctxSession.id) : undefined;
+  const ctxBotChat = ctxBotAgent
+    ? {
+        onHide: () => {
+          updateAgent.mutate({ name: ctxBotAgent.name, patch: { hidden: true } });
+          showFeedbackToast(`已收起「${ctxBotAgent.label}」，可在智能体页找回`, "ok");
+        },
+        onManage: () => navigate(`/agents?edit=${encodeURIComponent(ctxBotAgent.name)}`),
+      }
+    : undefined;
 
   return (
     <aside className={s.sidebar} data-rail-view={activeRailView}>
@@ -668,6 +724,8 @@ export function WorkbenchSidebar({
             onSearchQueryChange={setSearchQuery}
             statusFilter={statusFilter}
             onStatusFilterChange={setStatusFilter}
+            sessionTypeFilter={sessionTypeFilter}
+            onSessionTypeFilterChange={setSessionTypeFilter}
             displayMode={displayMode}
             onDisplayModeChange={handleDisplayModeChange}
             sortMode={sortMode}
@@ -708,6 +766,7 @@ export function WorkbenchSidebar({
       <WorkbenchSidebarOverlays
         sessionContextMenu={sessionContextMenu}
         ctxSessionBusy={ctxSessionBusy}
+        ctxBotChat={ctxBotChat}
         pinnedSessionIds={pinnedSessionIds}
         folderTargets={folderTargets}
         folderIdOf={folderIdOf}

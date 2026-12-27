@@ -131,7 +131,9 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  margin: 0 auto;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  margin: 56px auto 0;
   width: var(--conversation-max-width, 100%);
   padding: 8px 12px;
   border: 1px solid var(--h-line-soft);

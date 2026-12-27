@@ -7,6 +7,7 @@ import { readUiValue, writeUiValue } from "@/lib/ui-store";
 
 export type WorkbenchRailView = "chats" | "agents" | "groups";
 export type WorkbenchStatusFilter = "all" | "active" | "needs_human" | "archived";
+export type WorkbenchSessionTypeFilter = "all" | "regular" | "bot";
 
 export const WORKBENCH_RECENT_LIMIT = 50;
 const COLLAPSED_PROJECTS_KEY = "hermes.workbench-collapsed-projects";
@@ -115,6 +116,8 @@ export interface SessionFilterContext {
   projectName?: string;
   profileLabel?: string;
   profileSlug?: string;
+  agentLabel?: string;
+  agentHandle?: string;
 }
 
 export function matchesSessionQuery(
@@ -137,6 +140,9 @@ export function matchesSessionQuery(
     context.projectName ?? "",
     context.profileLabel ?? "",
     context.profileSlug ?? "",
+    context.agentLabel ?? "",
+    context.agentHandle ? `@${context.agentHandle}` : "",
+    context.agentHandle ?? "",
   ]
     .join("\n")
     .toLowerCase();

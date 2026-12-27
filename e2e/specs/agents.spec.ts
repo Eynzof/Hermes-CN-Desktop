@@ -111,8 +111,18 @@ test("新建智能体：进名册、打开常驻对话、假模型回复、@ 补
   await dialog.getByRole("button", { name: "创建并开始对话" }).click();
 
   await expect(page).toHaveURL(new RegExp(`/tasks/[^?]+\\?profile=${NEW}$`), { timeout: 30_000 });
-  await expect(page.getByText(`常驻对话 · @${NEW}`)).toBeVisible();
-  await expect(sidebarRoster(page).getByText(NEW_TITLE, { exact: true })).toBeVisible();
+  // H116 方案 A：打开常驻对话留在「对话」页原地展示，顶部呈现轻量 Bot 身份条，左二轨保持「对话」列表并高亮该 Bot 会话。
+  const botHeader = page.getByTestId("bot-chat-identity-bar");
+  await expect(botHeader).toBeVisible();
+  await expect(botHeader).toContainText(NEW_TITLE);
+  await expect(botHeader).toContainText(`@${NEW}`);
+  await expect(botHeader).toContainText("常驻对话");
+  await expect(page.locator('[data-rail-item="chats"]')).toHaveAttribute("data-active", "true");
+  await expect(
+    page
+      .getByTestId("workbench-chats-pane")
+      .locator(`[data-bot-session="true"][data-agent-name="${NEW}"]`),
+  ).toBeVisible();
 
   // 常驻对话里发一句，假模型照原话回。
   await composer(page).fill("bot-chat-e2e-hello");

@@ -7,6 +7,8 @@ import {
   resolveModelBrand,
 } from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
+import { AgentAvatar } from "@/components/bots/agent-avatar";
+import type { Agent } from "@/lib/bots/roster";
 import type { SessionVisualState } from "@/lib/session-activity";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { resolveWorkbenchSemanticStatus } from "@/lib/workbench-session-summary";
@@ -31,6 +33,8 @@ export interface WorkbenchSessionRowProps {
   /** Cross-profile tag: localized display label & underlying slug. */
   profileLabel?: string;
   profileSlug?: string;
+  /** When this row represents a Bot canonical chat, display its avatar, label and「常驻」badge. */
+  botAgent?: Agent;
   pinned: boolean;
   /** Enables the hover-revealed 1-click archive button on Row 1 right. */
   allowQuickArchive?: boolean;
@@ -57,6 +61,7 @@ function WorkbenchSessionRowInner({
   groupedUnderFolder = false,
   profileLabel,
   profileSlug,
+  botAgent,
   pinned,
   allowQuickArchive = false,
   actionsDisabled = false,
@@ -69,12 +74,17 @@ function WorkbenchSessionRowInner({
   onCancelArchive,
   onUnarchive,
 }: WorkbenchSessionRowProps) {
-  const title = sessionDisplayTitle(session);
-  const semanticStatus = resolveWorkbenchSemanticStatus(session, visualState, pinned);
+  const title = botAgent ? botAgent.label : sessionDisplayTitle(session);
+  const rawSemanticStatus = resolveWorkbenchSemanticStatus(session, visualState, pinned);
+  const semanticStatus =
+    botAgent && rawSemanticStatus.kind === "recommended_archive"
+      ? { kind: "completed" as const, tooltip: "常驻对话" }
+      : rawSemanticStatus;
   const isArchiving = pendingArchive !== null;
 
   const hasVisibleFolder = Boolean(folderName && !groupedUnderFolder);
-  const hasRestTopMeta = Boolean(hasVisibleFolder || profileLabel);
+  const showProfileTag = Boolean(!botAgent && profileLabel);
+  const hasRestTopMeta = Boolean(hasVisibleFolder || showProfileTag || botAgent);
   const showQuickUnarchive = Boolean(session.archived && onUnarchive && !actionsDisabled);
   const showQuickArchive = Boolean(
     !session.archived && allowQuickArchive && onQuickArchive && !actionsDisabled,
@@ -263,6 +273,8 @@ function WorkbenchSessionRowInner({
         data-semantic-status={semanticStatus.kind}
         data-menu-open={contextMenuOpen ? "true" : undefined}
         data-session-id={session.id}
+        data-bot-session={botAgent ? "true" : undefined}
+        data-agent-name={botAgent?.name}
         role="button"
         tabIndex={isArchiving ? -1 : 0}
         aria-label={title}
@@ -283,12 +295,26 @@ function WorkbenchSessionRowInner({
             kind={semanticStatus.kind}
             tooltip={semanticStatus.tooltip}
           />
+          {botAgent ? (
+            <span className={r.botAvatarSlotCompact} aria-hidden="true">
+              <AgentAvatar agent={botAgent} size={16} />
+            </span>
+          ) : null}
           <span className={r.title}>{title}</span>
           {folderName && groupedUnderFolder ? (
             <span className={r.srOnly}>{folderName}</span>
           ) : null}
           <div className={r.compactRight}>
-            {profileLabel ? (
+            {botAgent ? (
+              <span
+                className={r.botTag}
+                data-bot-badge="true"
+                data-hide-on-hover={hasTopActions ? "true" : undefined}
+                title={`智能体常驻对话（@${botAgent.handle}）`}
+              >
+                <span className={r.botTagText}>常驻</span>
+              </span>
+            ) : showProfileTag ? (
               <span
                 className={r.profileTag}
                 data-hide-on-hover={hasTopActions ? "true" : undefined}
@@ -311,6 +337,8 @@ function WorkbenchSessionRowInner({
         data-semantic-status={semanticStatus.kind}
         data-menu-open={contextMenuOpen ? "true" : undefined}
         data-session-id={session.id}
+        data-bot-session={botAgent ? "true" : undefined}
+        data-agent-name={botAgent?.name}
         role="button"
         tabIndex={isArchiving ? -1 : 0}
         aria-label={title}
@@ -328,6 +356,11 @@ function WorkbenchSessionRowInner({
       >
         {/* Row 1: Left-aligned title + restrained badges (rest) / 1-click archive button (hover) */}
         <div className={r.topLine}>
+          {botAgent ? (
+            <span className={r.botAvatarSlot} aria-hidden="true">
+              <AgentAvatar agent={botAgent} size={20} />
+            </span>
+          ) : null}
           <span className={r.title}>{title}</span>
 
           {hasRestTopMeta ? (
@@ -340,7 +373,15 @@ function WorkbenchSessionRowInner({
                   {folderName}
                 </span>
               ) : null}
-              {profileLabel ? (
+              {botAgent ? (
+                <span
+                  className={r.botTag}
+                  data-bot-badge="true"
+                  title={`智能体常驻对话（@${botAgent.handle}）`}
+                >
+                  <span className={r.botTagText}>常驻</span>
+                </span>
+              ) : showProfileTag ? (
                 <span className={r.profileTag} title={profileTitle}>
                   {profileLabel}
                 </span>
@@ -439,6 +480,7 @@ function areWorkbenchSessionRowPropsEqual(
     prev.groupedUnderFolder === next.groupedUnderFolder &&
     prev.profileLabel === next.profileLabel &&
     prev.profileSlug === next.profileSlug &&
+    prev.botAgent === next.botAgent &&
     prev.pinned === next.pinned &&
     prev.allowQuickArchive === next.allowQuickArchive &&
     prev.actionsDisabled === next.actionsDisabled &&

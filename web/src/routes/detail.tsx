@@ -81,6 +81,7 @@ import {
 } from "@/lib/session-ui-state";
 import { voiceAutoTtsFromConfig } from "@/lib/voice";
 import { ChatFrostedHeader } from "@/components/chat/chat-frosted-header";
+import { BotChatIdentityBar } from "@/components/bots/bot-chat-identity-bar";
 import { GooseComposer } from "@/components/chat/goose-composer";
 import { SendFlightOverlay } from "@/components/chat/send-flight-overlay";
 import { useHomeSendChromeEnter } from "@/components/chat/send-transition";
@@ -1241,11 +1242,7 @@ export function DetailRoute() {
 
   const isMac = detectHostOS() === "macos";
 
-  const topBarSub = chatAgent
-    ? `常驻对话 · @${chatAgent.handle}`
-    : isOtherProfile
-      ? `档案 ${ownerProfile}`
-      : undefined;
+  const topBarSub = !chatAgent && isOtherProfile ? `档案 ${ownerProfile}` : undefined;
   const previewToggleTitle = subagentActive > 0
     ? `${isMac ? "预览面板（⌘B）" : "预览面板（Ctrl+B）"} · ${subagentActive} 个子 Agent 运行中`
     : (isMac ? "预览面板（⌘B）" : "预览面板（Ctrl+B）");
@@ -1257,6 +1254,7 @@ export function DetailRoute() {
           <ChatFrostedHeader
             title={title}
             sub={topBarSub}
+            botIdentity={chatAgent ? <BotChatIdentityBar agent={chatAgent} /> : undefined}
             previewOpen={Boolean(preview.panel)}
             previewToggleTitle={previewToggleTitle}
             subagentActive={subagentActive}

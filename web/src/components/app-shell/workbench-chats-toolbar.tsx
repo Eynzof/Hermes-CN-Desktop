@@ -10,7 +10,10 @@ import type {
   WorkbenchDisplayMode,
   WorkbenchSortMode,
 } from "@/lib/workbench-view-prefs";
-import type { WorkbenchStatusFilter } from "./workbench-chat-helpers";
+import type {
+  WorkbenchSessionTypeFilter,
+  WorkbenchStatusFilter,
+} from "./workbench-chat-helpers";
 import { WorkbenchFilterPopover } from "./workbench-filter-popover";
 import t from "./workbench-chats-toolbar.module.css";
 
@@ -19,6 +22,8 @@ export interface WorkbenchChatsToolbarProps {
   onSearchQueryChange: (value: string) => void;
   statusFilter: WorkbenchStatusFilter;
   onStatusFilterChange: (next: WorkbenchStatusFilter) => void;
+  sessionTypeFilter?: WorkbenchSessionTypeFilter;
+  onSessionTypeFilterChange?: (next: WorkbenchSessionTypeFilter) => void;
   displayMode: WorkbenchDisplayMode;
   onDisplayModeChange: (mode: WorkbenchDisplayMode) => void;
   sortMode: WorkbenchSortMode;
@@ -31,6 +36,8 @@ export function WorkbenchChatsToolbar({
   onSearchQueryChange,
   statusFilter,
   onStatusFilterChange,
+  sessionTypeFilter,
+  onSessionTypeFilterChange,
   displayMode,
   onDisplayModeChange,
   sortMode,
@@ -92,6 +99,8 @@ export function WorkbenchChatsToolbar({
             onSortModeChange={onSortModeChange}
             statusFilter={statusFilter}
             onStatusFilterChange={onStatusFilterChange}
+            sessionTypeFilter={sessionTypeFilter}
+            onSessionTypeFilterChange={onSessionTypeFilterChange}
             liveCounts={liveCounts}
           />
         </div>
