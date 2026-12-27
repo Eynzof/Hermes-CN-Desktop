@@ -1,7 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
-  AiTurboIcon,
   ChatMoreIcon,
   ChatPreviewRailIcon,
   SysClockIcon,
@@ -191,13 +190,13 @@ export function ChatFrostedHeader({
               disabled={sessionYolo.busy}
               title={
                 sessionYolo.globalYolo
-                  ? "全局审批模式已开启 YOLO · 点击前往设置调整"
-                  : "当前会话已开启 YOLO 免确认模式 · 点击关闭"
+                  ? "全局审批模式已开启完全权限（YOLO）· 点击前往设置调整"
+                  : "当前会话已开启完全权限（YOLO）免确认模式 · 点击关闭"
               }
               aria-label={
                 sessionYolo.globalYolo
-                  ? "全局 YOLO 已开启，前往审批模式设置"
-                  : "当前会话 YOLO 已开启，点击关闭"
+                  ? "全局完全权限（YOLO）已开启，前往审批模式设置"
+                  : "当前会话完全权限（YOLO）已开启，点击关闭"
               }
               onClick={() => {
                 if (sessionYolo.globalYolo) {
@@ -207,12 +206,8 @@ export function ChatFrostedHeader({
                 }
               }}
             >
-              {sessionYolo.globalYolo ? (
-                <SysShieldAlertIcon size={12} aria-hidden="true" />
-              ) : (
-                <AiTurboIcon size={12} aria-hidden="true" />
-              )}
-              <span>{sessionYolo.globalYolo ? "全局 YOLO" : "YOLO"}</span>
+              <SysShieldAlertIcon size={12} aria-hidden="true" />
+              <span>{sessionYolo.globalYolo ? "全局完全权限" : "完全权限"}</span>
             </button>
           ) : null}
 

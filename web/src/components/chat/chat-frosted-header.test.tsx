@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ShellToolbarSlotProvider } from "@/components/app-shell/shell-toolbar-slot-context";
@@ -176,5 +176,77 @@ describe("ChatFrostedHeader + ShellFloatingToolbar top-right order", () => {
 
     expect(screen.getByTestId("bot-chat-identity-bar").textContent).toContain("备忘官");
     expect(screen.getByTestId("topbar-preview-rail-btn")).toBeTruthy();
+  });
+
+  it("renders neutral top-right YOLO pills for session and global modes and handles click actions", () => {
+    const onToggle = vi.fn();
+    const onOpenGlobalSettings = vi.fn();
+
+    const { rerender } = render(
+      <MemoryRouter initialEntries={["/tasks/s1"]}>
+        <ShellToolbarSlotProvider>
+          <ShellFloatingToolbar />
+          <ChatFrostedHeader
+            title="测试会话"
+            previewOpen={false}
+            previewToggleTitle="预览面板"
+            subagentActive={0}
+            onTogglePreview={vi.fn()}
+            sessionYolo={{
+              sessionYolo: true,
+              globalYolo: false,
+              busy: false,
+              unsupported: false,
+              onToggle,
+              onOpenGlobalSettings,
+            }}
+            conversationWidthMode="large"
+            onConversationWidthChange={vi.fn()}
+            checkpointsOpen={false}
+            onToggleCheckpoints={vi.fn()}
+          />
+        </ShellToolbarSlotProvider>
+      </MemoryRouter>,
+    );
+
+    const sessionPill = screen.getByTestId("session-yolo-active-pill");
+    expect(sessionPill.textContent).toBe("完全权限");
+    expect(sessionPill.getAttribute("title")).toContain("YOLO");
+    fireEvent.click(sessionPill);
+    expect(onToggle).toHaveBeenCalledWith(false);
+
+    rerender(
+      <MemoryRouter initialEntries={["/tasks/s1"]}>
+        <ShellToolbarSlotProvider>
+          <ShellFloatingToolbar />
+          <ChatFrostedHeader
+            title="测试会话"
+            previewOpen={false}
+            previewToggleTitle="预览面板"
+            subagentActive={0}
+            onTogglePreview={vi.fn()}
+            sessionYolo={{
+              sessionYolo: false,
+              globalYolo: true,
+              busy: false,
+              unsupported: false,
+              onToggle,
+              onOpenGlobalSettings,
+            }}
+            conversationWidthMode="large"
+            onConversationWidthChange={vi.fn()}
+            checkpointsOpen={false}
+            onToggleCheckpoints={vi.fn()}
+          />
+        </ShellToolbarSlotProvider>
+      </MemoryRouter>,
+    );
+
+    const globalPill = screen.getByTestId("session-yolo-global-badge");
+    expect(globalPill.textContent).toBe("全局完全权限");
+    expect(globalPill.getAttribute("data-global")).toBe("true");
+    expect(globalPill.getAttribute("title")).toContain("YOLO");
+    fireEvent.click(globalPill);
+    expect(onOpenGlobalSettings).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,9 +1,5 @@
-import {
-  AiTurboIcon,
-  SysShieldAlertIcon,
-  SysShieldIcon,
-  SysWarnIcon,
-} from "@hermes/icons";
+import { SysShieldAlertIcon, SysShieldIcon } from "@hermes/icons";
+import { ToastItem, ToastViewport } from "@hermes/shared-ui";
 import { GatewayRpcError } from "@/lib/gateway-client";
 import s from "./session-yolo-toggle.module.css";
 
@@ -45,21 +41,21 @@ export function SessionYoloToggle({
         data-global="true"
         data-testid="session-yolo-global-badge"
         onClick={onOpenGlobalSettings}
-        title="全局审批模式已开启 YOLO（全部会话均免确认）。点击前往设置调整全局模式。"
-        aria-label="全局 YOLO 已开启，前往审批模式设置"
+        title="全局审批模式已开启完全权限（YOLO），全部会话均免确认 · 点击前往设置调整全局模式"
+        aria-label="全局完全权限（YOLO）已开启，前往审批模式设置"
       >
         <SysShieldAlertIcon size={12} aria-hidden="true" />
-        <span>全局 YOLO</span>
+        <span>全局完全权限</span>
       </button>
     );
   }
 
   const active = Boolean(sessionYolo);
   const title = unsupported
-    ? "当前内核暂不支持单会话免重启 YOLO，请升级内核或在设置中调整全局审批模式"
+    ? "当前内核暂不支持单会话免重启完全权限（YOLO），请升级内核或在设置中调整全局审批模式"
     : active
-      ? "当前为本会话 YOLO 自动放行模式 · 高风险操作将自动放行，仅作用于本会话且免重启生效，点击关闭"
-      : "点击进入本会话自动批准 / YOLO 模式 · 仅作用于当前会话，免重启生效，不影响其他会话";
+      ? "当前为本会话完全权限（YOLO）模式 · 高风险操作将自动放行，仅作用于本会话且免重启生效，点击关闭"
+      : "点击开启本会话完全权限（YOLO）模式 · 仅作用于当前会话，免重启生效，不影响其他会话";
 
   return (
     <button
@@ -74,76 +70,36 @@ export function SessionYoloToggle({
       onClick={() => onToggle(!active)}
     >
       {active ? (
-        <AiTurboIcon size={12} aria-hidden="true" />
+        <SysShieldAlertIcon size={12} aria-hidden="true" />
       ) : (
         <SysShieldIcon size={12} aria-hidden="true" />
       )}
-      <span>{active ? "YOLO" : "自动批准"}</span>
+      <span>{active ? "完全权限" : "默认审批"}</span>
     </button>
   );
 }
 
-export interface SessionYoloBannerProps {
-  sessionYolo?: boolean;
-  globalYolo?: boolean;
-  busy?: boolean;
+export interface SessionYoloNoticeToastProps {
   notice?: string | null;
-  onTurnOff: () => void;
-  onDismissNotice?: () => void;
+  onDismiss?: () => void;
 }
 
-export function SessionYoloBanner({
-  sessionYolo = false,
-  globalYolo = false,
-  busy = false,
+/** Transient neutral toast shown only when an explicit user click fails or hits an unsupported older kernel. */
+export function SessionYoloNoticeToast({
   notice,
-  onTurnOff,
-  onDismissNotice,
-}: SessionYoloBannerProps) {
-  if (notice) {
-    return (
-      <div
-        className={s.banner}
-        data-tone="warn"
-        role="status"
-        data-testid="session-yolo-notice"
-      >
-        <div className={s.bannerText}>
-          <SysWarnIcon size={12} aria-hidden="true" />
-          <span>{notice}</span>
-        </div>
-        {onDismissNotice ? (
-          <button type="button" className={s.bannerCloseBtn} onClick={onDismissNotice}>
-            知道了
-          </button>
-        ) : null}
-      </div>
-    );
-  }
-
-  if (!sessionYolo || globalYolo) return null;
+  onDismiss,
+}: SessionYoloNoticeToastProps) {
+  if (!notice) return null;
 
   return (
-    <div
-      className={s.banner}
-      role="status"
-      data-testid="session-yolo-banner"
-    >
-      <div className={s.bannerText}>
-        <AiTurboIcon size={12} aria-hidden="true" />
-        <span>
-          <strong>当前会话免确认 (YOLO) 已开启</strong> · 仅作用于本会话（免重启生效，切回其他会话不受影响），高风险操作将自动放行。
-        </span>
-      </div>
-      <button
-        type="button"
-        className={s.bannerCloseBtn}
-        disabled={busy}
-        onClick={onTurnOff}
-        data-testid="session-yolo-turn-off"
-      >
-        {busy ? "关闭中…" : "关闭本会话 YOLO"}
-      </button>
-    </div>
+    <ToastViewport position="bottom-right">
+      <ToastItem
+        tone="neutral"
+        data-testid="session-yolo-notice"
+        title={notice}
+        onDismiss={onDismiss}
+        dismissLabel="知道了"
+      />
+    </ToastViewport>
   );
 }

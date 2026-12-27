@@ -3622,11 +3622,6 @@ button.providerWebsiteButton:hover {
   outline-offset: -1px;
 }
 
-.approvalModeOption[data-danger="true"][data-active="true"] {
-  border-color: color-mix(in srgb, var(--h-err) 50%, var(--h-line));
-  background: color-mix(in srgb, var(--h-err) 8%, transparent);
-}
-
 .approvalModeOption:disabled {
   cursor: not-allowed;
   opacity: 0.62;
