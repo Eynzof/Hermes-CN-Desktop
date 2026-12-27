@@ -40,7 +40,6 @@ const ADVANCED_ROUTES = [
   "/config",
   "/connection",
   "/kernel",
-  "/background",
   "/env",
   "/about",
   "/updates",
@@ -85,6 +84,7 @@ export const TOP_TABS: readonly TopTabDef[] = [
       path.startsWith("/console") ||
       path.startsWith("/coding-agents") ||
       isImRoute(path) ||
+      isRoute(path, "/background") ||
       isMemorySystemRoute(path),
   },
   {

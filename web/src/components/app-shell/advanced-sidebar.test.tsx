@@ -28,4 +28,16 @@ describe("AdvancedSidebar navigation order", () => {
     expect(buttons[buttons.length - 2]).toBe("软件更新");
     expect(buttons[buttons.length - 1]).toBe("关于");
   });
+
+  it("does not include 后台服务 (/background), which lives under 配置", () => {
+    expect(ADVANCED_ITEMS.some((item) => item.path === "/background" || item.label === "后台服务")).toBe(false);
+
+    render(
+      <MemoryRouter initialEntries={["/common"]}>
+        <AdvancedSidebar />
+      </MemoryRouter>,
+    );
+
+    expect(screen.queryByRole("button", { name: "后台服务" })).toBeNull();
+  });
 });

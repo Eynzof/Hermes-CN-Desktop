@@ -168,4 +168,15 @@ describe("WorkbenchRailNav (Global Rail 1)", () => {
     expect(screen.queryByTestId("rail-collapsed-logo")).toBeNull();
     expect(screen.getByTestId("location").textContent).toBe("/");
   });
+
+  it("highlights 配置 (not 高级) when visiting /background", () => {
+    renderRail("/background");
+
+    const configBtn = screen.getByRole("button", { name: "配置" });
+    const advancedBtn = screen.getByRole("button", { name: "高级" });
+    expect(configBtn.getAttribute("data-active")).toBe("true");
+    expect(configBtn.getAttribute("aria-current")).toBe("page");
+    expect(advancedBtn.getAttribute("data-active")).toBeNull();
+    expect(advancedBtn.getAttribute("aria-current")).toBeNull();
+  });
 });

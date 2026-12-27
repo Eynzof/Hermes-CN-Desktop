@@ -14,6 +14,7 @@ import {
   AiTerminalIcon,
   AiVoiceIcon,
   ImChatMultiIcon,
+  ImGatewayIcon,
   type HermesIconComponent,
 } from "@hermes/icons";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -51,6 +52,12 @@ export const CONFIG_ITEMS: readonly CapabilityItem[] = [
     icon: ImChatMultiIcon,
     title: "接入飞书、微信、钉钉、企业微信或 QQ，在聊天工具里和 Hermes 对话",
     matches: isImRoute,
+  },
+  {
+    label: "后台服务",
+    path: "/background",
+    icon: ImGatewayIcon,
+    title: "后台任务、IM 网关保活、开机自启与防休眠设置",
   },
   {
     label: "记忆系统",

@@ -14,6 +14,8 @@ test('SHELL-001 主导航、侧栏切换、命令搜索、键盘导航和会话�
   await app.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '02 配置', exact: true }).click();
   await app.getByRole('complementary', { name: '配置侧栏' }).getByRole('link', { name: '消息接入', exact: true }).click();
   await expect.poll(() => new URL(app.url()).hash).toBe('#/im/feishu');
+  await app.getByRole('complementary', { name: '配置侧栏' }).getByRole('link', { name: '后台服务', exact: true }).click();
+  await expect.poll(() => new URL(app.url()).hash).toBe('#/background');
   await app.getByRole('complementary', { name: '配置侧栏' }).getByRole('link', { name: /记忆系统/ }).click();
   await expect.poll(() => new URL(app.url()).hash).toBe('#/memory');
   await app.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '01 工作台', exact: true }).click();
