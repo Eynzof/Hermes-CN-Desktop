@@ -81,4 +81,37 @@ describe("ChatFrostedHeader + ShellFloatingToolbar top-right order", () => {
       Boolean(moreBtn.compareDocumentPosition(previewBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
   });
+
+  it("marks data-right-pane-open when checkpoints drawer is open even if preview rail is closed", () => {
+    render(
+      <MemoryRouter initialEntries={["/tasks/s1"]}>
+        <ShellToolbarSlotProvider>
+          <ShellFloatingToolbar />
+          <ChatFrostedHeader
+            title="测试会话"
+            previewOpen={false}
+            previewToggleTitle="预览面板"
+            subagentActive={0}
+            onTogglePreview={vi.fn()}
+            sessionYolo={{
+              sessionYolo: false,
+              globalYolo: false,
+              busy: false,
+              unsupported: false,
+              onToggle: vi.fn(),
+              onOpenGlobalSettings: vi.fn(),
+            }}
+            conversationWidthMode="large"
+            onConversationWidthChange={vi.fn()}
+            checkpointsOpen
+            onToggleCheckpoints={vi.fn()}
+          />
+        </ShellToolbarSlotProvider>
+      </MemoryRouter>,
+    );
+
+    const header = screen.getByTestId("chat-frosted-header");
+    expect(header.getAttribute("data-preview-open")).toBe("false");
+    expect(header.getAttribute("data-right-pane-open")).toBe("true");
+  });
 });

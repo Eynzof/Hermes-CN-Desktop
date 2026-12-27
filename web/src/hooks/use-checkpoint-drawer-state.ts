@@ -16,14 +16,22 @@ export interface OpenCheckpointDrawerOptions {
 
 export interface UseCheckpointDrawerStateOptions {
   taskId?: string;
+  restSessionId?: string;
   ownerProfile?: string | null;
+  busy?: boolean;
   ensureGatewaySession: () => Promise<string>;
+  closeSession?: (sessionId: string) => Promise<void>;
+  resumeSession?: (persistentSessionId: string, ownerProfile?: string | null) => Promise<string>;
 }
 
 export function useCheckpointDrawerState({
   taskId,
+  restSessionId,
   ownerProfile,
+  busy = false,
   ensureGatewaySession,
+  closeSession,
+  resumeSession,
 }: UseCheckpointDrawerStateOptions) {
   const queryClient = useQueryClient();
   const appendNotice = useSetAtom(appendNoticeAtom);
@@ -57,6 +65,17 @@ export function useCheckpointDrawerState({
       return true;
     });
   }, []);
+
+  const recycleGatewaySession = useCallback(
+    async (staleSessionId: string): Promise<string | null> => {
+      if (busy || !restSessionId || !closeSession || !resumeSession) return null;
+      await closeSession(staleSessionId);
+      const freshSessionId = await resumeSession(restSessionId, ownerProfile);
+      void queryClient.invalidateQueries({ queryKey: ["session-messages"] });
+      return freshSessionId;
+    },
+    [busy, closeSession, ownerProfile, queryClient, restSessionId, resumeSession],
+  );
 
   const handleHistoryRewound = useCallback(
     async (sessionId: string) => {
@@ -121,6 +140,7 @@ export function useCheckpointDrawerState({
     open,
     close,
     toggle,
+    recycleGatewaySession,
     handleHistoryRewound,
     runSlash,
     reportUndoResult,

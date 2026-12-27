@@ -16,6 +16,10 @@ type SessionMap = Record<string, SessionEntry>;
 // current Core process. Revalidate after every transport disconnect.
 const attachedSessions = new Set<string>();
 export function isGatewaySessionAttached(id: string): boolean { return attachedSessions.has(sessionStorageKey(id)); }
+export function detachGatewaySession(id: string): void {
+  if (!id) return;
+  attachedSessions.delete(sessionStorageKey(id));
+}
 export function invalidateAttachedSessions(): void { attachedSessions.clear(); }
 
 

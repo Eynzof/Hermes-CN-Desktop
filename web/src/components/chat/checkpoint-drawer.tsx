@@ -12,6 +12,7 @@ import {
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import { MutationOkResponse, type RollbackDiffResult, type RollbackListResult, type RollbackRestoreResult } from "@hermes/protocol";
 import { putJSON } from "@/lib/transport";
+import { wireProfile } from "@/lib/session-profile";
 import { useOptionalConfirm } from "@/lib/use-confirm";
 import {
   formatCheckpointTime,
@@ -38,6 +39,14 @@ export interface CheckpointDrawerProps {
   open: boolean;
   /** Live or persistent session resolver. */
   ensureGatewaySession: () => Promise<string>;
+  /**
+   * Optional idle-session recycler used after enabling checkpoints when an
+   * already-live Core session still reports `enabled: false` (Core freezes
+   * `agent._checkpoint_mgr` at session creation and `PUT /api/config` does not
+   * live-sync checkpoints into existing agents). Returns the refreshed session
+   * id, or `null` if recycling is unavailable (e.g. busy turn).
+   */
+  recycleGatewaySession?: (staleSessionId: string) => Promise<string | null>;
   ownerProfile?: string | null;
   messages: readonly ChatMessage[];
   /** True while a turn is actively streaming (blocks whole-tree restore, allows single-file restore). */
@@ -92,17 +101,24 @@ function buildRestoreFeedback(
   };
 }
 
-async function defaultEnableCheckpoints(profile?: string | null): Promise<void> {
-  const payload: Record<string, unknown> = {
+export function buildEnableCheckpointsConfigPayload(
+  profile?: string | null,
+): Record<string, unknown> {
+  const wire = wireProfile(profile);
+  return {
     config: { checkpoints: { enabled: true } },
-    ...(profile ? { profile } : {}),
+    ...(wire ? { profile: wire } : {}),
   };
-  await putJSON("/api/config", payload, MutationOkResponse);
+}
+
+async function defaultEnableCheckpoints(profile?: string | null): Promise<void> {
+  await putJSON("/api/config", buildEnableCheckpointsConfigPayload(profile), MutationOkResponse);
 }
 
 export function CheckpointDrawer({
   open,
   ensureGatewaySession,
+  recycleGatewaySession,
   ownerProfile,
   messages,
   busy = false,
@@ -136,6 +152,7 @@ export function CheckpointDrawer({
 
   const [enabling, setEnabling] = useState(false);
   const [enableError, setEnableError] = useState<string | null>(null);
+  const [enableNotice, setEnableNotice] = useState<string | null>(null);
 
   const [restoringMode, setRestoringMode] = useState<"safe" | "force" | null>(null);
   const [restoringFile, setRestoringFile] = useState<string | null>(null);
@@ -153,6 +170,19 @@ export function CheckpointDrawer({
     [checkpoints, selectedHash],
   );
 
+  const applyListResult = useCallback(
+    (data: RollbackListResult, preferredTarget?: string | null) => {
+      setListState({ kind: "ready", data });
+      const normalized = normalizeCheckpoints(data.checkpoints, messages);
+      const nextHash = resolveCheckpointSelection(
+        normalized,
+        preferredTarget ?? initialTargetHash,
+      );
+      setSelectedHash(nextHash);
+    },
+    [initialTargetHash, messages],
+  );
+
   const loadList = useCallback(
     async (preferredTarget?: string | null) => {
       setListState({ kind: "loading" });
@@ -161,13 +191,7 @@ export function CheckpointDrawer({
         const sid = await ensureGatewaySession();
         sessionIdRef.current = sid;
         const data = await listFn(sid, { profile: ownerProfile });
-        setListState({ kind: "ready", data });
-        const normalized = normalizeCheckpoints(data.checkpoints, messages);
-        const nextHash = resolveCheckpointSelection(
-          normalized,
-          preferredTarget ?? initialTargetHash,
-        );
-        setSelectedHash(nextHash);
+        applyListResult(data, preferredTarget);
       } catch (error) {
         if (isRollbackUnsupportedError(error)) {
           setListState({
@@ -187,7 +211,7 @@ export function CheckpointDrawer({
         }
       }
     },
-    [ensureGatewaySession, initialTargetHash, listFn, messages, ownerProfile],
+    [applyListResult, ensureGatewaySession, listFn, ownerProfile],
   );
 
   const loadDiff = useCallback(
@@ -216,9 +240,13 @@ export function CheckpointDrawer({
     [diffByHash, diffFn, ensureGatewaySession, ownerProfile],
   );
 
+  const listEnabled = listState.kind === "ready" && listState.data.enabled;
+
   useEffect(() => {
     if (!open) return;
     setFeedback(null);
+    setEnableError(null);
+    setEnableNotice(null);
     setDiffByHash({});
     void loadList(initialTargetHash);
     // Intentionally triggered on drawer open or target focus change.
@@ -226,19 +254,46 @@ export function CheckpointDrawer({
   }, [open, initialTargetHash]);
 
   useEffect(() => {
-    if (!open || !selectedHash || listState.kind !== "ready" || !listState.data.enabled) return;
+    if (!open || !selectedHash || !listEnabled) return;
     void loadDiff(selectedHash);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, selectedHash, listState.kind]);
+  }, [open, selectedHash, listEnabled]);
 
   const handleEnable = useCallback(async () => {
     if (enabling) return;
     setEnabling(true);
     setEnableError(null);
+    setEnableNotice(null);
     try {
       await enableFn(ownerProfile);
       await queryClient.invalidateQueries({ queryKey: ["config"] });
-      await loadList(null);
+
+      let sid = sessionIdRef.current ?? (await ensureGatewaySession());
+      sessionIdRef.current = sid;
+      let data = await listFn(sid, { profile: ownerProfile });
+
+      if (!data.enabled && !busy && recycleGatewaySession) {
+        const recycledSid = await recycleGatewaySession(sid);
+        if (recycledSid) {
+          sid = recycledSid;
+          sessionIdRef.current = sid;
+          data = await listFn(sid, { profile: ownerProfile });
+        }
+      }
+
+      applyListResult(data, null);
+
+      if (!data.enabled) {
+        if (busy) {
+          setEnableNotice(
+            "已保存本地文件快照配置；当前回复进行中，待本轮结束后再次点击即可在当前会话生效。",
+          );
+        } else {
+          setEnableError(
+            "已写入本地文件快照配置，但当前内核会话仍显示未开启（可能受环境变量覆盖或会话未重载）。请新建对话或重启应用后重试。",
+          );
+        }
+      }
     } catch (error) {
       setEnableError(
         `开启本地文件快照失败：${error instanceof Error ? error.message : String(error)}`,
@@ -246,7 +301,17 @@ export function CheckpointDrawer({
     } finally {
       setEnabling(false);
     }
-  }, [enableFn, enabling, loadList, ownerProfile, queryClient]);
+  }, [
+    applyListResult,
+    busy,
+    enableFn,
+    enabling,
+    ensureGatewaySession,
+    listFn,
+    ownerProfile,
+    queryClient,
+    recycleGatewaySession,
+  ]);
 
   const handleRestoreFile = useCallback(
     async (filePath: string) => {
@@ -433,6 +498,7 @@ export function CheckpointDrawer({
           <CheckpointEnableCard
             enabling={enabling}
             error={enableError}
+            notice={enableNotice}
             onEnable={() => void handleEnable()}
           />
         ) : checkpoints.length === 0 ? (

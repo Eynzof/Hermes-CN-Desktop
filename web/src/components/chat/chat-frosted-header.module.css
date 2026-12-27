@@ -38,7 +38,8 @@
   transition: padding-right var(--h-rail-move-duration, 350ms) var(--h-ease-move, cubic-bezier(0.2, 0.7, 0.2, 1));
 }
 
-.header[data-preview-open="true"] .inner {
+.header[data-preview-open="true"] .inner,
+.header[data-right-pane-open="true"] .inner {
   padding-right: 16px;
 }
 

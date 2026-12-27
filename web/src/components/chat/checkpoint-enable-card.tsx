@@ -5,12 +5,14 @@ import s from "./checkpoint-drawer.module.css";
 export interface CheckpointEnableCardProps {
   enabling: boolean;
   error?: string | null;
+  notice?: string | null;
   onEnable: () => void;
 }
 
 export function CheckpointEnableCard({
   enabling,
   error,
+  notice,
   onEnable,
 }: CheckpointEnableCardProps) {
   return (
@@ -37,6 +39,12 @@ export function CheckpointEnableCard({
           <span>仅作用于宿主机本地工作区（容器会话不适用），随时可在设置中关闭</span>
         </li>
       </ul>
+
+      {notice ? (
+        <div className={s.inlineNotice} role="status" data-testid="checkpoint-enable-notice">
+          {notice}
+        </div>
+      ) : null}
 
       {error ? (
         <div className={s.inlineError} role="alert">
