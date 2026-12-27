@@ -196,4 +196,110 @@ describe("WorkbenchSessionRow", () => {
     expect(customBadge.textContent).toBe("MoA · Neon x Astra");
     expect(customBadge.getAttribute("title")).toBe("MoA · Neon x Astra");
   });
+
+  it("renders status icon without native title attributes and portals custom tooltip to document.body", () => {
+    const sess = makeSession();
+
+    const { container } = render(
+      <WorkbenchSessionRow
+        session={sess}
+        visualState={completedVisual}
+        active={false}
+        summary="报告已生成并同步登记"
+        displayMode="standard"
+        pinned={false}
+        allowQuickArchive
+        onClick={vi.fn()}
+        onQuickArchive={vi.fn()}
+      />,
+    );
+
+    const statusIcon = container.querySelector(
+      '[data-session-status="recommended_archive"]',
+    ) as HTMLElement;
+    expect(statusIcon).not.toBeNull();
+    expect(statusIcon.getAttribute("role")).toBe("img");
+    expect(statusIcon.getAttribute("aria-label")).toBe("推荐归档");
+    // No native HTML title attribute on the icon or any of its ancestors (prevents macOS WebKit tooltip conflict)
+    expect(statusIcon.hasAttribute("title")).toBe(false);
+    let ancestor: HTMLElement | null = statusIcon.parentElement;
+    while (ancestor) {
+      expect(ancestor.hasAttribute("title")).toBe(false);
+      ancestor = ancestor.parentElement;
+    }
+
+    // Closed by default
+    expect(document.body.querySelector('[data-status-tooltip="true"]')).toBeNull();
+
+    // Hover opens tooltip portaled directly under document.body (outside .rowSlot)
+    fireEvent.mouseEnter(statusIcon);
+    const hoveredTooltip = screen.getByRole("tooltip");
+    expect(hoveredTooltip.parentElement).toBe(document.body);
+    expect(container.contains(hoveredTooltip)).toBe(false);
+    expect(hoveredTooltip.textContent).toBe("推荐归档");
+    expect(statusIcon.getAttribute("aria-describedby")).toBe(hoveredTooltip.id);
+
+    // Mouse leave dismisses tooltip immediately
+    fireEvent.mouseLeave(statusIcon);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(statusIcon.getAttribute("aria-describedby")).toBeNull();
+
+    // Focus opens tooltip and scroll dismisses it immediately (capture phase)
+    fireEvent.focus(statusIcon);
+    expect(screen.getByRole("tooltip").textContent).toBe("推荐归档");
+    fireEvent.scroll(container);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    // Focus + blur dismisses tooltip
+    fireEvent.focus(statusIcon);
+    expect(screen.getByRole("tooltip").textContent).toBe("推荐归档");
+    fireEvent.blur(statusIcon);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("flips portaled status tooltip above the trigger when near the bottom viewport edge", () => {
+    const sess = makeSession();
+    const origInnerHeight = window.innerHeight;
+    const origInnerWidth = window.innerWidth;
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 400 });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 320 });
+
+    try {
+      const { container } = render(
+        <WorkbenchSessionRow
+          session={sess}
+          visualState={completedVisual}
+          active={false}
+          summary="贴底边界测试"
+          displayMode="standard"
+          pinned={false}
+          onClick={vi.fn()}
+        />,
+      );
+
+      const statusIcon = container.querySelector(
+        '[data-session-status="recommended_archive"]',
+      ) as HTMLElement;
+      vi.spyOn(statusIcon, "getBoundingClientRect").mockReturnValue({
+        x: 24,
+        y: 372,
+        left: 24,
+        top: 372,
+        right: 40,
+        bottom: 388,
+        width: 16,
+        height: 16,
+        toJSON: () => ({}),
+      });
+
+      fireEvent.mouseEnter(statusIcon);
+      const tooltipEl = screen.getByRole("tooltip");
+      expect(tooltipEl.getAttribute("data-placement")).toBe("top");
+      expect(Number.parseInt(tooltipEl.style.top, 10)).toBeLessThan(372);
+      expect(Number.parseInt(tooltipEl.style.left, 10)).toBeGreaterThanOrEqual(8);
+    } finally {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: origInnerHeight });
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: origInnerWidth });
+    }
+  });
 });

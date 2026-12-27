@@ -307,7 +307,6 @@ function WorkbenchSessionRowInner({
         }}
         onMouseEnter={handleHover}
         onFocus={handleHover}
-        title={title}
       >
         <div className={r.compactLine}>
           <WorkbenchSessionStatusIcon
@@ -319,7 +318,9 @@ function WorkbenchSessionRowInner({
               <AgentAvatar agent={botAgent} size={16} />
             </span>
           ) : null}
-          <span className={r.title}>{title}</span>
+          <span className={r.title} title={title}>
+            {title}
+          </span>
           {folderName && groupedUnderFolder ? (
             <span className={r.srOnly}>{folderName}</span>
           ) : null}
@@ -371,7 +372,6 @@ function WorkbenchSessionRowInner({
         }}
         onMouseEnter={handleHover}
         onFocus={handleHover}
-        title={title}
       >
         {/* Row 1: Left-aligned title + restrained badges (rest) / 1-click archive button (hover) */}
         <div className={r.topLine}>
@@ -380,7 +380,9 @@ function WorkbenchSessionRowInner({
               <AgentAvatar agent={botAgent} size={20} />
             </span>
           ) : null}
-          <span className={r.title}>{title}</span>
+          <span className={r.title} title={title}>
+            {title}
+          </span>
 
           {hasRestTopMeta ? (
             <span
