@@ -81,12 +81,11 @@ export function AppTopBar() {
       >
         <HermesLogoMark className={s.brandMark} size={32} />
         <span className={s.brandText}>
-          <span className={s.wordmark}>Hermes Agent</span>
-          <span className={s.brandMeta}>
-            <span className={s.edition}>中文社区版</span>
-            <span className={s.metaDot} aria-hidden="true">·</span>
-            <span className={s.site}>hermesagent.org.cn</span>
+          <span className={s.brandTitleRow}>
+            <span className={s.wordmark}>Hermes Agent</span>
+            <span className={s.edition}>中文社区桌面版</span>
           </span>
+          <span className={s.site}>hermesagent.org.cn</span>
         </span>
       </a>
 
@@ -113,7 +112,7 @@ export function AppTopBar() {
                 <TabIcon size={16} />
               </span>
               <span className={s.navLabel}>{tab.label}</span>
-              {tab.id === "hermesMemory" && pendingMemoryCount > 0 ? (
+              {tab.id === "skills" && pendingMemoryCount > 0 ? (
                 <span
                   className={s.navBadge}
                   data-testid="nav-memory-pending-badge"

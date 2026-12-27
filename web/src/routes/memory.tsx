@@ -19,6 +19,7 @@ import {
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import { Button, LoadingState } from "@hermes/shared-ui";
 import { MemoryLimitControl } from "@/components/memory/memory-limit-control";
+import { MemorySystemTabs } from "@/components/memory/memory-system-tabs";
 import { PendingMemoryBanner } from "@/components/memory/pending-memory-dialog";
 import { openPendingMemoryDialogAtom } from "@/stores/pending-memory";
 import { runtime } from "@/lib/runtime";
@@ -91,7 +92,12 @@ function RemoteMemoryRoute() {
   );
 
   return (
-    <SectionShell title="远程记忆" sub="MEMORY.md / USER.md" right={refresh}>
+    <SectionShell
+      title="记忆系统"
+      sub="远程连接 · MEMORY.md / USER.md"
+      right={refresh}
+      tabs={<MemorySystemTabs active="memory" />}
+    >
       <SettingsHero
         ok={summary.isSuccess && !!data}
         icon={<AiMemoryIcon size={24} />}
@@ -229,7 +235,12 @@ function LocalMemoryRoute() {
     : "管理当前档案的长期记忆与用户画像";
 
   return (
-    <SectionShell title="内置记忆" sub={pageSub} right={right}>
+    <SectionShell
+      title="记忆系统"
+      sub={pageSub}
+      right={right}
+      tabs={<MemorySystemTabs active="memory" />}
+    >
       {memoryQuery.isError && !data ? (
         <div className={s.memoryPage}>
           <div className={s.errorState}>记忆读取失败：{errorMessage(memoryQuery.error)}</div>

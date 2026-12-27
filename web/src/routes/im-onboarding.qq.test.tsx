@@ -10,7 +10,6 @@ import {
   type ImOnboardingApplyResult,
   type ImOnboardingPollResult,
 } from "@hermes/protocol";
-import { GatewaySidebar } from "@/components/app-shell/gateway-sidebar";
 import { detectImPlatformCapabilities, kernelSupportsQqbot } from "@/hooks/use-im-onboarding";
 import { getGatewayClient } from "@/lib/gateway-client";
 import {
@@ -148,7 +147,6 @@ function open(path = "/im/qq", store = createStore()) {
     <Provider store={store}>
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={[path]}>
-          <GatewaySidebar />
           <Routes><Route path="/im/*" element={<ImOnboardingRoute />} /></Routes>
         </MemoryRouter>
       </QueryClientProvider>
@@ -202,21 +200,21 @@ describe("QQ 能力探测与旧内核守卫", () => {
     expect(sectionFromPath("/im/qq")).toBe("qqbot");
   });
 
-  it("新内核支持时在侧栏显示 QQ 接入入口并渲染 /im/qq 页面", async () => {
+  it("新内核支持时在横向 Tab 栏显示 QQ 入口并渲染 /im/qq 页面", async () => {
     open();
     await screen.findByText(/手机 QQ 扫码一键绑定机器人/);
-    expect(screen.getByRole("link", { name: /QQ 接入/ })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "QQ" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByText(/扫码绑定会自动把你的 QQ 加入允许列表/)).toBeTruthy();
   });
 
   it.each([
     ["旧内核 cn.13（缺少 QQ_DM_POLICY）", async () => ({ platforms: [dingtalkPlatform(dingtalkCn5), qqPlatform(qqCn13)] })],
     ["接口 404 不可用", async () => { throw new Error("HTTP 404"); }],
-  ])("%s：隐藏侧栏入口且直接访问 /im/qq 重定向到飞书", async (_name, reply) => {
+  ])("%s：隐藏横向 Tab 入口且直接访问 /im/qq 重定向到飞书", async (_name, reply) => {
     platforms = reply;
     open("/im/qq");
     await screen.findByRole("heading", { name: /飞书\s*接入/ });
-    expect(screen.queryByRole("link", { name: /QQ 接入/ })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "QQ" })).toBeNull();
   });
 
   it("能力探测尚未返回时不闪烁内容", () => {

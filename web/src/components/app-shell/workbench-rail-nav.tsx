@@ -115,6 +115,9 @@ export function WorkbenchRailNav({
               onClick={() => handlePrimaryClick(item)}
             >
               <Icon size={16} aria-hidden="true" />
+              <span className={s.railBtnLabel} aria-hidden="true">
+                {item.label}
+              </span>
               {item.id === "chats" && liveCount > 0 ? (
                 <span
                   className={s.railLiveDot}
@@ -141,8 +144,16 @@ export function WorkbenchRailNav({
           disabled={restartDisabled}
           onClick={() => void gatewayRestart.restart()}
         >
-          <span className={gatewayRestart.busy ? s.spinIcon : undefined} aria-hidden="true">
+          <span
+            className={
+              gatewayRestart.busy ? `${s.railBtnIcon} ${s.spinIcon}` : s.railBtnIcon
+            }
+            aria-hidden="true"
+          >
             <ImResetIcon size={16} />
+          </span>
+          <span className={s.railBtnLabel} aria-hidden="true">
+            重启
           </span>
           {gatewayRestart.phase === "error" ? (
             <span className={s.railErrorDot} aria-hidden="true" />
@@ -159,6 +170,9 @@ export function WorkbenchRailNav({
           onClick={() => navigate("/updates")}
         >
           <UiUpdateIcon size={16} aria-hidden="true" />
+          <span className={s.railBtnLabel} aria-hidden="true">
+            更新
+          </span>
           {hasUpdateBadge ? (
             <span
               className={s.railUpdateDot}
@@ -178,10 +192,13 @@ export function WorkbenchRailNav({
               : undefined
           }
           aria-label="设置"
-          title="常规设置"
+          title="偏好设置"
           onClick={() => navigate("/settings")}
         >
           <UiSettingsIcon size={16} aria-hidden="true" />
+          <span className={s.railBtnLabel} aria-hidden="true">
+            设置
+          </span>
         </button>
       </div>
     </div>

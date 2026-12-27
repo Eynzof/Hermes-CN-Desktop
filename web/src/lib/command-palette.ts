@@ -350,6 +350,16 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
     priority: 14,
   },
   {
+    id: "command-im",
+    group: "commands",
+    label: "消息接入",
+    subtitle: "/im/feishu · 接入飞书、微信、钉钉、企业微信或 QQ",
+    keywords: ["im", "gateway", "feishu", "weixin", "dingtalk", "wecom", "qq", "消息接入", "飞书", "微信", "钉钉", "企业微信"],
+    icon: "background",
+    action: { type: "navigate", to: "/im/feishu" },
+    priority: 15,
+  },
+  {
     id: "command-memory",
     group: "commands",
     label: "内置记忆",

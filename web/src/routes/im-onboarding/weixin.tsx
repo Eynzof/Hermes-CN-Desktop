@@ -24,6 +24,7 @@ import {
 import { useCreateAndSendSession } from "@/hooks/use-create-and-send-session";
 import { buildImDiagnosticBundle, buildImDiagnosticPrompt } from "@/lib/im-onboarding-diagnostics";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
+import { ImPlatformTabs } from "./platform-tabs";
 import { SectionShell } from "../section-shell";
 import s from "../im-onboarding.module.css";
 import {
@@ -253,7 +254,13 @@ export function WeixinRoute() {
   const displayProfile = profileDisplay.format(currentProfile);
 
   return (
-    <SectionShell title="消息平台接入 · 微信" rail={<Rail platform="weixin" />} railLabel="微信接入诊断边栏">
+    <SectionShell
+      title="消息接入"
+      sub="在聊天工具中随时与 Hermes 对话"
+      tabs={<ImPlatformTabs active="weixin" />}
+      rail={<Rail platform="weixin" />}
+      railLabel="微信接入诊断边栏"
+    >
       <div className={s.wrap}>
         <main className={s.mainCol}>
           <Hero platform="weixin" stateSub={`当前档案：${displayProfile}`} onPrimary={start} primaryBusy={busy} />

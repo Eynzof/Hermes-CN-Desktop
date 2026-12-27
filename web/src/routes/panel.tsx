@@ -14,10 +14,8 @@ import {
   subscribeSessionUiStateChanges,
 } from "@/lib/session-ui-state";
 import { FirstRunChecklist } from "@/components/panel/first-run-checklist";
-import { HealthGrid } from "@/components/panel/health-grid";
 import { PanelComposer } from "@/components/panel/panel-composer";
 import { PanelHero } from "@/components/panel/panel-hero";
-import { RecentTable } from "@/components/panel/recent-table";
 import { TaskCard } from "@/components/panel/task-card";
 import type { SessionSummary } from "@hermes/protocol";
 import s from "./panel.module.css";
@@ -76,11 +74,10 @@ export function PanelRoute() {
     [data?.sessions, summaryBySession, sessionTitleOverrides],
   );
 
-  const { active, recent } = useMemo(() => {
-    const active = sessions.filter((session) => isSessionRunningFromSummary(session, summaryBySession));
-    const recent = sessions.filter((session) => !isSessionRunningFromSummary(session, summaryBySession));
-    return { active, recent };
-  }, [summaryBySession, sessions]);
+  const active = useMemo(
+    () => sessions.filter((session) => isSessionRunningFromSummary(session, summaryBySession)),
+    [summaryBySession, sessions],
+  );
 
   const todayStats = useMemo(() => {
     const start = TODAY_START_SEC();
@@ -132,19 +129,6 @@ export function PanelRoute() {
             </div>
           </Section>
         )}
-
-        {recent.length > 0 && (
-          <Section
-            title="最近对话"
-            meta={`共 ${recent.length} 个`}
-          >
-            <RecentTable sessions={recent} onOpen={goSession} />
-          </Section>
-        )}
-
-        <Section title="当前状态">
-          <HealthGrid />
-        </Section>
       </div>
     </main>
   );

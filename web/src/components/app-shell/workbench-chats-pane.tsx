@@ -53,6 +53,7 @@ export interface WorkbenchChatsPaneProps {
   pinnedSessionIds: ReadonlySet<string>;
   visualStateOf: (sess: SessionSummary) => SessionVisualState;
   liveCounts: { running: number; needsHuman: number; total: number };
+  totalSessionCount: number;
   renderRow: (sess: SessionSummary, opts?: RenderRowOptions) => ReactNode;
 }
 
@@ -74,6 +75,7 @@ export function WorkbenchChatsPane({
   pinnedSessionIds,
   visualStateOf,
   liveCounts,
+  totalSessionCount,
   renderRow,
 }: WorkbenchChatsPaneProps) {
   const navigate = useNavigate();
@@ -347,8 +349,8 @@ export function WorkbenchChatsPane({
         )}
       </div>
 
-      {liveCounts.total > 0 ? (
-        <div className={s.liveFooter}>
+      <div className={s.paneFooter} data-testid="workbench-pane-footer">
+        {liveCounts.total > 0 ? (
           <button
             type="button"
             className={s.livePill}
@@ -364,8 +366,12 @@ export function WorkbenchChatsPane({
             <span className={s.livePillDot} aria-hidden="true" />
             <span>{livePillText}</span>
           </button>
-        </div>
-      ) : null}
+        ) : (
+          <span className={s.paneFooterHint}>
+            {totalSessionCount > 0 ? `共 ${totalSessionCount} 个对话` : "工作台就绪"}
+          </span>
+        )}
+      </div>
     </div>
   );
 }

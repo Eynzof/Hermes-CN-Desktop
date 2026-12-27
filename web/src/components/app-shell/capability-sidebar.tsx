@@ -5,6 +5,7 @@ import {
   AiCodingAgentIcon,
   AiCronIcon,
   AiMcpIcon,
+  AiMemoryIcon,
   AiMigrationIcon,
   AiModelIcon,
   AiProfilesIcon,
@@ -12,10 +13,13 @@ import {
   AiSoulIcon,
   AiTerminalIcon,
   AiVoiceIcon,
+  ImChatMultiIcon,
   type HermesIconComponent,
 } from "@hermes/icons";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import { prefetchSoul } from "@/hooks/use-soul";
+import { isImRoute, isMemorySystemRoute } from "./use-active-top-tab";
 import s from "./debug-sidebar.module.css";
 
 interface CapabilityItem {
@@ -24,6 +28,8 @@ interface CapabilityItem {
   icon: HermesIconComponent;
   shortcut?: string;
   title?: string;
+  /** Optional custom route matcher for multi-tab hubs (IM / Memory). */
+  matches?: (pathname: string) => boolean;
   // hover/聚焦时预取页面数据，点进去时已在缓存或在途
   prefetch?: (qc: QueryClient, profile: string) => void;
 }
@@ -39,6 +45,20 @@ export const CONFIG_ITEMS: readonly CapabilityItem[] = [
   },
   { label: "技能", path: "/skills", icon: AiSkillsIcon },
   { label: "MCP", path: "/mcp", icon: AiMcpIcon },
+  {
+    label: "消息接入",
+    path: "/im/feishu",
+    icon: ImChatMultiIcon,
+    title: "接入飞书、微信、钉钉、企业微信或 QQ，在聊天工具里和 Hermes 对话",
+    matches: isImRoute,
+  },
+  {
+    label: "记忆系统",
+    path: "/memory",
+    icon: AiMemoryIcon,
+    title: "管理内置记忆（MEMORY.md / USER.md）与外置记忆后端",
+    matches: isMemorySystemRoute,
+  },
   { label: "终端", path: "/console", icon: AiTerminalIcon, title: "终端：直接运行 Hermes 命令" },
   {
     label: "人格",
@@ -77,9 +97,13 @@ export function CapabilitySidebar() {
   const location = useLocation();
   const queryClient = useQueryClient();
   const profile = useActiveProfileName();
+  const pendingMemorySummary = useMemoryPendingSummary();
+  const pendingMemoryCount = pendingMemorySummary.data?.pendingCount ?? 0;
 
-  const isActive = (path: string) =>
-    location.pathname === path || location.pathname.startsWith(path + "/");
+  const isActive = (item: CapabilityItem) =>
+    item.matches
+      ? item.matches(location.pathname)
+      : location.pathname === item.path || location.pathname.startsWith(item.path + "/");
 
   return (
     <aside className={s.sidebar} aria-label="配置侧栏">
@@ -99,7 +123,7 @@ export function CapabilitySidebar() {
                   key={item.path}
                   to={item.path}
                   className={s.item}
-                  data-active={isActive(item.path) ? "true" : undefined}
+                  data-active={isActive(item) ? "true" : undefined}
                   title={item.title ?? item.label}
                   onMouseEnter={onPrefetch}
                   onFocus={onPrefetch}
@@ -108,6 +132,15 @@ export function CapabilitySidebar() {
                     <Icon size={16} />
                   </span>
                   <span className={s.itemLabel}>{item.label}</span>
+                  {item.path === "/memory" && pendingMemoryCount > 0 ? (
+                    <span
+                      className={s.itemBadge}
+                      data-testid="sidebar-memory-pending-badge"
+                      aria-label={`${pendingMemoryCount} 条待审记忆`}
+                    >
+                      {pendingMemoryCount > 99 ? "99+" : pendingMemoryCount}
+                    </span>
+                  ) : null}
                 </Link>
               );
             })}

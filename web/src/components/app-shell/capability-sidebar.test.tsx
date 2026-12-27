@@ -1,0 +1,97 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MEMORY_SYSTEM_TABS } from "@/components/memory/memory-system-tabs";
+import { IM_PLATFORM_TABS } from "@/routes/im-onboarding/platform-tabs";
+import { CAPABILITY_SECTIONS, CapabilitySidebar } from "./capability-sidebar";
+import { TOP_TABS } from "./use-active-top-tab";
+
+const pendingMemory = vi.hoisted(() => ({ pendingCount: 0 }));
+
+vi.mock("@/hooks/use-profiles", () => ({
+  useActiveProfileName: () => "default",
+}));
+
+vi.mock("@/hooks/use-memory-pending", () => ({
+  useMemoryPendingSummary: () => ({ data: { pendingCount: pendingMemory.pendingCount } }),
+}));
+
+describe("configuration navigation", () => {
+  afterEach(() => {
+    cleanup();
+    pendingMemory.pendingCount = 0;
+  });
+
+  it("exposes 5 IM platform tabs in order for the horizontal tab panel", () => {
+    expect(IM_PLATFORM_TABS.map((item) => [item.label, item.path, item.brand])).toEqual([
+      ["飞书", "/im/feishu", "feishu"],
+      ["微信", "/im/weixin", "weixin"],
+      ["钉钉", "/im/dingtalk", "dingtalk"],
+      ["企业微信", "/im/wecom", "wecom"],
+      ["QQ", "/im/qq", "qq"],
+    ]);
+  });
+
+  it("folds IM and memory routes into the 02 configuration top tab", () => {
+    const configTab = TOP_TABS.find((tab) => tab.num === "02");
+    expect(configTab?.label).toBe("配置");
+    expect(configTab?.matches("/im/feishu")).toBe(true);
+    expect(configTab?.matches("/im/weixin")).toBe(true);
+    expect(configTab?.matches("/memory")).toBe(true);
+    expect(configTab?.matches("/memconfig")).toBe(true);
+    expect(configTab?.matches("/openviking")).toBe(true);
+    expect(configTab?.matches("/hindsight")).toBe(true);
+  });
+
+  it("places backup and migration under §023 in the 02 configuration sidebar", () => {
+    const backup = CAPABILITY_SECTIONS.find((section) => section.label === "§023 · 备份与恢复");
+    expect(backup?.items.map((item) => [item.label, item.path])).toEqual([
+      ["备份恢复", "/backup"],
+      ["配置迁移", "/config-migration"],
+    ]);
+  });
+
+  it("adds 消息接入 and 记忆系统 as compact entries inside configuration without expanding sub-pages", () => {
+    const config = CAPABILITY_SECTIONS.find((section) => section.label === "§021 · 配置");
+    expect(config?.items.some((item) => item.label === "消息接入" && item.path === "/im/feishu")).toBe(true);
+    expect(config?.items.some((item) => item.label === "记忆系统" && item.path === "/memory")).toBe(true);
+    expect(config?.items.some((item) => item.path === "/im/weixin")).toBe(false);
+    expect(config?.items.some((item) => item.path === "/memconfig")).toBe(false);
+  });
+
+  it("places built-in memory first in the memory system horizontal tabs", () => {
+    expect(MEMORY_SYSTEM_TABS.map((item) => [item.label, item.path])).toEqual([
+      ["内置记忆", "/memory"],
+      ["外置记忆", "/memconfig"],
+      ["OpenViking", "/openviking"],
+      ["Hindsight", "/hindsight"],
+    ]);
+  });
+
+  it("highlights 消息接入 on any /im/* route and 记忆系统 on any memory route with pending badge", () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={["/im/weixin"]}>
+          <CapabilitySidebar />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("link", { name: "消息接入" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("link", { name: "记忆系统" }).getAttribute("data-active")).toBeNull();
+
+    cleanup();
+    pendingMemory.pendingCount = 5;
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={["/openviking"]}>
+          <CapabilitySidebar />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("link", { name: /记忆系统/ }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByTestId("sidebar-memory-pending-badge").textContent).toBe("5");
+  });
+});

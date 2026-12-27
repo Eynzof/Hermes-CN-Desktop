@@ -5,7 +5,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createStore, Provider } from "jotai";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { MessagingPlatformInfo, StatusResponse, type ImOnboardingApplyResult, type ImOnboardingPollResult } from "@hermes/protocol";
-import { GatewaySidebar } from "@/components/app-shell/gateway-sidebar";
 import { kernelSupportsDingtalk } from "@/hooks/use-im-onboarding";
 import { buildImDiagnosticBundle, explainDingtalkFailure, explainMessagingFailure } from "@/lib/im-onboarding-diagnostics";
 import { fetchJSON } from "@/lib/transport";
@@ -76,7 +75,6 @@ function open(path = "/im/dingtalk", store = createStore()) {
     <Provider store={store}>
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={[path]}>
-          <GatewaySidebar />
           <Routes><Route path="/im/*" element={<ImOnboardingRoute />} /></Routes>
         </MemoryRouter>
       </QueryClientProvider>
@@ -107,10 +105,10 @@ describe("入口开关", () => {
     expect(kernelSupportsDingtalk([MessagingPlatformInfo.parse({ id: "feishu", name: "", env_vars: cn5 })])).toBe(false);
   });
 
-  it("内核支持时显示侧栏入口和页面", async () => {
+  it("内核支持时显示横向 Tab 入口和页面", async () => {
     open();
     await screen.findByText("手机上提示没有权限？");
-    expect(screen.getByRole("link", { name: /钉钉接入/ })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "钉钉" }).getAttribute("aria-selected")).toBe("true");
   });
 
   it.each([

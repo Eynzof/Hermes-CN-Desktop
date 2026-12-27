@@ -104,9 +104,9 @@ export function sidebarSessionMeta(
       }
       return "后台等待中";
     case "error":
-      return `${visualState.interrupted ? "已中断" : "执行失败"} · ${relTime(lastActivitySec(session), now)}`;
+      return visualState.interrupted ? "已中断" : "执行失败";
     case "completed":
-      return session.archived ? `已归档 · ${relTime(lastActivitySec(session), now)}` : relTime(lastActivitySec(session), now);
+      return session.archived ? "已归档" : "";
   }
 }
 

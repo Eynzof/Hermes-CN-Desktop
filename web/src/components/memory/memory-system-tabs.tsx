@@ -1,0 +1,83 @@
+import { useMemo } from "react";
+import { useInRouterContext, useNavigate } from "react-router-dom";
+import {
+  AiDatabaseIcon,
+  AiMemoryExtIcon,
+  AiMemoryIcon,
+  UiSlidersIcon,
+  type HermesIconComponent,
+} from "@hermes/icons";
+import { PageTabs, type PageTabItem } from "@hermes/shared-ui";
+import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
+import { useSupportedMemoryProviders } from "@/hooks/use-memory-provider-support";
+
+export type MemorySystemTabId = "memory" | "config" | "openviking" | "hindsight";
+
+export interface MemorySystemTabMeta {
+  value: MemorySystemTabId;
+  label: string;
+  path: string;
+  icon: HermesIconComponent;
+  provider?: "openviking" | "hindsight";
+}
+
+export const MEMORY_SYSTEM_TABS: readonly MemorySystemTabMeta[] = [
+  { value: "memory", label: "内置记忆", path: "/memory", icon: AiMemoryIcon },
+  { value: "config", label: "外置记忆", path: "/memconfig", icon: UiSlidersIcon },
+  { value: "openviking", label: "OpenViking", path: "/openviking", icon: AiDatabaseIcon, provider: "openviking" },
+  { value: "hindsight", label: "Hindsight", path: "/hindsight", icon: AiMemoryExtIcon, provider: "hindsight" },
+];
+
+const PATH_BY_TAB: Record<MemorySystemTabId, string> = {
+  memory: "/memory",
+  config: "/memconfig",
+  openviking: "/openviking",
+  hindsight: "/hindsight",
+};
+
+export interface MemorySystemTabsProps {
+  active: MemorySystemTabId;
+}
+
+function MemorySystemTabsInner({ active }: MemorySystemTabsProps) {
+  const navigate = useNavigate();
+  const supported = useSupportedMemoryProviders();
+  const pendingSummary = useMemoryPendingSummary();
+  const pendingCount = pendingSummary.data?.pendingCount ?? 0;
+
+  const items = useMemo<readonly PageTabItem<MemorySystemTabId>[]>(() => {
+    return MEMORY_SYSTEM_TABS.filter(
+      (tab) => !tab.provider || supported.includes(tab.provider),
+    ).map((tab) => {
+      const Icon = tab.icon;
+      return {
+        value: tab.value,
+        label: tab.label,
+        icon: <Icon size={16} />,
+        count:
+          tab.value === "memory" && pendingCount > 0
+            ? pendingCount > 99
+              ? "99+"
+              : pendingCount
+            : undefined,
+      };
+    });
+  }, [pendingCount, supported]);
+
+  return (
+    <PageTabs
+      aria-label="记忆系统"
+      items={items}
+      value={active}
+      onValueChange={(next) => {
+        if (next !== active) navigate(PATH_BY_TAB[next]);
+      }}
+    />
+  );
+}
+
+export function MemorySystemTabs({ active }: MemorySystemTabsProps) {
+  const inRouter = useInRouterContext();
+  if (!inRouter) return null;
+  return <MemorySystemTabsInner active={active} />;
+}

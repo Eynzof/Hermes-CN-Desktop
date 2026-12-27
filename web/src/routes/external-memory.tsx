@@ -2,6 +2,7 @@ import { Navigate } from "react-router-dom";
 import { AiDatabaseIcon, AiMemoryExtIcon, UiSlidersIcon } from "@hermes/icons";
 import { useSupportedMemoryProviders } from "@/hooks/use-memory-provider-support";
 import { MemoryBackendsPanel } from "@/components/memory/memory-backends-panel";
+import { MemorySystemTabs } from "@/components/memory/memory-system-tabs";
 import { MEMORY_BACKEND_META } from "@/components/memory/memory-backend-utils";
 import type { VisibleMemoryProvider } from "@/hooks/use-memory";
 import { SectionShell } from "./section-shell";
@@ -15,7 +16,7 @@ export interface ExternalMemoryRouteProps {
 const PAGE_COPY = {
   config: {
     title: "外置记忆",
-    sub: "配置",
+    sub: "外置记忆配置",
     eyebrow: "Hermes Agent 外置记忆",
     heading: "外置记忆配置",
     description: "查看当前档案启用的记忆后端及总体状态，并进入外置记忆后端完成接入配置。",
@@ -46,7 +47,7 @@ export function ExternalMemoryRoute({ page }: ExternalMemoryRouteProps) {
   const copy = PAGE_COPY[page];
   const Icon = copy.icon;
   return (
-    <SectionShell title={copy.title} sub={copy.sub}>
+    <SectionShell title="记忆系统" sub={copy.sub} tabs={<MemorySystemTabs active={page} />}>
       <SettingsHero
         icon={<Icon size={24} />}
         eyebrow={copy.eyebrow}

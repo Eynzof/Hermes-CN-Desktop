@@ -68,6 +68,9 @@ export function WorkbenchSessionRow({
   const modelLabel = compactModelBadge(session.model);
   const timeText = relTime(lastActivitySec(session), now);
   const showInlineTime = visualState.status !== "running";
+  const hasVisibleProject = Boolean(projectName && !groupedUnderProject);
+  const hasLeftMeta = Boolean(meta || hasVisibleProject || profileLabel);
+  const showMetaRow = hasLeftMeta || Boolean(modelLabel) || Boolean(projectName);
   const profileTitle = profileSlug
     ? profileLabel && profileLabel !== profileSlug
       ? `档案 ${profileLabel} (${profileSlug})`
@@ -107,35 +110,40 @@ export function WorkbenchSessionRow({
           <span className={s.ttlText}>{title}</span>
           {showInlineTime ? <span className={s.rowTime}>{timeText}</span> : null}
         </div>
-        <div className={s.meta}>
-          <span className={s.metaText} data-status-tone={visualState.status}>
-            {meta}
-          </span>
-          {projectName ? (
-            groupedUnderProject ? (
-              <span className={s.srOnly}>{projectName}</span>
-            ) : (
-              <span className={s.metaProject} title={projectName}>
-                {projectName}
+        {showMetaRow ? (
+          <div className={s.meta}>
+            {meta ? (
+              <span className={s.metaText} data-status-tone={visualState.status}>
+                {meta}
               </span>
-            )
-          ) : null}
-          {profileLabel ? (
-            <span className={s.metaProfile} title={profileTitle}>
-              {profileLabel}
-            </span>
-          ) : null}
-          {modelLabel ? (
-            <span
-              className={s.metaModel}
-              data-model-badge="true"
-              title={session.model ?? undefined}
-            >
-              <ModelBrandIcon model={session.model} size={12} aria-hidden="true" />
-              <span className={s.metaModelText}>{modelLabel}</span>
-            </span>
-          ) : null}
-        </div>
+            ) : null}
+            {projectName ? (
+              groupedUnderProject ? (
+                <span className={s.srOnly}>{projectName}</span>
+              ) : (
+                <span className={s.metaProject} title={projectName}>
+                  {projectName}
+                </span>
+              )
+            ) : null}
+            {profileLabel ? (
+              <span className={s.metaProfile} title={profileTitle}>
+                {profileLabel}
+              </span>
+            ) : null}
+            {modelLabel ? (
+              <span
+                className={s.metaModel}
+                data-model-badge="true"
+                data-align={hasLeftMeta ? "end" : "start"}
+                title={session.model ?? undefined}
+              >
+                <ModelBrandIcon model={session.model} size={12} aria-hidden="true" />
+                <span className={s.metaModelText}>{modelLabel}</span>
+              </span>
+            ) : null}
+          </div>
+        ) : null}
       </div>
       <Popover.Root
         open={!actionMenuDisabled && actions.openMenuId === session.id}

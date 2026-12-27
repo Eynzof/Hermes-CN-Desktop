@@ -62,7 +62,7 @@
     visibility 0s linear var(--h-duration-normal);
 }
 
-/* Workbench dual-rail keeps Rail 1 (52px) docked & interactive while folding Rail 2. */
+/* Workbench dual-rail keeps Rail 1 (64px) docked & interactive while folding Rail 2. */
 .shell[data-sidebar-layout="dual-rail"][data-sidebar-visible="false"] .sidebarSlot {
   width: var(--h-workbench-rail-w);
   opacity: 1;
@@ -112,7 +112,7 @@
 }
 
 .shell[data-sidebar-layout="dual-rail"] .sidebarRestoreButton {
-  left: 56px;
+  left: calc(var(--h-workbench-rail-w) + 4px);
 }
 
 .sidebarRestoreButton[data-visible="true"] {

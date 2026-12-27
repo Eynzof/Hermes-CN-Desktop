@@ -1,4 +1,4 @@
-/* Topbar — brand · 01-05 nav · search · actions
+/* Topbar — brand · 01-03 nav · search · actions
    Inspired by prototypes/.topbar */
 
 .topbar {
@@ -31,18 +31,6 @@
   padding-left: 80px;
 }
 
-:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"]) .brand {
-  width: calc(var(--h-sidebar-w) - 96px);
-  gap: 8px;
-}
-
-/* Under macOS overlay traffic lights the brand slot is 152px wide; drop the
-   prefix word so hermesagent.org.cn stays fully visible without shifting nav. */
-:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"]) .edition,
-:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"]) .metaDot {
-  display: none;
-}
-
 .topbar > *:not([data-no-drag]) {
   /* Buttons / links inside should remain interactive on macOS native frame. */
 }
@@ -50,8 +38,8 @@
 .brand {
   display: flex;
   align-items: center;
-  gap: 12px;
-  width: calc(var(--h-sidebar-w) - 32px);
+  gap: 8px;
+  width: auto;
   height: 44px;
   padding: 0;
   flex-shrink: 0;
@@ -71,9 +59,17 @@
 
 .brandText {
   min-width: 0;
-  flex: 1;
-  display: grid;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   gap: 0;
+}
+
+.brandTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
 }
 
 .wordmark {
@@ -84,42 +80,36 @@
   letter-spacing: -0.015em;
   white-space: nowrap;
   line-height: 1.25;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.brandMeta {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  line-height: 1.25;
-  white-space: nowrap;
 }
 
 .edition {
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 4px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-pane);
   color: var(--h-text-3);
   font-family: var(--h-font-ui);
   font-size: 10px;
   font-weight: 500;
+  line-height: 1;
   letter-spacing: 0.01em;
-}
-
-.metaDot {
-  flex-shrink: 0;
-  color: var(--h-text-4);
-  font-size: 10px;
+  white-space: nowrap;
 }
 
 .site {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--h-text-3);
   font-family: var(--h-font-ui);
   font-size: 10px;
   font-weight: 400;
+  line-height: 1.25;
   letter-spacing: 0.01em;
   transition: color 0.12s;
 }

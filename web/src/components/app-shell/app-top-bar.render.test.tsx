@@ -38,17 +38,20 @@ vi.mock("@/hooks/use-profiles", () => ({
   useActiveProfileName: () => "default",
 }));
 
+const pendingMemoryState = vi.hoisted(() => ({ pendingCount: 0 }));
+
 vi.mock("@/hooks/use-memory-pending", () => ({
-  useMemoryPendingSummary: () => ({ data: { pendingCount: 0 } }),
+  useMemoryPendingSummary: () => ({ data: { pendingCount: pendingMemoryState.pendingCount } }),
 }));
 
 describe("AppTopBar", () => {
   afterEach(cleanup);
   beforeEach(() => {
     hostOs.current = "macos";
+    pendingMemoryState.pendingCount = 0;
   });
 
-  it("在左上角品牌区恢复展示社区官网地址 hermesagent.org.cn", () => {
+  it("在左上角品牌区恢复展示 中文社区桌面版 与社区官网地址 hermesagent.org.cn", () => {
     render(
       <MemoryRouter>
         <AppTopBar />
@@ -57,7 +60,8 @@ describe("AppTopBar", () => {
 
     const brandLink = screen.getByRole("link", { name: "打开 Hermes Agent 中文社区官网" });
     expect(brandLink.getAttribute("href")).toContain("https://hermesagent.org.cn");
-    expect(brandLink.textContent).toContain("中文社区版");
+    expect(brandLink.textContent).toContain("Hermes Agent");
+    expect(brandLink.textContent).toContain("中文社区桌面版");
     expect(brandLink.textContent).toContain("hermesagent.org.cn");
   });
 
@@ -86,18 +90,19 @@ describe("AppTopBar", () => {
     expect(screen.getByRole("button", { name: "帮助与新手指南" })).toBeTruthy();
   });
 
-  it("为顶栏 5 大中文主菜单各自渲染专属 @hermes/icons 双色调图标", () => {
+  it("顶栏主导航压缩为 3 项（工作台 / 配置 / 高级）并各自渲染专属 @hermes/icons 图标", () => {
     const { container } = render(
       <MemoryRouter initialEntries={["/"]}>
         <AppTopBar />
       </MemoryRouter>,
     );
 
+    const links = container.querySelectorAll("a[data-top-tab]");
+    expect(links).toHaveLength(3);
+
     const expected: Array<[string, string, string]> = [
       ["workbench", "工作台", "nav-workbench"],
       ["skills", "配置", "ui-sliders"],
-      ["gateway", "消息接入", "im-chat-multi"],
-      ["hermesMemory", "记忆系统", "ai-memory"],
       ["advanced", "高级", "ui-settings"],
     ];
 
@@ -108,4 +113,20 @@ describe("AppTopBar", () => {
       expect(link?.querySelector(`svg[data-hermes-icon="${iconId}"]`)).not.toBeNull();
     }
   });
+
+  it.each(["/im/feishu", "/im/weixin", "/memory", "/memconfig", "/openviking"])(
+    "访问 %s 时顶栏激活 配置 并在存在待审记忆时显示提醒角标",
+    (path) => {
+      pendingMemoryState.pendingCount = 3;
+      const { container } = render(
+        <MemoryRouter initialEntries={[path]}>
+          <AppTopBar />
+        </MemoryRouter>,
+      );
+
+      const configLink = container.querySelector('a[data-top-tab="skills"]');
+      expect(configLink?.getAttribute("data-active")).toBe("true");
+      expect(screen.getByTestId("nav-memory-pending-badge").textContent).toBe("3");
+    },
+  );
 });
