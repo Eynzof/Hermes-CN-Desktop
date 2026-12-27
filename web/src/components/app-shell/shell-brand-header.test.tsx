@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SoftwareUpdateState } from "@hermes/protocol";
+import { DESKTOP_VERSION, versionLabel } from "@/lib/build-info";
 import { INITIAL_UPDATE_STATE } from "@/lib/software-update";
 import { ShellBrandHeader } from "./shell-brand-header";
 
@@ -18,6 +22,11 @@ vi.mock("@/hooks/use-software-update", () => ({
   }),
 }));
 
+const CSS_PATH = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "shell-brand-header.module.css",
+);
+
 function LocationEcho() {
   const { pathname } = useLocation();
   return <div data-testid="location">{pathname}</div>;
@@ -29,7 +38,7 @@ function renderHeader(
 ) {
   updateMock.state = {
     ...INITIAL_UPDATE_STATE,
-    currentVersion: "1.0.6",
+    currentVersion: "1.0.7",
     phase,
     ...extra,
   };
@@ -50,62 +59,153 @@ describe("ShellBrandHeader", () => {
     updateMock.state = null;
   });
 
-  it("renders single-line brand lockup with site URL in tooltip, UI-only version pill linking to /updates, and no pin button", () => {
+  it("renders inline same-font borderless brand title and neutral version tag linking to /updates", () => {
     renderHeader("idle");
 
     const brand = screen.getByRole("link", { name: "打开 Hermes Agent 中文社区官网" });
-    expect(brand.textContent).toContain("Hermes Agent");
-    expect(brand.textContent).toContain("中文社区桌面版");
+    const title = screen.getByTestId("shell-brand-title");
+    const wordmark = screen.getByTestId("shell-brand-wordmark");
+    const edition = screen.getByTestId("shell-brand-edition");
+
+    expect(title.contains(wordmark)).toBe(true);
+    expect(title.contains(edition)).toBe(true);
+    expect(wordmark.textContent).toBe("Hermes Agent");
+    expect(edition.textContent).toBe("中文社区桌面版");
     expect(brand.textContent).not.toContain("hermesagent.org.cn");
     expect(brand.getAttribute("title")).toContain("hermesagent.org.cn");
     expect(screen.queryByTestId("sidebar-pin-toggle")).toBeNull();
 
-    const versionPill = screen.getByTestId("shell-version-pill");
-    expect(versionPill.textContent).toBe("v1.0.6");
-    expect(versionPill.textContent).not.toContain("内核");
+    const versionTag = screen.getByTestId("shell-version-pill");
+    expect(versionTag.textContent).toBe("v1.0.7");
+    expect(versionTag.textContent).not.toContain("内核");
+    expect(versionTag.getAttribute("data-tone")).toBe("neutral");
+    expect(versionTag.getAttribute("data-has-icon")).toBe("false");
+    expect(versionTag.getAttribute("data-attention")).toBe("false");
+    expect(screen.queryByTestId("shell-version-icon")).toBeNull();
     expect(screen.queryByTestId("shell-update-widget")).toBeNull();
 
-    fireEvent.click(versionPill);
+    fireEvent.click(versionTag);
     expect(screen.getByTestId("location").textContent).toBe("/updates");
   });
 
-  it("renders dynamic upgrade widget when update is available, downloading, or ready", () => {
+  it("switches the same version tag to blue tint with leading upgrade icon and target version on available", () => {
     renderHeader("available", {
       targets: [
         {
           kind: "app",
           version: "1.0.8",
-          currentVersion: "1.0.6",
+          currentVersion: "1.0.7",
           notes: null,
           publishedAt: null,
           size: null,
         },
       ],
     });
-    const availWidget = screen.getByTestId("shell-update-widget");
-    expect(availWidget.textContent).toContain("↑ v1.0.8");
-    expect(availWidget.getAttribute("data-attention")).toBe("true");
 
-    cleanup();
-    renderHeader("downloading", { progress: 64.8 });
-    expect(screen.getByTestId("shell-update-widget").textContent).toContain("↓ 64%");
+    const versionTag = screen.getByTestId("shell-version-pill");
+    const icon = screen.getByTestId("shell-version-icon");
 
-    cleanup();
-    renderHeader("ready");
-    const readyWidget = screen.getByTestId("shell-update-widget");
-    expect(readyWidget.textContent).toContain("重启升级");
-    fireEvent.click(readyWidget);
+    expect(versionTag.textContent).toBe("v1.0.8");
+    expect(versionTag.getAttribute("data-phase")).toBe("available");
+    expect(versionTag.getAttribute("data-tone")).toBe("available");
+    expect(versionTag.getAttribute("data-has-icon")).toBe("true");
+    expect(versionTag.getAttribute("data-icon-kind")).toBe("arrow");
+    expect(versionTag.getAttribute("data-attention")).toBe("true");
+    expect(versionTag.getAttribute("title")).toBe("发现新版本 v1.0.8，点击前往更新");
+    expect(icon.getAttribute("data-hermes-icon")).toBe("ctrl-arrow-up");
+    expect(screen.queryByTestId("shell-update-widget")).toBeNull();
+
+    fireEvent.click(versionTag);
     expect(screen.getByTestId("location").textContent).toBe("/updates");
   });
 
-  it("hides upgrade widget on completed or unsupported environments", () => {
+  it("renders solid cobalt blue ready tag with leading upgrade icon (no green styling) and links to /updates", () => {
+    renderHeader("ready", {
+      targets: [
+        {
+          kind: "app",
+          version: "1.0.8",
+          currentVersion: "1.0.7",
+          notes: null,
+          publishedAt: null,
+          size: null,
+        },
+      ],
+    });
+
+    const versionTag = screen.getByTestId("shell-version-pill");
+    const icon = screen.getByTestId("shell-version-icon");
+
+    expect(versionTag.textContent).toBe("v1.0.8");
+    expect(versionTag.getAttribute("data-phase")).toBe("ready");
+    expect(versionTag.getAttribute("data-tone")).toBe("ready");
+    expect(versionTag.getAttribute("data-has-icon")).toBe("true");
+    expect(versionTag.getAttribute("data-icon-kind")).toBe("arrow");
+    expect(versionTag.getAttribute("data-attention")).toBe("true");
+    expect(versionTag.getAttribute("title")).toBe("新版本 v1.0.8 已就绪，点击重启更新");
+    expect(icon.getAttribute("data-hermes-icon")).toBe("ctrl-arrow-up");
+
+    fireEvent.click(versionTag);
+    expect(screen.getByTestId("location").textContent).toBe("/updates");
+  });
+
+  it("renders downloading progress and falls back cleanly when targets are omitted", () => {
+    renderHeader("downloading", { progress: 64.8 });
+    const dlTag = screen.getByTestId("shell-version-pill");
+    expect(dlTag.textContent).toBe("64%");
+    expect(dlTag.getAttribute("data-tone")).toBe("downloading");
+    expect(screen.getByTestId("shell-version-icon").getAttribute("data-hermes-icon")).toBe(
+      "ctrl-spinner",
+    );
+
+    cleanup();
+    renderHeader("ready");
+    const readyFallback = screen.getByTestId("shell-version-pill");
+    expect(readyFallback.textContent).toBe("待重启");
+    expect(readyFallback.getAttribute("data-tone")).toBe("ready");
+
+    cleanup();
+    renderHeader("available");
+    expect(screen.getByTestId("shell-version-pill").textContent).toBe("有更新");
+  });
+
+  it("returns to neutral version tag on completed or unsupported environments", () => {
     renderHeader("completed");
-    expect(screen.queryByTestId("shell-update-widget")).toBeNull();
+    const completedTag = screen.getByTestId("shell-version-pill");
+    expect(completedTag.textContent).toBe("v1.0.7");
+    expect(completedTag.getAttribute("data-tone")).toBe("neutral");
+    expect(screen.queryByTestId("shell-version-icon")).toBeNull();
 
     cleanup();
     updateMock.supported = false;
     renderHeader("available");
-    expect(screen.queryByTestId("shell-update-widget")).toBeNull();
-    expect(screen.getByTestId("shell-version-pill")).toBeTruthy();
+    const unsupportedTag = screen.getByTestId("shell-version-pill");
+    expect(unsupportedTag.textContent).toBe(versionLabel(DESKTOP_VERSION));
+    expect(unsupportedTag.getAttribute("data-tone")).toBe("neutral");
+    expect(screen.queryByTestId("shell-version-icon")).toBeNull();
+  });
+
+  it("enforces same-font borderless edition, UI tabular-nums tag (no mono/pill), and no green ready styles in CSS", () => {
+    const css = fs.readFileSync(CSS_PATH, "utf8");
+    const editionRule = css.match(/\.edition\s*\{[^}]*\}/)?.[0] ?? "";
+    const wordmarkRule = css.match(/\.wordmark\s*\{[^}]*\}/)?.[0] ?? "";
+    const versionTagRule = css.match(/\.versionTag\s*\{[^}]*\}/)?.[0] ?? "";
+    const readyRule = css.match(/\.versionTag\[data-tone="ready"\]\s*\{[^}]*\}/)?.[0] ?? "";
+
+    expect(editionRule).toContain("font-family: inherit");
+    expect(editionRule).toContain("font-size: inherit");
+    expect(editionRule).not.toMatch(/\bborder\s*:/);
+    expect(editionRule).not.toMatch(/\bbackground\s*:/);
+    expect(wordmarkRule).toContain("font-family: inherit");
+    expect(wordmarkRule).toContain("font-size: inherit");
+
+    expect(versionTagRule).toContain("font-family: var(--h-font-ui)");
+    expect(versionTagRule).toContain("font-variant-numeric: tabular-nums");
+    expect(versionTagRule).toContain("border-radius: var(--h-radius-sm)");
+    expect(css).not.toContain("--h-font-mono");
+    expect(css).not.toContain("--h-radius-pill");
+    expect(css).not.toContain("--h-color-success");
+    expect(readyRule).toContain("var(--h-user-bubble-bg)");
+    expect(readyRule).toContain("var(--h-user-bubble-fg)");
   });
 });

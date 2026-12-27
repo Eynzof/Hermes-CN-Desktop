@@ -1,4 +1,4 @@
-/* Single-row brand lockup + UI version pill + inline upgrade widget in the 44px top strip above Rail 2. */
+/* Single-row brand lockup + unified restrained version/update tag in the 44px top strip (360px total sidebar). */
 
 .header {
   flex: 1 1 auto;
@@ -9,7 +9,7 @@
   align-items: center;
   flex-wrap: nowrap;
   gap: 4px;
-  padding: 0 8px 0 4px;
+  padding: 0 12px;
   overflow: hidden;
   user-select: none;
   -webkit-app-region: drag;
@@ -17,15 +17,13 @@
 }
 
 .brand {
-  flex: 0 1 auto;
-  min-width: 0;
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   color: var(--h-text);
   text-decoration: none;
-  border-radius: var(--h-radius-sm);
-  overflow: hidden;
+  border-radius: var(--h-radius-xs);
   -webkit-app-region: no-drag;
 }
 
@@ -34,125 +32,158 @@
   display: block;
 }
 
-.wordmark {
-  flex: 0 0 auto;
+/* Single inline formatting context so "Hermes Agent" and "中文社区桌面版"
+   share the exact same font family, 12px size, line-height, and baseline. */
+.brandTitle {
+  display: inline-block;
   font-family: var(--h-font-ui);
-  font-size: 12px;
+  font-size: var(--h-font-size-sm);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.wordmark {
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
   font-weight: 600;
   letter-spacing: -0.02em;
-  line-height: 1.2;
-  white-space: nowrap;
   color: var(--h-text);
+  vertical-align: baseline;
 }
 
 .edition {
-  flex: 0 1 auto;
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  height: 16px;
-  padding: 0 4px;
-  border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-xs);
-  background: var(--h-bg-pane);
-  color: var(--h-text-3);
-  font-family: var(--h-font-ui);
-  font-size: 9px;
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  display: inline;
+  margin-left: 4px;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  font-weight: 400;
+  color: var(--h-text-2);
+  vertical-align: baseline;
+  transition: color 0.12s;
 }
 
 .brand:hover .edition {
-  color: var(--h-text-2);
-  border-color: var(--h-line-strong);
+  color: var(--h-text);
 }
 
-.versionPill {
+/* Unified version tag: neutral soft micro-tag at rest; transitions in-place to
+   modern blue tint (available / downloading) or solid cobalt blue (ready). */
+.versionTag {
   flex: 0 0 auto;
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  gap: 0;
   height: 20px;
-  padding: 0 4px;
-  border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-pill);
-  background: var(--h-bg-pane);
+  padding: 0 8px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-sm);
+  background: color-mix(in srgb, var(--h-text) 6%, transparent);
   color: var(--h-text-2);
-  font-family: var(--h-font-mono);
-  font-size: 10px;
+  font-family: var(--h-font-ui);
+  font-size: var(--h-font-size-xs);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
   line-height: 1;
   white-space: nowrap;
   text-decoration: none;
+  box-sizing: border-box;
   -webkit-app-region: no-drag;
   transition: color 0.12s, background-color 0.12s, border-color 0.12s;
 }
 
-.versionPill:hover {
+.versionTag:hover {
   color: var(--h-text);
-  background: var(--h-bg-elevated);
-  border-color: var(--h-line-strong);
-}
-
-.updateWidget {
-  flex: 0 0 auto;
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 20px;
-  padding: 0 4px;
-  border: 1px solid var(--h-color-info-border);
-  border-radius: var(--h-radius-pill);
-  background: var(--h-color-info-bg);
-  color: var(--h-color-info-fg);
-  font-family: var(--h-font-ui);
-  font-size: 10px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-  white-space: nowrap;
-  text-decoration: none;
-  -webkit-app-region: no-drag;
-  transition: filter 0.12s, border-color 0.12s, background-color 0.12s;
-}
-
-.updateWidget:hover {
-  filter: brightness(0.96);
-}
-
-.updateWidget[data-phase="checking"] {
+  background: color-mix(in srgb, var(--h-text) 10%, transparent);
   border-color: var(--h-line);
-  background: var(--h-fill-subtle);
-  color: var(--h-text-3);
-  font-weight: 500;
 }
 
-.updateWidget[data-phase="ready"] {
-  border-color: var(--h-color-success-border);
-  background: var(--h-color-success-bg);
-  color: var(--h-color-success-fg);
+.versionTag[data-has-icon="true"] {
+  padding: 0 8px 0 4px;
 }
 
-.updateWidget[data-phase="error"] {
-  border-color: var(--h-color-danger-border);
-  background: var(--h-color-danger-bg);
-  color: var(--h-color-danger-fg);
+.versionTag[data-icon-kind="spinner"],
+.versionTag[data-icon-kind="warn"] {
+  gap: 4px;
 }
 
-.updateWidget[data-phase="waiting"] {
-  border-color: var(--h-color-warning-border);
+.versionTag[data-tone="available"],
+.versionTag[data-tone="downloading"] {
+  background: color-mix(in srgb, var(--h-color-blue-600) 8%, var(--h-bg-pane));
+  border-color: color-mix(in srgb, var(--h-color-blue-600) 28%, var(--h-bg-pane));
+  color: var(--h-session-status-running);
+}
+
+.versionTag[data-tone="available"]:hover,
+.versionTag[data-tone="downloading"]:hover {
+  background: color-mix(in srgb, var(--h-color-blue-600) 14%, var(--h-bg-pane));
+  border-color: color-mix(in srgb, var(--h-color-blue-600) 40%, var(--h-bg-pane));
+  color: var(--h-color-blue-700);
+}
+
+:global([data-theme="dark"]) .versionTag[data-tone="available"],
+:global([data-theme="dark"]) .versionTag[data-tone="downloading"],
+:global([data-theme="dark-modern"]) .versionTag[data-tone="available"],
+:global([data-theme="dark-modern"]) .versionTag[data-tone="downloading"],
+:global([data-theme="dracula"]) .versionTag[data-tone="available"],
+:global([data-theme="dracula"]) .versionTag[data-tone="downloading"],
+:global([data-theme="catppuccin-mocha"]) .versionTag[data-tone="available"],
+:global([data-theme="catppuccin-mocha"]) .versionTag[data-tone="downloading"] {
+  background: color-mix(in srgb, var(--h-color-blue-600) 16%, transparent);
+  border-color: color-mix(in srgb, var(--h-color-blue-300) 35%, transparent);
+  color: var(--h-session-status-running);
+}
+
+:global([data-theme="dark"]) .versionTag[data-tone="available"]:hover,
+:global([data-theme="dark"]) .versionTag[data-tone="downloading"]:hover,
+:global([data-theme="dark-modern"]) .versionTag[data-tone="available"]:hover,
+:global([data-theme="dark-modern"]) .versionTag[data-tone="downloading"]:hover,
+:global([data-theme="dracula"]) .versionTag[data-tone="available"]:hover,
+:global([data-theme="dracula"]) .versionTag[data-tone="downloading"]:hover,
+:global([data-theme="catppuccin-mocha"]) .versionTag[data-tone="available"]:hover,
+:global([data-theme="catppuccin-mocha"]) .versionTag[data-tone="downloading"]:hover {
+  background: color-mix(in srgb, var(--h-color-blue-600) 24%, transparent);
+  border-color: color-mix(in srgb, var(--h-color-blue-300) 50%, transparent);
+  color: var(--h-color-blue-300);
+}
+
+.versionTag[data-tone="ready"] {
+  background: var(--h-user-bubble-bg);
+  border-color: var(--h-user-bubble-bg);
+  color: var(--h-user-bubble-fg);
+  font-weight: 600;
+}
+
+.versionTag[data-tone="ready"]:hover {
+  background: var(--h-color-blue-700);
+  border-color: var(--h-color-blue-700);
+  color: var(--h-user-bubble-fg);
+}
+
+.versionTag[data-tone="waiting"] {
   background: var(--h-color-warning-bg);
+  border-color: var(--h-color-warning-border);
   color: var(--h-color-warning-fg);
 }
 
-.updateWidgetText {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.versionTag[data-tone="error"] {
+  background: var(--h-color-danger-bg);
+  border-color: var(--h-color-danger-border);
+  color: var(--h-color-danger-fg);
+}
+
+.tagIcon {
+  display: block;
+  flex-shrink: 0;
+}
+
+.versionText {
+  display: inline-block;
+  line-height: 1;
 }
 
 .spinIcon {

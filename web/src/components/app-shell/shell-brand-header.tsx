@@ -1,10 +1,10 @@
 import type { MouseEvent } from "react";
 import { Link } from "react-router-dom";
+import clsx from "clsx";
 import {
+  CtrlArrowUpIcon,
   CtrlSpinnerIcon,
-  DocDownloadIcon,
   SysWarnIcon,
-  UiUpdateIcon,
 } from "@hermes/icons";
 import type { SoftwareUpdateState } from "@hermes/protocol";
 import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
@@ -17,36 +17,182 @@ import s from "./shell-brand-header.module.css";
 const DESKTOP_VERSION_PARAM = versionLabel(DESKTOP_VERSION);
 const BRAND_URL = `https://hermesagent.org.cn?source=cn_desktop&version=${encodeURIComponent(DESKTOP_VERSION_PARAM)}`;
 
-function formatUpdateWidgetLabel(state: SoftwareUpdateState): string {
+type VersionTagTone =
+  | "neutral"
+  | "available"
+  | "downloading"
+  | "ready"
+  | "waiting"
+  | "error";
+
+type VersionTagIconKind = "none" | "arrow" | "spinner" | "warn";
+
+interface VersionTagPresentation {
+  tone: VersionTagTone;
+  iconKind: VersionTagIconKind;
+  label: string;
+  ariaLabel: string;
+  title: string;
+  attention: boolean;
+}
+
+function resolveTargetVersion(state: SoftwareUpdateState): string | null {
+  const raw = state.targets.find((item) => item.version)?.version;
+  return raw ? versionLabel(raw) : null;
+}
+
+function resolveVersionTag(
+  state: SoftwareUpdateState,
+  supported: boolean,
+  uiVersion: string,
+): VersionTagPresentation {
+  if (!supported) {
+    return {
+      tone: "neutral",
+      iconKind: "none",
+      label: uiVersion,
+      ariaLabel: `当前界面版本 ${uiVersion}，打开软件更新`,
+      title: `当前版本 ${uiVersion} · 打开软件更新`,
+      attention: false,
+    };
+  }
+
+  const targetVer = resolveTargetVersion(state);
+  const statusText = updateStatusLabel(state);
+
+  if (!showsUpdateIndicator(state)) {
+    return {
+      tone: "neutral",
+      iconKind: "none",
+      label: uiVersion,
+      ariaLabel: `软件更新：${uiVersion}`,
+      title: `当前版本 ${uiVersion} · 点击查看更新`,
+      attention: false,
+    };
+  }
+
   switch (state.phase) {
     case "available": {
-      const targetVer = state.targets.find((item) => item.version)?.version;
-      return targetVer ? `↑ ${versionLabel(targetVer)}` : "↑ 有更新";
+      const prompt = targetVer
+        ? `发现新版本 ${targetVer}，点击前往更新`
+        : "发现新版本，点击前往更新";
+      return {
+        tone: "available",
+        iconKind: "arrow",
+        label: targetVer ?? "有更新",
+        ariaLabel: prompt,
+        title: prompt,
+        attention: true,
+      };
     }
-    case "downloading":
-      return state.progress != null ? `↓ ${Math.floor(state.progress)}%` : "下载中";
-    case "ready":
-      return "重启升级";
+    case "downloading": {
+      const progressText =
+        state.progress != null ? `${Math.floor(state.progress)}%` : "下载中";
+      return {
+        tone: "downloading",
+        iconKind: "spinner",
+        label: progressText,
+        ariaLabel: `软件更新：${statusText}`,
+        title: targetVer
+          ? `正在下载 ${targetVer}（${statusText}），点击查看详情`
+          : `${statusText} · 点击查看详情`,
+        attention: true,
+      };
+    }
+    case "ready": {
+      const prompt = targetVer
+        ? `新版本 ${targetVer} 已就绪，点击重启更新`
+        : "更新已就绪，点击重启更新";
+      return {
+        tone: "ready",
+        iconKind: "arrow",
+        label: targetVer ?? "待重启",
+        ariaLabel: prompt,
+        title: prompt,
+        attention: true,
+      };
+    }
     case "checking":
-      return "检查中";
+      return {
+        tone: "neutral",
+        iconKind: "spinner",
+        label: uiVersion,
+        ariaLabel: `软件更新：${statusText}`,
+        title: `${statusText} · 当前 ${uiVersion}`,
+        attention: false,
+      };
     case "applying":
-      return "升级中";
+      return {
+        tone: "downloading",
+        iconKind: "spinner",
+        label: "升级中",
+        ariaLabel: `软件更新：${statusText}`,
+        title: `${statusText} · 点击查看详情`,
+        attention: true,
+      };
     case "waiting":
-      return "待升级";
+      return {
+        tone: "waiting",
+        iconKind: "arrow",
+        label: targetVer ?? "待升级",
+        ariaLabel: `软件更新：${statusText}`,
+        title: `${statusText} · 点击前往软件更新`,
+        attention: true,
+      };
     case "error":
-      return "更新失败";
+      return {
+        tone: "error",
+        iconKind: "warn",
+        label: "更新失败",
+        ariaLabel: `软件更新：${statusText}`,
+        title: `${statusText} · 点击前往软件更新`,
+        attention: true,
+      };
     default:
-      return "";
+      return {
+        tone: "neutral",
+        iconKind: "none",
+        label: uiVersion,
+        ariaLabel: `软件更新：${uiVersion}`,
+        title: `当前版本 ${uiVersion} · 点击查看更新`,
+        attention: false,
+      };
   }
 }
 
-function UpdateWidgetIcon({ phase }: { phase: SoftwareUpdateState["phase"] }) {
-  if (phase === "downloading") return <DocDownloadIcon size={12} aria-hidden="true" />;
-  if (phase === "checking" || phase === "applying") {
-    return <CtrlSpinnerIcon size={12} className={s.spinIcon} aria-hidden="true" />;
+function VersionTagIcon({ kind }: { kind: VersionTagIconKind }) {
+  if (kind === "arrow") {
+    return (
+      <CtrlArrowUpIcon
+        size={12}
+        strokeWidth={2}
+        className={s.tagIcon}
+        data-testid="shell-version-icon"
+        aria-hidden="true"
+      />
+    );
   }
-  if (phase === "error") return <SysWarnIcon size={12} aria-hidden="true" />;
-  return <UiUpdateIcon size={12} aria-hidden="true" />;
+  if (kind === "spinner") {
+    return (
+      <CtrlSpinnerIcon
+        size={12}
+        className={clsx(s.tagIcon, s.spinIcon)}
+        data-testid="shell-version-icon"
+        aria-hidden="true"
+      />
+    );
+  }
+  if (kind === "warn") {
+    return (
+      <SysWarnIcon
+        size={12}
+        className={s.tagIcon}
+        data-testid="shell-version-icon"
+        aria-hidden="true"
+      />
+    );
+  }
+  return null;
 }
 
 export function ShellBrandHeader() {
@@ -57,11 +203,8 @@ export function ShellBrandHeader() {
       ? updateState.currentVersion
       : DESKTOP_VERSION,
   );
-  const showUpdateWidget = updateSupported && showsUpdateIndicator(updateState);
-  const updateLabel = updateStatusLabel(updateState);
-  const widgetText = showUpdateWidget ? formatUpdateWidgetLabel(updateState) : "";
-  const isAttention =
-    showUpdateWidget && !["idle", "completed", "checking"].includes(updateState.phase);
+  const effectivePhase = updateSupported ? updateState.phase : "idle";
+  const tag = resolveVersionTag(updateState, updateSupported, uiVersion);
 
   const openBrandSite = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault();
@@ -85,44 +228,32 @@ export function ShellBrandHeader() {
         data-no-drag
       >
         <HermesLogoMark className={s.brandMark} size={16} />
-        <span className={s.wordmark}>Hermes Agent</span>
-        <span className={s.edition}>中文社区桌面版</span>
+        <span className={s.brandTitle} data-testid="shell-brand-title">
+          <span className={s.wordmark} data-testid="shell-brand-wordmark">
+            Hermes Agent
+          </span>
+          <span className={s.edition} data-testid="shell-brand-edition">
+            中文社区桌面版
+          </span>
+        </span>
       </a>
 
       <Link
         to="/updates"
-        className={s.versionPill}
+        className={s.versionTag}
         data-testid="shell-version-pill"
-        aria-label={
-          updateSupported
-            ? `软件更新：${updateLabel}`
-            : `当前界面版本 ${uiVersion}，打开软件更新`
-        }
-        title={
-          updateSupported
-            ? `界面 ${uiVersion} · ${updateLabel} · 点击查看更新`
-            : `界面 ${uiVersion} · 打开软件更新`
-        }
+        data-phase={effectivePhase}
+        data-tone={tag.tone}
+        data-has-icon={tag.iconKind !== "none" ? "true" : "false"}
+        data-icon-kind={tag.iconKind}
+        data-attention={tag.attention ? "true" : "false"}
+        aria-label={tag.ariaLabel}
+        title={tag.title}
         data-no-drag
       >
-        <span>{uiVersion}</span>
+        <VersionTagIcon kind={tag.iconKind} />
+        <span className={s.versionText}>{tag.label}</span>
       </Link>
-
-      {showUpdateWidget ? (
-        <Link
-          to="/updates"
-          className={s.updateWidget}
-          data-testid="shell-update-widget"
-          data-phase={updateState.phase}
-          data-attention={isAttention ? "true" : "false"}
-          aria-label={`升级提示：${updateLabel}`}
-          title={`${updateLabel} · 点击前往软件更新`}
-          data-no-drag
-        >
-          <UpdateWidgetIcon phase={updateState.phase} />
-          <span className={s.updateWidgetText}>{widgetText}</span>
-        </Link>
-      ) : null}
     </div>
   );
 }
