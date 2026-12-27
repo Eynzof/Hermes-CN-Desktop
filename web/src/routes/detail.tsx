@@ -46,6 +46,7 @@ import { useCommandsCatalog } from "@/hooks/use-commands-catalog";
 import { useMessageActions } from "@/hooks/use-message-actions";
 import { listWorkspaceFsEntries, useWorkspaceGitStatus } from "@/hooks/use-workspace-git-status";
 import { isOpenFindShortcut } from "@/lib/chat-find";
+import { registerGlobalShortcut } from "@/lib/shortcut-registry";
 import { parseSlashExecution } from "@/lib/slash-catalog";
 import { isMethodUnsupportedError } from "@/lib/message-actions";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -474,19 +475,22 @@ export function DetailRoute() {
   }, [taskId]);
 
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "b") {
-        event.preventDefault();
-        preview.toggle();
-        return;
-      }
-      if (isOpenFindShortcut(event)) {
-        event.preventDefault();
-        openFindBar();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return registerGlobalShortcut({
+      id: "detail.preview-and-find",
+      priority: 50,
+      handler: (event) => {
+        if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "b") {
+          event.preventDefault();
+          preview.toggle();
+          return true;
+        }
+        if (isOpenFindShortcut(event)) {
+          event.preventDefault();
+          openFindBar();
+          return true;
+        }
+      },
+    });
   }, [openFindBar, preview.toggle]);
 
   useEffect(() => {

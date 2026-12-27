@@ -13,6 +13,7 @@ import {
   useDeleteSessions,
 } from "@/hooks/use-sessions";
 import { sessionProfileOf, sessionRoute } from "@/lib/session-profile";
+import { preloadRoute } from "@/lib/route-preload";
 import { useGateway } from "@/hooks/use-gateway";
 import { useSessionBranch } from "@/hooks/use-session-branch";
 import {
@@ -366,6 +367,7 @@ export function WorkbenchSidebar() {
 
   const hoverSession = (sess: SessionSummary) => {
     prefetchSessionMessages(queryClient, ownerOf(sess), sess.id);
+    preloadRoute("/tasks/detail");
   };
 
   const activeSessionId = location.pathname.startsWith("/tasks/")

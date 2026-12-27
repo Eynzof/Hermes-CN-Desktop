@@ -1,6 +1,6 @@
 import { stoppingTurnsAtom } from "./stopping-turn";
 import { toolResultError } from "@/lib/tool-result";
-import { atom } from "jotai";
+import { atom, type Atom } from "jotai";
 import { sessionStorageKey } from "@/lib/connection-scope";
 import {
   ApprovalBoundary,
@@ -218,6 +218,100 @@ export const activeGwStreamStatusAtom = atom<StreamStatus>((get) => {
   if (!id) return "idle";
   return get(chatRuntimeBySessionAtom)[id]?.streamStatus ?? "idle";
 });
+
+const SESSION_ATOM_CACHE_LIMIT = 64;
+const sessionRuntimeAtomCache = new Map<string, Atom<ChatSessionRuntime>>();
+const sessionStreamStatusAtomCache = new Map<string, Atom<StreamStatus>>();
+
+function touchLru<T>(cache: Map<string, T>, key: string, value: T): T {
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > SESSION_ATOM_CACHE_LIMIT) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
+  return value;
+}
+
+/**
+ * Per-session derived runtime atom (bounded LRU cache). Subscribers to one
+ * session receive the exact same `ChatSessionRuntime` reference (or
+ * `EMPTY_CHAT_RUNTIME`) while unrelated sessions stream at 60 FPS.
+ */
+export function getSessionRuntimeAtom(sessionId: string | null | undefined): Atom<ChatSessionRuntime> {
+  if (!sessionId) return emptyRuntimeAtom;
+  const cached = sessionRuntimeAtomCache.get(sessionId);
+  if (cached) return touchLru(sessionRuntimeAtomCache, sessionId, cached);
+  const created = atom((get) => get(chatRuntimeBySessionAtom)[sessionId] ?? EMPTY_CHAT_RUNTIME);
+  return touchLru(sessionRuntimeAtomCache, sessionId, created);
+}
+
+const emptyRuntimeAtom: Atom<ChatSessionRuntime> = atom(() => EMPTY_CHAT_RUNTIME);
+const idleStreamStatusAtom: Atom<StreamStatus> = atom(() => "idle" as StreamStatus);
+
+/** Per-session derived stream-status atom (string equality prevents token-level re-renders). */
+export function getSessionStreamStatusAtom(sessionId: string | null | undefined): Atom<StreamStatus> {
+  if (!sessionId) return idleStreamStatusAtom;
+  const cached = sessionStreamStatusAtomCache.get(sessionId);
+  if (cached) return touchLru(sessionStreamStatusAtomCache, sessionId, cached);
+  const created = atom<StreamStatus>(
+    (get) => get(chatRuntimeBySessionAtom)[sessionId]?.streamStatus ?? "idle",
+  );
+  return touchLru(sessionStreamStatusAtomCache, sessionId, created);
+}
+
+/** Maximum number of session runtimes kept resident in memory before idle LRU pruning runs. */
+export const MAX_CACHED_SESSION_RUNTIMES = 24;
+
+function isSessionRuntimeEvictable(runtime: ChatSessionRuntime): boolean {
+  if (runtime.streamStatus === "streaming" || runtime.streamStatus === "connecting") return false;
+  if (runtime.pendingApprovals.length > 0) return false;
+  if ((runtime.pendingClarifications?.length ?? 0) > 0) return false;
+  if ((runtime.pendingSecrets?.length ?? 0) > 0) return false;
+  if (runtime.messages.some(isPersistentErrorNotice)) return false;
+  return true;
+}
+
+/**
+ * Evict the oldest idle background session runtimes once the map exceeds
+ * `maxSessions`, preventing unbounded heap growth during multi-day desktop
+ * uptime. Never evicts pinned sessions, active/reconnecting turns, sessions
+ * with pending approvals/clarifications/secrets, or unread persistent errors.
+ */
+export function pruneIdleSessionRuntimes(
+  state: ChatRuntimeBySession,
+  pinnedSessionIds: Iterable<string | null | undefined> = [],
+  maxSessions = MAX_CACHED_SESSION_RUNTIMES,
+): ChatRuntimeBySession {
+  const keys = Object.keys(state);
+  if (keys.length <= maxSessions) return state;
+
+  const pinned = new Set<string>();
+  for (const id of pinnedSessionIds) {
+    if (id) pinned.add(id);
+  }
+
+  const evictable: Array<[string, number]> = [];
+  for (const id of keys) {
+    if (pinned.has(id)) continue;
+    const rt = state[id];
+    if (rt && isSessionRuntimeEvictable(rt)) {
+      evictable.push([id, rt.updatedAt]);
+    }
+  }
+  if (evictable.length === 0) return state;
+
+  const excess = keys.length - maxSessions;
+  evictable.sort((a, b) => a[1] - b[1]);
+  const toDrop = new Set(evictable.slice(0, excess).map(([id]) => id));
+  if (toDrop.size === 0) return state;
+
+  const next: ChatRuntimeBySession = {};
+  for (const id of keys) {
+    if (!toDrop.has(id)) next[id] = state[id]!;
+  }
+  return next;
+}
 
 // Profile switches and backup restores replace the Core process. Its gateway
 // IDs no longer exist, even when we later return to a previously opened profile.
@@ -1670,17 +1764,26 @@ function updateSessionRuntime(
   };
 }
 
-export const ensureChatSessionAtom = atom(null, (_get, set, sessionId: string) => {
-  set(chatRuntimeBySessionAtom, (state) =>
-    state[sessionId] ? state : { ...state, [sessionId]: createEmptyChatRuntime() },
-  );
+export const ensureChatSessionAtom = atom(null, (get, set, sessionId: string) => {
+  const activeGwId = get(gwSessionIdAtom);
+  set(chatRuntimeBySessionAtom, (state) => {
+    if (state[sessionId]) return state;
+    const next = { ...state, [sessionId]: createEmptyChatRuntime() };
+    return pruneIdleSessionRuntimes(next, [activeGwId, sessionId]);
+  });
 });
 
-export const resetChatSessionAtom = atom(null, (_get, set, sessionId: string) => {
-  set(chatRuntimeBySessionAtom, (state) => ({
-    ...state,
-    [sessionId]: createEmptyChatRuntime(),
-  }));
+export const resetChatSessionAtom = atom(null, (get, set, sessionId: string) => {
+  const activeGwId = get(gwSessionIdAtom);
+  set(chatRuntimeBySessionAtom, (state) =>
+    pruneIdleSessionRuntimes(
+      {
+        ...state,
+        [sessionId]: createEmptyChatRuntime(),
+      },
+      [activeGwId, sessionId],
+    ),
+  );
 });
 
 export const resetStreamStateAtom = atom(null, (_get, set, sessionId: string) => {
@@ -2243,13 +2346,17 @@ export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent) 
   try {
     notifyFromGatewayEvent(event, get(chatRuntimeBySessionAtom)[event.session_id]);
   } catch {}
-  set(chatRuntimeBySessionAtom, (state) =>
-    updateSessionRuntime(state, event.session_id!, (runtime) => {
+  const activeGwId = get(gwSessionIdAtom);
+  set(chatRuntimeBySessionAtom, (state) => {
+    const updated = updateSessionRuntime(state, event.session_id!, (runtime) => {
       const next = reduceGatewayEvent(runtime, event);
       persistCompletedTurnStats(next, event);
       return next;
-    }),
-  );
+    });
+    return updated === state
+      ? state
+      : pruneIdleSessionRuntimes(updated, [activeGwId, event.session_id]);
+  });
   // Route subagent activity into its own store (issue #238). Self-contained in
   // stores/subagents.ts; chat timeline reduction is untouched.
   set(routeSubagentGatewayEventAtom, event);

@@ -3,11 +3,14 @@ import { DEFAULT_THEME_CONFIG, hydrateThemeAtom, themeAtom, themeWriteAtom, useP
 import { lazy, Suspense, useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { useSetAtom, useStore } from "jotai";
 import { scaleForShortcut } from "@/lib/interface-scale";
+import { routeLoaders } from "@/lib/route-preload";
+import { registerGlobalShortcut } from "@/lib/shortcut-registry";
 import { useBootstrapActiveProfile } from "@/hooks/use-profiles";
 import { readUiValue, removeUiValue } from "@/lib/ui-store";
 import { UPDATE_ROUTE_KEY } from "@/lib/software-update";
 import { sendTelemetryPingIfDue, sendTokenUsageTelemetryIfDue } from "@/lib/telemetry";
 import { ErrorBoundary } from "@/components/error-boundary";
+import { GatewayRuntime } from "@/components/gateway-runtime";
 import { ProfileSwitchOverlay } from "@/components/profile-switch-overlay";
 import { RuntimeUpdateOverlay } from "@/components/runtime-update-overlay";
 import { DesktopUpdateNotifier } from "@/components/desktop-update-notifier";
@@ -34,40 +37,40 @@ import { runtime } from "@/lib/runtime";
 // it is the chrome that must render immediately. Only route *pages* are
 // deferred; on navigation the lazy chunk loads once and is then cached.
 // ---------------------------------------------------------------------------
-const UpdatesRoute = lazy(() => import("@/routes/updates").then((m) => ({ default: m.UpdatesRoute })));
-const PanelRoute = lazy(() => import("@/routes/panel").then((m) => ({ default: m.PanelRoute })));
-const DetailRoute = lazy(() => import("@/routes/detail").then((m) => ({ default: m.DetailRoute })));
-const HistoryRoute = lazy(() => import("@/routes/history").then((m) => ({ default: m.HistoryRoute })));
-const ProjectsRoute = lazy(() => import("@/routes/projects").then((m) => ({ default: m.ProjectsRoute })));
-const ProjectDetailRoute = lazy(() => import("@/routes/project-detail").then((m) => ({ default: m.ProjectDetailRoute })));
-const KanbanRoute = lazy(() => import("@/routes/kanban").then((m) => ({ default: m.KanbanRoute })));
-const ArtifactsRoute = lazy(() => import("@/routes/artifacts").then((m) => ({ default: m.ArtifactsRoute })));
-const GroupsRoute = lazy(() => import("@/routes/groups").then((m) => ({ default: m.GroupsRoute })));
-const GroupRoomRoute = lazy(() => import("@/routes/group-room").then((m) => ({ default: m.GroupRoomRoute })));
-const AgentsRoute = lazy(() => import("@/routes/agents").then((m) => ({ default: m.AgentsRoute })));
-const SkillsRoute = lazy(() => import("@/routes/skills").then((m) => ({ default: m.SkillsRoute })));
-const ModelsRoute = lazy(() => import("@/routes/models").then((m) => ({ default: m.ModelsRoute })));
-const VoiceRoute = lazy(() => import("@/routes/voice").then((m) => ({ default: m.VoiceRoute })));
-const BackupRoute = lazy(() => import("@/routes/backup").then((m) => ({ default: m.BackupRoute })));
-const ConfigMigrationRoute = lazy(() => import("@/routes/config-migration").then((m) => ({ default: m.ConfigMigrationRoute })));
-const McpRoute = lazy(() => import("@/routes/mcp").then((m) => ({ default: m.McpRoute })));
-const ProfilesRoute = lazy(() => import("@/routes/profiles").then((m) => ({ default: m.ProfilesRoute })));
-const ProfileBuilderRoute = lazy(() => import("@/routes/profile-builder").then((m) => ({ default: m.ProfileBuilderRoute })));
-const MemoryRoute = lazy(() => import("@/routes/memory").then((m) => ({ default: m.MemoryRoute })));
-const ExternalMemoryRoute = lazy(() => import("@/routes/external-memory").then((m) => ({ default: m.ExternalMemoryRoute })));
-const SoulRoute = lazy(() => import("@/routes/soul").then((m) => ({ default: m.SoulRoute })));
-const CronRoute = lazy(() => import("@/routes/cron").then((m) => ({ default: m.CronRoute })));
-const ImOnboardingRoute = lazy(() => import("@/routes/im-onboarding").then((m) => ({ default: m.ImOnboardingRoute })));
-const ConsoleRoute = lazy(() => import("@/routes/console").then((m) => ({ default: m.ConsoleRoute })));
-const HealthRoute = lazy(() => import("@/routes/health").then((m) => ({ default: m.HealthRoute })));
-const AnalyticsRoute = lazy(() => import("@/routes/analytics").then((m) => ({ default: m.AnalyticsRoute })));
-const LogsRoute = lazy(() => import("@/routes/logs").then((m) => ({ default: m.LogsRoute })));
-const DebugRoute = lazy(() => import("@/routes/debug").then((m) => ({ default: m.DebugRoute })));
-const ThemeRoute = lazy(() => import("@/routes/advanced").then((m) => ({ default: m.ThemeRoute })));
-const AdvancedRoute = lazy(() => import("@/routes/advanced").then((m) => ({ default: m.AdvancedRoute })));
-const CodingAgentsRoute = lazy(() => import("@/routes/coding-agents").then((m) => ({ default: m.CodingAgentsRoute })));
-const GuideRoute = lazy(() => import("@/routes/guide").then((m) => ({ default: m.GuideRoute })));
-const OfflineShell = lazy(() => import("@/routes/offline-shell").then((m) => ({ default: m.OfflineShell })));
+const UpdatesRoute = lazy(() => routeLoaders.updates().then((m) => ({ default: m.UpdatesRoute })));
+const PanelRoute = lazy(() => routeLoaders.panel().then((m) => ({ default: m.PanelRoute })));
+const DetailRoute = lazy(() => routeLoaders.detail().then((m) => ({ default: m.DetailRoute })));
+const HistoryRoute = lazy(() => routeLoaders.history().then((m) => ({ default: m.HistoryRoute })));
+const ProjectsRoute = lazy(() => routeLoaders.projects().then((m) => ({ default: m.ProjectsRoute })));
+const ProjectDetailRoute = lazy(() => routeLoaders.projectDetail().then((m) => ({ default: m.ProjectDetailRoute })));
+const KanbanRoute = lazy(() => routeLoaders.kanban().then((m) => ({ default: m.KanbanRoute })));
+const ArtifactsRoute = lazy(() => routeLoaders.artifacts().then((m) => ({ default: m.ArtifactsRoute })));
+const GroupsRoute = lazy(() => routeLoaders.groups().then((m) => ({ default: m.GroupsRoute })));
+const GroupRoomRoute = lazy(() => routeLoaders.groupRoom().then((m) => ({ default: m.GroupRoomRoute })));
+const AgentsRoute = lazy(() => routeLoaders.agents().then((m) => ({ default: m.AgentsRoute })));
+const SkillsRoute = lazy(() => routeLoaders.skills().then((m) => ({ default: m.SkillsRoute })));
+const ModelsRoute = lazy(() => routeLoaders.models().then((m) => ({ default: m.ModelsRoute })));
+const VoiceRoute = lazy(() => routeLoaders.voice().then((m) => ({ default: m.VoiceRoute })));
+const BackupRoute = lazy(() => routeLoaders.backup().then((m) => ({ default: m.BackupRoute })));
+const ConfigMigrationRoute = lazy(() => routeLoaders.configMigration().then((m) => ({ default: m.ConfigMigrationRoute })));
+const McpRoute = lazy(() => routeLoaders.mcp().then((m) => ({ default: m.McpRoute })));
+const ProfilesRoute = lazy(() => routeLoaders.profiles().then((m) => ({ default: m.ProfilesRoute })));
+const ProfileBuilderRoute = lazy(() => routeLoaders.profileBuilder().then((m) => ({ default: m.ProfileBuilderRoute })));
+const MemoryRoute = lazy(() => routeLoaders.memory().then((m) => ({ default: m.MemoryRoute })));
+const ExternalMemoryRoute = lazy(() => routeLoaders.externalMemory().then((m) => ({ default: m.ExternalMemoryRoute })));
+const SoulRoute = lazy(() => routeLoaders.soul().then((m) => ({ default: m.SoulRoute })));
+const CronRoute = lazy(() => routeLoaders.cron().then((m) => ({ default: m.CronRoute })));
+const ImOnboardingRoute = lazy(() => routeLoaders.imOnboarding().then((m) => ({ default: m.ImOnboardingRoute })));
+const ConsoleRoute = lazy(() => routeLoaders.console().then((m) => ({ default: m.ConsoleRoute })));
+const HealthRoute = lazy(() => routeLoaders.health().then((m) => ({ default: m.HealthRoute })));
+const AnalyticsRoute = lazy(() => routeLoaders.analytics().then((m) => ({ default: m.AnalyticsRoute })));
+const LogsRoute = lazy(() => routeLoaders.logs().then((m) => ({ default: m.LogsRoute })));
+const DebugRoute = lazy(() => routeLoaders.debug().then((m) => ({ default: m.DebugRoute })));
+const ThemeRoute = lazy(() => routeLoaders.advanced().then((m) => ({ default: m.ThemeRoute })));
+const AdvancedRoute = lazy(() => routeLoaders.advanced().then((m) => ({ default: m.AdvancedRoute })));
+const CodingAgentsRoute = lazy(() => routeLoaders.codingAgents().then((m) => ({ default: m.CodingAgentsRoute })));
+const GuideRoute = lazy(() => routeLoaders.guide().then((m) => ({ default: m.GuideRoute })));
+const OfflineShell = lazy(() => routeLoaders.offlineShell().then((m) => ({ default: m.OfflineShell })));
 
 function NewTaskRedirect() {
   const { search } = useLocation();
@@ -155,6 +158,7 @@ function BackendApp() {
       <CommandPalette />
       <NotificationActivationListener />
       <CronResultNotifier />
+      <GatewayRuntime />
       <KanbanRuntime />
       <PendingMemoryDialogHost />
     </>
@@ -174,16 +178,20 @@ export function App() {
   useEffect(() => {
     if (platform === "web") return;
     const mac = navigator.platform.startsWith("Mac");
-    const onKeyDown = (event: KeyboardEvent) => {
-      const current = store.get(themeAtom).scale;
-      const scale = scaleForShortcut(event, current, mac);
-      if (scale === undefined) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (scale !== current) store.set(themeWriteAtom, { scale });
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    return registerGlobalShortcut({
+      id: "app.interface-scale",
+      priority: 20,
+      capture: true,
+      handler: (event) => {
+        const current = store.get(themeAtom).scale;
+        const scale = scaleForShortcut(event, current, mac);
+        if (scale === undefined) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (scale !== current) store.set(themeWriteAtom, { scale });
+        return true;
+      },
+    });
   }, [platform, store]);
 
   const location = useLocation();

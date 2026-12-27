@@ -97,6 +97,12 @@ export function applyThemeToDOM(config: ThemeConfig) {
   root.setAttribute("data-theme", config.theme);
   root.setAttribute("data-density", config.density);
   root.setAttribute("data-scale", config.scale);
+  // Release any synchronous first-paint background hint set by index.html now
+  // that full theme CSS tokens are active.
+  root.style.removeProperty("background-color");
+  try {
+    globalThis.localStorage?.setItem("hermes-theme-paint", config.theme);
+  } catch {}
 
   const factor = SCALE_FACTORS[config.scale] ?? 1;
   const desktop = (globalThis as unknown as { hermesDesktop?: DesktopZoomBridge })
