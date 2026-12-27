@@ -280,9 +280,15 @@
 }
 
 /* ── Command, reason & policy why line ── */
-.commandBox {
+.commandWrap {
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  overflow: hidden;
+}
+
+.commandBox {
+  position: relative;
   background: var(--h-bg-pane);
   color: var(--h-text);
   font-family: var(--h-font-mono);
@@ -291,6 +297,126 @@
   padding: 8px 12px;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.commandBox[data-collapsed="true"] {
+  overflow: hidden;
+  padding-bottom: 16px;
+}
+
+.commandBox[data-collapsed="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 32px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--h-bg-pane));
+}
+
+.commandBox[data-expanded="true"] {
+  max-height: 400px;
+  overflow-y: auto;
+}
+
+.commandBox span[data-syn="keyword"] {
+  color: var(--cm-syn-keyword);
+}
+
+.commandBox span[data-syn="string"] {
+  color: var(--cm-syn-string);
+}
+
+.commandBox span[data-syn="regexp"] {
+  color: var(--cm-syn-regexp);
+}
+
+.commandBox span[data-syn="comment"] {
+  color: var(--cm-syn-comment);
+  font-style: italic;
+}
+
+.commandBox span[data-syn="function"] {
+  color: var(--cm-syn-function);
+}
+
+.commandBox span[data-syn="number"] {
+  color: var(--cm-syn-number);
+}
+
+.commandBox span[data-syn="constant"] {
+  color: var(--cm-syn-constant);
+}
+
+.commandBox span[data-syn="type"] {
+  color: var(--cm-syn-type);
+}
+
+.commandBox span[data-syn="tag"] {
+  color: var(--cm-syn-tag);
+}
+
+.commandBox span[data-syn="attr"] {
+  color: var(--cm-syn-attr);
+}
+
+.commandBox span[data-syn="operator"] {
+  color: var(--cm-syn-operator);
+}
+
+.commandBox span[data-syn="heading"] {
+  color: var(--cm-syn-heading);
+  font-weight: 600;
+}
+
+.commandBox span[data-syn="link"] {
+  color: var(--cm-syn-link);
+  text-decoration: underline;
+}
+
+.commandBox span[data-syn="strong"] {
+  font-weight: 600;
+}
+
+.commandBox span[data-syn="emphasis"] {
+  font-style: italic;
+}
+
+.commandBox span[data-syn="strikethrough"] {
+  text-decoration: line-through;
+}
+
+.commandBox span[data-syn="invalid"] {
+  color: var(--cm-syn-invalid);
+}
+
+.commandToggleBtn {
+  appearance: none;
+  width: 100%;
+  border: none;
+  border-top: 1px solid var(--h-line-soft);
+  border-radius: 0;
+  background: var(--h-bg-pane);
+  color: var(--h-text-2);
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  font-family: var(--h-font-ui);
+  line-height: 1.4;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  transition:
+    color 0.14s ease,
+    background-color 0.14s ease;
+}
+
+.commandToggleBtn:hover {
+  color: var(--h-text);
+  background: var(--h-fill-subtle);
 }
 
 .reason {

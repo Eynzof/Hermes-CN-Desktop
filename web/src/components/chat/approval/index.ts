@@ -1,5 +1,13 @@
 export { ApprovalCard, saveRuleFeedback, type ApprovalCardProps, type SaveRuleFeedback } from "./approval-card";
 export {
+  ApprovalCommandView,
+  COMMAND_COLLAPSE_CHAR_THRESHOLD,
+  COMMAND_COLLAPSE_LINE_THRESHOLD,
+  COMMAND_COLLAPSED_PREVIEW_LINES,
+  normalizeApprovalCommand,
+  type ApprovalCommandViewProps,
+} from "./approval-command";
+export {
   ApprovalFileDiffView,
   classifyDiffLine,
   parseUnifiedDiffLines,

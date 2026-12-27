@@ -123,6 +123,23 @@
   --hermes-art-surface: #ffffff;
   --hermes-art-tint: #eef0f4;
   --hermes-art-accent: #e06d44;
+
+  /* Shared syntax highlighting palette (light themes: light-modern / light).
+     Consumed by CodeMirror editor, chat Markdown code blocks, and ApprovalCard. */
+  --cm-syn-keyword: color-mix(in srgb, var(--h-color-red-500) 82%, var(--h-text));
+  --cm-syn-string: var(--h-color-green-800);
+  --cm-syn-regexp: var(--h-color-green-800);
+  --cm-syn-comment: var(--h-text-3);
+  --cm-syn-function: color-mix(in srgb, var(--plum) 84%, var(--h-text));
+  --cm-syn-number: var(--h-color-blue-500);
+  --cm-syn-constant: color-mix(in srgb, var(--h-color-blue-500) 85%, var(--h-text));
+  --cm-syn-type: var(--h-color-amber-800);
+  --cm-syn-tag: var(--h-color-green-800);
+  --cm-syn-attr: var(--h-color-persimmon-600);
+  --cm-syn-operator: var(--h-text-2);
+  --cm-syn-heading: var(--h-color-blue-500);
+  --cm-syn-link: var(--h-color-blue-500);
+  --cm-syn-invalid: var(--h-err);
 }
 
 [data-theme="dark"],
@@ -186,4 +203,27 @@
   --hermes-art-surface: #18181b;
   --hermes-art-tint: #27272a;
   --hermes-art-accent: #f0845c;
+
+  /* Shared syntax highlighting palette (dark themes: dark-modern / dark / dracula / catppuccin-mocha). */
+  --cm-syn-keyword: color-mix(in srgb, var(--h-color-red-500) 76%, var(--h-text));
+  --cm-syn-string: color-mix(in srgb, var(--h-color-green-500) 80%, var(--h-text));
+  --cm-syn-regexp: var(--h-color-green-500);
+  --cm-syn-comment: var(--h-text-4);
+  --cm-syn-function: color-mix(in srgb, var(--plum) 88%, var(--h-text));
+  --cm-syn-number: var(--h-color-blue-400);
+  --cm-syn-constant: color-mix(in srgb, var(--h-color-sky-500) 85%, var(--h-text));
+  --cm-syn-type: color-mix(in srgb, var(--h-color-amber-500) 82%, var(--h-text));
+  --cm-syn-tag: var(--h-color-green-500);
+  --cm-syn-attr: color-mix(in srgb, var(--h-color-persimmon-500) 80%, var(--h-text));
+  --cm-syn-operator: var(--h-text-2);
+  --cm-syn-heading: var(--h-color-blue-400);
+  --cm-syn-link: var(--h-color-blue-400);
+  --cm-syn-invalid: var(--h-err);
+}
+
+[data-theme="dracula"],
+[data-theme="catppuccin-mocha"] {
+  --cm-syn-keyword: var(--plum);
+  --cm-syn-function: var(--h-accent);
+  --cm-syn-heading: var(--h-accent);
 }

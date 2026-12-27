@@ -574,7 +574,7 @@
   border: 1px solid var(--h-line-soft);
   border-radius: var(--h-radius-xs);
   background: var(--h-bg-code);
-  color: var(--h-text-2);
+  color: var(--h-text);
   content-visibility: visible !important;
   contain-intrinsic-size: none !important;
 }

@@ -21,6 +21,7 @@ import { isImageReference } from "@/lib/message-images";
 import { remarkSoftBreaks } from "./remark-soft-breaks";
 import { ArtifactCard } from "@/components/artifacts/artifact-card";
 import { splitMarkdownWithArtifacts } from "@/components/artifacts/artifact-detection";
+import { lezerCodeHighlighterPlugin } from "./code-highlight";
 import s from "./markdown-renderer.module.css";
 
 interface MarkdownTextProps {
@@ -92,6 +93,7 @@ const lazyMermaidPlugin: DiagramPlugin = (() => {
 
 const streamdownPlugins = {
   cjk,
+  code: lezerCodeHighlighterPlugin,
   math: createMathPlugin({ singleDollarTextMath: true }),
   mermaid: lazyMermaidPlugin,
 };

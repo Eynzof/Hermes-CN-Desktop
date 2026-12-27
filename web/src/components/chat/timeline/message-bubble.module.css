@@ -53,7 +53,8 @@
 }
 
 .userBubble :global(.shiki),
-.userBubble :global(.shiki span) {
+.userBubble :global(.shiki span),
+.userBubble :global([data-streamdown="code-block-body"] span[data-syn]) {
   background: transparent !important;
   color: var(--h-user-bubble-fg) !important;
 }
