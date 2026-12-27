@@ -78,14 +78,32 @@ pub fn install(app: &App) -> tauri::Result<()> {
             }
         });
 
-    if let Some(icon) = app.default_window_icon().cloned() {
-        builder = builder.icon(icon);
-    } else {
-        log::warn!("No default window icon available for system tray");
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .icon(macos_tray_template_icon())
+            .icon_as_template(true);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(icon) = app.default_window_icon().cloned() {
+            builder = builder.icon(icon);
+        } else {
+            log::warn!("No default window icon available for system tray");
+        }
     }
 
     builder.build(app)?;
     Ok(())
+}
+
+/// macOS 菜单栏专用单色透明模板图标（44×44 `@2x`，18pt 视觉框）。
+/// 配合 `.icon_as_template(true)` 由 macOS 原生按浅/深状态栏自动反色，
+/// 避免直接复用白底 App 图标导致状态栏出现突兀白块。
+#[cfg(target_os = "macos")]
+fn macos_tray_template_icon() -> tauri::image::Image<'static> {
+    tauri::include_image!("icons/tray-macos-template.png")
 }
 
 /// 主窗口什么时候收进托盘的；没收起时是 None。
@@ -221,5 +239,36 @@ mod tests {
         );
         // 已经显示过：之后的焦点变化不再算一次“重新显示”。
         assert_eq!(state.show(t0 + Duration::from_secs(800)), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_tray_template_icon_is_44x44_monochrome_with_transparent_margin() {
+        let icon = macos_tray_template_icon();
+        assert_eq!(icon.width(), 44);
+        assert_eq!(icon.height(), 44);
+        let rgba = icon.rgba();
+        assert_eq!(rgba.len(), 44 * 44 * 4);
+        // 四个外角必须完全透明（无不透明白底方块）。
+        for (x, y) in [(0usize, 0usize), (43, 0), (0, 43), (43, 43)] {
+            let offset = (y * 44 + x) * 4;
+            assert_eq!(rgba[offset + 3], 0, "corner ({x}, {y}) must be transparent");
+        }
+        // 模板图标有效像素必须为纯黑单色（仅靠 alpha 表达轮廓，交给 macOS 自动反色）。
+        let mut opaque_pixels = 0usize;
+        for px in rgba.chunks_exact(4) {
+            if px[3] > 0 {
+                assert_eq!(px[0], 0, "template red channel must be 0");
+                assert_eq!(px[1], 0, "template green channel must be 0");
+                assert_eq!(px[2], 0, "template blue channel must be 0");
+                if px[3] == 255 {
+                    opaque_pixels += 1;
+                }
+            }
+        }
+        assert!(
+            opaque_pixels > 200,
+            "expected visible opaque glyph pixels, got {opaque_pixels}"
+        );
     }
 }
