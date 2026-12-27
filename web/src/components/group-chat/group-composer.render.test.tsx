@@ -151,6 +151,12 @@ describe("群聊输入框的附件（复用普通对话输入框的附件条）"
     expect(within(tray).getByText("截图.png")).toBeTruthy();
   });
 
+  it("工具栏只保留「添加附件」按钮，不再渲染冗余的「添加剪贴板图片」按钮", () => {
+    render(<Harness attachable />);
+    expect(screen.getByRole("button", { name: "添加附件" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "添加剪贴板图片" })).toBeNull();
+  });
+
   it("内核不支持附件时不显示附件按钮", () => {
     render(<Harness attachable={false} />);
     expect(screen.queryByRole("button", { name: "添加附件" })).toBeNull();

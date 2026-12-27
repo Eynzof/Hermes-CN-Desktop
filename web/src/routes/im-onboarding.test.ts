@@ -21,6 +21,7 @@ import {
   statusText,
   uniqueAllowedUserCount,
 } from "./im-onboarding";
+import { DiagnosticAssistant, MessagingTestGuide, SectionTitle } from "./im-onboarding/shared";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -313,4 +314,44 @@ describe("飞书接入状态", () => {
       expect(html.includes("请先完成扫码确认并设置访问策略")).toBe(!ready);
     },
   );
+
+  it("SectionTitle 缺失或非数字编号时不渲染圆形徽章，且向导无装饰性英文大写标签", () => {
+    const withStep = renderToStaticMarkup(createElement(SectionTitle, { num: "[ STEP 02 ]", title: "保存设置", meta: "说明" }));
+    expect(withStep).toContain("<span>2</span>");
+
+    const withoutNum = renderToStaticMarkup(createElement(SectionTitle, { title: "保存前看一眼", meta: "说明" }));
+    expect(withoutNum).not.toContain("<span>");
+    expect(withoutNum).toContain("保存前看一眼");
+
+    const nonNumeric = renderToStaticMarkup(createElement(SectionTitle, { num: "[ REVIEW ]", title: "保存前看一眼", meta: "说明" }));
+    expect(nonNumeric).not.toContain("<span>");
+    expect(nonNumeric).not.toContain("REVIEW");
+
+    const guideHtml = renderToStaticMarkup(
+      createElement(MessagingTestGuide, {
+        result: null,
+        platform: null,
+        platformLoading: false,
+        testPending: false,
+        onTest: () => {},
+        platformLabel: "飞书",
+      }),
+    );
+    expect(guideHtml).not.toContain("LIVE TEST");
+
+    const diagHtml = renderToStaticMarkup(
+      createElement(DiagnosticAssistant, {
+        bundle: buildImDiagnosticBundle({ platform: "feishu", platformInfo: null, configured: {} }),
+        onAskHermes: () => {},
+        asking: false,
+      }),
+    );
+    expect(diagHtml).not.toContain("HERMES CHECK");
+
+    for (const platform of ["feishu", "dingtalk", "wecom", "qqbot", "weixin"] as const) {
+      for (const panel of railPanels(platform)) {
+        expect("eyebrow" in panel).toBe(false);
+      }
+    }
+  });
 });

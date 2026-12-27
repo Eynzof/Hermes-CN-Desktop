@@ -100,8 +100,8 @@ function MigrationPreview({
         会把 <code>{candidate.path}</code> 里的配置复制到桌面端自己的目录，不会覆盖桌面端现有的配置。如果当前档案已经配置过，会导入到一个新档案。
       </p>
       {hasSecrets && (
-        <Alert tone="warning" size="sm">
-          <AlertTriangle size={16} /> 这里包含 <code>.env</code> 或 <code>auth.json</code>，导入后这些密钥只保存在桌面端自己的目录。
+        <Alert tone="warning" size="sm" icon={<AlertTriangle size={16} aria-hidden="true" />}>
+          这里包含 <code>.env</code> 或 <code>auth.json</code>，导入后这些密钥只保存在桌面端自己的目录。
         </Alert>
       )}
       <div className={s.entryList}>

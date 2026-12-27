@@ -15,7 +15,7 @@ import {
 } from "react";
 import { useAtomValue } from "jotai";
 import { Button } from "@hermes/shared-ui";
-import { ArrowUp, AtSign, ImagePlus, Plus, Square, Users } from "lucide-react";
+import { ArrowUp, AtSign, Plus, Square, Users } from "lucide-react";
 import { composerSubmitShortcutAtom } from "@/stores/ui";
 import { composerSubmitShortcutHint, shouldSubmitComposerKey } from "@/lib/composer-submit-shortcut";
 import {
@@ -174,21 +174,6 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
         return;
       }
       fileInput.current?.click();
-    } catch (error) {
-      setAttachError(messageFromError(error));
-    }
-  };
-
-  const attachClipboardImage = async () => {
-    if (!canAttach) return;
-    setAttachError("");
-    try {
-      const file = await readClipboardImageAsFile();
-      if (!file) {
-        setAttachError("剪贴板里没有图片。");
-        return;
-      }
-      addFiles([file]);
     } catch (error) {
       setAttachError(messageFromError(error));
     }
@@ -411,28 +396,16 @@ export const GroupComposer = forwardRef<GroupComposerHandle, GroupComposerProps>
       ) : null}
       <div className={s.footer}>
         {onAttachmentsChange ? (
-          <>
-            <button
-              type="button"
-              className={s.mentionButton}
-              disabled={!canAttach}
-              title="添加附件"
-              aria-label="添加附件"
-              onClick={() => void pickFiles()}
-            >
-              <Plus size={16} />
-            </button>
-            <button
-              type="button"
-              className={s.mentionButton}
-              disabled={!canAttach}
-              title="添加剪贴板图片"
-              aria-label="添加剪贴板图片"
-              onClick={() => void attachClipboardImage()}
-            >
-              <ImagePlus size={16} />
-            </button>
-          </>
+          <button
+            type="button"
+            className={s.mentionButton}
+            disabled={!canAttach}
+            title="添加附件"
+            aria-label="添加附件"
+            onClick={() => void pickFiles()}
+          >
+            <Plus size={16} />
+          </button>
         ) : null}
         <button
           type="button"

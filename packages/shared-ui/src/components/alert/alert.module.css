@@ -70,8 +70,32 @@
   gap: 12px;
 }
 
+.main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  /* Match the first line box height so the icon stays optically centered on
+     single-line alerts and pinned to the first line on wrapped alerts. */
+  height: calc(1em * var(--h-line-height-normal));
+  color: var(--h-alert-fg);
+}
+
+.icon > svg {
+  display: block;
+}
+
 .body {
   min-width: 0;
+  flex: 1;
 }
 
 .title {
@@ -85,6 +109,14 @@
 
 .content {
   color: var(--h-color-fg-muted);
+}
+
+/* Fallback optical alignment if a caller places an SVG icon inline inside children. */
+.content > svg {
+  display: inline-block;
+  vertical-align: -0.22em;
+  margin-right: 4px;
+  flex-shrink: 0;
 }
 
 .alert[data-tone="info"] .content,

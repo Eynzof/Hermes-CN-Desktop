@@ -10,6 +10,7 @@ export interface AlertProps extends Omit<HTMLAttributes<HTMLDivElement>, "title"
   tone?: AlertTone;
   size?: AlertSize;
   layout?: AlertLayout;
+  icon?: ReactNode;
   title?: ReactNode;
   actions?: ReactNode;
   children: ReactNode;
@@ -21,6 +22,7 @@ export const Alert = forwardRef<HTMLDivElement, AlertProps>(function Alert(
     tone = "neutral",
     size = "md",
     layout = "stack",
+    icon,
     title,
     actions,
     children,
@@ -39,10 +41,18 @@ export const Alert = forwardRef<HTMLDivElement, AlertProps>(function Alert(
       data-tone={tone}
       data-size={size}
       data-layout={layout}
+      data-has-icon={icon ? "true" : undefined}
     >
-      <div className={s.body}>
-        {title ? <strong className={s.title}>{title}</strong> : null}
-        <div className={s.content}>{children}</div>
+      <div className={s.main}>
+        {icon ? (
+          <span className={s.icon} aria-hidden="true">
+            {icon}
+          </span>
+        ) : null}
+        <div className={s.body}>
+          {title ? <strong className={s.title}>{title}</strong> : null}
+          <div className={s.content}>{children}</div>
+        </div>
       </div>
       {actions ? <div className={s.actions}>{actions}</div> : null}
     </div>

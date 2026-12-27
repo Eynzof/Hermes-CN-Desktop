@@ -11,11 +11,15 @@
   display: inline-flex;
   align-items: baseline;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   font-size: 13px;
   color: var(--h-text);
 }
 
 .crumbLink {
+  flex-shrink: 0;
   border: none;
   background: transparent;
   color: var(--h-text-3);
@@ -31,10 +35,15 @@
 }
 
 .crumbSep {
+  flex-shrink: 0;
   color: var(--h-text-4);
 }
 
 .crumbCurrent {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 600;
 }
 

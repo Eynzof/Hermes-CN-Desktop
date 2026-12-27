@@ -55,19 +55,6 @@
   color: var(--h-accent-contrast);
 }
 
-/* Flat separator between the scrolling timeline and the composer. */
-.composerArea::before {
-  content: "";
-  position: absolute;
-  bottom: 100%;
-  left: 0;
-  right: 0;
-  height: 20px;
-  pointer-events: none;
-  background: var(--h-bg-pane);
-  z-index: 1;
-}
-
 .approvalCard {
   margin: 16px 0 0;
   border: 1px solid var(--h-color-warning-border);

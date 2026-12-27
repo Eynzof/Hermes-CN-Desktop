@@ -1619,6 +1619,18 @@ button.toolButton:hover:not(:disabled),
   line-height: 1.4;
 }
 
+.modelButton {
+  max-width: min(200px, 32cqw);
+}
+
+.toolButton .modelName {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .sessionWorkspace > span {
   flex-shrink: 1;
 }
@@ -1905,13 +1917,18 @@ button.toolButton:hover:not(:disabled),
     gap: 4px;
   }
 
-  .toolButton {
+  .toolButton:not([data-role="model-picker"]) {
     max-width: none;
     padding: 0 8px;
   }
 
-  .toolButton small,
-  .leftTools > button small {
+  .toolButton[data-role="model-picker"] {
+    max-width: min(200px, 32cqw);
+    padding: 0 8px;
+  }
+
+  .toolButton:not([data-role="model-picker"]) small,
+  .leftTools > button:not([data-role="model-picker"]) small {
     display: none;
   }
 
@@ -1927,14 +1944,29 @@ button.toolButton:hover:not(:disabled),
     padding: 0 4px;
   }
 
-  .toolButton:not(.sessionWorkspace),
+  .toolButton:not(.sessionWorkspace):not([data-role="model-picker"]),
   .leftTools > button[aria-haspopup="menu"] {
     width: var(--composer-tool-height);
     padding: 0;
   }
 
-  .toolButton:not(.sessionWorkspace) span,
+  .toolButton:not(.sessionWorkspace):not([data-role="model-picker"]) span,
   .leftTools > button[aria-haspopup="menu"] span {
+    display: none;
+  }
+
+  .toolButton[data-role="model-picker"] {
+    max-width: min(140px, 32cqw);
+  }
+}
+
+@container hermes-composer (max-width: 440px) {
+  .toolButton[data-role="model-picker"] {
+    width: var(--composer-tool-height);
+    padding: 0;
+  }
+
+  .toolButton[data-role="model-picker"] .modelName {
     display: none;
   }
 }

@@ -101,7 +101,7 @@ export function modelButtonText(
   options: ModelOptionsResult | null,
 ): string {
   if (picker?.sessionModelStatus) return sessionModelLabels[picker.sessionModelStatus];
-  return picker?.selected?.model || options?.model || picker?.label || "切换模型";
+  return picker?.selected?.model || options?.model || picker?.label || "选择模型";
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
