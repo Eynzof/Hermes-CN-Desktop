@@ -126,7 +126,7 @@ function emitChange(): void {
   }
 }
 
-function newFolderId(): string {
+export function newSessionFolderId(): string {
   const random =
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
       ? crypto.randomUUID().replace(/-/g, "").slice(0, 12)
@@ -134,9 +134,17 @@ function newFolderId(): string {
   return `fld_${random}`;
 }
 
-function normalizeFolderName(value: unknown): string {
+function newFolderId(): string {
+  return newSessionFolderId();
+}
+
+export function normalizeSessionFolderName(value: unknown): string {
   if (typeof value !== "string") return "";
   return value.trim().slice(0, MAX_FOLDER_NAME_LEN);
+}
+
+function normalizeFolderName(value: unknown): string {
+  return normalizeSessionFolderName(value);
 }
 
 function normalizeColor(value: unknown): SessionFolderColor {
@@ -767,4 +775,8 @@ export function toggleBookmarkedWorkspace(path: string): string[] {
     return removeBookmarkedWorkspace(clean);
   }
   return addBookmarkedWorkspace(clean);
+}
+
+export function writeSessionGroupingState(state: SessionGroupingStateV1): SessionGroupingStateV1 {
+  return writeState(state);
 }

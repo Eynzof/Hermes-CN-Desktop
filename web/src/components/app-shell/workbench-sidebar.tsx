@@ -76,6 +76,7 @@ import {
   usePendingArchiveQueue,
   type PendingArchiveCommitMeta,
 } from "./use-pending-archive-queue";
+import { useSessionOrganize } from "./use-session-organize";
 import { mergeWorkbenchBotSessions } from "./workbench-bot-sessions";
 import { buildWorkbenchGroupingLists } from "./workbench-grouping-helpers";
 import { WorkbenchSessionRow } from "./workbench-session-row";
@@ -88,7 +89,6 @@ import {
   WorkbenchSidebarOverlays,
   type FolderModalState,
   type SessionContextMenuState,
-  type WorkbenchFeedbackToast,
 } from "./workbench-sidebar-overlays";
 import {
   WORKBENCH_RECENT_LIMIT,
@@ -126,8 +126,6 @@ export function WorkbenchSidebar({
   const [displayMode, setDisplayMode] = useState<WorkbenchDisplayMode>(readWorkbenchDisplayMode);
   const [sortMode, setSortMode] = useState<WorkbenchSortMode>(readWorkbenchSortMode);
   const [grouping, setGrouping] = useState<SessionGroupingStateV1>(readSessionGroupingState);
-  const [feedbackToast, setFeedbackToast] = useState<WorkbenchFeedbackToast | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
 
   const [sessionContextMenu, setSessionContextMenu] =
     useState<SessionContextMenuState | null>(null);
@@ -141,27 +139,6 @@ export function WorkbenchSidebar({
 
   const handleSortModeChange = useCallback((next: WorkbenchSortMode) => {
     setSortMode(writeWorkbenchSortMode(next));
-  }, []);
-
-  const showFeedbackToast = useCallback((text: string, tone: "ok" | "error" = "ok") => {
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = null;
-    }
-    setFeedbackToast({ id: Date.now(), text, tone });
-    toastTimerRef.current = window.setTimeout(
-      () => {
-        setFeedbackToast(null);
-        toastTimerRef.current = null;
-      },
-      tone === "error" ? 4000 : 2400,
-    );
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    };
   }, []);
 
   const includeArchived = statusFilter === "archived";
@@ -396,6 +373,14 @@ export function WorkbenchSidebar({
       }),
     [folderIdOf, grouping, ownerOf, rawNonPinned, rawPinned, sortMode],
   );
+
+  const organize = useSessionOrganize({
+    folders: grouping.folders,
+    uncategorizedSessions: recent,
+    ownerOf,
+    profile,
+  });
+  const { showFeedbackToast } = organize;
 
   const nowMinute = Math.floor(Date.now() / 60_000);
   const now = useMemo(() => new Date(Math.max(Date.now(), nowMinute * 60_000)), [nowMinute]);
@@ -758,6 +743,11 @@ export function WorkbenchSidebar({
             onDropSessionToRecent={(sess) => handleMoveSessionToFolder(sess, null)}
             liveCounts={liveCounts}
             totalSessionCount={sessions.length}
+            uncategorizedCollapsed={organize.uncategorizedCollapsed}
+            onToggleUncategorizedCollapsed={organize.toggleUncategorizedCollapsed}
+            isOrganizing={organize.isAnalyzing}
+            onTriggerOrganize={organize.triggerOrganize}
+            onCancelOrganize={organize.cancelOrganize}
             renderRow={renderRow}
           />
         )}
@@ -789,7 +779,11 @@ export function WorkbenchSidebar({
         deletingFolderSessionCount={deletingFolderSessionCount}
         onSetDeletingFolder={setDeletingFolder}
         onConfirmDeleteFolder={handleConfirmDeleteFolder}
-        feedbackToast={feedbackToast}
+        organizePlan={organize.previewPlan}
+        allFolders={grouping.folders}
+        onCloseOrganizeModal={organize.closePreview}
+        onApplyOrganizePlan={organize.applyPreview}
+        feedbackToast={organize.feedbackToast}
       />
     </aside>
   );

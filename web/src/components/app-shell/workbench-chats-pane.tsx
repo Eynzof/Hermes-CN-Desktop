@@ -54,6 +54,7 @@ import {
   type WorkbenchDragData,
 } from "./workbench-dnd-wrappers";
 import { WorkbenchFolderRow } from "./workbench-folder-row";
+import { UncategorizedDivider } from "./uncategorized-divider";
 import {
   WorkbenchArchivedBanner,
   WorkbenchChatsToolbar,
@@ -113,6 +114,11 @@ export interface WorkbenchChatsPaneProps {
   onDropSessionToRecent: (session: SessionSummary) => void;
   liveCounts: { running: number; needsHuman: number; total: number };
   totalSessionCount: number;
+  uncategorizedCollapsed: boolean;
+  onToggleUncategorizedCollapsed: () => void;
+  isOrganizing: boolean;
+  onTriggerOrganize: () => void;
+  onCancelOrganize: () => void;
   renderRow: (sess: SessionSummary, opts?: RenderRowOptions) => ReactNode;
 }
 
@@ -155,6 +161,11 @@ export function WorkbenchChatsPane({
   onDropSessionToRecent,
   liveCounts,
   totalSessionCount,
+  uncategorizedCollapsed,
+  onToggleUncategorizedCollapsed,
+  isOrganizing,
+  onTriggerOrganize,
+  onCancelOrganize,
   renderRow,
 }: WorkbenchChatsPaneProps) {
   const navigate = useNavigate();
@@ -342,6 +353,19 @@ export function WorkbenchChatsPane({
     () => (recentHasCustomOrder ? new Map() : computeRecentDayBreaks(recent, now)),
     [now, recent, recentHasCustomOrder],
   );
+
+  const uncategorizedAlerts = useMemo(() => {
+    let count = 0;
+    let hasError = false;
+    for (const sess of recent) {
+      const st = visualStateOf(sess).status;
+      if (st === "needs_human" || st === "error") {
+        count += 1;
+        if (st === "error") hasError = true;
+      }
+    }
+    return { count, hasError };
+  }, [recent, visualStateOf]);
 
   const pinnedTopSortableIds = useMemo(
     () =>
@@ -540,32 +564,22 @@ export function WorkbenchChatsPane({
             <DroppableRecentSection activeDrag={activeDrag}>
               {({ isDropTarget: isRecentDropTarget }) => (
                 <section className={s.section} data-group-key={RECENT_GROUP_KEY}>
-                  <div className={s.sectionHeaderRow}>
-                    <h2 className={s.workbenchHeading}>最近对话</h2>
-                    <div className={d.groupHeaderActions}>
-                      {isRecentDropTarget ? (
-                        <span className={d.projectMoveBadge} data-testid="recent-drop-badge">
-                          移出文件夹
-                        </span>
-                      ) : recentHasCustomOrder ? (
-                        <button
-                          type="button"
-                          className={d.sortResetBtn}
-                          onClick={() => onResetGroupOrder(RECENT_GROUP_KEY)}
-                        >
-                          按时间排序
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        className={s.sectionAction}
-                        onClick={() => navigate("/history")}
-                      >
-                        全部历史 ›
-                      </button>
-                    </div>
-                  </div>
-                  {recent.length === 0 ? (
+                  <UncategorizedDivider
+                    collapsed={uncategorizedCollapsed}
+                    count={recent.length}
+                    alertCount={uncategorizedAlerts.count}
+                    hasErrorAlert={uncategorizedAlerts.hasError}
+                    isAnalyzing={isOrganizing}
+                    canOrganize={recent.length > 0}
+                    isDropTarget={isRecentDropTarget}
+                    hasCustomOrder={recentHasCustomOrder}
+                    onToggleCollapsed={onToggleUncategorizedCollapsed}
+                    onTriggerOrganize={onTriggerOrganize}
+                    onCancelOrganize={onCancelOrganize}
+                    onNewChat={() => navigate("/")}
+                    onResetOrder={() => onResetGroupOrder(RECENT_GROUP_KEY)}
+                  />
+                  {uncategorizedCollapsed ? null : recent.length === 0 ? (
                     pinnedTopItems.length === 0 && active.length === 0 ? (
                       <div className={s.empty}>还没有对话</div>
                     ) : null

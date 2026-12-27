@@ -701,6 +701,26 @@
   color: var(--h-color-danger-fg);
 }
 
+.feedbackToastAction {
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  font-family: var(--h-font-cn);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.feedbackToastAction:hover {
+  background: var(--h-fill-subtle);
+}
+
 .srOnly {
   position: absolute;
   width: 1px;
