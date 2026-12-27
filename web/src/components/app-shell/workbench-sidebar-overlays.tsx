@@ -33,6 +33,7 @@ export interface WorkbenchFeedbackToast {
 export interface WorkbenchSidebarOverlaysProps {
   sessionContextMenu: SessionContextMenuState | null;
   ctxSessionBusy: boolean;
+  ctxBotChat?: { onHide: () => void; onManage: () => void };
   pinnedSessionIds: ReadonlySet<string>;
   folderTargets: SessionFolderMoveTarget[];
   folderIdOf: (sess: SessionSummary) => string | null;
@@ -61,6 +62,7 @@ export interface WorkbenchSidebarOverlaysProps {
 export function WorkbenchSidebarOverlays({
   sessionContextMenu,
   ctxSessionBusy,
+  ctxBotChat,
   pinnedSessionIds,
   folderTargets,
   folderIdOf,
@@ -117,6 +119,7 @@ export function WorkbenchSidebarOverlays({
           onCreateFolderAndMove={() =>
             onSetFolderModalState({ mode: "create", moveSessionAfterCreate: ctxSession })
           }
+          botChat={ctxBotChat}
         />
       ) : null}
 

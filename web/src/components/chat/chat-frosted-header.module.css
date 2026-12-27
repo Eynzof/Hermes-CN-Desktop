@@ -62,6 +62,10 @@
   overflow: hidden;
 }
 
+.titleGroup[data-bot-identity="true"] {
+  align-items: center;
+}
+
 .title {
   flex: 0 1 auto;
   min-width: 0;

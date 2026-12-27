@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   AiTurboIcon,
@@ -18,6 +18,8 @@ import s from "./chat-frosted-header.module.css";
 export interface ChatFrostedHeaderProps {
   title: string;
   sub?: string;
+  /** Optional lightweight Bot identity strip rendered in place of the plain title/sub. */
+  botIdentity?: ReactNode;
   /** When true, PreviewRail occupies the right edge so the floating global toolbar sits above it. */
   previewOpen: boolean;
   previewToggleTitle: string;
@@ -40,6 +42,7 @@ export interface ChatFrostedHeaderProps {
 export function ChatFrostedHeader({
   title,
   sub,
+  botIdentity,
   previewOpen,
   previewToggleTitle,
   subagentActive,
@@ -156,15 +159,22 @@ export function ChatFrostedHeader({
     >
       <div className={s.backdrop} aria-hidden="true" />
       <div className={s.inner}>
-        <div className={s.titleGroup}>
-          <h1 className={s.title} title={title}>
-            {title}
-          </h1>
-          {sub ? (
-            <span className={s.sub} title={sub}>
-              {sub}
-            </span>
-          ) : null}
+        <div
+          className={s.titleGroup}
+          data-bot-identity={botIdentity ? "true" : undefined}
+        >
+          {botIdentity ?? (
+            <>
+              <h1 className={s.title} title={title}>
+                {title}
+              </h1>
+              {sub ? (
+                <span className={s.sub} title={sub}>
+                  {sub}
+                </span>
+              ) : null}
+            </>
+          )}
         </div>
 
         <div className={s.actions} data-no-drag>

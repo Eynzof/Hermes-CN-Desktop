@@ -1,0 +1,194 @@
+/* Lightweight Bot identity strip inside ChatFrostedHeader.
+   Token-driven for light & dark parity, strict 4px spatial grid, zero green buttons. */
+
+.bar {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  -webkit-app-region: no-drag;
+}
+
+.identityBtn {
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px 0 4px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: color-mix(in srgb, var(--h-bg-elevated) 92%, transparent);
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.identityBtn:hover,
+.identityBtn[data-state="open"] {
+  background: var(--h-fill-subtle);
+  border-color: var(--h-line-strong);
+}
+
+.identityBtn:focus-visible {
+  outline: var(--h-focus-outline);
+  outline-offset: -1px;
+}
+
+.avatarWrap {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--h-radius-sm);
+  overflow: hidden;
+}
+
+.name {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--h-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--h-text-3);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.handle,
+.kind {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sep {
+  flex: 0 0 auto;
+  color: var(--h-text-4);
+}
+
+.profilePill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-chip);
+  color: var(--h-text-2);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.pillText,
+.btnText {
+  display: inline-block;
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
+  text-box: trim-both cap alphabetic;
+}
+
+.chevron {
+  flex: 0 0 auto;
+  color: var(--h-text-3);
+}
+
+.actionBtn {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: color-mix(in srgb, var(--h-bg-elevated) 92%, transparent);
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.actionBtn:hover {
+  background: var(--h-fill-subtle);
+  border-color: var(--h-line-strong);
+  color: var(--h-text);
+}
+
+.actionBtn:focus-visible {
+  outline: var(--h-focus-outline);
+  outline-offset: -1px;
+}
+
+.manageLink {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-md);
+  background: transparent;
+  color: var(--h-text-3);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.manageLink:hover {
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
+
+.manageLink:focus-visible {
+  outline: var(--h-focus-outline);
+  outline-offset: -1px;
+}
+
+.actionIcon {
+  flex: 0 0 auto;
+  color: currentColor;
+}
+
+@media (max-width: 960px) {
+  .profilePill {
+    display: none;
+  }
+}
+
+@media (max-width: 800px) {
+  .meta {
+    display: none;
+  }
+}

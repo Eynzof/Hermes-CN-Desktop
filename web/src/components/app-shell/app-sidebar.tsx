@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
-import { useAgents } from "@/hooks/use-agents";
-import { isAgentChatActive } from "@/components/bots/agent-roster-section";
 import { useActiveTopTab } from "./use-active-top-tab";
 import { WorkbenchRailNav } from "./workbench-rail-nav";
 import { WorkbenchSidebar } from "./workbench-sidebar";
@@ -14,7 +12,6 @@ import s from "./app-shell.module.css";
 export function AppSidebar() {
   const location = useLocation();
   const activeTab = useActiveTopTab();
-  const { agents } = useAgents();
 
   const [manualRailView, setManualRailView] = useState<WorkbenchRailView | null>(null);
 
@@ -22,18 +19,11 @@ export function AppSidebar() {
     setManualRailView(null);
   }, [location.pathname, location.search]);
 
-  const activeSessionId = location.pathname.startsWith("/tasks/")
-    ? decodeURIComponent(location.pathname.slice("/tasks/".length))
-    : null;
-
   const routeRailView = useMemo<WorkbenchRailView>(() => {
     if (location.pathname.startsWith("/agents")) return "agents";
     if (location.pathname.startsWith("/groups")) return "groups";
-    if (activeSessionId && agents.some((agent) => isAgentChatActive(agent, activeSessionId))) {
-      return "agents";
-    }
     return "chats";
-  }, [activeSessionId, agents, location.pathname]);
+  }, [location.pathname]);
 
   const activeRailView = manualRailView ?? routeRailView;
 

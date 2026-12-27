@@ -14,6 +14,8 @@ import {
   CtrlPlusIcon,
   DocDownloadIcon,
   DocFolderMoveIcon,
+  NavAgentIcon,
+  UiEyeOffIcon,
 } from "@hermes/icons";
 import type { SessionFolderColor } from "@/lib/session-folders";
 import s from "./session-actions.module.css";
@@ -222,6 +224,11 @@ export interface SessionRowMenuProps {
   currentFolderId?: string | null;
   onMoveToFolder?: (folderId: string | null) => void;
   onCreateFolderAndMove?: () => void;
+  /** Present when the row is a Bot canonical chat: hides fork/rename/delete and exposes hide/manage actions. */
+  botChat?: {
+    onHide: () => void;
+    onManage: () => void;
+  };
 }
 
 export function SessionRowMenuItems({
@@ -244,6 +251,7 @@ export function SessionRowMenuItems({
   currentFolderId,
   onMoveToFolder,
   onCreateFolderAndMove,
+  botChat,
   wrapClose,
 }: SessionRowMenuProps & { wrapClose: (node: ReactNode) => ReactNode }) {
   const destructiveDisabled = Boolean(disabled || busy);
@@ -255,16 +263,20 @@ export function SessionRowMenuItems({
           {pinned ? "取消置顶" : "置顶"}
         </button>,
       )}
-      {wrapClose(
-        <button type="button" onClick={onRename} role="menuitem" disabled={destructiveDisabled}>
-          <ChatEditIcon size={12} /> 重命名
-        </button>,
-      )}
-      {wrapClose(
-        <button type="button" onClick={onBranch} role="menuitem" disabled={destructiveDisabled}>
-          <ChatForkIcon size={12} /> 分叉
-        </button>,
-      )}
+      {!botChat
+        ? wrapClose(
+            <button type="button" onClick={onRename} role="menuitem" disabled={destructiveDisabled}>
+              <ChatEditIcon size={12} /> 重命名
+            </button>,
+          )
+        : null}
+      {!botChat
+        ? wrapClose(
+            <button type="button" onClick={onBranch} role="menuitem" disabled={destructiveDisabled}>
+              <ChatForkIcon size={12} /> 分叉
+            </button>,
+          )
+        : null}
       {onCopySessionId
         ? wrapClose(
             <button type="button" onClick={onCopySessionId} role="menuitem" disabled={disabled}>
@@ -295,27 +307,44 @@ export function SessionRowMenuItems({
           <DocDownloadIcon size={12} /> 导出 JSON
         </button>,
       )}
-      {wrapClose(
-        archived ? (
-          <button type="button" onClick={onUnarchive} role="menuitem" disabled={destructiveDisabled}>
-            <ChatUnarchiveIcon size={12} /> 取消归档
-          </button>
-        ) : (
-          <button type="button" onClick={onArchive} role="menuitem" disabled={destructiveDisabled}>
-            <ChatArchiveIcon size={12} /> 归档
-          </button>
-        ),
-      )}
-      {wrapClose(
-        <button
-          type="button"
-          onClick={onDelete}
-          role="menuitem"
-          data-tone="danger"
-          disabled={destructiveDisabled}
-        >
-          <ChatDeleteIcon size={12} /> 删除
-        </button>,
+      {botChat ? (
+        <>
+          {wrapClose(
+            <button type="button" onClick={botChat.onManage} role="menuitem" disabled={disabled}>
+              <NavAgentIcon size={12} /> 管理智能体
+            </button>,
+          )}
+          {wrapClose(
+            <button type="button" onClick={botChat.onHide} role="menuitem" disabled={destructiveDisabled}>
+              <UiEyeOffIcon size={12} /> 从列表收起
+            </button>,
+          )}
+        </>
+      ) : (
+        <>
+          {wrapClose(
+            archived ? (
+              <button type="button" onClick={onUnarchive} role="menuitem" disabled={destructiveDisabled}>
+                <ChatUnarchiveIcon size={12} /> 取消归档
+              </button>
+            ) : (
+              <button type="button" onClick={onArchive} role="menuitem" disabled={destructiveDisabled}>
+                <ChatArchiveIcon size={12} /> 归档
+              </button>
+            ),
+          )}
+          {wrapClose(
+            <button
+              type="button"
+              onClick={onDelete}
+              role="menuitem"
+              data-tone="danger"
+              disabled={destructiveDisabled}
+            >
+              <ChatDeleteIcon size={12} /> 删除
+            </button>,
+          )}
+        </>
       )}
     </>
   );

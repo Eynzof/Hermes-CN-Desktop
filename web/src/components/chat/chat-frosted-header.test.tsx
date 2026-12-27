@@ -114,4 +114,67 @@ describe("ChatFrostedHeader + ShellFloatingToolbar top-right order", () => {
     expect(header.getAttribute("data-preview-open")).toBe("false");
     expect(header.getAttribute("data-right-pane-open")).toBe("true");
   });
+
+  it("does NOT render a Bot identity strip on regular sessions, and renders botIdentity when provided", () => {
+    const { rerender } = render(
+      <MemoryRouter initialEntries={["/tasks/s-regular"]}>
+        <ShellToolbarSlotProvider>
+          <ShellFloatingToolbar />
+          <ChatFrostedHeader
+            title="普通任务会话"
+            previewOpen={false}
+            previewToggleTitle="预览面板"
+            subagentActive={0}
+            onTogglePreview={vi.fn()}
+            sessionYolo={{
+              sessionYolo: false,
+              globalYolo: false,
+              busy: false,
+              unsupported: false,
+              onToggle: vi.fn(),
+              onOpenGlobalSettings: vi.fn(),
+            }}
+            conversationWidthMode="large"
+            onConversationWidthChange={vi.fn()}
+            checkpointsOpen={false}
+            onToggleCheckpoints={vi.fn()}
+          />
+        </ShellToolbarSlotProvider>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByRole("heading", { name: "普通任务会话" })).toBeTruthy();
+    expect(screen.queryByTestId("bot-chat-identity-bar")).toBeNull();
+
+    rerender(
+      <MemoryRouter initialEntries={["/tasks/bot-memo-2?profile=memo"]}>
+        <ShellToolbarSlotProvider>
+          <ShellFloatingToolbar />
+          <ChatFrostedHeader
+            title="备忘官"
+            botIdentity={<div data-testid="bot-chat-identity-bar">备忘官 · @memo</div>}
+            previewOpen={false}
+            previewToggleTitle="预览面板"
+            subagentActive={0}
+            onTogglePreview={vi.fn()}
+            sessionYolo={{
+              sessionYolo: false,
+              globalYolo: false,
+              busy: false,
+              unsupported: false,
+              onToggle: vi.fn(),
+              onOpenGlobalSettings: vi.fn(),
+            }}
+            conversationWidthMode="large"
+            onConversationWidthChange={vi.fn()}
+            checkpointsOpen={false}
+            onToggleCheckpoints={vi.fn()}
+          />
+        </ShellToolbarSlotProvider>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByTestId("bot-chat-identity-bar").textContent).toContain("备忘官");
+    expect(screen.getByTestId("topbar-preview-rail-btn")).toBeTruthy();
+  });
 });

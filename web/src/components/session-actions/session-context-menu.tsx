@@ -139,6 +139,20 @@ export function SessionContextMenu({
               }
             : undefined
         }
+        botChat={
+          menuProps.botChat
+            ? {
+                onHide: () => {
+                  onClose();
+                  menuProps.botChat?.onHide();
+                },
+                onManage: () => {
+                  onClose();
+                  menuProps.botChat?.onManage();
+                },
+              }
+            : undefined
+        }
         wrapClose={(node) => node}
       />
     </div>,

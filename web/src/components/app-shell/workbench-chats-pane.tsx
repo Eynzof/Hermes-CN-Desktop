@@ -34,7 +34,10 @@ import type {
   WorkbenchDisplayMode,
   WorkbenchSortMode,
 } from "@/lib/workbench-view-prefs";
-import type { WorkbenchStatusFilter } from "./workbench-chat-helpers";
+import type {
+  WorkbenchSessionTypeFilter,
+  WorkbenchStatusFilter,
+} from "./workbench-chat-helpers";
 import {
   ACTIVE_GROUP_KEY,
   DroppableRecentSection,
@@ -76,6 +79,8 @@ export interface WorkbenchChatsPaneProps {
   onSearchQueryChange: (value: string) => void;
   statusFilter: WorkbenchStatusFilter;
   onStatusFilterChange: (next: WorkbenchStatusFilter) => void;
+  sessionTypeFilter?: WorkbenchSessionTypeFilter;
+  onSessionTypeFilterChange?: (next: WorkbenchSessionTypeFilter) => void;
   displayMode: WorkbenchDisplayMode;
   onDisplayModeChange: (mode: WorkbenchDisplayMode) => void;
   sortMode: WorkbenchSortMode;
@@ -116,6 +121,8 @@ export function WorkbenchChatsPane({
   onSearchQueryChange,
   statusFilter,
   onStatusFilterChange,
+  sessionTypeFilter,
+  onSessionTypeFilterChange,
   displayMode,
   onDisplayModeChange,
   sortMode,
@@ -355,6 +362,8 @@ export function WorkbenchChatsPane({
         onSearchQueryChange={onSearchQueryChange}
         statusFilter={statusFilter}
         onStatusFilterChange={onStatusFilterChange}
+        sessionTypeFilter={sessionTypeFilter}
+        onSessionTypeFilterChange={onSessionTypeFilterChange}
         displayMode={displayMode}
         onDisplayModeChange={onDisplayModeChange}
         sortMode={sortMode}
@@ -390,6 +399,7 @@ export function WorkbenchChatsPane({
                   onClick={() => {
                     onSearchQueryChange("");
                     onStatusFilterChange("all");
+                    onSessionTypeFilterChange?.("all");
                   }}
                 >
                   重置

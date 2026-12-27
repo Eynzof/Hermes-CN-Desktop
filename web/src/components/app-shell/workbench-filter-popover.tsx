@@ -12,7 +12,10 @@ import type {
   WorkbenchDisplayMode,
   WorkbenchSortMode,
 } from "@/lib/workbench-view-prefs";
-import type { WorkbenchStatusFilter } from "./workbench-chat-helpers";
+import type {
+  WorkbenchSessionTypeFilter,
+  WorkbenchStatusFilter,
+} from "./workbench-chat-helpers";
 import s from "./workbench-filter-popover.module.css";
 
 export interface WorkbenchFilterPopoverProps {
@@ -22,8 +25,19 @@ export interface WorkbenchFilterPopoverProps {
   onSortModeChange: (mode: WorkbenchSortMode) => void;
   statusFilter: WorkbenchStatusFilter;
   onStatusFilterChange: (filter: WorkbenchStatusFilter) => void;
+  sessionTypeFilter?: WorkbenchSessionTypeFilter;
+  onSessionTypeFilterChange?: (filter: WorkbenchSessionTypeFilter) => void;
   liveCounts: { running: number; needsHuman: number; total: number };
 }
+
+const SESSION_TYPE_OPTIONS: ReadonlyArray<{
+  id: WorkbenchSessionTypeFilter;
+  label: string;
+}> = [
+  { id: "all", label: "全部" },
+  { id: "regular", label: "普通" },
+  { id: "bot", label: "智能体" },
+];
 
 const STATUS_OPTIONS: ReadonlyArray<{
   id: Exclude<WorkbenchStatusFilter, "archived">;
@@ -41,6 +55,8 @@ export function WorkbenchFilterPopover({
   onSortModeChange,
   statusFilter,
   onStatusFilterChange,
+  sessionTypeFilter = "all",
+  onSessionTypeFilterChange,
   liveCounts,
 }: WorkbenchFilterPopoverProps) {
   const navigate = useNavigate();
@@ -49,7 +65,8 @@ export function WorkbenchFilterPopover({
   const hasNonDefaultSetting =
     displayMode !== "standard" ||
     sortMode !== "manual" ||
-    statusFilter !== "all";
+    statusFilter !== "all" ||
+    sessionTypeFilter !== "all";
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -136,6 +153,28 @@ export function WorkbenchFilterPopover({
               </button>
             </div>
           </div>
+
+          {onSessionTypeFilterChange ? (
+            <div className={s.row}>
+              <span className={s.rowLabel}>会话类型</span>
+              <div className={s.segmented} role="radiogroup" aria-label="会话类型">
+                {SESSION_TYPE_OPTIONS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={sessionTypeFilter === item.id}
+                    className={s.segBtn}
+                    data-active={sessionTypeFilter === item.id ? "true" : undefined}
+                    data-session-type={item.id}
+                    onClick={() => onSessionTypeFilterChange(item.id)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
 
           <div className={s.statusSection}>
             <span className={s.rowLabel}>状态筛选</span>
