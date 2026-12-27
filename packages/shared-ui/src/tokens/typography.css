@@ -31,3 +31,15 @@
     Menlo, Monaco, Consolas, "DejaVu Sans Mono", "Liberation Mono", "Courier New",
     "HarmonyOS Sans SC", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", monospace;
 }
+
+/* On macOS, native SF Pro + PingFang SC renders crisper with zero startup cost
+   and avoids fetching/decoding the 8.3 MiB bundled HarmonyOS Sans WOFF2 files.
+   Windows and Linux retain the unmodified bundled HarmonyOS Sans SC per license. */
+:root[data-hermes-host-os="macos"],
+body[data-hermes-host-os="macos"] {
+  --h-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+    "Hiragino Sans GB", system-ui, sans-serif;
+  --h-font-cn: var(--h-font-ui);
+  --h-font-mono: "SF Mono", Menlo, Monaco, Consolas, "PingFang SC",
+    "Hiragino Sans GB", monospace;
+}

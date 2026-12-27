@@ -8,3 +8,12 @@
   --h-ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --h-ease-emphasized: cubic-bezier(0.2, 0, 0, 1.08);
 }
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --h-duration-instant: 0.01ms;
+    --h-duration-fast: 0.01ms;
+    --h-duration-normal: 0.01ms;
+    --h-duration-slow: 0.01ms;
+  }
+}

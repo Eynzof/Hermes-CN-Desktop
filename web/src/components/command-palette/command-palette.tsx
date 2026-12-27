@@ -140,18 +140,6 @@ function useCommandPaletteFileCandidates(
 
 export function CommandPalette() {
   const [open, setOpen] = useAtom(commandPaletteOpenAtom);
-  const [search, setSearch] = useState("");
-  const inputRef = useRef<HTMLInputElement>(null);
-  const navigate = useNavigate();
-  const sessionsQuery = useSessions(200, 0);
-  const skillsQuery = useSkills();
-  const artifactCapabilities = useArtifactCapabilities();
-  const artifactsQuery = useArtifactsList(
-    { q: search.trim() || undefined, limit: 24 },
-    { enabled: open && artifactCapabilities.artifactsSupported },
-  );
-  const projects = useWorkspaceProjects();
-  const { files, fetching: filesFetching } = useCommandPaletteFileCandidates(open, search, projects);
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
@@ -169,14 +157,30 @@ export function CommandPalette() {
     return () => window.removeEventListener("keydown", handler);
   }, [open, setOpen]);
 
+  // Keep the query-bearing palette body unmounted while closed so cold start
+  // never eagerly fetches 200 sessions, skills, and artifact capabilities.
+  if (!open) return null;
+  return <CommandPaletteBody onOpenChange={setOpen} />;
+}
+
+function CommandPaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }) {
+  const [search, setSearch] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const navigate = useNavigate();
+  const sessionsQuery = useSessions(200, 0);
+  const skillsQuery = useSkills();
+  const artifactCapabilities = useArtifactCapabilities();
+  const artifactsQuery = useArtifactsList(
+    { q: search.trim() || undefined, limit: 24 },
+    { enabled: artifactCapabilities.artifactsSupported },
+  );
+  const projects = useWorkspaceProjects();
+  const { files, fetching: filesFetching } = useCommandPaletteFileCandidates(true, search, projects);
+
   useEffect(() => {
-    if (!open) {
-      setSearch("");
-      return;
-    }
     const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
     return () => window.cancelAnimationFrame(frame);
-  }, [open]);
+  }, []);
 
   const items = useMemo(
     () => buildCommandPaletteItems({
@@ -201,7 +205,7 @@ export function CommandPalette() {
     [items, search],
   );
 
-  const close = () => setOpen(false);
+  const close = () => onOpenChange(false);
 
   const runItem = async (item: CommandPaletteItem) => {
     close();
@@ -232,7 +236,7 @@ export function CommandPalette() {
   ].filter(Boolean).join("、");
 
   return (
-    <Dialog.Root open={open} onOpenChange={setOpen}>
+    <Dialog.Root open onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className={s.overlay} />
         <Dialog.Content

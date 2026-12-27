@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ChatSessionRuntime } from "@/stores/chat";
 import { STALL_WATCHDOG_THRESHOLD_MS, streamSilenceMs } from "@/lib/session-activity";
 
@@ -15,42 +15,41 @@ export interface StallState {
 /**
  * Task-level stall watchdog, independent of the connection heartbeat.
  *
- * The gateway WS heartbeat (`gateway-client.ts`) only proves the
- * desktop↔gateway socket is alive — it keeps getting pong-equivalent frames
- * even while the agent turn is wedged on a dead model-provider call, so the
- * elapsed timer ticks up forever with no progress. This hook watches the time
- * since the backend last sent *anything* for the running turn and flips
- * `isStalled` once it crosses the threshold, letting the UI surface a notice
- * and an interrupt/retry affordance.
- *
- * The clock resets automatically the moment any backend event arrives (every
- * applied gateway event bumps `runtime.lastActivityAt`), so a turn that
- * recovers clears the stall on its own.
+ * Reads the latest `runtime` via ref inside a steady 2s timer instead of
+ * depending on `runtime.lastActivityAt` (which bumps on every streaming frame),
+ * avoiding synchronous double-renders and `setInterval` churn during 60 FPS
+ * token streaming. Only triggers React state updates when the stall banner is
+ * visible or transitioning out of a stalled state.
  */
 export function useStallWatchdog(
   runtime: ChatSessionRuntime | undefined,
   thresholdMs: number = STALL_WATCHDOG_THRESHOLD_MS,
 ): StallState {
-  const [silenceMs, setSilenceMs] = useState(() => streamSilenceMs(runtime) ?? 0);
+  const runtimeRef = useRef(runtime);
+  runtimeRef.current = runtime;
 
   const running = streamSilenceMs(runtime) !== null;
-  // Depend on the stable activity markers (not the runtime object identity,
-  // which changes on every delta) so the interval is only re-armed when the
-  // turn starts/stops or the backend speaks — not on every token.
-  const lastActivityAt = runtime?.lastActivityAt;
   const turnStartedAt = runtime?.turnStartedAt;
+
+  const [silenceMs, setSilenceMs] = useState(() => {
+    const initial = streamSilenceMs(runtime) ?? 0;
+    return initial >= thresholdMs ? initial : 0;
+  });
 
   useEffect(() => {
     if (!running) {
-      setSilenceMs(0);
+      setSilenceMs((prev) => (prev === 0 ? prev : 0));
       return;
     }
-    const update = () => setSilenceMs(streamSilenceMs(runtime) ?? 0);
-    update();
-    const id = window.setInterval(update, TICK_MS);
+    const evaluate = () => {
+      const current = streamSilenceMs(runtimeRef.current) ?? 0;
+      const reported = current >= thresholdMs ? current : 0;
+      setSilenceMs((prev) => (prev === reported ? prev : reported));
+    };
+    evaluate();
+    const id = window.setInterval(evaluate, TICK_MS);
     return () => window.clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [running, lastActivityAt, turnStartedAt]);
+  }, [running, turnStartedAt, thresholdMs]);
 
   return { isStalled: running && silenceMs >= thresholdMs, silenceMs };
 }

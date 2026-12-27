@@ -156,8 +156,8 @@ pnpm tauri:build:debug     # Debug：带调试信息的 .app / .dmg
 
 ### Gateway transport
 
-唯一传输是 **JSON-RPC over WebSocket（官方 `/api/ws`）**，与 Core 官方桌面端架构一致；SSE+POST 旧路径（P-009）已删。
-`gateway-client.ts` 负责协议层与重连编排：1→15s 指数退避、唤醒/online/visibility 触发、重连后 `session.resume`；**对齐官方桌面端不主动发 synthetic ping**，半开连接靠 close/error + RPC 超时 + OS 唤醒兜底。`gateway-socket-path.ts` 在原生 WebSocket 和 Rust 中继之间选择（`?wspath=` query > `HERMES_WS_PATH_LEARNED` 学习值 > 默认 native 自动回退 relay）；打包态 webview 拦 `ws://` 时回退到 `ws_proxy.rs`，线协议仍是 `/api/ws` 不变。详见 `docs/gateway-connection-overhaul.md`。
+唯一传输是 JSON-RPC over WebSocket（官方 `/api/ws`），与 Core 官方桌面端架构一致；SSE+POST 旧路径（P-009）已删。
+`gateway-client.ts` 负责协议层与重连编排：1→15s 指数退避、唤醒/online/visibility 触发、重连后 `session.resume`；**对齐官方桌面端不主动发 synthetic ping**，半开连接靠 close/error + RPC 超时 + Rust 原生休眠唤醒事件（`system_resume.rs`）兜底。`gateway-socket-path.ts` 在原生 WebSocket 和 Rust 中继之间选择（`?wspath=` query > `HERMES_WS_PATH_LEARNED` 学习值 > 平台默认：稳定性优先，Tauri 桌面端默认走 Rust 中继 `ws_proxy.rs`，Web/Dev 默认原生 WS 并支持自动回退 relay），线协议始终是 `/api/ws` 不变。详见 `docs/gateway-connection-overhaul.md`。
 
 ## 不要做的事
 

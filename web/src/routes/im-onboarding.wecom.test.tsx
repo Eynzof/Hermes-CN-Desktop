@@ -287,6 +287,7 @@ describe("群聊开关、配对审批与放开提醒", () => {
   it("未配置凭据前勾选群聊开关会随后续手填保存一并提交 WECOM_GROUP_POLICY=open", async () => {
     open();
     const toggle = (await screen.findByRole("checkbox", { name: /允许在群聊中/ })) as HTMLInputElement;
+    await waitFor(() => expect(toggle.disabled).toBe(false));
     expect(toggle.checked).toBe(false);
     expect(screen.getAllByText(/群聊仅支持被动回复/).length).toBeGreaterThan(0);
 
@@ -326,6 +327,7 @@ describe("群聊开关、配对审批与放开提醒", () => {
     });
     open();
     const toggle = (await screen.findByRole("checkbox", { name: /允许在群聊中/ })) as HTMLInputElement;
+    await waitFor(() => expect(toggle.disabled).toBe(false));
     expect(toggle.checked).toBe(false);
     fireEvent.click(toggle);
 

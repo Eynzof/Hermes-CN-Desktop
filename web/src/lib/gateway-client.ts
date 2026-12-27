@@ -99,7 +99,7 @@ export class GatewayClient {
   private pending = new Map<string, PendingRequest>();
   private nextId = 1;
   private lateReceipts = new EventTarget();
-  private abortConnect: (() => void) | null = null;
+  private abortConnect: ((reason?: string, state?: ConnectionState) => void) | null = null;
   /** 服务端请求（新内核）：按 id 记着还没答完的，撤回和断线回放都按它对。 */
   private openServerRequests = new Map<string, OpenServerRequest>();
   /**
@@ -214,8 +214,8 @@ export class GatewayClient {
         this.setState(state);
         reject(err);
       };
-      const abortConnect = () => {
-        settleConnectError(new Error("WebSocket closed"), "idle");
+      const abortConnect = (reason = "WebSocket closed", state: ConnectionState = "idle") => {
+        settleConnectError(new Error(reason), state);
       };
       const rejectPending = (message: string) => {
         this.pending.forEach(({ reject: rej, timer }) => {
@@ -679,8 +679,13 @@ export class GatewayClient {
     const hadInflight = this.connectPromise !== null;
 
     if (hadSocket || hadInflight) {
+      const abort = this.abortConnect;
+      this.abortConnect = null;
       this.ws = null;
       this.connectPromise = null;
+      // Settle any in-flight connect() / pre-dispatch request() waiters so
+      // wake/forceReconnect during CONNECTING never strands callers forever.
+      abort?.("WebSocket connection lost", "closed");
       // 拒绝挂在旧 socket 上的 RPC——不然要等 120s RPC timeout，UI 卡住。
       this.pending.forEach(({ reject, timer }) => {
         clearTimeout(timer);

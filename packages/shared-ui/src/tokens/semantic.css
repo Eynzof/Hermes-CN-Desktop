@@ -35,11 +35,12 @@
   --h-color-accent-soft: var(--h-accent-soft);
   --h-color-accent-border: var(--h-accent-border);
 
-  /* PrimeAPP status contract: green = normal, yellow = attention/info,
-     red = error/danger. Structural UI remains black / white / grey. */
+  /* Operational status contract: green = normal, amber = warning/attention,
+     red = error/danger, blue = informational notice. Structural UI remains achromatic. */
   --h-status-success: var(--h-ok);
   --h-status-warning: var(--h-warn);
   --h-status-danger: var(--h-err);
+  --h-status-info: var(--h-info);
 
   --h-color-success-bg: var(--h-ok-soft);
   --h-color-success-fg: var(--h-status-success);
@@ -55,7 +56,7 @@
   --h-color-danger-border: var(--h-err-border);
 
   --h-color-info-bg: var(--h-info-soft);
-  --h-color-info-fg: var(--h-status-warning);
+  --h-color-info-fg: var(--h-status-info);
   --h-color-info-border: var(--h-info-border);
 
   /* Depth is expressed by restrained surface layers and tokenized subtle shadows. */

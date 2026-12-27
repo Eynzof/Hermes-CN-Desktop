@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { useAtom, useAtomValue } from "jotai";
 import {
   FileText,
@@ -22,9 +23,12 @@ import { useConfirm } from "@/lib/use-confirm";
 import { WebPreviewTab } from "./web-preview-tab";
 import { FilePreviewTab } from "./file-preview-tab";
 import { ReviewTab } from "./review-tab";
-import { TerminalTab } from "./terminal-tab";
 import { LogsTab } from "./logs-tab";
 import { ArtifactsTab } from "./artifacts-tab";
+
+const TerminalTab = lazy(() =>
+  import("./terminal-tab").then((m) => ({ default: m.TerminalTab })),
+);
 import { PanelResizeHandle, usePanelWidth } from "../panel-resize";
 import { runtime } from "@/lib/runtime";
 import s from "./preview-rail.module.css";
@@ -126,7 +130,11 @@ export function PreviewRail({ sessionId, workspaceRoot, active, onSelect, onClos
         {!remote && active === "review" ? (
           <ReviewTab workspaceRoot={workspaceRoot} active={active === "review"} />
         ) : null}
-        {!remote && active === "terminal" ? <TerminalTab /> : null}
+        {!remote && active === "terminal" ? (
+          <Suspense fallback={<div className={s.empty}>正在加载终端…</div>}>
+            <TerminalTab />
+          </Suspense>
+        ) : null}
         {active === "logs" ? <LogsTab /> : null}
         {active === "artifacts" ? <ArtifactsTab sessionId={sessionId} /> : null}
       </div>

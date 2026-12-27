@@ -1,23 +1,19 @@
 import type { GatewayEvent } from "@hermes/protocol";
+import { normalizeCliThinkingProgress } from "@/lib/reasoning-filter";
 
 /**
- * Coalesce streaming `message.delta` events into one apply per animation frame.
+ * Coalesce streaming text deltas (`message.delta`, `reasoning.delta`,
+ * `thinking.delta`) into one apply per animation frame.
  *
- * Each gateway `message.delta` triggers a Jotai write and a full re-parse of the
- * growing assistant markdown (`<Streamdown>` + KaTeX/mermaid/rehype). At token
- * speed that re-renders dozens of times a second, which is what makes long
- * answers feel choppy in the desktop app compared to the CLI (which just
- * line-buffers prints). Buffering the pure-text deltas that arrive within a
- * single frame and applying their concatenation once collapses N re-renders per
- * frame down to one, with no change to the reducer.
- *
- * Ordering guarantees:
- *  - Only plain-text deltas (a string `payload.text`, no image fields) are
- *    buffered. Any other event — including a delta that also carries images —
- *    first flushes the buffered text, then applies as-is, so nothing is
- *    reordered or dropped.
- *  - `message.complete` / `message.start` / `error` are non-delta events, so the
- *    final tokens of a turn are always flushed before the turn closes.
+ * Ordering & sequence integrity guarantees:
+ *  - Only pure-text deltas (string `payload.text`, no image fields, and for
+ *    reasoning/thinking deltas no CLI progress spinner text) are buffered.
+ *  - Switching event type (e.g. reasoning -> message), switching `turn_id`,
+ *    mixing numbered and unnumbered events, or encountering any non-contiguous
+ *    `session_seq` (`seq !== prev.lastSeq + 1`) flushes the previous batch
+ *    first so sequence gaps are never masked and interleaving order is exact.
+ *  - Any non-buffered event (`message.complete`, `tool.start`, `error`, etc.)
+ *    flushes buffered text before applying as-is.
  */
 type ApplyFn = (event: GatewayEvent) => void;
 
@@ -33,19 +29,38 @@ export interface DeltaCoalescer {
   flush: () => void;
 }
 
+type CoalescableDeltaType = "message.delta" | "reasoning.delta" | "thinking.delta";
+
 function isCoalescablePureTextDelta(event: GatewayEvent): boolean {
-  if (event.type !== "message.delta" || !event.session_id) return false;
+  if (!event.session_id) return false;
+  if (
+    event.type !== "message.delta" &&
+    event.type !== "reasoning.delta" &&
+    event.type !== "thinking.delta"
+  ) {
+    return false;
+  }
   const payload =
     event.payload && typeof event.payload === "object"
       ? (event.payload as Record<string, unknown>)
       : null;
   if (!payload || typeof payload.text !== "string") return false;
-  // A delta that also carries an image must keep its exact position relative to
-  // surrounding text — never merge those.
-  if ("images" in payload || "image" in payload || "image_url" in payload) {
-    return false;
+  if (event.type === "message.delta") {
+    // A delta that also carries an image must keep its exact position relative to
+    // surrounding text — never merge those.
+    if ("images" in payload || "image" in payload || "image_url" in payload) {
+      return false;
+    }
+    return true;
   }
+  // CLI thinking progress strings map to a `progress` block in stores/chat.ts;
+  // never concatenate them with ordinary reasoning text.
+  if (normalizeCliThinkingProgress(payload.text)) return false;
   return true;
+}
+
+function numericSeq(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
 export function createDeltaCoalescer(
@@ -63,9 +78,18 @@ export function createDeltaCoalescer(
       ? (handle: number) => cancelAnimationFrame(handle)
       : undefined);
 
-  // session_id -> running text concat + the latest delta event used as a shape
-  // template (its own `text` is overwritten with the concatenation on flush).
-  const pending = new Map<string, { text: string; template: GatewayEvent; turnId: unknown; firstSeq: unknown }>();
+  // session_id -> running text concat + latest delta shape template.
+  const pending = new Map<
+    string,
+    {
+      type: CoalescableDeltaType;
+      text: string;
+      template: GatewayEvent;
+      turnId: unknown;
+      firstSeq: number | undefined;
+      lastSeq: number | undefined;
+    }
+  >();
   let frameHandle: number | null = null;
 
   function flush(): void {
@@ -83,7 +107,7 @@ export function createDeltaCoalescer(
           : {};
       apply({
         ...template,
-        // 合成的一条代表一段连续序号，接收方据此判断中间有没有漏事件。
+        // 合成的一条代表一段严格连续的序号区间，接收方据此判断中间有没有漏事件。
         ...(firstSeq === undefined ? {} : { session_seq_from: firstSeq }),
         payload: { ...basePayload, text },
       } as GatewayEvent);
@@ -94,19 +118,33 @@ export function createDeltaCoalescer(
     // Without a frame scheduler (SSR / tests) never buffer — apply immediately.
     if (requestFrame && isCoalescablePureTextDelta(event)) {
       const sessionId = event.session_id as string;
+      const type = event.type as CoalescableDeltaType;
       const chunk = (event.payload as Record<string, unknown>).text as string;
-      const { turn_id: turnId, session_seq: seq } = event as { turn_id?: unknown; session_seq?: unknown };
+      const { turn_id: turnId, session_seq: rawSeq } = event as {
+        turn_id?: unknown;
+        session_seq?: unknown;
+      };
+      const seq = numericSeq(rawSeq);
       let prev = pending.get(sessionId);
-      if (prev && prev.turnId !== turnId) {
-        // 两个回合的正文绝不能拼在一起。
-        flush();
-        prev = undefined;
+      if (prev) {
+        const typeChanged = prev.type !== type;
+        const turnChanged = prev.turnId !== turnId;
+        const numberingMixed = (prev.lastSeq === undefined) !== (seq === undefined);
+        const seqNonContiguous =
+          prev.lastSeq !== undefined && seq !== undefined && seq !== prev.lastSeq + 1;
+        if (typeChanged || turnChanged || numberingMixed || seqNonContiguous) {
+          // 跨类型、跨回合、或序号不连续（有缺口或重复）绝不能合并，先完整落盘。
+          flush();
+          prev = undefined;
+        }
       }
       pending.set(sessionId, {
+        type,
         text: (prev?.text ?? "") + chunk,
         template: event,
         turnId,
         firstSeq: prev ? prev.firstSeq : seq,
+        lastSeq: seq,
       });
       if (frameHandle === null) {
         frameHandle = requestFrame(() => {

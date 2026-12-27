@@ -105,4 +105,9 @@ test("checkCodeSource validates inline JS style borderRadius", () => {
   const bad = checkCodeSource(`const s = { borderRadius: 20 };`, "bad.tsx");
   assert.equal(bad.length, 1);
   assert.ok(bad[0].includes("borderRadius=20"));
+
+  // SVG rx/ry regex must actively catch oversized SVG radii while allowing tiny <=2 icon glyphs.
+  assert.deepEqual(checkCodeSource(`<rect rx="1.5" ry="0.5" />`, "icon.tsx"), []);
+  const badSvg = checkCodeSource(`<rect rx="16" ry="20" />`, "bad-svg.tsx");
+  assert.equal(badSvg.length, 2);
 });

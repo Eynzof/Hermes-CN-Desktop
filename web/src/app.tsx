@@ -76,10 +76,9 @@ function NewTaskRedirect() {
 
 // Wrap each route's content in a local ErrorBoundary so a single page crash
 // keeps AppShell (sidebar + nav) usable instead of blanking the whole app via
-// the root boundary. Each route element mounts its own boundary, which resets
-// naturally on navigation. (#37)
-function withBoundary(node: ReactNode) {
-  return <ErrorBoundary>{node}</ErrorBoundary>;
+// the root boundary. Passing `resetKey` clears the boundary on route change.
+function withBoundary(node: ReactNode, resetKey?: string) {
+  return <ErrorBoundary resetKey={resetKey}>{node}</ErrorBoundary>;
 }
 
 // Minimal Suspense fallback while a lazy route chunk loads. Kept dependency-
@@ -95,54 +94,56 @@ function withSuspense(node: ReactNode) {
 
 function BackendApp() {
   useBootstrapActiveProfile();
+  const { pathname } = useLocation();
+  const bound = (node: ReactNode) => withBoundary(node, pathname);
   return (
     <>
       <AppShell>
         <Suspense fallback={<RouteLoadingFallback />}>
           <Routes>
-            <Route path="/" element={withBoundary(<PanelRoute />)} />
+            <Route path="/" element={bound(<PanelRoute />)} />
             <Route path="/new" element={<NewTaskRedirect />} />
-            <Route path="/tasks/:taskId" element={withBoundary(<DetailRoute />)} />
-            <Route path="/history" element={withBoundary(<HistoryRoute />)} />
-            <Route path="/projects" element={withBoundary(<ProjectsRoute />)} />
-            <Route path="/projects/:workspacePath" element={withBoundary(<ProjectDetailRoute />)} />
-            <Route path="/kanban" element={withBoundary(<KanbanRoute />)} />
-            <Route path="/artifacts" element={withBoundary(<ArtifactsRoute />)} />
-            <Route path="/groups" element={withBoundary(<GroupsRoute />)} />
-            <Route path="/groups/:roomId" element={withBoundary(<GroupRoomRoute />)} />
-            <Route path="/agents" element={withBoundary(<AgentsRoute />)} />
-            <Route path="/skills" element={withBoundary(<SkillsRoute />)} />
-            <Route path="/models" element={withBoundary(<ModelsRoute />)} />
-            <Route path="/voice" element={withBoundary(<VoiceRoute />)} />
-            <Route path="/backup" element={withBoundary(<BackupRoute />)} />
-            <Route path="/config-migration" element={withBoundary(<ConfigMigrationRoute />)} />
-            <Route path="/mcp" element={withBoundary(<McpRoute />)} />
-            <Route path="/profiles" element={withBoundary(<ProfilesRoute />)} />
-            <Route path="/profiles/new" element={withBoundary(<ProfileBuilderRoute />)} />
-            <Route path="/memory" element={withBoundary(<MemoryRoute />)} />
-            <Route path="/memconfig" element={withBoundary(<ExternalMemoryRoute page="config" />)} />
-            <Route path="/openviking" element={withBoundary(<ExternalMemoryRoute page="openviking" />)} />
-            <Route path="/hindsight" element={withBoundary(<ExternalMemoryRoute page="hindsight" />)} />
+            <Route path="/tasks/:taskId" element={bound(<DetailRoute />)} />
+            <Route path="/history" element={bound(<HistoryRoute />)} />
+            <Route path="/projects" element={bound(<ProjectsRoute />)} />
+            <Route path="/projects/:workspacePath" element={bound(<ProjectDetailRoute />)} />
+            <Route path="/kanban" element={bound(<KanbanRoute />)} />
+            <Route path="/artifacts" element={bound(<ArtifactsRoute />)} />
+            <Route path="/groups" element={bound(<GroupsRoute />)} />
+            <Route path="/groups/:roomId" element={bound(<GroupRoomRoute />)} />
+            <Route path="/agents" element={bound(<AgentsRoute />)} />
+            <Route path="/skills" element={bound(<SkillsRoute />)} />
+            <Route path="/models" element={bound(<ModelsRoute />)} />
+            <Route path="/voice" element={bound(<VoiceRoute />)} />
+            <Route path="/backup" element={bound(<BackupRoute />)} />
+            <Route path="/config-migration" element={bound(<ConfigMigrationRoute />)} />
+            <Route path="/mcp" element={bound(<McpRoute />)} />
+            <Route path="/profiles" element={bound(<ProfilesRoute />)} />
+            <Route path="/profiles/new" element={bound(<ProfileBuilderRoute />)} />
+            <Route path="/memory" element={bound(<MemoryRoute />)} />
+            <Route path="/memconfig" element={bound(<ExternalMemoryRoute page="config" />)} />
+            <Route path="/openviking" element={bound(<ExternalMemoryRoute page="openviking" />)} />
+            <Route path="/hindsight" element={bound(<ExternalMemoryRoute page="hindsight" />)} />
             <Route path="/wander-memory/*" element={<Navigate to="/memory" replace />} />
-            <Route path="/soul" element={withBoundary(<SoulRoute />)} />
-            <Route path="/cron" element={withBoundary(<CronRoute />)} />
-            <Route path="/im/*" element={withBoundary(<ImOnboardingRoute />)} />
-            <Route path="/console" element={withBoundary(<ConsoleRoute />)} />
-            <Route path="/health" element={withBoundary(<HealthRoute />)} />
-            <Route path="/analytics" element={withBoundary(<AnalyticsRoute />)} />
-            <Route path="/logs" element={withBoundary(<LogsRoute />)} />
-            <Route path="/debug" element={withBoundary(<DebugRoute />)} />
-            <Route path="/theme" element={withBoundary(<ThemeRoute />)} />
-            <Route path="/common" element={withBoundary(<AdvancedRoute />)} />
-            <Route path="/notifications" element={withBoundary(<AdvancedRoute />)} />
-            <Route path="/config" element={withBoundary(<AdvancedRoute />)} />
-            <Route path="/connection" element={withBoundary(<AdvancedRoute />)} />
-            <Route path="/kernel" element={withBoundary(<AdvancedRoute />)} />
-            <Route path="/env" element={withBoundary(<AdvancedRoute />)} />
-            <Route path="/coding-agents" element={withBoundary(<CodingAgentsRoute />)} />
-            <Route path="/updates" element={withBoundary(<UpdatesRoute />)} />
-            <Route path="/about" element={withBoundary(<AdvancedRoute />)} />
-            <Route path="/advanced/*" element={withBoundary(<AdvancedRoute />)} />
+            <Route path="/soul" element={bound(<SoulRoute />)} />
+            <Route path="/cron" element={bound(<CronRoute />)} />
+            <Route path="/im/*" element={bound(<ImOnboardingRoute />)} />
+            <Route path="/console" element={bound(<ConsoleRoute />)} />
+            <Route path="/health" element={bound(<HealthRoute />)} />
+            <Route path="/analytics" element={bound(<AnalyticsRoute />)} />
+            <Route path="/logs" element={bound(<LogsRoute />)} />
+            <Route path="/debug" element={bound(<DebugRoute />)} />
+            <Route path="/theme" element={bound(<ThemeRoute />)} />
+            <Route path="/common" element={bound(<AdvancedRoute />)} />
+            <Route path="/notifications" element={bound(<AdvancedRoute />)} />
+            <Route path="/config" element={bound(<AdvancedRoute />)} />
+            <Route path="/connection" element={bound(<AdvancedRoute />)} />
+            <Route path="/kernel" element={bound(<AdvancedRoute />)} />
+            <Route path="/env" element={bound(<AdvancedRoute />)} />
+            <Route path="/coding-agents" element={bound(<CodingAgentsRoute />)} />
+            <Route path="/updates" element={bound(<UpdatesRoute />)} />
+            <Route path="/about" element={bound(<AdvancedRoute />)} />
+            <Route path="/advanced/*" element={bound(<AdvancedRoute />)} />
             <Route path="/settings" element={<Navigate to="/common" replace />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
@@ -205,7 +206,7 @@ export function App() {
   const isGuide = location.pathname === "/guide";
   let content: ReactNode;
   if (isGuide) {
-    content = withSuspense(withBoundary(<GuideRoute />));
+    content = withSuspense(withBoundary(<GuideRoute />, location.pathname));
   } else if (!backendReady) {
     content = withSuspense(<OfflineShell />);
   } else {

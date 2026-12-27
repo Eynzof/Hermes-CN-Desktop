@@ -302,6 +302,7 @@ describe("QQ 群聊开关、配对审批与会话隔离", () => {
   it("未配置凭据前勾选群聊开关会随后续手填保存一并提交 QQ_GROUP_POLICY=open", async () => {
     open();
     const toggle = (await screen.findByRole("checkbox", { name: /允许在 QQ 群聊中/ })) as HTMLInputElement;
+    await waitFor(() => expect(toggle.disabled).toBe(false));
     expect(toggle.checked).toBe(false);
 
     fireEvent.click(toggle);
@@ -340,6 +341,7 @@ describe("QQ 群聊开关、配对审批与会话隔离", () => {
     });
     open();
     const toggle = (await screen.findByRole("checkbox", { name: /允许在 QQ 群聊中/ })) as HTMLInputElement;
+    await waitFor(() => expect(toggle.disabled).toBe(false));
     expect(toggle.checked).toBe(false);
     fireEvent.click(toggle);
 

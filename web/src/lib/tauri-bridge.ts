@@ -955,9 +955,8 @@ const tauriBridge = {
   },
 
   onSystemResume(handler: () => void): () => void {
-    // Initial build: rely on the JS clock-skew watchdog in gateway-client.ts.
-    // The watchdog detects sleep/wake within ~5s, which is acceptable.
-    // Native power monitoring can be added later via a Tauri event.
+    // Emitted by Rust's native system_resume watcher thread when wall time jumps
+    // across OS sleep (immune to WebView tray-minimization throttling).
     let unlisten: (() => void) | null = null;
     let disposed = false;
     import("@tauri-apps/api/event")
@@ -1364,6 +1363,12 @@ async function waitForBootstrap(
         .catch(() => {});
     };
 
+    const startPolling = () => {
+      if (settled || interval !== null) return;
+      checkReady();
+      interval = window.setInterval(checkReady, 500);
+    };
+
     listen<{ phase: string; message: string }>("runtime-status", (event) => {
       const { phase, message } = event.payload;
       lastPhase = phase;
@@ -1377,11 +1382,21 @@ async function waitForBootstrap(
         ensureOverlay().update("error", message);
         finish({ failed: true, message });
       }
-    }).then((fn) => {
-      unlisten = fn;
-      checkReady();
-      interval = window.setInterval(checkReady, 500);
-    });
+    }).then(
+      (fn) => {
+        if (settled) {
+          safeUnlisten(fn);
+          return;
+        }
+        unlisten = fn;
+        startPolling();
+      },
+      () => {
+        // Even if event listener registration fails, keep polling so startup
+        // never stalls indefinitely before React mounts.
+        startPolling();
+      },
+    );
   });
 }
 

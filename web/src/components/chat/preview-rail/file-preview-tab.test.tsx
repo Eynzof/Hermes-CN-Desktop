@@ -111,6 +111,14 @@ function renderTab(
   return { ...result, store, onSelectFile };
 }
 
+async function findMountedEditor(): Promise<HTMLElement> {
+  const host = await screen.findByTestId("codemirror-editor");
+  await waitFor(() => {
+    expect(host.querySelector(".cm-content")).not.toBeNull();
+  });
+  return host;
+}
+
 beforeEach(() => {
   (globalThis as unknown as { ResizeObserver?: unknown }).ResizeObserver = ResizeObserverMock;
   if (typeof Range !== "undefined" && !Range.prototype.getClientRects) {
@@ -141,7 +149,7 @@ describe("FilePreviewTab CodeMirror 6 upgrade", () => {
     });
 
     const { rerender, store, onSelectFile } = renderTab("/ws/app.ts");
-    const host = await screen.findByTestId("codemirror-editor");
+    const host = await findMountedEditor();
 
     expect(host.getAttribute("data-editor-mode")).toBe("readonly");
     expect(screen.getByText("TypeScript")).toBeTruthy();
@@ -195,7 +203,7 @@ describe("FilePreviewTab CodeMirror 6 upgrade", () => {
 
     // Switch smoothly to CodeMirror source view.
     fireEvent.click(screen.getByRole("button", { name: "源码" }));
-    const editor = await screen.findByTestId("codemirror-editor");
+    const editor = await findMountedEditor();
     expect(editor.getAttribute("data-editor-mode")).toBe("readonly");
     // Markdown defaults to soft-wrap ON.
     expect(editor.getAttribute("data-editor-wrap")).toBe("true");
@@ -219,12 +227,12 @@ describe("FilePreviewTab CodeMirror 6 upgrade", () => {
     const bridge = installBridge(files);
     const { store } = renderTab("/ws/win.ts");
 
-    await screen.findByTestId("codemirror-editor");
+    await findMountedEditor();
     expect(store.get(previewEditorDirtyAtom)).toBe(false);
 
     // Enter edit mode.
     fireEvent.click(screen.getByRole("button", { name: "编辑" }));
-    const editHost = await screen.findByTestId("codemirror-editor");
+    const editHost = await findMountedEditor();
     await waitFor(() => {
       expect(editHost.getAttribute("data-editor-mode")).toBe("edit");
     });
@@ -384,7 +392,7 @@ describe("FilePreviewTab CodeMirror 6 upgrade", () => {
     const bridge = installBridge(files);
 
     renderTab("/ws/live.ts");
-    const host = await screen.findByTestId("codemirror-editor");
+    const host = await findMountedEditor();
     expect(host.textContent).toContain("const v = 1;");
     expect(bridge.readWorkspaceFile).toHaveBeenCalledTimes(1);
 
@@ -413,7 +421,7 @@ describe("FilePreviewTab CodeMirror 6 upgrade", () => {
     const onSelectFile = vi.fn();
     const { store } = renderTab("/ws/app.ts", createStore(), onSelectFile);
 
-    const host = await screen.findByTestId("codemirror-editor");
+    const host = await findMountedEditor();
     const content = host.querySelector(".cm-content") as HTMLElement;
 
     // Open search in read-only mode via Ctrl+F and type `e` inside the search input — must NOT enter edit mode.

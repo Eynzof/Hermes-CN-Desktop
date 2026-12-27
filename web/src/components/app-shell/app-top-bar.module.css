@@ -25,6 +25,16 @@
   min-width: 0;
 }
 
+/* macOS Tauri unified overlay titlebar: reserve 80px on the left for native
+   traffic-light window controls so brand + nav align cleanly on one bar. */
+:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"]) .topbar {
+  padding-left: 80px;
+}
+
+:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"]) .brand {
+  width: calc(var(--h-sidebar-w) - 96px);
+}
+
 .topbar > *:not([data-no-drag]) {
   /* Buttons / links inside should remain interactive on macOS native frame. */
 }

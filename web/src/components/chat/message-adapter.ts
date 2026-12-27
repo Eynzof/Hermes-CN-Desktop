@@ -918,7 +918,12 @@ export function deriveAssistantStats(msg: HermesUIMessage): AssistantMessageStat
   return hasAny ? stats : undefined;
 }
 
+const settledChatMessageCache = new WeakMap<HermesUIMessage, ChatMessage | null>();
+
 export function hermesUIMessageToChatMessage(msg: HermesUIMessage): ChatMessage | null {
+  if (msg.status !== "streaming" && settledChatMessageCache.has(msg)) {
+    return settledChatMessageCache.get(msg) ?? null;
+  }
   const includeProgress = msg.status === "streaming";
   const text = msg.role === "system"
     ? noticeTextFromParts(msg.parts) ?? textFromParts(msg.parts)
@@ -937,7 +942,10 @@ export function hermesUIMessageToChatMessage(msg: HermesUIMessage): ChatMessage 
     ?.filter((block): block is Extract<AssistantTurnBlock, { type: "tool" }> => block.type === "tool")
     .map((block) => block.tool);
 
-  if (!text && !reasoning && !images?.length && !tools?.length && !blocks?.length) return null;
+  if (!text && !reasoning && !images?.length && !tools?.length && !blocks?.length) {
+    if (msg.status !== "streaming") settledChatMessageCache.set(msg, null);
+    return null;
+  }
 
   const rawPersistedId = msg.metadata?.persistedId;
   const rowId =
@@ -947,7 +955,7 @@ export function hermesUIMessageToChatMessage(msg: HermesUIMessage): ChatMessage 
         ? Number(rawPersistedId)
         : undefined;
 
-  return {
+  const result: ChatMessage = {
     id: msg.id,
     ...(rowId !== undefined ? { rowId } : {}),
     role: displayRole,
@@ -961,6 +969,8 @@ export function hermesUIMessageToChatMessage(msg: HermesUIMessage): ChatMessage 
     error: msg.status === "error" || messageHasErrorNotice(msg),
     stats: deriveAssistantStats(msg),
   };
+  if (msg.status !== "streaming") settledChatMessageCache.set(msg, result);
+  return result;
 }
 
 export function hermesUIMessagesToChatMessages(messages: HermesUIMessage[]): ChatMessage[] {

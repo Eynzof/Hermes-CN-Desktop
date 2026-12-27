@@ -2,10 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import { useAtom, useAtomValue } from "jotai";
 import { useNavigate } from "react-router-dom";
 import { LoadingState } from "@hermes/shared-ui";
-import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { useSessions } from "@/hooks/use-sessions";
-import { isSessionRunning, mergeLiveRuntimeSessions } from "@/lib/session-activity";
+import {
+  chatSessionSummaryMapAtom,
+  isSessionRunningFromSummary,
+  mergeLiveRuntimeSummaries,
+} from "@/lib/session-activity";
 import {
   readSessionTitleOverrides,
   subscribeSessionUiStateChanges,
@@ -49,7 +52,7 @@ function Section({ title, meta, hideHeading, children }: SectionProps) {
 
 export function PanelRoute() {
   const [, setActiveId] = useAtom(activeSessionIdAtom);
-  const runtimeBySession = useAtomValue(chatRuntimeBySessionAtom);
+  const summaryBySession = useAtomValue(chatSessionSummaryMapAtom);
   const { data, isLoading } = useSessions();
   const navigate = useNavigate();
   const [sessionTitleOverrides, setSessionTitleOverrides] = useState(readSessionTitleOverrides);
@@ -62,21 +65,21 @@ export function PanelRoute() {
 
   const sessions = useMemo(
     () =>
-      mergeLiveRuntimeSessions(
+      mergeLiveRuntimeSummaries(
         (data?.sessions ?? []).flatMap((session) => {
           const title = sessionTitleOverrides[session.id];
           return title ? [{ ...session, title }] : [session];
         }),
-        runtimeBySession,
+        summaryBySession,
       ),
-    [data?.sessions, runtimeBySession, sessionTitleOverrides],
+    [data?.sessions, summaryBySession, sessionTitleOverrides],
   );
 
   const { active, recent } = useMemo(() => {
-    const active = sessions.filter((session) => isSessionRunning(session, runtimeBySession));
-    const recent = sessions.filter((session) => !isSessionRunning(session, runtimeBySession));
+    const active = sessions.filter((session) => isSessionRunningFromSummary(session, summaryBySession));
+    const recent = sessions.filter((session) => !isSessionRunningFromSummary(session, summaryBySession));
     return { active, recent };
-  }, [runtimeBySession, sessions]);
+  }, [summaryBySession, sessions]);
 
   const todayStats = useMemo(() => {
     const start = TODAY_START_SEC();

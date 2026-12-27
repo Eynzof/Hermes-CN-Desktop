@@ -12,6 +12,10 @@
   font-family: var(--h-font-ui);
 }
 
+:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"]) .page {
+  --h-window-control-safe-top: 16px;
+}
+
 .header {
   display: flex;
   align-items: center;

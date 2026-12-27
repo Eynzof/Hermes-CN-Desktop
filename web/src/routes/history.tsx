@@ -15,7 +15,6 @@ import {
   Trash2,
 } from "lucide-react";
 import type { SessionSummary } from "@hermes/protocol";
-import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
 import { runtime } from "@/lib/runtime";
@@ -30,7 +29,11 @@ import {
 } from "@/hooks/use-sessions";
 import { useGateway } from "@/hooks/use-gateway";
 import { useSessionBranch } from "@/hooks/use-session-branch";
-import { isSessionRunning, sessionIdMatches } from "@/lib/session-activity";
+import {
+  chatSessionSummaryMapAtom,
+  isSessionRunningFromSummary,
+  sessionIdMatches,
+} from "@/lib/session-activity";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { lastActivitySec } from "@/lib/sidebar-session-lists";
 import {
@@ -235,7 +238,7 @@ function SourcePopover({
 
 export function HistoryRoute() {
   const navigate = useNavigate();
-  const runtimeBySession = useAtomValue(chatRuntimeBySessionAtom);
+  const summaryBySession = useAtomValue(chatSessionSummaryMapAtom);
   // Always fetch with archived sessions included (annotated `archived: true` by
   // the Rust proxy) so both scopes share one query and their counts are always
   // known; we split client-side by `archived`. The sidebar keeps the default
@@ -332,19 +335,19 @@ export function HistoryRoute() {
     const counts: Record<StatusFilter, number> = { all: 0, running: 0, done: 0, failed: 0 };
     for (const session of scopedSessions) {
       counts.all += 1;
-      const live = isSessionRunning(session, runtimeBySession);
+      const live = isSessionRunningFromSummary(session, summaryBySession);
       const status = classifySession(session, live).kind;
       counts[status] += 1;
     }
     return counts;
-  }, [runtimeBySession, scopedSessions]);
+  }, [summaryBySession, scopedSessions]);
 
   // source counts (across sessions matching status + search, ignoring source filter)
   const sourceCounts = useMemo(() => {
     const counts = new Map<string, number>();
     const q = searchQuery.trim().toLowerCase();
     for (const session of scopedSessions) {
-      const live = isSessionRunning(session, runtimeBySession);
+      const live = isSessionRunningFromSummary(session, summaryBySession);
       const status = classifySession(session, live).kind;
       if (statusFilter !== "all" && status !== statusFilter) continue;
       if (q) {
@@ -356,7 +359,7 @@ export function HistoryRoute() {
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
     return counts;
-  }, [runtimeBySession, searchQuery, scopedSessions, statusFilter]);
+  }, [summaryBySession, searchQuery, scopedSessions, statusFilter]);
 
   // inline sources: pinned first (sorted by count), then top remaining by count, capped to INLINE_SOURCE_LIMIT
   const inlineSourceKeys = useMemo(() => {
@@ -378,7 +381,7 @@ export function HistoryRoute() {
     const q = searchQuery.trim().toLowerCase();
     const matches: SessionSummary[] = [];
     for (const session of scopedSessions) {
-      const live = isSessionRunning(session, runtimeBySession);
+      const live = isSessionRunningFromSummary(session, summaryBySession);
       const status = classifySession(session, live).kind;
       if (statusFilter !== "all" && status !== statusFilter) continue;
       if (selectedSource) {
@@ -394,7 +397,7 @@ export function HistoryRoute() {
     }
     matches.sort((a, b) => lastActivitySec(b) - lastActivitySec(a));
     return matches;
-  }, [runtimeBySession, searchQuery, selectedSource, scopedSessions, statusFilter]);
+  }, [summaryBySession, searchQuery, selectedSource, scopedSessions, statusFilter]);
 
   const dayGroups = useMemo(() => {
     const groups = new Map<string, { label: string; sessions: SessionSummary[]; sortKey: number }>();
@@ -884,7 +887,7 @@ export function HistoryRoute() {
                 ) : null}
 
                 {group.sessions.map((session) => {
-                  const live = isSessionRunning(session, runtimeBySession);
+                  const live = isSessionRunningFromSummary(session, summaryBySession);
                   const status = classifySession(session, live);
                   const meta = getSourceMeta(session.source);
                   const selected = selectedSessionIds.has(session.id);

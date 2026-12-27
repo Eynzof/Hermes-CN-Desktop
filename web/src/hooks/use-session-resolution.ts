@@ -1,8 +1,8 @@
 import { useMemo } from "react";
-import { useAtomValue } from "jotai";
+import { atom, useAtomValue } from "jotai";
 import {
   chatRuntimeBySessionAtom,
-  createEmptyChatRuntime,
+  EMPTY_CHAT_RUNTIME,
   gwSessionIdAtom,
   type ChatRuntimeBySession,
   type ChatSessionRuntime,
@@ -60,8 +60,8 @@ export function resolveSessionRuntime(
   const runtimeSessionId =
     activeMappedGatewaySessionId ?? (taskId && runtimeBySession[taskId] ? taskId : undefined);
   const runtime = taskId
-    ? runtimeBySession[runtimeSessionId ?? taskId] ?? createEmptyChatRuntime()
-    : createEmptyChatRuntime();
+    ? runtimeBySession[runtimeSessionId ?? taskId] ?? EMPTY_CHAT_RUNTIME
+    : EMPTY_CHAT_RUNTIME;
   const runtimeIsBusy = isRuntimeRunning(runtime);
   const isGatewayLinked = Boolean(
     taskId &&
@@ -91,13 +91,38 @@ export function resolveSessionRuntime(
   };
 }
 
+function sameResolution(a: SessionResolution | null, b: SessionResolution): boolean {
+  return Boolean(
+    a &&
+      a.restSessionId === b.restSessionId &&
+      a.activeMappedGatewaySessionId === b.activeMappedGatewaySessionId &&
+      a.runtimeSessionId === b.runtimeSessionId &&
+      a.usageGatewaySessionId === b.usageGatewaySessionId &&
+      a.runtime === b.runtime &&
+      a.runtimeIsBusy === b.runtimeIsBusy &&
+      a.isGatewayLinked === b.isGatewayLinked &&
+      a.isLiveSession === b.isLiveSession,
+  );
+}
+
 export function useSessionResolution(taskId: string | undefined, ownerProfile?: string) {
-  const gwSessionId = useAtomValue(gwSessionIdAtom);
-  const runtimeBySession = useAtomValue(chatRuntimeBySessionAtom);
   const profilesVersion = useSessionProfilesVersion();
 
-  return useMemo(() => {
-    void profilesVersion; // which profile each gateway session belongs to lives in the registry
-    return resolveSessionRuntime(taskId, gwSessionId, runtimeBySession, ownerProfile);
-  }, [gwSessionId, runtimeBySession, taskId, ownerProfile, profilesVersion]);
+  // Derive a per-session referentially-stable selector atom so streaming
+  // updates to an *unrelated* session return the exact previous SessionResolution
+  // reference and trigger zero re-renders in an idle DetailRoute.
+  const resolutionAtom = useMemo(() => {
+    let previous: SessionResolution | null = null;
+    return atom((get) => {
+      void profilesVersion;
+      const gwSessionId = get(gwSessionIdAtom);
+      const runtimeBySession = get(chatRuntimeBySessionAtom);
+      const next = resolveSessionRuntime(taskId, gwSessionId, runtimeBySession, ownerProfile);
+      if (sameResolution(previous, next)) return previous!;
+      previous = next;
+      return next;
+    });
+  }, [taskId, ownerProfile, profilesVersion]);
+
+  return useAtomValue(resolutionAtom);
 }
