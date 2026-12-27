@@ -172,11 +172,13 @@ function reduceGatewayEventInner(
       // 首 token 已经错过，TTFT 不再记录成 0ms。
       const startedSeconds = typeof payload.turn_started_at === "number" ? payload.turn_started_at : undefined;
       if (!payload.running || !startedSeconds) return withYolo;
+      // 已结束的回合（settledTurn）由 reduceAfterSettledTurn 判断，不在这里翻回，
+      // 也不把旧回合的 turnStartedAt / turnJoinedMidway 写回已收尾的运行时。
+      if (withYolo.settledTurn) return withYolo;
       const startedAt = Math.round(startedSeconds * 1000);
       // 刷新 / resume 时回合还在进行：运行时已被清空成 idle，这里标回「进行中」。
       // 否则界面不显示「停止」，回合结束时也没有 busy→idle，排队消息不会自动发送。
-      // 已结束的回合（settledTurn）由 reduceAfterSettledTurn 判断，不在这里翻回。
-      const joined: ChatSessionRuntime = isStreamingStatus(withYolo.streamStatus) || withYolo.settledTurn
+      const joined: ChatSessionRuntime = isStreamingStatus(withYolo.streamStatus)
         ? withYolo
         : { ...withYolo, streamStatus: "streaming", updatedAt: now };
       if (joined.turnStartedAt !== undefined && joined.turnStartedAt <= startedAt) return joined;

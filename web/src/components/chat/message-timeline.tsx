@@ -67,6 +67,8 @@ export interface ExternalTimelineFind {
 
 export interface MessageTimelineProps {
   jumpRef?: Ref<() => void>;
+  /** Imperative handle to re-pin scroll bottom when following (e.g. composer resize). */
+  pinRef?: Ref<() => void>;
   deliveryNotices?: SessionPromptNotice[];
   messages: ChatMessage[];
   loading?: boolean;
@@ -113,6 +115,7 @@ const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : us
 
 export function MessageTimeline({
   jumpRef,
+  pinRef,
   messages,
   deliveryNotices,
   loading = false,
@@ -243,7 +246,7 @@ export function MessageTimeline({
     if (messageActions?.busy) setEditingMessageId(null);
   }, [messageActions?.busy]);
 
-  const { mode, current: scrollMode, navigationTarget, jumpToLatest, scrollToPosition, syncScrollTop, onScroll, onWheel } =
+  const { mode, current: scrollMode, navigationTarget, pinToBottom, jumpToLatest, scrollToPosition, syncScrollTop, onScroll, onWheel } =
     useTimelineScroll(containerRef, messagesRef, messages.at(-1));
 
   // 顶部扩窗后，在绘制前按新增高度差精确回补 scrollTop，避免历史加载时画面跳动。
@@ -296,6 +299,7 @@ export function MessageTimeline({
   }, [activeTurnStore, effectiveFindOpen, jumpToLatest, lastTurnId, mountedWindowStart, sessionWindowKey, visibleMessages.length, windowInitialSize]);
 
   useImperativeHandle(jumpRef, () => showLatestTurn, [showLatestTurn]);
+  useImperativeHandle(pinRef, () => pinToBottom, [pinToBottom]);
 
   const handleJumpToLatest = useCallback(() => {
     showLatestTurn();
@@ -603,15 +607,22 @@ export function MessageTimeline({
 
           {(() => {
             let streamingAssistantIndex = -1;
+            let latestAssistantIndex = -1;
             for (let i = visibleMessages.length - 1; i >= mountedWindowStart; i -= 1) {
               const candidate = visibleMessages[i]!;
               if (
                 candidate.role === "assistant" &&
-                candidate.status === "streaming" &&
                 !isSkillInvocationText(candidate.text)
               ) {
-                streamingAssistantIndex = i;
-                break;
+                if (latestAssistantIndex === -1) {
+                  latestAssistantIndex = i;
+                }
+                if (streamingAssistantIndex === -1 && candidate.status === "streaming") {
+                  streamingAssistantIndex = i;
+                }
+                if (latestAssistantIndex !== -1 && streamingAssistantIndex !== -1) {
+                  break;
+                }
               }
             }
             const hasStreamingAssistant = streamingAssistantIndex >= mountedWindowStart;
@@ -627,6 +638,7 @@ export function MessageTimeline({
                   const showDate = !previous || formatDay(previous.createdAt) !== formatDay(message.createdAt);
                   const isLast = index === visibleMessages.length - 1;
                   const isStreamingTarget = index === streamingAssistantIndex;
+                  const isLatestAssistant = index === latestAssistantIndex;
                   // 只有最后一条错误给「重试」：更早的错误之后已经有新的回合了。
                   const retry = isLast && message.role === "system" && message.error ? onRetryError : undefined;
                   const isUserTurn = message.role === "user" && !isSkillInvocationText(message.text);
@@ -646,6 +658,7 @@ export function MessageTimeline({
                       <MessageBubble
                         message={message}
                         messageIndex={index}
+                        isLatestAssistant={isLatestAssistant}
                         turnStartedAt={isLast || isStreamingTarget ? turnStartedAt : undefined}
                         sessionUsage={isLast || isStreamingTarget ? sessionUsage : undefined}
                         progressModel={isLast || isStreamingTarget ? progressModel : undefined}

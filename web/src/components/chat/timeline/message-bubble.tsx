@@ -14,9 +14,17 @@ import {
 } from "@hermes/icons";
 import { LoadingIndicator } from "@hermes/shared-ui";
 import type { SessionUsageResult } from "@hermes/protocol";
-import { assistantAvatarEffectiveAtom, assistantDisplayNameAtom, showReasoningAtom } from "@/stores/ui";
+import {
+  DEFAULT_ASSISTANT_BLOB_ID,
+  assistantAvatarDataUrlAtom,
+  assistantAvatarEffectiveAtom,
+  assistantDisplayNameAtom,
+  showReasoningAtom,
+} from "@/stores/ui";
 import type { MessageActionCapabilities, MessageActionPlan } from "@/lib/message-actions";
+import { AgentAvatar } from "@/components/bots/agent-avatar";
 import { AgentProfileCard } from "@/components/bots/agent-profile-card";
+import { BlobAvatar, type BlobMotionState } from "@/components/bots/blob-avatar";
 import { TeammateCard } from "@/components/bots/teammate-card";
 import { parseTeammateIncoming, parseTeammateReply } from "@/lib/bots/teammate-messages";
 import { CopyButton } from "@/components/ui/copy-button";
@@ -76,6 +84,8 @@ function formatTime(timestamp: number): string {
 export interface MessageBubbleProps {
   message: ChatMessage;
   messageIndex: number;
+  /** 仅当前对话最新一条 assistant 消息联动流式思考与完成轻跳，所有历史消息静态。 */
+  isLatestAssistant?: boolean;
   turnStartedAt?: number;
   sessionUsage?: SessionUsageResult | null;
   progressModel?: string;
@@ -202,6 +212,7 @@ function InlineUserEditBox({
 export const MessageBubble = memo(function MessageBubble({
   message,
   messageIndex,
+  isLatestAssistant = false,
   turnStartedAt,
   sessionUsage,
   progressModel,
@@ -217,9 +228,11 @@ export const MessageBubble = memo(function MessageBubble({
   const showReasoning = useAtomValue(showReasoningAtom);
   const identity = useContext(AssistantIdentityContext);
   const globalDisplayName = useAtomValue(assistantDisplayNameAtom);
+  const customGlobalAvatarDataUrl = useAtomValue(assistantAvatarDataUrlAtom);
   const globalAvatarDataUrl = useAtomValue(assistantAvatarEffectiveAtom);
   const assistantDisplayName = identity?.name ?? globalDisplayName;
   const assistantAvatarDataUrl = identity?.avatarUrl ?? globalAvatarDataUrl;
+  const avatarBtnRef = useRef<HTMLButtonElement | null>(null);
   const isUser = message.role === "user";
   const isToolOnly = message.role === "tool";
   const isSystem = message.role === "system";
@@ -230,6 +243,43 @@ export const MessageBubble = memo(function MessageBubble({
       ? parseTeammateReply(message.text)
       : null;
   const streaming = message.status === "streaming";
+  const hasRunningTool =
+    streaming &&
+    (Boolean(message.tools?.some((tool) => tool.status === "running")) ||
+      Boolean(message.blocks?.some((block) => block.type === "tool" && block.tool.status === "running")));
+  const [justFinished, setJustFinished] = useState(false);
+  const prevStreamingRef = useRef(streaming);
+  useEffect(() => {
+    const wasStreaming = prevStreamingRef.current;
+    prevStreamingRef.current = streaming;
+    if (
+      isLatestAssistant &&
+      wasStreaming &&
+      !streaming &&
+      message.status !== "error" &&
+      (typeof document === "undefined" || !document.hidden)
+    ) {
+      setJustFinished(true);
+      const timer = window.setTimeout(() => setJustFinished(false), 520);
+      return () => window.clearTimeout(timer);
+    }
+    if (!isLatestAssistant) {
+      setJustFinished(false);
+    }
+  }, [isLatestAssistant, message.status, streaming]);
+
+  const bubbleBlobState: BlobMotionState = !isLatestAssistant
+    ? "idle"
+    : message.status === "error"
+      ? "error"
+      : justFinished
+        ? "done"
+        : streaming
+          ? hasRunningTool
+            ? "tool"
+            : "thinking"
+          : "idle";
+  const bubbleBlobTier = isLatestAssistant ? "hero" : "static";
   const copyable = getCopyableText(message);
   const readable = !isUser && !isSystem && !isToolOnly && !streaming && message.status !== "error"
     ? getReadableText(message)
@@ -249,14 +299,48 @@ export const MessageBubble = memo(function MessageBubble({
     !isUser && !isSystem && !isToolOnly && !teammate && !hasSkillInvocation,
   );
   const messageStats = message.stats ?? sessionUsageFallbackStats(message, sessionUsage);
+  const avatarContent = identity
+    ? identity.blobId
+      ? (
+          <BlobAvatar
+            id={identity.blobId}
+            size={36}
+            state={bubbleBlobState}
+            tier={bubbleBlobTier}
+            trackRef={avatarBtnRef}
+          />
+        )
+      : identity.agent
+        ? (
+            <AgentAvatar
+              agent={identity.agent}
+              size={36}
+              state={bubbleBlobState}
+              tier={bubbleBlobTier}
+              trackRef={avatarBtnRef}
+            />
+          )
+        : <img className={s.rowAvatar} src={assistantAvatarDataUrl} alt="" />
+    : !customGlobalAvatarDataUrl
+      ? (
+          <BlobAvatar
+            id={DEFAULT_ASSISTANT_BLOB_ID}
+            size={36}
+            state={bubbleBlobState}
+            tier={bubbleBlobTier}
+            trackRef={avatarBtnRef}
+          />
+        )
+      : <img className={s.rowAvatar} src={customGlobalAvatarDataUrl} alt="" />;
   const avatarTrigger = (
     <button
+      ref={avatarBtnRef}
       type="button"
       className={s.avatarButton}
       title={`查看 ${assistantDisplayName} 资料`}
       aria-label={`查看 ${assistantDisplayName} 资料`}
     >
-      <img className={s.rowAvatar} src={assistantAvatarDataUrl} alt="" />
+      {avatarContent}
     </button>
   );
 
@@ -407,7 +491,15 @@ export const MessageBubble = memo(function MessageBubble({
               profile={identity.profile}
               name={assistantDisplayName}
               handle={identity.handle}
-              avatar={<img className={profileCard.bigAvatar} src={assistantAvatarDataUrl} alt={`${assistantDisplayName} 头像`} />}
+              avatar={
+                identity.blobId ? (
+                  <BlobAvatar id={identity.blobId} size={64} tier="hero" />
+                ) : identity.agent ? (
+                  <AgentAvatar agent={identity.agent} size={64} tier="hero" />
+                ) : (
+                  <img className={profileCard.bigAvatar} src={assistantAvatarDataUrl} alt={`${assistantDisplayName} 头像`} />
+                )
+              }
               actions={["edit", "soul", "model"]}
               links={["skills", "profiles"]}
               trigger={avatarTrigger}

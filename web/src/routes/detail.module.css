@@ -1,6 +1,7 @@
 .page {
   --conversation-max-width: 780px;
   --h-timeline-top-inset: 60px;
+  --h-timeline-bottom-inset: 148px;
   --h-preview-rail-top-inset: 48px;
   position: relative;
   flex: 1;
@@ -29,12 +30,56 @@
   overflow: hidden;
 }
 
+/* Full-width bottom floating composer dock: timeline extends full height
+   underneath while a canvas-matched smooth scrim softly fades scrolled text
+   into the composer upper edge (aligned with Monoid composer_foot_scrim_node). */
+.composerDock {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 18;
+  pointer-events: none;
+}
+
+.composerBackdrop {
+  position: absolute;
+  top: -40px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--h-bg-canvas) 0%, transparent) 0px,
+    color-mix(in srgb, var(--h-bg-canvas) 18%, transparent) 12px,
+    color-mix(in srgb, var(--h-bg-canvas) 54%, transparent) 24px,
+    color-mix(in srgb, var(--h-bg-canvas) 82%, transparent) 32px,
+    color-mix(in srgb, var(--h-bg-canvas) 96%, transparent) 40px,
+    var(--h-bg-canvas) 48px,
+    var(--h-bg-canvas) 100%
+  );
+}
+
+/* When the 24px collapsed telemetry ear tab sits alone atop the composer card,
+   anchor the 40px fade curve to the composer box top edge so messages glide
+   smoothly down beside the ear tab instead of fading 24px early. */
+.composerDock:has([data-testid="composer-telemetry-ear"]):not(:has([data-part="queue-panel"])) .composerBackdrop {
+  top: -16px;
+}
+
 .composerArea {
   position: relative;
+  z-index: 1;
   width: 100%;
   max-width: var(--conversation-max-width, 780px);
   margin: 0 auto;
-  padding: 12px 28px 0;
+  padding: 0 28px;
+  pointer-events: none;
+}
+
+.stopStatus {
+  pointer-events: auto;
 }
 
 /* Live subagent count badge on the top-bar right-panel icon button. */
@@ -232,6 +277,6 @@
 
 @media (max-width: 720px) {
   .composerArea {
-    padding: 8px 16px 0;
+    padding: 0 16px;
   }
 }

@@ -2,7 +2,7 @@
 // 按钮不同）。头像、名字跟着智能体自己的资料走，在资料卡里改完群里马上换。
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import type { GroupRoomMember } from "@hermes/protocol";
-import { AgentAvatar } from "@/components/bots/agent-avatar";
+import { AgentAvatar, type AvatarMotionOptions } from "@/components/bots/agent-avatar";
 import { AgentProfileCard } from "@/components/bots/agent-profile-card";
 import { useAgents } from "@/hooks/use-agents";
 import type { Agent, RosterProfile } from "@/lib/bots/roster";
@@ -48,10 +48,38 @@ export function useMemberName(member: GroupRoomMember | undefined, fallback: str
 }
 
 /** 群里的成员头像：智能体上传过头像就用图片，否则它挑的团子；还不是智能体的按档案名分团子。 */
-export function GroupMemberAvatar({ member, size = 28 }: { member: GroupRoomMember; size?: number }) {
+export function GroupMemberAvatar({
+  member,
+  size = 28,
+  state,
+  tier,
+  trackRef,
+  enterDelayMs,
+}: { member: GroupRoomMember; size?: number } & AvatarMotionOptions) {
   const { agent, name } = useMemberIdentity(member);
-  if (agent) return <AgentAvatar agent={agent} size={size} />;
-  return <MemberAvatar name={name} seed={member.profile || member.member_id} size={size} />;
+  if (agent) {
+    return (
+      <AgentAvatar
+        agent={agent}
+        size={size}
+        state={state}
+        tier={tier}
+        trackRef={trackRef}
+        enterDelayMs={enterDelayMs}
+      />
+    );
+  }
+  return (
+    <MemberAvatar
+      name={name}
+      seed={member.profile || member.member_id}
+      size={size}
+      state={state}
+      tier={tier}
+      trackRef={trackRef}
+      enterDelayMs={enterDelayMs}
+    />
+  );
 }
 
 interface GroupMemberCardProps {

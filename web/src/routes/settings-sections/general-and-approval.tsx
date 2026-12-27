@@ -168,7 +168,7 @@ export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
                 <img className={s.assistantAvatarPreview} src={assistantAvatarDataUrl} alt="Hermes 头像预览" />
               ) : (
                 <span className={s.assistantAvatarPlaceholder} title="当前使用默认小团子头像">
-                  <BlobAvatar id={DEFAULT_ASSISTANT_BLOB_ID} size={36} />
+                  <BlobAvatar id={DEFAULT_ASSISTANT_BLOB_ID} size={36} tier="hero" />
                 </span>
               )}
               <button type="button" className={s.btn} onClick={() => avatarInputRef.current?.click()}>

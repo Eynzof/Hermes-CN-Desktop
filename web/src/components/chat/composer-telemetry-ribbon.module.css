@@ -201,6 +201,7 @@
   display: flex;
   justify-content: flex-end;
   padding: 0 12px;
+  pointer-events: none;
 }
 
 .earTab {
@@ -219,6 +220,7 @@
   line-height: 1;
   white-space: nowrap;
   user-select: none;
+  pointer-events: auto;
 }
 
 .earExpandBtn {

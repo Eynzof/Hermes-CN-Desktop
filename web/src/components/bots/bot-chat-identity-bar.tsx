@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   ChatEditIcon,
@@ -6,11 +7,14 @@ import {
 } from "@hermes/icons";
 import type { Agent } from "@/lib/bots/roster";
 import { AgentAvatar } from "./agent-avatar";
+import type { BlobMotionState } from "./blob-avatar";
 import { AgentProfileCard, useAgentDialogs } from "./agent-profile-card";
 import s from "./bot-chat-identity-bar.module.css";
 
 export interface BotChatIdentityBarProps {
   agent: Agent;
+  /** 联动当前会话运行状态（idle / thinking / tool / done / attention / error）。 */
+  motionState?: BlobMotionState;
 }
 
 /**
@@ -21,9 +25,10 @@ export interface BotChatIdentityBarProps {
  * `@handle · 常驻对话`, profile badge, profile card popover, quick edit dialog,
  * and a subtle shortcut to `/agents`.
  */
-export function BotChatIdentityBar({ agent }: BotChatIdentityBarProps) {
+export function BotChatIdentityBar({ agent, motionState = "idle" }: BotChatIdentityBarProps) {
   const navigate = useNavigate();
   const dialogs = useAgentDialogs();
+  const identityBtnRef = useRef<HTMLButtonElement | null>(null);
 
   return (
     <>
@@ -38,11 +43,12 @@ export function BotChatIdentityBar({ agent }: BotChatIdentityBarProps) {
           name={agent.label}
           handle={agent.handle}
           side="bottom"
-          avatar={<AgentAvatar agent={agent} size={64} />}
+          avatar={<AgentAvatar agent={agent} size={64} tier="hero" />}
           actions={["edit", "soul", "model"]}
           links={["skills", "profiles"]}
           trigger={
             <button
+              ref={identityBtnRef}
               type="button"
               className={s.identityBtn}
               data-testid="bot-chat-identity-trigger"
@@ -50,7 +56,13 @@ export function BotChatIdentityBar({ agent }: BotChatIdentityBarProps) {
               title={`查看 ${agent.label}（@${agent.handle}）的资料与设置`}
             >
               <span className={s.avatarWrap} aria-hidden="true">
-                <AgentAvatar agent={agent} size={24} />
+                <AgentAvatar
+                  agent={agent}
+                  size={24}
+                  state={motionState}
+                  tier="hero"
+                  trackRef={identityBtnRef}
+                />
               </span>
               <span className={s.name}>{agent.label}</span>
               <span className={s.meta}>

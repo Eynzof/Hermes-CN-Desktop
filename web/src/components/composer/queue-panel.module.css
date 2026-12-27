@@ -5,6 +5,7 @@
   box-shadow: var(--h-shadow-rest);
   margin-bottom: 8px;
   overflow: hidden;
+  pointer-events: auto;
 }
 
 .head {

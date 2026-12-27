@@ -39,8 +39,6 @@ import { useCommandsCatalog } from "@/hooks/use-commands-catalog";
 import { useMessageActions } from "@/hooks/use-message-actions";
 import { useCheckpointDrawerState } from "@/hooks/use-checkpoint-drawer-state";
 import { listWorkspaceFsEntries, useWorkspaceGitStatus } from "@/hooks/use-workspace-git-status";
-import { isOpenFindShortcut, stepFindIndex, type FindMatchItem } from "@/lib/chat-find";
-import { registerGlobalShortcut } from "@/lib/shortcut-registry";
 import { detectHostOS } from "@/lib/runtime";
 import { parseSlashExecution } from "@/lib/slash-catalog";
 import { isMethodUnsupportedError } from "@/lib/message-actions";
@@ -65,7 +63,8 @@ import { parseBuiltinComposerCommand } from "@/lib/builtin-commands";
 import { useAgents } from "@/hooks/use-agents";
 import { chatAgentOf, isFreshStartCommand } from "@/lib/bots/bot-chat";
 import { BotChatNote } from "@/components/bots/bot-chat-note";
-import { useAgentAvatarUrl } from "@/components/bots/agent-avatar";
+import { agentBlobOf, useAgentAvatarUrl } from "@/components/bots/agent-avatar";
+import { useChatBlobMotionState } from "@/components/bots/use-blob-motion-state";
 import { AssistantIdentityContext, type AssistantIdentity } from "@/components/chat/assistant-identity";
 import { formatCompressNotice } from "@/lib/compress-feedback";
 import { requestClarifyRespond } from "@/lib/gateway-rpc";
@@ -85,19 +84,15 @@ import { BotChatIdentityBar } from "@/components/bots/bot-chat-identity-bar";
 import { GooseComposer } from "@/components/chat/goose-composer";
 import { SendFlightOverlay } from "@/components/chat/send-flight-overlay";
 import { useHomeSendChromeEnter } from "@/components/chat/send-transition";
-import {
-  buildDetailComposerTelemetry,
-  isProviderWaitStatusKind,
-} from "@/components/chat/composer-telemetry-ribbon";
+import { buildDetailComposerTelemetry } from "@/components/chat/composer-telemetry-ribbon";
+import { historyLoadFailureStatus, resolveDetailTimelineStatus } from "./detail-status";
+import { useDetailFindController } from "./use-detail-find-controller";
+import { useDetailSendQueue } from "./use-detail-send-queue";
 import type { ComposerTelemetryProps } from "@/components/chat/composer-types";
 import { QueuePanel } from "@/components/composer/queue-panel";
 import {
-  canSteerQueuedEntry,
   composerQueueStorageKey,
   enqueueQueuedPrompt,
-  removeQueuedPrompt,
-  shouldAutoDrainOnSettle,
-  useQueuedPrompts,
   type QueuedPromptEntry,
 } from "@/stores/composer-queue";
 import type {
@@ -123,7 +118,6 @@ import {
   type TraceChatContextValue,
   type TraceFocusRequest,
 } from "@/components/chat/preview-rail/trace-context";
-import type { PreviewPanel } from "@/lib/preview-rail";
 import { ArtifactChatContext, type ArtifactChatContextValue } from "@/components/artifacts/artifact-card";
 import { activeArtifactSelectionAtom, type ActiveArtifactSelection } from "@/hooks/use-artifacts";
 import {
@@ -142,9 +136,11 @@ import { describeRelocateResult, useWorkspaceActions } from "@/hooks/use-workspa
 import { settleStoppingTurn } from "@/lib/session-workspace";
 import { readSessionTurnState } from "@/stores/session-turn-state";
 import { useSessionPreviewPanel } from "@/hooks/use-session-preview-panel";
+import { useComposerBottomInset } from "@/hooks/use-composer-bottom-inset";
 import { activeCliDelegationCount, clearFinishedCliDelegationsAtom } from "@/stores/cli-delegations";
 import { activeSubagentCount, clearFinishedSubagentsAtom } from "@/stores/subagents";
 import {
+  chatMessageProjectionOptionsFromRuntime,
   hermesUIMessagesToChatMessages,
   attachTurnStatsMetadata,
   mergeHermesUIMessages,
@@ -180,6 +176,15 @@ export function DetailRoute() {
   const turnStats = useSessionTurnStats(taskId);
 
   const timelineRef = useRef<(() => void) | null>(null);
+  const timelinePinRef = useRef<(() => void) | null>(null);
+  const chatColumnRef = useRef<HTMLDivElement>(null);
+  const composerDockRef = useRef<HTMLDivElement>(null);
+  const handleComposerInsetChange = useCallback(() => {
+    timelinePinRef.current?.();
+  }, []);
+  useComposerBottomInset(chatColumnRef, composerDockRef, {
+    onInsetChange: handleComposerInsetChange,
+  });
   const gateway = useGateway();
   const submitRecoverable = useSubmitRecoverablePrompt(gateway);
   const {
@@ -209,13 +214,15 @@ export function DetailRoute() {
   // 没单独设过的看全局配置。
   const [pickedEfforts, setPickedEffort] = useAtom(pickedEffortsAtom);
   const [sessionTitleOverrides, setSessionTitleOverrides] = useState(readSessionTitleOverrides);
-  const [findQuery, setFindQuery] = useState("");
-  const [findActiveIndex, setFindActiveIndex] = useState(0);
-  const [findMatches, setFindMatches] = useState<FindMatchItem[]>([]);
-  const [findFocusNonce, setFindFocusNonce] = useState(0);
   const [traceFocus, setTraceFocus] = useState<TraceFocusRequest | null>(null);
-  const panelBeforeFindRef = useRef<PreviewPanel | null>(null);
-  const findActive = preview.panel === "find";
+  const clearTraceFocus = useCallback(() => setTraceFocus(null), []);
+  const find = useDetailFindController({
+    taskId,
+    previewPanel: preview.panel,
+    selectPreviewPanel: preview.select,
+    togglePreviewPanel: preview.toggle,
+    onSessionReset: clearTraceFocus,
+  });
   const recoverCompletedTurnFromStoredMessages = useSetAtom(recoverCompletedTurnFromStoredMessagesAtom);
   const appendNotice = useSetAtom(appendNoticeAtom);
   const openPendingMemoryDialog = useSetAtom(openPendingMemoryDialogAtom);
@@ -325,7 +332,14 @@ export function DetailRoute() {
   const chatAgentAvatarUrl = useAgentAvatarUrl(chatAgent);
   const assistantIdentity = useMemo<AssistantIdentity | null>(
     () => (chatAgent
-      ? { name: chatAgent.label, avatarUrl: chatAgentAvatarUrl, profile: chatAgent.name, handle: chatAgent.handle }
+      ? {
+          name: chatAgent.label,
+          avatarUrl: chatAgentAvatarUrl,
+          blobId: !chatAgent.hasAvatar ? agentBlobOf(chatAgent) : undefined,
+          agent: chatAgent,
+          profile: chatAgent.name,
+          handle: chatAgent.handle,
+        }
       : null),
     [chatAgent, chatAgentAvatarUrl],
   );
@@ -475,48 +489,6 @@ export function DetailRoute() {
     }
   }, [urlTaskId, setActiveId, store]);
 
-  const openFindTab = useCallback(() => {
-    if (preview.panel !== "find") {
-      panelBeforeFindRef.current = preview.panel;
-      preview.select("find");
-    }
-    setFindFocusNonce((nonce) => nonce + 1);
-  }, [preview]);
-
-  const closeFindTab = useCallback(() => {
-    if (preview.panel !== "find") return;
-    const previous = panelBeforeFindRef.current;
-    panelBeforeFindRef.current = null;
-    preview.select(previous && previous !== "find" ? previous : null);
-  }, [preview]);
-
-  useEffect(() => {
-    setFindQuery("");
-    setFindActiveIndex(0);
-    setFindMatches([]);
-    setTraceFocus(null);
-    panelBeforeFindRef.current = null;
-  }, [taskId]);
-
-  useEffect(() => {
-    return registerGlobalShortcut({
-      id: "detail.preview-and-find",
-      priority: 50,
-      handler: (event) => {
-        if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "b") {
-          event.preventDefault();
-          preview.toggle();
-          return true;
-        }
-        if (isOpenFindShortcut(event)) {
-          event.preventDefault();
-          openFindTab();
-          return true;
-        }
-      },
-    });
-  }, [openFindTab, preview.toggle]);
-
   useEffect(() => {
     return subscribeSessionUiStateChanges(() => {
       setSessionTitleOverrides(readSessionTitleOverrides());
@@ -588,17 +560,25 @@ export function DetailRoute() {
     taskId,
   ]);
 
+  const hasActiveBlocker =
+    runtime.pendingApprovals.some((item) => !item.expired) ||
+    (runtime.pendingClarifications?.length ?? 0) > 0 ||
+    (runtime.pendingSecrets?.length ?? 0) > 0;
+  const activeProjectionOptions = useMemo(
+    () => (isLiveSession ? chatMessageProjectionOptionsFromRuntime({
+      streamStatus: runtime.streamStatus,
+      activeAssistantId: runtime.activeAssistantId,
+      interrupted: runtime.interrupted,
+      hasActiveBlocker,
+      statusMessage: runtime.statusMessage,
+      statusKind: runtime.statusKind,
+    }) : undefined),
+    [hasActiveBlocker, isLiveSession, runtime.activeAssistantId, runtime.interrupted, runtime.statusKind, runtime.statusMessage, runtime.streamStatus],
+  );
   const chatMessages = useMemo(() => {
-    const canonical = mergeHermesUIMessages(
-      storedMessages,
-      isLiveSession ? runtime.messages : [],
-    );
-    return hermesUIMessagesToChatMessages(canonical);
-  }, [
-    isLiveSession,
-    runtime.messages,
-    storedMessages,
-  ]);
+    const canonical = mergeHermesUIMessages(storedMessages, isLiveSession ? runtime.messages : []);
+    return hermesUIMessagesToChatMessages(canonical, activeProjectionOptions);
+  }, [activeProjectionOptions, isLiveSession, runtime.messages, storedMessages]);
 
   const commandsCatalog = useCommandsCatalog({
     sessionId: runtimeSessionId ?? undefined,
@@ -639,7 +619,7 @@ export function DetailRoute() {
     gateway,
     ensureGatewaySession,
     onPrefillComposer: prefillComposerText,
-    onBeforeMutate: closeFindTab,
+    onBeforeMutate: find.closeFindTab,
     confirmRewind: rewindDialog.ask,
   });
   const onStopRef = useRef<() => Promise<void>>(async () => {});
@@ -871,141 +851,29 @@ export function DetailRoute() {
   }, [chatMessages, onSend]);
 
   // ---- Send queue (drain on settle, send-now / edit / delete) --------------
-  const queuedPrompts = useQueuedPrompts(queueKey);
-  const drainingRef = useRef(false);
-  const normalCompletions = runtime.normalCompletionCount ?? 0;
-  const previousTurnRef = useRef({ queueKey, taskId, busy: runtimeIsBusy, normalCompletions });
-  const userInterruptedRef = useRef(false);
-
-  const drainEntry = useCallback(async (entry: QueuedPromptEntry, onAccepted?: () => void) => {
-    if (!taskId || !queueKey || drainingRef.current) return;
-    // Guard against cross-profile auto-drain when equal session IDs exist in multiple profiles.
-    if (entry.ownerProfile && entry.ownerProfile !== ownerProfile) return;
-    drainingRef.current = true;
-    try {
-      await submitPayload({
-        ...entry,
-        skillCommandNames: entry.skillCommandNames ?? enabledSkills.map((skill) => skill.name),
-      }, undefined, { queued: true });
-      onAccepted?.();
-      removeQueuedPrompt(queueKey, entry.id);
-    } catch (error) {
-      console.error("Failed to drain queued prompt:", error);
-    } finally {
-      drainingRef.current = false;
-    }
-  }, [enabledSkills, ownerProfile, queueKey, submitPayload, taskId]);
-
-  // Auto-drain the next queued prompt when the agent settles (busy → idle),
-  // unless an explicit Stop just interrupted the turn.
-  useEffect(() => {
-    const previous = previousTurnRef.current;
-    previousTurnRef.current = { queueKey, taskId, busy: runtimeIsBusy, normalCompletions };
-    if (previous.queueKey !== queueKey || previous.taskId !== taskId) {
-      userInterruptedRef.current = false;
-      return;
-    }
-    const wasBusy = previous.busy;
-    if (runtimeIsBusy && !wasBusy) {
-      userInterruptedRef.current = false;
-      return;
-    }
-    const interrupted = userInterruptedRef.current;
-    if (!runtimeIsBusy && wasBusy && interrupted) {
-      userInterruptedRef.current = false;
-    }
-    if (shouldAutoDrainOnSettle({
-      isBusy: runtimeIsBusy,
-      wasBusy,
-      queueLength: queuedPrompts.length,
-      userInterrupted: interrupted,
-      completedNormally: normalCompletions > previous.normalCompletions,
-    })) {
-      void drainEntry(queuedPrompts[0]!);
-    }
-  }, [drainEntry, normalCompletions, queueKey, queuedPrompts, runtimeIsBusy, taskId]);
-
-  // 「立即发送」：空闲时照旧直接发送；回复进行中则把纯文字消息即时送达
-  // agent（session.redirect，Claude Desktop 式 steering）。没送达（回合恰好
-  // 结束、旧内核不支持）就留在队列里，回复结束后照常自动发送。
-  const [steeringQueuedId, setSteeringQueuedId] = useState<string | null>(null);
-  const [steerNotice, setSteerNotice] = useState<string | undefined>(undefined);
-  const steerQueuedEntry = useCallback((entry: QueuedPromptEntry) => {
-    if (!taskId || !queueKey || !canSteerQueuedEntry(entry) || steeringQueuedId) return;
-    if (entry.ownerProfile && entry.ownerProfile !== ownerProfile) return;
-    setSteerNotice(undefined);
-    setSteeringQueuedId(entry.id);
-    void redirectSession(runtimeSessionId ?? taskId, entry.text)
-      .then((status) => {
-        if (status === "rejected") {
-          setSteerNotice("这条消息没能立即送达，会在这次回复结束后自动发送。");
-          return;
-        }
-        removeQueuedPrompt(queueKey, entry.id);
-        timelineRef.current?.();
-      })
-      .finally(() => setSteeringQueuedId(null));
-  }, [ownerProfile, queueKey, redirectSession, runtimeSessionId, steeringQueuedId, taskId]);
-  steerQueuedEntryRef.current = steerQueuedEntry;
-
-  const onQueueSendNow = useCallback((id: string) => {
-    const entry = queuedPrompts.find((item) => item.id === id);
-    if (!entry || !taskId) return;
-    setSteerNotice(undefined);
-    if (!runtimeIsBusy) {
-      void drainEntry(entry, timelineRef.current ?? undefined);
-      return;
-    }
-    steerQueuedEntry(entry);
-  }, [drainEntry, queuedPrompts, runtimeIsBusy, steerQueuedEntry, taskId]);
-
-  useEffect(() => {
-    setSteerNotice(undefined);
-  }, [queueKey, taskId]);
-
-  const onQueueEdit = useCallback((entry: QueuedPromptEntry) => {
+  const enabledSkillNames = useMemo(() => enabledSkills.map((skill) => skill.name), [enabledSkills]);
+  const onPrefillQueuedEntry = useCallback((entry: { text: string; attachments?: ComposerAttachment[] }) => {
     setComposerPrefill((prefill) => ({
       text: entry.text,
       attachments: entry.attachments,
       nonce: prefill.nonce + 1,
       sessionId: taskId,
     }));
-    removeQueuedPrompt(queueKey, entry.id);
-  }, [queueKey, taskId]);
-
-  const onQueueDelete = useCallback((id: string) => {
-    removeQueuedPrompt(queueKey, id);
-  }, [queueKey]);
-
-  const handleFindQueryChange = useCallback((next: string) => {
-    setFindQuery(next);
-    setFindActiveIndex(0);
-  }, []);
-  const handleFindNext = useCallback(() => {
-    setFindActiveIndex((current) => stepFindIndex(current, findMatches.length, "next"));
-  }, [findMatches.length]);
-  const handleFindPrevious = useCallback(() => {
-    setFindActiveIndex((current) => stepFindIndex(current, findMatches.length, "previous"));
-  }, [findMatches.length]);
-  const handleFindSelectMatch = useCallback((index: number) => {
-    setFindActiveIndex(index);
-  }, []);
-  const handleFindMatchesChange = useCallback((matches: FindMatchItem[]) => {
-    setFindMatches(matches);
-  }, []);
-  const handleFindActiveIndexClamp = useCallback((nextIndex: number) => {
-    setFindActiveIndex(nextIndex);
-  }, []);
-  const timelineFindExternal = useMemo(
-    () => ({
-      active: findActive,
-      query: findQuery,
-      activeIndex: findActiveIndex,
-      onMatchesChange: handleFindMatchesChange,
-      onActiveIndexClamp: handleFindActiveIndexClamp,
-    }),
-    [findActive, findActiveIndex, findQuery, handleFindActiveIndexClamp, handleFindMatchesChange],
-  );
+  }, [taskId]);
+  const sendQueue = useDetailSendQueue({
+    queueKey,
+    taskId,
+    ownerProfile,
+    runtimeSessionId,
+    runtimeIsBusy,
+    normalCompletions: runtime.normalCompletionCount ?? 0,
+    enabledSkillNames,
+    submitPayload,
+    redirectSession,
+    timelineRef,
+    onPrefillQueuedEntry,
+  });
+  steerQueuedEntryRef.current = sendQueue.steerQueuedEntry;
   const timelineMessageActions = useMemo(
     () => ({
       capabilities: messageActions.capabilities,
@@ -1096,9 +964,9 @@ export function DetailRoute() {
     if (!sessionId || !runtimeIsBusy) return;
     // A deliberate Stop suppresses exactly one auto-drain so the queue doesn't
     // immediately re-fire the turn the user just halted.
-    userInterruptedRef.current = true;
+    sendQueue.markUserInterrupted();
     await interruptSession(sessionId);
-  }, [interruptSession, runtimeIsBusy, runtimeSessionId, taskId]);
+  }, [interruptSession, runtimeIsBusy, runtimeSessionId, sendQueue, taskId]);
   onStopRef.current = onStop;
 
   const homeSendEnter = useHomeSendChromeEnter(taskId);
@@ -1125,15 +993,20 @@ export function DetailRoute() {
 
   const composerLoadingPlaceholderPrefix = `${assistantIdentity?.name ?? assistantDisplayName} 思考中`;
 
-  // 错误已由时间线错误卡展示；provider_wait/retry/stalled 在流式回复时已写入 ProgressBlock，不重复展示。
-  const hideTimelineStatus =
-    runtime.statusKind === "error" ||
-    (isProviderWaitStatusKind(runtime.statusKind) &&
-      chatMessages.some((m) => m.role === "assistant" && m.status === "streaming"));
-  const timelineStatus =
-    (hideTimelineStatus ? undefined : runtime.statusMessage) ||
-    (runtimeIsBusy && chatMessages.length === 0 ? "正在处理，请稍候…" : undefined) ||
-    historyLoadFailureStatus(messagesQuery.isError && !messagesData, messagesQuery.error, chatMessages.length);
+  const hasStreamingAssistant = chatMessages.some(
+    (m) => m.role === "assistant" && m.status === "streaming",
+  );
+  const timelineStatus = resolveDetailTimelineStatus({
+    runtimeIsBusy,
+    interrupted: runtime.interrupted,
+    hasActiveBlocker,
+    hasStreamingAssistant,
+    statusKind: runtime.statusKind,
+    statusMessage: runtime.statusMessage,
+    historyLoadFailed: messagesQuery.isError && !messagesData,
+    historyLoadError: messagesQuery.error,
+    renderedCount: chatMessages.length,
+  });
   // `session.usage.context_used` 是运行时回报的当前上下文窗口用量，最准确。
   // 已有 >0 实时值时跳过全量 JSON.stringify 估算；回退场景在流式期间按 1s 节流。
   const hasLiveContextUsed =
@@ -1242,6 +1115,14 @@ export function DetailRoute() {
 
   const isMac = detectHostOS() === "macos";
 
+  const chatBlobState = useChatBlobMotionState({
+    sessionKey: taskId,
+    streamStatus: runtime.streamStatus,
+    busy: runtimeIsBusy,
+    hasAttention: Boolean(pendingApproval || pendingClarification || pendingSecret),
+    messages: chatMessages,
+  });
+
   const topBarSub = !chatAgent && isOtherProfile ? `档案 ${ownerProfile}` : undefined;
   const previewToggleTitle = subagentActive > 0
     ? `${isMac ? "预览面板（⌘B）" : "预览面板（Ctrl+B）"} · ${subagentActive} 个子 Agent 运行中`
@@ -1250,11 +1131,11 @@ export function DetailRoute() {
   return (
     <div className={s.page} data-conversation-width={conversationWidthMode} style={pageStyle}>
       <div className={s.workArea}>
-        <div className={s.chatColumn} data-part="chat-column" data-home-send-enter={homeSendEnter.active ? "true" : undefined}>
+        <div ref={chatColumnRef} className={s.chatColumn} data-part="chat-column" data-home-send-enter={homeSendEnter.active ? "true" : undefined}>
           <ChatFrostedHeader
             title={title}
             sub={topBarSub}
-            botIdentity={chatAgent ? <BotChatIdentityBar agent={chatAgent} /> : undefined}
+            botIdentity={chatAgent ? <BotChatIdentityBar agent={chatAgent} motionState={chatBlobState} /> : undefined}
             previewOpen={Boolean(preview.panel)}
             previewToggleTitle={previewToggleTitle}
             subagentActive={subagentActive}
@@ -1283,6 +1164,7 @@ export function DetailRoute() {
                 <TraceChatContext.Provider value={traceChatContextValue}>
                   <MessageTimeline
                   jumpRef={timelineRef}
+                  pinRef={timelinePinRef}
                   key={`${ownerProfile}:${taskId ?? ""}`}
                   messages={chatMessages}
                   deliveryNotices={deliveryNotices}
@@ -1305,26 +1187,28 @@ export function DetailRoute() {
                   progressModel={runtimeIsBusy ? model || undefined : undefined}
                   autoTts={autoTts}
                   onRetryError={runtimeIsBusy ? undefined : retryLastPrompt}
-                  findExternal={timelineFindExternal}
+                  findExternal={find.timelineFindExternal}
                   messageActions={timelineMessageActions}
                 />
                 </TraceChatContext.Provider>
               </ArtifactChatContext.Provider>
             </SubagentChatContext.Provider>
           </AssistantIdentityContext.Provider>
-          <div className={s.composerArea}>
-            <QueuePanel
-              entries={queuedPrompts}
-              busy={runtimeIsBusy}
-              editingId={null}
-              sendingId={steeringQueuedId}
-              notice={steerNotice}
-              onSendNow={onQueueSendNow}
-              onEdit={onQueueEdit}
-              onDelete={onQueueDelete}
-            />
-            {stop?.waiting && <div role="status">正在停止…</div>}
-            <GooseComposer
+          <div ref={composerDockRef} className={s.composerDock} data-part="composer-dock">
+            <div className={s.composerBackdrop} data-part="composer-backdrop" aria-hidden="true" />
+            <div className={s.composerArea} data-part="composer-area">
+              <QueuePanel
+                entries={sendQueue.queuedPrompts}
+                busy={runtimeIsBusy}
+                editingId={null}
+                sendingId={sendQueue.steeringQueuedId}
+                notice={sendQueue.steerNotice}
+                onSendNow={sendQueue.onQueueSendNow}
+                onEdit={sendQueue.onQueueEdit}
+                onDelete={sendQueue.onQueueDelete}
+              />
+              {stop?.waiting && <div className={s.stopStatus} role="status">正在停止…</div>}
+              <GooseComposer
               key={routeDraftKey ?? taskId}
               transitionSessionId={taskId}
               flushBottom
@@ -1390,6 +1274,7 @@ export function DetailRoute() {
               contextInspector={contextInspector}
               telemetry={composerTelemetry}
             />
+            </div>
           </div>
           <SendFlightOverlay sessionId={taskId} />
         </div>
@@ -1429,16 +1314,16 @@ export function DetailRoute() {
               onClearFinished: clearFinishedDelegationRows,
             }}
             findTab={{
-              query: findQuery,
-              activeIndex: findActiveIndex,
-              matches: findMatches,
+              query: find.query,
+              activeIndex: find.activeIndex,
+              matches: find.matches,
               assistantName: assistantIdentity?.name ?? assistantDisplayName,
-              focusNonce: findFocusNonce,
-              onQueryChange: handleFindQueryChange,
-              onSelectMatch: handleFindSelectMatch,
-              onNext: handleFindNext,
-              onPrevious: handleFindPrevious,
-              onEscape: closeFindTab,
+              focusNonce: find.focusNonce,
+              onQueryChange: find.handleQueryChange,
+              onSelectMatch: find.handleSelectMatch,
+              onNext: find.handleNext,
+              onPrevious: find.handlePrevious,
+              onEscape: find.closeFindTab,
             }}
           />
         ) : null}
@@ -1470,14 +1355,4 @@ export function DetailRoute() {
   );
 }
 
-// #739：历史消息接口失败（如后端 500）时，之前会退化成「还没有消息」空态，
-// 用户以为对话被清空。这里给出明确提示；记录本身仍在后端，修好或重试后可再打开。
-export function historyLoadFailureStatus(
-  failed: boolean,
-  error: unknown,
-  renderedCount: number,
-): string | undefined {
-  if (!failed || renderedCount > 0) return undefined;
-  const reason = error instanceof Error && error.message ? `（${error.message}）` : "";
-  return `历史消息加载失败${reason}。对话记录没有被删除，请稍后重新打开这个对话，或到「高级 → 日志」查看原因。`;
-}
+export { historyLoadFailureStatus, resolveDetailTimelineStatus };
