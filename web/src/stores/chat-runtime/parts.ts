@@ -437,6 +437,7 @@ export function gatewayUsageMetadata(
   if (typeof usage.total === "number") next.tokensTotal = usage.total;
   if (typeof usage.cache_read === "number") next.cacheRead = usage.cache_read;
   if (typeof usage.cache_write === "number") next.cacheWrite = usage.cache_write;
+  if (typeof usage.reasoning === "number") next.reasoningTokens = usage.reasoning;
   if (typeof usage.calls === "number") next.apiCalls = usage.calls;
   if (typeof usage.context_used === "number") next.contextUsed = usage.context_used;
   if (typeof usage.context_max === "number") next.contextMax = usage.context_max;
@@ -473,7 +474,15 @@ export function completionMetadata(
 
   const metadata: HermesMessageMetadata = {};
   const usageMetadata = gatewayUsageMetadata(usage);
-  if (usageMetadata) metadata.usage = usageMetadata;
+  const turnUsage =
+    payload.turn_usage && typeof payload.turn_usage === "object"
+      ? (payload.turn_usage as Record<string, unknown>)
+      : undefined;
+  if (typeof turnUsage?.reasoning === "number") {
+    metadata.usage = { ...(usageMetadata ?? {}), reasoningTokens: turnUsage.reasoning };
+  } else if (usageMetadata) {
+    metadata.usage = usageMetadata;
+  }
   if (Object.keys(timing).length > 0) metadata.timing = timing;
   if (typeof usage?.model === "string" && usage.model) metadata.model = usage.model;
   const finishReason =

@@ -252,9 +252,10 @@ describe("GooseComposer model picker button", () => {
     expect(html).toContain('data-role="model-picker"');
     expect(html).toContain(`>${longLocalModel}</span>`);
     expect(html).toContain(">·</span>");
-    expect(html).toContain(">默认·中</span>");
-    expect(html).toContain(`aria-label="模型：${longLocalModel}，思考强度：默认（中）"`);
-    expect(html).toContain(`title="${longLocalModel} · 思考强度：默认（中）"`);
+    expect(html).toContain(">默认</span>");
+    expect(html).not.toContain("默认·中");
+    expect(html).toContain(`aria-label="模型：${longLocalModel}，思考强度：默认"`);
+    expect(html).toContain(`title="${longLocalModel} · 思考强度：默认"`);
     expect(html).not.toContain(">思考<");
     expect(html).not.toContain("使用命令或技能");
   });
@@ -328,6 +329,7 @@ describe("GooseComposer model picker button", () => {
     expect(html).toContain(">MoA · Neon x Astra</span>");
     expect(html).toContain('aria-label="模型：MoA · Neon x Astra"');
     expect(html).not.toContain("默认·中");
+    expect(html).not.toContain(">默认</span>");
   });
 
   it("renders MoA slot reasoning guidance and settings link in ModelPickerReasoningBar instead of global radio controls", () => {

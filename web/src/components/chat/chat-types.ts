@@ -20,6 +20,7 @@ export interface AssistantMessageStats {
   tokPerSec?: number;
   cacheRead?: number;
   cacheWrite?: number;
+  reasoningTokens?: number;
   costUsd?: number;
   model?: string;
   apiCalls?: number;

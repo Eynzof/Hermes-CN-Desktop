@@ -3,7 +3,8 @@ import { createStore } from "jotai";
 import type { GatewayEvent } from "@hermes/protocol";
 import { recordUiTurnStats, getUiTurnStats, type UiTurnStats } from "@/lib/ui-store";
 import { buildTokenUsageTelemetryPayload } from "@/lib/telemetry";
-import { __resetTurnUsageBaselinesForTests, applyGatewayEventAtom } from "./chat";
+import { deriveAssistantStats } from "@/components/chat/message-adapter";
+import { __resetTurnUsageBaselinesForTests, applyGatewayEventAtom, chatRuntimeBySessionAtom } from "./chat";
 
 vi.mock("@/lib/ui-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/ui-store")>();
@@ -89,11 +90,17 @@ describe("turn_stats 存单轮用量（不再把会话累计值重复相加）",
     const store = createStore();
     await runTurn(store, "s-core", "一", {
       usage: cumulative(900, 5),
-      turn_usage: { input: 70, output: 30, total: 100, calls: 2, provider: "deepseek" },
+      turn_usage: { input: 70, output: 30, total: 100, reasoning: 1200, calls: 2, provider: "deepseek" },
     });
     const [row] = recorded();
-    expect(row).toMatchObject({ tokensTotal: 100, tokensInput: 70, tokensOutput: 30, apiCalls: 2, provider: "deepseek" });
+    expect(row).toMatchObject({ tokensTotal: 100, tokensInput: 70, tokensOutput: 30, reasoningTokens: 1200, apiCalls: 2, provider: "deepseek" });
     expect((row!.metadata as Record<string, any>).turnUsage.scope).toBe("core");
+
+    const liveMsg = store.get(chatRuntimeBySessionAtom)["s-core"]?.messages.find((m) => m.role === "assistant");
+    expect(liveMsg?.metadata?.usage?.reasoningTokens).toBe(1200);
+    const liveStats = liveMsg ? deriveAssistantStats(liveMsg) : undefined;
+    expect(liveStats?.reasoningTokens).toBe(1200);
+    expect(liveStats?.tokensOutput).toBe(180); // usage.output preserved without adding reasoningTokens
   });
 
   it("升级前的老会话找不到上一轮累计值时不写 token 列，埋点也不计", async () => {

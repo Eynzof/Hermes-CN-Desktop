@@ -119,12 +119,6 @@
   color: var(--h-text);
 }
 
-.segment[data-default="true"]:not([data-active="true"]) {
-  border-color: var(--h-line-strong);
-  background: var(--h-bg-pane);
-  color: var(--h-text);
-}
-
 .segment[data-active="true"] {
   border-color: color-mix(in srgb, var(--h-accent) 42%, var(--h-line));
   background: color-mix(in srgb, var(--h-accent) 12%, var(--h-bg-pane));

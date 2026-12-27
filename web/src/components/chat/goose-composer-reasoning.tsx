@@ -10,10 +10,10 @@ import {
 import type { MoaPresetConfig, ModelOptionsResult } from "@hermes/protocol";
 import { formatMoaPresetReasoningSummary, isMoaProvider } from "@/lib/moa-display";
 import {
-  DEFAULT_REASONING_EFFORT,
   REASONING_EFFORTS,
+  REASONING_EFFORT_DEFAULT_LABEL,
   REASONING_EFFORT_LABELS,
-  REASONING_EFFORT_SHORT_LABELS,
+  reasoningEffortShortLabel,
   type ReasoningEffort,
 } from "@/lib/reasoning-effort";
 import type {
@@ -29,16 +29,14 @@ export interface ReasoningSupportState {
   isMoa?: boolean;
 }
 
-export function reasoningEffortHint(value: ReasoningEffort | null): string {
-  if (value === "none") return REASONING_EFFORT_SHORT_LABELS.none;
-  if (value) return REASONING_EFFORT_SHORT_LABELS[value];
-  return `默认·${REASONING_EFFORT_SHORT_LABELS[DEFAULT_REASONING_EFFORT]}`;
+export function reasoningEffortHint(value: ReasoningEffort | null | undefined): string {
+  return reasoningEffortShortLabel(value);
 }
 
-export function reasoningEffortTitle(value: ReasoningEffort | null): string {
+export function reasoningEffortTitle(value: ReasoningEffort | null | undefined): string {
   return value
     ? `思考强度：${REASONING_EFFORT_LABELS[value]}`
-    : `思考强度：默认（${REASONING_EFFORT_LABELS[DEFAULT_REASONING_EFFORT]}）`;
+    : `思考强度：${REASONING_EFFORT_DEFAULT_LABEL}`;
 }
 
 /**
@@ -269,7 +267,7 @@ export function ModelPickerReasoningBar({
       : value === "none"
         ? "关闭思考，回答更快、更省 Token"
         : value === null
-          ? `未设置时默认为“${REASONING_EFFORT_LABELS[DEFAULT_REASONING_EFFORT]}”，仅作用于当前对话`
+          ? "未指定时使用模型默认深度，仅作用于当前对话"
           : "强度越高思考越深入，仅作用于当前对话";
 
   const handleGroupKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -311,7 +309,6 @@ export function ModelPickerReasoningBar({
       >
         {REASONING_EFFORTS.map((effort) => {
           const isActive = value === effort;
-          const isDefaultFallback = value === null && effort === DEFAULT_REASONING_EFFORT;
           return (
             <button
               key={effort}
@@ -320,13 +317,8 @@ export function ModelPickerReasoningBar({
               aria-checked={isActive}
               className={s.segment}
               data-active={isActive ? "true" : undefined}
-              data-default={isDefaultFallback ? "true" : undefined}
               disabled={isDisabled}
-              title={
-                isDefaultFallback
-                  ? `${REASONING_EFFORT_LABELS[effort]}（未显式设置时的默认档）`
-                  : REASONING_EFFORT_LABELS[effort]
-              }
+              title={REASONING_EFFORT_LABELS[effort]}
               onClick={() => void onSelect(effort)}
             >
               {REASONING_EFFORT_LABELS[effort]}

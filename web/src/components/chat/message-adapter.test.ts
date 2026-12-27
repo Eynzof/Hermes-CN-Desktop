@@ -1629,6 +1629,80 @@ describe("assistant stats derivation", () => {
     });
   });
 
+  it("exposes positive reasoningTokens from hydrated turn stats without double-counting tokensOutput or tokensTotal", () => {
+    const base = uiMessage({
+      id: "assistant-r1",
+      metadata: { gatewayTurnId: "turn-r1" },
+    });
+    const [enriched] = attachTurnStatsMetadata([base], [
+      {
+        id: "s1:assistant-r1",
+        sessionId: "s1",
+        tokensInput: 900,
+        tokensOutput: 450,
+        tokensTotal: 1350,
+        reasoningTokens: 1200,
+        durationMs: 3_000,
+        metadata: { gatewayTurnId: "turn-r1" },
+      },
+    ]);
+
+    const stats = deriveAssistantStats(enriched!);
+    expect(stats).toMatchObject({
+      tokensInput: 900,
+      tokensOutput: 450,
+      tokensTotal: 1350,
+      reasoningTokens: 1200,
+    });
+    // tokPerSec and tokensOutput must NOT add reasoningTokens on top of tokensOutput.
+    expect(stats?.tokPerSec).toBeCloseTo(450 / 3, 2);
+  });
+
+  it("omits zero or absent reasoningTokens to avoid presenting unknown values as zero", () => {
+    const zeroStats = deriveAssistantStats(
+      uiMessage({
+        metadata: {
+          usage: { tokensInput: 100, tokensOutput: 50, tokensTotal: 150, reasoningTokens: 0 },
+        },
+      }),
+    );
+    expect(zeroStats?.reasoningTokens).toBeUndefined();
+    expect(zeroStats?.tokensOutput).toBe(50);
+
+    const missingStats = deriveAssistantStats(
+      uiMessage({
+        metadata: {
+          usage: { tokensInput: 100, tokensOutput: 50, tokensTotal: 150 },
+        },
+      }),
+    );
+    expect(missingStats?.reasoningTokens).toBeUndefined();
+  });
+
+  it("falls back to hydrated metadata.turnUsage.reasoning when top-level reasoningTokens is absent", () => {
+    const base = uiMessage({
+      id: "assistant-r2",
+      metadata: { gatewayTurnId: "turn-r2" },
+    });
+    const [enriched] = attachTurnStatsMetadata([base], [
+      {
+        id: "s1:assistant-r2",
+        sessionId: "s1",
+        tokensInput: 200,
+        tokensOutput: 100,
+        tokensTotal: 300,
+        metadata: {
+          gatewayTurnId: "turn-r2",
+          turnUsage: { input: 200, output: 100, total: 300, cacheRead: 0, cacheWrite: 0, reasoning: 640, calls: 1, scope: "core" },
+        },
+      },
+    ]);
+
+    const stats = deriveAssistantStats(enriched!);
+    expect(stats?.reasoningTokens).toBe(640);
+    expect(stats?.tokensOutput).toBe(100);
+  });
+
   it("carries legacy token_count into basic stored stats", () => {
     const stored = storedMessageToChatMessage(
       sessionMessage({
