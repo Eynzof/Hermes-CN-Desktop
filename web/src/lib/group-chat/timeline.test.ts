@@ -76,6 +76,54 @@ describe("buildGroupTimeline", () => {
     expect(items[2]).toMatchObject({ type: "notice", text: "已停止讨论" });
   });
 
+  it("preserves optional rich tool payload fields (arguments, summary, error, duration) when present", () => {
+    nextSeq = 1;
+    const events = [
+      ev("message.member", { text: "已核实", member_id: "alice" }, { kind: "member", id: "alice" }, "dmessage:rich"),
+      ev("turn.tools", {
+        message_event_id: "dmessage:rich",
+        tools: [
+          {
+            tool_id: "call-1",
+            name: "patch",
+            status: "ok",
+            arguments: { path: "docs/a.md", old_string: "a", new_string: "b" },
+            summary: JSON.stringify({ success: true }),
+            elapsed_seconds: 0.45,
+          },
+          {
+            name: "Web Search",
+            status: "error",
+            args: '{"query":"定价"}',
+            error: "timeout",
+            duration_ms: 1200,
+          },
+        ],
+      }),
+    ];
+    const items = buildGroupTimeline(events, members);
+    expect(items[0]).toMatchObject({
+      type: "member",
+      tools: [
+        {
+          id: "call-1",
+          name: "patch",
+          status: "ok",
+          arguments: { path: "docs/a.md", old_string: "a", new_string: "b" },
+          summary: JSON.stringify({ success: true }),
+          durationMs: 450,
+        },
+        {
+          name: "Web Search",
+          status: "error",
+          arguments: { query: "定价" },
+          error: "timeout",
+          durationMs: 1200,
+        },
+      ],
+    });
+  });
+
   it("names routed and assigned members and keeps departed members' names", () => {
     nextSeq = 1;
     const events = [

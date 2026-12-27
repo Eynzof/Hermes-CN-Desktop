@@ -61,13 +61,13 @@ const EDIT_NAMES = new Set([
   "str_replace",
   "multi_edit",
 ]);
-const WEB_NAMES = new Set(["web_extract", "web_fetch", "fetch", "fetch_url"]);
+const WEB_NAMES = new Set(["web", "web_extract", "web_fetch", "fetch", "fetch_url"]);
 const MEMORY_NAMES = new Set(["memory", "add_memory", "save_memory", "update_memory", "delete_memory"]);
 const TODO_NAMES = new Set(["todo", "todo_write", "todos", "create_todo", "update_todo"]);
 const AGENT_NAMES = new Set(["delegate_task", "send_message", "message_agent", "spawn_agent"]);
 
 function normalizeToolName(name: string): string {
-  return name.trim().toLowerCase();
+  return name.trim().toLowerCase().replace(/[\s-]+/g, "_");
 }
 
 function fallbackDisplayName(name: string): string {

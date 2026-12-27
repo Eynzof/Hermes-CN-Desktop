@@ -12,8 +12,17 @@ import { memberLabel } from "./roster";
  */
 
 export interface GroupToolRecord {
+  id?: string;
   name: string;
-  status: "ok" | "error";
+  status: "ok" | "error" | "running";
+  context?: string;
+  arguments?: Record<string, unknown>;
+  summary?: string;
+  preview?: string;
+  error?: string;
+  startedAt?: number;
+  completedAt?: number;
+  durationMs?: number;
 }
 
 export type GroupTimelineItem =
@@ -239,6 +248,54 @@ export function pausedDiscussions(
   return result;
 }
 
+function parseToolArgs(value: unknown): Record<string, unknown> | undefined {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const record = value as Record<string, unknown>;
+    return Object.keys(record).length > 0 ? record : undefined;
+  }
+  if (typeof value === "string" && value.trim().startsWith("{")) {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>;
+        return Object.keys(record).length > 0 ? record : undefined;
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function parseToolText(value: unknown): string | undefined {
+  if (typeof value === "string") return value.trim() ? value : undefined;
+  if (value && typeof value === "object") {
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function normalizeEpochMs(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return undefined;
+  return value < 1e11 ? Math.round(value * 1000) : Math.round(value);
+}
+
+function parseDurationMs(raw: Record<string, unknown>): number | undefined {
+  for (const key of ["duration_ms", "durationMs", "elapsed_ms", "elapsedMs"]) {
+    const value = raw[key];
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) return Math.round(value);
+  }
+  for (const key of ["elapsed_seconds", "duration_seconds"]) {
+    const value = raw[key];
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) return Math.round(value * 1000);
+  }
+  return undefined;
+}
+
 /** 每条成员回复用了哪些工具（`turn.tools`，按 message_event_id 对应）。 */
 function toolsByMessage(events: readonly GroupRoomEvent[]): Map<string, GroupToolRecord[]> {
   const byMessage = new Map<string, GroupToolRecord[]>();
@@ -249,10 +306,37 @@ function toolsByMessage(events: readonly GroupRoomEvent[]): Map<string, GroupToo
     if (!messageId || !Array.isArray(tools)) continue;
     byMessage.set(
       messageId,
-      tools.flatMap((tool) => {
-        const name = tool && typeof tool === "object" ? str((tool as { name?: unknown }).name) : "";
+      tools.flatMap((tool): GroupToolRecord[] => {
+        if (!tool || typeof tool !== "object") return [];
+        const raw = tool as Record<string, unknown>;
+        const name = str(raw.name);
         if (!name) return [];
-        return [{ name, status: (tool as { status?: unknown }).status === "error" ? "error" : "ok" } as const];
+        const status: GroupToolRecord["status"] =
+          raw.status === "error" ? "error" : raw.status === "running" ? "running" : "ok";
+        const id = str(raw.tool_id) || str(raw.id) || undefined;
+        const context = str(raw.context).trim() || undefined;
+        const args = parseToolArgs(raw.arguments ?? raw.args ?? raw.input);
+        const summary = parseToolText(raw.summary ?? raw.output ?? raw.result);
+        const preview = parseToolText(raw.preview);
+        const error = str(raw.error).trim() || undefined;
+        const startedAt = normalizeEpochMs(raw.started_at ?? raw.startedAt);
+        const completedAt = normalizeEpochMs(raw.completed_at ?? raw.completedAt);
+        const durationMs = parseDurationMs(raw);
+        return [
+          {
+            name,
+            status,
+            ...(id ? { id } : {}),
+            ...(context ? { context } : {}),
+            ...(args ? { arguments: args } : {}),
+            ...(summary ? { summary } : {}),
+            ...(preview ? { preview } : {}),
+            ...(error ? { error } : {}),
+            ...(startedAt !== undefined ? { startedAt } : {}),
+            ...(completedAt !== undefined ? { completedAt } : {}),
+            ...(durationMs !== undefined ? { durationMs } : {}),
+          },
+        ];
       }),
     );
   }

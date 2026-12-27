@@ -2,42 +2,54 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-lg);
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-xl);
   background: var(--h-bg-input);
+  box-shadow: var(--h-shadow-raised);
   font-family: var(--h-font-cn);
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease,
+    box-shadow 150ms ease;
 }
 
 .composer:focus-within {
-  border-color: var(--h-accent-border, var(--h-accent));
+  border-color: var(--h-accent-border);
+  box-shadow:
+    var(--h-shadow-raised),
+    0 0 0 2px color-mix(in srgb, var(--h-accent) 14%, transparent);
 }
 
 .composer[data-disabled="true"] {
-  opacity: 0.7;
+  opacity: 0.72;
 }
 
 .input {
   width: 100%;
   box-sizing: border-box;
-  min-height: 52px;
+  min-height: 48px;
   max-height: 220px;
-  padding: 12px 12px 4px;
+  padding: 16px 16px 8px;
   border: none;
   background: transparent;
   color: var(--h-text);
   font-family: var(--h-font-cn);
   font-size: 14px;
-  line-height: 1.6;
+  line-height: 1.7;
   resize: none;
   outline: none;
   field-sizing: content;
+}
+
+.input::placeholder {
+  color: var(--h-text-3);
 }
 
 .footer {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 8px 8px;
+  padding: 4px 12px 12px;
 }
 
 .hint {
@@ -50,19 +62,25 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   padding: 0;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: var(--h-radius-sm);
   background: transparent;
-  color: var(--h-text-3);
+  color: var(--h-text-2);
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 .mentionButton:hover:not(:disabled) {
-  border-color: var(--h-line);
+  background: var(--h-fill-subtle);
   color: var(--h-text);
+}
+
+.mentionButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 
 .mentionMenu {
@@ -76,10 +94,10 @@
   padding: 4px;
   overflow-y: auto;
   list-style: none;
-  border: 1px solid var(--h-line);
+  border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-lg);
-  background: var(--h-bg-pane);
-  box-shadow: var(--h-shadow-soft, none);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-float);
 }
 
 .mentionOption {
@@ -121,20 +139,25 @@
 }
 
 .composer[data-drag-active="true"] {
-  border-color: var(--h-accent);
+  border-color: var(--h-accent-border);
+  box-shadow:
+    var(--h-shadow-raised),
+    0 0 0 2px color-mix(in srgb, var(--h-accent) 18%, transparent);
 }
 
 .dropOverlay {
   position: absolute;
-  inset: 0;
+  inset: 8px;
   z-index: 10;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--h-radius-lg);
-  background: color-mix(in srgb, var(--h-bg-input) 88%, transparent);
-  color: var(--h-text-2);
+  border: 1px dashed var(--h-accent-border);
+  border-radius: var(--h-radius-md);
+  background: color-mix(in srgb, var(--h-bg-input) 88%, var(--h-accent-soft));
+  color: var(--h-text);
   font-size: 13px;
+  font-weight: 600;
   pointer-events: none;
 }
 

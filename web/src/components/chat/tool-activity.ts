@@ -63,7 +63,7 @@ const TOOL_CATEGORIES: ToolCategory[] = [
   },
   {
     key: "web",
-    matches: (name) => /^(web_extract|web_fetch|fetch|fetch_url)$/.test(name),
+    matches: (name) => /^(web|web_extract|web_fetch|fetch|fetch_url)$/.test(name),
     format: (count) => `${count} 次读取网页`,
   },
   {
@@ -78,7 +78,7 @@ const MAX_SUMMARY_PARTS = 3;
 function summarizeCounts(tools: readonly ChatToolItem[]): string | undefined {
   const counts = new Map<string, { count: number; label: (count: number) => string }>();
   tools.forEach((tool) => {
-    const name = normalizeName(tool.name).toLowerCase();
+    const name = normalizeName(tool.name).toLowerCase().replace(/[\s-]+/g, "_");
     const category = TOOL_CATEGORIES.find((candidate) => candidate.matches(name));
     const key = category?.key ?? `tool:${name}`;
     const current = counts.get(key);

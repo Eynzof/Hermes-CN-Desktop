@@ -1,20 +1,22 @@
-import { memo } from "react";
+import { memo, useMemo } from "react";
 import type { BlobMotionState, BlobMotionTier } from "@/components/bots/blob-avatar";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import {
-  AiToolsIcon,
   ChatMuteIcon,
   ChatReplyIcon,
   ChatSpeakerIcon,
   SysClockIcon,
 } from "@hermes/icons";
 import type { GroupRoomMember } from "@hermes/protocol";
+import type { ChatToolItem } from "@/components/chat/chat-types";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
+import { toolSemanticMeta } from "@/components/chat/tool-detail";
+import { ToolChain } from "@/components/chat/tool-trace";
 import { CopyButton } from "@/components/ui/copy-button";
 import type { SpeechPlaybackControls } from "@/hooks/use-speech-playback";
 import { splitMentions } from "@/lib/group-chat/mentions";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
-import type { GroupMemberLive, GroupTimelineItem } from "@/lib/group-chat/timeline";
+import type { GroupMemberLive, GroupTimelineItem, GroupToolRecord } from "@/lib/group-chat/timeline";
 import { GroupMemberAvatar, GroupMemberCard, useMemberIdentity, useMemberName } from "./member-card";
 import { GroupMessageAttachments } from "./group-attachments";
 import { ProfileAvatar } from "@/components/bots/profile-avatar";
@@ -117,6 +119,42 @@ function SpeakButton({ id, text, speech }: { id: string; text: string; speech: S
   );
 }
 
+/** 将群聊工具记录适配为主对话通用的 ChatToolItem 结构，兼顾精简历史记录与完整载荷。 */
+function groupToolsToChatTools(itemKey: string, tools: readonly GroupToolRecord[]): ChatToolItem[] {
+  let cursorMs = 0;
+  return tools.map((tool, index) => {
+    let startedAt = tool.startedAt;
+    let completedAt = tool.completedAt;
+    if (startedAt !== undefined && completedAt === undefined && tool.durationMs !== undefined) {
+      completedAt = startedAt + tool.durationMs;
+    } else if (startedAt === undefined && tool.durationMs !== undefined) {
+      startedAt = cursorMs;
+      completedAt = cursorMs + tool.durationMs;
+      cursorMs = completedAt;
+    }
+    return {
+      tool_id: tool.id ?? `${itemKey}-tool-${index}`,
+      name: tool.name,
+      status: tool.status === "error" ? "error" : tool.status === "running" ? "running" : "done",
+      startedAt: startedAt ?? Number.NaN,
+      completedAt,
+      context: tool.context,
+      arguments: tool.arguments,
+      summary: tool.summary,
+      preview: tool.preview,
+      error: tool.error,
+    };
+  });
+}
+
+function liveToolStatusText(toolName: string): string {
+  const { kind, label } = toolSemanticMeta(toolName);
+  if (kind === "terminal" || kind === "read" || kind === "edit" || kind === "search" || kind === "web") {
+    return `正在${label}…`;
+  }
+  return `正在使用 ${label}…`;
+}
+
 function MemberMessage({
   item,
   member,
@@ -133,13 +171,17 @@ function MemberMessage({
   onError?: GroupTimelineProps["onError"];
 }) {
   const name = useMemberName(member, item.name);
+  const chatTools = useMemo(
+    () => (item.tools.length ? groupToolsToChatTools(item.key, item.tools) : []),
+    [item.key, item.tools],
+  );
   return (
     <div className={s.memberRow} data-testid="group-member-message">
       {member ? (
         <KnownMemberHead member={member} onMention={onMention} onError={onError} />
       ) : (
         <span className={s.avatarSlot}>
-          <ProfileAvatar profile={item.profile ?? item.memberId} fallbackSeed={item.memberId} />
+          <ProfileAvatar profile={item.profile ?? item.memberId} fallbackSeed={item.memberId} size={32} />
         </span>
       )}
       <div className={s.memberBody}>
@@ -148,16 +190,7 @@ function MemberMessage({
           {item.handle && item.handle !== name ? <span className={s.memberHandle}>@{item.handle}</span> : null}
           <time>{clock(item.at)}</time>
         </div>
-        {item.tools.length ? (
-          <div className={s.tools}>
-            {item.tools.map((tool, index) => (
-              <span key={index} className={s.tool} data-status={tool.status}>
-                <AiToolsIcon size={12} />
-                {tool.name}
-              </span>
-            ))}
-          </div>
-        ) : null}
+        {chatTools.length ? <ToolChain className={s.toolChain} tools={chatTools} /> : null}
         <div className={s.memberText}>
           <MarkdownText text={item.text} />
         </div>
@@ -190,7 +223,7 @@ function MemberMessage({
 /** 可点的成员头像：点开资料卡。 */
 function KnownMemberHead({
   member,
-  size = 28,
+  size = 32,
   motionState = "idle",
   motionTier = "static",
   onMention,
@@ -236,7 +269,7 @@ function TypingRow({
       : status.phase === "stopping"
         ? "正在停止…"
         : status.tool
-          ? `正在使用 ${status.tool}…`
+          ? liveToolStatusText(status.tool)
           : "正在回复…";
   const motionState: BlobMotionState =
     status.phase === "working" ? (status.tool ? "tool" : "thinking") : "idle";
