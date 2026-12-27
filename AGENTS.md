@@ -109,11 +109,18 @@ pnpm web:dev                 # 终端 2：Vite dev server（9545）
 pnpm tauri:run               # 终端 3：cargo run（tauri:run = cargo run，不是 tauri dev）
 ```
 
-### 改完代码必做
+### 改完代码必做（本地优先验证）
 
 ```bash
+pnpm verify                           # Push 前（~1 分钟）：typecheck + 全量 vitest + 脚本测试；涉及 Rust 自动跑 fmt/clippy/nextest
+pnpm verify -- --e2e                  # 合并前（~3 分钟）：叠加本机 2 分片隔离 Playwright E2E（不碰线上 9120）
+pnpm verify -- --e2e --record-status  # 干净工作树提交后运行，回写 hermes/local-e2e tree 状态以跳过 main 重复云端 E2E
+```
+
+单独运行单项时仍可用：
+```bash
 pnpm typecheck        # license:check + version:check + 各 workspace typecheck
-pnpm test:unit        # 全部 vitest 单元测试（~93 个测试文件，逐 workspace 串行）
+pnpm test:unit        # 全部 vitest 单元测试
 cargo check           # Rust 编译检查
 ```
 
@@ -180,5 +187,5 @@ pnpm tauri:build:debug     # Debug：带调试信息的 .app / .dmg
 - **HTTP 测试**：用 `wiremock::MockServer`，禁止打真实网络
 - **真实后端测试（opt-in）**：`tests/real_backend.rs` 是 wiremock 套件的真实后端版，默认跳过（无 `HERMES_REAL_BACKEND_URL` 且找不到 `../Hermes-CN-Core` 时静默通过），CI 保持封闭；配置 `HERMES_REAL_BACKEND_URL`（外部后端）或 `HERMES_CORE_DIR`（自动起 Core venv dashboard）后跑 `cargo test --test real_backend`
 - **断言**：优先 `pretty_assertions::assert_eq` 拿更好的 diff
-- **CI**（PR / push 到 main）：`rust-test.yml`（`cargo fmt --check`、`cargo clippy -D warnings`、`cargo test`）、`web-test.yml`（typecheck + vitest）、`web-e2e.yml`（Playwright E2E，checkout `Eynzof/Hermes-CN-Core` 真实后端 + fake model）、`release-desktop.yml`（发布构建）
+- **CI**（分层单槽门禁）：`web-test.yml`（PR/main 单作业 typecheck + 全量 workspace/脚本单测，main 同树跳过）、`rust-test.yml`（按 Rust/Tauri 路径触发，`cargo fmt --check` / `clippy -D warnings` / `cargo test`，main 同树跳过）、`rust-test-windows.yml`（Windows 相关路径触发）、`web-e2e.yml`（面向 `main` 的 PR 仅在打 `ci:e2e` 标签时运行，面向 `release/**` 或 `push: main` 自动运行单作业，若 `hermes/local-e2e` 已记录同树通过则 `main` 跳过）、`release-desktop.yml`（发布构建）
 - **本地**：改完后跑 `cargo test --all-features`；运行 dashboard 相关测试不需要起 hermes 后端，全部走 mock

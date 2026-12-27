@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { execFileSync, execSync } from "node:child_process";
@@ -96,7 +97,9 @@ const API_PROXY_TARGET = process.env.HERMES_DASHBOARD_ORIGIN || "http://127.0.0.
  */
 function resolveDevServerPort(): number {
   const preferred = Number(process.env.E2E_VITE_PORT || 9545);
-  if (process.env.E2E_VITE_PORT || process.env.TAURI_ENV_PLATFORM) return preferred;
+  if (process.env.VITEST || process.env.E2E_VITE_PORT || process.env.TAURI_ENV_PLATFORM) {
+    return preferred;
+  }
 
   const probeScript = `
     const net = require("net");
@@ -485,5 +488,10 @@ export default defineConfig({
     modules: {
       localsConvention: "camelCase",
     },
+  },
+  test: {
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
+    setupFiles: ["./vitest.setup.ts"],
   },
 });

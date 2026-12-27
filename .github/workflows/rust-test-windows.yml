@@ -21,10 +21,20 @@ on:
       - "src/commands/runtime_manager.rs"
       - "src/commands/connection.rs"
       - "src/process/dashboard.rs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "build.rs"
+      - "rust-toolchain.toml"
+      - "installer/windows-test.manifest"
       - ".github/workflows/rust-test-windows.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: rust-test-windows-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   spawn-inputs:
@@ -34,12 +44,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.101.0
 
       - name: Cargo cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: cargo test（PATH、.env、子进程启动、停网关）
         env:

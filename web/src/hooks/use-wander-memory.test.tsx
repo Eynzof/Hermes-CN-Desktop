@@ -290,6 +290,7 @@ describe('useWanderMemoryChatStream', () => {
         expect(messages[0]).toMatchObject({ role: 'user', text: 'peanuts' });
         expect(messages[1]?.streaming).toBe(false);
         expect(messages[1]?.error).toBeUndefined();
+        expect(result.current.isStreaming).toBe(false);
       },
       { timeout: 8000 },
     );

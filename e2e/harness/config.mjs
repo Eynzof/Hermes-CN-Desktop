@@ -21,7 +21,9 @@ const VENV_PY_DEFAULT =
     : resolve(CORE_DIR, ".venv", "bin", "python");
 export const VENV_PY = process.env.HERMES_CORE_PYTHON || VENV_PY_DEFAULT;
 
-export const RUNTIME_DIR = resolve(E2E_DIR, ".runtime");
+export const RUNTIME_DIR = process.env.E2E_RUNTIME_DIR
+  ? resolve(process.env.E2E_RUNTIME_DIR)
+  : resolve(E2E_DIR, ".runtime");
 export const HERMES_HOME = resolve(RUNTIME_DIR, "hermes-home");
 export const UPLOAD_DIR = resolve(RUNTIME_DIR, "uploads");
 // Stub SPA dist so the dashboard serves *something* at `/` (we use the desktop's

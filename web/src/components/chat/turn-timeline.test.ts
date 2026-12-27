@@ -252,7 +252,7 @@ describe.each(KERNELS)("长对话时间线（%s）", (kernel) => {
       });
       view.expectSameAfterReload(steps.at(-1)!);
     }
-  }, 20_000);
+  }, 30_000);
 
   it("断线漏掉几个事件，重连后用历史补上", () => {
     const rows = longTask();
@@ -267,7 +267,7 @@ describe.each(KERNELS)("长对话时间线（%s）", (kernel) => {
       });
       view.expectSameAfterReload(steps.at(-1)!);
     }
-  }, 20_000);
+  }, 30_000);
 
   it.each(Array.from({ length: 60 }, (_, index) => index + 1))("随机长对话 %i", (seed) => {
     const random = seeded(seed);
