@@ -31,10 +31,10 @@
   --h-topbar-h: 48px;
   --h-shell-top-strip-h: 44px;
   --h-statusbar-h: 28px;
-  --h-sidebar-w: 288px;
+  --h-sidebar-w: 340px;
   --h-workbench-rail-w: 72px;
-  --h-workbench-pane-w: 288px;
-  --h-workbench-sidebar-w: 360px;
+  --h-workbench-pane-w: 340px;
+  --h-workbench-sidebar-w: 412px;
   --h-floating-toolbar-w: 220px;
   --h-tab-h: 36px;
   --h-page-content-max-width: 1120px;
