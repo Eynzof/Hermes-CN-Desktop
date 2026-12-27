@@ -11,13 +11,13 @@
   gap: 4px;
   padding: 4px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: transparent;
 }
 
 .periodSwitch button {
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-2);
   cursor: pointer;
@@ -43,14 +43,14 @@
   gap: 4px;
   padding: 4px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: transparent;
 }
 
 .tabs button {
   min-width: 104px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-3);
   cursor: pointer;
@@ -83,7 +83,7 @@
 .stateCard,
 .note {
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: transparent;
 }
 
@@ -213,7 +213,7 @@
   min-width: 152px;
   padding: 8px 12px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-lg);
   background: var(--h-bg-pane);
   box-shadow: none;
   color: var(--h-text-2);
@@ -372,7 +372,7 @@
   margin: 4px 16px 16px;
   padding: 28px;
   border: 1px dashed var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   color: var(--h-text-3);
   font-size: 12px;
   text-align: center;
@@ -434,7 +434,7 @@
 
 .paginationButtons button {
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: transparent;
   color: var(--h-text-2);
   cursor: pointer;

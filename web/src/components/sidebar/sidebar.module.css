@@ -41,7 +41,7 @@
   gap: 12px;
   padding: 8px 12px;
   margin: 4px 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   color: var(--h-text-2);
   font-weight: 400;
   font-size: 12.5px;
@@ -71,7 +71,7 @@
   color: var(--h-text-3);
   padding: 4px 4px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-soft);
 }
 
@@ -113,7 +113,7 @@
   background: transparent;
   color: var(--h-text-3);
   cursor: pointer;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
 }
 
 .groupAction:hover,
@@ -134,7 +134,7 @@
   gap: 12px;
   padding: 8px 12px;
   margin: 4px 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   border: 1px solid transparent;
   background: transparent;
   color: var(--h-text-2);

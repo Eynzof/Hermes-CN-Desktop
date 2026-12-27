@@ -20,7 +20,7 @@
   font-family: var(--h-font-mono);
   background: var(--h-bg-code);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   padding: 4px 4px;
 }
 
@@ -33,7 +33,7 @@
 .statCard {
   border: 1px solid var(--h-line);
   background: var(--h-bg-app);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   padding: 12px 16px;
   display: flex;
   flex-direction: column;
@@ -63,7 +63,7 @@
 .capacity {
   border: 1px solid var(--h-line);
   background: var(--h-bg-app);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   padding: 12px 16px;
 }
 
@@ -90,14 +90,14 @@
 .capacityTrack {
   margin-top: 12px;
   height: 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-soft);
   overflow: hidden;
 }
 
 .capacityFill {
   height: 100%;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-ok);
 }
 
@@ -121,7 +121,7 @@
   background: transparent;
   color: var(--h-text-2);
   padding: 8px 12px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   cursor: pointer;
   display: inline-flex;
   align-items: baseline;
@@ -149,7 +149,7 @@
 
 .panel {
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-app);
   overflow: hidden;
 }
@@ -195,7 +195,7 @@
   background: var(--h-bg-input);
   color: var(--h-text);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   padding: 12px 12px;
   outline: none;
   line-height: 1.7;
@@ -288,7 +288,7 @@
   gap: 8px;
   color: var(--h-text-3);
   font-size: 13px;
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
 }
 
 .errorState {

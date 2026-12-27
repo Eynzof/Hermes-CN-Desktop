@@ -1156,7 +1156,7 @@ export function showBootstrapOverlay(
   detail.setAttribute(
     "style",
     `display:none;width:100%;box-sizing:border-box;margin-top:4px;border:1px solid ${palette.detailBorder};` +
-      `border-radius: 0;background:${palette.detailBg};overflow:hidden;`,
+      `border-radius: 8px;background:${palette.detailBg};overflow:hidden;`,
   );
 
   const detailHeader = document.createElement("div");
@@ -1180,7 +1180,7 @@ export function showBootstrapOverlay(
   copyButton.setAttribute(
     "style",
     `appearance:none;border:1px solid ${palette.buttonBorder};background:${palette.buttonBg};` +
-      `color:${palette.buttonColor};border-radius: 0;padding:8px 12px;font-size:12px;font-weight:700;` +
+      `color:${palette.buttonColor};border-radius: 6px;padding:8px 12px;font-size:12px;font-weight:700;` +
       "font-family:inherit;cursor:pointer;",
   );
   copyButton.textContent = "复制错误信息";

@@ -3,7 +3,7 @@
 .card {
   width: 280px;
   padding: 20px 20px 12px;
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   border: 1px solid var(--h-line);
   background: var(--h-bg-pane);
   box-shadow: none;
@@ -24,7 +24,7 @@
   padding: 0;
   border: 0;
   background: var(--h-color-bg-avatar);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   line-height: 0;
   cursor: zoom-in;
   overflow: hidden;
@@ -34,7 +34,7 @@
   box-sizing: border-box;
   width: 64px;
   height: 64px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   border: 1px solid var(--h-line);
   background: var(--h-color-bg-avatar);
   object-fit: cover;
@@ -56,7 +56,7 @@
   width: min(440px, 80vw);
   max-height: 80vh;
   object-fit: contain;
-  border-radius: 0;
+  border-radius: var(--h-radius-lg);
   background: var(--h-color-bg-avatar);
   box-shadow: none;
 }
@@ -124,7 +124,7 @@
   color: var(--h-accent);
   font-size: 12px;
   padding: 8px 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   cursor: pointer;
 }
 

@@ -1,5 +1,5 @@
 /* Hermes Community UI — Primitive values
-   设计基线严格采用 PrimeAPP 的 4px 网格、扁平信息层级和直角几何。
+   设计基线采用 4px 空间栅格、清晰信息层级与现代克制小圆角几何。
    业务样式应消费 semantic/component token。 */
 
 :root {
@@ -78,13 +78,13 @@
   --h-space-12: 48px;
   --h-space-16: 64px;
 
-  /* PrimeAPP-aligned square geometry: every radius tier resolves to zero. */
-  --h-radius-xs: 0;
-  --h-radius-sm: 0;
-  --h-radius-md: 0;
-  --h-radius-lg: 0;
-  --h-radius-xl: 0;
-  --h-radius-pill: 0;
+  /* Restrained modern soft-radius scale (no oversized pills on standard controls). */
+  --h-radius-xs: 4px;
+  --h-radius-sm: 6px;
+  --h-radius-md: 8px;
+  --h-radius-lg: 10px;
+  --h-radius-xl: 12px;
+  --h-radius-pill: 9999px;
 
   --h-font-size-2xs: 10px;
   --h-font-size-xs: 11px;

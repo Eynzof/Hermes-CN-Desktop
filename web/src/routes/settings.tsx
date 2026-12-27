@@ -1576,6 +1576,27 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
               <ContactField label="商务合作、企业服务" className={s.businessContactField}>
                 <div className={s.businessContactLines}>
                   <ContactCopyLine label="电子邮箱" value="hello@wanderminds.ai" />
+                  <div className={s.enterpriseServicesBox}>
+                    <ul className={s.enterpriseServiceList}>
+                      <li>
+                        <strong>企业商业授权</strong>
+                        ：青岛万德缦思出具正规商业许可协议与增值税专用发票，含 12 个月全平台版本升级与安全兼容保障；
+                      </li>
+                      <li>
+                        <strong>内网私有化分发</strong>
+                        ：本地运行内核与数据主权保障，支持企业内网分发与自建更新源；
+                      </li>
+                      <li>
+                        <strong>IM 集成与 FDE 定制落地</strong>
+                        ：按需打通飞书 / 企业微信 / 钉钉工作流与内部业务系统，提供前线工程师（FDE）定制交付与专属技术支持。
+                      </li>
+                    </ul>
+                    <div className={s.enterpriseServicesLinkRow}>
+                      <ExternalTextLink href="https://hermesagent.org.cn/enterprise">
+                        查看企业服务与商业授权详情（hermesagent.org.cn/enterprise）
+                      </ExternalTextLink>
+                    </div>
+                  </div>
                 </div>
               </ContactField>
             </div>

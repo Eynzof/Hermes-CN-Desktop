@@ -91,7 +91,7 @@
   font-size: 12px;
   background: var(--ink-100);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   padding: 16px 16px;
 }
 

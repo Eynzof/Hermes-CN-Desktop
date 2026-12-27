@@ -63,14 +63,14 @@
   gap: 4px;
   padding: 4px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-soft);
 }
 
 .periods button,
 .refreshButton {
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   color: var(--h-text-2);
   cursor: pointer;
   font-family: inherit;
@@ -132,7 +132,7 @@
 .rankingPanel,
 .stateCard {
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
   box-shadow: none;
 }
@@ -156,7 +156,7 @@
   flex: 0 0 auto;
   width: 32px;
   height: 32px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   color: var(--h-accent);
   background: var(--h-accent-soft);
 }
@@ -218,7 +218,7 @@
   flex: 0 0 auto;
   margin-top: 4px;
   padding: 4px 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   color: var(--h-text-3);
   background: var(--h-bg-chip);
   font-family: var(--h-font-mono);
@@ -308,7 +308,7 @@
   display: block;
   height: 8px;
   overflow: hidden;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-chip);
 }
 
@@ -316,7 +316,7 @@
   display: block;
   height: 100%;
   min-width: 4px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-accent);
 }
 

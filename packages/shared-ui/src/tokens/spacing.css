@@ -15,11 +15,13 @@
   --h-lh: 1.6;
 }
 
-/* Square geometry aliases — every radius resolves to zero. */
+/* Restrained soft-radius aliases. */
 :root {
+  --h-r-xs: var(--h-radius-xs);
   --h-r-sm: var(--h-radius-sm);
   --h-r-md: var(--h-radius-md);
   --h-r-lg: var(--h-radius-lg);
+  --h-r-xl: var(--h-radius-xl);
   --h-r-pill: var(--h-radius-pill);
 }
 

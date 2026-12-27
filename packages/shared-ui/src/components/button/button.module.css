@@ -15,7 +15,7 @@
   justify-content: center;
   gap: var(--h-button-gap);
   border: 1px solid transparent;
-  border-radius: 0;
+  border-radius: var(--h-button-radius);
   background: transparent;
   color: var(--h-color-fg-default);
   font-family: var(--h-font-ui);

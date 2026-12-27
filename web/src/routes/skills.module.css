@@ -30,7 +30,7 @@
   font-family: var(--h-font-mono);
   background: var(--h-bg-code);
   padding: 4px 4px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   font-size: 11px;
 }
 
@@ -67,7 +67,7 @@
   padding: 8px 12px;
   background: var(--h-bg-input);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   font-size: 12px;
   color: var(--h-text);
 }
@@ -88,7 +88,7 @@
   display: inline-flex;
   border: 1px solid var(--h-line);
   background: var(--h-bg-input);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   overflow: hidden;
   width: 100%;
 }
@@ -149,7 +149,7 @@
   height: 20px;
   padding: 0 8px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-input);
   color: var(--h-text-2);
   font: inherit;
@@ -248,7 +248,7 @@
   letter-spacing: 0.04em;
   text-transform: uppercase;
   padding: 4px 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   font-weight: 600;
 }
 .rowTagBuiltin {
@@ -332,7 +332,7 @@
   padding: 0 8px;
   line-height: 1;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-pane);
   font-family: inherit;
 }
@@ -372,7 +372,7 @@
   padding: 12px 16px;
   background: color-mix(in srgb, var(--h-text-3) 6%, var(--h-bg-pane));
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   font-size: 12px;
   color: var(--h-text-2);
   margin-bottom: 16px;
@@ -385,7 +385,7 @@
   font-family: var(--h-font-mono);
   background: var(--h-bg-code);
   padding: 4px 4px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   font-size: 11.5px;
 }
 .readonlyLock {
@@ -451,7 +451,7 @@
   display: inline-flex;
   border: 1px solid var(--h-line);
   background: var(--h-bg-input);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   overflow: hidden;
   font-size: 11.5px;
 }
@@ -478,7 +478,7 @@
 .descriptionCard {
   background: var(--h-bg-pane);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   padding: 20px 24px;
   font-size: 14px;
   line-height: 1.78;
@@ -508,7 +508,7 @@
   overflow-x: auto;
   overflow-y: visible;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
 }
 
@@ -591,7 +591,7 @@
 }
 
 .skillMarkdown code {
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-code);
   color: var(--h-text-2);
   font-family: var(--h-font-mono);
@@ -603,7 +603,7 @@
   overflow: hidden;
   margin: 12px 0;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-code);
 }
 
@@ -695,7 +695,7 @@
   line-height: 1.45;
   color: var(--h-text-2);
   background: var(--h-bg-code);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   padding: 4px 8px;
 }
 
@@ -718,7 +718,7 @@
   min-width: 0;
   height: var(--h-button-height-md);
   padding: 0 var(--h-button-padding-x-md);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   font-size: var(--h-button-font-size-md);
   line-height: 1;
   white-space: nowrap;
@@ -760,7 +760,7 @@
   width: var(--h-switch-width);
   height: var(--h-switch-height);
   box-sizing: border-box;
-  border-radius: 0;
+  border-radius: var(--h-radius-pill);
   background: var(--h-bg-chip);
   border: 1px solid var(--h-line);
   position: relative;
@@ -776,7 +776,7 @@
   left: 4px;
   width: var(--h-switch-thumb-size);
   height: var(--h-switch-thumb-size);
-  border-radius: 0;
+  border-radius: 50%;
   background: #fff;
   box-shadow: none;
   transform: translateY(-50%);
@@ -805,7 +805,7 @@
 .emptyStateIcon {
   width: 56px;
   height: 56px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-chip);
   display: inline-flex;
   align-items: center;
@@ -830,7 +830,7 @@
   font-family: var(--h-font-mono);
   background: var(--h-bg-code);
   padding: 4px 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   font-size: 12px;
   color: var(--h-text);
 }
@@ -964,7 +964,7 @@
   gap: 12px;
   padding: 24px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
   color: var(--h-text);
   text-decoration: none;

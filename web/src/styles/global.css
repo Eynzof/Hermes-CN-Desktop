@@ -115,7 +115,7 @@ body[data-hermes-window-type="electron"] :where(button, input, textarea, select,
 }
 ::-webkit-scrollbar-thumb {
   background: var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--h-text-3);

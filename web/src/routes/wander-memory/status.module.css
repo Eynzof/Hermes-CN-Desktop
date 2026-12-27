@@ -49,6 +49,7 @@
   padding: 16px 16px;
   background: var(--h-bg-pane);
   border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
   min-width: 0;
 }
 

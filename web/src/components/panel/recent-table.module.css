@@ -1,7 +1,7 @@
 .wrap {
   background: var(--h-bg-pane);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   overflow: hidden;
 }
 
@@ -107,7 +107,7 @@
   height: var(--h-button-height-sm);
   padding: 0 8px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
   color: var(--h-text-2);
   cursor: pointer;

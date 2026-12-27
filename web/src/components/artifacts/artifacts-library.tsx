@@ -1,22 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
-  Code2,
   Database,
-  FileText,
-  Globe,
-  Image as ImageIcon,
-  Layers,
-  Link2,
   Package,
-  Presentation,
   RefreshCw,
   Search,
-  Sparkles,
   X,
 } from "lucide-react";
 import { LoadingState } from "@hermes/shared-ui";
-import type { ArtifactDetail, ArtifactKind, ArtifactSource, ArtifactSummary } from "@hermes/protocol";
+import type { ArtifactDetail, ArtifactSource, ArtifactSummary } from "@hermes/protocol";
 import { TopBar } from "@/components/top-bar/top-bar";
 import {
   useArtifactCapabilities,
@@ -25,46 +17,25 @@ import {
   useArtifactsList,
   useDeleteArtifact,
   useReindexArtifacts,
+  type ArtifactViewMode,
 } from "@/hooks/use-artifacts";
 import { formatBytes } from "@/lib/preview-rail";
 import { useConfirm } from "@/lib/use-confirm";
 import {
   ARTIFACT_CATEGORY_TABS,
   ARTIFACT_KIND_LABELS,
-  ARTIFACT_SOURCE_LABELS,
   countForCategory,
-  formatArtifactTime,
   resolveArtifactFileUrl,
   type ArtifactCategoryFilter,
 } from "./artifact-meta";
 import { ArtifactRenderer } from "./artifact-renderer";
+import { ArtifactThumbnail } from "./artifact-thumbnail";
+import {
+  formatCardMetaParts,
+  resolveCardSummaryFallback,
+} from "./artifact-thumbnail-utils";
 import { ImageLightbox, type ImageLightboxItem } from "./image-renderer";
 import s from "./artifacts-library.module.css";
-
-function KindIcon({ kind }: { kind: ArtifactKind }) {
-  switch (kind) {
-    case "page":
-      return <Globe size={16} aria-hidden="true" />;
-    case "slides":
-      return <Presentation size={16} aria-hidden="true" />;
-    case "markdown":
-      return <FileText size={16} aria-hidden="true" />;
-    case "code":
-      return <Code2 size={16} aria-hidden="true" />;
-    case "svg":
-      return <Sparkles size={16} aria-hidden="true" />;
-    case "image":
-      return <ImageIcon size={16} aria-hidden="true" />;
-    case "pdf":
-      return <FileText size={16} aria-hidden="true" />;
-    case "files":
-      return <Layers size={16} aria-hidden="true" />;
-    case "link":
-      return <Link2 size={16} aria-hidden="true" />;
-    default:
-      return <Package size={16} aria-hidden="true" />;
-  }
-}
 
 export function ArtifactsLibrary() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -77,19 +48,25 @@ export function ArtifactsLibrary() {
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [selectedSlug, setSelectedSlug] = useState<string | null>(urlSlug);
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
+  const [drawerView, setDrawerView] = useState<ArtifactViewMode>("preview");
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [knownProjects, setKnownProjects] = useState<string[]>([]);
 
   const { confirm } = useConfirm();
   const capabilities = useArtifactCapabilities();
+  const lastUrlSlugRef = useRef<string | null>(urlSlug);
 
   useEffect(() => {
-    if (urlSlug && urlSlug !== selectedSlug) {
-      setSelectedSlug(urlSlug);
-      setSelectedVersion(null);
+    if (urlSlug !== lastUrlSlugRef.current) {
+      lastUrlSlugRef.current = urlSlug;
+      if (urlSlug) {
+        setSelectedSlug(urlSlug);
+        setSelectedVersion(null);
+        setDrawerView("preview");
+      }
     }
-  }, [selectedSlug, urlSlug]);
+  }, [urlSlug]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedQuery(searchInput.trim()), 200);
@@ -152,8 +129,10 @@ export function ArtifactsLibrary() {
   }, [items, sandboxQuery.data]);
 
   const selectArtifact = (slug: string | null) => {
+    lastUrlSlugRef.current = slug;
     setSelectedSlug(slug);
     setSelectedVersion(null);
+    setDrawerView("preview");
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev);
@@ -199,6 +178,8 @@ export function ArtifactsLibrary() {
       );
     }
   };
+
+  const isSplit = Boolean(selectedSlug);
 
   return (
     <div className={s.page} data-testid="artifacts-library-page">
@@ -330,7 +311,7 @@ export function ArtifactsLibrary() {
           ) : null}
 
           <div className={s.workspace}>
-            <main className={s.listPane}>
+            <main className={s.listPane} data-split={isSplit ? "true" : undefined}>
               {listQuery.isLoading ? (
                 <LoadingState variant="block" label="正在加载产物库…" />
               ) : listQuery.isError ? (
@@ -356,9 +337,17 @@ export function ArtifactsLibrary() {
                   </div>
                 </div>
               ) : category === "image" ? (
-                <div className={s.imageGrid} data-testid="artifacts-image-grid">
+                <div
+                  className={s.imageGrid}
+                  data-split={isSplit ? "true" : undefined}
+                  data-testid="artifacts-image-grid"
+                >
                   {imageItems.map((entry, idx) => (
-                    <div key={entry.summary.slug} className={s.imageTile}>
+                    <div
+                      key={entry.summary.slug}
+                      className={s.imageTile}
+                      data-active={selectedSlug === entry.summary.slug ? "true" : undefined}
+                    >
                       <button
                         type="button"
                         className={s.imageTileThumbBtn}
@@ -381,58 +370,56 @@ export function ArtifactsLibrary() {
                         >
                           {entry.summary.title}
                         </button>
-                        <span className={s.badge}>v{entry.summary.current_version}</span>
+                        <span className={s.kindBadge}>v{entry.summary.current_version}</span>
                       </div>
                     </div>
                   ))}
                 </div>
               ) : (
-                <div className={s.cardGrid} data-testid="artifacts-card-grid">
-                  {items.map((item) => (
-                    <button
-                      key={item.slug}
-                      type="button"
-                      className={s.card}
-                      data-active={selectedSlug === item.slug ? "true" : undefined}
-                      onClick={() => selectArtifact(item.slug)}
-                    >
-                      <div className={s.cardHead}>
-                        <div className={s.cardTitleWrap}>
-                          <KindIcon kind={item.kind} />
-                          <span className={s.cardTitle} title={item.title}>
-                            {item.title}
-                          </span>
+                <div
+                  className={s.cardGrid}
+                  data-split={isSplit ? "true" : undefined}
+                  data-testid="artifacts-card-grid"
+                >
+                  {items.map((item) => {
+                    const summaryText = resolveCardSummaryFallback(item);
+                    const metaText = formatCardMetaParts(item).join(" · ");
+                    return (
+                      <button
+                        key={item.slug}
+                        type="button"
+                        className={s.card}
+                        data-testid={`artifact-gallery-card-${item.slug}`}
+                        data-artifact-kind={item.kind}
+                        data-active={selectedSlug === item.slug ? "true" : undefined}
+                        onClick={() => selectArtifact(item.slug)}
+                      >
+                        <ArtifactThumbnail item={item} sandboxInfo={sandboxQuery.data} />
+
+                        <div className={s.cardBody}>
+                          <div className={s.cardHead}>
+                            <span className={s.cardTitle} title={item.title}>
+                              {item.title}
+                            </span>
+                            <span className={s.kindBadge} data-kind={item.kind}>
+                              {ARTIFACT_KIND_LABELS[item.kind]}
+                            </span>
+                          </div>
+
+                          <div className={s.cardSummary}>{summaryText}</div>
+
+                          <div className={s.cardMetaRow}>
+                            <span className={s.cardMeta} title={metaText}>
+                              {metaText}
+                            </span>
+                            {item.source === "auto" ? (
+                              <span className={s.autoBadge}>自动</span>
+                            ) : null}
+                          </div>
                         </div>
-                        <span className={s.badge}>v{item.current_version}</span>
-                      </div>
-
-                      <div className={s.cardBadges}>
-                        <span className={s.badge}>{ARTIFACT_KIND_LABELS[item.kind]}</span>
-                        <span
-                          className={`${s.badge} ${item.source === "published" ? s.badgePublished : ""}`}
-                        >
-                          {ARTIFACT_SOURCE_LABELS[item.source]}
-                        </span>
-                        {item.project ? <span className={s.badge}>{item.project}</span> : null}
-                      </div>
-
-                      {item.summary ? <div className={s.cardSummary}>{item.summary}</div> : null}
-
-                      <div className={s.cardMeta}>
-                        <span>{item.entry_file}</span>
-                        <span>·</span>
-                        <span>{formatBytes(item.size_bytes)}</span>
-                        <span>·</span>
-                        <span>{formatArtifactTime(item.updated_at)}</span>
-                        {item.session_title ? (
-                          <>
-                            <span>·</span>
-                            <span>{item.session_title}</span>
-                          </>
-                        ) : null}
-                      </div>
-                    </button>
-                  ))}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </main>
@@ -474,6 +461,8 @@ export function ArtifactsLibrary() {
                     artifact={detailQuery.data}
                     version={selectedVersion}
                     onVersionChange={setSelectedVersion}
+                    view={drawerView}
+                    onViewChange={setDrawerView}
                     showBackToSession
                     onDelete={(art) => void handleDelete(art)}
                   />

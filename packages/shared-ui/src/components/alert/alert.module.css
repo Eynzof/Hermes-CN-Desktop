@@ -5,12 +5,13 @@
 
   min-width: 0;
   border: 1px solid var(--h-alert-border);
-  border-radius: 0;
+  border-radius: var(--h-alert-radius);
   background: var(--h-alert-bg);
   color: var(--h-alert-fg);
   font-family: var(--h-font-ui);
   font-size: 12px;
   line-height: var(--h-line-height-normal);
+  overflow: hidden;
 }
 
 .alert[data-tone="neutral"] {
@@ -60,7 +61,7 @@
 
 .alert[data-size="sm"] {
   padding: 12px 12px;
-  border-radius: 0;
+  border-radius: var(--h-alert-radius);
 }
 
 .alert[data-size="md"] {

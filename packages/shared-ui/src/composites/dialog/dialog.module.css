@@ -18,7 +18,7 @@
   background: var(--h-bg-pane);
   color: var(--h-text);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-dialog-radius);
   outline: none;
   max-width: min(560px, calc(100vw - 32px));
   max-height: 85vh;

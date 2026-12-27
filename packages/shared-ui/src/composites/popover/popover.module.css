@@ -3,7 +3,7 @@
   background: var(--h-bg-pane);
   color: var(--h-text);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-popover-radius);
   outline: none;
   overflow: hidden;
   animation: hermesPopoverIn 120ms ease-out;

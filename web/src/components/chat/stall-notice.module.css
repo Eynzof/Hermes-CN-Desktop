@@ -6,7 +6,7 @@
   max-width: var(--conversation-max-width, 780px);
   margin: 0 auto 8px;
   padding: 8px 12px;
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   border: 1px solid var(--h-err-border);
   background: var(--h-err-soft);
   color: var(--h-text-2);
@@ -27,7 +27,7 @@
 .action {
   flex: 0 0 auto;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
   color: var(--h-text);
   padding: 4px 12px;

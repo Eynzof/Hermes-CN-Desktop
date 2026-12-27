@@ -19,7 +19,7 @@
 .card {
   background: var(--h-bg-pane);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-lg);
   padding: 24px 28px;
   min-width: 320px;
   max-width: 440px;
@@ -50,13 +50,13 @@
   font-size: 12px;
   background: var(--h-bg-soft);
   padding: 4px 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   color: var(--h-text);
 }
 
 .progressTrack {
   height: var(--h-status-dot-size);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-soft);
   overflow: hidden;
 }
@@ -79,7 +79,7 @@
   padding: 12px;
   background: var(--h-bg-soft);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   font-family: var(--h-font-mono);
   font-size: 11.5px;
   line-height: 1.6;

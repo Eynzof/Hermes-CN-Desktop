@@ -1,5 +1,5 @@
-/* Full-site `/artifacts` Library page styles.
-   4px spatial grid, 0px square corners, design tokens only (--h-*). */
+/* Full-site `/artifacts` visual thumbnail gallery styles.
+   4px spatial grid, restrained soft-radius scale, design tokens only (--h-*). */
 
 .page {
   flex: 1;
@@ -32,8 +32,9 @@
   display: inline-flex;
   flex-wrap: wrap;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-input);
+  overflow: hidden;
 }
 
 .segItem {
@@ -78,7 +79,7 @@
   height: 32px;
   padding: 0 8px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-input);
   color: var(--h-text);
   font-family: var(--h-font-cn);
@@ -96,7 +97,7 @@
   align-items: center;
   gap: 8px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-input);
   color: var(--h-text-3);
 }
@@ -119,7 +120,7 @@
   height: 32px;
   padding: 0 12px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-chip);
   color: var(--h-text-2);
   font-family: var(--h-font-cn);
@@ -157,6 +158,7 @@
   min-width: 0;
   display: flex;
   overflow: hidden;
+  background: var(--h-bg-app);
 }
 
 .listPane {
@@ -164,26 +166,47 @@
   min-width: 280px;
   min-height: 0;
   overflow: auto;
-  padding: 16px 24px;
+  padding: 20px 24px;
+  container-type: inline-size;
 }
+
+.listPane[data-split="true"] {
+  padding: 16px;
+}
+
+/* ── Visual Thumbnail Gallery Grid ──────────────────────────────────── */
 
 .cardGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(264px, 1fr));
+  gap: 16px;
+}
+
+.cardGrid[data-split="true"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+}
+
+@container (max-width: 440px) {
+  .cardGrid[data-split="true"] {
+    grid-template-columns: 1fr;
+  }
 }
 
 .card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px;
+  padding: 0;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
   color: var(--h-text);
   text-align: left;
   cursor: pointer;
+  overflow: hidden;
+  transition:
+    border-color var(--h-duration-fast) var(--h-ease-standard),
+    background-color var(--h-duration-fast) var(--h-ease-standard);
 }
 
 .card:hover {
@@ -193,85 +216,889 @@
 
 .card[data-active="true"] {
   border-color: var(--h-accent);
+  outline: 1px solid var(--h-accent);
+  outline-offset: -1px;
   background: var(--h-bg-soft);
 }
 
-.cardHead {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
+/* ── 16:10 Visual Thumbnail Stage ───────────────────────────────────── */
 
-.cardTitleWrap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.cardTitle {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--h-text);
+.thumbStage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  background: var(--h-bg-soft);
+  border-bottom: 1px solid var(--h-line-soft);
+  flex: 0 0 auto;
 }
 
-.cardBadges {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-
-.badge {
+.thumbCornerBadge {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
   height: 20px;
   padding: 0 8px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-chip);
+  border-radius: var(--h-radius-xs);
+  background: color-mix(in srgb, var(--h-bg-pane) 88%, transparent);
   color: var(--h-text-2);
   font-family: var(--h-font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  pointer-events: none;
+}
+
+/* Page scaled live sandbox iframe */
+.thumbPageViewport {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--h-bg-pane);
+}
+
+.thumbPageIframe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 960px;
+  height: 600px;
+  border: 0;
+  transform-origin: top left;
+  pointer-events: none;
+  background: var(--h-bg-pane);
+}
+
+/* Slides miniature cover */
+.thumbSlidesStage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--h-bg-soft) 84%, var(--h-bg-app));
+}
+
+.thumbSlideSheet {
+  width: 100%;
+  height: 100%;
+  padding: 12px 16px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-pane);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 4px;
+  overflow: hidden;
+  position: relative;
+}
+
+.thumbSlideSheet[data-cover="true"] {
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+}
+
+.thumbSlideAccentBar {
+  width: 28px;
+  height: 4px;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-accent);
+  opacity: 0.85;
+  flex: 0 0 auto;
+  margin-bottom: 4px;
+}
+
+.thumbSlideTitle {
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--h-text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-width: 100%;
+}
+
+.thumbSlideSubtitle {
   font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--h-text-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-width: 100%;
+}
+
+.thumbSlideBullets {
+  margin: 4px 0 0;
+  padding-left: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 9.5px;
+  line-height: 1.35;
+  color: var(--h-text-3);
+  text-align: left;
+  width: 100%;
+  overflow: hidden;
+}
+
+.thumbSlideSheet[data-cover="true"] .thumbSlideBullets {
+  list-style: none;
+  padding-left: 0;
+  text-align: center;
+}
+
+.thumbSlideBullets li {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.badgePublished {
-  border-color: var(--h-accent-border);
-  background: var(--h-accent-soft);
-  color: var(--h-text);
+/* Markdown miniature A4 paper sheet */
+.thumbDocStage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 12px 20px 0;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  background: color-mix(in srgb, var(--h-bg-soft) 84%, var(--h-bg-app));
+  overflow: hidden;
 }
 
-.cardSummary {
-  font-size: 12px;
+.thumbPaperSheet {
+  width: 100%;
+  min-height: 100%;
+  padding: 12px 12px 16px;
+  border: 1px solid var(--h-line);
+  border-bottom: 0;
+  border-radius: var(--h-radius-xs) var(--h-radius-xs) 0 0;
+  background: var(--h-bg-pane);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.thumbPaperH1 {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--h-text);
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--h-line-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thumbPaperH2 {
+  font-size: 9.5px;
+  font-weight: 650;
+  line-height: 1.3;
+  color: var(--h-text);
+  margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thumbPaperP {
+  font-size: 9px;
+  line-height: 1.45;
   color: var(--h-text-2);
-  line-height: 1.55;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
 
-.cardMeta {
+.thumbPaperBullet {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  font-size: 9px;
+  line-height: 1.4;
+  color: var(--h-text-2);
+}
+
+.thumbPaperBullet > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thumbPaperDot {
+  width: 4px;
+  height: 4px;
+  margin-top: 4px;
+  border-radius: 50%;
+  background: var(--h-accent);
+  flex: 0 0 auto;
+}
+
+.thumbPaperQuote {
+  padding-left: 8px;
+  border-left: 2px solid var(--h-accent-border);
+  font-size: 9px;
+  line-height: 1.4;
+  color: var(--h-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thumbPaperCode {
+  padding: 4px 8px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-code);
+  font-family: var(--h-font-mono);
+  font-size: 8.5px;
+  line-height: 1.35;
+  color: var(--h-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thumbPaperLines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.thumbPaperLines span {
+  display: block;
+  height: 4px;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-line-soft);
+}
+
+.thumbPaperLines span:nth-child(2) {
+  width: 82%;
+}
+
+.thumbPaperLines span:nth-child(3) {
+  width: 64%;
+}
+
+/* SVG & Image stages */
+.thumbSvgStage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--h-bg-pane);
+  overflow: hidden;
+}
+
+.thumbSvgStage svg,
+.thumbSvgInner svg {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  display: block;
+}
+
+.thumbSvgInner {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.thumbImageStage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--h-bg-soft);
+}
+
+.thumbImageEl {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.card:hover .thumbImageEl {
+  transform: scale(1.02);
+}
+
+/* Code miniature syntax card */
+.thumbCodeStage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 8px 12px;
+  background: var(--h-bg-code);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.thumbCodeLang {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-pane);
+  color: var(--h-text-2);
+  font-family: var(--h-font-mono);
+  font-size: 9.5px;
+  font-weight: 650;
+  line-height: 1;
+}
+
+.thumbCodeLines {
+  display: flex;
+  flex-direction: column;
+  font-family: var(--h-font-mono);
+  font-size: 9.5px;
+  line-height: 1.5;
+  overflow: hidden;
+}
+
+.thumbCodeRow {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  white-space: pre;
+  overflow: hidden;
+}
+
+.thumbCodeRow:nth-child(-n + 2) {
+  padding-right: 48px;
+}
+
+.thumbCodeGutter {
+  flex: 0 0 16px;
+  text-align: right;
+  color: var(--h-text-4);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.thumbCodeText {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--h-text);
+}
+
+.thumbCodeText [data-tok="comment"] {
+  color: var(--h-text-3);
+  font-style: italic;
+}
+
+.thumbCodeText [data-tok="keyword"] {
+  color: var(--h-accent);
+  font-weight: 600;
+}
+
+.thumbCodeText [data-tok="string"] {
+  color: var(--h-ok);
+}
+
+.thumbCodeText [data-tok="number"] {
+  color: var(--h-warn);
+}
+
+.thumbCodeText [data-tok="type"] {
+  color: var(--h-color-sky-500);
+}
+
+.thumbCodePlaceholder {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+.thumbCodeFile {
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  color: var(--h-text-2);
+}
+
+/* Files miniature manifest card */
+.thumbFilesStage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 12px;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  background: color-mix(in srgb, var(--h-bg-soft) 84%, var(--h-bg-app));
+}
+
+.thumbFilesSheet {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-pane);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.thumbFilesHead {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--h-text-3);
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--h-line-soft);
+}
+
+.thumbFilesList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.thumbFilesFallback {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.thumbFilesRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 10px;
+}
+
+.thumbFilesExt {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-soft);
+  color: var(--h-text-3);
+  font-family: var(--h-font-mono);
+  font-size: 8.5px;
+  font-weight: 650;
+}
+
+.thumbFilesName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--h-font-mono);
+  color: var(--h-text);
+}
+
+.thumbFilesSize {
+  flex: 0 0 auto;
+  font-family: var(--h-font-mono);
+  font-size: 9.5px;
+  color: var(--h-text-3);
+}
+
+.thumbFilesSummary {
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--h-text-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* PDF miniature cover paper */
+.thumbPdfSheet {
+  width: 100%;
+  min-height: 100%;
+  padding: 12px;
+  border: 1px solid var(--h-line);
+  border-bottom: 0;
+  border-radius: var(--h-radius-xs) var(--h-radius-xs) 0 0;
+  background: var(--h-bg-pane);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.thumbPdfTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.thumbPdfBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--h-color-danger-border);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-color-danger-bg);
+  color: var(--h-color-danger-fg);
+  font-family: var(--h-font-mono);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.thumbPdfSize {
+  font-family: var(--h-font-mono);
+  font-size: 10px;
+  color: var(--h-text-3);
+}
+
+.thumbPdfBody {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.thumbPdfIcon {
+  color: var(--h-text-3);
+}
+
+.thumbPdfTitle {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--h-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thumbPdfFile {
+  font-family: var(--h-font-mono);
+  font-size: 9.5px;
+  color: var(--h-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thumbPdfBars {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 4px;
+}
+
+.thumbPdfBars span {
+  display: block;
+  height: 4px;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-line-soft);
+}
+
+.thumbPdfBars span:last-child {
+  width: 68%;
+}
+
+/* Link site preview card */
+.thumbLinkStage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--h-bg-soft) 84%, var(--h-bg-app));
+}
+
+.thumbLinkCard {
+  width: 100%;
+  height: 100%;
+  padding: 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-pane);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.thumbLinkChrome {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.thumbLinkMonogram {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--h-accent-border);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-accent-soft);
+  color: var(--h-accent);
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.thumbLinkHost {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--h-text);
+}
+
+.thumbLinkIcon {
+  flex: 0 0 auto;
+  color: var(--h-text-3);
+}
+
+.thumbLinkPath {
+  padding: 4px 8px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-soft);
+  font-family: var(--h-font-mono);
+  font-size: 10px;
+  color: var(--h-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thumbLinkSummary,
+.thumbLinkTitle {
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--h-text-3);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Loading skeleton & graceful fallback */
+.thumbSkeleton {
+  width: 100%;
+  height: 100%;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--h-bg-soft);
+}
+
+.thumbSkeletonHeader {
+  height: 12px;
+  width: 48%;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-line-soft);
+}
+
+.thumbSkeletonCards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.thumbSkeletonCards span {
+  height: 28px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-pane);
+  border: 1px solid var(--h-line-soft);
+}
+
+.thumbSkeletonChart {
+  flex: 1;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-pane);
+  border: 1px solid var(--h-line-soft);
+}
+
+.thumbFallback {
+  width: 100%;
+  height: 100%;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: var(--h-text-3);
+  text-align: center;
+}
+
+.thumbFallbackTitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--h-text-2);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thumbFallbackSub {
+  font-family: var(--h-font-mono);
+  font-size: 10px;
+  color: var(--h-text-3);
+}
+
+/* ── Card Concise 3-Row Footer ──────────────────────────────────────── */
+
+.cardBody {
+  flex: 1;
+  min-width: 0;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cardTitle {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.3;
+  color: var(--h-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kindBadge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-chip);
+  color: var(--h-text-2);
+  font-family: var(--h-font-cn);
+  font-size: 10.5px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.cardSummary {
+  font-size: 11.5px;
+  color: var(--h-text-2);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 36px;
+}
+
+.cardMetaRow {
   margin-top: auto;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  justify-content: space-between;
   gap: 8px;
+  min-width: 0;
+}
+
+.cardMeta {
+  flex: 1;
+  min-width: 0;
   font-size: 11px;
   font-family: var(--h-font-mono);
   color: var(--h-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.autoBadge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 4px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-soft);
+  color: var(--h-text-3);
+  font-family: var(--h-font-cn);
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 /* ── Image Grid Mode ────────────────────────────────────────────────── */
 
 .imageGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 16px;
+}
+
+.imageGrid[data-split="true"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -279,16 +1106,27 @@
   display: flex;
   flex-direction: column;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
   overflow: hidden;
+  transition: border-color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.imageTile:hover {
+  border-color: var(--h-accent-border);
+}
+
+.imageTile[data-active="true"] {
+  border-color: var(--h-accent);
+  outline: 1px solid var(--h-accent);
+  outline-offset: -1px;
 }
 
 .imageTileThumbBtn {
   border: 0;
   padding: 0;
   background: var(--h-bg-soft);
-  height: 160px;
+  aspect-ratio: 16 / 10;
   width: 100%;
   display: flex;
   align-items: center;
@@ -395,7 +1233,7 @@
   align-items: center;
   justify-content: center;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-chip);
   color: var(--h-text-2);
   cursor: pointer;

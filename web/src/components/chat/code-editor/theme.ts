@@ -135,8 +135,8 @@ export const TOKEN_HIGHLIGHT_STYLE = HighlightStyle.define([
  * - Opaque sticky `.cm-gutters` (`backgroundColor: var(--cm-gutter-bg)` +
  *   `zIndex: 2`) ensures horizontally scrolled code NEVER bleeds through line
  *   numbers across any of the 6 themes.
- * - Every spatial dimension complies with the repository's 4px grid and square
- *   0px border-radius geometry (`scripts/check-4px-grid.mjs`).
+ * - Every spatial dimension complies with the repository's 4px grid and
+ *   restrained soft-radius geometry (`scripts/check-4px-grid.mjs`).
  */
 export function createEditorTheme(theme: ThemeVariant, disableSyntax = false): Extension {
   const dark = isDarkThemeVariant(theme);
@@ -235,7 +235,7 @@ export function createEditorTheme(theme: ThemeVariant, disableSyntax = false): E
         fontSize: "12px",
       },
       ".cm-panel.cm-search input, .cm-panel.cm-search button": {
-        borderRadius: "0",
+        borderRadius: "var(--h-radius-sm)",
         border: "1px solid var(--cm-panel-border)",
         fontFamily: "var(--h-font-ui)",
         fontSize: "12px",

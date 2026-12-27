@@ -7,6 +7,7 @@
   padding: var(--h-card-padding-md);
   background: var(--h-bg-pane);
   border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
   transition: border-color var(--h-duration-fast) var(--h-ease-standard);
 }
 

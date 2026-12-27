@@ -9,7 +9,7 @@
   max-width: calc(100% - 32px);
   padding: 4px 8px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
   color: var(--h-text);
   font-family: var(--h-font-cn);
@@ -30,7 +30,7 @@
   height: 28px;
   padding: 0 4px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   outline: 0;
   background: transparent;
   color: var(--h-text);
@@ -72,7 +72,7 @@
   height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-2);
   cursor: pointer;

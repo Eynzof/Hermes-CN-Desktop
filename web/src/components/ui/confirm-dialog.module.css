@@ -62,7 +62,7 @@
   font-size: 13px;
   padding: 8px 12px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
   color: var(--h-text);
   outline: none;

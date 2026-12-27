@@ -43,7 +43,7 @@
   display: flex;
   align-items: center;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-input);
   overflow: hidden;
 }

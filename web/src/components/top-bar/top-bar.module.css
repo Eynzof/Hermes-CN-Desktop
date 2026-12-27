@@ -86,7 +86,7 @@
   color: var(--h-text-2);
   padding: 0 var(--h-button-padding-x-sm);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   cursor: pointer;
   background: transparent;
   display: flex;

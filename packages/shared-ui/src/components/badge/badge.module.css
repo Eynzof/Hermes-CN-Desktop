@@ -9,7 +9,7 @@
   gap: 8px;
   max-width: 100%;
   border: 1px solid var(--h-badge-border);
-  border-radius: 0;
+  border-radius: var(--h-badge-radius);
   background: var(--h-badge-bg);
   color: var(--h-badge-fg);
   font-family: var(--h-font-ui);
