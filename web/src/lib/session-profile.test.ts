@@ -7,13 +7,16 @@ import { reattachAfterReconnect } from "./gateway-reconnect";
 import {
   __resetSessionProfilesForTests,
   attachedSessionOwner,
+  explicitProfile,
   gatewaySessionMatchesProfile,
+  isExplicitProfileRouting,
   isSharedSessionId,
   noteListedSessions,
   rememberSessionProfile,
   rememberSessionProfiles,
   sessionProfileOf,
   sessionRoute,
+  setExplicitProfileRouting,
   wireProfile,
   withProfileQuery,
 } from "./session-profile";
@@ -35,6 +38,19 @@ describe("session-profile", () => {
     getDefaultStore().set(activeProfileAtom, "work");
     expect(wireProfile("work")).toBeUndefined();
     expect(wireProfile("default")).toBe("default");
+  });
+
+  it("规范多档案网关显式路由模式下不省略活跃档案", () => {
+    setExplicitProfileRouting(true);
+    expect(isExplicitProfileRouting()).toBe(true);
+    expect(wireProfile("default")).toBe("default");
+    expect(wireProfile(null)).toBe("default");
+    expect(withProfileQuery("/api/sessions/s1", "default")).toBe("/api/sessions/s1?profile=default");
+
+    getDefaultStore().set(activeProfileAtom, "work");
+    expect(wireProfile("work")).toBe("work");
+    expect(explicitProfile(null)).toBe("work");
+    expect(withProfileQuery("/api/sessions/s1", "work")).toBe("/api/sessions/s1?profile=work");
   });
 
   it("REST 路径按需追加 profile 参数", () => {

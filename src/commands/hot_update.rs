@@ -413,6 +413,7 @@ mod tests {
             session_token: None,
             current_profile: "default".to_string(),
             dashboard_handle: None,
+            native_gateway: None,
             gateway_ws: None,
             browser_companion: None,
             preview_sandbox: None,

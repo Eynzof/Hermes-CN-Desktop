@@ -610,6 +610,9 @@ enum ProxyAuth<'a> {
     Token(Option<&'a str>),
     /// Gated remote: use the cookie-aware session client, inject no headers.
     Oauth(&'a crate::oauth_session::OauthSession),
+    /// Canonical local Gateway (`hermes-gateway-v1`): inject single-use
+    /// `X-Hermes-Gateway-Ticket` and strip `Origin`.
+    NativeGateway(&'a str),
 }
 
 /// Core implementation variant used by the Tauri command so local desktop
@@ -644,6 +647,24 @@ pub async fn api_request_impl_oauth(
         input,
         api_base_url,
         ProxyAuth::Oauth(session),
+        hermes_home,
+        hermes_home_base,
+    )
+    .await
+}
+
+/// Native local Gateway entry point (`X-Hermes-Gateway-Ticket`, originless).
+pub async fn api_request_impl_native_gateway(
+    input: ApiRequestInput,
+    api_base_url: &str,
+    gateway_ticket: &str,
+    hermes_home: &str,
+    hermes_home_base: &str,
+) -> Result<ApiRequestResult, AppError> {
+    api_request_impl_inner(
+        input,
+        api_base_url,
+        ProxyAuth::NativeGateway(gateway_ticket),
         hermes_home,
         hermes_home_base,
     )
@@ -721,7 +742,7 @@ async fn api_request_impl_inner(
     let is_audio = is_audio_api_path(path);
     let http_method = method.parse().unwrap_or(reqwest::Method::GET);
     let mut req = match &auth {
-        ProxyAuth::Token(_) => {
+        ProxyAuth::Token(_) | ProxyAuth::NativeGateway(_) => {
             let client = if is_audio {
                 &*DASHBOARD_AUDIO_PROXY_HTTP_CLIENT
             } else {
@@ -740,18 +761,30 @@ async fn api_request_impl_inner(
         }
     };
 
-    // Inject auth headers (token mode only; oauth rides the cookie jar).
-    if let ProxyAuth::Token(Some(token)) = &auth {
-        req = req
-            .header("Authorization", format!("Bearer {}", token))
-            .header("X-Hermes-Session-Token", *token);
+    // Inject auth headers (token/native-gateway modes; oauth rides the cookie jar).
+    match &auth {
+        ProxyAuth::Token(Some(token)) => {
+            req = req
+                .header("Authorization", format!("Bearer {}", token))
+                .header("X-Hermes-Session-Token", *token);
+        }
+        ProxyAuth::NativeGateway(ticket) => {
+            req = req.header("X-Hermes-Gateway-Ticket", *ticket);
+        }
+        ProxyAuth::Token(None) | ProxyAuth::Oauth(_) => {}
     }
 
-    // Forward caller headers (don't override auth)
+    // Forward caller headers (don't override auth; strip Origin on NativeGateway
+    // because Core's native_http.py rejects any request carrying an Origin header).
+    let strip_origin = matches!(auth, ProxyAuth::NativeGateway(_));
     if let Some(ref headers) = input.headers {
         for (key, value) in headers {
             let lower = key.to_lowercase();
-            if lower != "authorization" && lower != "x-hermes-session-token" {
+            if lower != "authorization"
+                && lower != "x-hermes-session-token"
+                && lower != "x-hermes-gateway-ticket"
+                && !(strip_origin && lower == "origin")
+            {
                 req = req.header(key.as_str(), value.as_str());
             }
         }
@@ -861,9 +894,51 @@ pub async fn api_request_from_state_for_caller(
         return Ok(result);
     }
 
+    // Canonical local Gateway: mint a per-request single-use control-socket ticket.
+    // Browser Companion must NEVER receive native-http / owner grants (Astra P0-03).
+    if let crate::state::DashboardAuth::NativeGateway(native) = &auth {
+        if caller == ApiCaller::BrowserCompanion {
+            return Ok(json_result(
+                403,
+                "Forbidden",
+                serde_json::json!({
+                    "ok": false,
+                    "error": "owner_only_route",
+                    "message": "浏览器伴生模式禁止签发本机 Gateway 原生权限票据"
+                }),
+            ));
+        }
+        let method = input.method.as_deref().unwrap_or("GET");
+        let purpose = crate::process::gateway_control::native_grant_purpose(&input.path, method);
+        let parsed_body = input
+            .body
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+        let target_profile = crate::process::gateway_control::native_grant_profile(
+            &input.path,
+            parsed_body.as_ref(),
+            Some(method),
+        )
+        .map_err(|err| AppError::InvalidRequest(err.to_string()))?;
+        let ticket = native
+            .mint_ticket(purpose, target_profile.as_deref(), Duration::from_secs(5))
+            .await
+            .map_err(|err| AppError::Internal(format!("本地 Gateway 票据签发失败: {err}")))?;
+        return api_request_impl_native_gateway(
+            input,
+            &api_base_url,
+            &ticket,
+            &hermes_home,
+            &hermes_home_base,
+        )
+        .await;
+    }
+
     let session_token = match &auth {
         crate::state::DashboardAuth::Token(t) => t.clone(),
-        crate::state::DashboardAuth::Oauth(_) => None,
+        crate::state::DashboardAuth::Oauth(_) | crate::state::DashboardAuth::NativeGateway(_) => {
+            None
+        }
     };
     let first = api_request_impl_with_home_base(
         input.clone(),
@@ -1281,6 +1356,15 @@ pub async fn upload_file_impl(
     api_base_url: &str,
     session_token: Option<&str>,
 ) -> Result<ApiRequestResult, AppError> {
+    upload_file_impl_with_gateway_ticket(input, api_base_url, session_token, None).await
+}
+
+pub async fn upload_file_impl_with_gateway_ticket(
+    input: UploadFileInput,
+    api_base_url: &str,
+    session_token: Option<&str>,
+    gateway_ticket: Option<&str>,
+) -> Result<ApiRequestResult, AppError> {
     use base64::Engine;
 
     ensure_upload_base64_size(input.data.len())?;
@@ -1310,7 +1394,9 @@ pub async fn upload_file_impl(
     let url = format!("{}{}", api_base_url.trim_end_matches('/'), target);
     let mut req = UPLOAD_HTTP_CLIENT.post(&url).multipart(form);
 
-    if let Some(token) = session_token {
+    if let Some(ticket) = gateway_ticket {
+        req = req.header("X-Hermes-Gateway-Ticket", ticket);
+    } else if let Some(token) = session_token {
         req = req
             .header("Authorization", format!("Bearer {}", token))
             .header("X-Hermes-Session-Token", token);
@@ -1342,11 +1428,34 @@ pub async fn upload_file(
     input: UploadFileInput,
     state: State<'_, AppState>,
 ) -> Result<ApiRequestResult, AppError> {
-    let (api_base_url, session_token) = {
+    let (api_base_url, auth) = {
         let inner = state.inner.lock()?;
-        (inner.api_base_url.clone(), inner.session_token.clone())
+        (inner.api_base_url.clone(), inner.dashboard_auth())
     };
-    upload_file_impl(input, &api_base_url, session_token.as_deref()).await
+    match auth {
+        crate::state::DashboardAuth::NativeGateway(native) => {
+            let profile = input
+                .profile
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty() && *p != "current");
+            let ticket = native
+                .mint_ticket(
+                    crate::process::gateway_control::GatewayTicketPurpose::NativeHttp,
+                    profile,
+                    Duration::from_secs(5),
+                )
+                .await
+                .map_err(|err| {
+                    AppError::Internal(format!("本地 Gateway 上传票据签发失败: {err}"))
+                })?;
+            upload_file_impl_with_gateway_ticket(input, &api_base_url, None, Some(&ticket)).await
+        }
+        crate::state::DashboardAuth::Token(session_token) => {
+            upload_file_impl(input, &api_base_url, session_token.as_deref()).await
+        }
+        crate::state::DashboardAuth::Oauth(_) => upload_file_impl(input, &api_base_url, None).await,
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1358,6 +1467,9 @@ pub struct UploadFileInput {
     pub r#type: Option<String>,
     /// Base64-encoded file content.
     pub data: String,
+    /// 可选目标档案名（多档案网关下落盘到对应档案的 uploads 目录）。
+    #[serde(default)]
+    pub profile: Option<String>,
     /// 看板任务附件：设了就传到内核看板插件的
     /// `/api/plugins/kanban/tasks/<id>/attachments`，不走会话的 `/api/upload`。
     #[serde(default)]
@@ -1378,6 +1490,22 @@ fn valid_kanban_task_id(id: &str) -> bool {
 /// 上传目标路径：会话附件或看板任务附件。
 pub fn upload_target_path(input: &UploadFileInput) -> Result<String, AppError> {
     let Some(task) = input.kanban_task.as_deref() else {
+        if let Some(profile) = input
+            .profile
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && *p != "current")
+        {
+            if !crate::process::gateway_control::is_valid_profile_name(profile) {
+                return Err(AppError::InvalidRequest(format!(
+                    "invalid upload profile name: {profile}"
+                )));
+            }
+            return Ok(format!(
+                "/api/upload?profile={}",
+                urlencoding::encode(profile)
+            ));
+        }
         return Ok("/api/upload".to_string());
     };
     if !valid_kanban_task_id(task) {

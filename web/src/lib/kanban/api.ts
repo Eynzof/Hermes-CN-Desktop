@@ -10,6 +10,8 @@
 // 这里分别换成 transport.ts 的 fetchJSON、ui-store、socket.ts。
 
 import { queryClient } from "@/lib/query-client";
+import { getGatewayClient } from "@/lib/gateway-client";
+import { isExplicitProfileRouting } from "@/lib/session-profile";
 import { fetchJSON, uploadKanbanAttachment } from "@/lib/transport";
 import { readUiValue, writeUiValue } from "@/lib/ui-store";
 import {
@@ -403,8 +405,15 @@ export const bulkTasks = (ids: string[], patch: Record<string, unknown>) =>
 export const addComment = (id: string, body: string) =>
   kanbanRest(withBoard(`/tasks/${id}/comments`), { method: "POST", body: { body } });
 
-export const reassignTask = (id: string, profile: string) =>
-  nudged(kanbanRest(withBoard(`/tasks/${id}/reassign`), { method: "POST", body: { profile, reclaim_first: true } }));
+export const reassignTask = (id: string, profile: string) => {
+  // On canonical native-HTTP gateways, body["profile"] is intercepted by native_http.py's
+  // tenant scope check; use the additive assignee_profile field (Core P-193).
+  const useAssigneeField = isExplicitProfileRouting() || getGatewayClient().isCanonicalGateway;
+  const body = useAssigneeField
+    ? { assignee_profile: profile, reclaim_first: true }
+    : { profile, reclaim_first: true };
+  return nudged(kanbanRest(withBoard(`/tasks/${id}/reassign`), { method: "POST", body }));
+};
 
 export const reclaimTask = (id: string) =>
   nudged(kanbanRest(withBoard(`/tasks/${id}/reclaim`), { method: "POST", body: {} }));

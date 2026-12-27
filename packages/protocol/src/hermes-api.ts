@@ -1500,12 +1500,22 @@ export const SessionTitleResult = z.object({
 }).passthrough();
 export type SessionTitleResult = z.infer<typeof SessionTitleResult>;
 
+export const CanonicalPromptAttachment = z.object({
+  path: z.string(),
+  mime: z.string(),
+});
+export type CanonicalPromptAttachment = z.infer<typeof CanonicalPromptAttachment>;
+
 export const PromptSubmitParams = z.object({
   queued: z.boolean().optional(),
   client_message_id: z.string().optional(),
+  submission_id: z.string().optional(),
+  input_id: z.string().optional(),
   session_id: z.string(),
   text: z.string(),
   images: z.array(z.string()).optional(),
+  attachments: z.array(CanonicalPromptAttachment).optional(),
+  profile: z.string().optional(),
 });
 export type PromptSubmitParams = z.infer<typeof PromptSubmitParams>;
 
@@ -1648,6 +1658,7 @@ export const ConfigSetResult = z.object({
   warning: z.string().optional(),
   confirm_required: z.boolean().optional(),
   confirm_message: z.string().optional(),
+  confirm: z.string().optional(),
   /** Session was busy: Core stashed the pick and applies it at the next turn start. */
   deferred: z.boolean().optional(),
   scope: z.string().optional(),
@@ -1666,11 +1677,18 @@ export type ImageAttachResult = z.infer<typeof ImageAttachResult>;
 
 export const AttachmentUploadResult = z.object({
   ok: z.boolean().optional(),
-  filename: z.string(),
+  filename: z.string().optional(),
   path: z.string(),
   size: z.number(),
   mime_type: z.string().optional(),
-}).passthrough();
+  staged_upload: z.record(z.string(), z.unknown()).optional(),
+}).passthrough().transform((entry) => ({
+  ...entry,
+  filename:
+    entry.filename?.trim() ||
+    entry.path.split(/[\\/]/).filter(Boolean).at(-1) ||
+    "attachment",
+}));
 export type AttachmentUploadResult = z.infer<typeof AttachmentUploadResult>;
 
 export const FileAttachResult = z.object({

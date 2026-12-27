@@ -126,6 +126,12 @@ impl DashboardHandle {
         Self::attached(api_base_url, session_token, "local")
     }
 
+    /// Build a strictly read-only external handle for a loopback canonical
+    /// `hermes gateway` (`owns_process = false`, never stopped or replaced by Desktop).
+    pub fn local_gateway(api_base_url: String) -> Self {
+        Self::attached(api_base_url, None, "local-gateway")
+    }
+
     fn attached(
         api_base_url: String,
         session_token: Option<String>,
@@ -327,6 +333,10 @@ pub struct AppStateInner {
     /// `None` for token/local/managed. REST and WS both consult this to pick
     /// the cookie-aware client and mint WS tickets.
     pub oauth_session: Option<std::sync::Arc<crate::oauth_session::OauthSession>>,
+    /// Live native ticket minter for an attached canonical local Gateway
+    /// (`hermes-gateway-v1`, read-only external handle).
+    pub native_gateway:
+        Option<std::sync::Arc<crate::process::gateway_control::NativeGatewayClient>>,
     /// Debounce marker for `connection-auth-expired` emits (a burst of 401s
     /// must not storm the UI with re-login banners).
     pub last_auth_expired_emit: Option<std::time::Instant>,
@@ -342,16 +352,21 @@ pub struct AppStateInner {
 /// A snapshot of how the currently-connected dashboard authenticates, taken
 /// once inside the state lock so each command can drop the guard before doing
 /// async I/O. Token variant carries the shared session token (loopback/local/
-/// remote-token); Oauth variant carries the shared cookie session.
+/// remote-token); Oauth variant carries the shared cookie session; NativeGateway
+/// mints per-request single-use control-socket tickets for canonical local gateways.
 #[derive(Clone)]
 pub enum DashboardAuth {
     Token(Option<String>),
     Oauth(std::sync::Arc<crate::oauth_session::OauthSession>),
+    NativeGateway(std::sync::Arc<crate::process::gateway_control::NativeGatewayClient>),
 }
 
 impl AppStateInner {
     /// Snapshot the current auth strategy for use outside the lock.
     pub fn dashboard_auth(&self) -> DashboardAuth {
+        if let Some(native) = &self.native_gateway {
+            return DashboardAuth::NativeGateway(native.clone());
+        }
         match &self.oauth_session {
             Some(session) => DashboardAuth::Oauth(session.clone()),
             None => DashboardAuth::Token(self.session_token.clone()),
@@ -383,6 +398,7 @@ impl AppState {
                 yolo_mode: false,
                 connection_mode: crate::connection::ConnectionMode::Managed,
                 oauth_session: None,
+                native_gateway: None,
                 last_auth_expired_emit: None,
                 app_update_in_flight: false,
                 ui_update_in_flight: false,

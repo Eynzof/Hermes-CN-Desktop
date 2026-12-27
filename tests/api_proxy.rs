@@ -21,9 +21,10 @@ use std::time::Duration;
 
 use base64::Engine;
 use hermes_agent_cn::commands::api_proxy::{
-    api_request_impl, api_request_impl_with_home_base, download_external_image_impl,
-    external_request, external_request_impl, upload_file_impl, ApiRequestInput,
-    DownloadExternalImageInput, UploadFileInput,
+    api_request_impl, api_request_impl_native_gateway, api_request_impl_with_home_base,
+    download_external_image_impl, external_request, external_request_impl, upload_file_impl,
+    upload_file_impl_with_gateway_ticket, ApiRequestInput, DownloadExternalImageInput,
+    UploadFileInput,
 };
 use hermes_agent_cn::error::AppError;
 use hermes_agent_cn::ui_store;
@@ -662,6 +663,7 @@ async fn upload_file_rejects_invalid_base64() {
             data: "!!!not base64$$$".to_string(),
             kanban_task: None,
             kanban_board: None,
+            profile: None,
         },
         &server.uri(),
         None,
@@ -725,6 +727,7 @@ async fn upload_file_posts_multipart_with_auth_header() {
             data: b64(b"hello world"),
             kanban_task: None,
             kanban_board: None,
+            profile: None,
         },
         &server.uri(),
         Some("my-token"),
@@ -772,6 +775,7 @@ async fn upload_file_routes_kanban_attachments_to_the_plugin() {
             data: b64(b"kanban"),
             kanban_task: Some("t_abc123".to_string()),
             kanban_board: Some("team".to_string()),
+            profile: None,
         },
         &server.uri(),
         Some("my-token"),
@@ -799,6 +803,7 @@ async fn upload_file_rejects_unsafe_kanban_targets() {
                 data: b64(b"x"),
                 kanban_task: Some(task.to_string()),
                 kanban_board: board.map(str::to_string),
+                profile: None,
             },
             "http://127.0.0.1:9",
             None,
@@ -840,4 +845,105 @@ async fn proxy_invokes_dashboard_exactly_once_per_call() {
     // will also have recorded `received_requests` length but the AtomicUsize
     // is a stronger assertion that the closure ran exactly N times.
     assert_eq!(counter.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn native_gateway_proxy_injects_ticket_and_strips_origin_and_caller_auth() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/status"))
+        .respond_with(|req: &Request| {
+            assert_eq!(
+                req.headers
+                    .get("x-hermes-gateway-ticket")
+                    .and_then(|v| v.to_str().ok()),
+                Some("minted-native-ticket"),
+                "must inject the minted gateway ticket"
+            );
+            assert!(
+                req.headers.get("origin").is_none(),
+                "native gateway requests must be originless"
+            );
+            assert!(
+                req.headers.get("authorization").is_none(),
+                "caller authorization header must be stripped"
+            );
+            assert!(
+                req.headers.get("x-hermes-session-token").is_none(),
+                "caller session token header must be stripped"
+            );
+            ResponseTemplate::new(200).set_body_string(r#"{"ok":true}"#)
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let home = tempdir();
+    let mut headers = HashMap::new();
+    headers.insert("Origin".to_string(), "http://evil.example".to_string());
+    headers.insert("Authorization".to_string(), "Bearer spoofed".to_string());
+    headers.insert(
+        "X-Hermes-Session-Token".to_string(),
+        "stale-token".to_string(),
+    );
+    headers.insert(
+        "X-Hermes-Gateway-Ticket".to_string(),
+        "spoofed-ticket".to_string(),
+    );
+
+    let res = api_request_impl_native_gateway(
+        ApiRequestInput {
+            path: "/api/status".to_string(),
+            method: Some("GET".to_string()),
+            headers: Some(headers),
+            body: None,
+        },
+        &server.uri(),
+        "minted-native-ticket",
+        home.path().to_str().unwrap(),
+        home.path().to_str().unwrap(),
+    )
+    .await
+    .expect("native gateway proxy ok");
+    assert_eq!(res.status, 200);
+}
+
+#[tokio::test]
+async fn upload_file_with_gateway_ticket_sends_ticket_and_profile_query() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/upload"))
+        .and(wiremock::matchers::query_param("profile", "work"))
+        .respond_with(|req: &Request| {
+            assert_eq!(
+                req.headers
+                    .get("x-hermes-gateway-ticket")
+                    .and_then(|v| v.to_str().ok()),
+                Some("upload-ticket-work")
+            );
+            assert!(req.headers.get("authorization").is_none());
+            assert!(req.headers.get("origin").is_none());
+            ResponseTemplate::new(200).set_body_string(r#"{"path":"/tmp/work/a.txt"}"#)
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let res = upload_file_impl_with_gateway_ticket(
+        UploadFileInput {
+            session_id: "sess-work".to_string(),
+            name: "a.txt".to_string(),
+            r#type: Some("text/plain".to_string()),
+            data: b64(b"hello-work"),
+            kanban_task: None,
+            kanban_board: None,
+            profile: Some("work".to_string()),
+        },
+        &server.uri(),
+        None,
+        Some("upload-ticket-work"),
+    )
+    .await
+    .expect("native ticket upload ok");
+    assert_eq!(res.status, 200);
 }

@@ -175,6 +175,7 @@ const tauriBridge = {
         name: input.name,
         type: input.type,
         data: base64,
+        profile: input.profile,
         kanbanTask: input.kanbanTask,
         kanbanBoard: input.kanbanBoard,
       },
@@ -1080,6 +1081,7 @@ export async function installTauriBridge(): Promise<void> {
     currentProfile: string;
     connectionMode?: "managed" | "local" | "remote";
     portable?: boolean;
+    nativeGateway?: boolean;
     backendReady?: boolean;
     backendRestarting?: boolean;
     guideState?: GuideState;
@@ -1172,6 +1174,7 @@ export async function installTauriBridge(): Promise<void> {
     currentProfile: config.currentProfile,
     connectionMode,
     portable: config.portable ?? false,
+    nativeGateway: config.nativeGateway ?? false,
     backendReady: backendRecoveryReason
       ? false
       : config.backendReady ?? Boolean(config.apiBaseUrl),

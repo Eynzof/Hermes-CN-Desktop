@@ -239,20 +239,51 @@ fn emit_auth_expired(app: &tauri::AppHandle, base_url: &str) {
     );
 }
 
-/// Attach to a local Hermes Agent CLI dashboard. The URL is already validated
-/// as loopback by connection.rs; we best-effort fetch the current session token
-/// from the served HTML so users do not have to paste it manually.
+/// Attach to a local Hermes Agent CLI backend (strictly read-only):
+/// 1. Discover an already-running canonical `hermes gateway` via
+///    `hermes gateway attach --json` (never `--start` or `--recover`). Adopt it
+///    when its `api_origin` matches `local.base_url`, OR when `local.base_url`
+///    is the default legacy port (`9119`) and no legacy dashboard is answering.
+/// 2. Otherwise fall back to the existing legacy `hermes dashboard` attach.
 pub async fn connect_local_backend(
     app: &tauri::AppHandle,
     local: &LocalBackend,
-) -> DashboardHandle {
+) -> (
+    DashboardHandle,
+    Option<std::sync::Arc<crate::process::gateway_control::NativeGatewayClient>>,
+) {
     emit_runtime_status(
         app,
         "starting-dashboard",
         "正在连接本地 Hermes Agent CLI...",
     );
     log::info!("Local connection mode: attaching to {}", local.base_url);
-    if !dashboard::probe_attached_dashboard(&local.base_url).await {
+
+    let legacy_reachable = dashboard::probe_attached_dashboard(&local.base_url).await;
+    if let Some(native) = crate::process::gateway_control::discover_external_local_gateway(
+        Some(&local.base_url),
+        std::time::Duration::from_secs(5),
+    )
+    .await
+    {
+        let origin = native.endpoint().api_origin.clone();
+        let exact_match = origin.trim_end_matches('/') == local.base_url.trim_end_matches('/');
+        if exact_match
+            || (local.base_url == crate::connection::DEFAULT_LOCAL_DASHBOARD_URL
+                && !legacy_reachable)
+        {
+            log::info!(
+                "Local connection mode: attached read-only to canonical local Gateway at {}",
+                origin
+            );
+            return (
+                DashboardHandle::local_gateway(origin),
+                Some(std::sync::Arc::new(native)),
+            );
+        }
+    }
+
+    if !legacy_reachable {
         log::warn!(
             "Local Hermes Agent CLI dashboard not reachable at {} during bootstrap; continuing — \
              Settings → 连接 can fix the URL or switch back to managed runtime",
@@ -266,7 +297,7 @@ pub async fn connect_local_backend(
             local.base_url
         );
     }
-    DashboardHandle::local(local.base_url.clone(), token)
+    (DashboardHandle::local(local.base_url.clone(), token), None)
 }
 
 /// Finish bootstrap once a dashboard handle is available: fetch the session
@@ -275,6 +306,27 @@ pub async fn connect_local_backend(
 pub async fn finalize_bootstrap(
     app: &tauri::AppHandle,
     handle: DashboardHandle,
+    hermes_home: String,
+    hermes_home_base: String,
+    profile: String,
+    mode: ConnectionMode,
+) {
+    finalize_bootstrap_with_native_gateway(
+        app,
+        handle,
+        None,
+        hermes_home,
+        hermes_home_base,
+        profile,
+        mode,
+    )
+    .await;
+}
+
+pub async fn finalize_bootstrap_with_native_gateway(
+    app: &tauri::AppHandle,
+    handle: DashboardHandle,
+    native_gateway: Option<std::sync::Arc<crate::process::gateway_control::NativeGatewayClient>>,
     hermes_home: String,
     hermes_home_base: String,
     profile: String,
@@ -295,7 +347,7 @@ pub async fn finalize_bootstrap(
         None
     };
 
-    let session_token = if oauth_session.is_some() {
+    let session_token = if oauth_session.is_some() || native_gateway.is_some() {
         None
     } else {
         match handle.session_token.clone() {
@@ -311,10 +363,24 @@ pub async fn finalize_bootstrap(
             },
         }
     };
-    // OAuth gateway URL carries no token; the relay mints a ticket per connect.
-    let gateway_url = dashboard::build_gateway_url(&handle.api_base_url, session_token.as_deref());
-    let (effective_home, effective_home_base, effective_profile) = if mode == ConnectionMode::Local
+    // OAuth and canonical local Gateway URLs carry no token; the relay mints
+    // a single-use ticket per connect.
+    let gateway_url = if let Some(ref native) = native_gateway {
+        crate::process::gateway_control::build_native_gateway_ws_url(
+            &native.endpoint().api_origin,
+            "/api/ws",
+            &[],
+        )
+        .unwrap_or_else(|_| dashboard::build_gateway_url(&handle.api_base_url, None))
+    } else {
+        dashboard::build_gateway_url(&handle.api_base_url, session_token.as_deref())
+    };
+    let (effective_home, effective_home_base, effective_profile) = if let Some(ref native) =
+        native_gateway
     {
+        let home = native.endpoint().profile_id.clone();
+        (home.clone(), home, "default".to_string())
+    } else if mode == ConnectionMode::Local {
         match dashboard::fetch_attached_dashboard_hermes_home(&handle.api_base_url)
             .await
             .filter(|h| !h.trim().is_empty())
@@ -351,6 +417,7 @@ pub async fn finalize_bootstrap(
         };
         inner.connection_mode = mode;
         inner.oauth_session = oauth_session;
+        inner.native_gateway = native_gateway;
         inner.dashboard_handle = Some(handle);
         if let Some(ref sandbox) = inner.preview_sandbox {
             sandbox.set_pure_offline(sandbox_offline);

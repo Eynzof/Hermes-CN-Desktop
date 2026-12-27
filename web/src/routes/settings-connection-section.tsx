@@ -428,7 +428,7 @@ export function ConnectionSection({
         />
       )}
 
-      {!externalOnly && desktop?.openBrowserCompanion && (
+      {!externalOnly && desktop?.openBrowserCompanion && !runtime.isNativeGateway() && (
         <div className={s.connBrowserCompanion}>
           <div className={s.connBrowserCompanionCopy}>
             <div className={s.connBrowserCompanionTitle}>在浏览器中使用社区桌面版</div>

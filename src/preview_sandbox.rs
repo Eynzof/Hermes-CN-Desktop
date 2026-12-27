@@ -126,6 +126,7 @@ pub struct SandboxUpstreamTarget {
     pub api_base_url: String,
     pub auth: DashboardAuth,
     pub connection_mode: ConnectionMode,
+    pub profile: Option<String>,
 }
 
 /// Upstream resolver abstraction so production resolves live `AppState` while
@@ -154,6 +155,7 @@ impl StaticUpstream {
                 api_base_url: api_base_url.into(),
                 auth: DashboardAuth::Token(session_token),
                 connection_mode: ConnectionMode::Managed,
+                profile: None,
             }),
         }
     }
@@ -186,10 +188,19 @@ impl SandboxUpstream for AppStateUpstream {
     fn target(&self) -> Option<SandboxUpstreamTarget> {
         let state = self.app.state::<AppState>();
         let inner = state.inner.lock().ok()?;
+        let profile = {
+            let trimmed = inner.current_profile.trim();
+            if trimmed.is_empty() || trimmed == "default" {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        };
         Some(SandboxUpstreamTarget {
             api_base_url: inner.api_base_url.clone(),
             auth: inner.dashboard_auth(),
             connection_mode: inner.connection_mode,
+            profile,
         })
     }
 
@@ -702,6 +713,7 @@ async fn handle_request<U: SandboxUpstream>(
         &reqwest_method,
         &upstream_url,
         &target.auth,
+        target.profile.as_deref(),
         &forwarded_headers,
     )
     .await
@@ -736,6 +748,7 @@ async fn handle_request<U: SandboxUpstream>(
                     &reqwest_method,
                     &upstream_url,
                     &retry_auth,
+                    target.profile.as_deref(),
                     &forwarded_headers,
                 )
                 .await
@@ -848,21 +861,38 @@ async fn send_upstream_request(
     method: &reqwest::Method,
     url: &str,
     auth: &DashboardAuth,
+    profile: Option<&str>,
     forwarded_headers: &[(HeaderName, HeaderValue)],
-) -> Result<reqwest::Response, reqwest::Error> {
+) -> Result<reqwest::Response, String> {
     let mut builder = match auth {
-        DashboardAuth::Token(_) => SANDBOX_PROXY_HTTP_CLIENT.request(method.clone(), url),
+        DashboardAuth::Token(_) | DashboardAuth::NativeGateway(_) => {
+            SANDBOX_PROXY_HTTP_CLIENT.request(method.clone(), url)
+        }
         DashboardAuth::Oauth(session) => session.client().request(method.clone(), url),
     };
-    if let DashboardAuth::Token(Some(token)) = auth {
-        builder = builder
-            .header(AUTHORIZATION.as_str(), format!("Bearer {token}"))
-            .header("x-hermes-session-token", token);
+    match auth {
+        DashboardAuth::Token(Some(token)) => {
+            builder = builder
+                .header(AUTHORIZATION.as_str(), format!("Bearer {token}"))
+                .header("x-hermes-session-token", token);
+        }
+        DashboardAuth::NativeGateway(native) => {
+            let ticket = native
+                .mint_ticket(
+                    crate::process::gateway_control::GatewayTicketPurpose::NativeHttp,
+                    profile,
+                    Duration::from_secs(5),
+                )
+                .await
+                .map_err(|err| err.to_string())?;
+            builder = builder.header("x-hermes-gateway-ticket", ticket);
+        }
+        DashboardAuth::Token(None) | DashboardAuth::Oauth(_) => {}
     }
     for (name, value) in forwarded_headers {
         builder = builder.header(name.as_str(), value.as_bytes());
     }
-    builder.send().await
+    builder.send().await.map_err(|err| err.to_string())
 }
 
 fn copy_safe_metadata_headers(
