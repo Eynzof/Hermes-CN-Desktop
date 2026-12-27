@@ -1,4 +1,4 @@
-/* Workbench Rail 1 — 52px narrow icon rail (upper 6 views + lower 3 quick actions). */
+/* Workbench Rail 1 — 64px narrow icon + label rail (upper 6 views + lower 3 quick actions). */
 
 .rail {
   width: var(--h-workbench-rail-w);
@@ -22,7 +22,7 @@
 }
 
 .railDivider {
-  width: 24px;
+  width: 28px;
   height: 1px;
   margin-top: auto;
   margin-bottom: 8px;
@@ -39,18 +39,41 @@
 
 .railBtn {
   position: relative;
-  width: 36px;
-  height: 36px;
-  padding: 0;
+  width: 52px;
+  height: 44px;
+  padding: 4px 0;
   border: 1px solid transparent;
   border-radius: var(--h-radius-sm);
   background: transparent;
   color: var(--h-text-3);
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 4px;
   cursor: pointer;
   transition: color 0.12s, background-color 0.12s, border-color 0.12s;
+}
+
+.railBtnIcon {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.railBtnLabel {
+  font-family: var(--h-font-ui);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: 0;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .railBtn:hover:not(:disabled) {
@@ -78,7 +101,7 @@
 .railErrorDot {
   position: absolute;
   top: 4px;
-  right: 4px;
+  right: 12px;
   width: 8px;
   height: 8px;
   border-radius: 50%;

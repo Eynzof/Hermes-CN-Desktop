@@ -18,6 +18,7 @@ import {
   explainMessagingFailure,
 } from "@/lib/im-onboarding-diagnostics";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
+import { ImPlatformTabs } from "./platform-tabs";
 import { SectionShell } from "../section-shell";
 import s from "../im-onboarding.module.css";
 import {
@@ -209,7 +210,13 @@ export function DingtalkRoute() {
   };
 
   return (
-    <SectionShell title="消息平台接入 · 钉钉" rail={<Rail platform="dingtalk" />} railLabel="钉钉接入诊断边栏">
+    <SectionShell
+      title="消息接入"
+      sub="在聊天工具中随时与 Hermes 对话"
+      tabs={<ImPlatformTabs active="dingtalk" />}
+      rail={<Rail platform="dingtalk" />}
+      railLabel="钉钉接入诊断边栏"
+    >
       <div className={s.wrap}>
         <main className={s.mainCol}>
           <Hero platform="dingtalk" stateSub={`当前档案：${displayProfile}`} onPrimary={start} primaryBusy={busy} />

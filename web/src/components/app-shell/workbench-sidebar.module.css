@@ -231,7 +231,7 @@
   flex: 1 1 auto;
   overflow-y: auto;
   min-height: 0;
-  padding-bottom: 32px;
+  padding-bottom: 8px;
 }
 
 .section {
@@ -548,19 +548,36 @@
   max-width: 112px;
 }
 
+.metaModel[data-align="start"] {
+  margin-left: 0;
+}
+
 .metaModelText {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.liveFooter {
+.paneFooter {
   flex-shrink: 0;
-  padding: 8px 36px 8px 12px;
+  height: 40px;
+  padding: 0 40px 0 12px;
   border-top: 1px solid var(--h-line-soft);
   background: var(--h-bg-rail-pane);
   display: flex;
   align-items: center;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.paneFooterHint {
+  color: var(--h-text-4);
+  font-family: var(--h-font-ui);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .livePill {

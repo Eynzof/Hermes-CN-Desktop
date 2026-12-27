@@ -10,7 +10,6 @@ import {
   type ImOnboardingApplyResult,
   type ImOnboardingPollResult,
 } from "@hermes/protocol";
-import { GatewaySidebar } from "@/components/app-shell/gateway-sidebar";
 import { detectImPlatformCapabilities, kernelSupportsWecom } from "@/hooks/use-im-onboarding";
 import { getGatewayClient } from "@/lib/gateway-client";
 import {
@@ -138,7 +137,6 @@ function open(path = "/im/wecom", store = createStore()) {
     <Provider store={store}>
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={[path]}>
-          <GatewaySidebar />
           <Routes><Route path="/im/*" element={<ImOnboardingRoute />} /></Routes>
         </MemoryRouter>
       </QueryClientProvider>
@@ -192,21 +190,21 @@ describe("企业微信能力探测与旧内核守卫", () => {
     expect(sectionFromPath("/im/wecom")).toBe("wecom");
   });
 
-  it("新内核支持时在侧栏显示企业微信入口并渲染 /im/wecom 页面", async () => {
+  it("新内核支持时在横向 Tab 栏显示企业微信入口并渲染 /im/wecom 页面", async () => {
     open();
     await screen.findByText(/扫码创建企业微信智能机器人/);
-    expect(screen.getByRole("link", { name: /企业微信接入/ })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "企业微信" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByText(/企业微信扫码不返回个人账号/)).toBeTruthy();
   });
 
   it.each([
     ["旧内核 cn.13（WECOM_SECRET.required=false）", async () => ({ platforms: [dingtalkPlatform(dingtalkCn5), wecomPlatform(wecomCn13)] })],
     ["接口 404 不可用", async () => { throw new Error("HTTP 404"); }],
-  ])("%s：隐藏侧栏入口且直接访问 /im/wecom 重定向到飞书", async (_name, reply) => {
+  ])("%s：隐藏横向 Tab 入口且直接访问 /im/wecom 重定向到飞书", async (_name, reply) => {
     platforms = reply;
     open("/im/wecom");
     await screen.findByRole("heading", { name: /飞书\s*接入/ });
-    expect(screen.queryByRole("link", { name: /企业微信接入/ })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "企业微信" })).toBeNull();
   });
 
   it("能力探测尚未返回时不闪烁内容", () => {

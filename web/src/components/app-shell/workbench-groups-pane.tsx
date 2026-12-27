@@ -113,6 +113,7 @@ export function WorkbenchGroupsPane() {
           </section>
         )}
       </div>
+      <div className={s.paneFooter} aria-hidden="true" />
     </div>
   );
 }

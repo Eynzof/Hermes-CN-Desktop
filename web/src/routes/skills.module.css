@@ -276,7 +276,9 @@
 
 /* === 右侧详情 === */
 .detail {
+  min-width: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   background: var(--h-bg-canvas);
 }
 .detailEmpty {
@@ -286,7 +288,7 @@
   font-size: 13px;
 }
 .detailHead {
-  padding: 24px 0 16px 28px;
+  padding: 24px 24px 16px 28px;
   border-bottom: 1px solid var(--h-line-soft);
 }
 .detailHeadRow1 {
@@ -425,7 +427,7 @@
 }
 
 .detailBody {
-  padding: 20px 0 60px 28px;
+  padding: 20px 24px 60px 28px;
 }
 .sec {
   margin-bottom: 24px;

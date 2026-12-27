@@ -1,20 +1,12 @@
 import { useLocation } from "react-router-dom";
 import {
-  AiMemoryIcon,
-  ImChatMultiIcon,
   NavWorkbenchIcon,
   UiSettingsIcon,
   UiSlidersIcon,
   type HermesIconComponent,
 } from "@hermes/icons";
 
-export type TopTab =
-  | "workbench"
-  | "skills"
-  | "gateway"
-  | "wanderMemory"
-  | "hermesMemory"
-  | "advanced";
+export type TopTab = "workbench" | "skills" | "advanced";
 
 export interface TopTabDef {
   id: TopTab;
@@ -26,6 +18,21 @@ export interface TopTabDef {
 }
 
 const isRoute = (path: string, route: string) => path === route || path.startsWith(`${route}/`);
+
+export const MEMORY_SYSTEM_ROUTES = [
+  "/memory",
+  "/memconfig",
+  "/openviking",
+  "/hindsight",
+] as const;
+
+export function isImRoute(path: string): boolean {
+  return isRoute(path, "/im");
+}
+
+export function isMemorySystemRoute(path: string): boolean {
+  return MEMORY_SYSTEM_ROUTES.some((route) => isRoute(path, route));
+}
 
 const ADVANCED_ROUTES = [
   "/common",
@@ -76,27 +83,13 @@ export const TOP_TABS: readonly TopTabDef[] = [
       path.startsWith("/soul") ||
       path.startsWith("/cron") ||
       path.startsWith("/console") ||
-      path.startsWith("/coding-agents"),
-  },
-  {
-    id: "gateway",
-    num: "03",
-    label: "消息接入",
-    href: "/im/feishu",
-    icon: ImChatMultiIcon,
-    matches: (path) => path.startsWith("/im"),
-  },
-  {
-    id: "hermesMemory",
-    num: "04",
-    label: "记忆系统",
-    href: "/memory",
-    icon: AiMemoryIcon,
-    matches: (path) => ["/memory", "/memconfig", "/openviking", "/hindsight"].some((route) => isRoute(path, route)),
+      path.startsWith("/coding-agents") ||
+      isImRoute(path) ||
+      isMemorySystemRoute(path),
   },
   {
     id: "advanced",
-    num: "05",
+    num: "03",
     label: "高级",
     href: "/health",
     icon: UiSettingsIcon,

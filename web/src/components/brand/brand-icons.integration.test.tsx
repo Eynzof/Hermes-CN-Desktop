@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { GatewaySidebar } from "@/components/app-shell/gateway-sidebar";
+import { ImPlatformTabs } from "@/routes/im-onboarding/platform-tabs";
 import { ProfileModelSelect } from "@/components/profiles/profile-model-select";
 import { ModelCombobox } from "@/components/settings/model-combobox";
 import { getSourceMeta } from "@/lib/source-meta";
@@ -37,7 +37,7 @@ afterEach(() => {
 });
 
 describe("Brand icon UI integrations", () => {
-  it("renders official IM platform brand icons in GatewaySidebar", async () => {
+  it("renders official IM platform brand icons in ImPlatformTabs", async () => {
     vi.mocked(fetchJSON).mockResolvedValue({
       platforms: [
         {
@@ -73,12 +73,12 @@ describe("Brand icon UI integrations", () => {
     const { container } = render(
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={["/im/feishu"]}>
-          <GatewaySidebar />
+          <ImPlatformTabs active="feishu" />
         </MemoryRouter>
       </QueryClientProvider>,
     );
 
-    await screen.findByRole("link", { name: /QQ 接入/ });
+    await screen.findByRole("tab", { name: "QQ" });
     const platforms = Array.from(container.querySelectorAll("svg[data-im-platform]")).map((el) =>
       el.getAttribute("data-im-platform"),
     );

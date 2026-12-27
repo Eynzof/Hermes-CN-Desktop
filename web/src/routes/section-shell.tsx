@@ -6,6 +6,7 @@ interface SectionShellProps {
   title: ReactNode;
   sub?: ReactNode;
   right?: ReactNode;
+  tabs?: ReactNode;
   rail?: ReactNode;
   railLabel?: string;
   children: ReactNode;
@@ -15,6 +16,7 @@ export function SectionShell({
   title,
   sub,
   right,
+  tabs,
   rail,
   railLabel = "页面右侧边栏",
   children,
@@ -22,6 +24,7 @@ export function SectionShell({
   return (
     <main className={s.page}>
       <TopBar title={title} sub={sub} right={right} />
+      {tabs}
       <div className={s.body} data-with-rail={rail ? "true" : undefined}>
         <div className={s.scroll}>
           <div className={s.content}>{children}</div>

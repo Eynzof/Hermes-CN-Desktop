@@ -443,6 +443,7 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
                   </div>
                 ) : null}
               </div>
+              <div className={s.paneFooter} aria-hidden="true" />
             </div>
           ) : activeRailView === "groups" ? (
             <WorkbenchGroupsPane />
@@ -465,6 +466,7 @@ export function WorkbenchSidebar({ paneCollapsed = false }: WorkbenchSidebarProp
               pinnedSessionIds={pinnedSessionIds}
               visualStateOf={visualStateOf}
               liveCounts={liveCounts}
+              totalSessionCount={sessions.length}
               renderRow={renderRow}
             />
           )}

@@ -1,5 +1,6 @@
 import { Navigate, useLocation } from "react-router-dom";
 import { useDingtalkSupported, useQqbotSupported, useWecomSupported } from "@/hooks/use-im-onboarding";
+import { IM_PLATFORM_TABS, ImPlatformTabs } from "./platform-tabs";
 import { FeishuRoute, FeishuScanSaveAction } from "./feishu";
 import { WeixinRoute } from "./weixin";
 import {
@@ -37,6 +38,8 @@ export {
   FEISHU_RECOMMENDED_SCOPES,
   FEISHU_REQUIRED_SCOPES,
   FeishuScanSaveAction,
+  IM_PLATFORM_TABS,
+  ImPlatformTabs,
   MetaStrip,
   localizeDingtalkPlatform,
   localizeDingtalkTest,

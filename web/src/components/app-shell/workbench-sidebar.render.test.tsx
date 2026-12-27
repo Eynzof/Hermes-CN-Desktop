@@ -257,11 +257,15 @@ describe("侧栏里的多档案对话与工作台双竖栏", () => {
     expect(screen.getByText("GPT-5.4")).toBeTruthy();
     expect(screen.getByText("Qwen3-32B")).toBeTruthy();
 
-    // Secondary metadata lines match each status
+    // Secondary metadata lines match each status (no duplicate date/time in meta)
     expect(screen.getByText("待人工确认 · 1 项审批")).toBeTruthy();
     expect(screen.getByText(/^进行中 · opus-4-6 · /)).toBeTruthy();
     expect(screen.getByText("后台等待中 · 2 个子任务")).toBeTruthy();
-    expect(screen.getByText(/^已中断 · /)).toBeTruthy();
+    expect(screen.getByText("已中断")).toBeTruthy();
+
+    // Completed session row shows date/time only once (top-right), never duplicated on bottom-left
+    const doneRowCheck = screen.getByTitle("整理本周社区纪要");
+    expect(doneRowCheck.textContent?.match(/刚刚/g)).toHaveLength(1);
 
     // Bottom live status capsule displays active + pending counts and filters on click
     const livePill = screen.getByTestId("workbench-live-pill");
@@ -310,23 +314,35 @@ describe("侧栏里的多档案对话与工作台双竖栏", () => {
     state.updateState = { ...INITIAL_UPDATE_STATE, phase: "available" };
     renderSidebar();
 
-    // Upper 6 workbench view buttons
+    // Upper 6 workbench view buttons with short Chinese labels
     for (const label of ["对话", "智能体", "群聊", "项目", "看板", "产物库"]) {
-      expect(screen.getByRole("button", { name: label })).toBeTruthy();
+      const btn = screen.getByRole("button", { name: label });
+      expect(btn).toBeTruthy();
+      expect(btn.textContent).toContain(label);
     }
 
-    // Lower 3 quick action buttons
+    // Lower 3 quick action buttons with concise labels and full tooltips
     const restartBtn = screen.getByRole("button", { name: "重启网关" });
+    expect(restartBtn.textContent).toContain("重启");
+    expect(restartBtn.getAttribute("title")).toBe("重启网关");
     fireEvent.click(restartBtn);
     expect(state.restartGateway).toHaveBeenCalledTimes(1);
 
     // Update badge dot appears when update is available
     expect(screen.getByTestId("rail-update-dot")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "软件更新" }));
+    const updateBtn = screen.getByRole("button", { name: "软件更新" });
+    expect(updateBtn.textContent).toContain("更新");
+    fireEvent.click(updateBtn);
     expect(screen.getByTestId("location").textContent).toBe("/updates");
 
-    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    const settingsBtn = screen.getByRole("button", { name: "设置" });
+    expect(settingsBtn.textContent).toContain("设置");
+    expect(settingsBtn.getAttribute("title")).toBe("偏好设置");
+    fireEvent.click(settingsBtn);
     expect(screen.getByTestId("location").textContent).toBe("/settings");
+
+    // Dedicated Rail 2 footer bar always reserves clearance for the sidebar collapse button
+    expect(screen.getByTestId("workbench-pane-footer")).toBeTruthy();
   });
 
   it("Rail 2 支持实时搜索、状态筛选、按项目折叠分组，以及切到智能体/群聊视图与收起态", () => {

@@ -12,16 +12,20 @@ describe("TOP_TABS", () => {
     expect(tabFor("/config-migration/details")).toBe("skills");
   });
 
-  it("keeps IM routes under the 03 message gateway tab", () => {
-    expect(tabFor("/im/feishu")).toBe("gateway");
-    expect(tabFor("/im/weixin")).toBe("gateway");
+  it("keeps IM routes under the 02 config tab", () => {
+    expect(tabFor("/im/feishu")).toBe("skills");
+    expect(tabFor("/im/weixin")).toBe("skills");
+    expect(tabFor("/im/dingtalk")).toBe("skills");
+    expect(tabFor("/im/wecom")).toBe("skills");
+    expect(tabFor("/im/qq")).toBe("skills");
+    expect(CONFIG_ITEMS.some((item) => item.label === "消息接入" && item.path === "/im/feishu")).toBe(true);
   });
 
   it("keeps kanban under the 01 workbench tab", () => {
     expect(tabFor("/kanban")).toBe("workbench");
   });
 
-  it("keeps artifacts library under the 01 workbench tab without adding a 6th top tab", () => {
+  it("keeps artifacts library under the 01 workbench tab without adding extra top tabs", () => {
     expect(tabFor("/artifacts")).toBe("workbench");
     expect(tabFor("/artifacts/demo")).toBe("workbench");
     expect(tabFor("/artifactsx")).toBeUndefined();
@@ -67,13 +71,12 @@ describe("TOP_TABS", () => {
     expect(CONFIG_ITEMS.some((item) => item.label === "人格" && item.path === "/soul")).toBe(true);
   });
 
-  it("keeps built-in and external memory together under hermes memory", () => {
-    expect(tabFor("/memory")).toBe("hermesMemory");
-    expect(tabFor("/memconfig")).toBe("hermesMemory");
-    expect(tabFor("/openviking")).toBe("hermesMemory");
-    expect(tabFor("/hindsight")).toBe("hermesMemory");
-    expect(CONFIG_ITEMS.some((item) => item.path === "/memory")).toBe(false);
-    expect(CONFIG_ITEMS.some((item) => item.label === "外置记忆")).toBe(false);
+  it("keeps built-in and external memory together under the 02 config tab", () => {
+    expect(tabFor("/memory")).toBe("skills");
+    expect(tabFor("/memconfig")).toBe("skills");
+    expect(tabFor("/openviking")).toBe("skills");
+    expect(tabFor("/hindsight")).toBe("skills");
+    expect(CONFIG_ITEMS.some((item) => item.label === "记忆系统" && item.path === "/memory")).toBe(true);
   });
 
   it("keeps the hidden Wander feature out of the visible navigation", () => {
@@ -81,13 +84,11 @@ describe("TOP_TABS", () => {
     expect(tabFor("/wander-memory/memories")).toBeUndefined();
   });
 
-  it("places Hermes memory between message access and advanced", () => {
+  it("exposes exactly 3 primary top tabs: 工作台 / 配置 / 高级", () => {
     expect(TOP_TABS.map((tab) => [tab.num, tab.label])).toEqual([
       ["01", "工作台"],
       ["02", "配置"],
-      ["03", "消息接入"],
-      ["04", "记忆系统"],
-      ["05", "高级"],
+      ["03", "高级"],
     ]);
   });
 });
