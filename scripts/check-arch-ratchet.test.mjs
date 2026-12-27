@@ -32,9 +32,9 @@ test("rejects raw fetch() outside transport.ts allowlist but allows transport.ts
   assert.equal(okComment.length, 0);
 });
 
-test("rejects direct getGatewayClient imports in routes outside legacy detail.tsx", () => {
+test("rejects direct getGatewayClient imports in all routes (including detail.tsx)", () => {
   const bad = checkArchBoundaries(
-    "web/src/routes/example.tsx",
+    "web/src/routes/detail.tsx",
     'import { getGatewayClient } from "@/lib/gateway-client";\ngetGatewayClient().connect();\n',
   );
   assert.equal(bad.length, 1);

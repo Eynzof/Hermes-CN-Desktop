@@ -321,3 +321,24 @@ export async function requestSubagentInterrupt(
     "subagent.interrupt",
   );
 }
+
+export async function requestClarifyRespond(params: {
+  session_id: string;
+  request_id: string;
+  answer: string;
+  question_id?: string;
+}): Promise<{ remaining?: unknown } | null> {
+  return getGatewayClient().request<{ remaining?: unknown } | null>("clarify.respond", params);
+}
+
+export async function requestSecretRespond(
+  kind: "sudo" | "secret",
+  requestId: string,
+  answer: string,
+): Promise<unknown> {
+  const isSudo = kind === "sudo";
+  return getGatewayClient().request(isSudo ? "sudo.respond" : "secret.respond", {
+    request_id: requestId,
+    ...(isSudo ? { password: answer } : { value: answer }),
+  });
+}

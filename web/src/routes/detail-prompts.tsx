@@ -1,0 +1,184 @@
+import { useState } from "react";
+import { useSetAtom } from "jotai";
+import { requestClarifyRespond, requestSecretRespond } from "@/lib/gateway-rpc";
+import { clarifyChoiceLabel } from "@/lib/gateway-server-requests";
+import {
+  answerClarificationQuestionAtom,
+  nextClarificationIndex,
+  removeClarificationAtom,
+  removeSecretPromptAtom,
+  type PendingClarification,
+  type PendingSecretPrompt,
+} from "@/stores/chat";
+import s from "./detail.module.css";
+
+function ClarificationOptions({ options, multiple, chosen, disabled, name, onChange }: {
+  options: string[];
+  multiple: boolean;
+  chosen: string[];
+  disabled: boolean;
+  name: string;
+  onChange: (chosen: string[]) => void;
+}) {
+  const toggle = (option: string, checked: boolean) => {
+    if (!multiple) onChange([option]);
+    else onChange(checked ? [...chosen, option] : chosen.filter((item) => item !== option));
+  };
+  return (
+    <div className={s.clarificationChoices}>
+      {options.map((option) => (
+        <label key={option}>
+          <input
+            type={multiple ? "checkbox" : "radio"}
+            name={name}
+            checked={chosen.includes(option)}
+            disabled={disabled}
+            onChange={(event) => toggle(option, event.target.checked)}
+          />
+          {clarifyChoiceLabel(option)}
+        </label>
+      ))}
+    </div>
+  );
+}
+
+/** 手写的回答优先；多选交 JSON 数组，单选交选项原文。什么都没填时返回 null。 */
+function clarificationAnswer(typed: string, chosen: string[], multiple: boolean): string | null {
+  const written = typed.trim();
+  if (written) return written;
+  if (chosen.length === 0) return null;
+  return multiple ? JSON.stringify(chosen) : chosen[0];
+}
+
+/** 送出一个回答，返回这组提问是否还有没答的题；单题（没有 qid）总是 false。 */
+async function sendClarificationAnswer(request: PendingClarification, answer: string, qid?: string): Promise<boolean> {
+  const params = { session_id: request.sessionId, request_id: request.requestId, answer };
+  const reply = await requestClarifyRespond(
+    qid === undefined ? params : { ...params, question_id: qid },
+  );
+  return qid !== undefined && Array.isArray(reply?.remaining) && reply.remaining.length > 0;
+}
+
+export function ClarificationDialog({ request }: { request: PendingClarification }) {
+  const closeCard = useSetAtom(removeClarificationAtom);
+  const saveAnswer = useSetAtom(answerClarificationQuestionAtom);
+  const [chosen, setChosen] = useState<string[]>([]);
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+
+  const step = nextClarificationIndex(request);
+  const batchItem = request.questions?.[step];
+  const current = batchItem ?? request;
+  const total = request.questions?.length ?? 0;
+  const progress = batchItem && total > 1 ? `（第 ${step + 1}/${total} 题）` : "";
+  const answer = clarificationAnswer(typed, chosen, current.multiSelect);
+
+  const submitAnswer = async () => {
+    if (busy || answer === null) return;
+    setBusy(true);
+    setFailure("");
+    try {
+      const hasMore = await sendClarificationAnswer(request, answer, batchItem?.qid);
+      if (hasMore && batchItem) {
+        saveAnswer({ sessionId: request.sessionId, requestId: request.requestId, qid: batchItem.qid, answer });
+        setChosen([]);
+        setTyped("");
+      } else {
+        closeCard(request);
+      }
+    } catch (cause) {
+      setFailure(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form
+      className={s.approvalCard}
+      aria-label="补充信息"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submitAnswer();
+      }}
+    >
+      <div className={s.approvalHeader}>{current.question}{progress}</div>
+      <ClarificationOptions
+        options={current.choices}
+        multiple={current.multiSelect}
+        chosen={chosen}
+        disabled={busy}
+        name={request.requestId}
+        onChange={setChosen}
+      />
+      <textarea
+        className={s.clarificationInput}
+        aria-label="补充回答"
+        placeholder="也可以输入自己的回答"
+        value={typed}
+        onChange={(event) => setTyped(event.target.value)}
+        disabled={busy}
+      />
+      {failure && <div className={s.approvalError}>发送失败：{failure}</div>}
+      <div className={s.approvalActions}>
+        <button className={s.approvalApprove} type="submit" disabled={busy || answer === null}>
+          {busy ? "发送中…" : "提交回答"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+// sudo 密码 / 密钥输入。旧内核走 sudo.respond {password} / secret.respond {value}，
+// 新内核由 GatewayClient 按 request_id 改成服务端请求的 response 帧。空字符串 = 跳过。
+export function SecretPromptDialog({ request }: { request: PendingSecretPrompt }) {
+  const remove = useSetAtom(removeSecretPromptAtom);
+  const [value, setValue] = useState("");
+  const [sending, setSending] = useState<"submit" | "skip" | null>(null);
+  const [error, setError] = useState("");
+  const isSudo = request.kind === "sudo";
+  const respond = async (answer: string, action: "submit" | "skip") => {
+    if (sending) return;
+    setSending(action);
+    setError("");
+    try {
+      await requestSecretRespond(request.kind, request.requestId, answer);
+      setValue("");
+      remove(request);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSending(null);
+    }
+  };
+  const title = isSudo ? "需要 sudo 密码" : `需要填写 ${request.envVar || "密钥"}`;
+  return (
+    <form className={s.approvalCard} aria-label={title} onSubmit={(event) => { event.preventDefault(); if (value) void respond(value, "submit"); }}>
+      <div className={s.approvalHeader}>🔒 {title}</div>
+      {isSudo && request.command && <div className={s.approvalCommand}>{request.command}</div>}
+      {!isSudo && request.prompt && <div className={s.approvalReason}>{request.prompt}</div>}
+      <input
+        className={s.clarificationInput}
+        style={{ minHeight: 0 }}
+        type="password"
+        autoComplete="off"
+        aria-label={isSudo ? "sudo 密码" : "密钥"}
+        placeholder={isSudo ? "输入本机登录密码，只用于这条命令" : "粘贴后提交，会写入当前档案的 .env"}
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        disabled={sending !== null}
+        autoFocus
+      />
+      {error && <div className={s.approvalError}>发送失败：{error}</div>}
+      <div className={s.approvalActions}>
+        <button className={s.approvalApprove} type="submit" disabled={sending !== null || !value}>
+          {sending === "submit" ? "发送中…" : "提交"}
+        </button>
+        <button className={s.approvalDeny} type="button" onClick={() => void respond("", "skip")} disabled={sending !== null}>
+          {sending === "skip" ? "发送中…" : "跳过"}
+        </button>
+      </div>
+    </form>
+  );
+}
