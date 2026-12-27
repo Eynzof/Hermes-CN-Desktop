@@ -6,6 +6,7 @@ import type { PropsWithChildren } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HermesUIMessage, MessagesResponse } from "@hermes/protocol";
 import { mergeHermesUIMessages } from "@/components/chat/message-adapter";
+import { GatewayRpcError } from "@/lib/gateway-client";
 import { pickedEffortsAtom } from "@/lib/reasoning-effort";
 import { rememberSessionMapping } from "@/lib/session-map";
 import { activeProfileAtom } from "@/stores/ui";
@@ -14,13 +15,17 @@ import { STOP_WAIT_MS, stoppingTurnsAtom } from "@/stores/stopping-turn";
 import { useGateway } from "./use-gateway";
 
 const gatewayRequest = vi.hoisted(() => vi.fn().mockResolvedValue({}));
-vi.mock("@/lib/gateway-client", () => ({
-  getGatewayClient: () => ({
-    state: "idle", enableAutoReconnect: vi.fn(), disableAutoReconnect: vi.fn(),
-    onState: () => () => {}, onAny: () => () => {}, on: () => () => {},
-    request: gatewayRequest,
-  }),
-}));
+vi.mock("@/lib/gateway-client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/gateway-client")>();
+  return {
+    ...actual,
+    getGatewayClient: () => ({
+      state: "idle", enableAutoReconnect: vi.fn(), disableAutoReconnect: vi.fn(),
+      onState: () => () => {}, onAny: () => () => {}, on: () => () => {},
+      request: gatewayRequest,
+    }),
+  };
+});
 
 afterEach(cleanup);
 const persistentId = "20260920_190620_42043f";
@@ -222,4 +227,256 @@ it("设置思考强度不等会话详情刷新：新对话的详情还不存在�
   await act(async () => { await result.current.setSessionReasoningEffort(gatewayId, "low"); });
   expect(refresh).toHaveBeenCalledWith({ queryKey: ["session"] });
   expect(store.get(pickedEffortsAtom)).toEqual({ [gatewayId]: "low" });
+});
+
+describe("setSessionModel 幽灵模型竞态防护", () => {
+  type CoreRaceMode = "new-build-raced-old-model" | "build-not-started" | "reopened-stored-model";
+
+  function installFakeCoreSession(mode: CoreRaceMode) {
+    const defaultModel = "model-a --provider provider-a";
+    const storedModel = "model-a --provider provider-a";
+    const state = {
+      pinnedModel: null as string | null,
+      buildStarted: false,
+      buildDone: false,
+      inFlightModel: null as string | null,
+      liveAgentModel: null as string | null,
+      pendingModelSwitch: null as string | null,
+    };
+
+    const startBuild = () => {
+      if (state.buildStarted) return;
+      state.buildStarted = true;
+      state.inFlightModel = mode === "reopened-stored-model"
+        ? storedModel
+        : (state.pinnedModel ?? defaultModel);
+    };
+
+    gatewayRequest.mockReset().mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "image.detach") {
+        startBuild();
+        return { detached: false };
+      }
+      if (method === "config.set" && params?.key === "model") {
+        const pick = String(params.value ?? "");
+        if (state.buildStarted && !state.buildDone) {
+          // Simulates Core P-095: first repeat during an in-flight build queues the pick
+          // with `deferred: false` when the pinned override matches; a second repeat waits
+          // for the build to finish and switches the constructed agent live.
+          if (!state.pendingModelSwitch && state.pinnedModel === pick) {
+            state.pendingModelSwitch = pick;
+            return {
+              key: "model",
+              value: "model-b",
+              warning: "",
+              confirm_required: false,
+              confirm_message: "",
+              scope: "session",
+              deferred: false,
+            };
+          }
+          state.buildDone = true;
+          state.liveAgentModel = state.inFlightModel;
+          state.liveAgentModel = pick;
+          state.pendingModelSwitch = null;
+          return {
+            key: "model",
+            value: "model-b",
+            warning: "",
+            confirm_required: false,
+            confirm_message: "",
+            scope: "session",
+          };
+        }
+        if (state.liveAgentModel !== null) {
+          state.liveAgentModel = pick;
+          state.pendingModelSwitch = null;
+          return {
+            key: "model",
+            value: "model-b",
+            warning: "",
+            confirm_required: false,
+            confirm_message: "",
+            scope: "session",
+          };
+        }
+        if (mode === "new-build-raced-old-model") {
+          // Pre-warm timer fires between Core's build-in-flight check and writing the pick.
+          state.buildStarted = true;
+          state.inFlightModel = defaultModel;
+        }
+        state.pinnedModel = pick;
+        return {
+          key: "model",
+          value: "model-b",
+          warning: "",
+          confirm_required: false,
+          confirm_message: "",
+          scope: "session",
+        };
+      }
+      return {};
+    });
+
+    const effectiveModelAtTurnStart = () => {
+      if (!state.buildStarted) startBuild();
+      if (!state.buildDone) {
+        state.buildDone = true;
+        state.liveAgentModel = state.inFlightModel;
+      }
+      if (state.pendingModelSwitch) {
+        state.liveAgentModel = state.pendingModelSwitch;
+        state.pendingModelSwitch = null;
+      }
+      return state.liveAgentModel;
+    };
+
+    return { state, effectiveModelAtTurnStart };
+  }
+
+  it.each([
+    ["新对话构建抢先读到旧模型", "new-build-raced-old-model"],
+    ["新对话构建尚未开始", "build-not-started"],
+    ["重新打开的旧对话按存档旧模型构建", "reopened-stored-model"],
+  ] as const)("%s：返回时 live agent 已建成并切换到所选模型", async (_label, mode) => {
+    const { result } = setup();
+    const { state, effectiveModelAtTurnStart } = installFakeCoreSession(mode);
+
+    const settled = await result.current.setSessionModel(gatewayId, "model-b", "provider-b");
+
+    expect(settled.value).toBe("model-b");
+    expect(state.buildStarted).toBe(true);
+    expect(state.buildDone).toBe(true);
+    expect(state.liveAgentModel).toBe("model-b --provider provider-b");
+    expect(state.pendingModelSwitch).toBeNull();
+    expect(effectiveModelAtTurnStart()).toBe("model-b --provider provider-b");
+  });
+
+  it("需要确认时只发一次 config.set，不触发建构也不刷新缓存", async () => {
+    const { result, queryClient } = setup();
+    const refresh = vi.spyOn(queryClient, "invalidateQueries");
+    gatewayRequest.mockReset().mockResolvedValueOnce({
+      key: "model",
+      value: "model-b",
+      warning: "expensive model",
+      confirm_required: true,
+      confirm_message: "confirm expensive model",
+      scope: "session",
+    });
+
+    const res = await result.current.setSessionModel(gatewayId, "model-b", "provider-b");
+
+    expect(res.confirm_required).toBe(true);
+    expect(gatewayRequest.mock.calls.map(([method]) => method)).toEqual(["config.set"]);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("会话繁忙已延迟（deferred: true）时只发一次 config.set", async () => {
+    const { result, queryClient } = setup();
+    const refresh = vi.spyOn(queryClient, "invalidateQueries");
+    gatewayRequest.mockReset().mockResolvedValueOnce({
+      key: "model",
+      value: "model-b",
+      warning: "",
+      confirm_required: false,
+      deferred: true,
+      scope: "session",
+    });
+
+    const res = await result.current.setSessionModel(gatewayId, "model-b", "provider-b");
+
+    expect(res.deferred).toBe(true);
+    expect(gatewayRequest.mock.calls.map(([method]) => method)).toEqual(["config.set"]);
+    expect(refresh).toHaveBeenCalled();
+  });
+
+  it("deferred: false 补调遇 5032 构建超时时回退为排队结果并保留首次 warning", async () => {
+    const { result, queryClient } = setup();
+    const refresh = vi.spyOn(queryClient, "invalidateQueries");
+    gatewayRequest.mockReset()
+      .mockResolvedValueOnce({
+        key: "model",
+        value: "model-b",
+        warning: "first-call warning",
+        confirm_required: false,
+        scope: "session",
+      })
+      .mockRejectedValueOnce(new Error("detach ignored"))
+      .mockResolvedValueOnce({
+        key: "model",
+        value: "model-b",
+        warning: "",
+        confirm_required: false,
+        deferred: false,
+        scope: "session",
+      })
+      .mockRejectedValueOnce(new GatewayRpcError(5032, "agent is still starting"));
+
+    const res = await result.current.setSessionModel(gatewayId, "model-b", "provider-b");
+
+    expect(gatewayRequest.mock.calls.map(([method]) => method)).toEqual([
+      "config.set",
+      "image.detach",
+      "config.set",
+      "config.set",
+    ]);
+    expect(res.deferred).toBe(false);
+    expect(res.warning).toBe("first-call warning");
+    expect(refresh).toHaveBeenCalled();
+  });
+
+  it("deferred: false 补调遇非 5032 错误时照常抛出", async () => {
+    const { result, queryClient } = setup();
+    const refresh = vi.spyOn(queryClient, "invalidateQueries");
+    gatewayRequest.mockReset()
+      .mockResolvedValueOnce({
+        key: "model",
+        value: "model-b",
+        warning: "",
+        confirm_required: false,
+        scope: "session",
+      })
+      .mockResolvedValueOnce({ detached: false })
+      .mockResolvedValueOnce({
+        key: "model",
+        value: "model-b",
+        warning: "",
+        confirm_required: false,
+        deferred: false,
+        scope: "session",
+      })
+      .mockRejectedValueOnce(new GatewayRpcError(5001, "provider failed"));
+
+    await expect(result.current.setSessionModel(gatewayId, "model-b", "provider-b")).rejects.toThrow("provider failed");
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("二次 config.set 未返回 warning 时保留首次 warning", async () => {
+    const { result } = setup();
+    gatewayRequest.mockReset()
+      .mockResolvedValueOnce({
+        key: "model",
+        value: "model-b",
+        warning: "context limit adjusted",
+        confirm_required: false,
+        scope: "session",
+      })
+      .mockResolvedValueOnce({ detached: false })
+      .mockResolvedValueOnce({
+        key: "model",
+        value: "model-b",
+        warning: "",
+        confirm_required: false,
+        scope: "session",
+      });
+
+    const res = await result.current.setSessionModel(gatewayId, "model-b", "provider-b");
+
+    expect(gatewayRequest.mock.calls.map(([method]) => method)).toEqual([
+      "config.set",
+      "image.detach",
+      "config.set",
+    ]);
+    expect(res.warning).toBe("context limit adjusted");
+  });
 });
