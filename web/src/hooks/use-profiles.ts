@@ -9,6 +9,11 @@ import {
   putJSON,
 } from "@/lib/transport";
 import { runtime } from "@/lib/runtime";
+import {
+  beginRuntimeTransition,
+  endRuntimeTransition,
+  failRuntimeTransition,
+} from "@/lib/runtime-transition";
 import { forceExistingGatewayReconnect } from "@/lib/gateway-client";
 import { reloadUiStore } from "@/lib/ui-store";
 import { resetGatewaySessionsAtom } from "@/stores/chat";
@@ -195,14 +200,40 @@ export function useSetActiveProfile() {
   const setActive = useSetAtom(activeProfileAtom);
   const setManagement = useSetAtom(managementProfileAtom);
   const setSwitching = useSetAtom(profileSwitchingAtom);
-  return useMutation<SwitchProfileMutationResult, Error, string>({
+  const mutateRef = useRef<((name: string) => void) | null>(null);
+
+  const syncProfileCaches = async (name: string) => {
+    await reloadUiStore();
+    // 1) 同步 atom：所有 queryKey 含 profileId 的 hook 会自动以新 key 抓数据
+    setActive(name);
+    // 切换活跃档案后，旧的「管理范围」失去意义——清空，回到跟随活跃档案。
+    setManagement(null);
+    // 2) sticky 字段本身刷新
+    qc.invalidateQueries({ queryKey: ["profile-active"] });
+    // 3) profile-aware 业务 query 全部失效
+    //    Electron 模式下 dashboard 已重启，refetch 真的会拿到新 profile 的
+    //    数据；web 模式下 dashboard 仍绑旧 profile，refetch 拉到的还是旧值
+    //    （但 cache key 已切换，重启 dashboard 后页面 reload 即生效）。
+    for (const key of PROFILE_AWARE_QUERY_KEYS) {
+      qc.invalidateQueries({ queryKey: [key] });
+    }
+  };
+
+  const mutation = useMutation<SwitchProfileMutationResult, Error, string>({
     mutationFn: async (name: string) => {
       // Prefer the desktop IPC path when available — it actually restarts
       // the dashboard subprocess so the switch takes effect immediately.
       if (window.hermesDesktop?.switchProfile) {
         // 主进程会 stop+spawn dashboard，期间所有 REST/WS 请求都会失败。
-        // 标记 switching=true 让全局 overlay 罩住 UI，避免用户在断网状态下
-        // 看到一堆 401/network error。
+        // 持有过渡态守护直到新内核就绪且本地缓存/UI store 完成刷新，避免
+        // 断连瞬间闪现 OfflineShell 或旧档案脏数据。
+        const transitionToken = beginRuntimeTransition({
+          kind: "profile-switch",
+          targetName: name,
+          overlayMode: "always",
+          onRetry: () => mutateRef.current?.(name),
+        });
+        let transitionSettled = false;
         setSwitching({ active: true, targetName: name });
         try {
           const result = await window.hermesDesktop.switchProfile({ name });
@@ -212,13 +243,44 @@ export function useSetActiveProfile() {
             await verifyBackendVersion(result.apiBaseUrl, { connectionMode: runtime.getConnectionMode() });
             assertCompatible();
             forceExistingGatewayReconnect("profile-switch");
+            await syncProfileCaches(name);
             return { mode: "electron-restart", profileName: name };
+          }
+          if (result.recoveredPreviousProfile) {
+            forceExistingGatewayReconnect("profile-switch-recovery");
+          }
+          const message = result.error || "切换档案失败";
+          if (runtime.isBackendReady()) {
+            failRuntimeTransition(transitionToken, {
+              kind: "profile-switch",
+              targetName: name,
+              title: "切换档案失败",
+              error: message,
+              recoveredPreviousProfile: result.recoveredPreviousProfile,
+              onRetry: () => mutateRef.current?.(name),
+            });
+            transitionSettled = true;
           }
           // recoveredPreviousProfile=true means dashboard rolled back, the
           // switch failed cleanly (config invalid, etc.). Surface as error.
-          throw new Error(result.error || "切换档案失败");
+          throw new Error(message);
+        } catch (error) {
+          if (!transitionSettled && runtime.isBackendReady()) {
+            failRuntimeTransition(transitionToken, {
+              kind: "profile-switch",
+              targetName: name,
+              title: "切换档案失败",
+              error: error instanceof Error ? error.message : String(error),
+              onRetry: () => mutateRef.current?.(name),
+            });
+            transitionSettled = true;
+          }
+          throw error;
         } finally {
           setSwitching({ active: false });
+          if (!transitionSettled) {
+            endRuntimeTransition(transitionToken);
+          }
         }
       }
       // Web / dev fallback: write sticky default and let the user restart.
@@ -226,23 +288,14 @@ export function useSetActiveProfile() {
       await postJSON("/api/profiles/active", { name }, MutationOkResponse);
       return { mode: "web-sticky", profileName: name };
     },
-    onSuccess: async (_result, name) => {
-      await reloadUiStore();
-      // 1) 同步 atom：所有 queryKey 含 profileId 的 hook 会自动以新 key 抓数据
-      setActive(name);
-      // 切换活跃档案后，旧的「管理范围」失去意义——清空，回到跟随活跃档案。
-      setManagement(null);
-      // 2) sticky 字段本身刷新
-      qc.invalidateQueries({ queryKey: ["profile-active"] });
-      // 3) profile-aware 业务 query 全部失效
-      //    Electron 模式下 dashboard 已重启，refetch 真的会拿到新 profile 的
-      //    数据；web 模式下 dashboard 仍绑旧 profile，refetch 拉到的还是旧值
-      //    （但 cache key 已切换，重启 dashboard 后页面 reload 即生效）。
-      for (const key of PROFILE_AWARE_QUERY_KEYS) {
-        qc.invalidateQueries({ queryKey: [key] });
-      }
+    onSuccess: async (result, name) => {
+      if (result.mode === "electron-restart") return;
+      await syncProfileCaches(name);
     },
   });
+
+  mutateRef.current = (name: string) => mutation.mutate(name);
+  return mutation;
 }
 
 export function useCreateProfile() {

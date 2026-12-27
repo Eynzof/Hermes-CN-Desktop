@@ -1,7 +1,7 @@
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { DEFAULT_THEME_CONFIG, hydrateThemeAtom, themeAtom, themeWriteAtom, usePlatform, type ThemeConfig } from "@hermes/shared-ui";
-import { lazy, Suspense, useEffect, useSyncExternalStore, type ReactNode } from "react";
-import { useSetAtom, useStore } from "jotai";
+import { lazy, Suspense, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { useAtomValue, useSetAtom, useStore } from "jotai";
 import { scaleForShortcut } from "@/lib/interface-scale";
 import { routeLoaders } from "@/lib/route-preload";
 import { registerGlobalShortcut } from "@/lib/shortcut-registry";
@@ -24,6 +24,12 @@ import { TrayNavigationListener } from "@/components/tray-navigation-listener";
 import { QuitConfirmDialog } from "@/components/quit-confirm-dialog";
 import { PendingMemoryDialogHost } from "@/components/memory/pending-memory-dialog";
 import { runtime } from "@/lib/runtime";
+import {
+  getRuntimeTransitionSnapshot,
+  shouldKeepWorkbenchDuringTransition,
+  subscribeRuntimeTransition,
+} from "@/lib/runtime-transition";
+import { profileSwitchingAtom, runtimeUpdatingAtom } from "@/stores/ui";
 
 // ---------------------------------------------------------------------------
 // Route-level code splitting.
@@ -177,7 +183,30 @@ function subscribeRuntime(listener: () => void) {
 
 export function App() {
   const backendReady = useSyncExternalStore(subscribeRuntime, () => runtime.isBackendReady());
+  const backendRestarting = useSyncExternalStore(subscribeRuntime, () => runtime.isBackendRestarting());
   const guideState = useSyncExternalStore(subscribeRuntime, () => runtime.getGuideState());
+  const runtimeTransition = useSyncExternalStore(
+    subscribeRuntimeTransition,
+    getRuntimeTransitionSnapshot,
+  );
+  const profileSwitching = useAtomValue(profileSwitchingAtom);
+  const runtimeUpdating = useAtomValue(runtimeUpdatingAtom);
+  const hadWorkbenchRef = useRef(backendReady);
+  const keepingWorkbench = shouldKeepWorkbenchDuringTransition({
+    backendReady,
+    backendRestarting,
+    transitionActive: runtimeTransition.active,
+    profileSwitchingActive: profileSwitching.active,
+    runtimeUpdatingActive: runtimeUpdating.active,
+    hadReadyWorkbench: hadWorkbenchRef.current,
+  });
+  useEffect(() => {
+    if (backendReady) {
+      hadWorkbenchRef.current = true;
+    } else if (!keepingWorkbench) {
+      hadWorkbenchRef.current = false;
+    }
+  }, [backendReady, keepingWorkbench]);
   const platform = usePlatform();
   const hydrateTheme = useSetAtom(hydrateThemeAtom);
   const store = useStore();
@@ -223,7 +252,7 @@ export function App() {
     content = withSuspense(withBoundary(<GuideRoute />, location.pathname));
   } else if (guideState === "pending") {
     content = <Navigate to="/guide" replace />;
-  } else if (!backendReady) {
+  } else if (!keepingWorkbench) {
     content = withSuspense(<OfflineShell />);
   } else {
     content = <BackendApp />;

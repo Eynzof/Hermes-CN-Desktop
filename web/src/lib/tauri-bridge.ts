@@ -8,6 +8,14 @@
 import { closeExistingGateway, forceExistingGatewayReconnect } from "./gateway-client";
 import { flushUiStore } from "./ui-store";
 import { detectHostOS } from "./runtime";
+import { runWithRuntimeTransition } from "./runtime-transition";
+import {
+  importConfigMigrationWithTransition,
+  importProfileBackupWithTransition,
+  refreshGatewayUrlWithTransition,
+  setYoloModeWithTransition,
+  switchProfileWithTransition,
+} from "./tauri-bridge-parts/transition-helpers";
 
 import type {
   ApiRequestInput,
@@ -320,13 +328,19 @@ const tauriBridge = {
     return invokeCommand("software_update_download");
   },
   async softwareUpdateRollback(component: "runtime" | "ui"): Promise<import("@hermes/protocol").SoftwareUpdateState> {
-    return invokeCommand("software_update_rollback", { component });
+    return runWithRuntimeTransition(
+      { kind: "runtime-update", overlayMode: "when-offline", timeoutMs: 0 },
+      () => invokeCommand("software_update_rollback", { component }),
+    );
   },
   async softwareUpdateCancel(): Promise<import("@hermes/protocol").SoftwareUpdateState> {
     return invokeCommand("software_update_cancel");
   },
   async softwareUpdateApply(): Promise<import("@hermes/protocol").SoftwareUpdateState> {
-    return invokeCommand("software_update_apply");
+    return runWithRuntimeTransition(
+      { kind: "runtime-update", overlayMode: "when-offline", timeoutMs: 0 },
+      () => invokeCommand("software_update_apply"),
+    );
   },
   async softwareUpdateAcknowledge(): Promise<import("@hermes/protocol").SoftwareUpdateState> {
     return invokeCommand("software_update_acknowledge", { sourceCommit: BUILD_COMMIT });
@@ -360,7 +374,10 @@ const tauriBridge = {
     sourceRoot?: string;
     skipGit?: boolean;
   }): Promise<HotUpdateBackendResult> {
-    return invokeCommand("hot_update_backend", { input });
+    return runWithRuntimeTransition(
+      { kind: "runtime-update", overlayMode: "when-offline", timeoutMs: 0 },
+      () => invokeCommand("hot_update_backend", { input }),
+    );
   },
 
   // Track B UI hot update (custom `hermesui:` scheme). The kernel is never
@@ -470,23 +487,7 @@ const tauriBridge = {
   },
 
   async refreshGatewayUrl(): Promise<{ gatewayUrl: string; sessionToken?: string }> {
-    const result = await invokeCommand<{ gatewayUrl: string; sessionToken?: string }>("refresh_gateway_url");
-    const config = await invokeCommand<Partial<NonNullable<Window["__HERMES_RUNTIME__"]>>>("get_runtime_config");
-    if (window.__HERMES_RUNTIME__) {
-      const active = window.__HERMES_RUNTIME__;
-      if (active.backendRecoveryReason === "managed-backend-unreachable" && config.backendReady) {
-        // The native snapshot may still say ready after a child exits. Only
-        // expose the workspace after probing the current process and version.
-        const checked = await verifyBackendVersion(config.apiBaseUrl, {
-          connectionMode: "managed", expectedVersion: config.kernelVersion ?? active.kernelVersion,
-        });
-        if (checked.kind !== "ok") assertCompatible();
-        active.backendRecoveryReason = undefined;
-      }
-      Object.assign(active, config);
-      window.dispatchEvent(new Event("hermes-runtime-changed"));
-    }
-    return result;
+    return refreshGatewayUrlWithTransition();
   },
 
   async getRuntimeInfo(): Promise<RuntimeInfo> {
@@ -498,11 +499,17 @@ const tauriBridge = {
   },
 
   async installRuntimeUpdate(): Promise<RuntimeInstallUpdateResult> {
-    return invokeCommand("runtime_install_update");
+    return runWithRuntimeTransition(
+      { kind: "runtime-update", overlayMode: "when-offline", timeoutMs: 0 },
+      () => invokeCommand("runtime_install_update"),
+    );
   },
 
   async rollbackRuntime(): Promise<RuntimeInstallUpdateResult> {
-    return invokeCommand("runtime_rollback");
+    return runWithRuntimeTransition(
+      { kind: "runtime-update", overlayMode: "when-offline", timeoutMs: 0 },
+      () => invokeCommand("runtime_rollback"),
+    );
   },
 
   async exportProfileBackup(): Promise<BackupExportResult> {
@@ -511,24 +518,11 @@ const tauriBridge = {
   },
 
   async importProfileBackup(): Promise<BackupImportResult> {
-    const inv = await ensureInvoke();
-    const result = await inv<BackupImportResult>("backup_import_profile");
-    if (result.ok || result.recoveredPreviousProfile) {
-      try {
-        await tauriBridge.refreshGatewayUrl();
-      } catch (error) {
-        console.warn("Failed to refresh the connection after backup import", error);
-      }
-    }
-    return result;
+    return importProfileBackupWithTransition();
   },
 
   async switchProfile(input: SwitchProfileInput): Promise<SwitchProfileResult> {
-    const result = await invokeCommand<SwitchProfileResult>("switch_profile", { input });
-    // Reconnects can observe backendReady=false while the old Core is stopped.
-    // Publish the actual final state, including failed or recovered switches.
-    await tauriBridge.refreshGatewayUrl();
-    return result;
+    return switchProfileWithTransition(input);
   },
 
   async getConnectionConfig(): Promise<ConnectionConfigView> {
@@ -593,7 +587,10 @@ const tauriBridge = {
   },
 
   async reinstallManagedRuntime(): Promise<RuntimeControlResult> {
-    return invokeCommand("managed_runtime_reinstall");
+    return runWithRuntimeTransition(
+      { kind: "kernel-restart", overlayMode: "when-offline", timeoutMs: 0 },
+      () => invokeCommand("managed_runtime_reinstall"),
+    );
   },
 
   async probeConnectionConfig(remoteUrl: string): Promise<ProbeConnectionResult> {
@@ -627,7 +624,7 @@ const tauriBridge = {
   },
 
   async importConfigMigration(input: ConfigMigrationImportInput): Promise<ConfigMigrationImportResult> {
-    return invokeCommand("config_migration_import", { input });
+    return importConfigMigrationWithTransition(input);
   },
 
   async getYoloMode(): Promise<YoloModeStatus> {
@@ -635,7 +632,7 @@ const tauriBridge = {
   },
 
   async setYoloMode(input: SetYoloModeInput): Promise<SetYoloModeResult> {
-    return invokeCommand("set_yolo_mode", { input });
+    return setYoloModeWithTransition(input);
   },
 
   async imOnboardingState(input: ImOnboardingStateInput): Promise<ImOnboardingStateResult> {
@@ -1070,6 +1067,7 @@ export async function installTauriBridge(): Promise<void> {
     connectionMode?: "managed" | "local" | "remote";
     portable?: boolean;
     backendReady?: boolean;
+    backendRestarting?: boolean;
     guideState?: GuideState;
     managedRuntimeDesiredState?: import("@hermes/protocol").ManagedRuntimeDesiredState;
     managedRuntimeLifecycleState?: import("@hermes/protocol").ManagedRuntimeLifecycleState;
@@ -1163,6 +1161,7 @@ export async function installTauriBridge(): Promise<void> {
     backendReady: backendRecoveryReason
       ? false
       : config.backendReady ?? Boolean(config.apiBaseUrl),
+    backendRestarting: config.backendRestarting === true,
     backendRecoveryReason,
     backendRecoveryDetail,
     guideState: config.guideState ?? "completed",

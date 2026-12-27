@@ -40,8 +40,8 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
   const restartHintDisplay = restartHint ? profileDisplay.format(restartHint) : null;
 
   const handlePick = (name: string) => {
+    setOpen(false);
     if (name === active) {
-      setOpen(false);
       return;
     }
     setActive.mutate(name, {
@@ -51,7 +51,6 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
         if (result.mode === "web-sticky") {
           setRestartHint(name);
         }
-        setOpen(false);
       },
     });
   };
