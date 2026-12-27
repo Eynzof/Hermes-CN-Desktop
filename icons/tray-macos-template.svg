@@ -1,8 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22" width="44" height="44" fill="none">
-  <path
-    fill-rule="evenodd"
-    clip-rule="evenodd"
-    d="M5.5 2H16.5C18.433 2 20 3.567 20 5.5V16.5C20 18.433 18.433 20 16.5 20H5.5C3.567 20 2 18.433 2 16.5V5.5C2 3.567 3.567 2 5.5 2ZM11 4.9L4.9 16.5H17.1L11 4.9ZM11.15 7.9L14.7 14.9H11.15V7.9Z"
-    fill="#000000"
-  />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="44" height="44" fill="none">
+  <g stroke="#000000" stroke-linecap="round" stroke-linejoin="round">
+    <g stroke-width="2.4" opacity="0.88">
+      <polyline points="6.0,50.2 27.6,24.8 58.0,50.2"/>
+      <polyline points="6.0,50.2 23.0,37.2 58.0,50.2"/>
+    </g>
+    <line x1="32.0" y1="12.6" x2="18.2" y2="50.2" stroke-width="2.8"/>
+    <polygon points="5.2,50.5 32.0,12.6 58.8,50.5" stroke-width="4.2"/>
+  </g>
 </svg>
