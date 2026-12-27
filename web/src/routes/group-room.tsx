@@ -399,17 +399,19 @@ function GroupRoom() {
         sub={`${members.length} 位成员 · ${ROUTING_LABELS[routing].title}`}
       />
 
-      <div className={s.memberBar} aria-label="群成员">
-        {members.map((member) => (
-          <MemberChip
-            key={member.member_id}
-            member={member}
-            status={live.get(member.member_id)}
-            lead={routing === "lead" && state.data?.context?.lead_member_id === member.member_id}
-            onMention={mention}
-            onError={setActionError}
-          />
-        ))}
+      <div className={s.memberBar}>
+        <div className={s.memberList} aria-label="群成员">
+          {members.map((member) => (
+            <MemberChip
+              key={member.member_id}
+              member={member}
+              status={live.get(member.member_id)}
+              lead={routing === "lead" && state.data?.context?.lead_member_id === member.member_id}
+              onMention={mention}
+              onError={setActionError}
+            />
+          ))}
+        </div>
         <Button
           variant="outline"
           size="sm"
