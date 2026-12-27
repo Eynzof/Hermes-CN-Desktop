@@ -7,6 +7,11 @@ import type { SwitchProfileResult } from "@hermes/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { activeProfileAtom, profileSwitchingAtom } from "@/stores/ui";
 import {
+  chatRailDestination,
+  rememberChatPath,
+  resetAllNavMemoryForTests,
+} from "@/lib/chat-route-memory";
+import {
   __resetRuntimeTransitionForTests,
   getRuntimeTransitionSnapshot,
   retryRuntimeTransition,
@@ -36,6 +41,7 @@ describe("useSetActiveProfile", () => {
 
   beforeEach(() => {
     __resetRuntimeTransitionForTests();
+    resetAllNavMemoryForTests();
     store = createStore();
     qc = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
     window.__HERMES_RUNTIME__ = {
@@ -66,6 +72,7 @@ describe("useSetActiveProfile", () => {
 
   it("holds transition state across switch and exits cleanly on success", async () => {
     let finish!: (res: SwitchProfileResult) => void;
+    rememberChatPath("default", "/tasks/sess-before-switch");
     window.hermesDesktop = {
       windowType: "tauri",
       request: vi.fn(),
@@ -101,6 +108,8 @@ describe("useSetActiveProfile", () => {
     expect(store.get(profileSwitchingAtom)).toEqual({ active: false });
     expect(getRuntimeTransitionSnapshot().status).toBe("idle");
     expect(store.get(activeProfileAtom)).toBe("work");
+    expect(chatRailDestination("default", "/models")).toBe("/");
+    expect(chatRailDestination("work", "/models")).toBe("/");
   });
 
   it("exits loading into retryable error when switch fails and recovers previous profile", async () => {

@@ -1,5 +1,4 @@
 import { useCallback, useContext, useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { useLocation } from "react-router-dom";
 import { QueryClientContext } from "@tanstack/react-query";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { scheduleBootPrewarm } from "@/lib/route-prefetch";
@@ -9,7 +8,7 @@ import { AppSidebar } from "./app-sidebar";
 import { ConnectionTargetNotice } from "./connection-target-notice";
 import { ShellFloatingToolbar } from "./shell-floating-toolbar";
 import { ShellToolbarSlotProvider } from "./shell-toolbar-slot-context";
-import { rememberTopTabPath } from "./use-active-top-tab";
+import { useRememberTopTabPath } from "./use-active-top-tab";
 import s from "./app-shell.module.css";
 
 interface AppShellProps {
@@ -17,14 +16,11 @@ interface AppShellProps {
 }
 
 function AppShellLayout({ children }: AppShellProps) {
-  const location = useLocation();
   const queryClient = useContext(QueryClientContext);
   const activeProfile = useActiveProfileName();
   const [toolbarWidth, setToolbarWidth] = useState<number>(220);
 
-  useEffect(() => {
-    rememberTopTabPath(activeProfile, `${location.pathname}${location.search}`);
-  }, [activeProfile, location.pathname, location.search]);
+  useRememberTopTabPath(activeProfile);
 
   useEffect(() => {
     if (!queryClient) return;

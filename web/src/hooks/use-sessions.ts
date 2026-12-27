@@ -19,6 +19,7 @@ import {
 } from "@/lib/session-folders";
 import { forgetArchivedSession, rememberArchivedSession } from "@/stores/archive-undo";
 import { sessionDisplayTitle } from "@/lib/session-title";
+import { forgetRememberedChatSessions } from "@/lib/chat-route-memory";
 import { deleteSessionFenced, describeSessionMutationError, type SessionRef } from "@/lib/session-mutations";
 import {
   MessagesResponse,
@@ -483,6 +484,7 @@ export function useDeleteSession() {
       return ref;
     },
     onSuccess: (ref) => {
+      forgetRememberedChatSessions([ref]);
       unpinSessions([ref.id]);
       pruneDeletedSessionsFromFolders([ref.id]);
       removeDeletedSessionsFromCache(qc, [ref]);
@@ -500,12 +502,11 @@ export function useDeleteSessions() {
     onSuccess: (result, ids) => {
       if (result.succeededIds.length > 0) {
         const succeeded = new Set(result.succeededIds);
+        const deletedTargets = normalizeSessionTargets(ids).filter((target) => succeeded.has(target.id));
+        forgetRememberedChatSessions(deletedTargets);
         unpinSessions(result.succeededIds);
         pruneDeletedSessionsFromFolders(result.succeededIds);
-        removeDeletedSessionsFromCache(
-          qc,
-          normalizeSessionTargets(ids).filter((target) => succeeded.has(target.id)),
-        );
+        removeDeletedSessionsFromCache(qc, deletedTargets);
       }
     },
     onSettled: () => {
@@ -559,6 +560,7 @@ export function useArchiveSession(options?: UseArchiveSessionOptions) {
       const profile = archivedRow?.profile ?? sessionProfileOf(id);
       const previousFolderId = getSessionFolderId(id, profile);
 
+      forgetRememberedChatSessions([{ id, profile }]);
       qc.setQueriesData<SessionsResponse>({ queryKey: ["sessions"] }, (data) =>
         withoutSessions(data, [id]),
       );
@@ -569,6 +571,7 @@ export function useArchiveSession(options?: UseArchiveSessionOptions) {
       return { sessionSnapshots, searchSnapshots, title, wasPinned, previousFolderId, profile };
     },
     onSuccess: (_result, id, context) => {
+      forgetRememberedChatSessions([{ id, profile: context?.profile }]);
       unpinSessions([id]);
       const { previousFolderId: removedFolderId } = removeSessionFromGrouping(id, context?.profile);
       if (recordUndoToast) {

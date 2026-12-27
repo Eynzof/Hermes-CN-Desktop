@@ -1,3 +1,4 @@
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useLocation } from "react-router-dom";
 import {
   NavWorkbenchIcon,
@@ -5,6 +6,27 @@ import {
   UiSlidersIcon,
   type HermesIconComponent,
 } from "@hermes/icons";
+import {
+  chatRailDestination,
+  forgetRememberedChatSessions,
+  getRememberedChatPath,
+  getRememberedTabPath,
+  isChatRoutePath,
+  rememberChatPath,
+  rememberTabPath,
+  resetAllNavMemoryForTests,
+  resetRememberedChatPaths,
+} from "@/lib/chat-route-memory";
+import { sessionStorageKey } from "@/lib/connection-scope";
+
+export {
+  chatRailDestination,
+  forgetRememberedChatSessions,
+  getRememberedChatPath,
+  isChatRoutePath,
+  rememberChatPath,
+  resetRememberedChatPaths,
+};
 
 export type TopTab = "workbench" | "skills" | "advanced";
 
@@ -109,19 +131,15 @@ export function useActiveTopTab(): TopTab | null {
   return match?.id ?? null;
 }
 
-// #162: switching to another top tab and back used to land on the tab's home
-// (e.g. 工作台 → "/") and drop the task the user had open. Remember the last
-// path seen under each tab, per profile so a task from another profile is
-// never reopened (that path would 404 as "session not found").
-const lastPathByTab = new Map<string, string>();
-
-function tabMemoryKey(profile: string | null | undefined, tab: TopTab): string {
-  return `${profile || "default"}:${tab}`;
-}
+// #162 / H149: switching to another top tab or rail view and back used to land
+// on the tab's home (e.g. 对话 → "/") and drop the task the user had open.
+// Remember the last path seen under each tab AND the last `对话` route (`/` or
+// `/tasks/:id?...`), scoped per profile and backend connection.
 
 export function rememberTopTabPath(profile: string | null | undefined, path: string): void {
   const tab = TOP_TABS.find((def) => def.matches(path.split(/[?#]/, 1)[0]));
-  if (tab) lastPathByTab.set(tabMemoryKey(profile, tab.id), path);
+  if (tab) rememberTabPath(profile, tab.id, path);
+  rememberChatPath(profile, path);
 }
 
 /** Where a click on ``tab`` should go: its home when already on it, else the last page seen there. */
@@ -131,9 +149,77 @@ export function topTabDestination(
   currentPath: string,
 ): string {
   if (tab.matches(currentPath)) return tab.href;
-  return lastPathByTab.get(tabMemoryKey(profile, tab.id)) ?? tab.href;
+  return getRememberedTabPath(profile, tab.id) ?? tab.href;
 }
 
 export function resetTopTabMemoryForTests(): void {
-  lastPathByTab.clear();
+  resetAllNavMemoryForTests();
+}
+
+function subscribeRuntimeChanged(listener: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("hermes-runtime-changed", listener);
+  return () => window.removeEventListener("hermes-runtime-changed", listener);
+}
+
+function getConnectionScopeSnapshot(): string {
+  return sessionStorageKey("nav");
+}
+
+function useNavScopeGuard(activeProfile: string | null | undefined) {
+  const connectionScope = useSyncExternalStore(
+    subscribeRuntimeChanged,
+    getConnectionScopeSnapshot,
+    getConnectionScopeSnapshot,
+  );
+  const normalizedProfile = activeProfile?.trim() || "default";
+  const prevScopeRef = useRef({ profile: normalizedProfile, connectionScope });
+  return { connectionScope, normalizedProfile, prevScopeRef };
+}
+
+/**
+ * Syncs top-tab and `对话` rail route memory for the current location, resetting
+ * remembered chat routes whenever the active profile or backend connection changes.
+ */
+export function useRememberTopTabPath(activeProfile: string | null | undefined): void {
+  const location = useLocation();
+  const { connectionScope, normalizedProfile, prevScopeRef } = useNavScopeGuard(activeProfile);
+
+  useEffect(() => {
+    const scopeChanged =
+      prevScopeRef.current.profile !== normalizedProfile ||
+      prevScopeRef.current.connectionScope !== connectionScope;
+    if (scopeChanged) {
+      prevScopeRef.current = { profile: normalizedProfile, connectionScope };
+      resetRememberedChatPaths();
+      // Do not re-record a chat route that belonged to the previous profile/backend.
+      if (isChatRoutePath(location.pathname)) {
+        return;
+      }
+    }
+    rememberTopTabPath(normalizedProfile, `${location.pathname}${location.search}`);
+  }, [connectionScope, location.pathname, location.search, normalizedProfile, prevScopeRef]);
+}
+
+/**
+ * Syncs only the `对话` rail route memory (`/` or `/tasks/:id?...`) so `WorkbenchRailNav`
+ * tracks the last visited chat cleanly even when mounted outside `AppShell`.
+ */
+export function useRememberChatRoute(activeProfile: string | null | undefined): void {
+  const location = useLocation();
+  const { connectionScope, normalizedProfile, prevScopeRef } = useNavScopeGuard(activeProfile);
+
+  useEffect(() => {
+    const scopeChanged =
+      prevScopeRef.current.profile !== normalizedProfile ||
+      prevScopeRef.current.connectionScope !== connectionScope;
+    if (scopeChanged) {
+      prevScopeRef.current = { profile: normalizedProfile, connectionScope };
+      resetRememberedChatPaths();
+      if (isChatRoutePath(location.pathname)) {
+        return;
+      }
+    }
+    rememberChatPath(normalizedProfile, `${location.pathname}${location.search}`);
+  }, [connectionScope, location.pathname, location.search, normalizedProfile, prevScopeRef]);
 }

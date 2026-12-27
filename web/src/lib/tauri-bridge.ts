@@ -5,6 +5,7 @@
 // existing call sites (settings.tsx, projects.tsx, goose-composer.tsx, etc.)
 // work without any changes.
 
+import { resetRememberedChatPaths } from "./chat-route-memory";
 import { closeExistingGateway, forceExistingGatewayReconnect } from "./gateway-client";
 import { flushUiStore } from "./ui-store";
 import { detectHostOS } from "./runtime";
@@ -550,7 +551,11 @@ const tauriBridge = {
     closeExistingGateway();
     try {
       const result = await invokeCommand<ApplyConnectionResult>("apply_connection_config", { input });
-      if (!result.ok) forceExistingGatewayReconnect("connection-switch-failed");
+      if (result.ok) {
+        resetRememberedChatPaths();
+      } else {
+        forceExistingGatewayReconnect("connection-switch-failed");
+      }
       return result;
     } catch (error) {
       forceExistingGatewayReconnect("connection-switch-failed");

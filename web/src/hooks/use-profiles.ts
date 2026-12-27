@@ -14,6 +14,7 @@ import {
   endRuntimeTransition,
   failRuntimeTransition,
 } from "@/lib/runtime-transition";
+import { resetRememberedChatPaths } from "@/lib/chat-route-memory";
 import { forceExistingGatewayReconnect } from "@/lib/gateway-client";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { reloadUiStore } from "@/lib/ui-store";
@@ -211,6 +212,7 @@ export function useSetActiveProfile() {
 
   const syncProfileCaches = async (name: string) => {
     await reloadUiStore();
+    resetRememberedChatPaths();
     // 1) 同步 atom：所有 queryKey 含 profileId 的 hook 会自动以新 key 抓数据
     setActive(name);
     // 切换活跃档案后，旧的「管理范围」失去意义——清空，回到跟随活跃档案。

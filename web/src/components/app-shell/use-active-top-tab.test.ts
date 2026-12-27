@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { BACKUP_ITEMS, CONFIG_ITEMS } from "./capability-sidebar";
-import { TOP_TABS, rememberTopTabPath, resetTopTabMemoryForTests, topTabDestination } from "./use-active-top-tab";
+import {
+  TOP_TABS,
+  chatRailDestination,
+  forgetRememberedChatSessions,
+  rememberTopTabPath,
+  resetRememberedChatPaths,
+  resetTopTabMemoryForTests,
+  topTabDestination,
+} from "./use-active-top-tab";
 
 function tabFor(path: string) {
   return TOP_TABS.find((tab) => tab.matches(path))?.id;
@@ -130,6 +138,32 @@ describe("top tab return path (#162)", () => {
     rememberTopTabPath("default", "/background");
     expect(topTabDestination("default", tab("skills"), "/")).toBe("/background");
     expect(topTabDestination("default", tab("advanced"), "/")).toBe("/health");
+  });
+
+  it("keeps the last chat route intact when visiting other workbench rail pages (agents/groups/kanban/artifacts)", () => {
+    resetTopTabMemoryForTests();
+    rememberTopTabPath("default", "/tasks/sess-1?profile=work");
+    rememberTopTabPath("default", "/kanban");
+    rememberTopTabPath("default", "/artifacts");
+    rememberTopTabPath("default", "/agents");
+    rememberTopTabPath("default", "/groups");
+
+    expect(chatRailDestination("default", "/kanban")).toBe("/tasks/sess-1?profile=work");
+    expect(chatRailDestination("default", "/agents")).toBe("/tasks/sess-1?profile=work");
+    expect(chatRailDestination("default", "/models")).toBe("/tasks/sess-1?profile=work");
+  });
+
+  it("clears forgotten or profile-reset chat routes from both chat rail and workbench top tab", () => {
+    resetTopTabMemoryForTests();
+    rememberTopTabPath("default", "/tasks/sess-1");
+    forgetRememberedChatSessions(["sess-1"]);
+    expect(chatRailDestination("default", "/models")).toBe("/");
+    expect(topTabDestination("default", tab("workbench"), "/models")).toBe("/");
+
+    rememberTopTabPath("default", "/tasks/sess-2");
+    resetRememberedChatPaths();
+    expect(chatRailDestination("default", "/models")).toBe("/");
+    expect(topTabDestination("default", tab("workbench"), "/models")).toBe("/");
   });
 });
 
