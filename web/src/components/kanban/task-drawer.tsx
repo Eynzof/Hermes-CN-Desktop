@@ -41,6 +41,7 @@ import {
   useKanbanScope,
 } from "@/lib/kanban/api";
 import { ago, compactNumber, duration, errText, isAdminSummary, isLockedTarget, shortId } from "@/lib/kanban/format";
+import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { useAtomValue } from "@/lib/kanban/store";
 import { columnLabel, K, lockedReason } from "@/lib/kanban/text";
 import { kanbanNotify } from "@/lib/kanban/toast";
@@ -595,7 +596,9 @@ function FeedTabs({
                   <span className={s.feedTime}>{ago(run.ended_at ?? run.started_at)}</span>
                 </div>
                 {run.error || run.summary ? (
-                  <p className={cx(s.clamp2, run.error ? s.dangerText : s.muted)}>{run.error ?? run.summary}</p>
+                  <p className={cx(s.clamp2, run.error ? s.dangerText : s.muted)}>
+                    {run.error ?? (stripMarkdownPreview(run.summary) || run.summary)}
+                  </p>
                 ) : null}
               </li>
             );

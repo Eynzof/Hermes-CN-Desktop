@@ -7,6 +7,7 @@
 // 本文件都是纯函数，副作用在 hooks/use-cron-results.ts。
 
 import type { CronJob, CronRun } from "@hermes/protocol";
+import { stripMarkdownPreview } from "./strip-markdown-preview";
 
 /** 任务 key（`档案:任务 id`）→ 用户看过的那次结果（cronResultStamp）。 */
 export type CronSeenMap = Record<string, string>;
@@ -112,7 +113,7 @@ export function cronNotificationText(job: CronJob, run: CronRun | undefined): { 
     const reason = typeof job.last_delivery_error === "string" ? job.last_delivery_error : "";
     return { title: `定时任务「${shortName}」的结果没发出去`, body: reason || "在「定时任务」里查看结果" };
   }
-  return { title: `定时任务「${shortName}」有结果了`, body: run?.summary || "在「定时任务」里查看结果" };
+  return { title: `定时任务「${shortName}」有结果了`, body: stripMarkdownPreview(run?.summary) || "在「定时任务」里查看结果" };
 }
 
 /**

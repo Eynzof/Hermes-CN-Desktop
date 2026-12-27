@@ -1,6 +1,7 @@
 import { useAtomValue } from "jotai";
 import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { sessionDisplayTitle } from "@/lib/session-title";
+import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { formatTokens, relativeTime } from "@/lib/format";
 import { Dot, Pill } from "@/components/ui/pill";
 import type { SessionSummary } from "@hermes/protocol";
@@ -22,7 +23,7 @@ export function TaskCard({ session, onClick }: TaskCardProps) {
 
   const toolCount = session.tool_call_count ?? 0;
   const tokens = (session.input_tokens ?? 0) + (session.output_tokens ?? 0);
-  const desc = session.preview?.trim() || "还没有输出…";
+  const desc = stripMarkdownPreview(session.preview) || "还没有输出…";
 
   return (
     <button className={s.card} type="button" onClick={onClick}>

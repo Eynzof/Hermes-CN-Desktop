@@ -72,6 +72,19 @@ describe("侧栏的智能体名册", () => {
     expect(screen.getByText("已隐藏 1 个")).toBeTruthy();
   });
 
+  it("摘要里的 Markdown 符号（含后端截断的未闭合星号）会被清洗干净", () => {
+    h.visible = toAgents(parseRoster({
+      profiles: [
+        { name: "fin", ui_meta: { "hermes-bots": { title: "财务官" } }, canonical_session: { id: "s1", preview: "**研发组月度订阅审...", last_active: 200 } },
+        { name: "res", ui_meta: { "hermes-bots": { title: "调研专家" } }, canonical_session: { id: "s2", preview: "**核心判断：6 人试...", last_active: 200 } },
+      ],
+    }));
+    renderRoster();
+    expect(screen.getByText("研发组月度订阅审...")).toBeTruthy();
+    expect(screen.getByText("核心判断：6 人试...")).toBeTruthy();
+    expect(screen.queryByText(/\*\*/)).toBeNull();
+  });
+
   it("点一行打开它的常驻对话；正在看的那个高亮", () => {
     renderRoster("s2");
     const row = screen.getByTitle("和 研究员 的常驻对话");
@@ -120,6 +133,44 @@ describe("互发消息的署名卡片", () => {
     expect(screen.getByText("改好了")).toBeTruthy();
     expect(screen.getByText("研究员")).toBeTruthy();
     expect(screen.getByText(/对方还没回完/)).toBeTruthy();
+  });
+
+  it("支持完整 Markdown 渲染：加粗、标题、表格不再裸露符号", () => {
+    const markdownReply = [
+      "**核心判断：6 人试点期不建议专门采购 GPU。**",
+      "",
+      "## 六维对比",
+      "",
+      "| 维度 | 本地开源 | 云端闭源 |",
+      "|---|---|---|",
+      "| 成本 | 前期重投入 | 按量计费 |",
+    ].join("\n");
+
+    const { container } = render(
+      <TeammateCard
+        message={{ kind: "reply", handle: "bob", reply: markdownReply, failed: false, outcome: "@bob answered." }}
+      />,
+    );
+
+    expect(container.querySelector("strong")?.textContent).toBe("核心判断：6 人试点期不建议专门采购 GPU。");
+    expect(container.querySelector("h2")?.textContent).toBe("六维对比");
+    expect(container.querySelector("table")).toBeTruthy();
+    expect(Array.from(container.querySelectorAll("th")).map((th) => th.textContent)).toEqual([
+      "维度",
+      "本地开源",
+      "云端闭源",
+    ]);
+    expect(container.textContent).not.toContain("**");
+    expect(container.textContent).not.toContain("## ");
+
+    cleanup();
+    const incoming = render(
+      <TeammateCard
+        message={{ kind: "incoming", name: "Alice", handle: "alice", body: "## 需求\n请看 **重点**", notifyOnly: false }}
+      />,
+    );
+    expect(incoming.container.querySelector("h2")?.textContent).toBe("需求");
+    expect(incoming.container.querySelector("strong")?.textContent).toBe("重点");
   });
 
   it("没送到的说原因", () => {

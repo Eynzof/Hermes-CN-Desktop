@@ -11,7 +11,7 @@
 .releaseHeading { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
 .releaseHeading h3, .componentControls h3, .diagnostics h3 { margin: 0; font-size: 16px; }
 .releaseHeading span { font-size: 12px; color: var(--h-text-3); }
-.notes { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; font-size: 14px; color: var(--h-text-2); }
+.notes { margin-top: 8px; overflow-wrap: anywhere; line-height: 1.75; font-size: 14px; color: var(--h-text-2); }
 .componentDetails { font-size: 12px; color: var(--h-text-3); margin-top: 12px; }
 .componentDetails summary, .advanced summary { cursor: pointer; }
 .componentDetails p { font-family: var(--h-font-mono); overflow-wrap: anywhere; }

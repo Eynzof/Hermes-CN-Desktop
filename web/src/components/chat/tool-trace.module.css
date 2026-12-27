@@ -1,0 +1,521 @@
+/* DSH Harness 风格轻量工具调用与思考过程轨迹样式。
+   视觉权重克制（--h-text-3 为主，hover 温和提亮至 --h-text-2），
+   严格遵循 4px 空间网格、柔和圆角 token 与 --h-* 色彩变量。 */
+
+.reasoning {
+  max-width: 100%;
+  margin-top: 4px;
+}
+
+.reasoningSummary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+  transition: color 0.14s ease;
+}
+
+.reasoningSummary:hover,
+.reasoningSummary:focus-visible {
+  color: var(--h-text-2);
+}
+
+.reasoningSummary:focus-visible {
+  border-radius: var(--h-radius-xs);
+  outline: 2px solid color-mix(in srgb, var(--h-accent), transparent 55%);
+  outline-offset: 2px;
+}
+
+.reasoningIcon {
+  flex: 0 0 auto;
+  color: var(--h-text-4);
+  transition: color 0.14s ease;
+}
+
+.reasoningSummary:hover .reasoningIcon {
+  color: var(--h-text-3);
+}
+
+.reasoningTitle {
+  flex: 0 0 auto;
+  font-weight: 500;
+}
+
+.sep {
+  flex: 0 0 auto;
+  color: var(--h-text-4);
+}
+
+.reasoningPreview {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--h-text-3);
+}
+
+.chevron {
+  flex: 0 0 auto;
+  color: var(--h-text-4);
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 0.15s ease, color 0.14s ease;
+}
+
+.reasoningSummary[data-open="true"] .chevron,
+.activitySummary[data-open="true"] .chevron,
+.toolRow[data-open="true"] .chevron {
+  transform: rotate(90deg);
+}
+
+.reasoningBody {
+  margin: 4px 0 8px 8px;
+  padding: 4px 0 4px 12px;
+  border-left: 1px solid var(--h-line-soft);
+  color: var(--h-text-3);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ── 工具活动折叠组 ─────────────────────────────────────────────── */
+
+.toolChain {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: 100%;
+  margin-top: 0;
+}
+
+.activity {
+  width: 100%;
+  max-width: 100%;
+  color: var(--h-text-3);
+  font-size: 12px;
+}
+
+.activitySummary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+  transition: color 0.14s ease;
+}
+
+.activitySummary:hover,
+.activitySummary:focus-visible {
+  color: var(--h-text-2);
+}
+
+.activitySummary:focus-visible {
+  border-radius: var(--h-radius-xs);
+  outline: 2px solid color-mix(in srgb, var(--h-accent), transparent 55%);
+  outline-offset: 2px;
+}
+
+.activityLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.activityMeta {
+  min-width: 0;
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--h-text-4);
+  font-size: 12px;
+}
+
+.activitySummary:hover .activityMeta {
+  color: var(--h-text-3);
+}
+
+.elapsed {
+  flex: 0 0 auto;
+  color: var(--h-text-4);
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 仅在 running / error 状态显示极轻微点；完成态不放刺眼实心绿点。 */
+.statusMicroDot {
+  flex: 0 0 auto;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+}
+
+.statusMicroDot[data-status="running"] {
+  background: var(--h-ok);
+  animation: tracePulse 1.6s ease-in-out infinite;
+}
+
+.statusMicroDot[data-status="error"] {
+  background: var(--h-err);
+}
+
+.activityErrors {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 100%;
+  margin: 4px 0 0 20px;
+}
+
+.activityError {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: var(--h-err);
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.activityErrorName {
+  margin-right: 8px;
+  font-weight: 600;
+}
+
+/* ── 展开后的无框单行步骤列表（DSH Harness 风格）────────────────── */
+
+.activityDetails {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  max-width: 100%;
+  margin-top: 4px;
+  padding-left: 16px;
+}
+
+.toolItem {
+  width: 100%;
+  max-width: 100%;
+}
+
+.toolRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+  transition: color 0.14s ease;
+}
+
+.toolRow:disabled {
+  cursor: default;
+}
+
+.toolRow:not(:disabled):hover,
+.toolRow[data-open="true"] {
+  color: var(--h-text-2);
+}
+
+.toolRow:focus-visible {
+  border-radius: var(--h-radius-xs);
+  outline: 2px solid color-mix(in srgb, var(--h-accent), transparent 55%);
+  outline-offset: 2px;
+}
+
+.toolIconWrap {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--h-text-4);
+  transition: color 0.14s ease;
+}
+
+.toolRow:not(:disabled):hover .toolIconWrap,
+.toolRow[data-open="true"] .toolIconWrap {
+  color: var(--h-text-3);
+}
+
+.toolIconWrap[data-status="error"] {
+  color: var(--h-err);
+}
+
+.toolAction {
+  flex: 0 0 auto;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.toolSummaryText {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--h-text-3);
+}
+
+.toolRow:not(:disabled):hover .toolSummaryText,
+.toolRow[data-open="true"] .toolSummaryText {
+  color: var(--h-text-2);
+}
+
+.toolCount {
+  flex: 0 0 auto;
+  color: var(--h-text-4);
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.toolGroupBody {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 4px 0 4px 8px;
+  padding-left: 12px;
+  border-left: 1px solid var(--h-line-soft);
+}
+
+/* ── 展开详情卡片（干净代码/输出块 + 复制按钮）──────────────────── */
+
+.detailCard {
+  margin: 4px 0 8px 24px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-soft);
+  overflow: hidden;
+}
+
+.detailCard[data-error="true"] {
+  border-color: color-mix(in srgb, var(--h-err) 35%, var(--h-line-soft));
+}
+
+.detailMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--h-line-soft);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.detailMetaItem {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.detailMetaLabel {
+  flex: 0 0 auto;
+  color: var(--h-text-4);
+}
+
+.detailMetaValue {
+  min-width: 0;
+  color: var(--h-text-2);
+  font-family: var(--h-font-mono);
+  overflow-wrap: anywhere;
+}
+
+.detailSection {
+  display: flex;
+  flex-direction: column;
+}
+
+.detailSection + .detailSection {
+  border-top: 1px solid var(--h-line-soft);
+}
+
+.detailHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px 4px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.detailHeadLead {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--h-text-3);
+}
+
+.detailHeadContext {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--h-font-mono);
+  color: var(--h-text-3);
+}
+
+.detailHeadLabel {
+  flex: 0 0 auto;
+  color: var(--h-text-4);
+  font-weight: 500;
+}
+
+.detailCopy {
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  padding: 0 4px;
+  color: var(--h-text-3);
+  font-size: 11px;
+  line-height: 1.6;
+  cursor: pointer;
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+
+.detailCopy:hover {
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
+
+.detailCopy[data-copy-state="copied"] {
+  color: var(--h-ok);
+}
+
+.detailCopy[data-copy-state="error"] {
+  color: var(--h-err);
+}
+
+.detailPre {
+  margin: 0;
+  padding: 4px 12px 12px;
+  max-height: 240px;
+  overflow: auto;
+  color: var(--h-text-2);
+  font-family: var(--h-font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.detailPre[data-expanded="true"] {
+  max-height: none;
+}
+
+.detailPre[data-mono="false"] {
+  font-family: var(--h-font-ui);
+}
+
+.detailPre[data-error="true"] {
+  color: var(--h-err);
+}
+
+.detailExpand {
+  align-self: flex-start;
+  margin: 0 12px 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--h-text-3);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.detailExpand:hover {
+  color: var(--h-text);
+}
+
+.detailErrorBar {
+  padding: 8px 12px;
+  border-top: 1px solid color-mix(in srgb, var(--h-err) 22%, var(--h-line-soft));
+  background: var(--h-err-soft);
+  color: var(--h-err);
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.detailImages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px;
+}
+
+/* 允许用户从思考过程、工具命令/输出、错误说明中拖选复制文本。 */
+:global(#root) .reasoningBody,
+:global(#root) .reasoningBody *,
+:global(#root) .detailPre,
+:global(#root) .detailPre *,
+:global(#root) .detailMetaValue,
+:global(#root) .detailErrorBar,
+:global(#root) .activityError,
+:global(#root) .activityError * {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+@keyframes tracePulse {
+  0%,
+  100% {
+    opacity: 0.9;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .statusMicroDot[data-status="running"] {
+    animation: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .activityMeta {
+    max-width: 180px;
+  }
+
+  .detailCard {
+    margin-left: 16px;
+  }
+}

@@ -1,4 +1,5 @@
 import { Bot } from "lucide-react";
+import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { useAgents } from "@/hooks/use-agents";
 import type { TeammateIncoming, TeammateReplies, TeammateReply } from "@/lib/bots/teammate-messages";
 import s from "./bots.module.css";
@@ -32,7 +33,9 @@ export function TeammateCard({ message }: { message: TeammateIncoming | Teammate
           <span className={s.teammateHandle}>@{message.handle}</span>
           {message.notifyOnly ? <span>· 不用回复</span> : null}
         </div>
-        <div className={s.teammateBody}>{message.body}</div>
+        <div className={s.teammateBody}>
+          <MarkdownText text={message.body} />
+        </div>
       </div>
     );
   }
@@ -53,7 +56,11 @@ function TeammateReplyCard({ message }: { message: TeammateReply }) {
         </span>
         {agent && message.handle ? <span className={s.teammateHandle}>@{message.handle}</span> : null}
       </div>
-      {message.reply ? <div className={s.teammateBody}>{message.reply}</div> : null}
+      {message.reply ? (
+        <div className={s.teammateBody}>
+          <MarkdownText text={message.reply} />
+        </div>
+      ) : null}
       {failed ? (
         <div className={s.teammateDetail} title={message.outcome}>
           {teammateFailureText(message.outcome)}

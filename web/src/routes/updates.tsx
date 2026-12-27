@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { ArrowUpCircle, Check, Download, RefreshCw, Settings2, ShieldCheck } from "lucide-react";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
+import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { useSoftwareUpdate } from "@/hooks/use-software-update";
 import { useRuntimeInfo } from "@/hooks/use-runtime-update";
 import { applyUpdateLabel, updateImpact } from "@/lib/software-update";
@@ -61,7 +62,9 @@ export function UpdatesRoute() {
         <div className={s.releaseHeading}><h3>{target.kind === "app" ? `Hermes ${target.version}` : target.kind === "runtime" ? "内核改进" : "界面改进"}</h3>
           {target.publishedAt && <span>{new Date(target.publishedAt).toLocaleDateString("zh-CN")}</span>}
         </div>
-        <p className={s.notes}>{target.notes || (target.kind === "app" ? "安装新版 Hermes，获取最新功能和修复。" : target.kind === "runtime" ? "更新内置内核，获取社区适配的新功能和修复。" : "更新桌面端界面，改进功能和体验。")}</p>
+        <div className={s.notes}>
+          <MarkdownText text={target.notes || (target.kind === "app" ? "安装新版 Hermes，获取最新功能和修复。" : target.kind === "runtime" ? "更新内置内核，获取社区适配的新功能和修复。" : "更新桌面端界面，改进功能和体验。")} />
+        </div>
         <details className={s.componentDetails}><summary>版本详情</summary><p>{target.currentVersion || "未安装"} → {target.version}</p></details>
       </section>)}
 

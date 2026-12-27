@@ -15,6 +15,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { Alert, Badge, Button, Input } from "@hermes/shared-ui";
+import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { WanderMemoryLayout } from "@/components/wander-memory/layout";
 import { useWanderMemoryChatStream } from "@/hooks/use-wander-memory";
 import { getWanderMemoryClient } from "@/lib/wander-memory";
@@ -106,10 +107,14 @@ function ChatPage() {
               className={msg.role === "user" ? `${s.row} ${s.userRow}` : `${s.row} ${s.assistantRow}`}
             >
               <div className={msg.role === "user" ? s.userBubble : s.assistantBubble}>
-                <p className={s.bubbleText}>
-                  {msg.text}
-                  {msg.streaming ? <span className={s.cursor} aria-hidden="true" /> : null}
-                </p>
+                {msg.role === "assistant" ? (
+                  <div className={s.bubbleMarkdown}>
+                    <MarkdownText text={msg.text} streaming={msg.streaming} />
+                    {msg.streaming ? <span className={s.cursor} aria-hidden="true" /> : null}
+                  </div>
+                ) : (
+                  <p className={s.bubbleText}>{msg.text}</p>
+                )}
 
                 {msg.error ? (
                   <Alert tone="danger" size="sm" className={s.msgError}>

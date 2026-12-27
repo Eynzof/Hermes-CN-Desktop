@@ -30,7 +30,9 @@ import {
 } from "@/hooks/use-cron";
 import { useUnseenCronJobs } from "@/hooks/use-cron-results";
 import { cronJobKey, cronRunResponse } from "@/lib/cron-results";
+import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { useConfirm } from "@/lib/use-confirm";
+import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { SectionShell } from "./section-shell";
 import s from "./cron.module.css";
 
@@ -576,7 +578,7 @@ export function CronRoute() {
               >
                 <StatusDot tone={runTone(run.status)} />
                 <span className={s.runMain}>
-                  <span className={s.runTitle}>{runStatusLabel(run.status)} · {run.summary}</span>
+                  <span className={s.runTitle}>{runStatusLabel(run.status)} · {stripMarkdownPreview(run.summary) || run.summary}</span>
                   <span className={s.runMeta}>{formatFullTime(run.started_at)} · {Math.ceil(run.size_bytes / 1024)} KB</span>
                 </span>
                 <span className={s.runAgo}>{relativeTime(run.started_at)}</span>
@@ -606,13 +608,19 @@ export function CronRoute() {
   );
 }
 
-/** 先只显示回答；整段记录（含内核拼的提示词）收在后面，需要排查时再展开。 */
+/** 先只显示回答（Markdown 渲染）；整段记录（含内核拼的提示词）收在后面，需要排查时再展开。 */
 function RunOutput({ content }: { content: string }) {
   const [showAll, setShowAll] = useState(false);
   const response = cronRunResponse(content);
   return (
     <>
-      <pre className={s.outputPre}>{(showAll ? null : response) ?? (content || "（没有输出）")}</pre>
+      {!showAll && response ? (
+        <div className={s.outputMarkdown}>
+          <MarkdownText text={response} />
+        </div>
+      ) : (
+        <pre className={s.outputPre}>{content || "（没有输出）"}</pre>
+      )}
       {response ? (
         <button type="button" className={s.outputToggle} onClick={() => setShowAll(!showAll)}>
           {showAll ? "只看结果" : "查看完整记录"}
@@ -733,7 +741,7 @@ function JobDetail({ job, busy, onPauseResume, onTrigger, onDelete, onEdit }: Jo
         </div>
         <div className={s.titleBlock}>
           <h1>{titleOf(job)}</h1>
-          <p>{promptPreview(job).slice(0, 180)}</p>
+          <p>{stripMarkdownPreview(promptPreview(job), 180)}</p>
         </div>
       </div>
 

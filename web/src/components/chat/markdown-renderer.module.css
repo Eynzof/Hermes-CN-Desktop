@@ -1,5 +1,184 @@
 .markdownRoot {
   max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+/* 基础 Markdown 排版（用 :where 保持 0 特异性，允许 messageText 等外层按需覆盖）。
+   保证 TeammateCard、群聊、看板、定时任务、更新日志等所有 <MarkdownText /> 入口
+   都能正确渲染标题、列表、表格横向滚动与代码块，不再退化为无样式标签。 */
+.markdownRoot :where(p) {
+  margin: 0 0 8px;
+}
+
+.markdownRoot :where(p:last-child) {
+  margin-bottom: 0;
+}
+
+.markdownRoot :where(h1, h2, h3, h4, h5, h6) {
+  margin: 12px 0 8px;
+  color: var(--h-text);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.markdownRoot :where(h1:first-child, h2:first-child, h3:first-child, h4:first-child) {
+  margin-top: 0;
+}
+
+.markdownRoot :where(h1) {
+  font-size: 1.25em;
+}
+
+.markdownRoot :where(h2) {
+  font-size: 1.12em;
+}
+
+.markdownRoot :where(h3, h4) {
+  font-size: 1em;
+}
+
+.markdownRoot :where(ul, ol) {
+  margin: 0 0 8px 1.35em;
+  padding: 0;
+}
+
+.markdownRoot :where(ul:last-child, ol:last-child) {
+  margin-bottom: 0;
+}
+
+.markdownRoot :where(li) {
+  margin: 4px 0;
+  padding-left: 4px;
+}
+
+.markdownRoot :where(li > p) {
+  margin: 0;
+}
+
+.markdownRoot :where(blockquote) {
+  margin: 8px 0;
+  padding-left: 12px;
+  border-left: 2px solid var(--h-line);
+  color: var(--h-text-2);
+}
+
+.markdownRoot :where(hr) {
+  margin: 12px 0;
+  border: 0;
+  border-top: 1px solid var(--h-line-soft);
+}
+
+.markdownRoot :where(strong),
+.markdownRoot :where([data-streamdown="strong"]) {
+  font-weight: 600;
+}
+
+.markdownRoot :where(a) {
+  color: var(--h-accent);
+  text-decoration: none;
+}
+
+.markdownRoot :where(a:hover) {
+  text-decoration: underline;
+}
+
+.markdownRoot :where(code) {
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-code);
+  padding: 0 4px;
+  font-family: var(--h-font-mono);
+  font-size: 0.9em;
+}
+
+.markdownRoot :where(table) {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 8px 0;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.markdownRoot :where(th, td) {
+  min-width: 72px;
+  border: 1px solid var(--h-line-soft);
+  padding: 8px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.markdownRoot :where(th) {
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.markdownRoot :where([data-streamdown="table-wrapper"]) {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 8px 0;
+}
+
+.markdownRoot :where([data-streamdown="table-wrapper"] table) {
+  display: table;
+  width: 100%;
+  margin: 0;
+}
+
+.markdownRoot :where([data-streamdown="code-block"]) {
+  overflow: hidden;
+  margin: 8px 0;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-code);
+  color: var(--h-text-2);
+}
+
+.markdownRoot :where([data-streamdown="code-block-header"]) {
+  border-bottom: 1px solid var(--h-line-soft);
+  padding: 4px 12px;
+  color: var(--h-text-3);
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.markdownRoot :where([data-streamdown="code-block-body"]) {
+  overflow-x: auto;
+  padding: 12px;
+}
+
+.markdownRoot :where([data-streamdown="code-block-body"] pre) {
+  margin: 0;
+  background: transparent !important;
+  color: inherit;
+  font-family: var(--h-font-mono);
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+
+.markdownRoot :where([data-streamdown="code-block-body"] code) {
+  display: block;
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+}
+
+.markdownRoot :where(pre code > span) {
+  display: block;
+}
+
+:global(#root) .markdownRoot,
+:global(#root) .markdownRoot * {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .markdownRoot :global(.katex),
