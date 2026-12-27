@@ -111,7 +111,14 @@
 }
 
 .section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   padding: 4px 8px 4px;
+}
+
+.section > [data-archive-phase="collapsing"] {
+  margin-bottom: -4px;
 }
 
 .section + .section {
@@ -192,10 +199,6 @@
 .projectGroup {
   display: flex;
   flex-direction: column;
-}
-
-.projectGroup + .projectGroup {
-  margin-top: 4px;
 }
 
 .projectGroupHeader {
@@ -364,7 +367,8 @@
 .projectGroupRows {
   display: flex;
   flex-direction: column;
-  padding-left: 8px;
+  gap: 4px;
+  padding: 4px 0 0 8px;
 }
 
 @media (prefers-reduced-motion: reduce) {

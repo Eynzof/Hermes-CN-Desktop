@@ -7,9 +7,11 @@
   display: grid;
   grid-template-rows: 1fr;
   width: 100%;
+  margin-bottom: 0;
   opacity: 1;
   transition:
     grid-template-rows var(--h-duration-slow) var(--h-ease-standard),
+    margin-bottom var(--h-duration-slow) var(--h-ease-standard),
     opacity var(--h-duration-normal) var(--h-ease-standard);
 }
 
@@ -50,7 +52,7 @@
 
 .undoTray {
   position: absolute;
-  inset: 0 0 4px 0;
+  inset: 0;
   display: flex;
   align-items: center;
   border: 1px solid var(--h-line-soft);
