@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import { CtrlPlusIcon, NavGroupsIcon } from "@hermes/icons";
-import { TopBarActionButton } from "@/components/top-bar/top-bar";
+import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
 import { CreateGroupDialog } from "@/components/group-chat/create-group-dialog";
 import { ProfileAvatar } from "@/components/bots/profile-avatar";
 import { useStartGroupGateway } from "@/hooks/use-start-group-gateway";
@@ -71,23 +71,34 @@ export function GroupsRoute() {
   }, [createBlocked, location.pathname, location.search, navigate, openCreateGroupNonce, unsupported]);
 
   const list = (rooms.data ?? []).filter((room) => !room.disbanded_at);
+  const showLoading = rooms.isLoading || (gatewayPhase === "starting" && list.length === 0);
+  const showEmptyCard = !showLoading && !rooms.isError && list.length === 0 && !gatewayHint;
 
   return (
     <SectionShell
       title="群聊"
-      sub="把几个身份拉进一个群，让它们一起讨论、互相补充"
-      right={
-        <TopBarActionButton
-          leadingIcon={<CtrlPlusIcon size={12} />}
-          disabled={!!unsupported || !!createBlocked}
-          title={createBlocked || undefined}
-          onClick={() => setCreating(true)}
-        >
-          新建群聊
-        </TopBarActionButton>
-      }
+      sub={list.length > 0 ? `${list.length} 个群聊` : "多智能体协作讨论"}
     >
       <div className={s.layout}>
+        <ContentActionStrip
+          className={s.actionStrip}
+          lead="把几个身份拉进一个群，让它们一起讨论、互相补充；在群里输入 @ 可以点名成员接着聊。"
+          actions={
+            !showEmptyCard ? (
+              <Button
+                variant="solid"
+                tone="accent"
+                size="md"
+                leadingIcon={<CtrlPlusIcon size={16} />}
+                disabled={!!unsupported || !!createBlocked}
+                title={createBlocked || undefined}
+                onClick={() => setCreating(true)}
+              >
+                新建群聊
+              </Button>
+            ) : undefined
+          }
+        />
         {unsupported ? (
           <div className={s.banner} data-tone="error">
             当前内核不支持群聊。请在「设置 → 更新」里把 Hermes 内核升级到 1.0 或更新版本。

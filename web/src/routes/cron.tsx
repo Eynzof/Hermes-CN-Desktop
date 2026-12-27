@@ -16,7 +16,7 @@ import {
   SysWarnIcon,
 } from "@hermes/icons";
 import type { CronJob, CronRun } from "@hermes/protocol";
-import { LoadingState, Select, StatusDot } from "@hermes/shared-ui";
+import { Button, IconButton, LoadingState, Select, StatusDot } from "@hermes/shared-ui";
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
 import {
   cronJobProfile,
@@ -437,24 +437,28 @@ export function CronRoute() {
     );
   };
 
-  const headerRight = (
-    <div className={s.headerActions}>
-      <button type="button" className={s.headerButton} onClick={refetchCronData} disabled={jobsQuery.isFetching || runsQuery.isFetching}>
-        <ImRefreshIcon size={12} /> 刷新
-      </button>
-      <button type="button" className={s.headerPrimary} onClick={openCreate}>
-        <CtrlPlusIcon size={12} /> 新建任务
-      </button>
-    </div>
-  );
-
   const activeCount = jobs.filter((job) => matchesStatus(job, "active")).length;
   const errorCount = jobs.filter((job) => matchesStatus(job, "error")).length;
+  const showEmptyPrimary = jobs.length === 0 && !showCreate && !selectedJob;
 
   return (
-    <SectionShell title="定时任务" sub={`${jobs.length} 个任务 · ${activeCount} 个运行中${errorCount ? ` · ${errorCount} 个出错` : ""}`} right={headerRight}>
+    <SectionShell title="定时任务" sub={`${jobs.length} 个任务 · ${activeCount} 个运行中${errorCount ? ` · ${errorCount} 个出错` : ""}`}>
       <div className={s.pageGrid}>
         <aside className={s.listPane} aria-label="定时任务列表">
+          <div className={s.panelHeader}>
+            <div className={s.listHeaderTitle}>
+              <span className={s.panelTitle}>任务列表</span>
+              <span className={s.panelCount}>{jobs.length}</span>
+            </div>
+            <div className={s.listHeaderActions}>
+              <IconButton variant="outline" size="sm" aria-label="刷新任务与运行记录" title="刷新任务与运行记录" disabled={jobsQuery.isFetching || runsQuery.isFetching} onClick={refetchCronData}><ImRefreshIcon size={16} /></IconButton>
+              {showEmptyPrimary ? (
+                <IconButton variant="ghost" size="sm" aria-label="新建定时任务" title="新建定时任务" onClick={openCreate}><CtrlPlusIcon size={16} /></IconButton>
+              ) : (
+                <Button variant="solid" tone="accent" size="sm" aria-label="新建任务" leadingIcon={<CtrlPlusIcon size={12} />} onClick={openCreate}>新建</Button>
+              )}
+            </div>
+          </div>
           <div className={s.searchBox}>
             <ChatSearchIcon size={16} />
             <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索任务名称、内容或档案…" />
@@ -551,7 +555,7 @@ export function CronRoute() {
 
         <aside className={s.historyPane} aria-label="运行历史记录">
           <div className={s.panelHeader}>
-            <div>
+            <div className={s.panelHeaderMeta}>
               <div className={s.panelTitle}>运行历史记录</div>
               <div className={s.panelSub}>{selectedJob ? `${titleOf(selectedJob).slice(0, 28)} · 最近 30 次` : "选中任务后可查看"}</div>
             </div>
@@ -753,22 +757,10 @@ function JobDetail({ job, busy, onPauseResume, onTrigger, onDelete, onEdit }: Jo
       </div>
 
       <div className={s.detailGrid}>
-        <div className={s.detailItem}>
-          <span>运行环境</span>
-          <strong>本地</strong>
-        </div>
-        <div className={s.detailItem}>
-          <span>Profile</span>
-          <strong>{cronJobProfile(job)}</strong>
-        </div>
-        <div className={s.detailItem}>
-          <span>发送目标</span>
-          <strong>{deliveryLabel(text(job.deliver))}</strong>
-        </div>
-        <div className={s.detailItem}>
-          <span>任务 ID</span>
-          <strong>{job.id}</strong>
-        </div>
+        <div className={s.detailItem}><span>运行环境</span><strong>本地</strong></div>
+        <div className={s.detailItem}><span>Profile</span><strong>{cronJobProfile(job)}</strong></div>
+        <div className={s.detailItem}><span>发送目标</span><strong>{deliveryLabel(text(job.deliver))}</strong></div>
+        <div className={s.detailItem}><span>任务 ID</span><strong>{job.id}</strong></div>
       </div>
 
       <div className={s.detailGrid}>

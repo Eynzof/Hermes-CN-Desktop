@@ -14,19 +14,17 @@ import s from "./layout.module.css";
 export interface WanderMemoryLayoutProps {
   title?: ReactNode;
   sub?: ReactNode;
-  right?: ReactNode;
   children: ReactNode;
 }
 
 export function WanderMemoryLayout({
   title = "记忆工作台",
   sub = "MemOS Workbench",
-  right,
   children,
 }: WanderMemoryLayoutProps) {
   return (
     <div data-wander-memory="true" className={s.root}>
-      <SectionShell title={title} sub={sub} right={right}>
+      <SectionShell title={title} sub={sub}>
         {children}
       </SectionShell>
     </div>

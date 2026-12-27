@@ -788,4 +788,13 @@ describe("群聊服务接管之前的话题（内核 cn.4 接不上，接上去�
     fireEvent.click(button);
     await waitFor(() => expect(h.actions!.stop!.mutateAsync).toHaveBeenCalledTimes(2));
   });
+
+  it("群成员容器只包含成员胶囊按钮，「群设置」按钮作为同级兄弟位于其外部", () => {
+    const { container } = renderRoom();
+    const memberButtons = container.querySelectorAll('[aria-label="群成员"] button');
+    expect(memberButtons).toHaveLength(room.members.length);
+    const settingsBtn = screen.getByRole("button", { name: "群设置" });
+    expect(settingsBtn).toBeTruthy();
+    expect(settingsBtn.closest('[aria-label="群成员"]')).toBeNull();
+  });
 });

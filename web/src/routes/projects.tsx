@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { LoadingState, Popover } from "@hermes/shared-ui";
+import { Button, LoadingState, Popover } from "@hermes/shared-ui";
 import {
   ChatDeleteIcon,
   ChatEditIcon,
@@ -36,7 +36,7 @@ import { useFolderStatuses } from "@/hooks/use-folder-status";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useConfirm } from "@/lib/use-confirm";
 import { runtime } from "@/lib/runtime";
-import { TopBar, TopBarActionButton } from "@/components/top-bar/top-bar";
+import { TopBar } from "@/components/top-bar/top-bar";
 import s from "./projects.module.css";
 
 interface ProjectAggregate {
@@ -292,18 +292,6 @@ export function ProjectsRoute() {
             ? "加载中…"
             : `${projects.length} 个项目 · ${totalSessionCount} 个对话`
         }
-        right={
-          <>
-            <TopBarActionButton onClick={() => void handleCreateProject()}>
-              <CtrlPlusIcon size={12} />
-              新建项目
-            </TopBarActionButton>
-            <TopBarActionButton onClick={handleAddProject}>
-              <DocFolderAddIcon size={12} />
-              添加项目
-            </TopBarActionButton>
-          </>
-        }
       />
 
       <div className={s.filters}>
@@ -317,6 +305,25 @@ export function ProjectsRoute() {
           />
         </div>
         <span className={s.sortHint}>排序 · 最近活动 ↓</span>
+        <div className={s.filterActions}>
+          <Button
+            variant="outline"
+            size="md"
+            leadingIcon={<DocFolderAddIcon size={16} />}
+            onClick={handleAddProject}
+          >
+            添加项目
+          </Button>
+          <Button
+            variant="solid"
+            tone="accent"
+            size="md"
+            leadingIcon={<CtrlPlusIcon size={16} />}
+            onClick={() => void handleCreateProject()}
+          >
+            新建项目
+          </Button>
+        </div>
       </div>
 
       <div className={s.scroll}>
@@ -328,7 +335,7 @@ export function ProjectsRoute() {
             <p>还没有项目</p>
             <p className={s.emptySub}>
               在<a onClick={() => navigate("/")}>新建对话</a>时选择工作区，或者点上方
-              <strong> 添加项目 </strong>开始。
+              <strong> 添加项目 </strong>/<strong> 新建项目 </strong>开始。
             </p>
           </div>
         ) : filtered.length === 0 ? (

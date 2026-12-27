@@ -11,6 +11,7 @@ import {
 } from "@/hooks/use-mcp";
 import { McpAddDialog, McpDeleteDialog, McpServerCard } from "@/components/mcp";
 import { errText } from "@/components/mcp/parse";
+import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
 import { SectionShell } from "./section-shell";
 import s from "./mcp.module.css";
 
@@ -107,37 +108,34 @@ export function McpRoute() {
   };
 
   return (
-    <SectionShell
-      title="MCP 服务"
-      sub={sub}
-      right={
-        !isError ? (
-          <span style={{ display: "inline-flex", gap: 8 }}>
-            <Button
-              variant="outline"
-              size="sm"
-              leadingIcon={<ImRefreshIcon size={16} />}
-              loading={reloading}
-              onClick={() => runReload("已重新载入 MCP")}
-            >
-              重新载入
-            </Button>
-            <Button
-              variant="solid"
-              tone="accent"
-              size="sm"
-              leadingIcon={<CtrlPlusIcon size={16} />}
-              onClick={() => setEditor({ kind: "add" })}
-            >
-              添加服务
-            </Button>
-          </span>
-        ) : undefined
-      }
-    >
-      <p className={s.desc}>
-        MCP（Model Context Protocol）服务可以给 Hermes 接入外部工具。在这里可以添加、启停和测试服务。改动会立即生效，不用手动改配置或重启。
-      </p>
+    <SectionShell title="MCP 服务" sub={sub}>
+      <ContentActionStrip
+        lead="MCP（Model Context Protocol）服务可以给 Hermes 接入外部工具。在这里可以添加、启停和测试服务。改动会立即生效，不用手动改配置或重启。"
+        actions={
+          !isError ? (
+            <>
+              <Button
+                variant="outline"
+                size="md"
+                leadingIcon={<ImRefreshIcon size={16} />}
+                loading={reloading}
+                onClick={() => runReload("已重新载入 MCP")}
+              >
+                重新载入
+              </Button>
+              <Button
+                variant="solid"
+                tone="accent"
+                size="md"
+                leadingIcon={<CtrlPlusIcon size={16} />}
+                onClick={() => setEditor({ kind: "add" })}
+              >
+                添加服务
+              </Button>
+            </>
+          ) : undefined
+        }
+      />
 
       {notice && (
         <div className={s.notice} data-tone={notice.tone}>
@@ -169,7 +167,7 @@ export function McpRoute() {
         <LoadingState variant="block" label="正在加载 MCP 服务…" />
       ) : servers.length === 0 ? (
         <div className={s.emptyState}>
-          还没有 MCP 服务。点右上角的“添加服务”。
+          还没有 MCP 服务。点上方“添加服务”。
         </div>
       ) : (
         <div className={s.list}>

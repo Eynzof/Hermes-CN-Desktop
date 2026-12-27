@@ -1188,23 +1188,6 @@ export function KanbanBoardPage() {
       <TopBar
         title={K.title}
         sub={<span className={s.count}>{total}</span>}
-        right={
-          <div className={s.topActions}>
-            <Button
-              variant={settingsOpen ? "soft" : "outline"}
-              size="sm"
-              leadingIcon={<ImNetworkIcon size={16} aria-hidden="true" />}
-              aria-pressed={settingsOpen}
-              title={K.orchestrationSettings}
-              onClick={() => setSettingsOpen(!settingsOpen)}
-            >
-              {K.orchestrationSettings}
-            </Button>
-            <Button variant="solid" tone="accent" size="sm" leadingIcon={<CtrlPlusIcon size={16} />} onClick={() => setAddStatus("triage")}>
-              {K.newTask}
-            </Button>
-          </div>
-        }
       />
       <div className={s.toolbar}>
         <BoardSwitcher />
@@ -1228,6 +1211,21 @@ export function KanbanBoardPage() {
             </button>
           ) : null}
         </label>
+        <div className={s.toolbarActions}>
+          <Button
+            variant={settingsOpen ? "soft" : "outline"}
+            size="sm"
+            leadingIcon={<ImNetworkIcon size={16} aria-hidden="true" />}
+            aria-pressed={settingsOpen}
+            title={K.orchestrationSettings}
+            onClick={() => setSettingsOpen(!settingsOpen)}
+          >
+            {K.orchestrationSettings}
+          </Button>
+          <Button variant="solid" tone="accent" size="sm" leadingIcon={<CtrlPlusIcon size={16} />} onClick={() => setAddStatus("triage")}>
+            {K.newTask}
+          </Button>
+        </div>
       </div>
 
       {settingsOpen ? <OrchestrationPanel /> : null}

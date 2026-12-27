@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import {
   AiDatabaseIcon,
@@ -37,9 +37,10 @@ const PATH_BY_TAB: Record<MemorySystemTabId, string> = {
 
 export interface MemorySystemTabsProps {
   active: MemorySystemTabId;
+  end?: ReactNode;
 }
 
-function MemorySystemTabsInner({ active }: MemorySystemTabsProps) {
+function MemorySystemTabsInner({ active, end }: MemorySystemTabsProps) {
   const navigate = useNavigate();
   const supported = useSupportedMemoryProviders();
   const pendingSummary = useMemoryPendingSummary();
@@ -72,12 +73,13 @@ function MemorySystemTabsInner({ active }: MemorySystemTabsProps) {
       onValueChange={(next) => {
         if (next !== active) navigate(PATH_BY_TAB[next]);
       }}
+      end={end}
     />
   );
 }
 
-export function MemorySystemTabs({ active }: MemorySystemTabsProps) {
+export function MemorySystemTabs({ active, end }: MemorySystemTabsProps) {
   const inRouter = useInRouterContext();
-  if (!inRouter) return null;
-  return <MemorySystemTabsInner active={active} />;
+  if (!inRouter) return end ? <>{end}</> : null;
+  return <MemorySystemTabsInner active={active} end={end} />;
 }

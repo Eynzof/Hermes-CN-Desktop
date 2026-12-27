@@ -9,7 +9,9 @@ import {
   UiSlidersIcon,
   UiUpdateIcon,
 } from "@hermes/icons";
-import { Button, LoadingIndicator } from "@hermes/shared-ui";
+import { Button } from "@hermes/shared-ui";
+import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
+import { SectionShell } from "./section-shell";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { useSoftwareUpdate } from "@/hooks/use-software-update";
 import { useRuntimeInfo } from "@/hooks/use-runtime-update";
@@ -161,19 +163,27 @@ export function UpdatesRoute() {
   }, [categoryFilter, releases]);
 
   const isUpToDate = state.phase === "completed" || (Boolean(state.checkedAt) && !available && !state.error);
+  const channelLabel = state.channel === "stable" ? "正式版" : `${state.channel} 测试版`;
+  const shellSub = `${versionLabel(state.currentVersion)} · ${channelLabel}`;
 
   return (
-    <section className={s.page}>
-      <header className={s.header}>
-        <div>
-          <h1>软件更新</h1>
-          <p>获取最新的功能和修复，什么时候安装由你决定。</p>
-        </div>
-        <Button variant="outline" disabled={busy || !updates.supported} onClick={() => void updates.check()}>
-          {state.phase === "checking" ? <LoadingIndicator size="xs" /> : <ImRefreshIcon size={16} />}
-          检查更新
-        </Button>
-      </header>
+    <SectionShell title="软件更新" sub={shellSub}>
+      <section className={s.page}>
+        <ContentActionStrip
+          lead="获取最新的功能和修复，什么时候安装由你决定。"
+          actions={(
+            <Button
+              variant="outline"
+              size="md"
+              disabled={busy || !updates.supported}
+              loading={state.phase === "checking"}
+              leadingIcon={<ImRefreshIcon size={16} />}
+              onClick={() => void updates.check()}
+            >
+              检查更新
+            </Button>
+          )}
+        />
 
       <article className={s.card} aria-live="polite">
         <div className={s.statusRow}>
@@ -492,6 +502,7 @@ export function UpdatesRoute() {
           </div>
         )}
       </details>
-    </section>
+      </section>
+    </SectionShell>
   );
 }

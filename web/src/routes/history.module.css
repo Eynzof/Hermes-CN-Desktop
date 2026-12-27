@@ -106,10 +106,10 @@
 }
 
 .searchBox {
-  margin-left: auto;
   height: 32px;
-  flex: 0 1 320px;
-  min-width: 220px;
+  flex: 1 1 200px;
+  max-width: 280px;
+  min-width: 180px;
   padding: 0 12px;
   display: flex;
   align-items: center;
@@ -119,6 +119,14 @@
   border-radius: var(--h-radius-sm);
   color: var(--h-text-3);
   font-size: 12px;
+}
+
+.filtersActions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
 }
 
 .searchBox input {

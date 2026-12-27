@@ -41,7 +41,7 @@ import {
   translateCategory,
   translateSkill,
 } from "@/lib/skill-translations";
-import { TopBar, TopBarActionButton } from "@/components/top-bar/top-bar";
+import { TopBar } from "@/components/top-bar/top-bar";
 import { BundledSkillsBar } from "@/components/skills/bundled-skills-bar";
 import { SkillUsageStats } from "@/components/skills/skill-usage-stats";
 import { isUserSkill } from "@/lib/skill-origin";
@@ -295,18 +295,32 @@ export function SkillsRoute() {
   const selected =
     filtered.find((sk) => sk.name === selectedName) ?? filtered[0] ?? null;
 
-  const tabHint = (
-    <span className={s.tabHint}>
-      <SysInfoIcon size={12} />
-      {tab === "builtin"
-        ? "内置技能由 Hermes 团队维护，只能启用或停用"
-        : tab === "market"
-          ? "精选的技能市场和目录，点击卡片会在浏览器中打开"
-          : tab === "stats"
-            ? "统计当前档案里各技能的使用次数"
-            : "自建技能保存在"}
-      {tab === "user" && <code>~/.hermes/skills/</code>}
-    </span>
+  const tabActions = (
+    <div className={s.tabActions}>
+      {tab === "user" && user.length > 0 && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={openCopyDialog}
+          disabled={builtin.length === 0}
+          leadingIcon={<CtrlPlusIcon size={12} />}
+        >
+          复制内置技能
+        </Button>
+      )}
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => void refetch()}
+        disabled={isFetching}
+        loading={isFetching}
+        leadingIcon={<ImRefreshIcon size={12} />}
+      >
+        同步内置技能
+      </Button>
+    </div>
   );
 
   return (
@@ -318,29 +332,6 @@ export function SkillsRoute() {
           : isLoading
             ? "加载中…"
             : "—"}
-        right={
-          <>
-            {tab === "user" && user.length > 0 && (
-              <TopBarActionButton
-                type="button"
-                onClick={openCopyDialog}
-                disabled={builtin.length === 0}
-                leadingIcon={<CtrlPlusIcon size={12} />}
-              >
-                复制内置技能
-              </TopBarActionButton>
-            )}
-            <TopBarActionButton
-              type="button"
-              onClick={() => void refetch()}
-              disabled={isFetching}
-              loading={isFetching}
-              leadingIcon={<ImRefreshIcon size={12} />}
-            >
-              同步内置技能
-            </TopBarActionButton>
-          </>
-        }
       />
 
       <PageTabs
@@ -356,7 +347,7 @@ export function SkillsRoute() {
           setTab(nextTab);
           setSelectedName(null);
         }}
-        end={tabHint}
+        end={tabActions}
       />
 
       {scope && (
@@ -479,7 +470,14 @@ export function SkillsRoute() {
 
               {tab === "builtin" && filtered.length > 0 && (
                 <div className={s.listFooterHint}>
-                  共 {filtered.length} 个内置技能，还没翻译的显示英文原名。
+                  <SysInfoIcon size={12} />
+                  <span>内置技能由 Hermes 团队维护，只能启用或停用；共 {filtered.length} 个，还没翻译的显示英文原名。</span>
+                </div>
+              )}
+              {tab === "user" && filtered.length > 0 && (
+                <div className={s.listFooterHint}>
+                  <SysInfoIcon size={12} />
+                  <span>自建技能保存在 <code>~/.hermes/skills/</code></span>
                 </div>
               )}
             </div>

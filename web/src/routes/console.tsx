@@ -7,7 +7,7 @@ import {
   NavExternalIcon,
   SysPowerIcon,
 } from "@hermes/icons";
-import { StatusDot } from "@hermes/shared-ui";
+import { Button, StatusDot } from "@hermes/shared-ui";
 import type { TerminalStartResult } from "@/lib/runtime";
 import {
   EmbeddedTerminal,
@@ -111,31 +111,7 @@ export function ConsoleRoute() {
   };
 
   return (
-    <SectionShell
-      title="Hermes Console"
-      sub={statusText}
-      right={
-        <div className={s.topActions}>
-          <button
-            type="button"
-            className={s.secondaryButton}
-            onClick={openExternalTerminal}
-            disabled={!isExternalTerminalAvailable || externalOpening}
-          >
-            <NavExternalIcon size={12} />
-            {externalOpening ? "正在打开…" : "在外部终端打开"}
-          </button>
-          <button type="button" className={s.secondaryButton} onClick={restartTerminal}>
-            <ImResetIcon size={12} />
-            重新打开
-          </button>
-          <button type="button" className={s.dangerButton} onClick={closeTerminal} disabled={status !== "ready"}>
-            <SysPowerIcon size={12} />
-            关闭终端
-          </button>
-        </div>
-      }
-    >
+    <SectionShell title="Hermes Console" sub={statusText}>
       <div className={s.layout}>
         <section className={s.mainColumn}>
           <div className={s.summaryCard}>
@@ -160,15 +136,46 @@ export function ConsoleRoute() {
 
           <div className={s.terminalCard} data-status={status}>
             <div className={s.terminalHeader}>
-              <div className={s.terminalTitle}>
-                <AiTerminalIcon size={16} />
-                <span>终端</span>
+              <div className={s.terminalHeaderLeft}>
+                <div className={s.terminalTitle}>
+                  <AiTerminalIcon size={16} />
+                  <span>终端</span>
+                </div>
+                <div className={s.terminalMeta}>
+                  <StatusDot
+                    tone={status === "ready" ? "success" : status === "starting" ? "warning" : "danger"}
+                  />
+                  {statusText}
+                </div>
               </div>
-              <div className={s.terminalMeta}>
-                <StatusDot
-                  tone={status === "ready" ? "success" : status === "starting" ? "warning" : "danger"}
-                />
-                {statusText}
+              <div className={s.terminalActions}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  leadingIcon={<NavExternalIcon size={12} />}
+                  onClick={openExternalTerminal}
+                  disabled={!isExternalTerminalAvailable || externalOpening}
+                >
+                  {externalOpening ? "正在打开…" : "在外部终端打开"}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  leadingIcon={<ImResetIcon size={12} />}
+                  onClick={restartTerminal}
+                >
+                  重新打开
+                </Button>
+                <Button
+                  variant="outline"
+                  tone="danger"
+                  size="sm"
+                  leadingIcon={<SysPowerIcon size={12} />}
+                  onClick={closeTerminal}
+                  disabled={status !== "ready"}
+                >
+                  关闭终端
+                </Button>
               </div>
             </div>
             <EmbeddedTerminal

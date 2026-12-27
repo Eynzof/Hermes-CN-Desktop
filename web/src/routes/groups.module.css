@@ -4,6 +4,10 @@
   font-family: var(--h-font-cn);
 }
 
+.actionStrip {
+  margin-bottom: 0;
+}
+
 .banner {
   display: flex;
   flex-wrap: wrap;

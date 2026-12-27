@@ -18,6 +18,7 @@ import {
   UiSlidersIcon,
 } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
+import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
 import { SectionShell } from "./section-shell";
 import { useStatus } from "@/hooks/use-status";
 import { useCronJobs } from "@/hooks/use-cron";
@@ -235,42 +236,43 @@ export function BackgroundRoute() {
       : "未就绪";
 
   return (
-    <SectionShell
-      title="后台服务"
-      sub="集中管理常驻生命周期、消息网关自愈、后台任务与防休眠策略；关闭主窗口默认保持后台守护。"
-      right={
-        <div className={s.headerActions}>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={!bridgeSupported || wakeReconnect.isPending}
-            onClick={() => void handleWakeReconnect()}
-          >
-            <AiTurboIcon size={16} />
-            {wakeReconnect.isPending ? "唤醒中…" : "立即唤醒重连"}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={!isManaged || gatewayRestart.busy}
-            onClick={() => void gatewayRestart.restart()}
-          >
-            <ImResetIcon size={16} />
-            {gatewayRestart.busy ? "重启中…" : gatewayRunning ? "重启网关" : "启动网关"}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={refreshing}
-            onClick={() => void handleRefreshAll()}
-          >
-            <ImRefreshIcon size={16} />
-            刷新
-          </Button>
-        </div>
-      }
-    >
+    <SectionShell title="后台服务" sub={overallLabel}>
       <div className={s.stack}>
+        <ContentActionStrip
+          className={s.actionStrip}
+          lead="集中管理常驻生命周期、消息网关自愈、后台任务与防休眠策略；关闭主窗口默认保持后台守护。"
+          actions={(
+            <>
+              <Button
+                variant="outline"
+                size="md"
+                leadingIcon={<AiTurboIcon size={16} />}
+                disabled={!bridgeSupported || wakeReconnect.isPending}
+                onClick={() => void handleWakeReconnect()}
+              >
+                {wakeReconnect.isPending ? "唤醒中…" : "立即唤醒重连"}
+              </Button>
+              <Button
+                variant="outline"
+                size="md"
+                leadingIcon={<ImResetIcon size={16} />}
+                disabled={!isManaged || gatewayRestart.busy}
+                onClick={() => void gatewayRestart.restart()}
+              >
+                {gatewayRestart.busy ? "重启中…" : gatewayRunning ? "重启网关" : "启动网关"}
+              </Button>
+              <Button
+                variant="outline"
+                size="md"
+                leadingIcon={<ImRefreshIcon size={16} />}
+                disabled={refreshing}
+                onClick={() => void handleRefreshAll()}
+              >
+                刷新
+              </Button>
+            </>
+          )}
+        />
         {/* 1. 后台运行状态总览卡 */}
         <section className={s.card} aria-label="后台运行状态总览">
           <div className={s.cardHeader}>

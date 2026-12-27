@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { LoadingState, Popover } from "@hermes/shared-ui";
+import { Button, IconButton, LoadingState, Popover } from "@hermes/shared-ui";
 import {
   ChatDeleteIcon,
   ChatEditIcon,
   ChatMoreIcon,
-  CtrlChevronLeftIcon,
   NavExternalIcon,
   NavNewChatIcon,
   NavProjectIcon,
@@ -27,7 +26,7 @@ import {
   type WorkspaceProject,
 } from "@/lib/workspaces";
 import { ProjectFolders } from "@/components/projects/project-folders";
-import { TopBar, TopBarActionButton } from "@/components/top-bar/top-bar";
+import { TopBar } from "@/components/top-bar/top-bar";
 import { WorktreePanel } from "@/components/projects/worktree-panel";
 import { useConfirm } from "@/lib/use-confirm";
 import { runtime } from "@/lib/runtime";
@@ -212,16 +211,7 @@ export function ProjectDetailRoute() {
   if (!project) {
     return (
       <main className={s.page}>
-        <TopBar
-          title="项目详情"
-          sub={shortenPath(projectKey)}
-          right={
-            <TopBarActionButton onClick={() => navigate("/projects")}>
-              <CtrlChevronLeftIcon size={12} />
-              返回项目
-            </TopBarActionButton>
-          }
-        />
+        <TopBar title="项目详情" sub={shortenPath(projectKey)} />
         <div className={s.errorState}>
           <p>找不到这个项目，它可能已被删除或还没添加。</p>
           <button type="button" className={s.linkBack} onClick={() => navigate("/projects")}>
@@ -249,31 +239,6 @@ export function ProjectDetailRoute() {
           </span>
         }
         sub={project.path ? shortenPath(project.path) : "还没有文件夹"}
-        right={
-          <>
-            <TopBarActionButton
-              onClick={goNewTask}
-              disabled={!project.path}
-              title={project.path ? undefined : "先给项目添加一个文件夹"}
-            >
-              <NavNewChatIcon size={12} />
-              新对话
-            </TopBarActionButton>
-            <Popover.Root open={menuOpen} onOpenChange={setMenuOpen}>
-              <Popover.Trigger asChild>
-                <TopBarActionButton aria-label="项目操作">
-                  <ChatMoreIcon size={16} />
-                </TopBarActionButton>
-              </Popover.Trigger>
-              <ProjectMenu
-                desktopAvailable={desktopAvailable && Boolean(project.path)}
-                onRename={() => void handleRename()}
-                onOpenInFinder={handleOpenInFinder}
-                onDelete={handleDelete}
-              />
-            </Popover.Root>
-          </>
-        }
       />
 
       <div className={s.scroll}>
@@ -290,6 +255,32 @@ export function ProjectDetailRoute() {
                 {formatTimestampDate(project.updatedAt / 1000)}
               </div>
             </div>
+          </div>
+          <div className={s.heroActions}>
+            <Button
+              variant="solid"
+              tone="accent"
+              size="md"
+              leadingIcon={<NavNewChatIcon size={16} />}
+              onClick={goNewTask}
+              disabled={!project.path}
+              title={project.path ? undefined : "先给项目添加一个文件夹"}
+            >
+              新对话
+            </Button>
+            <Popover.Root open={menuOpen} onOpenChange={setMenuOpen}>
+              <Popover.Trigger asChild>
+                <IconButton variant="outline" size="md" aria-label="项目操作">
+                  <ChatMoreIcon size={16} />
+                </IconButton>
+              </Popover.Trigger>
+              <ProjectMenu
+                desktopAvailable={desktopAvailable && Boolean(project.path)}
+                onRename={() => void handleRename()}
+                onOpenInFinder={handleOpenInFinder}
+                onDelete={handleDelete}
+              />
+            </Popover.Root>
           </div>
         </section>
 

@@ -79,24 +79,23 @@ function RemoteMemoryRoute() {
   const data = summary.data;
   const pendingCount = data?.pending_count ?? 0;
   const refresh = (
-    <div className={s.headerActions}>
-      {pendingCount > 0 ? (
-        <Button type="button" variant="solid" tone="accent" size="sm" onClick={() => openPendingDialog()}>
-          待审记忆 ({pendingCount})
-        </Button>
-      ) : null}
-      <Button type="button" variant="outline" size="sm" disabled={summary.isFetching} onClick={() => void summary.refetch()}>
-        <ImRefreshIcon size={12} />{summary.isError ? "重试" : "刷新"}
-      </Button>
-    </div>
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      disabled={summary.isFetching}
+      leadingIcon={<ImRefreshIcon size={12} />}
+      onClick={() => void summary.refetch()}
+    >
+      {summary.isError ? "重试" : "刷新"}
+    </Button>
   );
 
   return (
     <SectionShell
       title="记忆系统"
       sub="远程连接 · MEMORY.md / USER.md"
-      right={refresh}
-      tabs={<MemorySystemTabs active="memory" />}
+      tabs={<MemorySystemTabs active="memory" end={refresh} />}
     >
       <SettingsHero
         ok={summary.isSuccess && !!data}
@@ -201,33 +200,20 @@ function LocalMemoryRoute() {
     });
   };
 
-  const right = (
-    <div className={s.headerActions}>
-      {pendingCount > 0 ? (
-        <Button
-          type="button"
-          variant="solid"
-          tone="accent"
-          size="sm"
-          onClick={() => openPendingDialog()}
-          data-testid="memory-pending-open-btn"
-        >
-          待审记忆 ({pendingCount})
-        </Button>
-      ) : null}
-      <Button
-        type="button"
-        variant="outline"
-        loading={memoryQuery.isFetching}
-        leadingIcon={<ImRefreshIcon size={16} />}
-        onClick={() => {
-          void memoryQuery.refetch();
-          void pendingSummary.refetch();
-        }}
-      >
-        刷新
-      </Button>
-    </div>
+  const tabActions = (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      loading={memoryQuery.isFetching}
+      leadingIcon={<ImRefreshIcon size={12} />}
+      onClick={() => {
+        void memoryQuery.refetch();
+        void pendingSummary.refetch();
+      }}
+    >
+      刷新
+    </Button>
   );
 
   const pageSub = data
@@ -238,8 +224,7 @@ function LocalMemoryRoute() {
     <SectionShell
       title="记忆系统"
       sub={pageSub}
-      right={right}
-      tabs={<MemorySystemTabs active="memory" />}
+      tabs={<MemorySystemTabs active="memory" end={tabActions} />}
     >
       {memoryQuery.isError && !data ? (
         <div className={s.memoryPage}>

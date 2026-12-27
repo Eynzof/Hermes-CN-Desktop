@@ -11,7 +11,7 @@ vi.mock("@/lib/transport", async (original) => ({
 }));
 vi.mock("@/hooks/use-profiles", () => ({ useActiveProfileName: () => "default" }));
 vi.mock("./section-shell", () => ({
-  SectionShell: ({ children, right }: { children: ReactNode; right: ReactNode }) => <main>{right}{children}</main>,
+  SectionShell: ({ children, tabs }: { children: ReactNode; tabs?: ReactNode }) => <main>{tabs}{children}</main>,
 }));
 
 const fetchSummary = vi.mocked(fetchJSON);

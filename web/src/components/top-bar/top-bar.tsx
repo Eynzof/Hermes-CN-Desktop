@@ -1,17 +1,13 @@
-import { forwardRef, type ReactNode } from "react";
-import { Button, cn, type ButtonProps } from "@hermes/shared-ui";
+import type { ReactNode } from "react";
 import { onWindowDragMouseDown } from "@/lib/window-drag";
 import s from "./top-bar.module.css";
 
-interface TopBarProps {
+export interface TopBarProps {
   title?: ReactNode;
   sub?: ReactNode;
-  right?: ReactNode;
 }
 
-type TopBarActionButtonProps = Omit<ButtonProps, "size">;
-
-export function TopBar({ title, sub, right }: TopBarProps) {
+export function TopBar({ title, sub }: TopBarProps) {
   const titleTooltip = typeof title === "string" ? title : undefined;
   const subTooltip = typeof sub === "string" ? sub : undefined;
   return (
@@ -29,31 +25,7 @@ export function TopBar({ title, sub, right }: TopBarProps) {
             </span>
           )}
         </div>
-        <span className={s.spacer} />
-        {right && <div className={s.actions}>{right}</div>}
       </div>
     </div>
   );
-}
-
-export const TopBarActionButton = forwardRef<HTMLButtonElement, TopBarActionButtonProps>(
-  function TopBarActionButton(
-    { className, type = "button", variant = "plain", ...props },
-    ref,
-  ) {
-    return (
-      <Button
-        {...props}
-        ref={ref}
-        type={type}
-        variant={variant}
-        size="sm"
-        className={cn(s.chip, className)}
-      />
-    );
-  },
-);
-
-export function TopBarActions() {
-  return null;
 }

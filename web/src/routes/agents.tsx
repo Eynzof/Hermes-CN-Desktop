@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import { CtrlPlusIcon, NavAgentIcon } from "@hermes/icons";
-import { TopBarActionButton } from "@/components/top-bar/top-bar";
+import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
 import { AgentAvatar } from "@/components/bots/agent-avatar";
 import { AgentCreateDialog } from "@/components/bots/agent-create-dialog";
 import { AgentEditDialog } from "@/components/bots/agent-edit-dialog";
@@ -130,21 +130,31 @@ export function AgentsRoute() {
 
   const busyName = update.isPending ? update.variables?.name : undefined;
 
+  const showEmptyCard = !isLoading && !isError && agents.length === 0;
+
   return (
     <SectionShell
       title="智能体"
       sub="每个智能体是一个档案，有自己的模型、人设和记忆，还有一个一直在的对话"
-      right={
-        <TopBarActionButton leadingIcon={<CtrlPlusIcon size={12} />} onClick={() => setCreating(true)}>
-          新建智能体
-        </TopBarActionButton>
-      }
     >
       <div className={s.layout}>
-        <p className={s.intro}>
-          在智能体的对话里说「问问 @某某……」，它会自己把问题发给对方，对方回完再接着回答你。
-          智能体之间传话要靠内核网关，有智能体时桌面端会让它一直运行。
-        </p>
+        <ContentActionStrip
+          className={s.actionStrip}
+          lead="在智能体的对话里说「问问 @某某……」，它会自己把问题发给对方，对方回完再接着回答你。智能体之间传话要靠内核网关，有智能体时桌面端会让它一直运行。"
+          actions={
+            !showEmptyCard && !isLoading ? (
+              <Button
+                variant="solid"
+                tone="accent"
+                size="md"
+                leadingIcon={<CtrlPlusIcon size={16} />}
+                onClick={() => setCreating(true)}
+              >
+                新建智能体
+              </Button>
+            ) : undefined
+          }
+        />
 
         {update.error ? (
           <div className={s.banner} data-tone="error" role="alert">

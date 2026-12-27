@@ -8,7 +8,7 @@ import {
   UiSlidersIcon,
 } from "@hermes/icons";
 import type { GroupRoomMember } from "@hermes/protocol";
-import { TopBar, TopBarActionButton } from "@/components/top-bar/top-bar";
+import { TopBar } from "@/components/top-bar/top-bar";
 import { AgentDialogsProvider } from "@/components/bots/agent-profile-card";
 import { GroupComposer, type GroupComposerHandle } from "@/components/group-chat/group-composer";
 import { GroupPendingActions } from "@/components/group-chat/group-pending-actions";
@@ -397,27 +397,30 @@ function GroupRoom() {
           </span>
         }
         sub={`${members.length} 位成员 · ${ROUTING_LABELS[routing].title}`}
-        right={
-          <TopBarActionButton
-            leadingIcon={<UiSlidersIcon size={12} />}
-            onClick={() => setSettingsOpen(true)}
-          >
-            群设置
-          </TopBarActionButton>
-        }
       />
 
-      <div className={s.memberBar} aria-label="群成员">
-        {members.map((member) => (
-          <MemberChip
-            key={member.member_id}
-            member={member}
-            status={live.get(member.member_id)}
-            lead={routing === "lead" && state.data?.context?.lead_member_id === member.member_id}
-            onMention={mention}
-            onError={setActionError}
-          />
-        ))}
+      <div className={s.memberBar}>
+        <div className={s.memberList} aria-label="群成员">
+          {members.map((member) => (
+            <MemberChip
+              key={member.member_id}
+              member={member}
+              status={live.get(member.member_id)}
+              lead={routing === "lead" && state.data?.context?.lead_member_id === member.member_id}
+              onMention={mention}
+              onError={setActionError}
+            />
+          ))}
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          className={s.memberSettings}
+          leadingIcon={<UiSlidersIcon size={12} />}
+          onClick={() => setSettingsOpen(true)}
+        >
+          群设置
+        </Button>
       </div>
 
       <div
