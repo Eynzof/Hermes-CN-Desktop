@@ -40,6 +40,14 @@ export function useTimelineScroll(
     lastTop.current = el.scrollTop;
   }, [viewport]);
 
+  const syncScrollTop = useCallback((nextTop: number, detach = false) => {
+    const el = viewport.current;
+    if (!el) return;
+    if (detach && current.current === "following") changeMode("reading");
+    el.scrollTop = nextTop;
+    lastTop.current = el.scrollTop;
+  }, [viewport, changeMode]);
+
   const jumpToLatest = useCallback(() => {
     navigationTarget.current = null;
     changeMode("following");
@@ -112,5 +120,5 @@ export function useTimelineScroll(
     return () => observer.disconnect();
   }, [content, viewport, pinToBottom, readingHistory]);
 
-  return { mode, current, navigationTarget, jumpToLatest, scrollToPosition, onScroll, onWheel };
+  return { mode, current, navigationTarget, jumpToLatest, scrollToPosition, syncScrollTop, onScroll, onWheel };
 }

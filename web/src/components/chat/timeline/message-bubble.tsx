@@ -1,0 +1,488 @@
+import { memo, useContext, useEffect, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
+import { useAtomValue } from "jotai";
+import {
+  ChatEditIcon,
+  ChatForkIcon,
+  ChatMuteIcon,
+  ChatSpeakerIcon,
+  ChatUndoIcon,
+  ImRefreshIcon,
+  ImResetIcon,
+  SysInfoIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
+import { LoadingIndicator } from "@hermes/shared-ui";
+import type { SessionUsageResult } from "@hermes/protocol";
+import { assistantAvatarEffectiveAtom, assistantDisplayNameAtom, showReasoningAtom } from "@/stores/ui";
+import type { MessageActionCapabilities, MessageActionPlan } from "@/lib/message-actions";
+import { AgentProfileCard } from "@/components/bots/agent-profile-card";
+import { TeammateCard } from "@/components/bots/teammate-card";
+import { parseTeammateIncoming, parseTeammateReply } from "@/lib/bots/teammate-messages";
+import { CopyButton } from "@/components/ui/copy-button";
+import type { SpeechPlaybackControls } from "@/hooks/use-speech-playback";
+import { isSkillInvocationText } from "@/lib/skill-invocation";
+import { presentError } from "@/lib/error-presentation";
+import type { ChatMessage } from "../chat-types";
+import { AssistantProfileCard } from "../assistant-profile-card";
+import profileCard from "../assistant-profile-card.module.css";
+import { AssistantIdentityContext } from "../assistant-identity";
+import { MessageImage } from "../message-image";
+import { MessageText } from "../message-text";
+import { SkillInvocationMessage } from "../skill-invocation-message";
+import { ReasoningBlock, ToolChain } from "../tool-trace";
+import s from "../message-timeline.module.css";
+import {
+  MessageBlocks,
+  ProgressBlock,
+  SystemNoticeText,
+  getCopyableText,
+  getReadableText,
+} from "./message-blocks";
+import { MessageStatsFooter, sessionUsageFallbackStats } from "./message-stats";
+
+export interface TimelineMessageActionsProps {
+  capabilities: MessageActionCapabilities;
+  busy?: boolean;
+  isBotChat?: boolean;
+  busyMessageId?: string | null;
+  onEditResend?: (
+    message: ChatMessage,
+    nextText: string,
+    plan: MessageActionPlan,
+    options?: { keepOriginal?: boolean },
+  ) => Promise<boolean>;
+  onRegenerate?: (message: ChatMessage, plan: MessageActionPlan) => Promise<boolean>;
+  onFork?: (message: ChatMessage, messageIndex: number) => Promise<string | null>;
+  onRewind?: (message: ChatMessage, plan: MessageActionPlan) => Promise<boolean>;
+}
+
+const TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+function formatTime(timestamp: number): string {
+  return TIME_FORMATTER.format(new Date(timestamp));
+}
+
+export interface MessageBubbleProps {
+  message: ChatMessage;
+  messageIndex: number;
+  turnStartedAt?: number;
+  sessionUsage?: SessionUsageResult | null;
+  progressModel?: string;
+  speech?: SpeechPlaybackControls;
+  onRetry?: () => void;
+  actionPlan?: MessageActionPlan;
+  actions?: TimelineMessageActionsProps;
+  editing?: boolean;
+  onStartEdit?: (messageId: string) => void;
+  onCancelEdit?: (messageId: string) => void;
+}
+
+function ErrorNotice({ text, onRetry }: { text: string; onRetry?: () => void }) {
+  const shown = presentError(text);
+  return (
+    <>
+      <div className={s.systemNoticeTitle}>{shown.title}</div>
+      <div className={s.systemNoticeText}>{shown.hint}</div>
+      {shown.detail && shown.detail !== shown.title ? (
+        <details className={s.errorDetail}>
+          <summary>详情</summary>
+          <pre>{shown.detail}</pre>
+        </details>
+      ) : null}
+      {onRetry && shown.retryable ? (
+        <div className={s.errorActions}>
+          <button type="button" onClick={onRetry}>
+            <ImResetIcon size={16} strokeWidth={1.75} aria-hidden="true" />
+            重试
+          </button>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function InlineUserEditBox({
+  initialText,
+  disabled,
+  onSave,
+  onCancel,
+}: {
+  initialText: string;
+  disabled: boolean;
+  onSave: (nextText: string, keepOriginal: boolean) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [draft, setDraft] = useState(initialText);
+  const [keepOriginal, setKeepOriginal] = useState(false);
+  const imeComposingRef = useRef(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+
+  const canSubmit = draft.trim().length > 0 && !disabled;
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (imeComposingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      onCancel();
+      return;
+    }
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && canSubmit) {
+      event.preventDefault();
+      void onSave(draft.trim(), keepOriginal);
+    }
+  };
+
+  return (
+    <div className={s.inlineEditBox} data-find-ignore="true">
+      <textarea
+        ref={textareaRef}
+        className={s.inlineEditTextarea}
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        onKeyDown={handleKeyDown}
+        onCompositionStart={() => { imeComposingRef.current = true; }}
+        onCompositionEnd={() => { imeComposingRef.current = false; }}
+        disabled={disabled}
+        aria-label="编辑消息内容"
+      />
+      <div className={s.inlineEditFooter}>
+        <label className={s.inlineEditOption}>
+          <input
+            type="checkbox"
+            checked={keepOriginal}
+            onChange={(event) => setKeepOriginal(event.target.checked)}
+            disabled={disabled}
+          />
+          <span>保留原对话为新分叉</span>
+        </label>
+        <div className={s.inlineEditButtons}>
+          <button
+            type="button"
+            className={s.inlineEditCancel}
+            onClick={onCancel}
+            disabled={disabled}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            className={s.inlineEditSubmit}
+            onClick={() => void onSave(draft.trim(), keepOriginal)}
+            disabled={!canSubmit}
+          >
+            {disabled ? "发送中…" : "保存并重发"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export const MessageBubble = memo(function MessageBubble({
+  message,
+  messageIndex,
+  turnStartedAt,
+  sessionUsage,
+  progressModel,
+  speech,
+  onRetry,
+  actionPlan,
+  actions,
+  editing = false,
+  onStartEdit,
+  onCancelEdit,
+}: MessageBubbleProps) {
+  const showReasoning = useAtomValue(showReasoningAtom);
+  const identity = useContext(AssistantIdentityContext);
+  const globalDisplayName = useAtomValue(assistantDisplayNameAtom);
+  const globalAvatarDataUrl = useAtomValue(assistantAvatarEffectiveAtom);
+  const assistantDisplayName = identity?.name ?? globalDisplayName;
+  const assistantAvatarDataUrl = identity?.avatarUrl ?? globalAvatarDataUrl;
+  const isUser = message.role === "user";
+  const isToolOnly = message.role === "tool";
+  const isSystem = message.role === "system";
+  // 智能体之间互发的消息：收到的一条（user）和对方的回复通知（system）都画成署名卡片。
+  const teammate = isUser
+    ? parseTeammateIncoming(message.text)
+    : isSystem && !message.error
+      ? parseTeammateReply(message.text)
+      : null;
+  const streaming = message.status === "streaming";
+  const copyable = getCopyableText(message);
+  const readable = !isUser && !isSystem && !isToolOnly && !streaming && message.status !== "error"
+    ? getReadableText(message)
+    : undefined;
+  const speechStatus = speech?.state.messageId === message.id ? speech.state.status : "idle";
+  const speechBusy = speechStatus === "preparing" || speechStatus === "speaking";
+  const hasBlocks = !isUser && Boolean(message.blocks?.length);
+  const hasSkillInvocation = isSkillInvocationText(message.text);
+  const messageStats = message.stats ?? sessionUsageFallbackStats(message, sessionUsage);
+  const avatarTrigger = (
+    <button
+      type="button"
+      className={s.avatarButton}
+      title={`查看 ${assistantDisplayName} 资料`}
+      aria-label={`查看 ${assistantDisplayName} 资料`}
+    >
+      <img className={s.rowAvatar} src={assistantAvatarDataUrl} alt="" />
+    </button>
+  );
+
+  if (teammate) {
+    return (
+      <div className={s.messageRow} data-part="message-row" data-role="teammate" data-teammate={teammate.kind}>
+        <TeammateCard message={teammate} />
+      </div>
+    );
+  }
+
+  if (hasSkillInvocation) {
+    return (
+      <div className={s.messageRow} data-part="message-row" data-role="system" data-system-kind="skill-invocation">
+        <div
+          className={s.systemNotice}
+          data-kind="skill-invocation"
+          role="status"
+        >
+          <SysInfoIcon
+            className={s.systemNoticeIcon}
+            size={16}
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+          <div className={s.systemNoticeBody}>
+            <div className={s.systemNoticeTitle}>已加载技能</div>
+            <SkillInvocationMessage text={message.text ?? ""} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (isToolOnly) {
+    return (
+      <div className={s.messageRow} data-part="message-row" data-role="assistant">
+        {/* 与带头像的行保持左缘对齐的占位列。 */}
+        <div className={s.avatarCol} aria-hidden />
+        <div className={s.messageContent}>
+          <ToolChain tools={message.tools ?? []} />
+        </div>
+      </div>
+    );
+  }
+
+  if (isSystem) {
+    const text = message.text || message.reasoning || "";
+    return (
+      <div className={s.messageRow} data-part="message-row" data-role="system">
+        <div
+          className={s.systemNotice}
+          data-error={message.error ? "true" : undefined}
+          role={message.error ? "alert" : "status"}
+        >
+          <SysWarnIcon
+            className={s.systemNoticeIcon}
+            size={16}
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+          <div className={s.systemNoticeBody}>
+            {message.error ? (
+              <ErrorNotice text={text} onRetry={onRetry} />
+            ) : (
+              <SystemNoticeText text={text} />
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={s.messageRow} data-part="message-row" data-role={isUser ? "user" : "assistant"}>
+      {/* IM 式布局：Hermes 头像独立于气泡左侧一列（点击弹资料卡）；用户侧
+          不显示头像与昵称，气泡右贴。 */}
+      {!isUser ? (
+        <div className={s.avatarCol}>
+          {identity?.profile ? (
+            // 智能体常驻对话：弹这个智能体自己的资料卡，按钮作用在它的档案上。
+            <AgentProfileCard
+              profile={identity.profile}
+              name={assistantDisplayName}
+              handle={identity.handle}
+              avatar={<img className={profileCard.bigAvatar} src={assistantAvatarDataUrl} alt={`${assistantDisplayName} 头像`} />}
+              actions={["edit", "soul", "model"]}
+              links={["skills", "profiles"]}
+              trigger={avatarTrigger}
+            />
+          ) : (
+            <AssistantProfileCard model={progressModel || sessionUsage?.model} trigger={avatarTrigger} />
+          )}
+        </div>
+      ) : null}
+      <div className={s.messageContent}>
+        {!isUser ? (
+          <div className={s.assistantName}>
+            <span>{assistantDisplayName}</span>
+          </div>
+        ) : null}
+        <div
+          className={s.bubble}
+          data-part="message-bubble"
+          data-role={isUser ? "user" : "assistant"}
+          data-find-searchable={editing ? undefined : "true"}
+          data-streaming={streaming ? "true" : undefined}
+        >
+          {editing && isUser && actionPlan && actions?.onEditResend ? (
+            <InlineUserEditBox
+              initialText={message.text ?? ""}
+              disabled={actions.busyMessageId === message.id}
+              onCancel={() => onCancelEdit?.(message.id)}
+              onSave={async (nextText, keepOriginal) => {
+                const ok = await actions.onEditResend!(message, nextText, actionPlan, { keepOriginal });
+                if (ok) onCancelEdit?.(message.id);
+              }}
+            />
+          ) : hasBlocks ? (
+            <MessageBlocks
+              message={message}
+              streaming={streaming}
+              turnStartedAt={turnStartedAt}
+              sessionUsage={sessionUsage}
+              progressModel={progressModel}
+            />
+          ) : (
+            <>
+              {message.text ? <MessageText text={message.text} streaming={streaming} /> : null}
+              {message.images?.length ? (
+                <div className={s.messageImages}>
+                  {message.images.map((image, index) => (
+                    <MessageImage
+                      key={`${image.url ?? image.name ?? image.alt ?? "image"}-${index}`}
+                      image={image}
+                    />
+                  ))}
+                </div>
+              ) : null}
+              {showReasoning && message.reasoning ? (
+                <ReasoningBlock
+                  className={s.reasoning}
+                  text={message.reasoning}
+                  streaming={streaming && !message.text}
+                />
+              ) : null}
+              {message.tools?.length ? <ToolChain className={s.toolChain} tools={message.tools} /> : null}
+              {streaming ? <ProgressBlock progressModel={progressModel} /> : null}
+            </>
+          )}
+        </div>
+        <div className={s.messageActions} data-find-ignore="true">
+          <span className={s.messageActionsControls}>
+            <span>{formatTime(message.createdAt)}</span>
+            {copyable ? (
+              <CopyButton text={copyable} showStatusIcon={false}>
+                复制
+              </CopyButton>
+            ) : null}
+            {readable && speech ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (speechBusy) {
+                    speech.onStop();
+                  } else {
+                    speech.onSpeak(message.id, readable);
+                  }
+                }}
+                data-speech-state={speechStatus}
+                aria-pressed={speechBusy}
+                title={speechBusy ? "停止朗读" : "朗读回复"}
+              >
+                {speechStatus === "preparing" ? (
+                  <LoadingIndicator size="xs" />
+                ) : speechStatus === "speaking" ? (
+                  <ChatMuteIcon aria-hidden="true" />
+                ) : (
+                  <ChatSpeakerIcon aria-hidden="true" />
+                )}
+                <span>{speechBusy ? "停止" : "朗读"}</span>
+              </button>
+            ) : null}
+            {actionPlan && actions && !editing ? (
+              <span
+                className={s.messageHoverActions}
+                data-busy={actions.busyMessageId === message.id ? "true" : undefined}
+              >
+                {actionPlan.canEdit && actions.onEditResend ? (
+                  <button
+                    type="button"
+                    className={s.messageActionButton}
+                    onClick={() => onStartEdit?.(message.id)}
+                    disabled={Boolean(actions.busyMessageId)}
+                    title="编辑并重新发送"
+                  >
+                    <ChatEditIcon size={12} aria-hidden="true" />
+                    <span>编辑重发</span>
+                  </button>
+                ) : null}
+                {actionPlan.canRegenerate && actions.onRegenerate ? (
+                  <button
+                    type="button"
+                    className={s.messageActionButton}
+                    onClick={() => void actions.onRegenerate!(message, actionPlan)}
+                    disabled={Boolean(actions.busyMessageId)}
+                    title="重新生成回复"
+                  >
+                    <ImRefreshIcon size={12} aria-hidden="true" />
+                    <span>重新生成</span>
+                  </button>
+                ) : null}
+                {actionPlan.canFork && actions.onFork ? (
+                  <button
+                    type="button"
+                    className={s.messageActionButton}
+                    onClick={() => void actions.onFork!(message, messageIndex)}
+                    disabled={Boolean(actions.busyMessageId)}
+                    title="从此处创建新分叉对话"
+                  >
+                    <ChatForkIcon size={12} aria-hidden="true" />
+                    <span>从此分叉</span>
+                  </button>
+                ) : null}
+                {actionPlan.canRewind && actions.onRewind ? (
+                  <button
+                    type="button"
+                    className={s.messageActionButton}
+                    onClick={() => void actions.onRewind!(message, actionPlan)}
+                    disabled={Boolean(actions.busyMessageId)}
+                    title={actionPlan.rewindKeepsCurrentTurn ? "回溯到此条回复并移除后续轮次" : "撤回最近一轮对话"}
+                  >
+                    <ChatUndoIcon size={12} aria-hidden="true" />
+                    <span>{actionPlan.rewindLabel}</span>
+                  </button>
+                ) : null}
+              </span>
+            ) : null}
+            {speech?.error?.messageId === message.id ? (
+              <span className={s.messageSpeechError}>{speech.error.message}</span>
+            ) : null}
+          </span>
+          {messageStats ? <MessageStatsFooter stats={messageStats} /> : null}
+        </div>
+      </div>
+    </div>
+  );
+});

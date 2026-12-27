@@ -1,0 +1,130 @@
+import type { ChatMessage } from "../chat-types";
+
+/**
+ * Default number of trailing visible messages mounted initially for long sessions.
+ * Normal sessions (<= 80 messages) stay 100% mounted with zero windowing overhead.
+ */
+export const TIMELINE_WINDOW_INITIAL_SIZE = 80;
+
+/** Number of older messages prepended each time the user scrolls near top or clicks load-earlier. */
+export const TIMELINE_WINDOW_EXPAND_STEP = 60;
+
+/**
+ * When jumping back to the bottom of a long session (with Find closed), re-trim
+ * the mounted window back to the trailing slice once total messages exceed this threshold.
+ */
+export const TIMELINE_WINDOW_RETRIM_THRESHOLD = 140;
+
+/** Distance in px from the top of the scroll container that triggers automatic prepend. */
+export const TIMELINE_WINDOW_TOP_TRIGGER_PX = 240;
+
+/**
+ * Compute a stable key identifying the conversation currently displayed in the timeline.
+ * Changing sessions resets the window back to the trailing slice; appending new messages
+ * to the same session preserves the user's current history scroll window.
+ */
+export function computeSessionWindowKey(messages: readonly ChatMessage[]): string {
+  return messages[0]?.id ?? "";
+}
+
+export function computeInitialWindowStart(
+  total: number,
+  initialSize = TIMELINE_WINDOW_INITIAL_SIZE,
+): number {
+  const safeTotal = Math.max(0, total);
+  const safeSize = Math.max(1, initialSize);
+  return Math.max(0, safeTotal - safeSize);
+}
+
+export function clampWindowStart(
+  windowStart: number,
+  total: number,
+  initialSize = TIMELINE_WINDOW_INITIAL_SIZE,
+): number {
+  const safeTotal = Math.max(0, total);
+  const safeSize = Math.max(1, initialSize);
+  if (safeTotal <= safeSize) return 0;
+  if (!Number.isFinite(windowStart) || windowStart < 0) return 0;
+  if (windowStart >= safeTotal) return Math.max(0, safeTotal - safeSize);
+  return Math.floor(windowStart);
+}
+
+export function expandWindowByStep(
+  windowStart: number,
+  step = TIMELINE_WINDOW_EXPAND_STEP,
+): number {
+  const safeStep = Math.max(1, step);
+  return Math.max(0, Math.floor(windowStart) - safeStep);
+}
+
+export function expandWindowToIncludeIndex(
+  windowStart: number,
+  targetIndex: number,
+  buffer = 8,
+): number {
+  if (targetIndex < 0 || targetIndex >= windowStart) {
+    return Math.max(0, Math.floor(windowStart));
+  }
+  return Math.max(0, Math.floor(targetIndex) - Math.max(0, buffer));
+}
+
+export function shouldRetrimOnReturnToLatest(
+  total: number,
+  windowStart: number,
+  findOpen: boolean,
+  initialSize = TIMELINE_WINDOW_INITIAL_SIZE,
+  retrimThreshold = TIMELINE_WINDOW_RETRIM_THRESHOLD,
+): boolean {
+  if (findOpen) return false;
+  const effectiveThreshold = Math.max(retrimThreshold, initialSize + 1);
+  if (total < effectiveThreshold) return false;
+  return windowStart < computeInitialWindowStart(total, initialSize);
+}
+
+export function messageMatchesFindQuery(
+  message: ChatMessage,
+  normalizedQueryLower: string,
+): boolean {
+  if (!normalizedQueryLower) return false;
+  if (message.text && message.text.toLowerCase().includes(normalizedQueryLower)) {
+    return true;
+  }
+  if (message.reasoning && message.reasoning.toLowerCase().includes(normalizedQueryLower)) {
+    return true;
+  }
+  if (message.blocks?.length) {
+    for (const block of message.blocks) {
+      if (
+        (block.type === "text" ||
+          block.type === "reasoning" ||
+          block.type === "steer" ||
+          block.type === "moa_reference") &&
+        block.text.toLowerCase().includes(normalizedQueryLower)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Scan unmounted earlier messages (`0 .. windowStart - 1`) in JS so in-chat Find (⌘F)
+ * automatically expands the window down to the earliest hidden match and never misses
+ * matches outside the currently mounted DOM slice.
+ */
+export function findEarliestHiddenMatchIndex(
+  messages: readonly ChatMessage[],
+  windowStart: number,
+  query: string,
+): number {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized || windowStart <= 0) return -1;
+  const upper = Math.min(windowStart, messages.length);
+  for (let i = 0; i < upper; i += 1) {
+    if (messageMatchesFindQuery(messages[i]!, normalized)) {
+      return i;
+    }
+  }
+  return -1;
+}
