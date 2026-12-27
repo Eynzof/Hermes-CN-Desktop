@@ -98,8 +98,30 @@
 }
 
 /* High-priority accessibility and host-platform overrides stay unlayered so they
-   apply consistently across both #root and body-portaled Radix dialogs/popovers. */
-body :focus-visible:not(input):not(textarea):not(select):not([contenteditable="true"]) {
+   apply consistently across both #root and body-portaled Radix dialogs/popovers.
+   Scope :focus-visible strictly to interactive controls so scrollable layout
+   containers (e.g. .scroll with tabIndex=-1 on macOS WKWebView after pressing
+   Esc) never draw a stray full-width outline border. */
+body :is(
+  a[href],
+  button,
+  summary,
+  [role="button"],
+  [role="link"],
+  [role="tab"],
+  [role="menuitem"],
+  [role="menuitemcheckbox"],
+  [role="menuitemradio"],
+  [role="option"],
+  [role="switch"],
+  [role="checkbox"],
+  [role="radio"],
+  [role="slider"],
+  [role="combobox"],
+  [role="listbox"],
+  [role="treeitem"],
+  [tabindex="0"]
+):focus-visible:not(input):not(textarea):not(select):not([contenteditable="true"]) {
   outline: var(--h-focus-outline) !important;
   outline-offset: 2px;
 }

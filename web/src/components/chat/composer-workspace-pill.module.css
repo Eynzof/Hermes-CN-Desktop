@@ -1,0 +1,222 @@
+/* Unified workspace capsule with inline hover/focus-within clear button. */
+
+.emptyBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(232px, 34%);
+  height: var(--h-button-height-sm);
+  gap: 8px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: var(--h-text-2);
+  font-family: var(--h-font-cn);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.12s, color 0.12s;
+}
+
+.emptyBtn:hover:not(:disabled) {
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
+
+.emptyBtn:disabled {
+  cursor: not-allowed;
+  color: var(--h-text-3);
+  opacity: 0.55;
+}
+
+.emptyLabel {
+  flex: 0 0 auto;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(232px, 36%);
+  height: var(--h-button-height-sm);
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+  overflow: hidden;
+  box-sizing: border-box;
+  transition: background-color 0.12s, border-color 0.12s;
+}
+
+.pill:hover:not([data-disabled="true"]),
+.pill:focus-within:not([data-disabled="true"]) {
+  border-color: var(--h-line-strong);
+  background: var(--h-fill-selected);
+}
+
+.pill[data-disabled="true"] {
+  opacity: 0.55;
+}
+
+.mainBtn {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 100%;
+  gap: 8px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: var(--h-font-cn);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: padding-right 0.12s ease;
+}
+
+.pill:hover:not([data-disabled="true"]) .mainBtn,
+.pill:focus-within:not([data-disabled="true"]) .mainBtn {
+  padding-right: 4px;
+}
+
+.mainBtn:disabled {
+  cursor: not-allowed;
+}
+
+.icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  stroke-width: 2;
+}
+
+.fullName {
+  display: inline-flex;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.4;
+}
+
+.fullName > span:first-child {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fullName > span:last-child {
+  flex: none;
+}
+
+.compactName {
+  display: none;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.4;
+}
+
+.clearBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 0;
+  height: 20px;
+  margin-right: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transition:
+    width 0.12s ease,
+    margin-right 0.12s ease,
+    opacity 0.12s ease,
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.pill:hover:not([data-disabled="true"]) .clearBtn,
+.pill:focus-within:not([data-disabled="true"]) .clearBtn {
+  width: 20px;
+  margin-right: 4px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.clearBtn:hover:not(:disabled) {
+  background: var(--h-bg-chip);
+  color: var(--h-text);
+}
+
+.clearBtn:disabled {
+  cursor: not-allowed;
+}
+
+.clearBtn svg {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+  stroke-width: 2.2;
+}
+
+@container hermes-composer (max-width: 760px) {
+  .emptyBtn {
+    max-width: none;
+    padding: 0 8px;
+  }
+
+  .pill {
+    flex: 0 0 auto;
+    max-width: min(220px, 44%);
+  }
+
+  .mainBtn {
+    gap: 4px;
+    padding: 0 8px;
+  }
+
+  .fullName {
+    display: none;
+  }
+
+  .compactName {
+    display: inline;
+  }
+}
+
+@container hermes-composer (max-width: 620px) {
+  .emptyBtn {
+    width: var(--h-button-height-sm);
+    padding: 0;
+  }
+
+  .emptyLabel {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mainBtn,
+  .clearBtn {
+    transition: none;
+  }
+}

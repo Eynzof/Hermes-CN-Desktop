@@ -71,7 +71,6 @@ import {
 import { AgentRosterSection, isAgentChatActive } from "@/components/bots/agent-roster-section";
 import { useAgents } from "@/hooks/use-agents";
 import { BOT_CHAT_TITLE } from "@/lib/bots/roster";
-import { useFloatingSidebarLock } from "./floating-sidebar-context";
 import type { FolderModalResult } from "./folder-modal";
 import type { FolderRowMenuAnchor } from "./folder-row-menu";
 import { buildWorkbenchGroupingLists } from "./workbench-grouping-helpers";
@@ -447,8 +446,6 @@ export function WorkbenchSidebar({
     profile,
     onDeleted: onSessionsDeleted,
   });
-
-  useFloatingSidebarLock("workbench-row-menu", sessionContextMenu !== null);
 
   const handleDragStartItem = useCallback(() => {
     setSessionContextMenu(null);

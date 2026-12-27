@@ -10,7 +10,6 @@ import type {
   WorkbenchDisplayMode,
   WorkbenchSortMode,
 } from "@/lib/workbench-view-prefs";
-import { useFloatingSidebarLock } from "./floating-sidebar-context";
 import type { WorkbenchStatusFilter } from "./workbench-chat-helpers";
 import { WorkbenchFilterPopover } from "./workbench-filter-popover";
 import t from "./workbench-chats-toolbar.module.css";
@@ -40,12 +39,9 @@ export function WorkbenchChatsToolbar({
 }: WorkbenchChatsToolbarProps) {
   const navigate = useNavigate();
   const [searchOpen, setSearchOpen] = useState(false);
-  const [searchFocused, setSearchFocused] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const isSearchVisible = searchOpen || searchQuery.length > 0;
-
-  useFloatingSidebarLock("workbench-search-focus", searchFocused);
 
   useEffect(() => {
     if (searchOpen) {
@@ -57,7 +53,6 @@ export function WorkbenchChatsToolbar({
     if (isSearchVisible) {
       if (searchQuery) onSearchQueryChange("");
       setSearchOpen(false);
-      setSearchFocused(false);
     } else {
       setSearchOpen(true);
     }
@@ -112,8 +107,6 @@ export function WorkbenchChatsToolbar({
               className={t.searchInput}
               value={searchQuery}
               onChange={(event) => onSearchQueryChange(event.target.value)}
-              onFocus={() => setSearchFocused(true)}
-              onBlur={() => setSearchFocused(false)}
               onKeyDown={(event) => {
                 if (event.key === "Escape") {
                   event.preventDefault();
@@ -121,7 +114,6 @@ export function WorkbenchChatsToolbar({
                     onSearchQueryChange("");
                   } else {
                     setSearchOpen(false);
-                    setSearchFocused(false);
                   }
                 }
               }}

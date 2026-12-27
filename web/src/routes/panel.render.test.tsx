@@ -64,6 +64,7 @@ describe("PanelRoute 首页精简画布", () => {
       </MemoryRouter>,
     );
 
+    expect(screen.getByTestId("home-origami-wing-art")).toBeTruthy();
     expect(screen.getByTestId("panel-composer")).toBeTruthy();
     expect(screen.getByTestId("first-run-checklist")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "最近对话" })).toBeNull();

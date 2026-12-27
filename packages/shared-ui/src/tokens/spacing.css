@@ -28,11 +28,12 @@
 /* App-shell layout sizing — full-bleed 3-column shell (Rail 1 + Rail 2 + Main Canvas). */
 :root {
   --h-topbar-h: 48px;
+  --h-shell-top-strip-h: 44px;
   --h-statusbar-h: 28px;
   --h-sidebar-w: 248px;
   --h-workbench-rail-w: 64px;
-  --h-workbench-pane-w: 300px;
-  --h-workbench-sidebar-w: 364px;
+  --h-workbench-pane-w: 320px;
+  --h-workbench-sidebar-w: 384px;
   --h-floating-toolbar-w: 220px;
   --h-tab-h: 36px;
   --h-page-content-max-width: 1120px;

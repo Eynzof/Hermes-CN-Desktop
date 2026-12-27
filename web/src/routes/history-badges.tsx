@@ -26,7 +26,7 @@ export function HistoryModelCell({ model }: { model?: string | null }) {
         <>
           <ModelBrandIcon
             model={model}
-            size={16}
+            size={12}
             className={s.cellModelIcon}
             aria-hidden="true"
           />

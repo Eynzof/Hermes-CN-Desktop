@@ -133,6 +133,7 @@ import { downloadExternalImageFile } from "@/lib/transport";
 import { runtime } from "@/lib/runtime";
 import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
 import { ComposerModelButton } from "./goose-composer-reasoning";
+import { ComposerWorkspacePill } from "./composer-workspace-pill";
 import s from "./goose-composer.module.css";
 
 export interface ComposerHint {
@@ -315,7 +316,6 @@ export function GooseComposer({
   );
   const workspacePath = sessionWorkspacePath ?? selectedWorkspace;
   const workspaceName = fileNameFromPath(workspacePath) || workspacePath;
-  const nameCharacters = Array.from(workspaceName);
   const [submitError, setSubmitError] = useState("");
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   const [workspaceError, setWorkspaceError] = useState("");
@@ -1883,40 +1883,14 @@ export function GooseComposer({
                 ) : <span>未设置工作区</span>}
               </span>
             ) : (
-              <button
-                className={s.toolButton}
-                type="button"
-                onClick={() => void pickWorkspace()}
+              <ComposerWorkspacePill
+                workspacePath={workspacePath}
+                workspaceName={workspaceName}
                 disabled={controlsDisabled}
-                data-active={Boolean(workspacePath)}
-                data-selected-workspace={workspacePath ? true : undefined}
-                title={workspacePath || "选择工作区"}
-              >
-                <DocFolderIcon className={s.toolIcon} aria-hidden="true" />
-                <span>工作区</span>
-                {workspacePath ? (
-                  <>
-                    <small className={s.workspaceFullName}>
-                      <span>{nameCharacters.slice(0, -4).join("")}</span>
-                      <span>{nameCharacters.slice(-4).join("")}</span>
-                    </small>
-                    <small className={s.workspaceCompactName}>{truncateMiddle(workspaceName, 11)}</small>
-                  </>
-                ) : null}
-              </button>
+                onPick={() => void pickWorkspace()}
+                onClear={clearWorkspacePath}
+              />
             )}
-            {sessionWorkspacePath === undefined && workspacePath ? (
-              <button
-                className={s.workspaceClearButton}
-                type="button"
-                onClick={clearWorkspacePath}
-                disabled={controlsDisabled}
-                title="不使用默认工作区"
-                aria-label={`不使用默认工作区：${workspacePath}`}
-              >
-                <CtrlCloseIcon aria-hidden="true" />
-              </button>
-            ) : null}
             {modelPicker ? (
               <ComposerModelButton
                 className={`${s.toolButton} ${s.modelButton}`}

@@ -165,8 +165,8 @@ export function ComposerModelButton({
       <ModelBrandIcon
         model={activeModel}
         provider={activeProvider}
-        size={16}
-        className={iconClassName}
+        size={12}
+        className={s.modelBrandIcon}
         aria-hidden="true"
       />
       <span className={`${modelNameClassName} ${activeModel ? s.modelNameActive : ""}`}>{modelText}</span>

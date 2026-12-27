@@ -34,7 +34,6 @@ import type {
   WorkbenchDisplayMode,
   WorkbenchSortMode,
 } from "@/lib/workbench-view-prefs";
-import { useFloatingSidebarLock } from "./floating-sidebar-context";
 import type { WorkbenchStatusFilter } from "./workbench-chat-helpers";
 import {
   ACTIVE_GROUP_KEY,
@@ -149,8 +148,6 @@ export function WorkbenchChatsPane({
 
   const [activeDrag, setActiveDrag] = useState<WorkbenchActiveDragData | null>(null);
   const [overData, setOverData] = useState<WorkbenchDragData | null>(null);
-
-  useFloatingSidebarLock("workbench-chats-dnd", activeDrag !== null);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),

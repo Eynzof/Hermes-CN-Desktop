@@ -2,18 +2,19 @@
 
 .chatToolbar {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
   height: 40px;
-  padding: 0 8px;
+  padding: 4px 8px 0;
   flex-shrink: 0;
+  box-sizing: border-box;
 }
 
 .newChatBtn {
   flex: 1 1 auto;
   min-width: 0;
-  height: 28px;
+  height: 32px;
   padding: 0 8px;
   border: 0;
   border-radius: var(--h-radius-sm);
@@ -36,6 +37,7 @@
 
 .toolbarActions {
   flex: 0 0 auto;
+  height: 32px;
   display: inline-flex;
   align-items: center;
   gap: 4px;

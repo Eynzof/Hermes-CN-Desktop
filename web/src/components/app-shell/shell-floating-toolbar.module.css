@@ -1,10 +1,18 @@
-/* Top-right compact floating frosted-glass tool capsule inside the main canvas. */
+/* Top-right compact floating frosted-glass tool capsule + trailing chat actions cluster. */
 
-.toolbar {
+.toolbarCluster {
   position: absolute;
-  top: 8px;
+  top: 4px;
   right: 12px;
   z-index: 30;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  -webkit-app-region: no-drag;
+}
+
+.toolbar {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -17,6 +25,17 @@
   backdrop-filter: blur(12px);
   box-shadow: var(--h-shadow-rest);
   -webkit-app-region: no-drag;
+}
+
+.trailingSlot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  -webkit-app-region: no-drag;
+}
+
+.trailingSlot:empty {
+  display: none;
 }
 
 .iconBtn {

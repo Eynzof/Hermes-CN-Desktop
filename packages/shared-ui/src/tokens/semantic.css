@@ -96,6 +96,12 @@
   --h-folder-color-amber: #d97706;
   --h-folder-color-violet: #7c3aed;
   --h-folder-color-rose: #e11d48;
+
+  /* Home origami wing messenger SVG artwork tokens (light themes). */
+  --hermes-art-ink: #23272f;
+  --hermes-art-surface: #ffffff;
+  --hermes-art-tint: #eef0f4;
+  --hermes-art-accent: #e06d44;
 }
 
 [data-theme="dark"],
@@ -135,4 +141,10 @@
   --h-folder-color-amber: #fbbf24;
   --h-folder-color-violet: #a78bfa;
   --h-folder-color-rose: #fb7185;
+
+  /* Home origami wing messenger SVG artwork tokens (dark themes). */
+  --hermes-art-ink: #e4e4e7;
+  --hermes-art-surface: #18181b;
+  --hermes-art-tint: #27272a;
+  --hermes-art-accent: #f0845c;
 }

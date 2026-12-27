@@ -1,14 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { getDefaultStore } from "jotai";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DragEndEvent } from "@dnd-kit/core";
-import { appSidebarVisibleAtom } from "@/stores/ui";
 import { __resetRailNavOrderForTests } from "@/lib/rail-nav-order";
-import { INITIAL_UPDATE_STATE } from "@/lib/software-update";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
-import { FloatingSidebarProvider, useFloatingSidebar } from "./floating-sidebar-context";
 import { resetTopTabMemoryForTests } from "./use-active-top-tab";
 
 const railState = vi.hoisted(() => ({
@@ -48,13 +44,6 @@ vi.mock("@/hooks/use-status", () => ({
   }),
 }));
 
-vi.mock("@/hooks/use-software-update", () => ({
-  useSoftwareUpdate: () => ({
-    state: INITIAL_UPDATE_STATE,
-    supported: true,
-  }),
-}));
-
 vi.mock("@/hooks/use-memory-pending", () => ({
   useMemoryPendingSummary: () => ({
     data: { pendingCount: railState.pendingMemoryCount },
@@ -69,26 +58,17 @@ import { WorkbenchRailNav } from "./workbench-rail-nav";
 
 function StateProbe() {
   const location = useLocation();
-  const { pinned, floatingOpen } = useFloatingSidebar();
-  return (
-    <>
-      <div data-testid="location">{location.pathname}</div>
-      <div data-testid="pinned">{String(pinned)}</div>
-      <div data-testid="floating-open">{String(floatingOpen)}</div>
-    </>
-  );
+  return <div data-testid="location">{location.pathname}</div>;
 }
 
 function renderRail(initialPath = "/") {
   const onSelectRailView = vi.fn();
   const view = render(
     <MemoryRouter initialEntries={[initialPath]}>
-      <FloatingSidebarProvider>
-        <WorkbenchRailNav activeRailView="chats" onSelectRailView={onSelectRailView} />
-        <Routes>
-          <Route path="*" element={<StateProbe />} />
-        </Routes>
-      </FloatingSidebarProvider>
+      <WorkbenchRailNav activeRailView="chats" onSelectRailView={onSelectRailView} />
+      <Routes>
+        <Route path="*" element={<StateProbe />} />
+      </Routes>
     </MemoryRouter>,
   );
   return { ...view, onSelectRailView };
@@ -99,7 +79,6 @@ describe("WorkbenchRailNav (Global Rail 1)", () => {
     __resetRailNavOrderForTests();
     __resetUiStoreForTests();
     resetTopTabMemoryForTests();
-    getDefaultStore().set(appSidebarVisibleAtom, true);
     railState.restartGateway.mockReset();
     railState.restartPhase = "idle";
     railState.restartBusy = false;
@@ -114,7 +93,7 @@ describe("WorkbenchRailNav (Global Rail 1)", () => {
     __resetUiStoreForTests();
   });
 
-  it("renders all 7 (5+2) global nav items without projects plus only 2 bottom utility buttons (重启 with kernel dot + 设置)", () => {
+  it("renders all 7 (5+2) global nav items with gear icon on 高级 and ONLY 重启 at the bottom (no 设置 button)", () => {
     railState.pendingMemoryCount = 4;
     renderRail("/");
 
@@ -124,11 +103,15 @@ describe("WorkbenchRailNav (Global Rail 1)", () => {
     expect(screen.queryByRole("button", { name: "项目" })).toBeNull();
     expect(screen.getByTestId("nav-memory-pending-badge").textContent).toBe("4");
 
-    // Bottom utility section has ONLY 重启 + 设置 (no duplicate 更新)
+    // 高级 uses the @hermes/icons Settings gear icon
+    const advancedBtn = screen.getByRole("button", { name: "高级" });
+    expect(advancedBtn.querySelector('[data-hermes-icon="ui-settings"]')).not.toBeNull();
+
+    // Bottom utility section has ONLY 重启 with live kernel dot (no 设置 or 更新)
     const restartBtn = screen.getByRole("button", { name: "重启网关" });
     expect(restartBtn.getAttribute("title")).toContain("内核在线");
     expect(screen.getByTestId("rail-kernel-status-dot").getAttribute("data-tone")).toBe("online");
-    expect(screen.getByRole("button", { name: "设置" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "设置" })).toBeNull();
     expect(screen.queryByRole("button", { name: "软件更新" })).toBeNull();
 
     fireEvent.click(restartBtn);
@@ -175,15 +158,14 @@ describe("WorkbenchRailNav (Global Rail 1)", () => {
     ]);
   });
 
-  it("re-clicking the active Rail 1 item toggles docked <-> floating mode", () => {
-    renderRail("/");
-    expect(screen.getByTestId("pinned").textContent).toBe("true");
+  it("keeps fixed dual-rail sidebar without floating toggle when re-clicking the active item", () => {
+    const { onSelectRailView } = renderRail("/");
+    const chatsBtn = screen.getByRole("button", { name: "对话" });
+    expect(chatsBtn.getAttribute("title")).toBe("对话");
 
-    fireEvent.click(screen.getByRole("button", { name: "对话" }));
-    expect(screen.getByTestId("pinned").textContent).toBe("false");
-    expect(screen.getByTestId("floating-open").textContent).toBe("true");
-
-    fireEvent.click(screen.getByRole("button", { name: "对话" }));
-    expect(screen.getByTestId("pinned").textContent).toBe("true");
+    fireEvent.click(chatsBtn);
+    expect(onSelectRailView).toHaveBeenCalledWith("chats");
+    expect(screen.queryByTestId("rail-collapsed-logo")).toBeNull();
+    expect(screen.getByTestId("location").textContent).toBe("/");
   });
 });

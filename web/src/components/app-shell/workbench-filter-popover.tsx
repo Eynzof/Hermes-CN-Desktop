@@ -13,7 +13,6 @@ import type {
   WorkbenchSortMode,
 } from "@/lib/workbench-view-prefs";
 import type { WorkbenchStatusFilter } from "./workbench-chat-helpers";
-import { useFloatingSidebarLock } from "./floating-sidebar-context";
 import s from "./workbench-filter-popover.module.css";
 
 export interface WorkbenchFilterPopoverProps {
@@ -46,9 +45,6 @@ export function WorkbenchFilterPopover({
 }: WorkbenchFilterPopoverProps) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
-
-  // Keep floating sidebar card open while the filter popover is open.
-  useFloatingSidebarLock("workbench-filter-popover", open);
 
   const hasNonDefaultSetting =
     displayMode !== "standard" ||

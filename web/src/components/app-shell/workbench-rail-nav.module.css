@@ -7,35 +7,11 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: calc(var(--h-shell-drag-top, 0px) + 8px) 0 8px;
-  background: var(--h-bg-rail);
-  border-right: 1px solid var(--h-line);
+  padding: 4px 0 8px;
+  background: var(--h-bg-rail-pane);
   box-sizing: border-box;
   position: relative;
   z-index: 42;
-  -webkit-app-region: drag;
-}
-
-.collapsedLogoBtn {
-  position: relative;
-  width: 40px;
-  height: 40px;
-  margin-bottom: 8px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--h-radius-md);
-  background: transparent;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
-  -webkit-app-region: no-drag;
-  transition: background-color 0.12s;
-}
-
-.collapsedLogoBtn:hover {
-  background: var(--h-fill-subtle);
 }
 
 .railPrimary {
@@ -159,7 +135,6 @@
 }
 
 .railLiveDot,
-.railUpdateDot,
 .kernelStatusDot {
   position: absolute;
   top: 4px;
@@ -167,21 +142,12 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  border: 1px solid var(--h-bg-rail);
+  border: 1px solid var(--h-bg-rail-pane);
   box-sizing: border-box;
-}
-
-.collapsedLogoBtn .railUpdateDot {
-  top: 4px;
-  right: 4px;
 }
 
 .railLiveDot {
   background: var(--h-session-status-running);
-}
-
-.railUpdateDot {
-  background: var(--h-status-info);
 }
 
 .kernelStatusDot[data-tone="online"] {
