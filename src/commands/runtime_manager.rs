@@ -336,34 +336,58 @@ fn uninstall_runtime_payload_with(
     })
 }
 
-fn stop_managed_backend(state: &AppState) -> Result<(), AppError> {
-    let mut inner = state.inner.lock()?;
-    if inner.connection_mode != ConnectionMode::Managed {
-        return Ok(());
-    }
-    if let Some(relay) = inner.gateway_ws.take() {
+async fn stop_managed_backend(state: &AppState) -> Result<(), AppError> {
+    let (relay, dashboard_handle, token, hermes_home) = {
+        let mut inner = state.inner.lock()?;
+        if inner.connection_mode != ConnectionMode::Managed {
+            return Ok(());
+        }
+        (
+            inner.gateway_ws.take(),
+            inner.dashboard_handle.take(),
+            inner.session_token.clone(),
+            inner.hermes_home.clone(),
+        )
+    };
+    if let Some(relay) = relay {
         relay.abort.store(true, Ordering::Relaxed);
         relay.notify.notify_waiters();
     }
     crate::commands::kanban_events::shutdown();
-    let token = inner.session_token.clone();
-    let hermes_home = inner.hermes_home.clone();
-    if let Some(handle) = inner.dashboard_handle.as_mut() {
-        // As the app's exit stops it: the gateway (and the bots it runs) is
-        // detached from the dashboard, on a named profile run from the root,
-        // so stopping the dashboard misses it; and with the handle dropped
-        // below, the exit cleanup would not reach it either.
-        if handle.owns_process && !handle.stop_for_app_exit(token.as_deref(), &hermes_home) {
-            return Err(AppError::RuntimeUnavailable(
-                "未能确认内置内核进程已经退出".to_string(),
-            ));
+    if let Some(mut handle) = dashboard_handle {
+        if handle.owns_process {
+            // As the app's exit stops it: the gateway (and the bots it runs) is
+            // detached from the dashboard, on a named profile run from the root,
+            // so stopping the dashboard misses it; and with the handle dropped
+            // below, the exit cleanup would not reach it either.
+            let (stopped, handle) = tauri::async_runtime::spawn_blocking(move || {
+                let stopped = handle.stop_for_app_exit(token.as_deref(), &hermes_home);
+                (stopped, handle)
+            })
+            .await
+            .map_err(|err| {
+                AppError::RuntimeUnavailable(format!("未能确认内置内核进程已经退出：{err}"))
+            })?;
+            if !stopped {
+                if let Ok(mut inner) = state.inner.lock() {
+                    if inner.dashboard_handle.is_none() {
+                        inner.dashboard_handle = Some(handle);
+                    }
+                }
+                return Err(AppError::RuntimeUnavailable(
+                    "未能确认内置内核进程已经退出".to_string(),
+                ));
+            }
         }
     }
-    inner.dashboard_handle = None;
-    inner.api_base_url.clear();
-    inner.gateway_url.clear();
-    inner.session_token = None;
-    inner.oauth_session = None;
+    {
+        let mut inner = state.inner.lock()?;
+        inner.dashboard_handle = None;
+        inner.api_base_url.clear();
+        inner.gateway_url.clear();
+        inner.session_token = None;
+        inner.oauth_session = None;
+    }
     Ok(())
 }
 
@@ -408,14 +432,17 @@ pub async fn managed_runtime_install(
         );
     }
     let install = install_runtime_payload(&app).await;
-    restart::end_restart(&state);
     if !install.ok || runtime::read_current_record().is_none() {
+        restart::end_restart(&state);
         let error = install
             .error
             .unwrap_or_else(|| "没有可用的内置或在线 runtime 安装源".to_string());
         return runtime_control_snapshot(&state, Some(error));
     }
-    desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Stopped)?;
+    let desired_result =
+        desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Stopped);
+    restart::end_restart(&state);
+    desired_result?;
     runtime_control_snapshot(&state, None)
 }
 
@@ -429,16 +456,20 @@ pub async fn managed_runtime_stop(
             Some("内核操作正在进行中，请稍后重试".to_string()),
         );
     }
-    let result = stop_managed_backend(&state);
-    restart::end_restart(&state);
+    let result = stop_managed_backend(&state).await;
     match result {
         Ok(()) => {
-            desktop_control::set_managed_runtime_desired_state(
+            let desired_result = desktop_control::set_managed_runtime_desired_state(
                 ManagedRuntimeDesiredState::Stopped,
-            )?;
+            );
+            restart::end_restart(&state);
+            desired_result?;
             runtime_control_snapshot(&state, None)
         }
-        Err(error) => runtime_control_snapshot(&state, Some(error.to_string())),
+        Err(error) => {
+            restart::end_restart(&state);
+            runtime_control_snapshot(&state, Some(error.to_string()))
+        }
     }
 }
 
@@ -465,13 +496,19 @@ pub async fn managed_runtime_start(
     }
     desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Running)?;
     let result = super::connection::apply_managed(&app, &state).await;
-    restart::end_restart(&state);
     match result {
-        Ok(applied) if applied.ok => runtime_control_snapshot(&state, None),
+        Ok(applied) if applied.ok => {
+            restart::end_restart(&state);
+            crate::supervisor::ensure_managed_background_tasks_started(&app);
+            crate::supervisor::resume_after_manual_restart();
+            runtime_control_snapshot(&state, None)
+        }
         Ok(applied) => {
-            desktop_control::set_managed_runtime_desired_state(
+            let desired_result = desktop_control::set_managed_runtime_desired_state(
                 ManagedRuntimeDesiredState::Stopped,
-            )?;
+            );
+            restart::end_restart(&state);
+            desired_result?;
             runtime_control_snapshot(
                 &state,
                 Some(
@@ -482,9 +519,11 @@ pub async fn managed_runtime_start(
             )
         }
         Err(error) => {
-            desktop_control::set_managed_runtime_desired_state(
+            let desired_result = desktop_control::set_managed_runtime_desired_state(
                 ManagedRuntimeDesiredState::Stopped,
-            )?;
+            );
+            restart::end_restart(&state);
+            desired_result?;
             runtime_control_snapshot(&state, Some(error.to_string()))
         }
     }
@@ -524,23 +563,26 @@ pub async fn managed_runtime_uninstall(
             return runtime_control_snapshot(&state, Some(error));
         }
     };
-    if let Err(error) = stop_managed_backend(&state) {
+    if let Err(error) = stop_managed_backend(&state).await {
         restart::end_restart(&state);
         return runtime_control_snapshot(&state, Some(error.to_string()));
     }
     let outcome = uninstall_runtime_payload(&runtime::runtime_root());
-    restart::end_restart(&state);
     match outcome {
         Ok(outcome) => {
-            desktop_control::set_managed_runtime_desired_state(
+            let desired_result = desktop_control::set_managed_runtime_desired_state(
                 ManagedRuntimeDesiredState::Uninstalled,
-            )?;
+            );
+            restart::end_restart(&state);
+            desired_result?;
             runtime_control_snapshot(&state, outcome.cleanup_error)
         }
         Err(error) => {
-            desktop_control::set_managed_runtime_desired_state(
+            let desired_result = desktop_control::set_managed_runtime_desired_state(
                 ManagedRuntimeDesiredState::Stopped,
-            )?;
+            );
+            restart::end_restart(&state);
+            desired_result?;
             runtime_control_snapshot(&state, Some(error.to_string()))
         }
     }
@@ -568,21 +610,24 @@ pub async fn managed_runtime_reinstall(
             return runtime_control_snapshot(&state, Some(error));
         }
     };
-    if let Err(error) = stop_managed_backend(&state) {
+    if let Err(error) = stop_managed_backend(&state).await {
         restart::end_restart(&state);
         return runtime_control_snapshot(&state, Some(error.to_string()));
     }
     if let Err(error) = uninstall_runtime_payload(&runtime::runtime_root()) {
+        let desired_result =
+            desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Stopped);
         restart::end_restart(&state);
-        desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Stopped)?;
+        desired_result?;
         return runtime_control_snapshot(&state, Some(error.to_string()));
     }
     let install = install_runtime_payload(&app).await;
     if !install.ok || runtime::read_current_record().is_none() {
-        restart::end_restart(&state);
-        desktop_control::set_managed_runtime_desired_state(
+        let desired_result = desktop_control::set_managed_runtime_desired_state(
             ManagedRuntimeDesiredState::Uninstalled,
-        )?;
+        );
+        restart::end_restart(&state);
+        desired_result?;
         return runtime_control_snapshot(
             &state,
             Some(
@@ -627,9 +672,9 @@ mod tests {
     /// runs detached (on a named profile, from the root), and once the handle
     /// is gone the app's exit cleanup would not find it.
     #[cfg(unix)]
-    #[test]
+    #[tokio::test]
     #[serial]
-    fn stopping_the_kernel_stops_the_gateway_too() {
+    async fn stopping_the_kernel_stops_the_gateway_too() {
         use std::os::unix::process::CommandExt;
         let dir = TempDir::new().expect("tempdir");
         let root = dir.path().join("hermes-home");
@@ -674,7 +719,7 @@ mod tests {
                 port_locks: None,
             });
         }
-        let stopped = stop_managed_backend(&state);
+        let stopped = stop_managed_backend(&state).await;
 
         let mut exited = false;
         for _ in 0..30 {
@@ -980,7 +1025,7 @@ async fn restart_dashboard_guarded(state: &AppState) -> Result<(), AppError> {
 
     tokio::time::sleep(std::time::Duration::from_millis(800)).await;
 
-    let handle = dashboard::ensure_hermes_dashboard(dashboard::EnsureDashboardOptions {
+    let handle = match dashboard::ensure_hermes_dashboard(dashboard::EnsureDashboardOptions {
         host,
         port,
         hermes_home,
@@ -989,7 +1034,16 @@ async fn restart_dashboard_guarded(state: &AppState) -> Result<(), AppError> {
         connection_mode: crate::connection::ConnectionMode::Managed,
         remote_base_url: None,
     })
-    .await?;
+    .await
+    {
+        Ok(handle) => handle,
+        Err(err) => {
+            if let Ok(mut inner) = state.inner.lock() {
+                inner.last_runtime_error = Some(err.to_string());
+            }
+            return Err(err);
+        }
+    };
 
     let token = match handle.session_token.clone() {
         Some(token) => Some(token),
@@ -1009,8 +1063,10 @@ async fn restart_dashboard_guarded(state: &AppState) -> Result<(), AppError> {
         inner.api_base_url = handle.api_base_url.clone();
         inner.gateway_url = gateway_url;
         inner.session_token = token;
+        inner.last_runtime_error = None;
         inner.dashboard_handle = Some(handle);
     }
+    crate::supervisor::resume_after_manual_restart();
 
     Ok(())
 }

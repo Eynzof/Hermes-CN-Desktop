@@ -851,6 +851,8 @@ pub(crate) async fn apply_managed(
         crate::desktop_control::set_managed_runtime_desired_state(
             crate::desktop_control::ManagedRuntimeDesiredState::Running,
         )?;
+        crate::supervisor::ensure_managed_background_tasks_started(app);
+        crate::supervisor::resume_after_manual_restart();
         return Ok(ApplyConnectionResult {
             ok: true,
             mode: "managed".to_string(),
@@ -942,6 +944,8 @@ pub(crate) async fn apply_managed(
     crate::desktop_control::set_managed_runtime_desired_state(
         crate::desktop_control::ManagedRuntimeDesiredState::Running,
     )?;
+    crate::supervisor::ensure_managed_background_tasks_started(app);
+    crate::supervisor::resume_after_manual_restart();
     Ok(ApplyConnectionResult {
         ok: true,
         mode: "managed".to_string(),

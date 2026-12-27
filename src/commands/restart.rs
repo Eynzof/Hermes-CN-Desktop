@@ -66,19 +66,39 @@ pub(crate) async fn stop_current_dashboard(
         }
     }
 
-    let mut inner = state.inner.lock()?;
-    if let Some(relay) = inner.gateway_ws.take() {
+    let (relay, dashboard_handle, session_token) = {
+        let mut inner = state.inner.lock()?;
+        (
+            inner.gateway_ws.take(),
+            inner.dashboard_handle.take(),
+            inner.session_token.clone(),
+        )
+    };
+    if let Some(relay) = relay {
         relay.abort.store(true, Ordering::Relaxed);
         relay.notify.notify_waiters();
     }
     crate::commands::kanban_events::shutdown();
-    let session_token = inner.session_token.clone();
-    if let Some(ref mut handle) = inner.dashboard_handle {
-        if handle.owns_process && !handle.stop_with_token(session_token.as_deref()) {
-            return Err(AppError::RuntimeUnavailable(not_stopped.to_string()));
-        }
+    let Some(mut handle) = dashboard_handle else {
+        return Ok(());
+    };
+    if !handle.owns_process {
+        return Ok(());
     }
-    inner.dashboard_handle = None;
+    let (stopped, handle) = tauri::async_runtime::spawn_blocking(move || {
+        let stopped = handle.stop_with_token(session_token.as_deref());
+        (stopped, handle)
+    })
+    .await
+    .map_err(|err| AppError::RuntimeUnavailable(format!("{not_stopped}: {err}")))?;
+    if !stopped {
+        if let Ok(mut inner) = state.inner.lock() {
+            if inner.dashboard_handle.is_none() {
+                inner.dashboard_handle = Some(handle);
+            }
+        }
+        return Err(AppError::RuntimeUnavailable(not_stopped.to_string()));
+    }
     Ok(())
 }
 
@@ -166,15 +186,23 @@ pub async fn respawn_managed_dashboard(
             gateway_url: Some(gateway_url),
             session_token,
         }),
-        Err(re) => Ok(RespawnResult {
-            outcome: RespawnOutcome::Down {
-                error: target_error,
-                recovery_error: re.to_string(),
-            },
-            api_base_url: None,
-            gateway_url: None,
-            session_token: None,
-        }),
+        Err(re) => {
+            let recovery_error = re.to_string();
+            if let Ok(mut inner) = state.inner.lock() {
+                inner.last_runtime_error = Some(format!(
+                    "内置内核重启失败（{target_error}），恢复也失败（{recovery_error}）"
+                ));
+            }
+            Ok(RespawnResult {
+                outcome: RespawnOutcome::Down {
+                    error: target_error,
+                    recovery_error,
+                },
+                api_base_url: None,
+                gateway_url: None,
+                session_token: None,
+            })
+        }
     }
 }
 
@@ -217,8 +245,10 @@ async fn spawn_and_adopt(
         inner.gateway_url = gateway_url.clone();
         inner.session_token = token.clone();
         inner.hermes_home = hermes_home.to_string();
+        inner.last_runtime_error = None;
         inner.dashboard_handle = Some(handle);
     }
+    crate::supervisor::resume_after_manual_restart();
 
     Ok((api_base_url, gateway_url, token))
 }
