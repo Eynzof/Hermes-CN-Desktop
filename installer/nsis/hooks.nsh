@@ -4,9 +4,9 @@
 ; sessions, config, caches, WebView2) under "$INSTDIR\data" so that choosing a
 ; non-C: install drive actually keeps data off C: (see runtime_root() in
 ; src/process/runtime.rs). That folder is created at runtime and is NOT part of
-; the installer's file manifest, so the uninstaller leaves it in place by
-; default. On uninstall, ask whether to also remove this personal data: choosing
-; "No" preserves sessions/config for a later reinstall, "Yes" wipes it clean.
+; the installer's file manifest, so upgrades and uninstalls preserve it by
+; default. User data is ONLY removed if the user explicitly opts into wiping it
+; AND confirms the MB_DEFBUTTON2 secondary warning dialog.
 
 !define HERMES_PROCESS_HELPER "${__FILEDIR__}\install-process.ps1"
 
@@ -110,6 +110,20 @@
   ${EndIf}
 !macroend
 
+!macro WipeHermesUserDataIfConfirmed
+  ${IfNot} ${Silent}
+  ${AndIf} $WipeUserDataOnInstall = 1
+  ${AndIf} $UpdateMode <> 1
+  ${AndIf} $PassiveMode <> 1
+    IfFileExists "$INSTDIR\data\*.*" 0 +2
+      RMDir /r "$INSTDIR\data"
+    SetShellVarContext current
+    RMDir /r "$APPDATA\${BUNDLEID}"
+    RMDir /r "$LOCALAPPDATA\${BUNDLEID}"
+    !insertmacro SetContext
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   ; Check every file first so a locked one cannot leave a half-removed copy.
   !insertmacro HermesProcessAction CheckResources "$INSTDIR"
@@ -121,6 +135,7 @@
   !insertmacro RemoveHermesBundledResource "dashboard"
   !insertmacro RemoveHermesBundledResource "bundled-skills"
   !insertmacro RemoveHermesBundledResource "bundled-plugins"
+  !insertmacro WipeHermesUserDataIfConfirmed
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
@@ -144,11 +159,18 @@
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  ; Only prompt when there is actually data to remove.
-  IfFileExists "$INSTDIR\data\*.*" 0 hermes_keep_userdata
-    MessageBox MB_YESNO|MB_ICONQUESTION "是否同时删除个人数据（会话 / 配置 / 缓存）？$\r$\n位置：$INSTDIR\data" IDNO hermes_keep_userdata
-    RMDir /r "$INSTDIR\data"
-  hermes_keep_userdata:
+  ; Only remove "$INSTDIR\data" when the user explicitly checked the wipe
+  ; checkbox on the confirm page AND confirmed the secondary MB_DEFBUTTON2
+  ; warning dialog. Default uninstall, upgrades, passive, and silent runs
+  ; always preserve user data.
+  ${IfNot} ${Silent}
+  ${AndIf} $DeleteAppDataCheckboxState = 1
+  ${AndIf} $UpdateMode <> 1
+  ${AndIf} $PassiveMode <> 1
+    IfFileExists "$INSTDIR\data\*.*" 0 hermes_keep_userdata
+      RMDir /r "$INSTDIR\data"
+    hermes_keep_userdata:
+  ${EndIf}
   ; 真正卸载时才删掉指向这里的开机自启记录（src/autostart.rs）。应用内更新带 /UPDATE，
   ; 手动运行新安装包、先卸载再安装时带 /KEEPAUTOSTART（GuardHermesUninstallHandoff）。
   ClearErrors

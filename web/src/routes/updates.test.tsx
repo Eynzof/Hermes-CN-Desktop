@@ -4,16 +4,35 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { acceptSoftwareUpdateState, INITIAL_UPDATE_STATE } from "@/lib/software-update";
 import type { SoftwareUpdateState } from "@hermes/protocol";
+
 vi.mock("@/hooks/use-runtime-update", () => ({ useRuntimeInfo: () => ({ data: undefined }) }));
 vi.mock("@/lib/use-confirm", () => ({ useConfirm: () => ({ confirm: vi.fn(async () => true) }) }));
 vi.mock("./managed-runtime-panel", () => ({ ManagedRuntimePanel: () => <div>高级组件入口</div> }));
 vi.mock("@/lib/runtime", () => ({ runtime: { isManaged: () => true } }));
+vi.mock("@/lib/transport", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/transport")>();
+  return {
+    ...actual,
+    fetchExternalJSON: vi.fn().mockRejectedValue(new Error("offline")),
+  };
+});
+
+import { __resetChangelogFeedForTests } from "@/hooks/use-changelog-feed";
 import { UpdatesRoute } from "./updates";
 import { SoftwareUpdateStatus } from "@/components/app-shell/software-update-status";
+
 let current: SoftwareUpdateState;
-const available = { ...INITIAL_UPDATE_STATE, currentVersion: "0.9.0", phase: "available" as const, checkedAt: 1,
-  targets: [{ kind: "ui" as const, currentVersion: "0.9.0", version: "0.9.1", notes: "改进对话体验", publishedAt: null, size: 1024 }] };
+const available = {
+  ...INITIAL_UPDATE_STATE,
+  currentVersion: "0.9.0",
+  phase: "available" as const,
+  checkedAt: 1,
+  targets: [{ kind: "ui" as const, currentVersion: "0.9.0", version: "0.9.1", notes: "改进对话体验", publishedAt: null, size: 1024 }],
+};
+
 beforeEach(() => {
+  localStorage.clear();
+  __resetChangelogFeedForTests();
   Element.prototype.scrollIntoView = vi.fn();
   current = available;
   acceptSoftwareUpdateState(current);
@@ -25,21 +44,53 @@ beforeEach(() => {
     softwareUpdateApply: vi.fn(async () => current),
   } as unknown as typeof window.hermesDesktop;
 });
-afterEach(() => { cleanup(); delete window.hermesDesktop; });
-async function mount() { await act(async () => { render(<MemoryRouter><UpdatesRoute /><SoftwareUpdateStatus /></MemoryRouter>); }); }
-async function update(next: SoftwareUpdateState) { current = next; await act(async () => acceptSoftwareUpdateState(next)); }
+
+afterEach(() => {
+  cleanup();
+  delete window.hermesDesktop;
+});
+
+async function mount() {
+  await act(async () => {
+    render(<MemoryRouter><UpdatesRoute /><SoftwareUpdateStatus /></MemoryRouter>);
+  });
+}
+
+async function update(next: SoftwareUpdateState) {
+  current = next;
+  await act(async () => acceptSoftwareUpdateState(next));
+}
+
 describe("consumer software updates", () => {
-  it("starts with one download action and keeps advanced controls collapsed", async () => {
+  it("starts with one download action, shows modern release history, and keeps advanced controls collapsed", async () => {
     await mount();
     expect(screen.getByText("Hermes Desktop v0.9.0")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "近期更新日志" })).toBeTruthy();
+    expect(screen.getByText("v1.0.6")).toBeTruthy();
+    expect(screen.getByText("v1.0.5")).toBeTruthy();
+    expect(screen.getByText("v1.0.4")).toBeTruthy();
+    expect(screen.getByText("v1.0.3")).toBeTruthy();
     expect(screen.queryByText("高级组件入口")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "下载更新" }));
     expect(window.hermesDesktop!.softwareUpdateDownload).toHaveBeenCalledOnce();
     expect(window.hermesDesktop!.softwareUpdateApply).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("高级更新选项"));
-    await act(async () => { screen.getByText("高级更新选项").closest("details")!.open = true; fireEvent(screen.getByText("高级更新选项").closest("details")!, new Event("toggle")); });
+    await act(async () => {
+      screen.getByText("高级更新选项").closest("details")!.open = true;
+      fireEvent(screen.getByText("高级更新选项").closest("details")!, new Event("toggle"));
+    });
     expect(screen.getByText("高级组件入口")).toBeTruthy();
   });
+
+  it("filters release history entries by category pill", async () => {
+    await mount();
+    fireEvent.click(screen.getByRole("button", { name: "修复" }));
+    expect(screen.getByText(/聊天时间线回合对齐/)).toBeTruthy();
+    expect(screen.queryByText(/Bot 模式、多智能体名册/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "全部" }));
+    expect(screen.getByText(/Bot 模式、多智能体名册/)).toBeTruthy();
+  });
+
   it("shows received bytes and cancellation while the footer shares progress", async () => {
     await mount();
     await update({ ...available, phase: "downloading", progress: 42, downloadedBytes: 4200, totalBytes: 10000 });
@@ -49,6 +100,7 @@ describe("consumer software updates", () => {
     fireEvent.click(screen.getByRole("button", { name: "取消下载" }));
     expect(window.hermesDesktop!.softwareUpdateCancel).toHaveBeenCalledOnce();
   });
+
   it("waits for running work and only offers apply after it finishes", async () => {
     await mount();
     await update({ ...available, phase: "waiting", activities: [{ id: "a", kind: "cron", sessionId: "job-a", pid: 42, started: null }] });
@@ -58,8 +110,13 @@ describe("consumer software updates", () => {
     expect(screen.getByRole("button", { name: "刷新界面并应用" })).toBeTruthy();
     expect(window.hermesDesktop!.softwareUpdateApply).not.toHaveBeenCalled();
   });
+
   it("keeps technical errors in advanced details and desktop version unchanged for components", async () => {
-    current = { ...available, phase: "error", error: { code: "verification_failed", message: "更新包验证未通过，请重新下载。", detail: "SHA256 expected 123" } };
+    current = {
+      ...available,
+      phase: "error",
+      error: { code: "verification_failed", message: "更新包验证未通过，请重新下载。", detail: "SHA256 expected 123" },
+    };
     acceptSoftwareUpdateState(current);
     await mount();
     expect(screen.queryByText(/SHA256 expected/)).toBeNull();

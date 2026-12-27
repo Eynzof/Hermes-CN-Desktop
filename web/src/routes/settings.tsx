@@ -7,6 +7,7 @@ import { useNavigate } from "react-router-dom";
 import {
   Activity,
   AlertTriangle,
+  ArrowUpRight,
   Bug,
   Building2,
   Cable,
@@ -65,7 +66,6 @@ import {
 import { playChime, shouldPlayFallbackSound } from "@/lib/notifications";
 import { openExternalUrl } from "@/lib/external-links";
 import { detectHostOS, runtime } from "@/lib/runtime";
-import { DESKTOP_UPDATE_DOWNLOAD_URL } from "@/lib/desktop-update";
 import { DESKTOP_VERSION, versionLabel } from "@/lib/build-info";
 import {
   approvalModeConfigValue,
@@ -84,6 +84,7 @@ import { CopyButton } from "@/components/ui/copy-button";
 import { TELEMETRY_PRIVACY_URL, TELEMETRY_SETTINGS_SUMMARY } from "@/lib/telemetry";
 import { DiagnosticCopyButton } from "@/components/ui/diagnostic-copy-button";
 import { useCommunityFeed } from "@/hooks/use-community-feed";
+import { useAboutConfig } from "@/hooks/use-about-config";
 import { BlobAvatar } from "@/components/bots/blob-avatar";
 import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
 import { WandermindsMark } from "@/components/brand/wanderminds-mark";
@@ -1551,6 +1552,8 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
   const { data: runtimeInfo } = useRuntimeInfo();
   // Join entries follow hermesagent.org.cn/groups (see lib/community-feed.ts).
   const community = useCommunityFeed();
+  // Cloud-configurable copy, business contact, services, legal links & footer.
+  const aboutConfig = useAboutConfig();
 
   // Developer mode ships enabled; the shortcut to open devtools follows the
   // platform's browser convention (registered in web/src/lib/tauri-bridge.ts).
@@ -1571,7 +1574,10 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
         <div className={s.aboutBrandIdentity}>
           <HermesLogoMark size={40} />
           <div className={s.aboutBrandCopy}>
-            <h3>Hermes Agent 中文社区桌面版</h3>
+            <h3>{aboutConfig.brand.title}</h3>
+            {aboutConfig.brand.summary ? (
+              <p className={s.aboutBrandSummary}>{aboutConfig.brand.summary}</p>
+            ) : null}
             <p className={s.aboutBrandMeta}>
               <span>界面 {uiVersion}</span>
               {kernelVersion ? (
@@ -1589,66 +1595,81 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
           <Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/updates"; }}>
             <RefreshCw size={12} />查看软件更新
           </Button>
-          <Button variant="outline" onClick={() => void openExternalUrl(DESKTOP_UPDATE_DOWNLOAD_URL)}>
-            <ExternalLinkIcon size={12} />去官网下载
+          <Button variant="outline" onClick={() => void openExternalUrl(aboutConfig.brand.downloadUrl)}>
+            <ExternalLinkIcon size={12} />{aboutConfig.brand.downloadButtonLabel}
           </Button>
         </div>
       </div>
 
+      {aboutConfig.announcement ? (
+        <div className={s.aboutAnnouncement} role="note">
+          <div className={s.aboutAnnouncementCopy}>
+            {aboutConfig.announcement.title ? <strong>{aboutConfig.announcement.title}</strong> : null}
+            <span>{aboutConfig.announcement.body}</span>
+          </div>
+          {aboutConfig.announcement.linkHref && aboutConfig.announcement.linkLabel ? (
+            <ExternalTextLink href={aboutConfig.announcement.linkHref}>
+              {aboutConfig.announcement.linkLabel}
+            </ExternalTextLink>
+          ) : null}
+        </div>
+      ) : null}
+
       <div className={s.aboutDebugGrid}>
-        <DebugCard icon={<Building2 size={16} />} title="商务合作、企业服务" sub="商业授权、私有化分发与企业级定制支持" wide>
+        <DebugCard
+          icon={<Building2 size={16} />}
+          title={aboutConfig.business.title}
+          sub={aboutConfig.business.subtitle}
+          wide
+        >
           <div className={s.businessContactLines}>
-            <ContactCopyLine label="电子邮箱" value="hello@wanderminds.ai" />
+            <ContactCopyLine
+              label={aboutConfig.business.contact.label}
+              value={aboutConfig.business.contact.value}
+            />
             <div className={s.enterpriseServicesBox}>
               <ul className={s.enterpriseServiceList}>
-                <li>
-                  <strong>企业商业授权</strong>
-                  <span>青岛万德缦思出具正规商业许可协议与增值税专用发票，含 12 个月全平台版本升级与安全兼容保障。</span>
-                </li>
-                <li>
-                  <strong>内网私有化分发</strong>
-                  <span>本地运行内核与数据主权保障，支持企业内网分发与自建更新源。</span>
-                </li>
-                <li>
-                  <strong>IM 集成与 FDE 定制落地</strong>
-                  <span>按需打通飞书 / 企业微信 / 钉钉工作流与内部业务系统，提供前线工程师（FDE）定制交付与专属技术支持。</span>
-                </li>
+                {aboutConfig.business.services.map((service) => (
+                  <li key={service.title}>
+                    <strong>{service.title}</strong>
+                    <span>{service.description}</span>
+                  </li>
+                ))}
               </ul>
               <div className={s.enterpriseServicesLinkRow}>
-                <ExternalTextLink href="https://hermesagent.org.cn/enterprise">
-                  查看企业服务与商业授权详情（hermesagent.org.cn/enterprise）
+                <ExternalTextLink href={aboutConfig.business.linkHref}>
+                  {aboutConfig.business.linkLabel}
                 </ExternalTextLink>
               </div>
             </div>
           </div>
         </DebugCard>
 
-        <DebugCard icon={<MessageCircle size={16} />} title="联系方式与社区" sub="社区入口、反馈渠道与开源仓库" wide>
+        <DebugCard
+          icon={<MessageCircle size={16} />}
+          title={aboutConfig.community.title}
+          sub={aboutConfig.community.subtitle}
+          wide
+        >
           <div className={s.contactLayout}>
             <div className={s.runtimeGrid}>
-              <ExternalLinkField label="官网" href="https://hermesagent.org.cn" text="hermesagent.org.cn" />
+              {aboutConfig.community.links.slice(0, 1).map((item) => (
+                <ExternalLinkField key={item.href} label={item.label} href={item.href} text={item.text} />
+              ))}
               <ExternalLinkField
                 label="社群"
                 href={community.groupsPageUrl}
                 text={community.groupsPageUrl.replace(/^https:\/\//, "")}
               />
-              <ExternalLinkField
-                label="桌面端仓库"
-                href="https://github.com/Eynzof/hermes-agent-cn-desktop"
-                text="github.com/Eynzof/hermes-agent-cn-desktop"
-              />
-              <ExternalLinkField
-                label="内核仓库"
-                href="https://github.com/Eynzof/hermes-agent-cn"
-                text="github.com/Eynzof/hermes-agent-cn"
-              />
-              <ContactField label="反馈">
-                <ExternalTextLink href="https://github.com/Eynzof/hermes-agent-cn-desktop/issues">
-                  界面问题或建议，请到桌面端仓库提交 issue
-                </ExternalTextLink>
-                <ExternalTextLink href="https://github.com/Eynzof/hermes-agent-cn/issues">
-                  内核问题或建议，请到内核仓库提交 issue
-                </ExternalTextLink>
+              {aboutConfig.community.links.slice(1).map((item) => (
+                <ExternalLinkField key={item.href} label={item.label} href={item.href} text={item.text} />
+              ))}
+              <ContactField label={aboutConfig.community.feedbackLabel}>
+                {aboutConfig.community.feedbackLinks.map((item) => (
+                  <ExternalTextLink key={item.href} href={item.href}>
+                    {item.text}
+                  </ExternalTextLink>
+                ))}
               </ContactField>
             </div>
             <div className={s.contactQrGroup}>
@@ -1701,22 +1722,46 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
         </DebugCard>
       </div>
 
+      <section className={s.legalSection} aria-labelledby="about-legal-heading">
+        <h3 id="about-legal-heading" className={s.legalSectionHeading}>
+          {aboutConfig.legal.title}
+        </h3>
+        <div className={s.legalCard}>
+          {aboutConfig.legal.items.map((item) => (
+            <a
+              key={item.id}
+              className={s.legalRow}
+              href={item.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(event) => {
+                event.preventDefault();
+                void openExternalUrl(item.href);
+              }}
+            >
+              <span className={s.legalRowLabel}>{item.label}</span>
+              <ArrowUpRight className={s.legalRowIcon} size={16} aria-hidden="true" />
+            </a>
+          ))}
+        </div>
+      </section>
+
       <footer className={s.wandermindsFooter}>
         <a
           className={s.wandermindsCredit}
-          href="https://wanderminds.ai"
+          href={aboutConfig.footer.creditHref}
           target="_blank"
           rel="noopener noreferrer"
           onClick={(event) => {
             event.preventDefault();
-            void openExternalUrl("https://wanderminds.ai");
+            void openExternalUrl(aboutConfig.footer.creditHref);
           }}
-          title="Wanderminds · wanderminds.ai"
+          title={aboutConfig.footer.creditTitle}
         >
-          <span className={s.wandermindsCreditLabel}>Designed by</span>
+          <span className={s.wandermindsCreditLabel}>{aboutConfig.footer.creditLabel}</span>
           <WandermindsMark className={s.wandermindsCreditLogo} />
         </a>
-        <p className={s.wandermindsCopyright}>© 2026 Wanderminds, LLC · All rights reserved</p>
+        <p className={s.wandermindsCopyright}>{aboutConfig.footer.copyright}</p>
       </footer>
     </div>
   );

@@ -8,11 +8,233 @@ import test from "node:test";
 
 const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8").replaceAll("\r\n", "\n");
 
-test("the customized NSIS template only changes process checks and guards the old uninstaller", () => {
+const UPSTREAM_REINSTALL_BLOCK = `; 4. Custom page to ask user if he wants to reinstall/uninstall
+;    only if a previous installation was detected
+Var ReinstallPageCheck
+Page custom PageReinstall PageLeaveReinstall
+Function PageReinstall
+  ; Uninstall previous WiX installation if exists.
+  ;
+  ; A WiX installer stores the installation info in registry
+  ; using a UUID and so we have to loop through all keys under
+  ; \`HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\`
+  ; and check if \`DisplayName\` and \`Publisher\` keys match \${PRODUCTNAME} and \${MANUFACTURER}
+  ;
+  ; This has a potential issue that there maybe another installation that matches
+  ; our \${PRODUCTNAME} and \${MANUFACTURER} but wasn't installed by our WiX installer,
+  ; however, this should be fine since the user will have to confirm the uninstallation
+  ; and they can chose to abort it if doesn't make sense.
+  StrCpy $0 0
+  wix_loop:
+    EnumRegKey $1 HKLM "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall" $0
+    StrCmp $1 "" wix_loop_done ; Exit loop if there is no more keys to loop on
+    IntOp $0 $0 + 1
+    ReadRegStr $R0 HKLM "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\$1" "DisplayName"
+    ReadRegStr $R1 HKLM "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\$1" "Publisher"
+    StrCmp "$R0$R1" "\${PRODUCTNAME}\${MANUFACTURER}" 0 wix_loop
+    ReadRegStr $R0 HKLM "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\$1" "UninstallString"
+    \${StrCase} $R1 $R0 "L"
+    \${StrLoc} $R0 $R1 "msiexec" ">"
+    StrCmp $R0 0 0 wix_loop_done
+    StrCpy $WixMode 1
+    StrCpy $R6 "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\$1"
+    Goto compare_version
+  wix_loop_done:
+
+  ; Check if there is an existing installation, if not, abort the reinstall page
+  ReadRegStr $R0 SHCTX "\${UNINSTKEY}" ""
+  ReadRegStr $R1 SHCTX "\${UNINSTKEY}" "UninstallString"
+  \${IfThen} "$R0$R1" == "" \${|} Abort \${|}
+
+  ; Compare this installar version with the existing installation
+  ; and modify the messages presented to the user accordingly
+  compare_version:
+  StrCpy $R4 "$(older)"
+  \${If} $WixMode = 1
+    ReadRegStr $R0 HKLM "$R6" "DisplayVersion"
+  \${Else}
+    ReadRegStr $R0 SHCTX "\${UNINSTKEY}" "DisplayVersion"
+  \${EndIf}
+  \${IfThen} $R0 == "" \${|} StrCpy $R4 "$(unknown)" \${|}
+
+  nsis_tauri_utils::SemverCompare "\${VERSION}" $R0
+  Pop $R0
+  ; Reinstalling the same version
+  \${If} $R0 = 0
+    StrCpy $R1 "$(alreadyInstalledLong)"
+    StrCpy $R2 "$(addOrReinstall)"
+    StrCpy $R3 "$(uninstallApp)"
+    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(chooseMaintenanceOption)"
+  ; Upgrading
+  \${ElseIf} $R0 = 1
+    StrCpy $R1 "$(olderOrUnknownVersionInstalled)"
+    StrCpy $R2 "$(uninstallBeforeInstalling)"
+    StrCpy $R3 "$(dontUninstall)"
+    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(choowHowToInstall)"
+  ; Downgrading
+  \${ElseIf} $R0 = -1
+    StrCpy $R1 "$(newerVersionInstalled)"
+    StrCpy $R2 "$(uninstallBeforeInstalling)"
+    !if "\${ALLOWDOWNGRADES}" == "true"
+      StrCpy $R3 "$(dontUninstall)"
+    !else
+      StrCpy $R3 "$(dontUninstallDowngrade)"
+    !endif
+    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(choowHowToInstall)"
+  \${Else}
+    Abort
+  \${EndIf}
+
+  ; Skip showing the page if passive
+  ;
+  ; Note that we don't call this earlier at the begining
+  ; of this function because we need to populate some variables
+  ; related to current installed version if detected and whether
+  ; we are downgrading or not.
+  \${If} $PassiveMode = 1
+    Call PageLeaveReinstall
+  \${Else}
+    nsDialogs::Create 1018
+    Pop $R4
+    \${IfThen} $(^RTL) = 1 \${|} nsDialogs::SetRTL $(^RTL) \${|}
+
+    \${NSD_CreateLabel} 0 0 100% 24u $R1
+    Pop $R1
+
+    \${NSD_CreateRadioButton} 30u 50u -30u 8u $R2
+    Pop $R2
+    \${NSD_OnClick} $R2 PageReinstallUpdateSelection
+
+    \${NSD_CreateRadioButton} 30u 70u -30u 8u $R3
+    Pop $R3
+    ; Disable this radio button if downgrading and downgrades are disabled
+    !if "\${ALLOWDOWNGRADES}" == "false"
+      \${IfThen} $R0 = -1 \${|} EnableWindow $R3 0 \${|}
+    !endif
+    \${NSD_OnClick} $R3 PageReinstallUpdateSelection
+
+    ; Check the first radio button if this the first time
+    ; we enter this page or if the second button wasn't
+    ; selected the last time we were on this page
+    \${If} $ReinstallPageCheck <> 2
+      SendMessage $R2 \${BM_SETCHECK} \${BST_CHECKED} 0
+    \${Else}
+      SendMessage $R3 \${BM_SETCHECK} \${BST_CHECKED} 0
+    \${EndIf}
+
+    \${NSD_SetFocus} $R2
+    nsDialogs::Show
+  \${EndIf}
+FunctionEnd
+Function PageReinstallUpdateSelection
+  \${NSD_GetState} $R2 $R1
+  \${If} $R1 == \${BST_CHECKED}
+    StrCpy $ReinstallPageCheck 1
+  \${Else}
+    StrCpy $ReinstallPageCheck 2
+  \${EndIf}
+FunctionEnd
+Function PageLeaveReinstall
+  \${NSD_GetState} $R2 $R1
+
+  ; If migrating from Wix, always uninstall
+  \${If} $WixMode = 1
+    Goto reinst_uninstall
+  \${EndIf}
+
+  ; In update mode, always proceeds without uninstalling
+  \${If} $UpdateMode = 1
+    Goto reinst_done
+  \${EndIf}
+
+  ; $R0 holds whether same(0)/upgrading(1)/downgrading(-1) version
+  ; $R1 holds the radio buttons state:
+  ;   1 => first choice was selected
+  ;   0 => second choice was selected
+  \${If} $R0 = 0 ; Same version, proceed
+    \${If} $R1 = 1              ; User chose to add/reinstall
+      Goto reinst_done
+    \${Else}                    ; User chose to uninstall
+      Goto reinst_uninstall
+    \${EndIf}
+  \${ElseIf} $R0 = 1 ; Upgrading
+    \${If} $R1 = 1              ; User chose to uninstall
+      Goto reinst_uninstall
+    \${Else}
+      Goto reinst_done         ; User chose NOT to uninstall
+    \${EndIf}
+  \${ElseIf} $R0 = -1 ; Downgrading
+    \${If} $R1 = 1              ; User chose to uninstall
+      Goto reinst_uninstall
+    \${Else}
+      Goto reinst_done         ; User chose NOT to uninstall
+    \${EndIf}
+  \${EndIf}`;
+
+const UPSTREAM_UNCONFIRM_BLOCK = `; Uninstaller Pages
+; 1. Confirm uninstall page
+Var DeleteAppDataCheckbox
+Var DeleteAppDataCheckboxState
+!define /ifndef WS_EX_LAYOUTRTL         0x00400000
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
+Function un.ConfirmShow ; Add add a \`Delete app data\` check box
+  ; $1 inner dialog HWND
+  ; $2 window DPI
+  ; $3 style
+  ; $4 x
+  ; $5 y
+  ; $6 width
+  ; $7 height
+  FindWindow $1 "#32770" "" $HWNDPARENT ; Find inner dialog
+  System::Call "user32::GetDpiForWindow(p r1) i .r2"
+  \${If} $(^RTL) = 1
+    StrCpy $3 "\${__NSD_CheckBox_EXSTYLE} | \${WS_EX_LAYOUTRTL}"
+    IntOp $4 50 * $2
+  \${Else}
+    StrCpy $3 "\${__NSD_CheckBox_EXSTYLE}"
+    IntOp $4 0 * $2
+  \${EndIf}
+  IntOp $5 100 * $2
+  IntOp $6 400 * $2
+  IntOp $7 25 * $2
+  IntOp $4 $4 / 96
+  IntOp $5 $5 / 96
+  IntOp $6 $6 / 96
+  IntOp $7 $7 / 96
+  System::Call 'user32::CreateWindowEx(i r3, w "\${__NSD_CheckBox_CLASS}", w "$(deleteAppData)", i \${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
+  Pop $DeleteAppDataCheckbox
+  SendMessage $HWNDPARENT \${WM_GETFONT} 0 0 $1
+  SendMessage $DeleteAppDataCheckbox \${WM_SETFONT} $1 1
+FunctionEnd
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
+Function un.ConfirmLeave
+  SendMessage $DeleteAppDataCheckbox \${BM_GETCHECK} 0 0 $DeleteAppDataCheckboxState
+FunctionEnd`;
+
+test("the customized NSIS template only changes process checks, uninstaller handoff guard, and data-safe upgrade/uninstall pages", () => {
   const config = JSON.parse(read("../tauri.conf.json"));
   assert.equal(config.bundle.windows.nsis.installMode, "currentUser");
   const file = "../" + config.bundle.windows.nsis.template;
   let upstream = read(file);
+
+  const reinstallStart = upstream.indexOf("; 4. Custom page to ask user whether to preserve user data (default) or clean install");
+  const reinstallEnd = upstream.indexOf("\n\n  reinst_uninstall:");
+  assert.ok(reinstallStart >= 0 && reinstallEnd > reinstallStart, "customized PageReinstall/PageLeaveReinstall block");
+  upstream = upstream.slice(0, reinstallStart) + UPSTREAM_REINSTALL_BLOCK + upstream.slice(reinstallEnd);
+
+  const unconfirmStart = upstream.indexOf("; Uninstaller Pages\n; 1. Confirm uninstall page\nVar DeleteAppDataCheckbox");
+  const unconfirmEnd = upstream.indexOf("\n!define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive");
+  assert.ok(unconfirmStart >= 0 && unconfirmEnd > unconfirmStart, "customized un.ConfirmShow/un.ConfirmLeave block");
+  upstream = upstream.slice(0, unconfirmStart) + UPSTREAM_UNCONFIRM_BLOCK + upstream.slice(unconfirmEnd);
+
+  const onInitPrefix = "Function .onInit\n  StrCpy $WipeUserDataOnInstall 0\n\n";
+  assert.ok(upstream.includes(onInitPrefix), ".onInit initializes WipeUserDataOnInstall to 0");
+  upstream = upstream.replace(onInitPrefix, "Function .onInit\n");
+
+  const unOnInitPrefix = "Function un.onInit\n  StrCpy $DeleteAppDataCheckboxState 0\n\n";
+  assert.ok(upstream.includes(unOnInitPrefix), "un.onInit initializes DeleteAppDataCheckboxState to 0");
+  upstream = upstream.replace(unOnInitPrefix, "Function un.onInit\n");
+
   for (const operation of ["INSTALL", "UNINSTALL"]) {
     const hook = "NSIS_HOOK_PRE" + operation;
     const block = `  !ifmacrodef ${hook}\n    !insertmacro ${hook}\n  !endif`;
@@ -28,6 +250,86 @@ test("the customized NSIS template only changes process checks and guards the ol
   const digest = createHash("sha256").update(upstream).digest("hex");
   assert.equal(digest, "ee84148e405adc4d736a46456dd8345a644751bd1f28a335dd7fd833a32d7c3e");
   assert.match(read("../pnpm-lock.yaml"), /'@tauri-apps\/cli':\s+specifier: [^\n]+\s+version: 2\.11\.1\b/);
+});
+
+test("upgrading and reinstalling default to preserving user data and never pre-select wiping data", () => {
+  const nsi = read("../installer/nsis/installer.nsi");
+  const lang = read("../installer/nsis/SimpChinese.nsh");
+  const pageReinstall = nsi.split("Function PageReinstall\n")[1].split("\nFunctionEnd")[0];
+  const pageLeave = nsi.split("Function PageLeaveReinstall\n")[1].split("\nFunctionEnd")[0];
+
+  // Upgrade & reinstall map Radio 1 to preserve data and Radio 2 to destructive clean install.
+  assert.match(pageReinstall, /\$\{If\} \$R0 = 0[\s\S]*?StrCpy \$R2 "\$\(keepUserDataReinstall\)"[\s\S]*?StrCpy \$R3 "\$\(cleanInstallWipeData\)"/);
+  assert.match(pageReinstall, /\$\{ElseIf\} \$R0 = 1[\s\S]*?StrCpy \$R2 "\$\(keepUserDataUpgrade\)"[\s\S]*?StrCpy \$R3 "\$\(cleanInstallWipeData\)"/);
+
+  // Default state checks ReinstallKeepRadio, explicitly unchecks ReinstallCleanRadio, and hides the red warning.
+  assert.match(
+    pageReinstall,
+    /\$\{If\} \$ReinstallPageCheck <> 2\n\s+StrCpy \$ReinstallPageCheck 1\n\s+StrCpy \$WipeUserDataOnInstall 0\n\s+SendMessage \$ReinstallKeepRadio \$\{BM_SETCHECK\} \$\{BST_CHECKED\} 0\n\s+SendMessage \$ReinstallCleanRadio \$\{BM_SETCHECK\} \$\{BST_UNCHECKED\} 0\n\s+ShowWindow \$ReinstallWipeWarnLabel \$\{SW_HIDE\}\n\s+\$\{NSD_SetFocus\} \$ReinstallKeepRadio/,
+  );
+
+  // PageLeaveReinstall defaults to in-place upgrade without uninstalling or wiping data.
+  assert.match(pageLeave, /StrCpy \$WipeUserDataOnInstall 0/);
+  assert.match(pageLeave, /\$\{If\} \$UpdateMode = 1\n\s+\$\{OrIf\} \$PassiveMode = 1\n\s+Goto reinst_done/);
+  assert.match(
+    pageLeave,
+    /\$\{If\} \$R0 = 0\n\s+\$\{OrIf\} \$R0 = 1\n\s+\$\{If\} \$R1 == \$\{BST_CHECKED\}\n\s+MessageBox MB_ICONEXCLAMATION\|MB_YESNO\|MB_DEFBUTTON2 "\$\(confirmWipeUserData\)" IDYES \+2\n\s+Abort\n\s+StrCpy \$WipeUserDataOnInstall 1\n\s+\$\{EndIf\}\n\s+Goto reinst_done/,
+  );
+
+  // Copy clearly explains what is preserved by default and marks clean install as dangerous.
+  assert.match(lang, /LangString keepUserDataUpgrade \$\{LANG_SIMPCHINESE\} "保留原有用户数据（推荐）"/);
+  assert.match(lang, /LangString keepUserDataDetail \$\{LANG_SIMPCHINESE\} ".*对话记录.*记忆.*模型\/IM 配置.*技能.*工作区.*"/);
+  assert.match(lang, /LangString cleanInstallWipeData \$\{LANG_SIMPCHINESE\} "全新安装 \/ 清除原有用户数据（危险）"/);
+});
+
+test("selecting clean install shows a red 0xCC0000 warning and requires MB_DEFBUTTON2 secondary confirmation", () => {
+  const nsi = read("../installer/nsis/installer.nsi");
+  const lang = read("../installer/nsis/SimpChinese.nsh");
+  const pageReinstall = nsi.split("Function PageReinstall\n")[1].split("\nFunctionEnd")[0];
+  const updateSel = nsi.split("Function PageReinstallUpdateSelection\n")[1].split("\nFunctionEnd")[0];
+
+  assert.match(pageReinstall, /\$\{NSD_CreateLabel\}[^\n]+"\$\(wipeUserDataWarning\)"\n\s+Pop \$ReinstallWipeWarnLabel\n\s+SetCtlColors \$ReinstallWipeWarnLabel 0xCC0000 transparent/);
+  assert.match(updateSel, /\$\{NSD_GetState\} \$ReinstallCleanRadio \$R1/);
+  assert.match(updateSel, /ShowWindow \$ReinstallWipeWarnLabel \$\{SW_SHOW\}/);
+  assert.match(updateSel, /StrCpy \$WipeUserDataOnInstall 0\n\s+ShowWindow \$ReinstallWipeWarnLabel \$\{SW_HIDE\}/);
+
+  assert.match(
+    lang,
+    /LangString wipeUserDataWarning \$\{LANG_SIMPCHINESE\} "⚠️ 危险操作：此选项将永久删除你原有的全部对话记录、记忆、API 密钥与个人配置，且无法恢复！"/,
+  );
+  assert.match(lang, /LangString confirmWipeUserData \$\{LANG_SIMPCHINESE\} ".*危险操作二次确认.*永久删除.*无法恢复.*"/);
+});
+
+test("uninstaller defaults to keeping user data, renders red warning, requires MB_DEFBUTTON2 confirmation, and removes default-YES data wipe prompt", () => {
+  const nsi = read("../installer/nsis/installer.nsi");
+  const hooks = read("../installer/nsis/hooks.nsh");
+  const unShow = nsi.split("Function un.ConfirmShow")[1].split("\nFunctionEnd")[0];
+  const unLeave = nsi.split("Function un.ConfirmLeave\n")[1].split("\nFunctionEnd")[0];
+  const preUninstall = hooks.split("!macro NSIS_HOOK_PREUNINSTALL\n")[1].split("!macroend")[0];
+  const wipeMacro = hooks.split("!macro WipeHermesUserDataIfConfirmed\n")[1].split("!macroend")[0];
+
+  assert.match(unShow, /SendMessage \$DeleteAppDataCheckbox \$\{BM_SETCHECK\} \$\{BST_UNCHECKED\} 0/);
+  assert.match(unShow, /SetCtlColors \$DeleteAppDataWarnLabel 0xCC0000 transparent/);
+  assert.match(
+    unLeave,
+    /SendMessage \$DeleteAppDataCheckbox \$\{BM_GETCHECK\} 0 0 \$DeleteAppDataCheckboxState\n\s+\$\{If\} \$DeleteAppDataCheckboxState == \$\{BST_CHECKED\}\n\s+MessageBox MB_ICONEXCLAMATION\|MB_YESNO\|MB_DEFBUTTON2 "\$\(confirmWipeUserDataUninstall\)" IDYES \+2\n\s+Abort\n\s+\$\{EndIf\}/,
+  );
+
+  // Old unsafe MessageBox MB_YESNO (defaulting to YES) must be gone from NSIS_HOOK_PREUNINSTALL.
+  assert.doesNotMatch(preUninstall, /MessageBox\s+MB_YESNO/);
+  assert.match(
+    preUninstall,
+    /\$\{IfNot\} \$\{Silent\}\n\s+\$\{AndIf\} \$DeleteAppDataCheckboxState = 1\n\s+\$\{AndIf\} \$UpdateMode <> 1\n\s+\$\{AndIf\} \$PassiveMode <> 1\n\s+IfFileExists "\$INSTDIR\\data\\\*.\*" 0 hermes_keep_userdata\n\s+RMDir \/r "\$INSTDIR\\data"/,
+  );
+
+  // Install-time wipe is strictly gated on explicit opt-in and forbidden in silent/passive/update runs.
+  assert.match(
+    wipeMacro,
+    /\$\{IfNot\} \$\{Silent\}\n\s+\$\{AndIf\} \$WipeUserDataOnInstall = 1\n\s+\$\{AndIf\} \$UpdateMode <> 1\n\s+\$\{AndIf\} \$PassiveMode <> 1/,
+  );
+  assert.match(wipeMacro, /RMDir \/r "\$INSTDIR\\data"/);
+  assert.match(wipeMacro, /RMDir \/r "\$APPDATA\\\$\{BUNDLEID\}"/);
+  assert.match(wipeMacro, /RMDir \/r "\$LOCALAPPDATA\\\$\{BUNDLEID\}"/);
 });
 
 test("an absent legacy digest does not become an ExecWait failure", () => {
