@@ -116,7 +116,7 @@ export async function fetchRemoteProviderCatalog(url: string): Promise<ProviderC
     headers: { Accept: "application/json" },
   });
   if (!data || !Array.isArray(data.providers)) {
-    throw new Error("Provider catalog response is invalid.");
+    throw new Error("服务商目录响应格式无效。");
   }
   return {
     version: typeof data.version === "string" ? data.version : "remote",

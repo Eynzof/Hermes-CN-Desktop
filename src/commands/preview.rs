@@ -189,15 +189,10 @@ fn resolve_within_boundary(root: &str, path: &str, home: Option<PathBuf>) -> App
     };
     let boundary = root_boundary
         .or_else(|| home.and_then(|h| h.canonicalize().ok()))
-        .ok_or_else(|| {
-            AppError::FileError(
-                "Workspace root is not accessible and no home directory could be resolved"
-                    .to_string(),
-            )
-        })?;
+        .ok_or_else(|| AppError::FileError("工作区根目录不可访问，且无法解析主目录".to_string()))?;
     if !real.starts_with(&boundary) {
         return Err(AppError::OriginViolation(format!(
-            "Path escapes workspace: {}",
+            "路径超出当前工作区范围：{}",
             real.display()
         )));
     }
@@ -214,17 +209,17 @@ fn resolve_within_boundary(root: &str, path: &str, home: Option<PathBuf>) -> App
 fn resolve_within_root_strict(root: &str, path: &str) -> AppResult<PathBuf> {
     let raw = path.trim();
     if raw.is_empty() {
-        return Err(AppError::InvalidRequest("Empty path".to_string()));
+        return Err(AppError::InvalidRequest("路径不能为空".to_string()));
     }
     let root = root.trim();
     if root.is_empty() {
         return Err(AppError::InvalidRequest(
-            "Write requires a workspace root".to_string(),
+            "写入文件前需要先指定工作区根目录".to_string(),
         ));
     }
     let root_real = PathBuf::from(root)
         .canonicalize()
-        .map_err(|e| AppError::FileError(format!("Workspace root not accessible: {e}")))?;
+        .map_err(|e| AppError::FileError(format!("工作区根目录不可访问：{e}")))?;
 
     let candidate = {
         let pb = PathBuf::from(raw);
@@ -236,10 +231,10 @@ fn resolve_within_root_strict(root: &str, path: &str) -> AppResult<PathBuf> {
     };
     let real = candidate
         .canonicalize()
-        .map_err(|e| AppError::FileError(format!("Path not accessible: {e}")))?;
+        .map_err(|e| AppError::FileError(format!("路径不可访问：{e}")))?;
     if !real.starts_with(&root_real) {
         return Err(AppError::OriginViolation(format!(
-            "Path escapes workspace: {}",
+            "路径超出当前工作区范围：{}",
             real.display()
         )));
     }
@@ -299,16 +294,16 @@ fn decode_file_url_path(raw: &str) -> AppResult<PathBuf> {
 fn read_file_data_url_impl(path: &str) -> AppResult<String> {
     let raw = path.trim();
     if raw.is_empty() {
-        return Err(AppError::InvalidRequest("Path is required".to_string()));
+        return Err(AppError::InvalidRequest("路径不能为空".to_string()));
     }
     let resolved = decode_file_url_path(raw)?.canonicalize()?;
     let meta = fs::metadata(&resolved)?;
     if !meta.is_file() {
-        return Err(AppError::FileError("Not a regular file".to_string()));
+        return Err(AppError::FileError("目标不是普通文件".to_string()));
     }
     if meta.len() > FILE_DATA_URL_MAX_BYTES {
         return Err(AppError::InvalidRequest(format!(
-            "file is too large ({} bytes; limit {} bytes)",
+            "文件过大（{} 字节，上限 {} 字节）",
             meta.len(),
             FILE_DATA_URL_MAX_BYTES
         )));
@@ -435,26 +430,28 @@ pub fn read_file_data_url(
 /// the caller's job (re-read + compare before save).
 fn write_file_text(root: &str, path: &str, content: &str) -> AppResult<WriteWorkspaceFileResult> {
     if content.len() > TEXT_WRITE_MAX_BYTES {
-        return Err(AppError::InvalidRequest("Content too large".to_string()));
+        return Err(AppError::InvalidRequest(
+            "文件内容过大，无法保存".to_string(),
+        ));
     }
     let resolved = resolve_within_root_strict(root, path)?;
     let meta = fs::metadata(&resolved)?;
     if !meta.is_file() {
-        return Err(AppError::FileError("Not a regular file".to_string()));
+        return Err(AppError::FileError("目标不是普通文件".to_string()));
     }
 
     let dir = resolved
         .parent()
-        .ok_or_else(|| AppError::FileError("No parent directory".to_string()))?;
+        .ok_or_else(|| AppError::FileError("找不到目标文件的父目录".to_string()))?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)
-        .map_err(|e| AppError::FileError(format!("Failed to create temp file: {e}")))?;
+        .map_err(|e| AppError::FileError(format!("创建临时文件失败：{e}")))?;
     io::Write::write_all(&mut tmp, content.as_bytes())?;
     tmp.as_file().sync_all()?;
     // NamedTempFile creates 0600 on Unix; carry the original mode over so the
     // rename doesn't silently tighten (or loosen) the file's permissions.
     tmp.as_file().set_permissions(meta.permissions())?;
     tmp.persist(&resolved)
-        .map_err(|e| AppError::FileError(format!("Failed to replace file: {e}")))?;
+        .map_err(|e| AppError::FileError(format!("替换目标文件失败：{e}")))?;
     Ok(WriteWorkspaceFileResult {
         path: resolved.to_string_lossy().to_string(),
     })

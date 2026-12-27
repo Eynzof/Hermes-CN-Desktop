@@ -190,9 +190,7 @@ pub async fn runtime_install_update(
         let resource_dir = app.path().resource_dir().ok();
         if let Err(error) = runtime::sync_runtime_resources_if_available(resource_dir.as_deref()) {
             result.ok = false;
-            result.error = Some(format!(
-                "Runtime installed, but bundled resource sync failed: {error}"
-            ));
+            result.error = Some(format!("内核已安装，但同步内置资源失败：{error}"));
         }
     }
     if !result.ok {
@@ -209,10 +207,7 @@ pub async fn runtime_install_update(
             ok: false,
             installed: result.installed,
             previous: result.previous,
-            error: Some(format!(
-                "Runtime installed, but dashboard restart failed: {}",
-                e
-            )),
+            error: Some(format!("内核已安装，但重启服务失败：{}", e)),
         });
     }
 
@@ -987,10 +982,7 @@ pub async fn runtime_rollback(
             ok: false,
             installed: result.installed,
             previous: result.previous,
-            error: Some(format!(
-                "Runtime rolled back, but dashboard restart failed: {}",
-                e
-            )),
+            error: Some(format!("内核已回滚，但重启服务失败：{}", e)),
         });
     }
 

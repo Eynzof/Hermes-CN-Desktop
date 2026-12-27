@@ -160,7 +160,7 @@ export function SkillsSection() {
 
   if (isLoading) return <LoadingState variant="block" label="正在加载技能…" />;
   if (isError) {
-    const message = error instanceof Error ? error.message : "unknown error";
+    const message = error instanceof Error ? error.message : "未知错误";
     return (
       <div>
         <div className={s.sectionTitleRow}>{refreshButton}</div>

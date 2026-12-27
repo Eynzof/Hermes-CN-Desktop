@@ -670,7 +670,7 @@ function CreateJobPanel(props: CreateJobPanelProps) {
       </div>
       <div className={s.formGrid}>
         <label className={s.field}>
-          <span>Profile</span>
+          <span>档案</span>
           <Select disabled={props.editing} value={props.profile || props.activeProfile} onChange={(event) => props.onProfile(event.target.value)}>
             {profileOptions.map((profile) => <option key={profile} value={profile}>{profile}</option>)}
           </Select>
@@ -758,7 +758,7 @@ function JobDetail({ job, busy, onPauseResume, onTrigger, onDelete, onEdit }: Jo
 
       <div className={s.detailGrid}>
         <div className={s.detailItem}><span>运行环境</span><strong>本地</strong></div>
-        <div className={s.detailItem}><span>Profile</span><strong>{cronJobProfile(job)}</strong></div>
+        <div className={s.detailItem}><span>档案</span><strong>{cronJobProfile(job)}</strong></div>
         <div className={s.detailItem}><span>发送目标</span><strong>{deliveryLabel(text(job.deliver))}</strong></div>
         <div className={s.detailItem}><span>任务 ID</span><strong>{job.id}</strong></div>
       </div>

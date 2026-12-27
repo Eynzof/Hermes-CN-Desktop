@@ -154,11 +154,11 @@ function HindsightStatus({ status }: { status: MemoryProviderRuntimeStatusRespon
   return (
     <div className={s.monitorStack}>
       <div className={s.metricGrid}>
-        <Metric label="Facts" value={stats.total_nodes ?? asRecord(details.bank).fact_count ?? 0} />
-        <Metric label="Documents" value={stats.total_documents ?? 0} />
-        <Metric label="Observations" value={stats.total_observations ?? 0} />
-        <Metric label="Pending" value={numericValue(stats.pending_operations) + numericValue(stats.pending_consolidation)} />
-        <Metric label="Failed" value={numericValue(stats.failed_operations) + numericValue(stats.failed_consolidation)} />
+        <Metric label="事实" value={stats.total_nodes ?? asRecord(details.bank).fact_count ?? 0} />
+        <Metric label="文档" value={stats.total_documents ?? 0} />
+        <Metric label="观察记录" value={stats.total_observations ?? 0} />
+        <Metric label="待处理" value={numericValue(stats.pending_operations) + numericValue(stats.pending_consolidation)} />
+        <Metric label="失败" value={numericValue(stats.failed_operations) + numericValue(stats.failed_consolidation)} />
       </div>
 
       <div className={s.monitorGrid}>
@@ -220,10 +220,10 @@ export function MemoryProviderStatus({ provider, status, loading, refreshing, on
 
       {status && (
         <div className={s.connectionStrip}>
-          <span><strong>Endpoint</strong>{status.endpoint || "未配置"}</span>
+          <span><strong>服务地址</strong>{status.endpoint || "未配置"}</span>
           <span><strong>版本</strong>{status.version || "未返回"}</span>
-          {status.details?.kind === "openviking" && <span><strong>Auth</strong>{status.details.auth_mode || "未返回"}</span>}
-          {status.details?.kind === "hindsight" && <span><strong>Mode</strong>{status.details.mode || "未返回"}</span>}
+          {status.details?.kind === "openviking" && <span><strong>认证方式</strong>{status.details.auth_mode || "未返回"}</span>}
+          {status.details?.kind === "hindsight" && <span><strong>运行模式</strong>{status.details.mode || "未返回"}</span>}
         </div>
       )}
 

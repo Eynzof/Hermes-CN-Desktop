@@ -1753,7 +1753,7 @@ pub async fn check_runtime_update() -> RuntimeUpdateCheckResult {
                 update_available: false,
                 current_runtime_version: None,
                 manifest: None,
-                error: Some("Runtime update manifest URL is not configured".to_string()),
+                error: Some("尚未配置内置内核更新清单地址".to_string()),
             };
         }
     };
@@ -1875,8 +1875,7 @@ fn signature_payload(manifest: &RuntimeUpdateManifest) -> Vec<u8> {
 }
 
 fn verify_signature(manifest: &RuntimeUpdateManifest) -> Result<(), String> {
-    let public_key_pem =
-        configured_public_key().ok_or("Runtime update public key is not configured")?;
+    let public_key_pem = configured_public_key().ok_or("尚未配置内置内核更新公钥")?;
     verify_signature_with_key(manifest, &public_key_pem)
 }
 
@@ -1903,7 +1902,7 @@ pub(crate) fn verify_payload_signature(
         Signature::from_slice(&sig_bytes).map_err(|e| format!("Invalid signature: {}", e))?;
 
     key.verify_strict(payload, &signature)
-        .map_err(|_| "Signature verification failed".to_string())
+        .map_err(|_| "更新包签名校验失败".to_string())
 }
 
 fn verify_signature_with_key(
@@ -2704,7 +2703,7 @@ pub async fn prepare_runtime_update(resolved: &RuntimeUpdateManifest) -> Result<
     prepare_runtime_cache_target(&path)?;
     fs::write(&path, bytes).map_err(|e| e.to_string())?;
     if file_sha256(&path).as_deref() != Some(&resolved.sha256.to_lowercase()) {
-        return Err("SHA-256 mismatch: 内核更新包校验失败".into());
+        return Err("SHA-256 校验失败：内核更新包完整性校验未通过".into());
     }
     Ok(())
 }
@@ -4454,7 +4453,7 @@ mod tests {
         sign_manifest(&key, &mut m);
         m.runtime_version = "9.9.9-cn.1".to_string();
         let err = verify_signature_with_key(&m, &pem).unwrap_err();
-        assert!(err.contains("Signature verification failed"));
+        assert!(err.contains("签名"));
     }
 
     #[test]

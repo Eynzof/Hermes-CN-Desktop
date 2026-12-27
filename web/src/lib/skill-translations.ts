@@ -19,24 +19,34 @@ export interface SkillTranslation {
 export const categoryTranslations: Record<string, string> = {
   apple: "苹果生态",
   "autonomous-ai-agents": "自治 Agent",
+  blockchain: "区块链",
+  communication: "通讯协作",
   creative: "创意制作",
   "data-science": "数据科学",
+  desktop: "桌面操控",
   devops: "运维 / DevOps",
+  dogfood: "产品自测",
   email: "邮件",
+  finance: "金融财务",
   gaming: "游戏",
   github: "GitHub",
+  health: "健康",
   leisure: "生活",
   mcp: "MCP",
   media: "音视频",
   mlops: "ML 运维",
   "note-taking": "笔记",
+  payments: "支付",
   productivity: "效率工具",
   "red-teaming": "红队 / 越狱",
   research: "研究 / 资料",
+  security: "安全",
   "smart-home": "智能家居",
   "social-media": "社交媒体",
   "software-development": "软件开发",
   testing: "测试",
+  web: "网页与抓取",
+  "web-development": "Web 开发",
   other: "其他",
 };
 
@@ -63,6 +73,10 @@ export const skillTranslations: Record<string, SkillTranslation> = {
   "claude-code": {
     displayName: "Claude Code 代写",
     description: "委托 Claude Code CLI 完成代码任务（功能开发、PR）。",
+  },
+  "computer-use": {
+    displayName: "桌面操控（Computer Use）",
+    description: "在后台直接操控桌面应用与界面，不抢占光标或焦点，遇到关键信号时再提醒用户。",
   },
   codex: {
     displayName: "Codex 代写",
@@ -178,12 +192,20 @@ export const skillTranslations: Record<string, SkillTranslation> = {
     displayName: "看板工作者",
     description: "Hermes Kanban worker 的常见坑、示例与边界场景。",
   },
+  "sdlc-review": {
+    displayName: "看板交付评审（SDLC）",
+    description: "独立核验看板交付成果与测试证据，决定通过、退回修改或升级处理。",
+  },
   "webhook-subscriptions": {
     displayName: "Webhook 订阅",
     description: "为外部系统配置 / 调试 webhook 订阅。",
   },
 
   // —— email ——
+  "email-inbox-triage": {
+    displayName: "收件箱分诊与起草",
+    description: "按优先级梳理邮件会话，筛出需要关注的事项并安全起草回复草稿。",
+  },
   himalaya: {
     displayName: "Himalaya 邮件",
     description: "用 Himalaya CLI 在终端收发 IMAP / SMTP 邮件。",
@@ -200,6 +222,10 @@ export const skillTranslations: Record<string, SkillTranslation> = {
   },
 
   // —— github ——
+  github: {
+    displayName: "GitHub 工作流",
+    description: "通过 gh CLI 一站式处理 GitHub 鉴权、Issue、PR 生命周期、代码审查与仓库管理。",
+  },
   "codebase-inspection": {
     displayName: "代码库审查",
     description: "用 pygount 检查代码库：行数、语言占比、复杂度。",
@@ -368,6 +394,10 @@ export const skillTranslations: Record<string, SkillTranslation> = {
     displayName: "产物库发布规范",
     description: "发布、版本管理与增量编辑 HTML 页面、Markdown 报告、幻灯片、SVG 与文件包到产物库。",
   },
+  "document-to-action-items": {
+    displayName: "文档待办提取",
+    description: "从合同、报告等文档中提取带出处的义务条款、截止日期与可执行待办事项。",
+  },
   "google-workspace": {
     displayName: "Google Workspace",
     description: "通过 gws CLI 或 Python 调用 Gmail、Calendar、Drive、Docs、Sheets。",
@@ -379,6 +409,14 @@ export const skillTranslations: Record<string, SkillTranslation> = {
   maps: {
     displayName: "地图",
     description: "地图查询、路径规划、地理编码。",
+  },
+  "meeting-action-items": {
+    displayName: "会议纪要待办提取",
+    description: "将会议记录整理为带出处的结论、负责人与后续跟进工单。",
+  },
+  "microsoft-office": {
+    displayName: "Office 文档（Word/PPT/Excel）",
+    description: "创建、读取与编辑 Word（docx）、PowerPoint（pptx）和 Excel（xlsx/csv）文档。",
   },
   "nano-pdf": {
     displayName: "Nano PDF",
@@ -392,9 +430,25 @@ export const skillTranslations: Record<string, SkillTranslation> = {
     displayName: "OCR 与文档",
     description: "OCR 识别和文档处理。",
   },
+  pdf: {
+    displayName: "PDF 处理",
+    description: "创建、解析、合并、拆分、表单填写、OCR 识别与自然语言编辑 PDF 文件。",
+  },
   powerpoint: {
     displayName: "PowerPoint",
     description: "生成 / 编辑 PowerPoint 演示文稿。",
+  },
+  "product-price-monitor": {
+    displayName: "商品与机票价格监控",
+    description: "追踪指定商品、机票或房源的总价与库存变化，达到目标价位时自动提醒。",
+  },
+  "teams-meeting-pipeline": {
+    displayName: "Teams 会议流水线",
+    description: "对接 Microsoft Graph 处理 Teams 会议纪要生成、任务重放与事件订阅。",
+  },
+  "weekly-review-planning": {
+    displayName: "每周复盘与计划",
+    description: "定期梳理未完成承诺、停滞任务与日程安排，生成下一周行动计划。",
   },
 
   // —— red-teaming ——
@@ -411,6 +465,14 @@ export const skillTranslations: Record<string, SkillTranslation> = {
   blogwatcher: {
     displayName: "博客 / RSS 监控",
     description: "通过 blogwatcher-cli 监控博客、RSS / Atom 订阅。",
+  },
+  "competitor-news-monitor": {
+    displayName: "竞品动态监控",
+    description: "持续追踪指定公司的重要动态与行业新闻，去重并输出带一手信源引用的简报。",
+  },
+  "grounded-citations": {
+    displayName: "可溯源引用写作",
+    description: "基于可验证的一手信息源撰写回答与报告，为关键论断附上准确引用出处。",
   },
   "llm-wiki": {
     displayName: "LLM 维基",
@@ -470,6 +532,10 @@ export const skillTranslations: Record<string, SkillTranslation> = {
     displayName: "请求代码 review",
     description: "怎么准备 / 发起一次有效的代码 review 请求。",
   },
+  "simplify-code": {
+    displayName: "代码精简重构",
+    description: "并行调度 4 个审查代理清理近期代码改动，消除重复与冗余复杂度。",
+  },
   spike: {
     displayName: "Spike 探针",
     description: "用最小代价的 spike 验证可行性 / 收集信息。",
@@ -495,6 +561,12 @@ export const skillTranslations: Record<string, SkillTranslation> = {
   "hello-world-test": {
     displayName: "Hello World 测试",
     description: "演示 Hermes Agent skill 格式与结构的最小测试 skill。",
+  },
+
+  // —— web ——
+  "blocked-page-recovery": {
+    displayName: "受限网页恢复抓取",
+    description: "网页抓取遇到 403/429、付费墙、WAF 或人机验证时，从缓存与存档渠道恢复页面内容。",
   },
 
   // —— other ——

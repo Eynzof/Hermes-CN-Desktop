@@ -2,6 +2,7 @@ import type { ArtifactSummary, FsEntry, SessionSummary, SkillInfo } from "@herme
 import { resolveSkillOrigin } from "@/lib/skill-origin";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
+import { ARTIFACT_KIND_LABELS } from "@/components/artifacts/artifact-meta";
 import { sessionRoute } from "@/lib/session-profile";
 import { translateCategory, translateSkill } from "@/lib/skill-translations";
 import { folderNewChatRoute, type SessionFolder } from "@/lib/session-folders";
@@ -99,7 +100,7 @@ export const COMMAND_PALETTE_GROUP_LABELS: Record<CommandPaletteGroupId, string>
   sessions: "对话",
   folders: "文件夹",
   projects: "项目",
-  skills: "Skills",
+  skills: "技能",
   files: "文件",
 };
 
@@ -598,7 +599,7 @@ export function buildArtifactItems(artifacts: readonly ArtifactSummary[]): Comma
         group: "artifacts",
         label: artifact.title,
         subtitle: [
-          artifact.kind,
+          ARTIFACT_KIND_LABELS[artifact.kind] ?? artifact.kind,
           `v${artifact.current_version}`,
           artifact.project || artifact.entry_file,
           artifact.summary ? stripMarkdownPreview(artifact.summary, 48) : "",

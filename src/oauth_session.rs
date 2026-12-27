@@ -324,7 +324,7 @@ impl OauthSession {
             .map_err(|e| AppError::GatewayWs(format!("mint ws ticket: {e}")))?;
         if resp.status().as_u16() == 401 {
             return Err(AppError::AuthSessionExpired(
-                "remote session expired while minting a WebSocket ticket".to_string(),
+                "远程登录会话已过期，获取 WebSocket 凭证失败，请重新登录".to_string(),
             ));
         }
         if !resp.status().is_success() {
@@ -353,9 +353,7 @@ impl OauthSession {
             .await
             .map_err(|e| AppError::DashboardProbe(format!("fetch auth/me: {e}")))?;
         if resp.status().as_u16() == 401 {
-            return Err(AppError::AuthSessionExpired(
-                "not authenticated".to_string(),
-            ));
+            return Err(AppError::AuthSessionExpired("尚未登录远程服务".to_string()));
         }
         if !resp.status().is_success() {
             return Err(AppError::DashboardProbe(format!(

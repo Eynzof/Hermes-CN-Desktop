@@ -656,7 +656,7 @@ function ModelPickerBody({
                 : "还没选模型"}
           </strong>
           {(sessionModelStatus === "failed" || sessionModelStatus === "unknown") && <button type="button" onClick={onRetrySessionModel}>重新读取对话模型</button>}
-          {currentSelection?.provider && <span>{isMoaProvider(currentProviderSlug) ? "Mixture of Agents" : currentSelection.provider}</span>}
+          {currentSelection?.provider && <span>{isMoaProvider(currentProviderSlug) ? "多模型协作（MoA）" : currentSelection.provider}</span>}
           {freeProblem && <span>{freeProblem}</span>}
         </div>
         <span className={s.mpSwitchHint}>单击切换当前对话的模型 · {defaultModelModifier} 单击同时设为默认模型</span>

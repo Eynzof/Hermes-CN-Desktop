@@ -30,6 +30,7 @@ import { openExternalUrl } from "@/lib/external-links";
 import { detectHostOS } from "@/lib/runtime";
 import { versionLabel } from "@/lib/build-info";
 import { showsUpdateIndicator, updateStatusLabel } from "@/lib/software-update";
+import { platformStateLabel } from "@/lib/background-service";
 import { gatewayRestartButtonLabel, gatewayRestartTitle } from "@/lib/gateway-restart";
 import { CopyButton } from "@/components/ui/copy-button";
 import { DiagnosticCopyButton } from "@/components/ui/diagnostic-copy-button";
@@ -262,7 +263,10 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
             <RuntimeField label="Hermes Agent" value={status ? `${status.version} (${status.release_date})` : "…"} />
             <RuntimeField label="活跃对话" value={String(status?.active_sessions ?? 0)} />
             {status?.gateway_channel_notice && <RuntimeField label="消息平台" value={status.gateway_channel_notice} wide />}
-            <RuntimeField label="网关状态" value={status?.gateway_state || (status?.gateway_running ? "running" : "unknown")} />
+            <RuntimeField
+              label="网关状态"
+              value={status?.gateway_state ? platformStateLabel(status.gateway_state) : (status?.gateway_running ? "运行中" : "未知")}
+            />
             <RuntimeField label="Gateway PID" value={status?.gateway_pid ? String(status.gateway_pid) : "—"} mono />
             <RuntimeField label="Gateway Health" value={status?.gateway_health_url ?? "—"} mono wide />
             <RuntimeField label="网关状态更新于" value={formatDateTime(status?.gateway_updated_at ?? undefined)} />
@@ -274,7 +278,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
               {Object.entries(status.gateway_platforms).map(([name, plat]) => (
                 <div key={name} className={s.platformItem}>
                   <span>{name}</span>
-                  <b>{plat.state}</b>
+                  <b>{platformStateLabel(plat.state)}</b>
                   {plat.error_message && <em>{plat.error_message}</em>}
                 </div>
               ))}

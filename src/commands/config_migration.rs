@@ -361,10 +361,10 @@ fn source_label(hint: &SourceHint) -> String {
         hint.profile_name.as_deref(),
     ) {
         ("wsl", Some(distro), Some(profile)) if profile != "default" => {
-            format!("WSL {} · profile {}", distro, profile)
+            format!("WSL {} · 档案 {}", distro, profile)
         }
-        ("wsl", Some(distro), _) => format!("WSL {} · default", distro),
-        (_, _, Some(profile)) if profile != "default" => format!("Hermes profile {}", profile),
+        ("wsl", Some(distro), _) => format!("WSL {} · 默认档案", distro),
+        (_, _, Some(profile)) if profile != "default" => format!("Hermes 档案 {}", profile),
         ("manual", _, _) => "手动选择的 Hermes 配置".to_string(),
         _ => "本机 Hermes 配置".to_string(),
     }

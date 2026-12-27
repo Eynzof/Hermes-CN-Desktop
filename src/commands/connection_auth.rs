@@ -120,7 +120,7 @@ pub async fn connection_oauth_login(
 
     let login_url = format!("{}/login", base_url);
     let url = url::Url::parse(&login_url)
-        .map_err(|e| AppError::InvalidRequest(format!("invalid login url {login_url}: {e}")))?;
+        .map_err(|e| AppError::InvalidRequest(format!("登录地址无效（{login_url}）：{e}")))?;
 
     // A prior window may linger if a previous attempt was force-closed.
     if let Some(existing) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
@@ -130,11 +130,11 @@ pub async fn connection_oauth_login(
         .title("登录远程 Hermes Agent")
         .inner_size(520.0, 720.0)
         .build()
-        .map_err(|e| AppError::Internal(format!("open login window: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("打开登录窗口失败：{e}")))?;
 
     let session = oauth_session::session_for(&base_url)?;
     let probe_url = url::Url::parse(&base_url)
-        .map_err(|e| AppError::InvalidRequest(format!("invalid base url: {e}")))?;
+        .map_err(|e| AppError::InvalidRequest(format!("远程服务地址无效：{e}")))?;
 
     let start = std::time::Instant::now();
     loop {
@@ -214,7 +214,7 @@ pub async fn connection_password_login(
         }))
         .send()
         .await
-        .map_err(|e| AppError::DashboardProbe(format!("password login request: {e}")))?;
+        .map_err(|e| AppError::DashboardProbe(format!("密码登录请求失败：{e}")))?;
 
     let status = resp.status().as_u16();
     match status {

@@ -1,4 +1,4 @@
-// P0-3：把内核 / 模型服务的原始错误翻译成用户能照着做的中文。
+// P0-3 / P0-04：把内核 / 模型服务的原始错误翻译成用户能照着做的中文。
 // 原文不丢：放在「详情」里，方便反馈问题。
 
 export interface ErrorPresentation {
@@ -21,9 +21,15 @@ interface Rule {
 
 const RULES: Rule[] = [
   {
-    test: /repetition loop|response stopped\s*[—-]\s*repetition detected|repetition detected/i,
+    test: /repetition loop|response stopped\s*[—–-]\s*repetition detected|repetition detected/i,
     title: "模型输出陷入重复循环，已自动停止",
     hint: "可以重新发送消息，或切换模型后重试。",
+    retryable: true,
+  },
+  {
+    test: /thinking budget exhausted|exhausted its thinking budget/i,
+    title: "模型思考额度已耗尽",
+    hint: "本轮思考消耗了全部输出上限，未能输出正文。可以重试、调低思考深度或切换模型。",
     retryable: true,
   },
   {
@@ -33,15 +39,75 @@ const RULES: Rule[] = [
     retryable: false,
   },
   {
+    test: /no api key configured|missing api key|launch_credentials_unavailable/i,
+    title: "尚未配置模型服务的访问凭证",
+    hint: "请前往「设置 → 模型」填写该服务商的 API Key，或重新登录订阅账号后再试。",
+    retryable: false,
+  },
+  {
+    test: /content[_ ]policy|content[_ ]filter|safety[_ ]?filter|guardrail|data_inspection_failed|output.*blocked|input.*blocked|moderation|refused by.*safety|inappropriate content|敏感内容|安全过滤|内容审查/i,
+    title: "请求或回复触发了安全内容审查",
+    hint: "模型服务的安全策略拦截了本次内容。请调整提问表述后重试，或切换其他模型。",
+    retryable: false,
+  },
+  {
+    test: /\b402\b|insufficient[_ ](balance|quota|credit)|credit balance is too low|spend limit|plan limit|free tier|exceeded your current quota|余额不足|欠费|额度不足|payment required/i,
+    title: "模型服务的余额或额度不足",
+    hint: "请充值、调整订阅套餐额度，或切换其他模型后重新发送。",
+    retryable: false,
+  },
+  {
     test: /\b401\b|unauthori[sz]ed|invalid[_ ]api[_ ]key|incorrect api key|authentication|api key not valid|鉴权失败|密钥无效/i,
     title: "模型服务拒绝了 API Key",
     hint: "请到「模型」设置里检查这个服务商的 API Key 是否正确、是否过期。",
     retryable: false,
   },
   {
-    test: /\b402\b|insufficient[_ ](balance|quota|credit)|余额不足|欠费|payment required/i,
-    title: "模型服务的余额或额度不足",
-    hint: "充值或换一个模型后重新发送。",
+    test: /\b403\b|unsupported_country_region_territory|country, region, or territory not supported|region.*not supported|geo[- ]?block|firewall|cdn.*block|forbidden|access denied|地区不支持|无权访问/i,
+    title: "当前账号或所在地区无权访问该模型服务",
+    hint: "请检查账号权限、模型白名单，或切换网络代理节点后重试。",
+    retryable: false,
+  },
+  {
+    test: /ssl_cert_verification|certificate_verify_failed|self[_ ]signed certificate|unable to verify the first certificate|unable to get local issuer certificate|tls handshake|cert.*expired|ssl.*error|证书校验失败/i,
+    title: "网络代理或 SSL 证书校验失败",
+    hint: "请检查系统代理、VPN 或防火墙的 HTTPS 证书配置，调整后重试。",
+    retryable: true,
+  },
+  {
+    test: /does not support (?:tools|function calling|images|vision|multimodal|reasoning|system)|image input.*not supported|vision.*not supported|tool[s]? (?:use|calling).*not supported/i,
+    title: "当前模型不支持本次请求的能力",
+    hint: "例如该模型不支持图片输入或工具调用。请移除不兼容的附件，或切换支持该能力的模型后重试。",
+    retryable: false,
+  },
+  {
+    test: /role alternation|roles must alternate|invalid_request_error|malformed request|\b400\b.*bad request/i,
+    title: "请求格式不被当前模型接受",
+    hint: "可能由于对话消息顺序或参数不兼容导致。可以执行 /compress 压缩上下文，或新开一个会话后重试。",
+    retryable: false,
+  },
+  {
+    test: /session busy|already running a turn|gateway is running a turn in this chat/i,
+    title: "当前会话正在处理上一条消息",
+    hint: "请等待当前回复完成，或先点击停止后再发送。",
+    retryable: true,
+  },
+  {
+    test: /session store is corrupt|database disk image is malformed/i,
+    title: "会话数据库文件受损",
+    hint: "请先导出诊断包备份本地数据目录，再新建会话或排查磁盘状态。",
+    retryable: false,
+  },
+  {
+    test: /session store is busy|database is locked|sqlite.*busy/i,
+    title: "会话存储正忙",
+    hint: "另一个操作正在写入会话记录，稍等片刻后重试即可。",
+    retryable: true,
+  },
+  {
+    test: /session storage is unavailable|no space left on device|disk full/i,
+    title: "无法写入会话存储",
+    hint: "请检查磁盘剩余空间与数据目录读写权限后重试。",
     retryable: false,
   },
   {
@@ -51,7 +117,7 @@ const RULES: Rule[] = [
     retryable: true,
   },
   {
-    test: /context[_ ]length|maximum context|context window|too many tokens|prompt is too long|上下文.*(超|过长)/i,
+    test: /context[_ ]length|maximum context|context window|too many tokens|prompt is too long|上下文.*(超|过长|已满)/i,
     title: "对话超出了模型的上下文长度",
     hint: "可以用 /compress 压缩上下文后重试，或者新开一个会话。",
     retryable: true,
@@ -61,6 +127,18 @@ const RULES: Rule[] = [
     title: "找不到这个模型",
     hint: "检查模型名称是否正确，或在模型选择里换一个。",
     retryable: false,
+  },
+  {
+    test: /empty response|model returned empty|no choices|stream_max_lifetime|closed the stream|unexpected eof|prematurely closed|response was truncated|output truncated/i,
+    title: "模型返回为空或响应流提前中断",
+    hint: "可以直接重试；如果反复出现，建议拆分任务或切换其他模型。",
+    retryable: true,
+  },
+  {
+    test: /turn timed out after \d+s of inactivity/i,
+    title: "本轮回复长时间无进展，已自动超时停止",
+    hint: "可以直接重试；若任务耗时较长，建议拆分为更小的步骤。",
+    retryable: true,
   },
   {
     test: /timed? ?out|timeout|deadline exceeded|超时/i,
@@ -81,7 +159,7 @@ const RULES: Rule[] = [
     retryable: true,
   },
   {
-    test: /^连接已断开$|gateway.*disconnect|websocket.*clos/i,
+    test: /^连接已断开$|gateway.*disconnect|websocket.*clos|websocket not connected|websocket connection failed/i,
     title: "与内核的连接断开了",
     hint: "连接恢复后可以重试这条消息。",
     retryable: true,

@@ -59,10 +59,10 @@ const ANSI_SGR_PATTERN = new RegExp("\\x1b\\[[0-9;]*m", "g");
 // Core `agent/chat_completion_wait_notice.py::wait_notice_text`、流式监控与重试逻辑
 // 发出的等待/重连提示。旧版 Core 通过 `thinking_callback` 发送，不可视作模型推理首字节。
 const CORE_PROVIDER_WAIT_RE =
-  /^(?:(?:⏳|⚠|⚠️|↻|⚙|⚙️)\s*(?:(?:still\s+)?waiting on\b|loading\b|processing prompt\b|no (?:output|response)\b|model (?:returned|stuck)\b|rate limited\b|provider (?:overloaded|temporarily unavailable)\b)|(?:仍在|正在)等待\s*\S+.*响应)/i;
+  /^(?:(?:⏳|⚠|⚠️|↻|⚙|⚙️|🗜|🗜️)\s*(?:(?:still\s+)?waiting on\b|loading\b|processing prompt\b|no (?:output|response)\b|model (?:returned|stuck)\b|rate limited\b|provider (?:overloaded|temporarily unavailable)\b|switching to fallback\b|falling back\b|auto-reconnect watchdog\b|compacting context\b|retrying\b)|(?:仍在|正在)等待\s*\S+.*响应|still starting the agent\b|resuming interrupted turn\b)/i;
 
 const CORE_PROVIDER_RETRY_RE =
-  /^(?:⚠|⚠️|↻)|reconnecting|retrying|switching to fallback|rate limited|provider (?:overloaded|temporarily unavailable)/i;
+  /^(?:⚠|⚠️|↻)|reconnecting|retrying|switching to fallback|falling back|model returned empty|auto-reconnect watchdog|rate limited|provider (?:overloaded|temporarily unavailable)/i;
 
 function normalize(value: string): string {
   return value.replace(ANSI_SGR_PATTERN, "").replace(/\s+/g, " ").trim();
@@ -90,7 +90,7 @@ export function localizeProviderWaitNotice(value: string): string {
   if (!text) return "";
 
   const firstWait =
-    /^⏳\s*(still\s+)?waiting on\s+.+?\s+[—-]\s+(\d+)s\s+waiting for the first (?:stream chunk|provider event)/i.exec(
+    /^(?:⏳\s*)?(still\s+)?waiting on\s+.+?\s+[—–-]\s+(\d+)s\s+waiting for the first (?:stream chunk|provider event)/i.exec(
       text,
     );
   if (firstWait) {
@@ -99,42 +99,88 @@ export function localizeProviderWaitNotice(value: string): string {
   }
 
   const streamWait =
-    /^⏳\s*(?:still\s+)?waiting on\s+.+?\s+[—-]\s+(?:provider\s+)?stream (?:open|active);\s*(\d+)s\b/i.exec(
+    /^(?:⏳\s*)?(?:still\s+)?waiting on\s+.+?\s+[—–-]\s+(?:provider\s+)?stream (?:open|active);\s*(\d+)s\b/i.exec(
       text,
     );
   if (streamWait) {
     return `等待模型继续输出（已 ${streamWait[1]} 秒）…`;
   }
 
-  const prefill = /^⚙(?:️)?\s*processing prompt(?:\s+[—-]\s+(\d{1,3})%)?/i.exec(text);
+  const genericElapsedWait =
+    /^(?:⏳\s*)?(still\s+)?waiting on\s+.+?(?:\s+[—–-]\s+|\s*\()(\d+)s\b/i.exec(text);
+  if (genericElapsedWait) {
+    const lead = genericElapsedWait[1] ? "仍在等待" : "等待";
+    return `${lead}模型响应中（已 ${genericElapsedWait[2]} 秒）…`;
+  }
+
+  const prefill = /^(?:⚙(?:️)?\s*)?processing prompt(?:\s+[—–-]\s+(\d{1,3})%)?/i.exec(text);
   if (prefill) {
     return prefill[1] ? `正在处理上下文（${prefill[1]}%）…` : "正在处理上下文…";
   }
 
-  const loading = /^⏳\s*loading\s+.+?\s+into memory\s+[—-]\s+(\d{1,3})%/i.exec(text);
+  const loading = /^(?:⏳\s*)?loading\s+.+?\s+into memory\s+[—–-]\s+(\d{1,3})%/i.exec(text);
   if (loading) {
     return `正在加载模型（${loading[1]}%）…`;
   }
 
   const reconnect =
-    /^⚠(?:️)?\s*no (?:output|response) from provider (?:for|in)\s+(\d+)s\s+[—-]\s+reconnecting/i.exec(
+    /^(?:⚠(?:️)?\s*)?no (?:output|response) from provider (?:for|in)\s+(\d+)s\s+[—–-]\s+reconnecting/i.exec(
       text,
     );
   if (reconnect) {
     return `模型 ${reconnect[1]} 秒无响应，正在自动重连…`;
   }
 
-  if (/^⏳\s*rate limited\b/i.test(text)) {
-    return "请求触发限流，正在等待自动重试…";
+  if (/auto-reconnect watchdog/i.test(text)) {
+    return "检测到响应停滞，正在自动重连…";
   }
-  if (/^⏳\s*provider (?:overloaded|temporarily unavailable)\b/i.test(text)) {
-    return "模型服务繁忙，正在等待自动重试…";
+
+  const fallbackModel =
+    /(?:switching to fallback|falling back(?:\s+to)?)\s*(?:model\s*)?(?:[:—–-]\s*)?([A-Za-z0-9._:/-]+)?/i.exec(
+      text,
+    );
+  if (fallbackModel && /switching to fallback|falling back/i.test(text)) {
+    const target = fallbackModel[1]?.trim();
+    return target && !/^(?:in|after|due|because|for)$/i.test(target)
+      ? `正在切换至备用模型 ${target}…`
+      : "正在切换至备用模型…";
   }
-  if (/^⏳\s*waiting on provider\s+[—-]\s+retrying/i.test(text)) {
+
+  if (/model returned empty/i.test(text)) {
+    return "模型返回空响应，正在自动重试…";
+  }
+
+  const retryInSec = /retrying(?:\s+automatically)?\s+in\s+(\d+)s\b/i.exec(text);
+  if (/^(?:⏳\s*)?rate limited\b/i.test(text)) {
+    return retryInSec
+      ? `请求触发限流，将在 ${retryInSec[1]} 秒后自动重试…`
+      : "请求触发限流，正在等待自动重试…";
+  }
+  if (/^(?:⏳\s*)?provider (?:overloaded|temporarily unavailable)\b/i.test(text)) {
+    return retryInSec
+      ? `模型服务繁忙，将在 ${retryInSec[1]} 秒后自动重试…`
+      : "模型服务繁忙，正在等待自动重试…";
+  }
+  if (retryInSec) {
+    return `正在等待自动重试（${retryInSec[1]} 秒后）…`;
+  }
+  if (/^(?:⏳\s*)?waiting on provider\s+[—–-]\s+retrying/i.test(text)) {
     return "正在等待模型服务自动重试…";
   }
-  if (/^↻\s*model stuck on internal reasoning/i.test(text)) {
+  if (/^(?:↻\s*)?model stuck on internal reasoning/i.test(text)) {
     return "模型推理卡住，正在切换备用服务…";
+  }
+  if (/^(?:🗜(?:️)?\s*)?compacting context\b/i.test(text)) {
+    return "正在压缩上下文…";
+  }
+  if (/^context compacted\b/i.test(text)) {
+    return "上下文压缩完成";
+  }
+  if (/^still starting the agent\b/i.test(text)) {
+    return "正在启动内核与加载工具…";
+  }
+  if (/^resuming interrupted turn\b/i.test(text)) {
+    return "正在恢复上次中断的回复…";
   }
 
   return text;

@@ -1,22 +1,13 @@
 import type { ChatToolItem } from "./chat-types";
+import {
+  localizeToolArgKey,
+  localizeToolProgressSummary,
+  toolSemanticMeta,
+  type ToolSemanticKind,
+  type ToolSemanticMeta,
+} from "./tool-catalog";
 
-export type ToolSemanticKind =
-  | "terminal"
-  | "read"
-  | "edit"
-  | "search"
-  | "memory"
-  | "web"
-  | "browser"
-  | "skill"
-  | "todo"
-  | "agent"
-  | "generic";
-
-export interface ToolSemanticMeta {
-  kind: ToolSemanticKind;
-  label: string;
-}
+export { toolSemanticMeta, type ToolSemanticKind, type ToolSemanticMeta };
 
 export interface ToolDetailMetaItem {
   label: string;
@@ -47,60 +38,6 @@ export interface FormattedToolDetail {
   exitCode?: number;
   /** 是否有任何可展开的详情内容。 */
   hasDetail: boolean;
-}
-
-const TERMINAL_NAMES = new Set(["terminal", "bash", "shell", "command", "process"]);
-const READ_NAMES = new Set(["read_file", "file_read", "read", "view", "cat", "list_dir", "ls"]);
-const EDIT_NAMES = new Set([
-  "write_file",
-  "file_write",
-  "patch",
-  "apply_patch",
-  "edit",
-  "edit_file",
-  "str_replace",
-  "multi_edit",
-]);
-const WEB_NAMES = new Set(["web", "web_extract", "web_fetch", "fetch", "fetch_url"]);
-const MEMORY_NAMES = new Set(["memory", "add_memory", "save_memory", "update_memory", "delete_memory"]);
-const TODO_NAMES = new Set(["todo", "todo_write", "todos", "create_todo", "update_todo"]);
-const AGENT_NAMES = new Set(["delegate_task", "send_message", "message_agent", "spawn_agent"]);
-
-function normalizeToolName(name: string): string {
-  return name.trim().toLowerCase().replace(/[\s-]+/g, "_");
-}
-
-function fallbackDisplayName(name: string): string {
-  const trimmed = name.trim();
-  return trimmed ? trimmed.replace(/[_-]+/g, " ") : "工具";
-}
-
-/** 将底层工具名映射为克制、人性化的中文动作标签与语义分类。 */
-export function toolSemanticMeta(name: string): ToolSemanticMeta {
-  const lower = normalizeToolName(name);
-  if (TERMINAL_NAMES.has(lower)) return { kind: "terminal", label: "运行命令" };
-  if (lower === "execute_code" || lower === "python" || lower === "code_interpreter") {
-    return { kind: "terminal", label: "运行代码" };
-  }
-  if (READ_NAMES.has(lower)) return { kind: "read", label: "读取文件" };
-  if (EDIT_NAMES.has(lower)) return { kind: "edit", label: "修改文件" };
-  if (/(^|_)(search|grep|glob|find)(_|$)/.test(lower)) {
-    if (lower.startsWith("web_")) return { kind: "search", label: "网页搜索" };
-    if (lower.includes("session")) return { kind: "search", label: "检索对话" };
-    if (lower.includes("memory")) return { kind: "search", label: "检索记忆" };
-    return { kind: "search", label: "搜索" };
-  }
-  if (MEMORY_NAMES.has(lower) || lower.startsWith("memory_")) {
-    return { kind: "memory", label: "记忆" };
-  }
-  if (WEB_NAMES.has(lower)) return { kind: "web", label: "读取网页" };
-  if (lower === "browser" || lower.startsWith("browser_")) {
-    return { kind: "browser", label: "浏览器" };
-  }
-  if (lower.startsWith("skill")) return { kind: "skill", label: "技能" };
-  if (TODO_NAMES.has(lower)) return { kind: "todo", label: "待办" };
-  if (AGENT_NAMES.has(lower)) return { kind: "agent", label: "智能体协作" };
-  return { kind: "generic", label: fallbackDisplayName(name) };
 }
 
 function asString(value: unknown): string | undefined {
@@ -202,7 +139,7 @@ function extractTruncatedExitCode(raw: string): number | undefined {
 }
 
 function normalizeOutputText(text: string): string {
-  return text.replace(/\r\n?/g, "\n").replace(/\n+$/, "");
+  return localizeToolProgressSummary(text.replace(/\r\n?/g, "\n").replace(/\n+$/, ""));
 }
 
 function extractErrorFromRaw(raw: string | undefined): string | undefined {
@@ -667,10 +604,11 @@ export function formatToolCallDetail(tool: ChatToolItem): FormattedToolDetail {
     const simpleEntries: ToolDetailMetaItem[] = [];
     const complexEntries: Record<string, unknown> = {};
     for (const [key, value] of entries) {
+      const displayKey = localizeToolArgKey(key);
       if (typeof value === "string" && !value.includes("\n") && value.length <= 120) {
-        simpleEntries.push({ label: key, value });
+        simpleEntries.push({ label: displayKey, value });
       } else if (typeof value === "number" || typeof value === "boolean") {
-        simpleEntries.push({ label: key, value: String(value) });
+        simpleEntries.push({ label: displayKey, value: String(value) });
       } else {
         complexEntries[key] = value;
       }
@@ -680,7 +618,7 @@ export function formatToolCallDetail(tool: ChatToolItem): FormattedToolDetail {
     if (complexKeys.length === 1 && typeof complexEntries[complexKeys[0]!] === "string") {
       const key = complexKeys[0]!;
       const text = normalizeOutputText(complexEntries[key] as string);
-      input = { label: key, text, copyText: text, mono: false };
+      input = { label: localizeToolArgKey(key), text, copyText: text, mono: false };
     } else if (complexKeys.length > 0) {
       const text = JSON.stringify(complexEntries, null, 2);
       input = { label: "参数", text, copyText: text, mono: true };

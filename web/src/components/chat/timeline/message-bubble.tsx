@@ -40,7 +40,7 @@ import { MessageText } from "../message-text";
 import { PublishedArtifactList } from "../published-artifact-card";
 import { extractPublishedArtifacts } from "../published-artifacts";
 import { SkillInvocationMessage } from "../skill-invocation-message";
-import { ReasoningBlock, ToolChain } from "../tool-trace";
+import { ReasoningBlock, SmoothCollapse, ToolChain } from "../tool-trace";
 import { useCompanionAssistantSendEnter, useUserBubbleSendEnter } from "../send-transition";
 import sendTransitionStyles from "../send-transition.module.css";
 import s from "../message-timeline.module.css";
@@ -101,6 +101,30 @@ export interface MessageBubbleProps {
   editing?: boolean;
   onStartEdit?: (messageId: string) => void;
   onCancelEdit?: (messageId: string) => void;
+}
+
+function CompressedSummaryNotice({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <div className={s.systemNoticeTitle}>历史上下文已压缩摘要</div>
+      {text ? (
+        <>
+          <SmoothCollapse open={open}>
+            <div className={`${s.systemNoticeText} ${b.noticeExtraText}`}>{text}</div>
+          </SmoothCollapse>
+          <button
+            type="button"
+            className={s.systemNoticeToggle}
+            aria-expanded={open}
+            onClick={() => setOpen((value) => !value)}
+          >
+            {open ? "收起摘要" : "查看压缩摘要"}
+          </button>
+        </>
+      ) : null}
+    </>
+  );
 }
 
 function ErrorNotice({ text, onRetry }: { text: string; onRetry?: () => void }) {
@@ -406,6 +430,33 @@ export const MessageBubble = memo(function MessageBubble({
 
   if (isSystem) {
     const text = message.text || message.reasoning || "";
+    if (message.compressedSummary) {
+      return (
+        <div
+          className={s.messageRow}
+          data-part="message-row"
+          data-role="system"
+          data-system-kind="compression-summary"
+        >
+          <div className={s.systemNotice} data-kind="compression-summary" role="status">
+            <span
+              className={`${b.systemNoticeIconWrap} ${b.systemNoticeIconWrapTitle}`}
+              aria-hidden="true"
+            >
+              <SysInfoIcon
+                className={s.systemNoticeIcon}
+                size={16}
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+            </span>
+            <div className={s.systemNoticeBody}>
+              <CompressedSummaryNotice text={text} />
+            </div>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className={s.messageRow} data-part="message-row" data-role="system">
         <div

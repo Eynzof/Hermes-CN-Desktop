@@ -110,18 +110,18 @@ export function formatCheckedAt(value?: string): string {
 
 export function humanizeKey(key: string): string {
   const labels: Record<string, string> = {
-    endpoint: "Endpoint",
+    endpoint: "服务地址",
     api_key: "API Key",
-    account: "Account",
-    user: "User",
-    agent: "Agent",
-    mode: "Mode",
-    api_url: "API URL",
-    bank_id: "Bank ID",
-    dashboard_url: "Dashboard URL",
+    account: "账号",
+    user: "用户",
+    agent: "智能体",
+    mode: "运行模式",
+    api_url: "API 地址",
+    bank_id: "记忆库 ID",
+    dashboard_url: "控制台地址",
     recall_budget: "检索预算",
-    bank_mission: "Bank Mission",
-    bank_retain_mission: "Retain Mission",
+    bank_mission: "记忆库使命",
+    bank_retain_mission: "留存策略",
   };
   return labels[key] ?? key.replaceAll("_", " ");
 }

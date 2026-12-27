@@ -90,7 +90,7 @@ pub async fn switch_profile(
     if !is_valid_profile_name(&name) {
         return Ok(SwitchProfileResult {
             ok: false,
-            error: Some(format!("Invalid profile name: {}", name)),
+            error: Some(format!("无效的档案名称：{}", name)),
             ..Default::default()
         });
     }
@@ -118,7 +118,7 @@ pub async fn switch_profile(
         {
             return Ok(SwitchProfileResult {
                 ok: false,
-                error: Some("Desktop is not the dashboard owner".to_string()),
+                error: Some("当前桌面端并非本机内核的托管者，无法切换档案".to_string()),
                 ..Default::default()
             });
         }
@@ -147,7 +147,7 @@ pub async fn switch_profile(
     if name != "default" && !new_home.exists() {
         return Ok(SwitchProfileResult {
             ok: false,
-            error: Some(format!("Profile directory missing: {}", new_home.display())),
+            error: Some(format!("找不到档案目录：{}", new_home.display())),
             ..Default::default()
         });
     }

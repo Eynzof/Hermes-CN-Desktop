@@ -679,7 +679,7 @@ pub async fn prepare_ui_update(manifest: &UiUpdateManifest) -> Result<(), String
     let bytes = crate::update_operation::response_bytes(response).await?;
     fs::write(&path, bytes).map_err(|e| e.to_string())?;
     if runtime::file_sha256(&path).as_deref() != Some(&manifest.sha256.to_lowercase()) {
-        return Err("SHA-256 mismatch: 界面更新包校验失败".into());
+        return Err("SHA-256 校验失败：界面更新包完整性校验未通过".into());
     }
     Ok(())
 }
@@ -695,7 +695,7 @@ pub fn apply_prepared_ui(manifest: UiUpdateManifest) -> UiInstallUpdateResult {
     };
     let zip_path = downloads.join(format!("{version_segment}.zip"));
     if runtime::file_sha256(&zip_path).as_deref() != Some(&manifest.sha256.to_lowercase()) {
-        return err_install("SHA-256 mismatch: 已下载的界面更新包不可用，请重新下载".into());
+        return err_install("SHA-256 校验失败：已下载的界面更新包不可用，请重新下载".into());
     }
     // Extract into a staging dir inside ui/versions (not system temp — keep
     // the same tree discipline as the runtime installer).
@@ -1499,7 +1499,7 @@ mod tests {
 
         let result = install_ui_update().await;
         assert!(!result.ok);
-        assert!(result.error.unwrap().contains("SHA-256 mismatch"));
+        assert!(result.error.unwrap().contains("SHA-256"));
         assert!(ui_current_record().is_none());
 
         restore_env("HERMES_DESKTOP_RUNTIME_ROOT", &old_root);

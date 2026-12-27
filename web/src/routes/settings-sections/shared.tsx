@@ -168,7 +168,7 @@ export function runtimeSourceLabel(source: string | undefined): string {
     case "update": return "在线更新";
     case "bundled": return "安装包内置";
     case "managed": return "内置内核";
-    default: return source ?? "unknown";
+    default: return source ?? "未知来源";
   }
 }
 

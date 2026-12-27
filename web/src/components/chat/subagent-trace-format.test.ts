@@ -64,7 +64,7 @@ describe("parseBatchTrace & parseToolTrace", () => {
       total: 3,
       totalCalls: 3,
       verb: "并行调用 3 项",
-      detail: "read_file ×3",
+      detail: "读取文件 ×3",
       batchKey: "set:1",
     });
 
@@ -76,7 +76,7 @@ describe("parseBatchTrace & parseToolTrace", () => {
       total: 3,
       totalCalls: 3,
       verb: "并行调用 3 项",
-      detail: "read_file ×2 · search_files",
+      detail: "读取文件 ×2 · 搜索",
       batchKey: "set:2",
     });
   });
@@ -139,7 +139,7 @@ describe("prepareSubagentTrace", () => {
     expect(prepared.items[1]).toMatchObject({
       category: "batch",
       verb: "并行调用 3 项",
-      detail: "read_file ×3",
+      detail: "读取文件 ×3",
       repeatCount: 1,
     });
     expect(prepared.items[2]).toMatchObject({

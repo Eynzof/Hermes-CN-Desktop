@@ -12,13 +12,7 @@ import {
   normalizeReasoningText,
 } from "@/lib/reasoning-filter";
 import {
-  extractHermesImageDirectivePaths,
-  stripHermesUiWorkspaceContext,
-} from "@/lib/composer-prompt";
-import {
-  dedupeImageParts,
   extractImagePartsFromUnknown,
-  imagePartFromSource,
 } from "@/lib/message-images";
 import { stableTextHash, type UiTurnStats } from "@/lib/ui-store";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
@@ -37,11 +31,21 @@ import {
   reasoningFromParts,
   splitSteerInjections,
   textFromParts,
-  type HermesImagePart,
   type HermesToolPart,
 } from "./adapter/part-helpers";
+import {
+  imagePartsFromMessageImages,
+  parseJsonContent,
+  textAndImagesFromStructuredContent,
+} from "./adapter/structured-content";
 import { expandPersistedSteers, mergeHermesUIMessages } from "./adapter/merge-messages";
 import { isInterruptedActiveAssistant, resolveActiveAssistantFallbackBlocks, type ChatMessageProjectionOptions } from "./adapter/active-progress";
+import {
+  isHiddenDisplayKind,
+  isInterruptPlaceholderText,
+  localizeReplyInlineSuffix,
+  resolveSystemBoundaryNotice,
+} from "./adapter/system-boundary";
 
 export { expandPersistedSteers, mergeHermesUIMessages, splitSteerInjections };
 export { ACTIVE_ASSISTANT_FALLBACK_PROGRESS, chatMessageProjectionOptionsFromRuntime, type ChatMessageProjectionOptions, type RuntimeProjectionContext } from "./adapter/active-progress";
@@ -79,125 +83,7 @@ function displayUnknown(value: unknown): string | undefined {
   }
 }
 
-const HERMES_UI_IMAGE_BLOCK_RE = /\[Hermes UI Image\]\nname=([^\n]*)\ndescription:\n([\s\S]*?)\n\[\/Hermes UI Image\]/g;
-const IMAGE_FALLBACK_RE = /\[You can examine it with vision_analyze using image_url: ([^\]\n]+)\]/g;
-const IMAGE_ATTACHED_AT_RE = /\[Image attached at:\s*([^\]\n]+)\]/g;
-
-function parseJsonContent(value: string | null | undefined): unknown | undefined {
-  const text = value?.trim();
-  if (!text || !/^[{[]/.test(text)) return undefined;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
-
-function imagePartsFromMessageImages(images: SessionMessage["images"]): HermesImagePart[] {
-  if (!images?.length) return [];
-  return dedupeImageParts(images.flatMap((image, index) => {
-    const part = imagePartFromSource(image, `image-${index + 1}`);
-    return part ? [part] : [];
-  }));
-}
-
-function imagePartsFromTransportText(text: string | null | undefined): HermesImagePart[] {
-  if (!text) return [];
-  const parts: HermesImagePart[] = [];
-  const imageBlockLabels = [...text.matchAll(HERMES_UI_IMAGE_BLOCK_RE)]
-    .map((match) => match[1]?.trim())
-    .filter((label): label is string => Boolean(label));
-
-  extractHermesImageDirectivePaths(text).forEach((path, index) => {
-    const part = imagePartFromSource(path, imageBlockLabels[index]);
-    if (part) parts.push(part);
-  });
-
-  for (const match of text.matchAll(IMAGE_FALLBACK_RE)) {
-    const path = match[1]?.trim();
-    if (!path) continue;
-    const part = imagePartFromSource(path);
-    if (part) parts.push(part);
-  }
-
-  for (const match of text.matchAll(IMAGE_ATTACHED_AT_RE)) {
-    const path = match[1]?.trim();
-    if (!path) continue;
-    const part = imagePartFromSource(path);
-    if (part) parts.push(part);
-  }
-
-  for (const match of text.matchAll(HERMES_UI_IMAGE_BLOCK_RE)) {
-    const name = match[1]?.trim();
-    const description = match[2]?.trim();
-    if (/^\[User attached image: [^\]\n]+\]$/.test(description ?? "")) {
-      continue;
-    }
-    const extracted = extractImagePartsFromUnknown(description);
-    if (extracted.length) {
-      parts.push(...extracted.map((part) => ({
-        ...part,
-        ...(name ? { name, alt: part.alt || name } : {}),
-      })));
-      continue;
-    }
-  }
-
-  return dedupeImageParts(parts);
-}
-
-function textAndImagesFromStructuredContent(content: string | null | undefined): {
-  text?: string;
-  images: HermesImagePart[];
-} {
-  const parsed = parseJsonContent(content);
-  if (parsed === undefined) {
-    return {
-      text: content ?? undefined,
-      images: imagePartsFromTransportText(content),
-    };
-  }
-
-  const textParts: string[] = [];
-  const imageParts: HermesImagePart[] = [];
-  const visit = (value: unknown) => {
-    if (typeof value === "string") {
-      textParts.push(value);
-      return;
-    }
-    if (Array.isArray(value)) {
-      value.forEach(visit);
-      return;
-    }
-    if (!value || typeof value !== "object") return;
-    const record = value as Record<string, unknown>;
-    if (typeof record.text === "string") textParts.push(record.text);
-    if (typeof record.content === "string" && record.type === "text") textParts.push(record.content);
-    const direct = imagePartFromSource(record);
-    if (direct && (
-      record.type === "image" ||
-      record.type === "image_url" ||
-      record.type === "input_image" ||
-      record.type === "output_image" ||
-      record.is_image === true
-    )) {
-      imageParts.push(direct);
-    } else {
-      imageParts.push(...extractImagePartsFromUnknown(record));
-    }
-  };
-
-  visit(parsed);
-  const images = dedupeImageParts([
-    ...imageParts,
-    ...imagePartsFromTransportText(content),
-  ]);
-  if (!textParts.length && !images.length) return { text: content ?? undefined, images: [] };
-  return {
-    text: textParts.join("\n").trim() || undefined,
-    images,
-  };
-}
+import { dedupeImageParts } from "@/lib/message-images";
 
 function normalizeAssistantBlocks(
   blocks: AssistantTurnBlock[] | undefined,
@@ -353,6 +239,7 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
   const createdAt = msg.timestamp ? msg.timestamp * 1000 : Date.now();
 
   if (!RENDERABLE_LEGACY_ROLES.has(msg.role)) return null;
+  if (isHiddenDisplayKind(msg.display_kind)) return null;
 
   const steerText = steerRowText(msg);
   if (steerText !== undefined) msg = { ...msg, content: steerText };
@@ -389,7 +276,13 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
   }
 
   const content = textAndImagesFromStructuredContent(msg.content);
-  const text = normalizeContent(content.text);
+  const rawNormalizedText = normalizeContent(content.text);
+  const isInterruptPlaceholder = isInterruptPlaceholderText(rawNormalizedText);
+  const text = isInterruptPlaceholder
+    ? undefined
+    : rawNormalizedText
+      ? localizeReplyInlineSuffix(rawNormalizedText)
+      : undefined;
   const taggedNotice =
     msg.role === "user" &&
     (msg.display_kind === "async_delegation_complete" || msg.display_kind === "process_complete");
@@ -399,15 +292,42 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
     normalizeReasoningText(msg.reasoning_content ?? msg.reasoning ?? undefined),
   );
   const tools = parseToolCalls(msg.tool_calls, createdAt);
+  const images = dedupeImageParts([
+    ...content.images,
+    ...imagePartsFromMessageImages(msg.images),
+  ]);
+
+  const isCompressedSummary =
+    msg._compressed_summary === true || msg.display_kind === "compression_summary";
+  if (isCompressedSummary) {
+    return text
+      ? {
+          id: `stored-${msg.id}`, sessionId: msg.session_id, role: "system", createdAt,
+          status: "complete", parts: [{ type: "notice", level: "system", text }], metadata: legacyMetadata(msg),
+        }
+      : null;
+  }
+
+  // P0-01 / P0-02 / P0-11: Core 边界行归一为 system 提示条，避免裸露英文助手气泡。
+  const boundary =
+    msg.role !== "user" && !reasoning && !tools.length && !images.length
+      ? resolveSystemBoundaryNotice(rawNormalizedText, msg.display_kind)
+      : null;
+  if (boundary) {
+    return {
+      id: `stored-${msg.id}`, sessionId: msg.session_id, role: "system", createdAt,
+      status: boundary.error ? "error" : "complete",
+      parts: [{ type: "notice", level: boundary.error ? "error" : "system", text: boundary.text }],
+      metadata: legacyMetadata(msg),
+    };
+  }
+
   // 一行 assistant 的真实顺序：先推理，再正文，最后才发起工具调用。
   // 旧实现把推理排在正文之后，重载后每一步都变成「正文 → 推理 → 工具」。
   const parts: HermesMessagePart[] = [];
   if (reasoning) parts.push({ type: "reasoning", text: reasoning });
   if (text) parts.push({ type: "text", text });
-  parts.push(...dedupeImageParts([
-    ...content.images,
-    ...imagePartsFromMessageImages(msg.images),
-  ]));
+  parts.push(...images);
   tools.forEach((tool) => parts.push(tool));
 
   if (!parts.length) return null;
@@ -557,8 +477,10 @@ function partsToBlocks(
   const blocks: AssistantTurnBlock[] = [];
   for (const part of message.parts) {
     if (part.type === "text") {
-      const text = normalizeContent(part.text);
-      if (text) blocks.push({ type: "text", text });
+      const normalized = normalizeContent(part.text);
+      if (normalized && !isInterruptPlaceholderText(normalized)) {
+        blocks.push({ type: "text", text: localizeReplyInlineSuffix(normalized) });
+      }
       continue;
     }
     if (part.type === "reasoning") {
@@ -830,21 +752,22 @@ export function hermesUIMessageToChatMessage(
   if (msg.status !== "streaming" && settledChatMessageCache.has(msg)) {
     return settledChatMessageCache.get(msg) ?? null;
   }
+  if (isHiddenDisplayKind(msg.metadata?.displayKind)) {
+    if (msg.status !== "streaming") settledChatMessageCache.set(msg, null);
+    return null;
+  }
   const includeProgress = msg.status === "streaming" && !isInterruptedActiveAssistant(msg, options);
   const rawText = msg.role === "system"
     ? noticeTextFromParts(msg.parts) ?? textFromParts(msg.parts)
     : textFromParts(msg.parts);
+  const cleanedRawText =
+    rawText && !isInterruptPlaceholderText(rawText)
+      ? localizeReplyInlineSuffix(rawText)
+      : undefined;
   const systemNotificationText =
-    msg.role === "user" && rawText && !isSkillInvocationText(rawText)
-      ? normalizeProcessNotificationText(rawText)
+    msg.role === "user" && cleanedRawText && !isSkillInvocationText(cleanedRawText)
+      ? normalizeProcessNotificationText(cleanedRawText)
       : null;
-  const text = systemNotificationText ?? rawText;
-  // Core 把 Skill 指令和后台进程/异步委派回执作为 user 上下文注入模型，但它不是用户在聊天框发送的
-  // 内容。进入展示模型时归一为 system，避免污染用户气泡、轮次导航和动作栏。
-  const displayRole =
-    msg.role === "user" && (isSkillInvocationText(rawText) || systemNotificationText !== null)
-      ? "system"
-      : msg.role;
   const reasoning = reasoningFromParts(msg.parts);
   const images = imagesFromParts(msg.parts);
   const rawBlocks = msg.role === "assistant"
@@ -853,7 +776,36 @@ export function hermesUIMessageToChatMessage(
   const tools = rawBlocks
     ?.filter((block): block is Extract<AssistantTurnBlock, { type: "tool" }> => block.type === "tool")
     .map((block) => block.tool);
-  const blocks = resolveActiveAssistantFallbackBlocks(msg, rawBlocks, Boolean(text || reasoning || images?.length || tools?.length), options);
+
+  // P0-01 / P0-02 / P0-11: 对 ui_messages 历史回放与实时流式消息统一应用系统边界句拦截。
+  const boundaryNotice =
+    msg.role !== "user" &&
+    !msg.metadata?.compressedSummary &&
+    !reasoning &&
+    !images?.length &&
+    !tools?.length &&
+    (msg.status !== "streaming" ||
+      msg.metadata?.displayKind === "failed_turn" ||
+      msg.metadata?.displayKind === "content_refused")
+      ? resolveSystemBoundaryNotice(rawText, msg.metadata?.displayKind)
+      : null;
+
+  const text = boundaryNotice ? boundaryNotice.text : (systemNotificationText ?? cleanedRawText);
+  // Core 把 Skill 指令和后台进程/异步委派回执作为 user 上下文注入模型，但它不是用户在聊天框发送的
+  // 内容。进入展示模型时归一为 system，避免污染用户气泡、轮次导航和动作栏。
+  const displayRole = boundaryNotice || msg.metadata?.compressedSummary
+    ? "system"
+    : msg.role === "user" && (isSkillInvocationText(cleanedRawText) || systemNotificationText !== null)
+      ? "system"
+      : msg.role;
+  const blocks = boundaryNotice
+    ? undefined
+    : resolveActiveAssistantFallbackBlocks(
+        msg,
+        rawBlocks,
+        Boolean(text || reasoning || images?.length || tools?.length),
+        options,
+      );
 
   if (!text && !reasoning && !images?.length && !tools?.length && !blocks?.length) {
     if (msg.status !== "streaming") settledChatMessageCache.set(msg, null);
@@ -880,13 +832,15 @@ export function hermesUIMessageToChatMessage(
     role: displayRole,
     createdAt: msg.createdAt,
     text,
-    reasoning,
-    images,
-    tools: tools?.length ? tools : undefined,
+    reasoning: boundaryNotice ? undefined : reasoning,
+    images: boundaryNotice ? undefined : images,
+    tools: !boundaryNotice && tools?.length ? tools : undefined,
     blocks,
-    status: msg.status,
-    error: msg.status === "error" || messageHasErrorNotice(msg),
-    stats: deriveAssistantStats(msg),
+    status: boundaryNotice ? (boundaryNotice.error ? "error" : "complete") : msg.status,
+    error: boundaryNotice
+      ? Boolean(boundaryNotice.error)
+      : msg.status === "error" || messageHasErrorNotice(msg),
+    stats: boundaryNotice ? undefined : deriveAssistantStats(msg),
     ...(checkpoint?.hash ? { checkpoint } : {}),
     ...(msg.metadata?.compacted ? { compacted: true } : {}),
     ...(msg.metadata?.compressedSummary ? { compressedSummary: true } : {}),

@@ -130,9 +130,9 @@ function readAsDataUrl(file: Blob): Promise<string> {
     const reader = new FileReader();
     reader.addEventListener("load", () => {
       if (typeof reader.result === "string") resolve(reader.result);
-      else reject(new Error("image read failed"));
+      else reject(new Error("图片读取失败"));
     }, { once: true });
-    reader.addEventListener("error", () => reject(reader.error ?? new Error("image read failed")), { once: true });
+    reader.addEventListener("error", () => reject(reader.error ?? new Error("图片读取失败")), { once: true });
     reader.readAsDataURL(file);
   });
 }

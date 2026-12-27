@@ -1,6 +1,7 @@
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import type { SubagentStatus, SubagentStreamEntry } from "@/stores/subagents";
 import { formatSubagentSummary } from "./subagent-summary-format";
+import { lookupToolCatalog, toolDisplayLabel } from "./tool-catalog";
 
 export { formatSubagentSummary };
 
@@ -174,11 +175,12 @@ export function parseBatchTrace(raw: string): ParsedBatch | null {
 
   const counts = new Map<string, number>();
   for (const name of rawNames) {
-    counts.set(name, (counts.get(name) ?? 0) + 1);
+    const label = toolDisplayLabel(name);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
   }
 
   const detail = Array.from(counts.entries())
-    .map(([name, count]) => (count > 1 || counts.size === 1 ? `${name} ×${count}` : name))
+    .map(([label, count]) => (count > 1 || counts.size === 1 ? `${label} ×${count}` : label))
     .join(" · ");
 
   return {
@@ -252,6 +254,10 @@ function resolveToolSemantics(rawName: string): ToolSemantics {
   }
   if (key === "delegate_task" || key === "spawn_agent" || key === "send_message") {
     return { category: "agent", verb: "委派", liveVerb: "正在委派" };
+  }
+  const catalog = lookupToolCatalog(rawName);
+  if (catalog.known) {
+    return { category: "tool", verb: catalog.label, liveVerb: catalog.singleRunning };
   }
   const readable = rawName.trim().replace(/[_-]+/g, " ") || "工具";
   return { category: "tool", verb: readable, liveVerb: `正在调用 ${readable}` };

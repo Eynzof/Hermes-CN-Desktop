@@ -95,8 +95,8 @@ pub async fn install_bundled_runtime_for_bootstrap(
         let msg = install
             .error
             .clone()
-            .unwrap_or_else(|| "unknown bundled runtime install error".into());
-        record_bootstrap_error(app, format!("内置 runtime 安装失败: {}", msg));
+            .unwrap_or_else(|| "未知的内置内核安装错误".into());
+        record_bootstrap_error(app, format!("内置内核安装失败：{}", msg));
         return false;
     }
 
@@ -142,7 +142,7 @@ pub async fn acquire_managed_dashboard(
     if install_bundled && !install_bundled_runtime_for_bootstrap(app, resource_dir.as_deref()).await
     {
         // install_bundled_runtime_for_bootstrap already recorded the error.
-        return Err("bundled runtime install failed".to_string());
+        return Err("内置内核安装失败".to_string());
     }
 
     let info = runtime::get_runtime_info(None);
@@ -151,12 +151,10 @@ pub async fn acquire_managed_dashboard(
         log::info!("Bootstrap: install_runtime_update");
         let install = runtime::install_runtime_update(None).await;
         if !install.ok {
-            let msg = install
-                .error
-                .unwrap_or_else(|| "unknown install error".into());
+            let msg = install.error.unwrap_or_else(|| "未知安装错误".into());
             return Err(record_bootstrap_error(
                 app,
-                format!("runtime 安装失败: {}", msg),
+                format!("内置内核安装失败：{}", msg),
             ));
         }
         if let Some(installed) = &install.installed {
@@ -174,10 +172,10 @@ pub async fn acquire_managed_dashboard(
         log::warn!("Failed to sync bundled runtime resources: {}", err);
     }
 
-    emit_runtime_status(app, "starting-dashboard", "正在启动 dashboard...");
+    emit_runtime_status(app, "starting-dashboard", "正在启动内核服务...");
     dashboard::ensure_hermes_dashboard(options)
         .await
-        .map_err(|e| record_bootstrap_error(app, format!("dashboard 启动失败: {}", e)))
+        .map_err(|e| record_bootstrap_error(app, format!("内核启动失败：{}", e)))
 }
 
 /// Attach to a remote Hermes Agent: no runtime install, no spawn, no ownership

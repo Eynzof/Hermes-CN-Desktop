@@ -1975,7 +1975,7 @@ describe("H164: active streaming assistant never vanishes during empty progress 
     );
     assistants = projectRuntime(rt).filter((m) => m.role === "assistant");
     expect(assistants).toHaveLength(1);
-    expect(assistants[0]!.blocks).toEqual([{ type: "progress", text: "正在准备调用 terminal…" }]);
+    expect(assistants[0]!.blocks).toEqual([{ type: "progress", text: "正在准备运行终端命令…" }]);
     expect(rt.turnFirstTokenAt).toBeUndefined();
   });
 

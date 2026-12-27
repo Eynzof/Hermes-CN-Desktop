@@ -265,14 +265,14 @@ fn is_audio_api_path(path: &str) -> bool {
 
 fn upload_limit_error() -> AppError {
     AppError::InvalidRequest(format!(
-        "upload_file exceeds {} MiB limit",
+        "上传文件大小超过 {} MiB 上限",
         MAX_UPLOAD_BYTES / 1024 / 1024
     ))
 }
 
 fn external_image_limit_error() -> AppError {
     AppError::InvalidRequest(format!(
-        "download_external_image exceeds {} MiB limit",
+        "外部图片大小超过 {} MiB 上限",
         MAX_EXTERNAL_IMAGE_BYTES / 1024 / 1024
     ))
 }

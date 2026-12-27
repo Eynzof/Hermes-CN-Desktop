@@ -22,7 +22,7 @@ import { SoftwareUpdateStatus } from "@/components/app-shell/software-update-sta
 function OfflinePage({ title, sub, children }: { title: string; sub: string; children: React.ReactNode }) {
   return (
     <section className={s.page}>
-      <header><p>Hermes Desktop · Offline Shell</p><h1>{title}</h1><span>{sub}</span></header>
+      <header><p>Hermes 桌面端 · 离线模式</p><h1>{title}</h1><span>{sub}</span></header>
       <div className={s.body}>{children}</div>
     </section>
   );

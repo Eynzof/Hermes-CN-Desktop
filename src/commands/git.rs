@@ -1000,7 +1000,7 @@ pub async fn git_review_create_pr(
     let (ok, stdout) = run_gh(&cwd, &["pr", "create", "--fill"]);
     if !ok {
         return Err(AppError::Git(
-            "gh pr create failed (is gh installed and authenticated?)".to_string(),
+            "执行 gh pr create 失败，请确认已安装并登录 GitHub CLI（gh）。".to_string(),
         ));
     }
     let url = stdout
@@ -1323,7 +1323,7 @@ fn require_local_branch(cwd: &Path, branch: &str) -> AppResult<()> {
     if local_branch_exists(cwd, branch) {
         Ok(())
     } else {
-        Err(AppError::Git(format!("Branch '{branch}' does not exist.")))
+        Err(AppError::Git(format!("分支 '{branch}' 不存在。")))
     }
 }
 
@@ -1384,7 +1384,7 @@ fn add_existing_branch_worktree(root: &Path, name: &str) -> AppResult<WorktreeAd
     // the wrong branch; verify it exists instead.
     let branch = name.trim().to_string();
     if branch.is_empty() {
-        return Err(AppError::Git("Branch name is required.".to_string()));
+        return Err(AppError::Git("请填写分支名称。".to_string()));
     }
     require_local_branch(root, &branch)?;
 
@@ -2114,10 +2114,7 @@ mod tests {
         let repo = dir.path().to_string_lossy().to_string();
 
         let err = add_worktree_impl(&repo, None, None, None, Some("nope")).unwrap_err();
-        assert!(
-            err.to_string().contains("does not exist"),
-            "clear error: {err}"
-        );
+        assert!(err.to_string().contains("不存在"), "clear error: {err}");
         assert!(
             !dir.path().join(".worktrees").exists(),
             "nothing written on failure"
@@ -2194,10 +2191,7 @@ mod tests {
             branch: "missing".to_string(),
         })
         .unwrap_err();
-        assert!(
-            err.to_string().contains("does not exist"),
-            "clear error: {err}"
-        );
+        assert!(err.to_string().contains("不存在"), "clear error: {err}");
         assert_eq!(
             current_branch(dir.path()).as_deref(),
             Some("功能/测试"),

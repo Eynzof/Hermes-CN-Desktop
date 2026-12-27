@@ -7,7 +7,9 @@ import type {
   HermesUIMessage,
 } from "@hermes/protocol";
 import { dedupeImageParts, imagePartFromSource } from "@/lib/message-images";
+import { presentError } from "@/lib/error-presentation";
 import { localizeProviderWaitNotice, normalizeReasoningText } from "@/lib/reasoning-filter";
+import { localizeKnownCoreBoundaryText } from "@/components/chat/adapter/system-boundary";
 import { toolResultError } from "@/lib/tool-result";
 import type { ChatSessionRuntime, HermesToolPart, StreamStatus } from "./types";
 
@@ -423,12 +425,42 @@ export function appendNoticeMessage(
   };
 }
 
+export function localizeWarningNotice(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const boundary = localizeKnownCoreBoundaryText(trimmed);
+  if (boundary) return boundary.text;
+  const localizedWait = localizeProviderWaitNotice(trimmed);
+  if (localizedWait && localizedWait !== trimmed) return localizedWait;
+  // Already Chinese: preserve as-is.
+  if (/[\u4e00-\u9fff]/.test(trimmed)) return trimmed;
+  const presented = presentError(trimmed);
+  if (presented.title !== "这次回复出错了") {
+    return `${presented.title}。${presented.hint}`;
+  }
+  return trimmed;
+}
+
 export function localizeStatusUpdate(kind: string, text: string): string | undefined {
-  if (kind === "compressing") return "正在压缩上下文…";
+  if (kind === "compressing" || kind === "compacting") return "正在压缩上下文…";
+  if (kind === "compacted") return "上下文压缩完成";
   if (kind === "ready" || text === "ready") return "";
   if (kind === "provider_wait") return localizeProviderWaitNotice(text) || "等待模型响应中…";
-  if (kind === "provider_retry" && text) return localizeProviderWaitNotice(text);
-  return text || undefined;
+  if (kind === "provider_retry") return (text ? localizeProviderWaitNotice(text) : "") || "正在自动重试模型请求…";
+  if (kind === "provider_stalled") return (text ? localizeProviderWaitNotice(text) : "") || "模型响应停滞，正在等待恢复…";
+  if (kind === "fallback") return (text ? localizeProviderWaitNotice(text) : "") || "正在切换至备用模型…";
+  if (kind === "warn") return text ? localizeWarningNotice(text) : undefined;
+  if (kind === "lifecycle") {
+    if (!text) return undefined;
+    const mapped = localizeProviderWaitNotice(text);
+    if (mapped !== text) return mapped;
+    if (/^starting\b/i.test(text.trim())) return "正在启动内核…";
+    if (/^initializing\b/i.test(text.trim())) return "正在初始化会话…";
+    return text;
+  }
+  if (!text) return undefined;
+  const mapped = localizeProviderWaitNotice(text);
+  return mapped || text;
 }
 
 export function gatewayUsageMetadata(

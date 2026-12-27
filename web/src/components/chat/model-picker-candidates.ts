@@ -217,7 +217,7 @@ export function buildCandidates(
           key: `${MOA_PROVIDER_SLUG}:${presetName}`,
           catalogId: MOA_PROVIDER_SLUG,
           providerSlug: MOA_PROVIDER_SLUG,
-          providerName: providerLabel(provider) || "Mixture of Agents",
+          providerName: providerLabel(provider) || "多模型协作（MoA）",
           vendor: "MoA",
           model: presetName,
           sourceKind: "moa",

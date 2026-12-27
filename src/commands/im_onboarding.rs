@@ -1372,7 +1372,7 @@ async fn poll_weixin(flow_id: &str) -> Result<ImOnboardingPollResult, AppError> 
                 .to_string();
             if account_id.is_empty() || token.is_empty() {
                 return Err(AppError::ProxyError(
-                    "Weixin QR confirmed but credential payload was incomplete".to_string(),
+                    "微信扫码已确认，但返回的凭证信息不完整".to_string(),
                 ));
             }
             let credential = WeixinCredential {
@@ -1694,7 +1694,7 @@ fn validate_required(
                     .unwrap_or(true)
             {
                 return Err(AppError::InvalidRequest(
-                    "FEISHU_APP_ID and FEISHU_APP_SECRET are required".to_string(),
+                    "请填写 FEISHU_APP_ID 和 FEISHU_APP_SECRET".to_string(),
                 ));
             }
             let mode = patch
@@ -1703,7 +1703,7 @@ fn validate_required(
                 .unwrap_or_else(|| "websocket".to_string());
             if !matches!(mode.as_str(), "websocket" | "webhook") {
                 return Err(AppError::InvalidRequest(
-                    "FEISHU_CONNECTION_MODE must be websocket or webhook".to_string(),
+                    "FEISHU_CONNECTION_MODE 仅支持 websocket 或 webhook".to_string(),
                 ));
             }
             if mode == "webhook" {
@@ -1717,7 +1717,7 @@ fn validate_required(
                     .unwrap_or(false);
                 if !has_verification_token && !has_encrypt_key {
                     return Err(AppError::InvalidRequest(
-                        "FEISHU_VERIFICATION_TOKEN or FEISHU_ENCRYPT_KEY is required for webhook mode"
+                        "Webhook 模式必须填写 FEISHU_VERIFICATION_TOKEN 或 FEISHU_ENCRYPT_KEY"
                             .to_string(),
                     ));
                 }
@@ -1734,7 +1734,7 @@ fn validate_required(
                     .unwrap_or(true)
             {
                 return Err(AppError::InvalidRequest(
-                    "WEIXIN_ACCOUNT_ID and WEIXIN_TOKEN are required".to_string(),
+                    "请填写 WEIXIN_ACCOUNT_ID 和 WEIXIN_TOKEN".to_string(),
                 ));
             }
             let dm_policy = patch
@@ -1746,7 +1746,7 @@ fn validate_required(
                 "open" | "allowlist" | "pairing" | "disabled"
             ) {
                 return Err(AppError::InvalidRequest(
-                    "WEIXIN_DM_POLICY must be open, allowlist, pairing, or disabled".to_string(),
+                    "WEIXIN_DM_POLICY 仅支持 open、allowlist、pairing 或 disabled".to_string(),
                 ));
             }
         }
@@ -1757,7 +1757,7 @@ fn validate_required(
                 .unwrap_or(true)
             {
                 return Err(AppError::InvalidRequest(
-                    "DINGTALK_CLIENT_ID is required".to_string(),
+                    "请填写 DINGTALK_CLIENT_ID".to_string(),
                 ));
             }
             if patch
@@ -1766,7 +1766,7 @@ fn validate_required(
                 .unwrap_or(true)
             {
                 return Err(AppError::InvalidRequest(
-                    "DINGTALK_CLIENT_SECRET is required".to_string(),
+                    "请填写 DINGTALK_CLIENT_SECRET".to_string(),
                 ));
             }
         }
@@ -1776,18 +1776,14 @@ fn validate_required(
                 .map(|v| unquoted(dotenv_value(v)).is_empty())
                 .unwrap_or(true)
             {
-                return Err(AppError::InvalidRequest(
-                    "WECOM_BOT_ID is required".to_string(),
-                ));
+                return Err(AppError::InvalidRequest("请填写 WECOM_BOT_ID".to_string()));
             }
             if patch
                 .get("WECOM_SECRET")
                 .map(|v| unquoted(dotenv_value(v)).is_empty())
                 .unwrap_or(true)
             {
-                return Err(AppError::InvalidRequest(
-                    "WECOM_SECRET is required".to_string(),
-                ));
+                return Err(AppError::InvalidRequest("请填写 WECOM_SECRET".to_string()));
             }
             if let Some(group_policy) = patch
                 .get("WECOM_GROUP_POLICY")
@@ -1799,7 +1795,7 @@ fn validate_required(
                     "open" | "allowlist" | "pairing" | "disabled"
                 ) {
                     return Err(AppError::InvalidRequest(
-                        "WECOM_GROUP_POLICY must be open, allowlist, pairing, or disabled"
+                        "WECOM_GROUP_POLICY 仅支持 open、allowlist、pairing 或 disabled"
                             .to_string(),
                     ));
                 }
@@ -1811,9 +1807,7 @@ fn validate_required(
                 .map(|v| unquoted(dotenv_value(v)).is_empty())
                 .unwrap_or(true)
             {
-                return Err(AppError::InvalidRequest(
-                    "QQ_APP_ID is required".to_string(),
-                ));
+                return Err(AppError::InvalidRequest("请填写 QQ_APP_ID".to_string()));
             }
             if patch
                 .get("QQ_CLIENT_SECRET")
@@ -1821,7 +1815,7 @@ fn validate_required(
                 .unwrap_or(true)
             {
                 return Err(AppError::InvalidRequest(
-                    "QQ_CLIENT_SECRET is required".to_string(),
+                    "请填写 QQ_CLIENT_SECRET".to_string(),
                 ));
             }
             for key in ["QQ_DM_POLICY", "QQ_GROUP_POLICY"] {
@@ -1835,7 +1829,7 @@ fn validate_required(
                         "open" | "allowlist" | "pairing" | "disabled"
                     ) {
                         return Err(AppError::InvalidRequest(format!(
-                            "{key} must be open, allowlist, pairing, or disabled"
+                            "{key} 仅支持 open、allowlist、pairing 或 disabled"
                         )));
                     }
                 }

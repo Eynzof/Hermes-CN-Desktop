@@ -98,8 +98,18 @@ export function humanizeGatewayError(error: unknown): string {
   if (!message) return "发生错误，请重试。";
 
   const lower = message.toLowerCase();
+  const turnTimeout = /turn timed out after (\d+)s of inactivity/i.exec(message);
+  if (turnTimeout) {
+    return `本轮回复已连续 ${turnTimeout[1]} 秒无进展，已自动超时停止。`;
+  }
   if (lower.includes("timeout") || message.includes("超时")) {
     return "请求超时，请重试。若使用本地模型（如 LM Studio、Ollama），请确认本地服务已启动、模型已加载，且上下文窗口足够大。";
+  }
+  if (lower.includes("websocket not connected")) {
+    return "尚未连接到内核，请等待连接恢复后重试。";
+  }
+  if (lower.includes("websocket connection failed")) {
+    return "无法连接到内核服务，请确认本地内核正常运行后重试。";
   }
   if (
     lower.includes("connection closed") ||
@@ -108,6 +118,33 @@ export function humanizeGatewayError(error: unknown): string {
     lower.includes("disconnect")
   ) {
     return "与内核的连接已断开，正在重新连接。";
+  }
+  if (lower.includes("session busy") || lower.includes("already running a turn") || lower.includes("gateway is running a turn in this chat")) {
+    return "当前会话正在处理上一条消息，请稍候或先停止当前回复。";
+  }
+  if (lower.includes("session not found")) {
+    return "找不到该会话，可能已被删除或内核已重启。";
+  }
+  if (lower.includes("backend is retiring")) {
+    return "内核正在重启或切换中，请稍后重试。";
+  }
+  if (lower.includes("subagent still running")) {
+    return "仍有子任务正在运行，请等待完成或先停止后再操作。";
+  }
+  if (lower.includes("session store is corrupt")) {
+    return "会话数据库文件受损，请备份数据目录并排查本地存储状态。";
+  }
+  if (lower.includes("session store is busy")) {
+    return "会话存储正忙，请稍等片刻后重试。";
+  }
+  if (lower.includes("session storage is unavailable")) {
+    return "无法写入会话存储，请检查磁盘空间与目录权限。";
+  }
+  if (lower.includes("still starting the agent")) {
+    return "内核正在初始化中（加载工具与模型配置），请稍候再试。";
+  }
+  if (lower.includes("no api key configured") || lower.includes("launch_credentials_unavailable")) {
+    return "尚未配置可用的模型访问凭证，请前往「设置 → 模型」检查 API Key 或重新登录。";
   }
   return message;
 }
