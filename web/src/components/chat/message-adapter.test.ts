@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createStore } from "jotai";
 import {
   HermesUIMessage as HermesUIMessageSchema,
   MessagesResponse,
@@ -7,7 +8,9 @@ import {
   type SessionMessage,
 } from "@hermes/protocol";
 import {
+  ACTIVE_ASSISTANT_FALLBACK_PROGRESS,
   attachTurnStatsMetadata,
+  chatMessageProjectionOptionsFromRuntime,
   deriveAssistantStats,
   hermesUIMessageToChatMessage,
   hermesUIMessagesToChatMessages,
@@ -18,7 +21,14 @@ import {
   storedMessagesToChatMessages,
 } from "./message-adapter";
 import { stableTextHash } from "@/lib/ui-store";
-import { createEmptyChatRuntime, reduceGatewayEvent } from "@/stores/chat";
+import {
+  bindPromptReceiptAtom,
+  chatRuntimeBySessionAtom,
+  createEmptyChatRuntime,
+  markSessionInterruptedAtom,
+  reduceGatewayEvent,
+  startPromptAtom,
+} from "@/stores/chat";
 
 function sessionMessage(overrides: Partial<SessionMessage>): SessionMessage {
   return {
@@ -1710,4 +1720,269 @@ describe("实时工具结果与尚未写全的历史快照", () => {
       .toEqual([["a", "running"], ["b", "done"]]);
   });
 
+});
+
+describe("H164: active streaming assistant never vanishes during empty progress gaps", () => {
+  const projectRuntime = (
+    runtime: ReturnType<typeof createEmptyChatRuntime>,
+    stored: HermesUIMessage[] = [],
+  ) => {
+    const canonical = mergeHermesUIMessages(stored, runtime.messages);
+    return hermesUIMessagesToChatMessages(
+      canonical,
+      chatMessageProjectionOptionsFromRuntime(runtime),
+    );
+  };
+
+  it("keeps assistant row 1→1→1 with stable id/timestamp and accurate TTFT across provider_wait → empty thinking.delta → 6s silence → retry → output → complete", () => {
+    const store = createStore();
+    const sessionId = "s-h164";
+    store.set(startPromptAtom, {
+      sessionId,
+      text: "帮我检查日志",
+      now: 1_000,
+      historyBoundaryId: null,
+      clientMessageId: "cm-1",
+    });
+
+    let rt = store.get(chatRuntimeBySessionAtom)[sessionId]!;
+    const initialAssistant = projectRuntime(rt).filter((m) => m.role === "assistant");
+    expect(initialAssistant).toHaveLength(1);
+    const assistantId = initialAssistant[0]!.id;
+    const assistantCreatedAt = initialAssistant[0]!.createdAt;
+    expect(rt.turnFirstTokenAt).toBeUndefined();
+
+    // 1. Provider wait notice via legacy thinking.delta
+    rt = reduceGatewayEvent(
+      rt,
+      {
+        type: "thinking.delta",
+        session_id: sessionId,
+        payload: { text: "⏳ waiting on demo-model — 3s waiting for response (attempt 3/3)" },
+      },
+      2_000,
+    );
+    const afterWait = projectRuntime(rt).filter((m) => m.role === "assistant");
+    expect(afterWait).toHaveLength(1);
+    expect(afterWait[0]!.id).toBe(assistantId);
+    expect(afterWait[0]!.createdAt).toBe(assistantCreatedAt);
+    expect(rt.turnFirstTokenAt).toBeUndefined();
+
+    // 2. Empty thinking.delta clears the only progress part (triggers primary_recovery 6s silence)
+    rt = reduceGatewayEvent(
+      rt,
+      { type: "thinking.delta", session_id: sessionId, payload: { text: "" } },
+      3_000,
+    );
+    const canonicalActive = rt.messages.find((m) => m.id === assistantId)!;
+    // Invariant 2: canonical message.parts is NOT polluted with fake progress.
+    expect(canonicalActive.parts).toEqual([]);
+    // Invariant 3: TTFT is NOT polluted.
+    expect(rt.turnFirstTokenAt).toBeUndefined();
+
+    // Projected view keeps assistant row count at 1 with display-only fallback progress.
+    const duringSilence = projectRuntime(rt).filter((m) => m.role === "assistant");
+    expect(duringSilence).toHaveLength(1);
+    expect(duringSilence[0]!.id).toBe(assistantId);
+    expect(duringSilence[0]!.createdAt).toBe(assistantCreatedAt);
+    expect(duringSilence[0]!.blocks).toEqual([
+      { type: "progress", text: ACTIVE_ASSISTANT_FALLBACK_PROGRESS },
+    ]);
+    // Re-check canonical parts remain untouched after projection.
+    expect(canonicalActive.parts).toEqual([]);
+
+    // 3. History hydration arrives during the 6s silence with only [user].
+    const storedUserOnly = legacySessionMessagesToHermesUIMessages([
+      sessionMessage({ id: 101, session_id: sessionId, role: "user", content: "帮我检查日志", timestamp: 1 }),
+    ]);
+    const duringHydration = projectRuntime(rt, storedUserOnly).filter((m) => m.role === "assistant");
+    expect(duringHydration).toHaveLength(1);
+    expect(duringHydration[0]!.id).toBe(assistantId);
+    expect(duringHydration[0]!.createdAt).toBe(assistantCreatedAt);
+    expect(duringHydration[0]!.blocks).toEqual([
+      { type: "progress", text: ACTIVE_ASSISTANT_FALLBACK_PROGRESS },
+    ]);
+
+    // 4. Next provider_wait arrives after 6s recovery wait
+    rt = reduceGatewayEvent(
+      rt,
+      {
+        type: "thinking.delta",
+        session_id: sessionId,
+        payload: { text: "⚠ no output from provider — reconnecting..." },
+      },
+      9_000,
+    );
+    const afterNextWait = projectRuntime(rt, storedUserOnly).filter((m) => m.role === "assistant");
+    expect(afterNextWait).toHaveLength(1);
+    expect(afterNextWait[0]!.id).toBe(assistantId);
+    expect(afterNextWait[0]!.createdAt).toBe(assistantCreatedAt);
+    expect(rt.turnFirstTokenAt).toBeUndefined();
+
+    // 5. First real reasoning + tool + text arrive
+    rt = reduceGatewayEvent(
+      rt,
+      { type: "reasoning.delta", session_id: sessionId, payload: { text: "先定位日志目录" } },
+      12_000,
+    );
+    expect(rt.turnFirstTokenAt).toBe(12_000);
+    rt = reduceGatewayEvent(
+      rt,
+      { type: "tool.start", session_id: sessionId, payload: { tool_id: "t1", name: "read_file" } },
+      12_500,
+    );
+    rt = reduceGatewayEvent(
+      rt,
+      { type: "tool.complete", session_id: sessionId, payload: { tool_id: "t1", name: "read_file", summary: "ok" } },
+      13_000,
+    );
+    rt = reduceGatewayEvent(
+      rt,
+      { type: "message.delta", session_id: sessionId, payload: { text: "日志已检查完毕。" } },
+      13_500,
+    );
+    const duringOutput = projectRuntime(rt, storedUserOnly).filter((m) => m.role === "assistant");
+    expect(duringOutput).toHaveLength(1);
+    expect(duringOutput[0]!.id).toBe(assistantId);
+    expect(duringOutput[0]!.createdAt).toBe(assistantCreatedAt);
+    expect(duringOutput[0]!.blocks?.some((b) => b.type === "progress")).toBe(false);
+
+    // 6. Completion clears progress cleanly and preserves exact TTFT (12_000 - 1_000 = 11_000ms).
+    rt = reduceGatewayEvent(
+      rt,
+      { type: "message.complete", session_id: sessionId, payload: { text: "日志已检查完毕。", status: "complete" } },
+      14_000,
+    );
+    const completed = projectRuntime(rt, storedUserOnly).filter((m) => m.role === "assistant");
+    expect(completed).toHaveLength(1);
+    expect(completed[0]!.id).toBe(assistantId);
+    expect(completed[0]!.status).toBe("complete");
+    expect(completed[0]!.blocks?.some((b) => b.type === "progress")).toBe(false);
+    expect(completed[0]!.stats?.ttftMs).toBe(11_000);
+  });
+
+  it("keeps active assistant visible across status.update(provider_wait) → status.update(ready) and fresh message.start", () => {
+    // Fresh message.start creates parts: []
+    let rt = reduceGatewayEvent(
+      createEmptyChatRuntime(0),
+      { type: "message.start", session_id: "s1", payload: { turn_id: "turn-new" } },
+      1_000,
+    );
+    const id = rt.activeAssistantId!;
+    expect(rt.messages.find((m) => m.id === id)?.parts).toEqual([]);
+
+    let assistants = projectRuntime(rt).filter((m) => m.role === "assistant");
+    expect(assistants).toHaveLength(1);
+    expect(assistants[0]!.id).toBe(id);
+    expect(assistants[0]!.blocks).toEqual([{ type: "progress", text: ACTIVE_ASSISTANT_FALLBACK_PROGRESS }]);
+
+    // New Core status.update(provider_wait) → status.update(ready)
+    rt = reduceGatewayEvent(
+      rt,
+      { type: "status.update", session_id: "s1", payload: { kind: "provider_wait", text: "仍在等待模型响应…" } },
+      2_000,
+    );
+    rt = reduceGatewayEvent(
+      rt,
+      { type: "status.update", session_id: "s1", payload: { kind: "ready", text: "ready" } },
+      3_000,
+    );
+    expect(rt.messages.find((m) => m.id === id)?.parts).toEqual([]);
+    assistants = projectRuntime(rt).filter((m) => m.role === "assistant");
+    expect(assistants).toHaveLength(1);
+    expect(assistants[0]!.id).toBe(id);
+    expect(assistants[0]!.blocks).toEqual([{ type: "progress", text: ACTIVE_ASSISTANT_FALLBACK_PROGRESS }]);
+
+    // Reuses non-error statusMessage (e.g. tool.generating) when parts are still empty
+    rt = reduceGatewayEvent(
+      rt,
+      { type: "tool.generating", session_id: "s1", payload: { name: "terminal" } },
+      4_000,
+    );
+    assistants = projectRuntime(rt).filter((m) => m.role === "assistant");
+    expect(assistants).toHaveLength(1);
+    expect(assistants[0]!.blocks).toEqual([{ type: "progress", text: "正在准备调用 terminal…" }]);
+    expect(rt.turnFirstTokenAt).toBeUndefined();
+  });
+
+  it("never renders a ghost placeholder row on Stop, error, completion, approval/clarification blocker, or queued prompt", () => {
+    const sessionId = "s-guard";
+
+    // 1. Stop during empty silence or progress-only state
+    const stopStore = createStore();
+    stopStore.set(startPromptAtom, { sessionId, text: "hello", now: 1_000 });
+    let rt = stopStore.get(chatRuntimeBySessionAtom)[sessionId]!;
+    rt = reduceGatewayEvent(
+      rt,
+      { type: "thinking.delta", session_id: sessionId, payload: { text: "⏳ waiting on model..." } },
+      2_000,
+    );
+    rt = reduceGatewayEvent(
+      rt,
+      { type: "thinking.delta", session_id: sessionId, payload: { text: "" } },
+      3_000,
+    );
+    expect(projectRuntime(rt).filter((m) => m.role === "assistant")).toHaveLength(1);
+
+    stopStore.set(chatRuntimeBySessionAtom, { [sessionId]: rt });
+    stopStore.set(markSessionInterruptedAtom, sessionId);
+    const interruptedRt = stopStore.get(chatRuntimeBySessionAtom)[sessionId]!;
+    expect(projectRuntime(interruptedRt).filter((m) => m.role === "assistant")).toHaveLength(0);
+
+    // Also when interrupted while optimistic progress is still in parts
+    const stopProgressStore = createStore();
+    stopProgressStore.set(startPromptAtom, { sessionId, text: "hello", now: 1_000 });
+    stopProgressStore.set(markSessionInterruptedAtom, sessionId);
+    const interruptedProgressRt = stopProgressStore.get(chatRuntimeBySessionAtom)[sessionId]!;
+    expect(projectRuntime(interruptedProgressRt).filter((m) => m.role === "assistant")).toHaveLength(0);
+
+    // 2. Error event during silence leaves no ghost assistant row (only error notice)
+    const erroredRt = reduceGatewayEvent(
+      rt,
+      { type: "error", session_id: sessionId, payload: { error: "upstream timeout" } },
+      4_000,
+    );
+    expect(projectRuntime(erroredRt).filter((m) => m.role === "assistant")).toHaveLength(0);
+    expect(projectRuntime(erroredRt).some((m) => m.role === "system" && m.error)).toBe(true);
+
+    // 3. Empty message.complete leaves no ghost assistant row
+    const emptyCompletedRt = reduceGatewayEvent(
+      rt,
+      { type: "message.complete", session_id: sessionId, payload: { text: "", status: "complete" } },
+      4_000,
+    );
+    expect(projectRuntime(emptyCompletedRt).filter((m) => m.role === "assistant")).toHaveLength(0);
+
+    // 4. Approval blocker with empty assistant parts leaves no ghost assistant row
+    const approvalRt = reduceGatewayEvent(
+      rt,
+      {
+        type: "approval.request",
+        session_id: sessionId,
+        payload: { request_id: "req-1", command: "rm -rf /tmp/demo" },
+      },
+      4_000,
+    );
+    expect(projectRuntime(approvalRt).filter((m) => m.role === "assistant")).toHaveLength(0);
+
+    // 5. Pure queued prompt (metadata.promptQueued === true) with empty parts leaves no ghost assistant row
+    const queuedStore = createStore();
+    queuedStore.set(startPromptAtom, { sessionId, text: "queued msg", now: 5_000, clientMessageId: "cm-q" });
+    queuedStore.set(bindPromptReceiptAtom, { sessionId, clientMessageId: "cm-q", receipt: { status: "queued" } });
+    let queuedRt = queuedStore.get(chatRuntimeBySessionAtom)[sessionId]!;
+    queuedRt = {
+      ...queuedRt,
+      messages: queuedRt.messages.map((m) =>
+        m.id === queuedRt.activeAssistantId ? { ...m, parts: [] } : m,
+      ),
+    };
+    expect(projectRuntime(queuedRt).filter((m) => m.role === "assistant")).toHaveLength(0);
+
+    // 6. Error/warn statusMessage is never reused as fallback progress text
+    const fallbackWarn = hermesUIMessageToChatMessage(
+      uiMessage({ id: "live-warn", status: "streaming", parts: [] }),
+      { activeAssistantId: "live-warn", statusKind: "warn", statusMessage: "旧告警" },
+    );
+    expect(fallbackWarn?.blocks).toEqual([{ type: "progress", text: ACTIVE_ASSISTANT_FALLBACK_PROGRESS }]);
+  });
 });
