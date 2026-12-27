@@ -8,10 +8,11 @@ import {
   SysKeyIcon,
   SysSuccessIcon,
 } from "@hermes/icons";
-import { LoadingIndicator, LoadingState, Select } from "@hermes/shared-ui";
+import { Alert, Button, LoadingIndicator, LoadingState, Select } from "@hermes/shared-ui";
 import type { ConfigSchemaResponse, ElevenLabsVoicesResponse, EnvVarInfo } from "@hermes/protocol";
 import { useConfig, useConfigSchema, useSaveConfig } from "@/hooks/use-config";
 import { useEnvVars, useSetEnv } from "@/hooks/use-env";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useMicRecorder } from "@/hooks/use-mic-recorder";
 import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
 import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
@@ -441,14 +442,49 @@ export function VoiceSettingsView({
   );
 }
 
+function isVoiceDraftDirty(draft: VoiceSettingsDraft, baseline: VoiceSettingsDraft): boolean {
+  if (draft.sttApiKey !== "" || draft.ttsApiKey !== "") return true;
+  if (
+    draft.sttProvider !== baseline.sttProvider ||
+    draft.ttsProvider !== baseline.ttsProvider ||
+    draft.sttEnabled !== baseline.sttEnabled ||
+    draft.autoTts !== baseline.autoTts ||
+    draft.maxRecordingSeconds !== baseline.maxRecordingSeconds
+  ) {
+    return true;
+  }
+  const draftKeys = Object.keys(draft.values);
+  const baseKeys = Object.keys(baseline.values);
+  if (draftKeys.length !== baseKeys.length) return true;
+  return draftKeys.some((key) => draft.values[key] !== baseline.values[key]);
+}
+
 export function VoiceRoute() {
-  const { data: config, isLoading: configLoading } = useConfig();
-  const { data: schema, isLoading: schemaLoading } = useConfigSchema();
+  const profile = useActiveProfileName();
+  const {
+    data: config,
+    isLoading: configLoading,
+    isError: configIsError,
+    error: configError,
+    refetch: refetchConfig,
+  } = useConfig();
+  const {
+    data: schema,
+    isLoading: schemaLoading,
+    isError: schemaIsError,
+    error: schemaError,
+    refetch: refetchSchema,
+  } = useConfigSchema();
   const { data: envVars } = useEnvVars();
   const saveConfig = useSaveConfig();
   const setEnv = useSetEnv();
   const { handle: micRecorder } = useMicRecorder();
-  const [draft, setDraft] = useState<VoiceSettingsDraft | null>(null);
+  const initialDraft = config ? voiceSettingsDraftFromConfig(config) : null;
+  const [draft, setDraft] = useState<VoiceSettingsDraft | null>(() => initialDraft);
+  const baselineRef = useRef<VoiceSettingsDraft | null>(initialDraft);
+  const draftRef = useRef<VoiceSettingsDraft | null>(draft);
+  draftRef.current = draft;
+  const syncedProfileRef = useRef<string>(profile);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [sttTesting, setSttTesting] = useState(false);
   const [ttsTesting, setTtsTesting] = useState(false);
@@ -456,34 +492,60 @@ export function VoiceRoute() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
-    if (config) setDraft(voiceSettingsDraftFromConfig(config));
-  }, [config]);
+    if (!config) {
+      if (syncedProfileRef.current !== profile) {
+        syncedProfileRef.current = profile;
+        baselineRef.current = null;
+        setDraft(null);
+      }
+      return;
+    }
+    const nextFromConfig = voiceSettingsDraftFromConfig(config);
+    const profileChanged = syncedProfileRef.current !== profile;
+    const prevBaseline = baselineRef.current;
+    const prevDraft = draftRef.current;
+    const dirty = Boolean(
+      !profileChanged &&
+      prevBaseline &&
+      prevDraft &&
+      isVoiceDraftDirty(prevDraft, prevBaseline),
+    );
+    syncedProfileRef.current = profile;
+    baselineRef.current = nextFromConfig;
+    if (!dirty) {
+      setDraft(nextFromConfig);
+    }
+  }, [config, profile]);
+
+  const activeDraft = draft ?? (config ? voiceSettingsDraftFromConfig(config) : null);
 
   const elevenLabsVoices = useQuery({
-    queryKey: ["audio-elevenlabs-voices", draft?.ttsProvider],
+    queryKey: ["audio-elevenlabs-voices", activeDraft?.ttsProvider],
     queryFn: getElevenLabsVoices,
-    enabled: draft?.ttsProvider === "elevenlabs",
+    enabled: activeDraft?.ttsProvider === "elevenlabs",
     retry: false,
   });
 
   const sttProviders = useMemo(
-    () => draft && schema ? voiceProviderOptions("stt", schema, draft.sttProvider) : [],
-    [draft, schema],
+    () => activeDraft && schema ? voiceProviderOptions("stt", schema, activeDraft.sttProvider) : [],
+    [activeDraft, schema],
   );
   const ttsProviders = useMemo(
-    () => draft && schema ? voiceProviderOptions("tts", schema, draft.ttsProvider) : [],
-    [draft, schema],
+    () => activeDraft && schema ? voiceProviderOptions("tts", schema, activeDraft.ttsProvider) : [],
+    [activeDraft, schema],
   );
 
   const save = async () => {
-    if (!config || !draft) return;
+    if (!config || !activeDraft) return;
     setFeedback(null);
     try {
-      await saveConfig.mutateAsync(buildVoiceSaveConfig(config, draft));
-      for (const update of buildVoiceEnvUpdates(draft)) {
+      await saveConfig.mutateAsync(buildVoiceSaveConfig(config, activeDraft));
+      for (const update of buildVoiceEnvUpdates(activeDraft)) {
         await setEnv.mutateAsync(update);
       }
-      setDraft((current) => current ? { ...current, sttApiKey: "", ttsApiKey: "" } : current);
+      const nextSavedDraft = { ...activeDraft, sttApiKey: "", ttsApiKey: "" };
+      baselineRef.current = nextSavedDraft;
+      setDraft(nextSavedDraft);
       setFeedback({ tone: "ok", message: "语音设置已保存。" });
     } catch (error) {
       setFeedback({ tone: "error", message: voiceErrorMessage(error, "保存语音配置失败") });
@@ -491,12 +553,12 @@ export function VoiceRoute() {
   };
 
   const testStt = async () => {
-    if (!draft) return;
+    if (!activeDraft) return;
     setSttTesting(true);
-    setFeedback({ tone: "info", message: `请开始说话，录音会在 ${Math.max(1, Math.trunc(draft.maxRecordingSeconds || 120))} 秒内自动停止。` });
+    setFeedback({ tone: "info", message: `请开始说话，录音会在 ${Math.max(1, Math.trunc(activeDraft.maxRecordingSeconds || 120))} 秒内自动停止。` });
     try {
       await micRecorder.start();
-      await new Promise((resolve) => window.setTimeout(resolve, Math.min(5, Math.max(1, draft.maxRecordingSeconds)) * 1000));
+      await new Promise((resolve) => window.setTimeout(resolve, Math.min(5, Math.max(1, activeDraft.maxRecordingSeconds)) * 1000));
       const recording = await micRecorder.stop();
       if (!recording?.audio) throw new Error("没有录到声音，请再试一次。");
       const result = await transcribeAudioBlob(recording.audio);
@@ -536,7 +598,35 @@ export function VoiceRoute() {
     }
   };
 
-  if (configLoading || schemaLoading || !config || !schema || !draft) {
+  if (configIsError || schemaIsError) {
+    const message =
+      (configError instanceof Error ? configError.message : null) ??
+      (schemaError instanceof Error ? schemaError.message : null) ??
+      "语音配置加载失败";
+    return (
+      <SectionShell title="语音" sub="设置语音输入和回复朗读。">
+        <Alert
+          tone="danger"
+          title="语音配置加载失败"
+          actions={(
+            <Button
+              variant="outline"
+              onClick={() => {
+                if (configIsError) void refetchConfig();
+                if (schemaIsError) void refetchSchema();
+              }}
+            >
+              重试
+            </Button>
+          )}
+        >
+          <p>{message}</p>
+        </Alert>
+      </SectionShell>
+    );
+  }
+
+  if (configLoading || schemaLoading || !config || !schema || !activeDraft) {
     return (
       <SectionShell title="语音" sub="设置语音输入和回复朗读。">
         <LoadingState variant="page" label="正在加载语音配置…" />
@@ -551,7 +641,7 @@ export function VoiceRoute() {
   return (
     <SectionShell title="语音" sub={sub}>
       <VoiceSettingsView
-        draft={draft}
+        draft={activeDraft}
         schema={schema}
         envVars={envVars}
         sttProviders={sttProviders}

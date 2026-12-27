@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { fetchJSON, postJSON, putJSON } from "@/lib/transport";
+import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import {
   BundledSkillsStatus,
@@ -53,8 +54,8 @@ export function useSkills(profileOverride?: string | null) {
     queryKey: ["skills", eff],
     queryFn: ({ signal }) =>
       fetchJSON(scopedPath("/api/skills", profileOverride), { signal }, SkillsResponse),
-    staleTime: 0,
-    refetchOnMount: "always",
+    staleTime: 30_000,
+    gcTime: CONFIG_GC_TIME_MS,
   });
 }
 
@@ -87,7 +88,8 @@ export function useBundledSkills(profileOverride?: string | null) {
       }
     },
     retry: false,
-    staleTime: 0,
+    staleTime: 30_000,
+    gcTime: CONFIG_GC_TIME_MS,
   });
 }
 

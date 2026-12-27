@@ -11,7 +11,7 @@ import {
   getRuntimeTransitionSnapshot,
   retryRuntimeTransition,
 } from "@/lib/runtime-transition";
-import { useSetActiveProfile } from "./use-profiles";
+import { PROFILE_AWARE_QUERY_KEYS, useSetActiveProfile } from "./use-profiles";
 
 vi.mock("@/lib/gateway-client", () => ({
   forceExistingGatewayReconnect: vi.fn(),
@@ -150,5 +150,40 @@ describe("useSetActiveProfile", () => {
     expect(switchProfile).toHaveBeenCalledTimes(2);
     expect(getRuntimeTransitionSnapshot().status).toBe("idle");
     expect(store.get(activeProfileAtom)).toBe("work");
+  });
+
+  it("registers and invalidates oauth-providers, moa-config, model-options, and messaging-platforms on profile switch", async () => {
+    expect(PROFILE_AWARE_QUERY_KEYS).toContain("oauth-providers");
+    expect(PROFILE_AWARE_QUERY_KEYS).toContain("moa-config");
+    expect(PROFILE_AWARE_QUERY_KEYS).toContain("model-options");
+    expect(PROFILE_AWARE_QUERY_KEYS).toContain("messaging-platforms");
+
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+    qc.setQueryData(["oauth-providers", "default"], []);
+    qc.setQueryData(["moa-config", "default"], { presets: {} });
+    qc.setQueryData(["model-options", "managed:http%3A%2F%2F127.0.0.1%3A9120:default", "default"], { providers: [] });
+    qc.setQueryData(["messaging-platforms", "default"], []);
+
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      switchProfile: vi.fn(async () => ({
+        ok: true,
+        profileName: "work",
+        apiBaseUrl: "http://127.0.0.1:9120",
+        sessionToken: "new-token",
+      })),
+    };
+
+    const { result } = renderHook(() => useSetActiveProfile(), { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync("work");
+    });
+
+    const invalidatedRoots = invalidateSpy.mock.calls.map((call) => call[0]?.queryKey?.[0]);
+    expect(invalidatedRoots).toContain("oauth-providers");
+    expect(invalidatedRoots).toContain("moa-config");
+    expect(invalidatedRoots).toContain("model-options");
+    expect(invalidatedRoots).toContain("messaging-platforms");
   });
 });

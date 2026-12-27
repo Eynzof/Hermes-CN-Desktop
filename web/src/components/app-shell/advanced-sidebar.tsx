@@ -15,6 +15,7 @@ import {
   UiUpdateIcon,
   type HermesIconComponent,
 } from "@hermes/icons";
+import { useRoutePrefetchHandlers } from "@/hooks/use-route-prefetch";
 import s from "./debug-sidebar.module.css";
 
 interface AdvancedItem {
@@ -53,6 +54,7 @@ const SECTIONS: readonly {
 export function AdvancedSidebar() {
   const navigate = useNavigate();
   const location = useLocation();
+  const getPrefetchHandlers = useRoutePrefetchHandlers();
 
   const isActive = (path: string) =>
     location.pathname === path || location.pathname.startsWith(`${path}/`);
@@ -75,6 +77,7 @@ export function AdvancedSidebar() {
                   data-active={isActive(item.path) ? "true" : undefined}
                   onClick={() => navigate(item.path)}
                   title={item.label}
+                  {...getPrefetchHandlers(item.path)}
                 >
                   <span className={s.itemIcon}>
                     <Icon size={16} />

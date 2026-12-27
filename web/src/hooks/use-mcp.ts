@@ -2,6 +2,7 @@ import { getDefaultStore } from "jotai";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { deleteJSON, fetchJSON, postJSON, putJSON } from "@/lib/transport";
 import { getGatewayClient } from "@/lib/gateway-client";
+import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { gwSessionIdAtom } from "@/stores/chat";
 import {
@@ -33,6 +34,7 @@ export function useMcpServersFull() {
       return r.servers;
     },
     staleTime: 30_000,
+    gcTime: CONFIG_GC_TIME_MS,
   });
 }
 

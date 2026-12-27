@@ -1,10 +1,12 @@
 import { useLocation, useNavigate } from "react-router-dom";
 import { AiCronIcon } from "@hermes/icons";
+import { useRoutePrefetchHandlers } from "@/hooks/use-route-prefetch";
 import s from "./debug-sidebar.module.css";
 
 export function AutomationSidebar() {
   const navigate = useNavigate();
   const location = useLocation();
+  const getPrefetchHandlers = useRoutePrefetchHandlers();
   const active = location.pathname === "/cron" || location.pathname.startsWith("/cron/");
 
   return (
@@ -20,6 +22,7 @@ export function AutomationSidebar() {
             data-active={active ? "true" : undefined}
             onClick={() => navigate("/cron")}
             title="定时任务"
+            {...getPrefetchHandlers("/cron")}
           >
             <span className={s.itemIcon}>
               <AiCronIcon size={16} />

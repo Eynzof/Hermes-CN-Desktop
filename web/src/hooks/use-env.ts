@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { fetchJSON, putJSON, deleteJSON, postJSON } from "@/lib/transport";
 import { clearProviderListings } from "@/lib/provider-listings";
+import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import {
   EnvVarsResponse,
@@ -14,6 +15,7 @@ export function useEnvVars() {
   return useQuery<Record<string, EnvVarInfo>>({
     queryKey: ["env", profile],
     queryFn: ({ signal }) => fetchJSON("/api/env", { signal }, EnvVarsResponse),
+    gcTime: CONFIG_GC_TIME_MS,
   });
 }
 

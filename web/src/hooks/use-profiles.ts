@@ -15,6 +15,7 @@ import {
   failRuntimeTransition,
 } from "@/lib/runtime-transition";
 import { forceExistingGatewayReconnect } from "@/lib/gateway-client";
+import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { reloadUiStore } from "@/lib/ui-store";
 import { resetGatewaySessionsAtom } from "@/stores/chat";
 import { assertCompatible, verifyBackendVersion } from "@/lib/version-check";
@@ -46,6 +47,7 @@ export function useProfiles() {
     // Profile list 不会经常变（用户主动 create/delete 后我们 invalidate），
     // 拉一次缓存 30 秒避免每次面板渲染都打一次后端
     staleTime: 30_000,
+    gcTime: CONFIG_GC_TIME_MS,
   });
 }
 
@@ -63,6 +65,7 @@ export function useActiveProfile() {
     queryFn: ({ signal }) =>
       fetchJSON("/api/profiles/active", { signal }, ActiveProfileResponse),
     staleTime: 30_000,
+    gcTime: CONFIG_GC_TIME_MS,
   });
 }
 
@@ -160,6 +163,9 @@ export function useBootstrapActiveProfile() {
 export const PROFILE_AWARE_QUERY_KEYS = [
   "config",
   "model-info",
+  "model-options",
+  "moa-config",
+  "oauth-providers",
   "soul",
   "env",
   "skills",
@@ -174,6 +180,7 @@ export const PROFILE_AWARE_QUERY_KEYS = [
   "cron-jobs",
   "analytics",
   "im-onboarding",
+  "messaging-platforms",
   "memory",
   "memory-pending",
   "memory-pending-summary",

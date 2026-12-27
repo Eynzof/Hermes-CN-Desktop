@@ -6,6 +6,7 @@ import {
   SysLogsIcon,
   type HermesIconComponent,
 } from "@hermes/icons";
+import { useRoutePrefetchHandlers } from "@/hooks/use-route-prefetch";
 import s from "./debug-sidebar.module.css";
 
 interface ObservabilityItem {
@@ -24,6 +25,7 @@ const ITEMS: readonly ObservabilityItem[] = [
 export function ObservabilitySidebar() {
   const navigate = useNavigate();
   const location = useLocation();
+  const getPrefetchHandlers = useRoutePrefetchHandlers();
 
   const isActive = (path: string) =>
     location.pathname === path || location.pathname.startsWith(path + "/");
@@ -45,6 +47,7 @@ export function ObservabilitySidebar() {
                 data-active={isActive(item.path) ? "true" : undefined}
                 onClick={() => navigate(item.path)}
                 title={item.label}
+                {...getPrefetchHandlers(item.path)}
               >
                 <span className={s.itemIcon}>
                   <Icon size={16} />

@@ -1,5 +1,4 @@
 import { Link, useLocation } from "react-router-dom";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   AiBackupIcon,
   AiCodingAgentIcon,
@@ -17,9 +16,8 @@ import {
   ImGatewayIcon,
   type HermesIconComponent,
 } from "@hermes/icons";
-import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
-import { prefetchSoul } from "@/hooks/use-soul";
+import { useRoutePrefetchHandlers } from "@/hooks/use-route-prefetch";
 import { isImRoute, isMemorySystemRoute } from "./use-active-top-tab";
 import s from "./debug-sidebar.module.css";
 
@@ -31,8 +29,6 @@ interface CapabilityItem {
   title?: string;
   /** Optional custom route matcher for multi-tab hubs (IM / Memory). */
   matches?: (pathname: string) => boolean;
-  // hover/聚焦时预取页面数据，点进去时已在缓存或在途
-  prefetch?: (qc: QueryClient, profile: string) => void;
 }
 
 export const CONFIG_ITEMS: readonly CapabilityItem[] = [
@@ -72,7 +68,6 @@ export const CONFIG_ITEMS: readonly CapabilityItem[] = [
     path: "/soul",
     icon: AiSoulIcon,
     title: "从人格市场挑选人格，或自己编辑 SOUL.md",
-    prefetch: prefetchSoul,
   },
   {
     label: "编程 Agent",
@@ -102,8 +97,7 @@ export const CAPABILITY_SECTIONS: readonly {
 
 export function CapabilitySidebar() {
   const location = useLocation();
-  const queryClient = useQueryClient();
-  const profile = useActiveProfileName();
+  const getPrefetchHandlers = useRoutePrefetchHandlers();
   const pendingMemorySummary = useMemoryPendingSummary();
   const pendingMemoryCount = pendingMemorySummary.data?.pendingCount ?? 0;
 
@@ -122,9 +116,6 @@ export function CapabilitySidebar() {
             </div>
             {section.items.map((item) => {
               const Icon = item.icon;
-              const onPrefetch = item.prefetch
-                ? () => item.prefetch!(queryClient, profile)
-                : undefined;
               return (
                 <Link
                   key={item.path}
@@ -132,8 +123,7 @@ export function CapabilitySidebar() {
                   className={s.item}
                   data-active={isActive(item) ? "true" : undefined}
                   title={item.title ?? item.label}
-                  onMouseEnter={onPrefetch}
-                  onFocus={onPrefetch}
+                  {...getPrefetchHandlers(item.path)}
                 >
                   <span className={s.itemIcon}>
                     <Icon size={16} />

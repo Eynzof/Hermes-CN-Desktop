@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { fetchJSON, putJSON } from "@/lib/transport";
 import { refreshModelOptions } from "@/lib/model-options-cache";
+import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { runtime } from "@/lib/runtime";
 import { withProfileQuery } from "@/lib/session-profile";
@@ -27,6 +28,7 @@ export function useConfig(enabled = true, profileOverride?: string | null) {
     // Config changes only via saves (which invalidate this query), so avoid the
     // focus-refetch storm that re-hits the Models page's backing endpoints.
     staleTime: 60_000,
+    gcTime: CONFIG_GC_TIME_MS,
     refetchOnWindowFocus: false,
   });
 }
@@ -38,6 +40,7 @@ export function useConfigDefaults() {
     queryFn: ({ signal }) => fetchJSON<Record<string, unknown>>("/api/config/defaults", { signal }),
     enabled: runtime.isBackendReady(),
     staleTime: 5 * 60_000,
+    gcTime: CONFIG_GC_TIME_MS,
     retry: 1,
   });
 }
@@ -49,6 +52,7 @@ export function useConfigSchema() {
     queryFn: ({ signal }) => fetchJSON("/api/config/schema", { signal }, ConfigSchemaResponse),
     enabled: runtime.isBackendReady(),
     staleTime: 5 * 60_000,
+    gcTime: CONFIG_GC_TIME_MS,
   });
 }
 
@@ -63,6 +67,7 @@ export function useModelInfo(profileOverride?: string | null) {
     // explicit model switch (via CLI or WS event); poll every 15s so the UI
     // catches CLI switches even if the WebSocket event is missed.
     staleTime: 15_000,
+    gcTime: CONFIG_GC_TIME_MS,
     refetchOnWindowFocus: true,
   });
 }

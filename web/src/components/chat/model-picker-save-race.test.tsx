@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ModelOptionsResult } from "@hermes/protocol";
 import { GooseComposer } from "./goose-composer";
 import { useSaveConfig } from "@/hooks/use-config";
-import { useModelOptions } from "@/hooks/use-model-options";
+import { modelOptionsQueryKey, useModelOptions } from "@/hooks/use-model-options";
 import { getCachedModelOptions, invalidateModelOptionsCache } from "@/lib/model-options-cache";
 
 const rpc = vi.hoisted(() => vi.fn<() => Promise<ModelOptionsResult>>());
@@ -53,7 +53,7 @@ it.each(["旧请求先返回", "新请求先返回"])("保存模型服务商时�
     if (order === "旧请求先返回") {
       await act(async () => { finishOld(old); });
       await waitFor(() => expect(oldRow()).toBeNull());
-      expect(client.getQueryData(["model-options"])).not.toEqual(old);
+      expect(client.getQueryData(modelOptionsQueryKey("default"))).not.toEqual(old);
     }
     await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
     await act(async () => { finishFresh(fresh); });
@@ -61,7 +61,7 @@ it.each(["旧请求先返回", "新请求先返回"])("保存模型服务商时�
     if (order === "新请求先返回") await act(async () => { finishOld(old); });
     expect(oldRow()).toBeNull();
     expect(newRow()).toBeTruthy();
-    expect(client.getQueryData(["model-options"])).toEqual(fresh);
+    expect(client.getQueryData(modelOptionsQueryKey("default"))).toEqual(fresh);
     expect(await getCachedModelOptions(undefined, rpc)).toEqual(fresh);
     expect(rpc).toHaveBeenCalledTimes(2);
   } finally { view.unmount(); client.clear(); }
