@@ -160,4 +160,85 @@ describe("ContextAnalyzer", () => {
     expect(onSettingsChanged).toHaveBeenCalledTimes(1);
     expect(mocks.refetch).not.toHaveBeenCalled();
   });
+
+  it("uses normal speed collapsibles and transitions smoothly when toggling categories and deferred tools", async () => {
+    vi.useFakeTimers();
+    const origGetComputedStyle = window.getComputedStyle;
+    vi.spyOn(window, "getComputedStyle").mockImplementation((el) => ({
+      ...origGetComputedStyle(el),
+      transitionDuration: "0.2s, 0.2s",
+    }));
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+
+    mocks.state = {
+      status: "ready",
+      detailed: true,
+      sessionId: "s",
+      data: ContextInventoryResult.parse({
+        ...data,
+        groups: [
+          ...data.groups,
+          { id: "tools", tokens: 120, items: [{ id: "tool:web", kind: "toolset", name: "web", tokens: 120, has_text: true }] },
+        ],
+        deferred: [{ id: "deferred:browser", kind: "tool", name: "browser_open", tokens: 90, has_text: true }],
+      }),
+    };
+
+    try {
+      render();
+      const chevrons = [...host.querySelectorAll("[data-collapsible-chevron]")];
+      expect(chevrons.length).toBeGreaterThanOrEqual(3);
+      for (const chevron of chevrons) {
+        expect(chevron.getAttribute("data-speed")).toBe("normal");
+        expect(chevron.getAttribute("data-open")).toBe("false");
+      }
+
+      // Click "技能" -> mounts at 0fr, then double-rAF reveals to data-open="true"
+      await click("技能");
+      const skillsPanel = host.querySelector("[data-collapsible]")!;
+      expect(skillsPanel.getAttribute("data-speed")).toBe("normal");
+      expect(skillsPanel.getAttribute("data-open")).toBe("false");
+      expect(button("技能").querySelector("[data-collapsible-chevron]")?.getAttribute("data-open")).toBe("true");
+
+      act(() => {
+        rafQueue.shift()?.(16);
+      });
+      expect(skillsPanel.getAttribute("data-open")).toBe("false");
+
+      act(() => {
+        rafQueue.shift()?.(32);
+      });
+      expect(skillsPanel.getAttribute("data-open")).toBe("true");
+
+      // Switch to "用到才加载" -> previous panel starts closing while deferred opens
+      await click("用到才加载");
+      expect(skillsPanel.getAttribute("data-open")).toBe("false");
+      const panels = [...host.querySelectorAll("[data-collapsible]")];
+      expect(panels).toHaveLength(2);
+      const deferredPanel = panels[1]!;
+      expect(deferredPanel.getAttribute("data-speed")).toBe("normal");
+      expect(deferredPanel.getAttribute("data-open")).toBe("false");
+
+      act(() => {
+        rafQueue.shift()?.(48);
+        rafQueue.shift()?.(64);
+      });
+      expect(deferredPanel.getAttribute("data-open")).toBe("true");
+
+      // After 260ms fallback, previous category unmounts while deferred stays open
+      act(() => {
+        vi.advanceTimersByTime(260);
+      });
+      expect(host.querySelectorAll("[data-collapsible]")).toHaveLength(1);
+      expect(host.querySelector("[data-collapsible]")?.getAttribute("data-open")).toBe("true");
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
 });

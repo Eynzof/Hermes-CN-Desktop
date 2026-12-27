@@ -196,7 +196,7 @@ export function CliDelegationCard({ entry }: { entry: CliDelegationEntry }) {
             {entry.status === "detached" ? " · 已脱离跟踪" : ""}
           </span>
           {elapsedLabel ? <span className={s.elapsed}>{elapsedLabel}</span> : null}
-          {hasBody ? <CollapsibleChevron open={open} size={12} /> : null}
+          {hasBody ? <CollapsibleChevron open={open} size={12} speed="fast" /> : null}
         </button>
         {subagentChat ? (
           <button
@@ -218,7 +218,7 @@ export function CliDelegationCard({ entry }: { entry: CliDelegationEntry }) {
         </div>
       ) : null}
 
-      <Collapsible open={open && hasBody}>
+      <Collapsible open={open && hasBody} speed="fast">
         <div className={s.body}>
           {entry.timeline.length ? (
             <ol className={s.timeline}>
@@ -256,13 +256,13 @@ export function CliDelegationCard({ entry }: { entry: CliDelegationEntry }) {
                 aria-expanded={showRaw}
                 onClick={() => setShowRaw((value) => !value)}
               >
-                <CollapsibleChevron open={showRaw} size={12} />
+                <CollapsibleChevron open={showRaw} size={12} speed="fast" />
                 <span>{showRaw ? "收起原始输出" : "查看原始输出"}</span>
               </button>
             ) : null}
           </div>
 
-          <Collapsible open={showRaw && Boolean(entry.outputTail)}>
+          <Collapsible open={showRaw && Boolean(entry.outputTail)} speed="fast">
             <pre className={s.tail}>{entry.outputTail}</pre>
           </Collapsible>
         </div>
