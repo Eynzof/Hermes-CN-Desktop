@@ -84,11 +84,11 @@ function modelShort(model: string | null | undefined) {
 function KanbanQuickIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <rect x="2.2" y="2.4" width="11.6" height="11.2" rx="0" stroke="currentColor" strokeWidth="1.3" />
+      <rect x="2.2" y="2.4" width="11.6" height="11.2" rx="1.5" stroke="currentColor" strokeWidth="1.3" />
       <path d="M6 4.8v6.4M10 4.8v6.4" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
-      <rect x="3.8" y="4.5" width="2.2" height="3" rx="0" fill="currentColor" opacity="0.8" />
-      <rect x="6.9" y="4.5" width="2.2" height="4.8" rx="0" fill="currentColor" opacity="0.58" />
-      <rect x="10" y="4.5" width="2.2" height="2.6" rx="0" fill="currentColor" opacity="0.72" />
+      <rect x="3.8" y="4.5" width="2.2" height="3" rx="0.5" fill="currentColor" opacity="0.8" />
+      <rect x="6.9" y="4.5" width="2.2" height="4.8" rx="0.5" fill="currentColor" opacity="0.58" />
+      <rect x="10" y="4.5" width="2.2" height="2.6" rx="0.5" fill="currentColor" opacity="0.72" />
     </svg>
   );
 }
@@ -409,7 +409,6 @@ export function WorkbenchSidebar() {
             <MessageSquare size={16} />
           </span>
           <span className={s.entryLabel}>对话历史</span>
-          <span className={s.entryCommand}>/history</span>
         </button>
         <button
           type="button"
@@ -421,7 +420,6 @@ export function WorkbenchSidebar() {
             <Folder size={16} />
           </span>
           <span className={s.entryLabel}>项目</span>
-          <span className={s.entryCommand}>/projects</span>
         </button>
         <button
           type="button"
@@ -433,7 +431,6 @@ export function WorkbenchSidebar() {
             <Users size={16} />
           </span>
           <span className={s.entryLabel}>群聊</span>
-          <span className={s.entryCommand}>/groups</span>
         </button>
         <button
           type="button"
@@ -445,7 +442,6 @@ export function WorkbenchSidebar() {
             <Bot size={16} />
           </span>
           <span className={s.entryLabel}>智能体</span>
-          <span className={s.entryCommand}>/agents</span>
         </button>
         <button
           type="button"
@@ -457,7 +453,6 @@ export function WorkbenchSidebar() {
             <KanbanQuickIcon />
           </span>
           <span className={s.entryLabel}>看板</span>
-          <span className={s.entryCommand}>/kanban</span>
         </button>
         <button
           type="button"
@@ -469,17 +464,14 @@ export function WorkbenchSidebar() {
             <Package size={16} />
           </span>
           <span className={s.entryLabel}>产物库</span>
-          <span className={s.entryCommand}>/artifacts</span>
         </button>
       </div>
 
       <div className={s.scrollY}>
-        <section className={s.section}>
-          <h2 className={s.workbenchHeading}>进行中</h2>
-          {active.length === 0 ? (
-            <div className={s.empty}>没有进行中的对话</div>
-          ) : (
-            active.map((sess) => (
+        {active.length > 0 ? (
+          <section className={s.section}>
+            <h2 className={s.workbenchHeading}>进行中</h2>
+            {active.map((sess) => (
               <SessionRow
                 key={sess.id}
                 session={sess}
@@ -496,9 +488,9 @@ export function WorkbenchSidebar() {
                 onBranch={() => void sessionBranch.branchSession(sess)}
                 branching={sessionBranch.branchingSessionId === sess.id}
               />
-            ))
-          )}
-        </section>
+            ))}
+          </section>
+        ) : null}
 
         <AgentRosterSection activeSessionId={activeSessionId} />
 
@@ -537,21 +529,10 @@ export function WorkbenchSidebar() {
           </section>
         ) : null}
 
-        <section className={s.section}>
-          <h2 className={s.workbenchHeading}>置顶项目</h2>
-          {pinnedProjects.length === 0 ? (
-            <button
-              type="button"
-              className={s.sideItem}
-              onClick={() => navigate("/projects")}
-            >
-              <span className={s.sideItemIcon}>
-                <Folder size={16} />
-              </span>
-              <span className={s.sideItemLabel}>还没有置顶的项目</span>
-            </button>
-          ) : (
-            pinnedProjects.map((proj) => {
+        {pinnedProjects.length > 0 ? (
+          <section className={s.section}>
+            <h2 className={s.workbenchHeading}>置顶项目</h2>
+            {pinnedProjects.map((proj) => {
               const target = workspaceProjectRoute(proj);
               return (
                 <button
@@ -568,9 +549,9 @@ export function WorkbenchSidebar() {
                   <span className={s.sideItemLabel}>{proj.name}</span>
                 </button>
               );
-            })
-          )}
-        </section>
+            })}
+          </section>
+        ) : null}
 
         <section className={s.section}>
           <h2 className={s.workbenchHeading}>最近对话</h2>

@@ -12,7 +12,7 @@
   padding: 8px 12px;
   background: var(--h-bg-input);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   color: var(--h-text);
   font-size: 12px;
   font-family: var(--h-font-mono, monospace);
@@ -27,10 +27,10 @@
   width: var(--radix-popover-trigger-width);
   max-height: 280px;
   overflow: hidden auto;
-  background: var(--h-bg-pane);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  box-shadow: none;
+  background: var(--h-bg-elevated);
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-lg);
+  box-shadow: var(--h-shadow-float);
   padding: 0;
 }
 
@@ -69,7 +69,7 @@
 }
 .option[data-selected="true"],
 .option:hover {
-  background: var(--h-bg-chip);
+  background: var(--h-fill-selected);
 }
 
 .empty {

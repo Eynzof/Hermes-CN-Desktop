@@ -27,6 +27,7 @@
   max-width: 100%;
   padding: 8px 12px;
   border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-soft);
   color: var(--h-text);
   font-size: 14px;
@@ -43,6 +44,7 @@
 .badge {
   padding: 0 4px;
   border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
   color: var(--h-text-2);
   font-size: 10px;
 }
@@ -166,6 +168,7 @@
   gap: 4px;
   padding: 0 8px;
   border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-chip, var(--h-bg-soft));
   color: var(--h-text-2);
   font-family: var(--h-font-mono, monospace);
@@ -201,6 +204,7 @@
   gap: 8px;
   padding: 12px 12px;
   border: 1px solid var(--h-warn-border, var(--h-line));
+  border-radius: var(--h-radius-md);
   background: var(--h-warn-soft, var(--h-bg-soft));
   color: var(--h-text);
   font-size: 13px;
@@ -247,6 +251,8 @@
 .attachmentImage {
   display: block;
   border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  overflow: hidden;
   background: var(--h-bg-pane);
 }
 
@@ -266,6 +272,7 @@
   max-width: 280px;
   padding: 8px 8px 8px 12px;
   border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
   color: var(--h-text-2);
   font-size: 12px;
@@ -298,6 +305,7 @@
   height: 24px;
   padding: 0;
   border: 1px solid transparent;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-3);
   cursor: pointer;

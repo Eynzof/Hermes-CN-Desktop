@@ -58,9 +58,9 @@
   --h-color-info-fg: var(--h-status-warning);
   --h-color-info-border: var(--h-info-border);
 
-  /* Elevation is expressed by fill + border, never by shadow. */
-  --h-shadow-sm: none;
-  --h-shadow-lg: none;
+  /* Depth is expressed by restrained surface layers and tokenized subtle shadows. */
+  --h-shadow-sm: var(--h-shadow-rest);
+  --h-shadow-lg: var(--h-shadow-float);
   --h-focus-outline: 2px solid var(--h-accent);
   --h-focus-outline-danger: 2px solid var(--h-err);
   --h-focus-ring: none;

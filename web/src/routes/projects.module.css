@@ -3,7 +3,7 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  background: var(--h-bg-pane);
+  background: var(--h-bg-canvas);
   overflow: hidden;
 }
 
@@ -15,7 +15,7 @@
   align-items: center;
   gap: 12px;
   padding: 12px 24px;
-  background: var(--h-bg-pane);
+  background: transparent;
   border-bottom: 1px solid var(--h-line-soft);
   flex-wrap: wrap;
 }
@@ -30,7 +30,7 @@
   gap: 8px;
   border: 1px solid var(--h-line);
   background: var(--h-bg-input);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   color: var(--h-text-3);
   font-size: 12px;
 }
@@ -68,9 +68,10 @@
 
 .tableWrap {
   margin: 16px 0;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
   overflow: hidden;
 }
 
@@ -231,7 +232,7 @@
   width: 24px;
   height: 24px;
   border: none;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: inherit;
   cursor: pointer;
@@ -245,7 +246,7 @@
 .rowMenu {
   min-width: 160px;
   padding: 4px;
-  border-radius: 0;
+  border-radius: var(--h-radius-lg);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -262,7 +263,7 @@
   color: var(--h-text);
   cursor: pointer;
   text-align: left;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   font-family: var(--h-font-cn);
 }
 
@@ -329,7 +330,7 @@
   background: var(--h-bg-input);
   color: var(--h-text);
   padding: 4px 12px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   cursor: pointer;
   font-size: 11.5px;
   font-family: var(--h-font-cn);

@@ -59,10 +59,6 @@ export function ExternalMemorySidebar() {
     <aside className={s.sidebar} aria-label="记忆系统侧栏">
       <div className={s.scrollY}>
         <section className={s.section}>
-          <div className={s.label}>
-            <span>§051 · 记忆系统</span>
-            <span className={s.labelNum}>✕✕</span>
-          </div>
           {items.map((item) => {
             const Icon = item.icon;
             return (
@@ -83,9 +79,7 @@ export function ExternalMemorySidebar() {
                   >
                     {pendingCount > 99 ? "99+" : pendingCount}
                   </span>
-                ) : (
-                  <span className={s.itemPath}>{item.path}</span>
-                )}
+                ) : null}
               </Link>
             );
           })}

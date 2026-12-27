@@ -28,7 +28,7 @@
   align-items: center;
   gap: 8px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
   color: var(--h-text-2);
   font: inherit;
@@ -122,7 +122,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   font: inherit;
   font-family: var(--h-font-cn);
   font-size: 12px;

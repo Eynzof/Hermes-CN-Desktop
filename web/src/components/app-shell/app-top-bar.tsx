@@ -7,6 +7,7 @@ import { ProfileSelector } from "@/components/sidebar/profile-selector";
 import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
 import { DESKTOP_VERSION, versionLabel } from "@/lib/build-info";
 import { openExternalUrl } from "@/lib/external-links";
+import { detectHostOS } from "@/lib/runtime";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import { TOP_TABS, rememberTopTabPath, topTabDestination } from "./use-active-top-tab";
@@ -30,6 +31,7 @@ export function AppTopBar() {
   const ThemeIcon =
     isDarkTheme ? Sun : Moon;
   const themeToggleLabel = `切换到${isDarkTheme ? "浅色" : "深色"}模式`;
+  const searchShortcutLabel = detectHostOS() === "windows" ? "Ctrl K" : "⌘ K";
   const openBrandSite = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault();
     void openExternalUrl(BRAND_URL);
@@ -52,8 +54,6 @@ export function AppTopBar() {
           <span className={s.wordmark}>Hermes Agent</span>
           <span className={s.brandMeta}>
             <span className={s.edition}>中文社区桌面版</span>
-            <span className={s.metaDot} aria-hidden="true">·</span>
-            <span className={s.site}>hermesagent.org.cn</span>
           </span>
         </span>
       </a>
@@ -95,7 +95,7 @@ export function AppTopBar() {
       >
         <Search size={12} />
         <span>搜索命令、对话或文件…</span>
-        <span className={s.searchKbd}>⌘ K</span>
+        <span className={s.searchKbd}>{searchShortcutLabel}</span>
       </button>
 
       <div className={s.actions}>

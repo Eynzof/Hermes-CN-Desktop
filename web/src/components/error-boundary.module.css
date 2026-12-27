@@ -4,16 +4,17 @@
   justify-content: center;
   width: 100%;
   height: 100%;
-  background: var(--h-bg-app);
+  background: var(--h-bg-canvas);
   color: var(--h-text);
 }
 
 .card {
   max-width: 420px;
   padding: 32px;
-  background: var(--h-bg-pane);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  background: var(--h-bg-elevated);
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-lg);
+  box-shadow: var(--h-shadow-modal);
   text-align: center;
 }
 
@@ -42,7 +43,7 @@
   background: var(--h-accent);
   color: var(--h-accent-contrast);
   border: none;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   font-size: var(--h-fs);
   cursor: pointer;
 }
@@ -56,11 +57,11 @@
   background: transparent;
   color: var(--h-text-2);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   font-size: var(--h-fs);
   cursor: pointer;
 }
 
 .buttonSecondary:hover {
-  background: var(--h-bg-hover);
+  background: var(--h-fill-subtle);
 }

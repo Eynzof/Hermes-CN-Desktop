@@ -1,7 +1,8 @@
 .overlay {
   position: fixed;
   inset: 0;
-  background: color-mix(in srgb, var(--h-color-ink-000) 36%, transparent);
+  background: color-mix(in srgb, var(--h-color-ink-000) 40%, transparent);
+  backdrop-filter: blur(2px);
   animation: hermesDialogFadeIn 120ms ease-out;
   z-index: var(--h-z-dialog-overlay);
 }
@@ -15,10 +16,11 @@
   left: 50%;
   transform: translate(-50%, -50%);
   z-index: var(--h-z-dialog);
-  background: var(--h-bg-pane);
+  background: var(--h-bg-elevated);
   color: var(--h-text);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-dialog-radius);
+  box-shadow: var(--h-shadow-modal);
   outline: none;
   max-width: min(560px, calc(100vw - 32px));
   max-height: 85vh;

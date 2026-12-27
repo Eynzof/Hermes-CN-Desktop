@@ -239,7 +239,7 @@ button.itemName:hover {
   height: var(--h-switch-height);
   padding: 0;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-pill);
   background: var(--h-bg-chip);
   cursor: pointer;
 }
@@ -250,6 +250,7 @@ button.itemName:hover {
   left: 4px;
   width: var(--h-switch-thumb-size);
   height: var(--h-switch-thumb-size);
+  border-radius: 50%;
   background: var(--h-accent-contrast);
   content: "";
   transform: translateY(-50%);

@@ -21,7 +21,7 @@
   align-items: center;
   gap: 8px;
   padding: 4px 12px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   border: 1px solid var(--h-line);
   background: var(--h-bg-pane);
   color: var(--h-text-3);
@@ -35,9 +35,10 @@
 }
 
 .stepBtn[data-active="true"] {
-  border-color: var(--h-text);
-  background: var(--h-text);
-  color: var(--h-bg-pane);
+  border-color: var(--h-line-strong);
+  background: var(--h-fill-selected);
+  color: var(--h-text);
+  font-weight: 600;
 }
 
 .stepNum {
@@ -46,7 +47,7 @@
   justify-content: center;
   width: 20px;
   height: 20px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   border: 1px solid currentColor;
   font-size: 10.5px;
   flex-shrink: 0;
@@ -64,9 +65,10 @@
   flex-direction: column;
   gap: 16px;
   padding: 16px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
 }
 
 .panelHint {
@@ -83,7 +85,7 @@
   max-height: 280px;
   overflow-y: auto;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   padding: 4px;
 }
 
@@ -92,7 +94,7 @@
   align-items: flex-start;
   gap: 8px;
   padding: 8px 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   cursor: pointer;
   font-size: 12px;
   color: var(--h-text-2);
@@ -149,7 +151,7 @@
   align-items: flex-start;
   gap: 8px;
   padding: 8px 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   font-size: 12px;
 }
 
@@ -168,7 +170,7 @@
   align-items: center;
   gap: 4px;
   padding: 4px 8px 4px 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   border: 1px solid var(--h-line);
   background: var(--h-bg-soft);
   font-size: 11.5px;
@@ -208,7 +210,7 @@
   gap: 12px;
   padding: 8px 12px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   font-size: 12px;
 }
 

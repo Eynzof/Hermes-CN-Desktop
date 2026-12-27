@@ -4,6 +4,7 @@
   flex: 0 0 auto;
   display: block;
   object-fit: cover;
+  border-radius: var(--h-radius-sm);
 }
 
 /* ── 侧栏名册 ─────────────────────────────────────── */
@@ -22,6 +23,7 @@
   width: var(--h-button-height-xs, 20px);
   height: var(--h-button-height-xs, 20px);
   border: none;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-3);
   cursor: pointer;
@@ -63,6 +65,7 @@
   width: var(--conversation-max-width, 100%);
   padding: 8px 12px;
   border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-soft);
   color: var(--h-text-2);
   font-family: var(--h-font-cn);
@@ -98,8 +101,10 @@
   padding: 8px 12px;
   border: 1px solid var(--h-line);
   border-left: 3px solid var(--h-accent);
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane, transparent);
   font-family: var(--h-font-cn);
+  overflow: hidden;
 }
 
 .teammateGroup {
@@ -155,10 +160,12 @@
   display: none;
 }
 
-/* 内置团子头像：直角方框容器，底色跟着主题。 */
+/* 内置团子头像：克制小圆角容器，底色跟着主题。 */
 .blobAvatar {
   flex: 0 0 auto;
   display: inline-flex;
+  border-radius: var(--h-radius-sm);
+  overflow: hidden;
   background: var(--h-bg-chip);
   user-select: none;
 }
@@ -183,6 +190,7 @@
   height: 32px;
   padding: 0;
   border: 0;
+  border-radius: var(--h-radius-sm);
   background: transparent;
   cursor: pointer;
   display: inline-flex;
@@ -212,6 +220,7 @@
   margin: 0;
   padding: 8px 12px;
   border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-soft);
   color: var(--h-text-2);
   font-size: 12px;

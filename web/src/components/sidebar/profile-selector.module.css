@@ -15,7 +15,7 @@
   width: calc(100% - 12px);
   margin: 4px 8px 4px;
   padding: 8px 12px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
 }
 
@@ -28,7 +28,7 @@
   margin: 0;
   padding: 0 12px;
   border-color: var(--h-topbar-control-border, var(--h-line));
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-topbar-control-bg, var(--h-bg-soft));
   color: var(--h-topbar-control-color, var(--h-text-2));
   font-size: 11px;
@@ -81,7 +81,7 @@
 .triggerName {
   flex: 1;
   font-weight: 500;
-  font-family: var(--h-font-mono);
+  font-family: var(--h-font-ui);
   font-size: 12px;
   color: var(--h-text);
   overflow: hidden;
@@ -94,10 +94,6 @@
   font-size: 11px;
   letter-spacing: 0;
   text-transform: none;
-}
-
-.trigger[data-variant="topbar"] .triggerLabel svg {
-  transform: translateY(4px);
 }
 
 .trigger[data-variant="topbar"] .triggerName {
@@ -119,11 +115,11 @@
 .menu {
   width: 232px;
   padding: 4px;
-  background: var(--h-bg-pane);
-  border-radius: 0;
-  border: 1px solid var(--h-line);
-  box-shadow: none;
-  font-family: var(--h-font-cn);
+  background: var(--h-bg-elevated);
+  border-radius: var(--h-radius-lg);
+  border: 1px solid var(--h-line-strong);
+  box-shadow: var(--h-shadow-float);
+  font-family: var(--h-font-ui);
 }
 
 .menu[data-variant="topbar"] {
@@ -147,7 +143,7 @@
   padding: 8px 12px;
   border: none;
   background: transparent;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   text-align: left;
   font-family: var(--h-font-mono);
   font-size: 12px;
@@ -156,11 +152,11 @@
 }
 
 .menuItem:hover {
-  background: var(--h-line-soft);
+  background: var(--h-fill-subtle);
 }
 
 .menuItem[data-active="true"] {
-  background: var(--h-bg-chip);
+  background: var(--h-fill-selected);
 }
 
 .menuItemName {
@@ -217,7 +213,7 @@
   padding: 8px 12px;
   background: var(--h-bg-soft);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   color: var(--h-text-2);
   font-size: 11px;
   font-family: var(--h-font-cn);
@@ -234,7 +230,9 @@
   z-index: 55;
   width: 280px;
   margin: 0;
-  box-shadow: none;
+  background: var(--h-bg-elevated);
+  border-color: var(--h-line-strong);
+  box-shadow: var(--h-shadow-float);
 }
 
 .restartHintBody {

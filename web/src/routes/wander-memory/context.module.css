@@ -27,7 +27,10 @@
 
 .contextBlock {
   border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
+  overflow: hidden;
 }
 
 .contextHead {

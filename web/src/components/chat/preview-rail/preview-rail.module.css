@@ -7,7 +7,8 @@
   display: flex;
   flex-direction: column;
   border-left: 1px solid var(--h-line);
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-raised);
   overflow: hidden;
 }
 
@@ -22,9 +23,12 @@
 }
 
 .tabs {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 4px;
+  padding: 4px;
+  border-radius: var(--h-radius-md);
+  background: var(--h-fill-subtle);
   flex-wrap: wrap;
   min-width: 0;
 }
@@ -33,26 +37,29 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 8px;
-  border: 1px solid transparent;
-  border-radius: 0;
+  height: 24px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
-  color: var(--h-text-3);
-  font-family: var(--h-font-cn);
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
   font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
+  transition: color 0.12s, background-color 0.12s, box-shadow 0.12s;
 }
 
 .tab:hover:not(:disabled) {
-  background: var(--h-bg-soft);
+  background: transparent;
   color: var(--h-text);
 }
 
 .tab[data-active="true"] {
-  background: var(--h-bg-chip);
+  background: var(--h-bg-thumb);
   color: var(--h-text);
-  border-color: var(--h-line);
+  box-shadow: var(--h-shadow-thumb);
+  font-weight: 500;
 }
 
 .tab:disabled {
@@ -67,7 +74,7 @@
   width: 24px;
   height: 24px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-3);
   cursor: pointer;
@@ -104,7 +111,7 @@
   height: 28px;
   padding: 0 8px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-input);
   color: var(--h-text);
   font-family: var(--h-font-mono);
@@ -119,7 +126,7 @@
   height: 28px;
   padding: 0 8px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-chip);
   color: var(--h-text-2);
   font-family: var(--h-font-cn);
@@ -155,7 +162,7 @@
   margin: 12px;
   padding: 12px 12px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-soft);
   color: var(--h-text-2);
   font-size: 12px;
@@ -210,7 +217,7 @@
 .splitterGrip {
   width: 28px;
   height: 4px;
-  border-radius: 0;
+  border-radius: var(--h-radius-pill);
   background: var(--h-line);
 }
 
@@ -252,7 +259,7 @@
 
 .crumbItem {
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-3);
   font: inherit;
@@ -284,7 +291,7 @@
   width: 100%;
   padding: 4px 8px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-2);
   font-family: var(--h-font-cn);
@@ -338,7 +345,7 @@
 .langBadge {
   padding: 0 4px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-soft);
   color: var(--h-text-3);
   font-family: var(--h-font-mono);
@@ -364,7 +371,7 @@
   gap: 4px;
   padding: 4px 8px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: transparent;
   color: var(--h-text-3);
   font-family: var(--h-font-cn);
@@ -495,7 +502,7 @@
   max-width: 100%;
   padding: 4px 8px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-soft);
   color: var(--h-text-3);
   font-family: var(--h-font-mono);
@@ -518,7 +525,7 @@
   gap: 4px;
   padding: 4px 12px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-chip);
   color: var(--h-text-2);
   font-family: var(--h-font-cn);
@@ -589,7 +596,7 @@
 
 .protectionBannerBtn {
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
   color: var(--h-text);
   font-family: var(--h-font-cn);
@@ -683,7 +690,7 @@
   height: 24px;
   padding-right: 8px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-2);
   font-family: var(--h-font-cn);
@@ -768,7 +775,7 @@
   width: var(--h-button-height-xs);
   height: var(--h-button-height-xs);
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-3);
   cursor: pointer;
@@ -897,7 +904,7 @@
   max-height: 140px;
   resize: vertical;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   padding: 8px 8px;
   background: var(--h-bg-input);
   color: var(--h-text);
@@ -922,7 +929,7 @@
   min-width: 0;
   padding: 4px 12px;
   border: 1px solid var(--h-accent-border);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-accent);
   color: var(--h-accent-contrast);
   font-size: 12px;
@@ -948,17 +955,17 @@
   align-items: center;
   justify-content: center;
   padding: 16px;
-  background: rgba(0, 0, 0, 0.28);
+  background: color-mix(in srgb, var(--h-color-ink-000) 40%, transparent);
   backdrop-filter: blur(2px);
 }
 
 .reviewModal {
   width: 100%;
   max-width: 320px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-pane);
-  box-shadow: none;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-lg);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-modal);
   padding: 16px;
 }
 
@@ -994,7 +1001,7 @@
 .reviewModalBtn {
   padding: 4px 12px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: transparent;
   color: var(--h-text-2);
   font-size: 12px;
@@ -1028,7 +1035,7 @@
 .segmentButton {
   padding: 4px 8px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: transparent;
   color: var(--h-text-3);
   font-family: var(--h-font-cn);
@@ -1121,7 +1128,7 @@
   gap: 4px;
   padding: 4px 8px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: transparent;
   color: var(--h-text-2);
   font-size: 11px;
@@ -1143,7 +1150,7 @@
 .editAction {
   padding: 4px 8px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: transparent;
   color: var(--h-text-2);
   font-size: 11px;

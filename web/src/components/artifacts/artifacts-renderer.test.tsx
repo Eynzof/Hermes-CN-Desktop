@@ -386,4 +386,65 @@ describe("FilesRenderer, LinkRenderer, and ArtifactRenderer unified action bar",
     expect(screen.getByRole("tab", { name: /源码/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /回到原会话/ })).toBeTruthy();
   });
+
+  it("resets uncontrolled view tab back to 预览 when switching artifact prop", async () => {
+    vi.mocked(fetchJSON).mockResolvedValue({
+      slug: "doc-1",
+      version: 1,
+      path: "doc.md",
+      mime_type: "text/markdown",
+      size_bytes: 16,
+      encoding: "utf-8",
+      content: "# 内容",
+      sha256: "sha",
+    });
+
+    const artifactA: ArtifactDetail = {
+      slug: "doc-1",
+      title: "文档一",
+      kind: "markdown",
+      source: "published",
+      icon: "doc",
+      summary: null,
+      project: null,
+      session_id: null,
+      session_title: null,
+      profile: "default",
+      entry_file: "doc.md",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: 16,
+      file_count: 1,
+      created_at: "2026-12-27T01:00:00Z",
+      updated_at: "2026-12-27T01:00:00Z",
+      versions: [{ version: 1, label: null, entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "sha", created_at: "2026-12-27T01:00:00Z" }],
+      current_files: [{ path: "doc.md", mime_type: "text/markdown", size_bytes: 16, sha256: "sha" }],
+    };
+    const artifactB: ArtifactDetail = {
+      ...artifactA,
+      slug: "doc-2",
+      title: "文档二",
+    };
+
+    const { rerender, store, qc } = renderWithProviders(<ArtifactRenderer artifact={artifactA} />);
+    fireEvent.click(screen.getByRole("tab", { name: /源码/ }));
+    expect(screen.getByRole("tab", { name: /源码/ }).getAttribute("aria-selected")).toBe("true");
+
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ArtifactRenderer artifact={artifactB} />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: /预览/ }).getAttribute("aria-selected")).toBe("true");
+    });
+  });
 });

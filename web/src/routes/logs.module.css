@@ -11,7 +11,7 @@
   gap: 12px;
   padding: 12px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
 }
 
@@ -29,13 +29,14 @@
 }
 
 .segmented {
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
   gap: 4px;
   padding: 4px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-chip);
+  border: 0;
+  border-radius: var(--h-radius-md);
+  background: var(--h-fill-subtle);
+  overflow: visible;
 }
 
 .segmentButton,
@@ -48,7 +49,7 @@
   justify-content: center;
   gap: 8px;
   border: 1px solid transparent;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   color: var(--h-text-2);
   background: transparent;
   font-size: 12px;
@@ -57,32 +58,36 @@
   white-space: nowrap;
   text-decoration: none;
   cursor: pointer;
-  transition: color 0.12s, background-color 0.12s, border-color 0.12s, opacity 0.12s;
+  transition: color 0.12s, background-color 0.12s, border-color 0.12s, box-shadow 0.12s, opacity 0.12s;
 }
 
 .segmentButton {
-  height: var(--h-segment-height);
-  min-height: var(--h-segment-height);
-  padding: 0 8px;
-  font-family: var(--h-font-mono);
-  font-size: 10.5px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 12px;
+  border: 0;
+  font-family: var(--h-font-ui);
+  font-size: 12px;
 }
 
-.segmentButton:hover,
+.segmentButton:hover {
+  color: var(--h-text);
+  background: transparent;
+}
+
 .actionButton:hover,
 .toggleButton:hover,
 .actionLink:hover {
   color: var(--h-text);
   border-color: var(--h-line);
-  background: var(--h-bg-soft);
+  background: var(--h-fill-subtle);
 }
 
 .segmentButton[data-active="true"] {
   color: var(--h-text);
-  background: var(--h-bg-pane);
-  border-color: var(--h-line);
-  /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
-  -webkit-text-stroke: var(--h-active-text-stroke);
+  background: var(--h-bg-thumb);
+  box-shadow: var(--h-shadow-thumb);
+  font-weight: 500;
 }
 
 .searchBox {
@@ -94,7 +99,7 @@
   gap: 8px;
   padding: 0 12px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-input);
   color: var(--h-text-3);
 }
@@ -172,7 +177,7 @@
   gap: 8px;
   padding: 16px;
   border: 1px solid color-mix(in srgb, var(--h-err) 35%, var(--h-line));
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: color-mix(in srgb, var(--h-err) 7%, var(--h-bg-pane));
   color: var(--h-text-2);
 }
@@ -205,11 +210,11 @@
   transform: translateX(-50%);
   height: var(--h-button-height-md);
   padding: 0 12px;
-  border: 1px solid var(--h-accent-border);
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-elevated);
   color: var(--h-text);
-  box-shadow: none;
+  box-shadow: var(--h-shadow-float);
   cursor: pointer;
 }
 
@@ -219,7 +224,7 @@
   overflow: auto;
   padding: 12px 0;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-code);
   font-family: var(--h-font-mono);
   font-size: 11.5px;

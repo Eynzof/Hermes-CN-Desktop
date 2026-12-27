@@ -127,6 +127,7 @@
   padding: 4px 8px;
   color: var(--h-warn);
   border: 1px solid var(--h-warn-border);
+  border-radius: var(--h-radius-xs);
   background: var(--h-warn-soft);
   font-size: 10px;
   vertical-align: middle;
@@ -135,7 +136,9 @@
 
 .codeBlock {
   border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
   overflow: hidden;
 }
 
@@ -189,6 +192,7 @@
   color: var(--h-text);
   background: var(--h-bg-code);
   border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-xs);
   font-family: var(--h-font-mono);
   font-size: 11.5px;
 }

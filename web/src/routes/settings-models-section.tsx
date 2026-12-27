@@ -1719,7 +1719,7 @@ export function ModelsSection() {
           onClick={() => setActiveModelTab("moa")}
         >
           MoA
-          {moaPresetCount > 0 && <span>{moaPresetCount} 个预设</span>}
+          <span>{moaPresetCount > 0 ? `${moaPresetCount} 个预设` : "未启用"}</span>
         </button>
       </div>
 
@@ -1733,10 +1733,11 @@ export function ModelsSection() {
                 {" · "}已配置 {configuredCount} 个，自定义 {customProviders.length} 个
               </p>
             </div>
-            <div className={s.catalogMeta}>
-              <span>服务商目录 {catalog.version}</span>
-              {catalogMessage && <span className={s.catalogMessage}>{catalogMessage}</span>}
-            </div>
+            {catalogMessage ? (
+              <div className={s.catalogMeta}>
+                <span className={s.catalogMessage}>{catalogMessage}</span>
+              </div>
+            ) : null}
           </div>
 
           <div className={s.providerPresetLayout}>
@@ -1753,53 +1754,82 @@ export function ModelsSection() {
                   <Button variant="outline" onClick={handleCatalogRefresh}>刷新预设</Button>
                 </div>
               </div>
-              <div className={s.providerPresetGrid}>
-                <button
-                  type="button"
-                  className={`${s.presetCard} ${s.presetCardAdd}`}
-                  onClick={() => openCustomProviderForm("custom")}
-                  title="添加自定义服务商（支持 OpenAI 兼容、Responses 和 Anthropic 格式的 Claude Code 中转）"
+              {filteredProviders.length > 0 ? (
+                <DndContext
+                  sensors={providerDndSensors}
+                  collisionDetection={closestCenter}
+                  onDragEnd={handleProviderDragEnd}
                 >
-                  <span className={s.presetCardAddIcon} aria-hidden>＋</span>
-                  <span className={s.presetCardName}>自定义</span>
-                </button>
-                <button
-                  type="button"
-                  className={`${s.presetCard} ${s.presetCardAdd}`}
-                  onClick={() => openCustomProviderForm("local")}
-                  title="添加本地部署的 OpenAI 兼容服务"
-                >
-                  <span className={s.presetCardAddIcon} aria-hidden>＋</span>
-                  <span className={s.presetCardName}>本地部署</span>
-                </button>
-                {filteredProviders.length > 0 ? (
-                  <DndContext
-                    sensors={providerDndSensors}
-                    collisionDetection={closestCenter}
-                    onDragEnd={handleProviderDragEnd}
+                  <SortableContext
+                    items={filteredProviders.map((provider) => provider.id)}
+                    strategy={rectSortingStrategy}
                   >
-                    <SortableContext
-                      items={filteredProviders.map((provider) => provider.id)}
-                      strategy={rectSortingStrategy}
-                    >
-                      {filteredProviders.map((provider) => (
-                        <SortableProviderPresetCard
-                          key={provider.id}
-                          provider={provider}
-                          active={selectedProvider?.id === provider.id}
-                          configured={provider.id === "nous" ? Boolean(portalAccount?.status.logged_in) : providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)}
-                          current={currentProviderId === provider.id}
-                          canReorder={canReorderProviders}
-                          onSelect={selectProvider}
-                          onKeyDown={handleProviderRowKeyDown}
-                        />
-                      ))}
-                    </SortableContext>
-                  </DndContext>
-                ) : (
+                    {groupProvidersForDisplay(filteredProviders).map((group, groupIndex) => (
+                      <div key={group.id} className={s.providerGroupSection}>
+                        <div className={s.providerGroupHeading}>{group.label}</div>
+                        <div className={s.providerPresetGrid}>
+                          {groupIndex === 0 ? (
+                            <>
+                              <button
+                                type="button"
+                                className={`${s.presetCard} ${s.presetCardAdd}`}
+                                onClick={() => openCustomProviderForm("custom")}
+                                title="添加自定义服务商（支持 OpenAI 兼容、Responses 和 Anthropic 格式的 Claude Code 中转）"
+                              >
+                                <span className={s.presetCardAddIcon} aria-hidden>＋</span>
+                                <span className={s.presetCardName}>自定义</span>
+                              </button>
+                              <button
+                                type="button"
+                                className={`${s.presetCard} ${s.presetCardAdd}`}
+                                onClick={() => openCustomProviderForm("local")}
+                                title="添加本地部署的 OpenAI 兼容服务"
+                              >
+                                <span className={s.presetCardAddIcon} aria-hidden>＋</span>
+                                <span className={s.presetCardName}>本地部署</span>
+                              </button>
+                            </>
+                          ) : null}
+                          {group.items.map((provider) => (
+                            <SortableProviderPresetCard
+                              key={provider.id}
+                              provider={provider}
+                              active={Boolean(selectedProviderId || currentProviderId) && selectedProvider?.id === provider.id}
+                              configured={provider.id === "nous" ? Boolean(portalAccount?.status.logged_in) : providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)}
+                              current={currentProviderId === provider.id}
+                              canReorder={canReorderProviders}
+                              onSelect={selectProvider}
+                              onKeyDown={handleProviderRowKeyDown}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </SortableContext>
+                </DndContext>
+              ) : (
+                <div className={s.providerPresetGrid}>
+                  <button
+                    type="button"
+                    className={`${s.presetCard} ${s.presetCardAdd}`}
+                    onClick={() => openCustomProviderForm("custom")}
+                    title="添加自定义服务商（支持 OpenAI 兼容、Responses 和 Anthropic 格式的 Claude Code 中转）"
+                  >
+                    <span className={s.presetCardAddIcon} aria-hidden>＋</span>
+                    <span className={s.presetCardName}>自定义</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`${s.presetCard} ${s.presetCardAdd}`}
+                    onClick={() => openCustomProviderForm("local")}
+                    title="添加本地部署的 OpenAI 兼容服务"
+                  >
+                    <span className={s.presetCardAddIcon} aria-hidden>＋</span>
+                    <span className={s.presetCardName}>本地部署</span>
+                  </button>
                   <div className={s.providerPresetEmpty}>没有找到匹配的服务商</div>
-                )}
-              </div>
+                </div>
+              )}
               <div className={s.providerListHint}>
                 {providerSearch.trim()
                   ? "清空搜索后可以拖动卡片排序。"
@@ -2443,17 +2473,76 @@ function SortableProviderPresetCard({
             {protoTag}
           </span>
         )}
+        {badge && (
+          <span className={s.presetCardBadge} data-badge={badge} aria-hidden>
+            合作
+          </span>
+        )}
         {current
           ? <span className={s.presetCardCurrent}>当前</span>
           : configured && <span className={s.presetCardDot} aria-label={provider.id === "nous" ? "已登录" : "已保存密钥"} />}
       </span>
-      {badge && (
-        <span className={s.presetCardBadge} data-badge={badge} aria-hidden>
-          {badge === "prime" ? "♥" : "★"}
-        </span>
-      )}
     </div>
   );
+}
+
+const SUBSCRIPTION_PLAN_PROVIDER_IDS = new Set([
+  "alibaba-coding-cn",
+  "zai-coding-cn",
+  "zai-coding-global",
+  "volcengine-ark-coding",
+  "minimax-cn",
+  "stepfun-step-plan",
+  "xiaomi-token-plan",
+  "cp.compshare.cn",
+  "opencode-go",
+]);
+
+const RELAY_PROVIDER_IDS = new Set([
+  "openrouter",
+  "siliconflow",
+  "modelscope",
+  "modelverse",
+  "packycode",
+  "ccsub",
+  "apikeyfun",
+  "aigocode",
+  "rightcode",
+  "aicodemirror",
+  "sssaicode",
+  "micu",
+  "nekocode",
+  "cubence",
+]);
+
+function classifyProviderGroup(provider: ProviderPreset): "official" | "plan" | "relay" {
+  if (provider.isCustom) return "official";
+  if (SUBSCRIPTION_PLAN_PROVIDER_IDS.has(provider.id)) return "plan";
+  if (RELAY_PROVIDER_IDS.has(provider.id)) return "relay";
+  if (/\b(plan|coding)\b/i.test(provider.name) || provider.id.includes("coding") || provider.id.includes("plan")) {
+    return "plan";
+  }
+  if (provider.promotion?.badge && provider.apiMode !== "chat_completions") return "relay";
+  return "official";
+}
+
+function groupProvidersForDisplay(
+  providers: ProviderPreset[],
+): Array<{ id: "official" | "plan" | "relay"; label: string; items: ProviderPreset[] }> {
+  const official: ProviderPreset[] = [];
+  const plan: ProviderPreset[] = [];
+  const relay: ProviderPreset[] = [];
+  for (const provider of providers) {
+    const group = classifyProviderGroup(provider);
+    if (group === "plan") plan.push(provider);
+    else if (group === "relay") relay.push(provider);
+    else official.push(provider);
+  }
+  return [
+    { id: "official" as const, label: "官方直连", items: official },
+    { id: "plan" as const, label: "订阅套餐", items: plan },
+    { id: "relay" as const, label: "中转与聚合", items: relay },
+  ].filter((group) => group.items.length > 0);
 }
 
 function providerInitial(provider: ProviderPreset): string {

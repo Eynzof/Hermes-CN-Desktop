@@ -26,7 +26,7 @@
   justify-content: center;
   width: 28px;
   height: 28px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   border: 1px solid transparent;
   background: transparent;
   color: var(--h-text-3);
@@ -85,9 +85,10 @@
   align-items: flex-start;
   gap: 12px;
   padding: 16px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
 }
 
 .card[data-focused="true"] {

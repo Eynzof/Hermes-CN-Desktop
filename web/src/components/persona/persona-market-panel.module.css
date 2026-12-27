@@ -11,8 +11,9 @@
   gap: 24px;
   padding: 24px 24px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
 }
 
 .eyebrow {
@@ -71,14 +72,14 @@
   gap: 8px;
   padding: 0 12px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-input);
   color: var(--h-text-3);
 }
 
 .searchBox:focus-within {
   border-color: var(--h-accent-border);
-  box-shadow: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--h-accent) 14%, transparent);
 }
 
 .searchBox input {
@@ -117,7 +118,7 @@
   gap: 8px;
   padding: 0 0 0 12px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-input);
   color: var(--h-text-3);
   font-size: 12px;
@@ -169,18 +170,18 @@
   padding: 16px;
   text-align: left;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
   color: var(--h-text);
   cursor: pointer;
   font: inherit;
-  transition: border-color 120ms ease, transform 120ms ease, background 120ms ease;
+  transition: border-color 120ms ease, box-shadow 120ms ease, background 120ms ease;
 }
 
 .card:hover {
-  border-color: var(--h-accent-border);
-  background: color-mix(in srgb, var(--h-accent) 5%, var(--h-bg-pane));
-  transform: translateY(-4px);
+  border-color: var(--h-line-strong);
+  box-shadow: var(--h-shadow-raised);
 }
 
 .emoji,
@@ -189,7 +190,7 @@
   align-items: center;
   justify-content: center;
   border: 1px solid color-mix(in srgb, var(--h-accent) 16%, var(--h-line));
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: color-mix(in srgb, var(--h-accent) 8%, var(--h-bg-soft));
 }
 
@@ -235,7 +236,7 @@
 .empty {
   padding: 48px 16px;
   border: 1px dashed var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   color: var(--h-text-3);
   text-align: center;
   font-size: 13px;
@@ -319,7 +320,7 @@
   justify-content: center;
   width: var(--h-button-height-sm);
   height: var(--h-button-height-sm);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
 }
 
 .closeButton:hover {
@@ -366,7 +367,7 @@
 .applied {
   margin: 0 20px 12px;
   padding: 8px 12px;
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   font-size: 12px;
 }
 
@@ -410,7 +411,7 @@
   width: 44px;
   height: 44px;
   margin-bottom: 16px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   color: var(--h-warn);
   background: color-mix(in srgb, var(--h-warn) 12%, var(--h-bg-pane));
 }
@@ -434,7 +435,7 @@
   margin-top: 16px;
   padding: 12px 16px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-soft);
 }
 

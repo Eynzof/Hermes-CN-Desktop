@@ -1,9 +1,9 @@
 .card {
   margin: 16px 0 0;
-  border: 1px solid var(--h-status-warning);
-  border-radius: 0;
-  background: var(--h-bg-input);
-  box-shadow: none;
+  border: 1px solid var(--h-color-warning-border);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
   padding: 16px;
   display: flex;
   flex-direction: column;
@@ -12,7 +12,7 @@
 
 .card[data-expired="true"] {
   border-color: var(--h-line);
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
 }
 
 .header {
@@ -40,7 +40,7 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
 }
 
 .dismissBtn:hover {
@@ -54,9 +54,9 @@
   flex-direction: column;
   gap: 8px;
   padding: 8px 12px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-md);
+  background: var(--h-fill-subtle);
 }
 
 .runsOnSection[data-risk="high"] {
@@ -80,7 +80,7 @@
   padding: 0 8px;
   height: 20px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-chip);
   color: var(--h-text);
   font-size: 11px;
@@ -102,7 +102,7 @@
   margin: 0;
   padding: 8px 12px;
   border: 1px solid var(--h-color-danger-border);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-color-danger-bg);
   color: var(--h-color-danger-fg);
   font-size: 12px;
@@ -147,7 +147,7 @@
   padding: 0 4px;
   height: 16px;
   border: 1px solid var(--h-color-danger-border);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-color-danger-bg);
   color: var(--h-color-danger-fg);
   font-size: 10.5px;
@@ -157,7 +157,7 @@
 /* ── Protected file write unified diff ── */
 .diffWrap {
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-code);
   overflow: hidden;
 }
@@ -282,7 +282,7 @@
 /* ── Command, reason & policy why line ── */
 .commandBox {
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-code);
   color: var(--h-text);
   font-family: var(--h-font-mono);
@@ -304,10 +304,12 @@
   margin: 0;
   padding: 8px 12px;
   border-left: 2px solid var(--h-accent);
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
   color: var(--h-text-2);
   font-size: 12px;
   line-height: 1.6;
+  overflow: hidden;
 }
 
 .whyCode {
@@ -316,6 +318,7 @@
   color: var(--h-text);
   background: var(--h-bg-code);
   padding: 0 4px;
+  border-radius: var(--h-radius-xs);
 }
 
 /* ── Expired rule save area ── */
@@ -324,7 +327,7 @@
   padding: 8px 12px;
   background: var(--h-color-warning-bg);
   border: 1px solid var(--h-color-warning-border);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   color: var(--h-color-warning-fg);
   font-size: 12px;
   line-height: 1.6;
@@ -343,7 +346,7 @@
   padding: 0 8px;
   height: 20px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-code);
   color: var(--h-text);
   font-family: var(--h-font-mono);
@@ -354,7 +357,7 @@
   margin: 0;
   padding: 8px 12px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   font-size: 12px;
   line-height: 1.5;
 }
@@ -398,7 +401,7 @@
 .btnPrimary,
 .btnSecondary,
 .btnGhost {
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   cursor: pointer;
   font-family: var(--h-font-cn);
   font-size: 12px;
@@ -425,7 +428,7 @@
   border: 1px solid var(--h-accent);
   background: var(--h-accent);
   color: var(--h-accent-contrast);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   cursor: pointer;
   font-family: var(--h-font-cn);
   font-size: 12px;

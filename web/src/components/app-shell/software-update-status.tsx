@@ -7,11 +7,14 @@ import type { SidebarVersionLine, SidebarVersionRows } from "./sidebar-version-t
 import s from "./app-status-bar.module.css";
 
 function VersionCell({ line }: { line: SidebarVersionLine }) {
+  const hasCommit = Boolean(line.commit && line.commit !== "—");
   return (
     <span className={s.versionCell}>
       <span className={s.lbl}>{line.label}</span>
       <span className={s.val}>{line.version}</span>
-      <span className={`${s.val} ${s.versionCommit}`}>{line.commit}</span>
+      {hasCommit ? (
+        <span className={`${s.val} ${s.versionCommit} ${s.srOnly}`}>{line.commit}</span>
+      ) : null}
     </span>
   );
 }

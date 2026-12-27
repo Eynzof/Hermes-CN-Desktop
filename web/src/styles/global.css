@@ -6,20 +6,14 @@
   box-sizing: border-box;
 }
 
-/* Community UI invariants: depth comes from surfaces and 1px separators.
-   Keep these global so legacy route CSS cannot reintroduce gradients or shadows. */
+/* Community UI invariants: depth comes from restrained surface layers and
+   tokenized subtle shadows rather than arbitrary gradients or text shadows. */
 #root,
 #root *,
 #root *::before,
 #root *::after {
   background-image: none !important;
-  box-shadow: none;
   text-shadow: none !important;
-}
-
-/* Explicit design-system exception: the approved tokenized pinhole paper texture. */
-#root [data-page-texture="pinhole"] {
-  background-image: var(--h-texture-pinhole-grid) !important;
 }
 
 #root :focus-visible:not(input):not(textarea):not(select):not([contenteditable="true"]) {
@@ -54,7 +48,7 @@ body {
   font-size: var(--h-fs);
   font-weight: 400;
   line-height: var(--h-lh);
-  background: var(--h-bg-app);
+  background: var(--h-bg-chrome, var(--h-bg-app));
   color: var(--h-text);
   text-spacing-trim: trim-start;
   text-autospace: var(--h-text-autospace);
@@ -114,8 +108,8 @@ body[data-hermes-window-type="electron"] :where(button, input, textarea, select,
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--h-line);
-  border-radius: 0;
+  background: var(--h-line-strong);
+  border-radius: var(--h-radius-xs);
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--h-text-3);

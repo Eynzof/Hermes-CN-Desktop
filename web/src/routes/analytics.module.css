@@ -10,18 +10,18 @@
   align-items: center;
   gap: 4px;
   padding: 4px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: transparent;
+  border: none;
+  border-radius: var(--h-radius-sm);
+  background: var(--h-fill-subtle);
 }
 
 .periodSwitch button {
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-2);
   cursor: pointer;
-  font-family: var(--h-font-cn);
+  font-family: var(--h-font-ui);
   font-size: 11px;
   line-height: 1;
   padding: 4px 8px;
@@ -32,9 +32,10 @@
 }
 
 .periodSwitch button[data-active="true"] {
-  color: var(--h-bg-pane);
-  background: var(--h-text);
-  box-shadow: none;
+  color: var(--h-text);
+  background: var(--h-bg-thumb);
+  box-shadow: var(--h-shadow-thumb);
+  font-weight: 600;
 }
 
 .tabs {
@@ -42,34 +43,35 @@
   align-self: flex-start;
   gap: 4px;
   padding: 4px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: transparent;
+  border: none;
+  border-radius: var(--h-radius-sm);
+  background: var(--h-fill-subtle);
 }
 
 .tabs button {
   min-width: 104px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-3);
   cursor: pointer;
-  font-family: var(--h-font-cn);
+  font-family: var(--h-font-ui);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1;
   padding: 8px 16px;
-  transition: background 0.14s, color 0.14s, border-color 0.14s;
+  transition: background 0.14s, color 0.14s, box-shadow 0.14s;
 }
 
 .tabs button:hover {
-  color: var(--h-text-2);
+  color: var(--h-text);
 }
 
 .tabs button[data-active="true"] {
-  background: var(--h-text);
-  box-shadow: none;
-  color: var(--h-bg-pane);
+  background: var(--h-bg-thumb);
+  box-shadow: var(--h-shadow-thumb);
+  color: var(--h-text);
+  font-weight: 600;
 }
 
 .kpiGrid {
@@ -83,8 +85,9 @@
 .stateCard,
 .note {
   border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: transparent;
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
 }
 
 .kpiCard {
@@ -212,10 +215,10 @@
 .tooltip {
   min-width: 152px;
   padding: 8px 12px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-pane);
-  box-shadow: none;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-lg);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-float);
   color: var(--h-text-2);
   font-family: var(--h-font-cn);
   font-size: 11px;
@@ -372,7 +375,7 @@
   margin: 4px 16px 16px;
   padding: 28px;
   border: 1px dashed var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   color: var(--h-text-3);
   font-size: 12px;
   text-align: center;
@@ -434,7 +437,7 @@
 
 .paginationButtons button {
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: transparent;
   color: var(--h-text-2);
   cursor: pointer;
@@ -450,10 +453,10 @@
 }
 
 .paginationButtons button[data-active="true"] {
-  border-color: var(--h-text);
-  background: var(--h-text);
-  color: var(--h-bg-pane);
-  box-shadow: none;
+  border-color: var(--h-line-strong);
+  background: var(--h-fill-selected);
+  color: var(--h-text);
+  font-weight: 600;
 }
 
 .paginationButtons button:disabled {

@@ -27,6 +27,10 @@
   --h-badge-height-sm: 20px;
   --h-badge-height-md: 24px;
   --h-badge-height-lg: var(--h-button-height-md);
+  --h-badge-radius: var(--h-radius-xs);
+  --h-dialog-radius: var(--h-radius-lg);
+  --h-popover-radius: var(--h-radius-lg);
+  --h-alert-radius: var(--h-radius-md);
 
   /* Button-shaped controls with distinct semantics. */
   --h-segment-height: 24px;
@@ -36,8 +40,8 @@
   --h-switch-thumb-size: 12px;
   --h-status-dot-size: 8px;
 
-  /* Selected tabs / segments look bolder without changing their width. */
-  --h-active-text-stroke: 0.35px currentColor;
+  /* Disable synthetic text-stroke thickening; active controls rely on fill & weight. */
+  --h-active-text-stroke: 0 currentColor;
 }
 
 :root,

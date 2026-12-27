@@ -88,7 +88,6 @@ export function QuickStart({ recipes = RECIPES_PANEL, columns }: QuickStartProps
           onClick={() => setPrefill({ text: recipe.prompt, nonce: Date.now() })}
           title="点击填入输入框"
         >
-          <div className={s.num}>{recipe.num}</div>
           <div className={s.title}>{recipe.title}</div>
           <div className={s.desc}>{recipe.desc}</div>
         </button>

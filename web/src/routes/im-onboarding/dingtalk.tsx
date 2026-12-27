@@ -206,7 +206,7 @@ export function DingtalkRoute() {
   };
 
   return (
-    <SectionShell title="消息平台接入 · 钉钉" sub="03 消息接入 / 031 消息平台接入" rail={<Rail platform="dingtalk" />} railLabel="钉钉接入诊断边栏">
+    <SectionShell title="消息平台接入 · 钉钉" rail={<Rail platform="dingtalk" />} railLabel="钉钉接入诊断边栏">
       <div className={s.wrap}>
         <main className={s.mainCol}>
           <Hero platform="dingtalk" stateSub={`当前档案：${profile}`} onPrimary={start} primaryBusy={busy} />
@@ -237,7 +237,7 @@ export function DingtalkRoute() {
             ) : <QrProgress status={status} message={progressMessage} />}
           </div>
           <div className={s.sectionActions}>
-            <button className={showQr ? `${s.btn} ${s.primary}` : s.btn} type="button" onClick={start} disabled={busy}><ScanLine size={16} />{showQr ? "生成二维码" : "重新扫码"}</button>
+            <button className={s.btn} type="button" onClick={start} disabled={busy}><ScanLine size={16} />{showQr ? "生成二维码" : "重新扫码"}</button>
             <button className={s.btn} type="button" onClick={onboarding.pollOnce} disabled={!onboarding.polling || busy}><RefreshCw size={16} />立即检查</button>
             {showQr ? <small className={s.scopeNote}>扫码页可能显示 OpenClaw 字样，那是钉钉的默认页面，不影响使用。</small> : null}
           </div>

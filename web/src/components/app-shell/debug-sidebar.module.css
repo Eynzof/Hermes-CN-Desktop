@@ -1,53 +1,44 @@
-/* Section sidebar — compact nav shared by project/config/automation/observability tabs.
-   Visually shares the workbench-sidebar look (mono labels, ink-100 bg). */
+/* Section sidebar — compact nav shared by project/config/automation/observability tabs. */
 
 .sidebar {
   height: 100%;
-  background: var(--h-bg-pane);
-  border-right: 1px solid var(--h-line);
+  background: transparent;
+  border-right: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   position: relative;
 }
 
-.sidebar::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 1px;
-  background: var(--h-line-soft);
-  opacity: 0.4;
-  pointer-events: none;
-}
-
 .scrollY {
   flex: 1;
   overflow-y: auto;
   min-height: 0;
-  padding-top: 4px;
+  padding: 4px 8px 8px;
 }
 
 .section {
-  padding: 8px 0 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0 8px;
 }
 
 .section + .section {
-  border-top: 1px solid var(--h-line-soft);
+  border-top: 0;
+  margin-top: 8px;
 }
 
 .label {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 16px 8px 16px;
-  font-family: var(--h-font-mono);
-  font-size: 9.5px;
+  padding: 8px 8px 4px;
+  font-family: var(--h-font-ui);
+  font-size: 11px;
+  font-weight: 500;
   color: var(--h-text-3);
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
+  letter-spacing: 0.02em;
 }
 
 .labelNum {
@@ -60,28 +51,27 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: var(--h-button-height-md);
-  min-height: var(--h-button-height-md);
-  padding: 0 16px;
-  font-size: 12.5px;
+  height: var(--h-button-height-sm);
+  min-height: var(--h-button-height-sm);
+  padding: 0 8px;
+  font-size: 13px;
   line-height: var(--h-lh);
   color: var(--h-text-2);
   cursor: pointer;
   position: relative;
-  border-left: 1px solid transparent;
+  border: 0;
+  border-radius: var(--h-radius-sm);
   background: transparent;
-  border-right: none;
-  border-top: none;
-  border-bottom: none;
   width: 100%;
   text-align: left;
-  font-family: var(--h-font-cn);
+  font-family: var(--h-font-ui);
   text-decoration: none;
+  transition: color 0.12s, background-color 0.12s;
 }
 
 .item:hover {
   color: var(--h-text);
-  background: var(--h-bg-soft);
+  background: var(--h-fill-subtle);
 }
 
 .item:focus-visible {
@@ -91,8 +81,8 @@
 
 .item[data-active="true"] {
   color: var(--h-text);
-  background: var(--h-bg-chip);
-  border-left-color: var(--h-accent);
+  background: var(--h-fill-selected);
+  font-weight: 500;
 }
 
 .itemIcon {
@@ -106,7 +96,7 @@
 }
 
 .item[data-active="true"] .itemIcon {
-  color: var(--h-accent);
+  color: var(--h-text);
 }
 
 .itemLabel {
@@ -130,12 +120,12 @@
   min-width: 16px;
   height: 16px;
   padding: 0 4px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-status-warning);
   color: var(--h-accent-contrast);
-  font-family: var(--h-font-mono);
-  font-size: 9.5px;
-  font-weight: 700;
+  font-family: var(--h-font-ui);
+  font-size: 10px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1;
 }

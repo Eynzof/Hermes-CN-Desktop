@@ -241,7 +241,7 @@ export function WeixinRoute() {
   };
 
   return (
-    <SectionShell title="消息平台接入 · 微信" sub="03 消息接入 / 031 消息平台接入" rail={<Rail platform="weixin" />} railLabel="微信接入诊断边栏">
+    <SectionShell title="消息平台接入 · 微信" rail={<Rail platform="weixin" />} railLabel="微信接入诊断边栏">
       <div className={s.wrap}>
         <main className={s.mainCol}>
           <Hero platform="weixin" stateSub={`当前档案：${stateQuery.data?.currentProfile ?? "default"}`} onPrimary={start} primaryBusy={busy} />
@@ -265,7 +265,7 @@ export function WeixinRoute() {
               startBusy={begin.isPending}
             />
           </div>
-          <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} onClick={start} disabled={busy}><ScanLine size={16} />生成二维码</button><button className={s.btn} onClick={pollOnce} disabled={!flow || busy}><RotateCw size={16} />立即检查</button></div>
+          <div className={s.sectionActions}><button className={s.btn} onClick={start} disabled={busy}><ScanLine size={16} />生成二维码</button><button className={s.btn} onClick={pollOnce} disabled={!flow || busy}><RotateCw size={16} />立即检查</button></div>
           <SectionTitle num="[ STEP 03 ]" title="确认扫码结果" meta="无需手填账号、口令或接口地址" />
           <section className={s.section}>
             {credential ? (

@@ -133,8 +133,9 @@ export function ArtifactRenderer({
   const versions = artifact?.versions ?? [];
   const currentFiles = artifact?.current_files ?? [];
 
-  // Reset selected sub-file and notice whenever switching artifacts.
+  // Reset view tab, selected sub-file, version override, and notice whenever switching artifacts.
   useEffect(() => {
+    setInternalView("preview");
     setSelectedFile(null);
     setInternalVersion(null);
     setNotice(null);

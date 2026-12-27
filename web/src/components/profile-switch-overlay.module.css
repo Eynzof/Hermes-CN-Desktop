@@ -1,8 +1,8 @@
 .backdrop {
   position: fixed;
   inset: 0;
-  background: color-mix(in srgb, var(--h-bg-app) 85%, transparent);
-  backdrop-filter: blur(2px);
+  background: color-mix(in srgb, var(--h-color-ink-000) 40%, transparent);
+  backdrop-filter: blur(4px);
   z-index: 1000;
   display: flex;
   align-items: center;
@@ -17,16 +17,16 @@
 }
 
 .card {
-  background: var(--h-bg-pane);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  background: var(--h-bg-elevated);
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-lg);
   padding: 24px 28px;
   min-width: 320px;
   max-width: 440px;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  box-shadow: none;
+  box-shadow: var(--h-shadow-modal);
   font-family: var(--h-font-cn);
 }
 
@@ -50,13 +50,13 @@
   font-size: 12px;
   background: var(--h-bg-soft);
   padding: 4px 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   color: var(--h-text);
 }
 
 .progressTrack {
   height: var(--h-status-dot-size);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-soft);
   overflow: hidden;
 }
@@ -79,7 +79,7 @@
   padding: 12px;
   background: var(--h-bg-soft);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   font-family: var(--h-font-mono);
   font-size: 11.5px;
   line-height: 1.6;

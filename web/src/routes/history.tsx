@@ -2,11 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { LoadingState, Popover, StatusDot } from "@hermes/shared-ui";
+import { Button, EmptyState, LoadingState, Popover, StatusDot } from "@hermes/shared-ui";
 import {
   Archive,
   ArchiveRestore,
   ChevronDown,
+  MessageSquare,
   MoreHorizontal,
   Pin,
   PinOff,
@@ -625,163 +626,178 @@ export function HistoryRoute() {
     return tokens;
   }, [sessions]);
 
+  const hasAnySession = activeCount + archivedCount > 0;
+  const showEmptyZeroState = !isLoading && !isError && !hasAnySession;
+
   return (
     <main className={s.page}>
       <TopBar
         title="对话历史"
-        sub={isLoading ? "加载中…" : `${filtered.length} / ${scopedSessions.length} 个对话`}
+        sub={
+          isLoading
+            ? "加载中…"
+            : showEmptyZeroState
+              ? undefined
+              : `${filtered.length} / ${scopedSessions.length} 个对话`
+        }
         right={
-          <>
-            <span className={s.headerStat}>
-              今天 <span className={s.headerStatValue}>{formatTokens(todayTokens)} Token</span>
-            </span>
-            <TopBarActionButton
-              onClick={startBulkDeleteMode}
-              disabled={bulkDeleteMode || deleteSessions.isPending || filtered.length === 0}
-            >
-              <Trash2 size={12} />
-              批量删除
-            </TopBarActionButton>
-          </>
+          showEmptyZeroState ? undefined : (
+            <>
+              <span className={s.headerStat}>
+                今天 <span className={s.headerStatValue}>{formatTokens(todayTokens)} Token</span>
+              </span>
+              <TopBarActionButton
+                onClick={startBulkDeleteMode}
+                disabled={bulkDeleteMode || deleteSessions.isPending || filtered.length === 0}
+              >
+                <Trash2 size={12} />
+                批量删除
+              </TopBarActionButton>
+            </>
+          )
         }
       />
 
-      <div className={s.filters}>
-        <div className={s.filtersRow}>
-        <div className={s.seg} role="tablist" aria-label="状态筛选">
-          {(Object.keys(STATUS_LABELS) as StatusFilter[]).map((key) => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              aria-selected={statusFilter === key}
-              className={s.segItem}
-              data-active={statusFilter === key ? "true" : undefined}
-              onClick={() => setStatusFilter(key)}
-            >
-              {STATUS_LABELS[key]}
-              <span className={s.segCount}>{statusCounts[key]}</span>
-            </button>
-          ))}
-        </div>
-
-        <div className={s.segAnchor}>
-          <div className={s.seg} role="radiogroup" aria-label="来源筛选">
-            <button
-              type="button"
-              role="radio"
-              aria-checked={selectedSource === null}
-              className={s.segItem}
-              data-active={selectedSource === null ? "true" : undefined}
-              onClick={() => setSelectedSource(null)}
-            >
-              全部
-            </button>
-            {inlineSourceKeys.map((key) => {
-              const meta = getSourceMeta(key);
-              const active = selectedSource === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  className={s.segItem}
-                  data-active={active ? "true" : undefined}
-                  onClick={() => setSelectedSource(active ? null : key)}
-                >
-                  {meta.label}
-                  <span className={s.segCount}>{sourceCounts.get(key) ?? 0}</span>
-                </button>
-              );
-            })}
-            {overflowCount > 0 ? (
-              <Popover.Root open={popoverOpen} onOpenChange={setPopoverOpen}>
-                <Popover.Trigger asChild>
-                  <button
-                    type="button"
-                    className={s.segItem}
-                    data-active={popoverOpen ? "true" : undefined}
-                  >
-                    更多
-                    <span className={s.segBadge}>+{overflowCount}</span>
-                    <ChevronDown size={12} className={popoverOpen ? s.chevOpen : undefined} />
-                  </button>
-                </Popover.Trigger>
-                <SourcePopover
-                  selected={selectedSource}
-                  pinned={pinnedSources}
-                  counts={sourceCounts}
-                  onSelect={setSelectedSource}
-                  onTogglePin={onTogglePinSource}
-                  onClose={() => setPopoverOpen(false)}
-                />
-              </Popover.Root>
-            ) : null}
-          </div>
-        </div>
-
-        <div className={s.searchBox}>
-          <Search size={12} />
-          <input
-            type="search"
-            placeholder="搜索标题或会话 ID…"
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
-          />
-        </div>
-        </div>
-
-        {/* 第二行：活跃/归档范围切换（用户反馈：与状态筛选分行，别挤在搜索框旁）。 */}
-        <div className={s.filtersRow}>
-        <div className={s.seg} role="tablist" aria-label="归档筛选">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={archiveScope === "active"}
-            className={s.segItem}
-            data-active={archiveScope === "active" ? "true" : undefined}
-            onClick={() => setArchiveScope("active")}
-          >
-            未归档
-            <span className={s.segCount}>{activeCount}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={archiveScope === "archived"}
-            className={s.segItem}
-            data-active={archiveScope === "archived" ? "true" : undefined}
-            onClick={() => setArchiveScope("archived")}
-          >
-            <Archive size={12} />
-            已归档
-            <span className={s.segCount}>{archivedCount}</span>
-          </button>
-        </div>
-        {canPickProfile ? (
-          <div className={s.seg} role="tablist" aria-label="档案筛选">
-            {profileNames.map((name) => (
+      {!showEmptyZeroState ? (
+        <div className={s.filters}>
+          <div className={s.filtersRow}>
+          <div className={s.seg} role="tablist" aria-label="状态筛选">
+            {(Object.keys(STATUS_LABELS) as StatusFilter[]).map((key) => (
               <button
-                key={name}
+                key={key}
                 type="button"
                 role="tab"
-                aria-selected={listProfile === name}
+                aria-selected={statusFilter === key}
                 className={s.segItem}
-                data-active={listProfile === name ? "true" : undefined}
-                title={name === activeProfile ? `当前档案 ${name}` : `档案 ${name} 的对话`}
-                onClick={() => {
-                  setPickedListProfile(name === activeProfile ? null : name);
-                  setSelectedSessionIds(new Set());
-                }}
+                data-active={statusFilter === key ? "true" : undefined}
+                onClick={() => setStatusFilter(key)}
               >
-                {name}
+                {STATUS_LABELS[key]}
+                <span className={s.segCount}>{statusCounts[key]}</span>
               </button>
             ))}
           </div>
-        ) : null}
+
+          {sourceCounts.size > 1 ? (
+            <div className={s.segAnchor}>
+              <div className={s.seg} role="radiogroup" aria-label="来源筛选">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={selectedSource === null}
+                  className={s.segItem}
+                  data-active={selectedSource === null ? "true" : undefined}
+                  onClick={() => setSelectedSource(null)}
+                >
+                  全部
+                </button>
+                {inlineSourceKeys.map((key) => {
+                  const meta = getSourceMeta(key);
+                  const active = selectedSource === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      className={s.segItem}
+                      data-active={active ? "true" : undefined}
+                      onClick={() => setSelectedSource(active ? null : key)}
+                    >
+                      {meta.label}
+                      <span className={s.segCount}>{sourceCounts.get(key) ?? 0}</span>
+                    </button>
+                  );
+                })}
+                {overflowCount > 0 ? (
+                  <Popover.Root open={popoverOpen} onOpenChange={setPopoverOpen}>
+                    <Popover.Trigger asChild>
+                      <button
+                        type="button"
+                        className={s.segItem}
+                        data-active={popoverOpen ? "true" : undefined}
+                      >
+                        更多
+                        <span className={s.segBadge}>+{overflowCount}</span>
+                        <ChevronDown size={12} className={popoverOpen ? s.chevOpen : undefined} />
+                      </button>
+                    </Popover.Trigger>
+                    <SourcePopover
+                      selected={selectedSource}
+                      pinned={pinnedSources}
+                      counts={sourceCounts}
+                      onSelect={setSelectedSource}
+                      onTogglePin={onTogglePinSource}
+                      onClose={() => setPopoverOpen(false)}
+                    />
+                  </Popover.Root>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          <div className={s.searchBox}>
+            <Search size={12} />
+            <input
+              type="search"
+              placeholder="搜索标题或会话 ID…"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+            />
+          </div>
+          </div>
+
+          {/* 第二行：活跃/归档范围切换（用户反馈：与状态筛选分行，别挤在搜索框旁）。 */}
+          <div className={s.filtersRow}>
+          <div className={s.seg} role="tablist" aria-label="归档筛选">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={archiveScope === "active"}
+              className={s.segItem}
+              data-active={archiveScope === "active" ? "true" : undefined}
+              onClick={() => setArchiveScope("active")}
+            >
+              未归档
+              <span className={s.segCount}>{activeCount}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={archiveScope === "archived"}
+              className={s.segItem}
+              data-active={archiveScope === "archived" ? "true" : undefined}
+              onClick={() => setArchiveScope("archived")}
+            >
+              <Archive size={12} />
+              已归档
+              <span className={s.segCount}>{archivedCount}</span>
+            </button>
+          </div>
+          {canPickProfile ? (
+            <div className={s.seg} role="tablist" aria-label="档案筛选">
+              {profileNames.map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  role="tab"
+                  aria-selected={listProfile === name}
+                  className={s.segItem}
+                  data-active={listProfile === name ? "true" : undefined}
+                  title={name === activeProfile ? `当前档案 ${name}` : `档案 ${name} 的对话`}
+                  onClick={() => {
+                    setPickedListProfile(name === activeProfile ? null : name);
+                    setSelectedSessionIds(new Set());
+                  }}
+                >
+                  {name}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          </div>
         </div>
-      </div>
+      ) : null}
 
       {bulkDeleteMode ? (
         <div className={s.bulkBar} data-active={selectedSessionIds.size > 0 ? "true" : undefined}>
@@ -816,6 +832,19 @@ export function HistoryRoute() {
           <div className={s.errorState}>对话列表加载失败，请检查内核是否在运行。</div>
         ) : isLoading ? (
           <LoadingState variant="page" label="正在加载对话…" />
+        ) : showEmptyZeroState ? (
+          <div className={s.zeroEmptyWrap}>
+            <EmptyState
+              icon={<MessageSquare size={24} />}
+              title="还没有对话"
+              description="开始一次新对话后，历史记录会按时间归档在这里，支持按状态、来源和关键词快速检索。"
+              actions={
+                <Button variant="solid" tone="accent" onClick={() => navigate("/")}>
+                  新建对话
+                </Button>
+              }
+            />
+          </div>
         ) : dayGroups.length === 0 ? (
           <div className={s.emptyState}>
             {scopedSessions.length === 0
@@ -950,14 +979,16 @@ export function HistoryRoute() {
         )}
       </div>
 
-      <div className={s.foot}>
-        <span>
-          共 {filtered.length} 个对话 · {formatTokens(totalTokens)} Token
-        </span>
-        {data && data.total > sessions.length ? (
-          <span className={s.footNote}>显示前 {sessions.length} 条，共 {data.total} 条</span>
-        ) : null}
-      </div>
+      {!showEmptyZeroState ? (
+        <div className={s.foot}>
+          <span>
+            共 {filtered.length} 个对话 · {formatTokens(totalTokens)} Token
+          </span>
+          {data && data.total > sessions.length ? (
+            <span className={s.footNote}>显示前 {sessions.length} 条，共 {data.total} 条</span>
+          ) : null}
+        </div>
+      ) : null}
 
       {renamingSession ? (
         <SessionRenameModal

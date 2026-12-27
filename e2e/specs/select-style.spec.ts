@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-// 下拉框和输入框长得一样：直角方框、去掉系统原生外观，和同一表单里的输入框
+// 下拉框和输入框长得一样：统一克制小圆角、去掉系统原生外观，和同一表单里的输入框
 // 等高、边框和字号一致。覆盖共享 Select（模型 → 辅助模型）和原来手写 <select>
 // 的表单（定时任务）。SELECT_STYLE_SHOTS=<目录> 时顺带截浅色、深色两张图，
 // 供 PR 做改前改后对比。
@@ -32,7 +32,7 @@ async function expectSameAsInput(select: Locator, input: Locator, { sameFont = t
   expect(Math.abs(selectBox.height - inputBox.height), "下拉框和输入框应等高").toBeLessThanOrEqual(0.5);
   const [selectLook, inputLook] = await Promise.all([look(select), look(input)]);
   expect(selectLook.appearance).toBe("none");
-  expect(selectLook.radius).toBe("0px");
+  expect(selectLook.radius).toBe(inputLook.radius);
   expect(selectLook.borderWidth).toBe(inputLook.borderWidth);
   expect(selectLook.borderStyle).toBe(inputLook.borderStyle);
   expect(selectLook.fontSize).toBe(inputLook.fontSize);

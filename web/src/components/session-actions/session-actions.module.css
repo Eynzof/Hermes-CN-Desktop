@@ -6,7 +6,7 @@
 .rowMenu {
   min-width: 140px;
   padding: 4px;
-  border-radius: 0;
+  border-radius: var(--h-radius-lg);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -23,12 +23,12 @@
   color: var(--h-text);
   cursor: pointer;
   text-align: left;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   font-family: var(--h-font-cn);
 }
 
 .rowMenu button:hover {
-  background: var(--h-bg-soft);
+  background: var(--h-fill-subtle);
 }
 
 .rowMenu button:disabled {
@@ -70,16 +70,17 @@
 }
 
 .modalBackdrop {
-  background: rgb(0 0 0 / 18%);
+  background: color-mix(in srgb, var(--h-color-ink-000) 40%, transparent);
+  backdrop-filter: blur(2px);
 }
 
 .renameModal {
   width: min(360px, calc(100vw - 48px));
   padding: 20px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-input);
-  box-shadow: none;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-lg);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-modal);
   font-family: var(--h-font-cn);
 }
 
@@ -95,8 +96,8 @@
   height: 36px;
   padding: 8px 12px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-app);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-input);
   color: var(--h-text);
   outline: none;
   font-family: var(--h-font-cn);
@@ -125,7 +126,7 @@
   min-width: 64px;
   height: var(--h-button-height-md);
   padding: 0 12px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   cursor: pointer;
   font-family: var(--h-font-cn);
   font-size: 12px;
@@ -159,10 +160,10 @@
 .confirmModal {
   width: min(420px, calc(100vw - 48px));
   padding: 20px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-input);
-  box-shadow: none;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-lg);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-modal);
   font-family: var(--h-font-cn);
 }
 
@@ -183,8 +184,8 @@
 .confirmList {
   margin-top: 12px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-app);
+  border-radius: var(--h-radius-md);
+  background: var(--h-fill-subtle);
   overflow: hidden;
 }
 
@@ -228,7 +229,7 @@
   min-width: 72px;
   height: var(--h-button-height-md);
   padding: 0 12px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   cursor: pointer;
   font-family: var(--h-font-cn);
   font-size: 12px;

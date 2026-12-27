@@ -1,6 +1,6 @@
 import { interfaceScaleOptions } from "@/lib/interface-scale";
 import { useSoftwareUpdate } from "@/hooks/use-software-update";
-import { updateStatusLabel } from "@/lib/software-update";
+import { showsUpdateIndicator, updateStatusLabel } from "@/lib/software-update";
 import { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback, type CSSProperties } from "react";
 import { useAtom, useAtomValue } from "jotai";
 import { useNavigate } from "react-router-dom";
@@ -8,6 +8,7 @@ import {
   Activity,
   AlertTriangle,
   Bug,
+  Building2,
   Cable,
   CheckCircle2,
   Copy,
@@ -84,6 +85,7 @@ import { TELEMETRY_PRIVACY_URL, TELEMETRY_SETTINGS_SUMMARY } from "@/lib/telemet
 import { DiagnosticCopyButton } from "@/components/ui/diagnostic-copy-button";
 import { useCommunityFeed } from "@/hooks/use-community-feed";
 import { BlobAvatar } from "@/components/bots/blob-avatar";
+import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
 import { WandermindsMark } from "@/components/brand/wanderminds-mark";
 import { SettingsHero } from "./settings-hero";
 import { ManagedRuntimePanel } from "./managed-runtime-panel";
@@ -142,74 +144,92 @@ export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
   };
 
   return (
-    <div>
+    <div className={s.commonStack}>
       {showHeading && <h2 className={s.heading}>常规</h2>}
-      <Row label="显示推理过程" sub="在对话中展示模型的思考过程" right={
-        <RadioGroup value={showReasoning ? "on" : "off"} options={[{ value: "off", label: "隐藏" }, { value: "on", label: "显示" }]} onChange={(v) => setShowReasoning(v === "on")} />
-      } />
-      <Row label="发送快捷键" sub="控制对话输入框的提交方式；未触发发送的 Enter 会保留为换行。" right={
-        <RadioGroup value={composerSubmitShortcut} options={[{ value: "enter", label: "Enter 发送" }, { value: "ctrl-enter", label: `${composerModifiedEnterLabel()} 发送` }]} onChange={(v) => setComposerSubmitShortcut(v as ComposerSubmitShortcut)} />
-      } />
-      <Row label="Hermes 名称" sub="显示在 Hermes 回复上方的名字，留空则用“Hermes”。" right={
-        <div className={s.assistantProfileControl}>
-          <input
-            className={s.assistantNameInput}
-            value={assistantDisplayName === DEFAULT_ASSISTANT_DISPLAY_NAME ? "" : assistantDisplayName}
-            placeholder={DEFAULT_ASSISTANT_DISPLAY_NAME}
-            maxLength={40}
-            onChange={(event) => handleAssistantNameChange(event.target.value)}
-            onBlur={(event) => setAssistantDisplayName(normalizeAssistantDisplayName(event.target.value))}
-          />
-          {assistantDisplayName !== DEFAULT_ASSISTANT_DISPLAY_NAME ? (
-            <button
-              type="button"
-              className={s.iconPlainButton}
-              onClick={() => handleAssistantNameChange("")}
-              title="恢复默认名称"
-            >
-              <X size={12} />
-            </button>
-          ) : null}
-        </div>
-      } />
-      <Row label="Hermes 头像" sub="显示在 Hermes 的回复旁边，未自定义时使用默认头像。" right={
-        <div className={s.assistantAvatarControl}>
-          <input
-            ref={avatarInputRef}
-            className={s.hiddenFileInput}
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
-            onChange={(event) => void handleAvatarFile(event.target.files?.[0])}
-          />
-          {assistantAvatarDataUrl ? (
-            <img className={s.assistantAvatarPreview} src={assistantAvatarDataUrl} alt="Hermes 头像预览" />
-          ) : (
-            <span className={s.assistantAvatarPlaceholder} title="当前使用默认小团子头像">
-              <BlobAvatar id={DEFAULT_ASSISTANT_BLOB_ID} size={36} />
-            </span>
+
+      <section className={s.commonGroup}>
+        <h3 className={s.commonGroupTitle}>对话与输入</h3>
+        <div className={s.rowGroup}>
+          <Row label="显示推理过程" sub="在对话中展示模型的思考过程" right={
+            <RadioGroup value={showReasoning ? "on" : "off"} options={[{ value: "off", label: "隐藏" }, { value: "on", label: "显示" }]} onChange={(v) => setShowReasoning(v === "on")} />
+          } />
+          <Row label="发送快捷键" sub="控制对话输入框的提交方式；未触发发送的 Enter 会保留为换行。" right={
+            <RadioGroup value={composerSubmitShortcut} options={[{ value: "enter", label: "Enter 发送" }, { value: "ctrl-enter", label: `${composerModifiedEnterLabel()} 发送` }]} onChange={(v) => setComposerSubmitShortcut(v as ComposerSubmitShortcut)} />
+          } />
+          {autostart.supported && (
+            <Row label="开机自启" sub={autostart.note || "登录系统后自动启动，不弹出窗口，从托盘图标打开"} right={
+              <RadioGroup value={autostart.enabled ? "on" : "off"} options={[{ value: "off", label: "关闭" }, { value: "on", label: "开启" }]} onChange={(v) => void autostart.setEnabled(v === "on")} />
+            } />
           )}
-          <button type="button" className={s.btn} onClick={() => avatarInputRef.current?.click()}>
-            <Upload size={12} /> 上传
-          </button>
-          {assistantAvatarDataUrl ? (
-            <button type="button" className={s.btn} onClick={() => { setAssistantProfileError(""); setAssistantAvatarDataUrl(""); }}>
-              移除
-            </button>
-          ) : null}
         </div>
-      } />
-      {assistantProfileError ? <p className={s.assistantProfileError}>{assistantProfileError}</p> : null}
-      <p className={s.assistantProfileStorageHint}>名称和头像只影响桌面端的显示，不会改变模型本身。清空名称、移除头像即可恢复默认。</p>
-      {autostart.supported && (
-        <Row label="开机自启" sub={autostart.note || "登录系统后自动启动，不弹出窗口，从托盘图标打开"} right={
-          <RadioGroup value={autostart.enabled ? "on" : "off"} options={[{ value: "off", label: "关闭" }, { value: "on", label: "开启" }]} onChange={(v) => void autostart.setEnabled(v === "on")} />
-        } />
-      )}
-      <Row label="使用统计" sub={<>{TELEMETRY_SETTINGS_SUMMARY}<button type="button" className={s.inlineLinkButton} onClick={() => void openExternalUrl(TELEMETRY_PRIVACY_URL)}>隐私说明</button></>} right={
-        <RadioGroup value={telemetryEnabled ? "on" : "off"} options={[{ value: "off", label: "关闭" }, { value: "on", label: "开启" }]} onChange={(v) => setTelemetryEnabled(v === "on")} />
-      } />
-      <ArtifactSandboxOfflineSetting />
-      <ApprovalModeSection />
+      </section>
+
+      <section className={s.commonGroup}>
+        <h3 className={s.commonGroupTitle}>助手外观</h3>
+        <div className={s.rowGroup}>
+          <Row label="Hermes 名称" sub="显示在 Hermes 回复上方的名字，留空则用“Hermes”。" right={
+            <div className={s.assistantProfileControl}>
+              <input
+                className={s.assistantNameInput}
+                value={assistantDisplayName === DEFAULT_ASSISTANT_DISPLAY_NAME ? "" : assistantDisplayName}
+                placeholder={DEFAULT_ASSISTANT_DISPLAY_NAME}
+                maxLength={40}
+                onChange={(event) => handleAssistantNameChange(event.target.value)}
+                onBlur={(event) => setAssistantDisplayName(normalizeAssistantDisplayName(event.target.value))}
+              />
+              {assistantDisplayName !== DEFAULT_ASSISTANT_DISPLAY_NAME ? (
+                <button
+                  type="button"
+                  className={s.iconPlainButton}
+                  onClick={() => handleAssistantNameChange("")}
+                  title="恢复默认名称"
+                >
+                  <X size={12} />
+                </button>
+              ) : null}
+            </div>
+          } />
+          <Row label="Hermes 头像" sub="显示在 Hermes 的回复旁边，未自定义时使用默认头像。" right={
+            <div className={s.assistantAvatarControl}>
+              <input
+                ref={avatarInputRef}
+                className={s.hiddenFileInput}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+                onChange={(event) => void handleAvatarFile(event.target.files?.[0])}
+              />
+              {assistantAvatarDataUrl ? (
+                <img className={s.assistantAvatarPreview} src={assistantAvatarDataUrl} alt="Hermes 头像预览" />
+              ) : (
+                <span className={s.assistantAvatarPlaceholder} title="当前使用默认小团子头像">
+                  <BlobAvatar id={DEFAULT_ASSISTANT_BLOB_ID} size={36} />
+                </span>
+              )}
+              <button type="button" className={s.btn} onClick={() => avatarInputRef.current?.click()}>
+                <Upload size={12} /> 上传
+              </button>
+              {assistantAvatarDataUrl ? (
+                <button type="button" className={s.btn} onClick={() => { setAssistantProfileError(""); setAssistantAvatarDataUrl(""); }}>
+                  移除
+                </button>
+              ) : null}
+            </div>
+          } />
+        </div>
+        {assistantProfileError ? <p className={s.assistantProfileError}>{assistantProfileError}</p> : null}
+        <p className={s.assistantProfileStorageHint}>名称和头像只影响桌面端的显示，不会改变模型本身。清空名称、移除头像即可恢复默认。</p>
+      </section>
+
+      <section className={s.commonGroup}>
+        <h3 className={s.commonGroupTitle}>安全与隐私</h3>
+        <div className={s.rowGroup}>
+          <Row label="使用统计" sub={<>{TELEMETRY_SETTINGS_SUMMARY}<button type="button" className={s.inlineLinkButton} onClick={() => void openExternalUrl(TELEMETRY_PRIVACY_URL)}>隐私说明</button></>} right={
+            <RadioGroup value={telemetryEnabled ? "on" : "off"} options={[{ value: "off", label: "关闭" }, { value: "on", label: "开启" }]} onChange={(v) => setTelemetryEnabled(v === "on")} />
+          } />
+        </div>
+        <ArtifactSandboxOfflineSetting />
+        <ApprovalModeSection />
+      </section>
     </div>
   );
 }
@@ -327,7 +347,9 @@ export function NotificationSection({ showHeading = true }: SettingsSectionProps
 export function ThemeSection({ showHeading = true }: SettingsSectionProps) {
   const { config, update } = useTheme();
   const [conversationFontSize, setConversationFontSize] = useAtom(conversationFontSizeAtom);
-  const densityLabel = config.density === "compact" ? "紧凑" : "舒适";
+  const activeFontSizeOption =
+    CONVERSATION_FONT_SIZE_OPTIONS.find((option) => option.value === conversationFontSize)
+    ?? CONVERSATION_FONT_SIZE_OPTIONS[1];
 
   return (
     <div>
@@ -338,7 +360,6 @@ export function ThemeSection({ showHeading = true }: SettingsSectionProps) {
             <h3>界面外观</h3>
             <p>默认的社区主题以黑白灰为主，其他主题也可以继续使用。</p>
           </div>
-          <span className={s.appearanceMeta}>实时生效 · {densityLabel}</span>
         </div>
 
         <AppearanceRow
@@ -369,11 +390,22 @@ export function ThemeSection({ showHeading = true }: SettingsSectionProps) {
           label="对话字号"
           sub="只调整对话正文的字号，代码块、工具日志和输入框不受影响。"
           right={
-            <RadioGroup
-              value={conversationFontSize}
-              options={CONVERSATION_FONT_SIZE_OPTIONS.map((option) => ({ value: option.value, label: option.label }))}
-              onChange={(v) => setConversationFontSize(v as ConversationFontSizeMode)}
-            />
+            <div className={s.fontSizeControlStack}>
+              <RadioGroup
+                value={conversationFontSize}
+                options={CONVERSATION_FONT_SIZE_OPTIONS.map((option) => ({ value: option.value, label: option.label }))}
+                onChange={(v) => setConversationFontSize(v as ConversationFontSizeMode)}
+              />
+              <p
+                className={s.fontSizePreview}
+                style={{
+                  fontSize: activeFontSizeOption.fontSize,
+                  lineHeight: activeFontSizeOption.lineHeight,
+                }}
+              >
+                预览：这是一段对话正文示例，调节上方档位可实时感受阅读节奏。
+              </p>
+            </div>
           }
         />
       </div>
@@ -385,7 +417,8 @@ const THEME_SKINS: Array<{
   value: ThemeConfig["theme"];
   label: string;
   sub: string;
-  bg: string;
+  chrome: string;
+  canvas: string;
   pane: string;
   soft: string;
   text: string;
@@ -395,9 +428,10 @@ const THEME_SKINS: Array<{
     value: "light",
     label: "浅色",
     sub: "明亮柔和",
-    bg: "#fbfaf7",
+    chrome: "#f5f2ec",
+    canvas: "#fbfaf7",
     pane: "#ffffff",
-    soft: "#f5f2ec",
+    soft: "#ede8df",
     text: "#232120",
     accent: "#ff7a3d",
   },
@@ -405,7 +439,8 @@ const THEME_SKINS: Array<{
     value: "light-modern",
     label: "社区浅色",
     sub: "纸白与石墨",
-    bg: "#f4f4f3",
+    chrome: "#f4f4f3",
+    canvas: "#fafaf9",
     pane: "#ffffff",
     soft: "#ececeb",
     text: "#171716",
@@ -415,9 +450,10 @@ const THEME_SKINS: Array<{
     value: "dark",
     label: "经典深色",
     sub: "暖墨颗粒",
-    bg: "#0a0908",
-    pane: "#11100e",
-    soft: "#232120",
+    chrome: "#0a0908",
+    canvas: "#11100e",
+    pane: "#1c1a17",
+    soft: "#2a2724",
     text: "#faf7f0",
     accent: "#ff7a3d",
   },
@@ -425,9 +461,10 @@ const THEME_SKINS: Array<{
     value: "dark-modern",
     label: "社区深色",
     sub: "炭黑与暖白",
-    bg: "#111111",
+    chrome: "#0a0a0a",
+    canvas: "#111111",
     pane: "#181818",
-    soft: "#2a2a2a",
+    soft: "#262626",
     text: "#f1f1ef",
     accent: "#f1f1ef",
   },
@@ -435,9 +472,10 @@ const THEME_SKINS: Array<{
     value: "dracula",
     label: "Dracula",
     sub: "紫粉高对比",
-    bg: "#282a36",
-    pane: "#44475a",
-    soft: "#21222c",
+    chrome: "#21222c",
+    canvas: "#282a36",
+    pane: "#343746",
+    soft: "#44475a",
     text: "#f8f8f2",
     accent: "#bd93f9",
   },
@@ -445,8 +483,9 @@ const THEME_SKINS: Array<{
     value: "catppuccin-mocha",
     label: "Catppuccin Mocha",
     sub: "柔和蓝灰",
-    bg: "#1e1e2e",
-    pane: "#181825",
+    chrome: "#181825",
+    canvas: "#1e1e2e",
+    pane: "#262637",
     soft: "#313244",
     text: "#cdd6f4",
     accent: "#cba6f7",
@@ -488,7 +527,8 @@ function ThemeSkinPicker({
       {THEME_SKINS.map((skin) => {
         const active = skin.value === value;
         const style = {
-          "--skin-bg": skin.bg,
+          "--skin-chrome": skin.chrome,
+          "--skin-canvas": skin.canvas,
           "--skin-pane": skin.pane,
           "--skin-soft": skin.soft,
           "--skin-text": skin.text,
@@ -506,13 +546,23 @@ function ThemeSkinPicker({
             onClick={() => onChange(skin.value)}
           >
             <span className={s.skinPreview} aria-hidden="true">
-              <span className={s.skinPreviewTop} />
-              <span className={s.skinPreviewBody}>
-                <span />
-                <span />
-                <span />
+              <span className={s.skinPreviewTop}>
+                <span className={s.skinPreviewDot} />
+                <span className={s.skinPreviewPill} />
               </span>
-              <span className={s.skinPreviewAccent} />
+              <span className={s.skinPreviewMain}>
+                <span className={s.skinPreviewRail}>
+                  <span />
+                  <span />
+                </span>
+                <span className={s.skinPreviewCanvas}>
+                  <span className={s.skinPreviewCard}>
+                    <span className={s.skinPreviewLine} />
+                    <span className={s.skinPreviewLineShort} />
+                  </span>
+                  <span className={s.skinPreviewAccent} />
+                </span>
+              </span>
             </span>
             <span className={s.skinCopy}>
               <span className={s.skinTitle}>{skin.label}</span>
@@ -1496,6 +1546,8 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
 
 export function AboutSection({ showHeading = true }: SettingsSectionProps) {
   const { state: updateState } = useSoftwareUpdate();
+  const { data: status } = useStatus();
+  const { data: runtimeInfo } = useRuntimeInfo();
   // Join entries follow hermesagent.org.cn/groups (see lib/community-feed.ts).
   const community = useCommunityFeed();
 
@@ -1503,35 +1555,115 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
   // platform's browser convention (registered in web/src/lib/tauri-bridge.ts).
   const devtoolsShortcut =
     detectHostOS() === "macos" ? "F12 或 ⌘ + ⌥ + I" : "F12 或 Ctrl + Shift + I";
+  const uiVersion = versionLabel(updateState.currentVersion);
+  const rawKernelVersion = runtimeInfo?.current?.kernelVersion ?? status?.version;
+  const kernelVersion = rawKernelVersion ? versionLabel(rawKernelVersion) : null;
+  const updateSummary = showsUpdateIndicator(updateState)
+    ? updateStatusLabel(updateState)
+    : "没有待处理的更新";
 
   return (
     <div className={s.aboutSection}>
       {showHeading && <h2 className={s.heading}>关于</h2>}
-      <div className={s.aboutDebugGrid}>
-        <DebugCard icon={<Download size={16} />} title="软件更新" sub="查看更新内容，按需下载，自己决定何时安装" wide>
-          <div className={s.runtimeGrid}>
-            <RuntimeField label="当前版本" value={versionLabel(updateState.currentVersion)} />
-            <RuntimeField label="更新状态" value={updateStatusLabel(updateState)} />
+
+      <div className={s.aboutBrandBar}>
+        <div className={s.aboutBrandIdentity}>
+          <HermesLogoMark size={40} />
+          <div className={s.aboutBrandCopy}>
+            <h3>Hermes Agent 中文社区桌面版</h3>
+            <p className={s.aboutBrandMeta}>
+              <span>界面 {uiVersion}</span>
+              {kernelVersion ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>内核 {kernelVersion}</span>
+                </>
+              ) : null}
+              <span aria-hidden="true">·</span>
+              <span>{updateSummary}</span>
+            </p>
           </div>
-          <div className={s.providerActions}>
-            <Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/updates"; }}>
-              <RefreshCw size={12} />查看软件更新
-            </Button>
-            <Button variant="outline" onClick={() => void openExternalUrl(DESKTOP_UPDATE_DOWNLOAD_URL)}>
-              <ExternalLinkIcon size={12} />去官网下载
-            </Button>
+        </div>
+        <div className={s.aboutBrandActions}>
+          <Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/updates"; }}>
+            <RefreshCw size={12} />查看软件更新
+          </Button>
+          <Button variant="outline" onClick={() => void openExternalUrl(DESKTOP_UPDATE_DOWNLOAD_URL)}>
+            <ExternalLinkIcon size={12} />去官网下载
+          </Button>
+        </div>
+      </div>
+
+      <div className={s.aboutDebugGrid}>
+        <DebugCard icon={<Building2 size={16} />} title="商务合作、企业服务" sub="商业授权、私有化分发与企业级定制支持" wide>
+          <div className={s.businessContactLines}>
+            <ContactCopyLine label="电子邮箱" value="hello@wanderminds.ai" />
+            <div className={s.enterpriseServicesBox}>
+              <ul className={s.enterpriseServiceList}>
+                <li>
+                  <strong>企业商业授权</strong>
+                  <span>青岛万德缦思出具正规商业许可协议与增值税专用发票，含 12 个月全平台版本升级与安全兼容保障。</span>
+                </li>
+                <li>
+                  <strong>内网私有化分发</strong>
+                  <span>本地运行内核与数据主权保障，支持企业内网分发与自建更新源。</span>
+                </li>
+                <li>
+                  <strong>IM 集成与 FDE 定制落地</strong>
+                  <span>按需打通飞书 / 企业微信 / 钉钉工作流与内部业务系统，提供前线工程师（FDE）定制交付与专属技术支持。</span>
+                </li>
+              </ul>
+              <div className={s.enterpriseServicesLinkRow}>
+                <ExternalTextLink href="https://hermesagent.org.cn/enterprise">
+                  查看企业服务与商业授权详情（hermesagent.org.cn/enterprise）
+                </ExternalTextLink>
+              </div>
+            </div>
           </div>
         </DebugCard>
 
-        <DebugCard icon={<Bug size={16} />} title="开发者工具" sub="可用快捷键打开浏览器开发者工具">
-          <div className={s.runtimeGrid}>
-            <RuntimeField label="开发者模式" value="默认开启" />
-            <RuntimeField label="打开快捷键" value={devtoolsShortcut} mono />
+        <DebugCard icon={<MessageCircle size={16} />} title="联系方式与社区" sub="社区入口、反馈渠道与开源仓库" wide>
+          <div className={s.contactLayout}>
+            <div className={s.runtimeGrid}>
+              <ExternalLinkField label="官网" href="https://hermesagent.org.cn" text="hermesagent.org.cn" />
+              <ExternalLinkField
+                label="社群"
+                href={community.groupsPageUrl}
+                text={community.groupsPageUrl.replace(/^https:\/\//, "")}
+              />
+              <ExternalLinkField
+                label="桌面端仓库"
+                href="https://github.com/Eynzof/hermes-agent-cn-desktop"
+                text="github.com/Eynzof/hermes-agent-cn-desktop"
+              />
+              <ExternalLinkField
+                label="内核仓库"
+                href="https://github.com/Eynzof/hermes-agent-cn"
+                text="github.com/Eynzof/hermes-agent-cn"
+              />
+              <ContactField label="反馈">
+                <ExternalTextLink href="https://github.com/Eynzof/hermes-agent-cn-desktop/issues">
+                  界面问题或建议，请到桌面端仓库提交 issue
+                </ExternalTextLink>
+                <ExternalTextLink href="https://github.com/Eynzof/hermes-agent-cn/issues">
+                  内核问题或建议，请到内核仓库提交 issue
+                </ExternalTextLink>
+              </ContactField>
+            </div>
+            <div className={s.contactQrGroup}>
+              {community.channels.map((channel) => (
+                <div key={channel.id} className={s.wechatQrPanel}>
+                  {channel.image && <img src={channel.image} alt={`Hermes Agent 中文社区${channel.label}二维码`} />}
+                  <p>
+                    <strong>{channel.label}</strong>
+                    {channel.meta && <span> · {channel.meta}</span>}
+                    <br />
+                    {channel.note}
+                  </p>
+                </div>
+              ))}
+            </div>
           </div>
-          <p className={s.desc}>
-            桌面端默认开启了开发者模式。按上面的快捷键可以打开或关闭开发者工具（DevTools），
-            查看控制台日志和网络请求，方便排查问题或向社区反馈。
-          </p>
         </DebugCard>
 
         <DebugCard icon={<Heart size={16} />} title="致谢与许可" sub="贡献者、支持方与字体署名">
@@ -1556,60 +1688,15 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
           </div>
         </DebugCard>
 
-        <DebugCard icon={<MessageCircle size={16} />} title="联系方式" sub="社区入口和反馈渠道" wide>
-          <div className={s.contactLayout}>
-            <div className={s.runtimeGrid}>
-              <ExternalLinkField label="官网" href="https://hermesagent.org.cn" text="hermesagent.org.cn" />
-              <ExternalLinkField
-                label="社群"
-                href={community.groupsPageUrl}
-                text={community.groupsPageUrl.replace(/^https:\/\//, "")}
-              />
-              <ContactField label="反馈">
-                <ExternalTextLink href="https://github.com/Eynzof/hermes-agent-cn-desktop/issues">
-                  界面问题或建议，请到桌面端仓库提交 issue
-                </ExternalTextLink>
-                <ExternalTextLink href="https://github.com/Eynzof/hermes-agent-cn/issues">
-                  内核问题或建议，请到内核仓库提交 issue
-                </ExternalTextLink>
-              </ContactField>
-              <ContactField label="商务合作、企业服务" className={s.businessContactField}>
-                <div className={s.businessContactLines}>
-                  <ContactCopyLine label="电子邮箱" value="hello@wanderminds.ai" />
-                </div>
-              </ContactField>
-            </div>
-            <div className={s.contactQrGroup}>
-              {community.channels.map((channel) => (
-                <div key={channel.id} className={s.wechatQrPanel}>
-                  {channel.image && <img src={channel.image} alt={`Hermes Agent 中文社区${channel.label}二维码`} />}
-                  <p>
-                    <strong>{channel.label}</strong>
-                    {channel.meta && <span> · {channel.meta}</span>}
-                    <br />
-                    {channel.note}
-                  </p>
-                </div>
-              ))}
-            </div>
-          </div>
-        </DebugCard>
-
-        <DebugCard icon={<GitFork size={16} />} title="项目链接" sub="桌面端与内核仓库" wide>
+        <DebugCard icon={<Bug size={16} />} title="开发者工具" sub="可用快捷键打开浏览器开发者工具">
           <div className={s.runtimeGrid}>
-            <ExternalLinkField
-              label="桌面端"
-              href="https://github.com/Eynzof/hermes-agent-cn-desktop"
-              text="github.com/Eynzof/hermes-agent-cn-desktop"
-              wide
-            />
-            <ExternalLinkField
-              label="内核"
-              href="https://github.com/Eynzof/hermes-agent-cn"
-              text="github.com/Eynzof/hermes-agent-cn"
-              wide
-            />
+            <RuntimeField label="开发者模式" value="默认开启" />
+            <RuntimeField label="打开快捷键" value={devtoolsShortcut} mono />
           </div>
+          <p className={s.desc}>
+            桌面端默认开启了开发者模式。按上面的快捷键可以打开或关闭开发者工具（DevTools），
+            查看控制台日志和网络请求，方便排查问题或向社区反馈。
+          </p>
         </DebugCard>
       </div>
 

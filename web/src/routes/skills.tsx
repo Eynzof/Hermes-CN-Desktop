@@ -11,6 +11,7 @@ import {
   Package,
   Plus,
   RefreshCw,
+  Search,
   Store,
   User,
 } from "lucide-react";
@@ -467,7 +468,7 @@ export function SkillsRoute() {
                 />
               )}
               <div className={s.searchInput}>
-                <span style={{ opacity: 0.6 }}>⌕</span>
+                <Search size={16} className={s.searchIcon} aria-hidden="true" />
                 <input
                   placeholder={
                     tab === "builtin" ? "搜索技能名称或描述…" : "搜索我的技能…"
@@ -698,9 +699,7 @@ function SkillRow({ skill, active, onSelect, onToggle, showBuiltinTag, essential
       }}
     >
       <div className={s.skillRowHead}>
-        <Dot tone={skill.enabled ? "ok" : "neutral"} />
         <span className={s.skillRowName}>{tr.displayName}</span>
-        {showBuiltinTag && <span className={`${s.rowTag} ${s.rowTagBuiltin}`}>内置</span>}
         <span className={s.skillToggleSlot} onClick={(e) => e.stopPropagation()}>
           {essential ? <span className={s.essentialTag} title="Hermes 运行需要它，不能关闭">必需</span> : <button
             type="button"
@@ -761,7 +760,7 @@ function SkillDetail({
         </div>
         <div className={s.detailHeadRow2}>
           <span className={`${s.rowTag} ${tab === "builtin" ? s.rowTagBuiltin : s.rowTagUser}`}>
-            {tab === "builtin" ? "内置" : "自建"}
+            {tab === "builtin" ? "内置" : sourceLabel(origin)}
           </span>
           <div className={s.detailPills}>
             <Pill tone={skill.enabled ? "ok" : "neutral"}>
@@ -774,14 +773,6 @@ function SkillDetail({
             )}
           </div>
           <div className={s.detailHeadActions}>
-            <CopyButton
-              text={skill.name}
-              className={s.btn}
-              title="复制原文 ID"
-            >
-              <Copy size={12} />
-              复制 ID
-            </CopyButton>
             {!essential && <button
               type="button"
               className={s.btn}
@@ -804,32 +795,14 @@ function SkillDetail({
           </div>
         )}
 
-
         {tab === "builtin" && (
           <div className={s.readonlyNotice}>
-            <Lock size={16} className={s.readonlyLock} />
-            <div>
-              <strong>这是 Hermes 内置技能。</strong>
-              只能启用或停用，不能修改，下次“同步内置技能”时会被覆盖。
-              想自定义的话，请复制一份到“我的技能”再改。
-            </div>
+            <Lock size={12} className={s.readonlyLock} aria-hidden="true" />
+            <span>
+              内置只读技能，仅支持启停；如需修改请复制一份到“我的技能”。
+            </span>
           </div>
         )}
-
-        <div className={s.metaRow}>
-          <span className={s.metaItem}>
-            <span className={s.metaK}>原文 ID</span>
-            <span className={s.metaV}>{skill.name}</span>
-          </span>
-          <span className={s.metaItem}>
-            <span className={s.metaK}>分类</span>
-            <span className={s.metaV}>{skill.category ?? "other"}</span>
-          </span>
-          <span className={s.metaItem}>
-            <span className={s.metaK}>来源</span>
-            <span className={s.metaV}>{sourceLabel(origin)}</span>
-          </span>
-        </div>
       </div>
 
       <div className={s.detailBody}>

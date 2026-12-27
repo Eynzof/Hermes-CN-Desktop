@@ -29,7 +29,7 @@
 .secondaryButton,
 .dangerButton {
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   padding: 8px 12px;
   display: inline-flex;
   align-items: center;
@@ -57,9 +57,9 @@
 .infoBox,
 .errorBox {
   border: 1px solid var(--h-line);
-  background: var(--h-bg-surface);
-  border-radius: 0;
-  box-shadow: none;
+  background: var(--h-bg-pane);
+  border-radius: var(--h-radius-md);
+  box-shadow: var(--h-shadow-rest);
 }
 
 .summaryCard {
@@ -101,7 +101,7 @@
 
 .summaryStats div {
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
   padding: 12px 12px;
 }
@@ -207,7 +207,7 @@
 
 .commandCard {
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
   color: var(--h-text-2);
   padding: 12px;
@@ -244,7 +244,7 @@
   color: var(--h-accent);
   background: rgba(255, 122, 61, 0.1);
   border: 1px solid rgba(255, 122, 61, 0.16);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   padding: 4px 4px;
 }
 

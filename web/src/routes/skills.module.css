@@ -7,7 +7,7 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  background: var(--h-bg-pane);
+  background: var(--h-bg-canvas);
   overflow: hidden;
 }
 
@@ -30,31 +30,31 @@
   font-family: var(--h-font-mono);
   background: var(--h-bg-code);
   padding: 4px 4px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   font-size: 11px;
 }
 
 /* 主体 split：360px 列表 + 1fr 详情 */
 .split {
-  width: 100%;
+  width: calc(100% - var(--h-page-content-gutter-x) - var(--h-page-content-gutter-x));
   max-width: var(--h-page-content-max-width);
   margin-inline: auto;
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 360px 1fr;
+  grid-template-columns: 344px 1fr;
 }
 
 /* === 左侧列表 === */
 .listSide {
-  border-right: 1px solid var(--h-line);
-  background: var(--h-color-bg-secondary-surface);
+  border-right: 1px solid var(--h-line-soft);
+  background: transparent;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 .listTools {
-  padding: 16px 16px 12px;
+  padding: 12px 16px 12px 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -65,11 +65,15 @@
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
-  background: var(--h-bg-input);
+  background: var(--h-bg-pane);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   font-size: 12px;
   color: var(--h-text);
+}
+.searchIcon {
+  color: var(--h-text-3);
+  flex: 0 0 auto;
 }
 .searchInput input {
   flex: 1;
@@ -86,49 +90,51 @@
 }
 .seg {
   display: inline-flex;
-  border: 1px solid var(--h-line);
-  background: var(--h-bg-input);
-  border-radius: 0;
-  overflow: hidden;
+  gap: 4px;
+  padding: 4px;
+  border: 0;
+  background: var(--h-fill-subtle);
+  border-radius: var(--h-radius-md);
+  overflow: visible;
   width: 100%;
+  box-sizing: border-box;
 }
 .seg button {
   flex: 1;
   text-align: center;
-  height: var(--h-segment-height);
-  padding: 0;
-  font-size: 11px;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
   color: var(--h-text-2);
-  border: none;
-  border-right: 1px solid var(--h-line);
+  border: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   cursor: pointer;
-  font-family: inherit;
+  font-family: var(--h-font-ui);
+  transition: color 0.12s, background-color 0.12s, box-shadow 0.12s;
 }
-.seg button:last-child {
-  border-right: none;
+.seg button:hover {
+  color: var(--h-text);
 }
 .seg button[data-active="true"] {
-  background: var(--h-bg-chip);
+  background: var(--h-bg-thumb);
   color: var(--h-text);
-  /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
-  -webkit-text-stroke: var(--h-active-text-stroke);
+  box-shadow: var(--h-shadow-thumb);
+  font-weight: 500;
 }
 
 .skillsList {
   flex: 1;
   overflow-y: auto;
-  padding: 8px 0;
+  padding: 8px 12px 16px 0;
 }
 .groupHead {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  padding: 16px 20px 4px;
-  font-size: 10.5px;
+  padding: 16px 8px 4px;
+  font-size: 11px;
   color: var(--h-text-3);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 .groupHeadCn {
   color: var(--h-text-2);
@@ -149,7 +155,7 @@
   height: 20px;
   padding: 0 8px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-input);
   color: var(--h-text-2);
   font: inherit;
@@ -170,24 +176,24 @@
 }
 
 .skillRow {
-  padding: 12px 20px;
+  padding: 8px 12px;
+  margin-bottom: 4px;
   cursor: pointer;
-  border-left: 1px solid transparent;
+  border: 0;
+  border-radius: var(--h-radius-sm);
   width: 100%;
+  box-sizing: border-box;
   text-align: left;
   background: transparent;
-  border-top: none;
-  border-right: none;
-  border-bottom: none;
   font-family: inherit;
   display: block;
+  transition: background-color 0.12s;
 }
 .skillRow:hover {
-  background: var(--h-bg-soft);
+  background: var(--h-fill-subtle);
 }
 .skillRow[data-active="true"] {
-  background: var(--h-bg-chip);
-  border-left-color: var(--h-accent);
+  background: var(--h-fill-selected);
 }
 .skillRowHead {
   display: flex;
@@ -248,7 +254,7 @@
   letter-spacing: 0.04em;
   text-transform: uppercase;
   padding: 4px 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   font-weight: 600;
 }
 .rowTagBuiltin {
@@ -271,7 +277,7 @@
 /* === 右侧详情 === */
 .detail {
   overflow-y: auto;
-  background: var(--h-bg-pane);
+  background: var(--h-bg-canvas);
 }
 .detailEmpty {
   padding: 80px 36px;
@@ -280,28 +286,28 @@
   font-size: 13px;
 }
 .detailHead {
-  padding: 28px 36px 20px;
-  border-bottom: 1px solid var(--h-line);
+  padding: 24px 0 16px 28px;
+  border-bottom: 1px solid var(--h-line-soft);
 }
 .detailHeadRow1 {
   display: block;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
 }
 .detailHeadRow2 {
   display: flex;
   align-items: center;
   gap: 12px;
   min-width: 0;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
 }
 .detailHeadTitle {
   max-width: 100%;
   overflow-wrap: anywhere;
-  font-size: 24px;
+  font-size: 20px;
   font-weight: 600;
   color: var(--h-text);
   letter-spacing: -0.01em;
-  line-height: 1.2;
+  line-height: 28px;
   margin: 0;
 }
 .detailHeadActions {
@@ -332,7 +338,7 @@
   padding: 0 8px;
   line-height: 1;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-pane);
   font-family: inherit;
 }
@@ -367,32 +373,31 @@
 
 .readonlyNotice {
   display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 12px 16px;
-  background: color-mix(in srgb, var(--h-text-3) 6%, var(--h-bg-pane));
-  border: 1px solid var(--h-line);
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 0;
+  background: transparent;
+  border: 0;
   border-radius: 0;
   font-size: 12px;
-  color: var(--h-text-2);
-  margin-bottom: 16px;
-  line-height: 1.55;
+  color: var(--h-text-3);
+  margin-bottom: 0;
+  line-height: 1.5;
 }
 .readonlyNotice strong {
-  color: var(--h-text);
+  color: var(--h-text-2);
 }
 .readonlyNotice code {
   font-family: var(--h-font-mono);
   background: var(--h-bg-code);
   padding: 4px 4px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   font-size: 11.5px;
 }
 .readonlyLock {
   color: var(--h-text-3);
-  font-size: 13px;
   flex-shrink: 0;
-  margin-top: 4px;
+  margin-top: 0;
 }
 
 .metaRow {
@@ -420,10 +425,10 @@
 }
 
 .detailBody {
-  padding: 24px 36px 60px;
+  padding: 20px 0 60px 28px;
 }
 .sec {
-  margin-bottom: 28px;
+  margin-bottom: 24px;
 }
 .secHead {
   display: flex;
@@ -432,11 +437,9 @@
   margin-bottom: 12px;
 }
 .secHead h2 {
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--h-text-3);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  color: var(--h-text-2);
   margin: 0;
 }
 .secHeadRight {
@@ -449,40 +452,44 @@
 
 .langSeg {
   display: inline-flex;
-  border: 1px solid var(--h-line);
-  background: var(--h-bg-input);
-  border-radius: 0;
-  overflow: hidden;
-  font-size: 11.5px;
+  gap: 4px;
+  padding: 4px;
+  border: 0;
+  background: var(--h-fill-subtle);
+  border-radius: var(--h-radius-md);
+  overflow: visible;
+  font-size: 12px;
 }
 .langSeg button {
-  padding: 4px 12px;
+  height: 24px;
+  padding: 0 12px;
   cursor: pointer;
   color: var(--h-text-2);
-  border: none;
-  border-right: 1px solid var(--h-line);
+  border: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
-  font-family: inherit;
+  font-family: var(--h-font-ui);
+  transition: color 0.12s, background-color 0.12s, box-shadow 0.12s;
 }
-.langSeg button:last-child {
-  border-right: none;
+.langSeg button:hover {
+  color: var(--h-text);
 }
 .langSeg button[data-active="true"] {
-  background: var(--h-bg-chip);
+  background: var(--h-bg-thumb);
   color: var(--h-text);
-  /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
-  -webkit-text-stroke: var(--h-active-text-stroke);
+  box-shadow: var(--h-shadow-thumb);
+  font-weight: 500;
 }
 
 /* 翻译说明卡片 */
 .descriptionCard {
-  background: var(--h-bg-pane);
-  border: 1px solid var(--h-line);
+  background: transparent;
+  border: 0;
   border-radius: 0;
-  padding: 20px 24px;
-  font-size: 14px;
-  line-height: 1.78;
-  color: var(--h-text);
+  padding: 0;
+  font-size: 13.5px;
+  line-height: 1.75;
+  color: var(--h-text-2);
 }
 .descriptionCard p {
   margin: 0;
@@ -508,7 +515,7 @@
   overflow-x: auto;
   overflow-y: visible;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
 }
 
@@ -591,7 +598,7 @@
 }
 
 .skillMarkdown code {
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-code);
   color: var(--h-text-2);
   font-family: var(--h-font-mono);
@@ -603,7 +610,7 @@
   overflow: hidden;
   margin: 12px 0;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-code);
 }
 
@@ -695,7 +702,7 @@
   line-height: 1.45;
   color: var(--h-text-2);
   background: var(--h-bg-code);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   padding: 4px 8px;
 }
 
@@ -718,7 +725,7 @@
   min-width: 0;
   height: var(--h-button-height-md);
   padding: 0 var(--h-button-padding-x-md);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   font-size: var(--h-button-font-size-md);
   line-height: 1;
   white-space: nowrap;
@@ -747,7 +754,7 @@
   border-color: var(--h-accent);
 }
 .btnPrimary:hover {
-  background: #b85d2f;
+  background: color-mix(in srgb, var(--h-accent) 88%, var(--h-bg-pane));
 }
 .btn:disabled,
 .btnPrimary:disabled {
@@ -760,7 +767,7 @@
   width: var(--h-switch-width);
   height: var(--h-switch-height);
   box-sizing: border-box;
-  border-radius: 0;
+  border-radius: var(--h-radius-pill);
   background: var(--h-bg-chip);
   border: 1px solid var(--h-line);
   position: relative;
@@ -776,11 +783,11 @@
   left: 4px;
   width: var(--h-switch-thumb-size);
   height: var(--h-switch-thumb-size);
-  border-radius: 0;
+  border-radius: 50%;
   background: #fff;
-  box-shadow: none;
+  box-shadow: var(--h-shadow-thumb);
   transform: translateY(-50%);
-  transition: left 100ms ease;
+  transition: left 100ms ease, background-color 100ms ease;
 }
 .toggle[data-on="true"] {
   background: var(--h-accent);
@@ -788,6 +795,7 @@
 }
 .toggle[data-on="true"]::after {
   left: 16px;
+  background: var(--h-accent-contrast);
 }
 
 /* === 「我的 Skills」空状态 === */
@@ -799,13 +807,13 @@
   justify-content: center;
   text-align: center;
   padding: 60px 36px;
-  background: var(--h-bg-pane);
+  background: var(--h-bg-canvas);
   grid-column: 1 / -1;
 }
 .emptyStateIcon {
   width: 56px;
   height: 56px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-chip);
   display: inline-flex;
   align-items: center;
@@ -830,7 +838,7 @@
   font-family: var(--h-font-mono);
   background: var(--h-bg-code);
   padding: 4px 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   font-size: 12px;
   color: var(--h-text);
 }
@@ -844,7 +852,7 @@
 .emptyStateMessage {
   margin-top: 12px;
   max-width: 560px;
-  color: var(--h-text-muted);
+  color: var(--h-text-3);
   font-size: 12px;
   line-height: 20px;
 }
@@ -867,7 +875,7 @@
 
 .copyDialogDescription {
   margin-top: 8px;
-  color: var(--h-text-muted);
+  color: var(--h-text-3);
   font-size: 13px;
   line-height: 20px;
 }
@@ -922,7 +930,7 @@
   min-height: 0;
   overflow-y: auto;
   padding: 36px 36px 60px;
-  background: var(--h-bg-pane);
+  background: var(--h-bg-canvas);
 }
 .marketHero {
   max-width: 780px;
@@ -964,21 +972,19 @@
   gap: 12px;
   padding: 24px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
   color: var(--h-text);
   text-decoration: none;
-  box-shadow: none;
+  box-shadow: var(--h-shadow-rest);
   transition:
     border-color 160ms ease,
-    background-color 160ms ease,
-    transform 160ms ease;
+    box-shadow 160ms ease;
 }
 .marketCard:hover,
 .marketCard:focus-visible {
-  transform: translateY(-4px);
-  border-color: var(--h-accent-border);
-  box-shadow: none;
+  border-color: var(--h-line-strong);
+  box-shadow: var(--h-shadow-raised);
   color: var(--h-text);
   outline: none;
   text-decoration: none;

@@ -5,7 +5,7 @@
   height: 20px;
   padding: 0 8px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: transparent;
   color: var(--h-text-3);
   font-family: var(--h-font-cn);

@@ -6,14 +6,15 @@
   position: relative;
   container: hermes-composer / inline-size;
   width: 100%;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-lg);
   background: var(--h-bg-input);
-  box-shadow: none;
+  box-shadow: var(--h-shadow-raised);
   padding: 16px 16px 12px;
   transition:
     border-color 0.15s,
-    background 0.15s;
+    background 0.15s,
+    box-shadow 0.15s;
 }
 
 .box[data-flush-bottom="true"] {
@@ -44,7 +45,7 @@
   max-width: min(292px, 100%);
   min-height: 40px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-soft);
   color: var(--h-text-2);
   font-size: 12px;
@@ -71,7 +72,7 @@
 .attachmentPreview {
   width: 32px;
   height: 32px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   border: 1px solid var(--h-line-soft);
   background: var(--h-bg-chip);
 }
@@ -128,7 +129,7 @@
 
 .attachmentProgress {
   height: 4px;
-  border-radius: 0;
+  border-radius: var(--h-radius-pill);
   background: var(--h-line);
   overflow: hidden;
 }
@@ -136,7 +137,7 @@
 .attachmentProgress span {
   display: block;
   height: 100%;
-  border-radius: 0;
+  border-radius: var(--h-radius-pill);
   background: var(--h-accent);
   transition: width 0.15s ease;
 }
@@ -157,7 +158,7 @@
 .attachmentChip button {
   width: var(--h-button-height-xs);
   height: var(--h-button-height-xs);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   font-size: 15px;
   line-height: 1;
 }
@@ -169,7 +170,9 @@
 
 .box:focus-within {
   border-color: var(--h-accent-border);
-  box-shadow: none;
+  box-shadow:
+    var(--h-shadow-raised),
+    0 0 0 2px color-mix(in srgb, var(--h-accent) 14%, transparent);
 }
 
 .box[data-disabled="true"] {
@@ -178,7 +181,9 @@
 
 .box[data-drag-active="true"] {
   border-color: var(--h-accent-border);
-  box-shadow: none;
+  box-shadow:
+    var(--h-shadow-raised),
+    0 0 0 2px color-mix(in srgb, var(--h-accent) 18%, transparent);
 }
 
 .hiddenFileInput {
@@ -192,7 +197,7 @@
   display: grid;
   place-items: center;
   border: 1px dashed var(--h-accent-border);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: color-mix(in srgb, var(--h-bg-input) 84%, var(--h-accent-soft));
   color: var(--h-text);
   font-size: 13px;
@@ -221,14 +226,14 @@
 
 .box[data-variant="big"] {
   padding: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-lg);
 }
 
 .box[data-variant="big"] .textarea {
-  min-height: 140px;
+  min-height: 96px;
   max-height: 360px;
   font-size: 15px;
-  padding: 20px 20px 8px;
+  padding: 16px 20px 8px;
 }
 
 .box[data-variant="big"] .selectedSkillRow + .textarea {
@@ -244,9 +249,11 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 16px 8px 16px;
-  border-bottom: 1px solid var(--h-line-soft);
-  font-size: 11.5px;
+  padding: 12px 16px 0;
+  border-bottom: 0;
+  border-top-left-radius: var(--h-radius-lg);
+  border-top-right-radius: var(--h-radius-lg);
+  font-size: 12px;
   color: var(--h-text-3);
   user-select: none;
 }
@@ -260,11 +267,7 @@
 }
 
 .bigHeaderDot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--h-accent);
-  flex: 0 0 auto;
+  display: none;
 }
 
 .bigHeaderRight {
@@ -318,7 +321,7 @@
   background: var(--h-bg-soft);
   border: 1px solid var(--h-line);
   padding: 4px 4px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   line-height: 1.3;
 }
 
@@ -342,10 +345,9 @@
   max-width: min(100%, 460px);
   gap: 8px;
   border: 1px solid color-mix(in srgb, var(--h-accent) 36%, var(--h-line));
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-chip);
   color: var(--h-text);
-  box-shadow: none;
   font-size: 12px;
   line-height: 1;
   padding: 4px 4px 4px 8px;
@@ -361,7 +363,7 @@
 
 .selectedSkillKicker {
   flex: 0 0 auto;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: color-mix(in srgb, var(--h-accent) 14%, transparent);
   color: var(--h-accent);
   font-size: 10px;
@@ -400,7 +402,7 @@
   height: 20px;
   flex: 0 0 auto;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-3);
   cursor: pointer;
@@ -441,7 +443,7 @@
   max-width: 100%;
   margin: 0 4px 12px;
   border: 1px solid color-mix(in srgb, var(--h-accent) 24%, var(--h-line));
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: color-mix(in srgb, var(--h-accent-soft) 54%, var(--h-bg-soft));
   color: var(--h-text-2);
   font-size: 12px;
@@ -459,7 +461,7 @@
   justify-content: center;
   width: 20px;
   height: 20px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: color-mix(in srgb, var(--h-accent) 13%, transparent);
   color: var(--h-accent);
 }
@@ -494,7 +496,7 @@
 .voiceBars span {
   width: 4px;
   min-height: 4px;
-  border-radius: 0;
+  border-radius: var(--h-radius-pill);
   background: currentColor;
   opacity: 0.72;
   transition: height 0.1s ease-out;
@@ -502,10 +504,10 @@
 
 .skillPanel {
   margin: 8px 4px 0;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-pane);
-  box-shadow: none;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-lg);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-float);
   color: var(--h-text);
   overflow: hidden;
 }
@@ -565,7 +567,7 @@
   min-width: 0;
   min-height: 44px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-2);
   cursor: pointer;
@@ -659,10 +661,10 @@
 
 .box[data-variant="big"] .toolbar {
   padding: 12px 16px 12px;
-  border-top: 1px solid var(--h-line-soft);
-  background: var(--h-bg-soft);
-  border-bottom-left-radius: 0;
-  border-bottom-right-radius: 0;
+  border-top: 0;
+  background: transparent;
+  border-bottom-left-radius: var(--h-radius-lg);
+  border-bottom-right-radius: var(--h-radius-lg);
 }
 
 .box[data-variant="big"] .attachmentTray {
@@ -693,7 +695,7 @@
 
 .errorAction {
   border: 1px solid color-mix(in srgb, var(--h-err) 34%, var(--h-line));
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: color-mix(in srgb, var(--h-err) 8%, transparent);
   color: var(--h-err);
   cursor: pointer;
@@ -713,7 +715,7 @@
   gap: 8px;
   margin-top: 8px;
   border: 1px solid color-mix(in srgb, var(--h-warn) 38%, var(--h-line));
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: color-mix(in srgb, var(--h-warn-soft) 52%, var(--h-bg-input));
   color: var(--h-text);
   font-size: 12px;
@@ -733,7 +735,7 @@
 .modelPanel {
   margin-top: 12px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-lg);
   background: var(--h-bg-input);
   overflow: hidden;
 }
@@ -745,7 +747,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.68);
+  background: color-mix(in srgb, var(--h-color-ink-000) 42%, transparent);
+  backdrop-filter: blur(2px);
   padding: 24px;
 }
 
@@ -754,10 +757,10 @@
   flex-direction: column;
   width: min(920px, calc(100vw - 32px));
   height: min(700px, calc(100vh - 48px));
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-app);
-  box-shadow: none;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-lg);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-modal);
   color: var(--h-text);
   overflow: hidden;
 }
@@ -803,7 +806,7 @@
 .modelClose {
   width: var(--h-button-height-sm);
   height: var(--h-button-height-sm);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   color: var(--h-text-2);
   font-size: 18px;
 }
@@ -811,7 +814,7 @@
 .modelModalClose {
   width: var(--h-button-height-sm);
   height: var(--h-button-height-sm);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   color: var(--h-text-2);
   padding: 0;
 }
@@ -862,7 +865,7 @@
   width: 100%;
   min-width: 0;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-2);
   cursor: pointer;
@@ -935,7 +938,7 @@
   gap: 8px;
   height: 40px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-soft);
   padding: 0 12px;
   transition: border-color 0.14s ease, background-color 0.14s ease;
@@ -943,7 +946,7 @@
 
 .mpSearchBox:focus-within {
   border-color: color-mix(in srgb, var(--h-accent) 60%, var(--h-line));
-  box-shadow: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--h-accent) 16%, transparent);
 }
 
 .mpSearchBox > svg {
@@ -1054,7 +1057,7 @@
   gap: 4px;
   min-height: 28px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: transparent;
   color: var(--h-text-2);
   cursor: pointer;
@@ -1073,7 +1076,7 @@
 .mpGroupTabs button[data-active="true"],
 .mpCapabilityFilters button[data-active="true"] {
   border-color: color-mix(in srgb, var(--h-accent) 42%, var(--h-line));
-  background: color-mix(in srgb, var(--h-accent) 11%, var(--h-bg));
+  background: color-mix(in srgb, var(--h-accent) 11%, var(--h-bg-pane));
   color: var(--h-accent);
   /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
   -webkit-text-stroke: var(--h-active-text-stroke);
@@ -1127,8 +1130,8 @@
   align-items: flex-start;
   gap: 8px;
   border: 1px solid color-mix(in srgb, var(--h-warn) 34%, var(--h-line));
-  border-radius: 0;
-  background: color-mix(in srgb, var(--h-warn-soft) 55%, var(--h-bg));
+  border-radius: var(--h-radius-md);
+  background: color-mix(in srgb, var(--h-warn-soft) 55%, var(--h-bg-pane));
   color: var(--h-text-2);
   font-size: 11px;
   line-height: 1.45;
@@ -1164,7 +1167,7 @@
   justify-content: center;
   min-width: 20px;
   height: 20px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-soft);
   color: var(--h-text-3);
   font-family: var(--h-font-mono);
@@ -1181,8 +1184,8 @@
 .mpRows {
   overflow: hidden;
   border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
 }
 
 .mpExpand {
@@ -1273,8 +1276,7 @@
 }
 
 .mpRow[data-current="true"] {
-  background: color-mix(in srgb, var(--h-accent) 7%, var(--h-bg));
-  box-shadow: none;
+  background: var(--h-fill-selected);
 }
 
 .mpRow[data-unconfigured="true"] {
@@ -1289,7 +1291,7 @@
   height: 36px;
   overflow: hidden;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-soft);
   color: var(--h-text-2);
   font-family: var(--h-font-mono);
@@ -1329,7 +1331,7 @@
   flex: 0 0 auto;
   align-items: center;
   gap: 4px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: color-mix(in srgb, var(--h-accent) 13%, transparent);
   color: var(--h-accent);
   font-size: 9px;
@@ -1390,7 +1392,7 @@
   padding: 4px 8px;
   background: var(--h-bg-soft);
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   font-family: var(--h-font-mono);
   font-size: 9px;
   line-height: 1;
@@ -1505,7 +1507,7 @@
   justify-content: center;
   flex: 0 0 auto;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   font-family: var(--h-font-cn);
   cursor: pointer;
   line-height: 1;
@@ -1514,18 +1516,19 @@
 .iconButton {
   width: var(--composer-tool-height);
   height: var(--composer-tool-height);
-  background: var(--h-bg-soft);
+  background: transparent;
   color: var(--h-text-2);
   padding: 0;
 }
 
 .iconButton:hover:not(:disabled),
 .iconButton[data-active="true"] {
-  background: var(--h-bg-chip);
+  background: var(--h-fill-subtle);
   color: var(--h-text);
 }
 
 .iconButton[data-active="true"] {
+  background: var(--h-fill-selected);
   color: var(--h-accent);
 }
 
@@ -1539,8 +1542,8 @@
   max-width: min(232px, 34%);
   height: var(--composer-tool-height);
   gap: 8px;
-  border-radius: 0;
-  background: var(--h-bg-soft);
+  border-radius: var(--h-radius-sm);
+  background: transparent;
   color: var(--h-text-2);
   font-size: 12px;
   padding: 0 12px;
@@ -1549,7 +1552,7 @@
 
 button.toolButton:hover:not(:disabled),
 .toolButton[data-active="true"] {
-  background: var(--h-bg-chip);
+  background: var(--h-fill-subtle);
   color: var(--h-text);
 }
 
@@ -1572,7 +1575,7 @@ button.toolButton:hover:not(:disabled),
   height: var(--h-button-height-xs);
   flex: 0 0 auto;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-soft);
   color: var(--h-text-3);
   cursor: pointer;
@@ -1671,7 +1674,7 @@ button.toolButton:hover:not(:disabled),
   max-width: 160px;
   height: 28px;
   padding: 0 12px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-soft);
   color: var(--h-text-2);
   font-size: 12px;
@@ -1692,7 +1695,7 @@ button.toolButton:hover:not(:disabled),
   width: var(--h-button-height-lg);
   height: var(--h-button-height-lg);
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: transparent;
   color: var(--h-text-2);
   cursor: pointer;
@@ -1737,7 +1740,6 @@ button.toolButton:hover:not(:disabled),
   height: 8px;
   border-radius: 50%;
   background: var(--h-ok);
-  box-shadow: none;
   pointer-events: none;
   transform: translate(-50%, -50%);
   animation: contextPulse 1.2s ease-in-out infinite;
@@ -1750,7 +1752,7 @@ button.toolButton:hover:not(:disabled),
   max-height: min(640px, var(--radix-popover-content-available-height));
   gap: 8px;
   overflow-y: auto;
-  background: var(--h-bg-input);
+  background: var(--h-bg-elevated);
   padding: 12px;
   text-align: left;
 }
@@ -1784,7 +1786,7 @@ button.toolButton:hover:not(:disabled),
 
 .contextPopoverMeter {
   height: 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-line);
   overflow: hidden;
 }
@@ -1792,7 +1794,7 @@ button.toolButton:hover:not(:disabled),
 .contextPopoverMeter span {
   display: block;
   height: 100%;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-text);
   transition: width 0.2s ease;
 }
@@ -1831,10 +1833,9 @@ button.toolButton:hover:not(:disabled),
   height: var(--composer-action-height);
   gap: 8px;
   border: 1px solid var(--composer-send-accent);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--composer-send-accent);
   color: var(--h-accent-contrast, #fff);
-  box-shadow: none;
   font-size: 13px;
   font-weight: 600;
   line-height: 1;
@@ -1853,8 +1854,8 @@ button.toolButton:hover:not(:disabled),
 .sendButton:disabled,
 .sendButton[data-ready="false"] {
   cursor: not-allowed;
-  border-color: var(--h-line);
-  background: var(--h-bg-chip);
+  border-color: transparent;
+  background: var(--h-fill-selected);
   color: var(--h-text-3);
   opacity: 1;
 }
@@ -2032,7 +2033,7 @@ button.toolButton:hover:not(:disabled),
   }
 
   .box {
-    border-radius: 0;
+    border-radius: var(--h-radius-lg);
   }
 
   .toolbar {
@@ -2065,7 +2066,7 @@ button.toolButton:hover:not(:disabled),
   .modelModal {
     width: 100%;
     height: calc(100vh - 24px);
-    border-radius: 0;
+    border-radius: var(--h-radius-lg);
   }
 
   .modelModalTitleBar {

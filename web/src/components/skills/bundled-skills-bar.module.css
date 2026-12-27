@@ -1,25 +1,32 @@
 .bar {
   display: grid;
-  gap: 8px;
-  padding: 12px;
+  gap: 4px;
+  padding: 8px 12px;
   border: 1px solid var(--h-line);
-  background: var(--h-bg-input);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
   color: var(--h-text);
   font-size: 12px;
 }
 
 .row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
 
+.row strong {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .actions {
   display: inline-flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-wrap: nowrap;
+  gap: 4px;
 }
 
 .hint,
@@ -27,7 +34,7 @@
   margin: 0;
   color: var(--h-text-3);
   font-size: 11px;
-  line-height: 1.6;
+  line-height: 1.45;
 }
 
 .error {

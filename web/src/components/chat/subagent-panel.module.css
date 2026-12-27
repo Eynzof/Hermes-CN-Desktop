@@ -7,7 +7,8 @@
   display: flex;
   flex-direction: column;
   border-left: 1px solid var(--h-line);
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-raised);
   overflow: hidden;
 }
 
@@ -37,7 +38,7 @@
   width: 24px;
   height: 24px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-3);
   cursor: pointer;
@@ -49,7 +50,7 @@
   flex: 0 0 auto;
   margin-left: auto;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-3);
   font-size: 11px;
@@ -349,7 +350,7 @@
   min-width: 0;
   min-height: 20px;
   padding: 4px 4px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   color: var(--h-text-3);
   font-family: var(--h-font-mono);
   font-size: 10.5px;
@@ -367,7 +368,7 @@
 }
 
 .cliDetailRow:focus-visible {
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
 }
 
 .cliDetailRow:disabled {
@@ -421,14 +422,14 @@
 .controls { margin-top: 8px; display: grid; gap: 8px; }
 .controlButtons { display: flex; flex-wrap: wrap; gap: 8px; }
 .controls button {
-  padding: 4px 8px; border: 1px solid var(--h-line); background: var(--h-bg-soft);
+  padding: 4px 8px; border: 1px solid var(--h-line); border-radius: var(--h-radius-sm); background: var(--h-bg-soft);
   color: var(--h-text); font: inherit; cursor: pointer;
 }
 .controls button:disabled { opacity: 0.5; cursor: default; }
 .controls form { display: grid; gap: 8px; }
 .controls textarea {
   box-sizing: border-box; width: 100%; min-height: 80px; resize: vertical;
-  padding: 8px; border: 1px solid var(--h-line); background: var(--h-bg-app);
+  padding: 8px; border: 1px solid var(--h-line); border-radius: var(--h-radius-sm); background: var(--h-bg-input);
   color: var(--h-text); font: inherit;
 }
 .controls p { margin: 0; color: var(--h-text-3); font-size: 12px; }

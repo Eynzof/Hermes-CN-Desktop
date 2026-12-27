@@ -55,7 +55,7 @@
   font-size: 10px;
   background: var(--h-bg-input);
   padding: 4px 4px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
 }
 
 .providerRight {
@@ -72,14 +72,15 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.35);
+  background: color-mix(in srgb, var(--h-color-ink-000) 40%, transparent);
+  backdrop-filter: blur(2px);
 }
 
 .modal {
-  background: var(--h-bg-pane);
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  box-shadow: none;
+  background: var(--h-bg-elevated);
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-lg);
+  box-shadow: var(--h-shadow-modal);
   max-width: 440px;
   width: 90vw;
   padding: 24px;
@@ -105,7 +106,7 @@
   color: var(--h-text-3);
   cursor: pointer;
   padding: 4px 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
 }
 
 .modalClose:hover {
@@ -122,7 +123,7 @@
   padding: 16px;
   background: var(--h-bg-input);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   color: var(--h-text);
   margin: 12px 0;
 }
@@ -133,7 +134,7 @@
   padding: 8px 12px;
   background: var(--h-bg-input);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   color: var(--h-text);
   font-size: 13px;
   font-family: var(--h-font-mono, monospace);
@@ -161,7 +162,7 @@
 .statusMessage {
   font-size: 13px;
   padding: 12px 12px;
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   margin-top: 12px;
 }
 

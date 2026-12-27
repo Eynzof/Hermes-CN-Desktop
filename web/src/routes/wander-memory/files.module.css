@@ -54,7 +54,9 @@
 
 .panel {
   border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
   padding: 16px;
   min-width: 0;
 }
@@ -82,6 +84,7 @@
   text-align: left;
   background: var(--h-bg-soft);
   border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-sm);
   cursor: pointer;
   transition: border-color var(--h-duration-fast) var(--h-ease-standard);
 }
@@ -130,6 +133,7 @@
   padding: 4px 8px;
   color: var(--h-text-3);
   border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
   font-family: var(--h-font-mono);
   font-size: 10.5px;
 }
@@ -211,4 +215,5 @@
   padding: 8px 12px;
   background: var(--h-bg-soft);
   border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-sm);
 }

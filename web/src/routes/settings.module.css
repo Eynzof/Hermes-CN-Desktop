@@ -5,7 +5,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--h-bg-pane);
+  background: var(--h-bg-canvas);
 }
 
 .layout {
@@ -19,7 +19,7 @@
   width: 220px;
   padding: 20px 12px;
   border-right: 1px solid var(--h-line);
-  background: var(--h-bg-app);
+  background: var(--h-bg-chrome);
   overflow-y: auto;
   flex-shrink: 0;
   -webkit-user-select: none;
@@ -32,7 +32,7 @@
   padding: 12px 16px;
   margin: 4px 0;
   border: none;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: transparent;
   color: var(--h-text-2);
   font-size: 12.5px;
@@ -80,7 +80,7 @@
   width: var(--h-button-height-xs);
   height: var(--h-button-height-xs);
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -137,7 +137,7 @@
   position: relative;
   background: var(--h-bg-pane);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   padding: 12px;
   cursor: pointer;
   display: flex;
@@ -155,7 +155,7 @@
 .providerIcon {
   width: 32px;
   height: 32px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-chip);
   color: var(--h-text);
   display: flex;
@@ -190,9 +190,10 @@
 
 /* Provider detail pane */
 .providerDetail {
-  background: var(--h-bg-app);
+  background: var(--h-bg-pane);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
+  box-shadow: var(--h-shadow-rest);
   padding: 20px;
 }
 
@@ -207,7 +208,7 @@
   composes: providerIcon;
   width: 36px;
   height: 36px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   font-size: 14px;
 }
 
@@ -235,7 +236,7 @@
   font-size: 11px;
   line-height: 1;
   padding: 0 12px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   white-space: nowrap;
   color: var(--h-text-2);
   background: var(--h-bg-chip);
@@ -256,10 +257,10 @@
 .cronFeedback {
   margin: 12px 0;
   padding: 12px 12px;
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   border: 1px solid var(--h-line);
   color: var(--h-text-2);
-  background: var(--h-bg-app);
+  background: var(--h-fill-subtle);
   font-size: 12px;
   line-height: 1.5;
 }
@@ -291,12 +292,11 @@
   content: "";
   width: 8px;
   height: 8px;
-  border-radius: 0;
+  border-radius: 50%;
   flex: 0 0 auto;
 }
 .envStatusBadge[data-on="true"]::before {
   background: var(--h-ok);
-  box-shadow: none;
 }
 .envStatusBadge[data-on="false"] {
   color: var(--h-text-2);
@@ -326,7 +326,7 @@
   padding: 8px 12px;
   background: var(--h-bg-input);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   color: var(--h-text);
   font-size: 12px;
   font-family: var(--h-font-cn);
@@ -363,7 +363,7 @@
   height: var(--h-button-height-sm);
   padding: 0 12px;
   line-height: 1;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
   color: var(--h-text-2);
   border: 1px solid var(--h-line-soft);
@@ -375,6 +375,9 @@
 }
 
 .providerActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-top: 20px;
 }
 
@@ -396,7 +399,7 @@
 .modelsLoadWarning {
   margin: 16px 0;
   padding: 16px 20px;
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   font-family: var(--h-font-cn);
 }
 
@@ -444,7 +447,7 @@
 .localContextWarning {
   margin-top: 8px;
   border: 1px solid var(--h-color-warning-border);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-color-warning-bg);
   color: var(--h-text-2);
   padding: 8px 12px;
@@ -459,7 +462,7 @@
   justify-content: center;
   gap: 8px;
   padding: 8px 16px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   font-size: 12px;
   cursor: pointer;
   font-family: var(--h-font-cn);
@@ -517,13 +520,52 @@
   margin-bottom: 0;
 }
 
+/* Common grouped cards */
+.commonStack {
+  max-width: 820px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.commonGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.commonGroupTitle {
+  margin: 0;
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--h-text-3);
+}
+
+.rowGroup {
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
+  overflow: hidden;
+}
+
+.rowGroup .row {
+  padding: 12px 16px;
+}
+
+.rowGroup .row:last-child {
+  border-bottom: 0;
+}
+
 /* Appearance */
 .appearancePanel {
   overflow: hidden;
   margin: 0 0 20px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-color-bg-secondary-surface);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
 }
 
 .appearanceHeader {
@@ -533,7 +575,7 @@
   align-items: center;
   padding: 16px 20px;
   border-bottom: 1px solid var(--h-line-soft);
-  background: var(--h-color-bg-secondary-surface);
+  background: transparent;
 }
 
 .appearanceHeaderText {
@@ -543,8 +585,8 @@
 .appearanceHeaderText h3 {
   margin: 0;
   color: var(--h-text);
-  font-size: 13.5px;
-  font-weight: 650;
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .appearanceHeaderText p {
@@ -560,23 +602,22 @@
   min-height: 24px;
   padding: 0 12px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-color-bg-secondary-surface);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-pane);
   color: var(--h-text-3);
-  font-family: var(--h-font-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.04em;
+  font-family: var(--h-font-ui);
+  font-size: 11px;
   white-space: nowrap;
 }
 
 .appearanceRow {
   display: grid;
-  grid-template-columns: minmax(192px, 260px) minmax(0, 1fr);
+  grid-template-columns: minmax(192px, 240px) minmax(0, 1fr);
   gap: 20px;
   align-items: start;
   padding: 16px 20px;
   border-bottom: 1px solid var(--h-line-soft);
-  background: var(--h-color-bg-secondary-surface);
+  background: transparent;
 }
 
 .appearanceRow:last-child {
@@ -590,7 +631,7 @@
 .appearanceRowLabel {
   color: var(--h-text);
   font-size: 13px;
-  font-weight: 620;
+  font-weight: 600;
 }
 
 .appearanceRowSub {
@@ -607,117 +648,187 @@
   justify-content: flex-start;
 }
 
+.fontSizeControlStack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fontSizePreview {
+  margin: 0;
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+}
+
 .appearanceRowMeta {
   justify-self: end;
   color: var(--h-text-4);
-  font-family: var(--h-font-mono);
+  font-family: var(--h-font-ui);
   font-size: 11px;
-  letter-spacing: 0.05em;
   white-space: nowrap;
 }
 
 .skinPicker {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
   width: 100%;
 }
 
 .skinCard {
   min-width: 0;
-  min-height: 68px;
   display: grid;
-  grid-template-columns: 48px minmax(0, 1fr);
-  gap: 12px;
-  align-items: center;
-  padding: 12px 12px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  padding: 12px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
   color: var(--h-text-2);
   cursor: pointer;
-  font-family: var(--h-font-cn);
+  font-family: var(--h-font-ui);
   text-align: left;
   transition:
     border-color var(--h-duration-fast) var(--h-ease-standard),
-    background var(--h-duration-fast) var(--h-ease-standard);
+    box-shadow var(--h-duration-fast) var(--h-ease-standard);
 }
 
 .skinCard:hover {
-  border-color: color-mix(in srgb, var(--h-accent) 34%, var(--h-line));
-  background: var(--h-bg-soft);
+  border-color: var(--h-line-strong);
+  box-shadow: var(--h-shadow-rest);
 }
 
 .skinCard[data-active="true"] {
-  border-color: var(--h-accent);
-  background: color-mix(in srgb, var(--h-accent) 10%, var(--h-bg-pane));
-  box-shadow: none;
+  border-color: var(--h-text);
+  background: var(--h-bg-pane);
+  outline: 1px solid var(--h-text);
+  outline-offset: -1px;
+  box-shadow: var(--h-shadow-rest);
 }
 
 .skinPreview {
   position: relative;
-  display: block;
-  width: 48px;
-  height: 40px;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 72px;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--skin-text) 18%, transparent);
-  border-radius: 0;
-  background: var(--skin-bg);
-  box-shadow: none;
+  border: 1px solid color-mix(in srgb, var(--skin-text) 14%, transparent);
+  border-radius: var(--h-radius-sm);
+  background: var(--skin-chrome);
 }
 
 .skinPreviewTop {
-  display: block;
-  height: 8px;
-  background: var(--skin-pane);
-  border-bottom: 1px solid color-mix(in srgb, var(--skin-text) 14%, transparent);
-}
-
-.skinPreviewBody {
-  display: grid;
+  flex: 0 0 12px;
+  display: flex;
+  align-items: center;
   gap: 4px;
-  padding: 8px 8px 0;
+  padding: 0 8px;
+  background: var(--skin-chrome);
 }
 
-.skinPreviewBody span {
+.skinPreviewDot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--skin-text) 45%, transparent);
+}
+
+.skinPreviewPill {
+  width: 24px;
+  height: 4px;
+  border-radius: var(--h-radius-pill);
+  background: color-mix(in srgb, var(--skin-text) 18%, transparent);
+}
+
+.skinPreviewMain {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 28% minmax(0, 1fr);
+  gap: 4px;
+  padding: 0 4px 4px;
+}
+
+.skinPreviewRail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+}
+
+.skinPreviewRail span {
   display: block;
   height: 4px;
-  border-radius: 0;
-  background: color-mix(in srgb, var(--skin-text) 52%, var(--skin-soft));
+  border-radius: var(--h-radius-pill);
+  background: color-mix(in srgb, var(--skin-text) 22%, transparent);
 }
 
-.skinPreviewBody span:nth-child(2) {
-  width: 72%;
+.skinPreviewRail span:first-child {
+  width: 76%;
+  background: color-mix(in srgb, var(--skin-text) 40%, transparent);
+}
+
+.skinPreviewCanvas {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 8px;
+  border-radius: var(--h-radius-xs);
+  background: var(--skin-canvas);
+  border: 1px solid color-mix(in srgb, var(--skin-text) 10%, transparent);
+}
+
+.skinPreviewCard {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border-radius: var(--h-radius-xs);
+  background: var(--skin-pane);
+  border: 1px solid color-mix(in srgb, var(--skin-text) 10%, transparent);
+}
+
+.skinPreviewLine,
+.skinPreviewLineShort {
+  display: block;
+  height: 4px;
+  border-radius: var(--h-radius-pill);
+  background: color-mix(in srgb, var(--skin-text) 48%, var(--skin-soft));
+}
+
+.skinPreviewLineShort {
+  width: 64%;
   opacity: 0.72;
-}
-
-.skinPreviewBody span:nth-child(3) {
-  width: 52%;
-  opacity: 0.56;
 }
 
 .skinPreviewAccent {
   position: absolute;
   right: 8px;
-  bottom: 4px;
+  bottom: 8px;
   width: 8px;
   height: 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--skin-accent);
-  box-shadow: none;
 }
 
 .skinCopy {
   min-width: 0;
-  display: grid;
-  gap: 4px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .skinTitle {
   overflow: hidden;
   color: var(--h-text);
   font-size: 12.5px;
-  font-weight: 650;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -725,7 +836,7 @@
 .skinSub {
   overflow: hidden;
   color: var(--h-text-3);
-  font-size: 10.5px;
+  font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -735,7 +846,7 @@
   width: var(--h-switch-width);
   height: var(--h-switch-height);
   box-sizing: border-box;
-  border-radius: 0;
+  border-radius: var(--h-radius-pill);
   border: 1px solid var(--h-line);
   background: var(--h-bg-chip);
   position: relative;
@@ -757,12 +868,13 @@
   height: var(--h-switch-thumb-size);
   border-radius: 50%;
   background: #fff;
-  box-shadow: none;
+  box-shadow: var(--h-shadow-thumb);
   transform: translateY(-50%);
-  transition: left 0.15s;
+  transition: left 0.15s, background-color 0.15s;
 }
 .toggle[data-on="true"] .toggleThumb {
   left: 16px;
+  background: var(--h-accent-contrast);
 }
 
 /* Settings rows */
@@ -803,7 +915,7 @@
   padding: 4px 12px;
   background: var(--h-bg-input);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   color: var(--h-text);
   font-size: 12px;
   outline: none;
@@ -815,7 +927,7 @@
   padding: 4px 12px;
   background: var(--h-bg-input);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   color: var(--h-text);
   font-size: 12px;
   outline: none;
@@ -828,34 +940,33 @@
 }
 
 .radioGroup {
-  display: flex;
+  display: inline-flex;
   gap: 4px;
-  background: var(--h-bg-soft);
-  border-radius: 0;
+  background: var(--h-fill-subtle);
+  border-radius: var(--h-radius-md);
   padding: 4px;
 }
 
 .radioBtn {
-  height: var(--h-segment-height);
+  height: 24px;
   padding: 0 12px;
-  border: none;
-  border-radius: 0;
+  border: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-2);
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
-  font-family: var(--h-font-cn);
-  transition: background 0.1s, color 0.1s;
+  font-family: var(--h-font-ui);
+  transition: background 0.12s, color 0.12s, box-shadow 0.12s;
 }
 .radioBtn:hover {
   color: var(--h-text);
 }
 .radioBtn[data-active="true"] {
-  background: var(--h-bg-pane);
+  background: var(--h-bg-thumb);
   color: var(--h-text);
-  /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
-  -webkit-text-stroke: var(--h-active-text-stroke);
-  box-shadow: none;
+  box-shadow: var(--h-shadow-thumb);
+  font-weight: 500;
 }
 
 .aboutHero {
@@ -866,12 +977,9 @@
   margin-bottom: 16px;
   padding: 20px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: transparent;
-}
-
-.aboutHero[data-ok="true"] {
-  border-color: color-mix(in srgb, var(--h-ok) 34%, var(--h-line));
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
 }
 
 .aboutHeroMark {
@@ -880,10 +988,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   color: var(--h-text);
   background: var(--h-bg-pane);
-  box-shadow: none;
 }
 
 .aboutHero[data-ok="true"] .aboutHeroMark {
@@ -898,10 +1005,8 @@
 .aboutEyebrow {
   margin-bottom: 4px;
   color: var(--h-text-3);
-  font-family: var(--h-font-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-family: var(--h-font-ui);
+  font-size: 11px;
 }
 
 .aboutHero h3 {
@@ -923,7 +1028,7 @@
   margin-top: 8px;
   padding: 4px 8px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   color: var(--h-text-2);
   font-family: var(--h-font-mono);
   font-size: 11px;
@@ -970,8 +1075,9 @@
   min-width: 0;
   padding: 16px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-app);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
 }
 
 .codingAgentCardHeader {
@@ -1077,18 +1183,76 @@
   margin-bottom: 12px;
 }
 
-/* 关于页以白色页面本身承载内容，卡片与图标不再叠加偏灰填充。 */
+.aboutBrandBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 16px;
+  padding: 20px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
+}
+
+.aboutBrandIdentity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.aboutBrandCopy {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.aboutBrandCopy h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--h-text);
+  line-height: 1.3;
+}
+
+.aboutBrandMeta {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-family: var(--h-font-ui);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--h-text-3);
+}
+
+.aboutBrandActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .aboutSection .aboutDebugGrid {
   align-items: stretch;
 }
 
-.aboutSection .debugCard,
-.aboutSection .debugCardIcon {
-  background: var(--h-color-bg-secondary-surface);
-}
-
 .aboutSection .debugCard {
   height: 100%;
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
+}
+
+.aboutSection .debugCardIcon {
+  background: var(--h-fill-subtle);
+}
+
+.aboutSection .runtimeGrid + .desc {
+  margin-top: 12px;
 }
 
 /* 「Designed by Wanderminds」署名页脚：居中、克制，logo 单色随 currentColor
@@ -1115,7 +1279,7 @@
   align-items: center;
   gap: 12px;
   padding: 8px 20px;
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   color: var(--h-text-3);
   text-decoration: none;
   transition: color 0.16s ease, background 0.16s ease;
@@ -1174,7 +1338,7 @@
   gap: 12px;
   padding: 12px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
 }
 
@@ -1182,7 +1346,7 @@
   display: block;
   width: 148px;
   height: 148px;
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: #fff;
 }
 
@@ -1208,7 +1372,58 @@
 
 .businessContactLines {
   display: grid;
+  gap: 12px;
+}
+
+.enterpriseServicesBox {
+  display: grid;
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.enterpriseServiceList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.enterpriseServiceList li {
+  display: flex;
+  flex-direction: column;
   gap: 4px;
+  padding: 12px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-canvas);
+  color: var(--h-text-2);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.enterpriseServiceList strong {
+  color: var(--h-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.enterpriseServicesLinkRow {
+  padding-top: 4px;
+  border-top: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 900px) {
+  .enterpriseServiceList {
+    grid-template-columns: 1fr;
+  }
 }
 
 .contactCopyLine {
@@ -1245,7 +1460,7 @@
   height: var(--h-button-height-xs);
   padding: 0 8px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-3);
   font-family: var(--h-font-cn);
@@ -1277,8 +1492,9 @@
   min-width: 0;
   margin: 0 0 16px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-app);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
   padding: 16px;
   break-inside: avoid;
   box-sizing: border-box;
@@ -1309,7 +1525,7 @@
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   color: var(--h-text);
   background: var(--h-bg-chip);
 }
@@ -1332,7 +1548,7 @@
   margin-top: 16px;
   overflow: hidden;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
 }
 
@@ -1464,7 +1680,7 @@
   align-items: center;
   padding: 8px 12px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
   color: var(--h-text-2);
   font-size: 12px;
@@ -1489,7 +1705,7 @@
   min-width: 0;
   padding: 12px 16px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
   color: var(--h-text-2);
 }
@@ -1562,7 +1778,7 @@
   justify-content: center;
   box-sizing: border-box;
   height: 20px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   font-size: 11px;
   font-weight: 600;
   line-height: 1;
@@ -1643,7 +1859,7 @@
   margin-top: 16px;
   padding: 12px 16px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
 }
 
@@ -1663,7 +1879,7 @@
   height: 32px;
   align-items: center;
   justify-content: center;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   color: var(--h-text-2);
   background: var(--h-bg-chip);
 }
@@ -1733,7 +1949,7 @@
   min-width: 0;
   padding: 12px 12px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
 }
 
@@ -1824,10 +2040,10 @@
   gap: 16px;
   margin-bottom: 16px;
   padding: 16px 20px;
-  border: 1px solid color-mix(in srgb, var(--h-accent) 38%, var(--h-line));
-  border-radius: 0;
-  background: color-mix(in srgb, var(--h-accent) 9%, var(--h-bg-pane));
-  box-shadow: none;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
 }
 
 .firstRunModelNotice strong {
@@ -1848,7 +2064,7 @@
   flex: 0 0 auto;
   color: var(--h-accent);
   font-size: 11.5px;
-  font-weight: 700;
+  font-weight: 600;
   white-space: nowrap;
   padding-top: 4px;
 }
@@ -1862,48 +2078,50 @@
 .modelTopTabs {
   display: inline-flex;
   align-self: flex-start;
-  gap: 0;
+  gap: 4px;
   margin: 0 0 20px;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  border: 0;
+  border-radius: var(--h-radius-md);
+  background: var(--h-fill-subtle);
   padding: 4px;
 }
 
 /* 自定义服务商表单的「接口格式」分段选择（OpenAI 兼容 / Anthropic）。 */
 .apiModeToggle {
   display: inline-flex;
-  gap: 0;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  gap: 4px;
+  border: 0;
+  border-radius: var(--h-radius-md);
+  background: var(--h-fill-subtle);
   padding: 4px;
 }
 .apiModeToggle button {
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-2);
   cursor: pointer;
-  padding: 8px 12px;
-  font-family: var(--h-font-cn);
+  height: 24px;
+  padding: 0 12px;
+  font-family: var(--h-font-ui);
   font-size: 12px;
-  font-weight: 600;
-  transition: background 0.12s, color 0.12s;
+  font-weight: 400;
+  transition: background 0.12s, color 0.12s, box-shadow 0.12s;
 }
 .apiModeToggle button:hover {
   color: var(--h-text);
-  background: var(--h-bg-soft);
 }
 .apiModeToggle button[data-active="true"] {
   color: var(--h-text);
-  background: var(--h-bg-chip);
+  background: var(--h-bg-thumb);
+  box-shadow: var(--h-shadow-thumb);
+  font-weight: 500;
 }
 
 .modelTopTab {
   min-width: 132px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-2);
   cursor: pointer;
@@ -1912,26 +2130,28 @@
   align-items: flex-start;
   gap: 4px;
   padding: 8px 16px;
-  font-family: var(--h-font-cn);
+  font-family: var(--h-font-ui);
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 500;
   text-align: left;
-  transition: background 0.12s, color 0.12s;
+  transition: background 0.12s, color 0.12s, box-shadow 0.12s;
 }
 .modelTopTab:hover {
   color: var(--h-text);
-  background: var(--h-bg-soft);
 }
 .modelTopTab[data-active="true"] {
   color: var(--h-text);
-  background: var(--h-bg-chip);
+  background: var(--h-bg-thumb);
+  box-shadow: var(--h-shadow-thumb);
+  font-weight: 600;
 }
 .modelTopTab span {
   max-width: 220px;
   color: var(--h-text-3);
-  font-family: var(--h-font-mono);
-  font-size: 10.5px;
-  font-weight: 500;
+  font-family: var(--h-font-ui);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 400;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2015,7 +2235,7 @@
   gap: 8px;
   flex-wrap: wrap;
   padding: 8px 12px;
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   border: 1px solid color-mix(in srgb, var(--h-accent) 26%, var(--h-line));
   background: color-mix(in srgb, var(--h-accent) 7%, var(--h-bg-pane));
   color: var(--h-text-2);
@@ -2035,7 +2255,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(31, 30, 27, 0.55);
+  background: color-mix(in srgb, var(--h-color-ink-000) 40%, transparent);
+  backdrop-filter: blur(2px);
   padding: 24px;
 }
 
@@ -2044,10 +2265,10 @@
   flex-direction: column;
   width: min(520px, calc(100vw - 32px));
   max-height: min(640px, calc(100vh - 48px));
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-input);
-  box-shadow: none;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-lg);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-modal);
   color: var(--h-text);
   overflow: hidden;
 }
@@ -2073,7 +2294,7 @@
   width: var(--h-button-height-sm);
   height: var(--h-button-height-sm);
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: transparent;
   color: var(--h-text-2);
   font-size: 18px;
@@ -2105,7 +2326,7 @@
 
 .localProviderContextNotice {
   border: 1px solid var(--h-color-warning-border);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-color-warning-bg);
   color: var(--h-text-2);
   padding: 12px;
@@ -2156,7 +2377,7 @@
   height: 20px;
   padding: 0 8px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-2);
   font-size: 11px;
@@ -2192,7 +2413,7 @@
   align-items: flex-start;
   gap: 4px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
   color: var(--h-text-2);
   padding: 12px;
@@ -2241,7 +2462,7 @@
   padding: 8px 12px;
   background: var(--h-bg-input);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   color: var(--h-text);
   font-size: 12px;
   font-family: var(--h-font-cn);
@@ -2251,23 +2472,35 @@
   border-color: var(--h-accent);
 }
 
-/* 供应商卡片网格（对标 cc-switch：直角填充卡片，无外框容器）。
-   不设内部滚动：全部卡片直接展示、随页面整体滚动，避免双重滚动条。 */
+.providerGroupSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.providerGroupSection + .providerGroupSection {
+  margin-top: 8px;
+}
+
+.providerGroupHeading {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--h-text-3);
+  font-family: var(--h-font-ui);
+}
+
 .providerPresetGrid {
   min-width: 0;
   display: grid;
-  /* 最小卡宽 160→210：常规窗口宽下约 6 列（原来挤到 8 列太密），保持
-     随宽度自适应。 */
-  grid-template-columns: repeat(auto-fill, minmax(212px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(224px, 1fr));
   gap: 12px;
-  padding: 8px 8px;
+  padding: 0;
 }
 
 /* 注意：类名用 presetCard* 前缀 —— 本文件底部的高级环境变量区块已占用
    providerCard* 系列类名，CSS Modules 同名规则会互相覆盖。 */
 .presetCard {
   position: relative;
-  /* 返佣星水印（presetCardBadge）探出下缘的部分由卡片边界裁掉。 */
   overflow: hidden;
   box-sizing: border-box;
   min-width: 0;
@@ -2277,28 +2510,30 @@
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
-  border: 1px solid var(--h-color-border-subtle);
-  border-radius: 0;
-  background: var(--h-color-bg-secondary-surface);
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
   color: var(--h-text);
   cursor: pointer;
   text-align: left;
-  font-family: var(--h-font-cn);
+  font-family: var(--h-font-ui);
   touch-action: manipulation;
   user-select: none;
-  transition: background 120ms ease, border-color 120ms ease;
+  transition: background 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
 }
 .presetCard:hover {
-  border-color: var(--h-color-border-default);
-  background: var(--h-color-bg-secondary-surface);
+  border-color: var(--h-line-strong);
+  box-shadow: var(--h-shadow-raised);
 }
 .presetCard:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--h-accent) 54%, transparent);
   outline-offset: -2px;
 }
 .presetCard[data-active="true"] {
-  border-color: var(--h-accent);
-  background: var(--h-color-bg-secondary-surface);
+  border-color: var(--h-text);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-raised);
 }
 .presetCard[data-current] {
   border-color: var(--h-color-success-border);
@@ -2315,7 +2550,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-color-bg-secondary-surface);
   color: var(--h-text-2);
   font-size: 11px;
@@ -2331,7 +2566,7 @@
   flex: 0 0 auto;
   width: 20px;
   height: 20px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   object-fit: contain;
 }
 
@@ -2353,7 +2588,7 @@
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
 }
 
 .presetCardDot {
@@ -2380,7 +2615,7 @@
   height: var(--h-badge-height-sm);
   padding: 0 4px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-soft);
   color: var(--h-text-3);
   font-size: 9px;
@@ -2390,19 +2625,24 @@
 }
 
 .presetCardBadge {
-  /* 返佣标记 = 卡片右下角探出的半颗星水印：低透明度大字符，下半由
-     卡片 overflow:hidden 裁掉，只露上半。 */
-  position: absolute;
-  bottom: -16px;
-  right: -8px;
-  color: color-mix(in srgb, var(--h-color-warning-fg) 10%, transparent);
-  font-size: 48px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-fill-subtle);
+  color: var(--h-text-3);
+  font-family: var(--h-font-ui);
+  font-size: 11px;
+  font-weight: 500;
   line-height: 1;
+  white-space: nowrap;
   pointer-events: none;
   user-select: none;
 }
 .presetCardBadge[data-badge="prime"] {
-  color: color-mix(in srgb, var(--h-color-danger-fg) 10%, transparent);
+  color: var(--h-text-2);
 }
 
 .presetCardAdd {
@@ -2445,7 +2685,6 @@ button.providerWebsiteButton {
   background-size: 220% 100%;
   background-position: 0% 50%;
   animation: providerWebsiteFlow 3.6s ease-in-out infinite;
-  box-shadow: none;
 }
 button.providerWebsiteButton:hover {
   filter: brightness(1.06);
@@ -2472,7 +2711,7 @@ button.providerWebsiteButton:hover {
 .providerPresetPanel {
   min-width: 0;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
   padding: 20px;
 }
@@ -2532,6 +2771,9 @@ button.providerWebsiteButton:hover {
 }
 
 .providerPresetPanel .providerActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-top: 20px;
 }
 
@@ -2548,7 +2790,7 @@ button.providerWebsiteButton:hover {
   gap: 20px;
   align-items: start;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
   padding: 20px;
 }
@@ -2573,8 +2815,8 @@ button.providerWebsiteButton:hover {
 
 .auxImageModeBox {
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-app);
+  border-radius: var(--h-radius-md);
+  background: var(--h-fill-subtle);
   padding: 12px;
 }
 
@@ -2606,7 +2848,7 @@ button.providerWebsiteButton:hover {
 .auxTaskGroup {
   overflow: hidden;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
 }
 
@@ -2671,8 +2913,8 @@ button.providerWebsiteButton:hover {
 .auxTaskState {
   max-width: 152px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-app);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-fill-subtle);
   color: var(--h-text-2);
   font-family: var(--h-font-mono);
   font-size: 10.5px;
@@ -2689,8 +2931,9 @@ button.providerWebsiteButton:hover {
 .auxEditorPanel {
   min-width: 0;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
   padding: 20px;
 }
 
@@ -2718,7 +2961,7 @@ button.providerWebsiteButton:hover {
 .auxNotice,
 .auxWarning {
   margin-top: 16px;
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   padding: 12px 12px;
   font-size: 12px;
   line-height: 1.65;
@@ -2726,7 +2969,7 @@ button.providerWebsiteButton:hover {
 
 .auxNotice {
   border: 1px solid var(--h-line-soft);
-  background: var(--h-bg-app);
+  background: var(--h-fill-subtle);
   color: var(--h-text-2);
 }
 
@@ -2776,7 +3019,7 @@ button.providerWebsiteButton:hover {
   min-height: 132px;
   resize: vertical;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-input);
   color: var(--h-text);
   font-family: var(--h-font-mono);
@@ -2955,7 +3198,7 @@ button.providerWebsiteButton:hover {
 .advancedEnvBlock {
   margin-top: 20px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   overflow: hidden;
 }
 
@@ -2964,16 +3207,17 @@ button.providerWebsiteButton:hover {
   border: 1px solid var(--h-line);
   border-radius: 0;
   margin-bottom: -4px;
+  overflow: hidden;
 }
 .providerCard:first-child {
-  border-radius: 0;
+  border-radius: var(--h-radius-md) var(--h-radius-md) 0 0;
 }
 .providerCard:last-child {
-  border-radius: 0;
+  border-radius: 0 0 var(--h-radius-md) var(--h-radius-md);
   margin-bottom: 0;
 }
 .providerCard:only-child {
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
 }
 
 .providerCardHeader {
@@ -3042,7 +3286,7 @@ button.providerWebsiteButton:hover {
   min-height: var(--h-button-height-md);
   padding: 0 12px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-color-bg-secondary-surface);
   color: var(--h-text-3);
   font-size: 12px;
@@ -3057,10 +3301,9 @@ button.providerWebsiteButton:hover {
 }
 .configTab[data-active="true"] {
   color: var(--h-text);
-  border-color: var(--h-accent-border);
-  background: var(--h-color-bg-secondary-surface);
-  /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
-  -webkit-text-stroke: var(--h-active-text-stroke);
+  border-color: var(--h-line-strong);
+  background: var(--h-fill-selected);
+  font-weight: 600;
 }
 
 .configTabCount {
@@ -3093,34 +3336,33 @@ button.providerWebsiteButton:hover {
 }
 
 .segmented {
-  display: flex;
+  display: inline-flex;
   gap: 4px;
   padding: 4px;
-  background: var(--h-bg-soft);
-  border-radius: 0;
+  background: var(--h-fill-subtle);
+  border-radius: var(--h-radius-md);
 }
 
 .segmentBtn {
-  height: var(--h-segment-height);
-  padding: 0 8px;
-  border: none;
-  border-radius: 0;
+  height: 24px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-2);
-  font-size: 10.5px;
+  font-size: 12px;
   cursor: pointer;
-  font-family: var(--h-font-mono);
-  transition: background 0.1s, color 0.1s;
+  font-family: var(--h-font-ui);
+  transition: background 0.12s, color 0.12s, box-shadow 0.12s;
 }
 .segmentBtn:hover {
   color: var(--h-text);
 }
 .segmentBtn[data-active="true"] {
-  background: var(--h-bg-pane);
+  background: var(--h-bg-thumb);
   color: var(--h-text);
-  /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
-  -webkit-text-stroke: var(--h-active-text-stroke);
-  box-shadow: none;
+  box-shadow: var(--h-shadow-thumb);
+  font-weight: 500;
 }
 
 .logToolbar {
@@ -3143,7 +3385,7 @@ button.providerWebsiteButton:hover {
 .logBlock {
   background: var(--h-bg-code);
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   padding: 12px;
   max-height: 400px;
   overflow-y: auto;
@@ -3158,7 +3400,7 @@ button.providerWebsiteButton:hover {
   word-break: break-all;
   padding: 0 4px;
   margin: 0 -4px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   transition: background 0.1s;
 }
 .logLine:hover {
@@ -3199,7 +3441,7 @@ button.providerWebsiteButton:hover {
 
 @media (max-width: 720px) {
   .appearancePanel {
-    border-radius: 0;
+    border-radius: var(--h-radius-md);
   }
 
   .appearanceHeader,
@@ -3214,18 +3456,18 @@ button.providerWebsiteButton:hover {
 
 /* ── Approval mode ───────────────────────────────────────────────────── */
 .approvalModePanel {
-  margin-top: 28px;
+  margin-top: 0;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
-  box-shadow: none;
+  box-shadow: var(--h-shadow-rest);
   padding: 16px;
   outline: none;
 }
 
 .approvalModePanel:focus {
-  border-color: var(--h-accent-border);
-  box-shadow: none;
+  border-color: var(--h-line-strong);
+  box-shadow: var(--h-shadow-raised);
 }
 
 .approvalModeHead {
@@ -3245,7 +3487,7 @@ button.providerWebsiteButton:hover {
   margin: 0;
   color: var(--h-text);
   font-size: 14px;
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .approvalModeHead p {
@@ -3266,27 +3508,28 @@ button.providerWebsiteButton:hover {
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
-  min-height: 132px;
   padding: 12px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-soft);
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-pane);
   color: var(--h-text-2);
   text-align: left;
   cursor: pointer;
-  font-family: var(--h-font-cn);
-  transition: border-color 0.12s, background 0.12s, color 0.12s;
+  font-family: var(--h-font-ui);
+  transition: border-color 0.12s, background 0.12s, color 0.12s, box-shadow 0.12s;
 }
 
 .approvalModeOption:hover:not(:disabled) {
   color: var(--h-text);
-  border-color: var(--h-accent-border);
+  border-color: var(--h-line-strong);
 }
 
 .approvalModeOption[data-active="true"] {
   color: var(--h-text);
-  border-color: var(--h-accent-border);
-  background: var(--h-accent-soft);
+  border-color: var(--h-text);
+  background: var(--h-bg-pane);
+  outline: 1px solid var(--h-text);
+  outline-offset: -1px;
 }
 
 .approvalModeOption[data-danger="true"][data-active="true"] {
@@ -3323,7 +3566,7 @@ button.providerWebsiteButton:hover {
 
 .approvalModeBadge {
   padding: 4px 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-chip);
   color: var(--h-text-3);
   font-size: 10.5px;
@@ -3380,7 +3623,7 @@ button.providerWebsiteButton:hover {
   margin-bottom: 20px;
   padding: 12px 12px;
   border: 1px solid color-mix(in srgb, var(--h-err) 40%, var(--h-line));
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: color-mix(in srgb, var(--h-err) 8%, transparent);
   color: var(--h-err);
   font-size: 12px;
@@ -3404,7 +3647,7 @@ button.providerWebsiteButton:hover {
   margin: 12px 0 20px;
   padding: 16px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: color-mix(in srgb, var(--h-accent) 5%, transparent);
 }
 
@@ -3414,7 +3657,7 @@ button.providerWebsiteButton:hover {
 
 .connBrowserCompanionTitle {
   margin-bottom: 4px;
-  color: var(--h-text-1);
+  color: var(--h-text);
   font-size: 13px;
   font-weight: 650;
 }
@@ -3484,7 +3727,7 @@ button.providerWebsiteButton:hover {
 .dangerZone {
   margin-top: 28px;
   border: 1px solid color-mix(in srgb, var(--h-err) 45%, var(--h-line));
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: color-mix(in srgb, var(--h-err) 5%, transparent);
   padding: 4px 16px 8px;
 }
@@ -3517,7 +3760,7 @@ button.providerWebsiteButton:hover {
   font-size: 11px;
   font-weight: 600;
   padding: 4px 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   white-space: nowrap;
 }
 
@@ -3598,7 +3841,7 @@ button.providerWebsiteButton:hover {
   min-width: 0;
   padding: 8px 12px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-input);
   color: var(--h-text);
   font-family: var(--h-font-cn);
@@ -3608,7 +3851,7 @@ button.providerWebsiteButton:hover {
 
 .assistantNameInput:focus {
   border-color: color-mix(in srgb, var(--h-accent) 56%, var(--h-line));
-  box-shadow: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--h-accent) 14%, transparent);
 }
 
 .iconPlainButton {
@@ -3619,7 +3862,7 @@ button.providerWebsiteButton:hover {
   align-items: center;
   justify-content: center;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
   color: var(--h-text-3);
   cursor: pointer;
@@ -3640,7 +3883,7 @@ button.providerWebsiteButton:hover {
   width: 36px;
   height: 36px;
   flex: 0 0 auto;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   border: 1px solid var(--h-line);
   background: var(--h-color-bg-avatar);
 }

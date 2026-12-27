@@ -3,9 +3,10 @@
   flex-direction: column;
   gap: 12px;
   padding: 16px 16px;
-  border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
 }
 
 .head {
@@ -28,7 +29,7 @@
   display: inline-flex;
   align-items: center;
   padding: 4px 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-accent-soft);
   color: var(--h-accent);
   font-family: var(--h-font-mono);
@@ -66,7 +67,7 @@
   width: var(--h-button-height-sm);
   height: var(--h-button-height-sm);
   border: 0;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: transparent;
   color: var(--h-text-3);
   cursor: pointer;
@@ -95,7 +96,7 @@
   align-items: flex-start;
   gap: 8px;
   padding: 8px 12px;
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-warn-soft);
   color: var(--h-text);
   font-size: 12px;
@@ -139,7 +140,7 @@
   align-items: center;
   gap: 12px;
   padding: 8px 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
 }
 
 .row:hover {
@@ -176,7 +177,7 @@
   align-items: center;
   padding: 0 8px;
   height: 16px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-accent-soft);
   color: var(--h-accent);
   font-family: var(--h-font-cn);
@@ -205,7 +206,7 @@
   min-width: 0;
   height: 32px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   padding: 0 12px;
   background: var(--h-bg-input);
   color: var(--h-text);
@@ -226,7 +227,7 @@
   padding: 0 12px;
   height: 32px;
   border: 1px solid var(--h-accent-border);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-accent);
   color: var(--h-accent-contrast);
   font-size: 12.5px;
@@ -269,7 +270,7 @@
   align-items: center;
   gap: 12px;
   padding: 4px 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
 }
 
 .branchRow:hover {
@@ -294,7 +295,7 @@
   flex: 0 0 auto;
   padding: 4px 8px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: transparent;
   color: var(--h-text-2);
   font-size: 11px;

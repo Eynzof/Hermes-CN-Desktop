@@ -8,6 +8,7 @@ export {
   type MarkdownArtifactSegment,
 } from "./artifact-detection";
 export { ArtifactRenderer, type ArtifactRendererProps } from "./artifact-renderer";
+export { ArtifactThumbnail, type ArtifactThumbnailProps } from "./artifact-thumbnail";
 export { ArtifactSandboxOfflineSetting } from "./artifact-sandbox-setting";
 export { ArtifactsLibrary } from "./artifacts-library";
 export {

@@ -5,7 +5,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(31, 30, 27, 0.55);
+  background: color-mix(in srgb, var(--h-color-ink-000) 40%, transparent);
+  backdrop-filter: blur(2px);
   padding: 24px;
 }
 
@@ -13,10 +14,10 @@
   display: flex;
   flex-direction: column;
   width: min(460px, calc(100vw - 32px));
-  border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-input);
-  box-shadow: none;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-lg);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-modal);
   color: var(--h-text);
   overflow: hidden;
 }
@@ -50,7 +51,7 @@
 .close {
   width: var(--h-button-height-sm);
   height: var(--h-button-height-sm);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   color: var(--h-text-2);
   padding: 0;
   background: transparent;
@@ -86,7 +87,7 @@
   word-break: break-all;
   background: var(--h-bg-soft);
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   padding: 8px 12px;
 }
 
@@ -94,7 +95,7 @@
   display: flex;
   gap: 12px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-soft);
   padding: 12px;
   min-width: 0;
@@ -105,9 +106,9 @@
   flex: 0 0 auto;
   width: 72px;
   height: 72px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   overflow: hidden;
-  background: var(--h-bg);
+  background: var(--h-bg-pane);
   border: 1px solid var(--h-line-soft);
 }
 
@@ -191,7 +192,7 @@
 .hint code {
   font-family: var(--h-font-mono, ui-monospace, monospace);
   background: var(--h-bg-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   padding: 0 4px;
 }
 
@@ -210,7 +211,7 @@
   gap: 8px;
   height: 36px;
   padding: 0 16px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
@@ -239,9 +240,9 @@
 }
 
 .primary {
-  background: var(--h-accent, #c2410c);
+  background: var(--h-accent);
   border-color: transparent;
-  color: #fff;
+  color: var(--h-accent-contrast);
 }
 
 .primary svg {

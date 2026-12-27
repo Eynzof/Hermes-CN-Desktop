@@ -1,6 +1,6 @@
 .overlay {
-  background: color-mix(in srgb, var(--h-bg-app) 82%, transparent);
-  backdrop-filter: blur(10px);
+  background: color-mix(in srgb, var(--h-color-ink-000) 42%, transparent);
+  backdrop-filter: blur(4px);
 }
 
 .dialog {
@@ -8,9 +8,10 @@
   max-width: min(760px, calc(100vw - 48px));
   max-height: min(720px, calc(100vh - 48px));
   overflow-y: auto;
-  border-color: color-mix(in srgb, var(--h-accent) 24%, var(--h-line));
-  border-radius: 0;
-  background: var(--h-bg-pane);
+  border-color: var(--h-line-strong);
+  border-radius: var(--h-radius-lg);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-modal);
 }
 
 .header {
@@ -19,7 +20,7 @@
   gap: 16px;
   padding: 28px 32px 24px;
   border-bottom: 1px solid var(--h-line-soft);
-  background: var(--h-bg-pane);
+  background: transparent;
 }
 
 .heroIcon,
@@ -34,9 +35,9 @@
   width: 52px;
   height: 52px;
   color: var(--h-accent-contrast);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-accent);
-  box-shadow: none;
+  box-shadow: var(--h-shadow-rest);
 }
 
 .kicker,
@@ -76,7 +77,7 @@
   margin: 24px 32px 16px;
   padding: 20px;
   border: 1px solid var(--h-accent-border);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: color-mix(in srgb, var(--h-accent-soft) 58%, var(--h-bg-pane));
 }
 
@@ -92,7 +93,7 @@
   height: 40px;
   color: var(--h-accent);
   border: 1px solid var(--h-accent-border);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
 }
 
@@ -113,7 +114,7 @@
   padding: 4px 8px;
   color: var(--h-accent);
   border: 1px solid var(--h-accent-border);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-pane);
   font-size: 9px;
   font-weight: 750;
@@ -134,7 +135,7 @@
   padding: 0 12px;
   color: var(--h-text-2);
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   background: var(--h-bg-pane);
   font-size: 10px;
 }
@@ -156,7 +157,7 @@
   margin: 0 32px;
   padding: 16px 16px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-soft);
 }
 
@@ -165,7 +166,7 @@
   height: 36px;
   color: var(--h-text-2);
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
 }
 

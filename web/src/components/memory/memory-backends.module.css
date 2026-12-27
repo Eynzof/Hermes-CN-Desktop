@@ -1,6 +1,6 @@
 .backendPanel {
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-color-bg-secondary-surface);
   overflow: hidden;
 }
@@ -25,7 +25,7 @@
 .summaryIcon {
   width: 36px;
   height: 36px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   display: grid;
   place-items: center;
   color: var(--h-accent);
@@ -82,7 +82,7 @@
 
 .backendLink {
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   background: var(--h-color-bg-secondary-surface);
   padding: 12px;
   text-align: left;
@@ -100,9 +100,8 @@
 }
 
 .backendLink[data-active="true"] {
-  border-color: var(--h-accent-border);
-  box-shadow: none;
-  background: var(--h-color-bg-secondary-surface);
+  border-color: var(--h-line-strong);
+  background: var(--h-fill-selected);
 }
 
 .backendCardHead,
@@ -143,7 +142,7 @@
   display: inline-flex;
   align-items: center;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   padding: 4px 8px;
   color: var(--h-text-3);
   background: var(--h-bg-soft);
@@ -181,7 +180,7 @@
 .backendDetail {
   margin: 0 16px 16px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
   overflow: hidden;
 }
@@ -221,7 +220,7 @@
   margin: 12px 16px 0;
   padding: 12px 12px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   color: var(--h-text-2);
   background: var(--h-bg-soft);
   font-size: 11.5px;
@@ -272,8 +271,8 @@
   margin-top: 12px;
   padding: 8px 12px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-app);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
   display: grid;
   grid-template-columns: minmax(180px, 2fr) repeat(2, minmax(92px, 1fr));
   gap: 12px;
@@ -313,8 +312,8 @@
 .metric {
   padding: 12px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-app);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-pane);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -340,8 +339,9 @@
 .monitorCard {
   padding: 12px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
-  background: var(--h-bg-app);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
 }
 
 .monitorCard h4 {
@@ -397,7 +397,7 @@
 .tagMetrics span {
   padding: 4px 8px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   color: var(--h-text-2);
   font-size: 10px;
 }
@@ -457,7 +457,7 @@
   flex: 1;
   padding: 8px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -522,7 +522,7 @@
   color: var(--h-text);
   background: var(--h-bg-input);
   border: 1px solid var(--h-line);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   outline: none;
   font-size: 12px;
 }
@@ -578,7 +578,7 @@
 .configField input:focus,
 .configField select:focus {
   border-color: var(--h-accent-border);
-  box-shadow: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--h-accent) 14%, transparent);
 }
 
 .configField > small,
@@ -605,7 +605,7 @@
   min-height: 52px;
   padding: 8px 12px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   flex-direction: row;
   align-items: flex-start;
 }

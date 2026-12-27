@@ -9,7 +9,7 @@
   grid-template-rows: calc(var(--h-topbar-h) + var(--h-window-control-safe-top, 0px)) 1fr var(--h-statusbar-h);
   grid-template-columns: var(--h-sidebar-w) 1fr;
   overflow: hidden;
-  background: var(--h-bg-app);
+  background: var(--h-bg-chrome);
   color: var(--h-text);
   font-family: var(--h-font-ui);
   transition: grid-template-columns var(--h-duration-normal) var(--h-ease-standard);
@@ -90,7 +90,7 @@
 }
 
 .sidebarRestoreButton[data-visible="true"]:active:not(:disabled) {
-  transform: translateY(4px);
+  transform: scale(0.98);
 }
 
 .sidebarInfoPanel {
@@ -163,10 +163,18 @@
   position: relative;
   min-height: 0;
   min-width: 0;
+  margin-right: 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-lg);
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  background: var(--h-bg-app);
+  background: var(--h-bg-canvas);
+  box-shadow: var(--h-shadow-rest);
+}
+
+.shell[data-sidebar-visible="false"] .mainSlot {
+  margin-left: 8px;
 }
 
 @media (prefers-reduced-motion: reduce) {

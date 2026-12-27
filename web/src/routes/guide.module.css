@@ -8,7 +8,7 @@
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
   color: var(--h-text);
-  background: var(--h-bg-app);
+  background: var(--h-bg-canvas);
   font-family: var(--h-font-ui);
 }
 
@@ -18,7 +18,7 @@
   gap: 16px;
   padding: calc(24px + var(--h-window-control-safe-top, 0px)) max(28px, calc((100vw - 1080px) / 2)) 24px;
   border-bottom: 1px solid var(--h-line-soft);
-  background: color-mix(in srgb, var(--h-bg-app) 94%, transparent);
+  background: color-mix(in srgb, var(--h-bg-canvas) 94%, transparent);
 }
 
 .brandMark {
@@ -26,7 +26,7 @@
   width: 44px;
   height: 44px;
   flex: none;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
 }
 
 .header p,
@@ -65,9 +65,9 @@
 .externalSetup {
   padding: 28px;
   border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: color-mix(in srgb, var(--h-bg-pane) 97%, transparent);
-  box-shadow: none;
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
 }
 
 .introCopy {
@@ -119,18 +119,18 @@
   text-align: left;
   color: var(--h-text);
   border: 1px solid var(--h-line);
-  border-radius: 0;
-  background: var(--h-bg-soft);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
   cursor: pointer;
-  transition: border-color .16s ease, background-color .16s ease, transform .16s ease;
+  transition: border-color .16s ease, background-color .16s ease, box-shadow .16s ease;
 }
 
 .choiceCard:hover:not(:disabled),
 .choiceCard:focus-visible,
 .choiceCard[data-active="true"] {
-  border-color: var(--h-accent-border);
-  box-shadow: none;
-  transform: translateY(-4px);
+  border-color: var(--h-line-strong);
+  box-shadow: var(--h-shadow-raised);
   outline: none;
 }
 
@@ -155,16 +155,16 @@
   width: 44px;
   height: 44px;
   place-items: center;
-  border-radius: 0;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-sm);
   color: var(--h-accent);
   background: var(--h-bg-pane);
-  box-shadow: none;
 }
 
 .recommendedBadge,
 .advancedBadge {
   padding: 4px 8px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
   font-size: 10px;
   font-weight: 700;
 }
@@ -176,8 +176,7 @@
 
 .advancedBadge {
   color: var(--h-text-2);
-  background: var(--h-bg-pane);
-  box-shadow: none;
+  background: var(--h-fill-subtle);
 }
 
 .choiceCard > strong {
@@ -216,10 +215,9 @@
   min-height: var(--h-button-height-lg);
   margin-top: 4px;
   padding: 0 16px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   color: var(--h-text);
   background: var(--h-bg-pane);
-  box-shadow: none;
   font-size: 12px;
   font-weight: 700;
 }
@@ -227,7 +225,6 @@
 .choiceCard[data-recommended="true"] .choiceAction {
   color: var(--h-accent-contrast);
   background: var(--h-accent);
-  box-shadow: none;
 }
 
 .intro > [role="alert"] {
@@ -255,7 +252,7 @@
   margin-top: 20px;
   padding: 16px 20px;
   border: 1px solid var(--h-line-soft);
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   color: var(--h-text-2);
   background: color-mix(in srgb, var(--h-bg-pane) 88%, transparent);
 }
@@ -263,7 +260,7 @@
 .support img {
   width: 64px;
   height: 64px;
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   object-fit: cover;
   background: white;
 }

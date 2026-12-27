@@ -27,10 +27,8 @@ export function PanelHero({ activeCount, completedToday, needsAttention }: Panel
 
   return (
     <div className={s.hero}>
-      <div className={s.pageLabel}>工作台</div>
       <h1 className={s.title}>
         {lead}
-        <br />
         <em>{body}</em>
       </h1>
       <div className={s.greet}>

@@ -5,13 +5,13 @@
   display: flex;
   align-items: center;
   padding: 0 12px;
-  gap: 16px;
+  gap: 12px;
   font-family: var(--h-font-ui);
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1;
-  color: var(--h-text-2);
-  border-top: 1px solid var(--h-line);
-  background: var(--h-bg-pane);
+  color: var(--h-text-3);
+  border-top: 0;
+  background: var(--h-bg-chrome);
 }
 
 .stat {
@@ -51,31 +51,32 @@
 .gatewayButton:focus-visible {
   outline: 1px solid var(--h-accent-border);
   outline-offset: 3px;
-  border-radius: 0;
+  border-radius: var(--h-radius-xs);
 }
 
 .restartButton {
   appearance: none;
-  border: 1px solid var(--h-line);
-  border-radius: 0;
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-xs);
   height: var(--h-button-height-xs);
   padding: 0 8px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--h-text-2);
-  background: var(--h-bg-soft);
+  color: var(--h-text-3);
+  background: transparent;
   font: inherit;
-  font-size: 9.5px;
+  font-size: 11px;
   line-height: 1;
   cursor: pointer;
+  transition: color 0.12s, background-color 0.12s;
 }
 
 .restartButton:hover:not(:disabled),
 .restartButton:focus-visible {
-  color: var(--h-accent);
-  border-color: var(--h-accent-border);
-  background: var(--h-bg-chip);
+  color: var(--h-text);
+  border-color: transparent;
+  background: var(--h-fill-subtle);
 }
 
 .restartButton:focus-visible {
@@ -109,15 +110,14 @@
 .lbl {
   display: inline-block;
   color: var(--h-text-3);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  font-size: 9px;
+  letter-spacing: 0;
+  font-size: 11px;
   line-height: 1;
 }
 
 .val {
   display: inline-block;
-  color: var(--h-text);
+  color: var(--h-text-2);
   line-height: 1;
   font-variant-numeric: tabular-nums;
 }
@@ -125,7 +125,7 @@
 .sep {
   width: 1px;
   height: 12px;
-  background: var(--h-line);
+  background: var(--h-line-soft);
   flex: 0 0 auto;
 }
 
@@ -156,7 +156,7 @@
   max-width: 56ch;
   padding: 4px 8px;
   border: 1px solid color-mix(in srgb, var(--rust) 40%, var(--h-line));
-  border-radius: 0;
+  border-radius: var(--h-radius-md);
   background: var(--h-bg-soft);
 }
 
@@ -187,7 +187,7 @@
   flex: 0 0 auto;
   padding: 4px 8px;
   border: 1px solid var(--h-accent-border);
-  border-radius: 0;
+  border-radius: var(--h-radius-sm);
   color: var(--h-accent);
   background: var(--h-bg-chip);
   font: inherit;
