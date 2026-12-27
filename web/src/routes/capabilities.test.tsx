@@ -17,6 +17,29 @@ function Destination() {
 }
 
 describe("能力总览", () => {
+  it("announces partial configuration without counting it as complete", () => {
+    const nodes = buildCapabilities({
+      supported: [],
+      config: { memory: { memory_enabled: true, user_profile_enabled: true } },
+      toolsets: [{ name: "web", enabled: true, configured: true, tools: [] }],
+      web: {
+        active_search_backend: "brave-free",
+        active_extract_backend: "brave-free",
+        providers: [{
+          name: "Brave", web_backend: "brave-free", capabilities: ["search"], status: "ready", is_active: true,
+        }],
+      },
+    });
+    vi.mocked(useCapabilityOverview).mockReturnValue({
+      profile: "default", model: "deepseek-chat", loading: false, refreshing: false, nodes, refresh: vi.fn(),
+    });
+    render(<MemoryRouter><CapabilitiesRoute /></MemoryRouter>);
+    const progress = screen.getByRole("progressbar");
+    expect(progress.getAttribute("aria-valuenow")).toBe("1");
+    expect(progress.getAttribute("aria-valuetext")).toMatch(/部分配置\s*1\s*项/);
+    expect(screen.getByRole("link", { name: /^联网检索.*部分配置.*缺正文/ })).toBeTruthy();
+  });
+
   it("navigates to all five settings pages, with a way back and no drawer", () => {
     const refresh = vi.fn();
     const nodes = buildCapabilities({ supported: [], config: { memory: { memory_enabled: true, user_profile_enabled: true } } });

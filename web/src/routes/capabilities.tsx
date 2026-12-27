@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import {
   AiDatabaseIcon,
@@ -11,76 +12,86 @@ import {
 import { Button } from "@hermes/shared-ui";
 import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
 import { useCapabilityOverview } from "@/hooks/use-capability-overview";
-import { CAPABILITY_TARGETS, type Capability } from "@/lib/capability-overview";
+import { CAPABILITY_TARGETS, type Capability, type CapabilityState } from "@/lib/capability-overview";
 import { SectionShell } from "./section-shell";
 import s from "./capabilities.module.css";
 
-const STATES = {
+const STATES: Record<CapabilityState, string> = {
   configured: "已配置",
   partial: "部分配置",
   missing: "待配置",
   unknown: "状态未知",
 };
 
-// The wire end points match the contacts in the responsive diagram.
+// Six equal rows, 100 SVG units each. Each wire starts at the center of its
+// node's rows and ends at a separate port on the primary model.
 const CONTACTS = {
-  web: { Icon: ImNetworkIcon, wire: "M240 96H308Q322 96 332 110L405 218Q414 232 430 232H500V300" },
-  browser: { Icon: ImDesktopIcon, wire: "M240 300H500" },
-  vision: { Icon: DocImageIcon, wire: "M240 504H308Q322 504 332 490L405 382Q414 368 430 368H500V300" },
-  memory: { Icon: AiDatabaseIcon, wire: "M760 150H685Q670 150 658 160L592 222Q581 232 565 232H500V300" },
-  external: { Icon: AiMemoryExtIcon, wire: "M760 450H685Q670 450 658 440L592 378Q581 368 565 368H500V300" },
-};
+  web:      { Icon: ImNetworkIcon,   side: "left",  row: 1, port: 228 },
+  browser:  { Icon: ImDesktopIcon,   side: "left",  row: 3, port: 300 },
+  vision:   { Icon: DocImageIcon,    side: "left",  row: 5, port: 372 },
+  memory:   { Icon: AiDatabaseIcon,  side: "right", row: 1, port: 252 },
+  external: { Icon: AiMemoryExtIcon, side: "right", row: 4, port: 348 },
+} as const;
 
 function CapabilityNode({ node }: { node: Capability }) {
   const { title, destination, to } = CAPABILITY_TARGETS[node.id];
-  const { Icon } = CONTACTS[node.id];
-  const [page, section] = destination.split(" · ");
+  const { Icon, row, port, side } = CONTACTS[node.id];
+  const span = side === "left" ? 2 : 3;
+  const start = (row - 1 + span / 2) * 100;
+  const pins = { "--start": `${start / 6}%`, "--end": `${port / 6}%` } as CSSProperties;
+
   return (
-    <Link
-      to={to}
-      state={{ fromCapabilities: true }}
-      className={s.node}
-      data-id={node.id}
-      data-state={node.state}
-      aria-label={`${title}，${STATES[node.state]}，${node.detail}。前往${destination}`}
-    >
-      <span className={s.contact} aria-hidden="true">
-        <Icon size={24} />
-        {node.state === "partial" && <Icon size={24} />}
-        {node.state === "missing" && (
-          <svg viewBox="0 0 24 16" className={s.switch} fill="none" stroke="currentColor" strokeWidth={1.4}>
-            <circle cx="4" cy="8" r="2" />
-            <circle cx="20" cy="8" r="2" />
-            <path d="M6 7L18 1" />
-          </svg>
-        )}
-      </span>
-      <span className={s.caption}>
-        <strong>{title}</strong>
+    <>
+      <Link
+        to={to}
+        state={{ fromCapabilities: true }}
+        className={s.node}
+        style={{ gridRow: `${row} / span ${span}` }}
+        data-id={node.id}
+        data-side={side}
+        data-state={node.state}
+        aria-label={`${title}，${STATES[node.state]}，${node.detail}。前往${destination}`}
+      >
+        <span className={s.nodeHead}>
+          <span className={s.iconWell} aria-hidden="true"><Icon size={16} duotone={false} /></span>
+          <strong>{title}</strong>
+          <span className={s.nodeStatus} aria-hidden="true">
+            <i className={s.glyph} data-state={node.state} />
+            <span>{STATES[node.state]}</span>
+          </span>
+        </span>
         <span className={s.detail} title={node.detail}>{node.detail}</span>
         <span className={s.destination}>
-          <span><span className={s.pathPrefix}>{page} · </span>{section}</span>
+          <span>{destination}</span>
           <CtrlArrowRightIcon size={12} />
         </span>
+      </Link>
+      <span className={s.trace} data-side={side} data-state={node.state} style={pins} aria-hidden="true">
+        <svg viewBox="0 0 100 600" preserveAspectRatio="none">
+          <path d={`M0 ${start}H50V${port}H100`} vectorEffect="non-scaling-stroke" />
+        </svg>
       </span>
-    </Link>
+    </>
   );
 }
 
 export function CapabilitiesRoute() {
   const { profile, model, nodes, loading, refreshing, refresh } = useCapabilityOverview();
-  const count = (state: Capability["state"]) => nodes.filter((node) => node.state === state).length;
+  const count = (state: CapabilityState) => nodes.filter((node) => node.state === state).length;
   const configured = count("configured");
   const partial = count("partial");
+  const unknown = count("unknown");
 
   return (
     <SectionShell title="能力总览" sub={`当前档案 · ${profile === "default" ? "默认档案" : profile}`}>
       <div className={s.overview}>
-        <div className={s.header}>
+        <header className={s.header}>
           <div className={s.summary} aria-live="polite">
-            <span>核心能力</span>
-            <strong>{configured} / {nodes.length}</strong> 已配置
-            {partial > 0 && <span>部分配置 {partial} 项</span>}
+            <h2>核心能力</h2>
+            <span className={s.metric}><strong>{configured}</strong> / {nodes.length}</span>
+            已配置
+            {partial > 0 && <span>· 部分配置 {partial} 项</span>}
+            {!loading && unknown > 0 && <span>· 未知 {unknown} 项</span>}
           </div>
           <div
             className={s.progress}
@@ -89,6 +100,7 @@ export function CapabilitiesRoute() {
             aria-valuemin={0}
             aria-valuemax={nodes.length}
             aria-valuenow={configured}
+            aria-valuetext={`共 ${nodes.length} 项，已配置 ${configured} 项，部分配置 ${partial} 项`}
           >
             {nodes.map((node, i) => (
               <span key={node.id} data-state={i < configured ? "configured" : i < configured + partial ? "partial" : undefined} />
@@ -97,30 +109,37 @@ export function CapabilitiesRoute() {
           <Button variant="outline" leadingIcon={<ImRefreshIcon size={16} />} loading={refreshing} onClick={refresh}>
             刷新
           </Button>
-        </div>
-        <div className={s.board}>
-          <div className={s.legend}>
-            {Object.entries(STATES).map(([state, label]) => (
-              <span key={state}><i data-state={state} />{label}</span>
-            ))}
+        </header>
+        <section className={s.board} aria-label="核心能力示意图">
+          <div className={s.boardBar}>
+            <div className={s.legend}>
+              {Object.entries(STATES).map(([state, label]) => (
+                <span key={state}><i className={s.glyph} data-state={state} aria-hidden="true" />{label}</span>
+              ))}
+            </div>
+            <span className={s.hint}>点击节点前往设置</span>
           </div>
           <nav className={s.graph} aria-label="核心能力配置">
-            <svg viewBox="0 0 1000 600" preserveAspectRatio="none" className={s.wires} aria-hidden="true">
-              {nodes.map(({ id, state }) => (
-                <path key={id} d={CONTACTS[id].wire} data-state={state} vectorEffect="non-scaling-stroke" />
-              ))}
-            </svg>
-            <div className={s.center}>
-              <HermesLogoMark size={40} />
-              <span>主模型</span>
-              <strong title={model}>{model || (loading ? "读取中…" : "未获取模型")}</strong>
+            <div className={s.zoneHeaders} aria-hidden="true">
+              <span>感知与工具</span>
+              <span>记忆系统</span>
             </div>
-            {nodes.map((node) => <CapabilityNode key={node.id} node={node} />)}
+            <div className={s.schematic}>
+              <div className={s.center}>
+                <span>主模型</span>
+                <HermesLogoMark size={80} className={s.logo} />
+                <div className={s.modelName}>
+                  <strong title={model}>{model || (loading ? "读取中…" : "未获取模型")}</strong>
+                </div>
+              </div>
+              {nodes.map((node) => <CapabilityNode key={node.id} node={node} />)}
+            </div>
           </nav>
-          <p className={s.note}>
-            {loading ? "正在读取当前档案…" : "点击节点前往设置。进度按当前档案的配置计算，未发起实际调用。"}
-          </p>
-        </div>
+          <footer className={s.boardFoot}>
+            <span>{loading ? "正在读取当前档案配置…" : "进度按当前档案的配置计算，未发起实际调用。"}</span>
+            <span className={s.hint}>从设置页顶栏返回能力总览</span>
+          </footer>
+        </section>
       </div>
     </SectionShell>
   );
