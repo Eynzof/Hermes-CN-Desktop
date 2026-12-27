@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type AnimationEvent,
+  type FocusEvent,
+  type MouseEvent,
+  type PointerEvent,
+} from "react";
 import { useAtomValue } from "jotai";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
@@ -72,6 +81,58 @@ const RAIL_PRIMARY_DEFS: Record<RailNavItemId, RailPrimaryDef> = {
 
 const CONFIG_TAB_DEF = TOP_TABS.find((t) => t.id === "skills")!;
 const ADVANCED_TAB_DEF = TOP_TABS.find((t) => t.id === "advanced")!;
+const RAIL_ICON_MOTION_FALLBACK_MS = 520;
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function isFocusVisibleTarget(el: HTMLElement): boolean {
+  try {
+    return el.matches(":focus-visible");
+  } catch {
+    return false;
+  }
+}
+
+function useRailIconMotion(
+  disabledOrBusy: boolean,
+  active: boolean,
+  railDragging: boolean,
+) {
+  const [animating, setAnimating] = useState(false);
+
+  useEffect(() => {
+    if (active || disabledOrBusy || railDragging) {
+      setAnimating(false);
+    }
+  }, [active, disabledOrBusy, railDragging]);
+
+  useEffect(() => {
+    if (!animating) return;
+    const timer = window.setTimeout(() => {
+      setAnimating(false);
+    }, RAIL_ICON_MOTION_FALLBACK_MS);
+    return () => window.clearTimeout(timer);
+  }, [animating]);
+
+  const trigger = useCallback(() => {
+    if (active || disabledOrBusy || railDragging || prefersReducedMotion()) {
+      return;
+    }
+    setAnimating((prev) => (prev ? prev : true));
+  }, [active, disabledOrBusy, railDragging]);
+
+  const onAnimationEnd = useCallback((event: AnimationEvent<HTMLSpanElement>) => {
+    if (event.target !== event.currentTarget) return;
+    setAnimating(false);
+  }, []);
+
+  return { animating, trigger, onAnimationEnd };
+}
 
 export interface WorkbenchRailNavProps {
   activeRailView: WorkbenchRailView;
@@ -82,6 +143,7 @@ export interface WorkbenchRailNavProps {
 interface SortableRailButtonProps {
   item: RailPrimaryDef;
   active: boolean;
+  railDragging: boolean;
   liveCount: number;
   pendingMemoryCount: number;
   onClick: () => void;
@@ -92,6 +154,7 @@ interface SortableRailButtonProps {
 function SortableRailButton({
   item,
   active,
+  railDragging,
   liveCount,
   pendingMemoryCount,
   onClick,
@@ -110,6 +173,20 @@ function SortableRailButton({
   const style = {
     transform: CSS.Transform.toString(transform),
     transition,
+  };
+
+  const iconMotion = useRailIconMotion(false, active, railDragging || isDragging);
+
+  const handlePointerEnter = (event: PointerEvent<HTMLButtonElement>) => {
+    if (event.pointerType === "touch") return;
+    iconMotion.trigger();
+  };
+
+  const handleFocus = (event: FocusEvent<HTMLButtonElement>) => {
+    onPreload?.();
+    if (isFocusVisibleTarget(event.currentTarget)) {
+      iconMotion.trigger();
+    }
   };
 
   const Icon = item.icon;
@@ -134,11 +211,20 @@ function SortableRailButton({
         title={item.label}
         onClick={onClick}
         onContextMenu={onContextMenu}
+        onPointerEnter={handlePointerEnter}
         onMouseEnter={onPreload}
-        onFocus={onPreload}
+        onFocus={handleFocus}
         data-no-drag
       >
-        <Icon size={20} aria-hidden="true" />
+        <span
+          className={s.railBtnIcon}
+          data-icon-anim={item.id}
+          data-icon-animating={iconMotion.animating ? "true" : undefined}
+          onAnimationEnd={iconMotion.onAnimationEnd}
+          aria-hidden="true"
+        >
+          <Icon size={20} aria-hidden="true" />
+        </span>
         <span className={s.railBtnLabel} aria-hidden="true">
           {item.label}
         </span>
@@ -180,6 +266,7 @@ export function WorkbenchRailNav({
   const summaryBySession = useAtomValue(chatSessionSummaryMapAtom);
 
   const [order, setOrder] = useState<RailNavItemId[]>(readRailNavOrder);
+  const [draggingId, setDraggingId] = useState<RailNavItemId | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
 
   const sensors = useSensors(
@@ -227,6 +314,12 @@ export function WorkbenchRailNav({
         : "内核离线";
 
   const restartDisabled = gatewayRestart.locked || runtime.isAttached();
+  const isRailDragging = draggingId !== null;
+  const restartIconMotion = useRailIconMotion(
+    restartDisabled || gatewayRestart.busy,
+    false,
+    isRailDragging,
+  );
   const restartTitle = runtime.isAttached()
     ? `${kernelStatusText} · 外部 Hermes 的网关由它自己管理`
     : `${kernelStatusText} · ${gatewayRestartTitle(gatewayRestart.phase, gatewayRestart.message)}`;
@@ -282,11 +375,13 @@ export function WorkbenchRailNav({
     }
   };
 
-  const handleDragStart = (_event: DragStartEvent) => {
+  const handleDragStart = (event: DragStartEvent) => {
+    setDraggingId(event.active.id as RailNavItemId);
     setContextMenu(null);
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
+    setDraggingId(null);
     const { active, over } = event;
     if (!over || active.id === over.id) return;
     setOrder((prev) => {
@@ -300,7 +395,9 @@ export function WorkbenchRailNav({
     });
   };
 
-  const handleDragCancel = (_event: DragCancelEvent) => {};
+  const handleDragCancel = (_event: DragCancelEvent) => {
+    setDraggingId(null);
+  };
 
   const handleOpenContextMenu = (event: MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
@@ -316,6 +413,7 @@ export function WorkbenchRailNav({
     <div
       className={s.rail}
       data-testid="workbench-rail-nav"
+      data-dragging={isRailDragging ? "true" : undefined}
     >
       <DndContext
         sensors={sensors}
@@ -338,6 +436,7 @@ export function WorkbenchRailNav({
                   <SortableRailButton
                     item={item}
                     active={active}
+                    railDragging={isRailDragging}
                     liveCount={derivedLiveCount}
                     pendingMemoryCount={pendingMemoryCount}
                     onClick={() => handlePrimaryClick(item)}
@@ -364,12 +463,24 @@ export function WorkbenchRailNav({
           aria-busy={gatewayRestart.busy || undefined}
           title={restartTitle}
           disabled={restartDisabled}
+          onPointerEnter={(event) => {
+            if (event.pointerType === "touch") return;
+            restartIconMotion.trigger();
+          }}
+          onFocus={(event) => {
+            if (isFocusVisibleTarget(event.currentTarget)) {
+              restartIconMotion.trigger();
+            }
+          }}
           onClick={() => void gatewayRestart.restart()}
         >
           <span
             className={
               gatewayRestart.busy ? `${s.railBtnIcon} ${s.spinIcon}` : s.railBtnIcon
             }
+            data-icon-anim="restart-gateway"
+            data-icon-animating={restartIconMotion.animating ? "true" : undefined}
+            onAnimationEnd={restartIconMotion.onAnimationEnd}
             aria-hidden="true"
           >
             <ImResetIcon size={20} />
