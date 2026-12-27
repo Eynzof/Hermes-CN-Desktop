@@ -249,22 +249,6 @@
   display: none;
 }
 
-/* 内置团子头像：克制小圆角容器，底色跟着主题。 */
-.blobAvatar {
-  flex: 0 0 auto;
-  display: inline-flex;
-  border-radius: var(--h-radius-sm);
-  overflow: hidden;
-  background: var(--h-bg-chip);
-  user-select: none;
-}
-
-.blobAvatar img {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
 /* 编辑框里挑团子：一格一个，选中的描边。 */
 .blobGrid {
   margin-top: 8px;

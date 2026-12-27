@@ -65,7 +65,8 @@ import { parseBuiltinComposerCommand } from "@/lib/builtin-commands";
 import { useAgents } from "@/hooks/use-agents";
 import { chatAgentOf, isFreshStartCommand } from "@/lib/bots/bot-chat";
 import { BotChatNote } from "@/components/bots/bot-chat-note";
-import { useAgentAvatarUrl } from "@/components/bots/agent-avatar";
+import { agentBlobOf, useAgentAvatarUrl } from "@/components/bots/agent-avatar";
+import { useChatBlobMotionState } from "@/components/bots/use-blob-motion-state";
 import { AssistantIdentityContext, type AssistantIdentity } from "@/components/chat/assistant-identity";
 import { formatCompressNotice } from "@/lib/compress-feedback";
 import { requestClarifyRespond } from "@/lib/gateway-rpc";
@@ -334,7 +335,14 @@ export function DetailRoute() {
   const chatAgentAvatarUrl = useAgentAvatarUrl(chatAgent);
   const assistantIdentity = useMemo<AssistantIdentity | null>(
     () => (chatAgent
-      ? { name: chatAgent.label, avatarUrl: chatAgentAvatarUrl, profile: chatAgent.name, handle: chatAgent.handle }
+      ? {
+          name: chatAgent.label,
+          avatarUrl: chatAgentAvatarUrl,
+          blobId: !chatAgent.hasAvatar ? agentBlobOf(chatAgent) : undefined,
+          agent: chatAgent,
+          profile: chatAgent.name,
+          handle: chatAgent.handle,
+        }
       : null),
     [chatAgent, chatAgentAvatarUrl],
   );
@@ -1264,6 +1272,14 @@ export function DetailRoute() {
 
   const isMac = detectHostOS() === "macos";
 
+  const chatBlobState = useChatBlobMotionState({
+    sessionKey: taskId,
+    streamStatus: runtime.streamStatus,
+    busy: runtimeIsBusy,
+    hasAttention: Boolean(pendingApproval || pendingClarification || pendingSecret),
+    messages: chatMessages,
+  });
+
   const topBarSub = !chatAgent && isOtherProfile ? `档案 ${ownerProfile}` : undefined;
   const previewToggleTitle = subagentActive > 0
     ? `${isMac ? "预览面板（⌘B）" : "预览面板（Ctrl+B）"} · ${subagentActive} 个子 Agent 运行中`
@@ -1276,7 +1292,7 @@ export function DetailRoute() {
           <ChatFrostedHeader
             title={title}
             sub={topBarSub}
-            botIdentity={chatAgent ? <BotChatIdentityBar agent={chatAgent} /> : undefined}
+            botIdentity={chatAgent ? <BotChatIdentityBar agent={chatAgent} motionState={chatBlobState} /> : undefined}
             previewOpen={Boolean(preview.panel)}
             previewToggleTitle={previewToggleTitle}
             subagentActive={subagentActive}

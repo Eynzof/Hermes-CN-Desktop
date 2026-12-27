@@ -7,7 +7,13 @@ import { useNavigate } from "react-router-dom";
 import { useAtomValue } from "jotai";
 import { AiSoulIcon, ChatImageAddIcon, ImChatBubbleIcon } from "@hermes/icons";
 import { Popover } from "@hermes/shared-ui";
-import { assistantAvatarEffectiveAtom, assistantDisplayNameAtom } from "@/stores/ui";
+import {
+  DEFAULT_ASSISTANT_BLOB_ID,
+  assistantAvatarDataUrlAtom,
+  assistantAvatarEffectiveAtom,
+  assistantDisplayNameAtom,
+} from "@/stores/ui";
+import { BlobAvatar } from "@/components/bots/blob-avatar";
 import s from "./assistant-profile-card.module.css";
 
 interface AssistantProfileCardProps {
@@ -20,6 +26,7 @@ interface AssistantProfileCardProps {
 export function AssistantProfileCard({ trigger, model }: AssistantProfileCardProps) {
   const navigate = useNavigate();
   const displayName = useAtomValue(assistantDisplayNameAtom);
+  const customAvatarDataUrl = useAtomValue(assistantAvatarDataUrlAtom);
   const avatarUrl = useAtomValue(assistantAvatarEffectiveAtom);
   const [avatarZoomOpen, setAvatarZoomOpen] = useState(false);
 
@@ -53,7 +60,11 @@ export function AssistantProfileCard({ trigger, model }: AssistantProfileCardPro
               aria-label="放大查看头像"
               title="点击放大查看"
             >
-              <img className={s.bigAvatar} src={avatarUrl} alt={`${displayName} 头像`} />
+              {customAvatarDataUrl ? (
+                <img className={s.bigAvatar} src={customAvatarDataUrl} alt={`${displayName} 头像`} />
+              ) : (
+                <BlobAvatar id={DEFAULT_ASSISTANT_BLOB_ID} size={64} tier="hero" />
+              )}
             </button>
             <div className={s.headText}>
               <div className={s.name}>{displayName}</div>

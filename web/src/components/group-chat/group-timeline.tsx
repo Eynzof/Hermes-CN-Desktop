@@ -1,4 +1,5 @@
 import { memo } from "react";
+import type { BlobMotionState, BlobMotionTier } from "@/components/bots/blob-avatar";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import {
   AiToolsIcon,
@@ -190,11 +191,15 @@ function MemberMessage({
 function KnownMemberHead({
   member,
   size = 28,
+  motionState = "idle",
+  motionTier = "static",
   onMention,
   onError,
 }: {
   member: GroupRoomMember;
   size?: number;
+  motionState?: BlobMotionState;
+  motionTier?: BlobMotionTier;
   onMention: GroupTimelineProps["onMention"];
   onError?: GroupTimelineProps["onError"];
 }) {
@@ -206,7 +211,7 @@ function KnownMemberHead({
       onError={onError}
       trigger={
         <button type="button" className={s.avatarButton} aria-label={`查看 ${name} 的资料`} title={`查看 ${name} 的资料`}>
-          <GroupMemberAvatar member={member} size={size} />
+          <GroupMemberAvatar member={member} size={size} state={motionState} tier={motionTier} />
         </button>
       }
     />
@@ -233,9 +238,18 @@ function TypingRow({
         : status.tool
           ? `正在使用 ${status.tool}…`
           : "正在回复…";
+  const motionState: BlobMotionState =
+    status.phase === "working" ? (status.tool ? "tool" : "thinking") : "idle";
   return (
     <div className={s.typingRow}>
-      <KnownMemberHead member={member} size={20} onMention={onMention} onError={onError} />
+      <KnownMemberHead
+        member={member}
+        size={20}
+        motionState={motionState}
+        motionTier={status.phase === "working" ? "hero" : "subtle"}
+        onMention={onMention}
+        onError={onError}
+      />
       <span className={s.memberName}>{name}</span>
       <span className={s.typingText}>{text}</span>
     </div>

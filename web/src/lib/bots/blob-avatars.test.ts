@@ -1,6 +1,14 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { BLOB_AVATARS, blobAvatar, blobAvatarImageUrl, blobBackground, blobIdOf, normalizeBlobId } from "./blob-avatars";
+import {
+  BLOB_AVATARS,
+  blobAvatar,
+  blobAvatarImageUrl,
+  blobBackground,
+  blobIdOf,
+  blobLayers,
+  normalizeBlobId,
+} from "./blob-avatars";
 
 function svgOf(url: string): string {
   return decodeURIComponent(url.replace(/^data:image\/svg\+xml;charset=utf-8,/, ""));
@@ -22,6 +30,59 @@ describe("内置团子头像", () => {
       expect(blob.svg.length).toBeLessThanOrEqual(1200);
       expect(svgOf(blob.src)).toBe(blob.svg);
     }
+  });
+
+  it("20 个 SVG 全部成功分层解析并缓存，3 类眼型与五官附件准确", () => {
+    const openIds: string[] = [];
+    const winkIds: string[] = [];
+    const arcIds: string[] = [];
+    const blushIds: string[] = [];
+    const mouthIds: string[] = [];
+
+    for (const blob of BLOB_AVATARS) {
+      const layers = blobLayers(blob.id);
+      expect(layers).toBe(blob.layers);
+      expect(layers.id).toBe(blob.id);
+      expect(layers.bodyShapes).toHaveLength(2);
+      expect(layers.bodyHtml).toContain("<path");
+      expect(layers.leftEye.cx).toBeLessThan(layers.rightEye.cx);
+      expect(layers.leftEye.cy).toBeGreaterThan(20);
+      expect(layers.leftEye.cy).toBeLessThan(40);
+      expect(layers.rightEye.cy).toBeGreaterThan(20);
+      expect(layers.rightEye.cy).toBeLessThan(40);
+      expect(layers.phaseSeed).toBeGreaterThanOrEqual(0);
+      expect(layers.phaseSeed).toBeLessThan(1);
+
+      if (layers.eyeKind === "open") openIds.push(blob.id);
+      else if (layers.eyeKind === "wink") winkIds.push(blob.id);
+      else arcIds.push(blob.id);
+
+      if (layers.blushShapes.length > 0) blushIds.push(blob.id);
+      if (layers.mouthShapes.length > 0) mouthIds.push(blob.id);
+    }
+
+    expect(openIds).toEqual([
+      "blob-01", "blob-03", "blob-04", "blob-06", "blob-07", "blob-08", "blob-11",
+      "blob-12", "blob-13", "blob-14", "blob-16", "blob-18", "blob-19", "blob-20",
+    ]);
+    expect(winkIds).toEqual(["blob-05", "blob-15"]);
+    expect(arcIds).toEqual(["blob-02", "blob-09", "blob-10", "blob-17"]);
+    expect(blushIds).toEqual(["blob-02", "blob-03", "blob-12", "blob-16"]);
+    expect(mouthIds).toEqual(["blob-03", "blob-13", "blob-18"]);
+
+    // 单眼高光归属校验：blob-07 仅左眼带高光，blob-19 仅右眼带高光，blob-01 双眼均带高光。
+    expect(blobLayers("blob-01").leftEye.glintShapes).toHaveLength(1);
+    expect(blobLayers("blob-01").rightEye.glintShapes).toHaveLength(1);
+    expect(blobLayers("blob-07").leftEye.glintShapes).toHaveLength(1);
+    expect(blobLayers("blob-07").rightEye.glintShapes).toHaveLength(0);
+    expect(blobLayers("blob-19").leftEye.glintShapes).toHaveLength(0);
+    expect(blobLayers("blob-19").rightEye.glintShapes).toHaveLength(1);
+
+    // 单眨眼型：左眼睁眼、右眼弯弧。
+    expect(blobLayers("blob-05").leftEye.kind).toBe("open");
+    expect(blobLayers("blob-05").rightEye.kind).toBe("arc");
+    expect(blobLayers("blob-15").leftEye.kind).toBe("open");
+    expect(blobLayers("blob-15").rightEye.kind).toBe("arc");
   });
 
   it("按名字分配是稳定的，不同名字会分到不同的团子", () => {

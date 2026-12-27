@@ -1,0 +1,73 @@
+/* 侧栏群聊多团子叠加组：纯 GPU translateX 微散开 + 0/40/80ms 错峰探头，绝不动画 margin-left。 */
+
+.groupRow {
+  composes: groupRow from "./workbench-sidebar.module.css";
+}
+
+.groupAvatars {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0 4px;
+  color: var(--h-text-3);
+}
+
+.groupAvatarCell {
+  position: relative;
+  z-index: 1;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--h-radius-xs);
+  overflow: hidden;
+  display: inline-flex;
+  box-shadow: 0 0 0 1.5px var(--h-bg-chrome);
+  transition: transform 240ms cubic-bezier(0.34, 1.4, 0.64, 1);
+  will-change: transform;
+}
+
+.groupAvatarCell + .groupAvatarCell {
+  margin-left: -4px;
+}
+
+.groupRow:hover .groupAvatarCell:nth-child(1) {
+  transform: translateX(-20%) translateY(-6%) rotate(-3.5deg);
+  transition-delay: 0ms;
+}
+
+.groupRow:hover .groupAvatarCell:nth-child(2) {
+  transform: translateX(0) translateY(-12%) rotate(0deg);
+  transition-delay: 40ms;
+}
+
+.groupRow:hover .groupAvatarCell:nth-child(3) {
+  transform: translateX(20%) translateY(-6%) rotate(3.5deg);
+  transition-delay: 80ms;
+}
+
+.groupRow:hover .groupAvatarCell:nth-child(1):nth-last-child(2) {
+  transform: translateX(-12.5%) translateY(-6%) rotate(-3deg);
+  transition-delay: 0ms;
+}
+
+.groupRow:hover .groupAvatarCell:nth-child(2):nth-last-child(1) {
+  transform: translateX(12.5%) translateY(-6%) rotate(3deg);
+  transition-delay: 40ms;
+}
+
+.groupRow:hover .groupAvatarCell:only-child {
+  transform: translateY(-6%);
+  transition-delay: 0ms;
+}
+
+:global([data-blob-motion="off"]) .groupRow:hover .groupAvatarCell {
+  transform: none !important;
+  transition-delay: 0ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .groupAvatarCell,
+  .groupRow:hover .groupAvatarCell {
+    transform: none !important;
+    transition: none !important;
+  }
+}
