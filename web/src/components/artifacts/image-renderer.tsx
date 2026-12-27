@@ -9,6 +9,7 @@ import {
   DocDownloadIcon,
   ImResetIcon,
 } from "@hermes/icons";
+import { Dialog } from "@hermes/shared-ui";
 import s from "./artifacts.module.css";
 
 const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3] as const;
@@ -36,6 +37,8 @@ export function ImageLightbox({ items, index, onIndexChange, onClose }: ImageLig
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.defaultPrevented) return;
         event.preventDefault();
         onClose();
       } else if (hasMultiple && event.key === "ArrowLeft") {
@@ -53,18 +56,22 @@ export function ImageLightbox({ items, index, onIndexChange, onClose }: ImageLig
   if (!current) return null;
 
   return (
-    <div
-      className={s.lightboxBackdrop}
-      role="dialog"
-      aria-modal="true"
-      aria-label={current.title}
-      data-testid="artifact-image-lightbox"
-    >
-      <div className={s.lightboxBar}>
-        <div className={s.lightboxTitle}>
-          {current.title}
-          {items.length > 1 ? ` (${clamped + 1} / ${items.length})` : ""}
-        </div>
+    <Dialog.Root open onOpenChange={(next) => { if (!next) onClose(); }}>
+      <Dialog.Portal>
+        <Dialog.Content
+          className={s.lightboxBackdrop}
+          aria-label={current.title}
+          aria-describedby={undefined}
+          data-testid="artifact-image-lightbox"
+          onEscapeKeyDown={(event) => {
+            if (event.isComposing || event.keyCode === 229) event.preventDefault();
+          }}
+        >
+          <div className={s.lightboxBar}>
+            <Dialog.Title className={s.lightboxTitle}>
+              {current.title}
+              {items.length > 1 ? ` (${clamped + 1} / ${items.length})` : ""}
+            </Dialog.Title>
         <div className={s.actionGroup}>
           <button
             type="button"
@@ -125,7 +132,9 @@ export function ImageLightbox({ items, index, onIndexChange, onClose }: ImageLig
           </button>
         ) : null}
       </div>
-    </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
 

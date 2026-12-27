@@ -12,7 +12,7 @@ import {
   ImRefreshIcon,
 } from "@hermes/icons";
 import type { ReviewFile } from "@/lib/runtime";
-import { LoadingIndicator, LoadingState, Select } from "@hermes/shared-ui";
+import { Dialog, LoadingIndicator, LoadingState, Select } from "@hermes/shared-ui";
 import { buildReviewFlatList, buildReviewTree, type ReviewTreeNode } from "@/lib/review-tree";
 import { useReview, type CommitAction } from "@/hooks/use-review";
 import s from "./preview-rail.module.css";
@@ -553,34 +553,39 @@ function RevertConfirm({
   onConfirm: () => void;
 }) {
   const all = target.path === null;
+  const title = all ? "还原全部改动" : "还原文件";
   return (
-    <div className={s.reviewModalBackdrop} onClick={onCancel}>
-      <div
-        className={s.reviewModal}
-        role="dialog"
-        aria-modal="true"
-        aria-label={all ? "还原全部改动" : "还原文件"}
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div className={s.reviewModalTitle}>{all ? "还原全部改动" : "还原文件"}</div>
-        <div className={s.reviewModalBody}>
-          工作区里的这些改动会被丢弃，而且无法恢复。
-          {!all && target.path ? <span className={s.reviewModalPath}>{target.path}</span> : null}
-        </div>
-        <div className={s.reviewModalActions}>
-          <button type="button" className={s.reviewModalBtn} onClick={onCancel}>
-            取消
-          </button>
-          <button
-            type="button"
-            className={s.reviewModalBtn}
-            data-variant="danger"
-            onClick={onConfirm}
-          >
-            {all ? "还原全部" : "还原"}
-          </button>
-        </div>
-      </div>
-    </div>
+    <Dialog.Root open onOpenChange={(next) => { if (!next) onCancel(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className={s.reviewModalBackdrop} />
+        <Dialog.Content
+          className={s.reviewModal}
+          aria-label={title}
+          aria-describedby={undefined}
+          onEscapeKeyDown={(event) => {
+            if (event.isComposing || event.keyCode === 229) event.preventDefault();
+          }}
+        >
+          <Dialog.Title className={s.reviewModalTitle}>{title}</Dialog.Title>
+          <div className={s.reviewModalBody}>
+            工作区里的这些改动会被丢弃，而且无法恢复。
+            {!all && target.path ? <span className={s.reviewModalPath}>{target.path}</span> : null}
+          </div>
+          <div className={s.reviewModalActions}>
+            <button type="button" className={s.reviewModalBtn} onClick={onCancel}>
+              取消
+            </button>
+            <button
+              type="button"
+              className={s.reviewModalBtn}
+              data-variant="danger"
+              onClick={onConfirm}
+            >
+              {all ? "还原全部" : "还原"}
+            </button>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

@@ -558,10 +558,21 @@
 .lightboxBackdrop {
   position: fixed;
   inset: 0;
+  top: 0;
+  left: 0;
+  transform: none;
+  width: 100vw;
+  max-width: none;
+  height: 100vh;
+  max-height: none;
   z-index: 950;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
   background: var(--h-bg-app);
   display: flex;
   flex-direction: column;
+  animation: none;
 }
 
 .lightboxBar {

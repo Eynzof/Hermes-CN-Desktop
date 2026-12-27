@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import type { OAuthProvider, OAuthStartResponse } from "@hermes/protocol";
 import {
   formatOAuthPollFailure,
@@ -14,7 +13,7 @@ import {
 import { useConfirm } from "@/lib/use-confirm";
 import { CopyButton } from "@/components/ui/copy-button";
 import { openExternalUrl } from "@/lib/external-links";
-import { Badge, Button, ButtonGroup, Input, LoadingState } from "@hermes/shared-ui";
+import { Badge, Button, ButtonGroup, Dialog, Input, LoadingState } from "@hermes/shared-ui";
 import settings from "./settings.module.css";
 import s from "./settings-oauth-section.module.css";
 
@@ -410,12 +409,6 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
     onCloseRef.current();
   }, [cancelSession, clearAutoClose, phase]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") handleClose(); };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [handleClose]);
-
   const formatCountdown = (secs: number) => {
     const m = Math.floor(secs / 60);
     const sec = secs % 60;
@@ -425,13 +418,21 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
   const isPkceActive = (phase === "awaiting_user" || phase === "submitting") && startResult?.flow === "pkce";
   const isSubmitting = phase === "submitting" || submitCode.isPending;
 
-  return createPortal(
-    <div className={s.modalBackdrop} onClick={handleClose}>
-      <div className={s.modal} onClick={(e) => e.stopPropagation()}>
-        <div className={s.modalHeader}>
-          <div className={s.modalTitle}>登录 {provider.name}</div>
-          <Button variant="plain" size="xs" className={s.modalClose} onClick={handleClose} aria-label="关闭">✕</Button>
-        </div>
+  return (
+    <Dialog.Root open onOpenChange={(next) => { if (!next) handleClose(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className={s.modalBackdrop} />
+        <Dialog.Content
+          className={s.modal}
+          aria-describedby={undefined}
+          onEscapeKeyDown={(event) => {
+            if (event.isComposing || event.keyCode === 229) event.preventDefault();
+          }}
+        >
+          <div className={s.modalHeader}>
+            <Dialog.Title className={s.modalTitle}>登录 {provider.name}</Dialog.Title>
+            <Button variant="plain" size="xs" className={s.modalClose} onClick={handleClose} aria-label="关闭">✕</Button>
+          </div>
 
         {phase === "starting" && (
           <div className={s.statusMessage} data-type="pending">正在启动授权流程…</div>
@@ -565,8 +566,8 @@ function OAuthLoginModal({ provider, onClose }: { provider: OAuthProvider; onClo
             </div>
           </>
         )}
-      </div>
-    </div>,
-    document.body,
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

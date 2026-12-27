@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Dispatch, KeyboardEvent as ReactKeyboardEvent, SetStateAction } from "react";
-import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   closestCenter,
@@ -80,7 +79,7 @@ import {
 } from "@/lib/local-provider-context";
 import type { EnvVarInfo } from "@hermes/protocol";
 import { CopyButton } from "@/components/ui/copy-button";
-import { Alert, Button, ButtonGroup, Field, Input, LoadingState, Select, Textarea } from "@hermes/shared-ui";
+import { Alert, Button, ButtonGroup, Dialog, Field, Input, LoadingState, Select, Textarea } from "@hermes/shared-ui";
 import { NousPortalPanel } from "./settings-nous-portal";
 import { OAuthProvidersSection } from "./settings-oauth-section";
 import { MoaPanel } from "./settings-moa-panel";
@@ -690,7 +689,6 @@ export function ModelsSection() {
   const [auxSavingTask, setAuxSavingTask] = useState<AuxiliaryTaskId | "__all__" | "image_mode" | null>(null);
   const [auxSavedTask, setAuxSavedTask] = useState<AuxiliaryTaskId | "__all__" | "image_mode" | null>(null);
   const [auxError, setAuxError] = useState("");
-  const customDialogTitleId = useId();
   const selectProvider = useCallback((providerId: string) => {
     if (!providerId || selectedProviderIdRef.current === providerId) return;
     selectedProviderIdRef.current = providerId;
@@ -2192,17 +2190,20 @@ export function ModelsSection() {
         <MoaPanel />
       )}
 
-      {showCustomForm && createPortal(
-        <div className={s.customProviderBackdrop} onClick={closeCustomForm}>
-          <div
+      <Dialog.Root open={showCustomForm} onOpenChange={(next) => { if (!next) closeCustomForm(); }}>
+        <Dialog.Portal>
+          <Dialog.Overlay className={s.customProviderBackdrop} />
+          <Dialog.Content
             className={s.customProviderModal}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby={customDialogTitleId}
-            onClick={(e) => e.stopPropagation()}
+            aria-describedby={undefined}
+            onEscapeKeyDown={(event) => {
+              if (event.isComposing || event.keyCode === 229) event.preventDefault();
+            }}
           >
             <div className={s.customProviderTitleBar}>
-              <h2 id={customDialogTitleId}>{customProviderTitle}</h2>
+              <Dialog.Title asChild>
+                <h2>{customProviderTitle}</h2>
+              </Dialog.Title>
               <button
                 type="button"
                 className={s.customProviderClose}
@@ -2399,10 +2400,9 @@ export function ModelsSection() {
                 添加并使用
               </Button>
             </div>
-          </div>
-        </div>,
-        document.body,
-      )}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </div>
   );
 }
