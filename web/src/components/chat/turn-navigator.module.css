@@ -1,8 +1,8 @@
 .navigator {
   position: absolute;
-  top: 16px;
+  top: var(--h-timeline-top-inset, 16px);
   right: 12px;
-  bottom: 16px;
+  bottom: calc(var(--h-timeline-bottom-inset, 0px) + 16px);
   z-index: var(--h-z-sticky);
   display: flex;
   flex-direction: column;

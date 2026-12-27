@@ -67,6 +67,8 @@ export interface ExternalTimelineFind {
 
 export interface MessageTimelineProps {
   jumpRef?: Ref<() => void>;
+  /** Imperative handle to re-pin scroll bottom when following (e.g. composer resize). */
+  pinRef?: Ref<() => void>;
   deliveryNotices?: SessionPromptNotice[];
   messages: ChatMessage[];
   loading?: boolean;
@@ -113,6 +115,7 @@ const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : us
 
 export function MessageTimeline({
   jumpRef,
+  pinRef,
   messages,
   deliveryNotices,
   loading = false,
@@ -243,7 +246,7 @@ export function MessageTimeline({
     if (messageActions?.busy) setEditingMessageId(null);
   }, [messageActions?.busy]);
 
-  const { mode, current: scrollMode, navigationTarget, jumpToLatest, scrollToPosition, syncScrollTop, onScroll, onWheel } =
+  const { mode, current: scrollMode, navigationTarget, pinToBottom, jumpToLatest, scrollToPosition, syncScrollTop, onScroll, onWheel } =
     useTimelineScroll(containerRef, messagesRef, messages.at(-1));
 
   // 顶部扩窗后，在绘制前按新增高度差精确回补 scrollTop，避免历史加载时画面跳动。
@@ -296,6 +299,7 @@ export function MessageTimeline({
   }, [activeTurnStore, effectiveFindOpen, jumpToLatest, lastTurnId, mountedWindowStart, sessionWindowKey, visibleMessages.length, windowInitialSize]);
 
   useImperativeHandle(jumpRef, () => showLatestTurn, [showLatestTurn]);
+  useImperativeHandle(pinRef, () => pinToBottom, [pinToBottom]);
 
   const handleJumpToLatest = useCallback(() => {
     showLatestTurn();

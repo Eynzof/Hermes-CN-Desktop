@@ -116,10 +116,14 @@ export function useTimelineScroll(
     pinToBottom();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(pinToBottom);
-    observer.observe(list);
+    try {
+      observer.observe(list, { box: "border-box" });
+    } catch {
+      observer.observe(list);
+    }
     observer.observe(el);
     return () => observer.disconnect();
   }, [content, viewport, pinToBottom, readingHistory]);
 
-  return { mode, current, navigationTarget, jumpToLatest, scrollToPosition, syncScrollTop, onScroll, onWheel };
+  return { mode, current, navigationTarget, pinToBottom, jumpToLatest, scrollToPosition, syncScrollTop, onScroll, onWheel };
 }

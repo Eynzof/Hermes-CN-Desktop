@@ -142,6 +142,7 @@ import { describeRelocateResult, useWorkspaceActions } from "@/hooks/use-workspa
 import { settleStoppingTurn } from "@/lib/session-workspace";
 import { readSessionTurnState } from "@/stores/session-turn-state";
 import { useSessionPreviewPanel } from "@/hooks/use-session-preview-panel";
+import { useComposerBottomInset } from "@/hooks/use-composer-bottom-inset";
 import { activeCliDelegationCount, clearFinishedCliDelegationsAtom } from "@/stores/cli-delegations";
 import { activeSubagentCount, clearFinishedSubagentsAtom } from "@/stores/subagents";
 import {
@@ -180,6 +181,15 @@ export function DetailRoute() {
   const turnStats = useSessionTurnStats(taskId);
 
   const timelineRef = useRef<(() => void) | null>(null);
+  const timelinePinRef = useRef<(() => void) | null>(null);
+  const chatColumnRef = useRef<HTMLDivElement>(null);
+  const composerDockRef = useRef<HTMLDivElement>(null);
+  const handleComposerInsetChange = useCallback(() => {
+    timelinePinRef.current?.();
+  }, []);
+  useComposerBottomInset(chatColumnRef, composerDockRef, {
+    onInsetChange: handleComposerInsetChange,
+  });
   const gateway = useGateway();
   const submitRecoverable = useSubmitRecoverablePrompt(gateway);
   const {
@@ -1250,7 +1260,7 @@ export function DetailRoute() {
   return (
     <div className={s.page} data-conversation-width={conversationWidthMode} style={pageStyle}>
       <div className={s.workArea}>
-        <div className={s.chatColumn} data-part="chat-column" data-home-send-enter={homeSendEnter.active ? "true" : undefined}>
+        <div ref={chatColumnRef} className={s.chatColumn} data-part="chat-column" data-home-send-enter={homeSendEnter.active ? "true" : undefined}>
           <ChatFrostedHeader
             title={title}
             sub={topBarSub}
@@ -1283,6 +1293,7 @@ export function DetailRoute() {
                 <TraceChatContext.Provider value={traceChatContextValue}>
                   <MessageTimeline
                   jumpRef={timelineRef}
+                  pinRef={timelinePinRef}
                   key={`${ownerProfile}:${taskId ?? ""}`}
                   messages={chatMessages}
                   deliveryNotices={deliveryNotices}
@@ -1312,19 +1323,21 @@ export function DetailRoute() {
               </ArtifactChatContext.Provider>
             </SubagentChatContext.Provider>
           </AssistantIdentityContext.Provider>
-          <div className={s.composerArea}>
-            <QueuePanel
-              entries={queuedPrompts}
-              busy={runtimeIsBusy}
-              editingId={null}
-              sendingId={steeringQueuedId}
-              notice={steerNotice}
-              onSendNow={onQueueSendNow}
-              onEdit={onQueueEdit}
-              onDelete={onQueueDelete}
-            />
-            {stop?.waiting && <div role="status">正在停止…</div>}
-            <GooseComposer
+          <div ref={composerDockRef} className={s.composerDock} data-part="composer-dock">
+            <div className={s.composerBackdrop} data-part="composer-backdrop" aria-hidden="true" />
+            <div className={s.composerArea} data-part="composer-area">
+              <QueuePanel
+                entries={queuedPrompts}
+                busy={runtimeIsBusy}
+                editingId={null}
+                sendingId={steeringQueuedId}
+                notice={steerNotice}
+                onSendNow={onQueueSendNow}
+                onEdit={onQueueEdit}
+                onDelete={onQueueDelete}
+              />
+              {stop?.waiting && <div className={s.stopStatus} role="status">正在停止…</div>}
+              <GooseComposer
               key={routeDraftKey ?? taskId}
               transitionSessionId={taskId}
               flushBottom
@@ -1390,6 +1403,7 @@ export function DetailRoute() {
               contextInspector={contextInspector}
               telemetry={composerTelemetry}
             />
+            </div>
           </div>
           <SendFlightOverlay sessionId={taskId} />
         </div>
