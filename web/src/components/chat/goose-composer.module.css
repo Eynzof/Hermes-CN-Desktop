@@ -7,7 +7,7 @@
   container: hermes-composer / inline-size;
   width: 100%;
   border: 1px solid var(--h-line-strong);
-  border-radius: var(--h-radius-lg);
+  border-radius: var(--h-radius-xl);
   background: var(--h-bg-input);
   box-shadow: var(--h-shadow-raised);
   padding: 16px 16px 12px;
@@ -15,6 +15,10 @@
     border-color 0.15s,
     background 0.15s,
     box-shadow 0.15s;
+}
+
+.box[data-has-ribbon="true"] {
+  padding-top: 0;
 }
 
 .box[data-flush-bottom="true"] {

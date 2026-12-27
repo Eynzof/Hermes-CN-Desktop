@@ -16,6 +16,7 @@ import {
   CronRunsResponse,
   ElevenLabsVoicesResponse,
   FsListResponse,
+  GatewayMessageUsage,
   GatewayModelProvider,
   MemoryPendingActionResponse,
   MemoryPendingResponse,
@@ -45,6 +46,7 @@ import {
   SessionCompressResult,
   SessionCreateResult,
   SessionSummary,
+  SessionUsageResult,
   StatusResponse,
   parseGatewayEvent,
 } from "./hermes-api";
@@ -1289,5 +1291,54 @@ describe("P0-4 pending memory & P0-2 approval/YOLO schemas (Core P-187)", () => 
       info: { yolo: true },
     });
     expect(resumed.info?.yolo).toBe(true);
+  });
+});
+
+describe("SessionUsageResult live telemetry fields", () => {
+  it("parses avg_tps, avg_latency_s, and cache_hit_pct from Core session.usage payloads", () => {
+    const parsed = SessionUsageResult.parse({
+      model: "huihui-qwen4-35b-a3b",
+      input: 64_200,
+      output: 7_400,
+      total: 71_600,
+      cache_read: 53_928,
+      context_used: 47_100,
+      context_max: 262_000,
+      context_percent: 18,
+      avg_tps: 315.4,
+      avg_latency_s: 1.2,
+      cache_hit_pct: 84,
+    });
+
+    expect(parsed.avg_tps).toBe(315.4);
+    expect(parsed.avg_latency_s).toBe(1.2);
+    expect(parsed.cache_hit_pct).toBe(84);
+  });
+
+  it("normalizes null or omitted telemetry fields to undefined on both SessionUsageResult and GatewayMessageUsage", () => {
+    const withNulls = SessionUsageResult.parse({
+      total: 1000,
+      avg_tps: null,
+      avg_latency_s: null,
+      cache_hit_pct: null,
+    });
+    expect(withNulls.avg_tps).toBeUndefined();
+    expect(withNulls.avg_latency_s).toBeUndefined();
+    expect(withNulls.cache_hit_pct).toBeUndefined();
+
+    const omitted = SessionUsageResult.parse({ total: 1000 });
+    expect(omitted.avg_tps).toBeUndefined();
+    expect(omitted.avg_latency_s).toBeUndefined();
+    expect(omitted.cache_hit_pct).toBeUndefined();
+
+    const msgUsage = GatewayMessageUsage.parse({
+      total: 2000,
+      avg_tps: 182.5,
+      avg_latency_s: 0.9,
+      cache_hit_pct: 72,
+    });
+    expect(msgUsage.avg_tps).toBe(182.5);
+    expect(msgUsage.avg_latency_s).toBe(0.9);
+    expect(msgUsage.cache_hit_pct).toBe(72);
   });
 });

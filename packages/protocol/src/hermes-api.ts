@@ -1537,6 +1537,9 @@ export const SessionUsageResult = z.object({
   compressions: z.number().optional(),
   cost_usd: z.number().optional(),
   cost_status: z.string().optional(),
+  avg_tps: NullishNumber,
+  avg_latency_s: NullishNumber,
+  cache_hit_pct: NullishNumber,
 }).passthrough();
 export type SessionUsageResult = z.infer<typeof SessionUsageResult>;
 
@@ -1798,6 +1801,9 @@ export const GatewayMessageUsage = z
     cost_usd: z.number().nullable().optional(),
     cost_status: z.string().optional(),
     finish_reason: z.string().optional(),
+    avg_tps: NullishNumber,
+    avg_latency_s: NullishNumber,
+    cache_hit_pct: NullishNumber,
   })
   .passthrough();
 

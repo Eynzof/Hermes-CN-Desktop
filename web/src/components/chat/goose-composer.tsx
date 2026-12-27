@@ -96,7 +96,13 @@ import {
   type ComposerSlashCatalogProps,
   type ComposerSubmitControls,
   type ComposerSubmitPayload,
+  type ComposerTelemetryProps,
 } from "./composer-types";
+import {
+  ComposerTelemetryEar,
+  ComposerTelemetryRibbon,
+  useTelemetryRibbonState,
+} from "./composer-telemetry-ribbon";
 import {
   AttachmentTray,
   attachmentIdentity,
@@ -182,6 +188,7 @@ interface GooseComposerProps {
   mentionPicker?: ComposerMentionPickerProps;
   contextUsage?: ComposerContextUsage | null;
   contextInspector?: ContextInspector;
+  telemetry?: ComposerTelemetryProps | null;
   onDraftChange?: (text: string) => void;
   /** Hide `/compress` affordances when the composer is not bound to an existing session. */
   showCompressCommand?: boolean;
@@ -279,6 +286,7 @@ export function GooseComposer({
   mentionPicker,
   contextUsage,
   contextInspector,
+  telemetry,
   onDraftChange,
   showCompressCommand = true,
   initialWorkspacePath = "",
@@ -1489,20 +1497,35 @@ export function GooseComposer({
         ? "正在识别语音…"
         : `语音输入（最多 ${maxRecordingSeconds} 秒）`;
   const voiceButtonDisabled = controlsDisabled || voiceStatus === "transcribing" || !sttEnabled;
+  const telemetryRibbon = useTelemetryRibbonState(isBig ? null : telemetry);
+  const showExpandedRibbon = Boolean(!isBig && telemetry && telemetryRibbon.visible && !telemetryRibbon.collapsed);
 
   return (
     <div className={s.wrapper} data-compact={compact} data-variant={variant} data-update-blocked={voiceStatus !== "idle" ? "true" : undefined}>
+      {!isBig && telemetry && telemetryRibbon.visible && telemetryRibbon.collapsed ? (
+        <ComposerTelemetryEar
+          telemetry={telemetry}
+          onExpand={() => telemetryRibbon.setCollapsed(false)}
+        />
+      ) : null}
       <div
         className={s.box}
         data-disabled={disabled}
         data-drag-active={dragActive}
         data-flush-bottom={flushBottom}
+        data-has-ribbon={showExpandedRibbon ? "true" : undefined}
         data-variant={variant}
         onDrop={handleDrop}
         onDragEnter={handleDragEnter}
         onDragLeave={handleDragLeave}
         onDragOver={handleDragOver}
       >
+        {showExpandedRibbon && telemetry ? (
+          <ComposerTelemetryRibbon
+            telemetry={telemetry}
+            onCollapse={() => telemetryRibbon.setCollapsed(true)}
+          />
+        ) : null}
         <input
           ref={fileInputRef}
           type="file"
@@ -1917,14 +1940,7 @@ export function GooseComposer({
           </div>
 
           <div className={s.rightTools}>
-            {contextUsage && !isBig ? (
-              <ContextIndicator
-                usage={contextUsage}
-                active={loading}
-                showCompressCommand={showCompressCommand}
-                inspector={contextInspector}
-              />
-            ) : loading ? (
+            {!telemetry && loading ? (
               <span className={s.liveDot} aria-hidden="true" />
             ) : null}
             {loading && onStop ? (
