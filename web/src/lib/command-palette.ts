@@ -27,6 +27,7 @@ export type CommandPaletteIconKey =
   | "file"
   | "folder"
   | "group"
+  | "guide"
   | "health"
   | "history"
   | "kanban"
@@ -97,6 +98,17 @@ export const COMMAND_PALETTE_GROUP_LABELS: Record<CommandPaletteGroupId, string>
 };
 
 export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
+  {
+    id: "command-guide",
+    group: "commands",
+    label: "新手指南",
+    subtitle: "3 步了解 Hermes 是什么以及怎么使用",
+    keywords: ["guide", "onboarding", "help", "新手", "引导", "教程", "怎么用", "上手"],
+    icon: "guide",
+    action: { type: "navigate", to: "/guide?replay=1" },
+    defaultVisible: true,
+    priority: 0,
+  },
   {
     id: "command-new-session",
     group: "commands",

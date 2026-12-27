@@ -13,44 +13,45 @@ async function mockUnconfiguredModel(page: Page) {
   });
 }
 
-test.describe("首次模型引导 Modal", () => {
-  test.use({ viewport: { width: 1280, height: 720 } });
+test.describe("工作台首进上手清单与无模型内联引导（退役旧阻断弹窗）", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
 
-  test("在真实工作台上提供配置模型和先看看界面两条主路径", async ({ page }) => {
+  test("未配模型时不弹阻断弹窗，发送消息给出单行内联引导条，并可永久收起与从顶栏 ? 恢复清单", async ({ page }) => {
     await mockUnconfiguredModel(page);
     await page.goto("/");
 
-    const dialog = page.getByRole("dialog", { name: "开始使用 Hermes" });
-    await expect(dialog).toBeVisible();
-    await expect(dialog.getByRole("button", { name: "配置模型" })).toBeVisible();
-    await expect(dialog.getByRole("button", { name: "先随便看看" })).toBeVisible();
-    await expect(dialog.getByText("已经有自己的 Hermes？")).toBeVisible();
+    // 旧版全屏阻断弹窗已彻底退役
+    await expect(page.getByRole("dialog", { name: "开始使用 Hermes" })).toHaveCount(0);
 
-    const box = await dialog.boundingBox();
-    expect(box?.width).toBeGreaterThanOrEqual(700);
+    // 工作台 3 步快速上手清单可见
+    const checklist = page.getByTestId("first-run-checklist");
+    await expect(checklist).toBeVisible();
+    await expect(checklist.getByText("3 步快速上手")).toBeVisible();
 
-    await dialog.getByRole("button", { name: "先随便看看" }).click();
-    await expect(dialog).toHaveCount(0);
-    await expect(page.getByRole("textbox", { name: "输入消息" })).toBeVisible();
+    // 未配模型直接发消息时，输入框上方给出克制的单行内联引导条
+    const textbox = page.getByRole("textbox", { name: "输入消息" });
+    await textbox.fill("你好 Hermes");
+    await textbox.press("Enter");
+    const banner = page.getByTestId("composer-no-model-hint");
+    await expect(banner).toBeVisible();
+    await expect(banner.getByText("还没有接通大模型，2 分钟即可配好")).toBeVisible();
 
+    // 收起清单并刷新后依然保持收起
+    await checklist.getByRole("button", { name: /我知道了，收起/ }).click();
+    await expect(checklist).toHaveCount(0);
     await page.reload();
-    await expect(dialog).toHaveCount(0);
-    await expect(page.getByRole("textbox", { name: "输入消息" })).toBeVisible();
-  });
+    await expect(page.getByTestId("first-run-checklist")).toHaveCount(0);
 
-  test("配置模型会直达推荐服务商，连接自己的内核会进入连接页", async ({ page }) => {
-    await mockUnconfiguredModel(page);
-    await page.goto("/");
+    // 从顶栏 ? 帮助菜单恢复首页上手清单
+    await page.getByTestId("topbar-help-trigger").click();
+    await expect(page.getByTestId("topbar-help-menu")).toBeVisible();
+    await page.getByRole("menuitem", { name: /恢复首页上手清单/ }).click();
+    await expect(page.getByTestId("first-run-checklist")).toBeVisible();
 
-    const dialog = page.getByRole("dialog", { name: "开始使用 Hermes" });
-    await dialog.getByRole("button", { name: "配置模型" }).click();
-    await expect(page).toHaveURL(/\/models#provider-deepseek$/);
-    await expect(dialog).toHaveCount(0);
-
-    await page.goto("/");
-    await expect(dialog).toBeVisible();
-    await dialog.getByRole("button", { name: "连接已有的 Hermes" }).click();
-    await expect(page).toHaveURL(/\/connection$/);
-    await expect(dialog).toHaveCount(0);
+    // 从顶栏 ? 帮助菜单重温 3 步新手指南
+    await page.getByTestId("topbar-help-trigger").click();
+    await page.getByRole("menuitem", { name: /重温 3 步新手指南/ }).click();
+    await expect(page).toHaveURL(/\/guide\?replay=1$/);
+    await expect(page.getByRole("heading", { name: "不止是聊天框，而是装在电脑里的全能 AI 搭档" })).toBeVisible();
   });
 });

@@ -12,6 +12,7 @@ import { detectHostOS, runtime } from "@/lib/runtime";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import { TOP_TABS, rememberTopTabPath, topTabDestination } from "./use-active-top-tab";
+import { HelpMenu } from "./help-menu";
 import s from "./app-top-bar.module.css";
 
 const DESKTOP_VERSION_PARAM = versionLabel(DESKTOP_VERSION);
@@ -133,6 +134,7 @@ export function AppTopBar() {
 
       <div className={s.actions}>
         <ProfileSelector variant="topbar" />
+        <HelpMenu triggerClassName={s.iconBtn} />
         <button
           type="button"
           className={s.iconBtn}

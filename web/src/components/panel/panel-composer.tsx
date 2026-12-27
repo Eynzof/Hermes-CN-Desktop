@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CtrlArrowRightIcon, CtrlCloseIcon, SysWarnIcon } from "@hermes/icons";
+import { Button } from "@hermes/shared-ui";
 import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
+import { hasConfiguredModel } from "@/lib/onboarding-state";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { NewChatProfilePicker } from "@/components/panel/new-chat-profile-picker";
 import { openPendingMemoryDialogAtom } from "@/stores/pending-memory";
@@ -50,6 +53,14 @@ import type {
   ComposerSubmitControls,
   ComposerSubmitPayload,
 } from "@/components/chat/composer-types";
+import s from "./panel-composer.module.css";
+
+class UnconfiguredModelBlocked extends Error {
+  constructor() {
+    super("");
+    this.name = "UnconfiguredModelBlocked";
+  }
+}
 
 export function PanelComposer() {
   const navigate = useNavigate();
@@ -79,12 +90,13 @@ export function PanelComposer() {
   const isOtherProfile = chatProfile !== activeProfile;
   const profileOverride = isOtherProfile ? chatProfile : undefined;
   const { data: config } = useConfig(true, profileOverride);
-  const { data: modelInfo } = useModelInfo(profileOverride);
+  const { data: modelInfo, isLoading: modelInfoLoading } = useModelInfo(profileOverride);
   const { data: modelOptionsCache } = useModelOptions();
   const skillsQuery = useSkills(profileOverride);
   const { data: sessionsData } = useSessions(50, 0, { profile: chatProfile });
   const saveConfig = useSaveConfig();
   const [sending, setSending] = useState(false);
+  const [showNoModelHint, setShowNoModelHint] = useState(false);
   const lastUsedModel = useLastUsedModel();
   // 「上次用的模型」是当前档案的；发给别的档案时只记这次在这里选的，默认用那个档案自己的模型。
   const [otherProfileModel, setOtherProfileModel] =
@@ -262,6 +274,12 @@ export function PanelComposer() {
     onModelSelect(selection);
   }, [config, onModelSelect, saveConfig]);
 
+  const hasUsableModel = hasConfiguredModel(modelInfo) || Boolean(selectedModel);
+
+  useEffect(() => {
+    if (hasUsableModel) setShowNoModelHint(false);
+  }, [hasUsableModel]);
+
   const onSend = useCallback(async (
     payload: ComposerSubmitPayload,
     controls: ComposerSubmitControls,
@@ -271,6 +289,10 @@ export function PanelComposer() {
     if (slashExec?.mode === "client" && slashExec.action === "memory_pending") {
       openPendingMemoryDialog(profileOverride);
       return;
+    }
+    if (!hasUsableModel) {
+      setShowNoModelHint(true);
+      throw new UnconfiguredModelBlocked();
     }
     setSending(true);
     try {
@@ -302,13 +324,16 @@ export function PanelComposer() {
       });
       forgetComposerDraftByKey(newTaskDraftKey);
     } catch (err) {
-      if (!(err instanceof ModelSelectionCancelled)) console.error("Failed to create session:", err);
+      if (!(err instanceof ModelSelectionCancelled) && !(err instanceof UnconfiguredModelBlocked)) {
+        console.error("Failed to create session:", err);
+      }
       throw err;
     } finally {
       setSending(false);
     }
   }, [
     sending,
+    hasUsableModel,
     createAndSendSession,
     contextSelection,
     adoptCreatedSession,
@@ -319,6 +344,14 @@ export function PanelComposer() {
     profileOverride,
   ]);
 
+  const onBeforeSend = useCallback(() => {
+    if (!modelInfoLoading && !hasUsableModel) {
+      setShowNoModelHint(true);
+      return false;
+    }
+    return true;
+  }, [hasUsableModel, modelInfoLoading]);
+
   const onDraftChange = useCallback((text: string) => {
     // A late acknowledgement can reach the old composer after navigation.
     if (wrapperRef.current) writeComposerDraftByKey(newTaskDraftKey, text);
@@ -326,9 +359,37 @@ export function PanelComposer() {
 
   return (
     <div ref={wrapperRef}>
+      {showNoModelHint && !hasUsableModel && (
+        <div className={s.noModelBanner} role="status" data-testid="composer-no-model-hint">
+          <span className={s.noModelText}>
+            <SysWarnIcon size={16} aria-hidden="true" />
+            <span>还没有接通大模型，2 分钟即可配好</span>
+          </span>
+          <div className={s.noModelActions}>
+            <Button
+              variant="solid"
+              tone="accent"
+              size="xs"
+              trailingIcon={<CtrlArrowRightIcon size={12} />}
+              onClick={() => navigate("/guide?replay=1&step=2")}
+            >
+              去接通模型
+            </Button>
+            <button
+              type="button"
+              className={s.noModelClose}
+              aria-label="关闭提示"
+              onClick={() => setShowNoModelHint(false)}
+            >
+              <CtrlCloseIcon size={12} />
+            </button>
+          </div>
+        </div>
+      )}
       <GooseComposer
         key={`${initialWorkspacePath || "default-workspace"}:${newTaskDraftKey ?? "draft"}`}
         onSend={onSend}
+        onBeforeSend={onBeforeSend}
         initial={composerInitial}
         initialNonce={prefilledDraft.nonce}
         initialWorkspacePath={initialWorkspacePath}

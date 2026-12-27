@@ -172,6 +172,7 @@ function subscribeRuntime(listener: () => void) {
 
 export function App() {
   const backendReady = useSyncExternalStore(subscribeRuntime, () => runtime.isBackendReady());
+  const guideState = useSyncExternalStore(subscribeRuntime, () => runtime.getGuideState());
   const platform = usePlatform();
   const hydrateTheme = useSetAtom(hydrateThemeAtom);
   const store = useStore();
@@ -215,6 +216,8 @@ export function App() {
   let content: ReactNode;
   if (isGuide) {
     content = withSuspense(withBoundary(<GuideRoute />, location.pathname));
+  } else if (guideState === "pending") {
+    content = <Navigate to="/guide" replace />;
   } else if (!backendReady) {
     content = withSuspense(<OfflineShell />);
   } else {

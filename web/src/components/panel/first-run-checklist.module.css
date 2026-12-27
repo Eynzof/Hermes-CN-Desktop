@@ -1,0 +1,258 @@
+/* First-run 3-step checklist on workbench home (permanently dismissible). */
+
+.card {
+  margin-top: 20px;
+  padding: 16px;
+  border-radius: var(--h-radius-md);
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-soft);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.headerLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--h-text);
+}
+
+.title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--h-text);
+}
+
+.countPill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--h-radius-xs);
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-pane);
+  color: var(--h-text-2);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.progressBar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 4px;
+}
+
+.progressSeg {
+  width: 24px;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--h-line-strong);
+  transition: background-color 0.2s ease;
+}
+
+.progressSeg[data-filled="true"] {
+  background: var(--h-ok);
+}
+
+.dismissBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  font-family: var(--h-font-ui);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.dismissBtn:hover {
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
+
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.stepRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: var(--h-radius-sm);
+  border: 1px solid var(--h-line-soft);
+  background: color-mix(in srgb, var(--h-bg-pane) 78%, var(--h-bg-soft));
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.stepRow[data-active="true"] {
+  border-color: var(--h-line-strong);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
+}
+
+.stepBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-top: 0;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-pane);
+  color: var(--h-text-3);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.stepBadge[data-active="true"] {
+  border-color: transparent;
+  background: var(--h-accent);
+  color: var(--h-accent-contrast);
+}
+
+.stepBadge[data-done="true"] {
+  border-color: var(--h-ok-border);
+  background: var(--h-ok-soft);
+  color: var(--h-ok);
+}
+
+.stepMain {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.stepTitleRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.stepTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--h-text);
+}
+
+.doneTag,
+.optionalTag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--h-radius-xs);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.doneTag {
+  background: var(--h-ok-soft);
+  color: var(--h-ok);
+}
+
+.optionalTag {
+  background: var(--h-fill-subtle);
+  color: var(--h-text-3);
+}
+
+.stepSub {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--h-text-2);
+}
+
+.chipRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.promptChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--h-radius-xs);
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.promptChip:hover {
+  border-color: var(--h-line-strong);
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+}
+
+.chipArrow {
+  color: var(--h-text-3);
+  font-size: 11px;
+}
+
+.stepActions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: 0 0 auto;
+  align-self: center;
+}
+
+.textActionBtn {
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.textActionBtn:hover {
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
+
+@media (max-width: 720px) {
+  .stepRow {
+    flex-wrap: wrap;
+  }
+
+  .stepActions {
+    width: 100%;
+    padding-left: 36px;
+  }
+}

@@ -1,0 +1,106 @@
+import { useNavigate } from "react-router-dom";
+import {
+  ChatSearchIcon,
+  DocChecklistIcon,
+  NavExternalIcon,
+  NavGuideIcon,
+  SysHelpIcon,
+  UiCommunityIcon,
+} from "@hermes/icons";
+import { DropdownMenu } from "@hermes/shared-ui";
+import { useCommandPalette } from "@/components/command-palette";
+import { useCommunityFeed } from "@/hooks/use-community-feed";
+import { openExternalUrl } from "@/lib/external-links";
+import {
+  getPlatformShortcuts,
+  restoreOnboardingChecklist,
+} from "@/lib/onboarding-state";
+import { detectHostOS } from "@/lib/runtime";
+import s from "./help-menu.module.css";
+
+export interface HelpMenuProps {
+  triggerClassName?: string;
+}
+
+export function HelpMenu({ triggerClassName }: HelpMenuProps) {
+  const navigate = useNavigate();
+  const { openCommandPalette } = useCommandPalette();
+  const community = useCommunityFeed();
+  const shortcuts = getPlatformShortcuts(detectHostOS());
+
+  return (
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild>
+        <button
+          type="button"
+          className={triggerClassName}
+          title="帮助与新手指南"
+          aria-label="帮助与新手指南"
+          data-testid="topbar-help-trigger"
+          data-no-drag
+        >
+          <SysHelpIcon size={16} />
+        </button>
+      </DropdownMenu.Trigger>
+
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          align="end"
+          sideOffset={8}
+          className={s.menuContent}
+          data-testid="topbar-help-menu"
+        >
+          <div className={s.menuHead}>
+            <span className={s.menuHeadLabel}>随时重温入口</span>
+            <span className={s.menuHeadPill}>老用户零打扰</span>
+          </div>
+
+          <DropdownMenu.Item
+            className={s.menuItem}
+            onSelect={() => navigate("/guide?replay=1")}
+          >
+            <NavGuideIcon size={16} aria-hidden="true" />
+            <span className={s.menuItemLabel}>重温 3 步新手指南</span>
+          </DropdownMenu.Item>
+
+          <DropdownMenu.Item
+            className={s.menuItem}
+            onSelect={() => {
+              restoreOnboardingChecklist();
+              navigate("/");
+            }}
+          >
+            <DocChecklistIcon size={16} aria-hidden="true" />
+            <span className={s.menuItemLabel}>恢复首页上手清单</span>
+          </DropdownMenu.Item>
+
+          <DropdownMenu.Item
+            className={s.menuItem}
+            onSelect={() => openCommandPalette()}
+          >
+            <ChatSearchIcon size={16} aria-hidden="true" />
+            <span className={s.menuItemLabel}>快捷操作与指令速查</span>
+            <DropdownMenu.Shortcut className={s.menuShortcut}>
+              {shortcuts.search}
+            </DropdownMenu.Shortcut>
+          </DropdownMenu.Item>
+
+          <DropdownMenu.Separator />
+
+          <DropdownMenu.Item
+            className={s.menuItem}
+            onSelect={() => void openExternalUrl(community.groupsPageUrl)}
+          >
+            <UiCommunityIcon size={16} aria-hidden="true" />
+            <span className={s.menuItemLabel}>中文社区交流群</span>
+            <NavExternalIcon size={12} className={s.externalIcon} aria-hidden="true" />
+          </DropdownMenu.Item>
+
+          <p className={s.menuFooter}>
+            也可按 {shortcuts.search} 搜“新手指南”或在「高级 → 关于」打开。
+          </p>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}

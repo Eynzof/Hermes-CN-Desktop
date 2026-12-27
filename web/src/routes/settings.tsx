@@ -20,6 +20,7 @@ import {
   ImRefreshIcon,
   ImResetIcon,
   NavExternalIcon,
+  NavGuideIcon,
   SysActivityIcon,
   SysDebugIcon,
   SysInfoIcon,
@@ -1546,6 +1547,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
 /* ── About ───────────────────────────────────────────────────────────── */
 
 export function AboutSection({ showHeading = true }: SettingsSectionProps) {
+  const navigate = useNavigate();
   const { state: updateState } = useSoftwareUpdate();
   const { data: status } = useStatus();
   const { data: runtimeInfo } = useRuntimeInfo();
@@ -1593,6 +1595,9 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
         <div className={s.aboutBrandActions}>
           <Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/updates"; }}>
             <ImRefreshIcon size={12} />查看软件更新
+          </Button>
+          <Button variant="outline" onClick={() => navigate("/guide?replay=1")}>
+            <NavGuideIcon size={12} />重温新手指南
           </Button>
           <Button variant="outline" onClick={() => void openExternalUrl(aboutConfig.brand.downloadUrl)}>
             <NavExternalIcon size={12} />{aboutConfig.brand.downloadButtonLabel}

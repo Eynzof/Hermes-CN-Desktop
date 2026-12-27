@@ -6,6 +6,7 @@ interface PanelHeroProps {
   activeCount: number;
   completedToday: number;
   needsAttention: number;
+  hasAnySession?: boolean;
 }
 
 function greetingParts(hour: number): { lead: string; body: string } {
@@ -15,7 +16,12 @@ function greetingParts(hour: number): { lead: string; body: string } {
   return { lead: "晚上好，", body: "给今天收收尾？" };
 }
 
-export function PanelHero({ activeCount, completedToday, needsAttention }: PanelHeroProps) {
+export function PanelHero({
+  activeCount,
+  completedToday,
+  needsAttention,
+  hasAnySession = true,
+}: PanelHeroProps) {
   const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
@@ -24,6 +30,7 @@ export function PanelHero({ activeCount, completedToday, needsAttention }: Panel
   }, []);
 
   const { lead, body } = greetingParts(now.getHours());
+  const isDayZero = !hasAnySession && activeCount === 0 && completedToday === 0 && needsAttention === 0;
 
   return (
     <div className={s.hero}>
@@ -33,11 +40,15 @@ export function PanelHero({ activeCount, completedToday, needsAttention }: Panel
       </h1>
       <div className={s.greet}>
         <span className={s.day}>{formatHeroTimestamp(now)}</span>
-        <span>
-          {activeCount} 个对话进行中，今天完成了 {completedToday} 个
-          {needsAttention > 0 && <>，<span className={s.attn}>{needsAttention} 个需要你处理</span></>}
-          。
-        </span>
+        {isDayZero ? (
+          <span>本地工作台已就绪，随时可以开始第一件事</span>
+        ) : (
+          <span>
+            {activeCount} 个对话进行中，今天完成了 {completedToday} 个
+            {needsAttention > 0 && <>，<span className={s.attn}>{needsAttention} 个需要你处理</span></>}
+            。
+          </span>
+        )}
       </div>
     </div>
   );

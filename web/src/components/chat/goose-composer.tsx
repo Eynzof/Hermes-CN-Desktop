@@ -149,6 +149,7 @@ interface GooseComposerProps {
     payload: ComposerSubmitPayload,
     controls: ComposerSubmitControls,
   ) => void | Promise<void>;
+  onBeforeSend?: () => boolean;
   onStop?: () => void | Promise<void>;
   placeholder?: string;
   initial?: string;
@@ -252,6 +253,7 @@ export function ComposerErrorMessage({
 
 export function GooseComposer({
   onSend,
+  onBeforeSend,
   onStop,
   placeholder,
   initial = "",
@@ -1039,6 +1041,7 @@ export function GooseComposer({
   const send = async (deliveryMode?: ComposerSubmitPayload["deliveryMode"]) => {
     const submittedRevision = draftRevision.current;
     if (!canSend) return;
+    if (onBeforeSend && onBeforeSend() === false) return;
     const selection = selectedModelRef.current;
     // Older kernels need a directory lookup for a retired or unreadable default.
     // Ordinary saved routes can send even when the directory is offline.

@@ -543,9 +543,9 @@ fn main() {
             }
 
             // Persist the first-install/migration decision before resolving or
-            // installing any backend. Standard clean installs start the
-            // managed workspace; model onboarding is presented inside AppShell
-            // once the dashboard is ready.
+            // installing any backend. Clean installs open the 3-step /guide
+            // while prewarming the managed runtime in the background; existing
+            // installs keep guide_state=completed without interruption.
             let control = match desktop_control::initialize() {
                 Ok(control) => control,
                 Err(error) => {
