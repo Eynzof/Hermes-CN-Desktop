@@ -19,6 +19,7 @@ export async function persistMessageStats(
     tokensTotal: metadata.usage?.tokensTotal,
     cacheRead: metadata.usage?.cacheRead,
     cacheWrite: metadata.usage?.cacheWrite,
+    reasoningTokens: metadata.usage?.reasoningTokens,
     apiCalls: metadata.usage?.apiCalls,
     costUsd: metadata.costUsd ?? undefined,
     costStatus: metadata.costStatus,

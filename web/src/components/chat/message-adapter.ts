@@ -643,6 +643,8 @@ function metadataFromTurnStats(stat: UiTurnStats): HermesMessageMetadata | undef
   if (typeof stat.tokensTotal === "number") usage.tokensTotal = stat.tokensTotal;
   if (typeof stat.cacheRead === "number") usage.cacheRead = stat.cacheRead;
   if (typeof stat.cacheWrite === "number") usage.cacheWrite = stat.cacheWrite;
+  const reasoning = stat.reasoningTokens ?? (stat.metadata as { turnUsage?: { reasoning?: unknown } } | undefined)?.turnUsage?.reasoning;
+  if (typeof reasoning === "number") usage.reasoningTokens = reasoning;
   if (typeof stat.apiCalls === "number") usage.apiCalls = stat.apiCalls;
   if (typeof stat.contextUsed === "number") usage.contextUsed = stat.contextUsed;
   if (typeof stat.contextMax === "number") usage.contextMax = stat.contextMax;
@@ -774,6 +776,9 @@ export function deriveAssistantStats(msg: HermesUIMessage): AssistantMessageStat
     if (typeof usage.tokensCompletion === "number") stats.tokensCompletion = usage.tokensCompletion;
     if (typeof usage.cacheRead === "number") stats.cacheRead = usage.cacheRead;
     if (typeof usage.cacheWrite === "number") stats.cacheWrite = usage.cacheWrite;
+    if (typeof usage.reasoningTokens === "number" && Number.isFinite(usage.reasoningTokens) && usage.reasoningTokens > 0) {
+      stats.reasoningTokens = usage.reasoningTokens;
+    }
     if (typeof usage.apiCalls === "number") stats.apiCalls = usage.apiCalls;
   }
 
@@ -813,6 +818,7 @@ export function deriveAssistantStats(msg: HermesUIMessage): AssistantMessageStat
     stats.tokensInput !== undefined ||
     stats.tokensOutput !== undefined ||
     stats.cacheRead !== undefined ||
+    stats.reasoningTokens !== undefined ||
     stats.apiCalls !== undefined ||
     stats.model !== undefined ||
     stats.costUsd !== undefined;

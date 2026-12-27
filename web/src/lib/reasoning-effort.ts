@@ -45,10 +45,23 @@ export const REASONING_EFFORT_SHORT_LABELS: Record<ReasoningEffort, string> = {
   max: "最大",
 };
 
-// 后端在 `agent.reasoning_effort` 为空时的默认取值（tui_gateway/server.py
-// 的 config.get 对 key="reasoning" 回落到 "medium"）。仅用于向用户说明
-// "未显式设置时实际会用哪一档"，不代表配置里真的写了这个值。
+// 未显式指定思考深度时的中性标签：不同模型/服务商的默认深度不同
+// （例如部分模型未指定时服务端默认走 high），UI 不应默认标注或高亮“中”。
+export const REASONING_EFFORT_DEFAULT_LABEL = "默认";
+
+// 历史兼容常量（旧 tui_gateway config.get 回落值）；新 UI 展示未设置态一律使用
+// REASONING_EFFORT_DEFAULT_LABEL（“默认”），禁止据此暗指或高亮“中”。
 export const DEFAULT_REASONING_EFFORT: ReasoningEffort = "medium";
+
+/** 工具栏与紧凑位置的思考强度文案：未显式设置时返回中性“默认”。 */
+export function reasoningEffortShortLabel(value: ReasoningEffort | null | undefined): string {
+  return value ? REASONING_EFFORT_SHORT_LABELS[value] : REASONING_EFFORT_DEFAULT_LABEL;
+}
+
+/** 菜单与完整标题使用的思考强度文案：未显式设置时返回中性“默认”。 */
+export function reasoningEffortFullLabel(value: ReasoningEffort | null | undefined): string {
+  return value ? REASONING_EFFORT_LABELS[value] : REASONING_EFFORT_DEFAULT_LABEL;
+}
 
 /** 是否为合法的思考强度取值。 */
 export function isReasoningEffort(value: unknown): value is ReasoningEffort {

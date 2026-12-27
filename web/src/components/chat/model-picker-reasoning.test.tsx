@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelOptionsResult } from "@hermes/protocol";
 import type { ReasoningEffort } from "@/lib/reasoning-effort";
 import { buildSlashCatalog } from "@/lib/slash-catalog";
+import { ReasoningEffortMenu } from "@/components/composer/reasoning-effort-menu";
 import { GooseComposer } from "./goose-composer";
 
 afterEach(cleanup);
@@ -87,9 +88,10 @@ describe("GooseComposer integrated reasoning depth inside model picker", () => {
     expect(screen.queryByRole("button", { name: /^思考/ })).toBeNull();
     expect(screen.queryByText("使用命令或技能")).toBeNull();
 
-    const trigger = screen.getByRole("button", { name: new RegExp(`模型：${longModel}，思考强度：默认（中）`) });
+    const trigger = screen.getByRole("button", { name: new RegExp(`模型：${longModel}，思考强度：默认`) });
     expect(trigger.textContent).toContain(longModel);
-    expect(trigger.textContent).toContain("默认·中");
+    expect(trigger.textContent).toContain("默认");
+    expect(trigger.textContent).not.toContain("默认·中");
 
     fireEvent.click(trigger);
     const dialog = await screen.findByRole("dialog");
@@ -98,10 +100,24 @@ describe("GooseComposer integrated reasoning depth inside model picker", () => {
     const expectedLabels = ["关闭思考", "最小", "低", "中", "高", "极高", "最大"];
     const radios = within(group).getAllByRole("radio");
     expect(radios.map((btn) => btn.textContent)).toEqual(expectedLabels);
+    // Unset effort must stay neutral and never implicitly highlight or check "中".
+    for (const radio of radios) {
+      expect(radio.getAttribute("aria-checked")).toBe("false");
+      expect(radio.getAttribute("data-active")).toBeNull();
+      expect(radio.getAttribute("data-default")).toBeNull();
+    }
+
+    // Explicitly choosing "中" highlights "中" and reflects it on the trigger.
+    const mediumRadio = within(group).getByRole("radio", { name: "中" });
+    fireEvent.click(mediumRadio);
+    expect(onSelectReasoning).toHaveBeenCalledWith("medium");
+    expect(mediumRadio.getAttribute("aria-checked")).toBe("true");
+    expect(mediumRadio.getAttribute("data-active")).toBe("true");
 
     fireEvent.click(within(group).getByRole("radio", { name: "极高" }));
     expect(onSelectReasoning).toHaveBeenCalledWith("xhigh");
     expect(within(group).getByRole("radio", { name: "极高" }).getAttribute("aria-checked")).toBe("true");
+    expect(mediumRadio.getAttribute("aria-checked")).toBe("false");
     // Dialog remains open for optional model switch while toolbar reflects new effort.
     expect(screen.getByRole("dialog")).toBeTruthy();
 
@@ -144,5 +160,32 @@ describe("GooseComposer integrated reasoning depth inside model picker", () => {
     const textarea = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "输入消息" });
     fireEvent.change(textarea, { target: { value: "/", selectionStart: 1, selectionEnd: 1 } });
     expect(screen.getByRole("listbox", { name: "斜杠命令" })).toBeTruthy();
+  });
+
+  it("renders neutral default in ReasoningEffortMenu when unset and highlights medium only when explicitly selected", () => {
+    const onSelect = vi.fn();
+    const { rerender } = render(<ReasoningEffortMenu value={null} onSelect={onSelect} />);
+
+    const trigger = screen.getByRole("button", { name: /思考/ });
+    expect(trigger.textContent).toContain("默认");
+    expect(trigger.textContent).not.toContain("默认·中");
+    expect(trigger.getAttribute("title")).toBe("思考强度：默认");
+    expect(trigger.getAttribute("data-active")).toBeNull();
+
+    fireEvent.click(trigger);
+    const menu = screen.getByRole("menu", { name: "思考强度" });
+    for (const item of within(menu).getAllByRole("menuitemradio")) {
+      expect(item.getAttribute("aria-checked")).toBe("false");
+      expect(item.getAttribute("data-active")).toBeNull();
+    }
+    expect(document.body.textContent).not.toContain("默认为“中”");
+
+    rerender(<ReasoningEffortMenu value="medium" onSelect={onSelect} />);
+    expect(trigger.textContent).toContain("中");
+    expect(trigger.getAttribute("title")).toBe("思考强度：中");
+    expect(trigger.getAttribute("data-active")).toBe("true");
+    const mediumItem = within(screen.getByRole("menu", { name: "思考强度" })).getByRole("menuitemradio", { name: "中" });
+    expect(mediumItem.getAttribute("aria-checked")).toBe("true");
+    expect(mediumItem.getAttribute("data-active")).toBe("true");
   });
 });

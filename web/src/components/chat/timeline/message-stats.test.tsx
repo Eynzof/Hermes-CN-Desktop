@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_MESSAGE_ACTION_CAPABILITIES } from "@/lib/message-actions";
 import { MessageTimeline } from "../message-timeline";
 import type { ChatMessage } from "../chat-types";
-import { MessageStatsFooter, computeStatsPopoverPlacement } from "./message-stats";
+import { MessageStatsFooter, computeStatsPopoverPlacement, sessionUsageFallbackStats } from "./message-stats";
 
 afterEach(() => {
   cleanup();
@@ -156,5 +156,78 @@ describe("MessageStatsFooter Portal & footer layout order", () => {
     // Closing the dialog cancels any pending rAF
     fireEvent.keyDown(window, { key: "Escape" });
     expect(cancelSpy).toHaveBeenCalledWith(1);
+  });
+
+  it("displays positive reasoningTokens separately in popover and inline risk row without adding to output", () => {
+    render(
+      <MessageStatsFooter
+        stats={{
+          model: "gemini-4-neon",
+          durationMs: 2400,
+          tokensInput: 900,
+          tokensOutput: 450,
+          tokensTotal: 1350,
+          reasoningTokens: 1200,
+          finishReason: "length",
+        }}
+      />,
+    );
+
+    // Inline risk summary shows reasoning tokens distinctly and preserves tokensTotal.
+    expect(document.body.textContent).toContain("思考 1.2k");
+    expect(document.body.textContent).toContain("1.4k");
+
+    fireEvent.click(screen.getByRole("button", { name: "查看详细统计" }));
+    const dialog = screen.getByRole("dialog", { name: "回复详细统计" });
+    expect(dialog.textContent).toContain("输出450");
+    expect(dialog.textContent).toContain("思考1.2k");
+  });
+
+  it("hides reasoningTokens row when value is 0 or undefined and handles sessionUsage fallback", () => {
+    const { rerender } = render(
+      <MessageStatsFooter
+        stats={{
+          model: "gemini-4-neon",
+          durationMs: 800,
+          tokensInput: 100,
+          tokensOutput: 80,
+          tokensTotal: 180,
+          reasoningTokens: 0,
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "查看详细统计" }));
+    let dialog = screen.getByRole("dialog", { name: "回复详细统计" });
+    expect(dialog.textContent).not.toContain("思考");
+    expect(dialog.textContent).toContain("输出80");
+
+    rerender(
+      <MessageStatsFooter
+        stats={{
+          model: "gemini-4-neon",
+          durationMs: 800,
+          tokensInput: 100,
+          tokensOutput: 80,
+          tokensTotal: 180,
+        }}
+      />,
+    );
+    dialog = screen.getByRole("dialog", { name: "回复详细统计" });
+    expect(dialog.textContent).not.toContain("思考");
+
+    const assistantMsg: ChatMessage = {
+      id: "a1",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      text: "done",
+    };
+    expect(
+      sessionUsageFallbackStats(assistantMsg, { input: 100, output: 80, total: 180, reasoning: 500 }),
+    ).toMatchObject({ tokensOutput: 80, tokensTotal: 180, reasoningTokens: 500 });
+    expect(
+      sessionUsageFallbackStats(assistantMsg, { input: 100, output: 80, total: 180, reasoning: 0 })?.reasoningTokens,
+    ).toBeUndefined();
   });
 });

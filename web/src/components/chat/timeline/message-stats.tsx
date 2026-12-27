@@ -87,6 +87,13 @@ export function sessionUsageFallbackStats(
   if (typeof tokensTotal === "number") stats.tokensTotal = tokensTotal;
   if (typeof sessionUsage.cache_read === "number") stats.cacheRead = sessionUsage.cache_read;
   if (typeof sessionUsage.cache_write === "number") stats.cacheWrite = sessionUsage.cache_write;
+  if (
+    typeof sessionUsage.reasoning === "number" &&
+    Number.isFinite(sessionUsage.reasoning) &&
+    sessionUsage.reasoning > 0
+  ) {
+    stats.reasoningTokens = sessionUsage.reasoning;
+  }
   if (typeof sessionUsage.calls === "number") stats.apiCalls = sessionUsage.calls;
   if (typeof sessionUsage.model === "string" && sessionUsage.model) stats.model = sessionUsage.model;
 
@@ -224,6 +231,9 @@ export function MessageStatsFooter({
   if (stats.ttftMs !== undefined) inlineParts.push(`TTFT ${formatDurationMs(stats.ttftMs)}`);
   if (stats.durationMs !== undefined) inlineParts.push(formatDurationMs(stats.durationMs));
   if (stats.tokensTotal !== undefined) inlineParts.push(formatTokens(stats.tokensTotal));
+  if (typeof stats.reasoningTokens === "number" && stats.reasoningTokens > 0) {
+    inlineParts.push(`思考 ${formatTokens(stats.reasoningTokens)}`);
+  }
   if (stats.tokPerSec !== undefined) inlineParts.push(`${formatTokPerSec(stats.tokPerSec)} tok/s`);
 
   if (inlineParts.length === 0) return null;
@@ -283,6 +293,12 @@ export function MessageStatsFooter({
                 <>
                   <dt>输出</dt>
                   <dd>{formatTokens(stats.tokensOutput)}</dd>
+                </>
+              ) : null}
+              {typeof stats.reasoningTokens === "number" && stats.reasoningTokens > 0 ? (
+                <>
+                  <dt>思考</dt>
+                  <dd>{formatTokens(stats.reasoningTokens)}</dd>
                 </>
               ) : null}
               {stats.cacheRead !== undefined || stats.cacheWrite !== undefined ? (

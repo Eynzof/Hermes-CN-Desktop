@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_REASONING_EFFORT,
   REASONING_EFFORTS,
+  REASONING_EFFORT_DEFAULT_LABEL,
   REASONING_EFFORT_LABELS,
   REASONING_EFFORT_SHORT_LABELS,
   isReasoningEffort,
@@ -9,6 +10,8 @@ import {
   readNewChatReasoningEffort,
   reasoningEffortFromConfig,
   reasoningEffortFromSession,
+  reasoningEffortFullLabel,
+  reasoningEffortShortLabel,
   rememberNewChatReasoningEffort,
 } from "./reasoning-effort";
 
@@ -35,6 +38,18 @@ describe("reasoning-effort", () => {
   it("defaults to the backend fallback effort", () => {
     expect(DEFAULT_REASONING_EFFORT).toBe("medium");
     expect(isReasoningEffort(DEFAULT_REASONING_EFFORT)).toBe(true);
+  });
+
+  it("renders a neutral default label when effort is unset without assuming medium", () => {
+    expect(REASONING_EFFORT_DEFAULT_LABEL).toBe("默认");
+    expect(reasoningEffortShortLabel(null)).toBe("默认");
+    expect(reasoningEffortShortLabel(undefined)).toBe("默认");
+    expect(reasoningEffortFullLabel(null)).toBe("默认");
+    expect(reasoningEffortFullLabel(undefined)).toBe("默认");
+    expect(reasoningEffortShortLabel("none")).toBe("关闭");
+    expect(reasoningEffortFullLabel("none")).toBe("关闭思考");
+    expect(reasoningEffortShortLabel("medium")).toBe("中");
+    expect(reasoningEffortFullLabel("medium")).toBe("中");
   });
 
   describe("isReasoningEffort", () => {
