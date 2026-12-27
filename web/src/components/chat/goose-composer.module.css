@@ -304,16 +304,6 @@
   white-space: nowrap;
 }
 
-/* 底部工具条内的常驻小提示（思考按钮右侧）。 */
-.toolbarHint {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--h-text-3);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
 .hintKbd {
   font-family: var(--h-font-mono, ui-monospace, "SF Mono", monospace);
   font-size: 10.5px;
@@ -1647,7 +1637,11 @@ button.toolButton:hover:not(:disabled),
 }
 
 .modelButton {
-  max-width: min(200px, 32cqw);
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  gap: 4px;
+  padding: 0 8px;
 }
 
 .toolButton .modelName {
@@ -1950,7 +1944,7 @@ button.toolButton:hover:not(:disabled),
   }
 
   .toolButton[data-role="model-picker"] {
-    max-width: min(200px, 32cqw);
+    max-width: 100%;
     padding: 0 8px;
   }
 
@@ -1971,19 +1965,17 @@ button.toolButton:hover:not(:disabled),
     padding: 0 4px;
   }
 
-  .toolButton:not(.sessionWorkspace):not([data-role="model-picker"]),
-  .leftTools > button[aria-haspopup="menu"] {
+  .toolButton:not(.sessionWorkspace):not([data-role="model-picker"]) {
     width: var(--composer-tool-height);
     padding: 0;
   }
 
-  .toolButton:not(.sessionWorkspace):not([data-role="model-picker"]) span,
-  .leftTools > button[aria-haspopup="menu"] span {
+  .toolButton:not(.sessionWorkspace):not([data-role="model-picker"]) span {
     display: none;
   }
 
   .toolButton[data-role="model-picker"] {
-    max-width: min(140px, 32cqw);
+    max-width: 100%;
   }
 }
 
@@ -1993,7 +1985,7 @@ button.toolButton:hover:not(:disabled),
     padding: 0;
   }
 
-  .toolButton[data-role="model-picker"] .modelName {
+  .toolButton[data-role="model-picker"] > :not(:first-child) {
     display: none;
   }
 }

@@ -52,8 +52,10 @@ test('MODEL-009 本地部署模型发现、无密钥探测、64K 真实推理与
     expect(selected.provider).toMatch(/^custom:127-0-0-1-11435/);
     expect(selected.effective_context_length).toBe(65536);
     await route(app, '/');
-    await app.getByRole('button', { name: /^思考 / }).click();
-    await app.getByRole('menuitemradio', { name: '关闭思考', exact: true }).click();
+    await app.locator('button[data-role="model-picker"]').click();
+    const reasoningDialog = app.getByRole('dialog');
+    await reasoningDialog.getByRole('radio', { name: '关闭思考', exact: true }).click();
+    await reasoningDialog.getByRole('button', { name: '关闭模型选择', exact: true }).click();
     const response = await sendChat(app, 'This is a local inference test. Do not call any tools. Reply with exactly LOCAL-MODEL-READY and nothing else.', 'LOCAL-MODEL-READY', undefined, 600_000);
     expect(response.evidence.session.model).toBe(fixture.model);
     expect(response.evidence.session.billing_base_url).toBe(fixture.origin + '/v1');

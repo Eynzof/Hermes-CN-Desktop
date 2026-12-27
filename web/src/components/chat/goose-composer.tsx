@@ -25,7 +25,6 @@ import {
   DocHtmlIcon,
   DocMarkdownIcon,
   ImChatBubbleIcon,
-  ModelBrandIcon,
   NavAgentIcon,
   SysWarnIcon,
 } from "@hermes/icons";
@@ -127,7 +126,7 @@ import {
 import { downloadExternalImageFile } from "@/lib/transport";
 import { runtime } from "@/lib/runtime";
 import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
-import { ReasoningEffortMenu } from "@/components/composer/reasoning-effort-menu";
+import { ComposerModelButton } from "./goose-composer-reasoning";
 import s from "./goose-composer.module.css";
 
 export interface ComposerHint {
@@ -1478,6 +1477,10 @@ export function GooseComposer({
   }, [queryOptions]);
 
   const modelText = modelButtonText(modelPicker, visibleModelOptions);
+  const integratedReasoningPicker = useMemo(
+    () => (reasoningPicker ? { ...reasoningPicker, disabled: controlsDisabled || reasoningPicker.disabled } : undefined),
+    [controlsDisabled, reasoningPicker],
+  );
   const voiceButtonTitle = !sttEnabled
     ? "语音识别已关闭"
     : voiceStatus === "recording"
@@ -1892,39 +1895,19 @@ export function GooseComposer({
               </button>
             ) : null}
             {modelPicker ? (
-              <button
+              <ComposerModelButton
                 className={`${s.toolButton} ${s.modelButton}`}
-                type="button"
-                data-role="model-picker"
-                onClick={toggleModelPicker}
+                iconClassName={s.toolIcon}
+                modelNameClassName={s.modelName}
+                modelPicker={modelPicker}
+                visibleModelOptions={visibleModelOptions}
+                modelText={modelText}
+                modelOpen={modelOpen}
                 disabled={modelPickerDisabled}
-                data-active={modelOpen || Boolean(modelPicker.selected)}
-                title={modelText}
-                aria-label={`模型：${modelText}`}
-                aria-haspopup="dialog"
-                aria-expanded={modelOpen}
-              >
-                <ModelBrandIcon
-                  model={sessionModelStatus ? undefined : (modelPicker.selected?.model ?? visibleModelOptions?.model)}
-                  provider={sessionModelStatus ? undefined : (modelPicker.selected?.provider ?? visibleModelOptions?.provider)}
-                  size={16}
-                  className={s.toolIcon}
-                  aria-hidden="true"
-                />
-                <span className={s.modelName}>{modelText}</span>
-              </button>
-            ) : null}
-            {reasoningPicker ? (
-              <ReasoningEffortMenu
-                value={reasoningPicker.value}
-                onSelect={reasoningPicker.onSelect}
-                disabled={controlsDisabled || reasoningPicker.disabled}
+                onToggle={toggleModelPicker}
+                reasoningPicker={integratedReasoningPicker}
               />
             ) : null}
-            {/* 空态 hint 行已移除（压缩输入框高度），指令入口提示收敛到这里。 */}
-            <span className={s.toolbarHint} aria-hidden>
-              <span className={s.hintKbd}>/</span> 使用命令或技能
-            </span>
             {showMeta && (
               <>
                 <span className={s.pill}>本地模式</span>
@@ -2005,6 +1988,7 @@ export function GooseComposer({
             setModelOpen(false);
             modelPicker?.onConfigureProvider?.(providerId);
           }}
+          reasoningPicker={integratedReasoningPicker}
         />
       ) : null}
       {workspacePickerOpen ? (

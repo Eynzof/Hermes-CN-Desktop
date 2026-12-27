@@ -1,8 +1,10 @@
 import { test, expect, route, api, chat, sendChat, baseline, sessionEvidence } from '../fixtures';
 
 async function selectReasoning(app: any, label: string) {
-  await app.getByRole('button', { name: /^思考 / }).click();
-  await app.getByRole('menuitemradio', { name: label, exact: true }).click();
+  await app.locator('button[data-role="model-picker"]').click();
+  const dialog = app.getByRole('dialog');
+  await dialog.getByRole('radio', { name: label, exact: true }).click();
+  await dialog.getByRole('button', { name: '关闭模型选择', exact: true }).click();
 }
 
 test('MODEL-002 模型平台搜索刷新、会话模型选择和全部思考档位', async ({ app }, testInfo) => {
@@ -19,14 +21,14 @@ test('MODEL-002 模型平台搜索刷新、会话模型选择和全部思考档�
   await expect(app.getByRole('button', { name: '刷新预设', exact: true })).toBeEnabled();
   const { id } = await chat(app, '请只回复 MODEL-PICKER-READY。', 'MODEL-PICKER-READY');
   try {
-    await app.getByRole('button', { name: /^模型 / }).click();
+    await app.locator('button[data-role="model-picker"]').click();
     const search = app.getByRole('combobox', { name: '搜索模型、服务商或能力', exact: true });
     await search.fill(baseline.model);
     await app.getByRole('option', { name: `切换到 DeepSeek 的 ${baseline.model}`, exact: true }).click();
     await expect(app.getByRole('combobox', { name: '搜索模型、服务商或能力', exact: true })).toBeHidden();
     for (const [value, label] of Object.entries(labels)) {
       await selectReasoning(app, label);
-      await expect(app.getByRole('button', { name: /^思考 / })).toHaveText(`思考${value === 'none' ? '关闭' : label}`);
+      await expect(app.locator('button[data-role="model-picker"]')).toContainText(value === 'none' ? '关闭' : label);
       await expect.poll(() => sessionEvidence(id).session.reasoning_config).toEqual(value === 'none' ? { enabled: false } : { enabled: true, effort: value });
       // v0.21 stores a session override; changing a conversation must not
       // rewrite the global default (the older Desktop comment is stale).
