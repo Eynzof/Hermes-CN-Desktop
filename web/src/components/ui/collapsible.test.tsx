@@ -40,7 +40,7 @@ describe("Collapsible & CollapsibleChevron", () => {
     const origGetComputedStyle = window.getComputedStyle;
     vi.spyOn(window, "getComputedStyle").mockImplementation((el) => ({
       ...origGetComputedStyle(el),
-      transitionDuration: "0.2s, 0.2s",
+      transitionDuration: "0.1s, 0.1s",
     }));
 
     const { rerender } = render(
@@ -60,9 +60,15 @@ describe("Collapsible & CollapsibleChevron", () => {
     expect(screen.getByTestId("animated-body")).toBeTruthy();
     expect(wrapper.getAttribute("data-open")).toBe("false");
 
-    // Unmounts cleanly after fallback timeout
+    // Still mounted before the 120ms fallback completes
     act(() => {
-      vi.advanceTimersByTime(240);
+      vi.advanceTimersByTime(100);
+    });
+    expect(screen.getByTestId("animated-body")).toBeTruthy();
+
+    // Unmounts cleanly after fallback timeout (120ms)
+    act(() => {
+      vi.advanceTimersByTime(20);
     });
     expect(screen.queryByTestId("animated-body")).toBeNull();
   });
