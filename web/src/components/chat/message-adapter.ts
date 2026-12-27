@@ -309,6 +309,15 @@ function legacyMetadata(msg: SessionMessage): HermesMessageMetadata | undefined 
   if (typeof identity.client_message_id === "string" && identity.client_message_id) metadata.clientMessageId = identity.client_message_id;
   if (identity.turn_open === true) metadata.turnOpen = true;
   if (typeof identity.display_kind === "string" && identity.display_kind) metadata.displayKind = identity.display_kind;
+  const checkpoint = msg.display_metadata?.checkpoint ?? msg.checkpoint ?? undefined;
+  if (msg.display_metadata) metadata.displayMetadata = msg.display_metadata;
+  if (checkpoint?.hash) metadata.checkpoint = checkpoint;
+  if (msg.compacted === true || msg.compacted === 1 || msg.active === false || msg.active === 0) {
+    metadata.compacted = true;
+  }
+  if (msg._compressed_summary === true || identity.display_kind === "compression_summary") {
+    metadata.compressedSummary = true;
+  }
   if (typeof msg.finish_reason === "string" && msg.finish_reason) {
     metadata.finishReason = msg.finish_reason;
   }
@@ -839,6 +848,12 @@ export function hermesUIMessageToChatMessage(msg: HermesUIMessage): ChatMessage 
         ? Number(rawPersistedId)
         : undefined;
 
+  const checkpoint = msg.metadata?.checkpoint ?? msg.metadata?.displayMetadata?.checkpoint ?? undefined;
+  const noticeAction = msg.parts.find(
+    (part): part is Extract<HermesMessagePart, { type: "notice" }> =>
+      part.type === "notice" && Boolean(part.action),
+  )?.action;
+
   const result: ChatMessage = {
     id: msg.id,
     ...(rowId !== undefined ? { rowId } : {}),
@@ -852,6 +867,10 @@ export function hermesUIMessageToChatMessage(msg: HermesUIMessage): ChatMessage 
     status: msg.status,
     error: msg.status === "error" || messageHasErrorNotice(msg),
     stats: deriveAssistantStats(msg),
+    ...(checkpoint?.hash ? { checkpoint } : {}),
+    ...(msg.metadata?.compacted ? { compacted: true } : {}),
+    ...(msg.metadata?.compressedSummary ? { compressedSummary: true } : {}),
+    ...(noticeAction ? { noticeAction } : {}),
   };
   if (msg.status !== "streaming") settledChatMessageCache.set(msg, result);
   return result;

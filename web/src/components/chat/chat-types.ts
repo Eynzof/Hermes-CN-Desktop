@@ -1,3 +1,4 @@
+import type { HermesNoticeAction, MessageCheckpoint } from "@hermes/protocol";
 import type { AssistantTurnBlock, ImageEntry, ToolEntry } from "@/stores/chat";
 
 export type ChatRole = "user" | "assistant" | "system" | "tool";
@@ -40,4 +41,12 @@ export interface ChatMessage {
   title?: string;
   error?: boolean;
   stats?: AssistantMessageStats;
+  /** Core P-190: pre-edit workspace checkpoint bound onto this user turn. */
+  checkpoint?: MessageCheckpoint;
+  /** Archived row from a prior compacted segment (cannot rewind across compaction boundary). */
+  compacted?: boolean;
+  /** Compression summary marker separating compacted history from active turns. */
+  compressedSummary?: boolean;
+  /** Optional interactive CTA attached to a system notice (e.g. open Checkpoints Drawer). */
+  noticeAction?: HermesNoticeAction;
 }

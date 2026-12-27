@@ -166,6 +166,21 @@ describe("parseSlashExecution", () => {
       action: "retry",
       arg: "",
     });
+    expect(parseSlashExecution("/rollback", catalog)).toEqual({
+      mode: "client",
+      action: "rollback",
+      arg: "",
+    });
+    expect(parseSlashExecution("/rollback diff 2", catalog)).toEqual({
+      mode: "client",
+      action: "rollback",
+      arg: "diff 2",
+    });
+    expect(parseSlashExecution("/rollback 1 src/app.ts --all", catalog)).toEqual({
+      mode: "client",
+      action: "rollback",
+      arg: "1 src/app.ts --all",
+    });
     expect(parseSlashExecution("/status", catalog)).toEqual({
       mode: "backend",
       command: "/status",

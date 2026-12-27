@@ -40,6 +40,20 @@ import {
   requestSubagentSteer,
 } from "@/lib/gateway-rpc";
 import {
+  requestRollbackDiff,
+  requestRollbackList,
+  requestRollbackRestore,
+  requestRollbackSessionDiff,
+} from "@/lib/rollback-rpc";
+import {
+  requestResilientBranch,
+  requestResilientEdit,
+  requestResilientUndo,
+  type ResilientBranchParams,
+  type ResilientEditParams,
+  type ResilientUndoParams,
+} from "@/lib/session-rewind-rpc";
+import {
   acquireGatewayRuntime,
   activeSessionNeedsResync,
   ensureGatewayRuntime,
@@ -433,31 +447,10 @@ export function useGateway() {
   const branchLiveSession = useCallback(
     async (
       sessionId: string,
-      opts?: {
-        name?: string;
-        beforeRowId?: number;
-        throughRowId?: number;
-        count?: number;
-        idempotencyKey?: string;
-      },
+      opts?: ResilientBranchParams,
     ): Promise<SessionBranchResult> => {
       ensureSubscribed();
-      const result = parseGatewayResult(
-        SessionBranchResult,
-        await getGatewayClient().request(
-          "session.branch",
-          {
-            session_id: sessionId,
-            ...(opts?.name ? { name: opts.name } : {}),
-            ...(opts?.beforeRowId !== undefined ? { before_row_id: opts.beforeRowId } : {}),
-            ...(opts?.throughRowId !== undefined ? { through_row_id: opts.throughRowId } : {}),
-            ...(opts?.count !== undefined ? { count: opts.count } : {}),
-            ...(opts?.idempotencyKey ? { idempotency_key: opts.idempotencyKey } : {}),
-          },
-          { timeoutMs: 60_000 },
-        ),
-        "session.branch",
-      );
+      const result = await requestResilientBranch(sessionId, opts);
       const owner = sessionProfileOf(sessionId);
       rememberSessionProfiles([
         [result.session_id, owner],
@@ -475,30 +468,11 @@ export function useGateway() {
   const editSessionMessage = useCallback(
     async (
       sessionId: string,
-      params: {
-        rowId: number;
-        text: string;
-        keepOriginal?: boolean;
-        branchName?: string;
-      },
+      params: ResilientEditParams,
     ): Promise<SessionEditResult> => {
       ensureSubscribed();
       ensureChatSession(sessionId);
-      const result = parseGatewayResult(
-        SessionEditResult,
-        await getGatewayClient().request(
-          "session.edit",
-          {
-            session_id: sessionId,
-            row_id: params.rowId,
-            text: params.text,
-            ...(params.keepOriginal ? { keep_original: true } : {}),
-            ...(params.branchName ? { branch_name: params.branchName } : {}),
-          },
-          { timeoutMs: 120_000 },
-        ),
-        "session.edit",
-      );
+      const result = await requestResilientEdit(sessionId, params);
       resetChatSession(sessionId);
       const clientMessageId = newClientMessageId();
       startPrompt({ sessionId, text: params.text, clientMessageId });
@@ -553,22 +527,10 @@ export function useGateway() {
   const undoSessionTurns = useCallback(
     async (
       sessionId: string,
-      opts?: { turns?: number; intent?: "undo" | "retry" },
+      opts?: ResilientUndoParams,
     ): Promise<SessionUndoResult> => {
       ensureSubscribed();
-      const result = parseGatewayResult(
-        SessionUndoResult,
-        await getGatewayClient().request(
-          "session.undo",
-          {
-            session_id: sessionId,
-            ...(opts?.turns !== undefined ? { turns: opts.turns } : {}),
-            ...(opts?.intent ? { intent: opts.intent } : {}),
-          },
-          { timeoutMs: 60_000 },
-        ),
-        "session.undo",
-      );
+      const result = await requestResilientUndo(sessionId, opts ?? {});
       resetChatSession(sessionId);
       await queryClient.invalidateQueries({ queryKey: ["session-messages"] });
       void invalidateSessionListQueries(queryClient);
@@ -795,6 +757,10 @@ export function useGateway() {
     editSessionMessage,
     regenerateSessionMessage,
     undoSessionTurns,
+    rollbackList: requestRollbackList,
+    rollbackDiff: requestRollbackDiff,
+    rollbackRestore: requestRollbackRestore,
+    rollbackSessionDiff: requestRollbackSessionDiff,
     probeProvider: requestProbeProvider,
     listProviderModels: requestListProviderModels,
     setSessionModel,

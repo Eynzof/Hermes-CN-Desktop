@@ -1,0 +1,625 @@
+.drawer {
+  width: 440px;
+  flex: 0 0 440px;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--h-line);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-raised);
+  overflow: hidden;
+}
+
+.header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--h-line-soft);
+}
+
+.headerTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--h-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.countBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-chip);
+  color: var(--h-text-2);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.headerActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.iconButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+}
+
+.iconButton:hover:not(:disabled) {
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+}
+
+.iconButton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.highlightBanner {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  background: var(--h-color-info-bg);
+  border-bottom: 1px solid var(--h-color-info-border);
+  color: var(--h-color-info-fg);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px;
+}
+
+.stateCenter {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 32px 20px;
+  text-align: center;
+  color: var(--h-text-3);
+  font-size: 12.5px;
+}
+
+.stateTitle {
+  margin: 0;
+  color: var(--h-text);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.stateText {
+  margin: 0;
+  max-width: 300px;
+  color: var(--h-text-3);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+/* ── Disabled onboarding card ───────────────────────────────────────────── */
+
+.enableCard {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-lg);
+  background: var(--h-bg-soft);
+}
+
+.enableIconWrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+}
+
+.enableTitle {
+  margin: 0;
+  color: var(--h-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.enableDesc {
+  margin: 0;
+  color: var(--h-text-2);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.enableList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.enableListItem {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--h-text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.enableBulletIcon {
+  flex: 0 0 auto;
+  margin-top: 0;
+  color: var(--h-text-3);
+}
+
+.enableActions {
+  display: flex;
+  align-items: center;
+  padding-top: 4px;
+}
+
+/* ── Timeline list ──────────────────────────────────────────────────────── */
+
+.timelineSection,
+.detailSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sectionLabel {
+  color: var(--h-text-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.sectionLabel code {
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  color: var(--h-text);
+  background: var(--h-bg-code);
+  padding: 0 4px;
+  border-radius: var(--h-radius-xs);
+}
+
+.checkpointList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.checkpointItem {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.checkpointItem:hover {
+  border-color: var(--h-line-strong);
+  background: var(--h-bg-soft);
+}
+
+.checkpointItem[data-active="true"] {
+  border-color: var(--h-accent-border);
+  background: var(--h-fill-selected);
+}
+
+.checkpointTopRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.checkpointHash {
+  font-family: var(--h-font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--h-text);
+}
+
+.checkpointTime {
+  font-family: var(--h-font-mono);
+  font-size: 10.5px;
+  color: var(--h-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.checkpointReason {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--h-text-2);
+  min-width: 0;
+}
+
+.checkpointRawReason {
+  font-family: var(--h-font-mono);
+  font-size: 10.5px;
+  color: var(--h-text-4);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.checkpointTurnTag {
+  font-size: 11px;
+  color: var(--h-text-3);
+  background: var(--h-bg-soft);
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-xs);
+  padding: 4px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Detail & Diff ──────────────────────────────────────────────────────── */
+
+.detailHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.textButton {
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  font-size: 11px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.textButton:hover:not(:disabled) {
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+}
+
+.diffLoading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 12px;
+  color: var(--h-text-3);
+  font-size: 12px;
+}
+
+.diffEmpty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-soft);
+  color: var(--h-text-3);
+  font-size: 12px;
+}
+
+.diffSectionList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.diffStatSummary {
+  font-size: 11.5px;
+  color: var(--h-text-3);
+}
+
+.diffCard {
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-code);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.diffCardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--h-bg-soft);
+  border-bottom: 1px solid var(--h-line-soft);
+  min-width: 0;
+}
+
+.diffFileToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--h-text);
+  font-family: var(--h-font-mono);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.diffFilePath {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diffFileRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.diffStatusBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-chip);
+  color: var(--h-text-2);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.diffStatusBadge[data-status="added"] {
+  background: var(--h-color-success-bg);
+  color: var(--h-color-success-fg);
+}
+
+.diffStatusBadge[data-status="deleted"] {
+  background: var(--h-color-danger-bg);
+  color: var(--h-color-danger-fg);
+}
+
+.diffCounters {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--h-font-mono);
+  font-size: 10.5px;
+}
+
+.diffAddCount {
+  color: var(--h-color-success-fg);
+  font-weight: 600;
+}
+
+.diffDelCount {
+  color: var(--h-color-danger-fg);
+  font-weight: 600;
+}
+
+.singleFileRestoreBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-pane);
+  color: var(--h-text-2);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.singleFileRestoreBtn:hover:not(:disabled) {
+  border-color: var(--h-accent-border);
+  color: var(--h-text);
+  background: var(--h-bg-soft);
+}
+
+.singleFileRestoreBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.diffTruncatedHint {
+  padding: 12px;
+  color: var(--h-text-3);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.diffCodeBody {
+  margin: 0;
+  padding: 8px 0;
+  max-height: 280px;
+  overflow: auto;
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.diffCodeLine {
+  display: block;
+  min-width: max-content;
+  padding: 0 12px;
+  border-left: 2px solid transparent;
+  white-space: pre;
+  color: var(--h-text);
+}
+
+.diffCodeLine[data-kind="add"] {
+  background: var(--h-color-success-bg);
+  border-left-color: var(--h-status-success);
+  color: var(--h-color-success-fg);
+}
+
+.diffCodeLine[data-kind="remove"] {
+  background: var(--h-color-danger-bg);
+  border-left-color: var(--h-status-danger);
+  color: var(--h-color-danger-fg);
+}
+
+.diffCodeLine[data-kind="hunk"] {
+  background: var(--h-bg-soft);
+  border-left-color: var(--h-accent);
+  color: var(--h-text-2);
+  font-weight: 600;
+}
+
+.diffCodeLine[data-kind="meta"] {
+  color: var(--h-text-3);
+}
+
+/* ── Feedback & Errors ──────────────────────────────────────────────────── */
+
+.feedbackBanner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-line;
+}
+
+.feedbackBanner[data-tone="success"] {
+  background: var(--h-color-success-bg);
+  border-color: var(--h-color-success-border);
+  color: var(--h-color-success-fg);
+}
+
+.feedbackBanner[data-tone="warning"] {
+  background: var(--h-color-warning-bg);
+  border-color: var(--h-color-warning-border);
+  color: var(--h-color-warning-fg);
+}
+
+.feedbackBanner[data-tone="error"] {
+  background: var(--h-color-danger-bg);
+  border-color: var(--h-color-danger-border);
+  color: var(--h-color-danger-fg);
+}
+
+.feedbackHeadline {
+  font-weight: 500;
+}
+
+.feedbackSublist {
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+}
+
+.inlineError {
+  padding: 8px 12px;
+  border: 1px solid var(--h-color-danger-border);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-color-danger-bg);
+  color: var(--h-color-danger-fg);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* ── Sticky Action Footer ───────────────────────────────────────────────── */
+
+.footer {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--h-line-soft);
+  background: var(--h-bg-pane);
+}
+
+.busyHint {
+  color: var(--h-color-warning-fg);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.footerActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.systemNoticeAction {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.systemNoticeAction:hover {
+  border-color: var(--h-accent-border);
+  background: var(--h-bg-soft);
+}

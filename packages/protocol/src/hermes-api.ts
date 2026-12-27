@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MessageCheckpoint, MessageDisplayMetadata } from "./rollback";
 
 const NullableStringAsEmpty = z.string().nullable().optional().transform((value) => value ?? "");
 
@@ -305,6 +306,12 @@ export const SessionMessage = z.object({
   reasoning_details: z.any().nullable().optional(),
   codex_reasoning_items: z.any().nullable().optional(),
   reasoning_content: z.string().nullable().optional(),
+  display_kind: z.string().nullable().optional(),
+  display_metadata: MessageDisplayMetadata.nullable().optional(),
+  checkpoint: MessageCheckpoint.nullable().optional(),
+  active: z.union([z.boolean(), z.number()]).optional(),
+  compacted: z.union([z.boolean(), z.number()]).optional(),
+  _compressed_summary: z.boolean().optional(),
 }).passthrough();
 export type SessionMessage = z.infer<typeof SessionMessage>;
 
@@ -357,6 +364,14 @@ export const HermesMessageMetadata = z
     joinedMidway: z.boolean().optional(),
     /** 历史行的 display_kind（后台进程通知等）。 */
     displayKind: z.string().optional(),
+    /** 历史行的 display_metadata（含 P-190 checkpoint 绑定）。 */
+    displayMetadata: MessageDisplayMetadata.optional(),
+    /** P-190 绑定到该轮用户消息的磁盘检查点。 */
+    checkpoint: MessageCheckpoint.optional(),
+    /** 已压缩归档行（active=0, compacted=1），不可跨边界回溯。 */
+    compacted: z.boolean().optional(),
+    /** 压缩摘要分界行。 */
+    compressedSummary: z.boolean().optional(),
   })
   .passthrough();
 export type HermesMessageMetadata = z.infer<typeof HermesMessageMetadata>;
@@ -414,10 +429,21 @@ const HermesToolMessagePart = z
   })
   .passthrough();
 
+export const HermesNoticeAction = z
+  .object({
+    kind: z.literal("open_checkpoints"),
+    label: z.string(),
+    files: z.array(z.string()).optional(),
+    focusHash: z.string().optional(),
+  })
+  .passthrough();
+export type HermesNoticeAction = z.infer<typeof HermesNoticeAction>;
+
 const HermesNoticeMessagePart = z.object({
   type: z.literal("notice"),
   level: z.enum(["info", "warning", "error", "system"]),
   text: z.string(),
+  action: HermesNoticeAction.optional(),
 });
 
 // MoA（Mixture of Agents）参考模型输出块：网关在聚合器回答之前，为每个
@@ -2088,6 +2114,7 @@ export type SessionRegenerateResult = z.infer<typeof SessionRegenerateResult>;
 
 export const SessionUndoHint = z.object({
   files: z.array(z.string()).optional(),
+  text: z.string().optional(),
   checkpoint_count: z.number().optional(),
 }).passthrough();
 export type SessionUndoHint = z.infer<typeof SessionUndoHint>;

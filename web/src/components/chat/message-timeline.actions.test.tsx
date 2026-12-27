@@ -88,11 +88,18 @@ describe("MessageTimeline single-message actions", () => {
       expect.objectContaining({ regenerateIsLastTurn: true }),
     );
 
-    const rewindEarlier = screen.getByRole("button", { name: "回溯到此" });
-    fireEvent.click(rewindEarlier);
+    // Both user bubbles and earlier assistant bubble expose "回溯到此" (u1, a1, u2).
+    const rewindButtons = screen.getAllByRole("button", { name: "回溯到此" });
+    expect(rewindButtons).toHaveLength(3);
+    fireEvent.click(rewindButtons[0]!);
+    expect(onRewind).toHaveBeenCalledWith(
+      twoTurnMessages[0],
+      expect.objectContaining({ rewindRole: "user", rewindTurns: 2 }),
+    );
+    fireEvent.click(rewindButtons[1]!);
     expect(onRewind).toHaveBeenCalledWith(
       twoTurnMessages[1],
-      expect.objectContaining({ rewindTurns: 1, rewindKeepsCurrentTurn: true }),
+      expect.objectContaining({ rewindRole: "assistant", rewindTurns: 1, rewindKeepsCurrentTurn: true }),
     );
 
     const forkButtons = screen.getAllByRole("button", { name: "从此分叉" });
@@ -119,5 +126,44 @@ describe("MessageTimeline single-message actions", () => {
     expect(screen.queryByRole("button", { name: "从此分叉" })).toBeNull();
     expect(screen.queryByRole("button", { name: "回溯到此" })).toBeNull();
     expect(screen.queryByRole("button", { name: "撤回本轮" })).toBeNull();
+  });
+
+  it("renders actionable checkpoint button inside post-rewind system notices", () => {
+    const onOpenCheckpoints = vi.fn();
+    const messagesWithNotice: ChatMessage[] = [
+      ...twoTurnMessages,
+      {
+        id: "sys-1",
+        role: "system",
+        createdAt: 5,
+        status: "complete",
+        text: "已撤回最近一轮对话（涉及已改动文件：src/auth.ts、src/routes.ts）。",
+        noticeAction: {
+          kind: "open_checkpoints",
+          label: "查看 / 恢复文件 →",
+          files: ["src/auth.ts", "src/routes.ts"],
+        },
+      },
+    ];
+
+    render(
+      <MemoryRouter>
+        <MessageTimeline
+          messages={messagesWithNotice}
+          messageActions={{
+            capabilities: DEFAULT_MESSAGE_ACTION_CAPABILITIES,
+            onOpenCheckpoints,
+          }}
+        />
+      </MemoryRouter>,
+    );
+
+    const cta = screen.getByTestId("notice-open-checkpoints-btn");
+    expect(cta.textContent).toBe("查看 / 恢复文件 →");
+    fireEvent.click(cta);
+    expect(onOpenCheckpoints).toHaveBeenCalledWith({
+      focusHash: undefined,
+      highlightFiles: ["src/auth.ts", "src/routes.ts"],
+    });
   });
 });

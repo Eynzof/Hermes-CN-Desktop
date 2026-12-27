@@ -11,6 +11,7 @@ import {
   planTimelineMessageActions,
 } from "@/lib/message-actions";
 import type { ChatMessage } from "@/components/chat/chat-types";
+import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { messageActionCapabilitiesAtom, useMessageActions } from "./use-message-actions";
 
 const confirmMock = vi.fn();
@@ -29,22 +30,36 @@ function wrapper({ children }: { children: ReactNode }) {
 }
 
 const sampleMessages: ChatMessage[] = [
-  { id: "u1", rowId: 101, role: "user", createdAt: 1, text: "第一轮" },
-  { id: "a1", rowId: 102, role: "assistant", createdAt: 2, status: "complete", text: "第一答" },
-  { id: "u2", rowId: 103, role: "user", createdAt: 3, text: "第二轮" },
-  { id: "a2", rowId: 104, role: "assistant", createdAt: 4, status: "complete", text: "第二答" },
+  { id: "u1", rowId: 101, role: "user", createdAt: 1000, text: "第一轮" },
+  { id: "a1", rowId: 102, role: "assistant", createdAt: 2000, status: "complete", text: "第一答" },
+  {
+    id: "u2",
+    rowId: 103,
+    role: "user",
+    createdAt: 3000,
+    text: "第二轮",
+    checkpoint: { hash: "cp-turn2-abc", cwd: "/repo", taken_at: 3 },
+  },
+  { id: "a2", rowId: 104, role: "assistant", createdAt: 4000, status: "complete", text: "第二答" },
 ];
 
 afterEach(() => {
   confirmMock.mockReset();
-  getDefaultStore().set(messageActionCapabilitiesAtom, DEFAULT_MESSAGE_ACTION_CAPABILITIES);
+  const store = getDefaultStore();
+  store.set(messageActionCapabilitiesAtom, DEFAULT_MESSAGE_ACTION_CAPABILITIES);
+  store.set(chatRuntimeBySessionAtom, {});
 });
 
 describe("useMessageActions", () => {
   it("respects confirmation dialog before calling session.edit / session.regenerate / session.undo", async () => {
     confirmMock.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     const editSessionMessage = vi.fn().mockResolvedValue({ edited: true });
-    const undoSessionTurns = vi.fn().mockResolvedValue({ removed: 2, turns: 1, text: "第二轮" });
+    const undoSessionTurns = vi.fn().mockResolvedValue({
+      removed: 2,
+      turns: 1,
+      text: "第二轮",
+      undo_hint: { files: ["src/auth.ts", "src/routes.ts"] },
+    });
     const prefill = vi.fn();
     const onBeforeMutate = vi.fn();
 
@@ -75,14 +90,129 @@ describe("useMessageActions", () => {
     expect(ok).toBe(false);
     expect(editSessionMessage).not.toHaveBeenCalled();
 
-    // User confirms rewind of last turn → calls session.undo and refills composer.
+    // User confirms rewind of last turn → calls session.undo, refills composer, and emits notice with file names + CTA.
     await act(async () => {
       ok = await result.current.rewindToMessage(sampleMessages[3]!, plans.get("a2")!);
     });
     expect(ok).toBe(true);
     expect(onBeforeMutate).toHaveBeenCalledTimes(1);
-    expect(undoSessionTurns).toHaveBeenCalledWith("gw-1", { turns: 1, intent: "undo" });
+    expect(undoSessionTurns).toHaveBeenCalledWith(
+      "gw-1",
+      expect.objectContaining({ turns: 1, intent: "undo", targetRowId: 103 }),
+    );
     expect(prefill).toHaveBeenCalledWith("第二轮");
+
+    const notice = getDefaultStore().get(chatRuntimeBySessionAtom)["gw-1"]?.messages.at(-1);
+    const noticePart = notice?.parts[0];
+    expect(noticePart?.type).toBe("notice");
+    if (noticePart?.type === "notice") {
+      expect(noticePart.text).toContain("src/auth.ts、src/routes.ts");
+      expect(noticePart.action).toMatchObject({
+        kind: "open_checkpoints",
+        label: "查看 / 恢复文件 →",
+        files: ["src/auth.ts", "src/routes.ts"],
+      });
+    }
+  });
+
+  it("orchestrates linked disk+conversation rewind strictly in serial order (rollback.restore first)", async () => {
+    const callOrder: string[] = [];
+    const rollbackRestore = vi.fn().mockImplementation(async () => {
+      callOrder.push("rollback.restore");
+      return {
+        success: true,
+        restored_to: "cp-turn2-abc",
+        restored_files: ["src/auth.ts"],
+        skipped_user_edits: ["notes.md"],
+        history_removed: 0,
+      };
+    });
+    const undoSessionTurns = vi.fn().mockImplementation(async () => {
+      callOrder.push("session.undo");
+      return { removed: 2, turns: 1, text: "第二轮" };
+    });
+    const prefill = vi.fn();
+
+    const { result } = renderHook(
+      () =>
+        useMessageActions({
+          taskId: "sess-1",
+          restSessionId: "sess-1",
+          messages: sampleMessages,
+          gateway: { rollbackRestore, undoSessionTurns } as never,
+          ensureGatewaySession: vi.fn().mockResolvedValue("gw-1"),
+          onPrefillComposer: prefill,
+          confirmRewind: vi.fn().mockResolvedValue({
+            confirmed: true,
+            restoreFiles: true,
+            checkpointHash: "cp-turn2-abc",
+          }),
+        }),
+      { wrapper },
+    );
+
+    const plans = planTimelineMessageActions(sampleMessages, DEFAULT_MESSAGE_ACTION_CAPABILITIES);
+    // Rewind from user bubble u2.
+    await act(async () => {
+      const ok = await result.current.rewindToMessage(sampleMessages[2]!, plans.get("u2")!);
+      expect(ok).toBe(true);
+    });
+
+    expect(callOrder).toEqual(["rollback.restore", "session.undo"]);
+    expect(rollbackRestore).toHaveBeenCalledWith("gw-1", {
+      hash: "cp-turn2-abc",
+      all: false,
+      skipHistoryRewind: true,
+      profile: undefined,
+    });
+    expect(prefill).toHaveBeenCalledWith("第二轮");
+  });
+
+  it("aborts conversation rewind cleanly when rollback.restore fails or older Core rejects skip_history_rewind (4001)", async () => {
+    const rollbackRestore = vi
+      .fn()
+      .mockRejectedValueOnce(new GatewayRpcError(4001, "invalid_params: extra_forbidden skip_history_rewind"))
+      .mockResolvedValueOnce({ success: false, error: "git checkout failed" });
+    const undoSessionTurns = vi.fn();
+
+    const { result } = renderHook(
+      () =>
+        useMessageActions({
+          taskId: "sess-1",
+          restSessionId: "sess-1",
+          messages: sampleMessages,
+          gateway: { rollbackRestore, undoSessionTurns } as never,
+          ensureGatewaySession: vi.fn().mockResolvedValue("gw-1"),
+          confirmRewind: vi.fn().mockResolvedValue({
+            confirmed: true,
+            restoreFiles: true,
+            checkpointHash: "cp-turn2-abc",
+          }),
+        }),
+      { wrapper },
+    );
+
+    const plans = planTimelineMessageActions(sampleMessages, DEFAULT_MESSAGE_ACTION_CAPABILITIES);
+
+    // 1. Old Core rejects skip_history_rewind with 4001 → must NOT call session.undo.
+    await act(async () => {
+      const ok = await result.current.rewindToMessage(sampleMessages[2]!, plans.get("u2")!);
+      expect(ok).toBe(false);
+    });
+    expect(undoSessionTurns).not.toHaveBeenCalled();
+    const notices = getDefaultStore().get(chatRuntimeBySessionAtom)["gw-1"]?.messages ?? [];
+    expect(notices.at(-1)?.parts[0]).toMatchObject({
+      type: "notice",
+      level: "warning",
+      text: expect.stringContaining("skip_history_rewind"),
+    });
+
+    // 2. Restore returns success: false → must NOT call session.undo.
+    await act(async () => {
+      const ok = await result.current.rewindToMessage(sampleMessages[2]!, plans.get("u2")!);
+      expect(ok).toBe(false);
+    });
+    expect(undoSessionTurns).not.toHaveBeenCalled();
   });
 
   it("degrades capability automatically when Core returns -32601 method not found", async () => {
@@ -153,6 +283,9 @@ describe("useMessageActions", () => {
       branchId = await result.current.forkFromMessage(sampleMessages[1]!, 1);
     });
     expect(branchId).toBe("stored-child-native");
-    expect(branchLiveSession).toHaveBeenCalledWith("gw-1", { throughRowId: 102 });
+    expect(branchLiveSession).toHaveBeenCalledWith(
+      "gw-1",
+      expect.objectContaining({ throughRowId: 102 }),
+    );
   });
 });

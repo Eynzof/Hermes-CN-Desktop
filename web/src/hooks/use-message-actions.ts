@@ -2,8 +2,17 @@ import { useCallback, useState } from "react";
 import { atom, useAtom, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import type { MessagesResponse, SessionSummary, SessionsResponse } from "@hermes/protocol";
+import type {
+  MessagesResponse,
+  RollbackRestoreResult,
+  SessionSummary,
+  SessionsResponse,
+} from "@hermes/protocol";
 import type { ChatMessage } from "@/components/chat/chat-types";
+import type {
+  RewindConfirmDecision,
+  RewindConfirmRequest,
+} from "@/components/chat/rewind-confirm-dialog";
 import { appendNoticeAtom } from "@/stores/chat";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { useOptionalConfirm } from "@/lib/use-confirm";
@@ -12,10 +21,13 @@ import type { useGateway } from "@/hooks/use-gateway";
 import { sessionBranchMessages, withOptimisticBranch } from "@/lib/session-branch";
 import { rememberSessionWorkspace } from "@/lib/workspaces";
 import { launchProfile, sessionRoute } from "@/lib/session-profile";
+import { isSkipHistoryRewindUnsupportedError } from "@/lib/rollback-rpc";
+import { formatChangedFilesSummary, formatRollbackRestoreSummary } from "@/lib/rollback-slash";
 import {
   buildEditConfirmSpec,
   buildRegenerateConfirmSpec,
   buildRewindConfirmSpec,
+  collectRewindImpact,
   DEFAULT_MESSAGE_ACTION_CAPABILITIES,
   isMethodUnsupportedError,
   isUnsupportedBranchParamError,
@@ -43,6 +55,8 @@ export interface UseMessageActionsOptions {
   ensureGatewaySession: () => Promise<string>;
   onPrefillComposer?: (text: string) => void;
   onBeforeMutate?: () => void;
+  /** Rich rewind confirmation dialog requester (renders turns preview + file restore toggle). */
+  confirmRewind?: (request: RewindConfirmRequest) => Promise<RewindConfirmDecision>;
 }
 
 export interface MessageActionHandlers {
@@ -74,6 +88,7 @@ export function useMessageActions({
   ensureGatewaySession,
   onPrefillComposer,
   onBeforeMutate,
+  confirmRewind,
 }: UseMessageActionsOptions): MessageActionHandlers {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -95,6 +110,86 @@ export function useMessageActions({
     [appendNotice, setCapabilities],
   );
 
+  /**
+   * Phase 2 linked rollback: strictly restore disk files FIRST with
+   * `all: false, skip_history_rewind: true`. If the restore fails or the
+   * backend rejects `skip_history_rewind` (older Core 4001), abort BEFORE
+   * touching conversation history so turns are never lost or double-rewound.
+   */
+  const restoreBoundCheckpointFirst = useCallback(
+    async (
+      sessionId: string,
+      checkpointHash: string,
+    ): Promise<{ ok: true; result: RollbackRestoreResult } | { ok: false }> => {
+      try {
+        const result = await gateway.rollbackRestore(sessionId, {
+          hash: checkpointHash,
+          all: false,
+          skipHistoryRewind: true,
+          profile: ownerProfile,
+        });
+        if (!result.success) {
+          appendNotice({
+            sessionId,
+            text: `磁盘文件恢复失败，已中止对话回溯：${result.error || "内核拒绝了文件恢复"}`,
+            level: "error",
+            action: {
+              kind: "open_checkpoints",
+              label: "查看文件检查点 →",
+              focusHash: checkpointHash,
+            },
+          });
+          return { ok: false };
+        }
+        return { ok: true, result };
+      } catch (error) {
+        if (isSkipHistoryRewindUnsupportedError(error)) {
+          appendNotice({
+            sessionId,
+            text:
+              "当前连接的 Hermes 内核暂不支持「对话 + 文件」联动恢复（不支持 skip_history_rewind），已中止对话回溯以防误删历史。请改选「仅回溯对话」，再通过文件检查点抽屉手动恢复文件。",
+            level: "warning",
+            action: {
+              kind: "open_checkpoints",
+              label: "打开文件检查点 →",
+              focusHash: checkpointHash,
+            },
+          });
+        } else {
+          appendNotice({
+            sessionId,
+            text: `磁盘文件恢复失败，已中止对话回溯：${errorTextOf(error, "请稍后重试")}`,
+            level: "error",
+            action: {
+              kind: "open_checkpoints",
+              label: "查看文件检查点 →",
+              focusHash: checkpointHash,
+            },
+          });
+        }
+        return { ok: false };
+      }
+    },
+    [appendNotice, gateway, ownerProfile],
+  );
+
+  const askConfirmation = useCallback(
+    async (
+      request: RewindConfirmRequest,
+      fallbackSpec: ReturnType<typeof buildRewindConfirmSpec>,
+    ): Promise<RewindConfirmDecision> => {
+      if (confirmRewind) {
+        return await confirmRewind(request);
+      }
+      if (confirm) {
+        const ok = await confirm(fallbackSpec);
+        return { confirmed: ok, restoreFiles: false };
+      }
+      return { confirmed: true, restoreFiles: false };
+    },
+    [confirm, confirmRewind],
+  );
+
   const editAndResend = useCallback(
     async (
       message: ChatMessage,
@@ -106,26 +201,65 @@ export function useMessageActions({
       if (!cleanText || message.rowId === undefined || busyMessageId) return false;
       const keepOriginal = Boolean(options?.keepOriginal);
 
-      if (confirm) {
-        const ok = await confirm(buildEditConfirmSpec(plan, keepOriginal));
-        if (!ok) return false;
-      }
+      const fallbackSpec = buildEditConfirmSpec(plan, keepOriginal);
+      const impact = collectRewindImpact(messages, message, "edit", plan);
+      const decision = await askConfirmation(
+        {
+          kind: "edit",
+          title: fallbackSpec.title,
+          description: typeof fallbackSpec.body === "string" ? fallbackSpec.body : "",
+          confirmLabel: fallbackSpec.confirmLabel ?? "确认重发",
+          danger: fallbackSpec.danger,
+          removedTurns: impact.removedTurns,
+          firstImpactedRowId: impact.firstImpactedUser?.rowId,
+          firstImpactedCreatedAt: impact.firstImpactedUser?.createdAt,
+          boundCheckpoint: impact.boundCheckpoint,
+        },
+        fallbackSpec,
+      );
+      if (!decision.confirmed) return false;
 
       setBusyMessageId(message.id);
       onBeforeMutate?.();
       let sessionId = taskId ?? "";
       try {
         sessionId = await ensureGatewaySession();
+        let fileRestoreResult: RollbackRestoreResult | null = null;
+        if (decision.restoreFiles && decision.checkpointHash) {
+          const restored = await restoreBoundCheckpointFirst(sessionId, decision.checkpointHash);
+          if (!restored.ok) return false;
+          fileRestoreResult = restored.result;
+        }
+
         const result = await gateway.editSessionMessage(sessionId, {
           rowId: message.rowId,
           text: cleanText,
           keepOriginal,
+          originalText: message.text,
+          userOrdinal: plan.userOrdinal,
+          persistentSessionId: restSessionId,
+          profile: ownerProfile,
         });
         if (result.original?.stored_session_id) {
           appendNotice({
             sessionId,
             text: `已保留原对话分叉「${result.original.title || result.original.stored_session_id}」。`,
             level: "system",
+          });
+        }
+        if (fileRestoreResult) {
+          appendNotice({
+            sessionId,
+            text: formatRollbackRestoreSummary(fileRestoreResult, {
+              target: decision.checkpointHash,
+              all: false,
+            }),
+            level: fileRestoreResult.skipped_user_edits?.length ? "warning" : "system",
+            action: {
+              kind: "open_checkpoints",
+              label: "查看 / 恢复文件 →",
+              focusHash: decision.checkpointHash,
+            },
           });
         }
         return true;
@@ -146,12 +280,16 @@ export function useMessageActions({
     },
     [
       appendNotice,
+      askConfirmation,
       busyMessageId,
-      confirm,
       degradeCapability,
       ensureGatewaySession,
       gateway,
+      messages,
       onBeforeMutate,
+      ownerProfile,
+      restSessionId,
+      restoreBoundCheckpointFirst,
       taskId,
     ],
   );
@@ -160,25 +298,65 @@ export function useMessageActions({
     async (message: ChatMessage, plan: MessageActionPlan): Promise<boolean> => {
       if (busyMessageId || !plan.canRegenerate) return false;
 
-      if (confirm) {
-        const ok = await confirm(buildRegenerateConfirmSpec(plan));
-        if (!ok) return false;
-      }
+      const fallbackSpec = buildRegenerateConfirmSpec(plan);
+      const impact = collectRewindImpact(messages, message, "regenerate", plan);
+      const decision = await askConfirmation(
+        {
+          kind: "regenerate",
+          title: fallbackSpec.title,
+          description: typeof fallbackSpec.body === "string" ? fallbackSpec.body : "",
+          confirmLabel: fallbackSpec.confirmLabel ?? "重新生成",
+          danger: fallbackSpec.danger,
+          removedTurns: impact.removedTurns,
+          firstImpactedRowId: impact.firstImpactedUser?.rowId,
+          firstImpactedCreatedAt: impact.firstImpactedUser?.createdAt,
+          boundCheckpoint: impact.boundCheckpoint,
+        },
+        fallbackSpec,
+      );
+      if (!decision.confirmed) return false;
 
       setBusyMessageId(message.id);
       onBeforeMutate?.();
       let sessionId = taskId ?? "";
       try {
         sessionId = await ensureGatewaySession();
+        let fileRestoreResult: RollbackRestoreResult | null = null;
+        if (decision.restoreFiles && decision.checkpointHash) {
+          const restored = await restoreBoundCheckpointFirst(sessionId, decision.checkpointHash);
+          if (!restored.ok) return false;
+          fileRestoreResult = restored.result;
+        }
+
         if (plan.regenerateIsLastTurn) {
           await gateway.regenerateSessionMessage(sessionId);
         } else if (plan.regenerateSourceUser?.rowId !== undefined && plan.regenerateSourceUser.text?.trim()) {
           await gateway.editSessionMessage(sessionId, {
             rowId: plan.regenerateSourceUser.rowId,
             text: plan.regenerateSourceUser.text.trim(),
+            originalText: plan.regenerateSourceUser.text,
+            userOrdinal: plan.userOrdinal,
+            persistentSessionId: restSessionId,
+            profile: ownerProfile,
           });
         } else {
           return false;
+        }
+
+        if (fileRestoreResult) {
+          appendNotice({
+            sessionId,
+            text: formatRollbackRestoreSummary(fileRestoreResult, {
+              target: decision.checkpointHash,
+              all: false,
+            }),
+            level: fileRestoreResult.skipped_user_edits?.length ? "warning" : "system",
+            action: {
+              kind: "open_checkpoints",
+              label: "查看 / 恢复文件 →",
+              focusHash: decision.checkpointHash,
+            },
+          });
         }
         return true;
       } catch (error) {
@@ -202,12 +380,16 @@ export function useMessageActions({
     },
     [
       appendNotice,
+      askConfirmation,
       busyMessageId,
-      confirm,
       degradeCapability,
       ensureGatewaySession,
       gateway,
+      messages,
       onBeforeMutate,
+      ownerProfile,
+      restSessionId,
+      restoreBoundCheckpointFirst,
       taskId,
     ],
   );
@@ -227,12 +409,14 @@ export function useMessageActions({
         let branchTitle = "草稿：分叉";
         let branchMessageCount = messageIndex + 1;
 
-        // Primary path: Core's native `session.branch` at durable `through_row_id`
-        // (preserves full reasoning + tool call history and lineage in SQLite).
         if (message.rowId !== undefined) {
           try {
             const branched = await gateway.branchLiveSession(liveSessionId, {
               throughRowId: message.rowId,
+              matchRole: message.role === "user" ? "user" : "assistant",
+              matchText: message.text,
+              persistentSessionId: restSessionId,
+              profile: ownerProfile,
             });
             storedBranchId = branched.stored_session_id;
             branchTitle = branched.title?.trim() || branchTitle;
@@ -244,7 +428,6 @@ export function useMessageActions({
           }
         }
 
-        // Fallback path: older Core or unpersisted row → `session.create` with sliced visible spine.
         if (!storedBranchId) {
           let response: MessagesResponse | undefined;
           try {
@@ -360,35 +543,99 @@ export function useMessageActions({
     async (message: ChatMessage, plan: MessageActionPlan): Promise<boolean> => {
       if (busyMessageId || !plan.canRewind || plan.rewindTurns < 1) return false;
 
-      if (confirm) {
-        const ok = await confirm(buildRewindConfirmSpec(plan));
-        if (!ok) return false;
-      }
+      const fallbackSpec = buildRewindConfirmSpec(plan);
+      const impact = collectRewindImpact(messages, message, "rewind", plan);
+      const decision = await askConfirmation(
+        {
+          kind: "rewind",
+          title: fallbackSpec.title,
+          description: typeof fallbackSpec.body === "string" ? fallbackSpec.body : "",
+          confirmLabel: fallbackSpec.confirmLabel ?? "确认回溯",
+          danger: fallbackSpec.danger,
+          removedTurns: impact.removedTurns,
+          firstImpactedRowId: impact.firstImpactedUser?.rowId,
+          firstImpactedCreatedAt: impact.firstImpactedUser?.createdAt,
+          boundCheckpoint: impact.boundCheckpoint,
+        },
+        fallbackSpec,
+      );
+      if (!decision.confirmed) return false;
 
       setBusyMessageId(message.id);
       onBeforeMutate?.();
       let sessionId = taskId ?? "";
       try {
         sessionId = await ensureGatewaySession();
+        let fileRestoreResult: RollbackRestoreResult | null = null;
+        if (decision.restoreFiles && decision.checkpointHash) {
+          const restored = await restoreBoundCheckpointFirst(sessionId, decision.checkpointHash);
+          if (!restored.ok) return false;
+          fileRestoreResult = restored.result;
+        }
+
         const result = await gateway.undoSessionTurns(sessionId, {
           turns: plan.rewindTurns,
           intent: "undo",
+          targetRowId: plan.rewindTargetUser?.rowId,
+          targetText: plan.rewindTargetUser?.text,
+          targetUserOrdinal: plan.userOrdinal,
+          persistentSessionId: restSessionId,
+          profile: ownerProfile,
         });
-        if (!plan.rewindKeepsCurrentTurn && result.text?.trim()) {
-          onPrefillComposer?.(result.text.trim());
+
+        const shouldPrefill = plan.rewindRole === "user" || !plan.rewindKeepsCurrentTurn;
+        if (shouldPrefill) {
+          const refillText =
+            (plan.rewindRole === "user" ? message.text?.trim() : undefined) ||
+            result.text?.trim();
+          if (refillText) onPrefillComposer?.(refillText);
         }
-        const changedFiles = result.undo_hint?.files ?? [];
-        const hintSuffix =
-          changedFiles.length > 0
-            ? `（涉及 ${changedFiles.length} 个已改动文件，可用 /rollback 查看或恢复检查点）`
+
+        const removedTurns = result.turns ?? plan.rewindTurns;
+        const baseText =
+          plan.rewindRole === "user"
+            ? `已回溯到此提问，撤回了 ${removedTurns} 轮对话并已将原提问填回输入框`
+            : plan.rewindKeepsCurrentTurn
+              ? `已回溯到此条回复，移除了其后 ${removedTurns} 轮对话`
+              : "已撤回最近一轮对话";
+
+        if (fileRestoreResult) {
+          const restoreSummary = formatRollbackRestoreSummary(fileRestoreResult, {
+            target: decision.checkpointHash,
+            all: false,
+          });
+          appendNotice({
+            sessionId,
+            text: `${baseText}。\n${restoreSummary}`,
+            level: fileRestoreResult.skipped_user_edits?.length ? "warning" : "system",
+            action: {
+              kind: "open_checkpoints",
+              label: "查看 / 恢复文件 →",
+              focusHash: decision.checkpointHash,
+              files: fileRestoreResult.restored_files ?? undefined,
+            },
+          });
+        } else {
+          const changedFiles = result.undo_hint?.files ?? [];
+          const fileSummary = formatChangedFilesSummary(changedFiles, 3);
+          const hintSuffix = fileSummary
+            ? `（涉及已改动文件：${fileSummary}）`
             : "";
-        appendNotice({
-          sessionId,
-          text: plan.rewindKeepsCurrentTurn
-            ? `已回溯到此条回复，移除了其后 ${result.turns ?? plan.rewindTurns} 轮对话${hintSuffix}。`
-            : `已撤回最近一轮对话${hintSuffix}。`,
-          level: "system",
-        });
+          appendNotice({
+            sessionId,
+            text: `${baseText}${hintSuffix}。`,
+            level: "system",
+            ...(changedFiles.length > 0
+              ? {
+                  action: {
+                    kind: "open_checkpoints" as const,
+                    label: "查看 / 恢复文件 →",
+                    files: changedFiles,
+                  },
+                }
+              : {}),
+          });
+        }
         return true;
       } catch (error) {
         if (isMethodUnsupportedError(error)) {
@@ -407,13 +654,17 @@ export function useMessageActions({
     },
     [
       appendNotice,
+      askConfirmation,
       busyMessageId,
-      confirm,
       degradeCapability,
       ensureGatewaySession,
       gateway,
+      messages,
       onBeforeMutate,
       onPrefillComposer,
+      ownerProfile,
+      restSessionId,
+      restoreBoundCheckpointFirst,
       taskId,
     ],
   );

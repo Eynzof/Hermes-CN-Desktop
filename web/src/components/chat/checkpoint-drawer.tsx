@@ -1,0 +1,582 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  ChatUndoIcon,
+  CtrlCloseIcon,
+  ImRefreshIcon,
+  SysClockIcon,
+  SysInfoIcon,
+  SysShieldOkIcon,
+  SysWarnIcon,
+} from "@hermes/icons";
+import { Button, LoadingIndicator } from "@hermes/shared-ui";
+import { MutationOkResponse, type RollbackDiffResult, type RollbackListResult, type RollbackRestoreResult } from "@hermes/protocol";
+import { putJSON } from "@/lib/transport";
+import { useOptionalConfirm } from "@/lib/use-confirm";
+import {
+  formatCheckpointTime,
+  normalizeCheckpoints,
+  parseRollbackDiff,
+  resolveCheckpointSelection,
+  type NormalizedCheckpoint,
+} from "@/lib/checkpoint-diff";
+import {
+  isContainerCheckpointError,
+  isRollbackUnsupportedError,
+  requestRollbackDiff,
+  requestRollbackList,
+  requestRollbackRestore,
+} from "@/lib/rollback-rpc";
+import { formatChangedFilesSummary, formatRollbackRestoreSummary } from "@/lib/rollback-slash";
+import type { ChatMessage } from "./chat-types";
+import { CheckpointDiffView } from "./checkpoint-diff-view";
+import { CheckpointEnableCard } from "./checkpoint-enable-card";
+import { PanelResizeHandle, usePanelWidth } from "./panel-resize";
+import s from "./checkpoint-drawer.module.css";
+
+export interface CheckpointDrawerProps {
+  open: boolean;
+  /** Live or persistent session resolver. */
+  ensureGatewaySession: () => Promise<string>;
+  ownerProfile?: string | null;
+  messages: readonly ChatMessage[];
+  /** True while a turn is actively streaming (blocks whole-tree restore, allows single-file restore). */
+  busy?: boolean;
+  /** Optional commit hash or 1-based index to focus when opened (e.g. from `/rollback diff`). */
+  initialTargetHash?: string | null;
+  /** Optional file names highlighted from a recent `/undo` notice. */
+  highlightFiles?: readonly string[];
+  onClose: () => void;
+  /** Invoked when a restore also rewound session history (`history_removed > 0`). */
+  onHistoryRewound?: (sessionId: string) => Promise<void> | void;
+  /** Optional injection hooks for unit tests. */
+  rpc?: {
+    list?: typeof requestRollbackList;
+    diff?: typeof requestRollbackDiff;
+    restore?: typeof requestRollbackRestore;
+    enableCheckpoints?: (profile?: string | null) => Promise<void>;
+  };
+}
+
+interface RestoreFeedback {
+  tone: "success" | "warning" | "error";
+  headline: string;
+  restoredFiles?: string[];
+  skippedUserEdits?: string[];
+  skippedOversize?: string[];
+  failedDeletes?: string[];
+}
+
+function buildRestoreFeedback(
+  result: RollbackRestoreResult,
+  opts: { target: string; filePath?: string; all?: boolean },
+): RestoreFeedback {
+  if (!result.success) {
+    return {
+      tone: "error",
+      headline: formatRollbackRestoreSummary(result, opts),
+    };
+  }
+  const hasWarnings = Boolean(
+    result.skipped_user_edits?.length ||
+      result.skipped_oversize?.length ||
+      result.failed_deletes?.length,
+  );
+  return {
+    tone: hasWarnings ? "warning" : "success",
+    headline: formatRollbackRestoreSummary(result, opts),
+    restoredFiles: result.restored_files ?? undefined,
+    skippedUserEdits: result.skipped_user_edits ?? undefined,
+    skippedOversize: result.skipped_oversize ?? undefined,
+    failedDeletes: result.failed_deletes ?? undefined,
+  };
+}
+
+async function defaultEnableCheckpoints(profile?: string | null): Promise<void> {
+  const payload: Record<string, unknown> = {
+    config: { checkpoints: { enabled: true } },
+    ...(profile ? { profile } : {}),
+  };
+  await putJSON("/api/config", payload, MutationOkResponse);
+}
+
+export function CheckpointDrawer({
+  open,
+  ensureGatewaySession,
+  ownerProfile,
+  messages,
+  busy = false,
+  initialTargetHash,
+  highlightFiles,
+  onClose,
+  onHistoryRewound,
+  rpc,
+}: CheckpointDrawerProps) {
+  const { width, onResizeStart } = usePanelWidth(440, 360, 720);
+  const queryClient = useQueryClient();
+  const confirm = useOptionalConfirm()?.confirm;
+
+  const listFn = rpc?.list ?? requestRollbackList;
+  const diffFn = rpc?.diff ?? requestRollbackDiff;
+  const restoreFn = rpc?.restore ?? requestRollbackRestore;
+  const enableFn = rpc?.enableCheckpoints ?? defaultEnableCheckpoints;
+
+  const [listState, setListState] = useState<
+    | { kind: "idle" }
+    | { kind: "loading" }
+    | { kind: "ready"; data: RollbackListResult }
+    | { kind: "unsupported"; reason: string }
+    | { kind: "error"; message: string }
+  >({ kind: "idle" });
+
+  const [selectedHash, setSelectedHash] = useState<string | null>(null);
+  const [diffByHash, setDiffByHash] = useState<Record<string, RollbackDiffResult>>({});
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffError, setDiffError] = useState<string | null>(null);
+
+  const [enabling, setEnabling] = useState(false);
+  const [enableError, setEnableError] = useState<string | null>(null);
+
+  const [restoringMode, setRestoringMode] = useState<"safe" | "force" | null>(null);
+  const [restoringFile, setRestoringFile] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<RestoreFeedback | null>(null);
+
+  const sessionIdRef = useRef<string | null>(null);
+
+  const checkpoints: NormalizedCheckpoint[] = useMemo(() => {
+    if (listState.kind !== "ready") return [];
+    return normalizeCheckpoints(listState.data.checkpoints, messages);
+  }, [listState, messages]);
+
+  const selectedCheckpoint = useMemo(
+    () => checkpoints.find((cp) => cp.hash === selectedHash) ?? null,
+    [checkpoints, selectedHash],
+  );
+
+  const loadList = useCallback(
+    async (preferredTarget?: string | null) => {
+      setListState({ kind: "loading" });
+      setDiffError(null);
+      try {
+        const sid = await ensureGatewaySession();
+        sessionIdRef.current = sid;
+        const data = await listFn(sid, { profile: ownerProfile });
+        setListState({ kind: "ready", data });
+        const normalized = normalizeCheckpoints(data.checkpoints, messages);
+        const nextHash = resolveCheckpointSelection(
+          normalized,
+          preferredTarget ?? initialTargetHash,
+        );
+        setSelectedHash(nextHash);
+      } catch (error) {
+        if (isRollbackUnsupportedError(error)) {
+          setListState({
+            kind: "unsupported",
+            reason: "当前连接的 Hermes 内核暂不支持文件检查点接口（rollback.list）。请升级内核后使用。",
+          });
+        } else if (isContainerCheckpointError(error)) {
+          setListState({
+            kind: "unsupported",
+            reason: "当前会话运行在容器或远程终端中，宿主机文件快照不适用于此环境。",
+          });
+        } else {
+          setListState({
+            kind: "error",
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    },
+    [ensureGatewaySession, initialTargetHash, listFn, messages, ownerProfile],
+  );
+
+  const loadDiff = useCallback(
+    async (hash: string, force = false) => {
+      if (!hash) return;
+      if (!force && diffByHash[hash]) return;
+      setDiffLoading(true);
+      setDiffError(null);
+      try {
+        const sid = sessionIdRef.current ?? (await ensureGatewaySession());
+        sessionIdRef.current = sid;
+        const result = await diffFn(sid, hash, { profile: ownerProfile });
+        setDiffByHash((prev) => ({ ...prev, [hash]: result }));
+      } catch (error) {
+        setDiffError(
+          isContainerCheckpointError(error)
+            ? "当前为容器会话，无法对比宿主机工作区差异。"
+            : error instanceof Error
+              ? error.message
+              : String(error),
+        );
+      } finally {
+        setDiffLoading(false);
+      }
+    },
+    [diffByHash, diffFn, ensureGatewaySession, ownerProfile],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    setFeedback(null);
+    setDiffByHash({});
+    void loadList(initialTargetHash);
+    // Intentionally triggered on drawer open or target focus change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialTargetHash]);
+
+  useEffect(() => {
+    if (!open || !selectedHash || listState.kind !== "ready" || !listState.data.enabled) return;
+    void loadDiff(selectedHash);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, selectedHash, listState.kind]);
+
+  const handleEnable = useCallback(async () => {
+    if (enabling) return;
+    setEnabling(true);
+    setEnableError(null);
+    try {
+      await enableFn(ownerProfile);
+      await queryClient.invalidateQueries({ queryKey: ["config"] });
+      await loadList(null);
+    } catch (error) {
+      setEnableError(
+        `开启本地文件快照失败：${error instanceof Error ? error.message : String(error)}`,
+      );
+    } finally {
+      setEnabling(false);
+    }
+  }, [enableFn, enabling, loadList, ownerProfile, queryClient]);
+
+  const handleRestoreFile = useCallback(
+    async (filePath: string) => {
+      if (!selectedCheckpoint || restoringFile || restoringMode) return;
+      setRestoringFile(filePath);
+      setFeedback(null);
+      try {
+        const sid = sessionIdRef.current ?? (await ensureGatewaySession());
+        sessionIdRef.current = sid;
+        const result = await restoreFn(sid, {
+          hash: selectedCheckpoint.hash,
+          filePath,
+          profile: ownerProfile,
+        });
+        setFeedback(
+          buildRestoreFeedback(result, {
+            target: selectedCheckpoint.shortHash,
+            filePath,
+          }),
+        );
+        if (result.success) {
+          await loadDiff(selectedCheckpoint.hash, true);
+        }
+      } catch (error) {
+        setFeedback({
+          tone: "error",
+          headline: `恢复文件 ${filePath} 失败：${error instanceof Error ? error.message : String(error)}`,
+        });
+      } finally {
+        setRestoringFile(null);
+      }
+    },
+    [ensureGatewaySession, loadDiff, ownerProfile, restoreFn, restoringFile, restoringMode, selectedCheckpoint],
+  );
+
+  const handleRestoreWorkspace = useCallback(
+    async (forceAll: boolean) => {
+      if (!selectedCheckpoint || restoringMode || restoringFile || busy) return;
+
+      if (forceAll && confirm) {
+        const ok = await confirm({
+          title: "强制全量覆盖工作区",
+          body: (
+            <>
+              将把当前工作区强制覆盖回检查点 <code>{selectedCheckpoint.shortHash}</code>（
+              {selectedCheckpoint.reasonLabel}）。
+              <br />
+              <strong>
+                你在该快照之后手动修改的所有本地文件都将被覆盖且无法撤销
+              </strong>
+              ，确定继续吗？
+            </>
+          ),
+          confirmLabel: "确认强制覆盖",
+          cancelLabel: "取消",
+          danger: true,
+          focusMessage: true,
+        });
+        if (!ok) return;
+      }
+
+      setRestoringMode(forceAll ? "force" : "safe");
+      setFeedback(null);
+      try {
+        const sid = sessionIdRef.current ?? (await ensureGatewaySession());
+        sessionIdRef.current = sid;
+        const result = await restoreFn(sid, {
+          hash: selectedCheckpoint.hash,
+          all: forceAll,
+          profile: ownerProfile,
+        });
+        setFeedback(
+          buildRestoreFeedback(result, {
+            target: selectedCheckpoint.shortHash,
+            all: forceAll,
+          }),
+        );
+        if (result.success) {
+          if ((result.history_removed ?? 0) > 0) {
+            await onHistoryRewound?.(sid);
+          }
+          await loadDiff(selectedCheckpoint.hash, true);
+        }
+      } catch (error) {
+        setFeedback({
+          tone: "error",
+          headline: `恢复工作区失败：${error instanceof Error ? error.message : String(error)}`,
+        });
+      } finally {
+        setRestoringMode(null);
+      }
+    },
+    [
+      busy,
+      confirm,
+      ensureGatewaySession,
+      loadDiff,
+      onHistoryRewound,
+      ownerProfile,
+      restoreFn,
+      restoringFile,
+      restoringMode,
+      selectedCheckpoint,
+    ],
+  );
+
+  if (!open) return null;
+
+  const activeDiff = selectedHash ? diffByHash[selectedHash] : undefined;
+  const parsedSections = parseRollbackDiff(activeDiff);
+
+  return (
+    <aside
+      className={s.drawer}
+      style={{ width, flexBasis: width }}
+      aria-label="文件检查点"
+      data-testid="checkpoint-drawer"
+    >
+      <PanelResizeHandle ariaLabel="调整文件检查点面板宽度" onPointerDown={onResizeStart} />
+
+      <div className={s.header}>
+        <div className={s.headerTitle}>
+          <SysClockIcon size={16} aria-hidden="true" />
+          <span>文件检查点</span>
+          {listState.kind === "ready" && listState.data.enabled ? (
+            <span className={s.countBadge}>{checkpoints.length}</span>
+          ) : null}
+        </div>
+        <div className={s.headerActions}>
+          <button
+            type="button"
+            className={s.iconButton}
+            onClick={() => {
+              setDiffByHash({});
+              void loadList(selectedHash);
+            }}
+            disabled={listState.kind === "loading"}
+            title="刷新检查点"
+            aria-label="刷新检查点"
+          >
+            <ImRefreshIcon size={12} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className={s.iconButton}
+            onClick={onClose}
+            title="关闭面板"
+            aria-label="关闭文件检查点"
+          >
+            <CtrlCloseIcon size={12} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {highlightFiles && highlightFiles.length > 0 ? (
+        <div className={s.highlightBanner} role="status">
+          <SysInfoIcon size={12} aria-hidden="true" />
+          <span>
+            最近回溯涉及改动：{formatChangedFilesSummary(highlightFiles, 4)}
+          </span>
+        </div>
+      ) : null}
+
+      <div className={s.body}>
+        {listState.kind === "loading" || listState.kind === "idle" ? (
+          <div className={s.stateCenter}>
+            <LoadingIndicator size="sm" />
+            <span>正在读取本地文件检查点…</span>
+          </div>
+        ) : listState.kind === "unsupported" ? (
+          <div className={s.stateCenter}>
+            <SysInfoIcon size={20} aria-hidden="true" />
+            <p className={s.stateText}>{listState.reason}</p>
+          </div>
+        ) : listState.kind === "error" ? (
+          <div className={s.stateCenter}>
+            <SysWarnIcon size={20} aria-hidden="true" />
+            <p className={s.stateText}>加载检查点失败：{listState.message}</p>
+            <Button variant="outline" size="sm" onClick={() => void loadList(selectedHash)}>
+              重试
+            </Button>
+          </div>
+        ) : !listState.data.enabled ? (
+          <CheckpointEnableCard
+            enabling={enabling}
+            error={enableError}
+            onEnable={() => void handleEnable()}
+          />
+        ) : checkpoints.length === 0 ? (
+          <div className={s.stateCenter} data-testid="checkpoint-empty-state">
+            <SysShieldOkIcon size={20} aria-hidden="true" />
+            <p className={s.stateTitle}>本地文件快照已开启</p>
+            <p className={s.stateText}>
+              当前工作区暂无检查点。当 Hermes 准备编辑或写入本地文件时，会自动在此记录可回溯快照。
+            </p>
+          </div>
+        ) : (
+          <>
+            <div className={s.timelineSection}>
+              <div className={s.sectionLabel}>快照时间线（最新优先）</div>
+              <div className={s.checkpointList} role="listbox" aria-label="检查点列表">
+                {checkpoints.map((cp) => {
+                  const active = cp.hash === selectedHash;
+                  return (
+                    <button
+                      key={cp.hash || cp.index}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      className={s.checkpointItem}
+                      data-active={active ? "true" : undefined}
+                      data-testid={`checkpoint-item-${cp.index}`}
+                      onClick={() => {
+                        setSelectedHash(cp.hash);
+                        setFeedback(null);
+                      }}
+                    >
+                      <div className={s.checkpointTopRow}>
+                        <span className={s.checkpointHash}>
+                          #{cp.index} · {cp.shortHash}
+                        </span>
+                        <span className={s.checkpointTime}>
+                          {formatCheckpointTime(cp.timestampMs, cp.rawTimestamp)}
+                        </span>
+                      </div>
+                      <div className={s.checkpointReason} title={cp.reason || cp.reasonLabel}>
+                        <span>{cp.reasonLabel}</span>
+                        {cp.reason && cp.reason !== cp.reasonLabel ? (
+                          <span className={s.checkpointRawReason}>{cp.reason}</span>
+                        ) : null}
+                      </div>
+                      {cp.linkedTurn ? (
+                        <div className={s.checkpointTurnTag}>
+                          第 {cp.linkedTurn.ordinal} 轮 · {cp.linkedTurn.preview}
+                        </div>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {selectedCheckpoint ? (
+              <div className={s.detailSection}>
+                <div className={s.detailHead}>
+                  <div className={s.sectionLabel}>
+                    变更预览 · <code>{selectedCheckpoint.shortHash}</code>
+                  </div>
+                  <button
+                    type="button"
+                    className={s.textButton}
+                    disabled={diffLoading}
+                    onClick={() => void loadDiff(selectedCheckpoint.hash, true)}
+                  >
+                    重新比对
+                  </button>
+                </div>
+
+                {feedback ? (
+                  <div
+                    className={s.feedbackBanner}
+                    data-tone={feedback.tone}
+                    role={feedback.tone === "error" ? "alert" : "status"}
+                    data-testid="checkpoint-restore-feedback"
+                  >
+                    <div className={s.feedbackHeadline}>{feedback.headline}</div>
+                  </div>
+                ) : null}
+
+                {diffLoading && !activeDiff ? (
+                  <div className={s.diffLoading}>
+                    <LoadingIndicator size="xs" />
+                    <span>正在对比当前工作区差异…</span>
+                  </div>
+                ) : diffError ? (
+                  <div className={s.inlineError} role="alert">
+                    获取 Diff 失败：{diffError}
+                  </div>
+                ) : (
+                  <CheckpointDiffView
+                    sections={parsedSections}
+                    statText={activeDiff?.stat}
+                    restoringFile={restoringFile}
+                    disabled={Boolean(restoringMode)}
+                    onRestoreFile={(filePath) => void handleRestoreFile(filePath)}
+                  />
+                )}
+              </div>
+            ) : null}
+          </>
+        )}
+      </div>
+
+      {listState.kind === "ready" && listState.data.enabled && selectedCheckpoint ? (
+        <div className={s.footer}>
+          {busy ? (
+            <div className={s.busyHint}>
+              回复进行中仅支持单文件恢复，等待本轮结束后可恢复整个工作区。
+            </div>
+          ) : null}
+          <div className={s.footerActions}>
+            <Button
+              variant="solid"
+              tone="accent"
+              size="sm"
+              disabled={busy || Boolean(restoringMode) || Boolean(restoringFile)}
+              onClick={() => void handleRestoreWorkspace(false)}
+              data-testid="checkpoint-restore-safe-btn"
+            >
+              {restoringMode === "safe" ? (
+                <LoadingIndicator size="xs" />
+              ) : (
+                <ChatUndoIcon size={12} aria-hidden="true" />
+              )}
+              <span>安全恢复工作区（保留手改）</span>
+            </Button>
+            <Button
+              variant="outline"
+              tone="danger"
+              size="sm"
+              disabled={busy || Boolean(restoringMode) || Boolean(restoringFile)}
+              onClick={() => void handleRestoreWorkspace(true)}
+              data-testid="checkpoint-restore-force-btn"
+            >
+              {restoringMode === "force" ? <LoadingIndicator size="xs" /> : null}
+              <span>强制全量覆盖</span>
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </aside>
+  );
+}
