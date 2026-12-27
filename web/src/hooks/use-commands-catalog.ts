@@ -71,8 +71,25 @@ export function useCommandsCatalog({
   );
 
   useEffect(() => {
+    const cached = catalogCache.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt < CATALOG_CACHE_TTL_MS) {
+      setRawCatalog(cached.data);
+      return;
+    }
+    // Defer uncached slash-catalog RPC past the first paint frame so session
+    // switches never contend with command discovery on the critical render path.
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      let cancelled = false;
+      const rafId = window.requestAnimationFrame(() => {
+        if (!cancelled) void fetchCatalog(false);
+      });
+      return () => {
+        cancelled = true;
+        window.cancelAnimationFrame(rafId);
+      };
+    }
     void fetchCatalog(false);
-  }, [fetchCatalog]);
+  }, [cacheKey, fetchCatalog]);
 
   const commands = useMemo<SlashCommandEntry[]>(
     () =>

@@ -581,13 +581,19 @@ export function WorkbenchSidebar({
     [navigate, ownerOf, setActiveId],
   );
 
-  const handleHoverSession = useCallback(
-    (sess: SessionSummary) => {
-      prefetchSessionMessages(queryClient, ownerOf(sess), sess.id);
+  const prewarmSession = useCallback(
+    (sess: SessionSummary, immediate = false) => {
+      if (immediate) {
+        prefetchSessionMessages(queryClient, ownerOf(sess), sess.id, { immediate: true });
+      } else {
+        prefetchSessionMessages(queryClient, ownerOf(sess), sess.id);
+      }
       preloadRoute("/tasks/detail");
     },
     [ownerOf, queryClient],
   );
+  const handleHoverSession = useCallback((sess: SessionSummary) => prewarmSession(sess, false), [prewarmSession]);
+  const handlePrewarmSession = useCallback((sess: SessionSummary) => prewarmSession(sess, true), [prewarmSession]);
 
   const handleContextMenuSession = useCallback(
     (sess: SessionSummary, event: MouseEvent<HTMLDivElement>) => {
@@ -636,6 +642,7 @@ export function WorkbenchSidebar({
         moaPresetNames={moaPresetNames}
         onClick={handleSelectSession}
         onHover={handleHoverSession}
+        onPrewarm={handlePrewarmSession}
         onContextMenu={handleContextMenuSession}
         onQuickArchive={rowActions.handleArchive}
         onCancelArchive={handleCancelPendingArchive}

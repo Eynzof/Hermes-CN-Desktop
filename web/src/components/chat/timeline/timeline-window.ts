@@ -2,18 +2,25 @@ import type { ChatMessage } from "../chat-types";
 
 /**
  * Default number of trailing visible messages mounted initially for long sessions.
- * Normal sessions (<= 80 messages) stay 100% mounted with zero windowing overhead.
+ * Keeps initial WebKit/WKWebView switch mount strictly O(viewport) even when an
+ * older backend returns full history.
  */
-export const TIMELINE_WINDOW_INITIAL_SIZE = 80;
+export const TIMELINE_WINDOW_INITIAL_SIZE = 24;
 
 /** Number of older messages prepended each time the user scrolls near top or clicks load-earlier. */
-export const TIMELINE_WINDOW_EXPAND_STEP = 60;
+export const TIMELINE_WINDOW_EXPAND_STEP = 30;
 
 /**
  * When jumping back to the bottom of a long session (with Find closed), re-trim
  * the mounted window back to the trailing slice once total messages exceed this threshold.
  */
-export const TIMELINE_WINDOW_RETRIM_THRESHOLD = 140;
+export const TIMELINE_WINDOW_RETRIM_THRESHOLD = 48;
+
+/** Trailing messages kept mounted inside a hidden pooled Keep-Alive timeline pane.
+ * Matches TIMELINE_WINDOW_INITIAL_SIZE so hot switches between pooled chats perform
+ * zero bubble unmount/remount or markdown re-parsing, while deeply expanded histories
+ * still trim cleanly back to the tail window on leave. */
+export const TIMELINE_POOL_HIDDEN_TRIM_SIZE = TIMELINE_WINDOW_INITIAL_SIZE;
 
 /** Distance in px from the top of the scroll container that triggers automatic prepend. */
 export const TIMELINE_WINDOW_TOP_TRIGGER_PX = 240;

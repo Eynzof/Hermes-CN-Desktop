@@ -104,6 +104,35 @@ export function useOpenAgentChat() {
     mutationFn: (name: string) => {
       const pending = opening.get(name);
       if (pending) return pending;
+
+      // 命中名册缓存里的常驻对话时立即跳转（0ms 阻塞），后台静默校准名册，
+      // 若常驻对话因压缩轮换了新 tip，则用 replace 无感切过去。
+      const cachedRoster = queryClient.getQueryData<RosterProfile[]>(agentRosterKey);
+      const cachedProfile = cachedRoster?.find((row) => row.name === name);
+      if (cachedProfile?.canonical) {
+        const initialResolvedId = cachedProfile.canonical.resolvedId;
+        rememberAgentCanonicalSession(name, initialResolvedId);
+        rememberSessionProfiles([
+          [cachedProfile.canonical.id, name],
+          [initialResolvedId, name],
+        ]);
+        const immediateRoute = sessionRoute(initialResolvedId, name);
+        void freshRoster(queryClient)
+          .then((latestRoster) => {
+            const latestProfile = latestRoster.find((row) => row.name === name);
+            const latestId = latestProfile?.canonical?.resolvedId;
+            if (!latestProfile?.canonical || !latestId || latestId === initialResolvedId) return;
+            rememberAgentCanonicalSession(name, latestId);
+            rememberSessionProfiles([
+              [latestProfile.canonical.id, name],
+              [latestId, name],
+            ]);
+            navigate(sessionRoute(latestId, name), { replace: true });
+          })
+          .catch(() => undefined);
+        return Promise.resolve(immediateRoute);
+      }
+
       const run = (async () => {
         const roster = await freshRoster(queryClient);
         const profile = roster.find((row) => row.name === name);

@@ -538,10 +538,28 @@ export const HermesUIMessage = z
   .passthrough();
 export type HermesUIMessage = z.infer<typeof HermesUIMessage>;
 
+export const MessagesPagination = z
+  .object({
+    limit: z.number().optional(),
+    offset: z.number().optional(),
+    order: z.string().optional(),
+    returned: z.number().optional(),
+    has_more: z.boolean().optional(),
+    next_cursor: z.string().nullable().optional(),
+    oldest_id: z.number().nullable().optional(),
+    total_count: z.number().optional(),
+    revision: z.string().optional(),
+    turn_aligned: z.boolean().optional(),
+  })
+  .passthrough();
+export type MessagesPagination = z.infer<typeof MessagesPagination>;
+
 export const MessagesResponse = z.object({
   session_id: z.string(),
+  profile: z.string().optional(),
   messages: z.array(SessionMessage).default([]),
   ui_messages: z.array(HermesUIMessage).optional(),
+  pagination: MessagesPagination.optional(),
 });
 export type MessagesResponse = z.infer<typeof MessagesResponse>;
 

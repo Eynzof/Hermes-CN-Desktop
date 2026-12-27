@@ -50,6 +50,7 @@ export interface WorkbenchSessionRowProps {
   moaPresetNames?: ReadonlySet<string>;
   onClick: (session: SessionSummary) => void;
   onHover?: (session: SessionSummary) => void;
+  onPrewarm?: (session: SessionSummary) => void;
   onContextMenu?: (session: SessionSummary, event: MouseEvent<HTMLDivElement>) => void;
   onQuickArchive?: (session: SessionSummary) => void;
   onCancelArchive?: (session: SessionSummary) => void;
@@ -75,6 +76,7 @@ function WorkbenchSessionRowInner({
   moaPresetNames,
   onClick,
   onHover,
+  onPrewarm,
   onContextMenu,
   onQuickArchive,
   onCancelArchive,
@@ -132,6 +134,15 @@ function WorkbenchSessionRowInner({
   const handleHover = onHover
     ? () => {
         if (!isArchiving) onHover(session);
+      }
+    : undefined;
+  const handlePointerDown = onPrewarm || onHover
+    ? () => {
+        // Drag-safe read-ahead: never stopPropagation or navigate on pointerDown so
+        // @dnd-kit PointerSensor (distance: 6) keeps working untouched.
+        if (isArchiving) return;
+        if (onPrewarm) onPrewarm(session);
+        else onHover?.(session);
       }
     : undefined;
   const handleContextMenu = onContextMenu
@@ -310,6 +321,7 @@ function WorkbenchSessionRowInner({
         tabIndex={isArchiving ? -1 : 0}
         aria-label={title}
         onClick={handleClick}
+        onPointerDown={handlePointerDown}
         onContextMenu={handleContextMenu}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
@@ -382,6 +394,7 @@ function WorkbenchSessionRowInner({
         tabIndex={isArchiving ? -1 : 0}
         aria-label={title}
         onClick={handleClick}
+        onPointerDown={handlePointerDown}
         onContextMenu={handleContextMenu}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
@@ -535,6 +548,7 @@ function areWorkbenchSessionRowPropsEqual(
     prev.moaPresetNames === next.moaPresetNames &&
     prev.onClick === next.onClick &&
     prev.onHover === next.onHover &&
+    prev.onPrewarm === next.onPrewarm &&
     prev.onContextMenu === next.onContextMenu &&
     prev.onQuickArchive === next.onQuickArchive &&
     prev.onCancelArchive === next.onCancelArchive &&

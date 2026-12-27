@@ -31,6 +31,7 @@ import { getReadableText, type RetryNowResult } from "./timeline/message-blocks"
 import type { RetryWaitState } from "@/stores/chat-runtime/types";
 import { MessageBubble, type TimelineMessageActionsProps } from "./timeline/message-bubble";
 import {
+  TIMELINE_POOL_HIDDEN_TRIM_SIZE,
   TIMELINE_WINDOW_EXPAND_STEP,
   TIMELINE_WINDOW_INITIAL_SIZE,
   TIMELINE_WINDOW_RETRIM_THRESHOLD,
@@ -95,10 +96,20 @@ export interface MessageTimelineProps {
   messageActions?: TimelineMessageActionsProps;
   /** 空会话时替换默认「还没有消息」占位内容（例如默认幕僚长破冰卡片）。 */
   emptyState?: ReactNode;
-  /** 长对话初始挂载尾部消息数（默认 80）。 */
+  /** 长对话初始挂载尾部消息数（默认 24）。 */
   windowInitialSize?: number;
-  /** 每次向上加载的历史消息步长（默认 60）。 */
+  /** 每次向上加载的历史消息步长（默认 30）。 */
   windowStep?: number;
+  /** Keep-Alive 池中的激活态：false 时挂起观察者/朗读/查找并收窄尾部窗口以省内存。 */
+  active?: boolean;
+  /** 稳定的会话标识（如 `profile:sessionId`），服务端前插更早历史时不重置滚动窗口。 */
+  sessionKey?: string;
+  /** 服务端仍有更早历史页（对接 Core P-205 尾窗分页）。 */
+  hasMoreOlderFromServer?: boolean;
+  /** 正在向服务端加载更早一页历史。 */
+  isLoadingOlderFromServer?: boolean;
+  /** 上滑触顶或点击加载更早历史时向服务端拉取上一页。 */
+  onLoadOlderFromServer?: () => Promise<boolean> | void;
 }
 
 const DAY_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
@@ -143,6 +154,11 @@ export function MessageTimeline({
   emptyState,
   windowInitialSize = TIMELINE_WINDOW_INITIAL_SIZE,
   windowStep = TIMELINE_WINDOW_EXPAND_STEP,
+  active = true,
+  sessionKey,
+  hasMoreOlderFromServer = false,
+  isLoadingOlderFromServer = false,
+  onLoadOlderFromServer,
 }: MessageTimelineProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
@@ -187,24 +203,37 @@ export function MessageTimeline({
     [messages],
   );
 
-  // 长对话渐进尾窗口：换会话同步重置到尾部，同会话追加消息保持当前阅读窗口。
-  const sessionWindowKey = computeSessionWindowKey(visibleMessages);
+  // 长对话渐进尾窗口：换会话（或从空态首次加载出消息）时同步锚定到尾部，
+  // 同会话追加或服务端前插更早历史时保持当前阅读窗口不重置。
+  const sessionWindowKey = sessionKey || computeSessionWindowKey(visibleMessages);
+  const effectiveWindowSize = active
+    ? windowInitialSize
+    : Math.min(windowInitialSize, TIMELINE_POOL_HIDDEN_TRIM_SIZE);
   const [windowState, setWindowState] = useState(() => ({
     key: sessionWindowKey,
-    start: computeInitialWindowStart(visibleMessages.length, windowInitialSize),
+    initialized: visibleMessages.length > 0,
+    start: computeInitialWindowStart(visibleMessages.length, effectiveWindowSize),
   }));
-  const rawWindowStart = windowState.key === sessionWindowKey
-    ? windowState.start
-    : computeInitialWindowStart(visibleMessages.length, windowInitialSize);
-  const clampedWindowStart = clampWindowStart(rawWindowStart, visibleMessages.length, windowInitialSize);
+  const needsInitialTailAnchor =
+    windowState.key !== sessionWindowKey ||
+    (!windowState.initialized && visibleMessages.length > 0);
+  const rawWindowStart = needsInitialTailAnchor
+    ? computeInitialWindowStart(visibleMessages.length, effectiveWindowSize)
+    : windowState.start;
+  const clampedWindowStart = active
+    ? clampWindowStart(rawWindowStart, visibleMessages.length, effectiveWindowSize)
+    : Math.max(
+        clampWindowStart(rawWindowStart, visibleMessages.length, effectiveWindowSize),
+        computeInitialWindowStart(visibleMessages.length, effectiveWindowSize),
+      );
 
   // 会话内查找（⌘F）命中隐藏历史消息时，同步扩窗到最早命中项，确保零漏检。
   const hiddenFindMatchIndex = useMemo(
     () =>
-      effectiveFindOpen && effectiveFindQuery.trim() && clampedWindowStart > 0
+      active && effectiveFindOpen && effectiveFindQuery.trim() && clampedWindowStart > 0
         ? findEarliestHiddenMatchIndex(visibleMessages, clampedWindowStart, effectiveFindQuery)
         : -1,
-    [clampedWindowStart, effectiveFindOpen, effectiveFindQuery, visibleMessages],
+    [active, clampedWindowStart, effectiveFindOpen, effectiveFindQuery, visibleMessages],
   );
   const mountedWindowStart = hiddenFindMatchIndex >= 0
     ? Math.min(clampedWindowStart, hiddenFindMatchIndex)
@@ -215,21 +244,32 @@ export function MessageTimeline({
     [mountedWindowStart, visibleMessages],
   );
   const hiddenEarlierCount = mountedWindowStart;
+  const hasServerOlder = Boolean(hasMoreOlderFromServer && onLoadOlderFromServer);
+  const showLoadEarlierBar = hiddenEarlierCount > 0 || hasServerOlder;
 
   useEffect(() => {
-    if (windowState.key === sessionWindowKey && windowState.start === mountedWindowStart) return;
-    setWindowState({ key: sessionWindowKey, start: mountedWindowStart });
-  }, [mountedWindowStart, sessionWindowKey, windowState.key, windowState.start]);
+    const initialized = visibleMessages.length > 0;
+    if (
+      windowState.key === sessionWindowKey &&
+      windowState.initialized === initialized &&
+      windowState.start === mountedWindowStart
+    ) {
+      return;
+    }
+    setWindowState({ key: sessionWindowKey, initialized, start: mountedWindowStart });
+  }, [mountedWindowStart, sessionWindowKey, visibleMessages.length, windowState.initialized, windowState.key, windowState.start]);
 
   const visibleMessagesRef = useRef(visibleMessages);
   visibleMessagesRef.current = visibleMessages;
   const turnAnchorsRef = useRef<TurnNavigatorItem[]>([]);
   const turnAnchors = useMemo<TurnNavigatorItem[]>(() => {
+    if (!active) return turnAnchorsRef.current;
     const next = buildTurnNavigatorItems(visibleMessages, (message) => isSkillInvocationText(message.text));
     return stabilizeTurnNavigatorItems(turnAnchorsRef.current, next);
-  }, [visibleMessages]);
+  }, [active, visibleMessages]);
   turnAnchorsRef.current = turnAnchors;
   const mountedTurnIdsKey = useMemo(() => {
+    if (!active) return "";
     const ids: string[] = [];
     for (const message of mountedMessages) {
       if (message.role === "user" && !isSkillInvocationText(message.text)) {
@@ -237,12 +277,12 @@ export function MessageTimeline({
       }
     }
     return ids.join("\0");
-  }, [mountedMessages]);
-  const showTurnRail = turnAnchors.length > 1;
+  }, [active, mountedMessages]);
+  const showTurnRail = active && turnAnchors.length > 1;
   const actionPlans = useMemo(() => {
-    if (!messageActions) {
-      previousActionPlansRef.current = null;
-      return null;
+    if (!messageActions || !active) {
+      if (!messageActions) previousActionPlansRef.current = null;
+      return previousActionPlansRef.current;
     }
     const nextPlans = planTimelineMessageActions(visibleMessages, messageActions.capabilities, {
       busy: messageActions.busy,
@@ -251,41 +291,71 @@ export function MessageTimeline({
     });
     previousActionPlansRef.current = nextPlans;
     return nextPlans;
-  }, [messageActions, visibleMessages]);
+  }, [active, messageActions, visibleMessages]);
 
   useEffect(() => {
     if (messageActions?.busy) setEditingMessageId(null);
   }, [messageActions?.busy]);
 
   const { mode, current: scrollMode, navigationTarget, pinToBottom, jumpToLatest, scrollToPosition, syncScrollTop, onScroll, onWheel } =
-    useTimelineScroll(containerRef, messagesRef, messages.at(-1));
+    useTimelineScroll(containerRef, messagesRef, messages.at(-1), false, !active);
 
-  // 顶部扩窗后，在绘制前按新增高度差精确回补 scrollTop，避免历史加载时画面跳动。
+  // 顶部扩窗或服务端前插更早历史后，在绘制前按新增高度差精确回补 scrollTop，避免画面跳动。
   useIsomorphicLayoutEffect(() => {
     const restore = pendingScrollRestoreRef.current;
     if (!restore) return;
-    pendingScrollRestoreRef.current = null;
     const container = containerRef.current;
-    if (!container) return;
+    if (!container) {
+      pendingScrollRestoreRef.current = null;
+      return;
+    }
     const deltaHeight = container.scrollHeight - restore.scrollHeight;
     if (deltaHeight > 0) {
+      pendingScrollRestoreRef.current = null;
       syncScrollTop(restore.scrollTop + deltaHeight, restore.detach);
     }
-  }, [mountedWindowStart, syncScrollTop]);
+  }, [mountedWindowStart, visibleMessages.length, syncScrollTop]);
 
   const loadEarlierMessages = useCallback((detach = true) => {
-    if (mountedWindowStart <= 0) return;
-    const container = containerRef.current;
-    if (container && !pendingScrollRestoreRef.current) {
-      pendingScrollRestoreRef.current = {
-        scrollHeight: container.scrollHeight,
-        scrollTop: container.scrollTop,
-        detach,
-      };
+    if (mountedWindowStart > 0) {
+      const container = containerRef.current;
+      if (container && !pendingScrollRestoreRef.current) {
+        pendingScrollRestoreRef.current = {
+          scrollHeight: container.scrollHeight,
+          scrollTop: container.scrollTop,
+          detach,
+        };
+      }
+      const nextStart = expandWindowByStep(mountedWindowStart, windowStep);
+      setWindowState({ key: sessionWindowKey, initialized: true, start: nextStart });
+      return;
     }
-    const nextStart = expandWindowByStep(mountedWindowStart, windowStep);
-    setWindowState({ key: sessionWindowKey, start: nextStart });
-  }, [mountedWindowStart, sessionWindowKey, windowStep]);
+    if (hasServerOlder && !isLoadingOlderFromServer) {
+      const container = containerRef.current;
+      if (container && !pendingScrollRestoreRef.current) {
+        pendingScrollRestoreRef.current = {
+          scrollHeight: container.scrollHeight,
+          scrollTop: container.scrollTop,
+          detach,
+        };
+      }
+      const maybePromise = onLoadOlderFromServer?.();
+      if (maybePromise && typeof (maybePromise as Promise<boolean>).then === "function") {
+        void (maybePromise as Promise<boolean>).then((loaded) => {
+          if (!loaded) pendingScrollRestoreRef.current = null;
+        }).catch(() => {
+          pendingScrollRestoreRef.current = null;
+        });
+      }
+    }
+  }, [
+    hasServerOlder,
+    isLoadingOlderFromServer,
+    mountedWindowStart,
+    onLoadOlderFromServer,
+    sessionWindowKey,
+    windowStep,
+  ]);
 
   const lastTurnId = turnAnchors.at(-1)?.id ?? null;
   const showLatestTurn = useCallback(() => {
@@ -302,6 +372,7 @@ export function MessageTimeline({
     ) {
       setWindowState({
         key: sessionWindowKey,
+        initialized: true,
         start: computeInitialWindowStart(visibleMessages.length, windowInitialSize),
       });
     }
@@ -318,14 +389,15 @@ export function MessageTimeline({
   }, [showLatestTurn]);
 
   useEffect(() => {
+    if (!active) return;
     const completed = messages.filter((message) =>
       message.role === "assistant" &&
       message.status === "complete" &&
       Boolean(getReadableText(message)),
     );
-    const sessionKey = messages[0]?.id;
-    if (autoTtsSessionKeyRef.current !== sessionKey) {
-      autoTtsSessionKeyRef.current = sessionKey;
+    const ttsSessionKey = sessionKey || messages[0]?.id;
+    if (autoTtsSessionKeyRef.current !== ttsSessionKey) {
+      autoTtsSessionKeyRef.current = ttsSessionKey;
       autoTtsSeenRef.current = new Set(completed.map((message) => message.id));
       return;
     }
@@ -337,7 +409,7 @@ export function MessageTimeline({
     const target = fresh[fresh.length - 1];
     const text = target ? getReadableText(target) : undefined;
     if (target && text) void playSpeech(target.id, text);
-  }, [autoTts, messages, playSpeech]);
+  }, [active, autoTts, messages, playSpeech, sessionKey]);
 
   const findTurnAnchorNode = useCallback((id: string): HTMLDivElement | null => {
     const root = messagesRef.current;
@@ -439,6 +511,7 @@ export function MessageTimeline({
     pendingScrollRestoreRef.current = null;
     setWindowState({
       key: sessionWindowKey,
+      initialized: true,
       start: expandWindowToIncludeIndex(mountedWindowStart, targetIndex),
     });
   }, [mountedWindowStart, scrollToMountedTurn, sessionWindowKey]);
@@ -479,11 +552,12 @@ export function MessageTimeline({
 
   useIsomorphicLayoutEffect(() => {
     const root = messagesRef.current;
-    if (!effectiveFindOpen || !effectiveFindQuery.trim()) {
+    if (!active || !effectiveFindOpen || !effectiveFindQuery.trim()) {
       if (findMarksRef.current.length > 0) {
         clearFindMarks(root);
         findMarksRef.current = [];
       }
+      if (!active) return;
       setFindMatchCount((prev) => (prev === 0 ? prev : 0));
       if (!findExternal) {
         setFindActiveIndex((prev) => (prev === 0 ? prev : 0));
@@ -512,7 +586,7 @@ export function MessageTimeline({
       clearFindMarks(root);
       findMarksRef.current = [];
     };
-  }, [effectiveFindOpen, effectiveFindQuery, searchableSignature, Boolean(findExternal)]);
+  }, [active, effectiveFindOpen, effectiveFindQuery, searchableSignature, Boolean(findExternal)]);
 
   useEffect(() => {
     if (!effectiveFindOpen || findMatchCount === 0) return;
@@ -550,17 +624,18 @@ export function MessageTimeline({
   }, []);
 
   const handleContainerScroll = useCallback(() => {
+    if (!active) return;
     onScroll();
     const container = containerRef.current;
     if (
       container &&
-      hiddenEarlierCount > 0 &&
+      showLoadEarlierBar &&
       scrollMode.current !== "following" &&
       container.scrollTop <= TIMELINE_WINDOW_TOP_TRIGGER_PX
     ) {
       loadEarlierMessages(false);
     }
-  }, [hiddenEarlierCount, loadEarlierMessages, onScroll, scrollMode]);
+  }, [active, loadEarlierMessages, onScroll, scrollMode, showLoadEarlierBar]);
 
   return (
     <div className={s.timelineFrame} data-part="timeline-frame">
@@ -593,7 +668,7 @@ export function MessageTimeline({
         }}
         tabIndex={-1}
         role="log"
-        aria-live="polite"
+        aria-live={active ? "polite" : "off"}
       >
         <div ref={messagesRef} className={s.messages} data-part="timeline-messages">
           {loading ? <MessageSkeleton /> : null}
@@ -606,14 +681,19 @@ export function MessageTimeline({
             )
           ) : null}
 
-          {hiddenEarlierCount > 0 ? (
+          {showLoadEarlierBar ? (
             <div className={s.loadEarlierBar} data-part="timeline-load-earlier" data-find-ignore="true">
               <button
                 type="button"
                 className={s.loadEarlierButton}
+                disabled={hiddenEarlierCount === 0 && isLoadingOlderFromServer}
                 onClick={() => loadEarlierMessages(true)}
               >
-                加载更早消息（还有 {hiddenEarlierCount} 条）
+                {hiddenEarlierCount > 0
+                  ? `加载更早消息（还有 ${hiddenEarlierCount}${hasServerOlder ? "+" : ""} 条）`
+                  : isLoadingOlderFromServer
+                    ? "正在加载更早历史…"
+                    : "加载更早历史"}
               </button>
             </div>
           ) : null}
