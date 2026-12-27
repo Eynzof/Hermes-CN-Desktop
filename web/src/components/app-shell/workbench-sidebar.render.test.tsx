@@ -710,9 +710,9 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
       );
       expect(container.querySelectorAll('[data-archive-undo-tray="true"]')).toHaveLength(1);
 
-      // Advance remaining 3s -> s-peer-1 enters collapsing phase, still not committed yet
+      // Advance remaining countdown -> s-peer-1 enters collapsing phase, still not committed yet
       act(() => {
-        vi.advanceTimersByTime(3_000);
+        vi.advanceTimersByTime(ARCHIVE_COUNTDOWN_MS - 2_000);
       });
       const collapsingTray = container.querySelector(
         '[data-archive-undo-tray="true"][data-archive-session-id="s-peer-1"]',

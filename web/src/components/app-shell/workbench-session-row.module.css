@@ -50,10 +50,10 @@
 
 .undoTray {
   position: absolute;
-  inset: 0;
+  inset: 0 0 4px 0;
   display: flex;
   align-items: center;
-  border: 1px solid var(--h-line);
+  border: 1px solid var(--h-line-soft);
   border-radius: var(--h-radius-md);
   background: var(--h-fill-subtle);
   overflow: hidden;
@@ -67,21 +67,21 @@
   transform-origin: left center;
   pointer-events: none;
   will-change: transform;
-  animation: archiveCountdownSweep var(--archive-countdown-ms, 5000ms) linear forwards;
+  animation: archiveCountdownSweep var(--archive-countdown-ms, 4000ms) linear forwards;
 }
 
 .undoProgressBar {
   position: absolute;
-  left: 0;
-  right: 0;
+  left: 4px;
+  right: 4px;
   bottom: 0;
   height: 1px;
-  background: var(--h-text-3);
-  opacity: 0.4;
+  background: var(--h-text-4);
+  opacity: 0.35;
   transform-origin: left center;
   pointer-events: none;
   will-change: transform;
-  animation: archiveCountdownSweep var(--archive-countdown-ms, 5000ms) linear forwards;
+  animation: archiveCountdownSweep var(--archive-countdown-ms, 4000ms) linear forwards;
 }
 
 .undoProgressFill[data-paused="true"],
